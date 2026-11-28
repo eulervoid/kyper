@@ -6,6 +6,7 @@ mod debug;
 mod gamepad_mappings;
 mod hud;
 mod input;
+mod lighting;
 mod render;
 
 fn main() {
@@ -24,7 +25,7 @@ fn main() {
             count: 3,
             ..default()
         })
-        .add_plugins((gamepad_mappings::plugin, input::plugin, camera::plugin, render::plugin, debug::plugin, hud::plugin))
+        .add_plugins((gamepad_mappings::plugin, input::plugin, camera::plugin, lighting::plugin, render::plugin, debug::plugin, hud::plugin))
         .add_systems(Startup, spawn_local_player)
         .run();
 }

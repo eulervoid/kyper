@@ -1,14 +1,13 @@
 //! Minimal visuals: extruded polygons for ships and asteroids, a starfield far below,
-//! a few faint dust sheets that show the star's light and the asteroids' shadows, ship
-//! lights, and a faint grid so motion is readable.
+//! a faint dust sheet that shows the star's light and the asteroids' shadows, and a faint
+//! grid so motion is readable.
 //!
-//! Lighting mirrors the simulation (`kyper_sim::light`): the star uses the sim's
-//! direction and elevation, and asteroid heights match, so the shadows drawn are the
-//! shadows that hide ships. Ships and canisters the local ship can't see aren't drawn.
+//! Lighting traces the simulation's light model (`crate::lighting`), so the shadows drawn
+//! are the shadows that hide ships. Ships and canisters the local ship can't see aren't
+//! drawn.
 
 use bevy::{
     asset::RenderAssetUsages,
-    light::NotShadowCaster,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
@@ -19,11 +18,8 @@ const CRYSTAL_COLOR: Color = Color::srgb(0.4, 1.0, 0.8);
 const BEAM_Z: f32 = 0.4;
 /// Height of the reference grid, just below the ships.
 const GRID_Z: f32 = -0.3;
-/// Heights of the dust sheets below the plane. Lower sheets catch longer shadows, which
-/// blurs shadow edges into a soft, volume-like gradient.
-const DUST_LAYERS: [f32; 4] = [-0.35, -1.0, -1.8, -2.8];
-/// Height of ship lights above the plane.
-const SHIP_LIGHT_Z: f32 = 0.6;
+/// Height of the dust sheet, just below the grid.
+const DUST_Z: f32 = -0.35;
 /// Ship model: hull thickness, and the turret sitting on top of it.
 const HULL_HEIGHT: f32 = 0.4;
 const TURRET_Z: f32 = 0.3;
@@ -36,16 +32,15 @@ const HULL_OUTLINE: [Vec2; 4] = [
     Vec2::new(0.7, -0.7),
 ];
 
-use crate::LocalShip;
+use crate::{
+    LocalShip,
+    lighting::{GlowMaterial, LightFieldTextures, LitMaterial},
+};
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(ClearColor(Color::srgb(0.0, 0.0, 0.0)))
-        // Low ambient: shadows must read as dark, that's where ships hide.
-        .insert_resource(GlobalAmbientLight {
-            brightness: 15.0,
-            ..default()
-        })
         .init_resource::<RevealAll>()
+        .init_resource::<SolidMaterials>()
         .add_observer(add_asteroid_visuals)
         .add_observer(add_projectile_visuals)
         .add_observer(add_pickup_visuals)
@@ -54,7 +49,6 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Startup,
             (
-                spawn_star,
                 spawn_dust,
                 spawn_starfield,
                 spawn_nebula,
@@ -70,8 +64,6 @@ pub fn plugin(app: &mut App) {
                 follow_grid,
                 add_ship_visuals,
                 orient_turrets,
-                orient_star,
-                switch_ship_lights,
                 toggle_reveal_all,
                 apply_sight,
                 draw_beams,
@@ -83,59 +75,71 @@ pub fn plugin(app: &mut App) {
         );
 }
 
-#[derive(Component)]
-struct Star;
-
-fn spawn_star(mut commands: Commands) {
-    commands.spawn((
-        Name::new("Star"),
-        Star,
-        DirectionalLight {
-            illuminance: 12_000.0,
-            shadow_maps_enabled: true,
-            ..default()
-        },
-        Transform::default(),
-    ));
+/// Shared materials of the solid meshes.
+#[derive(Resource)]
+struct SolidMaterials {
+    asteroid: Handle<LitMaterial>,
+    canister: Handle<LitMaterial>,
+    local_ship: ShipMaterials,
+    other_ship: ShipMaterials,
 }
 
-/// Point the 3D light along the sim's star direction (which may move).
-fn orient_star(
-    tick: Res<SimTick>,
-    config: Res<LightConfig>,
-    mut star: Single<&mut Transform, With<Star>>,
-) {
-    let planar = config.star_direction(*tick);
-    let towards_star = (planar * config.star_elevation.cos()).extend(config.star_elevation.sin());
-    **star = Transform::from_translation(towards_star).looking_at(Vec3::ZERO, Vec3::Z);
+struct ShipMaterials {
+    hull: Handle<LitMaterial>,
+    turret: Handle<LitMaterial>,
+    engine: Handle<StandardMaterial>,
 }
 
-/// Faint, additive dust sheets just below the plane. Lit space glows softly, the
+impl FromWorld for SolidMaterials {
+    fn from_world(world: &mut World) -> Self {
+        let textures = world.resource::<LightFieldTextures>().clone();
+        let lit = |world: &mut World, color: Color, emissive: LinearRgba| {
+            world
+                .resource_mut::<Assets<LitMaterial>>()
+                .add(LitMaterial::new(&textures, color, emissive))
+        };
+        let ship = |world: &mut World, color: Color| {
+            let turret_color = color.mix(&Color::WHITE, 0.45);
+            ShipMaterials {
+                hull: lit(world, color, color.to_linear() * 0.3),
+                turret: lit(world, turret_color, turret_color.to_linear() * 0.3),
+                engine: world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
+                    base_color: Color::WHITE,
+                    emissive: color.mix(&Color::WHITE, 0.3).to_linear() * 12.0,
+                    ..default()
+                }),
+            }
+        };
+        Self {
+            asteroid: lit(world, Color::srgb(0.45, 0.42, 0.4), LinearRgba::BLACK),
+            canister: lit(world, Color::srgb(0.75, 0.7, 0.3), LinearRgba::BLACK),
+            local_ship: ship(world, Color::srgb(0.3, 0.8, 1.0)),
+            other_ship: ship(world, Color::srgb(1.0, 0.4, 0.3)),
+        }
+    }
+}
+
+/// Faint, additive dust sheet just below the plane. Lit space glows softly, the
 /// asteroids' shadows (and the darkness outside ship lights) stay black, and the stars
 /// shine through.
 fn spawn_dust(
     mut commands: Commands,
     arena: Res<ArenaConfig>,
+    textures: Res<LightFieldTextures>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<GlowMaterial>>,
 ) {
-    let mesh = meshes.add(Circle::new(arena.radius + 60.0).mesh().resolution(128));
-    let material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.016, 0.018, 0.025),
-        alpha_mode: AlphaMode::Add,
-        perceptual_roughness: 1.0,
-        reflectance: 0.0,
-        ..default()
-    });
-    for z in DUST_LAYERS {
-        commands.spawn((
-            Name::new("Dust"),
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(material.clone()),
-            Transform::from_xyz(0.0, 0.0, z),
-            NotShadowCaster,
-        ));
-    }
+    commands.spawn((
+        Name::new("Dust"),
+        Mesh3d(meshes.add(Circle::new(arena.radius + 60.0).mesh().resolution(128))),
+        MeshMaterial3d(materials.add(GlowMaterial::new(
+            &textures,
+            Color::BLACK,
+            Color::srgb(0.06, 0.068, 0.095),
+            Color::srgb(0.05, 0.055, 0.065),
+        ))),
+        Transform::from_xyz(0.0, 0.0, DUST_Z),
+    ));
 }
 
 const GRID_SPACING: f32 = 10.0;
@@ -144,12 +148,13 @@ const GRID_CELLS: i32 = 18;
 #[derive(Component)]
 struct ReferenceGrid;
 
-/// Very faint grid around the player so motion is readable. An unlit, additive mesh:
-/// it ignores lighting and never occludes the dust or stars.
+/// Very faint grid around the player so motion is readable. An additive mesh, a little
+/// brighter where lit; it never occludes the dust or stars.
 fn spawn_grid(
     mut commands: Commands,
+    textures: Res<LightFieldTextures>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<GlowMaterial>>,
 ) {
     let half = GRID_CELLS as f32 * GRID_SPACING * 0.5;
     let width = 0.06;
@@ -174,14 +179,13 @@ fn spawn_grid(
         Name::new("Grid"),
         ReferenceGrid,
         Mesh3d(meshes.add(mesh)),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::srgb(0.02, 0.026, 0.04),
-            unlit: true,
-            alpha_mode: AlphaMode::Add,
-            ..default()
-        })),
+        MeshMaterial3d(materials.add(GlowMaterial::new(
+            &textures,
+            Color::srgb(0.012, 0.016, 0.024),
+            Color::srgb(0.012, 0.016, 0.024),
+            Color::srgb(0.012, 0.016, 0.024),
+        ))),
         Transform::from_xyz(0.0, 0.0, GRID_Z),
-        NotShadowCaster,
     ));
 }
 
@@ -238,7 +242,6 @@ fn spawn_nebula(
             ..default()
         })),
         Transform::from_xyz(0.0, 0.0, -700.0),
-        NotShadowCaster,
     ));
 }
 
@@ -314,8 +317,7 @@ fn spawn_starfield(
             Mesh3d(mesh.clone()),
             MeshMaterial3d(shades[(random() * 3.0) as usize % 3].clone()),
             Transform::from_translation(position).with_scale(Vec3::splat(size)),
-            NotShadowCaster,
-        ));
+            ));
     }
 }
 
@@ -353,29 +355,6 @@ fn apply_sight(
     }
 }
 
-/// Ship lights, mirroring the sim's light pool and headlight cone.
-#[derive(Component)]
-struct ShipLamp;
-
-fn switch_ship_lights(
-    ships: Query<(Entity, &ShipInput), With<Ship>>,
-    children: Query<&Children>,
-    mut lamps: Query<&mut Visibility, With<ShipLamp>>,
-) {
-    for (ship, input) in &ships {
-        // The headlight sits on the turret, a grandchild of the ship.
-        for child in children.iter_descendants(ship) {
-            if let Ok(mut visibility) = lamps.get_mut(child) {
-                visibility.set_if_neq(if input.lights {
-                    Visibility::Inherited
-                } else {
-                    Visibility::Hidden
-                });
-            }
-        }
-    }
-}
-
 #[derive(Resource)]
 struct ProjectileAssets {
     mesh: Handle<Mesh>,
@@ -408,7 +387,6 @@ fn add_projectile_visuals(
     commands.entity(add.entity).insert((
         Mesh3d(assets.mesh.clone()),
         MeshMaterial3d(assets.material.clone()),
-        NotShadowCaster,
     ));
 }
 
@@ -443,25 +421,20 @@ fn add_pickup_visuals(
     commands.entity(add.entity).insert((
         Mesh3d(assets.mesh.clone()),
         MeshMaterial3d(assets.material.clone()),
-        NotShadowCaster,
     ));
 }
 
 fn add_canister_visuals(
     add: On<Add<Canister>>,
     config: Res<CanisterConfig>,
+    materials: Res<SolidMaterials>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let size = config.half_size * 2.0;
     commands.entity(add.entity).insert((
         Mesh3d(meshes.add(Cuboid::new(size.x, size.y, 0.8))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::srgb(0.75, 0.7, 0.3),
-            perceptual_roughness: 0.6,
-            ..default()
-        })),
+        MeshMaterial3d(materials.canister.clone()),
     ));
 }
 
@@ -664,23 +637,12 @@ struct TurretModel;
 /// which is inserted after the ship is spawned.
 fn add_ship_visuals(
     ships: Query<(Entity, Has<LocalShip>), (With<Ship>, Without<Mesh3d>)>,
-    light_config: Res<LightConfig>,
+    materials: Res<SolidMaterials>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     for (ship, is_local) in &ships {
-        let color = if is_local {
-            Color::srgb(0.3, 0.8, 1.0)
-        } else {
-            Color::srgb(1.0, 0.4, 0.3)
-        };
-        let turret_color = color.mix(&Color::WHITE, 0.45);
-        let turret_material = materials.add(StandardMaterial {
-            base_color: turret_color,
-            emissive: turret_color.to_linear() * 0.3,
-            ..default()
-        });
+        let materials = if is_local { &materials.local_ship } else { &materials.other_ship };
         let barrel_outline = [
             Vec2::new(-0.07, 0.0),
             Vec2::new(0.07, 0.0),
@@ -696,70 +658,28 @@ fn add_ship_visuals(
             Vec2::new(0.4, -0.6),
             Vec2::new(0.0, -0.4),
         ];
-        // Ships don't block light in the sim, so no part of them casts a shadow here either.
         commands.entity(ship).insert((
-            NotShadowCaster,
             Mesh3d(meshes.add(extruded_polygon(&HULL_OUTLINE, HULL_HEIGHT))),
-            MeshMaterial3d(materials.add(StandardMaterial {
-                base_color: color,
-                emissive: color.to_linear() * 0.3,
-                ..default()
-            })),
+            MeshMaterial3d(materials.hull.clone()),
             children![
                 (
                     Name::new("Engine glow"),
-                    NotShadowCaster,
                     Mesh3d(meshes.add(extruded_polygon(&engine_outline, HULL_HEIGHT * 0.6))),
-                    MeshMaterial3d(materials.add(StandardMaterial {
-                        base_color: Color::WHITE,
-                        emissive: color.mix(&Color::WHITE, 0.3).to_linear() * 12.0,
-                        ..default()
-                    })),
+                    MeshMaterial3d(materials.engine.clone()),
                     Transform::default(),
-                ),
-                (
-                    Name::new("Light pool"),
-                    ShipLamp,
-                    PointLight {
-                        intensity: 400_000.0,
-                        range: light_config.ship_light_radius * 1.5,
-                        radius: 0.2,
-                        shadow_maps_enabled: true,
-                        ..default()
-                    },
-                    Transform::from_xyz(0.0, 0.0, SHIP_LIGHT_Z),
                 ),
                 (
                     Name::new("Turret"),
                     TurretModel,
-                    NotShadowCaster,
                     Mesh3d(meshes.add(extruded_polygon(&turret_outline, 0.2))),
-                    MeshMaterial3d(turret_material.clone()),
+                    MeshMaterial3d(materials.turret.clone()),
                     Transform::from_xyz(0.0, 0.0, TURRET_Z),
-                    children![
-                        (
-                            Name::new("Barrel"),
-                            NotShadowCaster,
-                            Mesh3d(meshes.add(extruded_polygon(&barrel_outline, 0.12))),
-                            MeshMaterial3d(turret_material),
-                            Transform::default(),
-                        ),
-                        (
-                            Name::new("Headlight"),
-                            ShipLamp,
-                            SpotLight {
-                                intensity: 8_000_000.0,
-                                range: light_config.headlight_range * 1.2,
-                                outer_angle: light_config.headlight_half_angle,
-                                inner_angle: light_config.headlight_half_angle * 0.7,
-                                shadow_maps_enabled: true,
-                                ..default()
-                            },
-                            // Forward (+Y), tilted slightly down so it lights the ground.
-                            Transform::from_xyz(0.0, 0.8, SHIP_LIGHT_Z - TURRET_Z)
-                                .looking_to(Vec3::new(0.0, 1.0, -0.06), Vec3::Z),
-                        ),
-                    ],
+                    children![(
+                        Name::new("Barrel"),
+                        Mesh3d(meshes.add(extruded_polygon(&barrel_outline, 0.12))),
+                        MeshMaterial3d(materials.turret.clone()),
+                        Transform::default(),
+                    )],
                 ),
             ],
         ));
@@ -782,21 +702,16 @@ fn orient_turrets(
 fn add_asteroid_visuals(
     add: On<Add<Asteroid>>,
     shapes: Query<&AsteroidShape>,
+    materials: Res<SolidMaterials>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let Ok(shape) = shapes.get(add.entity) else {
         return;
     };
-    let height = shape.height();
     commands.entity(add.entity).insert((
-        Mesh3d(meshes.add(extruded_polygon(&shape.vertices, height))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::srgb(0.45, 0.42, 0.4),
-            perceptual_roughness: 0.95,
-            ..default()
-        })),
+        Mesh3d(meshes.add(extruded_polygon(&shape.vertices, shape.height()))),
+        MeshMaterial3d(materials.asteroid.clone()),
     ));
 }
 

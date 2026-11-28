@@ -1,0 +1,263 @@
+// 2D ray-traced lighting, see `lighting/mod.rs`. Four compute passes over the field:
+// draw_heights -> seed_edges -> jump_flood (repeated, halving the step) -> trace_light.
+//
+// Texel coordinates are field-local (0..size) except in the light texture, which is
+// addressed toroidally by world texel so materials can sample it by world XY.
+
+struct LightFieldUniform {
+    origin_texel: vec2<i32>,
+    texel_size: f32,
+    rock_count: u32,
+    star_direction: vec2<f32>,
+    tan_elevation: f32,
+    max_half_height: f32,
+    ship_light_radius: f32,
+    headlight_range: f32,
+    headlight_half_angle: f32,
+    ship_light_count: u32,
+    ship_lights: array<vec4<f32>, 16>,
+}
+
+struct Rock {
+    bounds_min: vec2<f32>,
+    bounds_max: vec2<f32>,
+    half_height: f32,
+    first_vertex: u32,
+    vertex_count: u32,
+}
+
+@group(0) @binding(0) var<uniform> field: LightFieldUniform;
+@group(0) @binding(1) var<storage, read> rocks: array<Rock>;
+@group(0) @binding(2) var<storage, read> vertices: array<vec2<f32>>;
+@group(0) @binding(3) var heights_out: texture_storage_2d<r32float, write>;
+@group(0) @binding(4) var heights: texture_2d<f32>;
+@group(0) @binding(5) var edge_seeds_in: texture_2d<f32>;
+@group(0) @binding(6) var edge_seeds_out: texture_storage_2d<rg32float, write>;
+@group(0) @binding(7) var<uniform> jump_step: u32;
+@group(0) @binding(8) var light_out: texture_storage_2d<rgba16float, write>;
+
+/// Marks texels with no hull edge found (yet).
+const NO_SEED: vec2<f32> = vec2(-1.0);
+/// Start heights of the soft star samples: the plane, then a few depths below it, like
+/// the dust sheets they replace. Deeper samples catch longer shadows.
+const SOFT_DEPTHS: array<f32, 4> = array(0.0, 0.6, 1.4, 2.4);
+const DEEPEST: f32 = 2.4;
+/// Rock tops are lit from just above, so a rock never shadows its own top.
+const TOP_OFFSET: f32 = 0.01;
+const MAX_MARCH_STEPS: i32 = 96;
+
+fn in_field(texel: vec2<i32>, size: vec2<u32>) -> bool {
+    return all(texel >= vec2(0)) && all(texel < vec2<i32>(size));
+}
+
+fn texel_center(texel: vec2<i32>) -> vec2<f32> {
+    return (vec2<f32>(field.origin_texel + texel) + 0.5) * field.texel_size;
+}
+
+fn texel_at(point: vec2<f32>) -> vec2<i32> {
+    return vec2<i32>(floor(point / field.texel_size)) - field.origin_texel;
+}
+
+fn height_at(texel: vec2<i32>) -> f32 {
+    return textureLoad(heights, texel, 0).r;
+}
+
+fn inside_convex(point: vec2<f32>, rock: Rock) -> bool {
+    for (var i = 0u; i < rock.vertex_count; i++) {
+        let a = vertices[rock.first_vertex + i];
+        let b = vertices[rock.first_vertex + (i + 1u) % rock.vertex_count];
+        let edge = b - a;
+        let to_point = point - a;
+        if edge.x * to_point.y - edge.y * to_point.x < 0.0 {
+            return false;
+        }
+    }
+    return rock.vertex_count > 0u;
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn draw_heights(@builtin(global_invocation_id) id: vec3<u32>) {
+    let texel = vec2<i32>(id.xy);
+    let point = texel_center(texel);
+    var height = 0.0;
+    for (var i = 0u; i < field.rock_count; i++) {
+        let rock = rocks[i];
+        if any(point < rock.bounds_min) || any(point > rock.bounds_max) {
+            continue;
+        }
+        if inside_convex(point, rock) {
+            height = max(height, rock.half_height);
+        }
+    }
+    textureStore(heights_out, texel, vec4(height, 0.0, 0.0, 0.0));
+}
+
+/// Texels on either side of a hull edge seed the distance field.
+@compute @workgroup_size(8, 8, 1)
+fn seed_edges(@builtin(global_invocation_id) id: vec3<u32>) {
+    let texel = vec2<i32>(id.xy);
+    let height = height_at(texel);
+    var on_edge = false;
+    let neighbours = array(vec2(1, 0), vec2(-1, 0), vec2(0, 1), vec2(0, -1));
+    for (var i = 0; i < 4; i++) {
+        let neighbour = texel + neighbours[i];
+        if in_field(neighbour, textureDimensions(heights)) && height_at(neighbour) != height {
+            on_edge = true;
+        }
+    }
+    let seed = select(NO_SEED, vec2<f32>(texel), on_edge);
+    textureStore(edge_seeds_out, texel, vec4(seed, 0.0, 0.0));
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn jump_flood(@builtin(global_invocation_id) id: vec3<u32>) {
+    let texel = vec2<i32>(id.xy);
+    let here = vec2<f32>(texel);
+    var best = NO_SEED;
+    var best_distance = 1e20;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let neighbour = texel + vec2(x, y) * i32(jump_step);
+            if !in_field(neighbour, textureDimensions(edge_seeds_in)) {
+                continue;
+            }
+            let seed = textureLoad(edge_seeds_in, neighbour, 0).xy;
+            if seed.x < 0.0 {
+                continue;
+            }
+            let offset = seed - here;
+            let distance = dot(offset, offset);
+            if distance < best_distance {
+                best_distance = distance;
+                best = seed;
+            }
+        }
+    }
+    textureStore(edge_seeds_out, texel, vec4(best, 0.0, 0.0));
+}
+
+/// A safe march step (m) from this texel: the distance to the nearest hull edge, less a
+/// texel for the edge's own width, but at least half a texel.
+fn safe_step(texel: vec2<i32>) -> f32 {
+    let seed = textureLoad(edge_seeds_in, texel, 0).xy;
+    var distance = 1e6;
+    if seed.x >= 0.0 {
+        distance = (length(seed - vec2<f32>(texel)) - 1.0) * field.texel_size;
+    }
+    return max(distance, 0.5 * field.texel_size);
+}
+
+/// Star light at `point`: x = hard (a ray starting at `start_height`, the sim's test),
+/// y = soft (the share of `SOFT_DEPTHS` rays that get through).
+///
+/// The sim shadows a point if the ray towards the star enters a rock within its shadow
+/// length `h/2 / tan(elevation)`, i.e. if the ray is still below the rock's top where it
+/// enters. Rocks are prisms from `-h/2` to `h/2`, so a deep ray can also pass beneath one.
+fn star_light(point: vec2<f32>, start_height: f32) -> vec2<f32> {
+    let rise = max(field.tan_elevation, 1e-3);
+    let max_distance = (field.max_half_height + DEEPEST) / rise;
+    var hard_lit = true;
+    var soft_lit = array(true, true, true, true);
+    var rock_height = 0.0;
+    var entry_distance = 0.0;
+    var distance = 0.0;
+    for (var i = 0; i < MAX_MARCH_STEPS && distance <= max_distance; i++) {
+        let texel = texel_at(point + field.star_direction * distance);
+        if !in_field(texel, textureDimensions(heights)) {
+            break;
+        }
+        let height = height_at(texel);
+        if height > 0.0 {
+            if height != rock_height {
+                entry_distance = distance;
+            }
+            let entry_rise = entry_distance * rise;
+            if start_height + entry_rise <= height {
+                hard_lit = false;
+            }
+            var any_soft_lit = false;
+            for (var k = 0; k < 4; k++) {
+                let start = -SOFT_DEPTHS[k];
+                if start + entry_rise <= height && start + distance * rise >= -height {
+                    soft_lit[k] = false;
+                }
+                any_soft_lit = any_soft_lit || soft_lit[k];
+            }
+            if !hard_lit && !any_soft_lit {
+                break;
+            }
+        }
+        rock_height = height;
+        distance += safe_step(texel);
+    }
+    var soft = 0.0;
+    for (var k = 0; k < 4; k++) {
+        soft += select(0.0, 0.25, soft_lit[k]);
+    }
+    return vec2(select(0.0, 1.0, hard_lit), soft);
+}
+
+/// Whether a rock lies between `point` and a light `distance` away in `direction`. A
+/// rock `point` sits on (a rock top) doesn't count: its top faces the light.
+fn ship_light_blocked(point: vec2<f32>, direction: vec2<f32>, distance: f32) -> bool {
+    var leaving_own_rock = height_at(texel_at(point)) > 0.0;
+    var travelled = 0.0;
+    for (var i = 0; i < MAX_MARCH_STEPS && travelled < distance; i++) {
+        let texel = texel_at(point + direction * travelled);
+        if !in_field(texel, textureDimensions(heights)) {
+            return false;
+        }
+        if height_at(texel) > 0.0 {
+            if !leaving_own_rock {
+                return true;
+            }
+        } else {
+            leaving_own_rock = false;
+        }
+        travelled += safe_step(texel);
+    }
+    return false;
+}
+
+/// Light from ship pools and headlight cones. Brightness falls off inside, but never to
+/// zero: the lit area ends exactly where the sim's does.
+fn ship_light(point: vec2<f32>) -> f32 {
+    var total = 0.0;
+    for (var i = 0u; i < field.ship_light_count; i++) {
+        let light = field.ship_lights[i];
+        let offset = point - light.xy;
+        let distance = length(offset);
+        var brightness = 0.0;
+        if distance <= field.ship_light_radius {
+            let falloff = distance / field.ship_light_radius;
+            brightness = 1.0 - 0.6 * falloff * falloff;
+        }
+        if distance <= field.headlight_range {
+            let direction = light.zw;
+            let angle = abs(atan2(direction.x * offset.y - direction.y * offset.x, dot(direction, offset)));
+            if angle <= field.headlight_half_angle {
+                let along = 1.0 - 0.75 * distance / field.headlight_range;
+                let across = mix(0.4, 1.0, 1.0 - angle / field.headlight_half_angle);
+                brightness = max(brightness, along * across);
+            }
+        }
+        if brightness > 0.0 && !ship_light_blocked(point, -offset / max(distance, 1e-6), distance) {
+            total += brightness;
+        }
+    }
+    return total;
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn trace_light(@builtin(global_invocation_id) id: vec3<u32>) {
+    let texel = vec2<i32>(id.xy);
+    let point = texel_center(texel);
+    // Inside a rock, light the rock's top; elsewhere, the plane.
+    let height = height_at(texel);
+    let start_height = select(0.0, height + TOP_OFFSET, height > 0.0);
+    let star = star_light(point, start_height);
+    let ship = ship_light(point);
+    let size = vec2<i32>(textureDimensions(light_out));
+    let light_texel = ((field.origin_texel + texel) % size + size) % size;
+    textureStore(light_out, light_texel, vec4(star, ship, 1.0));
+}

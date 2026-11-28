@@ -48,6 +48,10 @@ const NO_SOCKET_ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V6(Ipv6Addr
 
 /// Hosts a game over iroh: put next to `RawServer` on the server entity, then trigger `Start`.
 /// Gets its [`Invite`] once the endpoint is reachable through its relay.
+///
+/// Stop the host with `Unlink`, never `Stop`: `Unlink` also ends in `Stopped` and unlinks every
+/// client, while `RawServer`'s `Stop` returns an error for every client whose `RemoteId` is not
+/// `PeerId::Raw` (lightyear_raw_connection 0.31), and Bevy's default error handler panics.
 #[derive(Component)]
 pub struct IrohHost;
 
@@ -83,8 +87,7 @@ impl IrohClient {
 ///
 /// The key is random per run, so the ID is too; 64 bits make collisions in a lobby negligible.
 /// `PeerId::Entity` is the plain-number variant; `PeerId::Raw` would need a socket address.
-/// (`RawServer`'s `Stop` only disconnects `PeerId::Raw` clients, so stopping an iroh host
-/// errors; the spike never stops its server.)
+/// (Which is why [`IrohHost`] must be stopped with `Unlink`.)
 pub fn peer_id(endpoint: EndpointId) -> PeerId {
     let bytes = endpoint.as_bytes();
     PeerId::Entity(u64::from_le_bytes(bytes[..8].try_into().expect("8 bytes")))
@@ -318,12 +321,16 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use bytes::Bytes;
+    use lightyear::prelude::server::*;
 
     use super::*;
 
     fn app() -> App {
         let mut app = App::new();
-        app.add_plugins(IrohTransportPlugin { network: IrohNetwork::Local });
+        app.add_plugins((
+            IrohTransportPlugin { network: IrohNetwork::Local },
+            lightyear_raw_connection::server::RawConnectionPlugin,
+        ));
         app
     }
 
@@ -340,10 +347,11 @@ mod tests {
         world.query_filtered::<Entity, (With<LinkOf>, With<Linked>)>().iter(world).collect()
     }
 
-    /// A host and a client in one app, dialing each other directly on this machine.
+    /// A host and a client in one app, dialing each other directly on this machine; the host is
+    /// a `RawServer`, as in `server.rs`.
     /// Returns the host, the client and the host's link to the client.
     fn linked_pair(app: &mut App) -> (Entity, Entity, Entity) {
-        let host = app.world_mut().spawn(IrohHost).id();
+        let host = app.world_mut().spawn((IrohHost, RawServer)).id();
         app.world_mut().trigger(LinkStart { entity: host });
         update_until(app, "the host to open", |world| world.get::<Linked>(host).is_some());
         update_until(app, "the invite", |world| world.get::<Invite>(host).is_some());
@@ -399,11 +407,15 @@ mod tests {
         update_until(&mut app, "the client to unlink", |world| world.get::<Unlinked>(client).is_some());
     }
 
+    /// `Unlink` instead of `Stop`: `Stop` on an iroh host panics (see [`IrohHost`]).
     #[test]
-    fn stopping_the_host_unlinks_its_clients() {
+    fn unlinking_a_raw_server_host_stops_it_and_unlinks_its_clients() {
         let mut app = app();
-        let (host, client, _) = linked_pair(&mut app);
+        let (host, client, link) = linked_pair(&mut app);
+        assert!(app.world().get::<Started>(host).is_some());
+        assert!(app.world().get::<Connected>(link).is_some());
         app.world_mut().trigger(Unlink { entity: host, reason: UnlinkReason::UserRequested(None) });
         update_until(&mut app, "the client to unlink", |world| world.get::<Unlinked>(client).is_some());
+        assert!(app.world().get::<Stopped>(host).is_some());
     }
 }

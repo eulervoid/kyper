@@ -5704,6 +5704,7 @@ dependencies = [
  "aeronet_iroh",
  "avian2d",
  "bevy",
+ "bevy_replicon",
  "bytes",
  "kyper_sim",
  "lightyear",

@@ -12,7 +12,7 @@ use crate::match_loop::MatchState;
 use crate::health::Damage;
 use crate::input::ShipInput;
 use crate::ship::{Ship, ShipInactive, Turret};
-use crate::{SimSet, SimTick};
+use crate::{SimRole, SimSet, SimTick};
 
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
@@ -52,17 +52,31 @@ pub struct Gun {
     pub next_fire_tick: u64,
 }
 
-#[derive(Component, Reflect, Debug)]
+/// A shot in flight. `shooter` and `fired_tick` identify it: a shooter fires at most once
+/// per tick, and both are the same wherever the shot is simulated (server, predicting clients,
+/// a rollback replaying the tick).
+#[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct Projectile {
+    #[entities]
     pub shooter: Entity,
+    pub fired_tick: u64,
     pub expires_tick: u64,
     pub damage: f32,
 }
 
+/// A shot hit something or ran out of time. The authoritative side despawns it. A networked
+/// client leaves that to the netcode, which keeps the shot around in case a rollback replays
+/// the tick and the shot flies on.
+#[derive(EntityEvent, Debug)]
+pub struct ShotEnded {
+    pub entity: Entity,
+}
+
 pub(crate) fn plugin(app: &mut App) {
-    app.register_type::<WeaponConfig>()
+    app.add_observer(despawn_ended_shot)
+        .register_type::<WeaponConfig>()
         .register_type::<Gun>()
         .register_type::<Projectile>()
         .init_resource::<WeaponConfig>()
@@ -107,6 +121,7 @@ pub(crate) fn spawn_projectile(
         Name::new("Projectile"),
         Projectile {
             shooter,
+            fired_tick: tick.0,
             expires_tick: tick.0 + config.lifetime_ticks as u64,
             damage: config.damage,
         },
@@ -131,7 +146,7 @@ fn projectile_hits(
     let dt = time.delta_secs();
     for (entity, projectile, position, velocity) in &projectiles {
         if tick.0 >= projectile.expires_tick {
-            commands.entity(entity).despawn();
+            commands.trigger(ShotEnded { entity });
             continue;
         }
         let Ok(direction) = Dir2::new(velocity.0) else {
@@ -156,6 +171,12 @@ fn projectile_hits(
             direction: *direction,
             source: Some(projectile.shooter),
         });
-        commands.entity(entity).despawn();
+        commands.trigger(ShotEnded { entity });
+    }
+}
+
+fn despawn_ended_shot(ended: On<ShotEnded>, role: Res<SimRole>, mut commands: Commands) {
+    if role.is_authoritative() {
+        commands.entity(ended.entity).despawn();
     }
 }

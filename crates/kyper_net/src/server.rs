@@ -9,7 +9,7 @@ use kyper_sim::prelude::*;
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 
-use crate::protocol::PlayerId;
+use crate::protocol::{PlayerId, shot_hash};
 use crate::iroh::{IrohHost, IrohNetwork, IrohTransportPlugin};
 use crate::shared::{self, NetSharedPlugin, ServerTransport};
 
@@ -43,6 +43,7 @@ impl Plugin for NetServerPlugin {
         .add_observer(replicate_predicted::<Scavenger>)
         .add_observer(replicate_predicted::<Nest>)
         .add_observer(replicate_predicted::<Derelict>)
+        .add_observer(replicate_shot)
         .add_observer(replicate_explosion)
         .add_observer(replicate_warp_out);
         // After the lightyear plugins, which add the link plugins it builds on.
@@ -124,6 +125,16 @@ fn replicate_predicted<C: Component>(trigger: On<Add<C>>, mut commands: Commands
     commands.entity(trigger.entity).insert((
         Replicate::to_clients(NetworkTarget::All),
         PredictionTarget::to_clients(NetworkTarget::All),
+    ));
+}
+
+/// Shots are predicted everywhere and matched with the clients' pre-spawned copies.
+fn replicate_shot(trigger: On<Add<Projectile>>, shots: Query<&Projectile>, mut commands: Commands) {
+    let Ok(shot) = shots.get(trigger.entity) else { return };
+    commands.entity(trigger.entity).insert((
+        Replicate::to_clients(NetworkTarget::All),
+        PredictionTarget::to_clients(NetworkTarget::All),
+        PreSpawned::new(shot_hash(shot.fired_tick, shot.shooter)),
     ));
 }
 

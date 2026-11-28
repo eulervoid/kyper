@@ -3,11 +3,12 @@
 //! - The star shines at a low elevation, so every [`Occluder`] (asteroids and any other
 //!   solid body) casts a shadow whose length follows from its height (the renderer's real
 //!   shadows match this).
-//! - Ships can switch on their own lights (a small pool plus a headlight cone).
+//! - Ships can switch on their own lights (a small pool plus a headlight cone), and
+//!   sentries sweep a searchlight. Both are a [`LightSource`] and light anything they reach.
 //! - Firing, using the beam, hard thrust and a breaking shield *expose* a ship for a moment.
 //! - Ship B is visible to ship A if B is lit (or exposed) and A has line of sight to it
 //!   (occluders block both light and sight), or if B is within A's short-range sensor.
-//!   The same rule holds for hazards that look for ships (seekers), which give off no light.
+//!   The same rule holds for hazards that look for ships (seekers, sentries).
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
@@ -130,8 +131,12 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<Observable>()
         .register_type::<Exposure>()
         .register_type::<Sight>()
+        .register_type::<LightSource>()
         .init_resource::<LightConfig>()
-        .add_systems(FixedUpdate, update_exposure.in_set(SimSet::Control))
+        .add_systems(
+            FixedUpdate,
+            (update_exposure, switch_ship_lights.after(crate::ship::turn_turrets)).in_set(SimSet::Control),
+        )
         .add_systems(FixedUpdate, expose_broken_shields.in_set(SimSet::Destruction))
         // Last, so it sees this tick's spawns, deaths and extractions.
         .add_systems(FixedUpdate, update_sight.in_set(SimSet::Gameplay).after(crate::transport::dock_callers));
@@ -145,6 +150,36 @@ fn update_exposure(
     for (input, mut exposure) in &mut ships {
         if input.fire || input.beam || input.thrust.length() > config.exposure_thrust {
             exposure.until_tick = tick.0 + config.exposure_ticks as u64;
+        }
+    }
+}
+
+/// Active ships with their lights on carry a [`LightSource`] whose cone follows the turret.
+fn switch_ship_lights(
+    mut commands: Commands,
+    config: Res<LightConfig>,
+    mut ships: Query<(Entity, &ShipInput, &Turret, Has<ShipInactive>, Option<&mut LightSource>), With<Ship>>,
+) {
+    for (ship, input, turret, inactive, light) in &mut ships {
+        if !input.lights || inactive {
+            if light.is_some() {
+                commands.entity(ship).remove::<LightSource>();
+            }
+            continue;
+        }
+        let wanted = LightSource {
+            pool_radius: config.ship_light_radius,
+            cone_direction: turret.direction(),
+            cone_range: config.headlight_range,
+            cone_half_angle: config.headlight_half_angle,
+        };
+        match light {
+            Some(mut light) => {
+                light.set_if_neq(wanted);
+            }
+            None => {
+                commands.entity(ship).insert(wanted);
+            }
         }
     }
 }
@@ -163,21 +198,29 @@ fn expose_broken_shields(
     }
 }
 
-/// A switched-on ship light. The headlight sits on the turret, so it shows where the
-/// ship aims, not where it flies.
-pub struct ShipLight {
-    pub position: Vec2,
-    pub direction: Vec2,
+/// A light an entity gives off: a pool around it plus a cone (PLAN §7.1). Ships carry one
+/// while their lights are on (the headlight cone sits on the turret, so it shows where the
+/// ship aims), sentries while their searchlight works. Present only while the light is on;
+/// its owner derives it every tick, so it is not networked.
+#[derive(Component, Reflect, Debug, Clone, Copy, PartialEq)]
+#[reflect(Component)]
+pub struct LightSource {
+    pub pool_radius: f32,
+    /// World-space unit vector along the cone.
+    pub cone_direction: Vec2,
+    pub cone_range: f32,
+    /// Half opening angle (rad) of the cone.
+    pub cone_half_angle: f32,
 }
 
-impl ShipLight {
-    /// Whether `point` lies in this light's pool or headlight cone (ignoring rocks).
-    pub fn covers(&self, config: &LightConfig, point: Vec2) -> bool {
-        let offset = point - self.position;
+impl LightSource {
+    /// Whether `point` lies in the pool or cone of this light at `origin` (ignoring rocks).
+    pub fn covers(&self, origin: Vec2, point: Vec2) -> bool {
+        let offset = point - origin;
         let distance = offset.length();
-        let in_pool = distance <= config.ship_light_radius;
-        let in_cone = distance <= config.headlight_range
-            && self.direction.angle_to(offset).abs() <= config.headlight_half_angle;
+        let in_pool = distance <= self.pool_radius;
+        let in_cone = distance <= self.cone_range
+            && self.cone_direction.angle_to(offset).abs() <= self.cone_half_angle;
         in_pool || in_cone
     }
 }
@@ -220,25 +263,19 @@ pub fn blocked_by_occluder(
 }
 
 /// Fills the `Sight` of every observer: ships, and hazards that hunt ships. Lights come
-/// from ships only.
+/// from every [`LightSource`]: ships and sentries.
 fn update_sight(
     tick: Res<SimTick>,
     config: Res<LightConfig>,
     spatial: SpatialQuery,
     occluders: Query<&Occluder>,
     targets: Query<(Entity, &Position, Option<&Exposure>), (With<Observable>, Without<ShipInactive>)>,
-    light_sources: Query<(&Position, &ShipInput, &Turret), (With<Ship>, Without<ShipInactive>)>,
+    light_sources: Query<(&Position, &LightSource)>,
     mut observers: Query<(Entity, &Position, &mut Sight, Has<ShipInactive>)>,
 ) {
     let star = Dir2::new(config.star_direction(*tick)).unwrap_or(Dir2::X);
-    let lights: Vec<ShipLight> = light_sources
-        .iter()
-        .filter(|(_, input, _)| input.lights)
-        .map(|(position, _, turret)| ShipLight {
-            position: position.0,
-            direction: turret.direction(),
-        })
-        .collect();
+    let lights: Vec<(Vec2, LightSource)> =
+        light_sources.iter().map(|(position, light)| (position.0, *light)).collect();
     let blocked = |from: Vec2, to: Vec2, ignore: Entity| blocked_by_occluder(&spatial, &occluders, from, to, ignore);
 
     let lit: Vec<(Entity, Vec2, bool)> = targets
@@ -247,12 +284,12 @@ fn update_sight(
             let p = position.0;
             let exposed = exposure.is_some_and(|e| tick.0 < e.until_tick);
             let in_shadow = in_star_shadow(&spatial, &occluders, &config, star, p, target);
-            let by_ship_light = || {
+            let by_light_source = || {
                 lights
                     .iter()
-                    .any(|light| light.covers(&config, p) && !blocked(light.position, p, target))
+                    .any(|(origin, light)| light.covers(*origin, p) && !blocked(*origin, p, target))
             };
-            (target, p, exposed || !in_shadow || by_ship_light())
+            (target, p, exposed || !in_shadow || by_light_source())
         })
         .collect();
 

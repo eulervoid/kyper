@@ -30,6 +30,7 @@ pub mod mine;
 pub mod pickup;
 pub mod rng;
 pub mod seeker;
+pub mod sentry;
 pub mod ship;
 pub mod transport;
 pub mod weapon;
@@ -50,12 +51,13 @@ pub mod prelude {
     pub use crate::weapon::{Projectile, WeaponConfig};
     pub use crate::input::ShipInput;
     pub use crate::item::{Inventory, ItemConfig, ItemKind, ItemUse};
-    pub use crate::light::{Exposure, LightConfig, Observable, Occluder, Sight};
+    pub use crate::light::{Exposure, LightConfig, LightSource, Observable, Occluder, Sight};
     pub use crate::match_loop::{DeathRule, MatchResults, MatchSettings, MatchState, RunningMatch, ShipFate, ShipResult};
     pub use crate::mine::{Mine, MineConfig};
     pub use crate::pickup::{Pickup, PickupConfig};
     pub use crate::rng::SimRng;
     pub use crate::seeker::{Seeker, SeekerConfig};
+    pub use crate::sentry::{Sentry, SentryConfig, SentryMode, SentryMount};
     pub use crate::ship::{Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
     pub use crate::transport::{Banked, BeaconCharge, Transport, TransportConfig, TransportState};
 }
@@ -180,7 +182,7 @@ impl Plugin for SimPlugin {
             canister::plugin,
             transport::plugin,
             // Hazards.
-            (mine::plugin, seeker::plugin, explosion::plugin),
+            (mine::plugin, seeker::plugin, sentry::plugin, explosion::plugin),
             light::plugin,
             ai::plugin,
             arena::plugin,

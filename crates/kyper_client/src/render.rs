@@ -3,8 +3,8 @@
 //! grid so motion is readable.
 //!
 //! Lighting traces the simulation's light model (`crate::lighting`), so the shadows drawn
-//! are the shadows that hide ships. Ships, canisters, mines and seekers the local ship can't
-//! see aren't drawn.
+//! are the shadows that hide ships. Ships, canisters, mines, seekers and sentries the local
+//! ship can't see aren't drawn.
 
 use std::f32::consts::FRAC_PI_2;
 
@@ -52,6 +52,7 @@ pub fn plugin(app: &mut App) {
         .add_observer(add_canister_visuals)
         .add_observer(add_mine_visuals)
         .add_observer(add_seeker_visuals)
+        .add_observer(add_sentry_visuals)
         .add_observer(add_transport_visuals)
         .add_systems(
             Startup,
@@ -78,6 +79,7 @@ pub fn plugin(app: &mut App) {
                 draw_canister_fill,
                 blink_armed_mines,
                 point_seeker_flames,
+                aim_sentries,
                 draw_transports,
                 draw_evac_pointer,
             ),
@@ -93,6 +95,9 @@ struct SolidMaterials {
     mine_light: Handle<StandardMaterial>,
     seeker: Handle<LitMaterial>,
     seeker_flame: Handle<StandardMaterial>,
+    sentry: Handle<LitMaterial>,
+    sentry_head: Handle<LitMaterial>,
+    sentry_lens: Handle<StandardMaterial>,
     transport: Handle<LitMaterial>,
     local_ship: ShipMaterials,
     other_ship: ShipMaterials,
@@ -141,6 +146,14 @@ impl FromWorld for SolidMaterials {
                 unlit: true,
                 ..default()
             }),
+            sentry: lit(world, Color::srgb(0.32, 0.3, 0.34), LinearRgba::BLACK),
+            sentry_head: lit(world, Color::srgb(0.6, 0.3, 0.26), LinearRgba::rgb(0.06, 0.01, 0.0)),
+            sentry_lens: world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
+                base_color: Color::WHITE,
+                emissive: LinearRgba::rgb(12.0, 11.0, 8.0),
+                unlit: true,
+                ..default()
+            }),
             transport: lit(world, Color::srgb(0.55, 0.58, 0.62), LinearRgba::BLACK),
             local_ship: ship(world, Color::srgb(0.3, 0.8, 1.0)),
             other_ship: ship(world, Color::srgb(1.0, 0.4, 0.3)),
@@ -149,7 +162,7 @@ impl FromWorld for SolidMaterials {
 }
 
 /// Faint, additive dust sheet just below the plane. Lit space glows softly, the
-/// asteroids' shadows (and the darkness outside ship lights) stay black, and the stars
+/// asteroids' shadows (and the darkness outside light sources) stay black, and the stars
 /// shine through.
 fn spawn_dust(
     mut commands: Commands,
@@ -372,7 +385,8 @@ fn toggle_reveal_all(keys: Res<ButtonInput<KeyCode>>, mut reveal: ResMut<RevealA
     }
 }
 
-/// Hide inactive ships, and ships, canisters, mines and seekers the local ship can't see.
+/// Hide inactive ships, and ships, canisters, mines, seekers and sentries the local ship
+/// can't see.
 fn apply_sight(
     reveal: Res<RevealAll>,
     local: Option<Single<(Entity, &Sight), With<ViewedShip>>>,
@@ -613,6 +627,71 @@ fn point_seeker_flames(
                 rotation: transform.rotation.inverse() * local.rotation,
                 scale: local.scale,
             };
+        }
+    }
+}
+
+/// The turning head of a sentry: searchlight and gun.
+#[derive(Component)]
+struct SentryHead;
+
+/// The searchlight's lens, lit while the sentry works.
+#[derive(Component)]
+struct SentryLens;
+
+/// A squat base on the rock with a head on top that carries the barrel and the
+/// searchlight. All of it stays hidden with the sentry itself.
+fn add_sentry_visuals(
+    add: On<Add<Sentry>>,
+    config: Res<SentryConfig>,
+    materials: Res<SolidMaterials>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let size = config.half_size * 2.0;
+    let base = meshes.add(Cuboid::new(size.x, size.y, 0.6));
+    let head = meshes.add(Cuboid::new(0.6, 0.5, 0.35));
+    let barrel = meshes.add(Capsule3d::new(0.08, 1.0));
+    let lens = meshes.add(Cylinder::new(0.18, 0.1));
+    commands.entity(add.entity).insert((Mesh3d(base), MeshMaterial3d(materials.sentry.clone()))).with_child((
+        SentryHead,
+        Mesh3d(head),
+        MeshMaterial3d(materials.sentry_head.clone()),
+        Transform::from_xyz(0.0, 0.0, 0.45),
+        children![
+            // Capsules and cylinders are aligned with local Y, the aim.
+            (Mesh3d(barrel), MeshMaterial3d(materials.sentry_head.clone()), Transform::from_xyz(0.14, 0.6, 0.0)),
+            (
+                SentryLens,
+                Mesh3d(lens),
+                MeshMaterial3d(materials.sentry_lens.clone()),
+                Transform::from_xyz(-0.14, 0.27, 0.0),
+            ),
+        ],
+    ));
+}
+
+/// Turn sentry heads to their aim; a dead sentry's lens goes dark.
+fn aim_sentries(
+    sentries: Query<(&Sentry, &Children)>,
+    mut heads: Query<(&mut Transform, &Children), With<SentryHead>>,
+    mut lenses: Query<&mut Visibility, With<SentryLens>>,
+) {
+    for (sentry, children) in &sentries {
+        let aim = match *sentry {
+            Sentry::Active { aim, .. } => Some(aim),
+            Sentry::Dead => None,
+        };
+        for &child in children {
+            let Ok((mut transform, head_children)) = heads.get_mut(child) else { continue };
+            if let Some(aim) = aim {
+                transform.rotation = Quat::from_rotation_z(aim);
+            }
+            for &part in head_children {
+                if let Ok(mut visibility) = lenses.get_mut(part) {
+                    visibility.set_if_neq(if aim.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+                }
+            }
         }
     }
 }

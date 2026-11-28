@@ -188,7 +188,7 @@ fn empty_app() -> App {
     app.update(); // starts the match, which spawns the random field
     let field: Vec<Entity> = app
         .world_mut()
-        .query_filtered::<Entity, Or<(With<Asteroid>, With<Mine>, With<Seeker>)>>()
+        .query_filtered::<Entity, Or<(With<Asteroid>, With<Mine>, With<Seeker>, With<Sentry>, With<avian2d::prelude::FixedJoint>)>>()
         .iter(app.world())
         .collect();
     for e in field {
@@ -1361,4 +1361,143 @@ fn ship_death_drops_items() {
         .collect();
     dropped.sort_by_key(|kind| *kind as u8);
     assert_eq!(dropped, [ItemKind::ShieldCharge, ItemKind::ShieldCharge, ItemKind::RepairKit]);
+}
+
+// --- Sentries --------------------------------------------------------------------------
+
+fn spawn_test_sentry(app: &mut App, rock: Entity, direction: Vec2) -> Entity {
+    use avian2d::prelude::{Position, Rotation};
+    let config = app.world().resource::<SentryConfig>().clone();
+    let rock_position = app.world().get::<Position>(rock).unwrap().0;
+    let rock_rotation = Rot2::from(*app.world().get::<Rotation>(rock).unwrap());
+    let outline = app.world().get::<AsteroidShape>(rock).unwrap().vertices.clone();
+    let sentry = {
+        let mut commands = app.world_mut().commands();
+        kyper_sim::sentry::spawn_sentry(&mut commands, &config, rock, rock_position, rock_rotation, &outline, direction)
+    };
+    app.world_mut().flush();
+    sentry.expect("the rock should have a surface in that direction")
+}
+
+fn sentry_target(app: &App, sentry: Entity) -> Option<Entity> {
+    match app.world().get::<Sentry>(sentry)? {
+        Sentry::Active { mode: SentryMode::Tracking { target, .. }, .. } => Some(*target),
+        Sentry::Active { mode: SentryMode::Sweeping { .. }, .. } | Sentry::Dead => None,
+    }
+}
+
+/// Star towards +X. The sentry stands on top of a rock at the origin and faces +Y. One ship
+/// waits in a rock's star shadow, in the open from the sentry: dark until the sweeping
+/// searchlight finds it. Another, in the open, is hidden from the sentry behind a rock. An
+/// observer out of the sentry's range sees the first ship once the searchlight holds it.
+#[test]
+fn sentry_shoots_a_ship_in_its_light_not_a_dark_one_behind_a_rock() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
+    let mount = spawn_test_asteroid(&mut app, Vec2::ZERO, 4.0);
+    spawn_test_asteroid(&mut app, Vec2::new(16.0, 14.0), 4.0);
+    spawn_test_asteroid(&mut app, Vec2::new(-8.0, 16.0), 3.0);
+    let sentry = spawn_test_sentry(&mut app, mount, Vec2::Y);
+    // Clockwise of the sentry's aim: the sweep starts the other way.
+    let in_shadow = spawn_test_ship(&mut app, Vec2::new(10.0, 14.0));
+    let behind_rock = spawn_test_ship(&mut app, Vec2::new(-12.0, 24.0));
+    let observer = spawn_test_ship(&mut app, Vec2::new(-4.0, 40.0));
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(!sees(&app, observer, in_shadow), "the ship starts in the dark");
+    assert!(!sees(&app, sentry, in_shadow) && !sees(&app, sentry, behind_rock));
+
+    run_until(&mut app, 512, |app| sentry_target(app, sentry).is_some());
+    assert_eq!(sentry_target(&app, sentry), Some(in_shadow), "the searchlight should find the ship in the shadow");
+    app.update();
+    assert!(sees(&app, observer, in_shadow), "the searchlight lights the ship for everyone");
+    assert_eq!(shield(&app, in_shadow), 100.0, "no shot before the lock-on delay");
+
+    run_until(&mut app, 256, |app| shield(app, in_shadow) < 100.0);
+    assert!(shield(&app, in_shadow) < 100.0, "the sentry should hit the ship in its light");
+    assert_eq!(shield(&app, behind_rock), 100.0, "the ship behind the rock should be untouched");
+    assert!(!sees(&app, sentry, behind_rock));
+}
+
+/// The weld holds while the rock is towed (the sentry rides along and keeps working);
+/// breaking the rock kills the sentry.
+#[test]
+fn sentry_rides_its_rock_and_dies_with_it() {
+    use avian2d::prelude::ConstantLinearAcceleration;
+    let mut app = empty_app();
+    let rock = spawn_test_asteroid(&mut app, Vec2::ZERO, 3.0);
+    let sentry = spawn_test_sentry(&mut app, rock, Vec2::X);
+    app.update();
+    assert!(app.world().get::<LightSource>(sentry).is_some(), "a working searchlight is a light");
+    let offset = pos(&app, sentry) - pos(&app, rock);
+    // About as hard as a beam tows a rock this size.
+    app.world_mut().entity_mut(rock).insert(ConstantLinearAcceleration(Vec2::new(0.0, 6.0)));
+    for _ in 0..64 {
+        app.update();
+    }
+    assert!(pos(&app, rock).y > 2.0, "the rock should be towed");
+    let distance = (pos(&app, sentry) - pos(&app, rock)).length();
+    assert!((distance - offset.length()).abs() < 0.1, "the sentry should stay on its rock: {offset} -> {distance}");
+    assert!(matches!(app.world().get::<Sentry>(sentry), Some(Sentry::Active { .. })));
+
+    hit(&mut app, rock, 10_000.0);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(app.world().get_entity(rock).is_err(), "the rock should break");
+    assert_eq!(app.world().get::<Sentry>(sentry), Some(&Sentry::Dead), "breaking its rock kills the sentry");
+    assert!(app.world().get::<LightSource>(sentry).is_none(), "a dead sentry's searchlight is off");
+}
+
+#[test]
+fn world_spawn_puts_sentries_on_rich_rocks() {
+    let mut app = headless_app();
+    app.update();
+    let config = SentryConfig::default();
+    let mut sentries = app.world_mut().query::<&Sentry>();
+    let mounts: Vec<Entity> = sentries
+        .iter(app.world())
+        .map(|sentry| match sentry {
+            Sentry::Active { mount, .. } => mount.asteroid,
+            Sentry::Dead => panic!("sentries start working"),
+        })
+        .collect();
+    assert!(!mounts.is_empty(), "the field should have rich rocks");
+    assert!(mounts.len() <= config.count);
+    for rock in mounts {
+        let reserve = app.world().get::<CrystalDeposit>(rock).unwrap().reserve;
+        assert!(reserve >= config.min_reserve, "a sentry on a poor rock: {reserve}");
+    }
+}
+
+/// The jolt of a hit doesn't snap the weld, so shots wear the sentry down; a steady pull
+/// with the beam tears it off.
+#[test]
+fn sentry_is_shot_down_or_pulled_off() {
+    let mut app = empty_app();
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
+    let shot = spawn_test_sentry(&mut app, rock, Vec2::NEG_Y);
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    let aim = pos(&app, shot);
+    app.world_mut().entity_mut(ship).insert(ShipInput { fire: true, aim, ..default() });
+    let dead = |app: &mut App, sentry| app.world().get::<Sentry>(sentry) == Some(&Sentry::Dead);
+    run_until(&mut app, 128, |app| dead(app, shot));
+    assert!(dead(&mut app, shot), "shots should take the sentry down");
+    assert!(health(&app, shot) <= 0.0, "the shots, not the weld, should end it");
+
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(30.0, 0.0), 3.0);
+    let pulled = spawn_test_sentry(&mut app, rock, Vec2::NEG_X);
+    teleport(&mut app, ship, Vec2::new(18.0, 0.0));
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        beam: true,
+        reel: 1.0,
+        thrust: Vec2::NEG_X,
+        aim: Vec2::X,
+        ..default()
+    });
+    run_until(&mut app, 400, |app| dead(app, pulled));
+    assert!(dead(&mut app, pulled), "pulling hard should tear the sentry off");
+    assert!(health(&app, pulled) > 0.0);
 }

@@ -87,22 +87,34 @@ fn fire_guns(
         let position = forces.position() + barrel * config.muzzle_offset;
         let velocity = forces.linear_velocity() + barrel * config.muzzle_speed;
 
-        commands.spawn((
-            Name::new("Projectile"),
-            Projectile {
-                shooter: entity,
-                expires_tick: tick.0 + config.lifetime_ticks as u64,
-                damage: config.damage,
-            },
-            RigidBody::Kinematic,
-            LinearVelocity(velocity),
-            Position(position),
-            Rotation::radians(Vec2::Y.angle_to(velocity)),
-            Transform::from_translation(position.extend(0.0))
-                .with_rotation(Quat::from_rotation_z(Vec2::Y.angle_to(velocity))),
-        ));
+        spawn_projectile(&mut commands, *tick, &config, entity, position, velocity);
         forces.apply_linear_impulse(-barrel * config.recoil_impulse);
     }
+}
+
+/// A projectile from `shooter`, which it can't hit.
+pub(crate) fn spawn_projectile(
+    commands: &mut Commands,
+    tick: SimTick,
+    config: &WeaponConfig,
+    shooter: Entity,
+    position: Vec2,
+    velocity: Vec2,
+) {
+    let angle = Vec2::Y.angle_to(velocity);
+    commands.spawn((
+        Name::new("Projectile"),
+        Projectile {
+            shooter,
+            expires_tick: tick.0 + config.lifetime_ticks as u64,
+            damage: config.damage,
+        },
+        RigidBody::Kinematic,
+        LinearVelocity(velocity),
+        Position(position),
+        Rotation::radians(angle),
+        Transform::from_translation(position.extend(0.0)).with_rotation(Quat::from_rotation_z(angle)),
+    ));
 }
 
 fn projectile_hits(

@@ -11,11 +11,11 @@ struct LightFieldUniform {
     star_direction: vec2<f32>,
     tan_elevation: f32,
     max_half_height: f32,
-    ship_light_radius: f32,
-    headlight_range: f32,
-    headlight_half_angle: f32,
-    ship_light_count: u32,
-    ship_lights: array<vec4<f32>, 16>,
+    light_source_count: u32,
+    // xy = position, zw = cone direction.
+    light_source_poses: array<vec4<f32>, 24>,
+    // x = pool radius, y = cone range, z = cone half angle.
+    light_source_shapes: array<vec4<f32>, 24>,
 }
 
 struct Occluder {
@@ -199,7 +199,7 @@ fn star_light(point: vec2<f32>, start_height: f32) -> vec2<f32> {
 
 /// Whether an occluder lies between `point` and a light `distance` away in `direction`. An
 /// occluder `point` sits on (an occluder top) doesn't count: its top faces the light.
-fn ship_light_blocked(point: vec2<f32>, direction: vec2<f32>, distance: f32) -> bool {
+fn light_source_blocked(point: vec2<f32>, direction: vec2<f32>, distance: f32) -> bool {
     var leaving_own_occluder = height_at(texel_at(point)) > 0.0;
     var travelled = 0.0;
     for (var i = 0; i < MAX_MARCH_STEPS && travelled < distance; i++) {
@@ -219,29 +219,33 @@ fn ship_light_blocked(point: vec2<f32>, direction: vec2<f32>, distance: f32) -> 
     return false;
 }
 
-/// Light from ship pools and headlight cones. Brightness falls off inside, but never to
+/// Light from the light sources' pools and cones. Brightness falls off inside, but never to
 /// zero: the lit area ends exactly where the sim's does.
-fn ship_light(point: vec2<f32>) -> f32 {
+fn light_sources(point: vec2<f32>) -> f32 {
     var total = 0.0;
-    for (var i = 0u; i < field.ship_light_count; i++) {
-        let light = field.ship_lights[i];
-        let offset = point - light.xy;
+    for (var i = 0u; i < field.light_source_count; i++) {
+        let pose = field.light_source_poses[i];
+        let shape = field.light_source_shapes[i];
+        let pool_radius = shape.x;
+        let cone_range = shape.y;
+        let cone_half_angle = shape.z;
+        let offset = point - pose.xy;
         let distance = length(offset);
         var brightness = 0.0;
-        if distance <= field.ship_light_radius {
-            let falloff = distance / field.ship_light_radius;
+        if distance <= pool_radius {
+            let falloff = distance / pool_radius;
             brightness = 1.0 - 0.6 * falloff * falloff;
         }
-        if distance <= field.headlight_range {
-            let direction = light.zw;
+        if distance <= cone_range {
+            let direction = pose.zw;
             let angle = abs(atan2(direction.x * offset.y - direction.y * offset.x, dot(direction, offset)));
-            if angle <= field.headlight_half_angle {
-                let along = 1.0 - 0.75 * distance / field.headlight_range;
-                let across = mix(0.4, 1.0, 1.0 - angle / field.headlight_half_angle);
+            if angle <= cone_half_angle {
+                let along = 1.0 - 0.75 * distance / cone_range;
+                let across = mix(0.4, 1.0, 1.0 - angle / cone_half_angle);
                 brightness = max(brightness, along * across);
             }
         }
-        if brightness > 0.0 && !ship_light_blocked(point, -offset / max(distance, 1e-6), distance) {
+        if brightness > 0.0 && !light_source_blocked(point, -offset / max(distance, 1e-6), distance) {
             total += brightness;
         }
     }
@@ -256,8 +260,8 @@ fn trace_light(@builtin(global_invocation_id) id: vec3<u32>) {
     let height = height_at(texel);
     let start_height = select(0.0, height + TOP_OFFSET, height > 0.0);
     let star = star_light(point, start_height);
-    let ship = ship_light(point);
+    let sources = light_sources(point);
     let size = vec2<i32>(textureDimensions(light_out));
     let light_texel = ((field.origin_texel + texel) % size + size) % size;
-    textureStore(light_out, light_texel, vec4(star, ship, 1.0));
+    textureStore(light_out, light_texel, vec4(star, sources, 1.0));
 }

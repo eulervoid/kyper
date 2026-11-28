@@ -26,7 +26,7 @@ use bevy_egui::EguiPlugin;
 use bevy_inspector_egui::quick::{ResourceInspectorPlugin, WorldInspectorPlugin};
 use kyper_sim::{
     asteroid::AsteroidFieldConfig,
-    light::{ShipLight, blocked_by_occluder, in_star_shadow},
+    light::{blocked_by_occluder, in_star_shadow},
     pickup::pickup_physics,
     prelude::*,
 };
@@ -213,7 +213,7 @@ const LIGHT_TEST_REACH: f32 = 24.0;
 
 /// Marks points in the plane that the sim considers dark (neither star nor ship light
 /// reaches them), using the sim's own tests. Rendered shadows should line up with them,
-/// except that the renderer leaves out lights of ships the local player can't see.
+/// except that the renderer leaves out lights of things the local player can't see.
 fn draw_light_test(
     mut gizmos: Gizmos,
     tick: Res<SimTick>,
@@ -221,17 +221,11 @@ fn draw_light_test(
     spatial: SpatialQuery,
     occluders: Query<&Occluder>,
     camera: Single<&Transform, With<FollowCamera>>,
-    ships: Query<(&Transform, &Turret, &ShipInput), (With<Ship>, Without<ShipInactive>)>,
+    light_sources: Query<(&Transform, &LightSource)>,
 ) {
     let star = Dir2::new(config.star_direction(*tick)).unwrap_or(Dir2::X);
-    let lights: Vec<ShipLight> = ships
-        .iter()
-        .filter(|(.., input)| input.lights)
-        .map(|(transform, turret, _)| ShipLight {
-            position: transform.translation.truncate(),
-            direction: turret.direction(),
-        })
-        .collect();
+    let lights: Vec<(Vec2, &LightSource)> =
+        light_sources.iter().map(|(transform, light)| (transform.translation.truncate(), light)).collect();
     let center = (camera.translation.truncate() / LIGHT_TEST_SPACING).round() * LIGHT_TEST_SPACING;
     let steps = (LIGHT_TEST_REACH / LIGHT_TEST_SPACING) as i32;
     for y in -steps..=steps {
@@ -243,9 +237,9 @@ fn draw_light_test(
                 continue;
             }
             let lit = !in_star_shadow(&spatial, &occluders, &config, star, point, Entity::PLACEHOLDER)
-                || lights.iter().any(|light| {
-                    light.covers(&config, point)
-                        && !blocked_by_occluder(&spatial, &occluders, light.position, point, Entity::PLACEHOLDER)
+                || lights.iter().any(|(origin, light)| {
+                    light.covers(*origin, point)
+                        && !blocked_by_occluder(&spatial, &occluders, *origin, point, Entity::PLACEHOLDER)
                 });
             if !lit {
                 let mark = point.extend(0.45);

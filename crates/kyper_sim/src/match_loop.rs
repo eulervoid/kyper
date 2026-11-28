@@ -103,6 +103,8 @@ pub(crate) fn plugin(app: &mut App) {
                 crate::mine::scatter_mines.run_if(is_authoritative),
                 // After the mines, which the seekers keep clear of.
                 crate::seeker::scatter_seekers.run_if(is_authoritative),
+                // On the asteroid field's richest rocks.
+                crate::sentry::place_sentries.run_if(is_authoritative),
                 // After the asteroid field, which the ships keep clear of.
                 crate::ai::spawn_ai_ships.run_if(is_authoritative),
             )

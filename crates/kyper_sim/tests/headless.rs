@@ -386,6 +386,7 @@ fn beam_reels_in_small_rock() {
     }
     let gap = pos(&app, rock).distance(pos(&app, ship));
     assert!(gap < 6.0, "rock should be reeled close, gap {gap}");
+    assert_eq!(shield(&app, ship), 100.0, "the catch doesn't hurt its own ship");
     assert!(pos(&app, rock).distance(rock_start) > 3.0, "light rock should move a lot");
 }
 
@@ -1033,28 +1034,153 @@ fn soak_ai_match() {
     println!("loose crystals: {}", loose_units(&mut app));
 }
 
-/// Damage follows the ship's real velocity change: a head-on hit just below
-/// `impact_threshold` is harmless, one above it costs at most what its speed allows.
-#[test]
-fn impact_damage_follows_the_velocity_change() {
-    let shield_after_hit = |speed: f32| {
-        let mut app = empty_app();
-        let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -6.0));
-        spawn_test_asteroid(&mut app, Vec2::new(0.0, 4.0), 4.0);
+// --- Impacts ---------------------------------------------------------------------------
+
+/// `Damage` messages from impacts, collected right after the physics step.
+#[derive(Resource, Default)]
+struct ImpactLog(Vec<kyper_sim::health::Damage>);
+
+fn log_impacts(app: &mut App) {
+    use avian2d::prelude::PhysicsSystems;
+    app.init_resource::<ImpactLog>().add_systems(
+        FixedPostUpdate,
+        (|mut hits: MessageReader<kyper_sim::health::Damage>, mut log: ResMut<ImpactLog>| {
+            log.0.extend(hits.read().copied());
+        })
+        .after(PhysicsSystems::Last),
+    );
+}
+
+fn impacts_on(app: &App, target: Entity) -> Vec<kyper_sim::health::Damage> {
+    app.world().resource::<ImpactLog>().0.iter().filter(|hit| hit.target == target).copied().collect()
+}
+
+fn mass(app: &App, entity: Entity) -> f32 {
+    app.world().get::<avian2d::prelude::ComputedMass>(entity).unwrap().value()
+}
+
+fn set_velocity(app: &mut App, entity: Entity, velocity: Vec2) {
+    app.world_mut().entity_mut(entity).insert(avian2d::prelude::LinearVelocity(velocity));
+}
+
+/// Shield a still ship loses to a rock of `radius` thrown at it at `speed`.
+fn shield_lost_to_rock(radius: f32, speed: f32) -> f32 {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, radius + 4.0), radius);
+    app.update();
+    set_velocity(&mut app, rock, Vec2::new(0.0, -speed));
+    for _ in 0..96 {
         app.update();
-        app.world_mut().entity_mut(ship).insert(avian2d::prelude::LinearVelocity(Vec2::new(0.0, speed)));
-        for _ in 0..192 {
+    }
+    100.0 - shield(&app, ship)
+}
+
+/// The same closing speed hurts more from a heavier body, by the square root of its mass.
+#[test]
+fn heavier_bodies_hit_harder() {
+    let config = ImpactConfig::default();
+    let (small, big) = (shield_lost_to_rock(1.0, 10.0), shield_lost_to_rock(2.0, 10.0));
+    assert!(small > 0.0, "a small rock at 10 m/s hurts");
+    let mut app = empty_app();
+    let small_rock = spawn_test_asteroid(&mut app, Vec2::ZERO, 1.0);
+    let big_rock = spawn_test_asteroid(&mut app, Vec2::new(10.0, 0.0), 2.0);
+    app.update();
+    let expected = (mass(&app, big_rock) / mass(&app, small_rock)).sqrt();
+    assert!((big / small - expected).abs() < 0.1 * expected, "ratio {} should be about {expected}", big / small);
+    assert!(small <= config.damage(10.0, mass(&app, small_rock)) + 1e-3);
+}
+
+/// Flying into a still rock hurts exactly as much as being hit by it at the same speed.
+#[test]
+fn flying_into_a_rock_equals_being_hit_by_it() {
+    let shield_after = |ship_moves: bool| {
+        let mut app = empty_app();
+        // Without drag, so the ship flying in still closes at the full 10 m/s.
+        app.world_mut().resource_mut::<ShipConfig>().linear_damping = 0.0;
+        let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+        let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 6.0), 2.0);
+        app.update();
+        if ship_moves {
+            set_velocity(&mut app, ship, Vec2::new(0.0, 10.0));
+        } else {
+            set_velocity(&mut app, rock, Vec2::new(0.0, -10.0));
+        }
+        for _ in 0..96 {
             app.update();
         }
         shield(&app, ship)
     };
-    let config = ShipConfig::default();
-    assert_eq!(shield_after_hit(4.0), 100.0, "4 m/s is below the threshold");
-    assert_eq!(shield_after_hit(5.5), 100.0, "5.5 m/s is below the threshold");
-    let speed = 10.0;
-    let lost = 100.0 - shield_after_hit(speed);
-    let most = (speed - config.impact_threshold) * config.impact_damage;
-    assert!(lost > 0.5 * most && lost <= most, "10 m/s should cost up to {most} shield, lost {lost}");
+    let (flying, hit) = (shield_after(true), shield_after(false));
+    assert!(flying < 100.0, "the hit should hurt");
+    assert!((flying - hit).abs() < 0.5, "flying in: {flying}, being hit: {hit}");
+}
+
+/// Slow contact and the drifting field deal nothing.
+#[test]
+fn slow_contact_and_the_drifting_field_are_harmless() {
+    assert_eq!(shield_lost_to_rock(4.0, 5.0), 0.0, "5 m/s is below the threshold");
+
+    let mut app = headless_app();
+    log_impacts(&mut app);
+    for _ in 0..64 * 20 {
+        app.update();
+    }
+    let log = &app.world().resource::<ImpactLog>().0;
+    assert!(log.is_empty(), "drifting rocks shouldn't chip each other: {log:?}");
+}
+
+/// A thrown rock sets off a mine and splits an asteroid through the point of impact.
+#[test]
+fn thrown_rocks_set_off_mines_and_split_asteroids() {
+    let mut app = empty_app();
+    log_impacts(&mut app);
+    let mine = spawn_test_mine(&mut app, Vec2::new(-20.0, 0.0));
+    let mine_rock = spawn_test_asteroid(&mut app, Vec2::new(-20.0, -4.0), 1.0);
+    let target = spawn_test_asteroid(&mut app, Vec2::new(20.0, 0.0), 1.5);
+    let thrown = spawn_test_asteroid(&mut app, Vec2::new(20.0, -6.0), 2.5);
+    app.update();
+    set_velocity(&mut app, mine_rock, Vec2::new(0.0, 12.0));
+    set_velocity(&mut app, thrown, Vec2::new(0.0, 14.0));
+    run_until(&mut app, 64, |app| app.world().get_entity(mine).is_err() && app.world().get_entity(target).is_err());
+    assert!(app.world().get_entity(mine).is_err(), "the mine should have gone off");
+    assert!(app.world().get_entity(target).is_err(), "the asteroid should have split");
+
+    let hit = impacts_on(&app, target)[0];
+    assert!(hit.point.y < 0.0 && hit.point.x.abs() > 19.0, "hit on the near side: {:?}", hit.point);
+    assert!(hit.direction.y > 0.9, "pushed along the throw: {:?}", hit.direction);
+    assert_eq!(hit.source, Some(thrown));
+}
+
+/// Hits by a towed rock, and by one released a moment ago, are credited to the ship that
+/// threw it; the record expires a few seconds after release.
+#[test]
+fn hurled_rocks_are_credited_to_the_thrower() {
+    let mut app = empty_app();
+    log_impacts(&mut app);
+    let thrower = spawn_test_ship(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 5.0), 1.0);
+    let victim = spawn_test_ship(&mut app, Vec2::new(0.0, 25.0));
+    app.update();
+    app.world_mut().entity_mut(thrower).insert(ShipInput { beam: true, aim: Vec2::Y, ..default() });
+    app.update();
+    app.update();
+    app.world_mut().entity_mut(thrower).insert(ShipInput::default());
+    app.update();
+    assert!(matches!(app.world().get::<TractorBeam>(thrower), Some(TractorBeam::Idle)), "released");
+    assert_eq!(app.world().get::<ThrownBy>(rock).map(|thrown| thrown.ship), Some(thrower));
+
+    set_velocity(&mut app, rock, Vec2::new(0.0, 15.0));
+    run_until(&mut app, 128, |app| !impacts_on(app, victim).is_empty());
+    let hits = impacts_on(&app, victim);
+    assert!(!hits.is_empty(), "the rock should hit the victim");
+    assert_eq!(hits[0].source, Some(thrower), "credit goes to the thrower");
+
+    let credit_ticks = app.world().resource::<BeamConfig>().throw_credit_ticks;
+    for _ in 0..credit_ticks {
+        app.update();
+    }
+    assert!(app.world().get::<ThrownBy>(rock).is_none(), "the record expires");
 }
 
 // --- Hazards -----------------------------------------------------------------------------

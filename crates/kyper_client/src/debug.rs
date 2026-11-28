@@ -45,6 +45,8 @@ pub fn plugin(app: &mut App) {
             .run_if(input_toggle_active(false, KeyCode::F2)),
         ResourceInspectorPlugin::<BeamConfig>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),
+        ResourceInspectorPlugin::<ImpactConfig>::default()
+            .run_if(input_toggle_active(false, KeyCode::F2)),
         ResourceInspectorPlugin::<AsteroidFieldConfig>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),
         ResourceInspectorPlugin::<CrystalConfig>::default()

@@ -69,7 +69,7 @@ pub(crate) fn plugin(app: &mut App) {
         .add_systems(FixedUpdate, projectile_hits.in_set(SimSet::Projectiles));
 }
 
-fn fire_guns(
+pub(crate) fn fire_guns(
     mut commands: Commands,
     tick: Res<SimTick>,
     config: Res<WeaponConfig>,

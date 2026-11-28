@@ -93,7 +93,11 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<SeekerConfig>()
         .add_systems(
             FixedUpdate,
-            (choose_targets.run_if(is_authoritative), steer_seekers).chain().in_set(SimSet::Control),
+            (choose_targets.run_if(is_authoritative), steer_seekers)
+                .chain()
+                .in_set(SimSet::Control)
+                // Recoil changes the ships' velocity, which steering reads.
+                .after(crate::weapon::fire_guns),
         )
         .add_systems(FixedUpdate, detonate_seekers.in_set(SimSet::Destruction).run_if(is_authoritative));
 }

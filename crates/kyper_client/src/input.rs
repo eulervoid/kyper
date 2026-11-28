@@ -57,6 +57,14 @@ struct Deploy;
 #[action_output(bool)]
 struct Beacon;
 
+#[derive(InputAction)]
+#[action_output(bool)]
+struct UseShieldCharge;
+
+#[derive(InputAction)]
+#[action_output(bool)]
+struct UseRepairKit;
+
 /// Toggles the ship lights (fires once per press).
 #[derive(InputAction)]
 #[action_output(bool)]
@@ -207,6 +215,22 @@ pub fn spawn_local_controller(commands: &mut Commands, device: InputDevice, ship
                     Binding(GamepadButton::West)
                 ]
                 --
+                Action::<UseShieldCharge>::new()
+                ~Down::new(BUTTON_ACTUATION)
+                Bindings [
+                    Binding(KeyCode::Digit1)
+                    --
+                    Binding(GamepadButton::DPadUp)
+                ]
+                --
+                Action::<UseRepairKit>::new()
+                ~Down::new(BUTTON_ACTUATION)
+                Bindings [
+                    Binding(KeyCode::Digit2)
+                    --
+                    Binding(GamepadButton::DPadDown)
+                ]
+                --
                 Action::<ToggleLights>::new()
                 ~Press::new(BUTTON_ACTUATION)
                 Bindings [
@@ -237,6 +261,8 @@ struct ActionQueries<'w, 's> {
     brake: Query<'w, 's, &'static TriggerState, With<Action<Brake>>>,
     deploy: Query<'w, 's, &'static TriggerState, With<Action<Deploy>>>,
     beacon: Query<'w, 's, &'static TriggerState, With<Action<Beacon>>>,
+    use_shield_charge: Query<'w, 's, &'static TriggerState, With<Action<UseShieldCharge>>>,
+    use_repair_kit: Query<'w, 's, &'static TriggerState, With<Action<UseRepairKit>>>,
     toggle_lights: Query<'w, 's, &'static TriggerState, With<Action<ToggleLights>>>,
 }
 
@@ -299,6 +325,15 @@ fn write_ship_input(
         let reel = pressed(ctrl_actions, &actions.reel_in) as i32 as f32
             - pressed(ctrl_actions, &actions.reel_out) as i32 as f32;
 
+        // Both held: the shield charge wins.
+        let use_item = if pressed(ctrl_actions, &actions.use_shield_charge) {
+            Some(ItemKind::ShieldCharge)
+        } else if pressed(ctrl_actions, &actions.use_repair_kit) {
+            Some(ItemKind::RepairKit)
+        } else {
+            None
+        };
+
         let new_input = ShipInput {
             thrust: read(ctrl_actions, &actions.thrust),
             aim,
@@ -309,6 +344,7 @@ fn write_ship_input(
             deploy: pressed(ctrl_actions, &actions.deploy),
             lights: lights.on,
             beacon: pressed(ctrl_actions, &actions.beacon),
+            use_item,
         }
         .sanitized();
         input.set_if_neq(new_input);

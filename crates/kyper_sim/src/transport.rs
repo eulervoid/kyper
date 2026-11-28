@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use crate::arena::ArenaConfig;
 use crate::beam::TractorBeam;
 use crate::canister::{Canister, CanisterState};
-use crate::crystal::{Cargo, CrystalConfig, CrystalPickup, Spill, spawn_pickups};
+use crate::crystal::{Cargo, CrystalConfig, Spill, spawn_crystal_pickups};
+use crate::pickup::{Pickup, PickupConfig};
 use crate::health::{DamageFactor, Destroyed, Health};
 use crate::input::ShipInput;
 use crate::light::Exposure;
@@ -316,7 +317,7 @@ pub(crate) fn dock_callers(
     mut transports: Query<(&mut Transport, &Position, &Rotation)>,
     mut ships: Query<(&Position, &mut Cargo, &TractorBeam), (With<Ship>, Without<ShipInactive>)>,
     canisters: Query<&Canister>,
-    pickups: Query<&CrystalPickup>,
+    pickups: Query<&Pickup>,
 ) {
     for (mut transport, position, rotation) in &mut transports {
         let TransportState::Waiting { .. } = transport.state else {
@@ -347,6 +348,7 @@ fn shoot_down_transports(
     mut commands: Commands,
     tick: Res<SimTick>,
     mut rng: ResMut<SimRng>,
+    pickup_config: Res<PickupConfig>,
     crystal_config: Res<CrystalConfig>,
     ship_config: Res<ShipConfig>,
     settings: Res<MatchSettings>,
@@ -359,7 +361,7 @@ fn shoot_down_transports(
         };
         match transport.state {
             TransportState::Departing { load } => {
-                spawn_pickups(&mut commands, &mut rng, &crystal_config, Spill {
+                spawn_crystal_pickups(&mut commands, &mut rng, &pickup_config, &crystal_config, Spill {
                     units: load,
                     origin: position.0,
                     velocity: velocity.0,
@@ -376,13 +378,14 @@ fn shoot_down_transports(
     }
 }
 
-/// Crystals contained in a canister or pickup (0 for anything else). Cuts a canister's
+/// Crystals contained in a canister or crystal pickup (0 for anything else: items don't
+/// bank). Cuts a canister's
 /// weld, since the caller is about to despawn it.
 fn loot_units(
     commands: &mut Commands,
     entity: Entity,
     canisters: &Query<&Canister>,
-    pickups: &Query<&CrystalPickup>,
+    pickups: &Query<&Pickup>,
 ) -> u32 {
     if let Ok(canister) = canisters.get(entity) {
         if let CanisterState::Extracting { joint, .. } = canister.state
@@ -392,5 +395,8 @@ fn loot_units(
         }
         return canister.units.floor() as u32;
     }
-    pickups.get(entity).map(|pickup| pickup.units).unwrap_or(0)
+    match pickups.get(entity).cloned() {
+        Ok(Pickup::Crystals { units }) => units,
+        Ok(Pickup::Item(_)) | Err(_) => 0,
+    }
 }

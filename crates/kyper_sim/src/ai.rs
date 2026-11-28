@@ -12,7 +12,9 @@ use rand::RngExt;
 
 use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidShape};
-use crate::crystal::{Cargo, CrystalDeposit, CrystalPickup};
+use crate::crystal::{Cargo, CrystalDeposit};
+use crate::item::{Inventory, ItemConfig};
+use crate::pickup::Pickup;
 use crate::input::ShipInput;
 use crate::light::Sight;
 use crate::match_loop::MatchSettings;
@@ -141,13 +143,14 @@ fn choose_goals(
     config: Res<AiConfig>,
     arena: Res<ArenaConfig>,
     mut rng: ResMut<SimRng>,
-    mut pilots: Query<(Entity, &mut AiPilot, &Position, &Cargo, &Sight), Without<ShipInactive>>,
+    item_config: Res<ItemConfig>,
+    mut pilots: Query<(Entity, &mut AiPilot, &Position, &Cargo, &Inventory, &Sight), Without<ShipInactive>>,
     ships: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
     transports: Query<(Entity, &Transport)>,
-    pickups: Query<(Entity, &Position), With<CrystalPickup>>,
+    pickups: Query<(Entity, &Position, &Pickup)>,
     asteroids: Query<(Entity, &Position, &CrystalDeposit), With<Asteroid>>,
 ) {
-    for (ship, mut pilot, position, cargo, sight) in &mut pilots {
+    for (ship, mut pilot, position, cargo, inventory, sight) in &mut pilots {
         if tick.0 < pilot.next_think_tick {
             continue;
         }
@@ -176,8 +179,13 @@ fn choose_goals(
             },
             Some(_) => None,
         };
-        let pickup = nearest(&mut pickups.iter().map(|(e, p)| (e, p.0)))
-            .filter(|(_, distance)| *distance <= config.collect_range && cargo.free() > 0);
+        let pickup = nearest(
+            &mut pickups
+                .iter()
+                .filter(|(.., pickup)| pickup.fits(cargo, inventory, &item_config))
+                .map(|(e, p, _)| (e, p.0)),
+        )
+        .filter(|(_, distance)| *distance <= config.collect_range);
         let rock = nearest(
             &mut asteroids
                 .iter()

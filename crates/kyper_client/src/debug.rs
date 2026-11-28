@@ -1,5 +1,6 @@
 //! Debug tooling. F1: world inspector, F2: tuning, F3: physics gizmos, F4: reveal all
-//! (see `render`), F5: the sim's light test (to check the rendered lighting against it).
+//! (see `render`), F5: the sim's light test (to check the rendered lighting against it),
+//! F6: drop a shield charge and a repair kit next to the viewed ship.
 //!
 //! `KYPER_SCREENSHOT=<file.png>` saves a screenshot after a few seconds and exits
 //! (to check visuals without looking at the window). `KYPER_SCREENSHOT_SECS` sets the delay.
@@ -26,10 +27,11 @@ use bevy_inspector_egui::quick::{ResourceInspectorPlugin, WorldInspectorPlugin};
 use kyper_sim::{
     asteroid::AsteroidFieldConfig,
     light::{ShipLight, blocked_by_occluder, in_star_shadow},
+    pickup::pickup_physics,
     prelude::*,
 };
 
-use crate::GameState;
+use crate::{GameState, ViewedShip};
 use crate::camera::FollowCamera;
 use crate::roster::{InputDevice, Roster};
 
@@ -51,12 +53,14 @@ pub fn plugin(app: &mut App) {
             .run_if(input_toggle_active(false, KeyCode::F2)),
         ResourceInspectorPlugin::<LightConfig>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),
+        ResourceInspectorPlugin::<ItemConfig>::default()
+            .run_if(input_toggle_active(false, KeyCode::F2)),
         PhysicsDebugPlugin,
     ))
     .add_systems(Startup, |mut store: ResMut<GizmoConfigStore>| {
         store.config_mut::<PhysicsGizmos>().0.enabled = false;
     })
-    .add_systems(Update, (toggle_physics_gizmos, log_gamepads))
+    .add_systems(Update, (toggle_physics_gizmos, log_gamepads, drop_items.run_if(in_state(GameState::Match))))
     .add_systems(PostStartup, render_offscreen_for_screenshot)
     .add_systems(Update, screenshot_and_exit.run_if(resource_exists::<ScreenshotRequest>))
     .add_systems(OnEnter(GameState::Lobby), quickstart)
@@ -109,6 +113,30 @@ fn quickstart(
     roster.join(InputDevice::KeyboardMouse);
     settings.ai_count = roster.ai_count();
     next_state.set(GameState::Match);
+}
+
+/// Items come from salvage later; until then, F6 drops them for testing.
+fn drop_items(
+    keys: Res<ButtonInput<KeyCode>>,
+    config: Res<PickupConfig>,
+    ship: Option<Single<&Position, (With<ViewedShip>, Without<ShipInactive>)>>,
+    mut commands: Commands,
+) {
+    let Some(ship) = ship else { return };
+    if !keys.just_pressed(KeyCode::F6) {
+        return;
+    }
+    for (kind, offset) in [(ItemKind::ShieldCharge, Vec2::new(-1.5, 3.0)), (ItemKind::RepairKit, Vec2::new(1.5, 3.0))] {
+        let position = ship.0 + offset;
+        commands.spawn((
+            Name::new("Item"),
+            Pickup::Item(kind),
+            pickup_physics(&config),
+            Position(position),
+            Rotation::IDENTITY,
+            Transform::from_translation(position.extend(0.0)),
+        ));
+    }
 }
 
 fn toggle_physics_gizmos(keys: Res<ButtonInput<KeyCode>>, mut store: ResMut<GizmoConfigStore>) {

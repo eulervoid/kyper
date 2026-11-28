@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::match_loop::MatchState;
 use crate::asteroid::Asteroid;
-use crate::crystal::{CrystalConfig, CrystalDeposit, Spill, spawn_pickups};
+use crate::crystal::{CrystalConfig, CrystalDeposit, Spill, spawn_crystal_pickups};
+use crate::pickup::PickupConfig;
 use crate::health::{Destroyed, Health};
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::rng::SimRng;
@@ -225,6 +226,7 @@ fn extract(
 fn burst_destroyed_canisters(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
+    pickup_config: Res<PickupConfig>,
     crystal_config: Res<CrystalConfig>,
     mut destroyed: MessageReader<Destroyed>,
     canisters: Query<(&Canister, &Position, &LinearVelocity)>,
@@ -238,7 +240,7 @@ fn burst_destroyed_canisters(
         {
             joint.despawn();
         }
-        spawn_pickups(&mut commands, &mut rng, &crystal_config, Spill {
+        spawn_crystal_pickups(&mut commands, &mut rng, &pickup_config, &crystal_config, Spill {
             units: canister.units.floor() as u32,
             origin: position.0,
             velocity: velocity.0,

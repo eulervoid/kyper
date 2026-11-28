@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_physics};
 use kyper_sim::prelude::*;
 use kyper_sim::canister::canister_physics;
-use kyper_sim::crystal::pickup_physics;
+use kyper_sim::pickup::pickup_physics;
 use kyper_sim::mine::mine_physics;
 use kyper_sim::seeker::seeker_physics;
 use kyper_sim::ship::ship_physics;
@@ -138,9 +138,9 @@ fn asteroid_blueprint(
 }
 
 fn pickup_blueprint(
-    trigger: On<Add<CrystalPickup>>,
+    trigger: On<Add<Pickup>>,
     without_body: Query<(), Without<RigidBody>>,
-    config: Res<CrystalConfig>,
+    config: Res<PickupConfig>,
     mut commands: Commands,
 ) {
     if without_body.contains(trigger.entity) {

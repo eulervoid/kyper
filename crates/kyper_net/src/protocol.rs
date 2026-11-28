@@ -1,0 +1,67 @@
+//! Network protocol: which components replicate/predict, and the input type.
+
+use bevy::prelude::*;
+use kyper_sim::{
+    beam::TractorBeam,
+    input::{PreviousShipInput, ShipInput},
+    prelude::*,
+    weapon::Gun,
+};
+use lightyear::prelude::input::native::InputPlugin;
+use lightyear::prelude::input::InputConfig;
+use lightyear::prelude::*;
+use serde::{Deserialize, Serialize};
+
+/// Which client owns a ship.
+#[derive(Component, Serialize, Deserialize, Clone, Debug, PartialEq, Reflect)]
+pub struct PlayerId(pub PeerId);
+
+pub struct ProtocolPlugin;
+
+/// Roll back on a different beam state/target or a noticeably different rope length;
+/// tension is visual only.
+fn beam_should_rollback(confirmed: &TractorBeam, predicted: &TractorBeam) -> bool {
+    match (confirmed, predicted) {
+        (
+            TractorBeam::Attached { target: t1, length: l1, local_anchor: a1, .. },
+            TractorBeam::Attached { target: t2, length: l2, local_anchor: a2, .. },
+        ) => t1 != t2 || (l1 - l2).abs() > 0.05 || a1.distance(*a2) > 0.05,
+        (TractorBeam::Searching { .. }, TractorBeam::Searching { .. }) => false,
+        _ => std::mem::discriminant(confirmed) != std::mem::discriminant(predicted),
+    }
+}
+
+impl Plugin for ProtocolPlugin {
+    fn build(&self, app: &mut App) {
+        // Inputs: our own `ShipInput` struct, rebroadcast so clients can predict other ships.
+        app.add_plugins(InputPlugin::<ShipInput> {
+            config: InputConfig {
+                rebroadcast_inputs: true,
+                ..default()
+            },
+        });
+
+        app.component::<Name>().replicate();
+        app.component::<PlayerId>().replicate();
+        app.component::<Ship>().replicate();
+        app.component::<Asteroid>().replicate();
+        app.component::<AsteroidShape>().replicate();
+
+        // Simulation state that changes during predicted ticks must be predicted
+        // (rolled back) too, or replays start from the wrong state.
+        // Float state gets a tolerance: exact float equality between two machines would
+        // trigger a rollback nearly every tick.
+        app.component::<Health>()
+            .replicate()
+            .predict()
+            .with_rollback_condition(|a: &Health, b: &Health| (a.current - b.current).abs() > 0.5);
+        app.component::<Gun>().replicate().predict();
+        app.component::<PreviousShipInput>().replicate().predict();
+        app.component::<TractorBeam>()
+            .replicate()
+            .predict()
+            .with_rollback_condition(beam_should_rollback);
+        app.component::<ShipDestroyed>().replicate().predict();
+        // Position, Rotation, LinearVelocity, AngularVelocity: LightyearAvianPlugin.
+    }
+}

@@ -1,0 +1,59 @@
+//! Setup shared by server and client: protocol, physics integration, sim glue.
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::time::Duration;
+
+use bevy::prelude::*;
+use kyper_sim::{TICK_HZ, prelude::*};
+use lightyear::avian2d::plugin::LightyearAvianPlugin;
+use lightyear::prelude::input::native::ActionState;
+use lightyear::prelude::*;
+
+use crate::protocol::ProtocolPlugin;
+
+pub const SERVER_PORT: u16 = 5888;
+pub const SERVER_ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), SERVER_PORT);
+pub const PROTOCOL_ID: u64 = 0x6b79_7065_72;
+/// Dev-only key. A real deployment must generate and keep this secret.
+pub const PRIVATE_KEY: [u8; 32] = [0; 32];
+
+pub fn tick_duration() -> Duration {
+    Duration::from_secs_f64(1.0 / TICK_HZ)
+}
+
+/// Add after `ClientPlugins`/`ServerPlugins`.
+pub struct NetSharedPlugin {
+    pub is_server: bool,
+}
+
+impl Plugin for NetSharedPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(ProtocolPlugin)
+            .add_plugins(LightyearAvianPlugin::default())
+            .add_plugins(SimPlugin {
+                networked: true,
+                spawn_world: self.is_server,
+                ..default()
+            })
+            .add_systems(
+                FixedUpdate,
+                (sync_sim_tick, apply_network_inputs).before(SimSet::Input),
+            );
+    }
+}
+
+/// Drive `SimTick` from lightyear's timeline so it rewinds correctly during rollback.
+/// Lightyear ticks are u32 and wrap; unwrap them relative to the previous value.
+fn sync_sim_tick(timeline: Res<LocalTimeline>, mut tick: ResMut<SimTick>) {
+    let raw = timeline.tick().0;
+    let delta = raw.wrapping_sub(tick.0 as u32) as i32 as i64;
+    tick.0 = (tick.0 as i64 + delta).max(0) as u64;
+}
+
+/// Lightyear restores `ActionState<ShipInput>` for each (re)simulated tick; the sim reads
+/// the plain `ShipInput` component.
+fn apply_network_inputs(mut ships: Query<(&ActionState<ShipInput>, &mut ShipInput)>) {
+    for (action, mut input) in &mut ships {
+        input.set_if_neq(action.0);
+    }
+}

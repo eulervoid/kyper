@@ -1,5 +1,6 @@
 use avian2d::prelude::*;
 use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::health::{Damage, Destroyed, Health};
 use crate::input::{PreviousShipInput, ShipInput};
@@ -9,17 +10,19 @@ use crate::weapon::Gun;
 use crate::{SimSet, SimTick, arena::ArenaConfig};
 
 /// A player- or AI-controlled ship. Local forward is `+Y`.
-#[derive(Component, Reflect, Debug, Default)]
+#[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[require(ShipInput, PreviousShipInput, Gun, TractorBeam)]
 pub struct Ship;
 
 /// Present while a ship is destroyed and waiting to respawn. The entity is kept (so
 /// controllers, cameras and network ids stay valid); physics is disabled meanwhile.
-#[derive(Component, Reflect, Debug)]
+#[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub struct ShipDestroyed {
     pub respawn_tick: u64,
+    /// Where the ship died.
+    pub died_at: Vec2,
 }
 
 /// Flight tuning, shared by all ships for now. Editable live in the debug inspector.
@@ -84,7 +87,9 @@ pub(crate) fn plugin(app: &mut App) {
         .add_systems(
             FixedUpdate,
             (destroy_ships, respawn_ships).chain().in_set(SimSet::Destruction),
-        );
+        )
+        .add_observer(disable_destroyed_physics)
+        .add_observer(enable_respawned_physics);
 }
 
 /// Spawn a ship with physics. Visuals and controls are added by the client.
@@ -93,16 +98,26 @@ pub fn spawn_ship(commands: &mut Commands, config: &ShipConfig, position: Vec2) 
         .spawn((
             Name::new("Ship"),
             Ship,
-            RigidBody::Dynamic,
-            Collider::triangle(SHIP_HULL[0], SHIP_HULL[1], SHIP_HULL[2]),
-            ColliderDensity(config.density),
-            LinearDamping(config.linear_damping),
-            AngularDamping(config.angular_damping),
-            SleepingDisabled,
+            ship_physics(config),
             Health::new(config.max_health),
+            Position(position),
+            Rotation::IDENTITY,
             Transform::from_translation(position.extend(0.0)),
         ))
         .id()
+}
+
+/// Physics components of a ship that are constant and therefore not networked. Network
+/// clients add these to replicated ships ("blueprint" pattern).
+pub fn ship_physics(config: &ShipConfig) -> impl Bundle + use<> {
+    (
+        RigidBody::Dynamic,
+        Collider::triangle(SHIP_HULL[0], SHIP_HULL[1], SHIP_HULL[2]),
+        ColliderDensity(config.density),
+        LinearDamping(config.linear_damping),
+        AngularDamping(config.angular_damping),
+        SleepingDisabled,
+    )
 }
 
 fn apply_damping_config(
@@ -165,32 +180,34 @@ fn destroy_ships(
     mut destroyed: MessageReader<Destroyed>,
     tick: Res<SimTick>,
     config: Res<ShipConfig>,
-    mut ships: Query<(&mut LinearVelocity, &mut AngularVelocity), With<Ship>>,
+    mut ships: Query<(&Position, &mut LinearVelocity, &mut AngularVelocity), With<Ship>>,
 ) {
     for event in destroyed.read() {
-        let Ok((mut lin, mut ang)) = ships.get_mut(event.entity) else {
+        let Ok((position, mut lin, mut ang)) = ships.get_mut(event.entity) else {
             continue;
         };
         lin.0 = Vec2::ZERO;
         ang.0 = 0.0;
-        commands.entity(event.entity).insert((
-            ShipDestroyed {
-                respawn_tick: tick.0 + config.respawn_ticks as u64,
-            },
-            RigidBodyDisabled,
-            ColliderDisabled,
-        ));
+        commands.entity(event.entity).insert(ShipDestroyed {
+            respawn_tick: tick.0 + config.respawn_ticks as u64,
+            died_at: position.0,
+        });
     }
 }
 
 fn respawn_ships(
     mut commands: Commands,
     tick: Res<SimTick>,
+    mode: Res<crate::SimMode>,
     mut rng: ResMut<SimRng>,
     arena: Res<ArenaConfig>,
     spatial: SpatialQuery,
     mut ships: Query<(Entity, &ShipDestroyed, &mut Health)>,
 ) {
+    // Respawning is authoritative: network clients wait for the server's decision.
+    if !mode.spawn_world {
+        return;
+    }
     for (entity, destroyed, mut health) in &mut ships {
         if tick.0 < destroyed.respawn_tick {
             continue;
@@ -200,7 +217,7 @@ fn respawn_ships(
         // Position/Rotation are written via commands: SpatialQuery already reads them.
         commands
             .entity(entity)
-            .remove::<(ShipDestroyed, RigidBodyDisabled, ColliderDisabled)>()
+            .remove::<ShipDestroyed>()
             .insert((
                 Position(spawn),
                 Rotation::IDENTITY,
@@ -250,5 +267,19 @@ fn impact_damage(
                 source: Some(other),
             });
         }
+    }
+}
+
+/// Physics follows the `ShipDestroyed` marker (also when the netcode adds or removes it
+/// during replication or rollback).
+fn disable_destroyed_physics(trigger: On<Add<ShipDestroyed>>, mut commands: Commands) {
+    commands
+        .entity(trigger.entity)
+        .insert((RigidBodyDisabled, ColliderDisabled));
+}
+
+fn enable_respawned_physics(trigger: On<Remove<ShipDestroyed>>, mut commands: Commands) {
+    if let Ok(mut entity) = commands.get_entity(trigger.entity) {
+        entity.remove::<(RigidBodyDisabled, ColliderDisabled)>();
     }
 }

@@ -11,7 +11,8 @@
 use std::f32::consts::TAU;
 
 use avian2d::prelude::*;
-use bevy::prelude::*;
+use bevy::{ecs::entity::MapEntities, prelude::*};
+use serde::{Deserialize, Serialize};
 
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::ship::{Ship, ShipDestroyed};
@@ -51,8 +52,9 @@ impl Default for BeamConfig {
 }
 
 /// Beam state of a ship.
-#[derive(Component, Reflect, Debug, Default, Clone, Copy, PartialEq)]
+#[derive(Component, Reflect, Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
+#[component(map_entities)]
 pub enum TractorBeam {
     #[default]
     Idle,
@@ -69,6 +71,15 @@ pub enum TractorBeam {
     },
     /// The beam snapped or its target vanished. Waits for the button to be released.
     Broken,
+}
+
+/// The beam target is an entity reference, which differs between server and client worlds.
+impl MapEntities for TractorBeam {
+    fn map_entities<M: EntityMapper>(&mut self, mapper: &mut M) {
+        if let TractorBeam::Attached { target, .. } = self {
+            *target = mapper.get_mapped(*target);
+        }
+    }
 }
 
 impl TractorBeam {

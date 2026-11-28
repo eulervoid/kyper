@@ -1,0 +1,27 @@
+[package]
+name = "kyper_net"
+description = "Networking (lightyear). Currently: milestone 5 netcode spike (headless server + scripted clients)."
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "kyper_net"
+path = "src/main.rs"
+
+[dependencies]
+kyper_sim.workspace = true
+bevy = { workspace = true, features = ["std", "bevy_log", "bevy_state", "multi_threaded", "serialize"] }
+avian2d.workspace = true
+serde.workspace = true
+lightyear = { workspace = true, features = [
+    "std",
+    "client",
+    "server",
+    "replication",
+    "prediction",
+    "interpolation",
+    "avian2d",
+    "input_native",
+    "netcode",
+    "udp",
+] }

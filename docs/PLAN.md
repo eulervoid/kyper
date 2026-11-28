@@ -36,12 +36,12 @@ The first prototype has minimal graphics. It focuses on mechanics, physics and c
   - No iteration over unordered collections where the order affects the outcome.
 - **Version pinning:** choose the Bevy version that **lightyear** supports, not necessarily the newest Bevy, and the matching Avian version. Use lightyear's Avian integration when networking arrives.
 
-### 2.3 Netcode strategy (later)
-- Server-authoritative.
-- **Predicted** on each client: own ship, own projectiles, and anything the player is touching or towing.
-- **Interpolated:** everything else.
+### 2.3 Netcode strategy
+- Server-authoritative (lightyear 0.31, `LightyearAvianPlugin` in Position mode).
+- **Predicted** on every client: all ships and asteroids (lightyear's recommended setup for interacting physics bodies). Other ships are predicted from rebroadcast inputs. This removes the predicted/interpolated handover when towing.
+- **Interpolated:** may come back later for far-away bodies if prediction cost becomes a problem.
 - **Interest management:** the server only replicates entities the player can perceive (see §7). Hidden ships are never sent, so wallhacks have nothing to show. This also saves bandwidth.
-- **Main risk:** tractor-beam joints between a predicted ship and a body that was interpolated. When grabbed, the body must switch to predicted on the grabbing client. This gets prototyped early (Milestone 5).
+- **Main risk (resolved in Milestone 5):** towing between a predicted ship and an interpolated body. Predicting everything sidesteps it; see §9.1 for measurements.
 - **Target scale:** 16–32 players per match with prediction limited to nearby entities and interest management. Split-screen supports at most 2 local players; anything more goes over the network.
 
 ### 2.4 Arena
@@ -198,12 +198,30 @@ Actions that reveal you (temporarily or while active): firing, strong thrust, us
 | 2 | **Flight** | Twin-stick controls (gamepad + keyboard/mouse), damping, brake, follow camera, convex asteroids of varied mass, arena bounds. Tune feel. |
 | 3 | **Gun & destruction** | Projectiles, recoil, health, respawn, asteroid splitting, debris cleanup. |
 | 4 | **Tractor beam** | Raycast, joint attach, reel in/out, strength limit, release, beam visual. Heavy tuning. |
-| 5 | **Networking test** | Minimal lightyear setup: 2 clients, predicted own ship, towing a body (predicted/interpolated handover). Confirms the main risk before building more. |
+| 5 | **Networking test** ✅ | Minimal lightyear setup: 2 clients, predicted own ship, towing a body (predicted/interpolated handover). Confirms the main risk before building more. Results in §9.1. |
 | 6 | **Resources** | Crystal growth, knocking crystals off, pickups, cargo, drop on death, break-apart yields, extractor and canister. |
 | 7 | **Black holes** | Open/close schedule, banking, mild gravity, end of run. |
 | 8 | **Light & visibility** | Star (optionally moving), ship lights, shadow polygons, visibility rule, rendering only what the player can see. |
 | 9 | **AI ships** | Basic behaviour that respects visibility. |
 | 10 | **Match loop & multiplayer** | Match timer and scoring, respawn/permadeath setting, split-screen (max 2 local players), then full lightyear networking with interest management. |
+
+### 9.1 Milestone 5 results (netcode spike)
+`cargo run -p kyper_net -- report <secs> <latency_ms>` runs a headless server and two scripted clients over UDP on localhost (client 1 grabs, reels in and tows a rock; client 2 flies circles) and compares client positions against the server at the same tick. 20 s runs:
+
+| Latency (one way, 20% jitter, 2% loss) | Own ship error p95 | Other ship error p95 | Towed rock error | Rollbacks per client |
+|---|---|---|---|---|
+| 0 ms | ≤ 0.2 m (one client 1.2 m, see below) | ≤ 1.8 m | 0 m | 380–1460 |
+| 60 ms | ≤ 0.5 m | 2.8–3.4 m | 0 m | 880–1340 (≈ 5–7k resimulated ticks) |
+
+Findings:
+- Towing works under prediction: the towed rock matches the server exactly.
+- Other ships are off by a few metres at 60 ms. That's expected, because their inputs arrive late and the last known input is extrapolated. Visual correction smoothing will hide most of it.
+- Rollbacks are frequent: about one per 1–2 ticks at 60 ms. That's fine for 2 players and 60 rocks, but cost has to be watched as the world grows. Next levers: rollback tolerances, predicting only nearby bodies, and input delay.
+- Decisions that must not diverge are authoritative-only (`SimPlugin::spawn_world`): world spawning and respawn location. Predicting the respawn with a client-side RNG caused 100+ m errors.
+- Float state needs rollback tolerances (`Health`, `TractorBeam` length); exact equality caused constant rollbacks.
+- Physics enable/disable follows the `ShipDestroyed` marker through observers, so it stays correct when the netcode adds or removes the marker during replication or rollback.
+
+Open for Milestone 10: pre-spawned predicted projectiles, client-side asteroid splitting (prediction vs. server despawn), damage/destroy messages re-emitted during rollback, `SimRng` use in predicted systems, and a rendered networked client.
 
 ### Later / backlog
 - Match velocity with a target body.

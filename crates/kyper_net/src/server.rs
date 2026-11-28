@@ -1,0 +1,96 @@
+//! Headless authoritative server.
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::time::Duration;
+
+use avian2d::prelude::*;
+use bevy::prelude::*;
+use kyper_sim::prelude::*;
+use lightyear::prelude::server::*;
+use lightyear::prelude::*;
+
+use crate::protocol::PlayerId;
+use crate::shared::{self, NetSharedPlugin};
+use crate::spike;
+
+pub fn build_app(app: &mut App) {
+    app.add_plugins(ServerPlugins {
+        tick_duration: shared::tick_duration(),
+    })
+    .add_plugins(NetSharedPlugin { is_server: true })
+    // Replication send rate.
+    .insert_resource(ReplicationMetadata::new(Duration::from_millis(50)))
+    .add_systems(Startup, start_server)
+    .add_observer(on_new_link)
+    .add_observer(on_client_connected)
+    .add_observer(replicate_asteroids)
+    .add_systems(FixedPostUpdate, spike::log_state::<true>.after(PhysicsSystems::Last))
+    .add_observer(log_death);
+}
+
+fn start_server(mut commands: Commands) {
+    let addr = SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), shared::SERVER_PORT);
+    let server = commands
+        .spawn((
+            Name::new("Server"),
+            NetcodeServer::new(NetcodeConfig {
+                protocol_id: shared::PROTOCOL_ID,
+                private_key: shared::PRIVATE_KEY,
+                ..default()
+            }),
+            LocalAddr(addr),
+            ServerUdpIo,
+        ))
+        .id();
+    commands.trigger(Start { entity: server });
+    info!("server listening on {addr}");
+}
+
+/// A new link (not yet authenticated): enable replication towards it.
+fn on_new_link(trigger: On<Add<LinkOf>>, mut commands: Commands) {
+    commands.entity(trigger.entity).insert(ReplicationSender);
+}
+
+/// A client finished connecting: give it a ship.
+fn on_client_connected(
+    trigger: On<Add<Connected>>,
+    clients: Query<&RemoteId, With<ClientOf>>,
+    config: Res<ShipConfig>,
+    mut commands: Commands,
+) {
+    let Ok(remote) = clients.get(trigger.entity) else {
+        return;
+    };
+    let slot = remote.0.to_bits() as f32;
+    let position = Vec2::new(-8.0 + slot * 6.0, 0.0);
+    let ship = spawn_ship(&mut commands, &config, position);
+    commands.entity(ship).insert((
+        PlayerId(remote.0),
+        Replicate::to_clients(NetworkTarget::All),
+        // Predict all bodies on all clients so contacts and tows exist in every world
+        // (lightyear's recommended setup for interacting physics bodies).
+        PredictionTarget::to_clients(NetworkTarget::All),
+        ControlledBy {
+            owner: trigger.entity,
+            lifetime: default(),
+        },
+    ));
+    info!("client {:?} connected, ship {ship}", remote.0);
+}
+
+fn log_death(
+    trigger: On<Add<ShipDestroyed>>,
+    tick: Res<SimTick>,
+    ships: Query<&PlayerId>,
+) {
+    if let Ok(player) = ships.get(trigger.entity) {
+        println!("D {} {}", tick.0, player.0.to_bits());
+    }
+}
+
+fn replicate_asteroids(trigger: On<Add<Asteroid>>, mut commands: Commands) {
+    commands.entity(trigger.entity).insert((
+        Replicate::to_clients(NetworkTarget::All),
+        PredictionTarget::to_clients(NetworkTarget::All),
+    ));
+}

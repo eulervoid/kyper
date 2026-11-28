@@ -2,6 +2,7 @@ use std::f32::consts::TAU;
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
 use rand::RngExt;
 
 use crate::SimSet;
@@ -10,14 +11,14 @@ use crate::geometry::{clip_half_plane, convex_hull, polygon_area, polygon_centro
 use crate::health::{Destroyed, Health};
 use crate::rng::SimRng;
 
-#[derive(Component, Reflect, Debug, Default)]
+#[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[require(AsteroidShape)]
 pub struct Asteroid;
 
 /// Convex outline in local space, counter-clockwise, centred on the centroid.
 /// The collider and the render mesh are both built from this.
-#[derive(Component, Reflect, Debug, Default, Clone)]
+#[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub struct AsteroidShape {
     pub vertices: Vec<Vec2>,
@@ -92,18 +93,23 @@ pub fn asteroid_bundle(
     rotation: f32,
 ) -> impl Bundle {
     let health = Health::new((polygon_area(&outline) * config.health_per_area).max(1.0));
-    let collider = Collider::convex_hull(&outline)
-        .unwrap_or_else(|| Collider::circle(0.5));
     (
         Name::new("Asteroid"),
         Asteroid,
+        asteroid_physics(&outline, config),
         AsteroidShape { vertices: outline },
         health,
-        RigidBody::Dynamic,
-        collider,
-        ColliderDensity(config.density),
+        Position(position),
+        Rotation::radians(rotation),
         Transform::from_translation(position.extend(0.0)).with_rotation(Quat::from_rotation_z(rotation)),
     )
+}
+
+/// Constant physics components of an asteroid, derived from its outline. Network clients
+/// add these to replicated asteroids ("blueprint" pattern).
+pub fn asteroid_physics(outline: &[Vec2], config: &AsteroidFieldConfig) -> impl Bundle + use<> {
+    let collider = Collider::convex_hull(outline).unwrap_or_else(|| Collider::circle(0.5));
+    (RigidBody::Dynamic, collider, ColliderDensity(config.density))
 }
 
 fn spawn_asteroid_field(
@@ -111,7 +117,11 @@ fn spawn_asteroid_field(
     mut rng: ResMut<SimRng>,
     field: Res<AsteroidFieldConfig>,
     arena: Res<ArenaConfig>,
+    mode: Res<crate::SimMode>,
 ) {
+    if !mode.spawn_world {
+        return;
+    }
     let mut placed: Vec<(Vec2, f32)> = Vec::new();
     let mut attempts = 0;
 

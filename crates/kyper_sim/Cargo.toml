@@ -5,7 +5,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-bevy = { workspace = true, features = ["std", "bevy_log", "bevy_state", "multi_threaded"] }
+bevy = { workspace = true, features = ["std", "bevy_log", "bevy_state", "multi_threaded", "serialize"] }
 avian2d.workspace = true
 rand.workspace = true
 rand_chacha.workspace = true
+serde.workspace = true

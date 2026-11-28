@@ -1,4 +1,5 @@
-use bevy::prelude::*;
+use bevy::{ecs::entity::MapEntities, prelude::*};
+use serde::{Deserialize, Serialize};
 
 use crate::SimSet;
 
@@ -7,7 +8,7 @@ use crate::SimSet;
 ///
 /// Buttons are stored as "held" state; systems that need edges compare against
 /// [`PreviousShipInput`], so this works the same when inputs arrive over the network.
-#[derive(Component, Reflect, Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Component, Reflect, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub struct ShipInput {
     /// Desired thrust direction and strength, length `<= 1`.
@@ -22,8 +23,13 @@ pub struct ShipInput {
     pub deploy: bool,
 }
 
+/// Inputs contain no entities (needed by the netcode input plugin).
+impl MapEntities for ShipInput {
+    fn map_entities<M: EntityMapper>(&mut self, _mapper: &mut M) {}
+}
+
 /// Input from the previous tick, for edge detection (`just pressed`).
-#[derive(Component, Reflect, Clone, Copy, Debug, Default)]
+#[derive(Component, Reflect, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub struct PreviousShipInput(pub ShipInput);
 

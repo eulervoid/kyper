@@ -1,0 +1,62 @@
+//! Netcode spike (milestone 5).
+//!
+//! Usage:
+//!   kyper_net report [secs] [latency_ms]   run server + 2 scripted clients, print accuracy report
+//!   kyper_net server [secs]
+//!   kyper_net client <id> <tow|circle> [secs] [latency_ms]
+
+use std::time::Duration;
+
+use bevy::{app::ScheduleRunnerPlugin, diagnostic::DiagnosticsPlugin, log::LogPlugin, prelude::*, state::app::StatesPlugin};
+
+mod client;
+mod protocol;
+mod server;
+mod shared;
+mod spike;
+
+fn headless_app() -> App {
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(1.0 / 240.0))),
+        TransformPlugin,
+        DiagnosticsPlugin,
+        StatesPlugin,
+        LogPlugin::default(),
+    ));
+    app
+}
+
+fn quit_after(app: &mut App, secs: f64) {
+    app.add_systems(Update, move |time: Res<Time<Real>>, mut exit: MessageWriter<AppExit>| {
+        if time.elapsed_secs_f64() > secs {
+            exit.write(AppExit::Success);
+        }
+    });
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let arg = |i: usize| args.get(i).map(String::as_str);
+    let secs = |i: usize, default: f64| arg(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+
+    match arg(0) {
+        Some("report") => spike::run_report(secs(1, 20.0), secs(2, 0.0) as u64),
+        Some("server") => {
+            let mut app = headless_app();
+            server::build_app(&mut app);
+            quit_after(&mut app, secs(1, f64::INFINITY));
+            app.run();
+        }
+        Some("client") => {
+            let id = arg(1).and_then(|s| s.parse().ok()).expect("client <id>");
+            let script = arg(2).and_then(spike::Script::parse).expect("script: tow|circle");
+            let mut app = headless_app();
+            let latency_ms = secs(4, 0.0) as u64;
+            client::build_app(&mut app, client::ClientSettings { id, script, latency_ms });
+            quit_after(&mut app, secs(3, f64::INFINITY));
+            app.run();
+        }
+        _ => eprintln!("usage: kyper_net report [secs] [latency_ms] | server [secs] | client <id> <tow|circle> [secs] [latency_ms]"),
+    }
+}

@@ -1,0 +1,131 @@
+//! Headless client with scripted input (netcode spike).
+
+use std::net::{Ipv4Addr, SocketAddr};
+
+use avian2d::prelude::*;
+use bevy::prelude::*;
+use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_physics};
+use kyper_sim::prelude::*;
+use kyper_sim::ship::ship_physics;
+use lightyear::netcode::NetcodeClient;
+use lightyear::netcode::client_plugin::NetcodeConfig;
+use lightyear::prelude::client::input::InputSystems;
+use lightyear::prelude::client::*;
+use lightyear::prelude::input::native::{ActionState, InputMarker};
+use lightyear::prelude::*;
+
+use crate::protocol::PlayerId;
+use crate::shared::{self, NetSharedPlugin};
+use crate::spike::{self, Script};
+
+#[derive(Resource, Clone, Copy)]
+pub struct ClientSettings {
+    pub id: u64,
+    pub script: Script,
+    /// Simulated one-way latency for packets from the server (ms).
+    pub latency_ms: u64,
+}
+
+pub fn build_app(app: &mut App, settings: ClientSettings) {
+    app.add_plugins(ClientPlugins {
+        tick_duration: shared::tick_duration(),
+    })
+    .add_plugins(NetSharedPlugin { is_server: false })
+    .insert_resource(settings)
+    .add_systems(Startup, connect)
+    .add_observer(on_controlled)
+    .add_observer(ship_blueprint)
+    .add_observer(asteroid_blueprint)
+    .add_systems(
+        FixedPreUpdate,
+        spike::scripted_input.in_set(InputSystems::WriteClientInputs),
+    )
+    .add_systems(
+        FixedPostUpdate,
+        spike::log_state::<false>
+            .after(PhysicsSystems::Last)
+            .run_if(not(lightyear::prelude::is_in_rollback)),
+    );
+}
+
+fn connect(mut commands: Commands, settings: Res<ClientSettings>) -> Result {
+    commands.insert_resource(PredictionManager::default());
+    let local = SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0);
+    let auth = Authentication::Manual {
+        server_addr: shared::SERVER_ADDR,
+        client_id: settings.id,
+        private_key: shared::PRIVATE_KEY,
+        protocol_id: shared::PROTOCOL_ID,
+    };
+    let client = commands
+        .spawn((
+            Name::new("Client"),
+            Client,
+            ReplicationReceiver,
+            Link::default().with_conditioner((settings.latency_ms > 0).then(|| {
+                RecvLinkConditioner::new(LinkConditionerConfig {
+                    incoming_latency: std::time::Duration::from_millis(settings.latency_ms),
+                    incoming_jitter: std::time::Duration::from_millis(settings.latency_ms / 5),
+                    good_loss: 0.02,
+                    ..default()
+                })
+            })),
+            LocalAddr(local),
+            PeerAddr(shared::SERVER_ADDR),
+            NetcodeClient::new(
+                auth,
+                NetcodeConfig {
+                    client_timeout_secs: 3,
+                    token_expire_secs: -1,
+                    ..default()
+                },
+            )?,
+            UdpIo::default(),
+        ))
+        .id();
+    commands.trigger(Connect { entity: client });
+    Ok(())
+}
+
+/// Our own ship arrived: start sending inputs for it.
+fn on_controlled(
+    trigger: On<Add<Controlled>>,
+    ships: Query<(), With<PlayerId>>,
+    mut commands: Commands,
+) {
+    if ships.contains(trigger.entity) {
+        commands
+            .entity(trigger.entity)
+            .insert(InputMarker::<ShipInput>::default());
+    }
+}
+
+/// Replicated ships only carry state; add the constant physics components locally.
+fn ship_blueprint(
+    trigger: On<Add<Ship>>,
+    ships: Query<(), Without<RigidBody>>,
+    config: Res<ShipConfig>,
+    mut commands: Commands,
+) {
+    if ships.contains(trigger.entity) {
+        commands.entity(trigger.entity).insert(ship_physics(&config));
+    }
+}
+
+fn asteroid_blueprint(
+    trigger: On<Insert<AsteroidShape>>,
+    asteroids: Query<&AsteroidShape, Without<RigidBody>>,
+    config: Res<AsteroidFieldConfig>,
+    mut commands: Commands,
+) {
+    if let Ok(shape) = asteroids.get(trigger.entity)
+        && shape.vertices.len() >= 3
+    {
+        commands
+            .entity(trigger.entity)
+            .insert(asteroid_physics(&shape.vertices, &config));
+    }
+}
+
+pub(crate) type OwnShip<'w, 's> =
+    Query<'w, 's, (&'static mut ActionState<ShipInput>, &'static Position), With<InputMarker<ShipInput>>>;

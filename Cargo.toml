@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kyper_sim", "crates/kyper_client"]
+members = ["crates/kyper_sim", "crates/kyper_client", "crates/kyper_net"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,7 +8,9 @@ edition = "2024"
 
 [workspace.dependencies]
 bevy = { version = "0.20", default-features = false }
-avian2d = { version = "0.8", default-features = false, features = ["2d", "parry-f32", "xpbd_joints", "parallel"] }
+avian2d = { version = "0.8", default-features = false, features = ["2d", "parry-f32", "xpbd_joints", "parallel", "serialize"] }
+serde = { version = "1", features = ["derive"] }
+lightyear = { version = "0.31", default-features = false }
 bevy_enhanced_input = "0.27"
 bevy_egui = "0.43"
 bevy-inspector-egui = "0.38"

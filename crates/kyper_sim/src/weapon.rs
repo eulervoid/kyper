@@ -6,6 +6,7 @@
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::health::Damage;
 use crate::input::ShipInput;
@@ -43,7 +44,7 @@ impl Default for WeaponConfig {
     }
 }
 
-#[derive(Component, Reflect, Debug, Default)]
+#[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub struct Gun {
     pub next_fire_tick: u64,
@@ -91,6 +92,8 @@ fn fire_guns(
             },
             RigidBody::Kinematic,
             LinearVelocity(velocity),
+            Position(position),
+            Rotation::radians(Vec2::Y.angle_to(velocity)),
             Transform::from_translation(position.extend(0.0))
                 .with_rotation(Quat::from_rotation_z(Vec2::Y.angle_to(velocity))),
         ));

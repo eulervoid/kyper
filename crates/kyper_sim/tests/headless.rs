@@ -49,7 +49,7 @@ fn ship_thrusts_and_turns_headless() {
 fn same_seed_same_world() {
     let positions = |seed| {
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, TransformPlugin, SimPlugin { seed }));
+        app.add_plugins((MinimalPlugins, TransformPlugin, SimPlugin { seed, ..default() }));
         app.update();
         let mut q = app.world_mut().query_filtered::<&Transform, With<Asteroid>>();
         let mut v: Vec<_> = q.iter(app.world()).map(|t| t.translation.truncate()).collect();

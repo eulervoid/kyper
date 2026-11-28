@@ -26,6 +26,13 @@ fn light_layer(layers: LightLayers) -> i32 {
 }
 
 
+/// `LightSourceSpots` in `materials.rs`: where one layer's light sources are.
+struct LightSourceSpots {
+    count: u32,
+    // xy = position.
+    spots: array<vec4<f32>, 48>,
+}
+
 struct LitParams {
     base_color: vec4<f32>,
     emissive: vec4<f32>,
@@ -34,9 +41,7 @@ struct LitParams {
     towards_star: vec3<f32>,
     field_size: f32,
     star_shadow: u32,
-    light_source_count: u32,
-    // xy = position.
-    light_source_spots: array<vec4<f32>, 48>,
+    light_source_spots: array<LightSourceSpots, 2>,
     light_layers: LightLayers,
 }
 
@@ -68,12 +73,12 @@ const LIGHT_SOURCE_CORE: f32 = 2.0;
 
 /// How much a surface faces the light sources (0..1): Lambert towards each light, weighted
 /// by closeness, so the nearest light dominates.
-fn light_source_facing(position: vec2<f32>, normal: vec3<f32>) -> f32 {
+fn light_source_facing(position: vec2<f32>, normal: vec3<f32>, layer: i32) -> f32 {
     let full = inverseSqrt(1.0 + LIGHT_SOURCE_LIFT * LIGHT_SOURCE_LIFT);
     var facing = 0.0;
     var total_weight = 0.0;
-    for (var i = 0u; i < params.light_source_count; i++) {
-        let offset = params.light_source_spots[i].xy - position;
+    for (var i = 0u; i < params.light_source_spots[layer].count; i++) {
+        let offset = params.light_source_spots[layer].spots[i].xy - position;
         let distance = length(offset);
         let towards = normalize(vec3(offset / max(distance, 1e-4), LIGHT_SOURCE_LIFT));
         let lambert = saturate(max(dot(normal, towards), 0.0) / full);
@@ -101,7 +106,7 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
         );
     }
     let star = star_reaches * max(dot(normal, params.towards_star), 0.0);
-    let sources = textureSample(source_light, light_sampler, inside_uv, layer).rgb * light_source_facing(position, normal);
+    let sources = textureSample(source_light, light_sampler, inside_uv, layer).rgb * light_source_facing(position, normal, layer);
     let irradiance = params.ambient_color + params.star_color * star + sources;
     var base_color = params.base_color.rgb;
     // Meshes with vertex colours (asteroids) tint the material colour.

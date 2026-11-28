@@ -274,7 +274,7 @@ const LIGHT_TEST_REACH: f32 = 24.0;
 
 /// Marks points in the plane that the sim considers dark (neither star nor ship light
 /// reaches them), using the sim's own tests. Rendered shadows should line up with them,
-/// except that the renderer leaves out lights of things the local player can't see.
+/// except that the renderer leaves out lights of things no local player can see.
 fn draw_light_test(
     mut gizmos: Gizmos,
     tick: Res<SimTick>,

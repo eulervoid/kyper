@@ -628,7 +628,7 @@ fn add_canister_visuals(
 struct MineLight;
 
 /// A faceted ball with a warning light on top. Both stay hidden with the mine itself, so
-/// the light never gives away a mine the local player can't see.
+/// the light never gives away a mine no local player can see.
 fn add_mine_visuals(
     add: On<Add<Mine>>,
     config: Res<MineConfig>,

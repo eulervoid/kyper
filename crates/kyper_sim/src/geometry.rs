@@ -74,6 +74,20 @@ pub fn clip_half_plane(poly: &[Vec2], point: Vec2, normal: Vec2) -> Vec<Vec2> {
     convex_hull(&out)
 }
 
+/// Minimum width of a convex polygon: the narrowest gap between two parallel lines that
+/// enclose it. For a convex polygon one of the lines always lies along an edge.
+pub fn polygon_width(poly: &[Vec2]) -> f32 {
+    let n = poly.len();
+    (0..n)
+        .filter_map(|i| {
+            let (a, b) = (poly[i], poly[(i + 1) % n]);
+            let normal = (b - a).perp().try_normalize()?;
+            poly.iter().map(|&p| (p - a).dot(normal).abs()).reduce(f32::max)
+        })
+        .reduce(f32::min)
+        .unwrap_or(0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,5 +122,18 @@ mod tests {
         let total = polygon_area(&a) + polygon_area(&b);
         assert!((total - 4.0).abs() < 1e-4, "areas should add up, got {total}");
         assert!(polygon_area(&a) > 0.0 && polygon_area(&b) > 0.0);
+    }
+
+    #[test]
+    fn width_of_a_rectangle_is_its_short_side() {
+        let rectangle = convex_hull(&[
+            Vec2::new(0.0, 0.0),
+            Vec2::new(4.0, 0.0),
+            Vec2::new(4.0, 0.5),
+            Vec2::new(0.0, 0.5),
+        ]);
+        assert!((polygon_width(&rectangle) - 0.5).abs() < 1e-6);
+        let rotated: Vec<Vec2> = rectangle.iter().map(|&p| Vec2::from_angle(0.7).rotate(p)).collect();
+        assert!((polygon_width(&rotated) - 0.5).abs() < 1e-5);
     }
 }

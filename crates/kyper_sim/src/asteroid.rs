@@ -10,7 +10,7 @@ use crate::match_loop::MatchState;
 use crate::SimSet;
 use crate::arena::ArenaConfig;
 use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
-use crate::geometry::{clip_half_plane, convex_hull, polygon_area, polygon_centroid};
+use crate::geometry::{clip_half_plane, convex_hull, polygon_area, polygon_centroid, polygon_width};
 use crate::crystal::{CrystalConfig, CrystalDeposit, initial_reserve};
 use crate::health::{Destroyed, Health};
 use crate::light::Occluder;
@@ -31,6 +31,16 @@ pub enum AsteroidSource {
     Procedural { seed: u64, radius: f32 },
     /// A custom mesh from [`AsteroidModels`], uniformly scaled.
     Model { model: AsteroidModelId, scale: f32 },
+}
+
+impl AsteroidSource {
+    /// Height of the uncut asteroid (m), or `None` if the model is unknown.
+    pub fn height(&self, models: &AsteroidModels) -> Option<f32> {
+        match *self {
+            AsteroidSource::Procedural { radius, .. } => Some(AsteroidShape::procedural_height(radius)),
+            AsteroidSource::Model { model, scale } => Some(AsteroidShape::model_height(models.get(model)?, scale)),
+        }
+    }
 }
 
 /// A half-plane in source space. The fragment is on the side where
@@ -56,12 +66,20 @@ pub struct AsteroidShape {
     /// source outline clipped by `cuts`. The collider and mass are built from it.
     pub vertices: Vec<Vec2>,
     /// Vertical extent (m), centred on the plane. Not simulated physically (everything is
-    /// 2D), but it sets how long the asteroid's shadow is. It's the height of the source:
-    /// cuts are vertical, so fragments keep it.
+    /// 2D), but it sets how long the asteroid's shadow is. Uncut asteroids have the height
+    /// of their source; fragments the height a rock of their thickness would have (see
+    /// [`AsteroidShape::cut`]), so thin pieces come out low. The client squashes the carved
+    /// source mesh to it.
     pub height: f32,
 }
 
 impl AsteroidShape {
+    /// Minimum width of a procedural outline per unit of radius, rounded down: outlines
+    /// are about 1.3 to 1.7 radii across at their narrowest. Turns a fragment's thickness
+    /// into the radius of a procedural rock that thick, so an uncut rock maps to at least
+    /// its own height and chipping a corner off does not lower the rest.
+    const WIDTH_PER_RADIUS: f32 = 1.3;
+
     /// Height of a procedural rock of the given radius. Bigger rocks are taller, so they
     /// read as more massive.
     pub fn procedural_height(radius: f32) -> f32 {
@@ -75,10 +93,13 @@ impl AsteroidShape {
 
     pub fn model(id: AsteroidModelId, model: &AsteroidModel, scale: f32) -> Self {
         let outline = model.outline.iter().map(|&v| v * scale).collect();
-        // Capped like the occluder, so the mesh matches its shadow; very tall models cast
-        // slightly short shadows.
-        let height = (model.height * scale).min(Occluder::MAX_HEIGHT);
-        Self::uncut(AsteroidSource::Model { model: id, scale }, outline, height)
+        Self::uncut(AsteroidSource::Model { model: id, scale }, outline, Self::model_height(model, scale))
+    }
+
+    /// Capped like the occluder, so the mesh matches its shadow; very tall models cast
+    /// slightly short shadows.
+    fn model_height(model: &AsteroidModel, scale: f32) -> f32 {
+        (model.height * scale).min(Occluder::MAX_HEIGHT)
     }
 
     fn uncut(source: AsteroidSource, outline: Vec<Vec2>, height: f32) -> Self {
@@ -88,6 +109,9 @@ impl AsteroidShape {
     /// The piece on the `normal` side of the line through `point` (both in local space),
     /// re-centred on its own centroid. Returns the piece and its centroid in the old local
     /// frame, or `None` if nothing (or only a sliver) is left on that side.
+    ///
+    /// The piece is as tall as a procedural rock of its thickness, but never taller than
+    /// this one: cuts are vertical, so a thin slice would otherwise stand as a tall wall.
     pub fn cut(&self, point: Vec2, normal: Vec2) -> Option<(Self, Vec2)> {
         let piece = clip_half_plane(&self.vertices, point, normal);
         if piece.len() < 3 {
@@ -100,14 +124,19 @@ impl AsteroidShape {
             source: self.source.clone(),
             cuts,
             source_offset: self.source_offset + centroid,
+            height: Self::procedural_height(polygon_width(&piece) / Self::WIDTH_PER_RADIUS).min(self.height),
             vertices: piece.iter().map(|&v| v - centroid).collect(),
-            height: self.height,
         };
         Some((fragment, centroid))
     }
 
     pub fn area(&self) -> f32 {
         polygon_area(&self.vertices)
+    }
+
+    /// Narrowest width of the outline (m).
+    pub fn thickness(&self) -> f32 {
+        polygon_width(&self.vertices)
     }
 
     pub fn occluder(&self) -> Occluder {
@@ -131,6 +160,11 @@ pub struct AsteroidFieldConfig {
     pub health_per_area: f32,
     /// Fragments smaller than this (m²) turn to dust.
     pub min_fragment_area: f32,
+    /// Fragments thinner than this (m) turn to dust too, however long they are.
+    pub min_fragment_thickness: f32,
+    /// How far the split line moves from the hit point towards the centroid, 0..=1. It
+    /// keeps the shot's direction; without the pull a glancing hit shaves off a sliver.
+    pub split_centroid_pull: f32,
     /// Speed at which the two halves of a split push apart (m/s).
     pub split_separation_speed: f32,
     /// Share of the field built from custom models (when any are loaded), 0..=1.
@@ -149,6 +183,8 @@ impl Default for AsteroidFieldConfig {
             spawn_clearance: 15.0,
             health_per_area: 1.5,
             min_fragment_area: 0.5,
+            min_fragment_thickness: 0.5,
+            split_centroid_pull: 0.5,
             split_separation_speed: 1.5,
             custom_model_share: 0.5,
         }
@@ -269,7 +305,8 @@ pub(crate) fn spawn_asteroid_field(
     }
 }
 
-/// Split destroyed asteroids along the line of the killing shot. Both halves keep the
+/// Split destroyed asteroids along the line of the killing shot, moved part of the way
+/// towards the centroid ([`AsteroidFieldConfig::split_centroid_pull`]). Both halves keep the
 /// parent's motion (including the velocity from its spin) and get pushed apart a little.
 /// The crystal reserve that didn't spill out is shared between the fragments by area.
 pub(crate) fn split_asteroids(
@@ -292,9 +329,11 @@ pub(crate) fn split_asteroids(
         let kept_reserve = deposit.reserve * (1.0 - crystal_config.break_release);
         commands.entity(event.entity).despawn();
 
-        // Cut line through the hit point along the shot direction, in local space.
+        // Cut line along the shot direction, in local space, through a point between the hit
+        // and the centroid (the local origin).
         let inverse = rotation.inverse();
-        let local_point = inverse * (event.point - position.0);
+        let local_hit = inverse * (event.point - position.0);
+        let local_point = local_hit * (1.0 - config.split_centroid_pull.clamp(0.0, 1.0));
         let local_dir = (inverse * event.direction).normalize_or(Vec2::X);
         let local_normal = local_dir.perp();
 
@@ -302,7 +341,7 @@ pub(crate) fn split_asteroids(
             let Some((fragment, centroid)) = shape.cut(local_point, local_normal * side) else {
                 continue;
             };
-            if fragment.area() < config.min_fragment_area {
+            if fragment.area() < config.min_fragment_area || fragment.thickness() < config.min_fragment_thickness {
                 continue; // dust
             }
             let reserve = kept_reserve * fragment.area() / parent_area;
@@ -344,6 +383,24 @@ mod tests {
         assert!((polygon_area(&expected) - polygon_area(&actual)).abs() < 1e-4);
         assert!(polygon_centroid(&expected).distance(second.source_offset) < 1e-4);
         assert!(polygon_centroid(&second.vertices).length() < 1e-4, "fragments are centred");
+    }
+
+    #[test]
+    fn thin_fragments_are_lower_and_cast_shorter_shadows() {
+        let rock = AsteroidShape::procedural(42, 8.0);
+        let edge = rock.vertices.iter().map(|v| v.x).fold(f32::MIN, f32::max);
+        let (sliver, _) = rock.cut(Vec2::new(edge - 0.8, 0.0), Vec2::X).unwrap();
+        let (chipped, _) = rock.cut(Vec2::new(edge - 0.8, 0.0), -Vec2::X).unwrap();
+        assert!(sliver.thickness() < 0.85);
+        assert!(sliver.height < rock.height * 0.25, "sliver {} vs rock {}", sliver.height, rock.height);
+        assert_eq!(chipped.height, rock.height, "chipping a corner off keeps the rest as tall");
+
+        let light = crate::light::LightConfig::default();
+        let shadow = |shape: &AsteroidShape| light.shadow_length(shape.occluder().height());
+        assert!(shadow(&sliver) < shadow(&rock) * 0.25);
+
+        let (sliver_of_sliver, _) = sliver.cut(Vec2::ZERO, Vec2::Y).unwrap();
+        assert!(sliver_of_sliver.height <= sliver.height, "never taller than the parent");
     }
 
     #[test]

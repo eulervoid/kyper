@@ -1,7 +1,8 @@
 //! 3D asteroid meshes. Every fragment is rebuilt from its source (procedural rock or custom
 //! model) by applying its cuts as vertical planes, so pieces look like they came out of the
-//! rock they were cut from. The top-down footprint of the result matches the sim outline
-//! (exactly for convex meshes, within the outline for concave ones).
+//! rock they were cut from. The result is squashed vertically to the fragment's height, so
+//! thin pieces come out low like the sim's shadows. The top-down footprint matches the sim
+//! outline (exactly for convex meshes, within the outline for concave ones).
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -26,8 +27,9 @@ const PLANE_EPSILON: f32 = 1e-4;
 /// (unknown model id) or the cuts left nothing (rounding); callers fall back to a prism.
 pub fn fragment_mesh(shape: &AsteroidShape, models: &AsteroidModels) -> Option<Mesh> {
     let source = source_trimesh(&shape.source, models)?;
+    let vertical_scale = shape.height / shape.source.height(models)?;
     let carved = carve(source, &shape.cuts)?;
-    Some(render_mesh(&carved, shape))
+    Some(render_mesh(&carved, shape, vertical_scale))
 }
 
 /// The uncut asteroid as a closed, outward-facing triangle mesh in source space.
@@ -60,11 +62,13 @@ fn carve(mut mesh: TriMesh, cuts: &[Cut]) -> Option<TriMesh> {
     Some(mesh)
 }
 
-/// Mesh shifted into the fragment's local frame. The rock surface is smooth-shaded; cut
+/// Mesh shifted into the fragment's local frame and scaled vertically by `vertical_scale`,
+/// which leaves the footprint and the vertical cut planes alone. The rock surface is smooth-shaded; cut
 /// faces stay flat, so the cut edges read as sharp breaks. Vertex colours tint the
 /// material: white on the surface, lighter on cut faces so they read as interior rock.
-fn render_mesh(mesh: &TriMesh, shape: &AsteroidShape) -> Mesh {
-    let vertices = mesh.vertices();
+fn render_mesh(mesh: &TriMesh, shape: &AsteroidShape, vertical_scale: f32) -> Mesh {
+    let scale = Vec3::new(1.0, 1.0, vertical_scale);
+    let vertices: Vec<Vec3> = mesh.vertices().iter().map(|&vertex| vertex * scale).collect();
     let face_normal = |corners: &[Vec3; 3]| (corners[1] - corners[0]).cross(corners[2] - corners[0]);
     let faces: Vec<([Vec3; 3], [u32; 3], bool)> = mesh
         .indices()
@@ -254,6 +258,20 @@ mod tests {
     }
 
     #[test]
+    fn thin_fragment_mesh_is_squashed_to_its_height() {
+        let shape = AsteroidShape::procedural(11, 6.0);
+        let edge = shape.vertices.iter().map(|v| v.x).fold(f32::MIN, f32::max);
+        let (sliver, _) = shape.cut(Vec2::new(edge - 0.8, 0.0), Vec2::X).unwrap();
+        let mesh = fragment_mesh(&sliver, &AsteroidModels::default()).unwrap();
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+            panic!("positions")
+        };
+        let top = positions.iter().map(|p| p[2]).fold(f32::MIN, f32::max);
+        assert!(top <= sliver.height * 0.5 * 1.3, "top {top} for height {}", sliver.height);
+        assert!(sliver.height < shape.height * 0.5);
+    }
+
+    #[test]
     fn bundled_model_loads_and_cuts() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/asteroids");
         let models = AsteroidModels::load_dir(&dir);
@@ -266,6 +284,6 @@ mod tests {
         assert!(source_volume > 0.0, "model is outward facing after the Y-up to Z-up rotation");
         let carved = carve(source, &fragment.cuts).unwrap();
         assert!(volume(&carved) > 0.0 && volume(&carved) < source_volume, "the cut is capped");
-        assert!(render_mesh(&carved, &fragment).count_vertices() > 0);
+        assert!(render_mesh(&carved, &fragment, 1.0).count_vertices() > 0);
     }
 }

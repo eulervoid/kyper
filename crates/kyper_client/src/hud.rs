@@ -25,7 +25,7 @@ fn spawn_hud(mut commands: Commands, font: Res<UiFont>) {
             bottom: px(12),
             ..default()
         },
-        font.text("", ui::BODY, ui::PAPER),
+        font.text("", ui::TEXT, ui::PAPER),
         HullText,
     ));
 }

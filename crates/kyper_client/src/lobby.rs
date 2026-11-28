@@ -14,7 +14,7 @@ use kyper_sim::prelude::*;
 
 use crate::GameState;
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
-use crate::ui::{self, BODY, DIM, DefaultFocus, LARGE, MenuItem, PAPER, SMALL, Step, Stepper, TAN, UiFont};
+use crate::ui::{self, DIM, DefaultFocus, GAP, MenuItem, PAPER, Step, Stepper, TAN, TEXT, TITLE, UiFont};
 
 const MAX_DURATION_MINUTES: u64 = 20;
 
@@ -113,11 +113,11 @@ fn spawn_lobby(mut commands: Commands, font: Res<UiFont>) {
     commands
         .spawn((Name::new("Lobby"), DespawnOnExit(GameState::Lobby), ui::screen()))
         .with_children(|screen| {
-            screen.spawn(ui::panel(font, 880.0)).with_children(|panel| {
+            screen.spawn(ui::panel(font, 572.0)).with_children(|panel| {
                 panel
                     .spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::End, ..default() })
                     .with_children(|header| {
-                        header.spawn(font.text("KYPER", LARGE, PAPER));
+                        header.spawn(font.text("KYPER", TITLE, PAPER));
                         header.spawn(font.label("Lobby / match setup"));
                     });
                 panel.spawn(ui::rule());
@@ -126,7 +126,7 @@ fn spawn_lobby(mut commands: Commands, font: Res<UiFont>) {
                 panel
                     .spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, ..default() })
                     .with_children(|footer| {
-                        footer.spawn((JoinHint, font.text("", SMALL, DIM)));
+                        footer.spawn((JoinHint, font.text("", TEXT, DIM)));
                         footer.spawn((StartButton, DefaultFocus, ui::menu_button(font, "Start"))).observe(start_match);
                     });
             });
@@ -135,15 +135,15 @@ fn spawn_lobby(mut commands: Commands, font: Res<UiFont>) {
 
 fn spawn_lobby_body(panel: &mut ChildSpawnerCommands, font: &UiFont) {
     panel
-        .spawn(Node { column_gap: px(BODY), ..default() })
+        .spawn(Node { column_gap: px(GAP * 2.0), ..default() })
         .with_children(|body| {
-            body.spawn(Node { flex_direction: FlexDirection::Column, flex_grow: 1.0, row_gap: px(SMALL), ..default() })
+            body.spawn(Node { flex_direction: FlexDirection::Column, flex_grow: 1.0, row_gap: px(GAP), ..default() })
                 .with_children(|column| {
                     column.spawn(font.label("Roster"));
                     column.spawn((RosterList, Node { flex_direction: FlexDirection::Column, ..default() }));
                 });
             body.spawn((Node { width: px(1), ..default() }, BackgroundColor(ui::RULE)));
-            body.spawn(Node { flex_direction: FlexDirection::Column, width: px(374), row_gap: px(SMALL), ..default() })
+            body.spawn(Node { flex_direction: FlexDirection::Column, width: px(242), row_gap: px(GAP), ..default() })
                 .with_children(|column| {
                     column.spawn(font.label("Match"));
                     for setting in [Setting::Ships, Setting::Duration, Setting::DeathRule, Setting::Seed] {
@@ -158,7 +158,7 @@ fn spawn_setting_row(parent: &mut ChildSpawnerCommands, font: &UiFont, setting: 
         (
             StepArrow(by),
             bevy::ui_widgets::Button,
-            font.text(caption, BODY, PAPER),
+            font.text(caption, TEXT, PAPER),
         )
     };
     parent
@@ -166,19 +166,19 @@ fn spawn_setting_row(parent: &mut ChildSpawnerCommands, font: &UiFont, setting: 
             setting,
             MenuItem,
             Stepper,
-            Node { padding: UiRect::axes(px(SMALL), px(4)), align_items: AlignItems::Center, ..default() },
+            Node { padding: UiRect::axes(px(GAP / 2.0), px(3)), align_items: AlignItems::Center, ..default() },
         ))
         .observe(ui::step_on_activate)
         .observe(step_setting)
         .with_children(|row| {
-            row.spawn(font.text(setting.caption(), BODY, PAPER));
+            row.spawn(font.text(setting.caption(), TEXT, PAPER));
             row.spawn((arrow("<", -1), Node { margin: UiRect::left(auto()), ..default() }))
                 .observe(step_from_arrow);
             row.spawn((
                 SettingValue(setting),
-                font.text("", BODY, PAPER),
+                font.text("", TEXT, PAPER),
                 TextLayout::justify(Justify::Center),
-                Node { width: px(165), ..default() },
+                Node { width: px(88), ..default() },
             ));
             row.spawn(arrow(">", 1)).observe(step_from_arrow);
         });
@@ -286,11 +286,11 @@ fn show_roster(
                 }
                 RosterSlot::Ai => ("AI".to_string(), "AUTOPILOT", DIM),
             };
-            list.spawn(Node { column_gap: px(BODY), align_items: AlignItems::Baseline, padding: UiRect::vertical(px(4)), ..default() })
+            list.spawn(Node { column_gap: px(GAP * 2.0), padding: UiRect::vertical(px(3)), ..default() })
                 .with_children(|row| {
-                    row.spawn(font.text(format!("{:02}", index + 1), SMALL, DIM));
-                    row.spawn((font.text(name, BODY, color), Node { width: px(44), ..default() }));
-                    row.spawn(font.text(detail, SMALL, color));
+                    row.spawn(font.text(format!("{:02}", index + 1), TEXT, DIM));
+                    row.spawn((font.text(name, TEXT, color), Node { width: px(22), ..default() }));
+                    row.spawn(font.text(detail, TEXT, color));
                 });
         }
     });

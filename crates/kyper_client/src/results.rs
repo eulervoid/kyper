@@ -5,7 +5,7 @@ use bevy::{prelude::*, ui_widgets::Activate};
 use kyper_sim::prelude::*;
 
 use crate::{GameState, LocalShips};
-use crate::ui::{self, BODY, DIM, DefaultFocus, LARGE, PAPER, SMALL, TAN, UiFont};
+use crate::ui::{self, DIM, DefaultFocus, PAPER, TAN, TEXT, TITLE, UiFont};
 
 pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(GameState::Results), spawn_results);
@@ -24,15 +24,15 @@ fn spawn_results(
     commands
         .spawn((Name::new("Results"), DespawnOnExit(GameState::Results), ui::screen()))
         .with_children(|screen| {
-            screen.spawn(ui::panel(font, 880.0)).with_children(|panel| {
+            screen.spawn(ui::panel(font, 572.0)).with_children(|panel| {
                 panel
                     .spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::End, ..default() })
                     .with_children(|header| {
-                        header.spawn(font.text("MATCH REPORT", LARGE, PAPER));
+                        header.spawn(font.text("MATCH REPORT", TITLE, PAPER));
                         header.spawn(font.label(&format!("Seed {seed}")));
                     });
                 panel.spawn(ui::rule());
-                panel.spawn(table_row(font, ["RANK", "PILOT", "BANKED", "FATE"].map(String::from), SMALL, DIM));
+                panel.spawn(table_row(font, ["RANK", "PILOT", "BANKED", "FATE"].map(String::from), DIM));
                 for (rank, ship) in ships.iter().enumerate() {
                     let color = if locals.0.contains(&ship.ship) { TAN } else { PAPER };
                     let fate = match ship.fate {
@@ -43,7 +43,6 @@ fn spawn_results(
                     panel.spawn(table_row(
                         font,
                         [format!("{:02}", rank + 1), ship.name.to_uppercase(), ship.banked.to_string(), fate.into()],
-                        BODY,
                         color,
                     ));
                 }
@@ -51,7 +50,7 @@ fn spawn_results(
                 panel
                     .spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, ..default() })
                     .with_children(|footer| {
-                        footer.spawn(font.text("BANKED: CRYSTALS EXTRACTED THIS MATCH", SMALL, DIM));
+                        footer.spawn(font.text("BANKED: CRYSTALS EXTRACTED THIS MATCH", TEXT, DIM));
                         footer.spawn((DefaultFocus, ui::menu_button(font, "Back to lobby"))).observe(
                             |_: On<Activate>, mut next_state: ResMut<NextState<GameState>>| {
                                 next_state.set(GameState::Lobby);
@@ -63,11 +62,11 @@ fn spawn_results(
 }
 
 /// Fixed-width columns, like a departure board.
-fn table_row(font: &UiFont, cells: [String; 4], size: f32, color: Color) -> impl Bundle {
+fn table_row(font: &UiFont, cells: [String; 4], color: Color) -> impl Bundle {
     let [rank, pilot, banked, fate] = cells;
-    let cell = |text: String, width: f32| (font.text(text, size, color), Node { width: px(width), ..default() });
+    let cell = |text: String, width: f32| (font.text(text, TEXT, color), Node { width: px(width), ..default() });
     (
         Node { align_items: AlignItems::Baseline, padding: UiRect::vertical(px(2)), ..default() },
-        children![cell(rank, 88.0), cell(pilot, 264.0), cell(banked, 176.0), cell(fate, 264.0)],
+        children![cell(rank, 55.0), cell(pilot, 176.0), cell(banked, 110.0), cell(fate, 176.0)],
     )
 }

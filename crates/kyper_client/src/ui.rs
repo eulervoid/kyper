@@ -37,10 +37,12 @@ pub const SAGE: Color = Color::srgb(0.725, 0.784, 0.722);
 /// The main action, and the local players.
 pub const TAN: Color = Color::srgb(0.847, 0.784, 0.706);
 
-/// Font sizes: the font is pixel-exact at multiples of 11 px.
-pub const SMALL: f32 = 11.0;
-pub const BODY: f32 = 22.0;
-pub const LARGE: f32 = 44.0;
+/// Font sizes: the font is pixel-exact at multiples of 11 px. Everything is small
+/// except titles.
+pub const TEXT: f32 = 11.0;
+pub const TITLE: f32 = 22.0;
+/// Spacing unit.
+pub const GAP: f32 = 11.0;
 
 pub fn plugin(app: &mut App) {
     app.add_plugins(DirectionalNavigationPlugin)
@@ -67,7 +69,7 @@ impl FromWorld for UiFont {
 }
 
 impl UiFont {
-    /// Crisp pixels: sizes should be multiples of [`SMALL`].
+    /// Crisp pixels: sizes should be multiples of [`TEXT`].
     pub fn at(&self, size: f32) -> TextFont {
         TextFont {
             font: self.0.clone().into(),
@@ -83,7 +85,7 @@ impl UiFont {
 
     /// A small uppercase caption, marked like the specimen's notes.
     pub fn label(&self, text: &str) -> impl Bundle {
-        self.text(format!("░ {}", text.to_uppercase()), SMALL, DIM)
+        self.text(format!("░ {}", text.to_uppercase()), TEXT, DIM)
     }
 }
 
@@ -110,15 +112,15 @@ pub fn panel(font: &UiFont, width: f32) -> impl Bundle {
                 bottom: if top { auto() } else { px(-6) },
                 ..default()
             },
-            font.text("+", SMALL, PAPER),
+            font.text("+", TEXT, PAPER),
         )
     };
     (
         Node {
             width: px(width),
             flex_direction: FlexDirection::Column,
-            padding: UiRect::all(px(BODY)),
-            row_gap: px(SMALL),
+            padding: UiRect::all(px(GAP * 1.5)),
+            row_gap: px(GAP),
             border: UiRect::all(px(1)),
             ..default()
         },
@@ -160,13 +162,13 @@ pub fn menu_button(font: &UiFont, caption: &str) -> impl Bundle {
     (
         MenuItem,
         Node {
-            padding: UiRect::axes(px(BODY), px(SMALL)),
+            padding: UiRect::axes(px(GAP), px(4)),
             border: UiRect::all(px(1)),
             justify_content: JustifyContent::Center,
             ..default()
         },
         BorderColor::all(PAPER),
-        children![font.text(caption.to_uppercase(), BODY, PAPER)],
+        children![font.text(caption.to_uppercase(), TEXT, PAPER)],
     )
 }
 

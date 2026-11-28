@@ -27,6 +27,7 @@ pub mod light;
 pub mod match_loop;
 pub mod mine;
 pub mod rng;
+pub mod seeker;
 pub mod ship;
 pub mod transport;
 pub mod weapon;
@@ -50,6 +51,7 @@ pub mod prelude {
     pub use crate::match_loop::{DeathRule, MatchResults, MatchSettings, MatchState, RunningMatch, ShipFate, ShipResult};
     pub use crate::mine::{Mine, MineConfig};
     pub use crate::rng::SimRng;
+    pub use crate::seeker::{Seeker, SeekerConfig};
     pub use crate::ship::{Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
     pub use crate::transport::{Banked, BeaconCharge, Transport, TransportConfig, TransportState};
 }
@@ -173,8 +175,8 @@ impl Plugin for SimPlugin {
             crystal::plugin,
             canister::plugin,
             transport::plugin,
-            mine::plugin,
-            explosion::plugin,
+            // Hazards.
+            (mine::plugin, seeker::plugin, explosion::plugin),
             light::plugin,
             ai::plugin,
             arena::plugin,

@@ -31,6 +31,9 @@
 - Run the full suite only before a merge or if you made a large refactor
 - Always build, check and test with `--workspace`, never `-p <crate>`; narrow test runs with a name filter instead (`cargo test --workspace beam`)
   - Cargo resolves features per build, so `-p` compiles a separate copy of Bevy that misses the shared build cache and bloats `target/`
+- `cargo run` has no `--workspace` and `cargo run --bin <name>` builds a single package, so to run a binary, `cargo build --workspace` and start it from `target/debug/`
+  - Client: `./target/debug/kyper`; add `KYPER_SCREENSHOT=/tmp/kyper.png` to save a screenshot after a few seconds and exit, to check visuals without looking at the window (`KYPER_SCREENSHOT_SECS` sets the delay)
+  - Netcode spike: `./target/debug/kyper_net report 20 50` (see its `main.rs` for the other modes)
 
 ## Commits
 - Write a short one-line subject; add a body only when the why is not obvious from the diff

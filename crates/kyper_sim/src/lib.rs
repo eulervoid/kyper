@@ -3,7 +3,8 @@
 //! Rules (see `docs/PLAN.md` §2.2):
 //! - All gameplay runs in `FixedUpdate`; nothing here knows about rendering or devices.
 //! - Ships are driven only through the [`input::ShipInput`] component.
-//! - Randomness comes from [`rng::SimRng`], seeded per match.
+//! - Randomness comes from [`rng::SimRng`], seeded per match. Only the authoritative
+//!   instance has one: what a client predicts must come out the same after a rollback.
 //! - Gameplay only runs during a match ([`match_loop::MatchState::Running`]); the host
 //!   (client menus, later the server) starts it.
 
@@ -171,8 +172,6 @@ impl Plugin for SimPlugin {
         app.insert_resource(self.role)
         .insert_resource(Gravity(Vec2::ZERO))
         .insert_resource(Time::<Fixed>::from_hz(TICK_HZ))
-        // Reseeded at the start of every match.
-        .insert_resource(rng::SimRng::from_seed(0))
         .configure_sets(
             FixedUpdate,
             (

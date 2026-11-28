@@ -129,16 +129,18 @@ pub(crate) fn plugin(app: &mut App) {
         );
 }
 
-/// Reseed the RNG and restart the clock, so the same seed starts the same match.
+/// Reseed the RNG and restart the clock, so the same seed starts the same match. Clients get
+/// no RNG (see [`SimRng`]).
 fn begin_match(
     mut commands: Commands,
     settings: Res<MatchSettings>,
     role: Res<SimRole>,
     mut tick: ResMut<SimTick>,
-    mut rng: ResMut<SimRng>,
 ) {
     let seed = settings.seed.unwrap_or_else(rand::random);
-    *rng = SimRng::from_seed(seed);
+    if role.is_authoritative() {
+        commands.insert_resource(SimRng::from_seed(seed));
+    }
     // Networked roles follow the netcode's timeline instead.
     if !role.is_networked() {
         *tick = SimTick(0);

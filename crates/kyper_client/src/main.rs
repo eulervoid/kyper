@@ -4,6 +4,7 @@ use kyper_sim::prelude::*;
 mod asteroid_mesh;
 mod camera;
 mod debug;
+mod explosion;
 mod gamepad_mappings;
 mod hud;
 mod input;
@@ -30,7 +31,7 @@ fn main() {
             count: 3,
             ..default()
         })
-        .add_plugins((gamepad_mappings::plugin, input::plugin, camera::plugin, lighting::plugin, render::plugin, debug::plugin, hud::plugin))
+        .add_plugins((gamepad_mappings::plugin, input::plugin, camera::plugin, lighting::plugin, render::plugin, explosion::plugin, debug::plugin, hud::plugin))
         .add_systems(Startup, spawn_local_player)
         .run();
 }

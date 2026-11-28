@@ -114,6 +114,10 @@ impl GlowMaterial {
             light: textures.light.clone(),
         }
     }
+
+    pub fn set_unlit_color(&mut self, color: LinearRgba) {
+        self.params.unlit_color = color;
+    }
 }
 
 impl Material for GlowMaterial {

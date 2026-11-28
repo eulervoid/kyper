@@ -38,7 +38,7 @@ pub struct BeamConfig {
     pub max_force: f32,
     /// Stretch beyond the rope length at which the beam snaps (m).
     pub break_stretch: f32,
-    /// How long (ticks) after release the ship is still credited for what its target hits.
+    /// How long (ticks) after release the holder is still credited for what its target hits.
     pub throw_credit_ticks: u32,
 }
 
@@ -91,12 +91,12 @@ pub enum TractorBeam {
     Broken,
 }
 
-/// The ship that towed a body, until `until_tick`: while towed and for a few seconds after
-/// release, the body's impacts are credited to that ship. Not networked: every instance
-/// derives it from the (replicated) beam.
+/// The beam holder (a ship or a grappler) that towed a body, until `until_tick`: while
+/// towed and for a few seconds after release, the body's impacts are credited to that
+/// holder. Not networked: every instance derives it from the (replicated) beam.
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct ThrownBy {
-    pub ship: Entity,
+    pub holder: Entity,
     pub until_tick: u64,
 }
 
@@ -264,12 +264,12 @@ fn apply_beam_forces(
     }
 }
 
-/// Towed bodies remember their ship; the record expires `throw_credit_ticks` after release.
+/// Towed bodies remember their holder; the record expires `throw_credit_ticks` after release.
 fn mark_thrown(
     mut commands: Commands,
     tick: Res<SimTick>,
     config: Res<BeamConfig>,
-    ships: Query<(Entity, &TractorBeam), With<Ship>>,
+    holders: Query<(Entity, &TractorBeam)>,
     thrown: Query<(Entity, &ThrownBy)>,
 ) {
     for (entity, thrown_by) in &thrown {
@@ -277,10 +277,10 @@ fn mark_thrown(
             commands.entity(entity).remove::<ThrownBy>();
         }
     }
-    for (ship, beam) in &ships {
+    for (holder, beam) in &holders {
         if let TractorBeam::Attached { target, .. } = *beam {
             let until_tick = tick.0 + config.throw_credit_ticks as u64;
-            commands.entity(target).try_insert(ThrownBy { ship, until_tick });
+            commands.entity(target).try_insert(ThrownBy { holder, until_tick });
         }
     }
 }

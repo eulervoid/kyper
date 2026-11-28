@@ -86,8 +86,8 @@ fn record_pre_step_velocity(mut bodies: Query<(&LinearVelocity, &AngularVelocity
 /// only tells that the contact really touched, as opposed to a speculative contact the
 /// bodies don't reach this step.
 ///
-/// A body and the ship towing it (or that just threw it) don't hurt each other: the beam
-/// yanks light catches into the ship, and reeling in is no attack.
+/// A body and the beam holder towing it (or that just threw it) don't hurt each other: the
+/// beam yanks light catches into the holder, and reeling in is no attack.
 ///
 /// Pickups neither deal nor take impact damage: spilled crystals fly off fast, and every
 /// hit near a crystal knocks more loose, which would feed itself.
@@ -160,14 +160,14 @@ impl ImpactBodyItem<'_, '_> {
         if self.body.is_dynamic() { self.mass.value() } else { f32::INFINITY }
     }
 
-    fn is_thrown_by(&self, ship: &Self, tick: SimTick) -> bool {
-        self.thrown_by.is_some_and(|thrown_by| thrown_by.is_active(tick) && thrown_by.ship == ship.entity)
+    fn is_thrown_by(&self, holder: &Self, tick: SimTick) -> bool {
+        self.thrown_by.is_some_and(|thrown_by| thrown_by.is_active(tick) && thrown_by.holder == holder.entity)
     }
 
-    /// Who a hit by this body is credited to: the ship that towed or just threw it.
+    /// Who a hit by this body is credited to: the beam holder that towed or just threw it.
     fn credited(&self, tick: SimTick) -> Entity {
         self.thrown_by
             .filter(|thrown_by| thrown_by.is_active(tick))
-            .map_or(self.entity, |thrown_by| thrown_by.ship)
+            .map_or(self.entity, |thrown_by| thrown_by.holder)
     }
 }

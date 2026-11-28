@@ -41,6 +41,13 @@ pub struct GrapplerConfig {
     pub latch_range: f32,
     /// Speed (m/s) at which it closes in on its target.
     pub approach_speed: f32,
+    /// Speed (m/s) at which it drags its catch towards a hazard.
+    pub haul_speed: f32,
+    /// It slows down to stop this far (m) short of the hazard, so the catch carries on
+    /// into it and the drone doesn't.
+    pub stop_distance: f32,
+    /// How fast (1/s) it slows down near the hazard: wanted speed per metre left.
+    pub braking_rate: f32,
     /// Speed (m/s) at which it backs off after its beam broke.
     pub retreat_speed: f32,
     /// Thrust cap (N). Below a ship's thrust, so a ship can out-thrust it.
@@ -61,6 +68,9 @@ impl Default for GrapplerConfig {
             acquire_range: 30.0,
             latch_range: 15.0,
             approach_speed: 10.0,
+            haul_speed: 12.0,
+            stop_distance: 1.5,
+            braking_rate: 1.5,
             retreat_speed: 6.0,
             thrust_force: 40.0,
             steering_rate: 4.0,
@@ -186,11 +196,12 @@ fn choose_targets(
 fn steer_grapplers(
     tick: Res<SimTick>,
     config: Res<GrapplerConfig>,
-    mut grapplers: Query<(&mut Grappler, &TractorBeam, &mut BeamInput, &mut Exposure, &Position, &ComputedMass, Forces)>,
+    spatial: SpatialQuery,
+    mut grapplers: Query<(Entity, &mut Grappler, &TractorBeam, &mut BeamInput, &mut Exposure, &Position, &ComputedMass, Forces)>,
     ships: Query<(&Position, &LinearVelocity), (With<Ship>, Without<ShipInactive>, Without<Grappler>)>,
     hazards: Query<&Position, (Or<(With<Asteroid>, With<Mine>, With<Seeker>)>, Without<Grappler>)>,
 ) {
-    for (mut grappler, beam, mut beam_input, mut exposure, position, mass, mut forces) in &mut grapplers {
+    for (entity, mut grappler, beam, mut beam_input, mut exposure, position, mass, mut forces) in &mut grapplers {
         let retreat = |target| Grappler::Retreating { target, until_tick: tick.0 + config.retreat_ticks as u64 };
         let next = match *grappler {
             Grappler::Drifting => Grappler::Drifting,
@@ -239,9 +250,17 @@ fn steer_grapplers(
                         .iter()
                         .map(|hazard| hazard.0)
                         .min_by(|a, b| a.distance_squared(ship_position).total_cmp(&b.distance_squared(ship_position)));
-                    // Full thrust towards the hazard, so the rope drags the ship along.
-                    let haul = nearest_hazard
-                        .map_or(Vec2::ZERO, |hazard| (hazard - position.0).normalize_or_zero() * config.thrust_force);
+                    let haul = nearest_hazard.map_or(Vec2::ZERO, |hazard| {
+                        // Room left before the drone itself hits something on the way.
+                        let offset = hazard - position.0;
+                        let filter = SpatialQueryFilter::from_excluded_entities([entity, target]);
+                        let room = Dir2::new(offset)
+                            .ok()
+                            .and_then(|direction| spatial.cast_ray(position.0, direction, offset.length(), true, &filter))
+                            .map_or(offset.length(), |hit| hit.distance);
+                        let speed = config.haul_speed.min((room - config.stop_distance).max(0.0) * config.braking_rate);
+                        steer(offset.normalize_or_zero() * speed)
+                    });
                     (input, haul)
                 }
                 None => (BeamInput::Off, Vec2::ZERO),

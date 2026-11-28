@@ -1168,7 +1168,7 @@ fn hurled_rocks_are_credited_to_the_thrower() {
     app.world_mut().entity_mut(thrower).insert(ShipInput::default());
     app.update();
     assert!(matches!(app.world().get::<TractorBeam>(thrower), Some(TractorBeam::Idle)), "released");
-    assert_eq!(app.world().get::<ThrownBy>(rock).map(|thrown| thrown.ship), Some(thrower));
+    assert_eq!(app.world().get::<ThrownBy>(rock).map(|thrown| thrown.holder), Some(thrower));
 
     set_velocity(&mut app, rock, Vec2::new(0.0, 15.0));
     run_until(&mut app, 128, |app| !impacts_on(app, victim).is_empty());
@@ -1405,16 +1405,21 @@ fn grappler_latches_onto_a_seen_ship_and_a_rock_breaks_the_beam() {
 }
 
 /// Once latched on, a grappler drags a ship that doesn't fight back into the nearest rock.
+/// The drone stops short of the rock, so it survives.
 #[test]
 fn grappler_drags_a_ship_towards_the_nearest_rock() {
     let mut app = empty_app();
-    let rock = spawn_test_asteroid(&mut app, Vec2::new(-20.0, 0.0), 2.0);
+    let rock_at = Vec2::new(-20.0, 0.0);
+    spawn_test_asteroid(&mut app, rock_at, 2.0);
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     let drone = spawn_test_grappler(&mut app, Vec2::new(0.0, 12.0));
-    let start = pos(&app, ship).distance(pos(&app, rock));
-    run_until(&mut app, 256, |app| pos(app, ship).distance(pos(app, rock)) < 5.0);
-    let end = pos(&app, ship).distance(pos(&app, rock));
-    assert!(end < 5.0, "the ship should be dragged to the rock: {start} -> {end}, {:?}", grappler(&app, drone));
+    run_until(&mut app, 256, |app| pos(app, ship).distance(rock_at) < 5.0);
+    let distance = pos(&app, ship).distance(rock_at);
+    assert!(distance < 5.0, "the ship should be dragged to the rock: {distance}, {:?}", grappler(&app, drone));
+    for _ in 0..64 {
+        app.update();
+    }
+    assert!(app.world().get_entity(drone).is_ok(), "the grappler should not wreck itself on the rock");
 }
 
 /// Two shots bring a grappler down.

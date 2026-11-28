@@ -159,6 +159,14 @@ impl GlowMaterial {
     pub fn set_unlit_color(&mut self, color: LinearRgba) {
         self.params.unlit_color = color;
     }
+
+    pub fn set_star_color(&mut self, color: LinearRgba) {
+        self.params.star_color = color;
+    }
+
+    pub fn set_light_source_color(&mut self, color: LinearRgba) {
+        self.params.light_source_color = color;
+    }
 }
 
 impl Material for GlowMaterial {

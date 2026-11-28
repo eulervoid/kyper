@@ -36,7 +36,7 @@ impl FromWorld for ExplosionAssets {
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
         Self {
             flash: meshes.add(Circle::new(1.0).mesh().resolution(32)),
-            shard: meshes.add(Triangle2d::new(Vec2::new(0.0, 0.25), Vec2::new(-0.06, -0.2), Vec2::new(0.06, -0.2))),
+            shard: meshes.add(Triangle2d::new(Vec2::new(0.0, 0.4), Vec2::new(-0.1, -0.3), Vec2::new(0.1, -0.3))),
         }
     }
 }
@@ -112,7 +112,7 @@ fn spawn_explosion(
                 let direction = Vec2::from_angle(angle);
                 parent.spawn((
                     Shard {
-                        velocity: direction * (4.0 + 8.0 * random()),
+                        velocity: direction * (8.0 + 12.0 * random()),
                         spin: (random() - 0.5) * 20.0,
                     },
                     Mesh3d(assets.shard.clone()),
@@ -157,7 +157,7 @@ fn move_shards(time: Res<Time>, mut shards: Query<(&mut Shard, &mut Transform)>)
     for (mut shard, mut transform) in &mut shards {
         transform.translation += (shard.velocity * delta).extend(0.0);
         transform.rotate_z(shard.spin * delta);
-        shard.velocity *= (-2.5 * delta).exp();
+        shard.velocity *= (-2.0 * delta).exp();
     }
 }
 

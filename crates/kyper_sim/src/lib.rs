@@ -13,7 +13,6 @@ pub mod arena;
 pub mod asteroid;
 pub mod asteroid_model;
 pub mod beam;
-pub mod black_hole;
 pub mod canister;
 pub mod crystal;
 pub mod geometry;
@@ -22,6 +21,7 @@ pub mod input;
 pub mod light;
 pub mod rng;
 pub mod ship;
+pub mod transport;
 pub mod weapon;
 
 pub mod prelude {
@@ -33,15 +33,15 @@ pub mod prelude {
     pub use crate::asteroid::{Asteroid, AsteroidShape, AsteroidSource, Cut};
     pub use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
     pub use crate::beam::{BeamConfig, TractorBeam};
-    pub use crate::black_hole::{Banked, BlackHole, BlackHoleConfig, BlackHoleState};
     pub use crate::canister::{Canister, CanisterConfig, CanisterState};
     pub use crate::crystal::{Cargo, CrystalConfig, CrystalDeposit, CrystalPickup};
-    pub use crate::health::Health;
+    pub use crate::health::{DamageFactor, Health};
     pub use crate::weapon::{Projectile, WeaponConfig};
     pub use crate::input::ShipInput;
     pub use crate::light::{Exposure, LightConfig, Observable, Sight};
     pub use crate::rng::SimRng;
-    pub use crate::ship::{InactiveReason, Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
+    pub use crate::ship::{Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
+    pub use crate::transport::{Banked, BeaconCharge, Transport, TransportConfig, TransportState};
 }
 
 /// Simulation tick rate.
@@ -163,7 +163,7 @@ impl Plugin for SimPlugin {
             asteroid::plugin,
             crystal::plugin,
             canister::plugin,
-            black_hole::plugin,
+            transport::plugin,
             light::plugin,
             ai::plugin,
             arena::plugin,

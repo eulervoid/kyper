@@ -69,7 +69,7 @@ impl LightConfig {
 }
 
 /// Things subject to the visibility rule (ships, canisters). Asteroids, crystals and
-/// black holes are always visible.
+/// transports are always visible.
 #[derive(Component, Reflect, Debug, Default, Clone)]
 #[reflect(Component)]
 pub struct Observable;
@@ -96,7 +96,7 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<LightConfig>()
         .add_systems(FixedUpdate, update_exposure.in_set(SimSet::Control))
         // Last, so it sees this tick's spawns, deaths and extractions.
-        .add_systems(FixedUpdate, update_sight.in_set(SimSet::Gameplay).after(crate::black_hole::swallow_bodies));
+        .add_systems(FixedUpdate, update_sight.in_set(SimSet::Gameplay).after(crate::transport::dock_callers));
 }
 
 fn update_exposure(

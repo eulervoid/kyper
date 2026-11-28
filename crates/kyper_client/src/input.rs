@@ -57,6 +57,11 @@ struct Brake;
 #[action_output(bool)]
 struct Deploy;
 
+/// Hold to call the evac transport.
+#[derive(InputAction)]
+#[action_output(bool)]
+struct Beacon;
+
 /// Toggles the ship lights (fires once per press).
 #[derive(InputAction)]
 #[action_output(bool)]
@@ -154,6 +159,14 @@ pub fn spawn_local_controller(commands: &mut Commands, ship: Entity, camera: Ent
                     Binding(GamepadButton::South)
                 ]
                 --
+                Action::<Beacon>::new()
+                ~Down::new(BUTTON_ACTUATION)
+                Bindings [
+                    Binding(KeyCode::KeyX)
+                    --
+                    Binding(GamepadButton::West)
+                ]
+                --
                 Action::<ToggleLights>::new()
                 ~Press::new(BUTTON_ACTUATION)
                 Bindings [
@@ -182,6 +195,7 @@ struct ActionQueries<'w, 's> {
     reel_out: Query<'w, 's, &'static TriggerState, With<Action<ReelOut>>>,
     brake: Query<'w, 's, &'static TriggerState, With<Action<Brake>>>,
     deploy: Query<'w, 's, &'static TriggerState, With<Action<Deploy>>>,
+    beacon: Query<'w, 's, &'static TriggerState, With<Action<Beacon>>>,
     toggle_lights: Query<'w, 's, &'static TriggerState, With<Action<ToggleLights>>>,
 }
 
@@ -261,6 +275,7 @@ fn write_ship_input(
             brake: pressed(ctrl_actions, &actions.brake),
             deploy: pressed(ctrl_actions, &actions.deploy),
             lights: lights.on,
+            beacon: pressed(ctrl_actions, &actions.beacon),
         }
         .sanitized();
         input.set_if_neq(new_input);

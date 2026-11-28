@@ -2,7 +2,7 @@
 //! about enemy ships that are in their [`Sight`] (PLAN §7.3).
 //!
 //! Each pilot re-evaluates its goal every few ticks, by priority: fight a visible enemy,
-//! evacuate with a full-ish hold, collect nearby crystals, mine a rock, wander.
+//! evacuate with a full-ish hold (call a transport, then dock with it), collect nearby crystals, mine a rock, wander.
 
 use std::f32::consts::TAU;
 
@@ -12,12 +12,12 @@ use rand::RngExt;
 
 use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidShape};
-use crate::black_hole::{BlackHole, BlackHoleState};
 use crate::crystal::{Cargo, CrystalDeposit, CrystalPickup};
 use crate::input::ShipInput;
 use crate::light::Sight;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
+use crate::transport::{Transport, TransportConfig, TransportState};
 use crate::weapon::WeaponConfig;
 use crate::{SimSet, SimTick, is_authoritative};
 
@@ -31,7 +31,7 @@ pub struct AiConfig {
     pub engage_range: f32,
     /// Fire when the aim is within this angle (rad) of the intercept point.
     pub fire_tolerance: f32,
-    /// Head for an open black hole once the hold is this full (0..1).
+    /// Call a transport and evacuate once the hold is this full (0..1).
     pub evacuate_fill: f32,
     pub collect_range: f32,
     pub mine_range: f32,
@@ -77,7 +77,10 @@ impl Default for AiPilot {
 pub enum AiGoal {
     Idle,
     Engage { enemy: Entity },
-    Evacuate { hole: Entity },
+    /// Hold the beacon until a transport is on its way.
+    CallTransport,
+    /// Meet our transport at its beacon.
+    Evacuate { transport: Entity },
     Collect { pickup: Entity },
     Mine { asteroid: Entity },
     Wander { point: Vec2 },
@@ -141,13 +144,13 @@ fn choose_goals(
     config: Res<AiConfig>,
     arena: Res<ArenaConfig>,
     mut rng: ResMut<SimRng>,
-    mut pilots: Query<(&mut AiPilot, &Position, &Cargo, &Sight), Without<ShipInactive>>,
+    mut pilots: Query<(Entity, &mut AiPilot, &Position, &Cargo, &Sight), Without<ShipInactive>>,
     ships: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
-    holes: Query<(Entity, &BlackHole)>,
+    transports: Query<(Entity, &Transport)>,
     pickups: Query<(Entity, &Position), With<CrystalPickup>>,
     asteroids: Query<(Entity, &Position, &CrystalDeposit), With<Asteroid>>,
 ) {
-    for (mut pilot, position, cargo, sight) in &mut pilots {
+    for (ship, mut pilot, position, cargo, sight) in &mut pilots {
         if tick.0 < pilot.next_think_tick {
             continue;
         }
@@ -167,9 +170,15 @@ fn choose_goals(
         )
         .filter(|(_, distance)| *distance <= config.engage_range);
         let fill = cargo.units as f32 / cargo.capacity.max(1) as f32;
-        let open_hole = nearest(&mut holes.iter().filter_map(|(e, hole)| {
-            matches!(hole.state, BlackHoleState::Open { .. }).then_some((e, hole.center))
-        }));
+        // Only one transport at a time: ours to meet, or nothing to call.
+        let evacuation = match transports.iter().next() {
+            None => Some(AiGoal::CallTransport),
+            Some((transport, Transport { caller, state, .. })) if *caller == ship => match state {
+                TransportState::Inbound | TransportState::Waiting { .. } => Some(AiGoal::Evacuate { transport }),
+                TransportState::Departing { .. } | TransportState::LeavingEmpty => None,
+            },
+            Some(_) => None,
+        };
         let pickup = nearest(&mut pickups.iter().map(|(e, p)| (e, p.0)))
             .filter(|(_, distance)| *distance <= config.collect_range && cargo.free() > 0);
         let rock = nearest(
@@ -182,8 +191,8 @@ fn choose_goals(
 
         pilot.goal = if let Some((enemy, _)) = enemy {
             AiGoal::Engage { enemy }
-        } else if let Some((hole, _)) = open_hole.filter(|_| fill >= config.evacuate_fill) {
-            AiGoal::Evacuate { hole }
+        } else if let Some(evacuation) = evacuation.filter(|_| fill >= config.evacuate_fill) {
+            evacuation
         } else if let Some((pickup, _)) = pickup {
             AiGoal::Collect { pickup }
         } else if let Some((asteroid, _)) = rock {
@@ -204,10 +213,11 @@ fn choose_goals(
 fn fly_to_goals(
     config: Res<AiConfig>,
     weapon: Res<WeaponConfig>,
+    transport_config: Res<TransportConfig>,
     spatial: SpatialQuery,
     mut pilots: Query<(Entity, &AiPilot, &mut ShipInput, &Position, &Turret, &LinearVelocity), Without<ShipInactive>>,
     bodies: Query<(&Position, Option<&LinearVelocity>)>,
-    holes: Query<&BlackHole>,
+    transports: Query<(&Transport, &Position)>,
     asteroids: Query<(&Position, &Rotation, &CrystalDeposit)>,
     rocks: Query<(), With<Asteroid>>,
 ) {
@@ -228,10 +238,26 @@ fn fly_to_goals(
                     next.aim = target.0 - here;
                 }
             }
-            AiGoal::Evacuate { hole } => {
-                if let Ok(hole) = holes.get(hole) {
-                    // No arrival slowdown: dive in.
-                    next.thrust = seek(here, velocity.0, hole.center, config.cruise_speed, 0.0);
+            AiGoal::CallTransport => {
+                next.beacon = true;
+                next.brake = true;
+            }
+            AiGoal::Evacuate { transport } => {
+                if let Ok((transport, transport_position)) = transports.get(transport) {
+                    // The transport lands on the beacon and shoves whatever is there, so
+                    // wait beside its approach path, close enough to dock once it lands.
+                    let meeting_point = match transport.state {
+                        TransportState::Inbound => {
+                            let approach = (transport.beacon - transport_position.0).normalize_or(Vec2::Y);
+                            let side = if approach.perp_dot(here - transport.beacon) >= 0.0 { 1.0 } else { -1.0 };
+                            let clearance = transport_config.half_size.x + transport_config.docking_range * 0.6;
+                            transport.beacon + approach.perp() * side * clearance
+                        }
+                        TransportState::Waiting { .. }
+                        | TransportState::Departing { .. }
+                        | TransportState::LeavingEmpty => transport.beacon,
+                    };
+                    next.thrust = seek(here, velocity.0, meeting_point, config.cruise_speed, 6.0);
                     next.aim = next.thrust;
                 }
             }
@@ -276,6 +302,7 @@ fn fly_to_goals(
             AiGoal::Mine { asteroid } => Some(asteroid),
             AiGoal::Idle
             | AiGoal::Engage { .. }
+            | AiGoal::CallTransport
             | AiGoal::Evacuate { .. }
             | AiGoal::Collect { .. }
             | AiGoal::Wander { .. } => None,

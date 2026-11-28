@@ -9,6 +9,7 @@ use kyper_sim::prelude::*;
 use kyper_sim::canister::canister_physics;
 use kyper_sim::crystal::pickup_physics;
 use kyper_sim::ship::ship_physics;
+use kyper_sim::transport::{Transport, transport_physics};
 use lightyear::netcode::NetcodeClient;
 use lightyear::netcode::client_plugin::NetcodeConfig;
 use lightyear::prelude::client::input::InputSystems;
@@ -40,7 +41,7 @@ pub fn build_app(app: &mut App, settings: ClientSettings) {
     .add_observer(asteroid_blueprint)
     .add_observer(pickup_blueprint)
     .add_observer(canister_blueprint)
-    .add_observer(black_hole_blueprint)
+    .add_observer(transport_blueprint)
     .add_systems(
         FixedPreUpdate,
         spike::scripted_input.in_set(InputSystems::WriteClientInputs),
@@ -154,12 +155,14 @@ fn canister_blueprint(
     }
 }
 
-/// Black holes have no body; place them from their replicated centre.
-fn black_hole_blueprint(trigger: On<Add<BlackHole>>, holes: Query<&BlackHole>, mut commands: Commands) {
-    if let Ok(hole) = holes.get(trigger.entity) {
-        commands
-            .entity(trigger.entity)
-            .insert(Transform::from_translation(hole.center.extend(0.0)));
+fn transport_blueprint(
+    trigger: On<Add<Transport>>,
+    without_body: Query<(), Without<RigidBody>>,
+    config: Res<TransportConfig>,
+    mut commands: Commands,
+) {
+    if without_body.contains(trigger.entity) {
+        commands.entity(trigger.entity).insert(transport_physics(&config));
     }
 }
 

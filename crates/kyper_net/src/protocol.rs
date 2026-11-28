@@ -1,6 +1,7 @@
 //! Network protocol: which components replicate/predict, and the input type.
 
 use bevy::prelude::*;
+use kyper_sim::transport::Transport;
 use kyper_sim::{
     beam::TractorBeam,
     input::{PreviousShipInput, ShipInput},
@@ -70,7 +71,8 @@ impl Plugin for ProtocolPlugin {
             .with_rollback_condition(beam_should_rollback);
         app.component::<ShipInactive>().replicate().predict();
         app.component::<CrystalPickup>().replicate();
-        app.component::<BlackHole>().replicate().predict();
+        app.component::<Transport>().replicate().predict();
+        app.component::<BeaconCharge>().replicate().predict();
         app.component::<Banked>().replicate().predict();
         app.component::<Exposure>().replicate().predict();
         // `Sight` is derived every tick on each side; not replicated.

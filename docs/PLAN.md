@@ -10,7 +10,7 @@ The first prototype has minimal graphics. It focuses on mechanics, physics and c
 
 - Each player flies a ship with a **gun** and a **tractor beam** (grappling-hook style).
 - **Crystals** grow on asteroids. Players harvest them by shooting them off, by breaking asteroids apart, or by deploying an **extractor** that fills a towable **canister**.
-- Cargo is banked by flying into a **black hole** evac point. Black holes open and close during the match.
+- Cargo is banked by calling an **evac transport**: a big ship that flies in from outside the arena, picks you up and flies out again. Others can intercept it.
 - **Risk:** unattended canisters and dropped cargo can be stolen by other players and AI. Ships can **hide in asteroid shadows**.
 - Matches last 5–10 minutes. PvPvE: human players plus AI ships.
 
@@ -99,6 +99,7 @@ Dev builds use Bevy's `dynamic_linking` feature.
 | Reel in / out | RB / LB | Mouse wheel or Q / E |
 | Brake | Left stick click or B | Space |
 | Deploy extractor | A | F |
+| Call evac transport (hold) | X | X |
 
 The input layer is device-agnostic, for example `leafwing-input-manager`. Its output is written into `ShipInput`.
 
@@ -162,14 +163,20 @@ Implemented in `kyper_sim/src/beam.rs`.
 - Anyone can tow it away with the tractor beam. The weld snaps when its force exceeds a threshold, and extraction stops. Towing is slow and conspicuous.
 - If the asteroid breaks, the canister comes loose.
 - Shooting a canister open spills its contents as pickups.
-- Banking canisters happens through black holes (Milestone 7).
+- Banking canisters: tow one to your evac transport when docking (§6.5).
 
-### 6.5 Black holes (evac points)
-- Three black holes, spread around the arena, **open and close on a staggered schedule**. The first opens after 30 s. Each stays open for 45 s and closed for 75 s.
-- Entering an open black hole **banks** the ship's cargo plus whatever it is towing, and ends that player's run. The ship is out of play (`ShipInactive { reason: Extracted }`) and starts a new run after the respawn delay. Banked units count across runs. Permadeath and the match end come in Milestone 10.
-- Canisters and crystals that a ship tows into the horizon are banked for that ship. Anything else that falls in (rocks, loose crystals) is lost.
-- **Mild gravity pull** while open: up to 4 m/s² at the horizon, fading out at 25 m, and mass-independent. It draws in debris and canisters and makes evac a little risky.
-- The HUD shows when evac opens or closes. While a hole is open, an arrow next to the ship points to the nearest one.
+### 6.5 Evac transport
+Implemented in `kyper_sim/src/transport.rs`. Replaces the black holes of Milestone 7.
+
+- **Calling:** hold the beacon button for 1.5 s. Holding it exposes the ship (§7.3), and releasing early cancels. The beacon is where the ship was when the call went out.
+- **One transport at a time** in the whole arena. While one is out, nobody can call.
+- **Inbound:** the transport appears outside the arena, within about 60° of the beacon's direction from the centre, and flies straight to the beacon at 7 m/s. It is a kinematic body, so it shoves rocks and ships out of the way instead of steering around them.
+- **Waiting:** it waits at the beacon for 10 s. The caller docks by flying within 3 m of its hull. Docking moves the ship's cargo, plus whatever it tows (canister or crystal), aboard. The ship is out of play (`ShipInactive::Aboard`) and rides along.
+- **Departing:** the transport flies straight on, out the far side of the arena. Its load is banked for the caller only once it leaves the arena (`ShipInactive::Extracted`). Banked units count across runs. Permadeath and the match end come in Milestone 10.
+- If the caller dies, or doesn't dock in time, the transport leaves empty.
+- **Interception:** transports are always visible and always vulnerable (800 health), but armoured while moving (they take 25% damage). Waiting at the beacon, they take full damage. Shooting one down while it departs spills its load as pickups and destroys the caller with it.
+- HUD: evac status (ready, calling, inbound, waiting, enemy evac). Arrows next to the ship point to every transport (orange: yours, red: someone else's).
+- Not yet: other players docking with someone else's transport, cancelling a call.
 
 ---
 
@@ -193,7 +200,7 @@ Ship B is visible to observer A if any of these holds:
 1. B is **lit** by any light **and** A has **line of sight** to B (fog of war: asteroids block vision), or
 2. B is within A's small **close-range sensor radius**.
 
-Actions that reveal you (temporarily or while active): firing, strong thrust, using the tractor beam, and your own lights. Firing, thrust above 80% and the beam each expose the ship for 1 s. Sensor radius: 8 m. Ships and canisters follow the rule; asteroids, crystals and black holes are always visible.
+Actions that reveal you (temporarily or while active): firing, strong thrust, using the tractor beam, and your own lights. Holding the beacon exposes the ship while it charges. Firing, thrust above 80% and the beam each expose the ship for 1 s. Sensor radius: 8 m. Ships and canisters follow the rule; asteroids, crystals and transports are always visible.
 
 ### 7.4 Rendering
 - Space look: black background, tiny parallax stars, faint nebula noise, and a very faint unlit grid. Lit space shows as a faint dust glow; shadows stay dark. Ships, pickups and projectiles cast no shadows (they don't in the sim either).
@@ -202,7 +209,7 @@ Actions that reveal you (temporarily or while active): firing, strong thrust, us
   2. **Star:** each pixel marches towards the star, stepping by the distance field. The ray rises at `tan(elevation)`, and the pixel is in shadow where the height texture is above the ray. This is the sim's shadow test (§7.2), so the hard edge matches gameplay exactly. Sampling the ray at a few heights gives the soft, volume-like shadow trails the dust sheets gave.
   3. **Ship lights:** pool and headlight cone, marched in the plane. Any rock blocks them, as in the sim.
   4. The result is a world-aligned light texture. Dust, grid, asteroid and ship materials sample it by world XY, so 3D meshes keep their shape and normals.
-- **Later: radiance cascades.** They add 2D global illumination at a cost independent of the number of lights, so emissive things (beam, projectiles, thrusters, crystals, black holes) light the scene. They reuse the height and distance-field textures.
+- **Later: radiance cascades.** They add 2D global illumination at a cost independent of the number of lights, so emissive things (beam, projectiles, thrusters, crystals, transports) light the scene. They reuse the height and distance-field textures.
   5. Implementation (`kyper_client::lighting`): compute passes before the cameras render, on a 1024² field of 0.125 m texels that follows the camera. Heights come from a point-in-hull test per texel, so hull edges are exact. The jump flood gives the distance to the nearest hull edge, inside and outside rocks. The light texture is addressed toroidally by world texel, so materials sample it by world XY alone. Channels: r = star (hard, the sim's test), g = star (soft), b = ship lights. The dust shows a crisp step at the hard edge plus the soft trails.
 - **The sim stays the source of truth.** Penumbrae and bounced light are cosmetic. Hidden objects aren't drawn, so a glow never reveals one. The HUD, not the lighting, tells the player whether their own ship is hidden (`HIDDEN` / `SEEN`, from the other ships' sight).
 - Existing Bevy 2D lighting crates (`bevy_light_2d`, `bevy_firefly`, `bevy_lit`, `bevy_magic_light_2d`, `solis_2d`) target Bevy's 2D camera, older Bevy versions and in-plane lights only, so we build our own. `bevy_lit` is a useful reference for distance-field marching.
@@ -218,14 +225,14 @@ Actions that reveal you (temporarily or while active): firing, strong thrust, us
 - AI uses the same visibility rules as players, so hiding works against AI too.
 - Goal priorities, re-evaluated every 16 ticks:
   1. Engage a visible enemy within 30 m: aim at the intercept point (fire once the turret points there) and keep medium range.
-  2. Evacuate to the nearest open black hole once the hold is 60% full.
+  2. Evacuate once the hold is 60% full: call a transport if none is out, then meet it at the beacon.
   3. Collect pickups within 40 m.
   4. Mine: hover off the nearest crystal-bearing rock and shoot crystals off.
   5. Wander.
 - Steering is seek with arrival plus raycast avoidance of rocks.
 - The client spawns 3 AI ships (`AiConfig::count`).
 - `cargo test --release --workspace soak_ai_match -- --ignored --nocapture` runs 4 AI ships for 3 simulated minutes and prints what they did. First run: 213 crystals banked, fights with deaths, about 0.3 ms per tick.
-- Not yet: fleeing when damaged, stealing or deploying canisters, using the beam, toggling lights.
+- Not yet: fleeing when damaged, intercepting other transports, stealing or deploying canisters, using the beam, toggling lights.
 
 ---
 
@@ -239,7 +246,7 @@ Actions that reveal you (temporarily or while active): firing, strong thrust, us
 | 4 | **Tractor beam** | Raycast, joint attach, reel in/out, strength limit, release, beam visual. Heavy tuning. |
 | 5 | **Networking test** ✅ | Minimal lightyear setup: 2 clients, predicted own ship, towing a body (predicted/interpolated handover). Confirms the main risk before building more. Results in §9.1. |
 | 6 | **Resources** ✅ | Crystal growth, knocking crystals off, pickups, cargo, drop on death, break-apart yields, extractor and canister. |
-| 7 | **Black holes** ✅ | Open/close schedule, banking, mild gravity, end of run. |
+| 7 | **Black holes** ✅ | Open/close schedule, banking, mild gravity, end of run. Since replaced by the evac transport (§6.5). |
 | 8 | **Light & visibility** ✅ | Star (optionally moving), ship lights, shadow polygons, visibility rule, rendering only what the player can see. |
 | 9 | **AI ships** ✅ | Basic behaviour that respects visibility. |
 | 10 | **Match loop & multiplayer** | Match timer and scoring, respawn/permadeath setting, split-screen (max 2 local players), then full lightyear networking with interest management. |

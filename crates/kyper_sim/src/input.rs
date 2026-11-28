@@ -23,6 +23,8 @@ pub struct ShipInput {
     pub deploy: bool,
     /// Ship lights on. Lights let you see into shadows but make you visible.
     pub lights: bool,
+    /// Hold to call the evac transport.
+    pub beacon: bool,
 }
 
 /// Inputs contain no entities (needed by the netcode input plugin).

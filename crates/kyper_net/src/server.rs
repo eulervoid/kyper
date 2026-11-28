@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
+use kyper_sim::transport::Transport;
 use kyper_sim::prelude::*;
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
@@ -26,7 +27,7 @@ pub fn build_app(app: &mut App) {
     .add_observer(replicate_predicted::<Asteroid>)
     .add_observer(replicate_predicted::<CrystalPickup>)
     .add_observer(replicate_predicted::<Canister>)
-    .add_observer(replicate_predicted::<BlackHole>)
+    .add_observer(replicate_predicted::<Transport>)
     .add_systems(FixedPostUpdate, spike::log_state::<true>.after(PhysicsSystems::Last))
     .add_observer(log_death);
 }

@@ -74,14 +74,6 @@ fn empty_app() -> App {
     for e in asteroids {
         app.world_mut().despawn(e);
     }
-    let holes: Vec<Entity> = app
-        .world_mut()
-        .query_filtered::<Entity, With<BlackHole>>()
-        .iter(app.world())
-        .collect();
-    for e in holes {
-        app.world_mut().despawn(e);
-    }
     app
 }
 
@@ -468,13 +460,14 @@ fn canister_extracts_and_can_be_towed_off() {
     assert!(app.world().get::<Canister>(canister).unwrap().units >= filled.units);
 }
 
-// --- Black holes -----------------------------------------------------------------------
+// --- Evac transports ------------------------------------------------------------------
 
-fn spawn_open_hole(app: &mut App, center: Vec2) -> Entity {
-    use kyper_sim::black_hole::black_hole_bundle;
-    app.world_mut()
-        .spawn(black_hole_bundle(center, BlackHoleState::Open { closes_tick: u64::MAX }))
-        .id()
+/// Small arena so transports reach the edge quickly.
+fn small_arena_app() -> App {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<kyper_sim::arena::ArenaConfig>().radius = 30.0;
+    app.world_mut().resource_mut::<TransportConfig>().edge_margin = 10.0;
+    app
 }
 
 fn spawn_test_pickup(app: &mut App, position: Vec2, units: u32) -> Entity {
@@ -491,78 +484,138 @@ fn spawn_test_pickup(app: &mut App, position: Vec2, units: u32) -> Entity {
         .id()
 }
 
-#[test]
-fn black_holes_open_and_close_on_schedule() {
-    use kyper_sim::black_hole::black_hole_bundle;
-    let mut app = empty_app();
-    {
-        let mut config = app.world_mut().resource_mut::<BlackHoleConfig>();
-        config.open_ticks = 10;
-        config.closed_ticks = 20;
-    }
-    let now = app.world().resource::<SimTick>().0;
-    let hole = app
-        .world_mut()
-        .spawn(black_hole_bundle(Vec2::ZERO, BlackHoleState::Closed { opens_tick: now + 5 }))
-        .id();
-    let state = |app: &App| app.world().get::<BlackHole>(hole).unwrap().state;
-    for _ in 0..3 {
-        app.update();
-    }
-    assert!(matches!(state(&app), BlackHoleState::Closed { .. }));
-    for _ in 0..5 {
-        app.update();
-    }
-    assert!(matches!(state(&app), BlackHoleState::Open { .. }));
-    for _ in 0..12 {
-        app.update();
-    }
-    assert!(matches!(state(&app), BlackHoleState::Closed { .. }));
+fn spawn_test_transport(app: &mut App, caller: Entity, spawn: Vec2, beacon: Vec2) -> Entity {
+    use kyper_sim::transport::transport_bundle;
+    let config = app.world().resource::<TransportConfig>().clone();
+    app.world_mut().spawn(transport_bundle(&config, caller, spawn, beacon)).id()
 }
 
-#[test]
-fn open_black_hole_pulls_and_swallows_loose_bodies() {
-    let mut app = empty_app();
-    spawn_open_hole(&mut app, Vec2::ZERO);
-    let pickup = spawn_test_pickup(&mut app, Vec2::new(8.0, 0.0), 3);
-    app.update();
-    for _ in 0..64 {
+fn transports(app: &mut App) -> Vec<(Entity, Transport)> {
+    let mut q = app.world_mut().query::<(Entity, &Transport)>();
+    q.iter(app.world()).map(|(e, t)| (e, *t)).collect()
+}
+
+fn run_until(app: &mut App, max_ticks: u32, mut done: impl FnMut(&mut App) -> bool) {
+    for _ in 0..max_ticks {
         app.update();
-    }
-    let x = pos(&app, pickup).x;
-    assert!(x < 7.5, "pickup should be pulled in, x = {x}");
-    for _ in 0..64 * 10 {
-        app.update();
-        if app.world().get_entity(pickup).is_err() {
-            break;
+        if done(app) {
+            return;
         }
     }
-    assert!(app.world().get_entity(pickup).is_err(), "pickup should be swallowed");
 }
 
 #[test]
-fn flying_into_open_black_hole_extracts_cargo_and_tow() {
-    let mut app = empty_app();
-    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
-    spawn_open_hole(&mut app, Vec2::new(0.0, 12.0));
-    let pickup = spawn_test_pickup(&mut app, Vec2::new(0.0, -4.0), 4);
+fn holding_the_beacon_calls_one_transport_at_a_time() {
+    let mut app = small_arena_app();
+    let a = spawn_test_ship(&mut app, Vec2::new(-5.0, 0.0));
+    let b = spawn_test_ship(&mut app, Vec2::new(5.0, 0.0));
+    let hold = app.world().resource::<TransportConfig>().beacon_hold_ticks;
+    app.world_mut().entity_mut(a).insert(ShipInput { beacon: true, ..default() });
+    for _ in 0..hold / 2 {
+        app.update();
+    }
+    // A short press does nothing.
+    app.world_mut().entity_mut(a).insert(ShipInput::default());
+    app.update();
+    assert!(transports(&mut app).is_empty());
+
+    app.world_mut().entity_mut(a).insert(ShipInput { beacon: true, ..default() });
+    app.world_mut().entity_mut(b).insert(ShipInput { beacon: true, ..default() });
+    run_until(&mut app, hold * 2, |app| !transports(app).is_empty());
+    let called = transports(&mut app);
+    assert!([a, b].contains(&called[0].1.caller));
+    assert!(pos(&app, called[0].0).length() > 30.0, "transport comes from outside the arena");
+    for _ in 0..hold * 2 {
+        app.update();
+    }
+    assert_eq!(transports(&mut app).len(), 1, "only one transport at a time");
+}
+
+#[test]
+fn transport_picks_up_caller_and_banks_once_it_leaves() {
+    let mut app = small_arena_app();
+    let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -12.0));
+    let pickup = spawn_test_pickup(&mut app, Vec2::new(0.0, -16.0), 4);
+    let transport = spawn_test_transport(&mut app, ship, Vec2::new(0.0, 40.0), Vec2::ZERO);
     app.update();
     app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 7;
-    // Towing a crystal behind the ship.
     app.world_mut().entity_mut(ship).insert((
         TractorBeam::Attached { target: pickup, local_anchor: Vec2::ZERO, length: 4.0, tension: 0.0 },
-        ShipInput { thrust: Vec2::Y, beam: true, ..default() },
+        ShipInput { beam: true, brake: true, ..default() },
     ));
-    for _ in 0..64 * 5 {
-        app.update();
-        if app.world().get::<ShipInactive>(ship).is_some() {
-            break;
-        }
-    }
-    let inactive = app.world().get::<ShipInactive>(ship).expect("ship should extract");
-    assert_eq!(inactive.reason, InactiveReason::Extracted { banked: 11 });
+
+    run_until(&mut app, 64 * 20, |app| {
+        matches!(app.world().get::<Transport>(transport).unwrap().state, TransportState::Waiting { .. })
+    });
+    assert!(pos(&app, transport).length() < 0.1, "transport waits at the beacon");
+    // Waiting, it takes full damage; moving, it is armoured.
+    assert_eq!(app.world().get::<DamageFactor>(transport).unwrap().0, 1.0);
+
+    // Fly in, towing the crystal.
+    app.world_mut().entity_mut(ship).insert(ShipInput { thrust: Vec2::Y * 0.5, beam: true, ..default() });
+    run_until(&mut app, 64 * 5, |app| app.world().get::<ShipInactive>(ship).is_some());
+    assert_eq!(app.world().get::<ShipInactive>(ship), Some(&ShipInactive::Aboard));
+    assert_eq!(
+        app.world().get::<Transport>(transport).unwrap().state,
+        TransportState::Departing { load: 11 }
+    );
+    app.update();
+    assert!(app.world().get::<DamageFactor>(transport).unwrap().0 < 1.0);
+    assert_eq!(app.world().get::<Banked>(ship).unwrap().units, 0, "not banked before it leaves");
+
+    run_until(&mut app, 64 * 20, |app| app.world().get_entity(transport).is_err());
+    assert!(app.world().get_entity(transport).is_err(), "transport should leave the arena");
+    assert!(matches!(
+        app.world().get::<ShipInactive>(ship),
+        Some(ShipInactive::Extracted { banked: 11, .. })
+    ));
     assert_eq!(app.world().get::<Banked>(ship).unwrap().units, 11);
-    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, 0);
+}
+
+#[test]
+fn shooting_down_a_departing_transport_spills_its_load() {
+    use kyper_sim::health::Damage;
+    let mut app = small_arena_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let transport = spawn_test_transport(&mut app, ship, Vec2::new(0.0, 40.0), Vec2::ZERO);
+    app.update();
+    app.world_mut().get_mut::<Transport>(transport).unwrap().state = TransportState::Departing { load: 9 };
+    app.world_mut().entity_mut(ship).insert(ShipInactive::Aboard);
+    app.update();
+
+    let max = app.world().resource::<TransportConfig>().max_health;
+    app.world_mut().write_message(Damage {
+        target: transport,
+        amount: max, // armoured while moving: not enough
+        point: Vec2::ZERO,
+        direction: Vec2::Y,
+        source: None,
+    });
+    app.update();
+    assert!(app.world().get_entity(transport).is_ok());
+    app.world_mut().write_message(Damage {
+        target: transport,
+        amount: max * 4.0,
+        point: Vec2::ZERO,
+        direction: Vec2::Y,
+        source: None,
+    });
+    app.update();
+    assert!(app.world().get_entity(transport).is_err(), "transport should be destroyed");
+    assert!(matches!(app.world().get::<ShipInactive>(ship), Some(ShipInactive::Destroyed { .. })));
+    assert_eq!(loose_units(&mut app), 9);
+    assert_eq!(app.world().get::<Banked>(ship).unwrap().units, 0);
+}
+
+#[test]
+fn transport_leaves_empty_if_the_caller_dies() {
+    let mut app = small_arena_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let transport = spawn_test_transport(&mut app, ship, Vec2::new(0.0, 40.0), Vec2::ZERO);
+    app.update();
+    app.world_mut().entity_mut(ship).insert(ShipInactive::Destroyed { at: Vec2::ZERO, respawn_tick: u64::MAX });
+    app.update();
+    assert_eq!(app.world().get::<Transport>(transport).unwrap().state, TransportState::LeavingEmpty);
 }
 
 // --- Light & visibility ----------------------------------------------------------------
@@ -693,20 +746,18 @@ fn ai_ignores_enemies_it_cannot_see() {
 }
 
 #[test]
-fn ai_evacuates_through_open_black_hole() {
-    let mut app = empty_app();
-    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
-    spawn_open_hole(&mut app, Vec2::new(40.0, 0.0));
+fn ai_calls_a_transport_and_evacuates() {
+    let mut app = small_arena_app();
+    let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
     app.update();
     app.world_mut().get_mut::<Cargo>(ai).unwrap().units = 25;
-    for _ in 0..64 * 10 {
-        app.update();
-        if app.world().get::<ShipInactive>(ai).is_some() {
-            break;
-        }
-    }
-    let inactive = app.world().get::<ShipInactive>(ai).map(|i| i.reason);
-    assert_eq!(inactive, Some(InactiveReason::Extracted { banked: 25 }));
+    run_until(&mut app, 64 * 40, |app| {
+        matches!(app.world().get::<ShipInactive>(ai), Some(ShipInactive::Extracted { .. }))
+    });
+    assert!(matches!(
+        app.world().get::<ShipInactive>(ai),
+        Some(ShipInactive::Extracted { banked: 25, .. })
+    ));
 }
 
 /// Full field, AI only, three simulated minutes. Run with `--ignored --nocapture` to see
@@ -726,6 +777,7 @@ fn soak_ai_match() {
             let name = match pilot.goal {
                 AiGoal::Idle => "idle",
                 AiGoal::Engage { .. } => "engage",
+                AiGoal::CallTransport => "call transport",
                 AiGoal::Evacuate { .. } => "evacuate",
                 AiGoal::Collect { .. } => "collect",
                 AiGoal::Mine { .. } => "mine",
@@ -739,7 +791,7 @@ fn soak_ai_match() {
     println!("goal ticks: {goals:?}");
     let mut q = app.world_mut().query::<(&Cargo, &Banked, &Health, Option<&ShipInactive>)>();
     for (cargo, banked, health, inactive) in q.iter(app.world()) {
-        println!("cargo {} banked {} health {:.0} inactive {:?}", cargo.units, banked.units, health.current, inactive.map(|i| i.reason));
+        println!("cargo {} banked {} health {:.0} inactive {:?}", cargo.units, banked.units, health.current, inactive);
     }
     println!("loose crystals: {}", loose_units(&mut app));
 }

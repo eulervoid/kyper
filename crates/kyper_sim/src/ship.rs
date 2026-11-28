@@ -6,7 +6,7 @@ use crate::health::{Damage, Destroyed, Health};
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::rng::SimRng;
 use crate::beam::TractorBeam;
-use crate::black_hole::Banked;
+use crate::transport::{BeaconCharge, Banked};
 use crate::light::{Exposure, Observable, Sight};
 use crate::canister::CanisterDeployer;
 use crate::crystal::Cargo;
@@ -19,7 +19,7 @@ use crate::{SimSet, SimTick, arena::ArenaConfig};
 /// faces the aim.
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
-#[require(ShipInput, PreviousShipInput, Turret, Gun, TractorBeam, Cargo, Banked, CanisterDeployer, Observable, Exposure, Sight)]
+#[require(ShipInput, PreviousShipInput, Turret, Gun, TractorBeam, Cargo, Banked, BeaconCharge, CanisterDeployer, Observable, Exposure, Sight)]
 pub struct Ship;
 
 /// The ship's turret, turning independently of the hull towards `ShipInput::aim`. Gun,
@@ -37,21 +37,30 @@ impl Turret {
     }
 }
 
-/// Present while a ship is out of play (destroyed, or extracted through a black hole)
-/// and waiting to respawn. The entity is kept (so controllers, cameras and network ids
-/// stay valid); physics is disabled meanwhile.
-#[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Present while a ship is out of play. The entity is kept (so controllers, cameras and
+/// network ids stay valid); physics is disabled meanwhile.
+#[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
-pub struct ShipInactive {
-    pub reason: InactiveReason,
-    pub respawn_tick: u64,
+pub enum ShipInactive {
+    Destroyed { at: Vec2, respawn_tick: u64 },
+    /// Docked with its transport, which is on its way out of the arena. The run ends
+    /// with [`ShipInactive::Extracted`] once it leaves, or [`ShipInactive::Destroyed`] if
+    /// it is shot down first.
+    Aboard,
+    /// Ended the run by leaving on a transport, banking `banked` units.
+    Extracted { banked: u32, respawn_tick: u64 },
 }
 
-#[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub enum InactiveReason {
-    Destroyed { at: Vec2 },
-    /// Ended the run through a black hole, banking `banked` units.
-    Extracted { banked: u32 },
+impl ShipInactive {
+    /// When the ship starts its next run; `None` while that isn't decided yet.
+    pub fn respawn_tick(&self) -> Option<u64> {
+        match *self {
+            ShipInactive::Destroyed { respawn_tick, .. } | ShipInactive::Extracted { respawn_tick, .. } => {
+                Some(respawn_tick)
+            }
+            ShipInactive::Aboard => None,
+        }
+    }
 }
 
 /// Flight tuning, shared by all ships for now. Editable live in the debug inspector.
@@ -196,7 +205,8 @@ fn fly_ships(
             input.thrust
         };
         let omega = forces.angular_velocity();
-        let mut angular_accel = if flight_direction != Vec2::ZERO {
+        // `try_normalize` also rejects tiny (denormal) inputs, which make `angle_to` NaN.
+        let mut angular_accel = if let Some(flight_direction) = flight_direction.try_normalize() {
             let heading = forces.rotation() * Vec2::Y;
             let error = heading.angle_to(flight_direction);
             config.turn_stiffness * error - config.turn_damping * omega
@@ -229,10 +239,10 @@ pub(crate) fn turn_turrets(
 ) {
     let max_step = config.turret_turn_rate * time.delta_secs();
     for (input, mut turret) in &mut ships {
-        if input.aim == Vec2::ZERO {
+        let Some(aim) = input.aim.try_normalize() else {
             continue;
-        }
-        let error = turret.direction().angle_to(input.aim);
+        };
+        let error = turret.direction().angle_to(aim);
         let angle = Rot2::radians(turret.angle + error.clamp(-max_step, max_step)).as_radians();
         turret.set_if_neq(Turret { angle });
     }
@@ -251,8 +261,8 @@ fn destroy_ships(
         };
         lin.0 = Vec2::ZERO;
         ang.0 = 0.0;
-        commands.entity(event.entity).insert(ShipInactive {
-            reason: InactiveReason::Destroyed { at: position.0 },
+        commands.entity(event.entity).insert(ShipInactive::Destroyed {
+            at: position.0,
             respawn_tick: tick.0 + config.respawn_ticks as u64,
         });
     }
@@ -279,7 +289,7 @@ fn respawn_ships(
         return;
     }
     for (entity, inactive, mut health, mut turret, mut lin, mut ang) in &mut ships {
-        if tick.0 < inactive.respawn_tick {
+        if inactive.respawn_tick().is_none_or(|respawn_tick| tick.0 < respawn_tick) {
             continue;
         }
         lin.0 = Vec2::ZERO;

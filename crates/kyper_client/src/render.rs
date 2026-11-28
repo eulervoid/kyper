@@ -46,7 +46,7 @@ pub fn plugin(app: &mut App) {
         .add_observer(add_projectile_visuals)
         .add_observer(add_pickup_visuals)
         .add_observer(add_canister_visuals)
-        .add_observer(add_black_hole_visuals)
+        .add_observer(add_transport_visuals)
         .add_systems(
             Startup,
             (
@@ -70,7 +70,7 @@ pub fn plugin(app: &mut App) {
                 draw_beams,
                 draw_crystals,
                 draw_canister_fill,
-                draw_black_holes,
+                draw_transports,
                 draw_evac_pointer,
             ),
         );
@@ -81,6 +81,7 @@ pub fn plugin(app: &mut App) {
 struct SolidMaterials {
     asteroid: Handle<LitMaterial>,
     canister: Handle<LitMaterial>,
+    transport: Handle<LitMaterial>,
     local_ship: ShipMaterials,
     other_ship: ShipMaterials,
 }
@@ -114,6 +115,7 @@ impl FromWorld for SolidMaterials {
         Self {
             asteroid: lit(world, asteroid_mesh::SURFACE_COLOR, LinearRgba::BLACK),
             canister: lit(world, Color::srgb(0.75, 0.7, 0.3), LinearRgba::BLACK),
+            transport: lit(world, Color::srgb(0.55, 0.58, 0.62), LinearRgba::BLACK),
             local_ship: ship(world, Color::srgb(0.3, 0.8, 1.0)),
             other_ship: ship(world, Color::srgb(1.0, 0.4, 0.3)),
         }
@@ -503,85 +505,99 @@ fn draw_canister_fill(
     }
 }
 
-fn add_black_hole_visuals(
-    add: On<Add<BlackHole>>,
-    config: Res<BlackHoleConfig>,
+fn add_transport_visuals(
+    add: On<Add<Transport>>,
+    config: Res<TransportConfig>,
+    materials: Res<SolidMaterials>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    let size = config.half_size * 2.0;
     commands.entity(add.entity).insert((
-        Mesh3d(meshes.add(Sphere::new(config.horizon_radius))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::BLACK,
-            unlit: true,
-            ..default()
-        })),
+        Mesh3d(meshes.add(Cuboid::new(size.x, size.y, 2.0))),
+        MeshMaterial3d(materials.transport.clone()),
     ));
 }
 
-const EVAC_OPEN: Color = Color::srgb(1.0, 0.55, 0.15);
+const EVAC_OWN: Color = Color::srgb(1.0, 0.55, 0.15);
+const EVAC_ENEMY: Color = Color::srgb(1.0, 0.25, 0.25);
 
-/// Open: bright horizon and rings drifting inwards through the gravity well.
-/// Closed: a dim outline.
-fn draw_black_holes(
+fn evac_color(transport: &Transport, local: Option<Entity>) -> Color {
+    if Some(transport.caller) == local { EVAC_OWN } else { EVAC_ENEMY }
+}
+
+/// Beacon pulse at the landing zone while the transport is on its way, the docking ring
+/// while it waits, and a hull bar.
+fn draw_transports(
     mut gizmos: Gizmos,
     time: Res<Time>,
-    config: Res<BlackHoleConfig>,
-    holes: Query<&BlackHole>,
+    config: Res<TransportConfig>,
+    local: Option<Single<Entity, With<LocalShip>>>,
+    transports: Query<(&Transport, &Health, &Transform)>,
 ) {
-    for hole in &holes {
-        let center = Isometry3d::from_translation(hole.center.extend(BEAM_Z));
-        match hole.state {
-            BlackHoleState::Open { .. } => {
-                gizmos
-                    .circle(center, config.horizon_radius + 0.2, EVAC_OPEN)
-                    .resolution(64);
-                for i in 0..4 {
-                    let phase = (time.elapsed_secs() * 0.25 + i as f32 / 4.0).fract();
-                    let radius = config.gravity_radius
-                        - phase * (config.gravity_radius - config.horizon_radius);
+    let local = local.map(|single| *single);
+    for (transport, health, transform) in &transports {
+        let color = evac_color(transport, local);
+        let center = transform.translation.truncate();
+        match transport.state {
+            TransportState::Inbound => {
+                let beacon = Isometry3d::from_translation(transport.beacon.extend(BEAM_Z));
+                gizmos.circle(beacon, 0.6, color);
+                for i in 0..3 {
+                    let phase = (time.elapsed_secs() * 0.6 + i as f32 / 3.0).fract();
                     gizmos
-                        .circle(center, radius, EVAC_OPEN.with_alpha(0.25 * phase))
-                        .resolution(96);
+                        .circle(beacon, 1.0 + phase * (config.half_size.y + config.docking_range), color.with_alpha(0.5 * (1.0 - phase)))
+                        .resolution(64);
                 }
             }
-            BlackHoleState::Closed { .. } => {
-                gizmos.circle(
-                    center,
-                    config.horizon_radius + 0.2,
-                    Color::srgba(0.5, 0.5, 0.6, 0.4),
+            TransportState::Waiting { .. } => {
+                let pulse = 0.5 + 0.3 * (time.elapsed_secs() * 4.0).sin();
+                let range = Vec2::splat(config.docking_range * 2.0);
+                gizmos.rect(
+                    Isometry3d::new(center.extend(BEAM_Z), transform.rotation),
+                    config.half_size * 2.0 + range,
+                    color.with_alpha(pulse),
                 );
             }
+            TransportState::Departing { .. } | TransportState::LeavingEmpty => {}
         }
+        // Hull bar, beside the transport.
+        let start = center + Vec2::new(-config.half_size.y, config.half_size.y + 1.5);
+        let full = Vec2::X * config.half_size.y * 2.0;
+        gizmos.line(start.extend(BEAM_Z), (start + full).extend(BEAM_Z), Color::srgba(0.4, 0.4, 0.4, 0.5));
+        gizmos.line(start.extend(BEAM_Z), (start + full * health.fraction()).extend(BEAM_Z), color);
     }
 }
 
-/// Arrow next to the local ship towards the nearest open black hole.
+/// Arrow next to the local ship towards the transport (ours or someone else's).
 fn draw_evac_pointer(
     mut gizmos: Gizmos,
-    config: Res<BlackHoleConfig>,
-    ship: Option<Single<&Transform, (With<LocalShip>, Without<ShipInactive>)>>,
-    holes: Query<&BlackHole>,
+    config: Res<TransportConfig>,
+    ship: Option<Single<(Entity, &Transform), (With<LocalShip>, Without<ShipInactive>)>>,
+    transports: Query<(&Transport, &Transform)>,
 ) {
     let Some(ship) = ship else { return };
-    let from = ship.translation.truncate();
-    let nearest = holes
-        .iter()
-        .filter(|hole| matches!(hole.state, BlackHoleState::Open { .. }))
-        .map(|hole| hole.center - from)
-        .min_by(|a, b| a.length().total_cmp(&b.length()));
-    let Some(offset) = nearest else { return };
-    if offset.length() < config.gravity_radius {
-        return; // the well itself is visible
+    let (local, ship_transform) = *ship;
+    let from = ship_transform.translation.truncate();
+    for (transport, transform) in &transports {
+        let target = match transport.state {
+            TransportState::Inbound => transport.beacon,
+            TransportState::Waiting { .. } | TransportState::Departing { .. } | TransportState::LeavingEmpty => {
+                transform.translation.truncate()
+            }
+        };
+        let offset = target - from;
+        if offset.length() < config.half_size.y * 3.0 {
+            continue; // close enough to see it
+        }
+        let direction = offset.normalize();
+        let start = from + direction * 4.0;
+        gizmos.arrow(
+            start.extend(BEAM_Z),
+            (start + direction * 2.0).extend(BEAM_Z),
+            evac_color(transport, Some(local)),
+        );
     }
-    let direction = offset.normalize();
-    let start = from + direction * 4.0;
-    gizmos.arrow(
-        start.extend(BEAM_Z),
-        (start + direction * 2.0).extend(BEAM_Z),
-        EVAC_OPEN,
-    );
 }
 
 /// Beam visuals use the interpolated `Transform`s so the line stays glued to the meshes.

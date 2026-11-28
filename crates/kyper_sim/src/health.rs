@@ -20,6 +20,17 @@ impl Health {
     }
 }
 
+/// Scales the damage an entity takes (armour). Without it, damage applies in full.
+#[derive(Component, Reflect, Clone, Copy, Debug, PartialEq)]
+#[reflect(Component)]
+pub struct DamageFactor(pub f32);
+
+impl Default for DamageFactor {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
+
 /// Request to damage an entity. `point`/`direction` are world space and describe the hit,
 /// so destruction can react to where and how something was hit.
 #[derive(Message, Clone, Copy, Debug)]
@@ -42,6 +53,7 @@ pub struct Destroyed {
 
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<Health>()
+        .register_type::<DamageFactor>()
         .add_message::<Damage>()
         .add_message::<Destroyed>()
         .add_systems(FixedUpdate, apply_damage.in_set(SimSet::Damage));
@@ -49,17 +61,17 @@ pub(crate) fn plugin(app: &mut App) {
 
 fn apply_damage(
     mut damage: MessageReader<Damage>,
-    mut health: Query<&mut Health>,
+    mut health: Query<(&mut Health, Option<&DamageFactor>)>,
     mut destroyed: MessageWriter<Destroyed>,
 ) {
     for hit in damage.read() {
-        let Ok(mut hp) = health.get_mut(hit.target) else {
+        let Ok((mut hp, factor)) = health.get_mut(hit.target) else {
             continue;
         };
         if hp.current <= 0.0 {
             continue; // already destroyed this tick
         }
-        hp.current -= hit.amount;
+        hp.current -= hit.amount * factor.map_or(1.0, |factor| factor.0);
         if hp.current <= 0.0 {
             destroyed.write(Destroyed {
                 entity: hit.target,

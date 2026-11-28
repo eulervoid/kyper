@@ -13,6 +13,7 @@ use lightyear::prelude::*;
 
 use crate::client::{ClientSettings, OwnShip};
 use crate::protocol::PlayerId;
+use crate::shared;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Script {
@@ -132,6 +133,7 @@ pub fn run_report(secs: f64, latency_ms: u64) {
     let exe = std::env::current_exe().expect("current exe");
     let secs_arg = format!("{secs}");
     let latency_arg = format!("{latency_ms}");
+    let port_arg = shared::free_port().to_string();
     let spawn = |args: &[&str]| {
         Command::new(&exe)
             .args(args)
@@ -141,10 +143,10 @@ pub fn run_report(secs: f64, latency_ms: u64) {
             .spawn()
             .expect("spawn child")
     };
-    let server = spawn(&["server", &(secs + 2.0).to_string()]);
+    let server = spawn(&["server", &(secs + 2.0).to_string(), &port_arg]);
     std::thread::sleep(std::time::Duration::from_millis(800));
-    let c1 = spawn(&["client", "1", "tow", &secs_arg, &latency_arg]);
-    let c2 = spawn(&["client", "2", "circle", &secs_arg, &latency_arg]);
+    let c1 = spawn(&["client", "1", "tow", &secs_arg, &latency_arg, &port_arg]);
+    let c2 = spawn(&["client", "2", "circle", &secs_arg, &latency_arg, &port_arg]);
 
     let collect = |child: std::process::Child| {
         std::thread::spawn(move || {

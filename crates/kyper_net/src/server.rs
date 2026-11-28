@@ -14,14 +14,14 @@ use crate::protocol::PlayerId;
 use crate::shared::{self, NetSharedPlugin};
 use crate::spike;
 
-pub fn build_app(app: &mut App) {
+pub fn build_app(app: &mut App, port: u16) {
     app.add_plugins(ServerPlugins {
         tick_duration: shared::tick_duration(),
     })
     .add_plugins(NetSharedPlugin { role: SimRole::Server })
     // Replication send rate.
     .insert_resource(ReplicationMetadata::new(Duration::from_millis(50)))
-    .add_systems(Startup, start_server)
+    .add_systems(Startup, move |commands: Commands| start_server(commands, port))
     .add_observer(on_new_link)
     .add_observer(on_client_connected)
     .add_observer(replicate_predicted::<Asteroid>)
@@ -35,8 +35,8 @@ pub fn build_app(app: &mut App) {
     .add_observer(log_death);
 }
 
-fn start_server(mut commands: Commands) {
-    let addr = SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), shared::SERVER_PORT);
+fn start_server(mut commands: Commands, port: u16) {
+    let addr = SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), port);
     let server = commands
         .spawn((
             Name::new("Server"),

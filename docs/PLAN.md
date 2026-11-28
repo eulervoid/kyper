@@ -42,7 +42,7 @@ The first prototype has minimal graphics. It focuses on mechanics, physics and c
 - **Predicted** on every client: all ships and asteroids (lightyear's recommended setup for interacting physics bodies). Other ships are predicted from rebroadcast inputs. This removes the predicted/interpolated handover when towing.
 - **Interpolated:** may come back later for far-away bodies if prediction cost becomes a problem.
 - **Interest management:** the server only replicates entities the player can perceive (see §7). Hidden ships are never sent, so wallhacks have nothing to show. This also saves bandwidth.
-- **Main risk (resolved in Milestone 5):** towing between a predicted ship and an interpolated body. Predicting everything sidesteps it; see §9.1 for measurements.
+- **Main risk (resolved in Milestone 5):** towing between a predicted ship and an interpolated body. Predicting everything sidesteps it; see §10.1 for measurements.
 - **Target scale:** 16–32 players per match with prediction limited to nearby entities and interest management. Split-screen supports at most 2 local players; anything more goes over the network.
 
 ### 2.4 Arena
@@ -83,9 +83,10 @@ Dev builds use Bevy's `dynamic_linking` feature.
 - Mostly Newtonian with **very slight linear and angular damping**. All values are tunable.
 - **Brake:** an active brake that reduces velocity relative to the world frame.
 - **Hull and turret** turn separately (`kyper_sim/src/ship.rs`):
-  - The **hull** (the body's `Rotation` and its triangle collider) faces the flight direction. It turns towards the velocity, or towards the thrust input below `heading_min_speed` (1 m/s). With neither, it keeps its heading. A PD controller on angular acceleration (`turn_stiffness`, `turn_damping`, `max_angular_accel`) turns it, so turning feels the same regardless of mass.
-  - The **turret** (`Turret`, a world-space angle) turns towards the aim at `turret_turn_rate` (12 rad/s, so half a turn takes ~0.26 s). That short delay gives it some weight without feeling laggy. Without aim, it keeps its angle. It is plain state, replicated and predicted like `Gun`.
+  - The **hull** (the body's `Rotation` and its triangle collider) turns towards the thrust input. Without thrust, it keeps its heading, so drifting, braking and bumps don't swing it round. A PD controller on angular acceleration (`turn_stiffness`, `turn_damping`, `max_angular_accel`) turns it, so turning feels the same regardless of mass.
+  - The **turret** (`Turret`, a world-space angle) points straight along the aim, with no turn delay. Without aim, it keeps its angle. It is plain state, replicated and predicted like `Gun`.
   - The turret carries the gun (direction and muzzle), the tractor beam's search direction and the headlight, so the light shows where you aim. The hull carries the canister deploy ray. Recoil pushes the body through its centre, against the barrel.
+- **Thrusters** are visual. Forces act through the centre, and `fly_ships` records what it applied (thrust plus brake, and turning) in `Propulsion`. The client (`kyper_client/src/thruster.rs`) gives a body a layout of nozzles (`Thrusters`); each fires as much as its push lines up with that force, plus its share of the turn from its lever. The ship has a main engine, two retros and a front and rear side thruster on each flank. Other bodies (drones, seekers) get thrusters by writing `Propulsion` and giving their model a layout.
 - *Later idea:* "match velocity with target body" (Outer Wilds style).
 
 ### 3.2 Control scheme: twin-stick
@@ -97,15 +98,36 @@ Dev builds use Bevy's `dynamic_linking` feature.
 | Fire gun | RT | Left mouse |
 | Fire / hold tractor beam | LT | Right mouse |
 | Reel in / out | RB / LB | Mouse wheel or Q / E |
+| Use shield charge / repair kit | D-pad up / down | 1 / 2 |
 | Brake | Left stick click or B | Space |
 | Deploy extractor | A | F |
 | Call evac transport (hold) | X | X |
 
 The input layer is device-agnostic, for example `leafwing-input-manager`. Its output is written into `ShipInput`.
 
-### 3.3 Health & death
-- Ships have health. When a ship is destroyed, **all cargo drops** as physics pickups.
+### 3.3 Shield, hull & death
+*Planned (Milestone 11).* Ships carry a strong **shield** over a fragile **hull**. The shield doesn't regenerate on its own; it only refills from shield charges (§3.4), so every fight has a lasting cost and loot (§6.6) matters.
+
+- **Shield** (`Shield { charge, max }`, 100): takes all damage first, from shots and impacts alike.
+- **The breaking hit doesn't carry over.** The hit that empties the shield deals no hull damage, so a break is a clear warning and a moment to react, never a one-shot.
+- **Hull** (`Health`, 25): what's left after the shield. A gun hit deals 10, so a ship with a broken shield dies to about three hits.
+- **Shield break** sends `ShieldBroken` (VFX, HUD), and the flash exposes the ship for 1 s (§7.3).
+- Only ships have shields. Asteroids, canisters and transports keep plain `Health`.
+- `apply_damage` stays the single place damage lands. It routes a hit to `Shield` when the target has charge left, and to `Health` otherwise.
+- Respawn restores the full shield and hull.
+- When a ship is destroyed, **all cargo drops** as physics pickups, and so do its carried items (§3.4).
 - Prototype: respawn during the match. A match setting switches to **permadeath** (classic extraction rules: out until the next match).
+
+### 3.4 Items
+*Planned (Milestone 11).*
+
+- Two consumables: `ItemKind::ShieldCharge` and `ItemKind::RepairKit`. Ships carry up to 2 of each (`Inventory`). Items are found by salvaging (§6.6) and collected like crystal pickups.
+- **Shield charge:** restores 50 shield, so two refill it. It also works on a broken shield.
+- **Repair kit:** restores the full hull.
+- **Using an item** takes 1 s, and the ship is exposed meanwhile (§7.3). Damage doesn't interrupt it.
+  - Input: `ShipInput::use_item: Option<ItemKind>`. While a use is under way, the ship holds `ItemUse::Using { kind, done_tick }`, otherwise `ItemUse::Idle`.
+  - Using an item that wouldn't help (full shield or full hull) does nothing and costs nothing.
+- Items don't bank at evac; they're for surviving the run.
 
 ---
 
@@ -169,7 +191,7 @@ Implemented in `kyper_sim/src/beam.rs`.
 Implemented in `kyper_sim/src/transport.rs`. Replaces the black holes of Milestone 7.
 
 - **Calling:** hold the beacon button for 1.5 s. Holding it exposes the ship (§7.3), and releasing early cancels. The beacon is where the ship was when the call went out.
-- **One transport at a time** in the whole arena. While one is out, nobody can call.
+- **One transport per ship at a time.** While yours is on its way or waiting, you can't call another; once it leaves empty, you can. Several players can have transports out at once.
 - **Inbound:** the transport appears outside the arena, within about 60° of the beacon's direction from the centre, and flies straight to the beacon at 7 m/s. It is a kinematic body, so it shoves rocks and ships out of the way instead of steering around them.
 - **Waiting:** it waits at the beacon for 10 s. The caller docks by flying within 3 m of its hull. Docking moves the ship's cargo, plus whatever it tows (canister or crystal), aboard. The ship is out of play (`ShipInactive::Aboard`) and rides along.
 - **Departing:** the transport flies straight on, out the far side of the arena. Its load is banked for the caller only once it leaves the arena (`ShipInactive::Extracted`). Banked units count across runs. Permadeath and the match end come in Milestone 10.
@@ -177,6 +199,26 @@ Implemented in `kyper_sim/src/transport.rs`. Replaces the black holes of Milesto
 - **Interception:** transports are always visible and always vulnerable (800 health), but armoured while moving (they take 25% damage). Waiting at the beacon, they take full damage. Shooting one down while it departs spills its load as pickups and destroys the caller with it.
 - HUD: evac status (ready, calling, inbound, waiting, enemy evac). Arrows next to the ship point to every transport (orange: yours, red: someone else's).
 - Not yet: other players docking with someone else's transport, cancelling a call.
+
+### 6.6 Salvage: wrecks & satellites
+*Planned (Milestone 11).* Old shipwrecks and satellites drift around the arena. They hold shield charges, repair kits and some crystals.
+
+- **Wrecks:** large, very heavy dynamic bodies. They are convex hulls like asteroids, but they can't be destroyed, and a ship can tow one only barely. Each wreck has 3–4 **salvage spots** (hatches) at fixed local offsets.
+- **Satellites:** small dynamic bodies with a single salvage spot. A ship can easily tow one, for example into a shadow before salvaging it.
+- Both block light and cast shadows like asteroids. This needs the sim's shadow test and the lighting pass to read a shared shadow-caster component (outline and height) instead of `AsteroidShape`.
+- **Salvaging:**
+  - Hold the deploy button (A / F) within 3 m of an unlooted spot. Near a spot the button salvages; anywhere else it deploys a canister as before.
+  - Salvaging takes 2 s on a wreck and 1.5 s on a satellite.
+  - The ship must stay in range and slow (under 2 m/s relative to the body). Leaving, speeding up or releasing the button cancels, and progress resets.
+  - The ship is exposed while salvaging (§7.3).
+  - The ship holds `Salvage::Working { body, spot, done_tick }`, otherwise `Salvage::Idle`.
+- **On completion** the spot's contents pop out as pickups drifting towards the ship, and the spot is spent. Anyone nearby can grab them, so salvaging next to a rival is a risk.
+- **Loot** is rolled authoritatively at world spawn and stays hidden until opened:
+  - A wreck spot holds a shield charge (40%), a repair kit (25%), 3–8 crystals (30%) or nothing (5%).
+  - A satellite holds one item, a shield charge or a repair kit.
+- **Pickups:** `CrystalPickup` becomes `Pickup`, an enum with `Crystals { units }` and `Item(ItemKind)` variants. Collecting a pickup sends crystals to `Cargo` and items to `Inventory`. A pickup with no room left stays where it is.
+- **World:** 3 wrecks and 6 satellites per match, placed away from spawn points. They don't respawn during a match.
+- **Client:** placeholder extruded hulls first, glTF models later. Unlooted spots show a small blinking marker, and spent spots go dark. A HUD prompt reads "hold A to salvage" and shows a progress ring.
 
 ---
 
@@ -200,15 +242,15 @@ Ship B is visible to observer A if any of these holds:
 1. B is **lit** by any light **and** A has **line of sight** to B (fog of war: asteroids block vision), or
 2. B is within A's small **close-range sensor radius**.
 
-Actions that reveal you (temporarily or while active): firing, strong thrust, using the tractor beam, and your own lights. Holding the beacon exposes the ship while it charges. Firing, thrust above 80% and the beam each expose the ship for 1 s. Sensor radius: 8 m. Ships and canisters follow the rule; asteroids, crystals and transports are always visible.
+Actions that reveal you (temporarily or while active): firing, strong thrust, using the tractor beam, and your own lights. Holding the beacon exposes the ship while it charges. Using an item and salvaging expose the ship while they last, and a shield break exposes it for 1 s (planned, §3.3, §3.4, §6.6). Firing, thrust above 80% and the beam each expose the ship for 1 s. Sensor radius: 8 m. Ships and canisters follow the rule; asteroids, crystals and transports are always visible.
 
 ### 7.4 Rendering
-- Space look: black background, tiny parallax stars, faint nebula noise, and a very faint unlit grid. Lit space shows as a faint dust glow; shadows stay dark. Ships, pickups and projectiles cast no shadows (they don't in the sim either).
+- Space look: black background, tiny parallax stars, faint nebula noise, and a very faint unlit grid. Lit space shows as a faint dust glow; shadows stay dark. Small dust motes floating around the plane catch the light, faintly in starlight and brightly in ship lights, so headlight beams read as volumes. Ships, pickups and projectiles cast no shadows (they don't in the sim either).
 - **2D ray-traced lighting** (replaces the shadow-mapped dust sheets of Milestone 8). Each frame, on the GPU:
   1. Draw asteroid hulls into a world-aligned **height texture** (each rock's half-height `h/2`). Build a **distance field** from it with the jump-flood algorithm.
   2. **Star:** each pixel marches towards the star, stepping by the distance field. The ray rises at `tan(elevation)`, and the pixel is in shadow where the height texture is above the ray. This is the sim's shadow test (§7.2), so the hard edge matches gameplay exactly. Sampling the ray at a few heights gives the soft, volume-like shadow trails the dust sheets gave.
-  3. **Ship lights:** pool and headlight cone, marched in the plane. Any rock blocks them, as in the sim.
-  4. The result is a world-aligned light texture. Dust, grid, asteroid and ship materials sample it by world XY, so 3D meshes keep their shape and normals.
+  3. **Ship lights:** pool and headlight cone, marched in the plane. Any rock blocks them, as in the sim. Both fade out smoothly a little past the sim's range (pool ×1.6, headlight ×1.8, soft cone sides); like the soft star trails, the tail is cosmetic.
+  4. The result is a world-aligned light texture. Dust, grid, asteroid and ship materials sample it by world XY, so 3D meshes keep their shape and normals. Channels: r = star (hard, the sim's test), g = star (soft), b = ship lights, a = star ceiling (the lowest height the star reaches there, past every rock but the one the point sits on). Ships and other things in the plane use r, so they look lit exactly where the sim says. Rock surfaces read b and a just inside their surface, where their own rock never blocks them: they compare their own height against the ceiling, so a shadow falls across them continuously, and shade ship light by facing towards the ship light positions, which they get each frame.
 - **Later: radiance cascades.** They add 2D global illumination at a cost independent of the number of lights, so emissive things (beam, projectiles, thrusters, crystals, transports) light the scene. They reuse the height and distance-field textures.
   5. Implementation (`kyper_client::lighting`): compute passes before the cameras render, on a 1024² field of 0.125 m texels that follows the camera. Heights come from a point-in-hull test per texel, so hull edges are exact. The jump flood gives the distance to the nearest hull edge, inside and outside rocks. The light texture is addressed toroidally by world texel, so materials sample it by world XY alone. Channels: r = star (hard, the sim's test), g = star (soft), b = ship lights. The dust shows a crisp step at the hard edge plus the soft trails.
 - **The sim stays the source of truth.** Penumbrae and bounced light are cosmetic. Hidden objects aren't drawn, so a glow never reveals one. The HUD, not the lighting, tells the player whether their own ship is hidden (`HIDDEN` / `SEEN`, from the other ships' sight).
@@ -224,7 +266,7 @@ Actions that reveal you (temporarily or while active): firing, strong thrust, us
 - Bots write `ShipInput` just like players do. They run only on the authoritative instance (single player or server).
 - AI uses the same visibility rules as players, so hiding works against AI too.
 - Goal priorities, re-evaluated every 16 ticks:
-  1. Engage a visible enemy within 30 m: aim at the intercept point (fire once the turret points there) and keep medium range.
+  1. Engage a visible enemy within 30 m: aim at the intercept point and keep medium range. Handicaps keep them beatable: they open fire only after a reaction time (`reaction_ticks`, 1 s), fire in bursts (`burst_ticks` 0.25 s on, `burst_pause_ticks` 0.75 s off) and misjudge the intercept by up to `aim_error` (0.2 rad), re-rolled every time they think.
   2. Evacuate once the hold is 60% full: call a transport if none is out, then meet it at the beacon.
   3. Collect pickups within 40 m.
   4. Mine: hover off the nearest crystal-bearing rock and shoot crystals off.
@@ -236,7 +278,38 @@ Actions that reveal you (temporarily or while active): firing, strong thrust, us
 
 ---
 
-## 9. Milestones
+## 9. Hazards
+
+AI ships are simulated players. Hazards are the rest of the PvE: things that belong to nobody and threaten every ship alike. None of this is built yet.
+
+### 9.1 Principles
+- **Physics bodies first.** A hazard is a dynamic body wherever it makes sense, so the tractor beam can grab it. Then players turn hazards against each other: tow a mine into a rival, sling a seeker, drag a turret's rock into someone's mining spot.
+- **Same visibility rules.** Hazards that target ships only target what they can see under §7.3. Going dark and hiding in shadow works against them, and the actions that expose you (firing, hard thrust, the beam) draw them.
+- **Readable.** Every lethal hazard warns before it hurts (arming blink, searchlight, lock-on), so deaths feel fair.
+- **Not ships.** Hazards don't write `ShipInput`; they run their own small systems. Triggering and target choice are authoritative-only, like world spawning (§10.1); the bodies are predicted like rocks.
+
+### 9.2 Shared building blocks
+- **Explosion:** area damage plus an outward impulse that falls off with distance. Rocks block it (line of sight), so they are cover. Used by mines, seekers and volatile rocks. The client shows it with the existing explosion effect.
+- **Hazard sight:** whether a hazard at a point can see a ship, using the same lit-and-line-of-sight test and sensor radius as ships.
+
+### 9.3 Hazard types
+In build order:
+1. **Proximity mine.** A small dynamic body, dark unless lit, so the headlight reveals mines but also reveals you. A ship within the trigger radius arms it: it blinks for a short delay, then explodes. Towable.
+2. **Seeker mine.** Drifts until it sees a ship within its acquisition range, then thrusts towards it, preferring exposed ships. It has limited fuel, so it can be outrun or baited into rocks and rivals. Explodes on contact or when shot. Towable and slingable.
+3. **Asteroid turret.** Welded to a rock like a canister (§6.4). A searchlight sweeps a visible cone: ships caught in it are lit for everyone, and the turret fires at the ones it sees. Breaking the rock knocks it loose and kills it. Towing the rock moves the turret, which keeps firing. Placed on crystal-rich rocks.
+4. **Grappler drone.** A drone with its own tractor beam. It latches onto a ship and reels it towards rocks and other hazards. Break free the usual ways (§5): shoot it, overpower the rope, or put a rock in the line of sight.
+5. **Scavenger drones.** Tugs that tow unattended canisters and loose pickups back to a nest. Follow one to raid the nest, or beam its load away mid-tow.
+
+Later:
+- **Volatile asteroids:** rich rocks that explode when broken or after being towed too long.
+- **Limpets:** stick to a hull and ping its position or drain cargo; scrape them off on rocks or get another ship to pull them off.
+- **Flash mines:** no damage, but they light a ship up for everyone for a few seconds. Also a candidate for a player-deployed item.
+- **Solar flare:** an announced event that damages everything lit by the star, so shadows become shelter.
+- **Beam jammers:** zones or shootable buoys inside which beams snap.
+
+---
+
+## 10. Milestones
 
 | # | Milestone | Contents |
 |---|---|---|
@@ -244,14 +317,15 @@ Actions that reveal you (temporarily or while active): firing, strong thrust, us
 | 2 | **Flight** | Twin-stick controls (gamepad + keyboard/mouse), damping, brake, follow camera, convex asteroids of varied mass, arena bounds. Tune feel. |
 | 3 | **Gun & destruction** | Projectiles, recoil, health, respawn, asteroid splitting, debris cleanup. |
 | 4 | **Tractor beam** | Raycast, joint attach, reel in/out, strength limit, release, beam visual. Heavy tuning. |
-| 5 | **Networking test** ✅ | Minimal lightyear setup: 2 clients, predicted own ship, towing a body (predicted/interpolated handover). Confirms the main risk before building more. Results in §9.1. |
+| 5 | **Networking test** ✅ | Minimal lightyear setup: 2 clients, predicted own ship, towing a body (predicted/interpolated handover). Confirms the main risk before building more. Results in §10.1. |
 | 6 | **Resources** ✅ | Crystal growth, knocking crystals off, pickups, cargo, drop on death, break-apart yields, extractor and canister. |
 | 7 | **Black holes** ✅ | Open/close schedule, banking, mild gravity, end of run. Since replaced by the evac transport (§6.5). |
 | 8 | **Light & visibility** ✅ | Star (optionally moving), ship lights, shadow polygons, visibility rule, rendering only what the player can see. |
 | 9 | **AI ships** ✅ | Basic behaviour that respects visibility. |
 | 10 | **Match loop & multiplayer** | Match timer and scoring, respawn/permadeath setting, split-screen (max 2 local players), then full lightyear networking with interest management. |
+| 11 | **Shields & salvage** | Shield over a fragile hull (§3.3), shield charges and repair kits (§3.4), lootable wrecks and satellites (§6.6). Can come before Milestone 10. |
 
-### 9.1 Milestone 5 results (netcode spike)
+### 10.1 Milestone 5 results (netcode spike)
 `cargo run -p kyper_net -- report <secs> <latency_ms>` runs a headless server and two scripted clients over UDP on localhost (client 1 grabs, reels in and tows a rock; client 2 flies circles) and compares client positions against the server at the same tick. 20 s runs:
 
 | Latency (one way, 20% jitter, 2% loss) | Own ship error p95 | Other ship error p95 | Towed rock error | Rollbacks per client |

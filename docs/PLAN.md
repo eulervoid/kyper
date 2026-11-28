@@ -132,7 +132,7 @@ Implemented in `kyper_sim/src/item.rs`. Consumables a ship carries and uses on a
 - Items don't bank at evac: a towed item stays behind, carried ones stay with the ship for its next run. When the ship is destroyed, they **drop as pickups** with its cargo.
 - Items come from salvaging wrecks and satellites (§6.7). F6 (debug) also drops one of each next to the ship.
 - The HUD shows the carried items and a progress bar while using one.
-- Not yet: AI ships using items.
+- AI ships use items too (§8).
 
 ---
 
@@ -214,7 +214,7 @@ Things that belong to nobody and threaten every ship. They are physics bodies th
 - **Seeker** (`kyper_sim/src/seeker.rs`): 8 small dynamic bodies, scattered like the mines when a match starts. A seeker drifts until it sees an active ship within 30 m, by the same rule as ships (§7.3). It picks exposed ships first, then the nearest, and keeps its target for as long as it sees it. So going dark in a shadow shakes it off, and firing, hard thrust and the beam draw it. While hunting, it steers for the target's velocity plus 14 m/s towards it (thrust capped at 16 N) and lights itself up with its flame. Its fuel lasts 5 s of hunting; then it is spent, an inert body. A hunting seeker explodes (6 m, 60 damage at the centre) when it touches a ship or a rock, so it can be outrun or baited into rocks and rivals. Shooting one (5 health) sets it off in any state. It doesn't switch targets mid-hunt, so a ship can grab a seeker that is hunting someone else and sling it at them. Target choice and detonation are authoritative; steering and fuel are predicted.
 - **Sentry** (`kyper_sim/src/sentry.rs`): a gun emplacement welded (`FixedJoint`) onto each of the 4 richest rocks (crystal reserve ≥ 120) when a match starts, at a random spot on the surface. Its searchlight, a real light source (§7.1), sweeps across its field of fire (±1.2 rad from the rock's normal) at 0.6 rad/s. It sees ships by the same rule as ships (§7.3). It locks onto the nearest ship it sees within 32 m and in its field of fire, and keeps it while it sees it there. While locked, the searchlight follows the ship, so the ship stays lit for everyone: shadows don't shake it off, but rocks in the way or distance do. After 0.75 s of lock-on it fires the ships' projectiles, leading the target, two shots a second. It goes dead (an inert wreck, light off) when it is shot down (30 health), when its rock breaks, or when the weld is pulled over 120 N for 8 ticks in a row. A steady beam pull does that; the jolt of a hit doesn't. Towing the rock carries it along, still firing, so players can drag one into a rival's mining spot. Target choice and death by shooting are authoritative; sweep, aim and shots are predicted. Network clients have no weld (like canisters), so replication holds a sentry on its rock.
 - **Grappler** (`kyper_sim/src/grappler.rs`): 4 small drones (about 2.2 kg, close to a ship), scattered like the mines when a match starts, clear of the other hazards and the derelicts. A grappler drifts until it sees an active ship within 30 m, by the same rule as ships (§7.3), and flies at the nearest one. Within 15 m it fires its own tractor beam at it (§5, same rules). Once the beam holds the ship, it reels in and hauls it at up to 12 m/s (thrust capped at 40 N) towards the asteroid, mine or seeker nearest the ship. It slows down to stop 1.5 m short of whatever is in its way, so it doesn't wreck itself (§3.3) while the ship is pinned against the hazard. When the beam breaks or catches something else, it backs off for 2 s, then looks again. The usual ways out work: shoot it (20 health), put a rock in the line of sight, or out-thrust it (a ship's 60 N beats its 40 N). Its beam exposes it. State: `Grappler::{Drifting, Approaching, Reeling, Retreating}`. Target choice and death by shooting are authoritative; latching, reeling and retreating are predicted. Client: a dark green ball in a claw ring with a glowing emitter; its beam is drawn like a ship's.
-- Not yet: AI ships avoiding mines, seekers, sentries and grapplers.
+- AI ships keep clear of the mines they see and shoot down seekers hunting them (§8). Not yet: AI ships dealing with sentries and grapplers.
 - Later: volatile rocks.
 
 ### 6.7 Salvage
@@ -227,7 +227,8 @@ Implemented in `kyper_sim/src/salvage.rs` (client: `kyper_client/src/salvage.rs`
 - **Opening** a hatch spends it (`SpotState::Spent`), and its contents drift out towards the ship as ordinary pickups, so anyone close can grab them.
 - **Netcode:** `Derelict` (kind and spot states) and `Salvage` are replicated and predicted; clients rebuild the body from the kind. Only the server spills loot.
 - Client: placeholder extruded hulls. Sealed hatches blink green and spent ones go dark. A ring around the hatch fills while salvaging, and the HUD prompts "HOLD A TO SALVAGE" (F on keyboard).
-- Not yet: glTF models, AI ships salvaging.
+- AI ships salvage nearby hatches (§8).
+- Not yet: glTF models.
 
 ---
 
@@ -278,12 +279,15 @@ Actions that reveal you (temporarily or while active): firing, strong thrust, us
 - Bots write `ShipInput` just like players do. They run only on the authoritative instance (single player or server).
 - AI uses the same visibility rules as players, so hiding works against AI too.
 - Goal priorities, re-evaluated every 16 ticks:
-  1. Engage a visible enemy within 30 m: aim at the intercept point and keep medium range. Handicaps keep them beatable: they open fire only after a reaction time (`reaction_ticks`, 1 s), fire in bursts (`burst_ticks` 0.25 s on, `burst_pause_ticks` 0.75 s off) and misjudge the intercept by up to `aim_error` (0.2 rad), re-rolled every time they think.
-  2. Evacuate once the hold is 60% full: call a transport if none is out, then meet it at the beacon.
-  3. Collect pickups within 40 m.
-  4. Mine: hover off the nearest crystal-bearing rock and shoot crystals off.
-  5. Wander.
-- Steering is seek with arrival plus raycast avoidance of rocks.
+  1. Shoot down a seeker in sight that hunts the ship (§6.6): aim at the intercept point, with no handicaps, and back away from it. A hunting seeker lights itself, so a ship sees the seeker hunting it for as long as the seeker sees the ship; once it is out of sight, it has lost the ship.
+  2. Engage a visible enemy within 30 m: aim at the intercept point and keep medium range. Handicaps keep them beatable: they open fire only after a reaction time (`reaction_ticks`, 1 s), fire in bursts (`burst_ticks` 0.25 s on, `burst_pause_ticks` 0.75 s off) and misjudge the intercept by up to `aim_error` (0.2 rad), re-rolled every time they think.
+  3. Evacuate once the hold is 60% full: call a transport if none is out, then meet it at the beacon.
+  4. Collect pickups within 40 m.
+  5. Salvage the nearest sealed hatch within 40 m (§6.7) while no enemy is in sight: hold still 1.5 m off the hatch, relative to the drifting hull, and hold deploy. The loot drifts out and step 4 collects it.
+  6. Mine: hover off the nearest crystal-bearing rock and shoot crystals off.
+  7. Wander.
+- Steering is seek with arrival plus raycast avoidance of rocks. On top of that, bots keep out of the trigger radius of the mines they see, plus a 2.5 m margin (`AiConfig::mine_margin`): they steer sideways when their course passes too close and thrust straight away when inside.
+- Items (§3.4): a shield charge as soon as the shield breaks, a repair kit once the hull drops below 70% (`AiConfig::repair_below`). Bots use items and salvage by the same rules and input as players, so both expose them.
 - The client spawns 3 AI ships (`AiConfig::count`).
 - `cargo test --release --workspace soak_ai_match -- --ignored --nocapture` runs 4 AI ships for 3 simulated minutes and prints what they did. First run: 213 crystals banked, fights with deaths, about 0.3 ms per tick.
 - Not yet: fleeing when damaged, intercepting other transports, stealing or deploying canisters, using the beam, toggling lights.

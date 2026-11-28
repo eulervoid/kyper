@@ -4,13 +4,14 @@
 //!
 //! Lighting traces the simulation's light model (`crate::lighting`), so the shadows drawn
 //! are the shadows that hide ships. Ships, canisters, mines, seekers, sentries, grapplers,
-//! scavengers and nests no local ship can see aren't drawn.
+//! scavengers and nests are drawn only in the views whose player sees them.
 
 use std::f32::consts::FRAC_PI_2;
 
 use bevy::{
+    app::{HierarchyPropagatePlugin, Propagate, PropagateSet},
     asset::RenderAssetUsages,
-    camera::visibility::RenderLayers,
+    camera::visibility::{RenderLayers, VisibilitySystems},
     ecs::system::SystemParam,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
@@ -64,6 +65,13 @@ pub fn plugin(app: &mut App) {
         .init_resource::<SolidMaterials>()
         .init_gizmo_group::<PointerGizmos<0>>()
         .init_gizmo_group::<PointerGizmos<1>>()
+        // `apply_sight` puts each observable on the layers of the views that see it, and
+        // its children (thrusters, beams, lamps, shields) follow.
+        .add_plugins(HierarchyPropagatePlugin::<RenderLayers>::new(PostUpdate))
+        .configure_sets(
+            PostUpdate,
+            PropagateSet::<RenderLayers>::default().before(VisibilitySystems::CheckVisibility),
+        )
         .add_observer(add_asteroid_visuals)
         .add_observer(add_projectile_visuals)
         .add_observer(add_pickup_visuals)
@@ -444,27 +452,41 @@ fn spawn_starfield(
 pub struct RevealAll(pub(crate) bool);
 
 
-/// What the local players see together. Split-screen draws the union of their sights
-/// rather than each half by its own player's: on a shared screen, players can glance at
-/// the other half anyway.
+/// What each local player sees. Each split-screen view draws what its own player sees, as
+/// single player would: the other local ship too only if theirs sees it.
 #[derive(SystemParam)]
 pub struct LocalSight<'w, 's> {
     reveal: Res<'w, RevealAll>,
-    viewers: Query<'w, 's, (Entity, &'static Sight), With<LocalShip>>,
+    views: Query<'w, 's, &'static PlayerView>,
+    sights: Query<'w, 's, &'static Sight>,
 }
 
 impl LocalSight<'_, '_> {
-    /// Whether any local ship sees `entity`: the local ships themselves, anything in their
-    /// sight, and everything when revealed or without local ships.
-    pub fn sees(&self, entity: Entity) -> bool {
+    /// Whether `view`'s player sees `entity`: their own ship, anything in its sight, and
+    /// everything when revealed.
+    pub fn sees(&self, view: &PlayerView, entity: Entity) -> bool {
         self.reveal.0
-            || self.viewers.is_empty()
-            || self.viewers.iter().any(|(ship, sight)| ship == entity || sight.visible.contains(&entity))
+            || view.ship == entity
+            || self.sights.get(view.ship).is_ok_and(|sight| sight.visible.contains(&entity))
     }
 
-    /// Whether the local players see everything anyway (revealed, or none in the match).
-    pub fn sees_all(&self) -> bool {
-        self.reveal.0 || self.viewers.is_empty()
+    /// The render layers of the views that see `entity`: what to draw it on.
+    pub fn layers_seeing(&self, entity: Entity) -> RenderLayers {
+        self.layers_where(|view| self.sees(view, entity))
+    }
+
+    /// The render layers of the views for which `seen` holds, or of all views when
+    /// revealed. Without views (no match on), layer 0, which every camera draws.
+    pub fn layers_where(&self, mut seen: impl FnMut(&PlayerView) -> bool) -> RenderLayers {
+        if self.views.is_empty() {
+            return RenderLayers::default();
+        }
+        let layers = self
+            .views
+            .iter()
+            .filter(|view| self.reveal.0 || seen(view))
+            .map(|view| PlayerView::own_layer(view.index));
+        RenderLayers::from_iter(layers)
     }
 }
 
@@ -475,19 +497,28 @@ fn toggle_reveal_all(keys: Res<ButtonInput<KeyCode>>, mut reveal: ResMut<RevealA
     }
 }
 
-/// Hide inactive ships, and ships, canisters, mines, seekers, sentries, grapplers,
-/// scavengers and nests no local ship can see.
+/// Draw ships, canisters, mines, seekers, sentries, grapplers, scavengers and nests only in
+/// the views whose player sees them, children included (`Propagate`); hide inactive ships
+/// in every view.
 fn apply_sight(
     sight: LocalSight,
-    mut observables: Query<(Entity, &mut Visibility, Has<ShipInactive>), With<Observable>>,
+    mut observables: Query<
+        (Entity, &mut Visibility, Option<&mut Propagate<RenderLayers>>, Has<ShipInactive>),
+        With<Observable>,
+    >,
+    mut commands: Commands,
 ) {
-    for (entity, mut visibility, inactive) in &mut observables {
-        let shown = sight.sees(entity) && !inactive;
-        visibility.set_if_neq(if shown {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+    for (entity, mut visibility, layers, inactive) in &mut observables {
+        visibility.set_if_neq(if inactive { Visibility::Hidden } else { Visibility::Inherited });
+        let seeing = Propagate(sight.layers_seeing(entity));
+        match layers {
+            Some(mut layers) => {
+                layers.set_if_neq(seeing);
+            }
+            None => {
+                commands.entity(entity).insert(seeing);
+            }
+        }
     }
 }
 
@@ -1330,4 +1361,73 @@ pub(crate) fn extruded_polygon(outline: &[Vec2], height: f32) -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
     .with_inserted_indices(Indices::U32(indices))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two local players' views, as split-screen has them, and a rival ship.
+    struct SplitScreen {
+        app: App,
+        ships: [Entity; 2],
+        rival: Entity,
+    }
+
+    fn split_screen() -> SplitScreen {
+        let mut app = App::new();
+        app.init_resource::<RevealAll>()
+            .add_plugins(HierarchyPropagatePlugin::<RenderLayers>::new(PostUpdate))
+            .add_systems(Update, apply_sight);
+        let world = app.world_mut();
+        let ships = [0, 1].map(|_| world.spawn((Observable, Sight::default(), Visibility::default())).id());
+        for (index, ship) in ships.into_iter().enumerate() {
+            world.spawn(PlayerView { index, ship });
+        }
+        let rival = world.spawn((Observable, Visibility::default())).with_child(Visibility::default()).id();
+        SplitScreen { app, ships, rival }
+    }
+
+    impl SplitScreen {
+        fn sees(&mut self, ship: usize, seen: Entity) {
+            self.app.world_mut().get_mut::<Sight>(self.ships[ship]).unwrap().visible.push(seen);
+        }
+
+        fn layers(&mut self, entity: Entity) -> RenderLayers {
+            self.app.update();
+            self.app.world().get::<RenderLayers>(entity).unwrap().clone()
+        }
+    }
+
+    fn view_layers(indices: &[usize]) -> RenderLayers {
+        indices.iter().map(|&index| PlayerView::own_layer(index)).collect()
+    }
+
+    #[test]
+    fn a_ship_seen_by_one_local_player_is_drawn_only_in_their_view() {
+        let mut screen = split_screen();
+        screen.sees(0, screen.rival);
+        let rival = screen.rival;
+        assert_eq!(screen.layers(rival), view_layers(&[0]));
+        let child = screen.app.world().get::<Children>(rival).unwrap()[0];
+        assert_eq!(screen.layers(child), view_layers(&[0]), "children follow their observable");
+    }
+
+    #[test]
+    fn the_other_local_ship_is_drawn_only_if_your_ship_sees_it() {
+        let mut screen = split_screen();
+        let [first, second] = screen.ships;
+        screen.sees(1, first);
+        assert_eq!(screen.layers(first), view_layers(&[0, 1]));
+        assert_eq!(screen.layers(second), view_layers(&[1]));
+    }
+
+    #[test]
+    fn a_ship_nobody_sees_is_drawn_in_no_view_until_revealed() {
+        let mut screen = split_screen();
+        let rival = screen.rival;
+        assert_eq!(screen.layers(rival), RenderLayers::none());
+        screen.app.world_mut().resource_mut::<RevealAll>().0 = true;
+        assert_eq!(screen.layers(rival), view_layers(&[0, 1]));
+    }
 }

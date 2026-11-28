@@ -8,7 +8,7 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
-use super::{AMBIENT_COLOR, FIELD_SIZE, LightFieldFrame, LightFieldTextures, LightSourceSpots, MAX_LIGHT_SOURCES, STAR_COLOR, update_light_field_frame};
+use super::{AMBIENT_COLOR, FIELD_SIZE, LightFieldFrame, LightFieldTextures, MAX_LIGHT_SOURCES, STAR_COLOR, update_light_field_frame};
 use crate::camera::MAX_VIEWS;
 
 pub(super) fn plugin(app: &mut App) {
@@ -33,7 +33,7 @@ struct LightLayers {
 
 impl LightLayers {
     fn of(frame: &LightFieldFrame) -> Self {
-        let count = frame.field_origins.len() as u32;
+        let count = frame.fields.len() as u32;
         let mut centers = [Vec4::ZERO; MAX_VIEWS];
         // With one field there is nothing to pick from. Its centre stays out of the
         // materials, which would otherwise change (and re-upload) whenever the camera moves.
@@ -43,6 +43,36 @@ impl LightLayers {
             }
         }
         Self { centers, count }
+    }
+}
+
+/// Where the light sources of one layer of the light textures are. The light texture says
+/// how much light arrives, not from where, so surfaces use these to shade by which way
+/// they face the lights. Must match `LightSourceSpots` in `lit_material.wesl`.
+#[derive(ShaderType, Clone, Copy, Debug, PartialEq)]
+struct LightSourceSpots {
+    count: u32,
+    /// xy = position, in the order of the layer's field.
+    spots: [Vec4; MAX_LIGHT_SOURCES],
+}
+
+impl Default for LightSourceSpots {
+    fn default() -> Self {
+        Self { count: 0, spots: [Vec4::ZERO; MAX_LIGHT_SOURCES] }
+    }
+}
+
+impl LightSourceSpots {
+    /// Per layer, the light sources its field traced.
+    fn of(frame: &LightFieldFrame) -> [Self; MAX_VIEWS] {
+        let mut layers = [Self::default(); MAX_VIEWS];
+        for (layer, field) in layers.iter_mut().zip(&frame.fields) {
+            layer.count = field.light_source_count;
+            for (spot, pose) in layer.spots.iter_mut().zip(&field.light_source_poses) {
+                *spot = pose.truncate().truncate().extend(0.0).extend(0.0);
+            }
+        }
+        layers
     }
 }
 
@@ -75,10 +105,9 @@ struct LitParams {
     field_size: f32,
     /// `StarShadow` as the shader reads it.
     star_shadow: u32,
-    /// Where the light sources are, so surfaces can be shaded by which way they face them
-    /// (see `LightSourceSpots`).
-    light_source_count: u32,
-    light_source_spots: [Vec4; MAX_LIGHT_SOURCES],
+    /// Where the light sources of each layer are, so surfaces can be shaded by which way
+    /// they face them.
+    light_source_spots: [LightSourceSpots; MAX_VIEWS],
     light_layers: LightLayers,
 }
 
@@ -114,8 +143,7 @@ impl LitMaterial {
                 towards_star: Vec3::Z,
                 field_size: FIELD_SIZE,
                 star_shadow: star_shadow.shader_value(),
-                light_source_count: 0,
-                light_source_spots: [Vec4::ZERO; MAX_LIGHT_SOURCES],
+                light_source_spots: [LightSourceSpots::default(); MAX_VIEWS],
                 light_layers: LightLayers::default(),
             },
             star_light: textures.star_light.clone(),
@@ -148,14 +176,12 @@ fn update_lit_materials(
 ) {
     let elevation = config.star_elevation;
     let towards_star = (config.star_direction(*tick) * elevation.cos()).extend(elevation.sin());
-    let light_source_count = frame.uniform.light_source_count;
-    let LightSourceSpots(spots) = frame.light_source_spots;
+    let spots = LightSourceSpots::of(&frame);
     let light_layers = LightLayers::of(&frame);
     // Only touch the assets when needed: changing them re-uploads their bind groups. Light
     // sources move, so with any on, that is every frame, for the handful of shared materials.
     let up_to_date = |params: &LitParams| {
         params.towards_star == towards_star
-            && params.light_source_count == light_source_count
             && params.light_source_spots == spots
             && params.light_layers == light_layers
     };
@@ -164,7 +190,6 @@ fn update_lit_materials(
     }
     for (_, material) in materials.iter_mut() {
         material.params.towards_star = towards_star;
-        material.params.light_source_count = light_source_count;
         material.params.light_source_spots = spots;
         material.params.light_layers = light_layers;
     }

@@ -17,7 +17,7 @@
 //! emitted again during a rollback.
 
 use avian2d::prelude::{Position, Rotation, SpatialQuery};
-use bevy::prelude::*;
+use bevy::{app::Propagate, camera::visibility::RenderLayers, prelude::*};
 use bevy_hanabi::{Gradient, prelude::*};
 use kyper_sim::geometry::{clip_half_plane, polygon_area, polygon_centroid};
 use kyper_sim::light::blocked_by_occluder;
@@ -27,7 +27,8 @@ use crate::lighting::{GlowMaterial, LightFieldFrame, LightFieldTextures, LightPo
 use crate::blast_dust::{BLAST_DUST_LIFETIME_MAX, BlastDustForm, HAZE_DEPTH, MOTE_DEPTH, blast_dust_effect};
 use crate::smoke::{SMOKE_GRID, SMOKE_TEXTURE_SLOTS, SixWaySmokeModifier, SmokeLightmaps, bake_smoke_lightmaps};
 use crate::render::LocalSight;
-use crate::{GameState, LocalShip};
+use crate::GameState;
+use crate::camera::PlayerView;
 
 /// Above the ships and beams, so the fireball covers the wreck.
 const EXPLOSION_Z: f32 = 0.6;
@@ -173,9 +174,13 @@ enum FadingKind {
     Streak { length: f32 },
 }
 
-/// Marks a sim `Explosion` or `WarpOut` whose effect has been shown.
+/// Marks a `WarpOut` whose effect has been shown.
 #[derive(Component)]
 struct Shown;
+
+/// The render layers of the views a sim `Explosion`'s effect has been shown in.
+#[derive(Component)]
+struct ShownIn(RenderLayers);
 
 /// A shard (or dust cloud) drifting off, slowing down.
 #[derive(Component)]
@@ -184,46 +189,56 @@ struct Shard {
     spin: f32,
 }
 
-/// Only for ships the local players could see right before they died: the hidden ones
-/// already have `Visibility::Hidden` from `render::apply_sight`, and a glow never reveals
-/// a ship (PLAN §7.4).
+/// Only in the views whose player could see the ship right before it died: the layers
+/// `render::apply_sight` put it on. A glow never reveals a ship (PLAN §7.4).
 fn explode_destroyed_ship(
     add: On<Add<ShipInactive>>,
-    ships: Query<(&ShipInactive, &Visibility)>,
+    ships: Query<(&ShipInactive, &Propagate<RenderLayers>)>,
     assets: Res<ExplosionAssets>,
     star: StarDirection,
     mut commands: Commands,
 ) {
-    let Ok((&inactive, visibility)) = ships.get(add.entity) else {
+    let Ok((&inactive, Propagate(layers))) = ships.get(add.entity) else {
         return;
     };
     let at = match inactive {
         ShipInactive::Destroyed { at, .. } => at,
         ShipInactive::Aboard | ShipInactive::Extracted { .. } => return,
     };
-    if *visibility == Visibility::Hidden {
+    if *layers == RenderLayers::none() {
         return;
     }
     let seed = add.entity.to_bits() as u32;
-    spawn_explosion(&mut commands, &assets, star.towards(), at, SHIP_BLAST_RADIUS, seed);
+    spawn_explosion(&mut commands, &assets, star.towards(), at, SHIP_BLAST_RADIUS, seed, layers.clone());
 }
 
-/// Sim explosions (mines, seekers) once a local ship sees them: they light themselves up, so
-/// that is anyone with line of sight (PLAN §7.3). A blast behind a rock stays unseen.
+/// Sim explosions (mines, seekers) in each view once its player sees them: they light
+/// themselves up, so that is anyone with line of sight (PLAN §7.3). A blast behind a rock
+/// stays unseen.
 fn show_sim_explosions(
-    explosions: Query<(Entity, &Explosion, &Position), Without<Shown>>,
+    mut explosions: Query<(Entity, &Explosion, &Position, Option<&mut ShownIn>)>,
     sight: LocalSight,
     assets: Res<ExplosionAssets>,
     star: StarDirection,
     mut commands: Commands,
 ) {
-    for (entity, explosion, position) in &explosions {
-        if !sight.sees(entity) {
+    for (entity, explosion, position, shown_in) in &mut explosions {
+        let seeing = sight.layers_seeing(entity);
+        let unshown = match &shown_in {
+            Some(shown_in) => shown_in.0.iter().fold(seeing.clone(), |rest, layer| rest.without(layer)),
+            None => seeing.clone(),
+        };
+        if unshown == RenderLayers::none() {
             continue;
         }
-        commands.entity(entity).insert(Shown);
+        match shown_in {
+            Some(mut shown_in) => shown_in.0 = shown_in.0.union(&unshown),
+            None => {
+                commands.entity(entity).insert(ShownIn(unshown.clone()));
+            }
+        }
         let seed = entity.to_bits() as u32;
-        spawn_explosion(&mut commands, &assets, star.towards(), position.0, explosion.blast.radius, seed);
+        spawn_explosion(&mut commands, &assets, star.towards(), position.0, explosion.blast.radius, seed, unshown);
     }
 }
 
@@ -234,6 +249,7 @@ fn spawn_explosion(
     at: Vec2,
     blast_radius: f32,
     seed: u32,
+    layers: RenderLayers,
 ) {
     // Every blast gets its own particle randomness, or all of them would look alike.
     let seed = seed ^ at.x.to_bits() ^ at.y.to_bits().rotate_left(16);
@@ -251,6 +267,7 @@ fn spawn_explosion(
         ]),
         EffectMaterial { images: assets.smoke_textures.clone() },
         transform,
+        layers.clone(),
         ExpiresAfter(Timer::from_seconds(FIRE_LIFETIME_MAX, TimerMode::Once)),
     ));
     commands.spawn((
@@ -258,6 +275,7 @@ fn spawn_explosion(
         ParticleEffect { handle: assets.sparks.clone(), prng_seed: Some(seed.rotate_left(7)) },
         properties(),
         transform,
+        layers.clone(),
         ExpiresAfter(Timer::from_seconds(SPARK_LIFETIME_MAX, TimerMode::Once)),
     ));
     for (name, effect, seed, depth) in [
@@ -271,6 +289,7 @@ fn spawn_explosion(
             properties().with_properties([(LIGHT_LAYER_PROPERTY.to_string(), 0.0.into())]),
             EffectMaterial { images: assets.light.clone() },
             transform.with_translation(at.extend(EXPLOSION_Z + depth)),
+            layers.clone(),
             ExpiresAfter(Timer::from_seconds(BLAST_DUST_LIFETIME_MAX, TimerMode::Once)),
         ));
     }
@@ -279,6 +298,8 @@ fn spawn_explosion(
         LightPool { radius: blast_radius * FLASH_REACH, brightness: FLASH_BRIGHTNESS, color: FLASH_COLOR },
         FadingFlash { peak: FLASH_BRIGHTNESS, age: 0.0 },
         transform,
+        // The light field of a view only gets the flashes its player sees.
+        layers,
         ExpiresAfter(Timer::from_seconds(FLASH_SECS, TimerMode::Once)),
     ));
 }
@@ -599,13 +620,13 @@ impl ChipWatch {
     }
 }
 
-/// A puff of dust and a few bits of rock where a chip came off an asteroid, if a local
-/// ship has line of sight to the spot. The chip is what the new cut took off the outline
+/// A puff of dust and a few bits of rock where a chip came off an asteroid, in the views
+/// whose ship has line of sight to the spot. The chip is what the new cut took off the outline
 /// as last seen; a chip big enough to fly off as an asteroid gets the puff too.
 fn show_chip_dust(
     mut asteroids: Query<(Entity, &AsteroidShape, &Position, &Rotation, Option<&mut ChipWatch>), Changed<AsteroidShape>>,
     sight: LocalSight,
-    viewers: Query<&Position, With<LocalShip>>,
+    ships: Query<&Position>,
     spatial: SpatialQuery,
     occluders: Query<&Occluder>,
     assets: Res<ExplosionAssets>,
@@ -627,14 +648,15 @@ fn show_chip_dust(
             let to_world = |source: Vec2| position.0 + *rotation * (source - shape.source_offset);
             let tip = chip.iter().copied().max_by(|a, b| a.dot(-cut.normal).total_cmp(&b.dot(-cut.normal)));
             let at = to_world(tip.unwrap_or(cut.point)).lerp(to_world(polygon_centroid(&chip)), 0.5);
-            let seen = sight.sees_all()
-                || viewers.iter().any(|viewer| {
-                    !blocked_by_occluder(&spatial, &occluders, viewer.0, at + outward * 0.3, asteroid)
-                });
-            if seen {
+            let seeing = sight.layers_where(|view: &PlayerView| {
+                ships.get(view.ship).is_ok_and(|ship| {
+                    !blocked_by_occluder(&spatial, &occluders, ship.0, at + outward * 0.3, asteroid)
+                })
+            });
+            if seeing != RenderLayers::none() {
                 let z = shape.height * 0.5;
                 let seed = asteroid.to_bits() as u32 ^ cut.point.x.to_bits();
-                spawn_chip_dust(&mut commands, &assets, &textures, &mut materials, at.extend(z), outward, polygon_area(&chip), seed);
+                spawn_chip_dust(&mut commands, &assets, &textures, &mut materials, at.extend(z), outward, polygon_area(&chip), seed, seeing);
             }
         }
         *watch = ChipWatch::of(shape);
@@ -651,6 +673,7 @@ fn spawn_chip_dust(
     outward: Vec2,
     area: f32,
     seed: u32,
+    layers: RenderLayers,
 ) {
     let glow = |color: LinearRgba, lit: LinearRgba| GlowMaterial::new(textures, color.into(), lit.into(), lit.into());
     let radius = (area.sqrt() * 1.6).clamp(0.6, 4.0);
@@ -664,6 +687,7 @@ fn spawn_chip_dust(
         Mesh3d(assets.disc.clone()),
         MeshMaterial3d(dust_material),
         Transform::from_translation(at).with_scale(Vec3::splat(radius * 0.4)),
+        layers.clone(),
     ));
 
     let debris_material = materials.add(glow(DEBRIS_COLOR, DEBRIS_LIT_COLOR));
@@ -674,6 +698,7 @@ fn spawn_chip_dust(
             Fading { material: debris_material.clone(), color: DEBRIS_COLOR, lit_color: DEBRIS_LIT_COLOR, age: 0.0, duration: DEBRIS_SECS, kind: FadingKind::Shards },
             Transform::from_translation(at),
             Visibility::default(),
+            Propagate(layers),
         ))
         .with_children(|parent| {
             for _ in 0..count {

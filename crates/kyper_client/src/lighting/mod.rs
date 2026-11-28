@@ -16,12 +16,14 @@
 //! sample it by world XY alone and never need to know where the field currently is.
 //!
 //! Split-screen traces one field per view, around each camera, into its own layer of the
-//! light texture. The occluders and light sources are collected once for all of them, and
-//! the passes reuse the height and distance-field textures one field after the other.
+//! light texture. The occluders are collected once for all of them; each field gets the
+//! light sources on its camera's render layers, the ones its view's player sees. The passes
+//! reuse the height and distance-field textures one field after the other.
 //! Materials sample the layer whose field centre is nearest the view drawing them.
 
 use bevy::{
     asset::RenderAssetUsages,
+    camera::visibility::RenderLayers,
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     prelude::*,
     render::{
@@ -76,7 +78,8 @@ pub fn plugin(app: &mut App) {
 /// A pool of coloured light that only the client draws: an explosion's flash, an engine's
 /// glow, a projectile's. Lights the scene like a sim `LightSource` pool, but the sim knows
 /// nothing of it, so it never reveals anyone; and like everything drawn, it is left out
-/// while hidden (a hidden ship's engines cast no light).
+/// while hidden, and out of the fields of the views that don't draw it (a ship's engines
+/// cast no light for a player who can't see the ship).
 #[derive(Component, Debug, Clone, Copy)]
 #[require(Transform, Visibility)]
 pub struct LightPool {
@@ -147,16 +150,12 @@ impl FromWorld for LightFieldTextures {
 #[derive(Resource, Clone, Default, ExtractResource)]
 #[extract_app(RenderApp)]
 pub(crate) struct LightFieldFrame {
-    /// World texel of each field's lower-left texel: one field per view, in the order of
-    /// the light texture's layers. None without a camera.
-    field_origins: Vec<IVec2>,
-    /// Shared by all fields, but for `origin_texel`, which each field sets to its own.
-    uniform: LightFieldUniform,
+    /// One field per view, in the order of the light texture's layers: where it lies and
+    /// the light sources its view's player sees. None without a camera.
+    fields: Vec<LightFieldUniform>,
     occluders: Vec<GpuOccluder>,
     /// Hull vertices of all `occluders`, in world space, counter-clockwise.
     vertices: Vec<Vec2>,
-    /// Where the light sources are, for materials, in the uniform's order.
-    light_source_spots: LightSourceSpots,
 }
 
 impl LightFieldFrame {
@@ -171,21 +170,9 @@ impl LightFieldFrame {
 
     /// World position of each field's centre, in layer order.
     fn field_centers(&self) -> impl Iterator<Item = Vec2> + '_ {
-        self.field_origins
+        self.fields
             .iter()
-            .map(|origin| (*origin + IVec2::splat(FIELD_TEXELS as i32 / 2)).as_vec2() * TEXEL_SIZE)
-    }
-}
-
-/// Per light source, for lit materials: xy = position. The light texture says how much
-/// light arrives, not from where, so surfaces use these to shade by which way they face
-/// the lights.
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) struct LightSourceSpots(pub [Vec4; MAX_LIGHT_SOURCES]);
-
-impl Default for LightSourceSpots {
-    fn default() -> Self {
-        Self([Vec4::ZERO; MAX_LIGHT_SOURCES])
+            .map(|field| (field.origin_texel + IVec2::splat(FIELD_TEXELS as i32 / 2)).as_vec2() * TEXEL_SIZE)
     }
 }
 
@@ -248,22 +235,24 @@ struct GpuOccluder {
 fn update_light_field_frame(
     tick: Res<SimTick>,
     config: Res<LightConfig>,
-    cameras: Query<(&Camera, &GlobalTransform), With<FollowCamera>>,
+    cameras: Query<(&Camera, &GlobalTransform, Option<&RenderLayers>), With<FollowCamera>>,
     occluders: Query<(&GlobalTransform, &Occluder)>,
-    light_sources: Query<(&GlobalTransform, &LightSource, &Visibility)>,
-    pools: Query<(&GlobalTransform, &LightPool, &InheritedVisibility)>,
+    light_sources: Query<(&GlobalTransform, &LightSource, &Visibility, Option<&RenderLayers>)>,
+    pools: Query<(&GlobalTransform, &LightPool, &InheritedVisibility, Option<&RenderLayers>)>,
     mut frame: ResMut<LightFieldFrame>,
 ) {
     let frame = &mut *frame;
-    let mut cameras: Vec<_> = cameras.iter().filter(|(camera, _)| camera.is_active).collect();
-    cameras.sort_by_key(|(camera, _)| camera.order);
-    frame.field_origins.clear();
-    frame.field_origins.extend(cameras.iter().take(MAX_VIEWS).map(|(_, transform)| {
-        let center_texel = (transform.translation().truncate() / TEXEL_SIZE).floor().as_ivec2();
-        center_texel - IVec2::splat(FIELD_TEXELS as i32 / 2)
-    }));
-    let field_bounds: Vec<(Vec2, Vec2)> = frame
-        .field_origins
+    let mut cameras: Vec<_> = cameras.iter().filter(|(camera, ..)| camera.is_active).collect();
+    cameras.sort_by_key(|(camera, ..)| camera.order);
+    cameras.truncate(MAX_VIEWS);
+    let field_origins: Vec<IVec2> = cameras
+        .iter()
+        .map(|(_, transform, _)| {
+            let center_texel = (transform.translation().truncate() / TEXEL_SIZE).floor().as_ivec2();
+            center_texel - IVec2::splat(FIELD_TEXELS as i32 / 2)
+        })
+        .collect();
+    let field_bounds: Vec<(Vec2, Vec2)> = field_origins
         .iter()
         .map(|origin| {
             let min = origin.as_vec2() * TEXEL_SIZE;
@@ -297,51 +286,111 @@ fn update_light_field_frame(
         });
     }
 
-    // Lights of things no local player can see aren't drawn: a glow must not reveal them.
+    // A field only gets the lights its camera draws: those of things its view's player
+    // sees. A glow must not reveal them.
+    let default_layers = RenderLayers::default();
     let shown = light_sources
         .iter()
-        .filter(|(.., visibility)| **visibility != Visibility::Hidden)
-        .map(|(transform, light, _)| {
+        .filter(|(_, _, visibility, _)| **visibility != Visibility::Hidden)
+        .map(|(transform, light, _, layers)| {
             let direction = light.cone_direction;
             let position = transform.translation().truncate();
-            GpuLightSource {
+            let source = GpuLightSource {
                 pose: position.extend(direction.x).extend(direction.y),
                 shape: Vec4::new(light.pool_radius, light.cone_range, light.cone_half_angle, 1.0),
                 color: SIM_LIGHT_COLOR,
-            }
+            };
+            (source, layers.unwrap_or(&default_layers))
         });
     let pools = pools
         .iter()
-        .filter(|(_, pool, visibility)| visibility.get() && pool.brightness > 0.0)
-        .map(|(transform, pool, _)| GpuLightSource {
-            pose: transform.translation().truncate().extend(0.0).extend(0.0),
-            shape: Vec4::new(pool.radius, 0.0, 0.0, pool.brightness),
-            color: pool.color,
+        .filter(|(_, pool, visibility, _)| visibility.get() && pool.brightness > 0.0)
+        .map(|(transform, pool, _, layers)| {
+            let source = GpuLightSource {
+                pose: transform.translation().truncate().extend(0.0).extend(0.0),
+                shape: Vec4::new(pool.radius, 0.0, 0.0, pool.brightness),
+                color: pool.color,
+            };
+            (source, layers.unwrap_or(&default_layers))
         });
-    let mut light_source_poses = [Vec4::ZERO; MAX_LIGHT_SOURCES];
-    let mut light_source_shapes = [Vec4::ZERO; MAX_LIGHT_SOURCES];
-    let mut light_source_colors = [Vec4::ZERO; MAX_LIGHT_SOURCES];
-    let mut spots = LightSourceSpots::default();
-    let mut light_source_count = 0;
-    for (index, light) in shown.chain(pools).take(MAX_LIGHT_SOURCES).enumerate() {
-        light_source_poses[index] = light.pose;
-        light_source_shapes[index] = light.shape;
-        light_source_colors[index] = light.color.to_vec4();
-        spots.0[index] = light.pose.truncate().truncate().extend(0.0).extend(0.0);
-        light_source_count += 1;
-    }
-    frame.light_source_spots = spots;
+    let light_sources: Vec<_> = shown.chain(pools).collect();
 
-    frame.uniform = LightFieldUniform {
+    let shared = LightFieldUniform {
         origin_texel: IVec2::ZERO,
         texel_size: TEXEL_SIZE,
         occluder_count: frame.occluders.len() as u32,
         star_direction: config.star_direction(*tick),
         tan_elevation: config.star_elevation.tan(),
         max_half_height: Occluder::MAX_HEIGHT * 0.5,
-        light_source_count,
-        light_source_poses,
-        light_source_shapes,
-        light_source_colors,
+        ..default()
     };
+    frame.fields.clear();
+    for ((_, _, camera_layers), origin_texel) in cameras.iter().zip(field_origins) {
+        let camera_layers = camera_layers.unwrap_or(&default_layers);
+        let mut field = LightFieldUniform { origin_texel, ..shared.clone() };
+        let drawn = light_sources.iter().filter(|(_, layers)| camera_layers.intersects(layers));
+        for (index, (light, _)) in drawn.take(MAX_LIGHT_SOURCES).enumerate() {
+            field.light_source_poses[index] = light.pose;
+            field.light_source_shapes[index] = light.shape;
+            field.light_source_colors[index] = light.color.to_vec4();
+            field.light_source_count += 1;
+        }
+        frame.fields.push(field);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use super::*;
+    use crate::camera::PlayerView;
+
+    fn view_camera(app: &mut App, index: usize) {
+        let view = PlayerView { index, ship: Entity::PLACEHOLDER };
+        app.world_mut().spawn((
+            Camera { order: index as isize, ..default() },
+            GlobalTransform::default(),
+            FollowCamera { height: 0.0, smoothing: 0.0 },
+            view.render_layers(),
+        ));
+    }
+
+    fn pool(app: &mut App, radius: f32, layers: Option<RenderLayers>) {
+        let light = LightPool { radius, brightness: 1.0, color: LinearRgba::WHITE };
+        // Without the visibility systems, nothing computes it.
+        let mut pool = app.world_mut().spawn((light, InheritedVisibility::VISIBLE));
+        if let Some(layers) = layers {
+            pool.insert(layers);
+        }
+    }
+
+    /// The pool radii each field traced, in layer order, smallest first.
+    fn traced_radii(app: &mut App) -> Vec<Vec<f32>> {
+        app.world_mut().run_system_once(update_light_field_frame).unwrap();
+        let frame = app.world().resource::<LightFieldFrame>();
+        frame
+            .fields
+            .iter()
+            .map(|field| {
+                let mut radii: Vec<f32> =
+                    field.light_source_shapes[..field.light_source_count as usize].iter().map(|shape| shape.x).collect();
+                radii.sort_by(f32::total_cmp);
+                radii
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_field_traces_only_the_lights_its_view_draws() {
+        let mut app = App::new();
+        app.init_resource::<SimTick>().init_resource::<LightConfig>().init_resource::<LightFieldFrame>();
+        view_camera(&mut app, 0);
+        view_camera(&mut app, 1);
+        pool(&mut app, 1.0, None);
+        pool(&mut app, 2.0, Some(RenderLayers::layer(PlayerView::own_layer(0))));
+        pool(&mut app, 3.0, Some(RenderLayers::layer(PlayerView::own_layer(1))));
+        pool(&mut app, 4.0, Some(RenderLayers::none()));
+        assert_eq!(traced_radii(&mut app), vec![vec![1.0, 2.0], vec![1.0, 3.0]]);
+    }
 }

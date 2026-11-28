@@ -189,8 +189,8 @@ fn write_light_field_buffers(
     render_queue: Res<RenderQueue>,
 ) {
     let frame = frame.into_inner();
-    for (uniform, origin) in buffers.uniforms.iter_mut().zip(&frame.field_origins) {
-        uniform.set(LightFieldUniform { origin_texel: *origin, ..frame.uniform.clone() });
+    for (uniform, field) in buffers.uniforms.iter_mut().zip(&frame.fields) {
+        uniform.set(field.clone());
     }
     // Storage buffers can't be empty; a placeholder occluder with no vertices covers nothing.
     let placeholder = GpuOccluder {
@@ -211,7 +211,7 @@ fn write_light_field_buffers(
     buffers.occluders.set(occluders);
     buffers.vertices.set(vertices);
     let buffers = buffers.into_inner();
-    for uniform in buffers.uniforms.iter_mut().take(frame.field_origins.len()) {
+    for uniform in buffers.uniforms.iter_mut().take(frame.fields.len()) {
         uniform.write_buffer(&render_device, &render_queue);
     }
     buffers.occluders.write_buffer(&render_device, &render_queue);
@@ -271,7 +271,7 @@ fn prepare_light_field_bind_groups(
     let fields = buffers
         .uniforms
         .iter()
-        .take(frame.field_origins.len())
+        .take(frame.fields.len())
         .enumerate()
         .filter_map(|(layer, uniform)| {
             let uniform = uniform.binding()?;

@@ -12,6 +12,11 @@
 //! starts. `KYPER_QUICKSTART=<secs>` also sets the match length. With
 //! `KYPER_QUICKSTART_PLAYERS=2`, a second local player joins without a device, flown by
 //! the AI, so split-screen can be checked with a screenshot.
+//!
+//! `KYPER_TRIGGER_TRACE=1` logs, every frame a gamepad player fires or beams (and the
+//! frame it stops), the analog value and digital state Bevy holds for RT2 and LT2, to
+//! find which layer still says held when fire or the beam hangs. Join from the lobby
+//! with the gamepad: `KYPER_QUICKSTART` joins with keyboard and mouse.
 
 use avian2d::prelude::*;
 use bevy::{
@@ -66,6 +71,7 @@ pub fn plugin(app: &mut App) {
         store.config_mut::<PhysicsGizmos>().0.enabled = false;
     })
     .add_systems(Update, (toggle_physics_gizmos, log_gamepads, drop_items.run_if(in_state(GameState::Match))))
+    .add_systems(Update, trace_triggers.run_if(|| std::env::var_os("KYPER_TRIGGER_TRACE").is_some()))
     .add_systems(PostStartup, render_offscreen_for_screenshot)
     .add_systems(
         Update,
@@ -106,6 +112,39 @@ fn log_gamepads(
             info!("gamepad {entity}: left {l:.2} right {r:.2} pressed {pressed:?}");
             *last_log = time.elapsed_secs();
         }
+    }
+}
+
+/// See `KYPER_TRIGGER_TRACE` in the module docs.
+fn trace_triggers(
+    controllers: Query<(&InputDevice, &ControlledShip)>,
+    ships: Query<&ShipInput>,
+    gamepads: Query<&Gamepad>,
+    frames: Res<bevy::diagnostic::FrameCount>,
+    mut held: Local<bevy::platform::collections::HashMap<Entity, bool>>,
+) {
+    for (device, ship) in &controllers {
+        let InputDevice::Gamepad(gamepad_entity) = *device else { continue };
+        let (Ok(input), Ok(gamepad)) = (ships.get(ship.0), gamepads.get(gamepad_entity)) else {
+            continue;
+        };
+        let now_held = input.fire || input.beam;
+        let was_held = held.insert(ship.0, now_held).unwrap_or(false);
+        if !now_held && !was_held {
+            continue;
+        }
+        let trigger = |button| {
+            let value = gamepad.get(button).unwrap_or(f32::NAN);
+            format!("{value:.4} {}", if gamepad.pressed(button) { "pressed" } else { "released" })
+        };
+        info!(
+            "frame {} gamepad {gamepad_entity}: fire {} beam {} | RT2 {} | LT2 {}",
+            frames.0,
+            input.fire,
+            input.beam,
+            trigger(GamepadButton::RightTrigger2),
+            trigger(GamepadButton::LeftTrigger2),
+        );
     }
 }
 

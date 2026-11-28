@@ -43,7 +43,7 @@ pub mod prelude {
     pub use crate::canister::{Canister, CanisterConfig, CanisterState};
     pub use crate::crystal::{Cargo, CrystalConfig, CrystalDeposit, CrystalPickup};
     pub use crate::explosion::{Blast, Explosion};
-    pub use crate::health::{DamageFactor, Health};
+    pub use crate::health::{DamageFactor, Health, Shield, ShieldBroken};
     pub use crate::weapon::{Projectile, WeaponConfig};
     pub use crate::input::ShipInput;
     pub use crate::light::{Exposure, LightConfig, Observable, Occluder, Sight};

@@ -57,6 +57,10 @@ impl Plugin for ProtocolPlugin {
             .replicate()
             .predict()
             .with_rollback_condition(|a: &Health, b: &Health| (a.current - b.current).abs() > 0.5);
+        app.component::<Shield>()
+            .replicate()
+            .predict()
+            .with_rollback_condition(|a: &Shield, b: &Shield| (a.charge - b.charge).abs() > 0.5);
         app.component::<Turret>()
             .replicate()
             .predict()

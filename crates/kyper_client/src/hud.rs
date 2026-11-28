@@ -1,46 +1,165 @@
-//! Minimal HUD (Bevy UI): match clock, hull integrity, cargo, whether the ship is hidden,
-//! and respawn countdown. Lives as long as the match.
+//! Minimal HUD (Bevy UI): match clock, shield bar and hull cells, cargo, whether the ship
+//! is hidden, and respawn countdown. Lives as long as the match.
 
 use avian2d::prelude::Position;
 use bevy::prelude::*;
 use kyper_sim::{TICK_HZ, prelude::*};
 
 use crate::{GameState, ViewedShip};
+use crate::shield::ShieldImpact;
 use crate::ui::{self, UiFont};
 
 pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(GameState::Match), spawn_hud)
-        .add_systems(Update, update_hud.run_if(in_state(GameState::Match)));
+        .add_systems(Update, (update_hud, flash_shield_bar).run_if(in_state(GameState::Match)));
+}
+
+const BAR_WIDTH: f32 = 110.0;
+const BAR_HEIGHT: f32 = 6.0;
+const SHIELD_COLOR: Color = Color::srgb(0.45, 0.8, 1.0);
+const SHIELD_FLASH_COLOR: Color = Color::WHITE;
+const SHIELD_FLASH_SECS: f32 = 0.6;
+/// Hull cells: as many as gun hits the full hull takes.
+const HULL_CELL_GAP: f32 = 4.0;
+
+#[derive(Component)]
+struct StatusText;
+
+/// The shield and hull gauges; hidden while the ship is out of play.
+#[derive(Component)]
+struct Gauges;
+
+/// The track behind the shield bar; flashes when the shield breaks.
+#[derive(Component, Default)]
+struct ShieldTrack {
+    flash_secs: f32,
 }
 
 #[derive(Component)]
-struct HullText;
+struct ShieldFill;
+
+#[derive(Component)]
+struct HullCells;
+
+/// A label beside a gauge.
+fn gauge_row(font: &UiFont, label: &str, gauge: impl Bundle) -> impl Bundle {
+    (
+        Node { column_gap: px(ui::GAP), align_items: AlignItems::Center, ..default() },
+        children![(Node { width: px(ui::GAP * 7.0), ..default() }, font.label(label)), gauge],
+    )
+}
 
 fn spawn_hud(mut commands: Commands, font: Res<UiFont>) {
+    let shield_bar = (
+        ShieldTrack::default(),
+        Node { width: px(BAR_WIDTH), height: px(BAR_HEIGHT), ..default() },
+        BackgroundColor(ui::RULE),
+        children![(ShieldFill, Node { height: percent(100), ..default() }, BackgroundColor(SHIELD_COLOR))],
+    );
+    let hull_cells = (
+        HullCells,
+        Node { width: px(BAR_WIDTH), height: px(BAR_HEIGHT), column_gap: px(HULL_CELL_GAP), ..default() },
+    );
     commands.spawn((
         DespawnOnExit(GameState::Match),
         Node {
             position_type: PositionType::Absolute,
             left: px(16),
             bottom: px(12),
+            flex_direction: FlexDirection::Column,
+            row_gap: px(4),
             ..default()
         },
-        font.text("", ui::TEXT, ui::PAPER),
-        HullText,
+        children![
+            (
+                Gauges,
+                Node { flex_direction: FlexDirection::Column, row_gap: px(4), ..default() },
+                children![
+                    gauge_row(&font, "shield", shield_bar),
+                    gauge_row(&font, "hull", hull_cells),
+                ],
+            ),
+            (font.text("", ui::TEXT, ui::PAPER), StatusText),
+        ],
     ));
 }
 
+/// One cell per gun hit the full hull takes; a cell stays lit while any of its hit is
+/// left, so the lit cells count the hits to death.
+fn update_hull_cells(
+    commands: &mut Commands,
+    health: &Health,
+    gun_damage: f32,
+    cells_node: Entity,
+    cells: Option<&Children>,
+    colors: &mut Query<&mut BackgroundColor, Without<ShieldTrack>>,
+) {
+    let count = (health.max / gun_damage).ceil().max(1.0) as usize;
+    let lit = (health.current.max(0.0) / gun_damage).ceil() as usize;
+    let existing = cells.map_or(0, |cells| cells.len());
+    if existing != count {
+        commands.entity(cells_node).despawn_children();
+        commands.entity(cells_node).with_children(|parent| {
+            for _ in 0..count {
+                parent.spawn((Node { flex_grow: 1.0, ..default() }, BackgroundColor(ui::RULE)));
+            }
+        });
+        return;
+    }
+    for (index, &cell) in cells.into_iter().flatten().enumerate() {
+        if let Ok(mut color) = colors.get_mut(cell) {
+            color.set_if_neq(BackgroundColor(if index < lit { ui::TAN } else { ui::RULE }));
+        }
+    }
+}
+
+fn flash_shield_bar(
+    time: Res<Time>,
+    mut impacts: MessageReader<ShieldImpact>,
+    viewed: Option<Single<Entity, With<ViewedShip>>>,
+    mut track: Single<(&mut ShieldTrack, &mut BackgroundColor)>,
+) {
+    let (ref mut track, ref mut color) = *track;
+    for impact in impacts.read() {
+        match *impact {
+            ShieldImpact::Break { ship } if viewed.as_deref() == Some(&ship) => track.flash_secs = SHIELD_FLASH_SECS,
+            ShieldImpact::Break { .. } | ShieldImpact::Hit { .. } => {}
+        }
+    }
+    track.flash_secs = (track.flash_secs - time.delta_secs()).max(0.0);
+    // Blinks while it fades, so the empty bar catches the eye.
+    let blink = (track.flash_secs * 10.0).fract() < 0.5;
+    let strength = if blink { track.flash_secs / SHIELD_FLASH_SECS } else { 0.0 };
+    color.set_if_neq(BackgroundColor(ui::RULE.mix(&SHIELD_FLASH_COLOR, strength)));
+}
+
 fn update_hud(
+    mut commands: Commands,
     tick: Res<SimTick>,
     running: Option<Res<RunningMatch>>,
     config: Res<TransportConfig>,
-    ship: Option<Single<(Entity, &Health, &Cargo, &Banked, &BeaconCharge, Option<&ShipInactive>), With<ViewedShip>>>,
+    weapon: Res<WeaponConfig>,
+    ship: Option<Single<(Entity, &Health, &Shield, &Cargo, &Banked, &BeaconCharge, Option<&ShipInactive>), With<ViewedShip>>>,
     observers: Query<&Sight, Without<ShipInactive>>,
     transports: Query<(&Transport, &Position)>,
-    mut text: Single<&mut Text, With<HullText>>,
+    mut text: Single<&mut Text, With<StatusText>>,
+    mut gauges: Single<&mut Node, (With<Gauges>, Without<ShieldFill>)>,
+    mut shield_fill: Single<&mut Node, (With<ShieldFill>, Without<Gauges>)>,
+    hull_cells: Single<(Entity, Option<&Children>), With<HullCells>>,
+    mut cell_colors: Query<&mut BackgroundColor, Without<ShieldTrack>>,
 ) {
     let Some(ship) = ship else { return };
-    let (local, health, cargo, banked, charge, inactive) = *ship;
+    let (local, health, shield, cargo, banked, charge, inactive) = *ship;
+    let display = if inactive.is_some() { Display::None } else { Display::Flex };
+    if gauges.display != display {
+        gauges.display = display;
+    }
+    let fill = percent(shield.fraction() * 100.0);
+    if shield_fill.width != fill {
+        shield_fill.width = fill;
+    }
+    let (cells_node, cells) = *hull_cells;
+    update_hull_cells(&mut commands, health, weapon.damage, cells_node, cells, &mut cell_colors);
     let secs = |until: u64| until.saturating_sub(tick.0) as f64 / TICK_HZ;
     let transport = transports.iter().next();
     let status = match inactive {
@@ -66,8 +185,7 @@ fn update_hud(
             // From the sim's visibility, not the lighting: hidden means no other ship sees us.
             let seen = observers.iter().any(|sight| sight.visible.contains(&local));
             format!(
-                "HULL {:>3.0}%   CARGO {}/{}   {}",
-                health.fraction() * 100.0,
+                "CARGO {}/{}   {}",
                 cargo.units,
                 cargo.capacity,
                 if seen { "SEEN" } else { "HIDDEN" }

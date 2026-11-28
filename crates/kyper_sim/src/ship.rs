@@ -2,7 +2,7 @@ use avian2d::prelude::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::health::{Damage, Destroyed, Health};
+use crate::health::{Damage, Destroyed, Health, Shield};
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::rng::SimRng;
 use crate::beam::TractorBeam;
@@ -98,7 +98,9 @@ pub struct ShipConfig {
     pub turret_turn_rate: f32,
     /// Braking deceleration (m/s²), applied against the current velocity.
     pub brake_accel: f32,
+    /// Hull strength ([`Health`]): small, a broken shield means a few more hits.
     pub max_health: f32,
+    pub max_shield: f32,
     pub respawn_ticks: u32,
     /// Velocity change from a single impact (m/s) that a ship absorbs without damage.
     pub impact_threshold: f32,
@@ -119,7 +121,8 @@ impl Default for ShipConfig {
             heading_min_speed: 1.0,
             turret_turn_rate: 12.0,
             brake_accel: 12.0,
-            max_health: 100.0,
+            max_health: 25.0,
+            max_shield: 100.0,
             respawn_ticks: 192,
             impact_threshold: 6.0,
             impact_damage: 1.5,
@@ -171,6 +174,7 @@ pub fn spawn_ship(commands: &mut Commands, config: &ShipConfig, position: Vec2) 
             Ship,
             ship_physics(config),
             Health::new(config.max_health),
+            Shield::new(config.max_shield),
             Position(position),
             Rotation::IDENTITY,
             Transform::from_translation(position.extend(0.0)),
@@ -304,6 +308,7 @@ fn respawn_ships(
         Entity,
         &ShipInactive,
         &mut Health,
+        &mut Shield,
         &mut Turret,
         &mut LinearVelocity,
         &mut AngularVelocity,
@@ -313,7 +318,7 @@ fn respawn_ships(
     if !role.is_authoritative() {
         return;
     }
-    for (entity, inactive, mut health, mut turret, mut lin, mut ang) in &mut ships {
+    for (entity, inactive, mut health, mut shield, mut turret, mut lin, mut ang) in &mut ships {
         if inactive.respawn_tick().is_none_or(|respawn_tick| tick.0 < respawn_tick) {
             continue;
         }
@@ -321,6 +326,7 @@ fn respawn_ships(
         ang.0 = 0.0;
         let spawn = find_free_spot(&mut rng, &spatial, arena.radius * 0.8, 4.0);
         health.current = health.max;
+        shield.charge = shield.max;
         *turret = Turret::default();
         // Position/Rotation are written via commands: SpatialQuery already reads them.
         commands

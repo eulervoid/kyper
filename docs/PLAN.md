@@ -104,7 +104,13 @@ Dev builds use Bevy's `dynamic_linking` feature.
 The input layer is device-agnostic, for example `leafwing-input-manager`. Its output is written into `ShipInput`.
 
 ### 3.3 Health & death
-- Ships have health. When a ship is destroyed, **all cargo drops** as physics pickups.
+- Ships have a strong **shield** (100) over a fragile **hull** (25, `Health`). A gun hit deals 10, so a broken shield means about three more hits.
+- All damage hits the shield first: shots, impacts and explosions. `apply_damage` (`kyper_sim/src/health.rs`) is the single place damage lands and routes each hit.
+- **The breaking hit doesn't carry over:** the hit that empties the shield deals no hull damage, so a break is a warning, never a one-shot. It sends `ShieldBroken` and exposes the ship for 1 s (§7.3).
+- The shield never regenerates on its own: only shield charges refill it, so every fight has a lasting cost. Respawning restores the full shield and hull.
+- Only ships have shields. Asteroids, canisters, mines and transports have plain health.
+- The client shows a shimmer around a ship whose shield takes a hit and a burst when it breaks, only for ships the local player sees, triggered from the replicated `Shield` (not the message, which a rollback re-emits).
+- When a ship is destroyed, **all cargo drops** as physics pickups.
 - `MatchSettings::death_rule`: **respawn** during the match, or **permadeath** (classic extraction rules: out until the next match, for destroyed and extracted ships alike).
 
 ---
@@ -208,7 +214,7 @@ Ship B is visible to observer A if any of these holds:
 1. B is **lit** by any light **and** A has **line of sight** to B (fog of war: occluders block vision), or
 2. B is within A's small **close-range sensor radius**.
 
-Actions that reveal you (temporarily or while active): firing, strong thrust, using the tractor beam, and your own lights. Holding the beacon exposes the ship while it charges. Firing, thrust above 80% and the beam each expose the ship for 1 s. Sensor radius: 8 m. Ships, canisters, mines and explosions follow the rule (an explosion is lit by its own flash, so line of sight is enough); asteroids, crystals and transports are always visible.
+Actions that reveal you (temporarily or while active): firing, strong thrust, using the tractor beam, and your own lights. Holding the beacon exposes the ship while it charges. Firing, thrust above 80%, the beam and a breaking shield (its flash gives you away) each expose the ship for 1 s. Sensor radius: 8 m. Ships, canisters, mines and explosions follow the rule (an explosion is lit by its own flash, so line of sight is enough); asteroids, crystals and transports are always visible.
 
 ### 7.4 Rendering
 - Space look: black background, tiny parallax stars, faint nebula noise, and a very faint unlit grid. Lit space shows as a faint dust glow; shadows stay dark. Ships, pickups and projectiles cast no shadows (they don't in the sim either).
@@ -273,7 +279,7 @@ Findings:
 - Other ships are off by a few metres at 60 ms. That's expected, because their inputs arrive late and the last known input is extrapolated. Visual correction smoothing will hide most of it.
 - Rollbacks are frequent: about one per 1–2 ticks at 60 ms. That's fine for 2 players and 60 rocks, but cost has to be watched as the world grows. Next levers: rollback tolerances, predicting only nearby bodies, and input delay.
 - Decisions that must not diverge are authoritative-only (`SimPlugin::spawn_world`): world spawning and respawn location. Predicting the respawn with a client-side RNG caused 100+ m errors.
-- Float state needs rollback tolerances (`Health`, `TractorBeam` length); exact equality caused constant rollbacks.
+- Float state needs rollback tolerances (`Health`, `Shield`, `TractorBeam` length); exact equality caused constant rollbacks.
 - Physics enable/disable follows the `ShipInactive` marker (formerly `ShipDestroyed`) through observers, so it stays correct when the netcode adds or removes the marker during replication or rollback.
 
 Open for Milestone 10: pre-spawned predicted projectiles, client-side asteroid splitting (prediction vs. server despawn), damage/destroy messages re-emitted during rollback, `SimRng` use in predicted systems, and a rendered networked client.

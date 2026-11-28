@@ -1,4 +1,5 @@
-//! Minimal HUD (Bevy UI): hull integrity, cargo and respawn countdown.
+//! Minimal HUD (Bevy UI): hull integrity, cargo, whether the ship is hidden, and respawn
+//! countdown.
 
 use bevy::prelude::*;
 use kyper_sim::{TICK_HZ, prelude::*};
@@ -30,12 +31,13 @@ fn spawn_hud(mut commands: Commands) {
 
 fn update_hud(
     tick: Res<SimTick>,
-    ship: Option<Single<(&Health, &Cargo, &Banked, Option<&ShipInactive>), With<LocalShip>>>,
+    ship: Option<Single<(Entity, &Health, &Cargo, &Banked, Option<&ShipInactive>), With<LocalShip>>>,
+    observers: Query<&Sight, Without<ShipInactive>>,
     holes: Query<&BlackHole>,
     mut text: Single<&mut Text, With<HullText>>,
 ) {
     let Some(ship) = ship else { return };
-    let (health, cargo, banked, inactive) = *ship;
+    let (ship, health, cargo, banked, inactive) = *ship;
     let status = match inactive {
         Some(inactive) => {
             let secs = inactive.respawn_tick.saturating_sub(tick.0) as f64 / TICK_HZ;
@@ -46,12 +48,17 @@ fn update_hud(
                 }
             }
         }
-        None => format!(
-            "HULL {:>3.0}%   CARGO {}/{}",
-            health.fraction() * 100.0,
-            cargo.units,
-            cargo.capacity
-        ),
+        None => {
+            // From the sim's visibility, not the lighting: hidden means no other ship sees us.
+            let seen = observers.iter().any(|sight| sight.visible.contains(&ship));
+            format!(
+                "HULL {:>3.0}%   CARGO {}/{}   {}",
+                health.fraction() * 100.0,
+                cargo.units,
+                cargo.capacity,
+                if seen { "SEEN" } else { "HIDDEN" }
+            )
+        }
     };
     let secs = |ticks: u64| ticks.saturating_sub(tick.0) as f64 / TICK_HZ;
     let open = holes

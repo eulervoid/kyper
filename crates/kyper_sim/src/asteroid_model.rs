@@ -109,7 +109,7 @@ impl AsteroidModel {
                 };
                 // A mirroring node transform flips the winding.
                 let flip = transform.determinant() < 0.0;
-                triangles.extend(indices.chunks_exact(3).map(|tri| {
+                triangles.extend(indices.as_chunks::<3>().0.iter().map(|tri| {
                     let (a, b, c) = (base + tri[0], base + tri[1], base + tri[2]);
                     if flip { [a, c, b] } else { [a, b, c] }
                 }));

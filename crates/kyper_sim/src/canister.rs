@@ -129,7 +129,7 @@ fn deploy_canisters(
             continue;
         }
         // Next to a sealed hatch the button salvages instead.
-        if sealed_spot_in_range(&derelicts, position.0, salvage_config.range).is_some() {
+        if sealed_spot_in_range(derelicts.iter(), position.0, salvage_config.range).is_some() {
             continue;
         }
         let forward = Dir2::new_unchecked(*rotation * Vec2::Y);

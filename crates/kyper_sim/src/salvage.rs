@@ -377,7 +377,7 @@ pub(crate) fn scatter_derelicts(
 }
 
 /// The sealed spot within `range` of `point` closest to it, if any.
-pub(crate) fn sealed_spot_in_range<'a>(
+pub fn sealed_spot_in_range<'a>(
     derelicts: impl IntoIterator<Item = (Entity, &'a Derelict, &'a Position, &'a Rotation)>,
     point: Vec2,
     range: f32,

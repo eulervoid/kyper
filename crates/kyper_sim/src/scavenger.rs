@@ -390,6 +390,11 @@ fn deliver_loot(
         if target != loot || position.0.distance(nest_position.0) > config.deliver_range {
             continue;
         }
+        // The beam still points at loot that went earlier this tick: shot open, collected
+        // or docked. `steer_scavengers` lets go of it next tick.
+        if !canisters.contains(loot) && !pickups.contains(loot) {
+            continue;
+        }
         nest.units += loot_units(loot, &canisters, &pickups);
         commands.entity(loot).despawn();
         scavenger.task = ScavengerTask::Waiting;

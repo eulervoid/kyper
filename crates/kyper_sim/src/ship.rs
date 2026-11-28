@@ -294,7 +294,7 @@ fn destroy_ships(
     }
 }
 
-fn respawn_ships(
+pub(crate) fn respawn_ships(
     mut commands: Commands,
     tick: Res<SimTick>,
     role: Res<crate::SimRole>,

@@ -191,7 +191,7 @@ fn choose_targets(
 /// Moves grapplers on by last tick's beam state, then sets their beam input and thrust.
 /// Runs on every role, because the `Grappler` state is predicted.
 #[expect(clippy::type_complexity)]
-fn steer_grapplers(
+pub(crate) fn steer_grapplers(
     tick: Res<SimTick>,
     config: Res<GrapplerConfig>,
     spatial: SpatialQuery,

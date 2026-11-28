@@ -147,16 +147,18 @@ pub(crate) fn plugin(app: &mut App) {
             FixedUpdate,
             (choose_loot.run_if(is_authoritative), steer_scavengers)
                 .chain()
-                .in_set(SimSet::Control)
-                .before(crate::beam::update_beam_state)
-                // Recoil changes the ships' velocity, which the beams pulling on them read.
-                .after(crate::weapon::fire_guns),
+                .in_set(SimSet::Hazards)
+                .after(crate::grappler::steer_grapplers),
         )
         .add_systems(
             FixedUpdate,
             (
-                (destroy_scavengers, burst_destroyed_nests).in_set(SimSet::Destruction),
-                deliver_loot.in_set(SimSet::Gameplay),
+                (destroy_scavengers, burst_destroyed_nests)
+                    .chain()
+                    .in_set(SimSet::Destruction)
+                    // Both draw from `SimRng`.
+                    .after(crate::ship::respawn_ships),
+                deliver_loot.in_set(SimSet::Gameplay).after(crate::transport::dock_callers),
             )
                 .run_if(is_authoritative),
         );

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
-use kyper_sim::transport::Transport;
+use kyper_sim::transport::{Transport, WarpOut};
 use kyper_sim::prelude::*;
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
@@ -36,6 +36,7 @@ pub fn build_app(app: &mut App, port: u16) {
     .add_observer(replicate_predicted::<Nest>)
     .add_observer(replicate_predicted::<Derelict>)
     .add_observer(replicate_explosion)
+    .add_observer(replicate_warp_out)
     .add_systems(FixedPostUpdate, spike::log_state::<true>.after(PhysicsSystems::Last))
     .add_observer(log_death);
 }
@@ -110,5 +111,10 @@ fn replicate_predicted<C: Component>(trigger: On<Add<C>>, mut commands: Commands
 
 /// Explosions are applied by the server; clients only show them.
 fn replicate_explosion(trigger: On<Add<Explosion>>, mut commands: Commands) {
+    commands.entity(trigger.entity).insert(Replicate::to_clients(NetworkTarget::All));
+}
+
+/// Transports warp out on the server; clients only show the flash.
+fn replicate_warp_out(trigger: On<Add<WarpOut>>, mut commands: Commands) {
     commands.entity(trigger.entity).insert(Replicate::to_clients(NetworkTarget::All));
 }

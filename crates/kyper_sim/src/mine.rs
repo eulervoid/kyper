@@ -66,7 +66,7 @@ pub(crate) fn plugin(app: &mut App) {
     app.register_type::<MineConfig>()
         .register_type::<Mine>()
         .init_resource::<MineConfig>()
-        .add_systems(FixedUpdate, arm_mines.in_set(SimSet::Gameplay).after(crate::transport::fly_transports))
+        .add_systems(FixedUpdate, arm_mines.in_set(SimSet::Gameplay).after(crate::transport::carry_callers))
         .add_systems(FixedUpdate, detonate_mines.in_set(SimSet::Destruction).run_if(is_authoritative));
 }
 

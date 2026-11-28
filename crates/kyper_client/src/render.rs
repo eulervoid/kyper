@@ -1020,7 +1020,7 @@ fn draw_transports(
                     color.with_alpha(pulse),
                 );
             }
-            TransportState::Departing { .. } | TransportState::LeavingEmpty => {}
+            TransportState::Departing { .. } | TransportState::LeavingEmpty { .. } => {}
         }
         // Hull bar, beside the transport.
         let start = center + Vec2::new(-config.half_size.y, config.half_size.y + 1.5);
@@ -1068,7 +1068,7 @@ fn draw_evac_pointer(
     for (transport, transform) in &transports {
         let target = match transport.state {
             TransportState::Inbound => transport.beacon,
-            TransportState::Waiting { .. } | TransportState::Departing { .. } | TransportState::LeavingEmpty => {
+            TransportState::Waiting { .. } | TransportState::Departing { .. } | TransportState::LeavingEmpty { .. } => {
                 transform.translation.truncate()
             }
         };

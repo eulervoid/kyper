@@ -5,8 +5,12 @@
 //! for the caller to dock, then flies out again with the caller and the cargo aboard.
 //! The cargo is banked only once it leaves the arena, so anyone can shoot it down on
 //! the way: transports are always vulnerable, but armoured while moving.
+//!
+//! Leaving, it takes the shortest route out (straight away from the arena centre) and
+//! steers around rocks and hazards rather than shoving them, waiting for a gap if it must.
+//! At the edge it warps out.
 
-use std::f32::consts::PI;
+use std::f32::consts::{FRAC_PI_4, PI};
 
 use avian2d::prelude::*;
 use bevy::{ecs::entity::MapEntities, prelude::*};
@@ -20,9 +24,11 @@ use crate::crystal::{Cargo, CrystalConfig, Spill, spawn_crystal_pickups};
 use crate::pickup::{Pickup, PickupConfig};
 use crate::health::{DamageFactor, Destroyed, Health};
 use crate::input::ShipInput;
-use crate::light::Exposure;
+use crate::light::{Exposure, Occluder};
 use crate::match_loop::{MatchSettings, MatchState};
+use crate::mine::Mine;
 use crate::rng::SimRng;
+use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipConfig, ShipInactive};
 use crate::{SimRole, SimSet, SimTick, is_authoritative};
 
@@ -41,8 +47,19 @@ pub struct TransportConfig {
     pub arrival_radius: f32,
     /// How long (ticks) a transport waits at the beacon for its caller.
     pub wait_ticks: u32,
+    /// Acceleration and braking (m/s²) while leaving.
     pub departure_accel: f32,
     pub departure_speed: f32,
+    /// How fast (rad/s) a leaving transport turns.
+    pub turn_rate: f32,
+    /// How far (m) ahead a heading must be clear of obstacles to be taken.
+    pub lookahead: f32,
+    /// Gap (m) a planned heading keeps between the hull and obstacles.
+    pub clearance: f32,
+    /// Largest angle (rad) between a leaving transport's heading and the direct way out.
+    pub max_deviation: f32,
+    /// A leaving transport plans its heading again every this many ticks, as rocks drift.
+    pub replan_ticks: u32,
     /// The caller docks by getting this close (m) to a waiting transport's hull.
     pub docking_range: f32,
     pub half_size: Vec2,
@@ -61,7 +78,12 @@ impl Default for TransportConfig {
             arrival_radius: 12.0,
             wait_ticks: 64 * 10,
             departure_accel: 2.0,
-            departure_speed: 14.0,
+            departure_speed: 10.0,
+            turn_rate: 0.6,
+            lookahead: 25.0,
+            clearance: 1.0,
+            max_deviation: FRAC_PI_4,
+            replan_ticks: 8,
             docking_range: 3.0,
             half_size: Vec2::new(2.5, 7.0),
             max_health: 800.0,
@@ -89,9 +111,18 @@ pub enum TransportState {
     /// Stationary at the beacon with the bay open.
     Waiting { departs_tick: u64 },
     /// Leaving the arena with the caller and `load` units aboard.
-    Departing { load: u32 },
+    Departing { load: u32, course: Course },
     /// Leaving empty: the caller missed it or died.
-    LeavingEmpty,
+    LeavingEmpty { course: Course },
+}
+
+/// Where a leaving transport steers, as last planned.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Course {
+    /// For this heading, which was clear for the lookahead when planned.
+    Heading(Dir2),
+    /// No heading near the direct way out is clear: braking to wait for a gap.
+    Holding,
 }
 
 impl Transport {
@@ -99,7 +130,7 @@ impl Transport {
     pub fn is_coming_for_caller(&self) -> bool {
         match self.state {
             TransportState::Inbound | TransportState::Waiting { .. } => true,
-            TransportState::Departing { .. } | TransportState::LeavingEmpty => false,
+            TransportState::Departing { .. } | TransportState::LeavingEmpty { .. } => false,
         }
     }
 }
@@ -116,8 +147,13 @@ impl TransportState {
     pub fn is_moving(self) -> bool {
         match self {
             TransportState::Waiting { .. } => false,
-            TransportState::Inbound | TransportState::Departing { .. } | TransportState::LeavingEmpty => true,
+            TransportState::Inbound | TransportState::Departing { .. } | TransportState::LeavingEmpty { .. } => true,
         }
+    }
+
+    /// Leaving empty, with its course still to be planned.
+    pub fn leaving_empty() -> Self {
+        TransportState::LeavingEmpty { course: Course::Holding }
     }
 }
 
@@ -126,6 +162,21 @@ impl MapEntities for Transport {
     fn map_entities<M: EntityMapper>(&mut self, mapper: &mut M) {
         self.caller = mapper.get_mapped(self.caller);
     }
+}
+
+/// How long (ticks) a [`WarpOut`] stays around: long enough to replicate and be shown.
+pub const WARP_OUT_TICKS: u64 = 32;
+
+/// Where a transport warped out at the arena edge. Short-lived, like an `Explosion`, so
+/// clients show the flash from replicated state after the transport itself is gone.
+#[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[reflect(Component)]
+#[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
+pub struct WarpOut {
+    /// The way the transport was flying.
+    pub direction: Dir2,
+    /// Despawned at this tick.
+    pub until_tick: u64,
 }
 
 /// How long a ship has held the beacon button so far (0 when released).
@@ -147,6 +198,7 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<Transport>()
         .register_type::<BeaconCharge>()
         .register_type::<Banked>()
+        .register_type::<WarpOut>()
         .init_resource::<TransportConfig>()
         .add_systems(FixedUpdate, charge_beacons.in_set(SimSet::Control).after(crate::canister::deploy_canisters))
         .add_systems(
@@ -158,15 +210,17 @@ pub(crate) fn plugin(app: &mut App) {
         )
         .add_systems(
             FixedUpdate,
-            (fly_transports, dock_callers.run_if(is_authoritative))
+            (fly_transports, carry_callers, dock_callers.run_if(is_authoritative))
                 .chain()
                 .in_set(SimSet::Gameplay)
                 .after(crate::pickup::collect_pickups),
-        );
+        )
+        .add_systems(FixedUpdate, expire_warp_outs.in_set(SimSet::Gameplay).run_if(is_authoritative));
 }
 
 /// Physics of a transport. Network clients add this to replicated transports. Kinematic:
-/// it follows its flight plan and shoves rocks and ships out of the way.
+/// it follows its flight plan and shoves what it touches. Leaving, it steers around rocks
+/// and hazards and moves gently, so those it does touch get nudged.
 pub fn transport_physics(config: &TransportConfig) -> impl Bundle + use<> {
     (
         RigidBody::Kinematic,
@@ -237,6 +291,13 @@ pub(crate) fn charge_beacons(
     }
 }
 
+/// What a leaving transport steers around. Ships aren't on the list: they can get out of
+/// the way, and parking in front of a transport mustn't hold it up.
+type Obstacle = Or<(With<Occluder>, With<Canister>, With<Mine>, With<Seeker>)>;
+
+/// Headings tried on each side of the direct way out, spread evenly up to `max_deviation`.
+const HEADING_SAMPLES_PER_SIDE: u32 = 6;
+
 pub(crate) fn fly_transports(
     mut commands: Commands,
     tick: Res<SimTick>,
@@ -246,20 +307,25 @@ pub(crate) fn fly_transports(
     ship_config: Res<ShipConfig>,
     settings: Res<MatchSettings>,
     arena: Res<ArenaConfig>,
+    spatial: SpatialQuery,
+    obstacles: Query<(), Obstacle>,
     mut transports: Query<
         (Entity, &mut Transport, &Position, &Rotation, &mut LinearVelocity, &mut AngularVelocity, &mut DamageFactor),
         Without<Ship>,
     >,
-    mut ships: Query<(Option<&ShipInactive>, &mut Position, &mut Banked), With<Ship>>,
+    mut ships: Query<(Option<&ShipInactive>, &mut Banked), With<Ship>>,
 ) {
     let dt = time.delta_secs().max(1e-6);
+    let replan = tick.0.is_multiple_of(config.replan_ticks.max(1) as u64);
     for (entity, mut transport, position, rotation, mut velocity, mut spin, mut damage_factor) in &mut transports {
         let caller_active = ships
             .get(transport.caller)
             .is_ok_and(|(inactive, ..)| inactive.is_none());
+        let hull = Hull { config: &config, arena: &arena, spatial: &spatial, obstacles: &obstacles, transport: entity };
+        spin.0 = 0.0;
         let next = match transport.state {
             TransportState::Inbound | TransportState::Waiting { .. } if !caller_active => {
-                Some(TransportState::LeavingEmpty)
+                Some(TransportState::leaving_empty())
             }
             TransportState::Inbound => {
                 let offset = transport.beacon - position.0;
@@ -278,50 +344,167 @@ pub(crate) fn fly_transports(
             }
             TransportState::Waiting { departs_tick } => {
                 velocity.0 = Vec2::ZERO;
-                (tick.0 >= departs_tick).then_some(TransportState::LeavingEmpty)
+                (tick.0 >= departs_tick).then_some(TransportState::leaving_empty())
             }
-            TransportState::Departing { .. } | TransportState::LeavingEmpty => {
-                // Straight on, out the other side.
-                let heading = *rotation * Vec2::Y;
-                let speed = (velocity.length() + config.departure_accel * dt).min(config.departure_speed);
-                velocity.0 = heading * speed;
-                None
+            TransportState::Departing { load, course } => {
+                let course = if replan { hull.plan_course(position.0, *rotation) } else { course };
+                (velocity.0, spin.0) = hull.steer(course, position.0, *rotation, velocity.0, dt);
+                Some(TransportState::Departing { load, course })
+            }
+            TransportState::LeavingEmpty { course } => {
+                let course = if replan { hull.plan_course(position.0, *rotation) } else { course };
+                (velocity.0, spin.0) = hull.steer(course, position.0, *rotation, velocity.0, dt);
+                Some(TransportState::LeavingEmpty { course })
             }
         };
         if let Some(next) = next {
-            transport.state = next;
+            transport.set_if_neq(Transport { state: next, ..*transport });
         }
-        spin.0 = 0.0;
         damage_factor.set_if_neq(DamageFactor(if transport.state.is_moving() {
             config.moving_damage_factor
         } else {
             1.0
         }));
 
-        // The caller rides along (so its camera follows the transport out).
-        if let TransportState::Departing { .. } = transport.state
-            && let Ok((_, mut caller_position, _)) = ships.get_mut(transport.caller)
-        {
-            caller_position.0 = position.0;
-        }
-
-        let leaving = position.length() > arena.radius + config.edge_margin && position.dot(velocity.0) > 0.0;
-        if !leaving || !role.is_authoritative() {
+        // Leaving transports warp out at the arena edge.
+        let at_edge = position.length() >= arena.radius && position.dot(velocity.0) > 0.0;
+        if !at_edge || !role.is_authoritative() {
             continue;
         }
-        match transport.state {
-            TransportState::Departing { load } => {
-                if let Ok((_, _, mut banked)) = ships.get_mut(transport.caller) {
+        let warped_out = match transport.state {
+            TransportState::Departing { load, .. } => {
+                if let Ok((_, mut banked)) = ships.get_mut(transport.caller) {
                     banked.units += load;
                     commands.entity(transport.caller).insert(ShipInactive::Extracted {
                         banked: load,
                         respawn_tick: ship_config.respawn_tick(tick.0, settings.death_rule),
                     });
                 }
-                commands.entity(entity).despawn();
+                true
             }
-            TransportState::LeavingEmpty => commands.entity(entity).despawn(),
-            TransportState::Inbound | TransportState::Waiting { .. } => {}
+            TransportState::LeavingEmpty { .. } => true,
+            TransportState::Inbound | TransportState::Waiting { .. } => false,
+        };
+        if warped_out {
+            commands.entity(entity).despawn();
+            commands.spawn((
+                Name::new("Warp out"),
+                WarpOut {
+                    direction: Dir2::new(velocity.0).unwrap_or(Dir2::Y),
+                    until_tick: tick.0 + WARP_OUT_TICKS,
+                },
+                Position(position.0),
+                Transform::from_translation(position.extend(0.0)),
+            ));
+        }
+    }
+}
+
+/// The caller rides along aboard its departing transport (so its camera follows it out).
+pub(crate) fn carry_callers(
+    transports: Query<(&Transport, &Position), Without<Ship>>,
+    mut ships: Query<&mut Position, With<Ship>>,
+) {
+    for (transport, position) in &transports {
+        if let TransportState::Departing { .. } = transport.state
+            && let Ok(mut caller_position) = ships.get_mut(transport.caller)
+        {
+            caller_position.0 = position.0;
+        }
+    }
+}
+
+/// A leaving transport's hull, swept along headings to find a clear way out.
+struct Hull<'a, 'w, 's> {
+    config: &'a TransportConfig,
+    arena: &'a ArenaConfig,
+    spatial: &'a SpatialQuery<'w, 's>,
+    obstacles: &'a Query<'w, 's, (), Obstacle>,
+    transport: Entity,
+}
+
+impl Hull<'_, '_, '_> {
+    /// How far (m) the hull at `position`, turned to `heading`, gets along it before it comes
+    /// within `gap` of an obstacle. Up to `distance`.
+    fn free_distance(&self, position: Vec2, heading: Dir2, distance: f32, gap: f32) -> f32 {
+        let shape = Collider::rectangle(self.config.half_size.x * 2.0, self.config.half_size.y * 2.0);
+        let cast = ShapeCastConfig {
+            max_distance: distance,
+            target_distance: gap,
+            // A rock it is already leaving behind doesn't block.
+            ignore_origin_penetration: true,
+            ..default()
+        };
+        let filter = SpatialQueryFilter::from_excluded_entities([self.transport]);
+        let rotation = Rotation::radians(Vec2::Y.angle_to(*heading));
+        self.spatial
+            .cast_shape_predicate(&shape, position, rotation, heading, &cast, &filter, &|hit| {
+                self.obstacles.contains(hit)
+            })
+            .map_or(distance, |hit| hit.distance)
+    }
+
+    /// Distance from `position` along `heading` to the arena edge (0 outside).
+    fn distance_to_edge(&self, position: Vec2, heading: Dir2) -> f32 {
+        // Solve |position + t·heading| = radius for the positive root.
+        let along = position.dot(*heading);
+        let discriminant = along * along - position.length_squared() + self.arena.radius * self.arena.radius;
+        (-along + discriminant.max(0.0).sqrt()).max(0.0)
+    }
+
+    /// The heading closest to the direct way out whose path is clear for the lookahead (or
+    /// to the edge, if that is nearer). Between equally close ones, the one nearer the
+    /// current facing, so the transport doesn't swap sides.
+    fn plan_course(&self, position: Vec2, rotation: Rotation) -> Course {
+        let facing = Dir2::new(rotation * Vec2::Y).unwrap_or(Dir2::Y);
+        let direct = Dir2::new(position).unwrap_or(facing);
+        let step = self.config.max_deviation / HEADING_SAMPLES_PER_SIDE as f32;
+        let turned_towards_facing = if direct.perp_dot(*facing) >= 0.0 { 1.0 } else { -1.0 };
+        let deviations = (0..=HEADING_SAMPLES_PER_SIDE).flat_map(|sample| {
+            let deviation = sample as f32 * step * turned_towards_facing;
+            [deviation, -deviation].into_iter().take(if sample == 0 { 1 } else { 2 })
+        });
+        for deviation in deviations {
+            let heading = Rot2::radians(deviation) * direct;
+            let needed = self.config.lookahead.min(self.distance_to_edge(position, heading));
+            if self.free_distance(position, heading, needed, self.config.clearance) >= needed {
+                return Course::Heading(heading);
+            }
+        }
+        Course::Holding
+    }
+
+    /// Velocity and spin for this tick: turn towards the course at `turn_rate`, fly where the
+    /// hull points, speed up or brake at `departure_accel`, and brake in time to stop before
+    /// touching whatever is ahead, so a contact is a nudge. Holding, it keeps its facing and
+    /// brakes to a stop.
+    fn steer(&self, course: Course, position: Vec2, rotation: Rotation, velocity: Vec2, dt: f32) -> (Vec2, f32) {
+        let config = self.config;
+        let facing = Dir2::new(rotation * Vec2::Y).unwrap_or(Dir2::Y);
+        let (wanted_speed, spin) = match course {
+            Course::Heading(heading) => {
+                let error = facing.angle_to(*heading);
+                let spin = (error / dt).clamp(-config.turn_rate, config.turn_rate);
+                // Slow for sharp turns, so it swings round rather than skids.
+                (config.departure_speed * facing.dot(*heading).max(0.0), spin)
+            }
+            Course::Holding => (0.0, 0.0),
+        };
+        let speed = velocity.dot(*facing).max(0.0);
+        let step = config.departure_accel * dt;
+        let speed = speed + (wanted_speed - speed).clamp(-step, step);
+        // Brake in time for anything that drifted into the way since the last plan. The
+        // clearance is for planning only: sliding past a rock closer than that is fine.
+        let room = self.free_distance(position, facing, config.lookahead, 0.0);
+        let speed = speed.min((2.0 * config.departure_accel * room).sqrt());
+        (facing * speed, spin)
+    }
+}
+
+fn expire_warp_outs(mut commands: Commands, tick: Res<SimTick>, warps: Query<(Entity, &WarpOut)>) {
+    for (entity, warp) in &warps {
+        if tick.0 >= warp.until_tick {
+            commands.entity(entity).despawn();
         }
     }
 }
@@ -355,7 +538,7 @@ pub(crate) fn dock_callers(
             }
         }
         cargo.units = 0;
-        transport.state = TransportState::Departing { load };
+        transport.state = TransportState::Departing { load, course: Course::Holding };
         commands.entity(transport.caller).insert(ShipInactive::Aboard);
     }
 }
@@ -377,7 +560,7 @@ pub(crate) fn shoot_down_transports(
             continue;
         };
         match transport.state {
-            TransportState::Departing { load } => {
+            TransportState::Departing { load, .. } => {
                 spawn_crystal_pickups(&mut commands, &mut rng, &pickup_config, &crystal_config, Spill {
                     units: load,
                     origin: position.0,
@@ -389,7 +572,7 @@ pub(crate) fn shoot_down_transports(
                     respawn_tick: ship_config.respawn_tick(tick.0, settings.death_rule),
                 });
             }
-            TransportState::Inbound | TransportState::Waiting { .. } | TransportState::LeavingEmpty => {}
+            TransportState::Inbound | TransportState::Waiting { .. } | TransportState::LeavingEmpty { .. } => {}
         }
         commands.entity(event.entity).despawn();
     }

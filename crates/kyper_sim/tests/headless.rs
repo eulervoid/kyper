@@ -953,10 +953,10 @@ fn transport_picks_up_caller_and_banks_once_it_leaves() {
     app.world_mut().entity_mut(ship).insert(ShipInput { thrust: Vec2::Y * 0.5, beam: true, ..default() });
     run_until(&mut app, 64 * 5, |app| app.world().get::<ShipInactive>(ship).is_some());
     assert_eq!(app.world().get::<ShipInactive>(ship), Some(&ShipInactive::Aboard));
-    assert_eq!(
+    assert!(matches!(
         app.world().get::<Transport>(transport).unwrap().state,
-        TransportState::Departing { load: 11 }
-    );
+        TransportState::Departing { load: 11, .. }
+    ));
     app.update();
     assert!(app.world().get::<DamageFactor>(transport).unwrap().0 < 1.0);
     assert_eq!(app.world().get::<Banked>(ship).unwrap().units, 0, "not banked before it leaves");
@@ -977,7 +977,7 @@ fn shooting_down_a_departing_transport_spills_its_load() {
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     let transport = spawn_test_transport(&mut app, ship, Vec2::new(0.0, 40.0), Vec2::ZERO);
     app.update();
-    app.world_mut().get_mut::<Transport>(transport).unwrap().state = TransportState::Departing { load: 9 };
+    app.world_mut().get_mut::<Transport>(transport).unwrap().state = TransportState::Departing { load: 9, course: Course::Holding };
     app.world_mut().entity_mut(ship).insert(ShipInactive::Aboard);
     app.update();
 
@@ -1013,7 +1013,104 @@ fn transport_leaves_empty_if_the_caller_dies() {
     app.update();
     app.world_mut().entity_mut(ship).insert(ShipInactive::Destroyed { at: Vec2::ZERO, respawn_tick: None });
     app.update();
-    assert_eq!(app.world().get::<Transport>(transport).unwrap().state, TransportState::LeavingEmpty);
+    assert!(matches!(app.world().get::<Transport>(transport).unwrap().state, TransportState::LeavingEmpty { .. }));
+}
+
+/// A transport leaving empty from `position`, facing `facing`.
+fn spawn_leaving_transport(app: &mut App, position: Vec2, facing: Vec2) -> Entity {
+    let transport = spawn_test_transport(app, Entity::PLACEHOLDER, position, position + facing);
+    app.world_mut().get_mut::<Transport>(transport).unwrap().state = TransportState::leaving_empty();
+    transport
+}
+
+/// Where transports warped out so far.
+fn warp_outs(app: &mut App) -> Vec<Vec2> {
+    use avian2d::prelude::Position;
+    let mut q = app.world_mut().query_filtered::<&Position, With<WarpOut>>();
+    q.iter(app.world()).map(|position| position.0).collect()
+}
+
+#[test]
+fn unobstructed_transport_leaves_by_the_shortest_route() {
+    let mut app = small_arena_app();
+    let start = Vec2::new(6.0, 8.0);
+    // Facing off to one side: it turns out towards the nearest edge.
+    let transport = spawn_leaving_transport(&mut app, start, Vec2::X);
+    let direct = start.normalize();
+    let mut widest = 0.0f32;
+    run_until(&mut app, 64 * 20, |app| {
+        if let Ok(entity) = app.world().get_entity(transport) {
+            let offset = entity.get::<Transform>().unwrap().translation.truncate() - start;
+            widest = widest.max(direct.perp_dot(offset).abs());
+        }
+        !warp_outs(app).is_empty()
+    });
+    assert!(app.world().get_entity(transport).is_err(), "the transport warps out");
+    let warp = warp_outs(&mut app)[0];
+    assert!(warp.length() > 29.0 && warp.length() < 31.0, "it warps out at the arena edge: {warp}");
+    assert!(widest < 2.0, "it keeps close to the direct way out, swinging {widest} m wide");
+    assert!(warp.angle_to(direct).abs() < 0.1, "it leaves where the edge is nearest: {warp}");
+}
+
+#[test]
+fn departing_transport_steers_around_a_rock_without_shoving_it() {
+    use avian2d::prelude::{LinearVelocity, Position};
+    let mut app = small_arena_app();
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 16.0), 3.0);
+    let ship = spawn_test_ship(&mut app, Vec2::new(-20.0, -20.0));
+    let transport = spawn_test_transport(&mut app, ship, Vec2::new(0.0, 2.0), Vec2::new(0.0, 3.0));
+    app.update();
+    app.world_mut().get_mut::<Transport>(transport).unwrap().state =
+        TransportState::Departing { load: 5, course: Course::Holding };
+    app.world_mut().entity_mut(ship).insert(ShipInactive::Aboard);
+    let rock_start = app.world().get::<Position>(rock).unwrap().0;
+    let mut widest = 0.0f32;
+    run_until(&mut app, 64 * 30, |app| {
+        if let Ok(entity) = app.world().get_entity(transport) {
+            widest = widest.max(entity.get::<Transform>().unwrap().translation.x.abs());
+        }
+        !warp_outs(app).is_empty()
+    });
+    assert!(app.world().get_entity(transport).is_err(), "the transport gets out");
+    assert!(widest > 4.0, "it swings round the rock, {widest} m off the direct line");
+    let rock_moved = app.world().get::<Position>(rock).unwrap().0.distance(rock_start);
+    let rock_speed = app.world().get::<LinearVelocity>(rock).unwrap().length();
+    assert!(rock_moved < 0.1 && rock_speed < 0.05, "the rock is left alone: moved {rock_moved} m, at {rock_speed} m/s");
+    assert!(matches!(app.world().get::<ShipInactive>(ship), Some(ShipInactive::Extracted { banked: 5, .. })));
+}
+
+#[test]
+fn blocked_transport_waits_for_a_gap() {
+    use avian2d::prelude::{Collider, Position, RigidBody};
+    let mut app = small_arena_app();
+    // A wall across every heading within reach.
+    let half = Vec2::new(20.0, 1.5);
+    let outline = vec![-half, Vec2::new(half.x, -half.y), half, Vec2::new(-half.x, half.y)];
+    let wall = app
+        .world_mut()
+        .spawn((
+            RigidBody::Static,
+            Collider::rectangle(half.x * 2.0, half.y * 2.0),
+            Occluder::new(outline, 3.2),
+            Position(Vec2::new(0.0, 14.0)),
+            Transform::from_translation(Vec3::new(0.0, 14.0, 0.0)),
+        ))
+        .id();
+    let start = Vec2::new(0.0, 2.0);
+    let transport = spawn_leaving_transport(&mut app, start, Vec2::Y);
+    for _ in 0..64 * 4 {
+        app.update();
+    }
+    let state = app.world().get::<Transport>(transport).unwrap().state;
+    assert_eq!(state, TransportState::LeavingEmpty { course: Course::Holding }, "no way out");
+    assert!(pos(&app, transport).distance(start) < 1.0, "it waits near where it started");
+    // Moving, it is armoured, waiting for a gap included.
+    let moving_factor = app.world().resource::<TransportConfig>().moving_damage_factor;
+    assert_eq!(app.world().get::<DamageFactor>(transport).unwrap().0, moving_factor);
+
+    app.world_mut().despawn(wall);
+    run_until(&mut app, 64 * 20, |app| !warp_outs(app).is_empty());
+    assert!(app.world().get_entity(transport).is_err(), "once clear, it gets out");
 }
 
 // --- Light & visibility ----------------------------------------------------------------

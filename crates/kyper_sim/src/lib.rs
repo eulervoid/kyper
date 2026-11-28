@@ -68,7 +68,7 @@ pub mod prelude {
     pub use crate::seeker::{Seeker, SeekerConfig};
     pub use crate::sentry::{Sentry, SentryConfig, SentryMode, SentryMount};
     pub use crate::ship::{Propulsion, Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
-    pub use crate::transport::{Banked, BeaconCharge, Transport, TransportConfig, TransportState};
+    pub use crate::transport::{Banked, BeaconCharge, Course, Transport, TransportConfig, TransportState, WarpOut};
 }
 
 /// Simulation tick rate.

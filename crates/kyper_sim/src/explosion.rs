@@ -51,7 +51,7 @@ pub struct Explosion {
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<Explosion>().add_systems(
         FixedUpdate,
-        // Last in `Destruction`, so it applies explosions spawned by destruction this tick.
+        // After the detonations, so it applies explosions spawned this tick.
         (apply_explosions, expire_explosions)
             .in_set(SimSet::Destruction)
             .after(crate::mine::detonate_mines)
@@ -76,7 +76,7 @@ pub fn spawn_explosion(commands: &mut Commands, tick: SimTick, blast: Blast, at:
         .id()
 }
 
-fn apply_explosions(
+pub(crate) fn apply_explosions(
     explosions: Query<(Entity, &Explosion, &Position), Added<Explosion>>,
     spatial: SpatialQuery,
     occluders: Query<&Occluder>,

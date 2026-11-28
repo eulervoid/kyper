@@ -65,8 +65,10 @@ pub(crate) fn plugin(app: &mut App) {
         .add_systems(
             FixedUpdate,
             (
-                drop_loot_of_destroyed_ships.in_set(SimSet::Destruction),
-                collect_pickups.in_set(SimSet::Gameplay),
+                drop_loot_of_destroyed_ships
+                    .in_set(SimSet::Destruction)
+                    .after(crate::transport::shoot_down_transports),
+                collect_pickups.in_set(SimSet::Gameplay).after(crate::canister::extract),
             )
                 .run_if(is_authoritative),
         );
@@ -114,7 +116,7 @@ pub(crate) fn spawn_item_pickup(
 }
 
 /// A destroyed ship spills its cargo and items.
-fn drop_loot_of_destroyed_ships(
+pub(crate) fn drop_loot_of_destroyed_ships(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     config: Res<PickupConfig>,
@@ -141,7 +143,7 @@ fn drop_loot_of_destroyed_ships(
 
 /// Ships pick up what comes close, as far as their cargo and inventory hold. Whatever
 /// doesn't fit stays where it is.
-fn collect_pickups(
+pub(crate) fn collect_pickups(
     mut commands: Commands,
     config: Res<PickupConfig>,
     item_config: Res<ItemConfig>,

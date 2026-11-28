@@ -297,7 +297,8 @@ pub(crate) fn plugin(app: &mut App) {
                 spill_salvaged_loot.run_if(is_authoritative),
             )
                 .chain()
-                .in_set(SimSet::Control),
+                .in_set(SimSet::Control)
+                .after(crate::item::use_items),
         );
 }
 
@@ -487,7 +488,7 @@ fn salvage(
 }
 
 /// An opened spot's loot drifts out towards the ship that opened it.
-fn spill_salvaged_loot(
+pub(crate) fn spill_salvaged_loot(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     pickup_config: Res<PickupConfig>,

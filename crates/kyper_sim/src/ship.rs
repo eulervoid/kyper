@@ -160,7 +160,10 @@ pub(crate) fn plugin(app: &mut App) {
         )
         .add_systems(
             FixedUpdate,
-            (destroy_ships, respawn_ships).chain().in_set(SimSet::Destruction),
+            (destroy_ships, respawn_ships)
+                .chain()
+                .in_set(SimSet::Destruction)
+                .after(crate::pickup::drop_loot_of_destroyed_ships),
         )
         .add_observer(disable_destroyed_physics)
         .add_observer(enable_respawned_physics);

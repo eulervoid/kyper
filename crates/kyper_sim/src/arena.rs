@@ -24,7 +24,7 @@ impl Default for ArenaConfig {
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<ArenaConfig>()
         .init_resource::<ArenaConfig>()
-        .add_systems(FixedUpdate, soft_boundary.in_set(SimSet::Gameplay));
+        .add_systems(FixedUpdate, soft_boundary.in_set(SimSet::Gameplay).after(crate::transport::fly_transports));
 }
 
 fn soft_boundary(arena: Res<ArenaConfig>, mut bodies: Query<(&RigidBody, Forces)>) {

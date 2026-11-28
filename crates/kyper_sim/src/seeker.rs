@@ -95,9 +95,8 @@ pub(crate) fn plugin(app: &mut App) {
             FixedUpdate,
             (choose_targets.run_if(is_authoritative), steer_seekers)
                 .chain()
-                .in_set(SimSet::Control)
-                // Recoil changes the ships' velocity, which steering reads.
-                .after(crate::weapon::fire_guns),
+                .in_set(SimSet::Hazards)
+                .after(crate::sentry::point_searchlights),
         )
         .add_systems(FixedUpdate, detonate_seekers.in_set(SimSet::Destruction).run_if(is_authoritative));
 }
@@ -175,7 +174,7 @@ fn choose_targets(
 ///
 /// The seeker wants the target's velocity plus `approach_speed` towards it. That closes
 /// in on the point where the two meet rather than chasing where the target is now.
-fn steer_seekers(
+pub(crate) fn steer_seekers(
     tick: Res<SimTick>,
     config: Res<SeekerConfig>,
     mut seekers: Query<(&mut Seeker, &Position, &ComputedMass, &mut Exposure, Forces)>,

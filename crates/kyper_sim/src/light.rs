@@ -135,7 +135,11 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<LightConfig>()
         .add_systems(
             FixedUpdate,
-            (update_exposure, switch_ship_lights.after(crate::ship::turn_turrets)).in_set(SimSet::Control),
+            (
+                update_exposure.after(crate::transport::charge_beacons),
+                switch_ship_lights.after(crate::ship::turn_turrets),
+            )
+                .in_set(SimSet::Control),
         )
         .add_systems(FixedUpdate, expose_broken_shields.in_set(SimSet::Destruction))
         // Last, so it sees this tick's spawns, deaths and extractions.

@@ -148,18 +148,20 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<BeaconCharge>()
         .register_type::<Banked>()
         .init_resource::<TransportConfig>()
-        .add_systems(FixedUpdate, charge_beacons.in_set(SimSet::Control))
+        .add_systems(FixedUpdate, charge_beacons.in_set(SimSet::Control).after(crate::canister::deploy_canisters))
         .add_systems(
             FixedUpdate,
             shoot_down_transports
                 .in_set(SimSet::Destruction)
+                .after(crate::canister::burst_destroyed_canisters)
                 .run_if(is_authoritative),
         )
         .add_systems(
             FixedUpdate,
             (fly_transports, dock_callers.run_if(is_authoritative))
                 .chain()
-                .in_set(SimSet::Gameplay),
+                .in_set(SimSet::Gameplay)
+                .after(crate::pickup::collect_pickups),
         );
 }
 
@@ -192,7 +194,7 @@ pub fn transport_bundle(config: &TransportConfig, caller: Entity, spawn: Vec2, b
     )
 }
 
-fn charge_beacons(
+pub(crate) fn charge_beacons(
     mut commands: Commands,
     tick: Res<SimTick>,
     role: Res<SimRole>,
@@ -235,7 +237,7 @@ fn charge_beacons(
     }
 }
 
-fn fly_transports(
+pub(crate) fn fly_transports(
     mut commands: Commands,
     tick: Res<SimTick>,
     role: Res<SimRole>,
@@ -359,7 +361,7 @@ pub(crate) fn dock_callers(
 }
 
 /// A destroyed transport spills its load; a caller aboard goes down with it.
-fn shoot_down_transports(
+pub(crate) fn shoot_down_transports(
     mut commands: Commands,
     tick: Res<SimTick>,
     mut rng: ResMut<SimRng>,

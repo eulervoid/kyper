@@ -107,11 +107,18 @@ pub(crate) fn plugin(app: &mut App) {
         .add_systems(
             FixedUpdate,
             (
-                deploy_canisters.in_set(SimSet::Control).run_if(is_authoritative),
+                deploy_canisters
+                    .in_set(SimSet::Control)
+                    .after(crate::salvage::spill_salvaged_loot)
+                    .run_if(is_authoritative),
                 burst_destroyed_canisters
                     .in_set(SimSet::Destruction)
+                    .after(crate::asteroid::split_asteroids)
                     .run_if(is_authoritative),
-                (release_canisters, extract).chain().in_set(SimSet::Gameplay),
+                (release_canisters, extract)
+                    .chain()
+                    .in_set(SimSet::Gameplay)
+                    .after(crate::crystal::knock_off_crystals),
             ),
         );
 }
@@ -125,7 +132,7 @@ pub fn canister_physics(config: &CanisterConfig) -> impl Bundle + use<> {
     )
 }
 
-fn deploy_canisters(
+pub(crate) fn deploy_canisters(
     mut commands: Commands,
     tick: Res<SimTick>,
     config: Res<CanisterConfig>,
@@ -202,7 +209,7 @@ fn release_canisters(
     }
 }
 
-fn extract(
+pub(crate) fn extract(
     tick: Res<SimTick>,
     config: Res<CanisterConfig>,
     crystal_config: Res<CrystalConfig>,
@@ -231,7 +238,7 @@ fn extract(
     }
 }
 
-fn burst_destroyed_canisters(
+pub(crate) fn burst_destroyed_canisters(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     pickup_config: Res<PickupConfig>,

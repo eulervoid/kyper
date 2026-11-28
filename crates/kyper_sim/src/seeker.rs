@@ -127,7 +127,7 @@ pub(crate) fn scatter_seekers(
     mines: Query<&Position, With<Mine>>,
 ) {
     let mines: Vec<Vec2> = mines.iter().map(|position| position.0).collect();
-    let spots = hazard_spots(&mut rng, &arena, &field, &asteroids, &mines, config.count, config.blast.radius);
+    let spots = hazard_spots(&mut rng, &arena, &field, &asteroids, &mines, config.count, config.radius, config.blast.radius);
     for spot in spots {
         commands.spawn(seeker_bundle(&config, spot));
     }

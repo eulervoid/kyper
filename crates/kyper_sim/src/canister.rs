@@ -3,7 +3,8 @@
 //! A ship deploys a canister onto the asteroid in front of it. The canister is welded on
 //! with a joint and slowly fills from the asteroid's crystal reserve. Anyone can tow it
 //! away with the tractor beam: once the pull exceeds the weld strength the joint snaps
-//! and extraction stops. Shooting a canister open spills its contents.
+//! and extraction stops. Shooting a canister open spills its contents. Next to a sealed
+//! salvage hatch the deploy button salvages instead (see [`crate::salvage`]).
 
 use avian2d::prelude::*;
 use bevy::{ecs::entity::MapEntities, prelude::*};
@@ -16,6 +17,7 @@ use crate::pickup::PickupConfig;
 use crate::health::{Destroyed, Health};
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::rng::SimRng;
+use crate::salvage::{Derelict, SalvageConfig, sealed_spot_in_range};
 use crate::ship::{Ship, ShipInactive};
 use crate::{SimSet, SimTick, is_authoritative};
 
@@ -119,9 +121,15 @@ fn deploy_canisters(
         (With<Ship>, Without<ShipInactive>),
     >,
     asteroids: Query<(&Position, &Rotation), With<Asteroid>>,
+    salvage_config: Res<SalvageConfig>,
+    derelicts: Query<(Entity, &Derelict, &Position, &Rotation)>,
 ) {
     for (ship, input, previous, position, rotation, mut deployer) in &mut ships {
         if !input.deploy || previous.0.deploy || tick.0 < deployer.next_deploy_tick {
+            continue;
+        }
+        // Next to a sealed hatch the button salvages instead.
+        if sealed_spot_in_range(&derelicts, position.0, salvage_config.range).is_some() {
             continue;
         }
         let forward = Dir2::new_unchecked(*rotation * Vec2::Y);

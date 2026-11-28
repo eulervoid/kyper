@@ -15,15 +15,16 @@ use crate::{SimSet, SimTick, arena::ArenaConfig};
 
 /// A player- or AI-controlled ship. Local forward is `+Y`.
 ///
-/// The hull (the body's `Rotation`) faces the flight direction; the [`Turret`] on top
-/// faces the aim.
+/// The hull (the body's `Rotation`) turns towards the thrust input; the [`Turret`] on
+/// top faces the aim.
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
-#[require(ShipInput, PreviousShipInput, Turret, Gun, TractorBeam, Cargo, Banked, BeaconCharge, CanisterDeployer, Observable, Exposure, Sight)]
+#[require(ShipInput, PreviousShipInput, Propulsion, Turret, Gun, TractorBeam, Cargo, Banked, BeaconCharge, CanisterDeployer, Observable, Exposure, Sight)]
 pub struct Ship;
 
-/// The ship's turret, turning independently of the hull towards `ShipInput::aim`. Gun,
-/// beam and headlight follow it.
+/// The ship's turret: the last aim direction, independent of the hull. It snaps to
+/// `ShipInput::aim` and keeps its angle while there is no aim. Gun, beam and headlight
+/// follow it.
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub struct Turret {
@@ -35,6 +36,17 @@ impl Turret {
     pub fn direction(&self) -> Vec2 {
         Rot2::radians(self.angle) * Vec2::Y
     }
+}
+
+/// What the flight controls applied in the last tick, as fractions of their maximum, so
+/// thrusters can show it. Derived from the input every tick, so it isn't networked.
+#[derive(Component, Reflect, Debug, Default, Clone, Copy, PartialEq)]
+#[reflect(Component)]
+pub struct Propulsion {
+    /// Thrust plus brake, in world space, length `<= 1` (1 is `thrust_force`).
+    pub linear: Vec2,
+    /// Turning, in `-1..=1` (1 is `max_angular_accel`, counter-clockwise).
+    pub angular: f32,
 }
 
 /// Present while a ship is out of play. The entity is kept (so controllers, cameras and
@@ -77,11 +89,6 @@ pub struct ShipConfig {
     pub turn_stiffness: f32,
     pub turn_damping: f32,
     pub max_angular_accel: f32,
-    /// Below this speed (m/s) the hull turns towards the thrust input instead of the
-    /// velocity.
-    pub heading_min_speed: f32,
-    /// Turret turn rate (rad/s).
-    pub turret_turn_rate: f32,
     /// Braking deceleration (m/s²), applied against the current velocity.
     pub brake_accel: f32,
     pub max_health: f32,
@@ -102,8 +109,6 @@ impl Default for ShipConfig {
             turn_stiffness: 400.0,
             turn_damping: 36.0,
             max_angular_accel: 200.0,
-            heading_min_speed: 1.0,
-            turret_turn_rate: 12.0,
             brake_accel: 12.0,
             max_health: 100.0,
             respawn_ticks: 192,
@@ -123,6 +128,7 @@ pub const SHIP_HULL: [Vec2; 3] = [
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<Ship>()
         .register_type::<Turret>()
+        .register_type::<Propulsion>()
         .register_type::<ShipConfig>()
         .init_resource::<ShipConfig>()
         .add_systems(
@@ -185,65 +191,60 @@ fn apply_damping_config(
 fn fly_ships(
     config: Res<ShipConfig>,
     time: Res<Time>,
-    mut ships: Query<(&ShipInput, Forces), (With<Ship>, Without<ShipInactive>)>,
+    mut ships: Query<(&ShipInput, &mut Propulsion, Forces), (With<Ship>, Without<ShipInactive>)>,
 ) {
     let dt = time.delta_secs().max(1e-6);
 
-    for (input, mut forces) in &mut ships {
+    for (input, mut propulsion, mut forces) in &mut ships {
         // Thrust: omnidirectional (twin-stick), in world space.
         if input.thrust != Vec2::ZERO {
             forces.apply_force(input.thrust * config.thrust_force);
         }
 
-        // Turn the hull towards the flight direction (or, when nearly at rest, the thrust
-        // input) with a PD controller on angular acceleration, so turning feels the same
-        // regardless of ship mass.
-        let velocity = forces.linear_velocity();
-        let flight_direction = if velocity.length() >= config.heading_min_speed {
-            velocity
-        } else {
-            input.thrust
-        };
+        // Turn the hull towards the thrust input with a PD controller on angular
+        // acceleration, so turning feels the same regardless of ship mass.
         let omega = forces.angular_velocity();
         // `try_normalize` also rejects tiny (denormal) inputs, which make `angle_to` NaN.
-        let mut angular_accel = if let Some(flight_direction) = flight_direction.try_normalize() {
+        let mut angular_accel = if let Some(thrust_direction) = input.thrust.try_normalize() {
             let heading = forces.rotation() * Vec2::Y;
-            let error = heading.angle_to(flight_direction);
+            let error = heading.angle_to(thrust_direction);
             config.turn_stiffness * error - config.turn_damping * omega
         } else {
-            // Neither moving nor thrusting: keep the heading, just settle the spin.
+            // Not thrusting: keep the heading, just settle the spin.
             -config.turn_damping * omega
         };
         angular_accel = angular_accel.clamp(-config.max_angular_accel, config.max_angular_accel);
         forces.apply_angular_acceleration(angular_accel);
 
         // Brake: decelerate against the world frame without overshooting zero.
+        let mut brake_accel = Vec2::ZERO;
         if input.brake {
             let v = forces.linear_velocity();
             let max_dv = config.brake_accel * dt;
-            let accel = if v.length() <= max_dv {
+            brake_accel = if v.length() <= max_dv {
                 -v / dt
             } else {
                 -v.normalize() * config.brake_accel
             };
-            forces.apply_linear_acceleration(accel);
+            forces.apply_linear_acceleration(brake_accel);
         }
+
+        // The brake counts as thrust of the same strength.
+        let brake_fraction = brake_accel / config.brake_accel.max(1e-6);
+        propulsion.set_if_neq(Propulsion {
+            linear: (input.thrust + brake_fraction).clamp_length_max(1.0),
+            angular: angular_accel / config.max_angular_accel.max(1e-6),
+        });
     }
 }
 
-/// Turn turrets towards the aim at a limited rate. Without aim they keep their angle.
-pub(crate) fn turn_turrets(
-    config: Res<ShipConfig>,
-    time: Res<Time>,
-    mut ships: Query<(&ShipInput, &mut Turret), (With<Ship>, Without<ShipInactive>)>,
-) {
-    let max_step = config.turret_turn_rate * time.delta_secs();
+/// Point turrets along the aim. Without aim they keep their angle.
+pub(crate) fn turn_turrets(mut ships: Query<(&ShipInput, &mut Turret), (With<Ship>, Without<ShipInactive>)>) {
     for (input, mut turret) in &mut ships {
         let Some(aim) = input.aim.try_normalize() else {
             continue;
         };
-        let error = turret.direction().angle_to(aim);
-        let angle = Rot2::radians(turret.angle + error.clamp(-max_step, max_step)).as_radians();
+        let angle = Vec2::Y.angle_to(aim);
         turret.set_if_neq(Turret { angle });
     }
 }

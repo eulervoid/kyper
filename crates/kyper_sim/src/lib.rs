@@ -40,7 +40,7 @@ pub mod prelude {
     pub use crate::input::ShipInput;
     pub use crate::light::{Exposure, LightConfig, Observable, Sight};
     pub use crate::rng::SimRng;
-    pub use crate::ship::{Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
+    pub use crate::ship::{Propulsion, Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
     pub use crate::transport::{Banked, BeaconCharge, Transport, TransportConfig, TransportState};
 }
 

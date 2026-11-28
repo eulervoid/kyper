@@ -29,8 +29,16 @@ pub struct AiConfig {
     pub think_interval_ticks: u32,
     /// Enemies closer than this are engaged.
     pub engage_range: f32,
-    /// Fire when the aim is within this angle (rad) of the intercept point.
+    /// Fire when the barrel is within this angle (rad) of where the pilot aims.
     pub fire_tolerance: f32,
+    /// Largest angle (rad) by which a pilot misjudges the intercept point. Re-rolled each
+    /// time it thinks, so it hits some volleys and misses others.
+    pub aim_error: f32,
+    /// How long (ticks) a pilot takes to open fire on an enemy it just spotted.
+    pub reaction_ticks: u32,
+    /// In a fight, pilots fire in bursts of `burst_ticks`, then pause for `burst_pause_ticks`.
+    pub burst_ticks: u32,
+    pub burst_pause_ticks: u32,
     /// Call a transport and evacuate once the hold is this full (0..1).
     pub evacuate_fill: f32,
     pub collect_range: f32,
@@ -48,6 +56,10 @@ impl Default for AiConfig {
             think_interval_ticks: 16,
             engage_range: 30.0,
             fire_tolerance: 0.08,
+            aim_error: 0.2,
+            reaction_ticks: 64,
+            burst_ticks: 16,
+            burst_pause_ticks: 48,
             evacuate_fill: 0.6,
             collect_range: 40.0,
             mine_range: 90.0,
@@ -62,6 +74,8 @@ impl Default for AiConfig {
 pub struct AiPilot {
     pub goal: AiGoal,
     pub next_think_tick: u64,
+    /// Current misjudgement of the intercept point (rad), within `AiConfig::aim_error`.
+    pub aim_error: f32,
 }
 
 impl Default for AiPilot {
@@ -69,6 +83,7 @@ impl Default for AiPilot {
         Self {
             goal: AiGoal::Idle,
             next_think_tick: 0,
+            aim_error: 0.0,
         }
     }
 }
@@ -76,7 +91,8 @@ impl Default for AiPilot {
 #[derive(Reflect, Debug, Clone, Copy, PartialEq)]
 pub enum AiGoal {
     Idle,
-    Engage { enemy: Entity },
+    /// Fight `enemy`, holding fire until `fire_from_tick` (the pilot's reaction time).
+    Engage { enemy: Entity, fire_from_tick: u64 },
     /// Hold the beacon until a transport is on its way.
     CallTransport,
     /// Meet our transport at its beacon.
@@ -155,6 +171,7 @@ fn choose_goals(
             continue;
         }
         pilot.next_think_tick = tick.0 + config.think_interval_ticks as u64;
+        pilot.aim_error = rng.random_range(-config.aim_error..=config.aim_error);
         let here = position.0;
         let nearest = |candidates: &mut dyn Iterator<Item = (Entity, Vec2)>| {
             candidates
@@ -170,14 +187,13 @@ fn choose_goals(
         )
         .filter(|(_, distance)| *distance <= config.engage_range);
         let fill = cargo.units as f32 / cargo.capacity.max(1) as f32;
-        // Only one transport at a time: ours to meet, or nothing to call.
-        let evacuation = match transports.iter().next() {
-            None => Some(AiGoal::CallTransport),
-            Some((transport, Transport { caller, state, .. })) if *caller == ship => match state {
-                TransportState::Inbound | TransportState::Waiting { .. } => Some(AiGoal::Evacuate { transport }),
-                TransportState::Departing { .. } | TransportState::LeavingEmpty => None,
-            },
-            Some(_) => None,
+        // One transport per ship: meet ours if it is coming, otherwise call one.
+        let evacuation = match transports
+            .iter()
+            .find(|(_, transport)| transport.caller == ship && transport.is_coming_for_caller())
+        {
+            Some((transport, _)) => AiGoal::Evacuate { transport },
+            None => AiGoal::CallTransport,
         };
         let pickup = nearest(&mut pickups.iter().map(|(e, p)| (e, p.0)))
             .filter(|(_, distance)| *distance <= config.collect_range && cargo.free() > 0);
@@ -190,8 +206,18 @@ fn choose_goals(
         .filter(|(_, distance)| *distance <= config.mine_range && cargo.free() > 0);
 
         pilot.goal = if let Some((enemy, _)) = enemy {
-            AiGoal::Engage { enemy }
-        } else if let Some(evacuation) = evacuation.filter(|_| fill >= config.evacuate_fill) {
+            let fire_from_tick = match pilot.goal {
+                AiGoal::Engage { enemy: engaged, fire_from_tick } if engaged == enemy => fire_from_tick,
+                AiGoal::Idle
+                | AiGoal::Engage { .. }
+                | AiGoal::CallTransport
+                | AiGoal::Evacuate { .. }
+                | AiGoal::Collect { .. }
+                | AiGoal::Mine { .. }
+                | AiGoal::Wander { .. } => tick.0 + config.reaction_ticks as u64,
+            };
+            AiGoal::Engage { enemy, fire_from_tick }
+        } else if fill >= config.evacuate_fill {
             evacuation
         } else if let Some((pickup, _)) = pickup {
             AiGoal::Collect { pickup }
@@ -211,6 +237,7 @@ fn choose_goals(
 }
 
 fn fly_to_goals(
+    tick: Res<SimTick>,
     config: Res<AiConfig>,
     weapon: Res<WeaponConfig>,
     transport_config: Res<TransportConfig>,
@@ -281,14 +308,19 @@ fn fly_to_goals(
                     }
                 }
             }
-            AiGoal::Engage { enemy } => {
+            AiGoal::Engage { enemy, fire_from_tick } => {
                 if let Ok((target, target_velocity)) = bodies.get(enemy) {
                     let offset = target.0 - here;
                     let relative_velocity = target_velocity.map_or(Vec2::ZERO, |v| v.0) - velocity.0;
                     let time = offset.length() / weapon.muzzle_speed;
                     let intercept = offset + relative_velocity * time;
-                    next.aim = intercept;
-                    next.fire = barrel.angle_to(intercept).abs() < config.fire_tolerance;
+                    next.aim = Rot2::radians(pilot.aim_error) * intercept;
+                    let burst_cycle = (config.burst_ticks + config.burst_pause_ticks).max(1) as u64;
+                    let in_burst = tick
+                        .0
+                        .checked_sub(fire_from_tick)
+                        .is_some_and(|since| since % burst_cycle < config.burst_ticks as u64);
+                    next.fire = in_burst && barrel.angle_to(next.aim).abs() < config.fire_tolerance;
                     // Keep a medium distance: close in if far, back off if close.
                     let preferred = config.engage_range * 0.6;
                     let station = target.0 - offset.normalize_or(Vec2::X) * preferred;

@@ -26,7 +26,7 @@ fn ship_thrusts_and_turns_headless() {
     };
     app.world_mut().flush();
 
-    // Thrust right, aim down: the hull faces the flight direction, the turret the aim.
+    // Thrust right, aim down: the hull faces the thrust, the turret the aim.
     app.world_mut().entity_mut(ship).insert(ShipInput {
         thrust: Vec2::X,
         aim: Vec2::NEG_Y,
@@ -176,28 +176,47 @@ fn heading(app: &App, ship: Entity) -> Vec2 {
 }
 
 #[test]
-fn hull_follows_velocity_while_gun_follows_turret() {
+fn hull_follows_thrust_while_gun_follows_turret() {
     use avian2d::prelude::LinearVelocity;
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     app.update();
 
-    // Drifting left without thrust, aiming up (half a turn from the turret's start).
-    app.world_mut().entity_mut(ship).insert((
-        LinearVelocity(Vec2::new(-5.0, 0.0)),
-        ShipInput { aim: Vec2::NEG_Y, ..default() },
-    ));
+    // Thrust left, aim down: the turret snaps to the aim at once.
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(ShipInput { thrust: Vec2::NEG_X, aim: Vec2::NEG_Y, ..default() });
     app.update();
     let barrel = app.world().get::<Turret>(ship).unwrap().direction();
-    let turned = barrel.angle_to(Vec2::Y).abs();
-    assert!(turned > 0.05 && turned < 0.5, "the turret turns at a limited rate, turned {turned}");
+    assert!(barrel.angle_to(Vec2::NEG_Y).abs() < 1e-4, "the turret should follow the aim at once: {barrel:?}");
     for _ in 0..64 {
         app.update();
     }
-    assert!(heading(&app, ship).angle_to(Vec2::NEG_X).abs() < 0.1, "hull should face the drift: {:?}", heading(&app, ship));
+    assert!(heading(&app, ship).angle_to(Vec2::NEG_X).abs() < 0.1, "hull should face the thrust: {:?}", heading(&app, ship));
 
-    // Fire: the shot leaves along the turret, not the hull.
+    // Drifting left without thrust, aim released: hull and turret keep their angles.
+    app.world_mut().entity_mut(ship).insert(ShipInput::default());
+    for _ in 0..64 {
+        app.update();
+    }
+    assert!(heading(&app, ship).angle_to(Vec2::NEG_X).abs() < 0.1, "hull should keep its heading: {:?}", heading(&app, ship));
+    let barrel = app.world().get::<Turret>(ship).unwrap().direction();
+    assert!(barrel.angle_to(Vec2::NEG_Y).abs() < 1e-4, "turret should keep its angle: {barrel:?}");
+
+    // Brake, then thrust right: the hull turns round, against its drift.
+    app.world_mut().entity_mut(ship).insert(ShipInput { brake: true, ..default() });
+    for _ in 0..128 {
+        app.update();
+    }
+    app.world_mut().entity_mut(ship).insert(ShipInput { thrust: Vec2::X, ..default() });
+    for _ in 0..64 {
+        app.update();
+    }
+    assert!(heading(&app, ship).angle_to(Vec2::X).abs() < 0.1, "hull should turn to the new thrust: {:?}", heading(&app, ship));
+
+    // Fire while aiming down: the shot leaves along the turret, not the hull.
     app.world_mut().entity_mut(ship).insert(ShipInput { aim: Vec2::NEG_Y, fire: true, ..default() });
+    let velocity_before = app.world().get::<LinearVelocity>(ship).unwrap().0;
     app.update();
     let ship_velocity = app.world().get::<LinearVelocity>(ship).unwrap().0;
     let shot = app
@@ -208,14 +227,7 @@ fn hull_follows_velocity_while_gun_follows_turret() {
         .0;
     let relative = shot - ship_velocity;
     assert!(relative.angle_to(Vec2::NEG_Y).abs() < 0.01, "shot should follow the turret: {relative:?}");
-    assert!(ship_velocity.y > 0.0, "recoil pushes against the barrel: {ship_velocity:?}");
-
-    // Stopped with no thrust: the hull keeps its heading.
-    app.world_mut().entity_mut(ship).insert(ShipInput { brake: true, ..default() });
-    for _ in 0..128 {
-        app.update();
-    }
-    assert!(heading(&app, ship).angle_to(Vec2::NEG_X).abs() < 0.3, "hull should keep its heading: {:?}", heading(&app, ship));
+    assert!(ship_velocity.y > velocity_before.y, "recoil pushes against the barrel: {ship_velocity:?}");
 }
 
 #[test]
@@ -505,7 +517,7 @@ fn run_until(app: &mut App, max_ticks: u32, mut done: impl FnMut(&mut App) -> bo
 }
 
 #[test]
-fn holding_the_beacon_calls_one_transport_at_a_time() {
+fn holding_the_beacon_calls_one_transport_per_ship() {
     let mut app = small_arena_app();
     let a = spawn_test_ship(&mut app, Vec2::new(-5.0, 0.0));
     let b = spawn_test_ship(&mut app, Vec2::new(5.0, 0.0));
@@ -521,14 +533,20 @@ fn holding_the_beacon_calls_one_transport_at_a_time() {
 
     app.world_mut().entity_mut(a).insert(ShipInput { beacon: true, ..default() });
     app.world_mut().entity_mut(b).insert(ShipInput { beacon: true, ..default() });
-    run_until(&mut app, hold * 2, |app| !transports(app).is_empty());
-    let called = transports(&mut app);
-    assert!([a, b].contains(&called[0].1.caller));
-    assert!(pos(&app, called[0].0).length() > 30.0, "transport comes from outside the arena");
+    run_until(&mut app, hold * 2, |app| transports(app).len() == 2);
+    let mut callers: Vec<Entity> = transports(&mut app).iter().map(|(_, transport)| transport.caller).collect();
+    callers.sort();
+    let mut expected = vec![a, b];
+    expected.sort();
+    assert_eq!(callers, expected, "both ships get their own transport");
+    for (transport, _) in transports(&mut app) {
+        assert!(pos(&app, transport).length() > 30.0, "transport comes from outside the arena");
+    }
+    // Keep holding: neither ship gets a second one while its first is on the way.
     for _ in 0..hold * 2 {
         app.update();
     }
-    assert_eq!(transports(&mut app).len(), 1, "only one transport at a time");
+    assert_eq!(transports(&mut app).len(), 2, "one transport per ship");
 }
 
 #[test]
@@ -741,7 +759,7 @@ fn ai_ignores_enemies_it_cannot_see() {
     for _ in 0..40 {
         app.update();
         let goal = app.world().get::<AiPilot>(ai).unwrap().goal;
-        assert_ne!(goal, AiGoal::Engage { enemy: target }, "target is in shadow");
+        assert!(!matches!(goal, AiGoal::Engage { enemy, .. } if enemy == target), "target is in shadow");
     }
 }
 

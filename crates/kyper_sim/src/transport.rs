@@ -1,7 +1,7 @@
 //! Evac transports: how ships bank their cargo and end a run.
 //!
-//! Holding the beacon button calls a transport to where the ship is. Only one transport
-//! is in the arena at a time. It flies in from outside the arena, waits at the beacon
+//! Holding the beacon button calls a transport to where the ship is. Each ship can have
+//! one transport coming for it at a time. It flies in from outside the arena, waits at the beacon
 //! for the caller to dock, then flies out again with the caller and the cargo aboard.
 //! The cargo is banked only once it leaves the arena, so anyone can shoot it down on
 //! the way: transports are always vulnerable, but armoured while moving.
@@ -90,6 +90,16 @@ pub enum TransportState {
     Departing { load: u32 },
     /// Leaving empty: the caller missed it or died.
     LeavingEmpty,
+}
+
+impl Transport {
+    /// Inbound or waiting for its caller, which can't call another one meanwhile.
+    pub fn is_coming_for_caller(&self) -> bool {
+        match self.state {
+            TransportState::Inbound | TransportState::Waiting { .. } => true,
+            TransportState::Departing { .. } | TransportState::LeavingEmpty => false,
+        }
+    }
 }
 
 impl TransportConfig {
@@ -189,12 +199,17 @@ fn charge_beacons(
     arena: Res<ArenaConfig>,
     mut rng: ResMut<SimRng>,
     mut ships: Query<(Entity, &ShipInput, &Position, &mut BeaconCharge, &mut Exposure), (With<Ship>, Without<ShipInactive>)>,
-    transports: Query<(), With<Transport>>,
+    transports: Query<&Transport>,
 ) {
-    // One transport at a time: while one is out, beacons don't charge.
-    let mut available = transports.is_empty();
+    // One transport per ship: while one is coming for a ship, its beacon doesn't charge.
+    // (A departing transport has its caller aboard, so that ship can't call anyway.)
+    let mut callers: Vec<Entity> = transports
+        .iter()
+        .filter(|transport| transport.is_coming_for_caller())
+        .map(|transport| transport.caller)
+        .collect();
     for (ship, input, position, mut charge, mut exposure) in &mut ships {
-        if !input.beacon || !available {
+        if !input.beacon || callers.contains(&ship) {
             charge.set_if_neq(BeaconCharge::default());
             continue;
         }
@@ -205,7 +220,7 @@ fn charge_beacons(
             continue;
         }
         *charge = BeaconCharge::default();
-        available = false;
+        callers.push(ship);
         // Clients wait for the server's transport.
         if role.is_authoritative() {
             let beacon = position.0;

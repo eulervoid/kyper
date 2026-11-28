@@ -4,7 +4,7 @@
 //!
 //! Lighting traces the simulation's light model (`crate::lighting`), so the shadows drawn
 //! are the shadows that hide ships. Ships, canisters, mines, seekers, sentries, grapplers,
-//! scavengers and nests the local ship can't see aren't drawn.
+//! scavengers and nests no local ship can see aren't drawn.
 
 use std::f32::consts::FRAC_PI_2;
 

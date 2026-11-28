@@ -59,3 +59,99 @@ fn same_seed_same_world() {
     assert_eq!(positions(1), positions(1));
     assert_ne!(positions(1), positions(2));
 }
+
+/// App with no random asteroid field, for controlled scenarios.
+fn empty_app() -> App {
+    let mut app = headless_app();
+    let asteroids: Vec<Entity> = app
+        .world_mut()
+        .query_filtered::<Entity, With<Asteroid>>()
+        .iter(app.world())
+        .collect();
+    for e in asteroids {
+        app.world_mut().despawn(e);
+    }
+    app
+}
+
+fn spawn_test_asteroid(app: &mut App, position: Vec2, radius: f32) -> Entity {
+    use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_bundle};
+    let config = app.world().resource::<AsteroidFieldConfig>().clone();
+    let outline: Vec<Vec2> = (0..12)
+        .map(|i| Vec2::from_angle(i as f32 / 12.0 * std::f32::consts::TAU) * radius)
+        .collect();
+    app.world_mut().spawn(asteroid_bundle(outline, &config, position, 0.0)).id()
+}
+
+fn total_asteroid_area(app: &mut App) -> (usize, f32) {
+    let mut q = app.world_mut().query::<&AsteroidShape>();
+    let shapes: Vec<_> = q.iter(app.world()).collect();
+    let area = shapes.iter().map(|s| kyper_sim::geometry::polygon_area(&s.vertices)).sum();
+    (shapes.len(), area)
+}
+
+#[test]
+fn shooting_damages_and_splits_asteroid() {
+    let mut app = empty_app();
+    let config = app.world().resource::<ShipConfig>().clone();
+    let ship = {
+        let mut commands = app.world_mut().commands();
+        spawn_ship(&mut commands, &config, Vec2::ZERO)
+    };
+    app.world_mut().flush();
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 15.0), 2.0);
+    app.update();
+    let (_, area_before) = total_asteroid_area(&mut app);
+    let hp_before = app.world().get::<Health>(rock).unwrap().current;
+
+    // Ship faces +Y by default; hold fire.
+    app.world_mut().entity_mut(ship).insert(ShipInput { fire: true, ..default() });
+    for _ in 0..30 {
+        app.update();
+    }
+    let hp_now = app.world().get::<Health>(rock).map(|h| h.current);
+    assert!(hp_now.is_none_or(|hp| hp < hp_before), "rock should take damage");
+
+    // Keep firing until the rock is destroyed.
+    for _ in 0..600 {
+        app.update();
+        if app.world().get_entity(rock).is_err() {
+            break;
+        }
+    }
+    assert!(app.world().get_entity(rock).is_err(), "rock should be destroyed");
+    app.update();
+    let (count, area_after) = total_asteroid_area(&mut app);
+    assert!(count >= 1, "rock should leave fragments, got {count}");
+    assert!(area_after <= area_before + 1e-3 && area_after > area_before * 0.5,
+        "fragments should keep most of the area: {area_before} -> {area_after}");
+}
+
+#[test]
+fn destroyed_ship_respawns() {
+    use kyper_sim::health::Damage;
+    let mut app = empty_app();
+    let config = app.world().resource::<ShipConfig>().clone();
+    let ship = {
+        let mut commands = app.world_mut().commands();
+        spawn_ship(&mut commands, &config, Vec2::ZERO)
+    };
+    app.world_mut().flush();
+    app.update();
+    app.world_mut().write_message(Damage {
+        target: ship,
+        amount: 1000.0,
+        point: Vec2::ZERO,
+        direction: Vec2::X,
+        source: None,
+    });
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(app.world().get::<ShipDestroyed>(ship).is_some(), "ship should be destroyed");
+    for _ in 0..(config.respawn_ticks + 5) {
+        app.update();
+    }
+    assert!(app.world().get::<ShipDestroyed>(ship).is_none(), "ship should respawn");
+    assert_eq!(app.world().get::<Health>(ship).unwrap().current, config.max_health);
+}

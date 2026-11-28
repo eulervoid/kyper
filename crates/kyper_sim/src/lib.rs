@@ -11,17 +11,22 @@ use bevy::prelude::*;
 pub mod arena;
 pub mod asteroid;
 pub mod geometry;
+pub mod health;
 pub mod input;
 pub mod rng;
 pub mod ship;
+pub mod weapon;
 
 pub mod prelude {
     pub use crate::SimPlugin;
     pub use crate::SimSet;
+    pub use crate::SimTick;
     pub use crate::asteroid::{Asteroid, AsteroidShape};
+    pub use crate::health::Health;
+    pub use crate::weapon::{Projectile, WeaponConfig};
     pub use crate::input::ShipInput;
     pub use crate::rng::SimRng;
-    pub use crate::ship::{Ship, ShipConfig, spawn_ship};
+    pub use crate::ship::{Ship, ShipConfig, ShipDestroyed, spawn_ship};
 }
 
 /// Simulation tick rate.
@@ -33,11 +38,23 @@ pub const TICK_HZ: f64 = 64.0;
 pub enum SimSet {
     /// Validate and prepare per-tick inputs.
     Input,
-    /// Turn inputs into forces (flight, beam, ...).
+    /// Turn inputs into forces and actions (flight, firing, beam, ...).
     Control,
-    /// Everything else (damage, resources, spawning, ...).
+    /// Move projectiles and detect their hits.
+    Projectiles,
+    /// Apply damage, emit `Destroyed`.
+    Damage,
+    /// React to destruction (splitting, ship death, respawn).
+    Destruction,
+    /// Everything else (arena, resources, ...).
     Gameplay,
 }
+
+/// Simulation tick counter. Timers are expressed in ticks, not seconds, so they line up
+/// exactly between server and clients.
+#[derive(Resource, Reflect, Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[reflect(Resource)]
+pub struct SimTick(pub u64);
 
 pub struct SimPlugin {
     /// Match seed. Everything procedural derives from it.
@@ -60,8 +77,26 @@ impl Plugin for SimPlugin {
         .insert_resource(rng::SimRng::from_seed(self.seed))
         .configure_sets(
             FixedUpdate,
-            (SimSet::Input, SimSet::Control, SimSet::Gameplay).chain(),
+            (
+                SimSet::Input,
+                SimSet::Control,
+                SimSet::Projectiles,
+                SimSet::Damage,
+                SimSet::Destruction,
+                SimSet::Gameplay,
+            )
+                .chain(),
         )
-        .add_plugins((input::plugin, ship::plugin, asteroid::plugin, arena::plugin));
+        .init_resource::<SimTick>()
+        .register_type::<SimTick>()
+        .add_systems(FixedFirst, |mut tick: ResMut<SimTick>| tick.0 += 1)
+        .add_plugins((
+            input::plugin,
+            health::plugin,
+            ship::plugin,
+            weapon::plugin,
+            asteroid::plugin,
+            arena::plugin,
+        ));
     }
 }

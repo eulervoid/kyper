@@ -1,4 +1,4 @@
-use bevy::{prelude::*, transform::TransformSystems};
+use bevy::{post_process::bloom::Bloom, prelude::*, transform::TransformSystems};
 
 /// Top-down camera that follows a target entity in the XY plane.
 #[derive(Component, Reflect, Debug)]
@@ -23,6 +23,7 @@ pub fn spawn_follow_camera(commands: &mut Commands, target: Entity) -> Entity {
         .spawn((
             Name::new("Camera"),
             Camera3d::default(),
+            Bloom::NATURAL,
             Projection::Perspective(PerspectiveProjection {
                 fov: 45f32.to_radians(),
                 ..default()

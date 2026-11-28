@@ -1,16 +1,20 @@
-//! Debug tooling. F1: world inspector, F2: flight tuning, F3: physics gizmos.
+//! Debug tooling. F1: world inspector, F2: tuning (flight, weapon, asteroids), F3: physics gizmos.
 
 use avian2d::prelude::*;
 use bevy::{input::common_conditions::input_toggle_active, prelude::*};
 use bevy_egui::EguiPlugin;
 use bevy_inspector_egui::quick::{ResourceInspectorPlugin, WorldInspectorPlugin};
-use kyper_sim::prelude::*;
+use kyper_sim::{asteroid::AsteroidFieldConfig, prelude::*};
 
 pub fn plugin(app: &mut App) {
     app.add_plugins((
         EguiPlugin::default(),
         WorldInspectorPlugin::new().run_if(input_toggle_active(false, KeyCode::F1)),
         ResourceInspectorPlugin::<ShipConfig>::default()
+            .run_if(input_toggle_active(false, KeyCode::F2)),
+        ResourceInspectorPlugin::<WeaponConfig>::default()
+            .run_if(input_toggle_active(false, KeyCode::F2)),
+        ResourceInspectorPlugin::<AsteroidFieldConfig>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),
         PhysicsDebugPlugin,
     ))

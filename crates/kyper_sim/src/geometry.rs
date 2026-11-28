@@ -55,6 +55,25 @@ pub fn polygon_centroid(poly: &[Vec2]) -> Vec2 {
     c / (6.0 * area)
 }
 
+/// Clip a convex polygon to the half-plane `(p - point) · normal >= 0`.
+/// The result is convex and counter-clockwise (or has fewer than 3 points if empty).
+pub fn clip_half_plane(poly: &[Vec2], point: Vec2, normal: Vec2) -> Vec<Vec2> {
+    let n = poly.len();
+    let mut out = Vec::with_capacity(n + 1);
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        let (da, db) = ((a - point).dot(normal), (b - point).dot(normal));
+        if da >= 0.0 {
+            out.push(a);
+        }
+        if (da >= 0.0) != (db >= 0.0) {
+            out.push(a + (b - a) * (da / (da - db)));
+        }
+    }
+    // Re-hull to drop duplicate/collinear points created by the cut.
+    convex_hull(&out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,5 +92,21 @@ mod tests {
         assert_eq!(hull.len(), 4);
         assert!((polygon_area(&hull) - 1.0).abs() < 1e-6);
         assert!(polygon_centroid(&hull).distance(Vec2::splat(0.5)) < 1e-6);
+    }
+
+    #[test]
+    fn clipping_splits_area() {
+        let square = convex_hull(&[
+            Vec2::new(-1.0, -1.0),
+            Vec2::new(1.0, -1.0),
+            Vec2::new(1.0, 1.0),
+            Vec2::new(-1.0, 1.0),
+        ]);
+        let (p, n) = (Vec2::new(0.3, 0.0), Vec2::new(1.0, 0.2).normalize());
+        let a = clip_half_plane(&square, p, n);
+        let b = clip_half_plane(&square, p, -n);
+        let total = polygon_area(&a) + polygon_area(&b);
+        assert!((total - 4.0).abs() < 1e-4, "areas should add up, got {total}");
+        assert!(polygon_area(&a) > 0.0 && polygon_area(&b) > 0.0);
     }
 }

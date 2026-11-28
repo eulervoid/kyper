@@ -1,14 +1,25 @@
 use avian2d::prelude::*;
 use bevy::prelude::*;
 
-use crate::SimSet;
+use crate::health::{Destroyed, Health};
 use crate::input::{PreviousShipInput, ShipInput};
+use crate::rng::SimRng;
+use crate::weapon::Gun;
+use crate::{SimSet, SimTick, arena::ArenaConfig};
 
 /// A player- or AI-controlled ship. Local forward is `+Y`.
 #[derive(Component, Reflect, Debug, Default)]
 #[reflect(Component)]
-#[require(ShipInput, PreviousShipInput)]
+#[require(ShipInput, PreviousShipInput, Gun)]
 pub struct Ship;
+
+/// Present while a ship is destroyed and waiting to respawn. The entity is kept (so
+/// controllers, cameras and network ids stay valid); physics is disabled meanwhile.
+#[derive(Component, Reflect, Debug)]
+#[reflect(Component)]
+pub struct ShipDestroyed {
+    pub respawn_tick: u64,
+}
 
 /// Flight tuning, shared by all ships for now. Editable live in the debug inspector.
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -26,6 +37,8 @@ pub struct ShipConfig {
     pub max_angular_accel: f32,
     /// Braking deceleration (m/s²), applied against the current velocity.
     pub brake_accel: f32,
+    pub max_health: f32,
+    pub respawn_ticks: u32,
 }
 
 impl Default for ShipConfig {
@@ -39,6 +52,8 @@ impl Default for ShipConfig {
             turn_damping: 18.0,
             max_angular_accel: 60.0,
             brake_accel: 12.0,
+            max_health: 100.0,
+            respawn_ticks: 192,
         }
     }
 }
@@ -57,6 +72,10 @@ pub(crate) fn plugin(app: &mut App) {
         .add_systems(
             FixedUpdate,
             (apply_damping_config, fly_ships).chain().in_set(SimSet::Control),
+        )
+        .add_systems(
+            FixedUpdate,
+            (destroy_ships, respawn_ships).chain().in_set(SimSet::Destruction),
         );
 }
 
@@ -72,6 +91,7 @@ pub fn spawn_ship(commands: &mut Commands, config: &ShipConfig, position: Vec2) 
             LinearDamping(config.linear_damping),
             AngularDamping(config.angular_damping),
             SleepingDisabled,
+            Health::new(config.max_health),
             Transform::from_translation(position.extend(0.0)),
         ))
         .id()
@@ -94,7 +114,7 @@ fn apply_damping_config(
 fn fly_ships(
     config: Res<ShipConfig>,
     time: Res<Time>,
-    mut ships: Query<(&ShipInput, Forces), With<Ship>>,
+    mut ships: Query<(&ShipInput, Forces), (With<Ship>, Without<ShipDestroyed>)>,
 ) {
     let dt = time.delta_secs().max(1e-6);
 
@@ -130,4 +150,70 @@ fn fly_ships(
             forces.apply_linear_acceleration(accel);
         }
     }
+}
+
+fn destroy_ships(
+    mut commands: Commands,
+    mut destroyed: MessageReader<Destroyed>,
+    tick: Res<SimTick>,
+    config: Res<ShipConfig>,
+    mut ships: Query<(&mut LinearVelocity, &mut AngularVelocity), With<Ship>>,
+) {
+    for event in destroyed.read() {
+        let Ok((mut lin, mut ang)) = ships.get_mut(event.entity) else {
+            continue;
+        };
+        lin.0 = Vec2::ZERO;
+        ang.0 = 0.0;
+        commands.entity(event.entity).insert((
+            ShipDestroyed {
+                respawn_tick: tick.0 + config.respawn_ticks as u64,
+            },
+            RigidBodyDisabled,
+            ColliderDisabled,
+        ));
+    }
+}
+
+fn respawn_ships(
+    mut commands: Commands,
+    tick: Res<SimTick>,
+    mut rng: ResMut<SimRng>,
+    arena: Res<ArenaConfig>,
+    spatial: SpatialQuery,
+    mut ships: Query<(Entity, &ShipDestroyed, &mut Health)>,
+) {
+    for (entity, destroyed, mut health) in &mut ships {
+        if tick.0 < destroyed.respawn_tick {
+            continue;
+        }
+        let spawn = find_free_spot(&mut rng, &spatial, arena.radius * 0.8, 4.0);
+        health.current = health.max;
+        // Position/Rotation are written via commands: SpatialQuery already reads them.
+        commands
+            .entity(entity)
+            .remove::<(ShipDestroyed, RigidBodyDisabled, ColliderDisabled)>()
+            .insert((
+                Position(spawn),
+                Rotation::IDENTITY,
+                Transform::from_translation(spawn.extend(0.0)),
+            ));
+    }
+}
+
+/// Random point within `radius` of the origin with no collider within `clearance`.
+pub fn find_free_spot(rng: &mut SimRng, spatial: &SpatialQuery, radius: f32, clearance: f32) -> Vec2 {
+    use rand::RngExt;
+    let probe = Collider::circle(clearance);
+    let filter = SpatialQueryFilter::default();
+    let mut candidate = Vec2::ZERO;
+    for _ in 0..32 {
+        candidate = Vec2::from_angle(rng.random_range(0.0..std::f32::consts::TAU))
+            * rng.random_range(0.0..1.0f32).sqrt()
+            * radius;
+        if spatial.shape_intersections(&probe, candidate, 0.0, &filter).is_empty() {
+            break;
+        }
+    }
+    candidate
 }

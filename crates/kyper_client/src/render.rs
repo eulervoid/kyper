@@ -18,8 +18,9 @@ pub fn plugin(app: &mut App) {
         })
         .add_observer(add_ship_visuals)
         .add_observer(add_asteroid_visuals)
-        .add_systems(Startup, spawn_star)
-        .add_systems(Update, draw_reference);
+        .add_observer(add_projectile_visuals)
+        .add_systems(Startup, (spawn_star, create_projectile_assets))
+        .add_systems(Update, (draw_reference, hide_destroyed_ships));
 }
 
 fn spawn_star(mut commands: Commands) {
@@ -34,6 +35,47 @@ fn spawn_star(mut commands: Commands) {
         },
         Transform::from_xyz(-1.0, 0.5, 0.6).looking_at(Vec3::ZERO, Vec3::Z),
     ));
+}
+
+#[derive(Resource)]
+struct ProjectileAssets {
+    mesh: Handle<Mesh>,
+    material: Handle<StandardMaterial>,
+}
+
+fn create_projectile_assets(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    commands.insert_resource(ProjectileAssets {
+        // Capsules are aligned with local Y, which is the projectile's direction of travel.
+        mesh: meshes.add(Capsule3d::new(0.08, 0.9)),
+        material: materials.add(StandardMaterial {
+            base_color: Color::srgb(1.0, 0.8, 0.4),
+            emissive: LinearRgba::rgb(12.0, 6.0, 1.5),
+            unlit: true,
+            ..default()
+        }),
+    });
+}
+
+fn add_projectile_visuals(
+    add: On<Add<Projectile>>,
+    assets: Option<Res<ProjectileAssets>>,
+    mut commands: Commands,
+) {
+    let Some(assets) = assets else { return };
+    commands.entity(add.entity).insert((
+        Mesh3d(assets.mesh.clone()),
+        MeshMaterial3d(assets.material.clone()),
+    ));
+}
+
+fn hide_destroyed_ships(mut ships: Query<(&mut Visibility, Has<ShipDestroyed>), With<Ship>>) {
+    for (mut visibility, destroyed) in &mut ships {
+        visibility.set_if_neq(if destroyed { Visibility::Hidden } else { Visibility::Inherited });
+    }
 }
 
 fn add_ship_visuals(

@@ -4,8 +4,10 @@ use avian2d::prelude::*;
 use bevy::prelude::*;
 use rand::RngExt;
 
+use crate::SimSet;
 use crate::arena::ArenaConfig;
-use crate::geometry::{convex_hull, polygon_centroid};
+use crate::geometry::{clip_half_plane, convex_hull, polygon_area, polygon_centroid};
+use crate::health::{Destroyed, Health};
 use crate::rng::SimRng;
 
 #[derive(Component, Reflect, Debug, Default)]
@@ -33,6 +35,12 @@ pub struct AsteroidFieldConfig {
     pub max_initial_spin: f32,
     /// Keep this area around the origin free for spawning.
     pub spawn_clearance: f32,
+    /// Asteroid health per m² of area.
+    pub health_per_area: f32,
+    /// Fragments smaller than this (m²) turn to dust.
+    pub min_fragment_area: f32,
+    /// Speed at which the two halves of a split push apart (m/s).
+    pub split_separation_speed: f32,
 }
 
 impl Default for AsteroidFieldConfig {
@@ -45,6 +53,9 @@ impl Default for AsteroidFieldConfig {
             max_initial_speed: 1.5,
             max_initial_spin: 0.3,
             spawn_clearance: 15.0,
+            health_per_area: 1.5,
+            min_fragment_area: 0.5,
+            split_separation_speed: 1.5,
         }
     }
 }
@@ -54,7 +65,8 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<AsteroidShape>()
         .register_type::<AsteroidFieldConfig>()
         .init_resource::<AsteroidFieldConfig>()
-        .add_systems(Startup, spawn_asteroid_field);
+        .add_systems(Startup, spawn_asteroid_field)
+        .add_systems(FixedUpdate, split_asteroids.in_set(SimSet::Destruction));
 }
 
 /// Random convex outline: points around a circle with jittered radius, then hulled.
@@ -72,18 +84,25 @@ pub fn random_convex_outline(rng: &mut SimRng, radius: f32) -> Vec<Vec2> {
     hull.into_iter().map(|p| p - centroid).collect()
 }
 
-/// Physics + shape for an asteroid with the given local outline.
-pub fn asteroid_bundle(outline: Vec<Vec2>, density: f32, position: Vec2) -> impl Bundle {
+/// Physics + shape for an asteroid with the given local outline (centred on its centroid).
+pub fn asteroid_bundle(
+    outline: Vec<Vec2>,
+    config: &AsteroidFieldConfig,
+    position: Vec2,
+    rotation: f32,
+) -> impl Bundle {
+    let health = Health::new((polygon_area(&outline) * config.health_per_area).max(1.0));
     let collider = Collider::convex_hull(&outline)
         .unwrap_or_else(|| Collider::circle(0.5));
     (
         Name::new("Asteroid"),
         Asteroid,
         AsteroidShape { vertices: outline },
+        health,
         RigidBody::Dynamic,
         collider,
-        ColliderDensity(density),
-        Transform::from_translation(position.extend(0.0)),
+        ColliderDensity(config.density),
+        Transform::from_translation(position.extend(0.0)).with_rotation(Quat::from_rotation_z(rotation)),
     )
 }
 
@@ -119,9 +138,50 @@ fn spawn_asteroid_field(
         let spin = rng.random_range(-field.max_initial_spin..field.max_initial_spin);
 
         commands.spawn((
-            asteroid_bundle(outline, field.density, pos),
+            asteroid_bundle(outline, &field, pos, 0.0),
             LinearVelocity(velocity),
             AngularVelocity(spin),
         ));
+    }
+}
+
+/// Split destroyed asteroids along the line of the killing shot. Both halves keep the
+/// parent's motion (including the velocity from its spin) and get pushed apart a little.
+fn split_asteroids(
+    mut commands: Commands,
+    mut destroyed: MessageReader<Destroyed>,
+    config: Res<AsteroidFieldConfig>,
+    asteroids: Query<(&AsteroidShape, &Position, &Rotation, &LinearVelocity, &AngularVelocity), With<Asteroid>>,
+) {
+    for event in destroyed.read() {
+        let Ok((shape, position, rotation, lin_vel, ang_vel)) = asteroids.get(event.entity) else {
+            continue;
+        };
+        commands.entity(event.entity).despawn();
+
+        // Cut line through the hit point along the shot direction, in local space.
+        let inverse = rotation.inverse();
+        let local_point = inverse * (event.point - position.0);
+        let local_dir = (inverse * event.direction).normalize_or(Vec2::X);
+        let local_normal = local_dir.perp();
+
+        for side in [1.0, -1.0] {
+            let piece = clip_half_plane(&shape.vertices, local_point, local_normal * side);
+            if piece.len() < 3 || polygon_area(&piece) < config.min_fragment_area {
+                continue; // dust
+            }
+            let centroid = polygon_centroid(&piece);
+            let outline: Vec<Vec2> = piece.iter().map(|&v| v - centroid).collect();
+
+            let offset = *rotation * centroid;
+            let spin_velocity = ang_vel.0 * offset.perp();
+            let separation = *rotation * local_normal * side * config.split_separation_speed;
+
+            commands.spawn((
+                asteroid_bundle(outline, &config, position.0 + offset, rotation.as_radians()),
+                LinearVelocity(lin_vel.0 + spin_velocity + separation),
+                AngularVelocity(ang_vel.0),
+            ));
+        }
     }
 }

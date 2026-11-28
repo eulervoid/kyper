@@ -13,6 +13,11 @@
 //! The field is a square of texels around the camera, snapped to whole texels. The light
 //! texture is addressed toroidally (world texel modulo the field size), so materials
 //! sample it by world XY alone and never need to know where the field currently is.
+//!
+//! Split-screen traces one field per view, around each camera, into its own layer of the
+//! light texture. The occluders and light sources are collected once for all of them, and
+//! the passes reuse the height and distance-field textures one field after the other.
+//! Materials sample the layer whose field centre is nearest the view drawing them.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -20,14 +25,17 @@ use bevy::{
     prelude::*,
     render::{
         extract_resource::ExtractResource,
-        render_resource::{Extent3d, ShaderType, TextureDimension, TextureFormat, TextureUsages},
+        render_resource::{
+            Extent3d, ShaderType, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
+            TextureViewDimension,
+        },
         RenderApp,
     },
     transform::TransformSystems,
 };
 use kyper_sim::prelude::*;
 
-use crate::camera::FollowCamera;
+use crate::camera::{FollowCamera, MAX_VIEWS};
 
 mod materials;
 mod pipeline;
@@ -76,21 +84,21 @@ pub struct LightFieldTextures {
     heights: Handle<Image>,
     /// Jump-flood ping-pong: nearest hull-edge texel for each texel. Field-local.
     edge_seeds: [Handle<Image>; 2],
-    /// Light reaching each texel, addressed toroidally by world position:
-    /// r = star (hard, the sim's test), g = star (soft, averaged over the dust depths),
-    /// b = light sources.
+    /// Light reaching each texel, addressed toroidally by world position, one layer per
+    /// field: r = star (hard, the sim's test), g = star (soft, averaged over the dust
+    /// depths), b = light sources, a = star ceiling.
     pub light: Handle<Image>,
 }
 
 impl FromWorld for LightFieldTextures {
     fn from_world(world: &mut World) -> Self {
         let mut images = world.resource_mut::<Assets<Image>>();
-        let mut texture = |format: TextureFormat| {
+        let mut texture = |format: TextureFormat, layers: usize| {
             let mut image = Image::new_uninit(
                 Extent3d {
                     width: FIELD_TEXELS,
                     height: FIELD_TEXELS,
-                    depth_or_array_layers: 1,
+                    depth_or_array_layers: layers as u32,
                 },
                 TextureDimension::D2,
                 format,
@@ -105,12 +113,16 @@ impl FromWorld for LightFieldTextures {
                 min_filter: ImageFilterMode::Linear,
                 ..default()
             });
+            image.texture_view_descriptor = Some(TextureViewDescriptor {
+                dimension: Some(if layers > 1 { TextureViewDimension::D2Array } else { TextureViewDimension::D2 }),
+                ..default()
+            });
             images.add(image)
         };
         Self {
-            heights: texture(TextureFormat::R32Float),
-            edge_seeds: [texture(TextureFormat::Rg32Float), texture(TextureFormat::Rg32Float)],
-            light: texture(TextureFormat::Rgba16Float),
+            heights: texture(TextureFormat::R32Float, 1),
+            edge_seeds: [texture(TextureFormat::Rg32Float, 1), texture(TextureFormat::Rg32Float, 1)],
+            light: texture(TextureFormat::Rgba16Float, MAX_VIEWS),
         }
     }
 }
@@ -119,12 +131,25 @@ impl FromWorld for LightFieldTextures {
 #[derive(Resource, Clone, Default, ExtractResource)]
 #[extract_app(RenderApp)]
 struct LightFieldFrame {
+    /// World texel of each field's lower-left texel: one field per view, in the order of
+    /// the light texture's layers. None without a camera.
+    field_origins: Vec<IVec2>,
+    /// Shared by all fields, but for `origin_texel`, which each field sets to its own.
     uniform: LightFieldUniform,
     occluders: Vec<GpuOccluder>,
     /// Hull vertices of all `occluders`, in world space, counter-clockwise.
     vertices: Vec<Vec2>,
     /// What materials need to colour the light sources' light, in the uniform's order.
     light_source_tints: LightSourceTints,
+}
+
+impl LightFieldFrame {
+    /// World position of each field's centre, in layer order.
+    fn field_centers(&self) -> impl Iterator<Item = Vec2> + '_ {
+        self.field_origins
+            .iter()
+            .map(|origin| (*origin + IVec2::splat(FIELD_TEXELS as i32 / 2)).as_vec2() * TEXEL_SIZE)
+    }
 }
 
 /// Per light source, for materials: `spots` xy = position, z = reach (m), w = brightness;
@@ -171,24 +196,34 @@ struct GpuOccluder {
     vertex_count: u32,
 }
 
-/// Follow the camera, and collect the occluders and light sources the field covers. Uses the
-/// interpolated transforms, so shadows stay glued to the meshes.
+/// Follow the cameras, and collect the occluders and light sources the fields cover. Uses
+/// the interpolated transforms, so shadows stay glued to the meshes.
 fn update_light_field_frame(
     tick: Res<SimTick>,
     config: Res<LightConfig>,
-    camera: Option<Single<&GlobalTransform, With<FollowCamera>>>,
+    cameras: Query<(&Camera, &GlobalTransform), With<FollowCamera>>,
     occluders: Query<(&GlobalTransform, &Occluder)>,
     light_sources: Query<(&GlobalTransform, &LightSource, &Visibility)>,
     flashes: Query<(&GlobalTransform, &LightFlash)>,
     mut frame: ResMut<LightFieldFrame>,
 ) {
-    let Some(camera) = camera else { return };
-    let center_texel = (camera.translation().truncate() / TEXEL_SIZE).floor().as_ivec2();
-    let origin_texel = center_texel - IVec2::splat(FIELD_TEXELS as i32 / 2);
-    let field_min = origin_texel.as_vec2() * TEXEL_SIZE;
-    let field_max = field_min + Vec2::splat(FIELD_SIZE);
-
     let frame = &mut *frame;
+    let mut cameras: Vec<_> = cameras.iter().filter(|(camera, _)| camera.is_active).collect();
+    cameras.sort_by_key(|(camera, _)| camera.order);
+    frame.field_origins.clear();
+    frame.field_origins.extend(cameras.iter().take(MAX_VIEWS).map(|(_, transform)| {
+        let center_texel = (transform.translation().truncate() / TEXEL_SIZE).floor().as_ivec2();
+        center_texel - IVec2::splat(FIELD_TEXELS as i32 / 2)
+    }));
+    let field_bounds: Vec<(Vec2, Vec2)> = frame
+        .field_origins
+        .iter()
+        .map(|origin| {
+            let min = origin.as_vec2() * TEXEL_SIZE;
+            (min, min + Vec2::splat(FIELD_SIZE))
+        })
+        .collect();
+
     frame.occluders.clear();
     frame.vertices.clear();
     for (transform, occluder) in &occluders {
@@ -199,7 +234,10 @@ fn update_light_field_frame(
         let hull = &frame.vertices[first_vertex..];
         let bounds_min = hull.iter().copied().fold(Vec2::MAX, Vec2::min);
         let bounds_max = hull.iter().copied().fold(Vec2::MIN, Vec2::max);
-        if bounds_max.cmplt(field_min).any() || bounds_min.cmpgt(field_max).any() {
+        let in_a_field = field_bounds
+            .iter()
+            .any(|(field_min, field_max)| bounds_max.cmpge(*field_min).all() && bounds_min.cmple(*field_max).all());
+        if !in_a_field {
             frame.vertices.truncate(first_vertex);
             continue;
         }
@@ -212,8 +250,8 @@ fn update_light_field_frame(
         });
     }
 
-    // Lights of things the local player can't see aren't drawn: a glow must not reveal them.
-    // Flashes are only spawned where the local player sees them.
+    // Lights of things no local player can see aren't drawn: a glow must not reveal them.
+    // Flashes are only spawned where the local players see them.
     let shown = light_sources
         .iter()
         .filter(|(.., visibility)| **visibility != Visibility::Hidden)
@@ -251,7 +289,7 @@ fn update_light_field_frame(
     frame.light_source_tints = tints;
 
     frame.uniform = LightFieldUniform {
-        origin_texel,
+        origin_texel: IVec2::ZERO,
         texel_size: TEXEL_SIZE,
         occluder_count: frame.occluders.len() as u32,
         star_direction: config.star_direction(*tick),

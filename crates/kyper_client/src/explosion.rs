@@ -27,8 +27,8 @@ use kyper_sim::prelude::*;
 use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
 
 use crate::lighting::{GlowMaterial, LightFieldTextures, LightFlash};
-use crate::render::{RevealAll, seen_locally};
-use crate::{GameState, ViewedShip};
+use crate::render::LocalSight;
+use crate::{GameState, LocalShip};
 
 /// Above the ships and beams, so the fireball covers the wreck.
 const EXPLOSION_Z: f32 = 0.6;
@@ -159,7 +159,7 @@ struct Shard {
     spin: f32,
 }
 
-/// Only for ships the local player could see right before they died: the hidden ones
+/// Only for ships the local players could see right before they died: the hidden ones
 /// already have `Visibility::Hidden` from `render::apply_sight`, and a glow never reveals
 /// a ship (PLAN §7.4).
 fn explode_destroyed_ship(
@@ -182,18 +182,16 @@ fn explode_destroyed_ship(
     spawn_explosion(&mut commands, &assets, at, SHIP_BLAST_RADIUS, seed);
 }
 
-/// Sim explosions (mines, seekers) once the viewed ship sees them: they light themselves up, so
+/// Sim explosions (mines, seekers) once a local ship sees them: they light themselves up, so
 /// that is anyone with line of sight (PLAN §7.3). A blast behind a rock stays unseen.
 fn show_sim_explosions(
     explosions: Query<(Entity, &Explosion, &Position), Without<Shown>>,
-    reveal: Res<RevealAll>,
-    local: Option<Single<(Entity, &Sight), With<ViewedShip>>>,
+    sight: LocalSight,
     assets: Res<ExplosionAssets>,
     mut commands: Commands,
 ) {
-    let local = local.map(|single| single.into_inner());
     for (entity, explosion, position) in &explosions {
-        if !seen_locally(&reveal, local, entity) {
+        if !sight.sees(entity) {
             continue;
         }
         commands.entity(entity).insert(Shown);
@@ -508,13 +506,13 @@ impl ChipWatch {
     }
 }
 
-/// A puff of dust and a few bits of rock where a chip came off an asteroid, if the viewed
+/// A puff of dust and a few bits of rock where a chip came off an asteroid, if a local
 /// ship has line of sight to the spot. The chip is what the new cut took off the outline
 /// as last seen; a chip big enough to fly off as an asteroid gets the puff too.
 fn show_chip_dust(
     mut asteroids: Query<(Entity, &AsteroidShape, &Position, &Rotation, Option<&mut ChipWatch>), Changed<AsteroidShape>>,
-    reveal: Res<RevealAll>,
-    local: Option<Single<(Entity, &Position), With<ViewedShip>>>,
+    sight: LocalSight,
+    viewers: Query<&Position, With<LocalShip>>,
     spatial: SpatialQuery,
     occluders: Query<&Occluder>,
     assets: Res<ExplosionAssets>,
@@ -522,7 +520,6 @@ fn show_chip_dust(
     mut materials: ResMut<Assets<GlowMaterial>>,
     mut commands: Commands,
 ) {
-    let viewer = local.map(|single| single.into_inner().1.0);
     for (asteroid, shape, position, rotation, watch) in &mut asteroids {
         let Some(mut watch) = watch else {
             commands.entity(asteroid).insert(ChipWatch::of(shape));
@@ -537,9 +534,9 @@ fn show_chip_dust(
             let to_world = |source: Vec2| position.0 + *rotation * (source - shape.source_offset);
             let tip = chip.iter().copied().max_by(|a, b| a.dot(-cut.normal).total_cmp(&b.dot(-cut.normal)));
             let at = to_world(tip.unwrap_or(cut.point)).lerp(to_world(polygon_centroid(&chip)), 0.5);
-            let seen = reveal.0
-                || viewer.is_none_or(|viewer| {
-                    !blocked_by_occluder(&spatial, &occluders, viewer, at + outward * 0.3, asteroid)
+            let seen = sight.sees_all()
+                || viewers.iter().any(|viewer| {
+                    !blocked_by_occluder(&spatial, &occluders, viewer.0, at + outward * 0.3, asteroid)
                 });
             if seen {
                 let z = shape.height * 0.5;

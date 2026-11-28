@@ -8,9 +8,8 @@
 use bevy::prelude::*;
 use kyper_sim::prelude::*;
 
-use crate::ViewedShip;
 use crate::lighting::{GlowMaterial, LightFieldTextures};
-use crate::render::{RevealAll, seen_locally};
+use crate::render::LocalSight;
 
 /// Above the hull and turret.
 const SHIELD_Z: f32 = 0.5;
@@ -86,23 +85,21 @@ fn detect_shield_impacts(
     }
 }
 
-/// Only for ships the local player sees: a shimmer never reveals a ship (PLAN §7.4).
+/// Only for ships the local players see: a shimmer never reveals a ship (PLAN §7.4).
 fn show_shield_impacts(
     mut impacts: MessageReader<ShieldImpact>,
-    reveal: Res<RevealAll>,
-    local: Option<Single<(Entity, &Sight), With<ViewedShip>>>,
+    sight: LocalSight,
     assets: Res<ShieldAssets>,
     textures: Res<LightFieldTextures>,
     mut materials: ResMut<Assets<GlowMaterial>>,
     mut commands: Commands,
 ) {
-    let local = local.map(|single| single.into_inner());
     for impact in impacts.read() {
         let (ship, color, duration, growth) = match *impact {
             ShieldImpact::Hit { ship } => (ship, SHIMMER_COLOR, SHIMMER_SECS, 1.0),
             ShieldImpact::Break { ship } => (ship, BURST_COLOR, BURST_SECS, BURST_GROWTH),
         };
-        if !seen_locally(&reveal, local, ship) {
+        if !sight.sees(ship) {
             continue;
         }
         let material = materials.add(GlowMaterial::new(&textures, color.into(), Color::BLACK, Color::BLACK));

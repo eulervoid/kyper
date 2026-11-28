@@ -1,6 +1,6 @@
 //! Derelicts and salvaging: placeholder hull meshes, a blinking marker on every sealed
-//! hatch (dark once spent), a progress ring around the hatch being salvaged, and the HUD
-//! prompt. Derelicts are always visible, like asteroids.
+//! hatch (dark once spent), a progress ring around each hatch a local ship salvages, and
+//! each view's prompt. Derelicts are always visible, like asteroids.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -12,7 +12,9 @@ use crate::lighting::{LightFieldTextures, LitMaterial, StarShadow};
 use crate::render::extruded_polygon;
 use crate::roster::{InputDevice, Roster};
 use crate::ui::{self, UiFont};
-use crate::{GameState, LocalShips, ViewedShip};
+use crate::camera::PlayerView;
+use crate::hud::HudLayout;
+use crate::{GameState, LocalShip, LocalShips};
 
 const MARKER_COLOR: Color = Color::srgb(0.5, 1.0, 0.6);
 /// Radius of the progress ring around a hatch being salvaged.
@@ -21,7 +23,7 @@ const RING_RADIUS: f32 = 0.9;
 pub fn plugin(app: &mut App) {
     app.init_resource::<SalvageAssets>()
         .add_observer(add_derelict_visuals)
-        .add_systems(OnEnter(GameState::Match), spawn_prompt)
+        .add_systems(OnEnter(GameState::Match), spawn_prompts.after(crate::start_match))
         .add_systems(Update, update_spot_markers)
         .add_systems(Update, (draw_progress_ring, update_prompt).run_if(in_state(GameState::Match)));
 }
@@ -116,70 +118,94 @@ fn update_spot_markers(
     }
 }
 
-/// A ring around the hatch the viewed ship is salvaging, filling up as it works.
+/// A ring around each hatch a local ship is salvaging, filling up as it works.
 fn draw_progress_ring(
     tick: Res<SimTick>,
     config: Res<SalvageConfig>,
-    ship: Option<Single<&Salvage, With<ViewedShip>>>,
+    ships: Query<&Salvage, With<LocalShip>>,
     derelicts: Query<(&Derelict, &Children)>,
     markers: Query<(&SpotMarker, &GlobalTransform)>,
     mut gizmos: Gizmos,
 ) {
-    let Some(ship) = ship else { return };
-    let Salvage::Working { body, spot, done_tick } = **ship else {
-        return;
-    };
-    let Ok((derelict, children)) = derelicts.get(body) else {
-        return;
-    };
-    let Some(center) = children
-        .iter()
-        .filter_map(|child| markers.get(child).ok())
-        .find(|(SpotMarker(index), _)| *index == spot)
-        .map(|(_, transform)| transform.translation())
-    else {
-        return;
-    };
-    let total = config.salvage_ticks(derelict.kind).max(1) as f32;
-    let progress = (1.0 - done_tick.saturating_sub(tick.0) as f32 / total).clamp(0.0, 1.0);
-    gizmos.circle(Isometry3d::from_translation(center), RING_RADIUS, ui::RULE).resolution(48);
-    // Grows clockwise from the top. `arc_3d` lies in the XZ plane and sweeps
-    // counter-clockwise from +X: tilt it into the screen plane and start it so it ends
-    // at the top.
-    let start = FRAC_PI_2 - progress * TAU;
-    let rotation = Quat::from_rotation_z(start) * Quat::from_rotation_x(FRAC_PI_2);
-    gizmos
-        .arc_3d(progress * TAU, RING_RADIUS, Isometry3d::new(center, rotation), MARKER_COLOR)
-        .resolution(48);
+    for salvage in &ships {
+        let Salvage::Working { body, spot, done_tick } = *salvage else {
+            continue;
+        };
+        let Ok((derelict, children)) = derelicts.get(body) else {
+            continue;
+        };
+        let Some(center) = children
+            .iter()
+            .filter_map(|child| markers.get(child).ok())
+            .find(|(SpotMarker(index), _)| *index == spot)
+            .map(|(_, transform)| transform.translation())
+        else {
+            continue;
+        };
+        let total = config.salvage_ticks(derelict.kind).max(1) as f32;
+        let progress = (1.0 - done_tick.saturating_sub(tick.0) as f32 / total).clamp(0.0, 1.0);
+        gizmos.circle(Isometry3d::from_translation(center), RING_RADIUS, ui::RULE).resolution(48);
+        // Grows clockwise from the top. `arc_3d` lies in the XZ plane and sweeps
+        // counter-clockwise from +X: tilt it into the screen plane and start it so it ends
+        // at the top.
+        let start = FRAC_PI_2 - progress * TAU;
+        let rotation = Quat::from_rotation_z(start) * Quat::from_rotation_x(FRAC_PI_2);
+        gizmos
+            .arc_3d(progress * TAU, RING_RADIUS, Isometry3d::new(center, rotation), MARKER_COLOR)
+            .resolution(48);
+    }
 }
 
 #[derive(Component)]
 struct SalvagePrompt;
 
-fn spawn_prompt(mut commands: Commands, font: Res<UiFont>) {
-    commands.spawn((
-        DespawnOnExit(GameState::Match),
-        Node {
-            position_type: PositionType::Absolute,
-            width: percent(100),
-            bottom: px(48),
-            justify_content: JustifyContent::Center,
-            ..default()
-        },
-        children![(SalvagePrompt, font.text("", ui::TEXT, MARKER_COLOR))],
-    ));
+/// One prompt per view, above its HUD.
+fn spawn_prompts(mut commands: Commands, font: Res<UiFont>, views: Query<Entity, With<PlayerView>>) {
+    let layout = HudLayout::for_split(views.iter().count() > 1);
+    for camera in &views {
+        commands.spawn((
+            DespawnOnExit(GameState::Match),
+            UiTargetCamera(camera),
+            Node {
+                position_type: PositionType::Absolute,
+                width: percent(100),
+                bottom: px(layout.prompt_bottom()),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            children![(SalvagePrompt, font.text("", ui::TEXT, MARKER_COLOR))],
+        ));
+    }
 }
 
-/// "Hold A to salvage" next to a sealed hatch, with the viewed ship's own button.
+/// "Hold A to salvage" next to a sealed hatch, with the button of the view's player.
 fn update_prompt(
     config: Res<SalvageConfig>,
     roster: Res<Roster>,
     local_ships: Res<LocalShips>,
-    ship: Option<Single<(Entity, &Position, &Salvage), (With<ViewedShip>, Without<ShipInactive>)>>,
+    views: Query<&PlayerView>,
+    ships: Query<(Entity, &Position, &Salvage), Without<ShipInactive>>,
     derelicts: Query<(Entity, &Derelict, &Position, &avian2d::prelude::Rotation)>,
-    mut text: Single<&mut Text, With<SalvagePrompt>>,
+    mut prompts: Query<(&mut Text, &ComputedUiTargetCamera), With<SalvagePrompt>>,
 ) {
-    let content = match ship.map(|ship| ship.into_inner()) {
+    for (mut text, camera) in &mut prompts {
+        let view = camera.get().and_then(|camera| views.get(camera).ok());
+        let ship = view.and_then(|view| ships.get(view.ship).ok());
+        let content = prompt_text(&config, &roster, &local_ships, ship, &derelicts);
+        if text.0 != content {
+            text.0 = content;
+        }
+    }
+}
+
+fn prompt_text(
+    config: &SalvageConfig,
+    roster: &Roster,
+    local_ships: &LocalShips,
+    ship: Option<(Entity, &Position, &Salvage)>,
+    derelicts: &Query<(Entity, &Derelict, &Position, &avian2d::prelude::Rotation)>,
+) -> String {
+    match ship {
         None => String::new(),
         Some((_, _, Salvage::Working { .. })) => "SALVAGING".to_string(),
         Some((entity, position, Salvage::Idle)) => {
@@ -198,8 +224,5 @@ fn update_prompt(
                 String::new()
             }
         }
-    };
-    if text.0 != content {
-        text.0 = content;
     }
 }

@@ -4,12 +4,14 @@
 //!
 //! Lighting traces the simulation's light model (`crate::lighting`), so the shadows drawn
 //! are the shadows that hide ships. Ships, canisters, mines, seekers, sentries, grapplers,
-//! scavengers and nests the local ship can't see aren't drawn.
+//! scavengers and nests no local ship can see aren't drawn.
 
 use std::f32::consts::FRAC_PI_2;
 
 use bevy::{
     asset::RenderAssetUsages,
+    camera::visibility::RenderLayers,
+    ecs::system::SystemParam,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
@@ -41,8 +43,8 @@ const HULL_OUTLINE: [Vec2; 4] = [
 ];
 
 use crate::{
-    LocalShip, ViewedShip,
-    camera::FollowCamera,
+    LocalShip, LocalShips,
+    camera::PlayerView,
     lighting::{GlowMaterial, LightFieldTextures, LitMaterial, StarShadow},
     thruster::{Thruster, Thrusters},
 };
@@ -64,7 +66,8 @@ pub fn plugin(app: &mut App) {
     app.insert_resource(ClearColor(Color::srgb(0.0, 0.0, 0.0)))
         .init_resource::<RevealAll>()
         .init_resource::<SolidMaterials>()
-        .init_gizmo_group::<PointerGizmos>()
+        .init_gizmo_group::<PointerGizmos<0>>()
+        .init_gizmo_group::<PointerGizmos<1>>()
         .add_observer(add_asteroid_visuals)
         .add_observer(add_projectile_visuals)
         .add_observer(add_pickup_visuals)
@@ -93,7 +96,6 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 draw_reference,
-                follow_grid,
                 add_ship_visuals,
                 orient_turrets,
                 toggle_reveal_all,
@@ -106,7 +108,8 @@ pub fn plugin(app: &mut App) {
                 aim_sentries,
                 fill_nests,
                 (show_transports, flash_warp_ins, draw_transports, draw_warp_in_flashes).chain(),
-                draw_evac_pointer,
+                draw_evac_pointers::<0>,
+                draw_evac_pointers::<1>,
             ),
         );
 }
@@ -296,20 +299,19 @@ fn spawn_dust_motes(
 }
 
 const GRID_SPACING: f32 = 10.0;
-const GRID_CELLS: i32 = 18;
 
-#[derive(Component)]
-struct ReferenceGrid;
-
-/// Very faint grid around the player so motion is readable. An additive mesh, a little
-/// brighter where lit; it never occludes the dust or stars.
+/// Very faint grid over the arena so motion is readable. An additive mesh, a little
+/// brighter where lit; it never occludes the dust or stars. It covers the whole arena, so
+/// every view sees it.
 fn spawn_grid(
     mut commands: Commands,
+    arena: Res<ArenaConfig>,
     textures: Res<LightFieldTextures>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<GlowMaterial>>,
 ) {
-    let half = GRID_CELLS as f32 * GRID_SPACING * 0.5;
+    let cells = ((arena.radius + 60.0) / GRID_SPACING).ceil() as i32 * 2;
+    let half = cells as f32 * GRID_SPACING * 0.5;
     let width = 0.06;
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
@@ -318,7 +320,7 @@ fn spawn_grid(
         positions.extend([[min.x, min.y, 0.0], [max.x, min.y, 0.0], [max.x, max.y, 0.0], [min.x, max.y, 0.0]]);
         indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
     };
-    for i in 0..=GRID_CELLS {
+    for i in 0..=cells {
         let offset = -half + i as f32 * GRID_SPACING;
         quad(Vec2::new(offset - width, -half), Vec2::new(offset + width, half));
         quad(Vec2::new(-half, offset - width), Vec2::new(half, offset + width));
@@ -330,7 +332,6 @@ fn spawn_grid(
         .with_inserted_indices(Indices::U32(indices));
     commands.spawn((
         Name::new("Grid"),
-        ReferenceGrid,
         Mesh3d(meshes.add(mesh)),
         MeshMaterial3d(materials.add(GlowMaterial::new(
             &textures,
@@ -340,16 +341,6 @@ fn spawn_grid(
         ))),
         Transform::from_xyz(0.0, 0.0, GRID_Z),
     ));
-}
-
-/// Keep the grid around the player, snapped to whole cells so the lines don't swim.
-fn follow_grid(
-    local: Option<Single<&Transform, (With<ViewedShip>, Without<ReferenceGrid>)>>,
-    mut grid: Single<&mut Transform, With<ReferenceGrid>>,
-) {
-    let Some(ship) = local else { return };
-    let snapped = (ship.translation.truncate() / GRID_SPACING).round() * GRID_SPACING;
-    grid.translation = snapped.extend(GRID_Z);
 }
 
 /// Faint coloured noise far behind everything: a hint of nebula.
@@ -472,14 +463,27 @@ fn spawn_starfield(
 pub struct RevealAll(pub(crate) bool);
 
 
-/// Whether the viewed ship (`local`) sees `entity`: itself, anything in its sight, and
-/// everything when revealed or without a viewed ship.
-pub fn seen_locally(reveal: &RevealAll, local: Option<(Entity, &Sight)>, entity: Entity) -> bool {
-    match local {
-        _ if reveal.0 => true,
-        Some((local_ship, _)) if local_ship == entity => true,
-        Some((_, sight)) => sight.visible.contains(&entity),
-        None => true,
+/// What the local players see together. Split-screen draws the union of their sights
+/// rather than each half by its own player's: on a shared screen, players can glance at
+/// the other half anyway.
+#[derive(SystemParam)]
+pub struct LocalSight<'w, 's> {
+    reveal: Res<'w, RevealAll>,
+    viewers: Query<'w, 's, (Entity, &'static Sight), With<LocalShip>>,
+}
+
+impl LocalSight<'_, '_> {
+    /// Whether any local ship sees `entity`: the local ships themselves, anything in their
+    /// sight, and everything when revealed or without local ships.
+    pub fn sees(&self, entity: Entity) -> bool {
+        self.reveal.0
+            || self.viewers.is_empty()
+            || self.viewers.iter().any(|(ship, sight)| ship == entity || sight.visible.contains(&entity))
+    }
+
+    /// Whether the local players see everything anyway (revealed, or none in the match).
+    pub fn sees_all(&self) -> bool {
+        self.reveal.0 || self.viewers.is_empty()
     }
 }
 
@@ -491,15 +495,13 @@ fn toggle_reveal_all(keys: Res<ButtonInput<KeyCode>>, mut reveal: ResMut<RevealA
 }
 
 /// Hide inactive ships, and ships, canisters, mines, seekers, sentries, grapplers,
-/// scavengers and nests the local ship can't see.
+/// scavengers and nests no local ship can see.
 fn apply_sight(
-    reveal: Res<RevealAll>,
-    local: Option<Single<(Entity, &Sight), With<ViewedShip>>>,
+    sight: LocalSight,
     mut observables: Query<(Entity, &mut Visibility, Has<ShipInactive>), With<Observable>>,
 ) {
-    let local = local.map(|single| single.into_inner());
     for (entity, mut visibility, inactive) in &mut observables {
-        let shown = seen_locally(&reveal, local, entity) && !inactive;
+        let shown = sight.sees(entity) && !inactive;
         visibility.set_if_neq(if shown {
             Visibility::Inherited
         } else {
@@ -626,7 +628,7 @@ fn add_canister_visuals(
 struct MineLight;
 
 /// A faceted ball with a warning light on top. Both stay hidden with the mine itself, so
-/// the light never gives away a mine the local player can't see.
+/// the light never gives away a mine no local player can see.
 fn add_mine_visuals(
     add: On<Add<Mine>>,
     config: Res<MineConfig>,
@@ -983,8 +985,9 @@ fn add_transport_visuals(
 const EVAC_OWN: Color = Color::srgb(1.0, 0.55, 0.15);
 const EVAC_ENEMY: Color = Color::srgb(1.0, 0.25, 0.25);
 
-pub(crate) fn evac_color(transport: &Transport, local: Option<Entity>) -> Color {
-    if Some(transport.caller) == local { EVAC_OWN } else { EVAC_ENEMY }
+/// A transport called by a ship of ours, or by someone else's.
+pub(crate) fn evac_color(own: bool) -> Color {
+    if own { EVAC_OWN } else { EVAC_ENEMY }
 }
 
 /// A transport in hyperspace (warping in, or aborted) isn't drawn.
@@ -1047,10 +1050,9 @@ fn draw_warp_in_flashes(
     mut gizmos: Gizmos,
     time: Res<Time>,
     config: Res<TransportConfig>,
-    local: Option<Single<Entity, With<ViewedShip>>>,
+    local_ships: Res<LocalShips>,
     flashes: Query<(Entity, &Transport, &WarpInFlash, &Transform)>,
 ) {
-    let local = local.map(|single| *single);
     for (entity, transport, flash, transform) in &flashes {
         let progress = (time.elapsed_secs() - flash.started_secs) / WARP_IN_FLASH_SECS;
         if progress >= 1.0 {
@@ -1058,7 +1060,7 @@ fn draw_warp_in_flashes(
             continue;
         }
         let fade = 1.0 - progress;
-        let glow = LinearRgba::from(evac_color(transport, local)) * (1.0 + 8.0 * fade * fade);
+        let glow = LinearRgba::from(evac_color(local_ships.0.contains(&transport.caller))) * (1.0 + 8.0 * fade * fade);
         let lane = flash.lane;
         let across = lane.direction().perp() * config.lane_width * 0.5 * fade;
         for offset in [-1.0, -0.5, 0.0, 0.5, 1.0] {
@@ -1084,12 +1086,12 @@ fn draw_transports(
     time: Res<Time>,
     tick: Res<SimTick>,
     config: Res<TransportConfig>,
-    local: Option<Single<Entity, With<ViewedShip>>>,
+    local_ships: Res<LocalShips>,
     transports: Query<(&Transport, &Health, &Transform)>,
 ) {
-    let local = local.map(|single| *single);
     for (transport, health, transform) in &transports {
-        let color = evac_color(transport, local);
+        // Drawn once for all views: any local player's transport counts as ours.
+        let color = evac_color(local_ships.0.contains(&transport.caller));
         let center = transform.translation.truncate();
         match transport.state {
             TransportState::WarpingIn { lane, warp_tick } => {
@@ -1138,40 +1140,51 @@ fn draw_transports(
     }
 }
 
-/// Hairline gizmos for HUD-like marks in the world, like a technical drawing.
+/// Hairline gizmos for HUD-like marks in the world, like a technical drawing. One group
+/// per view, on that view's own render layer, so a mark at one view's edge doesn't show in
+/// the other where they overlap.
 #[derive(Default, Reflect, GizmoConfigGroup)]
-struct PointerGizmos;
+struct PointerGizmos<const VIEW: usize>;
 
 fn configure_pointer_gizmos(mut store: ResMut<GizmoConfigStore>) {
-    store.config_mut::<PointerGizmos>().0.line.width = 1.0;
+    fn configure<const VIEW: usize>(store: &mut GizmoConfigStore) {
+        let config = store.config_mut::<PointerGizmos<VIEW>>().0;
+        config.line.width = 1.0;
+        config.render_layers = RenderLayers::layer(PlayerView::own_layer(VIEW));
+    }
+    configure::<0>(&mut store);
+    configure::<1>(&mut store);
 }
 
-/// Evac pointer size and its distance from the screen edges (logical px). The bottom
-/// inset clears the HUD strip.
+/// Evac pointer size and its distance from the view's edges (logical px). The bottom
+/// inset clears the HUD strip, which is taller in a split view.
 const POINTER_SHAFT: f32 = 22.0;
 /// Each head line runs back this far along and across the shaft: a 90° head.
 const POINTER_HEAD_LENGTH: f32 = 9.0;
 const POINTER_EDGE_INSET: f32 = 24.0;
-const POINTER_BOTTOM_INSET: f32 = 80.0;
 
-/// Arrow at the screen edge towards a transport (ours or someone else's) that is off
-/// screen: three hairlines, laid out in screen space and drawn on the play plane.
-fn draw_evac_pointer(
-    mut gizmos: Gizmos<PointerGizmos>,
-    local: Option<Single<Entity, (With<ViewedShip>, Without<ShipInactive>)>>,
-    camera: Option<Single<(&Camera, &GlobalTransform), With<FollowCamera>>>,
+/// Arrow at the view's edge towards a transport (ours or someone else's) that is out of
+/// view: three hairlines, laid out in screen space and drawn on the play plane.
+fn draw_evac_pointers<const VIEW: usize>(
+    mut gizmos: Gizmos<PointerGizmos<VIEW>>,
+    views: Query<(&PlayerView, &Camera, &GlobalTransform)>,
+    active_ships: Query<(), (With<Ship>, Without<ShipInactive>)>,
     transports: Query<(&Transport, &Transform)>,
 ) {
-    let (Some(local), Some(camera)) = (local, camera) else { return };
-    let (camera, camera_transform) = *camera;
-    let Some(size) = camera.logical_viewport_size() else { return };
+    let split = views.iter().count() > 1;
+    let Some((view, camera, camera_transform)) = views.iter().find(|(view, ..)| view.index == VIEW) else { return };
+    if !active_ships.contains(view.ship) {
+        return;
+    }
+    let Some(rect) = camera.logical_viewport_rect() else { return };
     let to_plane = |screen: Vec2| {
         let ray = camera.viewport_to_world(camera_transform, screen).ok()?;
         let distance = (BEAM_Z - ray.origin.z) / ray.direction.z;
         Some(ray.get_point(distance))
     };
-    let (min, max) = (Vec2::splat(POINTER_EDGE_INSET), size - Vec2::new(POINTER_EDGE_INSET, POINTER_BOTTOM_INSET));
-    let center = size * 0.5;
+    let bottom_inset = crate::hud::HudLayout::for_split(split).pointer_bottom_inset();
+    let (min, max) = (rect.min + POINTER_EDGE_INSET, rect.max - Vec2::new(POINTER_EDGE_INSET, bottom_inset));
+    let center = rect.center();
 
     let view_centre = to_plane(center).map(|point| point.truncate());
     for (transport, transform) in &transports {
@@ -1185,9 +1198,9 @@ fn draw_evac_pointer(
         };
         let Ok(screen) = camera.world_to_viewport(camera_transform, target.extend(BEAM_Z)) else { continue };
         if screen.cmpge(min).all() && screen.cmple(max).all() {
-            continue; // on screen
+            continue; // in view
         }
-        // Where the line from the screen centre to the target leaves the inset rectangle.
+        // Where the line from the view's centre to the target leaves the inset rectangle.
         let offset = screen - center;
         let limit = Vec2::select(offset.cmpgt(Vec2::ZERO), max - center, center - min);
         let scale = (limit / offset.abs()).min_element();
@@ -1198,7 +1211,7 @@ fn draw_evac_pointer(
         let side = direction.perp() * POINTER_HEAD_LENGTH;
 
         let lines = [[tail, tip], [head_base - side, tip], [head_base + side, tip]];
-        let color = evac_color(transport, Some(*local));
+        let color = evac_color(transport.caller == view.ship);
         for [from, to] in lines {
             if let (Some(from), Some(to)) = (to_plane(from), to_plane(to)) {
                 gizmos.line(from, to, color);

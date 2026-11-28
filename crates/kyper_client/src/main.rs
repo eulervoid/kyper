@@ -1,4 +1,4 @@
-use bevy::prelude::*;
+use bevy::{camera::visibility::RenderLayers, prelude::*};
 use kyper_sim::prelude::*;
 
 mod asteroid_mesh;
@@ -47,6 +47,7 @@ fn main() {
         .add_plugins((gamepad_mappings::plugin, input::plugin, camera::plugin, lighting::plugin, render::plugin, thruster::plugin, explosion::plugin, shield::plugin, debug::plugin, hud::plugin))
         .add_plugins((ui::plugin, lobby::plugin, results::plugin, salvage::plugin))
         .add_systems(OnEnter(GameState::Match), start_match)
+        .add_systems(OnExit(GameState::Match), end_views)
         .add_systems(OnExit(MatchState::Running), show_results.run_if(in_state(GameState::Match)))
         .run();
 }
@@ -76,11 +77,6 @@ pub enum GameState {
 #[derive(Component)]
 pub struct LocalShip;
 
-/// The ship the screen follows and shows the HUD and the visibility of: the first
-/// local player's (until split-screen gives each player a view).
-#[derive(Component)]
-pub struct ViewedShip;
-
 /// The local players' ships of the current or last match, in roster order.
 #[derive(Resource, Default)]
 pub struct LocalShips(pub Vec<Entity>);
@@ -88,27 +84,40 @@ pub struct LocalShips(pub Vec<Entity>);
 /// Where local players start, in roster order (inside the asteroid field's clearance).
 const LOCAL_SPAWNS: [Vec2; roster::MAX_LOCAL_PLAYERS] = [Vec2::new(-4.0, 0.0), Vec2::new(4.0, 0.0)];
 
-fn start_match(
+/// Spawns each local player's ship, controller and view. The session camera takes the
+/// first view; further views get their own camera for the match.
+pub(crate) fn start_match(
     mut commands: Commands,
     config: Res<ShipConfig>,
     roster: Res<Roster>,
     mut local_ships: ResMut<LocalShips>,
-    mut camera: Single<(Entity, &mut camera::FollowCamera)>,
+    session_camera: Single<Entity, With<camera::FollowCamera>>,
     mut next_match: ResMut<NextState<MatchState>>,
 ) {
     next_match.set(MatchState::Running);
     local_ships.0.clear();
-    let (camera_entity, ref mut follow) = *camera;
-    for (number, (device, spawn)) in roster.local_devices().zip(LOCAL_SPAWNS).enumerate() {
+    for (index, (device, spawn)) in roster.local_devices().zip(LOCAL_SPAWNS).enumerate() {
         let ship = spawn_ship(&mut commands, &config, spawn);
-        commands.entity(ship).insert((LocalShip, Name::new(format!("P{}", number + 1))));
-        if number == 0 {
-            commands.entity(ship).insert(ViewedShip);
-            follow.target = Some(ship);
-        }
-        let controller = input::spawn_local_controller(&mut commands, device, ship, camera_entity);
+        commands.entity(ship).insert((LocalShip, Name::new(format!("P{}", index + 1))));
+        let camera = match index {
+            0 => *session_camera,
+            _ => commands
+                .spawn((camera::follow_camera(spawn, index as isize), DespawnOnExit(GameState::Match)))
+                .id(),
+        };
+        let view = camera::PlayerView { index, ship };
+        commands.entity(camera).insert((view, view.render_layers()));
+        let controller = input::spawn_local_controller(&mut commands, device, ship, camera);
         commands.entity(controller).insert(DespawnOnExit(GameState::Match));
         local_ships.0.push(ship);
+    }
+}
+
+/// The session camera goes back to showing the menus, full screen (the others go with
+/// the match).
+fn end_views(mut commands: Commands, views: Query<Entity, With<camera::PlayerView>>) {
+    for camera in &views {
+        commands.entity(camera).try_remove::<(camera::PlayerView, RenderLayers)>();
     }
 }
 

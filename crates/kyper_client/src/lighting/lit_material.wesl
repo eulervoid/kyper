@@ -1,5 +1,30 @@
 // Solid meshes lit by the light texture (see `lighting/mod.rs`).
 import bevy_pbr::render::forward_io::VertexOutput;
+import bevy_pbr::render::mesh_view_bindings::view;
+
+/// `LightLayers` in `materials.rs`: where each layer of the light texture is centred.
+struct LightLayers {
+    centers: array<vec4<f32>, 2>,
+    count: u32,
+}
+
+/// The layer of the light texture traced around the view drawing this: the one whose
+/// field centre is nearest the view's camera. (The same in `glow_material.wesl`.)
+fn light_layer(layers: LightLayers) -> i32 {
+    let eye = view.world_position.xy;
+    var nearest = 0;
+    var nearest_distance = 1e30;
+    for (var i = 0u; i < layers.count; i++) {
+        let offset = layers.centers[i].xy - eye;
+        let distance = dot(offset, offset);
+        if distance < nearest_distance {
+            nearest_distance = distance;
+            nearest = i32(i);
+        }
+    }
+    return nearest;
+}
+
 
 struct LitParams {
     base_color: vec4<f32>,
@@ -11,10 +36,11 @@ struct LitParams {
     // xy = position, z = reach, w = brightness.
     light_source_spots: array<vec4<f32>, 24>,
     light_source_colors: array<vec4<f32>, 24>,
+    light_layers: LightLayers,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> params: LitParams;
-@group(constants::MATERIAL_BIND_GROUP) @binding(1) var light_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(1) var light_texture: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var light_sampler: sampler;
 
 const AMBIENT: vec3<f32> = vec3(0.02, 0.022, 0.03);
@@ -77,8 +103,9 @@ fn light_source_tint(position: vec2<f32>) -> vec3<f32> {
 fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     let normal = normalize(mesh.world_normal);
     let position = mesh.world_position.xy;
-    let outside = textureSample(light_texture, light_sampler, (position + normal.xy * WALL_OFFSET) / params.field_size);
-    let inside = textureSample(light_texture, light_sampler, (position - normal.xy * LIGHT_SOURCE_INSET) / params.field_size);
+    let layer = light_layer(params.light_layers);
+    let outside = textureSample(light_texture, light_sampler, (position + normal.xy * WALL_OFFSET) / params.field_size, layer);
+    let inside = textureSample(light_texture, light_sampler, (position - normal.xy * LIGHT_SOURCE_INSET) / params.field_size, layer);
     var star_reaches = outside.r;
     if params.star_shadow == STAR_SHADOW_SURFACE_HEIGHT {
         let ceiling = inside.a;

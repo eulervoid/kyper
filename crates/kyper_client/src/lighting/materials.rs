@@ -9,6 +9,7 @@ use bevy::{
 use kyper_sim::prelude::*;
 
 use super::{FIELD_SIZE, LightFieldFrame, LightFieldTextures, LightSourceTints, MAX_LIGHT_SOURCES, update_light_field_frame};
+use crate::camera::MAX_VIEWS;
 
 pub(super) fn plugin(app: &mut App) {
     embedded_asset!(app, "lit_material.wesl");
@@ -18,6 +19,31 @@ pub(super) fn plugin(app: &mut App) {
         MaterialPlugin::<GlowMaterial>::default(),
     ))
     .add_systems(PostUpdate, (update_lit_materials, update_glow_materials).after(update_light_field_frame));
+}
+
+/// Where each layer of the light texture is centred, so a material samples the layer of
+/// the field around the view drawing it: the one whose centre is nearest the view's
+/// camera. Must match `LightLayers` in the material shaders.
+#[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
+struct LightLayers {
+    /// xy = centre of each layer's field.
+    centers: [Vec4; MAX_VIEWS],
+    count: u32,
+}
+
+impl LightLayers {
+    fn of(frame: &LightFieldFrame) -> Self {
+        let count = frame.field_origins.len() as u32;
+        let mut centers = [Vec4::ZERO; MAX_VIEWS];
+        // With one field there is nothing to pick from. Its centre stays out of the
+        // materials, which would otherwise change (and re-upload) whenever the camera moves.
+        if count > 1 {
+            for (center, field_center) in centers.iter_mut().zip(frame.field_centers()) {
+                *center = field_center.extend(0.0).extend(0.0);
+            }
+        }
+        Self { centers, count }
+    }
 }
 
 fn shader(path: std::path::PathBuf) -> ShaderRef {
@@ -30,7 +56,7 @@ fn shader(path: std::path::PathBuf) -> ShaderRef {
 pub struct LitMaterial {
     #[uniform(0)]
     params: LitParams,
-    #[texture(1)]
+    #[texture(1, dimension = "2d_array")]
     #[sampler(2)]
     light: Handle<Image>,
 }
@@ -49,6 +75,7 @@ struct LitParams {
     light_source_count: u32,
     light_source_spots: [Vec4; MAX_LIGHT_SOURCES],
     light_source_colors: [Vec4; MAX_LIGHT_SOURCES],
+    light_layers: LightLayers,
 }
 
 /// How a `LitMaterial` decides whether the star reaches a surface.
@@ -84,6 +111,7 @@ impl LitMaterial {
                 light_source_count: 0,
                 light_source_spots: [Vec4::ZERO; MAX_LIGHT_SOURCES],
                 light_source_colors: [Vec4::ZERO; MAX_LIGHT_SOURCES],
+                light_layers: LightLayers::default(),
             },
             light: textures.light.clone(),
         }
@@ -97,7 +125,7 @@ impl Material for LitMaterial {
 }
 
 /// Keep the shading directions on the sim's (possibly moving) star and on the light sources
-/// the light pass traced this frame.
+/// the light pass traced this frame, and the light layers on its fields.
 fn update_lit_materials(
     tick: Res<SimTick>,
     config: Res<LightConfig>,
@@ -108,6 +136,7 @@ fn update_lit_materials(
     let towards_star = (config.star_direction(*tick) * elevation.cos()).extend(elevation.sin());
     let light_source_count = frame.uniform.light_source_count;
     let LightSourceTints { spots, colors } = frame.light_source_tints;
+    let light_layers = LightLayers::of(&frame);
     // Only touch the assets when needed: changing them re-uploads their bind groups. Light
     // sources move, so with any on, that is every frame, for the handful of shared materials.
     let up_to_date = |params: &LitParams| {
@@ -115,6 +144,7 @@ fn update_lit_materials(
             && params.light_source_count == light_source_count
             && params.light_source_spots == spots
             && params.light_source_colors == colors
+            && params.light_layers == light_layers
     };
     if materials.iter().all(|(_, material)| up_to_date(&material.params)) {
         return;
@@ -124,17 +154,21 @@ fn update_lit_materials(
         material.params.light_source_count = light_source_count;
         material.params.light_source_spots = spots;
         material.params.light_source_colors = colors;
+        material.params.light_layers = light_layers;
     }
 }
 
-/// Keep the glow materials' light-source tints on the light sources traced this frame.
+/// Keep the glow materials' light-source tints on the light sources traced this frame, and
+/// their light layers on its fields.
 fn update_glow_materials(frame: Res<LightFieldFrame>, mut materials: ResMut<Assets<GlowMaterial>>) {
     let light_source_count = frame.uniform.light_source_count;
     let LightSourceTints { spots, colors } = frame.light_source_tints;
+    let light_layers = LightLayers::of(&frame);
     let up_to_date = |params: &GlowParams| {
         params.light_source_count == light_source_count
             && params.light_source_spots == spots
             && params.light_source_colors == colors
+            && params.light_layers == light_layers
     };
     if materials.iter().all(|(_, material)| up_to_date(&material.params)) {
         return;
@@ -143,6 +177,7 @@ fn update_glow_materials(frame: Res<LightFieldFrame>, mut materials: ResMut<Asse
         material.params.light_source_count = light_source_count;
         material.params.light_source_spots = spots;
         material.params.light_source_colors = colors;
+        material.params.light_layers = light_layers;
     }
 }
 
@@ -151,7 +186,7 @@ fn update_glow_materials(frame: Res<LightFieldFrame>, mut materials: ResMut<Asse
 pub struct GlowMaterial {
     #[uniform(0)]
     params: GlowParams,
-    #[texture(1)]
+    #[texture(1, dimension = "2d_array")]
     #[sampler(2)]
     light: Handle<Image>,
 }
@@ -169,6 +204,7 @@ struct GlowParams {
     light_source_count: u32,
     light_source_spots: [Vec4; MAX_LIGHT_SOURCES],
     light_source_colors: [Vec4; MAX_LIGHT_SOURCES],
+    light_layers: LightLayers,
 }
 
 impl GlowMaterial {
@@ -182,6 +218,7 @@ impl GlowMaterial {
                 light_source_count: 0,
                 light_source_spots: [Vec4::ZERO; MAX_LIGHT_SOURCES],
                 light_source_colors: [Vec4::ZERO; MAX_LIGHT_SOURCES],
+                light_layers: LightLayers::default(),
             },
             light: textures.light.clone(),
         }

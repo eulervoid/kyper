@@ -1,5 +1,5 @@
 //! Render-world side of the lighting pass: compute dispatches that run every frame
-//! before the cameras render.
+//! before the cameras render, once per field.
 
 use bevy::{
     asset::{embedded_asset, load_embedded_asset},
@@ -20,6 +20,7 @@ use bevy::{
 };
 
 use super::{FIELD_TEXELS, GpuOccluder, LightFieldFrame, LightFieldTextures, LightFieldUniform};
+use crate::camera::MAX_VIEWS;
 
 const WORKGROUP_SIZE: u32 = 8;
 /// Jump-flood steps: half the field, then halving down to one texel.
@@ -62,18 +63,26 @@ struct LightFieldPipelines {
 
 #[derive(Resource)]
 struct LightFieldBuffers {
-    uniform: UniformBuffer<LightFieldUniform>,
+    /// One per field.
+    uniforms: Vec<UniformBuffer<LightFieldUniform>>,
     occluders: StorageBuffer<Vec<GpuOccluder>>,
     vertices: StorageBuffer<Vec<Vec2>>,
     /// One per jump-flood pass, largest step first.
     jump_steps: Vec<UniformBuffer<u32>>,
 }
 
+/// The bind groups of each field's passes. The fields take turns with the height and
+/// edge-seed textures, so only the passes that read the field's uniform or write its
+/// light layer differ.
 #[derive(Resource)]
 struct LightFieldBindGroups {
-    draw_heights: BindGroup,
+    fields: Vec<FieldBindGroups>,
     seed_edges: BindGroup,
     jump_flood: Vec<BindGroup>,
+}
+
+struct FieldBindGroups {
+    draw_heights: BindGroup,
     trace_light: BindGroup,
 }
 
@@ -165,7 +174,7 @@ fn init_light_field_pipelines(
         })
         .collect();
     commands.insert_resource(LightFieldBuffers {
-        uniform: default(),
+        uniforms: (0..MAX_VIEWS).map(|_| default()).collect(),
         occluders: default(),
         vertices: default(),
         jump_steps,
@@ -179,7 +188,9 @@ fn write_light_field_buffers(
     render_queue: Res<RenderQueue>,
 ) {
     let frame = frame.into_inner();
-    buffers.uniform.set(frame.uniform.clone());
+    for (uniform, origin) in buffers.uniforms.iter_mut().zip(&frame.field_origins) {
+        uniform.set(LightFieldUniform { origin_texel: *origin, ..frame.uniform.clone() });
+    }
     // Storage buffers can't be empty; a placeholder occluder with no vertices covers nothing.
     let placeholder = GpuOccluder {
         bounds_min: Vec2::ZERO,
@@ -199,13 +210,16 @@ fn write_light_field_buffers(
     buffers.occluders.set(occluders);
     buffers.vertices.set(vertices);
     let buffers = buffers.into_inner();
-    buffers.uniform.write_buffer(&render_device, &render_queue);
+    for uniform in buffers.uniforms.iter_mut().take(frame.field_origins.len()) {
+        uniform.write_buffer(&render_device, &render_queue);
+    }
     buffers.occluders.write_buffer(&render_device, &render_queue);
     buffers.vertices.write_buffer(&render_device, &render_queue);
 }
 
 fn prepare_light_field_bind_groups(
     mut commands: Commands,
+    frame: Res<LightFieldFrame>,
     pipelines: Res<LightFieldPipelines>,
     buffers: Res<LightFieldBuffers>,
     textures: Res<LightFieldTextures>,
@@ -221,11 +235,7 @@ fn prepare_light_field_bind_groups(
     ) else {
         return;
     };
-    let (Some(uniform), Some(occluders), Some(vertices)) = (
-        buffers.uniform.binding(),
-        buffers.occluders.binding(),
-        buffers.vertices.binding(),
-    ) else {
+    let (Some(occluders), Some(vertices)) = (buffers.occluders.binding(), buffers.vertices.binding()) else {
         return;
     };
     let seeds = [&seeds_a.texture_view, &seeds_b.texture_view];
@@ -233,16 +243,6 @@ fn prepare_light_field_bind_groups(
         render_device.create_bind_group(label, &pipeline_cache.get_bind_group_layout(layout), entries)
     };
 
-    let draw_heights = bind_group(
-        "light_field_draw_heights",
-        &pipelines.draw_heights_layout,
-        &BindGroupEntries::with_indices((
-            (0, uniform.clone()),
-            (1, occluders),
-            (2, vertices),
-            (3, &heights.texture_view),
-        )),
-    );
     // Seeding writes `seeds[0]`; each jump-flood pass reads one and writes the other.
     let seed_edges = bind_group(
         "light_field_seed_edges",
@@ -265,21 +265,49 @@ fn prepare_light_field_bind_groups(
             ))
         })
         .collect();
-    let trace_light = bind_group(
-        "light_field_trace_light",
-        &pipelines.trace_light_layout,
-        &BindGroupEntries::with_indices((
-            (0, uniform),
-            (4, &heights.texture_view),
-            (5, seeds[JUMP_STEPS as usize % 2]),
-            (8, &light.texture_view),
-        )),
-    );
+    let final_seeds = seeds[JUMP_STEPS as usize % 2];
+    let fields = buffers
+        .uniforms
+        .iter()
+        .take(frame.field_origins.len())
+        .enumerate()
+        .filter_map(|(layer, uniform)| {
+            let uniform = uniform.binding()?;
+            // Each field traces into its own layer of the light texture.
+            let light_layer = light.texture.create_view(&TextureViewDescriptor {
+                label: Some("light_field_layer"),
+                dimension: Some(TextureViewDimension::D2),
+                base_array_layer: layer as u32,
+                array_layer_count: Some(1),
+                ..default()
+            });
+            let draw_heights = bind_group(
+                "light_field_draw_heights",
+                &pipelines.draw_heights_layout,
+                &BindGroupEntries::with_indices((
+                    (0, uniform.clone()),
+                    (1, occluders.clone()),
+                    (2, vertices.clone()),
+                    (3, &heights.texture_view),
+                )),
+            );
+            let trace_light = bind_group(
+                "light_field_trace_light",
+                &pipelines.trace_light_layout,
+                &BindGroupEntries::with_indices((
+                    (0, uniform),
+                    (4, &heights.texture_view),
+                    (5, final_seeds),
+                    (8, &light_layer),
+                )),
+            );
+            Some(FieldBindGroups { draw_heights, trace_light })
+        })
+        .collect();
     commands.insert_resource(LightFieldBindGroups {
-        draw_heights,
+        fields,
         seed_edges,
         jump_flood,
-        trace_light,
     });
 }
 
@@ -315,12 +343,14 @@ fn trace_light_field(
             pass.set_bind_group(0, bind_group, &[]);
             pass.dispatch_workgroups(workgroups, workgroups, 1);
         };
-        dispatch(draw_heights, &bind_groups.draw_heights);
-        dispatch(seed_edges, &bind_groups.seed_edges);
-        for bind_group in &bind_groups.jump_flood {
-            dispatch(jump_flood, bind_group);
+        for field in &bind_groups.fields {
+            dispatch(draw_heights, &field.draw_heights);
+            dispatch(seed_edges, &bind_groups.seed_edges);
+            for bind_group in &bind_groups.jump_flood {
+                dispatch(jump_flood, bind_group);
+            }
+            dispatch(trace_light, &field.trace_light);
         }
-        dispatch(trace_light, &bind_groups.trace_light);
     }
     time_span.end(render_context.command_encoder());
 }

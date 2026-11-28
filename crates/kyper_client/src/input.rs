@@ -1,7 +1,7 @@
 //! Maps devices (gamepad, keyboard & mouse) to the simulation's `ShipInput`.
 //!
 //! One `PlayerController` entity per local player. It owns the input context and points
-//! at the ship it drives and the camera it looks through (needed for mouse aiming).
+//! at the ship it drives and the camera of its view (needed for mouse aiming).
 //! Each controller listens only to its player's [`InputDevice`]: a gamepad player
 //! ignores the keyboard and mouse, a keyboard & mouse player ignores the gamepads.
 

@@ -1,5 +1,5 @@
 //! Debug tooling. F1: world inspector, F2: tuning, F3: physics gizmos, F4: reveal all
-//! (see `render`).
+//! (see `render`), F5: the sim's light test (to check the rendered lighting against it).
 //!
 //! `KYPER_SCREENSHOT=<file.png>` saves a screenshot after a few seconds and exits
 //! (to check visuals without looking at the window).
@@ -8,7 +8,13 @@ use avian2d::prelude::*;
 use bevy::{input::common_conditions::input_toggle_active, prelude::*};
 use bevy_egui::EguiPlugin;
 use bevy_inspector_egui::quick::{ResourceInspectorPlugin, WorldInspectorPlugin};
-use kyper_sim::{asteroid::AsteroidFieldConfig, prelude::*};
+use kyper_sim::{
+    asteroid::AsteroidFieldConfig,
+    light::{ShipLight, blocked_by_asteroid, in_star_shadow},
+    prelude::*,
+};
+
+use crate::camera::FollowCamera;
 
 pub fn plugin(app: &mut App) {
     app.add_plugins((
@@ -26,12 +32,18 @@ pub fn plugin(app: &mut App) {
             .run_if(input_toggle_active(false, KeyCode::F2)),
         ResourceInspectorPlugin::<CanisterConfig>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),
+        ResourceInspectorPlugin::<LightConfig>::default()
+            .run_if(input_toggle_active(false, KeyCode::F2)),
         PhysicsDebugPlugin,
     ))
     .add_systems(Startup, |mut store: ResMut<GizmoConfigStore>| {
         store.config_mut::<PhysicsGizmos>().0.enabled = false;
     })
-    .add_systems(Update, (toggle_physics_gizmos, log_gamepads, screenshot_and_exit));
+    .add_systems(Update, (toggle_physics_gizmos, log_gamepads, screenshot_and_exit))
+    .add_systems(
+        Update,
+        draw_light_test.run_if(input_toggle_active(false, KeyCode::F5)),
+    );
 }
 
 /// Logs gamepad connections and (throttled) raw input, to diagnose controller issues.
@@ -91,5 +103,54 @@ fn screenshot_and_exit(
     // Fallback; normally the app exits once the screenshot is saved.
     if elapsed > secs + 20.0 {
         exit.write(AppExit::Success);
+    }
+}
+
+/// Spacing (m) of the points the light test samples.
+const LIGHT_TEST_SPACING: f32 = 0.5;
+/// Half-size (m) of the square around the camera the light test covers.
+const LIGHT_TEST_REACH: f32 = 24.0;
+
+/// Marks points in the plane that the sim considers dark (neither star nor ship light
+/// reaches them), using the sim's own tests. Rendered shadows should line up with them,
+/// except that the renderer leaves out lights of ships the local player can't see.
+fn draw_light_test(
+    mut gizmos: Gizmos,
+    tick: Res<SimTick>,
+    config: Res<LightConfig>,
+    spatial: SpatialQuery,
+    asteroids: Query<&AsteroidShape>,
+    camera: Single<&Transform, With<FollowCamera>>,
+    ships: Query<(&Transform, &Turret, &ShipInput), (With<Ship>, Without<ShipInactive>)>,
+) {
+    let star = Dir2::new(config.star_direction(*tick)).unwrap_or(Dir2::X);
+    let lights: Vec<ShipLight> = ships
+        .iter()
+        .filter(|(.., input)| input.lights)
+        .map(|(transform, turret, _)| ShipLight {
+            position: transform.translation.truncate(),
+            direction: turret.direction(),
+        })
+        .collect();
+    let center = (camera.translation.truncate() / LIGHT_TEST_SPACING).round() * LIGHT_TEST_SPACING;
+    let steps = (LIGHT_TEST_REACH / LIGHT_TEST_SPACING) as i32;
+    for y in -steps..=steps {
+        for x in -steps..=steps {
+            let point = center + Vec2::new(x as f32, y as f32) * LIGHT_TEST_SPACING;
+            // Rock tops aren't in the plane; the sim never tests points there.
+            let intersections = spatial.point_intersections(point, &SpatialQueryFilter::default());
+            if intersections.iter().any(|entity| asteroids.contains(*entity)) {
+                continue;
+            }
+            let lit = !in_star_shadow(&spatial, &asteroids, &config, star, point, Entity::PLACEHOLDER)
+                || lights.iter().any(|light| {
+                    light.covers(&config, point)
+                        && !blocked_by_asteroid(&spatial, &asteroids, light.position, point, Entity::PLACEHOLDER)
+                });
+            if !lit {
+                let mark = point.extend(0.45);
+                gizmos.line(mark - Vec3::X * 0.08, mark + Vec3::X * 0.08, Color::srgb(1.0, 0.2, 0.2));
+            }
+        }
     }
 }

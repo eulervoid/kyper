@@ -5,7 +5,12 @@
 //! Each controller listens only to its player's [`InputDevice`]: a gamepad player
 //! ignores the keyboard and mouse, a keyboard & mouse player ignores the gamepads.
 
-use bevy::{ecs::system::SystemParam, prelude::*, window::PrimaryWindow};
+use bevy::{
+    ecs::system::SystemParam,
+    input::{keyboard::KeyboardFocusLost, InputSystems},
+    prelude::*,
+    window::PrimaryWindow,
+};
 use bevy_enhanced_input::prelude::*;
 use kyper_sim::prelude::*;
 
@@ -97,9 +102,24 @@ pub fn plugin(app: &mut App) {
             PreUpdate,
             (
                 keep_own_device_bindings.before(EnhancedInputSystems::Update),
+                release_mouse_buttons_on_focus_lost
+                    .after(InputSystems)
+                    .before(EnhancedInputSystems::Update),
                 write_ship_input.after(EnhancedInputSystems::Apply),
             ),
         );
+}
+
+/// Releases held mouse buttons when the app loses keyboard focus. Bevy does this for keys
+/// but not mouse buttons, so a button released outside the window stays held (and keeps
+/// fire or the beam going) until the next click.
+fn release_mouse_buttons_on_focus_lost(
+    mut focus_lost: MessageReader<KeyboardFocusLost>,
+    mut mouse_buttons: ResMut<ButtonInput<MouseButton>>,
+) {
+    if focus_lost.read().count() > 0 {
+        mouse_buttons.release_all();
+    }
 }
 
 /// BEI component that limits a context to the device's gamepad (or none).
@@ -361,4 +381,77 @@ fn cursor_on_plane(
     let ray = camera.viewport_to_world(camera_tf, cursor).ok()?;
     let distance = ray.intersect_plane(Vec3::ZERO, InfinitePlane3d::new(Vec3::Z))?;
     Some(ray.get_point(distance).truncate())
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::input::{
+        gamepad::{GamepadConnection, GamepadConnectionEvent, RawGamepadButtonChangedEvent, RawGamepadEvent},
+        mouse::MouseButtonInput,
+        ButtonState, InputPlugin,
+    };
+
+    use super::*;
+
+    /// An app with a local player of `device` driving a ship; returns the ship.
+    fn app_with_player(device: impl FnOnce(&mut App) -> InputDevice) -> (App, Entity) {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), bevy::scene::ScenePlugin, InputPlugin, plugin));
+        app.finish();
+        let device = device(&mut app);
+        let world = app.world_mut();
+        let ship = world.spawn((ShipInput::default(), GlobalTransform::default())).id();
+        let camera = world.spawn_empty().id();
+        let mut commands = world.commands();
+        spawn_local_controller(&mut commands, device, ship, camera);
+        world.flush();
+        app.update();
+        (app, ship)
+    }
+
+    fn connect_gamepad(app: &mut App) -> InputDevice {
+        let gamepad = app.world_mut().spawn_empty().id();
+        app.world_mut().write_message(GamepadConnectionEvent::new(
+            gamepad,
+            GamepadConnection::Connected { name: "test".into(), vendor_id: None, product_id: None },
+        ));
+        InputDevice::Gamepad(gamepad)
+    }
+
+    fn input(app: &App, ship: Entity) -> ShipInput {
+        *app.world().get::<ShipInput>(ship).unwrap()
+    }
+
+    fn set_trigger(app: &mut App, gamepad: Entity, button: GamepadButton, value: f32) {
+        app.world_mut()
+            .write_message(RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(gamepad, button, value)));
+        app.update();
+    }
+
+    #[test]
+    fn trigger_release_stops_fire_and_beam() {
+        let (mut app, ship) = app_with_player(connect_gamepad);
+        let gamepad = app.world_mut().query_filtered::<Entity, With<Gamepad>>().single(app.world()).unwrap();
+        set_trigger(&mut app, gamepad, GamepadButton::RightTrigger2, 1.0);
+        set_trigger(&mut app, gamepad, GamepadButton::LeftTrigger2, 1.0);
+        assert!(input(&app, ship).fire && input(&app, ship).beam);
+        set_trigger(&mut app, gamepad, GamepadButton::RightTrigger2, 0.0);
+        set_trigger(&mut app, gamepad, GamepadButton::LeftTrigger2, 0.0);
+        assert!(!input(&app, ship).fire && !input(&app, ship).beam);
+    }
+
+    #[test]
+    fn losing_focus_releases_mouse_buttons() {
+        let (mut app, ship) = app_with_player(|_| InputDevice::KeyboardMouse);
+        let window = Entity::PLACEHOLDER;
+        for button in [MouseButton::Left, MouseButton::Right] {
+            app.world_mut()
+                .write_message(MouseButtonInput { button, state: ButtonState::Pressed, window });
+        }
+        app.update();
+        assert!(input(&app, ship).fire && input(&app, ship).beam);
+        app.world_mut().write_message(KeyboardFocusLost);
+        app.update();
+        assert!(!input(&app, ship).fire && !input(&app, ship).beam);
+    }
 }

@@ -25,7 +25,7 @@ fn shader(path: std::path::PathBuf) -> ShaderRef {
 }
 
 /// Solid meshes (asteroids, ships, canisters): shaded by their normals, lit by the star
-/// and ship lights where the light texture says so.
+/// and light sources where the light texture says so.
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 pub struct LitMaterial {
     #[uniform(0)]
@@ -97,18 +97,18 @@ struct GlowParams {
     unlit_color: LinearRgba,
     /// Added where the star reaches (a hard shadow edge with soft trails).
     star_color: LinearRgba,
-    /// Added where ship lights reach.
-    ship_light_color: LinearRgba,
+    /// Added where light sources (ships, sentries) reach.
+    light_source_color: LinearRgba,
     field_size: f32,
 }
 
 impl GlowMaterial {
-    pub fn new(textures: &LightFieldTextures, unlit_color: Color, star_color: Color, ship_light_color: Color) -> Self {
+    pub fn new(textures: &LightFieldTextures, unlit_color: Color, star_color: Color, light_source_color: Color) -> Self {
         Self {
             params: GlowParams {
                 unlit_color: unlit_color.to_linear(),
                 star_color: star_color.to_linear(),
-                ship_light_color: ship_light_color.to_linear(),
+                light_source_color: light_source_color.to_linear(),
                 field_size: FIELD_SIZE,
             },
             light: textures.light.clone(),

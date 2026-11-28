@@ -7,7 +7,8 @@
 //! 3. Each texel marches towards the star, stepping by the distance field. The ray rises
 //!    at `tan(elevation)`, and the texel is in shadow where an occluder is above the ray: the
 //!    sim's shadow test. A few deeper start heights give soft, volume-like trails.
-//! 4. Ship light pools and headlight cones are marched in the plane; any occluder blocks them.
+//! 4. Light sources (ship lights, sentry searchlights) are marched in the plane, each a pool
+//!    plus a cone; any occluder blocks them.
 //!
 //! The field is a square of texels around the camera, snapped to whole texels. The light
 //! texture is addressed toroidally (world texel modulo the field size), so materials
@@ -40,8 +41,8 @@ pub const TEXEL_SIZE: f32 = 0.125;
 /// World size (m) of the field. Covers a 16:9 view from the follow camera plus a margin
 /// longer than the longest star shadow, so occluders just off screen still cast.
 pub const FIELD_SIZE: f32 = FIELD_TEXELS as f32 * TEXEL_SIZE;
-/// Ship lights beyond this many are not drawn.
-const MAX_SHIP_LIGHTS: usize = 16;
+/// Light sources beyond this many are not drawn.
+const MAX_LIGHT_SOURCES: usize = 24;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<LightFieldTextures>()
@@ -66,7 +67,7 @@ pub struct LightFieldTextures {
     edge_seeds: [Handle<Image>; 2],
     /// Light reaching each texel, addressed toroidally by world position:
     /// r = star (hard, the sim's test), g = star (soft, averaged over the dust depths),
-    /// b = ship lights.
+    /// b = light sources.
     pub light: Handle<Image>,
 }
 
@@ -124,12 +125,11 @@ struct LightFieldUniform {
     tan_elevation: f32,
     /// Half-height of the tallest possible occluder: no shadow ray needs to rise above it.
     max_half_height: f32,
-    ship_light_radius: f32,
-    headlight_range: f32,
-    headlight_half_angle: f32,
-    ship_light_count: u32,
-    /// Per light: xy = position, zw = headlight direction.
-    ship_lights: [Vec4; MAX_SHIP_LIGHTS],
+    light_source_count: u32,
+    /// Per light: xy = position, zw = cone direction.
+    light_source_poses: [Vec4; MAX_LIGHT_SOURCES],
+    /// Per light: x = pool radius, y = cone range, z = cone half angle.
+    light_source_shapes: [Vec4; MAX_LIGHT_SOURCES],
 }
 
 #[derive(ShaderType, Clone, Copy)]
@@ -141,14 +141,14 @@ struct GpuOccluder {
     vertex_count: u32,
 }
 
-/// Follow the camera, and collect the occluders and ship lights the field covers. Uses the
+/// Follow the camera, and collect the occluders and light sources the field covers. Uses the
 /// interpolated transforms, so shadows stay glued to the meshes.
 fn update_light_field_frame(
     tick: Res<SimTick>,
     config: Res<LightConfig>,
     camera: Option<Single<&GlobalTransform, With<FollowCamera>>>,
     occluders: Query<(&GlobalTransform, &Occluder)>,
-    ships: Query<(&GlobalTransform, &Turret, &ShipInput, &Visibility), (With<Ship>, Without<ShipInactive>)>,
+    light_sources: Query<(&GlobalTransform, &LightSource, &Visibility)>,
     mut frame: ResMut<LightFieldFrame>,
 ) {
     let Some(camera) = camera else { return };
@@ -181,16 +181,18 @@ fn update_light_field_frame(
         });
     }
 
-    // Lights of ships the local player can't see aren't drawn: a glow must not reveal them.
-    let mut ship_lights = [Vec4::ZERO; MAX_SHIP_LIGHTS];
-    let mut ship_light_count = 0;
-    let lit_ships = ships
-        .iter()
-        .filter(|(_, _, input, visibility)| input.lights && **visibility != Visibility::Hidden);
-    for ((transform, turret, ..), slot) in lit_ships.zip(&mut ship_lights) {
-        let direction = turret.direction();
-        *slot = transform.translation().truncate().extend(direction.x).extend(direction.y);
-        ship_light_count += 1;
+    // Lights of things the local player can't see aren't drawn: a glow must not reveal them.
+    let mut light_source_poses = [Vec4::ZERO; MAX_LIGHT_SOURCES];
+    let mut light_source_shapes = [Vec4::ZERO; MAX_LIGHT_SOURCES];
+    let mut light_source_count = 0;
+    let shown = light_sources.iter().filter(|(.., visibility)| **visibility != Visibility::Hidden);
+    for ((transform, light, _), (pose, shape)) in
+        shown.zip(light_source_poses.iter_mut().zip(&mut light_source_shapes))
+    {
+        let direction = light.cone_direction;
+        *pose = transform.translation().truncate().extend(direction.x).extend(direction.y);
+        *shape = Vec4::new(light.pool_radius, light.cone_range, light.cone_half_angle, 0.0);
+        light_source_count += 1;
     }
 
     frame.uniform = LightFieldUniform {
@@ -200,10 +202,8 @@ fn update_light_field_frame(
         star_direction: config.star_direction(*tick),
         tan_elevation: config.star_elevation.tan(),
         max_half_height: Occluder::MAX_HEIGHT * 0.5,
-        ship_light_radius: config.ship_light_radius,
-        headlight_range: config.headlight_range,
-        headlight_half_angle: config.headlight_half_angle,
-        ship_light_count,
-        ship_lights,
+        light_source_count,
+        light_source_poses,
+        light_source_shapes,
     };
 }

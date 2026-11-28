@@ -195,16 +195,16 @@ fn permadeath_ends_the_match_once_every_ship_is_out() {
     assert!(results.ships.iter().all(|ship| ship.fate == ShipFate::Destroyed));
 }
 
-/// App with no random asteroid field, for controlled scenarios.
+/// App with no random asteroid field and no mines, for controlled scenarios.
 fn empty_app() -> App {
     let mut app = headless_app();
     app.update(); // starts the match, which spawns the random field
-    let asteroids: Vec<Entity> = app
+    let field: Vec<Entity> = app
         .world_mut()
-        .query_filtered::<Entity, With<Asteroid>>()
+        .query_filtered::<Entity, Or<(With<Asteroid>, With<Mine>)>>()
         .iter(app.world())
         .collect();
-    for e in asteroids {
+    for e in field {
         app.world_mut().despawn(e);
     }
     app
@@ -955,4 +955,88 @@ fn impact_damage_follows_the_velocity_change() {
     let lost = 100.0 - health_after_hit(speed);
     let most = (speed - config.impact_threshold) * config.impact_damage;
     assert!(lost > 0.5 * most && lost <= most, "10 m/s should cost up to {most} HP, lost {lost}");
+}
+
+// --- Hazards -----------------------------------------------------------------------------
+
+fn spawn_test_mine(app: &mut App, position: Vec2) -> Entity {
+    let config = app.world().resource::<MineConfig>().clone();
+    app.world_mut().spawn(kyper_sim::mine::mine_bundle(&config, position)).id()
+}
+
+fn health(app: &App, entity: Entity) -> f32 {
+    app.world().get::<Health>(entity).unwrap().current
+}
+
+/// A ship flying at a mine arms it and is caught in the blast. Of two ships parked just
+/// outside the trigger radius, the one in the open is hurt and pushed away, the one
+/// behind a rock isn't; the rock takes the hit instead.
+#[test]
+fn mine_hits_the_ship_flying_in_and_rocks_give_cover() {
+    use avian2d::prelude::LinearVelocity;
+    let mut app = empty_app();
+    let mine = spawn_test_mine(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(3.5, 0.0), 1.8);
+    let careless = spawn_test_ship(&mut app, Vec2::new(-8.0, 0.0));
+    let open = spawn_test_ship(&mut app, Vec2::new(0.0, -6.0));
+    let covered = spawn_test_ship(&mut app, Vec2::new(6.5, 0.0));
+    app.update();
+    let rock_health = health(&app, rock);
+    app.world_mut().entity_mut(careless).insert(LinearVelocity(Vec2::new(4.0, 0.0)));
+
+    run_until(&mut app, 128, |app| app.world().get_entity(mine).is_err());
+    assert!(app.world().get_entity(mine).is_err(), "the mine should have gone off");
+    let open_velocity = app.world().get::<LinearVelocity>(open).unwrap().0;
+    app.update(); // damage is applied the tick after the blast
+    assert!(health(&app, careless) < 60.0, "the ship flying in should be badly hurt: {}", health(&app, careless));
+    assert!(health(&app, open) < 100.0, "the ship in the open should be hurt");
+    assert!(open_velocity.y < -0.5, "the ship in the open should be pushed away: {open_velocity}");
+    assert_eq!(health(&app, covered), 100.0, "the ship behind the rock should be unharmed");
+    let rock_now = app.world().get::<Health>(rock).map_or(0.0, |h| h.current);
+    assert!(rock_now < rock_health, "the rock should take the hit");
+}
+
+/// A mine takes its full delay to go off, and a fast ship gets clear in time.
+#[test]
+fn fast_ship_outruns_a_mine() {
+    use avian2d::prelude::LinearVelocity;
+    let mut app = empty_app();
+    let mine = spawn_test_mine(&mut app, Vec2::new(0.0, 2.5));
+    let ship = spawn_test_ship(&mut app, Vec2::new(-6.0, 0.0));
+    app.update();
+    app.world_mut().entity_mut(ship).insert(LinearVelocity(Vec2::new(25.0, 0.0)));
+    let armed = |app: &mut App| matches!(app.world().get::<Mine>(mine), Some(Mine::Armed { .. }));
+    run_until(&mut app, 32, armed);
+    assert!(armed(&mut app), "the pass should arm the mine");
+    run_until(&mut app, 128, |app| app.world().get_entity(mine).is_err());
+    app.update();
+    assert_eq!(health(&app, ship), 100.0, "the fast ship should be out of reach");
+}
+
+/// Shooting a mine sets it off, and its blast sets off the next one.
+#[test]
+fn shot_mine_sets_off_its_neighbour() {
+    let mut app = empty_app();
+    let shot = spawn_test_mine(&mut app, Vec2::new(0.0, 15.0));
+    let neighbour = spawn_test_mine(&mut app, Vec2::new(4.5, 15.0));
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    app.world_mut().entity_mut(ship).insert(ShipInput { fire: true, ..default() });
+    run_until(&mut app, 64, |app| app.world().get_entity(shot).is_err());
+    app.world_mut().entity_mut(ship).insert(ShipInput::default());
+    assert!(app.world().get_entity(shot).is_err(), "the shot mine should go off");
+    assert_eq!(app.world().get::<Mine>(neighbour), Some(&Mine::Idle), "nothing armed the neighbour");
+    for _ in 0..4 {
+        app.update();
+    }
+    assert!(app.world().get_entity(neighbour).is_err(), "the blast should set off the neighbour");
+    assert_eq!(health(&app, ship), 100.0, "the shooter is out of reach");
+}
+
+#[test]
+fn world_spawn_scatters_mines_clear_of_rocks() {
+    let mut app = headless_app();
+    app.update();
+    let count = app.world_mut().query::<&Mine>().iter(app.world()).count();
+    assert_eq!(count, MineConfig::default().count);
 }

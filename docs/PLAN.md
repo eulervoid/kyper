@@ -178,6 +178,13 @@ Implemented in `kyper_sim/src/transport.rs`. Replaces the black holes of Milesto
 - HUD: evac status (ready, calling, inbound, waiting, enemy evac). Arrows next to the ship point to every transport (orange: yours, red: someone else's).
 - Not yet: other players docking with someone else's transport, cancelling a call.
 
+### 6.6 Hazards
+Things that belong to nobody and threaten every ship. They are physics bodies the tractor beam can grab, so players can turn them against each other.
+
+- **Explosion** (`kyper_sim/src/explosion.rs`, shared by all hazards): area damage plus an outward impulse, both falling off linearly to zero at the blast radius. Distance is measured to the nearest point of each body, so a big rock is hit where the blast reaches it. Asteroids block the blast, so rocks are cover. Anything with health takes damage, asteroids included (they split). An explosion is a short-lived entity, not a message, so it replicates and the client shows it from replicated state. It lights itself up, so anyone with line of sight sees it (§7.3).
+- **Mine** (`kyper_sim/src/mine.rs`): 24 small dynamic bodies scattered through the field when a match starts, clear of rocks and of each other. An active ship within 4 m arms one. It blinks for 0.6 s, then explodes (7 m, 70 damage at the centre), so a fast ship gets through and a careless one doesn't. It has 5 health: one shot sets it off, and its blast sets off the mines next to it. Mines follow the visibility rule (§7.3).
+- Later: seekers, volatile rocks.
+
 ---
 
 ## 7. Light, Shadow & Visibility
@@ -200,7 +207,7 @@ Ship B is visible to observer A if any of these holds:
 1. B is **lit** by any light **and** A has **line of sight** to B (fog of war: asteroids block vision), or
 2. B is within A's small **close-range sensor radius**.
 
-Actions that reveal you (temporarily or while active): firing, strong thrust, using the tractor beam, and your own lights. Holding the beacon exposes the ship while it charges. Firing, thrust above 80% and the beam each expose the ship for 1 s. Sensor radius: 8 m. Ships and canisters follow the rule; asteroids, crystals and transports are always visible.
+Actions that reveal you (temporarily or while active): firing, strong thrust, using the tractor beam, and your own lights. Holding the beacon exposes the ship while it charges. Firing, thrust above 80% and the beam each expose the ship for 1 s. Sensor radius: 8 m. Ships, canisters, mines and explosions follow the rule (an explosion is lit by its own flash, so line of sight is enough); asteroids, crystals and transports are always visible.
 
 ### 7.4 Rendering
 - Space look: black background, tiny parallax stars, faint nebula noise, and a very faint unlit grid. Lit space shows as a faint dust glow; shadows stay dark. Ships, pickups and projectiles cast no shadows (they don't in the sim either).

@@ -19,11 +19,13 @@ pub mod asteroid_model;
 pub mod beam;
 pub mod canister;
 pub mod crystal;
+pub mod explosion;
 pub mod geometry;
 pub mod health;
 pub mod input;
 pub mod light;
 pub mod match_loop;
+pub mod mine;
 pub mod rng;
 pub mod ship;
 pub mod transport;
@@ -40,11 +42,13 @@ pub mod prelude {
     pub use crate::beam::{BeamConfig, TractorBeam};
     pub use crate::canister::{Canister, CanisterConfig, CanisterState};
     pub use crate::crystal::{Cargo, CrystalConfig, CrystalDeposit, CrystalPickup};
+    pub use crate::explosion::{Blast, Explosion};
     pub use crate::health::{DamageFactor, Health};
     pub use crate::weapon::{Projectile, WeaponConfig};
     pub use crate::input::ShipInput;
     pub use crate::light::{Exposure, LightConfig, Observable, Sight};
     pub use crate::match_loop::{DeathRule, MatchResults, MatchSettings, MatchState, RunningMatch, ShipFate, ShipResult};
+    pub use crate::mine::{Mine, MineConfig};
     pub use crate::rng::SimRng;
     pub use crate::ship::{Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
     pub use crate::transport::{Banked, BeaconCharge, Transport, TransportConfig, TransportState};
@@ -169,6 +173,8 @@ impl Plugin for SimPlugin {
             crystal::plugin,
             canister::plugin,
             transport::plugin,
+            mine::plugin,
+            explosion::plugin,
             light::plugin,
             ai::plugin,
             arena::plugin,

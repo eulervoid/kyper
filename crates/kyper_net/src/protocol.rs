@@ -86,6 +86,9 @@ impl Plugin for ProtocolPlugin {
             .with_rollback_condition(|a: &Canister, b: &Canister| {
                 a.state != b.state || (a.units - b.units).abs() > 0.5
             });
+        app.component::<Mine>().replicate().predict();
+        // Spawned and applied by the server only; clients just show it.
+        app.component::<Explosion>().replicate();
         // Position, Rotation, LinearVelocity, AngularVelocity: LightyearAvianPlugin.
     }
 }

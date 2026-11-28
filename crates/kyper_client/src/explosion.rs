@@ -1,4 +1,4 @@
-//! Explosions where ships are destroyed and where the sim's `Explosion`s (mines) go off:
+//! Explosions where ships are destroyed and where the sim's `Explosion`s (mines, seekers) go off:
 //! a bright flash and a spray of glowing shards that fade out. Presentation only.
 //!
 //! Triggered by replicated state (`ShipInactive::Destroyed` being added, `Explosion`
@@ -97,7 +97,7 @@ fn explode_destroyed_ship(
     spawn_effect(&mut commands, &assets, &textures, &mut materials, at, SHIP_FLASH_RADIUS, seed);
 }
 
-/// Sim explosions (mines) once the viewed ship sees them: they light themselves up, so
+/// Sim explosions (mines, seekers) once the viewed ship sees them: they light themselves up, so
 /// that is anyone with line of sight (PLAN §7.3). A blast behind a rock stays unseen.
 fn show_sim_explosions(
     explosions: Query<(Entity, &Explosion, &Position), Without<Shown>>,

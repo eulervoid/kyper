@@ -15,7 +15,7 @@ use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
 use crate::input::{PreviousShipInput, ShipInput};
-use crate::ship::{Ship, ShipInactive};
+use crate::ship::{Ship, ShipInactive, Turret};
 use crate::SimSet;
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -99,7 +99,10 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<BeamConfig>()
         .add_systems(
             FixedUpdate,
-            (update_beam_state, apply_beam_forces).chain().in_set(SimSet::Control),
+            (update_beam_state, apply_beam_forces)
+                .chain()
+                .in_set(SimSet::Control)
+                .after(crate::ship::turn_turrets),
         );
 }
 
@@ -109,18 +112,19 @@ fn update_beam_state(
     time: Res<Time>,
     spatial: SpatialQuery,
     mut ships: Query<
-        (Entity, &ShipInput, &PreviousShipInput, &mut TractorBeam, &Position, &Rotation, Has<ShipInactive>),
+        (Entity, &ShipInput, &PreviousShipInput, &mut TractorBeam, &Position, &Turret, Has<ShipInactive>),
         With<Ship>,
     >,
     bodies: Query<(&RigidBody, &Position, &Rotation)>,
 ) {
     let dt = time.delta_secs();
-    for (ship, input, prev, mut beam, ship_pos, ship_rot, destroyed) in &mut ships {
+    for (ship, input, prev, mut beam, ship_pos, turret, destroyed) in &mut ships {
         if destroyed || !input.beam {
             beam.set_if_neq(TractorBeam::Idle);
             continue;
         }
-        let aim = if input.aim != Vec2::ZERO { input.aim } else { *ship_rot * Vec2::Y };
+        // The beam emitter sits on the turret.
+        let aim = turret.direction();
         let just_pressed = !prev.0.beam;
         let filter = SpatialQueryFilter::from_excluded_entities([ship]);
 

@@ -12,7 +12,7 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
-use kyper_sim::{arena::ArenaConfig, prelude::*, ship::SHIP_HULL};
+use kyper_sim::{arena::ArenaConfig, prelude::*};
 
 const CRYSTAL_COLOR: Color = Color::srgb(0.4, 1.0, 0.8);
 
@@ -24,6 +24,17 @@ const GRID_Z: f32 = -0.3;
 const DUST_LAYERS: [f32; 4] = [-0.35, -1.0, -1.8, -2.8];
 /// Height of ship lights above the plane.
 const SHIP_LIGHT_Z: f32 = 0.6;
+/// Ship model: hull thickness, and the turret sitting on top of it.
+const HULL_HEIGHT: f32 = 0.4;
+const TURRET_Z: f32 = 0.3;
+/// Arrowhead outline inside the hull collider (`SHIP_HULL`), notched at the back where
+/// the engine glows.
+const HULL_OUTLINE: [Vec2; 4] = [
+    Vec2::new(0.0, 1.0),
+    Vec2::new(-0.7, -0.7),
+    Vec2::new(0.0, -0.35),
+    Vec2::new(0.7, -0.7),
+];
 
 use crate::LocalShip;
 
@@ -58,6 +69,7 @@ pub fn plugin(app: &mut App) {
                 draw_reference,
                 follow_grid,
                 add_ship_visuals,
+                orient_turrets,
                 orient_star,
                 switch_ship_lights,
                 toggle_reveal_all,
@@ -346,11 +358,13 @@ fn apply_sight(
 struct ShipLamp;
 
 fn switch_ship_lights(
-    ships: Query<(&ShipInput, &Children), With<Ship>>,
+    ships: Query<(Entity, &ShipInput), With<Ship>>,
+    children: Query<&Children>,
     mut lamps: Query<&mut Visibility, With<ShipLamp>>,
 ) {
-    for (input, children) in &ships {
-        for child in children.iter() {
+    for (ship, input) in &ships {
+        // The headlight sits on the turret, a grandchild of the ship.
+        for child in children.iter_descendants(ship) {
             if let Ok(mut visibility) = lamps.get_mut(child) {
                 visibility.set_if_neq(if input.lights {
                     Visibility::Inherited
@@ -642,6 +656,10 @@ fn draw_beams(
     }
 }
 
+/// The turret model; turned from the sim's [`Turret`] angle.
+#[derive(Component)]
+struct TurretModel;
+
 /// A system rather than an `Add<Ship>` observer: the colour depends on `LocalShip`,
 /// which is inserted after the ship is spawned.
 fn add_ship_visuals(
@@ -657,16 +675,48 @@ fn add_ship_visuals(
         } else {
             Color::srgb(1.0, 0.4, 0.3)
         };
+        let turret_color = color.mix(&Color::WHITE, 0.45);
+        let turret_material = materials.add(StandardMaterial {
+            base_color: turret_color,
+            emissive: turret_color.to_linear() * 0.3,
+            ..default()
+        });
+        let barrel_outline = [
+            Vec2::new(-0.07, 0.0),
+            Vec2::new(0.07, 0.0),
+            Vec2::new(0.07, 0.95),
+            Vec2::new(-0.07, 0.95),
+        ];
+        let turret_outline: Vec<Vec2> = (0..8)
+            .map(|i| Vec2::from_angle(i as f32 * std::f32::consts::TAU / 8.0) * 0.3)
+            .collect();
+        let engine_outline = [
+            Vec2::new(-0.4, -0.6),
+            Vec2::new(0.0, -0.7),
+            Vec2::new(0.4, -0.6),
+            Vec2::new(0.0, -0.4),
+        ];
+        // Ships don't block light in the sim, so no part of them casts a shadow here either.
         commands.entity(ship).insert((
-            // Ships don't block light in the sim, so they cast no shadow here either.
             NotShadowCaster,
-            Mesh3d(meshes.add(extruded_polygon(&SHIP_HULL, 0.5))),
+            Mesh3d(meshes.add(extruded_polygon(&HULL_OUTLINE, HULL_HEIGHT))),
             MeshMaterial3d(materials.add(StandardMaterial {
                 base_color: color,
                 emissive: color.to_linear() * 0.3,
                 ..default()
             })),
             children![
+                (
+                    Name::new("Engine glow"),
+                    NotShadowCaster,
+                    Mesh3d(meshes.add(extruded_polygon(&engine_outline, HULL_HEIGHT * 0.6))),
+                    MeshMaterial3d(materials.add(StandardMaterial {
+                        base_color: Color::WHITE,
+                        emissive: color.mix(&Color::WHITE, 0.3).to_linear() * 12.0,
+                        ..default()
+                    })),
+                    Transform::default(),
+                ),
                 (
                     Name::new("Light pool"),
                     ShipLamp,
@@ -680,22 +730,52 @@ fn add_ship_visuals(
                     Transform::from_xyz(0.0, 0.0, SHIP_LIGHT_Z),
                 ),
                 (
-                    Name::new("Headlight"),
-                    ShipLamp,
-                    SpotLight {
-                        intensity: 8_000_000.0,
-                        range: light_config.headlight_range * 1.2,
-                        outer_angle: light_config.headlight_half_angle,
-                        inner_angle: light_config.headlight_half_angle * 0.7,
-                        shadow_maps_enabled: true,
-                        ..default()
-                    },
-                    // Forward (+Y), tilted slightly down so it lights the ground.
-                    Transform::from_xyz(0.0, 0.8, SHIP_LIGHT_Z)
-                        .looking_to(Vec3::new(0.0, 1.0, -0.06), Vec3::Z),
+                    Name::new("Turret"),
+                    TurretModel,
+                    NotShadowCaster,
+                    Mesh3d(meshes.add(extruded_polygon(&turret_outline, 0.2))),
+                    MeshMaterial3d(turret_material.clone()),
+                    Transform::from_xyz(0.0, 0.0, TURRET_Z),
+                    children![
+                        (
+                            Name::new("Barrel"),
+                            NotShadowCaster,
+                            Mesh3d(meshes.add(extruded_polygon(&barrel_outline, 0.12))),
+                            MeshMaterial3d(turret_material),
+                            Transform::default(),
+                        ),
+                        (
+                            Name::new("Headlight"),
+                            ShipLamp,
+                            SpotLight {
+                                intensity: 8_000_000.0,
+                                range: light_config.headlight_range * 1.2,
+                                outer_angle: light_config.headlight_half_angle,
+                                inner_angle: light_config.headlight_half_angle * 0.7,
+                                shadow_maps_enabled: true,
+                                ..default()
+                            },
+                            // Forward (+Y), tilted slightly down so it lights the ground.
+                            Transform::from_xyz(0.0, 0.8, SHIP_LIGHT_Z - TURRET_Z)
+                                .looking_to(Vec3::new(0.0, 1.0, -0.06), Vec3::Z),
+                        ),
+                    ],
                 ),
             ],
         ));
+    }
+}
+
+/// Turn turret models to the sim's world-space turret angle, relative to the hull.
+fn orient_turrets(
+    ships: Query<(&Turret, &Transform), With<Ship>>,
+    mut models: Query<(&ChildOf, &mut Transform), (With<TurretModel>, Without<Ship>)>,
+) {
+    for (child_of, mut transform) in &mut models {
+        let Ok((turret, hull)) = ships.get(child_of.parent()) else {
+            continue;
+        };
+        transform.rotation = hull.rotation.inverse() * Quat::from_rotation_z(turret.angle);
     }
 }
 

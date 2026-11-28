@@ -17,7 +17,7 @@ use crate::crystal::{Cargo, CrystalDeposit, CrystalPickup};
 use crate::input::ShipInput;
 use crate::light::Sight;
 use crate::rng::SimRng;
-use crate::ship::{Ship, ShipConfig, ShipInactive, spawn_ship};
+use crate::ship::{Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
 use crate::weapon::WeaponConfig;
 use crate::{SimSet, SimTick, is_authoritative};
 
@@ -205,15 +205,15 @@ fn fly_to_goals(
     config: Res<AiConfig>,
     weapon: Res<WeaponConfig>,
     spatial: SpatialQuery,
-    mut pilots: Query<(Entity, &AiPilot, &mut ShipInput, &Position, &Rotation, &LinearVelocity), Without<ShipInactive>>,
+    mut pilots: Query<(Entity, &AiPilot, &mut ShipInput, &Position, &Turret, &LinearVelocity), Without<ShipInactive>>,
     bodies: Query<(&Position, Option<&LinearVelocity>)>,
     holes: Query<&BlackHole>,
     asteroids: Query<(&Position, &Rotation, &CrystalDeposit)>,
     rocks: Query<(), With<Asteroid>>,
 ) {
-    for (ship, pilot, mut input, position, rotation, velocity) in &mut pilots {
+    for (ship, pilot, mut input, position, turret, velocity) in &mut pilots {
         let here = position.0;
-        let heading = *rotation * Vec2::Y;
+        let barrel = turret.direction();
         let mut next = ShipInput::default();
 
         match pilot.goal {
@@ -250,7 +250,7 @@ fn fly_to_goals(
                         next.thrust = seek(here, velocity.0, station, config.cruise_speed * 0.6, 6.0);
                         let to_crystal = crystal - here;
                         next.aim = to_crystal;
-                        next.fire = heading.angle_to(to_crystal).abs() < config.fire_tolerance
+                        next.fire = barrel.angle_to(to_crystal).abs() < config.fire_tolerance
                             && to_crystal.length() < config.mining_standoff * 2.0;
                     }
                 }
@@ -262,7 +262,7 @@ fn fly_to_goals(
                     let time = offset.length() / weapon.muzzle_speed;
                     let intercept = offset + relative_velocity * time;
                     next.aim = intercept;
-                    next.fire = heading.angle_to(intercept).abs() < config.fire_tolerance;
+                    next.fire = barrel.angle_to(intercept).abs() < config.fire_tolerance;
                     // Keep a medium distance: close in if far, back off if close.
                     let preferred = config.engage_range * 0.6;
                     let station = target.0 - offset.normalize_or(Vec2::X) * preferred;

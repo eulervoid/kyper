@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::asteroid::AsteroidShape;
 use crate::input::ShipInput;
-use crate::ship::{Ship, ShipInactive};
+use crate::ship::{Ship, ShipInactive, Turret};
 use crate::{SimSet, SimTick, TICK_HZ};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -111,10 +111,11 @@ fn update_exposure(
     }
 }
 
-/// A switched-on ship light.
+/// A switched-on ship light. The headlight sits on the turret, so it shows where the
+/// ship aims, not where it flies.
 struct ShipLight {
     position: Vec2,
-    heading: Vec2,
+    direction: Vec2,
 }
 
 fn update_sight(
@@ -123,7 +124,7 @@ fn update_sight(
     spatial: SpatialQuery,
     asteroids: Query<&AsteroidShape>,
     targets: Query<(Entity, &Position, Option<&Exposure>), (With<Observable>, Without<ShipInactive>)>,
-    mut observers: Query<(Entity, &Position, &ShipInput, &Rotation, &mut Sight), With<Ship>>,
+    mut observers: Query<(Entity, &Position, &ShipInput, &Turret, &mut Sight), With<Ship>>,
     inactive: Query<(), With<ShipInactive>>,
 ) {
     let star = Dir2::new(config.star_direction(*tick)).unwrap_or(Dir2::X);
@@ -131,9 +132,9 @@ fn update_sight(
     let lights: Vec<ShipLight> = observers
         .iter()
         .filter(|(entity, _, input, ..)| input.lights && !inactive.contains(*entity))
-        .map(|(_, position, _, rotation, _)| ShipLight {
+        .map(|(_, position, _, turret, _)| ShipLight {
             position: position.0,
-            heading: *rotation * Vec2::Y,
+            direction: turret.direction(),
         })
         .collect();
 
@@ -167,7 +168,7 @@ fn update_sight(
                     let distance = offset.length();
                     let in_pool = distance <= config.ship_light_radius;
                     let in_cone = distance <= config.headlight_range
-                        && light.heading.angle_to(offset).abs() <= config.headlight_half_angle;
+                        && light.direction.angle_to(offset).abs() <= config.headlight_half_angle;
                     (in_pool || in_cone) && !blocked(light.position, p, target)
                 })
             };

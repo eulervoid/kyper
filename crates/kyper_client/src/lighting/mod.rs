@@ -2,12 +2,12 @@
 //! (`kyper_sim::light`) instead of using Bevy's 3D lights and shadow maps.
 //!
 //! Each frame, on the GPU (`pipeline`):
-//! 1. Asteroid hulls are drawn into a height texture (each rock's half-height `h/2`).
+//! 1. Occluder hulls are drawn into a height texture (each occluder's half-height `h/2`).
 //! 2. A distance field to the hull edges is built with the jump-flood algorithm.
 //! 3. Each texel marches towards the star, stepping by the distance field. The ray rises
-//!    at `tan(elevation)`, and the texel is in shadow where a rock is above the ray: the
+//!    at `tan(elevation)`, and the texel is in shadow where an occluder is above the ray: the
 //!    sim's shadow test. A few deeper start heights give soft, volume-like trails.
-//! 4. Ship light pools and headlight cones are marched in the plane; any rock blocks them.
+//! 4. Ship light pools and headlight cones are marched in the plane; any occluder blocks them.
 //!
 //! The field is a square of texels around the camera, snapped to whole texels. The light
 //! texture is addressed toroidally (world texel modulo the field size), so materials
@@ -38,7 +38,7 @@ pub const FIELD_TEXELS: u32 = 1024;
 /// World size (m) of one texel.
 pub const TEXEL_SIZE: f32 = 0.125;
 /// World size (m) of the field. Covers a 16:9 view from the follow camera plus a margin
-/// longer than the longest star shadow, so rocks just off screen still cast.
+/// longer than the longest star shadow, so occluders just off screen still cast.
 pub const FIELD_SIZE: f32 = FIELD_TEXELS as f32 * TEXEL_SIZE;
 /// Ship lights beyond this many are not drawn.
 const MAX_SHIP_LIGHTS: usize = 16;
@@ -60,7 +60,7 @@ pub fn plugin(app: &mut App) {
 #[derive(Resource, Clone, ExtractResource)]
 #[extract_app(RenderApp)]
 pub struct LightFieldTextures {
-    /// Half-height of the rock covering each texel (0 = open space). Field-local.
+    /// Half-height of the occluder covering each texel (0 = open space). Field-local.
     heights: Handle<Image>,
     /// Jump-flood ping-pong: nearest hull-edge texel for each texel. Field-local.
     edge_seeds: [Handle<Image>; 2],
@@ -108,8 +108,8 @@ impl FromWorld for LightFieldTextures {
 #[extract_app(RenderApp)]
 struct LightFieldFrame {
     uniform: LightFieldUniform,
-    rocks: Vec<GpuRock>,
-    /// Hull vertices of all `rocks`, in world space, counter-clockwise.
+    occluders: Vec<GpuOccluder>,
+    /// Hull vertices of all `occluders`, in world space, counter-clockwise.
     vertices: Vec<Vec2>,
 }
 
@@ -118,11 +118,11 @@ struct LightFieldUniform {
     /// World texel coordinate of the field's lower-left texel.
     origin_texel: IVec2,
     texel_size: f32,
-    rock_count: u32,
+    occluder_count: u32,
     /// Unit vector in the plane towards the star.
     star_direction: Vec2,
     tan_elevation: f32,
-    /// Half-height of the tallest possible rock: no shadow ray needs to rise above it.
+    /// Half-height of the tallest possible occluder: no shadow ray needs to rise above it.
     max_half_height: f32,
     ship_light_radius: f32,
     headlight_range: f32,
@@ -133,7 +133,7 @@ struct LightFieldUniform {
 }
 
 #[derive(ShaderType, Clone, Copy)]
-struct GpuRock {
+struct GpuOccluder {
     bounds_min: Vec2,
     bounds_max: Vec2,
     half_height: f32,
@@ -141,13 +141,13 @@ struct GpuRock {
     vertex_count: u32,
 }
 
-/// Follow the camera, and collect the rocks and ship lights the field covers. Uses the
+/// Follow the camera, and collect the occluders and ship lights the field covers. Uses the
 /// interpolated transforms, so shadows stay glued to the meshes.
 fn update_light_field_frame(
     tick: Res<SimTick>,
     config: Res<LightConfig>,
     camera: Option<Single<&GlobalTransform, With<FollowCamera>>>,
-    rocks: Query<(&GlobalTransform, &AsteroidShape)>,
+    occluders: Query<(&GlobalTransform, &Occluder)>,
     ships: Query<(&GlobalTransform, &Turret, &ShipInput, &Visibility), (With<Ship>, Without<ShipInactive>)>,
     mut frame: ResMut<LightFieldFrame>,
 ) {
@@ -158,13 +158,13 @@ fn update_light_field_frame(
     let field_max = field_min + Vec2::splat(FIELD_SIZE);
 
     let frame = &mut *frame;
-    frame.rocks.clear();
+    frame.occluders.clear();
     frame.vertices.clear();
-    for (transform, shape) in &rocks {
+    for (transform, occluder) in &occluders {
         let first_vertex = frame.vertices.len();
         frame
             .vertices
-            .extend(shape.vertices.iter().map(|v| transform.transform_point(v.extend(0.0)).truncate()));
+            .extend(occluder.vertices().iter().map(|v| transform.transform_point(v.extend(0.0)).truncate()));
         let hull = &frame.vertices[first_vertex..];
         let bounds_min = hull.iter().copied().fold(Vec2::MAX, Vec2::min);
         let bounds_max = hull.iter().copied().fold(Vec2::MIN, Vec2::max);
@@ -172,10 +172,10 @@ fn update_light_field_frame(
             frame.vertices.truncate(first_vertex);
             continue;
         }
-        frame.rocks.push(GpuRock {
+        frame.occluders.push(GpuOccluder {
             bounds_min,
             bounds_max,
-            half_height: shape.height * 0.5,
+            half_height: occluder.height() * 0.5,
             first_vertex: first_vertex as u32,
             vertex_count: hull.len() as u32,
         });
@@ -196,10 +196,10 @@ fn update_light_field_frame(
     frame.uniform = LightFieldUniform {
         origin_texel,
         texel_size: TEXEL_SIZE,
-        rock_count: frame.rocks.len() as u32,
+        occluder_count: frame.occluders.len() as u32,
         star_direction: config.star_direction(*tick),
         tan_elevation: config.star_elevation.tan(),
-        max_half_height: AsteroidShape::MAX_HEIGHT * 0.5,
+        max_half_height: Occluder::MAX_HEIGHT * 0.5,
         ship_light_radius: config.ship_light_radius,
         headlight_range: config.headlight_range,
         headlight_half_angle: config.headlight_half_angle,

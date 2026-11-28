@@ -19,7 +19,7 @@ use bevy::{
     },
 };
 
-use super::{FIELD_TEXELS, GpuRock, LightFieldFrame, LightFieldTextures, LightFieldUniform};
+use super::{FIELD_TEXELS, GpuOccluder, LightFieldFrame, LightFieldTextures, LightFieldUniform};
 
 const WORKGROUP_SIZE: u32 = 8;
 /// Jump-flood steps: half the field, then halving down to one texel.
@@ -63,7 +63,7 @@ struct LightFieldPipelines {
 #[derive(Resource)]
 struct LightFieldBuffers {
     uniform: UniformBuffer<LightFieldUniform>,
-    rocks: StorageBuffer<Vec<GpuRock>>,
+    occluders: StorageBuffer<Vec<GpuOccluder>>,
     vertices: StorageBuffer<Vec<Vec2>>,
     /// One per jump-flood pass, largest step first.
     jump_steps: Vec<UniformBuffer<u32>>,
@@ -96,7 +96,7 @@ fn init_light_field_pipelines(
             ShaderStages::COMPUTE,
             (
                 (0, uniform_buffer::<LightFieldUniform>(false)),
-                (1, storage_buffer_read_only::<Vec<GpuRock>>(false)),
+                (1, storage_buffer_read_only::<Vec<GpuOccluder>>(false)),
                 (2, storage_buffer_read_only::<Vec<Vec2>>(false)),
                 (3, texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly)),
             ),
@@ -166,7 +166,7 @@ fn init_light_field_pipelines(
         .collect();
     commands.insert_resource(LightFieldBuffers {
         uniform: default(),
-        rocks: default(),
+        occluders: default(),
         vertices: default(),
         jump_steps,
     });
@@ -180,27 +180,27 @@ fn write_light_field_buffers(
 ) {
     let frame = frame.into_inner();
     buffers.uniform.set(frame.uniform.clone());
-    // Storage buffers can't be empty; a placeholder rock with no vertices covers nothing.
-    let placeholder = GpuRock {
+    // Storage buffers can't be empty; a placeholder occluder with no vertices covers nothing.
+    let placeholder = GpuOccluder {
         bounds_min: Vec2::ZERO,
         bounds_max: Vec2::ZERO,
         half_height: 0.0,
         first_vertex: 0,
         vertex_count: 0,
     };
-    let mut rocks = frame.rocks.clone();
+    let mut occluders = frame.occluders.clone();
     let mut vertices = frame.vertices.clone();
-    if rocks.is_empty() {
-        rocks.push(placeholder);
+    if occluders.is_empty() {
+        occluders.push(placeholder);
     }
     if vertices.is_empty() {
         vertices.push(Vec2::ZERO);
     }
-    buffers.rocks.set(rocks);
+    buffers.occluders.set(occluders);
     buffers.vertices.set(vertices);
     let buffers = buffers.into_inner();
     buffers.uniform.write_buffer(&render_device, &render_queue);
-    buffers.rocks.write_buffer(&render_device, &render_queue);
+    buffers.occluders.write_buffer(&render_device, &render_queue);
     buffers.vertices.write_buffer(&render_device, &render_queue);
 }
 
@@ -221,9 +221,9 @@ fn prepare_light_field_bind_groups(
     ) else {
         return;
     };
-    let (Some(uniform), Some(rocks), Some(vertices)) = (
+    let (Some(uniform), Some(occluders), Some(vertices)) = (
         buffers.uniform.binding(),
-        buffers.rocks.binding(),
+        buffers.occluders.binding(),
         buffers.vertices.binding(),
     ) else {
         return;
@@ -238,7 +238,7 @@ fn prepare_light_field_bind_groups(
         &pipelines.draw_heights_layout,
         &BindGroupEntries::with_indices((
             (0, uniform.clone()),
-            (1, rocks),
+            (1, occluders),
             (2, vertices),
             (3, &heights.texture_view),
         )),

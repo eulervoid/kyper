@@ -17,6 +17,7 @@ bevy-inspector-egui = "0.38"
 rand = "0.10"
 rand_chacha = "0.10"
 kyper_sim = { path = "crates/kyper_sim" }
+kyper_net = { path = "crates/kyper_net" }
 
 # Bevy systems naturally have complex query types and many parameters.
 [workspace.lints.clippy]

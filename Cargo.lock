@@ -5689,6 +5689,7 @@ dependencies = [
  "firewheel",
  "gilrs",
  "gltf",
+ "kyper_net",
  "kyper_sim",
  "noise",
  "parry3d",

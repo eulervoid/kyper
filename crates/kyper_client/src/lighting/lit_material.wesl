@@ -13,7 +13,7 @@ struct LitParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var light_sampler: sampler;
 
 const AMBIENT: vec3<f32> = vec3(0.02, 0.022, 0.03);
-const STAR_COLOR: vec3<f32> = vec3(2.6, 2.45, 2.25);
+const STAR_COLOR: vec3<f32> = vec3(1.9, 1.8, 1.65);
 const SHIP_LIGHT_COLOR: vec3<f32> = vec3(1.1, 1.15, 1.25);
 /// Side walls read the light just outside them; tops read the light traced for them.
 const WALL_OFFSET: f32 = 0.2;

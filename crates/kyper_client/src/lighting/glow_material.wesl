@@ -17,5 +17,6 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     let light = textureSample(light_texture, light_sampler, mesh.world_position.xy / params.field_size);
     let color = params.unlit_color.rgb + params.star_color.rgb * light.g
         + params.ship_light_color.rgb * min(light.b, 1.5);
-    return vec4(color, 1.0);
+    // `AlphaMode::Add` blends premultiplied: alpha 0 adds the colour to what's behind.
+    return vec4(color, 0.0);
 }

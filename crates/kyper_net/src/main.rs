@@ -16,15 +16,12 @@ use std::time::Duration;
 
 use bevy::{app::ScheduleRunnerPlugin, diagnostic::DiagnosticsPlugin, log::LogPlugin, prelude::*, state::app::StatesPlugin};
 
-mod client;
-mod iroh;
-mod protocol;
-mod server;
-mod shared;
 mod spike;
 
-use iroh::IrohNetwork;
-use shared::{ClientTransport, ServerTransport, TransportKind};
+use kyper_net::iroh::IrohNetwork;
+use kyper_net::shared::DEFAULT_SERVER_PORT;
+use kyper_net::{ClientTransport, ServerTransport};
+use spike::TransportKind;
 
 fn headless_app() -> App {
     let mut app = App::new();
@@ -62,7 +59,7 @@ fn main() {
     });
     let arg = |i: usize| args.get(i).map(String::as_str);
     let secs = |i: usize, default: f64| arg(i).and_then(|s| s.parse().ok()).unwrap_or(default);
-    let port = |i: usize| arg(i).and_then(|s| s.parse().ok()).unwrap_or(shared::DEFAULT_SERVER_PORT);
+    let port = |i: usize| arg(i).and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_SERVER_PORT);
 
     match arg(0) {
         Some("report") => {
@@ -74,17 +71,17 @@ fn main() {
                 Some(_) => ServerTransport::Iroh,
                 None => {
                     let port = port(2);
-                    shared::ensure_port_free(port);
+                    spike::ensure_port_free(port);
                     ServerTransport::Udp { port }
                 }
             };
             let mut app = headless_app();
-            server::build_app(&mut app, transport);
+            spike::server_app(&mut app, transport);
             quit_after(&mut app, secs(1, f64::INFINITY));
             app.run();
         }
         Some("client") => {
-            let id = arg(1).and_then(|s| s.parse().ok()).expect("client <id>");
+            let id: u64 = arg(1).and_then(|s| s.parse().ok()).expect("client <id>");
             let script = arg(2).and_then(spike::Script::parse).expect("script: tow|circle");
             let mut app = headless_app();
             let latency_ms = secs(4, 0.0) as u64;
@@ -99,9 +96,9 @@ fn main() {
                         }
                     }
                 }
-                None => ClientTransport::Udp { port: port(5) },
+                None => ClientTransport::Udp { port: port(5), client_id: id },
             };
-            client::build_app(&mut app, client::ClientSettings { id, script, latency_ms, transport });
+            spike::client_app(&mut app, spike::SpikeClient { id, script }, latency_ms, transport);
             quit_after(&mut app, secs(3, f64::INFINITY));
             app.run();
         }

@@ -28,9 +28,15 @@ The first prototype has minimal graphics. It focuses on mechanics, physics and c
 - **All gameplay runs in `FixedUpdate`** at a fixed tick rate. `Update` only does presentation: rendering, visual interpolation, VFX, UI.
 - **One input component per ship.** Each ship has a per-tick action component, `ShipInput`: thrust vector, aim vector, fire, beam fire/release, reel in/out, brake, deploy. The local device, the AI and the network all write it the same way.
 - **Plugin split:**
-  - `SimPlugin` (shared): headless and deterministic-friendly. It knows nothing about cameras, gamepads or meshes.
-  - `ClientPlugin`: input, rendering, camera, audio.
-  - `ServerPlugin` (later): authority, AI, interest management.
+  - `SimPlugin` (`kyper_sim`, shared): headless and deterministic-friendly. It knows nothing about cameras, gamepads or meshes.
+  - The game client (`kyper_client`): input, rendering, camera, audio.
+  - Networking (`kyper_net`, a library the game client depends on):
+    - `protocol.rs`: `ProtocolPlugin`, i.e. which components replicate and which are predicted, their rollback conditions, and `ShipInput` as lightyear's input.
+    - `NetServerPlugin` (`server.rs`): authority; accepts clients and gives each a ship, replicates the world. Later also AI and interest management.
+    - `NetClientPlugin` (`client.rs`): connects, predicts the world, adds the physics the replicated bodies don't carry, and marks the own ship for input. The app writes that ship's `ActionState<ShipInput>`.
+    - Both add lightyear's plugins and the sim (`NetSharedPlugin`, `shared.rs`); the app sets up the match (`MatchSettings`, `MatchState`) the same way on both sides.
+    - Transports: `ServerTransport`/`ClientTransport` (`shared.rs`) pick iroh by invite code (`iroh.rs`) for real play or UDP for local tests.
+  - The `kyper_net` binary (`main.rs`, `spike.rs`) is the milestone 5 spike on top of the library: scripted input, state logging, `report`.
 - **Determinism hygiene:**
   - Seeded RNG, with the seed supplied by the match or server.
   - No wall-clock time in the simulation.
@@ -40,7 +46,7 @@ The first prototype has minimal graphics. It focuses on mechanics, physics and c
 ### 2.3 Netcode strategy
 - Server-authoritative (lightyear 0.31, `LightyearAvianPlugin` in Position mode).
 - **Host and clients:** one player's process is the authoritative server; the others join it. lightyear's `p2p` session is for deterministic lockstep and isn't used.
-- **Transport:** iroh for play across networks without setup: no port forwarding, no VPN. The host prints its iroh endpoint ID as the invite code; clients dial it by that ID, iroh punches through NAT and falls back to n0's relays. It is built on `aeronet_iroh` + `lightyear_aeronet` (`kyper_net/src/iroh.rs`), with lightyear packets as QUIC datagrams (1024 bytes on both sides) and `raw_connection` instead of netcode, since iroh's connection is already encrypted and tied to the peer's key. Peer IDs are the first 8 bytes of the endpoint key. UDP + netcode stays for local play and tests.
+- **Transport:** iroh for play across networks without setup: no port forwarding, no VPN. The host's iroh endpoint ID is the invite code (the `Invite` component on the server entity, which the spike prints); clients dial it by that ID, iroh punches through NAT and falls back to n0's relays. It is built on `aeronet_iroh` + `lightyear_aeronet` (`kyper_net/src/iroh.rs`), with lightyear packets as QUIC datagrams (1024 bytes on both sides) and `raw_connection` instead of netcode, since iroh's connection is already encrypted and tied to the peer's key. Peer IDs are the first 8 bytes of the endpoint key. UDP + netcode stays for local play and tests.
 - **Relays:** n0's public relays are rate-limited per connection (limits unpublished, meant for development). Current traffic (~0.8 Mbit/s per client) doesn't fit through them, so relayed players need either less traffic (interest management, below) or our own `iroh-relay`. See §10.1.
 - **Predicted** on every client: all ships and asteroids (lightyear's recommended setup for interacting physics bodies). Other ships are predicted from rebroadcast inputs. This removes the predicted/interpolated handover when towing.
 - **Interpolated:** may come back later for far-away bodies if prediction cost becomes a problem.
@@ -60,7 +66,7 @@ Checked on 2026-11-28; the full set resolves to a single Bevy 0.20.1 and a singl
 | Engine | `bevy` | 0.20 | Lightyear 0.31 targets Bevy 0.20. |
 | Physics | `avian2d` | 0.8 | Consider the `enhanced-determinism` feature for netcode. |
 | Networking | `lightyear`, `lightyear_avian2d` | 0.31 | Official avian2d integration. |
-| Network transport | `aeronet_iroh` (iroh 1.x), `lightyear_aeronet` | 0.22 / 0.31 | No-setup play across networks (§2.3). Adds ~170 crates to `kyper_net` only. |
+| Network transport | `aeronet_iroh` (iroh 1.x), `lightyear_aeronet` | 0.22 / 0.31 | No-setup play across networks (§2.3). Adds ~170 crates to `kyper_net` and so to `kyper_client`. |
 | Input | `bevy_enhanced_input` | 0.27 | Lightyear integration via `lightyear_inputs_bei`. Input contexts for menu vs. ship. |
 | UI | Bevy UI (built-in) | – | HUD and menus. The game needs little UI. |
 | Debug / tuning | `bevy_egui`, `bevy-inspector-egui` | 0.43 / 0.38 | Live tuning of physics values. Debug only. |
@@ -403,7 +409,7 @@ Findings:
 - Datagram size: 1351–1414 B direct, 1162–1288 B over relays, above lightyear's 1024-byte packets on iroh links. A path below 1024 B would close the connection with `MtuTooSmall`.
 - **The relay fallback can't carry the spike's traffic.** The server sends ~100 kB/s per client (60 predicted rocks + ships at 20 Hz). A relayed client receives only 65–88 kB/s, lightyear's RTT grows to 0.5–0.8 s and prediction falls apart; with both clients relayed (sharing the host's relay connection), 1–2 s. A shorter QUIC datagram send buffer didn't help, so the queue is beyond QUIC. n0's public relays are rate-limited per connection. A relayed client with ~59 kB/s of traffic stayed at ~80 ms.
 - In 1 of 6 iroh runs at 60 ms, the clients ended with different rocks and cuts from the server (0 of 6 over UDP); not yet explained.
-- Build cost: `kyper_net`'s dependency tree grows from 257 to 428 crates (QUIC, rustls/ring, hyper/reqwest for relays, DNS, portmapper). On a clean build they take ~285 of 2419 CPU-seconds (12%), mostly in parallel with Bevy; the largest is `iroh` at 26 s. Touching `kyper_net` rebuilds in ~21 s. Only `kyper_net` depends on them.
+- Build cost: `kyper_net`'s dependency tree grows from 257 to 428 crates (QUIC, rustls/ring, hyper/reqwest for relays, DNS, portmapper). On a clean build they take ~285 of 2419 CPU-seconds (12%), mostly in parallel with Bevy; the largest is `iroh` at 26 s. Touching `kyper_net` rebuilds in ~21 s. Only `kyper_net` (and through it `kyper_client`) depends on them.
 - **Still to do:** a real run between two machines on different networks (e.g. one on a phone hotspot): path type, RTT and prediction accuracy across a real NAT. `server --iroh` on one machine and `client 1 tow --iroh <code>` on the other print the same `P` (path) and `L` (RTT) lines the report summarises.
 
 Open for Milestone 10: pre-spawned predicted projectiles, predicted asteroid breaks and chips (both are server-only for now: a client whose prediction destroys a rock waits for the server), damage/destroy messages re-emitted during rollback, `SimRng` use in predicted systems, and a rendered networked client.

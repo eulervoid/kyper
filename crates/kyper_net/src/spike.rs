@@ -3,19 +3,183 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
+use std::net::{Ipv4Addr, UdpSocket};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
+use std::time::Duration;
 
+use aeronet_io::Session;
+use aeronet_io::packet::PacketRtt;
+use aeronet_iroh::iroh::TransportAddr;
+use aeronet_iroh::session::{IrohSession, SelectedPath};
 use avian2d::prelude::*;
 use bevy::prelude::*;
+use kyper_net::iroh::{self, Invite, IrohNetwork};
+use kyper_net::protocol::PlayerId;
+use kyper_net::shared::PROTOCOL_ID;
+use kyper_net::{ClientTransport, NetClientPlugin, NetServerPlugin, ServerTransport};
 use kyper_sim::geometry::polygon_area;
 use kyper_sim::prelude::*;
+use lightyear::prelude::client::input::InputSystems;
+use lightyear::prelude::input::native::{ActionState, InputMarker};
 use lightyear::prelude::*;
 
-use crate::client::{ClientSettings, OwnShip};
-use crate::protocol::PlayerId;
-use crate::iroh::IrohNetwork;
-use crate::shared::{self, TransportKind};
+/// The transports `report` can run over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransportKind {
+    Udp,
+    Iroh(IrohNetwork),
+}
+
+/// A port no other socket is bound to right now.
+fn free_port() -> u16 {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).expect("bind a free UDP port");
+    socket.local_addr().expect("local address").port()
+}
+
+/// Exits with a clear message if `port` is taken, e.g. by a spike run of another agent.
+pub fn ensure_port_free(port: u16) {
+    if let Err(error) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)) {
+        eprintln!("UDP port {port} is in use ({error}); is another kyper_net server running?");
+        std::process::exit(1);
+    }
+}
+
+/// The spike's server: the library's, plus state logging.
+pub fn server_app(app: &mut App, transport: ServerTransport) {
+    app.add_plugins(NetServerPlugin { transport })
+        .add_plugins(SpikeMatchPlugin)
+        .add_systems(FixedPostUpdate, log_state::<true>.after(PhysicsSystems::Last))
+        .add_observer(log_death)
+        .add_observer(print_invite);
+    if let ServerTransport::Iroh = transport {
+        app.add_plugins(IrohDiagnosticsPlugin);
+    }
+}
+
+/// A spike client and how it plays.
+#[derive(Resource, Clone, Copy)]
+pub struct SpikeClient {
+    /// Tags the client's log lines (`C<id>`); over UDP also its netcode client ID.
+    pub id: u64,
+    pub script: Script,
+}
+
+/// The spike's client: the library's, plus scripted input, a simulated network and logging.
+/// `latency_ms` is the one-way latency for packets from the server.
+pub fn client_app(app: &mut App, client: SpikeClient, latency_ms: u64, transport: ClientTransport) {
+    let link_conditioner = (latency_ms > 0).then(|| LinkConditionerConfig {
+        incoming_latency: Duration::from_millis(latency_ms),
+        incoming_jitter: Duration::from_millis(latency_ms / 5),
+        good_loss: 0.02,
+        ..default()
+    });
+    app.add_plugins(NetClientPlugin { transport, link_conditioner })
+        .add_plugins(SpikeMatchPlugin)
+        .insert_resource(client)
+        .add_observer(print_own_peer)
+        .add_systems(FixedPreUpdate, scripted_input.in_set(InputSystems::WriteClientInputs))
+        .add_systems(
+            FixedPostUpdate,
+            log_state::<false>
+                .after(PhysicsSystems::Last)
+                .run_if(not(lightyear::prelude::is_in_rollback)),
+        );
+    if let ClientTransport::Iroh { .. } = transport {
+        app.add_plugins(IrohDiagnosticsPlugin);
+    }
+}
+
+/// The spike plays one endless match on a fixed world, the same on server and clients.
+struct SpikeMatchPlugin;
+
+impl Plugin for SpikeMatchPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(MatchSettings {
+            ai_count: 0,
+            duration: Duration::MAX,
+            seed: Some(PROTOCOL_ID),
+            ..default()
+        })
+        .add_systems(Startup, |mut next: ResMut<NextState<MatchState>>| next.set(MatchState::Running));
+    }
+}
+
+/// `invite <code>` once the iroh host can be dialed; `report` passes it to its clients.
+fn print_invite(trigger: On<Add<Invite>>, invites: Query<&Invite>) {
+    if let Ok(invite) = invites.get(trigger.entity) {
+        println!("invite {}", invite.0);
+    }
+}
+
+/// `I<id> <peer>`: the peer ID our ship is logged under (see `log_state`).
+fn print_own_peer(
+    trigger: On<Add<Connected>>,
+    clients: Query<&LocalId, With<Client>>,
+    spike: Res<SpikeClient>,
+) {
+    if let Ok(local) = clients.get(trigger.entity) {
+        println!("I{} {}", spike.id, local.0.to_bits());
+    }
+}
+
+fn log_death(trigger: On<Add<ShipInactive>>, tick: Res<SimTick>, ships: Query<&PlayerId>) {
+    if let Ok(player) = ships.get(trigger.entity) {
+        println!("D {} {}", tick.0, player.0.to_bits());
+    }
+}
+
+/// Logs which paths iroh sessions take and how much they send.
+struct IrohDiagnosticsPlugin;
+
+impl Plugin for IrohDiagnosticsPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Update, report_path).add_systems(Last, report_traffic_on_exit);
+    }
+}
+
+/// The selected path of a session, as last reported.
+#[derive(Component)]
+struct ReportedPath(TransportAddr);
+
+/// `P <peer> <direct|relay> <rtt ms> <datagram size>` whenever a session's path changes.
+fn report_path(
+    sessions: Query<(Entity, &IrohSession, &SelectedPath, &PacketRtt, &Session, Option<&ReportedPath>)>,
+    mut commands: Commands,
+) {
+    for (entity, session, path, rtt, io, reported) in &sessions {
+        if reported.is_some_and(|reported| reported.0 == path.0) {
+            continue;
+        }
+        let kind = match &path.0 {
+            TransportAddr::Ip(_) => "direct",
+            TransportAddr::Relay(_) => "relay",
+            TransportAddr::Custom(_) => "custom",
+            other => {
+                warn!("unknown iroh path {other:?}");
+                "unknown"
+            }
+        };
+        println!(
+            "P {} {kind} {:.1} {}",
+            iroh::peer_id(session.peer_id()).to_bits(),
+            rtt.0.as_secs_f64() * 1000.0,
+            io.mtu()
+        );
+        commands.entity(entity).insert(ReportedPath(path.0.clone()));
+    }
+}
+
+/// `B <peer> <bytes sent> <bytes received>` per session when the app exits.
+fn report_traffic_on_exit(mut exit: MessageReader<AppExit>, sessions: Query<(&IrohSession, &Session)>) {
+    if exit.read().last().is_none() {
+        return;
+    }
+    for (session, io) in &sessions {
+        let peer = iroh::peer_id(session.peer_id()).to_bits();
+        println!("B {peer} {} {}", io.stats.bytes_sent, io.stats.bytes_recv);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Script {
@@ -42,13 +206,16 @@ const WARMUP: u64 = 128;
 const SHOOT_TICKS: u64 = 640;
 
 #[derive(Default)]
-pub(crate) struct ScriptState {
+struct ScriptState {
     start_tick: Option<u64>,
     target: Option<Vec2>,
 }
 
-pub(crate) fn scripted_input(
-    settings: Res<ClientSettings>,
+type OwnShip<'w, 's> =
+    Query<'w, 's, (&'static mut ActionState<ShipInput>, &'static Position), With<InputMarker<ShipInput>>>;
+
+fn scripted_input(
+    spike: Res<SpikeClient>,
     timeline: Res<LocalTimeline>,
     mut state: Local<ScriptState>,
     mut ship: OwnShip,
@@ -64,7 +231,7 @@ pub(crate) fn scripted_input(
     let mut input = ShipInput::default();
     if t >= WARMUP {
         let t = t - WARMUP;
-        match settings.script {
+        match spike.script {
             Script::Circle => {
                 let angle = t as f32 / 64.0 * 1.2;
                 // Stop long enough for the beacon to charge (96 ticks), early enough for the
@@ -119,9 +286,9 @@ pub(crate) fn scripted_input(
 /// plus client rollback metrics, lightyear's RTT estimate (`L<id> <tick> <ms>`) and, every 64 ticks, `W<id> <tick> <derelicts> <sealed spots>`,
 /// `A<id> <tick> <rocks> <cuts>` (all cuts of all rocks: chips and splits) and
 /// `T<id> <tick> <state>` per transport.
-pub(crate) fn log_state<const SERVER: bool>(
+fn log_state<const SERVER: bool>(
     tick: Res<SimTick>,
-    settings: Option<Res<ClientSettings>>,
+    spike: Option<Res<SpikeClient>>,
     ships: Query<(&PlayerId, &Position, &TractorBeam)>,
     bodies: Query<&Position>,
     derelicts: Query<&Derelict>,
@@ -136,7 +303,7 @@ pub(crate) fn log_state<const SERVER: bool>(
     let tag = if SERVER {
         "S".to_string()
     } else {
-        format!("C{}", settings.map(|s| s.id).unwrap_or(0))
+        format!("C{}", spike.map(|s| s.id).unwrap_or(0))
     };
     for (player, pos, beam) in &ships {
         let mut line = format!("{tag} {} {} {:.4} {:.4}", tick.0, player.0.to_bits(), pos.x, pos.y);
@@ -205,7 +372,7 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
     };
     let (server, c1, c2) = match transport {
         TransportKind::Udp => {
-            let port_arg = shared::free_port().to_string();
+            let port_arg = free_port().to_string();
             let server = collect(spawn(&["server", &server_secs_arg, &port_arg]), None);
             std::thread::sleep(std::time::Duration::from_millis(800));
             let client = |id, script| spawn(&["client", id, script, &secs_arg, &latency_arg, &port_arg]);
@@ -315,8 +482,6 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
         TransportKind::Udp => "UDP",
         TransportKind::Iroh(IrohNetwork::Internet) => "iroh",
         TransportKind::Iroh(IrohNetwork::RelayOnly) => "iroh, C1 through a relay",
-        #[cfg(test)]
-        TransportKind::Iroh(IrohNetwork::Local) => "iroh, local only",
     };
     println!(
         "\n=== netcode spike report ({secs}s, 2 clients, localhost over {transport_name}, +{latency_ms}ms latency, {}ms jitter, 2% loss) ===",

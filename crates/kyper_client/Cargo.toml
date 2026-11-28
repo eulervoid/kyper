@@ -13,6 +13,7 @@ dev = ["bevy/dynamic_linking"]
 
 [dependencies]
 kyper_sim.workspace = true
+kyper_net.workspace = true
 # Without Bevy's `audio`: bevy_seedling plays the sound.
 bevy = { workspace = true, features = ["2d", "3d", "ui"] }
 bevy_seedling = "0.9"

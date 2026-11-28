@@ -1,6 +1,6 @@
-//! Setup shared by server and client: protocol, physics integration, sim glue.
+//! Setup shared by server and client: protocol, physics integration, sim glue, transports.
 
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use bevy::prelude::*;
@@ -11,7 +11,7 @@ use lightyear::prelude::*;
 
 use crate::protocol::ProtocolPlugin;
 
-/// The server's port when started on its own; `report` picks a free one.
+/// The server's UDP port unless one is given.
 pub const DEFAULT_SERVER_PORT: u16 = 5888;
 pub const PROTOCOL_ID: u64 = 0x6b_7970_6572;
 /// Dev-only key. A real deployment must generate and keep this secret.
@@ -20,27 +20,6 @@ pub const PRIVATE_KEY: [u8; 32] = [0; 32];
 /// The server's address for clients on the same machine.
 pub fn server_addr(port: u16) -> SocketAddr {
     SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port)
-}
-
-/// A port no other socket is bound to right now.
-pub fn free_port() -> u16 {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).expect("bind a free UDP port");
-    socket.local_addr().expect("local address").port()
-}
-
-/// Exits with a clear message if `port` is taken, e.g. by a spike run of another agent.
-pub fn ensure_port_free(port: u16) {
-    if let Err(error) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)) {
-        eprintln!("UDP port {port} is in use ({error}); is another kyper_net server running?");
-        std::process::exit(1);
-    }
-}
-
-/// The transports the spike can run over.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TransportKind {
-    Udp,
-    Iroh(crate::iroh::IrohNetwork),
 }
 
 /// How the server accepts clients.
@@ -55,8 +34,9 @@ pub enum ServerTransport {
 /// How a client reaches the server.
 #[derive(Clone, Copy, Debug)]
 pub enum ClientTransport {
-    /// The server's UDP port on this machine.
-    Udp { port: u16 },
+    /// The server's UDP port on this machine, and the netcode client ID to connect with
+    /// (each client on a server needs its own).
+    Udp { port: u16, client_id: u64 },
     /// The host's iroh endpoint ID, i.e. its invite code, and the paths to try.
     Iroh {
         host: aeronet_iroh::iroh::EndpointId,
@@ -68,8 +48,9 @@ pub fn tick_duration() -> Duration {
     Duration::from_secs_f64(1.0 / TICK_HZ)
 }
 
-/// Add after `ClientPlugins`/`ServerPlugins`.
-pub struct NetSharedPlugin {
+/// Added by `NetServerPlugin` and `NetClientPlugin`. The app sets up the match itself
+/// (`MatchSettings`, `MatchState`), the same way on both sides.
+pub(crate) struct NetSharedPlugin {
     pub role: SimRole,
 }
 
@@ -78,14 +59,6 @@ impl Plugin for NetSharedPlugin {
         app.add_plugins(ProtocolPlugin)
             .add_plugins(LightyearAvianPlugin::default())
             .add_plugins(SimPlugin { role: self.role })
-            // The spike plays one endless match on a fixed world.
-            .insert_resource(MatchSettings {
-                ai_count: 0,
-                duration: Duration::MAX,
-                seed: Some(PROTOCOL_ID),
-                ..default()
-            })
-            .add_systems(Startup, |mut next: ResMut<NextState<MatchState>>| next.set(MatchState::Running))
             .add_systems(
                 FixedUpdate,
                 (sync_sim_tick, apply_network_inputs).before(SimSet::Input),

@@ -7,6 +7,7 @@
 //!
 //! - **Host:** a server entity with [`IrohHost`] opens an endpoint that accepts kyper's ALPN.
 //!   Each accepted session gets a `Link` entity that is `LinkOf` the server.
+//!   Once peers can dial it by ID alone, the host gets its [`Invite`] code.
 //! - **Client:** a client entity with [`IrohClient`] opens an endpoint and dials the host; the
 //!   session moves the client's own `Link`.
 //!
@@ -22,11 +23,9 @@ use aeronet_iroh::IrohRuntime;
 use aeronet_iroh::endpoint::{EndpointClosed, IrohEndpoint};
 use aeronet_iroh::iroh::endpoint::presets;
 use aeronet_iroh::iroh::endpoint::Builder;
-use aeronet_iroh::iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey, TransportAddr};
-use aeronet_iroh::session::{self, IrohSession, SelectedPath, SessionRequest, SessionResponse};
-use aeronet_io::Session;
+use aeronet_iroh::iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
+use aeronet_iroh::session::{self, SessionRequest, SessionResponse};
 use aeronet_io::connection::{LocalAddr, PeerAddr};
-use aeronet_io::packet::PacketRtt;
 use bevy::prelude::*;
 use lightyear::prelude::*;
 use lightyear_aeronet::AeronetLinkOf;
@@ -48,9 +47,14 @@ const IROH_MTU: usize = session::MIN_MTU;
 const NO_SOCKET_ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0);
 
 /// Hosts a game over iroh: put next to `RawServer` on the server entity, then trigger `Start`.
-/// Prints the invite code once the endpoint is reachable through its relay.
+/// Gets its [`Invite`] once the endpoint is reachable through its relay.
 #[derive(Component)]
 pub struct IrohHost;
+
+/// The code peers join an [`IrohHost`] with: its endpoint ID. Added to the host once peers
+/// can dial it by ID alone.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct Invite(pub EndpointId);
 
 /// Joins a game over iroh: put next to `RawClient` on the client entity (spawn it with
 /// [`IrohClient::bundle`]), then trigger `Connect`.
@@ -90,13 +94,9 @@ pub fn peer_id(endpoint: EndpointId) -> PeerId {
 #[derive(Component)]
 struct EndpointOfOwner;
 
-/// Marks the host's endpoint until its invite code has been printed.
+/// Marks the host's endpoint until its host has its [`Invite`].
 #[derive(Component)]
 struct InvitePending;
-
-/// The selected path of a session, as last reported.
-#[derive(Component)]
-struct ReportedPath(TransportAddr);
 
 /// The runtime `aeronet_iroh` runs on, kept to block on at exit.
 #[derive(Resource)]
@@ -154,7 +154,7 @@ impl Plugin for IrohTransportPlugin {
             .add_observer(on_session_request)
             .add_observer(unlink_host)
             .add_observer(close_endpoint)
-            .add_systems(Update, (print_invite, report_path))
+            .add_systems(Update, publish_invite)
             .add_systems(Last, close_endpoints_on_exit);
     }
 }
@@ -228,7 +228,7 @@ fn unlink_host(trigger: On<Unlink>, hosts: Query<(), (With<IrohHost>, Without<Un
     }
 }
 
-/// An unlinked host or client drops its endpoint; `LinkStart` opens a new one.
+/// An unlinked host or client drops its endpoint and invite; `LinkStart` opens a new one.
 fn close_endpoint(
     trigger: On<Add<Unlinked>>,
     owners: Query<&Children, Or<(With<IrohHost>, With<IrohClient>)>>,
@@ -241,6 +241,7 @@ fn close_endpoint(
     for child in children.iter().filter(|child| endpoints.contains(*child)) {
         commands.entity(child).try_despawn();
     }
+    commands.entity(trigger.entity).remove::<Invite>();
 }
 
 /// A host accepts every peer and gives the session a `Link` entity of its own.
@@ -275,19 +276,13 @@ fn on_session_request(
 
 /// Closes the endpoints before the app exits, so peers see the connections close right away
 /// instead of after QUIC's idle timeout.
-/// Also prints `B <peer> <bytes sent> <bytes received>` per session.
 fn close_endpoints_on_exit(
     mut exit: MessageReader<AppExit>,
     endpoints: Query<&IrohEndpoint>,
-    sessions: Query<(&IrohSession, &Session)>,
     runtime: Res<BackgroundRuntime>,
 ) {
     if exit.read().last().is_none() {
         return;
-    }
-    for (session, io) in &sessions {
-        let peer = peer_id(session.peer_id()).to_bits();
-        println!("B {peer} {} {}", io.stats.bytes_sent, io.stats.bytes_recv);
     }
     let endpoints: Vec<Endpoint> = endpoints.iter().map(|endpoint| endpoint.raw().clone()).collect();
     let close_all = async {
@@ -298,13 +293,13 @@ fn close_endpoints_on_exit(
     runtime.0.block_on(async { _ = tokio::time::timeout(Duration::from_millis(500), close_all).await });
 }
 
-/// Prints the invite code once the host has a relay, so peers can dial it by ID alone.
-fn print_invite(
-    endpoints: Query<(Entity, &IrohEndpoint), With<InvitePending>>,
+/// Gives the host its invite code once it has a relay, so peers can dial it by ID alone.
+fn publish_invite(
+    endpoints: Query<(Entity, &IrohEndpoint, &ChildOf), With<InvitePending>>,
     network: Res<IrohNetwork>,
     mut commands: Commands,
 ) {
-    for (entity, endpoint) in &endpoints {
+    for (entity, endpoint, child_of) in &endpoints {
         let reachable = match *network {
             IrohNetwork::Internet | IrohNetwork::RelayOnly => endpoint.addr().relay_urls().next().is_some(),
             #[cfg(test)]
@@ -313,36 +308,8 @@ fn print_invite(
         if !reachable {
             continue;
         }
-        println!("invite {}", endpoint.id());
+        commands.entity(child_of.parent()).insert(Invite(endpoint.id()));
         commands.entity(entity).remove::<InvitePending>();
-    }
-}
-
-/// `P <peer> <direct|relay> <rtt ms> <datagram size>` whenever a session's path changes.
-fn report_path(
-    sessions: Query<(Entity, &IrohSession, &SelectedPath, &PacketRtt, &Session, Option<&ReportedPath>)>,
-    mut commands: Commands,
-) {
-    for (entity, session, path, rtt, io, reported) in &sessions {
-        if reported.is_some_and(|reported| reported.0 == path.0) {
-            continue;
-        }
-        let kind = match &path.0 {
-            TransportAddr::Ip(_) => "direct",
-            TransportAddr::Relay(_) => "relay",
-            TransportAddr::Custom(_) => "custom",
-            other => {
-                warn!("unknown iroh path {other:?}");
-                "unknown"
-            }
-        };
-        println!(
-            "P {} {kind} {:.1} {}",
-            peer_id(session.peer_id()).to_bits(),
-            rtt.0.as_secs_f64() * 1000.0,
-            io.mtu()
-        );
-        commands.entity(entity).insert(ReportedPath(path.0.clone()));
     }
 }
 
@@ -379,6 +346,7 @@ mod tests {
         let host = app.world_mut().spawn(IrohHost).id();
         app.world_mut().trigger(LinkStart { entity: host });
         update_until(app, "the host to open", |world| world.get::<Linked>(host).is_some());
+        update_until(app, "the invite", |world| world.get::<Invite>(host).is_some());
         let world = app.world_mut();
         let host_addr = world.query::<&IrohEndpoint>().single(world).unwrap().addr();
 

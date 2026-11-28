@@ -1,8 +1,11 @@
-//! Tractor beam: a grappling rope between a ship and a point on another body.
+//! Tractor beam: a grappling rope between its holder and a point on another body.
+//!
+//! The holder is any body with a [`TractorBeam`]: ships, and grappler drones. It drives the
+//! beam through [`BeamInput`]; ships derive theirs from their `ShipInput` and turret.
 //!
 //! Implemented as a one-sided (rope-like) spring instead of an Avian joint:
 //! - The force is applied equally and oppositely to both bodies, so momentum does the rest:
-//!   small objects get yanked to the ship, while the ship swings around big ones.
+//!   small objects get yanked to the holder, while the holder swings around big ones.
 //! - Stiffness uses the pair's reduced mass, so the rope feels equally firm for any pairing.
 //! - The force is capped (`max_force`). Under more load the rope stretches, and past
 //!   `break_stretch` it snaps.
@@ -14,7 +17,7 @@ use avian2d::prelude::*;
 use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
-use crate::input::{PreviousShipInput, ShipInput};
+use crate::input::ShipInput;
 use crate::ship::{Ship, ShipInactive, Turret};
 use crate::{SimSet, SimTick};
 
@@ -54,14 +57,26 @@ impl Default for BeamConfig {
     }
 }
 
-/// Beam state of a ship.
+/// What the holder wants from its beam this tick. Derived every tick before the beam
+/// updates (ships from their input, drones from their behaviour), so it is not networked.
+#[derive(Component, Reflect, Debug, Default, Clone, Copy, PartialEq)]
+#[reflect(Component)]
+pub enum BeamInput {
+    #[default]
+    Off,
+    /// Fire along the world-space `direction`; `reel` is `+1` in, `-1` out.
+    On { direction: Vec2, reel: f32 },
+}
+
+/// Beam state of its holder.
 #[derive(Component, Reflect, Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[component(map_entities)]
+#[require(BeamInput)]
 pub enum TractorBeam {
     #[default]
     Idle,
-    /// Button held, nothing caught yet: latches onto the first thing in the aim direction.
+    /// Firing, nothing caught yet: latches onto the first thing in the aim direction.
     Searching { direction: Vec2 },
     Attached {
         target: Entity,
@@ -72,7 +87,7 @@ pub enum TractorBeam {
         /// Rope force from the last tick as a fraction of `max_force` (for visuals).
         tension: f32,
     },
-    /// The beam snapped or its target vanished. Waits for the button to be released.
+    /// The beam snapped or its target vanished. Waits for the input to go off.
     Broken,
 }
 
@@ -113,50 +128,57 @@ impl TractorBeam {
 
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<BeamConfig>()
+        .register_type::<BeamInput>()
         .register_type::<TractorBeam>()
         .init_resource::<BeamConfig>()
         .add_systems(
             FixedUpdate,
-            (update_beam_state, apply_beam_forces, mark_thrown)
+            (drive_ship_beams, update_beam_state, apply_beam_forces, mark_thrown)
                 .chain()
                 .in_set(SimSet::Control)
                 .after(crate::ship::turn_turrets),
         );
 }
 
-/// Button handling, latching, reeling and line-of-sight checks.
-fn update_beam_state(
+/// Ships fire their beam from the turret while the button is held and they are active.
+fn drive_ship_beams(mut ships: Query<(&ShipInput, &Turret, &mut BeamInput, Has<ShipInactive>), With<Ship>>) {
+    for (input, turret, mut beam_input, inactive) in &mut ships {
+        let wanted = if input.beam && !inactive {
+            BeamInput::On { direction: turret.direction(), reel: input.reel }
+        } else {
+            BeamInput::Off
+        };
+        beam_input.set_if_neq(wanted);
+    }
+}
+
+/// Firing, latching, reeling and line-of-sight checks.
+pub(crate) fn update_beam_state(
     config: Res<BeamConfig>,
     time: Res<Time>,
     spatial: SpatialQuery,
-    mut ships: Query<
-        (Entity, &ShipInput, &PreviousShipInput, &mut TractorBeam, &Position, &Turret, Has<ShipInactive>),
-        With<Ship>,
-    >,
+    mut holders: Query<(Entity, &BeamInput, &mut TractorBeam, &Position)>,
     bodies: Query<(&RigidBody, &Position, &Rotation)>,
 ) {
     let dt = time.delta_secs();
-    for (ship, input, prev, mut beam, ship_pos, turret, destroyed) in &mut ships {
-        if destroyed || !input.beam {
+    for (holder, input, mut beam, holder_pos) in &mut holders {
+        let BeamInput::On { direction: aim, reel } = *input else {
             beam.set_if_neq(TractorBeam::Idle);
             continue;
-        }
-        // The beam emitter sits on the turret.
-        let aim = turret.direction();
-        let just_pressed = !prev.0.beam;
-        let filter = SpatialQueryFilter::from_excluded_entities([ship]);
+        };
+        let filter = SpatialQueryFilter::from_excluded_entities([holder]);
 
         // Latch onto the first dynamic body along the aim direction.
         let search = || {
             Dir2::new(aim)
                 .ok()
                 .and_then(|dir| {
-                    let hit = spatial.cast_ray(ship_pos.0, dir, config.range, true, &filter)?;
+                    let hit = spatial.cast_ray(holder_pos.0, dir, config.range, true, &filter)?;
                     let (body, pos, rot) = bodies.get(hit.entity).ok()?;
                     if !body.is_dynamic() {
                         return None;
                     }
-                    let point = ship_pos.0 + *dir * hit.distance;
+                    let point = holder_pos.0 + *dir * hit.distance;
                     Some(TractorBeam::Attached {
                         target: hit.entity,
                         local_anchor: rot.inverse() * (point - pos.0),
@@ -168,57 +190,57 @@ fn update_beam_state(
         };
 
         let next = match *beam {
-            TractorBeam::Idle if just_pressed => search(),
+            TractorBeam::Idle => search(),
             TractorBeam::Searching { .. } => search(),
             TractorBeam::Attached { target, local_anchor, length, tension } => {
                 match bodies.get(target) {
                     Err(_) => TractorBeam::Broken, // target destroyed
                     Ok((_, pos, rot)) => {
                         let anchor = pos.0 + *rot * local_anchor;
-                        let to_anchor = anchor - ship_pos.0;
+                        let to_anchor = anchor - holder_pos.0;
                         let distance = to_anchor.length();
                         // Line of sight: anything other than the target in between breaks the beam.
                         let blocked = Dir2::new(to_anchor).ok().and_then(|dir| {
-                            spatial.cast_ray(ship_pos.0, dir, (distance - 0.05).max(0.0), true, &filter)
+                            spatial.cast_ray(holder_pos.0, dir, (distance - 0.05).max(0.0), true, &filter)
                         });
                         if blocked.is_some_and(|hit| hit.entity != target)
                             || distance > length + config.break_stretch
                         {
                             TractorBeam::Broken
                         } else {
-                            let length = (length - input.reel * config.reel_speed * dt)
+                            let length = (length - reel * config.reel_speed * dt)
                                 .clamp(config.min_length, config.range);
                             TractorBeam::Attached { target, local_anchor, length, tension }
                         }
                     }
                 }
             }
-            other => other,
+            TractorBeam::Broken => TractorBeam::Broken,
         };
         beam.set_if_neq(next);
     }
 }
 
-/// Rope force between ship and anchor.
+/// Rope force between holder and anchor.
 fn apply_beam_forces(
     config: Res<BeamConfig>,
-    mut ships: Query<(Entity, &mut TractorBeam), With<Ship>>,
+    mut holders: Query<(Entity, &mut TractorBeam)>,
     mut bodies: Query<(Forces, &ComputedMass)>,
 ) {
     let omega = TAU * config.frequency;
-    for (ship, mut beam) in &mut ships {
+    for (holder, mut beam) in &mut holders {
         let TractorBeam::Attached { target, local_anchor, length, ref mut tension } = *beam else {
             continue;
         };
-        let Ok([(mut ship_forces, ship_mass), (mut target_forces, target_mass)]) =
-            bodies.get_many_mut([ship, target])
+        let Ok([(mut holder_forces, holder_mass), (mut target_forces, target_mass)]) =
+            bodies.get_many_mut([holder, target])
         else {
             continue;
         };
 
-        let ship_point = ship_forces.position();
+        let holder_point = holder_forces.position();
         let anchor = target_forces.position() + target_forces.rotation() * local_anchor;
-        let delta = anchor - ship_point;
+        let delta = anchor - holder_point;
         let distance = delta.length();
         let stretch = distance - length;
         if stretch <= 0.0 || distance < 1e-4 {
@@ -228,15 +250,15 @@ fn apply_beam_forces(
         let dir = delta / distance;
 
         // Relative velocity along the rope (positive = separating).
-        let separating = (target_forces.velocity_at_point(anchor) - ship_forces.linear_velocity()).dot(dir);
+        let separating = (target_forces.velocity_at_point(anchor) - holder_forces.linear_velocity()).dot(dir);
 
-        let (m1, m2) = (ship_mass.value(), target_mass.value());
+        let (m1, m2) = (holder_mass.value(), target_mass.value());
         let reduced_mass = if m1.is_finite() && m2.is_finite() { m1 * m2 / (m1 + m2) } else { m1.min(m2) };
         let magnitude = (reduced_mass
             * (omega * omega * stretch + 2.0 * config.damping_ratio * omega * separating))
             .clamp(0.0, config.max_force);
 
-        ship_forces.apply_force(dir * magnitude);
+        holder_forces.apply_force(dir * magnitude);
         target_forces.apply_force_at_point(-dir * magnitude, anchor);
         *tension = magnitude / config.max_force;
     }

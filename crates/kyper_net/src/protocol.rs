@@ -92,7 +92,7 @@ impl Plugin for ProtocolPlugin {
         app.component::<BeaconCharge>().replicate().predict();
         app.component::<Banked>().replicate().predict();
         app.component::<Exposure>().replicate().predict();
-        // `Sight` is derived every tick on each side; not replicated.
+        // `Sight` and `BeamInput` are derived every tick on each side; not replicated.
         // Growth happens in steps (`CrystalConfig::step_ticks`), so this rarely changes.
         app.component::<CrystalDeposit>().replicate().predict();
         app.component::<Cargo>().replicate().predict();

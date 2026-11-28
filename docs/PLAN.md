@@ -273,7 +273,7 @@ Findings:
 - Other ships are off by a few metres at 60 ms. That's expected, because their inputs arrive late and the last known input is extrapolated. Visual correction smoothing will hide most of it.
 - Rollbacks are frequent: about one per 1–2 ticks at 60 ms. That's fine for 2 players and 60 rocks, but cost has to be watched as the world grows. Next levers: rollback tolerances, predicting only nearby bodies, and input delay.
 - Decisions that must not diverge are authoritative-only (`SimPlugin::spawn_world`): world spawning and respawn location. Predicting the respawn with a client-side RNG caused 100+ m errors.
-- Float state needs rollback tolerances (`Health`, `TractorBeam` length); exact equality caused constant rollbacks.
+- Float state needs rollback tolerances (`Health`, `Shield`, `TractorBeam` length); exact equality caused constant rollbacks.
 - Physics enable/disable follows the `ShipInactive` marker (formerly `ShipDestroyed`) through observers, so it stays correct when the netcode adds or removes the marker during replication or rollback.
 
 Open for Milestone 10: pre-spawned predicted projectiles, client-side asteroid splitting (prediction vs. server despawn), damage/destroy messages re-emitted during rollback, `SimRng` use in predicted systems, and a rendered networked client.

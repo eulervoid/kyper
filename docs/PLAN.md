@@ -182,7 +182,7 @@ Implemented in `kyper_sim/src/transport.rs`. Replaces the black holes of Milesto
 Things that belong to nobody and threaten every ship. They are physics bodies the tractor beam can grab, so players can turn them against each other.
 
 - **Explosion** (`kyper_sim/src/explosion.rs`, shared by all hazards): area damage plus an outward impulse, both falling off linearly to zero at the blast radius. Distance is measured to the nearest point of each body, so a big rock is hit where the blast reaches it. Asteroids block the blast, so rocks are cover. Anything with health takes damage, asteroids included (they split). An explosion is a short-lived entity, not a message, so it replicates and the client shows it from replicated state. It lights itself up, so anyone with line of sight sees it (§7.3).
-- **Mine** (`kyper_sim/src/mine.rs`): 24 small dynamic bodies scattered through the field at world spawn, clear of rocks and of each other. An active ship within 4 m arms one. It blinks for 0.6 s, then explodes (7 m, 70 damage at the centre), so a fast ship gets through and a careless one doesn't. It has 5 health: one shot sets it off, and its blast sets off the mines next to it. Mines follow the visibility rule (§7.3).
+- **Mine** (`kyper_sim/src/mine.rs`): 24 small dynamic bodies scattered through the field when a match starts, clear of rocks and of each other. An active ship within 4 m arms one. It blinks for 0.6 s, then explodes (7 m, 70 damage at the centre), so a fast ship gets through and a careless one doesn't. It has 5 health: one shot sets it off, and its blast sets off the mines next to it. Mines follow the visibility rule (§7.3).
 - Later: seekers, volatile rocks.
 
 ---

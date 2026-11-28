@@ -6,6 +6,8 @@
 //! are the shadows that hide ships. Ships, canisters, mines and seekers the local ship can't
 //! see aren't drawn.
 
+use std::f32::consts::FRAC_PI_2;
+
 use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, PrimitiveTopology},
@@ -14,6 +16,8 @@ use bevy::{
 use kyper_sim::{arena::ArenaConfig, prelude::*};
 
 const CRYSTAL_COLOR: Color = Color::srgb(0.4, 1.0, 0.8);
+pub const SHIELD_CHARGE_COLOR: Color = Color::srgb(0.45, 0.8, 1.0);
+pub const REPAIR_KIT_COLOR: Color = Color::srgb(1.0, 0.6, 0.25);
 
 const BEAM_Z: f32 = 0.4;
 /// Height of the reference grid, just below the ships.
@@ -57,7 +61,7 @@ pub fn plugin(app: &mut App) {
                 spawn_nebula,
                 spawn_grid,
                 create_projectile_assets,
-                create_crystal_assets,
+                create_pickup_assets,
             ),
         )
         .add_systems(
@@ -420,38 +424,68 @@ fn add_projectile_visuals(
     ));
 }
 
-#[derive(Resource)]
-struct CrystalAssets {
+struct PickupLook {
     mesh: Handle<Mesh>,
     material: Handle<StandardMaterial>,
 }
 
-fn create_crystal_assets(
+/// One look per kind of pickup: crystal chunks are gems, shield charges small glowing
+/// blue cells, repair kits small orange boxes.
+#[derive(Resource)]
+struct PickupAssets {
+    crystal: PickupLook,
+    shield_charge: PickupLook,
+    repair_kit: PickupLook,
+}
+
+fn create_pickup_assets(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     config: Res<PickupConfig>,
 ) {
-    commands.insert_resource(CrystalAssets {
-        mesh: meshes.add(Sphere::new(config.radius).mesh().ico(1).unwrap()),
-        material: materials.add(StandardMaterial {
-            base_color: CRYSTAL_COLOR,
-            emissive: LinearRgba::rgb(1.5, 5.0, 3.5),
-            ..default()
-        }),
+    let radius = config.radius;
+    let mut glowing = |base_color: Color, emissive: LinearRgba| {
+        materials.add(StandardMaterial { base_color, emissive, ..default() })
+    };
+    commands.insert_resource(PickupAssets {
+        crystal: PickupLook {
+            mesh: meshes.add(Sphere::new(radius).mesh().ico(1).unwrap()),
+            material: glowing(CRYSTAL_COLOR, LinearRgba::rgb(1.5, 5.0, 3.5)),
+        },
+        shield_charge: PickupLook {
+            // Axis along Z, so the cell reads as a disc from above.
+            mesh: meshes.add(
+                Cylinder::new(radius, radius * 0.8)
+                    .mesh()
+                    .resolution(8)
+                    .build()
+                    .rotated_by(Quat::from_rotation_x(FRAC_PI_2)),
+            ),
+            material: glowing(SHIELD_CHARGE_COLOR, LinearRgba::rgb(1.0, 2.6, 4.0)),
+        },
+        repair_kit: PickupLook {
+            mesh: meshes.add(Cuboid::from_length(radius * 1.5)),
+            material: glowing(REPAIR_KIT_COLOR, LinearRgba::rgb(4.0, 1.6, 0.4)),
+        },
     });
 }
 
 fn add_pickup_visuals(
     add: On<Add<Pickup>>,
-    assets: Option<Res<CrystalAssets>>,
+    assets: Option<Res<PickupAssets>>,
+    pickups: Query<&Pickup>,
     mut commands: Commands,
 ) {
-    let Some(assets) = assets else { return };
-    commands.entity(add.entity).insert((
-        Mesh3d(assets.mesh.clone()),
-        MeshMaterial3d(assets.material.clone()),
-    ));
+    let (Some(assets), Ok(pickup)) = (assets, pickups.get(add.entity)) else { return };
+    let look = match pickup {
+        Pickup::Crystals { .. } => &assets.crystal,
+        Pickup::Item(ItemKind::ShieldCharge) => &assets.shield_charge,
+        Pickup::Item(ItemKind::RepairKit) => &assets.repair_kit,
+    };
+    commands
+        .entity(add.entity)
+        .insert((Mesh3d(look.mesh.clone()), MeshMaterial3d(look.material.clone())));
 }
 
 fn add_canister_visuals(

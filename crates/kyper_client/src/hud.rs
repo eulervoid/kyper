@@ -1,17 +1,18 @@
-//! Minimal HUD (Bevy UI): match clock, shield bar and hull cells, cargo, whether the ship
-//! is hidden, and respawn countdown. Lives as long as the match.
+//! Minimal HUD (Bevy UI): match clock, shield bar and hull cells, carried items and the
+//! progress of using one, cargo, whether the ship is hidden, and respawn countdown. Lives as long as the match.
 
 use avian2d::prelude::Position;
 use bevy::prelude::*;
 use kyper_sim::{TICK_HZ, prelude::*};
 
 use crate::{GameState, ViewedShip};
+use crate::render::{REPAIR_KIT_COLOR, SHIELD_CHARGE_COLOR};
 use crate::shield::ShieldImpact;
 use crate::ui::{self, UiFont};
 
 pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(GameState::Match), spawn_hud)
-        .add_systems(Update, (update_hud, flash_shield_bar).run_if(in_state(GameState::Match)));
+        .add_systems(Update, (update_hud, update_items, flash_shield_bar).run_if(in_state(GameState::Match)));
 }
 
 const BAR_WIDTH: f32 = 110.0;
@@ -41,6 +42,31 @@ struct ShieldFill;
 #[derive(Component)]
 struct HullCells;
 
+/// How many items of a kind the ship carries.
+#[derive(Component)]
+struct ItemCount(ItemKind);
+
+/// The progress bar of an item in use; hidden otherwise.
+#[derive(Component)]
+struct ItemUseGauge;
+
+#[derive(Component)]
+struct ItemUseFill;
+
+fn item_name(kind: ItemKind) -> &'static str {
+    match kind {
+        ItemKind::ShieldCharge => "CHARGE",
+        ItemKind::RepairKit => "KIT",
+    }
+}
+
+fn item_color(kind: ItemKind) -> Color {
+    match kind {
+        ItemKind::ShieldCharge => SHIELD_CHARGE_COLOR,
+        ItemKind::RepairKit => REPAIR_KIT_COLOR,
+    }
+}
+
 /// A label beside a gauge.
 fn gauge_row(font: &UiFont, label: &str, gauge: impl Bundle) -> impl Bundle {
     (
@@ -60,6 +86,18 @@ fn spawn_hud(mut commands: Commands, font: Res<UiFont>) {
         HullCells,
         Node { width: px(BAR_WIDTH), height: px(BAR_HEIGHT), column_gap: px(HULL_CELL_GAP), ..default() },
     );
+    let item_counts = (
+        Node { column_gap: px(ui::GAP), ..default() },
+        children![
+            (ItemCount(ItemKind::ShieldCharge), font.text("", ui::TEXT, item_color(ItemKind::ShieldCharge))),
+            (ItemCount(ItemKind::RepairKit), font.text("", ui::TEXT, item_color(ItemKind::RepairKit))),
+        ],
+    );
+    let use_bar = (
+        Node { width: px(BAR_WIDTH), height: px(BAR_HEIGHT), ..default() },
+        BackgroundColor(ui::RULE),
+        children![(ItemUseFill, Node { height: percent(100), ..default() }, BackgroundColor(ui::PAPER))],
+    );
     commands.spawn((
         DespawnOnExit(GameState::Match),
         Node {
@@ -77,6 +115,8 @@ fn spawn_hud(mut commands: Commands, font: Res<UiFont>) {
                 children![
                     gauge_row(&font, "shield", shield_bar),
                     gauge_row(&font, "hull", hull_cells),
+                    gauge_row(&font, "items", item_counts),
+                    (ItemUseGauge, gauge_row(&font, "using", use_bar)),
                 ],
             ),
             (font.text("", ui::TEXT, ui::PAPER), StatusText),
@@ -110,6 +150,37 @@ fn update_hull_cells(
         if let Ok(mut color) = colors.get_mut(cell) {
             color.set_if_neq(BackgroundColor(if index < lit { ui::TAN } else { ui::RULE }));
         }
+    }
+}
+
+fn update_items(
+    tick: Res<SimTick>,
+    config: Res<ItemConfig>,
+    ship: Option<Single<(&Inventory, &ItemUse), With<ViewedShip>>>,
+    mut counts: Query<(&ItemCount, &mut Text)>,
+    mut gauge: Single<&mut Node, (With<ItemUseGauge>, Without<ItemUseFill>)>,
+    mut fill: Single<(&mut Node, &mut BackgroundColor), (With<ItemUseFill>, Without<ItemUseGauge>)>,
+) {
+    let Some(ship) = ship else { return };
+    let (inventory, item_use) = *ship;
+    for (ItemCount(kind), mut text) in &mut counts {
+        let content = format!("{} {}/{}", item_name(*kind), inventory.count(*kind), config.capacity(*kind));
+        if text.0 != content {
+            text.0 = content;
+        }
+    }
+    let display = match *item_use {
+        ItemUse::Idle => Display::None,
+        ItemUse::Using { kind, done_tick } => {
+            let left = done_tick.saturating_sub(tick.0) as f32 / config.use_ticks.max(1) as f32;
+            let (ref mut fill_node, ref mut color) = *fill;
+            fill_node.width = percent((1.0 - left).clamp(0.0, 1.0) * 100.0);
+            color.set_if_neq(BackgroundColor(item_color(kind)));
+            Display::Flex
+        }
+    };
+    if gauge.display != display {
+        gauge.display = display;
     }
 }
 

@@ -51,6 +51,8 @@ pub fn server_app(app: &mut App, transport: ServerTransport) {
         .add_plugins(SpikeMatchPlugin)
         .add_systems(FixedPostUpdate, log_state::<true>.after(PhysicsSystems::Last))
         .add_observer(log_death)
+        .add_observer(log_server_shot)
+        .add_observer(log_server_shot_end)
         .add_observer(print_invite);
     if let ServerTransport::Iroh = transport {
         app.add_plugins(IrohDiagnosticsPlugin);
@@ -79,12 +81,21 @@ pub fn client_app(app: &mut App, client: SpikeClient, latency_ms: u64, transport
         .insert_resource(client)
         .add_observer(print_own_peer)
         .add_systems(FixedPreUpdate, scripted_input.in_set(InputSystems::WriteClientInputs))
+        .init_resource::<ShotLog>()
+        .add_systems(
+            FixedUpdate,
+            fire_ghost_shot
+                .before(SimSet::Control)
+                .run_if(not(lightyear::prelude::is_in_rollback)),
+        )
         .add_systems(
             FixedPostUpdate,
-            log_state::<false>
+            (log_state::<false>, track_shots)
                 .after(PhysicsSystems::Last)
                 .run_if(not(lightyear::prelude::is_in_rollback)),
-        );
+        )
+        .add_systems(Last, print_shots_on_exit)
+        .add_observer(count_shot_spawns);
     if let ClientTransport::Iroh { .. } = transport {
         app.add_plugins(IrohDiagnosticsPlugin);
     }
@@ -126,6 +137,144 @@ fn print_own_peer(
 fn log_death(trigger: On<Add<ShipInactive>>, tick: Res<SimTick>, ships: Query<&PlayerId>) {
     if let Ok(player) = ships.get(trigger.entity) {
         println!("D {} {}", tick.0, player.0.to_bits());
+    }
+}
+
+/// `F <shooter> <fired tick>`: the server fired a shot (`shooter` is the server's entity).
+fn log_server_shot(trigger: On<Add<Projectile>>, shots: Query<&Projectile>) {
+    if let Ok(shot) = shots.get(trigger.entity) {
+        println!("F {} {}", shot.shooter.to_bits(), shot.fired_tick);
+    }
+}
+
+/// `FX <shooter> <fired tick> <tick>`: a server shot hit something or expired.
+fn log_server_shot_end(trigger: On<Remove<Projectile>>, shots: Query<&Projectile>, tick: Res<SimTick>) {
+    if let Ok(shot) = shots.get(trigger.entity) {
+        println!("FX {} {} {}", shot.shooter.to_bits(), shot.fired_tick, tick.0);
+    }
+}
+
+/// Every 64 ticks while the circling ship shoots, it fires one shot the server never
+/// fires: its own gun's cooldown is cut short, outside rollbacks only. Measures how
+/// mispredicted shots disappear.
+fn fire_ghost_shot(
+    spike: Res<SpikeClient>,
+    tick: Res<SimTick>,
+    mut last_ghost: Local<u64>,
+    mut guns: Query<(&mut kyper_sim::weapon::Gun, &ShipInput), With<InputMarker<ShipInput>>>,
+) {
+    if spike.script != Script::Circle || tick.0 / 64 == *last_ghost / 64 {
+        return;
+    }
+    for (mut gun, input) in &mut guns {
+        if input.fire && gun.next_fire_tick > tick.0 + 2 {
+            gun.next_fire_tick = tick.0;
+            *last_ghost = tick.0;
+        }
+    }
+}
+
+/// What a client showed of one shot, sampled at the end of every tick outside rollbacks.
+#[derive(Clone, Copy)]
+struct ShotSeen {
+    first: u64,
+    last: u64,
+    /// Times it was gone at the end of a tick and back at a later one.
+    gaps: u32,
+    /// Most entities with this shot's identity at the end of one tick.
+    max_copies: usize,
+    own: bool,
+    /// The first entity shown came from the server, not the client's prediction.
+    from_server: bool,
+    /// A predicted copy was taken over by the server's.
+    matched: bool,
+    /// Shown as a predicted copy again after being taken over: a rollback re-spawned it,
+    /// and the server's copy no longer reaches it.
+    orphaned: bool,
+}
+
+/// Shots by (shooter on the server, fire tick), and how often each was spawned here (a
+/// rollback re-spawns the shots fired after the tick it rewinds to).
+#[derive(Resource, Default)]
+struct ShotLog {
+    seen: HashMap<(u64, u64), ShotSeen>,
+    spawns: HashMap<(u64, u64), u32>,
+}
+
+fn count_shot_spawns(
+    trigger: On<Add<Projectile>>,
+    shots: Query<&Projectile, Without<Remote>>,
+    entity_map: Option<Res<bevy_replicon::shared::server_entity_map::ServerEntityMap>>,
+    mut log: ResMut<ShotLog>,
+) {
+    let (Ok(shot), Some(entity_map)) = (shots.get(trigger.entity), entity_map) else { return };
+    if let Some(shooter) = entity_map.to_server().get(&shot.shooter) {
+        *log.spawns.entry((shooter.to_bits(), shot.fired_tick)).or_default() += 1;
+    }
+}
+
+fn track_shots(
+    tick: Res<SimTick>,
+    mut log: ResMut<ShotLog>,
+    // Ended shots are hidden, but can still be taken over by the server's copy.
+    shots: Query<(&Projectile, Has<Remote>, Has<PreSpawned>, Has<PredictionDisable>), Allow<PredictionDisable>>,
+    own_ships: Query<(), With<InputMarker<ShipInput>>>,
+    entity_map: Res<bevy_replicon::shared::server_entity_map::ServerEntityMap>,
+) {
+    let mut copies: HashMap<(u64, u64), usize> = HashMap::new();
+    for (shot, remote, prespawned, hidden) in &shots {
+        let Some(shooter) = entity_map.to_server().get(&shot.shooter) else { continue };
+        let key = (shooter.to_bits(), shot.fired_tick);
+        if hidden {
+            if let Some(seen) = log.seen.get_mut(&key) {
+                seen.matched |= remote && prespawned;
+            }
+            continue;
+        }
+        *copies.entry(key).or_default() += 1;
+        let seen = log.seen.entry(key).or_insert(ShotSeen {
+            first: tick.0,
+            last: tick.0,
+            gaps: 0,
+            max_copies: 0,
+            own: own_ships.contains(shot.shooter),
+            from_server: remote && !prespawned,
+            matched: false,
+            orphaned: false,
+        });
+        if seen.last + 1 < tick.0 {
+            seen.gaps += 1;
+        }
+        seen.last = tick.0;
+        seen.orphaned |= seen.matched && !remote;
+        seen.matched |= remote && prespawned;
+    }
+    for (key, count) in copies {
+        let seen = log.seen.get_mut(&key).expect("logged above");
+        seen.max_copies = seen.max_copies.max(count);
+    }
+}
+
+/// `X<id> <shooter> <fired> <first seen> <last seen> <gaps> <max copies> <own> <from server> <matched> <orphaned> <spawns>`
+/// per shot when the app exits.
+fn print_shots_on_exit(mut exit: MessageReader<AppExit>, log: Res<ShotLog>, spike: Res<SpikeClient>) {
+    if exit.read().last().is_none() {
+        return;
+    }
+    for (&(shooter, fired), seen) in &log.seen {
+        println!(
+            "X{} {shooter} {fired} {} {} {} {} {} {} {} {} {}",
+            spike.id,
+            seen.first,
+            seen.last,
+            seen.gaps,
+            seen.max_copies,
+            u8::from(seen.own),
+            u8::from(seen.from_server),
+            u8::from(seen.matched),
+            u8::from(seen.orphaned),
+            log.spawns.get(&(shooter, fired)).copied().unwrap_or(0),
+        );
     }
 }
 
@@ -354,7 +503,7 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
     let spawn = |args: &[&str]| {
         Command::new(&exe)
             .args(args)
-            .env("RUST_LOG", "warn")
+            .env("RUST_LOG", std::env::var("SPIKE_LOG").unwrap_or_else(|_| "warn".to_string()))
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
@@ -423,6 +572,10 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
     // Transport states seen per world ("TS" = server), in order, without repeats.
     let mut transport_states: HashMap<String, Vec<String>> = HashMap::new();
 
+    // Server shots: (shooter, fire tick) -> the tick it ended, if it did.
+    let mut server_shots: HashMap<(u64, u64), Option<u64>> = HashMap::new();
+    // Client tag -> what it showed of each shot.
+    let mut client_shots: HashMap<String, Vec<ShotRecord>> = HashMap::new();
     // Client tag ("C1") -> the peer ID its ship is logged under.
     let mut own_peer: HashMap<String, u64> = HashMap::new();
     // Client tag -> lightyear's RTT estimates (ms).
@@ -459,6 +612,37 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
             let states = transport_states.entry(f[0].to_string()).or_default();
             if states.last().map(String::as_str) != Some(f[2]) {
                 states.push(f[2].to_string());
+            }
+            continue;
+        }
+        if f.first() == Some(&"F") && f.len() == 3 {
+            if let (Ok(shooter), Ok(fired)) = (f[1].parse(), f[2].parse()) {
+                server_shots.entry((shooter, fired)).or_insert(None);
+            }
+            continue;
+        }
+        if f.first() == Some(&"FX") && f.len() == 4 {
+            if let (Ok(shooter), Ok(fired), Ok(end)) = (f[1].parse(), f[2].parse(), f[3].parse()) {
+                server_shots.insert((shooter, fired), Some(end));
+            }
+            continue;
+        }
+        if f.first().is_some_and(|t| t.starts_with('X')) && f.len() == 12 {
+            let n: Vec<u64> = f[1..].iter().filter_map(|v| v.parse().ok()).collect();
+            if let [shooter, fired, first, last, gaps, max_copies, own, from_server, matched, orphaned, spawns] = n[..] {
+                client_shots.entry(format!("C{}", &f[0][1..])).or_default().push(ShotRecord {
+                    shooter,
+                    fired,
+                    first,
+                    last,
+                    gaps,
+                    max_copies,
+                    own: own == 1,
+                    from_server: from_server == 1,
+                    matched: matched == 1,
+                    orphaned: orphaned == 1,
+                    spawns,
+                });
             }
             continue;
         }
@@ -573,5 +757,90 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
             println!("  rocks and their cuts at tick {tick}: server {server:?}, client {client:?} ({verdict})");
         }
         println!("  transport states: {}", transport_line(&format!("T{index}")));
+        if let Some(shots) = client_shots.get(&name) {
+            report_shots(shots, &server_shots);
+        }
+    }
+}
+
+/// One `X` line: what a client showed of one shot.
+struct ShotRecord {
+    shooter: u64,
+    fired: u64,
+    first: u64,
+    last: u64,
+    gaps: u64,
+    max_copies: u64,
+    own: bool,
+    from_server: bool,
+    matched: bool,
+    orphaned: bool,
+    spawns: u64,
+}
+
+/// A client's own shots and everyone else's (rival ships, sentries) against the server's.
+fn report_shots(shots: &[ShotRecord], server_shots: &HashMap<(u64, u64), Option<u64>>) {
+    // The client logs until it exits; the server's last ticks may be missing from it.
+    let last_client_tick = shots.iter().map(|shot| shot.last).max().unwrap_or(0);
+    for own in [true, false] {
+        let kind = if own { "own shots" } else { "others' shots" };
+        let shots: Vec<&ShotRecord> = shots.iter().filter(|shot| shot.own == own).collect();
+        if shots.is_empty() {
+            continue;
+        }
+        let shooters: Vec<u64> = shots.iter().map(|shot| shot.shooter).collect();
+        let (real, mispredicted): (Vec<&ShotRecord>, Vec<&ShotRecord>) =
+            shots.iter().partition(|shot| server_shots.contains_key(&(shot.shooter, shot.fired)));
+        // Shots the server ended on their fire tick are never seen.
+        let missing = server_shots
+            .iter()
+            .filter(|((shooter, fired), end)| {
+                shooters.contains(shooter) && *fired + 8 < last_client_tick && **end != Some(*fired)
+            })
+            .filter(|(key, _)| !shots.iter().any(|shot| (shot.shooter, shot.fired) == **key))
+            .count();
+        let delays = |shots: &[&ShotRecord]| {
+            let mut delays: Vec<u64> = shots.iter().map(|shot| shot.first.saturating_sub(shot.fired)).collect();
+            delays.sort();
+            delays
+        };
+        let summary = |values: &[u64]| match values {
+            [] => "-".to_string(),
+            _ => format!("median {} max {}", values[values.len() / 2], values[values.len() - 1]),
+        };
+        let predicted: Vec<&ShotRecord> = real.iter().copied().filter(|shot| !shot.from_server).collect();
+        let from_server: Vec<&ShotRecord> = real.iter().copied().filter(|shot| shot.from_server).collect();
+        let on_fire_tick = predicted.iter().filter(|shot| shot.first == shot.fired).count();
+        // Ended more than 2 ticks apart from the server's copy.
+        let ended_apart = real
+            .iter()
+            .filter(|shot| match server_shots[&(shot.shooter, shot.fired)] {
+                Some(end) => end < last_client_tick && shot.last.abs_diff(end) > 2,
+                None => false,
+            })
+            .count();
+        let mut shown_ticks: Vec<u64> = mispredicted.iter().map(|shot| shot.last - shot.first + 1).collect();
+        shown_ticks.sort();
+        println!(
+            "  {kind}: {} the server fired, {missing} of those never shown; predicted {} ({on_fire_tick} on the fire tick, \
+             delay ticks {}), taken over by the server {}; from the server {} (delay ticks {})",
+            real.len(),
+            predicted.len(),
+            summary(&delays(&predicted)),
+            predicted.iter().filter(|shot| shot.matched).count(),
+            from_server.len(),
+            summary(&delays(&from_server)),
+        );
+        println!(
+            "    mispredicted {} (shown for ticks {}), duplicates {}, gaps {}, orphaned {}, ended apart from the server {ended_apart}",
+            mispredicted.len(),
+            summary(&shown_ticks),
+            shots.iter().filter(|shot| shot.max_copies > 1).count(),
+            shots.iter().filter(|shot| shot.gaps > 0).count(),
+            shots.iter().filter(|shot| shot.orphaned).count(),
+        );
+        let mut spawns: Vec<u64> = shots.iter().map(|shot| shot.spawns).collect();
+        spawns.sort();
+        println!("    spawned per shot (rollbacks re-spawn them): {}", summary(&spawns));
     }
 }

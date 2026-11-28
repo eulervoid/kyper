@@ -1,0 +1,189 @@
+"""Assemble ship configurations from parts, export them as glTF and render previews.
+
+    cd tools/cad && uv run python build.py <out_dir> [--render]
+
+Writes `<out_dir>/<config>.glb` per configuration and `<out_dir>/parts/<part>.glb` per
+part. The game's models (player ship and turret, sentry, derelicts, transport) go
+straight to the client's `assets/models/`. With `--render`, Blender renders previews next
+to the ships and parts, and to `<out_dir>/models/` for the game's models (see
+`render.py`).
+"""
+
+import pathlib
+import subprocess
+import sys
+
+from build123d import Compound, Cylinder, Pos, export_gltf
+
+from kyper_cad import derelicts, hull, parts, player, sentry, transport
+from kyper_cad.common import MIN_Z
+
+BLENDER = "/Applications/Blender.app/Contents/MacOS/Blender"
+MODELS_DIR = pathlib.Path(__file__).resolve().parents[2] / "crates/kyper_client/assets/models"
+
+small_block = lambda: parts.block_engine(width=110, height=100, length=210)
+small_bell = lambda: parts.bell_engine(radius=55, length=230)
+sphere_pair = lambda: parts.sphere_tank(radius=90, count=2)
+
+# Which part goes in which socket. Sockets left out get a cover cap.
+CONFIGS = {
+    "pathfinder": {
+        "hull": hull.surveyor,
+        "engine.main": parts.block_engine,
+        "side.left": parts.solar_panel,
+        "side.right": parts.solar_panel,
+        "dorsal.rear": parts.sensor_pack,
+    },
+    "hauler": {
+        "hull": hull.surveyor,
+        "engine.main": parts.bell_engine,
+        "engine.left": small_block,
+        "engine.right": small_block,
+        "side.left": sphere_pair,
+        "side.right": sphere_pair,
+        "dorsal": parts.turret,
+        "dorsal.rear": parts.sensor_pack,
+    },
+    "interceptor": {
+        "hull": hull.surveyor,
+        "engine.main": parts.block_engine,
+        "engine.left": small_block,
+        "engine.right": small_block,
+        "side.left": parts.radiator,
+        "side.right": parts.radiator,
+        "dorsal": parts.turret,
+    },
+    "prospector": {
+        "hull": hull.longbow,
+        "engine.main": parts.bell_engine,
+        "engine.left": small_block,
+        "engine.right": small_block,
+        "side.front.left": parts.sphere_tank,
+        "side.front.right": parts.sphere_tank,
+        "side.rear.left": parts.radiator,
+        "side.rear.right": parts.radiator,
+        "dorsal.mid": parts.dish_antenna,
+        "dorsal.rear": parts.lattice_mast,
+    },
+    "tanker": {
+        "hull": hull.longbow,
+        "engine.main": parts.bell_engine,
+        "engine.left": small_bell,
+        "engine.right": small_bell,
+        "side.front.left": sphere_pair,
+        "side.front.right": sphere_pair,
+        "side.rear.left": parts.tank,
+        "side.rear.right": parts.tank,
+        "dorsal": parts.turret,
+        "dorsal.mid": sphere_pair,
+        "dorsal.rear": parts.sensor_pack,
+    },
+    "relay": {
+        "hull": hull.longbow,
+        "engine.main": parts.block_engine,
+        "side.front.left": parts.radiator,
+        "side.front.right": parts.radiator,
+        "side.rear.left": parts.solar_panel,
+        "side.rear.right": parts.solar_panel,
+        "dorsal": parts.sensor_pack,
+        "dorsal.mid": parts.dish_antenna,
+        "dorsal.rear": parts.lattice_mast,
+    },
+}
+
+PARTS = {
+    "surveyor": hull.surveyor,
+    "longbow": hull.longbow,
+    "block_engine": parts.block_engine,
+    "bell_engine": parts.bell_engine,
+    "tank": parts.tank,
+    "sphere_tank": parts.sphere_tank,
+    "sphere_tank_2": sphere_pair,
+    "solar_panel": parts.solar_panel,
+    "radiator": parts.radiator,
+    "dish_antenna": parts.dish_antenna,
+    "lattice_mast": parts.lattice_mast,
+    "sensor_pack": parts.sensor_pack,
+    "turret": parts.turret,
+    "cap": parts.cap,
+}
+
+
+# The game's models (`kyper_client/src/models.rs`), not assembled from sockets.
+GAME_MODELS = {
+    "ship": player.ship,
+    "ship_turret": player.turret,
+    "sentry_base": sentry.base,
+    "sentry_head": sentry.head,
+    "wreck": derelicts.wreck,
+    "satellite": derelicts.satellite,
+    "transport": transport.transport,
+}
+
+
+class Blocked(Exception):
+    pass
+
+
+def check_sweeps(name, shapes):
+    """Parts that turn (turrets) must have their whole sweep clear of everything else."""
+    for part in shapes:
+        for radius, bottom, top in getattr(part, "sweeps", []):
+            swept = part.location * (Pos(0, 0, bottom) * Cylinder(radius, top - bottom, align=MIN_Z))
+            for other in shapes:
+                if other is part:
+                    continue
+                for child in other.children:
+                    placed = other.location * child
+                    if (swept & placed).volume > 1.0:
+                        raise Blocked(f"{name}: {part.label} can't turn, {other.label}/{child.label} is in the way")
+
+
+def assemble_ship(name, config):
+    body = config["hull"]()
+    mounted = []
+    for socket_name, joint in body.joints.items():
+        if socket_name == "mount":
+            continue
+        part = config.get(socket_name, parts.cap)()
+        joint.connect_to(part.joints["mount"])
+        mounted.append(part)
+    check_sweeps(name, [body, *mounted])
+    return Compound(children=[body, *mounted], label=name)
+
+
+def export(shape, path, linear_deflection=0.15, angular_deflection=0.15):
+    """Tessellate and write a glTF. Deflections are in millimetres and radians."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not export_gltf(shape, str(path), binary=True, linear_deflection=linear_deflection, angular_deflection=angular_deflection):
+        raise RuntimeError(f"export failed: {path}")
+    return path
+
+
+def main():
+    out_dir = pathlib.Path(sys.argv[1]).resolve()
+    exported = []  # (model, preview dir)
+    for name, config in CONFIGS.items():
+        exported.append((export(assemble_ship(name, config), out_dir / f"{name}.glb"), out_dir))
+        print("built", name)
+    for name, build in PARTS.items():
+        exported.append((export(build(), out_dir / "parts" / f"{name}.glb"), out_dir / "parts"))
+        print("built part", name)
+    for name, build in GAME_MODELS.items():
+        # Seen at gameplay zoom: coarse enough to keep the triangle count down.
+        model = export(build(), MODELS_DIR / f"{name}.glb", linear_deflection=4.0, angular_deflection=0.35)
+        exported.append((model, out_dir / "models"))
+        print("built game model", name)
+    if "--render" in sys.argv:
+        render = pathlib.Path(__file__).with_name("render.py")
+        for model, preview_dir in exported:
+            preview_dir.mkdir(parents=True, exist_ok=True)
+            subprocess.run(
+                [BLENDER, "-b", "--factory-startup", "--python", str(render), "--", str(preview_dir), str(model)],
+                check=True,
+                capture_output=True,
+            )
+        print("rendered", len(exported), "models")
+
+
+main()

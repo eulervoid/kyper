@@ -13,8 +13,8 @@ use crate::render::LocalSight;
 
 /// Above the hull and turret.
 const SHIELD_Z: f32 = 0.5;
-/// Ring radius around the ship (m); the hull reaches out to about 1 m.
-const SHIELD_RADIUS: f32 = 1.3;
+/// Ring radius around the ship (m); the hull reaches out to 1.44 m at the nose.
+const SHIELD_RADIUS: f32 = 1.8;
 const SHIMMER_SECS: f32 = 0.25;
 const SHIMMER_COLOR: LinearRgba = LinearRgba::rgb(0.6, 1.6, 2.4);
 const BURST_SECS: f32 = 0.5;

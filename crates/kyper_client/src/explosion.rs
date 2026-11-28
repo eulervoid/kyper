@@ -2,11 +2,13 @@
 //! the dust puff and debris where a chip comes off an asteroid, and the flash where a transport
 //! warps out at the arena edge. Presentation only.
 //!
-//! Each blast is three parts:
+//! Each blast is four parts:
 //! - a fireball of GPU particles (`bevy_hanabi`) that starts white hot, cools through orange and
 //!   red and turns into dark smoke that drifts and thins out,
 //! - sparks: fast, thin streaks stretched along their velocity, cooling as they slow down,
-//! - a `LightFlash` in the light field, so rocks around the blast light up and cast shadows.
+//! - dust that lingers after the smoke: motes and a faint haze, lit by the light field
+//!   (`crate::blast_dust`),
+//! - a flash (a `LightPool`) in the light field, so rocks around the blast light up and cast shadows.
 //!
 //! Chip dust, debris and warp-outs are simple meshes whose glow material fades out (`Fading`).
 //!
@@ -15,18 +17,15 @@
 //! emitted again during a rollback.
 
 use avian2d::prelude::{Position, Rotation, SpatialQuery};
-use bevy::{
-    asset::RenderAssetUsages,
-    prelude::*,
-    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
-};
+use bevy::prelude::*;
 use bevy_hanabi::{Gradient, prelude::*};
 use kyper_sim::geometry::{clip_half_plane, polygon_area, polygon_centroid};
 use kyper_sim::light::blocked_by_occluder;
 use kyper_sim::prelude::*;
-use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
 
-use crate::lighting::{GlowMaterial, LightFieldTextures, LightFlash};
+use crate::lighting::{GlowMaterial, LightFieldFrame, LightFieldTextures, LightPool};
+use crate::blast_dust::{BLAST_DUST_LIFETIME_MAX, BlastDustForm, HAZE_DEPTH, MOTE_DEPTH, blast_dust_effect};
+use crate::smoke::{SMOKE_GRID, SMOKE_TEXTURE_SLOTS, SixWaySmokeModifier, SmokeLightmaps, bake_smoke_lightmaps};
 use crate::render::LocalSight;
 use crate::{GameState, LocalShip};
 
@@ -40,11 +39,12 @@ const RADIUS_PROPERTY: &str = "radius";
 /// Name of the fireball's property holding the unit vector towards the star, which shades
 /// its smoke.
 const TOWARDS_STAR_PROPERTY: &str = "towards_star";
-/// Smoke shading: light on the side facing away from the star, and full on the side facing it.
-const SMOKE_AMBIENT: f32 = 0.12;
-const SMOKE_KEY_LIGHT: f32 = 2.6;
+/// Name of the fireball's property holding where it went off (world xy).
+const CENTER_PROPERTY: &str = "center";
+/// Name of the fireball's property holding the layer of the light texture that covers it.
+const LIGHT_LAYER_PROPERTY: &str = "light_layer";
 
-const FIRE_PARTICLES: f32 = 72.0;
+const FIRE_PARTICLES: f32 = 110.0;
 const FIRE_LIFETIME_MIN: f32 = 1.4;
 const FIRE_LIFETIME_MAX: f32 = 3.2;
 const SPARK_PARTICLES: f32 = 70.0;
@@ -55,17 +55,13 @@ const SPARK_LIFETIME_MAX: f32 = 1.1;
 const FLASH_REACH: f32 = 2.5;
 const FLASH_BRIGHTNESS: f32 = 5.0;
 const FLASH_SECS: f32 = 0.6;
-/// Warm, against the white of ship lights.
-const FLASH_COLOR: LinearRgba = LinearRgba::rgb(1.6, 0.85, 0.4);
-
-/// Sprites in the puff atlas, along each side.
-const PUFF_GRID: u32 = 2;
-const PUFF_TEXELS: u32 = 128;
+/// Warm, against the cool white of ship lights.
+const FLASH_COLOR: LinearRgba = LinearRgba::rgb(1.75, 0.98, 0.5);
 
 /// Dust glows faintly in the dark and brightly where the star or a light reaches it.
-const DUST_COLOR: LinearRgba = LinearRgba::rgb(0.03, 0.028, 0.025);
-const DUST_LIT_COLOR: LinearRgba = LinearRgba::rgb(0.35, 0.32, 0.28);
-const DUST_SECS: f32 = 1.4;
+const CHIP_DUST_COLOR: LinearRgba = LinearRgba::rgb(0.03, 0.028, 0.025);
+const CHIP_DUST_LIT_COLOR: LinearRgba = LinearRgba::rgb(0.35, 0.32, 0.28);
+const CHIP_DUST_SECS: f32 = 1.4;
 const DEBRIS_COLOR: LinearRgba = LinearRgba::rgb(0.06, 0.055, 0.05);
 const DEBRIS_LIT_COLOR: LinearRgba = LinearRgba::rgb(0.7, 0.64, 0.58);
 const DEBRIS_SECS: f32 = 0.9;
@@ -82,7 +78,16 @@ pub fn plugin(app: &mut App) {
         .add_observer(explode_destroyed_ship)
         .add_systems(
             Update,
-            (show_sim_explosions, show_chip_dust, show_warp_outs, fade_flashes, expire_effects, fade_meshes, move_shards),
+            (
+                show_sim_explosions,
+                show_chip_dust,
+                show_warp_outs,
+                fade_flashes,
+                expire_effects,
+                fade_meshes,
+                move_shards,
+                follow_light_layers,
+            ),
         );
 }
 
@@ -90,8 +95,13 @@ pub fn plugin(app: &mut App) {
 struct ExplosionAssets {
     fire: Handle<EffectAsset>,
     sparks: Handle<EffectAsset>,
-    /// Soft, noisy puffs the fireball particles are drawn with.
-    puffs: Handle<Image>,
+    dust_motes: Handle<EffectAsset>,
+    dust_haze: Handle<EffectAsset>,
+    /// The light field's star and source light, which the blast dust reads.
+    light: Vec<Handle<Image>>,
+    /// What the fireball's smoke is drawn with: its six-way lightmaps and the light field's
+    /// star and source light, in `SMOKE_TEXTURE_SLOTS` order.
+    smoke_textures: Vec<Handle<Image>>,
     /// Chip dust and the warp flash.
     disc: Handle<Mesh>,
     /// Chip debris.
@@ -102,14 +112,23 @@ struct ExplosionAssets {
 
 impl FromWorld for ExplosionAssets {
     fn from_world(world: &mut World) -> Self {
-        let puffs = world.resource_mut::<Assets<Image>>().add(puff_atlas());
+        let SmokeLightmaps { positive, negative } = bake_smoke_lightmaps();
+        let textures = world.resource::<LightFieldTextures>();
+        let light = vec![textures.star_light.clone(), textures.source_light.clone()];
+        let mut images = world.resource_mut::<Assets<Image>>();
+        let smoke_textures = [vec![images.add(positive), images.add(negative)], light.clone()].concat();
         let mut effects = world.resource_mut::<Assets<EffectAsset>>();
         let (fire, sparks) = (effects.add(fire_effect()), effects.add(spark_effect()));
+        let mut dust = |form| effects.add(blast_dust_effect(form, RADIUS_PROPERTY, LIGHT_LAYER_PROPERTY));
+        let (dust_motes, dust_haze) = (dust(BlastDustForm::Motes), dust(BlastDustForm::Haze));
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
         Self {
             fire,
             sparks,
-            puffs,
+            dust_motes,
+            dust_haze,
+            light,
+            smoke_textures,
             disc: meshes.add(Circle::new(1.0).mesh().resolution(32)),
             shard: meshes.add(Triangle2d::new(Vec2::new(0.0, 0.4), Vec2::new(-0.1, -0.3), Vec2::new(0.1, -0.3))),
             // Unit length from its base, which sits at the origin; tapering to a point.
@@ -124,7 +143,7 @@ impl FromWorld for ExplosionAssets {
 #[require(DespawnOnExit<GameState> = DespawnOnExit(GameState::Match))]
 struct ExpiresAfter(Timer);
 
-/// Fades a `LightFlash` out from `peak`.
+/// Fades a flash's `LightPool` out from `peak`.
 #[derive(Component)]
 struct FadingFlash {
     peak: f32,
@@ -224,8 +243,13 @@ fn spawn_explosion(
     commands.spawn((
         Name::new("Explosion fireball"),
         ParticleEffect { handle: assets.fire.clone(), prng_seed: Some(seed) },
-        properties().with_properties([(TOWARDS_STAR_PROPERTY.to_string(), towards_star.into())]),
-        EffectMaterial { images: vec![assets.puffs.clone()] },
+        ReadsLightField,
+        properties().with_properties([
+            (TOWARDS_STAR_PROPERTY.to_string(), towards_star.into()),
+            (CENTER_PROPERTY.to_string(), at.into()),
+            (LIGHT_LAYER_PROPERTY.to_string(), 0.0.into()),
+        ]),
+        EffectMaterial { images: assets.smoke_textures.clone() },
         transform,
         ExpiresAfter(Timer::from_seconds(FIRE_LIFETIME_MAX, TimerMode::Once)),
     ));
@@ -236,13 +260,45 @@ fn spawn_explosion(
         transform,
         ExpiresAfter(Timer::from_seconds(SPARK_LIFETIME_MAX, TimerMode::Once)),
     ));
+    for (name, effect, seed, depth) in [
+        ("Explosion dust motes", &assets.dust_motes, seed.rotate_left(13), MOTE_DEPTH),
+        ("Explosion dust haze", &assets.dust_haze, seed.rotate_left(19), HAZE_DEPTH),
+    ] {
+        commands.spawn((
+            Name::new(name),
+            ParticleEffect { handle: effect.clone(), prng_seed: Some(seed) },
+            ReadsLightField,
+            properties().with_properties([(LIGHT_LAYER_PROPERTY.to_string(), 0.0.into())]),
+            EffectMaterial { images: assets.light.clone() },
+            transform.with_translation(at.extend(EXPLOSION_Z + depth)),
+            ExpiresAfter(Timer::from_seconds(BLAST_DUST_LIFETIME_MAX, TimerMode::Once)),
+        ));
+    }
     commands.spawn((
         Name::new("Explosion flash"),
-        LightFlash { radius: blast_radius * FLASH_REACH, brightness: FLASH_BRIGHTNESS, color: FLASH_COLOR },
+        LightPool { radius: blast_radius * FLASH_REACH, brightness: FLASH_BRIGHTNESS, color: FLASH_COLOR },
         FadingFlash { peak: FLASH_BRIGHTNESS, age: 0.0 },
         transform,
         ExpiresAfter(Timer::from_seconds(FLASH_SECS, TimerMode::Once)),
     ));
+}
+
+/// A particle effect shaded by the light field, which needs to know which layer to read.
+#[derive(Component)]
+struct ReadsLightField;
+
+/// Keep each effect reading the layer of the light texture traced around it: with
+/// split-screen, the field of the view nearest to it.
+fn follow_light_layers(
+    frame: Res<LightFieldFrame>,
+    mut effects: Query<(&GlobalTransform, &mut EffectProperties), With<ReadsLightField>>,
+) {
+    for (transform, mut properties) in &mut effects {
+        let layer = frame.layer_nearest(transform.translation().truncate()) as f32;
+        if properties.get_stored(LIGHT_LAYER_PROPERTY) != Some(layer.into()) {
+            properties.set(LIGHT_LAYER_PROPERTY, layer.into());
+        }
+    }
 }
 
 /// The sim's star, for shading.
@@ -261,7 +317,7 @@ impl StarDirection<'_> {
 }
 
 /// The flash peaks at once and dies away quickly, with a short tail.
-fn fade_flashes(time: Res<Time>, mut flashes: Query<(&mut LightFlash, &mut FadingFlash)>) {
+fn fade_flashes(time: Res<Time>, mut flashes: Query<(&mut LightPool, &mut FadingFlash)>) {
     for (mut flash, mut fading) in &mut flashes {
         fading.age += time.delta_secs();
         let remaining = (1.0 - fading.age / FLASH_SECS).max(0.0);
@@ -324,7 +380,9 @@ fn fire_effect() -> EffectAsset {
     };
     let init_velocity = SetVelocitySphereModifier {
         center: writer.lit(Vec3::ZERO).expr(),
-        speed: (radius.clone() * (writer.lit(0.5) + random() * writer.lit(3.0))).expr(),
+        // Most puffs stay near the middle, so the cloud is one mass with ragged edges rather
+        // than puffs scattered around.
+        speed: (radius.clone() * (writer.lit(0.4) + random() * random() * writer.lit(2.6))).expr(),
     };
     // Some puffs start a little cooler, so the fireball isn't one even colour.
     let init_age = SetAttributeModifier::new(Attribute::AGE, (random() * random() * writer.lit(0.5)).expr());
@@ -332,47 +390,73 @@ fn fire_effect() -> EffectAsset {
         Attribute::LIFETIME,
         (writer.lit(FIRE_LIFETIME_MIN) + random() * writer.lit(FIRE_LIFETIME_MAX - FIRE_LIFETIME_MIN)).expr(),
     );
-    // F32_0: rotation, F32_1: size at birth, F32_2: spin.
+    // Particle attributes: F32_0 rotation at birth, F32_1 size at birth, F32_2 and F32_5 the
+    // blast's centre, F32_3 and F32_4 the star direction, F32_6 the light layer, F32_7 the
+    // blast radius. Properties don't reach the fragment shader, so the smoke shading's
+    // inputs are copied into each particle.
     let init_rotation = SetAttributeModifier::new(Attribute::F32_0, (random() * writer.lit(std::f32::consts::TAU)).expr());
     let init_base_size =
-        SetAttributeModifier::new(Attribute::F32_1, (radius * (writer.lit(0.15) + random() * writer.lit(0.3))).expr());
-    let init_spin = SetAttributeModifier::new(Attribute::F32_2, ((random() - writer.lit(0.5)) * writer.lit(1.5)).expr());
+        SetAttributeModifier::new(Attribute::F32_1, (radius.clone() * (writer.lit(0.22) + random() * writer.lit(0.3))).expr());
     let init_sprite = SetAttributeModifier::new(
         Attribute::SPRITE_INDEX,
-        (random() * writer.lit((PUFF_GRID * PUFF_GRID) as f32)).floor().cast(ScalarType::Int).expr(),
+        (random() * writer.lit((SMOKE_GRID * SMOKE_GRID) as f32)).floor().cast(ScalarType::Int).expr(),
     );
 
-    // Billows out quickly, then hangs: grows to about twice its size at birth.
+    // Billows out quickly, then hangs: grows to a bit over twice its size at birth.
     let progress = writer.attr(Attribute::AGE) / writer.attr(Attribute::LIFETIME);
     let update_size = SetAttributeModifier::new(
         Attribute::SIZE,
-        (writer.attr(Attribute::F32_1) * (writer.lit(0.6) + progress.sqrt() * writer.lit(1.6))).expr(),
+        (writer.attr(Attribute::F32_1) * (writer.lit(0.9) + progress.sqrt() * writer.lit(1.3))).expr(),
     );
     let update_drag = LinearDragModifier::new(writer.lit(3.5).expr());
-    let rotation = (writer.attr(Attribute::F32_0) + writer.attr(Attribute::F32_2) * writer.attr(Attribute::AGE)).expr();
-    // Properties don't reach the fragment shader, so each particle keeps its own copy of the
-    // star direction in F32_3..F32_5.
+    // Spin, derived from the random rotation at birth rather than stored: attributes are
+    // all taken.
+    let birth_rotation = writer.attr(Attribute::F32_0);
+    let spin = ((birth_rotation.clone() * writer.lit(7.31)).fract() - writer.lit(0.5)) * writer.lit(1.5);
+    let rotation = (birth_rotation + spin * writer.attr(Attribute::AGE)).expr();
     let towards_star = writer.prop(writer.add_property(TOWARDS_STAR_PROPERTY, Vec3::Z.into()));
-    let init_towards_star = [Attribute::F32_3, Attribute::F32_4, Attribute::F32_5]
-        .into_iter()
-        .zip([towards_star.clone().x(), towards_star.clone().y(), towards_star.z()])
-        .map(|(attribute, component)| SetAttributeModifier::new(attribute, component.expr()));
-    let towards_light =
-        writer.attr(Attribute::F32_3).vec3(writer.attr(Attribute::F32_4), writer.attr(Attribute::F32_5)).expr();
-    let shading = PuffShadingModifier { rotation, towards_light };
+    let center = writer.prop(writer.add_property(CENTER_PROPERTY, Vec2::ZERO.into()));
+    let init_copies = [
+        (Attribute::F32_3, towards_star.clone().x()),
+        (Attribute::F32_4, towards_star.y()),
+        (Attribute::F32_2, center.clone().x()),
+        (Attribute::F32_5, center.y()),
+        (Attribute::F32_7, radius.clone()),
+    ]
+    .map(|(attribute, value)| SetAttributeModifier::new(attribute, value.expr()));
+    // The star is always above the plane, so its z is what's left of the unit vector.
+    let (star_x, star_y) = (writer.attr(Attribute::F32_3), writer.attr(Attribute::F32_4));
+    let star_z = (writer.lit(1.0) - star_x.clone() * star_x.clone() - star_y.clone() * star_y.clone())
+        .max(writer.lit(0.0))
+        .sqrt();
+    let towards_star = star_x.vec3(star_y, star_z).expr();
+    // The light layer can change while the smoke hangs (split-screen views move), so it's
+    // copied every frame, into F32_6.
+    let light_layer = writer.prop(writer.add_property(LIGHT_LAYER_PROPERTY, 0.0.into()));
+    let update_light_layer = SetAttributeModifier::new(Attribute::F32_6, light_layer.expr());
+    let shading = SixWaySmokeModifier {
+        rotation,
+        towards_star,
+        light_layer: writer.attr(Attribute::F32_6).expr(),
+        cloud_center: writer.attr(Attribute::F32_2).vec2(writer.attr(Attribute::F32_5)).expr(),
+        cloud_radius: writer.attr(Attribute::F32_7).expr(),
+    };
 
-    // Premultiplied colour: (light added, opacity). HDR values bloom.
+    // rgb: the fire's glow (HDR, so it blooms); a: how much smoke there is. It starts as all
+    // fire, cools through orange and red while turning into smoke, and the smoke thins out.
     let cooling = Gradient::new()
-        .with_key(0.0, Vec4::new(5.0, 4.0, 3.0, 0.0))
-        .with_key(0.05, Vec4::new(3.5, 1.8, 0.6, 0.0))
-        .with_key(0.12, Vec4::new(1.4, 0.4, 0.08, 0.05))
-        .with_key(0.2, Vec4::new(0.3, 0.06, 0.015, 0.3))
-        .with_key(0.32, Vec4::new(0.04, 0.03, 0.024, 0.45))
-        .with_key(0.7, Vec4::new(0.026, 0.025, 0.024, 0.25))
-        .with_key(1.0, Vec4::ZERO);
+        .with_key(0.0, Vec4::new(6.0, 4.0, 2.2, 0.0))
+        .with_key(0.05, Vec4::new(5.0, 2.0, 0.45, 0.0))
+        .with_key(0.14, Vec4::new(2.6, 0.6, 0.08, 0.12))
+        .with_key(0.26, Vec4::new(0.9, 0.12, 0.02, 0.45))
+        .with_key(0.4, Vec4::new(0.12, 0.015, 0.0, 0.6))
+        .with_key(0.6, Vec4::new(0.0, 0.0, 0.0, 0.6))
+        .with_key(1.0, Vec4::new(0.0, 0.0, 0.0, 0.0));
 
     let mut module = writer.finish();
-    module.add_texture_slot("puffs", SlotDimension::D2);
+    for (name, dimension) in SMOKE_TEXTURE_SLOTS {
+        module.add_texture_slot(name, dimension);
+    }
 
     let effect = EffectAsset::new(256, SpawnerSettings::once(FIRE_PARTICLES.into()), module)
         .with_name("explosion fireball")
@@ -383,93 +467,16 @@ fn fire_effect() -> EffectAsset {
         .init(init_lifetime)
         .init(init_rotation)
         .init(init_base_size)
-        .init(init_spin)
         .init(init_sprite);
-    let effect = init_towards_star.fold(effect, |effect, init| effect.init(init));
+    let effect = init_copies.into_iter().fold(effect, |effect, init| effect.init(init));
     effect
         .update(update_size)
         .update(update_drag)
+        .update(update_light_layer)
         .render(ColorOverLifetimeModifier::new(cooling))
         .render(shading)
-        .render(ParticleTextureModifier { texture_slot: 0, sample_mapping: ImageSampleMapping::Modulate })
-        .render(FlipbookModifier { sprite_grid_size: UVec2::splat(PUFF_GRID) })
+        .render(FlipbookModifier { sprite_grid_size: UVec2::splat(SMOKE_GRID) })
         .render(OrientModifier::new(OrientMode::ParallelCameraDepthPlane).with_rotation(rotation))
-}
-
-/// Shades each puff as if it were a ball, so the smoke has a lit and a dark side instead of
-/// looking like flat cutouts. The normal comes from where the fragment sits on its sprite,
-/// turned by the particle's rotation. Only the smoke is shaded: hot gas glows by itself, and
-/// while hot a puff's alpha is still near zero (premultiplied, so it adds light).
-#[derive(Debug, Clone, Copy, PartialEq, Reflect)]
-struct PuffShadingModifier {
-    /// The particle's rotation (rad), as given to its `OrientModifier`.
-    rotation: ExprHandle,
-    /// Unit vector towards the light.
-    towards_light: ExprHandle,
-}
-
-impl Modifier for PuffShadingModifier {
-    fn context(&self) -> ModifierContext {
-        ModifierContext::Render
-    }
-
-    fn as_render(&self) -> Option<&dyn RenderModifier> {
-        Some(self)
-    }
-
-    fn as_render_mut(&mut self) -> Option<&mut dyn RenderModifier> {
-        Some(self)
-    }
-
-    fn attributes(&self) -> std::borrow::Cow<'_, [Attribute]> {
-        std::borrow::Cow::Borrowed(&[])
-    }
-
-    fn boxed_clone(&self) -> BoxedModifier {
-        Box::new(*self)
-    }
-
-    fn apply(&self, _: &mut Module, _: &mut ShaderWriter) -> Result<(), ExprError> {
-        Err(ExprError::TypeError("PuffShadingModifier only renders".to_string()))
-    }
-}
-
-impl RenderModifier for PuffShadingModifier {
-    fn apply_render(&self, module: &mut Module, context: &mut RenderContext) -> Result<(), ExprError> {
-        context.set_needs_uv();
-        context.set_needs_particle_fragment();
-        let rotation = context.eval(module, self.rotation)?;
-        let towards_light = context.eval(module, self.towards_light)?;
-        // The particle quad spans (u - 0.5, 0.5 - v) along the axes the `OrientModifier`
-        // turns by the rotation: x = (cos, sin), y = (sin, -cos).
-        context.fragment_code += &format!(
-            r#"{{
-    let puff = fract(uv * {grid:.1}) - 0.5;
-    let quad = vec2<f32>(puff.x, -puff.y) * 2.0;
-    let angle = {rotation};
-    let turn_cos = cos(angle);
-    let turn_sin = sin(angle);
-    let across = quad.x * vec2<f32>(turn_cos, turn_sin) + quad.y * vec2<f32>(turn_sin, -turn_cos);
-    let normal = normalize(vec3<f32>(across, sqrt(max(1.0 - dot(quad, quad), 0.05))));
-    let light = {ambient:.3} + {key:.3} * max(dot(normal, {towards_light}), 0.0);
-    let smoke = smoothstep(0.05, 0.35, color.a);
-    color = vec4<f32>(color.rgb * mix(1.0, light, smoke), color.a);
-}}
-"#,
-            grid = PUFF_GRID as f32,
-            ambient = SMOKE_AMBIENT,
-            key = SMOKE_KEY_LIGHT,
-        );
-        Ok(())
-    }
-
-    fn boxed_render_clone(&self) -> Box<dyn RenderModifier> {
-        Box::new(*self)
-    }
-
-    fn as_modifier(&self) -> &dyn Modifier {
-        self
-    }
 }
 
 /// Sparks: thin streaks flying out fast, stretched along their velocity, so they shorten as
@@ -516,45 +523,6 @@ fn spark_effect() -> EffectAsset {
         .update(update_size)
         .render(ColorOverLifetimeModifier::new(cooling))
         .render(OrientModifier::new(OrientMode::AlongVelocity))
-}
-
-/// A `PUFF_GRID` × `PUFF_GRID` atlas of soft, ragged puffs, each a radial falloff eaten into
-/// by fractal noise. Premultiplied white: the particle colour tints it.
-fn puff_atlas() -> Image {
-    let size = PUFF_GRID * PUFF_TEXELS;
-    let mut data = vec![0u8; (size * size * 4) as usize];
-    for sprite in 0..PUFF_GRID * PUFF_GRID {
-        let noise = Fbm::<Perlin>::new(sprite).set_octaves(5).set_frequency(3.0);
-        let origin = UVec2::new(sprite % PUFF_GRID, sprite / PUFF_GRID) * PUFF_TEXELS;
-        for y in 0..PUFF_TEXELS {
-            for x in 0..PUFF_TEXELS {
-                // -1..1 across the sprite.
-                let uv = (Vec2::new(x as f32, y as f32) + 0.5) / PUFF_TEXELS as f32 * 2.0 - 1.0;
-                let distance = uv.length();
-                let falloff = (1.0 - distance * distance).max(0.0);
-                let detail = noise.get([uv.x as f64, uv.y as f64]) as f32;
-                let density = smoothstep(0.05, 0.75, falloff + 0.45 * detail - 0.1) * (1.0 - smoothstep(0.8, 1.0, distance));
-                // Darker crevices give the puff some body.
-                let shade = density * (0.75 + 0.25 * detail.clamp(-1.0, 1.0));
-                let texel = origin + UVec2::new(x, y);
-                let index = ((texel.y * size + texel.x) * 4) as usize;
-                let to_byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
-                data[index..index + 4].copy_from_slice(&[to_byte(shade), to_byte(shade), to_byte(shade), to_byte(density)]);
-            }
-        }
-    }
-    Image::new(
-        Extent3d { width: size, height: size, depth_or_array_layers: 1 },
-        TextureDimension::D2,
-        data,
-        TextureFormat::Rgba8Unorm,
-        RenderAssetUsages::RENDER_WORLD,
-    )
-}
-
-fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
-    let t = ((value - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 fn fade_meshes(
@@ -682,10 +650,10 @@ fn spawn_chip_dust(
     let radius = (area.sqrt() * 1.6).clamp(0.6, 4.0);
     let mut random = xorshift(seed ^ at.x.to_bits() ^ at.y.to_bits().rotate_left(16));
 
-    let dust_material = materials.add(glow(DUST_COLOR, DUST_LIT_COLOR));
+    let dust_material = materials.add(glow(CHIP_DUST_COLOR, CHIP_DUST_LIT_COLOR));
     commands.spawn((
         Name::new("Chip dust"),
-        Fading { material: dust_material.clone(), color: DUST_COLOR, lit_color: DUST_LIT_COLOR, age: 0.0, duration: DUST_SECS, kind: FadingKind::Dust { radius } },
+        Fading { material: dust_material.clone(), color: CHIP_DUST_COLOR, lit_color: CHIP_DUST_LIT_COLOR, age: 0.0, duration: CHIP_DUST_SECS, kind: FadingKind::Dust { radius } },
         Shard { velocity: outward * 1.5, spin: 0.0 },
         Mesh3d(assets.disc.clone()),
         MeshMaterial3d(dust_material),
@@ -725,4 +693,5 @@ fn xorshift(seed: u32) -> impl FnMut() -> f32 {
         state as f32 / u32::MAX as f32
     }
 }
+
 

@@ -30,35 +30,31 @@ const DUST_Z: f32 = -0.35;
 const DUST_MOTE_Z: std::ops::Range<f32> = -3.0..1.0;
 /// Motes per square metre.
 const DUST_MOTE_DENSITY: f32 = 0.12;
-/// Ship model: hull thickness, and the turret sitting on top of it.
-const HULL_HEIGHT: f32 = 0.4;
-const TURRET_Z: f32 = 0.3;
-/// Arrowhead outline inside the hull collider (`SHIP_HULL`), notched at the back where
-/// the engine glows.
-const HULL_OUTLINE: [Vec2; 4] = [
-    Vec2::new(0.0, 1.0),
-    Vec2::new(-0.7, -0.7),
-    Vec2::new(0.0, -0.35),
-    Vec2::new(0.7, -0.7),
-];
 
 use crate::{
     LocalShip, LocalShips,
     camera::PlayerView,
-    lighting::{GlowMaterial, LightFieldTextures, LitMaterial, StarShadow},
+    lighting::{GlowMaterial, LightFieldTextures, LightPool, LitMaterial, StarShadow},
+    models::{Model, ModelLamp, Models, SENTRY_HEAD_SEAT, SHIP_TURRET_SEAT},
     thruster::{Thruster, Thrusters},
 };
 
-/// Nozzles of the ship model: the main engine in the notch at the back, two retros at
-/// the nose, and a front and rear side thruster on each flank for strafing and turning.
-const SHIP_THRUSTERS: [Thruster; 7] = [
-    Thruster { position: Vec2::new(0.0, -0.55), exhaust: Vec2::NEG_Y, size: 1.0 },
-    Thruster { position: Vec2::new(-0.12, 0.6), exhaust: Vec2::Y, size: 0.35 },
-    Thruster { position: Vec2::new(0.12, 0.6), exhaust: Vec2::Y, size: 0.35 },
-    Thruster { position: Vec2::new(-0.26, 0.35), exhaust: Vec2::NEG_X, size: 0.3 },
-    Thruster { position: Vec2::new(0.26, 0.35), exhaust: Vec2::X, size: 0.3 },
-    Thruster { position: Vec2::new(-0.6, -0.58), exhaust: Vec2::NEG_X, size: 0.3 },
-    Thruster { position: Vec2::new(0.6, -0.58), exhaust: Vec2::X, size: 0.3 },
+/// Nozzles of the ship model (`tools/cad/kyper_cad/player.py`): twin main engines at the
+/// tail, RCS quads on the nose corners (a retro and a side thruster each), and on each
+/// outrigger pod a side thruster and a fore and aft one.
+const SHIP_THRUSTERS: [Thruster; 12] = [
+    Thruster { position: Vec2::new(-0.17, -1.17), exhaust: Vec2::NEG_Y, size: 0.85 },
+    Thruster { position: Vec2::new(0.17, -1.17), exhaust: Vec2::NEG_Y, size: 0.85 },
+    Thruster { position: Vec2::new(-0.33, 1.34), exhaust: Vec2::Y, size: 0.3 },
+    Thruster { position: Vec2::new(0.33, 1.34), exhaust: Vec2::Y, size: 0.3 },
+    Thruster { position: Vec2::new(-0.42, 1.25), exhaust: Vec2::NEG_X, size: 0.3 },
+    Thruster { position: Vec2::new(0.42, 1.25), exhaust: Vec2::X, size: 0.3 },
+    Thruster { position: Vec2::new(-1.21, -0.43), exhaust: Vec2::NEG_X, size: 0.4 },
+    Thruster { position: Vec2::new(1.21, -0.43), exhaust: Vec2::X, size: 0.4 },
+    Thruster { position: Vec2::new(-1.05, -0.26), exhaust: Vec2::Y, size: 0.3 },
+    Thruster { position: Vec2::new(1.05, -0.26), exhaust: Vec2::Y, size: 0.3 },
+    Thruster { position: Vec2::new(-1.05, -0.6), exhaust: Vec2::NEG_Y, size: 0.3 },
+    Thruster { position: Vec2::new(1.05, -0.6), exhaust: Vec2::NEG_Y, size: 0.3 },
 ];
 use crate::asteroid_mesh::{self, CarvedRock};
 
@@ -109,6 +105,8 @@ pub fn plugin(app: &mut App) {
                 (show_transports, flash_warp_ins, draw_transports, draw_warp_in_flashes).chain(),
                 draw_evac_pointers::<0>,
                 draw_evac_pointers::<1>,
+                draw_aim_tick::<0>,
+                draw_aim_tick::<1>,
             ),
         );
 }
@@ -122,16 +120,12 @@ struct SolidMaterials {
     mine_light: Handle<StandardMaterial>,
     seeker: Handle<LitMaterial>,
     seeker_flame: Handle<StandardMaterial>,
-    sentry: Handle<LitMaterial>,
-    sentry_head: Handle<LitMaterial>,
-    sentry_lens: Handle<StandardMaterial>,
     grappler: Handle<LitMaterial>,
     grappler_lens: Handle<StandardMaterial>,
     scavenger: Handle<LitMaterial>,
     scavenger_lens: Handle<StandardMaterial>,
     nest: Handle<LitMaterial>,
     nest_store: Handle<StandardMaterial>,
-    transport: Handle<LitMaterial>,
     local_ship: ShipMaterials,
     other_ship: ShipMaterials,
 }
@@ -141,9 +135,9 @@ const OTHER_SHIP_COLOR: Color = Color::srgb(1.0, 0.4, 0.3);
 
 struct ShipMaterials {
     color: Color,
-    hull: Handle<LitMaterial>,
-    turret: Handle<LitMaterial>,
-    engine: Handle<StandardMaterial>,
+    /// The models' team paint (see `models`): the hull's livery and the turret's barrel.
+    hull_paint: Handle<LitMaterial>,
+    turret_paint: Handle<LitMaterial>,
 }
 
 impl FromWorld for SolidMaterials {
@@ -158,13 +152,10 @@ impl FromWorld for SolidMaterials {
             let turret_color = color.mix(&Color::WHITE, 0.45);
             ShipMaterials {
                 color,
-                hull: lit(world, color, color.to_linear() * 0.3, StarShadow::Plane),
-                turret: lit(world, turret_color, turret_color.to_linear() * 0.3, StarShadow::Plane),
-                engine: world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
-                    base_color: Color::WHITE,
-                    emissive: color.mix(&Color::WHITE, 0.3).to_linear() * 12.0,
-                    ..default()
-                }),
+                // The livery is paint, barely glowing; the turret's barrel glows more, so
+                // its heading reads at a glance.
+                hull_paint: lit(world, color, color.to_linear() * 0.08, StarShadow::Plane),
+                turret_paint: lit(world, turret_color, turret_color.to_linear() * 0.3, StarShadow::Plane),
             }
         };
         Self {
@@ -181,14 +172,6 @@ impl FromWorld for SolidMaterials {
             seeker_flame: world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
                 base_color: Color::WHITE,
                 emissive: LinearRgba::rgb(10.0, 3.0, 0.4),
-                unlit: true,
-                ..default()
-            }),
-            sentry: lit(world, Color::srgb(0.32, 0.3, 0.34), LinearRgba::BLACK, StarShadow::Plane),
-            sentry_head: lit(world, Color::srgb(0.6, 0.3, 0.26), LinearRgba::rgb(0.06, 0.01, 0.0), StarShadow::Plane),
-            sentry_lens: world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
-                base_color: Color::WHITE,
-                emissive: LinearRgba::rgb(12.0, 11.0, 8.0),
                 unlit: true,
                 ..default()
             }),
@@ -212,7 +195,6 @@ impl FromWorld for SolidMaterials {
                 emissive: LinearRgba::rgb(0.6, 2.0, 1.4),
                 ..default()
             }),
-            transport: lit(world, Color::srgb(0.55, 0.58, 0.62), LinearRgba::BLACK, StarShadow::Plane),
             local_ship: ship(world, LOCAL_SHIP_COLOR),
             other_ship: ship(world, OTHER_SHIP_COLOR),
         }
@@ -532,6 +514,10 @@ fn create_projectile_assets(
     });
 }
 
+/// Projectiles glow yellow and light up what they fly past.
+const PROJECTILE_LIGHT: LightPool =
+    LightPool { radius: 3.0, brightness: 1.2, color: LinearRgba::rgb(1.7, 1.15, 0.35) };
+
 fn add_projectile_visuals(
     add: On<Add<Projectile>>,
     assets: Option<Res<ProjectileAssets>>,
@@ -541,6 +527,7 @@ fn add_projectile_visuals(
     commands.entity(add.entity).insert((
         Mesh3d(assets.mesh.clone()),
         MeshMaterial3d(assets.material.clone()),
+        PROJECTILE_LIGHT,
     ));
 }
 
@@ -837,61 +824,40 @@ fn point_seeker_flames(
 #[derive(Component)]
 struct SentryHead;
 
-/// The searchlight's lens, lit while the sentry works.
-#[derive(Component)]
-struct SentryLens;
-
-/// A squat base on the rock with a head on top that carries the barrel and the
-/// searchlight. All of it stays hidden with the sentry itself.
-fn add_sentry_visuals(
-    add: On<Add<Sentry>>,
-    config: Res<SentryConfig>,
-    materials: Res<SolidMaterials>,
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-) {
-    let size = config.half_size * 2.0;
-    let base = meshes.add(Cuboid::new(size.x, size.y, 0.6));
-    let head = meshes.add(Cuboid::new(0.6, 0.5, 0.35));
-    let barrel = meshes.add(Capsule3d::new(0.08, 1.0));
-    let lens = meshes.add(Cylinder::new(0.18, 0.1));
-    commands.entity(add.entity).insert((Mesh3d(base), MeshMaterial3d(materials.sentry.clone()))).with_child((
-        SentryHead,
-        Mesh3d(head),
-        MeshMaterial3d(materials.sentry_head.clone()),
-        Transform::from_xyz(0.0, 0.0, 0.45),
-        children![
-            // Capsules and cylinders are aligned with local Y, the aim.
-            (Mesh3d(barrel), MeshMaterial3d(materials.sentry_head.clone()), Transform::from_xyz(0.14, 0.6, 0.0)),
-            (
-                SentryLens,
-                Mesh3d(lens),
-                MeshMaterial3d(materials.sentry_lens.clone()),
-                Transform::from_xyz(-0.14, 0.27, 0.0),
-            ),
-        ],
-    ));
+/// The base clamped to the rock, with its warning beacon, and the head on top that
+/// carries the gun and the searchlight. All of it stays hidden with the sentry itself.
+fn add_sentry_visuals(add: On<Add<Sentry>>, models: Res<Models>, mut commands: Commands) {
+    let mut sentry = commands.entity(add.entity);
+    models.get(Model::SentryBase).insert_visuals(&mut sentry, None);
+    sentry.with_children(|parent| {
+        let mut head = parent.spawn((SentryHead, Transform::from_xyz(0.0, 0.0, SENTRY_HEAD_SEAT), Visibility::default()));
+        models.get(Model::SentryHead).insert_visuals(&mut head, None);
+    });
 }
 
-/// Turn sentry heads to their aim; a dead sentry's lens goes dark.
+/// Turn sentry heads to their aim; a dead sentry's lamps (beacon and searchlight) go dark.
 fn aim_sentries(
     sentries: Query<(&Sentry, &Children)>,
     mut heads: Query<(&mut Transform, &Children), With<SentryHead>>,
-    mut lenses: Query<&mut Visibility, With<SentryLens>>,
+    mut lamps: Query<&mut Visibility, With<ModelLamp>>,
 ) {
     for (sentry, children) in &sentries {
         let aim = match *sentry {
             Sentry::Active { aim, .. } => Some(aim),
             Sentry::Dead => None,
         };
+        let lamp_visibility = if aim.is_some() { Visibility::Inherited } else { Visibility::Hidden };
         for &child in children {
+            if let Ok(mut visibility) = lamps.get_mut(child) {
+                visibility.set_if_neq(lamp_visibility);
+            }
             let Ok((mut transform, head_children)) = heads.get_mut(child) else { continue };
             if let Some(aim) = aim {
                 transform.rotation = Quat::from_rotation_z(aim);
             }
             for &part in head_children {
-                if let Ok(mut visibility) = lenses.get_mut(part) {
-                    visibility.set_if_neq(if aim.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+                if let Ok(mut visibility) = lamps.get_mut(part) {
+                    visibility.set_if_neq(lamp_visibility);
                 }
             }
         }
@@ -929,16 +895,10 @@ fn draw_canister_fill(
 
 fn add_transport_visuals(
     add: On<Add<Transport>>,
-    config: Res<TransportConfig>,
-    materials: Res<SolidMaterials>,
+    models: Res<Models>,
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    let size = config.half_size * 2.0;
-    commands.entity(add.entity).insert((
-        Mesh3d(meshes.add(Cuboid::new(size.x, size.y, 2.0))),
-        MeshMaterial3d(materials.transport.clone()),
-    ));
+    models.get(Model::Transport).insert_visuals(&mut commands.entity(add.entity), None);
 }
 
 const EVAC_OWN: Color = Color::srgb(1.0, 0.55, 0.15);
@@ -1115,6 +1075,29 @@ fn configure_pointer_gizmos(mut store: ResMut<GizmoConfigStore>) {
     configure::<1>(&mut store);
 }
 
+/// The aim tick: a short hairline across the turret's heading, this far out (m) and this
+/// long, faint in the ship's colour. Like a mark on a protractor rather than a crosshair.
+const AIM_TICK_DISTANCE: f32 = 5.0;
+const AIM_TICK_LENGTH: f32 = 0.9;
+const AIM_TICK_ALPHA: f32 = 0.35;
+
+/// Where the view's own ship is aiming, as a radial tick past its hull.
+fn draw_aim_tick<const VIEW: usize>(
+    mut gizmos: Gizmos<PointerGizmos<VIEW>>,
+    views: Query<&PlayerView>,
+    ships: Query<(&Turret, &Transform, Has<LocalShip>), (With<Ship>, Without<ShipInactive>)>,
+    materials: Res<SolidMaterials>,
+) {
+    let Some(view) = views.iter().find(|view| view.index == VIEW) else { return };
+    let Ok((turret, transform, is_local)) = ships.get(view.ship) else { return };
+    let color = if is_local { materials.local_ship.color } else { materials.other_ship.color };
+    let direction = turret.direction();
+    let center = transform.translation.truncate();
+    let start = center + direction * AIM_TICK_DISTANCE;
+    let end = start + direction * AIM_TICK_LENGTH;
+    gizmos.line(start.extend(BEAM_Z), end.extend(BEAM_Z), color.with_alpha(AIM_TICK_ALPHA));
+}
+
 /// Evac pointer size and its distance from the view's edges (logical px). The bottom
 /// inset clears the HUD strip, which is taller in a split view.
 const POINTER_SHAFT: f32 = 22.0;
@@ -1235,52 +1218,23 @@ struct TurretModel;
 fn add_ship_visuals(
     ships: Query<(Entity, Has<LocalShip>), (With<Ship>, Without<Mesh3d>)>,
     materials: Res<SolidMaterials>,
+    models: Res<Models>,
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
 ) {
     for (ship, is_local) in &ships {
         let materials = if is_local { &materials.local_ship } else { &materials.other_ship };
-        let barrel_outline = [
-            Vec2::new(-0.07, 0.0),
-            Vec2::new(0.07, 0.0),
-            Vec2::new(0.07, 0.95),
-            Vec2::new(-0.07, 0.95),
-        ];
-        let turret_outline: Vec<Vec2> = (0..8)
-            .map(|i| Vec2::from_angle(i as f32 * std::f32::consts::TAU / 8.0) * 0.3)
-            .collect();
-        let engine_outline = [
-            Vec2::new(-0.4, -0.6),
-            Vec2::new(0.0, -0.7),
-            Vec2::new(0.4, -0.6),
-            Vec2::new(0.0, -0.4),
-        ];
-        commands.entity(ship).insert((
-            Mesh3d(meshes.add(extruded_polygon(&HULL_OUTLINE, HULL_HEIGHT))),
-            MeshMaterial3d(materials.hull.clone()),
-            Thrusters { layout: &SHIP_THRUSTERS, color: materials.color },
-            children![
-                (
-                    Name::new("Engine glow"),
-                    Mesh3d(meshes.add(extruded_polygon(&engine_outline, HULL_HEIGHT * 0.6))),
-                    MeshMaterial3d(materials.engine.clone()),
-                    Transform::default(),
-                ),
-                (
-                    Name::new("Turret"),
-                    TurretModel,
-                    Mesh3d(meshes.add(extruded_polygon(&turret_outline, 0.2))),
-                    MeshMaterial3d(materials.turret.clone()),
-                    Transform::from_xyz(0.0, 0.0, TURRET_Z),
-                    children![(
-                        Name::new("Barrel"),
-                        Mesh3d(meshes.add(extruded_polygon(&barrel_outline, 0.12))),
-                        MeshMaterial3d(materials.turret.clone()),
-                        Transform::default(),
-                    )],
-                ),
-            ],
-        ));
+        let mut hull = commands.entity(ship);
+        hull.insert(Thrusters { layout: &SHIP_THRUSTERS, color: materials.color });
+        models.get(Model::Ship).insert_visuals(&mut hull, Some(&materials.hull_paint));
+        hull.with_children(|parent| {
+            let mut turret = parent.spawn((
+                Name::new("Turret"),
+                TurretModel,
+                Transform::from_xyz(0.0, 0.0, SHIP_TURRET_SEAT),
+                Visibility::default(),
+            ));
+            models.get(Model::ShipTurret).insert_visuals(&mut turret, Some(&materials.turret_paint));
+        });
     }
 }
 

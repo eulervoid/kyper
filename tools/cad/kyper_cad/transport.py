@@ -1,0 +1,218 @@
+"""The evac transport (PLAN §6.5): a heavy freighter that flies along +Y.
+
+It stays inside the sim's collider, a 5 × 14 m rectangle (`TransportConfig::half_size`),
+and fills most of it, so ships see roughly where the hull is when they dock. The game
+looks at it from above, so it is designed for the top view: a hammerhead bridge, a round
+docking pad with a painted target, spherical tanks, flat radiator wings, and lights.
+"""
+
+import math
+
+from build123d import Axis, Box, Compound, Cylinder, Keep, Plane, Polygon, Pos, Rot, Sphere, Vector, chamfer, extrude, fillet, split
+
+from . import parts, style
+from .common import MIN_Z, beacon, paint, pipe_run, place, ring, rod, rounded_box, truss
+
+HALF_WIDTH = 2500
+HALF_LENGTH = 7000
+DECK = 500  # top of the spine
+
+# Sections, nose to tail.
+BRIDGE_REAR = 5300
+CARGO_FRONT = 4450
+CARGO_REAR = 2050
+DOCK_Y = 650
+DOCK_RADIUS = 2150
+TANKS_FRONT = -1650
+TANKS_REAR = -3650
+ENGINE_FRONT = -4150
+ENGINE_MOUNT = -6050
+
+
+def _bridge():
+    """Hammerhead bridge: full width, angled corners, a glazed slope and two wing pods."""
+    outline = [
+        (-1200, BRIDGE_REAR),
+        (1200, BRIDGE_REAR),
+        (2450, 5900),
+        (2450, 6500),
+        (1500, HALF_LENGTH),
+        (-1500, HALF_LENGTH),
+        (-2450, 6500),
+        (-2450, 5900),
+    ]
+    bridge = Pos(0, 0, -800) * extrude(Polygon(*outline, align=None), 1900, dir=(0, 0, 1))
+    slope = Vector(0, HALF_LENGTH - 6300, 500 - 1100).normalized()
+    bridge = split(bridge, bisect_by=Plane(origin=(0, 6300, 1100), z_dir=Vector(0, -slope.Z, slope.Y)), keep=Keep.BOTTOM)
+    bridge = chamfer(bridge.faces().sort_by(Axis.Z)[0].edges(), 250)
+    bridge = fillet(bridge.edges().filter_by(Axis.Z), 40)
+    for x in (-1250, 1250):
+        bridge -= Pos(x, 5950, 1100) * Box(16, 1300, 24)
+    pieces = [paint(bridge, style.HULL, "bridge")]
+    # Raised command block in the middle with a wide glazing band facing forward.
+    block = Pos(0, 5900, 1100) * rounded_box(1700, 1000, 300, 80, top_chamfer=50)
+    pieces.append(paint(block, style.PANEL, "command_block"))
+    pieces.append(paint(Pos(0, 6650, 820) * Rot(-40, 0, 0) * Box(2200, 420, 30), style.GLASS, "canopy"))
+    pieces.append(paint(Pos(0, 6380, 1400) * Box(1300, 140, 12, align=MIN_Z), style.GLASS, "roof_window"))
+    # Wing pods at the hammerhead's ends, with a teal cap and a nav light each.
+    for side, light in ((-1, style.NAV_RED), (1, style.NAV_GREEN)):
+        pod = Pos(side * 1950, 6200, 1100) * rounded_box(700, 900, 220, 100, top_chamfer=40)
+        pieces.append(paint(pod, style.HULL, "wing_pod"))
+        pieces.append(paint(Pos(side * 1950, 6200, 1320) * Cylinder(260, 30, align=MIN_Z), style.TEAL, "pod_cap"))
+        pieces.append(paint(Pos(side * 2380, 6200, 1100) * Box(120, 300, 100, align=MIN_Z), light, "nav_light"))
+    # Bold diagonal stripes across the hammerhead's shoulders.
+    for side in (-1, 1):
+        for offset in (0, 260):
+            stripe = Pos(side * (1500 + offset), 5600, 1100) * Rot(0, 0, side * 40) * Box(130, 900, 8, align=MIN_Z)
+            pieces.append(paint(stripe, style.PEACH, "shoulder_stripe"))
+    for x in (-700, 700):
+        pieces.append(paint(Pos(x, HALF_LENGTH, -150) * Rot(-90, 0, 0) * Cylinder(120, 30, align=MIN_Z), style.LENS, "headlight"))
+    mast = parts.lattice_mast(height=700, girth=2.5)
+    place(mast, (0, 5550, 1400), Vector(0, 0, 1), Vector(0, 1, 0))
+    pieces.append(mast)
+    return pieces
+
+
+def _spine():
+    """The keel under everything, and short open trusses between the sections."""
+    pieces = []
+    keel = Pos(0, (ENGINE_FRONT + BRIDGE_REAR) / 2, -450) * Box(900, BRIDGE_REAR - ENGINE_FRONT, 600, align=MIN_Z)
+    pieces.append(paint(chamfer(keel.edges().filter_by(Axis.Y), 80), style.DARK, "keel"))
+    for y0, y1 in ((CARGO_FRONT, BRIDGE_REAR), (TANKS_FRONT, DOCK_Y - DOCK_RADIUS + 100)):
+        pieces += [paint(piece, style.HULL, "truss") for piece in truss(y0, y1, 520, 150, DECK, 40, 2)]
+    # Runway lights down the middle, leading to the dock.
+    for y in range(int(CARGO_REAR) + 150, int(CARGO_FRONT), 300):
+        pieces.append(paint(Pos(0, y, DECK) * Box(90, 90, 40, align=MIN_Z), style.LENS, "runway_light"))
+    return pieces
+
+
+CONTAINER_COLORS = [style.PEACH, style.HULL, style.TEAL, style.PANEL]
+
+
+def _container(x, y, color, length=1100):
+    width, height = 1500, 1300
+    box = Pos(x, y, DECK - height) * rounded_box(width, length, height, 30, top_chamfer=25)
+    pieces = [paint(box, color, "container")]
+    roof = DECK
+    for i in range(5):
+        dx = -width / 2 + 200 + i * (width - 400) / 4
+        pieces.append(paint(Pos(x + dx, y, roof) * Box(50, length - 160, 24, align=MIN_Z), style.DARK, "roof_rib"))
+    for cx in (-1, 1):
+        for cy in (-1, 1):
+            casting = Pos(x + cx * (width / 2 - 60), y + cy * (length / 2 - 60), roof) * Box(110, 110, 40, align=MIN_Z)
+            pieces.append(paint(casting, style.DARK, "casting"))
+    return pieces
+
+
+def _cargo():
+    pieces = []
+    platform = Pos(0, (CARGO_FRONT + CARGO_REAR) / 2, DECK - 160) * Box(1100, CARGO_FRONT - CARGO_REAR, 160, align=MIN_Z)
+    pieces.append(paint(platform, style.PANEL, "cargo_spine"))
+    rows = [3800, 2700]
+    for row, y in enumerate(rows):
+        for column, x in enumerate((-1700, 1700)):
+            pieces += _container(x, y, CONTAINER_COLORS[(row * 2 + column) % len(CONTAINER_COLORS)])
+        # Gantry across each row, holding the containers.
+        pieces.append(paint(Pos(0, y, DECK) * Box(4600, 120, 80, align=MIN_Z), style.DARK, "gantry"))
+        pieces += beacon((-2200, y, DECK + 80), style.NAV_RED, 160)
+        pieces += beacon((2200, y, DECK + 80), style.NAV_GREEN, 160)
+    return pieces
+
+
+def _dock():
+    """Round docking pad with a painted target, guide lights and four clamp arms."""
+    pieces = []
+    pad = Pos(0, DOCK_Y, DECK - 250) * Cylinder(DOCK_RADIUS, 250, align=MIN_Z)
+    pad = chamfer(pad.faces().sort_by(Axis.Z)[-1].edges(), 60)
+    pieces.append(paint(pad, style.PANEL, "pad"))
+    target = Pos(0, DOCK_Y, DECK)
+    pieces.append(paint(target * ring(DOCK_RADIUS - 150, DOCK_RADIUS - 320, 10), style.TEAL, "target_ring"))
+    pieces.append(paint(target * ring(1150, 1000, 10), style.PEACH, "target_ring"))
+    pieces.append(paint(target * Cylinder(420, 10, align=MIN_Z), style.DARK, "target_center"))
+    for angle in (0, 90):
+        pieces.append(paint(target * Rot(0, 0, angle) * Box(700, 70, 14, align=MIN_Z), style.HULL, "target_cross"))
+    # Approach chevrons pointing at the centre from the sides.
+    for side in (-1, 1):
+        for i in range(3):
+            x = side * (1350 + i * 200)
+            for tilt in (-1, 1):
+                chevron = Pos(x, DOCK_Y + tilt * 90, DECK) * Rot(0, 0, side * tilt * 40) * Box(240, 60, 10, align=MIN_Z)
+                pieces.append(paint(chevron, style.PEACH, "chevron"))
+    for i in range(16):
+        angle = math.tau * i / 16
+        x, y = (DOCK_RADIUS - 70) * math.cos(angle), DOCK_Y + (DOCK_RADIUS - 70) * math.sin(angle)
+        pieces.append(paint(Pos(x, y, DECK) * Cylinder(55, 30, align=MIN_Z), style.LENS, "guide_light"))
+    # Clamp arms on the diagonals, folded back towards the rim.
+    for angle in (45, 135, 225, 315):
+        direction = Vector(math.cos(math.radians(angle)), math.sin(math.radians(angle)), 0)
+        root = Vector(0, DOCK_Y, DECK) + direction * (DOCK_RADIUS - 250)
+        elbow = Vector(0, DOCK_Y, DECK) + direction * (DOCK_RADIUS - 750) + Vector(0, 0, 350)
+        base = Pos(root.X, root.Y, DECK) * Box(300, 300, 200, align=MIN_Z)
+        pieces.append(paint(chamfer(base.edges(), 30), style.DARK, "clamp_base"))
+        pieces.append(paint(rod((root.X, root.Y, DECK + 200), (elbow.X, elbow.Y, elbow.Z), 70), style.HULL, "clamp_arm"))
+        pieces.append(paint(Pos(elbow.X, elbow.Y, elbow.Z) * Rot(0, 0, angle) * Box(260, 200, 140), style.TEAL, "clamp_jaw"))
+    return pieces
+
+
+def _tanks():
+    """Four big spheres on top of a cradle, joined by an H of pipes."""
+    pieces = []
+    radius = 620
+    center_z = DECK + 150
+    cradle = Pos(0, (TANKS_FRONT + TANKS_REAR) / 2, DECK - 200) * Box(3400, TANKS_FRONT - TANKS_REAR, 200, align=MIN_Z)
+    pieces.append(paint(chamfer(cradle.edges().filter_by(Axis.Z), 150), style.PANEL, "cradle"))
+    centers = [(x, y) for x in (-1050, 1050) for y in (TANKS_FRONT - 680, TANKS_REAR + 680)]
+    for x, y in centers:
+        pieces.append(paint(Pos(x, y, center_z) * Sphere(radius), style.HULL, "sphere"))
+        pieces.append(paint(Pos(x, y, center_z - 25) * ring(radius + 25, radius - 40, 50), style.TEAL, "equator"))
+        pieces.append(paint(Pos(x, y, center_z + radius - 40) * Cylinder(150, 70, align=MIN_Z), style.PANEL, "top_fitting"))
+        pieces.append(paint(Pos(x, y, center_z + radius + 30) * Cylinder(70, 20, align=MIN_Z), style.PEACH, "valve_cap"))
+    top = center_z + radius + 60
+    for x in (-1050, 1050):
+        pieces += [paint(piece, style.PEACH, "pipe") for piece in pipe_run([(x, centers[0][1], top), (x, centers[1][1], top)], 45)]
+    middle = (centers[0][1] + centers[1][1]) / 2
+    pieces += [paint(piece, style.PEACH, "pipe") for piece in pipe_run([(-1050, middle, top), (1050, middle, top)], 45)]
+    pieces.append(paint(Pos(0, middle, top) * Box(220, 220, 160), style.DARK, "manifold"))
+    return pieces
+
+
+def _engines():
+    pieces = []
+    block = Pos(0, (ENGINE_MOUNT + ENGINE_FRONT) / 2, -900) * Box(3000, ENGINE_FRONT - ENGINE_MOUNT, 1800, align=MIN_Z)
+    block = chamfer(block.faces().sort_by(Axis.Z)[0].edges(), 250)
+    block = chamfer(block.faces().sort_by(Axis.Z)[-1].edges(), 120)
+    top = 900
+    for x in (-900, 900):
+        for i in range(7):
+            block -= Pos(x, ENGINE_MOUNT + 250 + i * 110, top) * Box(600, 50, 40)
+    pieces.append(paint(block, style.HULL, "engine_block"))
+    # Hazard chevrons across the block's front edge.
+    for i in range(-5, 6):
+        chevron = Pos(i * 260, ENGINE_FRONT - 200, top) * Rot(0, 0, 35) * Box(110, 380, 8, align=MIN_Z)
+        pieces.append(paint(chevron, style.PEACH if i % 2 else style.DARK, "hazard"))
+    # Reactor hatch: a round cover in the middle of the block.
+    reactor = Pos(0, -5250, top) * Cylinder(450, 60, align=MIN_Z)
+    pieces.append(paint(chamfer(reactor.faces().sort_by(Axis.Z)[-1].edges(), 20), style.PANEL, "reactor_cover"))
+    pieces.append(paint(Pos(0, -5250, top) * ring(470, 380, 80), style.TEAL, "reactor_ring"))
+    for i in range(6):
+        spoke = Pos(0, -5250, top + 60) * Rot(0, 0, i * 30) * Box(760, 40, 16, align=MIN_Z)
+        pieces.append(paint(spoke, style.DARK, "reactor_spoke"))
+    # Radiator wings reaching out flat on both sides (a side socket keeps the panel's
+    # face up), so their tubes show from above.
+    for side in (-1, 1):
+        fin = parts.radiator(span=850, chord=1600)
+        place(fin, (side * 1500, -5100, 300), Vector(side, 0, 0), Vector(0, side, 0))
+        pieces.append(fin)
+        light = style.NAV_RED if side < 0 else style.NAV_GREEN
+        pieces += beacon((side * 1300, ENGINE_MOUNT + 250, top), light, 170)
+        pieces += beacon((side * 1300, ENGINE_FRONT - 550, top), light, 170)
+    for x in (-1100, -370, 370, 1100):
+        engine = parts.bell_engine(radius=330, length=950)
+        place(engine, (x, ENGINE_MOUNT, 0), Vector(0, -1, 0), Vector(1, 0, 0))
+        pieces.append(engine)
+    return pieces
+
+
+def transport():
+    pieces = [*_spine(), *_bridge(), *_cargo(), *_dock(), *_tanks(), *_engines()]
+    return Compound(children=pieces, label="transport")

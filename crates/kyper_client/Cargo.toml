@@ -13,12 +13,17 @@ dev = ["bevy/dynamic_linking"]
 
 [dependencies]
 kyper_sim.workspace = true
-bevy = { workspace = true, default-features = true }
+# Without Bevy's `audio`: bevy_seedling plays the sound.
+bevy = { workspace = true, features = ["2d", "3d", "ui"] }
+bevy_seedling = "0.9"
+# Only for its derive macros, which look for `firewheel` by name: custom audio nodes.
+firewheel = { version = "0.15", default-features = false, features = ["std"] }
 avian2d = { workspace = true, features = ["debug-plugin"] }
 bevy_enhanced_input.workspace = true
 bevy_egui.workspace = true
 bevy-inspector-egui.workspace = true
 parry3d = "0.31"
+gltf = "1.4"
 noise = "0.9"
 bevy_hanabi = { version = "0.20", default-features = false, features = ["3d"] }
 

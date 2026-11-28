@@ -81,7 +81,8 @@ impl Default for AiConfig {
             mine_range: 90.0,
             mining_standoff: 9.0,
             salvage_range: 40.0,
-            salvage_standoff: 1.5,
+            // The hull reaches 1.44 m out at the nose, which points at the hatch.
+            salvage_standoff: 2.2,
             mine_margin: 2.5,
             repair_below: 0.7,
             cruise_speed: 14.0,

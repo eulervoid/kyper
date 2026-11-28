@@ -1,4 +1,4 @@
-// Solid meshes lit by the light texture (see `lighting/mod.rs`).
+// Solid meshes lit by the light textures (see `lighting/mod.rs`).
 import bevy_pbr::render::forward_io::VertexOutput;
 import bevy_pbr::render::mesh_view_bindings::view;
 
@@ -33,19 +33,20 @@ struct LitParams {
     field_size: f32,
     star_shadow: u32,
     light_source_count: u32,
-    // xy = position, z = reach, w = brightness.
-    light_source_spots: array<vec4<f32>, 24>,
-    light_source_colors: array<vec4<f32>, 24>,
+    // xy = position.
+    light_source_spots: array<vec4<f32>, 48>,
     light_layers: LightLayers,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> params: LitParams;
-@group(constants::MATERIAL_BIND_GROUP) @binding(1) var light_texture: texture_2d_array<f32>;
+// r = hard star, g = soft star, b = star ceiling.
+@group(constants::MATERIAL_BIND_GROUP) @binding(1) var star_light: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var light_sampler: sampler;
+// rgb = the light sources' light, in their colours.
+@group(constants::MATERIAL_BIND_GROUP) @binding(3) var source_light: texture_2d_array<f32>;
 
 const AMBIENT: vec3<f32> = vec3(0.02, 0.022, 0.03);
 const STAR_COLOR: vec3<f32> = vec3(1.9, 1.8, 1.65);
-const LIGHT_SOURCE_COLOR: vec3<f32> = vec3(1.1, 1.15, 1.25);
 /// `StarShadow` in `materials.rs`.
 const STAR_SHADOW_PLANE: u32 = 0u;
 const STAR_SHADOW_SURFACE_HEIGHT: u32 = 1u;
@@ -83,32 +84,16 @@ fn light_source_facing(position: vec2<f32>, normal: vec3<f32>) -> f32 {
     return select(1.0, facing / total_weight, total_weight > 0.0);
 }
 
-/// The colour of the light-source light at `position`: the lights' tints, weighted by
-/// brightness and closeness. The light texture only says how much light arrives, not from
-/// which light. Same in `lit_material.wesl` and `glow_material.wesl`.
-fn light_source_tint(position: vec2<f32>) -> vec3<f32> {
-    var tint = vec3(0.0);
-    var total_weight = 0.0;
-    for (var i = 0u; i < params.light_source_count; i++) {
-        let spot = params.light_source_spots[i];
-        let closeness = length(position - spot.xy) / max(spot.z, 1e-3);
-        let weight = spot.w / (1.0 + closeness * closeness);
-        tint += weight * params.light_source_colors[i].rgb;
-        total_weight += weight;
-    }
-    return select(vec3(1.0), tint / total_weight, total_weight > 1e-6);
-}
-
 @fragment
 fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     let normal = normalize(mesh.world_normal);
     let position = mesh.world_position.xy;
     let layer = light_layer(params.light_layers);
-    let outside = textureSample(light_texture, light_sampler, (position + normal.xy * WALL_OFFSET) / params.field_size, layer);
-    let inside = textureSample(light_texture, light_sampler, (position - normal.xy * LIGHT_SOURCE_INSET) / params.field_size, layer);
+    let outside = textureSample(star_light, light_sampler, (position + normal.xy * WALL_OFFSET) / params.field_size, layer);
+    let inside_uv = (position - normal.xy * LIGHT_SOURCE_INSET) / params.field_size;
     var star_reaches = outside.r;
     if params.star_shadow == STAR_SHADOW_SURFACE_HEIGHT {
-        let ceiling = inside.a;
+        let ceiling = textureSample(star_light, light_sampler, inside_uv, layer).b;
         star_reaches = smoothstep(
             ceiling - STAR_CEILING_SOFTNESS,
             ceiling + STAR_CEILING_SOFTNESS,
@@ -116,8 +101,8 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
         );
     }
     let star = star_reaches * max(dot(normal, params.towards_star), 0.0);
-    let sources = inside.b * light_source_facing(position, normal) * light_source_tint(position);
-    let irradiance = AMBIENT + STAR_COLOR * star + LIGHT_SOURCE_COLOR * sources;
+    let sources = textureSample(source_light, light_sampler, inside_uv, layer).rgb * light_source_facing(position, normal);
+    let irradiance = AMBIENT + STAR_COLOR * star + sources;
     var base_color = params.base_color.rgb;
     // Meshes with vertex colours (asteroids) tint the material colour.
     @if(VERTEX_COLORS)

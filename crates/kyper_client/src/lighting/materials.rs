@@ -1,4 +1,4 @@
-//! Materials lit by the light texture, sampled by world XY.
+//! Materials lit by the light textures, sampled by world XY.
 
 use bevy::{
     asset::{AssetPath, embedded_asset, embedded_path},
@@ -8,7 +8,7 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
-use super::{FIELD_SIZE, LightFieldFrame, LightFieldTextures, LightSourceTints, MAX_LIGHT_SOURCES, update_light_field_frame};
+use super::{FIELD_SIZE, LightFieldFrame, LightFieldTextures, LightSourceSpots, MAX_LIGHT_SOURCES, update_light_field_frame};
 use crate::camera::MAX_VIEWS;
 
 pub(super) fn plugin(app: &mut App) {
@@ -21,7 +21,7 @@ pub(super) fn plugin(app: &mut App) {
     .add_systems(PostUpdate, (update_lit_materials, update_glow_materials).after(update_light_field_frame));
 }
 
-/// Where each layer of the light texture is centred, so a material samples the layer of
+/// Where each layer of the light textures is centred, so a material samples the layer of
 /// the field around the view drawing it: the one whose centre is nearest the view's
 /// camera. Must match `LightLayers` in the material shaders.
 #[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
@@ -51,14 +51,16 @@ fn shader(path: std::path::PathBuf) -> ShaderRef {
 }
 
 /// Solid meshes (asteroids, ships, canisters): shaded by their normals, lit by the star
-/// and light sources where the light texture says so.
+/// and light sources where the light textures say so.
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 pub struct LitMaterial {
     #[uniform(0)]
     params: LitParams,
     #[texture(1, dimension = "2d_array")]
     #[sampler(2)]
-    light: Handle<Image>,
+    star_light: Handle<Image>,
+    #[texture(3, dimension = "2d_array")]
+    source_light: Handle<Image>,
 }
 
 #[derive(ShaderType, Clone)]
@@ -70,11 +72,10 @@ struct LitParams {
     field_size: f32,
     /// `StarShadow` as the shader reads it.
     star_shadow: u32,
-    /// The light sources in the light texture's b channel, so surfaces can be shaded by
-    /// which way they face them and tinted by their colours (see `LightSourceTints`).
+    /// Where the light sources are, so surfaces can be shaded by which way they face them
+    /// (see `LightSourceSpots`).
     light_source_count: u32,
     light_source_spots: [Vec4; MAX_LIGHT_SOURCES],
-    light_source_colors: [Vec4; MAX_LIGHT_SOURCES],
     light_layers: LightLayers,
 }
 
@@ -110,11 +111,19 @@ impl LitMaterial {
                 star_shadow: star_shadow.shader_value(),
                 light_source_count: 0,
                 light_source_spots: [Vec4::ZERO; MAX_LIGHT_SOURCES],
-                light_source_colors: [Vec4::ZERO; MAX_LIGHT_SOURCES],
                 light_layers: LightLayers::default(),
             },
-            light: textures.light.clone(),
+            star_light: textures.star_light.clone(),
+            source_light: textures.source_light.clone(),
         }
+    }
+
+    pub fn emissive(&self) -> LinearRgba {
+        self.params.emissive
+    }
+
+    pub fn set_emissive(&mut self, emissive: LinearRgba) {
+        self.params.emissive = emissive;
     }
 }
 
@@ -135,7 +144,7 @@ fn update_lit_materials(
     let elevation = config.star_elevation;
     let towards_star = (config.star_direction(*tick) * elevation.cos()).extend(elevation.sin());
     let light_source_count = frame.uniform.light_source_count;
-    let LightSourceTints { spots, colors } = frame.light_source_tints;
+    let LightSourceSpots(spots) = frame.light_source_spots;
     let light_layers = LightLayers::of(&frame);
     // Only touch the assets when needed: changing them re-uploads their bind groups. Light
     // sources move, so with any on, that is every frame, for the handful of shared materials.
@@ -143,7 +152,6 @@ fn update_lit_materials(
         params.towards_star == towards_star
             && params.light_source_count == light_source_count
             && params.light_source_spots == spots
-            && params.light_source_colors == colors
             && params.light_layers == light_layers
     };
     if materials.iter().all(|(_, material)| up_to_date(&material.params)) {
@@ -153,30 +161,17 @@ fn update_lit_materials(
         material.params.towards_star = towards_star;
         material.params.light_source_count = light_source_count;
         material.params.light_source_spots = spots;
-        material.params.light_source_colors = colors;
         material.params.light_layers = light_layers;
     }
 }
 
-/// Keep the glow materials' light-source tints on the light sources traced this frame, and
-/// their light layers on its fields.
+/// Keep the glow materials' light layers on the fields traced this frame.
 fn update_glow_materials(frame: Res<LightFieldFrame>, mut materials: ResMut<Assets<GlowMaterial>>) {
-    let light_source_count = frame.uniform.light_source_count;
-    let LightSourceTints { spots, colors } = frame.light_source_tints;
     let light_layers = LightLayers::of(&frame);
-    let up_to_date = |params: &GlowParams| {
-        params.light_source_count == light_source_count
-            && params.light_source_spots == spots
-            && params.light_source_colors == colors
-            && params.light_layers == light_layers
-    };
-    if materials.iter().all(|(_, material)| up_to_date(&material.params)) {
+    if materials.iter().all(|(_, material)| material.params.light_layers == light_layers) {
         return;
     }
     for (_, material) in materials.iter_mut() {
-        material.params.light_source_count = light_source_count;
-        material.params.light_source_spots = spots;
-        material.params.light_source_colors = colors;
         material.params.light_layers = light_layers;
     }
 }
@@ -188,7 +183,9 @@ pub struct GlowMaterial {
     params: GlowParams,
     #[texture(1, dimension = "2d_array")]
     #[sampler(2)]
-    light: Handle<Image>,
+    star_light: Handle<Image>,
+    #[texture(3, dimension = "2d_array")]
+    source_light: Handle<Image>,
 }
 
 #[derive(ShaderType, Clone)]
@@ -197,13 +194,9 @@ struct GlowParams {
     unlit_color: LinearRgba,
     /// Added where the star reaches (a hard shadow edge with soft trails).
     star_color: LinearRgba,
-    /// Added where light sources (ships, sentries) reach.
+    /// Multiplies the light sources' light where it reaches.
     light_source_color: LinearRgba,
     field_size: f32,
-    /// See `LitParams`.
-    light_source_count: u32,
-    light_source_spots: [Vec4; MAX_LIGHT_SOURCES],
-    light_source_colors: [Vec4; MAX_LIGHT_SOURCES],
     light_layers: LightLayers,
 }
 
@@ -215,12 +208,10 @@ impl GlowMaterial {
                 star_color: star_color.to_linear(),
                 light_source_color: light_source_color.to_linear(),
                 field_size: FIELD_SIZE,
-                light_source_count: 0,
-                light_source_spots: [Vec4::ZERO; MAX_LIGHT_SOURCES],
-                light_source_colors: [Vec4::ZERO; MAX_LIGHT_SOURCES],
                 light_layers: LightLayers::default(),
             },
-            light: textures.light.clone(),
+            star_light: textures.star_light.clone(),
+            source_light: textures.source_light.clone(),
         }
     }
 

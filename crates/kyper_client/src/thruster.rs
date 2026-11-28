@@ -5,6 +5,9 @@
 //! would contribute to that push and turn ([`firing`]). So the main engine burns when
 //! thrusting forward, the retros when thrusting back or braking, and the side thrusters
 //! when strafing and turning. Any body can use this: give it a layout and a `Propulsion`.
+//!
+//! Each flame also casts a blue pool of light (`LightPool`) as strong as it burns, so
+//! thrusting lights up the rocks and smoke around a ship.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -14,7 +17,7 @@ use bevy::{
 use kyper_sim::prelude::*;
 use avian2d::prelude::Rotation;
 
-use crate::lighting::{GlowMaterial, LightFieldTextures};
+use crate::lighting::{GlowMaterial, LightFieldTextures, LightPool};
 
 /// Firing rises this fast (1/s), so a burst shows at once...
 const IGNITE_RATE: f32 = 30.0;
@@ -29,6 +32,12 @@ const FLAME_WIDTH: f32 = 0.38;
 /// Just above the hull's mid-plane, below the turret.
 const FLAME_Z: f32 = 0.05;
 const CORE_COLOR: LinearRgba = LinearRgba::rgb(2.0, 2.0, 2.0);
+/// The light engines cast: the blue of hot exhaust, whatever the livery.
+const ENGINE_LIGHT_COLOR: LinearRgba = LinearRgba::rgb(0.35, 0.6, 1.6);
+/// Reach (m) and brightness of a main engine's light at full fire; smaller thrusters scale
+/// both by their size.
+const ENGINE_LIGHT_RADIUS: f32 = 4.5;
+const ENGINE_LIGHT_BRIGHTNESS: f32 = 1.4;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<FlameMesh>()
@@ -132,6 +141,11 @@ fn add_flames(
                         .with_rotation(Quat::from_rotation_z(Vec2::Y.angle_to(thruster.exhaust)))
                         .with_scale(Vec3::ZERO),
                     Visibility::Hidden,
+                    LightPool {
+                        radius: ENGINE_LIGHT_RADIUS * thruster.size.sqrt(),
+                        brightness: 0.0,
+                        color: ENGINE_LIGHT_COLOR,
+                    },
                     children![(
                         Name::new("Thruster core"),
                         Mesh3d(mesh.0.clone()),
@@ -147,11 +161,11 @@ fn add_flames(
 fn fire_thrusters(
     time: Res<Time>,
     bodies: Query<(&Thrusters, &Propulsion, &Rotation, Has<ShipInactive>)>,
-    mut flames: Query<(&mut Flame, &ChildOf, &mut Transform, &mut Visibility)>,
+    mut flames: Query<(&mut Flame, &ChildOf, &mut Transform, &mut Visibility, &mut LightPool)>,
 ) {
     let delta = time.delta_secs();
     let now = time.elapsed_secs();
-    for (mut flame, child_of, mut transform, mut visibility) in &mut flames {
+    for (mut flame, child_of, mut transform, mut visibility, mut light) in &mut flames {
         let Ok((thrusters, propulsion, rotation, inactive)) = bodies.get(child_of.parent()) else {
             continue;
         };
@@ -167,6 +181,7 @@ fn fire_thrusters(
 
         if flame.level < MIN_LEVEL {
             visibility.set_if_neq(Visibility::Hidden);
+            light.brightness = 0.0;
             continue;
         }
         visibility.set_if_neq(Visibility::Inherited);
@@ -176,6 +191,7 @@ fn fire_thrusters(
         let length = thruster.size * FLAME_LENGTH * flame.level * flicker;
         let width = thruster.size * FLAME_WIDTH * (0.6 + 0.4 * flame.level);
         transform.scale = Vec3::new(width, length, 1.0);
+        light.brightness = ENGINE_LIGHT_BRIGHTNESS * thruster.size * flame.level * flicker;
     }
 }
 

@@ -117,7 +117,8 @@ impl Default for ShipConfig {
     fn default() -> Self {
         Self {
             thrust_force: 60.0,
-            density: 2.0,
+            // The mass of the first, smaller hull (2.4 kg), which the handling is tuned to.
+            density: 0.574,
             linear_damping: 0.05,
             angular_damping: 0.5,
             turn_stiffness: 400.0,
@@ -141,11 +142,20 @@ impl ShipConfig {
     }
 }
 
-/// Ship hull outline in local space (forward = +Y).
-pub const SHIP_HULL: [Vec2; 3] = [
-    Vec2::new(0.0, 1.0),
-    Vec2::new(-0.7, -0.7),
-    Vec2::new(0.7, -0.7),
+/// Ship hull outline in local space (forward = +Y), convex: the hull of the ship model's
+/// outline (`tools/cad/kyper_cad/player.py`) from the flat nose round the front RCS
+/// quads, the outrigger pods and the main engines.
+pub const SHIP_HULL: [Vec2; 10] = [
+    Vec2::new(0.24, 1.42),
+    Vec2::new(-0.24, 1.42),
+    Vec2::new(-0.42, 1.25),
+    Vec2::new(-1.18, -0.3),
+    Vec2::new(-1.18, -0.6),
+    Vec2::new(-0.31, -1.17),
+    Vec2::new(0.31, -1.17),
+    Vec2::new(1.18, -0.6),
+    Vec2::new(1.18, -0.3),
+    Vec2::new(0.42, 1.25),
 ];
 
 pub(crate) fn plugin(app: &mut App) {
@@ -190,7 +200,7 @@ pub fn spawn_ship(commands: &mut Commands, config: &ShipConfig, position: Vec2) 
 pub fn ship_physics(config: &ShipConfig) -> impl Bundle + use<> {
     (
         RigidBody::Dynamic,
-        Collider::triangle(SHIP_HULL[0], SHIP_HULL[1], SHIP_HULL[2]),
+        Collider::convex_hull(&SHIP_HULL).expect("the ship hull is a valid polygon"),
         ColliderDensity(config.density),
         LinearDamping(config.linear_damping),
         AngularDamping(config.angular_damping),

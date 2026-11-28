@@ -17,6 +17,9 @@
 //! frame it stops), the analog value and digital state Bevy holds for RT2 and LT2, to
 //! find which layer still says held when fire or the beam hangs. Join from the lobby
 //! with the gamepad: `KYPER_QUICKSTART` joins with keyboard and mouse.
+//!
+//! `KYPER_AUDIO_DEVICE=<name>` plays the sound on the first output device whose name
+//! contains `<name>` (e.g. `BlackHole`, to run the game without hearing it).
 
 use avian2d::prelude::*;
 use bevy::{
@@ -44,6 +47,7 @@ use crate::input::ControlledShip;
 use crate::roster::{InputDevice, Roster};
 
 pub fn plugin(app: &mut App) {
+    select_audio_device(app);
     app.add_plugins((
         EguiPlugin::default(),
         WorldInspectorPlugin::new().run_if(input_toggle_active(false, KeyCode::F1)),
@@ -90,6 +94,27 @@ pub fn plugin(app: &mut App) {
         Update,
         draw_light_test.run_if(input_toggle_active(false, KeyCode::F5)),
     );
+}
+
+/// Picks the output device named in `KYPER_AUDIO_DEVICE`, before the audio stream starts.
+fn select_audio_device(app: &mut App) {
+    use bevy_seedling::platform::{
+        AudioStreamConfig,
+        cpal::{CpalConfig, CpalOutputConfig, default_host_enumerator},
+    };
+    let Ok(wanted) = std::env::var("KYPER_AUDIO_DEVICE") else {
+        return;
+    };
+    let devices = default_host_enumerator().output_devices();
+    let Some(device) = devices.into_iter().find(|device| device.name.as_ref().is_some_and(|name| name.contains(&wanted))) else {
+        warn!("KYPER_AUDIO_DEVICE: no output device named like {wanted:?}, using the default");
+        return;
+    };
+    info!("KYPER_AUDIO_DEVICE: playing on {:?}", device.name);
+    app.insert_resource(AudioStreamConfig(CpalConfig {
+        output: CpalOutputConfig { device_id: Some(device.id), ..default() },
+        ..default()
+    }));
 }
 
 /// Logs gamepad connections and (throttled) raw input, to diagnose controller issues.

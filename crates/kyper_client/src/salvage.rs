@@ -1,4 +1,4 @@
-//! Derelicts and salvaging: placeholder hull meshes, a blinking marker on every sealed
+//! Derelicts and salvaging: their models (see `models`), a blinking marker on every sealed
 //! hatch (dark once spent), a progress ring around each hatch a local ship salvages, and
 //! each view's prompt. Derelicts are always visible, like asteroids.
 
@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use kyper_sim::{prelude::*, salvage::sealed_spot_in_range};
 
 use crate::lighting::{LightFieldTextures, LitMaterial, StarShadow};
-use crate::render::extruded_polygon;
+use crate::models::Models;
 use crate::roster::{InputDevice, Roster};
 use crate::ui::{self, UiFont};
 use crate::camera::PlayerView;
@@ -30,8 +30,6 @@ pub fn plugin(app: &mut App) {
 
 #[derive(Resource)]
 struct SalvageAssets {
-    wreck: Handle<LitMaterial>,
-    satellite: Handle<LitMaterial>,
     marker: Handle<Mesh>,
     sealed: Handle<StandardMaterial>,
     spent: Handle<LitMaterial>,
@@ -41,8 +39,6 @@ impl FromWorld for SalvageAssets {
     fn from_world(world: &mut World) -> Self {
         let textures = world.resource::<LightFieldTextures>().clone();
         let mut lit = world.resource_mut::<Assets<LitMaterial>>();
-        let wreck = lit.add(LitMaterial::new(&textures, Color::srgb(0.42, 0.36, 0.32), LinearRgba::BLACK, StarShadow::SurfaceHeight));
-        let satellite = lit.add(LitMaterial::new(&textures, Color::srgb(0.75, 0.65, 0.35), LinearRgba::BLACK, StarShadow::SurfaceHeight));
         let spent = lit.add(LitMaterial::new(&textures, Color::srgb(0.12, 0.12, 0.12), LinearRgba::BLACK, StarShadow::SurfaceHeight));
         let marker = world.resource_mut::<Assets<Mesh>>().add(Sphere::new(0.18).mesh().ico(1).unwrap());
         let sealed = world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
@@ -51,7 +47,7 @@ impl FromWorld for SalvageAssets {
             unlit: true,
             ..default()
         });
-        Self { wreck, satellite, marker, sealed, spent }
+        Self { marker, sealed, spent }
     }
 }
 
@@ -63,19 +59,14 @@ fn add_derelict_visuals(
     add: On<Add<Derelict>>,
     derelicts: Query<&Derelict>,
     assets: Res<SalvageAssets>,
+    models: Res<Models>,
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let Ok(derelict) = derelicts.get(add.entity) else {
         return;
     };
     let kind = derelict.kind;
-    let material = match kind {
-        DerelictKind::Wreck => assets.wreck.clone(),
-        DerelictKind::Satellite => assets.satellite.clone(),
-    };
-    let mesh = meshes.add(extruded_polygon(kind.outline(), kind.height()));
-    commands.entity(add.entity).insert((Mesh3d(mesh), MeshMaterial3d(material)));
+    models.get(kind.into()).insert_visuals(&mut commands.entity(add.entity), None);
     for (index, spot) in derelict.spots.iter().enumerate() {
         commands.entity(add.entity).with_child((
             SpotMarker(index),

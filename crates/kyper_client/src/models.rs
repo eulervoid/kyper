@@ -1,0 +1,430 @@
+//! Models built in CAD (`tools/cad`, written by its `build.py` into `assets/models`): the
+//! player ship and its turret, the sentry, the derelicts and the evac transport.
+//!
+//! Each model is merged into one vertex-coloured body mesh, lit like everything else, a
+//! team-paint mesh the caller colours (the ship's player colour), and a mesh per lamp
+//! colour that glows. Team paint and lamps are told apart by their material colour, a
+//! contract with `tools/cad/kyper_cad/style.py`. Navigation lamps blink.
+
+use std::path::Path;
+
+use bevy::{
+    asset::RenderAssetUsages,
+    mesh::{Indices, PrimitiveTopology},
+    prelude::*,
+};
+use kyper_sim::prelude::*;
+
+use crate::lighting::{LightFieldTextures, LitMaterial, StarShadow};
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Models>().add_systems(Update, blink_lamps);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Model {
+    Ship,
+    /// Turns on the ship's centre, mounted `SHIP_TURRET_SEAT` above the plane.
+    ShipTurret,
+    SentryBase,
+    /// Turns on the sentry's centre, mounted `SENTRY_HEAD_SEAT` above the plane.
+    SentryHead,
+    Wreck,
+    Satellite,
+    Transport,
+}
+
+/// Where `tools/cad/kyper_cad/player.py` mounts the turret (`TURRET_SEAT`), in metres.
+pub const SHIP_TURRET_SEAT: f32 = 0.24;
+/// Where `tools/cad/kyper_cad/sentry.py` mounts the head (`HEAD_SEAT`), in metres.
+pub const SENTRY_HEAD_SEAT: f32 = 0.17;
+
+impl Model {
+    const ALL: [Model; 7] = [
+        Model::Ship,
+        Model::ShipTurret,
+        Model::SentryBase,
+        Model::SentryHead,
+        Model::Wreck,
+        Model::Satellite,
+        Model::Transport,
+    ];
+
+    fn file_name(self) -> &'static str {
+        match self {
+            Model::Ship => "ship.glb",
+            Model::ShipTurret => "ship_turret.glb",
+            Model::SentryBase => "sentry_base.glb",
+            Model::SentryHead => "sentry_head.glb",
+            Model::Wreck => "wreck.glb",
+            Model::Satellite => "satellite.glb",
+            Model::Transport => "transport.glb",
+        }
+    }
+
+    /// Derelicts shade like rocks (they cast shadows in the light field), everything else
+    /// like a ship.
+    fn star_shadow(self) -> StarShadow {
+        match self {
+            Model::Wreck | Model::Satellite => StarShadow::SurfaceHeight,
+            Model::Ship | Model::ShipTurret | Model::SentryBase | Model::SentryHead | Model::Transport => StarShadow::Plane,
+        }
+    }
+
+    /// How a lamp blinks on this model. Ships and the transport flash red and green in
+    /// turn; the sentry's warning beacon blinks fast; the derelicts' distress beacons are
+    /// slow, the satellite's dim and failing.
+    fn blink(self, lamp: Lamp) -> Blink {
+        let flash = |period, duration, phase, brightness| Blink::Flash { period, duration, phase, brightness };
+        match (self, lamp) {
+            (_, Lamp::Glow | Lamp::Lens) => Blink::Steady,
+            (Model::Ship | Model::ShipTurret, Lamp::NavRed) => flash(1.0, 0.12, 0.0, 5.0),
+            (Model::Ship | Model::ShipTurret, Lamp::NavGreen) => flash(1.0, 0.12, 0.5, 5.0),
+            (Model::SentryBase | Model::SentryHead, Lamp::NavRed | Lamp::NavGreen) => flash(0.8, 0.3, 0.0, 6.0),
+            (Model::Transport, Lamp::NavRed) => flash(1.2, 0.18, 0.0, 6.0),
+            (Model::Transport, Lamp::NavGreen) => flash(1.2, 0.18, 0.6, 6.0),
+            (Model::Wreck, Lamp::NavRed | Lamp::NavGreen) => flash(2.4, 0.5, 0.0, 5.0),
+            (Model::Satellite, Lamp::NavRed | Lamp::NavGreen) => flash(1.7, 0.12, 0.3, 3.0),
+        }
+    }
+}
+
+impl From<DerelictKind> for Model {
+    fn from(kind: DerelictKind) -> Self {
+        match kind {
+            DerelictKind::Wreck => Model::Wreck,
+            DerelictKind::Satellite => Model::Satellite,
+        }
+    }
+}
+
+/// What a glTF material stands for, recognised by its colour (see `style.py`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Surface {
+    /// Drawn in its own colour.
+    Paint,
+    /// Repainted by the caller, in the player's colour.
+    Team,
+    Lamp(Lamp),
+}
+
+/// `TEAM` in `style.py`.
+const TEAM_PAINT: Color = Color::srgb_u8(0x36, 0xa6, 0xd9);
+
+impl Surface {
+    /// The surface a glTF material colour (linear) stands for.
+    fn of(color: LinearRgba) -> Surface {
+        let matches = |reference: Color| {
+            let reference = reference.to_linear();
+            [reference.red - color.red, reference.green - color.green, reference.blue - color.blue]
+                .iter()
+                .all(|difference| difference.abs() < 0.01)
+        };
+        if matches(TEAM_PAINT) {
+            return Surface::Team;
+        }
+        Lamp::ALL.into_iter().find(|lamp| matches(lamp.color())).map_or(Surface::Paint, Surface::Lamp)
+    }
+}
+
+/// A light on a model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lamp {
+    /// Engine cores.
+    Glow,
+    /// Headlights, searchlights, guide and runway lights.
+    Lens,
+    NavRed,
+    NavGreen,
+}
+
+impl Lamp {
+    const ALL: [Lamp; 4] = [Lamp::Glow, Lamp::Lens, Lamp::NavRed, Lamp::NavGreen];
+
+    fn color(self) -> Color {
+        match self {
+            Lamp::Glow => Color::srgb_u8(0xc8, 0xec, 0xff),
+            Lamp::Lens => Color::srgb_u8(0xff, 0xf1, 0xd0),
+            Lamp::NavRed => Color::srgb_u8(0xff, 0x4a, 0x3d),
+            Lamp::NavGreen => Color::srgb_u8(0x4d, 0xff, 0x88),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Blink {
+    Steady,
+    /// On for `duration` every `period` seconds, starting `phase` seconds in, at
+    /// `brightness` times the lamp colour; barely glowing in between.
+    Flash { period: f32, duration: f32, phase: f32, brightness: f32 },
+}
+
+/// How bright a steady lamp glows, in multiples of its colour (bloom picks it up).
+const STEADY_BRIGHTNESS: f32 = 2.5;
+/// A blinking lamp between flashes: the lens still catches a little light.
+const UNLIT_BRIGHTNESS: f32 = 0.08;
+
+impl Blink {
+    fn brightness(self, seconds: f32) -> f32 {
+        match self {
+            Blink::Steady => STEADY_BRIGHTNESS,
+            Blink::Flash { period, duration, phase, brightness } => {
+                if (seconds - phase).rem_euclid(period) < duration { brightness } else { UNLIT_BRIGHTNESS }
+            }
+        }
+    }
+}
+
+/// A lamp on a spawned model, so its owner can switch it off (a dead sentry's).
+#[derive(Component)]
+pub struct ModelLamp;
+
+/// A model as the GPU gets it.
+pub struct ModelAssets {
+    body: Handle<Mesh>,
+    body_material: Handle<LitMaterial>,
+    team_paint: Option<Handle<Mesh>>,
+    lamps: Vec<LampAssets>,
+}
+
+struct LampAssets {
+    mesh: Handle<Mesh>,
+    /// Shared by every instance of the model, so they blink together.
+    material: Handle<LitMaterial>,
+    color: LinearRgba,
+    blink: Blink,
+}
+
+impl ModelAssets {
+    /// The body goes on `entity`, team paint and lamps on children, so they hide and move
+    /// with it. Team paint shows in `team_paint`, if the model has any.
+    pub fn insert_visuals(&self, entity: &mut EntityCommands, team_paint: Option<&Handle<LitMaterial>>) {
+        entity.insert((Mesh3d(self.body.clone()), MeshMaterial3d(self.body_material.clone())));
+        if let (Some(mesh), Some(material)) = (&self.team_paint, team_paint) {
+            entity.with_child((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
+        }
+        for lamp in &self.lamps {
+            entity.with_child((ModelLamp, Mesh3d(lamp.mesh.clone()), MeshMaterial3d(lamp.material.clone())));
+        }
+    }
+}
+
+#[derive(Resource)]
+pub struct Models([ModelAssets; Model::ALL.len()]);
+
+impl Models {
+    pub fn get(&self, model: Model) -> &ModelAssets {
+        let index = Model::ALL.iter().position(|&candidate| candidate == model).expect("every model is in ALL");
+        &self.0[index]
+    }
+}
+
+impl FromWorld for Models {
+    fn from_world(world: &mut World) -> Self {
+        let textures = world.resource::<LightFieldTextures>().clone();
+        let dir = crate::asset_root().join("models");
+        Self(Model::ALL.map(|model| {
+            let path = dir.join(model.file_name());
+            let meshes = ModelMeshes::load(&path).unwrap_or_else(|error| panic!("loading {}: {error}", path.display()));
+            let star_shadow = model.star_shadow();
+            let mut mesh_assets = world.resource_mut::<Assets<Mesh>>();
+            let body = mesh_assets.add(meshes.body);
+            let team_paint = meshes.team_paint.map(|mesh| mesh_assets.add(mesh));
+            let lamp_meshes: Vec<_> = meshes.lamps.into_iter().map(|(lamp, mesh)| (lamp, mesh_assets.add(mesh))).collect();
+            let mut materials = world.resource_mut::<Assets<LitMaterial>>();
+            let body_material = materials.add(LitMaterial::new(&textures, Color::WHITE, LinearRgba::BLACK, star_shadow));
+            let lamps = lamp_meshes
+                .into_iter()
+                .map(|(lamp, mesh)| {
+                    let color = lamp.color().to_linear();
+                    let blink = model.blink(lamp);
+                    let material = materials.add(LitMaterial::new(&textures, Color::BLACK, color * blink.brightness(0.0), star_shadow));
+                    LampAssets { mesh, material, color, blink }
+                })
+                .collect();
+            ModelAssets { body, body_material, team_paint, lamps }
+        }))
+    }
+}
+
+/// Switches blinking lamps on and off. Their materials only change on a switch, which
+/// keeps their bind groups from re-uploading every frame.
+fn blink_lamps(time: Res<Time>, models: Res<Models>, mut materials: ResMut<Assets<LitMaterial>>) {
+    let seconds = time.elapsed_secs();
+    for lamp in models.0.iter().flat_map(|model| &model.lamps) {
+        let emissive = lamp.color * lamp.blink.brightness(seconds);
+        if materials.get(&lamp.material).is_some_and(|material| material.emissive() != emissive)
+            && let Some(mut material) = materials.get_mut(&lamp.material)
+        {
+            material.set_emissive(emissive);
+        }
+    }
+}
+
+/// A model's meshes before upload, in the game's frame: Z up, metres.
+struct ModelMeshes {
+    /// Everything painted in its own colour, coloured per vertex.
+    body: Mesh,
+    team_paint: Option<Mesh>,
+    lamps: Vec<(Lamp, Mesh)>,
+}
+
+/// Vertices and triangles collected for one mesh.
+#[derive(Default)]
+struct MeshBuilder {
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    colors: Vec<[f32; 4]>,
+    indices: Vec<u32>,
+}
+
+impl MeshBuilder {
+    fn build(self, with_colors: bool) -> Mesh {
+        let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
+            .with_inserted_indices(Indices::U32(self.indices));
+        if with_colors { mesh.with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors) } else { mesh }
+    }
+}
+
+impl ModelMeshes {
+    /// Loads every triangle primitive of the default scene, with node transforms applied,
+    /// rotated from glTF's Y up to our Z up (like asteroid models).
+    fn load(path: &Path) -> Result<Self, gltf::Error> {
+        let (document, buffers, _images) = gltf::import(path)?;
+        let mut body = MeshBuilder::default();
+        let mut team_paint: Option<MeshBuilder> = None;
+        let mut lamps: Vec<(Lamp, MeshBuilder)> = Vec::new();
+
+        let y_up_to_z_up = Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        let roots = document.default_scene().or_else(|| document.scenes().next()).into_iter().flat_map(|scene| scene.nodes());
+        let mut stack: Vec<(gltf::Node, Mat4)> = roots.map(|node| (node, y_up_to_z_up)).collect();
+        while let Some((node, parent)) = stack.pop() {
+            let transform = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
+            stack.extend(node.children().map(|child| (child, transform)));
+            let Some(mesh) = node.mesh() else { continue };
+            let normal_matrix = Mat3::from_mat4(transform).inverse().transpose();
+            // A mirroring node transform flips the winding.
+            let flip = transform.determinant() < 0.0;
+
+            for primitive in mesh.primitives() {
+                if primitive.mode() != gltf::mesh::Mode::Triangles {
+                    continue;
+                }
+                let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
+                let (Some(positions), Some(normals)) = (reader.read_positions(), reader.read_normals()) else {
+                    continue;
+                };
+                let [red, green, blue, alpha] = primitive.material().pbr_metallic_roughness().base_color_factor();
+                let color = LinearRgba::new(red, green, blue, alpha);
+                let builder = match Surface::of(color) {
+                    Surface::Paint => &mut body,
+                    Surface::Team => team_paint.get_or_insert_default(),
+                    Surface::Lamp(lamp) => match lamps.iter().position(|(existing, _)| *existing == lamp) {
+                        Some(index) => &mut lamps[index].1,
+                        None => {
+                            lamps.push((lamp, MeshBuilder::default()));
+                            &mut lamps.last_mut().unwrap().1
+                        }
+                    },
+                };
+                let base = builder.positions.len() as u32;
+                builder.positions.extend(positions.map(|p| transform.transform_point3(Vec3::from_array(p)).to_array()));
+                builder.normals.extend(normals.map(|n| (normal_matrix * Vec3::from_array(n)).normalize_or_zero().to_array()));
+                let vertex_count = builder.positions.len() as u32 - base;
+                builder.colors.extend(std::iter::repeat_n(color.to_f32_array(), vertex_count as usize));
+                let indices: Vec<u32> = match reader.read_indices() {
+                    Some(indices) => indices.into_u32().collect(),
+                    None => (0..vertex_count).collect(),
+                };
+                builder.indices.extend(indices.as_chunks::<3>().0.iter().flat_map(|&[a, b, c]| {
+                    if flip { [base + a, base + c, base + b] } else { [base + a, base + b, base + c] }
+                }));
+            }
+        }
+
+        Ok(Self {
+            body: body.build(true),
+            team_paint: team_paint.map(|builder| builder.build(false)),
+            lamps: lamps.into_iter().map(|(lamp, builder)| (lamp, builder.build(false))).collect(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load(model: Model) -> ModelMeshes {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/models").join(model.file_name());
+        ModelMeshes::load(&path).unwrap()
+    }
+
+    /// The bounds of everything in the model.
+    fn bounds(meshes: &ModelMeshes) -> (Vec3, Vec3) {
+        let all = std::iter::once(&meshes.body)
+            .chain(&meshes.team_paint)
+            .chain(meshes.lamps.iter().map(|(_, mesh)| mesh));
+        let positions = all.flat_map(|mesh| mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap().iter());
+        positions.fold((Vec3::MAX, Vec3::MIN), |(min, max), &p| (min.min(Vec3::from(p)), max.max(Vec3::from(p))))
+    }
+
+    fn assert_inside(model: Model, min: Vec2, max: Vec2) {
+        let tolerance = 0.1;
+        let (model_min, model_max) = bounds(&load(model));
+        assert!(
+            model_min.xy().cmpge(min - tolerance).all() && model_max.xy().cmple(max + tolerance).all(),
+            "{model:?}: {model_min} {model_max}"
+        );
+    }
+
+    /// The models sit on the sim's shapes: what you see is what you hit. (The turning
+    /// parts, turret and sentry head, reach past them with their barrels.)
+    #[test]
+    fn models_match_their_sim_shapes() {
+        use kyper_sim::ship::SHIP_HULL;
+        for kind in [DerelictKind::Wreck, DerelictKind::Satellite] {
+            let outline_min = kind.outline().iter().fold(Vec2::MAX, |a, &b| a.min(b));
+            let outline_max = kind.outline().iter().fold(Vec2::MIN, |a, &b| a.max(b));
+            assert_inside(kind.into(), outline_min, outline_max);
+            let (min, _) = bounds(&load(kind.into()));
+            assert!(min.z > -kind.height() * 0.5 - 0.1, "{kind:?} sits on the plane like its occluder: {min}");
+        }
+        let half_size = TransportConfig::default().half_size;
+        assert_inside(Model::Transport, -half_size, half_size);
+        let half_size = SentryConfig::default().half_size;
+        assert_inside(Model::SentryBase, -half_size, half_size);
+        let hull_min = SHIP_HULL.iter().fold(Vec2::MAX, |a, &b| a.min(b));
+        let hull_max = SHIP_HULL.iter().fold(Vec2::MIN, |a, &b| a.max(b));
+        assert_inside(Model::Ship, hull_min, hull_max);
+    }
+
+    #[test]
+    fn models_have_their_lamps_and_paint() {
+        let lamps = |model| load(model).lamps.into_iter().map(|(lamp, _)| lamp).collect::<Vec<_>>();
+        for model in [Model::Transport, Model::Ship] {
+            let found = lamps(model);
+            assert!(found.contains(&Lamp::NavRed) && found.contains(&Lamp::NavGreen), "{model:?}: {found:?}");
+        }
+        // Green blinking on a derelict reads as a salvage marker.
+        for model in [Model::Wreck, Model::Satellite] {
+            let found = lamps(model);
+            assert!(found.contains(&Lamp::NavRed) && !found.contains(&Lamp::NavGreen), "{model:?}: {found:?}");
+        }
+        assert!(lamps(Model::SentryHead).contains(&Lamp::Lens), "the searchlight");
+        for model in Model::ALL {
+            let painted = matches!(model, Model::Ship | Model::ShipTurret);
+            assert_eq!(load(model).team_paint.is_some(), painted, "{model:?}");
+        }
+    }
+
+    #[test]
+    fn flashes_are_short_and_bright() {
+        let flash = Blink::Flash { period: 1.0, duration: 0.2, phase: 0.5, brightness: 4.0 };
+        assert_eq!(flash.brightness(0.55), 4.0);
+        assert_eq!(flash.brightness(0.8), UNLIT_BRIGHTNESS);
+        assert_eq!(flash.brightness(0.1), UNLIT_BRIGHTNESS);
+        assert_eq!(flash.brightness(1.6), 4.0);
+    }
+}

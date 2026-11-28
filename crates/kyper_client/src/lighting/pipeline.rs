@@ -141,6 +141,7 @@ fn init_light_field_pipelines(
                 (4, unfilterable()),
                 (5, unfilterable()),
                 (8, texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly)),
+                (9, texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly)),
             ),
         ),
     );
@@ -227,11 +228,12 @@ fn prepare_light_field_bind_groups(
     pipeline_cache: Res<PipelineCache>,
     render_device: Res<RenderDevice>,
 ) {
-    let (Some(heights), Some(seeds_a), Some(seeds_b), Some(light)) = (
+    let (Some(heights), Some(seeds_a), Some(seeds_b), Some(star_light), Some(source_light)) = (
         gpu_images.get(&textures.heights),
         gpu_images.get(&textures.edge_seeds[0]),
         gpu_images.get(&textures.edge_seeds[1]),
-        gpu_images.get(&textures.light),
+        gpu_images.get(&textures.star_light),
+        gpu_images.get(&textures.source_light),
     ) else {
         return;
     };
@@ -273,14 +275,17 @@ fn prepare_light_field_bind_groups(
         .enumerate()
         .filter_map(|(layer, uniform)| {
             let uniform = uniform.binding()?;
-            // Each field traces into its own layer of the light texture.
-            let light_layer = light.texture.create_view(&TextureViewDescriptor {
-                label: Some("light_field_layer"),
-                dimension: Some(TextureViewDimension::D2),
-                base_array_layer: layer as u32,
-                array_layer_count: Some(1),
-                ..default()
-            });
+            // Each field traces into its own layer of the light textures.
+            let layer_of = |image: &GpuImage| {
+                image.texture.create_view(&TextureViewDescriptor {
+                    label: Some("light_field_layer"),
+                    dimension: Some(TextureViewDimension::D2),
+                    base_array_layer: layer as u32,
+                    array_layer_count: Some(1),
+                    ..default()
+                })
+            };
+            let (star_light_layer, source_light_layer) = (layer_of(star_light), layer_of(source_light));
             let draw_heights = bind_group(
                 "light_field_draw_heights",
                 &pipelines.draw_heights_layout,
@@ -298,7 +303,8 @@ fn prepare_light_field_bind_groups(
                     (0, uniform),
                     (4, &heights.texture_view),
                     (5, final_seeds),
-                    (8, &light_layer),
+                    (8, &star_light_layer),
+                    (9, &source_light_layer),
                 )),
             );
             Some(FieldBindGroups { draw_heights, trace_light })

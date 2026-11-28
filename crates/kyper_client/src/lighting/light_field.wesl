@@ -13,9 +13,11 @@ struct LightFieldUniform {
     max_half_height: f32,
     light_source_count: u32,
     // xy = position, zw = cone direction.
-    light_source_poses: array<vec4<f32>, 24>,
+    light_source_poses: array<vec4<f32>, 48>,
     // x = pool radius, y = cone range, z = cone half angle, w = brightness.
-    light_source_shapes: array<vec4<f32>, 24>,
+    light_source_shapes: array<vec4<f32>, 48>,
+    // rgb = colour.
+    light_source_colors: array<vec4<f32>, 48>,
 }
 
 struct Occluder {
@@ -34,7 +36,8 @@ struct Occluder {
 @group(0) @binding(5) var edge_seeds_in: texture_2d<f32>;
 @group(0) @binding(6) var edge_seeds_out: texture_storage_2d<rg32float, write>;
 @group(0) @binding(7) var<uniform> jump_step: u32;
-@group(0) @binding(8) var light_out: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(8) var star_light_out: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(9) var source_light_out: texture_storage_2d<rgba16float, write>;
 
 /// Marks texels with no hull edge found (yet).
 const NO_SEED: vec2<f32> = vec2(-1.0);
@@ -44,7 +47,7 @@ const SOFT_DEPTHS: array<f32, 4> = array(0.0, 0.6, 1.4, 2.4);
 const DEEPEST: f32 = 2.4;
 /// Occluder tops are lit from just above, so an occluder never shadows its own top.
 const TOP_OFFSET: f32 = 0.01;
-const MAX_MARCH_STEPS: i32 = 96;
+const MAX_MARCH_STEPS: i32 = 192;
 /// Star ceiling where no occluder is in the way: below any surface.
 const NO_CEILING: f32 = -100.0;
 
@@ -265,10 +268,11 @@ fn falloff(distance: f32, fade_distance: f32) -> f32 {
     return window * window;
 }
 
-/// Light from the light sources' pools and cones. Both fade smoothly to zero a little past
-/// the sim's range; the sim's lit area is where they are still clearly bright.
-fn light_sources(point: vec2<f32>) -> f32 {
-    var total = 0.0;
+/// Light from the light sources' pools and cones, in their colours. Both fade smoothly to
+/// zero a little past the sim's range; the sim's lit area is where they are still clearly
+/// bright.
+fn light_sources(point: vec2<f32>) -> vec3<f32> {
+    var total = vec3(0.0);
     for (var i = 0u; i < field.light_source_count; i++) {
         let pose = field.light_source_poses[i];
         let shape = field.light_source_shapes[i];
@@ -294,7 +298,7 @@ fn light_sources(point: vec2<f32>) -> f32 {
         }
         brightness *= shape.w;
         if brightness > 1e-3 && !light_source_blocked(point, -offset / max(distance, 1e-6), distance) {
-            total += brightness;
+            total += brightness * field.light_source_colors[i].rgb;
         }
     }
     return total;
@@ -309,7 +313,8 @@ fn trace_light(@builtin(global_invocation_id) id: vec3<u32>) {
     let start_height = select(0.0, height + TOP_OFFSET, height > 0.0);
     let star = star_light(point, start_height, height);
     let sources = light_sources(point);
-    let size = vec2<i32>(textureDimensions(light_out));
+    let size = vec2<i32>(textureDimensions(star_light_out));
     let light_texel = ((field.origin_texel + texel) % size + size) % size;
-    textureStore(light_out, light_texel, vec4(star.xy, sources, star.z));
+    textureStore(star_light_out, light_texel, vec4(star, 0.0));
+    textureStore(source_light_out, light_texel, vec4(sources, 0.0));
 }

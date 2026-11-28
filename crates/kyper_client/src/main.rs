@@ -2,6 +2,8 @@ use bevy::{camera::visibility::RenderLayers, prelude::*};
 use kyper_sim::prelude::*;
 
 mod asteroid_mesh;
+mod audio;
+mod blast_dust;
 mod camera;
 mod crystals;
 mod debug;
@@ -11,11 +13,13 @@ mod hud;
 mod input;
 mod lighting;
 mod lobby;
+mod models;
 mod render;
 mod results;
 mod roster;
 mod salvage;
 mod shield;
+mod smoke;
 mod thruster;
 mod ui;
 
@@ -46,7 +50,7 @@ fn main() {
         .init_state::<GameState>()
         .init_resource::<LocalShips>()
         .add_plugins((gamepad_mappings::plugin, input::plugin, camera::plugin, lighting::plugin, render::plugin, thruster::plugin, explosion::plugin, crystals::plugin, shield::plugin, debug::plugin, hud::plugin))
-        .add_plugins((ui::plugin, lobby::plugin, results::plugin, salvage::plugin))
+        .add_plugins((ui::plugin, lobby::plugin, results::plugin, models::plugin, salvage::plugin, audio::plugin))
         .add_systems(OnEnter(GameState::Match), start_match)
         .add_systems(OnExit(GameState::Match), end_views)
         .add_systems(OnExit(MatchState::Running), show_results.run_if(in_state(GameState::Match)))
@@ -55,7 +59,7 @@ fn main() {
 
 /// The client's asset folder: `assets` next to the executable (or in `BEVY_ASSET_ROOT`),
 /// and in dev builds started from `target/debug`, which has none, the crate's own.
-fn asset_root() -> std::path::PathBuf {
+pub(crate) fn asset_root() -> std::path::PathBuf {
     let shipped = bevy::asset::io::file::FileAssetReader::get_base_path().join("assets");
     if cfg!(debug_assertions) && !shipped.is_dir() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets")

@@ -40,7 +40,8 @@ impl Default for WeaponConfig {
             recoil_impulse: 0.6,
             hit_impulse: 4.0,
             lifetime_ticks: 90,
-            muzzle_offset: 1.2,
+            // Just past the hull's farthest point (the nose corners, 1.44 m out).
+            muzzle_offset: 1.6,
         }
     }
 }

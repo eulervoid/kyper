@@ -1,0 +1,6 @@
+[project]
+name = "kyper-cad"
+version = "0.1.0"
+description = "Parametric ship parts for Kyper, built with build123d"
+requires-python = ">=3.12,<3.14"
+dependencies = ["build123d"]

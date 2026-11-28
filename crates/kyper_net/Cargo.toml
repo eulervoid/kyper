@@ -24,7 +24,17 @@ lightyear = { workspace = true, features = [
     "input_native",
     "netcode",
     "udp",
+    "raw_connection",
 ] }
+# The iroh transport: `aeronet_iroh` runs iroh on its own tokio runtime, `lightyear_aeronet`
+# moves its datagrams in and out of lightyear `Link`s. `iroh` itself comes re-exported.
+aeronet_iroh = "0.22"
+aeronet_io = "0.22"
+lightyear_aeronet = { version = "0.31", default-features = false, features = ["std"] }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread"] }
+
+[dev-dependencies]
+bytes = "1"
 
 [lints]
 workspace = true

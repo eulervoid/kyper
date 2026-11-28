@@ -1,22 +1,28 @@
 //! Netcode spike (milestone 5).
 //!
 //! Usage:
-//!   kyper_net report [secs] [latency_ms]   run server + 2 scripted clients, print accuracy report
+//!   kyper_net report [--iroh] [secs] [latency_ms]   run server + 2 scripted clients, print accuracy report
 //!   kyper_net server [secs] [port]
+//!   kyper_net server --iroh [secs]                  prints `invite <code>` once reachable
 //!   kyper_net client <id> <tow|circle> [secs] [latency_ms] [port]   (circle also shoots rocks)
+//!   kyper_net client <id> <tow|circle> --iroh <code> [secs] [latency_ms]
 //!
-//! `report` runs its server on a free port, so parallel runs don't collide; the others
-//! default to port 5888.
+//! Over UDP, `report` runs its server on a free port, so parallel runs don't collide; the
+//! others default to port 5888. With `--iroh`, clients dial the host by its invite code (its
+//! iroh endpoint ID) and connect directly or through n0's relays.
 
 use std::time::Duration;
 
 use bevy::{app::ScheduleRunnerPlugin, diagnostic::DiagnosticsPlugin, log::LogPlugin, prelude::*, state::app::StatesPlugin};
 
 mod client;
+mod iroh;
 mod protocol;
 mod server;
 mod shared;
 mod spike;
+
+use shared::{ClientTransport, ServerTransport, TransportKind};
 
 fn headless_app() -> App {
     let mut app = App::new();
@@ -39,18 +45,32 @@ fn quit_after(app: &mut App, secs: f64) {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // `--iroh` (and a client's invite code after it) may stand anywhere after the mode.
+    let iroh = args.iter().position(|arg| arg == "--iroh").map(|i| {
+        args.remove(i);
+        (args.first().map(String::as_str) == Some("client") && i < args.len()).then(|| args.remove(i))
+    });
     let arg = |i: usize| args.get(i).map(String::as_str);
     let secs = |i: usize, default: f64| arg(i).and_then(|s| s.parse().ok()).unwrap_or(default);
     let port = |i: usize| arg(i).and_then(|s| s.parse().ok()).unwrap_or(shared::DEFAULT_SERVER_PORT);
 
     match arg(0) {
-        Some("report") => spike::run_report(secs(1, 20.0), secs(2, 0.0) as u64),
+        Some("report") => {
+            let transport = if iroh.is_some() { TransportKind::Iroh } else { TransportKind::Udp };
+            spike::run_report(transport, secs(1, 20.0), secs(2, 0.0) as u64);
+        }
         Some("server") => {
-            let port = port(2);
-            shared::ensure_port_free(port);
+            let transport = match iroh {
+                Some(_) => ServerTransport::Iroh,
+                None => {
+                    let port = port(2);
+                    shared::ensure_port_free(port);
+                    ServerTransport::Udp { port }
+                }
+            };
             let mut app = headless_app();
-            server::build_app(&mut app, port);
+            server::build_app(&mut app, transport);
             quit_after(&mut app, secs(1, f64::INFINITY));
             app.run();
         }
@@ -59,10 +79,26 @@ fn main() {
             let script = arg(2).and_then(spike::Script::parse).expect("script: tow|circle");
             let mut app = headless_app();
             let latency_ms = secs(4, 0.0) as u64;
-            client::build_app(&mut app, client::ClientSettings { id, script, latency_ms, server_port: port(5) });
+            let transport = match iroh {
+                Some(code) => {
+                    let code = code.expect("client --iroh <invite code>");
+                    match code.parse() {
+                        Ok(host) => ClientTransport::Iroh { host },
+                        Err(error) => {
+                            eprintln!("invalid invite code {code:?}: {error}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                None => ClientTransport::Udp { port: port(5) },
+            };
+            client::build_app(&mut app, client::ClientSettings { id, script, latency_ms, transport });
             quit_after(&mut app, secs(3, f64::INFINITY));
             app.run();
         }
-        _ => eprintln!("usage: kyper_net report [secs] [latency_ms] | server [secs] [port] | client <id> <tow|circle> [secs] [latency_ms] [port]"),
+        _ => eprintln!(
+            "usage: kyper_net report [--iroh] [secs] [latency_ms] | server [--iroh] [secs] [port] \
+             | client <id> <tow|circle> [--iroh <code>] [secs] [latency_ms] [port]"
+        ),
     }
 }

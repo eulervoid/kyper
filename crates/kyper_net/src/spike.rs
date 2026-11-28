@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
@@ -13,7 +14,7 @@ use lightyear::prelude::*;
 
 use crate::client::{ClientSettings, OwnShip};
 use crate::protocol::PlayerId;
-use crate::shared;
+use crate::shared::{self, TransportKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Script {
@@ -114,7 +115,7 @@ pub(crate) fn scripted_input(
 }
 
 /// Every 8 ticks: `S|C<id> <tick> <player> <x> <y> [<rock_x> <rock_y>]` (rock = beam target),
-/// plus client rollback metrics and, every 64 ticks, `W<id> <tick> <derelicts> <sealed spots>`,
+/// plus client rollback metrics, lightyear's RTT estimate (`L<id> <tick> <ms>`) and, every 64 ticks, `W<id> <tick> <derelicts> <sealed spots>`,
 /// `A<id> <tick> <rocks> <cuts>` (all cuts of all rocks: chips and splits) and
 /// `T<id> <tick> <state>` per transport.
 pub(crate) fn log_state<const SERVER: bool>(
@@ -126,6 +127,7 @@ pub(crate) fn log_state<const SERVER: bool>(
     rocks: Query<&AsteroidShape>,
     transports: Query<&kyper_sim::transport::Transport>,
     metrics: Option<Res<lightyear::prediction::diagnostics::PredictionMetrics>>,
+    client_link: Query<&Link, With<Client>>,
 ) {
     if !tick.0.is_multiple_of(8) {
         return;
@@ -146,6 +148,9 @@ pub(crate) fn log_state<const SERVER: bool>(
     }
     if !SERVER && tick.0.is_multiple_of(64) && let Some(m) = metrics {
         println!("R{} {} {} {}", tag.trim_start_matches('C'), tick.0, m.rollbacks, m.rollback_ticks);
+    }
+    if !SERVER && tick.0.is_multiple_of(64) && let Ok(link) = client_link.single() {
+        println!("L{} {} {:.1}", tag.trim_start_matches('C'), tick.0, link.stats.rtt.as_secs_f64() * 1000.0);
     }
     if tick.0.is_multiple_of(64) {
         let sealed = derelicts
@@ -170,11 +175,11 @@ pub(crate) fn log_state<const SERVER: bool>(
 }
 
 /// Run server + two clients as child processes and report prediction accuracy.
-pub fn run_report(secs: f64, latency_ms: u64) {
+pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
     let exe = std::env::current_exe().expect("current exe");
     let secs_arg = format!("{secs}");
+    let server_secs_arg = (secs + 2.0).to_string();
     let latency_arg = format!("{latency_ms}");
-    let port_arg = shared::free_port().to_string();
     let spawn = |args: &[&str]| {
         Command::new(&exe)
             .args(args)
@@ -184,24 +189,46 @@ pub fn run_report(secs: f64, latency_ms: u64) {
             .spawn()
             .expect("spawn child")
     };
-    let server = spawn(&["server", &(secs + 2.0).to_string(), &port_arg]);
-    std::thread::sleep(std::time::Duration::from_millis(800));
-    let c1 = spawn(&["client", "1", "tow", &secs_arg, &latency_arg, &port_arg]);
-    let c2 = spawn(&["client", "2", "circle", &secs_arg, &latency_arg, &port_arg]);
-
-    let collect = |child: std::process::Child| {
+    // Collects a child's output; passes on its invite code as soon as it prints one.
+    let collect = |child: std::process::Child, invite: Option<mpsc::Sender<String>>| {
         std::thread::spawn(move || {
-            let lines: Vec<String> = BufReader::new(child.stdout.unwrap())
-                .lines()
-                .map_while(Result::ok)
-                .collect();
+            let mut lines = Vec::new();
+            for line in BufReader::new(child.stdout.unwrap()).lines().map_while(Result::ok) {
+                if let (Some(invite), Some(code)) = (&invite, line.strip_prefix("invite ")) {
+                    _ = invite.send(code.to_string());
+                }
+                lines.push(line);
+            }
             lines
         })
     };
-    let handles = [collect(server), collect(c1), collect(c2)];
+    let (server, c1, c2) = match transport {
+        TransportKind::Udp => {
+            let port_arg = shared::free_port().to_string();
+            let server = collect(spawn(&["server", &server_secs_arg, &port_arg]), None);
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            let client = |id, script| spawn(&["client", id, script, &secs_arg, &latency_arg, &port_arg]);
+            (server, client("1", "tow"), client("2", "circle"))
+        }
+        TransportKind::Iroh => {
+            let (invite_tx, invite_rx) = mpsc::channel();
+            let server = collect(spawn(&["server", "--iroh", &server_secs_arg]), Some(invite_tx));
+            let Ok(code) = invite_rx.recv_timeout(std::time::Duration::from_secs(15)) else {
+                eprintln!("the iroh server printed no invite code within 15 s (no relay reachable?)");
+                std::process::exit(1);
+            };
+            let client = |id, script| spawn(&["client", id, script, "--iroh", &code, &secs_arg, &latency_arg]);
+            (server, client("1", "tow"), client("2", "circle"))
+        }
+    };
+    let handles = [("server".to_string(), server), ("C1".to_string(), collect(c1, None)), ("C2".to_string(), collect(c2, None))];
     let mut lines = Vec::new();
-    for h in handles {
-        lines.extend(h.join().unwrap());
+    // Path reports (`P <peer> <kind> <rtt> <datagram size>`) per process.
+    let mut paths: Vec<(String, Vec<String>)> = Vec::new();
+    for (name, handle) in handles {
+        let output = handle.join().unwrap();
+        paths.push((name, output.iter().filter(|line| line.starts_with("P ")).cloned().collect()));
+        lines.extend(output);
     }
 
     // (tick, player) -> (ship, rock)
@@ -217,9 +244,25 @@ pub fn run_report(secs: f64, latency_ms: u64) {
     // Transport states seen per world ("TS" = server), in order, without repeats.
     let mut transport_states: HashMap<String, Vec<String>> = HashMap::new();
 
+    // Client tag ("C1") -> the peer ID its ship is logged under.
+    let mut own_peer: HashMap<String, u64> = HashMap::new();
+    // Client tag -> lightyear's RTT estimates (ms).
+    let mut rtts: HashMap<String, Vec<f32>> = HashMap::new();
     for line in &lines {
         let f: Vec<&str> = line.split_whitespace().collect();
         let num = |i: usize| f.get(i).and_then(|v| v.parse::<f32>().ok());
+        if f.first().is_some_and(|t| t.starts_with('I')) && f.len() == 2 {
+            if let Ok(peer) = f[1].parse() {
+                own_peer.insert(format!("C{}", &f[0][1..]), peer);
+            }
+            continue;
+        }
+        if f.first().is_some_and(|t| t.starts_with('L')) && f.len() == 3 {
+            if let Some(rtt) = num(2) {
+                rtts.entry(format!("C{}", &f[0][1..])).or_default().push(rtt);
+            }
+            continue;
+        }
         if f.first().is_some_and(|t| t.starts_with('R')) && f.len() == 4 {
             rollbacks.insert(f[0].to_string(), (f[2].parse().unwrap_or(0), f[3].parse().unwrap_or(0)));
             continue;
@@ -259,10 +302,19 @@ pub fn run_report(secs: f64, latency_ms: u64) {
         }
     }
 
+    let transport_name = match transport {
+        TransportKind::Udp => "UDP",
+        TransportKind::Iroh => "iroh",
+    };
     println!(
-        "\n=== netcode spike report ({secs}s, 2 clients, localhost, +{latency_ms}ms latency, {}ms jitter, 2% loss) ===",
+        "\n=== netcode spike report ({secs}s, 2 clients, localhost over {transport_name}, +{latency_ms}ms latency, {}ms jitter, 2% loss) ===",
         latency_ms / 5
     );
+    for (name, reports) in &paths {
+        if !reports.is_empty() {
+            println!("iroh paths seen by {name} (peer, path, rtt ms, datagram bytes): {}", reports.join(" | "));
+        }
+    }
     println!("server samples: {}", server_state.len());
     let (count, sealed) = derelicts.get("WS").copied().unwrap_or_default();
     println!("derelicts (server): {count}, sealed spots {sealed}");
@@ -274,7 +326,7 @@ pub fn run_report(secs: f64, latency_ms: u64) {
     let mut names: Vec<_> = client_state.keys().cloned().collect();
     names.sort();
     for name in names {
-        let own: u64 = name[1..].parse().unwrap_or(0);
+        let own: u64 = own_peer.get(&name).copied().unwrap_or_else(|| name[1..].parse().unwrap_or(0));
         let samples = &client_state[&name];
         let mut stats: HashMap<&str, Vec<f32>> = HashMap::new();
         let mut worst: Vec<(f32, u64, &str)> = Vec::new();
@@ -289,6 +341,11 @@ pub fn run_report(secs: f64, latency_ms: u64) {
             }
         }
         println!("\n{name} ({} samples matched by tick):", samples.len());
+        if let Some(rtts) = rtts.get(&name) {
+            let mean = rtts.iter().sum::<f32>() / rtts.len() as f32;
+            let max = rtts.iter().copied().fold(0.0, f32::max);
+            println!("  rtt (lightyear)    mean {mean:.1} ms   max {max:.1} ms");
+        }
         let mut kinds: Vec<_> = stats.keys().copied().collect();
         kinds.sort();
         for kind in kinds {
@@ -303,18 +360,19 @@ pub fn run_report(secs: f64, latency_ms: u64) {
         for (err, tick, kind) in worst.iter().take(3).filter(|w| w.0 > 1.0) {
             println!("  worst: {kind} err {err:.2} m at tick {tick}");
         }
-        let r = rollbacks.get(&format!("R{own}")).copied().unwrap_or_default();
+        let index = &name[1..];
+        let r = rollbacks.get(&format!("R{index}")).copied().unwrap_or_default();
         println!("  rollbacks: {} (resimulated ticks: {})", r.0, r.1);
-        let (count, sealed) = derelicts.get(&format!("W{own}")).copied().unwrap_or_default();
+        let (count, sealed) = derelicts.get(&format!("W{index}")).copied().unwrap_or_default();
         println!("  derelicts: {count}, sealed spots {sealed}");
         // Shapes replicate with a delay, but the shooting stops early: by the last tick both
         // logged, they should agree.
-        let (Some(server_rocks), Some(own_rocks)) = (rocks.get("AS"), rocks.get(&format!("A{own}"))) else { continue };
+        let (Some(server_rocks), Some(own_rocks)) = (rocks.get("AS"), rocks.get(&format!("A{index}"))) else { continue };
         if let Some(tick) = own_rocks.keys().filter(|tick| server_rocks.contains_key(tick)).max() {
             let (server, client) = (server_rocks[tick], own_rocks[tick]);
             let verdict = if server == client { "in sync" } else { "DIFFERENT" };
             println!("  rocks and their cuts at tick {tick}: server {server:?}, client {client:?} ({verdict})");
         }
-        println!("  transport states: {}", transport_line(&format!("T{own}")));
+        println!("  transport states: {}", transport_line(&format!("T{index}")));
     }
 }

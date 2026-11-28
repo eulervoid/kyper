@@ -23,13 +23,42 @@ const INTERIOR_COLOR: Color = Color::srgb(0.62, 0.56, 0.5);
 /// Distance below which a vertex counts as lying on a cut plane (m).
 const PLANE_EPSILON: f32 = 1e-4;
 
-/// Render mesh for an asteroid, in its local frame. `None` if the source mesh is missing
-/// (unknown model id) or the cuts left nothing (rounding); callers fall back to a prism.
-pub fn fragment_mesh(shape: &AsteroidShape, models: &AsteroidModels) -> Option<Mesh> {
-    let source = source_trimesh(&shape.source, models)?;
-    let vertical_scale = shape.height / shape.source.height(models)?;
-    let carved = carve(source, &shape.cuts)?;
-    Some(render_mesh(&carved, shape, vertical_scale))
+/// Render mesh for an asteroid, in its local frame, carved from scratch. `None` if the
+/// source mesh is missing (unknown model id) or the cuts left nothing (rounding).
+#[cfg(test)]
+fn fragment_mesh(shape: &AsteroidShape, models: &AsteroidModels) -> Option<Mesh> {
+    CarvedRock::new(shape, models, None)?.render_mesh(shape, models)
+}
+
+/// The source mesh of an asteroid with its cuts applied, kept on the entity so a chip only
+/// needs its own cut: carving from scratch costs a few milliseconds once a rock has a
+/// dozen cuts, carving one more a fraction of that. The result is the same, as the cuts
+/// a chip drops from the shape no longer touch the rock.
+#[derive(Component)]
+pub struct CarvedRock {
+    mesh: TriMesh,
+    cuts: Vec<Cut>,
+}
+
+impl CarvedRock {
+    /// Carves `shape`, starting from `previous` (the same rock before its latest chips) if
+    /// given. `None` if the source mesh is missing (unknown model id) or the cuts left
+    /// nothing (rounding); callers fall back to a prism.
+    pub fn new(shape: &AsteroidShape, models: &AsteroidModels, previous: Option<&CarvedRock>) -> Option<Self> {
+        let mesh = match previous {
+            Some(previous) => {
+                let new_cuts: Vec<Cut> = shape.cuts.iter().filter(|cut| !previous.cuts.contains(cut)).copied().collect();
+                carve(previous.mesh.clone(), &new_cuts)?
+            }
+            None => carve(source_trimesh(&shape.source, models)?, &shape.cuts)?,
+        };
+        Some(Self { mesh, cuts: shape.cuts.clone() })
+    }
+
+    pub fn render_mesh(&self, shape: &AsteroidShape, models: &AsteroidModels) -> Option<Mesh> {
+        let vertical_scale = shape.height / shape.source.height(models)?;
+        Some(render_mesh(&self.mesh, shape, vertical_scale))
+    }
 }
 
 /// The uncut asteroid as a closed, outward-facing triangle mesh in source space.
@@ -269,6 +298,71 @@ mod tests {
         let top = positions.iter().map(|p| p[2]).fold(f32::MIN, f32::max);
         assert!(top <= sliver.height * 0.5 * 1.3, "top {top} for height {}", sliver.height);
         assert!(sliver.height < shape.height * 0.5);
+    }
+
+    /// A big rock chipped all around, the way gun hits wear it down.
+    fn worn_rock(hits: usize) -> AsteroidShape {
+        let config = kyper_sim::asteroid::AsteroidFieldConfig::default();
+        let mut shape = AsteroidShape::procedural(5, 12.0);
+        for hit in 0..hits {
+            let direction = Vec2::from_angle(hit as f32 * 2.4);
+            let damage = if hit % 5 == 0 { 120.0 } else { 10.0 };
+            let Some((point, normal)) = config.chip_line(&shape, direction * 20.0, damage) else { continue };
+            if let Some(chipped) = shape.chip(point, normal) {
+                shape = chipped.rest;
+            }
+        }
+        shape
+    }
+
+    #[test]
+    fn worn_rock_mesh_matches_the_sim_outline() {
+        let shape = worn_rock(80);
+        let carved = carve(source_trimesh(&shape.source, &AsteroidModels::default()).unwrap(), &shape.cuts).unwrap();
+        let footprint: Vec<Vec2> = carved.vertices().iter().map(|v| v.truncate() - shape.source_offset).collect();
+        let hull = kyper_sim::geometry::convex_hull(&footprint);
+        assert!((polygon_area(&hull) - shape.area()).abs() < 1e-2 * shape.area());
+        assert!(fragment_mesh(&shape, &AsteroidModels::default()).is_some());
+    }
+
+    #[test]
+    fn carving_one_chip_at_a_time_matches_carving_from_scratch() {
+        let models = AsteroidModels::default();
+        let before = worn_rock(30);
+        let after = worn_rock(31);
+        assert_ne!(before.cuts, after.cuts);
+        let previous = CarvedRock::new(&before, &models, None).unwrap();
+        let incremental = CarvedRock::new(&after, &models, Some(&previous)).unwrap();
+        let scratch = CarvedRock::new(&after, &models, None).unwrap();
+        assert!((volume(&incremental.mesh) - volume(&scratch.mesh)).abs() < 1e-3 * volume(&scratch.mesh));
+    }
+
+    /// Rebuild cost of a worn rock's mesh: `cargo test --workspace rebuild_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing, run by hand"]
+    fn rebuild_cost_with_many_chips() {
+        let models = AsteroidModels::default();
+        for hits in [0, 20, 80, 200] {
+            let shape = worn_rock(hits);
+            let runs = 20;
+            let start = std::time::Instant::now();
+            for _ in 0..runs {
+                std::hint::black_box(fragment_mesh(&shape, &models));
+            }
+            let scratch = start.elapsed() / runs;
+            let previous = CarvedRock::new(&worn_rock(hits.saturating_sub(1)), &models, None).unwrap();
+            let start = std::time::Instant::now();
+            for _ in 0..runs {
+                let carved = CarvedRock::new(&shape, &models, Some(&previous)).unwrap();
+                std::hint::black_box(carved.render_mesh(&shape, &models));
+            }
+            let incremental = start.elapsed() / runs;
+            println!(
+                "{hits} hits: {} cuts, {} outline vertices, {scratch:?} from scratch, {incremental:?} for the last chip",
+                shape.cuts.len(),
+                shape.vertices.len()
+            );
+        }
     }
 
     #[test]

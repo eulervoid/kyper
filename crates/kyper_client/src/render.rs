@@ -58,7 +58,7 @@ const SHIP_THRUSTERS: [Thruster; 7] = [
     Thruster { position: Vec2::new(-0.6, -0.58), exhaust: Vec2::NEG_X, size: 0.3 },
     Thruster { position: Vec2::new(0.6, -0.58), exhaust: Vec2::X, size: 0.3 },
 ];
-use crate::asteroid_mesh::{self, fragment_mesh};
+use crate::asteroid_mesh::{self, CarvedRock};
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(ClearColor(Color::srgb(0.0, 0.0, 0.0)))
@@ -469,7 +469,7 @@ fn spawn_starfield(
 
 /// Debug: draw everything regardless of what the local ship can see (F4).
 #[derive(Resource, Default)]
-pub struct RevealAll(bool);
+pub struct RevealAll(pub(crate) bool);
 
 
 /// Whether the viewed ship (`local`) sees `entity`: itself, anything in its sight, and
@@ -1214,24 +1214,30 @@ fn orient_turrets(
     }
 }
 
+/// Builds the mesh of an asteroid, and rebuilds it whenever a chip changes its shape
+/// (carving only the new cuts into the rock's [`CarvedRock`]).
 fn add_asteroid_visuals(
-    add: On<Add<Asteroid>>,
-    shapes: Query<&AsteroidShape>,
+    insert: On<Insert<AsteroidShape>>,
+    shapes: Query<(&AsteroidShape, Option<&CarvedRock>)>,
     materials: Res<SolidMaterials>,
     models: Res<AsteroidModels>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    let Ok(shape) = shapes.get(add.entity) else {
+    let Ok((shape, previous)) = shapes.get(insert.entity) else {
         return;
     };
-    let mesh = fragment_mesh(shape, &models).unwrap_or_else(|| {
+    let carved = CarvedRock::new(shape, &models, previous);
+    let mesh = carved.as_ref().and_then(|carved| carved.render_mesh(shape, &models)).unwrap_or_else(|| {
         warn!("could not build asteroid mesh from {:?}, using a prism", shape.source);
         extruded_polygon(&shape.vertices, shape.height)
     });
-    commands
-        .entity(add.entity)
-        .insert((Mesh3d(meshes.add(mesh)), MeshMaterial3d(materials.asteroid.clone())));
+    let mut asteroid = commands.entity(insert.entity);
+    asteroid.insert((Mesh3d(meshes.add(mesh)), MeshMaterial3d(materials.asteroid.clone())));
+    match carved {
+        Some(carved) => asteroid.insert(carved),
+        None => asteroid.remove::<CarvedRock>(),
+    };
 }
 
 fn draw_reference(mut gizmos: Gizmos, arena: Res<ArenaConfig>) {

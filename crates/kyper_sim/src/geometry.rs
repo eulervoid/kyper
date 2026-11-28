@@ -88,9 +88,52 @@ pub fn polygon_width(poly: &[Vec2]) -> f32 {
         .unwrap_or(0.0)
 }
 
+/// The point on the outline of a convex counter-clockwise polygon nearest to `point`, and
+/// the outward surface normal there. Near a corner the normal is the bisector of the two
+/// edges, so a cut along the surface takes the corner off.
+pub fn nearest_surface(poly: &[Vec2], point: Vec2) -> Option<(Vec2, Vec2)> {
+    /// Share of an edge at either end that counts as its corner.
+    const CORNER: f32 = 0.05;
+    let n = poly.len();
+    let outward = |i: usize| -> Vec2 { -(poly[(i + 1) % n] - poly[i]).perp().normalize_or_zero() };
+    let (edge, along) = (0..n)
+        .map(|i| {
+            let (a, b) = (poly[i], poly[(i + 1) % n]);
+            let along = ((point - a).dot(b - a) / (b - a).length_squared().max(1e-12)).clamp(0.0, 1.0);
+            (i, along, (a + (b - a) * along).distance_squared(point))
+        })
+        .min_by(|x, y| x.2.total_cmp(&y.2))
+        .map(|(i, along, _)| (i, along))?;
+    let nearest = poly[edge].lerp(poly[(edge + 1) % n], along);
+    let normal = if along < CORNER {
+        outward(edge) + outward((edge + n - 1) % n)
+    } else if along > 1.0 - CORNER {
+        outward(edge) + outward((edge + 1) % n)
+    } else {
+        outward(edge)
+    };
+    Some((nearest, normal.try_normalize()?))
+}
+
+/// Whether a polygon is convex and counter-clockwise (no reflex corners).
+pub fn is_convex(poly: &[Vec2]) -> bool {
+    let n = poly.len();
+    n >= 3 && (0..n).all(|i| (poly[(i + 1) % n] - poly[i]).perp_dot(poly[(i + 2) % n] - poly[(i + 1) % n]) >= -1e-5)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nearest_surface_on_an_edge_and_at_a_corner() {
+        let square = convex_hull(&[Vec2::new(-1.0, -1.0), Vec2::new(1.0, -1.0), Vec2::new(1.0, 1.0), Vec2::new(-1.0, 1.0)]);
+        let (nearest, normal) = nearest_surface(&square, Vec2::new(0.2, 1.3)).unwrap();
+        assert!(nearest.distance(Vec2::new(0.2, 1.0)) < 1e-6);
+        assert!(normal.distance(Vec2::Y) < 1e-6);
+        let (_, corner) = nearest_surface(&square, Vec2::new(1.2, 1.2)).unwrap();
+        assert!(corner.distance(Vec2::ONE.normalize()) < 1e-5);
+    }
 
     #[test]
     fn hull_of_square_with_interior_point() {

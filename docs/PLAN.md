@@ -166,12 +166,22 @@ Implemented in `kyper_sim/src/beam.rs`. Any body with a `TractorBeam` can hold o
 - Gameplay shape is a **convex polygon**. Mass is derived from area times density.
 - An asteroid comes from a **source**: a procedural rock (seed + radius) or a custom glTF model from `assets/asteroids` (its outline is the convex hull of its vertices seen from above). Every fragment stores its source and the list of cuts that carved it out, in the uncut asteroid's frame.
 - The client rebuilds the 3D mesh of any fragment from that data by cutting the source mesh with vertical planes (`kyper_client/src/asteroid_mesh.rs`), so pieces look like parts of the original rock. Only a few floats per cut need replicating.
+- The shape changes in place when a chip comes off (§6.1 *Chipping*). It is an immutable component, so every change, on the server or arriving by replication, goes through `Insert`: the collider (and with it the mass) and the occluder are rebuilt from it, and the client re-carves the mesh. The client keeps each rock's carved mesh and only applies the new cuts (about 0.3 ms per chip, against 5–7 ms from scratch for a rock with 20 cuts).
 - **Height:** a procedural rock's height grows with its radius (at most 6 m, the occluder limit). A fragment is as tall as a procedural rock of its **thickness** (the outline's minimum width), but never taller than its parent, so thin pieces come out low instead of standing as tall walls. The height sets the shadow length and the occluder, and the client squashes the carved mesh vertically to match.
 - Custom models must be closed (watertight), or the cut faces stay open. Concave models collide as their convex hull.
+- **Chipping:** every hit that doesn't destroy a rock cuts a small cap off at the impact point (`chip_asteroids`, decided on the server). Rocks wear down under fire: cover erodes, shadows shrink.
+  - The cut runs parallel to the surface, at a depth that grows with the square root of the damage (0.3 m for a gun hit, up to 1.5 m; hits under 0.2 m don't chip).
+  - A convex rock can't lose a cap from the middle of a flat face and stay convex: a cut parallel to a flat face takes a slab off the whole face. A chip is therefore at most 5 times as wide as it is deep (by area); where the parallel cut would remove more, the nearest corner is cut off along its bisector instead, as big as a chip may be.
+  - The rock keeps its local frame (welds, beam anchors and crystal slots stay put), so its outline is no longer centred on the origin. Health follows the area (health per m² stays the same).
+  - Only cuts that still form an edge of the outline are kept, so a rock has tens of cuts at most however long it is shot.
+  - A chip that passes the fragment minimums below flies off as a small asteroid, along the surface normal plus some of the shot's direction along the surface; anything smaller is dust. Gun chips are always dust.
+  - The client shows a puff of dust and a few bits of rock where a chip comes off, if the viewed ship has line of sight to the spot. It reads the new cut from the replicated shape, not from a sim message.
 - **Breaking apart:**
   - When an asteroid's health is depleted, it is cut along the shot's direction, on a line moved halfway from the impact point towards the centroid (`split_centroid_pull`), so a glancing hit still breaks the rock into two real pieces. Cutting a convex polygon always gives two convex pieces.
   - The pieces inherit velocity, plus a small separation impulse.
+  - Rocks smaller than 4 m² (`crumble_area`) **crumble** instead: they are cut into quarters along and across the shot, which fly apart as chips or turn to dust.
   - Pieces below a minimum area (0.5 m²) or thinner than a minimum thickness (0.5 m) turn to dust.
+  - Breaking is decided on the server; clients get the pieces by replication.
 - When an asteroid breaks, **all surface crystals fall off, plus a bonus from "inside"**, proportional to the asteroid's area.
 
 ### 6.2 Crystals
@@ -179,6 +189,7 @@ Implemented in `kyper_sim/src/beam.rs`. Any body with a `TractorBeam` can hold o
 - Every asteroid has a finite **reserve** inside it (proportional to area). Growth and extraction both draw from it, so a rock can be exhausted.
 - Growth and extraction happen in steps every 2 s (whole-unit increments; rare network updates).
 - Shooting close to a grown crystal knocks its whole units off as small **physics pickups** that drift with momentum.
+- A chip takes the crystals on it (they spill) and its share of the reserve (chip area ÷ rock area). 30% of that share spills, rounded to whole units at random so that small chips spill their exact share on average; the rest goes into the chip if it is an asteroid, or is lost with the dust. Shooting a rich rock slowly mines it.
 - When an asteroid breaks, all surface crystals spill, plus 30% of the reserve (out of the crack, towards the shooter). The rest of the reserve is shared between the fragments by area.
 - A ship collects a pickup by flying close to it or reeling it in with the tractor beam.
 
@@ -344,7 +355,7 @@ Later:
 | 10 | **Match loop & multiplayer** | Match timer and scoring, respawn/permadeath setting, lobby and results screens (§10.2, done), split-screen (max 2 local players), then full lightyear networking with interest management. |
 
 ### 10.1 Milestone 5 results (netcode spike)
-`cargo run -p kyper_net -- report <secs> <latency_ms>` runs a headless server and two scripted clients over UDP on localhost (client 1 grabs, reels in and tows a rock; client 2 flies circles) and compares client positions against the server at the same tick. 20 s runs:
+`cargo run -p kyper_net -- report <secs> <latency_ms>` runs a headless server and two scripted clients over UDP on localhost (client 1 grabs, reels in and tows a rock; client 2 flies circles, shooting at the nearest big rock for the first 10 s) and compares client positions against the server at the same tick. It also checks that every client ends with the same rocks and cuts as the server (chips replicate). 20 s runs:
 
 | Latency (one way, 20% jitter, 2% loss) | Own ship error p95 | Other ship error p95 | Towed rock error | Rollbacks per client |
 |---|---|---|---|---|
@@ -360,7 +371,7 @@ Findings:
 - Float state needs rollback tolerances (`Health`, `Shield`, `TractorBeam` length); exact equality caused constant rollbacks.
 - Physics enable/disable follows the `ShipInactive` marker (formerly `ShipDestroyed`) through observers, so it stays correct when the netcode adds or removes the marker during replication or rollback.
 
-Open for Milestone 10: pre-spawned predicted projectiles, client-side asteroid splitting (prediction vs. server despawn), damage/destroy messages re-emitted during rollback, `SimRng` use in predicted systems, and a rendered networked client.
+Open for Milestone 10: pre-spawned predicted projectiles, predicted asteroid breaks and chips (both are server-only for now: a client whose prediction destroys a rock waits for the server), damage/destroy messages re-emitted during rollback, `SimRng` use in predicted systems, and a rendered networked client.
 
 ### 10.2 Milestone 10: match loop
 

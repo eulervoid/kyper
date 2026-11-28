@@ -1,8 +1,12 @@
 //! AI pilots. They drive ships through [`ShipInput`] like players do, and only know
 //! about enemy ships that are in their [`Sight`] (PLAN §7.3).
 //!
-//! Each pilot re-evaluates its goal every few ticks, by priority: fight a visible enemy,
-//! evacuate with a full-ish hold (call a transport, then dock with it), collect nearby crystals, mine a rock, wander.
+//! Each pilot re-evaluates its goal every few ticks, by priority: shoot down a seeker
+//! hunting it, fight a visible enemy, evacuate with a full-ish hold (call a transport, then
+//! dock with it), collect nearby pickups, salvage a nearby hatch, mine a rock, wander.
+//!
+//! Whatever the goal, pilots steer around rocks and clear of the mines they see, use a
+//! shield charge as soon as the shield breaks and a repair kit once the hull is low.
 
 use std::f32::consts::TAU;
 
@@ -13,12 +17,16 @@ use rand::RngExt;
 use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidShape};
 use crate::crystal::{Cargo, CrystalDeposit};
-use crate::item::{Inventory, ItemConfig};
+use crate::health::{Health, Shield};
+use crate::item::{Inventory, ItemConfig, ItemKind, ItemUse};
 use crate::pickup::Pickup;
 use crate::input::ShipInput;
 use crate::light::Sight;
 use crate::match_loop::MatchSettings;
+use crate::mine::{Mine, MineConfig};
 use crate::rng::SimRng;
+use crate::salvage::{Derelict, SalvageConfig, SpotState, sealed_spot_in_range};
+use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
 use crate::transport::{Transport, TransportConfig, TransportState};
 use crate::weapon::WeaponConfig;
@@ -46,6 +54,14 @@ pub struct AiConfig {
     pub mine_range: f32,
     /// Distance (m) to keep from a rock while shooting crystals off it.
     pub mining_standoff: f32,
+    /// Salvage sealed hatches this close (m) while no enemy is in sight.
+    pub salvage_range: f32,
+    /// Distance (m) off the hull, outwards from the hatch, to hold while salvaging.
+    pub salvage_standoff: f32,
+    /// Distance (m) to keep from a mine beyond its trigger radius.
+    pub mine_margin: f32,
+    /// Use a repair kit once the hull is below this fraction.
+    pub repair_below: f32,
     /// Cruise speed (m/s).
     pub cruise_speed: f32,
 }
@@ -64,6 +80,10 @@ impl Default for AiConfig {
             collect_range: 40.0,
             mine_range: 90.0,
             mining_standoff: 9.0,
+            salvage_range: 40.0,
+            salvage_standoff: 1.5,
+            mine_margin: 2.5,
+            repair_below: 0.7,
             cruise_speed: 14.0,
         }
     }
@@ -91,6 +111,8 @@ impl Default for AiPilot {
 #[derive(Reflect, Debug, Clone, Copy, PartialEq)]
 pub enum AiGoal {
     Idle,
+    /// Shoot down a seeker that hunts us while backing away from it.
+    ShootSeeker { seeker: Entity },
     /// Fight `enemy`, holding fire until `fire_from_tick` (the pilot's reaction time).
     Engage { enemy: Entity, fire_from_tick: u64 },
     /// Hold the beacon until a transport is on its way.
@@ -98,6 +120,8 @@ pub enum AiGoal {
     /// Meet our transport at its beacon.
     Evacuate { transport: Entity },
     Collect { pickup: Entity },
+    /// Hold still next to sealed hatch `spot` of the derelict `body` and salvage it.
+    Salvage { body: Entity, spot: usize },
     Mine { asteroid: Entity },
     Wander { point: Vec2 },
 }
@@ -108,7 +132,7 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<AiConfig>()
         .add_systems(
             FixedUpdate,
-            (choose_goals, fly_to_goals)
+            (choose_goals, fly_to_goals, use_items)
                 .chain()
                 .in_set(SimSet::Input)
                 .before(crate::input::sanitize_inputs)
@@ -165,6 +189,8 @@ fn choose_goals(
     transports: Query<(Entity, &Transport)>,
     pickups: Query<(Entity, &Position, &Pickup)>,
     asteroids: Query<(Entity, &Position, &CrystalDeposit), With<Asteroid>>,
+    seekers: Query<&Seeker>,
+    derelicts: Query<(Entity, &Derelict, &Position, &Rotation)>,
 ) {
     for (ship, mut pilot, position, cargo, inventory, sight) in &mut pilots {
         if tick.0 < pilot.next_think_tick {
@@ -179,6 +205,14 @@ fn choose_goals(
                 .min_by(|a, b| a.1.total_cmp(&b.1))
         };
 
+        // A seeker shows itself with its flame while it hunts, so a pilot sees the one
+        // hunting it as long as the seeker sees the pilot.
+        let seeker = sight
+            .visible
+            .iter()
+            .copied()
+            .find(|&e| matches!(seekers.get(e), Ok(Seeker::Hunting { target, .. }) if *target == ship));
+        let enemy_in_sight = sight.visible.iter().any(|&e| ships.contains(e));
         let enemy = nearest(
             &mut sight
                 .visible
@@ -209,15 +243,20 @@ fn choose_goals(
                 .map(|(e, p, _)| (e, p.0)),
         )
         .filter(|(_, distance)| *distance <= config.mine_range && cargo.free() > 0);
+        let hatch = sealed_spot_in_range(derelicts.iter(), here, config.salvage_range).filter(|_| !enemy_in_sight);
 
-        pilot.goal = if let Some((enemy, _)) = enemy {
+        pilot.goal = if let Some(seeker) = seeker {
+            AiGoal::ShootSeeker { seeker }
+        } else if let Some((enemy, _)) = enemy {
             let fire_from_tick = match pilot.goal {
                 AiGoal::Engage { enemy: engaged, fire_from_tick } if engaged == enemy => fire_from_tick,
                 AiGoal::Idle
+                | AiGoal::ShootSeeker { .. }
                 | AiGoal::Engage { .. }
                 | AiGoal::CallTransport
                 | AiGoal::Evacuate { .. }
                 | AiGoal::Collect { .. }
+                | AiGoal::Salvage { .. }
                 | AiGoal::Mine { .. }
                 | AiGoal::Wander { .. } => tick.0 + config.reaction_ticks as u64,
             };
@@ -226,6 +265,8 @@ fn choose_goals(
             evacuation
         } else if let Some((pickup, _)) = pickup {
             AiGoal::Collect { pickup }
+        } else if let Some((body, spot)) = hatch {
+            AiGoal::Salvage { body, spot }
         } else if let Some((asteroid, _)) = rock {
             AiGoal::Mine { asteroid }
         } else {
@@ -246,20 +287,39 @@ fn fly_to_goals(
     config: Res<AiConfig>,
     weapon: Res<WeaponConfig>,
     transport_config: Res<TransportConfig>,
+    mine_config: Res<MineConfig>,
+    salvage_config: Res<SalvageConfig>,
     spatial: SpatialQuery,
-    mut pilots: Query<(Entity, &AiPilot, &mut ShipInput, &Position, &Turret, &LinearVelocity), Without<ShipInactive>>,
+    mut pilots: Query<
+        (Entity, &AiPilot, &mut ShipInput, &Position, &Turret, &LinearVelocity, &Sight),
+        Without<ShipInactive>,
+    >,
     bodies: Query<(&Position, Option<&LinearVelocity>)>,
     transports: Query<(&Transport, &Position)>,
     asteroids: Query<(&Position, &Rotation, &CrystalDeposit)>,
+    derelicts: Query<(&Derelict, &Position, &Rotation, &LinearVelocity)>,
+    mines: Query<&Position, With<Mine>>,
     rocks: Query<(), With<Asteroid>>,
 ) {
-    for (ship, pilot, mut input, position, turret, velocity) in &mut pilots {
+    for (ship, pilot, mut input, position, turret, velocity, sight) in &mut pilots {
         let here = position.0;
         let barrel = turret.direction();
         let mut next = ShipInput::default();
 
         match pilot.goal {
             AiGoal::Idle => {}
+            AiGoal::ShootSeeker { seeker } => {
+                if let Ok((target, target_velocity)) = bodies.get(seeker) {
+                    // Perfect aim and no reaction time: a seeker is small and closes fast.
+                    let offset = target.0 - here;
+                    let relative_velocity = target_velocity.map_or(Vec2::ZERO, |v| v.0) - velocity.0;
+                    next.aim = offset + relative_velocity * (offset.length() / weapon.muzzle_speed);
+                    next.fire = barrel.angle_to(next.aim).abs() < config.fire_tolerance;
+                    // Backing away buys time to shoot it before it gets close.
+                    let away = here - offset.normalize_or(Vec2::X) * config.engage_range;
+                    next.thrust = seek(here, velocity.0, away, config.cruise_speed, 0.0);
+                }
+            }
             AiGoal::Wander { point } => {
                 next.thrust = seek(here, velocity.0, point, config.cruise_speed * 0.6, 8.0);
                 next.aim = next.thrust;
@@ -268,6 +328,20 @@ fn fly_to_goals(
                 if let Ok((target, _)) = bodies.get(pickup) {
                     next.thrust = seek(here, velocity.0, target.0, config.cruise_speed * 0.6, 4.0);
                     next.aim = target.0 - here;
+                }
+            }
+            AiGoal::Salvage { body, spot } => {
+                if let Ok((derelict, body_position, rotation, body_velocity)) = derelicts.get(body)
+                    && derelict.spots.get(spot).is_some_and(|s| s.state == SpotState::Sealed)
+                {
+                    // Hold still relative to the drifting hull, just off it outside the hatch.
+                    let hatch = derelict.spot_position(spot, body_position, rotation);
+                    let outward = (hatch - body_position.0).normalize_or(Vec2::X);
+                    let station = hatch + outward * config.salvage_standoff;
+                    let relative_velocity = velocity.0 - body_velocity.0;
+                    next.thrust = seek(here, relative_velocity, station, config.cruise_speed * 0.6, 6.0);
+                    next.aim = hatch - here;
+                    next.deploy = hatch.distance(here) <= salvage_config.range;
                 }
             }
             AiGoal::CallTransport => {
@@ -338,10 +412,12 @@ fn fly_to_goals(
         let mining = match pilot.goal {
             AiGoal::Mine { asteroid } => Some(asteroid),
             AiGoal::Idle
+            | AiGoal::ShootSeeker { .. }
             | AiGoal::Engage { .. }
             | AiGoal::CallTransport
             | AiGoal::Evacuate { .. }
             | AiGoal::Collect { .. }
+            | AiGoal::Salvage { .. }
             | AiGoal::Wander { .. } => None,
         };
         if let Ok(direction) = Dir2::new(velocity.0) {
@@ -357,8 +433,60 @@ fn fly_to_goals(
             }
         }
 
+        // Keep clear of the mines in sight.
+        let keep_out = mine_config.trigger_radius + config.mine_margin;
+        for mine in sight.visible.iter().filter_map(|&e| mines.get(e).ok()) {
+            next.thrust = avoid_mine(here, velocity.0, next.thrust, mine.0, keep_out);
+        }
+
         input.set_if_neq(next);
     }
+}
+
+/// Use a shield charge as soon as the shield breaks, and a repair kit once the hull is
+/// low. Runs after `fly_to_goals`, which releases the button every tick.
+fn use_items(
+    config: Res<AiConfig>,
+    mut pilots: Query<(&mut ShipInput, &ItemUse, &Inventory, &Shield, &Health), (With<AiPilot>, Without<ShipInactive>)>,
+) {
+    for (mut input, item_use, inventory, shield, health) in &mut pilots {
+        let wanted = match item_use {
+            ItemUse::Using { .. } => None,
+            ItemUse::Idle => [
+                (ItemKind::ShieldCharge, shield.is_broken()),
+                (ItemKind::RepairKit, health.fraction() < config.repair_below),
+            ]
+            .into_iter()
+            .find(|&(kind, needed)| needed && inventory.count(kind) > 0)
+            .map(|(kind, _)| kind),
+        };
+        if input.use_item != wanted {
+            input.use_item = wanted;
+        }
+    }
+}
+
+/// `thrust` adjusted to keep a ship at `here` out of the `keep_out` radius around a mine:
+/// straight away from it once inside, sideways if the course leads too close.
+fn avoid_mine(here: Vec2, velocity: Vec2, thrust: Vec2, mine: Vec2, keep_out: f32) -> Vec2 {
+    let from_mine = here - mine;
+    if from_mine.length() < keep_out {
+        return from_mine.normalize_or(Vec2::X);
+    }
+    let Ok(direction) = Dir2::new(velocity) else { return thrust };
+    let look_ahead = 5.0 + velocity.length() * 1.2;
+    let ahead = (mine - here).dot(*direction);
+    if ahead <= 0.0 || ahead > look_ahead {
+        return thrust;
+    }
+    // Where the course passes the mine, seen from the mine.
+    let miss = here + *direction * ahead - mine;
+    if miss.length() >= keep_out {
+        return thrust;
+    }
+    let side = Dir2::new(miss).map_or(direction.perp(), |side| *side);
+    let urgency = 1.0 - ahead / look_ahead;
+    (thrust + side * urgency * 2.0 - *direction * urgency).clamp_length_max(1.0)
 }
 
 /// Thrust (length <= 1) towards `target`, aiming for `speed` and slowing down within

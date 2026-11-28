@@ -1051,10 +1051,12 @@ fn soak_ai_match() {
         for pilot in q.iter(app.world()) {
             let name = match pilot.goal {
                 AiGoal::Idle => "idle",
+                AiGoal::ShootSeeker { .. } => "shoot seeker",
                 AiGoal::Engage { .. } => "engage",
                 AiGoal::CallTransport => "call transport",
                 AiGoal::Evacuate { .. } => "evacuate",
                 AiGoal::Collect { .. } => "collect",
+                AiGoal::Salvage { .. } => "salvage",
                 AiGoal::Mine { .. } => "mine",
                 AiGoal::Wander { .. } => "wander",
             };
@@ -1931,4 +1933,81 @@ fn a_wreck_shadows_a_ship() {
     assert!(!sees(&app, a, b), "B is in the wreck's shadow");
     teleport(&mut app, b, Vec2::new(-4.0, 0.0));
     assert!(sees(&app, a, b), "B is lit");
+}
+
+// --- AI and hazards, items, salvage -----------------------------------------------------
+
+/// A mine sits right between an AI pilot and a pickup. The pilot flies around it without
+/// arming it.
+#[test]
+fn ai_routes_around_a_mine_in_its_path() {
+    let mut app = empty_app();
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    let mine = spawn_test_mine(&mut app, Vec2::new(0.0, 15.0));
+    spawn_test_pickup(&mut app, Vec2::new(0.0, 30.0), Pickup::Crystals { units: 3 });
+    run_until(&mut app, 64 * 10, |app| {
+        assert_eq!(app.world().get::<Mine>(mine), Some(&Mine::Idle), "the pilot armed the mine");
+        app.world().get::<Cargo>(ai).unwrap().units > 0
+    });
+    assert_eq!(app.world().get::<Cargo>(ai).unwrap().units, 3, "the pilot should reach the pickup");
+}
+
+/// A seeker comes for an AI pilot in the open; the pilot shoots it before it gets close.
+#[test]
+fn ai_shoots_down_a_seeker_hunting_it() {
+    let mut app = empty_app();
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    let seeker = spawn_test_seeker(&mut app, Vec2::new(0.0, 25.0));
+    run_until(&mut app, 64 * 5, |app| app.world().get_entity(seeker).is_err());
+    assert!(app.world().get_entity(seeker).is_err(), "the seeker should be gone");
+    for _ in 0..4 {
+        app.update();
+    }
+    assert!(shield(&app, ai) >= 90.0, "the seeker should go off out of reach: {}", shield(&app, ai));
+}
+
+#[test]
+fn ai_uses_a_shield_charge_once_the_shield_breaks() {
+    let mut app = empty_app();
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    give_items(&mut app, ai, ItemKind::ShieldCharge, 2);
+    app.update();
+    hit(&mut app, ai, 150.0);
+    run_until(&mut app, 64, |app| matches!(item_use(app, ai), ItemUse::Using { .. }));
+    assert!(matches!(item_use(&app, ai), ItemUse::Using { kind: ItemKind::ShieldCharge, .. }));
+    for _ in 0..use_ticks(&app) + 1 {
+        app.update();
+    }
+    assert_eq!(shield(&app, ai), 50.0);
+    assert_eq!(item_count(&app, ai, ItemKind::ShieldCharge), 1, "one charge is enough to fix a broken shield");
+    for _ in 0..64 {
+        app.update();
+    }
+    assert_eq!(item_count(&app, ai, ItemKind::ShieldCharge), 1, "the pilot keeps the other for later");
+}
+
+#[test]
+fn ai_uses_a_repair_kit_when_the_hull_is_low() {
+    let mut app = empty_app();
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    give_items(&mut app, ai, ItemKind::RepairKit, 1);
+    app.update();
+    app.world_mut().get_mut::<Health>(ai).unwrap().current = 10.0;
+    for _ in 0..use_ticks(&app) + 4 {
+        app.update();
+    }
+    assert_eq!(health(&app, ai), app.world().get::<Health>(ai).unwrap().max);
+    assert_eq!(item_count(&app, ai, ItemKind::RepairKit), 0);
+}
+
+#[test]
+fn ai_salvages_a_nearby_satellite() {
+    use kyper_sim::salvage::Loot;
+    let mut app = empty_app();
+    let satellite =
+        spawn_test_derelict(&mut app, DerelictKind::Satellite, Vec2::new(-12.0, 15.0), Loot::Item(ItemKind::RepairKit));
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    run_until(&mut app, 64 * 15, |app| item_count(app, ai, ItemKind::RepairKit) > 0);
+    assert_eq!(spot_state(&app, satellite), SpotState::Spent, "the pilot should salvage the hatch");
+    assert_eq!(item_count(&app, ai, ItemKind::RepairKit), 1, "and pick up what was inside");
 }

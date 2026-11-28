@@ -139,14 +139,15 @@ fn quickstart(
     if std::env::var("KYPER_QUICKSTART_PLAYERS").is_ok_and(|players| players == "2") {
         commands.insert_resource(QuickstartAiPlayer);
     }
-    settings.ai_count = roster.ai_count().saturating_sub(1);
+    settings.ai_count = roster.ai_count();
     next_state.set(GameState::Match);
 }
 
 /// Joins the second quickstart player only now: the lobby drops gamepads that aren't
 /// connected.
-fn join_quickstart_ai_player(mut roster: ResMut<Roster>) {
+fn join_quickstart_ai_player(mut roster: ResMut<Roster>, mut settings: ResMut<MatchSettings>) {
     roster.join(QUICKSTART_AI_DEVICE);
+    settings.ai_count = roster.ai_count();
 }
 
 /// Swaps the quickstart's deviceless player's controller for an AI pilot.

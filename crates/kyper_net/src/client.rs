@@ -29,6 +29,7 @@ pub struct ClientSettings {
     pub script: Script,
     /// Simulated one-way latency for packets from the server (ms).
     pub latency_ms: u64,
+    pub server_port: u16,
 }
 
 pub fn build_app(app: &mut App, settings: ClientSettings) {
@@ -61,8 +62,9 @@ pub fn build_app(app: &mut App, settings: ClientSettings) {
 fn connect(mut commands: Commands, settings: Res<ClientSettings>) -> Result {
     commands.insert_resource(PredictionManager::default());
     let local = SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0);
+    let server_addr = shared::server_addr(settings.server_port);
     let auth = Authentication::Manual {
-        server_addr: shared::SERVER_ADDR,
+        server_addr,
         client_id: settings.id,
         private_key: shared::PRIVATE_KEY,
         protocol_id: shared::PROTOCOL_ID,
@@ -81,7 +83,7 @@ fn connect(mut commands: Commands, settings: Res<ClientSettings>) -> Result {
                 })
             })),
             LocalAddr(local),
-            PeerAddr(shared::SERVER_ADDR),
+            PeerAddr(server_addr),
             NetcodeClient::new(
                 auth,
                 NetcodeConfig {

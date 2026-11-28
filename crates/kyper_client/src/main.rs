@@ -20,19 +20,25 @@ use roster::Roster;
 
 fn main() {
     gamepad_mappings::install();
+    let asset_root = asset_root();
 
     App::new()
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                title: "Kyper".into(),
-                ..default()
-            }),
-            ..default()
-        }))
+        .add_plugins(
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "Kyper".into(),
+                        ..default()
+                    }),
+                    ..default()
+                })
+                .set(AssetPlugin {
+                    file_path: asset_root.to_string_lossy().into_owned(),
+                    ..default()
+                }),
+        )
         // Custom asteroid meshes: every .glb/.gltf in assets/asteroids.
-        .insert_resource(AsteroidModels::load_dir(
-            &bevy::asset::io::file::FileAssetReader::get_base_path().join("assets/asteroids"),
-        ))
+        .insert_resource(AsteroidModels::load_dir(&asset_root.join("asteroids")))
         .add_plugins(SimPlugin::default())
         .init_state::<GameState>()
         .init_resource::<LocalShips>()
@@ -41,6 +47,17 @@ fn main() {
         .add_systems(OnEnter(GameState::Match), start_match)
         .add_systems(OnExit(MatchState::Running), show_results.run_if(in_state(GameState::Match)))
         .run();
+}
+
+/// The client's asset folder: `assets` next to the executable (or in `BEVY_ASSET_ROOT`),
+/// and in dev builds started from `target/debug`, which has none, the crate's own.
+fn asset_root() -> std::path::PathBuf {
+    let shipped = bevy::asset::io::file::FileAssetReader::get_base_path().join("assets");
+    if cfg!(debug_assertions) && !shipped.is_dir() {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets")
+    } else {
+        shipped
+    }
 }
 
 /// The client's screens. The match itself runs in the sim's [`MatchState`]: entering

@@ -1,17 +1,17 @@
 //! Light, shadow and visibility (PLAN §7). Gameplay logic, not just rendering.
 //!
-//! - The star shines at a low elevation, so every asteroid casts a shadow whose length
-//!   follows from its height (the renderer's real shadows match this).
+//! - The star shines at a low elevation, so every [`Occluder`] (asteroids and any other
+//!   solid body) casts a shadow whose length follows from its height (the renderer's real
+//!   shadows match this).
 //! - Ships can switch on their own lights (a small pool plus a headlight cone).
 //! - Firing, using the beam and hard thrust *expose* a ship for a moment.
 //! - Ship B is visible to ship A if B is lit (or exposed) and A has line of sight to it
-//!   (asteroids block both light and sight), or if B is within A's short-range sensor.
+//!   (occluders block both light and sight), or if B is within A's short-range sensor.
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::asteroid::AsteroidShape;
 use crate::input::ShipInput;
 use crate::ship::{Ship, ShipInactive, Turret};
 use crate::{SimSet, SimTick, TICK_HZ};
@@ -68,6 +68,38 @@ impl LightConfig {
     }
 }
 
+/// A vertical prism that blocks light and sight and casts a star shadow. Asteroids get one
+/// from their [`AsteroidShape`](crate::asteroid::AsteroidShape); any other body can add one.
+/// The sim's ray tests hit the entity's collider; the renderer draws `vertices`.
+#[derive(Component, Reflect, Debug, Clone, PartialEq)]
+#[reflect(Component)]
+pub struct Occluder {
+    /// Convex outline in local space, counter-clockwise.
+    vertices: Vec<Vec2>,
+    /// Vertical extent (m), centred on the plane. At most [`Occluder::MAX_HEIGHT`].
+    height: f32,
+}
+
+impl Occluder {
+    /// Height of the tallest occluder. Bounds the shadow search in the sim and the
+    /// renderer's shadow rays.
+    pub const MAX_HEIGHT: f32 = 6.0;
+
+    /// Taller bodies are capped at [`Occluder::MAX_HEIGHT`], so they cast slightly short
+    /// shadows.
+    pub fn new(vertices: Vec<Vec2>, height: f32) -> Self {
+        Self { vertices, height: height.min(Self::MAX_HEIGHT) }
+    }
+
+    pub fn vertices(&self) -> &[Vec2] {
+        &self.vertices
+    }
+
+    pub fn height(&self) -> f32 {
+        self.height
+    }
+}
+
 /// Things subject to the visibility rule (ships, canisters). Asteroids, crystals and
 /// transports are always visible.
 #[derive(Component, Reflect, Debug, Default, Clone)]
@@ -90,6 +122,7 @@ pub struct Sight {
 
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<LightConfig>()
+        .register_type::<Occluder>()
         .register_type::<Observable>()
         .register_type::<Exposure>()
         .register_type::<Sight>()
@@ -131,10 +164,10 @@ impl ShipLight {
 }
 
 /// Whether the star's light is blocked before reaching `point` (PLAN §7.2): the ray
-/// towards the star hits an asteroid within that rock's shadow length.
+/// towards the star hits an occluder within that occluder's shadow length.
 pub fn in_star_shadow(
     spatial: &SpatialQuery,
-    asteroids: &Query<&AsteroidShape>,
+    occluders: &Query<&Occluder>,
     config: &LightConfig,
     star: Dir2,
     point: Vec2,
@@ -142,19 +175,19 @@ pub fn in_star_shadow(
 ) -> bool {
     let filter = SpatialQueryFilter::from_excluded_entities([ignore]);
     spatial
-        .ray_hits(point, star, config.shadow_length(AsteroidShape::MAX_HEIGHT), 8, true, &filter)
+        .ray_hits(point, star, config.shadow_length(Occluder::MAX_HEIGHT), 8, true, &filter)
         .iter()
         .any(|hit| {
-            asteroids
+            occluders
                 .get(hit.entity)
-                .is_ok_and(|shape| hit.distance <= config.shadow_length(shape.height))
+                .is_ok_and(|occluder| hit.distance <= config.shadow_length(occluder.height))
         })
 }
 
-/// Whether a straight line between two points is blocked by an asteroid.
-pub fn blocked_by_asteroid(
+/// Whether a straight line between two points is blocked by an occluder.
+pub fn blocked_by_occluder(
     spatial: &SpatialQuery,
-    asteroids: &Query<&AsteroidShape>,
+    occluders: &Query<&Occluder>,
     from: Vec2,
     to: Vec2,
     ignore: Entity,
@@ -163,7 +196,7 @@ pub fn blocked_by_asteroid(
     let Ok(direction) = Dir2::new(offset) else { return false };
     let filter = SpatialQueryFilter::from_excluded_entities([ignore]);
     spatial
-        .cast_ray_predicate(from, direction, offset.length(), true, &filter, &|e| asteroids.contains(e))
+        .cast_ray_predicate(from, direction, offset.length(), true, &filter, &|e| occluders.contains(e))
         .is_some()
 }
 
@@ -171,7 +204,7 @@ fn update_sight(
     tick: Res<SimTick>,
     config: Res<LightConfig>,
     spatial: SpatialQuery,
-    asteroids: Query<&AsteroidShape>,
+    occluders: Query<&Occluder>,
     targets: Query<(Entity, &Position, Option<&Exposure>), (With<Observable>, Without<ShipInactive>)>,
     mut observers: Query<(Entity, &Position, &ShipInput, &Turret, &mut Sight), With<Ship>>,
     inactive: Query<(), With<ShipInactive>>,
@@ -185,14 +218,14 @@ fn update_sight(
             direction: turret.direction(),
         })
         .collect();
-    let blocked = |from: Vec2, to: Vec2, ignore: Entity| blocked_by_asteroid(&spatial, &asteroids, from, to, ignore);
+    let blocked = |from: Vec2, to: Vec2, ignore: Entity| blocked_by_occluder(&spatial, &occluders, from, to, ignore);
 
     let lit: Vec<(Entity, Vec2, bool)> = targets
         .iter()
         .map(|(target, position, exposure)| {
             let p = position.0;
             let exposed = exposure.is_some_and(|e| tick.0 < e.until_tick);
-            let in_shadow = in_star_shadow(&spatial, &asteroids, &config, star, p, target);
+            let in_shadow = in_star_shadow(&spatial, &occluders, &config, star, p, target);
             let by_ship_light = || {
                 lights
                     .iter()

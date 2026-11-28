@@ -2,8 +2,8 @@
 //! the blast radius. Shared by everything that blows up (mines, later seekers and
 //! volatile rocks).
 //!
-//! - Asteroids block the blast, so rocks are cover. An asteroid caught in it is damaged
-//!   (and may split) like anything else with `Health`.
+//! - Occluders (asteroids, for now) block the blast, so rocks are cover. An asteroid
+//!   caught in it is damaged (and may split) like anything else with `Health`.
 //! - An explosion is a short-lived entity rather than a message, so it replicates and the
 //!   client can show it from replicated state (messages are re-emitted during rollback).
 //!   It lights itself up: anyone with line of sight sees it (PLAN §7.3), nobody else does.
@@ -12,9 +12,8 @@ use avian2d::prelude::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::asteroid::AsteroidShape;
 use crate::health::{Damage, Health};
-use crate::light::{Exposure, Observable, blocked_by_asteroid};
+use crate::light::{Exposure, Observable, blocked_by_occluder, Occluder};
 use crate::match_loop::MatchState;
 use crate::{SimSet, SimTick, is_authoritative};
 
@@ -79,7 +78,7 @@ pub fn spawn_explosion(commands: &mut Commands, tick: SimTick, blast: Blast, at:
 fn apply_explosions(
     explosions: Query<(Entity, &Explosion, &Position), Added<Explosion>>,
     spatial: SpatialQuery,
-    asteroids: Query<&AsteroidShape>,
+    occluders: Query<&Occluder>,
     mut bodies: Query<(&Collider, &Position, &Rotation, &RigidBody, Has<Health>, Forces)>,
     mut damage: MessageWriter<Damage>,
 ) {
@@ -94,7 +93,7 @@ fn apply_explosions(
             // Measured to the nearest point, so big rocks are hit where the blast reaches them.
             let (nearest, inside) = collider.project_point(position.0, *rotation, centre, true);
             let falloff = blast.falloff(if inside { 0.0 } else { nearest.distance(centre) });
-            if falloff <= 0.0 || blocked_by_asteroid(&spatial, &asteroids, centre, nearest, target) {
+            if falloff <= 0.0 || blocked_by_occluder(&spatial, &occluders, centre, nearest, target) {
                 continue;
             }
             let direction = (nearest - centre).try_normalize().unwrap_or_else(|| (position.0 - centre).normalize_or(Vec2::X));

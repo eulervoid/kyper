@@ -25,7 +25,7 @@ use bevy_egui::EguiPlugin;
 use bevy_inspector_egui::quick::{ResourceInspectorPlugin, WorldInspectorPlugin};
 use kyper_sim::{
     asteroid::AsteroidFieldConfig,
-    light::{ShipLight, blocked_by_asteroid, in_star_shadow},
+    light::{ShipLight, blocked_by_occluder, in_star_shadow},
     prelude::*,
 };
 
@@ -191,7 +191,7 @@ fn draw_light_test(
     tick: Res<SimTick>,
     config: Res<LightConfig>,
     spatial: SpatialQuery,
-    asteroids: Query<&AsteroidShape>,
+    occluders: Query<&Occluder>,
     camera: Single<&Transform, With<FollowCamera>>,
     ships: Query<(&Transform, &Turret, &ShipInput), (With<Ship>, Without<ShipInactive>)>,
 ) {
@@ -209,15 +209,15 @@ fn draw_light_test(
     for y in -steps..=steps {
         for x in -steps..=steps {
             let point = center + Vec2::new(x as f32, y as f32) * LIGHT_TEST_SPACING;
-            // Rock tops aren't in the plane; the sim never tests points there.
+            // Occluder tops aren't in the plane; the sim never tests points there.
             let intersections = spatial.point_intersections(point, &SpatialQueryFilter::default());
-            if intersections.iter().any(|entity| asteroids.contains(*entity)) {
+            if intersections.iter().any(|entity| occluders.contains(*entity)) {
                 continue;
             }
-            let lit = !in_star_shadow(&spatial, &asteroids, &config, star, point, Entity::PLACEHOLDER)
+            let lit = !in_star_shadow(&spatial, &occluders, &config, star, point, Entity::PLACEHOLDER)
                 || lights.iter().any(|light| {
                     light.covers(&config, point)
-                        && !blocked_by_asteroid(&spatial, &asteroids, light.position, point, Entity::PLACEHOLDER)
+                        && !blocked_by_occluder(&spatial, &occluders, light.position, point, Entity::PLACEHOLDER)
                 });
             if !lit {
                 let mark = point.extend(0.45);

@@ -46,7 +46,7 @@ pub mod prelude {
     pub use crate::health::{DamageFactor, Health};
     pub use crate::weapon::{Projectile, WeaponConfig};
     pub use crate::input::ShipInput;
-    pub use crate::light::{Exposure, LightConfig, Observable, Sight};
+    pub use crate::light::{Exposure, LightConfig, Observable, Occluder, Sight};
     pub use crate::match_loop::{DeathRule, MatchResults, MatchSettings, MatchState, RunningMatch, ShipFate, ShipResult};
     pub use crate::mine::{Mine, MineConfig};
     pub use crate::rng::SimRng;

@@ -652,6 +652,43 @@ fn canister_extracts_and_can_be_towed_off() {
     assert!(app.world().get::<Canister>(canister).unwrap().units >= filled.units);
 }
 
+/// The jolt of a hit doesn't snap the weld.
+#[test]
+fn a_shot_does_not_knock_a_canister_loose() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 8.0), 4.0);
+    app.update();
+    app.world_mut().entity_mut(ship).insert(ShipInput { deploy: true, ..default() });
+    app.update();
+    let canister = app
+        .world_mut()
+        .query_filtered::<Entity, With<Canister>>()
+        .single(app.world())
+        .expect("a canister should be deployed");
+    let max_health = app.world().resource::<CanisterConfig>().max_health;
+    for _ in 0..16 {
+        app.update();
+    }
+    let welded = |app: &App| {
+        matches!(app.world().get::<Canister>(canister).unwrap().state,
+            CanisterState::Extracting { asteroid, .. } if asteroid == rock)
+    };
+    assert!(welded(&app));
+
+    // One tick of fire is one shot.
+    let aim = pos(&app, canister);
+    app.world_mut().entity_mut(ship).insert(ShipInput { fire: true, aim, ..default() });
+    app.update();
+    app.world_mut().entity_mut(ship).insert(ShipInput { aim, ..default() });
+    run_until(&mut app, 64, |app| health(app, canister) < max_health);
+    assert!(health(&app, canister) < max_health, "the shot should hit the canister");
+    for _ in 0..16 {
+        app.update();
+    }
+    assert!(welded(&app), "one shot should not knock the canister loose");
+}
+
 // --- Evac transports ------------------------------------------------------------------
 
 /// Small arena so transports reach the edge quickly.

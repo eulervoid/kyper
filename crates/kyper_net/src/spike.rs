@@ -98,12 +98,13 @@ pub(crate) fn scripted_input(
 }
 
 /// Every 8 ticks: `S|C<id> <tick> <player> <x> <y> [<rock_x> <rock_y>]` (rock = beam target),
-/// plus client rollback metrics.
+/// plus client rollback metrics and, every 64 ticks, `W<id> <tick> <derelicts> <sealed spots>`.
 pub(crate) fn log_state<const SERVER: bool>(
     tick: Res<SimTick>,
     settings: Option<Res<ClientSettings>>,
     ships: Query<(&PlayerId, &Position, &TractorBeam)>,
     bodies: Query<&Position>,
+    derelicts: Query<&Derelict>,
     metrics: Option<Res<lightyear::prediction::diagnostics::PredictionMetrics>>,
 ) {
     if !tick.0.is_multiple_of(8) {
@@ -125,6 +126,14 @@ pub(crate) fn log_state<const SERVER: bool>(
     }
     if !SERVER && tick.0.is_multiple_of(64) && let Some(m) = metrics {
         println!("R{} {} {} {}", tag.trim_start_matches('C'), tick.0, m.rollbacks, m.rollback_ticks);
+    }
+    if tick.0.is_multiple_of(64) {
+        let sealed = derelicts
+            .iter()
+            .flat_map(|derelict| &derelict.spots)
+            .filter(|spot| spot.state == SpotState::Sealed)
+            .count();
+        println!("W{} {} {} {sealed}", tag.trim_start_matches('C'), tick.0, derelicts.iter().count());
     }
 }
 
@@ -169,12 +178,18 @@ pub fn run_report(secs: f64, latency_ms: u64) {
     let mut client_state: HashMap<String, Vec<(Key, Vec2, Option<Vec2>)>> = HashMap::new();
     let mut rollbacks: HashMap<String, (u64, u64)> = HashMap::new();
     let mut deaths: Vec<String> = Vec::new();
+    // Last derelict count and sealed spots seen per world ("WS" = server).
+    let mut derelicts: HashMap<String, (u64, u64)> = HashMap::new();
 
     for line in &lines {
         let f: Vec<&str> = line.split_whitespace().collect();
         let num = |i: usize| f.get(i).and_then(|v| v.parse::<f32>().ok());
         if f.first().is_some_and(|t| t.starts_with('R')) && f.len() == 4 {
             rollbacks.insert(f[0].to_string(), (f[2].parse().unwrap_or(0), f[3].parse().unwrap_or(0)));
+            continue;
+        }
+        if f.first().is_some_and(|t| t.starts_with('W')) && f.len() == 4 {
+            derelicts.insert(f[0].to_string(), (f[2].parse().unwrap_or(0), f[3].parse().unwrap_or(0)));
             continue;
         }
         if f.first() == Some(&"D") && f.len() == 3 {
@@ -201,6 +216,8 @@ pub fn run_report(secs: f64, latency_ms: u64) {
         latency_ms / 5
     );
     println!("server samples: {}", server_state.len());
+    let (count, sealed) = derelicts.get("WS").copied().unwrap_or_default();
+    println!("derelicts (server): {count}, sealed spots {sealed}");
     println!("ship deaths (server): {}", if deaths.is_empty() { "none".to_string() } else { deaths.join(", ") });
     let mut names: Vec<_> = client_state.keys().cloned().collect();
     names.sort();
@@ -236,5 +253,7 @@ pub fn run_report(secs: f64, latency_ms: u64) {
         }
         let r = rollbacks.get(&format!("R{own}")).copied().unwrap_or_default();
         println!("  rollbacks: {} (resimulated ticks: {})", r.0, r.1);
+        let (count, sealed) = derelicts.get(&format!("W{own}")).copied().unwrap_or_default();
+        println!("  derelicts: {count}, sealed spots {sealed}");
     }
 }

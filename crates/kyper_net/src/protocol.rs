@@ -113,6 +113,10 @@ impl Plugin for ProtocolPlugin {
             .replicate()
             .predict()
             .with_rollback_condition(sentry_should_rollback);
+        // Spots spent by a predicted salvage are predicted too. The loot behind them
+        // (`DerelictLoot`) stays on the server.
+        app.component::<Derelict>().replicate().predict();
+        app.component::<Salvage>().replicate().predict();
         // Spawned and applied by the server only; clients just show it.
         app.component::<Explosion>().replicate();
         // Position, Rotation, LinearVelocity, AngularVelocity: LightyearAvianPlugin.

@@ -9,6 +9,7 @@ use kyper_sim::prelude::*;
 use kyper_sim::canister::canister_physics;
 use kyper_sim::pickup::pickup_physics;
 use kyper_sim::mine::mine_physics;
+use kyper_sim::salvage::derelict_physics;
 use kyper_sim::seeker::seeker_physics;
 use kyper_sim::sentry::sentry_physics;
 use kyper_sim::ship::ship_physics;
@@ -49,6 +50,7 @@ pub fn build_app(app: &mut App, settings: ClientSettings) {
     .add_observer(mine_blueprint)
     .add_observer(seeker_blueprint)
     .add_observer(sentry_blueprint)
+    .add_observer(derelict_blueprint)
     .add_systems(
         FixedPreUpdate,
         spike::scripted_input.in_set(InputSystems::WriteClientInputs),
@@ -204,6 +206,17 @@ fn sentry_blueprint(
 ) {
     if without_body.contains(trigger.entity) {
         commands.entity(trigger.entity).insert(sentry_physics(&config));
+    }
+}
+
+fn derelict_blueprint(
+    trigger: On<Add<Derelict>>,
+    derelicts: Query<&Derelict, Without<RigidBody>>,
+    config: Res<SalvageConfig>,
+    mut commands: Commands,
+) {
+    if let Ok(derelict) = derelicts.get(trigger.entity) {
+        commands.entity(trigger.entity).insert(derelict_physics(derelict.kind, &config));
     }
 }
 

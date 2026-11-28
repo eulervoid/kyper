@@ -60,23 +60,46 @@ fn carve(mut mesh: TriMesh, cuts: &[Cut]) -> Option<TriMesh> {
     Some(mesh)
 }
 
-/// Flat-shaded mesh, shifted into the fragment's local frame. Vertex colours tint the
+/// Mesh shifted into the fragment's local frame. The rock surface is smooth-shaded; cut
+/// faces stay flat, so the cut edges read as sharp breaks. Vertex colours tint the
 /// material: white on the surface, lighter on cut faces so they read as interior rock.
 fn render_mesh(mesh: &TriMesh, shape: &AsteroidShape) -> Mesh {
     let vertices = mesh.vertices();
-    let triangle_count = mesh.indices().len();
-    let mut positions: Vec<[f32; 3]> = Vec::with_capacity(triangle_count * 3);
-    let mut normals: Vec<[f32; 3]> = Vec::with_capacity(triangle_count * 3);
-    let mut colors: Vec<[f32; 4]> = Vec::with_capacity(triangle_count * 3);
+    let face_normal = |corners: &[Vec3; 3]| (corners[1] - corners[0]).cross(corners[2] - corners[0]);
+    let faces: Vec<([Vec3; 3], [u32; 3], bool)> = mesh
+        .indices()
+        .iter()
+        .map(|&indices| {
+            let corners = indices.map(|index| vertices[index as usize]);
+            let is_cut = is_cut_face(&corners, face_normal(&corners).normalize_or_zero(), &shape.cuts);
+            (corners, indices, is_cut)
+        })
+        .collect();
+
+    // Area-weighted average of the adjacent surface faces (the cross product's length is
+    // twice the area). Split vertices are shared between triangles, so indices suffice.
+    let mut smooth_normals = vec![Vec3::ZERO; vertices.len()];
+    for (corners, indices, is_cut) in &faces {
+        if !is_cut {
+            for index in indices {
+                smooth_normals[*index as usize] += face_normal(corners);
+            }
+        }
+    }
+
+    let vertex_count = faces.len() * 3;
+    let mut positions: Vec<[f32; 3]> = Vec::with_capacity(vertex_count);
+    let mut normals: Vec<[f32; 3]> = Vec::with_capacity(vertex_count);
+    let mut colors: Vec<[f32; 4]> = Vec::with_capacity(vertex_count);
     let offset = shape.source_offset.extend(0.0);
     let interior_tint = (INTERIOR_COLOR.to_linear().to_vec3() / SURFACE_COLOR.to_linear().to_vec3()).extend(1.0).to_array();
 
-    for &[a, b, c] in mesh.indices() {
-        let corners = [vertices[a as usize], vertices[b as usize], vertices[c as usize]];
-        let normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]).normalize_or_zero();
-        let color = if is_cut_face(&corners, normal, &shape.cuts) { interior_tint } else { [1.0; 4] };
-        for corner in corners {
-            positions.push((corner - offset).to_array());
+    for (corners, indices, is_cut) in &faces {
+        let flat_normal = face_normal(corners).normalize_or_zero();
+        let color = if *is_cut { interior_tint } else { [1.0; 4] };
+        for (corner, index) in corners.iter().zip(indices) {
+            let normal = if *is_cut { flat_normal } else { smooth_normals[*index as usize].normalize_or(flat_normal) };
+            positions.push((*corner - offset).to_array());
             normals.push(normal.to_array());
             colors.push(color);
         }

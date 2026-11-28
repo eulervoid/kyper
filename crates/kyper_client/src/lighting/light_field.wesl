@@ -45,6 +45,8 @@ const DEEPEST: f32 = 2.4;
 /// Rock tops are lit from just above, so a rock never shadows its own top.
 const TOP_OFFSET: f32 = 0.01;
 const MAX_MARCH_STEPS: i32 = 96;
+/// Star ceiling where no rock is in the way: below any surface.
+const NO_CEILING: f32 = -100.0;
 
 fn in_field(texel: vec2<i32>, size: vec2<u32>) -> bool {
     return all(texel >= vec2(0)) && all(texel < vec2<i32>(size));
@@ -148,18 +150,26 @@ fn safe_step(texel: vec2<i32>) -> f32 {
 }
 
 /// Star light at `point`: x = hard (a ray starting at `start_height`, the sim's test),
-/// y = soft (the share of `SOFT_DEPTHS` rays that get through).
+/// y = soft (the share of `SOFT_DEPTHS` rays that get through), z = the lowest height at
+/// which the star reaches `point` past every rock but the one `point` sits on (its
+/// `own_height`; `NO_CEILING` if nothing is in the way). Rock surfaces compare their own
+/// height against z, so a shadow falls across them continuously instead of switching
+/// between the answer for their top and the one for the ground beside them.
+///
 ///
 /// The sim shadows a point if the ray towards the star enters a rock within its shadow
 /// length `h/2 / tan(elevation)`, i.e. if the ray is still below the rock's top where it
 /// enters. Rocks are prisms from `-h/2` to `h/2`, so a deep ray can also pass beneath one.
-fn star_light(point: vec2<f32>, start_height: f32) -> vec2<f32> {
+fn star_light(point: vec2<f32>, start_height: f32, own_height: f32) -> vec3<f32> {
     let rise = max(field.tan_elevation, 1e-3);
     let max_distance = (field.max_half_height + DEEPEST) / rise;
     var hard_lit = true;
     var soft_lit = array(true, true, true, true);
     var rock_height = 0.0;
     var entry_distance = 0.0;
+    var ceiling = NO_CEILING;
+    // Distance travelled when the ray left its own rock (none yet: still inside).
+    var left_own_rock_at = select(0.0, -1.0, own_height > 0.0);
     var distance = 0.0;
     for (var i = 0; i < MAX_MARCH_STEPS && distance <= max_distance; i++) {
         let texel = texel_at(point + field.star_direction * distance);
@@ -175,17 +185,20 @@ fn star_light(point: vec2<f32>, start_height: f32) -> vec2<f32> {
             if start_height + entry_rise <= height {
                 hard_lit = false;
             }
-            var any_soft_lit = false;
+            let inside_own_rock = left_own_rock_at < 0.0;
+            let near_own_edge = height == own_height
+                && distance - left_own_rock_at < OWN_ROCK_EXIT_TEXELS * field.texel_size;
+            if !inside_own_rock && !near_own_edge {
+                ceiling = max(ceiling, height - entry_rise);
+            }
             for (var k = 0; k < 4; k++) {
                 let start = -SOFT_DEPTHS[k];
                 if start + entry_rise <= height && start + distance * rise >= -height {
                     soft_lit[k] = false;
                 }
-                any_soft_lit = any_soft_lit || soft_lit[k];
             }
-            if !hard_lit && !any_soft_lit {
-                break;
-            }
+        } else if left_own_rock_at < 0.0 {
+            left_own_rock_at = distance;
         }
         rock_height = height;
         distance += safe_step(texel);
@@ -194,54 +207,90 @@ fn star_light(point: vec2<f32>, start_height: f32) -> vec2<f32> {
     for (var k = 0; k < 4; k++) {
         soft += select(0.0, 0.25, soft_lit[k]);
     }
-    return vec2(select(0.0, 1.0, hard_lit), soft);
+    return vec3(select(0.0, 1.0, hard_lit), soft, ceiling);
 }
+
+/// How far (in texels) past its own rock's edge a ray from a rock top still ignores that
+/// rock. A ray leaving at a shallow angle runs along the texel staircase of the edge and
+/// can dip back into it, which showed up as dotted dark streaks on lit rocks.
+const OWN_ROCK_EXIT_TEXELS: f32 = 3.0;
 
 /// Whether a rock lies between `point` and a light `distance` away in `direction`. A
 /// rock `point` sits on (a rock top) doesn't count: its top faces the light.
 fn ship_light_blocked(point: vec2<f32>, direction: vec2<f32>, distance: f32) -> bool {
-    var leaving_own_rock = height_at(texel_at(point)) > 0.0;
+    let own_height = height_at(texel_at(point));
+    // Distance travelled when the ray left its own rock (none yet: still inside).
+    var left_own_rock_at = select(0.0, -1.0, own_height > 0.0);
     var travelled = 0.0;
     for (var i = 0; i < MAX_MARCH_STEPS && travelled < distance; i++) {
         let texel = texel_at(point + direction * travelled);
         if !in_field(texel, textureDimensions(heights)) {
             return false;
         }
-        if height_at(texel) > 0.0 {
-            if !leaving_own_rock {
+        let height = height_at(texel);
+        if height > 0.0 {
+            let inside_own_rock = left_own_rock_at < 0.0;
+            let near_own_edge = height == own_height
+                && travelled - left_own_rock_at < OWN_ROCK_EXIT_TEXELS * field.texel_size;
+            if !inside_own_rock && !near_own_edge {
                 return true;
             }
-        } else {
-            leaving_own_rock = false;
+        } else if left_own_rock_at < 0.0 {
+            left_own_rock_at = travelled;
         }
         travelled += safe_step(texel);
     }
     return false;
 }
 
-/// Light from ship pools and headlight cones. Brightness falls off inside, but never to
-/// zero: the lit area ends exactly where the sim's does.
+/// How far past the sim's range (as a multiple of it) ship light visibly fades out. The
+/// tail is cosmetic, like the soft star trails: hidden ships aren't drawn, so it reveals
+/// nothing.
+const POOL_FADE_FACTOR: f32 = 1.6;
+const POOL_BRIGHTNESS: f32 = 0.6;
+/// Radius (m) within which the pool stays near full brightness.
+const POOL_CORE: f32 = 3.0;
+const HEADLIGHT_FADE_FACTOR: f32 = 1.8;
+/// The headlight's sides soften from this share of the sim's half angle to past it.
+const HEADLIGHT_CORE: f32 = 0.5;
+const HEADLIGHT_EDGE: f32 = 1.3;
+const HEADLIGHT_BRIGHTNESS: f32 = 1.5;
+const HEADLIGHT_EMERGE: f32 = 3.0;
+
+/// Smooth falloff from 1 at the light to 0 at `fade_distance`, flat near the light and
+/// with no visible step where it ends.
+fn falloff(distance: f32, fade_distance: f32) -> f32 {
+    let x = saturate(distance / fade_distance);
+    let window = 1.0 - x * x;
+    return window * window;
+}
+
+/// Light from ship pools and headlight cones. Both fade smoothly to zero a little past
+/// the sim's range; the sim's lit area is where they are still clearly bright.
 fn ship_light(point: vec2<f32>) -> f32 {
     var total = 0.0;
     for (var i = 0u; i < field.ship_light_count; i++) {
         let light = field.ship_lights[i];
         let offset = point - light.xy;
         let distance = length(offset);
-        var brightness = 0.0;
-        if distance <= field.ship_light_radius {
-            let falloff = distance / field.ship_light_radius;
-            brightness = 1.0 - 0.6 * falloff * falloff;
-        }
-        if distance <= field.headlight_range {
-            let direction = light.zw;
-            let angle = abs(atan2(direction.x * offset.y - direction.y * offset.x, dot(direction, offset)));
-            if angle <= field.headlight_half_angle {
-                let along = 1.0 - 0.75 * distance / field.headlight_range;
-                let across = mix(0.4, 1.0, 1.0 - angle / field.headlight_half_angle);
-                brightness = max(brightness, along * across);
-            }
-        }
-        if brightness > 0.0 && !ship_light_blocked(point, -offset / max(distance, 1e-6), distance) {
+        // The pool peaks at the ship and falls off like a point light (inverse square,
+        // softened within `POOL_CORE`), windowed to zero.
+        let pool_shape = 1.0 / (1.0 + (distance * distance) / (POOL_CORE * POOL_CORE));
+        var brightness = POOL_BRIGHTNESS * pool_shape
+            * falloff(distance, field.ship_light_radius * POOL_FADE_FACTOR);
+        let direction = light.zw;
+        let angle = abs(atan2(direction.x * offset.y - direction.y * offset.x, dot(direction, offset)));
+        let across = 1.0 - smoothstep(
+            HEADLIGHT_CORE * field.headlight_half_angle,
+            HEADLIGHT_EDGE * field.headlight_half_angle,
+            angle,
+        );
+        // The beam builds up over the first metres, so it doesn't add to the pool on the
+        // ship itself.
+        let emerging = smoothstep(0.0, HEADLIGHT_EMERGE, distance);
+        brightness += HEADLIGHT_BRIGHTNESS * across * emerging
+            * falloff(distance, field.headlight_range * HEADLIGHT_FADE_FACTOR);
+        if brightness > 1e-3 && !ship_light_blocked(point, -offset / max(distance, 1e-6), distance) {
             total += brightness;
         }
     }
@@ -255,9 +304,9 @@ fn trace_light(@builtin(global_invocation_id) id: vec3<u32>) {
     // Inside a rock, light the rock's top; elsewhere, the plane.
     let height = height_at(texel);
     let start_height = select(0.0, height + TOP_OFFSET, height > 0.0);
-    let star = star_light(point, start_height);
+    let star = star_light(point, start_height, height);
     let ship = ship_light(point);
     let size = vec2<i32>(textureDimensions(light_out));
     let light_texel = ((field.origin_texel + texel) % size + size) % size;
-    textureStore(light_out, light_texel, vec4(star, ship, 1.0));
+    textureStore(light_out, light_texel, vec4(star.xy, ship, star.z));
 }

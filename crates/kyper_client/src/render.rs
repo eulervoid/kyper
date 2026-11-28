@@ -1,5 +1,5 @@
 //! Minimal visuals: extruded polygons for ships and asteroids, a starfield far below,
-//! a faint dust sheet that shows the star's light and the asteroids' shadows, and a faint
+//! a faint dust sheet and dust motes that show the light and the asteroids' shadows, and a faint
 //! grid so motion is readable.
 //!
 //! Lighting traces the simulation's light model (`crate::lighting`), so the shadows drawn
@@ -20,6 +20,10 @@ const BEAM_Z: f32 = 0.4;
 const GRID_Z: f32 = -0.3;
 /// Height of the dust sheet, just below the grid.
 const DUST_Z: f32 = -0.35;
+/// Dust motes float in a slab around the plane, for a little parallax.
+const DUST_MOTE_Z: std::ops::Range<f32> = -3.0..1.0;
+/// Motes per square metre.
+const DUST_MOTE_DENSITY: f32 = 0.12;
 /// Ship model: hull thickness, and the turret sitting on top of it.
 const HULL_HEIGHT: f32 = 0.4;
 const TURRET_Z: f32 = 0.3;
@@ -34,14 +38,29 @@ const HULL_OUTLINE: [Vec2; 4] = [
 
 use crate::{
     LocalShip,
-    lighting::{GlowMaterial, LightFieldTextures, LitMaterial},
+    camera::FollowCamera,
+    lighting::{GlowMaterial, LightFieldTextures, LitMaterial, StarShadow},
+    thruster::{Thruster, Thrusters},
 };
+
+/// Nozzles of the ship model: the main engine in the notch at the back, two retros at
+/// the nose, and a front and rear side thruster on each flank for strafing and turning.
+const SHIP_THRUSTERS: [Thruster; 7] = [
+    Thruster { position: Vec2::new(0.0, -0.55), exhaust: Vec2::NEG_Y, size: 1.0 },
+    Thruster { position: Vec2::new(-0.12, 0.6), exhaust: Vec2::Y, size: 0.35 },
+    Thruster { position: Vec2::new(0.12, 0.6), exhaust: Vec2::Y, size: 0.35 },
+    Thruster { position: Vec2::new(-0.26, 0.35), exhaust: Vec2::NEG_X, size: 0.3 },
+    Thruster { position: Vec2::new(0.26, 0.35), exhaust: Vec2::X, size: 0.3 },
+    Thruster { position: Vec2::new(-0.6, -0.58), exhaust: Vec2::NEG_X, size: 0.3 },
+    Thruster { position: Vec2::new(0.6, -0.58), exhaust: Vec2::X, size: 0.3 },
+];
 use crate::asteroid_mesh::{self, fragment_mesh};
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(ClearColor(Color::srgb(0.0, 0.0, 0.0)))
         .init_resource::<RevealAll>()
         .init_resource::<SolidMaterials>()
+        .init_gizmo_group::<PointerGizmos>()
         .add_observer(add_asteroid_visuals)
         .add_observer(add_projectile_visuals)
         .add_observer(add_pickup_visuals)
@@ -51,11 +70,13 @@ pub fn plugin(app: &mut App) {
             Startup,
             (
                 spawn_dust,
+                spawn_dust_motes,
                 spawn_starfield,
                 spawn_nebula,
                 spawn_grid,
                 create_projectile_assets,
                 create_crystal_assets,
+                configure_pointer_gizmos,
             ),
         )
         .add_systems(
@@ -86,7 +107,11 @@ struct SolidMaterials {
     other_ship: ShipMaterials,
 }
 
+const LOCAL_SHIP_COLOR: Color = Color::srgb(0.3, 0.8, 1.0);
+const OTHER_SHIP_COLOR: Color = Color::srgb(1.0, 0.4, 0.3);
+
 struct ShipMaterials {
+    color: Color,
     hull: Handle<LitMaterial>,
     turret: Handle<LitMaterial>,
     engine: Handle<StandardMaterial>,
@@ -95,16 +120,17 @@ struct ShipMaterials {
 impl FromWorld for SolidMaterials {
     fn from_world(world: &mut World) -> Self {
         let textures = world.resource::<LightFieldTextures>().clone();
-        let lit = |world: &mut World, color: Color, emissive: LinearRgba| {
+        let lit = |world: &mut World, color: Color, emissive: LinearRgba, star_shadow: StarShadow| {
             world
                 .resource_mut::<Assets<LitMaterial>>()
-                .add(LitMaterial::new(&textures, color, emissive))
+                .add(LitMaterial::new(&textures, color, emissive, star_shadow))
         };
         let ship = |world: &mut World, color: Color| {
             let turret_color = color.mix(&Color::WHITE, 0.45);
             ShipMaterials {
-                hull: lit(world, color, color.to_linear() * 0.3),
-                turret: lit(world, turret_color, turret_color.to_linear() * 0.3),
+                color,
+                hull: lit(world, color, color.to_linear() * 0.3, StarShadow::Plane),
+                turret: lit(world, turret_color, turret_color.to_linear() * 0.3, StarShadow::Plane),
                 engine: world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
                     base_color: Color::WHITE,
                     emissive: color.mix(&Color::WHITE, 0.3).to_linear() * 12.0,
@@ -113,11 +139,11 @@ impl FromWorld for SolidMaterials {
             }
         };
         Self {
-            asteroid: lit(world, asteroid_mesh::SURFACE_COLOR, LinearRgba::BLACK),
-            canister: lit(world, Color::srgb(0.75, 0.7, 0.3), LinearRgba::BLACK),
-            transport: lit(world, Color::srgb(0.55, 0.58, 0.62), LinearRgba::BLACK),
-            local_ship: ship(world, Color::srgb(0.3, 0.8, 1.0)),
-            other_ship: ship(world, Color::srgb(1.0, 0.4, 0.3)),
+            asteroid: lit(world, asteroid_mesh::SURFACE_COLOR, LinearRgba::BLACK, StarShadow::SurfaceHeight),
+            canister: lit(world, Color::srgb(0.75, 0.7, 0.3), LinearRgba::BLACK, StarShadow::Plane),
+            transport: lit(world, Color::srgb(0.55, 0.58, 0.62), LinearRgba::BLACK, StarShadow::Plane),
+            local_ship: ship(world, LOCAL_SHIP_COLOR),
+            other_ship: ship(world, OTHER_SHIP_COLOR),
         }
     }
 }
@@ -142,6 +168,61 @@ fn spawn_dust(
             Color::srgb(0.05, 0.055, 0.065),
         ))),
         Transform::from_xyz(0.0, 0.0, DUST_Z),
+    ));
+}
+
+/// Small deterministic random numbers in `0..1` for decoration, which needs no seeded
+/// sim RNG.
+fn decoration_random(seed: u32) -> impl FnMut() -> f32 {
+    let mut state = seed;
+    move || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state as f32 / u32::MAX as f32
+    }
+}
+
+/// Tiny dust motes scattered over the arena. Dark on their own, they catch the star and
+/// ship lights, so headlight beams and shadows read as volumes. One static mesh of small
+/// quads; the light texture is sampled per mote by world XY.
+fn spawn_dust_motes(
+    mut commands: Commands,
+    arena: Res<ArenaConfig>,
+    textures: Res<LightFieldTextures>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<GlowMaterial>>,
+) {
+    let radius = arena.radius + 60.0;
+    let count = (std::f32::consts::PI * radius * radius * DUST_MOTE_DENSITY) as usize;
+    let mut random = decoration_random(0x51f1_5eed);
+    let mut positions: Vec<[f32; 3]> = Vec::with_capacity(count * 4);
+    let mut indices: Vec<u32> = Vec::with_capacity(count * 6);
+    for _ in 0..count {
+        // Uniform over the disc.
+        let center = Vec2::from_angle(random() * std::f32::consts::TAU) * radius * random().sqrt();
+        let z = DUST_MOTE_Z.start + random() * (DUST_MOTE_Z.end - DUST_MOTE_Z.start);
+        // Mostly specks, a few larger flakes.
+        let half = 0.03 + 0.04 * random().powi(3);
+        let base = positions.len() as u32;
+        positions.extend([[-half, -half], [half, -half], [half, half], [-half, half]].map(|[x, y]| [center.x + x, center.y + y, z]));
+        indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    let normals = vec![[0.0, 0.0, 1.0]; positions.len()];
+    let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_indices(Indices::U32(indices));
+    commands.spawn((
+        Name::new("Dust motes"),
+        Mesh3d(meshes.add(mesh)),
+        MeshMaterial3d(materials.add(GlowMaterial::new(
+            &textures,
+            Color::BLACK,
+            Color::srgb(0.1, 0.095, 0.09),
+            Color::srgb(1.2, 1.3, 1.45),
+        ))),
+        Transform::default(),
     ));
 }
 
@@ -297,14 +378,7 @@ fn spawn_starfield(
             ..default()
         })
     });
-    // Small deterministic hash; the starfield is decoration and needs no seeded sim RNG.
-    let mut state: u32 = 0x9e37_79b9;
-    let mut random = move || {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        state as f32 / u32::MAX as f32
-    };
+    let mut random = decoration_random(0x9e37_79b9);
     for _ in 0..2500 {
         let depth = 60.0 + random() * 400.0;
         let spread = 250.0 + depth * 0.6;
@@ -522,7 +596,7 @@ fn add_transport_visuals(
 const EVAC_OWN: Color = Color::srgb(1.0, 0.55, 0.15);
 const EVAC_ENEMY: Color = Color::srgb(1.0, 0.25, 0.25);
 
-fn evac_color(transport: &Transport, local: Option<Entity>) -> Color {
+pub(crate) fn evac_color(transport: &Transport, local: Option<Entity>) -> Color {
     if Some(transport.caller) == local { EVAC_OWN } else { EVAC_ENEMY }
 }
 
@@ -569,16 +643,41 @@ fn draw_transports(
     }
 }
 
-/// Arrow next to the local ship towards the transport (ours or someone else's).
+/// Hairline gizmos for HUD-like marks in the world, like a technical drawing.
+#[derive(Default, Reflect, GizmoConfigGroup)]
+struct PointerGizmos;
+
+fn configure_pointer_gizmos(mut store: ResMut<GizmoConfigStore>) {
+    store.config_mut::<PointerGizmos>().0.line.width = 1.0;
+}
+
+/// Evac pointer size and its distance from the screen edges (logical px). The bottom
+/// inset clears the HUD strip.
+const POINTER_SHAFT: f32 = 22.0;
+/// Each head line runs back this far along and across the shaft: a 90° head.
+const POINTER_HEAD_LENGTH: f32 = 9.0;
+const POINTER_EDGE_INSET: f32 = 24.0;
+const POINTER_BOTTOM_INSET: f32 = 80.0;
+
+/// Arrow at the screen edge towards a transport (ours or someone else's) that is off
+/// screen: three hairlines, laid out in screen space and drawn on the play plane.
 fn draw_evac_pointer(
-    mut gizmos: Gizmos,
-    config: Res<TransportConfig>,
-    ship: Option<Single<(Entity, &Transform), (With<LocalShip>, Without<ShipInactive>)>>,
+    mut gizmos: Gizmos<PointerGizmos>,
+    local: Option<Single<Entity, (With<LocalShip>, Without<ShipInactive>)>>,
+    camera: Option<Single<(&Camera, &GlobalTransform), With<FollowCamera>>>,
     transports: Query<(&Transport, &Transform)>,
 ) {
-    let Some(ship) = ship else { return };
-    let (local, ship_transform) = *ship;
-    let from = ship_transform.translation.truncate();
+    let (Some(local), Some(camera)) = (local, camera) else { return };
+    let (camera, camera_transform) = *camera;
+    let Some(size) = camera.logical_viewport_size() else { return };
+    let to_plane = |screen: Vec2| {
+        let ray = camera.viewport_to_world(camera_transform, screen).ok()?;
+        let distance = (BEAM_Z - ray.origin.z) / ray.direction.z;
+        Some(ray.get_point(distance))
+    };
+    let (min, max) = (Vec2::splat(POINTER_EDGE_INSET), size - Vec2::new(POINTER_EDGE_INSET, POINTER_BOTTOM_INSET));
+    let center = size * 0.5;
+
     for (transport, transform) in &transports {
         let target = match transport.state {
             TransportState::Inbound => transport.beacon,
@@ -586,17 +685,27 @@ fn draw_evac_pointer(
                 transform.translation.truncate()
             }
         };
-        let offset = target - from;
-        if offset.length() < config.half_size.y * 3.0 {
-            continue; // close enough to see it
+        let Ok(screen) = camera.world_to_viewport(camera_transform, target.extend(BEAM_Z)) else { continue };
+        if screen.cmpge(min).all() && screen.cmple(max).all() {
+            continue; // on screen
         }
+        // Where the line from the screen centre to the target leaves the inset rectangle.
+        let offset = screen - center;
+        let limit = Vec2::select(offset.cmpgt(Vec2::ZERO), max - center, center - min);
+        let scale = (limit / offset.abs()).min_element();
         let direction = offset.normalize();
-        let start = from + direction * 4.0;
-        gizmos.arrow(
-            start.extend(BEAM_Z),
-            (start + direction * 2.0).extend(BEAM_Z),
-            evac_color(transport, Some(local)),
-        );
+        let tip = center + offset * scale;
+        let head_base = tip - direction * POINTER_HEAD_LENGTH;
+        let tail = head_base - direction * POINTER_SHAFT;
+        let side = direction.perp() * POINTER_HEAD_LENGTH;
+
+        let lines = [[tail, tip], [head_base - side, tip], [head_base + side, tip]];
+        let color = evac_color(transport, Some(*local));
+        for [from, to] in lines {
+            if let (Some(from), Some(to)) = (to_plane(from), to_plane(to)) {
+                gizmos.line(from, to, color);
+            }
+        }
     }
 }
 
@@ -678,6 +787,7 @@ fn add_ship_visuals(
         commands.entity(ship).insert((
             Mesh3d(meshes.add(extruded_polygon(&HULL_OUTLINE, HULL_HEIGHT))),
             MeshMaterial3d(materials.hull.clone()),
+            Thrusters { layout: &SHIP_THRUSTERS, color: materials.color },
             children![
                 (
                     Name::new("Engine glow"),

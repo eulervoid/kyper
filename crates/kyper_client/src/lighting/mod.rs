@@ -31,7 +31,7 @@ use crate::camera::FollowCamera;
 mod materials;
 mod pipeline;
 
-pub use materials::{GlowMaterial, LitMaterial};
+pub use materials::{GlowMaterial, LitMaterial, StarShadow};
 
 /// Texels along each side of the field.
 pub const FIELD_TEXELS: u32 = 1024;

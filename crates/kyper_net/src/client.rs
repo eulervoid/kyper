@@ -24,7 +24,7 @@ use lightyear::prelude::input::native::{ActionState, InputMarker};
 use lightyear::prelude::*;
 
 use crate::protocol::PlayerId;
-use crate::iroh::{self, IrohClient, IrohServices, IrohTransportPlugin};
+use crate::iroh::{self, IrohClient, IrohTransportPlugin};
 use crate::shared::{self, ClientTransport, NetSharedPlugin};
 use crate::spike::{self, Script};
 
@@ -68,8 +68,8 @@ pub fn build_app(app: &mut App, settings: ClientSettings) {
             .run_if(not(lightyear::prelude::is_in_rollback)),
     );
     // After the lightyear plugins, which add the link plugins it builds on.
-    if let ClientTransport::Iroh { .. } = settings.transport {
-        app.add_plugins(IrohTransportPlugin { services: IrohServices::N0 });
+    if let ClientTransport::Iroh { network, .. } = settings.transport {
+        app.add_plugins(IrohTransportPlugin { network });
     }
 }
 
@@ -112,7 +112,7 @@ fn connect(mut commands: Commands, settings: Res<ClientSettings>) -> Result {
                 UdpIo::default(),
             ))
         }
-        ClientTransport::Iroh { host } => {
+        ClientTransport::Iroh { host, .. } => {
             let secret_key = aeronet_iroh::iroh::SecretKey::generate();
             println!("I{} {}", settings.id, iroh::peer_id(secret_key.public()).to_bits());
             commands.spawn((base, RawClient, IrohClient::bundle(host, secret_key, link)))

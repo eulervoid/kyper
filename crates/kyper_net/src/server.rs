@@ -11,7 +11,7 @@ use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 
 use crate::protocol::PlayerId;
-use crate::iroh::{IrohHost, IrohServices, IrohTransportPlugin};
+use crate::iroh::{IrohHost, IrohNetwork, IrohTransportPlugin};
 use crate::shared::{self, NetSharedPlugin, ServerTransport};
 use crate::spike;
 
@@ -43,7 +43,7 @@ pub fn build_app(app: &mut App, transport: ServerTransport) {
     .add_observer(log_death);
     // After the lightyear plugins, which add the link plugins it builds on.
     if let ServerTransport::Iroh = transport {
-        app.add_plugins(IrohTransportPlugin { services: IrohServices::N0 });
+        app.add_plugins(IrohTransportPlugin { network: IrohNetwork::Internet });
     }
 }
 

@@ -102,28 +102,32 @@ struct ReportedPath(TransportAddr);
 #[derive(Resource)]
 struct BackgroundRuntime(Arc<tokio::runtime::Runtime>);
 
-/// Which of n0's public services iroh endpoints use.
-#[derive(Resource, Clone, Copy, Debug)]
-pub enum IrohServices {
-    /// n0's relays and address lookup: peers dial by endpoint ID from any network.
-    N0,
-    /// None: direct paths only, dialed by address. Keeps tests off the internet.
+/// The paths iroh endpoints may take to their peers.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IrohNetwork {
+    /// Direct where NAT traversal succeeds, otherwise through n0's relays; peers dial by
+    /// endpoint ID (n0's address lookup) from any network.
+    Internet,
+    /// Like `Internet`, but never direct: measures the relay fallback (`--relay-only`).
+    RelayOnly,
+    /// Direct paths on this machine only, dialed by address. Keeps tests off the internet.
     #[cfg(test)]
-    Offline,
+    Local,
 }
 
-impl IrohServices {
+impl IrohNetwork {
     fn endpoint_builder(self) -> Builder {
         match self {
-            Self::N0 => Endpoint::builder(presets::N0),
+            Self::Internet => Endpoint::builder(presets::N0),
+            Self::RelayOnly => Endpoint::builder(presets::N0).clear_ip_transports(),
             #[cfg(test)]
-            Self::Offline => Endpoint::builder(presets::Minimal),
+            Self::Local => Endpoint::builder(presets::Minimal),
         }
     }
 }
 
 pub struct IrohTransportPlugin {
-    pub services: IrohServices,
+    pub network: IrohNetwork,
 }
 
 impl Plugin for IrohTransportPlugin {
@@ -138,7 +142,7 @@ impl Plugin for IrohTransportPlugin {
         let runtime = Arc::new(runtime);
         app.insert_resource(IrohRuntime::from(runtime.clone()))
             .insert_resource(BackgroundRuntime(runtime))
-            .insert_resource(self.services)
+            .insert_resource(self.network)
             .add_plugins((
                 aeronet_iroh::IrohPlugin,
                 lightyear_aeronet::AeronetPlugin,
@@ -160,19 +164,19 @@ fn open_endpoint(
     trigger: On<LinkStart>,
     hosts: Query<(), (With<IrohHost>, Without<Linking>, Without<Linked>)>,
     clients: Query<&IrohClient, (Without<Linking>, Without<Linked>)>,
-    services: Res<IrohServices>,
+    network: Res<IrohNetwork>,
     mut commands: Commands,
 ) {
     let owner = trigger.entity;
     if hosts.contains(owner) {
-        let builder = services.endpoint_builder().alpns(vec![ALPN.to_vec()]);
+        let builder = network.endpoint_builder().alpns(vec![ALPN.to_vec()]);
         commands
             .spawn((ChildOf(owner), Name::new("IrohEndpoint"), EndpointOfOwner, InvitePending))
             .queue(IrohEndpoint::open(builder));
         commands.entity(owner).insert(Linking);
     } else if let Ok(client) = clients.get(owner) {
         // Accepts no ALPN: a client only dials.
-        let builder = services.endpoint_builder().secret_key(client.secret_key.clone());
+        let builder = network.endpoint_builder().secret_key(client.secret_key.clone());
         commands
             .spawn((ChildOf(owner), Name::new("IrohEndpoint"), EndpointOfOwner))
             .queue(IrohEndpoint::open(builder));
@@ -271,13 +275,19 @@ fn on_session_request(
 
 /// Closes the endpoints before the app exits, so peers see the connections close right away
 /// instead of after QUIC's idle timeout.
+/// Also prints `B <peer> <bytes sent> <bytes received>` per session.
 fn close_endpoints_on_exit(
     mut exit: MessageReader<AppExit>,
     endpoints: Query<&IrohEndpoint>,
+    sessions: Query<(&IrohSession, &Session)>,
     runtime: Res<BackgroundRuntime>,
 ) {
     if exit.read().last().is_none() {
         return;
+    }
+    for (session, io) in &sessions {
+        let peer = peer_id(session.peer_id()).to_bits();
+        println!("B {peer} {} {}", io.stats.bytes_sent, io.stats.bytes_recv);
     }
     let endpoints: Vec<Endpoint> = endpoints.iter().map(|endpoint| endpoint.raw().clone()).collect();
     let close_all = async {
@@ -291,14 +301,14 @@ fn close_endpoints_on_exit(
 /// Prints the invite code once the host has a relay, so peers can dial it by ID alone.
 fn print_invite(
     endpoints: Query<(Entity, &IrohEndpoint), With<InvitePending>>,
-    services: Res<IrohServices>,
+    network: Res<IrohNetwork>,
     mut commands: Commands,
 ) {
     for (entity, endpoint) in &endpoints {
-        let reachable = match *services {
-            IrohServices::N0 => endpoint.addr().relay_urls().next().is_some(),
+        let reachable = match *network {
+            IrohNetwork::Internet | IrohNetwork::RelayOnly => endpoint.addr().relay_urls().next().is_some(),
             #[cfg(test)]
-            IrohServices::Offline => true,
+            IrohNetwork::Local => true,
         };
         if !reachable {
             continue;
@@ -346,7 +356,7 @@ mod tests {
 
     fn app() -> App {
         let mut app = App::new();
-        app.add_plugins(IrohTransportPlugin { services: IrohServices::Offline });
+        app.add_plugins(IrohTransportPlugin { network: IrohNetwork::Local });
         app
     }
 

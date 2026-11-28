@@ -40,7 +40,7 @@ pub fn ensure_port_free(port: u16) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransportKind {
     Udp,
-    Iroh,
+    Iroh(crate::iroh::IrohNetwork),
 }
 
 /// How the server accepts clients.
@@ -57,8 +57,11 @@ pub enum ServerTransport {
 pub enum ClientTransport {
     /// The server's UDP port on this machine.
     Udp { port: u16 },
-    /// The host's iroh endpoint ID, i.e. its invite code.
-    Iroh { host: aeronet_iroh::iroh::EndpointId },
+    /// The host's iroh endpoint ID, i.e. its invite code, and the paths to try.
+    Iroh {
+        host: aeronet_iroh::iroh::EndpointId,
+        network: crate::iroh::IrohNetwork,
+    },
 }
 
 pub fn tick_duration() -> Duration {

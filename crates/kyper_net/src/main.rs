@@ -1,15 +1,16 @@
 //! Netcode spike (milestone 5).
 //!
 //! Usage:
-//!   kyper_net report [--iroh] [secs] [latency_ms]   run server + 2 scripted clients, print accuracy report
+//!   kyper_net report [--iroh [--relay-only]] [secs] [latency_ms]   run server + 2 scripted clients, print accuracy report
 //!   kyper_net server [secs] [port]
 //!   kyper_net server --iroh [secs]                  prints `invite <code>` once reachable
 //!   kyper_net client <id> <tow|circle> [secs] [latency_ms] [port]   (circle also shoots rocks)
-//!   kyper_net client <id> <tow|circle> --iroh <code> [secs] [latency_ms]
+//!   kyper_net client <id> <tow|circle> --iroh <code> [--relay-only] [secs] [latency_ms]
 //!
 //! Over UDP, `report` runs its server on a free port, so parallel runs don't collide; the
 //! others default to port 5888. With `--iroh`, clients dial the host by its invite code (its
-//! iroh endpoint ID) and connect directly or through n0's relays.
+//! iroh endpoint ID) and connect directly or through n0's relays; `--relay-only` keeps a
+//! client on the relays (in `report`: client 1), to measure the fallback when NAT traversal fails.
 
 use std::time::Duration;
 
@@ -22,6 +23,7 @@ mod server;
 mod shared;
 mod spike;
 
+use iroh::IrohNetwork;
 use shared::{ClientTransport, ServerTransport, TransportKind};
 
 fn headless_app() -> App {
@@ -46,6 +48,13 @@ fn quit_after(app: &mut App, secs: f64) {
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let network = match args.iter().position(|arg| arg == "--relay-only") {
+        Some(i) => {
+            args.remove(i);
+            IrohNetwork::RelayOnly
+        }
+        None => IrohNetwork::Internet,
+    };
     // `--iroh` (and a client's invite code after it) may stand anywhere after the mode.
     let iroh = args.iter().position(|arg| arg == "--iroh").map(|i| {
         args.remove(i);
@@ -57,7 +66,7 @@ fn main() {
 
     match arg(0) {
         Some("report") => {
-            let transport = if iroh.is_some() { TransportKind::Iroh } else { TransportKind::Udp };
+            let transport = if iroh.is_some() { TransportKind::Iroh(network) } else { TransportKind::Udp };
             spike::run_report(transport, secs(1, 20.0), secs(2, 0.0) as u64);
         }
         Some("server") => {
@@ -83,7 +92,7 @@ fn main() {
                 Some(code) => {
                     let code = code.expect("client --iroh <invite code>");
                     match code.parse() {
-                        Ok(host) => ClientTransport::Iroh { host },
+                        Ok(host) => ClientTransport::Iroh { host, network },
                         Err(error) => {
                             eprintln!("invalid invite code {code:?}: {error}");
                             std::process::exit(1);
@@ -97,8 +106,8 @@ fn main() {
             app.run();
         }
         _ => eprintln!(
-            "usage: kyper_net report [--iroh] [secs] [latency_ms] | server [--iroh] [secs] [port] \
-             | client <id> <tow|circle> [--iroh <code>] [secs] [latency_ms] [port]"
+            "usage: kyper_net report [--iroh [--relay-only]] [secs] [latency_ms] | server [--iroh] [secs] [port] \
+             | client <id> <tow|circle> [--iroh <code> [--relay-only]] [secs] [latency_ms] [port]"
         ),
     }
 }

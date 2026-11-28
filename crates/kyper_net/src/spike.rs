@@ -14,6 +14,7 @@ use lightyear::prelude::*;
 
 use crate::client::{ClientSettings, OwnShip};
 use crate::protocol::PlayerId;
+use crate::iroh::IrohNetwork;
 use crate::shared::{self, TransportKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,14 +211,22 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
             let client = |id, script| spawn(&["client", id, script, &secs_arg, &latency_arg, &port_arg]);
             (server, client("1", "tow"), client("2", "circle"))
         }
-        TransportKind::Iroh => {
+        TransportKind::Iroh(network) => {
             let (invite_tx, invite_rx) = mpsc::channel();
             let server = collect(spawn(&["server", "--iroh", &server_secs_arg]), Some(invite_tx));
             let Ok(code) = invite_rx.recv_timeout(std::time::Duration::from_secs(15)) else {
                 eprintln!("the iroh server printed no invite code within 15 s (no relay reachable?)");
                 std::process::exit(1);
             };
-            let client = |id, script| spawn(&["client", id, script, "--iroh", &code, &secs_arg, &latency_arg]);
+            // `--relay-only` relays client 1 only: n0's public relays pass about 1 Mbit/s per
+            // connection, and two relayed clients share the host's one connection.
+            let client = |id, script| {
+                let mut args = vec!["client", id, script, "--iroh", &code, &secs_arg, &latency_arg];
+                if network == IrohNetwork::RelayOnly && id == "1" {
+                    args.push("--relay-only");
+                }
+                spawn(&args)
+            };
             (server, client("1", "tow"), client("2", "circle"))
         }
     };
@@ -227,7 +236,7 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
     let mut paths: Vec<(String, Vec<String>)> = Vec::new();
     for (name, handle) in handles {
         let output = handle.join().unwrap();
-        paths.push((name, output.iter().filter(|line| line.starts_with("P ")).cloned().collect()));
+        paths.push((name, output.iter().filter(|line| line.starts_with("P ") || line.starts_with("B ")).cloned().collect()));
         lines.extend(output);
     }
 
@@ -304,15 +313,31 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
 
     let transport_name = match transport {
         TransportKind::Udp => "UDP",
-        TransportKind::Iroh => "iroh",
+        TransportKind::Iroh(IrohNetwork::Internet) => "iroh",
+        TransportKind::Iroh(IrohNetwork::RelayOnly) => "iroh, C1 through a relay",
+        #[cfg(test)]
+        TransportKind::Iroh(IrohNetwork::Local) => "iroh, local only",
     };
     println!(
         "\n=== netcode spike report ({secs}s, 2 clients, localhost over {transport_name}, +{latency_ms}ms latency, {}ms jitter, 2% loss) ===",
         latency_ms / 5
     );
     for (name, reports) in &paths {
-        if !reports.is_empty() {
-            println!("iroh paths seen by {name} (peer, path, rtt ms, datagram bytes): {}", reports.join(" | "));
+        let paths: Vec<&str> = reports.iter().filter_map(|line| line.strip_prefix("P ")).collect();
+        if !paths.is_empty() {
+            println!("iroh paths seen by {name} (peer, path, rtt ms, datagram bytes): {}", paths.join(" | "));
+        }
+        for traffic in reports.iter().filter_map(|line| line.strip_prefix("B ")) {
+            let f: Vec<&str> = traffic.split_whitespace().collect();
+            if let [peer, sent, received] = f[..]
+                && let (Ok(sent), Ok(received)) = (sent.parse::<f64>(), received.parse::<f64>())
+            {
+                println!(
+                    "iroh traffic {name} <-> {peer}: sent {:.1} kB/s, received {:.1} kB/s (over {secs} s)",
+                    sent / secs / 1000.0,
+                    received / secs / 1000.0
+                );
+            }
         }
     }
     println!("server samples: {}", server_state.len());

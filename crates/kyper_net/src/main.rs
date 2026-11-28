@@ -3,7 +3,7 @@
 //! Usage:
 //!   kyper_net report [secs] [latency_ms]   run server + 2 scripted clients, print accuracy report
 //!   kyper_net server [secs] [port]
-//!   kyper_net client <id> <tow|circle> [secs] [latency_ms] [port]
+//!   kyper_net client <id> <tow|circle> [secs] [latency_ms] [port]   (circle also shoots rocks)
 //!
 //! `report` runs its server on a free port, so parallel runs don't collide; the others
 //! default to port 5888.

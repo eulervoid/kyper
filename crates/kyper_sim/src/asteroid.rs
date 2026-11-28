@@ -330,7 +330,9 @@ pub(crate) fn plugin(app: &mut App) {
                     .in_set(SimSet::Destruction)
                     .before(crate::explosion::apply_explosions)
                     .run_if(is_authoritative),
-                split_asteroids.in_set(SimSet::Destruction),
+                // Clients see the pieces through replication: a client splitting a rock its
+                // prediction destroyed would keep pieces the server never made.
+                split_asteroids.in_set(SimSet::Destruction).run_if(is_authoritative),
             ),
         );
 }

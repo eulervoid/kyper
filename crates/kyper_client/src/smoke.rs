@@ -25,7 +25,7 @@ use bevy::{
 use bevy_hanabi::prelude::*;
 use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
 
-use crate::lighting::FIELD_SIZE;
+use crate::lighting::{AMBIENT_COLOR, FIELD_SIZE, STAR_COLOR};
 
 /// Sprites in the smoke atlases, along each side: `SMOKE_GRID²` different puffs.
 pub const SMOKE_GRID: u32 = 3;
@@ -35,10 +35,11 @@ const VOLUME_SIZE: usize = 64;
 /// Extinction per unit of density, per volume width. Higher gives denser, darker cores.
 const EXTINCTION: f32 = 7.0;
 
-/// Light on the smoke, in the units of `lit_material.wesl`.
-pub(crate) const STAR_COLOR: Vec3 = Vec3::new(1.9, 1.8, 1.65);
-/// Light from everywhere: faint starlight scattered back by the dust.
-pub(crate) const AMBIENT_COLOR: Vec3 = Vec3::new(0.06, 0.065, 0.08);
+/// Smoke and blast dust take this much more of `AMBIENT_COLOR` than the lit materials: with
+/// theirs, dark soot in a rock's shadow would be black on black space, and a cloud should
+/// still read as one there. (The puffs' own all-around response, about 0.6 of their
+/// opacity, is not what this makes up for: blast dust has none and takes the same gain.)
+pub(crate) const SMOKE_AMBIENT_GAIN: f32 = 3.0;
 /// Smoke is a fairly dark grey soot.
 const SMOKE_ALBEDO: Vec3 = Vec3::new(0.26, 0.245, 0.23);
 /// How strongly the fire lights the smoke from inside and below.
@@ -359,7 +360,7 @@ impl RenderModifier for SixWaySmokeModifier {
 
     let light = {star_color} * star_reaches * cloud_light * from_star
         + {source_gain:.3} * sources * source_cloud_light * from_source
-        + {ambient_color} * all_around * (1.0 - 0.5 * core * thickness);
+        + {ambient_gain:.3} * {ambient_color} * all_around * (1.0 - 0.5 * core * thickness);
     let smoke = {albedo} * light * color.a;
     // Fire glows brightest in the thick parts and the cloud's core, and lights the smoke's
     // underside.
@@ -382,6 +383,7 @@ impl RenderModifier for SixWaySmokeModifier {
             source_gain = SMOKE_SOURCE_GAIN,
             gradient_step = SOURCE_GRADIENT_STEP,
             direction_sharpness = SOURCE_DIRECTION_SHARPNESS,
+            ambient_gain = SMOKE_AMBIENT_GAIN,
             ambient_color = vec3(AMBIENT_COLOR),
             albedo = vec3(SMOKE_ALBEDO),
             underglow = FIRE_UNDERGLOW,

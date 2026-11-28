@@ -288,7 +288,13 @@ fn spawn_explosion(
 struct ReadsLightField;
 
 /// Keep each effect reading the layer of the light texture traced around it: with
-/// split-screen, the field of the view nearest to it.
+/// split-screen, the one whose field centre is nearest the effect, in every view. Lit and
+/// glow materials instead pick the field nearest the camera drawing them, which they can
+/// do per view in their shader. An effect can't, because its layer is a property set here
+/// once for all views. Picking by the effect is as good: a point on screen is within half
+/// a view's diagonal of that view's camera, well inside half a field, so the field nearest
+/// to the point covers it too. Smoke a few metres from the effect's origin stays inside it
+/// as well.
 fn follow_light_layers(
     frame: Res<LightFieldFrame>,
     mut effects: Query<(&GlobalTransform, &mut EffectProperties), With<ReadsLightField>>,

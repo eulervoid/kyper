@@ -8,7 +8,7 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
-use super::{FIELD_SIZE, LightFieldFrame, LightFieldTextures, LightSourceSpots, MAX_LIGHT_SOURCES, update_light_field_frame};
+use super::{AMBIENT_COLOR, FIELD_SIZE, LightFieldFrame, LightFieldTextures, LightSourceSpots, MAX_LIGHT_SOURCES, STAR_COLOR, update_light_field_frame};
 use crate::camera::MAX_VIEWS;
 
 pub(super) fn plugin(app: &mut App) {
@@ -67,6 +67,9 @@ pub struct LitMaterial {
 struct LitParams {
     base_color: LinearRgba,
     emissive: LinearRgba,
+    /// `AMBIENT_COLOR` and `STAR_COLOR`, which WESL can't import from Rust.
+    ambient_color: Vec3,
+    star_color: Vec3,
     /// Unit vector towards the star, for shading by normal.
     towards_star: Vec3,
     field_size: f32,
@@ -106,6 +109,8 @@ impl LitMaterial {
             params: LitParams {
                 base_color: base_color.to_linear(),
                 emissive,
+                ambient_color: AMBIENT_COLOR,
+                star_color: STAR_COLOR,
                 towards_star: Vec3::Z,
                 field_size: FIELD_SIZE,
                 star_shadow: star_shadow.shader_value(),

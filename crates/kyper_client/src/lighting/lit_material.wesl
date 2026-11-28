@@ -29,6 +29,8 @@ fn light_layer(layers: LightLayers) -> i32 {
 struct LitParams {
     base_color: vec4<f32>,
     emissive: vec4<f32>,
+    ambient_color: vec3<f32>,
+    star_color: vec3<f32>,
     towards_star: vec3<f32>,
     field_size: f32,
     star_shadow: u32,
@@ -45,8 +47,6 @@ struct LitParams {
 // rgb = the light sources' light, in their colours.
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var source_light: texture_2d_array<f32>;
 
-const AMBIENT: vec3<f32> = vec3(0.02, 0.022, 0.03);
-const STAR_COLOR: vec3<f32> = vec3(1.9, 1.8, 1.65);
 /// `StarShadow` in `materials.rs`.
 const STAR_SHADOW_PLANE: u32 = 0u;
 const STAR_SHADOW_SURFACE_HEIGHT: u32 = 1u;
@@ -102,7 +102,7 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     }
     let star = star_reaches * max(dot(normal, params.towards_star), 0.0);
     let sources = textureSample(source_light, light_sampler, inside_uv, layer).rgb * light_source_facing(position, normal);
-    let irradiance = AMBIENT + STAR_COLOR * star + sources;
+    let irradiance = params.ambient_color + params.star_color * star + sources;
     var base_color = params.base_color.rgb;
     // Meshes with vertex colours (asteroids) tint the material colour.
     @if(VERTEX_COLORS)

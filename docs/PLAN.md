@@ -325,7 +325,7 @@ AI ships are simulated players. Hazards are the rest of the PvE: things that bel
 - **Not ships.** Hazards don't write `ShipInput`; they run their own small systems. Triggering and target choice are authoritative-only, like world spawning (§10.1); the bodies are predicted like rocks.
 
 ### 9.2 Shared building blocks
-- **Explosion:** area damage plus an outward impulse that falls off with distance. Rocks block it (line of sight), so they are cover. Used by mines, seekers and volatile rocks. The client shows it, and a destroyed ship, with GPU particles (`bevy_hanabi`): a fireball of noisy puffs that cools from white through orange and red into dark smoke, fast spark streaks, and a brief warm `LightFlash` in the light field, so nearby rocks light up and cast shadows. All of it is presentation only.
+- **Explosion:** area damage plus an outward impulse that falls off with distance. Rocks block it (line of sight), so they are cover. Used by mines, seekers and volatile rocks. The client shows it, and a destroyed ship, with GPU particles (`bevy_hanabi`): a fireball of noisy puffs that cools from white through orange and red into smoke, shaded like little balls lit by the star so it reads as volume, fast spark streaks, and a brief warm `LightFlash` in the light field, so nearby rocks light up and cast shadows. All of it is presentation only.
 - **Hazard sight:** whether a hazard at a point can see a ship, using the same lit-and-line-of-sight test and sensor radius as ships.
 
 ### 9.3 Hazard types

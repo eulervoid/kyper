@@ -17,7 +17,7 @@ use bevy::{
 };
 use kyper_sim::{arena::ArenaConfig, prelude::*};
 
-const CRYSTAL_COLOR: Color = Color::srgb(0.4, 1.0, 0.8);
+pub const CRYSTAL_COLOR: Color = Color::srgb(0.4, 1.0, 0.8);
 pub const SHIELD_CHARGE_COLOR: Color = Color::srgb(0.45, 0.8, 1.0);
 pub const REPAIR_KIT_COLOR: Color = Color::srgb(1.0, 0.6, 0.25);
 
@@ -101,7 +101,6 @@ pub fn plugin(app: &mut App) {
                 toggle_reveal_all,
                 apply_sight,
                 draw_beams,
-                draw_crystals,
                 draw_canister_fill,
                 blink_armed_mines,
                 point_seeker_flames,
@@ -550,11 +549,10 @@ struct PickupLook {
     material: Handle<StandardMaterial>,
 }
 
-/// One look per kind of pickup: crystal chunks are gems, shield charges small glowing
-/// blue cells, repair kits small orange boxes.
+/// One look per kind of item pickup: shield charges are small glowing blue cells, repair
+/// kits small orange boxes. Crystal pickups are gems (`crate::crystals`).
 #[derive(Resource)]
 struct PickupAssets {
-    crystal: PickupLook,
     shield_charge: PickupLook,
     repair_kit: PickupLook,
 }
@@ -570,10 +568,6 @@ fn create_pickup_assets(
         materials.add(StandardMaterial { base_color, emissive, ..default() })
     };
     commands.insert_resource(PickupAssets {
-        crystal: PickupLook {
-            mesh: meshes.add(Sphere::new(radius).mesh().ico(1).unwrap()),
-            material: glowing(CRYSTAL_COLOR, LinearRgba::rgb(1.5, 5.0, 3.5)),
-        },
         shield_charge: PickupLook {
             // Axis along Z, so the cell reads as a disc from above.
             mesh: meshes.add(
@@ -600,7 +594,7 @@ fn add_pickup_visuals(
 ) {
     let (Some(assets), Ok(pickup)) = (assets, pickups.get(add.entity)) else { return };
     let look = match pickup {
-        Pickup::Crystals { .. } => &assets.crystal,
+        Pickup::Crystals { .. } => return,
         Pickup::Item(ItemKind::ShieldCharge) => &assets.shield_charge,
         Pickup::Item(ItemKind::RepairKit) => &assets.repair_kit,
     };
@@ -900,41 +894,6 @@ fn aim_sentries(
                     visibility.set_if_neq(if aim.is_some() { Visibility::Inherited } else { Visibility::Hidden });
                 }
             }
-        }
-    }
-}
-
-/// Surface crystals as small diamonds that grow with the amount; whole units are brighter.
-fn draw_crystals(
-    mut gizmos: Gizmos,
-    config: Res<CrystalConfig>,
-    asteroids: Query<(&CrystalDeposit, &Transform)>,
-) {
-    for (deposit, transform) in &asteroids {
-        for slot in &deposit.slots {
-            if slot.amount < 0.05 {
-                continue;
-            }
-            let fill = (slot.amount / config.slot_capacity).clamp(0.0, 1.0);
-            let size = 0.2 + 0.5 * fill;
-            let outward = slot.local_position.normalize_or(Vec2::Y);
-            let side = outward.perp() * size * 0.5;
-            let base = slot.local_position;
-            let points = [
-                base + side,
-                base + outward * size,
-                base - side,
-                base - outward * size * 0.3,
-                base + side,
-            ]
-            .map(|p| {
-                transform
-                    .transform_point(p.extend(0.0))
-                    .truncate()
-                    .extend(BEAM_Z)
-            });
-            let alpha = if slot.amount >= 1.0 { 1.0 } else { 0.35 };
-            gizmos.linestrip(points, CRYSTAL_COLOR.with_alpha(alpha));
         }
     }
 }

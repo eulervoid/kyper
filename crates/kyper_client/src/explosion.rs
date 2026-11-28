@@ -37,6 +37,12 @@ const SHIP_BLAST_RADIUS: f32 = 3.0;
 
 /// Name of the effect property that scales an effect to its blast radius.
 const RADIUS_PROPERTY: &str = "radius";
+/// Name of the fireball's property holding the unit vector towards the star, which shades
+/// its smoke.
+const TOWARDS_STAR_PROPERTY: &str = "towards_star";
+/// Smoke shading: light on the side facing away from the star, and full on the side facing it.
+const SMOKE_AMBIENT: f32 = 0.12;
+const SMOKE_KEY_LIGHT: f32 = 2.6;
 
 const FIRE_PARTICLES: f32 = 72.0;
 const FIRE_LIFETIME_MIN: f32 = 1.4;
@@ -166,6 +172,7 @@ fn explode_destroyed_ship(
     add: On<Add<ShipInactive>>,
     ships: Query<(&ShipInactive, &Visibility)>,
     assets: Res<ExplosionAssets>,
+    star: StarDirection,
     mut commands: Commands,
 ) {
     let Ok((&inactive, visibility)) = ships.get(add.entity) else {
@@ -179,7 +186,7 @@ fn explode_destroyed_ship(
         return;
     }
     let seed = add.entity.to_bits() as u32;
-    spawn_explosion(&mut commands, &assets, at, SHIP_BLAST_RADIUS, seed);
+    spawn_explosion(&mut commands, &assets, star.towards(), at, SHIP_BLAST_RADIUS, seed);
 }
 
 /// Sim explosions (mines, seekers) once a local ship sees them: they light themselves up, so
@@ -188,6 +195,7 @@ fn show_sim_explosions(
     explosions: Query<(Entity, &Explosion, &Position), Without<Shown>>,
     sight: LocalSight,
     assets: Res<ExplosionAssets>,
+    star: StarDirection,
     mut commands: Commands,
 ) {
     for (entity, explosion, position) in &explosions {
@@ -196,11 +204,18 @@ fn show_sim_explosions(
         }
         commands.entity(entity).insert(Shown);
         let seed = entity.to_bits() as u32;
-        spawn_explosion(&mut commands, &assets, position.0, explosion.blast.radius, seed);
+        spawn_explosion(&mut commands, &assets, star.towards(), position.0, explosion.blast.radius, seed);
     }
 }
 
-fn spawn_explosion(commands: &mut Commands, assets: &ExplosionAssets, at: Vec2, blast_radius: f32, seed: u32) {
+fn spawn_explosion(
+    commands: &mut Commands,
+    assets: &ExplosionAssets,
+    towards_star: Vec3,
+    at: Vec2,
+    blast_radius: f32,
+    seed: u32,
+) {
     // Every blast gets its own particle randomness, or all of them would look alike.
     let seed = seed ^ at.x.to_bits() ^ at.y.to_bits().rotate_left(16);
     let transform = Transform::from_translation(at.extend(EXPLOSION_Z));
@@ -209,7 +224,7 @@ fn spawn_explosion(commands: &mut Commands, assets: &ExplosionAssets, at: Vec2, 
     commands.spawn((
         Name::new("Explosion fireball"),
         ParticleEffect { handle: assets.fire.clone(), prng_seed: Some(seed) },
-        properties(),
+        properties().with_properties([(TOWARDS_STAR_PROPERTY.to_string(), towards_star.into())]),
         EffectMaterial { images: vec![assets.puffs.clone()] },
         transform,
         ExpiresAfter(Timer::from_seconds(FIRE_LIFETIME_MAX, TimerMode::Once)),
@@ -228,6 +243,21 @@ fn spawn_explosion(commands: &mut Commands, assets: &ExplosionAssets, at: Vec2, 
         transform,
         ExpiresAfter(Timer::from_seconds(FLASH_SECS, TimerMode::Once)),
     ));
+}
+
+/// The sim's star, for shading.
+#[derive(bevy::ecs::system::SystemParam)]
+struct StarDirection<'w> {
+    tick: Res<'w, SimTick>,
+    config: Res<'w, LightConfig>,
+}
+
+impl StarDirection<'_> {
+    /// Unit vector towards the star.
+    fn towards(&self) -> Vec3 {
+        let elevation = self.config.star_elevation;
+        (self.config.star_direction(*self.tick) * elevation.cos()).extend(elevation.sin())
+    }
 }
 
 /// The flash peaks at once and dies away quickly, with a short tail.
@@ -320,6 +350,16 @@ fn fire_effect() -> EffectAsset {
     );
     let update_drag = LinearDragModifier::new(writer.lit(3.5).expr());
     let rotation = (writer.attr(Attribute::F32_0) + writer.attr(Attribute::F32_2) * writer.attr(Attribute::AGE)).expr();
+    // Properties don't reach the fragment shader, so each particle keeps its own copy of the
+    // star direction in F32_3..F32_5.
+    let towards_star = writer.prop(writer.add_property(TOWARDS_STAR_PROPERTY, Vec3::Z.into()));
+    let init_towards_star = [Attribute::F32_3, Attribute::F32_4, Attribute::F32_5]
+        .into_iter()
+        .zip([towards_star.clone().x(), towards_star.clone().y(), towards_star.z()])
+        .map(|(attribute, component)| SetAttributeModifier::new(attribute, component.expr()));
+    let towards_light =
+        writer.attr(Attribute::F32_3).vec3(writer.attr(Attribute::F32_4), writer.attr(Attribute::F32_5)).expr();
+    let shading = PuffShadingModifier { rotation, towards_light };
 
     // Premultiplied colour: (light added, opacity). HDR values bloom.
     let cooling = Gradient::new()
@@ -327,14 +367,14 @@ fn fire_effect() -> EffectAsset {
         .with_key(0.05, Vec4::new(3.5, 1.8, 0.6, 0.0))
         .with_key(0.12, Vec4::new(1.4, 0.4, 0.08, 0.05))
         .with_key(0.2, Vec4::new(0.3, 0.06, 0.015, 0.3))
-        .with_key(0.32, Vec4::new(0.03, 0.02, 0.015, 0.45))
-        .with_key(0.7, Vec4::new(0.015, 0.014, 0.013, 0.25))
+        .with_key(0.32, Vec4::new(0.04, 0.03, 0.024, 0.45))
+        .with_key(0.7, Vec4::new(0.026, 0.025, 0.024, 0.25))
         .with_key(1.0, Vec4::ZERO);
 
     let mut module = writer.finish();
     module.add_texture_slot("puffs", SlotDimension::D2);
 
-    EffectAsset::new(256, SpawnerSettings::once(FIRE_PARTICLES.into()), module)
+    let effect = EffectAsset::new(256, SpawnerSettings::once(FIRE_PARTICLES.into()), module)
         .with_name("explosion fireball")
         .with_alpha_mode(bevy_hanabi::AlphaMode::Premultiply)
         .init(init_position)
@@ -344,13 +384,92 @@ fn fire_effect() -> EffectAsset {
         .init(init_rotation)
         .init(init_base_size)
         .init(init_spin)
-        .init(init_sprite)
+        .init(init_sprite);
+    let effect = init_towards_star.fold(effect, |effect, init| effect.init(init));
+    effect
         .update(update_size)
         .update(update_drag)
         .render(ColorOverLifetimeModifier::new(cooling))
+        .render(shading)
         .render(ParticleTextureModifier { texture_slot: 0, sample_mapping: ImageSampleMapping::Modulate })
         .render(FlipbookModifier { sprite_grid_size: UVec2::splat(PUFF_GRID) })
         .render(OrientModifier::new(OrientMode::ParallelCameraDepthPlane).with_rotation(rotation))
+}
+
+/// Shades each puff as if it were a ball, so the smoke has a lit and a dark side instead of
+/// looking like flat cutouts. The normal comes from where the fragment sits on its sprite,
+/// turned by the particle's rotation. Only the smoke is shaded: hot gas glows by itself, and
+/// while hot a puff's alpha is still near zero (premultiplied, so it adds light).
+#[derive(Debug, Clone, Copy, PartialEq, Reflect)]
+struct PuffShadingModifier {
+    /// The particle's rotation (rad), as given to its `OrientModifier`.
+    rotation: ExprHandle,
+    /// Unit vector towards the light.
+    towards_light: ExprHandle,
+}
+
+impl Modifier for PuffShadingModifier {
+    fn context(&self) -> ModifierContext {
+        ModifierContext::Render
+    }
+
+    fn as_render(&self) -> Option<&dyn RenderModifier> {
+        Some(self)
+    }
+
+    fn as_render_mut(&mut self) -> Option<&mut dyn RenderModifier> {
+        Some(self)
+    }
+
+    fn attributes(&self) -> std::borrow::Cow<'_, [Attribute]> {
+        std::borrow::Cow::Borrowed(&[])
+    }
+
+    fn boxed_clone(&self) -> BoxedModifier {
+        Box::new(*self)
+    }
+
+    fn apply(&self, _: &mut Module, _: &mut ShaderWriter) -> Result<(), ExprError> {
+        Err(ExprError::TypeError("PuffShadingModifier only renders".to_string()))
+    }
+}
+
+impl RenderModifier for PuffShadingModifier {
+    fn apply_render(&self, module: &mut Module, context: &mut RenderContext) -> Result<(), ExprError> {
+        context.set_needs_uv();
+        context.set_needs_particle_fragment();
+        let rotation = context.eval(module, self.rotation)?;
+        let towards_light = context.eval(module, self.towards_light)?;
+        // The particle quad spans (u - 0.5, 0.5 - v) along the axes the `OrientModifier`
+        // turns by the rotation: x = (cos, sin), y = (sin, -cos).
+        context.fragment_code += &format!(
+            r#"{{
+    let puff = fract(uv * {grid:.1}) - 0.5;
+    let quad = vec2<f32>(puff.x, -puff.y) * 2.0;
+    let angle = {rotation};
+    let turn_cos = cos(angle);
+    let turn_sin = sin(angle);
+    let across = quad.x * vec2<f32>(turn_cos, turn_sin) + quad.y * vec2<f32>(turn_sin, -turn_cos);
+    let normal = normalize(vec3<f32>(across, sqrt(max(1.0 - dot(quad, quad), 0.05))));
+    let light = {ambient:.3} + {key:.3} * max(dot(normal, {towards_light}), 0.0);
+    let smoke = smoothstep(0.05, 0.35, color.a);
+    color = vec4<f32>(color.rgb * mix(1.0, light, smoke), color.a);
+}}
+"#,
+            grid = PUFF_GRID as f32,
+            ambient = SMOKE_AMBIENT,
+            key = SMOKE_KEY_LIGHT,
+        );
+        Ok(())
+    }
+
+    fn boxed_render_clone(&self) -> Box<dyn RenderModifier> {
+        Box::new(*self)
+    }
+
+    fn as_modifier(&self) -> &dyn Modifier {
+        self
+    }
 }
 
 /// Sparks: thin streaks flying out fast, stretched along their velocity, so they shorten as
@@ -606,3 +725,4 @@ fn xorshift(seed: u32) -> impl FnMut() -> f32 {
         state as f32 / u32::MAX as f32
     }
 }
+

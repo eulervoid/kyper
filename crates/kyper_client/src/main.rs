@@ -3,6 +3,7 @@ use kyper_sim::prelude::*;
 
 mod asteroid_mesh;
 mod camera;
+mod crystals;
 mod debug;
 mod explosion;
 mod gamepad_mappings;
@@ -44,7 +45,7 @@ fn main() {
         .add_plugins(SimPlugin::default())
         .init_state::<GameState>()
         .init_resource::<LocalShips>()
-        .add_plugins((gamepad_mappings::plugin, input::plugin, camera::plugin, lighting::plugin, render::plugin, thruster::plugin, explosion::plugin, shield::plugin, debug::plugin, hud::plugin))
+        .add_plugins((gamepad_mappings::plugin, input::plugin, camera::plugin, lighting::plugin, render::plugin, thruster::plugin, explosion::plugin, crystals::plugin, shield::plugin, debug::plugin, hud::plugin))
         .add_plugins((ui::plugin, lobby::plugin, results::plugin, salvage::plugin))
         .add_systems(OnEnter(GameState::Match), start_match)
         .add_systems(OnExit(GameState::Match), end_views)

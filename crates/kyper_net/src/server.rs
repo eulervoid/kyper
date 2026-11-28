@@ -25,7 +25,7 @@ pub fn build_app(app: &mut App) {
     .add_observer(on_new_link)
     .add_observer(on_client_connected)
     .add_observer(replicate_predicted::<Asteroid>)
-    .add_observer(replicate_predicted::<CrystalPickup>)
+    .add_observer(replicate_predicted::<Pickup>)
     .add_observer(replicate_predicted::<Canister>)
     .add_observer(replicate_predicted::<Transport>)
     .add_observer(replicate_predicted::<Mine>)

@@ -27,6 +27,7 @@ pub mod item;
 pub mod light;
 pub mod match_loop;
 pub mod mine;
+pub mod pickup;
 pub mod rng;
 pub mod seeker;
 pub mod ship;
@@ -43,7 +44,7 @@ pub mod prelude {
     pub use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
     pub use crate::beam::{BeamConfig, TractorBeam};
     pub use crate::canister::{Canister, CanisterConfig, CanisterState};
-    pub use crate::crystal::{Cargo, CrystalConfig, CrystalDeposit, CrystalPickup};
+    pub use crate::crystal::{Cargo, CrystalConfig, CrystalDeposit};
     pub use crate::explosion::{Blast, Explosion};
     pub use crate::health::{DamageFactor, Health, Shield, ShieldBroken};
     pub use crate::weapon::{Projectile, WeaponConfig};
@@ -52,6 +53,7 @@ pub mod prelude {
     pub use crate::light::{Exposure, LightConfig, Observable, Occluder, Sight};
     pub use crate::match_loop::{DeathRule, MatchResults, MatchSettings, MatchState, RunningMatch, ShipFate, ShipResult};
     pub use crate::mine::{Mine, MineConfig};
+    pub use crate::pickup::{Pickup, PickupConfig};
     pub use crate::rng::SimRng;
     pub use crate::seeker::{Seeker, SeekerConfig};
     pub use crate::ship::{Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
@@ -184,6 +186,6 @@ impl Plugin for SimPlugin {
             arena::plugin,
             match_loop::plugin,
         ))
-        .add_plugins(item::plugin);
+        .add_plugins((item::plugin, pickup::plugin));
     }
 }

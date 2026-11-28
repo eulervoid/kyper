@@ -1,9 +1,9 @@
 //! Crystals: the extraction resource.
 //!
 //! Crystals grow on asteroid surfaces ([`CrystalDeposit`]), fed from a finite reserve inside
-//! the rock. Shooting a grown crystal knocks it off as a [`CrystalPickup`]; breaking the
+//! the rock. Shooting a grown crystal knocks it off as a [`Pickup`]; breaking the
 //! asteroid spills all surface crystals plus part of the reserve. Ships collect pickups
-//! into their [`Cargo`] by flying close, and drop everything when destroyed.
+//! into their [`Cargo`] (see [`crate::pickup`]).
 
 use std::f32::consts::TAU;
 
@@ -12,12 +12,11 @@ use bevy::prelude::*;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
-use crate::match_loop::MatchState;
 use crate::asteroid::Asteroid;
 use crate::geometry::polygon_area;
 use crate::health::{Damage, Destroyed};
+use crate::pickup::{Pickup, PickupConfig, pickup_physics};
 use crate::rng::SimRng;
-use crate::ship::{Ship, ShipInactive};
 use crate::{SimSet, SimTick, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -41,12 +40,8 @@ pub struct CrystalConfig {
     pub knock_radius: f32,
     /// Speed (m/s) at which knocked-off crystals leave the surface.
     pub knock_speed: f32,
-    /// Distance (m) from a ship's centre at which pickups are collected.
-    pub collect_radius: f32,
     /// Maximum units per pickup; larger amounts are split into several.
     pub units_per_pickup: u32,
-    pub pickup_radius: f32,
-    pub pickup_density: f32,
     /// Default cargo capacity of a ship (units).
     pub cargo_capacity: u32,
 }
@@ -62,10 +57,7 @@ impl Default for CrystalConfig {
             break_release: 0.3,
             knock_radius: 1.2,
             knock_speed: 3.0,
-            collect_radius: 1.8,
             units_per_pickup: 5,
-            pickup_radius: 0.3,
-            pickup_density: 1.0,
             cargo_capacity: 30,
         }
     }
@@ -144,14 +136,6 @@ impl CrystalDeposit {
     }
 }
 
-/// A loose crystal chunk floating in space.
-#[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[reflect(Component)]
-#[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
-pub struct CrystalPickup {
-    pub units: u32,
-}
-
 /// Crystals carried by a ship.
 #[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
@@ -179,35 +163,22 @@ impl Cargo {
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<CrystalConfig>()
         .register_type::<CrystalDeposit>()
-        .register_type::<CrystalPickup>()
         .register_type::<Cargo>()
         .init_resource::<CrystalConfig>()
         .add_systems(
             FixedUpdate,
             (
                 // Before `split_asteroids` despawns the broken asteroid.
-                (spill_broken_deposits, drop_cargo_of_destroyed_ships)
+                spill_broken_deposits
                     .in_set(SimSet::Destruction)
                     .before(crate::asteroid::split_asteroids)
                     .run_if(is_authoritative),
                 grow_crystals.in_set(SimSet::Gameplay),
-                (knock_off_crystals, collect_pickups)
+                knock_off_crystals
                     .in_set(SimSet::Gameplay)
                     .run_if(is_authoritative),
             ),
         );
-}
-
-/// Physics of a pickup. Network clients add this to replicated pickups.
-pub fn pickup_physics(config: &CrystalConfig) -> impl Bundle + use<> {
-    (
-        RigidBody::Dynamic,
-        Collider::circle(config.pickup_radius),
-        ColliderDensity(config.pickup_density),
-        // A touch of drag so spilled crystals don't scatter across the whole arena.
-        LinearDamping(0.3),
-        AngularDamping(0.3),
-    )
 }
 
 /// Crystals released at one spot.
@@ -221,7 +192,13 @@ pub(crate) struct Spill {
 }
 
 /// Spawn a spill as pickups of at most `units_per_pickup` each.
-pub(crate) fn spawn_pickups(commands: &mut Commands, rng: &mut SimRng, config: &CrystalConfig, spill: Spill) {
+pub(crate) fn spawn_crystal_pickups(
+    commands: &mut Commands,
+    rng: &mut SimRng,
+    pickup_config: &PickupConfig,
+    config: &CrystalConfig,
+    spill: Spill,
+) {
     let mut remaining = spill.units;
     while remaining > 0 {
         let chunk = remaining.min(config.units_per_pickup.max(1));
@@ -236,8 +213,8 @@ pub(crate) fn spawn_pickups(commands: &mut Commands, rng: &mut SimRng, config: &
         let speed = config.knock_speed * rng.random_range(0.5..1.0);
         commands.spawn((
             Name::new("Crystal"),
-            CrystalPickup { units: chunk },
-            pickup_physics(config),
+            Pickup::Crystals { units: chunk },
+            pickup_physics(pickup_config),
             Position(position),
             Rotation::IDENTITY,
             Transform::from_translation(position.extend(0.0)),
@@ -275,6 +252,7 @@ fn grow_crystals(
 fn knock_off_crystals(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
+    pickup_config: Res<PickupConfig>,
     config: Res<CrystalConfig>,
     mut hits: MessageReader<Damage>,
     mut asteroids: Query<(&mut CrystalDeposit, &Position, &Rotation, &LinearVelocity, &AngularVelocity)>,
@@ -302,9 +280,9 @@ fn knock_off_crystals(
 
         let outward = (world - position.0).normalize_or(-hit.direction);
         let surface_velocity = lin_vel.0 + ang_vel.0 * (world - position.0).perp();
-        spawn_pickups(&mut commands, &mut rng, &config, Spill {
+        spawn_crystal_pickups(&mut commands, &mut rng, &pickup_config, &config, Spill {
             units: units as u32,
-            origin: world + outward * (config.pickup_radius + 0.1),
+            origin: world + outward * (pickup_config.radius + 0.1),
             velocity: surface_velocity,
             direction: outward,
         });
@@ -317,6 +295,7 @@ fn knock_off_crystals(
 fn spill_broken_deposits(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
+    pickup_config: Res<PickupConfig>,
     config: Res<CrystalConfig>,
     mut destroyed: MessageReader<Destroyed>,
     asteroids: Query<(&CrystalDeposit, &Position, &Rotation, &LinearVelocity, &AngularVelocity), With<Asteroid>>,
@@ -332,70 +311,21 @@ fn spill_broken_deposits(
             }
             let offset = *rotation * slot.local_position;
             let outward = offset.normalize_or(Vec2::X);
-            spawn_pickups(&mut commands, &mut rng, &config, Spill {
+            spawn_crystal_pickups(&mut commands, &mut rng, &pickup_config, &config, Spill {
                 units,
-                origin: position.0 + offset + outward * (config.pickup_radius + 0.1),
+                origin: position.0 + offset + outward * (pickup_config.radius + 0.1),
                 velocity: lin_vel.0 + ang_vel.0 * offset.perp(),
                 direction: outward,
             });
         }
         let inside = (deposit.reserve * config.break_release).floor() as u32;
         let back = -event.direction.normalize_or(Vec2::X);
-        spawn_pickups(&mut commands, &mut rng, &config, Spill {
+        spawn_crystal_pickups(&mut commands, &mut rng, &pickup_config, &config, Spill {
             units: inside,
-            origin: event.point + back * (config.pickup_radius + 0.3),
+            origin: event.point + back * (pickup_config.radius + 0.3),
             velocity: lin_vel.0,
             direction: back,
         });
-    }
-}
-
-fn drop_cargo_of_destroyed_ships(
-    mut commands: Commands,
-    mut rng: ResMut<SimRng>,
-    config: Res<CrystalConfig>,
-    mut destroyed: MessageReader<Destroyed>,
-    mut ships: Query<(&mut Cargo, &Position, &LinearVelocity), With<Ship>>,
-) {
-    for event in destroyed.read() {
-        let Ok((mut cargo, position, velocity)) = ships.get_mut(event.entity) else {
-            continue;
-        };
-        if cargo.units == 0 {
-            continue;
-        }
-        spawn_pickups(&mut commands, &mut rng, &config, Spill {
-            units: cargo.units,
-            origin: position.0,
-            velocity: velocity.0,
-            direction: Vec2::ZERO,
-        });
-        cargo.units = 0;
-    }
-}
-
-/// Ships pick up crystals that come close, as much as their cargo holds.
-fn collect_pickups(
-    mut commands: Commands,
-    config: Res<CrystalConfig>,
-    mut ships: Query<(&mut Cargo, &Position), (With<Ship>, Without<ShipInactive>)>,
-    mut pickups: Query<(Entity, &mut CrystalPickup, &Position)>,
-) {
-    for (mut cargo, ship_position) in &mut ships {
-        for (entity, mut pickup, position) in &mut pickups {
-            if pickup.units == 0
-                || cargo.free() == 0
-                || position.distance(ship_position.0) > config.collect_radius
-            {
-                continue;
-            }
-            let taken = pickup.units.min(cargo.free());
-            cargo.units += taken;
-            pickup.units -= taken;
-            if pickup.units == 0 {
-                commands.entity(entity).despawn();
-            }
-        }
     }
 }
 

@@ -430,10 +430,10 @@ fn create_crystal_assets(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    config: Res<CrystalConfig>,
+    config: Res<PickupConfig>,
 ) {
     commands.insert_resource(CrystalAssets {
-        mesh: meshes.add(Sphere::new(config.pickup_radius).mesh().ico(1).unwrap()),
+        mesh: meshes.add(Sphere::new(config.radius).mesh().ico(1).unwrap()),
         material: materials.add(StandardMaterial {
             base_color: CRYSTAL_COLOR,
             emissive: LinearRgba::rgb(1.5, 5.0, 3.5),
@@ -443,7 +443,7 @@ fn create_crystal_assets(
 }
 
 fn add_pickup_visuals(
-    add: On<Add<CrystalPickup>>,
+    add: On<Add<Pickup>>,
     assets: Option<Res<CrystalAssets>>,
     mut commands: Commands,
 ) {

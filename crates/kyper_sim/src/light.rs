@@ -4,7 +4,7 @@
 //!   solid body) casts a shadow whose length follows from its height (the renderer's real
 //!   shadows match this).
 //! - Ships can switch on their own lights (a small pool plus a headlight cone).
-//! - Firing, using the beam and hard thrust *expose* a ship for a moment.
+//! - Firing, using the beam, hard thrust and a breaking shield *expose* a ship for a moment.
 //! - Ship B is visible to ship A if B is lit (or exposed) and A has line of sight to it
 //!   (occluders block both light and sight), or if B is within A's short-range sensor.
 
@@ -12,6 +12,7 @@ use avian2d::prelude::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::health::ShieldBroken;
 use crate::input::ShipInput;
 use crate::ship::{Ship, ShipInactive, Turret};
 use crate::{SimSet, SimTick, TICK_HZ};
@@ -32,7 +33,7 @@ pub struct LightConfig {
     pub headlight_half_angle: f32,
     /// Ships see everything within this distance (m), lit or not, through rocks.
     pub sensor_radius: f32,
-    /// How long (ticks) firing, beam use or hard thrust keep a ship exposed.
+    /// How long (ticks) firing, beam use, hard thrust or a shield break keep a ship exposed.
     pub exposure_ticks: u32,
     /// Thrust above this (0..1) exposes a ship.
     pub exposure_thrust: f32,
@@ -128,6 +129,7 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<Sight>()
         .init_resource::<LightConfig>()
         .add_systems(FixedUpdate, update_exposure.in_set(SimSet::Control))
+        .add_systems(FixedUpdate, expose_broken_shields.in_set(SimSet::Destruction))
         // Last, so it sees this tick's spawns, deaths and extractions.
         .add_systems(FixedUpdate, update_sight.in_set(SimSet::Gameplay).after(crate::transport::dock_callers));
 }
@@ -140,6 +142,20 @@ fn update_exposure(
     for (input, mut exposure) in &mut ships {
         if input.fire || input.beam || input.thrust.length() > config.exposure_thrust {
             exposure.until_tick = tick.0 + config.exposure_ticks as u64;
+        }
+    }
+}
+
+/// The flash of a breaking shield gives the ship away.
+fn expose_broken_shields(
+    tick: Res<SimTick>,
+    config: Res<LightConfig>,
+    mut broken: MessageReader<ShieldBroken>,
+    mut exposures: Query<&mut Exposure>,
+) {
+    for event in broken.read() {
+        if let Ok(mut exposure) = exposures.get_mut(event.entity) {
+            exposure.until_tick = exposure.until_tick.max(tick.0 + config.exposure_ticks as u64);
         }
     }
 }

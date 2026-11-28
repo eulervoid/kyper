@@ -109,11 +109,23 @@ The input layer is device-agnostic, for example `leafwing-input-manager`. Its ou
 - Ships have a strong **shield** (100) over a fragile **hull** (25, `Health`). A gun hit deals 10, so a broken shield means about three more hits.
 - All damage hits the shield first: shots, impacts and explosions. `apply_damage` (`kyper_sim/src/health.rs`) is the single place damage lands and routes each hit.
 - **The breaking hit doesn't carry over:** the hit that empties the shield deals no hull damage, so a break is a warning, never a one-shot. It sends `ShieldBroken` and exposes the ship for 1 s (§7.3).
-- The shield never regenerates on its own: only shield charges refill it, so every fight has a lasting cost. Respawning restores the full shield and hull.
+- The shield never regenerates on its own: only shield charges refill it (§3.4), so every fight has a lasting cost. Respawning restores the full shield and hull.
 - Only ships have shields. Asteroids, canisters, mines and transports have plain health.
 - The client shows a shimmer around a ship whose shield takes a hit and a burst when it breaks, only for ships the local player sees, triggered from the replicated `Shield` (not the message, which a rollback re-emits).
 - When a ship is destroyed, **all cargo drops** as physics pickups.
 - `MatchSettings::death_rule`: **respawn** during the match, or **permadeath** (classic extraction rules: out until the next match, for destroyed and extracted ships alike).
+
+### 3.4 Items
+Implemented in `kyper_sim/src/item.rs`. Consumables a ship carries and uses on a button.
+
+- **Shield charge:** restores 50 shield (two refill it), also on a broken shield. **Repair kit:** restores the full hull.
+- A ship carries up to 2 of each (`Inventory`; caps in `ItemConfig`).
+- **Using one takes 1 s** (`ItemUse::Using`), during which the ship is exposed (§7.3), like calling the evac. Damage doesn't interrupt it. The item is used up when the use completes, so a ship destroyed mid-use drops it. Using an item that can't help (full shield or full hull) does nothing and costs nothing.
+- Items come as **pickups** (`Pickup::Item`, `kyper_sim/src/pickup.rs`), collected like crystals: fly close or reel them in with the beam. A pickup with no room left stays where it is.
+- Items don't bank at evac: a towed item stays behind, carried ones stay with the ship for its next run. When the ship is destroyed, they **drop as pickups** with its cargo.
+- Items will come from salvaging wrecks and satellites. Until then, F6 (debug) drops one of each next to the ship.
+- The HUD shows the carried items and a progress bar while using one.
+- Not yet: AI ships using items.
 
 ---
 

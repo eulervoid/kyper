@@ -1144,8 +1144,8 @@ fn seeker_hunts_a_lit_ship_and_ignores_a_dark_one_in_shadow() {
     run_until(&mut app, 256, |app| app.world().get_entity(seeker).is_err());
     assert!(app.world().get_entity(seeker).is_err(), "the seeker should reach the lit ship and explode");
     app.update(); // damage is applied the tick after the blast
-    assert!(health(&app, lit) < 70.0, "the lit ship should be hit: {}", health(&app, lit));
-    assert_eq!(health(&app, dark), 100.0, "the dark ship should be untouched");
+    assert!(shield(&app, lit) < 70.0, "the lit ship should be hit: {}", shield(&app, lit));
+    assert_eq!(shield(&app, dark), 100.0, "the dark ship should be untouched");
 }
 
 /// Once its fuel is gone, a seeker stops thrusting and stays a dud.
@@ -1170,7 +1170,7 @@ fn seeker_gives_up_when_out_of_fuel() {
     assert!(spent(&mut app), "a spent seeker should stay spent");
     let drift = app.world().get::<LinearVelocity>(seeker).unwrap().0;
     assert!(drift.distance(velocity) < 0.01, "a spent seeker should not thrust: {velocity} -> {drift}");
-    assert_eq!(health(&app, ship), 100.0, "the ship should get away");
+    assert_eq!(shield(&app, ship), 100.0, "the ship should get away");
 }
 
 /// Hiding in a rock's shadow shakes off a hunting seeker.
@@ -1209,5 +1209,5 @@ fn seeker_explodes_on_a_rock_in_its_way() {
     app.update();
     let rock_now = app.world().get::<Health>(rock).map_or(0.0, |h| h.current);
     assert!(rock_now < rock_health, "the rock should take the blast");
-    assert_eq!(health(&app, ship), 100.0, "the rock should shield the ship");
+    assert_eq!(shield(&app, ship), 100.0, "the rock should shield the ship");
 }

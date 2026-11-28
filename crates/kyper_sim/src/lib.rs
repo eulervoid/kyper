@@ -21,6 +21,7 @@ pub mod canister;
 pub mod crystal;
 pub mod explosion;
 pub mod geometry;
+pub mod grappler;
 pub mod health;
 pub mod impact;
 pub mod input;
@@ -49,6 +50,7 @@ pub mod prelude {
     pub use crate::canister::{Canister, CanisterConfig, CanisterState};
     pub use crate::crystal::{Cargo, CrystalConfig, CrystalDeposit};
     pub use crate::explosion::{Blast, Explosion};
+    pub use crate::grappler::{Grappler, GrapplerConfig};
     pub use crate::health::{DamageFactor, Health, Shield, ShieldBroken};
     pub use crate::impact::ImpactConfig;
     pub use crate::weapon::{Projectile, WeaponConfig};
@@ -187,7 +189,7 @@ impl Plugin for SimPlugin {
             canister::plugin,
             transport::plugin,
             // Hazards.
-            (mine::plugin, seeker::plugin, sentry::plugin, explosion::plugin),
+            (mine::plugin, seeker::plugin, sentry::plugin, grappler::plugin, explosion::plugin),
             light::plugin,
             ai::plugin,
             arena::plugin,

@@ -3,8 +3,8 @@
 //! grid so motion is readable.
 //!
 //! Lighting traces the simulation's light model (`crate::lighting`), so the shadows drawn
-//! are the shadows that hide ships. Ships, canisters, mines, seekers and sentries the local
-//! ship can't see aren't drawn.
+//! are the shadows that hide ships. Ships, canisters, mines, seekers, sentries and grapplers
+//! the local ship can't see aren't drawn.
 
 use std::f32::consts::FRAC_PI_2;
 
@@ -72,6 +72,7 @@ pub fn plugin(app: &mut App) {
         .add_observer(add_mine_visuals)
         .add_observer(add_seeker_visuals)
         .add_observer(add_sentry_visuals)
+        .add_observer(add_grappler_visuals)
         .add_observer(add_transport_visuals)
         .add_systems(
             Startup,
@@ -119,6 +120,8 @@ struct SolidMaterials {
     sentry: Handle<LitMaterial>,
     sentry_head: Handle<LitMaterial>,
     sentry_lens: Handle<StandardMaterial>,
+    grappler: Handle<LitMaterial>,
+    grappler_lens: Handle<StandardMaterial>,
     transport: Handle<LitMaterial>,
     local_ship: ShipMaterials,
     other_ship: ShipMaterials,
@@ -177,6 +180,13 @@ impl FromWorld for SolidMaterials {
             sentry_lens: world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
                 base_color: Color::WHITE,
                 emissive: LinearRgba::rgb(12.0, 11.0, 8.0),
+                unlit: true,
+                ..default()
+            }),
+            grappler: lit(world, Color::srgb(0.3, 0.36, 0.3), LinearRgba::BLACK, StarShadow::Plane),
+            grappler_lens: world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
+                base_color: Color::WHITE,
+                emissive: LinearRgba::rgb(2.0, 7.0, 9.0),
                 unlit: true,
                 ..default()
             }),
@@ -459,8 +469,8 @@ fn toggle_reveal_all(keys: Res<ButtonInput<KeyCode>>, mut reveal: ResMut<RevealA
     }
 }
 
-/// Hide inactive ships, and ships, canisters, mines, seekers and sentries the local ship
-/// can't see.
+/// Hide inactive ships, and ships, canisters, mines, seekers, sentries and grapplers the
+/// local ship can't see.
 fn apply_sight(
     reveal: Res<RevealAll>,
     local: Option<Single<(Entity, &Sight), With<ViewedShip>>>,
@@ -634,6 +644,33 @@ fn blink_armed_mines(
             }
         }
     }
+}
+
+/// A coarse greenish ball inside a claw ring, with a beam emitter glowing on top. All of
+/// it stays hidden with the grappler itself; its beam is drawn like a ship's.
+fn add_grappler_visuals(
+    add: On<Add<Grappler>>,
+    config: Res<GrapplerConfig>,
+    materials: Res<SolidMaterials>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let body = meshes.add(Sphere::new(config.radius * 0.8).mesh().ico(0).unwrap());
+    let ring = meshes.add(Torus::new(config.radius * 0.8, config.radius));
+    let lens = meshes.add(Sphere::new(config.radius * 0.3).mesh().ico(1).unwrap());
+    commands.entity(add.entity).insert((Mesh3d(body), MeshMaterial3d(materials.grappler.clone()))).with_children(|parent| {
+        // The torus lies in its XZ plane; turn it into the sim's XY plane.
+        parent.spawn((
+            Mesh3d(ring),
+            MeshMaterial3d(materials.grappler.clone()),
+            Transform::from_rotation(Quat::from_rotation_x(FRAC_PI_2)),
+        ));
+        parent.spawn((
+            Mesh3d(lens),
+            MeshMaterial3d(materials.grappler_lens.clone()),
+            Transform::from_xyz(0.0, 0.0, config.radius * 0.7),
+        ));
+    });
 }
 
 /// The thruster flame of a seeker, shown while it hunts.
@@ -964,15 +1001,16 @@ fn draw_evac_pointer(
     }
 }
 
-/// Beam visuals use the interpolated `Transform`s so the line stays glued to the meshes.
+/// Beams of ships and grapplers. They use the interpolated `Transform`s so the line stays
+/// glued to the meshes.
 fn draw_beams(
     mut gizmos: Gizmos,
     config: Res<BeamConfig>,
-    ships: Query<(&TractorBeam, &Transform), With<Ship>>,
+    holders: Query<(&TractorBeam, &Transform)>,
     targets: Query<&Transform>,
 ) {
-    for (beam, ship_tf) in &ships {
-        let from = ship_tf.translation.truncate();
+    for (beam, holder_tf) in &holders {
+        let from = holder_tf.translation.truncate();
         match *beam {
             TractorBeam::Searching { direction } => {
                 let to = from + direction.normalize_or_zero() * config.range;

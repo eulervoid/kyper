@@ -16,6 +16,7 @@
 
 use std::net::{Ipv6Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use aeronet_iroh::IrohRuntime;
 use aeronet_iroh::endpoint::{EndpointClosed, IrohEndpoint};
@@ -97,6 +98,10 @@ struct InvitePending;
 #[derive(Component)]
 struct ReportedPath(TransportAddr);
 
+/// The runtime `aeronet_iroh` runs on, kept to block on at exit.
+#[derive(Resource)]
+struct BackgroundRuntime(Arc<tokio::runtime::Runtime>);
+
 /// Which of n0's public services iroh endpoints use.
 #[derive(Resource, Clone, Copy, Debug)]
 pub enum IrohServices {
@@ -130,7 +135,9 @@ impl Plugin for IrohTransportPlugin {
             .enable_all()
             .build()
             .expect("start the iroh runtime");
-        app.insert_resource(IrohRuntime::from(Arc::new(runtime)))
+        let runtime = Arc::new(runtime);
+        app.insert_resource(IrohRuntime::from(runtime.clone()))
+            .insert_resource(BackgroundRuntime(runtime))
             .insert_resource(self.services)
             .add_plugins((
                 aeronet_iroh::IrohPlugin,
@@ -143,7 +150,8 @@ impl Plugin for IrohTransportPlugin {
             .add_observer(on_session_request)
             .add_observer(unlink_host)
             .add_observer(close_endpoint)
-            .add_systems(Update, (print_invite, report_path));
+            .add_systems(Update, (print_invite, report_path))
+            .add_systems(Last, close_endpoints_on_exit);
     }
 }
 
@@ -259,6 +267,25 @@ fn on_session_request(
     commands.entity(request.session_entity).insert(AeronetLinkOf(link));
     info!("peer {} joined", request.peer_id);
     request.respond(SessionResponse::Accepted);
+}
+
+/// Closes the endpoints before the app exits, so peers see the connections close right away
+/// instead of after QUIC's idle timeout.
+fn close_endpoints_on_exit(
+    mut exit: MessageReader<AppExit>,
+    endpoints: Query<&IrohEndpoint>,
+    runtime: Res<BackgroundRuntime>,
+) {
+    if exit.read().last().is_none() {
+        return;
+    }
+    let endpoints: Vec<Endpoint> = endpoints.iter().map(|endpoint| endpoint.raw().clone()).collect();
+    let close_all = async {
+        for endpoint in &endpoints {
+            endpoint.close().await;
+        }
+    };
+    runtime.0.block_on(async { _ = tokio::time::timeout(Duration::from_millis(500), close_all).await });
 }
 
 /// Prints the invite code once the host has a relay, so peers can dial it by ID alone.

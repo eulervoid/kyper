@@ -25,6 +25,7 @@ pub fn build_app(app: &mut App, transport: ServerTransport) {
     .add_systems(Startup, move |commands: Commands| start_server(commands, transport))
     .add_observer(on_new_link)
     .add_observer(on_client_connected)
+    .add_observer(on_client_disconnected)
     .add_observer(replicate_predicted::<Asteroid>)
     .add_observer(replicate_predicted::<Pickup>)
     .add_observer(replicate_predicted::<Canister>)
@@ -105,6 +106,12 @@ fn on_client_connected(
         },
     ));
     info!("client {:?} connected, ship {ship}", remote.0);
+}
+
+fn on_client_disconnected(trigger: On<Remove<Connected>>, clients: Query<&RemoteId, With<ClientOf>>) {
+    if let Ok(remote) = clients.get(trigger.entity) {
+        info!("client {:?} disconnected", remote.0);
+    }
 }
 
 fn log_death(

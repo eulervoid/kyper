@@ -3,7 +3,7 @@
 //! grid so motion is readable.
 //!
 //! Lighting traces the simulation's light model (`crate::lighting`), so the shadows drawn
-//! are the shadows that hide ships. Ships and canisters the local ship can't see aren't
+//! are the shadows that hide ships. Ships, canisters and mines the local ship can't see aren't
 //! drawn.
 
 use bevy::{

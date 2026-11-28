@@ -95,7 +95,7 @@ pub struct GlowMaterial {
 struct GlowParams {
     /// Shown regardless of light.
     unlit_color: LinearRgba,
-    /// Added where the star reaches (soft shadows).
+    /// Added where the star reaches (a hard shadow edge with soft trails).
     star_color: LinearRgba,
     /// Added where ship lights reach.
     ship_light_color: LinearRgba,

@@ -15,7 +15,7 @@ mod thruster;
 use std::num::NonZeroUsize;
 
 use avian2d::prelude::Position;
-use bevy::prelude::*;
+use bevy::{ecs::query::QueryData, prelude::*};
 use bevy_seedling::{
     context::SampleRate,
     firewheel::{
@@ -40,11 +40,8 @@ pub fn plugin(app: &mut App) {
             Update,
             synthesize_samples.run_if(resource_exists::<SampleRate>).run_if(not(resource_exists::<SoundSamples>)),
         )
-        .add_systems(Update, (follow_ships, drive_engines, drive_loops, play_shield_impacts, play_sim_explosions))
+        .add_systems(Update, ((follow_ships, start_and_stop_loops, drive_loops).chain(), play_shield_impacts, play_sim_explosions))
         .add_observer(add_listener)
-        .add_observer(add_engine_loop)
-        .add_observer(add_beam_loop)
-        .add_observer(add_seeker_loop)
         .add_observer(play_shot)
         .add_observer(play_ship_explosion);
 }
@@ -71,36 +68,36 @@ impl Mix {
     }
 }
 
-/// A ship's thrusters: stereo noise through its [`ThrusterNode`].
-const ENGINE_MIX: Mix = Mix { volume: 0.15, hearing_range: 40.0 };
-
-/// Marks the sound of a ship's thrusters.
-#[derive(Component)]
-struct EngineSound;
-
-/// A sound that runs as long as its source exists, as loud as the source is working.
-#[derive(Component, Clone, Copy, Debug)]
+/// A sound that plays while its source works and is within hearing range of some
+/// [`Ears`], as loud as the source works. It holds a sampler only then: a loop that falls
+/// quiet gives its voice back.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 enum LoopSound {
-    /// A ship's or grappler's tractor beam.
+    /// A ship's thrusters: stereo noise through its [`ThrusterNode`].
+    Engine,
+    /// A ship's, grappler's or scavenger's tractor beam.
     TractorBeam,
     /// A seeker homing in.
     SeekerWhine,
 }
 
 impl LoopSound {
-    const ALL: [Self; 2] = [Self::TractorBeam, Self::SeekerWhine];
+    const ALL: [Self; 3] = [Self::Engine, Self::TractorBeam, Self::SeekerWhine];
 
     fn mix(self) -> Mix {
         match self {
+            Self::Engine => Mix { volume: 0.15, hearing_range: 40.0 },
             Self::TractorBeam => Mix { volume: 0.35, hearing_range: 30.0 },
             Self::SeekerWhine => Mix { volume: 0.4, hearing_range: 35.0 },
         }
     }
 
-    fn synthesize(self, rate: u32) -> Vec<f32> {
+    /// The sample and its number of channels.
+    fn synthesize(self, rate: u32) -> (Vec<f32>, NonZeroUsize) {
         match self {
-            Self::TractorBeam => synth::tractor_beam(rate),
-            Self::SeekerWhine => synth::seeker_whine(rate),
+            Self::Engine => (synth::stereo_noise(rate), NonZeroUsize::new(2).expect("stereo is two channels")),
+            Self::TractorBeam => (synth::tractor_beam(rate), NonZeroUsize::MIN),
+            Self::SeekerWhine => (synth::seeker_whine(rate), NonZeroUsize::MIN),
         }
     }
 }
@@ -137,8 +134,8 @@ impl OneShotSound {
 }
 
 /// Loops and one-shots play in separate pools, so the loops, which hold their sampler
-/// for as long as their source lives, never crowd out a shot or an explosion. Engines have
-/// their own, for their thruster node.
+/// for as long as their source is heard, never crowd out a shot or an explosion. Engines
+/// have their own, for their thruster node.
 #[derive(PoolLabel, Debug, Clone, PartialEq, Eq, Hash)]
 struct EnginePool;
 
@@ -154,11 +151,10 @@ fn spawn_pools(mut commands: Commands) {
     commands.spawn((SamplerPool(OneShotPool), PoolSize(16..=32), sample_effects![SpatialBasicNode::default()]));
 }
 
-/// The synthesized sounds, indexed like `LoopSound::ALL` and `OneShotSound::ALL`, and the
-/// noise the engines shape. Absent without an audio output: then nothing plays.
+/// The synthesized sounds, indexed like `LoopSound::ALL` and `OneShotSound::ALL`. Absent
+/// without an audio output: then nothing plays.
 #[derive(Resource)]
 struct SoundSamples {
-    engine_noise: Handle<AudioSample>,
     loops: Vec<Handle<AudioSample>>,
     one_shots: Vec<Handle<AudioSample>>,
 }
@@ -179,10 +175,12 @@ fn synthesize_samples(sample_rate: Res<SampleRate>, mut samples: ResMut<Assets<A
         let resource = InterleavedResourceF32 { data, channels, sample_rate: Some(hertz) };
         samples.add(AudioSample::new(resource, hertz))
     };
-    let engine_noise = add(synth::stereo_noise(hertz.get()), NonZeroUsize::new(2).expect("stereo is two channels"));
-    let loops = LoopSound::ALL.map(|sound| add(sound.synthesize(hertz.get()), NonZeroUsize::MIN));
+    let loops = LoopSound::ALL.map(|sound| {
+        let (data, channels) = sound.synthesize(hertz.get());
+        add(data, channels)
+    });
     let one_shots = OneShotSound::ALL.map(|sound| add(sound.synthesize(hertz.get()), NonZeroUsize::MIN));
-    commands.insert_resource(SoundSamples { engine_noise, loops: loops.into(), one_shots: one_shots.into() });
+    commands.insert_resource(SoundSamples { loops: loops.into(), one_shots: one_shots.into() });
 }
 
 /// The ears of a local ship. A separate entity, so it doesn't turn with the hull: left
@@ -210,41 +208,13 @@ fn follow_ships(mut ears: Query<(&Ears, &mut Transform)>, ships: Query<&Position
     }
 }
 
-fn spawn_loop(commands: &mut Commands, samples: &SoundSamples, source: Entity, sound: LoopSound) {
-    commands.entity(source).with_child((
-        Name::new("Loop sound"),
-        sound,
-        LoopPool,
-        SamplePlayer::new(samples.looped(sound)).looping(),
-        sample_effects![sound.mix().spatial(0.0)],
-        Transform::default(),
-    ));
-}
+/// How long (s) a loop that fell quiet keeps its voice, so the thrusters' release rings
+/// out and a source that flickers on and off doesn't restart its loop every time.
+const LOOP_HOLD: f32 = 1.0;
 
-fn add_engine_loop(add: On<Add<Propulsion>>, samples: Option<Res<SoundSamples>>, mut commands: Commands) {
-    if let Some(samples) = samples {
-        commands.entity(add.entity).with_child((
-            Name::new("Engine sound"),
-            EngineSound,
-            EnginePool,
-            SamplePlayer::new(samples.engine_noise.clone()).looping(),
-            sample_effects![ThrusterNode::default(), ENGINE_MIX.spatial(1.0)],
-            Transform::default(),
-        ));
-    }
-}
-
-fn add_beam_loop(add: On<Add<TractorBeam>>, samples: Option<Res<SoundSamples>>, mut commands: Commands) {
-    if let Some(samples) = samples {
-        spawn_loop(&mut commands, &samples, add.entity, LoopSound::TractorBeam);
-    }
-}
-
-fn add_seeker_loop(add: On<Add<Seeker>>, samples: Option<Res<SoundSamples>>, mut commands: Commands) {
-    if let Some(samples) = samples {
-        spawn_loop(&mut commands, &samples, add.entity, LoopSound::SeekerWhine);
-    }
-}
+/// How long (s) a loop has been quiet, or out of hearing range.
+#[derive(Component, Default)]
+struct QuietFor(f32);
 
 /// How hard a loop's source is working: its volume (`0..=1`) and playback speed.
 struct Intensity {
@@ -256,31 +226,31 @@ impl Intensity {
     const SILENT: Self = Self { level: 0.0, speed: 1.0 };
 }
 
+/// What can make a loop sound.
+#[derive(QueryData)]
+struct LoopSource {
+    position: &'static Position,
+    propulsion: Option<&'static Propulsion>,
+    beam: Option<&'static TractorBeam>,
+    seeker: Option<&'static Seeker>,
+    inactive: Has<ShipInactive>,
+}
+
+impl LoopSourceItem<'_, '_> {
+    /// How hard the source works the part that makes `sound`, if it has one.
+    fn intensity(&self, sound: LoopSound) -> Option<Intensity> {
+        let intensity = match sound {
+            LoopSound::Engine => self.propulsion.map(|propulsion| Intensity { level: thrust(propulsion), speed: 1.0 }),
+            LoopSound::TractorBeam => self.beam.map(beam_intensity),
+            LoopSound::SeekerWhine => self.seeker.map(seeker_intensity),
+        }?;
+        Some(if self.inactive { Intensity::SILENT } else { intensity })
+    }
+}
+
 /// How hard a ship's thrusters are working, `0..=1`: turning on the spot takes half as much.
 fn thrust(propulsion: &Propulsion) -> f32 {
     (propulsion.linear.length() + 0.5 * propulsion.angular.abs()).min(1.0)
-}
-
-/// Sets each engine's thruster node from its ship's propulsion.
-fn drive_engines(
-    engines: Query<(&ChildOf, &SampleEffects), With<EngineSound>>,
-    ships: Query<(&Propulsion, Has<ShipInactive>)>,
-    mut thrusters: Query<&mut ThrusterNode>,
-) {
-    for (child_of, effects) in &engines {
-        let Ok((propulsion, inactive)) = ships.get(child_of.parent()) else {
-            continue;
-        };
-        // Not `get_effect_mut`: in bevy_seedling 0.9 it counts every effect in the chain,
-        // matching or not, and so fails on any chain longer than one.
-        let Some(mut thruster) = thrusters.iter_effects_mut(effects).matched().next() else {
-            continue;
-        };
-        let target = if inactive { 0.0 } else { thrust(propulsion) };
-        if thruster.thrust != target {
-            thruster.thrust = target;
-        }
-    }
 }
 
 fn beam_intensity(beam: &TractorBeam) -> Intensity {
@@ -298,33 +268,98 @@ fn seeker_intensity(seeker: &Seeker) -> Intensity {
     }
 }
 
-/// Sets each loop's volume and pitch from its source's state.
+/// Starts each loop when its source becomes audible, and stops it once it has been quiet
+/// for [`LOOP_HOLD`].
+fn start_and_stop_loops(
+    sources: Query<(Entity, LoopSource, Option<&Children>)>,
+    mut loops: Query<(&LoopSound, &mut QuietFor)>,
+    ears: Query<&Transform, With<Ears>>,
+    samples: Option<Res<SoundSamples>>,
+    time: Res<Time>,
+    mut commands: Commands,
+) {
+    let Some(samples) = samples else { return };
+    for (source, state, children) in &sources {
+        for sound in LoopSound::ALL {
+            let Some(intensity) = state.intensity(sound) else {
+                continue;
+            };
+            let hearing_range = sound.mix().hearing_range;
+            let audible = intensity.level > 0.0
+                && ears.iter().any(|ears| ears.translation.truncate().distance(state.position.0) < hearing_range);
+            let playing = children.into_iter().flatten().find(|&&child| loops.get(child).is_ok_and(|(&playing, _)| playing == sound));
+            match (playing, audible) {
+                (None, true) => spawn_loop(&mut commands, &samples, source, sound, &intensity),
+                (None, false) => {}
+                (Some(&voice), true) => loops.get_mut(voice).expect("found above").1.0 = 0.0,
+                (Some(&voice), false) => {
+                    let mut quiet_for = loops.get_mut(voice).expect("found above").1;
+                    quiet_for.0 += time.delta_secs();
+                    if quiet_for.0 >= LOOP_HOLD {
+                        commands.entity(voice).despawn();
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn spawn_loop(commands: &mut Commands, samples: &SoundSamples, source: Entity, sound: LoopSound, intensity: &Intensity) {
+    let player = (
+        Name::new("Loop sound"),
+        sound,
+        QuietFor::default(),
+        SamplePlayer::new(samples.looped(sound)).looping(),
+        PlaybackSettings::default().with_speed(intensity.speed),
+        Transform::default(),
+    );
+    let mix = sound.mix();
+    let mut source = commands.entity(source);
+    match sound {
+        LoopSound::Engine => {
+            source.with_child((player, EnginePool, sample_effects![ThrusterNode { thrust: intensity.level }, mix.spatial(1.0)]));
+        }
+        LoopSound::TractorBeam | LoopSound::SeekerWhine => {
+            source.with_child((player, LoopPool, sample_effects![mix.spatial(intensity.level)]));
+        }
+    }
+}
+
+/// Sets each loop's volume and pitch from its source's state. The thrusters shape their
+/// own loudness and pitch from the thrust.
 fn drive_loops(
     mut loops: Query<(&LoopSound, &ChildOf, &SampleEffects, &mut PlaybackSettings)>,
-    sources: Query<(Option<&TractorBeam>, Option<&Seeker>, Has<ShipInactive>)>,
+    sources: Query<LoopSource>,
     mut spatial: Query<&mut SpatialBasicNode>,
+    mut thrusters: Query<&mut ThrusterNode>,
 ) {
     for (&sound, child_of, effects, mut playback) in &mut loops {
-        let Ok((beam, seeker, inactive)) = sources.get(child_of.parent()) else {
+        let Some(intensity) = sources.get(child_of.parent()).ok().and_then(|source| source.intensity(sound)) else {
             continue;
         };
-        let intensity = if inactive {
-            Intensity::SILENT
-        } else {
-            match sound {
-                LoopSound::TractorBeam => beam.map_or(Intensity::SILENT, beam_intensity),
-                LoopSound::SeekerWhine => seeker.map_or(Intensity::SILENT, seeker_intensity),
+        match sound {
+            LoopSound::Engine => {
+                // Not `get_effect_mut`: in bevy_seedling 0.9 it counts every effect in the
+                // chain, matching or not, and so fails on any chain longer than one.
+                let Some(mut thruster) = thrusters.iter_effects_mut(effects).matched().next() else {
+                    continue;
+                };
+                if thruster.thrust != intensity.level {
+                    thruster.thrust = intensity.level;
+                }
             }
-        };
-        let Ok(mut node) = spatial.get_effect_mut(effects) else {
-            continue;
-        };
-        let volume = Volume::Linear(sound.mix().volume * intensity.level);
-        if node.volume != volume {
-            node.volume = volume;
-        }
-        if (playback.speed - intensity.speed).abs() > 0.01 {
-            playback.speed = intensity.speed;
+            LoopSound::TractorBeam | LoopSound::SeekerWhine => {
+                let Ok(mut node) = spatial.get_effect_mut(effects) else {
+                    continue;
+                };
+                let volume = Volume::Linear(sound.mix().volume * intensity.level);
+                if node.volume != volume {
+                    node.volume = volume;
+                }
+                if (playback.speed - intensity.speed).abs() > 0.01 {
+                    playback.speed = intensity.speed;
+                }
+            }
         }
     }
 }
@@ -385,5 +420,61 @@ fn play_shield_impacts(
         if let Ok(position) = ships.get(ship) {
             play_one_shot(&mut commands, &samples, sound, position.0, 1.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// An app that starts and stops loops, with one pair of ears at the origin.
+    fn app() -> App {
+        let mut app = App::new();
+        app.init_resource::<Time>().add_systems(Update, start_and_stop_loops);
+        app.insert_resource(SoundSamples { loops: vec![Handle::default(); 3], one_shots: Vec::new() });
+        let ship = app.world_mut().spawn_empty().id();
+        app.world_mut().spawn((Ears { ship }, Transform::default()));
+        app
+    }
+
+    fn voices(app: &mut App) -> Vec<LoopSound> {
+        let world = app.world_mut();
+        world.query_filtered::<&LoopSound, With<SamplePlayer>>().iter(world).copied().collect()
+    }
+
+    fn advance(app: &mut App, seconds: f32) {
+        app.world_mut().resource_mut::<Time>().advance_by(Duration::from_secs_f32(seconds));
+        app.update();
+    }
+
+    #[test]
+    fn idle_and_far_away_sources_hold_no_voice() {
+        let mut app = app();
+        let searching = TractorBeam::Searching { direction: Vec2::X };
+        app.world_mut().spawn((Position::default(), Propulsion::default(), TractorBeam::Idle));
+        app.world_mut().spawn((Position::from_xy(50.0, 0.0), searching));
+        app.world_mut().spawn((Position::from_xy(10.0, 0.0), searching, ShipInactive::Aboard));
+        advance(&mut app, 0.1);
+        assert_eq!(voices(&mut app), []);
+
+        app.world_mut().spawn((Position::from_xy(10.0, 0.0), searching));
+        advance(&mut app, 0.1);
+        assert_eq!(voices(&mut app), [LoopSound::TractorBeam]);
+    }
+
+    #[test]
+    fn a_loop_gives_its_voice_back_once_quiet() {
+        let mut app = app();
+        let beam = app.world_mut().spawn((Position::default(), TractorBeam::Searching { direction: Vec2::X })).id();
+        advance(&mut app, 0.1);
+        assert_eq!(voices(&mut app), [LoopSound::TractorBeam]);
+
+        *app.world_mut().get_mut::<TractorBeam>(beam).unwrap() = TractorBeam::Idle;
+        advance(&mut app, 0.5 * LOOP_HOLD);
+        assert_eq!(voices(&mut app), [LoopSound::TractorBeam], "held through a short pause");
+        advance(&mut app, 0.6 * LOOP_HOLD);
+        assert_eq!(voices(&mut app), []);
     }
 }

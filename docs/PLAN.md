@@ -181,7 +181,7 @@ Implemented in `kyper_sim/src/transport.rs`. Replaces the black holes of Milesto
 ### 6.6 Hazards
 Things that belong to nobody and threaten every ship. They are physics bodies the tractor beam can grab, so players can turn them against each other.
 
-- **Explosion** (`kyper_sim/src/explosion.rs`, shared by all hazards): area damage plus an outward impulse, both falling off linearly to zero at the blast radius. Distance is measured to the nearest point of each body, so a big rock is hit where the blast reaches it. Asteroids block the blast, so rocks are cover. Anything with health takes damage, asteroids included (they split). An explosion is a short-lived entity, not a message, so it replicates and the client shows it from replicated state. It lights itself up, so anyone with line of sight sees it (§7.3).
+- **Explosion** (`kyper_sim/src/explosion.rs`, shared by all hazards): area damage plus an outward impulse, both falling off linearly to zero at the blast radius. Distance is measured to the nearest point of each body, so a big rock is hit where the blast reaches it. Occluders block the blast, so rocks are cover. Anything with health takes damage, asteroids included (they split). An explosion is a short-lived entity, not a message, so it replicates and the client shows it from replicated state. It lights itself up, so anyone with line of sight sees it (§7.3).
 - **Mine** (`kyper_sim/src/mine.rs`): 24 small dynamic bodies scattered through the field when a match starts, clear of rocks and of each other. An active ship within 4 m arms one. It blinks for 0.6 s, then explodes (7 m, 70 damage at the centre), so a fast ship gets through and a careless one doesn't. It has 5 health: one shot sets it off, and its blast sets off the mines next to it. Mines follow the visibility rule (§7.3).
 - Later: seekers, volatile rocks.
 
@@ -197,14 +197,15 @@ Visibility is **gameplay logic computed in the simulation**, not just a renderin
 - *Later:* **light probes**, which can be deployed and shot down, using the same light system.
 
 ### 7.2 Shadows
-- The star sits low (20° elevation). Each asteroid has a height (bigger rocks are taller), so its shadow is `height/2 / tan(elevation)` long.
-- A point is in shadow if the ray towards the star hits an asteroid within that rock's shadow length. The renderer traces the same rays (§7.4), so what you see is what the game computes.
+- **Occluders** block light and sight: an `Occluder` component is a vertical prism (convex outline plus height, at most 6 m). Asteroids get one from their shape; other solid bodies (wrecks, satellites) can add one, and the sim and renderer treat them the same.
+- The star sits low (20° elevation). Each occluder has a height (bigger rocks are taller), so its shadow is `height/2 / tan(elevation)` long.
+- A point is in shadow if the ray towards the star hits an occluder within that occluder's shadow length. The renderer traces the same rays (§7.4), so what you see is what the game computes.
 - Ship lights: a 6 m pool plus a 28 m headlight cone on the turret, which follows the aim. Toggle with L or North (Y); they start on. They light anything they reach unblocked, including your own ship, so lights let you see into shadows but make you visible. They are rendered by the same 2D lighting pass (§7.4).
 - A point is **lit** if any light reaches it without being blocked.
 
 ### 7.3 Visibility rule
 Ship B is visible to observer A if any of these holds:
-1. B is **lit** by any light **and** A has **line of sight** to B (fog of war: asteroids block vision), or
+1. B is **lit** by any light **and** A has **line of sight** to B (fog of war: occluders block vision), or
 2. B is within A's small **close-range sensor radius**.
 
 Actions that reveal you (temporarily or while active): firing, strong thrust, using the tractor beam, and your own lights. Holding the beacon exposes the ship while it charges. Firing, thrust above 80% and the beam each expose the ship for 1 s. Sensor radius: 8 m. Ships, canisters, mines and explosions follow the rule (an explosion is lit by its own flash, so line of sight is enough); asteroids, crystals and transports are always visible.
@@ -212,12 +213,12 @@ Actions that reveal you (temporarily or while active): firing, strong thrust, us
 ### 7.4 Rendering
 - Space look: black background, tiny parallax stars, faint nebula noise, and a very faint unlit grid. Lit space shows as a faint dust glow; shadows stay dark. Ships, pickups and projectiles cast no shadows (they don't in the sim either).
 - **2D ray-traced lighting** (replaces the shadow-mapped dust sheets of Milestone 8). Each frame, on the GPU:
-  1. Draw asteroid hulls into a world-aligned **height texture** (each rock's half-height `h/2`). Build a **distance field** from it with the jump-flood algorithm.
+  1. Draw occluder hulls into a world-aligned **height texture** (each occluder's half-height `h/2`). Build a **distance field** from it with the jump-flood algorithm.
   2. **Star:** each pixel marches towards the star, stepping by the distance field. The ray rises at `tan(elevation)`, and the pixel is in shadow where the height texture is above the ray. This is the sim's shadow test (§7.2), so the hard edge matches gameplay exactly. Sampling the ray at a few heights gives the soft, volume-like shadow trails the dust sheets gave.
-  3. **Ship lights:** pool and headlight cone, marched in the plane. Any rock blocks them, as in the sim.
+  3. **Ship lights:** pool and headlight cone, marched in the plane. Any occluder blocks them, as in the sim.
   4. The result is a world-aligned light texture. Dust, grid, asteroid and ship materials sample it by world XY, so 3D meshes keep their shape and normals.
 - **Later: radiance cascades.** They add 2D global illumination at a cost independent of the number of lights, so emissive things (beam, projectiles, thrusters, crystals, transports) light the scene. They reuse the height and distance-field textures.
-  5. Implementation (`kyper_client::lighting`): compute passes before the cameras render, on a 1024² field of 0.125 m texels that follows the camera. Heights come from a point-in-hull test per texel, so hull edges are exact. The jump flood gives the distance to the nearest hull edge, inside and outside rocks. The light texture is addressed toroidally by world texel, so materials sample it by world XY alone. Channels: r = star (hard, the sim's test), g = star (soft), b = ship lights. The dust shows a crisp step at the hard edge plus the soft trails.
+  5. Implementation (`kyper_client::lighting`): compute passes before the cameras render, on a 1024² field of 0.125 m texels that follows the camera. Heights come from a point-in-hull test per texel, so hull edges are exact. The jump flood gives the distance to the nearest hull edge, inside and outside occluders. The light texture is addressed toroidally by world texel, so materials sample it by world XY alone. Channels: r = star (hard, the sim's test), g = star (soft), b = ship lights. The dust shows a crisp step at the hard edge plus the soft trails.
 - **The sim stays the source of truth.** Penumbrae and bounced light are cosmetic. Hidden objects aren't drawn, so a glow never reveals one. The HUD, not the lighting, tells the player whether their own ship is hidden (`HIDDEN` / `SEEN`, from the other ships' sight).
 - Existing Bevy 2D lighting crates (`bevy_light_2d`, `bevy_firefly`, `bevy_lit`, `bevy_magic_light_2d`, `solis_2d`) target Bevy's 2D camera, older Bevy versions and in-plane lights only, so we build our own. `bevy_lit` is a useful reference for distance-field marching.
 - F4 (debug) reveals everything. F5 (debug) marks the points the sim considers dark, using its own tests, so rendered shadows can be checked against it. Move the star with `star_rotation_speed` (F2).

@@ -3,8 +3,8 @@
 //! grid so motion is readable.
 //!
 //! Lighting traces the simulation's light model (`crate::lighting`), so the shadows drawn
-//! are the shadows that hide ships. Ships, canisters and mines the local ship can't see aren't
-//! drawn.
+//! are the shadows that hide ships. Ships, canisters, mines and seekers the local ship can't
+//! see aren't drawn.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -47,6 +47,7 @@ pub fn plugin(app: &mut App) {
         .add_observer(add_pickup_visuals)
         .add_observer(add_canister_visuals)
         .add_observer(add_mine_visuals)
+        .add_observer(add_seeker_visuals)
         .add_observer(add_transport_visuals)
         .add_systems(
             Startup,
@@ -72,6 +73,7 @@ pub fn plugin(app: &mut App) {
                 draw_crystals,
                 draw_canister_fill,
                 blink_armed_mines,
+                point_seeker_flames,
                 draw_transports,
                 draw_evac_pointer,
             ),
@@ -85,6 +87,8 @@ struct SolidMaterials {
     canister: Handle<LitMaterial>,
     mine: Handle<LitMaterial>,
     mine_light: Handle<StandardMaterial>,
+    seeker: Handle<LitMaterial>,
+    seeker_flame: Handle<StandardMaterial>,
     transport: Handle<LitMaterial>,
     local_ship: ShipMaterials,
     other_ship: ShipMaterials,
@@ -123,6 +127,13 @@ impl FromWorld for SolidMaterials {
             mine_light: world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
                 base_color: Color::WHITE,
                 emissive: LinearRgba::rgb(14.0, 1.5, 0.6),
+                unlit: true,
+                ..default()
+            }),
+            seeker: lit(world, Color::srgb(0.45, 0.2, 0.18), LinearRgba::rgb(0.08, 0.0, 0.0)),
+            seeker_flame: world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
+                base_color: Color::WHITE,
+                emissive: LinearRgba::rgb(10.0, 3.0, 0.4),
                 unlit: true,
                 ..default()
             }),
@@ -357,7 +368,7 @@ fn toggle_reveal_all(keys: Res<ButtonInput<KeyCode>>, mut reveal: ResMut<RevealA
     }
 }
 
-/// Hide inactive ships, and ships, canisters and mines the local ship can't see.
+/// Hide inactive ships, and ships, canisters, mines and seekers the local ship can't see.
 fn apply_sight(
     reveal: Res<RevealAll>,
     local: Option<Single<(Entity, &Sight), With<ViewedShip>>>,
@@ -499,6 +510,75 @@ fn blink_armed_mines(
             if let Ok(mut visibility) = lights.get_mut(child) {
                 visibility.set_if_neq(if on { Visibility::Inherited } else { Visibility::Hidden });
             }
+        }
+    }
+}
+
+/// The thruster flame of a seeker, shown while it hunts.
+#[derive(Component)]
+struct SeekerFlame;
+
+/// Length of a seeker's flame, relative to its radius.
+const SEEKER_FLAME_LENGTH: f32 = 3.0;
+
+/// A faceted reddish ball with a thruster flame. The flame stays hidden with the seeker
+/// itself.
+fn add_seeker_visuals(
+    add: On<Add<Seeker>>,
+    config: Res<SeekerConfig>,
+    materials: Res<SolidMaterials>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let body = meshes.add(Sphere::new(config.radius).mesh().ico(1).unwrap());
+    let flame = meshes.add(Cone { radius: config.radius * 0.75, height: config.radius * SEEKER_FLAME_LENGTH });
+    commands.entity(add.entity).insert((Mesh3d(body), MeshMaterial3d(materials.seeker.clone()))).with_child((
+        SeekerFlame,
+        Mesh3d(flame),
+        MeshMaterial3d(materials.seeker_flame.clone()),
+        Transform::default(),
+        Visibility::Hidden,
+    ));
+}
+
+/// While a seeker hunts, its flame points away from the target (where it thrusts) and
+/// flickers. The seeker body spins freely, so the flame's local transform undoes the spin.
+fn point_seeker_flames(
+    time: Res<Time>,
+    config: Res<SeekerConfig>,
+    seekers: Query<(&Seeker, &Transform, &Children), Without<SeekerFlame>>,
+    targets: Query<&Transform, Without<SeekerFlame>>,
+    mut flames: Query<(&mut Transform, &mut Visibility), With<SeekerFlame>>,
+) {
+    for (seeker, transform, children) in &seekers {
+        let towards = match *seeker {
+            Seeker::Hunting { target, .. } => targets
+                .get(target)
+                .ok()
+                .and_then(|target| (target.translation - transform.translation).truncate().try_normalize()),
+            Seeker::Drifting { .. } | Seeker::Spent => None,
+        };
+        for &child in children {
+            let Ok((mut flame, mut visibility)) = flames.get_mut(child) else { continue };
+            let Some(towards) = towards else {
+                visibility.set_if_neq(Visibility::Hidden);
+                continue;
+            };
+            visibility.set_if_neq(Visibility::Inherited);
+            let flicker = 0.85 + 0.15 * (time.elapsed_secs() * 47.0).sin();
+            let length = config.radius * SEEKER_FLAME_LENGTH;
+            let back = (-towards).extend(0.0);
+            let local = Transform {
+                // The cone tapers towards +Y, away from the body.
+                translation: back * (config.radius + length * 0.5 * flicker),
+                rotation: Quat::from_rotation_arc(Vec3::Y, back),
+                scale: Vec3::new(1.0, flicker, 1.0),
+            };
+            *flame = Transform {
+                translation: transform.rotation.inverse() * local.translation,
+                rotation: transform.rotation.inverse() * local.rotation,
+                scale: local.scale,
+            };
         }
     }
 }

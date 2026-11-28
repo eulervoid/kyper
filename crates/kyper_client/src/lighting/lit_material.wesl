@@ -8,7 +8,9 @@ struct LitParams {
     field_size: f32,
     star_shadow: u32,
     light_source_count: u32,
-    light_sources: array<vec4<f32>, 24>,
+    // xy = position, z = reach, w = brightness.
+    light_source_spots: array<vec4<f32>, 24>,
+    light_source_colors: array<vec4<f32>, 24>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> params: LitParams;
@@ -44,7 +46,7 @@ fn light_source_facing(position: vec2<f32>, normal: vec3<f32>) -> f32 {
     var facing = 0.0;
     var total_weight = 0.0;
     for (var i = 0u; i < params.light_source_count; i++) {
-        let offset = params.light_sources[i].xy - position;
+        let offset = params.light_source_spots[i].xy - position;
         let distance = length(offset);
         let towards = normalize(vec3(offset / max(distance, 1e-4), LIGHT_SOURCE_LIFT));
         let lambert = saturate(max(dot(normal, towards), 0.0) / full);
@@ -53,6 +55,22 @@ fn light_source_facing(position: vec2<f32>, normal: vec3<f32>) -> f32 {
         total_weight += weight;
     }
     return select(1.0, facing / total_weight, total_weight > 0.0);
+}
+
+/// The colour of the light-source light at `position`: the lights' tints, weighted by
+/// brightness and closeness. The light texture only says how much light arrives, not from
+/// which light. Same in `lit_material.wesl` and `glow_material.wesl`.
+fn light_source_tint(position: vec2<f32>) -> vec3<f32> {
+    var tint = vec3(0.0);
+    var total_weight = 0.0;
+    for (var i = 0u; i < params.light_source_count; i++) {
+        let spot = params.light_source_spots[i];
+        let closeness = length(position - spot.xy) / max(spot.z, 1e-3);
+        let weight = spot.w / (1.0 + closeness * closeness);
+        tint += weight * params.light_source_colors[i].rgb;
+        total_weight += weight;
+    }
+    return select(vec3(1.0), tint / total_weight, total_weight > 1e-6);
 }
 
 @fragment
@@ -71,7 +89,7 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
         );
     }
     let star = star_reaches * max(dot(normal, params.towards_star), 0.0);
-    let sources = inside.b * light_source_facing(position, normal);
+    let sources = inside.b * light_source_facing(position, normal) * light_source_tint(position);
     let irradiance = AMBIENT + STAR_COLOR * star + LIGHT_SOURCE_COLOR * sources;
     var base_color = params.base_color.rgb;
     // Meshes with vertex colours (asteroids) tint the material colour.

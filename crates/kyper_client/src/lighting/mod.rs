@@ -7,8 +7,8 @@
 //! 3. Each texel marches towards the star, stepping by the distance field. The ray rises
 //!    at `tan(elevation)`, and the texel is in shadow where an occluder is above the ray: the
 //!    sim's shadow test. A few deeper start heights give soft, volume-like trails.
-//! 4. Light sources (ship lights, sentry searchlights) are marched in the plane, each a pool
-//!    plus a cone; any occluder blocks them.
+//! 4. Light sources (ship lights, sentry searchlights, and the client's own `LightFlash`es) are
+//!    marched in the plane, each a pool plus a cone; any occluder blocks them.
 //!
 //! The field is a square of texels around the camera, snapped to whole texels. The light
 //! texture is addressed toroidally (world texel modulo the field size), so materials
@@ -55,6 +55,17 @@ pub fn plugin(app: &mut App) {
     if app.get_sub_app(RenderApp).is_some() {
         pipeline::build(app);
     }
+}
+
+/// A brief pool of light that only the client draws, such as an explosion's flash. Lights the
+/// scene like a sim `LightSource` pool, scaled by `brightness`, but the sim knows nothing of it.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct LightFlash {
+    pub radius: f32,
+    /// 1 is as bright as a ship light's pool.
+    pub brightness: f32,
+    /// Tints the light, relative to the sim's light sources (white).
+    pub color: LinearRgba,
 }
 
 /// The textures of the lighting pass. Only `light` is meant to be sampled by materials.
@@ -112,6 +123,17 @@ struct LightFieldFrame {
     occluders: Vec<GpuOccluder>,
     /// Hull vertices of all `occluders`, in world space, counter-clockwise.
     vertices: Vec<Vec2>,
+    /// What materials need to colour the light sources' light, in the uniform's order.
+    light_source_tints: LightSourceTints,
+}
+
+/// Per light source, for materials: `spots` xy = position, z = reach (m), w = brightness;
+/// `colors` rgb = tint. Materials can't tell from the light texture which light lit a
+/// point, so they mix the tints, weighted by brightness and closeness.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub(crate) struct LightSourceTints {
+    pub spots: [Vec4; MAX_LIGHT_SOURCES],
+    pub colors: [Vec4; MAX_LIGHT_SOURCES],
 }
 
 #[derive(ShaderType, Clone, Default)]
@@ -128,8 +150,16 @@ struct LightFieldUniform {
     light_source_count: u32,
     /// Per light: xy = position, zw = cone direction.
     light_source_poses: [Vec4; MAX_LIGHT_SOURCES],
-    /// Per light: x = pool radius, y = cone range, z = cone half angle.
+    /// Per light: x = pool radius, y = cone range, z = cone half angle, w = brightness.
     light_source_shapes: [Vec4; MAX_LIGHT_SOURCES],
+}
+
+/// One light source, as the light pass and the materials see it.
+struct GpuLightSource {
+    pose: Vec4,
+    shape: Vec4,
+    spot: Vec4,
+    color: LinearRgba,
 }
 
 #[derive(ShaderType, Clone, Copy)]
@@ -149,6 +179,7 @@ fn update_light_field_frame(
     camera: Option<Single<&GlobalTransform, With<FollowCamera>>>,
     occluders: Query<(&GlobalTransform, &Occluder)>,
     light_sources: Query<(&GlobalTransform, &LightSource, &Visibility)>,
+    flashes: Query<(&GlobalTransform, &LightFlash)>,
     mut frame: ResMut<LightFieldFrame>,
 ) {
     let Some(camera) = camera else { return };
@@ -182,18 +213,42 @@ fn update_light_field_frame(
     }
 
     // Lights of things the local player can't see aren't drawn: a glow must not reveal them.
+    // Flashes are only spawned where the local player sees them.
+    let shown = light_sources
+        .iter()
+        .filter(|(.., visibility)| **visibility != Visibility::Hidden)
+        .map(|(transform, light, _)| {
+            let direction = light.cone_direction;
+            let position = transform.translation().truncate();
+            let reach = light.pool_radius.max(light.cone_range * 0.5);
+            GpuLightSource {
+                pose: position.extend(direction.x).extend(direction.y),
+                shape: Vec4::new(light.pool_radius, light.cone_range, light.cone_half_angle, 1.0),
+                spot: position.extend(reach).extend(1.0),
+                color: LinearRgba::WHITE,
+            }
+        });
+    let flashes = flashes.iter().map(|(transform, flash)| {
+        let position = transform.translation().truncate();
+        GpuLightSource {
+            pose: position.extend(0.0).extend(0.0),
+            shape: Vec4::new(flash.radius, 0.0, 0.0, flash.brightness),
+            spot: position.extend(flash.radius * 0.5).extend(flash.brightness),
+            color: flash.color,
+        }
+    });
     let mut light_source_poses = [Vec4::ZERO; MAX_LIGHT_SOURCES];
     let mut light_source_shapes = [Vec4::ZERO; MAX_LIGHT_SOURCES];
+    let mut tints = LightSourceTints::default();
     let mut light_source_count = 0;
-    let shown = light_sources.iter().filter(|(.., visibility)| **visibility != Visibility::Hidden);
-    for ((transform, light, _), (pose, shape)) in
-        shown.zip(light_source_poses.iter_mut().zip(&mut light_source_shapes))
-    {
-        let direction = light.cone_direction;
-        *pose = transform.translation().truncate().extend(direction.x).extend(direction.y);
-        *shape = Vec4::new(light.pool_radius, light.cone_range, light.cone_half_angle, 0.0);
+    for (index, light) in shown.chain(flashes).take(MAX_LIGHT_SOURCES).enumerate() {
+        light_source_poses[index] = light.pose;
+        light_source_shapes[index] = light.shape;
+        tints.spots[index] = light.spot;
+        tints.colors[index] = light.color.to_vec4();
         light_source_count += 1;
     }
+    frame.light_source_tints = tints;
 
     frame.uniform = LightFieldUniform {
         origin_texel,

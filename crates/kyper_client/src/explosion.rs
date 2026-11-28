@@ -1,31 +1,61 @@
-//! Explosions where ships are destroyed and where the sim's `Explosion`s (mines, seekers) go off:
-//! a bright flash and a spray of glowing shards that fade out. Also the dust puff and debris
-//! where a chip comes off an asteroid, and the flash where a transport warps out at the
-//! arena edge. Presentation only.
+//! Explosions where ships are destroyed and where the sim's `Explosion`s (mines, seekers) go off,
+//! the dust puff and debris where a chip comes off an asteroid, and the flash where a transport
+//! warps out at the arena edge. Presentation only.
+//!
+//! Each blast is three parts:
+//! - a fireball of GPU particles (`bevy_hanabi`) that starts white hot, cools through orange and
+//!   red and turns into dark smoke that drifts and thins out,
+//! - sparks: fast, thin streaks stretched along their velocity, cooling as they slow down,
+//! - a `LightFlash` in the light field, so rocks around the blast light up and cast shadows.
+//!
+//! Chip dust, debris and warp-outs are simple meshes whose glow material fades out (`Fading`).
 //!
 //! Triggered by replicated state (`ShipInactive::Destroyed` being added, `Explosion` and
 //! `WarpOut` entities, an `AsteroidShape` gaining a cut), not by sim messages, which can be
 //! emitted again during a rollback.
 
 use avian2d::prelude::{Position, Rotation, SpatialQuery};
-use bevy::prelude::*;
+use bevy::{
+    asset::RenderAssetUsages,
+    prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+};
+use bevy_hanabi::{Gradient, prelude::*};
 use kyper_sim::geometry::{clip_half_plane, polygon_area, polygon_centroid};
 use kyper_sim::light::blocked_by_occluder;
 use kyper_sim::prelude::*;
+use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
 
-use crate::{GameState, ViewedShip};
-use crate::lighting::{GlowMaterial, LightFieldTextures};
+use crate::lighting::{GlowMaterial, LightFieldTextures, LightFlash};
 use crate::render::{RevealAll, seen_locally};
+use crate::{GameState, ViewedShip};
 
-/// Above the ships and beams, so the flash covers the wreck.
+/// Above the ships and beams, so the fireball covers the wreck.
 const EXPLOSION_Z: f32 = 0.6;
-const FLASH_SECS: f32 = 0.35;
-/// Flash radius of a ship explosion. Sim explosions flash out to their blast radius.
-const SHIP_FLASH_RADIUS: f32 = 3.0;
-const FLASH_COLOR: LinearRgba = LinearRgba::rgb(6.0, 4.0, 2.0);
-const SHARD_SECS: f32 = 1.0;
-const SHARD_COUNT: usize = 12;
-const SHARD_COLOR: LinearRgba = LinearRgba::rgb(5.0, 1.8, 0.5);
+/// Blast radius of a ship explosion. Sim explosions use their own blast radius.
+const SHIP_BLAST_RADIUS: f32 = 3.0;
+
+/// Name of the effect property that scales an effect to its blast radius.
+const RADIUS_PROPERTY: &str = "radius";
+
+const FIRE_PARTICLES: f32 = 72.0;
+const FIRE_LIFETIME_MIN: f32 = 1.4;
+const FIRE_LIFETIME_MAX: f32 = 3.2;
+const SPARK_PARTICLES: f32 = 70.0;
+const SPARK_LIFETIME_MIN: f32 = 0.3;
+const SPARK_LIFETIME_MAX: f32 = 1.1;
+
+/// The flash lights the light field out to this many blast radii.
+const FLASH_REACH: f32 = 2.5;
+const FLASH_BRIGHTNESS: f32 = 5.0;
+const FLASH_SECS: f32 = 0.6;
+/// Warm, against the white of ship lights.
+const FLASH_COLOR: LinearRgba = LinearRgba::rgb(1.6, 0.85, 0.4);
+
+/// Sprites in the puff atlas, along each side.
+const PUFF_GRID: u32 = 2;
+const PUFF_TEXELS: u32 = 128;
+
 /// Dust glows faintly in the dark and brightly where the star or a light reaches it.
 const DUST_COLOR: LinearRgba = LinearRgba::rgb(0.03, 0.028, 0.025);
 const DUST_LIT_COLOR: LinearRgba = LinearRgba::rgb(0.35, 0.32, 0.28);
@@ -41,23 +71,40 @@ const WARP_STREAK_LENGTH: f32 = 45.0;
 const WARP_STREAK_WIDTH: f32 = 4.0;
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<ExplosionAssets>()
+    app.add_plugins(HanabiPlugin)
+        .init_resource::<ExplosionAssets>()
         .add_observer(explode_destroyed_ship)
-        .add_systems(Update, (show_sim_explosions, show_chip_dust, show_warp_outs, fade_explosions, move_shards));
+        .add_systems(
+            Update,
+            (show_sim_explosions, show_chip_dust, show_warp_outs, fade_flashes, expire_effects, fade_meshes, move_shards),
+        );
 }
 
 #[derive(Resource)]
 struct ExplosionAssets {
-    flash: Handle<Mesh>,
+    fire: Handle<EffectAsset>,
+    sparks: Handle<EffectAsset>,
+    /// Soft, noisy puffs the fireball particles are drawn with.
+    puffs: Handle<Image>,
+    /// Chip dust and the warp flash.
+    disc: Handle<Mesh>,
+    /// Chip debris.
     shard: Handle<Mesh>,
+    /// The warp streak.
     streak: Handle<Mesh>,
 }
 
 impl FromWorld for ExplosionAssets {
     fn from_world(world: &mut World) -> Self {
+        let puffs = world.resource_mut::<Assets<Image>>().add(puff_atlas());
+        let mut effects = world.resource_mut::<Assets<EffectAsset>>();
+        let (fire, sparks) = (effects.add(fire_effect()), effects.add(spark_effect()));
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
         Self {
-            flash: meshes.add(Circle::new(1.0).mesh().resolution(32)),
+            fire,
+            sparks,
+            puffs,
+            disc: meshes.add(Circle::new(1.0).mesh().resolution(32)),
             shard: meshes.add(Triangle2d::new(Vec2::new(0.0, 0.4), Vec2::new(-0.1, -0.3), Vec2::new(0.1, -0.3))),
             // Unit length from its base, which sits at the origin; tapering to a point.
             streak: meshes.add(Triangle2d::new(Vec2::new(-0.5, 0.0), Vec2::new(0.5, 0.0), Vec2::new(0.0, 1.0))),
@@ -65,14 +112,27 @@ impl FromWorld for ExplosionAssets {
     }
 }
 
-/// Fades its material from `color` to black over `duration`, then despawns. A flash also
-/// grows to its radius meanwhile. Gone with the match at the latest.
+/// Despawns a finished effect once its longest-lived particle is gone. Gone with the match at
+/// the latest.
+#[derive(Component)]
+#[require(DespawnOnExit<GameState> = DespawnOnExit(GameState::Match))]
+struct ExpiresAfter(Timer);
+
+/// Fades a `LightFlash` out from `peak`.
+#[derive(Component)]
+struct FadingFlash {
+    peak: f32,
+    age: f32,
+}
+
+/// Fades its material from `color` to black over `duration`, then despawns. Gone with the
+/// match at the latest.
 #[derive(Component)]
 #[require(DespawnOnExit<GameState> = DespawnOnExit(GameState::Match))]
 struct Fading {
     material: Handle<GlowMaterial>,
     color: LinearRgba,
-    /// Added where light reaches; black for the self-lit explosions.
+    /// Added where light reaches; black for self-lit effects.
     lit_color: LinearRgba,
     age: f32,
     duration: f32,
@@ -80,6 +140,7 @@ struct Fading {
 }
 
 enum FadingKind {
+    /// Grows quickly to `radius` while it fades.
     Flash { radius: f32 },
     Shards,
     Dust { radius: f32 },
@@ -91,7 +152,7 @@ enum FadingKind {
 #[derive(Component)]
 struct Shown;
 
-/// A debris shard flying off, slowing down.
+/// A shard (or dust cloud) drifting off, slowing down.
 #[derive(Component)]
 struct Shard {
     velocity: Vec2,
@@ -105,8 +166,6 @@ fn explode_destroyed_ship(
     add: On<Add<ShipInactive>>,
     ships: Query<(&ShipInactive, &Visibility)>,
     assets: Res<ExplosionAssets>,
-    textures: Res<LightFieldTextures>,
-    mut materials: ResMut<Assets<GlowMaterial>>,
     mut commands: Commands,
 ) {
     let Ok((&inactive, visibility)) = ships.get(add.entity) else {
@@ -120,7 +179,7 @@ fn explode_destroyed_ship(
         return;
     }
     let seed = add.entity.to_bits() as u32;
-    spawn_effect(&mut commands, &assets, &textures, &mut materials, at, SHIP_FLASH_RADIUS, seed);
+    spawn_explosion(&mut commands, &assets, at, SHIP_BLAST_RADIUS, seed);
 }
 
 /// Sim explosions (mines, seekers) once the viewed ship sees them: they light themselves up, so
@@ -130,8 +189,6 @@ fn show_sim_explosions(
     reveal: Res<RevealAll>,
     local: Option<Single<(Entity, &Sight), With<ViewedShip>>>,
     assets: Res<ExplosionAssets>,
-    textures: Res<LightFieldTextures>,
-    mut materials: ResMut<Assets<GlowMaterial>>,
     mut commands: Commands,
 ) {
     let local = local.map(|single| single.into_inner());
@@ -141,7 +198,54 @@ fn show_sim_explosions(
         }
         commands.entity(entity).insert(Shown);
         let seed = entity.to_bits() as u32;
-        spawn_effect(&mut commands, &assets, &textures, &mut materials, position.0, explosion.blast.radius, seed);
+        spawn_explosion(&mut commands, &assets, position.0, explosion.blast.radius, seed);
+    }
+}
+
+fn spawn_explosion(commands: &mut Commands, assets: &ExplosionAssets, at: Vec2, blast_radius: f32, seed: u32) {
+    // Every blast gets its own particle randomness, or all of them would look alike.
+    let seed = seed ^ at.x.to_bits() ^ at.y.to_bits().rotate_left(16);
+    let transform = Transform::from_translation(at.extend(EXPLOSION_Z));
+    let properties = || EffectProperties::default().with_properties([(RADIUS_PROPERTY.to_string(), blast_radius.into())]);
+
+    commands.spawn((
+        Name::new("Explosion fireball"),
+        ParticleEffect { handle: assets.fire.clone(), prng_seed: Some(seed) },
+        properties(),
+        EffectMaterial { images: vec![assets.puffs.clone()] },
+        transform,
+        ExpiresAfter(Timer::from_seconds(FIRE_LIFETIME_MAX, TimerMode::Once)),
+    ));
+    commands.spawn((
+        Name::new("Explosion sparks"),
+        ParticleEffect { handle: assets.sparks.clone(), prng_seed: Some(seed.rotate_left(7)) },
+        properties(),
+        transform,
+        ExpiresAfter(Timer::from_seconds(SPARK_LIFETIME_MAX, TimerMode::Once)),
+    ));
+    commands.spawn((
+        Name::new("Explosion flash"),
+        LightFlash { radius: blast_radius * FLASH_REACH, brightness: FLASH_BRIGHTNESS, color: FLASH_COLOR },
+        FadingFlash { peak: FLASH_BRIGHTNESS, age: 0.0 },
+        transform,
+        ExpiresAfter(Timer::from_seconds(FLASH_SECS, TimerMode::Once)),
+    ));
+}
+
+/// The flash peaks at once and dies away quickly, with a short tail.
+fn fade_flashes(time: Res<Time>, mut flashes: Query<(&mut LightFlash, &mut FadingFlash)>) {
+    for (mut flash, mut fading) in &mut flashes {
+        fading.age += time.delta_secs();
+        let remaining = (1.0 - fading.age / FLASH_SECS).max(0.0);
+        flash.brightness = fading.peak * remaining.powi(3);
+    }
+}
+
+fn expire_effects(time: Res<Time>, mut effects: Query<(Entity, &mut ExpiresAfter)>, mut commands: Commands) {
+    for (entity, mut expires) in &mut effects {
+        if expires.0.tick(time.delta()).is_finished() {
+            commands.entity(entity).despawn();
+        }
     }
 }
 
@@ -161,7 +265,7 @@ fn show_warp_outs(
         commands.spawn((
             Name::new("Warp flash"),
             Fading { material: material.clone(), color: WARP_COLOR, lit_color: LinearRgba::BLACK, age: 0.0, duration: WARP_SECS, kind: FadingKind::Flash { radius: WARP_FLASH_RADIUS } },
-            Mesh3d(assets.flash.clone()),
+            Mesh3d(assets.disc.clone()),
             MeshMaterial3d(material.clone()),
             Transform::from_translation(at).with_scale(Vec3::splat(WARP_FLASH_RADIUS * 0.3)),
         ));
@@ -176,55 +280,167 @@ fn show_warp_outs(
     }
 }
 
-fn spawn_effect(
-    commands: &mut Commands,
-    assets: &ExplosionAssets,
-    textures: &LightFieldTextures,
-    materials: &mut Assets<GlowMaterial>,
-    at: Vec2,
-    flash_radius: f32,
-    seed: u32,
-) {
-    let glow = |color: LinearRgba| GlowMaterial::new(textures, color.into(), Color::BLACK, Color::BLACK);
+/// The fireball: puffs thrown out of the centre that slow down, grow and cool from white hot
+/// to smoke. Drawn premultiplied: while hot their alpha is zero, so they add light like fire;
+/// as they cool their alpha rises, so the smoke darkens what is behind it.
+fn fire_effect() -> EffectAsset {
+    let writer = ExprWriter::new();
+    let radius = writer.add_property(RADIUS_PROPERTY, SHIP_BLAST_RADIUS.into());
+    let radius = writer.prop(radius);
+    let random = || writer.rand(ScalarType::Float);
 
-    let flash_material = materials.add(glow(FLASH_COLOR));
-    commands.spawn((
-        Name::new("Explosion flash"),
-        Fading { material: flash_material.clone(), color: FLASH_COLOR, lit_color: LinearRgba::BLACK, age: 0.0, duration: FLASH_SECS, kind: FadingKind::Flash { radius: flash_radius } },
-        Mesh3d(assets.flash.clone()),
-        MeshMaterial3d(flash_material),
-        Transform::from_translation(at.extend(EXPLOSION_Z)).with_scale(Vec3::splat(flash_radius * 0.3)),
-    ));
+    let init_position = SetPositionSphereModifier {
+        center: writer.lit(Vec3::ZERO).expr(),
+        radius: (radius.clone() * writer.lit(0.15)).expr(),
+        dimension: ShapeDimension::Volume,
+    };
+    let init_velocity = SetVelocitySphereModifier {
+        center: writer.lit(Vec3::ZERO).expr(),
+        speed: (radius.clone() * (writer.lit(0.5) + random() * writer.lit(3.0))).expr(),
+    };
+    // Some puffs start a little cooler, so the fireball isn't one even colour.
+    let init_age = SetAttributeModifier::new(Attribute::AGE, (random() * random() * writer.lit(0.5)).expr());
+    let init_lifetime = SetAttributeModifier::new(
+        Attribute::LIFETIME,
+        (writer.lit(FIRE_LIFETIME_MIN) + random() * writer.lit(FIRE_LIFETIME_MAX - FIRE_LIFETIME_MIN)).expr(),
+    );
+    // F32_0: rotation, F32_1: size at birth, F32_2: spin.
+    let init_rotation = SetAttributeModifier::new(Attribute::F32_0, (random() * writer.lit(std::f32::consts::TAU)).expr());
+    let init_base_size =
+        SetAttributeModifier::new(Attribute::F32_1, (radius * (writer.lit(0.15) + random() * writer.lit(0.3))).expr());
+    let init_spin = SetAttributeModifier::new(Attribute::F32_2, ((random() - writer.lit(0.5)) * writer.lit(1.5)).expr());
+    let init_sprite = SetAttributeModifier::new(
+        Attribute::SPRITE_INDEX,
+        (random() * writer.lit((PUFF_GRID * PUFF_GRID) as f32)).floor().cast(ScalarType::Int).expr(),
+    );
 
-    // The shards share one material, so they fade together.
-    let shard_material = materials.add(glow(SHARD_COLOR));
-    let mut random = xorshift(seed ^ at.x.to_bits() ^ at.y.to_bits().rotate_left(16));
-    commands
-        .spawn((
-            Name::new("Explosion shards"),
-            Fading { material: shard_material.clone(), color: SHARD_COLOR, lit_color: LinearRgba::BLACK, age: 0.0, duration: SHARD_SECS, kind: FadingKind::Shards },
-            Transform::from_translation(at.extend(EXPLOSION_Z)),
-            Visibility::default(),
-        ))
-        .with_children(|parent| {
-            for i in 0..SHARD_COUNT {
-                let angle = (i as f32 + random()) / SHARD_COUNT as f32 * std::f32::consts::TAU;
-                let direction = Vec2::from_angle(angle);
-                parent.spawn((
-                    Shard {
-                        velocity: direction * (8.0 + 12.0 * random()),
-                        spin: (random() - 0.5) * 20.0,
-                    },
-                    Mesh3d(assets.shard.clone()),
-                    MeshMaterial3d(shard_material.clone()),
-                    Transform::from_rotation(Quat::from_rotation_z(angle - std::f32::consts::FRAC_PI_2))
-                        .with_scale(Vec3::splat(0.7 + random())),
-                ));
-            }
-        });
+    // Billows out quickly, then hangs: grows to about twice its size at birth.
+    let progress = writer.attr(Attribute::AGE) / writer.attr(Attribute::LIFETIME);
+    let update_size = SetAttributeModifier::new(
+        Attribute::SIZE,
+        (writer.attr(Attribute::F32_1) * (writer.lit(0.6) + progress.sqrt() * writer.lit(1.6))).expr(),
+    );
+    let update_drag = LinearDragModifier::new(writer.lit(3.5).expr());
+    let rotation = (writer.attr(Attribute::F32_0) + writer.attr(Attribute::F32_2) * writer.attr(Attribute::AGE)).expr();
+
+    // Premultiplied colour: (light added, opacity). HDR values bloom.
+    let cooling = Gradient::new()
+        .with_key(0.0, Vec4::new(5.0, 4.0, 3.0, 0.0))
+        .with_key(0.05, Vec4::new(3.5, 1.8, 0.6, 0.0))
+        .with_key(0.12, Vec4::new(1.4, 0.4, 0.08, 0.05))
+        .with_key(0.2, Vec4::new(0.3, 0.06, 0.015, 0.3))
+        .with_key(0.32, Vec4::new(0.03, 0.02, 0.015, 0.45))
+        .with_key(0.7, Vec4::new(0.015, 0.014, 0.013, 0.25))
+        .with_key(1.0, Vec4::ZERO);
+
+    let mut module = writer.finish();
+    module.add_texture_slot("puffs", SlotDimension::D2);
+
+    EffectAsset::new(256, SpawnerSettings::once(FIRE_PARTICLES.into()), module)
+        .with_name("explosion fireball")
+        .with_alpha_mode(bevy_hanabi::AlphaMode::Premultiply)
+        .init(init_position)
+        .init(init_velocity)
+        .init(init_age)
+        .init(init_lifetime)
+        .init(init_rotation)
+        .init(init_base_size)
+        .init(init_spin)
+        .init(init_sprite)
+        .update(update_size)
+        .update(update_drag)
+        .render(ColorOverLifetimeModifier::new(cooling))
+        .render(ParticleTextureModifier { texture_slot: 0, sample_mapping: ImageSampleMapping::Modulate })
+        .render(FlipbookModifier { sprite_grid_size: UVec2::splat(PUFF_GRID) })
+        .render(OrientModifier::new(OrientMode::ParallelCameraDepthPlane).with_rotation(rotation))
 }
 
-fn fade_explosions(
+/// Sparks: thin streaks flying out fast, stretched along their velocity, so they shorten as
+/// drag slows them down. Added like light.
+fn spark_effect() -> EffectAsset {
+    let writer = ExprWriter::new();
+    let radius = writer.add_property(RADIUS_PROPERTY, SHIP_BLAST_RADIUS.into());
+    let radius = writer.prop(radius);
+    let random = || writer.rand(ScalarType::Float);
+
+    let init_position = SetPositionSphereModifier {
+        center: writer.lit(Vec3::ZERO).expr(),
+        radius: (radius.clone() * writer.lit(0.1)).expr(),
+        dimension: ShapeDimension::Volume,
+    };
+    let init_velocity = SetVelocitySphereModifier {
+        center: writer.lit(Vec3::ZERO).expr(),
+        speed: (radius * (writer.lit(2.0) + random() * random() * writer.lit(8.0))).expr(),
+    };
+    let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
+    let init_lifetime = SetAttributeModifier::new(
+        Attribute::LIFETIME,
+        (writer.lit(SPARK_LIFETIME_MIN) + random() * writer.lit(SPARK_LIFETIME_MAX - SPARK_LIFETIME_MIN)).expr(),
+    );
+    let update_drag = LinearDragModifier::new(writer.lit(3.0).expr());
+    // Length follows speed, as if motion-blurred over a frame or two.
+    let length = writer.attr(Attribute::VELOCITY).length() * writer.lit(0.035) + writer.lit(0.05);
+    let update_size = SetAttributeModifier::new(Attribute::SIZE2, length.vec2(writer.lit(0.06)).expr());
+
+    let cooling = Gradient::new()
+        .with_key(0.0, Vec4::new(24.0, 18.0, 10.0, 1.0))
+        .with_key(0.25, Vec4::new(10.0, 4.0, 1.0, 1.0))
+        .with_key(0.65, Vec4::new(3.0, 0.6, 0.1, 1.0))
+        .with_key(1.0, Vec4::new(0.0, 0.0, 0.0, 0.0));
+
+    EffectAsset::new(256, SpawnerSettings::once(SPARK_PARTICLES.into()), writer.finish())
+        .with_name("explosion sparks")
+        .with_alpha_mode(bevy_hanabi::AlphaMode::Add)
+        .init(init_position)
+        .init(init_velocity)
+        .init(init_age)
+        .init(init_lifetime)
+        .update(update_drag)
+        .update(update_size)
+        .render(ColorOverLifetimeModifier::new(cooling))
+        .render(OrientModifier::new(OrientMode::AlongVelocity))
+}
+
+/// A `PUFF_GRID` × `PUFF_GRID` atlas of soft, ragged puffs, each a radial falloff eaten into
+/// by fractal noise. Premultiplied white: the particle colour tints it.
+fn puff_atlas() -> Image {
+    let size = PUFF_GRID * PUFF_TEXELS;
+    let mut data = vec![0u8; (size * size * 4) as usize];
+    for sprite in 0..PUFF_GRID * PUFF_GRID {
+        let noise = Fbm::<Perlin>::new(sprite).set_octaves(5).set_frequency(3.0);
+        let origin = UVec2::new(sprite % PUFF_GRID, sprite / PUFF_GRID) * PUFF_TEXELS;
+        for y in 0..PUFF_TEXELS {
+            for x in 0..PUFF_TEXELS {
+                // -1..1 across the sprite.
+                let uv = (Vec2::new(x as f32, y as f32) + 0.5) / PUFF_TEXELS as f32 * 2.0 - 1.0;
+                let distance = uv.length();
+                let falloff = (1.0 - distance * distance).max(0.0);
+                let detail = noise.get([uv.x as f64, uv.y as f64]) as f32;
+                let density = smoothstep(0.05, 0.75, falloff + 0.45 * detail - 0.1) * (1.0 - smoothstep(0.8, 1.0, distance));
+                // Darker crevices give the puff some body.
+                let shade = density * (0.75 + 0.25 * detail.clamp(-1.0, 1.0));
+                let texel = origin + UVec2::new(x, y);
+                let index = ((texel.y * size + texel.x) * 4) as usize;
+                let to_byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+                data[index..index + 4].copy_from_slice(&[to_byte(shade), to_byte(shade), to_byte(shade), to_byte(density)]);
+            }
+        }
+    }
+    Image::new(
+        Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
+fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
+    let t = ((value - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn fade_meshes(
     time: Res<Time>,
     mut explosions: Query<(Entity, &mut Fading, &mut Transform)>,
     mut materials: ResMut<Assets<GlowMaterial>>,
@@ -355,7 +571,7 @@ fn spawn_chip_dust(
         Name::new("Chip dust"),
         Fading { material: dust_material.clone(), color: DUST_COLOR, lit_color: DUST_LIT_COLOR, age: 0.0, duration: DUST_SECS, kind: FadingKind::Dust { radius } },
         Shard { velocity: outward * 1.5, spin: 0.0 },
-        Mesh3d(assets.flash.clone()),
+        Mesh3d(assets.disc.clone()),
         MeshMaterial3d(dust_material),
         Transform::from_translation(at).with_scale(Vec3::splat(radius * 0.4)),
     ));

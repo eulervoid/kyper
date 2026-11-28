@@ -14,7 +14,7 @@ struct LightFieldUniform {
     light_source_count: u32,
     // xy = position, zw = cone direction.
     light_source_poses: array<vec4<f32>, 24>,
-    // x = pool radius, y = cone range, z = cone half angle.
+    // x = pool radius, y = cone range, z = cone half angle, w = brightness.
     light_source_shapes: array<vec4<f32>, 24>,
 }
 
@@ -292,6 +292,7 @@ fn light_sources(point: vec2<f32>) -> f32 {
             let emerging = smoothstep(0.0, CONE_EMERGE, distance);
             brightness += CONE_BRIGHTNESS * across * emerging * falloff(distance, cone_range * CONE_FADE_FACTOR);
         }
+        brightness *= shape.w;
         if brightness > 1e-3 && !light_source_blocked(point, -offset / max(distance, 1e-6), distance) {
             total += brightness;
         }

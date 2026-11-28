@@ -8,7 +8,7 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
-use super::{FIELD_SIZE, LightFieldFrame, LightFieldTextures, MAX_LIGHT_SOURCES, update_light_field_frame};
+use super::{FIELD_SIZE, LightFieldFrame, LightFieldTextures, LightSourceTints, MAX_LIGHT_SOURCES, update_light_field_frame};
 
 pub(super) fn plugin(app: &mut App) {
     embedded_asset!(app, "lit_material.wesl");
@@ -17,7 +17,7 @@ pub(super) fn plugin(app: &mut App) {
         MaterialPlugin::<LitMaterial>::default(),
         MaterialPlugin::<GlowMaterial>::default(),
     ))
-    .add_systems(PostUpdate, update_lit_materials.after(update_light_field_frame));
+    .add_systems(PostUpdate, (update_lit_materials, update_glow_materials).after(update_light_field_frame));
 }
 
 fn shader(path: std::path::PathBuf) -> ShaderRef {
@@ -44,10 +44,11 @@ struct LitParams {
     field_size: f32,
     /// `StarShadow` as the shader reads it.
     star_shadow: u32,
-    /// The light sources in the light texture's b channel (xy = position), so surfaces can
-    /// be shaded by which way they face them.
+    /// The light sources in the light texture's b channel, so surfaces can be shaded by
+    /// which way they face them and tinted by their colours (see `LightSourceTints`).
     light_source_count: u32,
-    light_sources: [Vec4; MAX_LIGHT_SOURCES],
+    light_source_spots: [Vec4; MAX_LIGHT_SOURCES],
+    light_source_colors: [Vec4; MAX_LIGHT_SOURCES],
 }
 
 /// How a `LitMaterial` decides whether the star reaches a surface.
@@ -81,7 +82,8 @@ impl LitMaterial {
                 field_size: FIELD_SIZE,
                 star_shadow: star_shadow.shader_value(),
                 light_source_count: 0,
-                light_sources: [Vec4::ZERO; MAX_LIGHT_SOURCES],
+                light_source_spots: [Vec4::ZERO; MAX_LIGHT_SOURCES],
+                light_source_colors: [Vec4::ZERO; MAX_LIGHT_SOURCES],
             },
             light: textures.light.clone(),
         }
@@ -104,13 +106,15 @@ fn update_lit_materials(
 ) {
     let elevation = config.star_elevation;
     let towards_star = (config.star_direction(*tick) * elevation.cos()).extend(elevation.sin());
-    let (light_source_count, light_sources) = (frame.uniform.light_source_count, frame.uniform.light_source_poses);
+    let light_source_count = frame.uniform.light_source_count;
+    let LightSourceTints { spots, colors } = frame.light_source_tints;
     // Only touch the assets when needed: changing them re-uploads their bind groups. Light
     // sources move, so with any on, that is every frame, for the handful of shared materials.
     let up_to_date = |params: &LitParams| {
         params.towards_star == towards_star
             && params.light_source_count == light_source_count
-            && params.light_sources == light_sources
+            && params.light_source_spots == spots
+            && params.light_source_colors == colors
     };
     if materials.iter().all(|(_, material)| up_to_date(&material.params)) {
         return;
@@ -118,7 +122,27 @@ fn update_lit_materials(
     for (_, material) in materials.iter_mut() {
         material.params.towards_star = towards_star;
         material.params.light_source_count = light_source_count;
-        material.params.light_sources = light_sources;
+        material.params.light_source_spots = spots;
+        material.params.light_source_colors = colors;
+    }
+}
+
+/// Keep the glow materials' light-source tints on the light sources traced this frame.
+fn update_glow_materials(frame: Res<LightFieldFrame>, mut materials: ResMut<Assets<GlowMaterial>>) {
+    let light_source_count = frame.uniform.light_source_count;
+    let LightSourceTints { spots, colors } = frame.light_source_tints;
+    let up_to_date = |params: &GlowParams| {
+        params.light_source_count == light_source_count
+            && params.light_source_spots == spots
+            && params.light_source_colors == colors
+    };
+    if materials.iter().all(|(_, material)| up_to_date(&material.params)) {
+        return;
+    }
+    for (_, material) in materials.iter_mut() {
+        material.params.light_source_count = light_source_count;
+        material.params.light_source_spots = spots;
+        material.params.light_source_colors = colors;
     }
 }
 
@@ -141,6 +165,10 @@ struct GlowParams {
     /// Added where light sources (ships, sentries) reach.
     light_source_color: LinearRgba,
     field_size: f32,
+    /// See `LitParams`.
+    light_source_count: u32,
+    light_source_spots: [Vec4; MAX_LIGHT_SOURCES],
+    light_source_colors: [Vec4; MAX_LIGHT_SOURCES],
 }
 
 impl GlowMaterial {
@@ -151,6 +179,9 @@ impl GlowMaterial {
                 star_color: star_color.to_linear(),
                 light_source_color: light_source_color.to_linear(),
                 field_size: FIELD_SIZE,
+                light_source_count: 0,
+                light_source_spots: [Vec4::ZERO; MAX_LIGHT_SOURCES],
+                light_source_colors: [Vec4::ZERO; MAX_LIGHT_SOURCES],
             },
             light: textures.light.clone(),
         }

@@ -80,7 +80,7 @@ impl Default for SentryConfig {
             sweep_rate: 0.6,
             track_rate: 2.5,
             lock_ticks: 48,
-            cooldown_ticks: 20,
+            cooldown_ticks: 32,
             aim_tolerance: 0.05,
             muzzle_offset: 1.0,
         }

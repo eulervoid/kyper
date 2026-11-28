@@ -1,7 +1,7 @@
 //! Canisters: deployable extractors.
 //!
 //! A ship deploys a canister onto the asteroid in front of it. The canister is welded on
-//! with a joint and slowly fills from the asteroid's crystal reserve. Anyone can tow it
+//! ([`crate::weld`]) and slowly fills from the asteroid's crystal reserve. Anyone can tow it
 //! away with the tractor beam: once the pull exceeds the weld strength the joint snaps
 //! and extraction stops. Shooting a canister open spills its contents. Next to a sealed
 //! salvage hatch the deploy button salvages instead (see [`crate::salvage`]).
@@ -19,6 +19,7 @@ use crate::input::{PreviousShipInput, ShipInput};
 use crate::rng::SimRng;
 use crate::salvage::{Derelict, SalvageConfig, sealed_spot_in_range};
 use crate::ship::{Ship, ShipInactive};
+use crate::weld::{Weld, WeldJoint, Welded};
 use crate::{SimSet, SimTick, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -66,19 +67,27 @@ pub struct Canister {
 
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum CanisterState {
-    /// Welded onto an asteroid (by the `joint` entity) and filling up. `strain_ticks`
-    /// counts the ticks in a row the weld has been pulled harder than
-    /// `CanisterConfig::break_force`.
-    Extracting { asteroid: Entity, joint: Entity, strain_ticks: u32 },
+    /// Welded onto an asteroid and filling up from it. `strain_ticks` counts the ticks
+    /// in a row the weld has been pulled harder than `CanisterConfig::break_force`.
+    Extracting { weld: Weld, strain_ticks: u32 },
     /// Free-floating, e.g. after being towed off.
     Loose,
 }
 
 impl MapEntities for Canister {
     fn map_entities<M: EntityMapper>(&mut self, mapper: &mut M) {
-        if let CanisterState::Extracting { asteroid, joint, .. } = &mut self.state {
-            *asteroid = mapper.get_mapped(*asteroid);
-            *joint = mapper.get_mapped(*joint);
+        match &mut self.state {
+            CanisterState::Extracting { weld, .. } => weld.map_entities(mapper),
+            CanisterState::Loose => {}
+        }
+    }
+}
+
+impl Welded for Canister {
+    fn weld(&self) -> Option<&Weld> {
+        match &self.state {
+            CanisterState::Extracting { weld, .. } => Some(weld),
+            CanisterState::Loose => None,
         }
     }
 }
@@ -153,26 +162,14 @@ fn deploy_canisters(
         let canister_position = surface + hit.normal * (config.half_size.y + 0.05);
         let canister_rotation = Rot2::radians(Vec2::Y.angle_to(hit.normal));
 
-        let canister = commands.spawn_empty().id();
-        // Weld frame in the asteroid's space, matching the canister's current pose.
-        let anchor = rock_rotation.inverse() * (canister_position - rock_position.0);
-        let relative = Rot2::radians(canister_rotation.as_radians() - rock_rotation.as_radians());
-        let joint = commands
-            .spawn((
-                Name::new("Canister weld"),
-                DespawnOnExit(MatchState::Running),
-                FixedJoint::new(hit.entity, canister)
-                    .with_local_frame1(Isometry2d::new(anchor, relative)),
-                JointForces::new(),
-                JointCollisionDisabled,
-            ))
-            .id();
-        commands.entity(canister).insert((
+        let weld = Weld::new(
+            hit.entity,
+            Isometry2d::new(rock_position.0, Rot2::from(*rock_rotation)),
+            Isometry2d::new(canister_position, canister_rotation),
+        );
+        commands.spawn((
             Name::new("Canister"),
-            Canister {
-                units: 0.0,
-                state: CanisterState::Extracting { asteroid: hit.entity, joint, strain_ticks: 0 },
-            },
+            Canister { units: 0.0, state: CanisterState::Extracting { weld, strain_ticks: 0 } },
             canister_physics(&config),
             Health::new(config.max_health),
             Position(canister_position),
@@ -183,26 +180,23 @@ fn deploy_canisters(
     }
 }
 
-/// Snap the weld when pulled too hard for too long, or when the asteroid is gone (broken up).
+/// Snap the weld when pulled too hard for too long, or when the asteroid is gone (broken
+/// up). The joint goes with it ([`crate::weld`]).
 fn release_canisters(
-    mut commands: Commands,
     config: Res<CanisterConfig>,
-    mut canisters: Query<&mut Canister>,
+    mut canisters: Query<(&mut Canister, Option<&WeldJoint>)>,
     asteroids: Query<(), With<Asteroid>>,
     joints: Query<&JointForces>,
 ) {
-    for mut canister in &mut canisters {
-        let CanisterState::Extracting { asteroid, joint, strain_ticks } = &mut canister.state else {
+    for (mut canister, joint) in &mut canisters {
+        let CanisterState::Extracting { weld, strain_ticks } = &mut canister.state else {
             continue;
         };
-        let strained = joints
-            .get(*joint)
-            .is_ok_and(|forces| forces.force().length() > config.break_force);
+        let strained = joint
+            .and_then(|joint| joints.get(joint.joint()).ok())
+            .is_some_and(|forces| forces.force().length() > config.break_force);
         *strain_ticks = if strained { *strain_ticks + 1 } else { 0 };
-        if *strain_ticks >= config.break_ticks || !asteroids.contains(*asteroid) {
-            if let Ok(mut joint) = commands.get_entity(*joint) {
-                joint.despawn();
-            }
+        if *strain_ticks >= config.break_ticks || !asteroids.contains(weld.asteroid) {
             canister.state = CanisterState::Loose;
         }
     }
@@ -220,10 +214,10 @@ fn extract(
     }
     let rate = config.extraction_rate * crystal_config.step_secs();
     for mut canister in &mut canisters {
-        let CanisterState::Extracting { asteroid, .. } = canister.state else {
+        let CanisterState::Extracting { weld, .. } = canister.state else {
             continue;
         };
-        let Ok(mut deposit) = deposits.get_mut(asteroid) else {
+        let Ok(mut deposit) = deposits.get_mut(weld.asteroid) else {
             continue;
         };
         let amount = rate
@@ -249,11 +243,6 @@ fn burst_destroyed_canisters(
         let Ok((canister, position, velocity)) = canisters.get(event.entity) else {
             continue;
         };
-        if let CanisterState::Extracting { joint, .. } = canister.state
-            && let Ok(mut joint) = commands.get_entity(joint)
-        {
-            joint.despawn();
-        }
         spawn_crystal_pickups(&mut commands, &mut rng, &pickup_config, &crystal_config, Spill {
             units: canister.units.floor() as u32,
             origin: position.0,

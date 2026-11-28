@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::arena::ArenaConfig;
 use crate::beam::TractorBeam;
-use crate::canister::{Canister, CanisterState};
+use crate::canister::Canister;
 use crate::crystal::{Cargo, CrystalConfig, Spill, spawn_crystal_pickups};
 use crate::pickup::{Pickup, PickupConfig};
 use crate::health::{DamageFactor, Destroyed, Health};
@@ -346,7 +346,7 @@ pub(crate) fn dock_callers(
         }
         let mut load = cargo.units;
         if let TractorBeam::Attached { target, .. } = *beam {
-            let towed = loot_units(&mut commands, target, &canisters, &pickups);
+            let towed = loot_units(target, &canisters, &pickups);
             if towed > 0 {
                 load += towed;
                 commands.entity(target).despawn();
@@ -394,20 +394,13 @@ fn shoot_down_transports(
 }
 
 /// Crystals contained in a canister or crystal pickup (0 for anything else: items don't
-/// bank). Cuts a canister's
-/// weld, since the caller is about to despawn it.
+/// bank).
 fn loot_units(
-    commands: &mut Commands,
     entity: Entity,
     canisters: &Query<&Canister>,
     pickups: &Query<&Pickup>,
 ) -> u32 {
     if let Ok(canister) = canisters.get(entity) {
-        if let CanisterState::Extracting { joint, .. } = canister.state
-            && let Ok(mut joint) = commands.get_entity(joint)
-        {
-            joint.despawn();
-        }
         return canister.units.floor() as u32;
     }
     match pickups.get(entity).cloned() {

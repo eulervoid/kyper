@@ -4,7 +4,6 @@
 //! a broken shield, low hull, a full hold, the ship's state, the evac) lights up. Lives as
 //! long as the match.
 
-use avian2d::prelude::Position;
 use bevy::prelude::*;
 use kyper_sim::{TICK_HZ, prelude::*};
 
@@ -337,27 +336,33 @@ fn flash_shield_bar(
     color.set_if_neq(BackgroundColor(LINE.with_alpha(0.25).mix(&HIGHLIGHT, strength)));
 }
 
+/// How long the HUD says the lane was blocked before it counts down the cooldown.
+const LANE_BLOCKED_SECS: f64 = 2.0;
+
 fn update_hud(
     tick: Res<SimTick>,
     running: Option<Res<RunningMatch>>,
     config: Res<TransportConfig>,
     ship: Option<Single<(Entity, &Cargo, &Banked, &BeaconCharge, Option<&ShipInactive>), With<ViewedShip>>>,
     observers: Query<&Sight, Without<ShipInactive>>,
-    transports: Query<(&Transport, &Position)>,
+    transports: Query<&Transport>,
     mut fields: Query<(&HudField, &mut Text, &mut TextColor, Option<&mut BackgroundColor>)>,
 ) {
     let Some(ship) = ship else { return };
     let (local, cargo, banked, charge, inactive) = *ship;
     let secs = |until: u64| until.saturating_sub(tick.0) as f64 / TICK_HZ;
-    // Ours, unless it is leaving empty: then we can call another one.
-    let own_transport = transports.iter().find(|(transport, _)| {
+    // Ours, unless it is leaving empty or its cooldown is over: then we can call another one.
+    let own_transport = transports.iter().find(|transport| {
         transport.caller == local
             && match transport.state {
-                TransportState::Inbound | TransportState::Waiting { .. } | TransportState::Departing { .. } => true,
+                TransportState::Aborted { .. } => transport.holds_off_caller(*tick),
+                TransportState::WarpingIn { .. } | TransportState::Waiting { .. } | TransportState::Departing { .. } => {
+                    true
+                }
                 TransportState::LeavingEmpty { .. } => false,
             }
     });
-    let enemy_transports = transports.iter().filter(|(transport, _)| transport.caller != local).count();
+    let enemy_transports = transports.iter().filter(|transport| transport.caller != local).count();
 
     let state = match inactive {
         Some(ShipInactive::Destroyed { respawn_tick: Some(respawn_tick), .. }) => {
@@ -365,9 +370,15 @@ fn update_hud(
         }
         Some(ShipInactive::Destroyed { respawn_tick: None, .. }) => "DESTROYED / OUT".to_string(),
         Some(ShipInactive::Aboard) => {
-            let load = match own_transport.map(|(transport, _)| transport.state) {
+            let load = match own_transport.map(|transport| transport.state) {
                 Some(TransportState::Departing { load, .. }) => load,
-                Some(TransportState::Inbound | TransportState::Waiting { .. } | TransportState::LeavingEmpty { .. }) | None => 0,
+                Some(
+                    TransportState::WarpingIn { .. }
+                    | TransportState::Aborted { .. }
+                    | TransportState::Waiting { .. }
+                    | TransportState::LeavingEmpty { .. },
+                )
+                | None => 0,
             };
             format!("ABOARD / {load:03}")
         }
@@ -386,9 +397,16 @@ fn update_hud(
     };
 
     let (evac, evac_highlight) = match own_transport {
-        Some((transport, position)) => {
+        Some(transport) => {
             let text = match transport.state {
-                TransportState::Inbound => format!("INBOUND {:.0} M", position.distance(transport.beacon)),
+                TransportState::WarpingIn { warp_tick, .. } => format!("WARP T-{:.0}S / CLEAR LANE", secs(warp_tick)),
+                // Says why first, then how long until the next call.
+                TransportState::Aborted { retry_tick }
+                    if secs(retry_tick) > config.abort_cooldown_ticks as f64 / TICK_HZ - LANE_BLOCKED_SECS =>
+                {
+                    "LANE BLOCKED".to_string()
+                }
+                TransportState::Aborted { retry_tick } => format!("COOLDOWN T-{:.0}S", secs(retry_tick)),
                 TransportState::Waiting { departs_tick } => format!("WAITING T-{:.0}S", secs(departs_tick)),
                 TransportState::Departing { course: Course::Heading(_), .. } => "DEPARTING".to_string(),
                 TransportState::Departing { course: Course::Holding, .. } => "HOLDING FOR A GAP".to_string(),

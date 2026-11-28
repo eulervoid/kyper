@@ -20,7 +20,8 @@ The first prototype has minimal graphics. It focuses on mechanics, physics and c
 
 ### 2.1 Physics in 2D, rendering in 3D
 - The simulation uses **`avian2d`**. Everything happens in the XY plane.
-- Rendering uses Bevy's **3D renderer**: extruded asteroid polygons, simple ship meshes, 3D lighting. The camera sits above the plane and looks straight down.
+- Rendering uses Bevy's **3D renderer**: extruded asteroid polygons and simple ship meshes. The camera sits above the plane and looks straight down.
+- **Lighting is a custom 2D pass, not Bevy's 3D lights and shadow maps.** The sim's light model is 2D (rocks are prisms of a known height, ship lights sit in the plane), so the renderer ray-traces that same model in a world-aligned light texture. Materials sample the texture by world XY (see §7.4).
 - Visual-only depth effects (particles, mesh height) are allowed but never affect gameplay.
 
 ### 2.2 Netcode-ready architecture (rules from day one)
@@ -173,8 +174,8 @@ Visibility is **gameplay logic computed in the simulation**, not just a renderin
 
 ### 7.2 Shadows
 - The star sits low (20° elevation). Each asteroid has a height (bigger rocks are taller), so its shadow is `height/2 / tan(elevation)` long.
-- A point is in shadow if the ray towards the star hits an asteroid within that rock's shadow length. The renderer draws the same shadows with real shadow maps onto a ground plane, from the same direction, elevation and heights, so what you see is what the game computes.
-- Ship lights: a 6 m pool plus a 28 m headlight cone. Toggle with L or North (Y); they start on. They light anything they reach unblocked, including your own ship, so lights let you see into shadows but make you visible. They are rendered as real point and spot lights with shadows.
+- A point is in shadow if the ray towards the star hits an asteroid within that rock's shadow length. The renderer traces the same rays (§7.4), so what you see is what the game computes.
+- Ship lights: a 6 m pool plus a 28 m headlight cone. Toggle with L or North (Y); they start on. They light anything they reach unblocked, including your own ship, so lights let you see into shadows but make you visible. They are rendered by the same 2D lighting pass (§7.4).
 - A point is **lit** if any light reaches it without being blocked.
 
 ### 7.3 Visibility rule
@@ -185,7 +186,15 @@ Ship B is visible to observer A if any of these holds:
 Actions that reveal you (temporarily or while active): firing, strong thrust, using the tractor beam, and your own lights. Firing, thrust above 80% and the beam each expose the ship for 1 s. Sensor radius: 8 m. Ships and canisters follow the rule; asteroids, crystals and black holes are always visible.
 
 ### 7.4 Rendering
-- Space look: black background, tiny parallax stars, faint nebula noise, and a very faint unlit grid. Four faint additive dust sheets just below the plane catch the star's real shadow maps; lower sheets catch longer shadows, which gives soft, volume-like shadow trails that match the sim's shadow test (§7.2). Ships, pickups and projectiles cast no shadows (they don't in the sim either).
+- Space look: black background, tiny parallax stars, faint nebula noise, and a very faint unlit grid. Lit space shows as a faint dust glow; shadows stay dark. Ships, pickups and projectiles cast no shadows (they don't in the sim either).
+- **2D ray-traced lighting** (replaces the shadow-mapped dust sheets of Milestone 8). Each frame, on the GPU:
+  1. Draw asteroid hulls into a world-aligned **height texture** (each rock's half-height `h/2`). Build a **distance field** from it with the jump-flood algorithm.
+  2. **Star:** each pixel marches towards the star, stepping by the distance field. The ray rises at `tan(elevation)`, and the pixel is in shadow where the height texture is above the ray. This is the sim's shadow test (§7.2), so the hard edge matches gameplay exactly. Sampling the ray at a few heights gives the soft, volume-like shadow trails the dust sheets gave.
+  3. **Ship lights:** pool and headlight cone, marched in the plane. Any rock blocks them, as in the sim.
+  4. The result is a world-aligned light texture. Dust, grid, asteroid and ship materials sample it by world XY, so 3D meshes keep their shape and normals.
+- **Later: radiance cascades.** They add 2D global illumination at a cost independent of the number of lights, so emissive things (beam, projectiles, thrusters, crystals, black holes) light the scene. They reuse the height and distance-field textures.
+- **The sim stays the source of truth.** Penumbrae and bounced light are cosmetic. Hidden objects aren't drawn, so a glow never reveals one. The HUD, not the lighting, tells the player whether their own ship is hidden.
+- Existing Bevy 2D lighting crates (`bevy_light_2d`, `bevy_firefly`, `bevy_lit`, `bevy_magic_light_2d`, `solis_2d`) target Bevy's 2D camera, older Bevy versions and in-plane lights only, so we build our own. `bevy_lit` is a useful reference for distance-field marching.
 - F4 (debug) reveals everything.
 - Ships and objects the local player can't see are not drawn.
 - When networked, the server applies the same rule for interest management (§2.3).
@@ -247,5 +256,6 @@ Open for Milestone 10: pre-spawned predicted projectiles, client-side asteroid s
 - Match velocity with a target body.
 - Light probes (shootable).
 - Ship upgrades (cargo capacity, beam strength, etc.).
+- Radiance-cascade global illumination (§7.4).
 - Better graphics, VFX, audio.
 - Larger player counts and performance profiling.

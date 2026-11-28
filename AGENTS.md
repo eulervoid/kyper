@@ -29,6 +29,8 @@
 - Make an effort to keep tests performant
 - Skip test for parts your changes don't touch on intermediate steps
 - Run the full suite only before a merge or if you made a large refactor
+- Always build, check and test with `--workspace`, never `-p <crate>`; narrow test runs with a name filter instead (`cargo test --workspace beam`)
+  - Cargo resolves features per build, so `-p` compiles a separate copy of Bevy that misses the shared build cache and bloats `target/`
 
 ## Commits
 - Write a short one-line subject; add a body only when the why is not obvious from the diff

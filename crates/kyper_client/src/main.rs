@@ -9,7 +9,13 @@ mod gamepad_mappings;
 mod hud;
 mod input;
 mod lighting;
+mod lobby;
 mod render;
+mod results;
+mod roster;
+mod ui;
+
+use roster::Roster;
 
 fn main() {
     gamepad_mappings::install();
@@ -27,22 +33,65 @@ fn main() {
             &bevy::asset::io::file::FileAssetReader::get_base_path().join("assets/asteroids"),
         ))
         .add_plugins(SimPlugin::default())
-        .insert_resource(AiConfig {
-            count: 3,
-            ..default()
-        })
+        .init_state::<GameState>()
+        .init_resource::<LocalShips>()
         .add_plugins((gamepad_mappings::plugin, input::plugin, camera::plugin, lighting::plugin, render::plugin, explosion::plugin, debug::plugin, hud::plugin))
-        .add_systems(Startup, spawn_local_player)
+        .add_plugins((ui::plugin, lobby::plugin, results::plugin))
+        .add_systems(OnEnter(GameState::Match), start_match)
+        .add_systems(OnExit(MatchState::Running), show_results.run_if(in_state(GameState::Match)))
         .run();
+}
+
+/// The client's screens. The match itself runs in the sim's [`MatchState`]: entering
+/// `Match` starts it, and its end leads to `Results`.
+#[derive(States, Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GameState {
+    #[default]
+    Lobby,
+    Match,
+    Results,
 }
 
 /// Marks ships controlled from this machine.
 #[derive(Component)]
 pub struct LocalShip;
 
-fn spawn_local_player(mut commands: Commands, config: Res<ShipConfig>) {
-    let ship = spawn_ship(&mut commands, &config, Vec2::ZERO);
-    commands.entity(ship).insert(LocalShip);
-    let camera = camera::spawn_follow_camera(&mut commands, ship);
-    input::spawn_local_controller(&mut commands, ship, camera);
+/// The ship the screen follows and shows the HUD and the visibility of: the first
+/// local player's (until split-screen gives each player a view).
+#[derive(Component)]
+pub struct ViewedShip;
+
+/// The local players' ships of the current or last match, in roster order.
+#[derive(Resource, Default)]
+pub struct LocalShips(pub Vec<Entity>);
+
+/// Where local players start, in roster order (inside the asteroid field's clearance).
+const LOCAL_SPAWNS: [Vec2; roster::MAX_LOCAL_PLAYERS] = [Vec2::new(-4.0, 0.0), Vec2::new(4.0, 0.0)];
+
+fn start_match(
+    mut commands: Commands,
+    config: Res<ShipConfig>,
+    roster: Res<Roster>,
+    mut local_ships: ResMut<LocalShips>,
+    mut camera: Single<(Entity, &mut camera::FollowCamera)>,
+    mut next_match: ResMut<NextState<MatchState>>,
+) {
+    next_match.set(MatchState::Running);
+    local_ships.0.clear();
+    let (camera_entity, ref mut follow) = *camera;
+    for (number, (device, spawn)) in roster.local_devices().zip(LOCAL_SPAWNS).enumerate() {
+        let ship = spawn_ship(&mut commands, &config, spawn);
+        commands.entity(ship).insert((LocalShip, Name::new(format!("P{}", number + 1))));
+        if number == 0 {
+            commands.entity(ship).insert(ViewedShip);
+            follow.target = Some(ship);
+        }
+        let controller = input::spawn_local_controller(&mut commands, device, ship, camera_entity);
+        commands.entity(controller).insert(DespawnOnExit(GameState::Match));
+        local_ships.0.push(ship);
+    }
+}
+
+fn show_results(mut next_state: ResMut<NextState<GameState>>) {
+    next_state.set(GameState::Results);
 }

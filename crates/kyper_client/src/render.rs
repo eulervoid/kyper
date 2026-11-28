@@ -33,7 +33,7 @@ const HULL_OUTLINE: [Vec2; 4] = [
 ];
 
 use crate::{
-    LocalShip,
+    LocalShip, ViewedShip,
     lighting::{GlowMaterial, LightFieldTextures, LitMaterial},
 };
 use crate::asteroid_mesh::{self, fragment_mesh};
@@ -194,7 +194,7 @@ fn spawn_grid(
 
 /// Keep the grid around the player, snapped to whole cells so the lines don't swim.
 fn follow_grid(
-    local: Option<Single<&Transform, (With<LocalShip>, Without<ReferenceGrid>)>>,
+    local: Option<Single<&Transform, (With<ViewedShip>, Without<ReferenceGrid>)>>,
     mut grid: Single<&mut Transform, With<ReferenceGrid>>,
 ) {
     let Some(ship) = local else { return };
@@ -338,7 +338,7 @@ fn toggle_reveal_all(keys: Res<ButtonInput<KeyCode>>, mut reveal: ResMut<RevealA
 /// Hide inactive ships, and ships/canisters the local ship can't see.
 fn apply_sight(
     reveal: Res<RevealAll>,
-    local: Option<Single<(Entity, &Sight), With<LocalShip>>>,
+    local: Option<Single<(Entity, &Sight), With<ViewedShip>>>,
     mut observables: Query<(Entity, &mut Visibility, Has<ShipInactive>), With<Observable>>,
 ) {
     let local = local.map(|single| single.into_inner());
@@ -532,7 +532,7 @@ fn draw_transports(
     mut gizmos: Gizmos,
     time: Res<Time>,
     config: Res<TransportConfig>,
-    local: Option<Single<Entity, With<LocalShip>>>,
+    local: Option<Single<Entity, With<ViewedShip>>>,
     transports: Query<(&Transport, &Health, &Transform)>,
 ) {
     let local = local.map(|single| *single);
@@ -573,7 +573,7 @@ fn draw_transports(
 fn draw_evac_pointer(
     mut gizmos: Gizmos,
     config: Res<TransportConfig>,
-    ship: Option<Single<(Entity, &Transform), (With<LocalShip>, Without<ShipInactive>)>>,
+    ship: Option<Single<(Entity, &Transform), (With<ViewedShip>, Without<ShipInactive>)>>,
     transports: Query<(&Transport, &Transform)>,
 ) {
     let Some(ship) = ship else { return };

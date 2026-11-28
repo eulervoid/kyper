@@ -1,0 +1,316 @@
+//! Look and input of the screens around a match (lobby, results), shared with the HUD.
+//!
+//! The look follows the Departure Mono specimen (departuremono.com): the pixel font at
+//! multiples of 11 px, fine 1 px rules, tiny uppercase labels beside large values, and
+//! corner marks as on a technical drawing. Its dark boarding pass is the model for the
+//! panels, which sit over the starfield; sage marks the focus, tan the main action.
+//!
+//! Menus have their own input context, [`MenuController`]: one per local player, bound to
+//! that player's device, so only joined devices navigate. `bevy_input_focus` directional
+//! navigation moves the focus between [`MenuItem`]s; Enter/Space (the `bevy_ui_widgets`
+//! button) or the gamepad's South button activates it. Left/right change a [`Stepper`].
+
+use bevy::{
+    input_focus::{InputFocus, directional_navigation::DirectionalNavigationPlugin, tab_navigation::TabIndex},
+    math::CompassOctant,
+    prelude::*,
+    text::FontSmoothing,
+    ui::{InteractionDisabled, auto_directional_navigation::{AutoDirectionalNavigation, AutoDirectionalNavigator}},
+    ui_widgets::{Activate, Button},
+};
+use bevy_enhanced_input::prelude::*;
+
+use crate::GameState;
+use crate::input::gamepad_filter;
+use crate::roster::{InputDevice, Roster};
+
+/// Text and fine lines.
+pub const PAPER: Color = Color::srgb(0.933, 0.933, 0.933);
+/// Panels; dark text on highlights.
+pub const INK: Color = Color::srgb(0.165, 0.165, 0.165);
+pub const PANEL: Color = Color::srgba(0.165, 0.165, 0.165, 0.92);
+/// Labels and secondary text: the specimen's olive grey.
+pub const DIM: Color = Color::srgb(0.56, 0.56, 0.5);
+pub const RULE: Color = Color::srgba(0.933, 0.933, 0.933, 0.28);
+/// Focus.
+pub const SAGE: Color = Color::srgb(0.725, 0.784, 0.722);
+/// The main action, and the local players.
+pub const TAN: Color = Color::srgb(0.847, 0.784, 0.706);
+
+/// Font sizes: the font is pixel-exact at multiples of 11 px. Everything is small
+/// except titles.
+pub const TEXT: f32 = 11.0;
+pub const TITLE: f32 = 22.0;
+/// Spacing unit.
+pub const GAP: f32 = 11.0;
+
+pub fn plugin(app: &mut App) {
+    app.add_plugins(DirectionalNavigationPlugin)
+        .init_resource::<UiFont>()
+        .add_input_context::<MenuController>()
+        .add_systems(OnEnter(GameState::Lobby), spawn_menu_controllers)
+        .add_systems(OnEnter(GameState::Results), spawn_menu_controllers)
+        .add_systems(
+            Update,
+            spawn_menu_controllers.run_if(in_state(GameState::Lobby)).run_if(resource_changed::<Roster>),
+        )
+        .add_systems(PreUpdate, navigate_menus.after(EnhancedInputSystems::Apply))
+        .add_systems(Update, (focus_default_item, highlight_menu_items).chain());
+}
+
+/// Departure Mono, the game's only typeface.
+#[derive(Resource)]
+pub struct UiFont(Handle<Font>);
+
+impl FromWorld for UiFont {
+    fn from_world(world: &mut World) -> Self {
+        Self(world.resource::<AssetServer>().load("fonts/DepartureMono-Regular.otf"))
+    }
+}
+
+impl UiFont {
+    /// Crisp pixels: sizes should be multiples of [`TEXT`].
+    pub fn at(&self, size: f32) -> TextFont {
+        TextFont {
+            font: self.0.clone().into(),
+            font_size: FontSize::Px(size),
+            font_smoothing: FontSmoothing::None,
+            ..default()
+        }
+    }
+
+    pub fn text(&self, text: impl Into<String>, size: f32, color: Color) -> impl Bundle {
+        (Text::new(text), self.at(size), TextColor(color))
+    }
+
+    /// A small uppercase caption, marked like the specimen's notes.
+    pub fn label(&self, text: &str) -> impl Bundle {
+        self.text(format!("░ {}", text.to_uppercase()), TEXT, DIM)
+    }
+}
+
+/// A full-screen layer that centres its content.
+pub fn screen() -> impl Bundle {
+    Node {
+        width: percent(100),
+        height: percent(100),
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        ..default()
+    }
+}
+
+/// A dark panel with a hairline border and `+` marks at its corners.
+pub fn panel(font: &UiFont, width: f32) -> impl Bundle {
+    let mark = |left: bool, top: bool| {
+        (
+            Node {
+                position_type: PositionType::Absolute,
+                left: if left { px(-4) } else { auto() },
+                right: if left { auto() } else { px(-4) },
+                top: if top { px(-6) } else { auto() },
+                bottom: if top { auto() } else { px(-6) },
+                ..default()
+            },
+            font.text("+", TEXT, PAPER),
+        )
+    };
+    (
+        Node {
+            width: px(width),
+            flex_direction: FlexDirection::Column,
+            padding: UiRect::all(px(GAP * 1.5)),
+            row_gap: px(GAP),
+            border: UiRect::all(px(1)),
+            ..default()
+        },
+        BackgroundColor(PANEL),
+        BorderColor::all(RULE),
+        children![mark(true, true), mark(false, true), mark(true, false), mark(false, false)],
+    )
+}
+
+/// A 1 px horizontal rule.
+pub fn rule() -> impl Bundle {
+    (Node { height: px(1), ..default() }, BackgroundColor(RULE))
+}
+
+/// Something the menu focus can land on: a `bevy_ui_widgets` button that directional
+/// navigation reaches.
+#[derive(Component, Default)]
+#[require(Button, AutoDirectionalNavigation, TabIndex(0))]
+pub struct MenuItem;
+
+/// Where the focus goes when nothing is focused, e.g. when a screen opens.
+#[derive(Component)]
+pub struct DefaultFocus;
+
+/// A menu item whose value left/right change (it receives [`Step`]); activating it
+/// steps forward.
+#[derive(Component)]
+pub struct Stepper;
+
+/// Change a [`Stepper`]'s value by `by` steps.
+#[derive(EntityEvent, Debug, Clone, Copy)]
+pub struct Step {
+    pub entity: Entity,
+    pub by: i32,
+}
+
+/// A bordered menu button with a centred caption.
+pub fn menu_button(font: &UiFont, caption: &str) -> impl Bundle {
+    (
+        MenuItem,
+        Node {
+            padding: UiRect::axes(px(GAP), px(4)),
+            border: UiRect::all(px(1)),
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+        BorderColor::all(PAPER),
+        children![font.text(caption.to_uppercase(), TEXT, PAPER)],
+    )
+}
+
+/// Menu input of one local player.
+#[derive(Component, Default, Clone)]
+pub struct MenuController;
+
+/// Move the focus; left/right on a [`Stepper`] change its value.
+#[derive(InputAction)]
+#[action_output(Vec2)]
+struct Navigate;
+
+/// Activate the focused item (gamepads; the keyboard goes through the button widget).
+#[derive(InputAction)]
+#[action_output(bool)]
+struct Confirm;
+
+/// One menu controller per local player, on their device. Despawned during the match,
+/// where the ship controllers take over.
+fn spawn_menu_controllers(mut commands: Commands, roster: Res<Roster>, existing: Query<Entity, With<MenuController>>) {
+    for controller in &existing {
+        commands.entity(controller).despawn();
+    }
+    for device in roster.local_devices() {
+        commands
+            .spawn_scene(bsn! {
+                MenuController
+                Actions<MenuController> [
+                    Action::<Navigate>::new()
+                    DeadZone
+                    // Repeats while held, after a pause.
+                    ~Pulse::new(0.15).with_initial_delay(0.4)
+                    Bindings [
+                        {preset::cardinal::arrows()}
+                        --
+                        {preset::cardinal::wasd_keys()}
+                        --
+                        {preset::cardinal::dpad()}
+                        --
+                        {preset::axial::left_stick()}
+                    ]
+                    --
+                    Action::<Confirm>::new()
+                    ~Press::default()
+                    Bindings [ Binding(GamepadButton::South) ]
+                ]
+            })
+            .insert((device, gamepad_filter(device), DespawnOnEnter(GameState::Match)));
+    }
+}
+
+fn navigate_menus(
+    mut commands: Commands,
+    controllers: Query<&Actions<MenuController>>,
+    navigate: Query<(&Action<Navigate>, &TriggerState)>,
+    confirm: Query<&TriggerState, With<Action<Confirm>>>,
+    steppers: Query<(), With<Stepper>>,
+    mut navigator: AutoDirectionalNavigator,
+) {
+    for actions in &controllers {
+        let direction = actions
+            .iter()
+            .filter_map(|action| navigate.get(action).ok())
+            .find(|(_, state)| **state == TriggerState::Fired)
+            .and_then(|(value, _)| Dir2::new(**value).ok());
+        let confirmed = actions
+            .iter()
+            .any(|action| confirm.get(action).is_ok_and(|state| *state == TriggerState::Fired));
+        let focus = navigator.input_focus();
+
+        if let Some(direction) = direction {
+            let octant = CompassOctant::from(direction);
+            match (focus, octant) {
+                (Some(stepper), CompassOctant::East | CompassOctant::West) if steppers.contains(stepper) => {
+                    let by = if octant == CompassOctant::East { 1 } else { -1 };
+                    commands.trigger(Step { entity: stepper, by });
+                }
+                // No neighbour that way: stay put.
+                _ => _ = navigator.navigate(octant),
+            }
+        }
+        if confirmed && let Some(focused) = focus {
+            commands.trigger(Activate { entity: focused });
+        }
+    }
+}
+
+/// Steppers step forward when activated (clicked, or confirmed on).
+pub fn step_on_activate(activate: On<Activate>, mut commands: Commands) {
+    commands.trigger(Step { entity: activate.entity, by: 1 });
+}
+
+/// Focus the screen's [`DefaultFocus`] item whenever the focus is lost, once a local
+/// player can navigate.
+fn focus_default_item(
+    mut focus: ResMut<InputFocus>,
+    items: Query<(), With<MenuItem>>,
+    default: Query<Entity, (With<DefaultFocus>, Without<InteractionDisabled>)>,
+    controllers: Query<(), With<MenuController>>,
+) {
+    let focused_item = focus.get().is_some_and(|entity| items.contains(entity));
+    if focused_item || controllers.is_empty() {
+        return;
+    }
+    if let Some(item) = default.iter().next() {
+        focus.set(item, bevy::input_focus::FocusCause::Navigated);
+    }
+}
+
+/// Focused items are filled sage with dark text; disabled ones are dimmed.
+fn highlight_menu_items(
+    focus: Res<InputFocus>,
+    mut items: Query<(Entity, &mut BackgroundColor, &mut BorderColor, &Children, Has<InteractionDisabled>), With<MenuItem>>,
+    mut texts: Query<&mut TextColor>,
+) {
+    for (item, mut background, mut border, children, disabled) in &mut items {
+        let focused = focus.get() == Some(item);
+        let (fill, line, text) = match (focused, disabled) {
+            (_, true) => (Color::NONE, RULE, DIM),
+            (true, false) => (SAGE, SAGE, INK),
+            (false, false) => (Color::NONE, PAPER, PAPER),
+        };
+        background.set_if_neq(BackgroundColor(fill));
+        border.set_if_neq(BorderColor::all(line));
+        for child in children {
+            if let Ok(mut color) = texts.get_mut(*child) {
+                color.set_if_neq(TextColor(text));
+            }
+        }
+    }
+}
+
+/// Seconds as `MM:SS`.
+pub fn clock(secs: f64) -> String {
+    let secs = secs.max(0.0).ceil() as u64;
+    format!("{:02}:{:02}", secs / 60, secs % 60)
+}
+
+/// What a device is called in menus.
+pub fn device_name(device: InputDevice) -> &'static str {
+    match device {
+        InputDevice::KeyboardMouse => "KEYBOARD + MOUSE",
+        InputDevice::Gamepad(_) => "GAMEPAD",
+    }
+}

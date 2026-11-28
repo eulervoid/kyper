@@ -11,6 +11,7 @@ use crate::light::{Exposure, Observable, Sight};
 use crate::canister::CanisterDeployer;
 use crate::crystal::Cargo;
 use crate::weapon::Gun;
+use crate::match_loop::{DeathRule, MatchState, MatchSettings};
 use crate::{SimSet, SimTick, arena::ArenaConfig};
 
 /// A player- or AI-controlled ship. Local forward is `+Y`.
@@ -19,6 +20,7 @@ use crate::{SimSet, SimTick, arena::ArenaConfig};
 /// faces the aim.
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
+#[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 #[require(ShipInput, PreviousShipInput, Turret, Gun, TractorBeam, Cargo, Banked, BeaconCharge, CanisterDeployer, Observable, Exposure, Sight)]
 pub struct Ship;
 
@@ -42,23 +44,35 @@ impl Turret {
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub enum ShipInactive {
-    Destroyed { at: Vec2, respawn_tick: u64 },
+    /// `respawn_tick` is `None` with permadeath: out until the next match.
+    Destroyed { at: Vec2, respawn_tick: Option<u64> },
     /// Docked with its transport, which is on its way out of the arena. The run ends
     /// with [`ShipInactive::Extracted`] once it leaves, or [`ShipInactive::Destroyed`] if
     /// it is shot down first.
     Aboard,
     /// Ended the run by leaving on a transport, banking `banked` units.
-    Extracted { banked: u32, respawn_tick: u64 },
+    Extracted { banked: u32, respawn_tick: Option<u64> },
 }
 
 impl ShipInactive {
-    /// When the ship starts its next run; `None` while that isn't decided yet.
+    /// When the ship starts its next run; `None` while that isn't decided yet, or if it
+    /// never does.
     pub fn respawn_tick(&self) -> Option<u64> {
         match *self {
             ShipInactive::Destroyed { respawn_tick, .. } | ShipInactive::Extracted { respawn_tick, .. } => {
-                Some(respawn_tick)
+                respawn_tick
             }
             ShipInactive::Aboard => None,
+        }
+    }
+
+    /// Out until the next match (permadeath).
+    pub fn is_out_for_good(&self) -> bool {
+        match *self {
+            ShipInactive::Destroyed { respawn_tick, .. } | ShipInactive::Extracted { respawn_tick, .. } => {
+                respawn_tick.is_none()
+            }
+            ShipInactive::Aboard => false,
         }
     }
 }
@@ -109,6 +123,16 @@ impl Default for ShipConfig {
             respawn_ticks: 192,
             impact_threshold: 6.0,
             impact_damage: 1.5,
+        }
+    }
+}
+
+impl ShipConfig {
+    /// When a ship whose run ends at `tick` comes back, if it does.
+    pub fn respawn_tick(&self, tick: u64, death_rule: DeathRule) -> Option<u64> {
+        match death_rule {
+            DeathRule::Respawn => Some(tick + self.respawn_ticks as u64),
+            DeathRule::Permadeath => None,
         }
     }
 }
@@ -253,6 +277,7 @@ fn destroy_ships(
     mut destroyed: MessageReader<Destroyed>,
     tick: Res<SimTick>,
     config: Res<ShipConfig>,
+    settings: Res<MatchSettings>,
     mut ships: Query<(&Position, &mut LinearVelocity, &mut AngularVelocity), With<Ship>>,
 ) {
     for event in destroyed.read() {
@@ -263,7 +288,7 @@ fn destroy_ships(
         ang.0 = 0.0;
         commands.entity(event.entity).insert(ShipInactive::Destroyed {
             at: position.0,
-            respawn_tick: tick.0 + config.respawn_ticks as u64,
+            respawn_tick: config.respawn_tick(tick.0, settings.death_rule),
         });
     }
 }

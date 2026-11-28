@@ -8,6 +8,7 @@
 use bevy::prelude::*;
 use kyper_sim::prelude::*;
 
+use crate::GameState;
 use crate::lighting::{GlowMaterial, LightFieldTextures};
 
 /// Above the ships and beams, so the flash covers the wreck.
@@ -42,8 +43,9 @@ impl FromWorld for ExplosionAssets {
 }
 
 /// Fades its material from `color` to black over `duration`, then despawns. A flash also
-/// grows to `FLASH_RADIUS` meanwhile.
+/// grows to `FLASH_RADIUS` meanwhile. Gone with the match at the latest.
 #[derive(Component)]
+#[require(DespawnOnExit<GameState> = DespawnOnExit(GameState::Match))]
 struct Fading {
     material: Handle<GlowMaterial>,
     color: LinearRgba,

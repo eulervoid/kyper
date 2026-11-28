@@ -1,0 +1,177 @@
+//! The match loop: whoever hosts the game (the client's menus, later the server) sets
+//! [`MatchSettings`] and enters [`MatchState::Running`]. The sim then spawns the world,
+//! runs its `FixedUpdate` sets, ends the match when the time is up or every ship is out,
+//! leaves [`MatchResults`] behind and returns to [`MatchState::Idle`]. Every match entity
+//! carries `DespawnOnExit(MatchState::Running)`, so nothing outlives its match.
+
+use std::time::Duration;
+
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::rng::SimRng;
+use crate::ship::{Ship, ShipInactive};
+use crate::transport::Banked;
+use crate::{SimRole, SimSet, SimTick, TICK_HZ, is_authoritative};
+
+/// Whether a match is being played. The sim's gameplay only runs while `Running`.
+#[derive(States, Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MatchState {
+    #[default]
+    Idle,
+    Running,
+}
+
+/// How the next match is played. Built by the lobby; the network will send the same type.
+#[derive(Resource, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[reflect(Resource)]
+pub struct MatchSettings {
+    /// AI ships spawned at the start of the match.
+    pub ai_count: usize,
+    pub duration: Duration,
+    pub death_rule: DeathRule,
+    /// World seed. `None` picks a new random one for every match.
+    pub seed: Option<u64>,
+}
+
+impl Default for MatchSettings {
+    fn default() -> Self {
+        Self {
+            ai_count: 3,
+            duration: Duration::from_secs(5 * 60),
+            death_rule: DeathRule::Respawn,
+            seed: None,
+        }
+    }
+}
+
+/// What happens to a ship whose run ends (destroyed or extracted).
+#[derive(Reflect, Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeathRule {
+    /// Back into the arena after `ShipConfig::respawn_ticks`.
+    #[default]
+    Respawn,
+    /// Out until the next match (classic extraction rules).
+    Permadeath,
+}
+
+/// The match being played. Present only while [`MatchState::Running`].
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunningMatch {
+    /// The seed the world was built from (resolved from `MatchSettings::seed`).
+    pub seed: u64,
+    pub end_tick: u64,
+}
+
+/// Outcome of the last match, written when it ends.
+#[derive(Resource, Debug, Clone, PartialEq)]
+pub struct MatchResults {
+    pub seed: u64,
+    /// Every ship, most banked first.
+    pub ships: Vec<ShipResult>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShipResult {
+    /// The ship's entity during the match (despawned by now; only for telling ships apart).
+    pub ship: Entity,
+    pub name: String,
+    pub banked: u32,
+    pub fate: ShipFate,
+}
+
+/// Where a ship was when the match ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShipFate {
+    /// Left on a transport.
+    Extracted,
+    Destroyed,
+    /// Still in the arena (flying or aboard a transport) when the time ran out.
+    Stranded,
+}
+
+pub(crate) fn plugin(app: &mut App) {
+    app.init_state::<MatchState>()
+        .register_type::<MatchSettings>()
+        .init_resource::<MatchSettings>()
+        .add_systems(
+            OnEnter(MatchState::Running),
+            (
+                begin_match,
+                crate::asteroid::spawn_asteroid_field.run_if(is_authoritative),
+                // After the asteroid field, which the ships keep clear of.
+                crate::ai::spawn_ai_ships.run_if(is_authoritative),
+            )
+                .chain(),
+        )
+        .add_systems(OnExit(MatchState::Running), |mut commands: Commands| {
+            commands.remove_resource::<RunningMatch>();
+        })
+        .add_systems(
+            FixedUpdate,
+            end_match.in_set(SimSet::Gameplay).run_if(is_authoritative),
+        );
+}
+
+/// Reseed the RNG and restart the clock, so the same seed starts the same match.
+fn begin_match(
+    mut commands: Commands,
+    settings: Res<MatchSettings>,
+    role: Res<SimRole>,
+    mut tick: ResMut<SimTick>,
+    mut rng: ResMut<SimRng>,
+) {
+    let seed = settings.seed.unwrap_or_else(rand::random);
+    *rng = SimRng::from_seed(seed);
+    // Networked roles follow the netcode's timeline instead.
+    if !role.is_networked() {
+        *tick = SimTick(0);
+    }
+    let duration_ticks = (settings.duration.as_secs_f64() * TICK_HZ).round() as u64;
+    commands.insert_resource(RunningMatch {
+        seed,
+        end_tick: tick.0.saturating_add(duration_ticks),
+    });
+    commands.remove_resource::<MatchResults>();
+}
+
+/// End the match once the time is up, or early when no ship can play on (with
+/// permadeath, once every ship is destroyed or extracted).
+fn end_match(
+    mut commands: Commands,
+    tick: Res<SimTick>,
+    running: Res<RunningMatch>,
+    results: Option<Res<MatchResults>>,
+    ships: Query<(Entity, &Name, &Banked, Option<&ShipInactive>), With<Ship>>,
+    mut next_state: ResMut<NextState<MatchState>>,
+) {
+    // Already over; the state changes at the next transition.
+    if results.is_some() {
+        return;
+    }
+    let time_up = tick.0 >= running.end_tick;
+    let everyone_out = !ships.is_empty()
+        && ships.iter().all(|(.., inactive)| inactive.is_some_and(ShipInactive::is_out_for_good));
+    if !time_up && !everyone_out {
+        return;
+    }
+    let mut ship_results: Vec<ShipResult> = ships
+        .iter()
+        .map(|(ship, name, banked, inactive)| ShipResult {
+            ship,
+            name: name.to_string(),
+            banked: banked.units,
+            fate: match inactive {
+                Some(ShipInactive::Extracted { .. }) => ShipFate::Extracted,
+                Some(ShipInactive::Destroyed { .. }) => ShipFate::Destroyed,
+                Some(ShipInactive::Aboard) | None => ShipFate::Stranded,
+            },
+        })
+        .collect();
+    ship_results.sort_by(|a, b| b.banked.cmp(&a.banked).then_with(|| a.name.cmp(&b.name)));
+    commands.insert_resource(MatchResults {
+        seed: running.seed,
+        ships: ship_results,
+    });
+    next_state.set(MatchState::Idle);
+}

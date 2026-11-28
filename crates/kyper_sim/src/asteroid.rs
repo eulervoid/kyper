@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
+use crate::match_loop::MatchState;
 use crate::SimSet;
 use crate::arena::ArenaConfig;
 use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
@@ -16,7 +17,7 @@ use crate::rng::SimRng;
 
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
-#[require(CrystalDeposit)]
+#[require(CrystalDeposit, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct Asteroid;
 
 /// What an asteroid is made of. Fragments keep the source of the asteroid they were cut
@@ -157,7 +158,6 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<AsteroidFieldConfig>()
         .init_resource::<AsteroidFieldConfig>()
         .init_resource::<AsteroidModels>()
-        .add_systems(Startup, spawn_asteroid_field)
         .add_systems(FixedUpdate, split_asteroids.in_set(SimSet::Destruction));
 }
 
@@ -206,18 +206,14 @@ pub fn asteroid_physics(outline: &[Vec2], config: &AsteroidFieldConfig) -> impl 
     (RigidBody::Dynamic, collider, ColliderDensity(config.density))
 }
 
-fn spawn_asteroid_field(
+pub(crate) fn spawn_asteroid_field(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     field: Res<AsteroidFieldConfig>,
     models: Res<AsteroidModels>,
     arena: Res<ArenaConfig>,
     crystal_config: Res<CrystalConfig>,
-    role: Res<crate::SimRole>,
 ) {
-    if !role.is_authoritative() {
-        return;
-    }
     let model_ids: Vec<AsteroidModelId> = models.ids().collect();
     let mut placed: Vec<(Vec2, f32)> = Vec::new();
     let mut attempts = 0;

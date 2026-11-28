@@ -20,6 +20,7 @@ use crate::crystal::{Cargo, CrystalConfig, CrystalPickup, Spill, spawn_pickups};
 use crate::health::{DamageFactor, Destroyed, Health};
 use crate::input::ShipInput;
 use crate::light::Exposure;
+use crate::match_loop::{MatchSettings, MatchState};
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipConfig, ShipInactive};
 use crate::{SimRole, SimSet, SimTick, is_authoritative};
@@ -71,7 +72,7 @@ impl Default for TransportConfig {
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[component(map_entities)]
-#[require(DamageFactor)]
+#[require(DamageFactor, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct Transport {
     /// The ship that called it. Only the caller can dock.
     pub caller: Entity,
@@ -225,6 +226,7 @@ fn fly_transports(
     time: Res<Time>,
     config: Res<TransportConfig>,
     ship_config: Res<ShipConfig>,
+    settings: Res<MatchSettings>,
     arena: Res<ArenaConfig>,
     mut transports: Query<
         (Entity, &mut Transport, &Position, &Rotation, &mut LinearVelocity, &mut AngularVelocity, &mut DamageFactor),
@@ -295,7 +297,7 @@ fn fly_transports(
                     banked.units += load;
                     commands.entity(transport.caller).insert(ShipInactive::Extracted {
                         banked: load,
-                        respawn_tick: tick.0 + ship_config.respawn_ticks as u64,
+                        respawn_tick: ship_config.respawn_tick(tick.0, settings.death_rule),
                     });
                 }
                 commands.entity(entity).despawn();
@@ -347,6 +349,7 @@ fn shoot_down_transports(
     mut rng: ResMut<SimRng>,
     crystal_config: Res<CrystalConfig>,
     ship_config: Res<ShipConfig>,
+    settings: Res<MatchSettings>,
     mut destroyed: MessageReader<Destroyed>,
     transports: Query<(&Transport, &Position, &LinearVelocity)>,
 ) {
@@ -364,7 +367,7 @@ fn shoot_down_transports(
                 });
                 commands.entity(transport.caller).insert(ShipInactive::Destroyed {
                     at: position.0,
-                    respawn_tick: tick.0 + ship_config.respawn_ticks as u64,
+                    respawn_tick: ship_config.respawn_tick(tick.0, settings.death_rule),
                 });
             }
             TransportState::Inbound | TransportState::Waiting { .. } | TransportState::LeavingEmpty => {}

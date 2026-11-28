@@ -105,7 +105,7 @@ The input layer is device-agnostic, for example `leafwing-input-manager`. Its ou
 
 ### 3.3 Health & death
 - Ships have health. When a ship is destroyed, **all cargo drops** as physics pickups.
-- Prototype: respawn during the match. A match setting switches to **permadeath** (classic extraction rules: out until the next match).
+- `MatchSettings::death_rule`: **respawn** during the match, or **permadeath** (classic extraction rules: out until the next match, for destroyed and extracted ships alike).
 
 ---
 
@@ -172,7 +172,7 @@ Implemented in `kyper_sim/src/transport.rs`. Replaces the black holes of Milesto
 - **One transport at a time** in the whole arena. While one is out, nobody can call.
 - **Inbound:** the transport appears outside the arena, within about 60° of the beacon's direction from the centre, and flies straight to the beacon at 7 m/s. It is a kinematic body, so it shoves rocks and ships out of the way instead of steering around them.
 - **Waiting:** it waits at the beacon for 10 s. The caller docks by flying within 3 m of its hull. Docking moves the ship's cargo, plus whatever it tows (canister or crystal), aboard. The ship is out of play (`ShipInactive::Aboard`) and rides along.
-- **Departing:** the transport flies straight on, out the far side of the arena. Its load is banked for the caller only once it leaves the arena (`ShipInactive::Extracted`). Banked units count across runs. Permadeath and the match end come in Milestone 10.
+- **Departing:** the transport flies straight on, out the far side of the arena. Its load is banked for the caller only once it leaves the arena (`ShipInactive::Extracted`). Banked units count across runs, until the match ends (§9.2).
 - If the caller dies, or doesn't dock in time, the transport leaves empty.
 - **Interception:** transports are always visible and always vulnerable (800 health), but armoured while moving (they take 25% damage). Waiting at the beacon, they take full damage. Shooting one down while it departs spills its load as pickups and destroys the caller with it.
 - HUD: evac status (ready, calling, inbound, waiting, enemy evac). Arrows next to the ship point to every transport (orange: yours, red: someone else's).
@@ -249,7 +249,7 @@ Actions that reveal you (temporarily or while active): firing, strong thrust, us
 | 7 | **Black holes** ✅ | Open/close schedule, banking, mild gravity, end of run. Since replaced by the evac transport (§6.5). |
 | 8 | **Light & visibility** ✅ | Star (optionally moving), ship lights, shadow polygons, visibility rule, rendering only what the player can see. |
 | 9 | **AI ships** ✅ | Basic behaviour that respects visibility. |
-| 10 | **Match loop & multiplayer** | Match timer and scoring, respawn/permadeath setting, split-screen (max 2 local players), then full lightyear networking with interest management. |
+| 10 | **Match loop & multiplayer** | Match timer and scoring, respawn/permadeath setting, lobby and results screens (§9.2, done), split-screen (max 2 local players), then full lightyear networking with interest management. |
 
 ### 9.1 Milestone 5 results (netcode spike)
 `cargo run -p kyper_net -- report <secs> <latency_ms>` runs a headless server and two scripted clients over UDP on localhost (client 1 grabs, reels in and tows a rock; client 2 flies circles) and compares client positions against the server at the same tick. 20 s runs:
@@ -269,6 +269,18 @@ Findings:
 - Physics enable/disable follows the `ShipInactive` marker (formerly `ShipDestroyed`) through observers, so it stays correct when the netcode adds or removes the marker during replication or rollback.
 
 Open for Milestone 10: pre-spawned predicted projectiles, client-side asteroid splitting (prediction vs. server despawn), damage/destroy messages re-emitted during rollback, `SimRng` use in predicted systems, and a rendered networked client.
+
+### 9.2 Milestone 10: match loop
+
+The sim owns the match (`kyper_sim/src/match_loop.rs`); the client's screens only drive it, so the headless tests and the future server use the same loop.
+
+- **`MatchSettings`** (AI count, duration, `DeathRule`, seed) describes the next match. The lobby builds it; the network will send the same type.
+- **`MatchState { Idle, Running }`** (sim): whoever hosts sets `Running`. On entering, the sim reseeds `SimRng` from the seed (random if unset; the same seed starts the same match), resets `SimTick` (standalone only; networked roles follow the netcode's timeline), and spawns the asteroid field and AI. All `SimSet`s and the tick only run while `Running`. Every match entity carries `DespawnOnExit(MatchState::Running)`, so nothing outlives its match; banked totals live on the ships and go with them.
+- **End:** when the time is up, or early with permadeath once every ship is destroyed or extracted. The sim writes `MatchResults` (per ship: banked, extracted / destroyed / stranded) and returns to `Idle`.
+- **Client:** `GameState { Lobby, Match, Results }`. Entering `Match` starts the sim's match and spawns the local players; the match ending leads to `Results`, and its button back to the `Lobby`, which keeps roster and settings. The camera, starfield and lighting persist; HUD and controllers live as long as the match.
+- **Roster:** `RosterSlot::Local { device }` or `Ai` (later `Remote`). Up to two local players join with a button on their device (Enter/click or South/Start) and leave with Escape/East; AI fills the remaining ships. Each player's input contexts (menu and ship) only listen to their own device.
+- **Menus:** Bevy UI with `bevy_ui_widgets` buttons and `bevy_input_focus` directional navigation, driven by a `MenuController` input context separate from the ship's `PlayerController`. The look follows the Departure Mono specimen: pixel font at multiples of 11 px, hairline rules, small uppercase labels, dark panels over the starfield.
+- Not yet: split-screen rendering (a second local player gets a ship and controls, but the screen follows the first), a pause menu, networked matches.
 
 ### Later / backlog
 - Match velocity with a target body.

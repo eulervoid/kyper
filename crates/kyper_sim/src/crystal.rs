@@ -12,6 +12,7 @@ use bevy::prelude::*;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
+use crate::match_loop::MatchState;
 use crate::asteroid::Asteroid;
 use crate::geometry::polygon_area;
 use crate::health::{Damage, Destroyed};
@@ -146,6 +147,7 @@ impl CrystalDeposit {
 /// A loose crystal chunk floating in space.
 #[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
+#[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct CrystalPickup {
     pub units: u32,
 }

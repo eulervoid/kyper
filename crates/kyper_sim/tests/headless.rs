@@ -151,7 +151,6 @@ fn match_ends_when_the_time_is_up() {
 
 #[test]
 fn permadeath_ends_the_match_once_every_ship_is_out() {
-    use kyper_sim::health::Damage;
     let mut app = match_app(MatchSettings {
         ai_count: 0,
         death_rule: DeathRule::Permadeath,
@@ -170,26 +169,14 @@ fn permadeath_ends_the_match_once_every_ship_is_out() {
     app.world_mut().flush();
     app.update();
 
-    let destroy = |app: &mut App, ship| {
-        app.world_mut().write_message(Damage {
-            target: ship,
-            amount: 1000.0,
-            point: Vec2::ZERO,
-            direction: Vec2::X,
-            source: None,
-        });
-        for _ in 0..3 {
-            app.update();
-        }
-    };
-    destroy(&mut app, ships[0]);
+    destroy_ship(&mut app, ships[0]);
     assert!(matches!(
         app.world().get::<ShipInactive>(ships[0]),
         Some(ShipInactive::Destroyed { respawn_tick: None, .. })
     ));
     assert_eq!(match_state(&app), MatchState::Running, "one ship is still in");
 
-    destroy(&mut app, ships[1]);
+    destroy_ship(&mut app, ships[1]);
     assert_eq!(match_state(&app), MatchState::Idle);
     let results = app.world().resource::<MatchResults>();
     assert!(results.ships.iter().all(|ship| ship.fate == ShipFate::Destroyed));
@@ -263,7 +250,6 @@ fn shooting_damages_and_splits_asteroid() {
 
 #[test]
 fn destroyed_ship_respawns() {
-    use kyper_sim::health::Damage;
     let mut app = empty_app();
     let config = app.world().resource::<ShipConfig>().clone();
     let ship = {
@@ -272,22 +258,37 @@ fn destroyed_ship_respawns() {
     };
     app.world_mut().flush();
     app.update();
-    app.world_mut().write_message(Damage {
-        target: ship,
-        amount: 1000.0,
-        point: Vec2::ZERO,
-        direction: Vec2::X,
-        source: None,
-    });
-    for _ in 0..3 {
-        app.update();
-    }
+    destroy_ship(&mut app, ship);
     assert!(app.world().get::<ShipInactive>(ship).is_some(), "ship should be destroyed");
     for _ in 0..(config.respawn_ticks + 5) {
         app.update();
     }
     assert!(app.world().get::<ShipInactive>(ship).is_none(), "ship should respawn");
     assert_eq!(app.world().get::<Health>(ship).unwrap().current, config.max_health);
+    assert_eq!(shield(&app, ship), config.max_shield);
+}
+
+fn hit(app: &mut App, target: Entity, amount: f32) {
+    app.world_mut().write_message(kyper_sim::health::Damage {
+        target,
+        amount,
+        point: Vec2::ZERO,
+        direction: Vec2::X,
+        source: None,
+    });
+}
+
+/// Two overwhelming hits in one tick: the first breaks the shield, the second the hull.
+fn destroy_ship(app: &mut App, ship: Entity) {
+    hit(app, ship, 1000.0);
+    hit(app, ship, 1000.0);
+    for _ in 0..3 {
+        app.update();
+    }
+}
+
+fn shield(app: &App, ship: Entity) -> f32 {
+    app.world().get::<Shield>(ship).unwrap().charge
 }
 
 fn spawn_test_ship(app: &mut App, position: Vec2) -> Entity {
@@ -419,6 +420,57 @@ fn beam_snaps_under_overload() {
 }
 
 #[test]
+fn shots_drain_the_shield_before_the_hull() {
+    let mut app = empty_app();
+    let shooter = spawn_test_ship(&mut app, Vec2::ZERO);
+    let target = spawn_test_ship(&mut app, Vec2::new(0.0, 10.0));
+    app.update();
+    app.world_mut().entity_mut(shooter).insert(ShipInput { fire: true, ..default() });
+    for _ in 0..64 {
+        app.update();
+    }
+    let config = ShipConfig::default();
+    let charge = shield(&app, target);
+    assert!(charge < config.max_shield, "shots should drain the shield (charge {charge})");
+    assert!(charge > 0.0, "a second of fire shouldn't break it yet");
+    assert_eq!(health(&app, target), config.max_health, "the hull is behind the shield");
+}
+
+/// The hit that breaks the shield is absorbed whole and exposes the ship; after that,
+/// the hull lasts about three gun hits.
+#[test]
+fn breaking_the_shield_is_a_warning_then_the_hull_goes_fast() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    let config = ShipConfig::default();
+    let gun_damage = WeaponConfig::default().damage;
+
+    hit(&mut app, ship, config.max_shield - 1.0);
+    app.update();
+    assert_eq!(shield(&app, ship), 1.0);
+    let tick = app.world().resource::<SimTick>().0;
+    assert!(app.world().get::<Exposure>(ship).unwrap().until_tick <= tick, "not exposed yet");
+
+    hit(&mut app, ship, 50.0);
+    app.update();
+    assert_eq!(shield(&app, ship), 0.0, "the shield breaks");
+    assert_eq!(health(&app, ship), config.max_health, "the breaking hit doesn't carry over");
+    let tick = app.world().resource::<SimTick>().0;
+    assert!(app.world().get::<Exposure>(ship).unwrap().until_tick > tick, "the break exposes the ship");
+
+    for _ in 0..2 {
+        hit(&mut app, ship, gun_damage);
+        app.update();
+    }
+    assert!(app.world().get::<ShipInactive>(ship).is_none(), "two hits on the bare hull aren't fatal");
+    hit(&mut app, ship, gun_damage);
+    app.update();
+    app.update();
+    assert!(app.world().get::<ShipInactive>(ship).is_some(), "the third hit is");
+}
+
+#[test]
 fn ramming_a_rock_hurts_but_touching_does_not() {
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
@@ -430,8 +482,7 @@ fn ramming_a_rock_hurts_but_touching_does_not() {
     for _ in 0..256 {
         app.update();
     }
-    let hp = app.world().get::<Health>(ship).unwrap().current;
-    assert_eq!(hp, 100.0, "slow contact should not hurt");
+    assert_eq!(shield(&app, ship), 100.0, "slow contact should not hurt");
 
     // Back off, then ram it fast.
     app.world_mut().entity_mut(ship).insert((
@@ -441,9 +492,9 @@ fn ramming_a_rock_hurts_but_touching_does_not() {
     for _ in 0..128 {
         app.update();
     }
-    let hp = app.world().get::<Health>(ship).map(|h| h.current).unwrap();
-    let destroyed = app.world().get::<ShipInactive>(ship).is_some();
-    assert!(destroyed || hp < 100.0, "fast impact should hurt (hp {hp})");
+    let charge = shield(&app, ship);
+    assert!(charge < 100.0, "fast impact should hurt the shield (charge {charge})");
+    assert_eq!(health(&app, ship), ShipConfig::default().max_health, "the hull is behind the shield");
 }
 
 // --- Resources -------------------------------------------------------------------------
@@ -525,21 +576,11 @@ fn breaking_an_asteroid_spills_surface_and_inside() {
 
 #[test]
 fn ship_death_drops_cargo() {
-    use kyper_sim::health::Damage;
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     app.update();
     app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 12;
-    app.world_mut().write_message(Damage {
-        target: ship,
-        amount: 1000.0,
-        point: Vec2::ZERO,
-        direction: Vec2::X,
-        source: None,
-    });
-    for _ in 0..3 {
-        app.update();
-    }
+    destroy_ship(&mut app, ship);
     assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, 0);
     assert_eq!(loose_units(&mut app), 12);
 }
@@ -893,9 +934,9 @@ fn ai_attacks_visible_enemies() {
     for _ in 0..64 * 3 {
         app.update();
     }
-    let health = app.world().get::<Health>(enemy).map_or(0.0, |h| h.current);
+    let charge = shield(&app, enemy);
     let destroyed = app.world().get::<ShipInactive>(enemy).is_some();
-    assert!(destroyed || health < 100.0, "AI should shoot the enemy, health {health}");
+    assert!(destroyed || charge < 100.0, "AI should shoot the enemy, shield {charge}");
 }
 
 #[test]
@@ -971,7 +1012,7 @@ fn soak_ai_match() {
 /// `impact_threshold` is harmless, one above it costs at most what its speed allows.
 #[test]
 fn impact_damage_follows_the_velocity_change() {
-    let health_after_hit = |speed: f32| {
+    let shield_after_hit = |speed: f32| {
         let mut app = empty_app();
         let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -6.0));
         spawn_test_asteroid(&mut app, Vec2::new(0.0, 4.0), 4.0);
@@ -980,15 +1021,15 @@ fn impact_damage_follows_the_velocity_change() {
         for _ in 0..192 {
             app.update();
         }
-        app.world().get::<Health>(ship).unwrap().current
+        shield(&app, ship)
     };
     let config = ShipConfig::default();
-    assert_eq!(health_after_hit(4.0), 100.0, "4 m/s is below the threshold");
-    assert_eq!(health_after_hit(5.5), 100.0, "5.5 m/s is below the threshold");
+    assert_eq!(shield_after_hit(4.0), 100.0, "4 m/s is below the threshold");
+    assert_eq!(shield_after_hit(5.5), 100.0, "5.5 m/s is below the threshold");
     let speed = 10.0;
-    let lost = 100.0 - health_after_hit(speed);
+    let lost = 100.0 - shield_after_hit(speed);
     let most = (speed - config.impact_threshold) * config.impact_damage;
-    assert!(lost > 0.5 * most && lost <= most, "10 m/s should cost up to {most} HP, lost {lost}");
+    assert!(lost > 0.5 * most && lost <= most, "10 m/s should cost up to {most} shield, lost {lost}");
 }
 
 // --- Hazards -----------------------------------------------------------------------------
@@ -1022,10 +1063,10 @@ fn mine_hits_the_ship_flying_in_and_rocks_give_cover() {
     assert!(app.world().get_entity(mine).is_err(), "the mine should have gone off");
     let open_velocity = app.world().get::<LinearVelocity>(open).unwrap().0;
     app.update(); // damage is applied the tick after the blast
-    assert!(health(&app, careless) < 60.0, "the ship flying in should be badly hurt: {}", health(&app, careless));
-    assert!(health(&app, open) < 100.0, "the ship in the open should be hurt");
+    assert!(shield(&app, careless) < 60.0, "the ship flying in should be badly hurt: {}", shield(&app, careless));
+    assert!(shield(&app, open) < 100.0, "the ship in the open should be hurt");
     assert!(open_velocity.y < -0.5, "the ship in the open should be pushed away: {open_velocity}");
-    assert_eq!(health(&app, covered), 100.0, "the ship behind the rock should be unharmed");
+    assert_eq!(shield(&app, covered), 100.0, "the ship behind the rock should be unharmed");
     let rock_now = app.world().get::<Health>(rock).map_or(0.0, |h| h.current);
     assert!(rock_now < rock_health, "the rock should take the hit");
 }
@@ -1044,7 +1085,7 @@ fn fast_ship_outruns_a_mine() {
     assert!(armed(&mut app), "the pass should arm the mine");
     run_until(&mut app, 128, |app| app.world().get_entity(mine).is_err());
     app.update();
-    assert_eq!(health(&app, ship), 100.0, "the fast ship should be out of reach");
+    assert_eq!(shield(&app, ship), 100.0, "the fast ship should be out of reach");
 }
 
 /// Shooting a mine sets it off, and its blast sets off the next one.
@@ -1064,7 +1105,7 @@ fn shot_mine_sets_off_its_neighbour() {
         app.update();
     }
     assert!(app.world().get_entity(neighbour).is_err(), "the blast should set off the neighbour");
-    assert_eq!(health(&app, ship), 100.0, "the shooter is out of reach");
+    assert_eq!(shield(&app, ship), 100.0, "the shooter is out of reach");
 }
 
 #[test]

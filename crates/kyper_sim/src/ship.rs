@@ -11,6 +11,7 @@ use crate::light::{Exposure, Observable, Sight};
 use crate::canister::CanisterDeployer;
 use crate::crystal::Cargo;
 use crate::item::{Inventory, ItemUse};
+use crate::salvage::Salvage;
 use crate::weapon::Gun;
 use crate::match_loop::{DeathRule, MatchState, MatchSettings};
 use crate::{SimSet, SimTick, arena::ArenaConfig};
@@ -22,7 +23,7 @@ use crate::{SimSet, SimTick, arena::ArenaConfig};
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
-#[require(ShipInput, PreviousShipInput, Turret, Gun, TractorBeam, Cargo, Inventory, ItemUse, Banked, BeaconCharge, CanisterDeployer, Observable, Exposure, Sight)]
+#[require(ShipInput, PreviousShipInput, Turret, Gun, TractorBeam, Cargo, Inventory, ItemUse, Salvage, Banked, BeaconCharge, CanisterDeployer, Observable, Exposure, Sight)]
 pub struct Ship;
 
 /// The ship's turret, turning independently of the hull towards `ShipInput::aim`. Gun,

@@ -115,7 +115,7 @@ fn quickstart(
     next_state.set(GameState::Match);
 }
 
-/// Items come from salvage later; until then, F6 drops them for testing.
+/// Items come from salvage; F6 drops them right away for testing.
 fn drop_items(
     keys: Res<ButtonInput<KeyCode>>,
     config: Res<PickupConfig>,

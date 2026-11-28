@@ -97,14 +97,15 @@ pub(crate) fn scatter_mines(
     field: Res<AsteroidFieldConfig>,
     asteroids: Query<(&Position, &AsteroidShape)>,
 ) {
-    let spots = hazard_spots(&mut rng, &arena, &field, &asteroids, &[], config.count, config.blast.radius);
+    let spots = hazard_spots(&mut rng, &arena, &field, &asteroids, &[], config.count, config.radius, config.blast.radius);
     for spot in spots {
         commands.spawn(mine_bundle(&config, spot));
     }
 }
 
-/// Up to `count` random spots in the field for hazards, clear of rocks, of the spawn
-/// area, of `taken` and of each other by `spacing`.
+/// Up to `count` random spots in the field for bodies of `radius`, clear of rocks, of the
+/// spawn area, of `taken` and of each other by `spacing`.
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn hazard_spots(
     rng: &mut SimRng,
     arena: &ArenaConfig,
@@ -112,6 +113,7 @@ pub(crate) fn hazard_spots(
     asteroids: &Query<(&Position, &AsteroidShape)>,
     taken: &[Vec2],
     count: usize,
+    radius: f32,
     spacing: f32,
 ) -> Vec<Vec2> {
     // Bounding circles: the outline is centred on the body's position.
@@ -125,10 +127,10 @@ pub(crate) fn hazard_spots(
         attempts += 1;
         let spot = Vec2::from_angle(rng.random_range(0.0..TAU))
             * rng.random_range(0.0..1.0f32).sqrt()
-            * (arena.radius - 5.0);
-        let clear_of_rocks = rocks.iter().all(|&(rock, radius)| rock.distance(spot) > radius + 1.5);
+            * (arena.radius - radius - 5.0);
+        let clear_of_rocks = rocks.iter().all(|&(rock, rock_radius)| rock.distance(spot) > rock_radius + radius + 1.5);
         let clear_of_hazards = taken.iter().chain(&placed).all(|&other| other.distance(spot) > spacing);
-        if spot.length() > field.spawn_clearance && clear_of_rocks && clear_of_hazards {
+        if spot.length() > field.spawn_clearance + radius && clear_of_rocks && clear_of_hazards {
             placed.push(spot);
         }
     }

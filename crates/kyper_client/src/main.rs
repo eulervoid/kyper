@@ -13,6 +13,7 @@ mod lobby;
 mod render;
 mod results;
 mod roster;
+mod salvage;
 mod shield;
 mod ui;
 
@@ -43,7 +44,7 @@ fn main() {
         .init_state::<GameState>()
         .init_resource::<LocalShips>()
         .add_plugins((gamepad_mappings::plugin, input::plugin, camera::plugin, lighting::plugin, render::plugin, explosion::plugin, shield::plugin, debug::plugin, hud::plugin))
-        .add_plugins((ui::plugin, lobby::plugin, results::plugin))
+        .add_plugins((ui::plugin, lobby::plugin, results::plugin, salvage::plugin))
         .add_systems(OnEnter(GameState::Match), start_match)
         .add_systems(OnExit(MatchState::Running), show_results.run_if(in_state(GameState::Match)))
         .run();

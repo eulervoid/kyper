@@ -31,6 +31,7 @@ pub fn build_app(app: &mut App, port: u16) {
     .add_observer(replicate_predicted::<Mine>)
     .add_observer(replicate_predicted::<Seeker>)
     .add_observer(replicate_predicted::<Sentry>)
+    .add_observer(replicate_predicted::<Derelict>)
     .add_observer(replicate_explosion)
     .add_systems(FixedPostUpdate, spike::log_state::<true>.after(PhysicsSystems::Last))
     .add_observer(log_death);

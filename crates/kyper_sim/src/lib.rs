@@ -29,6 +29,7 @@ pub mod match_loop;
 pub mod mine;
 pub mod pickup;
 pub mod rng;
+pub mod salvage;
 pub mod seeker;
 pub mod sentry;
 pub mod ship;
@@ -56,6 +57,7 @@ pub mod prelude {
     pub use crate::mine::{Mine, MineConfig};
     pub use crate::pickup::{Pickup, PickupConfig};
     pub use crate::rng::SimRng;
+    pub use crate::salvage::{Derelict, DerelictKind, Salvage, SalvageConfig, SalvageSpot, SpotState};
     pub use crate::seeker::{Seeker, SeekerConfig};
     pub use crate::sentry::{Sentry, SentryConfig, SentryMode, SentryMount};
     pub use crate::ship::{Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
@@ -188,6 +190,6 @@ impl Plugin for SimPlugin {
             arena::plugin,
             match_loop::plugin,
         ))
-        .add_plugins((item::plugin, pickup::plugin));
+        .add_plugins((item::plugin, pickup::plugin, salvage::plugin));
     }
 }

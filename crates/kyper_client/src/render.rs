@@ -1003,7 +1003,7 @@ fn draw_reference(mut gizmos: Gizmos, arena: Res<ArenaConfig>) {
 
 /// Prism from a convex counter-clockwise polygon, centred on z = 0. Top and sides only
 /// (the bottom is never visible from the top-down camera).
-fn extruded_polygon(outline: &[Vec2], height: f32) -> Mesh {
+pub(crate) fn extruded_polygon(outline: &[Vec2], height: f32) -> Mesh {
     let (top, bottom) = (height * 0.5, -height * 0.5);
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();

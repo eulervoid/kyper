@@ -98,7 +98,7 @@ Dev builds use Bevy's `dynamic_linking` feature.
 | Fire / hold tractor beam | LT | Right mouse |
 | Reel in / out | RB / LB | Mouse wheel or Q / E |
 | Brake | Left stick click or B | Space |
-| Deploy extractor | A | F |
+| Deploy extractor / salvage (hold, at a hatch) | A | F |
 | Call evac transport (hold) | X | X |
 | Use shield charge | D-pad up | 1 |
 | Use repair kit | D-pad down | 2 |
@@ -123,7 +123,7 @@ Implemented in `kyper_sim/src/item.rs`. Consumables a ship carries and uses on a
 - **Using one takes 1 s** (`ItemUse::Using`), during which the ship is exposed (§7.3), like calling the evac. Damage doesn't interrupt it. The item is used up when the use completes, so a ship destroyed mid-use drops it. Using an item that can't help (full shield or full hull) does nothing and costs nothing.
 - Items come as **pickups** (`Pickup::Item`, `kyper_sim/src/pickup.rs`), collected like crystals: fly close or reel them in with the beam. A pickup with no room left stays where it is.
 - Items don't bank at evac: a towed item stays behind, carried ones stay with the ship for its next run. When the ship is destroyed, they **drop as pickups** with its cargo.
-- Items will come from salvaging wrecks and satellites. Until then, F6 (debug) drops one of each next to the ship.
+- Items come from salvaging wrecks and satellites (§6.7). F6 (debug) also drops one of each next to the ship.
 - The HUD shows the carried items and a progress bar while using one.
 - Not yet: AI ships using items.
 
@@ -208,6 +208,18 @@ Things that belong to nobody and threaten every ship. They are physics bodies th
 - Not yet: AI ships avoiding mines, seekers and sentries.
 - Later: volatile rocks.
 
+### 6.7 Salvage
+Implemented in `kyper_sim/src/salvage.rs` (client: `kyper_client/src/salvage.rs`). Old **derelicts** drift through the field: 3 **wrecks** and 6 **satellites** per match, placed when it starts, clear of rocks, the spawn area and the hazards. They don't come back once looted.
+
+- **Wreck:** a large hull (about 11 × 4 m, about 650 kg), so a ship can only just tow it. It has 3–4 hatches (salvage spots) at fixed places on its flanks. **Satellite:** small and light, easy to tow (into a shadow before salvaging, say), with one hatch.
+- Both are `Occluder`s: they block light, sight and blasts and cast star shadows. They can't be destroyed. Like asteroids, they are always visible.
+- **Salvaging:** hold deploy within 3 m of a sealed hatch. Next to one, the button salvages instead of deploying a canister. It takes 2 s on a wreck and 1.5 s on a satellite. The ship must stay in range and slower than 2 m/s relative to the hatch. Leaving, speeding up or releasing cancels, and progress starts over. Holding on after a hatch opens moves on to the next one in range. The ship is exposed while salvaging (§7.3). State: `Salvage::Idle` / `Salvage::Working { body, spot, done_tick }` on the ship.
+- **Loot** is rolled when the match starts and stays hidden: it lives in `DerelictLoot`, which only the server has, so clients can't see into a sealed hatch. A wreck hatch holds a shield charge (40%), a repair kit (25%), 3–8 crystals (30%) or nothing (5%). A satellite holds a shield charge or a repair kit. The odds are in `SalvageConfig`.
+- **Opening** a hatch spends it (`SpotState::Spent`), and its contents drift out towards the ship as ordinary pickups, so anyone close can grab them.
+- **Netcode:** `Derelict` (kind and spot states) and `Salvage` are replicated and predicted; clients rebuild the body from the kind. Only the server spills loot.
+- Client: placeholder extruded hulls. Sealed hatches blink green and spent ones go dark. A ring around the hatch fills while salvaging, and the HUD prompts "HOLD A TO SALVAGE" (F on keyboard).
+- Not yet: glTF models, AI ships salvaging.
+
 ---
 
 ## 7. Light, Shadow & Visibility
@@ -233,7 +245,7 @@ Ship B is visible to observer A if any of these holds (observers are ships and h
 1. B is **lit** by any light **and** A has **line of sight** to B (fog of war: occluders block vision), or
 2. B is within A's small **close-range sensor radius**.
 
-Actions that reveal you (temporarily or while active): firing, strong thrust, using the tractor beam, and your own lights. Holding the beacon exposes the ship while it charges. Firing, thrust above 80%, the beam and a breaking shield (its flash gives you away) each expose the ship for 1 s. Sensor radius: 8 m. Ships, canisters, mines, seekers, sentries and explosions follow the rule (an explosion is lit by its own flash and a working sentry by its searchlight's glow, so line of sight is enough); asteroids, crystals and transports are always visible.
+Actions that reveal you (temporarily or while active): firing, strong thrust, using the tractor beam, and your own lights. Holding the beacon exposes the ship while it charges, and so do using an item and salvaging. Firing, thrust above 80%, the beam and a breaking shield (its flash gives you away) each expose the ship for 1 s. Sensor radius: 8 m. Ships, canisters, mines, seekers, sentries and explosions follow the rule (an explosion is lit by its own flash and a working sentry by its searchlight's glow, so line of sight is enough); asteroids, derelicts (§6.7), crystals and transports are always visible.
 
 ### 7.4 Rendering
 - Space look: black background, tiny parallax stars, faint nebula noise, and a very faint unlit grid. Lit space shows as a faint dust glow; shadows stay dark. Ships, pickups and projectiles cast no shadows (they don't in the sim either).

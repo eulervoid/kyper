@@ -24,7 +24,7 @@ pub struct PickupConfig {
     pub collect_radius: f32,
     pub radius: f32,
     pub density: f32,
-    /// Speed (m/s) at which a destroyed ship's items scatter.
+    /// Speed (m/s) at which items fly off a destroyed ship or out of a salvaged hatch.
     pub drop_speed: f32,
 }
 
@@ -84,15 +84,22 @@ pub fn pickup_physics(config: &PickupConfig) -> impl Bundle + use<> {
     )
 }
 
-fn spawn_item_pickup(
+/// An item flying off from `origin`, which moves at `velocity`. It heads roughly along
+/// `direction`, or anywhere if that is `Vec2::ZERO`.
+pub(crate) fn spawn_item_pickup(
     commands: &mut Commands,
     rng: &mut SimRng,
     config: &PickupConfig,
     kind: ItemKind,
     origin: Vec2,
     velocity: Vec2,
+    direction: Vec2,
 ) {
-    let heading = Vec2::from_angle(rng.random_range(0.0..TAU));
+    let heading = if direction == Vec2::ZERO {
+        Vec2::from_angle(rng.random_range(0.0..TAU))
+    } else {
+        Vec2::from_angle(rng.random_range(-0.6..0.6)).rotate(direction.normalize())
+    };
     let position = origin + heading * rng.random_range(0.0..0.4);
     let speed = config.drop_speed * rng.random_range(0.5..1.0);
     commands.spawn((
@@ -127,7 +134,7 @@ fn drop_loot_of_destroyed_ships(
         });
         cargo.units = 0;
         for kind in inventory.take_all() {
-            spawn_item_pickup(&mut commands, &mut rng, &config, kind, position.0, velocity.0);
+            spawn_item_pickup(&mut commands, &mut rng, &config, kind, position.0, velocity.0, Vec2::ZERO);
         }
     }
 }

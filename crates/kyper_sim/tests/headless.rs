@@ -188,7 +188,7 @@ fn empty_app() -> App {
     app.update(); // starts the match, which spawns the random field
     let field: Vec<Entity> = app
         .world_mut()
-        .query_filtered::<Entity, Or<(With<Asteroid>, With<Mine>, With<Seeker>, With<Sentry>, With<Derelict>, With<avian2d::prelude::FixedJoint>)>>()
+        .query_filtered::<Entity, Or<(With<Asteroid>, With<Mine>, With<Seeker>, With<Sentry>, With<Derelict>, With<Grappler>, With<avian2d::prelude::FixedJoint>)>>()
         .iter(app.world())
         .collect();
     for e in field {
@@ -1361,6 +1361,72 @@ fn seeker_explodes_on_a_rock_in_its_way() {
     let rock_now = app.world().get::<Health>(rock).map_or(0.0, |h| h.current);
     assert!(rock_now < rock_health, "the rock should take the blast");
     assert_eq!(shield(&app, ship), 100.0, "the rock should shield the ship");
+}
+
+fn spawn_test_grappler(app: &mut App, position: Vec2) -> Entity {
+    let config = app.world().resource::<GrapplerConfig>().clone();
+    app.world_mut().spawn(kyper_sim::grappler::grappler_bundle(&config, position)).id()
+}
+
+fn grappler(app: &App, drone: Entity) -> Grappler {
+    *app.world().get::<Grappler>(drone).unwrap()
+}
+
+/// A grappler latches its beam onto a ship it sees. A rock pushed into the line of sight
+/// breaks the beam, and the drone backs off, then comes back for another go.
+#[test]
+fn grappler_latches_onto_a_seen_ship_and_a_rock_breaks_the_beam() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let drone = spawn_test_grappler(&mut app, Vec2::new(0.0, 12.0));
+    let reeling = |app: &mut App| grappler(app, drone) == Grappler::Reeling { target: ship };
+    run_until(&mut app, 32, reeling);
+    assert!(reeling(&mut app), "the grappler should latch on: {:?}", grappler(&app, drone));
+    assert!(
+        matches!(app.world().get::<TractorBeam>(drone), Some(TractorBeam::Attached { target, .. }) if *target == ship),
+        "its beam should hold the ship: {:?}",
+        app.world().get::<TractorBeam>(drone)
+    );
+
+    let between = (pos(&app, ship) + pos(&app, drone)) / 2.0;
+    spawn_test_asteroid(&mut app, between, 0.6);
+    let retreating = |app: &mut App| matches!(grappler(app, drone), Grappler::Retreating { target, .. } if target == ship);
+    run_until(&mut app, 8, retreating);
+    assert!(retreating(&mut app), "the rock should break the beam: {:?}", grappler(&app, drone));
+    assert!(!matches!(app.world().get::<TractorBeam>(drone), Some(TractorBeam::Attached { .. })));
+
+    let retreat_ticks = app.world().resource::<GrapplerConfig>().retreat_ticks;
+    run_until(&mut app, retreat_ticks + 8, |app| !retreating(app));
+    assert!(
+        matches!(grappler(&app, drone), Grappler::Drifting | Grappler::Approaching { .. }),
+        "the grappler should look for a ship again: {:?}",
+        grappler(&app, drone)
+    );
+}
+
+/// Once latched on, a grappler drags a ship that doesn't fight back into the nearest rock.
+#[test]
+fn grappler_drags_a_ship_towards_the_nearest_rock() {
+    let mut app = empty_app();
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(-20.0, 0.0), 2.0);
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let drone = spawn_test_grappler(&mut app, Vec2::new(0.0, 12.0));
+    let start = pos(&app, ship).distance(pos(&app, rock));
+    run_until(&mut app, 256, |app| pos(app, ship).distance(pos(app, rock)) < 5.0);
+    let end = pos(&app, ship).distance(pos(&app, rock));
+    assert!(end < 5.0, "the ship should be dragged to the rock: {start} -> {end}, {:?}", grappler(&app, drone));
+}
+
+/// Two shots bring a grappler down.
+#[test]
+fn shooting_a_grappler_destroys_it() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let drone = spawn_test_grappler(&mut app, Vec2::new(0.0, 25.0));
+    app.update();
+    app.world_mut().entity_mut(ship).insert(ShipInput { fire: true, ..default() });
+    run_until(&mut app, 64, |app| app.world().get_entity(drone).is_err());
+    assert!(app.world().get_entity(drone).is_err(), "the grappler should be shot down");
 }
 
 // --- Items -----------------------------------------------------------------------------

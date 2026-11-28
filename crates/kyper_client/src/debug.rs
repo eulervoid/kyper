@@ -2,13 +2,25 @@
 //! (see `render`), F5: the sim's light test (to check the rendered lighting against it).
 //!
 //! `KYPER_SCREENSHOT=<file.png>` saves a screenshot after a few seconds and exits
-//! (to check visuals without looking at the window).
+//! (to check visuals without looking at the window). `KYPER_SCREENSHOT_SECS` sets the delay.
+//! The camera then renders into an offscreen image instead of the window, so the window
+//! stays black: macOS hands out no frame for an occluded window, and capturing the window
+//! then saves an all-black image.
 //!
 //! `KYPER_QUICKSTART=1` skips the lobby once: the keyboard & mouse joins and the match
 //! starts. `KYPER_QUICKSTART=<secs>` also sets the match length.
 
 use avian2d::prelude::*;
-use bevy::{input::common_conditions::input_toggle_active, prelude::*};
+use bevy::{
+    camera::{ImageRenderTarget, RenderTarget},
+    input::common_conditions::input_toggle_active,
+    prelude::*,
+    render::{
+        render_resource::TextureFormat,
+        view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk},
+    },
+    window::PrimaryWindow,
+};
 use bevy_egui::EguiPlugin;
 use bevy_inspector_egui::quick::{ResourceInspectorPlugin, WorldInspectorPlugin};
 use kyper_sim::{
@@ -44,7 +56,9 @@ pub fn plugin(app: &mut App) {
     .add_systems(Startup, |mut store: ResMut<GizmoConfigStore>| {
         store.config_mut::<PhysicsGizmos>().0.enabled = false;
     })
-    .add_systems(Update, (toggle_physics_gizmos, log_gamepads, screenshot_and_exit))
+    .add_systems(Update, (toggle_physics_gizmos, log_gamepads))
+    .add_systems(PostStartup, render_offscreen_for_screenshot)
+    .add_systems(Update, screenshot_and_exit.run_if(resource_exists::<ScreenshotRequest>))
     .add_systems(OnEnter(GameState::Lobby), quickstart)
     .add_systems(
         Update,
@@ -104,32 +118,62 @@ fn toggle_physics_gizmos(keys: Res<ButtonInput<KeyCode>>, mut store: ResMut<Gizm
     }
 }
 
+/// Set by `KYPER_SCREENSHOT`: where and when to save a screenshot of the camera's view.
+#[derive(Resource)]
+struct ScreenshotRequest {
+    path: String,
+    delay_secs: f32,
+    /// The offscreen image the camera renders into.
+    target: RenderTarget,
+}
+
+/// Points the camera at an offscreen image of the window's size, which renders whether
+/// or not the window is visible.
+fn render_offscreen_for_screenshot(
+    mut commands: Commands,
+    window: Single<&Window, With<PrimaryWindow>>,
+    camera: Single<Entity, With<FollowCamera>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let Ok(path) = std::env::var("KYPER_SCREENSHOT") else {
+        return;
+    };
+    let delay_secs = std::env::var("KYPER_SCREENSHOT_SECS")
+        .ok()
+        .and_then(|secs| secs.parse().ok())
+        .unwrap_or(4.0);
+    let size = window.physical_size();
+    let image = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
+    // The screenshot must name the exact target the camera renders to (scale factor
+    // included), or it captures a texture the camera never draws into.
+    let target = RenderTarget::Image(ImageRenderTarget {
+        handle: images.add(image),
+        scale_factor: window.scale_factor(),
+    });
+    // UI only picks a camera that renders to a window by itself.
+    commands.entity(*camera).insert((target.clone(), IsDefaultUiCamera));
+    commands.insert_resource(ScreenshotRequest { path, delay_secs, target });
+}
+
 fn screenshot_and_exit(
     mut commands: Commands,
+    request: Res<ScreenshotRequest>,
     time: Res<Time<Real>>,
     mut taken: Local<bool>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
-    let Ok(path) = std::env::var("KYPER_SCREENSHOT") else {
-        return;
-    };
-    let secs: f32 = std::env::var("KYPER_SCREENSHOT_SECS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(4.0);
     let elapsed = time.elapsed_secs();
-    if !*taken && elapsed > secs {
+    if !*taken && elapsed > request.delay_secs {
         *taken = true;
         commands
-            .spawn(Screenshot::primary_window())
-            .observe(save_to_disk(path))
+            .spawn(Screenshot(request.target.clone()))
+            .observe(save_to_disk(request.path.clone()))
             .observe(|_: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
                 exit.write(AppExit::Success);
             });
     }
     // Fallback; normally the app exits once the screenshot is saved.
-    if elapsed > secs + 20.0 {
+    if elapsed > request.delay_secs + 20.0 {
         exit.write(AppExit::Success);
     }
 }

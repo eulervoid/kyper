@@ -46,6 +46,7 @@ pub fn plugin(app: &mut App) {
         .add_observer(add_projectile_visuals)
         .add_observer(add_pickup_visuals)
         .add_observer(add_canister_visuals)
+        .add_observer(add_mine_visuals)
         .add_observer(add_transport_visuals)
         .add_systems(
             Startup,
@@ -70,6 +71,7 @@ pub fn plugin(app: &mut App) {
                 draw_beams,
                 draw_crystals,
                 draw_canister_fill,
+                blink_armed_mines,
                 draw_transports,
                 draw_evac_pointer,
             ),
@@ -81,6 +83,8 @@ pub fn plugin(app: &mut App) {
 struct SolidMaterials {
     asteroid: Handle<LitMaterial>,
     canister: Handle<LitMaterial>,
+    mine: Handle<LitMaterial>,
+    mine_light: Handle<StandardMaterial>,
     transport: Handle<LitMaterial>,
     local_ship: ShipMaterials,
     other_ship: ShipMaterials,
@@ -115,6 +119,13 @@ impl FromWorld for SolidMaterials {
         Self {
             asteroid: lit(world, asteroid_mesh::SURFACE_COLOR, LinearRgba::BLACK),
             canister: lit(world, Color::srgb(0.75, 0.7, 0.3), LinearRgba::BLACK),
+            mine: lit(world, Color::srgb(0.35, 0.33, 0.32), LinearRgba::BLACK),
+            mine_light: world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
+                base_color: Color::WHITE,
+                emissive: LinearRgba::rgb(14.0, 1.5, 0.6),
+                unlit: true,
+                ..default()
+            }),
             transport: lit(world, Color::srgb(0.55, 0.58, 0.62), LinearRgba::BLACK),
             local_ship: ship(world, Color::srgb(0.3, 0.8, 1.0)),
             other_ship: ship(world, Color::srgb(1.0, 0.4, 0.3)),
@@ -326,7 +337,18 @@ fn spawn_starfield(
 
 /// Debug: draw everything regardless of what the local ship can see (F4).
 #[derive(Resource, Default)]
-struct RevealAll(bool);
+pub struct RevealAll(bool);
+
+/// Whether the viewed ship (`local`) sees `entity`: itself, anything in its sight, and
+/// everything when revealed or without a viewed ship.
+pub fn seen_locally(reveal: &RevealAll, local: Option<(Entity, &Sight)>, entity: Entity) -> bool {
+    match local {
+        _ if reveal.0 => true,
+        Some((local_ship, _)) if local_ship == entity => true,
+        Some((_, sight)) => sight.visible.contains(&entity),
+        None => true,
+    }
+}
 
 fn toggle_reveal_all(keys: Res<ButtonInput<KeyCode>>, mut reveal: ResMut<RevealAll>) {
     if keys.just_pressed(KeyCode::F4) {
@@ -335,7 +357,7 @@ fn toggle_reveal_all(keys: Res<ButtonInput<KeyCode>>, mut reveal: ResMut<RevealA
     }
 }
 
-/// Hide inactive ships, and ships/canisters the local ship can't see.
+/// Hide inactive ships, and ships, canisters and mines the local ship can't see.
 fn apply_sight(
     reveal: Res<RevealAll>,
     local: Option<Single<(Entity, &Sight), With<ViewedShip>>>,
@@ -343,13 +365,7 @@ fn apply_sight(
 ) {
     let local = local.map(|single| single.into_inner());
     for (entity, mut visibility, inactive) in &mut observables {
-        let seen = match local {
-            _ if reveal.0 => true,
-            Some((local_ship, _)) if local_ship == entity => true,
-            Some((_, sight)) => sight.visible.contains(&entity),
-            None => true,
-        };
-        let shown = seen && !inactive;
+        let shown = seen_locally(&reveal, local, entity) && !inactive;
         visibility.set_if_neq(if shown {
             Visibility::Inherited
         } else {
@@ -439,6 +455,52 @@ fn add_canister_visuals(
         Mesh3d(meshes.add(Cuboid::new(size.x, size.y, 0.8))),
         MeshMaterial3d(materials.canister.clone()),
     ));
+}
+
+/// The warning light on top of a mine, lit while it is armed.
+#[derive(Component)]
+struct MineLight;
+
+/// A faceted ball with a warning light on top. Both stay hidden with the mine itself, so
+/// the light never gives away a mine the local player can't see.
+fn add_mine_visuals(
+    add: On<Add<Mine>>,
+    config: Res<MineConfig>,
+    materials: Res<SolidMaterials>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let body = meshes.add(Sphere::new(config.radius).mesh().ico(1).unwrap());
+    let light = meshes.add(Sphere::new(config.radius * 0.45).mesh().ico(1).unwrap());
+    commands.entity(add.entity).insert((Mesh3d(body), MeshMaterial3d(materials.mine.clone()))).with_child((
+        MineLight,
+        Mesh3d(light),
+        MeshMaterial3d(materials.mine_light.clone()),
+        Transform::from_xyz(0.0, 0.0, config.radius * 0.8),
+        Visibility::Hidden,
+    ));
+}
+
+/// Armed mines blink, faster as they are about to go off.
+fn blink_armed_mines(
+    tick: Res<SimTick>,
+    mines: Query<(&Mine, &Children)>,
+    mut lights: Query<&mut Visibility, With<MineLight>>,
+) {
+    for (mine, children) in &mines {
+        let on = match *mine {
+            Mine::Idle => false,
+            Mine::Armed { detonate_tick } => {
+                let period = if detonate_tick.saturating_sub(tick.0) < 16 { 4 } else { 8 };
+                tick.0 % period < period / 2
+            }
+        };
+        for &child in children {
+            if let Ok(mut visibility) = lights.get_mut(child) {
+                visibility.set_if_neq(if on { Visibility::Inherited } else { Visibility::Hidden });
+            }
+        }
+    }
 }
 
 /// Surface crystals as small diamonds that grow with the amount; whole units are brighter.

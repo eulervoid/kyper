@@ -109,8 +109,10 @@ pub(crate) fn plugin(app: &mut App) {
                 crate::salvage::scatter_derelicts.run_if(is_authoritative),
                 // After the asteroid field, which the ships keep clear of.
                 crate::ai::spawn_ai_ships.run_if(is_authoritative),
-                // Last, so the RNG sequence before it stays the same.
+                // Late, so the RNG sequence before it stays the same.
                 crate::grappler::scatter_grapplers.run_if(is_authoritative),
+                // After the grapplers, which the nests keep clear of.
+                crate::scavenger::place_nests.run_if(is_authoritative),
             )
                 .chain(),
         )

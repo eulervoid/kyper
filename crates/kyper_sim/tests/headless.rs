@@ -188,7 +188,7 @@ fn empty_app() -> App {
     app.update(); // starts the match, which spawns the random field
     let field: Vec<Entity> = app
         .world_mut()
-        .query_filtered::<Entity, Or<(With<Asteroid>, With<Mine>, With<Seeker>, With<Sentry>, With<Derelict>, With<Grappler>)>>()
+        .query_filtered::<Entity, Or<(With<Asteroid>, With<Mine>, With<Seeker>, With<Sentry>, With<Derelict>, With<Grappler>, With<Nest>, With<Scavenger>)>>()
         .iter(app.world())
         .collect();
     for e in field {
@@ -1500,6 +1500,114 @@ fn shooting_a_grappler_destroys_it() {
     app.world_mut().entity_mut(ship).insert(ShipInput { fire: true, ..default() });
     run_until(&mut app, 64, |app| app.world().get_entity(drone).is_err());
     assert!(app.world().get_entity(drone).is_err(), "the grappler should be shot down");
+}
+
+fn spawn_test_nest(app: &mut App, position: Vec2) -> (Entity, Entity) {
+    use kyper_sim::scavenger::{nest_bundle, scavenger_bundle};
+    let config = app.world().resource::<ScavengerConfig>().clone();
+    let nest = app.world_mut().spawn(nest_bundle(&config, position)).id();
+    let drone = app.world_mut().spawn(scavenger_bundle(&config, nest, position + Vec2::new(0.0, 4.0))).id();
+    (nest, drone)
+}
+
+fn task(app: &App, drone: Entity) -> ScavengerTask {
+    app.world().get::<Scavenger>(drone).unwrap().task
+}
+
+fn nest_units(app: &App, nest: Entity) -> u32 {
+    app.world().get::<Nest>(nest).unwrap().units
+}
+
+fn deploy_test_canister(app: &mut App, ship: Entity) -> Entity {
+    app.world_mut().entity_mut(ship).insert(ShipInput { deploy: true, ..default() });
+    app.update();
+    app.world_mut().entity_mut(ship).insert(ShipInput::default());
+    app.update();
+    app.world_mut()
+        .query_filtered::<Entity, With<Canister>>()
+        .single(app.world())
+        .expect("a canister should be deployed")
+}
+
+/// A scavenger pulls a canister left alone on its rock off the weld and tows it home,
+/// where its crystals go into the nest's store.
+#[test]
+fn scavenger_brings_an_unattended_canister_to_its_nest() {
+    let mut app = empty_app();
+    let (nest, drone) = spawn_test_nest(&mut app, Vec2::ZERO);
+    let ship = spawn_test_ship(&mut app, Vec2::new(-25.0, 0.0));
+    spawn_test_asteroid(&mut app, Vec2::new(-25.0, 8.0), 4.0);
+    let canister = deploy_test_canister(&mut app, ship);
+    app.world_mut().get_mut::<Canister>(canister).unwrap().units = 6.0;
+    teleport(&mut app, ship, Vec2::new(0.0, -70.0));
+    let start_units = nest_units(&app, nest);
+
+    run_until(&mut app, 64 * 15, |app| app.world().get_entity(canister).is_err());
+    assert!(
+        app.world().get_entity(canister).is_err(),
+        "the canister should be delivered: {:?} at {}, {:?}",
+        task(&app, drone),
+        pos(&app, canister),
+        app.world().get::<Canister>(canister).map(|canister| canister.state)
+    );
+    assert_eq!(nest_units(&app, nest), start_units + 6);
+    assert_eq!(task(&app, drone), ScavengerTask::Waiting);
+}
+
+/// A ship that beams a scavenger's load makes it let go and keeps the load.
+#[test]
+fn a_ship_beams_the_load_away_from_a_scavenger() {
+    let mut app = empty_app();
+    let (_, drone) = spawn_test_nest(&mut app, Vec2::ZERO);
+    let canister = {
+        use kyper_sim::canister::canister_physics;
+        let config = app.world().resource::<CanisterConfig>().clone();
+        let position = Vec2::new(20.0, 0.0);
+        app.world_mut()
+            .spawn((
+                Canister { units: 4.0, state: CanisterState::Loose },
+                canister_physics(&config),
+                Health::new(config.max_health),
+                avian2d::prelude::Position(position),
+                Transform::from_translation(position.extend(0.0)),
+            ))
+            .id()
+    };
+    let towing = |app: &mut App| task(app, drone) == ScavengerTask::Towing { loot: canister };
+    run_until(&mut app, 64 * 4, towing);
+    assert!(towing(&mut app), "the drone should latch on: {:?}", task(&app, drone));
+
+    let ship_at = pos(&app, canister) + Vec2::new(0.0, -10.0);
+    let ship = spawn_test_ship(&mut app, ship_at);
+    let aim = pos(&app, canister) - ship_at;
+    app.world_mut().entity_mut(ship).insert(ShipInput { beam: true, aim, ..default() });
+    let let_go = |app: &mut App| task(app, drone) != ScavengerTask::Towing { loot: canister };
+    run_until(&mut app, 16, let_go);
+    assert!(
+        matches!(app.world().get::<TractorBeam>(ship), Some(TractorBeam::Attached { target, .. }) if *target == canister),
+        "the ship should hold the canister: {:?}",
+        app.world().get::<TractorBeam>(ship)
+    );
+    for _ in 0..32 {
+        app.update();
+    }
+    assert_eq!(task(&app, drone), ScavengerTask::Waiting, "the drone should let go and leave the canister alone");
+    assert!(!matches!(app.world().get::<TractorBeam>(drone), Some(TractorBeam::Attached { .. })));
+}
+
+/// Shooting a nest open spills its store as pickups.
+#[test]
+fn destroying_a_nest_spills_its_store() {
+    let mut app = empty_app();
+    let (nest, _) = spawn_test_nest(&mut app, Vec2::new(0.0, 30.0));
+    app.world_mut().get_mut::<Nest>(nest).unwrap().units = 17;
+    app.update();
+    hit(&mut app, nest, 1000.0);
+    for _ in 0..2 {
+        app.update();
+    }
+    assert!(app.world().get_entity(nest).is_err(), "the nest should be destroyed");
+    assert_eq!(loose_units(&mut app), 17);
 }
 
 // --- Items -----------------------------------------------------------------------------

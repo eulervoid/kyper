@@ -32,6 +32,7 @@ pub mod mine;
 pub mod pickup;
 pub mod rng;
 pub mod salvage;
+pub mod scavenger;
 pub mod seeker;
 pub mod sentry;
 pub mod ship;
@@ -63,6 +64,7 @@ pub mod prelude {
     pub use crate::pickup::{Pickup, PickupConfig};
     pub use crate::rng::SimRng;
     pub use crate::salvage::{Derelict, DerelictKind, Salvage, SalvageConfig, SalvageSpot, SpotState};
+    pub use crate::scavenger::{Nest, Scavenger, ScavengerConfig, ScavengerTask};
     pub use crate::seeker::{Seeker, SeekerConfig};
     pub use crate::sentry::{Sentry, SentryConfig, SentryMode, SentryMount};
     pub use crate::ship::{Propulsion, Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
@@ -200,7 +202,7 @@ impl Plugin for SimPlugin {
             canister::plugin,
             transport::plugin,
             // Hazards.
-            (mine::plugin, seeker::plugin, sentry::plugin, grappler::plugin, explosion::plugin),
+            (mine::plugin, seeker::plugin, sentry::plugin, grappler::plugin, scavenger::plugin, explosion::plugin),
             light::plugin,
             ai::plugin,
             arena::plugin,

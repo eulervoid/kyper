@@ -23,6 +23,7 @@ pub mod explosion;
 pub mod geometry;
 pub mod health;
 pub mod input;
+pub mod item;
 pub mod light;
 pub mod match_loop;
 pub mod mine;
@@ -47,6 +48,7 @@ pub mod prelude {
     pub use crate::health::{DamageFactor, Health, Shield, ShieldBroken};
     pub use crate::weapon::{Projectile, WeaponConfig};
     pub use crate::input::ShipInput;
+    pub use crate::item::{Inventory, ItemConfig, ItemKind, ItemUse};
     pub use crate::light::{Exposure, LightConfig, Observable, Occluder, Sight};
     pub use crate::match_loop::{DeathRule, MatchResults, MatchSettings, MatchState, RunningMatch, ShipFate, ShipResult};
     pub use crate::mine::{Mine, MineConfig};
@@ -181,6 +183,7 @@ impl Plugin for SimPlugin {
             ai::plugin,
             arena::plugin,
             match_loop::plugin,
-        ));
+        ))
+        .add_plugins(item::plugin);
     }
 }

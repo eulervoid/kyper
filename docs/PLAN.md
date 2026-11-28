@@ -100,6 +100,8 @@ Dev builds use Bevy's `dynamic_linking` feature.
 | Brake | Left stick click or B | Space |
 | Deploy extractor | A | F |
 | Call evac transport (hold) | X | X |
+| Use shield charge | D-pad up | 1 |
+| Use repair kit | D-pad down | 2 |
 
 The input layer is device-agnostic, for example `leafwing-input-manager`. Its output is written into `ShipInput`.
 

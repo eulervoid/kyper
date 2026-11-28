@@ -253,8 +253,9 @@ fn blink_lamps(time: Res<Time>, models: Res<Models>, mut materials: ResMut<Asset
     let seconds = time.elapsed_secs();
     for lamp in models.0.iter().flat_map(|model| &model.lamps) {
         let emissive = lamp.color * lamp.blink.brightness(seconds);
-        if materials.get(&lamp.material).is_some_and(|material| material.emissive() != emissive)
-            && let Some(mut material) = materials.get_mut(&lamp.material)
+        // `AssetMut` only marks the material modified when written to, so reading it costs nothing.
+        if let Some(mut material) = materials.get_mut(&lamp.material)
+            && material.emissive() != emissive
         {
             material.set_emissive(emissive);
         }

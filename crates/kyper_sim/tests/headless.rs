@@ -2615,3 +2615,25 @@ fn client_predicts_without_the_rng() {
     let transports = app.world_mut().query::<&Transport>().iter(app.world()).count();
     assert_eq!(transports, 0, "clients wait for the server's transport");
 }
+
+/// Breaks are the server's, so a client keeps a towed rock its prediction destroyed until
+/// the pieces arrive; its beam lets go of it right away, as the server's does.
+#[test]
+fn client_beam_lets_go_of_a_rock_its_prediction_destroyed() {
+    let mut app = client_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 12.0), 0.6);
+    app.update();
+    app.world_mut().entity_mut(ship).insert(ShipInput { beam: true, aim: Vec2::Y, ..default() });
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(matches!(app.world().get::<TractorBeam>(ship), Some(TractorBeam::Attached { .. })));
+
+    hit(&mut app, rock, 1000.0);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(app.world().get_entity(rock).is_ok(), "the client doesn't break rocks");
+    assert_eq!(app.world().get::<TractorBeam>(ship), Some(&TractorBeam::Broken));
+}

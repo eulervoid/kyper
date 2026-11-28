@@ -91,6 +91,8 @@ impl Plugin for ProtocolPlugin {
                 a.state != b.state || (a.units - b.units).abs() > 0.5
             });
         app.component::<Mine>().replicate().predict();
+        // The target is chosen by the server; steering and fuel are predicted.
+        app.component::<Seeker>().replicate().predict();
         // Spawned and applied by the server only; clients just show it.
         app.component::<Explosion>().replicate();
         // Position, Rotation, LinearVelocity, AngularVelocity: LightyearAvianPlugin.

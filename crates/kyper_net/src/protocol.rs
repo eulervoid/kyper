@@ -108,6 +108,8 @@ impl Plugin for ProtocolPlugin {
         app.component::<Mine>().replicate().predict();
         // The target is chosen by the server; steering and fuel are predicted.
         app.component::<Seeker>().replicate().predict();
+        // The target is chosen by the server; latching, reeling and retreating are predicted.
+        app.component::<Grappler>().replicate().predict();
         // The target is chosen by the server; sweep, aim and shots are predicted.
         app.component::<Sentry>()
             .replicate()

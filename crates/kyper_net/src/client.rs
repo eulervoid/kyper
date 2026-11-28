@@ -11,6 +11,7 @@ use kyper_sim::pickup::pickup_physics;
 use kyper_sim::mine::mine_physics;
 use kyper_sim::salvage::derelict_physics;
 use kyper_sim::seeker::seeker_physics;
+use kyper_sim::grappler::grappler_physics;
 use kyper_sim::sentry::sentry_physics;
 use kyper_sim::ship::ship_physics;
 use kyper_sim::transport::{Transport, transport_physics};
@@ -50,6 +51,7 @@ pub fn build_app(app: &mut App, settings: ClientSettings) {
     .add_observer(mine_blueprint)
     .add_observer(seeker_blueprint)
     .add_observer(sentry_blueprint)
+    .add_observer(grappler_blueprint)
     .add_observer(derelict_blueprint)
     .add_systems(
         FixedPreUpdate,
@@ -206,6 +208,17 @@ fn sentry_blueprint(
 ) {
     if without_body.contains(trigger.entity) {
         commands.entity(trigger.entity).insert(sentry_physics(&config));
+    }
+}
+
+fn grappler_blueprint(
+    trigger: On<Add<Grappler>>,
+    without_body: Query<(), Without<RigidBody>>,
+    config: Res<GrapplerConfig>,
+    mut commands: Commands,
+) {
+    if without_body.contains(trigger.entity) {
+        commands.entity(trigger.entity).insert(grappler_physics(&config));
     }
 }
 

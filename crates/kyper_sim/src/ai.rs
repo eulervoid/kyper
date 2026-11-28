@@ -361,7 +361,7 @@ fn fly_to_goals(
                         }
                         TransportState::Waiting { .. }
                         | TransportState::Departing { .. }
-                        | TransportState::LeavingEmpty => transport.beacon,
+                        | TransportState::LeavingEmpty { .. } => transport.beacon,
                     };
                     next.thrust = seek(here, velocity.0, meeting_point, config.cruise_speed, 6.0);
                     next.aim = next.thrust;

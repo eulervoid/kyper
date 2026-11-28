@@ -354,7 +354,7 @@ fn update_hud(
         transport.caller == local
             && match transport.state {
                 TransportState::Inbound | TransportState::Waiting { .. } | TransportState::Departing { .. } => true,
-                TransportState::LeavingEmpty => false,
+                TransportState::LeavingEmpty { .. } => false,
             }
     });
     let enemy_transports = transports.iter().filter(|(transport, _)| transport.caller != local).count();
@@ -366,8 +366,8 @@ fn update_hud(
         Some(ShipInactive::Destroyed { respawn_tick: None, .. }) => "DESTROYED / OUT".to_string(),
         Some(ShipInactive::Aboard) => {
             let load = match own_transport.map(|(transport, _)| transport.state) {
-                Some(TransportState::Departing { load }) => load,
-                Some(TransportState::Inbound | TransportState::Waiting { .. } | TransportState::LeavingEmpty) | None => 0,
+                Some(TransportState::Departing { load, .. }) => load,
+                Some(TransportState::Inbound | TransportState::Waiting { .. } | TransportState::LeavingEmpty { .. }) | None => 0,
             };
             format!("ABOARD / {load:03}")
         }
@@ -390,8 +390,9 @@ fn update_hud(
             let text = match transport.state {
                 TransportState::Inbound => format!("INBOUND {:.0} M", position.distance(transport.beacon)),
                 TransportState::Waiting { departs_tick } => format!("WAITING T-{:.0}S", secs(departs_tick)),
-                TransportState::Departing { .. } => "DEPARTING".to_string(),
-                TransportState::LeavingEmpty => "MISSED".to_string(),
+                TransportState::Departing { course: Course::Heading(_), .. } => "DEPARTING".to_string(),
+                TransportState::Departing { course: Course::Holding, .. } => "HOLDING FOR A GAP".to_string(),
+                TransportState::LeavingEmpty { .. } => "MISSED".to_string(),
             };
             (text, evac_color(transport, Some(local)))
         }

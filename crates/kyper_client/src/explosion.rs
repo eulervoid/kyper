@@ -1,10 +1,11 @@
 //! Explosions where ships are destroyed and where the sim's `Explosion`s (mines, seekers) go off:
 //! a bright flash and a spray of glowing shards that fade out. Also the dust puff and debris
-//! where a chip comes off an asteroid. Presentation only.
+//! where a chip comes off an asteroid, and the flash where a transport warps out at the
+//! arena edge. Presentation only.
 //!
-//! Triggered by replicated state (`ShipInactive::Destroyed` being added, `Explosion`
-//! entities, an `AsteroidShape` gaining a cut), not by sim messages, which can be emitted
-//! again during a rollback.
+//! Triggered by replicated state (`ShipInactive::Destroyed` being added, `Explosion` and
+//! `WarpOut` entities, an `AsteroidShape` gaining a cut), not by sim messages, which can be
+//! emitted again during a rollback.
 
 use avian2d::prelude::{Position, Rotation, SpatialQuery};
 use bevy::prelude::*;
@@ -32,17 +33,24 @@ const DUST_SECS: f32 = 1.4;
 const DEBRIS_COLOR: LinearRgba = LinearRgba::rgb(0.06, 0.055, 0.05);
 const DEBRIS_LIT_COLOR: LinearRgba = LinearRgba::rgb(0.7, 0.64, 0.58);
 const DEBRIS_SECS: f32 = 0.9;
+const WARP_SECS: f32 = 0.5;
+const WARP_FLASH_RADIUS: f32 = 7.0;
+const WARP_COLOR: LinearRgba = LinearRgba::rgb(3.0, 4.5, 8.0);
+/// The streak shoots this far (m) on from the edge, the way the transport flew.
+const WARP_STREAK_LENGTH: f32 = 45.0;
+const WARP_STREAK_WIDTH: f32 = 4.0;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<ExplosionAssets>()
         .add_observer(explode_destroyed_ship)
-        .add_systems(Update, (show_sim_explosions, show_chip_dust, fade_explosions, move_shards));
+        .add_systems(Update, (show_sim_explosions, show_chip_dust, show_warp_outs, fade_explosions, move_shards));
 }
 
 #[derive(Resource)]
 struct ExplosionAssets {
     flash: Handle<Mesh>,
     shard: Handle<Mesh>,
+    streak: Handle<Mesh>,
 }
 
 impl FromWorld for ExplosionAssets {
@@ -51,6 +59,8 @@ impl FromWorld for ExplosionAssets {
         Self {
             flash: meshes.add(Circle::new(1.0).mesh().resolution(32)),
             shard: meshes.add(Triangle2d::new(Vec2::new(0.0, 0.4), Vec2::new(-0.1, -0.3), Vec2::new(0.1, -0.3))),
+            // Unit length from its base, which sits at the origin; tapering to a point.
+            streak: meshes.add(Triangle2d::new(Vec2::new(-0.5, 0.0), Vec2::new(0.5, 0.0), Vec2::new(0.0, 1.0))),
         }
     }
 }
@@ -73,9 +83,11 @@ enum FadingKind {
     Flash { radius: f32 },
     Shards,
     Dust { radius: f32 },
+    /// Shoots out to `length` while it narrows.
+    Streak { length: f32 },
 }
 
-/// Marks a sim `Explosion` whose effect has been shown.
+/// Marks a sim `Explosion` or `WarpOut` whose effect has been shown.
 #[derive(Component)]
 struct Shown;
 
@@ -130,6 +142,37 @@ fn show_sim_explosions(
         commands.entity(entity).insert(Shown);
         let seed = entity.to_bits() as u32;
         spawn_effect(&mut commands, &assets, &textures, &mut materials, position.0, explosion.blast.radius, seed);
+    }
+}
+
+/// A transport warping out: a blue-white flash at the edge and a streak shooting on the way
+/// it flew. Transports are always visible, so everyone sees it.
+fn show_warp_outs(
+    warps: Query<(Entity, &WarpOut, &Position), Without<Shown>>,
+    assets: Res<ExplosionAssets>,
+    textures: Res<LightFieldTextures>,
+    mut materials: ResMut<Assets<GlowMaterial>>,
+    mut commands: Commands,
+) {
+    for (entity, warp, position) in &warps {
+        commands.entity(entity).insert(Shown);
+        let material = materials.add(GlowMaterial::new(&textures, WARP_COLOR.into(), Color::BLACK, Color::BLACK));
+        let at = position.0.extend(EXPLOSION_Z);
+        commands.spawn((
+            Name::new("Warp flash"),
+            Fading { material: material.clone(), color: WARP_COLOR, lit_color: LinearRgba::BLACK, age: 0.0, duration: WARP_SECS, kind: FadingKind::Flash { radius: WARP_FLASH_RADIUS } },
+            Mesh3d(assets.flash.clone()),
+            MeshMaterial3d(material.clone()),
+            Transform::from_translation(at).with_scale(Vec3::splat(WARP_FLASH_RADIUS * 0.3)),
+        ));
+        let rotation = Quat::from_rotation_z(Vec2::Y.angle_to(*warp.direction));
+        commands.spawn((
+            Name::new("Warp streak"),
+            Fading { material: material.clone(), color: WARP_COLOR, lit_color: LinearRgba::BLACK, age: 0.0, duration: WARP_SECS, kind: FadingKind::Streak { length: WARP_STREAK_LENGTH } },
+            Mesh3d(assets.streak.clone()),
+            MeshMaterial3d(material),
+            Transform::from_translation(at).with_rotation(rotation).with_scale(Vec3::new(WARP_STREAK_WIDTH, 0.0, 1.0)),
+        ));
     }
 }
 
@@ -206,6 +249,12 @@ fn fade_explosions(
                 // Billows out and thins.
                 let growth = 1.0 - (1.0 - progress).powi(2);
                 transform.scale = Vec3::splat(radius * (0.4 + 0.6 * growth));
+                1.0 - progress
+            }
+            FadingKind::Streak { length } => {
+                // Shoots out at once and narrows to a line.
+                let growth = 1.0 - (1.0 - progress).powi(4);
+                transform.scale = Vec3::new(WARP_STREAK_WIDTH * (1.0 - progress), length * growth, 1.0);
                 1.0 - progress
             }
         };

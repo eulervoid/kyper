@@ -1,7 +1,7 @@
 //! Network protocol: which components replicate/predict, and the input type.
 
 use bevy::prelude::*;
-use kyper_sim::transport::Transport;
+use kyper_sim::transport::{Course, Transport, TransportState, WarpOut};
 use kyper_sim::{
     beam::TractorBeam,
     input::{PreviousShipInput, ShipInput},
@@ -46,6 +46,27 @@ fn sentry_should_rollback(confirmed: &Sentry, predicted: &Sentry) -> bool {
     }
 }
 
+/// Roll back on any difference but a slightly different planned heading: both sides plan
+/// from their own view of the drifting rocks.
+fn transport_should_rollback(confirmed: &Transport, predicted: &Transport) -> bool {
+    let split = |transport: &Transport| match transport.state {
+        TransportState::Departing { load, course } => {
+            (TransportState::Departing { load, course: Course::Holding }, Some(course))
+        }
+        TransportState::LeavingEmpty { course } => (TransportState::leaving_empty(), Some(course)),
+        state @ (TransportState::Inbound | TransportState::Waiting { .. }) => (state, None),
+    };
+    let ((confirmed_state, confirmed_course), (predicted_state, predicted_course)) = (split(confirmed), split(predicted));
+    let course_differs = match (confirmed_course, predicted_course) {
+        (Some(Course::Heading(a)), Some(Course::Heading(b))) => a.angle_to(*b).abs() > 0.01,
+        (a, b) => a != b,
+    };
+    confirmed.caller != predicted.caller
+        || confirmed.beacon != predicted.beacon
+        || confirmed_state != predicted_state
+        || course_differs
+}
+
 impl Plugin for ProtocolPlugin {
     fn build(&self, app: &mut App) {
         // Inputs: our own `ShipInput` struct, rebroadcast so clients can predict other ships.
@@ -88,7 +109,10 @@ impl Plugin for ProtocolPlugin {
             .with_rollback_condition(beam_should_rollback);
         app.component::<ShipInactive>().replicate().predict();
         app.component::<Pickup>().replicate();
-        app.component::<Transport>().replicate().predict();
+        app.component::<Transport>()
+            .replicate()
+            .predict()
+            .with_rollback_condition(transport_should_rollback);
         app.component::<BeaconCharge>().replicate().predict();
         app.component::<Banked>().replicate().predict();
         app.component::<Exposure>().replicate().predict();
@@ -125,6 +149,7 @@ impl Plugin for ProtocolPlugin {
         app.component::<Salvage>().replicate().predict();
         // Spawned and applied by the server only; clients just show it.
         app.component::<Explosion>().replicate();
+        app.component::<WarpOut>().replicate();
         // Position, Rotation, LinearVelocity, AngularVelocity: LightyearAvianPlugin.
     }
 }

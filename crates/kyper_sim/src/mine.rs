@@ -87,8 +87,8 @@ pub fn mine_bundle(config: &MineConfig, position: Vec2) -> impl Bundle + use<> {
     )
 }
 
-/// Random spots in the field, clear of rocks, of each other and of the spawn area.
-/// Authoritative; runs when a match starts, after the asteroid field exists.
+/// Mines at random spots in the field. Authoritative; runs when a match starts, after the
+/// asteroid field exists.
 pub(crate) fn scatter_mines(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
@@ -97,6 +97,23 @@ pub(crate) fn scatter_mines(
     field: Res<AsteroidFieldConfig>,
     asteroids: Query<(&Position, &AsteroidShape)>,
 ) {
+    let spots = hazard_spots(&mut rng, &arena, &field, &asteroids, &[], config.count, config.blast.radius);
+    for spot in spots {
+        commands.spawn(mine_bundle(&config, spot));
+    }
+}
+
+/// Up to `count` random spots in the field for hazards, clear of rocks, of the spawn
+/// area, of `taken` and of each other by `spacing`.
+pub(crate) fn hazard_spots(
+    rng: &mut SimRng,
+    arena: &ArenaConfig,
+    field: &AsteroidFieldConfig,
+    asteroids: &Query<(&Position, &AsteroidShape)>,
+    taken: &[Vec2],
+    count: usize,
+    spacing: f32,
+) -> Vec<Vec2> {
     // Bounding circles: the outline is centred on the body's position.
     let rocks: Vec<(Vec2, f32)> = asteroids
         .iter()
@@ -104,18 +121,18 @@ pub(crate) fn scatter_mines(
         .collect();
     let mut placed: Vec<Vec2> = Vec::new();
     let mut attempts = 0;
-    while placed.len() < config.count && attempts < config.count * 50 {
+    while placed.len() < count && attempts < count * 50 {
         attempts += 1;
         let spot = Vec2::from_angle(rng.random_range(0.0..TAU))
             * rng.random_range(0.0..1.0f32).sqrt()
             * (arena.radius - 5.0);
         let clear_of_rocks = rocks.iter().all(|&(rock, radius)| rock.distance(spot) > radius + 1.5);
-        let clear_of_mines = placed.iter().all(|&mine| mine.distance(spot) > config.blast.radius);
-        if spot.length() > field.spawn_clearance && clear_of_rocks && clear_of_mines {
+        let clear_of_hazards = taken.iter().chain(&placed).all(|&other| other.distance(spot) > spacing);
+        if spot.length() > field.spawn_clearance && clear_of_rocks && clear_of_hazards {
             placed.push(spot);
-            commands.spawn(mine_bundle(&config, spot));
         }
     }
+    placed
 }
 
 /// Idle mines arm when an active ship comes close. Runs on network clients too (the state

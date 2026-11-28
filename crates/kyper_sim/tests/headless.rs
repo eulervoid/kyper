@@ -182,13 +182,13 @@ fn permadeath_ends_the_match_once_every_ship_is_out() {
     assert!(results.ships.iter().all(|ship| ship.fate == ShipFate::Destroyed));
 }
 
-/// App with no random asteroid field and no mines, for controlled scenarios.
+/// App with no random asteroid field and no hazards, for controlled scenarios.
 fn empty_app() -> App {
     let mut app = headless_app();
     app.update(); // starts the match, which spawns the random field
     let field: Vec<Entity> = app
         .world_mut()
-        .query_filtered::<Entity, Or<(With<Asteroid>, With<Mine>)>>()
+        .query_filtered::<Entity, Or<(With<Asteroid>, With<Mine>, With<Seeker>)>>()
         .iter(app.world())
         .collect();
     for e in field {
@@ -1114,4 +1114,100 @@ fn world_spawn_scatters_mines_clear_of_rocks() {
     app.update();
     let count = app.world_mut().query::<&Mine>().iter(app.world()).count();
     assert_eq!(count, MineConfig::default().count);
+}
+
+fn spawn_test_seeker(app: &mut App, position: Vec2) -> Entity {
+    let config = app.world().resource::<SeekerConfig>().clone();
+    app.world_mut().spawn(kyper_sim::seeker::seeker_bundle(&config, position)).id()
+}
+
+/// Star towards +X, a rock at (10, 0) shades a dark ship at (4, 0) (as in
+/// `visibility_scene`). The seeker sees the lit ship in the open, though it is further
+/// away, hunts it down and blows up on it.
+#[test]
+fn seeker_hunts_a_lit_ship_and_ignores_a_dark_one_in_shadow() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
+    spawn_test_asteroid(&mut app, Vec2::new(10.0, 0.0), 4.0);
+    let dark = spawn_test_ship(&mut app, Vec2::new(4.0, 0.0));
+    let lit = spawn_test_ship(&mut app, Vec2::new(-16.0, 16.0));
+    let seeker = spawn_test_seeker(&mut app, Vec2::new(4.0, 16.0));
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(!sees(&app, seeker, dark), "the dark ship hides in the shadow");
+    assert!(
+        matches!(app.world().get::<Seeker>(seeker), Some(Seeker::Hunting { target, .. }) if *target == lit),
+        "the seeker should hunt the lit ship: {:?}",
+        app.world().get::<Seeker>(seeker)
+    );
+    run_until(&mut app, 256, |app| app.world().get_entity(seeker).is_err());
+    assert!(app.world().get_entity(seeker).is_err(), "the seeker should reach the lit ship and explode");
+    app.update(); // damage is applied the tick after the blast
+    assert!(shield(&app, lit) < 70.0, "the lit ship should be hit: {}", shield(&app, lit));
+    assert_eq!(shield(&app, dark), 100.0, "the dark ship should be untouched");
+}
+
+/// Once its fuel is gone, a seeker stops thrusting and stays a dud.
+#[test]
+fn seeker_gives_up_when_out_of_fuel() {
+    use avian2d::prelude::LinearVelocity;
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<SeekerConfig>().fuel_ticks = 32;
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let seeker = spawn_test_seeker(&mut app, Vec2::new(0.0, 28.0));
+    app.update();
+    // Flying away, faster than the seeker gets on 0.5 s of fuel.
+    app.world_mut().entity_mut(ship).insert(LinearVelocity(Vec2::new(0.0, -10.0)));
+    let spent = |app: &mut App| app.world().get::<Seeker>(seeker) == Some(&Seeker::Spent);
+    run_until(&mut app, 64, spent);
+    assert!(spent(&mut app), "the seeker should run out of fuel: {:?}", app.world().get::<Seeker>(seeker));
+    let velocity = app.world().get::<LinearVelocity>(seeker).unwrap().0;
+    assert!(velocity.y < -3.0, "the seeker should have chased the ship: {velocity}");
+    for _ in 0..64 {
+        app.update();
+    }
+    assert!(spent(&mut app), "a spent seeker should stay spent");
+    let drift = app.world().get::<LinearVelocity>(seeker).unwrap().0;
+    assert!(drift.distance(velocity) < 0.01, "a spent seeker should not thrust: {velocity} -> {drift}");
+    assert_eq!(shield(&app, ship), 100.0, "the ship should get away");
+}
+
+/// Hiding in a rock's shadow shakes off a hunting seeker.
+#[test]
+fn hiding_in_shadow_shakes_off_a_seeker() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
+    spawn_test_asteroid(&mut app, Vec2::new(10.0, 0.0), 4.0);
+    let ship = spawn_test_ship(&mut app, Vec2::new(4.0, -8.0));
+    let seeker = spawn_test_seeker(&mut app, Vec2::new(4.0, 18.0));
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(matches!(app.world().get::<Seeker>(seeker), Some(Seeker::Hunting { .. })));
+    teleport(&mut app, ship, Vec2::new(4.0, 0.0));
+    assert!(
+        matches!(app.world().get::<Seeker>(seeker), Some(Seeker::Drifting { .. })),
+        "the seeker should lose the ship in the shadow: {:?}",
+        app.world().get::<Seeker>(seeker)
+    );
+}
+
+/// A seeker that hunts a ship behind a rock flies into the rock and explodes there; the
+/// rock takes the blast.
+#[test]
+fn seeker_explodes_on_a_rock_in_its_way() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(4.0, 0.0), 1.5);
+    // Within sensor range, so it sees the ship through the rock.
+    let seeker = spawn_test_seeker(&mut app, Vec2::new(7.5, 0.0));
+    app.update();
+    let rock_health = health(&app, rock);
+    run_until(&mut app, 128, |app| app.world().get_entity(seeker).is_err());
+    assert!(app.world().get_entity(seeker).is_err(), "the seeker should hit the rock");
+    app.update();
+    let rock_now = app.world().get::<Health>(rock).map_or(0.0, |h| h.current);
+    assert!(rock_now < rock_health, "the rock should take the blast");
+    assert_eq!(shield(&app, ship), 100.0, "the rock should shield the ship");
 }

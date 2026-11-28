@@ -1,5 +1,5 @@
 //! Explosions: area damage plus an outward impulse, both falling off linearly to zero at
-//! the blast radius. Shared by everything that blows up (mines, later seekers and
+//! the blast radius. Shared by everything that blows up (mines, seekers, later
 //! volatile rocks).
 //!
 //! - Occluders (asteroids, for now) block the blast, so rocks are cover. An asteroid
@@ -55,6 +55,7 @@ pub(crate) fn plugin(app: &mut App) {
         (apply_explosions, expire_explosions)
             .in_set(SimSet::Destruction)
             .after(crate::mine::detonate_mines)
+            .after(crate::seeker::detonate_seekers)
             .run_if(is_authoritative),
     );
 }

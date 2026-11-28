@@ -9,6 +9,7 @@ use kyper_sim::prelude::*;
 use kyper_sim::canister::canister_physics;
 use kyper_sim::crystal::pickup_physics;
 use kyper_sim::mine::mine_physics;
+use kyper_sim::seeker::seeker_physics;
 use kyper_sim::ship::ship_physics;
 use kyper_sim::transport::{Transport, transport_physics};
 use lightyear::netcode::NetcodeClient;
@@ -44,6 +45,7 @@ pub fn build_app(app: &mut App, settings: ClientSettings) {
     .add_observer(canister_blueprint)
     .add_observer(transport_blueprint)
     .add_observer(mine_blueprint)
+    .add_observer(seeker_blueprint)
     .add_systems(
         FixedPreUpdate,
         spike::scripted_input.in_set(InputSystems::WriteClientInputs),
@@ -176,6 +178,17 @@ fn mine_blueprint(
 ) {
     if without_body.contains(trigger.entity) {
         commands.entity(trigger.entity).insert(mine_physics(&config));
+    }
+}
+
+fn seeker_blueprint(
+    trigger: On<Add<Seeker>>,
+    without_body: Query<(), Without<RigidBody>>,
+    config: Res<SeekerConfig>,
+    mut commands: Commands,
+) {
+    if without_body.contains(trigger.entity) {
+        commands.entity(trigger.entity).insert(seeker_physics(&config));
     }
 }
 

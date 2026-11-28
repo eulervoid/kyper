@@ -189,7 +189,9 @@ Things that belong to nobody and threaten every ship. They are physics bodies th
 
 - **Explosion** (`kyper_sim/src/explosion.rs`, shared by all hazards): area damage plus an outward impulse, both falling off linearly to zero at the blast radius. Distance is measured to the nearest point of each body, so a big rock is hit where the blast reaches it. Occluders block the blast, so rocks are cover. Anything with health takes damage, asteroids included (they split). An explosion is a short-lived entity, not a message, so it replicates and the client shows it from replicated state. It lights itself up, so anyone with line of sight sees it (§7.3).
 - **Mine** (`kyper_sim/src/mine.rs`): 24 small dynamic bodies scattered through the field when a match starts, clear of rocks and of each other. An active ship within 4 m arms one. It blinks for 0.6 s, then explodes (7 m, 70 damage at the centre), so a fast ship gets through and a careless one doesn't. It has 5 health: one shot sets it off, and its blast sets off the mines next to it. Mines follow the visibility rule (§7.3).
-- Later: seekers, volatile rocks.
+- **Seeker** (`kyper_sim/src/seeker.rs`): 8 small dynamic bodies, scattered like the mines when a match starts. A seeker drifts until it sees an active ship within 30 m, by the same rule as ships (§7.3). It picks exposed ships first, then the nearest, and keeps its target for as long as it sees it. So going dark in a shadow shakes it off, and firing, hard thrust and the beam draw it. While hunting, it steers for the target's velocity plus 14 m/s towards it (thrust capped at 16 N) and lights itself up with its flame. Its fuel lasts 5 s of hunting; then it is spent, an inert body. A hunting seeker explodes (6 m, 60 damage at the centre) when it touches a ship or a rock, so it can be outrun or baited into rocks and rivals. Shooting one (5 health) sets it off in any state. It doesn't switch targets mid-hunt, so a ship can grab a seeker that is hunting someone else and sling it at them. Target choice and detonation are authoritative; steering and fuel are predicted.
+- Not yet: AI ships avoiding mines and seekers.
+- Later: volatile rocks.
 
 ---
 
@@ -210,11 +212,11 @@ Visibility is **gameplay logic computed in the simulation**, not just a renderin
 - A point is **lit** if any light reaches it without being blocked.
 
 ### 7.3 Visibility rule
-Ship B is visible to observer A if any of these holds:
+Ship B is visible to observer A if any of these holds (observers are ships and hazards that hunt ships, like seekers; only ships give off light):
 1. B is **lit** by any light **and** A has **line of sight** to B (fog of war: occluders block vision), or
 2. B is within A's small **close-range sensor radius**.
 
-Actions that reveal you (temporarily or while active): firing, strong thrust, using the tractor beam, and your own lights. Holding the beacon exposes the ship while it charges. Firing, thrust above 80%, the beam and a breaking shield (its flash gives you away) each expose the ship for 1 s. Sensor radius: 8 m. Ships, canisters, mines and explosions follow the rule (an explosion is lit by its own flash, so line of sight is enough); asteroids, crystals and transports are always visible.
+Actions that reveal you (temporarily or while active): firing, strong thrust, using the tractor beam, and your own lights. Holding the beacon exposes the ship while it charges. Firing, thrust above 80%, the beam and a breaking shield (its flash gives you away) each expose the ship for 1 s. Sensor radius: 8 m. Ships, canisters, mines, seekers and explosions follow the rule (an explosion is lit by its own flash, so line of sight is enough); asteroids, crystals and transports are always visible.
 
 ### 7.4 Rendering
 - Space look: black background, tiny parallax stars, faint nebula noise, and a very faint unlit grid. Lit space shows as a faint dust glow; shadows stay dark. Ships, pickups and projectiles cast no shadows (they don't in the sim either).

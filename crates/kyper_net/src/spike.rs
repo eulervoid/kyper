@@ -20,7 +20,7 @@ pub enum Script {
     /// Grab the nearest small rock, reel it in, then tow it around.
     Tow,
     /// Fly circles, shooting at the nearest big rock for a while (chips it), then stop so
-    /// the shapes settle before the end of a run.
+    /// the shapes settle before the end of a run. Stops early on to call a transport.
     Circle,
 }
 
@@ -65,13 +65,20 @@ pub(crate) fn scripted_input(
         match settings.script {
             Script::Circle => {
                 let angle = t as f32 / 64.0 * 1.2;
-                input.thrust = Vec2::from_angle(angle) * 0.5;
+                // Stop long enough for the beacon to charge (96 ticks), early enough for the
+                // transport to warp in within a 20 s report.
+                if (384..512).contains(&t) {
+                    input.beacon = true;
+                    input.brake = true;
+                } else {
+                    input.thrust = Vec2::from_angle(angle) * 0.5;
+                }
                 let nearest_big = rocks
                     .iter()
                     .filter(|(_, shape)| shape.area() >= 20.0)
                     .map(|(p, _)| p.0 - ship_pos.0)
                     .min_by(|a, b| a.length().total_cmp(&b.length()));
-                input.aim = nearest_big.unwrap_or(input.thrust);
+                input.aim = nearest_big.unwrap_or(Vec2::from_angle(angle));
                 input.fire = t < SHOOT_TICKS;
             }
             Script::Tow => {
@@ -107,8 +114,9 @@ pub(crate) fn scripted_input(
 }
 
 /// Every 8 ticks: `S|C<id> <tick> <player> <x> <y> [<rock_x> <rock_y>]` (rock = beam target),
-/// plus client rollback metrics and, every 64 ticks, `W<id> <tick> <derelicts> <sealed spots>`
-/// and `A<id> <tick> <rocks> <cuts>` (all cuts of all rocks: chips and splits).
+/// plus client rollback metrics and, every 64 ticks, `W<id> <tick> <derelicts> <sealed spots>`,
+/// `A<id> <tick> <rocks> <cuts>` (all cuts of all rocks: chips and splits) and
+/// `T<id> <tick> <state>` per transport.
 pub(crate) fn log_state<const SERVER: bool>(
     tick: Res<SimTick>,
     settings: Option<Res<ClientSettings>>,
@@ -116,6 +124,7 @@ pub(crate) fn log_state<const SERVER: bool>(
     bodies: Query<&Position>,
     derelicts: Query<&Derelict>,
     rocks: Query<&AsteroidShape>,
+    transports: Query<&kyper_sim::transport::Transport>,
     metrics: Option<Res<lightyear::prediction::diagnostics::PredictionMetrics>>,
 ) {
     if !tick.0.is_multiple_of(8) {
@@ -147,6 +156,16 @@ pub(crate) fn log_state<const SERVER: bool>(
         println!("W{} {} {} {sealed}", tag.trim_start_matches('C'), tick.0, derelicts.iter().count());
         let cuts: usize = rocks.iter().map(|shape| shape.cuts.len()).sum();
         println!("A{} {} {} {cuts}", tag.trim_start_matches('C'), tick.0, rocks.iter().count());
+        for transport in &transports {
+            let state = match transport.state {
+                TransportState::WarpingIn { .. } => "warping-in",
+                TransportState::Aborted { .. } => "aborted",
+                TransportState::Waiting { .. } => "waiting",
+                TransportState::Departing { .. } => "departing",
+                TransportState::LeavingEmpty { .. } => "leaving-empty",
+            };
+            println!("T{} {} {state}", tag.trim_start_matches('C'), tick.0);
+        }
     }
 }
 
@@ -195,6 +214,8 @@ pub fn run_report(secs: f64, latency_ms: u64) {
     let mut derelicts: HashMap<String, (u64, u64)> = HashMap::new();
     // Rocks and their cuts per world and tick ("AS" = server).
     let mut rocks: HashMap<String, HashMap<u64, (u64, u64)>> = HashMap::new();
+    // Transport states seen per world ("TS" = server), in order, without repeats.
+    let mut transport_states: HashMap<String, Vec<String>> = HashMap::new();
 
     for line in &lines {
         let f: Vec<&str> = line.split_whitespace().collect();
@@ -210,6 +231,13 @@ pub fn run_report(secs: f64, latency_ms: u64) {
         if f.first().is_some_and(|t| t.starts_with('A')) && f.len() == 4 {
             let (Ok(tick), Ok(count), Ok(cuts)) = (f[1].parse(), f[2].parse(), f[3].parse()) else { continue };
             rocks.entry(f[0].to_string()).or_default().insert(tick, (count, cuts));
+            continue;
+        }
+        if f.first().is_some_and(|t| t.starts_with('T')) && f.len() == 3 {
+            let states = transport_states.entry(f[0].to_string()).or_default();
+            if states.last().map(String::as_str) != Some(f[2]) {
+                states.push(f[2].to_string());
+            }
             continue;
         }
         if f.first() == Some(&"D") && f.len() == 3 {
@@ -239,6 +267,10 @@ pub fn run_report(secs: f64, latency_ms: u64) {
     let (count, sealed) = derelicts.get("WS").copied().unwrap_or_default();
     println!("derelicts (server): {count}, sealed spots {sealed}");
     println!("ship deaths (server): {}", if deaths.is_empty() { "none".to_string() } else { deaths.join(", ") });
+    let transport_line = |world: &str| {
+        transport_states.get(world).map_or_else(|| "none".to_string(), |states| states.join(" -> "))
+    };
+    println!("transport states (server): {}", transport_line("TS"));
     let mut names: Vec<_> = client_state.keys().cloned().collect();
     names.sort();
     for name in names {
@@ -283,5 +315,6 @@ pub fn run_report(secs: f64, latency_ms: u64) {
             let verdict = if server == client { "in sync" } else { "DIFFERENT" };
             println!("  rocks and their cuts at tick {tick}: server {server:?}, client {client:?} ({verdict})");
         }
+        println!("  transport states: {}", transport_line(&format!("T{own}")));
     }
 }

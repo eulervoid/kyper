@@ -204,6 +204,9 @@ impl Script {
 const WARMUP: u64 = 128;
 /// How long the circling ship shoots.
 const SHOOT_TICKS: u64 = 640;
+/// How many ticks rock shapes may reach a client late. At +60 ms latency they arrive up to
+/// about 32 ticks late (two dozen report runs); this leaves room for more latency.
+const MAX_SHAPE_LAG: u64 = 64;
 
 #[derive(Default)]
 struct ScriptState {
@@ -282,10 +285,10 @@ fn scripted_input(
     action.0 = input;
 }
 
+/// Every tick: `A<id> <tick> <rocks> <cuts>` (all cuts of all rocks: chips and splits).
 /// Every 8 ticks: `S|C<id> <tick> <player> <x> <y> [<rock_x> <rock_y>]` (rock = beam target),
-/// plus client rollback metrics, lightyear's RTT estimate (`L<id> <tick> <ms>`) and, every 64 ticks, `W<id> <tick> <derelicts> <sealed spots>`,
-/// `A<id> <tick> <rocks> <cuts>` (all cuts of all rocks: chips and splits) and
-/// `T<id> <tick> <state>` per transport.
+/// plus client rollback metrics, lightyear's RTT estimate (`L<id> <tick> <ms>`) and, every 64 ticks, `W<id> <tick> <derelicts> <sealed spots>`
+/// and `T<id> <tick> <state>` per transport.
 fn log_state<const SERVER: bool>(
     tick: Res<SimTick>,
     spike: Option<Res<SpikeClient>>,
@@ -297,14 +300,16 @@ fn log_state<const SERVER: bool>(
     metrics: Option<Res<lightyear::prediction::diagnostics::PredictionMetrics>>,
     client_link: Query<&Link, With<Client>>,
 ) {
-    if !tick.0.is_multiple_of(8) {
-        return;
-    }
     let tag = if SERVER {
         "S".to_string()
     } else {
         format!("C{}", spike.map(|s| s.id).unwrap_or(0))
     };
+    let cuts: usize = rocks.iter().map(|shape| shape.cuts.len()).sum();
+    println!("A{} {} {} {cuts}", tag.trim_start_matches('C'), tick.0, rocks.iter().count());
+    if !tick.0.is_multiple_of(8) {
+        return;
+    }
     for (player, pos, beam) in &ships {
         let mut line = format!("{tag} {} {} {:.4} {:.4}", tick.0, player.0.to_bits(), pos.x, pos.y);
         if let TractorBeam::Attached { target, .. } = beam
@@ -327,8 +332,6 @@ fn log_state<const SERVER: bool>(
             .filter(|spot| spot.state == SpotState::Sealed)
             .count();
         println!("W{} {} {} {sealed}", tag.trim_start_matches('C'), tick.0, derelicts.iter().count());
-        let cuts: usize = rocks.iter().map(|shape| shape.cuts.len()).sum();
-        println!("A{} {} {} {cuts}", tag.trim_start_matches('C'), tick.0, rocks.iter().count());
         for transport in &transports {
             let state = match transport.state {
                 TransportState::WarpingIn { .. } => "warping-in",
@@ -555,12 +558,18 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
         println!("  rollbacks: {} (resimulated ticks: {})", r.0, r.1);
         let (count, sealed) = derelicts.get(&format!("W{index}")).copied().unwrap_or_default();
         println!("  derelicts: {count}, sealed spots {sealed}");
-        // Shapes replicate with a delay, but the shooting stops early: by the last tick both
-        // logged, they should agree.
+        // Shapes replicate with a delay, and a late ship death can still change them: the
+        // client should end on what the server had at most `MAX_SHAPE_LAG` ticks before.
         let (Some(server_rocks), Some(own_rocks)) = (rocks.get("AS"), rocks.get(&format!("A{index}"))) else { continue };
         if let Some(tick) = own_rocks.keys().filter(|tick| server_rocks.contains_key(tick)).max() {
             let (server, client) = (server_rocks[tick], own_rocks[tick]);
-            let verdict = if server == client { "in sync" } else { "DIFFERENT" };
+            let behind = (0..=MAX_SHAPE_LAG.min(*tick))
+                .find(|ticks| server_rocks.get(&(tick - ticks)) == Some(&client));
+            let verdict = match behind {
+                Some(0) => "in sync".to_string(),
+                Some(ticks) => format!("in sync with the server {ticks} ticks before"),
+                None => "DIFFERENT".to_string(),
+            };
             println!("  rocks and their cuts at tick {tick}: server {server:?}, client {client:?} ({verdict})");
         }
         println!("  transport states: {}", transport_line(&format!("T{index}")));

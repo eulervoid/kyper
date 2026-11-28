@@ -173,15 +173,15 @@ impl SoundSamples {
     }
 }
 
-fn synthesize_samples(rate: Res<SampleRate>, mut samples: ResMut<Assets<AudioSample>>, mut commands: Commands) {
-    let rate = rate.get();
+fn synthesize_samples(sample_rate: Res<SampleRate>, mut samples: ResMut<Assets<AudioSample>>, mut commands: Commands) {
+    let hertz = sample_rate.get();
     let mut add = |data: Vec<f32>, channels: NonZeroUsize| {
-        let resource = InterleavedResourceF32 { data, channels, sample_rate: Some(rate) };
-        samples.add(AudioSample::new(resource, rate))
+        let resource = InterleavedResourceF32 { data, channels, sample_rate: Some(hertz) };
+        samples.add(AudioSample::new(resource, hertz))
     };
-    let engine_noise = add(synth::stereo_noise(rate.get()), NonZeroUsize::new(2).expect("stereo is two channels"));
-    let loops = LoopSound::ALL.map(|sound| add(sound.synthesize(rate.get()), NonZeroUsize::MIN));
-    let one_shots = OneShotSound::ALL.map(|sound| add(sound.synthesize(rate.get()), NonZeroUsize::MIN));
+    let engine_noise = add(synth::stereo_noise(hertz.get()), NonZeroUsize::new(2).expect("stereo is two channels"));
+    let loops = LoopSound::ALL.map(|sound| add(sound.synthesize(hertz.get()), NonZeroUsize::MIN));
+    let one_shots = OneShotSound::ALL.map(|sound| add(sound.synthesize(hertz.get()), NonZeroUsize::MIN));
     commands.insert_resource(SoundSamples { engine_noise, loops: loops.into(), one_shots: one_shots.into() });
 }
 

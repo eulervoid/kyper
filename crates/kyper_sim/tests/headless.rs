@@ -2011,3 +2011,20 @@ fn ai_salvages_a_nearby_satellite() {
     assert_eq!(spot_state(&app, satellite), SpotState::Spent, "the pilot should salvage the hatch");
     assert_eq!(item_count(&app, ai, ItemKind::RepairKit), 1, "and pick up what was inside");
 }
+
+/// Systems that touch the same data must run in a fixed order, or the multi-threaded
+/// executor picks one per run and same-seed matches (and server and client) drift apart.
+#[test]
+fn fixed_update_systems_run_in_a_fixed_order() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, TransformPlugin, SimPlugin::default()));
+    app.edit_schedule(FixedUpdate, |schedule| {
+        schedule.set_build_settings(bevy::ecs::schedule::ScheduleBuildSettings {
+            ambiguity_detection: bevy::ecs::schedule::LogLevel::Error,
+            ..default()
+        });
+    });
+    app.finish();
+    app.cleanup();
+    app.world_mut().run_schedule(FixedUpdate);
+}

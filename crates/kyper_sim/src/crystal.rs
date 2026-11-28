@@ -171,12 +171,12 @@ pub(crate) fn plugin(app: &mut App) {
                 // Before `split_asteroids` despawns the broken asteroid.
                 spill_broken_deposits
                     .in_set(SimSet::Destruction)
+                    .after(crate::explosion::apply_explosions)
                     .before(crate::asteroid::split_asteroids)
                     .run_if(is_authoritative),
-                grow_crystals.in_set(SimSet::Gameplay),
-                knock_off_crystals
-                    .in_set(SimSet::Gameplay)
-                    .run_if(is_authoritative),
+                (grow_crystals, knock_off_crystals.run_if(is_authoritative))
+                    .chain()
+                    .in_set(SimSet::Gameplay),
             ),
         );
 }
@@ -249,7 +249,7 @@ fn grow_crystals(
 }
 
 /// A hit close to a grown crystal knocks off its whole units; the fraction stays.
-fn knock_off_crystals(
+pub(crate) fn knock_off_crystals(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     pickup_config: Res<PickupConfig>,

@@ -119,7 +119,11 @@ pub(crate) fn plugin(app: &mut App) {
         })
         .add_systems(
             FixedUpdate,
-            end_match.in_set(SimSet::Gameplay).run_if(is_authoritative),
+            // After docking, so it counts what was banked this tick.
+            end_match
+                .in_set(SimSet::Gameplay)
+                .after(crate::transport::dock_callers)
+                .run_if(is_authoritative),
         );
 }
 

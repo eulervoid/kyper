@@ -73,6 +73,10 @@ pub const TICK_HZ: f64 = 64.0;
 
 /// Ordering of gameplay systems inside `FixedUpdate`. Physics itself runs afterwards in
 /// `FixedPostUpdate` (Avian's default).
+///
+/// Inside a set, systems that touch the same data are ordered too, so every run (and server
+/// and client) steps identically; the `fixed_update_systems_run_in_a_fixed_order` test
+/// fails on any pair that isn't.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SimSet {
     /// Validate and prepare per-tick inputs.

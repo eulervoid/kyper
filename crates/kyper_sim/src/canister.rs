@@ -104,8 +104,12 @@ pub(crate) fn plugin(app: &mut App) {
                     .run_if(is_authoritative),
                 burst_destroyed_canisters
                     .in_set(SimSet::Destruction)
+                    .after(crate::asteroid::split_asteroids)
                     .run_if(is_authoritative),
-                (release_canisters, extract).chain().in_set(SimSet::Gameplay),
+                (release_canisters, extract)
+                    .chain()
+                    .in_set(SimSet::Gameplay)
+                    .after(crate::crystal::knock_off_crystals),
             ),
         );
 }
@@ -211,7 +215,7 @@ fn release_canisters(
     }
 }
 
-fn extract(
+pub(crate) fn extract(
     tick: Res<SimTick>,
     config: Res<CanisterConfig>,
     crystal_config: Res<CrystalConfig>,
@@ -240,7 +244,7 @@ fn extract(
     }
 }
 
-fn burst_destroyed_canisters(
+pub(crate) fn burst_destroyed_canisters(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     pickup_config: Res<PickupConfig>,

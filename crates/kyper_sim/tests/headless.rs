@@ -1262,8 +1262,8 @@ fn teleport(app: &mut App, entity: Entity, to: Vec2) {
 fn ships_hide_in_asteroid_shadows() {
     let (mut app, a, b) = visibility_scene();
     assert!(!sees(&app, a, b), "B is in the rock's shadow");
-    // Lit, open space.
-    teleport(&mut app, b, Vec2::new(-4.0, 0.0));
+    // Lit, open space: beside the shadow, which the low star makes long.
+    teleport(&mut app, b, Vec2::new(4.0, -12.0));
     assert!(sees(&app, a, b), "B is lit and in line of sight");
 }
 
@@ -1302,7 +1302,7 @@ fn any_occluder_casts_shadows_and_blocks_sight() {
     app.update();
     app.update();
     assert!(!sees(&app, a, b), "B is in the occluder's shadow");
-    teleport(&mut app, b, Vec2::new(-4.0, 0.0));
+    teleport(&mut app, b, Vec2::new(4.0, -12.0));
     assert!(sees(&app, a, b), "B is lit and in line of sight");
     // B lit, on the star side; A on the far side, occluder in between.
     teleport(&mut app, b, Vec2::new(18.0, 0.0));
@@ -2339,9 +2339,13 @@ fn match_start_places_wrecks_and_satellites() {
         derelicts.iter(app.world()).map(|derelict| (derelict.kind, derelict.spots.len())).collect();
     let wrecks: Vec<usize> =
         kinds.iter().filter(|(kind, _)| *kind == DerelictKind::Wreck).map(|(_, spots)| *spots).collect();
-    assert_eq!(wrecks.len(), 3);
+    let config = app.world().resource::<SalvageConfig>().clone();
+    assert_eq!(wrecks.len(), config.wreck_count);
     assert!(wrecks.iter().all(|spots| (3..=4).contains(spots)), "wrecks have 3–4 spots: {wrecks:?}");
-    assert_eq!(kinds.iter().filter(|(kind, spots)| *kind == DerelictKind::Satellite && *spots == 1).count(), 6);
+    assert_eq!(
+        kinds.iter().filter(|(kind, spots)| *kind == DerelictKind::Satellite && *spots == 1).count(),
+        config.satellite_count
+    );
 }
 
 #[test]
@@ -2473,7 +2477,7 @@ fn a_wreck_shadows_a_ship() {
     app.update();
     app.update();
     assert!(!sees(&app, a, b), "B is in the wreck's shadow");
-    teleport(&mut app, b, Vec2::new(-4.0, 0.0));
+    teleport(&mut app, b, Vec2::new(4.0, -12.0));
     assert!(sees(&app, a, b), "B is lit");
 }
 

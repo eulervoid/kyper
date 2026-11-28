@@ -53,8 +53,8 @@ pub struct SalvageConfig {
 impl Default for SalvageConfig {
     fn default() -> Self {
         Self {
-            wreck_count: 3,
-            satellite_count: 6,
+            wreck_count: 5,
+            satellite_count: 10,
             // About 650 kg: towing it at full thrust barely gets it going.
             wreck_density: 20.0,
             // About 3 kg, a little heavier than a ship.

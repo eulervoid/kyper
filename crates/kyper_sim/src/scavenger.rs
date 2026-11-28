@@ -68,7 +68,7 @@ pub struct ScavengerConfig {
 impl Default for ScavengerConfig {
     fn default() -> Self {
         Self {
-            nest_count: 1,
+            nest_count: 2,
             nest_radius: 1.6,
             nest_max_health: 150.0,
             nest_start_units: 10,

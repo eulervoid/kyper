@@ -15,7 +15,7 @@ pub struct ArenaConfig {
 impl Default for ArenaConfig {
     fn default() -> Self {
         Self {
-            radius: 150.0,
+            radius: 225.0,
             boundary_stiffness: 2.0,
         }
     }

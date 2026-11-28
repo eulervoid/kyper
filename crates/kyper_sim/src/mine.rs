@@ -40,7 +40,7 @@ pub struct MineConfig {
 impl Default for MineConfig {
     fn default() -> Self {
         Self {
-            count: 24,
+            count: 40,
             radius: 0.35,
             density: 2.0,
             trigger_radius: 4.0,

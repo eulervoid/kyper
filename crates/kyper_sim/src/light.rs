@@ -44,7 +44,7 @@ pub struct LightConfig {
 impl Default for LightConfig {
     fn default() -> Self {
         Self {
-            star_elevation: 0.35,
+            star_elevation: 0.12,
             star_azimuth: 2.5,
             star_rotation_speed: 0.0,
             ship_light_radius: 6.0,

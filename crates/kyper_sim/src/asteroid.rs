@@ -290,7 +290,7 @@ impl AsteroidFieldConfig {
 impl Default for AsteroidFieldConfig {
     fn default() -> Self {
         Self {
-            count: 60,
+            count: 135,
             min_radius: 0.6,
             max_radius: 12.0,
             density: 3.0,

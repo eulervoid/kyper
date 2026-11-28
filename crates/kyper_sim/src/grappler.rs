@@ -61,7 +61,7 @@ pub struct GrapplerConfig {
 impl Default for GrapplerConfig {
     fn default() -> Self {
         Self {
-            count: 4,
+            count: 6,
             radius: 0.45,
             density: 3.5,
             max_health: 20.0,

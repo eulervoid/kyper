@@ -50,7 +50,7 @@ pub struct SeekerConfig {
 impl Default for SeekerConfig {
     fn default() -> Self {
         Self {
-            count: 8,
+            count: 14,
             radius: 0.4,
             density: 2.0,
             max_health: 5.0,

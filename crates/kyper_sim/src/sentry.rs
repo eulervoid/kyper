@@ -67,7 +67,7 @@ pub struct SentryConfig {
 impl Default for SentryConfig {
     fn default() -> Self {
         Self {
-            count: 4,
+            count: 6,
             min_reserve: 120.0,
             half_size: Vec2::new(0.6, 0.5),
             density: 4.0,

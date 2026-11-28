@@ -233,8 +233,8 @@ fn ship_light(point: vec2<f32>) -> f32 {
             brightness = 1.0 - 0.6 * falloff * falloff;
         }
         if distance <= field.headlight_range {
-            let heading = light.zw;
-            let angle = abs(atan2(heading.x * offset.y - heading.y * offset.x, dot(heading, offset)));
+            let direction = light.zw;
+            let angle = abs(atan2(direction.x * offset.y - direction.y * offset.x, dot(direction, offset)));
             if angle <= field.headlight_half_angle {
                 let along = 1.0 - 0.75 * distance / field.headlight_range;
                 let across = mix(0.4, 1.0, 1.0 - angle / field.headlight_half_angle);

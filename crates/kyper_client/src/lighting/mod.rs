@@ -128,7 +128,7 @@ struct LightFieldUniform {
     headlight_range: f32,
     headlight_half_angle: f32,
     ship_light_count: u32,
-    /// Per light: xy = position, zw = heading.
+    /// Per light: xy = position, zw = headlight direction.
     ship_lights: [Vec4; MAX_SHIP_LIGHTS],
 }
 
@@ -148,7 +148,7 @@ fn update_light_field_frame(
     config: Res<LightConfig>,
     camera: Option<Single<&GlobalTransform, With<FollowCamera>>>,
     rocks: Query<(&GlobalTransform, &AsteroidShape)>,
-    ships: Query<(&GlobalTransform, &ShipInput, &Visibility), (With<Ship>, Without<ShipInactive>)>,
+    ships: Query<(&GlobalTransform, &Turret, &ShipInput, &Visibility), (With<Ship>, Without<ShipInactive>)>,
     mut frame: ResMut<LightFieldFrame>,
 ) {
     let Some(camera) = camera else { return };
@@ -186,10 +186,10 @@ fn update_light_field_frame(
     let mut ship_light_count = 0;
     let lit_ships = ships
         .iter()
-        .filter(|(_, input, visibility)| input.lights && **visibility != Visibility::Hidden);
-    for ((transform, ..), slot) in lit_ships.zip(&mut ship_lights) {
-        let heading = (transform.rotation() * Vec3::Y).truncate();
-        *slot = transform.translation().truncate().extend(heading.x).extend(heading.y);
+        .filter(|(_, _, input, visibility)| input.lights && **visibility != Visibility::Hidden);
+    for ((transform, turret, ..), slot) in lit_ships.zip(&mut ship_lights) {
+        let direction = turret.direction();
+        *slot = transform.translation().truncate().extend(direction.x).extend(direction.y);
         ship_light_count += 1;
     }
 

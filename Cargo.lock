@@ -5708,6 +5708,7 @@ dependencies = [
  "kyper_sim",
  "lightyear",
  "lightyear_aeronet",
+ "lightyear_raw_connection",
  "serde",
  "tokio",
 ]

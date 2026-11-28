@@ -197,9 +197,10 @@ Actions that reveal you (temporarily or while active): firing, strong thrust, us
   3. **Ship lights:** pool and headlight cone, marched in the plane. Any rock blocks them, as in the sim.
   4. The result is a world-aligned light texture. Dust, grid, asteroid and ship materials sample it by world XY, so 3D meshes keep their shape and normals.
 - **Later: radiance cascades.** They add 2D global illumination at a cost independent of the number of lights, so emissive things (beam, projectiles, thrusters, crystals, black holes) light the scene. They reuse the height and distance-field textures.
-- **The sim stays the source of truth.** Penumbrae and bounced light are cosmetic. Hidden objects aren't drawn, so a glow never reveals one. The HUD, not the lighting, tells the player whether their own ship is hidden.
+  5. Implementation (`kyper_client::lighting`): compute passes before the cameras render, on a 1024² field of 0.125 m texels that follows the camera. Heights come from a point-in-hull test per texel, so hull edges are exact. The jump flood gives the distance to the nearest hull edge, inside and outside rocks. The light texture is addressed toroidally by world texel, so materials sample it by world XY alone. Channels: r = star (hard, the sim's test), g = star (soft), b = ship lights. The dust shows a crisp step at the hard edge plus the soft trails.
+- **The sim stays the source of truth.** Penumbrae and bounced light are cosmetic. Hidden objects aren't drawn, so a glow never reveals one. The HUD, not the lighting, tells the player whether their own ship is hidden (`HIDDEN` / `SEEN`, from the other ships' sight).
 - Existing Bevy 2D lighting crates (`bevy_light_2d`, `bevy_firefly`, `bevy_lit`, `bevy_magic_light_2d`, `solis_2d`) target Bevy's 2D camera, older Bevy versions and in-plane lights only, so we build our own. `bevy_lit` is a useful reference for distance-field marching.
-- F4 (debug) reveals everything.
+- F4 (debug) reveals everything. F5 (debug) marks the points the sim considers dark, using its own tests, so rendered shadows can be checked against it. Move the star with `star_rotation_speed` (F2).
 - Ships and objects the local player can't see are not drawn.
 - When networked, the server applies the same rule for interest management (§2.3).
 

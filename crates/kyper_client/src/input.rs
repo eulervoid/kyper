@@ -34,45 +34,45 @@ struct Thrust;
 struct AimStick;
 
 #[derive(InputAction)]
-#[action_output(bool)]
+#[action_output(f32)]
 struct Fire;
 
 #[derive(InputAction)]
-#[action_output(bool)]
+#[action_output(f32)]
 struct Beam;
 
 #[derive(InputAction)]
-#[action_output(bool)]
+#[action_output(f32)]
 struct ReelIn;
 
 #[derive(InputAction)]
-#[action_output(bool)]
+#[action_output(f32)]
 struct ReelOut;
 
 #[derive(InputAction)]
-#[action_output(bool)]
+#[action_output(f32)]
 struct Brake;
 
 #[derive(InputAction)]
-#[action_output(bool)]
+#[action_output(f32)]
 struct Deploy;
 
 /// Hold to call the evac transport.
 #[derive(InputAction)]
-#[action_output(bool)]
+#[action_output(f32)]
 struct Beacon;
 
 #[derive(InputAction)]
-#[action_output(bool)]
+#[action_output(f32)]
 struct UseShieldCharge;
 
 #[derive(InputAction)]
-#[action_output(bool)]
+#[action_output(f32)]
 struct UseRepairKit;
 
 /// Toggles the ship lights (fires once per press).
 #[derive(InputAction)]
-#[action_output(bool)]
+#[action_output(f32)]
 struct ToggleLights;
 
 /// State of a controller's light switch. Starts on, so new players can see.
@@ -87,9 +87,13 @@ impl Default for LightSwitch {
     }
 }
 
-/// Analog value at which a button action counts as pressed. Triggers are analog and
-/// Bevy can leave a small residual value after release, so "anything above zero"
-/// (BEI's default) can make a trigger look stuck.
+/// Analog value at which a button action counts as pressed. Triggers are analog and can
+/// come to rest slightly above zero after release, so "anything above zero" (BEI's
+/// default) can make a trigger look stuck.
+///
+/// Button actions output `f32`, not `bool`, for this to work: BEI converts the binding
+/// value to the action's output before the action's conditions see it, so a `bool`
+/// action turns a trigger at 0.04 into `true` and `Down` fires.
 const BUTTON_ACTUATION: f32 = 0.5;
 
 /// Stick deflection above which the right stick takes over aiming.
@@ -428,15 +432,16 @@ mod tests {
         app.update();
     }
 
+    /// The 8BitDo Pro 2 sometimes comes to rest a little above zero after a release.
     #[test]
-    fn trigger_release_stops_fire_and_beam() {
+    fn trigger_resting_above_zero_stops_fire_and_beam() {
         let (mut app, ship) = app_with_player(connect_gamepad);
         let gamepad = app.world_mut().query_filtered::<Entity, With<Gamepad>>().single(app.world()).unwrap();
         set_trigger(&mut app, gamepad, GamepadButton::RightTrigger2, 1.0);
         set_trigger(&mut app, gamepad, GamepadButton::LeftTrigger2, 1.0);
         assert!(input(&app, ship).fire && input(&app, ship).beam);
-        set_trigger(&mut app, gamepad, GamepadButton::RightTrigger2, 0.0);
-        set_trigger(&mut app, gamepad, GamepadButton::LeftTrigger2, 0.0);
+        set_trigger(&mut app, gamepad, GamepadButton::RightTrigger2, 0.04);
+        set_trigger(&mut app, gamepad, GamepadButton::LeftTrigger2, 0.05);
         assert!(!input(&app, ship).fire && !input(&app, ship).beam);
     }
 

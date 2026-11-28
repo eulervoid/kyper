@@ -15,7 +15,8 @@
 //!
 //! `KYPER_TRIGGER_TRACE=1` logs, every frame a gamepad player fires or beams (and the
 //! frame it stops), the analog value and digital state Bevy holds for RT2 and LT2, to
-//! find which layer still says held when fire or the beam hangs.
+//! find which layer still says held when fire or the beam hangs. Join from the lobby
+//! with the gamepad: `KYPER_QUICKSTART` joins with keyboard and mouse.
 
 use avian2d::prelude::*;
 use bevy::{

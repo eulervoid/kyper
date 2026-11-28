@@ -510,8 +510,13 @@ fn set_deposit(app: &mut App, rock: Entity, slots: &[(Vec2, f32)], reserve: f32)
 }
 
 fn loose_units(app: &mut App) -> u32 {
-    let mut q = app.world_mut().query::<&CrystalPickup>();
-    q.iter(app.world()).map(|p| p.units).sum()
+    let mut q = app.world_mut().query::<&Pickup>();
+    q.iter(app.world())
+        .map(|pickup| match pickup {
+            Pickup::Crystals { units } => *units,
+            Pickup::Item(_) => 0,
+        })
+        .sum()
 }
 
 #[test]
@@ -536,7 +541,7 @@ fn shot_crystal_flies_off_and_is_collected() {
     for _ in 0..600 {
         let target = app
             .world_mut()
-            .query_filtered::<&Transform, With<CrystalPickup>>()
+            .query_filtered::<&Transform, With<Pickup>>()
             .iter(app.world())
             .next()
             .map(|tf| tf.translation.truncate());
@@ -644,13 +649,13 @@ fn small_arena_app() -> App {
     app
 }
 
-fn spawn_test_pickup(app: &mut App, position: Vec2, units: u32) -> Entity {
+fn spawn_test_pickup(app: &mut App, position: Vec2, pickup: Pickup) -> Entity {
     use avian2d::prelude::Position;
-    use kyper_sim::crystal::pickup_physics;
-    let config = app.world().resource::<CrystalConfig>().clone();
+    use kyper_sim::pickup::pickup_physics;
+    let config = app.world().resource::<PickupConfig>().clone();
     app.world_mut()
         .spawn((
-            CrystalPickup { units },
+            pickup,
             pickup_physics(&config),
             Position(position),
             Transform::from_translation(position.extend(0.0)),
@@ -709,7 +714,7 @@ fn holding_the_beacon_calls_one_transport_at_a_time() {
 fn transport_picks_up_caller_and_banks_once_it_leaves() {
     let mut app = small_arena_app();
     let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -12.0));
-    let pickup = spawn_test_pickup(&mut app, Vec2::new(0.0, -16.0), 4);
+    let pickup = spawn_test_pickup(&mut app, Vec2::new(0.0, -16.0), Pickup::Crystals { units: 4 });
     let transport = spawn_test_transport(&mut app, ship, Vec2::new(0.0, 40.0), Vec2::ZERO);
     app.update();
     app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 7;
@@ -1210,4 +1215,150 @@ fn seeker_explodes_on_a_rock_in_its_way() {
     let rock_now = app.world().get::<Health>(rock).map_or(0.0, |h| h.current);
     assert!(rock_now < rock_health, "the rock should take the blast");
     assert_eq!(shield(&app, ship), 100.0, "the rock should shield the ship");
+}
+
+// --- Items -----------------------------------------------------------------------------
+
+fn give_items(app: &mut App, ship: Entity, kind: ItemKind, count: u32) {
+    let config = app.world().resource::<ItemConfig>().clone();
+    let mut inventory = app.world_mut().get_mut::<Inventory>(ship).unwrap();
+    for _ in 0..count {
+        assert!(inventory.add(kind, &config));
+    }
+}
+
+fn item_count(app: &App, ship: Entity, kind: ItemKind) -> u32 {
+    app.world().get::<Inventory>(ship).unwrap().count(kind)
+}
+
+fn item_use(app: &App, ship: Entity) -> ItemUse {
+    *app.world().get::<ItemUse>(ship).unwrap()
+}
+
+fn press_use(app: &mut App, ship: Entity, kind: ItemKind) {
+    app.world_mut().entity_mut(ship).insert(ShipInput { use_item: Some(kind), ..default() });
+    app.update();
+    app.world_mut().entity_mut(ship).insert(ShipInput::default());
+}
+
+fn use_ticks(app: &App) -> u32 {
+    app.world().resource::<ItemConfig>().use_ticks
+}
+
+#[test]
+fn shield_charge_refills_a_broken_shield_after_a_second() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    give_items(&mut app, ship, ItemKind::ShieldCharge, 1);
+    hit(&mut app, ship, 1000.0);
+    app.update();
+    assert_eq!(shield(&app, ship), 0.0, "the shield should be broken");
+    // Let the break's exposure run out, so only the item use exposes the ship.
+    for _ in 0..app.world().resource::<LightConfig>().exposure_ticks {
+        app.update();
+    }
+
+    press_use(&mut app, ship, ItemKind::ShieldCharge);
+    for _ in 0..use_ticks(&app) / 2 {
+        app.update();
+    }
+    assert!(matches!(item_use(&app, ship), ItemUse::Using { kind: ItemKind::ShieldCharge, .. }));
+    let tick = app.world().resource::<SimTick>().0;
+    assert!(app.world().get::<Exposure>(ship).unwrap().until_tick > tick, "using an item should expose the ship");
+    // Damage doesn't interrupt the use.
+    hit(&mut app, ship, 5.0);
+    app.update();
+    assert!(matches!(item_use(&app, ship), ItemUse::Using { .. }));
+    assert_eq!(shield(&app, ship), 0.0);
+    assert_eq!(item_count(&app, ship, ItemKind::ShieldCharge), 1, "used up only once done");
+
+    for _ in 0..use_ticks(&app) / 2 {
+        app.update();
+    }
+    assert_eq!(item_use(&app, ship), ItemUse::Idle);
+    assert_eq!(shield(&app, ship), app.world().resource::<ItemConfig>().shield_charge_amount);
+    assert_eq!(item_count(&app, ship, ItemKind::ShieldCharge), 0);
+}
+
+#[test]
+fn repair_kit_restores_the_hull() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    give_items(&mut app, ship, ItemKind::RepairKit, 1);
+    hit(&mut app, ship, 1000.0);
+    app.update();
+    hit(&mut app, ship, 20.0);
+    app.update();
+    let max = app.world().resource::<ShipConfig>().max_health;
+    assert_eq!(health(&app, ship), max - 20.0);
+
+    press_use(&mut app, ship, ItemKind::RepairKit);
+    for _ in 0..use_ticks(&app) {
+        app.update();
+    }
+    assert_eq!(health(&app, ship), max);
+    assert_eq!(shield(&app, ship), 0.0, "a kit repairs the hull only");
+    assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 0);
+}
+
+#[test]
+fn using_an_item_that_cannot_help_costs_nothing() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    give_items(&mut app, ship, ItemKind::ShieldCharge, 1);
+    give_items(&mut app, ship, ItemKind::RepairKit, 1);
+    for kind in ItemKind::ALL {
+        press_use(&mut app, ship, kind);
+        assert_eq!(item_use(&app, ship), ItemUse::Idle);
+    }
+    for _ in 0..use_ticks(&app) {
+        app.update();
+    }
+    for kind in ItemKind::ALL {
+        assert_eq!(item_count(&app, ship, kind), 1);
+    }
+}
+
+#[test]
+fn full_inventory_leaves_the_pickup() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    give_items(&mut app, ship, ItemKind::ShieldCharge, 2);
+    let charge = spawn_test_pickup(&mut app, Vec2::new(1.0, 0.0), Pickup::Item(ItemKind::ShieldCharge));
+    let kit = spawn_test_pickup(&mut app, Vec2::new(-1.0, 0.0), Pickup::Item(ItemKind::RepairKit));
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(app.world().get_entity(charge).is_ok(), "no room: the charge should stay");
+    assert!(app.world().get_entity(kit).is_err(), "the kit should be collected");
+    assert_eq!(item_count(&app, ship, ItemKind::ShieldCharge), 2);
+    assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 1);
+}
+
+#[test]
+fn ship_death_drops_items() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    give_items(&mut app, ship, ItemKind::ShieldCharge, 2);
+    give_items(&mut app, ship, ItemKind::RepairKit, 1);
+    destroy_ship(&mut app, ship);
+    for kind in ItemKind::ALL {
+        assert_eq!(item_count(&app, ship, kind), 0);
+    }
+    let mut dropped: Vec<ItemKind> = app
+        .world_mut()
+        .query::<&Pickup>()
+        .iter(app.world())
+        .filter_map(|pickup| match pickup {
+            Pickup::Item(kind) => Some(*kind),
+            Pickup::Crystals { .. } => None,
+        })
+        .collect();
+    dropped.sort_by_key(|kind| *kind as u8);
+    assert_eq!(dropped, [ItemKind::ShieldCharge, ItemKind::ShieldCharge, ItemKind::RepairKit]);
 }

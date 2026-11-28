@@ -1,7 +1,8 @@
 //! Crystals: the extraction resource.
 //!
 //! Crystals grow on asteroid surfaces ([`CrystalDeposit`]), fed from a finite reserve inside
-//! the rock. Shooting a grown crystal knocks it off as a [`Pickup`]; breaking the
+//! the rock. Shooting a grown crystal knocks it off as a [`Pickup`]; every chip a hit cuts
+//! off spills the crystals on it plus part of its share of the reserve, and breaking the
 //! asteroid spills all surface crystals plus part of the reserve. Ships collect pickups
 //! into their [`Cargo`] (see [`crate::pickup`]).
 
@@ -134,6 +135,37 @@ impl CrystalDeposit {
     pub fn surface_total(&self) -> f32 {
         self.slots.iter().map(|slot| slot.amount).sum()
     }
+
+    /// Takes what a chip off the `-normal` side of the line through `point` (local space)
+    /// carries away: the slots on it, and `share` of the reserve.
+    pub(crate) fn take_chip(&mut self, point: Vec2, normal: Vec2, share: f32) -> ChippedCrystals {
+        let mut surface = 0;
+        self.slots.retain(|slot| {
+            let on_chip = (slot.local_position - point).dot(normal) < 0.0;
+            if on_chip {
+                surface += slot.amount.floor() as u32;
+            }
+            !on_chip
+        });
+        let reserve = self.reserve * share.clamp(0.0, 1.0);
+        self.reserve -= reserve;
+        ChippedCrystals { surface, reserve }
+    }
+}
+
+/// Crystals a chip took off an asteroid ([`CrystalDeposit::take_chip`]).
+pub(crate) struct ChippedCrystals {
+    /// Whole units of the surface crystals on the chip; fractions are lost with it.
+    pub surface: u32,
+    /// The chip's share of the reserve.
+    pub reserve: f32,
+}
+
+/// Rounds `amount` to whole units, up with the probability of its fraction: small chips
+/// spill nothing most of the time, but on average every chip spills its exact share.
+pub(crate) fn whole_units(rng: &mut SimRng, amount: f32) -> u32 {
+    let amount = amount.max(0.0);
+    amount.floor() as u32 + u32::from(rng.random_range(0.0..1.0f32) < amount.fract())
 }
 
 /// Crystals carried by a ship.

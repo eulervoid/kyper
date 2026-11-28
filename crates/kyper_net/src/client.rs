@@ -133,18 +133,15 @@ fn ship_blueprint(
     }
 }
 
+/// The collider follows the replicated `AsteroidShape` in the sim.
 fn asteroid_blueprint(
-    trigger: On<Insert<AsteroidShape>>,
-    asteroids: Query<&AsteroidShape, Without<RigidBody>>,
+    trigger: On<Add<Asteroid>>,
+    without_body: Query<(), Without<RigidBody>>,
     config: Res<AsteroidFieldConfig>,
     mut commands: Commands,
 ) {
-    if let Ok(shape) = asteroids.get(trigger.entity)
-        && shape.vertices.len() >= 3
-    {
-        commands
-            .entity(trigger.entity)
-            .insert(asteroid_physics(&shape.vertices, &config));
+    if without_body.contains(trigger.entity) {
+        commands.entity(trigger.entity).insert(asteroid_physics(&config));
     }
 }
 

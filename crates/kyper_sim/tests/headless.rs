@@ -620,6 +620,101 @@ fn breaking_an_asteroid_spills_surface_and_inside() {
 }
 
 #[test]
+fn gun_hits_wear_a_rock_down_and_it_stays_convex() {
+    use avian2d::prelude::ComputedMass;
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 10.0);
+    app.update();
+    let before = app.world().get::<AsteroidShape>(rock).unwrap().clone();
+    let mass_before = app.world().get::<ComputedMass>(rock).unwrap().value();
+    let position_before = app.world().get::<avian2d::prelude::Position>(rock).unwrap().0;
+
+    // About 20 hits, less than half its health.
+    app.world_mut().entity_mut(ship).insert(ShipInput { fire: true, ..default() });
+    for _ in 0..160 {
+        app.update();
+    }
+    let after = app.world().get::<AsteroidShape>(rock).expect("still whole").clone();
+    assert!(kyper_sim::geometry::is_convex(&after.vertices), "{:?}", after.vertices);
+    assert!(after.area() < before.area() * 0.97, "worn down: {} -> {}", before.area(), after.area());
+    assert!(!after.cuts.is_empty() && after.cuts.len() <= after.vertices.len(), "only cuts that form an edge: {}", after.cuts.len());
+    assert_eq!(after.source_offset, before.source_offset, "chips keep the frame");
+    // The chips came off the side facing the ship, so the rock's centroid moved away from it.
+    let position = app.world().get::<avian2d::prelude::Position>(rock).unwrap().0;
+    assert!((position + after.centroid()).y > position_before.y + before.centroid().y);
+
+    let mass = app.world().get::<ComputedMass>(rock).unwrap().value();
+    let config = app.world().resource::<kyper_sim::asteroid::AsteroidFieldConfig>().clone();
+    assert!(mass < mass_before);
+    assert!((mass - after.area() * config.density).abs() < 0.01 * mass, "mass {mass} follows the area {}", after.area());
+    let health = app.world().get::<Health>(rock).unwrap();
+    assert!((health.max - after.area() * config.health_per_area).abs() < 1e-2);
+}
+
+#[test]
+fn a_chip_spills_crystals_in_proportion() {
+    use kyper_sim::health::Damage;
+    let mut app = empty_app();
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 15.0), 10.0);
+    app.update();
+    let before = app.world().get::<AsteroidShape>(rock).unwrap().clone();
+    // A crystal right where the hit lands, and a big reserve.
+    let bottom = before.vertices.iter().copied().min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    let next = before.vertices[(before.vertices.iter().position(|&v| v == bottom).unwrap() + 1) % before.vertices.len()];
+    let surface = bottom.lerp(next, 0.5);
+    set_deposit(&mut app, rock, &[(surface, 4.0), (-surface, 4.0)], 1000.0);
+    app.world_mut().write_message(Damage {
+        target: rock,
+        amount: 100.0, // about 1 m deep
+        point: Vec2::new(0.0, 15.0) + surface,
+        direction: Vec2::Y,
+        source: None,
+    });
+    app.update();
+    app.update();
+
+    let after = app.world().get::<AsteroidShape>(rock).unwrap().clone();
+    let share = 1.0 - after.area() / before.area();
+    assert!(share > 0.005 && share < 0.2, "a shallow cap, not a slice: {share}");
+    let release = app.world().resource::<CrystalConfig>().break_release;
+    let inside = 1000.0 * share * release;
+    let loose = loose_units(&mut app) as f32;
+    // The crystal on the chip spills once (not knocked off a second time), plus the
+    // released share of the reserve, rounded to whole units.
+    assert!((loose - 4.0 - inside).abs() <= 1.0, "{loose} loose, expected 4 + {inside}");
+    let deposit = app.world().get::<CrystalDeposit>(rock).unwrap();
+    assert_eq!(deposit.slots.len(), 1, "the crystal on the chip went with it");
+    assert!((deposit.reserve - 1000.0 * (1.0 - share)).abs() < 0.5);
+}
+
+#[test]
+fn a_hit_on_a_small_rock_crumbles_it() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 12.0), 1.2);
+    app.update();
+    let parent = app.world().get::<AsteroidShape>(rock).unwrap().clone();
+    let crumble_area = app.world().resource::<kyper_sim::asteroid::AsteroidFieldConfig>().crumble_area;
+    assert!(parent.area() < crumble_area);
+
+    app.world_mut().entity_mut(ship).insert(ShipInput { fire: true, ..default() });
+    for _ in 0..120 {
+        app.update();
+        if app.world().get_entity(rock).is_err() {
+            break;
+        }
+    }
+    assert!(app.world().get_entity(rock).is_err(), "one hit breaks it");
+    let mut shapes = app.world_mut().query::<&AsteroidShape>();
+    let pieces: Vec<AsteroidShape> = shapes.iter(app.world()).cloned().collect();
+    assert!(pieces.len() <= 4);
+    for piece in &pieces {
+        assert!(piece.area() < parent.area() * 0.4, "chips, not halves: {} of {}", piece.area(), parent.area());
+    }
+}
+
+#[test]
 fn ship_death_drops_cargo() {
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);

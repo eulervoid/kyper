@@ -1,18 +1,19 @@
 use std::f32::consts::TAU;
 
 use avian2d::prelude::*;
-use bevy::prelude::*;
+use bevy::{ecs::entity::EntityHashMap, prelude::*};
 use serde::{Deserialize, Serialize};
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
 use crate::match_loop::MatchState;
-use crate::SimSet;
+use crate::{SimSet, is_authoritative};
 use crate::arena::ArenaConfig;
 use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
-use crate::geometry::{clip_half_plane, convex_hull, polygon_area, polygon_centroid, polygon_width};
-use crate::crystal::{CrystalConfig, CrystalDeposit, initial_reserve};
-use crate::health::{Destroyed, Health};
+use crate::geometry::{clip_half_plane, convex_hull, nearest_surface, polygon_area, polygon_centroid, polygon_width};
+use crate::crystal::{CrystalConfig, CrystalDeposit, Spill, initial_reserve, spawn_crystal_pickups, whole_units};
+use crate::health::{Damage, Destroyed, Health};
+use crate::pickup::PickupConfig;
 use crate::light::Occluder;
 use crate::rng::SimRng;
 
@@ -53,24 +54,43 @@ pub struct Cut {
 }
 
 /// Gameplay shape of an asteroid plus how it was made.
+///
+/// Immutable: a chip replaces the whole shape, so `Insert` observers (collider, occluder,
+/// the client's mesh) see every change, on the server and on replicating clients alike.
 #[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[component(immutable)]
 #[reflect(Component)]
 pub struct AsteroidShape {
     pub source: AsteroidSource,
-    /// Cuts that carved this fragment out of its source, oldest first.
+    /// Cuts that carved this asteroid out of its source, oldest first. Only cuts that
+    /// still form an edge of the outline are kept: a deeper chip at the same spot replaces
+    /// the shallower one, so the list stays short however often a rock is hit.
     pub cuts: Vec<Cut>,
-    /// Where this fragment's local origin lies in source space. Fragments keep the
+    /// Where this asteroid's local origin lies in source space. Asteroids keep the
     /// orientation of their source, so this offset is the only difference between frames.
     pub source_offset: Vec2,
-    /// Convex outline in local space, counter-clockwise, centred on the centroid: the
-    /// source outline clipped by `cuts`. The collider and mass are built from it.
+    /// Convex outline in local space, counter-clockwise: the source outline clipped by
+    /// `cuts`. The collider and mass are built from it. Centred on the centroid when the
+    /// asteroid is spawned or split off; chips keep the frame (so welds, beam anchors and
+    /// crystal slots stay put) and leave the centroid off the origin.
     pub vertices: Vec<Vec2>,
     /// Vertical extent (m), centred on the plane. Not simulated physically (everything is
     /// 2D), but it sets how long the asteroid's shadow is. Uncut asteroids have the height
-    /// of their source; fragments the height a rock of their thickness would have (see
+    /// of their source; cut ones the height a rock of their thickness would have (see
     /// [`AsteroidShape::cut`]), so thin pieces come out low. The client squashes the carved
     /// source mesh to it.
     pub height: f32,
+}
+
+/// A chip taken off an asteroid by [`AsteroidShape::chip`].
+#[derive(Debug, Clone)]
+pub struct Chipped {
+    /// The asteroid without the chip, in the same local frame.
+    pub rest: AsteroidShape,
+    /// The chip, centred on its own centroid.
+    pub chip: AsteroidShape,
+    /// Centroid of the chip in the asteroid's local frame.
+    pub chip_centroid: Vec2,
 }
 
 impl AsteroidShape {
@@ -79,6 +99,9 @@ impl AsteroidShape {
     /// into the radius of a procedural rock that thick, so an uncut rock maps to at least
     /// its own height and chipping a corner off does not lower the rest.
     const WIDTH_PER_RADIUS: f32 = 1.3;
+
+    /// Distance (m) within which an outline vertex counts as lying on a cut line.
+    const ON_CUT: f32 = 1e-3;
 
     /// Height of a procedural rock of the given radius. Bigger rocks are taller, so they
     /// read as more massive.
@@ -113,21 +136,48 @@ impl AsteroidShape {
     /// The piece is as tall as a procedural rock of its thickness, but never taller than
     /// this one: cuts are vertical, so a thin slice would otherwise stand as a tall wall.
     pub fn cut(&self, point: Vec2, normal: Vec2) -> Option<(Self, Vec2)> {
-        let piece = clip_half_plane(&self.vertices, point, normal);
-        if piece.len() < 3 {
-            return None;
-        }
-        let centroid = polygon_centroid(&piece);
-        let mut cuts = self.cuts.clone();
-        cuts.push(Cut { point: point + self.source_offset, normal });
+        let piece = self.clipped(point, normal)?;
+        let centroid = polygon_centroid(&piece.vertices);
         let fragment = Self {
-            source: self.source.clone(),
-            cuts,
             source_offset: self.source_offset + centroid,
-            height: Self::procedural_height(polygon_width(&piece) / Self::WIDTH_PER_RADIUS).min(self.height),
-            vertices: piece.iter().map(|&v| v - centroid).collect(),
+            vertices: piece.vertices.iter().map(|&v| v - centroid).collect(),
+            ..piece
         };
         Some((fragment, centroid))
+    }
+
+    /// Cuts off the piece on the `-normal` side of the line through `point` (local space).
+    /// The rest keeps this frame; `None` if either side is empty.
+    pub fn chip(&self, point: Vec2, normal: Vec2) -> Option<Chipped> {
+        let rest = self.clipped(point, normal)?;
+        let (chip, chip_centroid) = self.cut(point, -normal)?;
+        Some(Chipped { rest, chip, chip_centroid })
+    }
+
+    /// The part on the `normal` side, in this frame, with the cut appended and the cuts
+    /// that no longer form an edge dropped.
+    fn clipped(&self, point: Vec2, normal: Vec2) -> Option<Self> {
+        let vertices = clip_half_plane(&self.vertices, point, normal);
+        if vertices.len() < 3 {
+            return None;
+        }
+        let in_source: Vec<Vec2> = vertices.iter().map(|&v| v + self.source_offset).collect();
+        let mut cuts = self.cuts.clone();
+        cuts.push(Cut { point: point + self.source_offset, normal });
+        cuts.retain(|cut| {
+            in_source.iter().filter(|&&v| (v - cut.point).dot(cut.normal).abs() < Self::ON_CUT).count() >= 2
+        });
+        Some(Self {
+            source: self.source.clone(),
+            cuts,
+            source_offset: self.source_offset,
+            height: Self::procedural_height(polygon_width(&vertices) / Self::WIDTH_PER_RADIUS).min(self.height),
+            vertices,
+        })
+    }
+
+    pub fn centroid(&self) -> Vec2 {
+        polygon_centroid(&self.vertices)
     }
 
     pub fn area(&self) -> f32 {
@@ -167,8 +217,74 @@ pub struct AsteroidFieldConfig {
     pub split_centroid_pull: f32,
     /// Speed at which the two halves of a split push apart (m/s).
     pub split_separation_speed: f32,
+    /// Rocks smaller than this (m²) crumble into chips and dust when destroyed instead of
+    /// splitting in two.
+    pub crumble_area: f32,
+    /// How deep (m) a hit cuts a chip off the surface: this times the square root of the
+    /// damage (0.3 m for a gun hit), up to `max_chip_depth`.
+    pub chip_depth_per_sqrt_damage: f32,
+    /// Hits that would cut less deep than this (m) leave no chip: soft bumps don't wear
+    /// rocks down, and rocks don't collect hundreds of tiny cuts.
+    pub min_chip_depth: f32,
+    pub max_chip_depth: f32,
+    /// A chip is at most this many times as wide as it is deep. A cut parallel to a flat
+    /// face would take a slab off the whole face; such hits take the nearest corner off
+    /// instead, as big as the chip may be.
+    pub max_chip_width_per_depth: f32,
+    /// Speed (m/s) at which chips and crumbled pieces fly off, along the surface normal.
+    pub chip_speed: f32,
     /// Share of the field built from custom models (when any are loaded), 0..=1.
     pub custom_model_share: f32,
+}
+
+impl AsteroidFieldConfig {
+    /// Depth of the chip a hit of `damage` cuts off, or `None` if it is too weak to chip.
+    pub fn chip_depth(&self, damage: f32) -> Option<f32> {
+        let depth = (self.chip_depth_per_sqrt_damage * damage.max(0.0).sqrt()).min(self.max_chip_depth);
+        (depth >= self.min_chip_depth).then_some(depth)
+    }
+
+    /// The line a hit at `local_hit` of `damage` chips along, as a cut keeping the rest
+    /// (point and normal, local space), or `None` if the hit is too weak to chip.
+    ///
+    /// The line runs parallel to the surface at the chip depth under the hit. Where the
+    /// surface is too flat for that to stay a small cap (wider than
+    /// `max_chip_width_per_depth` allows), the nearest corner is cut off along its bisector
+    /// instead, as deep as gives the largest chip allowed. A convex rock cannot lose a cap
+    /// from the middle of a flat face and stay convex.
+    pub fn chip_line(&self, shape: &AsteroidShape, local_hit: Vec2, damage: f32) -> Option<(Vec2, Vec2)> {
+        let depth = self.chip_depth(damage)?;
+        let max_area = self.max_chip_width_per_depth * depth * depth;
+        let removed = |point: Vec2, outward: Vec2| polygon_area(&clip_half_plane(&shape.vertices, point, outward));
+
+        let (surface, outward) = nearest_surface(&shape.vertices, local_hit)?;
+        let parallel = surface - outward * depth;
+        if removed(parallel, outward) <= max_area {
+            return Some((parallel, -outward));
+        }
+
+        let corner = shape.vertices.iter().copied().min_by(|a, b| a.distance_squared(surface).total_cmp(&b.distance_squared(surface)))?;
+        let (_, bisector) = nearest_surface(&shape.vertices, corner)?;
+        // The cap grows with its depth: bisect for the one as big as allowed.
+        let (mut shallow, mut deep) = (0.0, depth);
+        while removed(corner - bisector * deep, bisector) < max_area && deep < shape.thickness() {
+            deep *= 2.0;
+        }
+        for _ in 0..16 {
+            let middle = (shallow + deep) * 0.5;
+            if removed(corner - bisector * middle, bisector) < max_area {
+                shallow = middle;
+            } else {
+                deep = middle;
+            }
+        }
+        Some((corner - bisector * shallow, -bisector))
+    }
+
+    /// Whether a piece is big and thick enough to stay an asteroid rather than turn to dust.
+    pub fn is_fragment(&self, shape: &AsteroidShape) -> bool {
+        shape.area() >= self.min_fragment_area && shape.thickness() >= self.min_fragment_thickness
+    }
 }
 
 impl Default for AsteroidFieldConfig {
@@ -186,6 +302,12 @@ impl Default for AsteroidFieldConfig {
             min_fragment_thickness: 0.5,
             split_centroid_pull: 0.5,
             split_separation_speed: 1.5,
+            crumble_area: 4.0,
+            chip_depth_per_sqrt_damage: 0.095,
+            min_chip_depth: 0.2,
+            max_chip_depth: 1.5,
+            max_chip_width_per_depth: 5.0,
+            chip_speed: 2.5,
             custom_model_share: 0.5,
         }
     }
@@ -197,15 +319,30 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<AsteroidFieldConfig>()
         .init_resource::<AsteroidFieldConfig>()
         .init_resource::<AsteroidModels>()
-        .add_observer(occlude_with_shape)
-        .add_systems(FixedUpdate, split_asteroids.in_set(SimSet::Destruction));
+        .add_observer(shape_collider_and_occluder)
+        .add_systems(
+            FixedUpdate,
+            (
+                // Before this tick's explosions write their damage, so a chip only ever
+                // follows damage that `apply_damage` has applied: a rock it destroyed
+                // splits instead.
+                chip_asteroids
+                    .in_set(SimSet::Destruction)
+                    .before(crate::explosion::apply_explosions)
+                    .run_if(is_authoritative),
+                split_asteroids.in_set(SimSet::Destruction),
+            ),
+        );
 }
 
-/// Asteroids block light and sight with their shape. An observer rather than part of
-/// [`asteroid_bundle`], so replicated asteroids on network clients get it too.
-fn occlude_with_shape(trigger: On<Insert<AsteroidShape>>, shapes: Query<&AsteroidShape>, mut commands: Commands) {
+/// Asteroids collide and block light and sight with their shape, rebuilt whenever it
+/// changes (chips). An observer rather than part of [`asteroid_bundle`], so replicated
+/// asteroids on network clients get it too. Avian recomputes the mass from the new
+/// collider.
+fn shape_collider_and_occluder(trigger: On<Insert<AsteroidShape>>, shapes: Query<&AsteroidShape>, mut commands: Commands) {
     if let Ok(shape) = shapes.get(trigger.entity) {
-        commands.entity(trigger.entity).insert(shape.occluder());
+        let collider = Collider::convex_hull(&shape.vertices).unwrap_or_else(|| Collider::circle(0.5));
+        commands.entity(trigger.entity).insert((collider, shape.occluder()));
     }
 }
 
@@ -238,7 +375,7 @@ pub fn asteroid_bundle(
     (
         Name::new("Asteroid"),
         Asteroid,
-        asteroid_physics(&shape.vertices, config),
+        asteroid_physics(config),
         shape,
         health,
         Position(position),
@@ -247,11 +384,11 @@ pub fn asteroid_bundle(
     )
 }
 
-/// Constant physics components of an asteroid, derived from its outline. Network clients
-/// add these to replicated asteroids ("blueprint" pattern).
-pub fn asteroid_physics(outline: &[Vec2], config: &AsteroidFieldConfig) -> impl Bundle + use<> {
-    let collider = Collider::convex_hull(outline).unwrap_or_else(|| Collider::circle(0.5));
-    (RigidBody::Dynamic, collider, ColliderDensity(config.density))
+/// Constant physics components of an asteroid. Network clients add these to replicated
+/// asteroids ("blueprint" pattern); the collider follows the shape (see
+/// [`shape_collider_and_occluder`]).
+pub fn asteroid_physics(config: &AsteroidFieldConfig) -> impl Bundle + use<> {
+    (RigidBody::Dynamic, ColliderDensity(config.density))
 }
 
 pub(crate) fn spawn_asteroid_field(
@@ -305,10 +442,103 @@ pub(crate) fn spawn_asteroid_field(
     }
 }
 
-/// Split destroyed asteroids along the line of the killing shot, moved part of the way
-/// towards the centroid ([`AsteroidFieldConfig::split_centroid_pull`]). Both halves keep the
-/// parent's motion (including the velocity from its spin) and get pushed apart a little.
-/// The crystal reserve that didn't spill out is shared between the fragments by area.
+/// Share of the shot's direction along the surface that a chip takes along, on top of
+/// flying off along the surface normal.
+const CHIP_SHOT_SHARE: f32 = 0.5;
+
+/// Every hit on an asteroid that survives it cuts a chip off at the impact point (see
+/// [`AsteroidFieldConfig::chip_line`]). The rock keeps
+/// its frame and its health per area; the chip takes the crystals on it and its share of
+/// the reserve, of which `break_release` spills. A chip big enough to be a fragment flies
+/// off as a small asteroid; anything smaller is dust.
+///
+/// Hits that would leave too little of the rock don't chip; it breaks once its health is
+/// gone (see [`split_asteroids`]).
+pub(crate) fn chip_asteroids(
+    mut commands: Commands,
+    mut hits: MessageReader<Damage>,
+    mut rng: ResMut<SimRng>,
+    config: Res<AsteroidFieldConfig>,
+    crystal_config: Res<CrystalConfig>,
+    pickup_config: Res<PickupConfig>,
+    mut asteroids: Query<
+        (&AsteroidShape, &mut CrystalDeposit, &mut Health, &Position, &Rotation, &LinearVelocity, &AngularVelocity),
+        With<Asteroid>,
+    >,
+) {
+    // Shapes are inserted at the end: a rock hit twice in one tick is chipped twice.
+    let mut chipped: EntityHashMap<AsteroidShape> = EntityHashMap::default();
+    for hit in hits.read() {
+        let Ok((shape, mut deposit, mut health, position, rotation, lin_vel, ang_vel)) = asteroids.get_mut(hit.target)
+        else {
+            continue;
+        };
+        if health.current <= 0.0 {
+            continue; // destroyed: it splits
+        }
+        let shape = chipped.get(&hit.target).unwrap_or(shape).clone();
+        let local_hit = rotation.inverse() * (hit.point - position.0);
+        let Some((cut_point, cut_normal)) = config.chip_line(&shape, local_hit, hit.amount) else {
+            continue;
+        };
+        let Some(Chipped { rest, chip, chip_centroid }) = shape.chip(cut_point, cut_normal) else {
+            continue;
+        };
+        if !config.is_fragment(&rest) {
+            continue;
+        }
+
+        let area = shape.area().max(1e-6);
+        let crystals = deposit.take_chip(cut_point, cut_normal, chip.area() / area);
+        health.max = (rest.area() * config.health_per_area).max(1.0);
+        health.current *= rest.area() / area;
+
+        let normal = *rotation * -cut_normal;
+        let offset = *rotation * (chip_centroid - shape.centroid());
+        let surface_velocity = lin_vel.0 + ang_vel.0 * offset.perp();
+        let shot = hit.direction.normalize_or_zero();
+        let along_surface = shot - normal * shot.dot(normal);
+        let chip_velocity = surface_velocity + (normal + along_surface * CHIP_SHOT_SHARE) * config.chip_speed;
+
+        let spilled = crystals.surface + whole_units(&mut rng, crystals.reserve * crystal_config.break_release);
+        spawn_crystal_pickups(&mut commands, &mut rng, &pickup_config, &crystal_config, Spill {
+            units: spilled,
+            origin: position.0 + *rotation * outer_point(&chip, chip_centroid, -cut_normal) + normal * (pickup_config.radius + 0.1),
+            velocity: surface_velocity,
+            direction: normal,
+        });
+
+        if config.is_fragment(&chip) {
+            let reserve = crystals.reserve * (1.0 - crystal_config.break_release);
+            let chip_deposit = CrystalDeposit::generate(&mut rng, &chip.vertices, reserve, &crystal_config, false);
+            commands.spawn((
+                asteroid_bundle(chip, &config, position.0 + *rotation * chip_centroid, rotation.as_radians()),
+                chip_deposit,
+                LinearVelocity(chip_velocity),
+                AngularVelocity(ang_vel.0),
+            ));
+        }
+        chipped.insert(hit.target, rest);
+    }
+    for (asteroid, shape) in chipped {
+        commands.entity(asteroid).insert(shape);
+    }
+}
+
+/// The point of a chip furthest out along `outward`, in the parent's frame: where its
+/// crystals spill from, clear of the chip itself.
+fn outer_point(chip: &AsteroidShape, chip_centroid: Vec2, outward: Vec2) -> Vec2 {
+    let furthest = chip.vertices.iter().copied().max_by(|a, b| a.dot(outward).total_cmp(&b.dot(outward)));
+    chip_centroid + furthest.unwrap_or(Vec2::ZERO)
+}
+
+/// Breaks destroyed asteroids. A rock at least [`AsteroidFieldConfig::crumble_area`] big is
+/// split along the line of the killing shot, moved part of the way towards the centroid
+/// ([`AsteroidFieldConfig::split_centroid_pull`]); the two halves get pushed apart a
+/// little. A smaller rock crumbles: it is cut into quarters along and across the shot,
+/// which fly off as chips or turn to dust. Every piece keeps the parent's motion
+/// (including the velocity from its spin). The crystal reserve that didn't spill out is
+/// shared between the pieces by area.
 pub(crate) fn split_asteroids(
     mut commands: Commands,
     mut destroyed: MessageReader<Destroyed>,
@@ -325,37 +555,51 @@ pub(crate) fn split_asteroids(
         else {
             continue;
         };
-        let parent_area = polygon_area(&shape.vertices).max(1e-6);
+        let parent_area = shape.area().max(1e-6);
         let kept_reserve = deposit.reserve * (1.0 - crystal_config.break_release);
         commands.entity(event.entity).despawn();
 
-        // Cut line along the shot direction, in local space, through a point between the hit
-        // and the centroid (the local origin).
         let inverse = rotation.inverse();
+        let centroid = shape.centroid();
         let local_hit = inverse * (event.point - position.0);
-        let local_point = local_hit * (1.0 - config.split_centroid_pull.clamp(0.0, 1.0));
         let local_dir = (inverse * event.direction).normalize_or(Vec2::X);
         let local_normal = local_dir.perp();
 
-        for side in [1.0, -1.0] {
-            let Some((fragment, centroid)) = shape.cut(local_point, local_normal * side) else {
-                continue;
-            };
-            if fragment.area() < config.min_fragment_area || fragment.thickness() < config.min_fragment_thickness {
+        // Each piece with its centroid in the parent's frame and its push (local).
+        let pieces: Vec<(AsteroidShape, Vec2, Vec2)> = if shape.area() < config.crumble_area {
+            [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)]
+                .into_iter()
+                .filter_map(|(along, across)| {
+                    let (half, half_centroid) = shape.cut(centroid, local_dir * along)?;
+                    let (quarter, quarter_centroid) = half.cut(centroid - half_centroid, local_normal * across)?;
+                    let piece_centroid = half_centroid + quarter_centroid;
+                    let push = (piece_centroid - centroid).normalize_or_zero() * config.chip_speed;
+                    Some((quarter, piece_centroid, push))
+                })
+                .collect()
+        } else {
+            // Cut line along the shot direction, through a point between the hit and the centroid.
+            let local_point = local_hit.lerp(centroid, config.split_centroid_pull.clamp(0.0, 1.0));
+            [1.0, -1.0]
+                .into_iter()
+                .filter_map(|side| {
+                    let (half, half_centroid) = shape.cut(local_point, local_normal * side)?;
+                    Some((half, half_centroid, local_normal * side * config.split_separation_speed))
+                })
+                .collect()
+        };
+
+        for (piece, piece_centroid, push) in pieces {
+            if !config.is_fragment(&piece) {
                 continue; // dust
             }
-            let reserve = kept_reserve * fragment.area() / parent_area;
-            let fragment_deposit =
-                CrystalDeposit::generate(&mut rng, &fragment.vertices, reserve, &crystal_config, false);
-
-            let offset = *rotation * centroid;
-            let spin_velocity = ang_vel.0 * offset.perp();
-            let separation = *rotation * local_normal * side * config.split_separation_speed;
-
+            let reserve = kept_reserve * piece.area() / parent_area;
+            let piece_deposit = CrystalDeposit::generate(&mut rng, &piece.vertices, reserve, &crystal_config, false);
+            let spin_velocity = ang_vel.0 * (*rotation * (piece_centroid - centroid)).perp();
             commands.spawn((
-                asteroid_bundle(fragment, &config, position.0 + offset, rotation.as_radians()),
-                fragment_deposit,
-                LinearVelocity(lin_vel.0 + spin_velocity + separation),
+                asteroid_bundle(piece, &config, position.0 + *rotation * piece_centroid, rotation.as_radians()),
+                piece_deposit,
+                LinearVelocity(lin_vel.0 + spin_velocity + *rotation * push),
                 AngularVelocity(ang_vel.0),
             ));
         }

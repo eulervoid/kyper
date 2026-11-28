@@ -25,5 +25,9 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     let light = textureSample(light_texture, light_sampler, at / params.field_size);
     let star = light.r * max(dot(normal, params.towards_star), 0.0);
     let irradiance = AMBIENT + STAR_COLOR * star + SHIP_LIGHT_COLOR * light.b;
-    return vec4(params.base_color.rgb * irradiance + params.emissive.rgb, 1.0);
+    var base_color = params.base_color.rgb;
+    // Meshes with vertex colours (asteroids) tint the material colour.
+    @if(VERTEX_COLORS)
+    base_color *= mesh.color.rgb;
+    return vec4(base_color * irradiance + params.emissive.rgb, 1.0);
 }

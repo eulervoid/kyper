@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 use kyper_sim::prelude::*;
 
+mod asteroid_mesh;
 mod camera;
 mod debug;
 mod gamepad_mappings;
@@ -20,6 +21,10 @@ fn main() {
             }),
             ..default()
         }))
+        // Custom asteroid meshes: every .glb/.gltf in assets/asteroids.
+        .insert_resource(AsteroidModels::load_dir(
+            &bevy::asset::io::file::FileAssetReader::get_base_path().join("assets/asteroids"),
+        ))
         .add_plugins(SimPlugin::default())
         .insert_resource(AiConfig {
             count: 3,

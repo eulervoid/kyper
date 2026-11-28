@@ -36,6 +36,7 @@ use crate::{
     LocalShip,
     lighting::{GlowMaterial, LightFieldTextures, LitMaterial},
 };
+use crate::asteroid_mesh::{self, fragment_mesh};
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(ClearColor(Color::srgb(0.0, 0.0, 0.0)))
@@ -111,7 +112,7 @@ impl FromWorld for SolidMaterials {
             }
         };
         Self {
-            asteroid: lit(world, Color::srgb(0.45, 0.42, 0.4), LinearRgba::BLACK),
+            asteroid: lit(world, asteroid_mesh::SURFACE_COLOR, LinearRgba::BLACK),
             canister: lit(world, Color::srgb(0.75, 0.7, 0.3), LinearRgba::BLACK),
             local_ship: ship(world, Color::srgb(0.3, 0.8, 1.0)),
             other_ship: ship(world, Color::srgb(1.0, 0.4, 0.3)),
@@ -703,16 +704,20 @@ fn add_asteroid_visuals(
     add: On<Add<Asteroid>>,
     shapes: Query<&AsteroidShape>,
     materials: Res<SolidMaterials>,
+    models: Res<AsteroidModels>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let Ok(shape) = shapes.get(add.entity) else {
         return;
     };
-    commands.entity(add.entity).insert((
-        Mesh3d(meshes.add(extruded_polygon(&shape.vertices, shape.height()))),
-        MeshMaterial3d(materials.asteroid.clone()),
-    ));
+    let mesh = fragment_mesh(shape, &models).unwrap_or_else(|| {
+        warn!("could not build asteroid mesh from {:?}, using a prism", shape.source);
+        extruded_polygon(&shape.vertices, shape.height)
+    });
+    commands
+        .entity(add.entity)
+        .insert((Mesh3d(meshes.add(mesh)), MeshMaterial3d(materials.asteroid.clone())));
 }
 
 fn draw_reference(mut gizmos: Gizmos, arena: Res<ArenaConfig>) {

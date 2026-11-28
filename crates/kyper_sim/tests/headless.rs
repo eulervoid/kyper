@@ -88,10 +88,8 @@ fn empty_app() -> App {
 fn spawn_test_asteroid(app: &mut App, position: Vec2, radius: f32) -> Entity {
     use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_bundle};
     let config = app.world().resource::<AsteroidFieldConfig>().clone();
-    let outline: Vec<Vec2> = (0..12)
-        .map(|i| Vec2::from_angle(i as f32 / 12.0 * std::f32::consts::TAU) * radius)
-        .collect();
-    app.world_mut().spawn(asteroid_bundle(outline, &config, position, 0.0)).id()
+    let shape = AsteroidShape::procedural(7, radius);
+    app.world_mut().spawn(asteroid_bundle(shape, &config, position, 0.0)).id()
 }
 
 fn total_asteroid_area(app: &mut App) -> (usize, f32) {

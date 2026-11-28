@@ -147,7 +147,7 @@ pub fn in_star_shadow(
         .any(|hit| {
             asteroids
                 .get(hit.entity)
-                .is_ok_and(|shape| hit.distance <= config.shadow_length(shape.height()))
+                .is_ok_and(|shape| hit.distance <= config.shadow_length(shape.height))
         })
 }
 

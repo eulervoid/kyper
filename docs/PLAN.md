@@ -63,6 +63,9 @@ Checked on 2026-11-28; the full set resolves to a single Bevy 0.20.1 and a singl
 | Physics debug | Avian debug renderer | – | Colliders, joints, raycasts. |
 | RNG | `rand` + `rand_chacha` | – | One seeded generator owned by the simulation. |
 | Geometry | Own code on Bevy's math types | – | Convex polygon cutting, shadow polygons. |
+| Mesh cutting (client) | `parry3d` | 0.31 | `TriMesh::split` cuts asteroid meshes and caps the cut face. |
+| Rock surfaces (client) | `noise` | 0.9 | Bumps on procedural asteroids. |
+| Custom asteroid models | `gltf` | 1.4 | Loaded in the sim too, which needs their outline. |
 | Particles (later) | `bevy_hanabi` | 0.20 | Polish only. |
 
 Considered and rejected:
@@ -131,7 +134,10 @@ Implemented in `kyper_sim/src/beam.rs`.
 ## 6. Asteroids, Resources & Extraction
 
 ### 6.1 Asteroids
-- Procedurally generated **convex polygons**. Mass is derived from area times density.
+- Gameplay shape is a **convex polygon**. Mass is derived from area times density.
+- An asteroid comes from a **source**: a procedural rock (seed + radius) or a custom glTF model from `assets/asteroids` (its outline is the convex hull of its vertices seen from above). Every fragment stores its source and the list of cuts that carved it out, in the uncut asteroid's frame.
+- The client rebuilds the 3D mesh of any fragment from that data by cutting the source mesh with vertical planes (`kyper_client/src/asteroid_mesh.rs`), so pieces look like parts of the original rock. Only a few floats per cut need replicating.
+- Custom models must be closed (watertight), or the cut faces stay open. Concave models collide as their convex hull.
 - **Breaking apart:**
   - When an asteroid's health is depleted, it is cut along a line through the impact point. Cutting a convex polygon always gives two convex pieces.
   - The pieces inherit velocity, plus a small separation impulse.

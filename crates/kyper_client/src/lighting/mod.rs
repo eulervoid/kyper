@@ -175,7 +175,7 @@ fn update_light_field_frame(
         frame.rocks.push(GpuRock {
             bounds_min,
             bounds_max,
-            half_height: shape.height() * 0.5,
+            half_height: shape.height * 0.5,
             first_vertex: first_vertex as u32,
             vertex_count: hull.len() as u32,
         });

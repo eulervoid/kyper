@@ -18,6 +18,8 @@ avian2d = { workspace = true, features = ["debug-plugin"] }
 bevy_enhanced_input.workspace = true
 bevy_egui.workspace = true
 bevy-inspector-egui.workspace = true
+parry3d = "0.31"
+noise = "0.9"
 
 [dev-dependencies]
 gilrs = "0.11"

@@ -3,10 +3,12 @@ use std::f32::consts::TAU;
 use avian2d::prelude::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
-use rand::RngExt;
+use rand::{RngExt, SeedableRng};
+use rand_chacha::ChaCha8Rng;
 
 use crate::SimSet;
 use crate::arena::ArenaConfig;
+use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
 use crate::geometry::{clip_half_plane, convex_hull, polygon_area, polygon_centroid};
 use crate::crystal::{CrystalConfig, CrystalDeposit, initial_reserve};
 use crate::health::{Destroyed, Health};
@@ -14,26 +16,98 @@ use crate::rng::SimRng;
 
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
-#[require(AsteroidShape, CrystalDeposit)]
+#[require(CrystalDeposit)]
 pub struct Asteroid;
 
-/// Convex outline in local space, counter-clockwise, centred on the centroid.
-/// The collider and the render mesh are both built from this.
-#[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+/// What an asteroid is made of. Fragments keep the source of the asteroid they were cut
+/// from, so the 3D mesh of any fragment can be rebuilt from its source and its cuts.
+///
+/// "Source space" is the local frame of the uncut asteroid (centred on its centroid).
+#[derive(Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum AsteroidSource {
+    /// Outline from [`procedural_outline`]; the client generates a 3D surface over it.
+    Procedural { seed: u64, radius: f32 },
+    /// A custom mesh from [`AsteroidModels`], uniformly scaled.
+    Model { model: AsteroidModelId, scale: f32 },
+}
+
+/// A half-plane in source space. The fragment is on the side where
+/// `(p - point) · normal >= 0`. In 3D this is a vertical plane through the rock.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Cut {
+    pub point: Vec2,
+    /// Unit length.
+    pub normal: Vec2,
+}
+
+/// Gameplay shape of an asteroid plus how it was made.
+#[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub struct AsteroidShape {
+    pub source: AsteroidSource,
+    /// Cuts that carved this fragment out of its source, oldest first.
+    pub cuts: Vec<Cut>,
+    /// Where this fragment's local origin lies in source space. Fragments keep the
+    /// orientation of their source, so this offset is the only difference between frames.
+    pub source_offset: Vec2,
+    /// Convex outline in local space, counter-clockwise, centred on the centroid: the
+    /// source outline clipped by `cuts`. The collider and mass are built from it.
     pub vertices: Vec<Vec2>,
+    /// Vertical extent (m), centred on the plane. Not simulated physically (everything is
+    /// 2D), but it sets how long the asteroid's shadow is. It's the height of the source:
+    /// cuts are vertical, so fragments keep it.
+    pub height: f32,
 }
 
 impl AsteroidShape {
     pub const MAX_HEIGHT: f32 = 6.0;
 
-    /// Vertical extent (m), centred on the plane. Not simulated physically (everything is
-    /// 2D), but it sets how long the asteroid's shadow is and how tall it's drawn.
-    /// Bigger rocks are taller, so they read as more massive.
-    pub fn height(&self) -> f32 {
-        let radius = self.vertices.iter().map(|v| v.length()).fold(0.0, f32::max);
+    /// Height of a procedural rock of the given radius. Bigger rocks are taller, so they
+    /// read as more massive.
+    pub fn procedural_height(radius: f32) -> f32 {
         (radius * 0.8).clamp(0.4, Self::MAX_HEIGHT)
+    }
+
+    pub fn procedural(seed: u64, radius: f32) -> Self {
+        let height = Self::procedural_height(radius);
+        Self::uncut(AsteroidSource::Procedural { seed, radius }, procedural_outline(seed, radius), height)
+    }
+
+    pub fn model(id: AsteroidModelId, model: &AsteroidModel, scale: f32) -> Self {
+        let outline = model.outline.iter().map(|&v| v * scale).collect();
+        // Capped so the sim's shadow search range covers it; very tall models cast
+        // slightly short shadows.
+        let height = (model.height * scale).min(Self::MAX_HEIGHT);
+        Self::uncut(AsteroidSource::Model { model: id, scale }, outline, height)
+    }
+
+    fn uncut(source: AsteroidSource, outline: Vec<Vec2>, height: f32) -> Self {
+        Self { source, cuts: Vec::new(), source_offset: Vec2::ZERO, vertices: outline, height }
+    }
+
+    /// The piece on the `normal` side of the line through `point` (both in local space),
+    /// re-centred on its own centroid. Returns the piece and its centroid in the old local
+    /// frame, or `None` if nothing (or only a sliver) is left on that side.
+    pub fn cut(&self, point: Vec2, normal: Vec2) -> Option<(Self, Vec2)> {
+        let piece = clip_half_plane(&self.vertices, point, normal);
+        if piece.len() < 3 {
+            return None;
+        }
+        let centroid = polygon_centroid(&piece);
+        let mut cuts = self.cuts.clone();
+        cuts.push(Cut { point: point + self.source_offset, normal });
+        let fragment = Self {
+            source: self.source.clone(),
+            cuts,
+            source_offset: self.source_offset + centroid,
+            vertices: piece.iter().map(|&v| v - centroid).collect(),
+            height: self.height,
+        };
+        Some((fragment, centroid))
+    }
+
+    pub fn area(&self) -> f32 {
+        polygon_area(&self.vertices)
     }
 }
 
@@ -55,6 +129,8 @@ pub struct AsteroidFieldConfig {
     pub min_fragment_area: f32,
     /// Speed at which the two halves of a split push apart (m/s).
     pub split_separation_speed: f32,
+    /// Share of the field built from custom models (when any are loaded), 0..=1.
+    pub custom_model_share: f32,
 }
 
 impl Default for AsteroidFieldConfig {
@@ -70,6 +146,7 @@ impl Default for AsteroidFieldConfig {
             health_per_area: 1.5,
             min_fragment_area: 0.5,
             split_separation_speed: 1.5,
+            custom_model_share: 0.5,
         }
     }
 }
@@ -79,12 +156,16 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<AsteroidShape>()
         .register_type::<AsteroidFieldConfig>()
         .init_resource::<AsteroidFieldConfig>()
+        .init_resource::<AsteroidModels>()
         .add_systems(Startup, spawn_asteroid_field)
         .add_systems(FixedUpdate, split_asteroids.in_set(SimSet::Destruction));
 }
 
-/// Random convex outline: points around a circle with jittered radius, then hulled.
-pub fn random_convex_outline(rng: &mut SimRng, radius: f32) -> Vec<Vec2> {
+/// Convex outline of a procedural asteroid: points around a circle with jittered radius,
+/// then hulled, centred on the centroid. Depends only on `seed` and `radius`, so clients
+/// can rebuild it from a replicated [`AsteroidSource::Procedural`].
+pub fn procedural_outline(seed: u64, radius: f32) -> Vec<Vec2> {
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let n = rng.random_range(7..14);
     let points: Vec<Vec2> = (0..n)
         .map(|i| {
@@ -98,19 +179,19 @@ pub fn random_convex_outline(rng: &mut SimRng, radius: f32) -> Vec<Vec2> {
     hull.into_iter().map(|p| p - centroid).collect()
 }
 
-/// Physics + shape for an asteroid with the given local outline (centred on its centroid).
+/// Physics, shape and health for an asteroid.
 pub fn asteroid_bundle(
-    outline: Vec<Vec2>,
+    shape: AsteroidShape,
     config: &AsteroidFieldConfig,
     position: Vec2,
     rotation: f32,
 ) -> impl Bundle {
-    let health = Health::new((polygon_area(&outline) * config.health_per_area).max(1.0));
+    let health = Health::new((shape.area() * config.health_per_area).max(1.0));
     (
         Name::new("Asteroid"),
         Asteroid,
-        asteroid_physics(&outline, config),
-        AsteroidShape { vertices: outline },
+        asteroid_physics(&shape.vertices, config),
+        shape,
         health,
         Position(position),
         Rotation::radians(rotation),
@@ -129,6 +210,7 @@ fn spawn_asteroid_field(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     field: Res<AsteroidFieldConfig>,
+    models: Res<AsteroidModels>,
     arena: Res<ArenaConfig>,
     crystal_config: Res<CrystalConfig>,
     role: Res<crate::SimRole>,
@@ -136,6 +218,7 @@ fn spawn_asteroid_field(
     if !role.is_authoritative() {
         return;
     }
+    let model_ids: Vec<AsteroidModelId> = models.ids().collect();
     let mut placed: Vec<(Vec2, f32)> = Vec::new();
     let mut attempts = 0;
 
@@ -156,15 +239,21 @@ fn spawn_asteroid_field(
         }
         placed.push((pos, radius));
 
-        let outline = random_convex_outline(&mut rng, radius);
-        let reserve = initial_reserve(&outline, &crystal_config);
-        let deposit = CrystalDeposit::generate(&mut rng, &outline, reserve, &crystal_config, true);
+        let shape = if !model_ids.is_empty() && rng.random_bool(field.custom_model_share.clamp(0.0, 1.0).into()) {
+            let id = model_ids[rng.random_range(0..model_ids.len())];
+            let model = models.get(id).expect("id comes from the registry");
+            AsteroidShape::model(id, model, radius)
+        } else {
+            AsteroidShape::procedural(rng.random(), radius)
+        };
+        let reserve = initial_reserve(&shape.vertices, &crystal_config);
+        let deposit = CrystalDeposit::generate(&mut rng, &shape.vertices, reserve, &crystal_config, true);
         let velocity = Vec2::from_angle(rng.random_range(0.0..TAU))
             * rng.random_range(0.0..field.max_initial_speed);
         let spin = rng.random_range(-field.max_initial_spin..field.max_initial_spin);
 
         commands.spawn((
-            asteroid_bundle(outline, &field, pos, 0.0),
+            asteroid_bundle(shape, &field, pos, 0.0),
             deposit,
             LinearVelocity(velocity),
             AngularVelocity(spin),
@@ -202,26 +291,56 @@ pub(crate) fn split_asteroids(
         let local_normal = local_dir.perp();
 
         for side in [1.0, -1.0] {
-            let piece = clip_half_plane(&shape.vertices, local_point, local_normal * side);
-            if piece.len() < 3 || polygon_area(&piece) < config.min_fragment_area {
+            let Some((fragment, centroid)) = shape.cut(local_point, local_normal * side) else {
+                continue;
+            };
+            if fragment.area() < config.min_fragment_area {
                 continue; // dust
             }
-            let centroid = polygon_centroid(&piece);
-            let outline: Vec<Vec2> = piece.iter().map(|&v| v - centroid).collect();
-            let reserve = kept_reserve * polygon_area(&outline) / parent_area;
+            let reserve = kept_reserve * fragment.area() / parent_area;
             let fragment_deposit =
-                CrystalDeposit::generate(&mut rng, &outline, reserve, &crystal_config, false);
+                CrystalDeposit::generate(&mut rng, &fragment.vertices, reserve, &crystal_config, false);
 
             let offset = *rotation * centroid;
             let spin_velocity = ang_vel.0 * offset.perp();
             let separation = *rotation * local_normal * side * config.split_separation_speed;
 
             commands.spawn((
-                asteroid_bundle(outline, &config, position.0 + offset, rotation.as_radians()),
+                asteroid_bundle(fragment, &config, position.0 + offset, rotation.as_radians()),
                 fragment_deposit,
                 LinearVelocity(lin_vel.0 + spin_velocity + separation),
                 AngularVelocity(ang_vel.0),
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The client rebuilds fragment meshes from the source and the cuts, so a fragment's
+    /// outline must equal the source outline clipped by its cuts, shifted into local space.
+    #[test]
+    fn fragment_outline_matches_source_clipped_by_cuts() {
+        let source = AsteroidShape::procedural(42, 5.0);
+        let (first, _) = source.cut(Vec2::new(0.5, 0.2), Vec2::new(1.0, 0.3).normalize()).unwrap();
+        let (second, _) = first.cut(Vec2::new(-0.4, 0.8), Vec2::new(-0.2, 1.0).normalize()).unwrap();
+        assert_eq!(second.cuts.len(), 2);
+
+        let mut expected = source.vertices.clone();
+        for cut in &second.cuts {
+            expected = clip_half_plane(&expected, cut.point, cut.normal);
+        }
+        let actual: Vec<Vec2> = second.vertices.iter().map(|&v| v + second.source_offset).collect();
+        assert!((polygon_area(&expected) - polygon_area(&actual)).abs() < 1e-4);
+        assert!(polygon_centroid(&expected).distance(second.source_offset) < 1e-4);
+        assert!(polygon_centroid(&second.vertices).length() < 1e-4, "fragments are centred");
+    }
+
+    #[test]
+    fn procedural_outline_is_reproducible() {
+        assert_eq!(procedural_outline(9, 3.0), procedural_outline(9, 3.0));
+        assert_ne!(procedural_outline(9, 3.0), procedural_outline(10, 3.0));
     }
 }

@@ -11,6 +11,7 @@ use bevy::prelude::*;
 pub mod ai;
 pub mod arena;
 pub mod asteroid;
+pub mod asteroid_model;
 pub mod beam;
 pub mod black_hole;
 pub mod canister;
@@ -29,7 +30,8 @@ pub mod prelude {
     pub use crate::SimSet;
     pub use crate::SimTick;
     pub use crate::ai::{AiConfig, AiGoal, AiPilot, spawn_ai_ship};
-    pub use crate::asteroid::{Asteroid, AsteroidShape};
+    pub use crate::asteroid::{Asteroid, AsteroidShape, AsteroidSource, Cut};
+    pub use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
     pub use crate::beam::{BeamConfig, TractorBeam};
     pub use crate::black_hole::{Banked, BlackHole, BlackHoleConfig, BlackHoleState};
     pub use crate::canister::{Canister, CanisterConfig, CanisterState};

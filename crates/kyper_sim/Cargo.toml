@@ -10,6 +10,8 @@ avian2d.workspace = true
 rand.workspace = true
 rand_chacha.workspace = true
 serde.workspace = true
+thiserror = "2"
+gltf = "1.4"
 
 [lints]
 workspace = true

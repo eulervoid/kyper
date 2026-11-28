@@ -28,6 +28,8 @@ pub fn build_app(app: &mut App) {
     .add_observer(replicate_predicted::<CrystalPickup>)
     .add_observer(replicate_predicted::<Canister>)
     .add_observer(replicate_predicted::<Transport>)
+    .add_observer(replicate_predicted::<Mine>)
+    .add_observer(replicate_explosion)
     .add_systems(FixedPostUpdate, spike::log_state::<true>.after(PhysicsSystems::Last))
     .add_observer(log_death);
 }
@@ -98,4 +100,9 @@ fn replicate_predicted<C: Component>(trigger: On<Add<C>>, mut commands: Commands
         Replicate::to_clients(NetworkTarget::All),
         PredictionTarget::to_clients(NetworkTarget::All),
     ));
+}
+
+/// Explosions are applied by the server; clients only show them.
+fn replicate_explosion(trigger: On<Add<Explosion>>, mut commands: Commands) {
+    commands.entity(trigger.entity).insert(Replicate::to_clients(NetworkTarget::All));
 }

@@ -14,7 +14,7 @@ use crate::item::{Inventory, ItemUse};
 use crate::salvage::Salvage;
 use crate::weapon::Gun;
 use crate::match_loop::{DeathRule, MatchState, MatchSettings};
-use crate::{SimSet, SimTick, arena::ArenaConfig};
+use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
 
 /// A player- or AI-controlled ship. Local forward is `+Y`.
 ///
@@ -173,7 +173,11 @@ pub(crate) fn plugin(app: &mut App) {
             (destroy_ships, respawn_ships)
                 .chain()
                 .in_set(SimSet::Destruction)
-                .after(crate::pickup::drop_loot_of_destroyed_ships),
+                .after(crate::pickup::drop_loot_of_destroyed_ships)
+                // Death and respawn are the server's call. A predicted death can't be
+                // rolled back: the server never had that `ShipInactive`, so there is no
+                // confirmed state to restore.
+                .run_if(is_authoritative),
         )
         .add_observer(disable_destroyed_physics)
         .add_observer(enable_respawned_physics);
@@ -307,7 +311,6 @@ fn destroy_ships(
 pub(crate) fn respawn_ships(
     mut commands: Commands,
     tick: Res<SimTick>,
-    role: Res<crate::SimRole>,
     mut rng: ResMut<SimRng>,
     arena: Res<ArenaConfig>,
     spatial: SpatialQuery,
@@ -321,10 +324,6 @@ pub(crate) fn respawn_ships(
         &mut AngularVelocity,
     )>,
 ) {
-    // Respawning is authoritative: network clients wait for the server's decision.
-    if !role.is_authoritative() {
-        return;
-    }
     for (entity, inactive, mut health, mut shield, mut turret, mut lin, mut ang) in &mut ships {
         if inactive.respawn_tick().is_none_or(|respawn_tick| tick.0 < respawn_tick) {
             continue;

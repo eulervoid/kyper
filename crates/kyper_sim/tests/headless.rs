@@ -745,3 +745,27 @@ fn soak_ai_match() {
     }
     println!("loose crystals: {}", loose_units(&mut app));
 }
+
+/// Damage follows the ship's real velocity change: a head-on hit just below
+/// `impact_threshold` is harmless, one above it costs at most what its speed allows.
+#[test]
+fn impact_damage_follows_the_velocity_change() {
+    let health_after_hit = |speed: f32| {
+        let mut app = empty_app();
+        let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -6.0));
+        spawn_test_asteroid(&mut app, Vec2::new(0.0, 4.0), 4.0);
+        app.update();
+        app.world_mut().entity_mut(ship).insert(avian2d::prelude::LinearVelocity(Vec2::new(0.0, speed)));
+        for _ in 0..192 {
+            app.update();
+        }
+        app.world().get::<Health>(ship).unwrap().current
+    };
+    let config = ShipConfig::default();
+    assert_eq!(health_after_hit(4.0), 100.0, "4 m/s is below the threshold");
+    assert_eq!(health_after_hit(5.5), 100.0, "5.5 m/s is below the threshold");
+    let speed = 10.0;
+    let lost = 100.0 - health_after_hit(speed);
+    let most = (speed - config.impact_threshold) * config.impact_damage;
+    assert!(lost > 0.5 * most && lost <= most, "10 m/s should cost up to {most} HP, lost {lost}");
+}

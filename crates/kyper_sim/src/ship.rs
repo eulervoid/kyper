@@ -120,7 +120,8 @@ pub(crate) fn plugin(app: &mut App) {
             FixedUpdate,
             (apply_damping_config, fly_ships, turn_turrets).chain().in_set(SimSet::Control),
         )
-        .add_systems(FixedUpdate, impact_damage.in_set(SimSet::Projectiles))
+        .add_systems(FixedPostUpdate, record_pre_step_velocity.in_set(PhysicsSystems::First))
+        .add_systems(FixedPostUpdate, impact_damage.in_set(PhysicsSystems::Last))
         .add_systems(
             FixedUpdate,
             (destroy_ships, respawn_ships).chain().in_set(SimSet::Destruction),
@@ -154,6 +155,7 @@ pub fn ship_physics(config: &ShipConfig) -> impl Bundle + use<> {
         LinearDamping(config.linear_damping),
         AngularDamping(config.angular_damping),
         SleepingDisabled,
+        PreStepVelocity::default(),
     )
 }
 
@@ -314,22 +316,44 @@ pub fn find_free_spot(rng: &mut SimRng, spatial: &SpatialQuery, radius: f32, cle
     candidate
 }
 
-/// Hard impacts hurt. Damage comes from the velocity change the contact impulse of the
-/// last physics step caused (impulse / ship mass), so hitting heavy things fast hurts,
-/// pebbles and resting contact don't.
+/// The ship's velocity right before the current physics step, for [`impact_damage`].
+/// Only valid within the tick (written and read around the step), so it is neither
+/// networked nor rolled back.
+#[derive(Component, Debug, Default)]
+pub struct PreStepVelocity(Vec2);
+
+fn record_pre_step_velocity(mut ships: Query<(&LinearVelocity, &mut PreStepVelocity)>) {
+    for (velocity, mut before) in &mut ships {
+        before.0 = velocity.0;
+    }
+}
+
+/// Hard impacts hurt. Damage comes from the velocity change a contact caused in the
+/// physics step that just ran, so hitting heavy things fast hurts, pebbles and resting
+/// contact don't.
+///
+/// The change is measured, not derived from the contact impulse: Avian's
+/// `ContactPoint::normal_impulse` adds up the accumulated impulse after every solver
+/// pass, which overstates the real impulse about twofold.
 fn impact_damage(
     config: Res<ShipConfig>,
     collisions: Collisions,
-    ships: Query<(Entity, &Position, &ComputedMass), (With<Ship>, Without<ShipInactive>)>,
+    ships: Query<(Entity, &Position, &LinearVelocity, &PreStepVelocity), (With<Ship>, Without<ShipInactive>)>,
     mut damage: MessageWriter<Damage>,
 ) {
-    for (ship, position, mass) in &ships {
+    for (ship, position, velocity, before) in &ships {
+        let velocity_change = velocity.0 - before.0;
         for pair in collisions.collisions_with(ship) {
-            let delta_v = pair.total_normal_impulse_magnitude() * mass.inverse();
+            // Contact normals point from the first collider to the second.
+            let (push, other) = if pair.collider1 == ship {
+                (-pair.total_normal_impulse(), pair.collider2)
+            } else {
+                (pair.total_normal_impulse(), pair.collider1)
+            };
+            let delta_v = velocity_change.dot(push.normalize_or_zero());
             if delta_v <= config.impact_threshold {
                 continue;
             }
-            let other = if pair.collider1 == ship { pair.collider2 } else { pair.collider1 };
             damage.write(Damage {
                 target: ship,
                 amount: (delta_v - config.impact_threshold) * config.impact_damage,

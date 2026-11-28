@@ -113,9 +113,58 @@ fn update_exposure(
 
 /// A switched-on ship light. The headlight sits on the turret, so it shows where the
 /// ship aims, not where it flies.
-struct ShipLight {
-    position: Vec2,
-    direction: Vec2,
+pub struct ShipLight {
+    pub position: Vec2,
+    pub direction: Vec2,
+}
+
+impl ShipLight {
+    /// Whether `point` lies in this light's pool or headlight cone (ignoring rocks).
+    pub fn covers(&self, config: &LightConfig, point: Vec2) -> bool {
+        let offset = point - self.position;
+        let distance = offset.length();
+        let in_pool = distance <= config.ship_light_radius;
+        let in_cone = distance <= config.headlight_range
+            && self.direction.angle_to(offset).abs() <= config.headlight_half_angle;
+        in_pool || in_cone
+    }
+}
+
+/// Whether the star's light is blocked before reaching `point` (PLAN §7.2): the ray
+/// towards the star hits an asteroid within that rock's shadow length.
+pub fn in_star_shadow(
+    spatial: &SpatialQuery,
+    asteroids: &Query<&AsteroidShape>,
+    config: &LightConfig,
+    star: Dir2,
+    point: Vec2,
+    ignore: Entity,
+) -> bool {
+    let filter = SpatialQueryFilter::from_excluded_entities([ignore]);
+    spatial
+        .ray_hits(point, star, config.shadow_length(AsteroidShape::MAX_HEIGHT), 8, true, &filter)
+        .iter()
+        .any(|hit| {
+            asteroids
+                .get(hit.entity)
+                .is_ok_and(|shape| hit.distance <= config.shadow_length(shape.height()))
+        })
+}
+
+/// Whether a straight line between two points is blocked by an asteroid.
+pub fn blocked_by_asteroid(
+    spatial: &SpatialQuery,
+    asteroids: &Query<&AsteroidShape>,
+    from: Vec2,
+    to: Vec2,
+    ignore: Entity,
+) -> bool {
+    let offset = to - from;
+    let Ok(direction) = Dir2::new(offset) else { return false };
+    let filter = SpatialQueryFilter::from_excluded_entities([ignore]);
+    spatial
+        .cast_ray_predicate(from, direction, offset.length(), true, &filter, &|e| asteroids.contains(e))
+        .is_some()
 }
 
 fn update_sight(
@@ -128,7 +177,6 @@ fn update_sight(
     inactive: Query<(), With<ShipInactive>>,
 ) {
     let star = Dir2::new(config.star_direction(*tick)).unwrap_or(Dir2::X);
-    let max_shadow = config.shadow_length(AsteroidShape::MAX_HEIGHT);
     let lights: Vec<ShipLight> = observers
         .iter()
         .filter(|(entity, _, input, ..)| input.lights && !inactive.contains(*entity))
@@ -137,40 +185,18 @@ fn update_sight(
             direction: turret.direction(),
         })
         .collect();
-
-    // Whether a straight line between two points is blocked by an asteroid.
-    let blocked = |from: Vec2, to: Vec2, ignore: Entity| -> bool {
-        let offset = to - from;
-        let Ok(direction) = Dir2::new(offset) else { return false };
-        let filter = SpatialQueryFilter::from_excluded_entities([ignore]);
-        spatial
-            .cast_ray_predicate(from, direction, offset.length(), true, &filter, &|e| asteroids.contains(e))
-            .is_some()
-    };
+    let blocked = |from: Vec2, to: Vec2, ignore: Entity| blocked_by_asteroid(&spatial, &asteroids, from, to, ignore);
 
     let lit: Vec<(Entity, Vec2, bool)> = targets
         .iter()
         .map(|(target, position, exposure)| {
             let p = position.0;
             let exposed = exposure.is_some_and(|e| tick.0 < e.until_tick);
-            let filter = SpatialQueryFilter::from_excluded_entities([target]);
-            let in_shadow = spatial
-                .ray_hits(p, star, max_shadow, 8, true, &filter)
-                .iter()
-                .any(|hit| {
-                    asteroids
-                        .get(hit.entity)
-                        .is_ok_and(|shape| hit.distance <= config.shadow_length(shape.height()))
-                });
+            let in_shadow = in_star_shadow(&spatial, &asteroids, &config, star, p, target);
             let by_ship_light = || {
-                lights.iter().any(|light| {
-                    let offset = p - light.position;
-                    let distance = offset.length();
-                    let in_pool = distance <= config.ship_light_radius;
-                    let in_cone = distance <= config.headlight_range
-                        && light.direction.angle_to(offset).abs() <= config.headlight_half_angle;
-                    (in_pool || in_cone) && !blocked(light.position, p, target)
-                })
+                lights
+                    .iter()
+                    .any(|light| light.covers(&config, p) && !blocked(light.position, p, target))
             };
             (target, p, exposed || !in_shadow || by_ship_light())
         })

@@ -271,7 +271,9 @@ fn drive_engines(
         let Ok((propulsion, inactive)) = ships.get(child_of.parent()) else {
             continue;
         };
-        let Ok(mut thruster) = thrusters.get_effect_mut(effects) else {
+        // Not `get_effect_mut`: in bevy_seedling 0.9 it counts every effect in the chain,
+        // matching or not, and so fails on any chain longer than one.
+        let Some(mut thruster) = thrusters.iter_effects_mut(effects).matched().next() else {
             continue;
         };
         let target = if inactive { 0.0 } else { thrust(propulsion) };

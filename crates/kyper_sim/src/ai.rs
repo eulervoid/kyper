@@ -221,13 +221,15 @@ fn choose_goals(
         )
         .filter(|(_, distance)| *distance <= config.engage_range);
         let fill = cargo.units as f32 / cargo.capacity.max(1) as f32;
-        // One transport per ship: meet ours if it is coming, otherwise call one.
+        // One transport per ship: meet ours if it is coming, otherwise call one. After a
+        // blocked lane, get on with something else until the beacon can be used again.
         let evacuation = match transports
             .iter()
-            .find(|(_, transport)| transport.caller == ship && transport.is_coming_for_caller())
+            .find(|(_, transport)| transport.caller == ship && transport.holds_off_caller(*tick))
         {
-            Some((transport, _)) => AiGoal::Evacuate { transport },
-            None => AiGoal::CallTransport,
+            Some((transport, ours)) if ours.is_coming_for_caller() => Some(AiGoal::Evacuate { transport }),
+            Some(_) => None,
+            None => Some(AiGoal::CallTransport),
         };
         let pickup = nearest(
             &mut pickups
@@ -261,7 +263,7 @@ fn choose_goals(
                 | AiGoal::Wander { .. } => tick.0 + config.reaction_ticks as u64,
             };
             AiGoal::Engage { enemy, fire_from_tick }
-        } else if fill >= config.evacuate_fill {
+        } else if let Some(evacuation) = evacuation.filter(|_| fill >= config.evacuate_fill) {
             evacuation
         } else if let Some((pickup, _)) = pickup {
             AiGoal::Collect { pickup }
@@ -295,7 +297,7 @@ fn fly_to_goals(
         Without<ShipInactive>,
     >,
     bodies: Query<(&Position, Option<&LinearVelocity>)>,
-    transports: Query<(&Transport, &Position)>,
+    transports: Query<&Transport>,
     asteroids: Query<(&Position, &Rotation, &CrystalDeposit)>,
     derelicts: Query<(&Derelict, &Position, &Rotation, &LinearVelocity)>,
     mines: Query<&Position, With<Mine>>,
@@ -349,17 +351,18 @@ fn fly_to_goals(
                 next.brake = true;
             }
             AiGoal::Evacuate { transport } => {
-                if let Ok((transport, transport_position)) = transports.get(transport) {
-                    // The transport lands on the beacon and shoves whatever is there, so
-                    // wait beside its approach path, close enough to dock once it lands.
+                if let Ok(transport) = transports.get(transport) {
+                    // The warp hurts ships in the lane, so wait beside it at the beacon,
+                    // close enough to dock once the transport is there.
                     let meeting_point = match transport.state {
-                        TransportState::Inbound => {
-                            let approach = (transport.beacon - transport_position.0).normalize_or(Vec2::Y);
+                        TransportState::WarpingIn { lane, .. } => {
+                            let approach = lane.direction();
                             let side = if approach.perp_dot(here - transport.beacon) >= 0.0 { 1.0 } else { -1.0 };
-                            let clearance = transport_config.half_size.x + transport_config.docking_range * 0.6;
+                            let clearance = transport_config.lane_width * 0.5 + transport_config.docking_range * 0.6;
                             transport.beacon + approach.perp() * side * clearance
                         }
-                        TransportState::Waiting { .. }
+                        TransportState::Aborted { .. }
+                        | TransportState::Waiting { .. }
                         | TransportState::Departing { .. }
                         | TransportState::LeavingEmpty { .. } => transport.beacon,
                     };

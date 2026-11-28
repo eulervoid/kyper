@@ -1,8 +1,11 @@
 //! Evac transports: how ships bank their cargo and end a run.
 //!
 //! Holding the beacon button calls a transport to where the ship is. Each ship can have
-//! one transport coming for it at a time. It flies in from outside the arena, waits at the beacon
-//! for the caller to dock, then flies out again with the caller and the cargo aboard.
+//! one transport coming for it at a time. It warps in from hyperspace along a lane from the
+//! arena edge, which everyone sees for a while beforehand: if debris blocks the lane by then,
+//! the warp aborts and the caller has to wait before calling again. Otherwise the transport
+//! knocks aside what is left in the lane, hurts the ships there, waits at the beacon for the
+//! caller to dock, then flies out again with the caller and the cargo aboard.
 //! The cargo is banked only once it leaves the arena, so anyone can shoot it down on
 //! the way: transports are always vulnerable, but armoured while moving.
 //!
@@ -10,10 +13,13 @@
 //! steers around rocks and hazards rather than shoving them, waiting for a gap if it must.
 //! At the edge it warps out.
 
-use std::f32::consts::{FRAC_PI_4, PI};
+use std::f32::consts::{FRAC_PI_4, TAU};
 
 use avian2d::prelude::*;
-use bevy::{ecs::entity::MapEntities, prelude::*};
+use bevy::{
+    ecs::{entity::MapEntities, system::SystemParam},
+    prelude::*,
+};
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
@@ -22,7 +28,7 @@ use crate::beam::TractorBeam;
 use crate::canister::Canister;
 use crate::crystal::{Cargo, CrystalConfig, Spill, spawn_crystal_pickups};
 use crate::pickup::{Pickup, PickupConfig};
-use crate::health::{DamageFactor, Destroyed, Health};
+use crate::health::{Damage, DamageFactor, Destroyed, Health};
 use crate::input::ShipInput;
 use crate::light::{Exposure, Occluder};
 use crate::match_loop::{MatchSettings, MatchState};
@@ -37,14 +43,21 @@ use crate::{SimRole, SimSet, SimTick, is_authoritative};
 pub struct TransportConfig {
     /// How long (ticks) the beacon button must be held to call a transport.
     pub beacon_hold_ticks: u32,
-    /// Distance (m) beyond the arena edge where transports appear and disappear.
-    pub edge_margin: f32,
-    /// Transports approach from within this angle (rad) of the beacon's direction from
-    /// the arena centre.
-    pub approach_spread: f32,
-    pub inbound_speed: f32,
-    /// Distance (m) from the beacon at which an inbound transport starts slowing down.
-    pub arrival_radius: f32,
+    /// How long (ticks) the lane is shown before the transport warps in along it.
+    pub telegraph_ticks: u32,
+    /// Width (m) of the lane: as wide as the transport.
+    pub lane_width: f32,
+    /// Lanes the call considers, as angles (rad) from the straight line out of the arena
+    /// through the beacon. It takes the one with the least debris; ties go to the earlier one.
+    pub lane_angles: Vec<f32>,
+    /// The warp aborts if the debris overlapping the lane covers more than this (m²).
+    pub blocking_area: f32,
+    /// Damage dealt to ships in the lane when the transport warps in.
+    pub warp_in_damage: f32,
+    /// Velocity change (m/s) that knocks bodies in the lane sideways out of it on warp-in.
+    pub warp_in_knock_speed: f32,
+    /// How long (ticks) after a blocked lane the caller has to wait to call again.
+    pub abort_cooldown_ticks: u32,
     /// How long (ticks) a transport waits at the beacon for its caller.
     pub wait_ticks: u32,
     /// Acceleration and braking (m/s²) while leaving.
@@ -70,12 +83,16 @@ pub struct TransportConfig {
 
 impl Default for TransportConfig {
     fn default() -> Self {
+        let half_size = Vec2::new(2.5, 7.0);
         Self {
             beacon_hold_ticks: 96,
-            edge_margin: 25.0,
-            approach_spread: 1.0,
-            inbound_speed: 7.0,
-            arrival_radius: 12.0,
+            telegraph_ticks: 64 * 8,
+            lane_width: half_size.x * 2.0,
+            lane_angles: vec![0.0, -0.26, 0.26, -0.52, 0.52],
+            blocking_area: 6.0,
+            warp_in_damage: 100.0,
+            warp_in_knock_speed: 12.0,
+            abort_cooldown_ticks: 64 * 6,
             wait_ticks: 64 * 10,
             departure_accel: 2.0,
             departure_speed: 10.0,
@@ -85,7 +102,7 @@ impl Default for TransportConfig {
             max_deviation: FRAC_PI_4,
             replan_ticks: 8,
             docking_range: 3.0,
-            half_size: Vec2::new(2.5, 7.0),
+            half_size,
             max_health: 800.0,
             moving_damage_factor: 0.25,
         }
@@ -99,15 +116,18 @@ impl Default for TransportConfig {
 pub struct Transport {
     /// The ship that called it. Only the caller can dock.
     pub caller: Entity,
-    /// Where the caller was when the call went out. The transport flies here and waits.
+    /// Where the caller was when the call went out. The transport warps in here and waits.
     pub beacon: Vec2,
     pub state: TransportState,
 }
 
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum TransportState {
-    /// Flying from the arena edge to the beacon.
-    Inbound,
+    /// Still in hyperspace: its lane is shown until it warps in along it at `warp_tick`,
+    /// if the lane is clear by then.
+    WarpingIn { lane: Lane, warp_tick: u64 },
+    /// The lane was blocked, so it never came. Its caller can call again from `retry_tick`.
+    Aborted { retry_tick: u64 },
     /// Stationary at the beacon with the bay open.
     Waiting { departs_tick: u64 },
     /// Leaving the arena with the caller and `load` units aboard.
@@ -125,11 +145,76 @@ pub enum Course {
     Holding,
 }
 
+/// The straight strip from the arena edge along which a transport warps in. It ends where
+/// the transport's nose ends up, so it covers the whole hull at the beacon.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Lane {
+    pub start: Vec2,
+    pub end: Vec2,
+}
+
+impl Lane {
+    /// The lane through `beacon` that comes in from the arena edge along `outward` (unit).
+    fn towards(beacon: Vec2, outward: Vec2, arena_radius: f32, config: &TransportConfig) -> Self {
+        // Where the ray from the beacon along `outward` leaves the arena; at least a
+        // transport length out for beacons on or beyond the edge.
+        let along = beacon.dot(outward);
+        let discriminant = along * along - (beacon.length_squared() - arena_radius * arena_radius);
+        let reach = (discriminant.max(0.0).sqrt() - along).max(config.half_size.y * 2.0);
+        Self {
+            start: beacon + outward * reach,
+            end: beacon - outward * config.half_size.y,
+        }
+    }
+
+    /// Unit direction a transport travels along the lane.
+    pub fn direction(&self) -> Vec2 {
+        (self.end - self.start).normalize_or(Vec2::Y)
+    }
+
+    pub fn length(&self) -> f32 {
+        self.start.distance(self.end)
+    }
+
+    pub fn centre(&self) -> Vec2 {
+        self.start.midpoint(self.end)
+    }
+
+    /// Rotation of the lane's rectangle: local +Y along the lane, as for transports.
+    pub fn rotation(&self) -> Rotation {
+        Rotation::radians(Vec2::Y.angle_to(self.direction()))
+    }
+
+    /// The lane's rectangle, to place at [`Lane::centre`] with [`Lane::rotation`].
+    pub fn shape(&self, width: f32) -> Collider {
+        Collider::rectangle(width, self.length())
+    }
+
+    /// The point on the lane's centre line closest to `point`.
+    pub fn closest_point(&self, point: Vec2) -> Vec2 {
+        let along = (point - self.start).dot(self.direction()).clamp(0.0, self.length());
+        self.start + self.direction() * along
+    }
+}
+
 impl Transport {
-    /// Inbound or waiting for its caller, which can't call another one meanwhile.
+    /// Warping in or waiting for its caller, which can't call another one meanwhile.
     pub fn is_coming_for_caller(&self) -> bool {
         match self.state {
-            TransportState::Inbound | TransportState::Waiting { .. } => true,
+            TransportState::WarpingIn { .. } | TransportState::Waiting { .. } => true,
+            TransportState::Aborted { .. } | TransportState::Departing { .. } | TransportState::LeavingEmpty { .. } => {
+                false
+            }
+        }
+    }
+
+    /// Whether the caller's beacon is held off: while this transport comes for it, or
+    /// during the cooldown after a blocked lane.
+    pub fn holds_off_caller(&self, tick: SimTick) -> bool {
+        match self.state {
+            TransportState::Aborted { retry_tick } => tick.0 < retry_tick,
+            TransportState::WarpingIn { .. } | TransportState::Waiting { .. } => true,
+            // A departing transport has its caller aboard, so that ship can't call anyway.
             TransportState::Departing { .. } | TransportState::LeavingEmpty { .. } => false,
         }
     }
@@ -146,8 +231,19 @@ impl TransportConfig {
 impl TransportState {
     pub fn is_moving(self) -> bool {
         match self {
-            TransportState::Waiting { .. } => false,
-            TransportState::Inbound | TransportState::Departing { .. } | TransportState::LeavingEmpty { .. } => true,
+            TransportState::WarpingIn { .. } | TransportState::Aborted { .. } | TransportState::Waiting { .. } => false,
+            TransportState::Departing { .. } | TransportState::LeavingEmpty { .. } => true,
+        }
+    }
+
+    /// Whether the transport is in the arena (rather than in hyperspace): only then does it
+    /// collide and take hits, and only then is it drawn.
+    pub fn is_materialised(self) -> bool {
+        match self {
+            TransportState::WarpingIn { .. } | TransportState::Aborted { .. } => false,
+            TransportState::Waiting { .. } | TransportState::Departing { .. } | TransportState::LeavingEmpty { .. } => {
+                true
+            }
         }
     }
 
@@ -210,7 +306,13 @@ pub(crate) fn plugin(app: &mut App) {
         )
         .add_systems(
             FixedUpdate,
-            (fly_transports, carry_callers, dock_callers.run_if(is_authoritative))
+            (
+                warp_in_transports.run_if(is_authoritative),
+                fly_transports,
+                carry_callers,
+                materialise_transports,
+                dock_callers.run_if(is_authoritative),
+            )
                 .chain()
                 .in_set(SimSet::Gameplay)
                 .after(crate::pickup::collect_pickups),
@@ -220,7 +322,8 @@ pub(crate) fn plugin(app: &mut App) {
 
 /// Physics of a transport. Network clients add this to replicated transports. Kinematic:
 /// it follows its flight plan and shoves what it touches. Leaving, it steers around rocks
-/// and hazards and moves gently, so those it does touch get nudged.
+/// and hazards and moves gently, so those it does touch get nudged. Disabled while it is in
+/// hyperspace (see [`materialise_transports`]).
 pub fn transport_physics(config: &TransportConfig) -> impl Bundle + use<> {
     (
         RigidBody::Kinematic,
@@ -229,23 +332,65 @@ pub fn transport_physics(config: &TransportConfig) -> impl Bundle + use<> {
     )
 }
 
-/// A transport appearing at `spawn` (outside the arena), heading for `beacon`.
-pub fn transport_bundle(config: &TransportConfig, caller: Entity, spawn: Vec2, beacon: Vec2) -> impl Bundle + use<> {
-    // Local forward is +Y, as for ships.
-    let angle = Vec2::Y.angle_to(beacon - spawn);
+/// A transport for `caller` at `beacon`, facing `heading` (its local forward is +Y, as for
+/// ships).
+pub fn transport_bundle(
+    config: &TransportConfig,
+    caller: Entity,
+    beacon: Vec2,
+    heading: Vec2,
+    state: TransportState,
+) -> impl Bundle + use<> {
+    let angle = Vec2::Y.angle_to(heading);
     (
         Name::new("Transport"),
-        Transport {
-            caller,
-            beacon,
-            state: TransportState::Inbound,
-        },
+        Transport { caller, beacon, state },
         transport_physics(config),
         Health::new(config.max_health),
-        Position(spawn),
+        Position(beacon),
         Rotation::radians(angle),
-        Transform::from_translation(spawn.extend(0.0)).with_rotation(Quat::from_rotation_z(angle)),
+        Transform::from_translation(beacon.extend(0.0)).with_rotation(Quat::from_rotation_z(angle)),
     )
+}
+
+/// The bodies that block a lane (the [`Obstacle`]s a leaving transport steers around), and
+/// the query to find them in it. Ships and pickups never block: otherwise a rival could cancel
+/// an evac by parking in the lane.
+#[derive(SystemParam)]
+pub(crate) struct LaneDebris<'w, 's> {
+    spatial: SpatialQuery<'w, 's>,
+    debris: Query<'w, 's, &'static Collider, Obstacle>,
+}
+
+impl LaneDebris<'_, '_> {
+    /// Footprint area (m²) of the debris overlapping `lane`.
+    fn area(&self, lane: &Lane, width: f32) -> f32 {
+        self.spatial
+            .shape_intersections(&lane.shape(width), lane.centre(), lane.rotation(), &SpatialQueryFilter::default())
+            .into_iter()
+            .filter_map(|entity| self.debris.get(entity).ok())
+            .map(|collider| collider.mass_properties(1.0).mass)
+            .sum()
+    }
+
+    /// The candidate lane to `beacon` with the least debris on it.
+    fn choose_lane(&self, config: &TransportConfig, arena: &ArenaConfig, rng: &mut SimRng, beacon: Vec2) -> Lane {
+        // Straight out from the arena centre through the beacon, which leaves the arena at
+        // the edge point nearest the beacon.
+        let outward = if beacon.length() < 1.0 {
+            Vec2::from_angle(rng.random_range(0.0..TAU))
+        } else {
+            beacon.normalize()
+        };
+        let straight = Lane::towards(beacon, outward, arena.radius, config);
+        config
+            .lane_angles
+            .iter()
+            .map(|&angle| Lane::towards(beacon, Rot2::radians(angle) * outward, arena.radius, config))
+            .map(|lane| (lane, self.area(&lane, config.lane_width)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map_or(straight, |(lane, _)| lane)
+    }
 }
 
 pub(crate) fn charge_beacons(
@@ -258,12 +403,13 @@ pub(crate) fn charge_beacons(
     mut rng: ResMut<SimRng>,
     mut ships: Query<(Entity, &ShipInput, &Position, &mut BeaconCharge, &mut Exposure), (With<Ship>, Without<ShipInactive>)>,
     transports: Query<&Transport>,
+    debris: LaneDebris,
 ) {
-    // One transport per ship: while one is coming for a ship, its beacon doesn't charge.
-    // (A departing transport has its caller aboard, so that ship can't call anyway.)
+    // One transport per ship: while one is coming for a ship, or during the cooldown after
+    // a blocked lane, its beacon doesn't charge.
     let mut callers: Vec<Entity> = transports
         .iter()
-        .filter(|transport| transport.is_coming_for_caller())
+        .filter(|transport| transport.holds_off_caller(*tick))
         .map(|transport| transport.caller)
         .collect();
     for (ship, input, position, mut charge, mut exposure) in &mut ships {
@@ -282,11 +428,77 @@ pub(crate) fn charge_beacons(
         // Clients wait for the server's transport.
         if role.is_authoritative() {
             let beacon = position.0;
-            let towards_beacon = beacon.to_angle();
-            let spread = if beacon.length() < 1.0 { PI } else { config.approach_spread };
-            let angle = towards_beacon + rng.random_range(-spread..=spread);
-            let spawn = Vec2::from_angle(angle) * (arena.radius + config.edge_margin);
-            commands.spawn(transport_bundle(&config, ship, spawn, beacon));
+            let lane = debris.choose_lane(&config, &arena, &mut rng, beacon);
+            let state = TransportState::WarpingIn {
+                lane,
+                warp_tick: tick.0 + config.telegraph_ticks as u64,
+            };
+            commands.spawn(transport_bundle(&config, ship, beacon, lane.direction(), state));
+        }
+    }
+}
+
+/// When the telegraph runs out, a transport warps in along its lane if the lane is clear,
+/// knocking what is left in it aside and hurting the ships there; otherwise it aborts.
+/// Also clears away calls that are over: aborted ones after their cooldown, and those whose
+/// caller died before the warp.
+pub(crate) fn warp_in_transports(
+    mut commands: Commands,
+    tick: Res<SimTick>,
+    config: Res<TransportConfig>,
+    mut transports: Query<(Entity, &mut Transport)>,
+    callers: Query<Has<ShipInactive>, With<Ship>>,
+    debris: LaneDebris,
+    mut bodies: Query<(&RigidBody, &Position, &mut LinearVelocity, Has<Ship>), Without<Transport>>,
+    mut damage: MessageWriter<Damage>,
+) {
+    for (entity, mut transport) in &mut transports {
+        let caller_active = callers.get(transport.caller).is_ok_and(|inactive| !inactive);
+        match transport.state {
+            TransportState::WarpingIn { .. } if !caller_active => commands.entity(entity).despawn(),
+            TransportState::WarpingIn { lane, warp_tick } if tick.0 >= warp_tick => {
+                if debris.area(&lane, config.lane_width) > config.blocking_area {
+                    transport.state = TransportState::Aborted {
+                        retry_tick: tick.0 + config.abort_cooldown_ticks as u64,
+                    };
+                    continue;
+                }
+                let in_lane = debris.spatial.shape_intersections(
+                    &lane.shape(config.lane_width),
+                    lane.centre(),
+                    lane.rotation(),
+                    &SpatialQueryFilter::default(),
+                );
+                for body in in_lane {
+                    let Ok((rigid_body, position, mut velocity, is_ship)) = bodies.get_mut(body) else {
+                        continue;
+                    };
+                    if !rigid_body.is_dynamic() {
+                        continue;
+                    }
+                    let from_lane = position.0 - lane.closest_point(position.0);
+                    let aside = from_lane.try_normalize().unwrap_or(lane.direction().perp());
+                    velocity.0 += aside * config.warp_in_knock_speed;
+                    if is_ship {
+                        damage.write(Damage {
+                            target: body,
+                            amount: config.warp_in_damage,
+                            point: position.0,
+                            direction: aside,
+                            source: Some(entity),
+                        });
+                    }
+                }
+                transport.state = TransportState::Waiting {
+                    departs_tick: tick.0 + config.wait_ticks as u64,
+                };
+            }
+            TransportState::Aborted { retry_tick } if tick.0 >= retry_tick => commands.entity(entity).despawn(),
+            TransportState::WarpingIn { .. }
+            | TransportState::Aborted { .. }
+            | TransportState::Waiting { .. }
+            | TransportState::Departing { .. }
+            | TransportState::LeavingEmpty { .. } => {}
         }
     }
 }
@@ -324,24 +536,12 @@ pub(crate) fn fly_transports(
         let hull = Hull { config: &config, arena: &arena, spatial: &spatial, obstacles: &obstacles, transport: entity };
         spin.0 = 0.0;
         let next = match transport.state {
-            TransportState::Inbound | TransportState::Waiting { .. } if !caller_active => {
-                Some(TransportState::leaving_empty())
+            // In hyperspace: `warp_in_transports` decides what happens.
+            TransportState::WarpingIn { .. } | TransportState::Aborted { .. } => {
+                velocity.0 = Vec2::ZERO;
+                None
             }
-            TransportState::Inbound => {
-                let offset = transport.beacon - position.0;
-                let distance = offset.length();
-                if distance < 0.05 {
-                    velocity.0 = Vec2::ZERO;
-                    Some(TransportState::Waiting {
-                        departs_tick: tick.0 + config.wait_ticks as u64,
-                    })
-                } else {
-                    let speed = (config.inbound_speed * (distance / config.arrival_radius).clamp(0.1, 1.0))
-                        .min(distance / dt);
-                    velocity.0 = offset / distance * speed;
-                    None
-                }
-            }
+            TransportState::Waiting { .. } if !caller_active => Some(TransportState::leaving_empty()),
             TransportState::Waiting { departs_tick } => {
                 velocity.0 = Vec2::ZERO;
                 (tick.0 >= departs_tick).then_some(TransportState::leaving_empty())
@@ -383,7 +583,7 @@ pub(crate) fn fly_transports(
                 true
             }
             TransportState::LeavingEmpty { .. } => true,
-            TransportState::Inbound | TransportState::Waiting { .. } => false,
+            TransportState::WarpingIn { .. } | TransportState::Aborted { .. } | TransportState::Waiting { .. } => false,
         };
         if warped_out {
             commands.entity(entity).despawn();
@@ -509,6 +709,24 @@ fn expire_warp_outs(mut commands: Commands, tick: Res<SimTick>, warps: Query<(En
     }
 }
 
+/// A transport collides and takes hits only once it has warped in.
+pub(crate) fn materialise_transports(
+    mut commands: Commands,
+    transports: Query<(Entity, &Transport, Has<ColliderDisabled>)>,
+) {
+    for (entity, transport, disabled) in &transports {
+        match (transport.state.is_materialised(), disabled) {
+            (true, true) => {
+                commands.entity(entity).remove::<(ColliderDisabled, RigidBodyDisabled)>();
+            }
+            (false, false) => {
+                commands.entity(entity).insert((ColliderDisabled, RigidBodyDisabled));
+            }
+            (true, false) | (false, true) => {}
+        }
+    }
+}
+
 /// The caller docks with its waiting transport by flying close: its cargo and whatever it
 /// tows go aboard, and the transport departs.
 pub(crate) fn dock_callers(
@@ -572,7 +790,10 @@ pub(crate) fn shoot_down_transports(
                     respawn_tick: ship_config.respawn_tick(tick.0, settings.death_rule),
                 });
             }
-            TransportState::Inbound | TransportState::Waiting { .. } | TransportState::LeavingEmpty { .. } => {}
+            TransportState::WarpingIn { .. }
+            | TransportState::Aborted { .. }
+            | TransportState::Waiting { .. }
+            | TransportState::LeavingEmpty { .. } => {}
         }
         commands.entity(event.entity).despawn();
     }

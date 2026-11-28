@@ -854,11 +854,11 @@ fn a_chip_under_a_canister_knocks_it_loose() {
 
 // --- Evac transports ------------------------------------------------------------------
 
-/// Small arena so transports reach the edge quickly.
+/// Small arena so transports reach the edge quickly, and a short telegraph.
 fn small_arena_app() -> App {
     let mut app = empty_app();
     app.world_mut().resource_mut::<kyper_sim::arena::ArenaConfig>().radius = 30.0;
-    app.world_mut().resource_mut::<TransportConfig>().edge_margin = 10.0;
+    app.world_mut().resource_mut::<TransportConfig>().telegraph_ticks = 128;
     app
 }
 
@@ -876,10 +876,34 @@ fn spawn_test_pickup(app: &mut App, position: Vec2, pickup: Pickup) -> Entity {
         .id()
 }
 
-fn spawn_test_transport(app: &mut App, caller: Entity, spawn: Vec2, beacon: Vec2) -> Entity {
+/// A transport waiting at `beacon` for `caller`, facing +Y.
+fn spawn_test_transport(app: &mut App, caller: Entity, beacon: Vec2) -> Entity {
     use kyper_sim::transport::transport_bundle;
     let config = app.world().resource::<TransportConfig>().clone();
-    app.world_mut().spawn(transport_bundle(&config, caller, spawn, beacon)).id()
+    let state = TransportState::Waiting { departs_tick: u64::MAX };
+    app.world_mut().spawn(transport_bundle(&config, caller, beacon, Vec2::Y, state)).id()
+}
+
+/// Holds `ship`'s beacon until its transport is called, and returns the transport, its lane
+/// and its warp tick.
+fn call_transport(app: &mut App, ship: Entity) -> (Entity, Lane, u64) {
+    let hold = app.world().resource::<TransportConfig>().beacon_hold_ticks;
+    app.world_mut().entity_mut(ship).insert(ShipInput { beacon: true, ..default() });
+    run_until(app, hold * 2, |app| transports(app).iter().any(|(_, transport)| transport.caller == ship));
+    app.world_mut().entity_mut(ship).insert(ShipInput::default());
+    let (entity, transport) = transports(app).into_iter().find(|(_, transport)| transport.caller == ship).unwrap();
+    let TransportState::WarpingIn { lane, warp_tick } = transport.state else {
+        panic!("a new transport warps in: {:?}", transport.state);
+    };
+    (entity, lane, warp_tick)
+}
+
+fn tick(app: &App) -> u64 {
+    app.world().resource::<SimTick>().0
+}
+
+fn collides(app: &App, entity: Entity) -> bool {
+    app.world().get::<avian2d::prelude::ColliderDisabled>(entity).is_none()
 }
 
 fn transports(app: &mut App) -> Vec<(Entity, Transport)> {
@@ -919,8 +943,11 @@ fn holding_the_beacon_calls_one_transport_per_ship() {
     let mut expected = vec![a, b];
     expected.sort();
     assert_eq!(callers, expected, "both ships get their own transport");
-    for (transport, _) in transports(&mut app) {
-        assert!(pos(&app, transport).length() > 30.0, "transport comes from outside the arena");
+    for (_, transport) in transports(&mut app) {
+        let TransportState::WarpingIn { lane, .. } = transport.state else {
+            panic!("a new transport warps in: {:?}", transport.state);
+        };
+        assert!((lane.start.length() - 30.0).abs() < 0.1, "the lane starts at the arena edge: {lane:?}");
     }
     // Keep holding: neither ship gets a second one while its first is on the way.
     for _ in 0..hold * 2 {
@@ -934,18 +961,14 @@ fn transport_picks_up_caller_and_banks_once_it_leaves() {
     let mut app = small_arena_app();
     let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -12.0));
     let pickup = spawn_test_pickup(&mut app, Vec2::new(0.0, -16.0), Pickup::Crystals { units: 4 });
-    let transport = spawn_test_transport(&mut app, ship, Vec2::new(0.0, 40.0), Vec2::ZERO);
+    let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
     app.update();
     app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 7;
     app.world_mut().entity_mut(ship).insert((
         TractorBeam::Attached { target: pickup, local_anchor: Vec2::ZERO, length: 4.0, tension: 0.0 },
         ShipInput { beam: true, brake: true, ..default() },
     ));
-
-    run_until(&mut app, 64 * 20, |app| {
-        matches!(app.world().get::<Transport>(transport).unwrap().state, TransportState::Waiting { .. })
-    });
-    assert!(pos(&app, transport).length() < 0.1, "transport waits at the beacon");
+    app.update();
     // Waiting, it takes full damage; moving, it is armoured.
     assert_eq!(app.world().get::<DamageFactor>(transport).unwrap().0, 1.0);
 
@@ -975,7 +998,7 @@ fn shooting_down_a_departing_transport_spills_its_load() {
     use kyper_sim::health::Damage;
     let mut app = small_arena_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
-    let transport = spawn_test_transport(&mut app, ship, Vec2::new(0.0, 40.0), Vec2::ZERO);
+    let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
     app.update();
     app.world_mut().get_mut::<Transport>(transport).unwrap().state = TransportState::Departing { load: 9, course: Course::Holding };
     app.world_mut().entity_mut(ship).insert(ShipInactive::Aboard);
@@ -1008,8 +1031,8 @@ fn shooting_down_a_departing_transport_spills_its_load() {
 #[test]
 fn transport_leaves_empty_if_the_caller_dies() {
     let mut app = small_arena_app();
-    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
-    let transport = spawn_test_transport(&mut app, ship, Vec2::new(0.0, 40.0), Vec2::ZERO);
+    let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -12.0));
+    let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
     app.update();
     app.world_mut().entity_mut(ship).insert(ShipInactive::Destroyed { at: Vec2::ZERO, respawn_tick: None });
     app.update();
@@ -1018,9 +1041,10 @@ fn transport_leaves_empty_if_the_caller_dies() {
 
 /// A transport leaving empty from `position`, facing `facing`.
 fn spawn_leaving_transport(app: &mut App, position: Vec2, facing: Vec2) -> Entity {
-    let transport = spawn_test_transport(app, Entity::PLACEHOLDER, position, position + facing);
-    app.world_mut().get_mut::<Transport>(transport).unwrap().state = TransportState::leaving_empty();
-    transport
+    use kyper_sim::transport::transport_bundle;
+    let config = app.world().resource::<TransportConfig>().clone();
+    let state = TransportState::leaving_empty();
+    app.world_mut().spawn(transport_bundle(&config, Entity::PLACEHOLDER, position, facing, state)).id()
 }
 
 /// Where transports warped out so far.
@@ -1058,7 +1082,7 @@ fn departing_transport_steers_around_a_rock_without_shoving_it() {
     let mut app = small_arena_app();
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 16.0), 3.0);
     let ship = spawn_test_ship(&mut app, Vec2::new(-20.0, -20.0));
-    let transport = spawn_test_transport(&mut app, ship, Vec2::new(0.0, 2.0), Vec2::new(0.0, 3.0));
+    let transport = spawn_test_transport(&mut app, ship, Vec2::new(0.0, 2.0));
     app.update();
     app.world_mut().get_mut::<Transport>(transport).unwrap().state =
         TransportState::Departing { load: 5, course: Course::Holding };
@@ -1111,6 +1135,101 @@ fn blocked_transport_waits_for_a_gap() {
     app.world_mut().despawn(wall);
     run_until(&mut app, 64 * 20, |app| !warp_outs(app).is_empty());
     assert!(app.world().get_entity(transport).is_err(), "once clear, it gets out");
+}
+
+#[test]
+fn a_clear_lane_warps_in_at_the_beacon_on_time() {
+    let mut app = small_arena_app();
+    let beacon = Vec2::new(10.0, 0.0);
+    let ship = spawn_test_ship(&mut app, beacon);
+    let (transport, lane, warp_tick) = call_transport(&mut app, ship);
+    let telegraph = app.world().resource::<TransportConfig>().telegraph_ticks as u64;
+    assert_eq!(warp_tick, tick(&app) + telegraph);
+    assert!(lane.direction().dot(Vec2::NEG_X) > 0.99, "straight in from the nearest edge: {lane:?}");
+    // Out of the lane, and out of docking range so it stays.
+    teleport(&mut app, ship, beacon + Vec2::Y * 8.0);
+    app.update();
+    assert!(!collides(&app, transport), "in hyperspace, the transport doesn't collide");
+
+    run_until(&mut app, telegraph as u32 * 2, |app| {
+        !matches!(app.world().get::<Transport>(transport).unwrap().state, TransportState::WarpingIn { .. })
+    });
+    assert_eq!(tick(&app), warp_tick);
+    let state = app.world().get::<Transport>(transport).unwrap().state;
+    assert!(matches!(state, TransportState::Waiting { .. }), "{state:?}");
+    app.update();
+    assert!(collides(&app, transport));
+    assert!(pos(&app, transport).distance(beacon) < 0.01, "it waits at the beacon");
+    assert_eq!(shield(&app, ship), app.world().resource::<ShipConfig>().max_shield, "beside the lane is safe");
+}
+
+#[test]
+fn the_call_takes_the_lane_with_the_least_debris() {
+    let mut app = small_arena_app();
+    let beacon = Vec2::new(10.0, 0.0);
+    let ship = spawn_test_ship(&mut app, beacon);
+    spawn_test_asteroid(&mut app, Vec2::new(20.0, 0.0), 3.0);
+    app.update();
+    let (_, lane, _) = call_transport(&mut app, ship);
+    assert!(lane.direction().dot(Vec2::NEG_X) < 0.99, "it avoids the rock on the straight lane: {lane:?}");
+}
+
+#[test]
+fn a_rock_dragged_into_the_lane_aborts_the_call_and_starts_the_cooldown() {
+    let mut app = small_arena_app();
+    let beacon = Vec2::new(10.0, 0.0);
+    let ship = spawn_test_ship(&mut app, beacon);
+    let (transport, lane, warp_tick) = call_transport(&mut app, ship);
+    let rock = spawn_test_asteroid(&mut app, lane.centre(), 3.0);
+    teleport(&mut app, ship, beacon + Vec2::Y * 8.0);
+
+    run_until(&mut app, 64 * 10, |app| tick(app) >= warp_tick);
+    let state = app.world().get::<Transport>(transport).unwrap().state;
+    let cooldown = app.world().resource::<TransportConfig>().abort_cooldown_ticks as u64;
+    assert_eq!(state, TransportState::Aborted { retry_tick: warp_tick + cooldown });
+    app.update();
+    assert!(!collides(&app, transport), "an aborted transport never appears");
+    assert!(pos(&app, rock).distance(lane.centre()) < 0.5, "the rock stays put");
+
+    // Holding the beacon does nothing during the cooldown, and calls again after it.
+    app.world_mut().entity_mut(ship).insert(ShipInput { beacon: true, ..default() });
+    run_until(&mut app, cooldown as u32 * 2, |app| app.world().get_entity(transport).is_err());
+    assert_eq!(tick(&app), warp_tick + cooldown, "the aborted call clears with the cooldown");
+    assert!(transports(&mut app).is_empty());
+    let hold = app.world().resource::<TransportConfig>().beacon_hold_ticks;
+    run_until(&mut app, hold * 2, |app| !transports(app).is_empty());
+    assert!(matches!(transports(&mut app)[0].1.state, TransportState::WarpingIn { .. }));
+}
+
+#[test]
+fn a_ship_parked_in_the_lane_does_not_block_it_and_gets_hurt() {
+    let mut app = small_arena_app();
+    let beacon = Vec2::new(10.0, 0.0);
+    let caller = spawn_test_ship(&mut app, beacon);
+    let (transport, lane, warp_tick) = call_transport(&mut app, caller);
+    teleport(&mut app, caller, beacon + Vec2::Y * 8.0);
+    let rival = spawn_test_ship(&mut app, lane.centre());
+    app.world_mut().entity_mut(rival).insert(ShipInput { brake: true, ..default() });
+
+    run_until(&mut app, 64 * 10, |app| tick(app) >= warp_tick);
+    assert!(matches!(app.world().get::<Transport>(transport).unwrap().state, TransportState::Waiting { .. }));
+    for _ in 0..4 {
+        app.update();
+    }
+    let config = app.world().resource::<ShipConfig>().clone();
+    assert!(shield(&app, rival) < config.max_shield, "the warp hurts ships in the lane");
+    let velocity = app.world().get::<avian2d::prelude::LinearVelocity>(rival).unwrap().0;
+    assert!(velocity.length() > 5.0, "and knocks them aside: {velocity:?}");
+}
+
+#[test]
+fn a_call_is_dropped_if_the_caller_dies_before_the_warp() {
+    let mut app = small_arena_app();
+    let ship = spawn_test_ship(&mut app, Vec2::new(10.0, 0.0));
+    let (transport, ..) = call_transport(&mut app, ship);
+    app.world_mut().entity_mut(ship).insert(ShipInactive::Destroyed { at: Vec2::ZERO, respawn_tick: None });
+    app.update();
+    assert!(app.world().get_entity(transport).is_err());
 }
 
 // --- Light & visibility ----------------------------------------------------------------
@@ -1289,6 +1408,33 @@ fn ai_calls_a_transport_and_evacuates() {
         app.world().get::<ShipInactive>(ai),
         Some(ShipInactive::Extracted { banked: 25, .. })
     ));
+}
+
+#[test]
+fn ai_gets_on_with_other_things_after_a_blocked_lane_and_calls_again() {
+    use kyper_sim::transport::transport_bundle;
+    let mut app = small_arena_app();
+    let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
+    app.update();
+    app.world_mut().get_mut::<Cargo>(ai).unwrap().units = 25;
+    let config = app.world().resource::<TransportConfig>().clone();
+    let retry_tick = tick(&app) + config.abort_cooldown_ticks as u64;
+    let state = TransportState::Aborted { retry_tick };
+    let aborted = app.world_mut().spawn(transport_bundle(&config, ai, Vec2::new(10.0, 0.0), Vec2::Y, state)).id();
+
+    run_until(&mut app, config.abort_cooldown_ticks - 1, |_| false);
+    let goal = app.world().get::<AiPilot>(ai).unwrap().goal;
+    assert!(
+        !matches!(goal, AiGoal::CallTransport | AiGoal::Evacuate { .. }),
+        "no point in holding the beacon during the cooldown: {goal:?}"
+    );
+    run_until(&mut app, config.beacon_hold_ticks * 4, |app| {
+        transports(app).iter().any(|(entity, transport)| {
+            *entity != aborted && matches!(transport.state, TransportState::WarpingIn { .. })
+        })
+    });
+    assert!(app.world().get_entity(aborted).is_err());
+    assert!(matches!(transports(&mut app)[0].1.state, TransportState::WarpingIn { .. }), "it calls again");
 }
 
 /// Full field, AI only, three simulated minutes. Run with `--ignored --nocapture` to see

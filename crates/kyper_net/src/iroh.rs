@@ -1,0 +1,441 @@
+//! iroh transport: players connect by invite code, without port forwarding.
+//!
+//! iroh dials a peer by its public key (`EndpointId`), punches through NAT and falls back to
+//! n0's public relays when no direct path works. `aeronet_iroh` runs iroh on a background tokio
+//! runtime and moves QUIC datagrams through channels; `lightyear_aeronet` moves them between
+//! its sessions and lightyear `Link`s. This module wires both to lightyear's server and client:
+//!
+//! - **Host:** a server entity with [`IrohHost`] opens an endpoint that accepts kyper's ALPN.
+//!   Each accepted session gets a `Link` entity that is `LinkOf` the server.
+//! - **Client:** a client entity with [`IrohClient`] opens an endpoint and dials the host; the
+//!   session moves the client's own `Link`.
+//!
+//! The connection layer is `raw_connection`: iroh's QUIC connection is already encrypted and
+//! tied to the peer's key, so netcode's token handshake would add nothing. Unlinking closes
+//! the session's connection, and a closed connection unlinks (both via `lightyear_aeronet`).
+
+use std::net::{Ipv6Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use aeronet_iroh::IrohRuntime;
+use aeronet_iroh::endpoint::{EndpointClosed, IrohEndpoint};
+use aeronet_iroh::iroh::endpoint::presets;
+use aeronet_iroh::iroh::endpoint::Builder;
+use aeronet_iroh::iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey, TransportAddr};
+use aeronet_iroh::session::{self, IrohSession, SelectedPath, SessionRequest, SessionResponse};
+use aeronet_io::Session;
+use aeronet_io::connection::{LocalAddr, PeerAddr};
+use aeronet_io::packet::PacketRtt;
+use bevy::prelude::*;
+use lightyear::prelude::*;
+use lightyear_aeronet::AeronetLinkOf;
+use lightyear_aeronet::endpoint::EndpointAeronetPlugin;
+
+/// Application protocol both sides must agree on; bump it when the protocol changes.
+const ALPN: &[u8] = b"kyper/0";
+
+/// Packet size lightyear writes on iroh links, on both sides (lightyear requires peers to agree).
+///
+/// QUIC datagrams must fit `max_datagram_size()`: about 1200 bytes on a direct path, less over a
+/// relay. `aeronet_iroh` closes a session whose datagram size drops below its `MIN_MTU`, so
+/// every open session carries packets of this size, and a path too small fails with a clear
+/// `MtuTooSmall` error instead of silently dropping packets.
+const IROH_MTU: usize = session::MIN_MTU;
+
+/// Stand-in for the socket addresses `raw_connection` expects on every link. iroh links are
+/// addressed by key and may go through a relay, so there is no single peer address.
+const NO_SOCKET_ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0);
+
+/// Hosts a game over iroh: put next to `RawServer` on the server entity, then trigger `Start`.
+/// Prints the invite code once the endpoint is reachable through its relay.
+#[derive(Component)]
+pub struct IrohHost;
+
+/// Joins a game over iroh: put next to `RawClient` on the client entity (spawn it with
+/// [`IrohClient::bundle`]), then trigger `Connect`.
+#[derive(Component)]
+pub struct IrohClient {
+    host: EndpointAddr,
+    secret_key: SecretKey,
+}
+
+impl IrohClient {
+    /// The client entity's components for joining `host` with the endpoint key `secret_key`,
+    /// including its `link` sized for iroh.
+    pub fn bundle(host: impl Into<EndpointAddr>, secret_key: SecretKey, link: Link) -> impl Bundle {
+        let host = host.into();
+        (
+            LocalId(peer_id(secret_key.public())),
+            RemoteId(PeerId::Server),
+            LocalAddr(NO_SOCKET_ADDR),
+            link.with_mtu(LinkMtu::new(IROH_MTU)),
+            IrohClient { host, secret_key },
+        )
+    }
+}
+
+/// The lightyear peer ID of an iroh endpoint: the first 8 bytes of its public key.
+///
+/// The key is random per run, so the ID is too; 64 bits make collisions in a lobby negligible.
+/// `PeerId::Entity` is the plain-number variant; `PeerId::Raw` would need a socket address.
+/// (`RawServer`'s `Stop` only disconnects `PeerId::Raw` clients, so stopping an iroh host
+/// errors; the spike never stops its server.)
+pub fn peer_id(endpoint: EndpointId) -> PeerId {
+    let bytes = endpoint.as_bytes();
+    PeerId::Entity(u64::from_le_bytes(bytes[..8].try_into().expect("8 bytes")))
+}
+
+/// Marks the endpoint a host or client opened as its child.
+#[derive(Component)]
+struct EndpointOfOwner;
+
+/// Marks the host's endpoint until its invite code has been printed.
+#[derive(Component)]
+struct InvitePending;
+
+/// The selected path of a session, as last reported.
+#[derive(Component)]
+struct ReportedPath(TransportAddr);
+
+/// The runtime `aeronet_iroh` runs on, kept to block on at exit.
+#[derive(Resource)]
+struct BackgroundRuntime(Arc<tokio::runtime::Runtime>);
+
+/// The paths iroh endpoints may take to their peers.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IrohNetwork {
+    /// Direct where NAT traversal succeeds, otherwise through n0's relays; peers dial by
+    /// endpoint ID (n0's address lookup) from any network.
+    Internet,
+    /// Like `Internet`, but never direct: measures the relay fallback (`--relay-only`).
+    RelayOnly,
+    /// Direct paths on this machine only, dialed by address. Keeps tests off the internet.
+    #[cfg(test)]
+    Local,
+}
+
+impl IrohNetwork {
+    fn endpoint_builder(self) -> Builder {
+        match self {
+            Self::Internet => Endpoint::builder(presets::N0),
+            Self::RelayOnly => Endpoint::builder(presets::N0).clear_ip_transports(),
+            #[cfg(test)]
+            Self::Local => Endpoint::builder(presets::Minimal),
+        }
+    }
+}
+
+pub struct IrohTransportPlugin {
+    pub network: IrohNetwork,
+}
+
+impl Plugin for IrohTransportPlugin {
+    fn build(&self, app: &mut App) {
+        // iroh's async side gets one worker thread instead of one per core.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("iroh")
+            .enable_all()
+            .build()
+            .expect("start the iroh runtime");
+        let runtime = Arc::new(runtime);
+        app.insert_resource(IrohRuntime::from(runtime.clone()))
+            .insert_resource(BackgroundRuntime(runtime))
+            .insert_resource(self.network)
+            .add_plugins((
+                aeronet_iroh::IrohPlugin,
+                lightyear_aeronet::AeronetPlugin,
+                EndpointAeronetPlugin,
+            ))
+            .add_observer(open_endpoint)
+            .add_observer(on_endpoint_opened)
+            .add_observer(on_endpoint_closed)
+            .add_observer(on_session_request)
+            .add_observer(unlink_host)
+            .add_observer(close_endpoint)
+            .add_systems(Update, (print_invite, report_path))
+            .add_systems(Last, close_endpoints_on_exit);
+    }
+}
+
+/// `LinkStart` on a host or client entity opens its iroh endpoint as a child.
+fn open_endpoint(
+    trigger: On<LinkStart>,
+    hosts: Query<(), (With<IrohHost>, Without<Linking>, Without<Linked>)>,
+    clients: Query<&IrohClient, (Without<Linking>, Without<Linked>)>,
+    network: Res<IrohNetwork>,
+    mut commands: Commands,
+) {
+    let owner = trigger.entity;
+    if hosts.contains(owner) {
+        let builder = network.endpoint_builder().alpns(vec![ALPN.to_vec()]);
+        commands
+            .spawn((ChildOf(owner), Name::new("IrohEndpoint"), EndpointOfOwner, InvitePending))
+            .queue(IrohEndpoint::open(builder));
+        commands.entity(owner).insert(Linking);
+    } else if let Ok(client) = clients.get(owner) {
+        // Accepts no ALPN: a client only dials.
+        let builder = network.endpoint_builder().secret_key(client.secret_key.clone());
+        commands
+            .spawn((ChildOf(owner), Name::new("IrohEndpoint"), EndpointOfOwner))
+            .queue(IrohEndpoint::open(builder));
+    }
+}
+
+/// The endpoint is bound: a host starts accepting, a client dials the host.
+fn on_endpoint_opened(
+    trigger: On<Add<IrohEndpoint>>,
+    endpoints: Query<(&IrohEndpoint, &ChildOf)>,
+    hosts: Query<(), With<IrohHost>>,
+    clients: Query<&IrohClient>,
+    mut commands: Commands,
+) {
+    let Ok((endpoint, child_of)) = endpoints.get(trigger.entity) else {
+        return;
+    };
+    let owner = child_of.parent();
+    if hosts.contains(owner) {
+        commands.entity(owner).insert(Linked);
+    } else if let Ok(client) = clients.get(owner) {
+        info!("dialing host {}", client.host.id);
+        // `lightyear_aeronet` follows the session from here: `Linking`, `Linked`, datagrams.
+        commands
+            .spawn((AeronetLinkOf(owner), Name::new("IrohSession")))
+            .queue(endpoint.connect(client.host.clone(), ALPN));
+    }
+}
+
+/// The endpoint failed to bind or closed: its host or client unlinks.
+fn on_endpoint_closed(
+    trigger: On<EndpointClosed>,
+    endpoints: Query<&ChildOf>,
+    mut commands: Commands,
+) {
+    error!("iroh endpoint closed: {}", trigger.error);
+    if let Ok(child_of) = endpoints.get(trigger.entity) {
+        commands.entity(child_of.parent()).try_insert(Unlinked {
+            reason: UnlinkReason::TransportError(trigger.error.to_string()),
+        });
+    }
+}
+
+/// Unlinking the host unlinks it right away; its links follow (lightyear unlinks the links of
+/// an unlinked endpoint, closing their sessions).
+fn unlink_host(trigger: On<Unlink>, hosts: Query<(), (With<IrohHost>, Without<Unlinked>)>, mut commands: Commands) {
+    if hosts.contains(trigger.entity) {
+        commands.entity(trigger.entity).insert(Unlinked { reason: trigger.reason.clone() });
+    }
+}
+
+/// An unlinked host or client drops its endpoint; `LinkStart` opens a new one.
+fn close_endpoint(
+    trigger: On<Add<Unlinked>>,
+    owners: Query<&Children, Or<(With<IrohHost>, With<IrohClient>)>>,
+    endpoints: Query<(), With<EndpointOfOwner>>,
+    mut commands: Commands,
+) {
+    let Ok(children) = owners.get(trigger.entity) else {
+        return;
+    };
+    for child in children.iter().filter(|child| endpoints.contains(*child)) {
+        commands.entity(child).try_despawn();
+    }
+}
+
+/// A host accepts every peer and gives the session a `Link` entity of its own.
+fn on_session_request(
+    mut request: On<SessionRequest>,
+    endpoints: Query<&ChildOf>,
+    hosts: Query<(), With<IrohHost>>,
+    mut commands: Commands,
+) {
+    let host = endpoints
+        .get(request.endpoint_entity)
+        .map(ChildOf::parent)
+        .ok()
+        .filter(|owner| hosts.contains(*owner));
+    let Some(host) = host else {
+        request.respond(SessionResponse::rejected("not hosting"));
+        return;
+    };
+    let link = commands
+        .spawn((
+            LinkOf { endpoint: host },
+            Link::default().with_mtu(LinkMtu::new(IROH_MTU)),
+            RemoteId(peer_id(request.peer_id)),
+            PeerAddr(NO_SOCKET_ADDR),
+            Name::new("IrohLinkOf"),
+        ))
+        .id();
+    commands.entity(request.session_entity).insert(AeronetLinkOf(link));
+    info!("peer {} joined", request.peer_id);
+    request.respond(SessionResponse::Accepted);
+}
+
+/// Closes the endpoints before the app exits, so peers see the connections close right away
+/// instead of after QUIC's idle timeout.
+/// Also prints `B <peer> <bytes sent> <bytes received>` per session.
+fn close_endpoints_on_exit(
+    mut exit: MessageReader<AppExit>,
+    endpoints: Query<&IrohEndpoint>,
+    sessions: Query<(&IrohSession, &Session)>,
+    runtime: Res<BackgroundRuntime>,
+) {
+    if exit.read().last().is_none() {
+        return;
+    }
+    for (session, io) in &sessions {
+        let peer = peer_id(session.peer_id()).to_bits();
+        println!("B {peer} {} {}", io.stats.bytes_sent, io.stats.bytes_recv);
+    }
+    let endpoints: Vec<Endpoint> = endpoints.iter().map(|endpoint| endpoint.raw().clone()).collect();
+    let close_all = async {
+        for endpoint in &endpoints {
+            endpoint.close().await;
+        }
+    };
+    runtime.0.block_on(async { _ = tokio::time::timeout(Duration::from_millis(500), close_all).await });
+}
+
+/// Prints the invite code once the host has a relay, so peers can dial it by ID alone.
+fn print_invite(
+    endpoints: Query<(Entity, &IrohEndpoint), With<InvitePending>>,
+    network: Res<IrohNetwork>,
+    mut commands: Commands,
+) {
+    for (entity, endpoint) in &endpoints {
+        let reachable = match *network {
+            IrohNetwork::Internet | IrohNetwork::RelayOnly => endpoint.addr().relay_urls().next().is_some(),
+            #[cfg(test)]
+            IrohNetwork::Local => true,
+        };
+        if !reachable {
+            continue;
+        }
+        println!("invite {}", endpoint.id());
+        commands.entity(entity).remove::<InvitePending>();
+    }
+}
+
+/// `P <peer> <direct|relay> <rtt ms> <datagram size>` whenever a session's path changes.
+fn report_path(
+    sessions: Query<(Entity, &IrohSession, &SelectedPath, &PacketRtt, &Session, Option<&ReportedPath>)>,
+    mut commands: Commands,
+) {
+    for (entity, session, path, rtt, io, reported) in &sessions {
+        if reported.is_some_and(|reported| reported.0 == path.0) {
+            continue;
+        }
+        let kind = match &path.0 {
+            TransportAddr::Ip(_) => "direct",
+            TransportAddr::Relay(_) => "relay",
+            TransportAddr::Custom(_) => "custom",
+            other => {
+                warn!("unknown iroh path {other:?}");
+                "unknown"
+            }
+        };
+        println!(
+            "P {} {kind} {:.1} {}",
+            peer_id(session.peer_id()).to_bits(),
+            rtt.0.as_secs_f64() * 1000.0,
+            io.mtu()
+        );
+        commands.entity(entity).insert(ReportedPath(path.0.clone()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use bytes::Bytes;
+
+    use super::*;
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.add_plugins(IrohTransportPlugin { network: IrohNetwork::Local });
+        app
+    }
+
+    fn update_until(app: &mut App, what: &str, mut done: impl FnMut(&mut World) -> bool) {
+        let start = Instant::now();
+        while !done(app.world_mut()) {
+            assert!(start.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
+            app.update();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn linked_links(world: &mut World) -> Vec<Entity> {
+        world.query_filtered::<Entity, (With<LinkOf>, With<Linked>)>().iter(world).collect()
+    }
+
+    /// A host and a client in one app, dialing each other directly on this machine.
+    /// Returns the host, the client and the host's link to the client.
+    fn linked_pair(app: &mut App) -> (Entity, Entity, Entity) {
+        let host = app.world_mut().spawn(IrohHost).id();
+        app.world_mut().trigger(LinkStart { entity: host });
+        update_until(app, "the host to open", |world| world.get::<Linked>(host).is_some());
+        let world = app.world_mut();
+        let host_addr = world.query::<&IrohEndpoint>().single(world).unwrap().addr();
+
+        let client = world
+            .spawn(IrohClient::bundle(host_addr, SecretKey::generate(), Link::default()))
+            .id();
+        world.trigger(LinkStart { entity: client });
+        update_until(app, "the client to link", |world| {
+            world.get::<Linked>(client).is_some() && !linked_links(world).is_empty()
+        });
+        let link = linked_links(app.world_mut())[0];
+        (host, client, link)
+    }
+
+    fn unlinked_or_gone(world: &World, entity: Entity) -> bool {
+        world.get_entity(entity).is_err() || world.get::<Unlinked>(entity).is_some()
+    }
+
+    #[test]
+    fn datagrams_go_both_ways() {
+        let mut app = app();
+        let (_, client, link) = linked_pair(&mut app);
+        let world = app.world_mut();
+        assert_eq!(world.get::<Link>(link).unwrap().mtu(), IROH_MTU);
+        world.get_mut::<Link>(client).unwrap().send.push(Bytes::from_static(b"ping"));
+        update_until(&mut app, "the ping", |world| world.get::<Link>(link).unwrap().recv.len() > 0);
+        let world = app.world_mut();
+        assert_eq!(&world.get_mut::<Link>(link).unwrap().recv.pop().unwrap()[..], b"ping");
+
+        world.get_mut::<Link>(link).unwrap().send.push(Bytes::from(vec![7; IROH_MTU]));
+        update_until(&mut app, "the pong", |world| world.get::<Link>(client).unwrap().recv.len() > 0);
+        let world = app.world_mut();
+        assert_eq!(world.get_mut::<Link>(client).unwrap().recv.pop().unwrap().len(), IROH_MTU);
+    }
+
+    #[test]
+    fn client_unlink_closes_the_hosts_link() {
+        let mut app = app();
+        let (_, client, link) = linked_pair(&mut app);
+        app.world_mut().trigger(Unlink { entity: client, reason: UnlinkReason::UserRequested(None) });
+        update_until(&mut app, "the host's link to close", |world| unlinked_or_gone(world, link));
+        assert!(app.world().get::<Unlinked>(client).is_some());
+    }
+
+    #[test]
+    fn host_unlink_closes_the_clients_link() {
+        let mut app = app();
+        let (_, client, link) = linked_pair(&mut app);
+        app.world_mut().trigger(Unlink { entity: link, reason: UnlinkReason::UserRequested(None) });
+        update_until(&mut app, "the client to unlink", |world| world.get::<Unlinked>(client).is_some());
+    }
+
+    #[test]
+    fn stopping_the_host_unlinks_its_clients() {
+        let mut app = app();
+        let (host, client, _) = linked_pair(&mut app);
+        app.world_mut().trigger(Unlink { entity: host, reason: UnlinkReason::UserRequested(None) });
+        update_until(&mut app, "the client to unlink", |world| world.get::<Unlinked>(client).is_some());
+    }
+}

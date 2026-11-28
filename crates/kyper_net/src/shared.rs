@@ -36,6 +36,34 @@ pub fn ensure_port_free(port: u16) {
     }
 }
 
+/// The transports the spike can run over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransportKind {
+    Udp,
+    Iroh(crate::iroh::IrohNetwork),
+}
+
+/// How the server accepts clients.
+#[derive(Clone, Copy, Debug)]
+pub enum ServerTransport {
+    /// UDP with netcode's token handshake, for local play and tests.
+    Udp { port: u16 },
+    /// iroh, for play across networks: clients join with the printed invite code.
+    Iroh,
+}
+
+/// How a client reaches the server.
+#[derive(Clone, Copy, Debug)]
+pub enum ClientTransport {
+    /// The server's UDP port on this machine.
+    Udp { port: u16 },
+    /// The host's iroh endpoint ID, i.e. its invite code, and the paths to try.
+    Iroh {
+        host: aeronet_iroh::iroh::EndpointId,
+        network: crate::iroh::IrohNetwork,
+    },
+}
+
 pub fn tick_duration() -> Duration {
     Duration::from_secs_f64(1.0 / TICK_HZ)
 }

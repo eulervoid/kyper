@@ -397,7 +397,7 @@ pub(crate) fn shoot_down_transports(
 
 /// Crystals contained in a canister or crystal pickup (0 for anything else: items don't
 /// bank).
-fn loot_units(
+pub(crate) fn loot_units(
     entity: Entity,
     canisters: &Query<&Canister>,
     pickups: &Query<&Pickup>,

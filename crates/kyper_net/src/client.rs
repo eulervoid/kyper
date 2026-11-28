@@ -12,6 +12,7 @@ use kyper_sim::mine::mine_physics;
 use kyper_sim::salvage::derelict_physics;
 use kyper_sim::seeker::seeker_physics;
 use kyper_sim::grappler::grappler_physics;
+use kyper_sim::scavenger::{nest_physics, scavenger_physics};
 use kyper_sim::sentry::sentry_physics;
 use kyper_sim::ship::ship_physics;
 use kyper_sim::transport::{Transport, transport_physics};
@@ -52,6 +53,8 @@ pub fn build_app(app: &mut App, settings: ClientSettings) {
     .add_observer(seeker_blueprint)
     .add_observer(sentry_blueprint)
     .add_observer(grappler_blueprint)
+    .add_observer(scavenger_blueprint)
+    .add_observer(nest_blueprint)
     .add_observer(derelict_blueprint)
     .add_systems(
         FixedPreUpdate,
@@ -219,6 +222,28 @@ fn grappler_blueprint(
 ) {
     if without_body.contains(trigger.entity) {
         commands.entity(trigger.entity).insert(grappler_physics(&config));
+    }
+}
+
+fn scavenger_blueprint(
+    trigger: On<Add<Scavenger>>,
+    without_body: Query<(), Without<RigidBody>>,
+    config: Res<ScavengerConfig>,
+    mut commands: Commands,
+) {
+    if without_body.contains(trigger.entity) {
+        commands.entity(trigger.entity).insert(scavenger_physics(&config));
+    }
+}
+
+fn nest_blueprint(
+    trigger: On<Add<Nest>>,
+    without_body: Query<(), Without<RigidBody>>,
+    config: Res<ScavengerConfig>,
+    mut commands: Commands,
+) {
+    if without_body.contains(trigger.entity) {
+        commands.entity(trigger.entity).insert(nest_physics(&config));
     }
 }
 

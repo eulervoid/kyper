@@ -8,6 +8,7 @@ use avian2d::prelude::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::match_loop::MatchState;
 use crate::health::Damage;
 use crate::input::ShipInput;
 use crate::ship::{Ship, ShipInactive, Turret};
@@ -52,6 +53,7 @@ pub struct Gun {
 
 #[derive(Component, Reflect, Debug)]
 #[reflect(Component)]
+#[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct Projectile {
     pub shooter: Entity,
     pub expires_tick: u64,

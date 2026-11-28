@@ -30,10 +30,15 @@ impl Plugin for NetSharedPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(ProtocolPlugin)
             .add_plugins(LightyearAvianPlugin::default())
-            .add_plugins(SimPlugin {
-                role: self.role,
+            .add_plugins(SimPlugin { role: self.role })
+            // The spike plays one endless match on a fixed world.
+            .insert_resource(MatchSettings {
+                ai_count: 0,
+                duration: Duration::MAX,
+                seed: Some(PROTOCOL_ID),
                 ..default()
             })
+            .add_systems(Startup, |mut next: ResMut<NextState<MatchState>>| next.set(MatchState::Running))
             .add_systems(
                 FixedUpdate,
                 (sync_sim_tick, apply_network_inputs).before(SimSet::Input),

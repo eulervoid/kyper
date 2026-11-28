@@ -5,15 +5,30 @@ use std::time::Duration;
 use bevy::{prelude::*, time::TimeUpdateStrategy};
 use kyper_sim::prelude::*;
 
+/// App whose match starts with the next update: no AI, a fixed seed.
 fn headless_app() -> App {
+    match_app(MatchSettings {
+        ai_count: 0,
+        seed: Some(0x6b_7970_6572),
+        ..default()
+    })
+}
+
+fn match_app(settings: MatchSettings) -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, TransformPlugin, SimPlugin::default()))
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
             1.0 / kyper_sim::TICK_HZ,
-        )));
+        )))
+        .insert_resource(settings);
     app.finish();
     app.cleanup();
+    start_match(&mut app);
     app
+}
+
+fn start_match(app: &mut App) {
+    app.world_mut().resource_mut::<NextState<MatchState>>().set(MatchState::Running);
 }
 
 #[test]
@@ -50,8 +65,11 @@ fn ship_thrusts_and_turns_headless() {
 #[test]
 fn same_seed_same_world() {
     let positions = |seed| {
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, TransformPlugin, SimPlugin { seed, ..default() }));
+        let mut app = match_app(MatchSettings {
+            ai_count: 0,
+            seed: Some(seed),
+            ..default()
+        });
         app.update();
         let mut q = app.world_mut().query_filtered::<&Transform, With<Asteroid>>();
         let mut v: Vec<_> = q.iter(app.world()).map(|t| t.translation.truncate()).collect();
@@ -62,10 +80,125 @@ fn same_seed_same_world() {
     assert_ne!(positions(1), positions(2));
 }
 
+// --- Match loop ------------------------------------------------------------------------
+
+fn match_state(app: &App) -> MatchState {
+    *app.world().resource::<State<MatchState>>().get()
+}
+
+/// Positions of every ship and asteroid, in a stable order.
+fn world_snapshot(app: &mut App) -> Vec<(bool, Vec2)> {
+    let mut q = app.world_mut().query::<(&Transform, Has<Ship>, Has<Asteroid>)>();
+    let mut bodies: Vec<_> = q
+        .iter(app.world())
+        .filter(|(_, ship, asteroid)| *ship || *asteroid)
+        .map(|(tf, ship, _)| (ship, tf.translation.truncate()))
+        .collect();
+    bodies.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.x.total_cmp(&b.1.x)));
+    bodies
+}
+
+#[test]
+fn matches_with_the_same_seed_start_identically() {
+    let mut app = match_app(MatchSettings {
+        ai_count: 2,
+        seed: Some(5),
+        ..default()
+    });
+    // Play to a tick count rather than a frame count: the fixed timestep's leftover time
+    // carries over between matches, so the frame a tick lands on can shift.
+    let play = |app: &mut App| {
+        app.update();
+        while app.world().resource::<SimTick>().0 < 30 {
+            app.update();
+        }
+        assert_eq!(match_state(app), MatchState::Running);
+        (*app.world().resource::<SimTick>(), world_snapshot(app))
+    };
+    let first = play(&mut app);
+    assert_eq!(first.1.iter().filter(|(ship, _)| *ship).count(), 2, "AI ships spawn");
+
+    app.world_mut().resource_mut::<NextState<MatchState>>().set(MatchState::Idle);
+    app.update();
+    assert!(world_snapshot(&mut app).is_empty(), "match entities despawn with the match");
+    let ticks = *app.world().resource::<SimTick>();
+    app.update();
+    assert_eq!(*app.world().resource::<SimTick>(), ticks, "no ticks between matches");
+
+    start_match(&mut app);
+    assert_eq!(play(&mut app), first);
+}
+
+#[test]
+fn match_ends_when_the_time_is_up() {
+    let mut app = match_app(MatchSettings {
+        ai_count: 1,
+        duration: Duration::from_secs(1),
+        seed: Some(1),
+        ..default()
+    });
+    for _ in 0..(kyper_sim::TICK_HZ as u32 + 3) {
+        app.update();
+    }
+    assert_eq!(match_state(&app), MatchState::Idle);
+    let results = app.world().resource::<MatchResults>();
+    assert_eq!(results.seed, 1);
+    assert_eq!(results.ships.len(), 1);
+    assert_eq!(results.ships[0].name, "AI 1");
+    assert_eq!(results.ships[0].fate, ShipFate::Stranded);
+    assert!(world_snapshot(&mut app).is_empty());
+}
+
+#[test]
+fn permadeath_ends_the_match_once_every_ship_is_out() {
+    use kyper_sim::health::Damage;
+    let mut app = match_app(MatchSettings {
+        ai_count: 0,
+        death_rule: DeathRule::Permadeath,
+        seed: Some(1),
+        ..default()
+    });
+    app.update();
+    let config = app.world().resource::<ShipConfig>().clone();
+    let ships: Vec<Entity> = [Vec2::new(-5.0, 0.0), Vec2::new(5.0, 0.0)]
+        .into_iter()
+        .map(|position| {
+            let mut commands = app.world_mut().commands();
+            spawn_ship(&mut commands, &config, position)
+        })
+        .collect();
+    app.world_mut().flush();
+    app.update();
+
+    let destroy = |app: &mut App, ship| {
+        app.world_mut().write_message(Damage {
+            target: ship,
+            amount: 1000.0,
+            point: Vec2::ZERO,
+            direction: Vec2::X,
+            source: None,
+        });
+        for _ in 0..3 {
+            app.update();
+        }
+    };
+    destroy(&mut app, ships[0]);
+    assert!(matches!(
+        app.world().get::<ShipInactive>(ships[0]),
+        Some(ShipInactive::Destroyed { respawn_tick: None, .. })
+    ));
+    assert_eq!(match_state(&app), MatchState::Running, "one ship is still in");
+
+    destroy(&mut app, ships[1]);
+    assert_eq!(match_state(&app), MatchState::Idle);
+    let results = app.world().resource::<MatchResults>();
+    assert!(results.ships.iter().all(|ship| ship.fate == ShipFate::Destroyed));
+}
+
 /// App with no random asteroid field, for controlled scenarios.
 fn empty_app() -> App {
     let mut app = headless_app();
-    app.update(); // run Startup, which spawns the random field
+    app.update(); // starts the match, which spawns the random field
     let asteroids: Vec<Entity> = app
         .world_mut()
         .query_filtered::<Entity, With<Asteroid>>()
@@ -613,7 +746,7 @@ fn transport_leaves_empty_if_the_caller_dies() {
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     let transport = spawn_test_transport(&mut app, ship, Vec2::new(0.0, 40.0), Vec2::ZERO);
     app.update();
-    app.world_mut().entity_mut(ship).insert(ShipInactive::Destroyed { at: Vec2::ZERO, respawn_tick: u64::MAX });
+    app.world_mut().entity_mut(ship).insert(ShipInactive::Destroyed { at: Vec2::ZERO, respawn_tick: None });
     app.update();
     assert_eq!(app.world().get::<Transport>(transport).unwrap().state, TransportState::LeavingEmpty);
 }
@@ -765,8 +898,12 @@ fn ai_calls_a_transport_and_evacuates() {
 #[test]
 #[ignore]
 fn soak_ai_match() {
-    let mut app = headless_app();
-    app.world_mut().resource_mut::<AiConfig>().count = 4;
+    let mut app = match_app(MatchSettings {
+        ai_count: 4,
+        duration: Duration::from_secs(600),
+        seed: Some(0x6b_7970_6572),
+        ..default()
+    });
     let started = std::time::Instant::now();
     let ticks = 64 * 180;
     let mut goals: std::collections::HashMap<&'static str, u32> = Default::default();

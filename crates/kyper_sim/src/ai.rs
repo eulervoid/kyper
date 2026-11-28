@@ -15,6 +15,7 @@ use crate::asteroid::{Asteroid, AsteroidShape};
 use crate::crystal::{Cargo, CrystalDeposit, CrystalPickup};
 use crate::input::ShipInput;
 use crate::light::Sight;
+use crate::match_loop::MatchSettings;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
 use crate::transport::{Transport, TransportConfig, TransportState};
@@ -24,8 +25,6 @@ use crate::{SimSet, SimTick, is_authoritative};
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
 pub struct AiConfig {
-    /// AI ships spawned at the start of a match.
-    pub count: usize,
     pub think_interval_ticks: u32,
     /// Enemies closer than this are engaged.
     pub engage_range: f32,
@@ -44,7 +43,6 @@ pub struct AiConfig {
 impl Default for AiConfig {
     fn default() -> Self {
         Self {
-            count: 0,
             think_interval_ticks: 16,
             engage_range: 30.0,
             fire_tolerance: 0.08,
@@ -90,8 +88,6 @@ pub(crate) fn plugin(app: &mut App) {
     app.register_type::<AiConfig>()
         .register_type::<AiPilot>()
         .init_resource::<AiConfig>()
-        // PostStartup: after the asteroid field exists.
-        .add_systems(PostStartup, spawn_ai_ships.run_if(is_authoritative))
         .add_systems(
             FixedUpdate,
             (choose_goals, fly_to_goals)
@@ -108,11 +104,11 @@ pub fn spawn_ai_ship(commands: &mut Commands, config: &ShipConfig, position: Vec
     ship
 }
 
-/// Spawn `AiConfig::count` ships spread over the arena, clear of rocks and other ships.
-fn spawn_ai_ships(
+/// Spawn `MatchSettings::ai_count` ships spread over the arena, clear of rocks and other ships.
+pub(crate) fn spawn_ai_ships(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
-    config: Res<AiConfig>,
+    settings: Res<MatchSettings>,
     ship_config: Res<ShipConfig>,
     arena: Res<ArenaConfig>,
     asteroids: Query<(&Position, &AsteroidShape)>,
@@ -123,7 +119,7 @@ fn spawn_ai_ships(
         .map(|(p, shape)| (p.0, shape.vertices.iter().map(|v| v.length()).fold(0.0, f32::max)))
         .collect();
     let mut taken: Vec<Vec2> = ships.iter().map(|p| p.0).collect();
-    for _ in 0..config.count {
+    for number in 1..=settings.ai_count {
         let mut spot = Vec2::ZERO;
         for _ in 0..64 {
             spot = Vec2::from_angle(rng.random_range(0.0..TAU))
@@ -135,7 +131,8 @@ fn spawn_ai_ships(
             }
         }
         taken.push(spot);
-        spawn_ai_ship(&mut commands, &ship_config, spot);
+        let ship = spawn_ai_ship(&mut commands, &ship_config, spot);
+        commands.entity(ship).insert(Name::new(format!("AI {number}")));
     }
 }
 

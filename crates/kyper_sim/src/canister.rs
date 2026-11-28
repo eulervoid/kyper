@@ -9,6 +9,7 @@ use avian2d::prelude::*;
 use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
+use crate::match_loop::MatchState;
 use crate::asteroid::Asteroid;
 use crate::crystal::{CrystalConfig, CrystalDeposit, Spill, spawn_pickups};
 use crate::health::{Destroyed, Health};
@@ -51,7 +52,7 @@ impl Default for CanisterConfig {
 #[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[component(map_entities)]
-#[require(crate::light::Observable)]
+#[require(crate::light::Observable, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct Canister {
     pub units: f32,
     pub state: CanisterState,
@@ -145,6 +146,7 @@ fn deploy_canisters(
         let joint = commands
             .spawn((
                 Name::new("Canister weld"),
+                DespawnOnExit(MatchState::Running),
                 FixedJoint::new(hit.entity, canister)
                     .with_local_frame1(Isometry2d::new(anchor, relative)),
                 JointForces::new(),

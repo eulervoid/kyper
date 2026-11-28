@@ -79,6 +79,10 @@ Dev builds use Bevy's `dynamic_linking` feature.
 ### 3.1 Flight model
 - Mostly Newtonian with **very slight linear and angular damping**. All values are tunable.
 - **Brake:** an active brake that reduces velocity relative to the world frame.
+- **Hull and turret** turn separately (`kyper_sim/src/ship.rs`):
+  - The **hull** (the body's `Rotation` and its triangle collider) faces the flight direction. It turns towards the velocity, or towards the thrust input below `heading_min_speed` (1 m/s). With neither, it keeps its heading. A PD controller on angular acceleration (`turn_stiffness`, `turn_damping`, `max_angular_accel`) turns it, so turning feels the same regardless of mass.
+  - The **turret** (`Turret`, a world-space angle) turns towards the aim at `turret_turn_rate` (12 rad/s, so half a turn takes ~0.26 s). That short delay gives it some weight without feeling laggy. Without aim, it keeps its angle. It is plain state, replicated and predicted like `Gun`.
+  - The turret carries the gun (direction and muzzle), the tractor beam's search direction and the headlight, so the light shows where you aim. The hull carries the canister deploy ray. Recoil pushes the body through its centre, against the barrel.
 - *Later idea:* "match velocity with target body" (Outer Wilds style).
 
 ### 3.2 Control scheme: twin-stick
@@ -86,7 +90,7 @@ Dev builds use Bevy's `dynamic_linking` feature.
 | Action | Gamepad | Keyboard & Mouse |
 |---|---|---|
 | Thrust direction | Left stick | WASD |
-| Aim (gun & beam) | Right stick | Mouse position |
+| Aim (turret: gun, beam, headlight) | Right stick | Mouse position |
 | Fire gun | RT | Left mouse |
 | Fire / hold tractor beam | LT | Right mouse |
 | Reel in / out | RB / LB | Mouse wheel or Q / E |
@@ -103,7 +107,7 @@ The input layer is device-agnostic, for example `leafwing-input-manager`. Its ou
 
 ## 4. Gun
 
-- Projectiles are physics bodies or fast sensors, with a small recoil impulse on the ship.
+- Projectiles are physics bodies or fast sensors, with a small recoil impulse on the ship. The gun sits on the turret (§3.1).
 - They damage ships and asteroids, and knock crystals loose from asteroid surfaces.
 
 ---
@@ -112,7 +116,7 @@ The input layer is device-agnostic, for example `leafwing-input-manager`. Its ou
 
 Implemented in `kyper_sim/src/beam.rs`.
 
-- **Fire:** hold the beam button. While nothing is caught, it latches onto the first dynamic body along the aim direction within `range`.
+- **Fire:** hold the beam button. While nothing is caught, it latches onto the first dynamic body along the turret direction (§3.1) within `range`.
 - **Rope model:** a one-sided spring (it only pulls) between the ship and the exact hit point on the target. It is not an Avian joint:
   - Equal and opposite forces act on the two bodies, so the mass behaviour comes from momentum. Small rocks get yanked in; the ship swings around big ones.
   - Stiffness uses the pair's reduced mass, so the rope feels equally firm for any pairing.
@@ -175,7 +179,7 @@ Visibility is **gameplay logic computed in the simulation**, not just a renderin
 ### 7.2 Shadows
 - The star sits low (20° elevation). Each asteroid has a height (bigger rocks are taller), so its shadow is `height/2 / tan(elevation)` long.
 - A point is in shadow if the ray towards the star hits an asteroid within that rock's shadow length. The renderer traces the same rays (§7.4), so what you see is what the game computes.
-- Ship lights: a 6 m pool plus a 28 m headlight cone. Toggle with L or North (Y); they start on. They light anything they reach unblocked, including your own ship, so lights let you see into shadows but make you visible. They are rendered by the same 2D lighting pass (§7.4).
+- Ship lights: a 6 m pool plus a 28 m headlight cone on the turret, which follows the aim. Toggle with L or North (Y); they start on. They light anything they reach unblocked, including your own ship, so lights let you see into shadows but make you visible. They are rendered by the same 2D lighting pass (§7.4).
 - A point is **lit** if any light reaches it without being blocked.
 
 ### 7.3 Visibility rule
@@ -206,7 +210,7 @@ Actions that reveal you (temporarily or while active): firing, strong thrust, us
 - Bots write `ShipInput` just like players do. They run only on the authoritative instance (single player or server).
 - AI uses the same visibility rules as players, so hiding works against AI too.
 - Goal priorities, re-evaluated every 16 ticks:
-  1. Engage a visible enemy within 30 m: aim at the intercept point and keep medium range.
+  1. Engage a visible enemy within 30 m: aim at the intercept point (fire once the turret points there) and keep medium range.
   2. Evacuate to the nearest open black hole once the hold is 60% full.
   3. Collect pickups within 40 m.
   4. Mine: hover off the nearest crystal-bearing rock and shoot crystals off.

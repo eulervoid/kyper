@@ -1,54 +1,138 @@
-use bevy::{post_process::bloom::Bloom, prelude::*, transform::TransformSystems};
+use bevy::{
+    camera::{Viewport, visibility::RenderLayers},
+    post_process::bloom::Bloom,
+    prelude::*,
+    transform::TransformSystems,
+};
 
-/// Top-down camera that follows a target entity in the XY plane. There is one for the
-/// whole session; the menus show over it, and each match points it at the viewed ship.
+use crate::roster::MAX_LOCAL_PLAYERS;
+
+/// Most views on screen at once: one per local player (split-screen).
+pub const MAX_VIEWS: usize = MAX_LOCAL_PLAYERS;
+/// Camera height (m) with one view, and with the screen split: each half is narrow, so
+/// the camera rises to show more around the ship.
+const SINGLE_VIEW_HEIGHT: f32 = 70.0;
+const SPLIT_VIEW_HEIGHT: f32 = 85.0;
+/// Black seam between split views (physical px).
+const SPLIT_SEAM: u32 = 2;
+/// Render layers `VIEW_LAYERS_START + index` are seen by one view only (per-view gizmos).
+const VIEW_LAYERS_START: usize = 1;
+
+/// Top-down camera that follows its view's ship in the XY plane. One is there for the
+/// whole session and shows the menus; each match gives it the first local player's view and
+/// adds a camera per further local player. Without a [`PlayerView`] it stays put.
 #[derive(Component, Reflect, Debug)]
 #[reflect(Component)]
 pub struct FollowCamera {
-    /// Stays put without one (between matches).
-    pub target: Option<Entity>,
+    /// Set by the screen layout.
     pub height: f32,
     /// Exponential smoothing rate (1/s). Higher = snappier.
     pub smoothing: f32,
 }
 
+/// A local player's view of the match, on the camera that follows their ship. The HUD,
+/// evac pointers and salvage prompt of the view target its camera, and the lighting
+/// traces a light field around each.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct PlayerView {
+    /// Position on screen, from the left; also the view's own render layer.
+    pub index: usize,
+    pub ship: Entity,
+}
+
+impl PlayerView {
+    /// What the view's camera renders: everything shared, plus its own layer.
+    pub fn render_layers(&self) -> RenderLayers {
+        RenderLayers::from_layers(&[0, Self::own_layer(self.index)])
+    }
+
+    /// The layer only view `index` renders.
+    pub fn own_layer(index: usize) -> usize {
+        VIEW_LAYERS_START + index
+    }
+}
+
 pub fn plugin(app: &mut App) {
     app.register_type::<FollowCamera>()
-        .add_systems(Startup, spawn_follow_camera)
+        .add_systems(Startup, spawn_session_camera)
+        .add_systems(Update, lay_out_views)
         .add_systems(
             PostUpdate,
             follow_target.before(TransformSystems::Propagate),
         );
 }
 
-fn spawn_follow_camera(mut commands: Commands) {
-    let height = 70.0;
-    commands
-        .spawn((
-            Name::new("Camera"),
-            Camera3d::default(),
-            Bloom::NATURAL,
-            Projection::Perspective(PerspectiveProjection {
-                fov: 45f32.to_radians(),
-                ..default()
+/// A camera looking straight down from above `position`. Cameras on the same screen
+/// render in `order`.
+pub fn follow_camera(position: Vec2, order: isize) -> impl Bundle {
+    (
+        Name::new("Camera"),
+        Camera3d::default(),
+        Camera { order, ..default() },
+        Bloom::NATURAL,
+        Projection::Perspective(PerspectiveProjection {
+            fov: 45f32.to_radians(),
+            ..default()
+        }),
+        // Identity rotation looks down -Z with +Y up: a straight top-down view.
+        Transform::from_translation(position.extend(SINGLE_VIEW_HEIGHT)),
+        FollowCamera {
+            height: SINGLE_VIEW_HEIGHT,
+            smoothing: 8.0,
+        },
+    )
+}
+
+fn spawn_session_camera(mut commands: Commands) {
+    // The menus and results show on it, full screen.
+    commands.spawn((follow_camera(Vec2::ZERO, 0), IsDefaultUiCamera));
+}
+
+/// One view fills the screen; two split it side by side, which suits a top-down view
+/// better than one above the other. Follows the render target's size.
+fn lay_out_views(mut cameras: Query<(&mut Camera, &mut FollowCamera, Option<&PlayerView>)>) {
+    let split = cameras.iter().filter(|(.., view)| view.is_some()).count() > 1;
+    for (mut camera, mut follow, view) in &mut cameras {
+        let viewport = match view {
+            Some(view) if split => camera.physical_target_size().map(|size| {
+                let width = size.x / MAX_VIEWS as u32;
+                let left = width * view.index as u32;
+                // The seam comes off the inner edges.
+                let inner = |side: bool| if side { SPLIT_SEAM / 2 } else { 0 };
+                let start = left + inner(view.index > 0);
+                let end = left + width - inner(view.index + 1 < MAX_VIEWS);
+                Viewport {
+                    physical_position: UVec2::new(start, 0),
+                    physical_size: UVec2::new(end - start, size.y),
+                    ..default()
+                }
             }),
-            // Identity rotation looks down -Z with +Y up: a straight top-down view.
-            Transform::from_xyz(0.0, 0.0, height),
-            FollowCamera {
-                target: None,
-                height,
-                smoothing: 8.0,
-            },
-        ));
+            Some(_) | None => None,
+        };
+        let unchanged = match (&camera.viewport, &viewport) {
+            (Some(current), Some(new)) => {
+                current.physical_position == new.physical_position && current.physical_size == new.physical_size
+            }
+            (None, None) => true,
+            (Some(_), None) | (None, Some(_)) => false,
+        };
+        if !unchanged {
+            camera.viewport = viewport;
+        }
+        let height = if split { SPLIT_VIEW_HEIGHT } else { SINGLE_VIEW_HEIGHT };
+        if follow.height != height {
+            follow.height = height;
+        }
+    }
 }
 
 fn follow_target(
     time: Res<Time>,
     targets: Query<&Transform, Without<FollowCamera>>,
-    mut cameras: Query<(&mut Transform, &FollowCamera)>,
+    mut cameras: Query<(&mut Transform, &FollowCamera, Option<&PlayerView>)>,
 ) {
-    for (mut cam_tf, follow) in &mut cameras {
-        let Some(Ok(target)) = follow.target.map(|target| targets.get(target)) else {
+    for (mut cam_tf, follow, view) in &mut cameras {
+        let Some(Ok(target)) = view.map(|view| targets.get(view.ship)) else {
             continue;
         };
         let goal = target.translation.truncate();

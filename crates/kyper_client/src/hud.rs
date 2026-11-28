@@ -1,5 +1,5 @@
 //! HUD (Bevy UI) in the style of an 80s technical drawing: one thin strip at the bottom
-//! centre, set in small Departure Mono, with hairline frames, registration marks and column
+//! centre of each view, set in small Departure Mono, with hairline frames, registration marks and column
 //! rules like a departures board. Everything is dim; only what needs attention (being seen,
 //! a broken shield, low hull, a full hold, the ship's state, the evac) lights up. Lives as
 //! long as the match.
@@ -10,7 +10,8 @@ use kyper_sim::{TICK_HZ, prelude::*};
 use crate::render::{REPAIR_KIT_COLOR, SHIELD_CHARGE_COLOR, evac_color};
 use crate::shield::ShieldImpact;
 use crate::ui::{self, UiFont};
-use crate::{GameState, ViewedShip};
+use crate::GameState;
+use crate::camera::PlayerView;
 
 /// Highlighted text.
 const HIGHLIGHT: Color = ui::PAPER;
@@ -29,11 +30,54 @@ const SHIELD_FLASH_SECS: f32 = 0.6;
 /// Hull fraction below which the hull lights up.
 const LOW_HULL: f32 = 0.35;
 
+/// Height (logical px) the second row adds to a two-row strip.
+const SECOND_ROW_HEIGHT: f32 = 44.0;
+
 pub fn plugin(app: &mut App) {
-    app.add_systems(OnEnter(GameState::Match), spawn_hud).add_systems(
+    app.add_systems(OnEnter(GameState::Match), spawn_huds.after(crate::start_match)).add_systems(
         Update,
         (update_hud, update_gauges, update_items, flash_shield_bar).run_if(in_state(GameState::Match)),
     );
+}
+
+/// How a view's HUD strip is laid out: one row across the full screen, two in the narrow
+/// views of a split screen.
+#[derive(Clone, Copy, Debug)]
+pub enum HudLayout {
+    OneRow,
+    TwoRows,
+}
+
+impl HudLayout {
+    pub fn for_split(split: bool) -> Self {
+        if split { HudLayout::TwoRows } else { HudLayout::OneRow }
+    }
+
+    /// Height (logical px) above the view's bottom edge that the strip leaves free of
+    /// the salvage prompt.
+    pub fn prompt_bottom(self) -> f32 {
+        48.0 + self.extra_height()
+    }
+
+    /// Distance (logical px) of the evac pointers from the view's bottom edge.
+    pub fn pointer_bottom_inset(self) -> f32 {
+        80.0 + self.extra_height()
+    }
+
+    fn extra_height(self) -> f32 {
+        match self {
+            HudLayout::OneRow => 0.0,
+            HudLayout::TwoRows => SECOND_ROW_HEIGHT,
+        }
+    }
+
+    /// How many of the strip's columns go in its first row.
+    fn first_row_columns(self, columns: usize) -> usize {
+        match self {
+            HudLayout::OneRow => columns,
+            HudLayout::TwoRows => 5,
+        }
+    }
 }
 
 /// The text fields the HUD rewrites every frame.
@@ -92,13 +136,22 @@ fn gauge_track() -> impl Bundle {
     )
 }
 
-fn spawn_hud(mut commands: Commands, font: Res<UiFont>) {
+/// One HUD per view, showing its ship. Its elements find the ship through the camera
+/// they target.
+fn spawn_huds(mut commands: Commands, font: Res<UiFont>, views: Query<Entity, With<PlayerView>>) {
+    let layout = HudLayout::for_split(views.iter().count() > 1);
+    for camera in &views {
+        spawn_hud(&mut commands, &font, camera, layout);
+    }
+}
+
+fn spawn_hud(commands: &mut Commands, font: &UiFont, camera: Entity, layout: HudLayout) {
     let strip = commands
         .spawn((
             Node {
-                align_items: AlignItems::Stretch,
+                flex_direction: FlexDirection::Column,
                 padding: UiRect::axes(px(10), px(6)),
-                column_gap: px(10),
+                row_gap: px(6),
                 border: UiRect::all(px(1)),
                 ..default()
             },
@@ -109,6 +162,7 @@ fn spawn_hud(mut commands: Commands, font: Res<UiFont>) {
     commands
         .spawn((
             DespawnOnExit(GameState::Match),
+            UiTargetCamera(camera),
             Node {
                 position_type: PositionType::Absolute,
                 left: px(0),
@@ -179,28 +233,44 @@ fn spawn_hud(mut commands: Commands, font: Res<UiFont>) {
         ))
         .id();
 
-    let clock = text_value(&mut commands, &font, HudField::Clock);
-    let state = text_value(&mut commands, &font, HudField::State);
-    let cargo = text_value(&mut commands, &font, HudField::Cargo);
-    let banked = text_value(&mut commands, &font, HudField::Banked);
-    let evac = text_value(&mut commands, &font, HudField::Evac);
+    let clock = text_value(commands, font, HudField::Clock);
+    let state = text_value(commands, font, HudField::State);
+    let cargo = text_value(commands, font, HudField::Cargo);
+    let banked = text_value(commands, font, HudField::Banked);
+    let evac = text_value(commands, font, HudField::Evac);
     let columns = [
-        column(&mut commands, &font, "TIME", clock, 40.0),
-        column(&mut commands, &font, "STATE", state, 132.0),
-        column(&mut commands, &font, "SHIELD", shield, GAUGE_WIDTH),
-        column(&mut commands, &font, "HULL", hull, GAUGE_WIDTH),
-        column(&mut commands, &font, "ITEMS", items, 76.0),
-        column(&mut commands, &font, "CARGO", cargo, 40.0),
-        column(&mut commands, &font, "BANKED", banked, 44.0),
-        column(&mut commands, &font, "SIGNAL", signature, 50.0),
-        column(&mut commands, &font, "EVAC", evac, 150.0),
+        column(commands, font, "TIME", clock, 40.0),
+        column(commands, font, "STATE", state, 132.0),
+        column(commands, font, "SHIELD", shield, GAUGE_WIDTH),
+        column(commands, font, "HULL", hull, GAUGE_WIDTH),
+        column(commands, font, "ITEMS", items, 76.0),
+        column(commands, font, "CARGO", cargo, 40.0),
+        column(commands, font, "BANKED", banked, 44.0),
+        column(commands, font, "SIGNAL", signature, 50.0),
+        column(commands, font, "EVAC", evac, 150.0),
     ];
-    for (index, column) in columns.into_iter().enumerate() {
+    let first_row = layout.first_row_columns(columns.len());
+    let (first, second) = columns.split_at(first_row);
+    for (index, row_columns) in [first, second].into_iter().filter(|row| !row.is_empty()).enumerate() {
         if index > 0 {
-            let rule = commands.spawn((Node { width: px(1), ..default() }, BackgroundColor(LINE))).id();
+            let rule = commands.spawn((Node { height: px(1), ..default() }, BackgroundColor(LINE))).id();
             commands.entity(strip).add_child(rule);
         }
-        commands.entity(strip).add_child(column);
+        let row = commands
+            .spawn(Node {
+                align_items: AlignItems::Stretch,
+                column_gap: px(10),
+                ..default()
+            })
+            .id();
+        commands.entity(strip).add_child(row);
+        for (index, &column) in row_columns.iter().enumerate() {
+            if index > 0 {
+                let rule = commands.spawn((Node { width: px(1), ..default() }, BackgroundColor(LINE))).id();
+                commands.entity(row).add_child(rule);
+            }
+            commands.entity(row).add_child(column);
+        }
     }
 }
 
@@ -247,41 +317,50 @@ fn registration_marks() -> [Node; 4] {
     ]
 }
 
+/// The ship of the view a HUD element shows on.
+fn viewed_ship(views: &Query<&PlayerView>, camera: &ComputedUiTargetCamera) -> Option<Entity> {
+    camera.get().and_then(|camera| views.get(camera).ok()).map(|view| view.ship)
+}
+
 /// Shield bar, and one hull cell per gun hit the full hull takes: a cell stays lit while
 /// any of its hit is left, so the lit cells count the hits to death.
 fn update_gauges(
     mut commands: Commands,
     weapon: Res<WeaponConfig>,
-    ship: Option<Single<(&Health, &Shield, Option<&ShipInactive>), With<ViewedShip>>>,
-    mut shield_fill: Single<&mut Node, With<ShieldFill>>,
-    hull_cells: Single<(Entity, Option<&Children>), With<HullCells>>,
+    views: Query<&PlayerView>,
+    ships: Query<(&Health, &Shield, Option<&ShipInactive>)>,
+    mut shield_fills: Query<(&mut Node, &ComputedUiTargetCamera), With<ShieldFill>>,
+    hull_cells: Query<(Entity, Option<&Children>, &ComputedUiTargetCamera), With<HullCells>>,
     mut cell_colors: Query<&mut BackgroundColor, (Without<ShieldTrack>, Without<ShieldFill>)>,
 ) {
-    let Some(ship) = ship else { return };
-    let (health, shield, inactive) = *ship;
-    let fill = percent(shield.fraction() * 100.0);
-    if shield_fill.width != fill {
-        shield_fill.width = fill;
+    for (mut shield_fill, camera) in &mut shield_fills {
+        let Some(Ok((_, shield, _))) = viewed_ship(&views, camera).map(|ship| ships.get(ship)) else { continue };
+        let fill = percent(shield.fraction() * 100.0);
+        if shield_fill.width != fill {
+            shield_fill.width = fill;
+        }
     }
 
-    let (cells_node, cells) = *hull_cells;
-    let count = (health.max / weapon.damage).ceil().max(1.0) as usize;
-    if cells.map_or(0, |cells| cells.len()) != count {
-        commands.entity(cells_node).despawn_children();
-        commands.entity(cells_node).with_children(|parent| {
-            for _ in 0..count {
-                parent.spawn((Node { flex_grow: 1.0, ..default() }, BackgroundColor(LINE.with_alpha(0.25))));
+    for (cells_node, cells, camera) in &hull_cells {
+        let Some(Ok((health, _, inactive))) = viewed_ship(&views, camera).map(|ship| ships.get(ship)) else { continue };
+        let count = (health.max / weapon.damage).ceil().max(1.0) as usize;
+        if cells.map_or(0, |cells| cells.len()) != count {
+            commands.entity(cells_node).despawn_children();
+            commands.entity(cells_node).with_children(|parent| {
+                for _ in 0..count {
+                    parent.spawn((Node { flex_grow: 1.0, ..default() }, BackgroundColor(LINE.with_alpha(0.25))));
+                }
+            });
+            continue;
+        }
+        let lit = (health.current.max(0.0) / weapon.damage).ceil() as usize;
+        let low_hull = inactive.is_none() && health.fraction() < LOW_HULL;
+        let lit_color = if low_hull { HIGHLIGHT } else { QUIET };
+        for (index, &cell) in cells.into_iter().flatten().enumerate() {
+            if let Ok(mut color) = cell_colors.get_mut(cell) {
+                let color_now = if index < lit { lit_color } else { LINE.with_alpha(0.25) };
+                color.set_if_neq(BackgroundColor(color_now));
             }
-        });
-        return;
-    }
-    let lit = (health.current.max(0.0) / weapon.damage).ceil() as usize;
-    let low_hull = inactive.is_none() && health.fraction() < LOW_HULL;
-    let lit_color = if low_hull { HIGHLIGHT } else { QUIET };
-    for (index, &cell) in cells.into_iter().flatten().enumerate() {
-        if let Ok(mut color) = cell_colors.get_mut(cell) {
-            let color_now = if index < lit { lit_color } else { LINE.with_alpha(0.25) };
-            color.set_if_neq(BackgroundColor(color_now));
         }
     }
 }
@@ -289,51 +368,72 @@ fn update_gauges(
 fn update_items(
     tick: Res<SimTick>,
     config: Res<ItemConfig>,
-    ship: Option<Single<(&Inventory, &ItemUse), With<ViewedShip>>>,
-    mut counts: Query<(&ItemCount, &mut Text)>,
-    mut fill: Single<(&mut Node, &mut BackgroundColor), With<ItemUseFill>>,
+    views: Query<&PlayerView>,
+    ships: Query<(&Inventory, &ItemUse)>,
+    mut counts: Query<(&ItemCount, &mut Text, &ComputedUiTargetCamera)>,
+    mut fills: Query<(&mut Node, &mut BackgroundColor, &ComputedUiTargetCamera), With<ItemUseFill>>,
 ) {
-    let Some(ship) = ship else { return };
-    let (inventory, item_use) = *ship;
-    for (ItemCount(kind), mut text) in &mut counts {
+    for (ItemCount(kind), mut text, camera) in &mut counts {
+        let Some(Ok((inventory, _))) = viewed_ship(&views, camera).map(|ship| ships.get(ship)) else { continue };
         let content = format!("{} {}/{}", item_name(*kind), inventory.count(*kind), config.capacity(*kind));
         if text.0 != content {
             text.0 = content;
         }
     }
-    let (ref mut fill_node, ref mut color) = *fill;
-    let progress = match *item_use {
-        ItemUse::Idle => 0.0,
-        ItemUse::Using { kind, done_tick } => {
-            color.set_if_neq(BackgroundColor(item_color(kind)));
-            let left = done_tick.saturating_sub(tick.0) as f32 / config.use_ticks.max(1) as f32;
-            (1.0 - left).clamp(0.0, 1.0)
+    for (mut fill_node, mut color, camera) in &mut fills {
+        let Some(Ok((_, item_use))) = viewed_ship(&views, camera).map(|ship| ships.get(ship)) else { continue };
+        let progress = match *item_use {
+            ItemUse::Idle => 0.0,
+            ItemUse::Using { kind, done_tick } => {
+                color.set_if_neq(BackgroundColor(item_color(kind)));
+                let left = done_tick.saturating_sub(tick.0) as f32 / config.use_ticks.max(1) as f32;
+                (1.0 - left).clamp(0.0, 1.0)
+            }
+        };
+        let width = percent(progress * 100.0);
+        if fill_node.width != width {
+            fill_node.width = width;
         }
-    };
-    let width = percent(progress * 100.0);
-    if fill_node.width != width {
-        fill_node.width = width;
     }
 }
 
 fn flash_shield_bar(
     time: Res<Time>,
     mut impacts: MessageReader<ShieldImpact>,
-    viewed: Option<Single<Entity, With<ViewedShip>>>,
-    mut track: Single<(&mut ShieldTrack, &mut BackgroundColor)>,
+    views: Query<&PlayerView>,
+    mut tracks: Query<(&mut ShieldTrack, &mut BackgroundColor, &ComputedUiTargetCamera)>,
 ) {
-    let (ref mut track, ref mut color) = *track;
-    for impact in impacts.read() {
-        match *impact {
-            ShieldImpact::Break { ship } if viewed.as_deref() == Some(&ship) => track.flash_secs = SHIELD_FLASH_SECS,
-            ShieldImpact::Break { .. } | ShieldImpact::Hit { .. } => {}
+    let broken: Vec<Entity> = impacts
+        .read()
+        .filter_map(|impact| match *impact {
+            ShieldImpact::Break { ship } => Some(ship),
+            ShieldImpact::Hit { .. } => None,
+        })
+        .collect();
+    for (mut track, mut color, camera) in &mut tracks {
+        if viewed_ship(&views, camera).is_some_and(|ship| broken.contains(&ship)) {
+            track.flash_secs = SHIELD_FLASH_SECS;
         }
+        track.flash_secs = (track.flash_secs - time.delta_secs()).max(0.0);
+        // Blinks while it fades, so the empty bar catches the eye.
+        let blink = (track.flash_secs * 10.0).fract() < 0.5;
+        let strength = if blink { track.flash_secs / SHIELD_FLASH_SECS } else { 0.0 };
+        color.set_if_neq(BackgroundColor(LINE.with_alpha(0.25).mix(&HIGHLIGHT, strength)));
     }
-    track.flash_secs = (track.flash_secs - time.delta_secs()).max(0.0);
-    // Blinks while it fades, so the empty bar catches the eye.
-    let blink = (track.flash_secs * 10.0).fract() < 0.5;
-    let strength = if blink { track.flash_secs / SHIELD_FLASH_SECS } else { 0.0 };
-    color.set_if_neq(BackgroundColor(LINE.with_alpha(0.25).mix(&HIGHLIGHT, strength)));
+}
+
+/// What a view's HUD text fields show about its ship.
+struct HudText {
+    clock: String,
+    state: String,
+    cargo: String,
+    banked: String,
+    signature: &'static str,
+    evac: String,
+    seen: bool,
+    inactive: bool,
+    hold_full: bool,
+    evac_color: Color,
 }
 
 /// How long the HUD says the lane was blocked before it counts down the cooldown.
@@ -343,109 +443,128 @@ fn update_hud(
     tick: Res<SimTick>,
     running: Option<Res<RunningMatch>>,
     config: Res<TransportConfig>,
-    ship: Option<Single<(Entity, &Cargo, &Banked, &BeaconCharge, Option<&ShipInactive>), With<ViewedShip>>>,
+    views: Query<(Entity, &PlayerView)>,
+    ships: Query<(&Cargo, &Banked, &BeaconCharge, Option<&ShipInactive>)>,
     observers: Query<&Sight, Without<ShipInactive>>,
     transports: Query<&Transport>,
-    mut fields: Query<(&HudField, &mut Text, &mut TextColor, Option<&mut BackgroundColor>)>,
+    mut fields: Query<(&HudField, &mut Text, &mut TextColor, Option<&mut BackgroundColor>, &ComputedUiTargetCamera)>,
 ) {
-    let Some(ship) = ship else { return };
-    let (local, cargo, banked, charge, inactive) = *ship;
     let secs = |until: u64| until.saturating_sub(tick.0) as f64 / TICK_HZ;
-    // Ours, unless it is leaving empty or its cooldown is over: then we can call another one.
-    let own_transport = transports.iter().find(|transport| {
-        transport.caller == local
-            && match transport.state {
-                TransportState::Aborted { .. } => transport.holds_off_caller(*tick),
-                TransportState::WarpingIn { .. } | TransportState::Waiting { .. } | TransportState::Departing { .. } => {
-                    true
-                }
-                TransportState::LeavingEmpty { .. } => false,
-            }
-    });
-    let enemy_transports = transports.iter().filter(|transport| transport.caller != local).count();
-
-    let state = match inactive {
-        Some(ShipInactive::Destroyed { respawn_tick: Some(respawn_tick), .. }) => {
-            format!("DESTROYED T-{:.1}S", secs(*respawn_tick))
-        }
-        Some(ShipInactive::Destroyed { respawn_tick: None, .. }) => "DESTROYED / OUT".to_string(),
-        Some(ShipInactive::Aboard) => {
-            let load = match own_transport.map(|transport| transport.state) {
-                Some(TransportState::Departing { load, .. }) => load,
-                Some(
-                    TransportState::WarpingIn { .. }
-                    | TransportState::Aborted { .. }
-                    | TransportState::Waiting { .. }
-                    | TransportState::LeavingEmpty { .. },
-                )
-                | None => 0,
-            };
-            format!("ABOARD / {load:03}")
-        }
-        Some(ShipInactive::Extracted { banked, respawn_tick: Some(respawn_tick) }) => {
-            format!("EXTRACTED +{banked} T-{:.1}S", secs(*respawn_tick))
-        }
-        Some(ShipInactive::Extracted { banked, respawn_tick: None }) => format!("EXTRACTED +{banked} / OUT"),
-        None => "ACTIVE".to_string(),
-    };
-    // From the sim's visibility, not the lighting: hidden means no other ship sees us.
-    let seen = inactive.is_none() && observers.iter().any(|sight| sight.visible.contains(&local));
-    let signature = match (inactive, seen) {
-        (Some(_), _) => "----",
-        (None, true) => "SEEN",
-        (None, false) => "HIDDEN",
-    };
-
-    let (evac, evac_highlight) = match own_transport {
-        Some(transport) => {
-            let text = match transport.state {
-                TransportState::WarpingIn { warp_tick, .. } => format!("WARP T-{:.0}S / CLEAR LANE", secs(warp_tick)),
-                // Says why first, then how long until the next call.
-                TransportState::Aborted { retry_tick }
-                    if secs(retry_tick) > config.abort_cooldown_ticks as f64 / TICK_HZ - LANE_BLOCKED_SECS =>
-                {
-                    "LANE BLOCKED".to_string()
-                }
-                TransportState::Aborted { retry_tick } => format!("COOLDOWN T-{:.0}S", secs(retry_tick)),
-                TransportState::Waiting { departs_tick } => format!("WAITING T-{:.0}S", secs(departs_tick)),
-                TransportState::Departing { course: Course::Heading(_), .. } => "DEPARTING".to_string(),
-                TransportState::Departing { course: Course::Holding, .. } => "HOLDING FOR A GAP".to_string(),
-                TransportState::LeavingEmpty { .. } => "MISSED".to_string(),
-            };
-            (text, evac_color(transport, Some(local)))
-        }
-        None if charge.held_ticks > 0 => (
-            format!("CALLING {:03.0}%", charge.held_ticks as f32 / config.beacon_hold_ticks as f32 * 100.0),
-            HIGHLIGHT,
-        ),
-        // Enemy transports are worth intercepting; the edge arrows point to them.
-        None if enemy_transports > 0 => (format!("READY [X] / {enemy_transports} ENEMY"), QUIET),
-        None => ("READY / HOLD [X]".to_string(), QUIET),
-    };
     let clock = running.map_or_else(|| "--:--".to_string(), |running| ui::clock(secs(running.end_tick)));
+    let hud_text = |local: Entity| -> Option<HudText> {
+        let (cargo, banked, charge, inactive) = ships.get(local).ok()?;
+        // Ours, unless it is leaving empty or its cooldown is over: then we can call another one.
+        let own_transport = transports.iter().find(|transport| {
+            transport.caller == local
+                && match transport.state {
+                    TransportState::Aborted { .. } => transport.holds_off_caller(*tick),
+                    TransportState::WarpingIn { .. } | TransportState::Waiting { .. } | TransportState::Departing { .. } => {
+                        true
+                    }
+                    TransportState::LeavingEmpty { .. } => false,
+                }
+        });
+        let enemy_transports = transports.iter().filter(|transport| transport.caller != local).count();
+
+        let state = match inactive {
+            Some(ShipInactive::Destroyed { respawn_tick: Some(respawn_tick), .. }) => {
+                format!("DESTROYED T-{:.1}S", secs(*respawn_tick))
+            }
+            Some(ShipInactive::Destroyed { respawn_tick: None, .. }) => "DESTROYED / OUT".to_string(),
+            Some(ShipInactive::Aboard) => {
+                let load = match own_transport.map(|transport| transport.state) {
+                    Some(TransportState::Departing { load, .. }) => load,
+                    Some(
+                        TransportState::WarpingIn { .. }
+                        | TransportState::Aborted { .. }
+                        | TransportState::Waiting { .. }
+                        | TransportState::LeavingEmpty { .. },
+                    )
+                    | None => 0,
+                };
+                format!("ABOARD / {load:03}")
+            }
+            Some(ShipInactive::Extracted { banked, respawn_tick: Some(respawn_tick) }) => {
+                format!("EXTRACTED +{banked} T-{:.1}S", secs(*respawn_tick))
+            }
+            Some(ShipInactive::Extracted { banked, respawn_tick: None }) => format!("EXTRACTED +{banked} / OUT"),
+            None => "ACTIVE".to_string(),
+        };
+        // From the sim's visibility, not the lighting: hidden means no other ship sees us.
+        let seen = inactive.is_none() && observers.iter().any(|sight| sight.visible.contains(&local));
+        let signature = match (inactive, seen) {
+            (Some(_), _) => "----",
+            (None, true) => "SEEN",
+            (None, false) => "HIDDEN",
+        };
+
+        let (evac, evac_highlight) = match own_transport {
+            Some(transport) => {
+                let text = match transport.state {
+                    TransportState::WarpingIn { warp_tick, .. } => format!("WARP T-{:.0}S / CLEAR LANE", secs(warp_tick)),
+                    // Says why first, then how long until the next call.
+                    TransportState::Aborted { retry_tick }
+                        if secs(retry_tick) > config.abort_cooldown_ticks as f64 / TICK_HZ - LANE_BLOCKED_SECS =>
+                    {
+                        "LANE BLOCKED".to_string()
+                    }
+                    TransportState::Aborted { retry_tick } => format!("COOLDOWN T-{:.0}S", secs(retry_tick)),
+                    TransportState::Waiting { departs_tick } => format!("WAITING T-{:.0}S", secs(departs_tick)),
+                    TransportState::Departing { course: Course::Heading(_), .. } => "DEPARTING".to_string(),
+                    TransportState::Departing { course: Course::Holding, .. } => "HOLDING FOR A GAP".to_string(),
+                    TransportState::LeavingEmpty { .. } => "MISSED".to_string(),
+                };
+                (text, evac_color(true))
+            }
+            None if charge.held_ticks > 0 => (
+                format!("CALLING {:03.0}%", charge.held_ticks as f32 / config.beacon_hold_ticks as f32 * 100.0),
+                HIGHLIGHT,
+            ),
+            // Enemy transports are worth intercepting; the edge arrows point to them.
+            None if enemy_transports > 0 => (format!("READY [X] / {enemy_transports} ENEMY"), QUIET),
+            None => ("READY / HOLD [X]".to_string(), QUIET),
+        };
+        Some(HudText {
+            clock: clock.clone(),
+            state,
+            cargo: format!("{:02}/{:02}", cargo.units, cargo.capacity),
+            banked: format!("{:03}", banked.units),
+            signature,
+            evac,
+            seen,
+            inactive: inactive.is_some(),
+            hold_full: cargo.units >= cargo.capacity,
+            evac_color: evac_highlight,
+        })
+    };
+    let texts: Vec<(Entity, HudText)> =
+        views.iter().filter_map(|(camera, view)| Some((camera, hud_text(view.ship)?))).collect();
 
     let highlight_if = |important: bool| if important { HIGHLIGHT } else { QUIET };
-    for (field, mut text, mut color, background) in &mut fields {
-        let content = match field {
-            HudField::Clock => clock.clone(),
-            HudField::State => state.clone(),
-            HudField::Cargo => format!("{:02}/{:02}", cargo.units, cargo.capacity),
-            HudField::Banked => format!("{:03}", banked.units),
-            HudField::Signature => signature.to_string(),
-            HudField::Evac => evac.clone(),
+    for (field, mut text, mut color, background, camera) in &mut fields {
+        let Some((_, hud)) = texts.iter().find(|(view_camera, _)| camera.get() == Some(*view_camera)) else {
+            continue;
         };
-        if text.0 != content {
-            text.0 = content;
+        let content = match field {
+            HudField::Clock => &hud.clock,
+            HudField::State => &hud.state,
+            HudField::Cargo => &hud.cargo,
+            HudField::Banked => &hud.banked,
+            HudField::Signature => hud.signature,
+            HudField::Evac => &hud.evac,
+        };
+        if text.0 != *content {
+            text.0 = content.to_string();
         }
         // Being seen is the one thing worth shouting about: an inverted block.
         let (ink, fill) = match field {
-            HudField::Signature if seen => (PANEL_BACKGROUND.with_alpha(1.0), HIGHLIGHT),
+            HudField::Signature if hud.seen => (PANEL_BACKGROUND.with_alpha(1.0), HIGHLIGHT),
             HudField::Signature => (QUIET, Color::NONE),
             HudField::Clock => (QUIET, Color::NONE),
-            HudField::State => (highlight_if(inactive.is_some()), Color::NONE),
-            HudField::Cargo => (highlight_if(cargo.units >= cargo.capacity), Color::NONE),
+            HudField::State => (highlight_if(hud.inactive), Color::NONE),
+            HudField::Cargo => (highlight_if(hud.hold_full), Color::NONE),
             HudField::Banked => (QUIET, Color::NONE),
-            HudField::Evac => (evac_highlight, Color::NONE),
+            HudField::Evac => (hud.evac_color, Color::NONE),
         };
         color.set_if_neq(TextColor(ink));
         if let Some(mut background) = background {

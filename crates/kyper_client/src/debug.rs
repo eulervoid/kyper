@@ -1,15 +1,17 @@
 //! Debug tooling. F1: world inspector, F2: tuning, F3: physics gizmos, F4: reveal all
 //! (see `render`), F5: the sim's light test (to check the rendered lighting against it),
-//! F6: drop a shield charge and a repair kit next to the viewed ship.
+//! F6: drop a shield charge and a repair kit next to the first local player's ship.
 //!
 //! `KYPER_SCREENSHOT=<file.png>` saves a screenshot after a few seconds and exits
 //! (to check visuals without looking at the window). `KYPER_SCREENSHOT_SECS` sets the delay.
-//! The camera then renders into an offscreen image instead of the window, so the window
+//! The cameras then render into an offscreen image instead of the window, so the window
 //! stays black: macOS hands out no frame for an occluded window, and capturing the window
 //! then saves an all-black image.
 //!
 //! `KYPER_QUICKSTART=1` skips the lobby once: the keyboard & mouse joins and the match
-//! starts. `KYPER_QUICKSTART=<secs>` also sets the match length.
+//! starts. `KYPER_QUICKSTART=<secs>` also sets the match length. With
+//! `KYPER_QUICKSTART_PLAYERS=2`, a second local player joins without a device, flown by
+//! the AI, so split-screen can be checked with a screenshot.
 
 use avian2d::prelude::*;
 use bevy::{
@@ -31,8 +33,9 @@ use kyper_sim::{
     prelude::*,
 };
 
-use crate::{GameState, ViewedShip};
+use crate::{GameState, LocalShips};
 use crate::camera::FollowCamera;
+use crate::input::ControlledShip;
 use crate::roster::{InputDevice, Roster};
 
 pub fn plugin(app: &mut App) {
@@ -64,8 +67,19 @@ pub fn plugin(app: &mut App) {
     })
     .add_systems(Update, (toggle_physics_gizmos, log_gamepads, drop_items.run_if(in_state(GameState::Match))))
     .add_systems(PostStartup, render_offscreen_for_screenshot)
-    .add_systems(Update, screenshot_and_exit.run_if(resource_exists::<ScreenshotRequest>))
+    .add_systems(
+        Update,
+        (screenshot_and_exit, render_new_cameras_offscreen).run_if(resource_exists::<ScreenshotRequest>),
+    )
     .add_systems(OnEnter(GameState::Lobby), quickstart)
+    .add_systems(
+        OnEnter(GameState::Match),
+        (
+            join_quickstart_ai_player.before(crate::start_match),
+            hand_quickstart_player_to_ai.after(crate::start_match),
+        )
+            .run_if(resource_exists::<QuickstartAiPlayer>),
+    )
     .add_systems(
         Update,
         draw_light_test.run_if(input_toggle_active(false, KeyCode::F5)),
@@ -95,7 +109,16 @@ fn log_gamepads(
     }
 }
 
+/// The device of the second quickstart player: a gamepad that doesn't exist, so nothing
+/// else drives the ship.
+const QUICKSTART_AI_DEVICE: InputDevice = InputDevice::Gamepad(Entity::PLACEHOLDER);
+
+/// Set by `KYPER_QUICKSTART_PLAYERS=2`: the second local player's ship is flown by the AI.
+#[derive(Resource)]
+struct QuickstartAiPlayer;
+
 fn quickstart(
+    mut commands: Commands,
     mut roster: ResMut<Roster>,
     mut settings: ResMut<MatchSettings>,
     mut next_state: ResMut<NextState<GameState>>,
@@ -113,18 +136,43 @@ fn quickstart(
         settings.duration = std::time::Duration::from_secs(secs);
     }
     roster.join(InputDevice::KeyboardMouse);
-    settings.ai_count = roster.ai_count();
+    if std::env::var("KYPER_QUICKSTART_PLAYERS").is_ok_and(|players| players == "2") {
+        commands.insert_resource(QuickstartAiPlayer);
+    }
+    settings.ai_count = roster.ai_count().saturating_sub(1);
     next_state.set(GameState::Match);
+}
+
+/// Joins the second quickstart player only now: the lobby drops gamepads that aren't
+/// connected.
+fn join_quickstart_ai_player(mut roster: ResMut<Roster>) {
+    roster.join(QUICKSTART_AI_DEVICE);
+}
+
+/// Swaps the quickstart's deviceless player's controller for an AI pilot.
+fn hand_quickstart_player_to_ai(
+    mut commands: Commands,
+    controllers: Query<(Entity, &InputDevice, &ControlledShip)>,
+) {
+    // Once: back in the lobby, the deviceless player is gone.
+    commands.remove_resource::<QuickstartAiPlayer>();
+    for (controller, device, ship) in &controllers {
+        if *device == QUICKSTART_AI_DEVICE {
+            commands.entity(controller).despawn();
+            commands.entity(ship.0).insert(AiPilot::default());
+        }
+    }
 }
 
 /// Items come from salvage; F6 drops them right away for testing.
 fn drop_items(
     keys: Res<ButtonInput<KeyCode>>,
     config: Res<PickupConfig>,
-    ship: Option<Single<&Position, (With<ViewedShip>, Without<ShipInactive>)>>,
+    local_ships: Res<LocalShips>,
+    ships: Query<&Position, Without<ShipInactive>>,
     mut commands: Commands,
 ) {
-    let Some(ship) = ship else { return };
+    let Some(Ok(ship)) = local_ships.0.first().map(|&ship| ships.get(ship)) else { return };
     if !keys.just_pressed(KeyCode::F6) {
         return;
     }
@@ -148,7 +196,7 @@ fn toggle_physics_gizmos(keys: Res<ButtonInput<KeyCode>>, mut store: ResMut<Gizm
     }
 }
 
-/// Set by `KYPER_SCREENSHOT`: where and when to save a screenshot of the camera's view.
+/// Set by `KYPER_SCREENSHOT`: where and when to save a screenshot of the cameras' views.
 #[derive(Resource)]
 struct ScreenshotRequest {
     path: String,
@@ -157,8 +205,8 @@ struct ScreenshotRequest {
     target: RenderTarget,
 }
 
-/// Points the camera at an offscreen image of the window's size, which renders whether
-/// or not the window is visible.
+/// Points the session camera at an offscreen image of the window's size, which renders
+/// whether or not the window is visible.
 fn render_offscreen_for_screenshot(
     mut commands: Commands,
     window: Single<&Window, With<PrimaryWindow>>,
@@ -183,6 +231,17 @@ fn render_offscreen_for_screenshot(
     // UI only picks a camera that renders to a window by itself.
     commands.entity(*camera).insert((target.clone(), IsDefaultUiCamera));
     commands.insert_resource(ScreenshotRequest { path, delay_secs, target });
+}
+
+/// The cameras of further views render into the screenshot's image too.
+fn render_new_cameras_offscreen(
+    mut commands: Commands,
+    request: Res<ScreenshotRequest>,
+    cameras: Query<Entity, Added<FollowCamera>>,
+) {
+    for camera in &cameras {
+        commands.entity(camera).insert(request.target.clone());
+    }
 }
 
 fn screenshot_and_exit(
@@ -210,7 +269,7 @@ fn screenshot_and_exit(
 
 /// Spacing (m) of the points the light test samples.
 const LIGHT_TEST_SPACING: f32 = 0.5;
-/// Half-size (m) of the square around the camera the light test covers.
+/// Half-size (m) of the square around each camera the light test covers.
 const LIGHT_TEST_REACH: f32 = 24.0;
 
 /// Marks points in the plane that the sim considers dark (neither star nor ship light
@@ -222,8 +281,22 @@ fn draw_light_test(
     config: Res<LightConfig>,
     spatial: SpatialQuery,
     occluders: Query<&Occluder>,
-    camera: Single<&Transform, With<FollowCamera>>,
+    cameras: Query<&Transform, With<FollowCamera>>,
     light_sources: Query<(&Transform, &LightSource)>,
+) {
+    for camera in &cameras {
+        draw_light_test_around(&mut gizmos, &tick, &config, &spatial, &occluders, camera, &light_sources);
+    }
+}
+
+fn draw_light_test_around(
+    gizmos: &mut Gizmos,
+    tick: &SimTick,
+    config: &LightConfig,
+    spatial: &SpatialQuery,
+    occluders: &Query<&Occluder>,
+    camera: &Transform,
+    light_sources: &Query<(&Transform, &LightSource)>,
 ) {
     let star = Dir2::new(config.star_direction(*tick)).unwrap_or(Dir2::X);
     let lights: Vec<(Vec2, &LightSource)> =
@@ -238,10 +311,10 @@ fn draw_light_test(
             if intersections.iter().any(|entity| occluders.contains(*entity)) {
                 continue;
             }
-            let lit = !in_star_shadow(&spatial, &occluders, &config, star, point, Entity::PLACEHOLDER)
+            let lit = !in_star_shadow(spatial, occluders, config, star, point, Entity::PLACEHOLDER)
                 || lights.iter().any(|(origin, light)| {
                     light.covers(*origin, point)
-                        && !blocked_by_occluder(&spatial, &occluders, *origin, point, Entity::PLACEHOLDER)
+                        && !blocked_by_occluder(spatial, occluders, *origin, point, Entity::PLACEHOLDER)
                 });
             if !lit {
                 let mark = point.extend(0.45);

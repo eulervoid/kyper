@@ -1,9 +1,8 @@
-//! Headless authoritative server.
+//! The authoritative server: accepts clients, gives each a ship, replicates the world.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use avian2d::prelude::*;
 use bevy::prelude::*;
 use kyper_sim::transport::{Transport, WarpOut};
 use kyper_sim::prelude::*;
@@ -13,37 +12,43 @@ use lightyear::prelude::*;
 use crate::protocol::PlayerId;
 use crate::iroh::{IrohHost, IrohNetwork, IrohTransportPlugin};
 use crate::shared::{self, NetSharedPlugin, ServerTransport};
-use crate::spike;
 
-pub fn build_app(app: &mut App, transport: ServerTransport) {
-    app.add_plugins(ServerPlugins {
-        tick_duration: shared::tick_duration(),
-    })
-    .add_plugins(NetSharedPlugin { role: SimRole::Server })
-    // Replication send rate.
-    .insert_resource(ReplicationMetadata::new(Duration::from_millis(50)))
-    .add_systems(Startup, move |commands: Commands| start_server(commands, transport))
-    .add_observer(on_new_link)
-    .add_observer(on_client_connected)
-    .add_observer(on_client_disconnected)
-    .add_observer(replicate_predicted::<Asteroid>)
-    .add_observer(replicate_predicted::<Pickup>)
-    .add_observer(replicate_predicted::<Canister>)
-    .add_observer(replicate_predicted::<Transport>)
-    .add_observer(replicate_predicted::<Mine>)
-    .add_observer(replicate_predicted::<Seeker>)
-    .add_observer(replicate_predicted::<Sentry>)
-    .add_observer(replicate_predicted::<Grappler>)
-    .add_observer(replicate_predicted::<Scavenger>)
-    .add_observer(replicate_predicted::<Nest>)
-    .add_observer(replicate_predicted::<Derelict>)
-    .add_observer(replicate_explosion)
-    .add_observer(replicate_warp_out)
-    .add_systems(FixedPostUpdate, spike::log_state::<true>.after(PhysicsSystems::Last))
-    .add_observer(log_death);
-    // After the lightyear plugins, which add the link plugins it builds on.
-    if let ServerTransport::Iroh = transport {
-        app.add_plugins(IrohTransportPlugin { network: IrohNetwork::Internet });
+/// Runs the app as the server, which starts at `Startup`. Includes lightyear's
+/// `ServerPlugins` and the sim (`NetSharedPlugin`).
+pub struct NetServerPlugin {
+    pub transport: ServerTransport,
+}
+
+impl Plugin for NetServerPlugin {
+    fn build(&self, app: &mut App) {
+        let transport = self.transport;
+        app.add_plugins(ServerPlugins {
+            tick_duration: shared::tick_duration(),
+        })
+        .add_plugins(NetSharedPlugin { role: SimRole::Server })
+        // Replication send rate.
+        .insert_resource(ReplicationMetadata::new(Duration::from_millis(50)))
+        .add_systems(Startup, move |commands: Commands| start_server(commands, transport))
+        .add_observer(on_new_link)
+        .add_observer(on_client_connected)
+        .add_observer(on_client_disconnected)
+        .add_observer(replicate_predicted::<Asteroid>)
+        .add_observer(replicate_predicted::<Pickup>)
+        .add_observer(replicate_predicted::<Canister>)
+        .add_observer(replicate_predicted::<Transport>)
+        .add_observer(replicate_predicted::<Mine>)
+        .add_observer(replicate_predicted::<Seeker>)
+        .add_observer(replicate_predicted::<Sentry>)
+        .add_observer(replicate_predicted::<Grappler>)
+        .add_observer(replicate_predicted::<Scavenger>)
+        .add_observer(replicate_predicted::<Nest>)
+        .add_observer(replicate_predicted::<Derelict>)
+        .add_observer(replicate_explosion)
+        .add_observer(replicate_warp_out);
+        // After the lightyear plugins, which add the link plugins it builds on.
+        if let ServerTransport::Iroh = transport {
+            app.add_plugins(IrohTransportPlugin { network: IrohNetwork::Internet });
+        }
     }
 }
 
@@ -86,8 +91,8 @@ fn on_client_connected(
     let Ok(remote) = clients.get(trigger.entity) else {
         return;
     };
-    // Netcode clients pick their ID (1, 2, ...); iroh peer IDs are random, so those take the
-    // next free slot in the order they connect.
+    // Spike-only spawn points: a row of slots. Netcode clients pick their ID (1, 2, ...);
+    // iroh peer IDs are random, so those take the next slot in the order they connect.
     let slot = match remote.0 {
         PeerId::Netcode(id) => id as f32,
         _ => (ships.iter().count() + 1) as f32,
@@ -111,16 +116,6 @@ fn on_client_connected(
 fn on_client_disconnected(trigger: On<Remove<Connected>>, clients: Query<&RemoteId, With<ClientOf>>) {
     if let Ok(remote) = clients.get(trigger.entity) {
         info!("client {:?} disconnected", remote.0);
-    }
-}
-
-fn log_death(
-    trigger: On<Add<ShipInactive>>,
-    tick: Res<SimTick>,
-    ships: Query<&PlayerId>,
-) {
-    if let Ok(player) = ships.get(trigger.entity) {
-        println!("D {} {}", tick.0, player.0.to_bits());
     }
 }
 

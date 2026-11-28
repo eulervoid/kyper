@@ -1,4 +1,4 @@
-//! Headless client with scripted input (netcode spike).
+//! A client: connects to the server, predicts the world, sends inputs for its own ship.
 
 use std::net::{Ipv4Addr, SocketAddr};
 
@@ -18,84 +18,77 @@ use kyper_sim::ship::ship_physics;
 use kyper_sim::transport::{Transport, transport_physics};
 use lightyear::netcode::NetcodeClient;
 use lightyear::netcode::client_plugin::NetcodeConfig;
-use lightyear::prelude::client::input::InputSystems;
 use lightyear::prelude::client::*;
-use lightyear::prelude::input::native::{ActionState, InputMarker};
+use lightyear::prelude::input::native::InputMarker;
 use lightyear::prelude::*;
 
 use crate::protocol::PlayerId;
-use crate::iroh::{self, IrohClient, IrohTransportPlugin};
+use crate::iroh::{IrohClient, IrohTransportPlugin};
 use crate::shared::{self, ClientTransport, NetSharedPlugin};
-use crate::spike::{self, Script};
 
-#[derive(Resource, Clone, Copy)]
-pub struct ClientSettings {
-    pub id: u64,
-    pub script: Script,
-    /// Simulated one-way latency for packets from the server (ms).
-    pub latency_ms: u64,
+/// Runs the app as a client, which connects at `Startup`. Includes lightyear's
+/// `ClientPlugins` and the sim (`NetSharedPlugin`).
+///
+/// The app writes the own ship's input to `ActionState<ShipInput>` on the entity with
+/// `InputMarker<ShipInput>`, in `InputSystems::WriteClientInputs`.
+pub struct NetClientPlugin {
     pub transport: ClientTransport,
+    /// Simulates a worse network for packets from the server, for tests.
+    pub link_conditioner: Option<LinkConditionerConfig>,
 }
 
-pub fn build_app(app: &mut App, settings: ClientSettings) {
-    app.add_plugins(ClientPlugins {
-        tick_duration: shared::tick_duration(),
-    })
-    .add_plugins(NetSharedPlugin { role: SimRole::Client })
-    .insert_resource(settings)
-    .add_systems(Startup, connect)
-    .add_observer(on_controlled)
-    .add_observer(ship_blueprint)
-    .add_observer(asteroid_blueprint)
-    .add_observer(pickup_blueprint)
-    .add_observer(canister_blueprint)
-    .add_observer(transport_blueprint)
-    .add_observer(mine_blueprint)
-    .add_observer(seeker_blueprint)
-    .add_observer(sentry_blueprint)
-    .add_observer(grappler_blueprint)
-    .add_observer(scavenger_blueprint)
-    .add_observer(nest_blueprint)
-    .add_observer(derelict_blueprint)
-    .add_systems(
-        FixedPreUpdate,
-        spike::scripted_input.in_set(InputSystems::WriteClientInputs),
-    )
-    .add_systems(
-        FixedPostUpdate,
-        spike::log_state::<false>
-            .after(PhysicsSystems::Last)
-            .run_if(not(lightyear::prelude::is_in_rollback)),
-    );
-    // After the lightyear plugins, which add the link plugins it builds on.
-    if let ClientTransport::Iroh { network, .. } = settings.transport {
-        app.add_plugins(IrohTransportPlugin { network });
+/// How to connect, kept for the `Startup` system.
+#[derive(Resource, Clone)]
+struct Connection {
+    transport: ClientTransport,
+    link_conditioner: Option<LinkConditionerConfig>,
+}
+
+impl Plugin for NetClientPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(ClientPlugins {
+            tick_duration: shared::tick_duration(),
+        })
+        .add_plugins(NetSharedPlugin { role: SimRole::Client })
+        .insert_resource(Connection {
+            transport: self.transport,
+            link_conditioner: self.link_conditioner.clone(),
+        })
+        .add_systems(Startup, connect)
+        .add_observer(on_controlled)
+        .add_observer(ship_blueprint)
+        .add_observer(asteroid_blueprint)
+        .add_observer(pickup_blueprint)
+        .add_observer(canister_blueprint)
+        .add_observer(transport_blueprint)
+        .add_observer(mine_blueprint)
+        .add_observer(seeker_blueprint)
+        .add_observer(sentry_blueprint)
+        .add_observer(grappler_blueprint)
+        .add_observer(scavenger_blueprint)
+        .add_observer(nest_blueprint)
+        .add_observer(derelict_blueprint);
+        // After the lightyear plugins, which add the link plugins it builds on.
+        if let ClientTransport::Iroh { network, .. } = self.transport {
+            app.add_plugins(IrohTransportPlugin { network });
+        }
     }
 }
 
-fn connect(mut commands: Commands, settings: Res<ClientSettings>) -> Result {
+fn connect(mut commands: Commands, connection: Res<Connection>) -> Result {
     commands.insert_resource(PredictionManager::default());
-    let link = Link::default().with_conditioner((settings.latency_ms > 0).then(|| {
-        RecvLinkConditioner::new(LinkConditionerConfig {
-            incoming_latency: std::time::Duration::from_millis(settings.latency_ms),
-            incoming_jitter: std::time::Duration::from_millis(settings.latency_ms / 5),
-            good_loss: 0.02,
-            ..default()
-        })
-    }));
+    let link = Link::default().with_conditioner(connection.link_conditioner.clone().map(RecvLinkConditioner::new));
     let base = (Name::new("Client"), Client, ReplicationReceiver);
-    // `I<id> <peer>`: the peer ID our ship is logged under (see `spike::log_state`).
     // The link goes into the spawn: lightyear sizes its fragments from the link it starts with.
-    let client = match settings.transport {
-        ClientTransport::Udp { port } => {
+    let client = match connection.transport {
+        ClientTransport::Udp { port, client_id } => {
             let server_addr = shared::server_addr(port);
             let auth = Authentication::Manual {
                 server_addr,
-                client_id: settings.id,
+                client_id,
                 private_key: shared::PRIVATE_KEY,
                 protocol_id: shared::PROTOCOL_ID,
             };
-            println!("I{} {}", settings.id, PeerId::Netcode(settings.id).to_bits());
             commands.spawn((
                 base,
                 link,
@@ -114,7 +107,6 @@ fn connect(mut commands: Commands, settings: Res<ClientSettings>) -> Result {
         }
         ClientTransport::Iroh { host, .. } => {
             let secret_key = aeronet_iroh::iroh::SecretKey::generate();
-            println!("I{} {}", settings.id, iroh::peer_id(secret_key.public()).to_bits());
             commands.spawn((base, RawClient, IrohClient::bundle(host, secret_key, link)))
         }
     }
@@ -269,6 +261,3 @@ fn derelict_blueprint(
         commands.entity(trigger.entity).insert(derelict_physics(derelict.kind, &config));
     }
 }
-
-pub(crate) type OwnShip<'w, 's> =
-    Query<'w, 's, (&'static mut ActionState<ShipInput>, &'static Position), With<InputMarker<ShipInput>>>;

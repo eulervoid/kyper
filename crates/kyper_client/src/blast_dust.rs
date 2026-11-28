@@ -9,8 +9,8 @@ use std::borrow::Cow;
 use bevy::prelude::*;
 use bevy_hanabi::{Gradient, prelude::*};
 
-use crate::lighting::FIELD_SIZE;
-use crate::smoke::{AMBIENT_COLOR, SMOKE_NOISE_WGSL, STAR_COLOR};
+use crate::lighting::{AMBIENT_COLOR, FIELD_SIZE, STAR_COLOR};
+use crate::smoke::{SMOKE_AMBIENT_GAIN, SMOKE_NOISE_WGSL};
 
 /// How long blast dust lingers at most (s).
 pub const BLAST_DUST_LIFETIME_MAX: f32 = 9.0;
@@ -195,13 +195,14 @@ impl RenderModifier for BlastDustModifier {
     let layer = i32({light_layer} + 0.5);
     let star = textureSample(material_texture_0, material_sampler_0, world / {field_size:.3}, layer).g;
     let sources = textureSample(material_texture_1, material_sampler_1, world / {field_size:.3}, layer).rgb;
-    let light = {star_color} * star + sources + {ambient_color};
+    let light = {star_color} * star + sources + {ambient_gain:.3} * {ambient_color};
     let density = ({density}) * color.a;
     color = vec4<f32>({albedo} * light * density, density);
 }}
 "#,
             field_size = FIELD_SIZE,
             star_color = vec3(STAR_COLOR),
+            ambient_gain = SMOKE_AMBIENT_GAIN,
             ambient_color = vec3(AMBIENT_COLOR),
             albedo = vec3(albedo),
         );

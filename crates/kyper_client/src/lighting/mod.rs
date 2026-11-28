@@ -54,6 +54,11 @@ pub const FIELD_SIZE: f32 = FIELD_TEXELS as f32 * TEXEL_SIZE;
 const MAX_LIGHT_SOURCES: usize = 48;
 /// The colour of the sim's light sources (ship lights, sentry searchlights): a cool white.
 const SIM_LIGHT_COLOR: LinearRgba = LinearRgba::rgb(1.1, 1.15, 1.25);
+/// The star's light where `star_light` says it reaches, for everything lit by the field:
+/// lit materials, smoke and blast dust. (Glow materials pick their own glow per material.)
+pub const STAR_COLOR: Vec3 = Vec3::new(1.9, 1.8, 1.65);
+/// Light from everywhere: faint starlight scattered back by the dust.
+pub const AMBIENT_COLOR: Vec3 = Vec3::new(0.02, 0.022, 0.03);
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<LightFieldTextures>()

@@ -188,7 +188,7 @@ fn empty_app() -> App {
     app.update(); // starts the match, which spawns the random field
     let field: Vec<Entity> = app
         .world_mut()
-        .query_filtered::<Entity, Or<(With<Asteroid>, With<Mine>, With<Seeker>, With<Sentry>, With<avian2d::prelude::FixedJoint>)>>()
+        .query_filtered::<Entity, Or<(With<Asteroid>, With<Mine>, With<Seeker>, With<Sentry>, With<Derelict>, With<avian2d::prelude::FixedJoint>)>>()
         .iter(app.world())
         .collect();
     for e in field {
@@ -1500,4 +1500,181 @@ fn sentry_is_shot_down_or_pulled_off() {
     run_until(&mut app, 400, |app| dead(app, pulled));
     assert!(dead(&mut app, pulled), "pulling hard should tear the sentry off");
     assert!(health(&app, pulled) > 0.0);
+}
+
+// --- Salvage ---------------------------------------------------------------------------
+
+/// A derelict at `position`, unrotated, whose first spot holds `loot`.
+fn spawn_test_derelict(app: &mut App, kind: DerelictKind, position: Vec2, loot: kyper_sim::salvage::Loot) -> Entity {
+    use kyper_sim::salvage::{DerelictLoot, derelict_bundle};
+    let config = app.world().resource::<SalvageConfig>().clone();
+    let bundle = derelict_bundle(&mut app.world_mut().resource_mut::<SimRng>(), &config, kind, position, 0.0);
+    let derelict = app.world_mut().spawn(bundle).id();
+    app.world_mut().get_mut::<DerelictLoot>(derelict).unwrap().0[0] = loot;
+    derelict
+}
+
+/// Where a ship sits to salvage the first spot: 1.5 m out from it, away from the centre.
+fn salvage_position(app: &App, derelict: Entity) -> Vec2 {
+    let spot = app.world().get::<Derelict>(derelict).unwrap().spots[0].offset;
+    pos(app, derelict) + spot + spot.normalize() * 1.5
+}
+
+fn spot_state(app: &App, derelict: Entity) -> SpotState {
+    app.world().get::<Derelict>(derelict).unwrap().spots[0].state
+}
+
+fn salvage_state(app: &App, ship: Entity) -> Salvage {
+    *app.world().get::<Salvage>(ship).unwrap()
+}
+
+fn hold_deploy(app: &mut App, ship: Entity, held: bool) {
+    app.world_mut().entity_mut(ship).insert(ShipInput { deploy: held, ..default() });
+}
+
+#[test]
+fn match_start_places_wrecks_and_satellites() {
+    let mut app = headless_app();
+    app.update();
+    let mut derelicts = app.world_mut().query::<&Derelict>();
+    let kinds: Vec<(DerelictKind, usize)> =
+        derelicts.iter(app.world()).map(|derelict| (derelict.kind, derelict.spots.len())).collect();
+    let wrecks: Vec<usize> =
+        kinds.iter().filter(|(kind, _)| *kind == DerelictKind::Wreck).map(|(_, spots)| *spots).collect();
+    assert_eq!(wrecks.len(), 3);
+    assert!(wrecks.iter().all(|spots| (3..=4).contains(spots)), "wrecks have 3–4 spots: {wrecks:?}");
+    assert_eq!(kinds.iter().filter(|(kind, spots)| *kind == DerelictKind::Satellite && *spots == 1).count(), 6);
+}
+
+#[test]
+fn completed_salvage_spills_the_loot_and_spends_the_spot() {
+    use kyper_sim::salvage::Loot;
+    let mut app = empty_app();
+    let wreck = spawn_test_derelict(&mut app, DerelictKind::Wreck, Vec2::new(0.0, 0.0), Loot::Crystals { units: 5 });
+    let at_hatch = salvage_position(&app, wreck);
+    let ship = spawn_test_ship(&mut app, at_hatch);
+    app.update();
+    hold_deploy(&mut app, ship, true);
+    // Just short of 2 s: still working, and exposed.
+    for _ in 0..120 {
+        app.update();
+    }
+    assert!(matches!(salvage_state(&app, ship), Salvage::Working { body, spot: 0, .. } if body == wreck));
+    assert_eq!(spot_state(&app, wreck), SpotState::Sealed);
+    let tick = app.world().resource::<SimTick>().0;
+    assert!(app.world().get::<Exposure>(ship).unwrap().until_tick > tick, "salvaging exposes");
+    for _ in 0..16 {
+        app.update();
+    }
+    assert_eq!(spot_state(&app, wreck), SpotState::Spent);
+    // The crystals drift to the ship, which is right there.
+    hold_deploy(&mut app, ship, false);
+    for _ in 0..32 {
+        app.update();
+    }
+    let cargo = app.world().get::<Cargo>(ship).unwrap().units;
+    assert_eq!(cargo + loose_units(&mut app), 5);
+    assert!(cargo > 0, "the ship should collect what drifts out");
+
+    // A satellite's single item, in 1.5 s.
+    let satellite = spawn_test_derelict(
+        &mut app,
+        DerelictKind::Satellite,
+        Vec2::new(30.0, 0.0),
+        Loot::Item(ItemKind::RepairKit),
+    );
+    let at_hatch = salvage_position(&app, satellite);
+    teleport(&mut app, ship, at_hatch);
+    hold_deploy(&mut app, ship, true);
+    for _ in 0..100 {
+        app.update();
+    }
+    assert_eq!(spot_state(&app, satellite), SpotState::Spent);
+    for _ in 0..32 {
+        app.update();
+    }
+    assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 1);
+}
+
+#[test]
+fn releasing_moving_off_or_speeding_cancels_salvage() {
+    use avian2d::prelude::LinearVelocity;
+    use kyper_sim::salvage::Loot;
+    let mut app = empty_app();
+    let wreck = spawn_test_derelict(&mut app, DerelictKind::Wreck, Vec2::ZERO, Loot::Nothing);
+    let spot = salvage_position(&app, wreck);
+    let ship = spawn_test_ship(&mut app, spot);
+    app.update();
+
+    hold_deploy(&mut app, ship, true);
+    app.update();
+    let Salvage::Working { done_tick: first, .. } = salvage_state(&app, ship) else {
+        panic!("holding deploy at a hatch starts salvaging");
+    };
+    for _ in 0..60 {
+        app.update();
+    }
+    hold_deploy(&mut app, ship, false);
+    app.update();
+    assert_eq!(salvage_state(&app, ship), Salvage::Idle, "releasing cancels");
+    hold_deploy(&mut app, ship, true);
+    app.update();
+    let Salvage::Working { done_tick: again, .. } = salvage_state(&app, ship) else {
+        panic!("holding again starts over");
+    };
+    assert!(again > first + 60, "progress resets");
+
+    let away = spot + (spot - pos(&app, wreck)).normalize() * 4.0;
+    teleport(&mut app, ship, away);
+    assert_eq!(salvage_state(&app, ship), Salvage::Idle, "leaving the range cancels");
+
+    teleport(&mut app, ship, spot);
+    assert!(matches!(salvage_state(&app, ship), Salvage::Working { .. }));
+    app.world_mut().entity_mut(ship).insert(LinearVelocity(Vec2::new(0.0, 3.0)));
+    app.update();
+    assert_eq!(salvage_state(&app, ship), Salvage::Idle, "moving fast cancels");
+    assert_eq!(spot_state(&app, wreck), SpotState::Sealed);
+}
+
+#[test]
+fn deploy_salvages_at_a_hatch_and_deploys_elsewhere() {
+    use kyper_sim::salvage::Loot;
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 8.0), 4.0);
+    set_deposit(&mut app, rock, &[], 100.0);
+    // A satellite whose hatch is right next to the ship.
+    let satellite = spawn_test_derelict(&mut app, DerelictKind::Satellite, Vec2::new(-2.5, -0.7), Loot::Nothing);
+    app.update();
+    let canisters = |app: &mut App| app.world_mut().query::<&Canister>().iter(app.world()).count();
+
+    hold_deploy(&mut app, ship, true);
+    app.update();
+    assert!(matches!(salvage_state(&app, ship), Salvage::Working { body, .. } if body == satellite));
+    assert_eq!(canisters(&mut app), 0, "next to a hatch the button salvages");
+
+    // Once the hatch is spent, the button deploys again.
+    app.world_mut().get_mut::<Derelict>(satellite).unwrap().spots[0].state = SpotState::Spent;
+    hold_deploy(&mut app, ship, false);
+    app.update();
+    hold_deploy(&mut app, ship, true);
+    app.update();
+    assert_eq!(salvage_state(&app, ship), Salvage::Idle);
+    assert_eq!(canisters(&mut app), 1, "away from sealed hatches the button deploys");
+}
+
+#[test]
+fn a_wreck_shadows_a_ship() {
+    use kyper_sim::salvage::Loot;
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
+    // Star towards +X; the wreck's long side faces it.
+    spawn_test_derelict(&mut app, DerelictKind::Wreck, Vec2::new(10.0, 0.0), Loot::Nothing);
+    let a = spawn_test_ship(&mut app, Vec2::new(4.0, 20.0));
+    let b = spawn_test_ship(&mut app, Vec2::new(5.0, 0.0));
+    app.update();
+    app.update();
+    assert!(!sees(&app, a, b), "B is in the wreck's shadow");
+    teleport(&mut app, b, Vec2::new(-4.0, 0.0));
+    assert!(sees(&app, a, b), "B is lit");
 }

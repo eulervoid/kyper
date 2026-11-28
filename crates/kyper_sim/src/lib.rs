@@ -77,8 +77,12 @@ pub const TICK_HZ: f64 = 64.0;
 pub enum SimSet {
     /// Validate and prepare per-tick inputs.
     Input,
-    /// Turn inputs into forces and actions (flight, firing, beam, ...).
+    /// Ships turn their inputs into forces and actions (flight, firing, items, ...).
     Control,
+    /// Hazards react to what the ships did this tick (targeting, steering, firing).
+    Hazards,
+    /// Tractor beams of ships and hazards act on what they hold.
+    Beams,
     /// Move projectiles and detect their hits.
     Projectiles,
     /// Apply damage, emit `Destroyed`.
@@ -167,6 +171,8 @@ impl Plugin for SimPlugin {
             (
                 SimSet::Input,
                 SimSet::Control,
+                SimSet::Hazards,
+                SimSet::Beams,
                 SimSet::Projectiles,
                 SimSet::Damage,
                 SimSet::Destruction,

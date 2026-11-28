@@ -134,12 +134,12 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<Inventory>()
         .register_type::<ItemUse>()
         .init_resource::<ItemConfig>()
-        .add_systems(FixedUpdate, use_items.in_set(SimSet::Control));
+        .add_systems(FixedUpdate, use_items.in_set(SimSet::Control).after(crate::weapon::fire_guns));
 }
 
 /// Pressing a use button starts using an item, if the ship has one and it would help.
 /// Leaving play cancels the use, keeping the item.
-fn use_items(
+pub(crate) fn use_items(
     tick: Res<SimTick>,
     config: Res<ItemConfig>,
     light: Res<LightConfig>,

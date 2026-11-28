@@ -98,7 +98,10 @@ pub(crate) fn plugin(app: &mut App) {
         .add_systems(
             FixedUpdate,
             (
-                deploy_canisters.in_set(SimSet::Control).run_if(is_authoritative),
+                deploy_canisters
+                    .in_set(SimSet::Control)
+                    .after(crate::salvage::spill_salvaged_loot)
+                    .run_if(is_authoritative),
                 burst_destroyed_canisters
                     .in_set(SimSet::Destruction)
                     .run_if(is_authoritative),
@@ -116,7 +119,7 @@ pub fn canister_physics(config: &CanisterConfig) -> impl Bundle + use<> {
     )
 }
 
-fn deploy_canisters(
+pub(crate) fn deploy_canisters(
     mut commands: Commands,
     tick: Res<SimTick>,
     config: Res<CanisterConfig>,

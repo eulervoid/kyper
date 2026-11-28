@@ -147,7 +147,7 @@ pub(crate) fn plugin(app: &mut App) {
             FixedUpdate,
             (choose_targets.run_if(is_authoritative), aim_and_fire, point_searchlights)
                 .chain()
-                .in_set(SimSet::Control),
+                .in_set(SimSet::Hazards),
         )
         .add_systems(FixedUpdate, shoot_down_sentries.in_set(SimSet::Destruction).run_if(is_authoritative))
         .add_systems(FixedUpdate, release_sentries.in_set(SimSet::Gameplay));
@@ -377,7 +377,7 @@ fn lead_direction(offset: Vec2, velocity: Vec2, speed: f32) -> Vec2 {
 }
 
 /// Working sentries carry their searchlight as a [`LightSource`].
-fn point_searchlights(
+pub(crate) fn point_searchlights(
     mut commands: Commands,
     config: Res<SentryConfig>,
     mut sentries: Query<(Entity, &Sentry, &Rotation, Option<&mut LightSource>)>,

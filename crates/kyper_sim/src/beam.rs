@@ -135,8 +135,7 @@ pub(crate) fn plugin(app: &mut App) {
             FixedUpdate,
             (drive_ship_beams, update_beam_state, apply_beam_forces, mark_thrown)
                 .chain()
-                .in_set(SimSet::Control)
-                .after(crate::ship::turn_turrets),
+                .in_set(SimSet::Beams),
         );
 }
 

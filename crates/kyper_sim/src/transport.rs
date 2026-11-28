@@ -148,7 +148,7 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<BeaconCharge>()
         .register_type::<Banked>()
         .init_resource::<TransportConfig>()
-        .add_systems(FixedUpdate, charge_beacons.in_set(SimSet::Control))
+        .add_systems(FixedUpdate, charge_beacons.in_set(SimSet::Control).after(crate::canister::deploy_canisters))
         .add_systems(
             FixedUpdate,
             shoot_down_transports
@@ -192,7 +192,7 @@ pub fn transport_bundle(config: &TransportConfig, caller: Entity, spawn: Vec2, b
     )
 }
 
-fn charge_beacons(
+pub(crate) fn charge_beacons(
     mut commands: Commands,
     tick: Res<SimTick>,
     role: Res<SimRole>,

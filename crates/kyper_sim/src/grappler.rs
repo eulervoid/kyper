@@ -115,10 +115,8 @@ pub(crate) fn plugin(app: &mut App) {
             FixedUpdate,
             (choose_targets.run_if(is_authoritative), steer_grapplers)
                 .chain()
-                .in_set(SimSet::Control)
-                .before(crate::beam::update_beam_state)
-                // Recoil changes the ships' velocity, which steering reads.
-                .after(crate::weapon::fire_guns),
+                .in_set(SimSet::Hazards)
+                .after(crate::seeker::steer_seekers),
         )
         .add_systems(FixedUpdate, destroy_grapplers.in_set(SimSet::Destruction).run_if(is_authoritative));
 }

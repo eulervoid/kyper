@@ -70,7 +70,7 @@ fn screenshot_and_exit(
     mut taken: Local<bool>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+    use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
     let Ok(path) = std::env::var("KYPER_SCREENSHOT") else {
         return;
     };
@@ -81,9 +81,15 @@ fn screenshot_and_exit(
     let elapsed = time.elapsed_secs();
     if !*taken && elapsed > secs {
         *taken = true;
-        commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(save_to_disk(path))
+            .observe(|_: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
+                exit.write(AppExit::Success);
+            });
     }
-    if elapsed > secs + 1.5 {
+    // Fallback; normally the app exits once the screenshot is saved.
+    if elapsed > secs + 20.0 {
         exit.write(AppExit::Success);
     }
 }

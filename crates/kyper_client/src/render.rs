@@ -1,5 +1,6 @@
-//! Minimal visuals: extruded polygons for ships and asteroids, a ground plane that shows
-//! the star's shadows, ship lights, and a reference grid so motion is readable.
+//! Minimal visuals: extruded polygons for ships and asteroids, a starfield far below,
+//! a few faint dust sheets that show the star's light and the asteroids' shadows, ship
+//! lights, and a faint grid so motion is readable.
 //!
 //! Lighting mirrors the simulation (`kyper_sim::light`): the star uses the sim's
 //! direction and elevation, and asteroid heights match, so the shadows drawn are the
@@ -7,6 +8,7 @@
 
 use bevy::{
     asset::RenderAssetUsages,
+    light::NotShadowCaster,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
@@ -15,8 +17,11 @@ use kyper_sim::{arena::ArenaConfig, prelude::*, ship::SHIP_HULL};
 const CRYSTAL_COLOR: Color = Color::srgb(0.4, 1.0, 0.8);
 
 const BEAM_Z: f32 = 0.4;
-/// Below the ships (which extend 0.25 m below the plane), so it receives their shadows too.
-const GROUND_Z: f32 = -0.3;
+/// Height of the reference grid, just below the ships.
+const GRID_Z: f32 = -0.3;
+/// Heights of the dust sheets below the plane. Lower sheets catch longer shadows, which
+/// blurs shadow edges into a soft, volume-like gradient.
+const DUST_LAYERS: [f32; 4] = [-0.35, -1.0, -1.8, -2.8];
 /// Height of ship lights above the plane.
 const SHIP_LIGHT_Z: f32 = 0.6;
 
@@ -39,7 +44,10 @@ pub fn plugin(app: &mut App) {
             Startup,
             (
                 spawn_star,
-                spawn_ground,
+                spawn_dust,
+                spawn_starfield,
+                spawn_nebula,
+                spawn_grid,
                 create_projectile_assets,
                 create_crystal_assets,
             ),
@@ -48,6 +56,7 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 draw_reference,
+                follow_grid,
                 add_ship_visuals,
                 orient_star,
                 switch_ship_lights,
@@ -89,23 +98,213 @@ fn orient_star(
     **star = Transform::from_translation(towards_star).looking_at(Vec3::ZERO, Vec3::Z);
 }
 
-fn spawn_ground(
+/// Faint, additive dust sheets just below the plane. Lit space glows softly, the
+/// asteroids' shadows (and the darkness outside ship lights) stay black, and the stars
+/// shine through.
+fn spawn_dust(
     mut commands: Commands,
     arena: Res<ArenaConfig>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    let mesh = meshes.add(Circle::new(arena.radius + 60.0).mesh().resolution(128));
+    let material = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.016, 0.018, 0.025),
+        alpha_mode: AlphaMode::Add,
+        perceptual_roughness: 1.0,
+        reflectance: 0.0,
+        ..default()
+    });
+    for z in DUST_LAYERS {
+        commands.spawn((
+            Name::new("Dust"),
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material.clone()),
+            Transform::from_xyz(0.0, 0.0, z),
+            NotShadowCaster,
+        ));
+    }
+}
+
+const GRID_SPACING: f32 = 10.0;
+const GRID_CELLS: i32 = 18;
+
+#[derive(Component)]
+struct ReferenceGrid;
+
+/// Very faint grid around the player so motion is readable. An unlit, additive mesh:
+/// it ignores lighting and never occludes the dust or stars.
+fn spawn_grid(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let half = GRID_CELLS as f32 * GRID_SPACING * 0.5;
+    let width = 0.06;
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    let mut quad = |min: Vec2, max: Vec2| {
+        let base = positions.len() as u32;
+        positions.extend([[min.x, min.y, 0.0], [max.x, min.y, 0.0], [max.x, max.y, 0.0], [min.x, max.y, 0.0]]);
+        indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    };
+    for i in 0..=GRID_CELLS {
+        let offset = -half + i as f32 * GRID_SPACING;
+        quad(Vec2::new(offset - width, -half), Vec2::new(offset + width, half));
+        quad(Vec2::new(-half, offset - width), Vec2::new(half, offset + width));
+    }
+    let normals = vec![[0.0, 0.0, 1.0]; positions.len()];
+    let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_indices(Indices::U32(indices));
     commands.spawn((
-        Name::new("Ground"),
-        Mesh3d(meshes.add(Circle::new(arena.radius + 30.0).mesh().resolution(128))),
+        Name::new("Grid"),
+        ReferenceGrid,
+        Mesh3d(meshes.add(mesh)),
         MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::srgb(0.11, 0.115, 0.13),
-            perceptual_roughness: 1.0,
-            reflectance: 0.0,
+            base_color: Color::srgb(0.02, 0.026, 0.04),
+            unlit: true,
+            alpha_mode: AlphaMode::Add,
             ..default()
         })),
-        Transform::from_xyz(0.0, 0.0, GROUND_Z),
+        Transform::from_xyz(0.0, 0.0, GRID_Z),
+        NotShadowCaster,
     ));
+}
+
+/// Keep the grid around the player, snapped to whole cells so the lines don't swim.
+fn follow_grid(
+    local: Option<Single<&Transform, (With<LocalShip>, Without<ReferenceGrid>)>>,
+    mut grid: Single<&mut Transform, With<ReferenceGrid>>,
+) {
+    let Some(ship) = local else { return };
+    let snapped = (ship.translation.truncate() / GRID_SPACING).round() * GRID_SPACING;
+    grid.translation = snapped.extend(GRID_Z);
+}
+
+/// Faint coloured noise far behind everything: a hint of nebula.
+fn spawn_nebula(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    const SIZE: u32 = 256;
+    // Two independent fBm fields blend between a few dim colours.
+    let deep_blue = Vec3::new(0.05, 0.08, 0.22);
+    let violet = Vec3::new(0.18, 0.06, 0.22);
+    let teal = Vec3::new(0.03, 0.16, 0.17);
+    let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let p = Vec2::new(x as f32, y as f32) / SIZE as f32 * 4.0;
+            let a = fbm(p, 11);
+            let b = fbm(p + Vec2::new(5.2, 1.3), 23);
+            let color = deep_blue.lerp(violet, b).lerp(teal, (a - 0.5).max(0.0) * 1.5);
+            // Mostly dark, with soft brighter clouds.
+            let brightness = ((a - 0.3) * 1.8).clamp(0.0, 1.0).powi(2) * 1.6;
+            let rgb = color * brightness;
+            data.extend([rgb.x, rgb.y, rgb.z].map(|c| (c.clamp(0.0, 1.0) * 255.0) as u8));
+            data.push(255);
+        }
+    }
+    let image = Image::new(
+        Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    commands.spawn((
+        Name::new("Nebula"),
+        Mesh3d(meshes.add(Rectangle::new(2400.0, 2400.0))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color_texture: Some(images.add(image)),
+            unlit: true,
+            ..default()
+        })),
+        Transform::from_xyz(0.0, 0.0, -700.0),
+        NotShadowCaster,
+    ));
+}
+
+/// Fractal value noise in 0..1.
+fn fbm(p: Vec2, seed: u32) -> f32 {
+    let mut sum = 0.0;
+    let mut amplitude = 0.5;
+    let mut frequency = 1.0;
+    for octave in 0..5 {
+        sum += amplitude * value_noise(p * frequency, seed.wrapping_add(octave * 101));
+        amplitude *= 0.5;
+        frequency *= 2.0;
+    }
+    sum / 0.97
+}
+
+fn value_noise(p: Vec2, seed: u32) -> f32 {
+    let hash = |x: i32, y: i32| {
+        let mut h = (x as u32).wrapping_mul(0x8da6_b343) ^ (y as u32).wrapping_mul(0xd816_3841) ^ seed.wrapping_mul(0xcb1a_b31f);
+        h ^= h >> 13;
+        h = h.wrapping_mul(0x5bd1_e995);
+        h ^= h >> 15;
+        h as f32 / u32::MAX as f32
+    };
+    let cell = p.floor();
+    let t = p - cell;
+    let t = t * t * (Vec2::splat(3.0) - 2.0 * t);
+    let (x, y) = (cell.x as i32, cell.y as i32);
+    let bottom = hash(x, y) + (hash(x + 1, y) - hash(x, y)) * t.x;
+    let top = hash(x, y + 1) + (hash(x + 1, y + 1) - hash(x, y + 1)) * t.x;
+    bottom + (top - bottom) * t.y
+}
+
+/// Distant stars far below the playfield; they parallax gently as the camera moves.
+fn spawn_starfield(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let mesh = meshes.add(Sphere::new(1.0).mesh().ico(0).unwrap());
+    let shades = [
+        Color::srgb(0.75, 0.8, 1.0),
+        Color::srgb(1.0, 0.92, 0.8),
+        Color::srgb(0.9, 0.9, 0.95),
+    ]
+    .map(|color| {
+        materials.add(StandardMaterial {
+            base_color: color,
+            unlit: true,
+            ..default()
+        })
+    });
+    // Small deterministic hash; the starfield is decoration and needs no seeded sim RNG.
+    let mut state: u32 = 0x9e37_79b9;
+    let mut random = move || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state as f32 / u32::MAX as f32
+    };
+    for _ in 0..2500 {
+        let depth = 60.0 + random() * 400.0;
+        let spread = 250.0 + depth * 0.6;
+        let position = Vec3::new(
+            (random() - 0.5) * 2.0 * spread,
+            (random() - 0.5) * 2.0 * spread,
+            -depth,
+        );
+        // Mostly faint pinpricks, a few brighter ones.
+        let size = depth * 0.0005 * (1.0 + 2.5 * random().powi(6));
+        commands.spawn((
+            Name::new("Star dot"),
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(shades[(random() * 3.0) as usize % 3].clone()),
+            Transform::from_translation(position).with_scale(Vec3::splat(size)),
+            NotShadowCaster,
+        ));
+    }
 }
 
 /// Debug: draw everything regardless of what the local ship can see (F4).
@@ -195,6 +394,7 @@ fn add_projectile_visuals(
     commands.entity(add.entity).insert((
         Mesh3d(assets.mesh.clone()),
         MeshMaterial3d(assets.material.clone()),
+        NotShadowCaster,
     ));
 }
 
@@ -229,6 +429,7 @@ fn add_pickup_visuals(
     commands.entity(add.entity).insert((
         Mesh3d(assets.mesh.clone()),
         MeshMaterial3d(assets.material.clone()),
+        NotShadowCaster,
     ));
 }
 
@@ -457,6 +658,8 @@ fn add_ship_visuals(
             Color::srgb(1.0, 0.4, 0.3)
         };
         commands.entity(ship).insert((
+            // Ships don't block light in the sim, so they cast no shadow here either.
+            NotShadowCaster,
             Mesh3d(meshes.add(extruded_polygon(&SHIP_HULL, 0.5))),
             MeshMaterial3d(materials.add(StandardMaterial {
                 base_color: color,
@@ -517,22 +720,7 @@ fn add_asteroid_visuals(
     ));
 }
 
-fn draw_reference(
-    mut gizmos: Gizmos,
-    arena: Res<ArenaConfig>,
-    local: Option<Single<&Transform, With<LocalShip>>>,
-) {
-    // Faint grid around the player (snapped so it doesn't swim with the ship).
-    let spacing = 10.0;
-    let center = local
-        .map(|tf| (tf.translation.truncate() / spacing).round() * spacing)
-        .unwrap_or(Vec2::ZERO);
-    gizmos.grid(
-        Isometry3d::from_translation(center.extend(GROUND_Z + 0.01)),
-        UVec2::splat(16),
-        Vec2::splat(spacing),
-        Color::srgba(0.3, 0.4, 0.6, 0.06),
-    );
+fn draw_reference(mut gizmos: Gizmos, arena: Res<ArenaConfig>) {
     gizmos
         .circle(
             Isometry3d::IDENTITY,

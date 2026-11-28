@@ -185,7 +185,7 @@ Ship B is visible to observer A if any of these holds:
 Actions that reveal you (temporarily or while active): firing, strong thrust, using the tractor beam, and your own lights. Firing, thrust above 80% and the beam each expose the ship for 1 s. Sensor radius: 8 m. Ships and canisters follow the rule; asteroids, crystals and black holes are always visible.
 
 ### 7.4 Rendering
-- Shadows come from the star's real shadow maps on the ground plane and match the sim's shadow test (§7.2). Ambient light is low, so shadows read as dark.
+- Space look: black background, tiny parallax stars, faint nebula noise, and a very faint unlit grid. Four faint additive dust sheets just below the plane catch the star's real shadow maps; lower sheets catch longer shadows, which gives soft, volume-like shadow trails that match the sim's shadow test (§7.2). Ships, pickups and projectiles cast no shadows (they don't in the sim either).
 - F4 (debug) reveals everything.
 - Ships and objects the local player can't see are not drawn.
 - When networked, the server applies the same rule for interest management (§2.3).

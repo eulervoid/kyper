@@ -13,7 +13,7 @@ use crate::protocol::ProtocolPlugin;
 
 pub const SERVER_PORT: u16 = 5888;
 pub const SERVER_ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), SERVER_PORT);
-pub const PROTOCOL_ID: u64 = 0x6b79_7065_72;
+pub const PROTOCOL_ID: u64 = 0x6b_7970_6572;
 /// Dev-only key. A real deployment must generate and keep this secret.
 pub const PRIVATE_KEY: [u8; 32] = [0; 32];
 
@@ -23,7 +23,7 @@ pub fn tick_duration() -> Duration {
 
 /// Add after `ClientPlugins`/`ServerPlugins`.
 pub struct NetSharedPlugin {
-    pub is_server: bool,
+    pub role: SimRole,
 }
 
 impl Plugin for NetSharedPlugin {
@@ -31,8 +31,7 @@ impl Plugin for NetSharedPlugin {
         app.add_plugins(ProtocolPlugin)
             .add_plugins(LightyearAvianPlugin::default())
             .add_plugins(SimPlugin {
-                networked: true,
-                spawn_world: self.is_server,
+                role: self.role,
                 ..default()
             })
             .add_systems(

@@ -25,3 +25,6 @@ lightyear = { workspace = true, features = [
     "netcode",
     "udp",
 ] }
+
+[lints]
+workspace = true

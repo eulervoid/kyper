@@ -6,13 +6,15 @@ use crate::health::{Damage, Destroyed, Health};
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::rng::SimRng;
 use crate::beam::TractorBeam;
+use crate::canister::CanisterDeployer;
+use crate::crystal::Cargo;
 use crate::weapon::Gun;
 use crate::{SimSet, SimTick, arena::ArenaConfig};
 
 /// A player- or AI-controlled ship. Local forward is `+Y`.
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
-#[require(ShipInput, PreviousShipInput, Gun, TractorBeam)]
+#[require(ShipInput, PreviousShipInput, Gun, TractorBeam, Cargo, CanisterDeployer)]
 pub struct Ship;
 
 /// Present while a ship is destroyed and waiting to respawn. The entity is kept (so
@@ -198,14 +200,14 @@ fn destroy_ships(
 fn respawn_ships(
     mut commands: Commands,
     tick: Res<SimTick>,
-    mode: Res<crate::SimMode>,
+    role: Res<crate::SimRole>,
     mut rng: ResMut<SimRng>,
     arena: Res<ArenaConfig>,
     spatial: SpatialQuery,
     mut ships: Query<(Entity, &ShipDestroyed, &mut Health)>,
 ) {
     // Respawning is authoritative: network clients wait for the server's decision.
-    if !mode.spawn_world {
+    if !role.is_authoritative() {
         return;
     }
     for (entity, destroyed, mut health) in &mut ships {

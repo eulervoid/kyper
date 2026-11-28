@@ -265,3 +265,150 @@ fn ramming_a_rock_hurts_but_touching_does_not() {
     let destroyed = app.world().get::<ShipDestroyed>(ship).is_some();
     assert!(destroyed || hp < 100.0, "fast impact should hurt (hp {hp})");
 }
+
+// --- Resources -------------------------------------------------------------------------
+
+use kyper_sim::crystal::CrystalSlot;
+
+fn set_deposit(app: &mut App, rock: Entity, slots: &[(Vec2, f32)], reserve: f32) {
+    let slots = slots
+        .iter()
+        .map(|&(local_position, amount)| CrystalSlot { local_position, amount })
+        .collect();
+    app.world_mut().entity_mut(rock).insert(CrystalDeposit { slots, reserve });
+}
+
+fn loose_units(app: &mut App) -> u32 {
+    let mut q = app.world_mut().query::<&CrystalPickup>();
+    q.iter(app.world()).map(|p| p.units).sum()
+}
+
+#[test]
+fn shot_crystal_flies_off_and_is_collected() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 10.0), 2.0);
+    // One full crystal on the side facing the ship.
+    set_deposit(&mut app, rock, &[(Vec2::new(0.0, -2.0), 5.0)], 0.0);
+    app.update();
+
+    app.world_mut().entity_mut(ship).insert(ShipInput { fire: true, ..default() });
+    app.update();
+    app.world_mut().entity_mut(ship).insert(ShipInput::default());
+    // The shot needs ~7 ticks to travel 8 m.
+    for _ in 0..12 {
+        app.update();
+    }
+    assert_eq!(loose_units(&mut app), 5, "the crystal should be knocked off");
+
+    // Fly to it.
+    for _ in 0..600 {
+        let target = app
+            .world_mut()
+            .query_filtered::<&Transform, With<CrystalPickup>>()
+            .iter(app.world())
+            .next()
+            .map(|tf| tf.translation.truncate());
+        let Some(target) = target else { break };
+        let to_target = target - pos(&app, ship);
+        let thrust = (to_target.normalize_or_zero() * 0.4).clamp_length_max(to_target.length() * 0.2);
+        app.world_mut().entity_mut(ship).insert(ShipInput { thrust, brake: to_target.length() < 3.0, ..default() });
+        app.update();
+    }
+    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, 5);
+    assert_eq!(loose_units(&mut app), 0);
+}
+
+#[test]
+fn breaking_an_asteroid_spills_surface_and_inside() {
+    use kyper_sim::health::Damage;
+    let mut app = empty_app();
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 10.0), 2.0);
+    set_deposit(&mut app, rock, &[(Vec2::new(2.0, 0.0), 5.0), (Vec2::new(-2.0, 0.0), 5.0)], 20.0);
+    app.update();
+    app.world_mut().write_message(Damage {
+        target: rock,
+        amount: 1000.0,
+        point: Vec2::new(0.0, 8.0),
+        direction: Vec2::Y,
+        source: None,
+    });
+    for _ in 0..3 {
+        app.update();
+    }
+    // 10 on the surface + 30% of the 20 inside.
+    assert_eq!(loose_units(&mut app), 16);
+    let mut q = app.world_mut().query::<&CrystalDeposit>();
+    let kept: f32 = q.iter(app.world()).map(|d| d.reserve + d.surface_total()).sum();
+    assert!((kept - 14.0).abs() < 0.5, "fragments keep the rest of the reserve, got {kept}");
+}
+
+#[test]
+fn ship_death_drops_cargo() {
+    use kyper_sim::health::Damage;
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 12;
+    app.world_mut().write_message(Damage {
+        target: ship,
+        amount: 1000.0,
+        point: Vec2::ZERO,
+        direction: Vec2::X,
+        source: None,
+    });
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, 0);
+    assert_eq!(loose_units(&mut app), 12);
+}
+
+#[test]
+fn canister_extracts_and_can_be_towed_off() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 8.0), 4.0);
+    set_deposit(&mut app, rock, &[], 100.0);
+    app.update();
+
+    app.world_mut().entity_mut(ship).insert(ShipInput { deploy: true, ..default() });
+    app.update();
+    app.world_mut().entity_mut(ship).insert(ShipInput::default());
+    app.update();
+    let canister = app
+        .world_mut()
+        .query_filtered::<Entity, With<Canister>>()
+        .single(app.world())
+        .expect("a canister should be deployed");
+
+    for _ in 0..256 {
+        app.update();
+    }
+    let filled = app.world().get::<Canister>(canister).unwrap().clone();
+    assert!(matches!(filled.state, CanisterState::Extracting { .. }));
+    assert!((filled.units - 2.0).abs() < 0.2, "4 s at 0.5/s, got {}", filled.units);
+    let reserve = app.world().get::<CrystalDeposit>(rock).unwrap().reserve;
+    assert!((reserve + filled.units - 100.0).abs() < 0.01, "extraction drains the reserve");
+    let welded_at = pos(&app, canister);
+    assert!(pos(&app, canister).distance(welded_at) < 0.1);
+
+    // Beam onto the canister, reel in and pull away: the weld snaps.
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        beam: true,
+        reel: 1.0,
+        thrust: Vec2::NEG_Y,
+        aim: Vec2::Y,
+        ..default()
+    });
+    let mut released = false;
+    for _ in 0..400 {
+        app.update();
+        if app.world().get::<Canister>(canister).unwrap().state == CanisterState::Loose {
+            released = true;
+            break;
+        }
+    }
+    assert!(released, "pulling hard should break the canister free");
+    assert!(app.world().get::<Canister>(canister).unwrap().units >= filled.units);
+}

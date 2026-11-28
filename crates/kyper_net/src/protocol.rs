@@ -7,6 +7,7 @@ use kyper_sim::{
     prelude::*,
     weapon::Gun,
 };
+use kyper_sim::canister::CanisterDeployer;
 use lightyear::prelude::input::native::InputPlugin;
 use lightyear::prelude::input::InputConfig;
 use lightyear::prelude::*;
@@ -62,6 +63,17 @@ impl Plugin for ProtocolPlugin {
             .predict()
             .with_rollback_condition(beam_should_rollback);
         app.component::<ShipDestroyed>().replicate().predict();
+        app.component::<CrystalPickup>().replicate();
+        // Growth happens in steps (`CrystalConfig::step_ticks`), so this rarely changes.
+        app.component::<CrystalDeposit>().replicate().predict();
+        app.component::<Cargo>().replicate().predict();
+        app.component::<CanisterDeployer>().replicate().predict();
+        app.component::<Canister>()
+            .replicate()
+            .predict()
+            .with_rollback_condition(|a: &Canister, b: &Canister| {
+                a.state != b.state || (a.units - b.units).abs() > 0.5
+            });
         // Position, Rotation, LinearVelocity, AngularVelocity: LightyearAvianPlugin.
     }
 }

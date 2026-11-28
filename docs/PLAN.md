@@ -135,18 +135,23 @@ Implemented in `kyper_sim/src/beam.rs`.
 
 ### 6.2 Crystals
 - They grow over time at seeded points on asteroid surfaces.
-- Shooting knocks them off as small **physics pickups** that drift with momentum.
-- A ship collects a pickup by flying over it or reeling it in with the tractor beam.
+- Every asteroid has a finite **reserve** inside it (proportional to area). Growth and extraction both draw from it, so a rock can be exhausted.
+- Growth and extraction happen in steps every 2 s (whole-unit increments; rare network updates).
+- Shooting close to a grown crystal knocks its whole units off as small **physics pickups** that drift with momentum.
+- When an asteroid breaks, all surface crystals spill, plus 30% of the reserve (out of the crack, towards the shooter). The rest of the reserve is shared between the fragments by area.
+- A ship collects a pickup by flying close to it or reeling it in with the tractor beam.
 
 ### 6.3 Cargo
 - Each ship has a cargo capacity, kept as an upgradable stat for later.
 - When the ship dies, all of its cargo drops as pickups.
 
-### 6.4 Extractor & canister
-- An extractor is deployed onto an asteroid, where it attaches to the surface.
-- It slowly fills a **canister**, which is a physics object that can be towed with the tractor beam.
-- Anyone can steal an unattended or full canister. Towing is slow and conspicuous.
-- If the asteroid breaks, the extractor detaches or is destroyed.
+### 6.4 Canister (extractor)
+- Extractor and canister are one object for now. Deploy (F / South) welds a **canister** onto the asteroid in front of the ship, using a fixed joint. There is a 5 s cooldown.
+- While welded, it slowly fills from the asteroid's reserve.
+- Anyone can tow it away with the tractor beam. The weld snaps when its force exceeds a threshold, and extraction stops. Towing is slow and conspicuous.
+- If the asteroid breaks, the canister comes loose.
+- Shooting a canister open spills its contents as pickups.
+- Banking canisters happens through black holes (Milestone 7).
 
 ### 6.5 Black holes (evac points)
 - Several black holes **open and close on a schedule** during the match.
@@ -199,7 +204,7 @@ Actions that reveal you (temporarily or while active): firing, strong thrust, us
 | 3 | **Gun & destruction** | Projectiles, recoil, health, respawn, asteroid splitting, debris cleanup. |
 | 4 | **Tractor beam** | Raycast, joint attach, reel in/out, strength limit, release, beam visual. Heavy tuning. |
 | 5 | **Networking test** ✅ | Minimal lightyear setup: 2 clients, predicted own ship, towing a body (predicted/interpolated handover). Confirms the main risk before building more. Results in §9.1. |
-| 6 | **Resources** | Crystal growth, knocking crystals off, pickups, cargo, drop on death, break-apart yields, extractor and canister. |
+| 6 | **Resources** ✅ | Crystal growth, knocking crystals off, pickups, cargo, drop on death, break-apart yields, extractor and canister. |
 | 7 | **Black holes** | Open/close schedule, banking, mild gravity, end of run. |
 | 8 | **Light & visibility** | Star (optionally moving), ship lights, shadow polygons, visibility rule, rendering only what the player can see. |
 | 9 | **AI ships** | Basic behaviour that respects visibility. |
@@ -211,10 +216,11 @@ Actions that reveal you (temporarily or while active): firing, strong thrust, us
 | Latency (one way, 20% jitter, 2% loss) | Own ship error p95 | Other ship error p95 | Towed rock error | Rollbacks per client |
 |---|---|---|---|---|
 | 0 ms | ≤ 0.2 m (one client 1.2 m, see below) | ≤ 1.8 m | 0 m | 380–1460 |
-| 60 ms | ≤ 0.5 m | 2.8–3.4 m | 0 m | 880–1340 (≈ 5–7k resimulated ticks) |
+| 60 ms | 0–3.7 m (varies per run, see below) | 2.8–3.7 m | 0 m | 700–1370 (≈ 5–7k resimulated ticks) |
 
 Findings:
 - Towing works under prediction: the towed rock matches the server exactly.
+- Repeated runs show that in many runs one client's *own* ship is also off by ~3.5 m (p95) at 60 ms. The error matches what extrapolating with stale inputs gives, so the server is probably applying that client's inputs late or missing some. This was already present at the Milestone 5 commit. Investigate in Milestone 10: input delay, `InputConfig::packet_redundancy`, timeline sync.
 - Other ships are off by a few metres at 60 ms. That's expected, because their inputs arrive late and the last known input is extrapolated. Visual correction smoothing will hide most of it.
 - Rollbacks are frequent: about one per 1–2 ticks at 60 ms. That's fine for 2 players and 60 rocks, but cost has to be watched as the world grows. Next levers: rollback tolerances, predicting only nearby bodies, and input delay.
 - Decisions that must not diverge are authoritative-only (`SimPlugin::spawn_world`): world spawning and respawn location. Predicting the respawn with a client-side RNG caused 100+ m errors.

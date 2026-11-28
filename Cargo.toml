@@ -18,9 +18,15 @@ rand = "0.10"
 rand_chacha = "0.10"
 kyper_sim = { path = "crates/kyper_sim" }
 
+# Bevy systems naturally have complex query types and many parameters.
+[workspace.lints.clippy]
+type_complexity = "allow"
+too_many_arguments = "allow"
+
 # Fast iteration: optimize dependencies, keep our own code quick to compile.
 [profile.dev]
 opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = false

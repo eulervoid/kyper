@@ -105,7 +105,7 @@ pub(crate) fn log_state<const SERVER: bool>(
     bodies: Query<&Position>,
     metrics: Option<Res<lightyear::prediction::diagnostics::PredictionMetrics>>,
 ) {
-    if tick.0 % 8 != 0 {
+    if !tick.0.is_multiple_of(8) {
         return;
     }
     let tag = if SERVER {
@@ -122,7 +122,7 @@ pub(crate) fn log_state<const SERVER: bool>(
         }
         println!("{line}");
     }
-    if !SERVER && tick.0 % 64 == 0 && let Some(m) = metrics {
+    if !SERVER && tick.0.is_multiple_of(64) && let Some(m) = metrics {
         println!("R{} {} {} {}", tag.trim_start_matches('C'), tick.0, m.rollbacks, m.rollback_ticks);
     }
 }

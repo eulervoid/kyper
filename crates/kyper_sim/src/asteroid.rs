@@ -8,12 +8,13 @@ use rand::RngExt;
 use crate::SimSet;
 use crate::arena::ArenaConfig;
 use crate::geometry::{clip_half_plane, convex_hull, polygon_area, polygon_centroid};
+use crate::crystal::{CrystalConfig, CrystalDeposit, initial_reserve};
 use crate::health::{Destroyed, Health};
 use crate::rng::SimRng;
 
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
-#[require(AsteroidShape)]
+#[require(AsteroidShape, CrystalDeposit)]
 pub struct Asteroid;
 
 /// Convex outline in local space, counter-clockwise, centred on the centroid.
@@ -117,9 +118,10 @@ fn spawn_asteroid_field(
     mut rng: ResMut<SimRng>,
     field: Res<AsteroidFieldConfig>,
     arena: Res<ArenaConfig>,
-    mode: Res<crate::SimMode>,
+    crystal_config: Res<CrystalConfig>,
+    role: Res<crate::SimRole>,
 ) {
-    if !mode.spawn_world {
+    if !role.is_authoritative() {
         return;
     }
     let mut placed: Vec<(Vec2, f32)> = Vec::new();
@@ -143,12 +145,15 @@ fn spawn_asteroid_field(
         placed.push((pos, radius));
 
         let outline = random_convex_outline(&mut rng, radius);
+        let reserve = initial_reserve(&outline, &crystal_config);
+        let deposit = CrystalDeposit::generate(&mut rng, &outline, reserve, &crystal_config, true);
         let velocity = Vec2::from_angle(rng.random_range(0.0..TAU))
             * rng.random_range(0.0..field.max_initial_speed);
         let spin = rng.random_range(-field.max_initial_spin..field.max_initial_spin);
 
         commands.spawn((
             asteroid_bundle(outline, &field, pos, 0.0),
+            deposit,
             LinearVelocity(velocity),
             AngularVelocity(spin),
         ));
@@ -157,16 +162,25 @@ fn spawn_asteroid_field(
 
 /// Split destroyed asteroids along the line of the killing shot. Both halves keep the
 /// parent's motion (including the velocity from its spin) and get pushed apart a little.
-fn split_asteroids(
+/// The crystal reserve that didn't spill out is shared between the fragments by area.
+pub(crate) fn split_asteroids(
     mut commands: Commands,
     mut destroyed: MessageReader<Destroyed>,
+    mut rng: ResMut<SimRng>,
     config: Res<AsteroidFieldConfig>,
-    asteroids: Query<(&AsteroidShape, &Position, &Rotation, &LinearVelocity, &AngularVelocity), With<Asteroid>>,
+    crystal_config: Res<CrystalConfig>,
+    asteroids: Query<
+        (&AsteroidShape, &CrystalDeposit, &Position, &Rotation, &LinearVelocity, &AngularVelocity),
+        With<Asteroid>,
+    >,
 ) {
     for event in destroyed.read() {
-        let Ok((shape, position, rotation, lin_vel, ang_vel)) = asteroids.get(event.entity) else {
+        let Ok((shape, deposit, position, rotation, lin_vel, ang_vel)) = asteroids.get(event.entity)
+        else {
             continue;
         };
+        let parent_area = polygon_area(&shape.vertices).max(1e-6);
+        let kept_reserve = deposit.reserve * (1.0 - crystal_config.break_release);
         commands.entity(event.entity).despawn();
 
         // Cut line through the hit point along the shot direction, in local space.
@@ -182,6 +196,9 @@ fn split_asteroids(
             }
             let centroid = polygon_centroid(&piece);
             let outline: Vec<Vec2> = piece.iter().map(|&v| v - centroid).collect();
+            let reserve = kept_reserve * polygon_area(&outline) / parent_area;
+            let fragment_deposit =
+                CrystalDeposit::generate(&mut rng, &outline, reserve, &crystal_config, false);
 
             let offset = *rotation * centroid;
             let spin_velocity = ang_vel.0 * offset.perp();
@@ -189,6 +206,7 @@ fn split_asteroids(
 
             commands.spawn((
                 asteroid_bundle(outline, &config, position.0 + offset, rotation.as_radians()),
+                fragment_deposit,
                 LinearVelocity(lin_vel.0 + spin_velocity + separation),
                 AngularVelocity(ang_vel.0),
             ));

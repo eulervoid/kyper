@@ -17,13 +17,15 @@ pub fn build_app(app: &mut App) {
     app.add_plugins(ServerPlugins {
         tick_duration: shared::tick_duration(),
     })
-    .add_plugins(NetSharedPlugin { is_server: true })
+    .add_plugins(NetSharedPlugin { role: SimRole::Server })
     // Replication send rate.
     .insert_resource(ReplicationMetadata::new(Duration::from_millis(50)))
     .add_systems(Startup, start_server)
     .add_observer(on_new_link)
     .add_observer(on_client_connected)
-    .add_observer(replicate_asteroids)
+    .add_observer(replicate_predicted::<Asteroid>)
+    .add_observer(replicate_predicted::<CrystalPickup>)
+    .add_observer(replicate_predicted::<Canister>)
     .add_systems(FixedPostUpdate, spike::log_state::<true>.after(PhysicsSystems::Last))
     .add_observer(log_death);
 }
@@ -88,7 +90,8 @@ fn log_death(
     }
 }
 
-fn replicate_asteroids(trigger: On<Add<Asteroid>>, mut commands: Commands) {
+/// World bodies are replicated to everyone and predicted everywhere.
+fn replicate_predicted<C: Component>(trigger: On<Add<C>>, mut commands: Commands) {
     commands.entity(trigger.entity).insert((
         Replicate::to_clients(NetworkTarget::All),
         PredictionTarget::to_clients(NetworkTarget::All),

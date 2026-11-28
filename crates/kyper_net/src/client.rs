@@ -6,6 +6,8 @@ use avian2d::prelude::*;
 use bevy::prelude::*;
 use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_physics};
 use kyper_sim::prelude::*;
+use kyper_sim::canister::canister_physics;
+use kyper_sim::crystal::pickup_physics;
 use kyper_sim::ship::ship_physics;
 use lightyear::netcode::NetcodeClient;
 use lightyear::netcode::client_plugin::NetcodeConfig;
@@ -30,12 +32,14 @@ pub fn build_app(app: &mut App, settings: ClientSettings) {
     app.add_plugins(ClientPlugins {
         tick_duration: shared::tick_duration(),
     })
-    .add_plugins(NetSharedPlugin { is_server: false })
+    .add_plugins(NetSharedPlugin { role: SimRole::Client })
     .insert_resource(settings)
     .add_systems(Startup, connect)
     .add_observer(on_controlled)
     .add_observer(ship_blueprint)
     .add_observer(asteroid_blueprint)
+    .add_observer(pickup_blueprint)
+    .add_observer(canister_blueprint)
     .add_systems(
         FixedPreUpdate,
         spike::scripted_input.in_set(InputSystems::WriteClientInputs),
@@ -124,6 +128,28 @@ fn asteroid_blueprint(
         commands
             .entity(trigger.entity)
             .insert(asteroid_physics(&shape.vertices, &config));
+    }
+}
+
+fn pickup_blueprint(
+    trigger: On<Add<CrystalPickup>>,
+    without_body: Query<(), Without<RigidBody>>,
+    config: Res<CrystalConfig>,
+    mut commands: Commands,
+) {
+    if without_body.contains(trigger.entity) {
+        commands.entity(trigger.entity).insert(pickup_physics(&config));
+    }
+}
+
+fn canister_blueprint(
+    trigger: On<Add<Canister>>,
+    without_body: Query<(), Without<RigidBody>>,
+    config: Res<CanisterConfig>,
+    mut commands: Commands,
+) {
+    if without_body.contains(trigger.entity) {
+        commands.entity(trigger.entity).insert(canister_physics(&config));
     }
 }
 

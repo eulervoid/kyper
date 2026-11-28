@@ -11,6 +11,8 @@ use bevy::prelude::*;
 pub mod arena;
 pub mod asteroid;
 pub mod beam;
+pub mod canister;
+pub mod crystal;
 pub mod geometry;
 pub mod health;
 pub mod input;
@@ -20,10 +22,13 @@ pub mod weapon;
 
 pub mod prelude {
     pub use crate::SimPlugin;
+    pub use crate::SimRole;
     pub use crate::SimSet;
     pub use crate::SimTick;
     pub use crate::asteroid::{Asteroid, AsteroidShape};
     pub use crate::beam::{BeamConfig, TractorBeam};
+    pub use crate::canister::{Canister, CanisterConfig, CanisterState};
+    pub use crate::crystal::{Cargo, CrystalConfig, CrystalDeposit, CrystalPickup};
     pub use crate::health::Health;
     pub use crate::weapon::{Projectile, WeaponConfig};
     pub use crate::input::ShipInput;
@@ -61,34 +66,56 @@ pub struct SimTick(pub u64);
 pub struct SimPlugin {
     /// Match seed. Everything procedural derives from it.
     pub seed: u64,
-    /// Networked mode: the netcode layer owns Position<->Transform syncing, visual
-    /// interpolation and the tick counter ([`SimTick`] must then be driven externally).
-    pub networked: bool,
-    /// Authoritative instance (single player or server): spawns the world and makes
-    /// decisions clients must not predict (e.g. respawn locations). False on network clients.
-    pub spawn_world: bool,
+    pub role: SimRole,
 }
 
 impl Default for SimPlugin {
     fn default() -> Self {
         Self {
-            seed: 0x6b79_7065_72,
-            networked: false,
-            spawn_world: true,
+            seed: 0x6b_7970_6572,
+            role: SimRole::Standalone,
         }
     }
 }
 
-/// Copy of the [`SimPlugin`] options, readable by systems.
-#[derive(Resource, Debug, Clone, Copy)]
-pub struct SimMode {
-    pub networked: bool,
-    pub spawn_world: bool,
+/// What this simulation instance is responsible for.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimRole {
+    /// Local game (single player / split screen): authoritative, no netcode.
+    Standalone,
+    /// Network server: authoritative. The netcode layer owns Position<->Transform
+    /// syncing and drives [`SimTick`].
+    Server,
+    /// Network client: predicts, but never makes decisions the server owns (spawning
+    /// entities, respawn locations). Netcode-owned like `Server`.
+    Client,
+}
+
+impl SimRole {
+    /// Spawns the world and makes the decisions clients must not predict.
+    pub fn is_authoritative(self) -> bool {
+        match self {
+            SimRole::Standalone | SimRole::Server => true,
+            SimRole::Client => false,
+        }
+    }
+
+    pub fn is_networked(self) -> bool {
+        match self {
+            SimRole::Standalone => false,
+            SimRole::Server | SimRole::Client => true,
+        }
+    }
+}
+
+/// Run condition for systems that only the authoritative instance may run.
+pub fn is_authoritative(role: Res<SimRole>) -> bool {
+    role.is_authoritative()
 }
 
 impl Plugin for SimPlugin {
     fn build(&self, app: &mut App) {
-        if self.networked {
+        if self.role.is_networked() {
             app.add_plugins(
                 PhysicsPlugins::default()
                     .build()
@@ -101,10 +128,7 @@ impl Plugin for SimPlugin {
             )
             .add_systems(FixedFirst, |mut tick: ResMut<SimTick>| tick.0 += 1);
         }
-        app.insert_resource(SimMode {
-            networked: self.networked,
-            spawn_world: self.spawn_world,
-        })
+        app.insert_resource(self.role)
         .insert_resource(Gravity(Vec2::ZERO))
         .insert_resource(Time::<Fixed>::from_hz(TICK_HZ))
         .insert_resource(rng::SimRng::from_seed(self.seed))
@@ -129,6 +153,8 @@ impl Plugin for SimPlugin {
             weapon::plugin,
             beam::plugin,
             asteroid::plugin,
+            crystal::plugin,
+            canister::plugin,
             arena::plugin,
         ));
     }

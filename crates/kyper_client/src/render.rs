@@ -8,6 +8,8 @@ use bevy::{
 };
 use kyper_sim::{arena::ArenaConfig, prelude::*, ship::SHIP_HULL};
 
+const CRYSTAL_COLOR: Color = Color::srgb(0.4, 1.0, 0.8);
+
 const BEAM_Z: f32 = 0.4;
 
 use crate::LocalShip;
@@ -21,8 +23,13 @@ pub fn plugin(app: &mut App) {
         .add_observer(add_ship_visuals)
         .add_observer(add_asteroid_visuals)
         .add_observer(add_projectile_visuals)
-        .add_systems(Startup, (spawn_star, create_projectile_assets))
-        .add_systems(Update, (draw_reference, hide_destroyed_ships, draw_beams));
+        .add_observer(add_pickup_visuals)
+        .add_observer(add_canister_visuals)
+        .add_systems(Startup, (spawn_star, create_projectile_assets, create_crystal_assets))
+        .add_systems(
+            Update,
+            (draw_reference, hide_destroyed_ships, draw_beams, draw_crystals, draw_canister_fill),
+        );
 }
 
 fn spawn_star(mut commands: Commands) {
@@ -72,6 +79,102 @@ fn add_projectile_visuals(
         Mesh3d(assets.mesh.clone()),
         MeshMaterial3d(assets.material.clone()),
     ));
+}
+
+#[derive(Resource)]
+struct CrystalAssets {
+    mesh: Handle<Mesh>,
+    material: Handle<StandardMaterial>,
+}
+
+fn create_crystal_assets(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    config: Res<CrystalConfig>,
+) {
+    commands.insert_resource(CrystalAssets {
+        mesh: meshes.add(Sphere::new(config.pickup_radius).mesh().ico(1).unwrap()),
+        material: materials.add(StandardMaterial {
+            base_color: CRYSTAL_COLOR,
+            emissive: LinearRgba::rgb(1.5, 5.0, 3.5),
+            ..default()
+        }),
+    });
+}
+
+fn add_pickup_visuals(
+    add: On<Add<CrystalPickup>>,
+    assets: Option<Res<CrystalAssets>>,
+    mut commands: Commands,
+) {
+    let Some(assets) = assets else { return };
+    commands.entity(add.entity).insert((
+        Mesh3d(assets.mesh.clone()),
+        MeshMaterial3d(assets.material.clone()),
+    ));
+}
+
+fn add_canister_visuals(
+    add: On<Add<Canister>>,
+    config: Res<CanisterConfig>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let size = config.half_size * 2.0;
+    commands.entity(add.entity).insert((
+        Mesh3d(meshes.add(Cuboid::new(size.x, size.y, 0.8))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: Color::srgb(0.75, 0.7, 0.3),
+            perceptual_roughness: 0.6,
+            ..default()
+        })),
+    ));
+}
+
+/// Surface crystals as small diamonds that grow with the amount; whole units are brighter.
+fn draw_crystals(
+    mut gizmos: Gizmos,
+    config: Res<CrystalConfig>,
+    asteroids: Query<(&CrystalDeposit, &Transform)>,
+) {
+    for (deposit, transform) in &asteroids {
+        for slot in &deposit.slots {
+            if slot.amount < 0.05 {
+                continue;
+            }
+            let fill = (slot.amount / config.slot_capacity).clamp(0.0, 1.0);
+            let size = 0.2 + 0.5 * fill;
+            let outward = slot.local_position.normalize_or(Vec2::Y);
+            let side = outward.perp() * size * 0.5;
+            let base = slot.local_position;
+            let points = [base + side, base + outward * size, base - side, base - outward * size * 0.3, base + side]
+                .map(|p| transform.transform_point(p.extend(0.0)).truncate().extend(BEAM_Z));
+            let alpha = if slot.amount >= 1.0 { 1.0 } else { 0.35 };
+            gizmos.linestrip(points, CRYSTAL_COLOR.with_alpha(alpha));
+        }
+    }
+}
+
+/// Fill bar along a canister's side.
+fn draw_canister_fill(
+    mut gizmos: Gizmos,
+    config: Res<CanisterConfig>,
+    canisters: Query<(&Canister, &Transform)>,
+) {
+    for (canister, transform) in &canisters {
+        let fill = (canister.units / config.capacity).clamp(0.0, 1.0);
+        let half = config.half_size;
+        let bottom = Vec2::new(half.x + 0.15, -half.y);
+        let to = |p: Vec2| transform.transform_point(p.extend(0.0)).truncate().extend(BEAM_Z);
+        let top = bottom + Vec2::Y * (half.y * 2.0);
+        gizmos.line(to(bottom), to(top), Color::srgba(0.4, 0.4, 0.4, 0.5));
+        gizmos.line(to(bottom), to(bottom.lerp(top, fill)), CRYSTAL_COLOR);
+        if matches!(canister.state, CanisterState::Extracting { .. }) {
+            gizmos.circle(Isometry3d::from_translation(to(Vec2::ZERO)), 0.2, CRYSTAL_COLOR.with_alpha(0.6));
+        }
+    }
 }
 
 /// Beam visuals use the interpolated `Transform`s so the line stays glued to the meshes.
@@ -125,7 +228,7 @@ fn add_ship_visuals(
         Mesh3d(meshes.add(extruded_polygon(&SHIP_HULL, 0.5))),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: color,
-            emissive: (color.to_linear() * 0.3).into(),
+            emissive: color.to_linear() * 0.3,
             ..default()
         })),
     ));

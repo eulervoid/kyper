@@ -194,9 +194,18 @@ Actions that reveal you (temporarily or while active): firing, strong thrust, us
 
 ## 8. AI Ships
 
-- Bots write `ShipInput` just like players do.
-- Simple behaviours: patrol, chase visible targets, flee when damaged, collect pickups, steal canisters.
+- Bots write `ShipInput` just like players do. They run only on the authoritative instance (single player or server).
 - AI uses the same visibility rules as players, so hiding works against AI too.
+- Goal priorities, re-evaluated every 16 ticks:
+  1. Engage a visible enemy within 30 m: aim at the intercept point and keep medium range.
+  2. Evacuate to the nearest open black hole once the hold is 60% full.
+  3. Collect pickups within 40 m.
+  4. Mine: hover off the nearest crystal-bearing rock and shoot crystals off.
+  5. Wander.
+- Steering is seek with arrival plus raycast avoidance of rocks.
+- The client spawns 3 AI ships (`AiConfig::count`).
+- `cargo test --release --workspace soak_ai_match -- --ignored --nocapture` runs 4 AI ships for 3 simulated minutes and prints what they did. First run: 213 crystals banked, fights with deaths, about 0.3 ms per tick.
+- Not yet: fleeing when damaged, stealing or deploying canisters, using the beam, toggling lights.
 
 ---
 
@@ -212,7 +221,7 @@ Actions that reveal you (temporarily or while active): firing, strong thrust, us
 | 6 | **Resources** ✅ | Crystal growth, knocking crystals off, pickups, cargo, drop on death, break-apart yields, extractor and canister. |
 | 7 | **Black holes** ✅ | Open/close schedule, banking, mild gravity, end of run. |
 | 8 | **Light & visibility** ✅ | Star (optionally moving), ship lights, shadow polygons, visibility rule, rendering only what the player can see. |
-| 9 | **AI ships** | Basic behaviour that respects visibility. |
+| 9 | **AI ships** ✅ | Basic behaviour that respects visibility. |
 | 10 | **Match loop & multiplayer** | Match timer and scoring, respawn/permadeath setting, split-screen (max 2 local players), then full lightyear networking with interest management. |
 
 ### 9.1 Milestone 5 results (netcode spike)

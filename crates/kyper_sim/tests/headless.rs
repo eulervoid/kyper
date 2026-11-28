@@ -589,3 +589,110 @@ fn headlight_reveals_shadowed_ships_and_firing_exposes() {
     app.update();
     assert!(sees(&app, a, b), "firing reveals B");
 }
+
+// --- AI --------------------------------------------------------------------------------
+
+fn spawn_test_ai(app: &mut App, position: Vec2) -> Entity {
+    let config = app.world().resource::<ShipConfig>().clone();
+    let ship = {
+        let mut commands = app.world_mut().commands();
+        spawn_ai_ship(&mut commands, &config, position)
+    };
+    app.world_mut().flush();
+    ship
+}
+
+#[test]
+fn ai_mines_crystals_and_collects_them() {
+    let mut app = empty_app();
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
+    set_deposit(&mut app, rock, &[(Vec2::new(0.0, -3.0), 5.0), (Vec2::new(-3.0, 0.0), 5.0)], 0.0);
+    for _ in 0..64 * 20 {
+        app.update();
+        if app.world().get::<Cargo>(ai).unwrap().units >= 5 {
+            break;
+        }
+    }
+    let goal = app.world().get::<AiPilot>(ai).unwrap().goal;
+    assert!(app.world().get::<Cargo>(ai).unwrap().units >= 5, "AI should mine and collect, goal: {goal:?}");
+}
+
+#[test]
+fn ai_attacks_visible_enemies() {
+    let mut app = empty_app();
+    spawn_test_ai(&mut app, Vec2::ZERO);
+    let enemy = spawn_test_ship(&mut app, Vec2::new(5.0, 18.0));
+    for _ in 0..64 * 3 {
+        app.update();
+    }
+    let health = app.world().get::<Health>(enemy).map_or(0.0, |h| h.current);
+    let destroyed = app.world().get::<ShipInactive>(enemy).is_some();
+    assert!(destroyed || health < 100.0, "AI should shoot the enemy, health {health}");
+}
+
+#[test]
+fn ai_ignores_enemies_it_cannot_see() {
+    let (mut app, observer, target) = visibility_scene();
+    // Replace the observer with an AI pilot at the same spot.
+    let ai_position = pos(&app, observer);
+    app.world_mut().despawn(observer);
+    let ai = spawn_test_ai(&mut app, ai_position);
+    for _ in 0..40 {
+        app.update();
+        let goal = app.world().get::<AiPilot>(ai).unwrap().goal;
+        assert_ne!(goal, AiGoal::Engage { enemy: target }, "target is in shadow");
+    }
+}
+
+#[test]
+fn ai_evacuates_through_open_black_hole() {
+    let mut app = empty_app();
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    spawn_open_hole(&mut app, Vec2::new(40.0, 0.0));
+    app.update();
+    app.world_mut().get_mut::<Cargo>(ai).unwrap().units = 25;
+    for _ in 0..64 * 10 {
+        app.update();
+        if app.world().get::<ShipInactive>(ai).is_some() {
+            break;
+        }
+    }
+    let inactive = app.world().get::<ShipInactive>(ai).map(|i| i.reason);
+    assert_eq!(inactive, Some(InactiveReason::Extracted { banked: 25 }));
+}
+
+/// Full field, AI only, three simulated minutes. Run with `--ignored --nocapture` to see
+/// what the AI got up to and how long a tick takes.
+#[test]
+#[ignore]
+fn soak_ai_match() {
+    let mut app = headless_app();
+    app.world_mut().resource_mut::<AiConfig>().count = 4;
+    let started = std::time::Instant::now();
+    let ticks = 64 * 180;
+    let mut goals: std::collections::HashMap<&'static str, u32> = Default::default();
+    for _ in 0..ticks {
+        app.update();
+        let mut q = app.world_mut().query::<&AiPilot>();
+        for pilot in q.iter(app.world()) {
+            let name = match pilot.goal {
+                AiGoal::Idle => "idle",
+                AiGoal::Engage { .. } => "engage",
+                AiGoal::Evacuate { .. } => "evacuate",
+                AiGoal::Collect { .. } => "collect",
+                AiGoal::Mine { .. } => "mine",
+                AiGoal::Wander { .. } => "wander",
+            };
+            *goals.entry(name).or_default() += 1;
+        }
+    }
+    let elapsed = started.elapsed();
+    println!("{ticks} ticks in {elapsed:?} ({:?}/tick)", elapsed / ticks);
+    println!("goal ticks: {goals:?}");
+    let mut q = app.world_mut().query::<(&Cargo, &Banked, &Health, Option<&ShipInactive>)>();
+    for (cargo, banked, health, inactive) in q.iter(app.world()) {
+        println!("cargo {} banked {} health {:.0} inactive {:?}", cargo.units, banked.units, health.current, inactive.map(|i| i.reason));
+    }
+    println!("loose crystals: {}", loose_units(&mut app));
+}

@@ -53,7 +53,7 @@ pub(crate) fn plugin(app: &mut App) {
         .add_systems(FixedLast, store_previous_inputs);
 }
 
-fn sanitize_inputs(mut inputs: Query<&mut ShipInput>) {
+pub(crate) fn sanitize_inputs(mut inputs: Query<&mut ShipInput>) {
     for mut input in &mut inputs {
         let clean = input.sanitized();
         // Avoid triggering change detection when nothing changed.

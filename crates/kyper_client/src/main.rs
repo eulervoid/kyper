@@ -20,6 +20,10 @@ fn main() {
             ..default()
         }))
         .add_plugins(SimPlugin::default())
+        .insert_resource(AiConfig {
+            count: 3,
+            ..default()
+        })
         .add_plugins((gamepad_mappings::plugin, input::plugin, camera::plugin, render::plugin, debug::plugin, hud::plugin))
         .add_systems(Startup, spawn_local_player)
         .run();

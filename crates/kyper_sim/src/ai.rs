@@ -1,0 +1,312 @@
+//! AI pilots. They drive ships through [`ShipInput`] like players do, and only know
+//! about enemy ships that are in their [`Sight`] (PLAN §7.3).
+//!
+//! Each pilot re-evaluates its goal every few ticks, by priority: fight a visible enemy,
+//! evacuate with a full-ish hold, collect nearby crystals, mine a rock, wander.
+
+use std::f32::consts::TAU;
+
+use avian2d::prelude::*;
+use bevy::prelude::*;
+use rand::RngExt;
+
+use crate::arena::ArenaConfig;
+use crate::asteroid::{Asteroid, AsteroidShape};
+use crate::black_hole::{BlackHole, BlackHoleState};
+use crate::crystal::{Cargo, CrystalDeposit, CrystalPickup};
+use crate::input::ShipInput;
+use crate::light::Sight;
+use crate::rng::SimRng;
+use crate::ship::{Ship, ShipConfig, ShipInactive, spawn_ship};
+use crate::weapon::WeaponConfig;
+use crate::{SimSet, SimTick, is_authoritative};
+
+#[derive(Resource, Reflect, Debug, Clone)]
+#[reflect(Resource)]
+pub struct AiConfig {
+    /// AI ships spawned at the start of a match.
+    pub count: usize,
+    pub think_interval_ticks: u32,
+    /// Enemies closer than this are engaged.
+    pub engage_range: f32,
+    /// Fire when the aim is within this angle (rad) of the intercept point.
+    pub fire_tolerance: f32,
+    /// Head for an open black hole once the hold is this full (0..1).
+    pub evacuate_fill: f32,
+    pub collect_range: f32,
+    pub mine_range: f32,
+    /// Distance (m) to keep from a rock while shooting crystals off it.
+    pub mining_standoff: f32,
+    /// Cruise speed (m/s).
+    pub cruise_speed: f32,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            count: 0,
+            think_interval_ticks: 16,
+            engage_range: 30.0,
+            fire_tolerance: 0.08,
+            evacuate_fill: 0.6,
+            collect_range: 40.0,
+            mine_range: 90.0,
+            mining_standoff: 9.0,
+            cruise_speed: 14.0,
+        }
+    }
+}
+
+#[derive(Component, Reflect, Debug, Clone)]
+#[reflect(Component)]
+pub struct AiPilot {
+    pub goal: AiGoal,
+    pub next_think_tick: u64,
+}
+
+impl Default for AiPilot {
+    fn default() -> Self {
+        Self {
+            goal: AiGoal::Idle,
+            next_think_tick: 0,
+        }
+    }
+}
+
+#[derive(Reflect, Debug, Clone, Copy, PartialEq)]
+pub enum AiGoal {
+    Idle,
+    Engage { enemy: Entity },
+    Evacuate { hole: Entity },
+    Collect { pickup: Entity },
+    Mine { asteroid: Entity },
+    Wander { point: Vec2 },
+}
+
+pub(crate) fn plugin(app: &mut App) {
+    app.register_type::<AiConfig>()
+        .register_type::<AiPilot>()
+        .init_resource::<AiConfig>()
+        // PostStartup: after the asteroid field exists.
+        .add_systems(PostStartup, spawn_ai_ships.run_if(is_authoritative))
+        .add_systems(
+            FixedUpdate,
+            (choose_goals, fly_to_goals)
+                .chain()
+                .in_set(SimSet::Input)
+                .before(crate::input::sanitize_inputs)
+                .run_if(is_authoritative),
+        );
+}
+
+pub fn spawn_ai_ship(commands: &mut Commands, config: &ShipConfig, position: Vec2) -> Entity {
+    let ship = spawn_ship(commands, config, position);
+    commands.entity(ship).insert((Name::new("AI ship"), AiPilot::default()));
+    ship
+}
+
+/// Spawn `AiConfig::count` ships spread over the arena, clear of rocks and other ships.
+fn spawn_ai_ships(
+    mut commands: Commands,
+    mut rng: ResMut<SimRng>,
+    config: Res<AiConfig>,
+    ship_config: Res<ShipConfig>,
+    arena: Res<ArenaConfig>,
+    asteroids: Query<(&Position, &AsteroidShape)>,
+    ships: Query<&Position, With<Ship>>,
+) {
+    let rocks: Vec<(Vec2, f32)> = asteroids
+        .iter()
+        .map(|(p, shape)| (p.0, shape.vertices.iter().map(|v| v.length()).fold(0.0, f32::max)))
+        .collect();
+    let mut taken: Vec<Vec2> = ships.iter().map(|p| p.0).collect();
+    for _ in 0..config.count {
+        let mut spot = Vec2::ZERO;
+        for _ in 0..64 {
+            spot = Vec2::from_angle(rng.random_range(0.0..TAU))
+                * rng.random_range(arena.radius * 0.35..arena.radius * 0.8);
+            let clear_of_rocks = rocks.iter().all(|(p, r)| p.distance(spot) > r + 4.0);
+            let clear_of_ships = taken.iter().all(|p| p.distance(spot) > 40.0);
+            if clear_of_rocks && clear_of_ships {
+                break;
+            }
+        }
+        taken.push(spot);
+        spawn_ai_ship(&mut commands, &ship_config, spot);
+    }
+}
+
+fn choose_goals(
+    tick: Res<SimTick>,
+    config: Res<AiConfig>,
+    arena: Res<ArenaConfig>,
+    mut rng: ResMut<SimRng>,
+    mut pilots: Query<(&mut AiPilot, &Position, &Cargo, &Sight), Without<ShipInactive>>,
+    ships: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
+    holes: Query<(Entity, &BlackHole)>,
+    pickups: Query<(Entity, &Position), With<CrystalPickup>>,
+    asteroids: Query<(Entity, &Position, &CrystalDeposit), With<Asteroid>>,
+) {
+    for (mut pilot, position, cargo, sight) in &mut pilots {
+        if tick.0 < pilot.next_think_tick {
+            continue;
+        }
+        pilot.next_think_tick = tick.0 + config.think_interval_ticks as u64;
+        let here = position.0;
+        let nearest = |candidates: &mut dyn Iterator<Item = (Entity, Vec2)>| {
+            candidates
+                .map(|(entity, p)| (entity, p.distance(here)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+        };
+
+        let enemy = nearest(
+            &mut sight
+                .visible
+                .iter()
+                .filter_map(|&e| ships.get(e).ok().map(|p| (e, p.0))),
+        )
+        .filter(|(_, distance)| *distance <= config.engage_range);
+        let fill = cargo.units as f32 / cargo.capacity.max(1) as f32;
+        let open_hole = nearest(&mut holes.iter().filter_map(|(e, hole)| {
+            matches!(hole.state, BlackHoleState::Open { .. }).then_some((e, hole.center))
+        }));
+        let pickup = nearest(&mut pickups.iter().map(|(e, p)| (e, p.0)))
+            .filter(|(_, distance)| *distance <= config.collect_range && cargo.free() > 0);
+        let rock = nearest(
+            &mut asteroids
+                .iter()
+                .filter(|(.., deposit)| deposit.slots.iter().any(|slot| slot.amount >= 1.0))
+                .map(|(e, p, _)| (e, p.0)),
+        )
+        .filter(|(_, distance)| *distance <= config.mine_range && cargo.free() > 0);
+
+        pilot.goal = if let Some((enemy, _)) = enemy {
+            AiGoal::Engage { enemy }
+        } else if let Some((hole, _)) = open_hole.filter(|_| fill >= config.evacuate_fill) {
+            AiGoal::Evacuate { hole }
+        } else if let Some((pickup, _)) = pickup {
+            AiGoal::Collect { pickup }
+        } else if let Some((asteroid, _)) = rock {
+            AiGoal::Mine { asteroid }
+        } else {
+            match pilot.goal {
+                // Keep wandering towards the same point until close.
+                AiGoal::Wander { point } if point.distance(here) > 10.0 => AiGoal::Wander { point },
+                _ => AiGoal::Wander {
+                    point: Vec2::from_angle(rng.random_range(0.0..TAU))
+                        * rng.random_range(0.0..arena.radius * 0.8),
+                },
+            }
+        };
+    }
+}
+
+fn fly_to_goals(
+    config: Res<AiConfig>,
+    weapon: Res<WeaponConfig>,
+    spatial: SpatialQuery,
+    mut pilots: Query<(Entity, &AiPilot, &mut ShipInput, &Position, &Rotation, &LinearVelocity), Without<ShipInactive>>,
+    bodies: Query<(&Position, Option<&LinearVelocity>)>,
+    holes: Query<&BlackHole>,
+    asteroids: Query<(&Position, &Rotation, &CrystalDeposit)>,
+    rocks: Query<(), With<Asteroid>>,
+) {
+    for (ship, pilot, mut input, position, rotation, velocity) in &mut pilots {
+        let here = position.0;
+        let heading = *rotation * Vec2::Y;
+        let mut next = ShipInput::default();
+
+        match pilot.goal {
+            AiGoal::Idle => {}
+            AiGoal::Wander { point } => {
+                next.thrust = seek(here, velocity.0, point, config.cruise_speed * 0.6, 8.0);
+                next.aim = next.thrust;
+            }
+            AiGoal::Collect { pickup } => {
+                if let Ok((target, _)) = bodies.get(pickup) {
+                    next.thrust = seek(here, velocity.0, target.0, config.cruise_speed * 0.6, 4.0);
+                    next.aim = target.0 - here;
+                }
+            }
+            AiGoal::Evacuate { hole } => {
+                if let Ok(hole) = holes.get(hole) {
+                    // No arrival slowdown: dive in.
+                    next.thrust = seek(here, velocity.0, hole.center, config.cruise_speed, 0.0);
+                    next.aim = next.thrust;
+                }
+            }
+            AiGoal::Mine { asteroid } => {
+                if let Ok((rock, rock_rotation, deposit)) = asteroids.get(asteroid) {
+                    let crystal = deposit
+                        .slots
+                        .iter()
+                        .filter(|slot| slot.amount >= 1.0)
+                        .map(|slot| rock.0 + *rock_rotation * slot.local_position)
+                        .min_by(|a, b| a.distance(here).total_cmp(&b.distance(here)));
+                    if let Some(crystal) = crystal {
+                        // Hover at a standoff on the crystal's side and shoot it off.
+                        let outward = (crystal - rock.0).normalize_or(Vec2::X);
+                        let station = crystal + outward * config.mining_standoff;
+                        next.thrust = seek(here, velocity.0, station, config.cruise_speed * 0.6, 6.0);
+                        let to_crystal = crystal - here;
+                        next.aim = to_crystal;
+                        next.fire = heading.angle_to(to_crystal).abs() < config.fire_tolerance
+                            && to_crystal.length() < config.mining_standoff * 2.0;
+                    }
+                }
+            }
+            AiGoal::Engage { enemy } => {
+                if let Ok((target, target_velocity)) = bodies.get(enemy) {
+                    let offset = target.0 - here;
+                    let relative_velocity = target_velocity.map_or(Vec2::ZERO, |v| v.0) - velocity.0;
+                    let time = offset.length() / weapon.muzzle_speed;
+                    let intercept = offset + relative_velocity * time;
+                    next.aim = intercept;
+                    next.fire = heading.angle_to(intercept).abs() < config.fire_tolerance;
+                    // Keep a medium distance: close in if far, back off if close.
+                    let preferred = config.engage_range * 0.6;
+                    let station = target.0 - offset.normalize_or(Vec2::X) * preferred;
+                    next.thrust = seek(here, velocity.0, station, config.cruise_speed, 6.0);
+                }
+            }
+        }
+
+        // Steer around rocks in the way (except the one being mined).
+        let mining = match pilot.goal {
+            AiGoal::Mine { asteroid } => Some(asteroid),
+            AiGoal::Idle
+            | AiGoal::Engage { .. }
+            | AiGoal::Evacuate { .. }
+            | AiGoal::Collect { .. }
+            | AiGoal::Wander { .. } => None,
+        };
+        if let Ok(direction) = Dir2::new(velocity.0) {
+            let look_ahead = 5.0 + velocity.length() * 1.2;
+            let filter = SpatialQueryFilter::from_excluded_entities([ship]);
+            if let Some(hit) = spatial.cast_ray_predicate(here, direction, look_ahead, true, &filter, &|e| {
+                rocks.contains(e) && Some(e) != mining
+            }) {
+                let urgency = 1.0 - hit.distance / look_ahead;
+                let side = if direction.perp().dot(hit.normal) >= 0.0 { 1.0 } else { -1.0 };
+                next.thrust = (next.thrust + direction.perp() * side * urgency * 1.5 + hit.normal * urgency)
+                    .clamp_length_max(1.0);
+            }
+        }
+
+        input.set_if_neq(next);
+    }
+}
+
+/// Thrust (length <= 1) towards `target`, aiming for `speed` and slowing down within
+/// `arrival_radius`.
+fn seek(here: Vec2, velocity: Vec2, target: Vec2, speed: f32, arrival_radius: f32) -> Vec2 {
+    let offset = target - here;
+    let distance = offset.length();
+    let desired_speed = if arrival_radius > 0.0 {
+        speed * (distance / arrival_radius).min(1.0)
+    } else {
+        speed
+    };
+    let desired = offset.normalize_or_zero() * desired_speed;
+    ((desired - velocity) * 0.25).clamp_length_max(1.0)
+}

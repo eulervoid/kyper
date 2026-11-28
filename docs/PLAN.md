@@ -307,8 +307,8 @@ Actions that reveal you (temporarily or while active): firing, strong thrust, us
   7. Wander.
 - Steering is seek with arrival plus raycast avoidance of rocks. On top of that, bots keep out of the trigger radius of the mines they see, plus a 2.5 m margin (`AiConfig::mine_margin`): they steer sideways when their course passes too close and thrust straight away when inside.
 - Items (§3.4): a shield charge as soon as the shield breaks, a repair kit once the hull drops below 70% (`AiConfig::repair_below`). Bots use items and salvage by the same rules and input as players, so both expose them.
-- The client spawns 3 AI ships (`AiConfig::count`).
-- `cargo test --release --workspace soak_ai_match -- --ignored --nocapture` runs 4 AI ships for 3 simulated minutes and prints what they did. First run: 213 crystals banked, fights with deaths, about 0.3 ms per tick.
+- The lobby roster fills the match's ships (4 by default) with AI for every slot no local player took, so one player faces 3 AI ships (`MatchSettings::ai_count`).
+- `cargo test --release --workspace soak_ai_match -- --ignored --nocapture` runs 4 AI ships for 3 simulated minutes and prints what they did. With hazards, salvage and the AI handicaps (2026-11-28): about 200 crystals banked, about 1.1 ms per tick in release.
 - Not yet: fleeing when damaged, intercepting other transports, stealing or deploying canisters, using the beam, toggling lights.
 
 ---

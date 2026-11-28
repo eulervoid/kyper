@@ -3,6 +3,9 @@
 //!
 //! `KYPER_SCREENSHOT=<file.png>` saves a screenshot after a few seconds and exits
 //! (to check visuals without looking at the window).
+//!
+//! `KYPER_QUICKSTART=1` skips the lobby once: the keyboard & mouse joins and the match
+//! starts. `KYPER_QUICKSTART=<secs>` also sets the match length.
 
 use avian2d::prelude::*;
 use bevy::{input::common_conditions::input_toggle_active, prelude::*};
@@ -14,7 +17,9 @@ use kyper_sim::{
     prelude::*,
 };
 
+use crate::GameState;
 use crate::camera::FollowCamera;
+use crate::roster::{InputDevice, Roster};
 
 pub fn plugin(app: &mut App) {
     app.add_plugins((
@@ -40,6 +45,7 @@ pub fn plugin(app: &mut App) {
         store.config_mut::<PhysicsGizmos>().0.enabled = false;
     })
     .add_systems(Update, (toggle_physics_gizmos, log_gamepads, screenshot_and_exit))
+    .add_systems(OnEnter(GameState::Lobby), quickstart)
     .add_systems(
         Update,
         draw_light_test.run_if(input_toggle_active(false, KeyCode::F5)),
@@ -67,6 +73,28 @@ fn log_gamepads(
             *last_log = time.elapsed_secs();
         }
     }
+}
+
+fn quickstart(
+    mut roster: ResMut<Roster>,
+    mut settings: ResMut<MatchSettings>,
+    mut next_state: ResMut<NextState<GameState>>,
+    mut done: Local<bool>,
+) {
+    let Ok(value) = std::env::var("KYPER_QUICKSTART") else {
+        return;
+    };
+    if std::mem::replace(&mut *done, true) {
+        return;
+    }
+    if let Ok(secs) = value.parse::<u64>()
+        && secs > 1
+    {
+        settings.duration = std::time::Duration::from_secs(secs);
+    }
+    roster.join(InputDevice::KeyboardMouse);
+    settings.ai_count = roster.ai_count();
+    next_state.set(GameState::Match);
 }
 
 fn toggle_physics_gizmos(keys: Res<ButtonInput<KeyCode>>, mut store: ResMut<GizmoConfigStore>) {

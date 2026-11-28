@@ -1,39 +1,40 @@
-//! Minimal HUD (Bevy UI): hull integrity, cargo, whether the ship is hidden, and respawn
-//! countdown.
+//! Minimal HUD (Bevy UI): match clock, hull integrity, cargo, whether the ship is hidden,
+//! and respawn countdown. Lives as long as the match.
 
 use avian2d::prelude::Position;
 use bevy::prelude::*;
 use kyper_sim::{TICK_HZ, prelude::*};
 
-use crate::LocalShip;
+use crate::{GameState, ViewedShip};
+use crate::ui::{self, UiFont};
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Startup, spawn_hud)
-        .add_systems(Update, update_hud);
+    app.add_systems(OnEnter(GameState::Match), spawn_hud)
+        .add_systems(Update, update_hud.run_if(in_state(GameState::Match)));
 }
 
 #[derive(Component)]
 struct HullText;
 
-fn spawn_hud(mut commands: Commands) {
+fn spawn_hud(mut commands: Commands, font: Res<UiFont>) {
     commands.spawn((
+        DespawnOnExit(GameState::Match),
         Node {
             position_type: PositionType::Absolute,
             left: px(16),
             bottom: px(12),
             ..default()
         },
-        Text::new(""),
-        TextFont::from_font_size(18.0),
-        TextColor(Color::srgb(0.7, 0.9, 1.0)),
+        font.text("", ui::BODY, ui::PAPER),
         HullText,
     ));
 }
 
 fn update_hud(
     tick: Res<SimTick>,
+    running: Option<Res<RunningMatch>>,
     config: Res<TransportConfig>,
-    ship: Option<Single<(Entity, &Health, &Cargo, &Banked, &BeaconCharge, Option<&ShipInactive>), With<LocalShip>>>,
+    ship: Option<Single<(Entity, &Health, &Cargo, &Banked, &BeaconCharge, Option<&ShipInactive>), With<ViewedShip>>>,
     observers: Query<&Sight, Without<ShipInactive>>,
     transports: Query<(&Transport, &Position)>,
     mut text: Single<&mut Text, With<HullText>>,
@@ -43,9 +44,10 @@ fn update_hud(
     let secs = |until: u64| until.saturating_sub(tick.0) as f64 / TICK_HZ;
     let transport = transports.iter().next();
     let status = match inactive {
-        Some(ShipInactive::Destroyed { respawn_tick, .. }) => {
+        Some(ShipInactive::Destroyed { respawn_tick: Some(respawn_tick), .. }) => {
             format!("DESTROYED - respawn in {:.1}s", secs(*respawn_tick))
         }
+        Some(ShipInactive::Destroyed { respawn_tick: None, .. }) => "DESTROYED - out until the next match".to_string(),
         Some(ShipInactive::Aboard) => {
             let load = match transport.map(|(transport, _)| transport.state) {
                 Some(TransportState::Departing { load }) => load,
@@ -54,8 +56,11 @@ fn update_hud(
             };
             format!("ABOARD with {load} - leaving the arena")
         }
-        Some(ShipInactive::Extracted { banked, respawn_tick }) => {
+        Some(ShipInactive::Extracted { banked, respawn_tick: Some(respawn_tick) }) => {
             format!("EXTRACTED +{banked} - next run in {:.1}s", secs(*respawn_tick))
+        }
+        Some(ShipInactive::Extracted { banked, respawn_tick: None }) => {
+            format!("EXTRACTED +{banked} - out until the next match")
         }
         None => {
             // From the sim's visibility, not the lighting: hidden means no other ship sees us.
@@ -92,7 +97,8 @@ fn update_hud(
             TransportState::LeavingEmpty => "ENEMY EVAC LEAVING".to_string(),
         },
     };
-    let content = format!("{evac}\n{status}   BANKED {}", banked.units);
+    let clock = running.map_or_else(String::new, |running| ui::clock(secs(running.end_tick)));
+    let content = format!("T-{clock}   {evac}\n{status}   BANKED {}", banked.units);
     if text.0 != content {
         text.0 = content;
     }

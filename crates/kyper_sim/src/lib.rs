@@ -11,6 +11,7 @@ use bevy::prelude::*;
 pub mod arena;
 pub mod asteroid;
 pub mod beam;
+pub mod black_hole;
 pub mod canister;
 pub mod crystal;
 pub mod geometry;
@@ -27,13 +28,14 @@ pub mod prelude {
     pub use crate::SimTick;
     pub use crate::asteroid::{Asteroid, AsteroidShape};
     pub use crate::beam::{BeamConfig, TractorBeam};
+    pub use crate::black_hole::{Banked, BlackHole, BlackHoleConfig, BlackHoleState};
     pub use crate::canister::{Canister, CanisterConfig, CanisterState};
     pub use crate::crystal::{Cargo, CrystalConfig, CrystalDeposit, CrystalPickup};
     pub use crate::health::Health;
     pub use crate::weapon::{Projectile, WeaponConfig};
     pub use crate::input::ShipInput;
     pub use crate::rng::SimRng;
-    pub use crate::ship::{Ship, ShipConfig, ShipDestroyed, spawn_ship};
+    pub use crate::ship::{InactiveReason, Ship, ShipConfig, ShipInactive, spawn_ship};
 }
 
 /// Simulation tick rate.
@@ -155,6 +157,7 @@ impl Plugin for SimPlugin {
             asteroid::plugin,
             crystal::plugin,
             canister::plugin,
+            black_hole::plugin,
             arena::plugin,
         ));
     }

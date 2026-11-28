@@ -25,10 +25,19 @@ pub fn plugin(app: &mut App) {
         .add_observer(add_projectile_visuals)
         .add_observer(add_pickup_visuals)
         .add_observer(add_canister_visuals)
+        .add_observer(add_black_hole_visuals)
         .add_systems(Startup, (spawn_star, create_projectile_assets, create_crystal_assets))
         .add_systems(
             Update,
-            (draw_reference, hide_destroyed_ships, draw_beams, draw_crystals, draw_canister_fill),
+            (
+                draw_reference,
+                hide_inactive_ships,
+                draw_beams,
+                draw_crystals,
+                draw_canister_fill,
+                draw_black_holes,
+                draw_evac_pointer,
+            ),
         );
 }
 
@@ -177,6 +186,76 @@ fn draw_canister_fill(
     }
 }
 
+fn add_black_hole_visuals(
+    add: On<Add<BlackHole>>,
+    config: Res<BlackHoleConfig>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    commands.entity(add.entity).insert((
+        Mesh3d(meshes.add(Sphere::new(config.horizon_radius))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: Color::BLACK,
+            unlit: true,
+            ..default()
+        })),
+    ));
+}
+
+const EVAC_OPEN: Color = Color::srgb(1.0, 0.55, 0.15);
+
+/// Open: bright horizon and rings drifting inwards through the gravity well.
+/// Closed: a dim outline.
+fn draw_black_holes(
+    mut gizmos: Gizmos,
+    time: Res<Time>,
+    config: Res<BlackHoleConfig>,
+    holes: Query<&BlackHole>,
+) {
+    for hole in &holes {
+        let center = Isometry3d::from_translation(hole.center.extend(BEAM_Z));
+        match hole.state {
+            BlackHoleState::Open { .. } => {
+                gizmos.circle(center, config.horizon_radius + 0.2, EVAC_OPEN).resolution(64);
+                for i in 0..4 {
+                    let phase = (time.elapsed_secs() * 0.25 + i as f32 / 4.0).fract();
+                    let radius = config.gravity_radius - phase * (config.gravity_radius - config.horizon_radius);
+                    gizmos
+                        .circle(center, radius, EVAC_OPEN.with_alpha(0.25 * phase))
+                        .resolution(96);
+                }
+            }
+            BlackHoleState::Closed { .. } => {
+                gizmos.circle(center, config.horizon_radius + 0.2, Color::srgba(0.5, 0.5, 0.6, 0.4));
+            }
+        }
+    }
+}
+
+/// Arrow next to the local ship towards the nearest open black hole.
+fn draw_evac_pointer(
+    mut gizmos: Gizmos,
+    config: Res<BlackHoleConfig>,
+    ship: Option<Single<&Transform, (With<LocalShip>, Without<ShipInactive>)>>,
+    holes: Query<&BlackHole>,
+) {
+    let Some(ship) = ship else { return };
+    let from = ship.translation.truncate();
+    let nearest = holes
+        .iter()
+        .filter(|hole| matches!(hole.state, BlackHoleState::Open { .. }))
+        .map(|hole| hole.center - from)
+        .min_by(|a, b| a.length().total_cmp(&b.length()));
+    let Some(offset) = nearest else { return };
+    if offset.length() < config.gravity_radius {
+        return; // the well itself is visible
+    }
+    let direction = offset.normalize();
+    let start = from + direction * 4.0;
+    gizmos.arrow(start.extend(BEAM_Z), (start + direction * 2.0).extend(BEAM_Z), EVAC_OPEN);
+}
+
 /// Beam visuals use the interpolated `Transform`s so the line stays glued to the meshes.
 fn draw_beams(
     mut gizmos: Gizmos,
@@ -206,7 +285,7 @@ fn draw_beams(
     }
 }
 
-fn hide_destroyed_ships(mut ships: Query<(&mut Visibility, Has<ShipDestroyed>), With<Ship>>) {
+fn hide_inactive_ships(mut ships: Query<(&mut Visibility, Has<ShipInactive>), With<Ship>>) {
     for (mut visibility, destroyed) in &mut ships {
         visibility.set_if_neq(if destroyed { Visibility::Hidden } else { Visibility::Inherited });
     }

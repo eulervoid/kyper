@@ -154,9 +154,11 @@ Implemented in `kyper_sim/src/beam.rs`.
 - Banking canisters happens through black holes (Milestone 7).
 
 ### 6.5 Black holes (evac points)
-- Several black holes **open and close on a schedule** during the match.
-- Entering an open black hole with cargo or a towed canister **banks it** and ends that player's run.
-- **Mild gravity pull** on nearby bodies, deliberately not too strong. It draws in debris and canisters and makes evac a little risky.
+- Three black holes, spread around the arena, **open and close on a staggered schedule**. The first opens after 30 s. Each stays open for 45 s and closed for 75 s.
+- Entering an open black hole **banks** the ship's cargo plus whatever it is towing, and ends that player's run. The ship is out of play (`ShipInactive { reason: Extracted }`) and starts a new run after the respawn delay. Banked units count across runs. Permadeath and the match end come in Milestone 10.
+- Canisters and crystals that a ship tows into the horizon are banked for that ship. Anything else that falls in (rocks, loose crystals) is lost.
+- **Mild gravity pull** while open: up to 4 m/s² at the horizon, fading out at 25 m, and mass-independent. It draws in debris and canisters and makes evac a little risky.
+- The HUD shows when evac opens or closes. While a hole is open, an arrow next to the ship points to the nearest one.
 
 ---
 
@@ -205,7 +207,7 @@ Actions that reveal you (temporarily or while active): firing, strong thrust, us
 | 4 | **Tractor beam** | Raycast, joint attach, reel in/out, strength limit, release, beam visual. Heavy tuning. |
 | 5 | **Networking test** ✅ | Minimal lightyear setup: 2 clients, predicted own ship, towing a body (predicted/interpolated handover). Confirms the main risk before building more. Results in §9.1. |
 | 6 | **Resources** ✅ | Crystal growth, knocking crystals off, pickups, cargo, drop on death, break-apart yields, extractor and canister. |
-| 7 | **Black holes** | Open/close schedule, banking, mild gravity, end of run. |
+| 7 | **Black holes** ✅ | Open/close schedule, banking, mild gravity, end of run. |
 | 8 | **Light & visibility** | Star (optionally moving), ship lights, shadow polygons, visibility rule, rendering only what the player can see. |
 | 9 | **AI ships** | Basic behaviour that respects visibility. |
 | 10 | **Match loop & multiplayer** | Match timer and scoring, respawn/permadeath setting, split-screen (max 2 local players), then full lightyear networking with interest management. |
@@ -225,7 +227,7 @@ Findings:
 - Rollbacks are frequent: about one per 1–2 ticks at 60 ms. That's fine for 2 players and 60 rocks, but cost has to be watched as the world grows. Next levers: rollback tolerances, predicting only nearby bodies, and input delay.
 - Decisions that must not diverge are authoritative-only (`SimPlugin::spawn_world`): world spawning and respawn location. Predicting the respawn with a client-side RNG caused 100+ m errors.
 - Float state needs rollback tolerances (`Health`, `TractorBeam` length); exact equality caused constant rollbacks.
-- Physics enable/disable follows the `ShipDestroyed` marker through observers, so it stays correct when the netcode adds or removes the marker during replication or rollback.
+- Physics enable/disable follows the `ShipInactive` marker (formerly `ShipDestroyed`) through observers, so it stays correct when the netcode adds or removes the marker during replication or rollback.
 
 Open for Milestone 10: pre-spawned predicted projectiles, client-side asteroid splitting (prediction vs. server despawn), damage/destroy messages re-emitted during rollback, `SimRng` use in predicted systems, and a rendered networked client.
 

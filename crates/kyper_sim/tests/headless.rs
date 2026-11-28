@@ -72,6 +72,14 @@ fn empty_app() -> App {
     for e in asteroids {
         app.world_mut().despawn(e);
     }
+    let holes: Vec<Entity> = app
+        .world_mut()
+        .query_filtered::<Entity, With<BlackHole>>()
+        .iter(app.world())
+        .collect();
+    for e in holes {
+        app.world_mut().despawn(e);
+    }
     app
 }
 
@@ -149,11 +157,11 @@ fn destroyed_ship_respawns() {
     for _ in 0..3 {
         app.update();
     }
-    assert!(app.world().get::<ShipDestroyed>(ship).is_some(), "ship should be destroyed");
+    assert!(app.world().get::<ShipInactive>(ship).is_some(), "ship should be destroyed");
     for _ in 0..(config.respawn_ticks + 5) {
         app.update();
     }
-    assert!(app.world().get::<ShipDestroyed>(ship).is_none(), "ship should respawn");
+    assert!(app.world().get::<ShipInactive>(ship).is_none(), "ship should respawn");
     assert_eq!(app.world().get::<Health>(ship).unwrap().current, config.max_health);
 }
 
@@ -235,7 +243,7 @@ fn beam_snaps_under_overload() {
             states.push((tag, state));
         }
     }
-    assert_eq!(app.world().get::<TractorBeam>(ship), Some(&TractorBeam::Broken), "transitions: {states:?}, destroyed: {:?}", app.world().get::<ShipDestroyed>(ship));
+    assert_eq!(app.world().get::<TractorBeam>(ship), Some(&TractorBeam::Broken), "transitions: {states:?}, destroyed: {:?}", app.world().get::<ShipInactive>(ship));
 }
 
 #[test]
@@ -262,7 +270,7 @@ fn ramming_a_rock_hurts_but_touching_does_not() {
         app.update();
     }
     let hp = app.world().get::<Health>(ship).map(|h| h.current).unwrap();
-    let destroyed = app.world().get::<ShipDestroyed>(ship).is_some();
+    let destroyed = app.world().get::<ShipInactive>(ship).is_some();
     assert!(destroyed || hp < 100.0, "fast impact should hurt (hp {hp})");
 }
 
@@ -411,4 +419,101 @@ fn canister_extracts_and_can_be_towed_off() {
     }
     assert!(released, "pulling hard should break the canister free");
     assert!(app.world().get::<Canister>(canister).unwrap().units >= filled.units);
+}
+
+// --- Black holes -----------------------------------------------------------------------
+
+fn spawn_open_hole(app: &mut App, center: Vec2) -> Entity {
+    use kyper_sim::black_hole::black_hole_bundle;
+    app.world_mut()
+        .spawn(black_hole_bundle(center, BlackHoleState::Open { closes_tick: u64::MAX }))
+        .id()
+}
+
+fn spawn_test_pickup(app: &mut App, position: Vec2, units: u32) -> Entity {
+    use avian2d::prelude::Position;
+    use kyper_sim::crystal::pickup_physics;
+    let config = app.world().resource::<CrystalConfig>().clone();
+    app.world_mut()
+        .spawn((
+            CrystalPickup { units },
+            pickup_physics(&config),
+            Position(position),
+            Transform::from_translation(position.extend(0.0)),
+        ))
+        .id()
+}
+
+#[test]
+fn black_holes_open_and_close_on_schedule() {
+    use kyper_sim::black_hole::black_hole_bundle;
+    let mut app = empty_app();
+    {
+        let mut config = app.world_mut().resource_mut::<BlackHoleConfig>();
+        config.open_ticks = 10;
+        config.closed_ticks = 20;
+    }
+    let now = app.world().resource::<SimTick>().0;
+    let hole = app
+        .world_mut()
+        .spawn(black_hole_bundle(Vec2::ZERO, BlackHoleState::Closed { opens_tick: now + 5 }))
+        .id();
+    let state = |app: &App| app.world().get::<BlackHole>(hole).unwrap().state;
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(matches!(state(&app), BlackHoleState::Closed { .. }));
+    for _ in 0..5 {
+        app.update();
+    }
+    assert!(matches!(state(&app), BlackHoleState::Open { .. }));
+    for _ in 0..12 {
+        app.update();
+    }
+    assert!(matches!(state(&app), BlackHoleState::Closed { .. }));
+}
+
+#[test]
+fn open_black_hole_pulls_and_swallows_loose_bodies() {
+    let mut app = empty_app();
+    spawn_open_hole(&mut app, Vec2::ZERO);
+    let pickup = spawn_test_pickup(&mut app, Vec2::new(8.0, 0.0), 3);
+    app.update();
+    for _ in 0..64 {
+        app.update();
+    }
+    let x = pos(&app, pickup).x;
+    assert!(x < 7.5, "pickup should be pulled in, x = {x}");
+    for _ in 0..64 * 10 {
+        app.update();
+        if app.world().get_entity(pickup).is_err() {
+            break;
+        }
+    }
+    assert!(app.world().get_entity(pickup).is_err(), "pickup should be swallowed");
+}
+
+#[test]
+fn flying_into_open_black_hole_extracts_cargo_and_tow() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    spawn_open_hole(&mut app, Vec2::new(0.0, 12.0));
+    let pickup = spawn_test_pickup(&mut app, Vec2::new(0.0, -4.0), 4);
+    app.update();
+    app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 7;
+    // Towing a crystal behind the ship.
+    app.world_mut().entity_mut(ship).insert((
+        TractorBeam::Attached { target: pickup, local_anchor: Vec2::ZERO, length: 4.0, tension: 0.0 },
+        ShipInput { thrust: Vec2::Y, beam: true, ..default() },
+    ));
+    for _ in 0..64 * 5 {
+        app.update();
+        if app.world().get::<ShipInactive>(ship).is_some() {
+            break;
+        }
+    }
+    let inactive = app.world().get::<ShipInactive>(ship).expect("ship should extract");
+    assert_eq!(inactive.reason, InactiveReason::Extracted { banked: 11 });
+    assert_eq!(app.world().get::<Banked>(ship).unwrap().units, 11);
+    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, 0);
 }

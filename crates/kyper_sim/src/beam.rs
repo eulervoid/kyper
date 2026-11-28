@@ -15,7 +15,7 @@ use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
 use crate::input::{PreviousShipInput, ShipInput};
-use crate::ship::{Ship, ShipDestroyed};
+use crate::ship::{Ship, ShipInactive};
 use crate::SimSet;
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -109,7 +109,7 @@ fn update_beam_state(
     time: Res<Time>,
     spatial: SpatialQuery,
     mut ships: Query<
-        (Entity, &ShipInput, &PreviousShipInput, &mut TractorBeam, &Position, &Rotation, Has<ShipDestroyed>),
+        (Entity, &ShipInput, &PreviousShipInput, &mut TractorBeam, &Position, &Rotation, Has<ShipInactive>),
         With<Ship>,
     >,
     bodies: Query<(&RigidBody, &Position, &Rotation)>,

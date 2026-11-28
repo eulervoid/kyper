@@ -26,6 +26,7 @@ pub fn build_app(app: &mut App) {
     .add_observer(replicate_predicted::<Asteroid>)
     .add_observer(replicate_predicted::<CrystalPickup>)
     .add_observer(replicate_predicted::<Canister>)
+    .add_observer(replicate_predicted::<BlackHole>)
     .add_systems(FixedPostUpdate, spike::log_state::<true>.after(PhysicsSystems::Last))
     .add_observer(log_death);
 }
@@ -81,7 +82,7 @@ fn on_client_connected(
 }
 
 fn log_death(
-    trigger: On<Add<ShipDestroyed>>,
+    trigger: On<Add<ShipInactive>>,
     tick: Res<SimTick>,
     ships: Query<&PlayerId>,
 ) {

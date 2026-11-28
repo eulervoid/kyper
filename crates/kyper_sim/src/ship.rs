@@ -6,6 +6,7 @@ use crate::health::{Damage, Destroyed, Health};
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::rng::SimRng;
 use crate::beam::TractorBeam;
+use crate::black_hole::Banked;
 use crate::canister::CanisterDeployer;
 use crate::crystal::Cargo;
 use crate::weapon::Gun;
@@ -14,17 +15,24 @@ use crate::{SimSet, SimTick, arena::ArenaConfig};
 /// A player- or AI-controlled ship. Local forward is `+Y`.
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
-#[require(ShipInput, PreviousShipInput, Gun, TractorBeam, Cargo, CanisterDeployer)]
+#[require(ShipInput, PreviousShipInput, Gun, TractorBeam, Cargo, Banked, CanisterDeployer)]
 pub struct Ship;
 
-/// Present while a ship is destroyed and waiting to respawn. The entity is kept (so
-/// controllers, cameras and network ids stay valid); physics is disabled meanwhile.
+/// Present while a ship is out of play (destroyed, or extracted through a black hole)
+/// and waiting to respawn. The entity is kept (so controllers, cameras and network ids
+/// stay valid); physics is disabled meanwhile.
 #[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
-pub struct ShipDestroyed {
+pub struct ShipInactive {
+    pub reason: InactiveReason,
     pub respawn_tick: u64,
-    /// Where the ship died.
-    pub died_at: Vec2,
+}
+
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum InactiveReason {
+    Destroyed { at: Vec2 },
+    /// Ended the run through a black hole, banking `banked` units.
+    Extracted { banked: u32 },
 }
 
 /// Flight tuning, shared by all ships for now. Editable live in the debug inspector.
@@ -139,7 +147,7 @@ fn apply_damping_config(
 fn fly_ships(
     config: Res<ShipConfig>,
     time: Res<Time>,
-    mut ships: Query<(&ShipInput, Forces), (With<Ship>, Without<ShipDestroyed>)>,
+    mut ships: Query<(&ShipInput, Forces), (With<Ship>, Without<ShipInactive>)>,
 ) {
     let dt = time.delta_secs().max(1e-6);
 
@@ -190,9 +198,9 @@ fn destroy_ships(
         };
         lin.0 = Vec2::ZERO;
         ang.0 = 0.0;
-        commands.entity(event.entity).insert(ShipDestroyed {
+        commands.entity(event.entity).insert(ShipInactive {
+            reason: InactiveReason::Destroyed { at: position.0 },
             respawn_tick: tick.0 + config.respawn_ticks as u64,
-            died_at: position.0,
         });
     }
 }
@@ -204,22 +212,24 @@ fn respawn_ships(
     mut rng: ResMut<SimRng>,
     arena: Res<ArenaConfig>,
     spatial: SpatialQuery,
-    mut ships: Query<(Entity, &ShipDestroyed, &mut Health)>,
+    mut ships: Query<(Entity, &ShipInactive, &mut Health, &mut LinearVelocity, &mut AngularVelocity)>,
 ) {
     // Respawning is authoritative: network clients wait for the server's decision.
     if !role.is_authoritative() {
         return;
     }
-    for (entity, destroyed, mut health) in &mut ships {
-        if tick.0 < destroyed.respawn_tick {
+    for (entity, inactive, mut health, mut lin, mut ang) in &mut ships {
+        if tick.0 < inactive.respawn_tick {
             continue;
         }
+        lin.0 = Vec2::ZERO;
+        ang.0 = 0.0;
         let spawn = find_free_spot(&mut rng, &spatial, arena.radius * 0.8, 4.0);
         health.current = health.max;
         // Position/Rotation are written via commands: SpatialQuery already reads them.
         commands
             .entity(entity)
-            .remove::<ShipDestroyed>()
+            .remove::<ShipInactive>()
             .insert((
                 Position(spawn),
                 Rotation::IDENTITY,
@@ -251,7 +261,7 @@ pub fn find_free_spot(rng: &mut SimRng, spatial: &SpatialQuery, radius: f32, cle
 fn impact_damage(
     config: Res<ShipConfig>,
     collisions: Collisions,
-    ships: Query<(Entity, &Position, &ComputedMass), (With<Ship>, Without<ShipDestroyed>)>,
+    ships: Query<(Entity, &Position, &ComputedMass), (With<Ship>, Without<ShipInactive>)>,
     mut damage: MessageWriter<Damage>,
 ) {
     for (ship, position, mass) in &ships {
@@ -272,15 +282,15 @@ fn impact_damage(
     }
 }
 
-/// Physics follows the `ShipDestroyed` marker (also when the netcode adds or removes it
+/// Physics follows the `ShipInactive` marker (also when the netcode adds or removes it
 /// during replication or rollback).
-fn disable_destroyed_physics(trigger: On<Add<ShipDestroyed>>, mut commands: Commands) {
+fn disable_destroyed_physics(trigger: On<Add<ShipInactive>>, mut commands: Commands) {
     commands
         .entity(trigger.entity)
         .insert((RigidBodyDisabled, ColliderDisabled));
 }
 
-fn enable_respawned_physics(trigger: On<Remove<ShipDestroyed>>, mut commands: Commands) {
+fn enable_respawned_physics(trigger: On<Remove<ShipInactive>>, mut commands: Commands) {
     if let Ok(mut entity) = commands.get_entity(trigger.entity) {
         entity.remove::<(RigidBodyDisabled, ColliderDisabled)>();
     }

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::health::Damage;
 use crate::input::ShipInput;
-use crate::ship::{Ship, ShipDestroyed};
+use crate::ship::{Ship, ShipInactive};
 use crate::{SimSet, SimTick};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -71,7 +71,7 @@ fn fire_guns(
     mut commands: Commands,
     tick: Res<SimTick>,
     config: Res<WeaponConfig>,
-    mut ships: Query<(Entity, &ShipInput, &mut Gun, Forces), (With<Ship>, Without<ShipDestroyed>)>,
+    mut ships: Query<(Entity, &ShipInput, &mut Gun, Forces), (With<Ship>, Without<ShipInactive>)>,
 ) {
     for (entity, input, mut gun, mut forces) in &mut ships {
         if !input.fire || tick.0 < gun.next_fire_tick {

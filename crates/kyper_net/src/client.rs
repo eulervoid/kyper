@@ -40,6 +40,7 @@ pub fn build_app(app: &mut App, settings: ClientSettings) {
     .add_observer(asteroid_blueprint)
     .add_observer(pickup_blueprint)
     .add_observer(canister_blueprint)
+    .add_observer(black_hole_blueprint)
     .add_systems(
         FixedPreUpdate,
         spike::scripted_input.in_set(InputSystems::WriteClientInputs),
@@ -150,6 +151,15 @@ fn canister_blueprint(
 ) {
     if without_body.contains(trigger.entity) {
         commands.entity(trigger.entity).insert(canister_physics(&config));
+    }
+}
+
+/// Black holes have no body; place them from their replicated centre.
+fn black_hole_blueprint(trigger: On<Add<BlackHole>>, holes: Query<&BlackHole>, mut commands: Commands) {
+    if let Ok(hole) = holes.get(trigger.entity) {
+        commands
+            .entity(trigger.entity)
+            .insert(Transform::from_translation(hole.center.extend(0.0)));
     }
 }
 

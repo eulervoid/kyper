@@ -14,7 +14,7 @@ use crate::crystal::{CrystalConfig, CrystalDeposit, Spill, spawn_pickups};
 use crate::health::{Destroyed, Health};
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::rng::SimRng;
-use crate::ship::{Ship, ShipDestroyed};
+use crate::ship::{Ship, ShipInactive};
 use crate::{SimSet, SimTick, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -113,7 +113,7 @@ fn deploy_canisters(
     spatial: SpatialQuery,
     mut ships: Query<
         (Entity, &ShipInput, &PreviousShipInput, &Position, &Rotation, &mut CanisterDeployer),
-        (With<Ship>, Without<ShipDestroyed>),
+        (With<Ship>, Without<ShipInactive>),
     >,
     asteroids: Query<(&Position, &Rotation), With<Asteroid>>,
 ) {

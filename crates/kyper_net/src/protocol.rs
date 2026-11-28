@@ -62,8 +62,10 @@ impl Plugin for ProtocolPlugin {
             .replicate()
             .predict()
             .with_rollback_condition(beam_should_rollback);
-        app.component::<ShipDestroyed>().replicate().predict();
+        app.component::<ShipInactive>().replicate().predict();
         app.component::<CrystalPickup>().replicate();
+        app.component::<BlackHole>().replicate().predict();
+        app.component::<Banked>().replicate().predict();
         // Growth happens in steps (`CrystalConfig::step_ticks`), so this rarely changes.
         app.component::<CrystalDeposit>().replicate().predict();
         app.component::<Cargo>().replicate().predict();

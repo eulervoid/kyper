@@ -16,7 +16,7 @@ use crate::asteroid::Asteroid;
 use crate::geometry::polygon_area;
 use crate::health::{Damage, Destroyed};
 use crate::rng::SimRng;
-use crate::ship::{Ship, ShipDestroyed};
+use crate::ship::{Ship, ShipInactive};
 use crate::{SimSet, SimTick, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -376,7 +376,7 @@ fn drop_cargo_of_destroyed_ships(
 fn collect_pickups(
     mut commands: Commands,
     config: Res<CrystalConfig>,
-    mut ships: Query<(&mut Cargo, &Position), (With<Ship>, Without<ShipDestroyed>)>,
+    mut ships: Query<(&mut Cargo, &Position), (With<Ship>, Without<ShipInactive>)>,
     mut pickups: Query<(Entity, &mut CrystalPickup, &Position)>,
 ) {
     for (mut cargo, ship_position) in &mut ships {

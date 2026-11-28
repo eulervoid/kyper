@@ -51,6 +51,7 @@ impl Default for CanisterConfig {
 #[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[component(map_entities)]
+#[require(crate::light::Observable)]
 pub struct Canister {
     pub units: f32,
     pub state: CanisterState,

@@ -21,6 +21,8 @@ pub struct ShipInput {
     pub reel: f32,
     pub brake: bool,
     pub deploy: bool,
+    /// Ship lights on. Lights let you see into shadows but make you visible.
+    pub lights: bool,
 }
 
 /// Inputs contain no entities (needed by the netcode input plugin).

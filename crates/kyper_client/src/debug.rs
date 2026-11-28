@@ -1,4 +1,8 @@
-//! Debug tooling. F1: world inspector, F2: tuning (flight, weapon, beam, asteroids), F3: physics gizmos.
+//! Debug tooling. F1: world inspector, F2: tuning, F3: physics gizmos, F4: reveal all
+//! (see `render`).
+//!
+//! `KYPER_SCREENSHOT=<file.png>` saves a screenshot after a few seconds and exits
+//! (to check visuals without looking at the window).
 
 use avian2d::prelude::*;
 use bevy::{input::common_conditions::input_toggle_active, prelude::*};
@@ -27,7 +31,7 @@ pub fn plugin(app: &mut App) {
     .add_systems(Startup, |mut store: ResMut<GizmoConfigStore>| {
         store.config_mut::<PhysicsGizmos>().0.enabled = false;
     })
-    .add_systems(Update, (toggle_physics_gizmos, log_gamepads));
+    .add_systems(Update, (toggle_physics_gizmos, log_gamepads, screenshot_and_exit));
 }
 
 /// Logs gamepad connections and (throttled) raw input, to diagnose controller issues.
@@ -57,5 +61,29 @@ fn toggle_physics_gizmos(keys: Res<ButtonInput<KeyCode>>, mut store: ResMut<Gizm
     if keys.just_pressed(KeyCode::F3) {
         let config = store.config_mut::<PhysicsGizmos>().0;
         config.enabled = !config.enabled;
+    }
+}
+
+fn screenshot_and_exit(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    mut taken: Local<bool>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+    let Ok(path) = std::env::var("KYPER_SCREENSHOT") else {
+        return;
+    };
+    let secs: f32 = std::env::var("KYPER_SCREENSHOT_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(4.0);
+    let elapsed = time.elapsed_secs();
+    if !*taken && elapsed > secs {
+        *taken = true;
+        commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
+    }
+    if elapsed > secs + 1.5 {
+        exit.write(AppExit::Success);
     }
 }

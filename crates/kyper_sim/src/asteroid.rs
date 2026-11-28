@@ -25,6 +25,18 @@ pub struct AsteroidShape {
     pub vertices: Vec<Vec2>,
 }
 
+impl AsteroidShape {
+    pub const MAX_HEIGHT: f32 = 6.0;
+
+    /// Vertical extent (m), centred on the plane. Not simulated physically (everything is
+    /// 2D), but it sets how long the asteroid's shadow is and how tall it's drawn.
+    /// Bigger rocks are taller, so they read as more massive.
+    pub fn height(&self) -> f32 {
+        let radius = self.vertices.iter().map(|v| v.length()).fold(0.0, f32::max);
+        (radius * 0.8).clamp(0.4, Self::MAX_HEIGHT)
+    }
+}
+
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
 pub struct AsteroidFieldConfig {

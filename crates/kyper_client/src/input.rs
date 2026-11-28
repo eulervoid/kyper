@@ -57,6 +57,23 @@ struct Brake;
 #[action_output(bool)]
 struct Deploy;
 
+/// Toggles the ship lights (fires once per press).
+#[derive(InputAction)]
+#[action_output(bool)]
+struct ToggleLights;
+
+/// State of a controller's light switch. Starts on, so new players can see.
+#[derive(Component, Clone, Copy)]
+pub struct LightSwitch {
+    pub on: bool,
+}
+
+impl Default for LightSwitch {
+    fn default() -> Self {
+        Self { on: true }
+    }
+}
+
 /// Analog value at which a button action counts as pressed. Triggers are analog and
 /// Bevy can leave a small residual value after release, so "anything above zero"
 /// (BEI's default) can make a trigger look stuck.
@@ -136,9 +153,22 @@ pub fn spawn_local_controller(commands: &mut Commands, ship: Entity, camera: Ent
                     --
                     Binding(GamepadButton::South)
                 ]
+                --
+                Action::<ToggleLights>::new()
+                ~Press::new(BUTTON_ACTUATION)
+                Bindings [
+                    Binding(KeyCode::KeyL)
+                    --
+                    Binding(GamepadButton::North)
+                ]
             ]
         })
-        .insert((ControlledShip(ship), ControllerCamera(camera), AimDevice::default()))
+        .insert((
+            ControlledShip(ship),
+            ControllerCamera(camera),
+            AimDevice::default(),
+            LightSwitch::default(),
+        ))
         .id()
 }
 
@@ -152,6 +182,7 @@ struct ActionQueries<'w, 's> {
     reel_out: Query<'w, 's, &'static TriggerState, With<Action<ReelOut>>>,
     brake: Query<'w, 's, &'static TriggerState, With<Action<Brake>>>,
     deploy: Query<'w, 's, &'static TriggerState, With<Action<Deploy>>>,
+    toggle_lights: Query<'w, 's, &'static TriggerState, With<Action<ToggleLights>>>,
 }
 
 /// Value of the first action of type `A` among a controller's actions.
@@ -182,6 +213,7 @@ fn write_ship_input(
         &ControlledShip,
         &ControllerCamera,
         &mut AimDevice,
+        &mut LightSwitch,
     )>,
     actions: ActionQueries,
     mouse_motion: Res<AccumulatedMouseMotion>,
@@ -190,7 +222,10 @@ fn write_ship_input(
     cameras: Query<(&Camera, &GlobalTransform)>,
     mut ships: Query<(&mut ShipInput, &GlobalTransform)>,
 ) {
-    for (ctrl_actions, ship, camera, mut aim_device) in &mut controllers {
+    for (ctrl_actions, ship, camera, mut aim_device, mut lights) in &mut controllers {
+        if pressed(ctrl_actions, &actions.toggle_lights) {
+            lights.on = !lights.on;
+        }
         let Ok((mut input, ship_tf)) = ships.get_mut(ship.0) else {
             continue;
         };
@@ -225,6 +260,7 @@ fn write_ship_input(
             reel,
             brake: pressed(ctrl_actions, &actions.brake),
             deploy: pressed(ctrl_actions, &actions.deploy),
+            lights: lights.on,
         }
         .sanitized();
         input.set_if_neq(new_input);

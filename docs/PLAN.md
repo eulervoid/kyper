@@ -172,7 +172,9 @@ Visibility is **gameplay logic computed in the simulation**, not just a renderin
 - *Later:* **light probes**, which can be deployed and shot down, using the same light system.
 
 ### 7.2 Shadows
-- Each asteroid casts a 2D shadow polygon per light, computed from the hull's silhouette edges as seen from the light.
+- The star sits low (20° elevation). Each asteroid has a height (bigger rocks are taller), so its shadow is `height/2 / tan(elevation)` long.
+- A point is in shadow if the ray towards the star hits an asteroid within that rock's shadow length. The renderer draws the same shadows with real shadow maps onto a ground plane, from the same direction, elevation and heights, so what you see is what the game computes.
+- Ship lights: a 6 m pool plus a 28 m headlight cone. Toggle with L or North (Y); they start on. They light anything they reach unblocked, including your own ship, so lights let you see into shadows but make you visible. They are rendered as real point and spot lights with shadows.
 - A point is **lit** if any light reaches it without being blocked.
 
 ### 7.3 Visibility rule
@@ -180,10 +182,11 @@ Ship B is visible to observer A if any of these holds:
 1. B is **lit** by any light **and** A has **line of sight** to B (fog of war: asteroids block vision), or
 2. B is within A's small **close-range sensor radius**.
 
-Actions that reveal you (temporarily or while active): firing, strong thrust, using the tractor beam, and your own lights.
+Actions that reveal you (temporarily or while active): firing, strong thrust, using the tractor beam, and your own lights. Firing, thrust above 80% and the beam each expose the ship for 1 s. Sensor radius: 8 m. Ships and canisters follow the rule; asteroids, crystals and black holes are always visible.
 
 ### 7.4 Rendering
-- The same shadow polygons are drawn as darkened regions, so what you see matches what the game computes.
+- Shadows come from the star's real shadow maps on the ground plane and match the sim's shadow test (§7.2). Ambient light is low, so shadows read as dark.
+- F4 (debug) reveals everything.
 - Ships and objects the local player can't see are not drawn.
 - When networked, the server applies the same rule for interest management (§2.3).
 
@@ -208,7 +211,7 @@ Actions that reveal you (temporarily or while active): firing, strong thrust, us
 | 5 | **Networking test** ✅ | Minimal lightyear setup: 2 clients, predicted own ship, towing a body (predicted/interpolated handover). Confirms the main risk before building more. Results in §9.1. |
 | 6 | **Resources** ✅ | Crystal growth, knocking crystals off, pickups, cargo, drop on death, break-apart yields, extractor and canister. |
 | 7 | **Black holes** ✅ | Open/close schedule, banking, mild gravity, end of run. |
-| 8 | **Light & visibility** | Star (optionally moving), ship lights, shadow polygons, visibility rule, rendering only what the player can see. |
+| 8 | **Light & visibility** ✅ | Star (optionally moving), ship lights, shadow polygons, visibility rule, rendering only what the player can see. |
 | 9 | **AI ships** | Basic behaviour that respects visibility. |
 | 10 | **Match loop & multiplayer** | Match timer and scoring, respawn/permadeath setting, split-screen (max 2 local players), then full lightyear networking with interest management. |
 

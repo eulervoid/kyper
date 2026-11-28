@@ -7,6 +7,7 @@ use crate::input::{PreviousShipInput, ShipInput};
 use crate::rng::SimRng;
 use crate::beam::TractorBeam;
 use crate::black_hole::Banked;
+use crate::light::{Exposure, Observable, Sight};
 use crate::canister::CanisterDeployer;
 use crate::crystal::Cargo;
 use crate::weapon::Gun;
@@ -15,7 +16,7 @@ use crate::{SimSet, SimTick, arena::ArenaConfig};
 /// A player- or AI-controlled ship. Local forward is `+Y`.
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
-#[require(ShipInput, PreviousShipInput, Gun, TractorBeam, Cargo, Banked, CanisterDeployer)]
+#[require(ShipInput, PreviousShipInput, Gun, TractorBeam, Cargo, Banked, CanisterDeployer, Observable, Exposure, Sight)]
 pub struct Ship;
 
 /// Present while a ship is out of play (destroyed, or extracted through a black hole)

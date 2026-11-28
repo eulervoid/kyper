@@ -17,6 +17,7 @@ pub mod crystal;
 pub mod geometry;
 pub mod health;
 pub mod input;
+pub mod light;
 pub mod rng;
 pub mod ship;
 pub mod weapon;
@@ -34,6 +35,7 @@ pub mod prelude {
     pub use crate::health::Health;
     pub use crate::weapon::{Projectile, WeaponConfig};
     pub use crate::input::ShipInput;
+    pub use crate::light::{Exposure, LightConfig, Observable, Sight};
     pub use crate::rng::SimRng;
     pub use crate::ship::{InactiveReason, Ship, ShipConfig, ShipInactive, spawn_ship};
 }
@@ -158,6 +160,7 @@ impl Plugin for SimPlugin {
             crystal::plugin,
             canister::plugin,
             black_hole::plugin,
+            light::plugin,
             arena::plugin,
         ));
     }

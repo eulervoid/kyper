@@ -517,3 +517,75 @@ fn flying_into_open_black_hole_extracts_cargo_and_tow() {
     assert_eq!(app.world().get::<Banked>(ship).unwrap().units, 11);
     assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, 0);
 }
+
+// --- Light & visibility ----------------------------------------------------------------
+
+/// Star towards +X; a rock at (10, 0) shades the area just left of it.
+/// Observer A at (4, 20), target B at (4, 0) inside the shadow.
+fn visibility_scene() -> (App, Entity, Entity) {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
+    spawn_test_asteroid(&mut app, Vec2::new(10.0, 0.0), 4.0);
+    let a = spawn_test_ship(&mut app, Vec2::new(4.0, 20.0));
+    let b = spawn_test_ship(&mut app, Vec2::new(4.0, 0.0));
+    app.update();
+    app.update();
+    (app, a, b)
+}
+
+fn sees(app: &App, observer: Entity, target: Entity) -> bool {
+    app.world().get::<Sight>(observer).unwrap().visible.contains(&target)
+}
+
+fn teleport(app: &mut App, entity: Entity, to: Vec2) {
+    use avian2d::prelude::Position;
+    app.world_mut().entity_mut(entity).insert((Position(to), Transform::from_translation(to.extend(0.0))));
+    app.update();
+    app.update();
+}
+
+#[test]
+fn ships_hide_in_asteroid_shadows() {
+    let (mut app, a, b) = visibility_scene();
+    assert!(!sees(&app, a, b), "B is in the rock's shadow");
+    // Lit, open space.
+    teleport(&mut app, b, Vec2::new(-4.0, 0.0));
+    assert!(sees(&app, a, b), "B is lit and in line of sight");
+}
+
+#[test]
+fn asteroids_block_line_of_sight() {
+    let (mut app, a, b) = visibility_scene();
+    // B lit, on the star side of the rock; A on the far side, rock in between.
+    teleport(&mut app, b, Vec2::new(18.0, 0.0));
+    teleport(&mut app, a, Vec2::new(-12.0, 0.0));
+    assert!(!sees(&app, a, b), "the rock blocks the view");
+}
+
+#[test]
+fn sensors_see_through_shadow() {
+    let (mut app, a, b) = visibility_scene();
+    teleport(&mut app, a, Vec2::new(4.0, 6.0));
+    assert!(sees(&app, a, b), "B is within sensor range");
+}
+
+#[test]
+fn headlight_reveals_shadowed_ships_and_firing_exposes() {
+    let (mut app, a, b) = visibility_scene();
+    // A turns towards B with lights on.
+    app.world_mut().entity_mut(a).insert(ShipInput { aim: Vec2::NEG_Y, lights: true, ..default() });
+    for _ in 0..64 {
+        app.update();
+    }
+    assert!(sees(&app, a, b), "A's headlight lights B");
+
+    app.world_mut().entity_mut(a).insert(ShipInput { aim: Vec2::NEG_Y, ..default() });
+    app.update();
+    assert!(!sees(&app, a, b), "lights off: B is back in the dark");
+
+    // Firing exposes B, even in the shadow (it fires away from A).
+    app.world_mut().entity_mut(b).insert(ShipInput { fire: true, ..default() });
+    app.update();
+    app.update();
+    assert!(sees(&app, a, b), "firing reveals B");
+}

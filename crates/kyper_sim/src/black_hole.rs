@@ -158,7 +158,7 @@ fn pull_bodies(
     }
 }
 
-fn swallow_bodies(
+pub(crate) fn swallow_bodies(
     mut commands: Commands,
     tick: Res<SimTick>,
     config: Res<BlackHoleConfig>,

@@ -1,0 +1,193 @@
+//! Light, shadow and visibility (PLAN §7). Gameplay logic, not just rendering.
+//!
+//! - The star shines at a low elevation, so every asteroid casts a shadow whose length
+//!   follows from its height (the renderer's real shadows match this).
+//! - Ships can switch on their own lights (a small pool plus a headlight cone).
+//! - Firing, using the beam and hard thrust *expose* a ship for a moment.
+//! - Ship B is visible to ship A if B is lit (or exposed) and A has line of sight to it
+//!   (asteroids block both light and sight), or if B is within A's short-range sensor.
+
+use avian2d::prelude::*;
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::asteroid::AsteroidShape;
+use crate::input::ShipInput;
+use crate::ship::{Ship, ShipInactive};
+use crate::{SimSet, SimTick, TICK_HZ};
+
+#[derive(Resource, Reflect, Debug, Clone)]
+#[reflect(Resource)]
+pub struct LightConfig {
+    /// Angle of the star above the plane (rad). Lower = longer shadows.
+    pub star_elevation: f32,
+    /// Direction towards the star in the plane at tick 0 (rad).
+    pub star_azimuth: f32,
+    /// Star movement (rad/s). 0 = fixed; otherwise shadows sweep around the rocks.
+    pub star_rotation_speed: f32,
+    /// Radius (m) of the light pool around a ship with lights on.
+    pub ship_light_radius: f32,
+    pub headlight_range: f32,
+    /// Half opening angle (rad) of the headlight cone.
+    pub headlight_half_angle: f32,
+    /// Ships see everything within this distance (m), lit or not, through rocks.
+    pub sensor_radius: f32,
+    /// How long (ticks) firing, beam use or hard thrust keep a ship exposed.
+    pub exposure_ticks: u32,
+    /// Thrust above this (0..1) exposes a ship.
+    pub exposure_thrust: f32,
+}
+
+impl Default for LightConfig {
+    fn default() -> Self {
+        Self {
+            star_elevation: 0.35,
+            star_azimuth: 2.5,
+            star_rotation_speed: 0.0,
+            ship_light_radius: 6.0,
+            headlight_range: 28.0,
+            headlight_half_angle: 0.45,
+            sensor_radius: 8.0,
+            exposure_ticks: 64,
+            exposure_thrust: 0.8,
+        }
+    }
+}
+
+impl LightConfig {
+    /// Unit vector in the plane pointing towards the star.
+    pub fn star_direction(&self, tick: SimTick) -> Vec2 {
+        let secs = tick.0 as f32 / TICK_HZ as f32;
+        Vec2::from_angle(self.star_azimuth + self.star_rotation_speed * secs)
+    }
+
+    /// Length of the shadow an object of this height (centred on the plane) casts onto
+    /// things in the plane.
+    pub fn shadow_length(&self, height: f32) -> f32 {
+        height * 0.5 / self.star_elevation.tan()
+    }
+}
+
+/// Things subject to the visibility rule (ships, canisters). Asteroids, crystals and
+/// black holes are always visible.
+#[derive(Component, Reflect, Debug, Default, Clone)]
+#[reflect(Component)]
+pub struct Observable;
+
+/// Until when a ship is exposed by its own actions.
+#[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[reflect(Component)]
+pub struct Exposure {
+    pub until_tick: u64,
+}
+
+/// What a ship can currently see (other than itself and the always-visible world).
+#[derive(Component, Reflect, Debug, Default, Clone)]
+#[reflect(Component)]
+pub struct Sight {
+    pub visible: Vec<Entity>,
+}
+
+pub(crate) fn plugin(app: &mut App) {
+    app.register_type::<LightConfig>()
+        .register_type::<Observable>()
+        .register_type::<Exposure>()
+        .register_type::<Sight>()
+        .init_resource::<LightConfig>()
+        .add_systems(FixedUpdate, update_exposure.in_set(SimSet::Control))
+        // Last, so it sees this tick's spawns, deaths and extractions.
+        .add_systems(FixedUpdate, update_sight.in_set(SimSet::Gameplay).after(crate::black_hole::swallow_bodies));
+}
+
+fn update_exposure(
+    tick: Res<SimTick>,
+    config: Res<LightConfig>,
+    mut ships: Query<(&ShipInput, &mut Exposure), (With<Ship>, Without<ShipInactive>)>,
+) {
+    for (input, mut exposure) in &mut ships {
+        if input.fire || input.beam || input.thrust.length() > config.exposure_thrust {
+            exposure.until_tick = tick.0 + config.exposure_ticks as u64;
+        }
+    }
+}
+
+/// A switched-on ship light.
+struct ShipLight {
+    position: Vec2,
+    heading: Vec2,
+}
+
+fn update_sight(
+    tick: Res<SimTick>,
+    config: Res<LightConfig>,
+    spatial: SpatialQuery,
+    asteroids: Query<&AsteroidShape>,
+    targets: Query<(Entity, &Position, Option<&Exposure>), (With<Observable>, Without<ShipInactive>)>,
+    mut observers: Query<(Entity, &Position, &ShipInput, &Rotation, &mut Sight), With<Ship>>,
+    inactive: Query<(), With<ShipInactive>>,
+) {
+    let star = Dir2::new(config.star_direction(*tick)).unwrap_or(Dir2::X);
+    let max_shadow = config.shadow_length(AsteroidShape::MAX_HEIGHT);
+    let lights: Vec<ShipLight> = observers
+        .iter()
+        .filter(|(entity, _, input, ..)| input.lights && !inactive.contains(*entity))
+        .map(|(_, position, _, rotation, _)| ShipLight {
+            position: position.0,
+            heading: *rotation * Vec2::Y,
+        })
+        .collect();
+
+    // Whether a straight line between two points is blocked by an asteroid.
+    let blocked = |from: Vec2, to: Vec2, ignore: Entity| -> bool {
+        let offset = to - from;
+        let Ok(direction) = Dir2::new(offset) else { return false };
+        let filter = SpatialQueryFilter::from_excluded_entities([ignore]);
+        spatial
+            .cast_ray_predicate(from, direction, offset.length(), true, &filter, &|e| asteroids.contains(e))
+            .is_some()
+    };
+
+    let lit: Vec<(Entity, Vec2, bool)> = targets
+        .iter()
+        .map(|(target, position, exposure)| {
+            let p = position.0;
+            let exposed = exposure.is_some_and(|e| tick.0 < e.until_tick);
+            let filter = SpatialQueryFilter::from_excluded_entities([target]);
+            let in_shadow = spatial
+                .ray_hits(p, star, max_shadow, 8, true, &filter)
+                .iter()
+                .any(|hit| {
+                    asteroids
+                        .get(hit.entity)
+                        .is_ok_and(|shape| hit.distance <= config.shadow_length(shape.height()))
+                });
+            let by_ship_light = || {
+                lights.iter().any(|light| {
+                    let offset = p - light.position;
+                    let distance = offset.length();
+                    let in_pool = distance <= config.ship_light_radius;
+                    let in_cone = distance <= config.headlight_range
+                        && light.heading.angle_to(offset).abs() <= config.headlight_half_angle;
+                    (in_pool || in_cone) && !blocked(light.position, p, target)
+                })
+            };
+            (target, p, exposed || !in_shadow || by_ship_light())
+        })
+        .collect();
+
+    for (observer, position, _, _, mut sight) in &mut observers {
+        sight.visible.clear();
+        if inactive.contains(observer) {
+            continue;
+        }
+        for &(target, p, is_lit) in &lit {
+            if target == observer {
+                continue;
+            }
+            let distance = p.distance(position.0);
+            if distance <= config.sensor_radius || (is_lit && !blocked(position.0, p, target)) {
+                sight.visible.push(target);
+            }
+        }
+    }
+}

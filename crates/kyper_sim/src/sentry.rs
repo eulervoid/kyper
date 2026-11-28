@@ -1,6 +1,6 @@
 //! Sentries: gun emplacements welded to crystal-rich rocks (PLAN §6.6).
 //!
-//! A sentry stands on a rock's surface, welded on with a joint like a canister. Its
+//! A sentry stands on a rock's surface, welded on like a canister ([`crate::weld`]). Its
 //! searchlight sweeps back and forth across its field of fire. The searchlight is a real
 //! [`LightSource`]: whatever it reaches is lit for every observer. The sentry sees ships by
 //! the same rule as ships (PLAN §7.3). Once it sees one in range and in its field of fire,
@@ -26,6 +26,7 @@ use crate::match_loop::MatchState;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive};
 use crate::weapon::{WeaponConfig, spawn_projectile};
+use crate::weld::{Weld, WeldJoint, Welded};
 use crate::{SimSet, SimTick, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -99,13 +100,21 @@ pub enum Sentry {
     Dead,
 }
 
-/// The rock a sentry is welded to, and the weld (a `FixedJoint` entity).
+/// How a sentry is welded to its rock.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SentryMount {
-    pub asteroid: Entity,
-    pub joint: Entity,
+    pub weld: Weld,
     /// Ticks in a row the weld has been pulled harder than `SentryConfig::break_force`.
     pub strain_ticks: u32,
+}
+
+impl Welded for Sentry {
+    fn weld(&self) -> Option<&Weld> {
+        match self {
+            Sentry::Active { mount, .. } => Some(&mount.weld),
+            Sentry::Dead => None,
+        }
+    }
 }
 
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -127,8 +136,7 @@ impl MapEntities for Sentry {
     fn map_entities<M: EntityMapper>(&mut self, mapper: &mut M) {
         match self {
             Sentry::Active { mount, mode, .. } => {
-                mount.asteroid = mapper.get_mapped(mount.asteroid);
-                mount.joint = mapper.get_mapped(mount.joint);
+                mount.weld.map_entities(mapper);
                 match mode {
                     SentryMode::Tracking { target, .. } => *target = mapper.get_mapped(*target),
                     SentryMode::Sweeping { .. } => {}
@@ -177,10 +185,19 @@ pub fn spawn_sentry(
     // Stand on the surface, bottom (-Y) towards the rock.
     let position = rock_position + rock_rotation * (surface + normal * (config.half_size.y + 0.05));
     let rotation = Rot2::radians(Vec2::Y.angle_to(rock_rotation * normal));
-    // The body exists before the weld, so the joint finds it.
+    let weld = Weld::new(
+        asteroid,
+        Isometry2d::new(rock_position, rock_rotation),
+        Isometry2d::new(position, rotation),
+    );
     let sentry = commands
         .spawn((
             Name::new("Sentry"),
+            Sentry::Active {
+                mount: SentryMount { weld, strain_ticks: 0 },
+                aim: 0.0,
+                mode: SentryMode::Sweeping { turning: Turning::CounterClockwise },
+            },
             sentry_physics(config),
             Health::new(config.max_health),
             Position(position),
@@ -189,23 +206,6 @@ pub fn spawn_sentry(
                 .with_rotation(Quat::from_rotation_z(rotation.as_radians())),
         ))
         .id();
-    // Weld frame in the asteroid's space, matching the sentry's current pose.
-    let anchor = rock_rotation.inverse() * (position - rock_position);
-    let relative = Rot2::radians(rotation.as_radians() - rock_rotation.as_radians());
-    let joint = commands
-        .spawn((
-            Name::new("Sentry weld"),
-            DespawnOnExit(MatchState::Running),
-            FixedJoint::new(asteroid, sentry).with_local_frame1(Isometry2d::new(anchor, relative)),
-            JointForces::new(),
-            JointCollisionDisabled,
-        ))
-        .id();
-    commands.entity(sentry).insert(Sentry::Active {
-        mount: SentryMount { asteroid, joint, strain_ticks: 0 },
-        aim: 0.0,
-        mode: SentryMode::Sweeping { turning: Turning::CounterClockwise },
-    });
     Some(sentry)
 }
 
@@ -408,45 +408,35 @@ fn point_searchlights(
 
 /// Shot-down sentries go dead and drop off their rock.
 fn shoot_down_sentries(
-    mut commands: Commands,
     mut destroyed: MessageReader<Destroyed>,
     mut sentries: Query<&mut Sentry>,
 ) {
     for event in destroyed.read() {
         let Ok(mut sentry) = sentries.get_mut(event.entity) else { continue };
-        if let Sentry::Active { mount, .. } = *sentry {
-            kill(&mut commands, &mut sentry, mount);
+        if let Sentry::Active { .. } = *sentry {
+            *sentry = Sentry::Dead;
         }
     }
 }
 
 /// Sentries go dead when the weld is pulled too hard for too long, or when their rock is
-/// gone (broken up).
+/// gone (broken up). The joint goes with the weld ([`crate::weld`]).
 fn release_sentries(
-    mut commands: Commands,
     config: Res<SentryConfig>,
-    mut sentries: Query<&mut Sentry>,
+    mut sentries: Query<(&mut Sentry, Option<&WeldJoint>)>,
     asteroids: Query<(), With<Asteroid>>,
     joints: Query<&JointForces>,
 ) {
-    for mut sentry in &mut sentries {
+    for (mut sentry, joint) in &mut sentries {
         let Sentry::Active { mount, .. } = &mut *sentry else { continue };
-        let strained = joints
-            .get(mount.joint)
-            .is_ok_and(|forces| forces.force().length() > config.break_force);
+        let strained = joint
+            .and_then(|joint| joints.get(joint.joint()).ok())
+            .is_some_and(|forces| forces.force().length() > config.break_force);
         mount.strain_ticks = if strained { mount.strain_ticks + 1 } else { 0 };
-        let mount = *mount;
-        if mount.strain_ticks >= config.break_ticks || !asteroids.contains(mount.asteroid) {
-            kill(&mut commands, &mut sentry, mount);
+        if mount.strain_ticks >= config.break_ticks || !asteroids.contains(mount.weld.asteroid) {
+            *sentry = Sentry::Dead;
         }
     }
-}
-
-fn kill(commands: &mut Commands, sentry: &mut Sentry, mount: SentryMount) {
-    if let Ok(mut joint) = commands.get_entity(mount.joint) {
-        joint.despawn();
-    }
-    *sentry = Sentry::Dead;
 }
 
 #[cfg(test)]

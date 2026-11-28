@@ -188,7 +188,7 @@ fn empty_app() -> App {
     app.update(); // starts the match, which spawns the random field
     let field: Vec<Entity> = app
         .world_mut()
-        .query_filtered::<Entity, Or<(With<Asteroid>, With<Mine>, With<Seeker>, With<Sentry>, With<Derelict>, With<Grappler>, With<avian2d::prelude::FixedJoint>)>>()
+        .query_filtered::<Entity, Or<(With<Asteroid>, With<Mine>, With<Seeker>, With<Sentry>, With<Derelict>, With<Grappler>)>>()
         .iter(app.world())
         .collect();
     for e in field {
@@ -649,6 +649,8 @@ fn canister_extracts_and_can_be_towed_off() {
         }
     }
     assert!(released, "pulling hard should break the canister free");
+    app.update();
+    assert_eq!(weld_joints(&mut app), 0, "a loose canister has no joint");
     assert!(app.world().get::<Canister>(canister).unwrap().units >= filled.units);
 }
 
@@ -672,7 +674,7 @@ fn a_shot_does_not_knock_a_canister_loose() {
     }
     let welded = |app: &App| {
         matches!(app.world().get::<Canister>(canister).unwrap().state,
-            CanisterState::Extracting { asteroid, .. } if asteroid == rock)
+            CanisterState::Extracting { weld, .. } if weld.asteroid == rock)
     };
     assert!(welded(&app));
 
@@ -1678,6 +1680,33 @@ fn sentry_shoots_a_ship_in_its_light_not_a_dark_one_behind_a_rock() {
 
 /// The weld holds while the rock is towed (the sentry rides along and keeps working);
 /// breaking the rock kills the sentry.
+fn weld_joints(app: &mut App) -> usize {
+    app.world_mut()
+        .query::<&kyper_sim::weld::WeldJointOf>()
+        .iter(app.world())
+        .count()
+}
+
+/// Like on a network client: the state arrives first, the physics later, and the joint
+/// is then built from the replicated weld.
+#[test]
+fn weld_is_built_once_both_bodies_have_physics() {
+    use avian2d::prelude::RigidBody;
+    let mut app = empty_app();
+    let rock = spawn_test_asteroid(&mut app, Vec2::ZERO, 3.0);
+    let sentry = spawn_test_sentry(&mut app, rock, Vec2::X);
+    app.world_mut().entity_mut(sentry).remove::<RigidBody>();
+    app.update();
+    assert_eq!(weld_joints(&mut app), 0, "no joint without a body");
+    app.world_mut().entity_mut(sentry).insert(RigidBody::Dynamic);
+    app.update();
+    assert_eq!(weld_joints(&mut app), 1);
+    app.update();
+    assert_eq!(weld_joints(&mut app), 1, "one joint per weld");
+    app.world_mut().despawn(sentry);
+    assert_eq!(weld_joints(&mut app), 0, "the joint goes with its body");
+}
+
 #[test]
 fn sentry_rides_its_rock_and_dies_with_it() {
     use avian2d::prelude::ConstantLinearAcceleration;
@@ -1703,6 +1732,7 @@ fn sentry_rides_its_rock_and_dies_with_it() {
     }
     assert!(app.world().get_entity(rock).is_err(), "the rock should break");
     assert_eq!(app.world().get::<Sentry>(sentry), Some(&Sentry::Dead), "breaking its rock kills the sentry");
+    assert_eq!(weld_joints(&mut app), 0, "a dead sentry has no joint");
     assert!(app.world().get::<LightSource>(sentry).is_none(), "a dead sentry's searchlight is off");
 }
 
@@ -1715,7 +1745,7 @@ fn world_spawn_puts_sentries_on_rich_rocks() {
     let mounts: Vec<Entity> = sentries
         .iter(app.world())
         .map(|sentry| match sentry {
-            Sentry::Active { mount, .. } => mount.asteroid,
+            Sentry::Active { mount, .. } => mount.weld.asteroid,
             Sentry::Dead => panic!("sentries start working"),
         })
         .collect();

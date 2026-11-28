@@ -37,6 +37,7 @@ pub mod sentry;
 pub mod ship;
 pub mod transport;
 pub mod weapon;
+pub mod weld;
 
 pub mod prelude {
     pub use crate::SimPlugin;
@@ -195,6 +196,6 @@ impl Plugin for SimPlugin {
             arena::plugin,
             match_loop::plugin,
         ))
-        .add_plugins((item::plugin, pickup::plugin, salvage::plugin));
+        .add_plugins((item::plugin, pickup::plugin, salvage::plugin, weld::plugin));
     }
 }

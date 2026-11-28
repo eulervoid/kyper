@@ -1,0 +1,211 @@
+# Kyper — Prototype Plan
+
+A multiplayer (PvPvE) top-down physics space game in the spirit of Asteroids, with tactical and extraction-shooter elements. Built with **Bevy** and **Avian** physics.
+
+The first prototype has minimal graphics. It focuses on mechanics, physics and controls, and starts as single player to iterate on feel. The code is architected for server-authoritative networking with client-side prediction (lightyear) from day one.
+
+---
+
+## 1. Game Concept
+
+- Each player flies a ship with a **gun** and a **tractor beam** (grappling-hook style).
+- **Crystals** grow on asteroids. Players harvest them by shooting them off, by breaking asteroids apart, or by deploying an **extractor** that fills a towable **canister**.
+- Cargo is banked by flying into a **black hole** evac point. Black holes open and close during the match.
+- **Risk:** unattended canisters and dropped cargo can be stolen by other players and AI. Ships can **hide in asteroid shadows**.
+- Matches last 5–10 minutes. PvPvE: human players plus AI ships.
+
+---
+
+## 2. Technical Foundations
+
+### 2.1 Physics in 2D, rendering in 3D
+- The simulation uses **`avian2d`**. Everything happens in the XY plane.
+- Rendering uses Bevy's **3D renderer**: extruded asteroid polygons, simple ship meshes, 3D lighting. The camera sits above the plane and looks straight down.
+- Visual-only depth effects (particles, mesh height) are allowed but never affect gameplay.
+
+### 2.2 Netcode-ready architecture (rules from day one)
+- **All gameplay runs in `FixedUpdate`** at a fixed tick rate. `Update` only does presentation: rendering, visual interpolation, VFX, UI.
+- **One input component per ship.** Each ship has a per-tick action component, `ShipInput`: thrust vector, aim vector, fire, beam fire/release, reel in/out, brake, deploy. The local device, the AI and the network all write it the same way.
+- **Plugin split:**
+  - `SimPlugin` (shared): headless and deterministic-friendly. It knows nothing about cameras, gamepads or meshes.
+  - `ClientPlugin`: input, rendering, camera, audio.
+  - `ServerPlugin` (later): authority, AI, interest management.
+- **Determinism hygiene:**
+  - Seeded RNG, with the seed supplied by the match or server.
+  - No wall-clock time in the simulation.
+  - No iteration over unordered collections where the order affects the outcome.
+- **Version pinning:** choose the Bevy version that **lightyear** supports, not necessarily the newest Bevy, and the matching Avian version. Use lightyear's Avian integration when networking arrives.
+
+### 2.3 Netcode strategy (later)
+- Server-authoritative.
+- **Predicted** on each client: own ship, own projectiles, and anything the player is touching or towing.
+- **Interpolated:** everything else.
+- **Interest management:** the server only replicates entities the player can perceive (see §7). Hidden ships are never sent, so wallhacks have nothing to show. This also saves bandwidth.
+- **Main risk:** tractor-beam joints between a predicted ship and a body that was interpolated. When grabbed, the body must switch to predicted on the grabbing client. This gets prototyped early (Milestone 5).
+- **Target scale:** 16–32 players per match with prediction limited to nearby entities and interest management. Split-screen supports at most 2 local players; anything more goes over the network.
+
+### 2.4 Arena
+- A bounded arena with a soft boundary force pushing back toward the centre. No screen wrap-around.
+
+### 2.5 Libraries
+
+Checked on 2026-11-28; the full set resolves to a single Bevy 0.20.1 and a single Avian 0.8.0.
+
+| Purpose | Crate | Version | Notes |
+|---|---|---|---|
+| Engine | `bevy` | 0.20 | Lightyear 0.31 targets Bevy 0.20. |
+| Physics | `avian2d` | 0.8 | Consider the `enhanced-determinism` feature for netcode. |
+| Networking (later) | `lightyear`, `lightyear_avian2d` | 0.31 | Official avian2d integration. |
+| Input | `bevy_enhanced_input` | 0.27 | Lightyear integration via `lightyear_inputs_bei`. Input contexts for menu vs. ship. |
+| UI | Bevy UI (built-in) | – | HUD and menus. The game needs little UI. |
+| Debug / tuning | `bevy_egui`, `bevy-inspector-egui` | 0.43 / 0.38 | Live tuning of physics values. Debug only. |
+| Physics debug | Avian debug renderer | – | Colliders, joints, raycasts. |
+| RNG | `rand` + `rand_chacha` | – | One seeded generator owned by the simulation. |
+| Geometry | Own code on Bevy's math types | – | Convex polygon cutting, shadow polygons. |
+| Particles (later) | `bevy_hanabi` | 0.20 | Polish only. |
+
+Considered and rejected:
+- `leafwing-input-manager` (fine, but `bevy_enhanced_input` is the more modern design).
+- GPUI (wants to own the window and the input; no real Bevy embedding).
+- Rune (pre-release, patches wgpu and winit, no embedding path).
+
+Dev builds use Bevy's `dynamic_linking` feature.
+
+---
+
+## 3. Ship & Controls
+
+### 3.1 Flight model
+- Mostly Newtonian with **very slight linear and angular damping**. All values are tunable.
+- **Brake:** an active brake that reduces velocity relative to the world frame.
+- *Later idea:* "match velocity with target body" (Outer Wilds style).
+
+### 3.2 Control scheme: twin-stick
+
+| Action | Gamepad | Keyboard & Mouse |
+|---|---|---|
+| Thrust direction | Left stick | WASD |
+| Aim (gun & beam) | Right stick | Mouse position |
+| Fire gun | RT | Left mouse |
+| Fire / hold tractor beam | LT | Right mouse |
+| Reel in / out | RB / LB | Mouse wheel or Q / E |
+| Brake | Left stick click or B | Space |
+| Deploy extractor | A | F |
+
+The input layer is device-agnostic, for example `leafwing-input-manager`. Its output is written into `ShipInput`.
+
+### 3.3 Health & death
+- Ships have health. When a ship is destroyed, **all cargo drops** as physics pickups.
+- Prototype: respawn during the match. A match setting switches to **permadeath** (classic extraction rules: out until the next match).
+
+---
+
+## 4. Gun
+
+- Projectiles are physics bodies or fast sensors, with a small recoil impulse on the ship.
+- They damage ships and asteroids, and knock crystals loose from asteroid surfaces.
+
+---
+
+## 5. Tractor Beam
+
+- **Fire:** a raycast along the aim direction, up to a maximum range.
+- **Attach:** create a rope-style joint with a maximum length between the ship and the **exact hit point** (a local anchor) on the hit body. Asteroids, pickups, canisters and enemy ships can all be grabbed.
+- **Reel in/out:** change the joint's maximum length over time.
+- **Intuitive mass behaviour comes from momentum conservation:**
+  - Small objects get yanked toward the ship.
+  - Large asteroids barely move, so the ship swings around them (grapple and sling).
+- **Strength limit:** if the joint force goes over a threshold, the beam slips or snaps. This prevents unrealistic hauling.
+- **Release:** let go of the button, or the beam breaks if the line of sight is blocked or the beam is overloaded.
+- The beam is visible and lit, so using it gives away your position (see §7).
+
+---
+
+## 6. Asteroids, Resources & Extraction
+
+### 6.1 Asteroids
+- Procedurally generated **convex polygons**. Mass is derived from area times density.
+- **Breaking apart:**
+  - When an asteroid's health is depleted, it is cut along a line through the impact point. Cutting a convex polygon always gives two convex pieces.
+  - The pieces inherit velocity, plus a small separation impulse.
+  - Pieces below a minimum area become dust or despawn.
+- When an asteroid breaks, **all surface crystals fall off, plus a bonus from "inside"**, proportional to the asteroid's area.
+
+### 6.2 Crystals
+- They grow over time at seeded points on asteroid surfaces.
+- Shooting knocks them off as small **physics pickups** that drift with momentum.
+- A ship collects a pickup by flying over it or reeling it in with the tractor beam.
+
+### 6.3 Cargo
+- Each ship has a cargo capacity, kept as an upgradable stat for later.
+- When the ship dies, all of its cargo drops as pickups.
+
+### 6.4 Extractor & canister
+- An extractor is deployed onto an asteroid, where it attaches to the surface.
+- It slowly fills a **canister**, which is a physics object that can be towed with the tractor beam.
+- Anyone can steal an unattended or full canister. Towing is slow and conspicuous.
+- If the asteroid breaks, the extractor detaches or is destroyed.
+
+### 6.5 Black holes (evac points)
+- Several black holes **open and close on a schedule** during the match.
+- Entering an open black hole with cargo or a towed canister **banks it** and ends that player's run.
+- **Mild gravity pull** on nearby bodies, deliberately not too strong. It draws in debris and canisters and makes evac a little risky.
+
+---
+
+## 7. Light, Shadow & Visibility
+
+Visibility is **gameplay logic computed in the simulation**, not just a rendering effect.
+
+### 7.1 Light sources
+- **The star:** fixed, with an optional moving or rotating mode so shadows sweep over time.
+- **Ship lights:** each ship's own light, such as a headlight cone and/or a small radius.
+- *Later:* **light probes**, which can be deployed and shot down, using the same light system.
+
+### 7.2 Shadows
+- Each asteroid casts a 2D shadow polygon per light, computed from the hull's silhouette edges as seen from the light.
+- A point is **lit** if any light reaches it without being blocked.
+
+### 7.3 Visibility rule
+Ship B is visible to observer A if any of these holds:
+1. B is **lit** by any light **and** A has **line of sight** to B (fog of war: asteroids block vision), or
+2. B is within A's small **close-range sensor radius**.
+
+Actions that reveal you (temporarily or while active): firing, strong thrust, using the tractor beam, and your own lights.
+
+### 7.4 Rendering
+- The same shadow polygons are drawn as darkened regions, so what you see matches what the game computes.
+- Ships and objects the local player can't see are not drawn.
+- When networked, the server applies the same rule for interest management (§2.3).
+
+---
+
+## 8. AI Ships
+
+- Bots write `ShipInput` just like players do.
+- Simple behaviours: patrol, chase visible targets, flee when damaged, collect pickups, steal canisters.
+- AI uses the same visibility rules as players, so hiding works against AI too.
+
+---
+
+## 9. Milestones
+
+| # | Milestone | Contents |
+|---|---|---|
+| 1 | **Setup** | Cargo workspace, versions pinned to what lightyear supports, `SimPlugin`/`ClientPlugin` split, fixed timestep, `ShipInput`, debug tools (physics gizmos, inspector). |
+| 2 | **Flight** | Twin-stick controls (gamepad + keyboard/mouse), damping, brake, follow camera, convex asteroids of varied mass, arena bounds. Tune feel. |
+| 3 | **Gun & destruction** | Projectiles, recoil, health, respawn, asteroid splitting, debris cleanup. |
+| 4 | **Tractor beam** | Raycast, joint attach, reel in/out, strength limit, release, beam visual. Heavy tuning. |
+| 5 | **Networking test** | Minimal lightyear setup: 2 clients, predicted own ship, towing a body (predicted/interpolated handover). Confirms the main risk before building more. |
+| 6 | **Resources** | Crystal growth, knocking crystals off, pickups, cargo, drop on death, break-apart yields, extractor and canister. |
+| 7 | **Black holes** | Open/close schedule, banking, mild gravity, end of run. |
+| 8 | **Light & visibility** | Star (optionally moving), ship lights, shadow polygons, visibility rule, rendering only what the player can see. |
+| 9 | **AI ships** | Basic behaviour that respects visibility. |
+| 10 | **Match loop & multiplayer** | Match timer and scoring, respawn/permadeath setting, split-screen (max 2 local players), then full lightyear networking with interest management. |
+
+### Later / backlog
+- Match velocity with a target body.
+- Light probes (shootable).
+- Ship upgrades (cargo capacity, beam strength, etc.).
+- Better graphics, VFX, audio.
+- Larger player counts and performance profiling.

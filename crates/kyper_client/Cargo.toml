@@ -1,0 +1,24 @@
+[package]
+name = "kyper_client"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "kyper"
+path = "src/main.rs"
+
+[features]
+# Faster incremental builds during development: `cargo dev`
+dev = ["bevy/dynamic_linking"]
+
+[dependencies]
+kyper_sim.workspace = true
+bevy = { workspace = true, default-features = true }
+avian2d = { workspace = true, features = ["debug-plugin"] }
+bevy_enhanced_input.workspace = true
+bevy_egui.workspace = true
+bevy-inspector-egui.workspace = true
+
+[dev-dependencies]
+gilrs = "0.11"
+uuid = "1"

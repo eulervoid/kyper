@@ -1,0 +1,11 @@
+[package]
+name = "kyper_sim"
+description = "Headless game simulation shared by client and (later) server."
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+bevy = { workspace = true, features = ["std", "bevy_log", "bevy_state", "multi_threaded"] }
+avian2d.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true

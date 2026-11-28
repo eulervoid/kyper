@@ -1,0 +1,142 @@
+//! Minimal visuals: extruded polygons for ships and asteroids, one star light,
+//! and a reference grid so motion is readable in empty space.
+
+use bevy::{
+    asset::RenderAssetUsages,
+    mesh::{Indices, PrimitiveTopology},
+    prelude::*,
+};
+use kyper_sim::{arena::ArenaConfig, prelude::*, ship::SHIP_HULL};
+
+use crate::LocalShip;
+
+pub fn plugin(app: &mut App) {
+    app.insert_resource(ClearColor(Color::srgb(0.01, 0.01, 0.02)))
+        .insert_resource(GlobalAmbientLight {
+            brightness: 60.0,
+            ..default()
+        })
+        .add_observer(add_ship_visuals)
+        .add_observer(add_asteroid_visuals)
+        .add_systems(Startup, spawn_star)
+        .add_systems(Update, draw_reference);
+}
+
+fn spawn_star(mut commands: Commands) {
+    // Low-angle sun so asteroids cast visible shadows across the plane.
+    // (Gameplay shadows will be computed separately in the sim, see PLAN §7.)
+    commands.spawn((
+        Name::new("Star"),
+        DirectionalLight {
+            illuminance: 12_000.0,
+            shadow_maps_enabled: true,
+            ..default()
+        },
+        Transform::from_xyz(-1.0, 0.5, 0.6).looking_at(Vec3::ZERO, Vec3::Z),
+    ));
+}
+
+fn add_ship_visuals(
+    add: On<Add<Ship>>,
+    local: Query<(), With<LocalShip>>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let color = if local.contains(add.entity) {
+        Color::srgb(0.3, 0.8, 1.0)
+    } else {
+        Color::srgb(1.0, 0.4, 0.3)
+    };
+    commands.entity(add.entity).insert((
+        Mesh3d(meshes.add(extruded_polygon(&SHIP_HULL, 0.5))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: color,
+            emissive: (color.to_linear() * 0.3).into(),
+            ..default()
+        })),
+    ));
+}
+
+fn add_asteroid_visuals(
+    add: On<Add<Asteroid>>,
+    shapes: Query<&AsteroidShape>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let Ok(shape) = shapes.get(add.entity) else {
+        return;
+    };
+    // Bigger rocks are taller, so they read as more massive.
+    let radius = shape.vertices.iter().map(|v| v.length()).fold(0.0, f32::max);
+    let height = (radius * 0.8).clamp(0.4, 6.0);
+    commands.entity(add.entity).insert((
+        Mesh3d(meshes.add(extruded_polygon(&shape.vertices, height))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: Color::srgb(0.45, 0.42, 0.4),
+            perceptual_roughness: 0.95,
+            ..default()
+        })),
+    ));
+}
+
+fn draw_reference(
+    mut gizmos: Gizmos,
+    arena: Res<ArenaConfig>,
+    local: Option<Single<&Transform, With<LocalShip>>>,
+) {
+    // Faint grid around the player (snapped so it doesn't swim with the ship).
+    let spacing = 10.0;
+    let center = local
+        .map(|tf| (tf.translation.truncate() / spacing).round() * spacing)
+        .unwrap_or(Vec2::ZERO);
+    gizmos.grid(
+        Isometry3d::from_translation(center.extend(-3.0)),
+        UVec2::splat(16),
+        Vec2::splat(spacing),
+        Color::srgba(0.3, 0.4, 0.6, 0.15),
+    );
+    gizmos.circle(
+        Isometry3d::IDENTITY,
+        arena.radius,
+        Color::srgba(1.0, 0.3, 0.2, 0.6),
+    ).resolution(256);
+}
+
+/// Prism from a convex counter-clockwise polygon, centred on z = 0. Top and sides only
+/// (the bottom is never visible from the top-down camera).
+fn extruded_polygon(outline: &[Vec2], height: f32) -> Mesh {
+    let (top, bottom) = (height * 0.5, -height * 0.5);
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+
+    // Top face: triangle fan.
+    for v in outline {
+        positions.push([v.x, v.y, top]);
+        normals.push([0.0, 0.0, 1.0]);
+    }
+    for i in 1..outline.len().saturating_sub(1) as u32 {
+        indices.extend([0, i, i + 1]);
+    }
+
+    // Side walls with flat outward normals.
+    for i in 0..outline.len() {
+        let a = outline[i];
+        let b = outline[(i + 1) % outline.len()];
+        let edge = b - a;
+        let normal = Vec2::new(edge.y, -edge.x).normalize_or_zero();
+        let base = positions.len() as u32;
+        for p in [[a.x, a.y, bottom], [b.x, b.y, bottom], [b.x, b.y, top], [a.x, a.y, top]] {
+            positions.push(p);
+            normals.push([normal.x, normal.y, 0.0]);
+        }
+        indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_indices(Indices::U32(indices))
+}

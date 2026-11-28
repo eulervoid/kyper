@@ -10,7 +10,7 @@ The first prototype has minimal graphics. It focuses on mechanics, physics and c
 
 - Each player flies a ship with a **gun** and a **tractor beam** (grappling-hook style).
 - **Crystals** grow on asteroids. Players harvest them by shooting them off, by breaking asteroids apart, or by deploying an **extractor** that fills a towable **canister**.
-- Cargo is banked by calling an **evac transport**: a big ship that flies in from outside the arena, picks you up and flies out again. Others can intercept it.
+- Cargo is banked by calling an **evac transport**: a big ship that warps in along a lane you must keep clear, picks you up and flies out again. Others can block its lane or intercept it.
 - **Risk:** unattended canisters and dropped cargo can be stolen by other players and AI. Ships can **hide in asteroid shadows**.
 - Matches last 5–10 minutes. PvPvE: human players plus AI ships.
 
@@ -210,14 +210,19 @@ Implemented in `kyper_sim/src/beam.rs`. Any body with a `TractorBeam` can hold o
 Implemented in `kyper_sim/src/transport.rs`. Replaces the black holes of Milestone 7.
 
 - **Calling:** hold the beacon button for 1.5 s. Holding it exposes the ship (§7.3), and releasing early cancels. The beacon is where the ship was when the call went out.
-- **One transport per ship at a time.** While yours is on its way or waiting, you can't call another; once it leaves empty, you can. Several players can have transports out at once.
-- **Inbound:** the transport appears outside the arena, within about 60° of the beacon's direction from the centre, and flies straight to the beacon at 7 m/s. It is a kinematic body, so it shoves rocks and ships out of the way instead of steering around them.
+- **One transport per ship at a time.** While yours is warping in or waiting, you can't call another; once it leaves empty, you can. Several players can have transports out at once.
+- **Lane:** when the call goes out, the server picks a straight lane from the arena edge to the beacon, as wide as the transport (`lane_width`, 5 m), ending where the transport's nose will be. The candidates leave the beacon straight away from the arena centre (the edge point nearest the beacon) and at ±15° and ±30° from that (`lane_angles`); the one with the least debris wins. Choosing it is authoritative-only.
+- **Telegraph:** the lane is shown for 8 s (`telegraph_ticks`), filling up from the edge as the countdown runs, in the caller's evac colour. Everyone sees it, so rivals can drag rocks into it; the caller clears it by breaking rocks or towing them out. Meanwhile the transport is in hyperspace: it exists (`TransportState::WarpingIn { lane, warp_tick }`), but doesn't collide, can't be hit and isn't drawn.
+- **Clearance check at warp time:** the footprint area of the rocks, derelicts, canisters, mines and seekers overlapping the lane is summed (each body counts in full). Ships and pickups never block, so a rival can't cancel an evac just by parking in the lane.
+  - **Blocked** (over 6 m², `blocking_area`): the warp aborts and the transport never appears (`TransportState::Aborted { retry_tick }`). The caller can call again after 6 s (`abort_cooldown_ticks`).
+  - **Clear:** it warps in at the beacon in a flash. Every body still in the lane is knocked sideways out of it (12 m/s, `warp_in_knock_speed`), and ships there take 100 damage (`warp_in_damage`), the caller included: step out of your lane.
+- If the caller dies before the warp, the call is dropped.
 - **Waiting:** it waits at the beacon for 10 s. The caller docks by flying within 3 m of its hull. Docking moves the ship's cargo, plus whatever it tows (canister or crystal), aboard. The ship is out of play (`ShipInactive::Aboard`) and rides along.
 - **Departing:** the transport takes the shortest route out: straight away from the arena centre, through where it is. It steers around rocks, derelicts, canisters, mines and seekers instead of shoving them; ships don't hold it up. Every 8 ticks it plans again: it tries headings within 45° of the direct one, nearest first, and takes the first one where its hull has 1 m of clearance for 25 m ahead. If none is clear, it brakes and holds until a gap opens (HUD: "HOLDING FOR A GAP"). It turns at up to 0.6 rad/s and speeds up or brakes at 2 m/s², up to 10 m/s. It flies where its hull points and always brakes in time to stop before touching what is ahead, so a contact is only a nudge. Steering carefully makes it slow to leave, which gives rivals time to intercept. The plan (`Course::{Heading, Holding}`) is part of the replicated, predicted state. At the arena edge it warps out with a flash (a short-lived `WarpOut` entity, which the client shows). Only then is its load banked for the caller (`ShipInactive::Extracted`). Banked units count across runs, until the match ends (§10.2).
 - If the caller dies, or doesn't dock in time, the transport leaves empty.
 - **Interception:** transports are always visible and always vulnerable (800 health), but armoured while moving, holding for a gap included (they take 25% damage). Waiting at the beacon, they take full damage. Shooting one down while it departs spills its load as pickups and destroys the caller with it.
-- HUD: evac status (ready, calling, inbound, waiting, departing, holding for a gap, enemy evac). Arrows next to the ship point to every transport (orange: yours, red: someone else's).
-- Not yet: other players docking with someone else's transport, cancelling a call.
+- HUD: evac status (ready, calling, `WARP T-nS / CLEAR LANE`, `LANE BLOCKED` then `COOLDOWN T-nS`, waiting, departing, holding for a gap, enemy evac). Arrows next to the ship point to every transport (orange: yours, red: someone else's); while one is warping in, to the nearest point of its lane.
+- Not yet: other players docking with someone else's transport, cancelling a call, clipping the blocking area to the part of a body inside the lane.
 
 ### 6.6 Hazards
 Things that belong to nobody and threaten every ship. They are physics bodies the tractor beam can grab, so players can turn them against each other.
@@ -295,7 +300,7 @@ Actions that reveal you (temporarily or while active): firing, strong thrust, us
 - Goal priorities, re-evaluated every 16 ticks:
   1. Shoot down a seeker in sight that hunts the ship (§6.6): aim at the intercept point, with no handicaps, and back away from it. A hunting seeker lights itself, so a ship sees the seeker hunting it for as long as the seeker sees the ship; once it is out of sight, it has lost the ship.
   2. Engage a visible enemy within 30 m: aim at the intercept point and keep medium range. Handicaps keep them beatable: they open fire only after a reaction time (`reaction_ticks`, 1 s), fire in bursts (`burst_ticks` 0.25 s on, `burst_pause_ticks` 0.75 s off) and misjudge the intercept by up to `aim_error` (0.2 rad), re-rolled every time they think.
-  3. Evacuate once the hold is 60% full: call a transport if none is out, then meet it at the beacon.
+  3. Evacuate once the hold is 60% full: call a transport if none is out, then wait beside its lane at the beacon (out of the warp's way, within docking range) and dock. During the cooldown after a blocked lane, carry on with the goals below and call again afterwards.
   4. Collect pickups within 40 m.
   5. Salvage the nearest sealed hatch within 40 m (§6.7) while no enemy is in sight: hold still 1.5 m off the hatch, relative to the drifting hull, and hold deploy. The loot drifts out and step 4 collects it.
   6. Mine: hover off the nearest crystal-bearing rock and shoot crystals off.

@@ -1,4 +1,4 @@
-//! Debug tooling. F1: world inspector, F2: tuning (flight, weapon, asteroids), F3: physics gizmos.
+//! Debug tooling. F1: world inspector, F2: tuning (flight, weapon, beam, asteroids), F3: physics gizmos.
 
 use avian2d::prelude::*;
 use bevy::{input::common_conditions::input_toggle_active, prelude::*};
@@ -13,6 +13,8 @@ pub fn plugin(app: &mut App) {
         ResourceInspectorPlugin::<ShipConfig>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),
         ResourceInspectorPlugin::<WeaponConfig>::default()
+            .run_if(input_toggle_active(false, KeyCode::F2)),
+        ResourceInspectorPlugin::<BeamConfig>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),
         ResourceInspectorPlugin::<AsteroidFieldConfig>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),

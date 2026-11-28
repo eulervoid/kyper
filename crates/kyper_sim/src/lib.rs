@@ -10,6 +10,7 @@ use bevy::prelude::*;
 
 pub mod arena;
 pub mod asteroid;
+pub mod beam;
 pub mod geometry;
 pub mod health;
 pub mod input;
@@ -22,6 +23,7 @@ pub mod prelude {
     pub use crate::SimSet;
     pub use crate::SimTick;
     pub use crate::asteroid::{Asteroid, AsteroidShape};
+    pub use crate::beam::{BeamConfig, TractorBeam};
     pub use crate::health::Health;
     pub use crate::weapon::{Projectile, WeaponConfig};
     pub use crate::input::ShipInput;
@@ -95,6 +97,7 @@ impl Plugin for SimPlugin {
             health::plugin,
             ship::plugin,
             weapon::plugin,
+            beam::plugin,
             asteroid::plugin,
             arena::plugin,
         ));

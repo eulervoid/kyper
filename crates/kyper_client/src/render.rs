@@ -8,6 +8,8 @@ use bevy::{
 };
 use kyper_sim::{arena::ArenaConfig, prelude::*, ship::SHIP_HULL};
 
+const BEAM_Z: f32 = 0.4;
+
 use crate::LocalShip;
 
 pub fn plugin(app: &mut App) {
@@ -20,7 +22,7 @@ pub fn plugin(app: &mut App) {
         .add_observer(add_asteroid_visuals)
         .add_observer(add_projectile_visuals)
         .add_systems(Startup, (spawn_star, create_projectile_assets))
-        .add_systems(Update, (draw_reference, hide_destroyed_ships));
+        .add_systems(Update, (draw_reference, hide_destroyed_ships, draw_beams));
 }
 
 fn spawn_star(mut commands: Commands) {
@@ -70,6 +72,35 @@ fn add_projectile_visuals(
         Mesh3d(assets.mesh.clone()),
         MeshMaterial3d(assets.material.clone()),
     ));
+}
+
+/// Beam visuals use the interpolated `Transform`s so the line stays glued to the meshes.
+fn draw_beams(
+    mut gizmos: Gizmos,
+    config: Res<BeamConfig>,
+    ships: Query<(&TractorBeam, &Transform), With<Ship>>,
+    targets: Query<&Transform>,
+) {
+    for (beam, ship_tf) in &ships {
+        let from = ship_tf.translation.truncate();
+        match *beam {
+            TractorBeam::Searching { direction } => {
+                let to = from + direction.normalize_or_zero() * config.range;
+                gizmos.line(from.extend(BEAM_Z), to.extend(BEAM_Z), Color::srgba(0.4, 0.9, 1.0, 0.12));
+            }
+            TractorBeam::Attached { target, local_anchor, tension, .. } => {
+                let Ok(target_tf) = targets.get(target) else { continue };
+                let anchor = target_tf.transform_point(local_anchor.extend(0.0)).truncate();
+                // Slack: dim cyan. Taut: bright, shifting to hot white-red near the limit.
+                let slack = Color::srgba(0.3, 0.8, 1.0, 0.35);
+                let taut = Color::srgb(1.0, 0.5, 0.4);
+                let color = slack.mix(&taut, tension.clamp(0.0, 1.0));
+                gizmos.line(from.extend(BEAM_Z), anchor.extend(BEAM_Z), color);
+                gizmos.circle(Isometry3d::from_translation(anchor.extend(BEAM_Z)), 0.25, color);
+            }
+            TractorBeam::Idle | TractorBeam::Broken => {}
+        }
+    }
 }
 
 fn hide_destroyed_ships(mut ships: Query<(&mut Visibility, Has<ShipDestroyed>), With<Ship>>) {

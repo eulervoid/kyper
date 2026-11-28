@@ -4,13 +4,14 @@ use bevy::prelude::*;
 use crate::health::{Destroyed, Health};
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::rng::SimRng;
+use crate::beam::TractorBeam;
 use crate::weapon::Gun;
 use crate::{SimSet, SimTick, arena::ArenaConfig};
 
 /// A player- or AI-controlled ship. Local forward is `+Y`.
 #[derive(Component, Reflect, Debug, Default)]
 #[reflect(Component)]
-#[require(ShipInput, PreviousShipInput, Gun)]
+#[require(ShipInput, PreviousShipInput, Gun, TractorBeam)]
 pub struct Ship;
 
 /// Present while a ship is destroyed and waiting to respawn. The entity is kept (so

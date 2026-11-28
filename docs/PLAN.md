@@ -109,15 +109,17 @@ The input layer is device-agnostic, for example `leafwing-input-manager`. Its ou
 
 ## 5. Tractor Beam
 
-- **Fire:** a raycast along the aim direction, up to a maximum range.
-- **Attach:** create a rope-style joint with a maximum length between the ship and the **exact hit point** (a local anchor) on the hit body. Asteroids, pickups, canisters and enemy ships can all be grabbed.
-- **Reel in/out:** change the joint's maximum length over time.
-- **Intuitive mass behaviour comes from momentum conservation:**
-  - Small objects get yanked toward the ship.
-  - Large asteroids barely move, so the ship swings around them (grapple and sling).
-- **Strength limit:** if the joint force goes over a threshold, the beam slips or snaps. This prevents unrealistic hauling.
-- **Release:** let go of the button, or the beam breaks if the line of sight is blocked or the beam is overloaded.
-- The beam is visible and lit, so using it gives away your position (see §7).
+Implemented in `kyper_sim/src/beam.rs`.
+
+- **Fire:** hold the beam button. While nothing is caught, it latches onto the first dynamic body along the aim direction within `range`.
+- **Rope model:** a one-sided spring (it only pulls) between the ship and the exact hit point on the target. It is not an Avian joint:
+  - Equal and opposite forces act on the two bodies, so the mass behaviour comes from momentum. Small rocks get yanked in; the ship swings around big ones.
+  - Stiffness uses the pair's reduced mass, so the rope feels equally firm for any pairing.
+  - The force is capped at `max_force`. Under more load the rope stretches, and past `break_stretch` it **snaps**.
+  - All state lives in one plain component (`TractorBeam`), which makes it easy to replicate and predict.
+- **Reel in/out:** changes the rope length (`reel_speed`, clamped to `min_length` and `range`).
+- **Breaks when:** the button is released, the line of sight is blocked by another body, the rope is overstretched, the target is destroyed, or the ship dies. After a snap, the button must be released before the beam can fire again.
+- The beam is visible, so using it gives away your position (see §7).
 
 ---
 

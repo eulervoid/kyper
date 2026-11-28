@@ -57,6 +57,11 @@ struct Brake;
 #[action_output(bool)]
 struct Deploy;
 
+/// Analog value at which a button action counts as pressed. Triggers are analog and
+/// Bevy can leave a small residual value after release, so "anything above zero"
+/// (BEI's default) can make a trigger look stuck.
+const BUTTON_ACTUATION: f32 = 0.5;
+
 /// Stick deflection above which the right stick takes over aiming.
 const STICK_AIM_THRESHOLD: f32 = 0.3;
 
@@ -83,6 +88,7 @@ pub fn spawn_local_controller(commands: &mut Commands, ship: Entity, camera: Ent
                 Bindings [ {preset::axial::right_stick()} ]
                 --
                 Action::<Fire>::new()
+                ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(MouseButton::Left)
                     --
@@ -90,6 +96,7 @@ pub fn spawn_local_controller(commands: &mut Commands, ship: Entity, camera: Ent
                 ]
                 --
                 Action::<Beam>::new()
+                ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(MouseButton::Right)
                     --
@@ -97,6 +104,7 @@ pub fn spawn_local_controller(commands: &mut Commands, ship: Entity, camera: Ent
                 ]
                 --
                 Action::<ReelIn>::new()
+                ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::KeyE)
                     --
@@ -104,6 +112,7 @@ pub fn spawn_local_controller(commands: &mut Commands, ship: Entity, camera: Ent
                 ]
                 --
                 Action::<ReelOut>::new()
+                ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::KeyQ)
                     --
@@ -111,6 +120,7 @@ pub fn spawn_local_controller(commands: &mut Commands, ship: Entity, camera: Ent
                 ]
                 --
                 Action::<Brake>::new()
+                ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::Space)
                     --
@@ -120,6 +130,7 @@ pub fn spawn_local_controller(commands: &mut Commands, ship: Entity, camera: Ent
                 ]
                 --
                 Action::<Deploy>::new()
+                ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::KeyF)
                     --
@@ -135,12 +146,12 @@ pub fn spawn_local_controller(commands: &mut Commands, ship: Entity, camera: Ent
 struct ActionQueries<'w, 's> {
     thrust: Query<'w, 's, &'static Action<Thrust>>,
     aim_stick: Query<'w, 's, &'static Action<AimStick>>,
-    fire: Query<'w, 's, &'static Action<Fire>>,
-    beam: Query<'w, 's, &'static Action<Beam>>,
-    reel_in: Query<'w, 's, &'static Action<ReelIn>>,
-    reel_out: Query<'w, 's, &'static Action<ReelOut>>,
-    brake: Query<'w, 's, &'static Action<Brake>>,
-    deploy: Query<'w, 's, &'static Action<Deploy>>,
+    fire: Query<'w, 's, &'static TriggerState, With<Action<Fire>>>,
+    beam: Query<'w, 's, &'static TriggerState, With<Action<Beam>>>,
+    reel_in: Query<'w, 's, &'static TriggerState, With<Action<ReelIn>>>,
+    reel_out: Query<'w, 's, &'static TriggerState, With<Action<ReelOut>>>,
+    brake: Query<'w, 's, &'static TriggerState, With<Action<Brake>>>,
+    deploy: Query<'w, 's, &'static TriggerState, With<Action<Deploy>>>,
 }
 
 /// Value of the first action of type `A` among a controller's actions.
@@ -152,6 +163,17 @@ where
         .iter()
         .find_map(|e| q.get(e).ok().map(|a| **a))
         .unwrap_or_default()
+}
+
+/// Whether a button action of type `A` is currently firing (respects its conditions,
+/// unlike the raw value).
+fn pressed<A: InputAction>(
+    actions: &Actions<PlayerController>,
+    q: &Query<&TriggerState, With<Action<A>>>,
+) -> bool {
+    actions
+        .iter()
+        .any(|e| q.get(e).is_ok_and(|state| *state == TriggerState::Fired))
 }
 
 fn write_ship_input(
@@ -192,17 +214,17 @@ fn write_ship_input(
                 .unwrap_or(Vec2::ZERO),
         };
 
-        let reel = read(ctrl_actions, &actions.reel_in) as i32 as f32
-            - read(ctrl_actions, &actions.reel_out) as i32 as f32;
+        let reel = pressed(ctrl_actions, &actions.reel_in) as i32 as f32
+            - pressed(ctrl_actions, &actions.reel_out) as i32 as f32;
 
         let new_input = ShipInput {
             thrust: read(ctrl_actions, &actions.thrust),
             aim,
-            fire: read(ctrl_actions, &actions.fire),
-            beam: read(ctrl_actions, &actions.beam),
+            fire: pressed(ctrl_actions, &actions.fire),
+            beam: pressed(ctrl_actions, &actions.beam),
             reel,
-            brake: read(ctrl_actions, &actions.brake),
-            deploy: read(ctrl_actions, &actions.deploy),
+            brake: pressed(ctrl_actions, &actions.brake),
+            deploy: pressed(ctrl_actions, &actions.deploy),
         }
         .sanitized();
         input.set_if_neq(new_input);

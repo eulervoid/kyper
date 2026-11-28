@@ -22,6 +22,7 @@ pub mod crystal;
 pub mod explosion;
 pub mod geometry;
 pub mod health;
+pub mod impact;
 pub mod input;
 pub mod item;
 pub mod light;
@@ -44,11 +45,12 @@ pub mod prelude {
     pub use crate::ai::{AiConfig, AiGoal, AiPilot, spawn_ai_ship};
     pub use crate::asteroid::{Asteroid, AsteroidShape, AsteroidSource, Cut};
     pub use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
-    pub use crate::beam::{BeamConfig, TractorBeam};
+    pub use crate::beam::{BeamConfig, ThrownBy, TractorBeam};
     pub use crate::canister::{Canister, CanisterConfig, CanisterState};
     pub use crate::crystal::{Cargo, CrystalConfig, CrystalDeposit};
     pub use crate::explosion::{Blast, Explosion};
     pub use crate::health::{DamageFactor, Health, Shield, ShieldBroken};
+    pub use crate::impact::ImpactConfig;
     pub use crate::weapon::{Projectile, WeaponConfig};
     pub use crate::input::ShipInput;
     pub use crate::item::{Inventory, ItemConfig, ItemKind, ItemUse};
@@ -176,6 +178,7 @@ impl Plugin for SimPlugin {
         .add_plugins((
             input::plugin,
             health::plugin,
+            impact::plugin,
             ship::plugin,
             weapon::plugin,
             beam::plugin,

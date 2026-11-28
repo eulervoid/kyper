@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::ship::{Ship, ShipInactive, Turret};
-use crate::SimSet;
+use crate::{SimSet, SimTick};
 
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
@@ -35,6 +35,8 @@ pub struct BeamConfig {
     pub max_force: f32,
     /// Stretch beyond the rope length at which the beam snaps (m).
     pub break_stretch: f32,
+    /// How long (ticks) after release the ship is still credited for what its target hits.
+    pub throw_credit_ticks: u32,
 }
 
 impl Default for BeamConfig {
@@ -47,6 +49,7 @@ impl Default for BeamConfig {
             damping_ratio: 0.8,
             max_force: 150.0,
             break_stretch: 8.0,
+            throw_credit_ticks: 64 * 3,
         }
     }
 }
@@ -71,6 +74,21 @@ pub enum TractorBeam {
     },
     /// The beam snapped or its target vanished. Waits for the button to be released.
     Broken,
+}
+
+/// The ship that towed a body, until `until_tick`: while towed and for a few seconds after
+/// release, the body's impacts are credited to that ship. Not networked: every instance
+/// derives it from the (replicated) beam.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct ThrownBy {
+    pub ship: Entity,
+    pub until_tick: u64,
+}
+
+impl ThrownBy {
+    pub fn is_active(&self, tick: SimTick) -> bool {
+        tick.0 < self.until_tick
+    }
 }
 
 /// The beam target is an entity reference, which differs between server and client worlds.
@@ -99,7 +117,7 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<BeamConfig>()
         .add_systems(
             FixedUpdate,
-            (update_beam_state, apply_beam_forces)
+            (update_beam_state, apply_beam_forces, mark_thrown)
                 .chain()
                 .in_set(SimSet::Control)
                 .after(crate::ship::turn_turrets),
@@ -221,5 +239,26 @@ fn apply_beam_forces(
         ship_forces.apply_force(dir * magnitude);
         target_forces.apply_force_at_point(-dir * magnitude, anchor);
         *tension = magnitude / config.max_force;
+    }
+}
+
+/// Towed bodies remember their ship; the record expires `throw_credit_ticks` after release.
+fn mark_thrown(
+    mut commands: Commands,
+    tick: Res<SimTick>,
+    config: Res<BeamConfig>,
+    ships: Query<(Entity, &TractorBeam), With<Ship>>,
+    thrown: Query<(Entity, &ThrownBy)>,
+) {
+    for (entity, thrown_by) in &thrown {
+        if !thrown_by.is_active(*tick) {
+            commands.entity(entity).remove::<ThrownBy>();
+        }
+    }
+    for (ship, beam) in &ships {
+        if let TractorBeam::Attached { target, .. } = *beam {
+            let until_tick = tick.0 + config.throw_credit_ticks as u64;
+            commands.entity(target).try_insert(ThrownBy { ship, until_tick });
+        }
     }
 }

@@ -111,6 +111,12 @@ The input layer is device-agnostic, for example `leafwing-input-manager`. Its ou
 - **The breaking hit doesn't carry over:** the hit that empties the shield deals no hull damage, so a break is a warning, never a one-shot. It sends `ShieldBroken` and exposes the ship for 1 s (§7.3).
 - The shield never regenerates on its own: only shield charges refill it (§3.4), so every fight has a lasting cost. Respawning restores the full shield and hull.
 - Only ships have shields. Asteroids, canisters, mines and transports have plain health.
+- **Impacts** hurt everything with `Health` (`kyper_sim/src/impact.rs`). A game rule on top of the physics: a light ship's velocity change is about the same from any rock heavier than itself, so instead, on every contact the solver pushes apart, each side with `Health` takes `damage × max(0, closing speed − threshold) × √(other mass / reference mass)` (`ImpactConfig`).
+  - **Closing speed:** how fast the two bodies approach along the contact normal at the contact point, from their velocities (including spin) before the physics step (`PreStepVelocity`, required by every `RigidBody`). Not Avian's contact impulses, which overstate the real impulse about twofold, nor its `ContactPoint::normal_speed`, which contact recycling keeps stale after a hit.
+  - **Symmetric:** flying into a still rock hurts exactly as much as being hit by it at the same speed; the target's own mass doesn't matter. The square root keeps pebbles relevant and boulders survivable across the ~400× range of rock masses. The factor is capped (`max_mass_factor`), which also covers kinematic transports.
+  - **Threshold** 6 m/s: drifting rocks (up to about 3 m/s), docking and slow bumps are harmless. A 40 kg rock (about 3 m across, the reference) at 13 m/s, or flying into one at that speed, breaks a full shield; big rocks hit up to 4× as hard.
+  - The hit carries the contact point and the direction into the target, so asteroids split through the impact. Mines go off, transports take it through their armour (`DamageFactor`).
+  - The hit is credited to the other body, or to the ship that towed or just threw it (§5). A body and the ship towing it don't hurt each other, so reeling in is safe. Pickups neither deal nor take impact damage: each hit near a crystal knocks more loose, which would feed itself.
 - The client shows a shimmer around a ship whose shield takes a hit and a burst when it breaks, only for ships the local player sees, triggered from the replicated `Shield` (not the message, which a rollback re-emits).
 - When a ship is destroyed, **all cargo drops** as physics pickups.
 - `MatchSettings::death_rule`: **respawn** during the match, or **permadeath** (classic extraction rules: out until the next match, for destroyed and extracted ships alike).
@@ -148,6 +154,7 @@ Implemented in `kyper_sim/src/beam.rs`.
   - All state lives in one plain component (`TractorBeam`), which makes it easy to replicate and predict.
 - **Reel in/out:** changes the rope length (`reel_speed`, clamped to `min_length` and `range`).
 - **Breaks when:** the button is released, the line of sight is blocked by another body, the rope is overstretched, the target is destroyed, or the ship dies. After a snap, the button must be released before the beam can fire again.
+- **Throwing:** a towed body and one released less than `throw_credit_ticks` (3 s) ago carry `ThrownBy`, so its impacts (§3.3) are credited to the ship that threw it, for scoring kills by hurled rocks. Heavy rocks are slow to get going (the ship's thrust moves rock and ship together): a 40 kg rock takes about 9 s of towing to reach 13 m/s, an 18 kg one reaches 20 m/s in 7 s.
 - The beam is visible, so using it gives away your position (see §7).
 
 ---

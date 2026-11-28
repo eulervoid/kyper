@@ -2,8 +2,11 @@
 //!
 //! Usage:
 //!   kyper_net report [secs] [latency_ms]   run server + 2 scripted clients, print accuracy report
-//!   kyper_net server [secs]
-//!   kyper_net client <id> <tow|circle> [secs] [latency_ms]
+//!   kyper_net server [secs] [port]
+//!   kyper_net client <id> <tow|circle> [secs] [latency_ms] [port]
+//!
+//! `report` runs its server on a free port, so parallel runs don't collide; the others
+//! default to port 5888.
 
 use std::time::Duration;
 
@@ -39,12 +42,15 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map(String::as_str);
     let secs = |i: usize, default: f64| arg(i).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let port = |i: usize| arg(i).and_then(|s| s.parse().ok()).unwrap_or(shared::DEFAULT_SERVER_PORT);
 
     match arg(0) {
         Some("report") => spike::run_report(secs(1, 20.0), secs(2, 0.0) as u64),
         Some("server") => {
+            let port = port(2);
+            shared::ensure_port_free(port);
             let mut app = headless_app();
-            server::build_app(&mut app);
+            server::build_app(&mut app, port);
             quit_after(&mut app, secs(1, f64::INFINITY));
             app.run();
         }
@@ -53,10 +59,10 @@ fn main() {
             let script = arg(2).and_then(spike::Script::parse).expect("script: tow|circle");
             let mut app = headless_app();
             let latency_ms = secs(4, 0.0) as u64;
-            client::build_app(&mut app, client::ClientSettings { id, script, latency_ms });
+            client::build_app(&mut app, client::ClientSettings { id, script, latency_ms, server_port: port(5) });
             quit_after(&mut app, secs(3, f64::INFINITY));
             app.run();
         }
-        _ => eprintln!("usage: kyper_net report [secs] [latency_ms] | server [secs] | client <id> <tow|circle> [secs] [latency_ms]"),
+        _ => eprintln!("usage: kyper_net report [secs] [latency_ms] | server [secs] [port] | client <id> <tow|circle> [secs] [latency_ms] [port]"),
     }
 }

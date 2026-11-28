@@ -2,7 +2,7 @@ use avian2d::prelude::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::health::{Damage, Destroyed, Health};
+use crate::health::{Damage, Destroyed, Health, Shield};
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::rng::SimRng;
 use crate::beam::TractorBeam;
@@ -10,7 +10,10 @@ use crate::transport::{BeaconCharge, Banked};
 use crate::light::{Exposure, Observable, Sight};
 use crate::canister::CanisterDeployer;
 use crate::crystal::Cargo;
+use crate::item::{Inventory, ItemUse};
+use crate::salvage::Salvage;
 use crate::weapon::Gun;
+use crate::match_loop::{DeathRule, MatchState, MatchSettings};
 use crate::{SimSet, SimTick, arena::ArenaConfig};
 
 /// A player- or AI-controlled ship. Local forward is `+Y`.
@@ -19,7 +22,8 @@ use crate::{SimSet, SimTick, arena::ArenaConfig};
 /// top faces the aim.
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
-#[require(ShipInput, PreviousShipInput, Propulsion, Turret, Gun, TractorBeam, Cargo, Banked, BeaconCharge, CanisterDeployer, Observable, Exposure, Sight)]
+#[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
+#[require(ShipInput, PreviousShipInput, Propulsion, Turret, Gun, TractorBeam, Cargo, Inventory, ItemUse, Salvage, Banked, BeaconCharge, CanisterDeployer, Observable, Exposure, Sight)]
 pub struct Ship;
 
 /// The ship's turret: the last aim direction, independent of the hull. It snaps to
@@ -54,23 +58,35 @@ pub struct Propulsion {
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub enum ShipInactive {
-    Destroyed { at: Vec2, respawn_tick: u64 },
+    /// `respawn_tick` is `None` with permadeath: out until the next match.
+    Destroyed { at: Vec2, respawn_tick: Option<u64> },
     /// Docked with its transport, which is on its way out of the arena. The run ends
     /// with [`ShipInactive::Extracted`] once it leaves, or [`ShipInactive::Destroyed`] if
     /// it is shot down first.
     Aboard,
     /// Ended the run by leaving on a transport, banking `banked` units.
-    Extracted { banked: u32, respawn_tick: u64 },
+    Extracted { banked: u32, respawn_tick: Option<u64> },
 }
 
 impl ShipInactive {
-    /// When the ship starts its next run; `None` while that isn't decided yet.
+    /// When the ship starts its next run; `None` while that isn't decided yet, or if it
+    /// never does.
     pub fn respawn_tick(&self) -> Option<u64> {
         match *self {
             ShipInactive::Destroyed { respawn_tick, .. } | ShipInactive::Extracted { respawn_tick, .. } => {
-                Some(respawn_tick)
+                respawn_tick
             }
             ShipInactive::Aboard => None,
+        }
+    }
+
+    /// Out until the next match (permadeath).
+    pub fn is_out_for_good(&self) -> bool {
+        match *self {
+            ShipInactive::Destroyed { respawn_tick, .. } | ShipInactive::Extracted { respawn_tick, .. } => {
+                respawn_tick.is_none()
+            }
+            ShipInactive::Aboard => false,
         }
     }
 }
@@ -91,7 +107,9 @@ pub struct ShipConfig {
     pub max_angular_accel: f32,
     /// Braking deceleration (m/s²), applied against the current velocity.
     pub brake_accel: f32,
+    /// Hull strength ([`Health`]): small, a broken shield means a few more hits.
     pub max_health: f32,
+    pub max_shield: f32,
     pub respawn_ticks: u32,
     /// Velocity change from a single impact (m/s) that a ship absorbs without damage.
     pub impact_threshold: f32,
@@ -110,10 +128,21 @@ impl Default for ShipConfig {
             turn_damping: 36.0,
             max_angular_accel: 200.0,
             brake_accel: 12.0,
-            max_health: 100.0,
+            max_health: 25.0,
+            max_shield: 100.0,
             respawn_ticks: 192,
             impact_threshold: 6.0,
             impact_damage: 1.5,
+        }
+    }
+}
+
+impl ShipConfig {
+    /// When a ship whose run ends at `tick` comes back, if it does.
+    pub fn respawn_tick(&self, tick: u64, death_rule: DeathRule) -> Option<u64> {
+        match death_rule {
+            DeathRule::Respawn => Some(tick + self.respawn_ticks as u64),
+            DeathRule::Permadeath => None,
         }
     }
 }
@@ -153,6 +182,7 @@ pub fn spawn_ship(commands: &mut Commands, config: &ShipConfig, position: Vec2) 
             Ship,
             ship_physics(config),
             Health::new(config.max_health),
+            Shield::new(config.max_shield),
             Position(position),
             Rotation::IDENTITY,
             Transform::from_translation(position.extend(0.0)),
@@ -254,6 +284,7 @@ fn destroy_ships(
     mut destroyed: MessageReader<Destroyed>,
     tick: Res<SimTick>,
     config: Res<ShipConfig>,
+    settings: Res<MatchSettings>,
     mut ships: Query<(&Position, &mut LinearVelocity, &mut AngularVelocity), With<Ship>>,
 ) {
     for event in destroyed.read() {
@@ -264,7 +295,7 @@ fn destroy_ships(
         ang.0 = 0.0;
         commands.entity(event.entity).insert(ShipInactive::Destroyed {
             at: position.0,
-            respawn_tick: tick.0 + config.respawn_ticks as u64,
+            respawn_tick: config.respawn_tick(tick.0, settings.death_rule),
         });
     }
 }
@@ -280,6 +311,7 @@ fn respawn_ships(
         Entity,
         &ShipInactive,
         &mut Health,
+        &mut Shield,
         &mut Turret,
         &mut LinearVelocity,
         &mut AngularVelocity,
@@ -289,7 +321,7 @@ fn respawn_ships(
     if !role.is_authoritative() {
         return;
     }
-    for (entity, inactive, mut health, mut turret, mut lin, mut ang) in &mut ships {
+    for (entity, inactive, mut health, mut shield, mut turret, mut lin, mut ang) in &mut ships {
         if inactive.respawn_tick().is_none_or(|respawn_tick| tick.0 < respawn_tick) {
             continue;
         }
@@ -297,6 +329,7 @@ fn respawn_ships(
         ang.0 = 0.0;
         let spawn = find_free_spot(&mut rng, &spatial, arena.radius * 0.8, 4.0);
         health.current = health.max;
+        shield.charge = shield.max;
         *turret = Turret::default();
         // Position/Rotation are written via commands: SpatialQuery already reads them.
         commands

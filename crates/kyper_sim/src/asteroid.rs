@@ -6,17 +6,19 @@ use serde::{Deserialize, Serialize};
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
+use crate::match_loop::MatchState;
 use crate::SimSet;
 use crate::arena::ArenaConfig;
 use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
 use crate::geometry::{clip_half_plane, convex_hull, polygon_area, polygon_centroid};
 use crate::crystal::{CrystalConfig, CrystalDeposit, initial_reserve};
 use crate::health::{Destroyed, Health};
+use crate::light::Occluder;
 use crate::rng::SimRng;
 
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
-#[require(CrystalDeposit)]
+#[require(CrystalDeposit, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct Asteroid;
 
 /// What an asteroid is made of. Fragments keep the source of the asteroid they were cut
@@ -60,12 +62,10 @@ pub struct AsteroidShape {
 }
 
 impl AsteroidShape {
-    pub const MAX_HEIGHT: f32 = 6.0;
-
     /// Height of a procedural rock of the given radius. Bigger rocks are taller, so they
     /// read as more massive.
     pub fn procedural_height(radius: f32) -> f32 {
-        (radius * 0.8).clamp(0.4, Self::MAX_HEIGHT)
+        (radius * 0.8).clamp(0.4, Occluder::MAX_HEIGHT)
     }
 
     pub fn procedural(seed: u64, radius: f32) -> Self {
@@ -75,9 +75,9 @@ impl AsteroidShape {
 
     pub fn model(id: AsteroidModelId, model: &AsteroidModel, scale: f32) -> Self {
         let outline = model.outline.iter().map(|&v| v * scale).collect();
-        // Capped so the sim's shadow search range covers it; very tall models cast
+        // Capped like the occluder, so the mesh matches its shadow; very tall models cast
         // slightly short shadows.
-        let height = (model.height * scale).min(Self::MAX_HEIGHT);
+        let height = (model.height * scale).min(Occluder::MAX_HEIGHT);
         Self::uncut(AsteroidSource::Model { model: id, scale }, outline, height)
     }
 
@@ -108,6 +108,10 @@ impl AsteroidShape {
 
     pub fn area(&self) -> f32 {
         polygon_area(&self.vertices)
+    }
+
+    pub fn occluder(&self) -> Occluder {
+        Occluder::new(self.vertices.clone(), self.height)
     }
 }
 
@@ -157,8 +161,16 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<AsteroidFieldConfig>()
         .init_resource::<AsteroidFieldConfig>()
         .init_resource::<AsteroidModels>()
-        .add_systems(Startup, spawn_asteroid_field)
+        .add_observer(occlude_with_shape)
         .add_systems(FixedUpdate, split_asteroids.in_set(SimSet::Destruction));
+}
+
+/// Asteroids block light and sight with their shape. An observer rather than part of
+/// [`asteroid_bundle`], so replicated asteroids on network clients get it too.
+fn occlude_with_shape(trigger: On<Insert<AsteroidShape>>, shapes: Query<&AsteroidShape>, mut commands: Commands) {
+    if let Ok(shape) = shapes.get(trigger.entity) {
+        commands.entity(trigger.entity).insert(shape.occluder());
+    }
 }
 
 /// Convex outline of a procedural asteroid: points around a circle with jittered radius,
@@ -206,18 +218,14 @@ pub fn asteroid_physics(outline: &[Vec2], config: &AsteroidFieldConfig) -> impl 
     (RigidBody::Dynamic, collider, ColliderDensity(config.density))
 }
 
-fn spawn_asteroid_field(
+pub(crate) fn spawn_asteroid_field(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     field: Res<AsteroidFieldConfig>,
     models: Res<AsteroidModels>,
     arena: Res<ArenaConfig>,
     crystal_config: Res<CrystalConfig>,
-    role: Res<crate::SimRole>,
 ) {
-    if !role.is_authoritative() {
-        return;
-    }
     let model_ids: Vec<AsteroidModelId> = models.ids().collect();
     let mut placed: Vec<(Vec2, f32)> = Vec::new();
     let mut attempts = 0;

@@ -3,8 +3,10 @@
 //! grid so motion is readable.
 //!
 //! Lighting traces the simulation's light model (`crate::lighting`), so the shadows drawn
-//! are the shadows that hide ships. Ships and canisters the local ship can't see aren't
-//! drawn.
+//! are the shadows that hide ships. Ships, canisters, mines, seekers and sentries the local
+//! ship can't see aren't drawn.
+
+use std::f32::consts::FRAC_PI_2;
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -14,6 +16,8 @@ use bevy::{
 use kyper_sim::{arena::ArenaConfig, prelude::*};
 
 const CRYSTAL_COLOR: Color = Color::srgb(0.4, 1.0, 0.8);
+pub const SHIELD_CHARGE_COLOR: Color = Color::srgb(0.45, 0.8, 1.0);
+pub const REPAIR_KIT_COLOR: Color = Color::srgb(1.0, 0.6, 0.25);
 
 const BEAM_Z: f32 = 0.4;
 /// Height of the reference grid, just below the ships.
@@ -37,7 +41,7 @@ const HULL_OUTLINE: [Vec2; 4] = [
 ];
 
 use crate::{
-    LocalShip,
+    LocalShip, ViewedShip,
     camera::FollowCamera,
     lighting::{GlowMaterial, LightFieldTextures, LitMaterial, StarShadow},
     thruster::{Thruster, Thrusters},
@@ -65,6 +69,9 @@ pub fn plugin(app: &mut App) {
         .add_observer(add_projectile_visuals)
         .add_observer(add_pickup_visuals)
         .add_observer(add_canister_visuals)
+        .add_observer(add_mine_visuals)
+        .add_observer(add_seeker_visuals)
+        .add_observer(add_sentry_visuals)
         .add_observer(add_transport_visuals)
         .add_systems(
             Startup,
@@ -75,7 +82,7 @@ pub fn plugin(app: &mut App) {
                 spawn_nebula,
                 spawn_grid,
                 create_projectile_assets,
-                create_crystal_assets,
+                create_pickup_assets,
                 configure_pointer_gizmos,
             ),
         )
@@ -91,6 +98,9 @@ pub fn plugin(app: &mut App) {
                 draw_beams,
                 draw_crystals,
                 draw_canister_fill,
+                blink_armed_mines,
+                point_seeker_flames,
+                aim_sentries,
                 draw_transports,
                 draw_evac_pointer,
             ),
@@ -102,6 +112,13 @@ pub fn plugin(app: &mut App) {
 struct SolidMaterials {
     asteroid: Handle<LitMaterial>,
     canister: Handle<LitMaterial>,
+    mine: Handle<LitMaterial>,
+    mine_light: Handle<StandardMaterial>,
+    seeker: Handle<LitMaterial>,
+    seeker_flame: Handle<StandardMaterial>,
+    sentry: Handle<LitMaterial>,
+    sentry_head: Handle<LitMaterial>,
+    sentry_lens: Handle<StandardMaterial>,
     transport: Handle<LitMaterial>,
     local_ship: ShipMaterials,
     other_ship: ShipMaterials,
@@ -141,6 +158,28 @@ impl FromWorld for SolidMaterials {
         Self {
             asteroid: lit(world, asteroid_mesh::SURFACE_COLOR, LinearRgba::BLACK, StarShadow::SurfaceHeight),
             canister: lit(world, Color::srgb(0.75, 0.7, 0.3), LinearRgba::BLACK, StarShadow::Plane),
+            mine: lit(world, Color::srgb(0.35, 0.33, 0.32), LinearRgba::BLACK, StarShadow::Plane),
+            mine_light: world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
+                base_color: Color::WHITE,
+                emissive: LinearRgba::rgb(14.0, 1.5, 0.6),
+                unlit: true,
+                ..default()
+            }),
+            seeker: lit(world, Color::srgb(0.45, 0.2, 0.18), LinearRgba::rgb(0.08, 0.0, 0.0), StarShadow::Plane),
+            seeker_flame: world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
+                base_color: Color::WHITE,
+                emissive: LinearRgba::rgb(10.0, 3.0, 0.4),
+                unlit: true,
+                ..default()
+            }),
+            sentry: lit(world, Color::srgb(0.32, 0.3, 0.34), LinearRgba::BLACK, StarShadow::Plane),
+            sentry_head: lit(world, Color::srgb(0.6, 0.3, 0.26), LinearRgba::rgb(0.06, 0.01, 0.0), StarShadow::Plane),
+            sentry_lens: world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
+                base_color: Color::WHITE,
+                emissive: LinearRgba::rgb(12.0, 11.0, 8.0),
+                unlit: true,
+                ..default()
+            }),
             transport: lit(world, Color::srgb(0.55, 0.58, 0.62), LinearRgba::BLACK, StarShadow::Plane),
             local_ship: ship(world, LOCAL_SHIP_COLOR),
             other_ship: ship(world, OTHER_SHIP_COLOR),
@@ -149,7 +188,7 @@ impl FromWorld for SolidMaterials {
 }
 
 /// Faint, additive dust sheet just below the plane. Lit space glows softly, the
-/// asteroids' shadows (and the darkness outside ship lights) stay black, and the stars
+/// asteroids' shadows (and the darkness outside light sources) stay black, and the stars
 /// shine through.
 fn spawn_dust(
     mut commands: Commands,
@@ -275,7 +314,7 @@ fn spawn_grid(
 
 /// Keep the grid around the player, snapped to whole cells so the lines don't swim.
 fn follow_grid(
-    local: Option<Single<&Transform, (With<LocalShip>, Without<ReferenceGrid>)>>,
+    local: Option<Single<&Transform, (With<ViewedShip>, Without<ReferenceGrid>)>>,
     mut grid: Single<&mut Transform, With<ReferenceGrid>>,
 ) {
     let Some(ship) = local else { return };
@@ -400,7 +439,18 @@ fn spawn_starfield(
 
 /// Debug: draw everything regardless of what the local ship can see (F4).
 #[derive(Resource, Default)]
-struct RevealAll(bool);
+pub struct RevealAll(bool);
+
+/// Whether the viewed ship (`local`) sees `entity`: itself, anything in its sight, and
+/// everything when revealed or without a viewed ship.
+pub fn seen_locally(reveal: &RevealAll, local: Option<(Entity, &Sight)>, entity: Entity) -> bool {
+    match local {
+        _ if reveal.0 => true,
+        Some((local_ship, _)) if local_ship == entity => true,
+        Some((_, sight)) => sight.visible.contains(&entity),
+        None => true,
+    }
+}
 
 fn toggle_reveal_all(keys: Res<ButtonInput<KeyCode>>, mut reveal: ResMut<RevealAll>) {
     if keys.just_pressed(KeyCode::F4) {
@@ -409,21 +459,16 @@ fn toggle_reveal_all(keys: Res<ButtonInput<KeyCode>>, mut reveal: ResMut<RevealA
     }
 }
 
-/// Hide inactive ships, and ships/canisters the local ship can't see.
+/// Hide inactive ships, and ships, canisters, mines, seekers and sentries the local ship
+/// can't see.
 fn apply_sight(
     reveal: Res<RevealAll>,
-    local: Option<Single<(Entity, &Sight), With<LocalShip>>>,
+    local: Option<Single<(Entity, &Sight), With<ViewedShip>>>,
     mut observables: Query<(Entity, &mut Visibility, Has<ShipInactive>), With<Observable>>,
 ) {
     let local = local.map(|single| single.into_inner());
     for (entity, mut visibility, inactive) in &mut observables {
-        let seen = match local {
-            _ if reveal.0 => true,
-            Some((local_ship, _)) if local_ship == entity => true,
-            Some((_, sight)) => sight.visible.contains(&entity),
-            None => true,
-        };
-        let shown = seen && !inactive;
+        let shown = seen_locally(&reveal, local, entity) && !inactive;
         visibility.set_if_neq(if shown {
             Visibility::Inherited
         } else {
@@ -467,38 +512,68 @@ fn add_projectile_visuals(
     ));
 }
 
-#[derive(Resource)]
-struct CrystalAssets {
+struct PickupLook {
     mesh: Handle<Mesh>,
     material: Handle<StandardMaterial>,
 }
 
-fn create_crystal_assets(
+/// One look per kind of pickup: crystal chunks are gems, shield charges small glowing
+/// blue cells, repair kits small orange boxes.
+#[derive(Resource)]
+struct PickupAssets {
+    crystal: PickupLook,
+    shield_charge: PickupLook,
+    repair_kit: PickupLook,
+}
+
+fn create_pickup_assets(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    config: Res<CrystalConfig>,
+    config: Res<PickupConfig>,
 ) {
-    commands.insert_resource(CrystalAssets {
-        mesh: meshes.add(Sphere::new(config.pickup_radius).mesh().ico(1).unwrap()),
-        material: materials.add(StandardMaterial {
-            base_color: CRYSTAL_COLOR,
-            emissive: LinearRgba::rgb(1.5, 5.0, 3.5),
-            ..default()
-        }),
+    let radius = config.radius;
+    let mut glowing = |base_color: Color, emissive: LinearRgba| {
+        materials.add(StandardMaterial { base_color, emissive, ..default() })
+    };
+    commands.insert_resource(PickupAssets {
+        crystal: PickupLook {
+            mesh: meshes.add(Sphere::new(radius).mesh().ico(1).unwrap()),
+            material: glowing(CRYSTAL_COLOR, LinearRgba::rgb(1.5, 5.0, 3.5)),
+        },
+        shield_charge: PickupLook {
+            // Axis along Z, so the cell reads as a disc from above.
+            mesh: meshes.add(
+                Cylinder::new(radius, radius * 0.8)
+                    .mesh()
+                    .resolution(8)
+                    .build()
+                    .rotated_by(Quat::from_rotation_x(FRAC_PI_2)),
+            ),
+            material: glowing(SHIELD_CHARGE_COLOR, LinearRgba::rgb(1.0, 2.6, 4.0)),
+        },
+        repair_kit: PickupLook {
+            mesh: meshes.add(Cuboid::from_length(radius * 1.5)),
+            material: glowing(REPAIR_KIT_COLOR, LinearRgba::rgb(4.0, 1.6, 0.4)),
+        },
     });
 }
 
 fn add_pickup_visuals(
-    add: On<Add<CrystalPickup>>,
-    assets: Option<Res<CrystalAssets>>,
+    add: On<Add<Pickup>>,
+    assets: Option<Res<PickupAssets>>,
+    pickups: Query<&Pickup>,
     mut commands: Commands,
 ) {
-    let Some(assets) = assets else { return };
-    commands.entity(add.entity).insert((
-        Mesh3d(assets.mesh.clone()),
-        MeshMaterial3d(assets.material.clone()),
-    ));
+    let (Some(assets), Ok(pickup)) = (assets, pickups.get(add.entity)) else { return };
+    let look = match pickup {
+        Pickup::Crystals { .. } => &assets.crystal,
+        Pickup::Item(ItemKind::ShieldCharge) => &assets.shield_charge,
+        Pickup::Item(ItemKind::RepairKit) => &assets.repair_kit,
+    };
+    commands
+        .entity(add.entity)
+        .insert((Mesh3d(look.mesh.clone()), MeshMaterial3d(look.material.clone())));
 }
 
 fn add_canister_visuals(
@@ -513,6 +588,186 @@ fn add_canister_visuals(
         Mesh3d(meshes.add(Cuboid::new(size.x, size.y, 0.8))),
         MeshMaterial3d(materials.canister.clone()),
     ));
+}
+
+/// The warning light on top of a mine, lit while it is armed.
+#[derive(Component)]
+struct MineLight;
+
+/// A faceted ball with a warning light on top. Both stay hidden with the mine itself, so
+/// the light never gives away a mine the local player can't see.
+fn add_mine_visuals(
+    add: On<Add<Mine>>,
+    config: Res<MineConfig>,
+    materials: Res<SolidMaterials>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let body = meshes.add(Sphere::new(config.radius).mesh().ico(1).unwrap());
+    let light = meshes.add(Sphere::new(config.radius * 0.45).mesh().ico(1).unwrap());
+    commands.entity(add.entity).insert((Mesh3d(body), MeshMaterial3d(materials.mine.clone()))).with_child((
+        MineLight,
+        Mesh3d(light),
+        MeshMaterial3d(materials.mine_light.clone()),
+        Transform::from_xyz(0.0, 0.0, config.radius * 0.8),
+        Visibility::Hidden,
+    ));
+}
+
+/// Armed mines blink, faster as they are about to go off.
+fn blink_armed_mines(
+    tick: Res<SimTick>,
+    mines: Query<(&Mine, &Children)>,
+    mut lights: Query<&mut Visibility, With<MineLight>>,
+) {
+    for (mine, children) in &mines {
+        let on = match *mine {
+            Mine::Idle => false,
+            Mine::Armed { detonate_tick } => {
+                let period = if detonate_tick.saturating_sub(tick.0) < 16 { 4 } else { 8 };
+                tick.0 % period < period / 2
+            }
+        };
+        for &child in children {
+            if let Ok(mut visibility) = lights.get_mut(child) {
+                visibility.set_if_neq(if on { Visibility::Inherited } else { Visibility::Hidden });
+            }
+        }
+    }
+}
+
+/// The thruster flame of a seeker, shown while it hunts.
+#[derive(Component)]
+struct SeekerFlame;
+
+/// Length of a seeker's flame, relative to its radius.
+const SEEKER_FLAME_LENGTH: f32 = 3.0;
+
+/// A faceted reddish ball with a thruster flame. The flame stays hidden with the seeker
+/// itself.
+fn add_seeker_visuals(
+    add: On<Add<Seeker>>,
+    config: Res<SeekerConfig>,
+    materials: Res<SolidMaterials>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let body = meshes.add(Sphere::new(config.radius).mesh().ico(1).unwrap());
+    let flame = meshes.add(Cone { radius: config.radius * 0.75, height: config.radius * SEEKER_FLAME_LENGTH });
+    commands.entity(add.entity).insert((Mesh3d(body), MeshMaterial3d(materials.seeker.clone()))).with_child((
+        SeekerFlame,
+        Mesh3d(flame),
+        MeshMaterial3d(materials.seeker_flame.clone()),
+        Transform::default(),
+        Visibility::Hidden,
+    ));
+}
+
+/// While a seeker hunts, its flame points away from the target (where it thrusts) and
+/// flickers. The seeker body spins freely, so the flame's local transform undoes the spin.
+fn point_seeker_flames(
+    time: Res<Time>,
+    config: Res<SeekerConfig>,
+    seekers: Query<(&Seeker, &Transform, &Children), Without<SeekerFlame>>,
+    targets: Query<&Transform, Without<SeekerFlame>>,
+    mut flames: Query<(&mut Transform, &mut Visibility), With<SeekerFlame>>,
+) {
+    for (seeker, transform, children) in &seekers {
+        let towards = match *seeker {
+            Seeker::Hunting { target, .. } => targets
+                .get(target)
+                .ok()
+                .and_then(|target| (target.translation - transform.translation).truncate().try_normalize()),
+            Seeker::Drifting { .. } | Seeker::Spent => None,
+        };
+        for &child in children {
+            let Ok((mut flame, mut visibility)) = flames.get_mut(child) else { continue };
+            let Some(towards) = towards else {
+                visibility.set_if_neq(Visibility::Hidden);
+                continue;
+            };
+            visibility.set_if_neq(Visibility::Inherited);
+            let flicker = 0.85 + 0.15 * (time.elapsed_secs() * 47.0).sin();
+            let length = config.radius * SEEKER_FLAME_LENGTH;
+            let back = (-towards).extend(0.0);
+            let local = Transform {
+                // The cone tapers towards +Y, away from the body.
+                translation: back * (config.radius + length * 0.5 * flicker),
+                rotation: Quat::from_rotation_arc(Vec3::Y, back),
+                scale: Vec3::new(1.0, flicker, 1.0),
+            };
+            *flame = Transform {
+                translation: transform.rotation.inverse() * local.translation,
+                rotation: transform.rotation.inverse() * local.rotation,
+                scale: local.scale,
+            };
+        }
+    }
+}
+
+/// The turning head of a sentry: searchlight and gun.
+#[derive(Component)]
+struct SentryHead;
+
+/// The searchlight's lens, lit while the sentry works.
+#[derive(Component)]
+struct SentryLens;
+
+/// A squat base on the rock with a head on top that carries the barrel and the
+/// searchlight. All of it stays hidden with the sentry itself.
+fn add_sentry_visuals(
+    add: On<Add<Sentry>>,
+    config: Res<SentryConfig>,
+    materials: Res<SolidMaterials>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let size = config.half_size * 2.0;
+    let base = meshes.add(Cuboid::new(size.x, size.y, 0.6));
+    let head = meshes.add(Cuboid::new(0.6, 0.5, 0.35));
+    let barrel = meshes.add(Capsule3d::new(0.08, 1.0));
+    let lens = meshes.add(Cylinder::new(0.18, 0.1));
+    commands.entity(add.entity).insert((Mesh3d(base), MeshMaterial3d(materials.sentry.clone()))).with_child((
+        SentryHead,
+        Mesh3d(head),
+        MeshMaterial3d(materials.sentry_head.clone()),
+        Transform::from_xyz(0.0, 0.0, 0.45),
+        children![
+            // Capsules and cylinders are aligned with local Y, the aim.
+            (Mesh3d(barrel), MeshMaterial3d(materials.sentry_head.clone()), Transform::from_xyz(0.14, 0.6, 0.0)),
+            (
+                SentryLens,
+                Mesh3d(lens),
+                MeshMaterial3d(materials.sentry_lens.clone()),
+                Transform::from_xyz(-0.14, 0.27, 0.0),
+            ),
+        ],
+    ));
+}
+
+/// Turn sentry heads to their aim; a dead sentry's lens goes dark.
+fn aim_sentries(
+    sentries: Query<(&Sentry, &Children)>,
+    mut heads: Query<(&mut Transform, &Children), With<SentryHead>>,
+    mut lenses: Query<&mut Visibility, With<SentryLens>>,
+) {
+    for (sentry, children) in &sentries {
+        let aim = match *sentry {
+            Sentry::Active { aim, .. } => Some(aim),
+            Sentry::Dead => None,
+        };
+        for &child in children {
+            let Ok((mut transform, head_children)) = heads.get_mut(child) else { continue };
+            if let Some(aim) = aim {
+                transform.rotation = Quat::from_rotation_z(aim);
+            }
+            for &part in head_children {
+                if let Ok(mut visibility) = lenses.get_mut(part) {
+                    visibility.set_if_neq(if aim.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+                }
+            }
+        }
+    }
 }
 
 /// Surface crystals as small diamonds that grow with the amount; whole units are brighter.
@@ -606,7 +861,7 @@ fn draw_transports(
     mut gizmos: Gizmos,
     time: Res<Time>,
     config: Res<TransportConfig>,
-    local: Option<Single<Entity, With<LocalShip>>>,
+    local: Option<Single<Entity, With<ViewedShip>>>,
     transports: Query<(&Transport, &Health, &Transform)>,
 ) {
     let local = local.map(|single| *single);
@@ -663,7 +918,7 @@ const POINTER_BOTTOM_INSET: f32 = 80.0;
 /// screen: three hairlines, laid out in screen space and drawn on the play plane.
 fn draw_evac_pointer(
     mut gizmos: Gizmos<PointerGizmos>,
-    local: Option<Single<Entity, (With<LocalShip>, Without<ShipInactive>)>>,
+    local: Option<Single<Entity, (With<ViewedShip>, Without<ShipInactive>)>>,
     camera: Option<Single<(&Camera, &GlobalTransform), With<FollowCamera>>>,
     transports: Query<(&Transport, &Transform)>,
 ) {
@@ -858,7 +1113,7 @@ fn draw_reference(mut gizmos: Gizmos, arena: Res<ArenaConfig>) {
 
 /// Prism from a convex counter-clockwise polygon, centred on z = 0. Top and sides only
 /// (the bottom is never visible from the top-down camera).
-fn extruded_polygon(outline: &[Vec2], height: f32) -> Mesh {
+pub(crate) fn extruded_polygon(outline: &[Vec2], height: f32) -> Mesh {
     let (top, bottom) = (height * 0.5, -height * 0.5);
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();

@@ -14,26 +14,31 @@ use crate::protocol::PlayerId;
 use crate::shared::{self, NetSharedPlugin};
 use crate::spike;
 
-pub fn build_app(app: &mut App) {
+pub fn build_app(app: &mut App, port: u16) {
     app.add_plugins(ServerPlugins {
         tick_duration: shared::tick_duration(),
     })
     .add_plugins(NetSharedPlugin { role: SimRole::Server })
     // Replication send rate.
     .insert_resource(ReplicationMetadata::new(Duration::from_millis(50)))
-    .add_systems(Startup, start_server)
+    .add_systems(Startup, move |commands: Commands| start_server(commands, port))
     .add_observer(on_new_link)
     .add_observer(on_client_connected)
     .add_observer(replicate_predicted::<Asteroid>)
-    .add_observer(replicate_predicted::<CrystalPickup>)
+    .add_observer(replicate_predicted::<Pickup>)
     .add_observer(replicate_predicted::<Canister>)
     .add_observer(replicate_predicted::<Transport>)
+    .add_observer(replicate_predicted::<Mine>)
+    .add_observer(replicate_predicted::<Seeker>)
+    .add_observer(replicate_predicted::<Sentry>)
+    .add_observer(replicate_predicted::<Derelict>)
+    .add_observer(replicate_explosion)
     .add_systems(FixedPostUpdate, spike::log_state::<true>.after(PhysicsSystems::Last))
     .add_observer(log_death);
 }
 
-fn start_server(mut commands: Commands) {
-    let addr = SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), shared::SERVER_PORT);
+fn start_server(mut commands: Commands, port: u16) {
+    let addr = SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), port);
     let server = commands
         .spawn((
             Name::new("Server"),
@@ -98,4 +103,9 @@ fn replicate_predicted<C: Component>(trigger: On<Add<C>>, mut commands: Commands
         Replicate::to_clients(NetworkTarget::All),
         PredictionTarget::to_clients(NetworkTarget::All),
     ));
+}
+
+/// Explosions are applied by the server; clients only show them.
+fn replicate_explosion(trigger: On<Add<Explosion>>, mut commands: Commands) {
+    commands.entity(trigger.entity).insert(Replicate::to_clients(NetworkTarget::All));
 }

@@ -2,11 +2,14 @@
 //!
 //! One `PlayerController` entity per local player. It owns the input context and points
 //! at the ship it drives and the camera it looks through (needed for mouse aiming).
-//! Split-screen (max 2 local players) will add a second controller with a `GamepadDevice`.
+//! Each controller listens only to its player's [`InputDevice`]: a gamepad player
+//! ignores the keyboard and mouse, a keyboard & mouse player ignores the gamepads.
 
-use bevy::{ecs::system::SystemParam, input::mouse::AccumulatedMouseMotion, prelude::*, window::PrimaryWindow};
+use bevy::{ecs::system::SystemParam, prelude::*, window::PrimaryWindow};
 use bevy_enhanced_input::prelude::*;
 use kyper_sim::prelude::*;
+
+use crate::roster::InputDevice;
 
 #[derive(Component, Default, Clone)]
 pub struct PlayerController;
@@ -16,14 +19,6 @@ pub struct ControlledShip(pub Entity);
 
 #[derive(Component, Clone, Copy)]
 pub struct ControllerCamera(pub Entity);
-
-/// Which device aims: switches to whichever was used last.
-#[derive(Component, Default, Clone, Copy, PartialEq, Eq, Debug)]
-pub enum AimDevice {
-    #[default]
-    Mouse,
-    Stick,
-}
 
 #[derive(InputAction)]
 #[action_output(Vec2)]
@@ -62,6 +57,14 @@ struct Deploy;
 #[action_output(bool)]
 struct Beacon;
 
+#[derive(InputAction)]
+#[action_output(bool)]
+struct UseShieldCharge;
+
+#[derive(InputAction)]
+#[action_output(bool)]
+struct UseRepairKit;
+
 /// Toggles the ship lights (fires once per press).
 #[derive(InputAction)]
 #[action_output(bool)]
@@ -90,10 +93,55 @@ const STICK_AIM_THRESHOLD: f32 = 0.3;
 pub fn plugin(app: &mut App) {
     app.add_plugins(EnhancedInputPlugin)
         .add_input_context::<PlayerController>()
-        .add_systems(PreUpdate, write_ship_input.after(EnhancedInputSystems::Apply));
+        .add_systems(
+            PreUpdate,
+            (
+                keep_own_device_bindings.before(EnhancedInputSystems::Update),
+                write_ship_input.after(EnhancedInputSystems::Apply),
+            ),
+        );
 }
 
-pub fn spawn_local_controller(commands: &mut Commands, ship: Entity, camera: Entity) -> Entity {
+/// BEI component that limits a context to the device's gamepad (or none).
+pub fn gamepad_filter(device: InputDevice) -> GamepadDevice {
+    match device {
+        InputDevice::KeyboardMouse => GamepadDevice::None,
+        InputDevice::Gamepad(gamepad) => GamepadDevice::Single(gamepad),
+    }
+}
+
+/// Removes keyboard and mouse bindings from contexts that belong to a gamepad player.
+/// (BEI filters gamepads per context with `GamepadDevice`, but not the keyboard.)
+fn keep_own_device_bindings(
+    mut commands: Commands,
+    bindings: Query<(Entity, &Binding, &BindingOf), Added<Binding>>,
+    ship_actions: Query<&ActionOf<PlayerController>>,
+    menu_actions: Query<&ActionOf<crate::ui::MenuController>>,
+    devices: Query<&InputDevice>,
+) {
+    for (entity, binding, action) in &bindings {
+        let context = ship_actions
+            .get(action.0)
+            .map(|of| **of)
+            .or_else(|_| menu_actions.get(action.0).map(|of| **of));
+        let Some(device) = context.ok().and_then(|context| devices.get(context).ok()) else {
+            continue;
+        };
+        let keyboard_or_mouse = match binding {
+            Binding::Keyboard { .. }
+            | Binding::MouseButton { .. }
+            | Binding::MouseMotion { .. }
+            | Binding::MouseWheel { .. }
+            | Binding::AnyKey => true,
+            Binding::GamepadButton(_) | Binding::GamepadAxis(_) | Binding::Custom(_) | Binding::None => false,
+        };
+        if keyboard_or_mouse && *device != InputDevice::KeyboardMouse {
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
+pub fn spawn_local_controller(commands: &mut Commands, device: InputDevice, ship: Entity, camera: Entity) -> Entity {
     commands
         .spawn_scene(bsn! {
             PlayerController
@@ -167,6 +215,22 @@ pub fn spawn_local_controller(commands: &mut Commands, ship: Entity, camera: Ent
                     Binding(GamepadButton::West)
                 ]
                 --
+                Action::<UseShieldCharge>::new()
+                ~Down::new(BUTTON_ACTUATION)
+                Bindings [
+                    Binding(KeyCode::Digit1)
+                    --
+                    Binding(GamepadButton::DPadUp)
+                ]
+                --
+                Action::<UseRepairKit>::new()
+                ~Down::new(BUTTON_ACTUATION)
+                Bindings [
+                    Binding(KeyCode::Digit2)
+                    --
+                    Binding(GamepadButton::DPadDown)
+                ]
+                --
                 Action::<ToggleLights>::new()
                 ~Press::new(BUTTON_ACTUATION)
                 Bindings [
@@ -177,9 +241,10 @@ pub fn spawn_local_controller(commands: &mut Commands, ship: Entity, camera: Ent
             ]
         })
         .insert((
+            device,
+            gamepad_filter(device),
             ControlledShip(ship),
             ControllerCamera(camera),
-            AimDevice::default(),
             LightSwitch::default(),
         ))
         .id()
@@ -196,6 +261,8 @@ struct ActionQueries<'w, 's> {
     brake: Query<'w, 's, &'static TriggerState, With<Action<Brake>>>,
     deploy: Query<'w, 's, &'static TriggerState, With<Action<Deploy>>>,
     beacon: Query<'w, 's, &'static TriggerState, With<Action<Beacon>>>,
+    use_shield_charge: Query<'w, 's, &'static TriggerState, With<Action<UseShieldCharge>>>,
+    use_repair_kit: Query<'w, 's, &'static TriggerState, With<Action<UseRepairKit>>>,
     toggle_lights: Query<'w, 's, &'static TriggerState, With<Action<ToggleLights>>>,
 }
 
@@ -226,17 +293,15 @@ fn write_ship_input(
         &Actions<PlayerController>,
         &ControlledShip,
         &ControllerCamera,
-        &mut AimDevice,
+        &InputDevice,
         &mut LightSwitch,
     )>,
     actions: ActionQueries,
-    mouse_motion: Res<AccumulatedMouseMotion>,
-    mouse_buttons: Res<ButtonInput<MouseButton>>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
     cameras: Query<(&Camera, &GlobalTransform)>,
     mut ships: Query<(&mut ShipInput, &GlobalTransform)>,
 ) {
-    for (ctrl_actions, ship, camera, mut aim_device, mut lights) in &mut controllers {
+    for (ctrl_actions, ship, camera, device, mut lights) in &mut controllers {
         if pressed(ctrl_actions, &actions.toggle_lights) {
             lights.on = !lights.on;
         }
@@ -245,17 +310,11 @@ fn write_ship_input(
         };
 
         let stick = read(ctrl_actions, &actions.aim_stick);
-        if stick.length() > STICK_AIM_THRESHOLD {
-            *aim_device = AimDevice::Stick;
-        } else if mouse_motion.delta != Vec2::ZERO || mouse_buttons.get_just_pressed().next().is_some() {
-            *aim_device = AimDevice::Mouse;
-        }
-
-        let aim = match *aim_device {
-            AimDevice::Stick if stick.length() > STICK_AIM_THRESHOLD => stick,
+        let aim = match *device {
+            InputDevice::Gamepad(_) if stick.length() > STICK_AIM_THRESHOLD => stick,
             // Stick released: keep the current heading.
-            AimDevice::Stick => Vec2::ZERO,
-            AimDevice::Mouse => window
+            InputDevice::Gamepad(_) => Vec2::ZERO,
+            InputDevice::KeyboardMouse => window
                 .as_deref()
                 .and_then(|w| w.cursor_position())
                 .and_then(|cursor| cursor_on_plane(&cameras, camera.0, cursor))
@@ -265,6 +324,15 @@ fn write_ship_input(
 
         let reel = pressed(ctrl_actions, &actions.reel_in) as i32 as f32
             - pressed(ctrl_actions, &actions.reel_out) as i32 as f32;
+
+        // Both held: the shield charge wins.
+        let use_item = if pressed(ctrl_actions, &actions.use_shield_charge) {
+            Some(ItemKind::ShieldCharge)
+        } else if pressed(ctrl_actions, &actions.use_repair_kit) {
+            Some(ItemKind::RepairKit)
+        } else {
+            None
+        };
 
         let new_input = ShipInput {
             thrust: read(ctrl_actions, &actions.thrust),
@@ -276,6 +344,7 @@ fn write_ship_input(
             deploy: pressed(ctrl_actions, &actions.deploy),
             lights: lights.on,
             beacon: pressed(ctrl_actions, &actions.beacon),
+            use_item,
         }
         .sanitized();
         input.set_if_neq(new_input);

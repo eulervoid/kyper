@@ -5,15 +5,30 @@ use std::time::Duration;
 use bevy::{prelude::*, time::TimeUpdateStrategy};
 use kyper_sim::prelude::*;
 
+/// App whose match starts with the next update: no AI, a fixed seed.
 fn headless_app() -> App {
+    match_app(MatchSettings {
+        ai_count: 0,
+        seed: Some(0x6b_7970_6572),
+        ..default()
+    })
+}
+
+fn match_app(settings: MatchSettings) -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, TransformPlugin, SimPlugin::default()))
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
             1.0 / kyper_sim::TICK_HZ,
-        )));
+        )))
+        .insert_resource(settings);
     app.finish();
     app.cleanup();
+    start_match(&mut app);
     app
+}
+
+fn start_match(app: &mut App) {
+    app.world_mut().resource_mut::<NextState<MatchState>>().set(MatchState::Running);
 }
 
 #[test]
@@ -50,8 +65,11 @@ fn ship_thrusts_and_turns_headless() {
 #[test]
 fn same_seed_same_world() {
     let positions = |seed| {
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, TransformPlugin, SimPlugin { seed, ..default() }));
+        let mut app = match_app(MatchSettings {
+            ai_count: 0,
+            seed: Some(seed),
+            ..default()
+        });
         app.update();
         let mut q = app.world_mut().query_filtered::<&Transform, With<Asteroid>>();
         let mut v: Vec<_> = q.iter(app.world()).map(|t| t.translation.truncate()).collect();
@@ -62,16 +80,118 @@ fn same_seed_same_world() {
     assert_ne!(positions(1), positions(2));
 }
 
-/// App with no random asteroid field, for controlled scenarios.
+// --- Match loop ------------------------------------------------------------------------
+
+fn match_state(app: &App) -> MatchState {
+    *app.world().resource::<State<MatchState>>().get()
+}
+
+/// Positions of every ship and asteroid, in a stable order.
+fn world_snapshot(app: &mut App) -> Vec<(bool, Vec2)> {
+    let mut q = app.world_mut().query::<(&Transform, Has<Ship>, Has<Asteroid>)>();
+    let mut bodies: Vec<_> = q
+        .iter(app.world())
+        .filter(|(_, ship, asteroid)| *ship || *asteroid)
+        .map(|(tf, ship, _)| (ship, tf.translation.truncate()))
+        .collect();
+    bodies.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.x.total_cmp(&b.1.x)));
+    bodies
+}
+
+#[test]
+fn matches_with_the_same_seed_start_identically() {
+    let mut app = match_app(MatchSettings {
+        ai_count: 2,
+        seed: Some(5),
+        ..default()
+    });
+    // Play to a tick count rather than a frame count: the fixed timestep's leftover time
+    // carries over between matches, so the frame a tick lands on can shift.
+    let play = |app: &mut App| {
+        app.update();
+        while app.world().resource::<SimTick>().0 < 30 {
+            app.update();
+        }
+        assert_eq!(match_state(app), MatchState::Running);
+        (*app.world().resource::<SimTick>(), world_snapshot(app))
+    };
+    let first = play(&mut app);
+    assert_eq!(first.1.iter().filter(|(ship, _)| *ship).count(), 2, "AI ships spawn");
+
+    app.world_mut().resource_mut::<NextState<MatchState>>().set(MatchState::Idle);
+    app.update();
+    assert!(world_snapshot(&mut app).is_empty(), "match entities despawn with the match");
+    let ticks = *app.world().resource::<SimTick>();
+    app.update();
+    assert_eq!(*app.world().resource::<SimTick>(), ticks, "no ticks between matches");
+
+    start_match(&mut app);
+    assert_eq!(play(&mut app), first);
+}
+
+#[test]
+fn match_ends_when_the_time_is_up() {
+    let mut app = match_app(MatchSettings {
+        ai_count: 1,
+        duration: Duration::from_secs(1),
+        seed: Some(1),
+        ..default()
+    });
+    for _ in 0..(kyper_sim::TICK_HZ as u32 + 3) {
+        app.update();
+    }
+    assert_eq!(match_state(&app), MatchState::Idle);
+    let results = app.world().resource::<MatchResults>();
+    assert_eq!(results.seed, 1);
+    assert_eq!(results.ships.len(), 1);
+    assert_eq!(results.ships[0].name, "AI 1");
+    assert_eq!(results.ships[0].fate, ShipFate::Stranded);
+    assert!(world_snapshot(&mut app).is_empty());
+}
+
+#[test]
+fn permadeath_ends_the_match_once_every_ship_is_out() {
+    let mut app = match_app(MatchSettings {
+        ai_count: 0,
+        death_rule: DeathRule::Permadeath,
+        seed: Some(1),
+        ..default()
+    });
+    app.update();
+    let config = app.world().resource::<ShipConfig>().clone();
+    let ships: Vec<Entity> = [Vec2::new(-5.0, 0.0), Vec2::new(5.0, 0.0)]
+        .into_iter()
+        .map(|position| {
+            let mut commands = app.world_mut().commands();
+            spawn_ship(&mut commands, &config, position)
+        })
+        .collect();
+    app.world_mut().flush();
+    app.update();
+
+    destroy_ship(&mut app, ships[0]);
+    assert!(matches!(
+        app.world().get::<ShipInactive>(ships[0]),
+        Some(ShipInactive::Destroyed { respawn_tick: None, .. })
+    ));
+    assert_eq!(match_state(&app), MatchState::Running, "one ship is still in");
+
+    destroy_ship(&mut app, ships[1]);
+    assert_eq!(match_state(&app), MatchState::Idle);
+    let results = app.world().resource::<MatchResults>();
+    assert!(results.ships.iter().all(|ship| ship.fate == ShipFate::Destroyed));
+}
+
+/// App with no random asteroid field and no hazards, for controlled scenarios.
 fn empty_app() -> App {
     let mut app = headless_app();
-    app.update(); // run Startup, which spawns the random field
-    let asteroids: Vec<Entity> = app
+    app.update(); // starts the match, which spawns the random field
+    let field: Vec<Entity> = app
         .world_mut()
-        .query_filtered::<Entity, With<Asteroid>>()
+        .query_filtered::<Entity, Or<(With<Asteroid>, With<Mine>, With<Seeker>, With<Sentry>, With<Derelict>, With<avian2d::prelude::FixedJoint>)>>()
         .iter(app.world())
         .collect();
-    for e in asteroids {
+    for e in field {
         app.world_mut().despawn(e);
     }
     app
@@ -130,7 +250,6 @@ fn shooting_damages_and_splits_asteroid() {
 
 #[test]
 fn destroyed_ship_respawns() {
-    use kyper_sim::health::Damage;
     let mut app = empty_app();
     let config = app.world().resource::<ShipConfig>().clone();
     let ship = {
@@ -139,22 +258,37 @@ fn destroyed_ship_respawns() {
     };
     app.world_mut().flush();
     app.update();
-    app.world_mut().write_message(Damage {
-        target: ship,
-        amount: 1000.0,
-        point: Vec2::ZERO,
-        direction: Vec2::X,
-        source: None,
-    });
-    for _ in 0..3 {
-        app.update();
-    }
+    destroy_ship(&mut app, ship);
     assert!(app.world().get::<ShipInactive>(ship).is_some(), "ship should be destroyed");
     for _ in 0..(config.respawn_ticks + 5) {
         app.update();
     }
     assert!(app.world().get::<ShipInactive>(ship).is_none(), "ship should respawn");
     assert_eq!(app.world().get::<Health>(ship).unwrap().current, config.max_health);
+    assert_eq!(shield(&app, ship), config.max_shield);
+}
+
+fn hit(app: &mut App, target: Entity, amount: f32) {
+    app.world_mut().write_message(kyper_sim::health::Damage {
+        target,
+        amount,
+        point: Vec2::ZERO,
+        direction: Vec2::X,
+        source: None,
+    });
+}
+
+/// Two overwhelming hits in one tick: the first breaks the shield, the second the hull.
+fn destroy_ship(app: &mut App, ship: Entity) {
+    hit(app, ship, 1000.0);
+    hit(app, ship, 1000.0);
+    for _ in 0..3 {
+        app.update();
+    }
+}
+
+fn shield(app: &App, ship: Entity) -> f32 {
+    app.world().get::<Shield>(ship).unwrap().charge
 }
 
 fn spawn_test_ship(app: &mut App, position: Vec2) -> Entity {
@@ -298,6 +432,57 @@ fn beam_snaps_under_overload() {
 }
 
 #[test]
+fn shots_drain_the_shield_before_the_hull() {
+    let mut app = empty_app();
+    let shooter = spawn_test_ship(&mut app, Vec2::ZERO);
+    let target = spawn_test_ship(&mut app, Vec2::new(0.0, 10.0));
+    app.update();
+    app.world_mut().entity_mut(shooter).insert(ShipInput { fire: true, ..default() });
+    for _ in 0..64 {
+        app.update();
+    }
+    let config = ShipConfig::default();
+    let charge = shield(&app, target);
+    assert!(charge < config.max_shield, "shots should drain the shield (charge {charge})");
+    assert!(charge > 0.0, "a second of fire shouldn't break it yet");
+    assert_eq!(health(&app, target), config.max_health, "the hull is behind the shield");
+}
+
+/// The hit that breaks the shield is absorbed whole and exposes the ship; after that,
+/// the hull lasts about three gun hits.
+#[test]
+fn breaking_the_shield_is_a_warning_then_the_hull_goes_fast() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    let config = ShipConfig::default();
+    let gun_damage = WeaponConfig::default().damage;
+
+    hit(&mut app, ship, config.max_shield - 1.0);
+    app.update();
+    assert_eq!(shield(&app, ship), 1.0);
+    let tick = app.world().resource::<SimTick>().0;
+    assert!(app.world().get::<Exposure>(ship).unwrap().until_tick <= tick, "not exposed yet");
+
+    hit(&mut app, ship, 50.0);
+    app.update();
+    assert_eq!(shield(&app, ship), 0.0, "the shield breaks");
+    assert_eq!(health(&app, ship), config.max_health, "the breaking hit doesn't carry over");
+    let tick = app.world().resource::<SimTick>().0;
+    assert!(app.world().get::<Exposure>(ship).unwrap().until_tick > tick, "the break exposes the ship");
+
+    for _ in 0..2 {
+        hit(&mut app, ship, gun_damage);
+        app.update();
+    }
+    assert!(app.world().get::<ShipInactive>(ship).is_none(), "two hits on the bare hull aren't fatal");
+    hit(&mut app, ship, gun_damage);
+    app.update();
+    app.update();
+    assert!(app.world().get::<ShipInactive>(ship).is_some(), "the third hit is");
+}
+
+#[test]
 fn ramming_a_rock_hurts_but_touching_does_not() {
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
@@ -309,8 +494,7 @@ fn ramming_a_rock_hurts_but_touching_does_not() {
     for _ in 0..256 {
         app.update();
     }
-    let hp = app.world().get::<Health>(ship).unwrap().current;
-    assert_eq!(hp, 100.0, "slow contact should not hurt");
+    assert_eq!(shield(&app, ship), 100.0, "slow contact should not hurt");
 
     // Back off, then ram it fast.
     app.world_mut().entity_mut(ship).insert((
@@ -320,9 +504,9 @@ fn ramming_a_rock_hurts_but_touching_does_not() {
     for _ in 0..128 {
         app.update();
     }
-    let hp = app.world().get::<Health>(ship).map(|h| h.current).unwrap();
-    let destroyed = app.world().get::<ShipInactive>(ship).is_some();
-    assert!(destroyed || hp < 100.0, "fast impact should hurt (hp {hp})");
+    let charge = shield(&app, ship);
+    assert!(charge < 100.0, "fast impact should hurt the shield (charge {charge})");
+    assert_eq!(health(&app, ship), ShipConfig::default().max_health, "the hull is behind the shield");
 }
 
 // --- Resources -------------------------------------------------------------------------
@@ -338,8 +522,13 @@ fn set_deposit(app: &mut App, rock: Entity, slots: &[(Vec2, f32)], reserve: f32)
 }
 
 fn loose_units(app: &mut App) -> u32 {
-    let mut q = app.world_mut().query::<&CrystalPickup>();
-    q.iter(app.world()).map(|p| p.units).sum()
+    let mut q = app.world_mut().query::<&Pickup>();
+    q.iter(app.world())
+        .map(|pickup| match pickup {
+            Pickup::Crystals { units } => *units,
+            Pickup::Item(_) => 0,
+        })
+        .sum()
 }
 
 #[test]
@@ -364,7 +553,7 @@ fn shot_crystal_flies_off_and_is_collected() {
     for _ in 0..600 {
         let target = app
             .world_mut()
-            .query_filtered::<&Transform, With<CrystalPickup>>()
+            .query_filtered::<&Transform, With<Pickup>>()
             .iter(app.world())
             .next()
             .map(|tf| tf.translation.truncate());
@@ -404,21 +593,11 @@ fn breaking_an_asteroid_spills_surface_and_inside() {
 
 #[test]
 fn ship_death_drops_cargo() {
-    use kyper_sim::health::Damage;
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     app.update();
     app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 12;
-    app.world_mut().write_message(Damage {
-        target: ship,
-        amount: 1000.0,
-        point: Vec2::ZERO,
-        direction: Vec2::X,
-        source: None,
-    });
-    for _ in 0..3 {
-        app.update();
-    }
+    destroy_ship(&mut app, ship);
     assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, 0);
     assert_eq!(loose_units(&mut app), 12);
 }
@@ -482,13 +661,13 @@ fn small_arena_app() -> App {
     app
 }
 
-fn spawn_test_pickup(app: &mut App, position: Vec2, units: u32) -> Entity {
+fn spawn_test_pickup(app: &mut App, position: Vec2, pickup: Pickup) -> Entity {
     use avian2d::prelude::Position;
-    use kyper_sim::crystal::pickup_physics;
-    let config = app.world().resource::<CrystalConfig>().clone();
+    use kyper_sim::pickup::pickup_physics;
+    let config = app.world().resource::<PickupConfig>().clone();
     app.world_mut()
         .spawn((
-            CrystalPickup { units },
+            pickup,
             pickup_physics(&config),
             Position(position),
             Transform::from_translation(position.extend(0.0)),
@@ -553,7 +732,7 @@ fn holding_the_beacon_calls_one_transport_per_ship() {
 fn transport_picks_up_caller_and_banks_once_it_leaves() {
     let mut app = small_arena_app();
     let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -12.0));
-    let pickup = spawn_test_pickup(&mut app, Vec2::new(0.0, -16.0), 4);
+    let pickup = spawn_test_pickup(&mut app, Vec2::new(0.0, -16.0), Pickup::Crystals { units: 4 });
     let transport = spawn_test_transport(&mut app, ship, Vec2::new(0.0, 40.0), Vec2::ZERO);
     app.update();
     app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 7;
@@ -631,7 +810,7 @@ fn transport_leaves_empty_if_the_caller_dies() {
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     let transport = spawn_test_transport(&mut app, ship, Vec2::new(0.0, 40.0), Vec2::ZERO);
     app.update();
-    app.world_mut().entity_mut(ship).insert(ShipInactive::Destroyed { at: Vec2::ZERO, respawn_tick: u64::MAX });
+    app.world_mut().entity_mut(ship).insert(ShipInactive::Destroyed { at: Vec2::ZERO, respawn_tick: None });
     app.update();
     assert_eq!(app.world().get::<Transport>(transport).unwrap().state, TransportState::LeavingEmpty);
 }
@@ -678,6 +857,40 @@ fn asteroids_block_line_of_sight() {
     teleport(&mut app, b, Vec2::new(18.0, 0.0));
     teleport(&mut app, a, Vec2::new(-12.0, 0.0));
     assert!(!sees(&app, a, b), "the rock blocks the view");
+}
+
+/// A wreck-like body: a static box that is no asteroid but blocks light and sight.
+fn spawn_test_occluder(app: &mut App, position: Vec2) -> Entity {
+    use avian2d::prelude::{Collider, Position, RigidBody};
+    let half = Vec2::new(3.0, 4.0);
+    let outline = vec![-half, Vec2::new(half.x, -half.y), half, Vec2::new(-half.x, half.y)];
+    app.world_mut()
+        .spawn((
+            RigidBody::Static,
+            Collider::rectangle(half.x * 2.0, half.y * 2.0),
+            Occluder::new(outline, 3.2),
+            Position(position),
+            Transform::from_translation(position.extend(0.0)),
+        ))
+        .id()
+}
+
+#[test]
+fn any_occluder_casts_shadows_and_blocks_sight() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
+    spawn_test_occluder(&mut app, Vec2::new(10.0, 0.0));
+    let a = spawn_test_ship(&mut app, Vec2::new(4.0, 20.0));
+    let b = spawn_test_ship(&mut app, Vec2::new(4.0, 0.0));
+    app.update();
+    app.update();
+    assert!(!sees(&app, a, b), "B is in the occluder's shadow");
+    teleport(&mut app, b, Vec2::new(-4.0, 0.0));
+    assert!(sees(&app, a, b), "B is lit and in line of sight");
+    // B lit, on the star side; A on the far side, occluder in between.
+    teleport(&mut app, b, Vec2::new(18.0, 0.0));
+    teleport(&mut app, a, Vec2::new(-12.0, 0.0));
+    assert!(!sees(&app, a, b), "the occluder blocks the view");
 }
 
 #[test]
@@ -739,14 +952,16 @@ fn ai_mines_crystals_and_collects_them() {
 #[test]
 fn ai_attacks_visible_enemies() {
     let mut app = empty_app();
+    // A perfect shot, so the test checks engaging rather than the odds of the aim error.
+    app.world_mut().resource_mut::<AiConfig>().aim_error = 0.0;
     spawn_test_ai(&mut app, Vec2::ZERO);
     let enemy = spawn_test_ship(&mut app, Vec2::new(5.0, 18.0));
     for _ in 0..64 * 3 {
         app.update();
     }
-    let health = app.world().get::<Health>(enemy).map_or(0.0, |h| h.current);
+    let charge = shield(&app, enemy);
     let destroyed = app.world().get::<ShipInactive>(enemy).is_some();
-    assert!(destroyed || health < 100.0, "AI should shoot the enemy, health {health}");
+    assert!(destroyed || charge < 100.0, "AI should shoot the enemy, shield {charge}");
 }
 
 #[test]
@@ -783,8 +998,12 @@ fn ai_calls_a_transport_and_evacuates() {
 #[test]
 #[ignore]
 fn soak_ai_match() {
-    let mut app = headless_app();
-    app.world_mut().resource_mut::<AiConfig>().count = 4;
+    let mut app = match_app(MatchSettings {
+        ai_count: 4,
+        duration: Duration::from_secs(600),
+        seed: Some(0x6b_7970_6572),
+        ..default()
+    });
     let started = std::time::Instant::now();
     let ticks = 64 * 180;
     let mut goals: std::collections::HashMap<&'static str, u32> = Default::default();
@@ -818,7 +1037,7 @@ fn soak_ai_match() {
 /// `impact_threshold` is harmless, one above it costs at most what its speed allows.
 #[test]
 fn impact_damage_follows_the_velocity_change() {
-    let health_after_hit = |speed: f32| {
+    let shield_after_hit = |speed: f32| {
         let mut app = empty_app();
         let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -6.0));
         spawn_test_asteroid(&mut app, Vec2::new(0.0, 4.0), 4.0);
@@ -827,13 +1046,655 @@ fn impact_damage_follows_the_velocity_change() {
         for _ in 0..192 {
             app.update();
         }
-        app.world().get::<Health>(ship).unwrap().current
+        shield(&app, ship)
     };
     let config = ShipConfig::default();
-    assert_eq!(health_after_hit(4.0), 100.0, "4 m/s is below the threshold");
-    assert_eq!(health_after_hit(5.5), 100.0, "5.5 m/s is below the threshold");
+    assert_eq!(shield_after_hit(4.0), 100.0, "4 m/s is below the threshold");
+    assert_eq!(shield_after_hit(5.5), 100.0, "5.5 m/s is below the threshold");
     let speed = 10.0;
-    let lost = 100.0 - health_after_hit(speed);
+    let lost = 100.0 - shield_after_hit(speed);
     let most = (speed - config.impact_threshold) * config.impact_damage;
-    assert!(lost > 0.5 * most && lost <= most, "10 m/s should cost up to {most} HP, lost {lost}");
+    assert!(lost > 0.5 * most && lost <= most, "10 m/s should cost up to {most} shield, lost {lost}");
+}
+
+// --- Hazards -----------------------------------------------------------------------------
+
+fn spawn_test_mine(app: &mut App, position: Vec2) -> Entity {
+    let config = app.world().resource::<MineConfig>().clone();
+    app.world_mut().spawn(kyper_sim::mine::mine_bundle(&config, position)).id()
+}
+
+fn health(app: &App, entity: Entity) -> f32 {
+    app.world().get::<Health>(entity).unwrap().current
+}
+
+/// A ship flying at a mine arms it and is caught in the blast. Of two ships parked just
+/// outside the trigger radius, the one in the open is hurt and pushed away, the one
+/// behind a rock isn't; the rock takes the hit instead.
+#[test]
+fn mine_hits_the_ship_flying_in_and_rocks_give_cover() {
+    use avian2d::prelude::LinearVelocity;
+    let mut app = empty_app();
+    let mine = spawn_test_mine(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(3.5, 0.0), 1.8);
+    let careless = spawn_test_ship(&mut app, Vec2::new(-8.0, 0.0));
+    let open = spawn_test_ship(&mut app, Vec2::new(0.0, -6.0));
+    let covered = spawn_test_ship(&mut app, Vec2::new(6.5, 0.0));
+    app.update();
+    let rock_health = health(&app, rock);
+    app.world_mut().entity_mut(careless).insert(LinearVelocity(Vec2::new(4.0, 0.0)));
+
+    run_until(&mut app, 128, |app| app.world().get_entity(mine).is_err());
+    assert!(app.world().get_entity(mine).is_err(), "the mine should have gone off");
+    let open_velocity = app.world().get::<LinearVelocity>(open).unwrap().0;
+    app.update(); // damage is applied the tick after the blast
+    assert!(shield(&app, careless) < 60.0, "the ship flying in should be badly hurt: {}", shield(&app, careless));
+    assert!(shield(&app, open) < 100.0, "the ship in the open should be hurt");
+    assert!(open_velocity.y < -0.5, "the ship in the open should be pushed away: {open_velocity}");
+    assert_eq!(shield(&app, covered), 100.0, "the ship behind the rock should be unharmed");
+    let rock_now = app.world().get::<Health>(rock).map_or(0.0, |h| h.current);
+    assert!(rock_now < rock_health, "the rock should take the hit");
+}
+
+/// A mine takes its full delay to go off, and a fast ship gets clear in time.
+#[test]
+fn fast_ship_outruns_a_mine() {
+    use avian2d::prelude::LinearVelocity;
+    let mut app = empty_app();
+    let mine = spawn_test_mine(&mut app, Vec2::new(0.0, 2.5));
+    let ship = spawn_test_ship(&mut app, Vec2::new(-6.0, 0.0));
+    app.update();
+    app.world_mut().entity_mut(ship).insert(LinearVelocity(Vec2::new(25.0, 0.0)));
+    let armed = |app: &mut App| matches!(app.world().get::<Mine>(mine), Some(Mine::Armed { .. }));
+    run_until(&mut app, 32, armed);
+    assert!(armed(&mut app), "the pass should arm the mine");
+    run_until(&mut app, 128, |app| app.world().get_entity(mine).is_err());
+    app.update();
+    assert_eq!(shield(&app, ship), 100.0, "the fast ship should be out of reach");
+}
+
+/// Shooting a mine sets it off, and its blast sets off the next one.
+#[test]
+fn shot_mine_sets_off_its_neighbour() {
+    let mut app = empty_app();
+    let shot = spawn_test_mine(&mut app, Vec2::new(0.0, 15.0));
+    let neighbour = spawn_test_mine(&mut app, Vec2::new(4.5, 15.0));
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    app.world_mut().entity_mut(ship).insert(ShipInput { fire: true, ..default() });
+    run_until(&mut app, 64, |app| app.world().get_entity(shot).is_err());
+    app.world_mut().entity_mut(ship).insert(ShipInput::default());
+    assert!(app.world().get_entity(shot).is_err(), "the shot mine should go off");
+    assert_eq!(app.world().get::<Mine>(neighbour), Some(&Mine::Idle), "nothing armed the neighbour");
+    for _ in 0..4 {
+        app.update();
+    }
+    assert!(app.world().get_entity(neighbour).is_err(), "the blast should set off the neighbour");
+    assert_eq!(shield(&app, ship), 100.0, "the shooter is out of reach");
+}
+
+#[test]
+fn world_spawn_scatters_mines_clear_of_rocks() {
+    let mut app = headless_app();
+    app.update();
+    let count = app.world_mut().query::<&Mine>().iter(app.world()).count();
+    assert_eq!(count, MineConfig::default().count);
+}
+
+fn spawn_test_seeker(app: &mut App, position: Vec2) -> Entity {
+    let config = app.world().resource::<SeekerConfig>().clone();
+    app.world_mut().spawn(kyper_sim::seeker::seeker_bundle(&config, position)).id()
+}
+
+/// Star towards +X, a rock at (10, 0) shades a dark ship at (4, 0) (as in
+/// `visibility_scene`). The seeker sees the lit ship in the open, though it is further
+/// away, hunts it down and blows up on it.
+#[test]
+fn seeker_hunts_a_lit_ship_and_ignores_a_dark_one_in_shadow() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
+    spawn_test_asteroid(&mut app, Vec2::new(10.0, 0.0), 4.0);
+    let dark = spawn_test_ship(&mut app, Vec2::new(4.0, 0.0));
+    let lit = spawn_test_ship(&mut app, Vec2::new(-16.0, 16.0));
+    let seeker = spawn_test_seeker(&mut app, Vec2::new(4.0, 16.0));
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(!sees(&app, seeker, dark), "the dark ship hides in the shadow");
+    assert!(
+        matches!(app.world().get::<Seeker>(seeker), Some(Seeker::Hunting { target, .. }) if *target == lit),
+        "the seeker should hunt the lit ship: {:?}",
+        app.world().get::<Seeker>(seeker)
+    );
+    run_until(&mut app, 256, |app| app.world().get_entity(seeker).is_err());
+    assert!(app.world().get_entity(seeker).is_err(), "the seeker should reach the lit ship and explode");
+    app.update(); // damage is applied the tick after the blast
+    assert!(shield(&app, lit) < 70.0, "the lit ship should be hit: {}", shield(&app, lit));
+    assert_eq!(shield(&app, dark), 100.0, "the dark ship should be untouched");
+}
+
+/// Once its fuel is gone, a seeker stops thrusting and stays a dud.
+#[test]
+fn seeker_gives_up_when_out_of_fuel() {
+    use avian2d::prelude::LinearVelocity;
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<SeekerConfig>().fuel_ticks = 32;
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let seeker = spawn_test_seeker(&mut app, Vec2::new(0.0, 28.0));
+    app.update();
+    // Flying away, faster than the seeker gets on 0.5 s of fuel.
+    app.world_mut().entity_mut(ship).insert(LinearVelocity(Vec2::new(0.0, -10.0)));
+    let spent = |app: &mut App| app.world().get::<Seeker>(seeker) == Some(&Seeker::Spent);
+    run_until(&mut app, 64, spent);
+    assert!(spent(&mut app), "the seeker should run out of fuel: {:?}", app.world().get::<Seeker>(seeker));
+    let velocity = app.world().get::<LinearVelocity>(seeker).unwrap().0;
+    assert!(velocity.y < -3.0, "the seeker should have chased the ship: {velocity}");
+    for _ in 0..64 {
+        app.update();
+    }
+    assert!(spent(&mut app), "a spent seeker should stay spent");
+    let drift = app.world().get::<LinearVelocity>(seeker).unwrap().0;
+    assert!(drift.distance(velocity) < 0.01, "a spent seeker should not thrust: {velocity} -> {drift}");
+    assert_eq!(shield(&app, ship), 100.0, "the ship should get away");
+}
+
+/// Hiding in a rock's shadow shakes off a hunting seeker.
+#[test]
+fn hiding_in_shadow_shakes_off_a_seeker() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
+    spawn_test_asteroid(&mut app, Vec2::new(10.0, 0.0), 4.0);
+    let ship = spawn_test_ship(&mut app, Vec2::new(4.0, -8.0));
+    let seeker = spawn_test_seeker(&mut app, Vec2::new(4.0, 18.0));
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(matches!(app.world().get::<Seeker>(seeker), Some(Seeker::Hunting { .. })));
+    teleport(&mut app, ship, Vec2::new(4.0, 0.0));
+    assert!(
+        matches!(app.world().get::<Seeker>(seeker), Some(Seeker::Drifting { .. })),
+        "the seeker should lose the ship in the shadow: {:?}",
+        app.world().get::<Seeker>(seeker)
+    );
+}
+
+/// A seeker that hunts a ship behind a rock flies into the rock and explodes there; the
+/// rock takes the blast.
+#[test]
+fn seeker_explodes_on_a_rock_in_its_way() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(4.0, 0.0), 1.5);
+    // Within sensor range, so it sees the ship through the rock.
+    let seeker = spawn_test_seeker(&mut app, Vec2::new(7.5, 0.0));
+    app.update();
+    let rock_health = health(&app, rock);
+    run_until(&mut app, 128, |app| app.world().get_entity(seeker).is_err());
+    assert!(app.world().get_entity(seeker).is_err(), "the seeker should hit the rock");
+    app.update();
+    let rock_now = app.world().get::<Health>(rock).map_or(0.0, |h| h.current);
+    assert!(rock_now < rock_health, "the rock should take the blast");
+    assert_eq!(shield(&app, ship), 100.0, "the rock should shield the ship");
+}
+
+// --- Items -----------------------------------------------------------------------------
+
+fn give_items(app: &mut App, ship: Entity, kind: ItemKind, count: u32) {
+    let config = app.world().resource::<ItemConfig>().clone();
+    let mut inventory = app.world_mut().get_mut::<Inventory>(ship).unwrap();
+    for _ in 0..count {
+        assert!(inventory.add(kind, &config));
+    }
+}
+
+fn item_count(app: &App, ship: Entity, kind: ItemKind) -> u32 {
+    app.world().get::<Inventory>(ship).unwrap().count(kind)
+}
+
+fn item_use(app: &App, ship: Entity) -> ItemUse {
+    *app.world().get::<ItemUse>(ship).unwrap()
+}
+
+fn press_use(app: &mut App, ship: Entity, kind: ItemKind) {
+    app.world_mut().entity_mut(ship).insert(ShipInput { use_item: Some(kind), ..default() });
+    app.update();
+    app.world_mut().entity_mut(ship).insert(ShipInput::default());
+}
+
+fn use_ticks(app: &App) -> u32 {
+    app.world().resource::<ItemConfig>().use_ticks
+}
+
+#[test]
+fn shield_charge_refills_a_broken_shield_after_a_second() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    give_items(&mut app, ship, ItemKind::ShieldCharge, 1);
+    hit(&mut app, ship, 1000.0);
+    app.update();
+    assert_eq!(shield(&app, ship), 0.0, "the shield should be broken");
+    // Let the break's exposure run out, so only the item use exposes the ship.
+    for _ in 0..app.world().resource::<LightConfig>().exposure_ticks {
+        app.update();
+    }
+
+    press_use(&mut app, ship, ItemKind::ShieldCharge);
+    for _ in 0..use_ticks(&app) / 2 {
+        app.update();
+    }
+    assert!(matches!(item_use(&app, ship), ItemUse::Using { kind: ItemKind::ShieldCharge, .. }));
+    let tick = app.world().resource::<SimTick>().0;
+    assert!(app.world().get::<Exposure>(ship).unwrap().until_tick > tick, "using an item should expose the ship");
+    // Damage doesn't interrupt the use.
+    hit(&mut app, ship, 5.0);
+    app.update();
+    assert!(matches!(item_use(&app, ship), ItemUse::Using { .. }));
+    assert_eq!(shield(&app, ship), 0.0);
+    assert_eq!(item_count(&app, ship, ItemKind::ShieldCharge), 1, "used up only once done");
+
+    for _ in 0..use_ticks(&app) / 2 {
+        app.update();
+    }
+    assert_eq!(item_use(&app, ship), ItemUse::Idle);
+    assert_eq!(shield(&app, ship), app.world().resource::<ItemConfig>().shield_charge_amount);
+    assert_eq!(item_count(&app, ship, ItemKind::ShieldCharge), 0);
+}
+
+#[test]
+fn repair_kit_restores_the_hull() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    give_items(&mut app, ship, ItemKind::RepairKit, 1);
+    hit(&mut app, ship, 1000.0);
+    app.update();
+    hit(&mut app, ship, 20.0);
+    app.update();
+    let max = app.world().resource::<ShipConfig>().max_health;
+    assert_eq!(health(&app, ship), max - 20.0);
+
+    press_use(&mut app, ship, ItemKind::RepairKit);
+    for _ in 0..use_ticks(&app) {
+        app.update();
+    }
+    assert_eq!(health(&app, ship), max);
+    assert_eq!(shield(&app, ship), 0.0, "a kit repairs the hull only");
+    assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 0);
+}
+
+#[test]
+fn using_an_item_that_cannot_help_costs_nothing() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    give_items(&mut app, ship, ItemKind::ShieldCharge, 1);
+    give_items(&mut app, ship, ItemKind::RepairKit, 1);
+    for kind in ItemKind::ALL {
+        press_use(&mut app, ship, kind);
+        assert_eq!(item_use(&app, ship), ItemUse::Idle);
+    }
+    for _ in 0..use_ticks(&app) {
+        app.update();
+    }
+    for kind in ItemKind::ALL {
+        assert_eq!(item_count(&app, ship, kind), 1);
+    }
+}
+
+#[test]
+fn full_inventory_leaves_the_pickup() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    give_items(&mut app, ship, ItemKind::ShieldCharge, 2);
+    let charge = spawn_test_pickup(&mut app, Vec2::new(1.0, 0.0), Pickup::Item(ItemKind::ShieldCharge));
+    let kit = spawn_test_pickup(&mut app, Vec2::new(-1.0, 0.0), Pickup::Item(ItemKind::RepairKit));
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(app.world().get_entity(charge).is_ok(), "no room: the charge should stay");
+    assert!(app.world().get_entity(kit).is_err(), "the kit should be collected");
+    assert_eq!(item_count(&app, ship, ItemKind::ShieldCharge), 2);
+    assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 1);
+}
+
+#[test]
+fn ship_death_drops_items() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    give_items(&mut app, ship, ItemKind::ShieldCharge, 2);
+    give_items(&mut app, ship, ItemKind::RepairKit, 1);
+    destroy_ship(&mut app, ship);
+    for kind in ItemKind::ALL {
+        assert_eq!(item_count(&app, ship, kind), 0);
+    }
+    let mut dropped: Vec<ItemKind> = app
+        .world_mut()
+        .query::<&Pickup>()
+        .iter(app.world())
+        .filter_map(|pickup| match pickup {
+            Pickup::Item(kind) => Some(*kind),
+            Pickup::Crystals { .. } => None,
+        })
+        .collect();
+    dropped.sort_by_key(|kind| *kind as u8);
+    assert_eq!(dropped, [ItemKind::ShieldCharge, ItemKind::ShieldCharge, ItemKind::RepairKit]);
+}
+
+// --- Sentries --------------------------------------------------------------------------
+
+fn spawn_test_sentry(app: &mut App, rock: Entity, direction: Vec2) -> Entity {
+    use avian2d::prelude::{Position, Rotation};
+    let config = app.world().resource::<SentryConfig>().clone();
+    let rock_position = app.world().get::<Position>(rock).unwrap().0;
+    let rock_rotation = Rot2::from(*app.world().get::<Rotation>(rock).unwrap());
+    let outline = app.world().get::<AsteroidShape>(rock).unwrap().vertices.clone();
+    let sentry = {
+        let mut commands = app.world_mut().commands();
+        kyper_sim::sentry::spawn_sentry(&mut commands, &config, rock, rock_position, rock_rotation, &outline, direction)
+    };
+    app.world_mut().flush();
+    sentry.expect("the rock should have a surface in that direction")
+}
+
+fn sentry_target(app: &App, sentry: Entity) -> Option<Entity> {
+    match app.world().get::<Sentry>(sentry)? {
+        Sentry::Active { mode: SentryMode::Tracking { target, .. }, .. } => Some(*target),
+        Sentry::Active { mode: SentryMode::Sweeping { .. }, .. } | Sentry::Dead => None,
+    }
+}
+
+/// Star towards +X. The sentry stands on top of a rock at the origin and faces +Y. One ship
+/// waits in a rock's star shadow, in the open from the sentry: dark until the sweeping
+/// searchlight finds it. Another, in the open, is hidden from the sentry behind a rock. An
+/// observer out of the sentry's range sees the first ship once the searchlight holds it.
+#[test]
+fn sentry_shoots_a_ship_in_its_light_not_a_dark_one_behind_a_rock() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
+    let mount = spawn_test_asteroid(&mut app, Vec2::ZERO, 4.0);
+    spawn_test_asteroid(&mut app, Vec2::new(16.0, 14.0), 4.0);
+    spawn_test_asteroid(&mut app, Vec2::new(-8.0, 16.0), 3.0);
+    let sentry = spawn_test_sentry(&mut app, mount, Vec2::Y);
+    // Clockwise of the sentry's aim: the sweep starts the other way.
+    let in_shadow = spawn_test_ship(&mut app, Vec2::new(10.0, 14.0));
+    let behind_rock = spawn_test_ship(&mut app, Vec2::new(-12.0, 24.0));
+    let observer = spawn_test_ship(&mut app, Vec2::new(-4.0, 40.0));
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(!sees(&app, observer, in_shadow), "the ship starts in the dark");
+    assert!(!sees(&app, sentry, in_shadow) && !sees(&app, sentry, behind_rock));
+
+    run_until(&mut app, 512, |app| sentry_target(app, sentry).is_some());
+    assert_eq!(sentry_target(&app, sentry), Some(in_shadow), "the searchlight should find the ship in the shadow");
+    app.update();
+    assert!(sees(&app, observer, in_shadow), "the searchlight lights the ship for everyone");
+    assert_eq!(shield(&app, in_shadow), 100.0, "no shot before the lock-on delay");
+
+    run_until(&mut app, 256, |app| shield(app, in_shadow) < 100.0);
+    assert!(shield(&app, in_shadow) < 100.0, "the sentry should hit the ship in its light");
+    assert_eq!(shield(&app, behind_rock), 100.0, "the ship behind the rock should be untouched");
+    assert!(!sees(&app, sentry, behind_rock));
+}
+
+/// The weld holds while the rock is towed (the sentry rides along and keeps working);
+/// breaking the rock kills the sentry.
+#[test]
+fn sentry_rides_its_rock_and_dies_with_it() {
+    use avian2d::prelude::ConstantLinearAcceleration;
+    let mut app = empty_app();
+    let rock = spawn_test_asteroid(&mut app, Vec2::ZERO, 3.0);
+    let sentry = spawn_test_sentry(&mut app, rock, Vec2::X);
+    app.update();
+    assert!(app.world().get::<LightSource>(sentry).is_some(), "a working searchlight is a light");
+    let offset = pos(&app, sentry) - pos(&app, rock);
+    // About as hard as a beam tows a rock this size.
+    app.world_mut().entity_mut(rock).insert(ConstantLinearAcceleration(Vec2::new(0.0, 6.0)));
+    for _ in 0..64 {
+        app.update();
+    }
+    assert!(pos(&app, rock).y > 2.0, "the rock should be towed");
+    let distance = (pos(&app, sentry) - pos(&app, rock)).length();
+    assert!((distance - offset.length()).abs() < 0.1, "the sentry should stay on its rock: {offset} -> {distance}");
+    assert!(matches!(app.world().get::<Sentry>(sentry), Some(Sentry::Active { .. })));
+
+    hit(&mut app, rock, 10_000.0);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(app.world().get_entity(rock).is_err(), "the rock should break");
+    assert_eq!(app.world().get::<Sentry>(sentry), Some(&Sentry::Dead), "breaking its rock kills the sentry");
+    assert!(app.world().get::<LightSource>(sentry).is_none(), "a dead sentry's searchlight is off");
+}
+
+#[test]
+fn world_spawn_puts_sentries_on_rich_rocks() {
+    let mut app = headless_app();
+    app.update();
+    let config = SentryConfig::default();
+    let mut sentries = app.world_mut().query::<&Sentry>();
+    let mounts: Vec<Entity> = sentries
+        .iter(app.world())
+        .map(|sentry| match sentry {
+            Sentry::Active { mount, .. } => mount.asteroid,
+            Sentry::Dead => panic!("sentries start working"),
+        })
+        .collect();
+    assert!(!mounts.is_empty(), "the field should have rich rocks");
+    assert!(mounts.len() <= config.count);
+    for rock in mounts {
+        let reserve = app.world().get::<CrystalDeposit>(rock).unwrap().reserve;
+        assert!(reserve >= config.min_reserve, "a sentry on a poor rock: {reserve}");
+    }
+}
+
+/// The jolt of a hit doesn't snap the weld, so shots wear the sentry down; a steady pull
+/// with the beam tears it off.
+#[test]
+fn sentry_is_shot_down_or_pulled_off() {
+    let mut app = empty_app();
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
+    let shot = spawn_test_sentry(&mut app, rock, Vec2::NEG_Y);
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    let aim = pos(&app, shot);
+    app.world_mut().entity_mut(ship).insert(ShipInput { fire: true, aim, ..default() });
+    let dead = |app: &mut App, sentry| app.world().get::<Sentry>(sentry) == Some(&Sentry::Dead);
+    run_until(&mut app, 128, |app| dead(app, shot));
+    assert!(dead(&mut app, shot), "shots should take the sentry down");
+    assert!(health(&app, shot) <= 0.0, "the shots, not the weld, should end it");
+
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(30.0, 0.0), 3.0);
+    let pulled = spawn_test_sentry(&mut app, rock, Vec2::NEG_X);
+    teleport(&mut app, ship, Vec2::new(18.0, 0.0));
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        beam: true,
+        reel: 1.0,
+        thrust: Vec2::NEG_X,
+        aim: Vec2::X,
+        ..default()
+    });
+    run_until(&mut app, 400, |app| dead(app, pulled));
+    assert!(dead(&mut app, pulled), "pulling hard should tear the sentry off");
+    assert!(health(&app, pulled) > 0.0);
+}
+
+// --- Salvage ---------------------------------------------------------------------------
+
+/// A derelict at `position`, unrotated, whose first spot holds `loot`.
+fn spawn_test_derelict(app: &mut App, kind: DerelictKind, position: Vec2, loot: kyper_sim::salvage::Loot) -> Entity {
+    use kyper_sim::salvage::{DerelictLoot, derelict_bundle};
+    let config = app.world().resource::<SalvageConfig>().clone();
+    let bundle = derelict_bundle(&mut app.world_mut().resource_mut::<SimRng>(), &config, kind, position, 0.0);
+    let derelict = app.world_mut().spawn(bundle).id();
+    app.world_mut().get_mut::<DerelictLoot>(derelict).unwrap().0[0] = loot;
+    derelict
+}
+
+/// Where a ship sits to salvage the first spot: 1.5 m out from it, away from the centre.
+fn salvage_position(app: &App, derelict: Entity) -> Vec2 {
+    let spot = app.world().get::<Derelict>(derelict).unwrap().spots[0].offset;
+    pos(app, derelict) + spot + spot.normalize() * 1.5
+}
+
+fn spot_state(app: &App, derelict: Entity) -> SpotState {
+    app.world().get::<Derelict>(derelict).unwrap().spots[0].state
+}
+
+fn salvage_state(app: &App, ship: Entity) -> Salvage {
+    *app.world().get::<Salvage>(ship).unwrap()
+}
+
+fn hold_deploy(app: &mut App, ship: Entity, held: bool) {
+    app.world_mut().entity_mut(ship).insert(ShipInput { deploy: held, ..default() });
+}
+
+#[test]
+fn match_start_places_wrecks_and_satellites() {
+    let mut app = headless_app();
+    app.update();
+    let mut derelicts = app.world_mut().query::<&Derelict>();
+    let kinds: Vec<(DerelictKind, usize)> =
+        derelicts.iter(app.world()).map(|derelict| (derelict.kind, derelict.spots.len())).collect();
+    let wrecks: Vec<usize> =
+        kinds.iter().filter(|(kind, _)| *kind == DerelictKind::Wreck).map(|(_, spots)| *spots).collect();
+    assert_eq!(wrecks.len(), 3);
+    assert!(wrecks.iter().all(|spots| (3..=4).contains(spots)), "wrecks have 3–4 spots: {wrecks:?}");
+    assert_eq!(kinds.iter().filter(|(kind, spots)| *kind == DerelictKind::Satellite && *spots == 1).count(), 6);
+}
+
+#[test]
+fn completed_salvage_spills_the_loot_and_spends_the_spot() {
+    use kyper_sim::salvage::Loot;
+    let mut app = empty_app();
+    let wreck = spawn_test_derelict(&mut app, DerelictKind::Wreck, Vec2::new(0.0, 0.0), Loot::Crystals { units: 5 });
+    let at_hatch = salvage_position(&app, wreck);
+    let ship = spawn_test_ship(&mut app, at_hatch);
+    app.update();
+    hold_deploy(&mut app, ship, true);
+    // Just short of 2 s: still working, and exposed.
+    for _ in 0..120 {
+        app.update();
+    }
+    assert!(matches!(salvage_state(&app, ship), Salvage::Working { body, spot: 0, .. } if body == wreck));
+    assert_eq!(spot_state(&app, wreck), SpotState::Sealed);
+    let tick = app.world().resource::<SimTick>().0;
+    assert!(app.world().get::<Exposure>(ship).unwrap().until_tick > tick, "salvaging exposes");
+    for _ in 0..16 {
+        app.update();
+    }
+    assert_eq!(spot_state(&app, wreck), SpotState::Spent);
+    // The crystals drift to the ship, which is right there.
+    hold_deploy(&mut app, ship, false);
+    for _ in 0..32 {
+        app.update();
+    }
+    let cargo = app.world().get::<Cargo>(ship).unwrap().units;
+    assert_eq!(cargo + loose_units(&mut app), 5);
+    assert!(cargo > 0, "the ship should collect what drifts out");
+
+    // A satellite's single item, in 1.5 s.
+    let satellite = spawn_test_derelict(
+        &mut app,
+        DerelictKind::Satellite,
+        Vec2::new(30.0, 0.0),
+        Loot::Item(ItemKind::RepairKit),
+    );
+    let at_hatch = salvage_position(&app, satellite);
+    teleport(&mut app, ship, at_hatch);
+    hold_deploy(&mut app, ship, true);
+    for _ in 0..100 {
+        app.update();
+    }
+    assert_eq!(spot_state(&app, satellite), SpotState::Spent);
+    for _ in 0..32 {
+        app.update();
+    }
+    assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 1);
+}
+
+#[test]
+fn releasing_moving_off_or_speeding_cancels_salvage() {
+    use avian2d::prelude::LinearVelocity;
+    use kyper_sim::salvage::Loot;
+    let mut app = empty_app();
+    let wreck = spawn_test_derelict(&mut app, DerelictKind::Wreck, Vec2::ZERO, Loot::Nothing);
+    let spot = salvage_position(&app, wreck);
+    let ship = spawn_test_ship(&mut app, spot);
+    app.update();
+
+    hold_deploy(&mut app, ship, true);
+    app.update();
+    let Salvage::Working { done_tick: first, .. } = salvage_state(&app, ship) else {
+        panic!("holding deploy at a hatch starts salvaging");
+    };
+    for _ in 0..60 {
+        app.update();
+    }
+    hold_deploy(&mut app, ship, false);
+    app.update();
+    assert_eq!(salvage_state(&app, ship), Salvage::Idle, "releasing cancels");
+    hold_deploy(&mut app, ship, true);
+    app.update();
+    let Salvage::Working { done_tick: again, .. } = salvage_state(&app, ship) else {
+        panic!("holding again starts over");
+    };
+    assert!(again > first + 60, "progress resets");
+
+    let away = spot + (spot - pos(&app, wreck)).normalize() * 4.0;
+    teleport(&mut app, ship, away);
+    assert_eq!(salvage_state(&app, ship), Salvage::Idle, "leaving the range cancels");
+
+    teleport(&mut app, ship, spot);
+    assert!(matches!(salvage_state(&app, ship), Salvage::Working { .. }));
+    app.world_mut().entity_mut(ship).insert(LinearVelocity(Vec2::new(0.0, 3.0)));
+    app.update();
+    assert_eq!(salvage_state(&app, ship), Salvage::Idle, "moving fast cancels");
+    assert_eq!(spot_state(&app, wreck), SpotState::Sealed);
+}
+
+#[test]
+fn deploy_salvages_at_a_hatch_and_deploys_elsewhere() {
+    use kyper_sim::salvage::Loot;
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 8.0), 4.0);
+    set_deposit(&mut app, rock, &[], 100.0);
+    // A satellite whose hatch is right next to the ship.
+    let satellite = spawn_test_derelict(&mut app, DerelictKind::Satellite, Vec2::new(-2.5, -0.7), Loot::Nothing);
+    app.update();
+    let canisters = |app: &mut App| app.world_mut().query::<&Canister>().iter(app.world()).count();
+
+    hold_deploy(&mut app, ship, true);
+    app.update();
+    assert!(matches!(salvage_state(&app, ship), Salvage::Working { body, .. } if body == satellite));
+    assert_eq!(canisters(&mut app), 0, "next to a hatch the button salvages");
+
+    // Once the hatch is spent, the button deploys again.
+    app.world_mut().get_mut::<Derelict>(satellite).unwrap().spots[0].state = SpotState::Spent;
+    hold_deploy(&mut app, ship, false);
+    app.update();
+    hold_deploy(&mut app, ship, true);
+    app.update();
+    assert_eq!(salvage_state(&app, ship), Salvage::Idle);
+    assert_eq!(canisters(&mut app), 1, "away from sealed hatches the button deploys");
+}
+
+#[test]
+fn a_wreck_shadows_a_ship() {
+    use kyper_sim::salvage::Loot;
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
+    // Star towards +X; the wreck's long side faces it.
+    spawn_test_derelict(&mut app, DerelictKind::Wreck, Vec2::new(10.0, 0.0), Loot::Nothing);
+    let a = spawn_test_ship(&mut app, Vec2::new(4.0, 20.0));
+    let b = spawn_test_ship(&mut app, Vec2::new(5.0, 0.0));
+    app.update();
+    app.update();
+    assert!(!sees(&app, a, b), "B is in the wreck's shadow");
+    teleport(&mut app, b, Vec2::new(-4.0, 0.0));
+    assert!(sees(&app, a, b), "B is lit");
 }

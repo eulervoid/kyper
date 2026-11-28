@@ -3,17 +3,21 @@
 //! A ship deploys a canister onto the asteroid in front of it. The canister is welded on
 //! with a joint and slowly fills from the asteroid's crystal reserve. Anyone can tow it
 //! away with the tractor beam: once the pull exceeds the weld strength the joint snaps
-//! and extraction stops. Shooting a canister open spills its contents.
+//! and extraction stops. Shooting a canister open spills its contents. Next to a sealed
+//! salvage hatch the deploy button salvages instead (see [`crate::salvage`]).
 
 use avian2d::prelude::*;
 use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
+use crate::match_loop::MatchState;
 use crate::asteroid::Asteroid;
-use crate::crystal::{CrystalConfig, CrystalDeposit, Spill, spawn_pickups};
+use crate::crystal::{CrystalConfig, CrystalDeposit, Spill, spawn_crystal_pickups};
+use crate::pickup::PickupConfig;
 use crate::health::{Destroyed, Health};
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::rng::SimRng;
+use crate::salvage::{Derelict, SalvageConfig, sealed_spot_in_range};
 use crate::ship::{Ship, ShipInactive};
 use crate::{SimSet, SimTick, is_authoritative};
 
@@ -51,7 +55,7 @@ impl Default for CanisterConfig {
 #[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[component(map_entities)]
-#[require(crate::light::Observable)]
+#[require(crate::light::Observable, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct Canister {
     pub units: f32,
     pub state: CanisterState,
@@ -117,9 +121,15 @@ fn deploy_canisters(
         (With<Ship>, Without<ShipInactive>),
     >,
     asteroids: Query<(&Position, &Rotation), With<Asteroid>>,
+    salvage_config: Res<SalvageConfig>,
+    derelicts: Query<(Entity, &Derelict, &Position, &Rotation)>,
 ) {
     for (ship, input, previous, position, rotation, mut deployer) in &mut ships {
         if !input.deploy || previous.0.deploy || tick.0 < deployer.next_deploy_tick {
+            continue;
+        }
+        // Next to a sealed hatch the button salvages instead.
+        if sealed_spot_in_range(derelicts.iter(), position.0, salvage_config.range).is_some() {
             continue;
         }
         let forward = Dir2::new_unchecked(*rotation * Vec2::Y);
@@ -145,6 +155,7 @@ fn deploy_canisters(
         let joint = commands
             .spawn((
                 Name::new("Canister weld"),
+                DespawnOnExit(MatchState::Running),
                 FixedJoint::new(hit.entity, canister)
                     .with_local_frame1(Isometry2d::new(anchor, relative)),
                 JointForces::new(),
@@ -223,6 +234,7 @@ fn extract(
 fn burst_destroyed_canisters(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
+    pickup_config: Res<PickupConfig>,
     crystal_config: Res<CrystalConfig>,
     mut destroyed: MessageReader<Destroyed>,
     canisters: Query<(&Canister, &Position, &LinearVelocity)>,
@@ -236,7 +248,7 @@ fn burst_destroyed_canisters(
         {
             joint.despawn();
         }
-        spawn_pickups(&mut commands, &mut rng, &crystal_config, Spill {
+        spawn_crystal_pickups(&mut commands, &mut rng, &pickup_config, &crystal_config, Spill {
             units: canister.units.floor() as u32,
             origin: position.0,
             velocity: velocity.0,

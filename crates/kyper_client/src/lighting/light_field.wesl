@@ -7,18 +7,18 @@
 struct LightFieldUniform {
     origin_texel: vec2<i32>,
     texel_size: f32,
-    rock_count: u32,
+    occluder_count: u32,
     star_direction: vec2<f32>,
     tan_elevation: f32,
     max_half_height: f32,
-    ship_light_radius: f32,
-    headlight_range: f32,
-    headlight_half_angle: f32,
-    ship_light_count: u32,
-    ship_lights: array<vec4<f32>, 16>,
+    light_source_count: u32,
+    // xy = position, zw = cone direction.
+    light_source_poses: array<vec4<f32>, 24>,
+    // x = pool radius, y = cone range, z = cone half angle.
+    light_source_shapes: array<vec4<f32>, 24>,
 }
 
-struct Rock {
+struct Occluder {
     bounds_min: vec2<f32>,
     bounds_max: vec2<f32>,
     half_height: f32,
@@ -27,7 +27,7 @@ struct Rock {
 }
 
 @group(0) @binding(0) var<uniform> field: LightFieldUniform;
-@group(0) @binding(1) var<storage, read> rocks: array<Rock>;
+@group(0) @binding(1) var<storage, read> occluders: array<Occluder>;
 @group(0) @binding(2) var<storage, read> vertices: array<vec2<f32>>;
 @group(0) @binding(3) var heights_out: texture_storage_2d<r32float, write>;
 @group(0) @binding(4) var heights: texture_2d<f32>;
@@ -42,10 +42,10 @@ const NO_SEED: vec2<f32> = vec2(-1.0);
 /// the dust sheets they replace. Deeper samples catch longer shadows.
 const SOFT_DEPTHS: array<f32, 4> = array(0.0, 0.6, 1.4, 2.4);
 const DEEPEST: f32 = 2.4;
-/// Rock tops are lit from just above, so a rock never shadows its own top.
+/// Occluder tops are lit from just above, so an occluder never shadows its own top.
 const TOP_OFFSET: f32 = 0.01;
 const MAX_MARCH_STEPS: i32 = 96;
-/// Star ceiling where no rock is in the way: below any surface.
+/// Star ceiling where no occluder is in the way: below any surface.
 const NO_CEILING: f32 = -100.0;
 
 fn in_field(texel: vec2<i32>, size: vec2<u32>) -> bool {
@@ -64,17 +64,17 @@ fn height_at(texel: vec2<i32>) -> f32 {
     return textureLoad(heights, texel, 0).r;
 }
 
-fn inside_convex(point: vec2<f32>, rock: Rock) -> bool {
-    for (var i = 0u; i < rock.vertex_count; i++) {
-        let a = vertices[rock.first_vertex + i];
-        let b = vertices[rock.first_vertex + (i + 1u) % rock.vertex_count];
+fn inside_convex(point: vec2<f32>, occluder: Occluder) -> bool {
+    for (var i = 0u; i < occluder.vertex_count; i++) {
+        let a = vertices[occluder.first_vertex + i];
+        let b = vertices[occluder.first_vertex + (i + 1u) % occluder.vertex_count];
         let edge = b - a;
         let to_point = point - a;
         if edge.x * to_point.y - edge.y * to_point.x < 0.0 {
             return false;
         }
     }
-    return rock.vertex_count > 0u;
+    return occluder.vertex_count > 0u;
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -82,13 +82,13 @@ fn draw_heights(@builtin(global_invocation_id) id: vec3<u32>) {
     let texel = vec2<i32>(id.xy);
     let point = texel_center(texel);
     var height = 0.0;
-    for (var i = 0u; i < field.rock_count; i++) {
-        let rock = rocks[i];
-        if any(point < rock.bounds_min) || any(point > rock.bounds_max) {
+    for (var i = 0u; i < field.occluder_count; i++) {
+        let occluder = occluders[i];
+        if any(point < occluder.bounds_min) || any(point > occluder.bounds_max) {
             continue;
         }
-        if inside_convex(point, rock) {
-            height = max(height, rock.half_height);
+        if inside_convex(point, occluder) {
+            height = max(height, occluder.half_height);
         }
     }
     textureStore(heights_out, texel, vec4(height, 0.0, 0.0, 0.0));
@@ -151,25 +151,25 @@ fn safe_step(texel: vec2<i32>) -> f32 {
 
 /// Star light at `point`: x = hard (a ray starting at `start_height`, the sim's test),
 /// y = soft (the share of `SOFT_DEPTHS` rays that get through), z = the lowest height at
-/// which the star reaches `point` past every rock but the one `point` sits on (its
-/// `own_height`; `NO_CEILING` if nothing is in the way). Rock surfaces compare their own
+/// which the star reaches `point` past every occluder but the one `point` sits on (its
+/// `own_height`; `NO_CEILING` if nothing is in the way). Occluder surfaces compare their own
 /// height against z, so a shadow falls across them continuously instead of switching
 /// between the answer for their top and the one for the ground beside them.
 ///
 ///
-/// The sim shadows a point if the ray towards the star enters a rock within its shadow
-/// length `h/2 / tan(elevation)`, i.e. if the ray is still below the rock's top where it
-/// enters. Rocks are prisms from `-h/2` to `h/2`, so a deep ray can also pass beneath one.
+/// The sim shadows a point if the ray towards the star enters an occluder within its shadow
+/// length `h/2 / tan(elevation)`, i.e. if the ray is still below the occluder's top where it
+/// enters. Occluders are prisms from `-h/2` to `h/2`, so a deep ray can also pass beneath one.
 fn star_light(point: vec2<f32>, start_height: f32, own_height: f32) -> vec3<f32> {
     let rise = max(field.tan_elevation, 1e-3);
     let max_distance = (field.max_half_height + DEEPEST) / rise;
     var hard_lit = true;
     var soft_lit = array(true, true, true, true);
-    var rock_height = 0.0;
+    var occluder_height = 0.0;
     var entry_distance = 0.0;
     var ceiling = NO_CEILING;
-    // Distance travelled when the ray left its own rock (none yet: still inside).
-    var left_own_rock_at = select(0.0, -1.0, own_height > 0.0);
+    // Distance travelled when the ray left its own occluder (none yet: still inside).
+    var left_own_occluder_at = select(0.0, -1.0, own_height > 0.0);
     var distance = 0.0;
     for (var i = 0; i < MAX_MARCH_STEPS && distance <= max_distance; i++) {
         let texel = texel_at(point + field.star_direction * distance);
@@ -178,17 +178,17 @@ fn star_light(point: vec2<f32>, start_height: f32, own_height: f32) -> vec3<f32>
         }
         let height = height_at(texel);
         if height > 0.0 {
-            if height != rock_height {
+            if height != occluder_height {
                 entry_distance = distance;
             }
             let entry_rise = entry_distance * rise;
             if start_height + entry_rise <= height {
                 hard_lit = false;
             }
-            let inside_own_rock = left_own_rock_at < 0.0;
+            let inside_own_occluder = left_own_occluder_at < 0.0;
             let near_own_edge = height == own_height
-                && distance - left_own_rock_at < OWN_ROCK_EXIT_TEXELS * field.texel_size;
-            if !inside_own_rock && !near_own_edge {
+                && distance - left_own_occluder_at < OWN_OCCLUDER_EXIT_TEXELS * field.texel_size;
+            if !inside_own_occluder && !near_own_edge {
                 ceiling = max(ceiling, height - entry_rise);
             }
             for (var k = 0; k < 4; k++) {
@@ -197,10 +197,10 @@ fn star_light(point: vec2<f32>, start_height: f32, own_height: f32) -> vec3<f32>
                     soft_lit[k] = false;
                 }
             }
-        } else if left_own_rock_at < 0.0 {
-            left_own_rock_at = distance;
+        } else if left_own_occluder_at < 0.0 {
+            left_own_occluder_at = distance;
         }
-        rock_height = height;
+        occluder_height = height;
         distance += safe_step(texel);
     }
     var soft = 0.0;
@@ -210,17 +210,17 @@ fn star_light(point: vec2<f32>, start_height: f32, own_height: f32) -> vec3<f32>
     return vec3(select(0.0, 1.0, hard_lit), soft, ceiling);
 }
 
-/// How far (in texels) past its own rock's edge a ray from a rock top still ignores that
-/// rock. A ray leaving at a shallow angle runs along the texel staircase of the edge and
-/// can dip back into it, which showed up as dotted dark streaks on lit rocks.
-const OWN_ROCK_EXIT_TEXELS: f32 = 3.0;
+/// How far (in texels) past its own occluder's edge a ray from an occluder top still
+/// ignores that occluder. A ray leaving at a shallow angle runs along the texel staircase
+/// of the edge and can dip back into it, which showed up as dotted dark streaks on lit rocks.
+const OWN_OCCLUDER_EXIT_TEXELS: f32 = 3.0;
 
-/// Whether a rock lies between `point` and a light `distance` away in `direction`. A
-/// rock `point` sits on (a rock top) doesn't count: its top faces the light.
-fn ship_light_blocked(point: vec2<f32>, direction: vec2<f32>, distance: f32) -> bool {
+/// Whether an occluder lies between `point` and a light `distance` away in `direction`. An
+/// occluder `point` sits on (an occluder top) doesn't count: its top faces the light.
+fn light_source_blocked(point: vec2<f32>, direction: vec2<f32>, distance: f32) -> bool {
     let own_height = height_at(texel_at(point));
-    // Distance travelled when the ray left its own rock (none yet: still inside).
-    var left_own_rock_at = select(0.0, -1.0, own_height > 0.0);
+    // Distance travelled when the ray left its own occluder (none yet: still inside).
+    var left_own_occluder_at = select(0.0, -1.0, own_height > 0.0);
     var travelled = 0.0;
     for (var i = 0; i < MAX_MARCH_STEPS && travelled < distance; i++) {
         let texel = texel_at(point + direction * travelled);
@@ -229,33 +229,33 @@ fn ship_light_blocked(point: vec2<f32>, direction: vec2<f32>, distance: f32) -> 
         }
         let height = height_at(texel);
         if height > 0.0 {
-            let inside_own_rock = left_own_rock_at < 0.0;
+            let inside_own_occluder = left_own_occluder_at < 0.0;
             let near_own_edge = height == own_height
-                && travelled - left_own_rock_at < OWN_ROCK_EXIT_TEXELS * field.texel_size;
-            if !inside_own_rock && !near_own_edge {
+                && travelled - left_own_occluder_at < OWN_OCCLUDER_EXIT_TEXELS * field.texel_size;
+            if !inside_own_occluder && !near_own_edge {
                 return true;
             }
-        } else if left_own_rock_at < 0.0 {
-            left_own_rock_at = travelled;
+        } else if left_own_occluder_at < 0.0 {
+            left_own_occluder_at = travelled;
         }
         travelled += safe_step(texel);
     }
     return false;
 }
 
-/// How far past the sim's range (as a multiple of it) ship light visibly fades out. The
-/// tail is cosmetic, like the soft star trails: hidden ships aren't drawn, so it reveals
-/// nothing.
+/// How far past the sim's range (as a multiple of it) light visibly fades out. The tail
+/// is cosmetic, like the soft star trails: hidden ships aren't drawn, so it reveals nothing.
 const POOL_FADE_FACTOR: f32 = 1.6;
 const POOL_BRIGHTNESS: f32 = 0.6;
-/// Radius (m) within which the pool stays near full brightness.
-const POOL_CORE: f32 = 3.0;
-const HEADLIGHT_FADE_FACTOR: f32 = 1.8;
-/// The headlight's sides soften from this share of the sim's half angle to past it.
-const HEADLIGHT_CORE: f32 = 0.5;
-const HEADLIGHT_EDGE: f32 = 1.3;
-const HEADLIGHT_BRIGHTNESS: f32 = 1.5;
-const HEADLIGHT_EMERGE: f32 = 3.0;
+/// Share of the pool radius within which the pool stays near full brightness.
+const POOL_CORE: f32 = 0.5;
+const CONE_FADE_FACTOR: f32 = 1.8;
+/// The cone's sides soften from this share of the sim's half angle to past it.
+const CONE_CORE: f32 = 0.5;
+const CONE_EDGE: f32 = 1.3;
+const CONE_BRIGHTNESS: f32 = 1.5;
+/// Distance (m) over which a cone builds up, so it doesn't add to the pool at the source.
+const CONE_EMERGE: f32 = 3.0;
 
 /// Smooth falloff from 1 at the light to 0 at `fade_distance`, flat near the light and
 /// with no visible step where it ends.
@@ -265,32 +265,34 @@ fn falloff(distance: f32, fade_distance: f32) -> f32 {
     return window * window;
 }
 
-/// Light from ship pools and headlight cones. Both fade smoothly to zero a little past
+/// Light from the light sources' pools and cones. Both fade smoothly to zero a little past
 /// the sim's range; the sim's lit area is where they are still clearly bright.
-fn ship_light(point: vec2<f32>) -> f32 {
+fn light_sources(point: vec2<f32>) -> f32 {
     var total = 0.0;
-    for (var i = 0u; i < field.ship_light_count; i++) {
-        let light = field.ship_lights[i];
-        let offset = point - light.xy;
+    for (var i = 0u; i < field.light_source_count; i++) {
+        let pose = field.light_source_poses[i];
+        let shape = field.light_source_shapes[i];
+        let pool_radius = shape.x;
+        let cone_range = shape.y;
+        let cone_half_angle = shape.z;
+        let offset = point - pose.xy;
         let distance = length(offset);
-        // The pool peaks at the ship and falls off like a point light (inverse square,
-        // softened within `POOL_CORE`), windowed to zero.
-        let pool_shape = 1.0 / (1.0 + (distance * distance) / (POOL_CORE * POOL_CORE));
-        var brightness = POOL_BRIGHTNESS * pool_shape
-            * falloff(distance, field.ship_light_radius * POOL_FADE_FACTOR);
-        let direction = light.zw;
-        let angle = abs(atan2(direction.x * offset.y - direction.y * offset.x, dot(direction, offset)));
-        let across = 1.0 - smoothstep(
-            HEADLIGHT_CORE * field.headlight_half_angle,
-            HEADLIGHT_EDGE * field.headlight_half_angle,
-            angle,
-        );
-        // The beam builds up over the first metres, so it doesn't add to the pool on the
-        // ship itself.
-        let emerging = smoothstep(0.0, HEADLIGHT_EMERGE, distance);
-        brightness += HEADLIGHT_BRIGHTNESS * across * emerging
-            * falloff(distance, field.headlight_range * HEADLIGHT_FADE_FACTOR);
-        if brightness > 1e-3 && !ship_light_blocked(point, -offset / max(distance, 1e-6), distance) {
+        var brightness = 0.0;
+        if pool_radius > 0.0 {
+            // The pool peaks at the source and falls off like a point light (inverse
+            // square, softened within the core), windowed to zero.
+            let core = POOL_CORE * pool_radius;
+            let pool_shape = 1.0 / (1.0 + (distance * distance) / (core * core));
+            brightness += POOL_BRIGHTNESS * pool_shape * falloff(distance, pool_radius * POOL_FADE_FACTOR);
+        }
+        if cone_range > 0.0 {
+            let direction = pose.zw;
+            let angle = abs(atan2(direction.x * offset.y - direction.y * offset.x, dot(direction, offset)));
+            let across = 1.0 - smoothstep(CONE_CORE * cone_half_angle, CONE_EDGE * cone_half_angle, angle);
+            let emerging = smoothstep(0.0, CONE_EMERGE, distance);
+            brightness += CONE_BRIGHTNESS * across * emerging * falloff(distance, cone_range * CONE_FADE_FACTOR);
+        }
+        if brightness > 1e-3 && !light_source_blocked(point, -offset / max(distance, 1e-6), distance) {
             total += brightness;
         }
     }
@@ -301,12 +303,12 @@ fn ship_light(point: vec2<f32>) -> f32 {
 fn trace_light(@builtin(global_invocation_id) id: vec3<u32>) {
     let texel = vec2<i32>(id.xy);
     let point = texel_center(texel);
-    // Inside a rock, light the rock's top; elsewhere, the plane.
+    // Inside an occluder, light the occluder's top; elsewhere, the plane.
     let height = height_at(texel);
     let start_height = select(0.0, height + TOP_OFFSET, height > 0.0);
     let star = star_light(point, start_height, height);
-    let ship = ship_light(point);
+    let sources = light_sources(point);
     let size = vec2<i32>(textureDimensions(light_out));
     let light_texel = ((field.origin_texel + texel) % size + size) % size;
-    textureStore(light_out, light_texel, vec4(star.xy, ship, star.z));
+    textureStore(light_out, light_texel, vec4(star.xy, sources, star.z));
 }

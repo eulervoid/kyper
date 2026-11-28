@@ -1,19 +1,22 @@
-//! Explosions where ships are destroyed: a bright flash and a spray of glowing shards
-//! that fade out. Presentation only.
+//! Explosions where ships are destroyed and where the sim's `Explosion`s (mines, seekers) go off:
+//! a bright flash and a spray of glowing shards that fade out. Presentation only.
 //!
-//! Triggered by `ShipInactive::Destroyed` being added, not by the `health::Destroyed`
-//! message: the component is replicated and predicted, while messages can be emitted
-//! again during a rollback.
+//! Triggered by replicated state (`ShipInactive::Destroyed` being added, `Explosion`
+//! entities), not by sim messages, which can be emitted again during a rollback.
 
+use avian2d::prelude::Position;
 use bevy::prelude::*;
 use kyper_sim::prelude::*;
 
+use crate::{GameState, ViewedShip};
 use crate::lighting::{GlowMaterial, LightFieldTextures};
+use crate::render::{RevealAll, seen_locally};
 
 /// Above the ships and beams, so the flash covers the wreck.
 const EXPLOSION_Z: f32 = 0.6;
 const FLASH_SECS: f32 = 0.35;
-const FLASH_RADIUS: f32 = 3.0;
+/// Flash radius of a ship explosion. Sim explosions flash out to their blast radius.
+const SHIP_FLASH_RADIUS: f32 = 3.0;
 const FLASH_COLOR: LinearRgba = LinearRgba::rgb(6.0, 4.0, 2.0);
 const SHARD_SECS: f32 = 1.0;
 const SHARD_COUNT: usize = 12;
@@ -21,8 +24,8 @@ const SHARD_COLOR: LinearRgba = LinearRgba::rgb(5.0, 1.8, 0.5);
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<ExplosionAssets>()
-        .add_observer(spawn_explosion)
-        .add_systems(Update, (fade_explosions, move_shards));
+        .add_observer(explode_destroyed_ship)
+        .add_systems(Update, (show_sim_explosions, fade_explosions, move_shards));
 }
 
 #[derive(Resource)]
@@ -42,8 +45,9 @@ impl FromWorld for ExplosionAssets {
 }
 
 /// Fades its material from `color` to black over `duration`, then despawns. A flash also
-/// grows to `FLASH_RADIUS` meanwhile.
+/// grows to its radius meanwhile. Gone with the match at the latest.
 #[derive(Component)]
+#[require(DespawnOnExit<GameState> = DespawnOnExit(GameState::Match))]
 struct Fading {
     material: Handle<GlowMaterial>,
     color: LinearRgba,
@@ -53,9 +57,13 @@ struct Fading {
 }
 
 enum FadingKind {
-    Flash,
+    Flash { radius: f32 },
     Shards,
 }
+
+/// Marks a sim `Explosion` whose effect has been shown.
+#[derive(Component)]
+struct Shown;
 
 /// A debris shard flying off, slowing down.
 #[derive(Component)]
@@ -67,7 +75,7 @@ struct Shard {
 /// Only for ships the local player could see right before they died: the hidden ones
 /// already have `Visibility::Hidden` from `render::apply_sight`, and a glow never reveals
 /// a ship (PLAN §7.4).
-fn spawn_explosion(
+fn explode_destroyed_ship(
     add: On<Add<ShipInactive>>,
     ships: Query<(&ShipInactive, &Visibility)>,
     assets: Res<ExplosionAssets>,
@@ -85,20 +93,55 @@ fn spawn_explosion(
     if *visibility == Visibility::Hidden {
         return;
     }
-    let glow = |color: LinearRgba| GlowMaterial::new(&textures, color.into(), Color::BLACK, Color::BLACK);
+    let seed = add.entity.to_bits() as u32;
+    spawn_effect(&mut commands, &assets, &textures, &mut materials, at, SHIP_FLASH_RADIUS, seed);
+}
+
+/// Sim explosions (mines, seekers) once the viewed ship sees them: they light themselves up, so
+/// that is anyone with line of sight (PLAN §7.3). A blast behind a rock stays unseen.
+fn show_sim_explosions(
+    explosions: Query<(Entity, &Explosion, &Position), Without<Shown>>,
+    reveal: Res<RevealAll>,
+    local: Option<Single<(Entity, &Sight), With<ViewedShip>>>,
+    assets: Res<ExplosionAssets>,
+    textures: Res<LightFieldTextures>,
+    mut materials: ResMut<Assets<GlowMaterial>>,
+    mut commands: Commands,
+) {
+    let local = local.map(|single| single.into_inner());
+    for (entity, explosion, position) in &explosions {
+        if !seen_locally(&reveal, local, entity) {
+            continue;
+        }
+        commands.entity(entity).insert(Shown);
+        let seed = entity.to_bits() as u32;
+        spawn_effect(&mut commands, &assets, &textures, &mut materials, position.0, explosion.blast.radius, seed);
+    }
+}
+
+fn spawn_effect(
+    commands: &mut Commands,
+    assets: &ExplosionAssets,
+    textures: &LightFieldTextures,
+    materials: &mut Assets<GlowMaterial>,
+    at: Vec2,
+    flash_radius: f32,
+    seed: u32,
+) {
+    let glow = |color: LinearRgba| GlowMaterial::new(textures, color.into(), Color::BLACK, Color::BLACK);
 
     let flash_material = materials.add(glow(FLASH_COLOR));
     commands.spawn((
         Name::new("Explosion flash"),
-        Fading { material: flash_material.clone(), color: FLASH_COLOR, age: 0.0, duration: FLASH_SECS, kind: FadingKind::Flash },
+        Fading { material: flash_material.clone(), color: FLASH_COLOR, age: 0.0, duration: FLASH_SECS, kind: FadingKind::Flash { radius: flash_radius } },
         Mesh3d(assets.flash.clone()),
         MeshMaterial3d(flash_material),
-        Transform::from_translation(at.extend(EXPLOSION_Z)).with_scale(Vec3::splat(FLASH_RADIUS * 0.3)),
+        Transform::from_translation(at.extend(EXPLOSION_Z)).with_scale(Vec3::splat(flash_radius * 0.3)),
     ));
 
     // The shards share one material, so they fade together.
     let shard_material = materials.add(glow(SHARD_COLOR));
-    let mut random = xorshift(add.entity.to_bits() as u32 ^ at.x.to_bits() ^ at.y.to_bits().rotate_left(16));
+    let mut random = xorshift(seed ^ at.x.to_bits() ^ at.y.to_bits().rotate_left(16));
     commands
         .spawn((
             Name::new("Explosion shards"),
@@ -138,10 +181,10 @@ fn fade_explosions(
             continue;
         }
         let brightness = match fading.kind {
-            FadingKind::Flash => {
+            FadingKind::Flash { radius } => {
                 // Expands quickly, then hangs while it fades.
                 let growth = 1.0 - (1.0 - progress).powi(3);
-                transform.scale = Vec3::splat(FLASH_RADIUS * (0.3 + 0.7 * growth));
+                transform.scale = Vec3::splat(radius * (0.3 + 0.7 * growth));
                 (1.0 - progress).powi(2)
             }
             FadingKind::Shards => 1.0 - progress,

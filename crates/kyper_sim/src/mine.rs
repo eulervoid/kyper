@@ -1,0 +1,179 @@
+//! Proximity mines: a hazard that belongs to nobody (PLAN §6.6).
+//!
+//! Scattered through the asteroid field when a match starts. Any active ship that comes within
+//! `trigger_radius` arms a mine; it goes off `arm_ticks` later, so a fast ship gets
+//! through and a careless one doesn't. Shooting a mine sets it off at once, so mines
+//! chain. Mines are small dynamic bodies, so the tractor beam can tow one into a rival.
+//! They follow the visibility rule like ships: dark unless lit.
+
+use std::f32::consts::TAU;
+
+use avian2d::prelude::*;
+use bevy::prelude::*;
+use rand::RngExt;
+use serde::{Deserialize, Serialize};
+
+use crate::arena::ArenaConfig;
+use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
+use crate::explosion::{Blast, spawn_explosion};
+use crate::health::{Destroyed, Health};
+use crate::match_loop::MatchState;
+use crate::rng::SimRng;
+use crate::ship::{Ship, ShipInactive};
+use crate::{SimSet, SimTick, is_authoritative};
+
+#[derive(Resource, Reflect, Debug, Clone)]
+#[reflect(Resource)]
+pub struct MineConfig {
+    /// Mines scattered at the start of a match.
+    pub count: usize,
+    pub radius: f32,
+    pub density: f32,
+    /// An active ship this close (m, centre to centre) arms a mine.
+    pub trigger_radius: f32,
+    /// Delay between arming and going off (64 ticks = 1 s).
+    pub arm_ticks: u32,
+    pub max_health: f32,
+    pub blast: Blast,
+}
+
+impl Default for MineConfig {
+    fn default() -> Self {
+        Self {
+            count: 24,
+            radius: 0.35,
+            density: 2.0,
+            trigger_radius: 4.0,
+            arm_ticks: 38,
+            max_health: 5.0,
+            blast: Blast { radius: 7.0, damage: 70.0, impulse: 25.0 },
+        }
+    }
+}
+
+#[derive(Component, Reflect, Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[reflect(Component)]
+#[require(crate::light::Observable, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
+pub enum Mine {
+    /// Waiting for a ship to come close.
+    #[default]
+    Idle,
+    /// Triggered: goes off at `detonate_tick`.
+    Armed { detonate_tick: u64 },
+}
+
+pub(crate) fn plugin(app: &mut App) {
+    app.register_type::<MineConfig>()
+        .register_type::<Mine>()
+        .init_resource::<MineConfig>()
+        .add_systems(FixedUpdate, arm_mines.in_set(SimSet::Gameplay))
+        .add_systems(FixedUpdate, detonate_mines.in_set(SimSet::Destruction).run_if(is_authoritative));
+}
+
+/// Physics of a mine. Network clients add this to replicated mines.
+pub fn mine_physics(config: &MineConfig) -> impl Bundle + use<> {
+    (RigidBody::Dynamic, Collider::circle(config.radius), ColliderDensity(config.density))
+}
+
+pub fn mine_bundle(config: &MineConfig, position: Vec2) -> impl Bundle + use<> {
+    (
+        Name::new("Mine"),
+        Mine::Idle,
+        mine_physics(config),
+        Health::new(config.max_health),
+        Position(position),
+        Rotation::IDENTITY,
+        Transform::from_translation(position.extend(0.0)),
+    )
+}
+
+/// Mines at random spots in the field. Authoritative; runs when a match starts, after the
+/// asteroid field exists.
+pub(crate) fn scatter_mines(
+    mut commands: Commands,
+    mut rng: ResMut<SimRng>,
+    config: Res<MineConfig>,
+    arena: Res<ArenaConfig>,
+    field: Res<AsteroidFieldConfig>,
+    asteroids: Query<(&Position, &AsteroidShape)>,
+) {
+    let spots = hazard_spots(&mut rng, &arena, &field, &asteroids, &[], config.count, config.radius, config.blast.radius);
+    for spot in spots {
+        commands.spawn(mine_bundle(&config, spot));
+    }
+}
+
+/// Up to `count` random spots in the field for bodies of `radius`, clear of rocks, of the
+/// spawn area, of `taken` and of each other by `spacing`.
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn hazard_spots(
+    rng: &mut SimRng,
+    arena: &ArenaConfig,
+    field: &AsteroidFieldConfig,
+    asteroids: &Query<(&Position, &AsteroidShape)>,
+    taken: &[Vec2],
+    count: usize,
+    radius: f32,
+    spacing: f32,
+) -> Vec<Vec2> {
+    // Bounding circles: the outline is centred on the body's position.
+    let rocks: Vec<(Vec2, f32)> = asteroids
+        .iter()
+        .map(|(position, shape)| (position.0, shape.vertices.iter().map(|v| v.length()).fold(0.0, f32::max)))
+        .collect();
+    let mut placed: Vec<Vec2> = Vec::new();
+    let mut attempts = 0;
+    while placed.len() < count && attempts < count * 50 {
+        attempts += 1;
+        let spot = Vec2::from_angle(rng.random_range(0.0..TAU))
+            * rng.random_range(0.0..1.0f32).sqrt()
+            * (arena.radius - radius - 5.0);
+        let clear_of_rocks = rocks.iter().all(|&(rock, rock_radius)| rock.distance(spot) > rock_radius + radius + 1.5);
+        let clear_of_hazards = taken.iter().chain(&placed).all(|&other| other.distance(spot) > spacing);
+        if spot.length() > field.spawn_clearance + radius && clear_of_rocks && clear_of_hazards {
+            placed.push(spot);
+        }
+    }
+    placed
+}
+
+/// Idle mines arm when an active ship comes close. Runs on network clients too (the state
+/// is predicted), but only the authoritative instance detonates.
+fn arm_mines(
+    tick: Res<SimTick>,
+    config: Res<MineConfig>,
+    mut mines: Query<(&mut Mine, &Position)>,
+    ships: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
+) {
+    for (mut mine, position) in &mut mines {
+        match *mine {
+            Mine::Idle => {
+                if ships.iter().any(|ship| ship.0.distance(position.0) <= config.trigger_radius) {
+                    *mine = Mine::Armed { detonate_tick: tick.0 + config.arm_ticks as u64 };
+                }
+            }
+            Mine::Armed { .. } => {}
+        }
+    }
+}
+
+/// Armed mines whose delay ran out, and mines that were shot, explode.
+pub(crate) fn detonate_mines(
+    mut commands: Commands,
+    tick: Res<SimTick>,
+    config: Res<MineConfig>,
+    mut destroyed: MessageReader<Destroyed>,
+    mines: Query<(Entity, &Mine, &Position)>,
+) {
+    let shot: Vec<Entity> = destroyed.read().map(|event| event.entity).collect();
+    for (entity, mine, position) in &mines {
+        let due = match *mine {
+            Mine::Idle => false,
+            Mine::Armed { detonate_tick } => tick.0 >= detonate_tick,
+        };
+        if due || shot.contains(&entity) {
+            commands.entity(entity).despawn();
+            spawn_explosion(&mut commands, *tick, config.blast, position.0);
+        }
+    }
+}

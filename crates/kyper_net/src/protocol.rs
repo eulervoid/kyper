@@ -33,6 +33,19 @@ fn beam_should_rollback(confirmed: &TractorBeam, predicted: &TractorBeam) -> boo
     }
 }
 
+/// Roll back on a different state, target, shot timing or weld strain, or a noticeably
+/// different aim.
+fn sentry_should_rollback(confirmed: &Sentry, predicted: &Sentry) -> bool {
+    match (confirmed, predicted) {
+        (
+            Sentry::Active { mount: m1, aim: a1, mode: s1 },
+            Sentry::Active { mount: m2, aim: a2, mode: s2 },
+        ) => m1 != m2 || s1 != s2 || (a1 - a2).abs() > 0.01,
+        (Sentry::Dead, Sentry::Dead) => false,
+        (Sentry::Active { .. }, Sentry::Dead) | (Sentry::Dead, Sentry::Active { .. }) => true,
+    }
+}
+
 impl Plugin for ProtocolPlugin {
     fn build(&self, app: &mut App) {
         // Inputs: our own `ShipInput` struct, rebroadcast so clients can predict other ships.
@@ -57,6 +70,10 @@ impl Plugin for ProtocolPlugin {
             .replicate()
             .predict()
             .with_rollback_condition(|a: &Health, b: &Health| (a.current - b.current).abs() > 0.5);
+        app.component::<Shield>()
+            .replicate()
+            .predict()
+            .with_rollback_condition(|a: &Shield, b: &Shield| (a.charge - b.charge).abs() > 0.5);
         app.component::<Turret>()
             .replicate()
             .predict()
@@ -70,7 +87,7 @@ impl Plugin for ProtocolPlugin {
             .predict()
             .with_rollback_condition(beam_should_rollback);
         app.component::<ShipInactive>().replicate().predict();
-        app.component::<CrystalPickup>().replicate();
+        app.component::<Pickup>().replicate();
         app.component::<Transport>().replicate().predict();
         app.component::<BeaconCharge>().replicate().predict();
         app.component::<Banked>().replicate().predict();
@@ -79,6 +96,8 @@ impl Plugin for ProtocolPlugin {
         // Growth happens in steps (`CrystalConfig::step_ticks`), so this rarely changes.
         app.component::<CrystalDeposit>().replicate().predict();
         app.component::<Cargo>().replicate().predict();
+        app.component::<Inventory>().replicate().predict();
+        app.component::<ItemUse>().replicate().predict();
         app.component::<CanisterDeployer>().replicate().predict();
         app.component::<Canister>()
             .replicate()
@@ -86,6 +105,20 @@ impl Plugin for ProtocolPlugin {
             .with_rollback_condition(|a: &Canister, b: &Canister| {
                 a.state != b.state || (a.units - b.units).abs() > 0.5
             });
+        app.component::<Mine>().replicate().predict();
+        // The target is chosen by the server; steering and fuel are predicted.
+        app.component::<Seeker>().replicate().predict();
+        // The target is chosen by the server; sweep, aim and shots are predicted.
+        app.component::<Sentry>()
+            .replicate()
+            .predict()
+            .with_rollback_condition(sentry_should_rollback);
+        // Spots spent by a predicted salvage are predicted too. The loot behind them
+        // (`DerelictLoot`) stays on the server.
+        app.component::<Derelict>().replicate().predict();
+        app.component::<Salvage>().replicate().predict();
+        // Spawned and applied by the server only; clients just show it.
+        app.component::<Explosion>().replicate();
         // Position, Rotation, LinearVelocity, AngularVelocity: LightyearAvianPlugin.
     }
 }

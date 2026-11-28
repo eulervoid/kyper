@@ -1,0 +1,330 @@
+//! The lobby, the first screen: local players join by pressing a button on their device,
+//! AI fills the other slots, and the match settings are set before starting.
+
+use std::time::Duration;
+
+use bevy::{
+    input::InputSystems,
+    input_focus::{InputFocus, InputFocusSystems},
+    prelude::*,
+    ui::InteractionDisabled,
+    ui_widgets::Activate,
+};
+use kyper_sim::prelude::*;
+
+use crate::GameState;
+use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
+use crate::ui::{self, DIM, DefaultFocus, GAP, MenuItem, PAPER, Step, Stepper, TAN, TEXT, TITLE, UiFont};
+
+const MAX_DURATION_MINUTES: u64 = 20;
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Roster>()
+        .add_systems(OnEnter(GameState::Lobby), spawn_lobby)
+        .add_systems(
+            PreUpdate,
+            join_and_leave
+                .run_if(in_state(GameState::Lobby))
+                .after(InputSystems)
+                // So the key that joins doesn't also press the focused button.
+                .before(InputFocusSystems::Dispatch),
+        )
+        .add_systems(
+            Update,
+            (show_roster, show_settings, enable_start).run_if(in_state(GameState::Lobby)),
+        );
+}
+
+/// A match setting, shown as a [`Stepper`] row.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+enum Setting {
+    Ships,
+    Duration,
+    DeathRule,
+    Seed,
+}
+
+impl Setting {
+    fn caption(self) -> &'static str {
+        match self {
+            Setting::Ships => "SHIPS",
+            Setting::Duration => "TIME",
+            Setting::DeathRule => "DEATH",
+            Setting::Seed => "SEED",
+        }
+    }
+
+    fn value(self, roster: &Roster, settings: &MatchSettings) -> String {
+        match self {
+            Setting::Ships => roster.ship_count().to_string(),
+            Setting::Duration => ui::clock(settings.duration.as_secs_f64()),
+            Setting::DeathRule => match settings.death_rule {
+                DeathRule::Respawn => "RESPAWN".into(),
+                DeathRule::Permadeath => "PERMADEATH".into(),
+            },
+            Setting::Seed => match settings.seed {
+                None => "RANDOM".into(),
+                Some(seed) => seed.to_string(),
+            },
+        }
+    }
+
+    fn step(self, by: i32, roster: &mut Roster, settings: &mut MatchSettings) {
+        match self {
+            Setting::Ships => roster.set_ship_count(roster.ship_count().saturating_add_signed(by as isize)),
+            Setting::Duration => {
+                let minutes = (settings.duration.as_secs() / 60).saturating_add_signed(by as i64);
+                settings.duration = Duration::from_secs(minutes.clamp(1, MAX_DURATION_MINUTES) * 60);
+            }
+            Setting::DeathRule => {
+                settings.death_rule = match settings.death_rule {
+                    DeathRule::Respawn => DeathRule::Permadeath,
+                    DeathRule::Permadeath => DeathRule::Respawn,
+                }
+            }
+            // RANDOM, 1, 2, 3, ...
+            Setting::Seed => {
+                let next = settings.seed.unwrap_or(0).saturating_add_signed(by as i64);
+                settings.seed = (next > 0).then_some(next);
+            }
+        }
+    }
+}
+
+/// Shows a setting's value.
+#[derive(Component)]
+struct SettingValue(Setting);
+
+/// Left/right arrow next to a setting's value, for the mouse.
+#[derive(Component)]
+struct StepArrow(i32);
+
+#[derive(Component)]
+struct RosterList;
+
+#[derive(Component)]
+struct JoinHint;
+
+#[derive(Component)]
+struct StartButton;
+
+fn spawn_lobby(mut commands: Commands, font: Res<UiFont>) {
+    let font = &*font;
+    commands
+        .spawn((Name::new("Lobby"), DespawnOnExit(GameState::Lobby), ui::screen()))
+        .with_children(|screen| {
+            screen.spawn(ui::panel(font, 572.0)).with_children(|panel| {
+                panel
+                    .spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::End, ..default() })
+                    .with_children(|header| {
+                        header.spawn(font.text("KYPER", TITLE, PAPER));
+                        header.spawn(font.label("Lobby / match setup"));
+                    });
+                panel.spawn(ui::rule());
+                spawn_lobby_body(panel, font);
+                panel.spawn(ui::rule());
+                panel
+                    .spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, ..default() })
+                    .with_children(|footer| {
+                        footer.spawn((JoinHint, font.text("", TEXT, DIM)));
+                        footer.spawn((StartButton, DefaultFocus, ui::menu_button(font, "Start"))).observe(start_match);
+                    });
+            });
+        });
+}
+
+fn spawn_lobby_body(panel: &mut ChildSpawnerCommands, font: &UiFont) {
+    panel
+        .spawn(Node { column_gap: px(GAP * 2.0), ..default() })
+        .with_children(|body| {
+            body.spawn(Node { flex_direction: FlexDirection::Column, flex_grow: 1.0, row_gap: px(GAP), ..default() })
+                .with_children(|column| {
+                    column.spawn(font.label("Roster"));
+                    column.spawn((RosterList, Node { flex_direction: FlexDirection::Column, ..default() }));
+                });
+            body.spawn((Node { width: px(1), ..default() }, BackgroundColor(ui::RULE)));
+            body.spawn(Node { flex_direction: FlexDirection::Column, width: px(242), row_gap: px(GAP), ..default() })
+                .with_children(|column| {
+                    column.spawn(font.label("Match"));
+                    for setting in [Setting::Ships, Setting::Duration, Setting::DeathRule, Setting::Seed] {
+                        spawn_setting_row(column, font, setting);
+                    }
+                });
+        });
+}
+
+fn spawn_setting_row(parent: &mut ChildSpawnerCommands, font: &UiFont, setting: Setting) {
+    let arrow = |caption: &'static str, by: i32| {
+        (
+            StepArrow(by),
+            bevy::ui_widgets::Button,
+            font.text(caption, TEXT, PAPER),
+        )
+    };
+    parent
+        .spawn((
+            setting,
+            MenuItem,
+            Stepper,
+            Node { padding: UiRect::axes(px(GAP / 2.0), px(3)), align_items: AlignItems::Center, ..default() },
+        ))
+        .observe(ui::step_on_activate)
+        .observe(step_setting)
+        .with_children(|row| {
+            row.spawn(font.text(setting.caption(), TEXT, PAPER));
+            row.spawn((arrow("<", -1), Node { margin: UiRect::left(auto()), ..default() }))
+                .observe(step_from_arrow);
+            row.spawn((
+                SettingValue(setting),
+                font.text("", TEXT, PAPER),
+                TextLayout::justify(Justify::Center),
+                Node { width: px(88), ..default() },
+            ));
+            row.spawn(arrow(">", 1)).observe(step_from_arrow);
+        });
+}
+
+fn step_from_arrow(activate: On<Activate>, arrows: Query<(&StepArrow, &ChildOf)>, mut commands: Commands) {
+    if let Ok((arrow, row)) = arrows.get(activate.entity) {
+        commands.trigger(Step { entity: row.parent(), by: arrow.0 });
+    }
+}
+
+fn step_setting(
+    step: On<Step>,
+    rows: Query<&Setting>,
+    mut roster: ResMut<Roster>,
+    mut settings: ResMut<MatchSettings>,
+) {
+    if let Ok(setting) = rows.get(step.entity) {
+        setting.step(step.by, &mut roster, &mut settings);
+    }
+}
+
+fn start_match(
+    _: On<Activate>,
+    roster: Res<Roster>,
+    mut settings: ResMut<MatchSettings>,
+    mut next_state: ResMut<NextState<GameState>>,
+) {
+    if roster.local_count() == 0 {
+        return;
+    }
+    settings.ai_count = roster.ai_count();
+    next_state.set(GameState::Match);
+}
+
+/// Enter, Space or a click joins with the keyboard and mouse, South or Start with a
+/// gamepad. Escape or East leaves. Disconnected gamepads leave by themselves.
+fn join_and_leave(
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    gamepads: Query<(Entity, &Gamepad)>,
+    mut roster: ResMut<Roster>,
+    mut focus: ResMut<InputFocus>,
+) {
+    let mut joins = Vec::new();
+    let mut leaves = Vec::new();
+    if keys.any_just_pressed([KeyCode::Enter, KeyCode::Space]) || mouse.just_pressed(MouseButton::Left) {
+        joins.push(InputDevice::KeyboardMouse);
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        leaves.push(InputDevice::KeyboardMouse);
+    }
+    for (entity, gamepad) in &gamepads {
+        if gamepad.any_just_pressed([GamepadButton::South, GamepadButton::Start]) {
+            joins.push(InputDevice::Gamepad(entity));
+        }
+        if gamepad.just_pressed(GamepadButton::East) {
+            leaves.push(InputDevice::Gamepad(entity));
+        }
+    }
+    let disconnected = roster
+        .local_devices()
+        .filter(|device| match device {
+            InputDevice::KeyboardMouse => false,
+            InputDevice::Gamepad(entity) => !gamepads.contains(*entity),
+        })
+        .collect::<Vec<_>>();
+    leaves.extend(disconnected);
+
+    for device in joins {
+        // Read-only first, so the roster only reports a change when there is one.
+        if roster.contains(device) || roster.local_count() >= MAX_LOCAL_PLAYERS {
+            continue;
+        }
+        roster.join(device);
+        // The key that joined must not also press the focused button.
+        if device == InputDevice::KeyboardMouse && !mouse.just_pressed(MouseButton::Left) {
+            focus.clear();
+        }
+    }
+    for device in leaves {
+        if roster.contains(device) {
+            roster.leave(device);
+        }
+    }
+}
+
+fn show_roster(
+    mut commands: Commands,
+    font: Res<UiFont>,
+    roster: Res<Roster>,
+    list: Single<Entity, With<RosterList>>,
+    mut hint: Single<&mut Text, With<JoinHint>>,
+) {
+    if !roster.is_changed() {
+        return;
+    }
+    commands.entity(*list).despawn_children().with_children(|list| {
+        let mut player = 0;
+        for (index, slot) in roster.slots().iter().enumerate() {
+            let (name, detail, color) = match *slot {
+                RosterSlot::Local { device } => {
+                    player += 1;
+                    (format!("P{player}"), ui::device_name(device), TAN)
+                }
+                RosterSlot::Ai => ("AI".to_string(), "AUTOPILOT", DIM),
+            };
+            list.spawn(Node { column_gap: px(GAP * 2.0), padding: UiRect::vertical(px(3)), ..default() })
+                .with_children(|row| {
+                    row.spawn(font.text(format!("{:02}", index + 1), TEXT, DIM));
+                    row.spawn((font.text(name, TEXT, color), Node { width: px(22), ..default() }));
+                    row.spawn(font.text(detail, TEXT, color));
+                });
+        }
+    });
+    let join = if roster.local_count() < MAX_LOCAL_PLAYERS {
+        format!("JOIN: ENTER / CLICK / (A)   {}/{MAX_LOCAL_PLAYERS}", roster.local_count())
+    } else {
+        format!("ROSTER FULL   {MAX_LOCAL_PLAYERS}/{MAX_LOCAL_PLAYERS}")
+    };
+    hint.0 = format!("{join}\nLEAVE: ESC / (B)   MOVE: ARROWS / D-PAD");
+}
+
+fn show_settings(
+    roster: Res<Roster>,
+    settings: Res<MatchSettings>,
+    mut values: Query<(&SettingValue, &mut Text)>,
+) {
+    for (value, mut text) in &mut values {
+        let shown = value.0.value(&roster, &settings);
+        if text.0 != shown {
+            text.0 = shown;
+        }
+    }
+}
+
+/// Start needs a local player.
+fn enable_start(
+    mut commands: Commands,
+    roster: Res<Roster>,
+    start: Single<(Entity, Has<InteractionDisabled>), With<StartButton>>,
+) {
+    let (button, disabled) = *start;
+    match (roster.local_count() > 0, disabled) {
+        (true, true) => _ = commands.entity(button).remove::<InteractionDisabled>(),
+        (false, false) => _ = commands.entity(button).insert(InteractionDisabled),
+        (true, false) | (false, true) => {}
+    }
+}

@@ -1,6 +1,6 @@
 //! Setup shared by server and client: protocol, physics integration, sim glue.
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::time::Duration;
 
 use bevy::prelude::*;
@@ -11,11 +11,30 @@ use lightyear::prelude::*;
 
 use crate::protocol::ProtocolPlugin;
 
-pub const SERVER_PORT: u16 = 5888;
-pub const SERVER_ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), SERVER_PORT);
+/// The server's port when started on its own; `report` picks a free one.
+pub const DEFAULT_SERVER_PORT: u16 = 5888;
 pub const PROTOCOL_ID: u64 = 0x6b_7970_6572;
 /// Dev-only key. A real deployment must generate and keep this secret.
 pub const PRIVATE_KEY: [u8; 32] = [0; 32];
+
+/// The server's address for clients on the same machine.
+pub fn server_addr(port: u16) -> SocketAddr {
+    SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port)
+}
+
+/// A port no other socket is bound to right now.
+pub fn free_port() -> u16 {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).expect("bind a free UDP port");
+    socket.local_addr().expect("local address").port()
+}
+
+/// Exits with a clear message if `port` is taken, e.g. by a spike run of another agent.
+pub fn ensure_port_free(port: u16) {
+    if let Err(error) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)) {
+        eprintln!("UDP port {port} is in use ({error}); is another kyper_net server running?");
+        std::process::exit(1);
+    }
+}
 
 pub fn tick_duration() -> Duration {
     Duration::from_secs_f64(1.0 / TICK_HZ)
@@ -30,10 +49,15 @@ impl Plugin for NetSharedPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(ProtocolPlugin)
             .add_plugins(LightyearAvianPlugin::default())
-            .add_plugins(SimPlugin {
-                role: self.role,
+            .add_plugins(SimPlugin { role: self.role })
+            // The spike plays one endless match on a fixed world.
+            .insert_resource(MatchSettings {
+                ai_count: 0,
+                duration: Duration::MAX,
+                seed: Some(PROTOCOL_ID),
                 ..default()
             })
+            .add_systems(Startup, |mut next: ResMut<NextState<MatchState>>| next.set(MatchState::Running))
             .add_systems(
                 FixedUpdate,
                 (sync_sim_tick, apply_network_inputs).before(SimSet::Input),

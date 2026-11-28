@@ -1,23 +1,27 @@
 use bevy::{post_process::bloom::Bloom, prelude::*, transform::TransformSystems};
 
-/// Top-down camera that follows a target entity in the XY plane.
+/// Top-down camera that follows a target entity in the XY plane. There is one for the
+/// whole session; the menus show over it, and each match points it at the viewed ship.
 #[derive(Component, Reflect, Debug)]
 #[reflect(Component)]
 pub struct FollowCamera {
-    pub target: Entity,
+    /// Stays put without one (between matches).
+    pub target: Option<Entity>,
     pub height: f32,
     /// Exponential smoothing rate (1/s). Higher = snappier.
     pub smoothing: f32,
 }
 
 pub fn plugin(app: &mut App) {
-    app.register_type::<FollowCamera>().add_systems(
-        PostUpdate,
-        follow_target.before(TransformSystems::Propagate),
-    );
+    app.register_type::<FollowCamera>()
+        .add_systems(Startup, spawn_follow_camera)
+        .add_systems(
+            PostUpdate,
+            follow_target.before(TransformSystems::Propagate),
+        );
 }
 
-pub fn spawn_follow_camera(commands: &mut Commands, target: Entity) -> Entity {
+fn spawn_follow_camera(mut commands: Commands) {
     let height = 70.0;
     commands
         .spawn((
@@ -31,12 +35,11 @@ pub fn spawn_follow_camera(commands: &mut Commands, target: Entity) -> Entity {
             // Identity rotation looks down -Z with +Y up: a straight top-down view.
             Transform::from_xyz(0.0, 0.0, height),
             FollowCamera {
-                target,
+                target: None,
                 height,
                 smoothing: 8.0,
             },
-        ))
-        .id()
+        ));
 }
 
 fn follow_target(
@@ -45,7 +48,7 @@ fn follow_target(
     mut cameras: Query<(&mut Transform, &FollowCamera)>,
 ) {
     for (mut cam_tf, follow) in &mut cameras {
-        let Ok(target) = targets.get(follow.target) else {
+        let Some(Ok(target)) = follow.target.map(|target| targets.get(target)) else {
             continue;
         };
         let goal = target.translation.truncate();

@@ -2,6 +2,7 @@ use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
 use crate::SimSet;
+use crate::item::ItemKind;
 
 /// Per-tick control state of a ship. Written by the local device, an AI, or (later)
 /// the network; read by the simulation. Everything is in world space.
@@ -25,6 +26,8 @@ pub struct ShipInput {
     pub lights: bool,
     /// Hold to call the evac transport.
     pub beacon: bool,
+    /// Press to use an item from the inventory.
+    pub use_item: Option<ItemKind>,
 }
 
 /// Inputs contain no entities (needed by the netcode input plugin).

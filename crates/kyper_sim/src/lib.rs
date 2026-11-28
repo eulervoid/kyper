@@ -3,10 +3,14 @@
 //! Rules (see `docs/PLAN.md` §2.2):
 //! - All gameplay runs in `FixedUpdate`; nothing here knows about rendering or devices.
 //! - Ships are driven only through the [`input::ShipInput`] component.
-//! - Randomness comes from [`rng::SimRng`].
+//! - Randomness comes from [`rng::SimRng`], seeded per match.
+//! - Gameplay only runs during a match ([`match_loop::MatchState::Running`]); the host
+//!   (client menus, later the server) starts it.
 
 use avian2d::prelude::*;
-use bevy::prelude::*;
+use bevy::{prelude::*, state::app::StatesPlugin};
+
+use crate::match_loop::MatchState;
 
 pub mod ai;
 pub mod arena;
@@ -15,11 +19,19 @@ pub mod asteroid_model;
 pub mod beam;
 pub mod canister;
 pub mod crystal;
+pub mod explosion;
 pub mod geometry;
 pub mod health;
 pub mod input;
+pub mod item;
 pub mod light;
+pub mod match_loop;
+pub mod mine;
+pub mod pickup;
 pub mod rng;
+pub mod salvage;
+pub mod seeker;
+pub mod sentry;
 pub mod ship;
 pub mod transport;
 pub mod weapon;
@@ -34,12 +46,20 @@ pub mod prelude {
     pub use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
     pub use crate::beam::{BeamConfig, TractorBeam};
     pub use crate::canister::{Canister, CanisterConfig, CanisterState};
-    pub use crate::crystal::{Cargo, CrystalConfig, CrystalDeposit, CrystalPickup};
-    pub use crate::health::{DamageFactor, Health};
+    pub use crate::crystal::{Cargo, CrystalConfig, CrystalDeposit};
+    pub use crate::explosion::{Blast, Explosion};
+    pub use crate::health::{DamageFactor, Health, Shield, ShieldBroken};
     pub use crate::weapon::{Projectile, WeaponConfig};
     pub use crate::input::ShipInput;
-    pub use crate::light::{Exposure, LightConfig, Observable, Sight};
+    pub use crate::item::{Inventory, ItemConfig, ItemKind, ItemUse};
+    pub use crate::light::{Exposure, LightConfig, LightSource, Observable, Occluder, Sight};
+    pub use crate::match_loop::{DeathRule, MatchResults, MatchSettings, MatchState, RunningMatch, ShipFate, ShipResult};
+    pub use crate::mine::{Mine, MineConfig};
+    pub use crate::pickup::{Pickup, PickupConfig};
     pub use crate::rng::SimRng;
+    pub use crate::salvage::{Derelict, DerelictKind, Salvage, SalvageConfig, SalvageSpot, SpotState};
+    pub use crate::seeker::{Seeker, SeekerConfig};
+    pub use crate::sentry::{Sentry, SentryConfig, SentryMode, SentryMount};
     pub use crate::ship::{Propulsion, Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
     pub use crate::transport::{Banked, BeaconCharge, Transport, TransportConfig, TransportState};
 }
@@ -71,25 +91,16 @@ pub enum SimSet {
 #[reflect(Resource)]
 pub struct SimTick(pub u64);
 
+#[derive(Default)]
 pub struct SimPlugin {
-    /// Match seed. Everything procedural derives from it.
-    pub seed: u64,
     pub role: SimRole,
 }
 
-impl Default for SimPlugin {
-    fn default() -> Self {
-        Self {
-            seed: 0x6b_7970_6572,
-            role: SimRole::Standalone,
-        }
-    }
-}
-
 /// What this simulation instance is responsible for.
-#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SimRole {
     /// Local game (single player / split screen): authoritative, no netcode.
+    #[default]
     Standalone,
     /// Network server: authoritative. The netcode layer owns Position<->Transform
     /// syncing and drives [`SimTick`].
@@ -123,6 +134,9 @@ pub fn is_authoritative(role: Res<SimRole>) -> bool {
 
 impl Plugin for SimPlugin {
     fn build(&self, app: &mut App) {
+        if !app.is_plugin_added::<StatesPlugin>() {
+            app.add_plugins(StatesPlugin);
+        }
         if self.role.is_networked() {
             app.add_plugins(
                 PhysicsPlugins::default()
@@ -134,12 +148,16 @@ impl Plugin for SimPlugin {
             app.add_plugins(
                 PhysicsPlugins::default().set(PhysicsInterpolationPlugin::interpolate_all()),
             )
-            .add_systems(FixedFirst, |mut tick: ResMut<SimTick>| tick.0 += 1);
+            .add_systems(
+                FixedFirst,
+                (|mut tick: ResMut<SimTick>| tick.0 += 1).run_if(in_state(MatchState::Running)),
+            );
         }
         app.insert_resource(self.role)
         .insert_resource(Gravity(Vec2::ZERO))
         .insert_resource(Time::<Fixed>::from_hz(TICK_HZ))
-        .insert_resource(rng::SimRng::from_seed(self.seed))
+        // Reseeded at the start of every match.
+        .insert_resource(rng::SimRng::from_seed(0))
         .configure_sets(
             FixedUpdate,
             (
@@ -150,7 +168,8 @@ impl Plugin for SimPlugin {
                 SimSet::Destruction,
                 SimSet::Gameplay,
             )
-                .chain(),
+                .chain()
+                .run_if(in_state(MatchState::Running)),
         )
         .init_resource::<SimTick>()
         .register_type::<SimTick>()
@@ -164,9 +183,13 @@ impl Plugin for SimPlugin {
             crystal::plugin,
             canister::plugin,
             transport::plugin,
+            // Hazards.
+            (mine::plugin, seeker::plugin, sentry::plugin, explosion::plugin),
             light::plugin,
             ai::plugin,
             arena::plugin,
-        ));
+            match_loop::plugin,
+        ))
+        .add_plugins((item::plugin, pickup::plugin, salvage::plugin));
     }
 }

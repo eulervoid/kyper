@@ -7,7 +7,11 @@ use bevy::prelude::*;
 use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_physics};
 use kyper_sim::prelude::*;
 use kyper_sim::canister::canister_physics;
-use kyper_sim::crystal::pickup_physics;
+use kyper_sim::pickup::pickup_physics;
+use kyper_sim::mine::mine_physics;
+use kyper_sim::salvage::derelict_physics;
+use kyper_sim::seeker::seeker_physics;
+use kyper_sim::sentry::sentry_physics;
 use kyper_sim::ship::ship_physics;
 use kyper_sim::transport::{Transport, transport_physics};
 use lightyear::netcode::NetcodeClient;
@@ -27,6 +31,7 @@ pub struct ClientSettings {
     pub script: Script,
     /// Simulated one-way latency for packets from the server (ms).
     pub latency_ms: u64,
+    pub server_port: u16,
 }
 
 pub fn build_app(app: &mut App, settings: ClientSettings) {
@@ -42,6 +47,10 @@ pub fn build_app(app: &mut App, settings: ClientSettings) {
     .add_observer(pickup_blueprint)
     .add_observer(canister_blueprint)
     .add_observer(transport_blueprint)
+    .add_observer(mine_blueprint)
+    .add_observer(seeker_blueprint)
+    .add_observer(sentry_blueprint)
+    .add_observer(derelict_blueprint)
     .add_systems(
         FixedPreUpdate,
         spike::scripted_input.in_set(InputSystems::WriteClientInputs),
@@ -57,8 +66,9 @@ pub fn build_app(app: &mut App, settings: ClientSettings) {
 fn connect(mut commands: Commands, settings: Res<ClientSettings>) -> Result {
     commands.insert_resource(PredictionManager::default());
     let local = SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0);
+    let server_addr = shared::server_addr(settings.server_port);
     let auth = Authentication::Manual {
-        server_addr: shared::SERVER_ADDR,
+        server_addr,
         client_id: settings.id,
         private_key: shared::PRIVATE_KEY,
         protocol_id: shared::PROTOCOL_ID,
@@ -77,7 +87,7 @@ fn connect(mut commands: Commands, settings: Res<ClientSettings>) -> Result {
                 })
             })),
             LocalAddr(local),
-            PeerAddr(shared::SERVER_ADDR),
+            PeerAddr(server_addr),
             NetcodeClient::new(
                 auth,
                 NetcodeConfig {
@@ -134,9 +144,9 @@ fn asteroid_blueprint(
 }
 
 fn pickup_blueprint(
-    trigger: On<Add<CrystalPickup>>,
+    trigger: On<Add<Pickup>>,
     without_body: Query<(), Without<RigidBody>>,
-    config: Res<CrystalConfig>,
+    config: Res<PickupConfig>,
     mut commands: Commands,
 ) {
     if without_body.contains(trigger.entity) {
@@ -163,6 +173,50 @@ fn transport_blueprint(
 ) {
     if without_body.contains(trigger.entity) {
         commands.entity(trigger.entity).insert(transport_physics(&config));
+    }
+}
+
+fn mine_blueprint(
+    trigger: On<Add<Mine>>,
+    without_body: Query<(), Without<RigidBody>>,
+    config: Res<MineConfig>,
+    mut commands: Commands,
+) {
+    if without_body.contains(trigger.entity) {
+        commands.entity(trigger.entity).insert(mine_physics(&config));
+    }
+}
+
+fn seeker_blueprint(
+    trigger: On<Add<Seeker>>,
+    without_body: Query<(), Without<RigidBody>>,
+    config: Res<SeekerConfig>,
+    mut commands: Commands,
+) {
+    if without_body.contains(trigger.entity) {
+        commands.entity(trigger.entity).insert(seeker_physics(&config));
+    }
+}
+
+fn sentry_blueprint(
+    trigger: On<Add<Sentry>>,
+    without_body: Query<(), Without<RigidBody>>,
+    config: Res<SentryConfig>,
+    mut commands: Commands,
+) {
+    if without_body.contains(trigger.entity) {
+        commands.entity(trigger.entity).insert(sentry_physics(&config));
+    }
+}
+
+fn derelict_blueprint(
+    trigger: On<Add<Derelict>>,
+    derelicts: Query<&Derelict, Without<RigidBody>>,
+    config: Res<SalvageConfig>,
+    mut commands: Commands,
+) {
+    if let Ok(derelict) = derelicts.get(trigger.entity) {
+        commands.entity(trigger.entity).insert(derelict_physics(derelict.kind, &config));
     }
 }
 

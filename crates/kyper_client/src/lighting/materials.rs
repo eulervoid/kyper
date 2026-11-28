@@ -8,7 +8,7 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
-use super::{FIELD_SIZE, LightFieldFrame, LightFieldTextures, MAX_SHIP_LIGHTS, update_light_field_frame};
+use super::{FIELD_SIZE, LightFieldFrame, LightFieldTextures, MAX_LIGHT_SOURCES, update_light_field_frame};
 
 pub(super) fn plugin(app: &mut App) {
     embedded_asset!(app, "lit_material.wesl");
@@ -25,7 +25,7 @@ fn shader(path: std::path::PathBuf) -> ShaderRef {
 }
 
 /// Solid meshes (asteroids, ships, canisters): shaded by their normals, lit by the star
-/// and ship lights where the light texture says so.
+/// and light sources where the light texture says so.
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 pub struct LitMaterial {
     #[uniform(0)]
@@ -44,10 +44,10 @@ struct LitParams {
     field_size: f32,
     /// `StarShadow` as the shader reads it.
     star_shadow: u32,
-    /// The lights in the light texture's ship channel (xy = position), so surfaces can be
-    /// shaded by which way they face them.
-    ship_light_count: u32,
-    ship_lights: [Vec4; MAX_SHIP_LIGHTS],
+    /// The light sources in the light texture's b channel (xy = position), so surfaces can
+    /// be shaded by which way they face them.
+    light_source_count: u32,
+    light_sources: [Vec4; MAX_LIGHT_SOURCES],
 }
 
 /// How a `LitMaterial` decides whether the star reaches a surface.
@@ -80,8 +80,8 @@ impl LitMaterial {
                 towards_star: Vec3::Z,
                 field_size: FIELD_SIZE,
                 star_shadow: star_shadow.shader_value(),
-                ship_light_count: 0,
-                ship_lights: [Vec4::ZERO; MAX_SHIP_LIGHTS],
+                light_source_count: 0,
+                light_sources: [Vec4::ZERO; MAX_LIGHT_SOURCES],
             },
             light: textures.light.clone(),
         }
@@ -94,7 +94,7 @@ impl Material for LitMaterial {
     }
 }
 
-/// Keep the shading directions on the sim's (possibly moving) star and on the ship lights
+/// Keep the shading directions on the sim's (possibly moving) star and on the light sources
 /// the light pass traced this frame.
 fn update_lit_materials(
     tick: Res<SimTick>,
@@ -104,21 +104,21 @@ fn update_lit_materials(
 ) {
     let elevation = config.star_elevation;
     let towards_star = (config.star_direction(*tick) * elevation.cos()).extend(elevation.sin());
-    let (ship_light_count, ship_lights) = (frame.uniform.ship_light_count, frame.uniform.ship_lights);
-    // Only touch the assets when needed: changing them re-uploads their bind groups. Ship
-    // lights move, so with any on, that is every frame, for the handful of shared materials.
+    let (light_source_count, light_sources) = (frame.uniform.light_source_count, frame.uniform.light_source_poses);
+    // Only touch the assets when needed: changing them re-uploads their bind groups. Light
+    // sources move, so with any on, that is every frame, for the handful of shared materials.
     let up_to_date = |params: &LitParams| {
         params.towards_star == towards_star
-            && params.ship_light_count == ship_light_count
-            && params.ship_lights == ship_lights
+            && params.light_source_count == light_source_count
+            && params.light_sources == light_sources
     };
     if materials.iter().all(|(_, material)| up_to_date(&material.params)) {
         return;
     }
     for (_, material) in materials.iter_mut() {
         material.params.towards_star = towards_star;
-        material.params.ship_light_count = ship_light_count;
-        material.params.ship_lights = ship_lights;
+        material.params.light_source_count = light_source_count;
+        material.params.light_sources = light_sources;
     }
 }
 
@@ -138,18 +138,18 @@ struct GlowParams {
     unlit_color: LinearRgba,
     /// Added where the star reaches (a hard shadow edge with soft trails).
     star_color: LinearRgba,
-    /// Added where ship lights reach.
-    ship_light_color: LinearRgba,
+    /// Added where light sources (ships, sentries) reach.
+    light_source_color: LinearRgba,
     field_size: f32,
 }
 
 impl GlowMaterial {
-    pub fn new(textures: &LightFieldTextures, unlit_color: Color, star_color: Color, ship_light_color: Color) -> Self {
+    pub fn new(textures: &LightFieldTextures, unlit_color: Color, star_color: Color, light_source_color: Color) -> Self {
         Self {
             params: GlowParams {
                 unlit_color: unlit_color.to_linear(),
                 star_color: star_color.to_linear(),
-                ship_light_color: ship_light_color.to_linear(),
+                light_source_color: light_source_color.to_linear(),
                 field_size: FIELD_SIZE,
             },
             light: textures.light.clone(),

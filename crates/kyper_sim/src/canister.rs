@@ -11,7 +11,7 @@ use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
 use crate::match_loop::MatchState;
-use crate::asteroid::Asteroid;
+use crate::asteroid::{Asteroid, AsteroidShape};
 use crate::crystal::{CrystalConfig, CrystalDeposit, Spill, spawn_crystal_pickups};
 use crate::pickup::PickupConfig;
 use crate::health::{Destroyed, Health};
@@ -187,12 +187,13 @@ pub(crate) fn deploy_canisters(
     }
 }
 
-/// Snap the weld when pulled too hard for too long, or when the asteroid is gone (broken
-/// up). The joint goes with it ([`crate::weld`]).
+/// Snap the weld when pulled too hard for too long, when the asteroid is gone (broken
+/// up) or when a chip took the rock under the canister. The joint goes with it
+/// ([`crate::weld`]).
 fn release_canisters(
     config: Res<CanisterConfig>,
     mut canisters: Query<(&mut Canister, Option<&WeldJoint>)>,
-    asteroids: Query<(), With<Asteroid>>,
+    asteroids: Query<&AsteroidShape, With<Asteroid>>,
     joints: Query<&JointForces>,
 ) {
     for (mut canister, joint) in &mut canisters {
@@ -203,7 +204,8 @@ fn release_canisters(
             .and_then(|joint| joints.get(joint.joint()).ok())
             .is_some_and(|forces| forces.force().length() > config.break_force);
         *strain_ticks = if strained { *strain_ticks + 1 } else { 0 };
-        if *strain_ticks >= config.break_ticks || !asteroids.contains(weld.asteroid) {
+        let held = asteroids.get(weld.asteroid).is_ok_and(|shape| weld.is_held_by(&shape.vertices, config.half_size.y));
+        if *strain_ticks >= config.break_ticks || !held {
             canister.state = CanisterState::Loose;
         }
     }

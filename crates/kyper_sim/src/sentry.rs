@@ -419,12 +419,13 @@ fn shoot_down_sentries(
     }
 }
 
-/// Sentries go dead when the weld is pulled too hard for too long, or when their rock is
-/// gone (broken up). The joint goes with the weld ([`crate::weld`]).
+/// Sentries go dead when the weld is pulled too hard for too long, when their rock is
+/// gone (broken up) or when a chip took the rock under them. The joint goes with the weld
+/// ([`crate::weld`]).
 fn release_sentries(
     config: Res<SentryConfig>,
     mut sentries: Query<(&mut Sentry, Option<&WeldJoint>)>,
-    asteroids: Query<(), With<Asteroid>>,
+    asteroids: Query<&AsteroidShape, With<Asteroid>>,
     joints: Query<&JointForces>,
 ) {
     for (mut sentry, joint) in &mut sentries {
@@ -433,7 +434,10 @@ fn release_sentries(
             .and_then(|joint| joints.get(joint.joint()).ok())
             .is_some_and(|forces| forces.force().length() > config.break_force);
         mount.strain_ticks = if strained { mount.strain_ticks + 1 } else { 0 };
-        if mount.strain_ticks >= config.break_ticks || !asteroids.contains(mount.weld.asteroid) {
+        let held = asteroids
+            .get(mount.weld.asteroid)
+            .is_ok_and(|shape| mount.weld.is_held_by(&shape.vertices, config.half_size.y));
+        if mount.strain_ticks >= config.break_ticks || !held {
             *sentry = Sentry::Dead;
         }
     }

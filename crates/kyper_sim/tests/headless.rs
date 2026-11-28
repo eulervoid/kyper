@@ -813,6 +813,45 @@ fn a_shot_does_not_knock_a_canister_loose() {
     assert!(welded(&app), "one shot should not knock the canister loose");
 }
 
+/// Chipping the rock away under a canister knocks it loose; a chip elsewhere does not.
+#[test]
+fn a_chip_under_a_canister_knocks_it_loose() {
+    use kyper_sim::geometry::nearest_surface;
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 8.0), 4.0);
+    app.update();
+    app.world_mut().entity_mut(ship).insert(ShipInput { deploy: true, ..default() });
+    app.update();
+    app.world_mut().entity_mut(ship).insert(ShipInput::default());
+    let canister = app
+        .world_mut()
+        .query_filtered::<Entity, With<Canister>>()
+        .single(app.world())
+        .expect("a canister should be deployed");
+    let CanisterState::Extracting { weld, .. } = app.world().get::<Canister>(canister).unwrap().state else {
+        panic!("the canister should be welded");
+    };
+    // Cuts 0.3 m deep under the surface nearest to `point` (rock space).
+    let chip_at = |app: &mut App, point: Vec2| {
+        let shape = app.world().get::<AsteroidShape>(rock).unwrap().clone();
+        let (surface, outward) = nearest_surface(&shape.vertices, point).unwrap();
+        let rest = shape.chip(surface - outward * 0.3, -outward).expect("a chip").rest;
+        app.world_mut().entity_mut(rock).insert(rest);
+        app.update();
+    };
+
+    chip_at(&mut app, -weld.anchor);
+    assert!(
+        matches!(app.world().get::<Canister>(canister).unwrap().state, CanisterState::Extracting { .. }),
+        "a chip on the far side keeps the weld"
+    );
+    chip_at(&mut app, weld.anchor);
+    assert_eq!(app.world().get::<Canister>(canister).unwrap().state, CanisterState::Loose);
+    app.update();
+    assert_eq!(weld_joints(&mut app), 0, "a loose canister has no joint");
+}
+
 // --- Evac transports ------------------------------------------------------------------
 
 /// Small arena so transports reach the edge quickly.

@@ -14,10 +14,28 @@ use crate::weapon::Gun;
 use crate::{SimSet, SimTick, arena::ArenaConfig};
 
 /// A player- or AI-controlled ship. Local forward is `+Y`.
+///
+/// The hull (the body's `Rotation`) faces the flight direction; the [`Turret`] on top
+/// faces the aim.
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
-#[require(ShipInput, PreviousShipInput, Gun, TractorBeam, Cargo, Banked, CanisterDeployer, Observable, Exposure, Sight)]
+#[require(ShipInput, PreviousShipInput, Turret, Gun, TractorBeam, Cargo, Banked, CanisterDeployer, Observable, Exposure, Sight)]
 pub struct Ship;
+
+/// The ship's turret, turning independently of the hull towards `ShipInput::aim`. Gun,
+/// beam and headlight follow it.
+#[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[reflect(Component)]
+pub struct Turret {
+    /// World-space angle (rad) from `+Y`, counter-clockwise like `Rotation`, in `(-π, π]`.
+    pub angle: f32,
+}
+
+impl Turret {
+    pub fn direction(&self) -> Vec2 {
+        Rot2::radians(self.angle) * Vec2::Y
+    }
+}
 
 /// Present while a ship is out of play (destroyed, or extracted through a black hole)
 /// and waiting to respawn. The entity is kept (so controllers, cameras and network ids
@@ -50,6 +68,11 @@ pub struct ShipConfig {
     pub turn_stiffness: f32,
     pub turn_damping: f32,
     pub max_angular_accel: f32,
+    /// Below this speed (m/s) the hull turns towards the thrust input instead of the
+    /// velocity.
+    pub heading_min_speed: f32,
+    /// Turret turn rate (rad/s).
+    pub turret_turn_rate: f32,
     /// Braking deceleration (m/s²), applied against the current velocity.
     pub brake_accel: f32,
     pub max_health: f32,
@@ -70,6 +93,8 @@ impl Default for ShipConfig {
             turn_stiffness: 400.0,
             turn_damping: 36.0,
             max_angular_accel: 200.0,
+            heading_min_speed: 1.0,
+            turret_turn_rate: 12.0,
             brake_accel: 12.0,
             max_health: 100.0,
             respawn_ticks: 192,
@@ -88,11 +113,12 @@ pub const SHIP_HULL: [Vec2; 3] = [
 
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<Ship>()
+        .register_type::<Turret>()
         .register_type::<ShipConfig>()
         .init_resource::<ShipConfig>()
         .add_systems(
             FixedUpdate,
-            (apply_damping_config, fly_ships).chain().in_set(SimSet::Control),
+            (apply_damping_config, fly_ships, turn_turrets).chain().in_set(SimSet::Control),
         )
         .add_systems(FixedUpdate, impact_damage.in_set(SimSet::Projectiles))
         .add_systems(
@@ -158,15 +184,22 @@ fn fly_ships(
             forces.apply_force(input.thrust * config.thrust_force);
         }
 
-        // Turn towards the aim direction with a PD controller on angular acceleration,
-        // so turning feels the same regardless of ship mass.
+        // Turn the hull towards the flight direction (or, when nearly at rest, the thrust
+        // input) with a PD controller on angular acceleration, so turning feels the same
+        // regardless of ship mass.
+        let velocity = forces.linear_velocity();
+        let flight_direction = if velocity.length() >= config.heading_min_speed {
+            velocity
+        } else {
+            input.thrust
+        };
         let omega = forces.angular_velocity();
-        let mut angular_accel = if input.aim != Vec2::ZERO {
+        let mut angular_accel = if flight_direction != Vec2::ZERO {
             let heading = forces.rotation() * Vec2::Y;
-            let error = heading.angle_to(input.aim);
+            let error = heading.angle_to(flight_direction);
             config.turn_stiffness * error - config.turn_damping * omega
         } else {
-            // No aim: just settle the spin.
+            // Neither moving nor thrusting: keep the heading, just settle the spin.
             -config.turn_damping * omega
         };
         angular_accel = angular_accel.clamp(-config.max_angular_accel, config.max_angular_accel);
@@ -183,6 +216,23 @@ fn fly_ships(
             };
             forces.apply_linear_acceleration(accel);
         }
+    }
+}
+
+/// Turn turrets towards the aim at a limited rate. Without aim they keep their angle.
+pub(crate) fn turn_turrets(
+    config: Res<ShipConfig>,
+    time: Res<Time>,
+    mut ships: Query<(&ShipInput, &mut Turret), (With<Ship>, Without<ShipInactive>)>,
+) {
+    let max_step = config.turret_turn_rate * time.delta_secs();
+    for (input, mut turret) in &mut ships {
+        if input.aim == Vec2::ZERO {
+            continue;
+        }
+        let error = turret.direction().angle_to(input.aim);
+        let angle = Rot2::radians(turret.angle + error.clamp(-max_step, max_step)).as_radians();
+        turret.set_if_neq(Turret { angle });
     }
 }
 
@@ -213,13 +263,20 @@ fn respawn_ships(
     mut rng: ResMut<SimRng>,
     arena: Res<ArenaConfig>,
     spatial: SpatialQuery,
-    mut ships: Query<(Entity, &ShipInactive, &mut Health, &mut LinearVelocity, &mut AngularVelocity)>,
+    mut ships: Query<(
+        Entity,
+        &ShipInactive,
+        &mut Health,
+        &mut Turret,
+        &mut LinearVelocity,
+        &mut AngularVelocity,
+    )>,
 ) {
     // Respawning is authoritative: network clients wait for the server's decision.
     if !role.is_authoritative() {
         return;
     }
-    for (entity, inactive, mut health, mut lin, mut ang) in &mut ships {
+    for (entity, inactive, mut health, mut turret, mut lin, mut ang) in &mut ships {
         if tick.0 < inactive.respawn_tick {
             continue;
         }
@@ -227,6 +284,7 @@ fn respawn_ships(
         ang.0 = 0.0;
         let spawn = find_free_spot(&mut rng, &spatial, arena.radius * 0.8, 4.0);
         health.current = health.max;
+        *turret = Turret::default();
         // Position/Rotation are written via commands: SpatialQuery already reads them.
         commands
             .entity(entity)

@@ -26,10 +26,10 @@ fn ship_thrusts_and_turns_headless() {
     };
     app.world_mut().flush();
 
-    // Thrust right, aim right.
+    // Thrust right, aim down: the hull faces the flight direction, the turret the aim.
     app.world_mut().entity_mut(ship).insert(ShipInput {
         thrust: Vec2::X,
-        aim: Vec2::X,
+        aim: Vec2::NEG_Y,
         ..default()
     });
     for _ in 0..64 {
@@ -39,7 +39,9 @@ fn ship_thrusts_and_turns_headless() {
     let tf = app.world().get::<Transform>(ship).unwrap();
     assert!(tf.translation.x > 0.5, "ship should have moved right: {:?}", tf.translation);
     let heading = (tf.rotation * Vec3::Y).truncate();
-    assert!(heading.angle_to(Vec2::X).abs() < 0.2, "ship should face right: {heading:?}");
+    assert!(heading.angle_to(Vec2::X).abs() < 0.2, "hull should face right: {heading:?}");
+    let barrel = app.world().get::<Turret>(ship).unwrap().direction();
+    assert!(barrel.angle_to(Vec2::NEG_Y).abs() < 0.01, "turret should face down: {barrel:?}");
 
     let asteroids = app.world_mut().query::<&Asteroid>().iter(app.world()).count();
     assert!(asteroids > 20, "asteroid field should spawn, got {asteroids}");
@@ -177,6 +179,53 @@ fn spawn_test_ship(app: &mut App, position: Vec2) -> Entity {
 
 fn pos(app: &App, e: Entity) -> Vec2 {
     app.world().get::<Transform>(e).unwrap().translation.truncate()
+}
+
+fn heading(app: &App, ship: Entity) -> Vec2 {
+    (app.world().get::<Transform>(ship).unwrap().rotation * Vec3::Y).truncate()
+}
+
+#[test]
+fn hull_follows_velocity_while_gun_follows_turret() {
+    use avian2d::prelude::LinearVelocity;
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+
+    // Drifting left without thrust, aiming up (half a turn from the turret's start).
+    app.world_mut().entity_mut(ship).insert((
+        LinearVelocity(Vec2::new(-5.0, 0.0)),
+        ShipInput { aim: Vec2::NEG_Y, ..default() },
+    ));
+    app.update();
+    let barrel = app.world().get::<Turret>(ship).unwrap().direction();
+    let turned = barrel.angle_to(Vec2::Y).abs();
+    assert!(turned > 0.05 && turned < 0.5, "the turret turns at a limited rate, turned {turned}");
+    for _ in 0..64 {
+        app.update();
+    }
+    assert!(heading(&app, ship).angle_to(Vec2::NEG_X).abs() < 0.1, "hull should face the drift: {:?}", heading(&app, ship));
+
+    // Fire: the shot leaves along the turret, not the hull.
+    app.world_mut().entity_mut(ship).insert(ShipInput { aim: Vec2::NEG_Y, fire: true, ..default() });
+    app.update();
+    let ship_velocity = app.world().get::<LinearVelocity>(ship).unwrap().0;
+    let shot = app
+        .world_mut()
+        .query_filtered::<&LinearVelocity, With<Projectile>>()
+        .single(app.world())
+        .expect("one shot")
+        .0;
+    let relative = shot - ship_velocity;
+    assert!(relative.angle_to(Vec2::NEG_Y).abs() < 0.01, "shot should follow the turret: {relative:?}");
+    assert!(ship_velocity.y > 0.0, "recoil pushes against the barrel: {ship_velocity:?}");
+
+    // Stopped with no thrust: the hull keeps its heading.
+    app.world_mut().entity_mut(ship).insert(ShipInput { brake: true, ..default() });
+    for _ in 0..128 {
+        app.update();
+    }
+    assert!(heading(&app, ship).angle_to(Vec2::NEG_X).abs() < 0.3, "hull should keep its heading: {:?}", heading(&app, ship));
 }
 
 #[test]
@@ -572,7 +621,7 @@ fn sensors_see_through_shadow() {
 #[test]
 fn headlight_reveals_shadowed_ships_and_firing_exposes() {
     let (mut app, a, b) = visibility_scene();
-    // A turns towards B with lights on.
+    // A's turret (and headlight) turns towards B; the hull stays put.
     app.world_mut().entity_mut(a).insert(ShipInput { aim: Vec2::NEG_Y, lights: true, ..default() });
     for _ in 0..64 {
         app.update();

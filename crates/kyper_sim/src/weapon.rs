@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::health::Damage;
 use crate::input::ShipInput;
-use crate::ship::{Ship, ShipInactive};
+use crate::ship::{Ship, ShipInactive, Turret};
 use crate::{SimSet, SimTick};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -63,7 +63,7 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<Gun>()
         .register_type::<Projectile>()
         .init_resource::<WeaponConfig>()
-        .add_systems(FixedUpdate, fire_guns.in_set(SimSet::Control))
+        .add_systems(FixedUpdate, fire_guns.in_set(SimSet::Control).after(crate::ship::turn_turrets))
         .add_systems(FixedUpdate, projectile_hits.in_set(SimSet::Projectiles));
 }
 
@@ -71,17 +71,19 @@ fn fire_guns(
     mut commands: Commands,
     tick: Res<SimTick>,
     config: Res<WeaponConfig>,
-    mut ships: Query<(Entity, &ShipInput, &mut Gun, Forces), (With<Ship>, Without<ShipInactive>)>,
+    mut ships: Query<(Entity, &ShipInput, &Turret, &mut Gun, Forces), (With<Ship>, Without<ShipInactive>)>,
 ) {
-    for (entity, input, mut gun, mut forces) in &mut ships {
+    for (entity, input, turret, mut gun, mut forces) in &mut ships {
         if !input.fire || tick.0 < gun.next_fire_tick {
             continue;
         }
         gun.next_fire_tick = tick.0 + config.cooldown_ticks as u64;
 
-        let heading = forces.rotation() * Vec2::Y;
-        let position = forces.position() + heading * config.muzzle_offset;
-        let velocity = forces.linear_velocity() + heading * config.muzzle_speed;
+        // The gun sits on the turret; the recoil pushes the whole body (through its centre,
+        // so it doesn't spin the hull).
+        let barrel = turret.direction();
+        let position = forces.position() + barrel * config.muzzle_offset;
+        let velocity = forces.linear_velocity() + barrel * config.muzzle_speed;
 
         commands.spawn((
             Name::new("Projectile"),
@@ -97,7 +99,7 @@ fn fire_guns(
             Transform::from_translation(position.extend(0.0))
                 .with_rotation(Quat::from_rotation_z(Vec2::Y.angle_to(velocity))),
         ));
-        forces.apply_linear_impulse(-heading * config.recoil_impulse);
+        forces.apply_linear_impulse(-barrel * config.recoil_impulse);
     }
 }
 

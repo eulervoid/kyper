@@ -166,11 +166,12 @@ Implemented in `kyper_sim/src/beam.rs`. Any body with a `TractorBeam` can hold o
 - Gameplay shape is a **convex polygon**. Mass is derived from area times density.
 - An asteroid comes from a **source**: a procedural rock (seed + radius) or a custom glTF model from `assets/asteroids` (its outline is the convex hull of its vertices seen from above). Every fragment stores its source and the list of cuts that carved it out, in the uncut asteroid's frame.
 - The client rebuilds the 3D mesh of any fragment from that data by cutting the source mesh with vertical planes (`kyper_client/src/asteroid_mesh.rs`), so pieces look like parts of the original rock. Only a few floats per cut need replicating.
+- **Height:** a procedural rock's height grows with its radius (at most 6 m, the occluder limit). A fragment is as tall as a procedural rock of its **thickness** (the outline's minimum width), but never taller than its parent, so thin pieces come out low instead of standing as tall walls. The height sets the shadow length and the occluder, and the client squashes the carved mesh vertically to match.
 - Custom models must be closed (watertight), or the cut faces stay open. Concave models collide as their convex hull.
 - **Breaking apart:**
-  - When an asteroid's health is depleted, it is cut along a line through the impact point. Cutting a convex polygon always gives two convex pieces.
+  - When an asteroid's health is depleted, it is cut along the shot's direction, on a line moved halfway from the impact point towards the centroid (`split_centroid_pull`), so a glancing hit still breaks the rock into two real pieces. Cutting a convex polygon always gives two convex pieces.
   - The pieces inherit velocity, plus a small separation impulse.
-  - Pieces below a minimum area become dust or despawn.
+  - Pieces below a minimum area (0.5 m²) or thinner than a minimum thickness (0.5 m) turn to dust.
 - When an asteroid breaks, **all surface crystals fall off, plus a bonus from "inside"**, proportional to the asteroid's area.
 
 ### 6.2 Crystals

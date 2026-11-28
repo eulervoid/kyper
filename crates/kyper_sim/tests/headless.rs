@@ -249,6 +249,33 @@ fn shooting_damages_and_splits_asteroid() {
 }
 
 #[test]
+fn glancing_hit_breaks_a_rock_into_two_real_pieces() {
+    let mut app = empty_app();
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 15.0), 4.0);
+    app.update();
+    let parent = app.world().get::<AsteroidShape>(rock).unwrap().clone();
+    // A shot along +X that grazes the top of the rock.
+    let top = parent.vertices.iter().map(|v| v.y).fold(f32::MIN, f32::max);
+    let position = app.world().get::<avian2d::prelude::Position>(rock).unwrap().0;
+    app.world_mut().write_message(kyper_sim::health::Destroyed {
+        entity: rock,
+        point: position + Vec2::new(0.0, top * 0.9),
+        direction: Vec2::X,
+        source: None,
+    });
+    app.update();
+
+    let mut shapes = app.world_mut().query::<&AsteroidShape>();
+    let fragments: Vec<AsteroidShape> = shapes.iter(app.world()).cloned().collect();
+    assert_eq!(fragments.len(), 2, "both sides survive");
+    for fragment in &fragments {
+        assert!(fragment.area() > parent.area() * 0.15, "no sliver: {} of {}", fragment.area(), parent.area());
+        assert!(fragment.thickness() > parent.thickness() * 0.2, "no sliver: {} thick of {}", fragment.thickness(), parent.thickness());
+        assert!(fragment.height <= parent.height);
+    }
+}
+
+#[test]
 fn destroyed_ship_respawns() {
     let mut app = empty_app();
     let config = app.world().resource::<ShipConfig>().clone();

@@ -3,8 +3,8 @@
 //! grid so motion is readable.
 //!
 //! Lighting traces the simulation's light model (`crate::lighting`), so the shadows drawn
-//! are the shadows that hide ships. Ships, canisters, mines, seekers, sentries and grapplers
-//! the local ship can't see aren't drawn.
+//! are the shadows that hide ships. Ships, canisters, mines, seekers, sentries, grapplers,
+//! scavengers and nests the local ship can't see aren't drawn.
 
 use std::f32::consts::FRAC_PI_2;
 
@@ -73,6 +73,8 @@ pub fn plugin(app: &mut App) {
         .add_observer(add_seeker_visuals)
         .add_observer(add_sentry_visuals)
         .add_observer(add_grappler_visuals)
+        .add_observer(add_scavenger_visuals)
+        .add_observer(add_nest_visuals)
         .add_observer(add_transport_visuals)
         .add_systems(
             Startup,
@@ -102,6 +104,7 @@ pub fn plugin(app: &mut App) {
                 blink_armed_mines,
                 point_seeker_flames,
                 aim_sentries,
+                fill_nests,
                 draw_transports,
                 draw_evac_pointer,
             ),
@@ -122,6 +125,10 @@ struct SolidMaterials {
     sentry_lens: Handle<StandardMaterial>,
     grappler: Handle<LitMaterial>,
     grappler_lens: Handle<StandardMaterial>,
+    scavenger: Handle<LitMaterial>,
+    scavenger_lens: Handle<StandardMaterial>,
+    nest: Handle<LitMaterial>,
+    nest_store: Handle<StandardMaterial>,
     transport: Handle<LitMaterial>,
     local_ship: ShipMaterials,
     other_ship: ShipMaterials,
@@ -188,6 +195,19 @@ impl FromWorld for SolidMaterials {
                 base_color: Color::WHITE,
                 emissive: LinearRgba::rgb(2.0, 7.0, 9.0),
                 unlit: true,
+                ..default()
+            }),
+            scavenger: lit(world, Color::srgb(0.5, 0.4, 0.22), LinearRgba::BLACK, StarShadow::Plane),
+            scavenger_lens: world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
+                base_color: Color::WHITE,
+                emissive: LinearRgba::rgb(9.0, 5.0, 0.8),
+                unlit: true,
+                ..default()
+            }),
+            nest: lit(world, Color::srgb(0.36, 0.3, 0.24), LinearRgba::BLACK, StarShadow::Plane),
+            nest_store: world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
+                base_color: CRYSTAL_COLOR,
+                emissive: LinearRgba::rgb(0.6, 2.0, 1.4),
                 ..default()
             }),
             transport: lit(world, Color::srgb(0.55, 0.58, 0.62), LinearRgba::BLACK, StarShadow::Plane),
@@ -451,6 +471,7 @@ fn spawn_starfield(
 #[derive(Resource, Default)]
 pub struct RevealAll(bool);
 
+
 /// Whether the viewed ship (`local`) sees `entity`: itself, anything in its sight, and
 /// everything when revealed or without a viewed ship.
 pub fn seen_locally(reveal: &RevealAll, local: Option<(Entity, &Sight)>, entity: Entity) -> bool {
@@ -469,8 +490,8 @@ fn toggle_reveal_all(keys: Res<ButtonInput<KeyCode>>, mut reveal: ResMut<RevealA
     }
 }
 
-/// Hide inactive ships, and ships, canisters, mines, seekers, sentries and grapplers the
-/// local ship can't see.
+/// Hide inactive ships, and ships, canisters, mines, seekers, sentries, grapplers,
+/// scavengers and nests the local ship can't see.
 fn apply_sight(
     reveal: Res<RevealAll>,
     local: Option<Single<(Entity, &Sight), With<ViewedShip>>>,
@@ -671,6 +692,80 @@ fn add_grappler_visuals(
             Transform::from_xyz(0.0, 0.0, config.radius * 0.7),
         ));
     });
+}
+
+/// A squat amber tug with two towing prongs and a glowing beam emitter in front. All of it
+/// stays hidden with the scavenger itself; its beam is drawn like a ship's.
+fn add_scavenger_visuals(
+    add: On<Add<Scavenger>>,
+    config: Res<ScavengerConfig>,
+    materials: Res<SolidMaterials>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let radius = config.radius;
+    let body = meshes.add(Cuboid::new(radius * 1.6, radius * 1.3, radius));
+    let prong = meshes.add(Cuboid::new(radius * 0.25, radius * 0.8, radius * 0.5));
+    let lens = meshes.add(Sphere::new(radius * 0.25).mesh().ico(1).unwrap());
+    commands.entity(add.entity).insert((Mesh3d(body), MeshMaterial3d(materials.scavenger.clone()))).with_children(|parent| {
+        for side in [-1.0, 1.0] {
+            parent.spawn((
+                Mesh3d(prong.clone()),
+                MeshMaterial3d(materials.scavenger.clone()),
+                Transform::from_xyz(side * radius * 0.6, radius * 0.9, 0.0),
+            ));
+        }
+        parent.spawn((
+            Mesh3d(lens),
+            MeshMaterial3d(materials.scavenger_lens.clone()),
+            Transform::from_xyz(0.0, radius * 0.5, radius * 0.5),
+        ));
+    });
+}
+
+/// The store inside a nest, scaled by how much it holds.
+#[derive(Component)]
+struct NestStore;
+
+/// Crystals at which a nest's store looks full.
+const NEST_FULL_UNITS: f32 = 60.0;
+
+/// A low hexagonal hive with the crystals it hoards glowing in an opening on top. The
+/// store stays hidden with the nest itself.
+fn add_nest_visuals(
+    add: On<Add<Nest>>,
+    config: Res<ScavengerConfig>,
+    materials: Res<SolidMaterials>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let radius = config.nest_radius;
+    // The cylinder's axis is its Y; stand it up along Z.
+    let hive = meshes.add(
+        Cylinder::new(radius, radius * 0.6).mesh().resolution(6).build().rotated_by(Quat::from_rotation_x(FRAC_PI_2)),
+    );
+    let store = meshes.add(Sphere::new(radius * 0.45).mesh().ico(1).unwrap());
+    commands.entity(add.entity).insert((Mesh3d(hive), MeshMaterial3d(materials.nest.clone()))).with_child((
+        NestStore,
+        Mesh3d(store),
+        MeshMaterial3d(materials.nest_store.clone()),
+        Transform::from_xyz(0.0, 0.0, radius * 0.3).with_scale(Vec3::ZERO),
+    ));
+}
+
+/// The store grows with the crystals in the nest.
+fn fill_nests(nests: Query<(&Nest, &Children), Changed<Nest>>, mut stores: Query<&mut Transform, With<NestStore>>) {
+    for (nest, children) in &nests {
+        let scale = match nest.units {
+            0 => 0.0,
+            units => 0.3 + 0.7 * (units as f32 / NEST_FULL_UNITS).min(1.0).sqrt(),
+        };
+        for &child in children {
+            if let Ok(mut transform) = stores.get_mut(child) {
+                transform.scale = Vec3::splat(scale);
+            }
+        }
+    }
 }
 
 /// The thruster flame of a seeker, shown while it hunts.
@@ -1001,7 +1096,7 @@ fn draw_evac_pointer(
     }
 }
 
-/// Beams of ships and grapplers. They use the interpolated `Transform`s so the line stays
+/// Beams of ships, grapplers and scavengers. They use the interpolated `Transform`s so the line stays
 /// glued to the meshes.
 fn draw_beams(
     mut gizmos: Gizmos,

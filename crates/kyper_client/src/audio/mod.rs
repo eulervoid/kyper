@@ -72,7 +72,7 @@ impl Mix {
 }
 
 /// A ship's thrusters: stereo noise through its [`ThrusterNode`].
-const ENGINE_MIX: Mix = Mix { volume: 0.6, hearing_range: 40.0 };
+const ENGINE_MIX: Mix = Mix { volume: 0.15, hearing_range: 40.0 };
 
 /// Marks the sound of a ship's thrusters.
 #[derive(Component)]

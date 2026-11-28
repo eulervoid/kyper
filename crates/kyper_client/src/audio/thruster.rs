@@ -81,8 +81,8 @@ const SILENT_LEVEL: f32 = 1e-4;
 
 /// Low-pass cutoff (Hz) at no thrust and how far it opens at full thrust.
 const CUTOFF_IDLE: f32 = 160.0;
-const CUTOFF_RANGE: f32 = 2800.0;
-const LOWPASS_Q: f32 = 1.1;
+const CUTOFF_RANGE: f32 = 1100.0;
+const LOWPASS_Q: f32 = 0.7;
 /// RMS level (`-1..1`) the filtered noise is brought to, whatever the cutoff.
 const BODY_LEVEL: f32 = 0.22;
 
@@ -90,7 +90,7 @@ const BODY_LEVEL: f32 = 0.22;
 const COMB_PITCH_IDLE: f32 = 95.0;
 const COMB_PITCH_RANGE: f32 = 85.0;
 /// How much of each pass goes round again.
-const COMB_FEEDBACK: f32 = 0.7;
+const COMB_FEEDBACK: f32 = 0.55;
 /// Longest the comb's delay gets (s).
 const COMB_LONGEST: f32 = 0.025;
 /// Each ear's LFOs: (rate in Hz, starting phase in cycles, depth as a share of the delay).
@@ -99,7 +99,7 @@ const EAR_LFOS: [[(f32, f32, f32); 2]; 2] = [[(0.13, 0.0, 0.3), (0.041, 0.2, 0.1
 
 /// The flutter's speed (Hz) and depth (share of the level) at full thrust.
 const FLUTTER_CUTOFF: f32 = 7.0;
-const FLUTTER_DEPTH: f32 = 0.3;
+const FLUTTER_DEPTH: f32 = 0.2;
 
 /// The DSP of one [`ThrusterNode`], frame by frame.
 struct Thruster {

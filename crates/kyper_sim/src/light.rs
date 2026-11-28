@@ -7,6 +7,7 @@
 //! - Firing, using the beam, hard thrust and a breaking shield *expose* a ship for a moment.
 //! - Ship B is visible to ship A if B is lit (or exposed) and A has line of sight to it
 //!   (occluders block both light and sight), or if B is within A's short-range sensor.
+//!   The same rule holds for hazards that look for ships (seekers), which give off no light.
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
@@ -114,7 +115,9 @@ pub struct Exposure {
     pub until_tick: u64,
 }
 
-/// What a ship can currently see (other than itself and the always-visible world).
+/// What an observer can currently see (other than itself and the always-visible world).
+/// Any entity with `Sight` and a `Position` is an observer: ships, and hazards that hunt
+/// ships. Everyone sees by the same rule (PLAN §7.3).
 #[derive(Component, Reflect, Debug, Default, Clone)]
 #[reflect(Component)]
 pub struct Sight {
@@ -216,20 +219,22 @@ pub fn blocked_by_occluder(
         .is_some()
 }
 
+/// Fills the `Sight` of every observer: ships, and hazards that hunt ships. Lights come
+/// from ships only.
 fn update_sight(
     tick: Res<SimTick>,
     config: Res<LightConfig>,
     spatial: SpatialQuery,
     occluders: Query<&Occluder>,
     targets: Query<(Entity, &Position, Option<&Exposure>), (With<Observable>, Without<ShipInactive>)>,
-    mut observers: Query<(Entity, &Position, &ShipInput, &Turret, &mut Sight), With<Ship>>,
-    inactive: Query<(), With<ShipInactive>>,
+    light_sources: Query<(&Position, &ShipInput, &Turret), (With<Ship>, Without<ShipInactive>)>,
+    mut observers: Query<(Entity, &Position, &mut Sight, Has<ShipInactive>)>,
 ) {
     let star = Dir2::new(config.star_direction(*tick)).unwrap_or(Dir2::X);
-    let lights: Vec<ShipLight> = observers
+    let lights: Vec<ShipLight> = light_sources
         .iter()
-        .filter(|(entity, _, input, ..)| input.lights && !inactive.contains(*entity))
-        .map(|(_, position, _, turret, _)| ShipLight {
+        .filter(|(_, input, _)| input.lights)
+        .map(|(position, _, turret)| ShipLight {
             position: position.0,
             direction: turret.direction(),
         })
@@ -251,9 +256,9 @@ fn update_sight(
         })
         .collect();
 
-    for (observer, position, _, _, mut sight) in &mut observers {
+    for (observer, position, mut sight, inactive) in &mut observers {
         sight.visible.clear();
-        if inactive.contains(observer) {
+        if inactive {
             continue;
         }
         for &(target, p, is_lit) in &lit {

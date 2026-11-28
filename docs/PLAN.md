@@ -188,7 +188,7 @@ Implemented in `kyper_sim/src/beam.rs`. Any body with a `TractorBeam` can hold o
 ### 6.4 Canister (extractor)
 - Extractor and canister are one object for now. Deploy (F / South) welds a **canister** onto the asteroid in front of the ship, using a fixed joint. There is a 5 s cooldown.
 - While welded, it slowly fills from the asteroid's reserve.
-- Anyone can tow it away with the tractor beam. The weld snaps when its force exceeds a threshold, and extraction stops. Towing is slow and conspicuous.
+- Anyone can tow it away with the tractor beam. The weld snaps when it is pulled over 60 N for 8 ticks in a row, and extraction stops. A steady beam pull does that; the jolt of a hit doesn't. Towing is slow and conspicuous.
 - If the asteroid breaks, the canister comes loose.
 - Shooting a canister open spills its contents as pickups.
 - Banking canisters: tow one to your evac transport when docking (§6.5).

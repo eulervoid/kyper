@@ -30,8 +30,10 @@ pub struct CanisterConfig {
     /// Extraction speed (units/s), drawn from the asteroid's reserve.
     pub extraction_rate: f32,
     pub capacity: f32,
-    /// Force (N) on the weld at which the canister breaks free.
+    /// Force (N) on the weld that breaks the canister free once it lasts `break_ticks`. A
+    /// steady pull (the beam) does; the jolt of a hit doesn't.
     pub break_force: f32,
+    pub break_ticks: u32,
     pub half_size: Vec2,
     pub density: f32,
     pub max_health: f32,
@@ -45,6 +47,7 @@ impl Default for CanisterConfig {
             extraction_rate: 0.5,
             capacity: 40.0,
             break_force: 60.0,
+            break_ticks: 8,
             half_size: Vec2::new(0.45, 0.7),
             density: 2.0,
             max_health: 40.0,
@@ -63,15 +66,17 @@ pub struct Canister {
 
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum CanisterState {
-    /// Welded onto an asteroid (by the `joint` entity) and filling up.
-    Extracting { asteroid: Entity, joint: Entity },
+    /// Welded onto an asteroid (by the `joint` entity) and filling up. `strain_ticks`
+    /// counts the ticks in a row the weld has been pulled harder than
+    /// `CanisterConfig::break_force`.
+    Extracting { asteroid: Entity, joint: Entity, strain_ticks: u32 },
     /// Free-floating, e.g. after being towed off.
     Loose,
 }
 
 impl MapEntities for Canister {
     fn map_entities<M: EntityMapper>(&mut self, mapper: &mut M) {
-        if let CanisterState::Extracting { asteroid, joint } = &mut self.state {
+        if let CanisterState::Extracting { asteroid, joint, .. } = &mut self.state {
             *asteroid = mapper.get_mapped(*asteroid);
             *joint = mapper.get_mapped(*joint);
         }
@@ -166,7 +171,7 @@ fn deploy_canisters(
             Name::new("Canister"),
             Canister {
                 units: 0.0,
-                state: CanisterState::Extracting { asteroid: hit.entity, joint },
+                state: CanisterState::Extracting { asteroid: hit.entity, joint, strain_ticks: 0 },
             },
             canister_physics(&config),
             Health::new(config.max_health),
@@ -178,7 +183,7 @@ fn deploy_canisters(
     }
 }
 
-/// Snap the weld when pulled too hard, or when the asteroid is gone (broken up).
+/// Snap the weld when pulled too hard for too long, or when the asteroid is gone (broken up).
 fn release_canisters(
     mut commands: Commands,
     config: Res<CanisterConfig>,
@@ -187,14 +192,15 @@ fn release_canisters(
     joints: Query<&JointForces>,
 ) {
     for mut canister in &mut canisters {
-        let CanisterState::Extracting { asteroid, joint } = canister.state else {
+        let CanisterState::Extracting { asteroid, joint, strain_ticks } = &mut canister.state else {
             continue;
         };
-        let overloaded = joints
-            .get(joint)
+        let strained = joints
+            .get(*joint)
             .is_ok_and(|forces| forces.force().length() > config.break_force);
-        if overloaded || !asteroids.contains(asteroid) {
-            if let Ok(mut joint) = commands.get_entity(joint) {
+        *strain_ticks = if strained { *strain_ticks + 1 } else { 0 };
+        if *strain_ticks >= config.break_ticks || !asteroids.contains(*asteroid) {
+            if let Ok(mut joint) = commands.get_entity(*joint) {
                 joint.despawn();
             }
             canister.state = CanisterState::Loose;

@@ -99,6 +99,8 @@ pub(crate) fn plugin(app: &mut App) {
             (
                 begin_match,
                 crate::asteroid::spawn_asteroid_field.run_if(is_authoritative),
+                // After the asteroid field, which the mines keep clear of.
+                crate::mine::scatter_mines.run_if(is_authoritative),
                 // After the asteroid field, which the ships keep clear of.
                 crate::ai::spawn_ai_ships.run_if(is_authoritative),
             )

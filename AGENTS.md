@@ -1,0 +1,34 @@
+## General
+- We are still in rapid development mode, so you don't need to worry about braking changes
+
+## Design
+- Check design decisions against the goal in `design.md`
+- Don't be afraid to question previous assumptions if something does not click
+- Consider future implications of your changes, but lean towards simplicity and **don't over-engineer**
+- Use precise language and take great care that the names and concepts you use are descriptive and consistent 
+- When two concepts compete for one name, don't separate them with a synonym or a prefix.
+  - For example, don't use `Settings` and `Config` to describe two different types of configuration object. 
+  - Make what separates them part of the name and keep the rest of the name consistent, like `InputConfig` and `OutputConfig`
+- Practice type driven design and make illegal states unrepresentable
+- Model domain states with algebraic data types (enums) so each variant carries only the data valid for that state
+- Avoid boolean flags and stringly-typed values when an enum describes the options; avoid `Option<T>` pairs that must be both `Some` or both `None`
+- Match exhaustively: avoid `_ =>` wildcard arms on enums we own, so adding a variant produces compiler errors at every place that needs updating
+- Encode state machines in types, either as enum variants or typestate (distinct types per state), so invalid transitions fail to compile
+- Wrap primitives in newtypes for domain concepts where mixing up or corrupting a value would be costly or hard to notice (e.g. `UserId` vs `OrderId`) 
+  - If a type from the ecosystem exists (`url::Url`, `std::num::NonZero*`, `non-empty-string`, `jiff`), use it; don't hand-roll one
+  - Before adding a newtype, name the bug it prevents and the places that rely on its invariant; if there is no concrete bug, use the plain type
+  - Keep fields private and validate once in a constructor (`TryFrom`/`parse`) for the types that do pass this test
+- **DON'T OVERDO IT**: if you can't clearly justify why the type level encoding is worth it, go with the simpler option
+
+## Code
+- Write idiomatic, readable code, avoid overly clever tricks and unnecessary abstractions
+- Use clear and descriptive variable names, avoid single letters and overly short abbreviations
+- Before planning an implementation, check for published crates, don't reinvent the wheel
+
+## Testing
+- Make an effort to keep tests performant
+- Skip test for parts your changes don't touch on intermediate steps
+- Run the full suite only before a merge or if you made a large refactor
+
+## Commits
+- Write a short one-line subject; add a body only when the why is not obvious from the diff

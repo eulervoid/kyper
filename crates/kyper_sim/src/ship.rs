@@ -1,7 +1,7 @@
 use avian2d::prelude::*;
 use bevy::prelude::*;
 
-use crate::health::{Destroyed, Health};
+use crate::health::{Damage, Destroyed, Health};
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::rng::SimRng;
 use crate::beam::TractorBeam;
@@ -40,6 +40,10 @@ pub struct ShipConfig {
     pub brake_accel: f32,
     pub max_health: f32,
     pub respawn_ticks: u32,
+    /// Velocity change from a single impact (m/s) that a ship absorbs without damage.
+    pub impact_threshold: f32,
+    /// Damage per m/s of impact velocity change above the threshold.
+    pub impact_damage: f32,
 }
 
 impl Default for ShipConfig {
@@ -55,6 +59,8 @@ impl Default for ShipConfig {
             brake_accel: 12.0,
             max_health: 100.0,
             respawn_ticks: 192,
+            impact_threshold: 6.0,
+            impact_damage: 1.5,
         }
     }
 }
@@ -74,6 +80,7 @@ pub(crate) fn plugin(app: &mut App) {
             FixedUpdate,
             (apply_damping_config, fly_ships).chain().in_set(SimSet::Control),
         )
+        .add_systems(FixedUpdate, impact_damage.in_set(SimSet::Projectiles))
         .add_systems(
             FixedUpdate,
             (destroy_ships, respawn_ships).chain().in_set(SimSet::Destruction),
@@ -217,4 +224,31 @@ pub fn find_free_spot(rng: &mut SimRng, spatial: &SpatialQuery, radius: f32, cle
         }
     }
     candidate
+}
+
+/// Hard impacts hurt. Damage comes from the velocity change the contact impulse of the
+/// last physics step caused (impulse / ship mass), so hitting heavy things fast hurts,
+/// pebbles and resting contact don't.
+fn impact_damage(
+    config: Res<ShipConfig>,
+    collisions: Collisions,
+    ships: Query<(Entity, &Position, &ComputedMass), (With<Ship>, Without<ShipDestroyed>)>,
+    mut damage: MessageWriter<Damage>,
+) {
+    for (ship, position, mass) in &ships {
+        for pair in collisions.collisions_with(ship) {
+            let delta_v = pair.total_normal_impulse_magnitude() * mass.inverse();
+            if delta_v <= config.impact_threshold {
+                continue;
+            }
+            let other = if pair.collider1 == ship { pair.collider2 } else { pair.collider1 };
+            damage.write(Damage {
+                target: ship,
+                amount: (delta_v - config.impact_threshold) * config.impact_damage,
+                point: position.0,
+                direction: Vec2::ZERO,
+                source: Some(other),
+            });
+        }
+    }
 }

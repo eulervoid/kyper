@@ -63,6 +63,7 @@ fn same_seed_same_world() {
 /// App with no random asteroid field, for controlled scenarios.
 fn empty_app() -> App {
     let mut app = headless_app();
+    app.update(); // run Startup, which spawns the random field
     let asteroids: Vec<Entity> = app
         .world_mut()
         .query_filtered::<Entity, With<Asteroid>>()
@@ -225,8 +226,42 @@ fn beam_snaps_under_overload() {
     app.update();
     app.update();
     app.world_mut().entity_mut(ship).insert(ShipInput { beam: true, aim: Vec2::Y, thrust: -Vec2::Y, ..default() });
+    let mut states = Vec::new();
+    for _ in 0..256 {
+        app.update();
+        let state = *app.world().get::<TractorBeam>(ship).unwrap();
+        let tag = format!("{:?}", std::mem::discriminant(&state));
+        if states.last().map(|(t, _): &(String, TractorBeam)| t != &tag).unwrap_or(true) {
+            states.push((tag, state));
+        }
+    }
+    assert_eq!(app.world().get::<TractorBeam>(ship), Some(&TractorBeam::Broken), "transitions: {states:?}, destroyed: {:?}", app.world().get::<ShipDestroyed>(ship));
+}
+
+#[test]
+fn ramming_a_rock_hurts_but_touching_does_not() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    spawn_test_asteroid(&mut app, Vec2::new(0.0, 12.0), 6.0);
+    app.update();
+
+    // Fly into it slowly: no damage.
+    app.world_mut().entity_mut(ship).insert(avian2d::prelude::LinearVelocity(Vec2::new(0.0, 2.0)));
     for _ in 0..256 {
         app.update();
     }
-    assert_eq!(app.world().get::<TractorBeam>(ship), Some(&TractorBeam::Broken));
+    let hp = app.world().get::<Health>(ship).unwrap().current;
+    assert_eq!(hp, 100.0, "slow contact should not hurt");
+
+    // Back off, then ram it fast.
+    app.world_mut().entity_mut(ship).insert((
+        avian2d::prelude::Position(Vec2::new(0.0, -10.0)),
+        avian2d::prelude::LinearVelocity(Vec2::new(0.0, 25.0)),
+    ));
+    for _ in 0..128 {
+        app.update();
+    }
+    let hp = app.world().get::<Health>(ship).map(|h| h.current).unwrap();
+    let destroyed = app.world().get::<ShipDestroyed>(ship).is_some();
+    assert!(destroyed || hp < 100.0, "fast impact should hurt (hp {hp})");
 }

@@ -33,6 +33,19 @@ fn beam_should_rollback(confirmed: &TractorBeam, predicted: &TractorBeam) -> boo
     }
 }
 
+/// Roll back on a different state, target, shot timing or weld strain, or a noticeably
+/// different aim.
+fn sentry_should_rollback(confirmed: &Sentry, predicted: &Sentry) -> bool {
+    match (confirmed, predicted) {
+        (
+            Sentry::Active { mount: m1, aim: a1, mode: s1 },
+            Sentry::Active { mount: m2, aim: a2, mode: s2 },
+        ) => m1 != m2 || s1 != s2 || (a1 - a2).abs() > 0.01,
+        (Sentry::Dead, Sentry::Dead) => false,
+        (Sentry::Active { .. }, Sentry::Dead) | (Sentry::Dead, Sentry::Active { .. }) => true,
+    }
+}
+
 impl Plugin for ProtocolPlugin {
     fn build(&self, app: &mut App) {
         // Inputs: our own `ShipInput` struct, rebroadcast so clients can predict other ships.
@@ -95,6 +108,11 @@ impl Plugin for ProtocolPlugin {
         app.component::<Mine>().replicate().predict();
         // The target is chosen by the server; steering and fuel are predicted.
         app.component::<Seeker>().replicate().predict();
+        // The target is chosen by the server; sweep, aim and shots are predicted.
+        app.component::<Sentry>()
+            .replicate()
+            .predict()
+            .with_rollback_condition(sentry_should_rollback);
         // Spawned and applied by the server only; clients just show it.
         app.component::<Explosion>().replicate();
         // Position, Rotation, LinearVelocity, AngularVelocity: LightyearAvianPlugin.

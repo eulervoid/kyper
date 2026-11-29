@@ -1186,12 +1186,11 @@ fn draw_transports(
             }
             // A load bar under the hull bar, filling towards the level at which it leaves,
             // while it takes cargo.
-            TransportState::Loading { load, .. } | TransportState::Hauling { load, .. }
-                if transport.state.takes_cargo(tick.0) =>
+            TransportState::Loading { .. } | TransportState::Hauling { .. } if transport.state.takes_cargo(tick.0) =>
             {
                 let start = center + Vec2::new(-config.half_size.y, config.half_size.y + 2.3);
                 let full = Vec2::X * config.half_size.y * 2.0;
-                let filled = (load as f32 / config.fill_level.max(1) as f32).min(1.0);
+                let filled = (transport.load() as f32 / config.capacity().max(1) as f32).min(1.0);
                 gizmos.line(start.extend(BEAM_Z), (start + full).extend(BEAM_Z), Color::srgba(0.4, 0.4, 0.4, 0.5));
                 gizmos.line(start.extend(BEAM_Z), (start + full * filled).extend(BEAM_Z), CRYSTAL_COLOR);
             }

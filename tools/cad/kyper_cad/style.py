@@ -1,10 +1,11 @@
 """Shared materials. Each one becomes its own glTF material, under its name (see
 `name_materials` in `build.py`), so the game and the preview renderer can tell them apart.
 
-The lamp materials (`lamp.*`), `team` and `cargo.*` are a contract with the client
+The lamp materials (`lamp.*`), `team`, `cargo.*` and `breach.*` are a contract with the client
 (`kyper_client/src/models.rs`): it draws the lamps as lights in their colour, the nav
 lamps blinking, repaints `team` in each player's colour, and fills the cargo pods' windows
-(`cargo.<n>`, in fill order) as the hold fills. Rename them in both places; their colours
+(`cargo.<n>`, in fill order) as the hold fills, and shows a transport container's
+`breach.<n>` once it is shot open. Rename them in both places; their colours
 are free to change, but the exporter tells materials apart by colour, so the cargo ones
 differ a little."""
 
@@ -32,7 +33,10 @@ SCORCH = Material("scorch", Color("#1f1b19"))  # burn marks on derelicts
 FOIL = Material("foil", Color("#86692f"))  # gold insulation foil on satellites
 TEAM = Material("team", Color("#36a6d9"))  # team paint: the client repaints it in the player's colour
 
-# The crystal glow in a cargo pod's window, one per pod.
+# The crystal glow in a cargo pod's or container's window, one per pod.
 CARGO = [Material(f"cargo.{n}", Color(f"#66ffc{n}")) for n in range(6)]
+# The torn-open roof of a transport's cargo container, one per container (numbered like
+# `CARGO`), hidden until the container is shot open.
+BREACH = [Material(f"breach.{n}", Color(f"#2b201{n}")) for n in range(6)]
 
-ALL = [HULL, PANEL, DARK, TEAL, PEACH, GLASS, GLOW, LENS, NAV_RED, NAV_GREEN, SCORCH, FOIL, TEAM, *CARGO]
+ALL = [HULL, PANEL, DARK, TEAL, PEACH, GLASS, GLOW, LENS, NAV_RED, NAV_GREEN, SCORCH, FOIL, TEAM, *CARGO, *BREACH]

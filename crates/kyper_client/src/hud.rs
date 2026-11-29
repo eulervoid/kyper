@@ -581,18 +581,7 @@ fn update_hud(
             }
             Some(ShipInactive::Destroyed { respawn_tick: None, .. }) => "DESTROYED / OUT".to_string(),
             Some(ShipInactive::Aboard) => {
-                let load = match own_transport.map(|transport| transport.state) {
-                    Some(TransportState::Departing { load, .. }) => load,
-                    Some(
-                        TransportState::WarpingIn { .. }
-                        | TransportState::Aborted { .. }
-                        | TransportState::Waiting { .. }
-                        | TransportState::Loading { .. }
-                        | TransportState::Hauling { .. }
-                        | TransportState::LeavingEmpty { .. },
-                    )
-                    | None => 0,
-                };
+                let load = own_transport.map_or(0, |transport| transport.load());
                 format!("ABOARD / {load:03}")
             }
             Some(ShipInactive::Extracted { banked, respawn_tick: Some(respawn_tick) }) => {
@@ -611,6 +600,7 @@ fn update_hud(
 
         let (evac, evac_highlight) = match own_transport {
             Some(transport) => {
+                let (load, capacity) = (transport.load(), config.capacity());
                 let text = match transport.state {
                     TransportState::WarpingIn { warp_tick, .. } => format!("WARP T-{:.0}S / CLEAR LANE", secs(warp_tick)),
                     // Says why first, then how long until the next call.
@@ -621,23 +611,23 @@ fn update_hud(
                     }
                     TransportState::Aborted { retry_tick } => format!("COOLDOWN T-{:.0}S", secs(retry_tick)),
                     TransportState::Waiting { departs_tick } => format!("WAITING T-{:.0}S", secs(departs_tick)),
-                    TransportState::Loading { load, departs_tick } if tethered => {
-                        format!("LOADING {load:02}/{:02} T-{:.0}S", config.fill_level, secs(departs_tick))
+                    TransportState::Loading { departs_tick } if tethered => {
+                        format!("LOADING {load:02}/{:02} T-{:.0}S", capacity, secs(departs_tick))
                     }
-                    TransportState::Loading { load, departs_tick } => {
-                        format!("TETHER IT {load:02}/{:02} T-{:.0}S", config.fill_level, secs(departs_tick))
+                    TransportState::Loading { departs_tick } => {
+                        format!("TETHER IT {load:02}/{:02} T-{:.0}S", capacity, secs(departs_tick))
                     }
                     TransportState::Departing { course: Course::Heading(_), .. } => "DEPARTING".to_string(),
                     TransportState::Departing { course: Course::Holding, .. } => "HOLDING FOR A GAP".to_string(),
                     // Still taking crystals as it leaves.
-                    TransportState::Hauling { load, loads_until_tick, .. } if tick.0 < loads_until_tick && tethered => {
-                        format!("LOADING {load:02}/{:02} / LEAVING T-{:.0}S", config.fill_level, secs(loads_until_tick))
+                    TransportState::Hauling { loads_until_tick, .. } if tick.0 < loads_until_tick && tethered => {
+                        format!("LOADING {load:02}/{:02} / LEAVING T-{:.0}S", capacity, secs(loads_until_tick))
                     }
-                    TransportState::Hauling { load, loads_until_tick, .. } if tick.0 < loads_until_tick => {
-                        format!("TETHER IT {load:02}/{:02} / LEAVING T-{:.0}S", config.fill_level, secs(loads_until_tick))
+                    TransportState::Hauling { loads_until_tick, .. } if tick.0 < loads_until_tick => {
+                        format!("TETHER IT {load:02}/{:02} / LEAVING T-{:.0}S", capacity, secs(loads_until_tick))
                     }
-                    TransportState::Hauling { load, course: Course::Heading(_), .. } => format!("HAULING +{load}"),
-                    TransportState::Hauling { load, course: Course::Holding, .. } => format!("HAULING +{load} / HOLDING"),
+                    TransportState::Hauling { course: Course::Heading(_), .. } => format!("HAULING +{load}"),
+                    TransportState::Hauling { course: Course::Holding, .. } => format!("HAULING +{load} / HOLDING"),
                     TransportState::LeavingEmpty { .. } => "MISSED".to_string(),
                 };
                 (text, evac_color(true))

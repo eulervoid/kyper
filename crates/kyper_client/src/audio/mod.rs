@@ -128,8 +128,8 @@ impl LoopSound {
     fn mix(self) -> Mix {
         match self {
             // Its full burn is mostly below 300 Hz, so it needs more level than the
-            // one-shots to be heard: this puts a ship's own engine about where the patch is.
-            Self::Engine => Mix { volume: 0.6, hearing_range: NoiseKind::Engine.hearing_range() },
+            // one-shots to be heard, but a constant burn soon gets tiring above the rest.
+            Self::Engine => Mix { volume: 0.3, hearing_range: NoiseKind::Engine.hearing_range() },
             Self::Sampled(SampledLoop::TractorBeam) => Mix { volume: 0.35, hearing_range: NoiseKind::TractorBeam.hearing_range() },
             Self::Sampled(SampledLoop::SeekerWhine) => Mix { volume: 0.4, hearing_range: 35.0 },
         }

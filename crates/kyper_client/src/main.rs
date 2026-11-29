@@ -9,6 +9,7 @@ mod camera;
 mod canister;
 mod crystals;
 mod debug;
+mod dualsense;
 mod explosion;
 mod gamepad_mappings;
 mod gun;
@@ -52,6 +53,7 @@ fn main() {
         // Custom asteroid meshes: every .glb/.gltf in assets/asteroids.
         .insert_resource(AsteroidModels::load_dir(&asset_root.join("asteroids")))
         .add_plugins(SimPlugin::default())
+        .add_plugins(dualsense::plugin)
         .init_state::<GameState>()
         .init_resource::<LocalShips>()
         .add_plugins((gamepad_mappings::plugin, input::plugin, camera::plugin, lighting::plugin, render::plugin, thruster::plugin, explosion::plugin, crystals::plugin, shield::plugin, debug::plugin, hud::plugin))

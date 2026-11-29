@@ -1144,9 +1144,9 @@ fn draw_transports(
     tick: Res<SimTick>,
     config: Res<TransportConfig>,
     local_ships: Res<LocalShips>,
-    transports: Query<(&Transport, &Health, &Transform)>,
+    transports: Query<(&Transport, &Transform)>,
 ) {
-    for (transport, health, transform) in &transports {
+    for (transport, transform) in &transports {
         // Drawn once for all views: any local player's transport counts as ours.
         let color = evac_color(local_ships.0.contains(&transport.caller));
         let center = transform.translation.truncate();
@@ -1184,11 +1184,12 @@ fn draw_transports(
                     color.with_alpha(pulse),
                 );
             }
-            // A load bar under the hull bar, filling towards the level at which it leaves,
-            // while it takes cargo.
+            // A load bar beside the hull, filling towards the level at which it leaves,
+            // while it takes cargo. Its shield shows only in how it takes hits
+            // (`crate::shield`), so there is no hull bar.
             TransportState::Loading { .. } | TransportState::Hauling { .. } if transport.state.takes_cargo(tick.0) =>
             {
-                let start = center + Vec2::new(-config.half_size.y, config.half_size.y + 2.3);
+                let start = center + Vec2::new(-config.half_size.y, config.half_size.y + 1.5);
                 let full = Vec2::X * config.half_size.y * 2.0;
                 let filled = (transport.load() as f32 / config.capacity().max(1) as f32).min(1.0);
                 gizmos.line(start.extend(BEAM_Z), (start + full).extend(BEAM_Z), Color::srgba(0.4, 0.4, 0.4, 0.5));
@@ -1200,14 +1201,6 @@ fn draw_transports(
             | TransportState::Hauling { .. }
             | TransportState::LeavingEmpty { .. } => {}
         }
-        if !transport.state.is_materialised() {
-            continue;
-        }
-        // Hull bar, beside the transport.
-        let start = center + Vec2::new(-config.half_size.y, config.half_size.y + 1.5);
-        let full = Vec2::X * config.half_size.y * 2.0;
-        gizmos.line(start.extend(BEAM_Z), (start + full).extend(BEAM_Z), Color::srgba(0.4, 0.4, 0.4, 0.5));
-        gizmos.line(start.extend(BEAM_Z), (start + full * health.fraction()).extend(BEAM_Z), color);
     }
 }
 

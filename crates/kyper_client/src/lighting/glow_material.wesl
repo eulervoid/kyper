@@ -42,14 +42,27 @@ struct GlowParams {
 // star at some height (see `star_light` in `light_field.wesl`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var star_light: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var light_sampler: sampler;
-// rgb = the light sources' light, in their colours.
+// rgb = the light sources' light, in their colours; a = the star ceiling's penumbra (half its
+// width) times `star_light.a`.
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var source_light: texture_2d_array<f32>;
 // r = 1 where the view's ship sees, 0 in sight shadow.
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var sight: texture_2d_array<f32>;
 
-/// Share of the star glow that follows the hard (gameplay) shadow, so its edge reads
-/// crisply; the rest follows the soft trails.
-const HARD_SHARE: f32 = 0.55;
+/// Share of the star glow that follows the shadow in the plane, so its edge reads crisply;
+/// the rest follows the soft trails.
+const PLANE_SHARE: f32 = 0.55;
+
+/// The star in the plane: the sim's hard test (`star_light.r`) where the shadow's edge is
+/// near its caster, fading out over the star's penumbra towards the tip, centred on the
+/// sim's tip. Read from the star ceiling like rock surfaces do (`lit_material.wesl`), at
+/// height 0.
+fn star_in_plane(star_here: vec4<f32>, sources_here: vec4<f32>) -> f32 {
+    let blocked = star_here.a;
+    let ceiling = star_here.b / max(blocked, 1e-4);
+    let penumbra = max(sources_here.a / max(blocked, 1e-4), 1e-4);
+    let below_ceiling = 1.0 - smoothstep(ceiling - penumbra, ceiling + penumbra, 0.0);
+    return 1.0 - blocked * below_ceiling;
+}
 /// Light-source light saturates here; only flashes get near it.
 const LIGHT_SOURCE_LIMIT: f32 = 6.0;
 
@@ -81,9 +94,10 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     let layer = light_layer(params.light_layers);
     let uv = mesh.world_position.xy / params.field_size;
     let star_here = textureSample(star_light, light_sampler, uv, layer);
-    let sources = textureSample(source_light, light_sampler, uv, layer).rgb;
+    let sources_here = textureSample(source_light, light_sampler, uv, layer);
+    let sources = sources_here.rgb;
     let fog = 1.0 - textureSample(sight, light_sampler, uv, layer).r;
-    let star = mix(star_here.g, star_here.r, HARD_SHARE);
+    let star = mix(star_here.g, star_in_plane(star_here, sources_here), PLANE_SHARE);
     var color = params.unlit_color.rgb + params.star_color.rgb * star
         + params.light_source_color.rgb * min(sources, vec3(LIGHT_SOURCE_LIMIT));
     color = mix(color, fogged(color), fog) + params.fog_hatch_color.rgb * hatching(mesh.world_position.xy) * fog;

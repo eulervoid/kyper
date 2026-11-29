@@ -216,7 +216,7 @@ fn spark_effect(surface: HitSurface) -> EffectAsset {
     let (count, spread, hot, cooling) = match surface {
         HitSurface::Shield => (24.0, 1.5, Vec3::new(8.0, 16.0, 28.0), Vec3::new(1.5, 5.0, 12.0)),
         HitSurface::Hull => (18.0, 1.1, Vec3::new(24.0, 18.0, 6.0), Vec3::new(10.0, 5.0, 1.0)),
-        HitSurface::Rock => (14.0, 1.1, Vec3::new(20.0, 10.0, 3.0), Vec3::new(8.0, 2.5, 0.5)),
+        HitSurface::Rock => (18.0, 1.1, Vec3::new(28.0, 14.0, 4.0), Vec3::new(10.0, 3.0, 0.6)),
     };
     let init_position = SetPositionSphereModifier {
         center: writer.lit(Vec3::ZERO).expr(),

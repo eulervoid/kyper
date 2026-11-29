@@ -644,7 +644,7 @@ mod tests {
     fn held_buttons_wait_for_release() {
         let (mut app, ship) = app_with_player(|_| InputDevice::KeyboardMouse);
         let window = Entity::PLACEHOLDER;
-        let mut click = |app: &mut App, state| {
+        let click = |app: &mut App, state| {
             app.world_mut().write_message(MouseButtonInput { button: MouseButton::Left, state, window });
             app.update();
         };

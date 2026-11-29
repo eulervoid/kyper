@@ -3,8 +3,12 @@
 //! rules like a departures board. Everything is dim; only what needs attention (being seen,
 //! a broken shield, low hull, a full hold, the ship's state, the evac) lights up. Lives as
 //! long as the match.
+//!
+//! Over the world, each view also marks where its ship lost sight of other ships: a
+//! lost-contact blip, fading like the phosphor of a radar screen.
 
 use bevy::prelude::*;
+use bevy::ui::UiSystems;
 use kyper_sim::{TICK_HZ, prelude::*};
 
 use crate::render::{REPAIR_KIT_COLOR, SHIELD_CHARGE_COLOR, evac_color};
@@ -37,6 +41,14 @@ pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(GameState::Match), spawn_huds.after(crate::start_match)).add_systems(
         Update,
         (update_hud, update_gauges, update_items, flash_shield_bar).run_if(in_state(GameState::Match)),
+    )
+    // After the camera has followed its ship, so the blips stay put on the world as it moves.
+    .add_systems(
+        PostUpdate,
+        update_lost_contact_blips
+            .after(crate::camera::follow_target)
+            .before(UiSystems::Layout)
+            .run_if(in_state(GameState::Match)),
     );
 }
 
@@ -296,11 +308,15 @@ fn column(commands: &mut Commands, font: &UiFont, label: &str, value: Entity, wi
 
 /// L-shaped marks just outside each corner, like the crop marks on a drawing sheet.
 fn registration_marks() -> [Node; 4] {
-    let offset = px(-MARK_LENGTH * 0.5 - 1.0);
+    corner_marks(MARK_LENGTH, px(-MARK_LENGTH * 0.5 - 1.0))
+}
+
+/// L-shaped marks `length` long at each corner, `offset` from it (negative: outside).
+fn corner_marks(length: f32, offset: Val) -> [Node; 4] {
     let mark = |left, right, top, bottom, border| Node {
         position_type: PositionType::Absolute,
-        width: px(MARK_LENGTH),
-        height: px(MARK_LENGTH),
+        width: px(length),
+        height: px(length),
         left,
         right,
         top,
@@ -570,5 +586,179 @@ fn update_hud(
         if let Some(mut background) = background {
             background.set_if_neq(BackgroundColor(fill));
         }
+    }
+}
+
+/// Lost-contact blip: corner marks around where the ship was last seen, and a tick off
+/// one side for the way it was moving (logical px).
+const BLIP_SIZE: f32 = 14.0;
+const BLIP_MARK_LENGTH: f32 = 4.0;
+const BLIP_VELOCITY_TICK_LENGTH: f32 = 7.0;
+/// Below this speed (m/s) the blip has no velocity tick.
+const BLIP_MIN_SPEED: f32 = 0.5;
+/// The phosphor flash at the moment contact is lost falls to 1/e in this time (s), so it
+/// has all but faded after about 2 s.
+const PHOSPHOR_DECAY_SECS: f32 = 0.6;
+/// The faint afterglow left once the flash has faded, which runs out when the memory
+/// drops the contact.
+const PHOSPHOR_AFTERGLOW: f32 = 0.18;
+/// How much the blip's brightness flickers, and how fast (Hz).
+const PHOSPHOR_FLICKER: f32 = 0.2;
+const PHOSPHOR_FLICKER_HZ: f32 = 11.0;
+
+/// Marks where the view's ship lost sight of a ship: one blip per [`LostContact`] in its
+/// [`Sight`], for the view its `UiTargetCamera` targets.
+#[derive(Component)]
+struct LostContactBlip {
+    ship: Entity,
+    lost_tick: u64,
+}
+
+#[derive(Component)]
+struct BlipVelocityTick;
+
+/// How bright (0..1) a blip is `age_secs` after contact was lost, for a memory that lasts
+/// `memory_secs`.
+fn phosphor_brightness(age_secs: f32, memory_secs: f32) -> f32 {
+    let flash = (-age_secs / PHOSPHOR_DECAY_SECS).exp();
+    let remembered = (1.0 - age_secs / memory_secs.max(f32::EPSILON)).clamp(0.0, 1.0);
+    flash.max(PHOSPHOR_AFTERGLOW) * remembered
+}
+
+/// Keeps one blip per lost contact in each view's ship's memory: spawns new ones, drops
+/// those the memory no longer holds, and moves and fades the rest.
+fn update_lost_contact_blips(
+    mut commands: Commands,
+    tick: Res<SimTick>,
+    time: Res<Time>,
+    config: Res<LightConfig>,
+    views: Query<(Entity, &PlayerView, &Camera, &Transform)>,
+    sights: Query<&Sight>,
+    mut blips: Query<(Entity, &LostContactBlip, &UiTargetCamera, &mut Node, &Children), Without<BlipVelocityTick>>,
+    mut marks: Query<&mut BorderColor>,
+    mut velocity_ticks: Query<(&mut Node, &mut UiTransform, &mut BackgroundColor), With<BlipVelocityTick>>,
+) {
+    let memory = |camera: Entity| {
+        let (_, view, ..) = views.get(camera).ok()?;
+        Some(sights.get(view.ship).ok()?.lost.as_slice())
+    };
+    let remembered = |blip: &LostContactBlip, camera: Entity| -> Option<LostContact> {
+        memory(camera)?
+            .iter()
+            .find(|contact| contact.ship == blip.ship && contact.lost_tick == blip.lost_tick)
+            .copied()
+    };
+
+    let mut shown: Vec<(Entity, Entity, u64)> = Vec::new();
+    let memory_secs = config.contact_memory_ticks as f32 / TICK_HZ as f32;
+    for (blip_entity, blip, target, mut node, children) in &mut blips {
+        let Some(contact) = remembered(blip, target.entity()) else {
+            commands.entity(blip_entity).despawn();
+            continue;
+        };
+        shown.push((target.entity(), blip.ship, blip.lost_tick));
+        let Ok((_, _, camera, camera_transform)) = views.get(target.entity()) else { continue };
+        let camera_transform = GlobalTransform::from(*camera_transform);
+        let Some(viewport) = camera.logical_viewport_rect() else { continue };
+        let project = |point: Vec2| {
+            camera.world_to_viewport(&camera_transform, point.extend(0.0)).ok().map(|screen| screen - viewport.min)
+        };
+        // Hidden outside its own view, so it can't show in the other half of a split screen.
+        let in_view = |screen: &Vec2| Rect::from_corners(Vec2::ZERO, viewport.size()).contains(*screen);
+        let Some(screen) = project(contact.position).filter(in_view) else {
+            node.display = Display::None;
+            continue;
+        };
+        node.display = Display::Flex;
+        node.left = px(screen.x - BLIP_SIZE * 0.5);
+        node.top = px(screen.y - BLIP_SIZE * 0.5);
+
+        let age_secs = tick.0.saturating_sub(contact.lost_tick) as f32 / TICK_HZ as f32;
+        let flicker = 1.0 - PHOSPHOR_FLICKER * (0.5 + 0.5 * (time.elapsed_secs() * PHOSPHOR_FLICKER_HZ * std::f32::consts::TAU).sin());
+        let color = HIGHLIGHT.with_alpha(phosphor_brightness(age_secs, memory_secs) * flicker);
+        // Projected, so the tick points the way the ship moved on screen.
+        let heading = (contact.velocity.length() >= BLIP_MIN_SPEED)
+            .then(|| project(contact.position + contact.velocity.normalize()))
+            .flatten()
+            .map(|ahead| (ahead - screen).normalize_or_zero())
+            .filter(|heading| *heading != Vec2::ZERO);
+        for &child in children {
+            if let Ok(mut border) = marks.get_mut(child) {
+                border.set_if_neq(BorderColor::all(color));
+            }
+            if let Ok((mut tick_node, mut transform, mut fill)) = velocity_ticks.get_mut(child) {
+                let Some(heading) = heading else {
+                    tick_node.display = Display::None;
+                    continue;
+                };
+                tick_node.display = Display::Flex;
+                let reach = BLIP_SIZE * 0.5 + BLIP_VELOCITY_TICK_LENGTH * 0.5;
+                transform.set_if_neq(UiTransform {
+                    translation: Val2::px(heading.x * reach, heading.y * reach),
+                    rotation: Rot2::radians(heading.to_angle()),
+                    ..UiTransform::IDENTITY
+                });
+                fill.set_if_neq(BackgroundColor(color));
+            }
+        }
+    }
+
+    for (camera, ..) in &views {
+        for contact in memory(camera).into_iter().flatten() {
+            if shown.contains(&(camera, contact.ship, contact.lost_tick)) {
+                continue;
+            }
+            spawn_lost_contact_blip(&mut commands, camera, contact);
+        }
+    }
+}
+
+/// Hidden until [`update_lost_contact_blips`] places it in the view.
+fn spawn_lost_contact_blip(commands: &mut Commands, camera: Entity, contact: &LostContact) {
+    let blip = commands
+        .spawn((
+            LostContactBlip { ship: contact.ship, lost_tick: contact.lost_tick },
+            DespawnOnExit(GameState::Match),
+            UiTargetCamera(camera),
+            Node {
+                position_type: PositionType::Absolute,
+                width: px(BLIP_SIZE),
+                height: px(BLIP_SIZE),
+                display: Display::None,
+                ..default()
+            },
+            children![(
+                BlipVelocityTick,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px((BLIP_SIZE - BLIP_VELOCITY_TICK_LENGTH) * 0.5),
+                    top: px(BLIP_SIZE * 0.5 - 0.5),
+                    width: px(BLIP_VELOCITY_TICK_LENGTH),
+                    height: px(1),
+                    ..default()
+                },
+                UiTransform::IDENTITY,
+                BackgroundColor(Color::NONE),
+            )],
+        ))
+        .id();
+    for mark in corner_marks(BLIP_MARK_LENGTH, px(0)) {
+        let mark = commands.spawn((mark, BorderColor::all(Color::NONE))).id();
+        commands.entity(blip).add_child(mark);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phosphor_fades_out_by_the_end_of_the_memory() {
+        let memory_secs = 4.0;
+        assert_eq!(phosphor_brightness(0.0, memory_secs), 1.0);
+        assert!(phosphor_brightness(2.0, memory_secs) < 0.1, "the flash has all but faded after 2 s");
+        let samples: Vec<f32> = (0..=40).map(|step| phosphor_brightness(step as f32 * 0.1, memory_secs)).collect();
+        assert!(samples.windows(2).all(|pair| pair[1] <= pair[0]), "never brightens again");
+        assert_eq!(phosphor_brightness(memory_secs, memory_secs), 0.0);
     }
 }

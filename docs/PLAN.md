@@ -334,7 +334,7 @@ Sound is the other half of stealth: a ship hiding in a shadow can't be seen, but
 - Steering is seek with arrival plus raycast avoidance of rocks. On top of that, bots keep out of the trigger radius of the mines they see, plus a 2.5 m margin (`AiConfig::mine_margin`): they steer sideways when their course passes too close and thrust straight away when inside.
 - Items (§3.4): a shield charge as soon as the shield breaks, a repair kit once the hull drops below 70% (`AiConfig::repair_below`). Bots use items and salvage by the same rules and input as players, so both expose them.
 - The lobby roster fills the match's ships (4 by default) with AI for every slot no local player took, so one player faces 3 AI ships (`MatchSettings::ai_count`).
-- `cargo test --release --workspace soak_ai_match -- --ignored --nocapture` runs 4 AI ships for 3 simulated minutes and prints what they did. With hazards, salvage and the AI handicaps (2026-11-28): about 200 crystals banked, about 1.1 ms per tick in release.
+- `cargo test --release --workspace soak_ai_match -- --ignored --nocapture` runs 4 AI ships for 3 simulated minutes and prints what they did. With hazards, salvage and the AI handicaps (2026-11-28): about 200 crystals banked, about 1.1 ms per tick in release. With searching AI ships and hazards (2026-11-29): 184 crystals banked (225 on the commit before, on the same machine; the runs diverge, so this is noise), 1.6 ms per tick on a busy machine (1.9 before). No AI ship searched in that run: in the open the star lights everyone, so fights end by distance, not by losing sight.
 - Not yet: fleeing when damaged, intercepting other transports, stealing or deploying canisters, using the beam, using the lights other than to search.
 
 ---

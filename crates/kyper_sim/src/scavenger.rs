@@ -244,7 +244,7 @@ fn choose_loot(
         .map(|(entity, position)| (entity, position.0))
         .chain(pickups.iter().filter_map(|(entity, pickup, position)| match pickup {
             Pickup::Crystals { .. } => Some((entity, position.0)),
-            Pickup::Item(_) => None,
+            Pickup::Item(_) | Pickup::Weapon(_) => None,
         }))
         .collect();
 

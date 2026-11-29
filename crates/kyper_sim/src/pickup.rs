@@ -1,6 +1,7 @@
 //! Loose things floating in space that ships collect by flying close (or reeling them in
-//! with the tractor beam): crystals go to the [`Cargo`], items to the [`Inventory`]. A
-//! destroyed ship drops everything it carries as pickups.
+//! with the tractor beam): crystals go to the [`Cargo`], items to the [`Inventory`], and a
+//! weapon into the ship's [`Weapons`] in place of its standard cannon. A destroyed ship
+//! drops everything it carries and every weapon it found as pickups.
 
 use std::f32::consts::TAU;
 
@@ -15,6 +16,7 @@ use crate::item::{Inventory, ItemConfig, ItemKind};
 use crate::match_loop::MatchState;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive};
+use crate::weapon::{WeaponKind, Weapons};
 use crate::{SimSet, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -24,7 +26,8 @@ pub struct PickupConfig {
     pub collect_radius: f32,
     pub radius: f32,
     pub density: f32,
-    /// Speed (m/s) at which items fly off a destroyed ship or out of a salvaged hatch.
+    /// Speed (m/s) at which items and weapons fly off a destroyed ship or out of a
+    /// salvaged hatch.
     pub drop_speed: f32,
 }
 
@@ -46,14 +49,23 @@ impl Default for PickupConfig {
 pub enum Pickup {
     Crystals { units: u32 },
     Item(ItemKind),
+    Weapon(WeaponKind),
+}
+
+/// What a ship holds that pickups go into.
+pub struct Hold<'a> {
+    pub cargo: &'a Cargo,
+    pub inventory: &'a Inventory,
+    pub weapons: &'a Weapons,
 }
 
 impl Pickup {
-    /// Whether a ship with this cargo and inventory can take (some of) it.
-    pub fn fits(&self, cargo: &Cargo, inventory: &Inventory, config: &ItemConfig) -> bool {
+    /// Whether a ship with this hold can take (some of) it.
+    pub fn fits(&self, hold: Hold, config: &ItemConfig) -> bool {
         match *self {
-            Pickup::Crystals { units } => units > 0 && cargo.free() > 0,
-            Pickup::Item(kind) => inventory.has_room(kind, config),
+            Pickup::Crystals { units } => units > 0 && hold.cargo.free() > 0,
+            Pickup::Item(kind) => hold.inventory.has_room(kind, config),
+            Pickup::Weapon(kind) => hold.weapons.can_equip(kind),
         }
     }
 }
@@ -86,13 +98,13 @@ pub fn pickup_physics(config: &PickupConfig) -> impl Bundle + use<> {
     )
 }
 
-/// An item flying off from `origin`, which moves at `velocity`. It heads roughly along
-/// `direction`, or anywhere if that is `Vec2::ZERO`.
-pub(crate) fn spawn_item_pickup(
+/// An item or weapon flying off from `origin`, which moves at `velocity`. It heads roughly
+/// along `direction`, or anywhere if that is `Vec2::ZERO`.
+pub(crate) fn spawn_thing_pickup(
     commands: &mut Commands,
     rng: &mut SimRng,
     config: &PickupConfig,
-    kind: ItemKind,
+    thing: Thing,
     origin: Vec2,
     velocity: Vec2,
     direction: Vec2,
@@ -104,9 +116,13 @@ pub(crate) fn spawn_item_pickup(
     };
     let position = origin + heading * rng.random_range(0.0..0.4);
     let speed = config.drop_speed * rng.random_range(0.5..1.0);
+    let (name, pickup) = match thing {
+        Thing::Item(kind) => ("Item", Pickup::Item(kind)),
+        Thing::Weapon(kind) => ("Weapon", Pickup::Weapon(kind)),
+    };
     commands.spawn((
-        Name::new("Item"),
-        Pickup::Item(kind),
+        Name::new(name),
+        pickup,
         pickup_physics(config),
         Position(position),
         Rotation::IDENTITY,
@@ -115,17 +131,24 @@ pub(crate) fn spawn_item_pickup(
     ));
 }
 
-/// A destroyed ship spills its cargo and items.
+/// A single pickup that isn't crystals: an item or a weapon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Thing {
+    Item(ItemKind),
+    Weapon(WeaponKind),
+}
+
+/// A destroyed ship spills its cargo, items and the weapons it found.
 pub(crate) fn drop_loot_of_destroyed_ships(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     config: Res<PickupConfig>,
     crystal_config: Res<CrystalConfig>,
     mut destroyed: MessageReader<Destroyed>,
-    mut ships: Query<(&mut Cargo, &mut Inventory, &Position, &LinearVelocity), With<Ship>>,
+    mut ships: Query<(&mut Cargo, &mut Inventory, &mut Weapons, &Position, &LinearVelocity), With<Ship>>,
 ) {
     for event in destroyed.read() {
-        let Ok((mut cargo, mut inventory, position, velocity)) = ships.get_mut(event.entity) else {
+        let Ok((mut cargo, mut inventory, mut weapons, position, velocity)) = ships.get_mut(event.entity) else {
             continue;
         };
         spawn_crystal_pickups(&mut commands, &mut rng, &config, &crystal_config, Spill {
@@ -135,24 +158,27 @@ pub(crate) fn drop_loot_of_destroyed_ships(
             direction: Vec2::ZERO,
         });
         cargo.units = 0;
-        for kind in inventory.take_all() {
-            spawn_item_pickup(&mut commands, &mut rng, &config, kind, position.0, velocity.0, Vec2::ZERO);
+        let items = inventory.take_all().into_iter().map(Thing::Item);
+        let found = weapons.take_found().into_iter().map(Thing::Weapon);
+        for thing in items.chain(found) {
+            spawn_thing_pickup(&mut commands, &mut rng, &config, thing, position.0, velocity.0, Vec2::ZERO);
         }
     }
 }
 
-/// Ships pick up what comes close, as far as their cargo and inventory hold. Whatever
-/// doesn't fit stays where it is.
+/// Ships pick up what comes close, as far as their hold takes it. Whatever doesn't fit
+/// stays where it is.
 pub(crate) fn collect_pickups(
     mut commands: Commands,
     config: Res<PickupConfig>,
     item_config: Res<ItemConfig>,
-    mut ships: Query<(&mut Cargo, &mut Inventory, &Position), (With<Ship>, Without<ShipInactive>)>,
+    mut ships: Query<(&mut Cargo, &mut Inventory, &mut Weapons, &Position), (With<Ship>, Without<ShipInactive>)>,
     mut pickups: Query<(Entity, &mut Pickup, &Position)>,
 ) {
     for (entity, mut pickup, position) in &mut pickups {
-        for (mut cargo, mut inventory, ship_position) in &mut ships {
-            if !pickup.fits(&cargo, &inventory, &item_config)
+        for (mut cargo, mut inventory, mut weapons, ship_position) in &mut ships {
+            let hold = Hold { cargo: &cargo, inventory: &inventory, weapons: &weapons };
+            if !pickup.fits(hold, &item_config)
                 || position.distance(ship_position.0) > config.collect_radius
             {
                 continue;
@@ -165,6 +191,10 @@ pub(crate) fn collect_pickups(
                     *units == 0
                 }
                 Pickup::Item(kind) => inventory.add(kind, &item_config),
+                Pickup::Weapon(kind) => {
+                    weapons.equip(kind);
+                    true
+                }
             };
             if used_up {
                 commands.entity(entity).despawn();

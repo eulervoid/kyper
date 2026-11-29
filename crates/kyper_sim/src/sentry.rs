@@ -373,7 +373,7 @@ fn aim_and_fire(
                 let barrel = aim_direction(rotation, *aim);
                 let muzzle = position.0 + barrel * config.muzzle_offset;
                 let shot_velocity = velocity.0 + barrel * weapon.muzzle_speed;
-                spawn_projectile(&mut commands, *tick, &weapon, entity, muzzle, shot_velocity);
+                spawn_projectile(&mut commands, weapon.bolt(entity, *tick), muzzle, shot_velocity);
             }
         }
     }

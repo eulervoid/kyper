@@ -56,7 +56,9 @@ pub mod prelude {
     pub use crate::grappler::{Grappler, GrapplerConfig};
     pub use crate::health::{DamageFactor, Health, Shield, ShieldBroken};
     pub use crate::impact::ImpactConfig;
-    pub use crate::weapon::{Projectile, WeaponConfig};
+    pub use crate::weapon::{
+        Cannon, Charge, ChargeCannon, ChargeCannonConfig, Heat, Projectile, ProjectileKind, Weapon, WeaponConfig, WeaponKind, Weapons,
+    };
     pub use crate::input::ShipInput;
     pub use crate::item::{Inventory, ItemConfig, ItemKind, ItemUse};
     pub use crate::light::{Exposure, LightConfig, LightSource, LostContact, Observable, Occluder, Sight};

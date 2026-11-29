@@ -12,7 +12,7 @@ use crate::canister::CanisterDeployer;
 use crate::crystal::Cargo;
 use crate::item::{Inventory, ItemUse};
 use crate::salvage::Salvage;
-use crate::weapon::Gun;
+use crate::weapon::Weapons;
 use crate::match_loop::{DeathRule, MatchState, MatchSettings};
 use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
 
@@ -23,7 +23,7 @@ use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
-#[require(ShipInput, PreviousShipInput, Propulsion, Brake, Turret, Gun, TractorBeam, Cargo, Inventory, ItemUse, Salvage, Banked, BeaconCharge, CanisterDeployer, Observable, Exposure, Sight)]
+#[require(ShipInput, PreviousShipInput, Propulsion, Brake, Turret, Weapons, TractorBeam, Cargo, Inventory, ItemUse, Salvage, Banked, BeaconCharge, CanisterDeployer, Observable, Exposure, Sight)]
 pub struct Ship;
 
 /// The ship's turret: the last aim direction, independent of the hull. It snaps to

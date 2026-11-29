@@ -22,10 +22,11 @@ use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::crystal::{CrystalConfig, Spill, spawn_crystal_pickups};
 use crate::input::ShipInput;
 use crate::item::ItemKind;
+use crate::weapon::WeaponKind;
 use crate::light::{Exposure, LightConfig, Occluder};
 use crate::match_loop::MatchState;
 use crate::mine::{Mine, hazard_spots};
-use crate::pickup::{PickupConfig, spawn_item_pickup};
+use crate::pickup::{PickupConfig, Thing, spawn_thing_pickup};
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipInactive};
@@ -64,9 +65,10 @@ impl Default for SalvageConfig {
             wreck_ticks: 128,
             satellite_ticks: 96,
             wreck_loot: LootTable {
-                shield_charge: 0.40,
-                repair_kit: 0.25,
-                crystals: 0.30,
+                shield_charge: 0.36,
+                repair_kit: 0.22,
+                crystals: 0.27,
+                charge_cannon: 0.10,
                 nothing: 0.05,
                 min_crystals: 3,
                 max_crystals: 8,
@@ -75,6 +77,7 @@ impl Default for SalvageConfig {
                 shield_charge: 0.5,
                 repair_kit: 0.5,
                 crystals: 0.0,
+                charge_cannon: 0.0,
                 nothing: 0.0,
                 min_crystals: 0,
                 max_crystals: 0,
@@ -112,6 +115,7 @@ pub struct LootTable {
     pub shield_charge: f32,
     pub repair_kit: f32,
     pub crystals: f32,
+    pub charge_cannon: f32,
     pub nothing: f32,
     /// Crystal units in a hatch that holds crystals, both inclusive.
     pub min_crystals: u32,
@@ -120,13 +124,14 @@ pub struct LootTable {
 
 impl LootTable {
     pub fn roll(&self, rng: &mut SimRng) -> Loot {
-        let weights = [self.shield_charge, self.repair_kit, self.crystals, self.nothing].map(|w| w.max(0.0));
+        let weights =
+            [self.shield_charge, self.repair_kit, self.crystals, self.charge_cannon, self.nothing].map(|w| w.max(0.0));
         let total: f32 = weights.iter().sum();
         if total <= 0.0 {
             return Loot::Nothing;
         }
         let mut pick = rng.random_range(0.0..total);
-        let mut chosen = 3;
+        let mut chosen = weights.len() - 1;
         for (index, weight) in weights.into_iter().enumerate() {
             if pick < weight {
                 chosen = index;
@@ -140,6 +145,7 @@ impl LootTable {
             2 => Loot::Crystals {
                 units: rng.random_range(self.min_crystals..=self.max_crystals.max(self.min_crystals)),
             },
+            3 => Loot::Weapon(WeaponKind::ChargeCannon),
             _ => Loot::Nothing,
         }
     }
@@ -150,6 +156,7 @@ impl LootTable {
 pub enum Loot {
     Nothing,
     Item(ItemKind),
+    Weapon(WeaponKind),
     Crystals { units: u32 },
 }
 
@@ -514,7 +521,10 @@ pub(crate) fn spill_salvaged_loot(
         match contents {
             Loot::Nothing => {}
             Loot::Item(kind) => {
-                spawn_item_pickup(&mut commands, &mut rng, &pickup_config, kind, origin, velocity, towards_ship);
+                spawn_thing_pickup(&mut commands, &mut rng, &pickup_config, Thing::Item(kind), origin, velocity, towards_ship);
+            }
+            Loot::Weapon(kind) => {
+                spawn_thing_pickup(&mut commands, &mut rng, &pickup_config, Thing::Weapon(kind), origin, velocity, towards_ship);
             }
             Loot::Crystals { units } => {
                 spawn_crystal_pickups(&mut commands, &mut rng, &pickup_config, &crystal_config, Spill {

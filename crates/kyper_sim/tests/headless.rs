@@ -639,7 +639,7 @@ fn loose_units(app: &mut App) -> u32 {
     q.iter(app.world())
         .map(|pickup| match pickup {
             Pickup::Crystals { units } => *units,
-            Pickup::Item(_) => 0,
+            Pickup::Item(_) | Pickup::Weapon(_) => 0,
         })
         .sum()
 }
@@ -715,7 +715,8 @@ fn gun_hits_wear_a_rock_down_and_it_stays_convex() {
     let mass_before = app.world().get::<ComputedMass>(rock).unwrap().value();
     let position_before = app.world().get::<avian2d::prelude::Position>(rock).unwrap().0;
 
-    // About 20 hits, less than half its health.
+    // About 20 hits, less than half its health. Without heat, so the cannon never locks.
+    app.world_mut().resource_mut::<WeaponConfig>().heat_per_shot = 0.0;
     app.world_mut().entity_mut(ship).insert(ShipInput { fire: true, ..default() });
     for _ in 0..160 {
         app.update();
@@ -2360,11 +2361,74 @@ fn ship_death_drops_items() {
         .iter(app.world())
         .filter_map(|pickup| match pickup {
             Pickup::Item(kind) => Some(*kind),
-            Pickup::Crystals { .. } => None,
+            Pickup::Crystals { .. } | Pickup::Weapon(_) => None,
         })
         .collect();
     dropped.sort_by_key(|kind| *kind as u8);
     assert_eq!(dropped, [ItemKind::ShieldCharge, ItemKind::ShieldCharge, ItemKind::RepairKit]);
+}
+
+fn active_weapon(app: &App, ship: Entity) -> WeaponKind {
+    app.world().get::<Weapons>(ship).unwrap().active().kind()
+}
+
+/// A found charge cannon replaces the standard cannon, and a destroyed ship drops it for
+/// the next ship to take.
+#[test]
+fn a_found_weapon_replaces_the_cannon_and_drops_on_death() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let rival = spawn_test_ship(&mut app, Vec2::new(40.0, 0.0));
+    app.update();
+    assert_eq!(active_weapon(&app, ship), WeaponKind::Cannon);
+    let pickup = spawn_test_pickup(&mut app, Vec2::new(1.0, 0.0), Pickup::Weapon(WeaponKind::ChargeCannon));
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(app.world().get_entity(pickup).is_err(), "the ship picks it up");
+    assert_eq!(active_weapon(&app, ship), WeaponKind::ChargeCannon);
+
+    destroy_ship(&mut app, ship);
+    assert_eq!(active_weapon(&app, ship), WeaponKind::Cannon, "back to the standard cannon");
+    let dropped: Vec<(Entity, WeaponKind)> = app
+        .world_mut()
+        .query::<(Entity, &Pickup)>()
+        .iter(app.world())
+        .filter_map(|(entity, pickup)| match pickup {
+            Pickup::Weapon(kind) => Some((entity, *kind)),
+            Pickup::Crystals { .. } | Pickup::Item(_) => None,
+        })
+        .collect();
+    let [(dropped, WeaponKind::ChargeCannon)] = dropped[..] else { panic!("one charge cannon dropped: {dropped:?}") };
+
+    // The rival flies over it and takes it.
+    let at = pos(&app, dropped);
+    app.world_mut().entity_mut(rival).insert(avian2d::prelude::Position(at));
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(active_weapon(&app, rival), WeaponKind::ChargeCannon);
+}
+
+/// Holding the charge cannon's trigger fires nothing until it is let go; then one shot,
+/// harder than a bolt.
+#[test]
+fn the_charge_cannon_fires_when_let_go() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    app.world_mut().get_mut::<Weapons>(ship).unwrap().equip(WeaponKind::ChargeCannon);
+    let shots = |app: &mut App| app.world_mut().query::<&Projectile>().iter(app.world()).map(|shot| shot.damage).collect::<Vec<_>>();
+    app.world_mut().entity_mut(ship).insert(ShipInput { aim: Vec2::Y, fire: true, ..default() });
+    for _ in 0..64 {
+        app.update();
+    }
+    assert!(shots(&mut app).is_empty(), "charging, not firing");
+    app.world_mut().entity_mut(ship).insert(ShipInput { aim: Vec2::Y, ..default() });
+    app.update();
+    let fired = shots(&mut app);
+    assert_eq!(fired.len(), 1, "one shot on letting go");
+    assert!(fired[0] > WeaponConfig::default().damage * 2.0, "two thirds charged hits hard: {}", fired[0]);
 }
 
 // --- Sentries --------------------------------------------------------------------------

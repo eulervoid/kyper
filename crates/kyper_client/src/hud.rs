@@ -14,7 +14,7 @@ use kyper_sim::{TICK_HZ, prelude::*};
 use crate::button_labels::ButtonLabels;
 use crate::input::ControlledShip;
 use crate::roster::InputDevice;
-use crate::render::{REPAIR_KIT_COLOR, SHIELD_CHARGE_COLOR, evac_color};
+use crate::render::{CHARGE_CANNON_COLOR, REPAIR_KIT_COLOR, SHIELD_CHARGE_COLOR, evac_color};
 use crate::shield::ShieldImpact;
 use crate::ui::{self, UiFont};
 use crate::GameState;
@@ -28,7 +28,7 @@ const QUIET: Color = Color::srgba(0.933, 0.933, 0.933, 0.5);
 const LINE: Color = Color::srgba(0.56, 0.56, 0.5, 0.6);
 const PANEL_BACKGROUND: Color = Color::srgba(0.02, 0.02, 0.02, 0.55);
 const MARK_LENGTH: f32 = 6.0;
-/// Gauges: the shield bar, the hull cells and the item-use bar.
+/// Gauges: the shield bar, the hull cells, the weapon bar and the item-use bar.
 const GAUGE_WIDTH: f32 = 88.0;
 const GAUGE_HEIGHT: f32 = 7.0;
 const HULL_CELL_GAP: f32 = 3.0;
@@ -43,7 +43,7 @@ const SECOND_ROW_HEIGHT: f32 = 44.0;
 pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(GameState::Match), spawn_huds.after(crate::start_match)).add_systems(
         Update,
-        (update_hud, update_gauges, update_items, flash_shield_bar).run_if(in_state(GameState::Match)),
+        (update_hud, update_gauges, update_weapon, update_items, flash_shield_bar).run_if(in_state(GameState::Match)),
     )
     // After the camera has followed its ship, so the blips stay put on the world as it moves.
     .add_systems(
@@ -117,6 +117,14 @@ struct ShieldFill;
 
 #[derive(Component)]
 struct HullCells;
+
+/// The name of the ship's weapon, or that it is overheated.
+#[derive(Component)]
+struct WeaponName;
+
+/// The cannon's heat, or how far the charge cannon has charged.
+#[derive(Component)]
+struct WeaponFill;
 
 /// How many items of a kind the ship carries.
 #[derive(Component)]
@@ -235,6 +243,24 @@ fn spawn_hud(commands: &mut Commands, font: &UiFont, camera: Entity, layout: Hud
             ],
         ))
         .id();
+    // The weapon's name above a bar: its heat or its charge.
+    let weapon = commands
+        .spawn((
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(2),
+                ..default()
+            },
+            children![
+                (WeaponName, font.text("", ui::TEXT, QUIET)),
+                (
+                    Node { width: percent(100), height: px(2), ..default() },
+                    BackgroundColor(LINE.with_alpha(0.25)),
+                    children![(WeaponFill, Node { height: percent(100), width: percent(0), ..default() }, BackgroundColor(QUIET))],
+                ),
+            ],
+        ))
+        .id();
     let signature = commands
         .spawn((
             font.text("", ui::TEXT, QUIET),
@@ -258,6 +284,7 @@ fn spawn_hud(commands: &mut Commands, font: &UiFont, camera: Entity, layout: Hud
         column(commands, font, "STATE", state, 132.0),
         column(commands, font, "SHIELD", shield, GAUGE_WIDTH),
         column(commands, font, "HULL", hull, GAUGE_WIDTH),
+        column(commands, font, "GUN", weapon, 60.0),
         column(commands, font, "ITEMS", items, 76.0),
         column(commands, font, "CARGO", cargo, 40.0),
         column(commands, font, "BANKED", banked, 44.0),
@@ -380,6 +407,49 @@ fn update_gauges(
                 let color_now = if index < lit { lit_color } else { LINE.with_alpha(0.25) };
                 color.set_if_neq(BackgroundColor(color_now));
             }
+        }
+    }
+}
+
+fn update_weapon(
+    tick: Res<SimTick>,
+    config: Res<WeaponConfig>,
+    charge_config: Res<ChargeCannonConfig>,
+    views: Query<&PlayerView>,
+    ships: Query<&Weapons>,
+    mut names: Query<(&mut Text, &mut TextColor, &ComputedUiTargetCamera), With<WeaponName>>,
+    mut fills: Query<(&mut Node, &mut BackgroundColor, &ComputedUiTargetCamera), With<WeaponFill>>,
+) {
+    // What the strip shows for a weapon: its name, the name's colour, and the bar.
+    let shown = |weapons: &Weapons| match *weapons.active() {
+        Weapon::Cannon(Cannon { heat: Heat::Firing(level), .. }) => ("CANNON", QUIET, level, QUIET),
+        Weapon::Cannon(Cannon { heat: Heat::Overheated { until_tick }, .. }) => {
+            let left = until_tick.saturating_sub(tick.0) as f32 / config.overheat_ticks.max(1) as f32;
+            ("HOT", HIGHLIGHT, left.clamp(0.0, 1.0), HIGHLIGHT)
+        }
+        Weapon::ChargeCannon(ChargeCannon { charge, .. }) => {
+            let level = match charge {
+                Charge::Idle => 0.0,
+                Charge::Charging { since_tick } => charge_config.charge(since_tick, tick.0),
+            };
+            ("CHARGE", CHARGE_CANNON_COLOR, level, CHARGE_CANNON_COLOR)
+        }
+    };
+    for (mut text, mut color, camera) in &mut names {
+        let Some(Ok(weapons)) = viewed_ship(&views, camera).map(|ship| ships.get(ship)) else { continue };
+        let (name, name_color, ..) = shown(weapons);
+        if text.0 != name {
+            text.0 = name.to_owned();
+        }
+        color.set_if_neq(TextColor(name_color));
+    }
+    for (mut node, mut color, camera) in &mut fills {
+        let Some(Ok(weapons)) = viewed_ship(&views, camera).map(|ship| ships.get(ship)) else { continue };
+        let (.., level, bar_color) = shown(weapons);
+        color.set_if_neq(BackgroundColor(bar_color));
+        let width = percent(level * 100.0);
+        if node.width != width {
+            node.width = width;
         }
     }
 }

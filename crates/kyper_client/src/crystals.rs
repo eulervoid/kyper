@@ -90,8 +90,8 @@ fn add_pickup_gem(
                 MeshMaterial3d(assets.grown.clone()),
             ));
         }
-        // Items get their look in `render`.
-        Pickup::Item(_) => {}
+        // Items and weapons get their look in `render`.
+        Pickup::Item(_) | Pickup::Weapon(_) => {}
     }
 }
 

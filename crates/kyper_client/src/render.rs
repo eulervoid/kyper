@@ -21,6 +21,7 @@ use kyper_sim::{arena::ArenaConfig, prelude::*};
 pub const CRYSTAL_COLOR: Color = Color::srgb(0.4, 1.0, 0.8);
 pub const SHIELD_CHARGE_COLOR: Color = Color::srgb(0.45, 0.8, 1.0);
 pub const REPAIR_KIT_COLOR: Color = Color::srgb(1.0, 0.6, 0.25);
+pub const CHARGE_CANNON_COLOR: Color = Color::srgb(0.8, 0.55, 1.0);
 
 const BEAM_Z: f32 = 0.4;
 /// Height of the reference grid, just below the ships.
@@ -115,6 +116,8 @@ pub fn plugin(app: &mut App) {
                 draw_evac_pointers::<1>,
                 draw_aim_tick::<0>,
                 draw_aim_tick::<1>,
+                draw_charge_lines::<0>,
+                draw_charge_lines::<1>,
             ),
         );
 }
@@ -523,10 +526,12 @@ fn apply_sight(
     }
 }
 
+/// Bolts are yellow; a charge cannon's shot is violet, and bigger the more it charged.
 #[derive(Resource)]
 struct ProjectileAssets {
     mesh: Handle<Mesh>,
-    material: Handle<StandardMaterial>,
+    bolt: Handle<StandardMaterial>,
+    charged: Handle<StandardMaterial>,
 }
 
 fn create_projectile_assets(
@@ -537,9 +542,15 @@ fn create_projectile_assets(
     commands.insert_resource(ProjectileAssets {
         // Capsules are aligned with local Y, which is the projectile's direction of travel.
         mesh: meshes.add(Capsule3d::new(0.08, 0.9)),
-        material: materials.add(StandardMaterial {
+        bolt: materials.add(StandardMaterial {
             base_color: Color::srgb(1.0, 0.8, 0.4),
             emissive: LinearRgba::rgb(12.0, 6.0, 1.5),
+            unlit: true,
+            ..default()
+        }),
+        charged: materials.add(StandardMaterial {
+            base_color: CHARGE_CANNON_COLOR,
+            emissive: LinearRgba::rgb(9.0, 5.0, 16.0),
             unlit: true,
             ..default()
         }),
@@ -553,13 +564,26 @@ const PROJECTILE_LIGHT: LightPool =
 fn add_projectile_visuals(
     add: On<Add<Projectile>>,
     assets: Option<Res<ProjectileAssets>>,
+    projectiles: Query<(&Projectile, &Transform)>,
     mut commands: Commands,
 ) {
-    let Some(assets) = assets else { return };
+    let (Some(assets), Ok((projectile, transform))) = (assets, projectiles.get(add.entity)) else { return };
+    let (material, light, scale) = match projectile.kind {
+        ProjectileKind::Bolt => (assets.bolt.clone(), PROJECTILE_LIGHT, 1.0),
+        ProjectileKind::Charged { charge } => {
+            let light = LightPool {
+                radius: PROJECTILE_LIGHT.radius * (1.0 + charge),
+                brightness: PROJECTILE_LIGHT.brightness * (1.0 + charge),
+                color: LinearRgba::rgb(1.2, 0.8, 1.9),
+            };
+            (assets.charged.clone(), light, 1.3 + 1.7 * charge)
+        }
+    };
     commands.entity(add.entity).insert((
         Mesh3d(assets.mesh.clone()),
-        MeshMaterial3d(assets.material.clone()),
-        PROJECTILE_LIGHT,
+        MeshMaterial3d(material),
+        light,
+        transform.with_scale(Vec3::new(scale, 1.0 + 0.5 * (scale - 1.0), scale)),
     ));
 }
 
@@ -568,12 +592,14 @@ struct PickupLook {
     material: Handle<StandardMaterial>,
 }
 
-/// One look per kind of item pickup: shield charges are small glowing blue cells, repair
-/// kits small orange boxes. Crystal pickups are gems (`crate::crystals`).
+/// One look per kind of item and weapon pickup: shield charges are small glowing blue
+/// cells, repair kits small orange boxes, charge cannons violet rods. Crystal pickups are
+/// gems (`crate::crystals`).
 #[derive(Resource)]
 struct PickupAssets {
     shield_charge: PickupLook,
     repair_kit: PickupLook,
+    charge_cannon: PickupLook,
 }
 
 fn create_pickup_assets(
@@ -602,6 +628,10 @@ fn create_pickup_assets(
             mesh: meshes.add(Cuboid::from_length(radius * 1.5)),
             material: glowing(REPAIR_KIT_COLOR, LinearRgba::rgb(4.0, 1.6, 0.4)),
         },
+        charge_cannon: PickupLook {
+            mesh: meshes.add(Cuboid::new(radius * 0.8, radius * 3.0, radius * 0.8)),
+            material: glowing(CHARGE_CANNON_COLOR, LinearRgba::rgb(3.0, 1.6, 5.0)),
+        },
     });
 }
 
@@ -616,6 +646,9 @@ fn add_pickup_visuals(
         Pickup::Crystals { .. } => return,
         Pickup::Item(ItemKind::ShieldCharge) => &assets.shield_charge,
         Pickup::Item(ItemKind::RepairKit) => &assets.repair_kit,
+        Pickup::Weapon(WeaponKind::ChargeCannon) => &assets.charge_cannon,
+        // Every ship has the standard cannon; it is never dropped.
+        Pickup::Weapon(WeaponKind::Cannon) => return,
     };
     commands
         .entity(add.entity)
@@ -1135,6 +1168,41 @@ fn draw_aim_tick<const VIEW: usize>(
     let start = center + direction * AIM_TICK_DISTANCE;
     let end = start + direction * AIM_TICK_LENGTH;
     gizmos.line(start.extend(BEAM_Z), end.extend(BEAM_Z), color.with_alpha(AIM_TICK_ALPHA));
+}
+
+/// How far (m) the charge line reaches from the muzzle, and how faint it is when the
+/// charge starts and when it is full.
+const CHARGE_LINE_LENGTH: f32 = 30.0;
+const CHARGE_LINE_ALPHA: [f32; 2] = [0.06, 0.28];
+
+/// While a charge cannon charges, a faint line along its barrel, growing stronger with the
+/// charge: drawn for every ship the view's player sees, so the target can see it coming.
+fn draw_charge_lines<const VIEW: usize>(
+    mut gizmos: Gizmos<PointerGizmos<VIEW>>,
+    tick: Res<SimTick>,
+    config: Res<ChargeCannonConfig>,
+    weapon_config: Res<WeaponConfig>,
+    sight: LocalSight,
+    views: Query<&PlayerView>,
+    ships: Query<(Entity, &Weapons, &Turret, &Transform, Has<LocalShip>), (With<Ship>, Without<ShipInactive>)>,
+    materials: Res<SolidMaterials>,
+) {
+    let Some(view) = views.iter().find(|view| view.index == VIEW) else { return };
+    for (ship, weapons, turret, transform, is_local) in &ships {
+        let Weapon::ChargeCannon(ChargeCannon { charge: Charge::Charging { since_tick }, .. }) = *weapons.active() else {
+            continue;
+        };
+        if !sight.sees(view, ship) {
+            continue;
+        }
+        let charge = config.charge(since_tick, tick.0);
+        let color = if is_local { materials.local_ship.color } else { materials.other_ship.color };
+        let alpha = CHARGE_LINE_ALPHA[0] + (CHARGE_LINE_ALPHA[1] - CHARGE_LINE_ALPHA[0]) * charge;
+        let direction = turret.direction();
+        let start = transform.translation.truncate() + direction * weapon_config.muzzle_offset;
+        let end = start + direction * CHARGE_LINE_LENGTH;
+        gizmos.line(start.extend(BEAM_Z), end.extend(BEAM_Z), color.with_alpha(alpha));
+    }
 }
 
 /// Evac pointer size and its distance from the view's edges (logical px). The bottom

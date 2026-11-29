@@ -20,7 +20,7 @@ use crate::asteroid::{Asteroid, AsteroidShape};
 use crate::crystal::{Cargo, CrystalDeposit};
 use crate::health::{Health, Shield};
 use crate::item::{Inventory, ItemConfig, ItemKind, ItemUse};
-use crate::pickup::Pickup;
+use crate::pickup::{Hold, Pickup};
 use crate::input::ShipInput;
 use crate::light::{LightConfig, Sight};
 use crate::match_loop::MatchSettings;
@@ -31,7 +31,7 @@ use crate::salvage::{Derelict, SalvageConfig, SpotState, sealed_spot_in_range};
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
 use crate::transport::{Transport, TransportConfig, TransportState};
-use crate::weapon::WeaponConfig;
+use crate::weapon::{ChargeCannonConfig, WeaponConfig, Weapons};
 use crate::{SimSet, SimTick, TICK_HZ, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -207,7 +207,7 @@ fn choose_goals(
     arena: Res<ArenaConfig>,
     mut rng: ResMut<SimRng>,
     item_config: Res<ItemConfig>,
-    mut pilots: Query<(Entity, &mut AiPilot, &Position, &Cargo, &Inventory, &Sight), Without<ShipInactive>>,
+    mut pilots: Query<(Entity, &mut AiPilot, &Position, &Cargo, &Inventory, &Weapons, &Sight), Without<ShipInactive>>,
     ships: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
     transports: Query<(Entity, &Transport)>,
     pickups: Query<(Entity, &Position, &Pickup)>,
@@ -215,7 +215,7 @@ fn choose_goals(
     seekers: Query<&Seeker>,
     derelicts: Query<(Entity, &Derelict, &Position, &Rotation)>,
 ) {
-    for (ship, mut pilot, position, cargo, inventory, sight) in &mut pilots {
+    for (ship, mut pilot, position, cargo, inventory, weapons, sight) in &mut pilots {
         if tick.0 < pilot.next_think_tick {
             continue;
         }
@@ -281,7 +281,7 @@ fn choose_goals(
         let pickup = nearest(
             &mut pickups
                 .iter()
-                .filter(|(.., pickup)| pickup.fits(cargo, inventory, &item_config))
+                .filter(|(.., pickup)| pickup.fits(Hold { cargo, inventory, weapons }, &item_config))
                 .map(|(e, p, _)| (e, p.0)),
         )
         .filter(|(_, distance)| *distance <= config.collect_range);
@@ -338,12 +338,13 @@ fn fly_to_goals(
     tick: Res<SimTick>,
     config: Res<AiConfig>,
     weapon: Res<WeaponConfig>,
+    charge_cannon: Res<ChargeCannonConfig>,
     transport_config: Res<TransportConfig>,
     mine_config: Res<MineConfig>,
     salvage_config: Res<SalvageConfig>,
     spatial: SpatialQuery,
     mut pilots: Query<
-        (Entity, &AiPilot, &mut ShipInput, &Position, &Turret, &LinearVelocity, &Sight),
+        (Entity, &AiPilot, &mut ShipInput, &Position, &Turret, &LinearVelocity, &Sight, &Weapons),
         Without<ShipInactive>,
     >,
     bodies: Query<(&Position, Option<&LinearVelocity>)>,
@@ -353,9 +354,10 @@ fn fly_to_goals(
     mines: Query<&Position, With<Mine>>,
     rocks: Query<(), With<Asteroid>>,
 ) {
-    for (ship, pilot, mut input, position, turret, velocity, sight) in &mut pilots {
+    for (ship, pilot, mut input, position, turret, velocity, sight, weapons) in &mut pilots {
         let here = position.0;
         let barrel = turret.direction();
+        let muzzle_speed = weapons.active().muzzle_speed(&weapon, &charge_cannon);
         let mut next = ShipInput::default();
 
         match pilot.goal {
@@ -365,7 +367,7 @@ fn fly_to_goals(
                     // Perfect aim and no reaction time: a seeker is small and closes fast.
                     let offset = target.0 - here;
                     let relative_velocity = target_velocity.map_or(Vec2::ZERO, |v| v.0) - velocity.0;
-                    next.aim = offset + relative_velocity * (offset.length() / weapon.muzzle_speed);
+                    next.aim = offset + relative_velocity * (offset.length() / muzzle_speed);
                     next.fire = barrel.angle_to(next.aim).abs() < config.fire_tolerance;
                     // Backing away buys time to shoot it before it gets close.
                     let away = here - offset.normalize_or(Vec2::X) * config.engage_range;
@@ -455,7 +457,7 @@ fn fly_to_goals(
                 if let Ok((target, target_velocity)) = bodies.get(enemy) {
                     let offset = target.0 - here;
                     let relative_velocity = target_velocity.map_or(Vec2::ZERO, |v| v.0) - velocity.0;
-                    let time = offset.length() / weapon.muzzle_speed;
+                    let time = offset.length() / muzzle_speed;
                     let intercept = offset + relative_velocity * time;
                     next.aim = Rot2::radians(pilot.aim_error) * intercept;
                     let burst_cycle = (config.burst_ticks + config.burst_pause_ticks).max(1) as u64;

@@ -6,7 +6,7 @@ use kyper_sim::{
     beam::TractorBeam,
     input::{PreviousShipInput, ShipInput},
     prelude::*,
-    weapon::Gun,
+    weapon::Weapons,
 };
 use kyper_sim::canister::CanisterDeployer;
 use lightyear::prelude::input::native::InputPlugin;
@@ -103,7 +103,7 @@ impl Plugin for ProtocolPlugin {
             .with_rollback_condition(|a: &Turret, b: &Turret| {
                 Rot2::radians(a.angle).angle_to(Rot2::radians(b.angle)).abs() > 0.01
             });
-        app.component::<Gun>().replicate().predict();
+        app.component::<Weapons>().replicate().predict();
         app.component::<Brake>().replicate().predict();
         app.component::<PreviousShipInput>().replicate().predict();
         app.component::<TractorBeam>()

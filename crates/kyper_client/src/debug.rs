@@ -1,7 +1,8 @@
 //! Debug tooling. F1: world inspector, F2: tuning, F3: physics gizmos, F4: reveal all
 //! (see `render`), F5: the sim's light and sight tests (to check the rendered lighting and
 //! sight shadows against them),
-//! F6: drop a shield charge and a repair kit next to the first local player's ship.
+//! F6: drop a shield charge, a repair kit and a charge cannon next to the first local
+//! player's ship.
 //!
 //! `KYPER_SCREENSHOT=<file.png>` saves a screenshot after a few seconds and exits
 //! (to check visuals without looking at the window). `KYPER_SCREENSHOT_SECS` sets the delay.
@@ -230,7 +231,7 @@ fn hand_quickstart_player_to_ai(
     }
 }
 
-/// Items come from salvage; F6 drops them right away for testing.
+/// Items and weapons come from salvage; F6 drops them right away for testing.
 fn drop_items(
     keys: Res<ButtonInput<KeyCode>>,
     config: Res<PickupConfig>,
@@ -242,11 +243,16 @@ fn drop_items(
     if !keys.just_pressed(KeyCode::F6) {
         return;
     }
-    for (kind, offset) in [(ItemKind::ShieldCharge, Vec2::new(-1.5, 3.0)), (ItemKind::RepairKit, Vec2::new(1.5, 3.0))] {
+    let drops = [
+        (Pickup::Item(ItemKind::ShieldCharge), Vec2::new(-1.5, 3.0)),
+        (Pickup::Item(ItemKind::RepairKit), Vec2::new(1.5, 3.0)),
+        (Pickup::Weapon(WeaponKind::ChargeCannon), Vec2::new(0.0, 4.5)),
+    ];
+    for (pickup, offset) in drops {
         let position = ship.0 + offset;
         commands.spawn((
-            Name::new("Item"),
-            Pickup::Item(kind),
+            Name::new("Pickup"),
+            pickup,
             pickup_physics(&config),
             Position(position),
             Rotation::IDENTITY,

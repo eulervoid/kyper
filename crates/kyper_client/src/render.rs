@@ -66,6 +66,8 @@ pub fn plugin(app: &mut App) {
         .init_resource::<SolidMaterials>()
         .init_gizmo_group::<PointerGizmos<0>>()
         .init_gizmo_group::<PointerGizmos<1>>()
+        .init_gizmo_group::<SightGizmos<0>>()
+        .init_gizmo_group::<SightGizmos<1>>()
         // `apply_sight` puts each observable on the layers of the views that see it, and
         // its children (thrusters, beams, lamps, shields) follow.
         .add_plugins(HierarchyPropagatePlugin::<RenderLayers>::new(PostUpdate))
@@ -95,6 +97,7 @@ pub fn plugin(app: &mut App) {
                 create_projectile_assets,
                 create_pickup_assets,
                 configure_pointer_gizmos,
+                configure_sight_gizmos,
             ),
         )
         .add_systems(
@@ -106,7 +109,8 @@ pub fn plugin(app: &mut App) {
                 toggle_reveal_all,
                 apply_sight,
                 draw_beams,
-                draw_canister_fill,
+                draw_canister_fill::<0>,
+                draw_canister_fill::<1>,
                 blink_armed_mines,
                 point_seeker_flames,
                 aim_sentries,
@@ -936,13 +940,33 @@ fn aim_sentries(
     }
 }
 
-/// Fill bar along a canister's side.
-fn draw_canister_fill(
-    mut gizmos: Gizmos,
+/// Gizmos drawn for what a view's player sees. One group per view, on that view's own
+/// render layer: gizmos ignore `Visibility` and the layers `apply_sight` sets, so each
+/// view checks `LocalSight` itself and draws only on its own layer.
+#[derive(Default, Reflect, GizmoConfigGroup)]
+struct SightGizmos<const VIEW: usize>;
+
+fn configure_sight_gizmos(mut store: ResMut<GizmoConfigStore>) {
+    fn configure<const VIEW: usize>(store: &mut GizmoConfigStore) {
+        store.config_mut::<SightGizmos<VIEW>>().0.render_layers = RenderLayers::layer(PlayerView::own_layer(VIEW));
+    }
+    configure::<0>(&mut store);
+    configure::<1>(&mut store);
+}
+
+/// Fill bar along the side of each canister the view's player sees.
+fn draw_canister_fill<const VIEW: usize>(
+    mut gizmos: Gizmos<SightGizmos<VIEW>>,
     config: Res<CanisterConfig>,
-    canisters: Query<(&Canister, &Transform)>,
+    sight: LocalSight,
+    views: Query<&PlayerView>,
+    canisters: Query<(Entity, &Canister, &Transform)>,
 ) {
-    for (canister, transform) in &canisters {
+    let Some(view) = views.iter().find(|view| view.index == VIEW) else { return };
+    for (entity, canister, transform) in &canisters {
+        if !sight.sees(view, entity) {
+            continue;
+        }
         let fill = (canister.units / config.capacity).clamp(0.0, 1.0);
         let half = config.half_size;
         let bottom = Vec2::new(half.x + 0.15, -half.y);

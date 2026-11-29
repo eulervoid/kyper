@@ -1,7 +1,7 @@
 // 2D ray-traced lighting, see `lighting/mod.rs`. Four compute passes over the field:
 // draw_heights -> seed_edges -> jump_flood (repeated, halving the step) -> trace_light.
 //
-// Texel coordinates are field-local (0..size) except in the light texture, which is
+// Texel coordinates are field-local (0..size) except in the light and sight textures, which are
 // addressed toroidally by world texel so materials can sample it by world XY.
 
 struct LightFieldUniform {
@@ -12,6 +12,10 @@ struct LightFieldUniform {
     tan_elevation: f32,
     max_half_height: f32,
     light_source_count: u32,
+    sight_origin: vec2<f32>,
+    // 1: trace sight shadows from `sight_origin`; 0: everything is in sight.
+    sight_from_ship: u32,
+    sensor_radius: f32,
     // xy = position, zw = cone direction.
     light_source_poses: array<vec4<f32>, 48>,
     // x = pool radius, y = cone range, z = cone half angle, w = brightness.
@@ -38,6 +42,7 @@ struct Occluder {
 @group(0) @binding(7) var<uniform> jump_step: u32;
 @group(0) @binding(8) var star_light_out: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(9) var source_light_out: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(10) var sight_out: texture_storage_2d<rgba8unorm, write>;
 
 /// Marks texels with no hull edge found (yet).
 const NO_SEED: vec2<f32> = vec2(-1.0);
@@ -218,14 +223,15 @@ fn star_light(point: vec2<f32>, start_height: f32, own_height: f32) -> vec3<f32>
 /// of the edge and can dip back into it, which showed up as dotted dark streaks on lit rocks.
 const OWN_OCCLUDER_EXIT_TEXELS: f32 = 3.0;
 
-/// Whether an occluder lies between `point` and a light `distance` away in `direction`. An
-/// occluder `point` sits on (an occluder top) doesn't count: its top faces the light.
-fn light_source_blocked(point: vec2<f32>, direction: vec2<f32>, distance: f32) -> bool {
+/// Whether an occluder lies between `point` and a light (or ship) `distance` away in
+/// `direction`, within `max_steps` march steps (past them, it isn't). An occluder `point`
+/// sits on (an occluder top) doesn't count: its top faces the light.
+fn occluder_between(point: vec2<f32>, direction: vec2<f32>, distance: f32, max_steps: i32) -> bool {
     let own_height = height_at(texel_at(point));
     // Distance travelled when the ray left its own occluder (none yet: still inside).
     var left_own_occluder_at = select(0.0, -1.0, own_height > 0.0);
     var travelled = 0.0;
-    for (var i = 0; i < MAX_MARCH_STEPS && travelled < distance; i++) {
+    for (var i = 0; i < max_steps && travelled < distance; i++) {
         let texel = texel_at(point + direction * travelled);
         if !in_field(texel, textureDimensions(heights)) {
             return false;
@@ -297,11 +303,30 @@ fn light_sources(point: vec2<f32>) -> vec3<f32> {
             brightness += CONE_BRIGHTNESS * across * emerging * falloff(distance, cone_range * CONE_FADE_FACTOR);
         }
         brightness *= shape.w;
-        if brightness > 1e-3 && !light_source_blocked(point, -offset / max(distance, 1e-6), distance) {
+        if brightness > 1e-3 && !occluder_between(point, -offset / max(distance, 1e-6), distance, MAX_MARCH_STEPS) {
             total += brightness * field.light_source_colors[i].rgb;
         }
     }
     return total;
+}
+
+/// Sight rays reach across the whole field, so they get more steps than light rays: a ray
+/// grazing a rock steps by half a texel along it. One that runs out counts as in sight.
+const MAX_SIGHT_STEPS: i32 = 384;
+
+/// Whether the view's ship sees `point` (PLAN §7.3): it is within the sensor radius, or no
+/// occluder lies between them (the sim's `blocked_by_occluder`, marched in the plane).
+/// Everything is in sight without a ship to see from.
+fn in_sight(point: vec2<f32>) -> bool {
+    if field.sight_from_ship == 0u {
+        return true;
+    }
+    let offset = field.sight_origin - point;
+    let distance = length(offset);
+    if distance <= field.sensor_radius {
+        return true;
+    }
+    return !occluder_between(point, offset / distance, distance, MAX_SIGHT_STEPS);
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -317,4 +342,5 @@ fn trace_light(@builtin(global_invocation_id) id: vec3<u32>) {
     let light_texel = ((field.origin_texel + texel) % size + size) % size;
     textureStore(star_light_out, light_texel, vec4(star, 0.0));
     textureStore(source_light_out, light_texel, vec4(sources, 0.0));
+    textureStore(sight_out, light_texel, vec4(select(0.0, 1.0, in_sight(point)), 0.0, 0.0, 0.0));
 }

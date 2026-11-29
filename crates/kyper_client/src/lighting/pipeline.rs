@@ -142,6 +142,7 @@ fn init_light_field_pipelines(
                 (5, unfilterable()),
                 (8, texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly)),
                 (9, texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly)),
+                (10, texture_storage_2d(TextureFormat::Rgba8Unorm, StorageTextureAccess::WriteOnly)),
             ),
         ),
     );
@@ -228,12 +229,13 @@ fn prepare_light_field_bind_groups(
     pipeline_cache: Res<PipelineCache>,
     render_device: Res<RenderDevice>,
 ) {
-    let (Some(heights), Some(seeds_a), Some(seeds_b), Some(star_light), Some(source_light)) = (
+    let (Some(heights), Some(seeds_a), Some(seeds_b), Some(star_light), Some(source_light), Some(sight)) = (
         gpu_images.get(&textures.heights),
         gpu_images.get(&textures.edge_seeds[0]),
         gpu_images.get(&textures.edge_seeds[1]),
         gpu_images.get(&textures.star_light),
         gpu_images.get(&textures.source_light),
+        gpu_images.get(&textures.sight),
     ) else {
         return;
     };
@@ -285,7 +287,8 @@ fn prepare_light_field_bind_groups(
                     ..default()
                 })
             };
-            let (star_light_layer, source_light_layer) = (layer_of(star_light), layer_of(source_light));
+            let (star_light_layer, source_light_layer, sight_layer) =
+                (layer_of(star_light), layer_of(source_light), layer_of(sight));
             let draw_heights = bind_group(
                 "light_field_draw_heights",
                 &pipelines.draw_heights_layout,
@@ -305,6 +308,7 @@ fn prepare_light_field_bind_groups(
                     (5, final_seeds),
                     (8, &star_light_layer),
                     (9, &source_light_layer),
+                    (10, &sight_layer),
                 )),
             );
             Some(FieldBindGroups { draw_heights, trace_light })

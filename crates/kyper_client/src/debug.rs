@@ -1,5 +1,6 @@
 //! Debug tooling. F1: world inspector, F2: tuning, F3: physics gizmos, F4: reveal all
-//! (see `render`), F5: the sim's light test (to check the rendered lighting against it),
+//! (see `render`), F5: the sim's light and sight tests (to check the rendered lighting and
+//! sight shadows against them),
 //! F6: drop a shield charge and a repair kit next to the first local player's ship.
 //!
 //! `KYPER_SCREENSHOT=<file.png>` saves a screenshot after a few seconds and exits
@@ -42,7 +43,7 @@ use kyper_sim::{
 };
 
 use crate::{GameState, LocalShips};
-use crate::camera::FollowCamera;
+use crate::camera::{FollowCamera, PlayerView};
 use crate::input::ControlledShip;
 use crate::roster::{InputDevice, Roster};
 
@@ -338,19 +339,22 @@ const LIGHT_TEST_SPACING: f32 = 0.5;
 const LIGHT_TEST_REACH: f32 = 24.0;
 
 /// Marks points in the plane that the sim considers dark (neither star nor ship light
-/// reaches them), using the sim's own tests. Rendered shadows should line up with them,
-/// except that the renderer leaves out lights of things no local player can see.
+/// reaches them) with a red dash, and those the view's ship can't see (sight shadow) with a
+/// blue one across it, using the sim's own tests. Rendered shadows and fog should line up
+/// with them, except that the renderer leaves out lights of things no local player can see.
 fn draw_light_test(
     mut gizmos: Gizmos,
     tick: Res<SimTick>,
     config: Res<LightConfig>,
     spatial: SpatialQuery,
     occluders: Query<&Occluder>,
-    cameras: Query<&Transform, With<FollowCamera>>,
+    cameras: Query<(&Transform, Option<&PlayerView>), With<FollowCamera>>,
+    ships: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
     light_sources: Query<(&Transform, &LightSource)>,
 ) {
-    for camera in &cameras {
-        draw_light_test_around(&mut gizmos, &tick, &config, &spatial, &occluders, camera, &light_sources);
+    for (camera, view) in &cameras {
+        let sight_origin = view.and_then(|view| ships.get(view.ship).ok()).map(|position| position.0);
+        draw_light_test_around(&mut gizmos, &tick, &config, &spatial, &occluders, camera, sight_origin, &light_sources);
     }
 }
 
@@ -361,6 +365,7 @@ fn draw_light_test_around(
     spatial: &SpatialQuery,
     occluders: &Query<&Occluder>,
     camera: &Transform,
+    sight_origin: Option<Vec2>,
     light_sources: &Query<(&Transform, &LightSource)>,
 ) {
     let star = Dir2::new(config.star_direction(*tick)).unwrap_or(Dir2::X);
@@ -384,6 +389,15 @@ fn draw_light_test_around(
             if !lit {
                 let mark = point.extend(0.45);
                 gizmos.line(mark - Vec3::X * 0.08, mark + Vec3::X * 0.08, Color::srgb(1.0, 0.2, 0.2));
+            }
+            // `update_sight`'s line-of-sight test, from the observer to the target.
+            let out_of_sight = sight_origin.is_some_and(|origin| {
+                origin.distance(point) > config.sensor_radius
+                    && blocked_by_occluder(spatial, occluders, origin, point, Entity::PLACEHOLDER)
+            });
+            if out_of_sight {
+                let mark = point.extend(0.45);
+                gizmos.line(mark - Vec3::Y * 0.08, mark + Vec3::Y * 0.08, Color::srgb(0.3, 0.6, 1.0));
             }
         }
     }

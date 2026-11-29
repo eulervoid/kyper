@@ -91,6 +91,8 @@ pub struct LitMaterial {
     star_light: Handle<Image>,
     #[texture(3, dimension = "2d_array")]
     source_light: Handle<Image>,
+    #[texture(4, dimension = "2d_array")]
+    sight: Handle<Image>,
 }
 
 #[derive(ShaderType, Clone)]
@@ -115,10 +117,12 @@ struct LitParams {
 #[derive(Clone, Copy)]
 pub enum StarShadow {
     /// The sim's test in the plane: what the star reaches there is lit, exactly where the
-    /// game says so. For ships and other things that live in the plane.
+    /// game says so. For ships and other things that live in the plane; they are also
+    /// fogged in sight shadow, like the ground they are on.
     Plane,
     /// By the surface's own height against the light texture's star ceiling, so a shadow
-    /// falls across a rock continuously. For asteroids.
+    /// falls across a rock continuously. For asteroids and derelicts, which are always
+    /// visible, so never fogged.
     SurfaceHeight,
 }
 
@@ -148,6 +152,7 @@ impl LitMaterial {
             },
             star_light: textures.star_light.clone(),
             source_light: textures.source_light.clone(),
+            sight: textures.sight.clone(),
         }
     }
 
@@ -206,7 +211,8 @@ fn update_glow_materials(frame: Res<LightFieldFrame>, mut materials: ResMut<Asse
     }
 }
 
-/// Faint additive surfaces in the plane (dust, grid): glow where light reaches them.
+/// Faint additive surfaces in the plane (dust, grid): glow where light reaches them, and
+/// fade in sight shadow.
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 pub struct GlowMaterial {
     #[uniform(0)]
@@ -216,6 +222,8 @@ pub struct GlowMaterial {
     star_light: Handle<Image>,
     #[texture(3, dimension = "2d_array")]
     source_light: Handle<Image>,
+    #[texture(4, dimension = "2d_array")]
+    sight: Handle<Image>,
 }
 
 #[derive(ShaderType, Clone)]
@@ -226,6 +234,10 @@ struct GlowParams {
     star_color: LinearRgba,
     /// Multiplies the light sources' light where it reaches.
     light_source_color: LinearRgba,
+    /// In sight shadow, a faint hatching in this colour.
+    fog_hatch_color: LinearRgba,
+    /// In sight shadow, how much of what lies behind is hidden (0..1).
+    fog_cover: f32,
     field_size: f32,
     light_layers: LightLayers,
 }
@@ -237,12 +249,24 @@ impl GlowMaterial {
                 unlit_color: unlit_color.to_linear(),
                 star_color: star_color.to_linear(),
                 light_source_color: light_source_color.to_linear(),
+                fog_hatch_color: LinearRgba::NONE,
+                fog_cover: 0.0,
                 field_size: FIELD_SIZE,
                 light_layers: LightLayers::default(),
             },
             star_light: textures.star_light.clone(),
             source_light: textures.source_light.clone(),
+            sight: textures.sight.clone(),
         }
+    }
+
+    /// The ground the sight shadows are drawn on (the dust): in them, it hides part of what
+    /// lies behind (the stars) and shows a faint hatching, so they read as fog, not as
+    /// darkness. Every glow material dims and desaturates there.
+    pub fn with_fog(mut self, hatch_color: Color, cover: f32) -> Self {
+        self.params.fog_hatch_color = hatch_color.to_linear();
+        self.params.fog_cover = cover;
+        self
     }
 
     pub fn set_unlit_color(&mut self, color: LinearRgba) {
@@ -263,7 +287,8 @@ impl Material for GlowMaterial {
         shader(embedded_path!("glow_material.wesl"))
     }
 
+    /// Premultiplied, so alpha 0 adds the colour; only the fog's cover has alpha above 0.
     fn alpha_mode(&self) -> AlphaMode {
-        AlphaMode::Add
+        AlphaMode::Premultiplied
     }
 }

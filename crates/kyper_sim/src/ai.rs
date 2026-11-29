@@ -279,13 +279,15 @@ fn choose_goals(
             | AiGoal::Wander { .. } => heard,
         };
         let fill = cargo.units as f32 / cargo.capacity.max(1) as f32;
-        // One transport per ship: meet ours if it is coming, otherwise call one. After a
-        // blocked lane, get on with something else until the beacon can be used again.
-        let evacuation = match transports
-            .iter()
-            .find(|(_, transport)| transport.caller == ship && transport.holds_off_caller(*tick))
-        {
-            Some((transport, ours)) if ours.is_coming_for_caller() => Some(AiGoal::Evacuate { transport }),
+        // One transport per ship: meet ours if it is coming (or still takes cargo as it
+        // leaves), otherwise call one. After a blocked lane, get on with something else until
+        // the beacon can be used again.
+        let evacuation = match transports.iter().find(|(_, transport)| {
+            transport.caller == ship && (transport.holds_off_caller(*tick) || transport.state.takes_cargo(tick.0))
+        }) {
+            Some((transport, ours)) if ours.is_coming_for_caller() || ours.state.takes_cargo(tick.0) => {
+                Some(AiGoal::Evacuate { transport })
+            }
             Some(_) => None,
             None => Some(AiGoal::CallTransport),
         };
@@ -477,20 +479,20 @@ fn fly_to_goals(
                             let clearance = transport_config.lane_width * 0.5 + transport_config.docking_range * 0.6;
                             transport.beacon + approach.perp() * side * clearance
                         }
-                        // Hold off the hull and keep the beam on it while the hold empties.
-                        TransportState::Loading { .. } => {
+                        // Hold off the hull and keep the beam on it while the hold empties,
+                        // and follow it a little way as it leaves.
+                        TransportState::Loading { .. } | TransportState::Hauling { .. } => {
                             let away = (here - transport_position.0).normalize_or(Vec2::X);
                             transport_position.0 + away * config.tether_standoff
                         }
                         TransportState::Aborted { .. }
                         | TransportState::Waiting { .. }
                         | TransportState::Departing { .. }
-                        | TransportState::Hauling { .. }
                         | TransportState::LeavingEmpty { .. } => transport.beacon,
                     };
                     next.thrust = seek(here, velocity.0, meeting_point, config.cruise_speed, 6.0);
                     next.aim = next.thrust;
-                    if let TransportState::Loading { .. } = transport.state {
+                    if transport.state.takes_cargo(tick.0) {
                         next.aim = transport_position.0 - here;
                         // Let go of a snapped beam, or one that caught something else on the
                         // way, to fire again.

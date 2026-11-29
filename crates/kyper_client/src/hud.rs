@@ -629,8 +629,15 @@ fn update_hud(
                     }
                     TransportState::Departing { course: Course::Heading(_), .. } => "DEPARTING".to_string(),
                     TransportState::Departing { course: Course::Holding, .. } => "HOLDING FOR A GAP".to_string(),
-                    TransportState::Hauling { load, course: Course::Heading(_) } => format!("HAULING +{load}"),
-                    TransportState::Hauling { load, course: Course::Holding } => format!("HAULING +{load} / HOLDING"),
+                    // Still taking crystals as it leaves.
+                    TransportState::Hauling { load, loads_until_tick, .. } if tick.0 < loads_until_tick && tethered => {
+                        format!("LOADING {load:02}/{:02} / LEAVING T-{:.0}S", config.fill_level, secs(loads_until_tick))
+                    }
+                    TransportState::Hauling { load, loads_until_tick, .. } if tick.0 < loads_until_tick => {
+                        format!("TETHER IT {load:02}/{:02} / LEAVING T-{:.0}S", config.fill_level, secs(loads_until_tick))
+                    }
+                    TransportState::Hauling { load, course: Course::Heading(_), .. } => format!("HAULING +{load}"),
+                    TransportState::Hauling { load, course: Course::Holding, .. } => format!("HAULING +{load} / HOLDING"),
                     TransportState::LeavingEmpty { .. } => "MISSED".to_string(),
                 };
                 (text, evac_color(true))

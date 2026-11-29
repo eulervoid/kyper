@@ -1423,6 +1423,56 @@ fn headlight_reveals_shadowed_ships_and_firing_exposes() {
     assert!(sees(&app, a, b), "firing reveals B");
 }
 
+fn lost_contacts(app: &App, observer: Entity) -> Vec<kyper_sim::light::LostContact> {
+    app.world().get::<Sight>(observer).unwrap().lost.clone()
+}
+
+/// B starts lit and in A's view at (4, -12), then slips into the rock's shadow.
+fn lost_contact_scene() -> (App, Entity, Entity) {
+    let (mut app, a, b) = visibility_scene();
+    teleport(&mut app, b, Vec2::new(4.0, -12.0));
+    assert!(sees(&app, a, b));
+    assert!(lost_contacts(&app, a).is_empty());
+    teleport(&mut app, b, Vec2::new(4.0, 0.0));
+    assert!(!sees(&app, a, b));
+    (app, a, b)
+}
+
+#[test]
+fn losing_sight_of_a_ship_remembers_where_it_was() {
+    let (mut app, a, b) = lost_contact_scene();
+    let lost = lost_contacts(&app, a);
+    assert_eq!(lost.len(), 1);
+    assert_eq!(lost[0].ship, b);
+    assert!(lost[0].position.distance(Vec2::new(4.0, 0.0)) < 0.1, "{:?}", lost[0]);
+    assert!(lost_contacts(&app, b).iter().all(|contact| contact.ship != a), "B never lost A");
+
+    teleport(&mut app, b, Vec2::new(4.0, -12.0));
+    assert!(sees(&app, a, b));
+    assert!(lost_contacts(&app, a).is_empty(), "seen again: no longer lost");
+}
+
+#[test]
+fn a_lost_contact_is_forgotten_when_the_ship_is_destroyed() {
+    let (mut app, a, b) = lost_contact_scene();
+    app.world_mut().entity_mut(b).insert(ShipInactive::Destroyed { at: Vec2::ZERO, respawn_tick: None });
+    app.update();
+    assert!(lost_contacts(&app, a).is_empty());
+}
+
+#[test]
+fn a_lost_contact_expires() {
+    let (mut app, a, _) = lost_contact_scene();
+    let memory_ticks = app.world().resource::<LightConfig>().contact_memory_ticks;
+    // `lost_contact_scene` already ran a tick past the loss.
+    for _ in 0..memory_ticks - 2 {
+        app.update();
+    }
+    assert_eq!(lost_contacts(&app, a).len(), 1, "still remembered");
+    app.update();
+    assert!(lost_contacts(&app, a).is_empty(), "forgotten");
+}
+
 // --- AI --------------------------------------------------------------------------------
 
 fn spawn_test_ai(app: &mut App, position: Vec2) -> Entity {

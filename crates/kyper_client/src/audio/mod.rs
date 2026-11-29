@@ -175,7 +175,7 @@ impl SoundFile {
         match self {
             Self::Shot => ("sonniss/laser", 1),
             Self::ChargedShot => ("kenney/laserLarge", 5),
-            Self::ShieldHit => ("kenney/forceField", 5),
+            Self::ShieldHit => ("sonniss/shield_hit", 1),
             Self::ShieldBreak => ("sonniss/shield_break", 1),
             Self::HullHit => ("kenney/impactMetal", 5),
             // Single hits cut from one recording of rocks landing; a bump plays them slower.
@@ -193,8 +193,8 @@ impl SoundFile {
             // Denser and longer than Kenney's: as loud a shot as theirs at 0.5.
             Self::Shot => Mix { volume: 0.2, hearing_range: NoiseKind::Shot.hearing_range() },
             Self::ChargedShot => Mix { volume: 0.6, hearing_range: 80.0 },
-            Self::ShieldHit => Mix { volume: 0.2, hearing_range: 40.0 },
-            Self::ShieldBreak => Mix { volume: 0.6, hearing_range: NoiseKind::ShieldBreak.hearing_range() },
+            Self::ShieldHit => Mix { volume: 0.3, hearing_range: 40.0 },
+            Self::ShieldBreak => Mix { volume: 0.45, hearing_range: NoiseKind::ShieldBreak.hearing_range() },
             Self::HullHit => Mix { volume: 0.5, hearing_range: 45.0 },
             Self::RockHit => Mix { volume: 0.5, hearing_range: 45.0 },
             Self::RockBump => Mix { volume: 0.7, hearing_range: 50.0 },
@@ -572,9 +572,9 @@ fn play_shield_impacts(
 ) {
     for &impact in impacts.read() {
         let (ship, file, speed) = match impact {
-            // A quick shimmer; the break, a deep thump.
-            ShieldImpact::Hit { ship } => (ship, SoundFile::ShieldHit, 1.5),
-            ShieldImpact::Break { ship } => (ship, SoundFile::ShieldBreak, 0.97),
+            // A short electronic sweep; the break, an electric arc crackling out.
+            ShieldImpact::Hit { ship } => (ship, SoundFile::ShieldHit, 1.0),
+            ShieldImpact::Break { ship } => (ship, SoundFile::ShieldBreak, 1.0),
         };
         if let Ok(position) = ships.get(ship) {
             let seed = ship.to_bits() ^ (position.0.x.to_bits() as u64);

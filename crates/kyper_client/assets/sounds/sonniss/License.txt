@@ -7,4 +7,5 @@ explosion_000          Bluezone Corporation - War Zone (Designed Explosions): be
 mine_armed_000         BlueZone - Sci-Fi Interface Sound Effects: interface_beep_029
 rock_hit_000..006      Mechanical Wave - Rock, Brick and Dirt - Part 02: Multiple Rock Hit Dirt_RBDII 07, one hit each
 scavenger_spots_000    CK_Sensors-13
-shield_break_000       Glitchedtones - Impact: Impact - Dark Bass 05
+shield_break_000       BluezoneCorp - High Voltage (GDC 2024): Bluezone_BC0299_electricity_surge_discharge_electrical_arc_crackling_002_01, mono, cut to 1.6 s with a fade
+shield_hit_000         BluezoneCorp - Futuristic User Interface (GDC 2024): Bluezone_BC0303_futuristic_user_interface_transition_006, mono, the silent tail cut

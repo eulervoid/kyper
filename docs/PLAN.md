@@ -9,7 +9,7 @@ The first prototype has minimal graphics. It focuses on mechanics, physics and c
 ## 1. Game Concept
 
 - Each player flies a ship with a **gun** and a **tractor beam** (grappling-hook style).
-- **Crystals** grow on asteroids. Players harvest them by shooting them off, by breaking asteroids apart, or by deploying an **extractor** that fills a towable **canister**. Canisters are portable crystal buffers: fill one from your hold, tow it, and any transport collects it.
+- **Crystals** grow on asteroids. Players harvest them by shooting them off, by breaking asteroids apart, or by deploying an **extractor** that fills a towable **canister**. Canisters are portable crystal buffers: fill one from your hold (and empty it back), tow it, and any transport collects it.
 - Cargo is banked by calling an **evac transport**: a big ship that warps in along a lane you must keep clear, picks you up and flies out again. Others can block its lane or intercept it.
 - **Risk:** unattended canisters and dropped cargo can be stolen by other players and AI. Ships can **hide in asteroid shadows**.
 - Matches last 5–10 minutes. PvPvE: human players plus AI ships.
@@ -109,10 +109,12 @@ Dev builds use Bevy's `dynamic_linking` feature.
 | Fire / hold tractor beam (on a derelict: salvage) | LT | Right mouse |
 | Reel in / out | RB / LB | E / Q |
 | Brake (press to stop; thrust cancels) | Left stick click or East | Space |
-| Deploy canister; with a canister on the beam, hold to fill it from the hold | South | F |
+| Deploy canister | South | F |
 | Call evac transport (hold) | West | X |
-| Use shield charge | D-pad up | 1 |
-| Use repair kit | D-pad down | 2 |
+| Fill the canister the beam holds from the hold (hold) | D-pad up | 3 |
+| Empty the canister the beam holds into the hold (hold) | D-pad down | 4 |
+| Use shield charge | D-pad left | 1 |
+| Use repair kit | D-pad right | 2 |
 | Toggle lights | North | L |
 | Menu (open / close) | Start | Escape |
 
@@ -242,7 +244,7 @@ Implemented in `kyper_sim/src/canister.rs`. A **portable crystal buffer**: it ho
   - Anyone can tow it away with the tractor beam. The weld snaps when it is pulled over 60 N for 8 ticks in a row, and extraction stops. A steady beam pull does that; the jolt of a hit doesn't. Towing is slow and conspicuous.
   - If the asteroid breaks, or a chip takes the rock under it, the canister comes loose.
   - The weld (the rock and the pose on it) is part of the replicated state. Each side builds the joint from it (`kyper_sim/src/weld.rs`), so network clients weld, tow and snap canisters and sentries in prediction like the server.
-- **Filling from the hold:** holding Deploy while the beam holds a canister (`filled_canister`) moves one unit from the hold into it every 4 ticks (`fill_ticks`, as fast as a transport's tether), until the hold is empty or the canister full. The ship gets lighter (§6.3). The press fills instead of deploying. Holding the beam alone doesn't fill, so towing a canister off never empties the hold by accident. There is no way to empty one back into the hold: crystals come out by shooting it open or banking it. Server-only, like loading a transport. Client: the same value flow along the beam as loading a transport, and a prompt above the HUD while the beam holds a canister (`CANISTER 12/40 / HOLD F TO FILL`, `/ FILLING`, `FULL / TOW IT TO A TRANSPORT`).
+- **Filling and emptying:** while the beam holds a canister, holding Fill (D-pad up / 3) moves one unit from the hold into it every 4 ticks (`fill_ticks`, as fast as a transport's tether), until the hold is empty or the canister full; holding Empty (D-pad down / 4) moves them back the same way, until the canister is empty or the hold full. `ShipInput::canister` is a `CanisterTransfer::{None, Fill, Empty}` (both held: fill wins), and `canister_transfer` pairs it with the beam's target. Without a canister on the beam the buttons do nothing, and holding the beam alone moves nothing, so towing a canister off never empties the hold by accident. Filling makes the ship lighter (§6.3) and keeps the crystals safe if it dies; emptying takes back your buffer, or loots a rival's canister you grabbed without shooting it open. The items moved to D-pad left / right for this; the D-pad means the same with or without a canister. Server-only, like loading a transport. Client: the same value flow along the beam as loading a transport (towards the ship while emptying), and a prompt above the HUD while the beam holds a canister, with the player's own buttons (`CANISTER 12/40 / HOLD UP FILL / DOWN EMPTY`, `/ FILLING`, `/ EMPTYING`, `/ TOW IT TO A TRANSPORT`).
 - **Banking:** any transport that is waiting or loading collects loose canisters that come close (§6.5), and banks them for its caller. Towing a rival's canister to your transport is theft.
 - **Stealing:** rivals tow them off; scavenger drones (§6.6) take loose and welded ones alike. Shooting a canister open spills its contents as pickups.
 - **Look** (`tools/cad/kyper_cad/canister.py`): a ribbed tank lying along its long side, with orange bands, a tow ring at one end and a clamp foot at the other (the rock side when deployed). A window along its top holds a fill strip (`cargo.0`, the cargo pods' contract, §6.3) that grows from the foot as it fills. Four signal lamps (`lamp.signal`) blink by its state: slowly while extracting, fast when loose, steady crystal green when full. The lamps make a canister easy to spot once seen, but don't expose it: it follows the visibility rule (§7.3) like before, so one in a shadow stays hidden.
@@ -371,7 +373,7 @@ Sound is the other half of stealth: a ship hiding in a shadow can't be seen, but
   2. Engage a visible enemy within 30 m: aim at the intercept point and keep medium range. Handicaps keep them beatable: they open fire only after a reaction time (`reaction_ticks`, 1 s), fire in bursts (`burst_ticks` 0.25 s on, `burst_pause_ticks` 0.75 s off) and misjudge the intercept by up to `aim_error` (0.2 rad), re-rolled every time they think.
   3. Search for the enemy it was engaging once it has lost sight of it (`AiGoal::Search`): fly to where it expects the enemy (§7.3, lost contacts) at 7 m/s, half the cruise speed, with the lights on, sweeping the headlight ±0.7 rad across the course on the way and all around once there. Give up after 4 s (`search_ticks`). Seeing the enemy within 30 m again re-engages it (goal 2). A noise it heard since it last thought and whose source it can't see (§7.5) starts the same search where the noise was made, or redirects one, though a fresh lost contact comes first. So firing, hard thrust or the beam from a shadow behind a rock draws bots in, and going quiet matters against them too. The lights make a searching bot easy to spot and give away that it is looking: slip away, or wait in the dark and ambush it.
   4. Evacuate once the hold is 60% full: call a transport if none is out, then wait beside its lane at the beacon (out of the warp's way, within docking range) and dock. During the cooldown after a blocked lane, carry on with the goals below and call again afterwards.
-  5. Stash the hold while no transport can be called (the cooldown after a blocked lane) and the hold is 60% full (`AiGoal::Stash`): fly to the nearest loose canister with room within 40 m, beam it and hold Deploy until the hold is empty or the canister full.
+  5. Stash the hold while no transport can be called (the cooldown after a blocked lane) and the hold is 60% full (`AiGoal::Stash`): fly to the nearest loose canister with room within 40 m, beam it and hold Fill until the hold is empty or the canister full.
   6. Bank canisters (`AiGoal::Bank`): while its transport collects canisters, tow the loose canister with crystals nearest its hull within 40 m (`bank_range`) there, its own or a rival's, to 3 m off the hull (`bank_standoff`), and let the transport draw it in. This comes after evacuating, so a pilot empties its hold over the tether first.
   7. Collect pickups within 40 m.
   8. Salvage the nearest derelict with sealed hatches within 40 m (§6.7) while no enemy is in sight: keep 6 m off its hull on the near side, relative to the drifting hull, and hold the beam on the nearest sealed hatch. If the beam catches something else (a rock in the way), let go and fire again. Once the beam is on, keep at it, ahead of searching, evacuating and collecting, until the derelict is empty or an enemy is in sight.

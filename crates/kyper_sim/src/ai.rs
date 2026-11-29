@@ -25,7 +25,7 @@ use crate::crystal::{Cargo, CrystalDeposit};
 use crate::health::{Health, Shield};
 use crate::item::{Inventory, ItemConfig, ItemKind, ItemUse};
 use crate::pickup::{Hold, Pickup};
-use crate::input::ShipInput;
+use crate::input::{CanisterTransfer, ShipInput};
 use crate::light::{LightConfig, Sight};
 use crate::match_loop::MatchSettings;
 use crate::mine::{Mine, MineConfig};
@@ -162,7 +162,7 @@ pub enum AiGoal {
     CallTransport,
     /// Meet our transport at its beacon.
     Evacuate { transport: Entity },
-    /// Empty the hold into a loose canister, while no transport can be called.
+    /// Fill a loose canister from the hold, while no transport can be called.
     Stash { canister: Entity },
     /// Tow a loose canister to our transport, which collects it.
     Bank { canister: Entity, transport: Entity },
@@ -567,7 +567,7 @@ fn fly_to_goals(
                     next.aim = target.0 - here;
                     let holding = beam.target() == Some(canister);
                     next.beam = beam_onto(beam, canister, barrel, next.aim, config.fire_tolerance, beam_config.range * 0.5);
-                    next.deploy = holding;
+                    next.canister = if holding { CanisterTransfer::Fill } else { CanisterTransfer::None };
                     next.brake = holding;
                 }
             }

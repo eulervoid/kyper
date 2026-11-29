@@ -16,7 +16,7 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
-use kyper_sim::{arena::ArenaConfig, canister::filled_canister, prelude::*};
+use kyper_sim::{arena::ArenaConfig, canister::canister_transfer, prelude::*};
 
 pub const CRYSTAL_COLOR: Color = Color::srgb(0.4, 1.0, 0.8);
 pub const SHIELD_CHARGE_COLOR: Color = Color::srgb(0.45, 0.8, 1.0);
@@ -1348,15 +1348,21 @@ fn draw_beams(
                 let loading = transports.get(target).is_ok_and(|transport| {
                     transport.caller == holder && transport.state.takes_cargo(tick.0)
                 }) && hold.is_some_and(|(cargo, _)| cargo.units > 0);
-                // The hold's crystals going into a canister (`fill_canisters`).
-                let filling = inputs.get(holder).is_ok_and(|input| filled_canister(input, beam) == Some(target))
-                    && canisters.get(target).is_ok_and(|canister| canister.has_room(&canister_config))
-                    && hold.is_some_and(|(cargo, _)| cargo.units > 0);
-                // Crystals leaving the hold along the beam.
+                // Crystals going between the hold and a canister (`transfer_canisters`).
+                let transfer = inputs.get(holder).ok().and_then(|input| canister_transfer(input, beam));
+                let (filling, emptying) = match (transfer, canisters.get(target), hold) {
+                    (Some((_, transfer)), Ok(canister), Some((cargo, _))) => match transfer {
+                        CanisterTransfer::Fill => (cargo.units > 0 && canister.has_room(&canister_config), false),
+                        CanisterTransfer::Empty => (false, canister.units >= 1.0 && cargo.free() > 0),
+                        CanisterTransfer::None => (false, false),
+                    },
+                    _ => (false, false),
+                };
+                // Crystals leaving the hold along the beam, or coming into it.
                 let unloading = loading || filling;
                 // A derelict's hatch opening into the hold (`salvage`).
                 let salvaging = hold.is_some_and(|(_, salvage)| salvage.hatch().is_some_and(|(body, _)| body == target));
-                let flow = match (unloading, salvaging) {
+                let flow = match (unloading, salvaging || emptying) {
                     (true, _) => Some((from, anchor)),
                     (false, true) => Some((anchor, from)),
                     (false, false) => None,
@@ -1369,6 +1375,8 @@ fn draw_beams(
                 }
                 if unloading {
                     draw_value_flow(&mut gizmos, from, anchor, secs);
+                } else if emptying {
+                    draw_value_flow(&mut gizmos, anchor, from, secs);
                 }
             }
             TractorBeam::Idle | TractorBeam::Broken => {}

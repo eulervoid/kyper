@@ -7,7 +7,7 @@
 //! a canister in a rock's shadow stays hidden.
 
 use bevy::prelude::*;
-use kyper_sim::canister::filled_canister;
+use kyper_sim::canister::canister_transfer;
 use kyper_sim::prelude::*;
 
 use crate::GameState;
@@ -76,9 +76,9 @@ fn spawn_prompts(mut commands: Commands, font: Res<UiFont>, views: Query<Entity,
     }
 }
 
-/// While the view's ship's beam holds a canister: how full it is, and "Hold F to fill"
-/// while the hold has crystals for it (with the button of the view's player), "filling"
-/// while they go in, or where to take it.
+/// While the view's ship's beam holds a canister: how full it is, and which buttons fill
+/// it from the hold or empty it into the hold (with the buttons of the view's player),
+/// "filling" or "emptying" while crystals move, or where to take it.
 fn update_prompt(
     config: Res<CanisterConfig>,
     labels: ButtonLabels,
@@ -95,18 +95,19 @@ fn update_prompt(
             None => String::new(),
             Some(((entity, input, beam, cargo), canister)) => {
                 let level = format!("CANISTER {:02.0}/{:02.0}", canister.units.floor(), config.capacity);
-                let filling = filled_canister(input, beam).is_some();
-                if canister.is_full(&config) {
-                    format!("{level} FULL / TOW IT TO A TRANSPORT")
-                } else if cargo.units == 0 {
-                    format!("{level} / TOW IT TO A TRANSPORT")
-                } else if filling {
-                    format!("{level} / FILLING")
-                } else {
-                    let device =
-                        controllers.iter().find(|(_, controlled)| controlled.0 == entity).map(|(device, _)| *device);
-                    let deploy = device.map_or("F", |device| labels.label(device, "F", GamepadButton::South));
-                    format!("{level} / HOLD {deploy} TO FILL")
+                let can_fill = cargo.units > 0 && canister.has_room(&config);
+                let can_empty = canister.units >= 1.0 && cargo.free() > 0;
+                let device = controllers.iter().find(|(_, controlled)| controlled.0 == entity).map(|(device, _)| *device);
+                let button = |key, button| device.map_or(key, |device| labels.label(device, key, button));
+                let fill = format!("{} FILL", button("3", GamepadButton::DPadUp));
+                let empty = format!("{} EMPTY", button("4", GamepadButton::DPadDown));
+                match (canister_transfer(input, beam).map(|(_, transfer)| transfer), can_fill, can_empty) {
+                    (Some(CanisterTransfer::Fill), true, _) => format!("{level} / FILLING"),
+                    (Some(CanisterTransfer::Empty), _, true) => format!("{level} / EMPTYING"),
+                    (_, true, true) => format!("{level} / HOLD {fill} / {empty}"),
+                    (_, true, false) => format!("{level} / HOLD {fill}"),
+                    (_, false, true) => format!("{level} / HOLD {empty} / TOW IT TO A TRANSPORT"),
+                    (_, false, false) => format!("{level} / TOW IT TO A TRANSPORT"),
                 }
             }
         };

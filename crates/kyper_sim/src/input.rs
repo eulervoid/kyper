@@ -22,12 +22,25 @@ pub struct ShipInput {
     pub reel: f32,
     pub brake: bool,
     pub deploy: bool,
+    /// Move crystals between the hold and the canister the beam holds, while held.
+    pub canister: CanisterTransfer,
     /// Ship lights on. Lights let you see into shadows but make you visible.
     pub lights: bool,
     /// Hold to call the evac transport.
     pub beacon: bool,
     /// Press to use an item from the inventory.
     pub use_item: Option<ItemKind>,
+}
+
+/// Which way crystals move between a ship's hold and the canister its beam holds.
+#[derive(Reflect, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CanisterTransfer {
+    #[default]
+    None,
+    /// From the hold into the canister.
+    Fill,
+    /// From the canister into the hold.
+    Empty,
 }
 
 /// Inputs contain no entities (needed by the netcode input plugin).

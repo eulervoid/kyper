@@ -66,6 +66,16 @@ struct Deploy;
 #[action_output(f32)]
 struct Beacon;
 
+/// Hold to move crystals from the hold into the canister the beam holds.
+#[derive(InputAction)]
+#[action_output(f32)]
+struct FillCanister;
+
+/// Hold to move crystals from the canister the beam holds into the hold.
+#[derive(InputAction)]
+#[action_output(f32)]
+struct EmptyCanister;
+
 #[derive(InputAction)]
 #[action_output(f32)]
 struct UseShieldCharge;
@@ -257,7 +267,7 @@ pub fn spawn_local_controller(commands: &mut Commands, device: InputDevice, ship
                 ]
                 --
                 Action::<Deploy>::new()
-                ControlName("DEPLOY EXTRACTOR")
+                ControlName("DEPLOY CANISTER")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::KeyF)
@@ -280,7 +290,7 @@ pub fn spawn_local_controller(commands: &mut Commands, device: InputDevice, ship
                 Bindings [
                     Binding(KeyCode::Digit1)
                     --
-                    Binding(GamepadButton::DPadUp)
+                    Binding(GamepadButton::DPadLeft)
                 ]
                 --
                 Action::<UseRepairKit>::new()
@@ -288,6 +298,24 @@ pub fn spawn_local_controller(commands: &mut Commands, device: InputDevice, ship
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::Digit2)
+                    --
+                    Binding(GamepadButton::DPadRight)
+                ]
+                --
+                Action::<FillCanister>::new()
+                ControlName("FILL CANISTER (HOLD)")
+                ~Down::new(BUTTON_ACTUATION)
+                Bindings [
+                    Binding(KeyCode::Digit3)
+                    --
+                    Binding(GamepadButton::DPadUp)
+                ]
+                --
+                Action::<EmptyCanister>::new()
+                ControlName("EMPTY CANISTER (HOLD)")
+                ~Down::new(BUTTON_ACTUATION)
+                Bindings [
+                    Binding(KeyCode::Digit4)
                     --
                     Binding(GamepadButton::DPadDown)
                 ]
@@ -324,6 +352,8 @@ struct ActionQueries<'w, 's> {
     brake: Query<'w, 's, &'static TriggerState, With<Action<Brake>>>,
     deploy: Query<'w, 's, &'static TriggerState, With<Action<Deploy>>>,
     beacon: Query<'w, 's, &'static TriggerState, With<Action<Beacon>>>,
+    fill_canister: Query<'w, 's, &'static TriggerState, With<Action<FillCanister>>>,
+    empty_canister: Query<'w, 's, &'static TriggerState, With<Action<EmptyCanister>>>,
     use_shield_charge: Query<'w, 's, &'static TriggerState, With<Action<UseShieldCharge>>>,
     use_repair_kit: Query<'w, 's, &'static TriggerState, With<Action<UseRepairKit>>>,
     toggle_lights: Query<'w, 's, &'static TriggerState, With<Action<ToggleLights>>>,
@@ -339,6 +369,8 @@ impl ActionQueries<'_, '_> {
             || pressed(actions, &self.brake)
             || pressed(actions, &self.deploy)
             || pressed(actions, &self.beacon)
+            || pressed(actions, &self.fill_canister)
+            || pressed(actions, &self.empty_canister)
             || pressed(actions, &self.use_shield_charge)
             || pressed(actions, &self.use_repair_kit)
             || pressed(actions, &self.toggle_lights)
@@ -426,6 +458,15 @@ fn write_ship_input(
             None
         };
 
+        // Both held: filling wins.
+        let canister = if pressed(ctrl_actions, &actions.fill_canister) {
+            CanisterTransfer::Fill
+        } else if pressed(ctrl_actions, &actions.empty_canister) {
+            CanisterTransfer::Empty
+        } else {
+            CanisterTransfer::None
+        };
+
         let new_input = if buttons {
             ShipInput {
                 thrust: read(ctrl_actions, &actions.thrust),
@@ -435,6 +476,7 @@ fn write_ship_input(
                 reel,
                 brake: pressed(ctrl_actions, &actions.brake),
                 deploy: pressed(ctrl_actions, &actions.deploy),
+                canister,
                 lights: lights.on,
                 beacon: pressed(ctrl_actions, &actions.beacon),
                 use_item,

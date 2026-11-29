@@ -1051,28 +1051,27 @@ fn spawn_loose_canister(app: &mut App, position: Vec2, units: f32) -> Entity {
     app.world_mut().spawn(canister_bundle(&config, canister, position, Rot2::IDENTITY)).id()
 }
 
-/// Holding the deploy button with a canister on the beam moves crystals from the hold into
-/// it, which lightens the ship; the beam alone doesn't, and the press deploys nothing.
+/// With a canister on the beam, holding fill moves crystals from the hold into it, which
+/// lightens the ship, and holding empty moves them back; the beam alone moves nothing.
 #[test]
-fn beaming_a_canister_and_holding_deploy_fills_it_from_the_hold() {
+fn filling_and_emptying_a_held_canister_moves_crystals_both_ways() {
     use avian2d::prelude::Mass;
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     let canister = spawn_loose_canister(&mut app, Vec2::new(0.0, 5.0), 0.0);
-    // A rock beyond it, which a deploy would weld a new canister onto.
-    spawn_test_asteroid(&mut app, Vec2::new(0.0, 9.0), 2.0);
     app.update();
     app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 30;
-    app.world_mut().entity_mut(ship).insert(ShipInput { beam: true, aim: Vec2::Y, ..default() });
+    let hold = |transfer| ShipInput { beam: true, aim: Vec2::Y, canister: transfer, ..default() };
+    app.world_mut().entity_mut(ship).insert(hold(CanisterTransfer::None));
     run_until(&mut app, 64, |app| app.world().get::<TractorBeam>(ship).unwrap().target() == Some(canister));
     assert_eq!(app.world().get::<TractorBeam>(ship).unwrap().target(), Some(canister));
     for _ in 0..64 {
         app.update();
     }
-    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, 30, "the beam alone doesn't fill");
+    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, 30, "the beam alone moves nothing");
     let loaded_mass = app.world().get::<Mass>(ship).unwrap().0;
 
-    app.world_mut().entity_mut(ship).insert(ShipInput { beam: true, deploy: true, aim: Vec2::Y, ..default() });
+    app.world_mut().entity_mut(ship).insert(hold(CanisterTransfer::Fill));
     let fill_ticks = app.world().resource::<CanisterConfig>().fill_ticks;
     for _ in 0..fill_ticks * 10 {
         app.update();
@@ -1082,7 +1081,6 @@ fn beaming_a_canister_and_holding_deploy_fills_it_from_the_hold() {
     assert!((9.0..=11.0).contains(&units), "about ten units in: {units}");
     assert_eq!(cargo as f32 + units, 30.0, "what leaves the hold goes in");
     assert!(app.world().get::<Mass>(ship).unwrap().0 < loaded_mass, "the ship is lighter");
-    assert_eq!(canisters(&mut app).len(), 1, "deploy fills rather than deploys");
 
     // Until the canister is full.
     let capacity = app.world().resource::<CanisterConfig>().capacity;
@@ -1092,6 +1090,37 @@ fn beaming_a_canister_and_holding_deploy_fills_it_from_the_hold() {
     }
     assert_eq!(app.world().get::<Canister>(canister).unwrap().units, capacity);
     assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, cargo - 2);
+
+    // Emptying moves them back, until the hold is full.
+    app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 55;
+    app.world_mut().entity_mut(ship).insert(hold(CanisterTransfer::Empty));
+    for _ in 0..fill_ticks * 10 {
+        app.update();
+    }
+    let hold_capacity = app.world().get::<Cargo>(ship).unwrap().capacity;
+    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, hold_capacity);
+    assert_eq!(app.world().get::<Canister>(canister).unwrap().units, capacity - (hold_capacity - 55) as f32);
+}
+
+/// The transfer buttons do nothing without a canister on the beam.
+#[test]
+fn the_transfer_buttons_need_a_canister_on_the_beam() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let canister = spawn_loose_canister(&mut app, Vec2::new(6.0, 0.0), 10.0);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 6.0), 1.5);
+    app.update();
+    app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 20;
+    // The beam on a rock, then on nothing.
+    for (beam, transfer) in [(true, CanisterTransfer::Fill), (false, CanisterTransfer::Empty), (false, CanisterTransfer::Fill)] {
+        app.world_mut().entity_mut(ship).insert(ShipInput { beam, aim: Vec2::Y, canister: transfer, ..default() });
+        for _ in 0..64 {
+            app.update();
+        }
+    }
+    assert!(app.world().get_entity(rock).is_ok());
+    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, 20);
+    assert_eq!(app.world().get::<Canister>(canister).unwrap().units, 10.0);
 }
 
 /// The jolt of a hit doesn't snap the weld.

@@ -4,8 +4,8 @@
 //! onto the asteroid in front of it. A deployed canister is welded on ([`crate::weld`])
 //! and slowly fills from the asteroid's crystal reserve. Anyone can tow one away with the
 //! tractor beam: once the pull exceeds the weld strength the joint snaps and extraction
-//! stops. Holding the deploy button while the beam holds a canister moves crystals from
-//! the ship's hold into it. A transport collects canisters that come close
+//! stops. While the beam holds a canister, the fill and empty buttons move crystals from
+//! the ship's hold into it and back. A transport collects canisters that come close
 //! ([`crate::transport`]), whoever filled them; shooting one open spills its contents.
 
 use avian2d::prelude::*;
@@ -25,7 +25,7 @@ use crate::seeker::Seeker;
 use crate::crystal::{Cargo, CrystalConfig, CrystalDeposit, Spill, spawn_crystal_pickups};
 use crate::pickup::PickupConfig;
 use crate::health::{Destroyed, Health};
-use crate::input::{PreviousShipInput, ShipInput};
+use crate::input::{CanisterTransfer, PreviousShipInput, ShipInput};
 use crate::rng::SimRng;
 use crate::beam::TractorBeam;
 use crate::ship::{Ship, ShipInactive};
@@ -45,7 +45,7 @@ pub struct CanisterConfig {
     /// Extraction speed (units/s), drawn from the asteroid's reserve.
     pub extraction_rate: f32,
     pub capacity: f32,
-    /// One unit moves from a ship's hold into the canister on its beam every this many
+    /// One unit moves between a ship's hold and the canister on its beam every this many
     /// ticks, as fast as over a transport's tether.
     pub fill_ticks: u32,
     /// Force (N) on the weld that breaks the canister free once it lasts `break_ticks`. A
@@ -105,11 +105,14 @@ impl Canister {
     }
 }
 
-/// The canister a ship is filling from its hold: the one on its beam, while it holds the
-/// deploy button (see [`fill_canisters`]). Holding the beam alone doesn't fill, so towing
-/// a canister off never empties the hold by accident.
-pub fn filled_canister(input: &ShipInput, beam: &TractorBeam) -> Option<Entity> {
-    beam.target().filter(|_| input.deploy)
+/// What a ship's beam holds and which way crystals should move between it and the hold
+/// (see [`transfer_canisters`]), while a transfer button is held. Holding the beam alone
+/// moves nothing, so towing a canister off never empties the hold by accident.
+pub fn canister_transfer(input: &ShipInput, beam: &TractorBeam) -> Option<(Entity, CanisterTransfer)> {
+    match input.canister {
+        CanisterTransfer::None => None,
+        transfer @ (CanisterTransfer::Fill | CanisterTransfer::Empty) => Some((beam.target()?, transfer)),
+    }
 }
 
 impl MapEntities for Canister {
@@ -164,7 +167,7 @@ pub(crate) fn plugin(app: &mut App) {
                     release_canisters,
                     extract,
                     // Before everything else that fills or empties holds.
-                    fill_canisters.run_if(is_authoritative).before(crate::pickup::collect_pickups),
+                    transfer_canisters.run_if(is_authoritative).before(crate::pickup::collect_pickups),
                 )
                     .chain()
                     .in_set(SimSet::Gameplay)
@@ -225,18 +228,13 @@ pub(crate) fn deploy_canisters(
     config: Res<CanisterConfig>,
     spatial: SpatialQuery,
     mut ships: Query<
-        (Entity, &ShipInput, &PreviousShipInput, &Position, &Rotation, &TractorBeam, &mut CanisterDeployer),
+        (Entity, &ShipInput, &PreviousShipInput, &Position, &Rotation, &mut CanisterDeployer),
         (With<Ship>, Without<ShipInactive>),
     >,
     asteroids: Query<(&Position, &Rotation), With<Asteroid>>,
-    canisters: Query<(), With<Canister>>,
 ) {
-    for (ship, input, previous, position, rotation, beam, mut deployer) in &mut ships {
+    for (ship, input, previous, position, rotation, mut deployer) in &mut ships {
         if !input.deploy || previous.0.deploy || deployer.stock == 0 || tick.0 < deployer.next_deploy_tick {
-            continue;
-        }
-        // With a canister on the beam, the button fills that one instead (`fill_canisters`).
-        if beam.target().is_some_and(|target| canisters.contains(target)) {
             continue;
         }
         let forward = Dir2::new_unchecked(*rotation * Vec2::Y);
@@ -319,11 +317,13 @@ pub(crate) fn extract(
     }
 }
 
-/// Crystals move from the hold of a ship filling a canister (see [`filled_canister`]) into
-/// it, one every `fill_ticks`, until the hold is empty or the canister full. The ship gets
-/// lighter for it (`weigh_holds`), and the crystals survive its death, unless someone
-/// takes the canister.
-pub(crate) fn fill_canisters(
+/// Crystals move between the hold of a ship and the canister on its beam (see
+/// [`canister_transfer`]), one every `fill_ticks`: filling, until the hold is empty or the
+/// canister full; emptying, until the canister is empty or the hold full. A filled
+/// canister makes the ship lighter (`weigh_holds`) and keeps the crystals safe if it dies,
+/// unless someone takes the canister; emptying takes back a buffer, or loots a rival's
+/// canister without shooting it open.
+pub(crate) fn transfer_canisters(
     tick: Res<SimTick>,
     config: Res<CanisterConfig>,
     mut ships: Query<(&ShipInput, &TractorBeam, &mut Cargo), (With<Ship>, Without<ShipInactive>)>,
@@ -333,14 +333,23 @@ pub(crate) fn fill_canisters(
         return;
     }
     for (input, beam, mut cargo) in &mut ships {
-        let Some(mut canister) = filled_canister(input, beam).and_then(|target| canisters.get_mut(target).ok()) else {
+        let Some((target, transfer)) = canister_transfer(input, beam) else {
             continue;
         };
-        if cargo.units == 0 || !canister.has_room(&config) {
+        let Ok(mut canister) = canisters.get_mut(target) else {
             continue;
+        };
+        match transfer {
+            CanisterTransfer::Fill if cargo.units > 0 && canister.has_room(&config) => {
+                cargo.units -= 1;
+                canister.units += 1.0;
+            }
+            CanisterTransfer::Empty if canister.units >= 1.0 && cargo.free() > 0 => {
+                canister.units -= 1.0;
+                cargo.units += 1;
+            }
+            CanisterTransfer::None | CanisterTransfer::Fill | CanisterTransfer::Empty => {}
         }
-        cargo.units -= 1;
-        canister.units += 1.0;
     }
 }
 

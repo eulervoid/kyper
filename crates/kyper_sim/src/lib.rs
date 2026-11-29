@@ -60,7 +60,7 @@ pub mod prelude {
         Cannon, CannonConfig, Charge, ChargeCannon, ChargeCannonConfig, GrenadeLauncher, GrenadeLauncherConfig, Heat, HitSurface, Payload, Projectile,
         ProjectileHit, ProjectileKind, Weapon, WeaponConfigs, WeaponKind, Weapons,
     };
-    pub use crate::input::ShipInput;
+    pub use crate::input::{CanisterTransfer, ShipInput};
     pub use crate::item::{Inventory, ItemConfig, ItemKind, ItemUse};
     pub use crate::light::{Exposure, LightConfig, LightSource, LostContact, Observable, Occluder, Sight, SightRange};
     pub use crate::match_loop::{DeathRule, MatchResults, MatchSettings, MatchState, RunningMatch, ShipFate, ShipResult};

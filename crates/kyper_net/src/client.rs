@@ -4,7 +4,6 @@ use std::net::{Ipv4Addr, SocketAddr};
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
-use bevy_replicon::shared::server_entity_map::ServerEntityMap;
 use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_physics};
 use kyper_sim::prelude::*;
 use kyper_sim::canister::canister_physics;
@@ -23,7 +22,8 @@ use lightyear::prelude::client::*;
 use lightyear::prelude::input::native::InputMarker;
 use lightyear::prelude::*;
 
-use crate::protocol::{PlayerId, shot_hash};
+use crate::protocol::PlayerId;
+use crate::shots;
 use crate::iroh::{IrohClient, IrohTransportPlugin};
 use crate::shared::{self, ClientTransport, NetSharedPlugin};
 
@@ -55,11 +55,9 @@ impl Plugin for NetClientPlugin {
             transport: self.transport,
             link_conditioner: self.link_conditioner.clone(),
         })
+        .add_plugins(shots::client_plugin)
         .add_systems(Startup, connect)
         .add_observer(on_controlled)
-        .add_observer(prespawn_shot)
-        .add_observer(end_shot)
-        .add_observer(restore_shot)
         .add_observer(ship_blueprint)
         .add_observer(asteroid_blueprint)
         .add_observer(pickup_blueprint)
@@ -129,68 +127,6 @@ fn on_controlled(
         commands
             .entity(trigger.entity)
             .insert(InputMarker::<ShipInput>::default());
-    }
-}
-
-/// A shot the sim fired here is pre-spawned, so the server's copy takes it over; one that
-/// arrived from the server, which this client didn't predict, gets its body.
-///
-/// A rollback despawns the pre-spawned shots fired after the tick it rewinds to, and replays
-/// fire them again. If the server's copy of a shot is already here (its fire was predicted
-/// late, e.g. a rival's input arrived after the shot), the replayed one is dropped.
-fn prespawn_shot(
-    trigger: On<Add<Projectile>>,
-    shots: Query<(Entity, &Projectile, Has<Remote>)>,
-    // Taken out of the world while replicon applies replication, so missing for shots
-    // from the server.
-    entity_map: Option<Res<ServerEntityMap>>,
-    mut commands: Commands,
-) {
-    let Ok((entity, shot, remote)) = shots.get(trigger.entity) else { return };
-    let Some(entity_map) = entity_map.filter(|_| !remote) else {
-        commands.entity(entity).insert(RigidBody::Kinematic);
-        return;
-    };
-    let already_here = shots.iter().any(|(other, other_shot, _)| {
-        other != entity && other_shot.shooter == shot.shooter && other_shot.fired_tick == shot.fired_tick
-    });
-    let shooter_on_server = entity_map.to_server().get(&shot.shooter);
-    match shooter_on_server {
-        Some(&shooter_on_server) if !already_here => {
-            commands.entity(entity).insert(PreSpawned::new(shot_hash(shot.fired_tick, shooter_on_server)));
-        }
-        // A shooter the server doesn't know can't have a server copy to match.
-        _ => commands.entity(entity).despawn(),
-    }
-}
-
-/// Hidden, not despawned: a rollback brings the shot back, and the replay decides again
-/// whether it hit. The server's despawn, or lightyear's cleanup of an unmatched pre-spawned
-/// entity, removes it for good.
-///
-/// Avian doesn't know lightyear's `PredictionDisable` and would lose track of the body's
-/// solver slot when the hidden shot is despawned, so the body is disabled for avian too.
-fn end_shot(ended: On<ShotEnded>, mut commands: Commands) {
-    commands.entity(ended.entity).insert(RigidBodyDisabled).prediction_despawn();
-}
-
-/// A rollback lifts every `PredictionDisable`. A shot that ended after the tick the replay
-/// starts from flies again until the replay decides; one that ended before stays hidden (the
-/// replay won't end it again).
-fn restore_shot(
-    trigger: On<Remove<PredictionDisable>>,
-    shots: Query<&PredictionDisable, (With<Projectile>, Allow<PredictionDisable>)>,
-    prediction: Res<PredictionManager>,
-    mut commands: Commands,
-) {
-    let Ok(&PredictionDisable { tick: ended }) = shots.get(trigger.entity) else { return };
-    match prediction.get_rollback_start_tick() {
-        Some(start) if ended - start <= 0 => {
-            commands.entity(trigger.entity).insert(PredictionDisable { tick: ended });
-        }
-        _ => {
-            commands.entity(trigger.entity).try_remove::<RigidBodyDisabled>();
-        }
     }
 }
 

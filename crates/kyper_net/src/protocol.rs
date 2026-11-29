@@ -1,7 +1,5 @@
 //! Network protocol: which components replicate/predict, and the input type.
 
-use std::hash::{Hash, Hasher};
-
 use bevy::prelude::*;
 use kyper_sim::transport::{Course, Transport, TransportState, WarpOut};
 use kyper_sim::{
@@ -21,14 +19,6 @@ use serde::{Deserialize, Serialize};
 pub struct PlayerId(pub PeerId);
 
 pub struct ProtocolPlugin;
-
-/// The pre-spawn hash of a shot: its fire tick and its shooter as the server knows it, so a
-/// client's predicted shot (and its re-spawns during rollbacks) and the server's copy agree.
-pub(crate) fn shot_hash(fired_tick: u64, shooter_on_server: Entity) -> u64 {
-    let mut hasher = std::hash::DefaultHasher::new();
-    (fired_tick, shooter_on_server.to_bits()).hash(&mut hasher);
-    hasher.finish()
-}
 
 /// Roll back on a different beam state/target or a noticeably different rope length;
 /// tension is visual only.
@@ -162,7 +152,7 @@ impl Plugin for ProtocolPlugin {
         // Spawned and applied by the server only; clients just show it.
         app.component::<Explosion>().replicate();
         // Shots are pre-spawned: each client spawns the shots it predicts, and the server's
-        // copy takes over the one with the same `shot_hash`. A shot never changes after it
+        // copy takes over the one with the same hash (see `shots`). A shot never changes after it
         // is fired; avian's components move it.
         app.component::<Projectile>().replicate();
         app.component::<WarpOut>().replicate();

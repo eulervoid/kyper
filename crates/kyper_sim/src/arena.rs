@@ -27,7 +27,7 @@ pub(crate) fn plugin(app: &mut App) {
         .add_systems(FixedUpdate, soft_boundary.in_set(SimSet::Gameplay).after(crate::transport::carry_callers));
 }
 
-fn soft_boundary(arena: Res<ArenaConfig>, mut bodies: Query<(&RigidBody, Forces)>) {
+pub(crate) fn soft_boundary(arena: Res<ArenaConfig>, mut bodies: Query<(&RigidBody, Forces)>) {
     for (body, mut forces) in &mut bodies {
         if !body.is_dynamic() {
             continue;

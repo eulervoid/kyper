@@ -163,7 +163,13 @@ pub(crate) fn plugin(app: &mut App) {
         )
         .add_systems(FixedUpdate, expose_broken_shields.in_set(SimSet::Destruction))
         // Last, so it sees this tick's spawns, deaths and extractions.
-        .add_systems(FixedUpdate, update_sight.in_set(SimSet::Gameplay).after(crate::transport::dock_callers));
+        .add_systems(
+            FixedUpdate,
+            update_sight
+                .in_set(SimSet::Gameplay)
+                .after(crate::transport::dock_callers)
+                .after(crate::arena::soft_boundary),
+        );
 }
 
 fn update_exposure(

@@ -1,6 +1,7 @@
 //! Explosions where ships are destroyed and where the sim's `Explosion`s (mines, seekers) go off,
-//! the dust, sparks and debris where a chip comes off an asteroid, and the flash where a transport
-//! warps out at the arena edge. Presentation only.
+//! the dust, sparks and debris where a chip comes off an asteroid, the burst where a transport's
+//! cargo container is shot open, and the flash where a transport warps out at the arena edge.
+//! Presentation only.
 //!
 //! Each blast is four parts:
 //! - a fireball of GPU particles (`bevy_hanabi`) that starts white hot, cools through orange and
@@ -14,7 +15,8 @@
 //! warp-outs are simple meshes whose glow material fades out (`Fading`).
 //!
 //! Triggered by replicated state (`ShipInactive::Destroyed` being added, `Explosion` and
-//! `WarpOut` entities, an `AsteroidShape` gaining a cut), not by sim messages, which can be
+//! `WarpOut` entities, an `AsteroidShape` gaining a cut, a transport `Container` turning
+//! `Breached`), not by sim messages, which can be
 //! emitted again during a rollback.
 
 use avian2d::prelude::{Position, Rotation, SpatialQuery, SpatialQueryFilter};
@@ -82,6 +84,7 @@ pub fn plugin(app: &mut App) {
                 show_sim_explosions,
                 show_chip_dust,
                 show_warp_outs,
+                show_container_breaches,
                 fade_flashes,
                 expire_effects,
                 fade_meshes,
@@ -387,6 +390,55 @@ fn show_warp_outs(
             MeshMaterial3d(material),
             Transform::from_translation(at).with_rotation(rotation).with_scale(Vec3::new(WARP_STREAK_WIDTH, 0.0, 1.0)),
         ));
+    }
+}
+
+/// Blast radius of the small explosion where a container is shot open.
+const BREACH_BLAST_RADIUS: f32 = 1.3;
+/// How far the crystal sparks and dust of a breach are thrown, as a chip's `strength`.
+const BREACH_BURST_STRENGTH: f32 = 2.5;
+
+/// The containers of a transport shown shot open so far.
+#[derive(Component)]
+struct ShownBreaches([bool; CONTAINERS]);
+
+impl ShownBreaches {
+    fn of(transport: &Transport) -> Self {
+        Self(transport.containers.map(|container| matches!(container, Container::Breached)))
+    }
+}
+
+/// A container shot open: a small explosion on its flank and sparks and dust thrown out of
+/// it, as its crystals tumble out. Transports are always visible, so everyone sees it.
+/// Containers already open when the client first sees the transport show nothing.
+fn show_container_breaches(
+    mut transports: Query<(Entity, &Transport, &Position, &Rotation, Option<&mut ShownBreaches>), Changed<Transport>>,
+    config: Res<TransportConfig>,
+    sight: LocalSight,
+    assets: Res<ExplosionAssets>,
+    hit_assets: Res<HitAssets>,
+    star: StarDirection,
+    mut commands: Commands,
+) {
+    for (entity, transport, position, rotation, shown) in &mut transports {
+        let Some(mut shown) = shown else {
+            commands.entity(entity).insert(ShownBreaches::of(transport));
+            continue;
+        };
+        let now = ShownBreaches::of(transport);
+        for (index, area) in config.containers.iter().enumerate() {
+            if !now.0[index] || shown.0[index] {
+                continue;
+            }
+            let outboard_x = if area.center().x < 0.0 { area.min.x } else { area.max.x };
+            let outward = *rotation * Vec2::new(outboard_x.signum(), 0.0);
+            let at = position.0 + *rotation * Vec2::new(outboard_x, area.center().y);
+            let seed = entity.to_bits() as u32 ^ (index as u32).rotate_left(11);
+            let layers = sight.layers_where(|_| true);
+            spawn_explosion(&mut commands, &assets, star.towards(), at, BREACH_BLAST_RADIUS, seed, layers.clone());
+            spawn_chip_burst(&mut commands, &hit_assets, at.extend(EXPLOSION_Z), outward, BREACH_BURST_STRENGTH, seed, layers);
+        }
+        *shown = now;
     }
 }
 

@@ -54,6 +54,7 @@ pub fn plugin(app: &mut App) {
                 (start_and_stop_loops, drive_loops).chain(),
                 play_shield_impacts,
                 play_health_hits,
+                play_container_breaches,
                 play_sim_explosions,
                 play_mine_arming,
                 play_scavenger_spotting,
@@ -651,26 +652,62 @@ struct HeardHealth(f32);
 /// Damage that loses this much health or more plays at full level.
 const LOUDEST_HIT: f32 = 30.0;
 
-/// A rock chipped by a shot or a knock, or a hull (a ship's, a sentry's, a transport's)
-/// taking damage: from the replicated health, like the shield's sounds.
+/// A rock chipped by a shot or a knock, or a hull (a ship's, a sentry's, a transport's or
+/// one of its containers) taking damage: from the replicated health, like the shield's
+/// sounds.
 fn play_health_hits(
-    mut hit: Query<(Entity, &Health, &Position, Option<&mut HeardHealth>, Has<Asteroid>), Changed<Health>>,
+    mut hit: Query<
+        (Entity, &Health, Option<&HitZones>, &Position, Option<&mut HeardHealth>, Has<Asteroid>),
+        Or<(Changed<Health>, Changed<HitZones>)>,
+    >,
     mut sounds: OneShots,
 ) {
-    for (entity, health, position, heard, is_rock) in &mut hit {
+    for (entity, health, zones, position, heard, is_rock) in &mut hit {
+        let current = health.current + zones.map_or(0.0, |zones| zones.0.iter().map(|zone| zone.health.current).sum());
         let Some(mut heard) = heard else {
-            sounds.commands.entity(entity).insert(HeardHealth(health.current));
+            sounds.commands.entity(entity).insert(HeardHealth(current));
             continue;
         };
-        let lost = heard.0 - health.current;
-        heard.0 = health.current;
+        let lost = heard.0 - current;
+        heard.0 = current;
         if lost <= 0.0 {
             continue;
         }
         let file = if is_rock { SoundFile::RockHit } else { SoundFile::HullHit };
-        let seed = entity.to_bits() ^ health.current.to_bits() as u64;
+        let seed = entity.to_bits() ^ current.to_bits() as u64;
         let level = (lost / LOUDEST_HIT).clamp(0.35, 1.0);
         sounds.play(file, position.0, Playing::new(seed).level(level).speed(0.92 + wobble(seed)));
+    }
+}
+
+/// The containers of a transport the client last heard shot open.
+#[derive(Component)]
+struct HeardBreaches([bool; CONTAINERS]);
+
+impl HeardBreaches {
+    fn of(transport: &Transport) -> Self {
+        Self(transport.containers.map(|container| matches!(container, Container::Breached)))
+    }
+}
+
+/// A container shot open: a small, sharp explosion and the clang of its roof tearing.
+fn play_container_breaches(
+    mut transports: Query<(Entity, &Transport, &Position, Option<&mut HeardBreaches>), Changed<Transport>>,
+    mut sounds: OneShots,
+) {
+    for (entity, transport, position, heard) in &mut transports {
+        let now = HeardBreaches::of(transport);
+        let Some(mut heard) = heard else {
+            sounds.commands.entity(entity).insert(now);
+            continue;
+        };
+        for index in (0..CONTAINERS).filter(|&index| now.0[index] && !heard.0[index]) {
+            let seed = entity.to_bits() ^ index as u64;
+            // Higher than a mine: a smaller blast.
+            sounds.play_explosion(position.0, seed, 1.35);
+            sounds.play(SoundFile::HullHit, position.0, Playing::new(seed).speed(0.7 + wobble(seed)));
+        }
+        *heard = now;
     }
 }
 

@@ -3,8 +3,9 @@
 //!
 //! Each model is merged into one vertex-coloured body mesh, lit like everything else, a
 //! team-paint mesh the caller colours (the ship's player colour), a mesh per lamp that
-//! glows in its material colour, and a fill strip per cargo pod that glows and grows as
-//! the ship's hold fills. They are told apart by their material name, a contract with
+//! glows in its material colour, a fill strip per cargo pod that glows and grows as
+//! the ship's hold (or the transport's container) fills, and the torn-open roof of each
+//! transport container, shown once it is shot open. They are told apart by their material name, a contract with
 //! `tools/cad/kyper_cad/style.py`. Navigation lamps blink.
 //!
 //! A model that fails to load is logged and left undrawn.
@@ -21,7 +22,7 @@ use kyper_sim::prelude::*;
 use crate::lighting::{LightFieldTextures, LitMaterial, StarShadow};
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<Models>().add_systems(Update, (blink_lamps, fill_cargo_pods));
+    app.init_resource::<Models>().add_systems(Update, (blink_lamps, fill_cargo_pods, show_container_breaches));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +140,8 @@ enum Surface {
     Lamp(Lamp),
     /// The fill strip in a cargo pod's window; pods fill in this order.
     CargoFill(usize),
+    /// The torn-open roof of a transport's cargo container, numbered like the fills.
+    Breach(usize),
 }
 
 impl Surface {
@@ -151,10 +154,14 @@ impl Surface {
             Some("lamp.lens") => Surface::Lamp(Lamp::Lens),
             Some("lamp.nav_red") => Surface::Lamp(Lamp::NavRed),
             Some("lamp.nav_green") => Surface::Lamp(Lamp::NavGreen),
-            Some(name) => match name.strip_prefix("cargo.").and_then(|index| index.parse().ok()) {
-                Some(index) => Surface::CargoFill(index),
-                None => Surface::Paint,
-            },
+            Some(name) => {
+                let numbered = |prefix: &str| name.strip_prefix(prefix).and_then(|index| index.parse().ok());
+                match (numbered("cargo."), numbered("breach.")) {
+                    (Some(index), _) => Surface::CargoFill(index),
+                    (None, Some(index)) => Surface::Breach(index),
+                    (None, None) => Surface::Paint,
+                }
+            }
             None => Surface::Paint,
         }
     }
@@ -202,8 +209,8 @@ pub struct ModelLamp;
 /// How bright a full cargo pod's fill glows, in multiples of its colour.
 const CARGO_FILL_BRIGHTNESS: f32 = 2.5;
 
-/// A cargo pod's fill strip on a spawned ship: shown as long as the share of the hold its
-/// pod holds, growing outwards from the ship along X.
+/// A cargo pod's fill strip on a spawned ship or transport: shown as long as the share of
+/// the hold its pod holds (a transport's: of its container), growing outwards along X.
 #[derive(Component)]
 struct CargoFill {
     /// The pods fill in order: this one once the ones before it are full.
@@ -214,6 +221,13 @@ struct CargoFill {
     inboard_x: f32,
 }
 
+/// A transport container's torn-open roof on a spawned transport, shown once the container
+/// is shot open.
+#[derive(Component)]
+struct ContainerBreach {
+    index: usize,
+}
+
 /// A model as the GPU gets it.
 struct ModelAssets {
     body: Handle<Mesh>,
@@ -222,6 +236,8 @@ struct ModelAssets {
     lamps: Vec<LampAssets>,
     /// In fill order.
     cargo_fills: Vec<CargoFillAssets>,
+    /// In the containers' order.
+    breaches: Vec<Handle<Mesh>>,
 }
 
 struct CargoFillAssets {
@@ -255,6 +271,14 @@ impl ModelAssets {
                 CargoFill { index, pods, inboard_x: fill.inboard_x },
                 Mesh3d(fill.mesh.clone()),
                 MeshMaterial3d(fill.material.clone()),
+                Visibility::Hidden,
+            ));
+        }
+        for (index, mesh) in self.breaches.iter().enumerate() {
+            entity.with_child((
+                ContainerBreach { index },
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(self.body_material.clone()),
                 Visibility::Hidden,
             ));
         }
@@ -298,6 +322,7 @@ impl FromWorld for Models {
             let body = mesh_assets.add(meshes.body);
             let team_paint = meshes.team_paint.map(|mesh| mesh_assets.add(mesh));
             let lamp_meshes: Vec<_> = meshes.lamps.into_iter().map(|lamp| (lamp.lamp, lamp.color, mesh_assets.add(lamp.mesh))).collect();
+            let breaches = meshes.breaches.into_iter().map(|mesh| mesh_assets.add(mesh)).collect();
             let fill_meshes: Vec<_> =
                 meshes.cargo_fills.into_iter().map(|fill| (fill.color, fill.inboard_x, mesh_assets.add(fill.mesh))).collect();
             let mut materials = world.resource_mut::<Assets<LitMaterial>>();
@@ -318,7 +343,7 @@ impl FromWorld for Models {
                     inboard_x,
                 })
                 .collect();
-            Some(ModelAssets { body, body_material, team_paint, lamps, cargo_fills })
+            Some(ModelAssets { body, body_material, team_paint, lamps, cargo_fills, breaches })
         }))
     }
 }
@@ -338,16 +363,41 @@ fn blink_lamps(time: Res<Time>, models: Res<Models>, mut materials: ResMut<Asset
     }
 }
 
-/// Grows each cargo pod's fill strip with the share of its ship's hold that pod holds.
-fn fill_cargo_pods(mut fills: Query<(&CargoFill, &ChildOf, &mut Transform, &mut Visibility)>, ships: Query<&Cargo>) {
+/// Grows each cargo pod's fill strip with the share of its ship's hold that pod holds, or
+/// with how full its transport's container is.
+fn fill_cargo_pods(
+    mut fills: Query<(&CargoFill, &ChildOf, &mut Transform, &mut Visibility)>,
+    ships: Query<&Cargo>,
+    transports: Query<&Transport>,
+    config: Res<TransportConfig>,
+) {
     for (fill, parent, mut transform, mut visibility) in &mut fills {
-        let Ok(cargo) = ships.get(parent.parent()) else { continue };
-        let per_pod = cargo.capacity.max(1) as f32 / fill.pods.max(1) as f32;
-        let share = (cargo.units as f32 / per_pod - fill.index as f32).clamp(0.0, 1.0);
+        let share = if let Ok(cargo) = ships.get(parent.parent()) {
+            let per_pod = cargo.capacity.max(1) as f32 / fill.pods.max(1) as f32;
+            cargo.units as f32 / per_pod - fill.index as f32
+        } else if let Ok(transport) = transports.get(parent.parent()) {
+            let units = transport.containers.get(fill.index).map_or(0, |container| container.units());
+            units as f32 / config.container_capacity.max(1) as f32
+        } else {
+            continue;
+        };
+        let share = share.clamp(0.0, 1.0);
         // Scaled along X about the inboard end.
         let scaled = Transform::from_xyz(fill.inboard_x * (1.0 - share), 0.0, 0.0).with_scale(Vec3::new(share, 1.0, 1.0));
         transform.set_if_neq(scaled);
         visibility.set_if_neq(if share > 0.0 { Visibility::Inherited } else { Visibility::Hidden });
+    }
+}
+
+/// Shows the torn-open roof of each transport container that has been shot open.
+fn show_container_breaches(
+    mut breaches: Query<(&ContainerBreach, &ChildOf, &mut Visibility)>,
+    transports: Query<&Transport, Changed<Transport>>,
+) {
+    for (breach, parent, mut visibility) in &mut breaches {
+        let Ok(transport) = transports.get(parent.parent()) else { continue };
+        let breached = matches!(transport.containers.get(breach.index), Some(Container::Breached));
+        visibility.set_if_neq(if breached { Visibility::Inherited } else { Visibility::Hidden });
     }
 }
 
@@ -359,6 +409,8 @@ struct ModelMeshes {
     lamps: Vec<LampMesh>,
     /// In fill order.
     cargo_fills: Vec<CargoFillMesh>,
+    /// In the containers' order; coloured per vertex, like the body.
+    breaches: Vec<Mesh>,
 }
 
 struct CargoFillMesh {
@@ -404,6 +456,7 @@ impl ModelMeshes {
         let mut team_paint: Option<MeshBuilder> = None;
         let mut lamps: Vec<(Lamp, LinearRgba, MeshBuilder)> = Vec::new();
         let mut cargo_fills: Vec<(usize, LinearRgba, MeshBuilder)> = Vec::new();
+        let mut breaches: Vec<(usize, MeshBuilder)> = Vec::new();
 
         let y_up_to_z_up = Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
         let roots = document.default_scene().or_else(|| document.scenes().next()).into_iter().flat_map(|scene| scene.nodes());
@@ -444,6 +497,13 @@ impl ModelMeshes {
                             &mut cargo_fills.last_mut().unwrap().2
                         }
                     },
+                    Surface::Breach(index) => match breaches.iter().position(|(existing, _)| *existing == index) {
+                        Some(position) => &mut breaches[position].1,
+                        None => {
+                            breaches.push((index, MeshBuilder::default()));
+                            &mut breaches.last_mut().unwrap().1
+                        }
+                    },
                 };
                 let base = builder.positions.len() as u32;
                 builder.positions.extend(positions.map(|p| transform.transform_point3(Vec3::from_array(p)).to_array()));
@@ -470,7 +530,9 @@ impl ModelMeshes {
                 CargoFillMesh { color, inboard_x, mesh: builder.build(false) }
             })
             .collect();
+        breaches.sort_by_key(|(index, _)| *index);
         Ok(Self {
+            breaches: breaches.into_iter().map(|(_, builder)| builder.build(true)).collect(),
             body: body.build(true),
             team_paint: team_paint.map(|builder| builder.build(false)),
             lamps: lamps.into_iter().map(|(lamp, color, builder)| LampMesh { lamp, color, mesh: builder.build(false) }).collect(),
@@ -486,6 +548,11 @@ mod tests {
     fn load(model: Model) -> ModelMeshes {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/models").join(model.file_name());
         ModelMeshes::load(&path).unwrap()
+    }
+
+    fn mesh_bounds(mesh: &Mesh) -> (Vec3, Vec3) {
+        let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
+        positions.iter().fold((Vec3::MAX, Vec3::MIN), |(min, max), &p| (min.min(Vec3::from(p)), max.max(Vec3::from(p))))
     }
 
     /// The bounds of everything in the model.
@@ -520,6 +587,22 @@ mod tests {
         }
         let half_size = TransportConfig::default().half_size;
         assert_inside(Model::Transport, -half_size, half_size);
+        // Each container's window and torn-open roof lie on its hit zone, which reaches out
+        // to the hull's flank, where the shots land.
+        let transport = load(Model::Transport);
+        let zones = TransportConfig::default().containers;
+        assert_eq!((transport.cargo_fills.len(), transport.breaches.len()), (zones.len(), zones.len()));
+        for (index, zone) in zones.iter().enumerate() {
+            assert!(zone.min.cmpge(-half_size).all() && zone.max.cmple(half_size).all(), "zone {index} is on the hull: {zone:?}");
+            assert!(zone.min.x.abs() == half_size.x || zone.max.x.abs() == half_size.x, "zone {index} reaches the flank: {zone:?}");
+            for (part, mesh) in [("window", &transport.cargo_fills[index].mesh), ("breach", &transport.breaches[index])] {
+                let (min, max) = mesh_bounds(mesh);
+                let inside = zone.inflate(0.01).contains(min.xy()) && zone.inflate(0.01).contains(max.xy());
+                // Most of the zone's width, not a corner of it.
+                let covers = max.x - min.x > zone.width() * 0.6;
+                assert!(inside && covers, "container {index}'s {part} {min} {max} lies on its zone {zone:?}");
+            }
+        }
         let half_size = SentryConfig::default().half_size;
         assert_inside(Model::SentryBase, -half_size, half_size);
         let hull_min = SHIP_HULL.iter().fold(Vec2::MAX, |a, &b| a.min(b));
@@ -560,13 +643,17 @@ mod tests {
                 matches!(model, Model::Ship | Model::CannonTurret | Model::ChargeCannonTurret | Model::GrenadeLauncherTurret);
             assert_eq!(load(model).team_paint.is_some(), painted, "{model:?}");
         }
-        // Six pods, filling front to back a pair at a time, each strip starting inboard.
-        let fills = load(Model::Ship).cargo_fills;
-        assert_eq!(fills.len(), 6);
-        for pair in fills.chunks(2) {
-            assert!(pair[0].inboard_x < 0.0 && pair[1].inboard_x > 0.0, "left then right");
-            assert!((pair[0].inboard_x + pair[1].inboard_x).abs() < 1e-3, "mirrored");
+        // Six pods (containers on the transport), filling front to back a pair at a time,
+        // each strip starting inboard.
+        for model in [Model::Ship, Model::Transport] {
+            let fills = load(model).cargo_fills;
+            assert_eq!(fills.len(), 6, "{model:?}");
+            for pair in fills.chunks(2) {
+                assert!(pair[0].inboard_x < 0.0 && pair[1].inboard_x > 0.0, "{model:?}: left then right");
+                assert!((pair[0].inboard_x + pair[1].inboard_x).abs() < 1e-3, "{model:?}: mirrored");
+            }
         }
+        assert!(load(Model::Ship).breaches.is_empty());
     }
 
     #[test]

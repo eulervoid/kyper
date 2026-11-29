@@ -10,10 +10,13 @@
 //! 4. Light sources (ship lights, sentry searchlights, and the client's own `LightPool`s:
 //!    blast flashes, engines, projectiles) are marched in the plane, each a pool plus a cone
 //!    in its own colour; any occluder blocks them.
+//! 5. Each texel marches towards the view's ship in the plane: where an occluder is in the
+//!    way (and the texel is beyond the ship's sensor radius), the ship can't see there, the
+//!    sim's line-of-sight test. Materials draw those sight shadows as fog.
 //!
-//! The result is two textures: `star_light` and `source_light`. The field is a square of
-//! texels around the camera, snapped to whole texels. Both textures are addressed toroidally (world texel modulo the field size), so materials
-//! sample it by world XY alone and never need to know where the field currently is.
+//! The result is three textures: `star_light`, `source_light` and `sight`. The field is a square of
+//! texels around the camera, snapped to whole texels. The textures are addressed toroidally (world texel modulo the field size), so materials
+//! sample them by world XY alone and never need to know where the field currently is.
 //!
 //! Split-screen traces one field per view, around each camera, into its own layer of the
 //! light texture. The occluders are collected once for all of them; each field gets the
@@ -38,7 +41,8 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
-use crate::camera::{FollowCamera, MAX_VIEWS};
+use crate::camera::{FollowCamera, MAX_VIEWS, PlayerView};
+use crate::render::RevealAll;
 
 mod materials;
 mod pipeline;
@@ -106,6 +110,10 @@ pub struct LightFieldTextures {
     /// The light sources' light reaching each texel, in colour (rgb), addressed like
     /// `star_light`.
     pub source_light: Handle<Image>,
+    /// Whether the view's ship sees each texel, addressed like `star_light`: r = 1 in sight,
+    /// 0 in sight shadow. 1 everywhere without a ship to see from. (Rgba8 because that is
+    /// the smallest format every backend can write from a compute shader.)
+    pub sight: Handle<Image>,
 }
 
 impl FromWorld for LightFieldTextures {
@@ -142,6 +150,7 @@ impl FromWorld for LightFieldTextures {
             edge_seeds: [texture(TextureFormat::Rg32Float, 1), texture(TextureFormat::Rg32Float, 1)],
             star_light: texture(TextureFormat::Rgba16Float, MAX_VIEWS),
             source_light: texture(TextureFormat::Rgba16Float, MAX_VIEWS),
+            sight: texture(TextureFormat::Rgba8Unorm, MAX_VIEWS),
         }
     }
 }
@@ -188,6 +197,13 @@ struct LightFieldUniform {
     /// Half-height of the tallest possible occluder: no shadow ray needs to rise above it.
     max_half_height: f32,
     light_source_count: u32,
+    /// Where the view's ship sees from, if `sight_from_ship` is 1.
+    sight_origin: Vec2,
+    /// 1: the field's sight shadows are traced from `sight_origin`; 0: no fog (no ship to
+    /// see from, or everything revealed).
+    sight_from_ship: u32,
+    /// The sim's sensor radius: the ship sees everything this close, through rocks.
+    sensor_radius: f32,
     /// Per light: xy = position, zw = cone direction.
     light_source_poses: [Vec4; MAX_LIGHT_SOURCES],
     /// Per light: x = pool radius, y = cone range, z = cone half angle, w = brightness.
@@ -207,6 +223,9 @@ impl Default for LightFieldUniform {
             tan_elevation: 0.0,
             max_half_height: 0.0,
             light_source_count: 0,
+            sight_origin: Vec2::ZERO,
+            sight_from_ship: 0,
+            sensor_radius: 0.0,
             light_source_poses: [Vec4::ZERO; MAX_LIGHT_SOURCES],
             light_source_shapes: [Vec4::ZERO; MAX_LIGHT_SOURCES],
             light_source_colors: [Vec4::ZERO; MAX_LIGHT_SOURCES],
@@ -230,12 +249,15 @@ struct GpuOccluder {
     vertex_count: u32,
 }
 
-/// Follow the cameras, and collect the occluders and light sources the fields cover. Uses
-/// the interpolated transforms, so shadows stay glued to the meshes.
+/// Follow the cameras, and collect the occluders and light sources the fields cover and
+/// the ships the views see from. Uses the interpolated transforms, so shadows stay glued to
+/// the meshes.
 fn update_light_field_frame(
     tick: Res<SimTick>,
     config: Res<LightConfig>,
-    cameras: Query<(&Camera, &GlobalTransform, Option<&RenderLayers>), With<FollowCamera>>,
+    reveal: Res<RevealAll>,
+    cameras: Query<(&Camera, &GlobalTransform, Option<&RenderLayers>, Option<&PlayerView>), With<FollowCamera>>,
+    ships: Query<&GlobalTransform, (With<Ship>, Without<ShipInactive>)>,
     occluders: Query<(&GlobalTransform, &Occluder)>,
     light_sources: Query<(&GlobalTransform, &LightSource, &Visibility, Option<&RenderLayers>)>,
     pools: Query<(&GlobalTransform, &LightPool, &InheritedVisibility, Option<&RenderLayers>)>,
@@ -247,7 +269,7 @@ fn update_light_field_frame(
     cameras.truncate(MAX_VIEWS);
     let field_origins: Vec<IVec2> = cameras
         .iter()
-        .map(|(_, transform, _)| {
+        .map(|(_, transform, ..)| {
             let center_texel = (transform.translation().truncate() / TEXEL_SIZE).floor().as_ivec2();
             center_texel - IVec2::splat(FIELD_TEXELS as i32 / 2)
         })
@@ -322,12 +344,19 @@ fn update_light_field_frame(
         star_direction: config.star_direction(*tick),
         tan_elevation: config.star_elevation.tan(),
         max_half_height: Occluder::MAX_HEIGHT * 0.5,
+        sensor_radius: config.sensor_radius,
         ..default()
     };
     frame.fields.clear();
-    for ((_, _, camera_layers), origin_texel) in cameras.iter().zip(field_origins) {
+    for ((_, _, camera_layers, view), origin_texel) in cameras.iter().zip(field_origins) {
         let camera_layers = camera_layers.unwrap_or(&default_layers);
         let mut field = LightFieldUniform { origin_texel, ..shared.clone() };
+        // Fog only from an active ship, and none while everything is revealed.
+        let sight_origin = view.and_then(|view| ships.get(view.ship).ok()).filter(|_| !reveal.0);
+        if let Some(ship) = sight_origin {
+            field.sight_origin = ship.translation().truncate();
+            field.sight_from_ship = 1;
+        }
         let drawn = light_sources.iter().filter(|(_, layers)| camera_layers.intersects(layers));
         for (index, (light, _)) in drawn.take(MAX_LIGHT_SOURCES).enumerate() {
             field.light_source_poses[index] = light.pose;
@@ -344,7 +373,6 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     use super::*;
-    use crate::camera::PlayerView;
 
     fn view_camera(app: &mut App, index: usize) {
         let view = PlayerView { index, ship: Entity::PLACEHOLDER };
@@ -384,7 +412,10 @@ mod tests {
     #[test]
     fn each_field_traces_only_the_lights_its_view_draws() {
         let mut app = App::new();
-        app.init_resource::<SimTick>().init_resource::<LightConfig>().init_resource::<LightFieldFrame>();
+        app.init_resource::<SimTick>()
+            .init_resource::<LightConfig>()
+            .init_resource::<RevealAll>()
+            .init_resource::<LightFieldFrame>();
         view_camera(&mut app, 0);
         view_camera(&mut app, 1);
         pool(&mut app, 1.0, None);

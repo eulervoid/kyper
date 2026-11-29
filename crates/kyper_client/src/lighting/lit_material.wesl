@@ -51,6 +51,8 @@ struct LitParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var light_sampler: sampler;
 // rgb = the light sources' light, in their colours.
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var source_light: texture_2d_array<f32>;
+// r = 1 where the view's ship sees, 0 in sight shadow.
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var sight: texture_2d_array<f32>;
 
 /// `StarShadow` in `materials.rs`.
 const STAR_SHADOW_PLANE: u32 = 0u;
@@ -70,6 +72,17 @@ const LIGHT_SOURCE_LIFT: f32 = 0.6;
 /// Within this distance (m) of a light, surfaces are lit regardless of facing: a ship's
 /// own hull sits around its light.
 const LIGHT_SOURCE_CORE: f32 = 2.0;
+
+/// Sight shadows (fog) keep this share of a colour's brightness and of its saturation.
+/// (The same in `glow_material.wesl`.)
+const FOG_BRIGHTNESS: f32 = 0.35;
+const FOG_SATURATION: f32 = 0.2;
+
+/// How `color` looks in sight shadow: darker and nearly grey.
+fn fogged(color: vec3<f32>) -> vec3<f32> {
+    let grey = vec3(dot(color, vec3(0.2126, 0.7152, 0.0722)));
+    return mix(grey, color, FOG_SATURATION) * FOG_BRIGHTNESS;
+}
 
 /// How much a surface faces the light sources (0..1): Lambert towards each light, weighted
 /// by closeness, so the nearest light dominates.
@@ -94,6 +107,7 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     let normal = normalize(mesh.world_normal);
     let position = mesh.world_position.xy;
     let layer = light_layer(params.light_layers);
+    let in_sight = textureSample(sight, light_sampler, position / params.field_size, layer).r;
     let outside = textureSample(star_light, light_sampler, (position + normal.xy * WALL_OFFSET) / params.field_size, layer);
     let inside_uv = (position - normal.xy * LIGHT_SOURCE_INSET) / params.field_size;
     var star_reaches = outside.r;
@@ -112,5 +126,11 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     // Meshes with vertex colours (asteroids) tint the material colour.
     @if(VERTEX_COLORS)
     base_color *= mesh.color.rgb;
-    return vec4(base_color * irradiance + params.emissive.rgb, 1.0);
+    var color = base_color * irradiance + params.emissive.rgb;
+    // Things in the plane fog like the ground they are on; occluder surfaces are always
+    // visible.
+    if params.star_shadow == STAR_SHADOW_PLANE {
+        color = mix(fogged(color), color, in_sight);
+    }
+    return vec4(color, 1.0);
 }

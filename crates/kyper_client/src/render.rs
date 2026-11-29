@@ -211,7 +211,7 @@ impl FromWorld for SolidMaterials {
 
 /// Faint, additive dust sheet just below the plane. Lit space glows softly, the
 /// asteroids' shadows (and the darkness outside light sources) stay black, and the stars
-/// shine through.
+/// shine through, dimmed and hatched in sight shadow.
 fn spawn_dust(
     mut commands: Commands,
     arena: Res<ArenaConfig>,
@@ -227,7 +227,8 @@ fn spawn_dust(
             Color::BLACK,
             Color::srgb(0.06, 0.068, 0.095),
             Color::srgb(0.05, 0.055, 0.065),
-        ))),
+        )
+        .with_fog(Color::srgb(0.02, 0.022, 0.026), 0.5))),
         Transform::from_xyz(0.0, 0.0, DUST_Z),
     ));
 }

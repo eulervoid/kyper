@@ -9,6 +9,7 @@
 //! - Ship B is visible to ship A if B is lit (or exposed) and A has line of sight to it
 //!   (occluders block both light and sight), or if B is within A's short-range sensor.
 //!   The same rule holds for hazards that look for ships (seekers, sentries).
+//! - Observers remember for a few seconds where they lost sight of a ship ([`LostContact`]).
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
@@ -39,6 +40,8 @@ pub struct LightConfig {
     pub exposure_ticks: u32,
     /// Thrust above this (0..1) exposes a ship.
     pub exposure_thrust: f32,
+    /// How long (ticks) an observer remembers a ship it lost sight of.
+    pub contact_memory_ticks: u32,
 }
 
 impl Default for LightConfig {
@@ -53,6 +56,7 @@ impl Default for LightConfig {
             sensor_radius: 8.0,
             exposure_ticks: 64,
             exposure_thrust: 0.8,
+            contact_memory_ticks: 4 * TICK_HZ as u32,
         }
     }
 }
@@ -116,13 +120,28 @@ pub struct Exposure {
     pub until_tick: u64,
 }
 
-/// What an observer can currently see (other than itself and the always-visible world).
-/// Any entity with `Sight` and a `Position` is an observer: ships, and hazards that hunt
-/// ships. Everyone sees by the same rule (PLAN §7.3).
-#[derive(Component, Reflect, Debug, Default, Clone)]
+/// What an observer can currently see (other than itself and the always-visible world),
+/// and the ships it lost sight of recently. Any entity with `Sight` and a `Position` is an
+/// observer: ships, and hazards that hunt ships. Everyone sees by the same rule and has
+/// their own memory (PLAN §7.3).
+#[derive(Component, Reflect, Debug, Default, Clone, PartialEq)]
 #[reflect(Component)]
 pub struct Sight {
     pub visible: Vec<Entity>,
+    /// Ships that dropped out of `visible`, oldest first. A ship leaves this list when it
+    /// is seen again, is destroyed or extracted, or after
+    /// [`LightConfig::contact_memory_ticks`].
+    pub lost: Vec<LostContact>,
+}
+
+/// Where and how fast a ship was moving when an observer lost sight of it.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq)]
+pub struct LostContact {
+    pub ship: Entity,
+    pub position: Vec2,
+    pub velocity: Vec2,
+    /// The first tick the ship was no longer visible.
+    pub lost_tick: u64,
 }
 
 pub(crate) fn plugin(app: &mut App) {
@@ -131,6 +150,7 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<Observable>()
         .register_type::<Exposure>()
         .register_type::<Sight>()
+        .register_type::<LostContact>()
         .register_type::<LightSource>()
         .init_resource::<LightConfig>()
         .add_systems(
@@ -143,7 +163,13 @@ pub(crate) fn plugin(app: &mut App) {
         )
         .add_systems(FixedUpdate, expose_broken_shields.in_set(SimSet::Destruction))
         // Last, so it sees this tick's spawns, deaths and extractions.
-        .add_systems(FixedUpdate, update_sight.in_set(SimSet::Gameplay).after(crate::transport::dock_callers));
+        .add_systems(
+            FixedUpdate,
+            update_sight
+                .in_set(SimSet::Gameplay)
+                .after(crate::transport::dock_callers)
+                .after(crate::arena::soft_boundary),
+        );
 }
 
 fn update_exposure(
@@ -268,7 +294,9 @@ pub fn blocked_by_occluder(
 }
 
 /// Fills the `Sight` of every observer: ships, and hazards that hunt ships. Lights come
-/// from every [`LightSource`]: ships and sentries.
+/// from every [`LightSource`]: ships and sentries. Ships that dropped out of view since
+/// last tick become lost contacts, recorded where they are now (one tick past the last
+/// sighting).
 fn update_sight(
     tick: Res<SimTick>,
     config: Res<LightConfig>,
@@ -276,6 +304,7 @@ fn update_sight(
     occluders: Query<&Occluder>,
     targets: Query<(Entity, &Position, Option<&Exposure>), (With<Observable>, Without<ShipInactive>)>,
     light_sources: Query<(&Position, &LightSource)>,
+    ships: Query<(&Position, &LinearVelocity), (With<Ship>, Without<ShipInactive>)>,
     mut observers: Query<(Entity, &Position, &mut Sight, Has<ShipInactive>)>,
 ) {
     let star = Dir2::new(config.star_direction(*tick)).unwrap_or(Dir2::X);
@@ -298,9 +327,13 @@ fn update_sight(
         })
         .collect();
 
+    let mut previously_visible = Vec::new();
     for (observer, position, mut sight, inactive) in &mut observers {
-        sight.visible.clear();
+        let Sight { visible, lost } = &mut *sight;
+        previously_visible.clear();
+        previously_visible.append(visible);
         if inactive {
+            lost.clear();
             continue;
         }
         for &(target, p, is_lit) in &lit {
@@ -309,7 +342,26 @@ fn update_sight(
             }
             let distance = p.distance(position.0);
             if distance <= config.sensor_radius || (is_lit && !blocked(position.0, p, target)) {
-                sight.visible.push(target);
+                visible.push(target);
+            }
+        }
+
+        lost.retain(|contact| {
+            tick.0 < contact.lost_tick + config.contact_memory_ticks as u64
+                && !visible.contains(&contact.ship)
+                && ships.contains(contact.ship)
+        });
+        for &target in &previously_visible {
+            if visible.contains(&target) {
+                continue;
+            }
+            if let Ok((ship_position, velocity)) = ships.get(target) {
+                lost.push(LostContact {
+                    ship: target,
+                    position: ship_position.0,
+                    velocity: velocity.0,
+                    lost_tick: tick.0,
+                });
             }
         }
     }

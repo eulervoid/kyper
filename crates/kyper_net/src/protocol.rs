@@ -120,6 +120,10 @@ impl Plugin for ProtocolPlugin {
         app.component::<Banked>().replicate().predict();
         app.component::<Exposure>().replicate().predict();
         // `Sight` and `BeamInput` are derived every tick on each side; not replicated.
+        // `Sight` holds lost contacts, which build up over ticks, so it is rolled back with
+        // the predicted world. Each side derives it from what it has, so a client's
+        // never holds more than it already saw (PLAN §7.3).
+        app.local_rollback::<Sight>();
         // Growth happens in steps (`CrystalConfig::step_ticks`), so this rarely changes.
         app.component::<CrystalDeposit>().replicate().predict();
         app.component::<Cargo>().replicate().predict();

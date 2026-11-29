@@ -1,4 +1,10 @@
-//! Canisters: each view's prompt while its ship's beam holds one.
+//! Canisters: their model (see `models`), whose window shows how full they are and whose
+//! signal lamps blink by their state, and each view's prompt while its ship's beam holds
+//! one.
+//!
+//! The lamps make a canister easy to spot once it is seen, but don't expose it: like
+//! everything else it is drawn only in the views whose player sees it (PLAN §7.3), so
+//! a canister in a rock's shadow stays hidden.
 
 use bevy::prelude::*;
 use kyper_sim::canister::filled_canister;
@@ -9,13 +15,42 @@ use crate::button_labels::ButtonLabels;
 use crate::camera::PlayerView;
 use crate::hud::HudLayout;
 use crate::input::ControlledShip;
+use crate::lighting::LitMaterial;
+use crate::models::{CanisterSignal, Model, ModelLamp, Models};
 use crate::render::CRYSTAL_COLOR;
 use crate::roster::InputDevice;
 use crate::ui::{self, UiFont};
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(OnEnter(GameState::Match), spawn_prompts.after(crate::start_match))
+    app.add_observer(add_canister_visuals)
+        .add_systems(OnEnter(GameState::Match), spawn_prompts.after(crate::start_match))
+        .add_systems(Update, show_signals)
         .add_systems(Update, update_prompt.run_if(in_state(GameState::Match)));
+}
+
+fn add_canister_visuals(add: On<Add<Canister>>, models: Res<Models>, mut commands: Commands) {
+    models.insert_visuals(Model::Canister, &mut commands.entity(add.entity), None);
+}
+
+/// Switches each canister's signal lamps to the look for its state.
+fn show_signals(
+    config: Res<CanisterConfig>,
+    models: Res<Models>,
+    canisters: Query<(&Canister, &Children)>,
+    mut lamps: Query<&mut MeshMaterial3d<LitMaterial>, With<ModelLamp>>,
+) {
+    for (canister, children) in &canisters {
+        let Some(material) = models.canister_signal(CanisterSignal::of(canister, &config)) else {
+            continue;
+        };
+        for &child in children {
+            if let Ok(mut lamp) = lamps.get_mut(child)
+                && lamp.0 != *material
+            {
+                lamp.0 = material.clone();
+            }
+        }
+    }
 }
 
 #[derive(Component)]

@@ -1,12 +1,15 @@
 //! Models built in CAD (`tools/cad`, written by its `build.py` into `assets/models`): the
-//! player ship and its turrets (one per weapon), the sentry, the derelicts and the evac transport.
+//! player ship and its turrets (one per weapon), the sentry, the derelicts, the evac
+//! transport and the canister.
 //!
 //! Each model is merged into one vertex-coloured body mesh, lit like everything else, a
 //! team-paint mesh the caller colours (the ship's player colour), a mesh per lamp that
-//! glows in its material colour, a fill strip per cargo pod that glows and grows as
-//! the ship's hold (or the transport's container) fills, and the torn-open roof of each
-//! transport container, shown once it is shot open. They are told apart by their material name, a contract with
-//! `tools/cad/kyper_cad/style.py`. Navigation lamps blink.
+//! glows in its material colour, fill strips that glow and grow as what they show fills
+//! (one per cargo pod of a ship's hold, one per transport container, one in a canister's
+//! window), and the torn-open roof of each transport container, shown once it is shot
+//! open. They are told apart by their material name, a contract with
+//! `tools/cad/kyper_cad/style.py`. Navigation lamps blink; a canister's signal lamps blink
+//! by its state.
 //!
 //! A model that fails to load is logged and left undrawn.
 
@@ -22,7 +25,7 @@ use kyper_sim::prelude::*;
 use crate::lighting::{LightFieldTextures, LitMaterial, StarShadow};
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<Models>().add_systems(Update, (blink_lamps, fill_cargo_pods, show_container_breaches));
+    app.init_resource::<Models>().add_systems(Update, (blink_lamps, fill_strips, show_container_breaches));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +42,7 @@ pub enum Model {
     Wreck,
     Satellite,
     Transport,
+    Canister,
 }
 
 /// Where `tools/cad/kyper_cad/player.py` mounts the turret (`TURRET_SEAT`), in metres.
@@ -47,7 +51,7 @@ pub const SHIP_TURRET_SEAT: f32 = 0.24;
 pub const SENTRY_HEAD_SEAT: f32 = 0.17;
 
 impl Model {
-    const ALL: [Model; 9] = [
+    const ALL: [Model; 10] = [
         Model::Ship,
         Model::CannonTurret,
         Model::ChargeCannonTurret,
@@ -57,6 +61,7 @@ impl Model {
         Model::Wreck,
         Model::Satellite,
         Model::Transport,
+        Model::Canister,
     ];
 
     fn file_name(self) -> &'static str {
@@ -70,6 +75,7 @@ impl Model {
             Model::Wreck => "wreck.glb",
             Model::Satellite => "satellite.glb",
             Model::Transport => "transport.glb",
+            Model::Canister => "canister.glb",
         }
     }
 
@@ -84,17 +90,19 @@ impl Model {
             | Model::GrenadeLauncherTurret
             | Model::SentryBase
             | Model::SentryHead
-            | Model::Transport => StarShadow::Plane,
+            | Model::Transport
+            | Model::Canister => StarShadow::Plane,
         }
     }
 
     /// How a lamp blinks on this model. Ships and the transport flash red and green in
     /// turn; the sentry's warning beacon blinks fast; the derelicts' distress beacons are
-    /// slow, the satellite's dim and failing.
+    /// slow, the satellite's dim and failing. Signal lamps blink as on a loose canister.
     fn blink(self, lamp: Lamp) -> Blink {
         let flash = |period, duration, phase, brightness| Blink::Flash { period, duration, phase, brightness };
         match (self, lamp) {
             (_, Lamp::Glow | Lamp::Lens) => Blink::Steady,
+            (_, Lamp::Signal) | (Model::Canister, Lamp::NavRed | Lamp::NavGreen) => CanisterSignal::Loose.blink(),
             (Model::Ship | Model::CannonTurret | Model::ChargeCannonTurret | Model::GrenadeLauncherTurret, Lamp::NavRed) => {
                 flash(1.0, 0.12, 0.0, 5.0)
             }
@@ -106,6 +114,45 @@ impl Model {
             (Model::Transport, Lamp::NavGreen) => flash(1.2, 0.18, 0.6, 6.0),
             (Model::Wreck, Lamp::NavRed | Lamp::NavGreen) => flash(2.4, 0.5, 0.0, 5.0),
             (Model::Satellite, Lamp::NavRed | Lamp::NavGreen) => flash(1.7, 0.12, 0.3, 3.0),
+        }
+    }
+}
+
+/// What a canister's signal lamps say about it, each with its own look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CanisterSignal {
+    /// Welded on and filling from its rock: a slow blink.
+    Extracting,
+    /// Floating free: a faster blink, to be found.
+    Loose,
+    /// Full: steady, in the crystals' colour.
+    Full,
+}
+
+impl CanisterSignal {
+    const ALL: [CanisterSignal; 3] = [CanisterSignal::Extracting, CanisterSignal::Loose, CanisterSignal::Full];
+
+    pub fn of(canister: &Canister, config: &CanisterConfig) -> Self {
+        match canister.state {
+            _ if canister.is_full(config) => CanisterSignal::Full,
+            CanisterState::Extracting { .. } => CanisterSignal::Extracting,
+            CanisterState::Loose => CanisterSignal::Loose,
+        }
+    }
+
+    fn blink(self) -> Blink {
+        match self {
+            CanisterSignal::Extracting => Blink::Flash { period: 2.0, duration: 0.3, phase: 0.0, brightness: 5.0 },
+            CanisterSignal::Loose => Blink::Flash { period: 0.6, duration: 0.15, phase: 0.0, brightness: 6.0 },
+            CanisterSignal::Full => Blink::Steady,
+        }
+    }
+
+    /// The lamp's colour with this signal: its own (`lamp`), or the crystals' when full.
+    fn color(self, lamp: LinearRgba) -> LinearRgba {
+        match self {
+            CanisterSignal::Extracting | CanisterSignal::Loose => lamp,
+            CanisterSignal::Full => Color::srgb(0.4, 1.0, 0.8).to_linear(),
         }
     }
 }
@@ -154,6 +201,7 @@ impl Surface {
             Some("lamp.lens") => Surface::Lamp(Lamp::Lens),
             Some("lamp.nav_red") => Surface::Lamp(Lamp::NavRed),
             Some("lamp.nav_green") => Surface::Lamp(Lamp::NavGreen),
+            Some("lamp.signal") => Surface::Lamp(Lamp::Signal),
             Some(name) => {
                 let numbered = |prefix: &str| name.strip_prefix(prefix).and_then(|index| index.parse().ok());
                 match (numbered("cargo."), numbered("breach.")) {
@@ -176,6 +224,8 @@ enum Lamp {
     Lens,
     NavRed,
     NavGreen,
+    /// A canister's lamps, which say what state it is in ([`CanisterSignal`]).
+    Signal,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -206,19 +256,48 @@ impl Blink {
 #[derive(Component)]
 pub struct ModelLamp;
 
-/// How bright a full cargo pod's fill glows, in multiples of its colour.
+/// How bright a full fill strip glows, in multiples of its colour.
 const CARGO_FILL_BRIGHTNESS: f32 = 2.5;
 
-/// A cargo pod's fill strip on a spawned ship or transport: shown as long as the share of
-/// the hold its pod holds (a transport's: of its container), growing outwards along X.
+/// A fill strip on a spawned model (a ship's cargo pod, a transport's container, a
+/// canister's window): shown as long as the share of the whole that its pod holds (a
+/// transport's: of its container), growing along the strip.
 #[derive(Component)]
 struct CargoFill {
     /// The pods fill in order: this one once the ones before it are full.
     index: usize,
     /// Out of this many pods.
     pods: usize,
-    /// Where (ship X, m) the strip starts, at the inboard end of the pod.
-    inboard_x: f32,
+    shape: FillShape,
+}
+
+/// Where a fill strip starts and which way it grows, in the model's frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FillShape {
+    /// Unit X or Y: along the strip's longer side.
+    axis: Vec3,
+    /// Where (m, along `axis`) it starts: the end nearer the model's centre (a pod's
+    /// inboard end), or the negative one for a strip across the centre (from a
+    /// canister's foot).
+    start: f32,
+}
+
+impl FillShape {
+    /// Of a strip that spans `min` to `max`.
+    fn of(min: Vec3, max: Vec3) -> Self {
+        let size = max - min;
+        let (axis, min, max) = if size.x >= size.y { (Vec3::X, min.x, max.x) } else { (Vec3::Y, min.y, max.y) };
+        const CENTRED: f32 = 1e-3;
+        let start = if max.abs() < min.abs() - CENTRED { max } else { min };
+        Self { axis, start }
+    }
+
+    /// The strip's transform when `share` of it is filled: scaled along its axis about
+    /// its start.
+    fn transform(self, share: f32) -> Transform {
+        Transform::from_translation(self.axis * self.start * (1.0 - share))
+            .with_scale(Vec3::ONE + self.axis * (share - 1.0))
+    }
 }
 
 /// A transport container's torn-open roof on a spawned transport, shown once the container
@@ -243,11 +322,17 @@ struct ModelAssets {
 struct CargoFillAssets {
     mesh: Handle<Mesh>,
     material: Handle<LitMaterial>,
-    inboard_x: f32,
+    shape: FillShape,
 }
 
 struct LampAssets {
     mesh: Handle<Mesh>,
+    /// How it can look: one look for most lamps, a canister's signal lamps one per
+    /// [`CanisterSignal`] in its order. Instances start with the first.
+    looks: Vec<LampLook>,
+}
+
+struct LampLook {
     /// Shared by every instance of the model, so they blink together.
     material: Handle<LitMaterial>,
     color: LinearRgba,
@@ -263,12 +348,12 @@ impl ModelAssets {
             entity.with_child((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
         }
         for lamp in &self.lamps {
-            entity.with_child((ModelLamp, Mesh3d(lamp.mesh.clone()), MeshMaterial3d(lamp.material.clone())));
+            entity.with_child((ModelLamp, Mesh3d(lamp.mesh.clone()), MeshMaterial3d(lamp.looks[0].material.clone())));
         }
         let pods = self.cargo_fills.len();
         for (index, fill) in self.cargo_fills.iter().enumerate() {
             entity.with_child((
-                CargoFill { index, pods, inboard_x: fill.inboard_x },
+                CargoFill { index, pods, shape: fill.shape },
                 Mesh3d(fill.mesh.clone()),
                 MeshMaterial3d(fill.material.clone()),
                 Visibility::Hidden,
@@ -302,6 +387,14 @@ impl Models {
             }
         }
     }
+
+    /// The material of a canister's signal lamps with `signal`, if the canister loaded.
+    pub fn canister_signal(&self, signal: CanisterSignal) -> Option<&Handle<LitMaterial>> {
+        let index = Model::ALL.iter().position(|&candidate| candidate == Model::Canister).expect("every model is in ALL");
+        let lamp = self.0[index].as_ref()?.lamps.iter().find(|lamp| lamp.looks.len() == CanisterSignal::ALL.len())?;
+        let look = CanisterSignal::ALL.iter().position(|&candidate| candidate == signal).expect("every signal is in ALL");
+        Some(&lamp.looks[look].material)
+    }
 }
 
 impl FromWorld for Models {
@@ -324,23 +417,35 @@ impl FromWorld for Models {
             let lamp_meshes: Vec<_> = meshes.lamps.into_iter().map(|lamp| (lamp.lamp, lamp.color, mesh_assets.add(lamp.mesh))).collect();
             let breaches = meshes.breaches.into_iter().map(|mesh| mesh_assets.add(mesh)).collect();
             let fill_meshes: Vec<_> =
-                meshes.cargo_fills.into_iter().map(|fill| (fill.color, fill.inboard_x, mesh_assets.add(fill.mesh))).collect();
+                meshes.cargo_fills.into_iter().map(|fill| (fill.color, fill.shape, mesh_assets.add(fill.mesh))).collect();
             let mut materials = world.resource_mut::<Assets<LitMaterial>>();
             let body_material = materials.add(LitMaterial::new(&textures, Color::WHITE, LinearRgba::BLACK, star_shadow));
             let lamps = lamp_meshes
                 .into_iter()
                 .map(|(lamp, color, mesh)| {
-                    let blink = model.blink(lamp);
-                    let material = materials.add(LitMaterial::new(&textures, Color::BLACK, color * blink.brightness(0.0), star_shadow));
-                    LampAssets { mesh, material, color, blink }
+                    let looks: Vec<(LinearRgba, Blink)> = match (model, lamp) {
+                        (Model::Canister, Lamp::Signal) => {
+                            CanisterSignal::ALL.iter().map(|signal| (signal.color(color), signal.blink())).collect()
+                        }
+                        _ => vec![(color, model.blink(lamp))],
+                    };
+                    let looks = looks
+                        .into_iter()
+                        .map(|(color, blink)| LampLook {
+                            material: materials.add(LitMaterial::new(&textures, Color::BLACK, color * blink.brightness(0.0), star_shadow)),
+                            color,
+                            blink,
+                        })
+                        .collect();
+                    LampAssets { mesh, looks }
                 })
                 .collect();
             let cargo_fills = fill_meshes
                 .into_iter()
-                .map(|(color, inboard_x, mesh)| CargoFillAssets {
+                .map(|(color, shape, mesh)| CargoFillAssets {
                     mesh,
                     material: materials.add(LitMaterial::new(&textures, Color::BLACK, color * CARGO_FILL_BRIGHTNESS, star_shadow)),
-                    inboard_x,
+                    shape,
                 })
                 .collect();
             Some(ModelAssets { body, body_material, team_paint, lamps, cargo_fills, breaches })
@@ -352,7 +457,7 @@ impl FromWorld for Models {
 /// keeps their bind groups from re-uploading every frame.
 fn blink_lamps(time: Res<Time>, models: Res<Models>, mut materials: ResMut<Assets<LitMaterial>>) {
     let seconds = time.elapsed_secs();
-    for lamp in models.0.iter().flatten().flat_map(|model| &model.lamps) {
+    for lamp in models.0.iter().flatten().flat_map(|model| &model.lamps).flat_map(|lamp| &lamp.looks) {
         let emissive = lamp.color * lamp.blink.brightness(seconds);
         // `AssetMut` only marks the material modified when written to, so reading it costs nothing.
         if let Some(mut material) = materials.get_mut(&lamp.material)
@@ -363,28 +468,31 @@ fn blink_lamps(time: Res<Time>, models: Res<Models>, mut materials: ResMut<Asset
     }
 }
 
-/// Grows each cargo pod's fill strip with the share of its ship's hold that pod holds, or
-/// with how full its transport's container is.
-fn fill_cargo_pods(
+/// Grows each fill strip with the share of the whole that its pod holds: of a ship's
+/// hold or a canister, or how full its transport's container is.
+fn fill_strips(
     mut fills: Query<(&CargoFill, &ChildOf, &mut Transform, &mut Visibility)>,
     ships: Query<&Cargo>,
     transports: Query<&Transport>,
-    config: Res<TransportConfig>,
+    canisters: Query<&Canister>,
+    transport_config: Res<TransportConfig>,
+    canister_config: Res<CanisterConfig>,
 ) {
     for (fill, parent, mut transform, mut visibility) in &mut fills {
+        // Of the whole the pods share, in order.
+        let pod_share = |filled: f32| filled * fill.pods as f32 - fill.index as f32;
         let share = if let Ok(cargo) = ships.get(parent.parent()) {
-            let per_pod = cargo.capacity.max(1) as f32 / fill.pods.max(1) as f32;
-            cargo.units as f32 / per_pod - fill.index as f32
+            pod_share(cargo.units as f32 / cargo.capacity.max(1) as f32)
         } else if let Ok(transport) = transports.get(parent.parent()) {
             let units = transport.containers.get(fill.index).map_or(0, |container| container.units());
-            units as f32 / config.container_capacity.max(1) as f32
+            units as f32 / transport_config.container_capacity.max(1) as f32
+        } else if let Ok(canister) = canisters.get(parent.parent()) {
+            pod_share(canister.units.floor() / canister_config.capacity.max(1.0))
         } else {
             continue;
         };
         let share = share.clamp(0.0, 1.0);
-        // Scaled along X about the inboard end.
-        let scaled = Transform::from_xyz(fill.inboard_x * (1.0 - share), 0.0, 0.0).with_scale(Vec3::new(share, 1.0, 1.0));
-        transform.set_if_neq(scaled);
+        transform.set_if_neq(fill.shape.transform(share));
         visibility.set_if_neq(if share > 0.0 { Visibility::Inherited } else { Visibility::Hidden });
     }
 }
@@ -416,8 +524,7 @@ struct ModelMeshes {
 struct CargoFillMesh {
     /// The material colour (linear), which the fill glows in.
     color: LinearRgba,
-    /// The end of the strip nearest the ship's centre line (X, m).
-    inboard_x: f32,
+    shape: FillShape,
     mesh: Mesh,
 }
 
@@ -524,10 +631,9 @@ impl ModelMeshes {
         let cargo_fills = cargo_fills
             .into_iter()
             .map(|(_, color, builder)| {
-                let xs = builder.positions.iter().map(|position| position[0]);
-                let (min_x, max_x) = xs.fold((f32::MAX, f32::MIN), |(min, max), x| (min.min(x), max.max(x)));
-                let inboard_x = if min_x.abs() < max_x.abs() { min_x } else { max_x };
-                CargoFillMesh { color, inboard_x, mesh: builder.build(false) }
+                let positions = builder.positions.iter().map(|&position| Vec3::from(position));
+                let (min, max) = positions.fold((Vec3::MAX, Vec3::MIN), |(min, max), p| (min.min(p), max.max(p)));
+                CargoFillMesh { color, shape: FillShape::of(min, max), mesh: builder.build(false) }
             })
             .collect();
         breaches.sort_by_key(|(index, _)| *index);
@@ -605,6 +711,8 @@ mod tests {
         }
         let half_size = SentryConfig::default().half_size;
         assert_inside(Model::SentryBase, -half_size, half_size);
+        let half_size = CanisterConfig::default().half_size;
+        assert_inside(Model::Canister, -half_size, half_size);
         let hull_min = SHIP_HULL.iter().fold(Vec2::MAX, |a, &b| a.min(b));
         let hull_max = SHIP_HULL.iter().fold(Vec2::MIN, |a, &b| a.max(b));
         assert_inside(Model::Ship, hull_min, hull_max);
@@ -644,16 +752,22 @@ mod tests {
             assert_eq!(load(model).team_paint.is_some(), painted, "{model:?}");
         }
         // Six pods (containers on the transport), filling front to back a pair at a time,
-        // each strip starting inboard.
+        // each strip across the hull, starting inboard.
         for model in [Model::Ship, Model::Transport] {
             let fills = load(model).cargo_fills;
             assert_eq!(fills.len(), 6, "{model:?}");
             for pair in fills.chunks(2) {
-                assert!(pair[0].inboard_x < 0.0 && pair[1].inboard_x > 0.0, "{model:?}: left then right");
-                assert!((pair[0].inboard_x + pair[1].inboard_x).abs() < 1e-3, "{model:?}: mirrored");
+                assert!(pair.iter().all(|fill| fill.shape.axis == Vec3::X), "{model:?}: across the hull");
+                assert!(pair[0].shape.start < 0.0 && pair[1].shape.start > 0.0, "{model:?}: left then right");
+                assert!((pair[0].shape.start + pair[1].shape.start).abs() < 1e-3, "{model:?}: mirrored");
             }
         }
         assert!(load(Model::Ship).breaches.is_empty());
+        // The canister: signal lamps and one window, filling from its foot.
+        assert_eq!(lamps(Model::Canister), vec![Lamp::Signal]);
+        let fills = load(Model::Canister).cargo_fills;
+        assert_eq!(fills.len(), 1);
+        assert!(fills[0].shape.axis == Vec3::Y && fills[0].shape.start < 0.0, "{:?}", fills[0].shape);
     }
 
     #[test]
@@ -664,6 +778,16 @@ mod tests {
         std::fs::write(&broken, b"not a model").unwrap();
         assert!(ModelMeshes::load(&broken).is_err());
         assert!(ModelMeshes::load(&dir.join("missing.glb")).is_err());
+    }
+
+    #[test]
+    fn a_fill_strip_grows_from_its_start() {
+        let shape = FillShape { axis: Vec3::Y, start: -0.3 };
+        let half = shape.transform(0.5);
+        // A strip from -0.3 to 0.3, half full, reaches from -0.3 to 0.
+        assert!((half.transform_point(Vec3::new(0.0, -0.3, 0.0)).y + 0.3).abs() < 1e-6);
+        assert!(half.transform_point(Vec3::new(0.0, 0.3, 0.0)).y.abs() < 1e-6);
+        assert_eq!(shape.transform(1.0), Transform::IDENTITY);
     }
 
     #[test]

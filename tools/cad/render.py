@@ -17,7 +17,7 @@ import bpy
 from mathutils import Vector
 
 # Emission strength per lamp material.
-EMISSION = {"lamp.glow": 12.0, "lamp.nav_red": 8.0, "lamp.nav_green": 8.0, "lamp.lens": 6.0}
+EMISSION = {"lamp.glow": 12.0, "lamp.nav_red": 8.0, "lamp.nav_green": 8.0, "lamp.signal": 8.0, "lamp.lens": 6.0}
 
 
 def finish_materials():

@@ -1939,6 +1939,36 @@ fn respawn_ai_calls_a_transport_and_loads_it_over_the_tether() {
     assert_eq!(app.world().get::<Cargo>(ai).unwrap().units, 0);
 }
 
+/// With a heavy hold and no transport to be had (the beacon cooling down), a pilot empties
+/// its hold into a loose canister.
+#[test]
+fn ai_stashes_a_heavy_hold_in_a_canister_while_it_cannot_call() {
+    let mut app = small_arena_app();
+    let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
+    spawn_test_transport_in(&mut app, ai, Vec2::new(-20.0, 0.0), TransportState::Aborted { retry_tick: u64::MAX });
+    let canister = spawn_loose_canister(&mut app, Vec2::new(10.0, -12.0), 0.0);
+    app.update();
+    app.world_mut().get_mut::<Cargo>(ai).unwrap().units = 50;
+    run_until(&mut app, 64 * 20, |app| app.world().get::<Cargo>(ai).unwrap().units == 10);
+    let capacity = app.world().resource::<CanisterConfig>().capacity;
+    assert_eq!(app.world().get::<Canister>(canister).unwrap().units, capacity, "filled to the brim");
+    assert_eq!(app.world().get::<Cargo>(ai).unwrap().units, 10);
+}
+
+/// A pilot tows a loose canister near its loading transport there, whoever filled it.
+#[test]
+fn ai_tows_a_canister_near_its_transport_aboard() {
+    let mut app = small_arena_app();
+    let ai = spawn_test_ai(&mut app, Vec2::new(15.0, 5.0));
+    let state = TransportState::Loading { load: 0, departs_tick: u64::MAX };
+    let transport = spawn_test_transport_in(&mut app, ai, Vec2::ZERO, state);
+    let canister = spawn_loose_canister(&mut app, Vec2::new(14.0, -14.0), 12.0);
+    app.update();
+    run_until(&mut app, 64 * 30, |app| app.world().get_entity(canister).is_err());
+    assert!(app.world().get_entity(canister).is_err(), "the canister goes aboard: at {}", pos(&app, canister));
+    assert_eq!(app.world().get::<Transport>(transport).unwrap().state.load(), 12);
+}
+
 /// Respawn rules: a ship tethers its loading transport with the beam and its crystals move
 /// across; full, the transport leaves without it and banks them at the edge.
 #[test]
@@ -2224,6 +2254,8 @@ fn soak_ai_match() {
                 AiGoal::Search { .. } => "search",
                 AiGoal::CallTransport => "call transport",
                 AiGoal::Evacuate { .. } => "evacuate",
+                AiGoal::Stash { .. } => "stash",
+                AiGoal::Bank { .. } => "bank",
                 AiGoal::Collect { .. } => "collect",
                 AiGoal::Salvage { .. } => "salvage",
                 AiGoal::Mine { .. } => "mine",

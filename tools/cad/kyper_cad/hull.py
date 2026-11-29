@@ -261,10 +261,10 @@ def _longbow_plumbing():
     """Fuel lines along both sides of the spine, clamped, between module and block."""
     pieces = []
     for side in (-1, 1):
-        for z, color in ((-20, style.PEACH), (20, style.DARK)):
+        for z, material in ((-20, style.PEACH), (20, style.DARK)):
             x = side * (LB_SPINE_HALF + 10)
             line = [(x, LB_MODULE_REAR + 10, z), (x, LB_BLOCK_FRONT - 10, z)]
-            pieces += [paint(piece, color, "fuel_line") for piece in pipe_run(line, 6)]
+            pieces += [paint(piece, material, "fuel_line") for piece in pipe_run(line, 6)]
         for y in range(int(LB_BLOCK_FRONT) + 60, int(LB_MODULE_REAR), 140):
             clamp = Pos(side * (LB_SPINE_HALF + 6), y, 0) * Box(20, 16, 70)
             pieces.append(paint(clamp, style.PANEL, "clamp"))

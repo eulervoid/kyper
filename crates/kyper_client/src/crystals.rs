@@ -1,7 +1,8 @@
 //! Crystals as small faceted gems: irregular polygons, extruded and bevelled. Loose crystal
-//! pickups are single gems; surface crystals are clusters on the asteroid's outline that
-//! grow with the slot's amount.
+//! pickups are single gems, which streak as they speed up (when a ship draws them in);
+//! surface crystals are clusters on the asteroid's outline that grow with the slot's amount.
 
+use avian2d::prelude::LinearVelocity;
 use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, PrimitiveTopology},
@@ -17,6 +18,13 @@ const GEM_VARIANTS: usize = 8;
 const GEM_CORNERS: std::ops::RangeInclusive<usize> = 3..=6;
 /// Visual radius of a loose crystal pickup (its collider is larger, `PickupConfig::radius`).
 const PICKUP_GEM_RADIUS: f32 = 0.2;
+/// A loose gem trails a streak once it moves faster than this (m/s): a ship drawing it in
+/// speeds it up well past the speed crystals are knocked off at.
+const STREAK_MIN_SPEED: f32 = 5.0;
+/// The streak is as long as the gem travels in this long (s) beyond `STREAK_MIN_SPEED`...
+const STREAK_SECS: f32 = 0.08;
+/// ...and as wide as the gem.
+const STREAK_WIDTH: f32 = 2.0 * PICKUP_GEM_RADIUS;
 /// Size of a surface cluster when its slot is empty and when it is full.
 const CLUSTER_SIZE_EMPTY: f32 = 0.12;
 const CLUSTER_SIZE_FULL: f32 = 0.42;
@@ -33,7 +41,7 @@ const CLUSTER_GEMS: [(Vec2, f32, f32); 3] = [
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, create_crystal_assets)
         .add_observer(add_pickup_gem)
-        .add_systems(Update, sync_surface_crystals);
+        .add_systems(Update, (sync_surface_crystals, stretch_streaks));
 }
 
 #[derive(Resource)]
@@ -47,6 +55,10 @@ struct CrystalAssets {
     grown: Handle<StandardMaterial>,
     /// Less than a unit: dimmer, still growing.
     growing: Handle<StandardMaterial>,
+    /// Unit length behind its base, which sits at the origin across y; tapering to a point.
+    streak: Handle<Mesh>,
+    /// Added like light.
+    streak_glow: Handle<StandardMaterial>,
 }
 
 fn create_crystal_assets(
@@ -68,6 +80,14 @@ fn create_crystal_assets(
         pickup_gems,
         grown: glowing(LinearRgba::rgb(1.5, 5.0, 3.5)),
         growing: glowing(LinearRgba::rgb(0.3, 1.0, 0.7)),
+        streak: meshes.add(Triangle2d::new(Vec2::new(0.0, 0.5), Vec2::new(0.0, -0.5), Vec2::new(-1.0, 0.0))),
+        streak_glow: materials.add(StandardMaterial {
+            base_color: LinearRgba::rgb(0.25, 0.9, 0.6).into(),
+            unlit: true,
+            alpha_mode: AlphaMode::Add,
+            cull_mode: None,
+            ..default()
+        }),
     });
 }
 
@@ -89,9 +109,43 @@ fn add_pickup_gem(
                 Mesh3d(pick(&assets.pickup_gems, add.entity.to_bits())),
                 MeshMaterial3d(assets.grown.clone()),
             ));
+            commands.spawn((
+                Name::new("Crystal streak"),
+                CrystalStreak,
+                Mesh3d(assets.streak.clone()),
+                MeshMaterial3d(assets.streak_glow.clone()),
+                Transform::default(),
+                Visibility::Hidden,
+                ChildOf(add.entity),
+            ));
         }
         // Items and weapons get their look in `render`.
         Pickup::Item(_) | Pickup::Weapon(_) => {}
+    }
+}
+
+/// The streak behind a loose gem, a child of its pickup.
+#[derive(Component)]
+struct CrystalStreak;
+
+/// Points each streak back along its gem's velocity, longer the faster it goes; hidden
+/// while the gem drifts.
+fn stretch_streaks(
+    pickups: Query<(&LinearVelocity, &Transform), With<Pickup>>,
+    mut streaks: Query<(&ChildOf, &mut Transform, &mut Visibility), (With<CrystalStreak>, Without<Pickup>)>,
+) {
+    for (child_of, mut transform, mut visibility) in &mut streaks {
+        let Ok((velocity, pickup_transform)) = pickups.get(child_of.parent()) else { continue };
+        let speed = velocity.length();
+        if speed < STREAK_MIN_SPEED {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        }
+        visibility.set_if_neq(Visibility::Inherited);
+        // The gem spins; the streak keeps to the world's direction of travel.
+        transform.rotation = pickup_transform.rotation.inverse() * Quat::from_rotation_z(velocity.to_angle());
+        let length = (speed - STREAK_MIN_SPEED) * STREAK_SECS;
+        transform.scale = Vec3::new(length, STREAK_WIDTH, 1.0);
     }
 }
 

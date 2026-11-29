@@ -659,11 +659,13 @@ fn update_lost_contact_blips(
         shown.push((target.entity(), blip.ship, blip.lost_tick));
         let Ok((_, _, camera, camera_transform)) = views.get(target.entity()) else { continue };
         let camera_transform = GlobalTransform::from(*camera_transform);
-        let viewport_min = camera.logical_viewport_rect().map_or(Vec2::ZERO, |rect| rect.min);
+        let Some(viewport) = camera.logical_viewport_rect() else { continue };
         let project = |point: Vec2| {
-            camera.world_to_viewport(&camera_transform, point.extend(0.0)).ok().map(|screen| screen - viewport_min)
+            camera.world_to_viewport(&camera_transform, point.extend(0.0)).ok().map(|screen| screen - viewport.min)
         };
-        let Some(screen) = project(contact.position) else {
+        // Hidden outside its own view, so it can't show in the other half of a split screen.
+        let in_view = |screen: &Vec2| Rect::from_corners(Vec2::ZERO, viewport.size()).contains(*screen);
+        let Some(screen) = project(contact.position).filter(in_view) else {
             node.display = Display::None;
             continue;
         };

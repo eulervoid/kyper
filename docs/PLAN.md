@@ -106,10 +106,10 @@ Dev builds use Bevy's `dynamic_linking` feature.
 | Thrust direction | Left stick | WASD |
 | Aim (turret: gun, beam, headlight) | Right stick | Mouse position |
 | Fire gun | RT | Left mouse |
-| Fire / hold tractor beam | LT | Right mouse |
+| Fire / hold tractor beam (on a derelict: salvage) | LT | Right mouse |
 | Reel in / out | RB / LB | Mouse wheel or Q / E |
 | Brake (press to stop; thrust cancels) | Left stick click or East | Space |
-| Deploy extractor / salvage (hold, at a hatch) | South | F |
+| Deploy extractor | South | F |
 | Call evac transport (hold) | West | X |
 | Use shield charge | D-pad up | 1 |
 | Use repair kit | D-pad down | 2 |
@@ -171,11 +171,12 @@ Implemented in `kyper_sim/src/beam.rs`. Any body with a `TractorBeam` can hold o
 - **Rope model:** a one-sided spring (it only pulls) between the ship and the exact hit point on the target. It is not an Avian joint:
   - Equal and opposite forces act on the two bodies, so the mass behaviour comes from momentum. Small rocks get yanked in; the ship swings around big ones.
   - Stiffness uses the pair's reduced mass, so the rope feels equally firm for any pairing.
-  - The force is capped at `max_force`. Under more load the rope stretches, and past `break_stretch` it **snaps**.
+  - The force is capped per holder: 400 N for a ship (`ship_max_force`), 150 N for grapplers and scavengers (`drone_max_force`). Under more load the rope stretches, and past `break_stretch` it **snaps**.
+- **Towing boost:** while a ship's beam pulls a load, its engines push harder against the rope: by `ShipConfig::towing_boost` (0.75) times the rope's pull. Only thrust pointing away from the anchor counts, and the boost pushes straight away from it, so it moves the load but can't spin the ship up around an anchor into a slingshot. Against a heavy load thrust tends to 60 / (1 − 0.75) = 240 N. The boost fades out linearly with the ship's speed and is gone at 20 m/s (`towing_boost_top_speed`): heavy loads get going sooner, but nothing speeds up faster than on thrust alone above that. Free flight is unchanged. A ship dragged by a grappler isn't holding the beam, so it gets no boost there.
   - All state lives in one plain component (`TractorBeam`), which makes it easy to replicate and predict.
 - **Reel in/out:** changes the rope length (`reel_speed`, clamped to `min_length` and `range`).
 - **Breaks when:** the button is released, the line of sight is blocked by another body, the rope is overstretched, the target is destroyed, or the ship dies. After a snap, the button must be released before the beam can fire again.
-- **Throwing:** a towed body and one released less than `throw_credit_ticks` (3 s) ago carry `ThrownBy`, so its impacts (§3.3) are credited to the holder that threw it (a ship, or a grappler for the ship it drags), for scoring kills by hurled rocks. Heavy rocks are slow to get going (the ship's thrust moves rock and ship together): a 40 kg rock takes about 9 s of towing to reach 13 m/s, an 18 kg one reaches 20 m/s in 7 s.
+- **Throwing:** a towed body and one released less than `throw_credit_ticks` (3 s) ago carry `ThrownBy`, so its impacts (§3.3) are credited to the holder that threw it (a ship, or a grappler for the ship it drags), for scoring kills by hurled rocks. Heavy rocks are slow to get going (the ship's thrust moves rock and ship together): with the towing boost, a 40 kg rock takes about 5 s of towing to reach 13 m/s (9 s on thrust alone), and an 18 kg one reaches 20 m/s in 4.7 s (7 s). A wreck (676 kg) gets 0.3 m/s² (0.09), a satellite 15.5 m/s² (12). `cargo test --workspace towing_speeds -- --ignored --nocapture` prints these.
 - The beam is visible, so using it gives away your position (see §7).
 
 ---
@@ -259,14 +260,15 @@ Things that belong to nobody and threaten every ship. They are physics bodies th
 ### 6.7 Salvage
 Implemented in `kyper_sim/src/salvage.rs` (client: `kyper_client/src/salvage.rs`). Old **derelicts** drift through the field: 5 **wrecks** and 10 **satellites** per match, placed when it starts, clear of rocks, the spawn area and the hazards. They don't come back once looted.
 
-- **Wreck:** a large hull (about 11 × 4 m, about 650 kg), so a ship can only just tow it. It has 3–4 hatches (salvage spots) at fixed places on its flanks. **Satellite:** small and light, easy to tow (into a shadow before salvaging, say), with one hatch.
+- **Wreck:** a large hull (about 11 × 4 m, about 650 kg), so a ship can only just tow it. It has 3–4 hatches (salvage spots) at fixed places on its flanks. **Satellite:** small and light, easy to tow (into a shadow while salvaging, say), with one hatch.
 - Both are `Occluder`s: they block light, sight and blasts and cast star shadows. They can't be destroyed. Like asteroids, they are always visible.
-- **Salvaging:** hold deploy within 3 m of a sealed hatch. Next to one, the button salvages instead of deploying a canister. It takes 2 s on a wreck and 1.5 s on a satellite. The ship must stay in range and slower than 2 m/s relative to the hatch. Leaving, speeding up or releasing cancels, and progress starts over. Holding on after a hatch opens moves on to the next one in range. The ship is exposed while salvaging (§7.3). State: `Salvage::Idle` / `Salvage::Working { body, spot, done_tick }` on the ship.
+- **Salvaging** goes over the tractor beam (§5): while a ship's beam holds a derelict, its sealed hatches open one after the other, nearest to the beam's anchor first. Each takes 3 s on a wreck and 2 s on a satellite. There is no button besides the beam and no speed limit, so a ship can tow a derelict while it empties; the beam's range and line of sight are the only limits. Releasing the beam, a snap or a blocked line of sight stops it, and the hatch in progress starts over. If two ships hold the same derelict, each works its own hatch: a hatch another ship is working on is left to it. The ship is exposed while salvaging (§7.3), on top of the beam. State: `Salvage::Idle` / `Salvage::Working { body, spot, done_tick }` on the ship.
+- **Collecting:** an opened hatch's contents go straight into the beam holder's hold: crystals into the cargo, items into the inventory, a weapon in place of the standard cannon. Whatever doesn't fit drifts out of the hatch as pickups anyone can grab.
 - **Loot** is rolled when the match starts and stays hidden: it lives in `DerelictLoot`, which only the server has, so clients can't see into a sealed hatch. A wreck hatch holds a shield charge (36%), a repair kit (22%), 3–8 crystals (27%), a charge cannon (10%, §4) or nothing (5%). A satellite holds a shield charge or a repair kit. The odds are in `SalvageConfig`.
 - **Opening** a hatch spends it (`SpotState::Spent`), and its contents drift out towards the ship as ordinary pickups, so anyone close can grab them.
-- **Netcode:** `Derelict` (kind and spot states) and `Salvage` are replicated and predicted; clients rebuild the body from the kind. Only the server spills loot.
-- Client: placeholder extruded hulls. Sealed hatches blink green and spent ones go dark. A ring around the hatch fills while salvaging, and the HUD prompts "HOLD A TO SALVAGE" (F on keyboard).
-- AI ships salvage nearby hatches (§8).
+- **Netcode:** `Derelict` (kind and spot states) and `Salvage` are replicated and predicted; clients rebuild the body from the kind. Only the server fills holds and spills loot.
+- Client: placeholder extruded hulls. Sealed hatches blink green and spent ones go dark. A ring around the hatch being worked fills while salvaging. While the turret points the idle beam at a derelict with sealed hatches, the HUD prompts "HOLD LT TO SALVAGE" (right mouse on keyboard), then "SALVAGING". What a hatch puts into a ship's hold travels as a glowing mote in its kind's colour from the hatch along the beam into the ship.
+- AI ships salvage nearby derelicts with the beam (§8).
 - Not yet: glTF models.
 
 ---
@@ -341,14 +343,14 @@ Sound is the other half of stealth: a ship hiding in a shadow can't be seen, but
   3. Search for the enemy it was engaging once it has lost sight of it (`AiGoal::Search`): fly to where it expects the enemy (§7.3, lost contacts) at 7 m/s, half the cruise speed, with the lights on, sweeping the headlight ±0.7 rad across the course on the way and all around once there. Give up after 4 s (`search_ticks`). Seeing the enemy within 30 m again re-engages it (goal 2). A noise it heard since it last thought and whose source it can't see (§7.5) starts the same search where the noise was made, or redirects one, though a fresh lost contact comes first. So firing, hard thrust or the beam from a shadow behind a rock draws bots in, and going quiet matters against them too. The lights make a searching bot easy to spot and give away that it is looking: slip away, or wait in the dark and ambush it.
   4. Evacuate once the hold is 60% full: call a transport if none is out, then wait beside its lane at the beacon (out of the warp's way, within docking range) and dock. During the cooldown after a blocked lane, carry on with the goals below and call again afterwards.
   5. Collect pickups within 40 m.
-  6. Salvage the nearest sealed hatch within 40 m (§6.7) while no enemy is in sight: hold still 1.5 m off the hatch, relative to the drifting hull, and hold deploy. The loot drifts out and goal 5 collects it.
+  6. Salvage the nearest derelict with sealed hatches within 40 m (§6.7) while no enemy is in sight: keep 6 m off its hull on the near side, relative to the drifting hull, and hold the beam on the nearest sealed hatch. If the beam catches something else (a rock in the way), let go and fire again. Once the beam is on, keep at it, ahead of searching, evacuating and collecting, until the derelict is empty or an enemy is in sight.
   7. Mine: hover off the nearest crystal-bearing rock and shoot crystals off.
   8. Wander.
 - Steering is seek with arrival plus raycast avoidance of rocks. On top of that, bots keep out of the trigger radius of the mines they see, plus a 2.5 m margin (`AiConfig::mine_margin`): they steer sideways when their course passes too close and thrust straight away when inside.
 - Items (§3.4): a shield charge as soon as the shield breaks, a repair kit once the hull drops below 70% (`AiConfig::repair_below`). Bots use items and salvage by the same rules and input as players, so both expose them.
 - The lobby roster fills the match's ships (4 by default) with AI for every slot no local player took, so one player faces 3 AI ships (`MatchSettings::ai_count`).
 - `cargo test --release --workspace soak_ai_match -- --ignored --nocapture` runs 4 AI ships for 3 simulated minutes and prints what they did. With hazards, salvage and the AI handicaps (2026-11-28): about 200 crystals banked, about 1.1 ms per tick in release. With searching AI ships and hazards (2026-11-29): 184 crystals banked (225 on the commit before, on the same machine; the runs diverge, so this is noise), 1.6 ms per tick on a busy machine (1.9 before). No AI ship searched in that run: in the open the star lights everyone, so fights end by distance, not by losing sight. With noise (2026-11-29): 165 crystals banked, 1.8 ms per tick; bots now spend about 8 % of their time searching (3874 of 46 080 pilot-ticks, none before), so the searches come from what they hear, and they take time from mining; the runs diverge, so the gap in crystals is within the noise between runs.
-- Not yet: fleeing when damaged, intercepting other transports, stealing or deploying canisters, using the beam, using the lights other than to search.
+- Not yet: fleeing when damaged, intercepting other transports, stealing or deploying canisters, using the beam other than to salvage, using the lights other than to search.
 
 ---
 

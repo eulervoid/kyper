@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::health::{Destroyed, Health, Shield};
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::rng::SimRng;
-use crate::beam::TractorBeam;
+use crate::beam::{BeamConfig, TractorBeam};
 use crate::transport::{BeaconCharge, Banked};
 use crate::light::{Exposure, Observable, Sight};
 use crate::canister::CanisterDeployer;
@@ -107,6 +107,15 @@ impl ShipInactive {
 pub struct ShipConfig {
     /// Thrust force at full stick (N).
     pub thrust_force: f32,
+    /// While the beam pulls a load, the engines push this much harder against the rope, as
+    /// a share of its pull (below 1). Only thrust away from the anchor counts, and the boost
+    /// pushes straight away from it, so it moves the load but can't spin the ship up around
+    /// it. Against a load much heavier than the ship, thrust grows to about
+    /// `thrust_force / (1 - towing_boost)`.
+    pub towing_boost: f32,
+    /// The boost fades out as the ship speeds up and is gone at this speed (m/s): it gets
+    /// heavy loads going, but hurled rocks reach no higher speeds than before.
+    pub towing_boost_top_speed: f32,
     /// Ship density (kg/m²); with the hull area this gives the mass.
     pub density: f32,
     pub linear_damping: f32,
@@ -129,6 +138,8 @@ impl Default for ShipConfig {
     fn default() -> Self {
         Self {
             thrust_force: 60.0,
+            towing_boost: TOWING_BOOST,
+            towing_boost_top_speed: 20.0,
             // The mass of the first, smaller hull (2.4 kg), which the handling is tuned to.
             density: 0.574,
             linear_damping: 0.05,
@@ -240,20 +251,39 @@ fn apply_damping_config(
     }
 }
 
+/// See [`ShipConfig::towing_boost`].
+const TOWING_BOOST: f32 = 0.75;
+
 /// Below this speed (m/s) a ship counts as stopped, which releases the brake.
 const STOPPED_SPEED: f32 = 1e-3;
 
 pub(crate) fn fly_ships(
     config: Res<ShipConfig>,
+    beam_config: Res<BeamConfig>,
     time: Res<Time>,
-    mut ships: Query<(&ShipInput, &mut Propulsion, &mut Brake, Forces), (With<Ship>, Without<ShipInactive>)>,
+    mut ships: Query<
+        (&ShipInput, &TractorBeam, &mut Propulsion, &mut Brake, Forces),
+        (With<Ship>, Without<ShipInactive>),
+    >,
+    targets: Query<(&Position, &Rotation)>,
 ) {
     let dt = time.delta_secs().max(1e-6);
 
-    for (input, mut propulsion, mut brake, mut forces) in &mut ships {
+    for (input, beam, mut propulsion, mut brake, mut forces) in &mut ships {
         // Thrust: omnidirectional (twin-stick), in world space.
         if input.thrust != Vec2::ZERO {
             forces.apply_force(input.thrust * config.thrust_force);
+        }
+        // Towing: the engines push harder against the rope's pull from the last tick.
+        if let TractorBeam::Attached { target, local_anchor, tension, .. } = *beam
+            && let Ok((target_position, target_rotation)) = targets.get(target)
+        {
+            let anchor = target_position.0 + *target_rotation * local_anchor;
+            let away = (forces.position() - anchor).normalize_or_zero();
+            let pulling = input.thrust.dot(away).max(0.0);
+            let pull = tension * beam_config.ship_max_force;
+            let fade = (1.0 - forces.linear_velocity().length() / config.towing_boost_top_speed.max(1e-3)).max(0.0);
+            forces.apply_force(away * config.towing_boost * fade * pull * pulling);
         }
 
         // Turn the hull towards the thrust input with a PD controller on angular

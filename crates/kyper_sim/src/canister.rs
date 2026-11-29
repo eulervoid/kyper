@@ -3,8 +3,7 @@
 //! A ship deploys a canister onto the asteroid in front of it. The canister is welded on
 //! ([`crate::weld`]) and slowly fills from the asteroid's crystal reserve. Anyone can tow it
 //! away with the tractor beam: once the pull exceeds the weld strength the joint snaps
-//! and extraction stops. Shooting a canister open spills its contents. Next to a sealed
-//! salvage hatch the deploy button salvages instead (see [`crate::salvage`]).
+//! and extraction stops. Shooting a canister open spills its contents.
 
 use avian2d::prelude::*;
 use bevy::{ecs::entity::MapEntities, prelude::*};
@@ -17,7 +16,6 @@ use crate::pickup::PickupConfig;
 use crate::health::{Destroyed, Health};
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::rng::SimRng;
-use crate::salvage::{Derelict, SalvageConfig, sealed_spot_in_range};
 use crate::ship::{Ship, ShipInactive};
 use crate::weld::{Weld, WeldJoint, Welded};
 use crate::{SimSet, SimTick, is_authoritative};
@@ -109,7 +107,7 @@ pub(crate) fn plugin(app: &mut App) {
             (
                 deploy_canisters
                     .in_set(SimSet::Control)
-                    .after(crate::salvage::spill_salvaged_loot)
+                    .after(crate::item::use_items)
                     .run_if(is_authoritative),
                 burst_destroyed_canisters
                     .in_set(SimSet::Destruction)
@@ -142,15 +140,9 @@ pub(crate) fn deploy_canisters(
         (With<Ship>, Without<ShipInactive>),
     >,
     asteroids: Query<(&Position, &Rotation), With<Asteroid>>,
-    salvage_config: Res<SalvageConfig>,
-    derelicts: Query<(Entity, &Derelict, &Position, &Rotation)>,
 ) {
     for (ship, input, previous, position, rotation, mut deployer) in &mut ships {
         if !input.deploy || previous.0.deploy || tick.0 < deployer.next_deploy_tick {
-            continue;
-        }
-        // Next to a sealed hatch the button salvages instead.
-        if sealed_spot_in_range(derelicts.iter(), position.0, salvage_config.range).is_some() {
             continue;
         }
         let forward = Dir2::new_unchecked(*rotation * Vec2::Y);

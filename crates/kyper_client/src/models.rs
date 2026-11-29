@@ -2,9 +2,10 @@
 //! player ship and its turret, the sentry, the derelicts and the evac transport.
 //!
 //! Each model is merged into one vertex-coloured body mesh, lit like everything else, a
-//! team-paint mesh the caller colours (the ship's player colour), and a mesh per lamp
-//! that glows in its material colour. Team paint and lamps are told apart by their
-//! material name, a contract with `tools/cad/kyper_cad/style.py`. Navigation lamps blink.
+//! team-paint mesh the caller colours (the ship's player colour), a mesh per lamp that
+//! glows in its material colour, and a fill strip per cargo pod that glows and grows as
+//! the ship's hold fills. They are told apart by their material name, a contract with
+//! `tools/cad/kyper_cad/style.py`. Navigation lamps blink.
 //!
 //! A model that fails to load is logged and left undrawn.
 
@@ -20,7 +21,7 @@ use kyper_sim::prelude::*;
 use crate::lighting::{LightFieldTextures, LitMaterial, StarShadow};
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<Models>().add_systems(Update, blink_lamps);
+    app.init_resource::<Models>().add_systems(Update, (blink_lamps, fill_cargo_pods));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,6 +109,8 @@ enum Surface {
     /// Repainted by the caller, in the player's colour.
     Team,
     Lamp(Lamp),
+    /// The fill strip in a cargo pod's window; pods fill in this order.
+    CargoFill(usize),
 }
 
 impl Surface {
@@ -120,7 +123,11 @@ impl Surface {
             Some("lamp.lens") => Surface::Lamp(Lamp::Lens),
             Some("lamp.nav_red") => Surface::Lamp(Lamp::NavRed),
             Some("lamp.nav_green") => Surface::Lamp(Lamp::NavGreen),
-            _ => Surface::Paint,
+            Some(name) => match name.strip_prefix("cargo.").and_then(|index| index.parse().ok()) {
+                Some(index) => Surface::CargoFill(index),
+                None => Surface::Paint,
+            },
+            None => Surface::Paint,
         }
     }
 }
@@ -164,12 +171,35 @@ impl Blink {
 #[derive(Component)]
 pub struct ModelLamp;
 
+/// How bright a full cargo pod's fill glows, in multiples of its colour.
+const CARGO_FILL_BRIGHTNESS: f32 = 2.5;
+
+/// A cargo pod's fill strip on a spawned ship: shown as long as the share of the hold its
+/// pod holds, growing outwards from the ship along X.
+#[derive(Component)]
+struct CargoFill {
+    /// The pods fill in order: this one once the ones before it are full.
+    index: usize,
+    /// Out of this many pods.
+    pods: usize,
+    /// Where (ship X, m) the strip starts, at the inboard end of the pod.
+    inboard_x: f32,
+}
+
 /// A model as the GPU gets it.
 struct ModelAssets {
     body: Handle<Mesh>,
     body_material: Handle<LitMaterial>,
     team_paint: Option<Handle<Mesh>>,
     lamps: Vec<LampAssets>,
+    /// In fill order.
+    cargo_fills: Vec<CargoFillAssets>,
+}
+
+struct CargoFillAssets {
+    mesh: Handle<Mesh>,
+    material: Handle<LitMaterial>,
+    inboard_x: f32,
 }
 
 struct LampAssets {
@@ -190,6 +220,15 @@ impl ModelAssets {
         }
         for lamp in &self.lamps {
             entity.with_child((ModelLamp, Mesh3d(lamp.mesh.clone()), MeshMaterial3d(lamp.material.clone())));
+        }
+        let pods = self.cargo_fills.len();
+        for (index, fill) in self.cargo_fills.iter().enumerate() {
+            entity.with_child((
+                CargoFill { index, pods, inboard_x: fill.inboard_x },
+                Mesh3d(fill.mesh.clone()),
+                MeshMaterial3d(fill.material.clone()),
+                Visibility::Hidden,
+            ));
         }
     }
 }
@@ -231,6 +270,8 @@ impl FromWorld for Models {
             let body = mesh_assets.add(meshes.body);
             let team_paint = meshes.team_paint.map(|mesh| mesh_assets.add(mesh));
             let lamp_meshes: Vec<_> = meshes.lamps.into_iter().map(|lamp| (lamp.lamp, lamp.color, mesh_assets.add(lamp.mesh))).collect();
+            let fill_meshes: Vec<_> =
+                meshes.cargo_fills.into_iter().map(|fill| (fill.color, fill.inboard_x, mesh_assets.add(fill.mesh))).collect();
             let mut materials = world.resource_mut::<Assets<LitMaterial>>();
             let body_material = materials.add(LitMaterial::new(&textures, Color::WHITE, LinearRgba::BLACK, star_shadow));
             let lamps = lamp_meshes
@@ -241,7 +282,15 @@ impl FromWorld for Models {
                     LampAssets { mesh, material, color, blink }
                 })
                 .collect();
-            Some(ModelAssets { body, body_material, team_paint, lamps })
+            let cargo_fills = fill_meshes
+                .into_iter()
+                .map(|(color, inboard_x, mesh)| CargoFillAssets {
+                    mesh,
+                    material: materials.add(LitMaterial::new(&textures, Color::BLACK, color * CARGO_FILL_BRIGHTNESS, star_shadow)),
+                    inboard_x,
+                })
+                .collect();
+            Some(ModelAssets { body, body_material, team_paint, lamps, cargo_fills })
         }))
     }
 }
@@ -261,12 +310,35 @@ fn blink_lamps(time: Res<Time>, models: Res<Models>, mut materials: ResMut<Asset
     }
 }
 
+/// Grows each cargo pod's fill strip with the share of its ship's hold that pod holds.
+fn fill_cargo_pods(mut fills: Query<(&CargoFill, &ChildOf, &mut Transform, &mut Visibility)>, ships: Query<&Cargo>) {
+    for (fill, parent, mut transform, mut visibility) in &mut fills {
+        let Ok(cargo) = ships.get(parent.parent()) else { continue };
+        let per_pod = cargo.capacity.max(1) as f32 / fill.pods.max(1) as f32;
+        let share = (cargo.units as f32 / per_pod - fill.index as f32).clamp(0.0, 1.0);
+        // Scaled along X about the inboard end.
+        let scaled = Transform::from_xyz(fill.inboard_x * (1.0 - share), 0.0, 0.0).with_scale(Vec3::new(share, 1.0, 1.0));
+        transform.set_if_neq(scaled);
+        visibility.set_if_neq(if share > 0.0 { Visibility::Inherited } else { Visibility::Hidden });
+    }
+}
+
 /// A model's meshes before upload, in the game's frame: Z up, metres.
 struct ModelMeshes {
     /// Everything painted in its own colour, coloured per vertex.
     body: Mesh,
     team_paint: Option<Mesh>,
     lamps: Vec<LampMesh>,
+    /// In fill order.
+    cargo_fills: Vec<CargoFillMesh>,
+}
+
+struct CargoFillMesh {
+    /// The material colour (linear), which the fill glows in.
+    color: LinearRgba,
+    /// The end of the strip nearest the ship's centre line (X, m).
+    inboard_x: f32,
+    mesh: Mesh,
 }
 
 struct LampMesh {
@@ -303,6 +375,7 @@ impl ModelMeshes {
         let mut body = MeshBuilder::default();
         let mut team_paint: Option<MeshBuilder> = None;
         let mut lamps: Vec<(Lamp, LinearRgba, MeshBuilder)> = Vec::new();
+        let mut cargo_fills: Vec<(usize, LinearRgba, MeshBuilder)> = Vec::new();
 
         let y_up_to_z_up = Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
         let roots = document.default_scene().or_else(|| document.scenes().next()).into_iter().flat_map(|scene| scene.nodes());
@@ -336,6 +409,13 @@ impl ModelMeshes {
                             &mut lamps.last_mut().unwrap().2
                         }
                     },
+                    Surface::CargoFill(index) => match cargo_fills.iter().position(|(existing, _, _)| *existing == index) {
+                        Some(position) => &mut cargo_fills[position].2,
+                        None => {
+                            cargo_fills.push((index, color, MeshBuilder::default()));
+                            &mut cargo_fills.last_mut().unwrap().2
+                        }
+                    },
                 };
                 let base = builder.positions.len() as u32;
                 builder.positions.extend(positions.map(|p| transform.transform_point3(Vec3::from_array(p)).to_array()));
@@ -352,10 +432,21 @@ impl ModelMeshes {
             }
         }
 
+        cargo_fills.sort_by_key(|(index, ..)| *index);
+        let cargo_fills = cargo_fills
+            .into_iter()
+            .map(|(_, color, builder)| {
+                let xs = builder.positions.iter().map(|position| position[0]);
+                let (min_x, max_x) = xs.fold((f32::MAX, f32::MIN), |(min, max), x| (min.min(x), max.max(x)));
+                let inboard_x = if min_x.abs() < max_x.abs() { min_x } else { max_x };
+                CargoFillMesh { color, inboard_x, mesh: builder.build(false) }
+            })
+            .collect();
         Ok(Self {
             body: body.build(true),
             team_paint: team_paint.map(|builder| builder.build(false)),
             lamps: lamps.into_iter().map(|(lamp, color, builder)| LampMesh { lamp, color, mesh: builder.build(false) }).collect(),
+            cargo_fills,
         })
     }
 }
@@ -424,6 +515,13 @@ mod tests {
         for model in Model::ALL {
             let painted = matches!(model, Model::Ship | Model::ShipTurret);
             assert_eq!(load(model).team_paint.is_some(), painted, "{model:?}");
+        }
+        // Six pods, filling front to back a pair at a time, each strip starting inboard.
+        let fills = load(Model::Ship).cargo_fills;
+        assert_eq!(fills.len(), 6);
+        for pair in fills.chunks(2) {
+            assert!(pair[0].inboard_x < 0.0 && pair[1].inboard_x > 0.0, "left then right");
+            assert!((pair[0].inboard_x + pair[1].inboard_x).abs() < 1e-3, "mirrored");
         }
     }
 

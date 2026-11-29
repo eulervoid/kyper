@@ -45,6 +45,9 @@ pub struct CrystalConfig {
     pub units_per_pickup: u32,
     /// Default cargo capacity of a ship (units).
     pub cargo_capacity: u32,
+    /// Mass (kg) of one unit of crystal in a ship's hold: a full hold is a heavier,
+    /// slower ship.
+    pub unit_mass: f32,
 }
 
 impl Default for CrystalConfig {
@@ -59,7 +62,9 @@ impl Default for CrystalConfig {
             knock_radius: 1.2,
             knock_speed: 3.0,
             units_per_pickup: 5,
-            cargo_capacity: 30,
+            cargo_capacity: 60,
+            // A full hold (60 units) adds about 80% to an empty ship's 2.4 kg.
+            unit_mass: 0.032,
         }
     }
 }

@@ -1,7 +1,8 @@
 """The player ship and its turret.
 
 A working spacecraft rather than a fighter: a flat-fronted command module with small
-windows, a boxy service module carrying the turret, radiator panels along its flanks,
+windows, a boxy service module carrying the turret, cargo pods along its flanks (three a
+side, each with a window the client fills with crystal glow as the hold fills),
 short truss outriggers ending in thruster pods, and spherical tanks either side of a
 compact engine section with twin main engines. The team paint (repainted by the client in
 each player's colour) is a restrained livery: stripes and pod caps.
@@ -15,7 +16,7 @@ is built to read from above: a housing that tapers forward and a broad rail-gun 
 team paint (the client uses a light tint of the player's colour there).
 """
 
-from build123d import Axis, Box, Compound, Cone, Cylinder, Location, Plane, Polygon, Pos, Sphere, Vector, chamfer, extrude
+from build123d import Axis, Box, Compound, Cone, Cylinder, Location, Plane, Polygon, Pos, Sphere, Vector, chamfer, extrude, fillet
 
 from . import parts, style
 from .common import MIN_Z, beacon, paint, place, ring, rod, rounded_box
@@ -89,15 +90,34 @@ def _service_module():
         pieces.append(paint(Pos(side * 425, 0, SERVICE_TOP - 6) * Box(40, 900, 10, align=MIN_Z), style.TEAM, "livery"))
     # Turret ring.
     pieces.append(paint(Pos(0, 0, SERVICE_TOP) * Cylinder(250, TURRET_SEAT - SERVICE_TOP, align=MIN_Z), style.DARK, "turret_ring"))
-    # Radiator panels along both flanks, ribbed.
-    for side in (-1, 1):
-        x0, x1 = side * 455, side * 880
-        panel = Pos((x0 + x1) / 2, -40, -10) * Box(abs(x1 - x0), 520, 24, align=MIN_Z)
-        pieces.append(paint(panel, style.PANEL, "radiator"))
-        for i in range(6):
-            rib_x = x0 + side * (40 + i * 70)
-            pieces.append(paint(Pos(rib_x, -40, 14) * Box(14, 500, 14, align=MIN_Z), style.DARK, "radiator_rib"))
-        pieces.append(paint(Pos(x1, -40, -15) * Box(24, 540, 40, align=MIN_Z), style.HULL, "radiator_edge"))
+    pieces += _cargo_pods()
+    return pieces
+
+
+def _cargo_pods():
+    """Three pods a side, lying outboard from the service module. Each has a dark window
+    along its top with a fill strip (`cargo.<n>`) in it, which the client grows from the
+    inboard end as the pod fills. They fill front to back, a pair at a time."""
+    pieces = []
+    radius, inner, outer = 75, 470, 870
+    axis_z = 60
+    for row, y in enumerate((130, -40, -210)):
+        for side_index, side in enumerate((-1, 1)):
+            center_x = side * (inner + outer) / 2
+            pod = Pos(center_x, y, axis_z) * Cylinder(radius, outer - inner, rotation=(0, 90, 0))
+            pod = fillet(pod.edges(), radius * 0.45)
+            pieces.append(paint(pod, style.HULL, "cargo_pod"))
+            for x in (inner + 60, outer - 60):
+                band = Pos(side * x, y, axis_z) * Cylinder(radius + 4, 18, rotation=(0, 90, 0))
+                pieces.append(paint(band, style.DARK, "cargo_band"))
+            # The window, and the fill strip lying in it.
+            window_length = outer - inner - 170
+            top = axis_z + radius
+            pieces.append(paint(Pos(center_x, y, top - 12) * Box(window_length + 20, 56, 16, align=MIN_Z), style.GLASS, "cargo_window"))
+            fill = Pos(center_x, y, top - 4) * Box(window_length, 38, 10, align=MIN_Z)
+            pieces.append(paint(fill, style.CARGO[row * 2 + side_index], f"cargo_fill_{row * 2 + side_index}"))
+            # Strapped to the service module's side.
+            pieces.append(paint(Pos(side * (inner - 20), y, axis_z - 30) * Box(50, 90, 60), style.DARK, "cargo_mount"))
     return pieces
 
 

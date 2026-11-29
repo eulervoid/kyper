@@ -9,7 +9,7 @@ use crate::beam::{BeamConfig, TractorBeam};
 use crate::transport::{BeaconCharge, Banked};
 use crate::light::{Exposure, Observable, Sight};
 use crate::canister::CanisterDeployer;
-use crate::crystal::Cargo;
+use crate::crystal::{Cargo, CrystalConfig};
 use crate::item::{Inventory, ItemUse};
 use crate::salvage::Salvage;
 use crate::weapon::Weapons;
@@ -116,7 +116,8 @@ pub struct ShipConfig {
     /// The boost fades out as the ship speeds up and is gone at this speed (m/s): it gets
     /// heavy loads going, but hurled rocks reach no higher speeds than before.
     pub towing_boost_top_speed: f32,
-    /// Ship density (kg/m²); with the hull area this gives the mass.
+    /// Ship density (kg/m²); with the hull area this gives the mass of an empty ship. What
+    /// it carries adds to that ([`CrystalConfig::unit_mass`]).
     pub density: f32,
     pub linear_damping: f32,
     pub angular_damping: f32,
@@ -124,7 +125,8 @@ pub struct ShipConfig {
     pub turn_stiffness: f32,
     pub turn_damping: f32,
     pub max_angular_accel: f32,
-    /// Braking deceleration (m/s²), applied against the current velocity.
+    /// Braking deceleration (m/s²) of an empty ship, applied against the current velocity.
+    /// The brake is a force, so a loaded ship brakes more slowly.
     pub brake_accel: f32,
     /// Thrust input (stick fraction) above which thrust cancels the brake.
     pub brake_cancel_thrust: f32,
@@ -157,6 +159,11 @@ impl Default for ShipConfig {
 }
 
 impl ShipConfig {
+    /// Mass (kg) of a ship with an empty hold.
+    pub fn empty_mass(&self) -> f32 {
+        crate::geometry::polygon_area(&crate::geometry::convex_hull(&SHIP_HULL)) * self.density
+    }
+
     /// When a ship whose run ends at `tick` comes back, if it does.
     pub fn respawn_tick(&self, tick: u64, death_rule: DeathRule) -> Option<u64> {
         match death_rule {
@@ -191,7 +198,7 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<ShipConfig>()
         .add_systems(
             FixedUpdate,
-            (apply_damping_config, fly_ships, turn_turrets).chain().in_set(SimSet::Control),
+            (apply_damping_config, weigh_holds, fly_ships, turn_turrets).chain().in_set(SimSet::Control),
         )
         .add_systems(
             FixedUpdate,
@@ -230,24 +237,32 @@ pub fn ship_physics(config: &ShipConfig) -> impl Bundle + use<> {
     (
         RigidBody::Dynamic,
         Collider::convex_hull(&SHIP_HULL).expect("the ship hull is a valid polygon"),
+        // The density still sets the collider's rotational inertia; `Mass` overrides its
+        // mass, and `weigh_holds` adds the cargo to it.
         ColliderDensity(config.density),
+        Mass(config.empty_mass()),
         LinearDamping(config.linear_damping),
         AngularDamping(config.angular_damping),
         SleepingDisabled,
     )
 }
 
-fn apply_damping_config(
-    config: Res<ShipConfig>,
-    mut ships: Query<(&mut LinearDamping, &mut AngularDamping, &mut ColliderDensity), With<Ship>>,
-) {
+fn apply_damping_config(config: Res<ShipConfig>, mut ships: Query<(&mut LinearDamping, &mut AngularDamping), With<Ship>>) {
     if !config.is_changed() {
         return;
     }
-    for (mut lin, mut ang, mut density) in &mut ships {
+    for (mut lin, mut ang) in &mut ships {
         lin.0 = config.linear_damping;
         ang.0 = config.angular_damping;
-        density.0 = config.density;
+    }
+}
+
+/// A ship weighs its hull plus its cargo. Set every tick from the hold, so a rollback that
+/// restores the hold restores the mass with it.
+fn weigh_holds(config: Res<ShipConfig>, crystals: Res<CrystalConfig>, mut ships: Query<(&Cargo, &mut Mass), With<Ship>>) {
+    let empty = config.empty_mass();
+    for (cargo, mut mass) in &mut ships {
+        mass.set_if_neq(Mass(empty + cargo.units as f32 * crystals.unit_mass));
     }
 }
 
@@ -262,14 +277,15 @@ pub(crate) fn fly_ships(
     beam_config: Res<BeamConfig>,
     time: Res<Time>,
     mut ships: Query<
-        (&ShipInput, &TractorBeam, &mut Propulsion, &mut Brake, Forces),
+        (&ShipInput, &TractorBeam, &Mass, &mut Propulsion, &mut Brake, Forces),
         (With<Ship>, Without<ShipInactive>),
     >,
     targets: Query<(&Position, &Rotation)>,
 ) {
     let dt = time.delta_secs().max(1e-6);
+    let empty_mass = config.empty_mass();
 
-    for (input, beam, mut propulsion, mut brake, mut forces) in &mut ships {
+    for (input, beam, mass, mut propulsion, mut brake, mut forces) in &mut ships {
         // Thrust: omnidirectional (twin-stick), in world space.
         if input.thrust != Vec2::ZERO {
             forces.apply_force(input.thrust * config.thrust_force);
@@ -310,18 +326,20 @@ pub(crate) fn fly_ships(
         let engaged = (input.brake || *brake == Brake::Engaged) && moving && !thrusting;
         brake.set_if_neq(if engaged { Brake::Engaged } else { Brake::Released });
         let mut brake_accel = Vec2::ZERO;
+        // The brake's force stops an empty ship at `brake_accel`, a loaded one slower.
+        let full_brake = config.brake_accel * empty_mass / mass.0.max(1e-6);
         if engaged {
-            let max_dv = config.brake_accel * dt;
+            let max_dv = full_brake * dt;
             brake_accel = if v.length() <= max_dv {
                 -v / dt
             } else {
-                -v.normalize() * config.brake_accel
+                -v.normalize() * full_brake
             };
             forces.apply_linear_acceleration(brake_accel);
         }
 
         // The brake counts as thrust of the same strength.
-        let brake_fraction = brake_accel / config.brake_accel.max(1e-6);
+        let brake_fraction = brake_accel / full_brake.max(1e-6);
         propulsion.set_if_neq(Propulsion {
             linear: (input.thrust + brake_fraction).clamp_length_max(1.0),
             angular: angular_accel / config.max_angular_accel.max(1e-6),

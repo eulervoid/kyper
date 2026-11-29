@@ -107,7 +107,7 @@ impl Default for TransportConfig {
             abort_cooldown_ticks: 64 * 6,
             wait_ticks: 64 * 10,
             loading_ticks: 64 * 45,
-            fill_level: 30,
+            fill_level: 60,
             transfer_ticks: 4,
             departure_accel: 2.0,
             departure_speed: 10.0,

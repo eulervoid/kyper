@@ -426,6 +426,42 @@ fn a_brake_press_stops_the_ship() {
     assert_eq!(brake(&app, ship), Brake::Released, "stopping releases the brake");
 }
 
+/// A full hold is heavy: the same thrust gets a loaded ship going slower, and the same
+/// brake takes longer to stop it.
+#[test]
+fn a_full_hold_makes_the_ship_sluggish() {
+    let mut app = empty_app();
+    let empty = spawn_test_ship(&mut app, Vec2::new(-20.0, 0.0));
+    let loaded = spawn_test_ship(&mut app, Vec2::new(20.0, 0.0));
+    let capacity = app.world().get::<Cargo>(loaded).unwrap().capacity;
+    app.world_mut().get_mut::<Cargo>(loaded).unwrap().units = capacity;
+    for ship in [empty, loaded] {
+        app.world_mut().entity_mut(ship).insert(ShipInput { thrust: Vec2::Y, ..default() });
+    }
+    for _ in 0..32 {
+        app.update();
+    }
+    let (empty_speed, loaded_speed) = (speed(&app, empty), speed(&app, loaded));
+    assert!(loaded_speed < empty_speed * 0.7, "loaded {loaded_speed} against empty {empty_speed}");
+
+    // From the same speed, the loaded ship needs longer to brake to a stop.
+    for ship in [empty, loaded] {
+        app.world_mut().get_mut::<avian2d::prelude::LinearVelocity>(ship).unwrap().0 = Vec2::Y * 15.0;
+        app.world_mut().entity_mut(ship).insert(ShipInput { brake: true, ..default() });
+    }
+    let mut stopped = [None, None];
+    for frame in 0..256 {
+        app.update();
+        for (index, ship) in [empty, loaded].into_iter().enumerate() {
+            if stopped[index].is_none() && speed(&app, ship) < 0.01 {
+                stopped[index] = Some(frame);
+            }
+        }
+    }
+    let [Some(empty_frames), Some(loaded_frames)] = stopped else { panic!("both stop: {stopped:?}") };
+    assert!(loaded_frames as f32 > empty_frames as f32 * 1.4, "loaded {loaded_frames} against empty {empty_frames} frames");
+}
+
 #[test]
 fn thrust_cancels_the_brake() {
     let mut app = empty_app();
@@ -1647,9 +1683,9 @@ fn respawn_ai_calls_a_transport_and_loads_it_over_the_tether() {
     app.world_mut().resource_mut::<TransportConfig>().loading_ticks = 64 * 15;
     let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
     app.update();
-    app.world_mut().get_mut::<Cargo>(ai).unwrap().units = 25;
+    app.world_mut().get_mut::<Cargo>(ai).unwrap().units = 50;
     run_until(&mut app, 64 * 50, |app| app.world().get::<Banked>(ai).unwrap().units > 0);
-    assert_eq!(app.world().get::<Banked>(ai).unwrap().units, 25);
+    assert_eq!(app.world().get::<Banked>(ai).unwrap().units, 50);
     assert!(app.world().get::<ShipInactive>(ai).is_none(), "the ship stays in the arena");
     assert_eq!(app.world().get::<Cargo>(ai).unwrap().units, 0);
 }
@@ -1716,13 +1752,13 @@ fn permadeath_ai_calls_a_transport_and_docks() {
     app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
     let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
     app.update();
-    app.world_mut().get_mut::<Cargo>(ai).unwrap().units = 25;
+    app.world_mut().get_mut::<Cargo>(ai).unwrap().units = 50;
     run_until(&mut app, 64 * 40, |app| {
         matches!(app.world().get::<ShipInactive>(ai), Some(ShipInactive::Extracted { .. }))
     });
     assert!(matches!(
         app.world().get::<ShipInactive>(ai),
-        Some(ShipInactive::Extracted { banked: 25, .. })
+        Some(ShipInactive::Extracted { banked: 50, .. })
     ));
 }
 
@@ -1732,7 +1768,7 @@ fn ai_gets_on_with_other_things_after_a_blocked_lane_and_calls_again() {
     let mut app = small_arena_app();
     let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
     app.update();
-    app.world_mut().get_mut::<Cargo>(ai).unwrap().units = 25;
+    app.world_mut().get_mut::<Cargo>(ai).unwrap().units = 50;
     let config = app.world().resource::<TransportConfig>().clone();
     let retry_tick = tick(&app) + config.abort_cooldown_ticks as u64;
     let state = TransportState::Aborted { retry_tick };

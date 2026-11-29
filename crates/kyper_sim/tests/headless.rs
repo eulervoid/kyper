@@ -2930,3 +2930,59 @@ fn fixed_update_systems_run_in_a_fixed_order() {
     app.cleanup();
     app.world_mut().run_schedule(FixedUpdate);
 }
+
+// --- Towing ----------------------------------------------------------------------------
+
+/// Tows `load` (8 m above the ship) at full thrust straight away from it for `secs`, and
+/// returns the load's speed after each second and its mass.
+fn tow(app: &mut App, ship: Entity, load: Entity, secs: u32) -> (Vec<f32>, f32) {
+    use avian2d::prelude::{ComputedMass, LinearVelocity};
+    hold_beam(app, ship, Vec2::Y, true);
+    app.update();
+    app.update();
+    assert!(matches!(app.world().get::<TractorBeam>(ship), Some(TractorBeam::Attached { target, .. }) if *target == load));
+    app.world_mut().entity_mut(ship).insert(ShipInput { beam: true, aim: Vec2::Y, thrust: -Vec2::Y, ..default() });
+    let mut speeds = Vec::new();
+    for _ in 0..secs {
+        for _ in 0..64 {
+            app.update();
+        }
+        speeds.push(app.world().get::<LinearVelocity>(load).unwrap().length());
+    }
+    (speeds, app.world().get::<ComputedMass>(load).unwrap().value())
+}
+
+#[test]
+#[ignore = "prints towing speeds for tuning: cargo test --workspace towing_speeds -- --ignored --nocapture"]
+fn towing_speeds() {
+    use kyper_sim::salvage::Loot;
+    for boost in [0.0, ShipConfig::default().towing_boost] {
+        for load in ["rock 18", "rock 40", "satellite", "wreck"] {
+            let mut app = empty_app();
+            app.world_mut().resource_mut::<ShipConfig>().towing_boost = boost;
+            let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+            let body = match load {
+                "rock 18" => spawn_test_asteroid(&mut app, Vec2::new(0.0, 10.0), 2.0),
+                "rock 40" => spawn_test_asteroid(&mut app, Vec2::new(0.0, 11.0), 3.0),
+                "satellite" => spawn_test_derelict(&mut app, DerelictKind::Satellite, Vec2::new(0.0, 9.0), Loot::Nothing),
+                _ => spawn_test_derelict(&mut app, DerelictKind::Wreck, Vec2::new(0.0, 13.0), Loot::Nothing),
+            };
+            app.update();
+            let (speeds, mass) = tow(&mut app, ship, body, 8);
+            let speeds: Vec<String> = speeds.iter().map(|speed| format!("{speed:5.2}")).collect();
+            println!("boost {boost:.2} {load:>9} ({mass:5.1} kg): {}", speeds.join(" "));
+        }
+    }
+}
+
+#[test]
+fn the_towing_boost_gets_a_wreck_going_but_it_stays_heavy() {
+    use kyper_sim::salvage::Loot;
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let wreck = spawn_test_derelict(&mut app, DerelictKind::Wreck, Vec2::new(0.0, 13.0), Loot::Nothing);
+    app.update();
+    let (speeds, _) = tow(&mut app, ship, wreck, 4);
+    // Thrust alone gets it to about 0.35 m/s in 4 s.
+    assert!((0.8..2.0).contains(&speeds[3]), "wreck speed after 4 s of towing: {speeds:?}");
+}

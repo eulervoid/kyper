@@ -113,6 +113,9 @@ pub struct ShipConfig {
     /// it. Against a load much heavier than the ship, thrust grows to about
     /// `thrust_force / (1 - towing_boost)`.
     pub towing_boost: f32,
+    /// The boost fades out as the ship speeds up and is gone at this speed (m/s): it gets
+    /// heavy loads going, but hurled rocks reach no higher speeds than before.
+    pub towing_boost_top_speed: f32,
     /// Ship density (kg/m²); with the hull area this gives the mass.
     pub density: f32,
     pub linear_damping: f32,
@@ -136,6 +139,7 @@ impl Default for ShipConfig {
         Self {
             thrust_force: 60.0,
             towing_boost: TOWING_BOOST,
+            towing_boost_top_speed: 20.0,
             // The mass of the first, smaller hull (2.4 kg), which the handling is tuned to.
             density: 0.574,
             linear_damping: 0.05,
@@ -248,7 +252,7 @@ fn apply_damping_config(
 }
 
 /// See [`ShipConfig::towing_boost`].
-const TOWING_BOOST: f32 = 0.65;
+const TOWING_BOOST: f32 = 0.75;
 
 /// Below this speed (m/s) a ship counts as stopped, which releases the brake.
 const STOPPED_SPEED: f32 = 1e-3;
@@ -278,7 +282,8 @@ pub(crate) fn fly_ships(
             let away = (forces.position() - anchor).normalize_or_zero();
             let pulling = input.thrust.dot(away).max(0.0);
             let pull = tension * beam_config.ship_max_force;
-            forces.apply_force(away * config.towing_boost * pull * pulling);
+            let fade = (1.0 - forces.linear_velocity().length() / config.towing_boost_top_speed.max(1e-3)).max(0.0);
+            forces.apply_force(away * config.towing_boost * fade * pull * pulling);
         }
 
         // Turn the hull towards the thrust input with a PD controller on angular

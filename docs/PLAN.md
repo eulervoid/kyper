@@ -141,7 +141,7 @@ Implemented in `kyper_sim/src/item.rs`. Consumables a ship carries and uses on a
 - **Shield charge:** restores 50 shield (two refill it), also on a broken shield. **Repair kit:** restores the full hull.
 - A ship carries up to 2 of each (`Inventory`; caps in `ItemConfig`).
 - **Using one takes 1 s** (`ItemUse::Using`), during which the ship is exposed (§7.3), like calling the evac. Damage doesn't interrupt it. The item is used up when the use completes, so a ship destroyed mid-use drops it. Using an item that can't help (full shield or full hull) does nothing and costs nothing.
-- Items come as **pickups** (`Pickup::Item`, `kyper_sim/src/pickup.rs`), collected like crystals: fly close or reel them in with the beam. A pickup with no room left stays where it is.
+- Items come as **pickups** (`Pickup::Item`, `kyper_sim/src/pickup.rs`), collected like crystals: fly close or reel them in with the beam (but unlike crystals, a ship doesn't draw them in from a few metres, §6.2). A pickup with no room left stays where it is.
 - Items don't bank at evac: a towed item stays behind, carried ones stay with the ship for its next run. When the ship is destroyed, they **drop as pickups** with its cargo.
 - Items come from salvaging wrecks and satellites (§6.7). F6 (debug) also drops one of each next to the ship.
 - The HUD shows the carried items and a progress bar while using one.
@@ -208,13 +208,15 @@ Implemented in `kyper_sim/src/beam.rs`. Any body with a `TractorBeam` can hold o
 - When an asteroid breaks, **all surface crystals fall off, plus a bonus from "inside"**, proportional to the asteroid's area.
 
 ### 6.2 Crystals
-- They grow over time at seeded points on asteroid surfaces.
+- They grow over time at seeded points (slots) on asteroid surfaces, in **clusters**: each rock has 1 to 3 (up to one per 20 m of perimeter), and each cluster is a row of slots at least 0.9 m apart along the outline. The rest of the outline stays bare. The slot count is still 0.25 per metre of perimeter. So a chip through a cluster takes many crystals at once, and one off a bare side yields none.
 - Every asteroid has a finite **reserve** inside it (proportional to area). Growth and extraction both draw from it, so a rock can be exhausted.
 - Growth and extraction happen in steps every 2 s (whole-unit increments; rare network updates).
 - Shooting close to a grown crystal knocks its whole units off as small **physics pickups** that drift with momentum.
 - A chip takes the crystals on it (they spill) and its share of the reserve (chip area ÷ rock area). 30% of that share spills, rounded to whole units at random so that small chips spill their exact share on average; the rest goes into the chip if it is an asteroid, or is lost with the dust. Shooting a rich rock slowly mines it.
 - When an asteroid breaks, all surface crystals spill, plus 30% of the reserve (out of the crack, towards the shooter). The rest of the reserve is shared between the fragments by area.
-- A ship collects a pickup by flying close to it or reeling it in with the tractor beam.
+- Fragments (chips and broken pieces) keep the parent's slots that lie on their outline, emptied, so a broken cluster stays a cluster and a fragment off a bare stretch stays bare. Cut faces grow nothing.
+- A ship collects a pickup by flying close to it (1.8 m) or reeling it in with the tractor beam.
+- A ship **draws in crystal pickups** within 7 m (`PickupConfig::pull_radius`) while its hold has room and it is active: a force speeds them towards it, from 2 m/s at the edge to 12 m/s close in, until it collects them. Each goes to the nearest ship with room; one a tractor beam holds stays with the beam. Items and weapons aren't drawn in, so picking them up stays deliberate. It's quiet: no exposure. The pull is a plain force, so clients predict it like any other motion; collecting stays authoritative. Client: a drawn-in gem trails a glowing streak along its velocity.
 
 ### 6.3 Cargo
 - Each ship has a cargo capacity (60 units), kept as an upgradable stat for later.

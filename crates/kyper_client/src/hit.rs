@@ -8,7 +8,7 @@
 //! `Damage` message, which can be emitted again during a rollback. Every hit shares the
 //! effect assets of its surface; only its direction and strength are set per hit.
 
-use avian2d::prelude::{Position, SpatialQuery};
+use avian2d::prelude::{Position, SpatialQuery, SpatialQueryFilter};
 use bevy::{camera::visibility::RenderLayers, prelude::*};
 use bevy_hanabi::{Gradient, prelude::*};
 use kyper_sim::light::blocked_by_occluder;
@@ -19,7 +19,7 @@ use crate::camera::PlayerView;
 use crate::explosion::{ExpiresAfter, FadingFlash, LIGHT_LAYER_PROPERTY, ReadsLightField};
 use crate::lighting::{LightFieldTextures, LightPool};
 use crate::render::LocalSight;
-use crate::shield::SHIELD_RADIUS;
+use crate::shield::onto_shield;
 
 /// Over the ships, like the explosions.
 const HIT_Z: f32 = 0.6;
@@ -36,6 +36,10 @@ const FULL_CHARGE_STRENGTH: f32 = 2.5;
 const SPARK_LIFETIME_MIN: f32 = 0.15;
 const SPARK_LIFETIME_MAX: f32 = 0.35;
 const DUST_PARTICLES: f32 = 14.0;
+/// Dust and sparks where a chip comes off a rock (`crate::explosion`): more of both than a
+/// shot knocks off.
+const CHIP_DUST_PARTICLES: f32 = 60.0;
+const CHIP_SPARK_PARTICLES: f32 = 30.0;
 const DUST_LIFETIME_MIN: f32 = 0.6;
 const DUST_LIFETIME_MAX: f32 = 1.4;
 /// Half the angle (rad) the dust spreads over, around straight back out.
@@ -51,11 +55,13 @@ pub fn plugin(app: &mut App) {
 }
 
 #[derive(Resource)]
-struct HitAssets {
+pub(crate) struct HitAssets {
     shield_sparks: Handle<EffectAsset>,
     hull_sparks: Handle<EffectAsset>,
     rock_sparks: Handle<EffectAsset>,
     dust: Handle<EffectAsset>,
+    chip_sparks: Handle<EffectAsset>,
+    chip_dust: Handle<EffectAsset>,
     /// The light field's star and source light, which the dust reads.
     light: Vec<Handle<Image>>,
 }
@@ -66,10 +72,12 @@ impl FromWorld for HitAssets {
         let light = vec![textures.star_light.clone(), textures.source_light.clone()];
         let mut effects = world.resource_mut::<Assets<EffectAsset>>();
         Self {
-            shield_sparks: effects.add(spark_effect(HitSurface::Shield)),
-            hull_sparks: effects.add(spark_effect(HitSurface::Hull)),
-            rock_sparks: effects.add(spark_effect(HitSurface::Rock)),
-            dust: effects.add(dust_effect()),
+            shield_sparks: effects.add(spark_effect(HitSurface::Shield, None)),
+            hull_sparks: effects.add(spark_effect(HitSurface::Hull, None)),
+            rock_sparks: effects.add(spark_effect(HitSurface::Rock, None)),
+            dust: effects.add(dust_effect(DUST_PARTICLES)),
+            chip_sparks: effects.add(spark_effect(HitSurface::Rock, Some(CHIP_SPARK_PARTICLES))),
+            chip_dust: effects.add(dust_effect(CHIP_DUST_PARTICLES)),
             light,
         }
     }
@@ -108,11 +116,14 @@ fn show_projectile_hits(
         };
         let seeing = match target {
             Some((_, true, _)) => sight.layers_seeing(hit.target),
-            Some((_, false, _)) | None => sight.layers_where(|view: &PlayerView| {
-                ships.get(view.ship).is_ok_and(|ship| {
-                    !blocked_by_occluder(&spatial, &occluders, ship.0, at + outward * 0.3, hit.target)
+            Some((_, false, _)) | None => {
+                let target_filter = SpatialQueryFilter::from_excluded_entities([hit.target]);
+                sight.layers_where(|view: &PlayerView| {
+                    ships.get(view.ship).is_ok_and(|ship| {
+                        !blocked_by_occluder(&spatial, &occluders, ship.0, at + outward * 0.3, &target_filter)
+                    })
                 })
-            }),
+            }
         };
         if seeing == RenderLayers::none() {
             continue;
@@ -126,18 +137,6 @@ fn show_projectile_hits(
         let seed = entity.to_bits() as u32 ^ at.x.to_bits() ^ at.y.to_bits().rotate_left(16);
         spawn_hit(&mut commands, &assets, hit.surface, at.extend(z), outward, strength, seed, seeing);
     }
-}
-
-/// Where a shot that hit the hull at `point`, flying along `direction`, crossed the shield
-/// ring around `center` on its way in: where the shield took it.
-fn onto_shield(point: Vec2, direction: Dir2, center: Vec2) -> Vec2 {
-    let offset = point - center;
-    let along = offset.dot(*direction);
-    let discriminant = along * along - offset.length_squared() + SHIELD_RADIUS * SHIELD_RADIUS;
-    if discriminant < 0.0 {
-        return point;
-    }
-    point - *direction * (along + discriminant.sqrt())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -169,16 +168,7 @@ fn spawn_hit(
     match surface {
         HitSurface::Shield => {}
         HitSurface::Hull | HitSurface::Rock => {
-            commands.spawn((
-                Name::new("Hit dust"),
-                ParticleEffect { handle: assets.dust.clone(), prng_seed: Some(seed.rotate_left(13)) },
-                ReadsLightField,
-                properties().with_properties([(LIGHT_LAYER_PROPERTY.to_string(), 0.0.into())]),
-                EffectMaterial { images: assets.light.clone() },
-                transform,
-                layers.clone(),
-                ExpiresAfter(Timer::from_seconds(DUST_LIFETIME_MAX, TimerMode::Once)),
-            ));
+            spawn_dust(commands, assets, &assets.dust, transform, properties(), seed, layers.clone());
         }
     }
     let brightness = FLASH_BRIGHTNESS * strength;
@@ -194,6 +184,56 @@ fn spawn_hit(
     ));
 }
 
+/// Dust and sparks where a chip comes off a rock, thrown along `outward` (a unit vector),
+/// further the bigger the chip (`strength`, 1 for the smallest).
+pub(crate) fn spawn_chip_burst(
+    commands: &mut Commands,
+    assets: &HitAssets,
+    at: Vec3,
+    outward: Vec2,
+    strength: f32,
+    seed: u32,
+    layers: RenderLayers,
+) {
+    let transform = Transform::from_translation(at);
+    let properties = || {
+        EffectProperties::default().with_properties([
+            (DIRECTION_PROPERTY.to_string(), outward.into()),
+            (STRENGTH_PROPERTY.to_string(), strength.into()),
+        ])
+    };
+    commands.spawn((
+        Name::new("Chip sparks"),
+        ParticleEffect { handle: assets.chip_sparks.clone(), prng_seed: Some(seed) },
+        properties(),
+        transform,
+        layers.clone(),
+        ExpiresAfter(Timer::from_seconds(SPARK_LIFETIME_MAX, TimerMode::Once)),
+    ));
+    spawn_dust(commands, assets, &assets.chip_dust, transform, properties(), seed, layers);
+}
+
+fn spawn_dust(
+    commands: &mut Commands,
+    assets: &HitAssets,
+    effect: &Handle<EffectAsset>,
+    transform: Transform,
+    properties: EffectProperties,
+    seed: u32,
+    layers: RenderLayers,
+) {
+    commands.spawn((
+        Name::new("Hit dust"),
+        ParticleEffect { handle: effect.clone(), prng_seed: Some(seed.rotate_left(13)) },
+        ReadsLightField,
+        properties.with_properties([(LIGHT_LAYER_PROPERTY.to_string(), 0.0.into())]),
+        EffectMaterial { images: assets.light.clone() },
+        transform,
+        layers,
+        ExpiresAfter(Timer::from_seconds(DUST_LIFETIME_MAX, TimerMode::Once)),
+    ));
+}
+
 /// The colour of a hit's flash, on the scale of `SIM_LIGHT_COLOR`.
 fn flash_color(surface: HitSurface) -> LinearRgba {
     match surface {
@@ -206,18 +246,20 @@ fn flash_color(surface: HitSurface) -> LinearRgba {
 
 /// Sparks: thin streaks stretched along their velocity, like an explosion's, thrown back
 /// out against the shot. A shield splashes them wider; off a hull they are yellow, off
-/// rock a warmer orange, as if struck from flint. Added like light.
-fn spark_effect(surface: HitSurface) -> EffectAsset {
+/// rock a warmer orange, as if struck from flint. Added like light. `particles` overrides
+/// the surface's usual count.
+fn spark_effect(surface: HitSurface, particles: Option<f32>) -> EffectAsset {
     let writer = ExprWriter::new();
     let direction = writer.prop(writer.add_property(DIRECTION_PROPERTY, Vec2::Y.into()));
     let strength = writer.prop(writer.add_property(STRENGTH_PROPERTY, 1.0.into()));
     let random = || writer.rand(ScalarType::Float);
 
     let (count, spread, hot, cooling) = match surface {
-        HitSurface::Shield => (24.0, 1.5, Vec3::new(8.0, 16.0, 28.0), Vec3::new(1.5, 5.0, 12.0)),
-        HitSurface::Hull => (18.0, 1.1, Vec3::new(24.0, 18.0, 6.0), Vec3::new(10.0, 5.0, 1.0)),
+        HitSurface::Shield => (56.0, 1.5, Vec3::new(8.0, 16.0, 28.0), Vec3::new(1.5, 5.0, 12.0)),
+        HitSurface::Hull => (36.0, 1.1, Vec3::new(24.0, 18.0, 6.0), Vec3::new(10.0, 5.0, 1.0)),
         HitSurface::Rock => (18.0, 1.1, Vec3::new(28.0, 14.0, 4.0), Vec3::new(10.0, 3.0, 0.6)),
     };
+    let count: f32 = particles.unwrap_or(count);
     let init_position = SetPositionSphereModifier {
         center: writer.lit(Vec3::ZERO).expr(),
         radius: writer.lit(0.04).expr(),
@@ -244,7 +286,7 @@ fn spark_effect(surface: HitSurface) -> EffectAsset {
         HitSurface::Hull => "hull hit sparks",
         HitSurface::Rock => "rock hit sparks",
     };
-    EffectAsset::new(32, SpawnerSettings::once(count.into()), writer.finish())
+    EffectAsset::new(count.ceil() as u32, SpawnerSettings::once(count.into()), writer.finish())
         .with_name(name)
         .with_alpha_mode(bevy_hanabi::AlphaMode::Add)
         .init(init_position)
@@ -260,7 +302,7 @@ fn spark_effect(surface: HitSurface) -> EffectAsset {
 /// The few motes a shot knocks off a rock or a hull: thrown back out slower than the
 /// sparks, and shaded like blast dust motes (`crate::blast_dust`), so they glint only
 /// where light reaches them.
-fn dust_effect() -> EffectAsset {
+fn dust_effect(particles: f32) -> EffectAsset {
     let writer = ExprWriter::new();
     let direction = writer.prop(writer.add_property(DIRECTION_PROPERTY, Vec2::Y.into()));
     let strength = writer.prop(writer.add_property(STRENGTH_PROPERTY, 1.0.into()));
@@ -297,7 +339,7 @@ fn dust_effect() -> EffectAsset {
     for (name, dimension) in BLAST_DUST_TEXTURE_SLOTS {
         module.add_texture_slot(name, dimension);
     }
-    EffectAsset::new(32, SpawnerSettings::once(DUST_PARTICLES.into()), module)
+    EffectAsset::new(particles.ceil() as u32, SpawnerSettings::once(particles.into()), module)
         .with_name("hit dust")
         .with_alpha_mode(bevy_hanabi::AlphaMode::Premultiply)
         .init(init_position)
@@ -321,19 +363,4 @@ fn thrown_out(writer: &ExprWriter, direction: WriterExpr, spread: f32, speed: Wr
     let turned_x = x.clone() * cos.clone() - y.clone() * sin.clone();
     let turned_y = x * sin + y * cos;
     turned_x.vec3(turned_y, writer.lit(0.0)) * speed
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_shield_hit_shows_where_the_shot_crossed_the_ring() {
-        // Shot flying +Y, hitting the hull 1 m below the centre.
-        let at = onto_shield(Vec2::new(0.0, -1.0), Dir2::Y, Vec2::ZERO);
-        assert!((at - Vec2::new(0.0, -SHIELD_RADIUS)).length() < 1e-4, "{at}");
-        // Off-centre: still on the ring, on the near side.
-        let at = onto_shield(Vec2::new(1.0, -1.0), Dir2::Y, Vec2::ZERO);
-        assert!((at.length() - SHIELD_RADIUS).abs() < 1e-4 && at.y < -1.0, "{at}");
-    }
 }

@@ -1,5 +1,5 @@
 //! Explosions where ships are destroyed and where the sim's `Explosion`s (mines, seekers) go off,
-//! the dust puff and debris where a chip comes off an asteroid, and the flash where a transport
+//! the dust, sparks and debris where a chip comes off an asteroid, and the flash where a transport
 //! warps out at the arena edge. Presentation only.
 //!
 //! Each blast is four parts:
@@ -10,7 +10,8 @@
 //!   (`crate::blast_dust`),
 //! - a flash (a `LightPool`) in the light field, so rocks around the blast light up and cast shadows.
 //!
-//! Chip dust, debris and warp-outs are simple meshes whose glow material fades out (`Fading`).
+//! A chip throws dust and sparks like a shot hit, only more (`crate::hit`); its debris and
+//! warp-outs are simple meshes whose glow material fades out (`Fading`).
 //!
 //! Triggered by replicated state (`ShipInactive::Destroyed` being added, `Explosion` and
 //! `WarpOut` entities, an `AsteroidShape` gaining a cut), not by sim messages, which can be
@@ -29,6 +30,7 @@ use crate::smoke::{SMOKE_GRID, SMOKE_TEXTURE_SLOTS, SixWaySmokeModifier, SmokeLi
 use crate::render::LocalSight;
 use crate::GameState;
 use crate::camera::PlayerView;
+use crate::hit::{HitAssets, spawn_chip_burst};
 
 /// Above the ships and beams, so the fireball covers the wreck.
 const EXPLOSION_Z: f32 = 0.6;
@@ -60,9 +62,6 @@ const FLASH_SECS: f32 = 0.6;
 const FLASH_COLOR: LinearRgba = LinearRgba::rgb(1.75, 0.98, 0.5);
 
 /// Dust glows faintly in the dark and brightly where the star or a light reaches it.
-const CHIP_DUST_COLOR: LinearRgba = LinearRgba::rgb(0.03, 0.028, 0.025);
-const CHIP_DUST_LIT_COLOR: LinearRgba = LinearRgba::rgb(0.35, 0.32, 0.28);
-const CHIP_DUST_SECS: f32 = 1.4;
 const DEBRIS_COLOR: LinearRgba = LinearRgba::rgb(0.06, 0.055, 0.05);
 const DEBRIS_LIT_COLOR: LinearRgba = LinearRgba::rgb(0.7, 0.64, 0.58);
 const DEBRIS_SECS: f32 = 0.9;
@@ -103,7 +102,7 @@ struct ExplosionAssets {
     /// What the fireball's smoke is drawn with: its six-way lightmaps and the light field's
     /// star and source light, in `SMOKE_TEXTURE_SLOTS` order.
     smoke_textures: Vec<Handle<Image>>,
-    /// Chip dust and the warp flash.
+    /// The warp flash.
     disc: Handle<Mesh>,
     /// Chip debris.
     shard: Handle<Mesh>,
@@ -170,7 +169,6 @@ enum FadingKind {
     /// Grows quickly to `radius` while it fades.
     Flash { radius: f32 },
     Shards,
-    Dust { radius: f32 },
     /// Shoots out to `length` while it narrows.
     Streak { length: f32 },
 }
@@ -574,12 +572,6 @@ fn fade_meshes(
                 (1.0 - progress).powi(2)
             }
             FadingKind::Shards => 1.0 - progress,
-            FadingKind::Dust { radius } => {
-                // Billows out and thins.
-                let growth = 1.0 - (1.0 - progress).powi(2);
-                transform.scale = Vec3::splat(radius * (0.4 + 0.6 * growth));
-                1.0 - progress
-            }
             FadingKind::Streak { length } => {
                 // Shoots out at once and narrows to a line.
                 let growth = 1.0 - (1.0 - progress).powi(4);
@@ -621,7 +613,7 @@ impl ChipWatch {
     }
 }
 
-/// A puff of dust and a few bits of rock where a chip came off an asteroid, in the views
+/// Dust, sparks and a few bits of rock where a chip came off an asteroid, in the views
 /// whose ship has line of sight to the spot. The chip is what the new cut took off the outline
 /// as last seen; a chip big enough to fly off as an asteroid gets the puff too.
 fn show_chip_dust(
@@ -631,6 +623,7 @@ fn show_chip_dust(
     spatial: SpatialQuery,
     occluders: Query<&Occluder>,
     assets: Res<ExplosionAssets>,
+    hit_assets: Res<HitAssets>,
     textures: Res<LightFieldTextures>,
     mut materials: ResMut<Assets<GlowMaterial>>,
     mut commands: Commands,
@@ -658,7 +651,11 @@ fn show_chip_dust(
             if seeing != RenderLayers::none() {
                 let z = shape.height * 0.5;
                 let seed = asteroid.to_bits() as u32 ^ cut.point.x.to_bits();
-                spawn_chip_dust(&mut commands, &assets, &textures, &mut materials, at.extend(z), outward, polygon_area(&chip), seed, seeing);
+                let area = polygon_area(&chip);
+                // Bigger chips throw their dust further.
+                let strength = (0.8 + area.sqrt() * 0.6).clamp(1.0, 2.5);
+                spawn_chip_burst(&mut commands, &hit_assets, at.extend(z), outward, strength, seed, seeing.clone());
+                spawn_chip_debris(&mut commands, &assets, &textures, &mut materials, at.extend(z), outward, area, seed, seeing);
             }
         }
         *watch = ChipWatch::of(shape);
@@ -666,7 +663,7 @@ fn show_chip_dust(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_chip_dust(
+fn spawn_chip_debris(
     commands: &mut Commands,
     assets: &ExplosionAssets,
     textures: &LightFieldTextures,
@@ -678,19 +675,7 @@ fn spawn_chip_dust(
     layers: RenderLayers,
 ) {
     let glow = |color: LinearRgba, lit: LinearRgba| GlowMaterial::new(textures, color.into(), lit.into(), lit.into());
-    let radius = (area.sqrt() * 1.6).clamp(0.6, 4.0);
     let mut random = xorshift(seed ^ at.x.to_bits() ^ at.y.to_bits().rotate_left(16));
-
-    let dust_material = materials.add(glow(CHIP_DUST_COLOR, CHIP_DUST_LIT_COLOR));
-    commands.spawn((
-        Name::new("Chip dust"),
-        Fading { material: dust_material.clone(), color: CHIP_DUST_COLOR, lit_color: CHIP_DUST_LIT_COLOR, age: 0.0, duration: CHIP_DUST_SECS, kind: FadingKind::Dust { radius } },
-        Shard { velocity: outward * 1.5, spin: 0.0 },
-        Mesh3d(assets.disc.clone()),
-        MeshMaterial3d(dust_material),
-        Transform::from_translation(at).with_scale(Vec3::splat(radius * 0.4)),
-        layers.clone(),
-    ));
 
     let debris_material = materials.add(glow(DEBRIS_COLOR, DEBRIS_LIT_COLOR));
     let count = (area * 8.0).round().clamp(3.0, 10.0) as usize;

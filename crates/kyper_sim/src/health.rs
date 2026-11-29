@@ -1,3 +1,4 @@
+use avian2d::prelude::{Position, Rotation};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +44,38 @@ impl Shield {
     }
 }
 
+/// Parts of a body that take hits in place of its hull once its shield is down, each with
+/// its own health: a transport's cargo containers. A part whose health is gone no longer
+/// covers the hull.
+#[derive(Component, Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[reflect(Component)]
+pub struct HitZones(pub Vec<HitZone>);
+
+#[derive(Reflect, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HitZone {
+    /// Where it is, in the body's frame.
+    pub area: Rect,
+    pub health: Health,
+}
+
+/// Hits this far (m) outside a zone still land in it: a shot's hit point lies on the
+/// collider's outline, which the zones share.
+const HIT_ZONE_MARGIN: f32 = 0.05;
+
+impl HitZones {
+    /// The intact zone that `local` (in the body's frame) lands in.
+    fn struck(&self, local: Vec2) -> Option<usize> {
+        self.0
+            .iter()
+            .position(|zone| zone.health.current > 0.0 && zone.area.inflate(HIT_ZONE_MARGIN).contains(local))
+    }
+
+    /// Whether any zone has taken damage.
+    pub fn is_damaged(&self) -> bool {
+        self.0.iter().any(|zone| zone.health.current < zone.health.max)
+    }
+}
+
 /// Scales the damage an entity takes (armour). Without it, damage applies in full.
 #[derive(Component, Reflect, Clone, Copy, Debug, PartialEq)]
 #[reflect(Component)]
@@ -74,6 +107,17 @@ pub struct Destroyed {
     pub source: Option<Entity>,
 }
 
+/// Sent once when a hit zone's health reaches zero.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct HitZoneDestroyed {
+    pub entity: Entity,
+    /// Its index in the body's [`HitZones`].
+    pub zone: usize,
+    pub point: Vec2,
+    pub direction: Vec2,
+    pub source: Option<Entity>,
+}
+
 /// Sent when a hit empties a shield.
 #[derive(Message, Clone, Copy, Debug)]
 pub struct ShieldBroken {
@@ -83,22 +127,31 @@ pub struct ShieldBroken {
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<Health>()
         .register_type::<Shield>()
+        .register_type::<HitZones>()
         .register_type::<DamageFactor>()
         .add_message::<Damage>()
+        .add_message::<HitZoneDestroyed>()
         .add_message::<ShieldBroken>()
         .add_message::<Destroyed>()
         .add_systems(FixedUpdate, apply_damage.in_set(SimSet::Damage));
 }
 
-/// The single place damage lands: on the shield while it has charge, otherwise on the hull.
+/// The single place damage lands: on the shield while it has charge, otherwise on the hit
+/// zone it strikes, if any, otherwise on the hull.
 fn apply_damage(
     mut damage: MessageReader<Damage>,
-    mut health: Query<(&mut Health, Option<&mut Shield>, Option<&DamageFactor>)>,
+    mut health: Query<(
+        &mut Health,
+        Option<&mut Shield>,
+        Option<&DamageFactor>,
+        Option<(&mut HitZones, &Position, &Rotation)>,
+    )>,
     mut shield_broken: MessageWriter<ShieldBroken>,
+    mut zone_destroyed: MessageWriter<HitZoneDestroyed>,
     mut destroyed: MessageWriter<Destroyed>,
 ) {
     for hit in damage.read() {
-        let Ok((mut hp, shield, factor)) = health.get_mut(hit.target) else {
+        let Ok((mut hp, shield, factor, zones)) = health.get_mut(hit.target) else {
             continue;
         };
         if hp.current <= 0.0 {
@@ -111,6 +164,23 @@ fn apply_damage(
                 // The breaking hit doesn't carry over to the hull.
                 shield.charge = 0.0;
                 shield_broken.write(ShieldBroken { entity: hit.target });
+            }
+            continue;
+        }
+        if let Some((mut zones, position, rotation)) = zones
+            && let Some(index) = zones.struck(rotation.inverse() * (hit.point - position.0))
+        {
+            let zone = &mut zones.0[index];
+            zone.health.current -= amount;
+            if zone.health.current <= 0.0 {
+                zone.health.current = 0.0;
+                zone_destroyed.write(HitZoneDestroyed {
+                    entity: hit.target,
+                    zone: index,
+                    point: hit.point,
+                    direction: hit.direction,
+                    source: hit.source,
+                });
             }
             continue;
         }

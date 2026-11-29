@@ -50,11 +50,9 @@ fn sentry_should_rollback(confirmed: &Sentry, predicted: &Sentry) -> bool {
 /// from their own view of the drifting rocks.
 fn transport_should_rollback(confirmed: &Transport, predicted: &Transport) -> bool {
     let split = |transport: &Transport| match transport.state {
-        TransportState::Departing { load, course } => {
-            (TransportState::Departing { load, course: Course::Holding }, Some(course))
-        }
-        TransportState::Hauling { load, course, loads_until_tick } => {
-            (TransportState::Hauling { load, course: Course::Holding, loads_until_tick }, Some(course))
+        TransportState::Departing { course } => (TransportState::Departing { course: Course::Holding }, Some(course)),
+        TransportState::Hauling { course, loads_until_tick } => {
+            (TransportState::Hauling { course: Course::Holding, loads_until_tick }, Some(course))
         }
         TransportState::LeavingEmpty { course } => (TransportState::leaving_empty(), Some(course)),
         state @ (TransportState::WarpingIn { .. }
@@ -70,7 +68,16 @@ fn transport_should_rollback(confirmed: &Transport, predicted: &Transport) -> bo
     confirmed.caller != predicted.caller
         || confirmed.beacon != predicted.beacon
         || confirmed_state != predicted_state
+        || confirmed.containers != predicted.containers
         || course_differs
+}
+
+/// Roll back on a zone shot open, or a noticeably different damage to one.
+fn hit_zones_should_rollback(confirmed: &HitZones, predicted: &HitZones) -> bool {
+    confirmed.0.len() != predicted.0.len()
+        || confirmed.0.iter().zip(&predicted.0).any(|(a, b)| {
+            (a.health.current <= 0.0) != (b.health.current <= 0.0) || (a.health.current - b.health.current).abs() > 0.5
+        })
 }
 
 impl Plugin for ProtocolPlugin {
@@ -101,6 +108,10 @@ impl Plugin for ProtocolPlugin {
             .replicate()
             .predict()
             .with_rollback_condition(|a: &Shield, b: &Shield| (a.charge - b.charge).abs() > 0.5);
+        app.component::<HitZones>()
+            .replicate()
+            .predict()
+            .with_rollback_condition(hit_zones_should_rollback);
         app.component::<Turret>()
             .replicate()
             .predict()

@@ -12,7 +12,10 @@
 //!   while, or as soon as it is hit, and the caller stays in the arena.
 //!
 //! The cargo is banked only once the transport leaves the arena, so anyone can shoot it
-//! down on the way: transports are always vulnerable, but armoured while moving.
+//! down on the way: transports are always vulnerable, but armoured while moving. It holds
+//! its load in cargo containers along its flanks, which take the hits that land on them in
+//! place of the hull: one shot open spills its share and the transport flies on with the
+//! rest. Shot down, it spills what is left in the others.
 //!
 //! Leaving, it takes the shortest route out (straight away from the arena centre) and
 //! steers around rocks and hazards rather than shoving them, waiting for a gap if it must.
@@ -33,7 +36,7 @@ use crate::beam::TractorBeam;
 use crate::canister::Canister;
 use crate::crystal::{Cargo, CrystalConfig, Spill, spawn_crystal_pickups};
 use crate::pickup::{Pickup, PickupConfig};
-use crate::health::{Damage, DamageFactor, Destroyed, Health};
+use crate::health::{Damage, DamageFactor, Destroyed, Health, HitZone, HitZoneDestroyed, HitZones};
 use crate::input::ShipInput;
 use crate::light::{Exposure, Occluder};
 use crate::match_loop::{DeathRule, MatchSettings, MatchState};
@@ -68,8 +71,16 @@ pub struct TransportConfig {
     /// How long (ticks) a transport waits at the beacon to be loaded over the tether
     /// (respawn), unless it fills up or is hit first.
     pub loading_ticks: u32,
-    /// A loading transport leaves once it holds this many units: a full hold.
-    pub fill_level: u32,
+    /// Where the cargo containers are, in the transport's frame: two a row along the flanks,
+    /// in fill order (front to back, left then right). Shots land on the hull's outline, so
+    /// each reaches out to it. The model's containers (`tools/cad/kyper_cad/transport.py`)
+    /// have these footprints.
+    pub containers: [Rect; CONTAINERS],
+    /// Units each container holds when full. A loading transport leaves once all of them are
+    /// full.
+    pub container_capacity: u32,
+    /// Damage that shoots a container open.
+    pub container_health: f32,
     /// How long (ticks) a transport that leaves on time still takes crystals over the
     /// tether as it flies off, until it is full. One that is hit, or loses its caller,
     /// flees at once.
@@ -111,7 +122,9 @@ impl Default for TransportConfig {
             abort_cooldown_ticks: 64 * 6,
             wait_ticks: 64 * 10,
             loading_ticks: 64 * 45,
-            fill_level: 60,
+            containers: container_areas(half_size),
+            container_capacity: 10,
+            container_health: 30.0,
             loading_grace_ticks: 64 * 3,
             transfer_ticks: 4,
             departure_accel: 2.0,
@@ -129,6 +142,21 @@ impl Default for TransportConfig {
     }
 }
 
+/// How many cargo containers a transport has.
+pub const CONTAINERS: usize = 6;
+
+/// The containers' footprints on a hull of `half_size` (see [`TransportConfig::containers`]).
+fn container_areas(half_size: Vec2) -> [Rect; CONTAINERS] {
+    const ROWS: [f32; 3] = [4.75, 3.65, 2.55];
+    const INBOARD: f32 = 0.9;
+    const HALF_LENGTH: f32 = 0.5;
+    std::array::from_fn(|index| {
+        let y = ROWS[index / 2];
+        let side = if index % 2 == 0 { -1.0 } else { 1.0 };
+        Rect::from_corners(Vec2::new(side * INBOARD, y - HALF_LENGTH), Vec2::new(side * half_size.x, y + HALF_LENGTH))
+    })
+}
+
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[component(map_entities)]
@@ -139,6 +167,28 @@ pub struct Transport {
     /// Where the caller was when the call went out. The transport warps in here and waits.
     pub beacon: Vec2,
     pub state: TransportState,
+    /// Its load, filled in order (see [`TransportConfig::containers`]).
+    pub containers: [Container; CONTAINERS],
+}
+
+/// A cargo container on a transport.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Container {
+    Intact { units: u32 },
+    /// Shot open: it spilled what it held and takes no more.
+    Breached,
+}
+
+impl Container {
+    pub const EMPTY: Container = Container::Intact { units: 0 };
+
+    /// The units it holds, which bank or spill with it.
+    pub fn units(self) -> u32 {
+        match self {
+            Container::Intact { units } => units,
+            Container::Breached => 0,
+        }
+    }
 }
 
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -151,13 +201,12 @@ pub enum TransportState {
     /// Stationary at the beacon with the bay open for the caller to dock (permadeath).
     Waiting { departs_tick: u64 },
     /// Stationary at the beacon, taking the caller's crystals over its tether (respawn).
-    /// Holds `load` units so far.
-    Loading { load: u32, departs_tick: u64 },
-    /// Leaving the arena with the caller and `load` units aboard.
-    Departing { load: u32, course: Course },
-    /// Leaving the arena with the `load` units it was loaded with; the caller stays behind.
-    /// Until `loads_until_tick` it still takes crystals over the tether.
-    Hauling { load: u32, course: Course, loads_until_tick: u64 },
+    Loading { departs_tick: u64 },
+    /// Leaving the arena with the caller and its load aboard.
+    Departing { course: Course },
+    /// Leaving the arena with the load it was given; the caller stays behind. Until
+    /// `loads_until_tick` it still takes crystals over the tether.
+    Hauling { course: Course, loads_until_tick: u64 },
     /// Leaving empty: the caller missed it, died, or loaded nothing.
     LeavingEmpty { course: Course },
 }
@@ -235,6 +284,40 @@ impl Transport {
         }
     }
 
+    /// The crystals aboard: what its intact containers hold.
+    pub fn load(&self) -> u32 {
+        self.containers.iter().map(|container| container.units()).sum()
+    }
+
+    /// Whether every intact container is full, so it takes no more.
+    pub fn is_full(&self, capacity: u32) -> bool {
+        self.containers.iter().all(|container| match container {
+            Container::Intact { units } => *units >= capacity,
+            Container::Breached => true,
+        })
+    }
+
+    /// Stows `units`: each goes into the first intact container with room, then, once all
+    /// are full, into the emptiest. Returns the units left over when every container is
+    /// breached.
+    pub fn stow(&mut self, units: u32, capacity: u32) -> u32 {
+        for unit in 0..units {
+            let with_room = self.containers.iter().position(|container| matches!(container, Container::Intact { units } if *units < capacity));
+            let emptiest = || {
+                (0..CONTAINERS)
+                    .filter(|&index| matches!(self.containers[index], Container::Intact { .. }))
+                    .min_by_key(|&index| self.containers[index].units())
+            };
+            let Some(index) = with_room.or_else(emptiest) else {
+                return units - unit;
+            };
+            if let Container::Intact { units } = &mut self.containers[index] {
+                *units += 1;
+            }
+        }
+        0
+    }
+
     /// Whether the caller's beacon is held off: while this transport comes for it, or
     /// during the cooldown after a blocked lane.
     pub fn holds_off_caller(&self, tick: SimTick) -> bool {
@@ -251,6 +334,11 @@ impl Transport {
 }
 
 impl TransportConfig {
+    /// Units a transport holds with every container full.
+    pub fn capacity(&self) -> u32 {
+        self.container_capacity * CONTAINERS as u32
+    }
+
     /// Distance from `point` to the hull of a transport at `position` (0 inside).
     pub fn distance_to_hull(&self, position: Vec2, rotation: Rotation, point: Vec2) -> f32 {
         let local = rotation.inverse() * (point - position);
@@ -294,7 +382,7 @@ impl TransportState {
     /// be planned.
     pub fn leaving_with(load: u32, loads_until_tick: u64) -> Self {
         if load > 0 {
-            TransportState::Hauling { load, course: Course::Holding, loads_until_tick }
+            TransportState::Hauling { course: Course::Holding, loads_until_tick }
         } else {
             Self::leaving_empty()
         }
@@ -311,19 +399,6 @@ impl TransportState {
             | TransportState::Waiting { .. }
             | TransportState::Departing { .. }
             | TransportState::LeavingEmpty { .. } => false,
-        }
-    }
-
-    /// The crystals aboard, which spill if it is shot down.
-    pub fn load(self) -> u32 {
-        match self {
-            TransportState::Loading { load, .. } | TransportState::Departing { load, .. } | TransportState::Hauling { load, .. } => {
-                load
-            }
-            TransportState::WarpingIn { .. }
-            | TransportState::Aborted { .. }
-            | TransportState::Waiting { .. }
-            | TransportState::LeavingEmpty { .. } => 0,
         }
     }
 }
@@ -374,7 +449,8 @@ pub(crate) fn plugin(app: &mut App) {
         .add_systems(FixedUpdate, charge_beacons.in_set(SimSet::Control).after(crate::canister::deploy_canisters))
         .add_systems(
             FixedUpdate,
-            shoot_down_transports
+            (breach_containers, shoot_down_transports)
+                .chain()
                 .in_set(SimSet::Destruction)
                 .after(crate::canister::burst_destroyed_canisters)
                 .run_if(is_authoritative),
@@ -420,9 +496,16 @@ pub fn transport_bundle(
     let angle = Vec2::Y.angle_to(heading);
     (
         Name::new("Transport"),
-        Transport { caller, beacon, state },
+        Transport { caller, beacon, state, containers: [Container::EMPTY; CONTAINERS] },
         transport_physics(config),
         Health::new(config.max_health),
+        HitZones(
+            config
+                .containers
+                .iter()
+                .map(|&area| HitZone { area, health: Health::new(config.container_health) })
+                .collect(),
+        ),
         Position(beacon),
         Rotation::radians(angle),
         Transform::from_translation(beacon.extend(0.0)).with_rotation(Quat::from_rotation_z(angle)),
@@ -569,7 +652,7 @@ pub(crate) fn warp_in_transports(
                 transport.state = match settings.death_rule {
                     DeathRule::Permadeath => TransportState::Waiting { departs_tick: tick.0 + config.wait_ticks as u64 },
                     DeathRule::Respawn => {
-                        TransportState::Loading { load: 0, departs_tick: tick.0 + config.loading_ticks as u64 }
+                        TransportState::Loading { departs_tick: tick.0 + config.loading_ticks as u64 }
                     }
                 };
             }
@@ -613,6 +696,7 @@ pub(crate) fn fly_transports(
             &mut AngularVelocity,
             &mut DamageFactor,
             &Health,
+            &HitZones,
         ),
         Without<Ship>,
     >,
@@ -620,7 +704,9 @@ pub(crate) fn fly_transports(
 ) {
     let dt = time.delta_secs().max(1e-6);
     let replan = tick.0.is_multiple_of(config.replan_ticks.max(1) as u64);
-    for (entity, mut transport, position, rotation, mut velocity, mut spin, mut damage_factor, health) in &mut transports {
+    for (entity, mut transport, position, rotation, mut velocity, mut spin, mut damage_factor, health, containers) in
+        &mut transports
+    {
         let caller_active = ships
             .get(transport.caller)
             .is_ok_and(|(inactive, ..)| inactive.is_none());
@@ -637,25 +723,26 @@ pub(crate) fn fly_transports(
                 velocity.0 = Vec2::ZERO;
                 (tick.0 >= departs_tick).then_some(TransportState::leaving_empty())
             }
-            TransportState::Loading { load, departs_tick } => {
+            TransportState::Loading { departs_tick } => {
                 velocity.0 = Vec2::ZERO;
-                // Any hit scares it off with what it has, and so does losing its caller.
-                // Leaving on time, it keeps taking crystals for a while as it goes.
-                let flees = !caller_active || health.current < health.max;
-                let full = load >= config.fill_level;
+                // Any hit, on the hull or a container, scares it off with what it has, and so
+                // does losing its caller. Leaving on time, it keeps taking crystals for a
+                // while as it goes.
+                let flees = !caller_active || health.current < health.max || containers.is_damaged();
+                let full = transport.is_full(config.container_capacity);
                 let leaves = flees || full || tick.0 >= departs_tick;
                 let loads_until_tick = if flees || full { tick.0 } else { tick.0 + config.loading_grace_ticks as u64 };
-                leaves.then_some(TransportState::leaving_with(load, loads_until_tick))
+                leaves.then_some(TransportState::leaving_with(transport.load(), loads_until_tick))
             }
-            TransportState::Departing { load, course } => {
+            TransportState::Departing { course } => {
                 let course = if replan { hull.plan_course(position.0, *rotation) } else { course };
                 (velocity.0, spin.0) = hull.steer(course, position.0, *rotation, velocity.0, dt);
-                Some(TransportState::Departing { load, course })
+                Some(TransportState::Departing { course })
             }
-            TransportState::Hauling { load, course, loads_until_tick } => {
+            TransportState::Hauling { course, loads_until_tick } => {
                 let course = if replan { hull.plan_course(position.0, *rotation) } else { course };
                 (velocity.0, spin.0) = hull.steer(course, position.0, *rotation, velocity.0, dt);
-                Some(TransportState::Hauling { load, course, loads_until_tick })
+                Some(TransportState::Hauling { course, loads_until_tick })
             }
             TransportState::LeavingEmpty { course } => {
                 let course = if replan { hull.plan_course(position.0, *rotation) } else { course };
@@ -677,8 +764,10 @@ pub(crate) fn fly_transports(
         if !at_edge || !role.is_authoritative() {
             continue;
         }
+        // What its intact containers hold is banked.
+        let load = transport.load();
         let warped_out = match transport.state {
-            TransportState::Departing { load, .. } => {
+            TransportState::Departing { .. } => {
                 if let Ok((_, mut banked)) = ships.get_mut(transport.caller) {
                     banked.units += load;
                     commands.entity(transport.caller).insert(ShipInactive::Extracted {
@@ -689,7 +778,7 @@ pub(crate) fn fly_transports(
                 true
             }
             // The caller stays in the arena; only its load is banked.
-            TransportState::Hauling { load, .. } => {
+            TransportState::Hauling { .. } => {
                 if let Ok((_, mut banked)) = ships.get_mut(transport.caller) {
                     banked.units += load;
                 }
@@ -871,8 +960,9 @@ pub(crate) fn dock_callers(
                 commands.entity(target).despawn();
             }
         }
-        cargo.units = 0;
-        transport.state = TransportState::Departing { load, course: Course::Holding };
+        // With every container shot open, the caller keeps its cargo (it can't bank it).
+        cargo.units = transport.stow(load, config.container_capacity).min(cargo.units);
+        transport.state = TransportState::Departing { course: Course::Holding };
         commands.entity(transport.caller).insert(ShipInactive::Aboard);
     }
 }
@@ -898,28 +988,55 @@ pub(crate) fn load_over_tethers(
             continue;
         };
         let tethered = matches!(*beam, TractorBeam::Attached { target, .. } if target == entity);
-        if !tethered || cargo.units == 0 {
+        if !tethered || cargo.units == 0 || transport.is_full(config.container_capacity) {
             continue;
         }
         cargo.units -= 1;
-        transport.state = match transport.state {
-            TransportState::Loading { load, departs_tick } => TransportState::Loading { load: load + 1, departs_tick },
-            // Full, it takes no more.
-            TransportState::Hauling { load, course, loads_until_tick } => TransportState::Hauling {
-                load: load + 1,
-                course,
-                loads_until_tick: if load + 1 >= config.fill_level { tick.0 } else { loads_until_tick },
-            },
-            state @ (TransportState::WarpingIn { .. }
-            | TransportState::Aborted { .. }
-            | TransportState::Waiting { .. }
-            | TransportState::Departing { .. }
-            | TransportState::LeavingEmpty { .. }) => state,
-        };
+        transport.stow(1, config.container_capacity);
+        // Full, a hauling transport takes no more.
+        let full = transport.is_full(config.container_capacity);
+        if let TransportState::Hauling { loads_until_tick, .. } = &mut transport.state
+            && full
+        {
+            *loads_until_tick = tick.0;
+        }
     }
 }
 
-/// A destroyed transport spills its load; a caller aboard goes down with it.
+/// A container shot open spills its share out of the flank it sits on, flung outwards, and
+/// holds nothing from then on. The transport flies on with the rest.
+pub(crate) fn breach_containers(
+    mut commands: Commands,
+    mut rng: ResMut<SimRng>,
+    config: Res<TransportConfig>,
+    pickup_config: Res<PickupConfig>,
+    crystal_config: Res<CrystalConfig>,
+    mut breached: MessageReader<HitZoneDestroyed>,
+    mut transports: Query<(&mut Transport, &Position, &Rotation, &LinearVelocity)>,
+) {
+    for event in breached.read() {
+        let Ok((mut transport, position, rotation, velocity)) = transports.get_mut(event.entity) else {
+            continue;
+        };
+        let (Some(container), Some(area)) = (transport.containers.get_mut(event.zone), config.containers.get(event.zone)) else {
+            continue;
+        };
+        let units = container.units();
+        *container = Container::Breached;
+        let outboard_x = if area.center().x < 0.0 { area.min.x } else { area.max.x };
+        let flank = Vec2::new(outboard_x, area.center().y);
+        let outward = *rotation * Vec2::new(outboard_x.signum(), 0.0);
+        spawn_crystal_pickups(&mut commands, &mut rng, &pickup_config, &crystal_config, Spill {
+            units,
+            origin: position.0 + *rotation * flank + outward * (pickup_config.radius + 0.1),
+            velocity: velocity.0,
+            direction: outward,
+        });
+    }
+}
+
+/// A destroyed transport spills what its intact containers hold; a caller aboard goes down
+/// with it.
 pub(crate) fn shoot_down_transports(
     mut commands: Commands,
     tick: Res<SimTick>,
@@ -936,7 +1053,7 @@ pub(crate) fn shoot_down_transports(
             continue;
         };
         spawn_crystal_pickups(&mut commands, &mut rng, &pickup_config, &crystal_config, Spill {
-            units: transport.state.load(),
+            units: transport.load(),
             origin: position.0,
             velocity: velocity.0,
             direction: Vec2::ZERO,

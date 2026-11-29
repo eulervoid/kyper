@@ -54,7 +54,7 @@ pub mod prelude {
     pub use crate::crystal::{Cargo, CrystalConfig, CrystalDeposit};
     pub use crate::explosion::{Blast, Explosion};
     pub use crate::grappler::{Grappler, GrapplerConfig};
-    pub use crate::health::{DamageFactor, Health, Shield, ShieldBroken};
+    pub use crate::health::{DamageFactor, Health, HitZone, HitZones, Shield, ShieldBroken};
     pub use crate::impact::ImpactConfig;
     pub use crate::weapon::{
         Cannon, CannonConfig, Charge, ChargeCannon, ChargeCannonConfig, GrenadeLauncher, GrenadeLauncherConfig, Heat, HitSurface, Payload, Projectile,
@@ -73,7 +73,7 @@ pub mod prelude {
     pub use crate::seeker::{Seeker, SeekerConfig};
     pub use crate::sentry::{Sentry, SentryConfig, SentryMode, SentryMount};
     pub use crate::ship::{Brake, Propulsion, Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
-    pub use crate::transport::{Banked, BeaconCharge, Course, Lane, Transport, TransportConfig, TransportState, WarpOut};
+    pub use crate::transport::{Banked, BeaconCharge, CONTAINERS, Container, Course, Lane, Transport, TransportConfig, TransportState, WarpOut};
 }
 
 /// Simulation tick rate.

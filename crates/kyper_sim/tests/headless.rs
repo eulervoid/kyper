@@ -1131,6 +1131,17 @@ fn collides(app: &App, entity: Entity) -> bool {
     app.world().get::<avian2d::prelude::ColliderDisabled>(entity).is_none()
 }
 
+/// The crystals aboard `transport`.
+fn load(app: &App, transport: Entity) -> u32 {
+    app.world().get::<Transport>(transport).unwrap().load()
+}
+
+/// Puts `units` aboard `transport`, filling its containers in order.
+fn stow(app: &mut App, transport: Entity, units: u32) {
+    let capacity = app.world().resource::<TransportConfig>().container_capacity;
+    app.world_mut().get_mut::<Transport>(transport).unwrap().stow(units, capacity);
+}
+
 fn transports(app: &mut App) -> Vec<(Entity, Transport)> {
     let mut q = app.world_mut().query::<(Entity, &Transport)>();
     q.iter(app.world()).map(|(e, t)| (e, *t)).collect()
@@ -1201,10 +1212,8 @@ fn transport_picks_up_caller_and_banks_once_it_leaves() {
     app.world_mut().entity_mut(ship).insert(ShipInput { thrust: Vec2::Y * 0.5, beam: true, ..default() });
     run_until(&mut app, 64 * 5, |app| app.world().get::<ShipInactive>(ship).is_some());
     assert_eq!(app.world().get::<ShipInactive>(ship), Some(&ShipInactive::Aboard));
-    assert!(matches!(
-        app.world().get::<Transport>(transport).unwrap().state,
-        TransportState::Departing { load: 11, .. }
-    ));
+    assert!(matches!(app.world().get::<Transport>(transport).unwrap().state, TransportState::Departing { .. }));
+    assert_eq!(load(&app, transport), 11);
     app.update();
     assert!(app.world().get::<DamageFactor>(transport).unwrap().0 < 1.0);
     assert_eq!(app.world().get::<Banked>(ship).unwrap().units, 0, "not banked before it leaves");
@@ -1225,7 +1234,8 @@ fn shooting_down_a_departing_transport_spills_its_load() {
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
     app.update();
-    app.world_mut().get_mut::<Transport>(transport).unwrap().state = TransportState::Departing { load: 9, course: Course::Holding };
+    app.world_mut().get_mut::<Transport>(transport).unwrap().state = TransportState::Departing { course: Course::Holding };
+    stow(&mut app, transport, 9);
     app.world_mut().entity_mut(ship).insert(ShipInactive::Aboard);
     app.update();
 
@@ -1310,7 +1320,8 @@ fn departing_transport_steers_around_a_rock_without_shoving_it() {
     let transport = spawn_test_transport(&mut app, ship, Vec2::new(0.0, 2.0));
     app.update();
     app.world_mut().get_mut::<Transport>(transport).unwrap().state =
-        TransportState::Departing { load: 5, course: Course::Holding };
+        TransportState::Departing { course: Course::Holding };
+    stow(&mut app, transport, 5);
     app.world_mut().entity_mut(ship).insert(ShipInactive::Aboard);
     let rock_start = app.world().get::<Position>(rock).unwrap().0;
     let mut widest = 0.0f32;
@@ -1381,7 +1392,7 @@ fn a_clear_lane_warps_in_at_the_beacon_on_time() {
     });
     assert_eq!(tick(&app), warp_tick);
     let state = app.world().get::<Transport>(transport).unwrap().state;
-    assert!(matches!(state, TransportState::Loading { load: 0, .. }), "respawn: it waits to be loaded: {state:?}");
+    assert!(matches!(state, TransportState::Loading { .. }), "respawn: it waits to be loaded: {state:?}");
     app.update();
     assert!(collides(&app, transport));
     assert!(pos(&app, transport).distance(beacon) < 0.01, "it waits at the beacon");
@@ -1753,9 +1764,9 @@ fn a_tethered_transport_is_loaded_and_leaves_when_full() {
     let mut app = small_arena_app();
     let beacon = Vec2::new(10.0, 0.0);
     let ship = spawn_test_ship(&mut app, beacon + Vec2::Y * 14.0);
-    let loading = TransportState::Loading { load: 0, departs_tick: u64::MAX };
+    let loading = TransportState::Loading { departs_tick: u64::MAX };
     let transport = spawn_test_transport_in(&mut app, ship, beacon, loading);
-    let fill = app.world().resource::<TransportConfig>().fill_level;
+    let fill = app.world().resource::<TransportConfig>().capacity();
     app.world_mut().get_mut::<Cargo>(ship).unwrap().units = fill + 4;
     app.update();
     let state = |app: &App| app.world().get::<Transport>(transport).map(|transport| transport.state);
@@ -1768,7 +1779,8 @@ fn a_tethered_transport_is_loaded_and_leaves_when_full() {
 
     app.world_mut().entity_mut(ship).insert(ShipInput { aim: Vec2::NEG_Y, beam: true, brake: true, ..default() });
     run_until(&mut app, 64 * 10, |app| !matches!(state(app), Some(TransportState::Loading { .. })));
-    assert!(matches!(state(&app), Some(TransportState::Hauling { load, .. }) if load == fill), "{:?}", state(&app));
+    assert!(matches!(state(&app), Some(TransportState::Hauling { .. })), "{:?}", state(&app));
+    assert_eq!(load(&app, transport), fill);
     assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, 4, "it takes a full hold, no more");
 
     app.world_mut().entity_mut(ship).insert(ShipInput::default());
@@ -1784,27 +1796,26 @@ fn a_transport_leaving_on_time_keeps_loading_for_a_while() {
     let mut app = small_arena_app();
     let beacon = Vec2::new(10.0, 0.0);
     let ship = spawn_test_ship(&mut app, beacon + Vec2::Y * 14.0);
-    let loading = TransportState::Loading { load: 0, departs_tick: u64::MAX };
+    let loading = TransportState::Loading { departs_tick: u64::MAX };
     let transport = spawn_test_transport_in(&mut app, ship, beacon, loading);
     let grace = app.world().resource::<TransportConfig>().loading_grace_ticks as u64;
     app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 60;
     app.world_mut().entity_mut(ship).insert(ShipInput { aim: Vec2::NEG_Y, beam: true, ..default() });
     let state = |app: &App| app.world().get::<Transport>(transport).map(|transport| transport.state);
-    run_until(&mut app, 64 * 2, |app| matches!(state(app), Some(TransportState::Loading { load: 2.., .. })));
-    let Some(TransportState::Loading { load, .. }) = state(&app) else { panic!("{:?}", state(&app)) };
-    assert!(load >= 2, "tethered and loading");
+    run_until(&mut app, 64 * 2, |app| load(app, transport) >= 2);
+    assert!(matches!(state(&app), Some(TransportState::Loading { .. })), "tethered and loading");
 
     // Time's up: it leaves on the next tick.
     let tick = app.world().resource::<SimTick>().0;
-    app.world_mut().get_mut::<Transport>(transport).unwrap().state = TransportState::Loading { load, departs_tick: tick };
+    app.world_mut().get_mut::<Transport>(transport).unwrap().state = TransportState::Loading { departs_tick: tick };
     app.update();
-    let Some(TransportState::Hauling { load: left_with, loads_until_tick, .. }) = state(&app) else {
-        panic!("{:?}", state(&app))
-    };
+    let left_with = load(&app, transport);
+    let Some(TransportState::Hauling { loads_until_tick, .. }) = state(&app) else { panic!("{:?}", state(&app)) };
     assert!(loads_until_tick > tick + grace / 2, "{loads_until_tick} after {tick}");
 
     run_until(&mut app, grace as u32 + 8, |app| app.world().resource::<SimTick>().0 >= loads_until_tick);
-    let Some(TransportState::Hauling { load: grace_load, .. }) = state(&app) else { panic!("{:?}", state(&app)) };
+    assert!(matches!(state(&app), Some(TransportState::Hauling { .. })), "{:?}", state(&app));
+    let grace_load = load(&app, transport);
     assert!(grace_load > left_with + 10, "loaded {left_with} -> {grace_load} as it left");
     let cargo = app.world().get::<Cargo>(ship).unwrap().units;
     assert!(cargo > 0, "the grace ended before the hold emptied");
@@ -1813,7 +1824,7 @@ fn a_transport_leaving_on_time_keeps_loading_for_a_while() {
     for _ in 0..32 {
         app.update();
     }
-    assert_eq!(state(&app).map(|state| state.load()), Some(grace_load), "it takes no more");
+    assert_eq!(load(&app, transport), grace_load, "it takes no more");
     assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, cargo);
 }
 
@@ -1823,15 +1834,17 @@ fn a_hit_sends_a_loading_transport_off_and_shooting_it_down_spills_the_load() {
     let mut app = small_arena_app();
     let beacon = Vec2::new(10.0, 0.0);
     let ship = spawn_test_ship(&mut app, beacon + Vec2::Y * 14.0);
-    let loading = TransportState::Loading { load: 12, departs_tick: u64::MAX };
+    let loading = TransportState::Loading { departs_tick: u64::MAX };
     let transport = spawn_test_transport_in(&mut app, ship, beacon, loading);
+    stow(&mut app, transport, 12);
     app.update();
     hit(&mut app, transport, 10.0);
     for _ in 0..3 {
         app.update();
     }
     let state = app.world().get::<Transport>(transport).unwrap().state;
-    assert!(matches!(state, TransportState::Hauling { load: 12, .. }), "{state:?}");
+    assert!(matches!(state, TransportState::Hauling { .. }), "{state:?}");
+    assert_eq!(load(&app, transport), 12);
 
     hit(&mut app, transport, 1e6);
     for _ in 0..3 {
@@ -1840,6 +1853,110 @@ fn a_hit_sends_a_loading_transport_off_and_shooting_it_down_spills_the_load() {
     assert!(app.world().get_entity(transport).is_err());
     assert_eq!(loose_units(&mut app), 12);
     assert!(app.world().get::<ShipInactive>(ship).is_none(), "the caller wasn't aboard");
+}
+
+/// Damage enough to shoot open `transport`'s container `index`, landing on its flank.
+fn hit_container(app: &mut App, transport: Entity, index: usize) {
+    use avian2d::prelude::{Position, Rotation};
+    let area = app.world().resource::<TransportConfig>().containers[index];
+    let outboard_x = if area.center().x < 0.0 { area.min.x } else { area.max.x };
+    let position = app.world().get::<Position>(transport).unwrap().0;
+    let rotation = *app.world().get::<Rotation>(transport).unwrap();
+    app.world_mut().write_message(kyper_sim::health::Damage {
+        target: transport,
+        amount: 1e4,
+        point: position + rotation * Vec2::new(outboard_x, area.center().y),
+        direction: rotation * Vec2::new(-outboard_x.signum(), 0.0),
+        source: None,
+    });
+}
+
+fn containers(app: &App, transport: Entity) -> [Container; 6] {
+    app.world().get::<Transport>(transport).unwrap().containers
+}
+
+/// Loading over the tether fills the containers in order, each up to its capacity.
+#[test]
+fn containers_fill_in_order() {
+    let mut app = small_arena_app();
+    let beacon = Vec2::new(10.0, 0.0);
+    let ship = spawn_test_ship(&mut app, beacon + Vec2::Y * 14.0);
+    let transport = spawn_test_transport_in(&mut app, ship, beacon, TransportState::Loading { departs_tick: u64::MAX });
+    app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 13;
+    app.world_mut().entity_mut(ship).insert(ShipInput { aim: Vec2::NEG_Y, beam: true, brake: true, ..default() });
+    run_until(&mut app, 64 * 5, |app| load(app, transport) == 13);
+    let intact = |units| Container::Intact { units };
+    assert_eq!(containers(&app, transport), [intact(10), intact(3), intact(0), intact(0), intact(0), intact(0)]);
+}
+
+/// A container shot open spills its share out of its flank; the transport survives, its hull
+/// untouched, and banks the rest at the edge.
+#[test]
+fn a_shot_container_spills_its_share_and_the_rest_is_banked() {
+    let mut app = small_arena_app();
+    let beacon = Vec2::new(5.0, 0.0);
+    let ship = spawn_test_ship(&mut app, Vec2::new(-20.0, -10.0));
+    let state = TransportState::Hauling { course: kyper_sim::transport::Course::Holding, loads_until_tick: 0 };
+    let transport = spawn_test_transport_in(&mut app, ship, beacon, state);
+    stow(&mut app, transport, 25);
+    app.update();
+
+    hit_container(&mut app, transport, 0);
+    app.update();
+    assert!(app.world().get_entity(transport).is_ok(), "the transport flies on");
+    let health = app.world().get::<Health>(transport).unwrap();
+    assert_eq!(health.current, health.max, "the hull takes none of it");
+    assert_eq!(containers(&app, transport)[0], Container::Breached);
+    assert_eq!(loose_units(&mut app), 10, "the front left container's share");
+    assert_eq!(load(&app, transport), 15);
+    let mut pickups = app.world_mut().query_filtered::<&Transform, With<Pickup>>();
+    let pickups: Vec<Vec2> = pickups.iter(app.world()).map(|transform| transform.translation.truncate()).collect();
+    assert!(pickups.iter().all(|pickup| pickup.x < beacon.x - 2.0 && pickup.y > 3.0), "out of the left flank: {pickups:?}");
+
+    // Another shot there reaches the hull through the hole.
+    hit(&mut app, transport, 1.0);
+    app.update();
+    run_until(&mut app, 64 * 30, |app| app.world().get_entity(transport).is_err());
+    assert!(app.world().get_entity(transport).is_err(), "it warps out");
+    assert_eq!(app.world().get::<Banked>(ship).unwrap().units, 15, "what is left aboard is banked");
+}
+
+/// Shot down, a transport spills what is left in its intact containers.
+#[test]
+fn shooting_down_a_transport_spills_only_what_is_left() {
+    let mut app = small_arena_app();
+    let beacon = Vec2::new(10.0, 0.0);
+    let ship = spawn_test_ship(&mut app, Vec2::new(-20.0, -10.0));
+    let transport = spawn_test_transport_in(&mut app, ship, beacon, TransportState::Waiting { departs_tick: u64::MAX });
+    stow(&mut app, transport, 25);
+    app.update();
+    hit_container(&mut app, transport, 1);
+    hit_container(&mut app, transport, 2);
+    app.update();
+    assert_eq!(loose_units(&mut app), 15, "two containers' shares");
+    assert_eq!(load(&app, transport), 10);
+
+    hit(&mut app, transport, 1e6);
+    app.update();
+    assert!(app.world().get_entity(transport).is_err());
+    assert_eq!(loose_units(&mut app), 25, "the rest spills, once");
+}
+
+/// A cannon shot along the flank strikes the container there, not the hull.
+#[test]
+fn cannon_fire_on_the_flank_breaks_a_container_open() {
+    let mut app = small_arena_app();
+    let beacon = Vec2::new(10.0, 0.0);
+    let caller = spawn_test_ship(&mut app, Vec2::new(-20.0, -20.0));
+    let transport = spawn_test_transport_in(&mut app, caller, beacon, TransportState::Waiting { departs_tick: u64::MAX });
+    let row = app.world().resource::<TransportConfig>().containers[2].center().y;
+    let shooter = spawn_test_ship(&mut app, Vec2::new(beacon.x - 8.0, row));
+    app.update();
+    app.world_mut().entity_mut(shooter).insert(ShipInput { aim: Vec2::X, fire: true, brake: true, ..default() });
+    run_until(&mut app, 64 * 6, |app| containers(app, transport)[2] == Container::Breached);
+    assert_eq!(containers(&app, transport)[2], Container::Breached);
+    let health = app.world().get::<Health>(transport).unwrap();
+    assert_eq!(health.current, health.max, "the hull takes none of it");
 }
 
 #[test]

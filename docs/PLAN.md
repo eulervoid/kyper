@@ -159,7 +159,7 @@ Implemented in `kyper_sim/src/weapon.rs`.
 - **Cannon:** fires a bolt every 8 ticks while the trigger is held (10 damage, 60 m/s). Every shot adds heat (0.28) and the heat cools at 0.6 a second: held down, the fifth shot in a row **overheats** it and it is locked for 1.5 s; tapping about twice a second never does. The HUD shows its heat, and HOT while it is locked.
 - **Charge cannon** (found, below): holding the trigger charges it, letting go fires one shot, and so does holding it 2.5 s. Its damage grows with the charge, from 10 at once to 60 at a full charge (1.5 s); recoil and the push on what it hits grow too. Its shots are faster (90 m/s) and it can't charge again for 0.5 s. While it charges, a faint line along its barrel shows where it aims, to everyone who sees the ship, and holding the trigger exposes the ship like firing does (§7.3).
 - **Finding weapons:** weapons come as pickups (`Pickup::Weapon`), collected like items. A ship takes one only in place of its standard cannon, so it never throws a found weapon away. A destroyed ship drops every weapon it found and goes back to the cannon; an extracted one keeps it. The charge cannon is in 10% of wreck hatches (§6.7). F6 (debug) also drops one.
-- The client draws charged shots violet, bigger and brighter the more they charged, and plays a placeholder laser for each kind (Kenney's CC0 Sci-Fi Sounds).
+- The client draws charged shots violet, bigger and brighter the more they charged, and plays a laser for each kind: a Bluezone gun shot from the Sonniss GDC 2024 bundle for the cannon, a placeholder from Kenney's CC0 Sci-Fi Sounds for the charge cannon.
 
 ---
 

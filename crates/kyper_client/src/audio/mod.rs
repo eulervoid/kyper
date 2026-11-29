@@ -173,7 +173,7 @@ impl SoundFile {
     /// variations there are.
     fn files(self) -> (&'static str, usize) {
         match self {
-            Self::Shot => ("kenney/laserSmall", 5),
+            Self::Shot => ("sonniss/laser", 1),
             Self::ChargedShot => ("kenney/laserLarge", 5),
             Self::ShieldHit => ("kenney/forceField", 5),
             Self::ShieldBreak => ("sonniss/shield_break", 1),
@@ -190,7 +190,8 @@ impl SoundFile {
     /// well below 1 here.
     fn mix(self) -> Mix {
         match self {
-            Self::Shot => Mix { volume: 0.5, hearing_range: NoiseKind::Shot.hearing_range() },
+            // Denser and longer than Kenney's: as loud a shot as theirs at 0.5.
+            Self::Shot => Mix { volume: 0.2, hearing_range: NoiseKind::Shot.hearing_range() },
             Self::ChargedShot => Mix { volume: 0.6, hearing_range: 80.0 },
             Self::ShieldHit => Mix { volume: 0.2, hearing_range: 40.0 },
             Self::ShieldBreak => Mix { volume: 0.6, hearing_range: NoiseKind::ShieldBreak.hearing_range() },

@@ -1,7 +1,8 @@
-Cut from the free Sonniss #GameAudioGDC bundles (2016-2019), https://sonniss.com/gameaudiogdc
+Cut from the free Sonniss #GameAudioGDC bundles (2016-2019, 2024), https://sonniss.com/gameaudiogdc
 License: https://sonniss.com/gdc-bundle-license/ - royalty free, no attribution required, use in
 games allowed; the sounds must not be redistributed as sound effects on their own.
 
+laser_000              BluezoneCorp - Sci Fi Weapon (GDC 2024): Bluezone_BC0295_sci_fi_weapon_gun_shot_008, mono, the silent end cut
 explosion_000          Bluezone Corporation - War Zone (Designed Explosions): beep-mine-explosion-002, without the beep
 mine_armed_000         BlueZone - Sci-Fi Interface Sound Effects: interface_beep_029
 rock_hit_000..006      Mechanical Wave - Rock, Brick and Dirt - Part 02: Multiple Rock Hit Dirt_RBDII 07, one hit each

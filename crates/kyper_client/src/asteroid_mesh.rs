@@ -4,6 +4,8 @@
 //! thin pieces come out low like the sim's shadows. The top-down footprint matches the sim
 //! outline (exactly for convex meshes, within the outline for concave ones).
 
+use std::f32::consts::FRAC_PI_2;
+
 use bevy::{
     asset::RenderAssetUsages,
     mesh::PrimitiveTopology,
@@ -154,85 +156,98 @@ fn is_cut_face(corners: &[Vec3; 3], normal: Vec3, cuts: &[Cut]) -> bool {
     })
 }
 
-/// Number of vertices around the rock (and on each ring towards the top).
-const ROCK_BOUNDARY_POINTS: usize = 40;
-/// Rings from the outline to the apex, per side.
-const ROCK_RINGS: usize = 5;
+/// Subdivisions of the icosahedron a procedural rock starts from: 10 (n + 1)² + 2
+/// vertices, so about 1000 here.
+const ROCK_SUBDIVISIONS: u32 = 9;
+/// Latitude band (sine of the angle) around the equator that forms the rock's side: its
+/// vertices sit on the outline, so the silhouette is the outline.
+const ROCK_SIDE_BAND: f32 = 0.2;
 
-/// A lumpy, pebble-shaped rock over the procedural outline: a noisy dome on top, mirrored
-/// below, joined by a short side wall. Seen from above, its silhouette is the outline.
+/// A lumpy, pebble-shaped rock over the procedural outline: an icosphere stretched to the
+/// outline sideways and to the rock's height vertically, then roughened with noise. A
+/// band around its equator lies on the outline, with a vertex on each corner, so seen from
+/// above its silhouette is the outline; the lumps above and below only ever dent inwards.
 fn procedural_rock(seed: u64, radius: f32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
-    let boundary = resample_outline(&procedural_outline(seed, radius), ROCK_BOUNDARY_POINTS);
-    let ring_len = boundary.len() as u32;
+    let outline = procedural_outline(seed, radius);
     // Must match the sim, which casts shadows from this height.
     let half_height = AsteroidShape::procedural_height(radius) * 0.5;
-    let wall = half_height * 0.35;
-    let bump_amplitude = half_height * 0.3;
-    let feature_size = (radius * 0.45).max(0.3);
     let noise = Fbm::<Perlin>::new(seed as u32);
+    let (directions, triangles) = unit_icosphere(ROCK_SUBDIVISIONS);
 
-    let mut positions = Vec::new();
-    let mut triangles = Vec::new();
-    // Per side: ROCK_RINGS rings (ring 0 is the outline) followed by the apex.
-    let side_len = ring_len * ROCK_RINGS as u32 + 1;
+    let mut positions: Vec<Vec3> = directions
+        .iter()
+        .map(|&direction| {
+            let across = direction.truncate();
+            let latitude = direction.z.abs();
+            // Full width throughout the side band, then narrowing like a sphere from its
+            // equator, so the side turns into the top without a ledge.
+            let band_angle = ROCK_SIDE_BAND.asin();
+            let angle_above_band = (latitude.asin() - band_angle).max(0.0) / (FRAC_PI_2 - band_angle) * FRAC_PI_2;
+            let width = angle_above_band.cos();
+            // Lumps fade in away from the side band, which stays on the outline.
+            let lumpiness = smoothstep(ROCK_SIDE_BAND, ROCK_SIDE_BAND + 0.35, latitude);
+            let bump = noise.get((direction * 2.2).as_dvec3().to_array()) as f32;
+            let dent = 1.0 - 0.18 * lumpiness * (bump * 0.5 + 0.5);
+            let xy = match Dir2::new(across) {
+                Ok(heading) => *heading * outline_reach(&outline, heading) * width * dent,
+                Err(_) => Vec2::ZERO,
+            };
+            let height = (latitude * half_height * (1.0 + 0.3 * lumpiness * bump)).max(latitude * half_height * 0.5);
+            xy.extend(height.copysign(direction.z))
+        })
+        .collect();
 
-    for side in [1.0f32, -1.0] {
-        let height_at = |xy: Vec2, dome: f32| {
-            let sample = (xy / feature_size).extend(side * 2.0);
-            let bump = noise.get(sample.as_dvec3().to_array()) as f32;
-            // Keep the top above the bottom even in deep dents.
-            let height = (wall + (half_height - wall) * dome + bump_amplitude * bump).max(wall * 0.3);
-            xy.extend(side * height)
-        };
-        for ring in 0..ROCK_RINGS {
-            let shrink = 1.0 - ring as f32 / ROCK_RINGS as f32;
-            let dome = (1.0 - shrink * shrink).sqrt();
-            positions.extend(boundary.iter().map(|&point| height_at(point * shrink, dome)));
+    // The vertex on the side band nearest each corner moves onto it, so the silhouette's
+    // corners are sharp instead of cut off between two vertices.
+    let on_side: Vec<usize> = (0..directions.len()).filter(|&index| directions[index].z.abs() <= ROCK_SIDE_BAND).collect();
+    for &corner in &outline {
+        let nearest = on_side.iter().copied().max_by(|&a, &b| {
+            let alignment = |index: usize| directions[index].truncate().normalize_or_zero().dot(corner.normalize_or_zero());
+            alignment(a).total_cmp(&alignment(b))
+        });
+        if let Some(index) = nearest {
+            positions[index] = corner.extend(positions[index].z);
         }
-        positions.push(height_at(Vec2::ZERO, 1.0));
-    }
-
-    let top = 0;
-    let bottom = side_len;
-    let apex = ring_len * ROCK_RINGS as u32;
-    for (side_start, flip) in [(top, false), (bottom, true)] {
-        let mut push = |tri: [u32; 3]| {
-            let tri = tri.map(|index| side_start + index);
-            triangles.push(if flip { [tri[0], tri[2], tri[1]] } else { tri });
-        };
-        for i in 0..ring_len {
-            let next = (i + 1) % ring_len;
-            for ring in 0..ROCK_RINGS as u32 - 1 {
-                let (outer, inner) = (ring * ring_len, (ring + 1) * ring_len);
-                push([outer + i, outer + next, inner + next]);
-                push([outer + i, inner + next, inner + i]);
-            }
-            let innermost = (ROCK_RINGS as u32 - 1) * ring_len;
-            push([innermost + i, innermost + next, apex]);
-        }
-    }
-    // Side wall between the two outline rings.
-    for i in 0..ring_len {
-        let next = (i + 1) % ring_len;
-        let (top_i, top_next) = (top + i, top + next);
-        let (bottom_i, bottom_next) = (bottom + i, bottom + next);
-        triangles.push([bottom_i, bottom_next, top_next]);
-        triangles.push([bottom_i, top_next, top_i]);
     }
     (positions, triangles)
 }
 
-/// Points along a closed polygon, roughly evenly spaced, always including the corners.
-fn resample_outline(outline: &[Vec2], target_count: usize) -> Vec<Vec2> {
-    let edges = || (0..outline.len()).map(|i| (outline[i], outline[(i + 1) % outline.len()]));
-    let perimeter: f32 = edges().map(|(a, b)| a.distance(b)).sum();
-    let spacing = perimeter / target_count as f32;
-    let mut points = Vec::with_capacity(target_count + outline.len());
-    for (a, b) in edges() {
-        let segments = (a.distance(b) / spacing).round().max(1.0) as usize;
-        points.extend((0..segments).map(|step| a.lerp(b, step as f32 / segments as f32)));
-    }
-    points
+/// Vertices on the unit sphere, poles on ±Z, and outward-facing triangles of a subdivided
+/// icosahedron.
+fn unit_icosphere(subdivisions: u32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+    let mesh = Sphere::new(1.0).mesh().ico(subdivisions).expect("few enough subdivisions");
+    let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+        unreachable!("an icosphere has positions")
+    };
+    // Bevy's poles are on ±Y; turning a quarter about X puts them on ±Z and keeps the winding.
+    let directions = positions.iter().map(|&[x, y, z]| Vec3::new(x, -z, y).normalize()).collect();
+    let indices: Vec<u32> = mesh.indices().expect("an icosphere is indexed").iter().map(|index| index as u32).collect();
+    let triangles = indices.chunks_exact(3).map(|triangle| [triangle[0], triangle[1], triangle[2]]).collect();
+    (directions, triangles)
+}
+
+/// Distance from the origin to the convex `outline` (which contains it) along `heading`.
+fn outline_reach(outline: &[Vec2], heading: Dir2) -> f32 {
+    (0..outline.len())
+        .filter_map(|i| {
+            let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
+            let edge = b - a;
+            let denominator = heading.perp_dot(edge);
+            if denominator.abs() < 1e-9 {
+                return None;
+            }
+            // Solve heading * reach = a + edge * along.
+            let reach = a.perp_dot(edge) / denominator;
+            let along = a.perp_dot(*heading) / denominator;
+            (reach > 0.0 && (-1e-4..=1.0 + 1e-4).contains(&along)).then_some(reach)
+        })
+        .min_by(f32::total_cmp)
+        .unwrap_or(0.0)
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 #[cfg(test)]

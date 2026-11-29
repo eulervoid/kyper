@@ -91,7 +91,7 @@ Dev builds use Bevy's `dynamic_linking` feature.
 
 ### 3.1 Flight model
 - Mostly Newtonian with **very slight linear and angular damping**. All values are tunable.
-- **Brake:** an active brake that reduces velocity relative to the world frame.
+- **Brake:** press to brake to a stop; thrust cancels. The brake decelerates against the world frame at 30 m/s² (thrust gives about 25 m/s²) and lands on zero, then releases (`Brake`, part of the predicted ship state). Holding it keeps the ship still. It counts as thrust for the retros and for exposure.
 - **Hull and turret** turn separately (`kyper_sim/src/ship.rs`):
   - The **hull** (the body's `Rotation` and its triangle collider) turns towards the thrust input. Without thrust, it keeps its heading, so drifting, braking and bumps don't swing it round. A PD controller on angular acceleration (`turn_stiffness`, `turn_damping`, `max_angular_accel`) turns it, so turning feels the same regardless of mass.
   - The **turret** (`Turret`, a world-space angle) points straight along the aim, with no turn delay. Without aim, it keeps its angle. It is plain state, replicated and predicted like `Gun`.
@@ -108,7 +108,7 @@ Dev builds use Bevy's `dynamic_linking` feature.
 | Fire gun | RT | Left mouse |
 | Fire / hold tractor beam | LT | Right mouse |
 | Reel in / out | RB / LB | Mouse wheel or Q / E |
-| Brake | Left stick click or B | Space |
+| Brake (press to stop; thrust cancels) | Left stick click or B | Space |
 | Deploy extractor / salvage (hold, at a hatch) | A | F |
 | Call evac transport (hold) | X | X |
 | Use shield charge | D-pad up | 1 |

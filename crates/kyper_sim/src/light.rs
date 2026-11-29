@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::health::ShieldBroken;
 use crate::input::ShipInput;
-use crate::ship::{Ship, ShipInactive, Turret};
+use crate::ship::{Propulsion, Ship, ShipInactive, Turret};
 use crate::{SimSet, SimTick, TICK_HZ};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -136,7 +136,7 @@ pub(crate) fn plugin(app: &mut App) {
         .add_systems(
             FixedUpdate,
             (
-                update_exposure.after(crate::transport::charge_beacons),
+                update_exposure.after(crate::transport::charge_beacons).after(crate::ship::fly_ships),
                 switch_ship_lights.after(crate::ship::turn_turrets),
             )
                 .in_set(SimSet::Control),
@@ -149,10 +149,11 @@ pub(crate) fn plugin(app: &mut App) {
 fn update_exposure(
     tick: Res<SimTick>,
     config: Res<LightConfig>,
-    mut ships: Query<(&ShipInput, &mut Exposure), (With<Ship>, Without<ShipInactive>)>,
+    mut ships: Query<(&ShipInput, &Propulsion, &mut Exposure), (With<Ship>, Without<ShipInactive>)>,
 ) {
-    for (input, mut exposure) in &mut ships {
-        if input.fire || input.beam || input.thrust.length() > config.exposure_thrust {
+    for (input, propulsion, mut exposure) in &mut ships {
+        // `Propulsion` includes the brake, so a hard brake exposes like hard thrust.
+        if input.fire || input.beam || propulsion.linear.length() > config.exposure_thrust {
             exposure.until_tick = tick.0 + config.exposure_ticks as u64;
         }
     }

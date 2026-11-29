@@ -391,6 +391,91 @@ fn hull_follows_thrust_while_gun_follows_turret() {
     assert!(ship_velocity.y > velocity_before.y, "recoil pushes against the barrel: {ship_velocity:?}");
 }
 
+fn speed(app: &App, ship: Entity) -> f32 {
+    app.world().get::<avian2d::prelude::LinearVelocity>(ship).unwrap().0.length()
+}
+
+fn brake(app: &App, ship: Entity) -> Brake {
+    *app.world().get::<Brake>(ship).unwrap()
+}
+
+/// A ship drifting at `velocity`, with no input.
+fn spawn_drifting_ship(app: &mut App, velocity: Vec2) -> Entity {
+    let ship = spawn_test_ship(app, Vec2::ZERO);
+    app.update();
+    app.world_mut().get_mut::<avian2d::prelude::LinearVelocity>(ship).unwrap().0 = velocity;
+    ship
+}
+
+fn press(app: &mut App, ship: Entity, input: ShipInput) {
+    app.world_mut().entity_mut(ship).insert(input);
+    app.update();
+    app.world_mut().entity_mut(ship).insert(ShipInput::default());
+}
+
+#[test]
+fn a_brake_press_stops_the_ship() {
+    let mut app = empty_app();
+    let ship = spawn_drifting_ship(&mut app, Vec2::new(20.0, 0.0));
+    press(&mut app, ship, ShipInput { brake: true, ..default() });
+    assert_eq!(brake(&app, ship), Brake::Engaged);
+    for _ in 0..64 {
+        app.update();
+    }
+    assert!(speed(&app, ship) < 0.01, "a single press should brake to a stop: {}", speed(&app, ship));
+    assert_eq!(brake(&app, ship), Brake::Released, "stopping releases the brake");
+}
+
+#[test]
+fn thrust_cancels_the_brake() {
+    let mut app = empty_app();
+    let ship = spawn_drifting_ship(&mut app, Vec2::new(20.0, 0.0));
+    press(&mut app, ship, ShipInput { brake: true, ..default() });
+    press(&mut app, ship, ShipInput { thrust: Vec2::Y, ..default() });
+    assert_eq!(brake(&app, ship), Brake::Released);
+    for _ in 0..64 {
+        app.update();
+    }
+    assert!(speed(&app, ship) > 15.0, "the ship should drift on: {}", speed(&app, ship));
+
+    // Thrust inside the dead zone doesn't.
+    press(&mut app, ship, ShipInput { brake: true, ..default() });
+    app.world_mut().entity_mut(ship).insert(ShipInput { thrust: Vec2::Y * 0.05, ..default() });
+    app.update();
+    assert_eq!(brake(&app, ship), Brake::Engaged);
+}
+
+#[test]
+fn a_brake_press_while_stopped_does_nothing() {
+    let mut app = empty_app();
+    let ship = spawn_drifting_ship(&mut app, Vec2::ZERO);
+    press(&mut app, ship, ShipInput { brake: true, ..default() });
+    assert_eq!(brake(&app, ship), Brake::Released);
+    // Pushed afterwards, it drifts.
+    app.world_mut().get_mut::<avian2d::prelude::LinearVelocity>(ship).unwrap().0 = Vec2::X * 5.0;
+    for _ in 0..16 {
+        app.update();
+    }
+    assert!(speed(&app, ship) > 4.0, "the brake should not be engaged: {}", speed(&app, ship));
+}
+
+#[test]
+fn holding_the_brake_keeps_the_ship_still() {
+    let mut app = empty_app();
+    let ship = spawn_drifting_ship(&mut app, Vec2::new(20.0, 0.0));
+    app.world_mut().entity_mut(ship).insert(ShipInput { brake: true, ..default() });
+    for _ in 0..64 {
+        app.update();
+    }
+    assert!(speed(&app, ship) < 0.01, "holding should brake to a stop: {}", speed(&app, ship));
+    // Pushed while it is held, it brakes again.
+    app.world_mut().get_mut::<avian2d::prelude::LinearVelocity>(ship).unwrap().0 = Vec2::X * 5.0;
+    for _ in 0..32 {
+        app.update();
+    }
+    assert!(speed(&app, ship) < 0.01, "a held brake should stop the ship again: {}", speed(&app, ship));
+}
+
 #[test]
 fn beam_reels_in_small_rock() {
     let mut app = empty_app();

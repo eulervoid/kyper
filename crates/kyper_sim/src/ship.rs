@@ -424,8 +424,8 @@ fn disable_destroyed_physics(trigger: On<Add<ShipInactive>>, mut commands: Comma
         .insert((RigidBodyDisabled, ColliderDisabled));
 }
 
+/// `Remove` also fires when the ship is despawned, and the command then runs after the
+/// despawn, so it must tolerate a missing entity.
 fn enable_respawned_physics(trigger: On<Remove<ShipInactive>>, mut commands: Commands) {
-    if let Ok(mut entity) = commands.get_entity(trigger.entity) {
-        entity.remove::<(RigidBodyDisabled, ColliderDisabled)>();
-    }
+    commands.entity(trigger.entity).try_remove::<(RigidBodyDisabled, ColliderDisabled)>();
 }

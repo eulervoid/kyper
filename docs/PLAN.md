@@ -107,17 +107,20 @@ Dev builds use Bevy's `dynamic_linking` feature.
 | Aim (turret: gun, beam, headlight) | Right stick | Mouse position |
 | Fire gun | RT | Left mouse |
 | Fire / hold tractor beam (on a derelict: salvage) | LT | Right mouse |
-| Reel in / out | RB / LB | Mouse wheel or Q / E |
+| Reel in / out | RB / LB | E / Q |
 | Brake (press to stop; thrust cancels) | Left stick click or East | Space |
 | Deploy extractor | South | F |
 | Call evac transport (hold) | West | X |
 | Use shield charge | D-pad up | 1 |
 | Use repair kit | D-pad down | 2 |
 | Toggle lights | North | L |
+| Menu (open / close) | Start | Escape |
 
 Face buttons are bound by position (South, East, West, North), as Bevy and SDL name them, not by the letter printed on them: Xbox pads print A at South, Nintendo-style pads (Switch, 8BitDo Pro 2) print B there. Prompts name a button by the letters (or shapes) on the player's own controller, detected from its reported name and vendor id (`button_labels.rs`); unknown pads get Xbox letters.
 
-The input layer is device-agnostic, for example `leafwing-input-manager`. Its output is written into `ShipInput`.
+The input layer is `bevy_enhanced_input`; its output is written into `ShipInput`. Every ship action carries the name the menu's controls page lists it by (`ControlName` in `input.rs`), and the page labels its live bindings for the player's device, so it can't drift from them.
+
+**In-match menu** (`match_menu.rs`). Start or Escape opens it, on either local player's device: Continue, Controls (the table above, for the opener's device, named by their controller's letters), Exit (back to the lobby with roster and settings, no results screen: the sim ends the match without `MatchResults`). It covers every view; the opener navigates it (D-pad / stick / arrows, South / Enter, or the mouse), Start / Escape on any local device closes it, East goes back a page. Its state, `MatchMenu` (a sub-state of `MatchState::Running`), says what it does to the match: `MenuMode::Pause` for a local match, which pauses virtual time and with it the fixed-step sim (timer and deadlines are ticks), physics, effects and sound (muted); `MenuMode::Overlay` for a networked match, which can't pause, so the ships fly on with neutral input. While it is open the ships' input is blocked, and once it closes their buttons stay off until released (`ShipInputGate`), so the closing press doesn't fire or deploy; the same holds for the press that starts a match.
 
 ### 3.3 Health & death
 - Ships have a strong **shield** (100) over a fragile **hull** (25, `Health`). A gun hit deals 10, so a broken shield means about three more hits.
@@ -467,7 +470,8 @@ The sim owns the match (`kyper_sim/src/match_loop.rs`); the client's screens onl
 - **Roster:** `RosterSlot::Local { device }` or `Ai` (later `Remote`). Up to two local players join with a button on their device (Enter/click or South/Start) and leave with Escape/East; AI fills the remaining ships. Each player's input contexts (menu and ship) only listen to their own device.
 - **Menus:** Bevy UI with `bevy_ui_widgets` buttons and `bevy_input_focus` directional navigation, driven by a `MenuController` input context separate from the ship's `PlayerController`. The look follows the Departure Mono specimen: pixel font at multiples of 11 px, hairline rules, small uppercase labels, dark panels over the starfield.
 - **Split-screen:** each local player gets a view, side by side with two (the camera a little higher, as each half is narrow), full screen with one. A view is a camera with a `PlayerView` naming its ship: it follows the ship, and the HUD strip (two rows when split), the salvage prompt and the evac pointers of that ship target it. A keyboard & mouse player aims through their own view's camera. Each view draws what its own ship sees (§7.4), and lighting traces a field per view. The lobby and results screens stay full screen.
-- Not yet: a pause menu, networked matches.
+- In-match menu: §3.2.
+- Not yet: networked matches.
 
 ### Later / backlog
 - Match velocity with a target body.

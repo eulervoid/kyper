@@ -51,11 +51,11 @@ pub(super) fn build(app: &mut App) {
 
 #[derive(Resource)]
 struct LightFieldPipelines {
-    draw_heights_layout: BindGroupLayoutDescriptor,
+    draw_occluder_map_layout: BindGroupLayoutDescriptor,
     seed_edges_layout: BindGroupLayoutDescriptor,
     jump_flood_layout: BindGroupLayoutDescriptor,
     trace_light_layout: BindGroupLayoutDescriptor,
-    draw_heights: CachedComputePipelineId,
+    draw_occluder_map: CachedComputePipelineId,
     seed_edges: CachedComputePipelineId,
     jump_flood: CachedComputePipelineId,
     trace_light: CachedComputePipelineId,
@@ -82,7 +82,7 @@ struct LightFieldBindGroups {
 }
 
 struct FieldBindGroups {
-    draw_heights: BindGroup,
+    draw_occluder_map: BindGroup,
     trace_light: BindGroup,
 }
 
@@ -99,15 +99,15 @@ fn init_light_field_pipelines(
     let layout = |label: &'static str, entries: &[BindGroupLayoutEntry]| {
         BindGroupLayoutDescriptor::new(label, entries)
     };
-    let draw_heights_layout = layout(
-        "light_field_draw_heights",
+    let draw_occluder_map_layout = layout(
+        "light_field_draw_occluder_map",
         &BindGroupLayoutEntries::with_indices(
             ShaderStages::COMPUTE,
             (
                 (0, uniform_buffer::<LightFieldUniform>(false)),
                 (1, storage_buffer_read_only::<Vec<GpuOccluder>>(false)),
                 (2, storage_buffer_read_only::<Vec<Vec2>>(false)),
-                (3, texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly)),
+                (3, texture_storage_2d(TextureFormat::Rg32Float, StorageTextureAccess::WriteOnly)),
             ),
         ),
     );
@@ -158,11 +158,11 @@ fn init_light_field_pipelines(
         })
     };
     commands.insert_resource(LightFieldPipelines {
-        draw_heights: queue(&draw_heights_layout, "draw_heights"),
+        draw_occluder_map: queue(&draw_occluder_map_layout, "draw_occluder_map"),
         seed_edges: queue(&seed_edges_layout, "seed_edges"),
         jump_flood: queue(&jump_flood_layout, "jump_flood"),
         trace_light: queue(&trace_light_layout, "trace_light"),
-        draw_heights_layout,
+        draw_occluder_map_layout,
         seed_edges_layout,
         jump_flood_layout,
         trace_light_layout,
@@ -229,8 +229,8 @@ fn prepare_light_field_bind_groups(
     pipeline_cache: Res<PipelineCache>,
     render_device: Res<RenderDevice>,
 ) {
-    let (Some(heights), Some(seeds_a), Some(seeds_b), Some(star_light), Some(source_light), Some(sight)) = (
-        gpu_images.get(&textures.heights),
+    let (Some(occluder_map), Some(seeds_a), Some(seeds_b), Some(star_light), Some(source_light), Some(sight)) = (
+        gpu_images.get(&textures.occluder_map),
         gpu_images.get(&textures.edge_seeds[0]),
         gpu_images.get(&textures.edge_seeds[1]),
         gpu_images.get(&textures.star_light),
@@ -251,7 +251,7 @@ fn prepare_light_field_bind_groups(
     let seed_edges = bind_group(
         "light_field_seed_edges",
         &pipelines.seed_edges_layout,
-        &BindGroupEntries::with_indices(((4, &heights.texture_view), (6, seeds[0]))),
+        &BindGroupEntries::with_indices(((4, &occluder_map.texture_view), (6, seeds[0]))),
     );
     let jump_flood = buffers
         .jump_steps
@@ -289,14 +289,14 @@ fn prepare_light_field_bind_groups(
             };
             let (star_light_layer, source_light_layer, sight_layer) =
                 (layer_of(star_light), layer_of(source_light), layer_of(sight));
-            let draw_heights = bind_group(
-                "light_field_draw_heights",
-                &pipelines.draw_heights_layout,
+            let draw_occluder_map = bind_group(
+                "light_field_draw_occluder_map",
+                &pipelines.draw_occluder_map_layout,
                 &BindGroupEntries::with_indices((
                     (0, uniform.clone()),
                     (1, occluders.clone()),
                     (2, vertices.clone()),
-                    (3, &heights.texture_view),
+                    (3, &occluder_map.texture_view),
                 )),
             );
             let trace_light = bind_group(
@@ -304,14 +304,14 @@ fn prepare_light_field_bind_groups(
                 &pipelines.trace_light_layout,
                 &BindGroupEntries::with_indices((
                     (0, uniform),
-                    (4, &heights.texture_view),
+                    (4, &occluder_map.texture_view),
                     (5, final_seeds),
                     (8, &star_light_layer),
                     (9, &source_light_layer),
                     (10, &sight_layer),
                 )),
             );
-            Some(FieldBindGroups { draw_heights, trace_light })
+            Some(FieldBindGroups { draw_occluder_map, trace_light })
         })
         .collect();
     commands.insert_resource(LightFieldBindGroups {
@@ -328,8 +328,8 @@ fn trace_light_field(
     pipeline_cache: Res<PipelineCache>,
 ) {
     let Some(bind_groups) = bind_groups else { return };
-    let (Some(draw_heights), Some(seed_edges), Some(jump_flood), Some(trace_light)) = (
-        pipeline_cache.get_compute_pipeline(pipelines.draw_heights),
+    let (Some(draw_occluder_map), Some(seed_edges), Some(jump_flood), Some(trace_light)) = (
+        pipeline_cache.get_compute_pipeline(pipelines.draw_occluder_map),
         pipeline_cache.get_compute_pipeline(pipelines.seed_edges),
         pipeline_cache.get_compute_pipeline(pipelines.jump_flood),
         pipeline_cache.get_compute_pipeline(pipelines.trace_light),
@@ -354,7 +354,7 @@ fn trace_light_field(
             pass.dispatch_workgroups(workgroups, workgroups, 1);
         };
         for field in &bind_groups.fields {
-            dispatch(draw_heights, &field.draw_heights);
+            dispatch(draw_occluder_map, &field.draw_occluder_map);
             dispatch(seed_edges, &bind_groups.seed_edges);
             for bind_group in &bind_groups.jump_flood {
                 dispatch(jump_flood, bind_group);

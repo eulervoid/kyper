@@ -38,7 +38,8 @@ struct GlowParams {
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> params: GlowParams;
-// r = hard star, g = soft star, b = star ceiling.
+// r = hard star, g = soft star, b = star ceiling times a, a = 1 where an occluder blocks the
+// star at some height (see `star_light` in `light_field.wesl`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var star_light: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var light_sampler: sampler;
 // rgb = the light sources' light, in their colours.

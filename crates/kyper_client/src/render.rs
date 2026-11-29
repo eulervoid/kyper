@@ -1313,20 +1313,29 @@ fn draw_evac_pointers<const VIEW: usize>(
 /// glued to the meshes.
 fn draw_beams(
     mut gizmos: Gizmos,
+    time: Res<Time>,
     config: Res<BeamConfig>,
-    holders: Query<(&TractorBeam, &Transform)>,
+    holders: Query<(Entity, &TractorBeam, &Transform)>,
     targets: Query<&Transform>,
+    holds: Query<&Cargo>,
+    transports: Query<&Transport>,
 ) {
-    for (beam, holder_tf) in &holders {
+    for (holder, beam, holder_tf) in &holders {
         let from = holder_tf.translation.truncate();
         match *beam {
             TractorBeam::Searching { direction } => {
-                let to = from + direction.normalize_or_zero() * config.range;
-                gizmos.line(
-                    from.extend(BEAM_Z),
-                    to.extend(BEAM_Z),
-                    Color::srgba(0.4, 0.9, 1.0, 0.12),
-                );
+                // Full strength for the first half of its reach, then fading out smoothly
+                // towards the end of it.
+                let direction = direction.normalize_or_zero();
+                const STEPS: usize = 16;
+                let points = (0..=STEPS).map(|step| {
+                    let along = step as f32 / STEPS as f32;
+                    let fade = 1.0 - ((along - 0.5) / 0.5).clamp(0.0, 1.0);
+                    let alpha = 0.12 * fade * fade * (3.0 - 2.0 * fade);
+                    let point = from + direction * config.range * along;
+                    (point.extend(BEAM_Z), Color::srgba(0.4, 0.9, 1.0, alpha))
+                });
+                gizmos.linestrip_gradient(points);
             }
             TractorBeam::Attached {
                 target,
@@ -1350,10 +1359,50 @@ fn draw_beams(
                     0.25,
                     color,
                 );
+                // The caller's crystals going over to its loading transport (`load_over_tethers`).
+                let loading = transports.get(target).is_ok_and(|transport| {
+                    transport.caller == holder && matches!(transport.state, TransportState::Loading { .. })
+                });
+                if loading && holds.get(holder).is_ok_and(|cargo| cargo.units > 0) {
+                    draw_value_flow(&mut gizmos, from, anchor, time.elapsed_secs());
+                }
             }
             TractorBeam::Idle | TractorBeam::Broken => {}
         }
     }
+}
+
+/// Spacing (m) of the bursts of light that carry value along a beam.
+const VALUE_FLOW_SPACING: f32 = 3.0;
+/// How fast (m/s) they travel.
+const VALUE_FLOW_SPEED: f32 = 9.0;
+/// Length (m) of one ripple of the wave they ride on, and its amplitude (m).
+const VALUE_FLOW_RIPPLE: f32 = 0.9;
+const VALUE_FLOW_AMPLITUDE: f32 = 0.18;
+
+/// Value moving along a beam, from the end that gives it (`source`) to the end that takes
+/// it (`sink`): bursts of wavy light travelling that way, which flatten and fade towards
+/// both ends.
+fn draw_value_flow(gizmos: &mut Gizmos, source: Vec2, sink: Vec2, secs: f32) {
+    let offset = sink - source;
+    let length = offset.length();
+    if length < 0.5 {
+        return;
+    }
+    let (along, across) = (offset / length, offset.perp() / length);
+    let travelled = secs * VALUE_FLOW_SPEED;
+    let steps = (length / 0.1).ceil() as usize;
+    let points = (0..=steps).map(|step| {
+        let distance = length * step as f32 / steps as f32;
+        // Bright where a burst is, dark between them; both move towards the sink.
+        let phase = ((distance - travelled) / VALUE_FLOW_SPACING).rem_euclid(1.0);
+        let burst = (1.0 - (phase - 0.5).abs() * 2.0).powi(3);
+        let taper = (distance.min(length - distance) / 1.0).clamp(0.0, 1.0);
+        let ripple = (std::f32::consts::TAU * (distance - travelled * 1.5) / VALUE_FLOW_RIPPLE).sin();
+        let point = source + along * distance + across * ripple * VALUE_FLOW_AMPLITUDE * burst * taper;
+        (point.extend(BEAM_Z + 0.01), CRYSTAL_COLOR.with_alpha(0.15 + 0.85 * burst * taper))
+    });
+    gizmos.linestrip_gradient(points);
 }
 
 /// The turret model; turned from the sim's [`Turret`] angle.

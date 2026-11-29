@@ -19,7 +19,7 @@ use crate::camera::PlayerView;
 use crate::explosion::{ExpiresAfter, FadingFlash, LIGHT_LAYER_PROPERTY, ReadsLightField};
 use crate::lighting::{LightFieldTextures, LightPool};
 use crate::render::LocalSight;
-use crate::shield::onto_shield;
+use crate::shield::{ShieldOutline, onto_shield};
 
 /// Over the ships, like the explosions.
 const HIT_Z: f32 = 0.6;
@@ -32,6 +32,10 @@ const DIRECTION_PROPERTY: &str = "direction";
 const STRENGTH_PROPERTY: &str = "strength";
 /// How much more a fully charged shot throws than a bolt.
 const FULL_CHARGE_STRENGTH: f32 = 2.5;
+/// A nearly empty shield throws this many more spark bursts than a full one, this much
+/// further: a weak shield splashes.
+const WEAK_SHIELD_EXTRA_SPARKS: f32 = 3.0;
+const WEAK_SHIELD_EXTRA_STRENGTH: f32 = 0.6;
 
 const SPARK_LIFETIME_MIN: f32 = 0.15;
 const SPARK_LIFETIME_MAX: f32 = 0.35;
@@ -102,6 +106,8 @@ impl HitAssets {
 fn show_projectile_hits(
     hits: Query<(Entity, &ProjectileHit, &Position), Added<ProjectileHit>>,
     targets: Query<(&Position, Has<Observable>, Option<&AsteroidShape>)>,
+    shielded: Query<(&Transform, &Shield, Has<Transport>)>,
+    transport_config: Res<TransportConfig>,
     ships: Query<&Position>,
     sight: LocalSight,
     spatial: SpatialQuery,
@@ -112,8 +118,12 @@ fn show_projectile_hits(
     for (entity, hit, position) in &hits {
         let target = targets.get(hit.target).ok();
         let outward = -*hit.direction;
-        let at = match (hit.surface, target) {
-            (HitSurface::Shield, Some((center, ..))) => onto_shield(position.0, hit.direction, center.0),
+        let shield = shielded.get(hit.target).ok();
+        let at = match (hit.surface, target, shield) {
+            (HitSurface::Shield, Some((center, ..)), Some((transform, _, is_transport))) => {
+                let outline = ShieldOutline::of(is_transport, &transport_config);
+                onto_shield(position.0, hit.direction, center.0, transform.rotation, &outline)
+            }
             _ => position.0,
         };
         let seeing = match target {
@@ -138,8 +148,18 @@ fn show_projectile_hits(
             // Its explosion is the big show.
             ProjectileKind::Shell => 1.0,
         };
+        // How far the shield it struck is from full: 0 off a hull or rock.
+        let weakness = match (hit.surface, shield) {
+            (HitSurface::Shield, Some((_, shield, _))) => 1.0 - shield.fraction(),
+            _ => 0.0,
+        };
+        let strength = strength * (1.0 + WEAK_SHIELD_EXTRA_STRENGTH * weakness);
         let seed = entity.to_bits() as u32 ^ at.x.to_bits() ^ at.y.to_bits().rotate_left(16);
-        spawn_hit(&mut commands, &assets, hit.surface, at.extend(z), outward, strength, seed, seeing);
+        spawn_hit(&mut commands, &assets, hit.surface, at.extend(z), outward, strength, seed, seeing.clone());
+        for extra in 1..=(WEAK_SHIELD_EXTRA_SPARKS * weakness).round() as u32 {
+            let sparks = spawn_shield_sparks(&mut commands, &assets, at.extend(z), outward, strength, seed.rotate_left(extra * 5));
+            commands.entity(sparks).insert(seeing.clone());
+        }
     }
 }
 
@@ -186,6 +206,31 @@ fn spawn_hit(
         layers,
         ExpiresAfter(Timer::from_seconds(FLASH_SECS, TimerMode::Once)),
     ));
+}
+
+/// A burst of shield sparks thrown along `outward` (a unit vector, world space), on its own:
+/// for more of them where a weak shield is hit, and all round a breaking one. Without
+/// render layers, for the caller to place it in the views that see it.
+pub(crate) fn spawn_shield_sparks(
+    commands: &mut Commands,
+    assets: &HitAssets,
+    at: Vec3,
+    outward: Vec2,
+    strength: f32,
+    seed: u32,
+) -> Entity {
+    commands
+        .spawn((
+            Name::new("Shield sparks"),
+            ParticleEffect { handle: assets.shield_sparks.clone(), prng_seed: Some(seed) },
+            EffectProperties::default().with_properties([
+                (DIRECTION_PROPERTY.to_string(), outward.into()),
+                (STRENGTH_PROPERTY.to_string(), strength.into()),
+            ]),
+            Transform::from_translation(at),
+            ExpiresAfter(Timer::from_seconds(SPARK_LIFETIME_MAX, TimerMode::Once)),
+        ))
+        .id()
 }
 
 /// Dust and sparks where a chip comes off a rock, thrown along `outward` (a unit vector),

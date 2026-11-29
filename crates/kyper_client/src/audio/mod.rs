@@ -596,21 +596,26 @@ fn play_sim_explosions(
     }
 }
 
+/// How much louder a transport's shield breaks than a ship's.
+const TRANSPORT_SHIELD_BREAK_LEVEL: f32 = 2.0;
+
 fn play_shield_impacts(
     mut impacts: MessageReader<ShieldImpact>,
-    ships: Query<&Position>,
+    shielded: Query<(&Position, Has<Transport>)>,
     mut sounds: OneShots,
 ) {
     for &impact in impacts.read() {
-        let (ship, file, speed) = match impact {
-            // A short electronic sweep; the break, an electric arc crackling out.
-            ShieldImpact::Hit { ship } => (ship, SoundFile::ShieldHit, 1.0),
-            ShieldImpact::Break { ship } => (ship, SoundFile::ShieldBreak, 1.0),
+        let (ShieldImpact::Hit { entity } | ShieldImpact::Break { entity }) = impact;
+        let Ok((position, is_transport)) = shielded.get(entity) else { continue };
+        let (file, speed, level) = match impact {
+            // A short electronic sweep; the break, an electric arc crackling out: a
+            // transport's, deeper and louder.
+            ShieldImpact::Hit { .. } => (SoundFile::ShieldHit, 1.0, 1.0),
+            ShieldImpact::Break { .. } if is_transport => (SoundFile::ShieldBreak, 0.7, TRANSPORT_SHIELD_BREAK_LEVEL),
+            ShieldImpact::Break { .. } => (SoundFile::ShieldBreak, 1.0, 1.0),
         };
-        if let Ok(position) = ships.get(ship) {
-            let seed = ship.to_bits() ^ (position.0.x.to_bits() as u64);
-            sounds.play(file, position.0, Playing::new(seed).speed(speed + wobble(seed)));
-        }
+        let seed = entity.to_bits() ^ (position.0.x.to_bits() as u64);
+        sounds.play(file, position.0, Playing::new(seed).speed(speed + wobble(seed)).level(level));
     }
 }
 

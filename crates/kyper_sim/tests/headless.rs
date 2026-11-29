@@ -880,6 +880,62 @@ fn a_hit_on_a_small_rock_crumbles_it() {
 }
 
 #[test]
+fn a_ship_draws_in_nearby_crystals() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let pickup = spawn_test_pickup(&mut app, Vec2::new(5.0, 3.0), Pickup::Crystals { units: 4 });
+    app.update();
+    run_until(&mut app, 64 * 3, |app| app.world().get_entity(pickup).is_err());
+    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, 4, "the crystal should be drawn in");
+    assert!(pos(&app, ship).length() < 0.5, "the ship shouldn't have to move");
+}
+
+#[test]
+fn a_full_hold_does_not_draw_in_crystals() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let start = Vec2::new(5.0, 3.0);
+    let pickup = spawn_test_pickup(&mut app, start, Pickup::Crystals { units: 4 });
+    let mut cargo = app.world_mut().get_mut::<Cargo>(ship).unwrap();
+    cargo.units = cargo.capacity;
+    for _ in 0..64 * 2 {
+        app.update();
+    }
+    assert!(pos(&app, pickup).distance(start) < 0.1, "the crystal should stay put");
+}
+
+#[test]
+fn crystals_go_to_the_nearest_ship_with_room() {
+    let mut app = empty_app();
+    let near = spawn_test_ship(&mut app, Vec2::new(-3.0, 0.0));
+    let far = spawn_test_ship(&mut app, Vec2::new(5.0, 0.0));
+    let full = spawn_test_ship(&mut app, Vec2::new(0.0, 2.5));
+    let pickup = spawn_test_pickup(&mut app, Vec2::ZERO, Pickup::Crystals { units: 4 });
+    let mut cargo = app.world_mut().get_mut::<Cargo>(full).unwrap();
+    cargo.units = cargo.capacity;
+    run_until(&mut app, 64 * 3, |app| app.world().get_entity(pickup).is_err());
+    assert_eq!(app.world().get::<Cargo>(near).unwrap().units, 4);
+    assert_eq!(app.world().get::<Cargo>(far).unwrap().units, 0);
+}
+
+#[test]
+fn a_crystal_on_the_beam_is_not_drawn_in() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let pickup = spawn_test_pickup(&mut app, Vec2::new(0.0, 4.0), Pickup::Crystals { units: 4 });
+    app.update();
+    app.world_mut().entity_mut(ship).insert((
+        TractorBeam::Attached { target: pickup, local_anchor: Vec2::ZERO, length: 4.0, tension: 0.0 },
+        ShipInput { beam: true, brake: true, ..default() },
+    ));
+    for _ in 0..64 * 2 {
+        app.update();
+    }
+    assert!(app.world().get_entity(pickup).is_ok(), "the beam holds the crystal");
+    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, 0);
+}
+
+#[test]
 fn ship_death_drops_cargo() {
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);

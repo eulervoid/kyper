@@ -55,6 +55,17 @@ pub fn polygon_centroid(poly: &[Vec2]) -> Vec2 {
     c / (6.0 * area)
 }
 
+/// Distance from `point` to the nearest edge of the polygon `outline`.
+pub fn polygon_distance(outline: &[Vec2], point: Vec2) -> f32 {
+    (0..outline.len())
+        .map(|i| {
+            let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
+            let along = (point - a).dot(b - a) / (b - a).length_squared().max(1e-12);
+            point.distance(a.lerp(b, along.clamp(0.0, 1.0)))
+        })
+        .fold(f32::INFINITY, f32::min)
+}
+
 /// Clip a convex polygon to the half-plane `(p - point) · normal >= 0`.
 /// The result is convex and counter-clockwise (or has fewer than 3 points if empty).
 pub fn clip_half_plane(poly: &[Vec2], point: Vec2, normal: Vec2) -> Vec<Vec2> {

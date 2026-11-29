@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::asteroid::{Asteroid, AsteroidShape};
 use crate::crystal::CrystalDeposit;
 use crate::health::{Destroyed, Health};
-use crate::light::{LightConfig, LightSource, Observable, Sight};
+use crate::light::{LightConfig, LightSource, Observable, Sight, SightRange};
 use crate::match_loop::MatchState;
 use crate::noise::Noises;
 use crate::rng::SimRng;
@@ -47,7 +47,8 @@ pub struct SentryConfig {
     /// steady pull (the beam) does; the jolt of a hit doesn't.
     pub break_force: f32,
     pub break_ticks: u32,
-    /// Reach (m) of the searchlight and the gun.
+    /// Reach (m) of the searchlight and the gun, and how far the sentry sees: it only
+    /// locks onto ships within it.
     pub range: f32,
     /// Half opening angle (rad) of the searchlight cone.
     pub searchlight_half_angle: f32,
@@ -164,6 +165,7 @@ pub(crate) fn plugin(app: &mut App) {
     app.register_type::<SentryConfig>()
         .register_type::<Sentry>()
         .init_resource::<SentryConfig>()
+        .add_observer(set_sight_range)
         .add_systems(
             FixedUpdate,
             (choose_targets.run_if(is_authoritative), aim_and_fire, point_searchlights)
@@ -172,6 +174,10 @@ pub(crate) fn plugin(app: &mut App) {
         )
         .add_systems(FixedUpdate, shoot_down_sentries.in_set(SimSet::Destruction).run_if(is_authoritative))
         .add_systems(FixedUpdate, release_sentries.in_set(SimSet::Gameplay));
+}
+
+fn set_sight_range(trigger: On<Add<Sentry>>, config: Res<SentryConfig>, mut commands: Commands) {
+    commands.entity(trigger.entity).insert(SightRange(config.range));
 }
 
 /// Physics of a sentry. Network clients add this to replicated sentries.

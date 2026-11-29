@@ -1424,6 +1424,21 @@ fn headlight_reveals_shadowed_ships_and_firing_exposes() {
     assert!(sees(&app, a, b), "firing reveals B");
 }
 
+/// In open, starlit space: seen within `ship_sight_range`, not beyond it.
+#[test]
+fn ships_see_nothing_beyond_their_sight_range() {
+    let mut app = empty_app();
+    let range = app.world().resource::<LightConfig>().ship_sight_range;
+    let a = spawn_test_ship(&mut app, Vec2::ZERO);
+    let b = spawn_test_ship(&mut app, Vec2::new(range - 2.0, 0.0));
+    app.update();
+    app.update();
+    assert!(sees(&app, a, b), "B is lit, in line of sight and in range");
+    teleport(&mut app, b, Vec2::new(range + 2.0, 0.0));
+    assert!(!sees(&app, a, b), "B is beyond A's sight range");
+    assert!(!sees(&app, b, a), "and A beyond B's");
+}
+
 fn lost_contacts(app: &App, observer: Entity) -> Vec<kyper_sim::light::LostContact> {
     app.world().get::<Sight>(observer).unwrap().lost.clone()
 }
@@ -1974,6 +1989,31 @@ fn seeker_gives_up_when_out_of_fuel() {
     let drift = app.world().get::<LinearVelocity>(seeker).unwrap().0;
     assert!(drift.distance(velocity) < 0.01, "a spent seeker should not thrust: {velocity} -> {drift}");
     assert_eq!(shield(&app, ship), 100.0, "the ship should get away");
+}
+
+/// A hunting seeker keeps a target that gets beyond its acquire range for as long as it
+/// sees it, out to its sight range; farther away, it loses it and searches.
+#[test]
+fn a_hunting_seeker_keeps_its_target_out_to_its_sight_range() {
+    let mut app = empty_app();
+    let config = app.world().resource::<SeekerConfig>().clone();
+    let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -20.0));
+    let seeker = spawn_test_seeker(&mut app, Vec2::ZERO);
+    let state = |app: &App| *app.world().get::<Seeker>(seeker).unwrap();
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(matches!(state(&app), Seeker::Hunting { target, .. } if target == ship), "{:?}", state(&app));
+
+    let keep = (config.acquire_range + config.sight_range) * 0.5;
+    let to = pos(&app, seeker) + Vec2::NEG_Y * keep;
+    teleport(&mut app, ship, to);
+    assert!(matches!(state(&app), Seeker::Hunting { target, .. } if target == ship), "kept: {:?}", state(&app));
+
+    let to = pos(&app, seeker) + Vec2::NEG_Y * (config.sight_range + 5.0);
+    teleport(&mut app, ship, to);
+    assert!(!sees(&app, seeker, ship), "beyond its sight range");
+    assert!(matches!(state(&app), Seeker::Searching { .. }), "lost: {:?}", state(&app));
 }
 
 /// Hiding in a rock's shadow makes a hunting seeker search where it lost the ship; slipping

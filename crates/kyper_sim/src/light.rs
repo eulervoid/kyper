@@ -7,9 +7,12 @@
 //!   sentries sweep a searchlight. Both are a [`LightSource`] and light anything they reach.
 //! - Firing, using the beam, hard thrust and a breaking shield *expose* a ship for a moment.
 //! - Ship B is visible to ship A if B is lit (or exposed) and A has line of sight to it
-//!   (occluders block both light and sight), or if B is within A's short-range sensor.
-//!   The same rule holds for hazards that look for ships (seekers, sentries).
+//!   (occluders block both light and sight) within A's [`SightRange`], or if B is within
+//!   A's short-range sensor. The same rule holds for hazards that look for ships (seekers,
+//!   sentries, grapplers), each with its own range.
 //! - Observers remember for a few seconds where they lost sight of a ship ([`LostContact`]).
+
+use std::cell::OnceCell;
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
@@ -36,6 +39,9 @@ pub struct LightConfig {
     pub headlight_half_angle: f32,
     /// Ships see everything within this distance (m), lit or not, through rocks.
     pub sensor_radius: f32,
+    /// Ships see nothing farther away than this (m): safely beyond the corner of a view
+    /// (about 60 m on a 16:9 screen, 74 m on 21:9, 47 m on a split-screen half).
+    pub ship_sight_range: f32,
     /// How long (ticks) firing, beam use, hard thrust or a shield break keep a ship exposed.
     pub exposure_ticks: u32,
     /// Thrust above this (0..1) exposes a ship.
@@ -57,6 +63,7 @@ impl Default for LightConfig {
             headlight_range: 28.0,
             headlight_half_angle: 0.45,
             sensor_radius: 8.0,
+            ship_sight_range: 100.0,
             exposure_ticks: 64,
             exposure_thrust: 0.8,
             contact_memory_ticks: 4 * TICK_HZ as u32,
@@ -155,6 +162,14 @@ impl LostContact {
     }
 }
 
+/// How far (m) an observer sees lit things (PLAN §7.3); its sensor sees within
+/// [`LightConfig::sensor_radius`] regardless. Every observer kind sets it from its config
+/// when it is added: ships from [`LightConfig::ship_sight_range`], hazards as far as they
+/// use their `Sight`. An entity with `Sight` but no `SightRange` sees nothing.
+#[derive(Component, Reflect, Debug, Clone, Copy, PartialEq)]
+#[reflect(Component)]
+pub struct SightRange(pub f32);
+
 impl Sight {
     /// The contact for `ship`, if it was lost recently.
     pub fn lost_contact(&self, ship: Entity) -> Option<&LostContact> {
@@ -170,7 +185,9 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<Sight>()
         .register_type::<LostContact>()
         .register_type::<LightSource>()
+        .register_type::<SightRange>()
         .init_resource::<LightConfig>()
+        .add_observer(set_ship_sight_range)
         .add_systems(
             FixedUpdate,
             (
@@ -188,6 +205,10 @@ pub(crate) fn plugin(app: &mut App) {
                 .after(crate::transport::dock_callers)
                 .after(crate::arena::soft_boundary),
         );
+}
+
+fn set_ship_sight_range(trigger: On<Add<Ship>>, config: Res<LightConfig>, mut commands: Commands) {
+    commands.entity(trigger.entity).insert(SightRange(config.ship_sight_range));
 }
 
 fn update_exposure(
@@ -275,18 +296,18 @@ impl LightSource {
 }
 
 /// Whether the star's light is blocked before reaching `point` (PLAN §7.2): the ray
-/// towards the star hits an occluder within that occluder's shadow length.
+/// towards the star hits an occluder within that occluder's shadow length. `filter`
+/// usually excludes the thing at `point`.
 pub fn in_star_shadow(
     spatial: &SpatialQuery,
     occluders: &Query<&Occluder>,
     config: &LightConfig,
     star: Dir2,
     point: Vec2,
-    ignore: Entity,
+    filter: &SpatialQueryFilter,
 ) -> bool {
-    let filter = SpatialQueryFilter::from_excluded_entities([ignore]);
     spatial
-        .ray_hits(point, star, config.shadow_length(Occluder::MAX_HEIGHT), 8, true, &filter)
+        .ray_hits(point, star, config.shadow_length(Occluder::MAX_HEIGHT), 8, true, filter)
         .iter()
         .any(|hit| {
             occluders
@@ -295,26 +316,47 @@ pub fn in_star_shadow(
         })
 }
 
-/// Whether a straight line between two points is blocked by an occluder.
+/// Whether a straight line between two points is blocked by an occluder that `filter`
+/// lets through (it usually excludes the thing at `to`).
 pub fn blocked_by_occluder(
     spatial: &SpatialQuery,
     occluders: &Query<&Occluder>,
     from: Vec2,
     to: Vec2,
-    ignore: Entity,
+    filter: &SpatialQueryFilter,
 ) -> bool {
     let offset = to - from;
     let Ok(direction) = Dir2::new(offset) else { return false };
-    let filter = SpatialQueryFilter::from_excluded_entities([ignore]);
     spatial
-        .cast_ray_predicate(from, direction, offset.length(), true, &filter, &|e| occluders.contains(e))
+        .cast_ray_predicate(from, direction, offset.length(), true, filter, &|e| occluders.contains(e))
         .is_some()
+}
+
+/// An observable as `update_sight` sees it this tick. What takes rays is worked out only
+/// once an observer has it in range, and then only once.
+struct SightTarget {
+    entity: Entity,
+    position: Vec2,
+    exposed: bool,
+    /// Excludes the target itself from the rays that end at it.
+    filter: OnceCell<SpatialQueryFilter>,
+    lit: OnceCell<bool>,
+}
+
+impl SightTarget {
+    fn filter(&self) -> &SpatialQueryFilter {
+        self.filter.get_or_init(|| SpatialQueryFilter::from_excluded_entities([self.entity]))
+    }
 }
 
 /// Fills the `Sight` of every observer: ships, and hazards that hunt ships. Lights come
 /// from every [`LightSource`]: ships and sentries. Ships that dropped out of view since
 /// last tick become lost contacts, recorded where they are now (one tick past the last
 /// sighting).
+///
+/// Distance comes first: a target beyond an observer's [`SightRange`] takes no ray, and
+/// whether a target is lit (star shadow, light sources) is worked out the first time it is
+/// in some observer's range, so targets nobody is near cost nothing.
 fn update_sight(
     tick: Res<SimTick>,
     config: Res<LightConfig>,
@@ -323,30 +365,36 @@ fn update_sight(
     targets: Query<(Entity, &Position, Option<&Exposure>), (With<Observable>, Without<ShipInactive>)>,
     light_sources: Query<(&Position, &LightSource)>,
     ships: Query<(&Position, &LinearVelocity), (With<Ship>, Without<ShipInactive>)>,
-    mut observers: Query<(Entity, &Position, &mut Sight, Has<ShipInactive>)>,
+    mut observers: Query<(Entity, &Position, &SightRange, &mut Sight, Has<ShipInactive>)>,
 ) {
     let star = Dir2::new(config.star_direction(*tick)).unwrap_or(Dir2::X);
     let lights: Vec<(Vec2, LightSource)> =
         light_sources.iter().map(|(position, light)| (position.0, *light)).collect();
-    let blocked = |from: Vec2, to: Vec2, ignore: Entity| blocked_by_occluder(&spatial, &occluders, from, to, ignore);
-
-    let lit: Vec<(Entity, Vec2, bool)> = targets
+    let targets: Vec<SightTarget> = targets
         .iter()
-        .map(|(target, position, exposure)| {
-            let p = position.0;
-            let exposed = exposure.is_some_and(|e| tick.0 < e.until_tick);
-            let in_shadow = in_star_shadow(&spatial, &occluders, &config, star, p, target);
-            let by_light_source = || {
-                lights
-                    .iter()
-                    .any(|(origin, light)| light.covers(*origin, p) && !blocked(*origin, p, target))
-            };
-            (target, p, exposed || !in_shadow || by_light_source())
+        .map(|(entity, position, exposure)| SightTarget {
+            entity,
+            position: position.0,
+            exposed: exposure.is_some_and(|exposure| tick.0 < exposure.until_tick),
+            filter: OnceCell::new(),
+            lit: OnceCell::new(),
         })
         .collect();
+    let is_lit = |target: &SightTarget| {
+        *target.lit.get_or_init(|| {
+            let point = target.position;
+            let filter = target.filter();
+            target.exposed
+                || !in_star_shadow(&spatial, &occluders, &config, star, point, filter)
+                || lights.iter().any(|(origin, light)| {
+                    light.covers(*origin, point) && !blocked_by_occluder(&spatial, &occluders, *origin, point, filter)
+                })
+        })
+    };
+    let sensor_squared = config.sensor_radius * config.sensor_radius;
 
     let mut previously_visible = Vec::new();
-    for (observer, position, mut sight, inactive) in &mut observers {
+    for (observer, position, range, mut sight, inactive) in &mut observers {
         let Sight { visible, lost } = &mut *sight;
         previously_visible.clear();
         previously_visible.append(visible);
@@ -354,13 +402,19 @@ fn update_sight(
             lost.clear();
             continue;
         }
-        for &(target, p, is_lit) in &lit {
-            if target == observer {
+        let here = position.0;
+        let range_squared = range.0 * range.0;
+        for target in &targets {
+            if target.entity == observer {
                 continue;
             }
-            let distance = p.distance(position.0);
-            if distance <= config.sensor_radius || (is_lit && !blocked(position.0, p, target)) {
-                visible.push(target);
+            let distance_squared = target.position.distance_squared(here);
+            let seen = distance_squared <= sensor_squared
+                || (distance_squared <= range_squared
+                    && is_lit(target)
+                    && !blocked_by_occluder(&spatial, &occluders, here, target.position, target.filter()));
+            if seen {
+                visible.push(target.entity);
             }
         }
 

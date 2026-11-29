@@ -20,7 +20,7 @@ use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidFieldConfig, AsteroidShape};
 use crate::beam::{BeamInput, TractorBeam};
 use crate::health::{Destroyed, Health};
-use crate::light::{Exposure, LightConfig, Observable, Sight};
+use crate::light::{Exposure, LightConfig, Observable, Sight, SightRange};
 use crate::match_loop::MatchState;
 use crate::mine::{Mine, hazard_spots};
 use crate::noise::Noises;
@@ -40,6 +40,9 @@ pub struct GrapplerConfig {
     pub max_health: f32,
     /// A drifting grappler picks the nearest ship it sees within this distance (m).
     pub acquire_range: f32,
+    /// A grappler sees this far (m): an approaching one keeps its target while it sees
+    /// it, so until the target gets this far away or out of sight. Above `acquire_range`.
+    pub sight_range: f32,
     /// It fires its beam once its target is this close (m).
     pub latch_range: f32,
     /// Speed (m/s) at which it closes in on its target.
@@ -74,6 +77,7 @@ impl Default for GrapplerConfig {
             density: 3.5,
             max_health: 20.0,
             acquire_range: 30.0,
+            sight_range: 45.0,
             latch_range: 15.0,
             approach_speed: 10.0,
             haul_speed: 12.0,
@@ -124,6 +128,7 @@ pub(crate) fn plugin(app: &mut App) {
     app.register_type::<GrapplerConfig>()
         .register_type::<Grappler>()
         .init_resource::<GrapplerConfig>()
+        .add_observer(set_sight_range)
         .add_systems(
             FixedUpdate,
             (choose_targets.run_if(is_authoritative), steer_grapplers)
@@ -132,6 +137,10 @@ pub(crate) fn plugin(app: &mut App) {
                 .after(crate::seeker::steer_seekers),
         )
         .add_systems(FixedUpdate, destroy_grapplers.in_set(SimSet::Destruction).run_if(is_authoritative));
+}
+
+fn set_sight_range(trigger: On<Add<Grappler>>, config: Res<GrapplerConfig>, mut commands: Commands) {
+    commands.entity(trigger.entity).insert(SightRange(config.sight_range));
 }
 
 /// Physics of a grappler. Network clients add this to replicated grapplers.

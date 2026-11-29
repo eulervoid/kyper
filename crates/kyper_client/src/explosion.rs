@@ -16,7 +16,7 @@
 //! `WarpOut` entities, an `AsteroidShape` gaining a cut), not by sim messages, which can be
 //! emitted again during a rollback.
 
-use avian2d::prelude::{Position, Rotation, SpatialQuery};
+use avian2d::prelude::{Position, Rotation, SpatialQuery, SpatialQueryFilter};
 use bevy::{app::Propagate, camera::visibility::RenderLayers, prelude::*};
 use bevy_hanabi::{Gradient, prelude::*};
 use kyper_sim::geometry::{clip_half_plane, polygon_area, polygon_centroid};
@@ -648,9 +648,10 @@ fn show_chip_dust(
             let to_world = |source: Vec2| position.0 + *rotation * (source - shape.source_offset);
             let tip = chip.iter().copied().max_by(|a, b| a.dot(-cut.normal).total_cmp(&b.dot(-cut.normal)));
             let at = to_world(tip.unwrap_or(cut.point)).lerp(to_world(polygon_centroid(&chip)), 0.5);
+            let rock = SpatialQueryFilter::from_excluded_entities([asteroid]);
             let seeing = sight.layers_where(|view: &PlayerView| {
                 ships.get(view.ship).is_ok_and(|ship| {
-                    !blocked_by_occluder(&spatial, &occluders, ship.0, at + outward * 0.3, asteroid)
+                    !blocked_by_occluder(&spatial, &occluders, ship.0, at + outward * 0.3, &rock)
                 })
             });
             if seeing != RenderLayers::none() {

@@ -94,7 +94,7 @@ pub(crate) fn apply_explosions(
             // Measured to the nearest point, so big rocks are hit where the blast reaches them.
             let (nearest, inside) = collider.project_point(position.0, *rotation, centre, true);
             let falloff = blast.falloff(if inside { 0.0 } else { nearest.distance(centre) });
-            if falloff <= 0.0 || blocked_by_occluder(&spatial, &occluders, centre, nearest, target) {
+            if falloff <= 0.0 || blocked_by_occluder(&spatial, &occluders, centre, nearest, &SpatialQueryFilter::from_excluded_entities([target])) {
                 continue;
             }
             let direction = (nearest - centre).try_normalize().unwrap_or_else(|| (position.0 - centre).normalize_or(Vec2::X));

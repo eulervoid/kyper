@@ -561,6 +561,49 @@ fn shots_drain_the_shield_before_the_hull() {
     assert_eq!(health(&app, target), config.max_health, "the hull is behind the shield");
 }
 
+/// The surfaces of the `ProjectileHit`s on `target` so far, oldest first.
+fn hit_surfaces(app: &mut App, target: Entity) -> Vec<HitSurface> {
+    let mut hits = app.world_mut().query::<(Entity, &ProjectileHit)>();
+    let mut hits: Vec<_> = hits.iter(app.world()).filter(|(_, hit)| hit.target == target).map(|(entity, hit)| (entity, hit.surface)).collect();
+    hits.sort_by_key(|(entity, _)| *entity);
+    hits.into_iter().map(|(_, surface)| surface).collect()
+}
+
+/// Every shot leaves a hit marker saying what took it: the shield while it has charge,
+/// the hit that empties it too, then the hull; a rock is rock.
+#[test]
+fn shots_leave_a_hit_saying_what_took_it() {
+    let mut app = empty_app();
+    let shooter = spawn_test_ship(&mut app, Vec2::ZERO);
+    let target = spawn_test_ship(&mut app, Vec2::new(0.0, 10.0));
+    app.update();
+    // One shot short of breaking it.
+    let damage = app.world().resource::<WeaponConfig>().damage;
+    app.world_mut().get_mut::<Shield>(target).unwrap().charge = damage * 0.5;
+    app.world_mut().entity_mut(shooter).insert(ShipInput { fire: true, ..default() });
+    let mut seen = Vec::new();
+    for _ in 0..40 {
+        app.update();
+        for surface in hit_surfaces(&mut app, target) {
+            if seen.len() < 2 && seen.last() != Some(&surface) {
+                seen.push(surface);
+            }
+        }
+    }
+    assert_eq!(seen, vec![HitSurface::Shield, HitSurface::Hull]);
+
+    let mut app = empty_app();
+    let shooter = spawn_test_ship(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 15.0), 2.0);
+    app.update();
+    app.world_mut().entity_mut(shooter).insert(ShipInput { fire: true, ..default() });
+    for _ in 0..20 {
+        app.update();
+    }
+    let surfaces = hit_surfaces(&mut app, rock);
+    assert!(!surfaces.is_empty() && surfaces.iter().all(|&surface| surface == HitSurface::Rock), "{surfaces:?}");
+}
+
 /// The hit that breaks the shield is absorbed whole and exposes the ship; after that,
 /// the hull lasts about three gun hits.
 #[test]

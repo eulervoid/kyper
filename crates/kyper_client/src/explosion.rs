@@ -43,7 +43,7 @@ const TOWARDS_STAR_PROPERTY: &str = "towards_star";
 /// Name of the fireball's property holding where it went off (world xy).
 const CENTER_PROPERTY: &str = "center";
 /// Name of the fireball's property holding the layer of the light texture that covers it.
-const LIGHT_LAYER_PROPERTY: &str = "light_layer";
+pub(crate) const LIGHT_LAYER_PROPERTY: &str = "light_layer";
 
 const FIRE_PARTICLES: f32 = 110.0;
 const FIRE_LIFETIME_MIN: f32 = 1.4;
@@ -142,13 +142,14 @@ impl FromWorld for ExplosionAssets {
 /// the latest.
 #[derive(Component)]
 #[require(DespawnOnExit<GameState> = DespawnOnExit(GameState::Match))]
-struct ExpiresAfter(Timer);
+pub(crate) struct ExpiresAfter(pub Timer);
 
-/// Fades a flash's `LightPool` out from `peak`.
+/// Fades a flash's `LightPool` out from `peak` over `duration` (s).
 #[derive(Component)]
-struct FadingFlash {
-    peak: f32,
-    age: f32,
+pub(crate) struct FadingFlash {
+    pub peak: f32,
+    pub age: f32,
+    pub duration: f32,
 }
 
 /// Fades its material from `color` to black over `duration`, then despawns. Gone with the
@@ -296,7 +297,7 @@ fn spawn_explosion(
     commands.spawn((
         Name::new("Explosion flash"),
         LightPool { radius: blast_radius * FLASH_REACH, brightness: FLASH_BRIGHTNESS, color: FLASH_COLOR },
-        FadingFlash { peak: FLASH_BRIGHTNESS, age: 0.0 },
+        FadingFlash { peak: FLASH_BRIGHTNESS, age: 0.0, duration: FLASH_SECS },
         transform,
         // The light field of a view only gets the flashes its player sees.
         layers,
@@ -306,7 +307,7 @@ fn spawn_explosion(
 
 /// A particle effect shaded by the light field, which needs to know which layer to read.
 #[derive(Component)]
-struct ReadsLightField;
+pub(crate) struct ReadsLightField;
 
 /// Keep each effect reading the layer of the light texture traced around it: with
 /// split-screen, the one whose field centre is nearest the effect, in every view. Lit and
@@ -347,7 +348,7 @@ impl StarDirection<'_> {
 fn fade_flashes(time: Res<Time>, mut flashes: Query<(&mut LightPool, &mut FadingFlash)>) {
     for (mut flash, mut fading) in &mut flashes {
         fading.age += time.delta_secs();
-        let remaining = (1.0 - fading.age / FLASH_SECS).max(0.0);
+        let remaining = (1.0 - fading.age / fading.duration).max(0.0);
         flash.brightness = fading.peak * remaining.powi(3);
     }
 }

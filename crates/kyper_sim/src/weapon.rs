@@ -13,16 +13,24 @@
 //! Projectiles are collider-less kinematic bodies (so Avian moves and interpolates them) that
 //! raycast ahead each tick to find hits. This is cheap, can't tunnel, and is easy to predict
 //! over the network.
+//!
+//! Where a shot lands, the authoritative sim leaves a [`ProjectileHit`]: a short-lived entity
+//! rather than a message, like an `Explosion`, so it replicates and the client shows the hit
+//! from replicated state (messages are re-emitted during rollback).
 
 use avian2d::prelude::*;
-use bevy::prelude::*;
+use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
-use crate::health::Damage;
+use crate::asteroid::Asteroid;
+use crate::health::{Damage, Shield};
 use crate::input::ShipInput;
 use crate::match_loop::MatchState;
 use crate::ship::{Ship, ShipInactive, Turret};
-use crate::{SimSet, SimTick};
+use crate::{SimRole, SimSet, SimTick};
+
+/// How long (ticks) a [`ProjectileHit`] stays around: long enough to replicate and be shown.
+pub const PROJECTILE_HIT_TICKS: u64 = 16;
 
 /// The cannon's bolts, which sentries fire too.
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -260,7 +268,7 @@ pub struct Projectile {
     pub kind: ProjectileKind,
 }
 
-#[derive(Reflect, Debug, Clone, Copy, PartialEq)]
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum ProjectileKind {
     /// The cannon's (and sentries') bolt.
     Bolt,
@@ -268,15 +276,51 @@ pub enum ProjectileKind {
     Charged { charge: f32 },
 }
 
+/// Where a projectile landed, at its `Position`. Left by the authoritative sim only, so a
+/// hit is shown once however often a client's prediction replays it.
+#[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[reflect(Component)]
+#[component(map_entities)]
+#[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
+pub struct ProjectileHit {
+    /// What it hit.
+    pub target: Entity,
+    pub surface: HitSurface,
+    /// The way the shot flew.
+    pub direction: Dir2,
+    pub kind: ProjectileKind,
+    /// Despawned at this tick.
+    pub until_tick: u64,
+}
+
+impl MapEntities for ProjectileHit {
+    fn map_entities<M: EntityMapper>(&mut self, mapper: &mut M) {
+        self.target = mapper.get_mapped(self.target);
+    }
+}
+
+/// What took a hit.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HitSurface {
+    /// A shield with charge left, which takes every hit, the one that empties it too.
+    Shield,
+    /// Anything built: a ship whose shield is empty, derelicts, hazards, canisters,
+    /// transports.
+    Hull,
+    /// An asteroid.
+    Rock,
+}
+
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<WeaponConfig>()
         .register_type::<ChargeCannonConfig>()
         .register_type::<Weapons>()
         .register_type::<Projectile>()
+        .register_type::<ProjectileHit>()
         .init_resource::<WeaponConfig>()
         .init_resource::<ChargeCannonConfig>()
         .add_systems(FixedUpdate, fire_weapons.in_set(SimSet::Control).after(crate::ship::turn_turrets))
-        .add_systems(FixedUpdate, projectile_hits.in_set(SimSet::Projectiles));
+        .add_systems(FixedUpdate, (expire_projectile_hits, projectile_hits).chain().in_set(SimSet::Projectiles));
 }
 
 /// A shot leaving the barrel.
@@ -394,9 +438,11 @@ fn projectile_hits(
     mut commands: Commands,
     tick: Res<SimTick>,
     time: Res<Time>,
+    role: Res<SimRole>,
     spatial: SpatialQuery,
     projectiles: Query<(Entity, &Projectile, &Position, &LinearVelocity)>,
     mut bodies: Query<(&RigidBody, Forces), Without<Projectile>>,
+    surfaces: Query<(Option<&Shield>, Has<Asteroid>)>,
     mut damage: MessageWriter<Damage>,
 ) {
     let dt = time.delta_secs();
@@ -428,6 +474,36 @@ fn projectile_hits(
             source: Some(projectile.shooter),
         });
         commands.entity(entity).despawn();
+        if role.is_authoritative() {
+            // The shield's charge before this tick's damage lands, so a second hit in the
+            // same tick after one that empties it shows on the shield, though the hull
+            // takes it. Rare enough not to matter.
+            let surface = match surfaces.get(hit.entity) {
+                Ok((Some(shield), _)) if !shield.is_broken() => HitSurface::Shield,
+                Ok((_, true)) => HitSurface::Rock,
+                Ok((_, false)) | Err(_) => HitSurface::Hull,
+            };
+            commands.spawn((
+                Name::new("Projectile hit"),
+                ProjectileHit {
+                    target: hit.entity,
+                    surface,
+                    direction,
+                    kind: projectile.kind,
+                    until_tick: tick.0 + PROJECTILE_HIT_TICKS,
+                },
+                Position(point),
+                Transform::from_translation(point.extend(0.0)),
+            ));
+        }
+    }
+}
+
+fn expire_projectile_hits(mut commands: Commands, tick: Res<SimTick>, hits: Query<(Entity, &ProjectileHit)>) {
+    for (entity, hit) in &hits {
+        if tick.0 >= hit.until_tick {
+            commands.entity(entity).despawn();
+        }
     }
 }
 

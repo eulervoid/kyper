@@ -13,7 +13,7 @@ use crate::lighting::{GlowMaterial, LightFieldTextures};
 /// Above the hull and turret.
 const SHIELD_Z: f32 = 0.5;
 /// Ring radius around the ship (m); the hull reaches out to 1.44 m at the nose.
-const SHIELD_RADIUS: f32 = 1.8;
+pub(crate) const SHIELD_RADIUS: f32 = 1.8;
 const SHIMMER_SECS: f32 = 0.25;
 const SHIMMER_COLOR: LinearRgba = LinearRgba::rgb(0.6, 1.6, 2.4);
 const BURST_SECS: f32 = 0.5;

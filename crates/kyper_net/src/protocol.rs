@@ -157,6 +157,7 @@ impl Plugin for ProtocolPlugin {
         // Spawned and applied by the server only; clients just show it.
         app.component::<Explosion>().replicate();
         app.component::<WarpOut>().replicate();
+        app.component::<ProjectileHit>().replicate();
         // Position, Rotation, LinearVelocity, AngularVelocity: LightyearAvianPlugin.
     }
 }

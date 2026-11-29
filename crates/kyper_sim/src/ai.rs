@@ -4,8 +4,10 @@
 //! Each pilot re-evaluates its goal every few ticks, by priority: shoot down a seeker
 //! hunting it, fight a visible enemy, search where it lost the enemy it fought or where it
 //! heard something it can't see (PLAN §7.5), evacuate with a full-ish hold (call a
-//! transport, then dock with it, or in respawn matches tether it and load it), collect
-//! nearby pickups, salvage a nearby derelict with the beam, mine a rock, wander. Once its
+//! transport, then dock with it, or in respawn matches tether it and load it), or, while
+//! no transport can be called, stash the hold in a loose canister; tow canisters near its
+//! transport to it (its own or a rival's), collect nearby pickups, salvage a nearby
+//! derelict with the beam, mine a rock, wander. Once its
 //! beam is on a derelict, a pilot keeps salvaging until it is empty or an enemy shows up.
 //!
 //! Whatever the goal, pilots steer around rocks and clear of the mines they see, use a
@@ -23,13 +25,14 @@ use crate::crystal::{Cargo, CrystalDeposit};
 use crate::health::{Health, Shield};
 use crate::item::{Inventory, ItemConfig, ItemKind, ItemUse};
 use crate::pickup::{Hold, Pickup};
-use crate::input::ShipInput;
+use crate::input::{CanisterTransfer, ShipInput};
 use crate::light::{LightConfig, Sight};
 use crate::match_loop::MatchSettings;
 use crate::mine::{Mine, MineConfig};
 use crate::noise::Noises;
 use crate::rng::SimRng;
 use crate::beam::{BeamConfig, TractorBeam};
+use crate::canister::{Canister, CanisterConfig, CanisterState};
 use crate::salvage::Derelict;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
@@ -65,6 +68,12 @@ pub struct AiConfig {
     pub salvage_standoff: f32,
     /// Distance (m) from a loading transport's centre to hold while tethered to it.
     pub tether_standoff: f32,
+    /// Loose canisters this close (m) to its transport, while it collects them, a pilot
+    /// tows there.
+    pub bank_range: f32,
+    /// Distance (m) off the transport's hull to tow a canister to: the canister trails
+    /// behind, within the transport's pull.
+    pub bank_standoff: f32,
     /// Distance (m) to keep from a mine beyond its trigger radius.
     pub mine_margin: f32,
     /// Hold a grenade launcher's fire while the target is closer than its blast radius
@@ -104,6 +113,8 @@ impl Default for AiConfig {
             salvage_standoff: 6.0,
             // Clear of the hull (7 m to the nose), well within beam range.
             tether_standoff: 11.0,
+            bank_range: 40.0,
+            bank_standoff: 3.0,
             mine_margin: 2.5,
             // The hull reaches 1.4 m out from the centre.
             blast_margin: 2.5,
@@ -151,6 +162,10 @@ pub enum AiGoal {
     CallTransport,
     /// Meet our transport at its beacon.
     Evacuate { transport: Entity },
+    /// Fill a loose canister from the hold, while no transport can be called.
+    Stash { canister: Entity },
+    /// Tow a loose canister to our transport, which collects it.
+    Bank { canister: Entity, transport: Entity },
     Collect { pickup: Entity },
     /// Hold the beam on the derelict `body` until its hatches are all open.
     Salvage { body: Entity },
@@ -218,9 +233,11 @@ fn choose_goals(
     arena: Res<ArenaConfig>,
     mut rng: ResMut<SimRng>,
     item_config: Res<ItemConfig>,
+    (canister_config, transport_config): (Res<CanisterConfig>, Res<TransportConfig>),
     mut pilots: Query<(Entity, &mut AiPilot, &Position, &Cargo, &Inventory, &Weapons, &Sight), Without<ShipInactive>>,
     ships: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
-    transports: Query<(Entity, &Transport)>,
+    transports: Query<(Entity, &Transport, &Position, &Rotation)>,
+    canisters: Query<(Entity, &Canister, &Position)>,
     pickups: Query<(Entity, &Position, &Pickup)>,
     asteroids: Query<(Entity, &Position, &CrystalDeposit), With<Asteroid>>,
     seekers: Query<&Seeker>,
@@ -273,6 +290,8 @@ fn choose_goals(
             | AiGoal::Search { .. }
             | AiGoal::CallTransport
             | AiGoal::Evacuate { .. }
+            | AiGoal::Stash { .. }
+            | AiGoal::Bank { .. }
             | AiGoal::Collect { .. }
             | AiGoal::Salvage { .. }
             | AiGoal::Mine { .. }
@@ -282,15 +301,38 @@ fn choose_goals(
         // One transport per ship: meet ours if it is coming (or still takes cargo as it
         // leaves), otherwise call one. After a blocked lane, get on with something else until
         // the beacon can be used again.
-        let evacuation = match transports.iter().find(|(_, transport)| {
+        let evacuation = match transports.iter().find(|(_, transport, ..)| {
             transport.caller == ship && (transport.holds_off_caller(*tick) || transport.state.takes_cargo(tick.0))
         }) {
-            Some((transport, ours)) if ours.is_coming_for_caller() || ours.state.takes_cargo(tick.0) => {
+            Some((transport, ours, ..)) if ours.is_coming_for_caller() || ours.state.takes_cargo(tick.0) => {
                 Some(AiGoal::Evacuate { transport })
             }
             Some(_) => None,
             None => Some(AiGoal::CallTransport),
         };
+        let loose = || {
+            canisters.iter().filter(|(_, canister, _)| match canister.state {
+                CanisterState::Loose => true,
+                CanisterState::Extracting { .. } => false,
+            })
+        };
+        // No transport to be had: put the hold somewhere safer than the ship.
+        let stash = nearest(
+            &mut loose().filter(|(_, canister, _)| canister.has_room(&canister_config)).map(|(e, _, p)| (e, p.0)),
+        )
+        .filter(|(_, distance)| evacuation.is_none() && cargo.units > 0 && *distance <= config.collect_range);
+        // Canisters near our transport, ours or anyone's, are as good as banked once towed there.
+        let bank = transports
+            .iter()
+            .find(|(_, transport, ..)| transport.caller == ship && transport.state.collects_canisters(tick.0))
+            .and_then(|(transport, _, transport_position, rotation)| {
+                let near = loose()
+                    .filter(|(_, canister, _)| canister.units >= 1.0)
+                    .map(|(e, _, p)| (e, transport_config.distance_to_hull(transport_position.0, *rotation, p.0)))
+                    .filter(|(_, distance)| *distance <= config.bank_range)
+                    .min_by(|a, b| a.1.total_cmp(&b.1));
+                near.map(|(canister, _)| AiGoal::Bank { canister, transport })
+            });
         let pickup = nearest(
             &mut pickups
                 .iter()
@@ -315,6 +357,8 @@ fn choose_goals(
             | AiGoal::Search { .. }
             | AiGoal::CallTransport
             | AiGoal::Evacuate { .. }
+            | AiGoal::Stash { .. }
+            | AiGoal::Bank { .. }
             | AiGoal::Collect { .. }
             | AiGoal::Salvage { .. }
             | AiGoal::Mine { .. }
@@ -339,6 +383,8 @@ fn choose_goals(
                 | AiGoal::Search { .. }
                 | AiGoal::CallTransport
                 | AiGoal::Evacuate { .. }
+                | AiGoal::Stash { .. }
+                | AiGoal::Bank { .. }
                 | AiGoal::Collect { .. }
                 | AiGoal::Salvage { .. }
                 | AiGoal::Mine { .. }
@@ -355,6 +401,13 @@ fn choose_goals(
             fill >= config.evacuate_fill || evacuating
         }) {
             evacuation
+        } else if let Some((canister, _)) = stash.filter(|_| {
+            // Once at it, keep filling until the hold is empty.
+            fill >= config.evacuate_fill || matches!(pilot.goal, AiGoal::Stash { .. })
+        }) {
+            AiGoal::Stash { canister }
+        } else if let Some(bank) = bank {
+            bank
         } else if let Some((pickup, _)) = pickup {
             AiGoal::Collect { pickup }
         } else if let Some((body, _)) = salvage {
@@ -387,7 +440,7 @@ fn fly_to_goals(
         Without<ShipInactive>,
     >,
     bodies: Query<(&Position, Option<&LinearVelocity>)>,
-    transports: Query<(&Transport, &Position)>,
+    transports: Query<(&Transport, &Position, &Rotation)>,
     asteroids: Query<(&Position, &Rotation, &CrystalDeposit)>,
     derelicts: Query<(&Derelict, &Position, &Rotation, &LinearVelocity)>,
     mines: Query<&Position, With<Mine>>,
@@ -469,7 +522,7 @@ fn fly_to_goals(
                 next.brake = true;
             }
             AiGoal::Evacuate { transport: entity } => {
-                if let Ok((transport, transport_position)) = transports.get(entity) {
+                if let Ok((transport, transport_position, _)) = transports.get(entity) {
                     // The warp hurts ships in the lane, so wait beside it at the beacon,
                     // close enough to dock once the transport is there.
                     let meeting_point = match transport.state {
@@ -504,6 +557,35 @@ fn fly_to_goals(
                                     && here.distance(meeting_point) < config.tether_standoff
                             }
                         };
+                    }
+                }
+            }
+            AiGoal::Stash { canister } => {
+                if let Ok((target, _)) = bodies.get(canister) {
+                    // Hold still near it, beam it and fill it.
+                    next.thrust = seek(here, velocity.0, target.0, config.cruise_speed * 0.6, 6.0);
+                    next.aim = target.0 - here;
+                    let holding = beam.target() == Some(canister);
+                    next.beam = beam_onto(beam, canister, barrel, next.aim, config.fire_tolerance, beam_config.range * 0.5);
+                    next.canister = if holding { CanisterTransfer::Fill } else { CanisterTransfer::None };
+                    next.brake = holding;
+                }
+            }
+            AiGoal::Bank { canister, transport: entity } => {
+                if let (Ok((target, _)), Ok((_, transport_position, rotation))) = (bodies.get(canister), transports.get(entity)) {
+                    next.aim = target.0 - here;
+                    if beam.target() == Some(canister) {
+                        // Tow it to just off the hull and let the transport draw it in.
+                        let hull = transport_config.nearest_hull_point(transport_position.0, *rotation, here);
+                        let outward = (here - hull).normalize_or(Vec2::X);
+                        let station = hull + outward * config.bank_standoff;
+                        next.thrust = seek(here, velocity.0, station, config.cruise_speed * 0.5, 6.0);
+                        next.beam = true;
+                        next.reel = 1.0;
+                    } else {
+                        next.thrust = seek(here, velocity.0, target.0, config.cruise_speed * 0.6, 6.0);
+                        next.beam =
+                            beam_onto(beam, canister, barrel, next.aim, config.fire_tolerance, beam_config.range * 0.5);
                     }
                 }
             }
@@ -560,6 +642,8 @@ fn fly_to_goals(
             | AiGoal::Search { .. }
             | AiGoal::CallTransport
             | AiGoal::Evacuate { .. }
+            | AiGoal::Stash { .. }
+            | AiGoal::Bank { .. }
             | AiGoal::Collect { .. }
             | AiGoal::Salvage { .. }
             | AiGoal::Wander { .. } => None,
@@ -584,6 +668,17 @@ fn fly_to_goals(
         }
 
         input.set_if_neq(next);
+    }
+}
+
+/// Whether to hold the beam to get it onto `target`, `aim` away: keep it while it holds the
+/// target, let go of anything else it caught (or a snapped beam) to fire again, and fire
+/// once the barrel points at the target within `range`.
+fn beam_onto(beam: &TractorBeam, target: Entity, barrel: Vec2, aim: Vec2, tolerance: f32, range: f32) -> bool {
+    match *beam {
+        TractorBeam::Attached { target: held, .. } => held == target,
+        TractorBeam::Broken => false,
+        TractorBeam::Idle | TractorBeam::Searching { .. } => barrel.angle_to(aim).abs() < tolerance && aim.length() < range,
     }
 }
 

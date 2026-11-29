@@ -16,7 +16,7 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
-use kyper_sim::{arena::ArenaConfig, prelude::*};
+use kyper_sim::{arena::ArenaConfig, canister::canister_transfer, prelude::*};
 
 pub const CRYSTAL_COLOR: Color = Color::srgb(0.4, 1.0, 0.8);
 pub const SHIELD_CHARGE_COLOR: Color = Color::srgb(0.45, 0.8, 1.0);
@@ -81,7 +81,6 @@ pub fn plugin(app: &mut App) {
         .add_observer(add_asteroid_visuals)
         .add_observer(add_projectile_visuals)
         .add_observer(add_pickup_visuals)
-        .add_observer(add_canister_visuals)
         .add_observer(add_mine_visuals)
         .add_observer(add_seeker_visuals)
         .add_observer(add_sentry_visuals)
@@ -111,8 +110,6 @@ pub fn plugin(app: &mut App) {
                 toggle_reveal_all,
                 apply_sight,
                 draw_beams,
-                draw_canister_fill::<0>,
-                draw_canister_fill::<1>,
                 blink_armed_mines,
                 point_seeker_flames,
                 aim_sentries,
@@ -132,7 +129,6 @@ pub fn plugin(app: &mut App) {
 #[derive(Resource)]
 struct SolidMaterials {
     asteroid: Handle<LitMaterial>,
-    canister: Handle<LitMaterial>,
     mine: Handle<LitMaterial>,
     mine_light: Handle<StandardMaterial>,
     seeker: Handle<LitMaterial>,
@@ -177,7 +173,6 @@ impl FromWorld for SolidMaterials {
         };
         Self {
             asteroid: lit(world, asteroid_mesh::SURFACE_COLOR, LinearRgba::BLACK, StarShadow::SurfaceHeight),
-            canister: lit(world, Color::srgb(0.75, 0.7, 0.3), LinearRgba::BLACK, StarShadow::Plane),
             mine: lit(world, Color::srgb(0.35, 0.33, 0.32), LinearRgba::BLACK, StarShadow::Plane),
             mine_light: world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
                 base_color: Color::WHITE,
@@ -698,20 +693,6 @@ fn add_pickup_visuals(
         .insert((Mesh3d(look.mesh.clone()), MeshMaterial3d(look.material.clone())));
 }
 
-fn add_canister_visuals(
-    add: On<Add<Canister>>,
-    config: Res<CanisterConfig>,
-    materials: Res<SolidMaterials>,
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-) {
-    let size = config.half_size * 2.0;
-    commands.entity(add.entity).insert((
-        Mesh3d(meshes.add(Cuboid::new(size.x, size.y, 0.8))),
-        MeshMaterial3d(materials.canister.clone()),
-    ));
-}
-
 /// The warning light on top of a mine, lit while it is armed.
 #[derive(Component)]
 struct MineLight;
@@ -991,41 +972,6 @@ fn configure_sight_gizmos(mut store: ResMut<GizmoConfigStore>) {
     }
     configure::<0>(&mut store);
     configure::<1>(&mut store);
-}
-
-/// Fill bar along the side of each canister the view's player sees.
-fn draw_canister_fill<const VIEW: usize>(
-    mut gizmos: Gizmos<SightGizmos<VIEW>>,
-    config: Res<CanisterConfig>,
-    sight: LocalSight,
-    views: Query<&PlayerView>,
-    canisters: Query<(Entity, &Canister, &Transform)>,
-) {
-    let Some(view) = views.iter().find(|view| view.index == VIEW) else { return };
-    for (entity, canister, transform) in &canisters {
-        if !sight.sees(view, entity) {
-            continue;
-        }
-        let fill = (canister.units / config.capacity).clamp(0.0, 1.0);
-        let half = config.half_size;
-        let bottom = Vec2::new(half.x + 0.15, -half.y);
-        let to = |p: Vec2| {
-            transform
-                .transform_point(p.extend(0.0))
-                .truncate()
-                .extend(BEAM_Z)
-        };
-        let top = bottom + Vec2::Y * (half.y * 2.0);
-        gizmos.line(to(bottom), to(top), Color::srgba(0.4, 0.4, 0.4, 0.5));
-        gizmos.line(to(bottom), to(bottom.lerp(top, fill)), CRYSTAL_COLOR);
-        if matches!(canister.state, CanisterState::Extracting { .. }) {
-            gizmos.circle(
-                Isometry3d::from_translation(to(Vec2::ZERO)),
-                0.2,
-                CRYSTAL_COLOR.with_alpha(0.6),
-            );
-        }
-    }
 }
 
 fn add_transport_visuals(
@@ -1352,7 +1298,10 @@ fn draw_beams(
     holders: Query<(Entity, &TractorBeam, &Transform)>,
     targets: Query<&Transform>,
     holds: Query<(&Cargo, &Salvage)>,
+    inputs: Query<&ShipInput>,
     transports: Query<&Transport>,
+    canisters: Query<&Canister>,
+    canister_config: Res<CanisterConfig>,
     tick: Res<SimTick>,
 ) {
     let secs = time.elapsed_secs();
@@ -1399,9 +1348,21 @@ fn draw_beams(
                 let loading = transports.get(target).is_ok_and(|transport| {
                     transport.caller == holder && transport.state.takes_cargo(tick.0)
                 }) && hold.is_some_and(|(cargo, _)| cargo.units > 0);
+                // Crystals going between the hold and a canister (`transfer_canisters`).
+                let transfer = inputs.get(holder).ok().and_then(|input| canister_transfer(input, beam));
+                let (filling, emptying) = match (transfer, canisters.get(target), hold) {
+                    (Some((_, transfer)), Ok(canister), Some((cargo, _))) => match transfer {
+                        CanisterTransfer::Fill => (cargo.units > 0 && canister.has_room(&canister_config), false),
+                        CanisterTransfer::Empty => (false, canister.units >= 1.0 && cargo.free() > 0),
+                        CanisterTransfer::None => (false, false),
+                    },
+                    _ => (false, false),
+                };
+                // Crystals leaving the hold along the beam, or coming into it.
+                let unloading = loading || filling;
                 // A derelict's hatch opening into the hold (`salvage`).
                 let salvaging = hold.is_some_and(|(_, salvage)| salvage.hatch().is_some_and(|(body, _)| body == target));
-                let flow = match (loading, salvaging) {
+                let flow = match (unloading, salvaging || emptying) {
                     (true, _) => Some((from, anchor)),
                     (false, true) => Some((anchor, from)),
                     (false, false) => None,
@@ -1412,8 +1373,10 @@ fn draw_beams(
                         gizmos.line(from.extend(BEAM_Z), anchor.extend(BEAM_Z), color);
                     }
                 }
-                if loading {
+                if unloading {
                     draw_value_flow(&mut gizmos, from, anchor, secs);
+                } else if emptying {
+                    draw_value_flow(&mut gizmos, anchor, from, secs);
                 }
             }
             TractorBeam::Idle | TractorBeam::Broken => {}

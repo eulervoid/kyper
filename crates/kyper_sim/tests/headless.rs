@@ -188,7 +188,7 @@ fn empty_app() -> App {
     app.update(); // starts the match, which spawns the random field
     let field: Vec<Entity> = app
         .world_mut()
-        .query_filtered::<Entity, Or<(With<Asteroid>, With<Mine>, With<Seeker>, With<Sentry>, With<Derelict>, With<Grappler>, With<Nest>, With<Scavenger>)>>()
+        .query_filtered::<Entity, Or<(With<Asteroid>, With<Mine>, With<Seeker>, With<Sentry>, With<Derelict>, With<Grappler>, With<Nest>, With<Scavenger>, With<Canister>)>>()
         .iter(app.world())
         .collect();
     for e in field {
@@ -997,6 +997,132 @@ fn canister_extracts_and_can_be_towed_off() {
     assert!(app.world().get::<Canister>(canister).unwrap().units >= filled.units);
 }
 
+fn canisters(app: &mut App) -> Vec<(Entity, Canister)> {
+    let mut q = app.world_mut().query::<(Entity, &Canister)>();
+    q.iter(app.world()).map(|(entity, canister)| (entity, canister.clone())).collect()
+}
+
+#[test]
+fn empty_canisters_float_loose_at_the_start() {
+    let mut app = match_app(MatchSettings { ai_count: 3, seed: Some(7), ..default() });
+    app.update();
+    let per_ship = app.world().resource::<CanisterConfig>().loose_per_ship;
+    let found = canisters(&mut app);
+    assert_eq!(found.len(), per_ship * 3);
+    assert!(found.iter().all(|(_, canister)| canister.units == 0.0 && canister.state == CanisterState::Loose));
+}
+
+/// Each deploy uses up one of the ship's canisters; respawning restocks it.
+#[test]
+fn a_ship_deploys_only_the_canisters_it_carries() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<CanisterConfig>().deploy_cooldown_ticks = 4;
+    let stock = app.world().resource::<CanisterConfig>().stock;
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 8.0), 4.0);
+    set_deposit(&mut app, rock, &[], 100.0);
+    app.update();
+    let mut deployed = 0;
+    for _ in 0..stock + 2 {
+        app.world_mut().entity_mut(ship).insert(ShipInput { deploy: true, ..default() });
+        app.update();
+        app.world_mut().entity_mut(ship).insert(ShipInput::default());
+        for _ in 0..8 {
+            app.update();
+        }
+        // Out of the way of the next one.
+        for (canister, _) in canisters(&mut app) {
+            app.world_mut().despawn(canister);
+            deployed += 1;
+        }
+    }
+    assert_eq!(deployed, stock);
+    assert_eq!(app.world().get::<CanisterDeployer>(ship).unwrap().stock, 0);
+
+    destroy_ship(&mut app, ship);
+    run_until(&mut app, 64 * 10, |app| app.world().get::<ShipInactive>(ship).is_none());
+    assert_eq!(app.world().get::<CanisterDeployer>(ship).unwrap().stock, stock);
+}
+
+fn spawn_loose_canister(app: &mut App, position: Vec2, units: f32) -> Entity {
+    use kyper_sim::canister::canister_bundle;
+    let config = app.world().resource::<CanisterConfig>().clone();
+    let canister = Canister { units, state: CanisterState::Loose };
+    app.world_mut().spawn(canister_bundle(&config, canister, position, Rot2::IDENTITY)).id()
+}
+
+/// With a canister on the beam, holding fill moves crystals from the hold into it, which
+/// lightens the ship, and holding empty moves them back; the beam alone moves nothing.
+#[test]
+fn filling_and_emptying_a_held_canister_moves_crystals_both_ways() {
+    use avian2d::prelude::Mass;
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let canister = spawn_loose_canister(&mut app, Vec2::new(0.0, 5.0), 0.0);
+    app.update();
+    app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 30;
+    let hold = |transfer| ShipInput { beam: true, aim: Vec2::Y, canister: transfer, ..default() };
+    app.world_mut().entity_mut(ship).insert(hold(CanisterTransfer::None));
+    run_until(&mut app, 64, |app| app.world().get::<TractorBeam>(ship).unwrap().target() == Some(canister));
+    assert_eq!(app.world().get::<TractorBeam>(ship).unwrap().target(), Some(canister));
+    for _ in 0..64 {
+        app.update();
+    }
+    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, 30, "the beam alone moves nothing");
+    let loaded_mass = app.world().get::<Mass>(ship).unwrap().0;
+
+    app.world_mut().entity_mut(ship).insert(hold(CanisterTransfer::Fill));
+    let fill_ticks = app.world().resource::<CanisterConfig>().fill_ticks;
+    for _ in 0..fill_ticks * 10 {
+        app.update();
+    }
+    let units = app.world().get::<Canister>(canister).unwrap().units;
+    let cargo = app.world().get::<Cargo>(ship).unwrap().units;
+    assert!((9.0..=11.0).contains(&units), "about ten units in: {units}");
+    assert_eq!(cargo as f32 + units, 30.0, "what leaves the hold goes in");
+    assert!(app.world().get::<Mass>(ship).unwrap().0 < loaded_mass, "the ship is lighter");
+
+    // Until the canister is full.
+    let capacity = app.world().resource::<CanisterConfig>().capacity;
+    app.world_mut().get_mut::<Canister>(canister).unwrap().units = capacity - 2.0;
+    for _ in 0..fill_ticks * 10 {
+        app.update();
+    }
+    assert_eq!(app.world().get::<Canister>(canister).unwrap().units, capacity);
+    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, cargo - 2);
+
+    // Emptying moves them back, until the hold is full.
+    app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 55;
+    app.world_mut().entity_mut(ship).insert(hold(CanisterTransfer::Empty));
+    for _ in 0..fill_ticks * 10 {
+        app.update();
+    }
+    let hold_capacity = app.world().get::<Cargo>(ship).unwrap().capacity;
+    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, hold_capacity);
+    assert_eq!(app.world().get::<Canister>(canister).unwrap().units, capacity - (hold_capacity - 55) as f32);
+}
+
+/// The transfer buttons do nothing without a canister on the beam.
+#[test]
+fn the_transfer_buttons_need_a_canister_on_the_beam() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let canister = spawn_loose_canister(&mut app, Vec2::new(6.0, 0.0), 10.0);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 6.0), 1.5);
+    app.update();
+    app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 20;
+    // The beam on a rock, then on nothing.
+    for (beam, transfer) in [(true, CanisterTransfer::Fill), (false, CanisterTransfer::Empty), (false, CanisterTransfer::Fill)] {
+        app.world_mut().entity_mut(ship).insert(ShipInput { beam, aim: Vec2::Y, canister: transfer, ..default() });
+        for _ in 0..64 {
+            app.update();
+        }
+    }
+    assert!(app.world().get_entity(rock).is_ok());
+    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, 20);
+    assert_eq!(app.world().get::<Canister>(canister).unwrap().units, 10.0);
+}
+
 /// The jolt of a hit doesn't snap the weld.
 #[test]
 fn a_shot_does_not_knock_a_canister_loose() {
@@ -1222,6 +1348,71 @@ fn transport_picks_up_caller_and_banks_once_it_leaves() {
         Some(ShipInactive::Extracted { banked: 11, .. })
     ));
     assert_eq!(app.world().get::<Banked>(ship).unwrap().units, 11);
+}
+
+/// A loading transport draws in a loose canister a few metres off its hull and takes its
+/// units aboard; one further out stays where it is.
+#[test]
+fn a_loading_transport_collects_canisters_in_range() {
+    let mut app = small_arena_app();
+    let ship = spawn_test_ship(&mut app, Vec2::new(-15.0, 0.0));
+    let state = TransportState::Loading { departs_tick: u64::MAX };
+    let transport = spawn_test_transport_in(&mut app, ship, Vec2::ZERO, state);
+    stow(&mut app, transport, 5);
+    // The hull is 2.5 m to either side of the centre.
+    let near = spawn_loose_canister(&mut app, Vec2::new(6.5, 0.0), 12.4);
+    let far = spawn_loose_canister(&mut app, Vec2::new(0.0, 16.0), 3.0);
+    app.update();
+    run_until(&mut app, 64 * 4, |app| app.world().get_entity(near).is_err());
+    assert!(app.world().get_entity(near).is_err(), "the near canister goes aboard");
+    assert_eq!(app.world().get::<Transport>(transport).unwrap().load(), 5 + 12);
+    assert!(app.world().get_entity(far).is_ok());
+    assert!(pos(&app, far).distance(Vec2::new(0.0, 16.0)) < 0.1, "the far one isn't pulled");
+}
+
+/// Canisters count towards the load: a full one can fill a loading transport, which leaves.
+#[test]
+fn a_full_canister_fills_a_loading_transport_and_it_leaves() {
+    let mut app = small_arena_app();
+    let ship = spawn_test_ship(&mut app, Vec2::new(-15.0, 0.0));
+    let state = TransportState::Loading { departs_tick: u64::MAX };
+    let transport = spawn_test_transport_in(&mut app, ship, Vec2::ZERO, state);
+    stow(&mut app, transport, 30);
+    spawn_loose_canister(&mut app, Vec2::new(4.0, 0.0), 40.0);
+    app.update();
+    run_until(&mut app, 64 * 4, |app| app.world().get::<Transport>(transport).is_some_and(|t| !matches!(t.state, TransportState::Loading { .. })));
+    let transport = app.world().get::<Transport>(transport).unwrap();
+    assert!(matches!(transport.state, TransportState::Hauling { .. }), "{:?}", transport.state);
+    assert_eq!(transport.load(), 70, "a canister goes aboard whole");
+}
+
+/// Any transport takes any canister: one towed to a rival's waiting transport is banked
+/// for that rival, once it leaves without its caller docking.
+#[test]
+fn a_waiting_transport_banks_a_towed_canister_for_its_caller() {
+    let mut app = small_arena_app();
+    let caller = spawn_test_ship(&mut app, Vec2::new(-15.0, 0.0));
+    let rival = spawn_test_ship(&mut app, Vec2::new(12.0, 0.0));
+    let transport = spawn_test_transport(&mut app, caller, Vec2::ZERO);
+    let canister = spawn_loose_canister(&mut app, Vec2::new(9.0, 0.0), 8.0);
+    app.update();
+    // The rival tows the canister towards the transport.
+    app.world_mut().entity_mut(rival).insert((
+        TractorBeam::Attached { target: canister, local_anchor: Vec2::ZERO, length: 3.0, tension: 0.0 },
+        ShipInput { beam: true, thrust: Vec2::NEG_X * 0.3, ..default() },
+    ));
+    run_until(&mut app, 64 * 6, |app| app.world().get_entity(canister).is_err());
+    assert!(app.world().get_entity(canister).is_err(), "the canister goes aboard");
+    assert!(matches!(app.world().get::<Transport>(transport).unwrap().state, TransportState::Waiting { .. }));
+    assert_eq!(app.world().get::<Transport>(transport).unwrap().load(), 8);
+
+    // The caller never docks: it leaves with the canister's units, banked for the caller.
+    app.world_mut().get_mut::<Transport>(transport).unwrap().state = TransportState::Waiting { departs_tick: tick(&app) };
+    run_until(&mut app, 64 * 20, |app| app.world().get_entity(transport).is_err());
+    assert!(app.world().get_entity(transport).is_err(), "transport should leave the arena");
+    assert_eq!(app.world().get::<Banked>(caller).unwrap().units, 8);
+    assert_eq!(app.world().get::<Banked>(rival).unwrap().units, 0);
+    assert!(app.world().get::<ShipInactive>(caller).is_none(), "the caller stays in the arena");
 }
 
 /// Bolts at a transport land on its shield, not its hull.
@@ -1777,6 +1968,36 @@ fn respawn_ai_calls_a_transport_and_loads_it_over_the_tether() {
     assert_eq!(app.world().get::<Cargo>(ai).unwrap().units, 0);
 }
 
+/// With a heavy hold and no transport to be had (the beacon cooling down), a pilot empties
+/// its hold into a loose canister.
+#[test]
+fn ai_stashes_a_heavy_hold_in_a_canister_while_it_cannot_call() {
+    let mut app = small_arena_app();
+    let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
+    spawn_test_transport_in(&mut app, ai, Vec2::new(-20.0, 0.0), TransportState::Aborted { retry_tick: u64::MAX });
+    let canister = spawn_loose_canister(&mut app, Vec2::new(10.0, -12.0), 0.0);
+    app.update();
+    app.world_mut().get_mut::<Cargo>(ai).unwrap().units = 50;
+    run_until(&mut app, 64 * 20, |app| app.world().get::<Cargo>(ai).unwrap().units == 10);
+    let capacity = app.world().resource::<CanisterConfig>().capacity;
+    assert_eq!(app.world().get::<Canister>(canister).unwrap().units, capacity, "filled to the brim");
+    assert_eq!(app.world().get::<Cargo>(ai).unwrap().units, 10);
+}
+
+/// A pilot tows a loose canister near its loading transport there, whoever filled it.
+#[test]
+fn ai_tows_a_canister_near_its_transport_aboard() {
+    let mut app = small_arena_app();
+    let ai = spawn_test_ai(&mut app, Vec2::new(15.0, 5.0));
+    let state = TransportState::Loading { departs_tick: u64::MAX };
+    let transport = spawn_test_transport_in(&mut app, ai, Vec2::ZERO, state);
+    let canister = spawn_loose_canister(&mut app, Vec2::new(14.0, -14.0), 12.0);
+    app.update();
+    run_until(&mut app, 64 * 30, |app| app.world().get_entity(canister).is_err());
+    assert!(app.world().get_entity(canister).is_err(), "the canister goes aboard: at {}", pos(&app, canister));
+    assert_eq!(app.world().get::<Transport>(transport).unwrap().load(), 12);
+}
+
 /// Respawn rules: a ship tethers its loading transport with the beam and its crystals move
 /// across; full, the transport leaves without it and banks them at the edge.
 #[test]
@@ -2062,6 +2283,8 @@ fn soak_ai_match() {
                 AiGoal::Search { .. } => "search",
                 AiGoal::CallTransport => "call transport",
                 AiGoal::Evacuate { .. } => "evacuate",
+                AiGoal::Stash { .. } => "stash",
+                AiGoal::Bank { .. } => "bank",
                 AiGoal::Collect { .. } => "collect",
                 AiGoal::Salvage { .. } => "salvage",
                 AiGoal::Mine { .. } => "mine",

@@ -1,21 +1,33 @@
-//! Canisters: deployable extractors.
+//! Canisters: portable crystal buffers.
 //!
-//! A ship deploys a canister onto the asteroid in front of it. The canister is welded on
-//! ([`crate::weld`]) and slowly fills from the asteroid's crystal reserve. Anyone can tow it
-//! away with the tractor beam: once the pull exceeds the weld strength the joint snaps
-//! and extraction stops. Shooting a canister open spills its contents.
+//! Some float loose in the arena from the start, and each ship carries a few to deploy
+//! onto the asteroid in front of it. A deployed canister is welded on ([`crate::weld`])
+//! and slowly fills from the asteroid's crystal reserve. Anyone can tow one away with the
+//! tractor beam: once the pull exceeds the weld strength the joint snaps and extraction
+//! stops. While the beam holds a canister, the fill and empty buttons move crystals from
+//! the ship's hold into it and back. A transport collects canisters that come close
+//! ([`crate::transport`]), whoever filled them; shooting one open spills its contents.
 
 use avian2d::prelude::*;
 use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
+use std::f32::consts::TAU;
+
+use rand::RngExt;
+
+use crate::arena::ArenaConfig;
+use crate::asteroid::{Asteroid, AsteroidFieldConfig, AsteroidShape};
 use crate::match_loop::MatchState;
-use crate::asteroid::{Asteroid, AsteroidShape};
-use crate::crystal::{CrystalConfig, CrystalDeposit, Spill, spawn_crystal_pickups};
+use crate::mine::{Mine, hazard_spots};
+use crate::salvage::Derelict;
+use crate::seeker::Seeker;
+use crate::crystal::{Cargo, CrystalConfig, CrystalDeposit, Spill, spawn_crystal_pickups};
 use crate::pickup::PickupConfig;
 use crate::health::{Destroyed, Health};
-use crate::input::{PreviousShipInput, ShipInput};
+use crate::input::{CanisterTransfer, PreviousShipInput, ShipInput};
 use crate::rng::SimRng;
+use crate::beam::TractorBeam;
 use crate::ship::{Ship, ShipInactive};
 use crate::weld::{Weld, WeldJoint, Welded};
 use crate::{SimSet, SimTick, is_authoritative};
@@ -26,9 +38,16 @@ pub struct CanisterConfig {
     /// How far ahead (m) a ship can deploy onto an asteroid surface.
     pub deploy_range: f32,
     pub deploy_cooldown_ticks: u32,
+    /// Canisters a ship carries to deploy, refilled when it respawns.
+    pub stock: u32,
+    /// Empty canisters floating loose at the start of a match, per ship.
+    pub loose_per_ship: usize,
     /// Extraction speed (units/s), drawn from the asteroid's reserve.
     pub extraction_rate: f32,
     pub capacity: f32,
+    /// One unit moves between a ship's hold and the canister on its beam every this many
+    /// ticks, as fast as over a transport's tether.
+    pub fill_ticks: u32,
     /// Force (N) on the weld that breaks the canister free once it lasts `break_ticks`. A
     /// steady pull (the beam) does; the jolt of a hit doesn't.
     pub break_force: f32,
@@ -43,8 +62,11 @@ impl Default for CanisterConfig {
         Self {
             deploy_range: 6.0,
             deploy_cooldown_ticks: 320,
+            stock: 2,
+            loose_per_ship: 2,
             extraction_rate: 0.5,
             capacity: 40.0,
+            fill_ticks: 4,
             break_force: 60.0,
             break_ticks: 8,
             half_size: Vec2::new(0.45, 0.7),
@@ -72,6 +94,27 @@ pub enum CanisterState {
     Loose,
 }
 
+impl Canister {
+    /// Whether another whole unit fits.
+    pub fn has_room(&self, config: &CanisterConfig) -> bool {
+        self.units + 1.0 <= config.capacity
+    }
+
+    pub fn is_full(&self, config: &CanisterConfig) -> bool {
+        !self.has_room(config)
+    }
+}
+
+/// What a ship's beam holds and which way crystals should move between it and the hold
+/// (see [`transfer_canisters`]), while a transfer button is held. Holding the beam alone
+/// moves nothing, so towing a canister off never empties the hold by accident.
+pub fn canister_transfer(input: &ShipInput, beam: &TractorBeam) -> Option<(Entity, CanisterTransfer)> {
+    match input.canister {
+        CanisterTransfer::None => None,
+        transfer @ (CanisterTransfer::Fill | CanisterTransfer::Empty) => Some((beam.target()?, transfer)),
+    }
+}
+
 impl MapEntities for Canister {
     fn map_entities<M: EntityMapper>(&mut self, mapper: &mut M) {
         match &mut self.state {
@@ -90,11 +133,18 @@ impl Welded for Canister {
     }
 }
 
-/// Per-ship deploy cooldown.
-#[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+/// The canisters a ship has left to deploy, and its deploy cooldown.
+#[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub struct CanisterDeployer {
+    pub stock: u32,
     pub next_deploy_tick: u64,
+}
+
+impl Default for CanisterDeployer {
+    fn default() -> Self {
+        Self { stock: CanisterConfig::default().stock, next_deploy_tick: 0 }
+    }
 }
 
 pub(crate) fn plugin(app: &mut App) {
@@ -113,7 +163,12 @@ pub(crate) fn plugin(app: &mut App) {
                     .in_set(SimSet::Destruction)
                     .after(crate::asteroid::split_asteroids)
                     .run_if(is_authoritative),
-                (release_canisters, extract)
+                (
+                    release_canisters,
+                    extract,
+                    // Before everything else that fills or empties holds.
+                    transfer_canisters.run_if(is_authoritative).before(crate::pickup::collect_pickups),
+                )
                     .chain()
                     .in_set(SimSet::Gameplay)
                     .after(crate::crystal::knock_off_crystals),
@@ -130,6 +185,43 @@ pub fn canister_physics(config: &CanisterConfig) -> impl Bundle + use<> {
     )
 }
 
+/// A canister at `position`, turned by `rotation` (its bottom, -Y, towards the rock it is
+/// welded to).
+pub fn canister_bundle(config: &CanisterConfig, canister: Canister, position: Vec2, rotation: Rot2) -> impl Bundle + use<> {
+    (
+        Name::new("Canister"),
+        canister,
+        canister_physics(config),
+        Health::new(config.max_health),
+        Position(position),
+        Rotation::from(rotation),
+        Transform::from_translation(position.extend(0.0)).with_rotation(Quat::from_rotation_z(rotation.as_radians())),
+    )
+}
+
+/// Empty canisters at random spots in the field, `loose_per_ship` for every ship there is
+/// by now, clear of the hazards and derelicts. Authoritative; runs last when a match
+/// starts, so the RNG sequence before it stays the same.
+pub(crate) fn scatter_canisters(
+    mut commands: Commands,
+    mut rng: ResMut<SimRng>,
+    config: Res<CanisterConfig>,
+    arena: Res<ArenaConfig>,
+    field: Res<AsteroidFieldConfig>,
+    asteroids: Query<(&Position, &AsteroidShape)>,
+    taken: Query<&Position, Or<(With<Mine>, With<Seeker>, With<Derelict>)>>,
+    ships: Query<(), With<Ship>>,
+) {
+    let taken: Vec<Vec2> = taken.iter().map(|position| position.0).collect();
+    let count = config.loose_per_ship * ships.iter().count();
+    let spots = hazard_spots(&mut rng, &arena, &field, &asteroids, &taken, count, config.half_size.length(), 10.0);
+    for spot in spots {
+        let rotation = Rot2::radians(rng.random_range(0.0..TAU));
+        let canister = Canister { units: 0.0, state: CanisterState::Loose };
+        commands.spawn(canister_bundle(&config, canister, spot, rotation));
+    }
+}
+
 pub(crate) fn deploy_canisters(
     mut commands: Commands,
     tick: Res<SimTick>,
@@ -142,7 +234,7 @@ pub(crate) fn deploy_canisters(
     asteroids: Query<(&Position, &Rotation), With<Asteroid>>,
 ) {
     for (ship, input, previous, position, rotation, mut deployer) in &mut ships {
-        if !input.deploy || previous.0.deploy || tick.0 < deployer.next_deploy_tick {
+        if !input.deploy || previous.0.deploy || deployer.stock == 0 || tick.0 < deployer.next_deploy_tick {
             continue;
         }
         let forward = Dir2::new_unchecked(*rotation * Vec2::Y);
@@ -154,6 +246,7 @@ pub(crate) fn deploy_canisters(
         let Ok((rock_position, rock_rotation)) = asteroids.get(hit.entity) else {
             continue;
         };
+        deployer.stock -= 1;
         deployer.next_deploy_tick = tick.0 + config.deploy_cooldown_ticks as u64;
 
         // Stand on the surface, bottom (-Y) towards the rock.
@@ -166,16 +259,8 @@ pub(crate) fn deploy_canisters(
             Isometry2d::new(rock_position.0, Rot2::from(*rock_rotation)),
             Isometry2d::new(canister_position, canister_rotation),
         );
-        commands.spawn((
-            Name::new("Canister"),
-            Canister { units: 0.0, state: CanisterState::Extracting { weld, strain_ticks: 0 } },
-            canister_physics(&config),
-            Health::new(config.max_health),
-            Position(canister_position),
-            Rotation::from(canister_rotation),
-            Transform::from_translation(canister_position.extend(0.0))
-                .with_rotation(Quat::from_rotation_z(canister_rotation.as_radians())),
-        ));
+        let canister = Canister { units: 0.0, state: CanisterState::Extracting { weld, strain_ticks: 0 } };
+        commands.spawn(canister_bundle(&config, canister, canister_position, canister_rotation));
     }
 }
 
@@ -228,6 +313,42 @@ pub(crate) fn extract(
         if amount > 0.0 {
             deposit.reserve -= amount;
             canister.units += amount;
+        }
+    }
+}
+
+/// Crystals move between the hold of a ship and the canister on its beam (see
+/// [`canister_transfer`]), one every `fill_ticks`: filling, until the hold is empty or the
+/// canister full; emptying, until the canister is empty or the hold full. A filled
+/// canister makes the ship lighter (`weigh_holds`) and keeps the crystals safe if it dies,
+/// unless someone takes the canister; emptying takes back a buffer, or loots a rival's
+/// canister without shooting it open.
+pub(crate) fn transfer_canisters(
+    tick: Res<SimTick>,
+    config: Res<CanisterConfig>,
+    mut ships: Query<(&ShipInput, &TractorBeam, &mut Cargo), (With<Ship>, Without<ShipInactive>)>,
+    mut canisters: Query<&mut Canister>,
+) {
+    if !tick.0.is_multiple_of(config.fill_ticks.max(1) as u64) {
+        return;
+    }
+    for (input, beam, mut cargo) in &mut ships {
+        let Some((target, transfer)) = canister_transfer(input, beam) else {
+            continue;
+        };
+        let Ok(mut canister) = canisters.get_mut(target) else {
+            continue;
+        };
+        match transfer {
+            CanisterTransfer::Fill if cargo.units > 0 && canister.has_room(&config) => {
+                cargo.units -= 1;
+                canister.units += 1.0;
+            }
+            CanisterTransfer::Empty if canister.units >= 1.0 && cargo.free() > 0 => {
+                canister.units -= 1.0;
+                cargo.units += 1;
+            }
+            CanisterTransfer::None | CanisterTransfer::Fill | CanisterTransfer::Empty => {}
         }
     }
 }

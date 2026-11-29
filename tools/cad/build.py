@@ -3,10 +3,10 @@
     cd tools/cad && uv run python build.py <out_dir> [--render]
 
 Writes `<out_dir>/<config>.glb` per configuration and `<out_dir>/parts/<part>.glb` per
-part. The game's models (player ship and its turrets, sentry, derelicts, transport) go
-straight to the client's `assets/models/`. With `--render`, Blender renders previews next
-to the ships and parts, and to `<out_dir>/models/` for the game's models (see
-`render.py`).
+part. The game's models (player ship and its turrets, sentry, derelicts, transport,
+canister) go straight to the client's `assets/models/`. With `--render`, Blender renders
+previews next to the ships and parts, and to `<out_dir>/models/` for the game's models
+(see `render.py`).
 """
 
 import json
@@ -17,7 +17,7 @@ import sys
 
 from build123d import Compound, Cylinder, Pos, export_gltf
 
-from kyper_cad import derelicts, hull, parts, player, sentry, style, transport
+from kyper_cad import canister, derelicts, hull, parts, player, sentry, style, transport
 from kyper_cad.common import MIN_Z
 
 BLENDER = "/Applications/Blender.app/Contents/MacOS/Blender"
@@ -122,6 +122,7 @@ GAME_MODELS = {
     "wreck": derelicts.wreck,
     "satellite": derelicts.satellite,
     "transport": transport.transport,
+    "canister": canister.canister,
 }
 
 

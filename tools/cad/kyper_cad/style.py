@@ -3,9 +3,10 @@
 
 The lamp materials (`lamp.*`), `team`, `cargo.*` and `breach.*` are a contract with the client
 (`kyper_client/src/models.rs`): it draws the lamps as lights in their colour, the nav
-lamps blinking, repaints `team` in each player's colour, and fills the cargo pods' windows
-(`cargo.<n>`, in fill order) as the hold fills, and shows a transport container's
-`breach.<n>` once it is shot open. Rename them in both places; their colours
+lamps blinking and a canister's signal lamps by its state, repaints `team` in each player's
+colour, fills the cargo pods' windows (`cargo.<n>`, in fill order) as the hold fills, and a
+canister's window as it fills, and shows a transport container's `breach.<n>` once it is
+shot open. Rename them in both places; their colours
 are free to change, but the exporter tells materials apart by colour, so the cargo ones
 differ a little."""
 
@@ -29,6 +30,7 @@ GLOW = Material("lamp.glow", Color("#c8ecff"))  # engine cores
 LENS = Material("lamp.lens", Color("#fff1d0"))  # headlights, searchlights, guide lights
 NAV_RED = Material("lamp.nav_red", Color("#ff4a3d"))  # navigation light, left
 NAV_GREEN = Material("lamp.nav_green", Color("#4dff88"))  # navigation light, right
+SIGNAL = Material("lamp.signal", Color("#ffb13b"))  # a canister's lamps, blinking by its state
 SCORCH = Material("scorch", Color("#1f1b19"))  # burn marks on derelicts
 FOIL = Material("foil", Color("#86692f"))  # gold insulation foil on satellites
 TEAM = Material("team", Color("#36a6d9"))  # team paint: the client repaints it in the player's colour
@@ -39,4 +41,4 @@ CARGO = [Material(f"cargo.{n}", Color(f"#66ffc{n}")) for n in range(6)]
 # `CARGO`), hidden until the container is shot open.
 BREACH = [Material(f"breach.{n}", Color(f"#2b201{n}")) for n in range(6)]
 
-ALL = [HULL, PANEL, DARK, TEAL, PEACH, GLASS, GLOW, LENS, NAV_RED, NAV_GREEN, SCORCH, FOIL, TEAM, *CARGO, *BREACH]
+ALL = [HULL, PANEL, DARK, TEAL, PEACH, GLASS, GLOW, LENS, NAV_RED, NAV_GREEN, SIGNAL, SCORCH, FOIL, TEAM, *CARGO, *BREACH]

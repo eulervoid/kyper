@@ -384,6 +384,7 @@ pub(crate) fn respawn_ships(
     tick: Res<SimTick>,
     mut rng: ResMut<SimRng>,
     arena: Res<ArenaConfig>,
+    canister_config: Res<crate::canister::CanisterConfig>,
     spatial: SpatialQuery,
     mut ships: Query<(
         Entity,
@@ -391,11 +392,12 @@ pub(crate) fn respawn_ships(
         &mut Health,
         &mut Shield,
         &mut Turret,
+        &mut CanisterDeployer,
         &mut LinearVelocity,
         &mut AngularVelocity,
     )>,
 ) {
-    for (entity, inactive, mut health, mut shield, mut turret, mut lin, mut ang) in &mut ships {
+    for (entity, inactive, mut health, mut shield, mut turret, mut deployer, mut lin, mut ang) in &mut ships {
         if inactive.respawn_tick().is_none_or(|respawn_tick| tick.0 < respawn_tick) {
             continue;
         }
@@ -405,6 +407,7 @@ pub(crate) fn respawn_ships(
         health.current = health.max;
         shield.charge = shield.max;
         *turret = Turret::default();
+        deployer.stock = canister_config.stock;
         // Position/Rotation are written via commands: SpatialQuery already reads them.
         commands
             .entity(entity)

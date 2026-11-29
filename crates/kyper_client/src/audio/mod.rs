@@ -51,7 +51,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                (follow_ships, start_and_stop_loops, drive_loops).chain(),
+                (start_and_stop_loops, drive_loops).chain(),
                 play_shield_impacts,
                 play_health_hits,
                 play_sim_explosions,
@@ -60,6 +60,7 @@ pub fn plugin(app: &mut App) {
             ),
         )
         .add_systems(FixedPostUpdate, play_rock_bumps.after(PhysicsSystems::Last))
+        .add_systems(PostUpdate, follow_ships.after(TransformSystems::Propagate))
         .add_observer(add_listener)
         .add_observer(play_shot)
         .add_observer(play_ship_explosion);
@@ -103,7 +104,9 @@ impl LoopSound {
 
     fn mix(self) -> Mix {
         match self {
-            Self::Engine => Mix { volume: 0.15, hearing_range: NoiseKind::Engine.hearing_range() },
+            // Its full burn is mostly below 300 Hz, so it needs more level than the
+            // one-shots to be heard: this puts a ship's own engine about where the patch is.
+            Self::Engine => Mix { volume: 0.6, hearing_range: NoiseKind::Engine.hearing_range() },
             Self::Sampled(SampledLoop::TractorBeam) => Mix { volume: 0.35, hearing_range: NoiseKind::TractorBeam.hearing_range() },
             Self::Sampled(SampledLoop::SeekerWhine) => Mix { volume: 0.4, hearing_range: 35.0 },
         }
@@ -287,10 +290,15 @@ fn add_listener(add: On<Add<LocalShip>>, mut commands: Commands) {
     ));
 }
 
-fn follow_ships(mut ears: Query<(&Ears, &mut Transform)>, ships: Query<&Position>) {
-    for (ears, mut transform) in &mut ears {
-        if let Ok(position) = ships.get(ears.ship) {
-            transform.translation = position.0.extend(0.0);
+/// Puts the ears where their ship is drawn, after transforms propagate and before the
+/// spatial nodes are placed (in `Last`). Drawn, not simulated: the ship's own sounds hang
+/// off its interpolated transform, and an offset of even a few centimetres between them
+/// and the ears pans them fully to one side, in whichever direction it points.
+fn follow_ships(mut ears: Query<(&Ears, &mut Transform, &mut GlobalTransform)>, ships: Query<&GlobalTransform, Without<Ears>>) {
+    for (ears, mut transform, mut global) in &mut ears {
+        if let Ok(ship) = ships.get(ears.ship) {
+            transform.translation = ship.translation();
+            *global = GlobalTransform::from_translation(ship.translation());
         }
     }
 }
@@ -411,7 +419,9 @@ fn spawn_loop(commands: &mut Commands, samples: &SoundSamples, source: Entity, s
         // pool's node would keep the thrust it last had after its voice was given back.
         LoopSound::Engine => {
             let engine = commands.spawn((voice, ThrusterNode { thrust: intensity.level })).id();
-            let spatial = commands.spawn((Name::new("Engine panner"), mix.spatial(1.0), Transform::default(), ChildOf(engine))).id();
+            // Both ears as the thruster makes them, rather than mixed to mono, for its swirl.
+            let panner = SpatialBasicNode { downmix: false, ..mix.spatial(1.0) };
+            let spatial = commands.spawn((Name::new("Engine panner"), panner, Transform::default(), ChildOf(engine))).id();
             commands.entity(engine).connect(spatial);
         }
         LoopSound::Sampled(sampled) => {

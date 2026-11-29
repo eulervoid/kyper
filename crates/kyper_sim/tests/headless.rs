@@ -1777,6 +1777,46 @@ fn a_tethered_transport_is_loaded_and_leaves_when_full() {
     assert!(app.world().get::<ShipInactive>(ship).is_none(), "the caller stays in the arena");
 }
 
+/// Leaving on time, a transport keeps taking crystals over the tether for a while as it flies
+/// off, then stops.
+#[test]
+fn a_transport_leaving_on_time_keeps_loading_for_a_while() {
+    let mut app = small_arena_app();
+    let beacon = Vec2::new(10.0, 0.0);
+    let ship = spawn_test_ship(&mut app, beacon + Vec2::Y * 14.0);
+    let loading = TransportState::Loading { load: 0, departs_tick: u64::MAX };
+    let transport = spawn_test_transport_in(&mut app, ship, beacon, loading);
+    let grace = app.world().resource::<TransportConfig>().loading_grace_ticks as u64;
+    app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 60;
+    app.world_mut().entity_mut(ship).insert(ShipInput { aim: Vec2::NEG_Y, beam: true, ..default() });
+    let state = |app: &App| app.world().get::<Transport>(transport).map(|transport| transport.state);
+    run_until(&mut app, 64 * 2, |app| matches!(state(app), Some(TransportState::Loading { load: 2.., .. })));
+    let Some(TransportState::Loading { load, .. }) = state(&app) else { panic!("{:?}", state(&app)) };
+    assert!(load >= 2, "tethered and loading");
+
+    // Time's up: it leaves on the next tick.
+    let tick = app.world().resource::<SimTick>().0;
+    app.world_mut().get_mut::<Transport>(transport).unwrap().state = TransportState::Loading { load, departs_tick: tick };
+    app.update();
+    let Some(TransportState::Hauling { load: left_with, loads_until_tick, .. }) = state(&app) else {
+        panic!("{:?}", state(&app))
+    };
+    assert!(loads_until_tick > tick + grace / 2, "{loads_until_tick} after {tick}");
+
+    run_until(&mut app, grace as u32 + 8, |app| app.world().resource::<SimTick>().0 >= loads_until_tick);
+    let Some(TransportState::Hauling { load: grace_load, .. }) = state(&app) else { panic!("{:?}", state(&app)) };
+    assert!(grace_load > left_with + 10, "loaded {left_with} -> {grace_load} as it left");
+    let cargo = app.world().get::<Cargo>(ship).unwrap().units;
+    assert!(cargo > 0, "the grace ended before the hold emptied");
+    assert_eq!(cargo + grace_load, 60, "every unit moved across");
+
+    for _ in 0..32 {
+        app.update();
+    }
+    assert_eq!(state(&app).map(|state| state.load()), Some(grace_load), "it takes no more");
+    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, cargo);
+}
+
 /// A hit scares a loading transport off with what it has; shot down, it spills it.
 #[test]
 fn a_hit_sends_a_loading_transport_off_and_shooting_it_down_spills_the_load() {

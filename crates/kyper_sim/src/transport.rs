@@ -70,6 +70,10 @@ pub struct TransportConfig {
     pub loading_ticks: u32,
     /// A loading transport leaves once it holds this many units: a full hold.
     pub fill_level: u32,
+    /// How long (ticks) a transport that leaves on time still takes crystals over the
+    /// tether as it flies off, until it is full. One that is hit, or loses its caller,
+    /// flees at once.
+    pub loading_grace_ticks: u32,
     /// One unit moves across a tether every this many ticks.
     pub transfer_ticks: u32,
     /// Acceleration and braking (m/s²) while leaving.
@@ -108,6 +112,7 @@ impl Default for TransportConfig {
             wait_ticks: 64 * 10,
             loading_ticks: 64 * 45,
             fill_level: 60,
+            loading_grace_ticks: 64 * 3,
             transfer_ticks: 4,
             departure_accel: 2.0,
             departure_speed: 10.0,
@@ -151,7 +156,8 @@ pub enum TransportState {
     /// Leaving the arena with the caller and `load` units aboard.
     Departing { load: u32, course: Course },
     /// Leaving the arena with the `load` units it was loaded with; the caller stays behind.
-    Hauling { load: u32, course: Course },
+    /// Until `loads_until_tick` it still takes crystals over the tether.
+    Hauling { load: u32, course: Course, loads_until_tick: u64 },
     /// Leaving empty: the caller missed it, died, or loaded nothing.
     LeavingEmpty { course: Course },
 }
@@ -283,10 +289,29 @@ impl TransportState {
         TransportState::LeavingEmpty { course: Course::Holding }
     }
 
-    /// Leaving without its caller, with `load` units aboard (empty if none), its course still
-    /// to be planned.
-    pub fn leaving_with(load: u32) -> Self {
-        if load > 0 { TransportState::Hauling { load, course: Course::Holding } } else { Self::leaving_empty() }
+    /// Leaving without its caller, with `load` units aboard (empty if none: then it takes no
+    /// more), taking crystals over the tether until `loads_until_tick`, its course still to
+    /// be planned.
+    pub fn leaving_with(load: u32, loads_until_tick: u64) -> Self {
+        if load > 0 {
+            TransportState::Hauling { load, course: Course::Holding, loads_until_tick }
+        } else {
+            Self::leaving_empty()
+        }
+    }
+
+    /// Whether it takes its caller's crystals over the tether at `tick`: while loading at the
+    /// beacon, and for a while after it leaves (`TransportConfig::loading_grace_ticks`).
+    pub fn takes_cargo(self, tick: u64) -> bool {
+        match self {
+            TransportState::Loading { .. } => true,
+            TransportState::Hauling { loads_until_tick, .. } => tick < loads_until_tick,
+            TransportState::WarpingIn { .. }
+            | TransportState::Aborted { .. }
+            | TransportState::Waiting { .. }
+            | TransportState::Departing { .. }
+            | TransportState::LeavingEmpty { .. } => false,
+        }
     }
 
     /// The crystals aboard, which spill if it is shot down.
@@ -614,20 +639,23 @@ pub(crate) fn fly_transports(
             }
             TransportState::Loading { load, departs_tick } => {
                 velocity.0 = Vec2::ZERO;
-                // Any hit scares it off with what it has.
-                let threatened = health.current < health.max;
-                let leaves = !caller_active || threatened || load >= config.fill_level || tick.0 >= departs_tick;
-                leaves.then_some(TransportState::leaving_with(load))
+                // Any hit scares it off with what it has, and so does losing its caller.
+                // Leaving on time, it keeps taking crystals for a while as it goes.
+                let flees = !caller_active || health.current < health.max;
+                let full = load >= config.fill_level;
+                let leaves = flees || full || tick.0 >= departs_tick;
+                let loads_until_tick = if flees || full { tick.0 } else { tick.0 + config.loading_grace_ticks as u64 };
+                leaves.then_some(TransportState::leaving_with(load, loads_until_tick))
             }
             TransportState::Departing { load, course } => {
                 let course = if replan { hull.plan_course(position.0, *rotation) } else { course };
                 (velocity.0, spin.0) = hull.steer(course, position.0, *rotation, velocity.0, dt);
                 Some(TransportState::Departing { load, course })
             }
-            TransportState::Hauling { load, course } => {
+            TransportState::Hauling { load, course, loads_until_tick } => {
                 let course = if replan { hull.plan_course(position.0, *rotation) } else { course };
                 (velocity.0, spin.0) = hull.steer(course, position.0, *rotation, velocity.0, dt);
-                Some(TransportState::Hauling { load, course })
+                Some(TransportState::Hauling { load, course, loads_until_tick })
             }
             TransportState::LeavingEmpty { course } => {
                 let course = if replan { hull.plan_course(position.0, *rotation) } else { course };
@@ -849,8 +877,9 @@ pub(crate) fn dock_callers(
     }
 }
 
-/// While the caller's beam holds its loading transport, its crystals move across, one
-/// every `transfer_ticks`.
+/// While the caller's beam holds its transport and it takes cargo (see
+/// [`TransportState::takes_cargo`]), the caller's crystals move across, one every
+/// `transfer_ticks`.
 pub(crate) fn load_over_tethers(
     tick: Res<SimTick>,
     config: Res<TransportConfig>,
@@ -861,17 +890,32 @@ pub(crate) fn load_over_tethers(
         return;
     }
     for (entity, mut transport) in &mut transports {
-        let TransportState::Loading { load, departs_tick } = transport.state else {
+        // A loading transport leaves once full (`fly_transports`, earlier in the tick).
+        if !transport.state.takes_cargo(tick.0) {
             continue;
-        };
+        }
         let Ok((mut cargo, beam)) = ships.get_mut(transport.caller) else {
             continue;
         };
         let tethered = matches!(*beam, TractorBeam::Attached { target, .. } if target == entity);
-        if tethered && cargo.units > 0 {
-            cargo.units -= 1;
-            transport.state = TransportState::Loading { load: load + 1, departs_tick };
+        if !tethered || cargo.units == 0 {
+            continue;
         }
+        cargo.units -= 1;
+        transport.state = match transport.state {
+            TransportState::Loading { load, departs_tick } => TransportState::Loading { load: load + 1, departs_tick },
+            // Full, it takes no more.
+            TransportState::Hauling { load, course, loads_until_tick } => TransportState::Hauling {
+                load: load + 1,
+                course,
+                loads_until_tick: if load + 1 >= config.fill_level { tick.0 } else { loads_until_tick },
+            },
+            state @ (TransportState::WarpingIn { .. }
+            | TransportState::Aborted { .. }
+            | TransportState::Waiting { .. }
+            | TransportState::Departing { .. }
+            | TransportState::LeavingEmpty { .. }) => state,
+        };
     }
 }
 

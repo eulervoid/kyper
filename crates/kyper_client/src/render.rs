@@ -217,9 +217,9 @@ impl FromWorld for SolidMaterials {
     }
 }
 
-/// Faint, additive dust sheet just below the plane. Lit space glows softly, the
-/// asteroids' shadows (and the darkness outside light sources) stay black, and the stars
-/// shine through, dimmed and hatched in sight shadow.
+/// Faint, additive dust sheet just below the plane. It glows softly only where light
+/// sources (ship lights, searchlights, flashes) reach it, not in the star's light, so the
+/// dark stays black; the stars shine through, dimmed and hatched in sight shadow.
 fn spawn_dust(
     mut commands: Commands,
     arena: Res<ArenaConfig>,
@@ -233,7 +233,7 @@ fn spawn_dust(
         MeshMaterial3d(materials.add(GlowMaterial::new(
             &textures,
             Color::BLACK,
-            Color::srgb(0.06, 0.068, 0.095),
+            Color::BLACK,
             Color::srgb(0.05, 0.055, 0.065),
         )
         .with_fog(Color::srgb(0.02, 0.022, 0.026), 0.5))),
@@ -253,8 +253,8 @@ fn decoration_random(seed: u32) -> impl FnMut() -> f32 {
     }
 }
 
-/// Tiny dust motes scattered over the arena. Dark on their own, they catch the star and
-/// ship lights, so headlight beams and shadows read as volumes. One static mesh of small
+/// Tiny dust motes scattered over the arena. Dark on their own and in the star's light,
+/// they catch the light sources, so headlight beams and their shadows read as volumes. One static mesh of small
 /// quads; the light texture is sampled per mote by world XY.
 fn spawn_dust_motes(
     mut commands: Commands,
@@ -289,7 +289,7 @@ fn spawn_dust_motes(
         MeshMaterial3d(materials.add(GlowMaterial::new(
             &textures,
             Color::BLACK,
-            Color::srgb(0.1, 0.095, 0.09),
+            Color::BLACK,
             Color::srgb(1.2, 1.3, 1.45),
         ))),
         Transform::default(),
@@ -417,7 +417,15 @@ fn value_noise(p: Vec2, seed: u32) -> f32 {
     bottom + (top - bottom) * t.y
 }
 
-/// Distant stars far below the playfield; they parallax gently as the camera moves.
+/// Depths (m) of the star dots below the plane.
+const STAR_DEPTH: std::ops::Range<f32> = 60.0..460.0;
+/// Star dots are dimmed in this many layers by depth, one material per layer and shade.
+const STAR_LAYERS: usize = 6;
+/// Brightness of the deepest layer; the nearest is at full brightness.
+const DEEPEST_STAR_BRIGHTNESS: f32 = 0.2;
+
+/// Distant stars far below the playfield; they parallax gently as the camera moves, and
+/// the deeper they are, the dimmer.
 fn spawn_starfield(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -425,20 +433,28 @@ fn spawn_starfield(
 ) {
     let mesh = meshes.add(Sphere::new(1.0).mesh().ico(0).unwrap());
     let shades = [
-        Color::srgb(0.75, 0.8, 1.0),
-        Color::srgb(1.0, 0.92, 0.8),
-        Color::srgb(0.9, 0.9, 0.95),
-    ]
-    .map(|color| {
-        materials.add(StandardMaterial {
-            base_color: color,
-            unlit: true,
-            ..default()
+        LinearRgba::from(Color::srgb(0.75, 0.8, 1.0)),
+        LinearRgba::from(Color::srgb(1.0, 0.92, 0.8)),
+        LinearRgba::from(Color::srgb(0.9, 0.9, 0.95)),
+    ];
+    // Per layer, nearest first: each shade, falling off geometrically with depth.
+    let layers: Vec<[Handle<StandardMaterial>; 3]> = (0..STAR_LAYERS)
+        .map(|layer| {
+            let depth_share = layer as f32 / (STAR_LAYERS - 1) as f32;
+            let brightness = DEEPEST_STAR_BRIGHTNESS.powf(depth_share);
+            shades.map(|shade| {
+                materials.add(StandardMaterial {
+                    base_color: (shade * brightness).with_alpha(1.0).into(),
+                    unlit: true,
+                    ..default()
+                })
+            })
         })
-    });
+        .collect();
     let mut random = decoration_random(0x9e37_79b9);
     for _ in 0..2500 {
-        let depth = 60.0 + random() * 400.0;
+        let depth_share = random();
+        let depth = STAR_DEPTH.start + depth_share * (STAR_DEPTH.end - STAR_DEPTH.start);
         let spread = 250.0 + depth * 0.6;
         let position = Vec3::new(
             (random() - 0.5) * 2.0 * spread,
@@ -450,7 +466,7 @@ fn spawn_starfield(
         commands.spawn((
             Name::new("Star dot"),
             Mesh3d(mesh.clone()),
-            MeshMaterial3d(shades[(random() * 3.0) as usize % 3].clone()),
+            MeshMaterial3d(layers[((depth_share * STAR_LAYERS as f32) as usize).min(STAR_LAYERS - 1)][(random() * 3.0) as usize % 3].clone()),
             Transform::from_translation(position).with_scale(Vec3::splat(size)),
             ));
     }
@@ -1146,8 +1162,11 @@ fn draw_transports(
                     color.with_alpha(pulse),
                 );
             }
-            // A load bar under the hull bar, filling towards the level at which it leaves.
-            TransportState::Loading { load, .. } => {
+            // A load bar under the hull bar, filling towards the level at which it leaves,
+            // while it takes cargo.
+            TransportState::Loading { load, .. } | TransportState::Hauling { load, .. }
+                if transport.state.takes_cargo(tick.0) =>
+            {
                 let start = center + Vec2::new(-config.half_size.y, config.half_size.y + 2.3);
                 let full = Vec2::X * config.half_size.y * 2.0;
                 let filled = (load as f32 / config.fill_level.max(1) as f32).min(1.0);
@@ -1155,6 +1174,7 @@ fn draw_transports(
                 gizmos.line(start.extend(BEAM_Z), (start + full * filled).extend(BEAM_Z), CRYSTAL_COLOR);
             }
             TransportState::Aborted { .. }
+            | TransportState::Loading { .. }
             | TransportState::Departing { .. }
             | TransportState::Hauling { .. }
             | TransportState::LeavingEmpty { .. } => {}
@@ -1320,6 +1340,7 @@ fn draw_beams(
     targets: Query<&Transform>,
     holds: Query<(&Cargo, &Salvage)>,
     transports: Query<&Transport>,
+    tick: Res<SimTick>,
 ) {
     let secs = time.elapsed_secs();
     for (holder, beam, holder_tf) in &holders {
@@ -1363,7 +1384,7 @@ fn draw_beams(
                 let hold = holds.get(holder).ok();
                 // The caller's crystals going over to its loading transport (`load_over_tethers`).
                 let loading = transports.get(target).is_ok_and(|transport| {
-                    transport.caller == holder && matches!(transport.state, TransportState::Loading { .. })
+                    transport.caller == holder && transport.state.takes_cargo(tick.0)
                 }) && hold.is_some_and(|(cargo, _)| cargo.units > 0);
                 // A derelict's hatch opening into the hold (`salvage`).
                 let salvaging = hold.is_some_and(|(_, salvage)| salvage.hatch().is_some_and(|(body, _)| body == target));

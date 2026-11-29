@@ -53,7 +53,9 @@ fn transport_should_rollback(confirmed: &Transport, predicted: &Transport) -> bo
         TransportState::Departing { load, course } => {
             (TransportState::Departing { load, course: Course::Holding }, Some(course))
         }
-        TransportState::Hauling { load, course } => (TransportState::Hauling { load, course: Course::Holding }, Some(course)),
+        TransportState::Hauling { load, course, loads_until_tick } => {
+            (TransportState::Hauling { load, course: Course::Holding, loads_until_tick }, Some(course))
+        }
         TransportState::LeavingEmpty { course } => (TransportState::leaving_empty(), Some(course)),
         state @ (TransportState::WarpingIn { .. }
         | TransportState::Aborted { .. }

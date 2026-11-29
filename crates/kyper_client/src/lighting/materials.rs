@@ -156,6 +156,14 @@ impl LitMaterial {
         }
     }
 
+    pub fn base_color(&self) -> LinearRgba {
+        self.params.base_color
+    }
+
+    pub fn set_base_color(&mut self, base_color: LinearRgba) {
+        self.params.base_color = base_color;
+    }
+
     pub fn emissive(&self) -> LinearRgba {
         self.params.emissive
     }

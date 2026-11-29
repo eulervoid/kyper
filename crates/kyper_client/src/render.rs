@@ -36,6 +36,7 @@ const DUST_MOTE_DENSITY: f32 = 0.12;
 use crate::{
     LocalShip, LocalShips,
     camera::PlayerView,
+    gun::Barrel,
     lighting::{GlowMaterial, LightFieldTextures, LightPool, LitMaterial, StarShadow},
     models::{Model, ModelLamp, Models, SENTRY_HEAD_SEAT, SHIP_TURRET_SEAT},
     thruster::{Thruster, Thrusters},
@@ -898,7 +899,7 @@ fn point_seeker_flames(
 
 /// The turning head of a sentry: searchlight and gun.
 #[derive(Component)]
-struct SentryHead;
+pub struct SentryHead;
 
 /// The base clamped to the rock, with its warning beacon, and the head on top that
 /// carries the gun and the searchlight. All of it stays hidden with the sentry itself.
@@ -1407,13 +1408,14 @@ fn draw_value_flow(gizmos: &mut Gizmos, source: Vec2, sink: Vec2, secs: f32) {
 
 /// The turret model; turned from the sim's [`Turret`] angle.
 #[derive(Component)]
-struct TurretModel;
+pub struct TurretModel;
 
 /// A system rather than an `Add<Ship>` observer: the colour depends on `LocalShip`,
 /// which is inserted after the ship is spawned.
 fn add_ship_visuals(
     ships: Query<(Entity, Has<LocalShip>), (With<Ship>, Without<Mesh3d>)>,
     materials: Res<SolidMaterials>,
+    mut lit_materials: ResMut<Assets<LitMaterial>>,
     models: Res<Models>,
     mut commands: Commands,
 ) {
@@ -1422,6 +1424,13 @@ fn add_ship_visuals(
         let mut hull = commands.entity(ship);
         hull.insert(Thrusters { layout: &SHIP_THRUSTERS, color: materials.color });
         models.insert_visuals(Model::Ship, &mut hull, Some(&materials.hull_paint));
+        // The barrel glows with the gun's heat, so each ship paints it with its own copy.
+        let Some(turret_paint) = lit_materials.get(&materials.turret_paint).cloned() else { continue };
+        let barrel = Barrel {
+            cold_color: turret_paint.base_color(),
+            cold_emissive: turret_paint.emissive(),
+            paint: lit_materials.add(turret_paint),
+        };
         hull.with_children(|parent| {
             let mut turret = parent.spawn((
                 Name::new("Turret"),
@@ -1429,7 +1438,8 @@ fn add_ship_visuals(
                 Transform::from_xyz(0.0, 0.0, SHIP_TURRET_SEAT),
                 Visibility::default(),
             ));
-            models.insert_visuals(Model::ShipTurret, &mut turret, Some(&materials.turret_paint));
+            models.insert_visuals(Model::ShipTurret, &mut turret, Some(&barrel.paint));
+            turret.insert(barrel);
         });
     }
 }

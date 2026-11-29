@@ -50,6 +50,11 @@ const NO_SEED: vec2<f32> = vec2(-1.0);
 /// the dust sheets they replace. Deeper samples catch longer shadows.
 const SOFT_DEPTHS: array<f32, 4> = array(0.0, 0.6, 1.4, 2.4);
 const DEEPEST: f32 = 2.4;
+/// The tan of the star's angular radius. A ray `d` from where it enters an occluder is
+/// partly blocked within `d * STAR_PENUMBRA` of the occluder's top, so a shadow's tip fades
+/// out over a length that grows with the shadow's: from about 0.8 to 1.3 times the sim's
+/// shadow length at `star_elevation` 0.12, centred on the sim's tip (PLAN §7.4).
+const STAR_PENUMBRA: f32 = 0.03;
 /// Occluder tops are lit from just above, so an occluder never shadows its own top.
 const TOP_OFFSET: f32 = 0.01;
 const MAX_MARCH_STEPS: i32 = 192;
@@ -169,8 +174,24 @@ fn safe_step(texel: vec2<i32>) -> f32 {
     return max(distance, 0.5 * field.texel_size);
 }
 
+/// The share of the star's disc a ray sees past an occluder top it is `below_top` under
+/// (negative: above it), `distance` from where it entered: 0 well below, 1 well above.
+fn penumbra_lit(below_top: f32, distance: f32) -> f32 {
+    let half_width = max(distance * STAR_PENUMBRA, 1e-4);
+    return 1.0 - smoothstep(-half_width, half_width, below_top);
+}
+
+struct StarLight {
+    /// Stored in `star_light`.
+    light: vec4<f32>,
+    /// The star ceiling's penumbra (m, half its width) times `light.w`. Stored in
+    /// `source_light.a`, as `star_light` has no channel left.
+    ceiling_penumbra: f32,
+}
+
 /// Star light at `point`: x = hard (a ray starting at `start_height`, the sim's test),
-/// y = soft (the share of `SOFT_DEPTHS` rays that get through), w = 1 if any occluder but
+/// y = soft (the share of `SOFT_DEPTHS` rays that get through, each faded by its
+/// penumbra, see `penumbra_lit`), w = 1 if any occluder but
 /// the one `point` sits on (`own_index`) is in the star's way at some height, else 0,
 /// and z = the star ceiling times w. The star ceiling is the lowest height at which the star
 /// reaches `point`. Occluder surfaces compare their own height against it, so a shadow falls
@@ -180,20 +201,23 @@ fn safe_step(texel: vec2<i32>) -> f32 {
 /// Where nothing is in the way there is no ceiling, and z and w are 0: the texture is
 /// filtered, so the material divides the filtered z by w to get the ceiling of the blocked
 /// texels nearby, and takes w as the share of them. Any stand-in ceiling would blend in and
-/// pin the shadow's side edges to the texel grid as stair-steps.
+/// pin the shadow's side edges to the texel grid as stair-steps. The ceiling's penumbra is
+/// that of the ray past the occluder that sets the ceiling, premultiplied the same way.
 ///
 /// The sim shadows a point if the ray towards the star enters an occluder within its shadow
 /// length `h/2 / tan(elevation)`, i.e. if the ray is still below the occluder's top where it
 /// enters. Occluders are prisms from `-h/2` to `h/2`, so a deep ray can also pass beneath one.
-fn star_light(point: vec2<f32>, start_height: f32, own_index: i32) -> vec4<f32> {
+fn star_light(point: vec2<f32>, start_height: f32, own_index: i32) -> StarLight {
     let rise = max(field.tan_elevation, 1e-3);
-    let max_distance = (field.max_half_height + DEEPEST) / rise;
+    // Far enough for the deepest ray to leave the penumbra of the tallest occluder.
+    let max_distance = (field.max_half_height + DEEPEST) / max(rise - STAR_PENUMBRA, 0.5 * rise);
     var hard_lit = true;
-    var soft_lit = array(true, true, true, true);
+    var soft_lit = array(1.0, 1.0, 1.0, 1.0);
     var previous_index = NO_OCCLUDER;
     var entry_distance = 0.0;
     var blocked = false;
     var ceiling = 0.0;
+    var ceiling_penumbra = 0.0;
     // Distance travelled when the ray left its own occluder (none yet: still inside).
     var left_own_occluder_at = select(0.0, -1.0, own_index != NO_OCCLUDER);
     var distance = 0.0;
@@ -218,14 +242,16 @@ fn star_light(point: vec2<f32>, start_height: f32, own_index: i32) -> vec4<f32> 
             let inside_own_occluder = left_own_occluder_at < 0.0;
             let near_own_edge = occluder.index == own_index
                 && distance - left_own_occluder_at < OWN_OCCLUDER_EXIT_TEXELS * field.texel_size;
-            if !inside_own_occluder && !near_own_edge {
-                ceiling = select(height - entry_rise, max(ceiling, height - entry_rise), blocked);
+            if !inside_own_occluder && !near_own_edge && (!blocked || height - entry_rise > ceiling) {
+                ceiling = height - entry_rise;
+                ceiling_penumbra = entry_distance * STAR_PENUMBRA;
                 blocked = true;
             }
             for (var k = 0; k < 4; k++) {
                 let start = -SOFT_DEPTHS[k];
-                if start + entry_rise <= height && start + distance * rise >= -height {
-                    soft_lit[k] = false;
+                if start + distance * rise >= -height {
+                    let lit = penumbra_lit(height - (start + entry_rise), entry_distance);
+                    soft_lit[k] = min(soft_lit[k], lit);
                 }
             }
         }
@@ -234,10 +260,13 @@ fn star_light(point: vec2<f32>, start_height: f32, own_index: i32) -> vec4<f32> 
     }
     var soft = 0.0;
     for (var k = 0; k < 4; k++) {
-        soft += select(0.0, 0.25, soft_lit[k]);
+        soft += 0.25 * soft_lit[k];
     }
     let blocked_share = select(0.0, 1.0, blocked);
-    return vec4(select(0.0, 1.0, hard_lit), soft, ceiling * blocked_share, blocked_share);
+    return StarLight(
+        vec4(select(0.0, 1.0, hard_lit), soft, ceiling * blocked_share, blocked_share),
+        ceiling_penumbra * blocked_share,
+    );
 }
 
 /// How far (in texels) past its own occluder's edge a ray from an occluder top still
@@ -363,7 +392,7 @@ fn trace_light(@builtin(global_invocation_id) id: vec3<u32>) {
     let sources = light_sources(point);
     let size = vec2<i32>(textureDimensions(star_light_out));
     let light_texel = ((field.origin_texel + texel) % size + size) % size;
-    textureStore(star_light_out, light_texel, star);
-    textureStore(source_light_out, light_texel, vec4(sources, 0.0));
+    textureStore(star_light_out, light_texel, star.light);
+    textureStore(source_light_out, light_texel, vec4(sources, star.ceiling_penumbra));
     textureStore(sight_out, light_texel, vec4(select(0.0, 1.0, in_sight(point)), 0.0, 0.0, 0.0));
 }

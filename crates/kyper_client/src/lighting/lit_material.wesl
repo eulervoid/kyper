@@ -50,7 +50,8 @@ struct LitParams {
 // star at some height (see `star_light` in `light_field.wesl`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var star_light: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var light_sampler: sampler;
-// rgb = the light sources' light, in their colours.
+// rgb = the light sources' light, in their colours; a = the star ceiling's penumbra (half its
+// width) times `star_light.a`.
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var source_light: texture_2d_array<f32>;
 // r = 1 where the view's ship sees, 0 in sight shadow.
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var sight: texture_2d_array<f32>;
@@ -60,7 +61,8 @@ const STAR_SHADOW_PLANE: u32 = 0u;
 const STAR_SHADOW_SURFACE_HEIGHT: u32 = 1u;
 /// With `STAR_SHADOW_PLANE`, side walls read the star just outside them.
 const WALL_OFFSET: f32 = 0.2;
-/// With `STAR_SHADOW_SURFACE_HEIGHT`, the shadow edge across a surface is this soft (m).
+/// With `STAR_SHADOW_SURFACE_HEIGHT`, the shadow edge across a surface is at least this
+/// soft (m); the star's penumbra widens it further from the caster.
 const STAR_CEILING_SOFTNESS: f32 = 0.15;
 /// Light sources and the star ceiling are read just inside the surface: the light pass treats points inside
 /// a rock as its top, which its own rock never blocks. Reading it outside made walls
@@ -111,21 +113,19 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     let in_sight = textureSample(sight, light_sampler, position / params.field_size, layer).r;
     let outside = textureSample(star_light, light_sampler, (position + normal.xy * WALL_OFFSET) / params.field_size, layer);
     let inside_uv = (position - normal.xy * LIGHT_SOURCE_INSET) / params.field_size;
+    let inside_sources = textureSample(source_light, light_sampler, inside_uv, layer);
     var star_reaches = outside.r;
     if params.star_shadow == STAR_SHADOW_SURFACE_HEIGHT {
         // The share of nearby texels whose star ray an occluder blocks, and their ceiling.
         let inside = textureSample(star_light, light_sampler, inside_uv, layer);
         let blocked = inside.a;
         let ceiling = inside.b / max(blocked, 1e-4);
-        let below_ceiling = 1.0 - smoothstep(
-            ceiling - STAR_CEILING_SOFTNESS,
-            ceiling + STAR_CEILING_SOFTNESS,
-            mesh.world_position.z,
-        );
+        let softness = STAR_CEILING_SOFTNESS + inside_sources.a / max(blocked, 1e-4);
+        let below_ceiling = 1.0 - smoothstep(ceiling - softness, ceiling + softness, mesh.world_position.z);
         star_reaches = 1.0 - blocked * below_ceiling;
     }
     let star = star_reaches * max(dot(normal, params.towards_star), 0.0);
-    let sources = textureSample(source_light, light_sampler, inside_uv, layer).rgb * light_source_facing(position, normal, layer);
+    let sources = inside_sources.rgb * light_source_facing(position, normal, layer);
     let irradiance = params.ambient_color + params.star_color * star + sources;
     var base_color = params.base_color.rgb;
     // Meshes with vertex colours (asteroids) tint the material colour.

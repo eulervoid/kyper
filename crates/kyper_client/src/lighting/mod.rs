@@ -111,7 +111,8 @@ pub struct LightFieldTextures {
     /// occluder blocks the star at some height, else 0 (see `star_light` in `light_field.wesl`).
     pub star_light: Handle<Image>,
     /// The light sources' light reaching each texel, in colour (rgb), addressed like
-    /// `star_light`.
+    /// `star_light`; a = the star ceiling's penumbra (half its width, m) times
+    /// `star_light`'s a, which has no channel left there.
     pub source_light: Handle<Image>,
     /// Whether the view's ship sees each texel, addressed like `star_light`: r = 1 in sight,
     /// 0 in sight shadow. 1 everywhere without a ship to see from. (Rgba8 because that is

@@ -11,6 +11,7 @@
 //! others default to port 5888. With `--iroh`, clients dial the host by its invite code (its
 //! iroh endpoint ID) and connect directly or through n0's relays; `--relay-only` keeps a
 //! client on the relays (in `report`: client 1), to measure the fallback when NAT traversal fails.
+//! `report` runs its children with `RUST_LOG=warn`, or with `SPIKE_LOG` if set.
 
 use std::time::Duration;
 

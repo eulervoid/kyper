@@ -1318,9 +1318,10 @@ fn draw_beams(
     config: Res<BeamConfig>,
     holders: Query<(Entity, &TractorBeam, &Transform)>,
     targets: Query<&Transform>,
-    holds: Query<&Cargo>,
+    holds: Query<(&Cargo, &Salvage)>,
     transports: Query<&Transport>,
 ) {
+    let secs = time.elapsed_secs();
     for (holder, beam, holder_tf) in &holders {
         let from = holder_tf.translation.truncate();
         match *beam {
@@ -1354,23 +1355,58 @@ fn draw_beams(
                 let slack = Color::srgba(0.3, 0.8, 1.0, 0.35);
                 let taut = Color::srgb(1.0, 0.5, 0.4);
                 let color = slack.mix(&taut, tension.clamp(0.0, 1.0));
-                gizmos.line(from.extend(BEAM_Z), anchor.extend(BEAM_Z), color);
                 gizmos.circle(
                     Isometry3d::from_translation(anchor.extend(BEAM_Z)),
                     0.25,
                     color,
                 );
+                let hold = holds.get(holder).ok();
                 // The caller's crystals going over to its loading transport (`load_over_tethers`).
                 let loading = transports.get(target).is_ok_and(|transport| {
                     transport.caller == holder && matches!(transport.state, TransportState::Loading { .. })
-                });
-                if loading && holds.get(holder).is_ok_and(|cargo| cargo.units > 0) {
-                    draw_value_flow(&mut gizmos, from, anchor, time.elapsed_secs());
+                }) && hold.is_some_and(|(cargo, _)| cargo.units > 0);
+                // A derelict's hatch opening into the hold (`salvage`).
+                let salvaging = hold.is_some_and(|(_, salvage)| salvage.hatch().is_some_and(|(body, _)| body == target));
+                let flow = match (loading, salvaging) {
+                    (true, _) => Some((from, anchor)),
+                    (false, true) => Some((anchor, from)),
+                    (false, false) => None,
+                };
+                match flow {
+                    Some((source, sink)) => draw_flowing_beam(&mut gizmos, source, sink, color, secs),
+                    None => {
+                        gizmos.line(from.extend(BEAM_Z), anchor.extend(BEAM_Z), color);
+                    }
+                }
+                if loading {
+                    draw_value_flow(&mut gizmos, from, anchor, secs);
                 }
             }
             TractorBeam::Idle | TractorBeam::Broken => {}
         }
     }
+}
+
+/// Length (m) of one swell of brightness along a beam that something flows through, and
+/// how fast (m/s) the swells travel.
+const BEAM_FLOW_WAVELENGTH: f32 = 1.6;
+const BEAM_FLOW_SPEED: f32 = 4.0;
+
+/// A beam that something flows along, from `source` to `sink`: its brightness swells and
+/// dims in a gentle wave travelling that way, so a beam that moves loot reads apart from
+/// one that just holds on.
+fn draw_flowing_beam(gizmos: &mut Gizmos, source: Vec2, sink: Vec2, color: Color, secs: f32) {
+    let length = source.distance(sink);
+    let steps = (length / 0.2).ceil().max(1.0) as usize;
+    let alpha = color.alpha();
+    let points = (0..=steps).map(|step| {
+        let along = step as f32 / steps as f32;
+        let distance = length * along;
+        let wave = (std::f32::consts::TAU * (distance - secs * BEAM_FLOW_SPEED) / BEAM_FLOW_WAVELENGTH).sin();
+        let brightness = 0.55 + 0.45 * wave;
+        (source.lerp(sink, along).extend(BEAM_Z), color.with_alpha(alpha * brightness))
+    });
+    gizmos.linestrip_gradient(points);
 }
 
 /// Spacing (m) of the bursts of light that carry value along a beam.

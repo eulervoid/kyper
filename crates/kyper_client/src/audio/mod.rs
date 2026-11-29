@@ -489,7 +489,6 @@ impl OneShots<'_, '_> {
         let variations = &self.files.0[file as usize];
         let sample = variations[(playing.seed % variations.len() as u64) as usize].clone();
         let mix = file.mix();
-        bevy::log::info!("SOUND {file:?} level {:.2} speed {:.2}", playing.level, playing.speed);
         self.commands.spawn((
             Name::new("One-shot sound"),
             OneShotPool,

@@ -4,7 +4,9 @@
 //! Each pilot re-evaluates its goal every few ticks, by priority: shoot down a seeker
 //! hunting it, fight a visible enemy, search where it lost the enemy it fought or where it
 //! heard something it can't see (PLAN §7.5), evacuate with a full-ish hold (call a
-//! transport, then dock with it), collect nearby pickups, salvage a nearby hatch, mine a rock, wander.
+//! transport, then dock with it), collect nearby pickups, salvage a nearby derelict with the
+//! beam, mine a rock, wander. Once its beam is on a derelict, a pilot keeps salvaging until
+//! it is empty or an enemy shows up.
 //!
 //! Whatever the goal, pilots steer around rocks and clear of the mines they see, use a
 //! shield charge as soon as the shield breaks and a repair kit once the hull is low.
@@ -27,7 +29,8 @@ use crate::match_loop::MatchSettings;
 use crate::mine::{Mine, MineConfig};
 use crate::noise::Noises;
 use crate::rng::SimRng;
-use crate::salvage::{Derelict, SalvageConfig, SpotState, sealed_spot_in_range};
+use crate::beam::{BeamConfig, TractorBeam};
+use crate::salvage::Derelict;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
 use crate::transport::{Transport, TransportConfig, TransportState};
@@ -56,9 +59,9 @@ pub struct AiConfig {
     pub mine_range: f32,
     /// Distance (m) to keep from a rock while shooting crystals off it.
     pub mining_standoff: f32,
-    /// Salvage sealed hatches this close (m) while no enemy is in sight.
+    /// Salvage derelicts with sealed hatches this close (m) while no enemy is in sight.
     pub salvage_range: f32,
-    /// Distance (m) off the hull, outwards from the hatch, to hold while salvaging.
+    /// Distance (m) to keep off a derelict's hull (its bounding radius) while beaming it.
     pub salvage_standoff: f32,
     /// Distance (m) to keep from a mine beyond its trigger radius.
     pub mine_margin: f32,
@@ -93,8 +96,7 @@ impl Default for AiConfig {
             mine_range: 90.0,
             mining_standoff: 9.0,
             salvage_range: 40.0,
-            // The hull reaches 1.44 m out at the nose, which points at the hatch.
-            salvage_standoff: 2.2,
+            salvage_standoff: 6.0,
             mine_margin: 2.5,
             repair_below: 0.7,
             cruise_speed: 14.0,
@@ -141,8 +143,8 @@ pub enum AiGoal {
     /// Meet our transport at its beacon.
     Evacuate { transport: Entity },
     Collect { pickup: Entity },
-    /// Hold still next to sealed hatch `spot` of the derelict `body` and salvage it.
-    Salvage { body: Entity, spot: usize },
+    /// Hold the beam on the derelict `body` until its hatches are all open.
+    Salvage { body: Entity },
     Mine { asteroid: Entity },
     Wander { point: Vec2 },
 }
@@ -213,7 +215,7 @@ fn choose_goals(
     pickups: Query<(Entity, &Position, &Pickup)>,
     asteroids: Query<(Entity, &Position, &CrystalDeposit), With<Asteroid>>,
     seekers: Query<&Seeker>,
-    derelicts: Query<(Entity, &Derelict, &Position, &Rotation)>,
+    derelicts: Query<(Entity, &Derelict, &Position)>,
 ) {
     for (ship, mut pilot, position, cargo, inventory, weapons, sight) in &mut pilots {
         if tick.0 < pilot.next_think_tick {
@@ -292,7 +294,28 @@ fn choose_goals(
                 .map(|(e, p, _)| (e, p.0)),
         )
         .filter(|(_, distance)| *distance <= config.mine_range && cargo.free() > 0);
-        let hatch = sealed_spot_in_range(derelicts.iter(), here, config.salvage_range).filter(|_| !enemy_in_sight);
+        let has_sealed_spots = |body| derelicts.get(body).is_ok_and(|(_, derelict, _)| derelict.has_sealed_spots());
+        // Once the beam is on, keep at it until the derelict is empty.
+        let salvaging = match pilot.goal {
+            AiGoal::Salvage { body } if has_sealed_spots(body) && !enemy_in_sight => Some(AiGoal::Salvage { body }),
+            AiGoal::Idle
+            | AiGoal::ShootSeeker { .. }
+            | AiGoal::Engage { .. }
+            | AiGoal::Search { .. }
+            | AiGoal::CallTransport
+            | AiGoal::Evacuate { .. }
+            | AiGoal::Collect { .. }
+            | AiGoal::Salvage { .. }
+            | AiGoal::Mine { .. }
+            | AiGoal::Wander { .. } => None,
+        };
+        let salvage = nearest(
+            &mut derelicts
+                .iter()
+                .filter(|(_, derelict, _)| derelict.has_sealed_spots())
+                .map(|(body, _, p)| (body, p.0)),
+        )
+        .filter(|(_, distance)| *distance <= config.salvage_range && !enemy_in_sight);
 
         pilot.goal = if let Some(seeker) = seeker {
             AiGoal::ShootSeeker { seeker }
@@ -311,14 +334,16 @@ fn choose_goals(
                 | AiGoal::Wander { .. } => tick.0 + config.reaction_ticks as u64,
             };
             AiGoal::Engage { enemy, fire_from_tick }
+        } else if let Some(salvaging) = salvaging {
+            salvaging
         } else if let Some(search) = search {
             search
         } else if let Some(evacuation) = evacuation.filter(|_| fill >= config.evacuate_fill) {
             evacuation
         } else if let Some((pickup, _)) = pickup {
             AiGoal::Collect { pickup }
-        } else if let Some((body, spot)) = hatch {
-            AiGoal::Salvage { body, spot }
+        } else if let Some((body, _)) = salvage {
+            AiGoal::Salvage { body }
         } else if let Some((asteroid, _)) = rock {
             AiGoal::Mine { asteroid }
         } else {
@@ -341,10 +366,10 @@ fn fly_to_goals(
     charge_cannon: Res<ChargeCannonConfig>,
     transport_config: Res<TransportConfig>,
     mine_config: Res<MineConfig>,
-    salvage_config: Res<SalvageConfig>,
+    beam_config: Res<BeamConfig>,
     spatial: SpatialQuery,
     mut pilots: Query<
-        (Entity, &AiPilot, &mut ShipInput, &Position, &Turret, &LinearVelocity, &Sight, &Weapons),
+        (Entity, &AiPilot, &mut ShipInput, &Position, &Turret, &LinearVelocity, &Sight, &Weapons, &TractorBeam),
         Without<ShipInactive>,
     >,
     bodies: Query<(&Position, Option<&LinearVelocity>)>,
@@ -354,7 +379,7 @@ fn fly_to_goals(
     mines: Query<&Position, With<Mine>>,
     rocks: Query<(), With<Asteroid>>,
 ) {
-    for (ship, pilot, mut input, position, turret, velocity, sight, weapons) in &mut pilots {
+    for (ship, pilot, mut input, position, turret, velocity, sight, weapons, beam) in &mut pilots {
         let here = position.0;
         let barrel = turret.direction();
         let muzzle_speed = weapons.active().muzzle_speed(&weapon, &charge_cannon);
@@ -395,18 +420,26 @@ fn fly_to_goals(
                     next.aim = target.0 - here;
                 }
             }
-            AiGoal::Salvage { body, spot } => {
+            AiGoal::Salvage { body } => {
                 if let Ok((derelict, body_position, rotation, body_velocity)) = derelicts.get(body)
-                    && derelict.spots.get(spot).is_some_and(|s| s.state == SpotState::Sealed)
+                    && let Some(spot) = derelict.nearest_sealed_spot(here, body_position, rotation, |_| false)
                 {
-                    // Hold still relative to the drifting hull, just off it outside the hatch.
+                    // Keep a standoff from the drifting hull on our side and beam the hatch
+                    // nearest to us.
                     let hatch = derelict.spot_position(spot, body_position, rotation);
-                    let outward = (hatch - body_position.0).normalize_or(Vec2::X);
-                    let station = hatch + outward * config.salvage_standoff;
+                    let outward = (here - body_position.0).normalize_or(Vec2::X);
+                    let station = body_position.0 + outward * (derelict.kind.bounding_radius() + config.salvage_standoff);
                     let relative_velocity = velocity.0 - body_velocity.0;
                     next.thrust = seek(here, relative_velocity, station, config.cruise_speed * 0.6, 6.0);
                     next.aim = hatch - here;
-                    next.deploy = hatch.distance(here) <= salvage_config.range;
+                    // Let go of anything else the beam caught (a rock in the way), then fire again.
+                    next.beam = match *beam {
+                        TractorBeam::Attached { target, .. } => target == body,
+                        TractorBeam::Broken => false,
+                        TractorBeam::Idle | TractorBeam::Searching { .. } => {
+                            hatch.distance(here) < beam_config.range * 0.9
+                        }
+                    };
                 }
             }
             AiGoal::CallTransport => {

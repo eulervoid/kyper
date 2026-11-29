@@ -7,8 +7,9 @@
 //! - The force is applied equally and oppositely to both bodies, so momentum does the rest:
 //!   small objects get yanked to the holder, while the holder swings around big ones.
 //! - Stiffness uses the pair's reduced mass, so the rope feels equally firm for any pairing.
-//! - The force is capped (`max_force`). Under more load the rope stretches, and past
-//!   `break_stretch` it snaps.
+//! - The force is capped, more for ships than for drones (`ship_max_force`,
+//!   `drone_max_force`). Under more load the rope stretches, and past `break_stretch` it
+//!   snaps.
 //! - All state lives in one plain component, which makes it easy to replicate/predict.
 
 use std::f32::consts::TAU;
@@ -34,8 +35,11 @@ pub struct BeamConfig {
     pub frequency: f32,
     /// Damping ratio (1 = critically damped, < 1 = bouncy).
     pub damping_ratio: f32,
-    /// Maximum rope force (N).
-    pub max_force: f32,
+    /// Maximum rope force (N) of a ship's beam: strong enough to carry what its engines
+    /// pull while towing (`ShipConfig::towing_boost`).
+    pub ship_max_force: f32,
+    /// Maximum rope force (N) of a drone's beam (grapplers, scavengers).
+    pub drone_max_force: f32,
     /// Stretch beyond the rope length at which the beam snaps (m).
     pub break_stretch: f32,
     /// How long (ticks) after release the holder is still credited for what its target hits.
@@ -50,7 +54,8 @@ impl Default for BeamConfig {
             reel_speed: 10.0,
             frequency: 1.5,
             damping_ratio: 0.8,
-            max_force: 150.0,
+            ship_max_force: 400.0,
+            drone_max_force: 150.0,
             break_stretch: 8.0,
             throw_credit_ticks: 64 * 3,
         }
@@ -84,7 +89,8 @@ pub enum TractorBeam {
         local_anchor: Vec2,
         /// Current rope length (m).
         length: f32,
-        /// Rope force from the last tick as a fraction of `max_force` (for visuals).
+        /// Rope force from the last tick as a fraction of the holder's maximum
+        /// (`BeamConfig::ship_max_force` or `drone_max_force`), for visuals.
         tension: f32,
     },
     /// The beam snapped or its target vanished. Waits for the input to go off.
@@ -223,11 +229,12 @@ pub(crate) fn update_beam_state(
 /// Rope force between holder and anchor.
 fn apply_beam_forces(
     config: Res<BeamConfig>,
-    mut holders: Query<(Entity, &mut TractorBeam)>,
+    mut holders: Query<(Entity, &mut TractorBeam, Has<Ship>)>,
     mut bodies: Query<(Forces, &ComputedMass)>,
 ) {
     let omega = TAU * config.frequency;
-    for (holder, mut beam) in &mut holders {
+    for (holder, mut beam, is_ship) in &mut holders {
+        let max_force = if is_ship { config.ship_max_force } else { config.drone_max_force };
         let TractorBeam::Attached { target, local_anchor, length, ref mut tension } = *beam else {
             continue;
         };
@@ -255,16 +262,16 @@ fn apply_beam_forces(
         let reduced_mass = if m1.is_finite() && m2.is_finite() { m1 * m2 / (m1 + m2) } else { m1.min(m2) };
         let magnitude = (reduced_mass
             * (omega * omega * stretch + 2.0 * config.damping_ratio * omega * separating))
-            .clamp(0.0, config.max_force);
+            .clamp(0.0, max_force);
 
         holder_forces.apply_force(dir * magnitude);
         target_forces.apply_force_at_point(-dir * magnitude, anchor);
-        *tension = magnitude / config.max_force;
+        *tension = magnitude / max_force;
     }
 }
 
 /// Towed bodies remember their holder; the record expires `throw_credit_ticks` after release.
-fn mark_thrown(
+pub(crate) fn mark_thrown(
     mut commands: Commands,
     tick: Res<SimTick>,
     config: Res<BeamConfig>,

@@ -1,14 +1,16 @@
-//! Derelicts: old shipwrecks and satellites drifting through the arena, looted by holding
-//! the deploy button next to one of their hatches ([`SalvageSpot`]).
+//! Derelicts: old shipwrecks and satellites drifting through the arena, looted with the
+//! tractor beam: while a ship's beam holds one, its hatches ([`SalvageSpot`]) open one by
+//! one into the ship's hold.
 //!
 //! - A wreck is large and very heavy (a ship can only just tow it) and has 3–4 hatches; a
 //!   satellite is small, easy to tow (into a shadow, say) and has one.
 //! - Both are solid [`Occluder`]s, can't be destroyed, and are always visible like rocks.
 //! - The loot is rolled when the match starts and kept in [`DerelictLoot`], which only the
 //!   authoritative instance has, so clients can't peek into a sealed hatch.
-//! - Salvaging ([`Salvage`]) takes a moment, during which the ship must stay close and
-//!   slow, and is exposed. On completion the hatch's contents drift out towards the ship
-//!   as ordinary pickups anyone can grab.
+//! - Salvaging ([`Salvage`]) takes a moment per hatch, during which the ship is exposed. The
+//!   beam's range and line of sight are the only limits, so a ship can tow a derelict
+//!   while it empties. On completion the hatch's contents go into the ship's hold; what
+//!   doesn't fit drifts out as ordinary pickups anyone can grab.
 
 use std::f32::consts::TAU;
 
@@ -19,14 +21,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
-use crate::crystal::{CrystalConfig, Spill, spawn_crystal_pickups};
-use crate::input::ShipInput;
-use crate::item::ItemKind;
-use crate::weapon::WeaponKind;
+use crate::beam::TractorBeam;
+use crate::crystal::{Cargo, CrystalConfig, Spill, spawn_crystal_pickups};
+use crate::item::{Inventory, ItemConfig, ItemKind};
+use crate::weapon::{WeaponKind, Weapons};
 use crate::light::{Exposure, LightConfig, Occluder};
 use crate::match_loop::MatchState;
 use crate::mine::{Mine, hazard_spots};
-use crate::pickup::{PickupConfig, Thing, spawn_thing_pickup};
+use crate::pickup::{Pickup, PickupConfig, Thing, spawn_thing_pickup};
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipInactive};
@@ -40,10 +42,6 @@ pub struct SalvageConfig {
     pub satellite_count: usize,
     pub wreck_density: f32,
     pub satellite_density: f32,
-    /// How close (m) a ship's centre must be to a hatch to salvage it.
-    pub range: f32,
-    /// Salvaging stops if the ship moves faster than this (m/s) relative to the hatch.
-    pub max_relative_speed: f32,
     /// How long (ticks) salvaging a hatch takes (64 ticks = 1 s).
     pub wreck_ticks: u32,
     pub satellite_ticks: u32,
@@ -60,10 +58,10 @@ impl Default for SalvageConfig {
             wreck_density: 20.0,
             // About 3 kg, a little heavier than a ship.
             satellite_density: 1.0,
-            range: 3.0,
-            max_relative_speed: 2.0,
-            wreck_ticks: 128,
-            satellite_ticks: 96,
+            // A little slower than when a ship had to hold still at the hatch: the beam
+            // salvages from afar and on the move.
+            wreck_ticks: 192,
+            satellite_ticks: 128,
             wreck_loot: LootTable {
                 shield_charge: 0.36,
                 repair_kit: 0.22,
@@ -160,6 +158,18 @@ pub enum Loot {
     Crystals { units: u32 },
 }
 
+impl Loot {
+    /// The pickup it makes, if there is anything.
+    pub fn pickup(self) -> Option<Pickup> {
+        match self {
+            Loot::Nothing => None,
+            Loot::Item(kind) => Some(Pickup::Item(kind)),
+            Loot::Weapon(kind) => Some(Pickup::Weapon(kind)),
+            Loot::Crystals { units } => Some(Pickup::Crystals { units }),
+        }
+    }
+}
+
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DerelictKind {
     Wreck,
@@ -238,6 +248,26 @@ impl Derelict {
     pub fn spot_position(&self, spot: usize, position: &Position, rotation: &Rotation) -> Vec2 {
         position.0 + *rotation * self.spots[spot].offset
     }
+
+    pub fn has_sealed_spots(&self) -> bool {
+        self.spots.iter().any(|spot| spot.state == SpotState::Sealed)
+    }
+
+    /// The sealed spot closest to `point`, leaving out the `taken` ones.
+    pub fn nearest_sealed_spot(
+        &self,
+        point: Vec2,
+        position: &Position,
+        rotation: &Rotation,
+        taken: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
+        (0..self.spots.len())
+            .filter(|&spot| self.spots[spot].state == SpotState::Sealed && !taken(spot))
+            .min_by(|&a, &b| {
+                let distance = |spot| self.spot_position(spot, position, rotation).distance(point);
+                distance(a).total_cmp(&distance(b))
+            })
+    }
 }
 
 /// A hatch on a derelict.
@@ -262,7 +292,7 @@ pub enum SpotState {
 #[reflect(Component)]
 pub struct DerelictLoot(pub Vec<Loot>);
 
-/// Whether a ship is busy salvaging, and where.
+/// Whether a ship's beam is salvaging a derelict, and which hatch.
 #[derive(Component, Reflect, Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[component(map_entities)]
@@ -271,6 +301,16 @@ pub enum Salvage {
     Idle,
     /// Salvaging spot `spot` of the derelict `body`; it opens at `done_tick`.
     Working { body: Entity, spot: usize, done_tick: u64 },
+}
+
+impl Salvage {
+    /// The derelict and spot being worked on.
+    pub fn hatch(&self) -> Option<(Entity, usize)> {
+        match *self {
+            Salvage::Idle => None,
+            Salvage::Working { body, spot, .. } => Some((body, spot)),
+        }
+    }
 }
 
 impl MapEntities for Salvage {
@@ -282,7 +322,7 @@ impl MapEntities for Salvage {
     }
 }
 
-/// A ship finished salvaging a spot. The authoritative instance spills its loot.
+/// A ship finished salvaging a spot. The authoritative instance fills its hold.
 #[derive(Message, Debug, Clone, Copy)]
 pub(crate) struct Salvaged {
     pub body: Entity,
@@ -299,13 +339,10 @@ pub(crate) fn plugin(app: &mut App) {
         .add_message::<Salvaged>()
         .add_systems(
             FixedUpdate,
-            (
-                salvage,
-                spill_salvaged_loot.run_if(is_authoritative),
-            )
+            (salvage, collect_salvaged_loot.run_if(is_authoritative))
                 .chain()
-                .in_set(SimSet::Control)
-                .after(crate::item::use_items),
+                .in_set(SimSet::Beams)
+                .after(crate::beam::mark_thrown),
         );
 }
 
@@ -384,30 +421,68 @@ pub(crate) fn scatter_derelicts(
     }
 }
 
-/// The sealed spot within `range` of `point` closest to it, if any.
-pub fn sealed_spot_in_range<'a>(
-    derelicts: impl IntoIterator<Item = (Entity, &'a Derelict, &'a Position, &'a Rotation)>,
-    point: Vec2,
-    range: f32,
-) -> Option<(Entity, usize)> {
-    derelicts
-        .into_iter()
-        .flat_map(|(entity, derelict, position, rotation)| {
-            (0..derelict.spots.len())
-                .filter(|&spot| derelict.spots[spot].state == SpotState::Sealed)
-                .map(move |spot| (entity, spot, derelict.spot_position(spot, position, rotation).distance(point)))
-        })
-        .filter(|&(.., distance)| distance <= range)
-        .min_by(|a, b| a.2.total_cmp(&b.2))
-        .map(|(entity, spot, _)| (entity, spot))
-}
+/// Hatches being worked by a beam salvages one after the other, nearest to the anchor first.
+/// Releasing the beam, a snap or a blocked line of sight stops it, and the hatch in progress
+/// starts over. A hatch another ship is working on is left to it. Runs on network clients
+/// too (the state is predicted); only the authoritative instance fills holds and spills.
+pub(crate) fn salvage(
+    tick: Res<SimTick>,
+    config: Res<SalvageConfig>,
+    light: Res<LightConfig>,
+    mut salvaged: MessageWriter<Salvaged>,
+    mut ships: Query<(Entity, &TractorBeam, &mut Salvage, &mut Exposure, Has<ShipInactive>), With<Ship>>,
+    mut derelicts: Query<(&mut Derelict, &Position, &Rotation)>,
+) {
+    // Hatches being worked, so a second beam on the same derelict goes for another one.
+    let mut claimed: Vec<(Entity, usize)> = ships.iter().filter_map(|(.., salvage, _, _)| salvage.hatch()).collect();
+    for (ship, beam, mut salvage, mut exposure, inactive) in &mut ships {
+        let attached = match *beam {
+            TractorBeam::Attached { target, local_anchor, .. } if !inactive => Some((target, local_anchor)),
+            TractorBeam::Idle | TractorBeam::Searching { .. } | TractorBeam::Attached { .. } | TractorBeam::Broken => None,
+        };
+        let Some((body, mut derelict, position, rotation, local_anchor)) = attached.and_then(|(target, local_anchor)| {
+            let (derelict, position, rotation) = derelicts.get_mut(target).ok()?;
+            Some((target, derelict, position, rotation, local_anchor))
+        }) else {
+            claimed.retain(|&hatch| Some(hatch) != salvage.hatch());
+            salvage.set_if_neq(Salvage::Idle);
+            continue;
+        };
 
-/// A derelict's pose and motion, as the salvage systems need it.
-type DerelictBodies<'w, 's> = Query<
-    'w,
-    's,
-    (Entity, &'static mut Derelict, &'static Position, &'static Rotation, &'static LinearVelocity, &'static AngularVelocity),
->;
+        let mut next = match *salvage {
+            Salvage::Working { body: working, spot, done_tick }
+                if working == body && derelict.spots.get(spot).is_some_and(|s| s.state == SpotState::Sealed) =>
+            {
+                if tick.0 >= done_tick {
+                    derelict.spots[spot].state = SpotState::Spent;
+                    salvaged.write(Salvaged { body, spot, ship });
+                    Salvage::Idle
+                } else {
+                    *salvage
+                }
+            }
+            Salvage::Working { .. } | Salvage::Idle => Salvage::Idle,
+        };
+        claimed.retain(|&hatch| Some(hatch) != salvage.hatch());
+        if next == Salvage::Idle {
+            let anchor = position.0 + *rotation * local_anchor;
+            let spot = derelict.nearest_sealed_spot(anchor, position, rotation, |spot| claimed.contains(&(body, spot)));
+            if let Some(spot) = spot {
+                next = Salvage::Working {
+                    body,
+                    spot,
+                    done_tick: tick.0 + config.salvage_ticks(derelict.kind) as u64,
+                };
+            }
+        }
+        claimed.extend(next.hatch());
+        salvage.set_if_neq(next);
+        if next.hatch().is_some() {
+            // Cutting a hatch open is loud.
+            exposure.until_tick = exposure.until_tick.max(tick.0 + light.exposure_ticks as u64);
+        }
+    }
+}
 
 /// World position and velocity of a derelict's spot.
 fn spot_motion(
@@ -422,111 +497,43 @@ fn spot_motion(
     (position.0 + lever, velocity.0 + lever.perp() * spin.0)
 }
 
-/// Whether a ship at `position` moving at `velocity` can (keep) salvaging a spot: it is
-/// still sealed, in range, and the ship is slow relative to it.
-fn workable(config: &SalvageConfig, derelicts: &DerelictBodies, body: Entity, spot: usize, position: Vec2, velocity: Vec2) -> bool {
-    let Ok((_, derelict, body_position, rotation, body_velocity, spin)) = derelicts.get(body) else {
-        return false;
-    };
-    if derelict.spots.get(spot).is_none_or(|s| s.state != SpotState::Sealed) {
-        return false;
-    }
-    let (spot_position, spot_velocity) = spot_motion(derelict, spot, body_position, rotation, body_velocity, spin);
-    spot_position.distance(position) <= config.range
-        && (velocity - spot_velocity).length() <= config.max_relative_speed
-}
-
-/// Holding deploy next to a sealed spot salvages it. Leaving the spot's range, moving too
-/// fast relative to it or releasing the button cancels; progress starts over. Holding on
-/// after a spot opens moves on to the next one in range. Runs on network clients too (the
-/// state is predicted); only the authoritative instance spills the loot.
-fn salvage(
-    tick: Res<SimTick>,
-    config: Res<SalvageConfig>,
-    light: Res<LightConfig>,
-    mut salvaged: MessageWriter<Salvaged>,
-    mut ships: Query<
-        (Entity, &ShipInput, &Position, &LinearVelocity, &mut Salvage, &mut Exposure, Has<ShipInactive>),
-        With<Ship>,
-    >,
-    mut derelicts: DerelictBodies,
-) {
-    for (ship, input, position, velocity, mut salvage, mut exposure, inactive) in &mut ships {
-        if inactive || !input.deploy {
-            salvage.set_if_neq(Salvage::Idle);
-            continue;
-        }
-        match *salvage {
-            Salvage::Idle => {
-                let nearest = sealed_spot_in_range(
-                    derelicts.iter().map(|(entity, derelict, position, rotation, ..)| (entity, derelict, position, rotation)),
-                    position.0,
-                    config.range,
-                );
-                let Some((body, spot)) =
-                    nearest.filter(|&(body, spot)| workable(&config, &derelicts, body, spot, position.0, velocity.0))
-                else {
-                    continue;
-                };
-                let (_, derelict, ..) = derelicts.get(body).expect("found above");
-                *salvage = Salvage::Working {
-                    body,
-                    spot,
-                    done_tick: tick.0 + config.salvage_ticks(derelict.kind) as u64,
-                };
-            }
-            Salvage::Working { body, spot, done_tick } => {
-                if !workable(&config, &derelicts, body, spot, position.0, velocity.0) {
-                    *salvage = Salvage::Idle;
-                    continue;
-                }
-                if tick.0 >= done_tick {
-                    *salvage = Salvage::Idle;
-                    let (_, mut derelict, ..) = derelicts.get_mut(body).expect("workable");
-                    derelict.spots[spot].state = SpotState::Spent;
-                    salvaged.write(Salvaged { body, spot, ship });
-                    continue;
-                }
-            }
-        }
-        // Cutting a hatch open is loud.
-        exposure.until_tick = exposure.until_tick.max(tick.0 + light.exposure_ticks as u64);
-    }
-}
-
-/// An opened spot's loot drifts out towards the ship that opened it.
-pub(crate) fn spill_salvaged_loot(
+/// An opened spot's contents go into the hold of the ship that opened it. What doesn't fit
+/// drifts out towards the ship as pickups anyone can grab.
+pub(crate) fn collect_salvaged_loot(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     pickup_config: Res<PickupConfig>,
     crystal_config: Res<CrystalConfig>,
+    item_config: Res<ItemConfig>,
     mut salvaged: MessageReader<Salvaged>,
     derelicts: Query<(&Derelict, &DerelictLoot, &Position, &Rotation, &LinearVelocity, &AngularVelocity)>,
-    ships: Query<&Position, With<Ship>>,
+    mut ships: Query<(&Position, &mut Cargo, &mut Inventory, &mut Weapons), With<Ship>>,
 ) {
     for event in salvaged.read() {
         let Ok((derelict, loot, position, rotation, velocity, spin)) = derelicts.get(event.body) else {
             continue;
         };
-        let Some(&contents) = loot.0.get(event.spot) else {
+        let Some(mut contents) = loot.0.get(event.spot).and_then(|loot| loot.pickup()) else {
             continue;
         };
+        let Ok((ship_position, mut cargo, mut inventory, mut weapons)) = ships.get_mut(event.ship) else {
+            continue;
+        };
+        if contents.stow(&mut cargo, &mut inventory, &mut weapons, &item_config) {
+            continue;
+        }
         let (origin, velocity) = spot_motion(derelict, event.spot, position, rotation, velocity, spin);
-        let towards_ship = ships
-            .get(event.ship)
-            .map(|ship| (ship.0 - origin).normalize_or_zero())
-            .unwrap_or_default();
+        let towards_ship = (ship_position.0 - origin).normalize_or_zero();
         // Start a little out of the hull, so the pickups don't spawn inside it.
         let origin = origin + towards_ship * 0.5;
         match contents {
-            Loot::Nothing => {}
-            Loot::Item(kind) => {
+            Pickup::Item(kind) => {
                 spawn_thing_pickup(&mut commands, &mut rng, &pickup_config, Thing::Item(kind), origin, velocity, towards_ship);
             }
-            Loot::Weapon(kind) => {
+            Pickup::Weapon(kind) => {
                 spawn_thing_pickup(&mut commands, &mut rng, &pickup_config, Thing::Weapon(kind), origin, velocity, towards_ship);
             }
-            Loot::Crystals { units } => {
+            Pickup::Crystals { units } => {
                 spawn_crystal_pickups(&mut commands, &mut rng, &pickup_config, &crystal_config, Spill {
                     units,
                     origin,

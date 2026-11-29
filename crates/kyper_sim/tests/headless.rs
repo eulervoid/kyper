@@ -522,7 +522,7 @@ fn beam_pulls_ship_to_big_rock() {
 #[test]
 fn beam_snaps_under_overload() {
     let mut app = empty_app();
-    app.world_mut().resource_mut::<BeamConfig>().max_force = 10.0;
+    app.world_mut().resource_mut::<BeamConfig>().ship_max_force = 10.0;
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 8.0);
     app.update();
@@ -2647,12 +2647,6 @@ fn spawn_test_derelict(app: &mut App, kind: DerelictKind, position: Vec2, loot: 
     derelict
 }
 
-/// Where a ship sits to salvage the first spot: 1.5 m out from it, away from the centre.
-fn salvage_position(app: &App, derelict: Entity) -> Vec2 {
-    let spot = app.world().get::<Derelict>(derelict).unwrap().spots[0].offset;
-    pos(app, derelict) + spot + spot.normalize() * 1.5
-}
-
 fn spot_state(app: &App, derelict: Entity) -> SpotState {
     app.world().get::<Derelict>(derelict).unwrap().spots[0].state
 }
@@ -2661,8 +2655,19 @@ fn salvage_state(app: &App, ship: Entity) -> Salvage {
     *app.world().get::<Salvage>(ship).unwrap()
 }
 
-fn hold_deploy(app: &mut App, ship: Entity, held: bool) {
-    app.world_mut().entity_mut(ship).insert(ShipInput { deploy: held, ..default() });
+/// Holds the beam on (or off), aimed along `aim`.
+fn hold_beam(app: &mut App, ship: Entity, aim: Vec2, held: bool) {
+    app.world_mut().entity_mut(ship).insert(ShipInput { beam: held, aim, ..default() });
+}
+
+fn spent_spots(app: &App, derelict: Entity) -> usize {
+    let derelict = app.world().get::<Derelict>(derelict).unwrap();
+    derelict.spots.iter().filter(|spot| spot.state == SpotState::Spent).count()
+}
+
+fn loose_items(app: &mut App, kind: ItemKind) -> usize {
+    let mut pickups = app.world_mut().query::<&Pickup>();
+    pickups.iter(app.world()).filter(|pickup| **pickup == Pickup::Item(kind)).count()
 }
 
 #[test]
@@ -2684,120 +2689,136 @@ fn match_start_places_wrecks_and_satellites() {
 }
 
 #[test]
-fn completed_salvage_spills_the_loot_and_spends_the_spot() {
+fn a_beam_on_a_satellite_empties_it_into_the_hold() {
     use kyper_sim::salvage::Loot;
     let mut app = empty_app();
-    let wreck = spawn_test_derelict(&mut app, DerelictKind::Wreck, Vec2::new(0.0, 0.0), Loot::Crystals { units: 5 });
-    let at_hatch = salvage_position(&app, wreck);
-    let ship = spawn_test_ship(&mut app, at_hatch);
+    let satellite =
+        spawn_test_derelict(&mut app, DerelictKind::Satellite, Vec2::new(0.0, 12.0), Loot::Item(ItemKind::RepairKit));
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     app.update();
-    hold_deploy(&mut app, ship, true);
-    // Just short of 2 s: still working, and exposed.
-    for _ in 0..120 {
-        app.update();
-    }
-    assert!(matches!(salvage_state(&app, ship), Salvage::Working { body, spot: 0, .. } if body == wreck));
-    assert_eq!(spot_state(&app, wreck), SpotState::Sealed);
+    hold_beam(&mut app, ship, Vec2::Y, true);
+    app.update();
+    app.update();
+    assert!(matches!(salvage_state(&app, ship), Salvage::Working { body, spot: 0, .. } if body == satellite));
     let tick = app.world().resource::<SimTick>().0;
     assert!(app.world().get::<Exposure>(ship).unwrap().until_tick > tick, "salvaging exposes");
-    for _ in 0..16 {
-        app.update();
-    }
-    assert_eq!(spot_state(&app, wreck), SpotState::Spent);
-    // The crystals drift to the ship, which is right there.
-    hold_deploy(&mut app, ship, false);
-    for _ in 0..32 {
-        app.update();
-    }
-    let cargo = app.world().get::<Cargo>(ship).unwrap().units;
-    assert_eq!(cargo + loose_units(&mut app), 5);
-    assert!(cargo > 0, "the ship should collect what drifts out");
 
-    // A satellite's single item, in 1.5 s.
-    let satellite = spawn_test_derelict(
-        &mut app,
-        DerelictKind::Satellite,
-        Vec2::new(30.0, 0.0),
-        Loot::Item(ItemKind::RepairKit),
-    );
-    let at_hatch = salvage_position(&app, satellite);
-    teleport(&mut app, ship, at_hatch);
-    hold_deploy(&mut app, ship, true);
-    for _ in 0..100 {
-        app.update();
-    }
+    let ticks = app.world().resource::<SalvageConfig>().satellite_ticks;
+    run_until(&mut app, ticks + 8, |app| spot_state(app, satellite) == SpotState::Spent);
     assert_eq!(spot_state(&app, satellite), SpotState::Spent);
-    for _ in 0..32 {
-        app.update();
-    }
-    assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 1);
+    app.update();
+    assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 1, "the kit goes straight into the hold");
+    assert_eq!(loose_items(&mut app, ItemKind::RepairKit), 0, "nothing spills");
+    assert_eq!(salvage_state(&app, ship), Salvage::Idle, "an empty derelict leaves the beam idle");
 }
 
 #[test]
-fn releasing_moving_off_or_speeding_cancels_salvage() {
-    use avian2d::prelude::LinearVelocity;
+fn a_beam_on_a_wreck_opens_its_hatches_one_by_one_nearest_first() {
     use kyper_sim::salvage::Loot;
     let mut app = empty_app();
     let wreck = spawn_test_derelict(&mut app, DerelictKind::Wreck, Vec2::ZERO, Loot::Nothing);
-    let spot = salvage_position(&app, wreck);
-    let ship = spawn_test_ship(&mut app, spot);
+    for loot in &mut app.world_mut().get_mut::<kyper_sim::salvage::DerelictLoot>(wreck).unwrap().0 {
+        *loot = Loot::Crystals { units: 5 };
+    }
+    // Below the stern: the beam catches it there, nearest the rear hatches.
+    let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -15.0));
+    app.update();
+    hold_beam(&mut app, ship, Vec2::Y, true);
+    app.update();
+    app.update();
+    let Salvage::Working { spot: first, .. } = salvage_state(&app, ship) else {
+        panic!("the beam starts salvaging");
+    };
+    let offset = app.world().get::<Derelict>(wreck).unwrap().spots[first].offset;
+    assert!(offset.y < 0.0, "a rear hatch comes first: {offset:?}");
+
+    let hatches = app.world().get::<Derelict>(wreck).unwrap().spots.len();
+    let ticks = app.world().resource::<SalvageConfig>().wreck_ticks;
+    run_until(&mut app, ticks + 4, |app| spent_spots(app, wreck) == 1);
+    assert_eq!(spent_spots(&app, wreck), 1, "one hatch at a time");
+    app.update();
+    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, 5, "the crystals go into the hold");
+    assert!(matches!(salvage_state(&app, ship), Salvage::Working { spot, .. } if spot != first), "on to the next");
+    run_until(&mut app, ticks * hatches as u32 + 16, |app| spent_spots(app, wreck) == hatches);
+    assert_eq!(spent_spots(&app, wreck), hatches, "the beam empties the wreck");
+}
+
+#[test]
+fn releasing_the_beam_resets_the_hatch_in_progress() {
+    use kyper_sim::salvage::Loot;
+    let mut app = empty_app();
+    let wreck = spawn_test_derelict(&mut app, DerelictKind::Wreck, Vec2::ZERO, Loot::Nothing);
+    let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -15.0));
     app.update();
 
-    hold_deploy(&mut app, ship, true);
+    hold_beam(&mut app, ship, Vec2::Y, true);
+    app.update();
     app.update();
     let Salvage::Working { done_tick: first, .. } = salvage_state(&app, ship) else {
-        panic!("holding deploy at a hatch starts salvaging");
+        panic!("the beam starts salvaging");
     };
     for _ in 0..60 {
         app.update();
     }
-    hold_deploy(&mut app, ship, false);
+    hold_beam(&mut app, ship, Vec2::Y, false);
     app.update();
-    assert_eq!(salvage_state(&app, ship), Salvage::Idle, "releasing cancels");
-    hold_deploy(&mut app, ship, true);
+    assert_eq!(salvage_state(&app, ship), Salvage::Idle, "releasing stops");
+    hold_beam(&mut app, ship, Vec2::Y, true);
+    app.update();
     app.update();
     let Salvage::Working { done_tick: again, .. } = salvage_state(&app, ship) else {
-        panic!("holding again starts over");
+        panic!("beaming again starts over");
     };
     assert!(again > first + 60, "progress resets");
-
-    let away = spot + (spot - pos(&app, wreck)).normalize() * 4.0;
-    teleport(&mut app, ship, away);
-    assert_eq!(salvage_state(&app, ship), Salvage::Idle, "leaving the range cancels");
-
-    teleport(&mut app, ship, spot);
-    assert!(matches!(salvage_state(&app, ship), Salvage::Working { .. }));
-    app.world_mut().entity_mut(ship).insert(LinearVelocity(Vec2::new(0.0, 3.0)));
-    app.update();
-    assert_eq!(salvage_state(&app, ship), Salvage::Idle, "moving fast cancels");
-    assert_eq!(spot_state(&app, wreck), SpotState::Sealed);
+    assert_eq!(spent_spots(&app, wreck), 0);
 }
 
 #[test]
-fn deploy_salvages_at_a_hatch_and_deploys_elsewhere() {
+fn salvage_that_does_not_fit_the_hold_spills() {
     use kyper_sim::salvage::Loot;
     let mut app = empty_app();
+    let satellite =
+        spawn_test_derelict(&mut app, DerelictKind::Satellite, Vec2::new(0.0, 12.0), Loot::Item(ItemKind::RepairKit));
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
-    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 8.0), 4.0);
-    set_deposit(&mut app, rock, &[], 100.0);
-    // A satellite whose hatch is right next to the ship.
-    let satellite = spawn_test_derelict(&mut app, DerelictKind::Satellite, Vec2::new(-2.5, -0.7), Loot::Nothing);
+    let capacity = app.world().resource::<ItemConfig>().capacity(ItemKind::RepairKit);
+    give_items(&mut app, ship, ItemKind::RepairKit, capacity);
     app.update();
-    let canisters = |app: &mut App| app.world_mut().query::<&Canister>().iter(app.world()).count();
+    hold_beam(&mut app, ship, Vec2::Y, true);
+    let ticks = app.world().resource::<SalvageConfig>().satellite_ticks;
+    run_until(&mut app, ticks + 8, |app| spot_state(app, satellite) == SpotState::Spent);
+    app.update();
+    assert_eq!(item_count(&app, ship, ItemKind::RepairKit), capacity);
+    assert_eq!(loose_items(&mut app, ItemKind::RepairKit), 1, "the kit spills at the hatch");
+}
 
-    hold_deploy(&mut app, ship, true);
+#[test]
+fn two_beams_on_one_wreck_work_different_hatches() {
+    use kyper_sim::salvage::Loot;
+    use kyper_sim::salvage::DerelictLoot;
+    let mut app = empty_app();
+    let wreck = spawn_test_derelict(&mut app, DerelictKind::Wreck, Vec2::ZERO, Loot::Nothing);
+    // All four hatches, whichever one the roll left out.
+    let hatches = DerelictKind::Wreck.hatches();
+    app.world_mut().get_mut::<Derelict>(wreck).unwrap().spots =
+        hatches.iter().map(|&offset| SalvageSpot { offset, state: SpotState::Sealed }).collect();
+    app.world_mut().get_mut::<DerelictLoot>(wreck).unwrap().0 = vec![Loot::Nothing; hatches.len()];
+    // One catches the stern on the left, the other the left flank by the rear hatch: the
+    // same hatch is nearest to both.
+    let a = spawn_test_ship(&mut app, Vec2::new(-1.4, -15.0));
+    let b = spawn_test_ship(&mut app, Vec2::new(-14.0, -3.0));
     app.update();
-    assert!(matches!(salvage_state(&app, ship), Salvage::Working { body, .. } if body == satellite));
-    assert_eq!(canisters(&mut app), 0, "next to a hatch the button salvages");
-
-    // Once the hatch is spent, the button deploys again.
-    app.world_mut().get_mut::<Derelict>(satellite).unwrap().spots[0].state = SpotState::Spent;
-    hold_deploy(&mut app, ship, false);
+    hold_beam(&mut app, a, Vec2::Y, true);
+    hold_beam(&mut app, b, Vec2::X, true);
     app.update();
-    hold_deploy(&mut app, ship, true);
     app.update();
-    assert_eq!(salvage_state(&app, ship), Salvage::Idle);
-    assert_eq!(canisters(&mut app), 1, "away from sealed hatches the button deploys");
+    let (Salvage::Working { body: body_a, spot: spot_a, .. }, Salvage::Working { body: body_b, spot: spot_b, .. }) =
+        (salvage_state(&app, a), salvage_state(&app, b))
+    else {
+        panic!("both beams salvage: {:?}, {:?}", salvage_state(&app, a), salvage_state(&app, b));
+    };
+    assert_eq!((body_a, body_b), (wreck, wreck));
+    assert_ne!(spot_a, spot_b, "a hatch is worked by one beam at a time");
+    assert!([spot_a, spot_b].contains(&2), "one of them got the rear left hatch, nearest to both");
 }
 
 #[test]

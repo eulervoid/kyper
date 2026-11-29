@@ -23,7 +23,7 @@ pub const SHIELD_CHARGE_COLOR: Color = Color::srgb(0.45, 0.8, 1.0);
 pub const REPAIR_KIT_COLOR: Color = Color::srgb(1.0, 0.6, 0.25);
 pub const CHARGE_CANNON_COLOR: Color = Color::srgb(0.8, 0.55, 1.0);
 
-const BEAM_Z: f32 = 0.4;
+pub const BEAM_Z: f32 = 0.4;
 /// Height of the reference grid, just below the ships.
 const GRID_Z: f32 = -0.3;
 /// Height of the dust sheet, just below the grid.

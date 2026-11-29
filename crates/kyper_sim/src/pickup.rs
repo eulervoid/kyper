@@ -27,7 +27,7 @@ pub struct PickupConfig {
     pub radius: f32,
     pub density: f32,
     /// Speed (m/s) at which items and weapons fly off a destroyed ship or out of a
-    /// salvaged hatch.
+    /// salvaged hatch whose contents don't fit the hold.
     pub drop_speed: f32,
 }
 
@@ -66,6 +66,32 @@ impl Pickup {
             Pickup::Crystals { units } => units > 0 && hold.cargo.free() > 0,
             Pickup::Item(kind) => hold.inventory.has_room(kind, config),
             Pickup::Weapon(kind) => hold.weapons.can_equip(kind),
+        }
+    }
+
+    /// Puts as much of it into the hold as fits; returns whether all of it went in.
+    pub(crate) fn stow(
+        &mut self,
+        cargo: &mut Cargo,
+        inventory: &mut Inventory,
+        weapons: &mut Weapons,
+        config: &ItemConfig,
+    ) -> bool {
+        match *self {
+            Pickup::Crystals { ref mut units } => {
+                let taken = (*units).min(cargo.free());
+                cargo.units += taken;
+                *units -= taken;
+                *units == 0
+            }
+            Pickup::Item(kind) => inventory.add(kind, config),
+            Pickup::Weapon(kind) => {
+                let fits = weapons.can_equip(kind);
+                if fits {
+                    weapons.equip(kind);
+                }
+                fits
+            }
         }
     }
 }
@@ -183,20 +209,7 @@ pub(crate) fn collect_pickups(
             {
                 continue;
             }
-            let used_up = match *pickup {
-                Pickup::Crystals { ref mut units } => {
-                    let taken = (*units).min(cargo.free());
-                    cargo.units += taken;
-                    *units -= taken;
-                    *units == 0
-                }
-                Pickup::Item(kind) => inventory.add(kind, &item_config),
-                Pickup::Weapon(kind) => {
-                    weapons.equip(kind);
-                    true
-                }
-            };
-            if used_up {
+            if pickup.stow(&mut cargo, &mut inventory, &mut weapons, &item_config) {
                 commands.entity(entity).despawn();
                 break;
             }

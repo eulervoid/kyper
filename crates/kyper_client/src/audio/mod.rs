@@ -193,7 +193,8 @@ impl SoundFile {
             // Denser and longer than Kenney's: as loud a shot as theirs at 0.5.
             Self::Shot => Mix { volume: 0.2, hearing_range: NoiseKind::Shot.hearing_range() },
             Self::ChargedShot => Mix { volume: 0.6, hearing_range: 80.0 },
-            Self::ShieldHit => Mix { volume: 0.3, hearing_range: 40.0 },
+            // Hits come in bursts: a burst sits a little under one of shots or hull hits.
+            Self::ShieldHit => Mix { volume: 0.25, hearing_range: 40.0 },
             Self::ShieldBreak => Mix { volume: 0.45, hearing_range: NoiseKind::ShieldBreak.hearing_range() },
             Self::HullHit => Mix { volume: 0.5, hearing_range: 45.0 },
             Self::RockHit => Mix { volume: 0.5, hearing_range: 45.0 },

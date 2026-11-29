@@ -23,7 +23,7 @@ use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
-#[require(ShipInput, PreviousShipInput, Propulsion, Turret, Gun, TractorBeam, Cargo, Inventory, ItemUse, Salvage, Banked, BeaconCharge, CanisterDeployer, Observable, Exposure, Sight)]
+#[require(ShipInput, PreviousShipInput, Propulsion, Brake, Turret, Gun, TractorBeam, Cargo, Inventory, ItemUse, Salvage, Banked, BeaconCharge, CanisterDeployer, Observable, Exposure, Sight)]
 pub struct Ship;
 
 /// The ship's turret: the last aim direction, independent of the hull. It snaps to
@@ -51,6 +51,16 @@ pub struct Propulsion {
     pub linear: Vec2,
     /// Turning, in `-1..=1` (1 is `max_angular_accel`, counter-clockwise).
     pub angular: f32,
+}
+
+/// Whether the ship is braking to a stop. The brake button engages it; it stays engaged
+/// after the button is released, until the ship has stopped or thrust cancels it.
+#[derive(Component, Reflect, Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[reflect(Component)]
+pub enum Brake {
+    #[default]
+    Released,
+    Engaged,
 }
 
 /// Present while a ship is out of play. The entity is kept (so controllers, cameras and
@@ -107,6 +117,8 @@ pub struct ShipConfig {
     pub max_angular_accel: f32,
     /// Braking deceleration (m/s²), applied against the current velocity.
     pub brake_accel: f32,
+    /// Thrust input (stick fraction) above which thrust cancels the brake.
+    pub brake_cancel_thrust: f32,
     /// Hull strength ([`Health`]): small, a broken shield means a few more hits.
     pub max_health: f32,
     pub max_shield: f32,
@@ -124,7 +136,8 @@ impl Default for ShipConfig {
             turn_stiffness: 400.0,
             turn_damping: 36.0,
             max_angular_accel: 200.0,
-            brake_accel: 12.0,
+            brake_accel: 30.0,
+            brake_cancel_thrust: 0.1,
             max_health: 25.0,
             max_shield: 100.0,
             respawn_ticks: 192,
@@ -162,6 +175,7 @@ pub(crate) fn plugin(app: &mut App) {
     app.register_type::<Ship>()
         .register_type::<Turret>()
         .register_type::<Propulsion>()
+        .register_type::<Brake>()
         .register_type::<ShipConfig>()
         .init_resource::<ShipConfig>()
         .add_systems(
@@ -226,14 +240,17 @@ fn apply_damping_config(
     }
 }
 
-fn fly_ships(
+/// Below this speed (m/s) a ship counts as stopped, which releases the brake.
+const STOPPED_SPEED: f32 = 1e-3;
+
+pub(crate) fn fly_ships(
     config: Res<ShipConfig>,
     time: Res<Time>,
-    mut ships: Query<(&ShipInput, &mut Propulsion, Forces), (With<Ship>, Without<ShipInactive>)>,
+    mut ships: Query<(&ShipInput, &mut Propulsion, &mut Brake, Forces), (With<Ship>, Without<ShipInactive>)>,
 ) {
     let dt = time.delta_secs().max(1e-6);
 
-    for (input, mut propulsion, mut forces) in &mut ships {
+    for (input, mut propulsion, mut brake, mut forces) in &mut ships {
         // Thrust: omnidirectional (twin-stick), in world space.
         if input.thrust != Vec2::ZERO {
             forces.apply_force(input.thrust * config.thrust_force);
@@ -254,10 +271,16 @@ fn fly_ships(
         angular_accel = angular_accel.clamp(-config.max_angular_accel, config.max_angular_accel);
         forces.apply_angular_acceleration(angular_accel);
 
-        // Brake: decelerate against the world frame without overshooting zero.
+        // Brake: decelerate against the world frame without overshooting zero. Holding
+        // the button engages it every tick rather than only on the press, so a held
+        // brake works as before: it holds the ship still and brakes again after thrust.
+        let v = forces.linear_velocity();
+        let moving = v.length() > STOPPED_SPEED;
+        let thrusting = input.thrust.length() > config.brake_cancel_thrust;
+        let engaged = (input.brake || *brake == Brake::Engaged) && moving && !thrusting;
+        brake.set_if_neq(if engaged { Brake::Engaged } else { Brake::Released });
         let mut brake_accel = Vec2::ZERO;
-        if input.brake {
-            let v = forces.linear_velocity();
+        if engaged {
             let max_dv = config.brake_accel * dt;
             brake_accel = if v.length() <= max_dv {
                 -v / dt

@@ -104,6 +104,7 @@ impl Plugin for ProtocolPlugin {
                 Rot2::radians(a.angle).angle_to(Rot2::radians(b.angle)).abs() > 0.01
             });
         app.component::<Gun>().replicate().predict();
+        app.component::<Brake>().replicate().predict();
         app.component::<PreviousShipInput>().replicate().predict();
         app.component::<TractorBeam>()
             .replicate()

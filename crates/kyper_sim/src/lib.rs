@@ -67,7 +67,7 @@ pub mod prelude {
     pub use crate::scavenger::{Nest, Scavenger, ScavengerConfig, ScavengerTask};
     pub use crate::seeker::{Seeker, SeekerConfig};
     pub use crate::sentry::{Sentry, SentryConfig, SentryMode, SentryMount};
-    pub use crate::ship::{Propulsion, Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
+    pub use crate::ship::{Brake, Propulsion, Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
     pub use crate::transport::{Banked, BeaconCharge, Course, Lane, Transport, TransportConfig, TransportState, WarpOut};
 }
 

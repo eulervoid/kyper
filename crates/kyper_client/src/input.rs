@@ -4,6 +4,9 @@
 //! at the ship it drives and the camera of its view (needed for mouse aiming).
 //! Each controller listens only to its player's [`InputDevice`]: a gamepad player
 //! ignores the keyboard and mouse, a keyboard & mouse player ignores the gamepads.
+//!
+//! The bindings are also the controls page of the in-match menu: every action carries
+//! the [`ControlName`] the page lists it by, and [`ShipControls`] names its bindings.
 
 use bevy::{
     ecs::system::SystemParam,
@@ -14,6 +17,7 @@ use bevy::{
 use bevy_enhanced_input::prelude::*;
 use kyper_sim::prelude::*;
 
+use crate::button_labels::{ButtonLabels, ButtonLayout};
 use crate::roster::InputDevice;
 
 #[derive(Component, Default, Clone)]
@@ -74,6 +78,27 @@ struct UseRepairKit;
 #[derive(InputAction)]
 #[action_output(f32)]
 struct ToggleLights;
+
+/// What the controls page calls an action. Every ship action has one, so the page lists
+/// exactly what is bound.
+#[derive(Component, Default, Clone, Copy)]
+pub struct ControlName(pub &'static str);
+
+/// Marks the aim action: keyboard & mouse players aim with the cursor, which is no
+/// binding, so the controls page names the mouse for them.
+#[derive(Component, Default, Clone, Copy)]
+pub struct CursorAim;
+
+/// Whether a controller's input reaches its ship. The in-match menu blocks it while open.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShipInputGate {
+    Passing,
+    /// The ship gets neutral input (lights stay as they are).
+    Blocked,
+    /// The ship flies, but its buttons stay off until every one is released, so the press
+    /// that closed the menu (or started the match) doesn't fire or deploy.
+    AwaitingRelease,
+}
 
 /// State of a controller's light switch. Starts on, so new players can see.
 #[derive(Component, Clone, Copy)]
@@ -171,6 +196,7 @@ pub fn spawn_local_controller(commands: &mut Commands, device: InputDevice, ship
             PlayerController
             Actions<PlayerController> [
                 Action::<Thrust>::new()
+                ControlName("THRUST")
                 DeadZone
                 Bindings [
                     {preset::cardinal::wasd_keys()}
@@ -179,9 +205,12 @@ pub fn spawn_local_controller(commands: &mut Commands, device: InputDevice, ship
                 ]
                 --
                 Action::<AimStick>::new()
+                ControlName("AIM")
+                CursorAim
                 Bindings [ {preset::axial::right_stick()} ]
                 --
                 Action::<Fire>::new()
+                ControlName("FIRE")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(MouseButton::Left)
@@ -190,6 +219,7 @@ pub fn spawn_local_controller(commands: &mut Commands, device: InputDevice, ship
                 ]
                 --
                 Action::<Beam>::new()
+                ControlName("TRACTOR BEAM / SALVAGE")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(MouseButton::Right)
@@ -198,6 +228,7 @@ pub fn spawn_local_controller(commands: &mut Commands, device: InputDevice, ship
                 ]
                 --
                 Action::<ReelIn>::new()
+                ControlName("REEL IN")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::KeyE)
@@ -206,6 +237,7 @@ pub fn spawn_local_controller(commands: &mut Commands, device: InputDevice, ship
                 ]
                 --
                 Action::<ReelOut>::new()
+                ControlName("REEL OUT")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::KeyQ)
@@ -214,6 +246,7 @@ pub fn spawn_local_controller(commands: &mut Commands, device: InputDevice, ship
                 ]
                 --
                 Action::<Brake>::new()
+                ControlName("BRAKE")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::Space)
@@ -224,6 +257,7 @@ pub fn spawn_local_controller(commands: &mut Commands, device: InputDevice, ship
                 ]
                 --
                 Action::<Deploy>::new()
+                ControlName("DEPLOY EXTRACTOR")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::KeyF)
@@ -232,6 +266,7 @@ pub fn spawn_local_controller(commands: &mut Commands, device: InputDevice, ship
                 ]
                 --
                 Action::<Beacon>::new()
+                ControlName("CALL EVAC (HOLD)")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::KeyX)
@@ -240,6 +275,7 @@ pub fn spawn_local_controller(commands: &mut Commands, device: InputDevice, ship
                 ]
                 --
                 Action::<UseShieldCharge>::new()
+                ControlName("SHIELD CHARGE")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::Digit1)
@@ -248,6 +284,7 @@ pub fn spawn_local_controller(commands: &mut Commands, device: InputDevice, ship
                 ]
                 --
                 Action::<UseRepairKit>::new()
+                ControlName("REPAIR KIT")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::Digit2)
@@ -256,6 +293,7 @@ pub fn spawn_local_controller(commands: &mut Commands, device: InputDevice, ship
                 ]
                 --
                 Action::<ToggleLights>::new()
+                ControlName("LIGHTS")
                 ~Press::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::KeyL)
@@ -270,6 +308,7 @@ pub fn spawn_local_controller(commands: &mut Commands, device: InputDevice, ship
             ControlledShip(ship),
             ControllerCamera(camera),
             LightSwitch::default(),
+            ShipInputGate::AwaitingRelease,
         ))
         .id()
 }
@@ -288,6 +327,22 @@ struct ActionQueries<'w, 's> {
     use_shield_charge: Query<'w, 's, &'static TriggerState, With<Action<UseShieldCharge>>>,
     use_repair_kit: Query<'w, 's, &'static TriggerState, With<Action<UseRepairKit>>>,
     toggle_lights: Query<'w, 's, &'static TriggerState, With<Action<ToggleLights>>>,
+}
+
+impl ActionQueries<'_, '_> {
+    /// Whether any button action is held (thrust and aim are sticks).
+    fn any_button_pressed(&self, actions: &Actions<PlayerController>) -> bool {
+        pressed(actions, &self.fire)
+            || pressed(actions, &self.beam)
+            || pressed(actions, &self.reel_in)
+            || pressed(actions, &self.reel_out)
+            || pressed(actions, &self.brake)
+            || pressed(actions, &self.deploy)
+            || pressed(actions, &self.beacon)
+            || pressed(actions, &self.use_shield_charge)
+            || pressed(actions, &self.use_repair_kit)
+            || pressed(actions, &self.toggle_lights)
+    }
 }
 
 /// Value of the first action of type `A` among a controller's actions.
@@ -319,19 +374,32 @@ fn write_ship_input(
         &ControllerCamera,
         &InputDevice,
         &mut LightSwitch,
+        &mut ShipInputGate,
     )>,
     actions: ActionQueries,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
     cameras: Query<(&Camera, &GlobalTransform)>,
     mut ships: Query<(&mut ShipInput, &GlobalTransform)>,
 ) {
-    for (ctrl_actions, ship, camera, device, mut lights) in &mut controllers {
-        if pressed(ctrl_actions, &actions.toggle_lights) {
-            lights.on = !lights.on;
-        }
+    for (ctrl_actions, ship, camera, device, mut lights, mut gate) in &mut controllers {
         let Ok((mut input, ship_tf)) = ships.get_mut(ship.0) else {
             continue;
         };
+        let buttons = match *gate {
+            ShipInputGate::Passing => true,
+            ShipInputGate::Blocked => {
+                input.set_if_neq(ShipInput { lights: lights.on, ..default() });
+                continue;
+            }
+            ShipInputGate::AwaitingRelease if actions.any_button_pressed(ctrl_actions) => false,
+            ShipInputGate::AwaitingRelease => {
+                *gate = ShipInputGate::Passing;
+                true
+            }
+        };
+        if buttons && pressed(ctrl_actions, &actions.toggle_lights) {
+            lights.on = !lights.on;
+        }
 
         let stick = read(ctrl_actions, &actions.aim_stick);
         let aim = match *device {
@@ -358,21 +426,119 @@ fn write_ship_input(
             None
         };
 
-        let new_input = ShipInput {
-            thrust: read(ctrl_actions, &actions.thrust),
-            aim,
-            fire: pressed(ctrl_actions, &actions.fire),
-            beam: pressed(ctrl_actions, &actions.beam),
-            reel,
-            brake: pressed(ctrl_actions, &actions.brake),
-            deploy: pressed(ctrl_actions, &actions.deploy),
-            lights: lights.on,
-            beacon: pressed(ctrl_actions, &actions.beacon),
-            use_item,
+        let new_input = if buttons {
+            ShipInput {
+                thrust: read(ctrl_actions, &actions.thrust),
+                aim,
+                fire: pressed(ctrl_actions, &actions.fire),
+                beam: pressed(ctrl_actions, &actions.beam),
+                reel,
+                brake: pressed(ctrl_actions, &actions.brake),
+                deploy: pressed(ctrl_actions, &actions.deploy),
+                lights: lights.on,
+                beacon: pressed(ctrl_actions, &actions.beacon),
+                use_item,
+            }
+        } else {
+            ShipInput { thrust: read(ctrl_actions, &actions.thrust), aim, lights: lights.on, ..default() }
         }
         .sanitized();
         input.set_if_neq(new_input);
     }
+}
+
+/// The controls of the local players' ships, named for their devices.
+#[derive(SystemParam)]
+pub struct ShipControls<'w, 's> {
+    controllers: Query<'w, 's, (&'static InputDevice, &'static Actions<PlayerController>)>,
+    actions: Query<'w, 's, (&'static ControlName, Option<&'static Bindings>, Has<CursorAim>)>,
+    bindings: Query<'w, 's, &'static Binding>,
+    labels: ButtonLabels<'w, 's>,
+}
+
+impl ShipControls<'_, '_> {
+    /// Each action of the ship of the player on `device`, in binding order, with what
+    /// they press for it (alternatives split by `/`).
+    pub fn rows(&self, device: InputDevice) -> Vec<(&'static str, String)> {
+        let Some((_, actions)) = self.controllers.iter().find(|(controller, _)| **controller == device) else {
+            return Vec::new();
+        };
+        let layout = match device {
+            InputDevice::KeyboardMouse => None,
+            InputDevice::Gamepad(gamepad) => Some(self.labels.layout(gamepad)),
+        };
+        self.actions
+            .iter_many(actions)
+            .filter_map(Result::ok)
+            .map(|(name, bindings, cursor_aim)| {
+                let mut labels = Vec::new();
+                if cursor_aim && layout.is_none() {
+                    labels.push("MOUSE".to_string());
+                }
+                for binding in self.bindings.iter_many(bindings.into_iter().flatten()).filter_map(Result::ok) {
+                    if let Some(label) = binding_label(*binding, layout)
+                        && !labels.contains(&label)
+                    {
+                        labels.push(label);
+                    }
+                }
+                (name.0, join_labels(labels))
+            })
+            .collect()
+    }
+}
+
+/// What a binding is called for a keyboard & mouse player (`layout` is `None`) or a
+/// gamepad player; `None` if it isn't on their device.
+pub fn binding_label(binding: Binding, layout: Option<ButtonLayout>) -> Option<String> {
+    let label = match (binding, layout) {
+        (Binding::Keyboard { key, .. }, None) => key_label(key),
+        (Binding::MouseButton { button, .. }, None) => match button {
+            MouseButton::Left => "LEFT CLICK".into(),
+            MouseButton::Right => "RIGHT CLICK".into(),
+            MouseButton::Middle => "MIDDLE CLICK".into(),
+            MouseButton::Back => "MOUSE BACK".into(),
+            MouseButton::Forward => "MOUSE FORWARD".into(),
+            MouseButton::Other(index) => format!("MOUSE {index}"),
+        },
+        (Binding::MouseMotion { .. }, None) => "MOUSE".into(),
+        (Binding::MouseWheel { .. }, None) => "WHEEL".into(),
+        (Binding::GamepadButton(button), Some(layout)) => layout.label(button).into(),
+        (Binding::GamepadAxis(axis), Some(layout)) => match axis {
+            GamepadAxis::LeftStickX | GamepadAxis::LeftStickY => "LEFT STICK".into(),
+            GamepadAxis::RightStickX | GamepadAxis::RightStickY => "RIGHT STICK".into(),
+            GamepadAxis::LeftZ => layout.label(GamepadButton::LeftTrigger2).into(),
+            GamepadAxis::RightZ => layout.label(GamepadButton::RightTrigger2).into(),
+            GamepadAxis::Other(_) => "?".into(),
+        },
+        (Binding::Keyboard { .. } | Binding::MouseButton { .. } | Binding::MouseMotion { .. } | Binding::MouseWheel { .. }, Some(_))
+        | (Binding::GamepadButton(_) | Binding::GamepadAxis(_), None)
+        | (Binding::AnyKey | Binding::Custom(_) | Binding::None, _) => return None,
+    };
+    Some(label)
+}
+
+/// A key as printed on the keyboard: `E`, `1`, `SPACE`.
+pub fn key_label(key: KeyCode) -> String {
+    match key {
+        KeyCode::Escape => "ESC".into(),
+        KeyCode::Enter => "ENTER".into(),
+        _ => {
+            let name = format!("{key:?}");
+            let name = name.strip_prefix("Key").or_else(|| name.strip_prefix("Digit")).unwrap_or(&name);
+            name.to_uppercase()
+        }
+    }
+}
+
+/// Alternatives split by `/`, except the WASD keys of a direction, which read as one.
+fn join_labels(labels: Vec<String>) -> String {
+    let wasd = ["W", "A", "S", "D"];
+    if labels.len() >= wasd.len() && wasd.iter().all(|key| labels.iter().any(|label| label == key)) {
+        let rest = labels.iter().filter(|label| !wasd.contains(&label.as_str()));
+        return std::iter::once("WASD".to_string()).chain(rest.cloned()).collect::<Vec<_>>().join(" / ");
+    }
+    labels.join(" / ")
 }
 
 /// Where the cursor ray hits the game plane (z = 0).
@@ -394,6 +560,7 @@ mod tests {
         mouse::MouseButtonInput,
         ButtonState, InputPlugin,
     };
+    use bevy::ecs::system::RunSystemOnce;
 
     use super::*;
 
@@ -443,6 +610,56 @@ mod tests {
         set_trigger(&mut app, gamepad, GamepadButton::RightTrigger2, 0.04);
         set_trigger(&mut app, gamepad, GamepadButton::LeftTrigger2, 0.05);
         assert!(!input(&app, ship).fire && !input(&app, ship).beam);
+    }
+
+    /// The controls page lists every action, named for both kinds of device.
+    #[test]
+    fn every_action_has_a_named_control() {
+        for device in [InputDevice::KeyboardMouse, InputDevice::Gamepad(Entity::PLACEHOLDER)] {
+            let (mut app, _) = app_with_player(|_| device);
+            let actions = app.world_mut().query::<&Actions<PlayerController>>().single(app.world()).unwrap().len();
+            let rows = app.world_mut().run_system_once(move |controls: ShipControls| controls.rows(device)).unwrap();
+            assert_eq!(rows.len(), actions, "an action without a `ControlName` is missing from the page");
+            for (action, input) in rows {
+                assert!(!input.is_empty(), "{action} has no input on {device:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn controls_are_named_for_the_device() {
+        let (mut app, _) = app_with_player(|_| InputDevice::KeyboardMouse);
+        let rows = app.world_mut().run_system_once(|controls: ShipControls| controls.rows(InputDevice::KeyboardMouse)).unwrap();
+        assert!(rows.contains(&("THRUST", "WASD".to_string())));
+        assert!(rows.contains(&("AIM", "MOUSE".to_string())));
+        let (mut app, _) = app_with_player(|_| InputDevice::Gamepad(Entity::PLACEHOLDER));
+        let pad = InputDevice::Gamepad(Entity::PLACEHOLDER);
+        let rows = app.world_mut().run_system_once(move |controls: ShipControls| controls.rows(pad)).unwrap();
+        assert!(rows.contains(&("BRAKE", "B / LS".to_string())));
+        assert!(rows.contains(&("THRUST", "LEFT STICK".to_string())));
+    }
+
+    /// A button held when the menu closes (or the match starts) stays off until released.
+    #[test]
+    fn held_buttons_wait_for_release() {
+        let (mut app, ship) = app_with_player(|_| InputDevice::KeyboardMouse);
+        let window = Entity::PLACEHOLDER;
+        let mut click = |app: &mut App, state| {
+            app.world_mut().write_message(MouseButtonInput { button: MouseButton::Left, state, window });
+            app.update();
+        };
+        click(&mut app, ButtonState::Pressed);
+        assert!(input(&app, ship).fire);
+        let controller = app.world_mut().query_filtered::<Entity, With<PlayerController>>().single(app.world()).unwrap();
+        app.world_mut().entity_mut(controller).insert(ShipInputGate::Blocked);
+        app.update();
+        assert!(!input(&app, ship).fire);
+        app.world_mut().entity_mut(controller).insert(ShipInputGate::AwaitingRelease);
+        app.update();
+        assert!(!input(&app, ship).fire, "the click held through the menu doesn't fire");
+        click(&mut app, ButtonState::Released);
+        click(&mut app, ButtonState::Pressed);
+        assert!(input(&app, ship).fire);
     }
 
     #[test]

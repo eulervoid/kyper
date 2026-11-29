@@ -9,7 +9,7 @@ pub const MAX_LOCAL_PLAYERS: usize = 2;
 pub const MAX_SHIPS: usize = 8;
 
 /// The device a local player plays with. Each device drives at most one player.
-#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InputDevice {
     KeyboardMouse,
     /// The gamepad's entity.

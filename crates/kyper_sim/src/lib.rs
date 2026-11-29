@@ -50,7 +50,7 @@ pub mod prelude {
     pub use crate::asteroid::{Asteroid, AsteroidShape, AsteroidSource, Cut};
     pub use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
     pub use crate::beam::{BeamConfig, ThrownBy, TractorBeam};
-    pub use crate::canister::{Canister, CanisterConfig, CanisterState};
+    pub use crate::canister::{Canister, CanisterConfig, CanisterDeployer, CanisterState};
     pub use crate::crystal::{Cargo, CrystalConfig, CrystalDeposit};
     pub use crate::explosion::{Blast, Explosion};
     pub use crate::grappler::{Grappler, GrapplerConfig};

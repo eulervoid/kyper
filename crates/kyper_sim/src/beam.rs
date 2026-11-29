@@ -127,6 +127,14 @@ impl MapEntities for TractorBeam {
 }
 
 impl TractorBeam {
+    /// What the beam holds, if anything.
+    pub fn target(&self) -> Option<Entity> {
+        match *self {
+            TractorBeam::Attached { target, .. } => Some(target),
+            TractorBeam::Idle | TractorBeam::Searching { .. } | TractorBeam::Broken => None,
+        }
+    }
+
     /// Anchor point in world space, if attached and the target still exists.
     pub fn anchor_world(&self, targets: &Query<(&Position, &Rotation)>) -> Option<Vec2> {
         let TractorBeam::Attached { target, local_anchor, .. } = *self else {

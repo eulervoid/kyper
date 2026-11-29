@@ -11,6 +11,10 @@
 //!   move across while the beam holds. The transport leaves once it is full enough, after a
 //!   while, or as soon as it is hit, and the caller stays in the arena.
 //!
+//! Either way, a transport collects loose canisters that come within a few metres of its
+//! hull while it waits or loads: it draws them in and stows their crystals, for its
+//! caller, whoever filled them.
+//!
 //! The cargo is banked only once the transport leaves the arena, so anyone can shoot it
 //! down on the way: a strong shield ([`Shield`], like a ship's) guards a weak hull, so it
 //! takes a sustained attack to break, and then only a few more shots. It holds its load in
@@ -34,7 +38,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::arena::ArenaConfig;
 use crate::beam::TractorBeam;
-use crate::canister::Canister;
+use crate::canister::{Canister, CanisterState};
 use crate::crystal::{Cargo, CrystalConfig, Spill, spawn_crystal_pickups};
 use crate::pickup::{Pickup, PickupConfig};
 use crate::health::{Damage, Destroyed, Health, HitZone, HitZoneDestroyed, HitZones, Shield};
@@ -103,6 +107,14 @@ pub struct TransportConfig {
     pub replan_ticks: u32,
     /// The caller docks by getting this close (m) to a waiting transport's hull.
     pub docking_range: f32,
+    /// Loose canisters this close (m) to the hull of a transport that collects them are
+    /// drawn in, at up to `canister_pull_speed` (m/s, relative to the transport) and
+    /// `canister_pull_acceleration` (m/s²): gentle enough that a beam towing one away wins.
+    pub canister_pull_range: f32,
+    pub canister_pull_speed: f32,
+    pub canister_pull_acceleration: f32,
+    /// A canister whose centre comes this close (m) to the hull goes aboard: about touching.
+    pub canister_collect_range: f32,
     pub half_size: Vec2,
     /// The hull behind the shield: a few cannon hits once the shield is down.
     pub max_health: f32,
@@ -137,6 +149,10 @@ impl Default for TransportConfig {
             max_deviation: FRAC_PI_4,
             replan_ticks: 8,
             docking_range: 3.0,
+            canister_pull_range: 6.0,
+            canister_pull_speed: 4.0,
+            canister_pull_acceleration: 8.0,
+            canister_collect_range: 1.0,
             half_size,
             max_health: 60.0,
             max_shield: 300.0,
@@ -209,7 +225,8 @@ pub enum TransportState {
     /// Leaving the arena with the load it was given; the caller stays behind. Until
     /// `loads_until_tick` it still takes crystals over the tether.
     Hauling { course: Course, loads_until_tick: u64 },
-    /// Leaving empty: the caller missed it, died, or loaded nothing.
+    /// Leaving empty: the caller missed it, died, or loaded nothing, and it collected no
+    /// canisters.
     LeavingEmpty { course: Course },
 }
 
@@ -346,6 +363,13 @@ impl TransportConfig {
         let local = rotation.inverse() * (point - position);
         (local.abs() - self.half_size).max(Vec2::ZERO).length()
     }
+
+    /// The point of the hull of a transport at `position` nearest to `point` (`point`
+    /// itself inside).
+    pub fn nearest_hull_point(&self, position: Vec2, rotation: Rotation, point: Vec2) -> Vec2 {
+        let local = rotation.inverse() * (point - position);
+        position + rotation * local.clamp(-self.half_size, self.half_size)
+    }
 }
 
 impl TransportState {
@@ -375,6 +399,20 @@ impl TransportState {
             TransportState::Hauling { course: Course::Holding, loads_until_tick }
         } else {
             Self::leaving_empty()
+        }
+    }
+
+    /// Whether it collects canisters at `tick`: while it waits or loads at the beacon, and
+    /// while it still takes cargo as it leaves.
+    pub fn collects_canisters(self, tick: u64) -> bool {
+        match self {
+            TransportState::Waiting { .. } => true,
+            TransportState::Loading { .. }
+            | TransportState::Hauling { .. }
+            | TransportState::WarpingIn { .. }
+            | TransportState::Aborted { .. }
+            | TransportState::Departing { .. }
+            | TransportState::LeavingEmpty { .. } => self.takes_cargo(tick),
         }
     }
 
@@ -454,6 +492,9 @@ pub(crate) fn plugin(app: &mut App) {
                 materialise_transports,
                 dock_callers.run_if(is_authoritative),
                 load_over_tethers.run_if(is_authoritative),
+                // On every instance, like any other force: canisters are predicted.
+                pull_canisters.after(crate::arena::soft_boundary),
+                collect_canisters.run_if(is_authoritative),
             )
                 .chain()
                 .in_set(SimSet::Gameplay)
@@ -707,10 +748,13 @@ pub(crate) fn fly_transports(
                 velocity.0 = Vec2::ZERO;
                 None
             }
-            TransportState::Waiting { .. } if !caller_active => Some(TransportState::leaving_empty()),
+            // Without its caller, it hauls off the canisters it collected.
+            TransportState::Waiting { .. } if !caller_active => {
+                Some(TransportState::leaving_with(transport.load(), tick.0))
+            }
             TransportState::Waiting { departs_tick } => {
                 velocity.0 = Vec2::ZERO;
-                (tick.0 >= departs_tick).then_some(TransportState::leaving_empty())
+                (tick.0 >= departs_tick).then_some(TransportState::leaving_with(transport.load(), tick.0))
             }
             TransportState::Loading { departs_tick } => {
                 velocity.0 = Vec2::ZERO;
@@ -917,7 +961,7 @@ pub(crate) fn materialise_transports(
 }
 
 /// The caller docks with its waiting transport by flying close: its cargo and whatever it
-/// tows go aboard, and the transport departs.
+/// tows go aboard, joining the canisters it collected, and the transport departs.
 pub(crate) fn dock_callers(
     mut commands: Commands,
     config: Res<TransportConfig>,
@@ -984,6 +1028,93 @@ pub(crate) fn load_over_tethers(
         {
             *loads_until_tick = tick.0;
         }
+    }
+}
+
+/// The transport that collects canisters (see [`TransportState::collects_canisters`])
+/// nearest to `point`, within `range` of its hull: its entity, the nearest hull point and
+/// its velocity.
+fn nearest_collecting_transport<'a>(
+    transports: impl Iterator<Item = (Entity, &'a Transport, &'a Position, &'a Rotation, &'a LinearVelocity)>,
+    config: &TransportConfig,
+    tick: u64,
+    point: Vec2,
+    range: f32,
+) -> Option<(Entity, Vec2, Vec2)> {
+    transports
+        .filter(|(_, transport, ..)| transport.state.collects_canisters(tick))
+        .map(|(entity, _, position, rotation, velocity)| {
+            (entity, config.nearest_hull_point(position.0, *rotation, point), velocity.0)
+        })
+        .filter(|(_, hull, _)| hull.distance(point) <= range)
+        .min_by(|a, b| a.1.distance(point).total_cmp(&b.1.distance(point)))
+}
+
+/// Loose canisters near a transport that collects them drift towards its hull, also while
+/// a beam holds them: towing one there banks it, and a beam towing one away wins against
+/// the gentle pull. Welded ones stay put.
+pub(crate) fn pull_canisters(
+    tick: Res<SimTick>,
+    config: Res<TransportConfig>,
+    transports: Query<(Entity, &Transport, &Position, &Rotation, &LinearVelocity)>,
+    mut canisters: Query<(&Canister, Forces), Without<Transport>>,
+) {
+    for (canister, mut forces) in &mut canisters {
+        match canister.state {
+            CanisterState::Loose => {}
+            CanisterState::Extracting { .. } => continue,
+        }
+        let here = forces.position();
+        let Some((_, hull, hull_velocity)) =
+            nearest_collecting_transport(transports.iter(), &config, tick.0, here, config.canister_pull_range)
+        else {
+            continue;
+        };
+        let wanted = hull_velocity + (hull - here).normalize_or_zero() * config.canister_pull_speed;
+        let change = wanted - forces.linear_velocity();
+        // Close the gap within about a tenth of a second, as hard as the pull allows.
+        let acceleration = (change * 10.0).clamp_length_max(config.canister_pull_acceleration);
+        forces.apply_linear_acceleration(acceleration);
+    }
+}
+
+/// A loose canister that touches the hull of a transport that collects it goes aboard: its
+/// whole units are stowed in the containers (a full load makes a loading transport leave,
+/// and a hauling one take no more). With every container shot open, it stays outside. Any
+/// transport takes any canister, so towing a rival's canister to yours banks it for you.
+pub(crate) fn collect_canisters(
+    mut commands: Commands,
+    tick: Res<SimTick>,
+    config: Res<TransportConfig>,
+    mut transports: Query<(Entity, &mut Transport, &Position, &Rotation, &LinearVelocity)>,
+    canisters: Query<(Entity, &Canister, &Position)>,
+) {
+    for (canister_entity, canister, position) in &canisters {
+        match canister.state {
+            CanisterState::Loose => {}
+            CanisterState::Extracting { .. } => continue,
+        }
+        let collector =
+            nearest_collecting_transport(transports.iter(), &config, tick.0, position.0, config.canister_collect_range);
+        let Some((transport_entity, ..)) = collector else {
+            continue;
+        };
+        let Ok((_, mut transport, ..)) = transports.get_mut(transport_entity) else {
+            continue;
+        };
+        let units = canister.units.floor() as u32;
+        let breached = transport.containers.iter().all(|container| matches!(container, Container::Breached));
+        if breached {
+            continue;
+        }
+        transport.stow(units, config.container_capacity);
+        let full = transport.is_full(config.container_capacity);
+        if let TransportState::Hauling { loads_until_tick, .. } = &mut transport.state
+            && full
+        {
+            *loads_until_tick = tick.0;
+        }
+        commands.entity(canister_entity).despawn();
     }
 }
 

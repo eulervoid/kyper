@@ -101,6 +101,8 @@ enum HudField {
     Clock,
     State,
     Cargo,
+    /// Canisters left to deploy.
+    Canisters,
     Banked,
     Signature,
     Evac,
@@ -277,6 +279,7 @@ fn spawn_hud(commands: &mut Commands, font: &UiFont, camera: Entity, layout: Hud
     let clock = text_value(commands, font, HudField::Clock);
     let state = text_value(commands, font, HudField::State);
     let cargo = text_value(commands, font, HudField::Cargo);
+    let canisters = text_value(commands, font, HudField::Canisters);
     let banked = text_value(commands, font, HudField::Banked);
     let evac = text_value(commands, font, HudField::Evac);
     let columns = [
@@ -287,6 +290,7 @@ fn spawn_hud(commands: &mut Commands, font: &UiFont, camera: Entity, layout: Hud
         column(commands, font, "GUN", weapon, 60.0),
         column(commands, font, "ITEMS", items, 76.0),
         column(commands, font, "CARGO", cargo, 40.0),
+        column(commands, font, "CANS", canisters, 60.0),
         column(commands, font, "BANKED", banked, 44.0),
         column(commands, font, "SIGNAL", signature, 50.0),
         column(commands, font, "EVAC", evac, 150.0),
@@ -522,6 +526,7 @@ struct HudText {
     clock: String,
     state: String,
     cargo: String,
+    canisters: String,
     banked: String,
     signature: &'static str,
     evac: String,
@@ -539,7 +544,7 @@ fn update_hud(
     running: Option<Res<RunningMatch>>,
     config: Res<TransportConfig>,
     views: Query<(Entity, &PlayerView)>,
-    ships: Query<(&Cargo, &Banked, &BeaconCharge, &TractorBeam, Option<&ShipInactive>)>,
+    ships: Query<(&Cargo, &CanisterDeployer, &Banked, &BeaconCharge, &TractorBeam, Option<&ShipInactive>)>,
     observers: Query<&Sight, Without<ShipInactive>>,
     transports: Query<(Entity, &Transport)>,
     labels: ButtonLabels,
@@ -549,7 +554,7 @@ fn update_hud(
     let secs = |until: u64| until.saturating_sub(tick.0) as f64 / TICK_HZ;
     let clock = running.map_or_else(|| "--:--".to_string(), |running| ui::clock(secs(running.end_tick)));
     let hud_text = |local: Entity| -> Option<HudText> {
-        let (cargo, banked, charge, beam, inactive) = ships.get(local).ok()?;
+        let (cargo, deployer, banked, charge, beam, inactive) = ships.get(local).ok()?;
         // Ours, unless it is leaving empty or its cooldown is over: then we can call another
         // one. One that is coming for us goes before one hauling our last load away.
         let (own_transport_entity, own_transport) = transports
@@ -570,10 +575,9 @@ fn update_hud(
             .unzip();
         let tethered = matches!(*beam, TractorBeam::Attached { target, .. } if Some(target) == own_transport_entity);
         let enemy_transports = transports.iter().filter(|(_, transport)| transport.caller != local).count();
-        let beacon = controllers
-            .iter()
-            .find(|(_, ship)| ship.0 == local)
-            .map_or("X", |(device, _)| labels.label(*device, "X", GamepadButton::West));
+        let device = controllers.iter().find(|(_, ship)| ship.0 == local).map(|(device, _)| *device);
+        let beacon = device.map_or("X", |device| labels.label(device, "X", GamepadButton::West));
+        let deploy = device.map_or("F", |device| labels.label(device, "F", GamepadButton::South));
 
         let state = match inactive {
             Some(ShipInactive::Destroyed { respawn_tick: Some(respawn_tick), .. }) => {
@@ -610,7 +614,9 @@ fn update_hud(
                         "LANE BLOCKED".to_string()
                     }
                     TransportState::Aborted { retry_tick } => format!("COOLDOWN T-{:.0}S", secs(retry_tick)),
-                    TransportState::Waiting { departs_tick } => format!("WAITING T-{:.0}S", secs(departs_tick)),
+                    TransportState::Waiting { departs_tick } if load == 0 => format!("WAITING T-{:.0}S", secs(departs_tick)),
+                    // Canisters it collected.
+                    TransportState::Waiting { departs_tick } => format!("WAITING +{load} T-{:.0}S", secs(departs_tick)),
                     TransportState::Loading { departs_tick } if tethered => {
                         format!("LOADING {load:02}/{:02} T-{:.0}S", capacity, secs(departs_tick))
                     }
@@ -644,6 +650,7 @@ fn update_hud(
             clock: clock.clone(),
             state,
             cargo: format!("{:02}/{:02}", cargo.units, cargo.capacity),
+            canisters: format!("{} [{deploy}]", deployer.stock),
             banked: format!("{:03}", banked.units),
             signature,
             evac,
@@ -665,6 +672,7 @@ fn update_hud(
             HudField::Clock => &hud.clock,
             HudField::State => &hud.state,
             HudField::Cargo => &hud.cargo,
+            HudField::Canisters => &hud.canisters,
             HudField::Banked => &hud.banked,
             HudField::Signature => hud.signature,
             HudField::Evac => &hud.evac,
@@ -679,7 +687,7 @@ fn update_hud(
             HudField::Clock => (QUIET, Color::NONE),
             HudField::State => (highlight_if(hud.inactive), Color::NONE),
             HudField::Cargo => (highlight_if(hud.hold_full), Color::NONE),
-            HudField::Banked => (QUIET, Color::NONE),
+            HudField::Canisters | HudField::Banked => (QUIET, Color::NONE),
             HudField::Evac => (hud.evac_color, Color::NONE),
         };
         color.set_if_neq(TextColor(ink));

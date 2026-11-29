@@ -6,6 +6,7 @@ mod audio;
 mod blast_dust;
 mod button_labels;
 mod camera;
+mod canister;
 mod crystals;
 mod debug;
 mod explosion;
@@ -54,7 +55,7 @@ fn main() {
         .init_state::<GameState>()
         .init_resource::<LocalShips>()
         .add_plugins((gamepad_mappings::plugin, input::plugin, camera::plugin, lighting::plugin, render::plugin, thruster::plugin, explosion::plugin, crystals::plugin, shield::plugin, debug::plugin, hud::plugin))
-        .add_plugins((ui::plugin, lobby::plugin, match_menu::plugin, results::plugin, models::plugin, salvage::plugin, audio::plugin, hit::plugin, gun::plugin))
+        .add_plugins((ui::plugin, lobby::plugin, match_menu::plugin, results::plugin, models::plugin, salvage::plugin, audio::plugin, hit::plugin, gun::plugin, canister::plugin))
         .add_systems(OnEnter(GameState::Match), start_match)
         .add_systems(OnExit(GameState::Match), end_views)
         .add_systems(

@@ -16,7 +16,7 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
-use kyper_sim::{arena::ArenaConfig, prelude::*};
+use kyper_sim::{arena::ArenaConfig, canister::filled_canister, prelude::*};
 
 pub const CRYSTAL_COLOR: Color = Color::srgb(0.4, 1.0, 0.8);
 pub const SHIELD_CHARGE_COLOR: Color = Color::srgb(0.45, 0.8, 1.0);
@@ -1352,7 +1352,10 @@ fn draw_beams(
     holders: Query<(Entity, &TractorBeam, &Transform)>,
     targets: Query<&Transform>,
     holds: Query<(&Cargo, &Salvage)>,
+    inputs: Query<&ShipInput>,
     transports: Query<&Transport>,
+    canisters: Query<&Canister>,
+    canister_config: Res<CanisterConfig>,
     tick: Res<SimTick>,
 ) {
     let secs = time.elapsed_secs();
@@ -1399,9 +1402,15 @@ fn draw_beams(
                 let loading = transports.get(target).is_ok_and(|transport| {
                     transport.caller == holder && transport.state.takes_cargo(tick.0)
                 }) && hold.is_some_and(|(cargo, _)| cargo.units > 0);
+                // The hold's crystals going into a canister (`fill_canisters`).
+                let filling = inputs.get(holder).is_ok_and(|input| filled_canister(input, beam) == Some(target))
+                    && canisters.get(target).is_ok_and(|canister| canister.has_room(&canister_config))
+                    && hold.is_some_and(|(cargo, _)| cargo.units > 0);
+                // Crystals leaving the hold along the beam.
+                let unloading = loading || filling;
                 // A derelict's hatch opening into the hold (`salvage`).
                 let salvaging = hold.is_some_and(|(_, salvage)| salvage.hatch().is_some_and(|(body, _)| body == target));
-                let flow = match (loading, salvaging) {
+                let flow = match (unloading, salvaging) {
                     (true, _) => Some((from, anchor)),
                     (false, true) => Some((anchor, from)),
                     (false, false) => None,
@@ -1412,7 +1421,7 @@ fn draw_beams(
                         gizmos.line(from.extend(BEAM_Z), anchor.extend(BEAM_Z), color);
                     }
                 }
-                if loading {
+                if unloading {
                     draw_value_flow(&mut gizmos, from, anchor, secs);
                 }
             }

@@ -1,5 +1,5 @@
 //! Loose things floating in space that ships collect by flying close (or reeling them in
-//! with the tractor beam): crystals go to the [`Cargo`], items to the [`Inventory`], and a
+//! with the tractor beam; crystals they also draw in from a few metres away): crystals go to the [`Cargo`], items to the [`Inventory`], and a
 //! weapon into the ship's [`Weapons`] in place of its standard cannon. A destroyed ship
 //! drops everything it carries and every weapon it found as pickups.
 
@@ -10,6 +10,7 @@ use bevy::prelude::*;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
+use crate::beam::TractorBeam;
 use crate::crystal::{Cargo, CrystalConfig, Spill, spawn_crystal_pickups};
 use crate::health::Destroyed;
 use crate::item::{Inventory, ItemConfig, ItemKind};
@@ -24,6 +25,15 @@ use crate::{SimSet, is_authoritative};
 pub struct PickupConfig {
     /// Distance (m) from a ship's centre at which pickups are collected.
     pub collect_radius: f32,
+    /// Distance (m) from a ship's centre within which crystal pickups are drawn towards
+    /// it while its hold has room.
+    pub pull_radius: f32,
+    /// Speed (m/s) relative to the ship at which a crystal is drawn in at the edge of the
+    /// pull radius, and at the ship; in between it speeds up as it closes in.
+    pub pull_speed_edge: f32,
+    pub pull_speed_close: f32,
+    /// Largest acceleration (m/s²) of the pull.
+    pub pull_acceleration: f32,
     pub radius: f32,
     pub density: f32,
     /// Speed (m/s) at which items and weapons fly off a destroyed ship or out of a
@@ -35,6 +45,10 @@ impl Default for PickupConfig {
     fn default() -> Self {
         Self {
             collect_radius: 1.8,
+            pull_radius: 7.0,
+            pull_speed_edge: 2.0,
+            pull_speed_close: 12.0,
+            pull_acceleration: 40.0,
             radius: 0.3,
             density: 1.0,
             drop_speed: 3.0,
@@ -109,7 +123,9 @@ pub(crate) fn plugin(app: &mut App) {
                 collect_pickups.in_set(SimSet::Gameplay).after(crate::canister::extract),
             )
                 .run_if(is_authoritative),
-        );
+        )
+        // On every instance, like any other force: pickups and cargo are predicted.
+        .add_systems(FixedUpdate, pull_crystals.in_set(SimSet::Gameplay).before(collect_pickups));
 }
 
 /// Physics of a pickup. Network clients add this to replicated pickups.
@@ -189,6 +205,50 @@ pub(crate) fn drop_loot_of_destroyed_ships(
         for thing in items.chain(found) {
             spawn_thing_pickup(&mut commands, &mut rng, &config, thing, position.0, velocity.0, Vec2::ZERO);
         }
+    }
+}
+
+/// Crystal pickups near a ship whose hold has room are drawn towards it, faster the
+/// closer they get, until [`collect_pickups`] takes them. Each goes to the nearest such
+/// ship. One a tractor beam holds stays with the beam.
+pub(crate) fn pull_crystals(
+    config: Res<PickupConfig>,
+    ships: Query<(&Cargo, &Position, &LinearVelocity), (With<Ship>, Without<ShipInactive>)>,
+    beams: Query<&TractorBeam>,
+    mut pickups: Query<(Entity, &Pickup, Forces), Without<Ship>>,
+) {
+    let held: Vec<Entity> = beams
+        .iter()
+        .filter_map(|beam| match *beam {
+            TractorBeam::Attached { target, .. } => Some(target),
+            TractorBeam::Idle | TractorBeam::Searching { .. } | TractorBeam::Broken => None,
+        })
+        .collect();
+    for (entity, pickup, mut forces) in &mut pickups {
+        match pickup {
+            Pickup::Crystals { units } if *units > 0 => {}
+            Pickup::Crystals { .. } | Pickup::Item(_) | Pickup::Weapon(_) => continue,
+        }
+        if held.contains(&entity) {
+            continue;
+        }
+        let here = forces.position();
+        let nearest = ships
+            .iter()
+            .filter(|(cargo, ..)| cargo.free() > 0)
+            .map(|(_, position, velocity)| (position.0.distance(here), position.0, velocity.0))
+            .filter(|(distance, ..)| *distance < config.pull_radius)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((distance, ship_position, ship_velocity)) = nearest else {
+            continue;
+        };
+        let closeness = (1.0 - distance / config.pull_radius).clamp(0.0, 1.0);
+        let speed = config.pull_speed_edge.lerp(config.pull_speed_close, closeness);
+        let wanted = ship_velocity + (ship_position - here).normalize_or_zero() * speed;
+        let change = wanted - forces.linear_velocity();
+        // Close the gap within about a tenth of a second, as hard as the pull allows.
+        let acceleration = (change * 10.0).clamp_length_max(config.pull_acceleration);
+        forces.apply_linear_acceleration(acceleration);
     }
 }
 

@@ -14,7 +14,7 @@ use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
 use crate::asteroid::Asteroid;
-use crate::geometry::polygon_area;
+use crate::geometry::{polygon_area, polygon_distance};
 use crate::health::{Damage, Destroyed};
 use crate::pickup::{Pickup, PickupConfig, pickup_physics};
 use crate::rng::SimRng;
@@ -25,6 +25,11 @@ use crate::{SimSet, SimTick, is_authoritative};
 pub struct CrystalConfig {
     /// Crystal slots per metre of asteroid perimeter (at least one per asteroid).
     pub slots_per_metre: f32,
+    /// Slots sit in clusters along the outline: up to one per this much perimeter (m),
+    /// at most three.
+    pub perimeter_per_cluster: f32,
+    /// Smallest distance (m) along the outline between two slots of a cluster.
+    pub slot_spacing: f32,
     /// Units a single slot grows to.
     pub slot_capacity: f32,
     /// Growth per slot (units/s), drawn from the asteroid's reserve.
@@ -54,6 +59,8 @@ impl Default for CrystalConfig {
     fn default() -> Self {
         Self {
             slots_per_metre: 0.25,
+            perimeter_per_cluster: 20.0,
+            slot_spacing: 0.9,
             slot_capacity: 5.0,
             growth_rate: 0.1,
             step_ticks: 128,
@@ -97,8 +104,9 @@ pub struct CrystalSlot {
 }
 
 impl CrystalDeposit {
-    /// Slots spread evenly (with jitter) along the outline. With `pre_grown`, slots start
-    /// partly grown, paid for from the reserve.
+    /// Slots in a few clusters along the outline, `slots_per_metre` of perimeter in all;
+    /// the rest of the outline stays bare. With `pre_grown`, slots start partly grown,
+    /// paid for from the reserve.
     pub fn generate(
         rng: &mut SimRng,
         outline: &[Vec2],
@@ -111,18 +119,36 @@ impl CrystalDeposit {
             .collect();
         let perimeter: f32 = edges.iter().map(|(a, b)| a.distance(*b)).sum();
         let count = ((perimeter * config.slots_per_metre).round() as usize).max(1);
+        let point_at = |along: f32| {
+            let mut along = along.rem_euclid(perimeter);
+            for (a, b) in &edges {
+                let length = a.distance(*b);
+                if along <= length {
+                    return a.lerp(*b, along / length.max(1e-6));
+                }
+                along -= length;
+            }
+            outline[0]
+        };
 
-        let slots = (0..count)
-            .map(|i| {
-                let mut along = (i as f32 + rng.random_range(0.2..0.8)) / count as f32 * perimeter;
-                let mut local_position = outline[0];
-                for (a, b) in &edges {
-                    let length = a.distance(*b);
-                    if along <= length {
-                        local_position = a.lerp(*b, along / length.max(1e-6));
-                        break;
-                    }
-                    along -= length;
+        // Cluster centres spread around the outline, each a row of slots along it. Rows
+        // are short against the stretch of outline each cluster gets, so they don't meet.
+        let most_clusters = ((perimeter / config.perimeter_per_cluster) as usize + 1).clamp(1, 3).min(count);
+        let clusters = rng.random_range(1..=most_clusters);
+        let stretch = perimeter / clusters as f32;
+        let first = rng.random_range(0.0..perimeter);
+        let mut slots = Vec::with_capacity(count);
+        for cluster in 0..clusters {
+            let centre = first + (cluster as f32 + rng.random_range(-0.2..0.2)) * stretch;
+            // Spread the slots as evenly as possible over the clusters.
+            let in_cluster = count / clusters + usize::from(cluster < count % clusters);
+            let gaps: Vec<f32> = (1..in_cluster)
+                .map(|_| config.slot_spacing * rng.random_range(1.0..1.3))
+                .collect();
+            let mut along = centre - gaps.iter().sum::<f32>() / 2.0;
+            for index in 0..in_cluster {
+                if index > 0 {
+                    along += gaps[index - 1];
                 }
                 let amount = if pre_grown {
                     let grown = rng.random_range(0.0..config.slot_capacity).min(reserve);
@@ -131,8 +157,22 @@ impl CrystalDeposit {
                 } else {
                     0.0
                 };
-                CrystalSlot { local_position, amount }
-            })
+                slots.push(CrystalSlot { local_position: point_at(along), amount });
+            }
+        }
+        Self { slots, reserve }
+    }
+
+    /// The deposit of a fragment cut from this one: the slots of `parent_slots` on its
+    /// outline, empty, shifted by `offset` (the fragment's centroid in this frame), and
+    /// `reserve`. A cluster the cut went through stays a cluster; a fragment from a bare
+    /// stretch stays bare.
+    pub(crate) fn of_fragment(parent_slots: &[CrystalSlot], outline: &[Vec2], offset: Vec2, reserve: f32) -> Self {
+        let slots = parent_slots
+            .iter()
+            .map(|slot| slot.local_position - offset)
+            .filter(|&local_position| polygon_distance(outline, local_position) < 1e-3)
+            .map(|local_position| CrystalSlot { local_position, amount: 0.0 })
             .collect();
         Self { slots, reserve }
     }
@@ -369,4 +409,68 @@ fn spill_broken_deposits(
 /// Reserve of a freshly generated asteroid with this outline.
 pub fn initial_reserve(outline: &[Vec2], config: &CrystalConfig) -> f32 {
     polygon_area(outline) * config.reserve_per_area
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::asteroid::procedural_outline;
+
+    /// Slots on generated rocks sit in clusters: each close to a neighbour but not on top
+    /// of it, with a wide bare stretch of outline, and as many as before in all.
+    #[test]
+    fn slots_form_clusters() {
+        let config = CrystalConfig::default();
+        let mut rng = SimRng::from_seed(7);
+        for seed in 0..50 {
+            let outline = procedural_outline(seed, 3.0 + seed as f32 * 0.18);
+            let perimeter: f32 = (0..outline.len()).map(|i| outline[i].distance(outline[(i + 1) % outline.len()])).sum();
+            let deposit = CrystalDeposit::generate(&mut rng, &outline, 1000.0, &config, true);
+            let positions: Vec<Vec2> = deposit.slots.iter().map(|slot| slot.local_position).collect();
+            assert_eq!(positions.len(), ((perimeter * config.slots_per_metre).round() as usize).max(1));
+            if positions.len() < 2 {
+                continue;
+            }
+            for (index, &position) in positions.iter().enumerate() {
+                let nearest = positions
+                    .iter()
+                    .enumerate()
+                    .filter(|&(other, _)| other != index)
+                    .map(|(_, other)| other.distance(position))
+                    .fold(f32::INFINITY, f32::min);
+                assert!(nearest > config.slot_spacing * 0.6, "rock {seed}: two gems overlap ({nearest} m)");
+                assert!(nearest < config.slot_spacing * 1.4, "rock {seed}: a slot is on its own ({nearest} m)");
+            }
+            let mut angles: Vec<f32> = positions.iter().map(|position| position.to_angle()).collect();
+            angles.sort_by(f32::total_cmp);
+            let widest = (0..angles.len())
+                .map(|i| (angles[(i + 1) % angles.len()] - angles[i]).rem_euclid(TAU))
+                .fold(0.0, f32::max);
+            assert!(widest > TAU / 6.0, "rock {seed}: no bare stretch, widest gap {widest} rad");
+        }
+    }
+
+    /// Each half of a broken rock keeps the slots on its side, so its clusters stay.
+    #[test]
+    fn fragments_keep_the_slots_on_them() {
+        use crate::asteroid::AsteroidShape;
+        let config = CrystalConfig::default();
+        let mut rng = SimRng::from_seed(3);
+        let shape = AsteroidShape::procedural(11, 8.0);
+        let deposit = CrystalDeposit::generate(&mut rng, &shape.vertices, 100.0, &config, true);
+        let (point, normal) = (Vec2::new(0.3, -0.2), Vec2::new(1.0, 0.4).normalize());
+        let mut kept = 0;
+        for side in [1.0, -1.0] {
+            let (piece, centroid) = shape.cut(point, normal * side).unwrap();
+            let piece_deposit = CrystalDeposit::of_fragment(&deposit.slots, &piece.vertices, centroid, 10.0);
+            let expected = deposit.slots.iter().filter(|slot| (slot.local_position - point).dot(normal * side) > 0.0);
+            assert_eq!(piece_deposit.slots.len(), expected.clone().count());
+            for (slot, parent) in piece_deposit.slots.iter().zip(expected) {
+                assert!((slot.local_position + centroid).distance(parent.local_position) < 1e-4);
+                assert_eq!(slot.amount, 0.0);
+            }
+            kept += piece_deposit.slots.len();
+        }
+        assert_eq!(kept, deposit.slots.len());
+    }
 }

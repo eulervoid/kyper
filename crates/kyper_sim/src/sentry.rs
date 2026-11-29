@@ -5,7 +5,9 @@
 //! [`LightSource`]: whatever it reaches is lit for every observer. The sentry sees ships by
 //! the same rule as ships (PLAN §7.3). Once it sees one in range and in its field of fire,
 //! it locks on: the searchlight follows the ship, and after a short delay it fires,
-//! leading the target, with the ships' projectiles.
+//! leading the target, with the ships' projectiles. When it loses sight of the ship, it
+//! sweeps a narrow arc around where it expects the ship for a while, then resumes its
+//! sweep.
 //!
 //! It goes dead when it is shot down, when its rock breaks or when the weld snaps (the
 //! beam pulls it off). Towing the rock moves it along, and it keeps firing, so players can
@@ -21,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::asteroid::{Asteroid, AsteroidShape};
 use crate::crystal::CrystalDeposit;
 use crate::health::{Destroyed, Health};
-use crate::light::{LightSource, Observable, Sight};
+use crate::light::{LightConfig, LightSource, Observable, Sight};
 use crate::match_loop::MatchState;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive};
@@ -55,6 +57,10 @@ pub struct SentryConfig {
     pub sweep_rate: f32,
     /// Turn rate (rad/s) while following a target.
     pub track_rate: f32,
+    /// How long (ticks) it searches for a target it lost before it sweeps again.
+    pub search_ticks: u32,
+    /// How far (rad) it sweeps either side of where it expects a lost target.
+    pub search_arc: f32,
     /// Delay between locking on and the first shot (64 ticks = 1 s).
     pub lock_ticks: u32,
     pub cooldown_ticks: u32,
@@ -80,6 +86,8 @@ impl Default for SentryConfig {
             field_of_fire: 1.2,
             sweep_rate: 0.6,
             track_rate: 2.5,
+            search_ticks: 192,
+            search_arc: 0.25,
             lock_ticks: 48,
             cooldown_ticks: 32,
             aim_tolerance: 0.05,
@@ -124,6 +132,9 @@ pub enum SentryMode {
     /// Locked onto `target`; the next shot (the first one after the lock-on delay) at
     /// `next_shot_tick`.
     Tracking { target: Entity, next_shot_tick: u64 },
+    /// Lost its target: the searchlight sweeps `search_arc` either side of `point`, where
+    /// it expects the target, until `until_tick`.
+    Searching { point: Vec2, until_tick: u64, turning: Turning },
 }
 
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,7 +150,7 @@ impl MapEntities for Sentry {
                 mount.weld.map_entities(mapper);
                 match mode {
                     SentryMode::Tracking { target, .. } => *target = mapper.get_mapped(*target),
-                    SentryMode::Sweeping { .. } => {}
+                    SentryMode::Sweeping { .. } | SentryMode::Searching { .. } => {}
                 }
             }
             Sentry::Dead => {}
@@ -256,11 +267,12 @@ fn aim_direction(rotation: &Rotation, aim: f32) -> Vec2 {
 }
 
 /// Sentries keep a target they still see in range and in their field of fire, otherwise
-/// lock onto the nearest such ship. Reads last tick's `Sight`. Authoritative; clients get
-/// the choice through replication.
+/// lock onto the nearest such ship. One that sees none searches where it lost its target.
+/// Reads last tick's `Sight`. Authoritative; clients get the choice through replication.
 fn choose_targets(
     tick: Res<SimTick>,
     config: Res<SentryConfig>,
+    light_config: Res<LightConfig>,
     mut sentries: Query<(&mut Sentry, &Position, &Rotation, &Sight)>,
     ships: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
 ) {
@@ -287,14 +299,21 @@ fn choose_targets(
             (Some((target, _)), _) => {
                 SentryMode::Tracking { target, next_shot_tick: tick.0 + config.lock_ticks as u64 }
             }
-            (None, SentryMode::Tracking { .. }) => SentryMode::Sweeping { turning: Turning::CounterClockwise },
-            (None, SentryMode::Sweeping { .. }) => continue,
+            (None, SentryMode::Tracking { target, .. }) => match sight.lost_contact(target) {
+                Some(contact) => SentryMode::Searching {
+                    point: contact.search_point(&light_config),
+                    until_tick: tick.0 + config.search_ticks as u64,
+                    turning: Turning::CounterClockwise,
+                },
+                None => SentryMode::Sweeping { turning: Turning::CounterClockwise },
+            },
+            (None, SentryMode::Sweeping { .. } | SentryMode::Searching { .. }) => continue,
         };
         *sentry = Sentry::Active { mount, aim, mode: next };
     }
 }
 
-/// Sweep, or follow the target's lead and fire once on it. Runs on every role, like the
+/// Sweep, search, or follow the target's lead and fire once on it. Runs on every role, like the
 /// ships' guns, so clients predict the shots.
 fn aim_and_fire(
     mut commands: Commands,
@@ -310,17 +329,16 @@ fn aim_and_fire(
         let Sentry::Active { aim, mode, .. } = &mut *sentry else { continue };
         match mode {
             SentryMode::Sweeping { turning } => {
-                let end = match turning {
-                    Turning::CounterClockwise => config.field_of_fire,
-                    Turning::Clockwise => -config.field_of_fire,
-                };
-                *aim = turn_towards(*aim, end, config.sweep_rate * dt);
-                if *aim == end {
-                    *turning = match turning {
-                        Turning::CounterClockwise => Turning::Clockwise,
-                        Turning::Clockwise => Turning::CounterClockwise,
-                    };
-                }
+                sweep(aim, turning, -config.field_of_fire, config.field_of_fire, config.sweep_rate * dt);
+            }
+            SentryMode::Searching { until_tick, turning, .. } if tick.0 >= *until_tick => {
+                *mode = SentryMode::Sweeping { turning: *turning };
+            }
+            SentryMode::Searching { point, turning, .. } => {
+                let fof = config.field_of_fire;
+                let centre = local_angle(rotation, *point - position.0).clamp(-fof, fof);
+                let (from, to) = ((centre - config.search_arc).max(-fof), (centre + config.search_arc).min(fof));
+                sweep(aim, turning, from, to, config.sweep_rate * dt);
             }
             SentryMode::Tracking { target, next_shot_tick } => {
                 let Ok((target_position, target_velocity)) = targets.get(*target) else { continue };
@@ -342,6 +360,22 @@ fn aim_and_fire(
                 spawn_projectile(&mut commands, *tick, &weapon, entity, muzzle, shot_velocity);
             }
         }
+    }
+}
+
+/// `aim` turned by at most `max_step` towards the end of `from..=to` it is `turning`
+/// towards, turning back once there.
+fn sweep(aim: &mut f32, turning: &mut Turning, from: f32, to: f32, max_step: f32) {
+    let end = match turning {
+        Turning::CounterClockwise => to,
+        Turning::Clockwise => from,
+    };
+    *aim = turn_towards(*aim, end, max_step);
+    if *aim == end {
+        *turning = match turning {
+            Turning::CounterClockwise => Turning::Clockwise,
+            Turning::Clockwise => Turning::CounterClockwise,
+        };
     }
 }
 

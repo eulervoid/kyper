@@ -126,7 +126,7 @@ fn lay_out_views(mut cameras: Query<(&mut Camera, &mut FollowCamera, Option<&Pla
     }
 }
 
-fn follow_target(
+pub(crate) fn follow_target(
     time: Res<Time>,
     targets: Query<&Transform, Without<FollowCamera>>,
     mut cameras: Query<(&mut Transform, &FollowCamera, Option<&PlayerView>)>,

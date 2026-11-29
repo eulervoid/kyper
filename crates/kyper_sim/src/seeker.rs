@@ -1,8 +1,8 @@
 //! Seekers: a hazard that hunts ships (PLAN §6.6).
 //!
 //! A seeker drifts until it sees an active ship within `acquire_range`, by the same rule
-//! as ships (PLAN §7.3), so going dark and hiding in shadow shake it off, and firing,
-//! hard thrust and the beam draw it. It prefers exposed ships, then the nearest, and
+//! as ships (PLAN §7.3), so going dark and hiding in shadow hide a ship from it, and
+//! firing, hard thrust and the beam draw it. It prefers exposed ships, then the nearest, and
 //! sticks with its target for as long as it sees it. While hunting it thrusts towards
 //! the point where it meets the target, burning fuel; once the fuel is gone it is a dud.
 //! When it loses sight of its target, it searches: it thrusts, slower, towards where it

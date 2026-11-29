@@ -614,7 +614,7 @@ fn shots_leave_a_hit_saying_what_took_it() {
     let target = spawn_test_ship(&mut app, Vec2::new(0.0, 10.0));
     app.update();
     // One shot short of breaking it.
-    let damage = app.world().resource::<WeaponConfig>().damage;
+    let damage = app.world().resource::<CannonConfig>().damage;
     app.world_mut().get_mut::<Shield>(target).unwrap().charge = damage * 0.5;
     app.world_mut().entity_mut(shooter).insert(ShipInput { fire: true, ..default() });
     let mut seen = Vec::new();
@@ -648,7 +648,7 @@ fn breaking_the_shield_is_a_warning_then_the_hull_goes_fast() {
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     app.update();
     let config = ShipConfig::default();
-    let gun_damage = WeaponConfig::default().damage;
+    let gun_damage = CannonConfig::default().damage;
 
     hit(&mut app, ship, config.max_shield - 1.0);
     app.update();
@@ -795,7 +795,7 @@ fn gun_hits_wear_a_rock_down_and_it_stays_convex() {
     let position_before = app.world().get::<avian2d::prelude::Position>(rock).unwrap().0;
 
     // About 20 hits, less than half its health. Without heat, so the cannon never locks.
-    app.world_mut().resource_mut::<WeaponConfig>().heat_per_shot = 0.0;
+    app.world_mut().resource_mut::<CannonConfig>().heat_per_shot = 0.0;
     app.world_mut().entity_mut(ship).insert(ShipInput { fire: true, ..default() });
     for _ in 0..160 {
         app.update();
@@ -2678,7 +2678,7 @@ fn the_charge_cannon_fires_when_let_go() {
     app.update();
     let fired = shots(&mut app);
     assert_eq!(fired.len(), 1, "one shot on letting go");
-    assert!(fired[0] > WeaponConfig::default().damage * 2.0, "two thirds charged hits hard: {}", fired[0]);
+    assert!(fired[0] > CannonConfig::default().damage * 2.0, "two thirds charged hits hard: {}", fired[0]);
 }
 
 // --- Sentries --------------------------------------------------------------------------

@@ -153,7 +153,7 @@ struct MuzzleFlash {
 fn flash_muzzle(
     add: On<Add<Projectile>>,
     assets: Res<FlashAssets>,
-    config: Res<WeaponConfig>,
+    config: Res<CannonConfig>,
     sentry_config: Res<SentryConfig>,
     projectiles: Query<&Projectile>,
     shooters: Query<(&Children, &Propagate<RenderLayers>)>,
@@ -213,7 +213,7 @@ fn fade_muzzle_flashes(
 /// How hot the barrel looks, `0..=1`: nothing below `FIRING_GLOW_FROM` heat, up to
 /// `FIRING_GLOW_MAX` at the brink of overheating; 1 when it overheats, cooling back to 0
 /// over the lock.
-fn barrel_heat(heat: Heat, tick: SimTick, config: &WeaponConfig) -> f32 {
+fn barrel_heat(heat: Heat, tick: SimTick, config: &CannonConfig) -> f32 {
     match heat {
         Heat::Firing(level) => ((level - FIRING_GLOW_FROM) / (1.0 - FIRING_GLOW_FROM)).clamp(0.0, 1.0) * FIRING_GLOW_MAX,
         Heat::Overheated { until_tick } => {
@@ -235,7 +235,7 @@ fn heat_glow(heat: f32) -> LinearRgba {
 /// Sets each barrel's glow from its ship's gun, and the light of a red-hot one.
 fn heat_barrels(
     tick: Res<SimTick>,
-    config: Res<WeaponConfig>,
+    config: Res<CannonConfig>,
     charge_config: Res<ChargeCannonConfig>,
     ships: Query<&Weapons>,
     barrels: Query<(Entity, &Barrel, &ChildOf, Option<&Children>)>,
@@ -296,7 +296,7 @@ mod tests {
 
     #[test]
     fn the_barrel_is_cold_at_low_heat_and_hottest_when_it_overheats() {
-        let config = WeaponConfig::default();
+        let config = CannonConfig::default();
         let tick = SimTick(1000);
         assert_eq!(barrel_heat(Heat::Firing(0.3), tick, &config), 0.0);
         let brink = barrel_heat(Heat::Firing(0.99), tick, &config);

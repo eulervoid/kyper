@@ -1220,7 +1220,7 @@ fn draw_charge_lines<const VIEW: usize>(
     mut gizmos: Gizmos<PointerGizmos<VIEW>>,
     tick: Res<SimTick>,
     config: Res<ChargeCannonConfig>,
-    weapon_config: Res<WeaponConfig>,
+    weapon_config: Res<CannonConfig>,
     sight: LocalSight,
     views: Query<&PlayerView>,
     ships: Query<(Entity, &Weapons, &Turret, &Transform, Has<LocalShip>), (With<Ship>, Without<ShipInactive>)>,

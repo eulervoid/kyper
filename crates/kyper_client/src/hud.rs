@@ -372,7 +372,7 @@ fn viewed_ship(views: &Query<&PlayerView>, camera: &ComputedUiTargetCamera) -> O
 /// any of its hit is left, so the lit cells count the hits to death.
 fn update_gauges(
     mut commands: Commands,
-    weapon: Res<WeaponConfig>,
+    weapon: Res<CannonConfig>,
     views: Query<&PlayerView>,
     ships: Query<(&Health, &Shield, Option<&ShipInactive>)>,
     mut shield_fills: Query<(&mut Node, &ComputedUiTargetCamera), With<ShieldFill>>,
@@ -413,7 +413,7 @@ fn update_gauges(
 
 fn update_weapon(
     tick: Res<SimTick>,
-    config: Res<WeaponConfig>,
+    config: Res<CannonConfig>,
     charge_config: Res<ChargeCannonConfig>,
     views: Query<&PlayerView>,
     ships: Query<&Weapons>,

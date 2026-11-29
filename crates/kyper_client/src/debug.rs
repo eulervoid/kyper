@@ -55,7 +55,7 @@ pub fn plugin(app: &mut App) {
         WorldInspectorPlugin::new().run_if(input_toggle_active(false, KeyCode::F1)),
         ResourceInspectorPlugin::<ShipConfig>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),
-        ResourceInspectorPlugin::<WeaponConfig>::default()
+        ResourceInspectorPlugin::<CannonConfig>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),
         ResourceInspectorPlugin::<BeamConfig>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),

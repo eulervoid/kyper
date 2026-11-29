@@ -34,7 +34,7 @@ use crate::salvage::Derelict;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
 use crate::transport::{Transport, TransportConfig, TransportState};
-use crate::weapon::{ChargeCannonConfig, WeaponConfig, Weapons};
+use crate::weapon::{ChargeCannonConfig, CannonConfig, Weapons};
 use crate::{SimSet, SimTick, TICK_HZ, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -370,7 +370,7 @@ fn choose_goals(
 fn fly_to_goals(
     tick: Res<SimTick>,
     config: Res<AiConfig>,
-    weapon: Res<WeaponConfig>,
+    weapon: Res<CannonConfig>,
     charge_cannon: Res<ChargeCannonConfig>,
     transport_config: Res<TransportConfig>,
     mine_config: Res<MineConfig>,

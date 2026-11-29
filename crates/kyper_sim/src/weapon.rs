@@ -35,7 +35,7 @@ pub const PROJECTILE_HIT_TICKS: u64 = 16;
 /// The cannon's bolts, which sentries fire too.
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
-pub struct WeaponConfig {
+pub struct CannonConfig {
     /// Ticks between shots (64 ticks = 1 s).
     pub cooldown_ticks: u32,
     /// Projectile speed relative to the ship (m/s).
@@ -56,7 +56,7 @@ pub struct WeaponConfig {
     pub overheat_ticks: u32,
 }
 
-impl Default for WeaponConfig {
+impl Default for CannonConfig {
     fn default() -> Self {
         Self {
             cooldown_ticks: 8,
@@ -76,7 +76,7 @@ impl Default for WeaponConfig {
     }
 }
 
-impl WeaponConfig {
+impl CannonConfig {
     /// A bolt from `shooter`, fired at `tick`.
     pub fn bolt(&self, shooter: Entity, tick: SimTick) -> Projectile {
         Projectile {
@@ -165,7 +165,7 @@ impl Weapon {
     }
 
     /// How fast its shots leave the barrel, relative to the ship (m/s): what to lead by.
-    pub fn muzzle_speed(&self, config: &WeaponConfig, charge_config: &ChargeCannonConfig) -> f32 {
+    pub fn muzzle_speed(&self, config: &CannonConfig, charge_config: &ChargeCannonConfig) -> f32 {
         match self {
             Self::Cannon(_) => config.muzzle_speed,
             Self::ChargeCannon(_) => charge_config.muzzle_speed,
@@ -312,12 +312,12 @@ pub enum HitSurface {
 }
 
 pub(crate) fn plugin(app: &mut App) {
-    app.register_type::<WeaponConfig>()
+    app.register_type::<CannonConfig>()
         .register_type::<ChargeCannonConfig>()
         .register_type::<Weapons>()
         .register_type::<Projectile>()
         .register_type::<ProjectileHit>()
-        .init_resource::<WeaponConfig>()
+        .init_resource::<CannonConfig>()
         .init_resource::<ChargeCannonConfig>()
         .add_systems(FixedUpdate, fire_weapons.in_set(SimSet::Control).after(crate::ship::turn_turrets))
         .add_systems(FixedUpdate, (expire_projectile_hits, projectile_hits).chain().in_set(SimSet::Projectiles));
@@ -333,7 +333,7 @@ struct Shot {
 pub(crate) fn fire_weapons(
     mut commands: Commands,
     tick: Res<SimTick>,
-    config: Res<WeaponConfig>,
+    config: Res<CannonConfig>,
     charge_config: Res<ChargeCannonConfig>,
     mut ships: Query<(Entity, &ShipInput, &Turret, &mut Weapons, Forces), (With<Ship>, Without<ShipInactive>)>,
 ) {
@@ -361,7 +361,7 @@ pub(crate) fn fire_weapons(
 
 /// Cools the cannon and fires it while the trigger is held, unless it is overheated or
 /// between shots.
-fn fire_cannon(cannon: &mut Cannon, trigger: bool, tick: SimTick, config: &WeaponConfig, shooter: Entity) -> Option<Shot> {
+fn fire_cannon(cannon: &mut Cannon, trigger: bool, tick: SimTick, config: &CannonConfig, shooter: Entity) -> Option<Shot> {
     cannon.heat = match cannon.heat {
         Heat::Overheated { until_tick } if tick.0 >= until_tick => Heat::Firing(0.0),
         Heat::Overheated { until_tick } => Heat::Overheated { until_tick },
@@ -515,13 +515,13 @@ mod tests {
 
     /// Holds the cannon's trigger for `ticks` ticks from `start`, returning the ticks it
     /// fired on.
-    fn hold_cannon(cannon: &mut Cannon, config: &WeaponConfig, start: u64, ticks: u64) -> Vec<u64> {
+    fn hold_cannon(cannon: &mut Cannon, config: &CannonConfig, start: u64, ticks: u64) -> Vec<u64> {
         (start..start + ticks).filter(|&tick| fire_cannon(cannon, true, SimTick(tick), config, SHOOTER).is_some()).collect()
     }
 
     #[test]
     fn holding_the_cannon_overheats_it_after_a_few_shots() {
-        let config = WeaponConfig::default();
+        let config = CannonConfig::default();
         let mut cannon = Cannon::default();
         let shots = hold_cannon(&mut cannon, &config, 0, 64);
         assert_eq!(shots.len(), 5, "five shots, the last overheating it: {shots:?}");
@@ -532,7 +532,7 @@ mod tests {
 
     #[test]
     fn tapping_the_cannon_never_overheats_it() {
-        let config = WeaponConfig::default();
+        let config = CannonConfig::default();
         let mut cannon = Cannon::default();
         let mut shots = 0;
         // Two shots a second for ten seconds.

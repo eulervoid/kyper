@@ -160,7 +160,12 @@ pub(crate) fn plugin(app: &mut App) {
                     .in_set(SimSet::Destruction)
                     .after(crate::asteroid::split_asteroids)
                     .run_if(is_authoritative),
-                (release_canisters, extract, fill_canisters.run_if(is_authoritative))
+                (
+                    release_canisters,
+                    extract,
+                    // Before everything else that fills or empties holds.
+                    fill_canisters.run_if(is_authoritative).before(crate::pickup::collect_pickups),
+                )
                     .chain()
                     .in_set(SimSet::Gameplay)
                     .after(crate::crystal::knock_off_crystals),

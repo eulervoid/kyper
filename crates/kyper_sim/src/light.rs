@@ -202,7 +202,7 @@ pub(crate) fn plugin(app: &mut App) {
             FixedUpdate,
             update_sight
                 .in_set(SimSet::Gameplay)
-                .after(crate::transport::dock_callers)
+                .after(crate::transport::collect_canisters)
                 .after(crate::arena::soft_boundary),
         );
 }

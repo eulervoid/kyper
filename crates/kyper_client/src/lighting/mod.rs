@@ -375,12 +375,17 @@ mod tests {
     use super::*;
 
     fn view_camera(app: &mut App, index: usize) {
-        let view = PlayerView { index, ship: Entity::PLACEHOLDER };
+        view_camera_of(app, index, Entity::PLACEHOLDER);
+    }
+
+    fn view_camera_of(app: &mut App, index: usize, ship: Entity) {
+        let view = PlayerView { index, ship };
         app.world_mut().spawn((
             Camera { order: index as isize, ..default() },
             GlobalTransform::default(),
             FollowCamera { height: 0.0, smoothing: 0.0 },
             view.render_layers(),
+            view,
         ));
     }
 
@@ -423,5 +428,34 @@ mod tests {
         pool(&mut app, 3.0, Some(RenderLayers::layer(PlayerView::own_layer(1))));
         pool(&mut app, 4.0, Some(RenderLayers::none()));
         assert_eq!(traced_radii(&mut app), vec![vec![1.0, 2.0], vec![1.0, 3.0]]);
+    }
+
+    /// Where each field traces sight shadows from, in layer order.
+    fn sight_origins(app: &mut App) -> Vec<Option<Vec2>> {
+        app.world_mut().run_system_once(update_light_field_frame).unwrap();
+        let frame = app.world().resource::<LightFieldFrame>();
+        frame.fields.iter().map(|field| (field.sight_from_ship == 1).then_some(field.sight_origin)).collect()
+    }
+
+    #[test]
+    fn each_field_traces_sight_from_its_own_active_ship_unless_revealed() {
+        let mut app = App::new();
+        app.init_resource::<SimTick>()
+            .init_resource::<LightConfig>()
+            .init_resource::<RevealAll>()
+            .init_resource::<LightFieldFrame>();
+        let ship = |app: &mut App, x: f32| {
+            app.world_mut().spawn((Ship, GlobalTransform::from_translation(Vec3::new(x, 0.0, 0.0)))).id()
+        };
+        let (first, second) = (ship(&mut app, 1.0), ship(&mut app, 2.0));
+        view_camera_of(&mut app, 0, first);
+        view_camera_of(&mut app, 1, second);
+        assert_eq!(sight_origins(&mut app), vec![Some(Vec2::X), Some(Vec2::new(2.0, 0.0))]);
+
+        app.world_mut().entity_mut(second).insert(ShipInactive::Aboard);
+        assert_eq!(sight_origins(&mut app), vec![Some(Vec2::X), None]);
+
+        app.world_mut().resource_mut::<RevealAll>().0 = true;
+        assert_eq!(sight_origins(&mut app), vec![None, None]);
     }
 }

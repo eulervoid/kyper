@@ -42,6 +42,9 @@ pub struct LightConfig {
     pub exposure_thrust: f32,
     /// How long (ticks) an observer remembers a ship it lost sight of.
     pub contact_memory_ticks: u32,
+    /// Observers that search for a lost ship look this far ahead (s) along its last
+    /// velocity ([`LostContact::search_point`]).
+    pub contact_lead_secs: f32,
 }
 
 impl Default for LightConfig {
@@ -57,6 +60,7 @@ impl Default for LightConfig {
             exposure_ticks: 64,
             exposure_thrust: 0.8,
             contact_memory_ticks: 4 * TICK_HZ as u32,
+            contact_lead_secs: 0.5,
         }
     }
 }
@@ -142,6 +146,20 @@ pub struct LostContact {
     pub velocity: Vec2,
     /// The first tick the ship was no longer visible.
     pub lost_tick: u64,
+}
+
+impl LostContact {
+    /// Where to look for the ship: a little ahead of where it was lost, along its velocity.
+    pub fn search_point(&self, config: &LightConfig) -> Vec2 {
+        self.position + self.velocity * config.contact_lead_secs
+    }
+}
+
+impl Sight {
+    /// The contact for `ship`, if it was lost recently.
+    pub fn lost_contact(&self, ship: Entity) -> Option<&LostContact> {
+        self.lost.iter().find(|contact| contact.ship == ship)
+    }
 }
 
 pub(crate) fn plugin(app: &mut App) {

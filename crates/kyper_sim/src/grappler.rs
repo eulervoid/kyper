@@ -3,7 +3,8 @@
 //!
 //! A grappler drifts until it sees an active ship within `acquire_range`, by the same rule
 //! as ships (PLAN §7.3). It flies at the ship and, once within `latch_range`, fires its
-//! beam at it. When the beam holds the ship, it reels in and thrusts towards the hazard or
+//! beam at it. If it loses sight of the ship on the way, it flies, slower, to where it
+//! expects it and hovers there for a while before it drifts again. When the beam holds the ship, it reels in and thrusts towards the hazard or
 //! rock nearest the ship, dragging the ship into it. When the beam breaks, or catches
 //! something else, it backs off for a while before it looks again.
 //!
@@ -18,7 +19,7 @@ use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidFieldConfig, AsteroidShape};
 use crate::beam::{BeamInput, TractorBeam};
 use crate::health::{Destroyed, Health};
-use crate::light::{Exposure, Observable, Sight};
+use crate::light::{Exposure, LightConfig, Observable, Sight};
 use crate::match_loop::MatchState;
 use crate::mine::{Mine, hazard_spots};
 use crate::rng::SimRng;
@@ -56,6 +57,11 @@ pub struct GrapplerConfig {
     pub steering_rate: f32,
     /// How long (ticks) it backs off before it looks for a ship again.
     pub retreat_ticks: u32,
+    /// Speed (m/s) at which it heads for where it lost its target. Slower than
+    /// approaching, so a searching grappler reads as one.
+    pub search_speed: f32,
+    /// How long (ticks) it searches for a target it lost before it drifts again.
+    pub search_ticks: u32,
 }
 
 impl Default for GrapplerConfig {
@@ -75,6 +81,8 @@ impl Default for GrapplerConfig {
             thrust_force: 40.0,
             steering_rate: 4.0,
             retreat_ticks: 128,
+            search_speed: 5.0,
+            search_ticks: 256,
         }
     }
 }
@@ -88,6 +96,9 @@ pub enum Grappler {
     Drifting,
     /// Flying at `target`; fires the beam at it once in `latch_range`.
     Approaching { target: Entity },
+    /// Lost sight of its target: flies to `point`, where it expects it, and hovers there
+    /// until `until_tick`, then drifts again.
+    Searching { point: Vec2, until_tick: u64 },
     /// The beam holds `target`: reels in and drags it towards the nearest hazard.
     Reeling { target: Entity },
     /// The beam broke or caught something else: flies away from `target` until
@@ -102,7 +113,7 @@ impl MapEntities for Grappler {
             Grappler::Approaching { target } | Grappler::Reeling { target } | Grappler::Retreating { target, .. } => {
                 *target = mapper.get_mapped(*target);
             }
-            Grappler::Drifting => {}
+            Grappler::Drifting | Grappler::Searching { .. } => {}
         }
     }
 }
@@ -157,17 +168,19 @@ pub(crate) fn scatter_grapplers(
     }
 }
 
-/// Drifting grapplers pick the nearest active ship they see in range; approaching ones
-/// drop a target they no longer see. Reads last tick's `Sight`. Authoritative; clients
-/// get the choice through replication.
+/// Drifting and searching grapplers pick the nearest active ship they see in range;
+/// approaching ones search for a target they no longer see. Reads last tick's `Sight`.
+/// Authoritative; clients get the choice through replication.
 fn choose_targets(
+    tick: Res<SimTick>,
     config: Res<GrapplerConfig>,
+    light_config: Res<LightConfig>,
     mut grapplers: Query<(&mut Grappler, &Position, &Sight)>,
     ships: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
 ) {
     for (mut grappler, position, sight) in &mut grapplers {
         match *grappler {
-            Grappler::Drifting => {
+            Grappler::Drifting | Grappler::Searching { .. } => {
                 let nearest = sight
                     .visible
                     .iter()
@@ -180,7 +193,13 @@ fn choose_targets(
             }
             Grappler::Approaching { target } => {
                 if !sight.visible.contains(&target) {
-                    *grappler = Grappler::Drifting;
+                    *grappler = match sight.lost_contact(target) {
+                        Some(contact) => Grappler::Searching {
+                            point: contact.search_point(&light_config),
+                            until_tick: tick.0 + config.search_ticks as u64,
+                        },
+                        None => Grappler::Drifting,
+                    };
                 }
             }
             Grappler::Reeling { .. } | Grappler::Retreating { .. } => {}
@@ -216,8 +235,11 @@ pub(crate) fn steer_grapplers(
                     retreat(target)
                 }
             },
-            Grappler::Retreating { until_tick, .. } if tick.0 >= until_tick => Grappler::Drifting,
+            Grappler::Retreating { until_tick, .. } | Grappler::Searching { until_tick, .. } if tick.0 >= until_tick => {
+                Grappler::Drifting
+            }
             retreating @ Grappler::Retreating { .. } => retreating,
+            searching @ Grappler::Searching { .. } => searching,
         };
         grappler.set_if_neq(next);
 
@@ -228,6 +250,12 @@ pub(crate) fn steer_grapplers(
         let ship = |target| ships.get(target).ok().map(|(ship_position, velocity)| (ship_position.0, velocity.0));
         let (wanted_input, force) = match next {
             Grappler::Drifting => (BeamInput::Off, Vec2::ZERO),
+            Grappler::Searching { point, .. } => {
+                // Slow down on arrival and hover there.
+                let offset = point - position.0;
+                let speed = config.search_speed.min(offset.length() * config.braking_rate);
+                (BeamInput::Off, steer(offset.normalize_or_zero() * speed))
+            }
             Grappler::Approaching { target } => match ship(target) {
                 Some((ship_position, ship_velocity)) => {
                     let offset = ship_position - position.0;

@@ -1531,6 +1531,27 @@ fn ai_ignores_enemies_it_cannot_see() {
 }
 
 #[test]
+fn ai_searches_where_it_lost_an_enemy_and_finds_it() {
+    let (mut app, observer, target) = visibility_scene();
+    app.world_mut().despawn(observer);
+    let ai = spawn_test_ai(&mut app, Vec2::new(4.0, 12.0));
+    let goal = |app: &mut App| app.world().get::<AiPilot>(ai).unwrap().goal;
+    teleport(&mut app, target, Vec2::new(4.0, -12.0));
+    run_until(&mut app, 64, |app| matches!(goal(app), AiGoal::Engage { enemy, .. } if enemy == target));
+    assert!(matches!(goal(&mut app), AiGoal::Engage { .. }), "lit enemy in range: {:?}", goal(&mut app));
+
+    // Into the rock's shadow.
+    teleport(&mut app, target, Vec2::new(4.0, 0.0));
+    run_until(&mut app, 32, |app| !matches!(goal(app), AiGoal::Engage { .. }));
+    let AiGoal::Search { point, .. } = goal(&mut app) else { panic!("should search: {:?}", goal(&mut app)) };
+    assert!(point.distance(Vec2::new(4.0, 0.0)) < 1.0, "searches where it lost the enemy: {point}");
+
+    // Its headlight finds the enemy in the shadow.
+    run_until(&mut app, 64 * 4, |app| matches!(goal(app), AiGoal::Engage { enemy, .. } if enemy == target));
+    assert!(matches!(goal(&mut app), AiGoal::Engage { .. }), "should find it again: {:?}", goal(&mut app));
+}
+
+#[test]
 fn ai_calls_a_transport_and_evacuates() {
     let mut app = small_arena_app();
     let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
@@ -1594,6 +1615,7 @@ fn soak_ai_match() {
                 AiGoal::Idle => "idle",
                 AiGoal::ShootSeeker { .. } => "shoot seeker",
                 AiGoal::Engage { .. } => "engage",
+                AiGoal::Search { .. } => "search",
                 AiGoal::CallTransport => "call transport",
                 AiGoal::Evacuate { .. } => "evacuate",
                 AiGoal::Collect { .. } => "collect",
@@ -1904,9 +1926,10 @@ fn seeker_gives_up_when_out_of_fuel() {
     assert_eq!(shield(&app, ship), 100.0, "the ship should get away");
 }
 
-/// Hiding in a rock's shadow shakes off a hunting seeker.
+/// Hiding in a rock's shadow makes a hunting seeker search where it lost the ship; slipping
+/// away from there shakes it off.
 #[test]
-fn hiding_in_shadow_shakes_off_a_seeker() {
+fn hiding_and_slipping_away_shakes_off_a_seeker() {
     let mut app = empty_app();
     app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
     spawn_test_asteroid(&mut app, Vec2::new(10.0, 0.0), 4.0);
@@ -1917,11 +1940,17 @@ fn hiding_in_shadow_shakes_off_a_seeker() {
     }
     assert!(matches!(app.world().get::<Seeker>(seeker), Some(Seeker::Hunting { .. })));
     teleport(&mut app, ship, Vec2::new(4.0, 0.0));
-    assert!(
-        matches!(app.world().get::<Seeker>(seeker), Some(Seeker::Drifting { .. })),
-        "the seeker should lose the ship in the shadow: {:?}",
-        app.world().get::<Seeker>(seeker)
-    );
+    let state = |app: &App| *app.world().get::<Seeker>(seeker).unwrap();
+    let Seeker::Searching { point, .. } = state(&app) else {
+        panic!("the seeker should search where it lost the ship: {:?}", state(&app))
+    };
+    assert!(point.distance(Vec2::new(4.0, 0.0)) < 1.0, "{point}");
+
+    // Well out of its range by the time it gets there.
+    teleport(&mut app, ship, Vec2::new(4.0, -60.0));
+    run_until(&mut app, 256, |app| !matches!(state(app), Seeker::Searching { .. }));
+    assert!(matches!(state(&app), Seeker::Drifting { .. }), "the seeker should give up: {:?}", state(&app));
+    assert_eq!(shield(&app, ship), 100.0);
 }
 
 /// A seeker that hunts a ship behind a rock flies into the rock and explodes there; the
@@ -1982,6 +2011,27 @@ fn grappler_latches_onto_a_seen_ship_and_a_rock_breaks_the_beam() {
         "the grappler should look for a ship again: {:?}",
         grappler(&app, drone)
     );
+}
+
+/// A grappler that loses its target in a rock's shadow flies to where it lost it, and
+/// finds it there by its sensor.
+#[test]
+fn grappler_searches_where_it_lost_a_ship() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
+    spawn_test_asteroid(&mut app, Vec2::new(10.0, 0.0), 4.0);
+    let ship = spawn_test_ship(&mut app, Vec2::new(4.0, -8.0));
+    let drone = spawn_test_grappler(&mut app, Vec2::new(4.0, 18.0));
+    app.update();
+    app.update();
+    assert_eq!(grappler(&app, drone), Grappler::Approaching { target: ship });
+    teleport(&mut app, ship, Vec2::new(4.0, 0.0));
+    let Grappler::Searching { point, .. } = grappler(&app, drone) else {
+        panic!("the grappler should search: {:?}", grappler(&app, drone))
+    };
+    assert!(point.distance(Vec2::new(4.0, 0.0)) < 1.0, "{point}");
+    run_until(&mut app, 64 * 4, |app| grappler(app, drone) == Grappler::Approaching { target: ship });
+    assert_eq!(grappler(&app, drone), Grappler::Approaching { target: ship }, "it should find the ship again");
 }
 
 /// Once latched on, a grappler drags a ship that doesn't fight back into the nearest rock.
@@ -2287,7 +2337,7 @@ fn spawn_test_sentry(app: &mut App, rock: Entity, direction: Vec2) -> Entity {
 fn sentry_target(app: &App, sentry: Entity) -> Option<Entity> {
     match app.world().get::<Sentry>(sentry)? {
         Sentry::Active { mode: SentryMode::Tracking { target, .. }, .. } => Some(*target),
-        Sentry::Active { mode: SentryMode::Sweeping { .. }, .. } | Sentry::Dead => None,
+        Sentry::Active { mode: SentryMode::Sweeping { .. } | SentryMode::Searching { .. }, .. } | Sentry::Dead => None,
     }
 }
 
@@ -2323,6 +2373,43 @@ fn sentry_shoots_a_ship_in_its_light_not_a_dark_one_behind_a_rock() {
     assert!(shield(&app, in_shadow) < 100.0, "the sentry should hit the ship in its light");
     assert_eq!(shield(&app, behind_rock), 100.0, "the ship behind the rock should be untouched");
     assert!(!sees(&app, sentry, behind_rock));
+}
+
+/// A sentry that loses its target behind a rock turns its searchlight there and searches
+/// around that spot, then resumes its sweep.
+#[test]
+fn sentry_searches_where_it_lost_a_ship() {
+    use avian2d::prelude::{Position, Rotation};
+    let mut app = empty_app();
+    let mount = spawn_test_asteroid(&mut app, Vec2::ZERO, 4.0);
+    spawn_test_asteroid(&mut app, Vec2::new(-8.0, 16.0), 3.0);
+    let sentry = spawn_test_sentry(&mut app, mount, Vec2::Y);
+    let ship = spawn_test_ship(&mut app, Vec2::new(0.0, 20.0));
+    run_until(&mut app, 64, |app| sentry_target(app, sentry) == Some(ship));
+    assert_eq!(sentry_target(&app, sentry), Some(ship));
+
+    let hidden = Vec2::new(-12.0, 24.0);
+    teleport(&mut app, ship, hidden);
+    assert!(!sees(&app, sentry, ship), "the rock hides the ship");
+    let mode = |app: &App| match *app.world().get::<Sentry>(sentry).unwrap() {
+        Sentry::Active { mode, aim, .. } => (mode, aim),
+        Sentry::Dead => panic!("the sentry should work"),
+    };
+    assert!(matches!(mode(&app).0, SentryMode::Searching { .. }), "{:?}", mode(&app));
+    let config = app.world().resource::<SentryConfig>().clone();
+    for _ in 0..64 {
+        app.update();
+    }
+    let (_, aim) = mode(&app);
+    let rotation = *app.world().get::<Rotation>(sentry).unwrap();
+    let beam = rotation * (Rot2::radians(aim) * Vec2::Y);
+    let towards = hidden - app.world().get::<Position>(sentry).unwrap().0;
+    assert!(
+        beam.angle_to(towards).abs() <= config.search_arc + 0.05,
+        "the searchlight should search where it lost the ship: {beam} vs {towards}"
+    );
+    run_until(&mut app, config.search_ticks, |app| matches!(mode(app).0, SentryMode::Sweeping { .. }));
+    assert!(matches!(mode(&app).0, SentryMode::Sweeping { .. }), "then it sweeps again: {:?}", mode(&app));
 }
 
 /// The weld holds while the rock is towed (the sentry rides along and keeps working);

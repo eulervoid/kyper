@@ -3,7 +3,9 @@
     Blender -b --factory-startup --python tools/cad/render.py -- <out_dir> <model.glb>...
 
 Each model gets `<name>_top.png` (orthographic, as the game camera sees it) and
-`<name>_34.png` (three-quarter view). Materials are recognised by name (see
+`<name>_34.png` (three-quarter view). A transport's breached containers (`breach.*`) are
+hidden in those, as in the game until they are shot open, and shown in
+`<name>_breached_top.png`. Materials are recognised by name (see
 `kyper_cad/style.py`): lamps emit light, the rest get a finish.
 """
 
@@ -94,9 +96,16 @@ def main():
         # The orthographic scale spans the image width; the ship's length runs up the image.
         aspect = scene.render.resolution_x / scene.render.resolution_y
         ortho = max(high.x - low.x, (high.y - low.y) * aspect) * 1.15
+        breaches = [o for o in imported if any(slot.material and slot.material.name.startswith("breach.") for slot in o.material_slots)]
+        for o in breaches:
+            o.hide_render = True
         shoot(scene, camera, out_dir / f"{model.stem}_top.png", center, center + Vector((0, 0, 10)), ortho=ortho)
         distance = size * 2.2
         shoot(scene, camera, out_dir / f"{model.stem}_34.png", center, center + Vector((distance * 0.62, -distance * 0.72, distance * 0.6)))
+        if breaches:
+            for o in breaches:
+                o.hide_render = False
+            shoot(scene, camera, out_dir / f"{model.stem}_breached_top.png", center, center + Vector((0, 0, 10)), ortho=ortho)
         for o in imported:
             bpy.data.objects.remove(o, do_unlink=True)
 

@@ -3,7 +3,7 @@
 It stays inside the sim's collider, a 5 × 14 m rectangle (`TransportConfig::half_size`),
 and fills most of it, so ships see roughly where the hull is when they dock. The game
 looks at it from above, so it is designed for the top view: a hammerhead bridge, a round
-docking pad with a painted target, spherical tanks, flat radiator wings, and lights.
+docking pad with a painted target, six cargo containers along the flanks, spherical tanks, flat radiator wings, and lights.
 """
 
 import math
@@ -19,10 +19,10 @@ DECK = 500  # top of the spine
 
 # Sections, nose to tail.
 BRIDGE_REAR = 5300
-CARGO_FRONT = 4450
-CARGO_REAR = 2050
-DOCK_Y = 650
-DOCK_RADIUS = 2150
+CARGO_FRONT = 5300
+CARGO_REAR = 1990
+DOCK_Y = 400
+DOCK_RADIUS = 1900
 TANKS_FRONT = -1650
 TANKS_REAR = -3650
 ENGINE_FRONT = -4150
@@ -78,7 +78,7 @@ def _spine():
     pieces = []
     keel = Pos(0, (ENGINE_FRONT + BRIDGE_REAR) / 2, -450) * Box(900, BRIDGE_REAR - ENGINE_FRONT, 600, align=MIN_Z)
     pieces.append(paint(chamfer(keel.edges().filter_by(Axis.Y), 80), style.DARK, "keel"))
-    for y0, y1 in ((CARGO_FRONT, BRIDGE_REAR), (TANKS_FRONT, DOCK_Y - DOCK_RADIUS + 100)):
+    for y0, y1 in ((TANKS_FRONT, DOCK_Y - DOCK_RADIUS + 100),):
         pieces += [paint(piece, style.HULL, "truss") for piece in truss(y0, y1, 520, 150, DECK, 40, 2)]
     # Runway lights down the middle, leading to the dock.
     for y in range(int(CARGO_REAR) + 150, int(CARGO_FRONT), 300):
@@ -86,36 +86,66 @@ def _spine():
     return pieces
 
 
-CONTAINER_MATERIALS = [style.PEACH, style.HULL, style.TEAL, style.PANEL]
+CONTAINER_MATERIALS = [style.PEACH, style.HULL, style.TEAL, style.PANEL, style.HULL, style.PEACH]
+
+# The cargo containers, two a row along the flanks, so shots from the side strike them.
+# They fill front to back, a pair at a time, left then right, like the ship's pods; the
+# sim's hit zones (`TransportConfig::containers`) are these footprints.
+CONTAINER_ROWS = [4750, 3650, 2550]
+CONTAINER_INBOARD = 900
+CONTAINER_LENGTH = 1000
 
 
-def _container(x, y, material, length=1100):
-    width, height = 1500, 1300
+def _container(index, side, y):
+    width, height, length = HALF_WIDTH - CONTAINER_INBOARD, 1300, CONTAINER_LENGTH
+    x = side * (CONTAINER_INBOARD + HALF_WIDTH) / 2
     box = Pos(x, y, DECK - height) * rounded_box(width, length, height, 30, top_chamfer=25)
-    pieces = [paint(box, material, "container")]
+    pieces = [paint(box, CONTAINER_MATERIALS[index], "container")]
     roof = DECK
-    for i in range(5):
-        dx = -width / 2 + 200 + i * (width - 400) / 4
-        pieces.append(paint(Pos(x + dx, y, roof) * Box(50, length - 160, 24, align=MIN_Z), style.DARK, "roof_rib"))
+    for dy in (-330, 330):
+        pieces.append(paint(Pos(x, y + dy, roof) * Box(width - 220, 50, 24, align=MIN_Z), style.DARK, "roof_rib"))
     for cx in (-1, 1):
         for cy in (-1, 1):
             casting = Pos(x + cx * (width / 2 - 60), y + cy * (length / 2 - 60), roof) * Box(110, 110, 40, align=MIN_Z)
             pieces.append(paint(casting, style.DARK, "casting"))
+    # The window across the roof, and the fill strip lying in it, which the client grows
+    # from the inboard end as the container fills.
+    window_length = width - 360
+    pieces.append(paint(Pos(x, y, roof) * Box(window_length + 40, 300, 20, align=MIN_Z), style.GLASS, "cargo_window"))
+    pieces.append(paint(Pos(x, y, roof + 8) * Box(window_length, 220, 16, align=MIN_Z), style.CARGO[index], f"cargo_fill_{index}"))
+    pieces.append(paint(_breach(x, y, width, length, roof + 50, side), style.BREACH[index], f"breach_{index}"))
     return pieces
+
+
+def _breach(x, y, width, length, z, side):
+    """The torn-open roof of a breached container, hidden until it is shot open: a scorched,
+    jagged hole over most of the roof, its tears reaching outboard where the shot came in."""
+    rx, ry = width / 2 - 90, length / 2 - 90
+    points = []
+    for i in range(14):
+        angle = math.tau * i / 14
+        reach = 1.0 if i % 2 == 0 else 0.62 + 0.08 * (i % 3)
+        px, py = math.cos(angle) * rx * reach, math.sin(angle) * ry * reach
+        points.append((x + side * px, y + py))
+    return Pos(0, 0, z) * extrude(Polygon(*points, align=None), 14)
 
 
 def _cargo():
     pieces = []
     platform = Pos(0, (CARGO_FRONT + CARGO_REAR) / 2, DECK - 160) * Box(1100, CARGO_FRONT - CARGO_REAR, 160, align=MIN_Z)
     pieces.append(paint(platform, style.PANEL, "cargo_spine"))
-    rows = [3800, 2700]
-    for row, y in enumerate(rows):
-        for column, x in enumerate((-1700, 1700)):
-            pieces += _container(x, y, CONTAINER_MATERIALS[(row * 2 + column) % len(CONTAINER_MATERIALS)])
-        # Gantry across each row, holding the containers.
-        pieces.append(paint(Pos(0, y, DECK) * Box(4600, 120, 80, align=MIN_Z), style.DARK, "gantry"))
-        pieces += beacon((-2200, y, DECK + 80), style.NAV_RED, 160)
-        pieces += beacon((2200, y, DECK + 80), style.NAV_GREEN, 160)
+    for row, y in enumerate(CONTAINER_ROWS):
+        for side_index, side in enumerate((-1, 1)):
+            pieces += _container(row * 2 + side_index, side, y)
+    # Gantries between and around the rows, holding the containers.
+    gaps = [CONTAINER_ROWS[0] + CONTAINER_LENGTH / 2 + 60]
+    gaps += [(a + b) / 2 for a, b in zip(CONTAINER_ROWS, CONTAINER_ROWS[1:])]
+    gaps += [CONTAINER_ROWS[-1] - CONTAINER_LENGTH / 2 - 60]
+    for y in gaps:
+        pieces.append(paint(Pos(0, y, DECK - 300) * Box(2 * HALF_WIDTH - 200, 100, 380, align=MIN_Z), style.DARK, "gantry"))
+    for y in gaps[1:-1]:
+        pieces += beacon((-HALF_WIDTH + 250, y, DECK + 80), style.NAV_RED, 120)
+        pieces += beacon((HALF_WIDTH - 250, y, DECK + 80), style.NAV_GREEN, 120)
     return pieces
 
 

@@ -140,6 +140,8 @@ enum SoundFile {
     Shot,
     /// A charge cannon's shot.
     ChargedShot,
+    /// A grenade launcher's shell leaving the barrel.
+    LauncherShot,
     ShieldHit,
     ShieldBreak,
     /// A hit on a ship's hull, or on anything else with health that isn't rock.
@@ -156,9 +158,10 @@ enum SoundFile {
 }
 
 impl SoundFile {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Shot,
         Self::ChargedShot,
+        Self::LauncherShot,
         Self::ShieldHit,
         Self::ShieldBreak,
         Self::HullHit,
@@ -175,6 +178,8 @@ impl SoundFile {
         match self {
             Self::Shot => ("sonniss/laser", 1),
             Self::ChargedShot => ("kenney/laserLarge", 5),
+            // A placeholder: the rock hits, played slow, make a muffled thump.
+            Self::LauncherShot => ("sonniss/rock_hit", 7),
             Self::ShieldHit => ("sonniss/shield_hit", 1),
             Self::ShieldBreak => ("sonniss/shield_break", 1),
             Self::HullHit => ("kenney/impactMetal", 5),
@@ -193,6 +198,7 @@ impl SoundFile {
             // Denser and longer than Kenney's: as loud a shot as theirs at 0.5.
             Self::Shot => Mix { volume: 0.2, hearing_range: NoiseKind::Shot.hearing_range() },
             Self::ChargedShot => Mix { volume: 0.6, hearing_range: 80.0 },
+            Self::LauncherShot => Mix { volume: 0.9, hearing_range: NoiseKind::Shot.hearing_range() },
             // Hits come in bursts: a burst sits a little under one of shots or hull hits.
             Self::ShieldHit => Mix { volume: 0.25, hearing_range: 40.0 },
             Self::ShieldBreak => Mix { volume: 0.45, hearing_range: NoiseKind::ShieldBreak.hearing_range() },
@@ -538,6 +544,7 @@ fn play_shot(
             let playing = Playing::new(seed).level(0.4 + 0.6 * charge).speed(1.15 - 0.3 * charge as f64 + wobble(seed));
             (SoundFile::ChargedShot, playing)
         }
+        ProjectileKind::Shell => (SoundFile::LauncherShot, Playing::new(seed).speed(0.55 + wobble(seed))),
     };
     sounds.play(file, position.0, playing);
 }

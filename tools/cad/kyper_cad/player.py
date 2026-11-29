@@ -11,9 +11,20 @@ The collider is the convex hull of this outline (`SHIP_HULL` in the sim), and th
 sit where the client draws the thruster flames (`SHIP_THRUSTERS` in
 `kyper_client/src/render.rs`).
 
-The turret is its own model: it turns on the ship's centre, mounted at `TURRET_SEAT`. It
-is built to read from above: a housing that tapers forward and a broad rail-gun shroud in
-team paint (the client uses a light tint of the player's colour there).
+The turret is its own model: it turns on the ship's centre, mounted at `TURRET_SEAT`. There
+is one per weapon, so a rival's gun reads at a glance; all share the mount, the housing
+and the sight, and differ in the barrel, which is in team paint (the client uses a light
+tint of the player's colour there, and makes it glow with the gun's heat or charge):
+
+- the cannon: a broad, slotted shroud,
+- the charge cannon: a long railgun, twin rails with a gap between them, coil blocks
+  along them,
+- the grenade launcher: a thick, short barrel with a wide bore and a drum magazine at
+  the back.
+
+The client spawns shots just past each barrel's end (`muzzle_offset` in
+`kyper_sim/src/weapon.rs`) and lights the barrel's heat glow over its middle
+(`kyper_client/src/gun.rs`).
 """
 
 from build123d import Axis, Box, Compound, Cone, Cylinder, Location, Plane, Polygon, Pos, Sphere, Vector, chamfer, extrude, fillet
@@ -172,8 +183,9 @@ def ship():
     return Compound(children=pieces, label="ship")
 
 
-def turret():
-    """Turns on the ship's centre; its origin is the mount, the barrel along +Y."""
+def _turret_mount(power_unit=True):
+    """The parts every turret shares: base, housing, sight and, unless something else
+    sits there, the power unit at the back."""
     pieces = []
     base = Cylinder(240, 40, align=MIN_Z)
     pieces.append(paint(chamfer(base.faces().sort_by(Axis.Z)[-1].edges(), 10), style.DARK, "turret_base"))
@@ -181,15 +193,75 @@ def turret():
     outline = [(-220, -250), (220, -250), (250, 40), (150, 280), (-150, 280), (-250, 40)]
     housing = _prism(outline, 40, 200)
     pieces.append(paint(chamfer(housing.faces().sort_by(Axis.Z)[-1].edges(), 30), style.HULL, "turret_housing"))
-    # Power unit at the back.
-    pieces.append(paint(Pos(0, -210, 200) * rounded_box(260, 110, 50, 15), style.DARK, "power_unit"))
+    if power_unit:
+        pieces.append(paint(Pos(0, -210, 200) * rounded_box(260, 110, 50, 15), style.DARK, "power_unit"))
+    # Sight on the side of the housing.
+    pieces.append(paint(Pos(-215, 120, 150) * Box(50, 110, 50), style.DARK, "sight"))
+    pieces.append(paint(Pos(-215, 178, 150) * Box(34, 8, 34), style.LENS, "sight_lens"))
+    return pieces
+
+
+def cannon_turret():
+    """Turns on the ship's centre; its origin is the mount, the barrel along +Y."""
+    pieces = _turret_mount()
     # Rail-gun shroud in team paint, slotted on top, with a dark muzzle.
     shroud = Pos(0, 750, 155) * Box(190, 1000, 110)
     pieces.append(paint(chamfer(shroud.edges().filter_by(Axis.Y), 20), style.TEAM, "barrel_shroud"))
     for i in range(6):
         pieces.append(paint(Pos(0, 400 + i * 120, 208) * Box(120, 40, 6, align=MIN_Z), style.DARK, "barrel_slot"))
     pieces.append(paint(Pos(0, 1265, 155) * Box(150, 50, 90), style.DARK, "muzzle"))
-    # Sight on the side of the housing.
-    pieces.append(paint(Pos(-215, 120, 150) * Box(50, 110, 50), style.DARK, "sight"))
-    pieces.append(paint(Pos(-215, 178, 150) * Box(34, 8, 34), style.LENS, "sight_lens"))
-    return Compound(children=pieces, label="turret")
+    return Compound(children=pieces, label="cannon_turret")
+
+
+# The railgun's rails end here (mm forward of the mount).
+RAIL_END = 1800
+
+
+def charge_cannon_turret():
+    """A long railgun: two rails in team paint with a clear gap between them, held by coil
+    blocks along their outsides and a few bridges over the top, from a breech on the
+    housing."""
+    pieces = _turret_mount()
+    breech = Pos(0, 330, 95) * rounded_box(300, 220, 130, 30, top_chamfer=20)
+    pieces.append(paint(breech, style.PANEL, "breech"))
+    for side in (-1, 1):
+        rail = Pos(side * 70, (300 + RAIL_END) / 2, 150) * Box(55, RAIL_END - 300, 80)
+        pieces.append(paint(chamfer(rail.edges().filter_by(Axis.Y), 12), style.TEAM, "rail"))
+        # Coil blocks along the outside, closer together towards the breech.
+        for y in (520, 720, 940, 1180, 1440):
+            coil = Pos(side * 135, y, 105) * rounded_box(70, 110, 95, 12)
+            pieces.append(paint(coil, style.DARK, "coil"))
+        pieces.append(paint(Pos(side * 70, RAIL_END - 20, 150) * Box(75, 40, 95), style.DARK, "rail_tip"))
+    # Bridges over the gap, low enough that it reads as open from above.
+    for y in (620, 1060, 1560):
+        pieces.append(paint(Pos(0, y, 190) * Box(200, 45, 25, align=MIN_Z), style.DARK, "rail_bridge"))
+    return Compound(children=pieces, label="charge_cannon_turret")
+
+
+# The grenade launcher's barrel ends here (mm forward of the mount).
+LAUNCHER_END = 1050
+
+
+def grenade_launcher_turret():
+    """A thick, short barrel in team paint with a wide dark bore and a muzzle ring, fed by
+    a drum magazine on the back of the housing."""
+    pieces = _turret_mount(power_unit=False)
+    axis_z = 240
+    bore = rod((0, LAUNCHER_END - 200, axis_z), (0, LAUNCHER_END + 10, axis_z), 105)
+    barrel = rod((0, 150, axis_z), (0, LAUNCHER_END - 60, axis_z), 140) - bore
+    pieces.append(paint(barrel, style.TEAM, "launcher_barrel"))
+    # Reinforcing bands, and a heavy ring at the muzzle round the wide bore.
+    for y in (380, 640):
+        pieces.append(paint(rod((0, y, axis_z), (0, y + 50, axis_z), 152), style.DARK, "barrel_band"))
+    muzzle = rod((0, LAUNCHER_END - 90, axis_z), (0, LAUNCHER_END, axis_z), 165)
+    pieces.append(paint(muzzle - bore, style.DARK, "muzzle_ring"))
+    pieces.append(paint(rod((0, LAUNCHER_END - 200, axis_z), (0, LAUNCHER_END - 190, axis_z), 105), style.DARK, "bore"))
+    # The barrel's cradle on the housing.
+    pieces.append(paint(Pos(0, 260, 120) * rounded_box(240, 260, 100, 25), style.PANEL, "cradle"))
+    # Drum magazine lying flat on the back of the housing: round from above.
+    drum = Pos(0, -120, 200) * Cylinder(200, 130, align=MIN_Z)
+    pieces.append(paint(chamfer(drum.faces().sort_by(Axis.Z)[-1].edges(), 25), style.PANEL, "drum"))
+    pieces.append(paint(Pos(0, -120, 330) * Cylinder(70, 15, align=MIN_Z), style.DARK, "drum_hub"))
+    pieces.append(paint(Pos(0, -120, 200) * ring(206, 190, 30, z=50), style.DARK, "drum_band"))
+    pieces.append(paint(Pos(0, 40, 250) * Box(90, 160, 70), style.DARK, "feed"))
+    return Compound(children=pieces, label="grenade_launcher_turret")

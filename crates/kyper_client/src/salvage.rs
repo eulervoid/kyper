@@ -12,7 +12,7 @@ use kyper_sim::prelude::*;
 use crate::button_labels::ButtonLabels;
 use crate::lighting::{LightFieldTextures, LitMaterial, StarShadow};
 use crate::models::Models;
-use crate::render::{BEAM_Z, CHARGE_CANNON_COLOR, CRYSTAL_COLOR, LocalSight, REPAIR_KIT_COLOR, SHIELD_CHARGE_COLOR};
+use crate::render::{BEAM_Z, CHARGE_CANNON_COLOR, CRYSTAL_COLOR, GRENADE_LAUNCHER_COLOR, LocalSight, REPAIR_KIT_COLOR, SHIELD_CHARGE_COLOR};
 use crate::input::ControlledShip;
 use crate::roster::InputDevice;
 use crate::ui::{self, UiFont};
@@ -52,6 +52,7 @@ struct SalvageAssets {
     shield_charge: Handle<StandardMaterial>,
     repair_kit: Handle<StandardMaterial>,
     charge_cannon: Handle<StandardMaterial>,
+    grenade_launcher: Handle<StandardMaterial>,
 }
 
 impl FromWorld for SalvageAssets {
@@ -80,6 +81,7 @@ impl FromWorld for SalvageAssets {
             shield_charge: glowing(SHIELD_CHARGE_COLOR, 3.0),
             repair_kit: glowing(REPAIR_KIT_COLOR, 3.0),
             charge_cannon: glowing(CHARGE_CANNON_COLOR, 3.0),
+            grenade_launcher: glowing(GRENADE_LAUNCHER_COLOR, 3.0),
         }
     }
 }
@@ -339,6 +341,7 @@ fn watch_salvage(
                     Pickup::Item(ItemKind::ShieldCharge) => &assets.shield_charge,
                     Pickup::Item(ItemKind::RepairKit) => &assets.repair_kit,
                     Pickup::Weapon(WeaponKind::ChargeCannon | WeaponKind::Cannon) => &assets.charge_cannon,
+                    Pickup::Weapon(WeaponKind::GrenadeLauncher) => &assets.grenade_launcher,
                 };
                 commands.spawn((
                     Name::new("Reeled loot"),

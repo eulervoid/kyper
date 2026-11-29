@@ -3,7 +3,7 @@
     cd tools/cad && uv run python build.py <out_dir> [--render]
 
 Writes `<out_dir>/<config>.glb` per configuration and `<out_dir>/parts/<part>.glb` per
-part. The game's models (player ship and turret, sentry, derelicts, transport) go
+part. The game's models (player ship and its turrets, sentry, derelicts, transport) go
 straight to the client's `assets/models/`. With `--render`, Blender renders previews next
 to the ships and parts, and to `<out_dir>/models/` for the game's models (see
 `render.py`).
@@ -114,7 +114,9 @@ PARTS = {
 # The game's models (`kyper_client/src/models.rs`), not assembled from sockets.
 GAME_MODELS = {
     "ship": player.ship,
-    "ship_turret": player.turret,
+    "cannon_turret": player.cannon_turret,
+    "charge_cannon_turret": player.charge_cannon_turret,
+    "grenade_launcher_turret": player.grenade_launcher_turret,
     "sentry_base": sentry.base,
     "sentry_head": sentry.head,
     "wreck": derelicts.wreck,

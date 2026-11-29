@@ -1,5 +1,5 @@
 //! Models built in CAD (`tools/cad`, written by its `build.py` into `assets/models`): the
-//! player ship and its turret, the sentry, the derelicts and the evac transport.
+//! player ship and its turrets (one per weapon), the sentry, the derelicts and the evac transport.
 //!
 //! Each model is merged into one vertex-coloured body mesh, lit like everything else, a
 //! team-paint mesh the caller colours (the ship's player colour), a mesh per lamp that
@@ -27,8 +27,11 @@ pub fn plugin(app: &mut App) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Model {
     Ship,
-    /// Turns on the ship's centre, mounted `SHIP_TURRET_SEAT` above the plane.
-    ShipTurret,
+    /// The ship's turrets, one per weapon. Each turns on the ship's centre, mounted
+    /// `SHIP_TURRET_SEAT` above the plane.
+    CannonTurret,
+    ChargeCannonTurret,
+    GrenadeLauncherTurret,
     SentryBase,
     /// Turns on the sentry's centre, mounted `SENTRY_HEAD_SEAT` above the plane.
     SentryHead,
@@ -43,9 +46,11 @@ pub const SHIP_TURRET_SEAT: f32 = 0.24;
 pub const SENTRY_HEAD_SEAT: f32 = 0.17;
 
 impl Model {
-    const ALL: [Model; 7] = [
+    const ALL: [Model; 9] = [
         Model::Ship,
-        Model::ShipTurret,
+        Model::CannonTurret,
+        Model::ChargeCannonTurret,
+        Model::GrenadeLauncherTurret,
         Model::SentryBase,
         Model::SentryHead,
         Model::Wreck,
@@ -56,7 +61,9 @@ impl Model {
     fn file_name(self) -> &'static str {
         match self {
             Model::Ship => "ship.glb",
-            Model::ShipTurret => "ship_turret.glb",
+            Model::CannonTurret => "cannon_turret.glb",
+            Model::ChargeCannonTurret => "charge_cannon_turret.glb",
+            Model::GrenadeLauncherTurret => "grenade_launcher_turret.glb",
             Model::SentryBase => "sentry_base.glb",
             Model::SentryHead => "sentry_head.glb",
             Model::Wreck => "wreck.glb",
@@ -70,7 +77,13 @@ impl Model {
     fn star_shadow(self) -> StarShadow {
         match self {
             Model::Wreck | Model::Satellite => StarShadow::SurfaceHeight,
-            Model::Ship | Model::ShipTurret | Model::SentryBase | Model::SentryHead | Model::Transport => StarShadow::Plane,
+            Model::Ship
+            | Model::CannonTurret
+            | Model::ChargeCannonTurret
+            | Model::GrenadeLauncherTurret
+            | Model::SentryBase
+            | Model::SentryHead
+            | Model::Transport => StarShadow::Plane,
         }
     }
 
@@ -81,13 +94,28 @@ impl Model {
         let flash = |period, duration, phase, brightness| Blink::Flash { period, duration, phase, brightness };
         match (self, lamp) {
             (_, Lamp::Glow | Lamp::Lens) => Blink::Steady,
-            (Model::Ship | Model::ShipTurret, Lamp::NavRed) => flash(1.0, 0.12, 0.0, 5.0),
-            (Model::Ship | Model::ShipTurret, Lamp::NavGreen) => flash(1.0, 0.12, 0.5, 5.0),
+            (Model::Ship | Model::CannonTurret | Model::ChargeCannonTurret | Model::GrenadeLauncherTurret, Lamp::NavRed) => {
+                flash(1.0, 0.12, 0.0, 5.0)
+            }
+            (Model::Ship | Model::CannonTurret | Model::ChargeCannonTurret | Model::GrenadeLauncherTurret, Lamp::NavGreen) => {
+                flash(1.0, 0.12, 0.5, 5.0)
+            }
             (Model::SentryBase | Model::SentryHead, Lamp::NavRed | Lamp::NavGreen) => flash(0.8, 0.3, 0.0, 6.0),
             (Model::Transport, Lamp::NavRed) => flash(1.2, 0.18, 0.0, 6.0),
             (Model::Transport, Lamp::NavGreen) => flash(1.2, 0.18, 0.6, 6.0),
             (Model::Wreck, Lamp::NavRed | Lamp::NavGreen) => flash(2.4, 0.5, 0.0, 5.0),
             (Model::Satellite, Lamp::NavRed | Lamp::NavGreen) => flash(1.7, 0.12, 0.3, 3.0),
+        }
+    }
+}
+
+/// The turret that shows a weapon.
+impl From<WeaponKind> for Model {
+    fn from(kind: WeaponKind) -> Self {
+        match kind {
+            WeaponKind::Cannon => Model::CannonTurret,
+            WeaponKind::ChargeCannon => Model::ChargeCannonTurret,
+            WeaponKind::GrenadeLauncher => Model::GrenadeLauncherTurret,
         }
     }
 }
@@ -497,6 +525,18 @@ mod tests {
         let hull_min = SHIP_HULL.iter().fold(Vec2::MAX, |a, &b| a.min(b));
         let hull_max = SHIP_HULL.iter().fold(Vec2::MIN, |a, &b| a.max(b));
         assert_inside(Model::Ship, hull_min, hull_max);
+        // Every turret turns on the same mount, and its barrel ends just short of where its
+        // shots spawn.
+        let configs = (CannonConfig::default(), ChargeCannonConfig::default(), GrenadeLauncherConfig::default());
+        for (kind, muzzle_offset) in [
+            (WeaponKind::Cannon, configs.0.muzzle_offset),
+            (WeaponKind::ChargeCannon, configs.1.muzzle_offset),
+            (WeaponKind::GrenadeLauncher, configs.2.muzzle_offset),
+        ] {
+            let (min, max) = bounds(&load(kind.into()));
+            assert!(min.z.abs() < 0.01 && (min.x + max.x).abs() < 0.05, "{kind:?} sits on the mount: {min} {max}");
+            assert!(max.y < muzzle_offset && max.y > muzzle_offset - 0.4, "{kind:?}'s barrel ends just short of {muzzle_offset}: {max}");
+        }
     }
 
     #[test]
@@ -512,8 +552,12 @@ mod tests {
             assert!(found.contains(&Lamp::NavRed) && !found.contains(&Lamp::NavGreen), "{model:?}: {found:?}");
         }
         assert!(lamps(Model::SentryHead).contains(&Lamp::Lens), "the searchlight");
+        for model in [Model::CannonTurret, Model::ChargeCannonTurret, Model::GrenadeLauncherTurret] {
+            assert!(lamps(model).contains(&Lamp::Lens), "{model:?}'s sight");
+        }
         for model in Model::ALL {
-            let painted = matches!(model, Model::Ship | Model::ShipTurret);
+            let painted =
+                matches!(model, Model::Ship | Model::CannonTurret | Model::ChargeCannonTurret | Model::GrenadeLauncherTurret);
             assert_eq!(load(model).team_paint.is_some(), painted, "{model:?}");
         }
         // Six pods, filling front to back a pair at a time, each strip starting inboard.

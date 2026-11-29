@@ -754,7 +754,7 @@ fn spawn_chip_debris(
 }
 
 /// Small deterministic hash for scattering the shards; decoration needs no sim RNG.
-fn xorshift(seed: u32) -> impl FnMut() -> f32 {
+pub(crate) fn xorshift(seed: u32) -> impl FnMut() -> f32 {
     let mut state = seed.max(1);
     move || {
         state ^= state << 13;

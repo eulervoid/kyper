@@ -501,7 +501,7 @@ fn flash_shield_bar(
     let broken: Vec<Entity> = impacts
         .read()
         .filter_map(|impact| match *impact {
-            ShieldImpact::Break { ship } => Some(ship),
+            ShieldImpact::Break { entity } => Some(entity),
             ShieldImpact::Hit { .. } => None,
         })
         .collect();

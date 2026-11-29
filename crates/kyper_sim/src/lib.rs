@@ -54,7 +54,7 @@ pub mod prelude {
     pub use crate::crystal::{Cargo, CrystalConfig, CrystalDeposit};
     pub use crate::explosion::{Blast, Explosion};
     pub use crate::grappler::{Grappler, GrapplerConfig};
-    pub use crate::health::{DamageFactor, Health, HitZone, HitZones, Shield, ShieldBroken};
+    pub use crate::health::{Health, HitZone, HitZones, Shield, ShieldBroken};
     pub use crate::impact::ImpactConfig;
     pub use crate::weapon::{
         Cannon, CannonConfig, Charge, ChargeCannon, ChargeCannonConfig, GrenadeLauncher, GrenadeLauncherConfig, Heat, HitSurface, Payload, Projectile,

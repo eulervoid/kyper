@@ -21,8 +21,9 @@ impl Health {
     }
 }
 
-/// A ship's shield over its fragile hull ([`Health`]). Takes every hit while it has
-/// charge; the hit that empties it deals no hull damage. Never recharges on its own.
+/// A shield over a fragile hull ([`Health`]), on ships and transports. Takes every hit
+/// while it has charge; the hit that empties it deals no hull damage. Never recharges on
+/// its own.
 #[derive(Component, Reflect, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub struct Shield {
@@ -76,17 +77,6 @@ impl HitZones {
     }
 }
 
-/// Scales the damage an entity takes (armour). Without it, damage applies in full.
-#[derive(Component, Reflect, Clone, Copy, Debug, PartialEq)]
-#[reflect(Component)]
-pub struct DamageFactor(pub f32);
-
-impl Default for DamageFactor {
-    fn default() -> Self {
-        Self(1.0)
-    }
-}
-
 /// Request to damage an entity. `point`/`direction` are world space and describe the hit,
 /// so destruction can react to where and how something was hit.
 #[derive(Message, Clone, Copy, Debug)]
@@ -128,7 +118,6 @@ pub(crate) fn plugin(app: &mut App) {
     app.register_type::<Health>()
         .register_type::<Shield>()
         .register_type::<HitZones>()
-        .register_type::<DamageFactor>()
         .add_message::<Damage>()
         .add_message::<HitZoneDestroyed>()
         .add_message::<ShieldBroken>()
@@ -140,26 +129,20 @@ pub(crate) fn plugin(app: &mut App) {
 /// zone it strikes, if any, otherwise on the hull.
 fn apply_damage(
     mut damage: MessageReader<Damage>,
-    mut health: Query<(
-        &mut Health,
-        Option<&mut Shield>,
-        Option<&DamageFactor>,
-        Option<(&mut HitZones, &Position, &Rotation)>,
-    )>,
+    mut health: Query<(&mut Health, Option<&mut Shield>, Option<(&mut HitZones, &Position, &Rotation)>)>,
     mut shield_broken: MessageWriter<ShieldBroken>,
     mut zone_destroyed: MessageWriter<HitZoneDestroyed>,
     mut destroyed: MessageWriter<Destroyed>,
 ) {
     for hit in damage.read() {
-        let Ok((mut hp, shield, factor, zones)) = health.get_mut(hit.target) else {
+        let Ok((mut hp, shield, zones)) = health.get_mut(hit.target) else {
             continue;
         };
         if hp.current <= 0.0 {
             continue; // already destroyed this tick
         }
-        let amount = hit.amount * factor.map_or(1.0, |factor| factor.0);
         if let Some(mut shield) = shield.filter(|shield| !shield.is_broken()) {
-            shield.charge -= amount;
+            shield.charge -= hit.amount;
             if shield.is_broken() {
                 // The breaking hit doesn't carry over to the hull.
                 shield.charge = 0.0;
@@ -171,7 +154,7 @@ fn apply_damage(
             && let Some(index) = zones.struck(rotation.inverse() * (hit.point - position.0))
         {
             let zone = &mut zones.0[index];
-            zone.health.current -= amount;
+            zone.health.current -= hit.amount;
             if zone.health.current <= 0.0 {
                 zone.health.current = 0.0;
                 zone_destroyed.write(HitZoneDestroyed {
@@ -184,7 +167,7 @@ fn apply_damage(
             }
             continue;
         }
-        hp.current -= amount;
+        hp.current -= hit.amount;
         if hp.current <= 0.0 {
             destroyed.write(Destroyed {
                 entity: hit.target,

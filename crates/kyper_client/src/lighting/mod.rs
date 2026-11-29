@@ -12,8 +12,9 @@
 //!    blast flashes, engines, projectiles) are marched in the plane, each a pool plus a cone
 //!    in its own colour; any occluder blocks them.
 //! 5. Each texel marches towards the view's ship in the plane: where an occluder is in the
-//!    way (and the texel is beyond the ship's sensor radius), the ship can't see there, the
-//!    sim's line-of-sight test. Materials draw those sight shadows as fog.
+//!    way, the ship can't see there, the sim's line-of-sight test. Materials draw those sight
+//!    shadows as fog. The sim's sensor radius is not drawn: the shadows run on through it,
+//!    and what the sensor reveals behind rocks is drawn fogged.
 //!
 //! The result is three textures: `star_light`, `source_light` and `sight`. The field is a square of
 //! texels around the camera, snapped to whole texels. The textures are addressed toroidally (world texel modulo the field size), so materials
@@ -206,8 +207,6 @@ struct LightFieldUniform {
     /// 1: the field's sight shadows are traced from `sight_origin`; 0: no fog (no ship to
     /// see from, or everything revealed).
     sight_from_ship: u32,
-    /// The sim's sensor radius: the ship sees everything this close, through rocks.
-    sensor_radius: f32,
     /// Per light: xy = position, zw = cone direction.
     light_source_poses: [Vec4; MAX_LIGHT_SOURCES],
     /// Per light: x = pool radius, y = cone range, z = cone half angle, w = brightness.
@@ -229,7 +228,6 @@ impl Default for LightFieldUniform {
             light_source_count: 0,
             sight_origin: Vec2::ZERO,
             sight_from_ship: 0,
-            sensor_radius: 0.0,
             light_source_poses: [Vec4::ZERO; MAX_LIGHT_SOURCES],
             light_source_shapes: [Vec4::ZERO; MAX_LIGHT_SOURCES],
             light_source_colors: [Vec4::ZERO; MAX_LIGHT_SOURCES],
@@ -348,7 +346,6 @@ fn update_light_field_frame(
         star_direction: config.star_direction(*tick),
         tan_elevation: config.star_elevation.tan(),
         max_half_height: Occluder::MAX_HEIGHT * 0.5,
-        sensor_radius: config.sensor_radius,
         ..default()
     };
     frame.fields.clear();

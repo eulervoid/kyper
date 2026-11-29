@@ -15,7 +15,6 @@ struct LightFieldUniform {
     sight_origin: vec2<f32>,
     // 1: trace sight shadows from `sight_origin`; 0: everything is in sight.
     sight_from_ship: u32,
-    sensor_radius: f32,
     // xy = position, zw = cone direction.
     light_source_poses: array<vec4<f32>, 48>,
     // x = pool radius, y = cone range, z = cone half angle, w = brightness.
@@ -371,19 +370,18 @@ fn light_sources(point: vec2<f32>) -> vec3<f32> {
 /// grazing a rock steps by half a texel along it. One that runs out counts as in sight.
 const MAX_SIGHT_STEPS: i32 = 384;
 
-/// Whether the view's ship sees `point` (PLAN §7.3): it is within the sensor radius, or no
-/// occluder lies between them (the sim's `blocked_by_occluder`, marched in the plane).
-/// Everything is in sight without a ship to see from.
+/// Whether the view's ship has a line of sight to `point` (PLAN §7.3): no occluder lies
+/// between them (the sim's `blocked_by_occluder`, marched in the plane). The sim's sensor
+/// radius, within which the ship sees through rocks too, is left out: its hard edge cut the
+/// sight shadows off in a ring around the ship. Everything is in sight without a ship to see
+/// from.
 fn in_sight(point: vec2<f32>) -> bool {
     if field.sight_from_ship == 0u {
         return true;
     }
     let offset = field.sight_origin - point;
     let distance = length(offset);
-    if distance <= field.sensor_radius {
-        return true;
-    }
-    return !occluder_between(point, offset / distance, distance, MAX_SIGHT_STEPS);
+    return !occluder_between(point, offset / max(distance, 1e-6), distance, MAX_SIGHT_STEPS);
 }
 
 @compute @workgroup_size(8, 8, 1)

@@ -1,19 +1,21 @@
-//! The thrusters' roar, shaped live from noise.
+//! The thrusters' sound, shaped live from noise: a port of `tools/sound/thruster.scm`.
 //!
-//! Each ship's engine plays stereo white noise into a [`ThrusterNode`], which shapes it by
-//! how hard the ship is thrusting:
+//! Each ship's engine is a [`ThrusterNode`] of its own, which makes noise and shapes it by
+//! how hard the ship is thrusting. Two layers share the range:
 //!
-//! - a resonant low-pass opens from a dull rumble at a touch of thrust to a hissing roar at
-//!   full burn;
-//! - a short feedback comb colours it with a row of resonances, and its delay drifts on slow
-//!   LFOs that differ between the ears, so the resonances sweep and swirl like a jet's and
-//!   the sound spreads across both channels;
-//! - a slow random flutter in the level stands in for an uneven burn.
+//! - the hiss, of gas leaving a tank: white noise through a band high up, loudest at
+//!   light thrust and thinning out as the burn takes over; the more thrust, the lower and
+//!   wider the band;
+//! - the swoosh, of the burn: pink and brown noise under a lowpass that opens
+//!   with the thrust, through a soft comb whose pitch sways slowly and differently in each
+//!   ear, with a rumble under it. It comes in late, so a touch of thrust is all hiss and
+//!   full burn is mostly swoosh.
 //!
-//! The level follows the thrust with a short attack and a longer release, so bursts of
-//! thrust swell and fade instead of clicking on and off.
+//! The thrust is followed by a glide that rises in 150 ms and falls in 180 ms, so bursts
+//! swell and fade instead of clicking on and off. The filters, noise colours, comb and glide
+//! are cordial's, so the game sounds as the patch does.
 
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::{LN_10, PI, TAU};
 
 use bevy::prelude::*;
 use firewheel::{
@@ -38,7 +40,7 @@ impl AudioNode for ThrusterNode {
     fn info(&self, _config: &Self::Configuration) -> Result<AudioNodeInfo, NodeError> {
         Ok(AudioNodeInfo::new()
             .debug_name("thruster")
-            .channel_config(ChannelConfig { num_inputs: ChannelCount::STEREO, num_outputs: ChannelCount::STEREO }))
+            .channel_config(ChannelConfig { num_inputs: ChannelCount::ZERO, num_outputs: ChannelCount::STEREO }))
     }
 
     fn construct_processor(&self, _config: &Self::Configuration, context: ConstructProcessorContext) -> Result<impl AudioNodeProcessor, NodeError> {
@@ -58,14 +60,14 @@ impl AudioNodeProcessor for ThrusterProcessor {
         }
     }
 
-    fn process(&mut self, info: &ProcInfo, ProcBuffers { inputs, outputs }: ProcBuffers, _extra: &mut ProcExtra) -> ProcessStatus {
+    fn process(&mut self, info: &ProcInfo, ProcBuffers { outputs, .. }: ProcBuffers, _extra: &mut ProcExtra) -> ProcessStatus {
         let target = self.params.thrust.clamp(0.0, 1.0);
         if target == 0.0 && self.thruster.is_silent() {
             return ProcessStatus::ClearAllOutputs;
         }
         let (left, right) = outputs.split_at_mut(1);
         for frame in 0..info.frames {
-            let [out_left, out_right] = self.thruster.next([inputs[0][frame], inputs[1][frame]], target);
+            let [out_left, out_right] = self.thruster.next(target);
             left[0][frame] = out_left;
             right[0][frame] = out_right;
         }
@@ -73,155 +75,270 @@ impl AudioNodeProcessor for ThrusterProcessor {
     }
 }
 
-/// Time constants (s) of the level following the thrust.
-const ATTACK: f32 = 0.06;
-const RELEASE: f32 = 0.18;
-/// Below this level the thruster is silent.
-const SILENT_LEVEL: f32 = 1e-4;
+/// Seconds the thrust takes to glide up to a new value, and down to one.
+const RISE: f32 = 0.15;
+const FALL: f32 = 0.18;
 
-/// Low-pass cutoff (Hz) at no thrust and how far it opens at full thrust.
-const CUTOFF_IDLE: f32 = 160.0;
-const CUTOFF_RANGE: f32 = 1100.0;
-const LOWPASS_Q: f32 = 0.7;
-/// RMS level (`-1..1`) the filtered noise is brought to, whatever the cutoff.
-const BODY_LEVEL: f32 = 0.22;
+/// The hiss's band centre (Hz) at no thrust and at full thrust, and its q at each.
+const HISS_CENTRE: (f32, f32) = (4500.0, 2000.0);
+const HISS_Q: (f32, f32) = (1.2, 0.6);
+/// The highpass under the hiss (Hz), and how wide it is kept (0 mono, 1 as it is).
+const HISS_HIGHPASS: f32 = 900.0;
+const HISS_WIDTH: f32 = 0.6;
+const HISS_LEVEL: f32 = 0.8;
 
-/// The comb's first resonance (Hz) at no thrust and how far it rises at full thrust.
-const COMB_PITCH_IDLE: f32 = 95.0;
-const COMB_PITCH_RANGE: f32 = 85.0;
-/// How much of each pass goes round again.
-const COMB_FEEDBACK: f32 = 0.55;
-/// Longest the comb's delay gets (s).
-const COMB_LONGEST: f32 = 0.025;
-/// Each ear's LFOs: (rate in Hz, starting phase in cycles, depth as a share of the delay).
-/// Unrelated rates in the two ears, so the stereo picture keeps changing.
-const EAR_LFOS: [[(f32, f32, f32); 2]; 2] = [[(0.13, 0.0, 0.3), (0.041, 0.2, 0.18)], [(0.19, 0.5, 0.3), (0.029, 0.7, 0.18)]];
+/// The swoosh's lowpass cutoff (Hz) at no thrust and at full thrust, and its q.
+const SWOOSH_CUTOFF: (f32, f32) = (150.0, 1600.0);
+const SWOOSH_Q: f32 = 0.8;
+/// The comb's pitch (Hz) at no thrust and at full thrust, and the seconds it rings for.
+const COMB_PITCH: (f32, f32) = (70.0, 130.0);
+const COMB_DECAY: f32 = 0.06;
+/// How far each ear's LFO sways the comb's pitch, either way.
+const COMB_SWAY: f32 = 0.06;
+/// Each ear's LFO: rate (Hz) and starting phase (cycles).
+const EAR_LFOS: [(f32, f32); 2] = [(0.11, 0.0), (0.07, 0.4)];
+/// The swoosh's mix: the lowpassed noise, and the comb's ringing of it.
+const SWOOSH_DRY: f32 = 0.55;
+const SWOOSH_COMB: f32 = 0.12;
+/// The rumble's lowpass (Hz) and level.
+const RUMBLE_CUTOFF: f32 = 70.0;
+const RUMBLE_LEVEL: f32 = 1.5;
 
-/// The flutter's speed (Hz) and depth (share of the level) at full thrust.
-const FLUTTER_CUTOFF: f32 = 7.0;
-const FLUTTER_DEPTH: f32 = 0.2;
+/// The highpass on the whole sound (Hz), and the level it is softly clamped to.
+const OUTPUT_HIGHPASS: f32 = 30.0;
+const OUTPUT_CEILING: f32 = 0.95;
+
+/// An SVF's q that doesn't resonate.
+const FLAT_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
 /// The DSP of one [`ThrusterNode`], frame by frame.
 struct Thruster {
     rate: f32,
-    attack: f32,
-    release: f32,
-    /// The thrust as the sound follows it.
-    level: f32,
-    flutter: Flutter,
+    thrust: Glide,
+    /// The thrust the moving coefficients were worked out for, and them.
+    tuned: Option<(f32, Tuning)>,
+    hiss_highpass: SvfCoefficients,
+    rumble_lowpass: SvfCoefficients,
+    output_highpass: SvfCoefficients,
+    rumble_noise: BrownNoise,
+    rumble: Svf,
     ears: [Ear; 2],
 }
 
-impl Thruster {
-    fn new(rate: f32) -> Self {
-        let longest = (COMB_LONGEST * rate) as usize + 2;
+/// The coefficients that move with the thrust.
+#[derive(Clone, Copy)]
+struct Tuning {
+    hiss_band: SvfCoefficients,
+    hiss_gain: f32,
+    swoosh_lowpass: SvfCoefficients,
+    swoosh_gain: f32,
+    comb_pitch: f32,
+}
+
+impl Tuning {
+    fn new(thrust: f32, rate: f32) -> Self {
         Self {
-            rate,
-            attack: one_pole(1.0 / ATTACK, rate),
-            release: one_pole(1.0 / RELEASE, rate),
-            level: 0.0,
-            flutter: Flutter::new(rate),
-            ears: EAR_LFOS.map(|lfos| Ear { lowpass: Svf::default(), comb: Comb::new(longest), lfos: lfos.map(Lfo::new) }),
+            hiss_band: SvfCoefficients::new(
+                SvfMode::Band,
+                exponential(thrust, HISS_CENTRE),
+                linear(thrust, HISS_Q),
+                rate,
+            ),
+            // Loudest around a third of the way up, still there at full burn.
+            hiss_gain: HISS_LEVEL * thrust.powf(0.6) * (1.0 - 0.85 * thrust),
+            swoosh_lowpass: SvfCoefficients::new(SvfMode::Low, exponential(thrust, SWOOSH_CUTOFF), SWOOSH_Q, rate),
+            // Comes in late: hardly any at a touch of thrust.
+            swoosh_gain: thrust.powf(1.7),
+            comb_pitch: linear(thrust, COMB_PITCH),
         }
-    }
-
-    fn is_silent(&self) -> bool {
-        self.level < SILENT_LEVEL
-    }
-
-    fn next(&mut self, input: [f32; 2], target: f32) -> [f32; 2] {
-        let follow = if target > self.level { self.attack } else { self.release };
-        self.level += (target - self.level) * follow;
-        let thrust = self.level;
-
-        let cutoff = CUTOFF_IDLE + CUTOFF_RANGE * thrust * thrust;
-        let lowpass = SvfCoefficients::lowpass(cutoff, LOWPASS_Q, self.rate);
-        let makeup = BODY_LEVEL / lowpassed_noise_rms(cutoff, self.rate);
-        let comb_period = self.rate / (COMB_PITCH_IDLE + COMB_PITCH_RANGE * thrust);
-        let flutter = 1.0 + FLUTTER_DEPTH * thrust * self.flutter.next();
-        let gain = thrust * flutter.max(0.0);
-
-        let mut output = [0.0; 2];
-        for (ear, (output, input)) in self.ears.iter_mut().zip(output.iter_mut().zip(input)) {
-            let body = makeup * ear.lowpass.tick(&lowpass, input);
-            let swing: f32 = ear.lfos.iter_mut().map(|lfo| lfo.next(self.rate)).sum();
-            let resonant = ear.comb.tick(body, comb_period * (1.0 + swing));
-            // Half dry, half through the comb (normalized so its peaks stay at unity).
-            let mixed = 0.5 * body + 0.5 * (1.0 - COMB_FEEDBACK) * resonant;
-            *output = (gain * mixed).tanh();
-        }
-        output
     }
 }
 
 /// What a thruster does for one ear.
 struct Ear {
-    lowpass: Svf,
+    white: WhiteNoise,
+    hiss_band: Svf,
+    hiss_highpass: Svf,
+    pink: PinkNoise,
+    brown: BrownNoise,
+    swoosh_lowpass: Svf,
     comb: Comb,
-    lfos: [Lfo; 2],
+    lfo: Lfo,
+    output_highpass: Svf,
 }
 
-/// A sine LFO: `next` returns its value scaled by its depth.
+impl Thruster {
+    fn new(rate: f32) -> Self {
+        let seeds = [[0xe161_7e01, 0x9b1c_0a01, 0x3e5d_0b02], [0x5e7e_0e02, 0x71f2_0c03, 0x0d4a_0d04]];
+        let ears = std::array::from_fn(|ear| {
+            let [white, pink, brown] = seeds[ear];
+            Ear {
+                white: WhiteNoise(white),
+                hiss_band: Svf::default(),
+                hiss_highpass: Svf::default(),
+                pink: PinkNoise::new(pink),
+                brown: BrownNoise::new(brown, rate),
+                swoosh_lowpass: Svf::default(),
+                comb: Comb::new(rate),
+                lfo: Lfo::new(EAR_LFOS[ear], rate),
+                output_highpass: Svf::default(),
+            }
+        });
+        Self {
+            rate,
+            thrust: Glide::Still(0.0),
+            tuned: None,
+            hiss_highpass: SvfCoefficients::new(SvfMode::High, HISS_HIGHPASS, FLAT_Q, rate),
+            rumble_lowpass: SvfCoefficients::new(SvfMode::Low, RUMBLE_CUTOFF, FLAT_Q, rate),
+            output_highpass: SvfCoefficients::new(SvfMode::High, OUTPUT_HIGHPASS, FLAT_Q, rate),
+            rumble_noise: BrownNoise::new(0x5a7e_0e05, rate),
+            rumble: Svf::default(),
+            ears,
+        }
+    }
+
+    fn is_silent(&self) -> bool {
+        matches!(self.thrust, Glide::Still(thrust) if thrust == 0.0)
+    }
+
+    fn next(&mut self, target: f32) -> [f32; 2] {
+        let thrust = self.thrust.step(target, 1.0 / self.rate);
+        let tuning = match self.tuned {
+            Some((tuned, tuning)) if tuned == thrust => tuning,
+            _ => self.tuned.insert((thrust, Tuning::new(thrust, self.rate))).1,
+        };
+
+        let rumble = RUMBLE_LEVEL * self.rumble.tick(&self.rumble_lowpass, self.rumble_noise.next());
+
+        let mut hiss = [0.0; 2];
+        let mut swoosh = [0.0; 2];
+        for (ear, (hiss, swoosh)) in self.ears.iter_mut().zip(hiss.iter_mut().zip(swoosh.iter_mut())) {
+            let gas = ear.white.next();
+            *hiss = ear.hiss_highpass.tick(&self.hiss_highpass, ear.hiss_band.tick(&tuning.hiss_band, gas));
+
+            let body = ear.pink.next() + ear.brown.next();
+            let lowpassed = ear.swoosh_lowpass.tick(&tuning.swoosh_lowpass, body);
+            let sway = COMB_SWAY * ear.lfo.next();
+            let ringing = ear.comb.tick(lowpassed, tuning.comb_pitch * (1.0 + sway));
+            *swoosh = SWOOSH_DRY * lowpassed + SWOOSH_COMB * ringing + rumble;
+        }
+
+        // Narrow the hiss: keep its middle, scale its side.
+        let middle = 0.5 * (hiss[0] + hiss[1]);
+        let side = 0.5 * HISS_WIDTH * (hiss[0] - hiss[1]);
+        let hiss = [middle + side, middle - side];
+
+        let mut output = [0.0; 2];
+        for (ear, (output, (hiss, swoosh))) in self.ears.iter_mut().zip(output.iter_mut().zip(hiss.into_iter().zip(swoosh))) {
+            let mixed = tuning.hiss_gain * hiss + tuning.swoosh_gain * swoosh;
+            let highpassed = ear.output_highpass.tick(&self.output_highpass, mixed);
+            *output = OUTPUT_CEILING * (highpassed / OUTPUT_CEILING).tanh();
+        }
+        output
+    }
+}
+
+/// `lo` to `hi` as `share` goes from 0 to 1.
+fn linear(share: f32, (lo, hi): (f32, f32)) -> f32 {
+    lo + (hi - lo) * share
+}
+
+/// `lo` to `hi` as `share` goes from 0 to 1, by the same ratio for each step, as pitch moves.
+fn exponential(share: f32, (lo, hi): (f32, f32)) -> f32 {
+    lo * (hi / lo).powf(share)
+}
+
+/// How far a glide bends: it starts fast and slows into its target, as far as a fall of 60 dB.
+const BEND: f32 = LN_10 * 3.0;
+
+/// A value that glides to each new target, from where it is, in [`RISE`] or [`FALL`]
+/// seconds, starting fast and slowing into it (cordial's `smooth` with a curve of 1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Glide {
+    Still(f32),
+    Moving { from: f32, to: f32, elapsed: f32, time: f32 },
+}
+
+impl Glide {
+    fn value(self) -> f32 {
+        match self {
+            Glide::Still(value) => value,
+            Glide::Moving { from, to, elapsed, time } => from + (to - from) * ((-BEND * elapsed / time).exp_m1() / (-BEND).exp_m1()),
+        }
+    }
+
+    fn target(self) -> f32 {
+        match self {
+            Glide::Still(value) | Glide::Moving { to: value, .. } => value,
+        }
+    }
+
+    /// Where it is `seconds` later, gliding to `target`.
+    fn step(&mut self, target: f32, seconds: f32) -> f32 {
+        if target != self.target() {
+            let from = self.value();
+            *self = if target == from {
+                Glide::Still(target)
+            } else {
+                Glide::Moving { from, to: target, elapsed: 0.0, time: if target > from { RISE } else { FALL } }
+            };
+        }
+        if let Glide::Moving { to, elapsed, time, .. } = self {
+            *elapsed += seconds;
+            if *elapsed >= *time {
+                *self = Glide::Still(*to);
+            }
+        }
+        self.value()
+    }
+}
+
+/// A sine LFO around 0, from -1 to 1, rising from its starting phase.
 struct Lfo {
-    rate: f32,
+    step: f32,
     phase: f32,
-    depth: f32,
 }
 
 impl Lfo {
-    fn new((rate, phase, depth): (f32, f32, f32)) -> Self {
-        Self { rate, phase, depth }
+    fn new((hertz, phase): (f32, f32), rate: f32) -> Self {
+        Self { step: hertz / rate, phase }
     }
 
-    fn next(&mut self, sample_rate: f32) -> f32 {
-        self.phase = (self.phase + self.rate / sample_rate).fract();
-        self.depth * (TAU * self.phase).sin()
+    fn next(&mut self) -> f32 {
+        let value = (TAU * self.phase).sin();
+        self.phase = (self.phase + self.step).fract();
+        value
     }
 }
 
-/// A feedback comb: `y[n] = x[n] + g·y[n - period]`, read between frames linearly.
+/// The comb's lowest pitch (Hz), which sets how long its line is.
+const COMB_LOWEST: f32 = 20.0;
+
+/// A feedback comb ringing at `pitch` and its harmonics, falling 60 dB in [`COMB_DECAY`]:
+/// `y[n] = x[n] + g·y[n - rate/pitch]`, read between frames linearly.
 struct Comb {
+    rate: f32,
     line: Vec<f32>,
     write: usize,
 }
 
 impl Comb {
-    fn new(length: usize) -> Self {
-        Self { line: vec![0.0; length], write: 0 }
+    fn new(rate: f32) -> Self {
+        Self { rate, line: vec![0.0; (rate / COMB_LOWEST) as usize + 2], write: 0 }
     }
 
-    fn tick(&mut self, input: f32, period: f32) -> f32 {
+    fn tick(&mut self, input: f32, pitch: f32) -> f32 {
         let length = self.line.len();
-        let period = period.clamp(1.0, (length - 2) as f32);
+        let period = (self.rate / pitch).clamp(3.0, (length - 2) as f32);
+        let feedback = 10f32.powf(-3.0 / (pitch * COMB_DECAY));
         let back = period.floor() as usize;
         let between = period - back as f32;
         let newer = self.line[(self.write + length - back) % length];
         let older = self.line[(self.write + length - back - 1) % length];
-        let output = input + COMB_FEEDBACK * (newer + (older - newer) * between);
+        let output = input + feedback * (newer + (older - newer) * between);
         self.line[self.write] = output;
         self.write = (self.write + 1) % length;
         output
-    }
-}
-
-/// Slow random wobble, about unit RMS: white noise through a one-pole low-pass.
-struct Flutter {
-    noise: WhiteNoise,
-    state: f32,
-    coefficient: f32,
-    scale: f32,
-}
-
-impl Flutter {
-    fn new(rate: f32) -> Self {
-        // A one-pole low-pass passes white noise at `sqrt(π·fc / rate)` of its RMS.
-        let scale = 1.0 / (WHITE_NOISE_RMS * (PI * FLUTTER_CUTOFF / rate).sqrt());
-        Self { noise: WhiteNoise(0x7a11_f1a3), state: 0.0, coefficient: one_pole(FLUTTER_CUTOFF, rate), scale }
-    }
-
-    fn next(&mut self) -> f32 {
-        self.state += (self.noise.next() - self.state) * self.coefficient;
-        self.state * self.scale
     }
 }
 
@@ -237,18 +354,60 @@ impl WhiteNoise {
     }
 }
 
-/// RMS of white noise uniform in `-1..1`.
-const WHITE_NOISE_RMS: f32 = 0.577;
-
-/// RMS of uniform white noise through a 2-pole low-pass at `cutoff`: its noise bandwidth is
-/// about `π/2·cutoff`.
-fn lowpassed_noise_rms(cutoff: f32, rate: f32) -> f32 {
-    WHITE_NOISE_RMS * (PI * cutoff / rate).sqrt()
+/// Pink noise, -3 dB an octave: Paul Kellet's filter of white noise, scaled as cordial does.
+struct PinkNoise {
+    white: WhiteNoise,
+    poles: [f32; 7],
 }
 
-/// The share of the way a one-pole smoother moves per frame at `cutoff` (Hz).
-fn one_pole(cutoff: f32, rate: f32) -> f32 {
-    1.0 - (-TAU * cutoff / rate).exp()
+impl PinkNoise {
+    fn new(seed: u32) -> Self {
+        Self { white: WhiteNoise(seed), poles: [0.0; 7] }
+    }
+
+    fn next(&mut self) -> f32 {
+        let white = self.white.next();
+        let poles = &mut self.poles;
+        poles[0] = 0.99886 * poles[0] + white * 0.0555179;
+        poles[1] = 0.99332 * poles[1] + white * 0.0750759;
+        poles[2] = 0.96900 * poles[2] + white * 0.153_852;
+        poles[3] = 0.86650 * poles[3] + white * 0.3104856;
+        poles[4] = 0.55000 * poles[4] + white * 0.5329522;
+        poles[5] = -0.7616 * poles[5] - white * 0.0168980;
+        let pink = poles.iter().sum::<f32>() + white * 0.5362;
+        poles[6] = white * 0.115926;
+        (pink * 0.11).clamp(-1.0, 1.0)
+    }
+}
+
+/// Brown noise, -6 dB an octave: white noise through a leaky integrator, leaking below
+/// 10 Hz, scaled as cordial does.
+struct BrownNoise {
+    white: WhiteNoise,
+    state: f32,
+    leak: f32,
+    feed: f32,
+}
+
+impl BrownNoise {
+    fn new(seed: u32, rate: f32) -> Self {
+        let leak = (-TAU * 10.0 / rate).exp();
+        Self { white: WhiteNoise(seed), state: 0.0, leak, feed: 0.25 * (3.0 * (1.0 - leak * leak)).sqrt() }
+    }
+
+    fn next(&mut self) -> f32 {
+        self.state = (self.leak * self.state + self.feed * self.white.next()).clamp(-1.0, 1.0);
+        self.state
+    }
+}
+
+/// What an SVF puts out.
+#[derive(Clone, Copy)]
+enum SvfMode {
+    Low,
+    High,
+    /// 0 dB at the centre.
+    Band,
 }
 
 /// A state-variable filter (Simper's trapezoidal design), stable while its cutoff moves.
@@ -258,31 +417,39 @@ struct Svf {
     ic2: f32,
 }
 
+#[derive(Clone, Copy)]
 struct SvfCoefficients {
     a1: f32,
     a2: f32,
     a3: f32,
+    /// How much of the input, the band and the low go out.
+    mix: [f32; 3],
 }
 
 impl SvfCoefficients {
-    fn lowpass(cutoff: f32, q: f32, rate: f32) -> Self {
-        let g = (PI * cutoff.min(0.45 * rate) / rate).tan();
+    fn new(mode: SvfMode, cutoff: f32, q: f32, rate: f32) -> Self {
+        let g = (PI * cutoff.clamp(1.0, 0.49 * rate) / rate).tan();
         let k = 1.0 / q;
         let a1 = 1.0 / (1.0 + g * (g + k));
         let a2 = g * a1;
-        Self { a1, a2, a3: g * a2 }
+        let mix = match mode {
+            SvfMode::Low => [0.0, 0.0, 1.0],
+            SvfMode::High => [1.0, -k, -1.0],
+            SvfMode::Band => [0.0, k, 0.0],
+        };
+        Self { a1, a2, a3: g * a2, mix }
     }
 }
 
 impl Svf {
     fn tick(&mut self, coefficients: &SvfCoefficients, input: f32) -> f32 {
-        let SvfCoefficients { a1, a2, a3 } = *coefficients;
+        let SvfCoefficients { a1, a2, a3, mix } = *coefficients;
         let v3 = input - self.ic2;
         let v1 = a1 * self.ic1 + a2 * v3;
         let v2 = self.ic2 + a2 * self.ic1 + a3 * v3;
         self.ic1 = 2.0 * v1 - self.ic1;
         self.ic2 = 2.0 * v2 - self.ic2;
-        v2
+        mix[0] * input + mix[1] * v1 + mix[2] * v2
     }
 }
 
@@ -292,16 +459,13 @@ mod tests {
 
     const RATE: f32 = 48_000.0;
 
-    /// Renders `seconds` of the thruster at a steady `thrust` from white noise, after half
-    /// a second to settle.
+    /// Renders `seconds` of the thruster at a steady `thrust`, after half a second to settle.
     fn render(thrust: f32, seconds: f32) -> Vec<[f32; 2]> {
         let mut thruster = Thruster::new(RATE);
-        let mut noise = [WhiteNoise(0x1234_5678), WhiteNoise(0x0bad_cafe)];
-        let mut white = || noise.each_mut().map(WhiteNoise::next);
         for _ in 0..(RATE * 0.5) as usize {
-            thruster.next(white(), thrust);
+            thruster.next(thrust);
         }
-        (0..(RATE * seconds) as usize).map(|_| thruster.next(white(), thrust)).collect()
+        (0..(RATE * seconds) as usize).map(|_| thruster.next(thrust)).collect()
     }
 
     fn rms(samples: impl Iterator<Item = f32>) -> f32 {
@@ -329,11 +493,23 @@ mod tests {
     fn falls_silent_without_thrust() {
         let mut thruster = Thruster::new(RATE);
         for _ in 0..RATE as usize {
-            thruster.next([0.5, -0.5], 1.0);
+            thruster.next(1.0);
         }
-        for _ in 0..(RATE * 3.0) as usize {
-            thruster.next([0.5, -0.5], 0.0);
+        for _ in 0..(RATE * FALL) as usize + 2 {
+            thruster.next(0.0);
         }
         assert!(thruster.is_silent());
+    }
+
+    #[test]
+    fn glides_up_in_the_rise_time() {
+        let mut glide = Glide::Still(0.0);
+        let step = 1.0 / RATE;
+        let early = (0..(RATE * RISE * 0.1) as usize).map(|_| glide.step(1.0, step)).last().unwrap();
+        assert!(early > 0.4 && early < 0.6, "{early}");
+        for _ in 0..(RATE * RISE) as usize {
+            glide.step(1.0, step);
+        }
+        assert_eq!(glide, Glide::Still(1.0));
     }
 }

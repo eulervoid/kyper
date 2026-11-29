@@ -1,0 +1,9 @@
+Cut from the free Sonniss #GameAudioGDC bundles (2016-2019), https://sonniss.com/gameaudiogdc
+License: https://sonniss.com/gdc-bundle-license/ - royalty free, no attribution required, use in
+games allowed; the sounds must not be redistributed as sound effects on their own.
+
+explosion_000          Bluezone Corporation - War Zone (Designed Explosions): beep-mine-explosion-002, without the beep
+mine_armed_000         BlueZone - Sci-Fi Interface Sound Effects: interface_beep_029
+rock_hit_000..006      Mechanical Wave - Rock, Brick and Dirt - Part 02: Multiple Rock Hit Dirt_RBDII 07, one hit each
+scavenger_spots_000    CK_Sensors-13
+shield_break_000       Glitchedtones - Impact: Impact - Dark Bass 05

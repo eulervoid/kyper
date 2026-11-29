@@ -387,10 +387,10 @@ fn draw_light_test_around(
             if intersections.iter().any(|entity| occluders.contains(*entity)) {
                 continue;
             }
-            let lit = !in_star_shadow(spatial, occluders, config, star, point, Entity::PLACEHOLDER)
+            let no_filter = SpatialQueryFilter::default();
+            let lit = !in_star_shadow(spatial, occluders, config, star, point, &no_filter)
                 || lights.iter().any(|(origin, light)| {
-                    light.covers(*origin, point)
-                        && !blocked_by_occluder(spatial, occluders, *origin, point, Entity::PLACEHOLDER)
+                    light.covers(*origin, point) && !blocked_by_occluder(spatial, occluders, *origin, point, &no_filter)
                 });
             if !lit {
                 let mark = point.extend(0.45);
@@ -398,8 +398,10 @@ fn draw_light_test_around(
             }
             // `update_sight`'s line-of-sight test, from the observer to the target.
             let out_of_sight = sight_origin.is_some_and(|origin| {
-                origin.distance(point) > config.sensor_radius
-                    && blocked_by_occluder(spatial, occluders, origin, point, Entity::PLACEHOLDER)
+                let distance = origin.distance(point);
+                distance > config.sensor_radius
+                    && (distance > config.ship_sight_range
+                        || blocked_by_occluder(spatial, occluders, origin, point, &no_filter))
             });
             if out_of_sight {
                 let mark = point.extend(0.45);

@@ -57,6 +57,11 @@ const DEEPEST: f32 = 2.4;
 const STAR_PENUMBRA: f32 = 0.03;
 /// Occluder tops are lit from just above, so an occluder never shadows its own top.
 const TOP_OFFSET: f32 = 0.01;
+/// Star and light-source rays. Few marches come near it (a default field at 1280² and
+/// `star_elevation` 0.12: star rays take 14–20 steps on average, 0.5–3 % more than 96, under
+/// 0.02 % reach 192), so it doesn't bound the cost: 96 timed the same. The long ones graze
+/// along a rock edge at half-texel steps, and cutting them flips hard shadow texels (dozens
+/// to over a hundred a frame at 96, still some at 128), so the shadow would leave the sim's.
 const MAX_MARCH_STEPS: i32 = 192;
 
 fn in_field(texel: vec2<i32>, size: vec2<u32>) -> bool {

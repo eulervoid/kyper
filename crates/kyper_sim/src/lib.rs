@@ -57,7 +57,7 @@ pub mod prelude {
     pub use crate::health::{DamageFactor, Health, Shield, ShieldBroken};
     pub use crate::impact::ImpactConfig;
     pub use crate::weapon::{
-        Cannon, Charge, ChargeCannon, ChargeCannonConfig, Heat, Projectile, ProjectileKind, Weapon, WeaponConfig, WeaponKind, Weapons,
+        Cannon, Charge, ChargeCannon, ChargeCannonConfig, Heat, HitSurface, Projectile, ProjectileHit, ProjectileKind, Weapon, WeaponConfig, WeaponKind, Weapons,
     };
     pub use crate::input::ShipInput;
     pub use crate::item::{Inventory, ItemConfig, ItemKind, ItemUse};

@@ -44,7 +44,8 @@ impl Plugin for NetServerPlugin {
         .add_observer(replicate_predicted::<Nest>)
         .add_observer(replicate_predicted::<Derelict>)
         .add_observer(replicate_explosion)
-        .add_observer(replicate_warp_out);
+        .add_observer(replicate_warp_out)
+        .add_observer(replicate_projectile_hit);
         // After the lightyear plugins, which add the link plugins it builds on.
         if let ServerTransport::Iroh = transport {
             app.add_plugins(IrohTransportPlugin { network: IrohNetwork::Internet });
@@ -134,5 +135,10 @@ fn replicate_explosion(trigger: On<Add<Explosion>>, mut commands: Commands) {
 
 /// Transports warp out on the server; clients only show the flash.
 fn replicate_warp_out(trigger: On<Add<WarpOut>>, mut commands: Commands) {
+    commands.entity(trigger.entity).insert(Replicate::to_clients(NetworkTarget::All));
+}
+
+/// Shots land on the server; clients only show the hit.
+fn replicate_projectile_hit(trigger: On<Add<ProjectileHit>>, mut commands: Commands) {
     commands.entity(trigger.entity).insert(Replicate::to_clients(NetworkTarget::All));
 }

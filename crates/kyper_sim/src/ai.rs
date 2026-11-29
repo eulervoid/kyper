@@ -2,8 +2,9 @@
 //! about enemy ships that are in their [`Sight`] (PLAN §7.3).
 //!
 //! Each pilot re-evaluates its goal every few ticks, by priority: shoot down a seeker
-//! hunting it, fight a visible enemy, search where it lost the enemy it fought, evacuate with a full-ish hold (call a transport, then
-//! dock with it), collect nearby pickups, salvage a nearby hatch, mine a rock, wander.
+//! hunting it, fight a visible enemy, search where it lost the enemy it fought or where it
+//! heard something it can't see (PLAN §7.5), evacuate with a full-ish hold (call a
+//! transport, then dock with it), collect nearby pickups, salvage a nearby hatch, mine a rock, wander.
 //!
 //! Whatever the goal, pilots steer around rocks and clear of the mines they see, use a
 //! shield charge as soon as the shield breaks and a repair kit once the hull is low.
@@ -24,6 +25,7 @@ use crate::input::ShipInput;
 use crate::light::{LightConfig, Sight};
 use crate::match_loop::MatchSettings;
 use crate::mine::{Mine, MineConfig};
+use crate::noise::Noises;
 use crate::rng::SimRng;
 use crate::salvage::{Derelict, SalvageConfig, SpotState, sealed_spot_in_range};
 use crate::seeker::Seeker;
@@ -130,8 +132,9 @@ pub enum AiGoal {
     ShootSeeker { seeker: Entity },
     /// Fight `enemy`, holding fire until `fire_from_tick` (the pilot's reaction time).
     Engage { enemy: Entity, fire_from_tick: u64 },
-    /// Lost sight of the enemy it fought: fly to `point`, where it expects the enemy, with
-    /// the lights on and the headlight sweeping, until `until_tick`.
+    /// Lost sight of the enemy it fought, or heard a noise it can't see the source of: fly
+    /// to `point`, where it expects the enemy or heard the noise, with the lights on and
+    /// the headlight sweeping, until `until_tick`.
     Search { point: Vec2, until_tick: u64 },
     /// Hold the beacon until a transport is on its way.
     CallTransport,
@@ -200,6 +203,7 @@ fn choose_goals(
     tick: Res<SimTick>,
     config: Res<AiConfig>,
     light_config: Res<LightConfig>,
+    noises: Res<Noises>,
     arena: Res<ArenaConfig>,
     mut rng: ResMut<SimRng>,
     item_config: Res<ItemConfig>,
@@ -239,13 +243,20 @@ fn choose_goals(
                 .filter_map(|&e| ships.get(e).ok().map(|p| (e, p.0))),
         )
         .filter(|(_, distance)| *distance <= config.engage_range);
-        // Look for the enemy we fought where we lost it, then keep at it for a while.
+        // Look for the enemy we fought where we lost it, otherwise where we heard something
+        // we can't see since we last thought, then keep at it for a while.
+        let heard = noises
+            .heard(ship, here, sight, tick.0.saturating_sub(config.think_interval_ticks as u64)..tick.0)
+            .map(|noise| AiGoal::Search { point: noise.position, until_tick: tick.0 + config.search_ticks as u64 });
         let search = match pilot.goal {
-            AiGoal::Engage { enemy, .. } => sight.lost_contact(enemy).map(|contact| AiGoal::Search {
-                point: contact.search_point(&light_config),
-                until_tick: tick.0 + config.search_ticks as u64,
-            }),
-            AiGoal::Search { until_tick, .. } if tick.0 < until_tick => Some(pilot.goal),
+            AiGoal::Engage { enemy, .. } => sight
+                .lost_contact(enemy)
+                .map(|contact| AiGoal::Search {
+                    point: contact.search_point(&light_config),
+                    until_tick: tick.0 + config.search_ticks as u64,
+                })
+                .or(heard),
+            AiGoal::Search { until_tick, .. } if tick.0 < until_tick => heard.or(Some(pilot.goal)),
             AiGoal::Idle
             | AiGoal::ShootSeeker { .. }
             | AiGoal::Search { .. }
@@ -254,7 +265,7 @@ fn choose_goals(
             | AiGoal::Collect { .. }
             | AiGoal::Salvage { .. }
             | AiGoal::Mine { .. }
-            | AiGoal::Wander { .. } => None,
+            | AiGoal::Wander { .. } => heard,
         };
         let fill = cargo.units as f32 / cargo.capacity.max(1) as f32;
         // One transport per ship: meet ours if it is coming, otherwise call one. After a

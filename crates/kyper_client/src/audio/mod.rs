@@ -1,4 +1,6 @@
-//! Proximity sound (PLAN §7.5). Presentation only.
+//! Proximity sound (PLAN §7.5). Presentation only: it plays from the client's own state.
+//! The sim's [`Noises`] are for the AI, but share the hearing ranges, so bots hear what
+//! players hear.
 //!
 //! Every sound plays where it happens and is heard from the nearest local ship (each
 //! local ship carries a listener; `bevy_seedling` mixes each sound against the closest
@@ -87,8 +89,8 @@ impl LoopSound {
 
     fn mix(self) -> Mix {
         match self {
-            Self::Engine => Mix { volume: 0.15, hearing_range: 40.0 },
-            Self::TractorBeam => Mix { volume: 0.35, hearing_range: 30.0 },
+            Self::Engine => Mix { volume: 0.15, hearing_range: NoiseKind::Engine.hearing_range() },
+            Self::TractorBeam => Mix { volume: 0.35, hearing_range: NoiseKind::TractorBeam.hearing_range() },
             Self::SeekerWhine => Mix { volume: 0.4, hearing_range: 35.0 },
         }
     }
@@ -104,7 +106,7 @@ impl LoopSound {
 }
 
 /// A cannon shot: one of [`SoundFiles::shots`].
-const SHOT_MIX: Mix = Mix { volume: 0.5, hearing_range: 60.0 };
+const SHOT_MIX: Mix = Mix { volume: 0.5, hearing_range: NoiseKind::Shot.hearing_range() };
 
 /// A synthesized sound played once where something happens.
 #[derive(Clone, Copy, Debug)]
@@ -119,9 +121,9 @@ impl OneShotSound {
 
     fn mix(self) -> Mix {
         match self {
-            Self::Explosion => Mix { volume: 1.0, hearing_range: 120.0 },
+            Self::Explosion => Mix { volume: 1.0, hearing_range: NoiseKind::Explosion.hearing_range() },
             Self::ShieldHit => Mix { volume: 0.5, hearing_range: 40.0 },
-            Self::ShieldBreak => Mix { volume: 0.7, hearing_range: 50.0 },
+            Self::ShieldBreak => Mix { volume: 0.7, hearing_range: NoiseKind::ShieldBreak.hearing_range() },
         }
     }
 

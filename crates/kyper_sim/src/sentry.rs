@@ -7,7 +7,8 @@
 //! it locks on: the searchlight follows the ship, and after a short delay it fires,
 //! leading the target, with the ships' projectiles. When it loses sight of the ship, it
 //! sweeps a narrow arc around where it expects the ship for a while, then resumes its
-//! sweep.
+//! sweep. It does the same towards a noise in its field of fire whose source it can't see
+//! (PLAN §7.5).
 //!
 //! It goes dead when it is shot down, when its rock breaks or when the weld snaps (the
 //! beam pulls it off). Towing the rock moves it along, and it keeps firing, so players can
@@ -25,6 +26,7 @@ use crate::crystal::CrystalDeposit;
 use crate::health::{Destroyed, Health};
 use crate::light::{LightConfig, LightSource, Observable, Sight};
 use crate::match_loop::MatchState;
+use crate::noise::Noises;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive};
 use crate::weapon::{WeaponConfig, spawn_projectile};
@@ -267,16 +269,18 @@ fn aim_direction(rotation: &Rotation, aim: f32) -> Vec2 {
 }
 
 /// Sentries keep a target they still see in range and in their field of fire, otherwise
-/// lock onto the nearest such ship. One that sees none searches where it lost its target.
-/// Reads last tick's `Sight`. Authoritative; clients get the choice through replication.
+/// lock onto the nearest such ship. One that sees none searches where it lost its target,
+/// or where it hears a noise in its field of fire that it can't see the source of (PLAN
+/// §7.5). Reads last tick's `Sight`. Authoritative; clients get the choice through replication.
 fn choose_targets(
     tick: Res<SimTick>,
     config: Res<SentryConfig>,
     light_config: Res<LightConfig>,
-    mut sentries: Query<(&mut Sentry, &Position, &Rotation, &Sight)>,
+    noises: Res<Noises>,
+    mut sentries: Query<(Entity, &mut Sentry, &Position, &Rotation, &Sight)>,
     ships: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
 ) {
-    for (mut sentry, position, rotation, sight) in &mut sentries {
+    for (entity, mut sentry, position, rotation, sight) in &mut sentries {
         let Sentry::Active { mount, aim, mode } = *sentry else { continue };
         let distance_if_in_reach = |ship: Entity| {
             let offset = ships.get(ship).ok()?.0 - position.0;
@@ -295,6 +299,15 @@ fn choose_targets(
             .iter()
             .filter_map(|&ship| Some((ship, distance_if_in_reach(ship)?)))
             .min_by(|a, b| a.1.total_cmp(&b.1));
+        // It can only turn to noises in its field of fire.
+        let heard = noises
+            .heard_last_tick(entity, position.0, sight, *tick)
+            .filter(|noise| local_angle(rotation, noise.position - position.0).abs() <= config.field_of_fire)
+            .map(|noise| SentryMode::Searching {
+                point: noise.position,
+                until_tick: tick.0 + config.search_ticks as u64,
+                turning: Turning::CounterClockwise,
+            });
         let next = match (nearest, mode) {
             (Some((target, _)), _) => {
                 SentryMode::Tracking { target, next_shot_tick: tick.0 + config.lock_ticks as u64 }
@@ -305,9 +318,12 @@ fn choose_targets(
                     until_tick: tick.0 + config.search_ticks as u64,
                     turning: Turning::CounterClockwise,
                 },
-                None => SentryMode::Sweeping { turning: Turning::CounterClockwise },
+                None => heard.unwrap_or(SentryMode::Sweeping { turning: Turning::CounterClockwise }),
             },
-            (None, SentryMode::Sweeping { .. } | SentryMode::Searching { .. }) => continue,
+            (None, SentryMode::Sweeping { .. } | SentryMode::Searching { .. }) => match heard {
+                Some(search) => search,
+                None => continue,
+            },
         };
         *sentry = Sentry::Active { mount, aim, mode: next };
     }

@@ -1551,6 +1551,32 @@ fn ai_searches_where_it_lost_an_enemy_and_finds_it() {
     assert!(matches!(goal(&mut app), AiGoal::Engage { .. }), "should find it again: {:?}", goal(&mut app));
 }
 
+/// Star towards +X: a rock at (10, 0) shades a ship at (4, 0) and hides it from an AI pilot
+/// on the far side. A single shot from the shadow gives the ship away to the pilot's ears,
+/// not its eyes: it searches where it heard the shot.
+#[test]
+fn ai_investigates_a_shot_fired_from_a_shadow() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
+    spawn_test_asteroid(&mut app, Vec2::new(10.0, 0.0), 4.0);
+    let shooter = spawn_test_ship(&mut app, Vec2::new(4.0, 0.0));
+    let ai = spawn_test_ai(&mut app, Vec2::new(24.0, 0.0));
+    let goal = |app: &mut App| app.world().get::<AiPilot>(ai).unwrap().goal;
+    for _ in 0..32 {
+        app.update();
+    }
+    assert!(!matches!(goal(&mut app), AiGoal::Search { .. }), "a quiet ship isn't heard: {:?}", goal(&mut app));
+
+    // One shot, away from the pilot.
+    app.world_mut().entity_mut(shooter).insert(ShipInput { aim: Vec2::NEG_X, fire: true, ..default() });
+    app.update();
+    app.world_mut().entity_mut(shooter).insert(ShipInput { aim: Vec2::NEG_X, ..default() });
+    run_until(&mut app, 32, |app| matches!(goal(app), AiGoal::Search { .. }));
+    let AiGoal::Search { point, .. } = goal(&mut app) else { panic!("should search: {:?}", goal(&mut app)) };
+    assert!(point.distance(pos(&app, shooter)) < 2.5, "searches where it heard the shot: {point}");
+    assert!(!sees(&app, ai, shooter), "the shot is heard, the ship not seen");
+}
+
 #[test]
 fn ai_calls_a_transport_and_evacuates() {
     let mut app = small_arena_app();
@@ -1899,6 +1925,29 @@ fn seeker_hunts_a_lit_ship_and_ignores_a_dark_one_in_shadow() {
     app.update(); // damage is applied the tick after the blast
     assert!(shield(&app, lit) < 70.0, "the lit ship should be hit: {}", shield(&app, lit));
     assert_eq!(shield(&app, dark), 100.0, "the dark ship should be untouched");
+}
+
+/// A drifting seeker can't see a ship behind a rock, but hears it thrust hard and searches
+/// where it heard it. Easing along makes no noise.
+#[test]
+fn seeker_searches_where_it_hears_a_ship_it_cannot_see() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
+    spawn_test_asteroid(&mut app, Vec2::new(10.0, 0.0), 4.0);
+    let ship = spawn_test_ship(&mut app, Vec2::new(4.0, 0.0));
+    let seeker = spawn_test_seeker(&mut app, Vec2::new(24.0, 0.0));
+    let state = |app: &App| *app.world().get::<Seeker>(seeker).unwrap();
+    app.world_mut().entity_mut(ship).insert(ShipInput { thrust: Vec2::NEG_X * 0.5, ..default() });
+    for _ in 0..16 {
+        app.update();
+    }
+    assert!(matches!(state(&app), Seeker::Drifting { .. }), "easing along is quiet: {:?}", state(&app));
+
+    app.world_mut().entity_mut(ship).insert(ShipInput { thrust: Vec2::NEG_X, ..default() });
+    run_until(&mut app, 8, |app| matches!(state(app), Seeker::Searching { .. }));
+    let Seeker::Searching { point, .. } = state(&app) else { panic!("should search: {:?}", state(&app)) };
+    assert!(point.distance(pos(&app, ship)) < 2.0, "searches where it heard the ship: {point}");
+    assert!(!sees(&app, seeker, ship), "the ship is heard, not seen");
 }
 
 /// Once its fuel is gone, a seeker stops thrusting and stays a dud.

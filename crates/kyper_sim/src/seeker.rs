@@ -7,7 +7,8 @@
 //! the point where it meets the target, burning fuel; once the fuel is gone it is a dud.
 //! When it loses sight of its target, it searches: it thrusts, slower, towards where it
 //! expects the target ([`LostContact::search_point`](crate::light::LostContact::search_point))
-//! and drifts again once there.
+//! and drifts again once there. A seeker that hears a noise whose source it can't see
+//! searches there the same way (PLAN §7.5).
 //!
 //! A hunting or searching seeker explodes when it touches a ship or a rock, so it can be outrun or
 //! baited into rocks and rivals. Shooting one sets it off in any state. It is a small
@@ -24,6 +25,7 @@ use crate::health::{Destroyed, Health};
 use crate::light::{Exposure, LightConfig, Sight};
 use crate::match_loop::MatchState;
 use crate::mine::{Mine, hazard_spots};
+use crate::noise::Noises;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive};
 use crate::{SimSet, SimTick, is_authoritative};
@@ -151,16 +153,18 @@ pub(crate) fn scatter_seekers(
 
 /// Seekers keep a target they still see, otherwise pick the best one they see: exposed
 /// ships first, then the nearest. A hunting seeker that sees none searches where it lost
-/// its target. Reads last tick's `Sight`. Authoritative; clients get the choice through
+/// its target; otherwise, a seeker that hears a noise it can't see the source of searches
+/// there (PLAN §7.5). Reads last tick's `Sight`. Authoritative; clients get the choice through
 /// replication.
 fn choose_targets(
     tick: Res<SimTick>,
     config: Res<SeekerConfig>,
     light_config: Res<LightConfig>,
-    mut seekers: Query<(&mut Seeker, &Position, &Sight)>,
+    noises: Res<Noises>,
+    mut seekers: Query<(Entity, &mut Seeker, &Position, &Sight)>,
     ships: Query<(&Position, &Exposure), (With<Ship>, Without<ShipInactive>)>,
 ) {
-    for (mut seeker, position, sight) in &mut seekers {
+    for (entity, mut seeker, position, sight) in &mut seekers {
         let fuel = match *seeker {
             Seeker::Hunting { target, .. } if sight.visible.contains(&target) => continue,
             Seeker::Drifting { fuel } | Seeker::Hunting { fuel, .. } | Seeker::Searching { fuel, .. } => fuel,
@@ -176,14 +180,17 @@ fn choose_targets(
                 (distance <= config.acquire_range).then_some((ship, !exposed, distance))
             })
             .min_by(|a, b| (a.1, a.2).partial_cmp(&(b.1, b.2)).unwrap_or(std::cmp::Ordering::Equal));
+        let heard = noises
+            .heard_last_tick(entity, position.0, sight, *tick)
+            .map(|noise| Seeker::Searching { point: noise.position, fuel });
         let next = match (best, *seeker) {
             (Some((target, ..)), _) => Seeker::Hunting { target, fuel },
             (None, Seeker::Hunting { target, .. }) => match sight.lost_contact(target) {
                 Some(contact) => Seeker::Searching { point: contact.search_point(&light_config), fuel },
-                None => Seeker::Drifting { fuel },
+                None => heard.unwrap_or(Seeker::Drifting { fuel }),
             },
-            (None, searching @ Seeker::Searching { .. }) => searching,
-            (None, Seeker::Drifting { .. } | Seeker::Spent) => Seeker::Drifting { fuel },
+            (None, current @ (Seeker::Searching { .. } | Seeker::Drifting { .. })) => heard.unwrap_or(current),
+            (None, Seeker::Spent) => Seeker::Drifting { fuel },
         };
         seeker.set_if_neq(next);
     }

@@ -2,7 +2,8 @@
 //! (`kyper_sim::light`) instead of using Bevy's 3D lights and shadow maps.
 //!
 //! Each frame, on the GPU (`pipeline`):
-//! 1. Occluder hulls are drawn into a height texture (each occluder's half-height `h/2`).
+//! 1. Occluder hulls are drawn into an occluder map: which occluder covers each texel, and its
+//!    half-height `h/2`.
 //! 2. A distance field to the hull edges is built with the jump-flood algorithm.
 //! 3. Each texel marches towards the star, stepping by the distance field. The ray rises
 //!    at `tan(elevation)`, and the texel is in shadow where an occluder is above the ray: the
@@ -99,8 +100,9 @@ pub struct LightPool {
 #[derive(Resource, Clone, ExtractResource)]
 #[extract_app(RenderApp)]
 pub struct LightFieldTextures {
-    /// Half-height of the occluder covering each texel (0 = open space). Field-local.
-    heights: Handle<Image>,
+    /// The topmost occluder covering each texel: r = its half-height, g = its index in the
+    /// frame's occluders (0 and -1 in open space). Field-local.
+    occluder_map: Handle<Image>,
     /// Jump-flood ping-pong: nearest hull-edge texel for each texel. Field-local.
     edge_seeds: [Handle<Image>; 2],
     /// The star's light reaching each texel, addressed toroidally by world position, one
@@ -147,7 +149,7 @@ impl FromWorld for LightFieldTextures {
             images.add(image)
         };
         Self {
-            heights: texture(TextureFormat::R32Float, 1),
+            occluder_map: texture(TextureFormat::Rg32Float, 1),
             edge_seeds: [texture(TextureFormat::Rg32Float, 1), texture(TextureFormat::Rg32Float, 1)],
             star_light: texture(TextureFormat::Rgba16Float, MAX_VIEWS),
             source_light: texture(TextureFormat::Rgba16Float, MAX_VIEWS),

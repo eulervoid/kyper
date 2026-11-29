@@ -1960,13 +1960,13 @@ fn ai_stashes_a_heavy_hold_in_a_canister_while_it_cannot_call() {
 fn ai_tows_a_canister_near_its_transport_aboard() {
     let mut app = small_arena_app();
     let ai = spawn_test_ai(&mut app, Vec2::new(15.0, 5.0));
-    let state = TransportState::Loading { load: 0, departs_tick: u64::MAX };
+    let state = TransportState::Loading { departs_tick: u64::MAX };
     let transport = spawn_test_transport_in(&mut app, ai, Vec2::ZERO, state);
     let canister = spawn_loose_canister(&mut app, Vec2::new(14.0, -14.0), 12.0);
     app.update();
     run_until(&mut app, 64 * 30, |app| app.world().get_entity(canister).is_err());
     assert!(app.world().get_entity(canister).is_err(), "the canister goes aboard: at {}", pos(&app, canister));
-    assert_eq!(app.world().get::<Transport>(transport).unwrap().state.load(), 12);
+    assert_eq!(app.world().get::<Transport>(transport).unwrap().load(), 12);
 }
 
 /// Respawn rules: a ship tethers its loading transport with the beam and its crystals move

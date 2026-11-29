@@ -6,8 +6,9 @@
 //! hearing range. Sight doesn't matter: a ship hiding in a shadow can't be seen but can
 //! be heard, so hiding means going quiet as well as dark.
 //!
-//! The sounds are synthesized at startup ([`synth`]), at the output's sample rate, except
-//! the thrusters' roar, which is shaped live from noise ([`thruster`]).
+//! Most sounds are synthesized at startup ([`synth`]), at the output's sample rate, and
+//! the thrusters' roar is shaped live from noise ([`thruster`]). The cannon plays
+//! placeholder recordings from Kenney's CC0 Sci-Fi Sounds (`assets/sounds/kenney`).
 
 mod synth;
 mod thruster;
@@ -35,7 +36,7 @@ const FULL_VOLUME_DISTANCE: f32 = 4.0;
 pub fn plugin(app: &mut App) {
     app.add_plugins(SeedlingPlugins)
         .register_node::<ThrusterNode>()
-        .add_systems(Startup, spawn_pools)
+        .add_systems(Startup, (spawn_pools, load_sound_files))
         .add_systems(
             Update,
             synthesize_samples.run_if(resource_exists::<SampleRate>).run_if(not(resource_exists::<SoundSamples>)),
@@ -102,21 +103,22 @@ impl LoopSound {
     }
 }
 
-/// A sound played once where something happens.
+/// A cannon shot: one of [`SoundFiles::shots`].
+const SHOT_MIX: Mix = Mix { volume: 0.5, hearing_range: 60.0 };
+
+/// A synthesized sound played once where something happens.
 #[derive(Clone, Copy, Debug)]
 enum OneShotSound {
-    Shot,
     Explosion,
     ShieldHit,
     ShieldBreak,
 }
 
 impl OneShotSound {
-    const ALL: [Self; 4] = [Self::Shot, Self::Explosion, Self::ShieldHit, Self::ShieldBreak];
+    const ALL: [Self; 3] = [Self::Explosion, Self::ShieldHit, Self::ShieldBreak];
 
     fn mix(self) -> Mix {
         match self {
-            Self::Shot => Mix { volume: 0.4, hearing_range: 60.0 },
             Self::Explosion => Mix { volume: 1.0, hearing_range: 120.0 },
             Self::ShieldHit => Mix { volume: 0.5, hearing_range: 40.0 },
             Self::ShieldBreak => Mix { volume: 0.7, hearing_range: 50.0 },
@@ -125,7 +127,6 @@ impl OneShotSound {
 
     fn synthesize(self, rate: u32) -> Vec<f32> {
         match self {
-            Self::Shot => synth::shot(rate),
             Self::Explosion => synth::explosion(rate),
             Self::ShieldHit => synth::shield_hit(rate),
             Self::ShieldBreak => synth::shield_break(rate),
@@ -181,6 +182,18 @@ fn synthesize_samples(sample_rate: Res<SampleRate>, mut samples: ResMut<Assets<A
     });
     let one_shots = OneShotSound::ALL.map(|sound| add(sound.synthesize(hertz.get()), NonZeroUsize::MIN));
     commands.insert_resource(SoundSamples { loops: loops.into(), one_shots: one_shots.into() });
+}
+
+/// The recorded sounds, loaded at startup.
+#[derive(Resource)]
+struct SoundFiles {
+    /// Variations of a cannon shot, one picked for each.
+    shots: [Handle<AudioSample>; 5],
+}
+
+fn load_sound_files(assets: Res<AssetServer>, mut commands: Commands) {
+    let shots = std::array::from_fn(|index| assets.load(format!("sounds/kenney/laserSmall_{index:03}.ogg")));
+    commands.insert_resource(SoundFiles { shots });
 }
 
 /// The ears of a local ship. A separate entity, so it doesn't turn with the hull: left
@@ -367,23 +380,36 @@ fn drive_loops(
 }
 
 fn play_one_shot(commands: &mut Commands, samples: &SoundSamples, sound: OneShotSound, at: Vec2, speed: f64) {
+    play_sample(commands, samples.one_shot(sound), sound.mix(), at, speed);
+}
+
+fn play_sample(commands: &mut Commands, sample: Handle<AudioSample>, mix: Mix, at: Vec2, speed: f64) {
     commands.spawn((
         Name::new("One-shot sound"),
         OneShotPool,
-        SamplePlayer::new(samples.one_shot(sound)),
+        SamplePlayer::new(sample),
         PlaybackSettings::default().with_speed(speed),
-        sample_effects![sound.mix().spatial(1.0)],
+        sample_effects![mix.spatial(1.0)],
         Transform::from_translation(at.extend(0.0)),
     ));
 }
 
-fn play_shot(add: On<Add<Projectile>>, projectiles: Query<&Position>, samples: Option<Res<SoundSamples>>, mut commands: Commands) {
-    let (Some(samples), Ok(position)) = (samples, projectiles.get(add.entity)) else {
+fn play_shot(
+    add: On<Add<Projectile>>,
+    projectiles: Query<&Position>,
+    samples: Option<Res<SoundSamples>>,
+    files: Res<SoundFiles>,
+    mut commands: Commands,
+) {
+    // Without synthesized samples there is no audio output: stay quiet.
+    let (Some(_), Ok(position)) = (samples, projectiles.get(add.entity)) else {
         return;
     };
-    // A little variation, so a burst doesn't sound mechanical.
-    let speed = 0.95 + (add.entity.to_bits() % 7) as f64 * 0.015;
-    play_one_shot(&mut commands, &samples, OneShotSound::Shot, position.0, speed);
+    // A variation and a little speed change per shot, so a burst doesn't sound mechanical.
+    let bits = add.entity.to_bits();
+    let shot = files.shots[(bits % files.shots.len() as u64) as usize].clone();
+    let speed = 0.95 + (bits / 5 % 7) as f64 * 0.015;
+    play_sample(&mut commands, shot, SHOT_MIX, position.0, speed);
 }
 
 fn play_ship_explosion(add: On<Add<ShipInactive>>, ships: Query<&ShipInactive>, samples: Option<Res<SoundSamples>>, mut commands: Commands) {

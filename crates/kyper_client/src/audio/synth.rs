@@ -43,23 +43,6 @@ pub fn seeker_whine(rate: u32) -> Vec<f32> {
     normalized(samples)
 }
 
-/// Gunshot: a fast falling chirp with a click of noise at the start.
-pub fn shot(rate: u32) -> Vec<f32> {
-    let frames = (rate as f32 * 0.15) as usize;
-    let mut noise = white_noise(frames, 0x5407_0001).into_iter();
-    let mut phase = 0.0;
-    let samples = (0..frames)
-        .map(|frame| {
-            let time = frame as f32 / rate as f32;
-            let frequency = 250.0 + 1150.0 * (-time * 30.0).exp();
-            phase += TAU * frequency / rate as f32;
-            let click = noise.next().unwrap_or(0.0) * (-time * 200.0).exp();
-            attack(time, 0.002) * (phase.sin() * (-time * 25.0).exp() + 0.5 * click)
-        })
-        .collect();
-    normalized(samples)
-}
-
 /// Explosion: a burst of noise whose muffling closes in as it fades, over a low thump.
 pub fn explosion(rate: u32) -> Vec<f32> {
     let frames = (rate as f32 * 2.0) as usize;
@@ -146,7 +129,7 @@ mod tests {
 
     #[test]
     fn sounds_are_normalized_and_finite() {
-        for samples in [tractor_beam(RATE), seeker_whine(RATE), shot(RATE), explosion(RATE), shield_hit(RATE), shield_break(RATE)] {
+        for samples in [tractor_beam(RATE), seeker_whine(RATE), explosion(RATE), shield_hit(RATE), shield_break(RATE)] {
             assert!(samples.iter().all(|sample| sample.is_finite()));
             let peak = samples.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
             assert!((peak - PEAK).abs() < 1e-4, "peak {peak}");

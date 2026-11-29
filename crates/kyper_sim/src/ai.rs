@@ -2,7 +2,7 @@
 //! about enemy ships that are in their [`Sight`] (PLAN §7.3).
 //!
 //! Each pilot re-evaluates its goal every few ticks, by priority: shoot down a seeker
-//! hunting it, fight a visible enemy, evacuate with a full-ish hold (call a transport, then
+//! hunting it, fight a visible enemy, search where it lost the enemy it fought, evacuate with a full-ish hold (call a transport, then
 //! dock with it), collect nearby pickups, salvage a nearby hatch, mine a rock, wander.
 //!
 //! Whatever the goal, pilots steer around rocks and clear of the mines they see, use a
@@ -21,7 +21,7 @@ use crate::health::{Health, Shield};
 use crate::item::{Inventory, ItemConfig, ItemKind, ItemUse};
 use crate::pickup::Pickup;
 use crate::input::ShipInput;
-use crate::light::Sight;
+use crate::light::{LightConfig, Sight};
 use crate::match_loop::MatchSettings;
 use crate::mine::{Mine, MineConfig};
 use crate::rng::SimRng;
@@ -30,7 +30,7 @@ use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
 use crate::transport::{Transport, TransportConfig, TransportState};
 use crate::weapon::WeaponConfig;
-use crate::{SimSet, SimTick, is_authoritative};
+use crate::{SimSet, SimTick, TICK_HZ, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
@@ -64,6 +64,16 @@ pub struct AiConfig {
     pub repair_below: f32,
     /// Cruise speed (m/s).
     pub cruise_speed: f32,
+    /// How long (ticks) a pilot searches for an enemy it lost before it gives up.
+    pub search_ticks: u32,
+    /// Speed (m/s) while searching: slower than cruising, so a searching ship reads as
+    /// one.
+    pub search_speed: f32,
+    /// On the way to where it lost the enemy, a searching pilot sweeps its headlight this
+    /// far (rad) either side of its course; once there, it turns it all around.
+    pub search_sweep_angle: f32,
+    /// How fast (rad/s) the headlight sweep goes.
+    pub search_sweep_rate: f32,
 }
 
 impl Default for AiConfig {
@@ -86,6 +96,10 @@ impl Default for AiConfig {
             mine_margin: 2.5,
             repair_below: 0.7,
             cruise_speed: 14.0,
+            search_ticks: 4 * TICK_HZ as u32,
+            search_speed: 7.0,
+            search_sweep_angle: 0.7,
+            search_sweep_rate: 2.0,
         }
     }
 }
@@ -116,6 +130,9 @@ pub enum AiGoal {
     ShootSeeker { seeker: Entity },
     /// Fight `enemy`, holding fire until `fire_from_tick` (the pilot's reaction time).
     Engage { enemy: Entity, fire_from_tick: u64 },
+    /// Lost sight of the enemy it fought: fly to `point`, where it expects the enemy, with
+    /// the lights on and the headlight sweeping, until `until_tick`.
+    Search { point: Vec2, until_tick: u64 },
     /// Hold the beacon until a transport is on its way.
     CallTransport,
     /// Meet our transport at its beacon.
@@ -182,6 +199,7 @@ pub(crate) fn spawn_ai_ships(
 fn choose_goals(
     tick: Res<SimTick>,
     config: Res<AiConfig>,
+    light_config: Res<LightConfig>,
     arena: Res<ArenaConfig>,
     mut rng: ResMut<SimRng>,
     item_config: Res<ItemConfig>,
@@ -221,6 +239,23 @@ fn choose_goals(
                 .filter_map(|&e| ships.get(e).ok().map(|p| (e, p.0))),
         )
         .filter(|(_, distance)| *distance <= config.engage_range);
+        // Look for the enemy we fought where we lost it, then keep at it for a while.
+        let search = match pilot.goal {
+            AiGoal::Engage { enemy, .. } => sight.lost_contact(enemy).map(|contact| AiGoal::Search {
+                point: contact.search_point(&light_config),
+                until_tick: tick.0 + config.search_ticks as u64,
+            }),
+            AiGoal::Search { until_tick, .. } if tick.0 < until_tick => Some(pilot.goal),
+            AiGoal::Idle
+            | AiGoal::ShootSeeker { .. }
+            | AiGoal::Search { .. }
+            | AiGoal::CallTransport
+            | AiGoal::Evacuate { .. }
+            | AiGoal::Collect { .. }
+            | AiGoal::Salvage { .. }
+            | AiGoal::Mine { .. }
+            | AiGoal::Wander { .. } => None,
+        };
         let fill = cargo.units as f32 / cargo.capacity.max(1) as f32;
         // One transport per ship: meet ours if it is coming, otherwise call one. After a
         // blocked lane, get on with something else until the beacon can be used again.
@@ -256,6 +291,7 @@ fn choose_goals(
                 AiGoal::Idle
                 | AiGoal::ShootSeeker { .. }
                 | AiGoal::Engage { .. }
+                | AiGoal::Search { .. }
                 | AiGoal::CallTransport
                 | AiGoal::Evacuate { .. }
                 | AiGoal::Collect { .. }
@@ -264,6 +300,8 @@ fn choose_goals(
                 | AiGoal::Wander { .. } => tick.0 + config.reaction_ticks as u64,
             };
             AiGoal::Engage { enemy, fire_from_tick }
+        } else if let Some(search) = search {
+            search
         } else if let Some(evacuation) = evacuation.filter(|_| fill >= config.evacuate_fill) {
             evacuation
         } else if let Some((pickup, _)) = pickup {
@@ -322,6 +360,17 @@ fn fly_to_goals(
                     let away = here - offset.normalize_or(Vec2::X) * config.engage_range;
                     next.thrust = seek(here, velocity.0, away, config.cruise_speed, 0.0);
                 }
+            }
+            AiGoal::Search { point, .. } => {
+                next.thrust = seek(here, velocity.0, point, config.search_speed, 6.0);
+                let offset = point - here;
+                let sweep = tick.0 as f32 / TICK_HZ as f32 * config.search_sweep_rate;
+                next.aim = if offset.length() > 6.0 {
+                    Rot2::radians(config.search_sweep_angle * sweep.sin()) * offset
+                } else {
+                    Vec2::from_angle(sweep)
+                };
+                next.lights = true;
             }
             AiGoal::Wander { point } => {
                 next.thrust = seek(here, velocity.0, point, config.cruise_speed * 0.6, 8.0);
@@ -418,6 +467,7 @@ fn fly_to_goals(
             AiGoal::Idle
             | AiGoal::ShootSeeker { .. }
             | AiGoal::Engage { .. }
+            | AiGoal::Search { .. }
             | AiGoal::CallTransport
             | AiGoal::Evacuate { .. }
             | AiGoal::Collect { .. }

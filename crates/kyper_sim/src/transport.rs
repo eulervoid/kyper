@@ -12,10 +12,11 @@
 //!   while, or as soon as it is hit, and the caller stays in the arena.
 //!
 //! The cargo is banked only once the transport leaves the arena, so anyone can shoot it
-//! down on the way: transports are always vulnerable, but armoured while moving. It holds
-//! its load in cargo containers along its flanks, which take the hits that land on them in
-//! place of the hull: one shot open spills its share and the transport flies on with the
-//! rest. Shot down, it spills what is left in the others.
+//! down on the way: a strong shield ([`Shield`], like a ship's) guards a weak hull, so it
+//! takes a sustained attack to break, and then only a few more shots. It holds its load in
+//! cargo containers along its flanks, which, once the shield is down, take the hits that
+//! land on them in place of the hull: one shot open spills its share and the transport
+//! flies on with the rest. Shot down, it spills what is left in the others.
 //!
 //! Leaving, it takes the shortest route out (straight away from the arena centre) and
 //! steers around rocks and hazards rather than shoving them, waiting for a gap if it must.
@@ -36,7 +37,7 @@ use crate::beam::TractorBeam;
 use crate::canister::Canister;
 use crate::crystal::{Cargo, CrystalConfig, Spill, spawn_crystal_pickups};
 use crate::pickup::{Pickup, PickupConfig};
-use crate::health::{Damage, DamageFactor, Destroyed, Health, HitZone, HitZoneDestroyed, HitZones};
+use crate::health::{Damage, Destroyed, Health, HitZone, HitZoneDestroyed, HitZones, Shield};
 use crate::input::ShipInput;
 use crate::light::{Exposure, Occluder};
 use crate::match_loop::{DeathRule, MatchSettings, MatchState};
@@ -103,9 +104,10 @@ pub struct TransportConfig {
     /// The caller docks by getting this close (m) to a waiting transport's hull.
     pub docking_range: f32,
     pub half_size: Vec2,
+    /// The hull behind the shield: a few cannon hits once the shield is down.
     pub max_health: f32,
-    /// Share of damage a moving transport takes. Waiting at the beacon it takes all of it.
-    pub moving_damage_factor: f32,
+    /// Three times a ship's: a lone cannon needs a sustained attack to break it.
+    pub max_shield: f32,
 }
 
 impl Default for TransportConfig {
@@ -136,8 +138,8 @@ impl Default for TransportConfig {
             replan_ticks: 8,
             docking_range: 3.0,
             half_size,
-            max_health: 800.0,
-            moving_damage_factor: 0.25,
+            max_health: 60.0,
+            max_shield: 300.0,
         }
     }
 }
@@ -160,7 +162,7 @@ fn container_areas(half_size: Vec2) -> [Rect; CONTAINERS] {
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[component(map_entities)]
-#[require(DamageFactor, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
+#[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct Transport {
     /// The ship that called it. Only the caller can dock with it or load it.
     pub caller: Entity,
@@ -347,18 +349,6 @@ impl TransportConfig {
 }
 
 impl TransportState {
-    pub fn is_moving(self) -> bool {
-        match self {
-            TransportState::WarpingIn { .. }
-            | TransportState::Aborted { .. }
-            | TransportState::Waiting { .. }
-            | TransportState::Loading { .. } => false,
-            TransportState::Departing { .. } | TransportState::Hauling { .. } | TransportState::LeavingEmpty { .. } => {
-                true
-            }
-        }
-    }
-
     /// Whether the transport is in the arena (rather than in hyperspace): only then does it
     /// collide and take hits, and only then is it drawn.
     pub fn is_materialised(self) -> bool {
@@ -506,6 +496,7 @@ pub fn transport_bundle(
                 .map(|&area| HitZone { area, health: Health::new(config.container_health) })
                 .collect(),
         ),
+        Shield::new(config.max_shield),
         Position(beacon),
         Rotation::radians(angle),
         Transform::from_translation(beacon.extend(0.0)).with_rotation(Quat::from_rotation_z(angle)),
@@ -694,9 +685,9 @@ pub(crate) fn fly_transports(
             &Rotation,
             &mut LinearVelocity,
             &mut AngularVelocity,
-            &mut DamageFactor,
             &Health,
             &HitZones,
+            &Shield,
         ),
         Without<Ship>,
     >,
@@ -704,9 +695,7 @@ pub(crate) fn fly_transports(
 ) {
     let dt = time.delta_secs().max(1e-6);
     let replan = tick.0.is_multiple_of(config.replan_ticks.max(1) as u64);
-    for (entity, mut transport, position, rotation, mut velocity, mut spin, mut damage_factor, health, containers) in
-        &mut transports
-    {
+    for (entity, mut transport, position, rotation, mut velocity, mut spin, health, containers, shield) in &mut transports {
         let caller_active = ships
             .get(transport.caller)
             .is_ok_and(|(inactive, ..)| inactive.is_none());
@@ -725,10 +714,11 @@ pub(crate) fn fly_transports(
             }
             TransportState::Loading { departs_tick } => {
                 velocity.0 = Vec2::ZERO;
-                // Any hit, on the hull or a container, scares it off with what it has, and so
-                // does losing its caller. Leaving on time, it keeps taking crystals for a
-                // while as it goes.
-                let flees = !caller_active || health.current < health.max || containers.is_damaged();
+                // Any hit, on the shield, the hull or a container, scares it off with what it
+                // has, and so does losing its caller. Leaving on time, it keeps taking crystals
+                // for a while as it goes.
+                let hit = shield.charge < shield.max || health.current < health.max || containers.is_damaged();
+                let flees = !caller_active || hit;
                 let full = transport.is_full(config.container_capacity);
                 let leaves = flees || full || tick.0 >= departs_tick;
                 let loads_until_tick = if flees || full { tick.0 } else { tick.0 + config.loading_grace_ticks as u64 };
@@ -753,12 +743,6 @@ pub(crate) fn fly_transports(
         if let Some(next) = next {
             transport.set_if_neq(Transport { state: next, ..*transport });
         }
-        damage_factor.set_if_neq(DamageFactor(if transport.state.is_moving() {
-            config.moving_damage_factor
-        } else {
-            1.0
-        }));
-
         // Leaving transports warp out at the arena edge.
         let at_edge = position.length() >= arena.radius && position.dot(velocity.0) > 0.0;
         if !at_edge || !role.is_authoritative() {

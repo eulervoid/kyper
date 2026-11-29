@@ -1205,8 +1205,6 @@ fn transport_picks_up_caller_and_banks_once_it_leaves() {
         ShipInput { beam: true, brake: true, ..default() },
     ));
     app.update();
-    // Waiting, it takes full damage; moving, it is armoured.
-    assert_eq!(app.world().get::<DamageFactor>(transport).unwrap().0, 1.0);
 
     // Fly in, towing the crystal.
     app.world_mut().entity_mut(ship).insert(ShipInput { thrust: Vec2::Y * 0.5, beam: true, ..default() });
@@ -1215,7 +1213,6 @@ fn transport_picks_up_caller_and_banks_once_it_leaves() {
     assert!(matches!(app.world().get::<Transport>(transport).unwrap().state, TransportState::Departing { .. }));
     assert_eq!(load(&app, transport), 11);
     app.update();
-    assert!(app.world().get::<DamageFactor>(transport).unwrap().0 < 1.0);
     assert_eq!(app.world().get::<Banked>(ship).unwrap().units, 0, "not banked before it leaves");
 
     run_until(&mut app, 64 * 20, |app| app.world().get_entity(transport).is_err());
@@ -1227,9 +1224,30 @@ fn transport_picks_up_caller_and_banks_once_it_leaves() {
     assert_eq!(app.world().get::<Banked>(ship).unwrap().units, 11);
 }
 
+/// Bolts at a transport land on its shield, not its hull.
+#[test]
+fn a_transport_shield_takes_the_shots_before_its_hull() {
+    let mut app = small_arena_app();
+    let caller = spawn_test_ship(&mut app, Vec2::new(-20.0, 0.0));
+    let shooter = spawn_test_ship(&mut app, Vec2::new(0.0, -15.0));
+    let transport = spawn_test_transport(&mut app, caller, Vec2::ZERO);
+    app.update();
+    app.world_mut().entity_mut(shooter).insert(ShipInput { fire: true, ..default() });
+    let mut surfaces = Vec::new();
+    for _ in 0..64 {
+        app.update();
+        surfaces.extend(hit_surfaces(&mut app, transport));
+    }
+    let config = app.world().resource::<TransportConfig>().clone();
+    assert!(shield(&app, transport) < config.max_shield, "the shots hit");
+    assert_eq!(health(&app, transport), config.max_health, "the hull is behind the shield");
+    assert!(!surfaces.is_empty() && surfaces.iter().all(|&surface| surface == HitSurface::Shield), "{surfaces:?}");
+}
+
+/// The shield takes every hit until it breaks; the hull behind it goes down from a few
+/// cannon hits after that, and the load spills, the caller aboard with it.
 #[test]
 fn shooting_down_a_departing_transport_spills_its_load() {
-    use kyper_sim::health::Damage;
     let mut app = small_arena_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
@@ -1239,23 +1257,28 @@ fn shooting_down_a_departing_transport_spills_its_load() {
     app.world_mut().entity_mut(ship).insert(ShipInactive::Aboard);
     app.update();
 
-    let max = app.world().resource::<TransportConfig>().max_health;
-    app.world_mut().write_message(Damage {
-        target: transport,
-        amount: max, // armoured while moving: not enough
-        point: Vec2::ZERO,
-        direction: Vec2::Y,
-        source: None,
-    });
-    app.update();
-    assert!(app.world().get_entity(transport).is_ok());
-    app.world_mut().write_message(Damage {
-        target: transport,
-        amount: max * 4.0,
-        point: Vec2::ZERO,
-        direction: Vec2::Y,
-        source: None,
-    });
+    let config = app.world().resource::<TransportConfig>().clone();
+    let bolt = app.world().resource::<CannonConfig>().damage;
+    assert!(config.max_shield > ShipConfig::default().max_shield, "stronger than a ship's");
+    // A full shield takes a sustained attack, at least the cannon's sustained rate for a
+    // good while, then the hull only a few bolts.
+    let shield_bolts = (config.max_shield / bolt).ceil() as u32;
+    let hull_bolts = (config.max_health / bolt).ceil() as u32;
+    assert!(shield_bolts >= 20, "{shield_bolts} bolts break the shield");
+    assert!(hull_bolts <= 8, "{hull_bolts} bolts finish the hull");
+
+    for _ in 0..shield_bolts {
+        hit(&mut app, transport, bolt);
+        app.update();
+    }
+    assert_eq!(shield(&app, transport), 0.0, "broken");
+    assert_eq!(health(&app, transport), config.max_health, "the hull is behind the shield");
+    for _ in 0..hull_bolts - 1 {
+        hit(&mut app, transport, bolt);
+        app.update();
+    }
+    assert!(app.world().get_entity(transport).is_ok(), "one bolt short");
+    hit(&mut app, transport, bolt);
     app.update();
     assert!(app.world().get_entity(transport).is_err(), "transport should be destroyed");
     assert!(matches!(app.world().get::<ShipInactive>(ship), Some(ShipInactive::Destroyed { .. })));
@@ -1364,9 +1387,6 @@ fn blocked_transport_waits_for_a_gap() {
     let state = app.world().get::<Transport>(transport).unwrap().state;
     assert_eq!(state, TransportState::LeavingEmpty { course: Course::Holding }, "no way out");
     assert!(pos(&app, transport).distance(start) < 1.0, "it waits near where it started");
-    // Moving, it is armoured, waiting for a gap included.
-    let moving_factor = app.world().resource::<TransportConfig>().moving_damage_factor;
-    assert_eq!(app.world().get::<DamageFactor>(transport).unwrap().0, moving_factor);
 
     app.world_mut().despawn(wall);
     run_until(&mut app, 64 * 20, |app| !warp_outs(app).is_empty());
@@ -1838,13 +1858,19 @@ fn a_hit_sends_a_loading_transport_off_and_shooting_it_down_spills_the_load() {
     let transport = spawn_test_transport_in(&mut app, ship, beacon, loading);
     stow(&mut app, transport, 12);
     app.update();
+    // A shield hit is enough.
     hit(&mut app, transport, 10.0);
     for _ in 0..3 {
         app.update();
     }
+    assert_eq!(health(&app, transport), app.world().resource::<TransportConfig>().max_health);
     let state = app.world().get::<Transport>(transport).unwrap().state;
     assert!(matches!(state, TransportState::Hauling { .. }), "{state:?}");
     assert_eq!(load(&app, transport), 12);
+
+    // Through the shield, then the hull.
+    hit(&mut app, transport, 1e6);
+    app.update();
 
     hit(&mut app, transport, 1e6);
     for _ in 0..3 {
@@ -1871,6 +1897,11 @@ fn hit_container(app: &mut App, transport: Entity, index: usize) {
     });
 }
 
+/// Empties `entity`'s shield, so hits reach what lies beneath it.
+fn break_shield(app: &mut App, entity: Entity) {
+    app.world_mut().get_mut::<Shield>(entity).unwrap().charge = 0.0;
+}
+
 fn containers(app: &App, transport: Entity) -> [Container; 6] {
     app.world().get::<Transport>(transport).unwrap().containers
 }
@@ -1889,7 +1920,7 @@ fn containers_fill_in_order() {
     assert_eq!(containers(&app, transport), [intact(10), intact(3), intact(0), intact(0), intact(0), intact(0)]);
 }
 
-/// A container shot open spills its share out of its flank; the transport survives, its hull
+/// With the shield down, a container shot open spills its share out of its flank; the transport survives, its hull
 /// untouched, and banks the rest at the edge.
 #[test]
 fn a_shot_container_spills_its_share_and_the_rest_is_banked() {
@@ -1899,6 +1930,7 @@ fn a_shot_container_spills_its_share_and_the_rest_is_banked() {
     let state = TransportState::Hauling { course: kyper_sim::transport::Course::Holding, loads_until_tick: 0 };
     let transport = spawn_test_transport_in(&mut app, ship, beacon, state);
     stow(&mut app, transport, 25);
+    break_shield(&mut app, transport);
     app.update();
 
     hit_container(&mut app, transport, 0);
@@ -1929,6 +1961,7 @@ fn shooting_down_a_transport_spills_only_what_is_left() {
     let ship = spawn_test_ship(&mut app, Vec2::new(-20.0, -10.0));
     let transport = spawn_test_transport_in(&mut app, ship, beacon, TransportState::Waiting { departs_tick: u64::MAX });
     stow(&mut app, transport, 25);
+    break_shield(&mut app, transport);
     app.update();
     hit_container(&mut app, transport, 1);
     hit_container(&mut app, transport, 2);
@@ -1942,13 +1975,15 @@ fn shooting_down_a_transport_spills_only_what_is_left() {
     assert_eq!(loose_units(&mut app), 25, "the rest spills, once");
 }
 
-/// A cannon shot along the flank strikes the container there, not the hull.
+/// With the shield down, a cannon shot along the flank strikes the container there, not the
+/// hull.
 #[test]
 fn cannon_fire_on_the_flank_breaks_a_container_open() {
     let mut app = small_arena_app();
     let beacon = Vec2::new(10.0, 0.0);
     let caller = spawn_test_ship(&mut app, Vec2::new(-20.0, -20.0));
     let transport = spawn_test_transport_in(&mut app, caller, beacon, TransportState::Waiting { departs_tick: u64::MAX });
+    break_shield(&mut app, transport);
     let row = app.world().resource::<TransportConfig>().containers[2].center().y;
     let shooter = spawn_test_ship(&mut app, Vec2::new(beacon.x - 8.0, row));
     app.update();

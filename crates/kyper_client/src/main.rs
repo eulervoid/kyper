@@ -4,6 +4,7 @@ use kyper_sim::prelude::*;
 mod asteroid_mesh;
 mod audio;
 mod blast_dust;
+mod button_labels;
 mod camera;
 mod crystals;
 mod debug;

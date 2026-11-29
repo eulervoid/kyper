@@ -8,13 +8,15 @@ use avian2d::prelude::Position;
 use bevy::prelude::*;
 use kyper_sim::{prelude::*, salvage::sealed_spot_in_range};
 
+use crate::button_labels::ButtonLabels;
 use crate::lighting::{LightFieldTextures, LitMaterial, StarShadow};
 use crate::models::Models;
-use crate::roster::{InputDevice, Roster};
+use crate::input::ControlledShip;
+use crate::roster::InputDevice;
 use crate::ui::{self, UiFont};
 use crate::camera::PlayerView;
 use crate::hud::HudLayout;
-use crate::{GameState, LocalShip, LocalShips};
+use crate::{GameState, LocalShip};
 
 const MARKER_COLOR: Color = Color::srgb(0.5, 1.0, 0.6);
 /// Radius of the progress ring around a hatch being salvaged.
@@ -172,9 +174,9 @@ fn spawn_prompts(mut commands: Commands, font: Res<UiFont>, views: Query<Entity,
 /// "Hold A to salvage" next to a sealed hatch, with the button of the view's player.
 fn update_prompt(
     config: Res<SalvageConfig>,
-    roster: Res<Roster>,
-    local_ships: Res<LocalShips>,
+    labels: ButtonLabels,
     views: Query<&PlayerView>,
+    controllers: Query<(&InputDevice, &ControlledShip)>,
     ships: Query<(Entity, &Position, &Salvage), Without<ShipInactive>>,
     derelicts: Query<(Entity, &Derelict, &Position, &avian2d::prelude::Rotation)>,
     mut prompts: Query<(&mut Text, &ComputedUiTargetCamera), With<SalvagePrompt>>,
@@ -182,7 +184,7 @@ fn update_prompt(
     for (mut text, camera) in &mut prompts {
         let view = camera.get().and_then(|camera| views.get(camera).ok());
         let ship = view.and_then(|view| ships.get(view.ship).ok());
-        let content = prompt_text(&config, &roster, &local_ships, ship, &derelicts);
+        let content = prompt_text(&config, &labels, &controllers, ship, &derelicts);
         if text.0 != content {
             text.0 = content;
         }
@@ -191,8 +193,8 @@ fn update_prompt(
 
 fn prompt_text(
     config: &SalvageConfig,
-    roster: &Roster,
-    local_ships: &LocalShips,
+    labels: &ButtonLabels,
+    controllers: &Query<(&InputDevice, &ControlledShip)>,
     ship: Option<(Entity, &Position, &Salvage)>,
     derelicts: &Query<(Entity, &Derelict, &Position, &avian2d::prelude::Rotation)>,
 ) -> String {
@@ -200,19 +202,12 @@ fn prompt_text(
         None => String::new(),
         Some((_, _, Salvage::Working { .. })) => "SALVAGING".to_string(),
         Some((entity, position, Salvage::Idle)) => {
-            if sealed_spot_in_range(derelicts.iter(), position.0, config.range).is_some() {
-                let device = local_ships
-                    .0
-                    .iter()
-                    .position(|&local| local == entity)
-                    .and_then(|index| roster.local_devices().nth(index));
-                let button = match device {
-                    Some(InputDevice::KeyboardMouse) => "F",
-                    Some(InputDevice::Gamepad(_)) | None => "A",
-                };
-                format!("HOLD {button} TO SALVAGE")
-            } else {
-                String::new()
+            let device = controllers.iter().find(|(_, controlled)| controlled.0 == entity).map(|(device, _)| *device);
+            match device {
+                Some(device) if sealed_spot_in_range(derelicts.iter(), position.0, config.range).is_some() => {
+                    format!("HOLD {} TO SALVAGE", labels.label(device, "F", GamepadButton::South))
+                }
+                Some(_) | None => String::new(),
             }
         }
     }

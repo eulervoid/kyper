@@ -11,6 +11,9 @@ use bevy::prelude::*;
 use bevy::ui::UiSystems;
 use kyper_sim::{TICK_HZ, prelude::*};
 
+use crate::button_labels::ButtonLabels;
+use crate::input::ControlledShip;
+use crate::roster::InputDevice;
 use crate::render::{REPAIR_KIT_COLOR, SHIELD_CHARGE_COLOR, evac_color};
 use crate::shield::ShieldImpact;
 use crate::ui::{self, UiFont};
@@ -463,6 +466,8 @@ fn update_hud(
     ships: Query<(&Cargo, &Banked, &BeaconCharge, Option<&ShipInactive>)>,
     observers: Query<&Sight, Without<ShipInactive>>,
     transports: Query<&Transport>,
+    labels: ButtonLabels,
+    controllers: Query<(&InputDevice, &ControlledShip)>,
     mut fields: Query<(&HudField, &mut Text, &mut TextColor, Option<&mut BackgroundColor>, &ComputedUiTargetCamera)>,
 ) {
     let secs = |until: u64| until.saturating_sub(tick.0) as f64 / TICK_HZ;
@@ -481,6 +486,10 @@ fn update_hud(
                 }
         });
         let enemy_transports = transports.iter().filter(|transport| transport.caller != local).count();
+        let beacon = controllers
+            .iter()
+            .find(|(_, ship)| ship.0 == local)
+            .map_or("X", |(device, _)| labels.label(*device, "X", GamepadButton::West));
 
         let state = match inactive {
             Some(ShipInactive::Destroyed { respawn_tick: Some(respawn_tick), .. }) => {
@@ -537,8 +546,8 @@ fn update_hud(
                 HIGHLIGHT,
             ),
             // Enemy transports are worth intercepting; the edge arrows point to them.
-            None if enemy_transports > 0 => (format!("READY [X] / {enemy_transports} ENEMY"), QUIET),
-            None => ("READY / HOLD [X]".to_string(), QUIET),
+            None if enemy_transports > 0 => (format!("READY [{beacon}] / {enemy_transports} ENEMY"), QUIET),
+            None => (format!("READY / HOLD [{beacon}]"), QUIET),
         };
         Some(HudText {
             clock: clock.clone(),

@@ -108,11 +108,14 @@ Dev builds use Bevy's `dynamic_linking` feature.
 | Fire gun | RT | Left mouse |
 | Fire / hold tractor beam | LT | Right mouse |
 | Reel in / out | RB / LB | Mouse wheel or Q / E |
-| Brake (press to stop; thrust cancels) | Left stick click or B | Space |
-| Deploy extractor / salvage (hold, at a hatch) | A | F |
-| Call evac transport (hold) | X | X |
+| Brake (press to stop; thrust cancels) | Left stick click or East | Space |
+| Deploy extractor / salvage (hold, at a hatch) | South | F |
+| Call evac transport (hold) | West | X |
 | Use shield charge | D-pad up | 1 |
 | Use repair kit | D-pad down | 2 |
+| Toggle lights | North | L |
+
+Face buttons are bound by position (South, East, West, North), as Bevy and SDL name them, not by the letter printed on them: Xbox pads print A at South, Nintendo-style pads (Switch, 8BitDo Pro 2) print B there. Prompts name a button by the letters (or shapes) on the player's own controller, detected from its reported name and vendor id (`button_labels.rs`); unknown pads get Xbox letters.
 
 The input layer is device-agnostic, for example `leafwing-input-manager`. Its output is written into `ShipInput`.
 
@@ -276,7 +279,7 @@ Visibility is **gameplay logic computed in the simulation**, not just a renderin
 - **Occluders** block light and sight: an `Occluder` component is a vertical prism (convex outline plus height, at most 6 m). Asteroids get one from their shape; other solid bodies (wrecks, satellites) can add one, and the sim and renderer treat them the same.
 - The star sits very low (about 7° elevation, `star_elevation` 0.12 rad). Each occluder has a height (bigger rocks are taller), so its shadow is `height/2 / tan(elevation)` long: about 4× the height, up to 25 m behind the tallest rocks. Long shadows leave a lot of dark space to hide in.
 - A point is in shadow if the ray towards the star hits an occluder within that occluder's shadow length. The renderer traces the same rays (§7.4), so what you see is what the game computes.
-- Ship lights: a 6 m pool plus a 28 m headlight cone on the turret, which follows the aim. Toggle with L or North (Y); they start on. They light anything they reach unblocked, including your own ship, so lights let you see into shadows but make you visible. They are rendered by the same 2D lighting pass (§7.4).
+- Ship lights: a 6 m pool plus a 28 m headlight cone on the turret, which follows the aim. Toggle with L or North; they start on. They light anything they reach unblocked, including your own ship, so lights let you see into shadows but make you visible. They are rendered by the same 2D lighting pass (§7.4).
 - A point is **lit** if any light reaches it without being blocked.
 
 ### 7.3 Visibility rule

@@ -9,13 +9,15 @@ to the ships and parts, and to `<out_dir>/models/` for the game's models (see
 `render.py`).
 """
 
+import json
 import pathlib
+import struct
 import subprocess
 import sys
 
 from build123d import Compound, Cylinder, Pos, export_gltf
 
-from kyper_cad import derelicts, hull, parts, player, sentry, transport
+from kyper_cad import derelicts, hull, parts, player, sentry, style, transport
 from kyper_cad.common import MIN_Z
 
 BLENDER = "/Applications/Blender.app/Contents/MacOS/Blender"
@@ -157,7 +159,35 @@ def export(shape, path, linear_deflection=0.15, angular_deflection=0.15):
     path.parent.mkdir(parents=True, exist_ok=True)
     if not export_gltf(shape, str(path), binary=True, linear_deflection=linear_deflection, angular_deflection=angular_deflection):
         raise RuntimeError(f"export failed: {path}")
+    name_materials(path)
     return path
+
+
+def name_materials(path):
+    """Rename each glTF material after its `style` material. The exporter only knows the
+    colours (it names materials `mat_<n>`); it writes them in linear RGB, as OCCT keeps them."""
+    data = path.read_bytes()
+    magic, version, _ = struct.unpack_from("<4sII", data)
+    json_length, json_type = struct.unpack_from("<I4s", data, 12)
+    assert magic == b"glTF" and version == 2 and json_type == b"JSON", f"{path}: not a binary glTF 2"
+    document = json.loads(data[20 : 20 + json_length])
+    rest = data[20 + json_length :]
+
+    def linear(material):
+        rgb = material.color.wrapped.GetRGB()
+        return (rgb.Red(), rgb.Green(), rgb.Blue())
+
+    for gltf_material in document.get("materials", []):
+        color = gltf_material["pbrMetallicRoughness"]["baseColorFactor"][:3]
+        found = [material for material in style.ALL if all(abs(a - b) < 1e-5 for a, b in zip(color, linear(material)))]
+        if len(found) != 1:
+            raise RuntimeError(f"{path}: {gltf_material['name']} {color} is not exactly one style material: {found}")
+        gltf_material["name"] = found[0].name
+
+    encoded = json.dumps(document, separators=(",", ":")).encode()
+    encoded += b" " * (-len(encoded) % 4)
+    chunk = struct.pack("<I4s", len(encoded), b"JSON") + encoded
+    path.write_bytes(struct.pack("<4sII", b"glTF", 2, 12 + len(chunk) + len(rest)) + chunk + rest)
 
 
 def main():

@@ -3,8 +3,10 @@
 //!
 //! Each model is merged into one vertex-coloured body mesh, lit like everything else, a
 //! team-paint mesh the caller colours (the ship's player colour), and a mesh per lamp
-//! colour that glows. Team paint and lamps are told apart by their material colour, a
-//! contract with `tools/cad/kyper_cad/style.py`. Navigation lamps blink.
+//! that glows in its material colour. Team paint and lamps are told apart by their
+//! material name, a contract with `tools/cad/kyper_cad/style.py`. Navigation lamps blink.
+//!
+//! A model that fails to load is logged and left undrawn.
 
 use std::path::Path;
 
@@ -98,7 +100,7 @@ impl From<DerelictKind> for Model {
     }
 }
 
-/// What a glTF material stands for, recognised by its colour (see `style.py`).
+/// What a glTF material stands for, recognised by its name (see `style.py`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Surface {
     /// Drawn in its own colour.
@@ -108,22 +110,18 @@ enum Surface {
     Lamp(Lamp),
 }
 
-/// `TEAM` in `style.py`.
-const TEAM_PAINT: Color = Color::srgb_u8(0x36, 0xa6, 0xd9);
-
 impl Surface {
-    /// The surface a glTF material colour (linear) stands for.
-    fn of(color: LinearRgba) -> Surface {
-        let matches = |reference: Color| {
-            let reference = reference.to_linear();
-            [reference.red - color.red, reference.green - color.green, reference.blue - color.blue]
-                .iter()
-                .all(|difference| difference.abs() < 0.01)
-        };
-        if matches(TEAM_PAINT) {
-            return Surface::Team;
+    /// The surface a glTF material name stands for: any name but team paint's and the
+    /// lamps' is paint.
+    fn of(material_name: Option<&str>) -> Surface {
+        match material_name {
+            Some("team") => Surface::Team,
+            Some("lamp.glow") => Surface::Lamp(Lamp::Glow),
+            Some("lamp.lens") => Surface::Lamp(Lamp::Lens),
+            Some("lamp.nav_red") => Surface::Lamp(Lamp::NavRed),
+            Some("lamp.nav_green") => Surface::Lamp(Lamp::NavGreen),
+            _ => Surface::Paint,
         }
-        Lamp::ALL.into_iter().find(|lamp| matches(lamp.color())).map_or(Surface::Paint, Surface::Lamp)
     }
 }
 
@@ -136,19 +134,6 @@ enum Lamp {
     Lens,
     NavRed,
     NavGreen,
-}
-
-impl Lamp {
-    const ALL: [Lamp; 4] = [Lamp::Glow, Lamp::Lens, Lamp::NavRed, Lamp::NavGreen];
-
-    fn color(self) -> Color {
-        match self {
-            Lamp::Glow => Color::srgb_u8(0xc8, 0xec, 0xff),
-            Lamp::Lens => Color::srgb_u8(0xff, 0xf1, 0xd0),
-            Lamp::NavRed => Color::srgb_u8(0xff, 0x4a, 0x3d),
-            Lamp::NavGreen => Color::srgb_u8(0x4d, 0xff, 0x88),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -180,7 +165,7 @@ impl Blink {
 pub struct ModelLamp;
 
 /// A model as the GPU gets it.
-pub struct ModelAssets {
+struct ModelAssets {
     body: Handle<Mesh>,
     body_material: Handle<LitMaterial>,
     team_paint: Option<Handle<Mesh>>,
@@ -198,7 +183,7 @@ struct LampAssets {
 impl ModelAssets {
     /// The body goes on `entity`, team paint and lamps on children, so they hide and move
     /// with it. Team paint shows in `team_paint`, if the model has any.
-    pub fn insert_visuals(&self, entity: &mut EntityCommands, team_paint: Option<&Handle<LitMaterial>>) {
+    fn insert_visuals(&self, entity: &mut EntityCommands, team_paint: Option<&Handle<LitMaterial>>) {
         entity.insert((Mesh3d(self.body.clone()), MeshMaterial3d(self.body_material.clone())));
         if let (Some(mesh), Some(material)) = (&self.team_paint, team_paint) {
             entity.with_child((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
@@ -209,13 +194,22 @@ impl ModelAssets {
     }
 }
 
+/// Every model, `None` where it failed to load.
 #[derive(Resource)]
-pub struct Models([ModelAssets; Model::ALL.len()]);
+pub struct Models([Option<ModelAssets>; Model::ALL.len()]);
 
 impl Models {
-    pub fn get(&self, model: Model) -> &ModelAssets {
+    /// Puts `model`'s visuals on `entity` (see [`ModelAssets::insert_visuals`]). If it
+    /// failed to load, only `Visibility`, which the mesh would have brought, so the
+    /// entity's other children (a ship's turret and flames) still show.
+    pub fn insert_visuals(&self, model: Model, entity: &mut EntityCommands, team_paint: Option<&Handle<LitMaterial>>) {
         let index = Model::ALL.iter().position(|&candidate| candidate == model).expect("every model is in ALL");
-        &self.0[index]
+        match &self.0[index] {
+            Some(assets) => assets.insert_visuals(entity, team_paint),
+            None => {
+                entity.insert_if_new(Visibility::default());
+            }
+        }
     }
 }
 
@@ -225,24 +219,29 @@ impl FromWorld for Models {
         let dir = crate::asset_root().join("models");
         Self(Model::ALL.map(|model| {
             let path = dir.join(model.file_name());
-            let meshes = ModelMeshes::load(&path).unwrap_or_else(|error| panic!("loading {}: {error}", path.display()));
+            let meshes = match ModelMeshes::load(&path) {
+                Ok(meshes) => meshes,
+                Err(error) => {
+                    error!("loading {}, leaving {model:?} undrawn: {error}", path.display());
+                    return None;
+                }
+            };
             let star_shadow = model.star_shadow();
             let mut mesh_assets = world.resource_mut::<Assets<Mesh>>();
             let body = mesh_assets.add(meshes.body);
             let team_paint = meshes.team_paint.map(|mesh| mesh_assets.add(mesh));
-            let lamp_meshes: Vec<_> = meshes.lamps.into_iter().map(|(lamp, mesh)| (lamp, mesh_assets.add(mesh))).collect();
+            let lamp_meshes: Vec<_> = meshes.lamps.into_iter().map(|lamp| (lamp.lamp, lamp.color, mesh_assets.add(lamp.mesh))).collect();
             let mut materials = world.resource_mut::<Assets<LitMaterial>>();
             let body_material = materials.add(LitMaterial::new(&textures, Color::WHITE, LinearRgba::BLACK, star_shadow));
             let lamps = lamp_meshes
                 .into_iter()
-                .map(|(lamp, mesh)| {
-                    let color = lamp.color().to_linear();
+                .map(|(lamp, color, mesh)| {
                     let blink = model.blink(lamp);
                     let material = materials.add(LitMaterial::new(&textures, Color::BLACK, color * blink.brightness(0.0), star_shadow));
                     LampAssets { mesh, material, color, blink }
                 })
                 .collect();
-            ModelAssets { body, body_material, team_paint, lamps }
+            Some(ModelAssets { body, body_material, team_paint, lamps })
         }))
     }
 }
@@ -251,7 +250,7 @@ impl FromWorld for Models {
 /// keeps their bind groups from re-uploading every frame.
 fn blink_lamps(time: Res<Time>, models: Res<Models>, mut materials: ResMut<Assets<LitMaterial>>) {
     let seconds = time.elapsed_secs();
-    for lamp in models.0.iter().flat_map(|model| &model.lamps) {
+    for lamp in models.0.iter().flatten().flat_map(|model| &model.lamps) {
         let emissive = lamp.color * lamp.blink.brightness(seconds);
         // `AssetMut` only marks the material modified when written to, so reading it costs nothing.
         if let Some(mut material) = materials.get_mut(&lamp.material)
@@ -267,7 +266,14 @@ struct ModelMeshes {
     /// Everything painted in its own colour, coloured per vertex.
     body: Mesh,
     team_paint: Option<Mesh>,
-    lamps: Vec<(Lamp, Mesh)>,
+    lamps: Vec<LampMesh>,
+}
+
+struct LampMesh {
+    lamp: Lamp,
+    /// The material colour (linear), which the lamp glows in.
+    color: LinearRgba,
+    mesh: Mesh,
 }
 
 /// Vertices and triangles collected for one mesh.
@@ -296,7 +302,7 @@ impl ModelMeshes {
         let (document, buffers, _images) = gltf::import(path)?;
         let mut body = MeshBuilder::default();
         let mut team_paint: Option<MeshBuilder> = None;
-        let mut lamps: Vec<(Lamp, MeshBuilder)> = Vec::new();
+        let mut lamps: Vec<(Lamp, LinearRgba, MeshBuilder)> = Vec::new();
 
         let y_up_to_z_up = Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
         let roots = document.default_scene().or_else(|| document.scenes().next()).into_iter().flat_map(|scene| scene.nodes());
@@ -317,16 +323,17 @@ impl ModelMeshes {
                 let (Some(positions), Some(normals)) = (reader.read_positions(), reader.read_normals()) else {
                     continue;
                 };
-                let [red, green, blue, alpha] = primitive.material().pbr_metallic_roughness().base_color_factor();
+                let material = primitive.material();
+                let [red, green, blue, alpha] = material.pbr_metallic_roughness().base_color_factor();
                 let color = LinearRgba::new(red, green, blue, alpha);
-                let builder = match Surface::of(color) {
+                let builder = match Surface::of(material.name()) {
                     Surface::Paint => &mut body,
                     Surface::Team => team_paint.get_or_insert_default(),
-                    Surface::Lamp(lamp) => match lamps.iter().position(|(existing, _)| *existing == lamp) {
-                        Some(index) => &mut lamps[index].1,
+                    Surface::Lamp(lamp) => match lamps.iter().position(|(existing, _, _)| *existing == lamp) {
+                        Some(index) => &mut lamps[index].2,
                         None => {
-                            lamps.push((lamp, MeshBuilder::default()));
-                            &mut lamps.last_mut().unwrap().1
+                            lamps.push((lamp, color, MeshBuilder::default()));
+                            &mut lamps.last_mut().unwrap().2
                         }
                     },
                 };
@@ -348,7 +355,7 @@ impl ModelMeshes {
         Ok(Self {
             body: body.build(true),
             team_paint: team_paint.map(|builder| builder.build(false)),
-            lamps: lamps.into_iter().map(|(lamp, builder)| (lamp, builder.build(false))).collect(),
+            lamps: lamps.into_iter().map(|(lamp, color, builder)| LampMesh { lamp, color, mesh: builder.build(false) }).collect(),
         })
     }
 }
@@ -366,7 +373,7 @@ mod tests {
     fn bounds(meshes: &ModelMeshes) -> (Vec3, Vec3) {
         let all = std::iter::once(&meshes.body)
             .chain(&meshes.team_paint)
-            .chain(meshes.lamps.iter().map(|(_, mesh)| mesh));
+            .chain(meshes.lamps.iter().map(|lamp| &lamp.mesh));
         let positions = all.flat_map(|mesh| mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap().iter());
         positions.fold((Vec3::MAX, Vec3::MIN), |(min, max), &p| (min.min(Vec3::from(p)), max.max(Vec3::from(p))))
     }
@@ -403,7 +410,7 @@ mod tests {
 
     #[test]
     fn models_have_their_lamps_and_paint() {
-        let lamps = |model| load(model).lamps.into_iter().map(|(lamp, _)| lamp).collect::<Vec<_>>();
+        let lamps = |model| load(model).lamps.into_iter().map(|lamp| lamp.lamp).collect::<Vec<_>>();
         for model in [Model::Transport, Model::Ship] {
             let found = lamps(model);
             assert!(found.contains(&Lamp::NavRed) && found.contains(&Lamp::NavGreen), "{model:?}: {found:?}");
@@ -418,6 +425,16 @@ mod tests {
             let painted = matches!(model, Model::Ship | Model::ShipTurret);
             assert_eq!(load(model).team_paint.is_some(), painted, "{model:?}");
         }
+    }
+
+    #[test]
+    fn missing_and_broken_models_are_errors() {
+        let dir = std::env::temp_dir().join("kyper_models_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let broken = dir.join("broken.glb");
+        std::fs::write(&broken, b"not a model").unwrap();
+        assert!(ModelMeshes::load(&broken).is_err());
+        assert!(ModelMeshes::load(&dir.join("missing.glb")).is_err());
     }
 
     #[test]

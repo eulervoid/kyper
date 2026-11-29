@@ -859,10 +859,10 @@ struct SentryHead;
 /// carries the gun and the searchlight. All of it stays hidden with the sentry itself.
 fn add_sentry_visuals(add: On<Add<Sentry>>, models: Res<Models>, mut commands: Commands) {
     let mut sentry = commands.entity(add.entity);
-    models.get(Model::SentryBase).insert_visuals(&mut sentry, None);
+    models.insert_visuals(Model::SentryBase, &mut sentry, None);
     sentry.with_children(|parent| {
         let mut head = parent.spawn((SentryHead, Transform::from_xyz(0.0, 0.0, SENTRY_HEAD_SEAT), Visibility::default()));
-        models.get(Model::SentryHead).insert_visuals(&mut head, None);
+        models.insert_visuals(Model::SentryHead, &mut head, None);
     });
 }
 
@@ -929,7 +929,7 @@ fn add_transport_visuals(
     models: Res<Models>,
     mut commands: Commands,
 ) {
-    models.get(Model::Transport).insert_visuals(&mut commands.entity(add.entity), None);
+    models.insert_visuals(Model::Transport, &mut commands.entity(add.entity), None);
 }
 
 const EVAC_OWN: Color = Color::srgb(1.0, 0.55, 0.15);
@@ -1256,7 +1256,7 @@ fn add_ship_visuals(
         let materials = if is_local { &materials.local_ship } else { &materials.other_ship };
         let mut hull = commands.entity(ship);
         hull.insert(Thrusters { layout: &SHIP_THRUSTERS, color: materials.color });
-        models.get(Model::Ship).insert_visuals(&mut hull, Some(&materials.hull_paint));
+        models.insert_visuals(Model::Ship, &mut hull, Some(&materials.hull_paint));
         hull.with_children(|parent| {
             let mut turret = parent.spawn((
                 Name::new("Turret"),
@@ -1264,7 +1264,7 @@ fn add_ship_visuals(
                 Transform::from_xyz(0.0, 0.0, SHIP_TURRET_SEAT),
                 Visibility::default(),
             ));
-            models.get(Model::ShipTurret).insert_visuals(&mut turret, Some(&materials.turret_paint));
+            models.insert_visuals(Model::ShipTurret, &mut turret, Some(&materials.turret_paint));
         });
     }
 }

@@ -3,8 +3,8 @@
     Blender -b --factory-startup --python tools/cad/render.py -- <out_dir> <model.glb>...
 
 Each model gets `<name>_top.png` (orthographic, as the game camera sees it) and
-`<name>_34.png` (three-quarter view). Materials are recognised by colour (see
-`kyper_cad/style.py`): glow and lens colours emit light, the rest get a finish.
+`<name>_34.png` (three-quarter view). Materials are recognised by name (see
+`kyper_cad/style.py`): lamps emit light, the rest get a finish.
 """
 
 import math
@@ -14,20 +14,8 @@ import sys
 import bpy
 from mathutils import Vector
 
-GLOW = (0xC8, 0xEC, 0xFF)
-LENS = (0xFF, 0xF1, 0xD0)
-GLASS = (0x1C, 0x34, 0x42)
-NAV_RED = (0xFF, 0x4A, 0x3D)
-NAV_GREEN = (0x4D, 0xFF, 0x88)
-
-
-def srgb_to_linear(channel):
-    c = channel / 255
-    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
-
-
-def matches(color, srgb):
-    return all(abs(color[i] - srgb_to_linear(srgb[i])) < 0.02 for i in range(3))
+# Emission strength per lamp material.
+EMISSION = {"lamp.glow": 12.0, "lamp.nav_red": 8.0, "lamp.nav_green": 8.0, "lamp.lens": 6.0}
 
 
 def finish_materials():
@@ -40,16 +28,10 @@ def finish_materials():
         color = bsdf.inputs["Base Color"].default_value
         bsdf.inputs["Metallic"].default_value = 0.0
         bsdf.inputs["Roughness"].default_value = 0.55
-        if matches(color, GLOW):
+        if material.name in EMISSION:
             bsdf.inputs["Emission Color"].default_value = color
-            bsdf.inputs["Emission Strength"].default_value = 12.0
-        elif matches(color, NAV_RED) or matches(color, NAV_GREEN):
-            bsdf.inputs["Emission Color"].default_value = color
-            bsdf.inputs["Emission Strength"].default_value = 8.0
-        elif matches(color, LENS):
-            bsdf.inputs["Emission Color"].default_value = color
-            bsdf.inputs["Emission Strength"].default_value = 6.0
-        elif matches(color, GLASS):
+            bsdf.inputs["Emission Strength"].default_value = EMISSION[material.name]
+        elif material.name == "glass":
             bsdf.inputs["Roughness"].default_value = 0.08
             bsdf.inputs["Specular IOR Level"].default_value = 0.9
 

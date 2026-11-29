@@ -66,7 +66,7 @@ fn add_derelict_visuals(
         return;
     };
     let kind = derelict.kind;
-    models.get(kind.into()).insert_visuals(&mut commands.entity(add.entity), None);
+    models.insert_visuals(kind.into(), &mut commands.entity(add.entity), None);
     for (index, spot) in derelict.spots.iter().enumerate() {
         commands.entity(add.entity).with_child((
             SpotMarker(index),

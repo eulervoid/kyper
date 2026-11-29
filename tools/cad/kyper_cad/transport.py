@@ -86,13 +86,13 @@ def _spine():
     return pieces
 
 
-CONTAINER_COLORS = [style.PEACH, style.HULL, style.TEAL, style.PANEL]
+CONTAINER_MATERIALS = [style.PEACH, style.HULL, style.TEAL, style.PANEL]
 
 
-def _container(x, y, color, length=1100):
+def _container(x, y, material, length=1100):
     width, height = 1500, 1300
     box = Pos(x, y, DECK - height) * rounded_box(width, length, height, 30, top_chamfer=25)
-    pieces = [paint(box, color, "container")]
+    pieces = [paint(box, material, "container")]
     roof = DECK
     for i in range(5):
         dx = -width / 2 + 200 + i * (width - 400) / 4
@@ -111,7 +111,7 @@ def _cargo():
     rows = [3800, 2700]
     for row, y in enumerate(rows):
         for column, x in enumerate((-1700, 1700)):
-            pieces += _container(x, y, CONTAINER_COLORS[(row * 2 + column) % len(CONTAINER_COLORS)])
+            pieces += _container(x, y, CONTAINER_MATERIALS[(row * 2 + column) % len(CONTAINER_MATERIALS)])
         # Gantry across each row, holding the containers.
         pieces.append(paint(Pos(0, y, DECK) * Box(4600, 120, 80, align=MIN_Z), style.DARK, "gantry"))
         pieces += beacon((-2200, y, DECK + 80), style.NAV_RED, 160)

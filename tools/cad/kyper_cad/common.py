@@ -33,8 +33,8 @@ from . import style
 MIN_Z = (Align.CENTER, Align.CENTER, Align.MIN)
 
 
-def paint(shape, color, label):
-    shape.color = color
+def paint(shape, material, label):
+    shape.color = material.color
     shape.label = label
     return shape
 
@@ -141,9 +141,9 @@ def truss(y0, y1, half_width, z_bottom, z_top, chord, bays):
     return pieces
 
 
-def beacon(position, color, radius=80):
+def beacon(position, material, radius=80):
     """A navigation light: a glowing dome on a dark base, round from above."""
     x, y, z = position
     base = Pos(x, y, z) * Cylinder(radius * 1.4, radius * 0.4, align=MIN_Z)
     dome = Pos(x, y, z + radius * 0.4) * (Sphere(radius) & Box(radius * 2, radius * 2, radius, align=MIN_Z))
-    return [paint(base, style.DARK, "beacon_base"), paint(dome, color, "beacon")]
+    return [paint(base, style.DARK, "beacon_base"), paint(dome, material, "beacon")]

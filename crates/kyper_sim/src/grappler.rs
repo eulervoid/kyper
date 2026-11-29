@@ -4,7 +4,8 @@
 //! A grappler drifts until it sees an active ship within `acquire_range`, by the same rule
 //! as ships (PLAN §7.3). It flies at the ship and, once within `latch_range`, fires its
 //! beam at it. If it loses sight of the ship on the way, it flies, slower, to where it
-//! expects it and hovers there for a while before it drifts again. When the beam holds the ship, it reels in and thrusts towards the hazard or
+//! expects it and hovers there for a while before it drifts again. It searches where it
+//! hears a noise whose source it can't see the same way (PLAN §7.5). When the beam holds the ship, it reels in and thrusts towards the hazard or
 //! rock nearest the ship, dragging the ship into it. When the beam breaks, or catches
 //! something else, it backs off for a while before it looks again.
 //!
@@ -22,6 +23,7 @@ use crate::health::{Destroyed, Health};
 use crate::light::{Exposure, LightConfig, Observable, Sight};
 use crate::match_loop::MatchState;
 use crate::mine::{Mine, hazard_spots};
+use crate::noise::Noises;
 use crate::rng::SimRng;
 use crate::salvage::Derelict;
 use crate::seeker::Seeker;
@@ -169,16 +171,24 @@ pub(crate) fn scatter_grapplers(
 }
 
 /// Drifting and searching grapplers pick the nearest active ship they see in range;
-/// approaching ones search for a target they no longer see. Reads last tick's `Sight`.
+/// approaching ones search for a target they no longer see. Without a target, they search
+/// where they hear a noise they can't see the source of (PLAN §7.5). Reads last tick's `Sight`.
 /// Authoritative; clients get the choice through replication.
 fn choose_targets(
     tick: Res<SimTick>,
     config: Res<GrapplerConfig>,
     light_config: Res<LightConfig>,
-    mut grapplers: Query<(&mut Grappler, &Position, &Sight)>,
+    noises: Res<Noises>,
+    mut grapplers: Query<(Entity, &mut Grappler, &Position, &Sight)>,
     ships: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
 ) {
-    for (mut grappler, position, sight) in &mut grapplers {
+    for (entity, mut grappler, position, sight) in &mut grapplers {
+        let heard = || {
+            noises.heard_last_tick(entity, position.0, sight, *tick).map(|noise| Grappler::Searching {
+                point: noise.position,
+                until_tick: tick.0 + config.search_ticks as u64,
+            })
+        };
         match *grappler {
             Grappler::Drifting | Grappler::Searching { .. } => {
                 let nearest = sight
@@ -189,6 +199,8 @@ fn choose_targets(
                     .min_by(|a, b| a.1.total_cmp(&b.1));
                 if let Some((target, _)) = nearest {
                     *grappler = Grappler::Approaching { target };
+                } else if let Some(search) = heard() {
+                    *grappler = search;
                 }
             }
             Grappler::Approaching { target } => {
@@ -198,7 +210,7 @@ fn choose_targets(
                             point: contact.search_point(&light_config),
                             until_tick: tick.0 + config.search_ticks as u64,
                         },
-                        None => Grappler::Drifting,
+                        None => heard().unwrap_or(Grappler::Drifting),
                     };
                 }
             }

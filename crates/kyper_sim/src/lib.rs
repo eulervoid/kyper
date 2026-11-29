@@ -29,6 +29,7 @@ pub mod item;
 pub mod light;
 pub mod match_loop;
 pub mod mine;
+pub mod noise;
 pub mod pickup;
 pub mod rng;
 pub mod salvage;
@@ -61,6 +62,7 @@ pub mod prelude {
     pub use crate::light::{Exposure, LightConfig, LightSource, LostContact, Observable, Occluder, Sight};
     pub use crate::match_loop::{DeathRule, MatchResults, MatchSettings, MatchState, RunningMatch, ShipFate, ShipResult};
     pub use crate::mine::{Mine, MineConfig};
+    pub use crate::noise::{Noise, NoiseKind, Noises};
     pub use crate::pickup::{Pickup, PickupConfig};
     pub use crate::rng::SimRng;
     pub use crate::salvage::{Derelict, DerelictKind, Salvage, SalvageConfig, SalvageSpot, SpotState};
@@ -208,6 +210,6 @@ impl Plugin for SimPlugin {
             arena::plugin,
             match_loop::plugin,
         ))
-        .add_plugins((item::plugin, pickup::plugin, salvage::plugin, weld::plugin));
+        .add_plugins((item::plugin, pickup::plugin, salvage::plugin, weld::plugin, noise::plugin));
     }
 }

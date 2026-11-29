@@ -1040,7 +1040,7 @@ fn flash_warp_ins(
             (TransportState::WarpingIn { lane, .. }, _) => {
                 commands.entity(entity).insert(PendingWarpIn(lane));
             }
-            (TransportState::Waiting { .. }, Some(PendingWarpIn(lane))) => {
+            (TransportState::Waiting { .. } | TransportState::Loading { .. }, Some(PendingWarpIn(lane))) => {
                 commands
                     .entity(entity)
                     .remove::<PendingWarpIn>()
@@ -1049,7 +1049,9 @@ fn flash_warp_ins(
             (
                 TransportState::Aborted { .. }
                 | TransportState::Waiting { .. }
+                | TransportState::Loading { .. }
                 | TransportState::Departing { .. }
+                | TransportState::Hauling { .. }
                 | TransportState::LeavingEmpty { .. },
                 _,
             ) => {
@@ -1095,7 +1097,8 @@ fn draw_warp_in_flashes(
 const LANE_FILL_SPACING: f32 = 1.0;
 
 /// The lane of a transport warping in, filling up from the edge as the countdown runs, and
-/// the beacon pulse at its end; the docking ring while it waits; and a hull bar.
+/// the beacon pulse at its end; the docking ring while it waits, or the load bar while it
+/// is loaded over a tether; and a hull bar.
 fn draw_transports(
     mut gizmos: Gizmos,
     time: Res<Time>,
@@ -1142,7 +1145,18 @@ fn draw_transports(
                     color.with_alpha(pulse),
                 );
             }
-            TransportState::Aborted { .. } | TransportState::Departing { .. } | TransportState::LeavingEmpty { .. } => {}
+            // A load bar under the hull bar, filling towards the level at which it leaves.
+            TransportState::Loading { load, .. } => {
+                let start = center + Vec2::new(-config.half_size.y, config.half_size.y + 2.3);
+                let full = Vec2::X * config.half_size.y * 2.0;
+                let filled = (load as f32 / config.fill_level.max(1) as f32).min(1.0);
+                gizmos.line(start.extend(BEAM_Z), (start + full).extend(BEAM_Z), Color::srgba(0.4, 0.4, 0.4, 0.5));
+                gizmos.line(start.extend(BEAM_Z), (start + full * filled).extend(BEAM_Z), CRYSTAL_COLOR);
+            }
+            TransportState::Aborted { .. }
+            | TransportState::Departing { .. }
+            | TransportState::Hauling { .. }
+            | TransportState::LeavingEmpty { .. } => {}
         }
         if !transport.state.is_materialised() {
             continue;
@@ -1265,9 +1279,11 @@ fn draw_evac_pointers<const VIEW: usize>(
             // The nearest point of the lane, which matters more than the beacon at its end.
             TransportState::WarpingIn { lane, .. } => view_centre.map_or(transport.beacon, |point| lane.closest_point(point)),
             TransportState::Aborted { .. } => continue,
-            TransportState::Waiting { .. } | TransportState::Departing { .. } | TransportState::LeavingEmpty { .. } => {
-                transform.translation.truncate()
-            }
+            TransportState::Waiting { .. }
+            | TransportState::Loading { .. }
+            | TransportState::Departing { .. }
+            | TransportState::Hauling { .. }
+            | TransportState::LeavingEmpty { .. } => transform.translation.truncate(),
         };
         let Ok(screen) = camera.world_to_viewport(camera_transform, target.extend(BEAM_Z)) else { continue };
         if screen.cmpge(min).all() && screen.cmple(max).all() {

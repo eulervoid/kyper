@@ -11,6 +11,10 @@
 //!   `drone_max_force`). Under more load the rope stretches, and past `break_stretch` it
 //!   snaps.
 //! - All state lives in one plain component, which makes it easy to replicate/predict.
+//!
+//! It latches onto dynamic bodies, and onto evac transports, which are kinematic: a rope to
+//! a transport holds the holder to it, and in respawn matches loads the caller's crystals
+//! into it (`crate::transport`).
 
 use std::f32::consts::TAU;
 
@@ -20,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::input::ShipInput;
 use crate::ship::{Ship, ShipInactive, Turret};
+use crate::transport::Transport;
 use crate::{SimSet, SimTick};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -163,7 +168,7 @@ pub(crate) fn update_beam_state(
     time: Res<Time>,
     spatial: SpatialQuery,
     mut holders: Query<(Entity, &BeamInput, &mut TractorBeam, &Position)>,
-    bodies: Query<(&RigidBody, &Position, &Rotation)>,
+    bodies: Query<(&RigidBody, &Position, &Rotation, Has<Transport>)>,
 ) {
     let dt = time.delta_secs();
     for (holder, input, mut beam, holder_pos) in &mut holders {
@@ -173,14 +178,14 @@ pub(crate) fn update_beam_state(
         };
         let filter = SpatialQueryFilter::from_excluded_entities([holder]);
 
-        // Latch onto the first dynamic body along the aim direction.
+        // Latch onto the first dynamic body or transport along the aim direction.
         let search = || {
             Dir2::new(aim)
                 .ok()
                 .and_then(|dir| {
                     let hit = spatial.cast_ray(holder_pos.0, dir, config.range, true, &filter)?;
-                    let (body, pos, rot) = bodies.get(hit.entity).ok()?;
-                    if !body.is_dynamic() {
+                    let (body, pos, rot, is_transport) = bodies.get(hit.entity).ok()?;
+                    if !body.is_dynamic() && !is_transport {
                         return None;
                     }
                     let point = holder_pos.0 + *dir * hit.distance;
@@ -200,7 +205,7 @@ pub(crate) fn update_beam_state(
             TractorBeam::Attached { target, local_anchor, length, tension } => {
                 match bodies.get(target) {
                     Err(_) => TractorBeam::Broken, // target destroyed
-                    Ok((_, pos, rot)) => {
+                    Ok((_, pos, rot, _)) => {
                         let anchor = pos.0 + *rot * local_anchor;
                         let to_anchor = anchor - holder_pos.0;
                         let distance = to_anchor.length();

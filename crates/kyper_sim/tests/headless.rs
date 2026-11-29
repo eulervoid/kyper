@@ -1005,11 +1005,15 @@ fn spawn_test_pickup(app: &mut App, position: Vec2, pickup: Pickup) -> Entity {
         .id()
 }
 
-/// A transport waiting at `beacon` for `caller`, facing +Y.
+/// A transport waiting at `beacon` for `caller` to dock, facing +Y.
 fn spawn_test_transport(app: &mut App, caller: Entity, beacon: Vec2) -> Entity {
+    spawn_test_transport_in(app, caller, beacon, TransportState::Waiting { departs_tick: u64::MAX })
+}
+
+/// A transport for `caller` at `beacon` in `state`, facing +Y.
+fn spawn_test_transport_in(app: &mut App, caller: Entity, beacon: Vec2, state: TransportState) -> Entity {
     use kyper_sim::transport::transport_bundle;
     let config = app.world().resource::<TransportConfig>().clone();
-    let state = TransportState::Waiting { departs_tick: u64::MAX };
     app.world_mut().spawn(transport_bundle(&config, caller, beacon, Vec2::Y, state)).id()
 }
 
@@ -1285,7 +1289,7 @@ fn a_clear_lane_warps_in_at_the_beacon_on_time() {
     });
     assert_eq!(tick(&app), warp_tick);
     let state = app.world().get::<Transport>(transport).unwrap().state;
-    assert!(matches!(state, TransportState::Waiting { .. }), "{state:?}");
+    assert!(matches!(state, TransportState::Loading { load: 0, .. }), "respawn: it waits to be loaded: {state:?}");
     app.update();
     assert!(collides(&app, transport));
     assert!(pos(&app, transport).distance(beacon) < 0.01, "it waits at the beacon");
@@ -1341,7 +1345,7 @@ fn a_ship_parked_in_the_lane_does_not_block_it_and_gets_hurt() {
     app.world_mut().entity_mut(rival).insert(ShipInput { brake: true, ..default() });
 
     run_until(&mut app, 64 * 10, |app| tick(app) >= warp_tick);
-    assert!(matches!(app.world().get::<Transport>(transport).unwrap().state, TransportState::Waiting { .. }));
+    assert!(matches!(app.world().get::<Transport>(transport).unwrap().state, TransportState::Loading { .. }));
     for _ in 0..4 {
         app.update();
     }
@@ -1637,8 +1641,79 @@ fn ai_investigates_a_shot_fired_from_a_shadow() {
 }
 
 #[test]
-fn ai_calls_a_transport_and_evacuates() {
+fn respawn_ai_calls_a_transport_and_loads_it_over_the_tether() {
     let mut app = small_arena_app();
+    // Leaves soon after the hold is emptied, rather than waiting the full 45 s.
+    app.world_mut().resource_mut::<TransportConfig>().loading_ticks = 64 * 15;
+    let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
+    app.update();
+    app.world_mut().get_mut::<Cargo>(ai).unwrap().units = 25;
+    run_until(&mut app, 64 * 50, |app| app.world().get::<Banked>(ai).unwrap().units > 0);
+    assert_eq!(app.world().get::<Banked>(ai).unwrap().units, 25);
+    assert!(app.world().get::<ShipInactive>(ai).is_none(), "the ship stays in the arena");
+    assert_eq!(app.world().get::<Cargo>(ai).unwrap().units, 0);
+}
+
+/// Respawn rules: a ship tethers its loading transport with the beam and its crystals move
+/// across; full, the transport leaves without it and banks them at the edge.
+#[test]
+fn a_tethered_transport_is_loaded_and_leaves_when_full() {
+    let mut app = small_arena_app();
+    let beacon = Vec2::new(10.0, 0.0);
+    let ship = spawn_test_ship(&mut app, beacon + Vec2::Y * 14.0);
+    let loading = TransportState::Loading { load: 0, departs_tick: u64::MAX };
+    let transport = spawn_test_transport_in(&mut app, ship, beacon, loading);
+    let fill = app.world().resource::<TransportConfig>().fill_level;
+    app.world_mut().get_mut::<Cargo>(ship).unwrap().units = fill + 4;
+    app.update();
+    let state = |app: &App| app.world().get::<Transport>(transport).map(|transport| transport.state);
+
+    // Not tethered: nothing moves.
+    for _ in 0..32 {
+        app.update();
+    }
+    assert_eq!(state(&app), Some(loading));
+
+    app.world_mut().entity_mut(ship).insert(ShipInput { aim: Vec2::NEG_Y, beam: true, brake: true, ..default() });
+    run_until(&mut app, 64 * 10, |app| !matches!(state(app), Some(TransportState::Loading { .. })));
+    assert!(matches!(state(&app), Some(TransportState::Hauling { load, .. }) if load == fill), "{:?}", state(&app));
+    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, 4, "it takes a full hold, no more");
+
+    app.world_mut().entity_mut(ship).insert(ShipInput::default());
+    run_until(&mut app, 64 * 20, |app| app.world().get_entity(transport).is_err());
+    assert_eq!(app.world().get::<Banked>(ship).unwrap().units, fill);
+    assert!(app.world().get::<ShipInactive>(ship).is_none(), "the caller stays in the arena");
+}
+
+/// A hit scares a loading transport off with what it has; shot down, it spills it.
+#[test]
+fn a_hit_sends_a_loading_transport_off_and_shooting_it_down_spills_the_load() {
+    let mut app = small_arena_app();
+    let beacon = Vec2::new(10.0, 0.0);
+    let ship = spawn_test_ship(&mut app, beacon + Vec2::Y * 14.0);
+    let loading = TransportState::Loading { load: 12, departs_tick: u64::MAX };
+    let transport = spawn_test_transport_in(&mut app, ship, beacon, loading);
+    app.update();
+    hit(&mut app, transport, 10.0);
+    for _ in 0..3 {
+        app.update();
+    }
+    let state = app.world().get::<Transport>(transport).unwrap().state;
+    assert!(matches!(state, TransportState::Hauling { load: 12, .. }), "{state:?}");
+
+    hit(&mut app, transport, 1e6);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(app.world().get_entity(transport).is_err());
+    assert_eq!(loose_units(&mut app), 12);
+    assert!(app.world().get::<ShipInactive>(ship).is_none(), "the caller wasn't aboard");
+}
+
+#[test]
+fn permadeath_ai_calls_a_transport_and_docks() {
+    let mut app = small_arena_app();
+    app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
     let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
     app.update();
     app.world_mut().get_mut::<Cargo>(ai).unwrap().units = 25;

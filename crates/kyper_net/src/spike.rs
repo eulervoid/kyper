@@ -337,7 +337,9 @@ fn log_state<const SERVER: bool>(
                 TransportState::WarpingIn { .. } => "warping-in",
                 TransportState::Aborted { .. } => "aborted",
                 TransportState::Waiting { .. } => "waiting",
+                TransportState::Loading { .. } => "loading",
                 TransportState::Departing { .. } => "departing",
+                TransportState::Hauling { .. } => "hauling",
                 TransportState::LeavingEmpty { .. } => "leaving-empty",
             };
             println!("T{} {} {state}", tag.trim_start_matches('C'), tick.0);

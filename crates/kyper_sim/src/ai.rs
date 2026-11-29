@@ -4,9 +4,9 @@
 //! Each pilot re-evaluates its goal every few ticks, by priority: shoot down a seeker
 //! hunting it, fight a visible enemy, search where it lost the enemy it fought or where it
 //! heard something it can't see (PLAN §7.5), evacuate with a full-ish hold (call a
-//! transport, then dock with it), collect nearby pickups, salvage a nearby derelict with the
-//! beam, mine a rock, wander. Once its beam is on a derelict, a pilot keeps salvaging until
-//! it is empty or an enemy shows up.
+//! transport, then dock with it, or in respawn matches tether it and load it), collect
+//! nearby pickups, salvage a nearby derelict with the beam, mine a rock, wander. Once its
+//! beam is on a derelict, a pilot keeps salvaging until it is empty or an enemy shows up.
 //!
 //! Whatever the goal, pilots steer around rocks and clear of the mines they see, use a
 //! shield charge as soon as the shield breaks and a repair kit once the hull is low.
@@ -63,6 +63,8 @@ pub struct AiConfig {
     pub salvage_range: f32,
     /// Distance (m) to keep off a derelict's hull (its bounding radius) while beaming it.
     pub salvage_standoff: f32,
+    /// Distance (m) from a loading transport's centre to hold while tethered to it.
+    pub tether_standoff: f32,
     /// Distance (m) to keep from a mine beyond its trigger radius.
     pub mine_margin: f32,
     /// Use a repair kit once the hull is below this fraction.
@@ -97,6 +99,8 @@ impl Default for AiConfig {
             mining_standoff: 9.0,
             salvage_range: 40.0,
             salvage_standoff: 6.0,
+            // Clear of the hull (7 m to the nose), well within beam range.
+            tether_standoff: 11.0,
             mine_margin: 2.5,
             repair_below: 0.7,
             cruise_speed: 14.0,
@@ -338,7 +342,11 @@ fn choose_goals(
             salvaging
         } else if let Some(search) = search {
             search
-        } else if let Some(evacuation) = evacuation.filter(|_| fill >= config.evacuate_fill) {
+        } else if let Some(evacuation) = evacuation.filter(|_| {
+            // Once at it, keep loading until the hold is empty, though it drops below the fill.
+            let evacuating = matches!(pilot.goal, AiGoal::Evacuate { .. }) && cargo.units > 0;
+            fill >= config.evacuate_fill || evacuating
+        }) {
             evacuation
         } else if let Some((pickup, _)) = pickup {
             AiGoal::Collect { pickup }
@@ -373,7 +381,7 @@ fn fly_to_goals(
         Without<ShipInactive>,
     >,
     bodies: Query<(&Position, Option<&LinearVelocity>)>,
-    transports: Query<&Transport>,
+    transports: Query<(&Transport, &Position)>,
     asteroids: Query<(&Position, &Rotation, &CrystalDeposit)>,
     derelicts: Query<(&Derelict, &Position, &Rotation, &LinearVelocity)>,
     mines: Query<&Position, With<Mine>>,
@@ -446,8 +454,8 @@ fn fly_to_goals(
                 next.beacon = true;
                 next.brake = true;
             }
-            AiGoal::Evacuate { transport } => {
-                if let Ok(transport) = transports.get(transport) {
+            AiGoal::Evacuate { transport: entity } => {
+                if let Ok((transport, transport_position)) = transports.get(entity) {
                     // The warp hurts ships in the lane, so wait beside it at the beacon,
                     // close enough to dock once the transport is there.
                     let meeting_point = match transport.state {
@@ -457,13 +465,32 @@ fn fly_to_goals(
                             let clearance = transport_config.lane_width * 0.5 + transport_config.docking_range * 0.6;
                             transport.beacon + approach.perp() * side * clearance
                         }
+                        // Hold off the hull and keep the beam on it while the hold empties.
+                        TransportState::Loading { .. } => {
+                            let away = (here - transport_position.0).normalize_or(Vec2::X);
+                            transport_position.0 + away * config.tether_standoff
+                        }
                         TransportState::Aborted { .. }
                         | TransportState::Waiting { .. }
                         | TransportState::Departing { .. }
+                        | TransportState::Hauling { .. }
                         | TransportState::LeavingEmpty { .. } => transport.beacon,
                     };
                     next.thrust = seek(here, velocity.0, meeting_point, config.cruise_speed, 6.0);
                     next.aim = next.thrust;
+                    if let TransportState::Loading { .. } = transport.state {
+                        next.aim = transport_position.0 - here;
+                        // Let go of a snapped beam, or one that caught something else on the
+                        // way, to fire again.
+                        next.beam = match *beam {
+                            TractorBeam::Attached { target, .. } => target == entity,
+                            TractorBeam::Broken => false,
+                            TractorBeam::Idle | TractorBeam::Searching { .. } => {
+                                barrel.angle_to(next.aim).abs() < config.fire_tolerance
+                                    && here.distance(meeting_point) < config.tether_standoff
+                            }
+                        };
+                    }
                 }
             }
             AiGoal::Mine { asteroid } => {

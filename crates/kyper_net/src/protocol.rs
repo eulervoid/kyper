@@ -53,10 +53,12 @@ fn transport_should_rollback(confirmed: &Transport, predicted: &Transport) -> bo
         TransportState::Departing { load, course } => {
             (TransportState::Departing { load, course: Course::Holding }, Some(course))
         }
+        TransportState::Hauling { load, course } => (TransportState::Hauling { load, course: Course::Holding }, Some(course)),
         TransportState::LeavingEmpty { course } => (TransportState::leaving_empty(), Some(course)),
-        state @ (TransportState::WarpingIn { .. } | TransportState::Aborted { .. } | TransportState::Waiting { .. }) => {
-            (state, None)
-        }
+        state @ (TransportState::WarpingIn { .. }
+        | TransportState::Aborted { .. }
+        | TransportState::Waiting { .. }
+        | TransportState::Loading { .. }) => (state, None),
     };
     let ((confirmed_state, confirmed_course), (predicted_state, predicted_course)) = (split(confirmed), split(predicted));
     let course_differs = match (confirmed_course, predicted_course) {

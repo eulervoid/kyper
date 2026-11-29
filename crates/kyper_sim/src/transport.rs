@@ -4,10 +4,15 @@
 //! one transport coming for it at a time. It warps in from hyperspace along a lane from the
 //! arena edge, which everyone sees for a while beforehand: if debris blocks the lane by then,
 //! the warp aborts and the caller has to wait before calling again. Otherwise the transport
-//! knocks aside what is left in the lane, hurts the ships there, waits at the beacon for the
-//! caller to dock, then flies out again with the caller and the cargo aboard.
-//! The cargo is banked only once it leaves the arena, so anyone can shoot it down on
-//! the way: transports are always vulnerable, but armoured while moving.
+//! knocks aside what is left in the lane, hurts the ships there, and waits at the beacon.
+//! What happens then depends on the match's [`DeathRule`]:
+//! - **Permadeath:** the caller docks and flies out aboard with its cargo, ending its run.
+//! - **Respawn:** the caller tethers the transport with its tractor beam, and its crystals
+//!   move across while the beam holds. The transport leaves once it is full enough, after a
+//!   while, or as soon as it is hit, and the caller stays in the arena.
+//!
+//! The cargo is banked only once the transport leaves the arena, so anyone can shoot it
+//! down on the way: transports are always vulnerable, but armoured while moving.
 //!
 //! Leaving, it takes the shortest route out (straight away from the arena centre) and
 //! steers around rocks and hazards rather than shoving them, waiting for a gap if it must.
@@ -31,7 +36,7 @@ use crate::pickup::{Pickup, PickupConfig};
 use crate::health::{Damage, DamageFactor, Destroyed, Health};
 use crate::input::ShipInput;
 use crate::light::{Exposure, Occluder};
-use crate::match_loop::{MatchSettings, MatchState};
+use crate::match_loop::{DeathRule, MatchSettings, MatchState};
 use crate::mine::Mine;
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
@@ -58,8 +63,15 @@ pub struct TransportConfig {
     pub warp_in_knock_speed: f32,
     /// How long (ticks) after a blocked lane the caller has to wait to call again.
     pub abort_cooldown_ticks: u32,
-    /// How long (ticks) a transport waits at the beacon for its caller.
+    /// How long (ticks) a transport waits at the beacon for its caller to dock (permadeath).
     pub wait_ticks: u32,
+    /// How long (ticks) a transport waits at the beacon to be loaded over the tether
+    /// (respawn), unless it fills up or is hit first.
+    pub loading_ticks: u32,
+    /// A loading transport leaves once it holds this many units: a full hold.
+    pub fill_level: u32,
+    /// One unit moves across a tether every this many ticks.
+    pub transfer_ticks: u32,
     /// Acceleration and braking (m/s²) while leaving.
     pub departure_accel: f32,
     pub departure_speed: f32,
@@ -94,6 +106,9 @@ impl Default for TransportConfig {
             warp_in_knock_speed: 12.0,
             abort_cooldown_ticks: 64 * 6,
             wait_ticks: 64 * 10,
+            loading_ticks: 64 * 45,
+            fill_level: 30,
+            transfer_ticks: 4,
             departure_accel: 2.0,
             departure_speed: 10.0,
             turn_rate: 0.6,
@@ -114,7 +129,7 @@ impl Default for TransportConfig {
 #[component(map_entities)]
 #[require(DamageFactor, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct Transport {
-    /// The ship that called it. Only the caller can dock.
+    /// The ship that called it. Only the caller can dock with it or load it.
     pub caller: Entity,
     /// Where the caller was when the call went out. The transport warps in here and waits.
     pub beacon: Vec2,
@@ -128,11 +143,16 @@ pub enum TransportState {
     WarpingIn { lane: Lane, warp_tick: u64 },
     /// The lane was blocked, so it never came. Its caller can call again from `retry_tick`.
     Aborted { retry_tick: u64 },
-    /// Stationary at the beacon with the bay open.
+    /// Stationary at the beacon with the bay open for the caller to dock (permadeath).
     Waiting { departs_tick: u64 },
+    /// Stationary at the beacon, taking the caller's crystals over its tether (respawn).
+    /// Holds `load` units so far.
+    Loading { load: u32, departs_tick: u64 },
     /// Leaving the arena with the caller and `load` units aboard.
     Departing { load: u32, course: Course },
-    /// Leaving empty: the caller missed it or died.
+    /// Leaving the arena with the `load` units it was loaded with; the caller stays behind.
+    Hauling { load: u32, course: Course },
+    /// Leaving empty: the caller missed it, died, or loaded nothing.
     LeavingEmpty { course: Course },
 }
 
@@ -201,10 +221,11 @@ impl Transport {
     /// Warping in or waiting for its caller, which can't call another one meanwhile.
     pub fn is_coming_for_caller(&self) -> bool {
         match self.state {
-            TransportState::WarpingIn { .. } | TransportState::Waiting { .. } => true,
-            TransportState::Aborted { .. } | TransportState::Departing { .. } | TransportState::LeavingEmpty { .. } => {
-                false
-            }
+            TransportState::WarpingIn { .. } | TransportState::Waiting { .. } | TransportState::Loading { .. } => true,
+            TransportState::Aborted { .. }
+            | TransportState::Departing { .. }
+            | TransportState::Hauling { .. }
+            | TransportState::LeavingEmpty { .. } => false,
         }
     }
 
@@ -213,9 +234,12 @@ impl Transport {
     pub fn holds_off_caller(&self, tick: SimTick) -> bool {
         match self.state {
             TransportState::Aborted { retry_tick } => tick.0 < retry_tick,
-            TransportState::WarpingIn { .. } | TransportState::Waiting { .. } => true,
-            // A departing transport has its caller aboard, so that ship can't call anyway.
-            TransportState::Departing { .. } | TransportState::LeavingEmpty { .. } => false,
+            TransportState::WarpingIn { .. } | TransportState::Waiting { .. } | TransportState::Loading { .. } => true,
+            // A departing transport has its caller aboard, so that ship can't call anyway. A
+            // hauling one left its caller behind, free to call the next.
+            TransportState::Departing { .. } | TransportState::Hauling { .. } | TransportState::LeavingEmpty { .. } => {
+                false
+            }
         }
     }
 }
@@ -231,8 +255,13 @@ impl TransportConfig {
 impl TransportState {
     pub fn is_moving(self) -> bool {
         match self {
-            TransportState::WarpingIn { .. } | TransportState::Aborted { .. } | TransportState::Waiting { .. } => false,
-            TransportState::Departing { .. } | TransportState::LeavingEmpty { .. } => true,
+            TransportState::WarpingIn { .. }
+            | TransportState::Aborted { .. }
+            | TransportState::Waiting { .. }
+            | TransportState::Loading { .. } => false,
+            TransportState::Departing { .. } | TransportState::Hauling { .. } | TransportState::LeavingEmpty { .. } => {
+                true
+            }
         }
     }
 
@@ -241,15 +270,36 @@ impl TransportState {
     pub fn is_materialised(self) -> bool {
         match self {
             TransportState::WarpingIn { .. } | TransportState::Aborted { .. } => false,
-            TransportState::Waiting { .. } | TransportState::Departing { .. } | TransportState::LeavingEmpty { .. } => {
-                true
-            }
+            TransportState::Waiting { .. }
+            | TransportState::Loading { .. }
+            | TransportState::Departing { .. }
+            | TransportState::Hauling { .. }
+            | TransportState::LeavingEmpty { .. } => true,
         }
     }
 
     /// Leaving empty, with its course still to be planned.
     pub fn leaving_empty() -> Self {
         TransportState::LeavingEmpty { course: Course::Holding }
+    }
+
+    /// Leaving without its caller, with `load` units aboard (empty if none), its course still
+    /// to be planned.
+    pub fn leaving_with(load: u32) -> Self {
+        if load > 0 { TransportState::Hauling { load, course: Course::Holding } } else { Self::leaving_empty() }
+    }
+
+    /// The crystals aboard, which spill if it is shot down.
+    pub fn load(self) -> u32 {
+        match self {
+            TransportState::Loading { load, .. } | TransportState::Departing { load, .. } | TransportState::Hauling { load, .. } => {
+                load
+            }
+            TransportState::WarpingIn { .. }
+            | TransportState::Aborted { .. }
+            | TransportState::Waiting { .. }
+            | TransportState::LeavingEmpty { .. } => 0,
+        }
     }
 }
 
@@ -312,6 +362,7 @@ pub(crate) fn plugin(app: &mut App) {
                 carry_callers,
                 materialise_transports,
                 dock_callers.run_if(is_authoritative),
+                load_over_tethers.run_if(is_authoritative),
             )
                 .chain()
                 .in_set(SimSet::Gameplay)
@@ -446,6 +497,7 @@ pub(crate) fn warp_in_transports(
     mut commands: Commands,
     tick: Res<SimTick>,
     config: Res<TransportConfig>,
+    settings: Res<MatchSettings>,
     mut transports: Query<(Entity, &mut Transport)>,
     callers: Query<Has<ShipInactive>, With<Ship>>,
     debris: LaneDebris,
@@ -489,15 +541,20 @@ pub(crate) fn warp_in_transports(
                         });
                     }
                 }
-                transport.state = TransportState::Waiting {
-                    departs_tick: tick.0 + config.wait_ticks as u64,
+                transport.state = match settings.death_rule {
+                    DeathRule::Permadeath => TransportState::Waiting { departs_tick: tick.0 + config.wait_ticks as u64 },
+                    DeathRule::Respawn => {
+                        TransportState::Loading { load: 0, departs_tick: tick.0 + config.loading_ticks as u64 }
+                    }
                 };
             }
             TransportState::Aborted { retry_tick } if tick.0 >= retry_tick => commands.entity(entity).despawn(),
             TransportState::WarpingIn { .. }
             | TransportState::Aborted { .. }
             | TransportState::Waiting { .. }
+            | TransportState::Loading { .. }
             | TransportState::Departing { .. }
+            | TransportState::Hauling { .. }
             | TransportState::LeavingEmpty { .. } => {}
         }
     }
@@ -522,14 +579,23 @@ pub(crate) fn fly_transports(
     spatial: SpatialQuery,
     obstacles: Query<(), Obstacle>,
     mut transports: Query<
-        (Entity, &mut Transport, &Position, &Rotation, &mut LinearVelocity, &mut AngularVelocity, &mut DamageFactor),
+        (
+            Entity,
+            &mut Transport,
+            &Position,
+            &Rotation,
+            &mut LinearVelocity,
+            &mut AngularVelocity,
+            &mut DamageFactor,
+            &Health,
+        ),
         Without<Ship>,
     >,
     mut ships: Query<(Option<&ShipInactive>, &mut Banked), With<Ship>>,
 ) {
     let dt = time.delta_secs().max(1e-6);
     let replan = tick.0.is_multiple_of(config.replan_ticks.max(1) as u64);
-    for (entity, mut transport, position, rotation, mut velocity, mut spin, mut damage_factor) in &mut transports {
+    for (entity, mut transport, position, rotation, mut velocity, mut spin, mut damage_factor, health) in &mut transports {
         let caller_active = ships
             .get(transport.caller)
             .is_ok_and(|(inactive, ..)| inactive.is_none());
@@ -546,10 +612,22 @@ pub(crate) fn fly_transports(
                 velocity.0 = Vec2::ZERO;
                 (tick.0 >= departs_tick).then_some(TransportState::leaving_empty())
             }
+            TransportState::Loading { load, departs_tick } => {
+                velocity.0 = Vec2::ZERO;
+                // Any hit scares it off with what it has.
+                let threatened = health.current < health.max;
+                let leaves = !caller_active || threatened || load >= config.fill_level || tick.0 >= departs_tick;
+                leaves.then_some(TransportState::leaving_with(load))
+            }
             TransportState::Departing { load, course } => {
                 let course = if replan { hull.plan_course(position.0, *rotation) } else { course };
                 (velocity.0, spin.0) = hull.steer(course, position.0, *rotation, velocity.0, dt);
                 Some(TransportState::Departing { load, course })
+            }
+            TransportState::Hauling { load, course } => {
+                let course = if replan { hull.plan_course(position.0, *rotation) } else { course };
+                (velocity.0, spin.0) = hull.steer(course, position.0, *rotation, velocity.0, dt);
+                Some(TransportState::Hauling { load, course })
             }
             TransportState::LeavingEmpty { course } => {
                 let course = if replan { hull.plan_course(position.0, *rotation) } else { course };
@@ -582,8 +660,18 @@ pub(crate) fn fly_transports(
                 }
                 true
             }
+            // The caller stays in the arena; only its load is banked.
+            TransportState::Hauling { load, .. } => {
+                if let Ok((_, mut banked)) = ships.get_mut(transport.caller) {
+                    banked.units += load;
+                }
+                true
+            }
             TransportState::LeavingEmpty { .. } => true,
-            TransportState::WarpingIn { .. } | TransportState::Aborted { .. } | TransportState::Waiting { .. } => false,
+            TransportState::WarpingIn { .. }
+            | TransportState::Aborted { .. }
+            | TransportState::Waiting { .. }
+            | TransportState::Loading { .. } => false,
         };
         if warped_out {
             commands.entity(entity).despawn();
@@ -761,6 +849,32 @@ pub(crate) fn dock_callers(
     }
 }
 
+/// While the caller's beam holds its loading transport, its crystals move across, one
+/// every `transfer_ticks`.
+pub(crate) fn load_over_tethers(
+    tick: Res<SimTick>,
+    config: Res<TransportConfig>,
+    mut transports: Query<(Entity, &mut Transport)>,
+    mut ships: Query<(&mut Cargo, &TractorBeam), (With<Ship>, Without<ShipInactive>)>,
+) {
+    if !tick.0.is_multiple_of(config.transfer_ticks.max(1) as u64) {
+        return;
+    }
+    for (entity, mut transport) in &mut transports {
+        let TransportState::Loading { load, departs_tick } = transport.state else {
+            continue;
+        };
+        let Ok((mut cargo, beam)) = ships.get_mut(transport.caller) else {
+            continue;
+        };
+        let tethered = matches!(*beam, TractorBeam::Attached { target, .. } if target == entity);
+        if tethered && cargo.units > 0 {
+            cargo.units -= 1;
+            transport.state = TransportState::Loading { load: load + 1, departs_tick };
+        }
+    }
+}
+
 /// A destroyed transport spills its load; a caller aboard goes down with it.
 pub(crate) fn shoot_down_transports(
     mut commands: Commands,
@@ -777,14 +891,14 @@ pub(crate) fn shoot_down_transports(
         let Ok((transport, position, velocity)) = transports.get(event.entity) else {
             continue;
         };
+        spawn_crystal_pickups(&mut commands, &mut rng, &pickup_config, &crystal_config, Spill {
+            units: transport.state.load(),
+            origin: position.0,
+            velocity: velocity.0,
+            direction: Vec2::ZERO,
+        });
         match transport.state {
-            TransportState::Departing { load, .. } => {
-                spawn_crystal_pickups(&mut commands, &mut rng, &pickup_config, &crystal_config, Spill {
-                    units: load,
-                    origin: position.0,
-                    velocity: velocity.0,
-                    direction: Vec2::ZERO,
-                });
+            TransportState::Departing { .. } => {
                 commands.entity(transport.caller).insert(ShipInactive::Destroyed {
                     at: position.0,
                     respawn_tick: ship_config.respawn_tick(tick.0, settings.death_rule),
@@ -793,6 +907,8 @@ pub(crate) fn shoot_down_transports(
             TransportState::WarpingIn { .. }
             | TransportState::Aborted { .. }
             | TransportState::Waiting { .. }
+            | TransportState::Loading { .. }
+            | TransportState::Hauling { .. }
             | TransportState::LeavingEmpty { .. } => {}
         }
         commands.entity(event.entity).despawn();

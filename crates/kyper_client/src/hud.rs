@@ -533,9 +533,9 @@ fn update_hud(
     running: Option<Res<RunningMatch>>,
     config: Res<TransportConfig>,
     views: Query<(Entity, &PlayerView)>,
-    ships: Query<(&Cargo, &Banked, &BeaconCharge, Option<&ShipInactive>)>,
+    ships: Query<(&Cargo, &Banked, &BeaconCharge, &TractorBeam, Option<&ShipInactive>)>,
     observers: Query<&Sight, Without<ShipInactive>>,
-    transports: Query<&Transport>,
+    transports: Query<(Entity, &Transport)>,
     labels: ButtonLabels,
     controllers: Query<(&InputDevice, &ControlledShip)>,
     mut fields: Query<(&HudField, &mut Text, &mut TextColor, Option<&mut BackgroundColor>, &ComputedUiTargetCamera)>,
@@ -543,19 +543,27 @@ fn update_hud(
     let secs = |until: u64| until.saturating_sub(tick.0) as f64 / TICK_HZ;
     let clock = running.map_or_else(|| "--:--".to_string(), |running| ui::clock(secs(running.end_tick)));
     let hud_text = |local: Entity| -> Option<HudText> {
-        let (cargo, banked, charge, inactive) = ships.get(local).ok()?;
-        // Ours, unless it is leaving empty or its cooldown is over: then we can call another one.
-        let own_transport = transports.iter().find(|transport| {
-            transport.caller == local
-                && match transport.state {
-                    TransportState::Aborted { .. } => transport.holds_off_caller(*tick),
-                    TransportState::WarpingIn { .. } | TransportState::Waiting { .. } | TransportState::Departing { .. } => {
-                        true
+        let (cargo, banked, charge, beam, inactive) = ships.get(local).ok()?;
+        // Ours, unless it is leaving empty or its cooldown is over: then we can call another
+        // one. One that is coming for us goes before one hauling our last load away.
+        let (own_transport_entity, own_transport) = transports
+            .iter()
+            .filter(|(_, transport)| {
+                transport.caller == local
+                    && match transport.state {
+                        TransportState::Aborted { .. } => transport.holds_off_caller(*tick),
+                        TransportState::WarpingIn { .. }
+                        | TransportState::Waiting { .. }
+                        | TransportState::Loading { .. }
+                        | TransportState::Departing { .. }
+                        | TransportState::Hauling { .. } => true,
+                        TransportState::LeavingEmpty { .. } => false,
                     }
-                    TransportState::LeavingEmpty { .. } => false,
-                }
-        });
-        let enemy_transports = transports.iter().filter(|transport| transport.caller != local).count();
+            })
+            .min_by_key(|(_, transport)| !transport.is_coming_for_caller())
+            .unzip();
+        let tethered = matches!(*beam, TractorBeam::Attached { target, .. } if Some(target) == own_transport_entity);
+        let enemy_transports = transports.iter().filter(|(_, transport)| transport.caller != local).count();
         let beacon = controllers
             .iter()
             .find(|(_, ship)| ship.0 == local)
@@ -573,6 +581,8 @@ fn update_hud(
                         TransportState::WarpingIn { .. }
                         | TransportState::Aborted { .. }
                         | TransportState::Waiting { .. }
+                        | TransportState::Loading { .. }
+                        | TransportState::Hauling { .. }
                         | TransportState::LeavingEmpty { .. },
                     )
                     | None => 0,
@@ -605,8 +615,16 @@ fn update_hud(
                     }
                     TransportState::Aborted { retry_tick } => format!("COOLDOWN T-{:.0}S", secs(retry_tick)),
                     TransportState::Waiting { departs_tick } => format!("WAITING T-{:.0}S", secs(departs_tick)),
+                    TransportState::Loading { load, departs_tick } if tethered => {
+                        format!("LOADING {load:02}/{:02} T-{:.0}S", config.fill_level, secs(departs_tick))
+                    }
+                    TransportState::Loading { load, departs_tick } => {
+                        format!("TETHER IT {load:02}/{:02} T-{:.0}S", config.fill_level, secs(departs_tick))
+                    }
                     TransportState::Departing { course: Course::Heading(_), .. } => "DEPARTING".to_string(),
                     TransportState::Departing { course: Course::Holding, .. } => "HOLDING FOR A GAP".to_string(),
+                    TransportState::Hauling { load, course: Course::Heading(_) } => format!("HAULING +{load}"),
+                    TransportState::Hauling { load, course: Course::Holding } => format!("HAULING +{load} / HOLDING"),
                     TransportState::LeavingEmpty { .. } => "MISSED".to_string(),
                 };
                 (text, evac_color(true))

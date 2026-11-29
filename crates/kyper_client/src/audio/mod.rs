@@ -264,6 +264,8 @@ fn beam_intensity(beam: &TractorBeam) -> Intensity {
 fn seeker_intensity(seeker: &Seeker) -> Intensity {
     match seeker {
         Seeker::Hunting { .. } => Intensity { level: 1.0, speed: 1.0 },
+        // Lower and quieter: it is looking, not closing in.
+        Seeker::Searching { .. } => Intensity { level: 0.6, speed: 0.8 },
         Seeker::Drifting { .. } | Seeker::Spent => Intensity::SILENT,
     }
 }

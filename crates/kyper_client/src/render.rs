@@ -783,7 +783,7 @@ fn fill_nests(nests: Query<(&Nest, &Children), Changed<Nest>>, mut stores: Query
     }
 }
 
-/// The thruster flame of a seeker, shown while it hunts.
+/// The thruster flame of a seeker, shown while it hunts or searches.
 #[derive(Component)]
 struct SeekerFlame;
 
@@ -811,7 +811,9 @@ fn add_seeker_visuals(
 }
 
 /// While a seeker hunts, its flame points away from the target (where it thrusts) and
-/// flickers. The seeker body spins freely, so the flame's local transform undoes the spin.
+/// flickers. While it searches, the flame points away from where it is headed and is
+/// shorter and sputters, so a searching seeker reads apart from a hunting one. The seeker
+/// body spins freely, so the flame's local transform undoes the spin.
 fn point_seeker_flames(
     time: Res<Time>,
     config: Res<SeekerConfig>,
@@ -820,21 +822,26 @@ fn point_seeker_flames(
     mut flames: Query<(&mut Transform, &mut Visibility), With<SeekerFlame>>,
 ) {
     for (seeker, transform, children) in &seekers {
-        let towards = match *seeker {
+        let here = transform.translation.truncate();
+        let thrust = match *seeker {
             Seeker::Hunting { target, .. } => targets
                 .get(target)
                 .ok()
-                .and_then(|target| (target.translation - transform.translation).truncate().try_normalize()),
+                .and_then(|target| (target.translation.truncate() - here).try_normalize())
+                .map(|towards| (towards, 1.0, 0.85 + 0.15 * (time.elapsed_secs() * 47.0).sin())),
+            Seeker::Searching { point, .. } => (point - here)
+                .try_normalize()
+                .map(|towards| (towards, 0.55, 0.7 + 0.3 * (time.elapsed_secs() * 11.0).sin().abs())),
             Seeker::Drifting { .. } | Seeker::Spent => None,
         };
         for &child in children {
             let Ok((mut flame, mut visibility)) = flames.get_mut(child) else { continue };
-            let Some(towards) = towards else {
+            let Some((towards, size, flicker)) = thrust else {
                 visibility.set_if_neq(Visibility::Hidden);
                 continue;
             };
             visibility.set_if_neq(Visibility::Inherited);
-            let flicker = 0.85 + 0.15 * (time.elapsed_secs() * 47.0).sin();
+            let flicker = size * flicker;
             let length = config.radius * SEEKER_FLAME_LENGTH;
             let back = (-towards).extend(0.0);
             let local = Transform {

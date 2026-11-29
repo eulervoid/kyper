@@ -5,8 +5,11 @@
 //! hard thrust and the beam draw it. It prefers exposed ships, then the nearest, and
 //! sticks with its target for as long as it sees it. While hunting it thrusts towards
 //! the point where it meets the target, burning fuel; once the fuel is gone it is a dud.
+//! When it loses sight of its target, it searches: it thrusts, slower, towards where it
+//! expects the target ([`LostContact::search_point`](crate::light::LostContact::search_point))
+//! and drifts again once there.
 //!
-//! A hunting seeker explodes when it touches a ship or a rock, so it can be outrun or
+//! A hunting or searching seeker explodes when it touches a ship or a rock, so it can be outrun or
 //! baited into rocks and rivals. Shooting one sets it off in any state. It is a small
 //! dynamic body, so the tractor beam can grab and sling it.
 
@@ -18,7 +21,7 @@ use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidFieldConfig, AsteroidShape};
 use crate::explosion::{Blast, spawn_explosion};
 use crate::health::{Destroyed, Health};
-use crate::light::{Exposure, Sight};
+use crate::light::{Exposure, LightConfig, Sight};
 use crate::match_loop::MatchState;
 use crate::mine::{Mine, hazard_spots};
 use crate::rng::SimRng;
@@ -39,6 +42,12 @@ pub struct SeekerConfig {
     pub approach_speed: f32,
     /// Thrust cap (N).
     pub thrust_force: f32,
+    /// Speed (m/s) at which a searching seeker heads for where it lost its target. Slower
+    /// than hunting, so a searching seeker reads as one.
+    pub search_speed: f32,
+    /// A searching seeker slows down this far (m) from where it lost its target, and
+    /// drifts again once it is half as close.
+    pub search_arrival_radius: f32,
     /// How fast (1/s) the seeker corrects its velocity towards the one it wants, before
     /// the thrust cap.
     pub steering_rate: f32,
@@ -56,6 +65,8 @@ impl Default for SeekerConfig {
             max_health: 5.0,
             acquire_range: 30.0,
             approach_speed: 14.0,
+            search_speed: 8.0,
+            search_arrival_radius: 4.0,
             thrust_force: 16.0,
             steering_rate: 4.0,
             fuel_ticks: 320,
@@ -73,6 +84,8 @@ pub enum Seeker {
     Drifting { fuel: u32 },
     /// Thrusting towards `target`.
     Hunting { target: Entity, fuel: u32 },
+    /// Lost sight of its target: thrusting towards `point`, where it expects it.
+    Searching { point: Vec2, fuel: u32 },
     /// Out of fuel: an inert body that only goes off when shot.
     Spent,
 }
@@ -82,7 +95,7 @@ impl MapEntities for Seeker {
     fn map_entities<M: EntityMapper>(&mut self, mapper: &mut M) {
         match self {
             Seeker::Hunting { target, .. } => *target = mapper.get_mapped(*target),
-            Seeker::Drifting { .. } | Seeker::Spent => {}
+            Seeker::Drifting { .. } | Seeker::Searching { .. } | Seeker::Spent => {}
         }
     }
 }
@@ -137,18 +150,20 @@ pub(crate) fn scatter_seekers(
 }
 
 /// Seekers keep a target they still see, otherwise pick the best one they see: exposed
-/// ships first, then the nearest. Reads last tick's `Sight`. Authoritative; clients get
-/// the choice through replication.
+/// ships first, then the nearest. A hunting seeker that sees none searches where it lost
+/// its target. Reads last tick's `Sight`. Authoritative; clients get the choice through
+/// replication.
 fn choose_targets(
     tick: Res<SimTick>,
     config: Res<SeekerConfig>,
+    light_config: Res<LightConfig>,
     mut seekers: Query<(&mut Seeker, &Position, &Sight)>,
     ships: Query<(&Position, &Exposure), (With<Ship>, Without<ShipInactive>)>,
 ) {
     for (mut seeker, position, sight) in &mut seekers {
         let fuel = match *seeker {
             Seeker::Hunting { target, .. } if sight.visible.contains(&target) => continue,
-            Seeker::Drifting { fuel } | Seeker::Hunting { fuel, .. } => fuel,
+            Seeker::Drifting { fuel } | Seeker::Hunting { fuel, .. } | Seeker::Searching { fuel, .. } => fuel,
             Seeker::Spent => continue,
         };
         let best = sight
@@ -161,19 +176,25 @@ fn choose_targets(
                 (distance <= config.acquire_range).then_some((ship, !exposed, distance))
             })
             .min_by(|a, b| (a.1, a.2).partial_cmp(&(b.1, b.2)).unwrap_or(std::cmp::Ordering::Equal));
-        let next = match best {
-            Some((target, ..)) => Seeker::Hunting { target, fuel },
-            None => Seeker::Drifting { fuel },
+        let next = match (best, *seeker) {
+            (Some((target, ..)), _) => Seeker::Hunting { target, fuel },
+            (None, Seeker::Hunting { target, .. }) => match sight.lost_contact(target) {
+                Some(contact) => Seeker::Searching { point: contact.search_point(&light_config), fuel },
+                None => Seeker::Drifting { fuel },
+            },
+            (None, searching @ Seeker::Searching { .. }) => searching,
+            (None, Seeker::Drifting { .. } | Seeker::Spent) => Seeker::Drifting { fuel },
         };
         seeker.set_if_neq(next);
     }
 }
 
-/// Hunting seekers thrust towards their target and burn fuel. Runs on every role, because
-/// the `Seeker` state is predicted.
+/// Hunting and searching seekers thrust and burn fuel; a searching one drifts again once
+/// it gets where it expected its target. Runs on every role, because the `Seeker` state is
+/// predicted.
 ///
-/// The seeker wants the target's velocity plus `approach_speed` towards it. That closes
-/// in on the point where the two meet rather than chasing where the target is now.
+/// A hunting seeker wants the target's velocity plus `approach_speed` towards it. That
+/// closes in on the point where the two meet rather than chasing where the target is now.
 pub(crate) fn steer_seekers(
     tick: Res<SimTick>,
     config: Res<SeekerConfig>,
@@ -181,22 +202,39 @@ pub(crate) fn steer_seekers(
     targets: Query<(&Position, &LinearVelocity), Without<Seeker>>,
 ) {
     for (mut seeker, position, mass, mut exposure, mut forces) in &mut seekers {
-        let Seeker::Hunting { target, fuel } = *seeker else { continue };
-        *seeker = match fuel.saturating_sub(1) {
-            0 => Seeker::Spent,
-            left => Seeker::Hunting { target, fuel: left },
+        let wanted = match *seeker {
+            Seeker::Hunting { target, fuel } => {
+                *seeker = match fuel.saturating_sub(1) {
+                    0 => Seeker::Spent,
+                    left => Seeker::Hunting { target, fuel: left },
+                };
+                let Ok((target_position, target_velocity)) = targets.get(target) else { continue };
+                let towards = (target_position.0 - position.0).normalize_or_zero();
+                target_velocity.0 + towards * config.approach_speed
+            }
+            Seeker::Searching { point, fuel } => {
+                let offset = point - position.0;
+                let distance = offset.length();
+                *seeker = match fuel.saturating_sub(1) {
+                    0 => Seeker::Spent,
+                    left if distance <= config.search_arrival_radius * 0.5 => Seeker::Drifting { fuel: left },
+                    left => Seeker::Searching { point, fuel: left },
+                };
+                // Slow down on arrival, so it drifts on gently.
+                let speed = config.search_speed * (distance / config.search_arrival_radius).min(1.0);
+                offset.normalize_or_zero() * speed
+            }
+            Seeker::Drifting { .. } | Seeker::Spent => continue,
         };
         // The flame lights it up.
         exposure.until_tick = tick.0 + 1;
-        let Ok((target_position, target_velocity)) = targets.get(target) else { continue };
-        let towards = (target_position.0 - position.0).normalize_or_zero();
-        let wanted = target_velocity.0 + towards * config.approach_speed;
         let force = (wanted - forces.linear_velocity()) * config.steering_rate * mass.value();
         forces.apply_force(force.clamp_length_max(config.thrust_force));
     }
 }
 
-/// Hunting seekers that touch a ship or a rock, and seekers that were shot, explode.
+/// Hunting and searching seekers that touch a ship or a rock, and seekers that were shot,
+/// explode.
 pub(crate) fn detonate_seekers(
     mut commands: Commands,
     tick: Res<SimTick>,
@@ -209,7 +247,7 @@ pub(crate) fn detonate_seekers(
     let shot: Vec<Entity> = destroyed.read().map(|event| event.entity).collect();
     for (entity, seeker, position) in &seekers {
         let hit = match seeker {
-            Seeker::Hunting { .. } => collisions
+            Seeker::Hunting { .. } | Seeker::Searching { .. } => collisions
                 .collisions_with(entity)
                 .filter(|pair| pair.is_touching())
                 .any(|pair| {

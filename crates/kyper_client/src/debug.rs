@@ -306,11 +306,12 @@ fn render_offscreen_for_screenshot(
     commands.insert_resource(ScreenshotRequest { path, delay_secs, target });
 }
 
-/// The cameras of further views render into the screenshot's image too.
+/// Cameras spawned later (further views, the in-match menu's) render into the
+/// screenshot's image too.
 fn render_new_cameras_offscreen(
     mut commands: Commands,
     request: Res<ScreenshotRequest>,
-    cameras: Query<Entity, Added<FollowCamera>>,
+    cameras: Query<Entity, Added<Camera>>,
 ) {
     for camera in &cameras {
         commands.entity(camera).insert(request.target.clone());

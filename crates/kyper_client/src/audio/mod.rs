@@ -13,6 +13,9 @@
 //! ([`SoundFile`]): cuts from the free Sonniss #GameAudioGDC bundles
 //! (`assets/sounds/sonniss`, see its `License.txt`), and placeholders from Kenney's CC0
 //! Sci-Fi Sounds (`assets/sounds/kenney`) for the rest.
+//!
+//! The sound goes silent while virtual time is paused (the in-match menu pausing a local
+//! match): the engines are live nodes, which pausing the sample players wouldn't stop.
 
 mod synth;
 mod thruster;
@@ -58,6 +61,7 @@ pub fn plugin(app: &mut App) {
                 play_sim_explosions,
                 play_mine_arming,
                 play_scavenger_spotting,
+                mute_while_paused,
             ),
         )
         .add_systems(FixedPostUpdate, play_rock_bumps.after(PhysicsSystems::Last))
@@ -65,6 +69,24 @@ pub fn plugin(app: &mut App) {
         .add_observer(add_listener)
         .add_observer(play_shot)
         .add_observer(play_ship_explosion);
+}
+
+/// Mutes the main bus while virtual time is paused, and gives it its volume back after.
+fn mute_while_paused(
+    time: Res<Time<Virtual>>,
+    mut main_bus: Query<&mut VolumeNode, With<MainBus>>,
+    mut volume_before_pause: Local<Option<Volume>>,
+) {
+    for mut bus in &mut main_bus {
+        match (time.is_paused(), *volume_before_pause) {
+            (true, None) => *volume_before_pause = Some(std::mem::replace(&mut bus.volume, Volume::SILENT)),
+            (false, Some(volume)) => {
+                bus.volume = volume;
+                *volume_before_pause = None;
+            }
+            (true, Some(_)) | (false, None) => {}
+        }
+    }
 }
 
 /// How loud a sound is at its source, and how far away it can still be heard.

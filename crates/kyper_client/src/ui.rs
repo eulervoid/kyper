@@ -1,4 +1,5 @@
-//! Look and input of the screens around a match (lobby, results), shared with the HUD.
+//! Look and input of the screens around a match (lobby, results) and of the in-match
+//! menu, shared with the HUD.
 //!
 //! The look follows the Departure Mono specimen (departuremono.com): the pixel font at
 //! multiples of 11 px, fine 1 px rules, tiny uppercase labels beside large values, and
@@ -193,31 +194,39 @@ fn spawn_menu_controllers(mut commands: Commands, roster: Res<Roster>, existing:
         commands.entity(controller).despawn();
     }
     for device in roster.local_devices() {
-        commands
-            .spawn_scene(bsn! {
-                MenuController
-                Actions<MenuController> [
-                    Action::<Navigate>::new()
-                    DeadZone
-                    // Repeats while held, after a pause.
-                    ~Pulse::new(0.15).with_initial_delay(0.4)
-                    Bindings [
-                        {preset::cardinal::arrows()}
-                        --
-                        {preset::cardinal::wasd_keys()}
-                        --
-                        {preset::cardinal::dpad()}
-                        --
-                        {preset::axial::left_stick()}
-                    ]
-                    --
-                    Action::<Confirm>::new()
-                    ~Press::default()
-                    Bindings [ Binding(GamepadButton::South) ]
-                ]
-            })
-            .insert((device, gamepad_filter(device), DespawnOnEnter(GameState::Match)));
+        spawn_menu_controller(&mut commands, device).insert(DespawnOnEnter(GameState::Match));
     }
+}
+
+/// A menu controller on `device`. Its actions ignore what is held when it spawns until
+/// released, so the press that opened a screen doesn't also press its focused button.
+pub fn spawn_menu_controller<'a>(commands: &'a mut Commands, device: InputDevice) -> EntityCommands<'a> {
+    let mut controller = commands.spawn_scene(bsn! {
+        MenuController
+        Actions<MenuController> [
+            Action::<Navigate>::new()
+            ActionSettings { require_reset: true }
+            DeadZone
+            // Repeats while held, after a pause; in real time, so it works while paused.
+            ~Pulse::new(0.15).with_initial_delay(0.4).with_time_kind(TimeKind::Real)
+            Bindings [
+                {preset::cardinal::arrows()}
+                --
+                {preset::cardinal::wasd_keys()}
+                --
+                {preset::cardinal::dpad()}
+                --
+                {preset::axial::left_stick()}
+            ]
+            --
+            Action::<Confirm>::new()
+            ActionSettings { require_reset: true }
+            ~Press::default()
+            Bindings [ Binding(GamepadButton::South) ]
+        ]
+    });
+    controller.insert((device, gamepad_filter(device)));
+    controller
 }
 
 fn navigate_menus(

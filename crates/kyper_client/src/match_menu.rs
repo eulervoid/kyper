@@ -1,0 +1,348 @@
+//! The in-match menu, opened with Start on a gamepad or Escape on the keyboard: Continue,
+//! Controls and Exit (to the lobby, without results, keeping the roster and settings).
+//!
+//! Either local player opens it with their own device; it covers every view, and whoever
+//! opened it navigates it. Start or Escape on any local device closes it again, East
+//! goes back a page. While it is open the ships get neutral input, and once it closes
+//! their buttons stay off until released ([`ShipInputGate`]).
+//!
+//! A local match pauses under the menu: virtual time stops, and with it the fixed-step
+//! sim (timer and deadlines are ticks), physics, effects and sound. A networked match
+//! can't pause: the menu only overlays it ([`MenuMode`]).
+
+use bevy::{
+    camera::{CameraOutputMode, visibility::RenderLayers},
+    prelude::*,
+    render::render_resource::BlendState,
+    ui_widgets::Activate,
+};
+use kyper_sim::prelude::*;
+
+use crate::GameState;
+use crate::button_labels::ButtonLabels;
+use crate::input::{PlayerController, ShipControls, ShipInputGate, key_label};
+use crate::roster::{InputDevice, Roster};
+use crate::ui::{self, DIM, DefaultFocus, GAP, PAPER, TAN, TEXT, TITLE, UiFont};
+
+/// Opens and closes the menu.
+const MENU_KEY: KeyCode = KeyCode::Escape;
+const MENU_BUTTON: GamepadButton = GamepadButton::Start;
+/// Goes back a page (and closes the menu from its first page).
+const BACK_BUTTON: GamepadButton = GamepadButton::East;
+
+/// Above the views, so the menu covers all of them.
+const MENU_CAMERA_ORDER: isize = 100;
+
+pub fn plugin(app: &mut App) {
+    app.add_sub_state::<MatchMenu>()
+        .add_systems(Update, toggle_menu.run_if(in_state(GameState::Match)).run_if(in_state(MatchState::Running)))
+        .add_systems(Update, show_menu.run_if(state_changed::<MatchMenu>))
+        .add_systems(Update, pause_local_match);
+}
+
+/// The in-match menu. Exists only while a match is running.
+#[derive(SubStates, Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[source(MatchState = MatchState::Running)]
+pub enum MatchMenu {
+    #[default]
+    Closed,
+    Open {
+        /// The device of the player who opened it, who navigates it.
+        opener: InputDevice,
+        page: MenuPage,
+        mode: MenuMode,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MenuPage {
+    /// Continue, Controls, Exit.
+    Main,
+    /// The opener's controls.
+    Controls,
+}
+
+/// What the open menu does to the match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MenuMode {
+    /// A local match (the sim runs here) pauses under the menu.
+    Pause,
+    /// A networked match goes on under the menu; the local ships fly on with neutral input.
+    Overlay,
+}
+
+impl MenuMode {
+    fn for_role(role: SimRole) -> Self {
+        match role {
+            SimRole::Standalone => MenuMode::Pause,
+            SimRole::Server | SimRole::Client => MenuMode::Overlay,
+        }
+    }
+}
+
+/// A menu press from a local player's device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuPress {
+    /// Start / Escape: opens the menu, or closes it from any page.
+    Menu,
+    /// East: back a page.
+    Back,
+}
+
+impl MatchMenu {
+    fn after(self, press: MenuPress, device: InputDevice, mode: MenuMode) -> Self {
+        match (self, press) {
+            (MatchMenu::Closed, MenuPress::Menu) => MatchMenu::Open { opener: device, page: MenuPage::Main, mode },
+            (MatchMenu::Closed, MenuPress::Back)
+            | (MatchMenu::Open { .. }, MenuPress::Menu)
+            | (MatchMenu::Open { page: MenuPage::Main, .. }, MenuPress::Back) => MatchMenu::Closed,
+            (MatchMenu::Open { opener, page: MenuPage::Controls, mode }, MenuPress::Back) => {
+                MatchMenu::Open { opener, page: MenuPage::Main, mode }
+            }
+        }
+    }
+
+    fn with_page(self, page: MenuPage) -> Self {
+        match self {
+            MatchMenu::Closed => MatchMenu::Closed,
+            MatchMenu::Open { opener, mode, .. } => MatchMenu::Open { opener, page, mode },
+        }
+    }
+}
+
+/// Start / Escape and East from the local players' devices.
+fn toggle_menu(
+    keys: Res<ButtonInput<KeyCode>>,
+    gamepads: Query<&Gamepad>,
+    controllers: Query<&InputDevice, With<PlayerController>>,
+    role: Res<SimRole>,
+    menu: Res<State<MatchMenu>>,
+    mut next_menu: ResMut<NextState<MatchMenu>>,
+) {
+    let press = |device: InputDevice| match device {
+        InputDevice::KeyboardMouse => keys.just_pressed(MENU_KEY).then_some(MenuPress::Menu),
+        InputDevice::Gamepad(gamepad) => {
+            let gamepad = gamepads.get(gamepad).ok()?;
+            if gamepad.just_pressed(MENU_BUTTON) {
+                Some(MenuPress::Menu)
+            } else {
+                gamepad.just_pressed(BACK_BUTTON).then_some(MenuPress::Back)
+            }
+        }
+    };
+    let mut current = *menu.get();
+    for &device in &controllers {
+        if let Some(press) = press(device) {
+            current = current.after(press, device, MenuMode::for_role(*role));
+        }
+    }
+    if current != *menu.get() {
+        next_menu.set(current);
+    }
+}
+
+/// Everything shown while the menu is open: its own camera above the views, the screen
+/// and the opener's menu controller.
+#[derive(Component)]
+struct MenuScreen;
+
+/// Rebuilds the menu for its new page (or takes it down), and gates the ships' input.
+fn show_menu(
+    mut commands: Commands,
+    menu: Option<Res<State<MatchMenu>>>,
+    font: Res<UiFont>,
+    roster: Res<Roster>,
+    screens: Query<Entity, With<MenuScreen>>,
+    mut gates: Query<&mut ShipInputGate>,
+    controls: ShipControls,
+    labels: ButtonLabels,
+) {
+    for screen in &screens {
+        commands.entity(screen).despawn();
+    }
+    let Some(menu) = menu else { return };
+    let MatchMenu::Open { opener, page, mode } = *menu.get() else {
+        for mut gate in &mut gates {
+            if *gate == ShipInputGate::Blocked {
+                *gate = ShipInputGate::AwaitingRelease;
+            }
+        }
+        return;
+    };
+    for mut gate in &mut gates {
+        gate.set_if_neq(ShipInputGate::Blocked);
+    }
+
+    let camera = commands
+        .spawn((
+            Name::new("Menu camera"),
+            MenuScreen,
+            DespawnOnExit(MatchState::Running),
+            Camera2d,
+            // Its own transparent image, blended over the views (which render in HDR, so
+            // they don't share its texture).
+            Camera {
+                order: MENU_CAMERA_ORDER,
+                clear_color: ClearColorConfig::Custom(Color::NONE),
+                output_mode: CameraOutputMode::Write {
+                    blend_state: Some(BlendState::ALPHA_BLENDING),
+                    clear_color: ClearColorConfig::None,
+                },
+                ..default()
+            },
+            // Only the UI.
+            RenderLayers::none(),
+        ))
+        .id();
+    ui::spawn_menu_controller(&mut commands, opener).insert((MenuScreen, DespawnOnExit(MatchState::Running)));
+
+    let font = &*font;
+    let player = roster.local_devices().position(|device| device == opener).map_or(1, |index| index + 1);
+    let who = format!("P{player} / {}", ui::device_name(opener));
+    let menu_label = match opener {
+        InputDevice::KeyboardMouse => key_label(MENU_KEY),
+        InputDevice::Gamepad(gamepad) => labels.layout(gamepad).label(MENU_BUTTON).to_string(),
+    };
+    // The keyboard has no back key: Escape closes.
+    let hint = match opener {
+        InputDevice::KeyboardMouse => format!("CLOSE: {menu_label}"),
+        InputDevice::Gamepad(gamepad) => {
+            format!("CLOSE: {menu_label}   BACK: {}", labels.layout(gamepad).label(BACK_BUTTON))
+        }
+    };
+    commands
+        .spawn((
+            Name::new("Match menu"),
+            MenuScreen,
+            DespawnOnExit(MatchState::Running),
+            UiTargetCamera(camera),
+            ui::screen(),
+            // Dims the game.
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.5)),
+        ))
+        .with_children(|screen| match page {
+            MenuPage::Main => {
+                let title = match mode {
+                    MenuMode::Pause => "PAUSED",
+                    MenuMode::Overlay => "MENU",
+                };
+                screen.spawn(ui::panel(font, 286.0)).with_children(|panel| {
+                    panel.spawn(header(font, title, &who));
+                    panel.spawn(ui::rule());
+                    panel
+                        .spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(GAP / 2.0), ..default() })
+                        .with_children(|buttons| {
+                            buttons.spawn((DefaultFocus, ui::menu_button(font, "Continue"))).observe(close_menu);
+                            buttons.spawn(ui::menu_button(font, "Controls")).observe(show_controls);
+                            buttons.spawn(ui::menu_button(font, "Exit to lobby")).observe(exit_match);
+                        });
+                    panel.spawn(ui::rule());
+                    let hint = match mode {
+                        MenuMode::Pause => hint.clone(),
+                        MenuMode::Overlay => format!("THE MATCH GOES ON\n{hint}"),
+                    };
+                    panel.spawn(font.text(hint, TEXT, DIM));
+                });
+            }
+            MenuPage::Controls => {
+                screen.spawn(ui::panel(font, 440.0)).with_children(|panel| {
+                    panel.spawn(header(font, "CONTROLS", &who));
+                    panel.spawn(ui::rule());
+                    panel.spawn(control_row(font, "ACTION", "INPUT".into(), DIM, DIM));
+                    for (action, input) in controls.rows(opener) {
+                        panel.spawn(control_row(font, action, input, PAPER, TAN));
+                    }
+                    panel.spawn(control_row(font, "MENU", menu_label.clone(), PAPER, TAN));
+                    panel.spawn(ui::rule());
+                    panel
+                        .spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, ..default() })
+                        .with_children(|footer| {
+                            footer.spawn(font.text(hint.clone(), TEXT, DIM));
+                            footer.spawn((DefaultFocus, ui::menu_button(font, "Back"))).observe(back_to_main);
+                        });
+                });
+            }
+        });
+}
+
+fn header(font: &UiFont, title: &str, who: &str) -> impl Bundle {
+    (
+        Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::End, ..default() },
+        children![font.text(title, TITLE, PAPER), font.label(who)],
+    )
+}
+
+fn control_row(font: &UiFont, action: &str, input: String, action_color: Color, input_color: Color) -> impl Bundle {
+    (
+        Node { align_items: AlignItems::Baseline, padding: UiRect::vertical(px(2)), ..default() },
+        children![
+            (font.text(action, TEXT, action_color), Node { width: px(198), ..default() }),
+            font.text(input, TEXT, input_color),
+        ],
+    )
+}
+
+fn close_menu(_: On<Activate>, mut next_menu: ResMut<NextState<MatchMenu>>) {
+    next_menu.set(MatchMenu::Closed);
+}
+
+fn show_controls(_: On<Activate>, menu: Res<State<MatchMenu>>, mut next_menu: ResMut<NextState<MatchMenu>>) {
+    next_menu.set(menu.get().with_page(MenuPage::Controls));
+}
+
+fn back_to_main(_: On<Activate>, menu: Res<State<MatchMenu>>, mut next_menu: ResMut<NextState<MatchMenu>>) {
+    next_menu.set(menu.get().with_page(MenuPage::Main));
+}
+
+/// Leaves the match without results: the sim ends it without writing `MatchResults`.
+fn exit_match(
+    _: On<Activate>,
+    mut next_match: ResMut<NextState<MatchState>>,
+    mut next_state: ResMut<NextState<GameState>>,
+) {
+    next_match.set(MatchState::Idle);
+    next_state.set(GameState::Lobby);
+}
+
+/// Virtual time stops while the menu pauses the match; sound follows it (`audio`).
+fn pause_local_match(menu: Option<Res<State<MatchMenu>>>, mut time: ResMut<Time<Virtual>>) {
+    let paused = matches!(menu.map(|menu| *menu.get()), Some(MatchMenu::Open { mode: MenuMode::Pause, .. }));
+    match (paused, time.is_paused()) {
+        (true, false) => time.pause(),
+        (false, true) => time.unpause(),
+        (true, true) | (false, false) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PAD: InputDevice = InputDevice::Gamepad(Entity::PLACEHOLDER);
+
+    fn open(page: MenuPage) -> MatchMenu {
+        MatchMenu::Open { opener: PAD, page, mode: MenuMode::Pause }
+    }
+
+    #[test]
+    fn menu_press_opens_and_closes_from_any_page() {
+        let opened = MatchMenu::Closed.after(MenuPress::Menu, PAD, MenuMode::Pause);
+        assert_eq!(opened, open(MenuPage::Main));
+        let other = InputDevice::KeyboardMouse;
+        assert_eq!(open(MenuPage::Controls).after(MenuPress::Menu, other, MenuMode::Pause), MatchMenu::Closed);
+    }
+
+    #[test]
+    fn back_goes_up_a_page() {
+        assert_eq!(open(MenuPage::Controls).after(MenuPress::Back, PAD, MenuMode::Pause), open(MenuPage::Main));
+        assert_eq!(open(MenuPage::Main).after(MenuPress::Back, PAD, MenuMode::Pause), MatchMenu::Closed);
+        assert_eq!(MatchMenu::Closed.after(MenuPress::Back, PAD, MenuMode::Pause), MatchMenu::Closed);
+    }
+
+    #[test]
+    fn only_a_local_match_pauses() {
+        assert_eq!(MenuMode::for_role(SimRole::Standalone), MenuMode::Pause);
+        assert_eq!(MenuMode::for_role(SimRole::Client), MenuMode::Overlay);
+    }
+}
+

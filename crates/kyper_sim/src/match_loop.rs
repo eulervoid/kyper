@@ -3,6 +3,8 @@
 //! runs its `FixedUpdate` sets, ends the match when the time is up or every ship is out,
 //! leaves [`MatchResults`] behind and returns to [`MatchState::Idle`]. Every match entity
 //! carries `DespawnOnExit(MatchState::Running)`, so nothing outlives its match.
+//! The host may also end a match early by setting `Idle` itself; then it leaves no
+//! [`MatchResults`].
 
 use std::time::Duration;
 

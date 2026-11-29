@@ -16,7 +16,7 @@ use std::f32::consts::TAU;
 
 use avian2d::prelude::*;
 use bevy::{ecs::entity::MapEntities, prelude::*};
-use rand::RngExt;
+use rand::{RngExt, seq::IndexedRandom};
 use serde::{Deserialize, Serialize};
 
 use crate::arena::ArenaConfig;
@@ -62,12 +62,14 @@ impl Default for SalvageConfig {
             // salvages from afar and on the move.
             wreck_ticks: 192,
             satellite_ticks: 128,
+            // One hatch in five holds a charge cannon, one in ten a grenade launcher.
             wreck_loot: LootTable {
-                shield_charge: 0.36,
-                repair_kit: 0.22,
-                crystals: 0.27,
-                charge_cannon: 0.10,
-                nothing: 0.05,
+                shield_charge: 0.28,
+                repair_kit: 0.17,
+                crystals: 0.21,
+                charge_cannon: 0.20,
+                grenade_launcher: 0.10,
+                nothing: 0.04,
                 min_crystals: 3,
                 max_crystals: 8,
             },
@@ -76,6 +78,7 @@ impl Default for SalvageConfig {
                 repair_kit: 0.5,
                 crystals: 0.0,
                 charge_cannon: 0.0,
+                grenade_launcher: 0.0,
                 nothing: 0.0,
                 min_crystals: 0,
                 max_crystals: 0,
@@ -114,6 +117,7 @@ pub struct LootTable {
     pub repair_kit: f32,
     pub crystals: f32,
     pub charge_cannon: f32,
+    pub grenade_launcher: f32,
     pub nothing: f32,
     /// Crystal units in a hatch that holds crystals, both inclusive.
     pub min_crystals: u32,
@@ -122,30 +126,18 @@ pub struct LootTable {
 
 impl LootTable {
     pub fn roll(&self, rng: &mut SimRng) -> Loot {
-        let weights =
-            [self.shield_charge, self.repair_kit, self.crystals, self.charge_cannon, self.nothing].map(|w| w.max(0.0));
-        let total: f32 = weights.iter().sum();
-        if total <= 0.0 {
-            return Loot::Nothing;
-        }
-        let mut pick = rng.random_range(0.0..total);
-        let mut chosen = weights.len() - 1;
-        for (index, weight) in weights.into_iter().enumerate() {
-            if pick < weight {
-                chosen = index;
-                break;
-            }
-            pick -= weight;
-        }
-        match chosen {
-            0 => Loot::Item(ItemKind::ShieldCharge),
-            1 => Loot::Item(ItemKind::RepairKit),
-            2 => Loot::Crystals {
-                units: rng.random_range(self.min_crystals..=self.max_crystals.max(self.min_crystals)),
-            },
-            3 => Loot::Weapon(WeaponKind::ChargeCannon),
-            _ => Loot::Nothing,
-        }
+        // Rolled whether or not the hatch holds crystals, so every loot is a plain value.
+        let units = rng.random_range(self.min_crystals..=self.max_crystals.max(self.min_crystals));
+        let odds = [
+            (self.shield_charge, Loot::Item(ItemKind::ShieldCharge)),
+            (self.repair_kit, Loot::Item(ItemKind::RepairKit)),
+            (self.crystals, Loot::Crystals { units }),
+            (self.charge_cannon, Loot::Weapon(WeaponKind::ChargeCannon)),
+            (self.grenade_launcher, Loot::Weapon(WeaponKind::GrenadeLauncher)),
+            (self.nothing, Loot::Nothing),
+        ];
+        // All weights zero (or broken): an empty hatch.
+        odds.choose_weighted(&mut **rng, |&(weight, _)| weight.max(0.0)).map_or(Loot::Nothing, |&(_, loot)| loot)
     }
 }
 

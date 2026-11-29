@@ -614,7 +614,7 @@ fn shots_leave_a_hit_saying_what_took_it() {
     let target = spawn_test_ship(&mut app, Vec2::new(0.0, 10.0));
     app.update();
     // One shot short of breaking it.
-    let damage = app.world().resource::<WeaponConfig>().damage;
+    let damage = app.world().resource::<CannonConfig>().damage;
     app.world_mut().get_mut::<Shield>(target).unwrap().charge = damage * 0.5;
     app.world_mut().entity_mut(shooter).insert(ShipInput { fire: true, ..default() });
     let mut seen = Vec::new();
@@ -648,7 +648,7 @@ fn breaking_the_shield_is_a_warning_then_the_hull_goes_fast() {
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     app.update();
     let config = ShipConfig::default();
-    let gun_damage = WeaponConfig::default().damage;
+    let gun_damage = CannonConfig::default().damage;
 
     hit(&mut app, ship, config.max_shield - 1.0);
     app.update();
@@ -795,7 +795,7 @@ fn gun_hits_wear_a_rock_down_and_it_stays_convex() {
     let position_before = app.world().get::<avian2d::prelude::Position>(rock).unwrap().0;
 
     // About 20 hits, less than half its health. Without heat, so the cannon never locks.
-    app.world_mut().resource_mut::<WeaponConfig>().heat_per_shot = 0.0;
+    app.world_mut().resource_mut::<CannonConfig>().heat_per_shot = 0.0;
     app.world_mut().entity_mut(ship).insert(ShipInput { fire: true, ..default() });
     for _ in 0..160 {
         app.update();
@@ -2668,7 +2668,16 @@ fn the_charge_cannon_fires_when_let_go() {
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     app.update();
     app.world_mut().get_mut::<Weapons>(ship).unwrap().equip(WeaponKind::ChargeCannon);
-    let shots = |app: &mut App| app.world_mut().query::<&Projectile>().iter(app.world()).map(|shot| shot.damage).collect::<Vec<_>>();
+    let shots = |app: &mut App| {
+        let mut shots = app.world_mut().query::<&Projectile>();
+        shots
+            .iter(app.world())
+            .map(|shot| match shot.payload {
+                Payload::Impact { damage, .. } => damage,
+                Payload::Blast(_) => panic!("a charged shot doesn't explode"),
+            })
+            .collect::<Vec<_>>()
+    };
     app.world_mut().entity_mut(ship).insert(ShipInput { aim: Vec2::Y, fire: true, ..default() });
     for _ in 0..64 {
         app.update();
@@ -2678,7 +2687,115 @@ fn the_charge_cannon_fires_when_let_go() {
     app.update();
     let fired = shots(&mut app);
     assert_eq!(fired.len(), 1, "one shot on letting go");
-    assert!(fired[0] > WeaponConfig::default().damage * 2.0, "two thirds charged hits hard: {}", fired[0]);
+    assert!(fired[0] > CannonConfig::default().damage * 2.0, "two thirds charged hits hard: {}", fired[0]);
+}
+
+/// Fits `ship` with a grenade launcher and fires one shell along `aim`.
+fn fire_one_shell(app: &mut App, ship: Entity, aim: Vec2) {
+    app.world_mut().get_mut::<Weapons>(ship).unwrap().equip(WeaponKind::GrenadeLauncher);
+    app.world_mut().entity_mut(ship).insert(ShipInput { aim, fire: true, ..default() });
+    app.update();
+    app.world_mut().entity_mut(ship).insert(ShipInput { aim, ..default() });
+}
+
+/// Runs one tick and adds the explosions not `seen` yet: (entity, where).
+fn collect_explosions(app: &mut App, seen: &mut Vec<(Entity, Vec2)>) {
+    app.update();
+    let mut explosions = app.world_mut().query_filtered::<(Entity, &avian2d::prelude::Position), With<Explosion>>();
+    for (entity, position) in explosions.iter(app.world()) {
+        if !seen.iter().any(|(known, _)| *known == entity) {
+            seen.push((entity, position.0));
+        }
+    }
+}
+
+/// Every explosion seen while running `ticks` ticks, once each: (entity, where).
+fn run_collecting_explosions(app: &mut App, ticks: usize) -> Vec<(Entity, Vec2)> {
+    let mut seen = Vec::new();
+    for _ in 0..ticks {
+        collect_explosions(app, &mut seen);
+    }
+    seen
+}
+
+/// A shell that hits a ship explodes on it, and its blast takes a lot of the shield;
+/// the shooter, well out of the blast, is unharmed.
+#[test]
+fn a_shell_explodes_on_the_ship_it_hits() {
+    let mut app = empty_app();
+    let shooter = spawn_test_ship(&mut app, Vec2::ZERO);
+    let target = spawn_test_ship(&mut app, Vec2::new(0.0, 15.0));
+    app.update();
+    let full = ShipConfig::default().max_shield;
+    fire_one_shell(&mut app, shooter, Vec2::Y);
+    let explosions = run_collecting_explosions(&mut app, 64);
+    let [(_, at)] = explosions[..] else { panic!("one explosion: {explosions:?}") };
+    assert!(at.distance(Vec2::new(0.0, 15.0)) < 2.0, "on the target: {at}");
+    let blast = app.world().resource::<GrenadeLauncherConfig>().blast;
+    assert!(full - shield(&app, target) > blast.damage * 0.8, "a direct hit: {}", shield(&app, target));
+    assert_eq!(shield(&app, shooter), full, "the shooter was out of the blast");
+}
+
+/// The blast spares nobody: fired point-blank, it hurts the shooter too.
+#[test]
+fn a_shell_fired_point_blank_hurts_the_shooter() {
+    let mut app = empty_app();
+    let shooter = spawn_test_ship(&mut app, Vec2::ZERO);
+    let target = spawn_test_ship(&mut app, Vec2::new(0.0, 4.0));
+    app.update();
+    let full = ShipConfig::default().max_shield;
+    fire_one_shell(&mut app, shooter, Vec2::Y);
+    run_collecting_explosions(&mut app, 16);
+    assert!(shield(&app, target) < full);
+    assert!(shield(&app, shooter) < full, "caught in its own blast");
+}
+
+/// A shell that hits nothing explodes where it runs out.
+#[test]
+fn a_shell_that_runs_out_explodes_where_it_is() {
+    let mut app = empty_app();
+    let shooter = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    fire_one_shell(&mut app, shooter, Vec2::X);
+    let config = app.world().resource::<GrenadeLauncherConfig>().clone();
+    let mut last_seen = None;
+    let mut explosions = Vec::new();
+    for _ in 0..config.lifetime_ticks + 8 {
+        let mut shells = app.world_mut().query_filtered::<&avian2d::prelude::Position, With<Projectile>>();
+        last_seen = shells.iter(app.world()).next().map(|position| position.0).or(last_seen);
+        collect_explosions(&mut app, &mut explosions);
+    }
+    let last_seen = last_seen.expect("a shell flew");
+    let [(_, at)] = explosions[..] else { panic!("one explosion: {explosions:?}") };
+    assert!(at.distance(last_seen) < 1.0, "where it ran out: {at} {last_seen}");
+    let range = config.muzzle_speed * config.lifetime_ticks as f32 / 64.0;
+    assert!((at.x - range).abs() < 6.0, "about {range} m out: {at}");
+}
+
+/// One wreck hatch in five holds a charge cannon, one in ten a grenade launcher;
+/// satellites never hold a weapon.
+#[test]
+fn wreck_hatches_hold_weapons_at_their_odds() {
+    use kyper_sim::salvage::Loot;
+    let config = SalvageConfig::default();
+    let mut rng = SimRng::from_seed(7);
+    let rolls = 20_000;
+    let mut charge_cannons = 0;
+    let mut launchers = 0;
+    for _ in 0..rolls {
+        match config.wreck_loot.roll(&mut rng) {
+            Loot::Weapon(WeaponKind::ChargeCannon) => charge_cannons += 1,
+            Loot::Weapon(WeaponKind::GrenadeLauncher) => launchers += 1,
+            Loot::Weapon(WeaponKind::Cannon) => panic!("the standard cannon is never loot"),
+            Loot::Nothing | Loot::Item(_) | Loot::Crystals { .. } => {}
+        }
+    }
+    let share = |count: i32| count as f32 / rolls as f32;
+    assert!((share(charge_cannons) - 0.2).abs() < 0.015, "charge cannons: {}", share(charge_cannons));
+    assert!((share(launchers) - 0.1).abs() < 0.01, "grenade launchers: {}", share(launchers));
+    for _ in 0..1000 {
+        assert!(!matches!(config.satellite_loot.roll(&mut rng), Loot::Weapon(_)));
+    }
 }
 
 // --- Sentries --------------------------------------------------------------------------

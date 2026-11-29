@@ -40,6 +40,8 @@ const DUST_PARTICLES: f32 = 14.0;
 /// shot knocks off.
 const CHIP_DUST_PARTICLES: f32 = 60.0;
 const CHIP_SPARK_PARTICLES: f32 = 30.0;
+/// How far a grenade launcher's muzzle smoke is blown, on the scale of a bolt's dust.
+const MUZZLE_SMOKE_STRENGTH: f32 = 2.5;
 const DUST_LIFETIME_MIN: f32 = 0.6;
 const DUST_LIFETIME_MAX: f32 = 1.4;
 /// Half the angle (rad) the dust spreads over, around straight back out.
@@ -133,6 +135,8 @@ fn show_projectile_hits(
         let strength = match hit.kind {
             ProjectileKind::Bolt => 1.0,
             ProjectileKind::Charged { charge } => 1.0 + (FULL_CHARGE_STRENGTH - 1.0) * charge,
+            // Its explosion is the big show.
+            ProjectileKind::Shell => 1.0,
         };
         let seed = entity.to_bits() as u32 ^ at.x.to_bits() ^ at.y.to_bits().rotate_left(16);
         spawn_hit(&mut commands, &assets, hit.surface, at.extend(z), outward, strength, seed, seeing);
@@ -211,6 +215,23 @@ pub(crate) fn spawn_chip_burst(
         ExpiresAfter(Timer::from_seconds(SPARK_LIFETIME_MAX, TimerMode::Once)),
     ));
     spawn_dust(commands, assets, &assets.chip_dust, transform, properties(), seed, layers);
+}
+
+/// Smoke where a grenade launcher fires: dust like a chip's, blown out of the barrel along
+/// `direction` (a unit vector).
+pub(crate) fn spawn_muzzle_smoke(
+    commands: &mut Commands,
+    assets: &HitAssets,
+    at: Vec3,
+    direction: Vec2,
+    seed: u32,
+    layers: RenderLayers,
+) {
+    let properties = EffectProperties::default().with_properties([
+        (DIRECTION_PROPERTY.to_string(), direction.into()),
+        (STRENGTH_PROPERTY.to_string(), MUZZLE_SMOKE_STRENGTH.into()),
+    ]);
+    spawn_dust(commands, assets, &assets.chip_dust, Transform::from_translation(at), properties, seed, layers);
 }
 
 fn spawn_dust(

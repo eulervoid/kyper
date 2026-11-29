@@ -14,7 +14,7 @@ use kyper_sim::{TICK_HZ, prelude::*};
 use crate::button_labels::ButtonLabels;
 use crate::input::ControlledShip;
 use crate::roster::InputDevice;
-use crate::render::{CHARGE_CANNON_COLOR, REPAIR_KIT_COLOR, SHIELD_CHARGE_COLOR, evac_color};
+use crate::render::{CHARGE_CANNON_COLOR, GRENADE_LAUNCHER_COLOR, REPAIR_KIT_COLOR, SHIELD_CHARGE_COLOR, evac_color};
 use crate::shield::ShieldImpact;
 use crate::ui::{self, UiFont};
 use crate::GameState;
@@ -372,7 +372,7 @@ fn viewed_ship(views: &Query<&PlayerView>, camera: &ComputedUiTargetCamera) -> O
 /// any of its hit is left, so the lit cells count the hits to death.
 fn update_gauges(
     mut commands: Commands,
-    weapon: Res<WeaponConfig>,
+    weapon: Res<CannonConfig>,
     views: Query<&PlayerView>,
     ships: Query<(&Health, &Shield, Option<&ShipInactive>)>,
     mut shield_fills: Query<(&mut Node, &ComputedUiTargetCamera), With<ShieldFill>>,
@@ -413,8 +413,9 @@ fn update_gauges(
 
 fn update_weapon(
     tick: Res<SimTick>,
-    config: Res<WeaponConfig>,
+    config: Res<CannonConfig>,
     charge_config: Res<ChargeCannonConfig>,
+    launcher_config: Res<GrenadeLauncherConfig>,
     views: Query<&PlayerView>,
     ships: Query<&Weapons>,
     mut names: Query<(&mut Text, &mut TextColor, &ComputedUiTargetCamera), With<WeaponName>>,
@@ -433,6 +434,11 @@ fn update_weapon(
                 Charge::Charging { since_tick } => charge_config.charge(since_tick, tick.0),
             };
             ("CHARGE", CHARGE_CANNON_COLOR, level, CHARGE_CANNON_COLOR)
+        }
+        // The bar drains while the next shell loads, like an overheated cannon's lock.
+        Weapon::GrenadeLauncher(GrenadeLauncher { next_fire_tick }) => {
+            let left = next_fire_tick.saturating_sub(tick.0) as f32 / launcher_config.cooldown_ticks.max(1) as f32;
+            ("LAUNCHER", GRENADE_LAUNCHER_COLOR, left.clamp(0.0, 1.0), GRENADE_LAUNCHER_COLOR)
         }
     };
     for (mut text, mut color, camera) in &mut names {

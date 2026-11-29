@@ -3,11 +3,14 @@
 //! - **Heat glow:** a ship's barrel glows like hot metal as the cannon heats up: nothing
 //!   while it is cool, dull dark red close to overheating, bright orange-red the moment it
 //!   overheats, cooling back through dark red over the lock (`Heat`). A faint red pool of
-//!   light at the barrel goes with it while it is hot. A charge cannon's barrel glows violet
-//!   while it charges instead. Each ship's barrel has its own material for this.
+//!   light at the barrel goes with it while it is hot. A charge cannon's rails glow violet
+//!   while it charges instead, and a grenade launcher's barrel is warm after each shot,
+//!   cooling as it loads the next. Each ship's barrel has its own material for this.
 //! - **Muzzle flash:** every shot flashes at the muzzle for a few frames: a star of light
 //!   pointing along the shot and a short pool of light, yellow for bolts, violet and bigger
-//!   with the charge for charged shots. The flash is a child of the shooter's turret, so it
+//!   with the charge for charged shots, a big fiery one blowing out smoke for shells. Each
+//!   turret model has its own barrel, so the flash sits at its weapon's `muzzle_offset`
+//!   and the heat light over its barrel. The flash is a child of the shooter's turret, so it
 //!   stays at the muzzle as the ship moves, and is drawn (and lights the field) only in the
 //!   views that see the shooter.
 //!
@@ -24,6 +27,7 @@ use bevy::{
 use kyper_sim::prelude::*;
 
 use crate::GameState;
+use crate::hit::{HitAssets, spawn_muzzle_smoke};
 use crate::lighting::{LightPool, LitMaterial};
 use crate::render::{SentryHead, TurretModel};
 
@@ -32,8 +36,12 @@ const FLASH_SECS: f32 = 0.07;
 /// The bolt's flash: the colour of its light (`PROJECTILE_LIGHT` in `render`), brighter.
 const BOLT_FLASH_LIGHT: LightPool = LightPool { radius: 4.5, brightness: 3.0, color: LinearRgba::rgb(1.7, 1.15, 0.35) };
 const CHARGED_FLASH_LIGHT: LightPool = LightPool { radius: 4.5, brightness: 3.0, color: LinearRgba::rgb(1.2, 0.8, 1.9) };
-/// Just above the barrel's top (`tools/cad/kyper_cad/player.py`), in the turret's frame.
-const FLASH_Z: f32 = 0.25;
+/// A shell's flash: propellant fire, wide and bright.
+const SHELL_FLASH_LIGHT: LightPool = LightPool { radius: 7.0, brightness: 4.0, color: LinearRgba::rgb(1.9, 1.0, 0.3) };
+/// How much bigger a shell's flash star is than a bolt's.
+const SHELL_FLASH_SIZE: f32 = 2.4;
+/// Just above a sentry's barrel, in its head's frame.
+const SENTRY_FLASH_Z: f32 = 0.25;
 
 /// The heat glow's colours on the way from cold (0) to just overheated (1), roughly a
 /// blackbody's: dark red, red, orange. HDR, so the hot end blooms.
@@ -56,8 +64,22 @@ const HOT_METAL_COLOR: LinearRgba = LinearRgba::rgb(0.04, 0.035, 0.03);
 const CHARGE_GLOW: LinearRgba = LinearRgba::rgb(1.6, 0.8, 3.0);
 /// The pool of light at a red-hot barrel, at its hottest.
 const HEAT_LIGHT: LightPool = LightPool { radius: 2.2, brightness: 0.8, color: LinearRgba::rgb(1.6, 0.25, 0.05) };
-/// The heat light sits over the middle of the barrel shroud.
-const HEAT_LIGHT_AT: Vec3 = Vec3::new(0.0, 0.75, FLASH_Z);
+
+/// Where a turret model's barrel is, in the turret's frame (`tools/cad/kyper_cad/player.py`).
+struct BarrelLayout {
+    /// Height of the muzzle flash: just above the barrel's top.
+    flash_z: f32,
+    /// The heat light, over the middle of the barrel.
+    heat_light_at: Vec3,
+}
+
+fn barrel_layout(weapon: WeaponKind) -> BarrelLayout {
+    match weapon {
+        WeaponKind::Cannon => BarrelLayout { flash_z: 0.25, heat_light_at: Vec3::new(0.0, 0.75, 0.25) },
+        WeaponKind::ChargeCannon => BarrelLayout { flash_z: 0.25, heat_light_at: Vec3::new(0.0, 1.05, 0.25) },
+        WeaponKind::GrenadeLauncher => BarrelLayout { flash_z: 0.4, heat_light_at: Vec3::new(0.0, 0.6, 0.42) },
+    }
+}
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<FlashAssets>()
@@ -66,7 +88,7 @@ pub fn plugin(app: &mut App) {
 }
 
 /// A ship's barrel: its own copy of the turret paint, whose glow follows the gun.
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub struct Barrel {
     pub paint: Handle<LitMaterial>,
     /// The paint's colour and glow when cold.
@@ -84,6 +106,7 @@ struct FlashAssets {
     star: Handle<Mesh>,
     bolt: Handle<StandardMaterial>,
     charged: Handle<StandardMaterial>,
+    shell: Handle<StandardMaterial>,
 }
 
 impl FromWorld for FlashAssets {
@@ -98,6 +121,7 @@ impl FromWorld for FlashAssets {
             star,
             bolt: glowing(LinearRgba::rgb(9.0, 5.5, 1.4)),
             charged: glowing(LinearRgba::rgb(5.0, 2.8, 9.0)),
+            shell: glowing(LinearRgba::rgb(10.0, 4.0, 0.8)),
         }
     }
 }
@@ -153,26 +177,34 @@ struct MuzzleFlash {
 fn flash_muzzle(
     add: On<Add<Projectile>>,
     assets: Res<FlashAssets>,
-    config: Res<WeaponConfig>,
+    hit_assets: Res<HitAssets>,
+    configs: WeaponConfigs,
     sentry_config: Res<SentryConfig>,
-    projectiles: Query<&Projectile>,
+    projectiles: Query<(&Projectile, &Transform)>,
     shooters: Query<(&Children, &Propagate<RenderLayers>)>,
-    turrets: Query<(Has<TurretModel>, Has<SentryHead>)>,
+    turrets: Query<(Option<&TurretModel>, Has<SentryHead>)>,
     mut commands: Commands,
 ) {
-    let Ok(projectile) = projectiles.get(add.entity) else { return };
+    let Ok((projectile, transform)) = projectiles.get(add.entity) else { return };
     let Ok((children, Propagate(layers))) = shooters.get(projectile.shooter) else { return };
     let turret = children.iter().find_map(|child| match turrets.get(child) {
-        Ok((true, _)) => Some((child, config.muzzle_offset)),
-        Ok((_, true)) => Some((child, sentry_config.muzzle_offset)),
+        Ok((Some(TurretModel(weapon)), _)) => Some((child, configs.muzzle_offset(*weapon), barrel_layout(*weapon).flash_z)),
+        Ok((None, true)) => Some((child, sentry_config.muzzle_offset, SENTRY_FLASH_Z)),
         _ => None,
     });
-    let Some((turret, muzzle_offset)) = turret else { return };
+    let Some((turret, muzzle_offset, flash_z)) = turret else { return };
     let (material, light, size) = match projectile.kind {
         ProjectileKind::Bolt => (assets.bolt.clone(), BOLT_FLASH_LIGHT, 1.0),
         ProjectileKind::Charged { charge } => {
             let light = LightPool { radius: CHARGED_FLASH_LIGHT.radius * (1.0 + charge), ..CHARGED_FLASH_LIGHT };
             (assets.charged.clone(), light, 1.3 + 1.2 * charge)
+        }
+        ProjectileKind::Shell => {
+            let direction = (transform.rotation * Vec3::Y).truncate();
+            let at = transform.translation.truncate().extend(flash_z);
+            let seed = add.entity.to_bits() as u32;
+            spawn_muzzle_smoke(&mut commands, &hit_assets, at, direction, seed, layers.clone());
+            (assets.shell.clone(), SHELL_FLASH_LIGHT, SHELL_FLASH_SIZE)
         }
     };
     // Every flash a little different: longer or wider, flipped or not.
@@ -185,7 +217,7 @@ fn flash_muzzle(
         Mesh3d(assets.star.clone()),
         MeshMaterial3d(material),
         light,
-        Transform::from_xyz(0.0, muzzle_offset, FLASH_Z).with_scale(scale),
+        Transform::from_xyz(0.0, muzzle_offset, flash_z).with_scale(scale),
         // The views that see the shooter, which it would inherit only later in the frame: its
         // light must not reach the others' light fields even for a frame.
         layers.clone(),
@@ -213,7 +245,7 @@ fn fade_muzzle_flashes(
 /// How hot the barrel looks, `0..=1`: nothing below `FIRING_GLOW_FROM` heat, up to
 /// `FIRING_GLOW_MAX` at the brink of overheating; 1 when it overheats, cooling back to 0
 /// over the lock.
-fn barrel_heat(heat: Heat, tick: SimTick, config: &WeaponConfig) -> f32 {
+fn barrel_heat(heat: Heat, tick: SimTick, config: &CannonConfig) -> f32 {
     match heat {
         Heat::Firing(level) => ((level - FIRING_GLOW_FROM) / (1.0 - FIRING_GLOW_FROM)).clamp(0.0, 1.0) * FIRING_GLOW_MAX,
         Heat::Overheated { until_tick } => {
@@ -222,6 +254,13 @@ fn barrel_heat(heat: Heat, tick: SimTick, config: &WeaponConfig) -> f32 {
             left.clamp(0.0, 1.0).powf(1.5)
         }
     }
+}
+
+/// How hot a grenade launcher's barrel looks, `0..=1`: a dull red right after a shot,
+/// cooling as it loads the next.
+fn launcher_heat(next_fire_tick: u64, tick: SimTick, config: &GrenadeLauncherConfig) -> f32 {
+    let left = next_fire_tick.saturating_sub(tick.0) as f32 / config.cooldown_ticks.max(1) as f32;
+    left.clamp(0.0, 1.0).powi(2) * FIRING_GLOW_MAX
 }
 
 /// The glow of metal `heat` (`0..=1`) hot, along `HEAT_GLOW`.
@@ -235,27 +274,30 @@ fn heat_glow(heat: f32) -> LinearRgba {
 /// Sets each barrel's glow from its ship's gun, and the light of a red-hot one.
 fn heat_barrels(
     tick: Res<SimTick>,
-    config: Res<WeaponConfig>,
-    charge_config: Res<ChargeCannonConfig>,
+    configs: WeaponConfigs,
     ships: Query<&Weapons>,
-    barrels: Query<(Entity, &Barrel, &ChildOf, Option<&Children>)>,
+    barrels: Query<(Entity, &Barrel, &TurretModel, &ChildOf, Option<&Children>)>,
     mut heat_lights: Query<&mut LightPool, With<BarrelHeatLight>>,
     mut materials: ResMut<Assets<LitMaterial>>,
     mut commands: Commands,
 ) {
-    for (turret, barrel, child_of, children) in &barrels {
+    for (turret, barrel, TurretModel(shown), child_of, children) in &barrels {
         let Ok(weapons) = ships.get(child_of.parent()) else { continue };
         let (glow, heat) = match *weapons.active() {
             Weapon::Cannon(Cannon { heat, .. }) => {
-                let heat = barrel_heat(heat, *tick, &config);
+                let heat = barrel_heat(heat, *tick, &configs.cannon);
                 (heat_glow(heat), heat)
             }
             Weapon::ChargeCannon(ChargeCannon { charge, .. }) => {
                 let level = match charge {
                     Charge::Idle => 0.0,
-                    Charge::Charging { since_tick } => charge_config.charge(since_tick, tick.0),
+                    Charge::Charging { since_tick } => configs.charge_cannon.charge(since_tick, tick.0),
                 };
                 (CHARGE_GLOW * level, 0.0)
+            }
+            Weapon::GrenadeLauncher(GrenadeLauncher { next_fire_tick }) => {
+                let heat = launcher_heat(next_fire_tick, *tick, &configs.grenade_launcher);
+                (heat_glow(heat), heat)
             }
         };
         let emissive = barrel.cold_emissive + glow;
@@ -283,7 +325,7 @@ fn heat_barrels(
                     Name::new("Barrel heat light"),
                     BarrelHeatLight,
                     LightPool { brightness, ..HEAT_LIGHT },
-                    Transform::from_translation(HEAT_LIGHT_AT),
+                    Transform::from_translation(barrel_layout(*shown).heat_light_at),
                 ));
             }
         }
@@ -296,7 +338,7 @@ mod tests {
 
     #[test]
     fn the_barrel_is_cold_at_low_heat_and_hottest_when_it_overheats() {
-        let config = WeaponConfig::default();
+        let config = CannonConfig::default();
         let tick = SimTick(1000);
         assert_eq!(barrel_heat(Heat::Firing(0.3), tick, &config), 0.0);
         let brink = barrel_heat(Heat::Firing(0.99), tick, &config);

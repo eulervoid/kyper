@@ -55,7 +55,7 @@ pub fn plugin(app: &mut App) {
         WorldInspectorPlugin::new().run_if(input_toggle_active(false, KeyCode::F1)),
         ResourceInspectorPlugin::<ShipConfig>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),
-        ResourceInspectorPlugin::<WeaponConfig>::default()
+        ResourceInspectorPlugin::<CannonConfig>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),
         ResourceInspectorPlugin::<BeamConfig>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),
@@ -246,7 +246,8 @@ fn drop_items(
     let drops = [
         (Pickup::Item(ItemKind::ShieldCharge), Vec2::new(-1.5, 3.0)),
         (Pickup::Item(ItemKind::RepairKit), Vec2::new(1.5, 3.0)),
-        (Pickup::Weapon(WeaponKind::ChargeCannon), Vec2::new(0.0, 4.5)),
+        (Pickup::Weapon(WeaponKind::ChargeCannon), Vec2::new(-1.5, 4.5)),
+        (Pickup::Weapon(WeaponKind::GrenadeLauncher), Vec2::new(1.5, 4.5)),
     ];
     for (pickup, offset) in drops {
         let position = ship.0 + offset;

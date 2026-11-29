@@ -22,6 +22,8 @@ pub const CRYSTAL_COLOR: Color = Color::srgb(0.4, 1.0, 0.8);
 pub const SHIELD_CHARGE_COLOR: Color = Color::srgb(0.45, 0.8, 1.0);
 pub const REPAIR_KIT_COLOR: Color = Color::srgb(1.0, 0.6, 0.25);
 pub const CHARGE_CANNON_COLOR: Color = Color::srgb(0.8, 0.55, 1.0);
+/// Hazard yellow-green: the grenade launcher, its pickup and its shells.
+pub const GRENADE_LAUNCHER_COLOR: Color = Color::srgb(0.8, 1.0, 0.3);
 
 pub const BEAM_Z: f32 = 0.4;
 /// Height of the reference grid, just below the ships.
@@ -105,8 +107,7 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 draw_reference,
-                add_ship_visuals,
-                orient_turrets,
+                (add_ship_visuals, swap_turret_models, orient_turrets).chain(),
                 toggle_reveal_all,
                 apply_sight,
                 draw_beams,
@@ -537,6 +538,8 @@ struct ProjectileAssets {
     mesh: Handle<Mesh>,
     bolt: Handle<StandardMaterial>,
     charged: Handle<StandardMaterial>,
+    shell_mesh: Handle<Mesh>,
+    shell: Handle<StandardMaterial>,
 }
 
 fn create_projectile_assets(
@@ -559,12 +562,22 @@ fn create_projectile_assets(
             unlit: true,
             ..default()
         }),
+        // A round, fat slug, slower than a bolt and easy to tell from one.
+        shell_mesh: meshes.add(Capsule3d::new(0.2, 0.25)),
+        shell: materials.add(StandardMaterial {
+            base_color: GRENADE_LAUNCHER_COLOR,
+            emissive: LinearRgba::rgb(5.0, 7.0, 1.2),
+            unlit: true,
+            ..default()
+        }),
     });
 }
 
 /// Projectiles glow yellow and light up what they fly past.
 const PROJECTILE_LIGHT: LightPool =
     LightPool { radius: 3.0, brightness: 1.2, color: LinearRgba::rgb(1.7, 1.15, 0.35) };
+/// A shell lights up a wider patch, in its yellow-green, so it is seen coming.
+const SHELL_LIGHT: LightPool = LightPool { radius: 4.0, brightness: 1.2, color: LinearRgba::rgb(1.2, 1.6, 0.35) };
 
 fn add_projectile_visuals(
     add: On<Add<Projectile>>,
@@ -573,19 +586,20 @@ fn add_projectile_visuals(
     mut commands: Commands,
 ) {
     let (Some(assets), Ok((projectile, transform))) = (assets, projectiles.get(add.entity)) else { return };
-    let (material, light, scale) = match projectile.kind {
-        ProjectileKind::Bolt => (assets.bolt.clone(), PROJECTILE_LIGHT, 1.0),
+    let (mesh, material, light, scale) = match projectile.kind {
+        ProjectileKind::Bolt => (&assets.mesh, assets.bolt.clone(), PROJECTILE_LIGHT, 1.0),
         ProjectileKind::Charged { charge } => {
             let light = LightPool {
                 radius: PROJECTILE_LIGHT.radius * (1.0 + charge),
                 brightness: PROJECTILE_LIGHT.brightness * (1.0 + charge),
                 color: LinearRgba::rgb(1.2, 0.8, 1.9),
             };
-            (assets.charged.clone(), light, 1.3 + 1.7 * charge)
+            (&assets.mesh, assets.charged.clone(), light, 1.3 + 1.7 * charge)
         }
+        ProjectileKind::Shell => (&assets.shell_mesh, assets.shell.clone(), SHELL_LIGHT, 1.0),
     };
     commands.entity(add.entity).insert((
-        Mesh3d(assets.mesh.clone()),
+        Mesh3d(mesh.clone()),
         MeshMaterial3d(material),
         light,
         transform.with_scale(Vec3::new(scale, 1.0 + 0.5 * (scale - 1.0), scale)),
@@ -598,13 +612,15 @@ struct PickupLook {
 }
 
 /// One look per kind of item and weapon pickup: shield charges are small glowing blue
-/// cells, repair kits small orange boxes, charge cannons violet rods. Crystal pickups are
+/// cells, repair kits small orange boxes, charge cannons long violet rods, grenade
+/// launchers short, fat yellow-green drums. Crystal pickups are
 /// gems (`crate::crystals`).
 #[derive(Resource)]
 struct PickupAssets {
     shield_charge: PickupLook,
     repair_kit: PickupLook,
     charge_cannon: PickupLook,
+    grenade_launcher: PickupLook,
 }
 
 fn create_pickup_assets(
@@ -637,6 +653,11 @@ fn create_pickup_assets(
             mesh: meshes.add(Cuboid::new(radius * 0.8, radius * 3.0, radius * 0.8)),
             material: glowing(CHARGE_CANNON_COLOR, LinearRgba::rgb(3.0, 1.6, 5.0)),
         },
+        grenade_launcher: PickupLook {
+            // Axis along Y, so it reads as a short, fat barrel from above.
+            mesh: meshes.add(Cylinder::new(radius * 0.75, radius * 1.6).mesh().resolution(10).build()),
+            material: glowing(GRENADE_LAUNCHER_COLOR, LinearRgba::rgb(2.6, 3.4, 0.8)),
+        },
     });
 }
 
@@ -652,6 +673,7 @@ fn add_pickup_visuals(
         Pickup::Item(ItemKind::ShieldCharge) => &assets.shield_charge,
         Pickup::Item(ItemKind::RepairKit) => &assets.repair_kit,
         Pickup::Weapon(WeaponKind::ChargeCannon) => &assets.charge_cannon,
+        Pickup::Weapon(WeaponKind::GrenadeLauncher) => &assets.grenade_launcher,
         // Every ship has the standard cannon; it is never dropped.
         Pickup::Weapon(WeaponKind::Cannon) => return,
     };
@@ -1220,7 +1242,6 @@ fn draw_charge_lines<const VIEW: usize>(
     mut gizmos: Gizmos<PointerGizmos<VIEW>>,
     tick: Res<SimTick>,
     config: Res<ChargeCannonConfig>,
-    weapon_config: Res<WeaponConfig>,
     sight: LocalSight,
     views: Query<&PlayerView>,
     ships: Query<(Entity, &Weapons, &Turret, &Transform, Has<LocalShip>), (With<Ship>, Without<ShipInactive>)>,
@@ -1238,7 +1259,7 @@ fn draw_charge_lines<const VIEW: usize>(
         let color = if is_local { materials.local_ship.color } else { materials.other_ship.color };
         let alpha = CHARGE_LINE_ALPHA[0] + (CHARGE_LINE_ALPHA[1] - CHARGE_LINE_ALPHA[0]) * charge;
         let direction = turret.direction();
-        let start = transform.translation.truncate() + direction * weapon_config.muzzle_offset;
+        let start = transform.translation.truncate() + direction * config.muzzle_offset;
         let end = start + direction * CHARGE_LINE_LENGTH;
         gizmos.line(start.extend(BEAM_Z), end.extend(BEAM_Z), color.with_alpha(alpha));
     }
@@ -1442,20 +1463,20 @@ fn draw_value_flow(gizmos: &mut Gizmos, source: Vec2, sink: Vec2, secs: f32) {
     gizmos.linestrip_gradient(points);
 }
 
-/// The turret model; turned from the sim's [`Turret`] angle.
+/// The turret model of the weapon it shows; turned from the sim's [`Turret`] angle.
 #[derive(Component)]
-pub struct TurretModel;
+pub struct TurretModel(pub WeaponKind);
 
 /// A system rather than an `Add<Ship>` observer: the colour depends on `LocalShip`,
 /// which is inserted after the ship is spawned.
 fn add_ship_visuals(
-    ships: Query<(Entity, Has<LocalShip>), (With<Ship>, Without<Mesh3d>)>,
+    ships: Query<(Entity, Has<LocalShip>, Option<&Weapons>), (With<Ship>, Without<Mesh3d>)>,
     materials: Res<SolidMaterials>,
     mut lit_materials: ResMut<Assets<LitMaterial>>,
     models: Res<Models>,
     mut commands: Commands,
 ) {
-    for (ship, is_local) in &ships {
+    for (ship, is_local, weapons) in &ships {
         let materials = if is_local { &materials.local_ship } else { &materials.other_ship };
         let mut hull = commands.entity(ship);
         hull.insert(Thrusters { layout: &SHIP_THRUSTERS, color: materials.color });
@@ -1467,16 +1488,44 @@ fn add_ship_visuals(
             cold_emissive: turret_paint.emissive(),
             paint: lit_materials.add(turret_paint),
         };
-        hull.with_children(|parent| {
-            let mut turret = parent.spawn((
-                Name::new("Turret"),
-                TurretModel,
-                Transform::from_xyz(0.0, 0.0, SHIP_TURRET_SEAT),
-                Visibility::default(),
-            ));
-            models.insert_visuals(Model::ShipTurret, &mut turret, Some(&barrel.paint));
-            turret.insert(barrel);
-        });
+        // `swap_turret_models` follows the weapon from here on.
+        let weapon = weapons.map_or(WeaponKind::Cannon, |weapons| weapons.active().kind());
+        spawn_turret(&mut commands, ship, weapon, barrel, &models);
+    }
+}
+
+/// The turret model showing a `weapon` on `ship`, its barrel painted with `barrel`.
+fn spawn_turret(commands: &mut Commands, ship: Entity, weapon: WeaponKind, barrel: Barrel, models: &Models) {
+    let mut turret = commands.spawn((
+        Name::new("Turret"),
+        TurretModel(weapon),
+        ChildOf(ship),
+        Transform::from_xyz(0.0, 0.0, SHIP_TURRET_SEAT),
+        Visibility::default(),
+    ));
+    models.insert_visuals(weapon.into(), &mut turret, Some(&barrel.paint));
+    turret.insert(barrel);
+}
+
+/// Swaps a ship's turret model for the one of the weapon it now has: a found weapon
+/// picked up, the cannon back when the ship is destroyed and drops it. The barrel keeps
+/// its paint; its muzzle flashes and heat light go with the old model.
+fn swap_turret_models(
+    ships: Query<(Entity, &Weapons, &Children), Changed<Weapons>>,
+    turrets: Query<(&TurretModel, &Barrel)>,
+    models: Res<Models>,
+    mut commands: Commands,
+) {
+    for (ship, weapons, children) in &ships {
+        let weapon = weapons.active().kind();
+        for &child in children {
+            if let Ok((TurretModel(shown), barrel)) = turrets.get(child)
+                && *shown != weapon
+            {
+                commands.entity(child).despawn();
+                spawn_turret(&mut commands, ship, weapon, barrel.clone(), &models);
+            }
+        }
     }
 }
 

@@ -29,7 +29,7 @@ use crate::match_loop::MatchState;
 use crate::noise::Noises;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive};
-use crate::weapon::{WeaponConfig, spawn_projectile};
+use crate::weapon::{CannonConfig, spawn_projectile};
 use crate::weld::{Weld, WeldJoint, Welded};
 use crate::{SimSet, SimTick, is_authoritative};
 
@@ -342,7 +342,7 @@ fn aim_and_fire(
     tick: Res<SimTick>,
     time: Res<Time>,
     config: Res<SentryConfig>,
-    weapon: Res<WeaponConfig>,
+    weapon: Res<CannonConfig>,
     mut sentries: Query<(Entity, &mut Sentry, &Position, &Rotation, &LinearVelocity)>,
     targets: Query<(&Position, &LinearVelocity), (With<Ship>, Without<ShipInactive>)>,
 ) {

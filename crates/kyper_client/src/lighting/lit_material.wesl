@@ -46,7 +46,8 @@ struct LitParams {
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> params: LitParams;
-// r = hard star, g = soft star, b = star ceiling.
+// r = hard star, g = soft star, b = star ceiling times a, a = 1 where an occluder blocks the
+// star at some height (see `star_light` in `light_field.wesl`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var star_light: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var light_sampler: sampler;
 // rgb = the light sources' light, in their colours.
@@ -112,12 +113,16 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     let inside_uv = (position - normal.xy * LIGHT_SOURCE_INSET) / params.field_size;
     var star_reaches = outside.r;
     if params.star_shadow == STAR_SHADOW_SURFACE_HEIGHT {
-        let ceiling = textureSample(star_light, light_sampler, inside_uv, layer).b;
-        star_reaches = smoothstep(
+        // The share of nearby texels whose star ray an occluder blocks, and their ceiling.
+        let inside = textureSample(star_light, light_sampler, inside_uv, layer);
+        let blocked = inside.a;
+        let ceiling = inside.b / max(blocked, 1e-4);
+        let below_ceiling = 1.0 - smoothstep(
             ceiling - STAR_CEILING_SOFTNESS,
             ceiling + STAR_CEILING_SOFTNESS,
             mesh.world_position.z,
         );
+        star_reaches = 1.0 - blocked * below_ceiling;
     }
     let star = star_reaches * max(dot(normal, params.towards_star), 0.0);
     let sources = textureSample(source_light, light_sampler, inside_uv, layer).rgb * light_source_facing(position, normal, layer);

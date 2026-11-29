@@ -105,7 +105,8 @@ pub struct LightFieldTextures {
     edge_seeds: [Handle<Image>; 2],
     /// The star's light reaching each texel, addressed toroidally by world position, one
     /// layer per field: r = hard (the sim's test), g = soft (averaged over the dust depths),
-    /// b = star ceiling (the lowest height the star reaches there).
+    /// b = star ceiling (the lowest height the star reaches there) times a, a = 1 where an
+    /// occluder blocks the star at some height, else 0 (see `star_light` in `light_field.wesl`).
     pub star_light: Handle<Image>,
     /// The light sources' light reaching each texel, in colour (rgb), addressed like
     /// `star_light`.

@@ -13,6 +13,7 @@ use bevy::{
 use kyper_sim::prelude::*;
 
 use crate::GameState;
+use crate::button_labels::ButtonLabels;
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
 use crate::ui::{self, DIM, DefaultFocus, GAP, MenuItem, PAPER, Step, Stepper, TAN, TEXT, TITLE, UiFont};
 
@@ -31,7 +32,7 @@ pub fn plugin(app: &mut App) {
         )
         .add_systems(
             Update,
-            (show_roster, show_settings, enable_start).run_if(in_state(GameState::Lobby)),
+            (show_roster, show_join_hint, show_settings, enable_start).run_if(in_state(GameState::Lobby)),
         );
 }
 
@@ -271,7 +272,6 @@ fn show_roster(
     font: Res<UiFont>,
     roster: Res<Roster>,
     list: Single<Entity, With<RosterList>>,
-    mut hint: Single<&mut Text, With<JoinHint>>,
 ) {
     if !roster.is_changed() {
         return;
@@ -294,12 +294,24 @@ fn show_roster(
                 });
         }
     });
+}
+
+/// Names the gamepad buttons by the letters of every connected gamepad, since any of
+/// them can join.
+fn show_join_hint(roster: Res<Roster>, labels: ButtonLabels, mut hint: Single<&mut Text, With<JoinHint>>) {
+    let layouts = labels.connected_layouts();
+    let buttons = |button: GamepadButton| {
+        layouts.iter().map(|layout| format!("({})", layout.label(button))).collect::<Vec<_>>().join(" / ")
+    };
     let join = if roster.local_count() < MAX_LOCAL_PLAYERS {
-        format!("JOIN: ENTER / CLICK / (A)   {}/{MAX_LOCAL_PLAYERS}", roster.local_count())
+        format!("JOIN: ENTER / CLICK / {}   {}/{MAX_LOCAL_PLAYERS}", buttons(GamepadButton::South), roster.local_count())
     } else {
         format!("ROSTER FULL   {MAX_LOCAL_PLAYERS}/{MAX_LOCAL_PLAYERS}")
     };
-    hint.0 = format!("{join}\nLEAVE: ESC / (B)   MOVE: ARROWS / D-PAD");
+    let content = format!("{join}\nLEAVE: ESC / {}   MOVE: ARROWS / D-PAD", buttons(GamepadButton::East));
+    if hint.0 != content {
+        hint.0 = content;
+    }
 }
 
 fn show_settings(

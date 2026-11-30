@@ -731,6 +731,12 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
     let mut paths: Vec<(String, Vec<String>)> = Vec::new();
     for (name, handle) in handles {
         let output = handle.join().unwrap();
+        if let Ok(dir) = std::env::var("SPIKE_DUMP") {
+            let path = std::path::Path::new(&dir).join(format!("{name}.txt"));
+            if let Err(error) = std::fs::write(&path, output.join("\n")) {
+                eprintln!("could not write {}: {error}", path.display());
+            }
+        }
         paths.push((
             name,
             output

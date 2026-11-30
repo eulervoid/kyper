@@ -1227,9 +1227,15 @@ fn show_transports(mut transports: Query<(&Transport, &mut Visibility), Changed<
     }
 }
 
-/// The lane a transport is warping in along, kept to flash it once the transport is there.
+/// A transport's warp-in, as far as the client has shown it.
 #[derive(Component)]
-struct PendingWarpIn(Lane);
+enum WarpInShown {
+    /// Seen warping in along this lane: it flashes once the transport is there.
+    Pending(Lane),
+    /// Flashed. A transport warps in once, so a rollback correction that takes it back to
+    /// warping in and through again shows nothing new.
+    Flashed,
+}
 
 /// The flash along the lane when a transport warps in.
 #[derive(Component)]
@@ -1244,36 +1250,44 @@ const WARP_IN_FLASH_SECS: f32 = 0.6;
 fn flash_warp_ins(
     mut commands: Commands,
     time: Res<Time>,
-    transports: Query<(Entity, &Transport, Option<&PendingWarpIn>), Changed<Transport>>,
+    transports: Query<(Entity, &Transport, Option<&WarpInShown>), Changed<Transport>>,
 ) {
-    for (entity, transport, pending) in &transports {
-        match (transport.state, pending) {
-            (TransportState::WarpingIn { lane, .. }, _) => {
-                commands.entity(entity).insert(PendingWarpIn(lane));
+    for (entity, transport, shown) in &transports {
+        match (transport.state, shown) {
+            (TransportState::WarpingIn { lane, .. }, None | Some(WarpInShown::Pending(_))) => {
+                commands.entity(entity).insert(WarpInShown::Pending(lane));
             }
             (
                 TransportState::Waiting { .. } | TransportState::Loading { .. },
-                Some(PendingWarpIn(lane)),
+                Some(WarpInShown::Pending(lane)),
             ) => {
-                commands
-                    .entity(entity)
-                    .remove::<PendingWarpIn>()
-                    .insert(WarpInFlash {
+                commands.entity(entity).insert((
+                    WarpInShown::Flashed,
+                    WarpInFlash {
                         lane: *lane,
                         started_secs: time.elapsed_secs(),
-                    });
+                    },
+                ));
             }
             (
                 TransportState::Aborted { .. }
-                | TransportState::Waiting { .. }
-                | TransportState::Loading { .. }
                 | TransportState::Departing { .. }
                 | TransportState::Hauling { .. }
                 | TransportState::LeavingEmpty { .. },
-                _,
+                Some(WarpInShown::Pending(_)),
             ) => {
-                commands.entity(entity).remove::<PendingWarpIn>();
+                commands.entity(entity).remove::<WarpInShown>();
             }
+            (_, Some(WarpInShown::Flashed))
+            | (
+                TransportState::Waiting { .. }
+                | TransportState::Loading { .. }
+                | TransportState::Aborted { .. }
+                | TransportState::Departing { .. }
+                | TransportState::Hauling { .. }
+                | TransportState::LeavingEmpty { .. },
+                None,
+            ) => {}
         }
     }
 }

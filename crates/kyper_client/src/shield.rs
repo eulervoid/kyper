@@ -9,14 +9,17 @@
 //!
 //! Triggered by the replicated `Shield` state and the `ProjectileHit`s the authoritative
 //! sim leaves, not by the sim's `ShieldBroken` message, which can be emitted again during a
-//! rollback. The charge last shown is kept per shielded entity, so a rollback that replays
-//! to the same charge shows nothing new.
+//! rollback. A network client follows the server's confirmed charge, not its predicted one:
+//! a rollback correction can lower the predicted charge again for a hit already shown. The
+//! strikes come from the server too, so the ring, the sound and the strike stay together.
+//! The charge last shown is kept per shielded entity.
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use avian2d::prelude::Position;
 use bevy::{asset::RenderAssetUsages, diagnostic::FrameCount, mesh::PrimitiveTopology, prelude::*};
 use kyper_sim::prelude::*;
+use lightyear::prelude::ConfirmedHistory;
 
 use crate::explosion::{ExpiresAfter, FadingFlash, xorshift};
 use crate::hit::{HitAssets, spawn_shield_sparks};
@@ -409,12 +412,29 @@ struct ShieldEffect {
     seed: u32,
 }
 
+/// From the confirmed `Shield` where it is predicted (on a network client), otherwise from
+/// the `Shield` itself.
 fn detect_shield_impacts(
-    mut shielded: Query<(Entity, &Shield, Option<&mut ShownCharge>), Changed<Shield>>,
+    mut shielded: Query<
+        (
+            Entity,
+            &Shield,
+            Option<&ConfirmedHistory<Shield>>,
+            Option<&mut ShownCharge>,
+        ),
+        Or<(Changed<Shield>, Changed<ConfirmedHistory<Shield>>)>,
+    >,
     mut impacts: MessageWriter<ShieldImpact>,
     mut commands: Commands,
 ) {
-    for (entity, shield, shown) in &mut shielded {
+    for (entity, shield, confirmed, shown) in &mut shielded {
+        let shield = match confirmed {
+            Some(confirmed) => match confirmed.newest_present() {
+                Some((_, confirmed)) => confirmed,
+                None => continue,
+            },
+            None => shield,
+        };
         let Some(mut shown) = shown else {
             commands.entity(entity).insert(ShownCharge(shield.charge));
             continue;

@@ -7,3 +7,10 @@ dev = "run -p kyper_client --features dev"
 # (exact at calls) are all that panics and backtraces need, and fit compact unwind.
 [target.'cfg(target_os = "macos")']
 rustflags = ["-C", "force-unwind-tables=no"]
+
+# LLVM merges panicking calls that share an unwind cleanup (two `expect`s in one function) into a
+# single call with line 0, so the panic backtrace shows that frame without file and line.
+# Keep them apart: they are cold paths, and every frame keeps its file:line.
+# (Cargo joins the flags of all `[target.<cfg>]` entries that match.)
+[target.'cfg(all())']
+rustflags = ["-C", "llvm-args=-simplifycfg-merge-compatible-invokes=false"]

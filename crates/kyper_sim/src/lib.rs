@@ -126,8 +126,8 @@ pub enum SimRole {
     /// Network server: authoritative. The netcode layer owns Position<->Transform
     /// syncing and drives [`SimTick`].
     Server,
-    /// Network client: predicts, but never makes decisions the server owns (spawning
-    /// entities, respawn locations). Netcode-owned like `Server`.
+    /// Network client: predicts, but never makes decisions the server owns (spawning and
+    /// despawning entities, shots aside; respawn locations). Netcode-owned like `Server`.
     Client,
 }
 

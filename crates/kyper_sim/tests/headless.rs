@@ -3870,3 +3870,30 @@ fn client_beam_lets_go_of_a_rock_its_prediction_destroyed() {
     assert!(app.world().get_entity(rock).is_ok(), "the client doesn't break rocks");
     assert_eq!(app.world().get::<TractorBeam>(ship), Some(&TractorBeam::Broken));
 }
+
+/// A client never despawns what it predicts (shots aside, `kyper_net::shots`): a rollback
+/// restores components but not entities, so a despawn the server didn't make would lose the
+/// entity on that client for good. It waits for the server's despawn instead: a pickup it
+/// flies over stays, a mine stays armed past its delay, shot-down drones stay.
+#[test]
+fn client_leaves_despawns_to_the_server() {
+    let mut app = client_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let pickup = spawn_test_pickup(&mut app, Vec2::ZERO, Pickup::Crystals { units: 4 });
+    let mine = spawn_test_mine(&mut app, Vec2::new(2.0, 0.0));
+    let seeker = spawn_test_seeker(&mut app, Vec2::new(0.0, 40.0));
+    let grappler = spawn_test_grappler(&mut app, Vec2::new(0.0, -40.0));
+    app.update();
+    hit(&mut app, seeker, 1000.0);
+    hit(&mut app, grappler, 1000.0);
+    let arm_ticks = app.world().resource::<MineConfig>().arm_ticks;
+    for _ in 0..arm_ticks + 10 {
+        app.update();
+    }
+
+    assert!(matches!(app.world().get::<Mine>(mine), Some(Mine::Armed { .. })), "the client predicts arming");
+    for (name, entity) in [("pickup", pickup), ("mine", mine), ("seeker", seeker), ("grappler", grappler)] {
+        assert!(app.world().get_entity(entity).is_ok(), "the client despawned the {name}");
+    }
+    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, 0, "collecting is the server's");
+}

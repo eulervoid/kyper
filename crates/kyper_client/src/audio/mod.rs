@@ -37,7 +37,7 @@ use bevy_seedling::{
 };
 use kyper_sim::{health::Health, impact::PreStepVelocity, prelude::*, seeker::Seeker};
 
-use crate::{GameState, LocalShip, shield::ShieldImpact};
+use crate::{GameState, LocalShip, shield::ShieldImpact, shot::ShotFired};
 use thruster::ThrusterNode;
 
 /// Sounds closer than this (m) play at full volume.
@@ -552,14 +552,14 @@ fn wobble(seed: u64) -> f64 {
 }
 
 fn play_shot(
-    add: On<Add<Projectile>>,
+    fired: On<ShotFired>,
     projectiles: Query<(&Projectile, &Position)>,
     mut sounds: OneShots,
 ) {
-    let Ok((projectile, position)) = projectiles.get(add.entity) else {
+    let Ok((projectile, position)) = projectiles.get(fired.entity) else {
         return;
     };
-    let seed = add.entity.to_bits();
+    let seed = fired.entity.to_bits();
     let (file, playing) = match projectile.kind {
         ProjectileKind::Bolt => (SoundFile::Shot, Playing::new(seed).speed(0.95 + wobble(seed))),
         // Louder and deeper the more it charged.

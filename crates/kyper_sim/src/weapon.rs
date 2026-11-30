@@ -210,6 +210,45 @@ impl WeaponConfigs<'_> {
             WeaponKind::GrenadeLauncher => self.grenade_launcher.muzzle_offset,
         }
     }
+
+    /// Damage per second a `kind` keeps up for as long as its trigger follows
+    /// [`WeaponConfigs::sustained_trigger`] and every shot lands.
+    pub fn sustained_damage_rate(&self, kind: WeaponKind) -> f32 {
+        let per_second = |ticks: u32| crate::TICK_HZ as f32 / ticks.max(1) as f32;
+        match kind {
+            // As fast as it cools, or as the cooldown allows if that is slower.
+            WeaponKind::Cannon => {
+                let cannon = &self.cannon;
+                let shots = per_second(cannon.cooldown_ticks).min(cannon.cooling_per_second / cannon.heat_per_shot);
+                cannon.damage * shots
+            }
+            WeaponKind::ChargeCannon => {
+                let charge_cannon = &self.charge_cannon;
+                charge_cannon.max_damage * per_second(charge_cannon.full_charge_ticks + charge_cannon.cooldown_ticks)
+            }
+            WeaponKind::GrenadeLauncher => {
+                self.grenade_launcher.blast.damage * per_second(self.grenade_launcher.cooldown_ticks)
+            }
+        }
+    }
+
+    /// Whether to hold the trigger of `weapon` at `tick` for its sustained damage rate, while
+    /// it is `on_target`: the cannon short of overheating, the charge cannon until fully
+    /// charged.
+    pub fn sustained_trigger(&self, weapon: &Weapon, on_target: bool, tick: u64) -> bool {
+        match weapon {
+            Weapon::Cannon(cannon) => match cannon.heat {
+                Heat::Firing(level) => on_target && level + self.cannon.heat_per_shot < 1.0,
+                Heat::Overheated { .. } => false,
+            },
+            // Charge whenever it can, and let go once full and on target.
+            Weapon::ChargeCannon(charge_cannon) => match charge_cannon.charge {
+                Charge::Idle => true,
+                Charge::Charging { since_tick } => !on_target || self.charge_cannon.charge(since_tick, tick) < 1.0,
+            },
+            Weapon::GrenadeLauncher(_) => on_target,
+        }
+    }
 }
 
 /// What a weapon slot can hold, and what a weapon pickup carries.

@@ -1998,6 +1998,44 @@ fn ai_tows_a_canister_near_its_transport_aboard() {
     assert_eq!(app.world().get::<Transport>(transport).unwrap().load(), 12);
 }
 
+/// A rival's loaded transport at the arena centre is near enough to shoot down before it
+/// gets out: a pilot raids it, and once it is down, collects the spill.
+#[test]
+fn ai_raids_a_rival_transport_and_collects_the_spill() {
+    let mut app = empty_app();
+    let rival = spawn_test_ship(&mut app, Vec2::new(150.0, -150.0));
+    let state = TransportState::Loading { departs_tick: u64::MAX };
+    let transport = spawn_test_transport_in(&mut app, rival, Vec2::ZERO, state);
+    stow(&mut app, transport, 20);
+    let ai = spawn_test_ai(&mut app, Vec2::new(0.0, -20.0));
+    let goal = |app: &App| app.world().get::<AiPilot>(ai).unwrap().goal;
+    run_until(&mut app, 32, |app| goal(app) == AiGoal::Raid { transport });
+    assert_eq!(goal(&app), AiGoal::Raid { transport });
+
+    run_until(&mut app, 64 * 40, |app| app.world().get_entity(transport).is_err());
+    assert!(app.world().get_entity(transport).is_err(), "shot down");
+    assert_eq!(app.world().get::<Banked>(rival).unwrap().units, 0, "before it got out");
+    run_until(&mut app, 64 * 20, |app| app.world().get::<Cargo>(ai).unwrap().units >= 10);
+    assert!(app.world().get::<Cargo>(ai).unwrap().units >= 10, "collects the spill, goal: {:?}", goal(&app));
+}
+
+/// A loaded rival transport near the edge is gone before a pilot could shoot it down, so the
+/// pilot leaves it be.
+#[test]
+fn ai_leaves_a_transport_it_cannot_shoot_down_in_time() {
+    let mut app = empty_app();
+    let rival = spawn_test_ship(&mut app, Vec2::new(-150.0, -150.0));
+    let state = TransportState::Hauling { course: kyper_sim::transport::Course::Holding, loads_until_tick: 0 };
+    let transport = spawn_test_transport_in(&mut app, rival, Vec2::new(0.0, 150.0), state);
+    stow(&mut app, transport, 20);
+    let ai = spawn_test_ai(&mut app, Vec2::new(0.0, 130.0));
+    for _ in 0..64 {
+        app.update();
+        let goal = app.world().get::<AiPilot>(ai).unwrap().goal;
+        assert_ne!(goal, AiGoal::Raid { transport });
+    }
+}
+
 /// Respawn rules: a ship tethers its loading transport with the beam and its crystals move
 /// across; full, the transport leaves without it and banks them at the edge.
 #[test]
@@ -2284,6 +2322,7 @@ fn soak_ai_match() {
                 AiGoal::CallTransport => "call transport",
                 AiGoal::Evacuate { .. } => "evacuate",
                 AiGoal::Stash { .. } => "stash",
+                AiGoal::Raid { .. } => "raid",
                 AiGoal::Bank { .. } => "bank",
                 AiGoal::Collect { .. } => "collect",
                 AiGoal::Salvage { .. } => "salvage",

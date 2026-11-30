@@ -22,7 +22,7 @@ use bevy::{
         InteractionDisabled,
         auto_directional_navigation::{AutoDirectionalNavigation, AutoDirectionalNavigator},
     },
-    ui_widgets::{Activate, Button},
+    ui_widgets::{Activate, Button, TextInput},
 };
 use bevy_enhanced_input::prelude::*;
 
@@ -264,8 +264,16 @@ fn navigate_menus(
     navigate: Query<(&Action<Navigate>, &TriggerState)>,
     confirm: Query<&TriggerState, With<Action<Confirm>>>,
     steppers: Query<(), With<Stepper>>,
+    text_inputs: Query<(), With<TextInput>>,
     mut navigator: AutoDirectionalNavigator,
 ) {
+    // Typing: WASD are letters.
+    if navigator
+        .input_focus()
+        .is_some_and(|focused| text_inputs.contains(focused))
+    {
+        return;
+    }
     for actions in &controllers {
         let direction = actions
             .iter()
@@ -313,7 +321,7 @@ pub fn step_on_activate(activate: On<Activate>, mut commands: Commands) {
 /// player can navigate.
 fn focus_default_item(
     mut focus: ResMut<InputFocus>,
-    items: Query<(), With<MenuItem>>,
+    items: Query<(), Or<(With<MenuItem>, With<TextInput>)>>,
     default: Query<Entity, (With<DefaultFocus>, Without<InteractionDisabled>)>,
     controllers: Query<(), With<MenuController>>,
 ) {

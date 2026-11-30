@@ -1,42 +1,45 @@
-//! The authoritative server: accepts clients, gives each a ship, replicates the world.
+//! The authoritative server: accepts clients and replicates the world. The app gives
+//! players their ships ([`player_ship`]).
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use bevy::prelude::*;
+use kyper_sim::is_authoritative;
 use kyper_sim::prelude::*;
 use kyper_sim::transport::{Transport, WarpOut};
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 
-use crate::iroh::{IrohHost, IrohNetwork, IrohTransportPlugin};
-use crate::protocol::PlayerId;
-use crate::shared::{self, NetSharedPlugin, ServerTransport};
+use crate::iroh::IrohHost;
+use crate::protocol::{HostMatch, PlayerId};
+use crate::shared::{self, ServerTransport};
 use crate::shots;
 
-/// Runs the app as the server, which starts at `Startup`. Includes lightyear's
-/// `ServerPlugins` and the sim (`NetSharedPlugin`).
-pub struct NetServerPlugin {
-    pub transport: ServerTransport,
-}
+/// Lets the app serve: lightyear's `ServerPlugins` and the replication of the world. Add
+/// [`NetSharedPlugin`](crate::shared::NetSharedPlugin) after it, then [`start_server`].
+///
+/// Every sim body is replicated and predicted on all clients as soon as it spawns. Without a
+/// started server that costs nothing, so a local game can run on the same setup.
+pub struct NetServerPlugin;
 
 impl Plugin for NetServerPlugin {
     fn build(&self, app: &mut App) {
-        let transport = self.transport;
         app.add_plugins(ServerPlugins {
             tick_duration: shared::tick_duration(),
         })
-        .add_plugins(NetSharedPlugin {
-            role: SimRole::Server,
-        })
         // Replication send rate.
         .insert_resource(ReplicationMetadata::new(Duration::from_millis(50)))
-        .add_systems(Startup, move |commands: Commands| {
-            start_server(commands, transport)
-        })
+        .add_systems(
+            Update,
+            publish_match
+                .run_if(resource_added::<RunningMatch>)
+                .run_if(is_authoritative),
+        )
         .add_observer(on_new_link)
         .add_observer(on_client_connected)
         .add_observer(on_client_disconnected)
+        .add_observer(replicate_predicted::<Ship>)
         .add_observer(replicate_predicted::<Asteroid>)
         .add_observer(replicate_predicted::<Pickup>)
         .add_observer(replicate_predicted::<Canister>)
@@ -52,16 +55,13 @@ impl Plugin for NetServerPlugin {
         .add_observer(replicate_explosion)
         .add_observer(replicate_warp_out)
         .add_observer(replicate_projectile_hit);
-        // After the lightyear plugins, which add the link plugins it builds on.
-        if let ServerTransport::Iroh = transport {
-            app.add_plugins(IrohTransportPlugin {
-                network: IrohNetwork::Internet,
-            });
-        }
     }
 }
 
-fn start_server(mut commands: Commands, transport: ServerTransport) {
+/// Spawns the server entity and starts it. Over iroh, the app needs
+/// [`IrohTransportPlugin`](crate::iroh::IrohTransportPlugin) (after `NetServerPlugin`), and
+/// the server gets its [`Invite`](crate::iroh::Invite) once peers can reach it.
+pub fn start_server(commands: &mut Commands, transport: ServerTransport) -> Entity {
     let server = match transport {
         ServerTransport::Udp { port } => {
             let addr = SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), port);
@@ -84,6 +84,17 @@ fn start_server(mut commands: Commands, transport: ServerTransport) {
             .id(),
     };
     commands.trigger(Start { entity: server });
+    server
+}
+
+/// Clients follow the match through its `HostMatch` entity.
+fn publish_match(running: Res<RunningMatch>, mut commands: Commands) {
+    commands.spawn((
+        Name::new("HostMatch"),
+        HostMatch(*running),
+        Replicate::to_clients(NetworkTarget::All),
+        DespawnOnExit(MatchState::Running),
+    ));
 }
 
 /// A new link (not yet authenticated): enable replication towards it.
@@ -91,37 +102,22 @@ fn on_new_link(trigger: On<Add<LinkOf>>, mut commands: Commands) {
     commands.entity(trigger.entity).insert(ReplicationSender);
 }
 
-/// A client finished connecting: give it a ship.
-fn on_client_connected(
-    trigger: On<Add<Connected>>,
-    clients: Query<&RemoteId, With<ClientOf>>,
-    ships: Query<(), With<PlayerId>>,
-    config: Res<ShipConfig>,
-    mut commands: Commands,
-) {
-    let Ok(remote) = clients.get(trigger.entity) else {
-        return;
-    };
-    // Spike-only spawn points: a row of slots. Netcode clients pick their ID (1, 2, ...);
-    // iroh peer IDs are random, so those take the next slot in the order they connect.
-    let slot = match remote.0 {
-        PeerId::Netcode(id) => id as f32,
-        _ => (ships.iter().count() + 1) as f32,
-    };
-    let position = Vec2::new(-8.0 + slot * 6.0, 0.0);
-    let ship = spawn_ship(&mut commands, &config, position);
-    commands.entity(ship).insert((
-        PlayerId(remote.0),
-        Replicate::to_clients(NetworkTarget::All),
-        // Predict all bodies on all clients so contacts and tows exist in every world
-        // (lightyear's recommended setup for interacting physics bodies).
-        PredictionTarget::to_clients(NetworkTarget::All),
+/// What makes `ship` the ship of the connected client `client` (its link entity on the
+/// server): the client predicts it with its own inputs, the others from rebroadcast ones.
+pub fn player_ship(client: Entity, peer: PeerId) -> impl Bundle {
+    (
+        PlayerId(peer),
         ControlledBy {
-            owner: trigger.entity,
+            owner: client,
             lifetime: default(),
         },
-    ));
-    info!("client {:?} connected, ship {ship}", remote.0);
+    )
+}
+
+fn on_client_connected(trigger: On<Add<Connected>>, clients: Query<&RemoteId, With<ClientOf>>) {
+    if let Ok(remote) = clients.get(trigger.entity) {
+        info!("client {:?} connected", remote.0);
+    }
 }
 
 fn on_client_disconnected(
@@ -133,7 +129,9 @@ fn on_client_disconnected(
     }
 }
 
-/// World bodies are replicated to everyone and predicted everywhere.
+/// World bodies, ships included, are replicated to everyone and predicted everywhere
+/// (lightyear's recommended setup for interacting physics bodies, so contacts and tows
+/// exist in every world).
 fn replicate_predicted<C: Component>(trigger: On<Add<C>>, mut commands: Commands) {
     commands.entity(trigger.entity).insert((
         Replicate::to_clients(NetworkTarget::All),

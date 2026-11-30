@@ -18,11 +18,11 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
-use crate::GameState;
 use crate::button_labels::ButtonLabels;
 use crate::input::{PlayerController, ShipControls, ShipInputGate, key_label};
 use crate::roster::{InputDevice, Roster};
 use crate::ui::{self, DIM, DefaultFocus, GAP, PAPER, TAN, TEXT, TITLE, UiFont};
+use crate::{GameState, net};
 
 /// Opens and closes the menu.
 const MENU_KEY: KeyCode = KeyCode::Escape;
@@ -77,10 +77,10 @@ pub enum MenuMode {
 }
 
 impl MenuMode {
-    fn for_role(role: SimRole) -> Self {
-        match role {
-            SimRole::Standalone => MenuMode::Pause,
-            SimRole::Server | SimRole::Client => MenuMode::Overlay,
+    fn for_session(session: net::Session) -> Self {
+        match session {
+            net::Session::Local => MenuMode::Pause,
+            net::Session::Host { .. } | net::Session::Join { .. } => MenuMode::Overlay,
         }
     }
 }
@@ -139,7 +139,7 @@ fn toggle_menu(
     keys: Res<ButtonInput<KeyCode>>,
     gamepads: Query<&Gamepad>,
     controllers: Query<&InputDevice, With<PlayerController>>,
-    role: Res<SimRole>,
+    session: Res<net::Session>,
     menu: Res<State<MatchMenu>>,
     mut next_menu: ResMut<NextState<MatchMenu>>,
 ) {
@@ -157,7 +157,7 @@ fn toggle_menu(
     let mut current = *menu.get();
     for &device in &controllers {
         if let Some(press) = press(device) {
-            current = current.after(press, device, MenuMode::for_role(*role));
+            current = current.after(press, device, MenuMode::for_session(*session));
         }
     }
     if current != *menu.get() {
@@ -438,7 +438,12 @@ mod tests {
 
     #[test]
     fn only_a_local_match_pauses() {
-        assert_eq!(MenuMode::for_role(SimRole::Standalone), MenuMode::Pause);
-        assert_eq!(MenuMode::for_role(SimRole::Client), MenuMode::Overlay);
+        assert_eq!(MenuMode::for_session(net::Session::Local), MenuMode::Pause);
+        assert_eq!(
+            MenuMode::for_session(net::Session::Join {
+                client: Entity::PLACEHOLDER
+            }),
+            MenuMode::Overlay
+        );
     }
 }

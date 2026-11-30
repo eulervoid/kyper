@@ -18,6 +18,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Component, Serialize, Deserialize, Clone, Debug, PartialEq, Reflect)]
 pub struct PlayerId(pub PeerId);
 
+/// The match the host is running, on an entity of its own for as long as it runs: clients
+/// start and end their match with it.
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct HostMatch(pub RunningMatch);
+
 pub struct ProtocolPlugin;
 
 /// Roll back on a different beam state/target or a noticeably different rope length;
@@ -123,6 +128,11 @@ impl Plugin for ProtocolPlugin {
         });
 
         app.component::<Name>().replicate();
+        app.component::<HostMatch>().replicate();
+        // Ships the server drives itself (local players on the host, AI) send no inputs:
+        // clients predict them from their last replicated input. Ships of clients take
+        // theirs from `ActionState<ShipInput>` every tick instead.
+        app.component::<ShipInput>().replicate().predict();
         app.component::<PlayerId>().replicate();
         app.component::<Ship>().replicate();
         app.component::<Asteroid>().replicate();

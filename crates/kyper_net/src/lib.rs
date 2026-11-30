@@ -12,4 +12,4 @@ mod shots;
 
 pub use client::NetClientPlugin;
 pub use server::NetServerPlugin;
-pub use shared::{ClientTransport, ServerTransport};
+pub use shared::{ClientTransport, NetSharedPlugin, ServerTransport};

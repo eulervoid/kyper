@@ -58,7 +58,7 @@ pub enum DeathRule {
 }
 
 /// The match being played. Present only while [`MatchState::Running`].
-#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunningMatch {
     /// The seed the world was built from (resolved from `MatchSettings::seed`).
     pub seed: u64,
@@ -99,7 +99,9 @@ pub(crate) fn plugin(app: &mut App) {
         .add_systems(
             OnEnter(MatchState::Running),
             (
-                begin_match,
+                // A network client follows the host's match instead (`RunningMatch` arrives
+                // from the host).
+                begin_match.run_if(is_authoritative),
                 crate::asteroid::spawn_asteroid_field.run_if(is_authoritative),
                 // After the asteroid field, which the mines keep clear of.
                 crate::mine::scatter_mines.run_if(is_authoritative),
@@ -133,8 +135,8 @@ pub(crate) fn plugin(app: &mut App) {
         );
 }
 
-/// Reseed the RNG and restart the clock, so the same seed starts the same match. Clients get
-/// no RNG (see [`SimRng`]).
+/// Reseed the RNG and restart the clock, so the same seed starts the same match. Only the
+/// authority runs it: network clients follow the host's match and get no RNG (see [`SimRng`]).
 fn begin_match(
     mut commands: Commands,
     settings: Res<MatchSettings>,
@@ -142,9 +144,7 @@ fn begin_match(
     mut tick: ResMut<SimTick>,
 ) {
     let seed = settings.seed.unwrap_or_else(rand::random);
-    if role.is_authoritative() {
-        commands.insert_resource(SimRng::from_seed(seed));
-    }
+    commands.insert_resource(SimRng::from_seed(seed));
     // Networked roles follow the netcode's timeline instead.
     if !role.is_networked() {
         *tick = SimTick(0);

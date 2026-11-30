@@ -18,6 +18,7 @@ use std::hash::{Hash, Hasher};
 use avian2d::prelude::*;
 use bevy::prelude::*;
 use bevy_replicon::shared::server_entity_map::ServerEntityMap;
+use kyper_sim::is_authoritative;
 use kyper_sim::prelude::*;
 use lightyear::prelude::*;
 use lightyear_replication::prespawn::PreSpawnedReceiver;
@@ -45,6 +46,7 @@ pub(crate) fn replicate_shot(
     ));
 }
 
+/// Client: an app with both lightyear plugins (the game) only runs this while it is a client.
 pub(crate) fn client_plugin(app: &mut App) {
     app.add_observer(prespawn_shot)
         .add_observer(end_shot)
@@ -56,7 +58,8 @@ pub(crate) fn client_plugin(app: &mut App) {
                     .after(RollbackSystems::RemoveDisable)
                     .before(RollbackSystems::Prepare),
                 drop_unfired_shots.after(PredictionSystems::Rollback),
-            ),
+            )
+                .run_if(not(is_authoritative)),
         );
 }
 
@@ -99,8 +102,12 @@ fn prespawn_shot(
     // Taken out of the world while replicon applies replication, so missing for shots
     // from the server.
     entity_map: Option<Res<ServerEntityMap>>,
+    role: Res<SimRole>,
     mut commands: Commands,
 ) {
+    if role.is_authoritative() {
+        return;
+    }
     let Ok((entity, shot, remote, _)) = shots.get(trigger.entity) else {
         return;
     };
@@ -135,7 +142,15 @@ fn prespawn_shot(
     }
 }
 
-fn end_shot(ended: On<ShotEnded>, timeline: Res<LocalTimeline>, mut commands: Commands) {
+fn end_shot(
+    ended: On<ShotEnded>,
+    timeline: Res<LocalTimeline>,
+    role: Res<SimRole>,
+    mut commands: Commands,
+) {
+    if role.is_authoritative() {
+        return;
+    }
     hide(
         &mut commands,
         ended.entity,

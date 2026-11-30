@@ -22,43 +22,27 @@ use lightyear::prelude::client::*;
 use lightyear::prelude::input::native::InputMarker;
 use lightyear::prelude::*;
 
-use crate::iroh::{IrohClient, IrohTransportPlugin};
-use crate::protocol::PlayerId;
-use crate::shared::{self, ClientTransport, NetSharedPlugin};
+use crate::iroh::IrohClient;
+use crate::protocol::{HostMatch, PlayerId};
+use crate::shared::{self, ClientTransport};
 use crate::shots;
 
-/// Runs the app as a client, which connects at `Startup`. Includes lightyear's
-/// `ClientPlugins` and the sim (`NetSharedPlugin`).
+/// Lets the app join a server: lightyear's `ClientPlugins` and the physics replicated bodies
+/// don't carry. Add [`NetSharedPlugin`](crate::shared::NetSharedPlugin) after it, then
+/// [`connect`].
 ///
 /// The app writes the own ship's input to `ActionState<ShipInput>` on the entity with
-/// `InputMarker<ShipInput>`, in `InputSystems::WriteClientInputs`.
-pub struct NetClientPlugin {
-    pub transport: ClientTransport,
-    /// Simulates a worse network for packets from the server, for tests.
-    pub link_conditioner: Option<LinkConditionerConfig>,
-}
-
-/// How to connect, kept for the `Startup` system.
-#[derive(Resource, Clone)]
-struct Connection {
-    transport: ClientTransport,
-    link_conditioner: Option<LinkConditionerConfig>,
-}
+/// `InputMarker<ShipInput>`.
+pub struct NetClientPlugin;
 
 impl Plugin for NetClientPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(ClientPlugins {
             tick_duration: shared::tick_duration(),
         })
-        .add_plugins(NetSharedPlugin {
-            role: SimRole::Client,
-        })
-        .insert_resource(Connection {
-            transport: self.transport,
-            link_conditioner: self.link_conditioner.clone(),
-        })
         .add_plugins(shots::client_plugin)
-        .add_systems(Startup, connect)
+        .add_observer(start_host_match)
+        .add_observer(end_host_match)
         .add_observer(on_controlled)
         .add_observer(ship_blueprint)
         .add_observer(asteroid_blueprint)
@@ -72,24 +56,22 @@ impl Plugin for NetClientPlugin {
         .add_observer(scavenger_blueprint)
         .add_observer(nest_blueprint)
         .add_observer(derelict_blueprint);
-        // After the lightyear plugins, which add the link plugins it builds on.
-        if let ClientTransport::Iroh { network, .. } = self.transport {
-            app.add_plugins(IrohTransportPlugin { network });
-        }
     }
 }
 
-fn connect(mut commands: Commands, connection: Res<Connection>) -> Result {
+/// Spawns the client entity and connects it. Over iroh, the app needs
+/// [`IrohTransportPlugin`](crate::iroh::IrohTransportPlugin) (after `NetClientPlugin`).
+/// `link_conditioner` simulates a worse network for packets from the server, for tests.
+pub fn connect(
+    commands: &mut Commands,
+    transport: ClientTransport,
+    link_conditioner: Option<LinkConditionerConfig>,
+) -> Result<Entity> {
     commands.insert_resource(PredictionManager::default());
-    let link = Link::default().with_conditioner(
-        connection
-            .link_conditioner
-            .clone()
-            .map(RecvLinkConditioner::new),
-    );
+    let link = Link::default().with_conditioner(link_conditioner.map(RecvLinkConditioner::new));
     let base = (Name::new("Client"), Client, ReplicationReceiver);
     // The link goes into the spawn: lightyear sizes its fragments from the link it starts with.
-    let client = match connection.transport {
+    let client = match transport {
         ClientTransport::Udp { port, client_id } => {
             let server_addr = shared::server_addr(port);
             let auth = Authentication::Manual {
@@ -121,7 +103,43 @@ fn connect(mut commands: Commands, connection: Res<Connection>) -> Result {
     }
     .id();
     commands.trigger(Connect { entity: client });
-    Ok(())
+    Ok(client)
+}
+
+/// The host started a match: play along until its end. (Clients have no `SimRng`.)
+fn start_host_match(
+    trigger: On<Add<HostMatch>>,
+    host_matches: Query<&HostMatch>,
+    role: Res<SimRole>,
+    state: Res<State<MatchState>>,
+    mut next_match: ResMut<NextState<MatchState>>,
+    mut commands: Commands,
+) {
+    let Ok(host_match) = host_matches.get(trigger.entity) else {
+        return;
+    };
+    // On a host the entity is its own.
+    if role.is_authoritative() {
+        return;
+    }
+    info!("the host started a match: {:?}", host_match.0);
+    commands.insert_resource(host_match.0);
+    commands.remove_resource::<MatchResults>();
+    if *state.get() != MatchState::Running {
+        next_match.set(MatchState::Running);
+    }
+}
+
+/// The host's match ended.
+fn end_host_match(
+    _: On<Remove<HostMatch>>,
+    role: Res<SimRole>,
+    mut next_match: ResMut<NextState<MatchState>>,
+) {
+    if !role.is_authoritative() {
+        info!("the host's match ended");
+        next_match.set(MatchState::Idle);
+    }
 }
 
 /// Our own ship arrived: start sending inputs for it.

@@ -16,6 +16,8 @@ use bevy::{
 };
 use bevy_enhanced_input::prelude::*;
 use kyper_sim::prelude::*;
+use lightyear::prelude::PredictionSystems;
+use lightyear::prelude::input::native::ActionState;
 
 use crate::button_labels::{ButtonLabels, ButtonLayout};
 use crate::roster::InputDevice;
@@ -188,7 +190,10 @@ pub fn plugin(app: &mut App) {
                 release_mouse_buttons_on_focus_lost
                     .after(InputSystems)
                     .before(EnhancedInputSystems::Update),
-                write_ship_input.after(EnhancedInputSystems::Apply),
+                // After a rollback, which restores the own ship's `ActionState` to past ticks.
+                write_ship_input
+                    .after(EnhancedInputSystems::Apply)
+                    .after(PredictionSystems::Rollback),
             ),
         );
 }
@@ -514,19 +519,24 @@ fn write_ship_input(
     actions: ActionQueries,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
     cameras: Query<(&Camera, &GlobalTransform)>,
-    mut ships: Query<(&mut ShipInput, &GlobalTransform)>,
+    mut ships: Query<(
+        &mut ShipInput,
+        Option<&mut ActionState<ShipInput>>,
+        &GlobalTransform,
+    )>,
 ) {
     for (ctrl_actions, ship, camera, device, mut lights, mut gate, held_input) in &mut controllers {
-        let Ok((mut input, ship_tf)) = ships.get_mut(ship.0) else {
+        let Ok((mut input, network_input, ship_tf)) = ships.get_mut(ship.0) else {
             continue;
         };
         let buttons = match *gate {
             ShipInputGate::Passing => true,
             ShipInputGate::Blocked => {
-                input.set_if_neq(ShipInput {
+                let blocked = ShipInput {
                     lights: lights.on,
                     ..default()
-                });
+                };
+                apply_ship_input(&mut input, network_input, blocked);
                 continue;
             }
             ShipInputGate::AwaitingRelease if actions.any_button_pressed(ctrl_actions) => false,
@@ -597,7 +607,24 @@ fn write_ship_input(
             }
         }
         .sanitized();
-        input.set_if_neq(new_input);
+        apply_ship_input(&mut input, network_input, new_input);
+    }
+}
+
+/// A joining game's ship takes its input through lightyear (`network_input`), which sends it
+/// to the host and applies it to `ShipInput` tick by tick, rollbacks included.
+fn apply_ship_input(
+    input: &mut Mut<ShipInput>,
+    network_input: Option<Mut<ActionState<ShipInput>>>,
+    new_input: ShipInput,
+) {
+    match network_input {
+        Some(mut network_input) => {
+            if network_input.0 != new_input {
+                network_input.0 = new_input;
+            }
+        }
+        None => _ = input.set_if_neq(new_input),
     }
 }
 

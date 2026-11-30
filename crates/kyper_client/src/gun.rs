@@ -14,8 +14,8 @@
 //!   stays at the muzzle as the ship moves, and is drawn (and lights the field) only in the
 //!   views that see the shooter.
 //!
-//! The flash is triggered by the projectile being added (as its visuals are), not by sim
-//! messages, which can be emitted again during a rollback.
+//! The flash goes with `ShotFired`, once per shot, not with sim messages or the projectile
+//! being added, which a rollback repeats.
 
 use bevy::{
     app::Propagate,
@@ -30,6 +30,7 @@ use crate::GameState;
 use crate::hit::{HitAssets, spawn_muzzle_smoke};
 use crate::lighting::{LightPool, LitMaterial};
 use crate::render::{SentryHead, TurretModel};
+use crate::shot::ShotFired;
 
 /// How long a muzzle flash lasts: about four frames.
 const FLASH_SECS: f32 = 0.07;
@@ -175,7 +176,7 @@ struct MuzzleFlash {
 /// Flashes the muzzle of the shooter's turret (a ship's or a sentry's) for a new
 /// projectile.
 fn flash_muzzle(
-    add: On<Add<Projectile>>,
+    fired: On<ShotFired>,
     assets: Res<FlashAssets>,
     hit_assets: Res<HitAssets>,
     configs: WeaponConfigs,
@@ -185,7 +186,7 @@ fn flash_muzzle(
     turrets: Query<(Option<&TurretModel>, Has<SentryHead>)>,
     mut commands: Commands,
 ) {
-    let Ok((projectile, transform)) = projectiles.get(add.entity) else { return };
+    let Ok((projectile, transform)) = projectiles.get(fired.entity) else { return };
     let Ok((children, Propagate(layers))) = shooters.get(projectile.shooter) else { return };
     let turret = children.iter().find_map(|child| match turrets.get(child) {
         Ok((Some(TurretModel(weapon)), _)) => Some((child, configs.muzzle_offset(*weapon), barrel_layout(*weapon).flash_z)),
@@ -202,13 +203,13 @@ fn flash_muzzle(
         ProjectileKind::Shell => {
             let direction = (transform.rotation * Vec3::Y).truncate();
             let at = transform.translation.truncate().extend(flash_z);
-            let seed = add.entity.to_bits() as u32;
+            let seed = fired.entity.to_bits() as u32;
             spawn_muzzle_smoke(&mut commands, &hit_assets, at, direction, seed, layers.clone());
             (assets.shell.clone(), SHELL_FLASH_LIGHT, SHELL_FLASH_SIZE)
         }
     };
     // Every flash a little different: longer or wider, flipped or not.
-    let random = |shift: u32| ((add.entity.to_bits() as u32).wrapping_mul(2654435761).rotate_left(shift) % 1000) as f32 / 1000.0;
+    let random = |shift: u32| ((fired.entity.to_bits() as u32).wrapping_mul(2654435761).rotate_left(shift) % 1000) as f32 / 1000.0;
     let flip = if random(3) < 0.5 { -1.0 } else { 1.0 };
     let scale = size * Vec3::new(flip * (0.8 + 0.4 * random(11)), 0.8 + 0.5 * random(19), 1.0);
     commands.entity(turret).with_child((

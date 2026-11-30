@@ -1,0 +1,319 @@
+//! Interest management (PLAN §2.3, §7): the server sends each client only the things
+//! subject to the visibility rule (ships, mines, seekers, ...: everything `Observable`) that
+//! the client's ships can perceive. Hidden ships are never sent, so a modified client has
+//! nothing to show, and they cost no traffic.
+//!
+//! Perceive = the sim's `Sight` (§7.3) plus a margin, so things are sent a little before
+//! they come into sight: everything within the sensor radius plus [`INTEREST_MARGIN`], and
+//! anything still in sight [`LINGER_TICKS`] ago. Rocks, derelicts, crystals and transports
+//! are always visible and always sent.
+//!
+//! Shots and hits follow what they belong to: a shot is sent while its shooter is, a hit while
+//! what it hit is. Otherwise shots would give a hidden ship away.
+//!
+//! Beams tie bodies together, and prediction needs both ends: whatever a perceived beam
+//! holds and whatever holds a client's ship with a beam is perceived too.
+//!
+//! Hidden things can still be heard (§7.5): anything making a sound within its hearing
+//! range of one of the client's ships is sent too. The client plays sounds from what it
+//! predicts (a ship's engines, beam and shots) and draws only what its own ships see, so a
+//! hidden ship is heard but not shown. A modified client could show it, but the sound
+//! already gives it away.
+
+use avian2d::prelude::*;
+use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
+use bevy::ecs::query::QueryData;
+use bevy::prelude::*;
+use bevy_replicon::server::visibility::client_visibility::ClientVisibility;
+use kyper_sim::beam::TractorBeam;
+use kyper_sim::prelude::*;
+use lightyear::prelude::input::native::NativeStateSequence;
+use lightyear::prelude::server::input::InputRebroadcaster;
+use lightyear::prelude::server::*;
+use lightyear::prelude::*;
+
+/// How far (m) past the sensor radius a client is sent things it can't see yet.
+pub const INTEREST_MARGIN: f32 = 12.0;
+/// How long (ticks) things stay sent after they were last perceived, so they don't despawn
+/// and respawn on the client at the edge of sight.
+pub const LINGER_TICKS: u64 = 64;
+
+/// How far (m) a hunting seeker's whine carries. The client's mix plays it this far; the
+/// sim makes no noise of it, so it has no `NoiseKind`.
+const SEEKER_HEARING_RANGE: f32 = 35.0;
+
+pub(crate) fn plugin(app: &mut App) {
+    app.add_observer(add_interest).add_systems(
+        PostUpdate,
+        (update_interest, rebroadcast_inputs_to_viewers)
+            .chain()
+            .before(ReplicationSystems::Send),
+    );
+}
+
+/// What one client is sent of the entities subject to the visibility rule. On the server's
+/// link to that client.
+#[derive(Component, Default, Debug)]
+pub struct Interest {
+    /// Sent to the client, with the last tick one of its ships perceived them.
+    shown: EntityHashMap<u64>,
+    /// Hidden from the client.
+    hidden: EntityHashSet,
+    /// Shots and hits hidden from the client, because their shooter or target is.
+    hidden_followers: EntityHashSet,
+    pub stats: InterestStats,
+}
+
+impl Interest {
+    pub fn shows(&self, entity: Entity) -> bool {
+        self.shown.contains_key(&entity)
+    }
+
+    pub fn shown_count(&self) -> usize {
+        self.shown.len()
+    }
+}
+
+/// How well the margin works: things that came into sight before they were sent can't be
+/// on the client in time and pop in.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct InterestStats {
+    /// Sent while still out of sight (in the margin or on a beam).
+    pub sent_early: u32,
+    /// Sent only once in sight.
+    pub popped_in: u32,
+    /// Sent while out of sight because it was heard.
+    pub heard: u32,
+    /// Hidden again after lingering.
+    pub hidden: u32,
+}
+
+/// Only connected links that replication goes to carry replicon's `ClientVisibility`; until
+/// then, hiding an entity from them has no effect.
+fn add_interest(
+    trigger: On<Add<ClientVisibility>>,
+    links: Query<(), With<ClientOf>>,
+    mut commands: Commands,
+) {
+    if links.contains(trigger.entity) {
+        commands.entity(trigger.entity).insert(Interest::default());
+    }
+}
+
+/// Why a client perceives something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Perceived {
+    /// One of its ships sees it (or it is one of its ships).
+    InSight,
+    /// Close enough that it may come into sight any moment, or tied to a perceived body
+    /// by a beam.
+    Nearby,
+    /// Out of sight, but making a sound one of its ships hears.
+    Audible,
+}
+
+/// What makes the sounds an observable can make.
+#[derive(QueryData)]
+struct Noise {
+    position: &'static Position,
+    beam: Option<&'static TractorBeam>,
+    propulsion: Option<&'static Propulsion>,
+    input: Option<&'static ShipInput>,
+    seeker: Option<&'static Seeker>,
+    sentry: Option<&'static Sentry>,
+    explosion: Has<Explosion>,
+    inactive: Has<ShipInactive>,
+}
+
+impl NoiseItem<'_, '_> {
+    /// How far the loudest sound it makes right now carries, if it makes any.
+    fn hearing_range(&self) -> Option<f32> {
+        if self.inactive {
+            return None;
+        }
+        let engine = self
+            .propulsion
+            .is_some_and(|propulsion| propulsion.linear != Vec2::ZERO || propulsion.angular != 0.0)
+            .then_some(NoiseKind::Engine.hearing_range());
+        let beam = matches!(
+            self.beam,
+            Some(TractorBeam::Searching { .. } | TractorBeam::Attached { .. })
+        )
+        .then_some(NoiseKind::TractorBeam.hearing_range());
+        let seeker =
+            matches!(self.seeker, Some(Seeker::Hunting { .. })).then_some(SEEKER_HEARING_RANGE);
+        let ship_shots = self
+            .input
+            .is_some_and(|input| input.fire)
+            .then_some(NoiseKind::Shot.hearing_range());
+        let sentry_shots = matches!(
+            self.sentry,
+            Some(Sentry::Active {
+                mode: SentryMode::Tracking { .. },
+                ..
+            })
+        )
+        .then_some(NoiseKind::Shot.hearing_range());
+        let explosion = self
+            .explosion
+            .then_some(NoiseKind::Explosion.hearing_range());
+        [engine, beam, seeker, ship_shots, sentry_shots, explosion]
+            .into_iter()
+            .flatten()
+            .reduce(f32::max)
+    }
+}
+
+fn update_interest(
+    tick: Res<SimTick>,
+    light: Res<LightConfig>,
+    mut links: Query<(Entity, &mut Interest), With<ClientVisibility>>,
+    own_ships: Query<(Entity, &ControlledBy, &Position, &Sight), With<Ship>>,
+    observables: Query<(Entity, Noise), (With<Observable>, With<Replicate>)>,
+    shots: Query<(Entity, &Projectile), With<Replicate>>,
+    hits: Query<(Entity, &ProjectileHit), With<Replicate>>,
+    mut commands: Commands,
+) {
+    let reveal_radius = light.sensor_radius + INTEREST_MARGIN;
+    for (link, mut interest) in &mut links {
+        let ships: Vec<(Entity, Vec2, &Sight)> = own_ships
+            .iter()
+            .filter(|(_, controlled_by, ..)| controlled_by.owner == link)
+            .map(|(ship, _, position, sight)| (ship, position.0, sight))
+            .collect();
+
+        let mut perceived: EntityHashMap<Perceived> = EntityHashMap::default();
+        for &(ship, _, sight) in &ships {
+            perceived.insert(ship, Perceived::InSight);
+            for &visible in &sight.visible {
+                perceived.insert(visible, Perceived::InSight);
+            }
+        }
+        for (entity, noise) in &observables {
+            let distance = ships
+                .iter()
+                .map(|&(_, ship, _)| ship.distance(noise.position.0))
+                .fold(f32::INFINITY, f32::min);
+            let holds_own_ship = beam_target(noise.beam)
+                .is_some_and(|target| ships.iter().any(|&(ship, ..)| ship == target));
+            if distance <= reveal_radius || holds_own_ship {
+                perceived.entry(entity).or_insert(Perceived::Nearby);
+            } else if noise.hearing_range().is_some_and(|range| distance <= range) {
+                perceived.entry(entity).or_insert(Perceived::Audible);
+            }
+        }
+        // What perceived beams hold (beams on ships the client doesn't perceive don't matter).
+        let held: Vec<Entity> = perceived
+            .keys()
+            .filter_map(|&entity| beam_target(observables.get(entity).ok()?.1.beam))
+            .collect();
+        for target in held {
+            perceived.entry(target).or_insert(Perceived::Nearby);
+        }
+
+        let interest = &mut *interest;
+        // Forget despawned entities.
+        interest
+            .shown
+            .retain(|entity, _| observables.contains(*entity));
+        interest
+            .hidden
+            .retain(|entity| observables.contains(*entity));
+        for (entity, ..) in &observables {
+            match perceived.get(&entity) {
+                Some(&reason) => {
+                    // New entities start visible; hidden ones have to be shown.
+                    if interest.hidden.remove(&entity) {
+                        commands.gain_visibility(entity, link);
+                        match reason {
+                            Perceived::InSight => interest.stats.popped_in += 1,
+                            Perceived::Nearby => interest.stats.sent_early += 1,
+                            Perceived::Audible => interest.stats.heard += 1,
+                        }
+                    }
+                    interest.shown.insert(entity, tick.0);
+                }
+                None => match interest.shown.get(&entity) {
+                    Some(&last_perceived)
+                        if tick.0.saturating_sub(last_perceived) <= LINGER_TICKS => {}
+                    Some(_) => {
+                        interest.shown.remove(&entity);
+                        interest.hidden.insert(entity);
+                        commands.lose_visibility(entity, link);
+                        interest.stats.hidden += 1;
+                    }
+                    None => {
+                        if interest.hidden.insert(entity) {
+                            commands.lose_visibility(entity, link);
+                        }
+                    }
+                },
+            }
+        }
+
+        interest
+            .hidden_followers
+            .retain(|entity| shots.contains(*entity) || hits.contains(*entity));
+        let followers = shots
+            .iter()
+            .map(|(shot, projectile)| (shot, projectile.shooter))
+            .chain(
+                hits.iter()
+                    .map(|(hit, projectile_hit)| (hit, projectile_hit.target)),
+            );
+        for (follower, leader) in followers {
+            if interest.hidden.contains(&leader) {
+                if interest.hidden_followers.insert(follower) {
+                    commands.lose_visibility(follower, link);
+                }
+            } else if interest.hidden_followers.remove(&follower) {
+                commands.gain_visibility(follower, link);
+            }
+        }
+    }
+}
+
+fn beam_target(beam: Option<&TractorBeam>) -> Option<Entity> {
+    match beam? {
+        TractorBeam::Attached { target, .. } => Some(*target),
+        TractorBeam::Idle | TractorBeam::Searching { .. } | TractorBeam::Broken => None,
+    }
+}
+
+type ShipInputRebroadcaster = InputRebroadcaster<NativeStateSequence<ShipInput>>;
+
+/// The server passes each client's inputs on to the others so they can predict its ship;
+/// only to those that are sent the ship.
+fn rebroadcast_inputs_to_viewers(
+    links: Query<(
+        Entity,
+        &RemoteId,
+        &Interest,
+        Option<&ShipInputRebroadcaster>,
+    )>,
+    own_ships: Query<(Entity, &ControlledBy), With<Ship>>,
+    mut commands: Commands,
+) {
+    for (link, _, _, rebroadcaster) in &links {
+        let ships: Vec<Entity> = own_ships
+            .iter()
+            .filter(|(_, controlled_by)| controlled_by.owner == link)
+            .map(|(ship, _)| ship)
+            .collect();
+        let mut viewers: Vec<PeerId> = links
+            .iter()
+            .filter(|(viewer, _, interest, _)| {
+                *viewer != link && ships.iter().any(|&ship| interest.shows(ship))
+            })
+            .map(|(_, remote, ..)| remote.0)
+            .collect();
+        viewers.sort();
+        let target = NetworkTarget::Only(viewers.into_iter().collect());
+        let unchanged = matches!(rebroadcaster, Some(InputRebroadcaster::Target(current)) if *current == target);
+        if !unchanged {
+            commands
+                .entity(link)
+                .insert(ShipInputRebroadcaster::Target(target));
+        }
+    }
+}

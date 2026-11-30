@@ -4,6 +4,8 @@
 //! The `kyper_net` binary is the milestone 5 netcode spike on top of this library.
 
 pub mod client;
+pub mod drift;
+pub mod interest;
 pub mod iroh;
 pub mod protocol;
 pub mod server;

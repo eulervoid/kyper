@@ -61,7 +61,11 @@ pub struct NetSharedPlugin {
 impl Plugin for NetSharedPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(ProtocolPlugin)
-            .add_plugins(LightyearAvianPlugin::default())
+            // `ProtocolPlugin` registers the physics state itself, in fixed point.
+            .add_plugins(LightyearAvianPlugin {
+                register_physics_components: false,
+                ..default()
+            })
             .add_plugins(SimPlugin { role: self.role })
             .add_systems(
                 FixedUpdate,

@@ -1,7 +1,7 @@
 //! Milestone 5 netcode spike: scripted inputs, state logging, and a report that compares
 //! client predictions against the server at the same tick.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader};
 use std::net::{Ipv4Addr, UdpSocket};
 use std::process::{Command, Stdio};
@@ -15,6 +15,7 @@ use aeronet_iroh::session::{IrohSession, SelectedPath};
 use avian2d::prelude::*;
 use bevy::prelude::*;
 use kyper_net::client::connect;
+use kyper_net::interest::{Interest, InterestStats};
 use kyper_net::iroh::{self, Invite, IrohNetwork, IrohTransportPlugin};
 use kyper_net::protocol::PlayerId;
 use kyper_net::server::{player_ship, start_server};
@@ -71,6 +72,19 @@ pub fn server_app(app: &mut App, transport: ServerTransport) {
         FixedPreUpdate,
         log_input_margin.after(ServerInputSystems::UpdateActionState),
     )
+    .add_systems(
+        PostUpdate,
+        count_sent_bytes
+            .after(lightyear::transport::plugin::TransportSystems::Send)
+            .after(lightyear::connection::ConnectionSystems::Send)
+            .before(LinkSystems::Send),
+    )
+    .init_resource::<SentBytes>()
+    .init_resource::<InterestTally>()
+    .add_systems(Update, tally_interest)
+    .add_systems(Last, report_interest_on_exit)
+    .add_systems(Last, report_sent_bytes_on_exit)
+    .add_plugins(crate::traffic::plugin)
     .add_observer(give_ship)
     .add_observer(log_death)
     .add_observer(log_server_shot)
@@ -482,6 +496,61 @@ fn log_respawn(trigger: On<Remove<ShipInactive>>, tick: Res<SimTick>, ships: Que
     }
 }
 
+/// Bytes the server has handed to each client's link, after netcode's encryption but
+/// before the transport (UDP or iroh) adds its own headers. By peer, since links go away
+/// when their clients disconnect.
+#[derive(Resource, Default)]
+struct SentBytes(BTreeMap<u64, u64>);
+
+fn count_sent_bytes(
+    mut links: Query<(&RemoteId, &mut Link), With<LinkOf>>,
+    mut sent: ResMut<SentBytes>,
+) {
+    for (remote, mut link) in &mut links {
+        // `LinkSender` can't be read in place (outside lightyear's tests): take the payloads
+        // out and put them back in order.
+        let payloads: Vec<_> = link.send.drain().collect();
+        let bytes: u64 = payloads.iter().map(|payload| payload.len() as u64).sum();
+        for payload in payloads {
+            link.send.push(payload);
+        }
+        *sent.0.entry(remote.0.to_bits()).or_default() += bytes;
+    }
+}
+
+/// Interest management per peer, kept past the link (which goes when its client leaves).
+#[derive(Resource, Default)]
+struct InterestTally(BTreeMap<u64, InterestStats>);
+
+fn tally_interest(links: Query<(&RemoteId, &Interest)>, mut tally: ResMut<InterestTally>) {
+    for (remote, interest) in &links {
+        tally.0.insert(remote.0.to_bits(), interest.stats);
+    }
+}
+
+/// `V <peer> <sent early> <popped in> <heard> <hidden>` per client when the server exits.
+fn report_interest_on_exit(mut exit: MessageReader<AppExit>, tally: Res<InterestTally>) {
+    if exit.read().last().is_none() {
+        return;
+    }
+    for (peer, stats) in &tally.0 {
+        println!(
+            "V {peer} {} {} {} {}",
+            stats.sent_early, stats.popped_in, stats.heard, stats.hidden
+        );
+    }
+}
+
+/// `Q <peer> <bytes>` per client when the server exits: what it sent that client.
+fn report_sent_bytes_on_exit(mut exit: MessageReader<AppExit>, sent: Res<SentBytes>) {
+    if exit.read().last().is_none() {
+        return;
+    }
+    for (peer, bytes) in &sent.0 {
+        println!("Q {peer} {bytes}");
+    }
+}
+
 /// Logs which paths iroh sessions take and how much they send.
 struct IrohDiagnosticsPlugin;
 
@@ -552,6 +621,9 @@ pub enum Script {
     /// Fly circles, shooting at the nearest big rock for a while (chips it), then stop so
     /// the shapes settle before the end of a run. Stops early on to call a transport.
     Circle,
+    /// Fly off into the dark, wait there with the engines off, and come back: out of the
+    /// others' sight and hearing and into it again (interest management).
+    Roam,
 }
 
 impl Script {
@@ -559,6 +631,7 @@ impl Script {
         match s {
             "tow" => Some(Self::Tow),
             "circle" => Some(Self::Circle),
+            "roam" => Some(Self::Roam),
             _ => None,
         }
     }
@@ -624,6 +697,17 @@ fn scripted_input(
                     .min_by(|a, b| a.length().total_cmp(&b.length()));
                 input.aim = nearest_big.unwrap_or(Vec2::from_angle(angle));
                 input.fire = t < SHOOT_TICKS;
+            }
+            Script::Roam => {
+                // Away from the others (they start at smaller x), below the exposing thrust.
+                let out = Vec2::new(1.0, 0.3).normalize();
+                match t {
+                    0..192 => input.thrust = out * 0.7,
+                    192..320 | 832..960 => input.brake = true,
+                    320..640 => {}
+                    640..832 => input.thrust = -out * 0.7,
+                    _ => {}
+                }
             }
             Script::Tow => {
                 if state.target.is_none() {
@@ -752,7 +836,7 @@ fn log_state<const SERVER: bool>(
     }
 }
 
-/// Run server + two clients as child processes and report prediction accuracy.
+/// Run server + three clients as child processes and report prediction accuracy.
 pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
     let exe = std::env::current_exe().expect("current exe");
     let secs_arg = format!("{secs}");
@@ -786,14 +870,19 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
             lines
         })
     };
-    let (server, c1, c2) = match transport {
+    let (server, c1, c2, c3) = match transport {
         TransportKind::Udp => {
             let port_arg = free_port().to_string();
             let server = collect(spawn(&["server", &server_secs_arg, &port_arg]), None);
             std::thread::sleep(std::time::Duration::from_millis(800));
             let client =
                 |id, script| spawn(&["client", id, script, &secs_arg, &latency_arg, &port_arg]);
-            (server, client("1", "tow"), client("2", "circle"))
+            (
+                server,
+                client("1", "tow"),
+                client("2", "circle"),
+                client("3", "roam"),
+            )
         }
         TransportKind::Iroh(network) => {
             let (invite_tx, invite_rx) = mpsc::channel();
@@ -824,13 +913,19 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
                 }
                 spawn(&args)
             };
-            (server, client("1", "tow"), client("2", "circle"))
+            (
+                server,
+                client("1", "tow"),
+                client("2", "circle"),
+                client("3", "roam"),
+            )
         }
     };
     let handles = [
         ("server".to_string(), server),
         ("C1".to_string(), collect(c1, None)),
         ("C2".to_string(), collect(c2, None)),
+        ("C3".to_string(), collect(c3, None)),
     ];
     let mut lines = Vec::new();
     // Path reports (`P <peer> <kind> <rtt> <datagram size>`) per process.
@@ -879,6 +974,14 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
     let mut client_shots: HashMap<String, Vec<ShotRecord>> = HashMap::new();
     // Client tag -> the shots it ended by a ghost hit, and the tick it did.
     let mut ghost_hits: HashMap<String, Vec<((u64, u64), u64)>> = HashMap::new();
+    // Peer -> bytes the server handed to its link.
+    let mut sent_bytes: HashMap<u64, u64> = HashMap::new();
+    // Peer -> interest management stats: "<sent early> <popped in> <heard> <hidden>".
+    let mut interest: HashMap<u64, String> = HashMap::new();
+    // (peer, replicon channel) -> (messages, bytes).
+    let mut message_traffic: HashMap<(u64, String), (u64, u64)> = HashMap::new();
+    // (peer, entity kind, component) -> (times sent, bytes of component data).
+    let mut component_traffic: HashMap<(u64, String, String), (u64, u64)> = HashMap::new();
     // Client tag ("C1") -> the peer ID its ship is logged under.
     let mut own_peer: HashMap<String, u64> = HashMap::new();
     // Client tag -> lightyear's RTT estimates (ms).
@@ -1011,6 +1114,37 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
             respawns.push((tick, player));
             continue;
         }
+        if f.first() == Some(&"Q") && f.len() == 3 {
+            if let (Ok(peer), Ok(bytes)) = (f[1].parse::<u64>(), f[2].parse::<u64>()) {
+                sent_bytes.insert(peer, bytes);
+            }
+            continue;
+        }
+        if f.first() == Some(&"V") && f.len() == 6 {
+            interest.insert(f[1].parse::<u64>().unwrap_or(0), f[2..].join(" "));
+            continue;
+        }
+        if f.first() == Some(&"M") && f.len() == 5 {
+            if let (Ok(peer), Ok(count), Ok(bytes)) = (
+                f[1].parse::<u64>(),
+                f[3].parse::<u64>(),
+                f[4].parse::<u64>(),
+            ) {
+                message_traffic.insert((peer, f[2].to_string()), (count, bytes));
+            }
+            continue;
+        }
+        if f.first() == Some(&"K") && f.len() == 6 {
+            if let (Ok(peer), Ok(times), Ok(bytes)) = (
+                f[1].parse::<u64>(),
+                f[4].parse::<u64>(),
+                f[5].parse::<u64>(),
+            ) {
+                component_traffic
+                    .insert((peer, f[2].to_string(), f[3].to_string()), (times, bytes));
+            }
+            continue;
+        }
         if f.first() == Some(&"D") && f.len() == 3 {
             deaths.push(format!("player {} at tick {}", f[2], f[1]));
             continue;
@@ -1041,7 +1175,7 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
         TransportKind::Iroh(IrohNetwork::RelayOnly) => "iroh, C1 through a relay",
     };
     println!(
-        "\n=== netcode spike report ({secs}s, 2 clients, localhost over {transport_name}, +{latency_ms}ms latency, {}ms jitter, 2% loss) ===",
+        "\n=== netcode spike report ({secs}s, 3 clients, localhost over {transport_name}, +{latency_ms}ms latency, {}ms jitter, 2% loss) ===",
         latency_ms / 5
     );
     for (name, reports) in &paths {
@@ -1067,6 +1201,28 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
                 );
             }
         }
+    }
+    let peer_names: HashMap<u64, String> = own_peer
+        .iter()
+        .map(|(name, peer)| (*peer, name.clone()))
+        .collect();
+    print_traffic(
+        secs,
+        &peer_names,
+        &sent_bytes,
+        &message_traffic,
+        &component_traffic,
+    );
+    let mut interest: Vec<_> = interest.into_iter().collect();
+    interest.sort();
+    for (peer, stats) in interest {
+        let name = peer_names.get(&peer).cloned().unwrap_or(peer.to_string());
+        let [early, popped, heard, hidden] = stats.split(' ').collect::<Vec<_>>()[..] else {
+            continue;
+        };
+        println!(
+            "interest for {name}: shown {early} times early, {popped} only in sight, {heard} heard; hidden {hidden} times"
+        );
     }
     println!("server samples: {}", server_state.len());
     let hitch_line = |tag: &str| {
@@ -1376,5 +1532,79 @@ fn report_shots(shots: &[ShotRecord], server_shots: &HashMap<(u64, u64), Option<
             "    spawned per shot (rollbacks re-spawn them): {}",
             summary(&spawns)
         );
+    }
+}
+
+/// Server-to-client traffic per client, and what it is made of (`traffic.rs`).
+fn print_traffic(
+    secs: f64,
+    peer_names: &HashMap<u64, String>,
+    sent_bytes: &HashMap<u64, u64>,
+    message_traffic: &HashMap<(u64, String), (u64, u64)>,
+    component_traffic: &HashMap<(u64, String, String), (u64, u64)>,
+) {
+    let mut peers: Vec<_> = sent_bytes.keys().copied().collect();
+    peers.sort();
+    let rate = |bytes: u64| bytes as f64 / secs / 1000.0;
+    for peer in &peers {
+        let data: u64 = component_traffic
+            .iter()
+            .filter(|((p, ..), _)| p == peer)
+            .map(|(_, (_, bytes))| bytes)
+            .sum();
+        let mut channels: Vec<_> = message_traffic
+            .iter()
+            .filter(|((p, _), _)| p == peer)
+            .collect();
+        channels.sort_by_key(|((_, channel), _)| channel.clone());
+        let channels: Vec<String> = channels
+            .iter()
+            .map(|((_, channel), (count, bytes))| {
+                format!(
+                    "{channel} {:.1} kB/s in {:.0} msgs/s",
+                    rate(*bytes),
+                    *count as f64 / secs
+                )
+            })
+            .collect();
+        let name = peer_names.get(peer).cloned().unwrap_or(peer.to_string());
+        println!(
+            "server -> {name}: {:.1} kB/s on the link; replication {}; component data {:.1} kB/s",
+            rate(sent_bytes[peer]),
+            channels.join(", "),
+            rate(data)
+        );
+    }
+    if peers.is_empty() {
+        return;
+    }
+    // Per client, averaged over the clients.
+    let clients = peers.len() as f64;
+    let mut by_kind: HashMap<&str, f64> = HashMap::new();
+    let mut by_component: HashMap<(&str, &str), (f64, f64)> = HashMap::new();
+    for ((_, kind, component), (times, bytes)) in component_traffic {
+        *by_kind.entry(kind).or_default() += rate(*bytes) / clients;
+        let entry = by_component.entry((kind, component)).or_default();
+        entry.0 += *times as f64 / secs / clients;
+        entry.1 += rate(*bytes) / clients;
+    }
+    let mut kinds: Vec<_> = by_kind.into_iter().collect();
+    kinds.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let kinds: Vec<String> = kinds
+        .iter()
+        .map(|(kind, rate)| format!("{kind} {rate:.1}"))
+        .collect();
+    println!(
+        "component data per client by entity kind (kB/s): {}",
+        kinds.join(", ")
+    );
+    let mut components: Vec<_> = by_component.into_iter().collect();
+    components.sort_by(|a, b| b.1.1.total_cmp(&a.1.1));
+    println!(
+        "  {:<10} {:<18} {:>8} {:>9}",
+        "kind", "component", "sends/s", "kB/s"
+    );
+    for ((kind, component), (sends, rate)) in components.iter().take(16) {
+        println!("  {kind:<10} {component:<18} {sends:>8.0} {rate:>9.2}");
     }
 }

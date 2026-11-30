@@ -31,8 +31,8 @@ The first prototype has minimal graphics. It focuses on mechanics, physics and c
   - `SimPlugin` (`kyper_sim`, shared): headless and deterministic-friendly. It knows nothing about cameras, gamepads or meshes.
   - The game client (`kyper_client`): input, rendering, camera, audio.
   - Networking (`kyper_net`, a library the game client depends on):
-    - `protocol.rs`: `ProtocolPlugin`, i.e. which components replicate and which are predicted, their rollback conditions, and `ShipInput` as lightyear's input.
-    - `NetServerPlugin` (`server.rs`): authority; accepts clients, replicates the world and the running match (`HostMatch`). `start_server` opens it; the app spawns players' ships and gives them to their clients with `player_ship`. Later also AI and interest management.
+    - `protocol.rs`: `ProtocolPlugin`, i.e. which components replicate and which are predicted, their rollback conditions, and `ShipInput` as lightyear's input. Physics state goes over the wire in fixed point (§2.3).
+    - `NetServerPlugin` (`server.rs`): authority; accepts clients, replicates to each client what it perceives (`interest.rs`), sends drifting bodies less often (`drift.rs`) and replicates the running match (`HostMatch`). `start_server` opens it; the app spawns players' ships and gives them to their clients with `player_ship`. Later also AI.
     - `NetClientPlugin` (`client.rs`): predicts the world, adds the physics the replicated bodies don't carry, marks the own ship for input and follows the host's match. `connect` joins a server. The app writes the own ship's `ActionState<ShipInput>`.
     - `NetSharedPlugin` (`shared.rs`), added after either or both: the protocol and the sim on lightyear's timeline. The app sets up the match (`MatchSettings`, `MatchState`) itself.
     - Transports: `ServerTransport`/`ClientTransport` (`shared.rs`) pick iroh by invite code (`iroh.rs`, `IrohTransportPlugin`) for real play or UDP for local tests.
@@ -55,11 +55,15 @@ The first prototype has minimal graphics. It focuses on mechanics, physics and c
   - In an app with both lightyear plugins, the client side of predicted shots (`shots.rs`) only runs while the role is `Client`: on a host, shots are the server's own.
   - `ShipInput` is replicated and predicted: ships the host drives itself send no inputs, so clients predict them from their last replicated input. Bodies get `FrameInterpolate` for smooth rendering on both sides.
 - **Transport:** iroh for play across networks without setup: no port forwarding, no VPN. The host's iroh endpoint ID is the invite code (the `Invite` component on the server entity, which the spike prints); clients dial it by that ID, iroh punches through NAT and falls back to n0's relays. It is built on `aeronet_iroh` + `lightyear_aeronet` (`kyper_net/src/iroh.rs`), with lightyear packets as QUIC datagrams (1024 bytes on both sides) and `raw_connection` instead of netcode, since iroh's connection is already encrypted and tied to the peer's key. Peer IDs are the first 8 bytes of the endpoint key. UDP + netcode stays for local play and tests.
-- **Relays:** n0's public relays are rate-limited per connection (limits unpublished, meant for development). Current traffic (~0.8 Mbit/s per client) doesn't fit through them, so relayed players need either less traffic (interest management, below) or our own `iroh-relay`. See §10.1.
+- **Relays:** a client whose NAT blocks hole punching plays through a relay. The host has one connection to its relay, which carries the traffic of all its relayed clients. n0's public relays pass about 1 Mbit/s (~120 kB/s) per connection (measured; limits unpublished, tuned as needed, shared with every iroh user, no SLA, meant for development). At ~35–40 kB/s per client (§10.1), that is two or three relayed clients per host.
+  - **Recommendation: run our own `iroh-relay`** for release (open source, no rate limit unless configured). One small server per region, its URL in the endpoint's relay map; set a per-connection limit well above a host's traffic, only against misbehaving clients. A host with 8 relayed clients sends ~0.3 MB/s (~1 GB per hour), so a server with a few TB of monthly egress carries thousands of host-hours. Until then, n0's public relays are fine for development and playtests with at most two relayed players.
+  - Rejected: relying on n0's public relays (the limit is shared and unpublished, a match with several relayed players doesn't fit, and n0 asks not to use them in production). Paying n0 (shared relays: 5 MB/s, 100 GB/month included, then $0.09/GB; dedicated: $199/month per region) is the fallback if we don't want to run a server. It costs more than a small server and adds nothing we need.
 - **Predicted** on every client: all ships and asteroids (lightyear's recommended setup for interacting physics bodies). Other ships are predicted from rebroadcast inputs. This removes the predicted/interpolated handover when towing.
 - **Shots** are predicted the same way, and **pre-spawned** (`kyper_net/src/shots.rs`): each client spawns every shot its prediction fires, its own on the tick the trigger is pulled, rival ships' from their rebroadcast inputs. The server's copy takes it over by a hash of the fire tick and the shooter's server entity. A shot is identified by `Projectile::shooter` and `Projectile::fired_tick` on every side. See §10.1.
 - **Interpolated:** may come back later for far-away bodies if prediction cost becomes a problem.
-- **Interest management:** the server only replicates entities the player can perceive (see §7). Hidden ships are never sent, so wallhacks have nothing to show. This also saves bandwidth.
+- **Interest management** (`interest.rs`, through lightyear's network visibility): the server sends each client only the `Observable` things (ships, hazards, canisters, explosions) its ships perceive: in their `Sight` (§7.3), within the sensor radius + 12 m, or tied by a beam to something perceived. After they leave perception, things stay sent for 64 ticks. Hidden ships are never sent, so wallhacks have nothing to show. Shots go only where their shooter is sent, and hits (`ProjectileHit`) only where their target is, or they would give a hidden ship away. Hidden things that make a sound within its hearing range of one of the client's ships are sent too (§7.5). Each ship's inputs go only to the clients that are sent the ship. A ship that comes into sight when line of sight clears arrives at most one send plus half an RTT late; sending it earlier would mean sending it through rocks.
+- **Send rates** (`drift.rs`): rocks, pickups and derelicts are always sent (they follow no visibility rule, and rocks are occluders for the client's sight and lighting). While their velocity changes only by their own damping, every client predicts them exactly, so they go in every 5th replication send (4 Hz), and in every 20th (1 Hz) to clients with no ship within 100 m. After anything pushes them, they go in every send for 64 ticks. The schedule is replicon's priority, 1 or 0 per send: fractional priorities add up from the last *acknowledged* send, so with a few sends of latency a body would go out in every send.
+- **Encoding:** `Position`, `Rotation` and velocities go in fixed point (mm, 1/65536 turn, mm/s, mrad/s): ~14 bytes per body instead of 28, far below the rollback tolerances. `ShipInput` goes in ~8 bytes (thrust and reel in 1/127 steps, aim as a 16-bit angle, buttons as bits); the sim rounds every input to the same steps (`ShipInput::sanitized`), so all sides simulate what the network carries. Clients send inputs once per tick, not once per frame.
 - **Main risk (resolved in Milestone 5):** towing between a predicted ship and an interpolated body. Predicting everything sidesteps it; see §10.1 for measurements.
 - **Target scale:** 16–32 players per match with prediction limited to nearby entities and interest management. Split-screen supports at most 2 local players; anything more goes over the network.
 
@@ -369,7 +373,7 @@ Sound is the other half of stealth: a ship hiding in a shadow can't be seen, but
 - **Loops** follow their source, as loud as it works: engines (thrust and turning; pitch rises with thrust; heard to 40 m), tractor beams of ships, grapplers and scavengers (pitch rises with tension; 30 m; a scavenger towing loot home can be followed by ear), hunting seekers (35 m). Drifting with the engines idle is silent. A loop holds a sampler voice only while it is audible (its source working, within its hearing range of a listener) and for 1 s after, so voices scale with what is heard nearby, not with the number of ships.
 - **One-shots:** shots, from ships and sentries (60 m; a charged shot to 80 m, louder and deeper the more it charged), explosions of mines, seekers and ships (120 m), shield hits (40 m: a short electronic sweep) and breaks (50 m: an electric arc crackling out), a mine's beep as it notices a ship and arms (35 m), a scavenger's chirp as it spots loot and sets off for it (35 m), hull hits (45 m: a ship's, a sentry's, a transport's), rock hits (45 m: a shot or a knock chipping an asteroid) and rock bumps (50 m: an asteroid knocking into anything). Hits are louder the more health they take. Bumps are read from the contacts the solver pushed apart, like impact damage (§3.3), and are as loud as they closed fast and as the lighter body is heavy; pebbles barely tick and resting contacts are silent. Each one-shot picks one of a few recordings and plays it a little faster or slower, so repeats don't sound mechanical.
 - The loops are synthesized at startup from noise, sines and envelopes (`audio/synth.rs`), and the thrusters' roar is shaped live from noise. The one-shots are recordings in `assets/sounds`: cuts from the free Sonniss #GameAudioGDC bundles (shots, shield hits and breaks, rocks, explosions, the mine's and scavenger's signals; royalty free and without attribution, but the files must not be passed on as sound effects, so they need care if the repository goes public), and placeholders from Kenney's CC0 Sci-Fi Sounds for the rest (charged shots, hull hits). Hits, like the shield's sounds, come from the replicated health, not the sim's damage messages, so a rollback replaying the same hit plays nothing new. Rock bumps come from the client's own physics.
-- When networked, the server must still send nearby hidden ships' sound (thrust, shots, beam), or interest management (§2.3) would mute them.
+- When networked, the server keeps sending a hidden thing to a client while it makes a sound within that sound's hearing range of one of the client's ships (engines, beams, shots, hunting seekers, explosions; `kyper_net::interest`). The client plays the sound from what it predicts and doesn't draw what its own ships don't see.
 - **Noise in the sim** (`kyper_sim::noise`): loud actions leave a `Noise` (its source, position, hearing range and tick) in the `Noises` resource for 1 s (`NOISE_TICKS`): shots of ships and sentries, thrust above the exposure threshold (80 %), working tractor beams, explosions of mines, seekers and ships, and breaking shields. The hearing ranges are the ones above (`NoiseKind::hearing_range`, which the client's mix reads too), so bots hear what players hear; the seeker whine and shield hits are client-only. AI ships (§8), seekers, grapplers and sentries that hear a noise whose source they can't see search where it was made, the way they search for a lost contact (§9.1); a sentry only turns to noises in its field of fire. Hearing goes through rocks and leaves `Sight` alone, so a heard ship is neither revealed nor drawn. A listener hears the nearest noise; a newer one redirects a search, which opens the door to decoys. Only the authoritative instance makes and hears noise: when networked, hearing stays on the server and nothing of it is replicated.
 
 ### 7.6 Radar
@@ -460,7 +464,7 @@ Later:
 | 10 | **Match loop & multiplayer** | Match timer and scoring, respawn/permadeath setting, lobby and results screens and split-screen for up to 2 local players (§10.2, done), hosting and joining by invite code (§2.3, done), then a shared lobby and interest management. |
 
 ### 10.1 Milestone 5 results (netcode spike)
-`./target/debug/kyper_net report [--iroh [--relay-only]] <secs> <latency_ms>` (after `cargo build --workspace`) runs a headless server and two scripted clients over UDP on localhost (client 1 grabs, reels in and tows a rock; client 2 flies circles, shooting at the nearest big rock for the first 10 s) and compares client positions against the server at the same tick. It also checks that every client ends with the same rocks and cuts as the server (chips replicate), and prints per client the server's input margin (how many ticks before it is simulated each tick's input arrived) and the frames longer than 50 ms. Samples of a ship in the 32 ticks after it respawns are skipped (see below). 20 s runs at Milestone 5 (2026-11-28; current numbers in the iroh table below):
+`./target/debug/kyper_net report [--iroh [--relay-only]] <secs> <latency_ms>` (after `cargo build --workspace`) runs a headless server and three scripted clients over UDP on localhost (client 1 grabs, reels in and tows a rock; client 2 flies circles, shooting at the nearest big rock for the first 10 s; client 3 flies off into the dark, waits there and comes back) and compares client positions against the server at the same tick. It also checks that every client ends with the same rocks and cuts as the server (chips replicate), and prints per client the server's input margin (how many ticks before it is simulated each tick's input arrived) and the frames longer than 50 ms. Samples of a ship in the 32 ticks after it respawns are skipped (see below). 20 s runs at Milestone 5 (2026-11-28; current numbers in the iroh table below):
 
 | Latency (one way, 20% jitter, 2% loss) | Own ship error p95 | Other ship error p95 | Towed rock error | Rollbacks per client |
 |---|---|---|---|---|
@@ -490,7 +494,7 @@ Findings:
 
 - On localhost iroh matches UDP. Every run started on the relay (150–240 ms) and went **direct** within about a second. iroh adds ~5 ms RTT (the hop through its tokio thread, polled once per frame).
 - Datagram size: 1351–1414 B direct, 1162–1288 B over relays, above lightyear's 1024-byte packets on iroh links. A path below 1024 B would close the connection with `MtuTooSmall`.
-- **The relay fallback can't carry the spike's traffic.** The server sends ~100 kB/s per client (60 predicted rocks + ships at 20 Hz). A relayed client receives only 65–88 kB/s, lightyear's RTT grows to 0.5–0.8 s and prediction falls apart; with both clients relayed (sharing the host's relay connection), 1–2 s. A shorter QUIC datagram send buffer didn't help, so the queue is beyond QUIC. n0's public relays are rate-limited per connection. A relayed client with ~59 kB/s of traffic stayed at ~80 ms.
+- **Before the traffic cuts below, the relay fallback couldn't carry the spike's traffic.** A relayed client received only 65–118 kB/s of what the server sent; lightyear's RTT grew to 0.5–1.5 s and prediction fell apart; with both clients relayed (sharing the host's relay connection), 1–2 s. A shorter QUIC datagram send buffer didn't help, so the queue is beyond QUIC: n0's public relays are rate-limited per connection. Since the cuts, a relayed client is as fast as the relay path (see Traffic below).
 - Clients ending with different rocks and cuts from the server (1 of 6 iroh runs and 2 of 7 UDP runs on 2026-11-28) was an artefact of the report: it compared the last 64-tick sample, before a late change on the server (e.g. a ship death taking rocks with it) could reach the clients. Shape changes reach clients up to ~32 ticks (0.5 s) after the server makes them; since the report allows for up to 64 ticks of shape lag (#tz3teg), no such case remained in 12 runs on 2026-11-30 before #plsve2. The late inputs logged in the same runs can't cause it: rock breaks and chips are server-only. After #plsve2, 1 of 62 iroh runs (0 of 6 over UDP) ended with both clients one cut behind the server, with the same rock count, for more than 64 ticks; not explained, and not reproduced in the other 61. In 30 of those runs dumped tick by tick (`SPIKE_DUMP`), a client's shapes always matched a server state at most 27 ticks old, apart from mixes of half-arrived changes (a chip's new fragment before its parent's new shape) for up to 14 ticks.
 - On a loaded machine (load average 20–45, RTT 77–133 ms, many client frames over 50 ms), 6 + 6 runs gave own ships 0–0.35 m and other ships 0–0.35 m (p95), and 300–890 rollbacks.
 - Build cost: `kyper_net`'s dependency tree grows from 257 to 428 crates (QUIC, rustls/ring, hyper/reqwest for relays, DNS, portmapper). On a clean build they take ~285 of 2419 CPU-seconds (12%), mostly in parallel with Bevy; the largest is `iroh` at 26 s. Touching `kyper_net` rebuilds in ~21 s. Only `kyper_net` (and through it `kyper_client`) depends on them.
@@ -519,6 +523,51 @@ Findings:
 - In a few shots per run, the client's hit is more than 2 ticks off the server's (`ended apart from the server`): the client hits a rock where the server misses, or the other way round, until a rollback corrects it.
 
 **The other predicted kinds** (pickups, mines, seekers, grapplers, scavengers, nests, canisters, transports, derelicts, sentries, rocks) are despawned only by the authoritative side (§2.2): collecting, detonating, breaking, docking and warping out all run there, so a client never despawns one it would need back after a rollback. The cost is a delay of up to about an RTT before a collected pickup or a mine that went off disappears on a client; the mine's arming, and the hits and pulls that lead up to it, are predicted. Pre-spawning them as shots are wasn't worth it: lightyear would recreate each one under a new entity on every rollback (see the asteroid breaks above). `client_leaves_despawns_to_the_server` (headless test) holds a client to this.
+
+**Traffic** (measured 2026-11-30; 20 s runs, 0 ms unless noted). `report` prints, per client: the bytes the server hands its link (after netcode, before UDP/iroh headers), the replication messages per channel, and the component data by entity kind and component (`traffic.rs`: each changed component at its wire size, for each client it is sent to). The table above predates the arena's growth to ~145 rocks plus derelicts and hazards.
+
+Before (2 clients, `main` at 46d743c), component data per client by entity kind and the biggest components:
+
+| | kB/s |
+|---|---|
+| Rocks (all) | 87 |
+| — `Position`, `Rotation`, `LinearVelocity` (each) | 23 |
+| — `AngularVelocity` | 12 |
+| — `CrystalDeposit` | 6 |
+| Pickups | 12 |
+| Derelicts | 7 |
+| Sentries | 7 |
+| Ships | 3 |
+| **Component data** | **118** |
+| **On the link** | **182–191** |
+
+Every rock went out in every send (20 Hz) with four `f32` components. The other ~70 kB/s were replicon's per-entity headers and inputs: clients sent an input message every frame (240 fps in the spike), and the server forwarded each one, ~25 kB/s per other ship.
+
+What each cut did (link kB/s per client):
+
+| Step | 2 clients | 3 clients |
+|---|---|---|
+| Before | 182–191 | |
+| Interest management + drifting bodies at 4 Hz | 92–102 | |
+| Inputs once per tick | 80–87 | |
+| Drift that allows for damping (pickups) | 74–80 | |
+| Far drifting bodies at 1 Hz, sends scheduled per body | 53–62 | 55–70 |
+| `ShipInput` in 8 bytes | | 49–52 |
+| Physics state in fixed point | | **38–41** (60 ms: 33–38) |
+
+After: replication 21–22 kB/s (mutations 19–20, of which component data ~10.5: rocks 5.8, pickups 1.6, ships 1.1, sentries 1.0), inputs ~4 kB/s per other ship in view, the rest lightyear's packets (acks, pings, sync; ~8 kB/s of it goes away at 60 fps instead of the spike's 240). Not updating far rocks at all would save ~7 kB/s more, at the price of respawning them with full shapes when they come back; not worth it.
+
+Prediction is as accurate as before: at 0 ms own ship, other ships and towed rock p95 ≤ 0.4 m (ships shown only while perceived), rocks in sync; at 60 ms (3 runs) own ship p95 ≤ 0.34 m, other ship p95 0.02–0.6 m (2.1 m around a ship's death), towed rock max ≤ 0.22 m, rocks in sync; lightyear RTT 84–94 ms (before: 110–169 ms, the link was congested).
+
+Over n0's relays (`report --iroh --relay-only`, client 1 relayed):
+
+| | Server → relayed client | Relayed client receives | RTT (lightyear, mean) | Relay path RTT | Own ship p95 | Other ship p95 | Towed rock p95 |
+|---|---|---|---|---|---|---|---|
+| Before (2 runs) | 338–350 kB/s offered | 117–118 kB/s | 1240–1510 ms | 88–273 ms | 78–90 m | 126–152 m | 11–16 m |
+| After (2 runs, 3 clients) | 36 kB/s | 36 kB/s | 112–116 ms | 85–189 ms | 0.4–1.1 m | 5.2–5.6 m | 0.6–0.8 m |
+| Both of 2 clients relayed (before the last two cuts) | 42–44 kB/s each | 42–43 kB/s | 148–150 ms | 80–180 ms | 0.4–7 m | 0.2–6.4 m | 0.4–2.2 m |
+
+The relay path RTT is iroh's own estimate: from the host's side and from the client's, which differ. "Before" offered the relay three times what it passed, so n0's public relays carry ~120 kB/s (~1 Mbit/s) per connection. Other ships' errors at ~120 ms RTT are the expected extrapolation of late inputs.
 
 The game client hosts and joins over the network (§2.3).
 

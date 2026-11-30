@@ -122,6 +122,49 @@ impl Default for LightSwitch {
     }
 }
 
+/// Debug (`KYPER_HOLD`): the controller ignores its device, mouse cursor included, and
+/// its ship gets these buttons held and nothing else. They go through the actions (as BEI
+/// mocks), so the ship sees them as a player's.
+#[derive(Component, Debug, Clone, Default)]
+pub struct HeldInput(pub Vec<HeldButton>);
+
+/// A button action that can be held for [`HeldInput`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldButton {
+    Fire,
+    Beam,
+    ReelIn,
+    ReelOut,
+    Brake,
+    Deploy,
+    Beacon,
+    FillCanister,
+    EmptyCanister,
+    UseShieldCharge,
+    UseRepairKit,
+}
+
+impl std::str::FromStr for HeldButton {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Ok(match name {
+            "fire" => Self::Fire,
+            "beam" => Self::Beam,
+            "reel_in" => Self::ReelIn,
+            "reel_out" => Self::ReelOut,
+            "brake" => Self::Brake,
+            "deploy" => Self::Deploy,
+            "beacon" => Self::Beacon,
+            "fill_canister" => Self::FillCanister,
+            "empty_canister" => Self::EmptyCanister,
+            "shield_charge" => Self::UseShieldCharge,
+            "repair_kit" => Self::UseRepairKit,
+            _ => return Err(format!("no button named {name:?}")),
+        })
+    }
+}
+
 /// Analog value at which a button action counts as pressed. Triggers are analog and can
 /// come to rest slightly above zero after release, so "anything above zero" (BEI's
 /// default) can make a trigger look stuck.
@@ -141,6 +184,7 @@ pub fn plugin(app: &mut App) {
             PreUpdate,
             (
                 keep_own_device_bindings.before(EnhancedInputSystems::Update),
+                hold_buttons.before(EnhancedInputSystems::Update),
                 release_mouse_buttons_on_focus_lost
                     .after(InputSystems)
                     .before(EnhancedInputSystems::Update),
@@ -360,6 +404,23 @@ struct ActionQueries<'w, 's> {
 }
 
 impl ActionQueries<'_, '_> {
+    /// Whether the action entity is the one held for `button`.
+    fn is_held_button(&self, button: HeldButton, action: Entity) -> bool {
+        match button {
+            HeldButton::Fire => self.fire.contains(action),
+            HeldButton::Beam => self.beam.contains(action),
+            HeldButton::ReelIn => self.reel_in.contains(action),
+            HeldButton::ReelOut => self.reel_out.contains(action),
+            HeldButton::Brake => self.brake.contains(action),
+            HeldButton::Deploy => self.deploy.contains(action),
+            HeldButton::Beacon => self.beacon.contains(action),
+            HeldButton::FillCanister => self.fill_canister.contains(action),
+            HeldButton::EmptyCanister => self.empty_canister.contains(action),
+            HeldButton::UseShieldCharge => self.use_shield_charge.contains(action),
+            HeldButton::UseRepairKit => self.use_repair_kit.contains(action),
+        }
+    }
+
     /// Whether any button action is held (thrust and aim are sticks).
     fn any_button_pressed(&self, actions: &Actions<PlayerController>) -> bool {
         pressed(actions, &self.fire)
@@ -374,6 +435,30 @@ impl ActionQueries<'_, '_> {
             || pressed(actions, &self.use_shield_charge)
             || pressed(actions, &self.use_repair_kit)
             || pressed(actions, &self.toggle_lights)
+    }
+}
+
+/// Mocks every action of a controller with [`HeldInput`]: its held buttons pressed, the
+/// rest idle. The buttons wait for the gate to pass, as a player's would have to be
+/// released first.
+fn hold_buttons(
+    mut commands: Commands,
+    controllers: Query<(&Actions<PlayerController>, &HeldInput, &ShipInputGate)>,
+    action_values: Query<&ActionValue>,
+    actions: ActionQueries,
+) {
+    for (ctrl_actions, held, gate) in &controllers {
+        for action in ctrl_actions.iter() {
+            let Ok(value) = action_values.get(action) else { continue };
+            let pressed = *gate == ShipInputGate::Passing
+                && held.0.iter().any(|&button| actions.is_held_button(button, action));
+            let mock = if pressed {
+                ActionMock::new(TriggerState::Fired, 1.0, MockSpan::Manual)
+            } else {
+                ActionMock::new(TriggerState::None, ActionValue::zero(value.dim()), MockSpan::Manual)
+            };
+            commands.entity(action).insert(mock);
+        }
     }
 }
 
@@ -407,13 +492,14 @@ fn write_ship_input(
         &InputDevice,
         &mut LightSwitch,
         &mut ShipInputGate,
+        Has<HeldInput>,
     )>,
     actions: ActionQueries,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
     cameras: Query<(&Camera, &GlobalTransform)>,
     mut ships: Query<(&mut ShipInput, &GlobalTransform)>,
 ) {
-    for (ctrl_actions, ship, camera, device, mut lights, mut gate) in &mut controllers {
+    for (ctrl_actions, ship, camera, device, mut lights, mut gate, held_input) in &mut controllers {
         let Ok((mut input, ship_tf)) = ships.get_mut(ship.0) else {
             continue;
         };
@@ -438,6 +524,7 @@ fn write_ship_input(
             InputDevice::Gamepad(_) if stick.length() > STICK_AIM_THRESHOLD => stick,
             // Stick released: keep the current heading.
             InputDevice::Gamepad(_) => Vec2::ZERO,
+            InputDevice::KeyboardMouse if held_input => Vec2::ZERO,
             InputDevice::KeyboardMouse => window
                 .as_deref()
                 .and_then(|w| w.cursor_position())

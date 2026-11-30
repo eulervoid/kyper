@@ -15,6 +15,16 @@
 //! `KYPER_QUICKSTART_PLAYERS=2`, a second local player joins without a device, flown by
 //! the AI, so split-screen can be checked with a screenshot.
 //!
+//! For screenshots that come out the same every run (to compare before and after a
+//! change): `KYPER_SEED=<n>` starts every match with that world seed, so the asteroid
+//! field and everything else drawn from `SimRng` repeats, and `KYPER_NO_AI=1` leaves the
+//! AI slots empty. In `KYPER_SCREENSHOT` runs the local ships ignore their devices, mouse
+//! cursor included, so the ship keeps its spawn heading. `KYPER_HOLD=fire,beam` holds
+//! buttons for them instead (in any run: the devices are then ignored too), through the
+//! normal input path, to check weapon visuals. Buttons: `fire`, `beam`, `reel_in`,
+//! `reel_out`, `brake`, `deploy`, `beacon`, `fill_canister`, `empty_canister`,
+//! `shield_charge`, `repair_kit`.
+//!
 //! `KYPER_TRIGGER_TRACE=1` logs, every frame a gamepad player fires or beams (and the
 //! frame it stops), the analog value and digital state Bevy holds for RT2 and LT2, to
 //! find which layer still says held when fire or the beam hangs. Join from the lobby
@@ -45,7 +55,7 @@ use kyper_sim::{
 
 use crate::{GameState, LocalShips};
 use crate::camera::{FollowCamera, PlayerView};
-use crate::input::ControlledShip;
+use crate::input::{ControlledShip, HeldButton, HeldInput, PlayerController};
 use crate::roster::{InputDevice, Roster};
 
 pub fn plugin(app: &mut App) {
@@ -84,6 +94,13 @@ pub fn plugin(app: &mut App) {
         (screenshot_and_exit, render_new_cameras_offscreen).run_if(resource_exists::<ScreenshotRequest>),
     )
     .add_systems(OnEnter(GameState::Lobby), quickstart)
+    .add_systems(
+        OnEnter(GameState::Match),
+        (
+            fix_match_settings.after(join_quickstart_ai_player).before(crate::start_match),
+            hold_buttons.after(crate::start_match),
+        ),
+    )
     .add_systems(
         OnEnter(GameState::Match),
         (
@@ -228,6 +245,37 @@ fn hand_quickstart_player_to_ai(
             commands.entity(controller).despawn();
             commands.entity(ship.0).insert(AiPilot::default());
         }
+    }
+}
+
+/// Applies `KYPER_SEED` and `KYPER_NO_AI` (see the module docs).
+fn fix_match_settings(mut settings: ResMut<MatchSettings>) {
+    if let Ok(seed) = std::env::var("KYPER_SEED") {
+        match seed.parse() {
+            Ok(seed) => settings.seed = Some(seed),
+            Err(error) => warn!("KYPER_SEED: {seed:?} is no seed ({error})"),
+        }
+    }
+    if std::env::var_os("KYPER_NO_AI").is_some() {
+        settings.ai_count = 0;
+    }
+}
+
+/// Hands the local ships to `KYPER_HOLD`, or to no input in screenshot runs (see the module
+/// docs).
+fn hold_buttons(mut commands: Commands, controllers: Query<Entity, With<PlayerController>>) {
+    let held = match std::env::var("KYPER_HOLD") {
+        Ok(names) => names
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .filter_map(|name| name.parse::<HeldButton>().inspect_err(|error| warn!("KYPER_HOLD: {error}")).ok())
+            .collect(),
+        Err(_) if std::env::var_os("KYPER_SCREENSHOT").is_some() => Vec::new(),
+        Err(_) => return,
+    };
+    for controller in &controllers {
+        commands.entity(controller).insert(HeldInput(held.clone()));
     }
 }
 

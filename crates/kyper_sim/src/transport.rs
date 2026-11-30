@@ -370,6 +370,27 @@ impl TransportConfig {
         let local = rotation.inverse() * (point - position);
         position + rotation * local.clamp(-self.half_size, self.half_size)
     }
+
+    /// How long (s) a transport in `state` at `position` stays in the arena from `tick` on,
+    /// if it comes under fire then: until it leaves the beacon (at once for a loading one,
+    /// which any hit scares off), plus its flight straight out to the edge. One at the
+    /// beacon speeds up from a standstill; one already leaving is taken to be at full speed.
+    /// `None` while it is in hyperspace.
+    pub fn time_left_under_fire(&self, state: TransportState, position: Vec2, arena: &ArenaConfig, tick: u64) -> Option<f32> {
+        // Reaching full speed from a standstill takes `v / a` and covers `v² / 2a`: half
+        // that time is lost against flying at full speed all the way.
+        let speeding_up = self.departure_speed / (2.0 * self.departure_accel);
+        let at_beacon = match state {
+            TransportState::WarpingIn { .. } | TransportState::Aborted { .. } => return None,
+            TransportState::Waiting { departs_tick } => {
+                departs_tick.saturating_sub(tick) as f32 / crate::TICK_HZ as f32 + speeding_up
+            }
+            TransportState::Loading { .. } => speeding_up,
+            TransportState::Departing { .. } | TransportState::Hauling { .. } | TransportState::LeavingEmpty { .. } => 0.0,
+        };
+        let flight = (arena.radius - position.length()).max(0.0) / self.departure_speed;
+        Some(at_beacon + flight)
+    }
 }
 
 impl TransportState {

@@ -5,8 +5,9 @@
 //! hunting it, fight a visible enemy, search where it lost the enemy it fought or where it
 //! heard something it can't see (PLAN §7.5), evacuate with a full-ish hold (call a
 //! transport, then dock with it, or in respawn matches tether it and load it), or, while
-//! no transport can be called, stash the hold in a loose canister; tow canisters near its
-//! transport to it (its own or a rival's), collect nearby pickups, salvage a nearby
+//! no transport can be called, stash the hold in a loose canister; raid a rival transport
+//! with a load that it can shoot down before it gets away, then collect the spill; tow
+//! canisters near its transport to it (its own or a rival's), collect nearby pickups, salvage a nearby
 //! derelict with the beam, mine a rock, wander. Once its
 //! beam is on a derelict, a pilot keeps salvaging until it is empty or an enemy shows up.
 //!
@@ -74,6 +75,14 @@ pub struct AiConfig {
     /// Distance (m) off the transport's hull to tow a canister to: the canister trails
     /// behind, within the transport's pull.
     pub bank_standoff: f32,
+    /// Rival transports with a load this close (m) are raided, if the pilot can shoot them
+    /// down before they leave the arena.
+    pub raid_range: f32,
+    /// Distance (m) from a raided transport's centre to hold while shooting it.
+    pub raid_standoff: f32,
+    /// Share of its shots a raiding pilot counts on landing, when it reckons whether it can
+    /// shoot a transport down in time.
+    pub raid_hit_fraction: f32,
     /// Distance (m) to keep from a mine beyond its trigger radius.
     pub mine_margin: f32,
     /// Hold a grenade launcher's fire while the target is closer than its blast radius
@@ -115,6 +124,10 @@ impl Default for AiConfig {
             tether_standoff: 11.0,
             bank_range: 40.0,
             bank_standoff: 3.0,
+            raid_range: 80.0,
+            // Off the hull (7 m to the nose) and out of a grenade's blast.
+            raid_standoff: 15.0,
+            raid_hit_fraction: 0.8,
             mine_margin: 2.5,
             // The hull reaches 1.4 m out from the centre.
             blast_margin: 2.5,
@@ -164,6 +177,8 @@ pub enum AiGoal {
     Evacuate { transport: Entity },
     /// Fill a loose canister from the hold, while no transport can be called.
     Stash { canister: Entity },
+    /// Shoot down a rival's transport for its load.
+    Raid { transport: Entity },
     /// Tow a loose canister to our transport, which collects it.
     Bank { canister: Entity, transport: Entity },
     Collect { pickup: Entity },
@@ -233,10 +248,10 @@ fn choose_goals(
     arena: Res<ArenaConfig>,
     mut rng: ResMut<SimRng>,
     item_config: Res<ItemConfig>,
-    (canister_config, transport_config): (Res<CanisterConfig>, Res<TransportConfig>),
+    (canister_config, transport_config, weapon_configs): (Res<CanisterConfig>, Res<TransportConfig>, WeaponConfigs),
     mut pilots: Query<(Entity, &mut AiPilot, &Position, &Cargo, &Inventory, &Weapons, &Sight), Without<ShipInactive>>,
     ships: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
-    transports: Query<(Entity, &Transport, &Position, &Rotation)>,
+    transports: Query<(Entity, &Transport, &Position, &Rotation, &Shield, &Health)>,
     canisters: Query<(Entity, &Canister, &Position)>,
     pickups: Query<(Entity, &Position, &Pickup)>,
     asteroids: Query<(Entity, &Position, &CrystalDeposit), With<Asteroid>>,
@@ -291,6 +306,7 @@ fn choose_goals(
             | AiGoal::CallTransport
             | AiGoal::Evacuate { .. }
             | AiGoal::Stash { .. }
+            | AiGoal::Raid { .. }
             | AiGoal::Bank { .. }
             | AiGoal::Collect { .. }
             | AiGoal::Salvage { .. }
@@ -325,7 +341,7 @@ fn choose_goals(
         let bank = transports
             .iter()
             .find(|(_, transport, ..)| transport.caller == ship && transport.state.collects_canisters(tick.0))
-            .and_then(|(transport, _, transport_position, rotation)| {
+            .and_then(|(transport, _, transport_position, rotation, ..)| {
                 let near = loose()
                     .filter(|(_, canister, _)| canister.units >= 1.0)
                     .map(|(e, _, p)| (e, transport_config.distance_to_hull(transport_position.0, *rotation, p.0)))
@@ -333,6 +349,25 @@ fn choose_goals(
                     .min_by(|a, b| a.1.total_cmp(&b.1));
                 near.map(|(canister, _)| AiGoal::Bank { canister, transport })
             });
+        // A rival's transport with a load, which we can shoot down before it leaves the arena:
+        // get there, then break its shield and hull at our weapon's sustained rate.
+        let damage_rate = weapon_configs.sustained_damage_rate(weapons.active().kind()) * config.raid_hit_fraction;
+        let raid = nearest(
+            &mut transports
+                .iter()
+                .filter(|(_, transport, transport_position, _, shield, health)| {
+                    let Some(time_left) =
+                        transport_config.time_left_under_fire(transport.state, transport_position.0, &arena, tick.0)
+                    else {
+                        return false;
+                    };
+                    let approach = (transport_position.0.distance(here) - config.raid_standoff).max(0.0) / config.cruise_speed;
+                    let shooting = (shield.charge.max(0.0) + health.current) / damage_rate;
+                    transport.caller != ship && transport.load() > 0 && approach + shooting <= time_left
+                })
+                .map(|(transport, _, transport_position, ..)| (transport, transport_position.0)),
+        )
+        .filter(|(_, distance)| *distance <= config.raid_range && cargo.free() > 0);
         let pickup = nearest(
             &mut pickups
                 .iter()
@@ -358,6 +393,7 @@ fn choose_goals(
             | AiGoal::CallTransport
             | AiGoal::Evacuate { .. }
             | AiGoal::Stash { .. }
+            | AiGoal::Raid { .. }
             | AiGoal::Bank { .. }
             | AiGoal::Collect { .. }
             | AiGoal::Salvage { .. }
@@ -384,6 +420,7 @@ fn choose_goals(
                 | AiGoal::CallTransport
                 | AiGoal::Evacuate { .. }
                 | AiGoal::Stash { .. }
+                | AiGoal::Raid { .. }
                 | AiGoal::Bank { .. }
                 | AiGoal::Collect { .. }
                 | AiGoal::Salvage { .. }
@@ -406,6 +443,8 @@ fn choose_goals(
             fill >= config.evacuate_fill || matches!(pilot.goal, AiGoal::Stash { .. })
         }) {
             AiGoal::Stash { canister }
+        } else if let Some((transport, _)) = raid {
+            AiGoal::Raid { transport }
         } else if let Some(bank) = bank {
             bank
         } else if let Some((pickup, _)) = pickup {
@@ -589,6 +628,22 @@ fn fly_to_goals(
                     }
                 }
             }
+            AiGoal::Raid { transport } => {
+                if let Ok((target, target_velocity)) = bodies.get(transport) {
+                    // Keep pace at a standoff on our side, lead it and keep up a steady fire.
+                    let offset = target.0 - here;
+                    let target_velocity = target_velocity.map_or(Vec2::ZERO, |v| v.0);
+                    let relative_velocity = target_velocity - velocity.0;
+                    let intercept = offset + relative_velocity * (offset.length() / muzzle_speed);
+                    next.aim = Rot2::radians(pilot.aim_error) * intercept;
+                    let on_target = barrel.angle_to(next.aim).abs() < config.fire_tolerance
+                        && intercept.length() > min_fire_distance
+                        && intercept.length() < config.raid_standoff * 2.0;
+                    next.fire = weapon_configs.sustained_trigger(weapons.active(), on_target, tick.0);
+                    let station = target.0 - offset.normalize_or(Vec2::X) * config.raid_standoff;
+                    next.thrust = seek(here, -relative_velocity, station, config.cruise_speed, 6.0);
+                }
+            }
             AiGoal::Mine { asteroid } => {
                 if let Ok((rock, rock_rotation, deposit)) = asteroids.get(asteroid) {
                     let crystal = deposit
@@ -643,6 +698,7 @@ fn fly_to_goals(
             | AiGoal::CallTransport
             | AiGoal::Evacuate { .. }
             | AiGoal::Stash { .. }
+            | AiGoal::Raid { .. }
             | AiGoal::Bank { .. }
             | AiGoal::Collect { .. }
             | AiGoal::Salvage { .. }

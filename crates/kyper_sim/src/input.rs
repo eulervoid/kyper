@@ -1,3 +1,5 @@
+use std::f32::consts::TAU;
+
 use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
@@ -9,8 +11,13 @@ use crate::item::ItemKind;
 ///
 /// Buttons are stored as "held" state; systems that need edges compare against
 /// [`PreviousShipInput`], so this works the same when inputs arrive over the network.
+///
+/// Serialized compactly ([`WireShipInput`]): inputs are sent every tick, and the server
+/// forwards each ship's to every client that sees it. [`ShipInput::sanitized`] rounds to
+/// the same steps, so every side simulates exactly what the network carries.
 #[derive(Component, Reflect, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
+#[serde(into = "WireShipInput", from = "WireShipInput")]
 pub struct ShipInput {
     /// Desired thrust direction and strength, length `<= 1`.
     pub thrust: Vec2,
@@ -56,7 +63,8 @@ impl MapEntities for ShipInput {
 pub struct PreviousShipInput(pub ShipInput);
 
 impl ShipInput {
-    /// Clamp values into their valid ranges. Never trust input from a device or client.
+    /// Clamp values into their valid ranges and round them to the steps the network carries.
+    /// Never trust input from a device or client.
     pub fn sanitized(mut self) -> Self {
         let finite = |v: Vec2| if v.is_finite() { v } else { Vec2::ZERO };
         self.thrust = finite(self.thrust).clamp_length_max(1.0);
@@ -66,7 +74,102 @@ impl ShipInput {
         } else {
             0.0
         };
-        self
+        WireShipInput::encode(self).into()
+    }
+}
+
+/// Steps per unit of the analog values (thrust, reel) on the wire: one signed byte each.
+const ANALOG_STEPS: f32 = 127.0;
+/// Steps per turn of the aim on the wire: two bytes.
+const AIM_STEPS: f32 = 65536.0;
+
+/// How [`ShipInput`] goes over the network: analog values in steps, the aim as an angle,
+/// the buttons as bits. About 9 bytes instead of 28.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+struct WireShipInput {
+    thrust: [i8; 2],
+    /// `None` keeps the current heading.
+    aim: Option<u16>,
+    reel: i8,
+    buttons: u8,
+    canister: CanisterTransfer,
+    use_item: Option<ItemKind>,
+}
+
+/// The order of the buttons in [`WireShipInput::buttons`].
+const FIRE: u8 = 1;
+const BEAM: u8 = 1 << 1;
+const BRAKE: u8 = 1 << 2;
+const DEPLOY: u8 = 1 << 3;
+const LIGHTS: u8 = 1 << 4;
+const BEACON: u8 = 1 << 5;
+const PING: u8 = 1 << 6;
+
+impl WireShipInput {
+    /// Rounds an input that is already in range (sanitized but for the rounding).
+    fn encode(input: ShipInput) -> Self {
+        let steps = |value: f32| (value * ANALOG_STEPS).round() as i8;
+        let mut thrust = [steps(input.thrust.x), steps(input.thrust.y)];
+        // Rounding may push the length past 1: shorten the longer axis until it isn't.
+        while analog(thrust[0]).hypot(analog(thrust[1])) > 1.0 {
+            let longer = if thrust[0].abs() >= thrust[1].abs() {
+                0
+            } else {
+                1
+            };
+            thrust[longer] -= thrust[longer].signum();
+        }
+        let aim = (input.aim != Vec2::ZERO).then(|| {
+            let turns = input.aim.to_angle().rem_euclid(TAU) / TAU;
+            ((turns * AIM_STEPS).round() as u32 % AIM_STEPS as u32) as u16
+        });
+        let button = |held: bool, bit: u8| if held { bit } else { 0 };
+        Self {
+            thrust,
+            aim,
+            reel: steps(input.reel),
+            buttons: button(input.fire, FIRE)
+                | button(input.beam, BEAM)
+                | button(input.brake, BRAKE)
+                | button(input.deploy, DEPLOY)
+                | button(input.lights, LIGHTS)
+                | button(input.beacon, BEACON)
+                | button(input.ping, PING),
+            canister: input.canister,
+            use_item: input.use_item,
+        }
+    }
+}
+
+fn analog(steps: i8) -> f32 {
+    steps as f32 / ANALOG_STEPS
+}
+
+impl From<ShipInput> for WireShipInput {
+    fn from(input: ShipInput) -> Self {
+        Self::encode(input.sanitized())
+    }
+}
+
+impl From<WireShipInput> for ShipInput {
+    fn from(wire: WireShipInput) -> Self {
+        let held = |bit: u8| wire.buttons & bit != 0;
+        Self {
+            thrust: Vec2::new(analog(wire.thrust[0]), analog(wire.thrust[1])),
+            aim: wire.aim.map_or(Vec2::ZERO, |steps| {
+                Vec2::from_angle(steps as f32 / AIM_STEPS * TAU)
+            }),
+            fire: held(FIRE),
+            beam: held(BEAM),
+            reel: analog(wire.reel),
+            brake: held(BRAKE),
+            deploy: held(DEPLOY),
+            lights: held(LIGHTS),
+            beacon: held(BEACON),
+            ping: held(PING),
+            canister: wire.canister,
+            use_item: wire.use_item,
+        }
     }
 }
 
@@ -88,5 +191,57 @@ pub(crate) fn sanitize_inputs(mut inputs: Query<&mut ShipInput>) {
 fn store_previous_inputs(mut q: Query<(&ShipInput, &mut PreviousShipInput)>) {
     for (input, mut prev) in &mut q {
         prev.0 = *input;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inputs() -> impl Iterator<Item = ShipInput> {
+        (0..2000).map(|i| {
+            let f = i as f32;
+            ShipInput {
+                thrust: Vec2::new((f * 0.37).sin(), (f * 0.91).cos())
+                    * (1.0 + (f * 0.13).sin() * 0.3),
+                aim: if i % 7 == 0 {
+                    Vec2::ZERO
+                } else {
+                    Vec2::new((f * 1.3).cos(), (f * 0.7).sin()) * 3.0
+                },
+                fire: i % 2 == 0,
+                beam: i % 3 == 0,
+                reel: (f * 0.21).sin() * 1.2,
+                brake: i % 5 == 0,
+                deploy: i % 11 == 0,
+                lights: i % 13 == 0,
+                beacon: i % 17 == 0,
+                ping: i % 19 == 0,
+                canister: CanisterTransfer::None,
+                use_item: None,
+            }
+        })
+    }
+
+    /// The sim runs `sanitized` every tick on whatever arrived: it must not move a value
+    /// that already went through it, or own and remote predictions would part.
+    #[test]
+    fn sanitized_is_idempotent() {
+        for input in inputs() {
+            let once = input.sanitized();
+            assert_eq!(once.sanitized(), once, "{input:?}");
+            assert!(once.thrust.length() <= 1.0);
+        }
+    }
+
+    /// What arrives over the network is exactly what the sender simulates.
+    #[test]
+    fn the_wire_carries_the_sanitized_input() {
+        for input in inputs() {
+            let bytes = postcard::to_allocvec(&input).unwrap();
+            assert!(bytes.len() <= 10, "{} bytes", bytes.len());
+            let received: ShipInput = postcard::from_bytes(&bytes).unwrap();
+            assert_eq!(received, input.sanitized(), "{input:?}");
+        }
     }
 }

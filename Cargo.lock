@@ -5726,6 +5726,7 @@ dependencies = [
  "lightyear_aeronet",
  "lightyear_raw_connection",
  "lightyear_replication",
+ "postcard",
  "serde",
  "tokio",
 ]
@@ -5737,6 +5738,7 @@ dependencies = [
  "avian2d",
  "bevy",
  "gltf",
+ "postcard",
  "rand 0.10.4",
  "rand_chacha 0.10.0",
  "serde",

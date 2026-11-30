@@ -31,10 +31,13 @@ lightyear = { workspace = true, features = [
 aeronet_iroh = "0.22"
 aeronet_io = "0.22"
 lightyear_aeronet = { version = "0.31", default-features = false, features = ["std"] }
-# What lightyear doesn't re-export, for pre-spawned shots (`shots.rs`): replicon's
-# `ServerEntityMap` and lightyear's `PreSpawnedReceiver`. The versions lightyear builds on.
+# What lightyear doesn't re-export, for pre-spawned shots (`shots.rs`), interest management
+# and send rates (`interest.rs`, `drift.rs`): replicon's `ServerEntityMap`, `ClientVisibility`
+# and `ServerTick`, and lightyear's `PreSpawnedReceiver`. The versions lightyear builds on.
 bevy_replicon = { version = "0.45", default-features = false }
 lightyear_replication = { version = "0.31", default-features = false }
+# The spike's traffic breakdown measures components at the size replicon sends them.
+postcard = { version = "1", default-features = false, features = ["alloc"] }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "time"] }
 
 [dev-dependencies]

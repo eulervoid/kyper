@@ -1,5 +1,8 @@
 //! Network protocol: which components replicate/predict, and the input type.
 
+use std::f32::consts::TAU;
+
+use avian2d::prelude::*;
 use bevy::prelude::*;
 use kyper_sim::canister::CanisterDeployer;
 use kyper_sim::transport::{Course, Transport, TransportState, WarpOut};
@@ -8,6 +11,10 @@ use kyper_sim::{
     input::{PreviousShipInput, ShipInput},
     prelude::*,
     weapon::{Projectile, Weapons},
+};
+use lightyear::avian2d::types_2d::position_rotation;
+use lightyear::interpolation::prelude::{
+    AppInterpolationExt, InterpolationFns, InterpolationRegistrationExt,
 };
 use lightyear::prelude::input::InputConfig;
 use lightyear::prelude::input::native::InputPlugin;
@@ -120,9 +127,12 @@ fn hit_zones_should_rollback(confirmed: &HitZones, predicted: &HitZones) -> bool
 impl Plugin for ProtocolPlugin {
     fn build(&self, app: &mut App) {
         // Inputs: our own `ShipInput` struct, rebroadcast so clients can predict other ships.
+        // Sent once per tick rather than every frame: each message repeats the last few
+        // anyway, and the server forwards every one of them to every client that sees the ship.
         app.add_plugins(InputPlugin::<ShipInput> {
             config: InputConfig {
                 rebroadcast_inputs: true,
+                send_interval: crate::shared::tick_duration(),
                 ..default()
             },
         });
@@ -223,6 +233,130 @@ impl Plugin for ProtocolPlugin {
         app.component::<Projectile>().replicate();
         app.component::<WarpOut>().replicate();
         app.component::<ProjectileHit>().replicate();
-        // Position, Rotation, LinearVelocity, AngularVelocity: LightyearAvianPlugin.
+        register_physics_state(app);
     }
+}
+
+// Physics state on the wire. Bodies make up most of the traffic (rocks above all), so their
+// state goes in fixed point: about 14 bytes instead of 28. The steps are far below
+// lightyear's rollback tolerances, so a client predicting from them stays as close to the
+// server as before.
+
+/// Millimetres per metre (positions) and per m/s (velocities); milliradians per rad/s.
+const MILLI: f32 = 1000.0;
+/// Steps per turn of a rotation: two bytes.
+const ROTATION_STEPS: f32 = 65536.0;
+
+/// In millimetres: three bytes per axis across the arena.
+#[derive(Serialize, Deserialize, Clone, Copy)]
+pub struct WirePosition([i32; 2]);
+/// In steps of a turn ([`ROTATION_STEPS`]).
+#[derive(Serialize, Deserialize, Clone, Copy)]
+pub struct WireRotation([u8; 2]);
+/// In mm/s.
+#[derive(Serialize, Deserialize, Clone, Copy)]
+pub struct WireLinearVelocity([i32; 2]);
+/// In mrad/s.
+#[derive(Serialize, Deserialize, Clone, Copy)]
+pub struct WireAngularVelocity(i32);
+
+fn milli(value: f32) -> i32 {
+    (value * MILLI).round() as i32
+}
+
+fn from_milli(value: i32) -> f32 {
+    value as f32 / MILLI
+}
+
+impl From<Position> for WirePosition {
+    fn from(position: Position) -> Self {
+        Self([milli(position.x), milli(position.y)])
+    }
+}
+
+impl From<WirePosition> for Position {
+    fn from(wire: WirePosition) -> Self {
+        Position(Vec2::new(from_milli(wire.0[0]), from_milli(wire.0[1])))
+    }
+}
+
+impl From<Rotation> for WireRotation {
+    fn from(rotation: Rotation) -> Self {
+        let turns = rotation.as_radians().rem_euclid(TAU) / TAU;
+        let steps = (turns * ROTATION_STEPS).round() as u32 % ROTATION_STEPS as u32;
+        Self((steps as u16).to_le_bytes())
+    }
+}
+
+impl From<WireRotation> for Rotation {
+    fn from(wire: WireRotation) -> Self {
+        Rotation::radians(u16::from_le_bytes(wire.0) as f32 / ROTATION_STEPS * TAU)
+    }
+}
+
+impl From<LinearVelocity> for WireLinearVelocity {
+    fn from(velocity: LinearVelocity) -> Self {
+        Self([milli(velocity.x), milli(velocity.y)])
+    }
+}
+
+impl From<WireLinearVelocity> for LinearVelocity {
+    fn from(wire: WireLinearVelocity) -> Self {
+        LinearVelocity(Vec2::new(from_milli(wire.0[0]), from_milli(wire.0[1])))
+    }
+}
+
+impl From<AngularVelocity> for WireAngularVelocity {
+    fn from(velocity: AngularVelocity) -> Self {
+        Self(milli(velocity.0))
+    }
+}
+
+impl From<WireAngularVelocity> for AngularVelocity {
+    fn from(wire: WireAngularVelocity) -> Self {
+        AngularVelocity(from_milli(wire.0))
+    }
+}
+
+fn lerp_linear_velocity(start: LinearVelocity, end: LinearVelocity, t: f32) -> LinearVelocity {
+    LinearVelocity(start.lerp(end.0, t))
+}
+
+fn lerp_angular_velocity(start: AngularVelocity, end: AngularVelocity, t: f32) -> AngularVelocity {
+    AngularVelocity(start.0 + (end.0 - start.0) * t)
+}
+
+/// What `LightyearAvianPlugin` registers for Position mode (tolerances, interpolation and
+/// correction rules), but through the wire types above.
+fn register_physics_state(app: &mut App) {
+    app.component::<Position>()
+        .replicate_filtered_as::<WirePosition, With<RigidBody>>()
+        .predict()
+        .with_rollback_condition(|a: &Position, b: &Position| a.distance(b.0) >= 0.01)
+        .add_linear_interpolation()
+        .add_correction();
+    app.component::<Rotation>()
+        .replicate_filtered_as::<WireRotation, With<RigidBody>>()
+        .predict()
+        .with_rollback_condition(|a: &Rotation, b: &Rotation| a.angle_between(*b) >= 0.01)
+        .add_linear_interpolation()
+        .add_correction();
+    app.component::<LinearVelocity>()
+        .replicate_filtered_as::<WireLinearVelocity, With<RigidBody>>()
+        .predict()
+        .with_rollback_condition(|a: &LinearVelocity, b: &LinearVelocity| a.distance(b.0) >= 0.15)
+        .interpolate_with(InterpolationFns::no_history(lerp_linear_velocity))
+        .add_correction_fn(lerp_linear_velocity);
+    app.component::<AngularVelocity>()
+        .replicate_filtered_as::<WireAngularVelocity, With<RigidBody>>()
+        .predict()
+        .with_rollback_condition(|a: &AngularVelocity, b: &AngularVelocity| {
+            (a.0 - b.0).abs() >= 0.15
+        })
+        .interpolate_with(InterpolationFns::no_history(lerp_angular_velocity))
+        .add_correction_fn(lerp_angular_velocity);
+    // Visual correction blends the four together when a body has all of them.
+    app.interpolate_bundle_with::<(Position, Rotation, LinearVelocity, AngularVelocity)>(
+        InterpolationFns::interpolate_with_context(position_rotation::hermite),
+    );
 }

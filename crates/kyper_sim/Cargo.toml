@@ -13,5 +13,9 @@ serde.workspace = true
 thiserror = "2"
 gltf = "1.4"
 
+[dev-dependencies]
+# The encoding the network uses for inputs (replicon's), to test `ShipInput`'s wire format.
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+
 [lints]
 workspace = true

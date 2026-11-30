@@ -22,6 +22,7 @@ use bevy::{
 };
 
 mod spike;
+mod traffic;
 
 use kyper_net::iroh::IrohNetwork;
 use kyper_net::shared::DEFAULT_SERVER_PORT;

@@ -1,5 +1,5 @@
-//! The authoritative server: accepts clients and replicates the world. The app gives
-//! players their ships ([`player_ship`]).
+//! The authoritative server: accepts clients and replicates to each what it can perceive
+//! (`interest`). The app gives players their ships ([`player_ship`]).
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
@@ -15,6 +15,7 @@ use crate::iroh::IrohHost;
 use crate::protocol::{HostMatch, PlayerId};
 use crate::shared::{self, ServerTransport};
 use crate::shots;
+use crate::{drift, interest};
 
 /// Lets the app serve: lightyear's `ServerPlugins` and the replication of the world. Add
 /// [`NetSharedPlugin`](crate::shared::NetSharedPlugin) after it, then [`start_server`].
@@ -28,6 +29,8 @@ impl Plugin for NetServerPlugin {
         app.add_plugins(ServerPlugins {
             tick_duration: shared::tick_duration(),
         })
+        .add_plugins(interest::plugin)
+        .add_plugins(drift::plugin)
         // Replication send rate.
         .insert_resource(ReplicationMetadata::new(Duration::from_millis(50)))
         .add_systems(

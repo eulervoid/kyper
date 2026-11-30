@@ -441,36 +441,39 @@ Later:
 | 10 | **Match loop & multiplayer** | Match timer and scoring, respawn/permadeath setting, lobby and results screens and split-screen for up to 2 local players (§10.2, done), then full lightyear networking with interest management. |
 
 ### 10.1 Milestone 5 results (netcode spike)
-`./target/debug/kyper_net report [--iroh [--relay-only]] <secs> <latency_ms>` (after `cargo build --workspace`) runs a headless server and two scripted clients over UDP on localhost (client 1 grabs, reels in and tows a rock; client 2 flies circles, shooting at the nearest big rock for the first 10 s) and compares client positions against the server at the same tick. It also checks that every client ends with the same rocks and cuts as the server (chips replicate). 20 s runs:
+`./target/debug/kyper_net report [--iroh [--relay-only]] <secs> <latency_ms>` (after `cargo build --workspace`) runs a headless server and two scripted clients over UDP on localhost (client 1 grabs, reels in and tows a rock; client 2 flies circles, shooting at the nearest big rock for the first 10 s) and compares client positions against the server at the same tick. It also checks that every client ends with the same rocks and cuts as the server (chips replicate), and prints per client the server's input margin (how many ticks before it is simulated each tick's input arrived) and the frames longer than 50 ms. Samples of a ship in the 32 ticks after it respawns are skipped (see below). 20 s runs at Milestone 5 (2026-11-28; current numbers in the iroh table below):
 
 | Latency (one way, 20% jitter, 2% loss) | Own ship error p95 | Other ship error p95 | Towed rock error | Rollbacks per client |
 |---|---|---|---|---|
 | 0 ms | ≤ 0.2 m (one client 1.2 m, see below) | ≤ 1.8 m | 0 m | 380–1460 |
-| 60 ms | 0–3.7 m (varies per run, see below) | 2.8–3.7 m | 0 m | 700–1370 (≈ 5–7k resimulated ticks) |
+| 60 ms | 0–3.7 m (predicted deaths, since fixed; see below) | 2.8–3.7 m | 0 m | 700–1370 (≈ 5–7k resimulated ticks) |
 
 Findings:
 - Towing works under prediction: the towed rock matches the server exactly.
-- Repeated runs show that in many runs one client's *own* ship is also off by ~3.5 m (p95) at 60 ms. The error matches what extrapolating with stale inputs gives, so the server is probably applying that client's inputs late or missing some. This was already present at the Milestone 5 commit. Investigate in Milestone 10: input delay, `InputConfig::packet_redundancy`, timeline sync.
-- Other ships are off by a few metres at 60 ms. That's expected, because their inputs arrive late and the last known input is extrapolated. Visual correction smoothing will hide most of it.
+- The ~3.5 m (p95) *own*-ship error in many 60 ms runs was not late input. Clients ran `destroy_ships` and could predict their own ship's death where the server had none. That `ShipInactive` can't be rolled back (the server never had it), so the client kept the ship physics-disabled during every resimulation, one prediction horizon (~9 ticks of flight) behind the server. With deaths back on the client, 2 of 6 UDP runs showed it again (3.7 and 3.9 m) with no late inputs at all. Fixed by making deaths server-only (#ditcpg); now own ships are 0–0.35 m (p95).
+- Inputs reach the server 2–4 ticks early (median margin). A client goes late only after frames over 50 ms (a loaded machine): runs without such frames had no late ticks, runs with 100+ such frames had up to 20% of ticks without input. Even then own-ship p95 stayed under 0.4 m, because a missing input is replaced with the previous one, which is usually the same. These are the runs where lightyear logs `server_late_input_mismatch` on the server.
+- Server-only changes to a ship show up on clients one latency later: a death puts the predicted ship 1–4 m off for a sample or two, and a respawn (server-picked spot) 45–150 m for about 16 ticks. The report skips the 32 ticks after a respawn; the death samples stay in (they only show up in the maximum).
+- Other ships are within a few tenths of a metre at 60 ms (p95; up to 4.6 m at Milestone 5, partly the same predicted deaths). Their inputs arrive late and the last known input is extrapolated; visual correction smoothing will hide what is left.
 - Rollbacks are frequent: about one per 1–2 ticks at 60 ms. That's fine for 2 players and 60 rocks, but cost has to be watched as the world grows. Next levers: rollback tolerances, predicting only nearby bodies, and input delay.
 - Decisions that must not diverge are authoritative-only (`SimPlugin::spawn_world`): world spawning and respawn location. Predicting the respawn with a client-side RNG caused 100+ m errors.
 - Float state needs rollback tolerances (`Health`, `Shield`, `TractorBeam` length); exact equality caused constant rollbacks.
 - Physics enable/disable follows the `ShipInactive` marker (formerly `ShipDestroyed`) through observers, so it stays correct when the netcode adds or removes the marker during replication or rollback.
 
-**iroh transport** (measured 2026-11-28; 20 s runs, 2 clients). Ranges are per client:
+**iroh transport** (measured 2026-11-28, the 60 ms rows 2026-11-30 after #ditcpg; 20 s runs, 2 clients). Ranges are per client:
 
 | Run | Own ship p95 | Other ship p95 | Towed rock max | Rollbacks | RTT (lightyear, mean) |
 |---|---|---|---|---|---|
 | UDP, 0 ms (3 runs) | 0–2.3 m | 0–2.3 m | 0 m | 380–1500 | 6 ms |
 | iroh, 0 ms (3 runs) | 0–2.3 m | 0–2.3 m | 0 m | 820–1310 | 11 ms |
-| UDP, 60 ms (6 runs) | 0–4.8 m | 0–4.6 m | 0.03 m | 730–1200 | 70 ms |
-| iroh, 60 ms (6 runs) | 0–3.3 m | 0–2.6 m | 0.44 m | 690–1110 | 72 ms |
+| UDP, 60 ms (6 runs) | 0–0.31 m | 0–0.32 m | 0.22 m | 300–890 | 77–133 ms |
+| iroh, 60 ms (6 runs) | 0–0.35 m | 0.03–0.35 m | 0.40 m | 320–550 | 82–100 ms |
 | iroh, C1 relay-only, 0 ms (2 runs) | C1: 5–7 m | C1: 94–163 m | C1: 1.5 m | C1: ~145 | C1: 510–670 ms |
 
 - On localhost iroh matches UDP. Every run started on the relay (150–240 ms) and went **direct** within about a second. iroh adds ~5 ms RTT (the hop through its tokio thread, polled once per frame).
 - Datagram size: 1351–1414 B direct, 1162–1288 B over relays, above lightyear's 1024-byte packets on iroh links. A path below 1024 B would close the connection with `MtuTooSmall`.
 - **The relay fallback can't carry the spike's traffic.** The server sends ~100 kB/s per client (60 predicted rocks + ships at 20 Hz). A relayed client receives only 65–88 kB/s, lightyear's RTT grows to 0.5–0.8 s and prediction falls apart; with both clients relayed (sharing the host's relay connection), 1–2 s. A shorter QUIC datagram send buffer didn't help, so the queue is beyond QUIC. n0's public relays are rate-limited per connection. A relayed client with ~59 kB/s of traffic stayed at ~80 ms.
-- In 1 of 6 iroh runs at 60 ms, the clients ended with different rocks and cuts from the server. Explained (#tz3teg): the report compared too soon after a late change; it happens over UDP too. Shape changes reach clients up to ~32 ticks (0.5 s) after the server makes them, and every client state matched a server state within that window; the report now allows for it.
+- Clients ending with different rocks and cuts from the server (1 of 6 iroh runs and 2 of 7 UDP runs on 2026-11-28) was an artefact of the report: it compared the last 64-tick sample, before a late change on the server (e.g. a ship death taking rocks with it) could reach the clients. Shape changes reach clients up to ~32 ticks (0.5 s) after the server makes them; since the report allows for up to 64 ticks of shape lag (#tz3teg), all 12 runs on 2026-11-30 ended in sync. The late inputs logged in the same runs can't cause it: rock breaks and chips are server-only.
+- RTTs above the earlier ~70 ms come from a loaded machine during the 2026-11-30 runs (load average 20–45), the same load that caused the long client frames.
 - Build cost: `kyper_net`'s dependency tree grows from 257 to 428 crates (QUIC, rustls/ring, hyper/reqwest for relays, DNS, portmapper). On a clean build they take ~285 of 2419 CPU-seconds (12%), mostly in parallel with Bevy; the largest is `iroh` at 26 s. Touching `kyper_net` rebuilds in ~21 s. Only `kyper_net` (and through it `kyper_client`) depends on them.
 - **Still to do:** a real run between two machines on different networks (e.g. one on a phone hotspot): path type, RTT and prediction accuracy across a real NAT. `server --iroh` on one machine and `client 1 tow --iroh <code>` on the other print the same `P` (path) and `L` (RTT) lines the report summarises.
 

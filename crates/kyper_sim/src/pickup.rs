@@ -125,7 +125,16 @@ pub(crate) fn plugin(app: &mut App) {
                 .run_if(is_authoritative),
         )
         // On every instance, like any other force: pickups and cargo are predicted.
-        .add_systems(FixedUpdate, pull_crystals.in_set(SimSet::Gameplay).before(collect_pickups));
+        // After crystals knocked off this tick exist, so they feel the pull like any other, and
+        // after canisters filled or emptied holds, so the pull sees the room that is left.
+        .add_systems(
+            FixedUpdate,
+            pull_crystals
+                .in_set(SimSet::Gameplay)
+                .after(crate::crystal::knock_off_crystals)
+                .after(crate::canister::transfer_canisters)
+                .before(collect_pickups),
+        );
 }
 
 /// Physics of a pickup. Network clients add this to replicated pickups.

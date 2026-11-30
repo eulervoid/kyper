@@ -6,11 +6,7 @@
 
 use std::f32::consts::FRAC_PI_2;
 
-use bevy::{
-    asset::RenderAssetUsages,
-    mesh::PrimitiveTopology,
-    prelude::*,
-};
+use bevy::{asset::RenderAssetUsages, mesh::PrimitiveTopology, prelude::*};
 use kyper_sim::asteroid::procedural_outline;
 use kyper_sim::prelude::*;
 use noise::{Fbm, NoiseFn, Perlin};
@@ -46,15 +42,27 @@ impl CarvedRock {
     /// Carves `shape`, starting from `previous` (the same rock before its latest chips) if
     /// given. `None` if the source mesh is missing (unknown model id) or the cuts left
     /// nothing (rounding); callers fall back to a prism.
-    pub fn new(shape: &AsteroidShape, models: &AsteroidModels, previous: Option<&CarvedRock>) -> Option<Self> {
+    pub fn new(
+        shape: &AsteroidShape,
+        models: &AsteroidModels,
+        previous: Option<&CarvedRock>,
+    ) -> Option<Self> {
         let mesh = match previous {
             Some(previous) => {
-                let new_cuts: Vec<Cut> = shape.cuts.iter().filter(|cut| !previous.cuts.contains(cut)).copied().collect();
+                let new_cuts: Vec<Cut> = shape
+                    .cuts
+                    .iter()
+                    .filter(|cut| !previous.cuts.contains(cut))
+                    .copied()
+                    .collect();
                 carve(previous.mesh.clone(), &new_cuts)?
             }
             None => carve(source_trimesh(&shape.source, models)?, &shape.cuts)?,
         };
-        Some(Self { mesh, cuts: shape.cuts.clone() })
+        Some(Self {
+            mesh,
+            cuts: shape.cuts.clone(),
+        })
     }
 
     pub fn render_mesh(&self, shape: &AsteroidShape, models: &AsteroidModels) -> Option<Mesh> {
@@ -69,12 +77,20 @@ fn source_trimesh(source: &AsteroidSource, models: &AsteroidModels) -> Option<Tr
         AsteroidSource::Procedural { seed, radius } => procedural_rock(seed, radius),
         AsteroidSource::Model { model, scale } => {
             let model = models.get(model)?;
-            (model.positions.iter().map(|&p| p * scale).collect(), model.triangles.clone())
+            (
+                model.positions.iter().map(|&p| p * scale).collect(),
+                model.triangles.clone(),
+            )
         }
     };
     // Merging matters for glTF input, which splits vertices along normal/UV seams; the
     // split's cap triangulation needs the mesh to be closed.
-    TriMesh::with_flags(positions, triangles, TriMeshFlags::ORIENTED | TriMeshFlags::MERGE_DUPLICATE_VERTICES).ok()
+    TriMesh::with_flags(
+        positions,
+        triangles,
+        TriMeshFlags::ORIENTED | TriMeshFlags::MERGE_DUPLICATE_VERTICES,
+    )
+    .ok()
 }
 
 /// Keeps the positive side of every cut. Parry caps the cut face when the mesh is flagged
@@ -99,14 +115,23 @@ fn carve(mut mesh: TriMesh, cuts: &[Cut]) -> Option<TriMesh> {
 /// material: white on the surface, lighter on cut faces so they read as interior rock.
 fn render_mesh(mesh: &TriMesh, shape: &AsteroidShape, vertical_scale: f32) -> Mesh {
     let scale = Vec3::new(1.0, 1.0, vertical_scale);
-    let vertices: Vec<Vec3> = mesh.vertices().iter().map(|&vertex| vertex * scale).collect();
-    let face_normal = |corners: &[Vec3; 3]| (corners[1] - corners[0]).cross(corners[2] - corners[0]);
+    let vertices: Vec<Vec3> = mesh
+        .vertices()
+        .iter()
+        .map(|&vertex| vertex * scale)
+        .collect();
+    let face_normal =
+        |corners: &[Vec3; 3]| (corners[1] - corners[0]).cross(corners[2] - corners[0]);
     let faces: Vec<([Vec3; 3], [u32; 3], bool)> = mesh
         .indices()
         .iter()
         .map(|&indices| {
             let corners = indices.map(|index| vertices[index as usize]);
-            let is_cut = is_cut_face(&corners, face_normal(&corners).normalize_or_zero(), &shape.cuts);
+            let is_cut = is_cut_face(
+                &corners,
+                face_normal(&corners).normalize_or_zero(),
+                &shape.cuts,
+            );
             (corners, indices, is_cut)
         })
         .collect();
@@ -127,23 +152,33 @@ fn render_mesh(mesh: &TriMesh, shape: &AsteroidShape, vertical_scale: f32) -> Me
     let mut normals: Vec<[f32; 3]> = Vec::with_capacity(vertex_count);
     let mut colors: Vec<[f32; 4]> = Vec::with_capacity(vertex_count);
     let offset = shape.source_offset.extend(0.0);
-    let interior_tint = (INTERIOR_COLOR.to_linear().to_vec3() / SURFACE_COLOR.to_linear().to_vec3()).extend(1.0).to_array();
+    let interior_tint = (INTERIOR_COLOR.to_linear().to_vec3()
+        / SURFACE_COLOR.to_linear().to_vec3())
+    .extend(1.0)
+    .to_array();
 
     for (corners, indices, is_cut) in &faces {
         let flat_normal = face_normal(corners).normalize_or_zero();
         let color = if *is_cut { interior_tint } else { [1.0; 4] };
         for (corner, index) in corners.iter().zip(indices) {
-            let normal = if *is_cut { flat_normal } else { smooth_normals[*index as usize].normalize_or(flat_normal) };
+            let normal = if *is_cut {
+                flat_normal
+            } else {
+                smooth_normals[*index as usize].normalize_or(flat_normal)
+            };
             positions.push((*corner - offset).to_array());
             normals.push(normal.to_array());
             colors.push(color);
         }
     }
 
-    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
 }
 
 /// A cap lies on a cut plane and faces away from the kept side.
@@ -152,7 +187,9 @@ fn is_cut_face(corners: &[Vec3; 3], normal: Vec3, cuts: &[Cut]) -> bool {
         let cut_normal = cut.normal.extend(0.0);
         let bias = cut_normal.dot(cut.point.extend(0.0));
         normal.dot(cut_normal) < -0.99
-            && corners.iter().all(|corner| (corner.dot(cut_normal) - bias).abs() < 1e-3)
+            && corners
+                .iter()
+                .all(|corner| (corner.dot(cut_normal) - bias).abs() < 1e-3)
     })
 }
 
@@ -182,7 +219,8 @@ fn procedural_rock(seed: u64, radius: f32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
             // Full width throughout the side band, then narrowing like a sphere from its
             // equator, so the side turns into the top without a ledge.
             let band_angle = ROCK_SIDE_BAND.asin();
-            let angle_above_band = (latitude.asin() - band_angle).max(0.0) / (FRAC_PI_2 - band_angle) * FRAC_PI_2;
+            let angle_above_band =
+                (latitude.asin() - band_angle).max(0.0) / (FRAC_PI_2 - band_angle) * FRAC_PI_2;
             let width = angle_above_band.cos();
             // Lumps fade in away from the side band, which stays on the outline.
             let lumpiness = smoothstep(ROCK_SIDE_BAND, ROCK_SIDE_BAND + 0.35, latitude);
@@ -192,17 +230,25 @@ fn procedural_rock(seed: u64, radius: f32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
                 Ok(heading) => *heading * outline_reach(&outline, heading) * width * dent,
                 Err(_) => Vec2::ZERO,
             };
-            let height = (latitude * half_height * (1.0 + 0.3 * lumpiness * bump)).max(latitude * half_height * 0.5);
+            let height = (latitude * half_height * (1.0 + 0.3 * lumpiness * bump))
+                .max(latitude * half_height * 0.5);
             xy.extend(height.copysign(direction.z))
         })
         .collect();
 
     // The vertex on the side band nearest each corner moves onto it, so the silhouette's
     // corners are sharp instead of cut off between two vertices.
-    let on_side: Vec<usize> = (0..directions.len()).filter(|&index| directions[index].z.abs() <= ROCK_SIDE_BAND).collect();
+    let on_side: Vec<usize> = (0..directions.len())
+        .filter(|&index| directions[index].z.abs() <= ROCK_SIDE_BAND)
+        .collect();
     for &corner in &outline {
         let nearest = on_side.iter().copied().max_by(|&a, &b| {
-            let alignment = |index: usize| directions[index].truncate().normalize_or_zero().dot(corner.normalize_or_zero());
+            let alignment = |index: usize| {
+                directions[index]
+                    .truncate()
+                    .normalize_or_zero()
+                    .dot(corner.normalize_or_zero())
+            };
             alignment(a).total_cmp(&alignment(b))
         });
         if let Some(index) = nearest {
@@ -215,14 +261,30 @@ fn procedural_rock(seed: u64, radius: f32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
 /// Vertices on the unit sphere, poles on ±Z, and outward-facing triangles of a subdivided
 /// icosahedron.
 fn unit_icosphere(subdivisions: u32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
-    let mesh = Sphere::new(1.0).mesh().ico(subdivisions).expect("few enough subdivisions");
-    let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+    let mesh = Sphere::new(1.0)
+        .mesh()
+        .ico(subdivisions)
+        .expect("few enough subdivisions");
+    let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) =
+        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+    else {
         unreachable!("an icosphere has positions")
     };
     // Bevy's poles are on ±Y; turning a quarter about X puts them on ±Z and keeps the winding.
-    let directions = positions.iter().map(|&[x, y, z]| Vec3::new(x, -z, y).normalize()).collect();
-    let indices: Vec<u32> = mesh.indices().expect("an icosphere is indexed").iter().map(|index| index as u32).collect();
-    let triangles = indices.chunks_exact(3).map(|triangle| [triangle[0], triangle[1], triangle[2]]).collect();
+    let directions = positions
+        .iter()
+        .map(|&[x, y, z]| Vec3::new(x, -z, y).normalize())
+        .collect();
+    let indices: Vec<u32> = mesh
+        .indices()
+        .expect("an icosphere is indexed")
+        .iter()
+        .map(|index| index as u32)
+        .collect();
+    let triangles = indices
+        .chunks_exact(3)
+        .map(|triangle| [triangle[0], triangle[1], triangle[2]])
+        .collect();
     (directions, triangles)
 }
 
@@ -259,7 +321,9 @@ mod tests {
         let vertices = mesh.vertices();
         mesh.indices()
             .iter()
-            .map(|&[a, b, c]| vertices[a as usize].dot(vertices[b as usize].cross(vertices[c as usize])) / 6.0)
+            .map(|&[a, b, c]| {
+                vertices[a as usize].dot(vertices[b as usize].cross(vertices[c as usize])) / 6.0
+            })
             .sum()
     }
 
@@ -271,18 +335,32 @@ mod tests {
     #[test]
     fn procedural_rock_is_closed_and_outward_facing() {
         let (positions, triangles) = procedural_rock(3, 4.0);
-        let mesh = TriMesh::with_flags(positions, triangles, TriMeshFlags::HALF_EDGE_TOPOLOGY | TriMeshFlags::ORIENTED)
-            .unwrap();
-        assert!(volume(&mesh) > 0.0, "positive volume means outward-facing triangles");
+        let mesh = TriMesh::with_flags(
+            positions,
+            triangles,
+            TriMeshFlags::HALF_EDGE_TOPOLOGY | TriMeshFlags::ORIENTED,
+        )
+        .unwrap();
+        assert!(
+            volume(&mesh) > 0.0,
+            "positive volume means outward-facing triangles"
+        );
         let outline_area = polygon_area(&procedural_outline(3, 4.0));
-        assert!((footprint_area(&mesh) - outline_area).abs() < 1e-3, "silhouette matches the sim outline");
+        assert!(
+            (footprint_area(&mesh) - outline_area).abs() < 1e-3,
+            "silhouette matches the sim outline"
+        );
     }
 
     #[test]
     fn repeated_cuts_stay_closed_and_match_the_sim_outline() {
         let shape = AsteroidShape::procedural(11, 5.0);
-        let (first, _) = shape.cut(Vec2::new(0.3, 0.0), Vec2::new(1.0, 0.4).normalize()).unwrap();
-        let (second, _) = first.cut(Vec2::new(0.0, 0.5), Vec2::new(-0.3, 1.0).normalize()).unwrap();
+        let (first, _) = shape
+            .cut(Vec2::new(0.3, 0.0), Vec2::new(1.0, 0.4).normalize())
+            .unwrap();
+        let (second, _) = first
+            .cut(Vec2::new(0.0, 0.5), Vec2::new(-0.3, 1.0).normalize())
+            .unwrap();
 
         let source = source_trimesh(&second.source, &AsteroidModels::default()).unwrap();
         let source_volume = volume(&source);
@@ -291,11 +369,19 @@ mod tests {
         assert!(carved_volume > 0.0 && carved_volume < source_volume);
         // Capped pieces are closed, so their volume is well defined: the complementary
         // piece of the last cut must add up to the parent.
-        let parent = carve(source_trimesh(&first.source, &AsteroidModels::default()).unwrap(), &first.cuts).unwrap();
+        let parent = carve(
+            source_trimesh(&first.source, &AsteroidModels::default()).unwrap(),
+            &first.cuts,
+        )
+        .unwrap();
         let mut flipped = second.cuts.clone();
         let last = flipped.last_mut().unwrap();
         last.normal = -last.normal;
-        let other = carve(source_trimesh(&first.source, &AsteroidModels::default()).unwrap(), &flipped).unwrap();
+        let other = carve(
+            source_trimesh(&first.source, &AsteroidModels::default()).unwrap(),
+            &flipped,
+        )
+        .unwrap();
         assert!((volume(&parent) - carved_volume - volume(&other)).abs() < 1e-2 * volume(&parent));
 
         assert!((footprint_area(&carved) - second.area()).abs() < 1e-2 * second.area());
@@ -307,11 +393,17 @@ mod tests {
         let edge = shape.vertices.iter().map(|v| v.x).fold(f32::MIN, f32::max);
         let (sliver, _) = shape.cut(Vec2::new(edge - 0.8, 0.0), Vec2::X).unwrap();
         let mesh = fragment_mesh(&sliver, &AsteroidModels::default()).unwrap();
-        let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
             panic!("positions")
         };
         let top = positions.iter().map(|p| p[2]).fold(f32::MIN, f32::max);
-        assert!(top <= sliver.height * 0.5 * 1.3, "top {top} for height {}", sliver.height);
+        assert!(
+            top <= sliver.height * 0.5 * 1.3,
+            "top {top} for height {}",
+            sliver.height
+        );
         assert!(sliver.height < shape.height * 0.5);
     }
 
@@ -322,7 +414,9 @@ mod tests {
         for hit in 0..hits {
             let direction = Vec2::from_angle(hit as f32 * 2.4);
             let damage = if hit % 5 == 0 { 120.0 } else { 10.0 };
-            let Some((point, normal)) = config.chip_line(&shape, direction * 20.0, damage) else { continue };
+            let Some((point, normal)) = config.chip_line(&shape, direction * 20.0, damage) else {
+                continue;
+            };
             if let Some(chipped) = shape.chip(point, normal) {
                 shape = chipped.rest;
             }
@@ -333,8 +427,16 @@ mod tests {
     #[test]
     fn worn_rock_mesh_matches_the_sim_outline() {
         let shape = worn_rock(80);
-        let carved = carve(source_trimesh(&shape.source, &AsteroidModels::default()).unwrap(), &shape.cuts).unwrap();
-        let footprint: Vec<Vec2> = carved.vertices().iter().map(|v| v.truncate() - shape.source_offset).collect();
+        let carved = carve(
+            source_trimesh(&shape.source, &AsteroidModels::default()).unwrap(),
+            &shape.cuts,
+        )
+        .unwrap();
+        let footprint: Vec<Vec2> = carved
+            .vertices()
+            .iter()
+            .map(|v| v.truncate() - shape.source_offset)
+            .collect();
         let hull = kyper_sim::geometry::convex_hull(&footprint);
         assert!((polygon_area(&hull) - shape.area()).abs() < 1e-2 * shape.area());
         assert!(fragment_mesh(&shape, &AsteroidModels::default()).is_some());
@@ -349,7 +451,10 @@ mod tests {
         let previous = CarvedRock::new(&before, &models, None).unwrap();
         let incremental = CarvedRock::new(&after, &models, Some(&previous)).unwrap();
         let scratch = CarvedRock::new(&after, &models, None).unwrap();
-        assert!((volume(&incremental.mesh) - volume(&scratch.mesh)).abs() < 1e-3 * volume(&scratch.mesh));
+        assert!(
+            (volume(&incremental.mesh) - volume(&scratch.mesh)).abs()
+                < 1e-3 * volume(&scratch.mesh)
+        );
     }
 
     /// Rebuild cost of a worn rock's mesh: `cargo test --workspace rebuild_cost -- --ignored --nocapture`.
@@ -365,7 +470,8 @@ mod tests {
                 std::hint::black_box(fragment_mesh(&shape, &models));
             }
             let scratch = start.elapsed() / runs;
-            let previous = CarvedRock::new(&worn_rock(hits.saturating_sub(1)), &models, None).unwrap();
+            let previous =
+                CarvedRock::new(&worn_rock(hits.saturating_sub(1)), &models, None).unwrap();
             let start = std::time::Instant::now();
             for _ in 0..runs {
                 let carved = CarvedRock::new(&shape, &models, Some(&previous)).unwrap();
@@ -390,9 +496,15 @@ mod tests {
 
         let source = source_trimesh(&fragment.source, &models).unwrap();
         let source_volume = volume(&source);
-        assert!(source_volume > 0.0, "model is outward facing after the Y-up to Z-up rotation");
+        assert!(
+            source_volume > 0.0,
+            "model is outward facing after the Y-up to Z-up rotation"
+        );
         let carved = carve(source, &fragment.cuts).unwrap();
-        assert!(volume(&carved) > 0.0 && volume(&carved) < source_volume, "the cut is capped");
+        assert!(
+            volume(&carved) > 0.0 && volume(&carved) < source_volume,
+            "the cut is capped"
+        );
         assert!(render_mesh(&carved, &fragment, 1.0).count_vertices() > 0);
     }
 }

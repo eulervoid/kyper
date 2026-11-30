@@ -56,10 +56,13 @@ impl AsteroidModel {
             return Err(AsteroidModelError::DegenerateFootprint);
         }
         let centroid = polygon_centroid(&hull);
-        let radius = hull.iter().map(|v| v.distance(centroid)).fold(0.0, f32::max);
-        let (min_z, max_z) = positions
+        let radius = hull
             .iter()
-            .fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.z), hi.max(p.z)));
+            .map(|v| v.distance(centroid))
+            .fold(0.0, f32::max);
+        let (min_z, max_z) = positions.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+            (lo.min(p.z), hi.max(p.z))
+        });
         let center = centroid.extend((min_z + max_z) * 0.5);
 
         Ok(Self {
@@ -97,7 +100,9 @@ impl AsteroidModel {
                     continue;
                 }
                 let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
-                let Some(primitive_positions) = reader.read_positions() else { continue };
+                let Some(primitive_positions) = reader.read_positions() else {
+                    continue;
+                };
                 let base = positions.len() as u32;
                 positions.extend(
                     primitive_positions.map(|p| transform.transform_point3(Vec3::from_array(p))),
@@ -116,7 +121,9 @@ impl AsteroidModel {
             }
         }
 
-        let name = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+        let name = path
+            .file_stem()
+            .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
         Self::from_triangles(name, positions, triangles)
     }
 }
@@ -132,14 +139,18 @@ impl AsteroidModels {
     /// load are skipped with a warning; a missing directory gives an empty set.
     pub fn load_dir(dir: &Path) -> Self {
         let mut paths: Vec<PathBuf> = match std::fs::read_dir(dir) {
-            Ok(entries) => entries.filter_map(|entry| Some(entry.ok()?.path())).collect(),
+            Ok(entries) => entries
+                .filter_map(|entry| Some(entry.ok()?.path()))
+                .collect(),
             Err(error) => {
                 info!("no custom asteroid models in {}: {error}", dir.display());
                 return Self::default();
             }
         };
         paths.retain(|path| {
-            path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("glb") || ext.eq_ignore_ascii_case("gltf"))
+            path.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("glb") || ext.eq_ignore_ascii_case("gltf")
+            })
         });
         paths.sort();
 
@@ -147,7 +158,11 @@ impl AsteroidModels {
         for path in paths {
             match AsteroidModel::load_gltf(&path) {
                 Ok(model) => {
-                    info!("loaded asteroid model {:?} ({} triangles)", model.name, model.triangles.len());
+                    info!(
+                        "loaded asteroid model {:?} ({} triangles)",
+                        model.name,
+                        model.triangles.len()
+                    );
                     models.add(model);
                 }
                 Err(error) => warn!("skipping asteroid model {}: {error}", path.display()),
@@ -157,7 +172,8 @@ impl AsteroidModels {
     }
 
     pub fn add(&mut self, model: AsteroidModel) -> AsteroidModelId {
-        let id = AsteroidModelId(u16::try_from(self.models.len()).expect("too many asteroid models"));
+        let id =
+            AsteroidModelId(u16::try_from(self.models.len()).expect("too many asteroid models"));
         self.models.push(model);
         id
     }
@@ -183,8 +199,14 @@ mod tests {
     fn normalises_into_model_space() {
         // A 4 x 2 x 2 box offset from the origin.
         let positions: Vec<Vec3> = [
-            [0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 2.0, 0.0], [0.0, 2.0, 0.0],
-            [0.0, 0.0, 2.0], [4.0, 0.0, 2.0], [4.0, 2.0, 2.0], [0.0, 2.0, 2.0],
+            [0.0, 0.0, 0.0],
+            [4.0, 0.0, 0.0],
+            [4.0, 2.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [0.0, 0.0, 2.0],
+            [4.0, 0.0, 2.0],
+            [4.0, 2.0, 2.0],
+            [0.0, 2.0, 2.0],
         ]
         .map(|p| Vec3::from_array(p) + Vec3::new(10.0, -3.0, 5.0))
         .into();
@@ -192,8 +214,15 @@ mod tests {
 
         let radius = model.outline.iter().map(|v| v.length()).fold(0.0, f32::max);
         assert!((radius - 1.0).abs() < 1e-5);
-        let z_range = model.positions.iter().map(|p| p.z).fold((f32::MAX, f32::MIN), |(lo, hi), z| (lo.min(z), hi.max(z)));
-        assert!((z_range.0 + z_range.1).abs() < 1e-5, "centred at half height");
+        let z_range = model
+            .positions
+            .iter()
+            .map(|p| p.z)
+            .fold((f32::MAX, f32::MIN), |(lo, hi), z| (lo.min(z), hi.max(z)));
+        assert!(
+            (z_range.0 + z_range.1).abs() < 1e-5,
+            "centred at half height"
+        );
         assert!(polygon_centroid(&model.outline).length() < 1e-5);
     }
 }

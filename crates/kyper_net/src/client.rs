@@ -5,14 +5,14 @@ use std::net::{Ipv4Addr, SocketAddr};
 use avian2d::prelude::*;
 use bevy::prelude::*;
 use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_physics};
-use kyper_sim::prelude::*;
 use kyper_sim::canister::canister_physics;
-use kyper_sim::pickup::pickup_physics;
-use kyper_sim::mine::mine_physics;
-use kyper_sim::salvage::derelict_physics;
-use kyper_sim::seeker::seeker_physics;
 use kyper_sim::grappler::grappler_physics;
+use kyper_sim::mine::mine_physics;
+use kyper_sim::pickup::pickup_physics;
+use kyper_sim::prelude::*;
+use kyper_sim::salvage::derelict_physics;
 use kyper_sim::scavenger::{nest_physics, scavenger_physics};
+use kyper_sim::seeker::seeker_physics;
 use kyper_sim::sentry::sentry_physics;
 use kyper_sim::ship::ship_physics;
 use kyper_sim::transport::{Transport, transport_physics};
@@ -22,10 +22,10 @@ use lightyear::prelude::client::*;
 use lightyear::prelude::input::native::InputMarker;
 use lightyear::prelude::*;
 
-use crate::protocol::PlayerId;
-use crate::shots;
 use crate::iroh::{IrohClient, IrohTransportPlugin};
+use crate::protocol::PlayerId;
 use crate::shared::{self, ClientTransport, NetSharedPlugin};
+use crate::shots;
 
 /// Runs the app as a client, which connects at `Startup`. Includes lightyear's
 /// `ClientPlugins` and the sim (`NetSharedPlugin`).
@@ -50,7 +50,9 @@ impl Plugin for NetClientPlugin {
         app.add_plugins(ClientPlugins {
             tick_duration: shared::tick_duration(),
         })
-        .add_plugins(NetSharedPlugin { role: SimRole::Client })
+        .add_plugins(NetSharedPlugin {
+            role: SimRole::Client,
+        })
         .insert_resource(Connection {
             transport: self.transport,
             link_conditioner: self.link_conditioner.clone(),
@@ -79,7 +81,12 @@ impl Plugin for NetClientPlugin {
 
 fn connect(mut commands: Commands, connection: Res<Connection>) -> Result {
     commands.insert_resource(PredictionManager::default());
-    let link = Link::default().with_conditioner(connection.link_conditioner.clone().map(RecvLinkConditioner::new));
+    let link = Link::default().with_conditioner(
+        connection
+            .link_conditioner
+            .clone()
+            .map(RecvLinkConditioner::new),
+    );
     let base = (Name::new("Client"), Client, ReplicationReceiver);
     // The link goes into the spawn: lightyear sizes its fragments from the link it starts with.
     let client = match connection.transport {
@@ -138,7 +145,9 @@ fn ship_blueprint(
     mut commands: Commands,
 ) {
     if ships.contains(trigger.entity) {
-        commands.entity(trigger.entity).insert(ship_physics(&config));
+        commands
+            .entity(trigger.entity)
+            .insert(ship_physics(&config));
     }
 }
 
@@ -150,7 +159,9 @@ fn asteroid_blueprint(
     mut commands: Commands,
 ) {
     if without_body.contains(trigger.entity) {
-        commands.entity(trigger.entity).insert(asteroid_physics(&config));
+        commands
+            .entity(trigger.entity)
+            .insert(asteroid_physics(&config));
     }
 }
 
@@ -161,7 +172,9 @@ fn pickup_blueprint(
     mut commands: Commands,
 ) {
     if without_body.contains(trigger.entity) {
-        commands.entity(trigger.entity).insert(pickup_physics(&config));
+        commands
+            .entity(trigger.entity)
+            .insert(pickup_physics(&config));
     }
 }
 
@@ -172,7 +185,9 @@ fn canister_blueprint(
     mut commands: Commands,
 ) {
     if without_body.contains(trigger.entity) {
-        commands.entity(trigger.entity).insert(canister_physics(&config));
+        commands
+            .entity(trigger.entity)
+            .insert(canister_physics(&config));
     }
 }
 
@@ -183,7 +198,9 @@ fn transport_blueprint(
     mut commands: Commands,
 ) {
     if without_body.contains(trigger.entity) {
-        commands.entity(trigger.entity).insert(transport_physics(&config));
+        commands
+            .entity(trigger.entity)
+            .insert(transport_physics(&config));
     }
 }
 
@@ -194,7 +211,9 @@ fn mine_blueprint(
     mut commands: Commands,
 ) {
     if without_body.contains(trigger.entity) {
-        commands.entity(trigger.entity).insert(mine_physics(&config));
+        commands
+            .entity(trigger.entity)
+            .insert(mine_physics(&config));
     }
 }
 
@@ -205,7 +224,9 @@ fn seeker_blueprint(
     mut commands: Commands,
 ) {
     if without_body.contains(trigger.entity) {
-        commands.entity(trigger.entity).insert(seeker_physics(&config));
+        commands
+            .entity(trigger.entity)
+            .insert(seeker_physics(&config));
     }
 }
 
@@ -216,7 +237,9 @@ fn sentry_blueprint(
     mut commands: Commands,
 ) {
     if without_body.contains(trigger.entity) {
-        commands.entity(trigger.entity).insert(sentry_physics(&config));
+        commands
+            .entity(trigger.entity)
+            .insert(sentry_physics(&config));
     }
 }
 
@@ -227,7 +250,9 @@ fn grappler_blueprint(
     mut commands: Commands,
 ) {
     if without_body.contains(trigger.entity) {
-        commands.entity(trigger.entity).insert(grappler_physics(&config));
+        commands
+            .entity(trigger.entity)
+            .insert(grappler_physics(&config));
     }
 }
 
@@ -238,7 +263,9 @@ fn scavenger_blueprint(
     mut commands: Commands,
 ) {
     if without_body.contains(trigger.entity) {
-        commands.entity(trigger.entity).insert(scavenger_physics(&config));
+        commands
+            .entity(trigger.entity)
+            .insert(scavenger_physics(&config));
     }
 }
 
@@ -249,7 +276,9 @@ fn nest_blueprint(
     mut commands: Commands,
 ) {
     if without_body.contains(trigger.entity) {
-        commands.entity(trigger.entity).insert(nest_physics(&config));
+        commands
+            .entity(trigger.entity)
+            .insert(nest_physics(&config));
     }
 }
 
@@ -260,6 +289,8 @@ fn derelict_blueprint(
     mut commands: Commands,
 ) {
     if let Ok(derelict) = derelicts.get(trigger.entity) {
-        commands.entity(trigger.entity).insert(derelict_physics(derelict.kind, &config));
+        commands
+            .entity(trigger.entity)
+            .insert(derelict_physics(derelict.kind, &config));
     }
 }

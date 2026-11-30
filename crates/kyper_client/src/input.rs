@@ -10,7 +10,7 @@
 
 use bevy::{
     ecs::system::SystemParam,
-    input::{keyboard::KeyboardFocusLost, InputSystems},
+    input::{InputSystems, keyboard::KeyboardFocusLost},
     prelude::*,
     window::PrimaryWindow,
 };
@@ -236,7 +236,10 @@ fn keep_own_device_bindings(
             | Binding::MouseMotion { .. }
             | Binding::MouseWheel { .. }
             | Binding::AnyKey => true,
-            Binding::GamepadButton(_) | Binding::GamepadAxis(_) | Binding::Custom(_) | Binding::None => false,
+            Binding::GamepadButton(_)
+            | Binding::GamepadAxis(_)
+            | Binding::Custom(_)
+            | Binding::None => false,
         };
         if keyboard_or_mouse && *device != InputDevice::KeyboardMouse {
             commands.entity(entity).despawn();
@@ -244,7 +247,12 @@ fn keep_own_device_bindings(
     }
 }
 
-pub fn spawn_local_controller(commands: &mut Commands, device: InputDevice, ship: Entity, camera: Entity) -> Entity {
+pub fn spawn_local_controller(
+    commands: &mut Commands,
+    device: InputDevice,
+    ship: Entity,
+    camera: Entity,
+) -> Entity {
     commands
         .spawn_scene(bsn! {
             PlayerController
@@ -449,13 +457,22 @@ fn hold_buttons(
 ) {
     for (ctrl_actions, held, gate) in &controllers {
         for action in ctrl_actions.iter() {
-            let Ok(value) = action_values.get(action) else { continue };
+            let Ok(value) = action_values.get(action) else {
+                continue;
+            };
             let pressed = *gate == ShipInputGate::Passing
-                && held.0.iter().any(|&button| actions.is_held_button(button, action));
+                && held
+                    .0
+                    .iter()
+                    .any(|&button| actions.is_held_button(button, action));
             let mock = if pressed {
                 ActionMock::new(TriggerState::Fired, 1.0, MockSpan::Manual)
             } else {
-                ActionMock::new(TriggerState::None, ActionValue::zero(value.dim()), MockSpan::Manual)
+                ActionMock::new(
+                    TriggerState::None,
+                    ActionValue::zero(value.dim()),
+                    MockSpan::Manual,
+                )
             };
             commands.entity(action).insert(mock);
         }
@@ -506,7 +523,10 @@ fn write_ship_input(
         let buttons = match *gate {
             ShipInputGate::Passing => true,
             ShipInputGate::Blocked => {
-                input.set_if_neq(ShipInput { lights: lights.on, ..default() });
+                input.set_if_neq(ShipInput {
+                    lights: lights.on,
+                    ..default()
+                });
                 continue;
             }
             ShipInputGate::AwaitingRelease if actions.any_button_pressed(ctrl_actions) => false,
@@ -569,7 +589,12 @@ fn write_ship_input(
                 use_item,
             }
         } else {
-            ShipInput { thrust: read(ctrl_actions, &actions.thrust), aim, lights: lights.on, ..default() }
+            ShipInput {
+                thrust: read(ctrl_actions, &actions.thrust),
+                aim,
+                lights: lights.on,
+                ..default()
+            }
         }
         .sanitized();
         input.set_if_neq(new_input);
@@ -580,7 +605,15 @@ fn write_ship_input(
 #[derive(SystemParam)]
 pub struct ShipControls<'w, 's> {
     controllers: Query<'w, 's, (&'static InputDevice, &'static Actions<PlayerController>)>,
-    actions: Query<'w, 's, (&'static ControlName, Option<&'static Bindings>, Has<CursorAim>)>,
+    actions: Query<
+        'w,
+        's,
+        (
+            &'static ControlName,
+            Option<&'static Bindings>,
+            Has<CursorAim>,
+        ),
+    >,
     bindings: Query<'w, 's, &'static Binding>,
     labels: ButtonLabels<'w, 's>,
 }
@@ -589,7 +622,11 @@ impl ShipControls<'_, '_> {
     /// Each action of the ship of the player on `device`, in binding order, with what
     /// they press for it (alternatives split by `/`).
     pub fn rows(&self, device: InputDevice) -> Vec<(&'static str, String)> {
-        let Some((_, actions)) = self.controllers.iter().find(|(controller, _)| **controller == device) else {
+        let Some((_, actions)) = self
+            .controllers
+            .iter()
+            .find(|(controller, _)| **controller == device)
+        else {
             return Vec::new();
         };
         let layout = match device {
@@ -604,7 +641,11 @@ impl ShipControls<'_, '_> {
                 if cursor_aim && layout.is_none() {
                     labels.push("MOUSE".to_string());
                 }
-                for binding in self.bindings.iter_many(bindings.into_iter().flatten()).filter_map(Result::ok) {
+                for binding in self
+                    .bindings
+                    .iter_many(bindings.into_iter().flatten())
+                    .filter_map(Result::ok)
+                {
                     if let Some(label) = binding_label(*binding, layout)
                         && !labels.contains(&label)
                     {
@@ -640,7 +681,13 @@ pub fn binding_label(binding: Binding, layout: Option<ButtonLayout>) -> Option<S
             GamepadAxis::RightZ => layout.label(GamepadButton::RightTrigger2).into(),
             GamepadAxis::Other(_) => "?".into(),
         },
-        (Binding::Keyboard { .. } | Binding::MouseButton { .. } | Binding::MouseMotion { .. } | Binding::MouseWheel { .. }, Some(_))
+        (
+            Binding::Keyboard { .. }
+            | Binding::MouseButton { .. }
+            | Binding::MouseMotion { .. }
+            | Binding::MouseWheel { .. },
+            Some(_),
+        )
         | (Binding::GamepadButton(_) | Binding::GamepadAxis(_), None)
         | (Binding::AnyKey | Binding::Custom(_) | Binding::None, _) => return None,
     };
@@ -654,7 +701,10 @@ pub fn key_label(key: KeyCode) -> String {
         KeyCode::Enter => "ENTER".into(),
         _ => {
             let name = format!("{key:?}");
-            let name = name.strip_prefix("Key").or_else(|| name.strip_prefix("Digit")).unwrap_or(&name);
+            let name = name
+                .strip_prefix("Key")
+                .or_else(|| name.strip_prefix("Digit"))
+                .unwrap_or(&name);
             name.to_uppercase()
         }
     }
@@ -663,9 +713,18 @@ pub fn key_label(key: KeyCode) -> String {
 /// Alternatives split by `/`, except the WASD keys of a direction, which read as one.
 fn join_labels(labels: Vec<String>) -> String {
     let wasd = ["W", "A", "S", "D"];
-    if labels.len() >= wasd.len() && wasd.iter().all(|key| labels.iter().any(|label| label == key)) {
-        let rest = labels.iter().filter(|label| !wasd.contains(&label.as_str()));
-        return std::iter::once("WASD".to_string()).chain(rest.cloned()).collect::<Vec<_>>().join(" / ");
+    if labels.len() >= wasd.len()
+        && wasd
+            .iter()
+            .all(|key| labels.iter().any(|label| label == key))
+    {
+        let rest = labels
+            .iter()
+            .filter(|label| !wasd.contains(&label.as_str()));
+        return std::iter::once("WASD".to_string())
+            .chain(rest.cloned())
+            .collect::<Vec<_>>()
+            .join(" / ");
     }
     labels.join(" / ")
 }
@@ -684,23 +743,34 @@ fn cursor_on_plane(
 
 #[cfg(test)]
 mod tests {
-    use bevy::input::{
-        gamepad::{GamepadConnection, GamepadConnectionEvent, RawGamepadButtonChangedEvent, RawGamepadEvent},
-        mouse::MouseButtonInput,
-        ButtonState, InputPlugin,
-    };
     use bevy::ecs::system::RunSystemOnce;
+    use bevy::input::{
+        ButtonState, InputPlugin,
+        gamepad::{
+            GamepadConnection, GamepadConnectionEvent, RawGamepadButtonChangedEvent,
+            RawGamepadEvent,
+        },
+        mouse::MouseButtonInput,
+    };
 
     use super::*;
 
     /// An app with a local player of `device` driving a ship; returns the ship.
     fn app_with_player(device: impl FnOnce(&mut App) -> InputDevice) -> (App, Entity) {
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default(), bevy::scene::ScenePlugin, InputPlugin, plugin));
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            bevy::scene::ScenePlugin,
+            InputPlugin,
+            plugin,
+        ));
         app.finish();
         let device = device(&mut app);
         let world = app.world_mut();
-        let ship = world.spawn((ShipInput::default(), GlobalTransform::default())).id();
+        let ship = world
+            .spawn((ShipInput::default(), GlobalTransform::default()))
+            .id();
         let camera = world.spawn_empty().id();
         let mut commands = world.commands();
         spawn_local_controller(&mut commands, device, ship, camera);
@@ -713,7 +783,11 @@ mod tests {
         let gamepad = app.world_mut().spawn_empty().id();
         app.world_mut().write_message(GamepadConnectionEvent::new(
             gamepad,
-            GamepadConnection::Connected { name: "test".into(), vendor_id: None, product_id: None },
+            GamepadConnection::Connected {
+                name: "test".into(),
+                vendor_id: None,
+                product_id: None,
+            },
         ));
         InputDevice::Gamepad(gamepad)
     }
@@ -724,7 +798,9 @@ mod tests {
 
     fn set_trigger(app: &mut App, gamepad: Entity, button: GamepadButton, value: f32) {
         app.world_mut()
-            .write_message(RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(gamepad, button, value)));
+            .write_message(RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(
+                gamepad, button, value,
+            )));
         app.update();
     }
 
@@ -732,7 +808,11 @@ mod tests {
     #[test]
     fn trigger_resting_above_zero_stops_fire_and_beam() {
         let (mut app, ship) = app_with_player(connect_gamepad);
-        let gamepad = app.world_mut().query_filtered::<Entity, With<Gamepad>>().single(app.world()).unwrap();
+        let gamepad = app
+            .world_mut()
+            .query_filtered::<Entity, With<Gamepad>>()
+            .single(app.world())
+            .unwrap();
         set_trigger(&mut app, gamepad, GamepadButton::RightTrigger2, 1.0);
         set_trigger(&mut app, gamepad, GamepadButton::LeftTrigger2, 1.0);
         assert!(input(&app, ship).fire && input(&app, ship).beam);
@@ -744,11 +824,26 @@ mod tests {
     /// The controls page lists every action, named for both kinds of device.
     #[test]
     fn every_action_has_a_named_control() {
-        for device in [InputDevice::KeyboardMouse, InputDevice::Gamepad(Entity::PLACEHOLDER)] {
+        for device in [
+            InputDevice::KeyboardMouse,
+            InputDevice::Gamepad(Entity::PLACEHOLDER),
+        ] {
             let (mut app, _) = app_with_player(|_| device);
-            let actions = app.world_mut().query::<&Actions<PlayerController>>().single(app.world()).unwrap().len();
-            let rows = app.world_mut().run_system_once(move |controls: ShipControls| controls.rows(device)).unwrap();
-            assert_eq!(rows.len(), actions, "an action without a `ControlName` is missing from the page");
+            let actions = app
+                .world_mut()
+                .query::<&Actions<PlayerController>>()
+                .single(app.world())
+                .unwrap()
+                .len();
+            let rows = app
+                .world_mut()
+                .run_system_once(move |controls: ShipControls| controls.rows(device))
+                .unwrap();
+            assert_eq!(
+                rows.len(),
+                actions,
+                "an action without a `ControlName` is missing from the page"
+            );
             for (action, input) in rows {
                 assert!(!input.is_empty(), "{action} has no input on {device:?}");
             }
@@ -758,12 +853,18 @@ mod tests {
     #[test]
     fn controls_are_named_for_the_device() {
         let (mut app, _) = app_with_player(|_| InputDevice::KeyboardMouse);
-        let rows = app.world_mut().run_system_once(|controls: ShipControls| controls.rows(InputDevice::KeyboardMouse)).unwrap();
+        let rows = app
+            .world_mut()
+            .run_system_once(|controls: ShipControls| controls.rows(InputDevice::KeyboardMouse))
+            .unwrap();
         assert!(rows.contains(&("THRUST", "WASD".to_string())));
         assert!(rows.contains(&("AIM", "MOUSE".to_string())));
         let (mut app, _) = app_with_player(|_| InputDevice::Gamepad(Entity::PLACEHOLDER));
         let pad = InputDevice::Gamepad(Entity::PLACEHOLDER);
-        let rows = app.world_mut().run_system_once(move |controls: ShipControls| controls.rows(pad)).unwrap();
+        let rows = app
+            .world_mut()
+            .run_system_once(move |controls: ShipControls| controls.rows(pad))
+            .unwrap();
         assert!(rows.contains(&("BRAKE", "B / LS".to_string())));
         assert!(rows.contains(&("THRUST", "LEFT STICK".to_string())));
     }
@@ -774,18 +875,33 @@ mod tests {
         let (mut app, ship) = app_with_player(|_| InputDevice::KeyboardMouse);
         let window = Entity::PLACEHOLDER;
         let click = |app: &mut App, state| {
-            app.world_mut().write_message(MouseButtonInput { button: MouseButton::Left, state, window });
+            app.world_mut().write_message(MouseButtonInput {
+                button: MouseButton::Left,
+                state,
+                window,
+            });
             app.update();
         };
         click(&mut app, ButtonState::Pressed);
         assert!(input(&app, ship).fire);
-        let controller = app.world_mut().query_filtered::<Entity, With<PlayerController>>().single(app.world()).unwrap();
-        app.world_mut().entity_mut(controller).insert(ShipInputGate::Blocked);
+        let controller = app
+            .world_mut()
+            .query_filtered::<Entity, With<PlayerController>>()
+            .single(app.world())
+            .unwrap();
+        app.world_mut()
+            .entity_mut(controller)
+            .insert(ShipInputGate::Blocked);
         app.update();
         assert!(!input(&app, ship).fire);
-        app.world_mut().entity_mut(controller).insert(ShipInputGate::AwaitingRelease);
+        app.world_mut()
+            .entity_mut(controller)
+            .insert(ShipInputGate::AwaitingRelease);
         app.update();
-        assert!(!input(&app, ship).fire, "the click held through the menu doesn't fire");
+        assert!(
+            !input(&app, ship).fire,
+            "the click held through the menu doesn't fire"
+        );
         click(&mut app, ButtonState::Released);
         click(&mut app, ButtonState::Pressed);
         assert!(input(&app, ship).fire);
@@ -796,8 +912,11 @@ mod tests {
         let (mut app, ship) = app_with_player(|_| InputDevice::KeyboardMouse);
         let window = Entity::PLACEHOLDER;
         for button in [MouseButton::Left, MouseButton::Right] {
-            app.world_mut()
-                .write_message(MouseButtonInput { button, state: ButtonState::Pressed, window });
+            app.world_mut().write_message(MouseButtonInput {
+                button,
+                state: ButtonState::Pressed,
+                window,
+            });
         }
         app.update();
         assert!(input(&app, ship).fire && input(&app, ship).beam);

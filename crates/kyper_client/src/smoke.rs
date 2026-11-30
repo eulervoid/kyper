@@ -82,7 +82,10 @@ pub fn bake_smoke_lightmaps() -> SmokeLightmaps {
         let bakes: Vec<_> = (0..SMOKE_GRID * SMOKE_GRID)
             .map(|sprite| scope.spawn(move || bake_puff(&density_volume(sprite))))
             .collect();
-        bakes.into_iter().map(|bake| bake.join().expect("baking a smoke puff panicked")).collect()
+        bakes
+            .into_iter()
+            .map(|bake| bake.join().expect("baking a smoke puff panicked"))
+            .collect()
     });
     for (sprite, lightmaps) in (0..SMOKE_GRID * SMOKE_GRID).zip(puffs) {
         let origin_x = (sprite % SMOKE_GRID) as usize * VOLUME_SIZE;
@@ -96,7 +99,10 @@ pub fn bake_smoke_lightmaps() -> SmokeLightmaps {
             }
         }
     }
-    SmokeLightmaps { positive: atlas_image(size, &positive), negative: atlas_image(size, &negative) }
+    SmokeLightmaps {
+        positive: atlas_image(size, &positive),
+        negative: atlas_image(size, &negative),
+    }
 }
 
 /// Density (0..1) of one lumpy puff: a few overlapping blobs, their surface broken up by two
@@ -104,7 +110,9 @@ pub fn bake_smoke_lightmaps() -> SmokeLightmaps {
 /// `[z][y][x]`, with z towards the camera and y up the sprite.
 fn density_volume(seed: u32) -> Vec<f32> {
     let billows = Fbm::<Perlin>::new(seed).set_octaves(4).set_frequency(2.2);
-    let detail = Fbm::<Perlin>::new(seed + 100).set_octaves(3).set_frequency(6.0);
+    let detail = Fbm::<Perlin>::new(seed + 100)
+        .set_octaves(3)
+        .set_frequency(6.0);
     let mut random = xorshift(seed.wrapping_mul(0x9e37_79b9) | 1);
     let blobs: Vec<(Vec3, f32)> = (0..4)
         .map(|_| {
@@ -116,16 +124,21 @@ fn density_volume(seed: u32) -> Vec<f32> {
     for z in 0..VOLUME_SIZE {
         for y in 0..VOLUME_SIZE {
             for x in 0..VOLUME_SIZE {
-                let point = (Vec3::new(x as f32, y as f32, z as f32) + 0.5) / VOLUME_SIZE as f32 * 2.0 - 1.0;
+                let point = (Vec3::new(x as f32, y as f32, z as f32) + 0.5) / VOLUME_SIZE as f32
+                    * 2.0
+                    - 1.0;
                 let shape = blobs
                     .iter()
                     .map(|(center, radius)| 1.0 - point.distance(*center) / radius)
                     .fold(f32::MIN, f32::max);
-                let sample = |noise: &Fbm<Perlin>| noise.get([point.x as f64, point.y as f64, point.z as f64]) as f32;
+                let sample = |noise: &Fbm<Perlin>| {
+                    noise.get([point.x as f64, point.y as f64, point.z as f64]) as f32
+                };
                 let surface = shape + 0.5 * sample(&billows) + 0.2 * sample(&detail);
                 // Fades out before the volume's edge, so no sprite shows a square border.
                 let edge = 1.0 - smoothstep(0.8, 0.98, point.length());
-                volume[(z * VOLUME_SIZE + y) * VOLUME_SIZE + x] = smoothstep(-0.15, 0.9, surface).powf(1.5) * edge;
+                volume[(z * VOLUME_SIZE + y) * VOLUME_SIZE + x] =
+                    smoothstep(-0.15, 0.9, surface).powf(1.5) * edge;
             }
         }
     }
@@ -167,7 +180,9 @@ fn bake_puff(volume: &[f32]) -> Vec<([f32; 6], f32)> {
     }
     // Light scattered towards the camera: transmittance, plus two wider, weaker lobes that
     // stand in for light bouncing around inside the smoke, so thick parts aren't pitch black.
-    let scattered = |depth: f32| ((-depth).exp() + 0.5 * (-depth * 0.4).exp() + 0.25 * (-depth * 0.15).exp()) / 1.75;
+    let scattered = |depth: f32| {
+        ((-depth).exp() + 0.5 * (-depth * 0.4).exp() + 0.25 * (-depth * 0.15).exp()) / 1.75
+    };
 
     let mut texels = Vec::with_capacity(n * n);
     // Row 0 is the top of the sprite: +y.
@@ -197,15 +212,30 @@ fn bake_puff(volume: &[f32]) -> Vec<([f32; 6], f32)> {
 fn atlas_image(size: usize, texels: &[[f32; 4]]) -> Image {
     let encode = |value: f32| {
         let value = value.clamp(0.0, 1.0);
-        let srgb = if value <= 0.003_130_8 { value * 12.92 } else { 1.055 * value.powf(1.0 / 2.4) - 0.055 };
+        let srgb = if value <= 0.003_130_8 {
+            value * 12.92
+        } else {
+            1.055 * value.powf(1.0 / 2.4) - 0.055
+        };
         (srgb * 255.0).round() as u8
     };
     let data = texels
         .iter()
-        .flat_map(|[r, g, b, a]| [encode(*r), encode(*g), encode(*b), (a.clamp(0.0, 1.0) * 255.0).round() as u8])
+        .flat_map(|[r, g, b, a]| {
+            [
+                encode(*r),
+                encode(*g),
+                encode(*b),
+                (a.clamp(0.0, 1.0) * 255.0).round() as u8,
+            ]
+        })
         .collect();
     Image::new(
-        Extent3d { width: size as u32, height: size as u32, depth_or_array_layers: 1 },
+        Extent3d {
+            width: size as u32,
+            height: size as u32,
+            depth_or_array_layers: 1,
+        },
         TextureDimension::D2,
         data,
         TextureFormat::Rgba8UnormSrgb,
@@ -269,7 +299,12 @@ impl Modifier for SixWaySmokeModifier {
     }
 
     fn attributes(&self) -> Cow<'_, [Attribute]> {
-        Cow::Borrowed(&[Attribute::POSITION, Attribute::SIZE, Attribute::AGE, Attribute::LIFETIME])
+        Cow::Borrowed(&[
+            Attribute::POSITION,
+            Attribute::SIZE,
+            Attribute::AGE,
+            Attribute::LIFETIME,
+        ])
     }
 
     fn boxed_clone(&self) -> BoxedModifier {
@@ -277,12 +312,18 @@ impl Modifier for SixWaySmokeModifier {
     }
 
     fn apply(&self, _: &mut Module, _: &mut ShaderWriter) -> Result<(), ExprError> {
-        Err(ExprError::TypeError("SixWaySmokeModifier only renders".to_string()))
+        Err(ExprError::TypeError(
+            "SixWaySmokeModifier only renders".to_string(),
+        ))
     }
 }
 
 impl RenderModifier for SixWaySmokeModifier {
-    fn apply_render(&self, module: &mut Module, context: &mut RenderContext) -> Result<(), ExprError> {
+    fn apply_render(
+        &self,
+        module: &mut Module,
+        context: &mut RenderContext,
+    ) -> Result<(), ExprError> {
         context.set_needs_uv();
         context.set_needs_particle_fragment();
         let rotation = context.eval(module, self.rotation)?;

@@ -23,8 +23,8 @@ use firewheel::{
     diff::{Diff, Patch},
     event::ProcEvents,
     node::{
-        AudioNode, AudioNodeInfo, AudioNodeProcessor, ConstructProcessorContext, EmptyConfig, NodeError, ProcBuffers, ProcExtra, ProcInfo,
-        ProcessStatus,
+        AudioNode, AudioNodeInfo, AudioNodeProcessor, ConstructProcessorContext, EmptyConfig,
+        NodeError, ProcBuffers, ProcExtra, ProcInfo, ProcessStatus,
     },
 };
 
@@ -40,11 +40,21 @@ impl AudioNode for ThrusterNode {
     fn info(&self, _config: &Self::Configuration) -> Result<AudioNodeInfo, NodeError> {
         Ok(AudioNodeInfo::new()
             .debug_name("thruster")
-            .channel_config(ChannelConfig { num_inputs: ChannelCount::ZERO, num_outputs: ChannelCount::STEREO }))
+            .channel_config(ChannelConfig {
+                num_inputs: ChannelCount::ZERO,
+                num_outputs: ChannelCount::STEREO,
+            }))
     }
 
-    fn construct_processor(&self, _config: &Self::Configuration, context: ConstructProcessorContext) -> Result<impl AudioNodeProcessor, NodeError> {
-        Ok(ThrusterProcessor { params: *self, thruster: Thruster::new(context.stream_info.sample_rate.get() as f32) })
+    fn construct_processor(
+        &self,
+        _config: &Self::Configuration,
+        context: ConstructProcessorContext,
+    ) -> Result<impl AudioNodeProcessor, NodeError> {
+        Ok(ThrusterProcessor {
+            params: *self,
+            thruster: Thruster::new(context.stream_info.sample_rate.get() as f32),
+        })
     }
 }
 
@@ -60,7 +70,12 @@ impl AudioNodeProcessor for ThrusterProcessor {
         }
     }
 
-    fn process(&mut self, info: &ProcInfo, ProcBuffers { outputs, .. }: ProcBuffers, _extra: &mut ProcExtra) -> ProcessStatus {
+    fn process(
+        &mut self,
+        info: &ProcInfo,
+        ProcBuffers { outputs, .. }: ProcBuffers,
+        _extra: &mut ProcExtra,
+    ) -> ProcessStatus {
         let target = self.params.thrust.clamp(0.0, 1.0);
         if target == 0.0 && self.thruster.is_silent() {
             return ProcessStatus::ClearAllOutputs;
@@ -146,7 +161,12 @@ impl Tuning {
             ),
             // Loudest around a third of the way up, still there at full burn.
             hiss_gain: HISS_LEVEL * thrust.powf(0.6) * (1.0 - 0.85 * thrust),
-            swoosh_lowpass: SvfCoefficients::new(SvfMode::Low, exponential(thrust, SWOOSH_CUTOFF), SWOOSH_Q, rate),
+            swoosh_lowpass: SvfCoefficients::new(
+                SvfMode::Low,
+                exponential(thrust, SWOOSH_CUTOFF),
+                SWOOSH_Q,
+                rate,
+            ),
             // Comes in late: hardly any at a touch of thrust.
             swoosh_gain: thrust.powf(1.7),
             comb_pitch: linear(thrust, COMB_PITCH),
@@ -169,7 +189,10 @@ struct Ear {
 
 impl Thruster {
     fn new(rate: f32) -> Self {
-        let seeds = [[0xe161_7e01, 0x9b1c_0a01, 0x3e5d_0b02], [0x5e7e_0e02, 0x71f2_0c03, 0x0d4a_0d04]];
+        let seeds = [
+            [0xe161_7e01, 0x9b1c_0a01, 0x3e5d_0b02],
+            [0x5e7e_0e02, 0x71f2_0c03, 0x0d4a_0d04],
+        ];
         let ears = std::array::from_fn(|ear| {
             let [white, pink, brown] = seeds[ear];
             Ear {
@@ -205,16 +228,30 @@ impl Thruster {
         let thrust = self.thrust.step(target, 1.0 / self.rate);
         let tuning = match self.tuned {
             Some((tuned, tuning)) if tuned == thrust => tuning,
-            _ => self.tuned.insert((thrust, Tuning::new(thrust, self.rate))).1,
+            _ => {
+                self.tuned
+                    .insert((thrust, Tuning::new(thrust, self.rate)))
+                    .1
+            }
         };
 
-        let rumble = RUMBLE_LEVEL * self.rumble.tick(&self.rumble_lowpass, self.rumble_noise.next());
+        let rumble = RUMBLE_LEVEL
+            * self
+                .rumble
+                .tick(&self.rumble_lowpass, self.rumble_noise.next());
 
         let mut hiss = [0.0; 2];
         let mut swoosh = [0.0; 2];
-        for (ear, (hiss, swoosh)) in self.ears.iter_mut().zip(hiss.iter_mut().zip(swoosh.iter_mut())) {
+        for (ear, (hiss, swoosh)) in self
+            .ears
+            .iter_mut()
+            .zip(hiss.iter_mut().zip(swoosh.iter_mut()))
+        {
             let gas = ear.white.next();
-            *hiss = ear.hiss_highpass.tick(&self.hiss_highpass, ear.hiss_band.tick(&tuning.hiss_band, gas));
+            *hiss = ear.hiss_highpass.tick(
+                &self.hiss_highpass,
+                ear.hiss_band.tick(&tuning.hiss_band, gas),
+            );
 
             let body = ear.pink.next() + ear.brown.next();
             let lowpassed = ear.swoosh_lowpass.tick(&tuning.swoosh_lowpass, body);
@@ -229,7 +266,11 @@ impl Thruster {
         let hiss = [middle + side, middle - side];
 
         let mut output = [0.0; 2];
-        for (ear, (output, (hiss, swoosh))) in self.ears.iter_mut().zip(output.iter_mut().zip(hiss.into_iter().zip(swoosh))) {
+        for (ear, (output, (hiss, swoosh))) in self
+            .ears
+            .iter_mut()
+            .zip(output.iter_mut().zip(hiss.into_iter().zip(swoosh)))
+        {
             let mixed = tuning.hiss_gain * hiss + tuning.swoosh_gain * swoosh;
             let highpassed = ear.output_highpass.tick(&self.output_highpass, mixed);
             *output = OUTPUT_CEILING * (highpassed / OUTPUT_CEILING).tanh();
@@ -256,14 +297,24 @@ const BEND: f32 = LN_10 * 3.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Glide {
     Still(f32),
-    Moving { from: f32, to: f32, elapsed: f32, time: f32 },
+    Moving {
+        from: f32,
+        to: f32,
+        elapsed: f32,
+        time: f32,
+    },
 }
 
 impl Glide {
     fn value(self) -> f32 {
         match self {
             Glide::Still(value) => value,
-            Glide::Moving { from, to, elapsed, time } => from + (to - from) * ((-BEND * elapsed / time).exp_m1() / (-BEND).exp_m1()),
+            Glide::Moving {
+                from,
+                to,
+                elapsed,
+                time,
+            } => from + (to - from) * ((-BEND * elapsed / time).exp_m1() / (-BEND).exp_m1()),
         }
     }
 
@@ -280,10 +331,18 @@ impl Glide {
             *self = if target == from {
                 Glide::Still(target)
             } else {
-                Glide::Moving { from, to: target, elapsed: 0.0, time: if target > from { RISE } else { FALL } }
+                Glide::Moving {
+                    from,
+                    to: target,
+                    elapsed: 0.0,
+                    time: if target > from { RISE } else { FALL },
+                }
             };
         }
-        if let Glide::Moving { to, elapsed, time, .. } = self {
+        if let Glide::Moving {
+            to, elapsed, time, ..
+        } = self
+        {
             *elapsed += seconds;
             if *elapsed >= *time {
                 *self = Glide::Still(*to);
@@ -301,7 +360,10 @@ struct Lfo {
 
 impl Lfo {
     fn new((hertz, phase): (f32, f32), rate: f32) -> Self {
-        Self { step: hertz / rate, phase }
+        Self {
+            step: hertz / rate,
+            phase,
+        }
     }
 
     fn next(&mut self) -> f32 {
@@ -324,7 +386,11 @@ struct Comb {
 
 impl Comb {
     fn new(rate: f32) -> Self {
-        Self { rate, line: vec![0.0; (rate / COMB_LOWEST) as usize + 2], write: 0 }
+        Self {
+            rate,
+            line: vec![0.0; (rate / COMB_LOWEST) as usize + 2],
+            write: 0,
+        }
     }
 
     fn tick(&mut self, input: f32, pitch: f32) -> f32 {
@@ -362,7 +428,10 @@ struct PinkNoise {
 
 impl PinkNoise {
     fn new(seed: u32) -> Self {
-        Self { white: WhiteNoise(seed), poles: [0.0; 7] }
+        Self {
+            white: WhiteNoise(seed),
+            poles: [0.0; 7],
+        }
     }
 
     fn next(&mut self) -> f32 {
@@ -392,7 +461,12 @@ struct BrownNoise {
 impl BrownNoise {
     fn new(seed: u32, rate: f32) -> Self {
         let leak = (-TAU * 10.0 / rate).exp();
-        Self { white: WhiteNoise(seed), state: 0.0, leak, feed: 0.25 * (3.0 * (1.0 - leak * leak)).sqrt() }
+        Self {
+            white: WhiteNoise(seed),
+            state: 0.0,
+            leak,
+            feed: 0.25 * (3.0 * (1.0 - leak * leak)).sqrt(),
+        }
     }
 
     fn next(&mut self) -> f32 {
@@ -437,7 +511,12 @@ impl SvfCoefficients {
             SvfMode::High => [1.0, -k, -1.0],
             SvfMode::Band => [0.0, k, 0.0],
         };
-        Self { a1, a2, a3: g * a2, mix }
+        Self {
+            a1,
+            a2,
+            a3: g * a2,
+            mix,
+        }
     }
 }
 
@@ -465,20 +544,34 @@ mod tests {
         for _ in 0..(RATE * 0.5) as usize {
             thruster.next(thrust);
         }
-        (0..(RATE * seconds) as usize).map(|_| thruster.next(thrust)).collect()
+        (0..(RATE * seconds) as usize)
+            .map(|_| thruster.next(thrust))
+            .collect()
     }
 
     fn rms(samples: impl Iterator<Item = f32>) -> f32 {
-        let (sum, count) = samples.fold((0.0, 0), |(sum, count), sample| (sum + sample * sample, count + 1));
+        let (sum, count) = samples.fold((0.0, 0), |(sum, count), sample| {
+            (sum + sample * sample, count + 1)
+        });
         (sum / count as f32).sqrt()
     }
 
     #[test]
     fn louder_with_more_thrust_and_never_clipping() {
-        let levels: Vec<f32> = [0.1, 0.5, 1.0].map(|thrust| rms(render(thrust, 1.0).into_iter().map(|[left, _]| left))).into();
-        assert!(levels.windows(2).all(|pair| pair[0] < pair[1]), "{levels:?}");
+        let levels: Vec<f32> = [0.1, 0.5, 1.0]
+            .map(|thrust| rms(render(thrust, 1.0).into_iter().map(|[left, _]| left)))
+            .into();
+        assert!(
+            levels.windows(2).all(|pair| pair[0] < pair[1]),
+            "{levels:?}"
+        );
         assert!(levels[2] > 0.1 && levels[2] < 0.5, "{levels:?}");
-        assert!(render(1.0, 1.0).iter().flatten().all(|sample| sample.is_finite() && sample.abs() < 1.0));
+        assert!(
+            render(1.0, 1.0)
+                .iter()
+                .flatten()
+                .all(|sample| sample.is_finite() && sample.abs() < 1.0)
+        );
     }
 
     #[test]
@@ -486,7 +579,10 @@ mod tests {
         let frames = render(1.0, 1.0);
         let difference = rms(frames.iter().map(|[left, right]| left - right));
         let level = rms(frames.iter().map(|[left, _]| *left));
-        assert!(difference > 0.5 * level, "difference {difference} vs level {level}");
+        assert!(
+            difference > 0.5 * level,
+            "difference {difference} vs level {level}"
+        );
     }
 
     #[test]
@@ -505,7 +601,10 @@ mod tests {
     fn glides_up_in_the_rise_time() {
         let mut glide = Glide::Still(0.0);
         let step = 1.0 / RATE;
-        let early = (0..(RATE * RISE * 0.1) as usize).map(|_| glide.step(1.0, step)).last().unwrap();
+        let early = (0..(RATE * RISE * 0.1) as usize)
+            .map(|_| glide.step(1.0, step))
+            .last()
+            .unwrap();
         assert!(early > 0.4 && early < 0.6, "{early}");
         for _ in 0..(RATE * RISE) as usize {
             glide.step(1.0, step);

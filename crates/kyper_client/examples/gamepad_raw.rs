@@ -24,7 +24,9 @@ fn main() {
             pad.product_id(),
         );
     }
-    println!("Move each stick fully, then press every button once (A B X Y, L R, ZL ZR, +, -, stick clicks, D-pad)...");
+    println!(
+        "Move each stick fully, then press every button once (A B X Y, L R, ZL ZR, +, -, stick clicks, D-pad)..."
+    );
 
     let mut last_axis: std::collections::HashMap<String, f32> = Default::default();
     let end = Instant::now() + Duration::from_secs(45);

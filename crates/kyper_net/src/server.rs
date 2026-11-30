@@ -4,15 +4,15 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use bevy::prelude::*;
-use kyper_sim::transport::{Transport, WarpOut};
 use kyper_sim::prelude::*;
+use kyper_sim::transport::{Transport, WarpOut};
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 
-use crate::protocol::PlayerId;
-use crate::shots;
 use crate::iroh::{IrohHost, IrohNetwork, IrohTransportPlugin};
+use crate::protocol::PlayerId;
 use crate::shared::{self, NetSharedPlugin, ServerTransport};
+use crate::shots;
 
 /// Runs the app as the server, which starts at `Startup`. Includes lightyear's
 /// `ServerPlugins` and the sim (`NetSharedPlugin`).
@@ -26,10 +26,14 @@ impl Plugin for NetServerPlugin {
         app.add_plugins(ServerPlugins {
             tick_duration: shared::tick_duration(),
         })
-        .add_plugins(NetSharedPlugin { role: SimRole::Server })
+        .add_plugins(NetSharedPlugin {
+            role: SimRole::Server,
+        })
         // Replication send rate.
         .insert_resource(ReplicationMetadata::new(Duration::from_millis(50)))
-        .add_systems(Startup, move |commands: Commands| start_server(commands, transport))
+        .add_systems(Startup, move |commands: Commands| {
+            start_server(commands, transport)
+        })
         .add_observer(on_new_link)
         .add_observer(on_client_connected)
         .add_observer(on_client_disconnected)
@@ -50,7 +54,9 @@ impl Plugin for NetServerPlugin {
         .add_observer(replicate_projectile_hit);
         // After the lightyear plugins, which add the link plugins it builds on.
         if let ServerTransport::Iroh = transport {
-            app.add_plugins(IrohTransportPlugin { network: IrohNetwork::Internet });
+            app.add_plugins(IrohTransportPlugin {
+                network: IrohNetwork::Internet,
+            });
         }
     }
 }
@@ -73,7 +79,9 @@ fn start_server(mut commands: Commands, transport: ServerTransport) {
                 ))
                 .id()
         }
-        ServerTransport::Iroh => commands.spawn((Name::new("Server"), RawServer, IrohHost)).id(),
+        ServerTransport::Iroh => commands
+            .spawn((Name::new("Server"), RawServer, IrohHost))
+            .id(),
     };
     commands.trigger(Start { entity: server });
 }
@@ -116,7 +124,10 @@ fn on_client_connected(
     info!("client {:?} connected, ship {ship}", remote.0);
 }
 
-fn on_client_disconnected(trigger: On<Remove<Connected>>, clients: Query<&RemoteId, With<ClientOf>>) {
+fn on_client_disconnected(
+    trigger: On<Remove<Connected>>,
+    clients: Query<&RemoteId, With<ClientOf>>,
+) {
     if let Ok(remote) = clients.get(trigger.entity) {
         info!("client {:?} disconnected", remote.0);
     }
@@ -132,15 +143,21 @@ fn replicate_predicted<C: Component>(trigger: On<Add<C>>, mut commands: Commands
 
 /// Explosions are applied by the server; clients only show them.
 fn replicate_explosion(trigger: On<Add<Explosion>>, mut commands: Commands) {
-    commands.entity(trigger.entity).insert(Replicate::to_clients(NetworkTarget::All));
+    commands
+        .entity(trigger.entity)
+        .insert(Replicate::to_clients(NetworkTarget::All));
 }
 
 /// Transports warp out on the server; clients only show the flash.
 fn replicate_warp_out(trigger: On<Add<WarpOut>>, mut commands: Commands) {
-    commands.entity(trigger.entity).insert(Replicate::to_clients(NetworkTarget::All));
+    commands
+        .entity(trigger.entity)
+        .insert(Replicate::to_clients(NetworkTarget::All));
 }
 
 /// Shots land on the server; clients only show the hit.
 fn replicate_projectile_hit(trigger: On<Add<ProjectileHit>>, mut commands: Commands) {
-    commands.entity(trigger.entity).insert(Replicate::to_clients(NetworkTarget::All));
+    commands
+        .entity(trigger.entity)
+        .insert(Replicate::to_clients(NetworkTarget::All));
 }

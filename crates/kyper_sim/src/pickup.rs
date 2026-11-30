@@ -120,7 +120,9 @@ pub(crate) fn plugin(app: &mut App) {
                 drop_loot_of_destroyed_ships
                     .in_set(SimSet::Destruction)
                     .after(crate::transport::shoot_down_transports),
-                collect_pickups.in_set(SimSet::Gameplay).after(crate::canister::extract),
+                collect_pickups
+                    .in_set(SimSet::Gameplay)
+                    .after(crate::canister::extract),
             )
                 .run_if(is_authoritative),
         )
@@ -196,23 +198,48 @@ pub(crate) fn drop_loot_of_destroyed_ships(
     config: Res<PickupConfig>,
     crystal_config: Res<CrystalConfig>,
     mut destroyed: MessageReader<Destroyed>,
-    mut ships: Query<(&mut Cargo, &mut Inventory, &mut Weapons, &Position, &LinearVelocity), With<Ship>>,
+    mut ships: Query<
+        (
+            &mut Cargo,
+            &mut Inventory,
+            &mut Weapons,
+            &Position,
+            &LinearVelocity,
+        ),
+        With<Ship>,
+    >,
 ) {
     for event in destroyed.read() {
-        let Ok((mut cargo, mut inventory, mut weapons, position, velocity)) = ships.get_mut(event.entity) else {
+        let Ok((mut cargo, mut inventory, mut weapons, position, velocity)) =
+            ships.get_mut(event.entity)
+        else {
             continue;
         };
-        spawn_crystal_pickups(&mut commands, &mut rng, &config, &crystal_config, Spill {
-            units: cargo.units,
-            origin: position.0,
-            velocity: velocity.0,
-            direction: Vec2::ZERO,
-        });
+        spawn_crystal_pickups(
+            &mut commands,
+            &mut rng,
+            &config,
+            &crystal_config,
+            Spill {
+                units: cargo.units,
+                origin: position.0,
+                velocity: velocity.0,
+                direction: Vec2::ZERO,
+            },
+        );
         cargo.units = 0;
         let items = inventory.take_all().into_iter().map(Thing::Item);
         let found = weapons.take_found().into_iter().map(Thing::Weapon);
         for thing in items.chain(found) {
-            spawn_thing_pickup(&mut commands, &mut rng, &config, thing, position.0, velocity.0, Vec2::ZERO);
+            spawn_thing_pickup(
+                &mut commands,
+                &mut rng,
+                &config,
+                thing,
+                position.0,
+                velocity.0,
+                Vec2::ZERO,
+            );
         }
     }
 }
@@ -252,7 +279,9 @@ pub(crate) fn pull_crystals(
             continue;
         };
         let closeness = (1.0 - distance / config.pull_radius).clamp(0.0, 1.0);
-        let speed = config.pull_speed_edge.lerp(config.pull_speed_close, closeness);
+        let speed = config
+            .pull_speed_edge
+            .lerp(config.pull_speed_close, closeness);
         let wanted = ship_velocity + (ship_position - here).normalize_or_zero() * speed;
         let change = wanted - forces.linear_velocity();
         // Close the gap within about a tenth of a second, as hard as the pull allows.
@@ -267,12 +296,19 @@ pub(crate) fn collect_pickups(
     mut commands: Commands,
     config: Res<PickupConfig>,
     item_config: Res<ItemConfig>,
-    mut ships: Query<(&mut Cargo, &mut Inventory, &mut Weapons, &Position), (With<Ship>, Without<ShipInactive>)>,
+    mut ships: Query<
+        (&mut Cargo, &mut Inventory, &mut Weapons, &Position),
+        (With<Ship>, Without<ShipInactive>),
+    >,
     mut pickups: Query<(Entity, &mut Pickup, &Position)>,
 ) {
     for (entity, mut pickup, position) in &mut pickups {
         for (mut cargo, mut inventory, mut weapons, ship_position) in &mut ships {
-            let hold = Hold { cargo: &cargo, inventory: &inventory, weapons: &weapons };
+            let hold = Hold {
+                cargo: &cargo,
+                inventory: &inventory,
+                weapons: &weapons,
+            };
             if !pickup.fits(hold, &item_config)
                 || position.distance(ship_position.0) > config.collect_radius
             {

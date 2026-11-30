@@ -24,7 +24,8 @@ const REMEMBER_TICKS: u64 = 2 * TICK_HZ as u64;
 struct FiredShots(HashSet<(Entity, u64)>);
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<FiredShots>().add_observer(fire_new_shot);
+    app.init_resource::<FiredShots>()
+        .add_observer(fire_new_shot);
 }
 
 fn fire_new_shot(
@@ -34,9 +35,13 @@ fn fire_new_shot(
     mut fired: ResMut<FiredShots>,
     mut commands: Commands,
 ) {
-    let Ok(projectile) = projectiles.get(add.entity) else { return };
+    let Ok(projectile) = projectiles.get(add.entity) else {
+        return;
+    };
     // Both ways: the tick starts over with each match.
-    fired.0.retain(|(_, fired_tick)| fired_tick.abs_diff(tick.0) <= REMEMBER_TICKS);
+    fired
+        .0
+        .retain(|(_, fired_tick)| fired_tick.abs_diff(tick.0) <= REMEMBER_TICKS);
     if fired.0.insert((projectile.shooter, projectile.fired_tick)) {
         commands.trigger(ShotFired { entity: add.entity });
     }
@@ -52,7 +57,10 @@ mod tests {
             fired_tick,
             expires_tick: fired_tick + 64,
             kind: ProjectileKind::Bolt,
-            payload: Payload::Impact { damage: 1.0, impulse: 0.0 },
+            payload: Payload::Impact {
+                damage: 1.0,
+                impulse: 0.0,
+            },
         }
     }
 
@@ -62,7 +70,9 @@ mod tests {
     #[test]
     fn a_shot_spawned_again_fires_once() {
         let mut app = App::new();
-        app.init_resource::<SimTick>().init_resource::<Fired>().add_plugins(plugin);
+        app.init_resource::<SimTick>()
+            .init_resource::<Fired>()
+            .add_plugins(plugin);
         app.add_observer(|_: On<ShotFired>, mut fired: ResMut<Fired>| fired.0 += 1);
         let shooter = app.world_mut().spawn_empty().id();
         let other = app.world_mut().spawn_empty().id();
@@ -75,6 +85,10 @@ mod tests {
 
         app.world_mut().spawn(shot(shooter, 11));
         app.world_mut().spawn(shot(other, 10));
-        assert_eq!(app.world().resource::<Fired>().0, 3, "other ticks and shooters are other shots");
+        assert_eq!(
+            app.world().resource::<Fired>().0,
+            3,
+            "other ticks and shooters are other shots"
+        );
     }
 }

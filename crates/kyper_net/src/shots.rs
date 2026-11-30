@@ -30,8 +30,14 @@ fn shot_hash(fired_tick: u64, shooter_on_server: Entity) -> u64 {
 }
 
 /// Server: shots are predicted everywhere and matched with the clients' pre-spawned copies.
-pub(crate) fn replicate_shot(trigger: On<Add<Projectile>>, shots: Query<&Projectile>, mut commands: Commands) {
-    let Ok(shot) = shots.get(trigger.entity) else { return };
+pub(crate) fn replicate_shot(
+    trigger: On<Add<Projectile>>,
+    shots: Query<&Projectile>,
+    mut commands: Commands,
+) {
+    let Ok(shot) = shots.get(trigger.entity) else {
+        return;
+    };
     commands.entity(trigger.entity).insert((
         Replicate::to_clients(NetworkTarget::All),
         PredictionTarget::to_clients(NetworkTarget::All),
@@ -40,16 +46,18 @@ pub(crate) fn replicate_shot(trigger: On<Add<Projectile>>, shots: Query<&Project
 }
 
 pub(crate) fn client_plugin(app: &mut App) {
-    app.add_observer(prespawn_shot).add_observer(end_shot).add_systems(
-        PreUpdate,
-        (
-            keep_matched_shots.before(RollbackSystems::Check),
-            rewind_shots
-                .after(RollbackSystems::RemoveDisable)
-                .before(RollbackSystems::Prepare),
-            drop_unfired_shots.after(PredictionSystems::Rollback),
-        ),
-    );
+    app.add_observer(prespawn_shot)
+        .add_observer(end_shot)
+        .add_systems(
+            PreUpdate,
+            (
+                keep_matched_shots.before(RollbackSystems::Check),
+                rewind_shots
+                    .after(RollbackSystems::RemoveDisable)
+                    .before(RollbackSystems::Prepare),
+                drop_unfired_shots.after(PredictionSystems::Rollback),
+            ),
+        );
 }
 
 /// Why a client hides a shot (with lightyear's `PredictionDisable`) instead of despawning it.
@@ -68,11 +76,16 @@ enum HiddenShot {
 }
 
 fn hide(commands: &mut Commands, shot: Entity, hidden: HiddenShot) {
-    commands.entity(shot).insert((hidden, RigidBodyDisabled)).prediction_despawn();
+    commands
+        .entity(shot)
+        .insert((hidden, RigidBodyDisabled))
+        .prediction_despawn();
 }
 
 fn unhide(commands: &mut Commands, shot: Entity) {
-    commands.entity(shot).remove::<(HiddenShot, RigidBodyDisabled, PredictionDisable)>();
+    commands
+        .entity(shot)
+        .remove::<(HiddenShot, RigidBodyDisabled, PredictionDisable)>();
 }
 
 /// A shot the sim fired here is pre-spawned. If the server's copy is already here, the new one
@@ -88,27 +101,34 @@ fn prespawn_shot(
     entity_map: Option<Res<ServerEntityMap>>,
     mut commands: Commands,
 ) {
-    let Ok((entity, shot, remote, _)) = shots.get(trigger.entity) else { return };
+    let Ok((entity, shot, remote, _)) = shots.get(trigger.entity) else {
+        return;
+    };
     let Some(entity_map) = entity_map.filter(|_| !remote) else {
         commands.entity(entity).insert(RigidBody::Kinematic);
         return;
     };
     let server_copy = shots.iter().find(|(other, other_shot, ..)| {
-        *other != entity && other_shot.shooter == shot.shooter && other_shot.fired_tick == shot.fired_tick
+        *other != entity
+            && other_shot.shooter == shot.shooter
+            && other_shot.fired_tick == shot.fired_tick
     });
     match (server_copy, entity_map.to_server().get(&shot.shooter)) {
         (Some((copy, _, _, Some(HiddenShot::AwaitingRefire))), _) => {
             if let Ok((position, rotation, velocity)) = bodies.get(entity) {
-                commands.entity(copy).insert((*position, *rotation, *velocity));
+                commands
+                    .entity(copy)
+                    .insert((*position, *rotation, *velocity));
             }
             unhide(&mut commands, copy);
             commands.entity(entity).despawn();
         }
         (Some(_), _) => commands.entity(entity).despawn(),
         (None, Some(&shooter_on_server)) => {
-            commands
-                .entity(entity)
-                .insert(PreSpawned::new(shot_hash(shot.fired_tick, shooter_on_server)));
+            commands.entity(entity).insert(PreSpawned::new(shot_hash(
+                shot.fired_tick,
+                shooter_on_server,
+            )));
         }
         // A shooter the server doesn't know can't have a server copy to match.
         (None, None) => commands.entity(entity).despawn(),
@@ -116,7 +136,13 @@ fn prespawn_shot(
 }
 
 fn end_shot(ended: On<ShotEnded>, timeline: Res<LocalTimeline>, mut commands: Commands) {
-    hide(&mut commands, ended.entity, HiddenShot::Ended { at: timeline.tick() });
+    hide(
+        &mut commands,
+        ended.entity,
+        HiddenShot::Ended {
+            at: timeline.tick(),
+        },
+    );
 }
 
 /// Lightyear despawns a matched pre-spawned entity when a rollback rewinds to before its spawn,
@@ -139,7 +165,9 @@ fn rewind_shots(
     shots: Query<(Entity, &Projectile, Has<Remote>, Option<&HiddenShot>), Allow<PredictionDisable>>,
     mut commands: Commands,
 ) {
-    let Some(start) = prediction.get_rollback_start_tick() else { return };
+    let Some(start) = prediction.get_rollback_start_tick() else {
+        return;
+    };
     for (entity, shot, remote, hidden) in &shots {
         // The replay runs the ticks after `start`.
         let fired_in_replay = Tick(shot.fired_tick as u32) - start > 0;
@@ -147,7 +175,9 @@ fn rewind_shots(
             (true, true, _) => hide(&mut commands, entity, HiddenShot::AwaitingRefire),
             // Lightyear has despawned it; the replay fires it again.
             (false, true, _) => {}
-            (_, false, Some(HiddenShot::Ended { at })) if *at - start > 0 => unhide(&mut commands, entity),
+            (_, false, Some(HiddenShot::Ended { at })) if *at - start > 0 => {
+                unhide(&mut commands, entity)
+            }
             (_, false, Some(&hidden)) => hide(&mut commands, entity, hidden),
             (_, false, None) => {}
         }
@@ -160,10 +190,15 @@ fn rewind_shots(
 /// rewinds to, which misses those fired before the confirmed tick.
 fn drop_unfired_shots(
     checkpoints: Res<ReplicationCheckpointMap>,
-    shots: Query<(Entity, &Projectile), (With<PreSpawned>, Without<Remote>, Allow<PredictionDisable>)>,
+    shots: Query<
+        (Entity, &Projectile),
+        (With<PreSpawned>, Without<Remote>, Allow<PredictionDisable>),
+    >,
     mut commands: Commands,
 ) {
-    let Some(confirmed) = checkpoints.last_confirmed_tick() else { return };
+    let Some(confirmed) = checkpoints.last_confirmed_tick() else {
+        return;
+    };
     for (entity, shot) in &shots {
         // Ticks wrap; `SimTick` follows lightyear's tick.
         if Tick(shot.fired_tick as u32) - confirmed < 0 {

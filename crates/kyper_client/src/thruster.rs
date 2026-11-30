@@ -9,13 +9,13 @@
 //! Each flame also casts a blue pool of light (`LightPool`) as strong as it burns, so
 //! thrusting lights up the rocks and smoke around a ship.
 
+use avian2d::prelude::Rotation;
 use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
 use kyper_sim::prelude::*;
-use avian2d::prelude::Rotation;
 
 use crate::lighting::{GlowMaterial, LightFieldTextures, LightPool};
 
@@ -72,7 +72,11 @@ pub fn firing(thruster: &Thruster, linear: Vec2, angular: f32, max_lever: f32) -
     let linear_share = push.dot(linear).max(0.0);
     // Torque per unit push, counter-clockwise positive like `angular`.
     let lever = thruster.position.perp_dot(push);
-    let turning_share = if max_lever > 0.0 { (lever * angular / max_lever).max(0.0) } else { 0.0 };
+    let turning_share = if max_lever > 0.0 {
+        (lever * angular / max_lever).max(0.0)
+    } else {
+        0.0
+    };
     (linear_share + turning_share).min(1.0)
 }
 
@@ -111,11 +115,16 @@ fn flame_mesh() -> Mesh {
     ];
     let positions: Vec<[f32; 3]> = outline.iter().map(|v| [v.x, v.y, 0.0]).collect();
     let normals = vec![[0.0, 0.0, 1.0]; positions.len()];
-    let indices = (1..outline.len() as u32 - 1).flat_map(|i| [0, i, i + 1]).collect();
-    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-        .with_inserted_indices(Indices::U32(indices))
+    let indices = (1..outline.len() as u32 - 1)
+        .flat_map(|i| [0, i, i + 1])
+        .collect();
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_indices(Indices::U32(indices))
 }
 
 fn add_flames(
@@ -161,7 +170,13 @@ fn add_flames(
 fn fire_thrusters(
     time: Res<Time>,
     bodies: Query<(&Thrusters, &Propulsion, &Rotation, Has<ShipInactive>)>,
-    mut flames: Query<(&mut Flame, &ChildOf, &mut Transform, &mut Visibility, &mut LightPool)>,
+    mut flames: Query<(
+        &mut Flame,
+        &ChildOf,
+        &mut Transform,
+        &mut Visibility,
+        &mut LightPool,
+    )>,
 ) {
     let delta = time.delta_secs();
     let now = time.elapsed_secs();
@@ -174,9 +189,18 @@ fn fire_thrusters(
             0.0
         } else {
             let linear = rotation.inverse() * propulsion.linear;
-            firing(thruster, linear, propulsion.angular, max_lever(thrusters.layout))
+            firing(
+                thruster,
+                linear,
+                propulsion.angular,
+                max_lever(thrusters.layout),
+            )
         };
-        let rate = if target > flame.level { IGNITE_RATE } else { FADE_RATE };
+        let rate = if target > flame.level {
+            IGNITE_RATE
+        } else {
+            FADE_RATE
+        };
         flame.level += (target - flame.level) * (1.0 - (-rate * delta).exp());
 
         if flame.level < MIN_LEVEL {
@@ -187,7 +211,8 @@ fn fire_thrusters(
         visibility.set_if_neq(Visibility::Inherited);
         // Each flame flickers on its own phase.
         let phase = flame.index as f32 * 1.7;
-        let flicker = 1.0 + 0.12 * (now * 47.0 + phase).sin() + 0.08 * (now * 83.0 + phase * 2.3).sin();
+        let flicker =
+            1.0 + 0.12 * (now * 47.0 + phase).sin() + 0.08 * (now * 83.0 + phase * 2.3).sin();
         let length = thruster.size * FLAME_LENGTH * flame.level * flicker;
         let width = thruster.size * FLAME_WIDTH * (0.6 + 0.4 * flame.level);
         transform.scale = Vec3::new(width, length, 1.0);
@@ -201,18 +226,37 @@ mod tests {
 
     const LAYOUT: [Thruster; 4] = [
         // Main engine at the back.
-        Thruster { position: Vec2::new(0.0, -0.6), exhaust: Vec2::NEG_Y, size: 1.0 },
+        Thruster {
+            position: Vec2::new(0.0, -0.6),
+            exhaust: Vec2::NEG_Y,
+            size: 1.0,
+        },
         // Retro at the nose.
-        Thruster { position: Vec2::new(0.0, 0.6), exhaust: Vec2::Y, size: 0.3 },
+        Thruster {
+            position: Vec2::new(0.0, 0.6),
+            exhaust: Vec2::Y,
+            size: 0.3,
+        },
         // Left side at the back, exhaust to the left: pushes right, turns counter-clockwise.
-        Thruster { position: Vec2::new(-0.6, -0.6), exhaust: Vec2::NEG_X, size: 0.3 },
+        Thruster {
+            position: Vec2::new(-0.6, -0.6),
+            exhaust: Vec2::NEG_X,
+            size: 0.3,
+        },
         // Left side at the front: pushes right, turns clockwise.
-        Thruster { position: Vec2::new(-0.3, 0.4), exhaust: Vec2::NEG_X, size: 0.3 },
+        Thruster {
+            position: Vec2::new(-0.3, 0.4),
+            exhaust: Vec2::NEG_X,
+            size: 0.3,
+        },
     ];
 
     fn levels(linear: Vec2, angular: f32) -> Vec<f32> {
         let lever = max_lever(&LAYOUT);
-        LAYOUT.iter().map(|thruster| firing(thruster, linear, angular, lever)).collect()
+        LAYOUT
+            .iter()
+            .map(|thruster| firing(thruster, linear, angular, lever))
+            .collect()
     }
 
     #[test]
@@ -239,6 +283,10 @@ mod tests {
 
         let clockwise = levels(Vec2::ZERO, -1.0);
         assert_eq!(clockwise[2], 0.0);
-        assert!(clockwise[3] > 0.5 && clockwise[3] < 1.0, "shorter lever fires less: {}", clockwise[3]);
+        assert!(
+            clockwise[3] > 0.5 && clockwise[3] < 1.0,
+            "shorter lever fires less: {}",
+            clockwise[3]
+        );
     }
 }

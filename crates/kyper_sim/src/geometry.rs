@@ -24,7 +24,9 @@ pub fn convex_hull(points: &[Vec2]) -> Vec<Vec2> {
             Box::new(pts.iter().rev())
         };
         for &p in iter {
-            while hull.len() >= start + 2 && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0 {
+            while hull.len() >= start + 2
+                && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0
+            {
                 hull.pop();
             }
             hull.push(p);
@@ -37,7 +39,10 @@ pub fn convex_hull(points: &[Vec2]) -> Vec<Vec2> {
 /// Signed area of a polygon (positive for counter-clockwise).
 pub fn polygon_area(poly: &[Vec2]) -> f32 {
     let n = poly.len();
-    (0..n).map(|i| poly[i].perp_dot(poly[(i + 1) % n])).sum::<f32>() * 0.5
+    (0..n)
+        .map(|i| poly[i].perp_dot(poly[(i + 1) % n]))
+        .sum::<f32>()
+        * 0.5
 }
 
 /// Area-weighted centroid of a simple polygon.
@@ -93,7 +98,9 @@ pub fn polygon_width(poly: &[Vec2]) -> f32 {
         .filter_map(|i| {
             let (a, b) = (poly[i], poly[(i + 1) % n]);
             let normal = (b - a).perp().try_normalize()?;
-            poly.iter().map(|&p| (p - a).dot(normal).abs()).reduce(f32::max)
+            poly.iter()
+                .map(|&p| (p - a).dot(normal).abs())
+                .reduce(f32::max)
         })
         .reduce(f32::min)
         .unwrap_or(0.0)
@@ -110,7 +117,8 @@ pub fn nearest_surface(poly: &[Vec2], point: Vec2) -> Option<(Vec2, Vec2)> {
     let (edge, along) = (0..n)
         .map(|i| {
             let (a, b) = (poly[i], poly[(i + 1) % n]);
-            let along = ((point - a).dot(b - a) / (b - a).length_squared().max(1e-12)).clamp(0.0, 1.0);
+            let along =
+                ((point - a).dot(b - a) / (b - a).length_squared().max(1e-12)).clamp(0.0, 1.0);
             (i, along, (a + (b - a) * along).distance_squared(point))
         })
         .min_by(|x, y| x.2.total_cmp(&y.2))
@@ -129,7 +137,10 @@ pub fn nearest_surface(poly: &[Vec2], point: Vec2) -> Option<(Vec2, Vec2)> {
 /// Whether a polygon is convex and counter-clockwise (no reflex corners).
 pub fn is_convex(poly: &[Vec2]) -> bool {
     let n = poly.len();
-    n >= 3 && (0..n).all(|i| (poly[(i + 1) % n] - poly[i]).perp_dot(poly[(i + 2) % n] - poly[(i + 1) % n]) >= -1e-5)
+    n >= 3
+        && (0..n).all(|i| {
+            (poly[(i + 1) % n] - poly[i]).perp_dot(poly[(i + 2) % n] - poly[(i + 1) % n]) >= -1e-5
+        })
 }
 
 #[cfg(test)]
@@ -138,7 +149,12 @@ mod tests {
 
     #[test]
     fn nearest_surface_on_an_edge_and_at_a_corner() {
-        let square = convex_hull(&[Vec2::new(-1.0, -1.0), Vec2::new(1.0, -1.0), Vec2::new(1.0, 1.0), Vec2::new(-1.0, 1.0)]);
+        let square = convex_hull(&[
+            Vec2::new(-1.0, -1.0),
+            Vec2::new(1.0, -1.0),
+            Vec2::new(1.0, 1.0),
+            Vec2::new(-1.0, 1.0),
+        ]);
         let (nearest, normal) = nearest_surface(&square, Vec2::new(0.2, 1.3)).unwrap();
         assert!(nearest.distance(Vec2::new(0.2, 1.0)) < 1e-6);
         assert!(normal.distance(Vec2::Y) < 1e-6);
@@ -174,7 +190,10 @@ mod tests {
         let a = clip_half_plane(&square, p, n);
         let b = clip_half_plane(&square, p, -n);
         let total = polygon_area(&a) + polygon_area(&b);
-        assert!((total - 4.0).abs() < 1e-4, "areas should add up, got {total}");
+        assert!(
+            (total - 4.0).abs() < 1e-4,
+            "areas should add up, got {total}"
+        );
         assert!(polygon_area(&a) > 0.0 && polygon_area(&b) > 0.0);
     }
 
@@ -187,7 +206,10 @@ mod tests {
             Vec2::new(0.0, 0.5),
         ]);
         assert!((polygon_width(&rectangle) - 0.5).abs() < 1e-6);
-        let rotated: Vec<Vec2> = rectangle.iter().map(|&p| Vec2::from_angle(0.7).rotate(p)).collect();
+        let rotated: Vec<Vec2> = rectangle
+            .iter()
+            .map(|&p| Vec2::from_angle(0.7).rotate(p))
+            .collect();
         assert!((polygon_width(&rotated) - 0.5).abs() < 1e-5);
     }
 }

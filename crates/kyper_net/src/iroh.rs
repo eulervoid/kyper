@@ -19,13 +19,13 @@ use std::net::{Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use aeronet_io::connection::{LocalAddr, PeerAddr};
 use aeronet_iroh::IrohRuntime;
 use aeronet_iroh::endpoint::{EndpointClosed, IrohEndpoint};
-use aeronet_iroh::iroh::endpoint::presets;
 use aeronet_iroh::iroh::endpoint::Builder;
+use aeronet_iroh::iroh::endpoint::presets;
 use aeronet_iroh::iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
 use aeronet_iroh::session::{self, SessionRequest, SessionResponse};
-use aeronet_io::connection::{LocalAddr, PeerAddr};
 use bevy::prelude::*;
 use lightyear::prelude::*;
 use lightyear_aeronet::AeronetLinkOf;
@@ -174,12 +174,19 @@ fn open_endpoint(
     if hosts.contains(owner) {
         let builder = network.endpoint_builder().alpns(vec![ALPN.to_vec()]);
         commands
-            .spawn((ChildOf(owner), Name::new("IrohEndpoint"), EndpointOfOwner, InvitePending))
+            .spawn((
+                ChildOf(owner),
+                Name::new("IrohEndpoint"),
+                EndpointOfOwner,
+                InvitePending,
+            ))
             .queue(IrohEndpoint::open(builder));
         commands.entity(owner).insert(Linking);
     } else if let Ok(client) = clients.get(owner) {
         // Accepts no ALPN: a client only dials.
-        let builder = network.endpoint_builder().secret_key(client.secret_key.clone());
+        let builder = network
+            .endpoint_builder()
+            .secret_key(client.secret_key.clone());
         commands
             .spawn((ChildOf(owner), Name::new("IrohEndpoint"), EndpointOfOwner))
             .queue(IrohEndpoint::open(builder));
@@ -225,9 +232,15 @@ fn on_endpoint_closed(
 
 /// Unlinking the host unlinks it right away; its links follow (lightyear unlinks the links of
 /// an unlinked endpoint, closing their sessions).
-fn unlink_host(trigger: On<Unlink>, hosts: Query<(), (With<IrohHost>, Without<Unlinked>)>, mut commands: Commands) {
+fn unlink_host(
+    trigger: On<Unlink>,
+    hosts: Query<(), (With<IrohHost>, Without<Unlinked>)>,
+    mut commands: Commands,
+) {
     if hosts.contains(trigger.entity) {
-        commands.entity(trigger.entity).insert(Unlinked { reason: trigger.reason.clone() });
+        commands.entity(trigger.entity).insert(Unlinked {
+            reason: trigger.reason.clone(),
+        });
     }
 }
 
@@ -272,7 +285,9 @@ fn on_session_request(
             Name::new("IrohLinkOf"),
         ))
         .id();
-    commands.entity(request.session_entity).insert(AeronetLinkOf(link));
+    commands
+        .entity(request.session_entity)
+        .insert(AeronetLinkOf(link));
     info!("peer {} joined", request.peer_id);
     request.respond(SessionResponse::Accepted);
 }
@@ -287,13 +302,18 @@ fn close_endpoints_on_exit(
     if exit.read().last().is_none() {
         return;
     }
-    let endpoints: Vec<Endpoint> = endpoints.iter().map(|endpoint| endpoint.raw().clone()).collect();
+    let endpoints: Vec<Endpoint> = endpoints
+        .iter()
+        .map(|endpoint| endpoint.raw().clone())
+        .collect();
     let close_all = async {
         for endpoint in &endpoints {
             endpoint.close().await;
         }
     };
-    runtime.0.block_on(async { _ = tokio::time::timeout(Duration::from_millis(500), close_all).await });
+    runtime
+        .0
+        .block_on(async { _ = tokio::time::timeout(Duration::from_millis(500), close_all).await });
 }
 
 /// Gives the host its invite code once it has a relay, so peers can dial it by ID alone.
@@ -304,14 +324,18 @@ fn publish_invite(
 ) {
     for (entity, endpoint, child_of) in &endpoints {
         let reachable = match *network {
-            IrohNetwork::Internet | IrohNetwork::RelayOnly => endpoint.addr().relay_urls().next().is_some(),
+            IrohNetwork::Internet | IrohNetwork::RelayOnly => {
+                endpoint.addr().relay_urls().next().is_some()
+            }
             #[cfg(test)]
             IrohNetwork::Local => true,
         };
         if !reachable {
             continue;
         }
-        commands.entity(child_of.parent()).insert(Invite(endpoint.id()));
+        commands
+            .entity(child_of.parent())
+            .insert(Invite(endpoint.id()));
         commands.entity(entity).remove::<InvitePending>();
     }
 }
@@ -328,7 +352,9 @@ mod tests {
     fn app() -> App {
         let mut app = App::new();
         app.add_plugins((
-            IrohTransportPlugin { network: IrohNetwork::Local },
+            IrohTransportPlugin {
+                network: IrohNetwork::Local,
+            },
             lightyear_raw_connection::server::RawConnectionPlugin,
         ));
         app
@@ -337,14 +363,20 @@ mod tests {
     fn update_until(app: &mut App, what: &str, mut done: impl FnMut(&mut World) -> bool) {
         let start = Instant::now();
         while !done(app.world_mut()) {
-            assert!(start.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "timed out waiting for {what}"
+            );
             app.update();
             std::thread::sleep(Duration::from_millis(2));
         }
     }
 
     fn linked_links(world: &mut World) -> Vec<Entity> {
-        world.query_filtered::<Entity, (With<LinkOf>, With<Linked>)>().iter(world).collect()
+        world
+            .query_filtered::<Entity, (With<LinkOf>, With<Linked>)>()
+            .iter(world)
+            .collect()
     }
 
     /// A host and a client in one app, dialing each other directly on this machine; the host is
@@ -353,13 +385,21 @@ mod tests {
     fn linked_pair(app: &mut App) -> (Entity, Entity, Entity) {
         let host = app.world_mut().spawn((IrohHost, RawServer)).id();
         app.world_mut().trigger(LinkStart { entity: host });
-        update_until(app, "the host to open", |world| world.get::<Linked>(host).is_some());
-        update_until(app, "the invite", |world| world.get::<Invite>(host).is_some());
+        update_until(app, "the host to open", |world| {
+            world.get::<Linked>(host).is_some()
+        });
+        update_until(app, "the invite", |world| {
+            world.get::<Invite>(host).is_some()
+        });
         let world = app.world_mut();
         let host_addr = world.query::<&IrohEndpoint>().single(world).unwrap().addr();
 
         let client = world
-            .spawn(IrohClient::bundle(host_addr, SecretKey::generate(), Link::default()))
+            .spawn(IrohClient::bundle(
+                host_addr,
+                SecretKey::generate(),
+                Link::default(),
+            ))
             .id();
         world.trigger(LinkStart { entity: client });
         update_until(app, "the client to link", |world| {
@@ -379,23 +419,52 @@ mod tests {
         let (_, client, link) = linked_pair(&mut app);
         let world = app.world_mut();
         assert_eq!(world.get::<Link>(link).unwrap().mtu(), IROH_MTU);
-        world.get_mut::<Link>(client).unwrap().send.push(Bytes::from_static(b"ping"));
-        update_until(&mut app, "the ping", |world| world.get::<Link>(link).unwrap().recv.len() > 0);
+        world
+            .get_mut::<Link>(client)
+            .unwrap()
+            .send
+            .push(Bytes::from_static(b"ping"));
+        update_until(&mut app, "the ping", |world| {
+            world.get::<Link>(link).unwrap().recv.len() > 0
+        });
         let world = app.world_mut();
-        assert_eq!(&world.get_mut::<Link>(link).unwrap().recv.pop().unwrap()[..], b"ping");
+        assert_eq!(
+            &world.get_mut::<Link>(link).unwrap().recv.pop().unwrap()[..],
+            b"ping"
+        );
 
-        world.get_mut::<Link>(link).unwrap().send.push(Bytes::from(vec![7; IROH_MTU]));
-        update_until(&mut app, "the pong", |world| world.get::<Link>(client).unwrap().recv.len() > 0);
+        world
+            .get_mut::<Link>(link)
+            .unwrap()
+            .send
+            .push(Bytes::from(vec![7; IROH_MTU]));
+        update_until(&mut app, "the pong", |world| {
+            world.get::<Link>(client).unwrap().recv.len() > 0
+        });
         let world = app.world_mut();
-        assert_eq!(world.get_mut::<Link>(client).unwrap().recv.pop().unwrap().len(), IROH_MTU);
+        assert_eq!(
+            world
+                .get_mut::<Link>(client)
+                .unwrap()
+                .recv
+                .pop()
+                .unwrap()
+                .len(),
+            IROH_MTU
+        );
     }
 
     #[test]
     fn client_unlink_closes_the_hosts_link() {
         let mut app = app();
         let (_, client, link) = linked_pair(&mut app);
-        app.world_mut().trigger(Unlink { entity: client, reason: UnlinkReason::UserRequested(None) });
-        update_until(&mut app, "the host's link to close", |world| unlinked_or_gone(world, link));
+        app.world_mut().trigger(Unlink {
+            entity: client,
+            reason: UnlinkReason::UserRequested(None),
+        });
+        update_until(&mut app, "the host's link to close", |world| {
+            unlinked_or_gone(world, link)
+        });
         assert!(app.world().get::<Unlinked>(client).is_some());
     }
 
@@ -403,8 +472,13 @@ mod tests {
     fn host_unlink_closes_the_clients_link() {
         let mut app = app();
         let (_, client, link) = linked_pair(&mut app);
-        app.world_mut().trigger(Unlink { entity: link, reason: UnlinkReason::UserRequested(None) });
-        update_until(&mut app, "the client to unlink", |world| world.get::<Unlinked>(client).is_some());
+        app.world_mut().trigger(Unlink {
+            entity: link,
+            reason: UnlinkReason::UserRequested(None),
+        });
+        update_until(&mut app, "the client to unlink", |world| {
+            world.get::<Unlinked>(client).is_some()
+        });
     }
 
     /// `Unlink` instead of `Stop`: `Stop` on an iroh host panics (see [`IrohHost`]).
@@ -414,8 +488,13 @@ mod tests {
         let (host, client, link) = linked_pair(&mut app);
         assert!(app.world().get::<Started>(host).is_some());
         assert!(app.world().get::<Connected>(link).is_some());
-        app.world_mut().trigger(Unlink { entity: host, reason: UnlinkReason::UserRequested(None) });
-        update_until(&mut app, "the client to unlink", |world| world.get::<Unlinked>(client).is_some());
+        app.world_mut().trigger(Unlink {
+            entity: host,
+            reason: UnlinkReason::UserRequested(None),
+        });
+        update_until(&mut app, "the client to unlink", |world| {
+            world.get::<Unlinked>(client).is_some()
+        });
         assert!(app.world().get::<Stopped>(host).is_some());
     }
 }

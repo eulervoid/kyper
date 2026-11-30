@@ -49,7 +49,9 @@ pub fn plugin(app: &mut App) {
         .add_systems(Startup, (spawn_pools, load_sound_files))
         .add_systems(
             Update,
-            synthesize_samples.run_if(resource_exists::<SampleRate>).run_if(not(resource_exists::<SoundSamples>)),
+            synthesize_samples
+                .run_if(resource_exists::<SampleRate>)
+                .run_if(not(resource_exists::<SoundSamples>)),
         )
         .add_systems(
             Update,
@@ -79,7 +81,9 @@ fn mute_while_paused(
 ) {
     for mut bus in &mut main_bus {
         match (time.is_paused(), *volume_before_pause) {
-            (true, None) => *volume_before_pause = Some(std::mem::replace(&mut bus.volume, Volume::SILENT)),
+            (true, None) => {
+                *volume_before_pause = Some(std::mem::replace(&mut bus.volume, Volume::SILENT))
+            }
             (false, Some(volume)) => {
                 bus.volume = volume;
                 *volume_before_pause = None;
@@ -123,15 +127,28 @@ enum LoopSound {
 }
 
 impl LoopSound {
-    const ALL: [Self; 3] = [Self::Engine, Self::Sampled(SampledLoop::TractorBeam), Self::Sampled(SampledLoop::SeekerWhine)];
+    const ALL: [Self; 3] = [
+        Self::Engine,
+        Self::Sampled(SampledLoop::TractorBeam),
+        Self::Sampled(SampledLoop::SeekerWhine),
+    ];
 
     fn mix(self) -> Mix {
         match self {
             // Its full burn is mostly below 300 Hz, so it needs more level than the
             // one-shots to be heard, but a constant burn soon gets tiring above the rest.
-            Self::Engine => Mix { volume: 0.3, hearing_range: NoiseKind::Engine.hearing_range() },
-            Self::Sampled(SampledLoop::TractorBeam) => Mix { volume: 0.35, hearing_range: NoiseKind::TractorBeam.hearing_range() },
-            Self::Sampled(SampledLoop::SeekerWhine) => Mix { volume: 0.4, hearing_range: 35.0 },
+            Self::Engine => Mix {
+                volume: 0.3,
+                hearing_range: NoiseKind::Engine.hearing_range(),
+            },
+            Self::Sampled(SampledLoop::TractorBeam) => Mix {
+                volume: 0.35,
+                hearing_range: NoiseKind::TractorBeam.hearing_range(),
+            },
+            Self::Sampled(SampledLoop::SeekerWhine) => Mix {
+                volume: 0.4,
+                hearing_range: 35.0,
+            },
         }
     }
 }
@@ -219,18 +236,51 @@ impl SoundFile {
     fn mix(self) -> Mix {
         match self {
             // Denser and longer than Kenney's: as loud a shot as theirs at 0.5.
-            Self::Shot => Mix { volume: 0.2, hearing_range: NoiseKind::Shot.hearing_range() },
-            Self::ChargedShot => Mix { volume: 0.6, hearing_range: 80.0 },
-            Self::LauncherShot => Mix { volume: 0.9, hearing_range: NoiseKind::Shot.hearing_range() },
+            Self::Shot => Mix {
+                volume: 0.2,
+                hearing_range: NoiseKind::Shot.hearing_range(),
+            },
+            Self::ChargedShot => Mix {
+                volume: 0.6,
+                hearing_range: 80.0,
+            },
+            Self::LauncherShot => Mix {
+                volume: 0.9,
+                hearing_range: NoiseKind::Shot.hearing_range(),
+            },
             // Hits come in bursts: a burst sits a little under one of shots or hull hits.
-            Self::ShieldHit => Mix { volume: 0.25, hearing_range: 40.0 },
-            Self::ShieldBreak => Mix { volume: 0.45, hearing_range: NoiseKind::ShieldBreak.hearing_range() },
-            Self::HullHit => Mix { volume: 0.5, hearing_range: 45.0 },
-            Self::RockHit => Mix { volume: 0.5, hearing_range: 45.0 },
-            Self::RockBump => Mix { volume: 0.7, hearing_range: 50.0 },
-            Self::Explosion => Mix { volume: 0.7, hearing_range: NoiseKind::Explosion.hearing_range() },
-            Self::MineArmed => Mix { volume: 0.3, hearing_range: 35.0 },
-            Self::ScavengerSpots => Mix { volume: 0.3, hearing_range: 35.0 },
+            Self::ShieldHit => Mix {
+                volume: 0.25,
+                hearing_range: 40.0,
+            },
+            Self::ShieldBreak => Mix {
+                volume: 0.45,
+                hearing_range: NoiseKind::ShieldBreak.hearing_range(),
+            },
+            Self::HullHit => Mix {
+                volume: 0.5,
+                hearing_range: 45.0,
+            },
+            Self::RockHit => Mix {
+                volume: 0.5,
+                hearing_range: 45.0,
+            },
+            Self::RockBump => Mix {
+                volume: 0.7,
+                hearing_range: 50.0,
+            },
+            Self::Explosion => Mix {
+                volume: 0.7,
+                hearing_range: NoiseKind::Explosion.hearing_range(),
+            },
+            Self::MineArmed => Mix {
+                volume: 0.3,
+                hearing_range: 35.0,
+            },
+            Self::ScavengerSpots => Mix {
+                volume: 0.3,
+                hearing_range: 35.0,
+            },
         }
     }
 }
@@ -244,7 +294,11 @@ struct Playing {
 
 impl Playing {
     fn new(seed: u64) -> Self {
-        Self { seed, level: 1.0, speed: 1.0 }
+        Self {
+            seed,
+            level: 1.0,
+            speed: 1.0,
+        }
     }
 
     fn level(self, level: f32) -> Self {
@@ -265,8 +319,16 @@ struct LoopPool;
 struct OneShotPool;
 
 fn spawn_pools(mut commands: Commands) {
-    commands.spawn((SamplerPool(LoopPool), PoolSize(16..=64), sample_effects![SpatialBasicNode::default()]));
-    commands.spawn((SamplerPool(OneShotPool), PoolSize(16..=32), sample_effects![SpatialBasicNode::default()]));
+    commands.spawn((
+        SamplerPool(LoopPool),
+        PoolSize(16..=64),
+        sample_effects![SpatialBasicNode::default()],
+    ));
+    commands.spawn((
+        SamplerPool(OneShotPool),
+        PoolSize(16..=32),
+        sample_effects![SpatialBasicNode::default()],
+    ));
 }
 
 /// The synthesized loops, indexed like `SampledLoop::ALL`. Absent without an audio
@@ -282,13 +344,23 @@ impl SoundSamples {
     }
 }
 
-fn synthesize_samples(sample_rate: Res<SampleRate>, mut samples: ResMut<Assets<AudioSample>>, mut commands: Commands) {
+fn synthesize_samples(
+    sample_rate: Res<SampleRate>,
+    mut samples: ResMut<Assets<AudioSample>>,
+    mut commands: Commands,
+) {
     let hertz = sample_rate.get();
     let loops = SampledLoop::ALL.map(|sound| {
-        let resource = InterleavedResourceF32 { data: sound.synthesize(hertz.get()), channels: NonZeroUsize::MIN, sample_rate: Some(hertz) };
+        let resource = InterleavedResourceF32 {
+            data: sound.synthesize(hertz.get()),
+            channels: NonZeroUsize::MIN,
+            sample_rate: Some(hertz),
+        };
         samples.add(AudioSample::new(resource, hertz))
     });
-    commands.insert_resource(SoundSamples { loops: loops.into() });
+    commands.insert_resource(SoundSamples {
+        loops: loops.into(),
+    });
 }
 
 /// The recorded sounds, loaded at startup: the variations of each, indexed like
@@ -299,7 +371,9 @@ struct SoundFiles(Vec<Vec<Handle<AudioSample>>>);
 fn load_sound_files(assets: Res<AssetServer>, mut commands: Commands) {
     let files = SoundFile::ALL.map(|file| {
         let (path, variations) = file.files();
-        (0..variations).map(|index| assets.load(format!("sounds/{path}_{index:03}.ogg"))).collect()
+        (0..variations)
+            .map(|index| assets.load(format!("sounds/{path}_{index:03}.ogg")))
+            .collect()
     });
     commands.insert_resource(SoundFiles(files.into()));
 }
@@ -325,7 +399,10 @@ fn add_listener(add: On<Add<LocalShip>>, mut commands: Commands) {
 /// spatial nodes are placed (in `Last`). Drawn, not simulated: the ship's own sounds hang
 /// off its interpolated transform, and an offset of even a few centimetres between them
 /// and the ears pans them fully to one side, in whichever direction it points.
-fn follow_ships(mut ears: Query<(&Ears, &mut Transform, &mut GlobalTransform)>, ships: Query<&GlobalTransform, Without<Ears>>) {
+fn follow_ships(
+    mut ears: Query<(&Ears, &mut Transform, &mut GlobalTransform)>,
+    ships: Query<&GlobalTransform, Without<Ears>>,
+) {
     for (ears, mut transform, mut global) in &mut ears {
         if let Ok(ship) = ships.get(ears.ship) {
             transform.translation = ship.translation();
@@ -349,7 +426,10 @@ struct Intensity {
 }
 
 impl Intensity {
-    const SILENT: Self = Self { level: 0.0, speed: 1.0 };
+    const SILENT: Self = Self {
+        level: 0.0,
+        speed: 1.0,
+    };
 }
 
 /// What can make a loop sound.
@@ -366,11 +446,18 @@ impl LoopSourceItem<'_, '_> {
     /// How hard the source works the part that makes `sound`, if it has one.
     fn intensity(&self, sound: LoopSound) -> Option<Intensity> {
         let intensity = match sound {
-            LoopSound::Engine => self.propulsion.map(|propulsion| Intensity { level: thrust(propulsion), speed: 1.0 }),
+            LoopSound::Engine => self.propulsion.map(|propulsion| Intensity {
+                level: thrust(propulsion),
+                speed: 1.0,
+            }),
             LoopSound::Sampled(SampledLoop::TractorBeam) => self.beam.map(beam_intensity),
             LoopSound::Sampled(SampledLoop::SeekerWhine) => self.seeker.map(seeker_intensity),
         }?;
-        Some(if self.inactive { Intensity::SILENT } else { intensity })
+        Some(if self.inactive {
+            Intensity::SILENT
+        } else {
+            intensity
+        })
     }
 }
 
@@ -391,16 +478,28 @@ fn thrust(propulsion: &Propulsion) -> f32 {
 fn beam_intensity(beam: &TractorBeam) -> Intensity {
     match *beam {
         TractorBeam::Idle | TractorBeam::Broken => Intensity::SILENT,
-        TractorBeam::Searching { .. } => Intensity { level: 0.7, speed: 1.0 },
-        TractorBeam::Attached { tension, .. } => Intensity { level: 0.7 + 0.3 * tension, speed: 1.0 + 0.3 * tension as f64 },
+        TractorBeam::Searching { .. } => Intensity {
+            level: 0.7,
+            speed: 1.0,
+        },
+        TractorBeam::Attached { tension, .. } => Intensity {
+            level: 0.7 + 0.3 * tension,
+            speed: 1.0 + 0.3 * tension as f64,
+        },
     }
 }
 
 fn seeker_intensity(seeker: &Seeker) -> Intensity {
     match seeker {
-        Seeker::Hunting { .. } => Intensity { level: 1.0, speed: 1.0 },
+        Seeker::Hunting { .. } => Intensity {
+            level: 1.0,
+            speed: 1.0,
+        },
         // Lower and quieter: it is looking, not closing in.
-        Seeker::Searching { .. } => Intensity { level: 0.6, speed: 0.8 },
+        Seeker::Searching { .. } => Intensity {
+            level: 0.6,
+            speed: 0.8,
+        },
         Seeker::Drifting { .. } | Seeker::Spent => Intensity::SILENT,
     }
 }
@@ -423,8 +522,13 @@ fn start_and_stop_loops(
             };
             let hearing_range = sound.mix().hearing_range;
             let audible = intensity.level > 0.0
-                && ears.iter().any(|ears| ears.translation.truncate().distance(state.position.0) < hearing_range);
-            let playing = children.into_iter().flatten().find(|&&child| loops.get(child).is_ok_and(|(&playing, _)| playing == sound));
+                && ears.iter().any(|ears| {
+                    ears.translation.truncate().distance(state.position.0) < hearing_range
+                });
+            let playing = children
+                .into_iter()
+                .flatten()
+                .find(|&&child| loops.get(child).is_ok_and(|(&playing, _)| playing == sound));
             match (playing, audible) {
                 (None, true) => spawn_loop(&mut commands, &samples, source, sound, &intensity),
                 (None, false) => {}
@@ -442,17 +546,46 @@ fn start_and_stop_loops(
 }
 
 /// Starts `sound` as a child of `source`, so it plays where the source is and stops with it.
-fn spawn_loop(commands: &mut Commands, samples: &SoundSamples, source: Entity, sound: LoopSound, intensity: &Intensity) {
-    let voice = (Name::new("Loop sound"), sound, QuietFor::default(), Transform::default(), ChildOf(source));
+fn spawn_loop(
+    commands: &mut Commands,
+    samples: &SoundSamples,
+    source: Entity,
+    sound: LoopSound,
+    intensity: &Intensity,
+) {
+    let voice = (
+        Name::new("Loop sound"),
+        sound,
+        QuietFor::default(),
+        Transform::default(),
+        ChildOf(source),
+    );
     let mix = sound.mix();
     match sound {
         // Its own nodes rather than a pool's: the thruster makes its noise itself, and a
         // pool's node would keep the thrust it last had after its voice was given back.
         LoopSound::Engine => {
-            let engine = commands.spawn((voice, ThrusterNode { thrust: intensity.level })).id();
+            let engine = commands
+                .spawn((
+                    voice,
+                    ThrusterNode {
+                        thrust: intensity.level,
+                    },
+                ))
+                .id();
             // Both ears as the thruster makes them, rather than mixed to mono, for its swirl.
-            let panner = SpatialBasicNode { downmix: false, ..mix.spatial(1.0) };
-            let spatial = commands.spawn((Name::new("Engine panner"), panner, Transform::default(), ChildOf(engine))).id();
+            let panner = SpatialBasicNode {
+                downmix: false,
+                ..mix.spatial(1.0)
+            };
+            let spatial = commands
+                .spawn((
+                    Name::new("Engine panner"),
+                    panner,
+                    Transform::default(),
+                    ChildOf(engine),
+                ))
+                .id();
             commands.entity(engine).connect(spatial);
         }
         LoopSound::Sampled(sampled) => {
@@ -476,7 +609,11 @@ fn drive_loops(
     mut spatial: Query<&mut SpatialBasicNode>,
 ) {
     for (voice, &sound, child_of) in &loops {
-        let Some(intensity) = sources.get(child_of.parent()).ok().and_then(|source| source.intensity(sound)) else {
+        let Some(intensity) = sources
+            .get(child_of.parent())
+            .ok()
+            .and_then(|source| source.intensity(sound))
+        else {
             continue;
         };
         match sound {
@@ -542,7 +679,11 @@ impl OneShots<'_, '_> {
 
     /// An explosion; `speed` below 1 makes it bigger.
     fn play_explosion(&mut self, at: Vec2, seed: u64, speed: f64) {
-        self.play(SoundFile::Explosion, at, Playing::new(seed).speed(speed + wobble(seed)));
+        self.play(
+            SoundFile::Explosion,
+            at,
+            Playing::new(seed).speed(speed + wobble(seed)),
+        );
     }
 }
 
@@ -561,13 +702,21 @@ fn play_shot(
     };
     let seed = fired.entity.to_bits();
     let (file, playing) = match projectile.kind {
-        ProjectileKind::Bolt => (SoundFile::Shot, Playing::new(seed).speed(0.95 + wobble(seed))),
+        ProjectileKind::Bolt => (
+            SoundFile::Shot,
+            Playing::new(seed).speed(0.95 + wobble(seed)),
+        ),
         // Louder and deeper the more it charged.
         ProjectileKind::Charged { charge } => {
-            let playing = Playing::new(seed).level(0.4 + 0.6 * charge).speed(1.15 - 0.3 * charge as f64 + wobble(seed));
+            let playing = Playing::new(seed)
+                .level(0.4 + 0.6 * charge)
+                .speed(1.15 - 0.3 * charge as f64 + wobble(seed));
             (SoundFile::ChargedShot, playing)
         }
-        ProjectileKind::Shell => (SoundFile::LauncherShot, Playing::new(seed).speed(0.55 + wobble(seed))),
+        ProjectileKind::Shell => (
+            SoundFile::LauncherShot,
+            Playing::new(seed).speed(0.55 + wobble(seed)),
+        ),
     };
     sounds.play(file, position.0, playing);
 }
@@ -606,16 +755,24 @@ fn play_shield_impacts(
 ) {
     for &impact in impacts.read() {
         let (ShieldImpact::Hit { entity } | ShieldImpact::Break { entity }) = impact;
-        let Ok((position, is_transport)) = shielded.get(entity) else { continue };
+        let Ok((position, is_transport)) = shielded.get(entity) else {
+            continue;
+        };
         let (file, speed, level) = match impact {
             // A short electronic sweep; the break, an electric arc crackling out: a
             // transport's, deeper and louder.
             ShieldImpact::Hit { .. } => (SoundFile::ShieldHit, 1.0, 1.0),
-            ShieldImpact::Break { .. } if is_transport => (SoundFile::ShieldBreak, 0.7, TRANSPORT_SHIELD_BREAK_LEVEL),
+            ShieldImpact::Break { .. } if is_transport => {
+                (SoundFile::ShieldBreak, 0.7, TRANSPORT_SHIELD_BREAK_LEVEL)
+            }
             ShieldImpact::Break { .. } => (SoundFile::ShieldBreak, 1.0, 1.0),
         };
         let seed = entity.to_bits() ^ (position.0.x.to_bits() as u64);
-        sounds.play(file, position.0, Playing::new(seed).speed(speed + wobble(seed)).level(level));
+        sounds.play(
+            file,
+            position.0,
+            Playing::new(seed).speed(speed + wobble(seed)).level(level),
+        );
     }
 }
 
@@ -639,7 +796,11 @@ fn play_mine_arming(
             continue;
         };
         if armed.is_some() && heard.0 != armed {
-            sounds.play(SoundFile::MineArmed, position.0, Playing::new(entity.to_bits()));
+            sounds.play(
+                SoundFile::MineArmed,
+                position.0,
+                Playing::new(entity.to_bits()),
+            );
         }
         heard.0 = armed;
     }
@@ -651,7 +812,10 @@ struct HeardFetching(bool);
 
 /// A scavenger chirps as it spots loot and sets off for it.
 fn play_scavenger_spotting(
-    mut scavengers: Query<(Entity, &Scavenger, &Position, Option<&mut HeardFetching>), Changed<Scavenger>>,
+    mut scavengers: Query<
+        (Entity, &Scavenger, &Position, Option<&mut HeardFetching>),
+        Changed<Scavenger>,
+    >,
     mut sounds: OneShots,
 ) {
     for (entity, scavenger, position, heard) in &mut scavengers {
@@ -660,12 +824,19 @@ fn play_scavenger_spotting(
             ScavengerTask::Waiting | ScavengerTask::Towing { .. } => false,
         };
         let Some(mut heard) = heard else {
-            sounds.commands.entity(entity).insert(HeardFetching(fetching));
+            sounds
+                .commands
+                .entity(entity)
+                .insert(HeardFetching(fetching));
             continue;
         };
         if fetching && !heard.0 {
             let seed = entity.to_bits();
-            sounds.play(SoundFile::ScavengerSpots, position.0, Playing::new(seed).speed(0.97 + wobble(seed)));
+            sounds.play(
+                SoundFile::ScavengerSpots,
+                position.0,
+                Playing::new(seed).speed(0.97 + wobble(seed)),
+            );
         }
         heard.0 = fetching;
     }
@@ -684,13 +855,23 @@ const LOUDEST_HIT: f32 = 30.0;
 /// sounds.
 fn play_health_hits(
     mut hit: Query<
-        (Entity, &Health, Option<&HitZones>, &Position, Option<&mut HeardHealth>, Has<Asteroid>),
+        (
+            Entity,
+            &Health,
+            Option<&HitZones>,
+            &Position,
+            Option<&mut HeardHealth>,
+            Has<Asteroid>,
+        ),
         Or<(Changed<Health>, Changed<HitZones>)>,
     >,
     mut sounds: OneShots,
 ) {
     for (entity, health, zones, position, heard, is_rock) in &mut hit {
-        let current = health.current + zones.map_or(0.0, |zones| zones.0.iter().map(|zone| zone.health.current).sum());
+        let current = health.current
+            + zones.map_or(0.0, |zones| {
+                zones.0.iter().map(|zone| zone.health.current).sum()
+            });
         let Some(mut heard) = heard else {
             sounds.commands.entity(entity).insert(HeardHealth(current));
             continue;
@@ -700,10 +881,18 @@ fn play_health_hits(
         if lost <= 0.0 {
             continue;
         }
-        let file = if is_rock { SoundFile::RockHit } else { SoundFile::HullHit };
+        let file = if is_rock {
+            SoundFile::RockHit
+        } else {
+            SoundFile::HullHit
+        };
         let seed = entity.to_bits() ^ current.to_bits() as u64;
         let level = (lost / LOUDEST_HIT).clamp(0.35, 1.0);
-        sounds.play(file, position.0, Playing::new(seed).level(level).speed(0.92 + wobble(seed)));
+        sounds.play(
+            file,
+            position.0,
+            Playing::new(seed).level(level).speed(0.92 + wobble(seed)),
+        );
     }
 }
 
@@ -713,13 +902,20 @@ struct HeardBreaches([bool; CONTAINERS]);
 
 impl HeardBreaches {
     fn of(transport: &Transport) -> Self {
-        Self(transport.containers.map(|container| matches!(container, Container::Breached)))
+        Self(
+            transport
+                .containers
+                .map(|container| matches!(container, Container::Breached)),
+        )
     }
 }
 
 /// A container shot open: a small, sharp explosion and the clang of its roof tearing.
 fn play_container_breaches(
-    mut transports: Query<(Entity, &Transport, &Position, Option<&mut HeardBreaches>), Changed<Transport>>,
+    mut transports: Query<
+        (Entity, &Transport, &Position, Option<&mut HeardBreaches>),
+        Changed<Transport>,
+    >,
     mut sounds: OneShots,
 ) {
     for (entity, transport, position, heard) in &mut transports {
@@ -732,7 +928,11 @@ fn play_container_breaches(
             let seed = entity.to_bits() ^ index as u64;
             // Higher than a mine: a smaller blast.
             sounds.play_explosion(position.0, seed, 1.35);
-            sounds.play(SoundFile::HullHit, position.0, Playing::new(seed).speed(0.7 + wobble(seed)));
+            sounds.play(
+                SoundFile::HullHit,
+                position.0,
+                Playing::new(seed).speed(0.7 + wobble(seed)),
+            );
         }
         *heard = now;
     }
@@ -757,7 +957,14 @@ const QUIETEST_BUMP_LEVEL: f32 = 0.05;
 /// flag is cleared before the step ends.)
 fn play_rock_bumps(
     collisions: Collisions,
-    bodies: Query<(&PreStepVelocity, &avian2d::prelude::ComputedMass, Has<Asteroid>), Without<Pickup>>,
+    bodies: Query<
+        (
+            &PreStepVelocity,
+            &avian2d::prelude::ComputedMass,
+            Has<Asteroid>,
+        ),
+        Without<Pickup>,
+    >,
     mut sounds: OneShots,
 ) {
     if !sounds.has_output() {
@@ -767,20 +974,31 @@ fn play_rock_bumps(
         let (Some(entity1), Some(entity2)) = (pair.body1, pair.body2) else {
             continue;
         };
-        let Ok([(velocity1, mass1, rock1), (velocity2, mass2, rock2)]) = bodies.get_many([entity1, entity2]) else {
+        let Ok([(velocity1, mass1, rock1), (velocity2, mass2, rock2)]) =
+            bodies.get_many([entity1, entity2])
+        else {
             continue;
         };
         if !rock1 && !rock2 {
             continue;
         }
-        let velocity_at = |velocity: &PreStepVelocity, offset: Vec2| velocity.linear + velocity.angular * offset.perp();
+        let velocity_at = |velocity: &PreStepVelocity, offset: Vec2| {
+            velocity.linear + velocity.angular * offset.perp()
+        };
         let hardest = pair
             .manifolds
             .iter()
-            .flat_map(|manifold| manifold.points.iter().map(move |point| (manifold.normal, point)))
+            .flat_map(|manifold| {
+                manifold
+                    .points
+                    .iter()
+                    .map(move |point| (manifold.normal, point))
+            })
             .filter(|(_, point)| point.normal_impulse > 0.0)
             .map(|(normal, point)| {
-                let closing = (velocity_at(velocity1, point.anchor1) - velocity_at(velocity2, point.anchor2)).dot(normal);
+                let closing = (velocity_at(velocity1, point.anchor1)
+                    - velocity_at(velocity2, point.anchor2))
+                .dot(normal);
                 (closing, point.point)
             })
             .max_by(|a, b| a.0.total_cmp(&b.0));
@@ -792,12 +1010,15 @@ fn play_rock_bumps(
         }
         let lighter = mass1.value().min(mass2.value());
         let weight = (lighter / HEAVY_BUMP_MASS).sqrt().clamp(0.2, 1.0);
-        let force = ((closing_speed - QUIETEST_BUMP) / (LOUDEST_BUMP - QUIETEST_BUMP)).clamp(0.15, 1.0);
+        let force =
+            ((closing_speed - QUIETEST_BUMP) / (LOUDEST_BUMP - QUIETEST_BUMP)).clamp(0.15, 1.0);
         if force * weight < QUIETEST_BUMP_LEVEL {
             continue;
         }
         let seed = entity1.to_bits() ^ entity2.to_bits().rotate_left(17);
-        let playing = Playing::new(seed).level(force * weight).speed(1.3 - 0.4 * weight as f64 + wobble(seed));
+        let playing = Playing::new(seed)
+            .level(force * weight)
+            .speed(1.3 - 0.4 * weight as f64 + wobble(seed));
         sounds.play(SoundFile::RockBump, at, playing);
     }
 }
@@ -811,8 +1032,11 @@ mod tests {
     /// An app that starts and stops loops, with one pair of ears at the origin.
     fn app() -> App {
         let mut app = App::new();
-        app.init_resource::<Time>().add_systems(Update, start_and_stop_loops);
-        app.insert_resource(SoundSamples { loops: vec![Handle::default(); SampledLoop::ALL.len()] });
+        app.init_resource::<Time>()
+            .add_systems(Update, start_and_stop_loops);
+        app.insert_resource(SoundSamples {
+            loops: vec![Handle::default(); SampledLoop::ALL.len()],
+        });
         let ship = app.world_mut().spawn_empty().id();
         app.world_mut().spawn((Ears { ship }, Transform::default()));
         app
@@ -824,7 +1048,9 @@ mod tests {
     }
 
     fn advance(app: &mut App, seconds: f32) {
-        app.world_mut().resource_mut::<Time>().advance_by(Duration::from_secs_f32(seconds));
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(seconds));
         app.update();
     }
 
@@ -834,13 +1060,23 @@ mod tests {
     fn idle_and_far_away_sources_hold_no_voice() {
         let mut app = app();
         let searching = TractorBeam::Searching { direction: Vec2::X };
-        app.world_mut().spawn((Position::default(), Propulsion::default(), TractorBeam::Idle));
-        app.world_mut().spawn((Position::from_xy(50.0, 0.0), searching));
-        app.world_mut().spawn((Position::from_xy(10.0, 0.0), searching, ShipInactive::Aboard));
+        app.world_mut().spawn((
+            Position::default(),
+            Propulsion::default(),
+            TractorBeam::Idle,
+        ));
+        app.world_mut()
+            .spawn((Position::from_xy(50.0, 0.0), searching));
+        app.world_mut().spawn((
+            Position::from_xy(10.0, 0.0),
+            searching,
+            ShipInactive::Aboard,
+        ));
         advance(&mut app, 0.1);
         assert_eq!(voices(&mut app), []);
 
-        app.world_mut().spawn((Position::from_xy(10.0, 0.0), searching));
+        app.world_mut()
+            .spawn((Position::from_xy(10.0, 0.0), searching));
         advance(&mut app, 0.1);
         assert_eq!(voices(&mut app), [BEAM]);
     }
@@ -848,7 +1084,13 @@ mod tests {
     #[test]
     fn a_loop_gives_its_voice_back_once_quiet() {
         let mut app = app();
-        let beam = app.world_mut().spawn((Position::default(), TractorBeam::Searching { direction: Vec2::X })).id();
+        let beam = app
+            .world_mut()
+            .spawn((
+                Position::default(),
+                TractorBeam::Searching { direction: Vec2::X },
+            ))
+            .id();
         advance(&mut app, 0.1);
         assert_eq!(voices(&mut app), [BEAM]);
 
@@ -863,19 +1105,40 @@ mod tests {
     fn a_thrusting_ship_plays_its_own_engine_but_a_settling_spin_is_silent() {
         let mut app = app();
         // A spin the turn controller is still settling: turning at 5%, worth 2.5% of thrust.
-        let settling = Propulsion { linear: Vec2::ZERO, angular: 0.05 };
+        let settling = Propulsion {
+            linear: Vec2::ZERO,
+            angular: 0.05,
+        };
         app.world_mut().spawn((Position::default(), settling));
         advance(&mut app, 0.1);
         assert_eq!(voices(&mut app), []);
 
-        let thrusting = Propulsion { linear: Vec2::new(0.0, 0.8), angular: 0.0 };
-        app.world_mut().spawn((Position::from_xy(5.0, 0.0), thrusting));
+        let thrusting = Propulsion {
+            linear: Vec2::new(0.0, 0.8),
+            angular: 0.0,
+        };
+        app.world_mut()
+            .spawn((Position::from_xy(5.0, 0.0), thrusting));
         advance(&mut app, 0.1);
         assert_eq!(voices(&mut app), [LoopSound::Engine]);
         let world = app.world_mut();
-        let (engine, thruster) = world.query::<(Entity, &ThrusterNode)>().single(world).unwrap();
-        assert!(thruster.thrust > 0.7 && thruster.thrust < 0.8, "{}", thruster.thrust);
-        let panner = world.query::<(&SpatialBasicNode, &ChildOf)>().single(world).unwrap();
-        assert_eq!(panner.1.parent(), engine, "the engine pans through a node of its own");
+        let (engine, thruster) = world
+            .query::<(Entity, &ThrusterNode)>()
+            .single(world)
+            .unwrap();
+        assert!(
+            thruster.thrust > 0.7 && thruster.thrust < 0.8,
+            "{}",
+            thruster.thrust
+        );
+        let panner = world
+            .query::<(&SpatialBasicNode, &ChildOf)>()
+            .single(world)
+            .unwrap();
+        assert_eq!(
+            panner.1.parent(),
+            engine,
+            "the engine pans through a node of its own"
+        );
     }
 }

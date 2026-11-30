@@ -10,14 +10,17 @@ use bevy::prelude::*;
 use kyper_sim::prelude::*;
 
 use crate::button_labels::ButtonLabels;
-use crate::lighting::{LightFieldTextures, LitMaterial, StarShadow};
-use crate::models::Models;
-use crate::render::{BEAM_Z, CHARGE_CANNON_COLOR, CRYSTAL_COLOR, GRENADE_LAUNCHER_COLOR, LocalSight, REPAIR_KIT_COLOR, SHIELD_CHARGE_COLOR};
-use crate::input::ControlledShip;
-use crate::roster::InputDevice;
-use crate::ui::{self, UiFont};
 use crate::camera::PlayerView;
 use crate::hud::HudLayout;
+use crate::input::ControlledShip;
+use crate::lighting::{LightFieldTextures, LitMaterial, StarShadow};
+use crate::models::Models;
+use crate::render::{
+    BEAM_Z, CHARGE_CANNON_COLOR, CRYSTAL_COLOR, GRENADE_LAUNCHER_COLOR, LocalSight,
+    REPAIR_KIT_COLOR, SHIELD_CHARGE_COLOR,
+};
+use crate::roster::InputDevice;
+use crate::ui::{self, UiFont};
 use crate::{GameState, LocalShip};
 
 const MARKER_COLOR: Color = Color::srgb(0.5, 1.0, 0.6);
@@ -32,11 +35,18 @@ const LOOT_WINDOW_SECS: f32 = 1.0;
 pub fn plugin(app: &mut App) {
     app.init_resource::<SalvageAssets>()
         .add_observer(add_derelict_visuals)
-        .add_systems(OnEnter(GameState::Match), spawn_prompts.after(crate::start_match))
+        .add_systems(
+            OnEnter(GameState::Match),
+            spawn_prompts.after(crate::start_match),
+        )
         .add_systems(Update, update_spot_markers)
         .add_systems(
             Update,
-            (draw_progress_ring, update_prompt, (watch_salvage, move_reeled_loot).chain())
+            (
+                draw_progress_ring,
+                update_prompt,
+                (watch_salvage, move_reeled_loot).chain(),
+            )
                 .run_if(in_state(GameState::Match)),
         );
 }
@@ -59,7 +69,12 @@ impl FromWorld for SalvageAssets {
     fn from_world(world: &mut World) -> Self {
         let textures = world.resource::<LightFieldTextures>().clone();
         let mut lit = world.resource_mut::<Assets<LitMaterial>>();
-        let spent = lit.add(LitMaterial::new(&textures, Color::srgb(0.12, 0.12, 0.12), LinearRgba::BLACK, StarShadow::SurfaceHeight));
+        let spent = lit.add(LitMaterial::new(
+            &textures,
+            Color::srgb(0.12, 0.12, 0.12),
+            LinearRgba::BLACK,
+            StarShadow::SurfaceHeight,
+        ));
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
         let marker = meshes.add(Sphere::new(0.18).mesh().ico(1).unwrap());
         let loot = meshes.add(Sphere::new(0.22).mesh().ico(1).unwrap());
@@ -130,7 +145,11 @@ fn update_spot_markers(
             };
             match derelict.spots.get(*index).map(|spot| spot.state) {
                 Some(SpotState::Sealed) => {
-                    visibility.set_if_neq(if blink_on { Visibility::Inherited } else { Visibility::Hidden });
+                    visibility.set_if_neq(if blink_on {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    });
                 }
                 Some(SpotState::Spent) | None => {
                     *visibility = Visibility::Inherited;
@@ -154,7 +173,12 @@ fn draw_progress_ring(
     mut gizmos: Gizmos,
 ) {
     for salvage in &ships {
-        let Salvage::Working { body, spot, done_tick } = *salvage else {
+        let Salvage::Working {
+            body,
+            spot,
+            done_tick,
+        } = *salvage
+        else {
             continue;
         };
         let Ok((derelict, children)) = derelicts.get(body) else {
@@ -170,14 +194,21 @@ fn draw_progress_ring(
         };
         let total = config.salvage_ticks(derelict.kind).max(1) as f32;
         let progress = (1.0 - done_tick.saturating_sub(tick.0) as f32 / total).clamp(0.0, 1.0);
-        gizmos.circle(Isometry3d::from_translation(center), RING_RADIUS, ui::RULE).resolution(48);
+        gizmos
+            .circle(Isometry3d::from_translation(center), RING_RADIUS, ui::RULE)
+            .resolution(48);
         // Grows clockwise from the top. `arc_3d` lies in the XZ plane and sweeps
         // counter-clockwise from +X: tilt it into the screen plane and start it so it ends
         // at the top.
         let start = FRAC_PI_2 - progress * TAU;
         let rotation = Quat::from_rotation_z(start) * Quat::from_rotation_x(FRAC_PI_2);
         gizmos
-            .arc_3d(progress * TAU, RING_RADIUS, Isometry3d::new(center, rotation), MARKER_COLOR)
+            .arc_3d(
+                progress * TAU,
+                RING_RADIUS,
+                Isometry3d::new(center, rotation),
+                MARKER_COLOR,
+            )
             .resolution(48);
     }
 }
@@ -186,7 +217,11 @@ fn draw_progress_ring(
 struct SalvagePrompt;
 
 /// One prompt per view, above its HUD.
-fn spawn_prompts(mut commands: Commands, font: Res<UiFont>, views: Query<Entity, With<PlayerView>>) {
+fn spawn_prompts(
+    mut commands: Commands,
+    font: Res<UiFont>,
+    views: Query<Entity, With<PlayerView>>,
+) {
     let layout = HudLayout::for_split(views.iter().count() > 1);
     for camera in &views {
         commands.spawn((
@@ -223,13 +258,25 @@ fn update_prompt(
             None => String::new(),
             Some((.., Salvage::Working { .. })) => "SALVAGING".to_string(),
             Some((entity, position, turret, beam, Salvage::Idle)) => {
-                let device =
-                    controllers.iter().find(|(_, controlled)| controlled.0 == entity).map(|(device, _)| *device);
+                let device = controllers
+                    .iter()
+                    .find(|(_, controlled)| controlled.0 == entity)
+                    .map(|(device, _)| *device);
                 let aimed_at_derelict = || {
                     let filter = SpatialQueryFilter::from_excluded_entities([entity]);
                     let direction = Dir2::new(turret.direction()).ok()?;
-                    let hit = spatial.cast_ray(position.0, direction, beam_config.range, true, &filter)?;
-                    Some(derelicts.get(hit.entity).is_ok_and(Derelict::has_sealed_spots))
+                    let hit = spatial.cast_ray(
+                        position.0,
+                        direction,
+                        beam_config.range,
+                        true,
+                        &filter,
+                    )?;
+                    Some(
+                        derelicts
+                            .get(hit.entity)
+                            .is_ok_and(Derelict::has_sealed_spots),
+                    )
                 };
                 let ready = match beam {
                     TractorBeam::Idle | TractorBeam::Searching { .. } => true,
@@ -237,7 +284,10 @@ fn update_prompt(
                 };
                 match device {
                     Some(device) if ready && aimed_at_derelict() == Some(true) => {
-                        format!("HOLD {} TO SALVAGE", labels.label(device, "RMB", GamepadButton::LeftTrigger2))
+                        format!(
+                            "HOLD {} TO SALVAGE",
+                            labels.label(device, "RMB", GamepadButton::LeftTrigger2)
+                        )
                     }
                     Some(_) | None => String::new(),
                 }
@@ -291,10 +341,14 @@ impl HoldCount {
     /// The kinds of loot that `self` holds more of than `before`.
     fn gained_since(self, before: HoldCount) -> impl Iterator<Item = Pickup> {
         [
-            (self.crystals > before.crystals).then(|| Pickup::Crystals { units: self.crystals - before.crystals }),
-            (self.shield_charges > before.shield_charges).then_some(Pickup::Item(ItemKind::ShieldCharge)),
+            (self.crystals > before.crystals).then(|| Pickup::Crystals {
+                units: self.crystals - before.crystals,
+            }),
+            (self.shield_charges > before.shield_charges)
+                .then_some(Pickup::Item(ItemKind::ShieldCharge)),
             (self.repair_kits > before.repair_kits).then_some(Pickup::Item(ItemKind::RepairKit)),
-            (self.weapon != before.weapon && self.weapon != WeaponKind::Cannon).then_some(Pickup::Weapon(self.weapon)),
+            (self.weapon != before.weapon && self.weapon != WeaponKind::Cannon)
+                .then_some(Pickup::Weapon(self.weapon)),
         ]
         .into_iter()
         .flatten()
@@ -314,7 +368,14 @@ struct ReeledLoot {
 fn watch_salvage(
     time: Res<Time>,
     assets: Res<SalvageAssets>,
-    mut ships: Query<(Entity, &Salvage, &Cargo, &Inventory, &Weapons, Option<&mut SalvageWatch>)>,
+    mut ships: Query<(
+        Entity,
+        &Salvage,
+        &Cargo,
+        &Inventory,
+        &Weapons,
+        Option<&mut SalvageWatch>,
+    )>,
     derelicts: Query<&Derelict>,
     mut commands: Commands,
 ) {
@@ -322,16 +383,27 @@ fn watch_salvage(
     for (ship, salvage, cargo, inventory, weapons, watch) in &mut ships {
         let hold = HoldCount::of(cargo, inventory, weapons);
         let Some(mut watch) = watch else {
-            commands.entity(ship).insert(SalvageWatch { working: salvage.hatch(), opened: None, hold });
+            commands.entity(ship).insert(SalvageWatch {
+                working: salvage.hatch(),
+                opened: None,
+                hold,
+            });
             continue;
         };
         let spent = |(body, spot): (Entity, usize)| {
-            derelicts
-                .get(body)
-                .is_ok_and(|derelict| derelict.spots.get(spot).is_some_and(|s| s.state == SpotState::Spent))
+            derelicts.get(body).is_ok_and(|derelict| {
+                derelict
+                    .spots
+                    .get(spot)
+                    .is_some_and(|s| s.state == SpotState::Spent)
+            })
         };
         if let Some((body, spot)) = watch.working.filter(|&hatch| spent(hatch)) {
-            watch.opened = Some(OpenedHatch { body, spot, until_secs: now + LOOT_WINDOW_SECS });
+            watch.opened = Some(OpenedHatch {
+                body,
+                spot,
+                until_secs: now + LOOT_WINDOW_SECS,
+            });
         }
         watch.working = salvage.hatch();
         if let Some(opened) = watch.opened.filter(|opened| now < opened.until_secs) {
@@ -340,12 +412,19 @@ fn watch_salvage(
                     Pickup::Crystals { .. } => &assets.crystals,
                     Pickup::Item(ItemKind::ShieldCharge) => &assets.shield_charge,
                     Pickup::Item(ItemKind::RepairKit) => &assets.repair_kit,
-                    Pickup::Weapon(WeaponKind::ChargeCannon | WeaponKind::Cannon) => &assets.charge_cannon,
+                    Pickup::Weapon(WeaponKind::ChargeCannon | WeaponKind::Cannon) => {
+                        &assets.charge_cannon
+                    }
                     Pickup::Weapon(WeaponKind::GrenadeLauncher) => &assets.grenade_launcher,
                 };
                 commands.spawn((
                     Name::new("Reeled loot"),
-                    ReeledLoot { ship, body: opened.body, spot: opened.spot, started_secs: now },
+                    ReeledLoot {
+                        ship,
+                        body: opened.body,
+                        spot: opened.spot,
+                        started_secs: now,
+                    },
                     Mesh3d(assets.loot.clone()),
                     MeshMaterial3d(material.clone()),
                     Transform::default(),
@@ -382,13 +461,27 @@ fn move_reeled_loot(
             commands.entity(entity).despawn();
             continue;
         }
-        let in_plane = |local: Vec2| derelict_transform.transform_point(local.extend(0.0)).truncate();
-        let hatch = in_plane(derelict.spots.get(reeled.spot).map_or(Vec2::ZERO, |spot| spot.offset));
+        let in_plane = |local: Vec2| {
+            derelict_transform
+                .transform_point(local.extend(0.0))
+                .truncate()
+        };
+        let hatch = in_plane(
+            derelict
+                .spots
+                .get(reeled.spot)
+                .map_or(Vec2::ZERO, |spot| spot.offset),
+        );
         let anchor = match *beam {
-            TractorBeam::Attached { target, local_anchor, .. } if target == reeled.body => in_plane(local_anchor),
-            TractorBeam::Idle | TractorBeam::Searching { .. } | TractorBeam::Attached { .. } | TractorBeam::Broken => {
-                hatch
-            }
+            TractorBeam::Attached {
+                target,
+                local_anchor,
+                ..
+            } if target == reeled.body => in_plane(local_anchor),
+            TractorBeam::Idle
+            | TractorBeam::Searching { .. }
+            | TractorBeam::Attached { .. }
+            | TractorBeam::Broken => hatch,
         };
         let ship = ship_transform.translation.truncate();
         let to_anchor = hatch.distance(anchor);
@@ -397,10 +490,15 @@ fn move_reeled_loot(
         let position = if travelled < to_anchor {
             hatch.lerp(anchor, travelled / to_anchor.max(1e-4))
         } else {
-            anchor.lerp(ship, (travelled - to_anchor) / (length - to_anchor).max(1e-4))
+            anchor.lerp(
+                ship,
+                (travelled - to_anchor) / (length - to_anchor).max(1e-4),
+            )
         };
         transform.translation = position.extend(BEAM_Z);
         visibility.set_if_neq(Visibility::Inherited);
-        commands.entity(entity).insert(sight.layers_seeing(reeled.ship));
+        commands
+            .entity(entity)
+            .insert(sight.layers_seeing(reeled.ship));
     }
 }

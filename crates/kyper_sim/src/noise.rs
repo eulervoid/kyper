@@ -66,12 +66,23 @@ pub struct Noises(Vec<Noise>);
 
 impl Noises {
     pub fn make(&mut self, kind: NoiseKind, source: Entity, position: Vec2, tick: SimTick) {
-        self.0.push(Noise { source, position, hearing_range: kind.hearing_range(), tick: tick.0 });
+        self.0.push(Noise {
+            source,
+            position,
+            hearing_range: kind.hearing_range(),
+            tick: tick.0,
+        });
     }
 
     /// The nearest noise made in `ticks` that `listener` at `position` hears and can't see
     /// the source of.
-    pub fn heard(&self, listener: Entity, position: Vec2, sight: &Sight, ticks: std::ops::Range<u64>) -> Option<&Noise> {
+    pub fn heard(
+        &self,
+        listener: Entity,
+        position: Vec2,
+        sight: &Sight,
+        ticks: std::ops::Range<u64>,
+    ) -> Option<&Noise> {
         self.0
             .iter()
             .filter(|noise| {
@@ -80,12 +91,22 @@ impl Noises {
                     && noise.position.distance(position) <= noise.hearing_range
                     && !sight.visible.contains(&noise.source)
             })
-            .min_by(|a, b| a.position.distance(position).total_cmp(&b.position.distance(position)))
+            .min_by(|a, b| {
+                a.position
+                    .distance(position)
+                    .total_cmp(&b.position.distance(position))
+            })
     }
 
     /// What a listener that listens every tick hears in tick `tick`: the noises of the
     /// tick before, which are all made by then.
-    pub fn heard_last_tick(&self, listener: Entity, position: Vec2, sight: &Sight, tick: SimTick) -> Option<&Noise> {
+    pub fn heard_last_tick(
+        &self,
+        listener: Entity,
+        position: Vec2,
+        sight: &Sight,
+        tick: SimTick,
+    ) -> Option<&Noise> {
         self.heard(listener, position, sight, tick.0.saturating_sub(1)..tick.0)
     }
 }
@@ -96,10 +117,15 @@ pub(crate) fn plugin(app: &mut App) {
         // After the transports moved their passengers, so noises are made where things ended up.
         .add_systems(
             FixedUpdate,
-            make_noises.in_set(SimSet::Gameplay).after(crate::transport::carry_callers).run_if(is_authoritative),
+            make_noises
+                .in_set(SimSet::Gameplay)
+                .after(crate::transport::carry_callers)
+                .run_if(is_authoritative),
         )
         // Ticks restart with every match.
-        .add_systems(OnExit(MatchState::Running), |mut noises: ResMut<Noises>| noises.0.clear())
+        .add_systems(OnExit(MatchState::Running), |mut noises: ResMut<Noises>| {
+            noises.0.clear()
+        })
         .add_observer(shot_noise)
         .add_observer(explosion_noise)
         .add_observer(ship_explosion_noise);
@@ -145,7 +171,9 @@ fn shot_noise(
     mut noises: ResMut<Noises>,
     projectiles: Query<(&Projectile, &Position)>,
 ) {
-    if let (true, Ok((projectile, position))) = (role.is_authoritative(), projectiles.get(add.entity)) {
+    if let (true, Ok((projectile, position))) =
+        (role.is_authoritative(), projectiles.get(add.entity))
+    {
         noises.make(NoiseKind::Shot, projectile.shooter, position.0, *tick);
     }
 }
@@ -170,9 +198,13 @@ fn ship_explosion_noise(
     mut noises: ResMut<Noises>,
     ships: Query<&ShipInactive>,
 ) {
-    let (true, Ok(&inactive)) = (role.is_authoritative(), ships.get(add.entity)) else { return };
+    let (true, Ok(&inactive)) = (role.is_authoritative(), ships.get(add.entity)) else {
+        return;
+    };
     match inactive {
-        ShipInactive::Destroyed { at, .. } => noises.make(NoiseKind::Explosion, add.entity, at, *tick),
+        ShipInactive::Destroyed { at, .. } => {
+            noises.make(NoiseKind::Explosion, add.entity, at, *tick)
+        }
         ShipInactive::Aboard | ShipInactive::Extracted { .. } => {}
     }
 }

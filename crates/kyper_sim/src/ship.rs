@@ -2,18 +2,18 @@ use avian2d::prelude::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::health::{Destroyed, Health, Shield};
-use crate::input::{PreviousShipInput, ShipInput};
-use crate::rng::SimRng;
 use crate::beam::{BeamConfig, TractorBeam};
-use crate::transport::{BeaconCharge, Banked};
-use crate::light::{Exposure, Observable, Sight};
 use crate::canister::CanisterDeployer;
 use crate::crystal::{Cargo, CrystalConfig};
+use crate::health::{Destroyed, Health, Shield};
+use crate::input::{PreviousShipInput, ShipInput};
 use crate::item::{Inventory, ItemUse};
+use crate::light::{Exposure, Observable, Sight};
+use crate::match_loop::{DeathRule, MatchSettings, MatchState};
+use crate::rng::SimRng;
 use crate::salvage::Salvage;
+use crate::transport::{Banked, BeaconCharge};
 use crate::weapon::Weapons;
-use crate::match_loop::{DeathRule, MatchState, MatchSettings};
 use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
 
 /// A player- or AI-controlled ship. Local forward is `+Y`.
@@ -23,7 +23,25 @@ use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
-#[require(ShipInput, PreviousShipInput, Propulsion, Brake, Turret, Weapons, TractorBeam, Cargo, Inventory, ItemUse, Salvage, Banked, BeaconCharge, CanisterDeployer, Observable, Exposure, Sight)]
+#[require(
+    ShipInput,
+    PreviousShipInput,
+    Propulsion,
+    Brake,
+    Turret,
+    Weapons,
+    TractorBeam,
+    Cargo,
+    Inventory,
+    ItemUse,
+    Salvage,
+    Banked,
+    BeaconCharge,
+    CanisterDeployer,
+    Observable,
+    Exposure,
+    Sight
+)]
 pub struct Ship;
 
 /// The ship's turret: the last aim direction, independent of the hull. It snaps to
@@ -55,7 +73,9 @@ pub struct Propulsion {
 
 /// Whether the ship is braking to a stop. The brake button engages it; it stays engaged
 /// after the button is released, until the ship has stopped or thrust cancels it.
-#[derive(Component, Reflect, Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Component, Reflect, Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[reflect(Component)]
 pub enum Brake {
     #[default]
@@ -75,7 +95,10 @@ pub enum ShipInactive {
     /// it is shot down first.
     Aboard,
     /// Ended the run by leaving on a transport, banking `banked` units.
-    Extracted { banked: u32, respawn_tick: Option<u64> },
+    Extracted {
+        banked: u32,
+        respawn_tick: Option<u64>,
+    },
 }
 
 impl ShipInactive {
@@ -83,9 +106,8 @@ impl ShipInactive {
     /// never does.
     pub fn respawn_tick(&self) -> Option<u64> {
         match *self {
-            ShipInactive::Destroyed { respawn_tick, .. } | ShipInactive::Extracted { respawn_tick, .. } => {
-                respawn_tick
-            }
+            ShipInactive::Destroyed { respawn_tick, .. }
+            | ShipInactive::Extracted { respawn_tick, .. } => respawn_tick,
             ShipInactive::Aboard => None,
         }
     }
@@ -93,9 +115,8 @@ impl ShipInactive {
     /// Out until the next match (permadeath).
     pub fn is_out_for_good(&self) -> bool {
         match *self {
-            ShipInactive::Destroyed { respawn_tick, .. } | ShipInactive::Extracted { respawn_tick, .. } => {
-                respawn_tick.is_none()
-            }
+            ShipInactive::Destroyed { respawn_tick, .. }
+            | ShipInactive::Extracted { respawn_tick, .. } => respawn_tick.is_none(),
             ShipInactive::Aboard => false,
         }
     }
@@ -198,7 +219,9 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<ShipConfig>()
         .add_systems(
             FixedUpdate,
-            (apply_damping_config, weigh_holds, fly_ships, turn_turrets).chain().in_set(SimSet::Control),
+            (apply_damping_config, weigh_holds, fly_ships, turn_turrets)
+                .chain()
+                .in_set(SimSet::Control),
         )
         .add_systems(
             FixedUpdate,
@@ -247,7 +270,10 @@ pub fn ship_physics(config: &ShipConfig) -> impl Bundle + use<> {
     )
 }
 
-fn apply_damping_config(config: Res<ShipConfig>, mut ships: Query<(&mut LinearDamping, &mut AngularDamping), With<Ship>>) {
+fn apply_damping_config(
+    config: Res<ShipConfig>,
+    mut ships: Query<(&mut LinearDamping, &mut AngularDamping), With<Ship>>,
+) {
     if !config.is_changed() {
         return;
     }
@@ -259,7 +285,11 @@ fn apply_damping_config(config: Res<ShipConfig>, mut ships: Query<(&mut LinearDa
 
 /// A ship weighs its hull plus its cargo. Set every tick from the hold, so a rollback that
 /// restores the hold restores the mass with it.
-fn weigh_holds(config: Res<ShipConfig>, crystals: Res<CrystalConfig>, mut ships: Query<(&Cargo, &mut Mass), With<Ship>>) {
+fn weigh_holds(
+    config: Res<ShipConfig>,
+    crystals: Res<CrystalConfig>,
+    mut ships: Query<(&Cargo, &mut Mass), With<Ship>>,
+) {
     let empty = config.empty_mass();
     for (cargo, mut mass) in &mut ships {
         mass.set_if_neq(Mass(empty + cargo.units as f32 * crystals.unit_mass));
@@ -277,7 +307,14 @@ pub(crate) fn fly_ships(
     beam_config: Res<BeamConfig>,
     time: Res<Time>,
     mut ships: Query<
-        (&ShipInput, &TractorBeam, &Mass, &mut Propulsion, &mut Brake, Forces),
+        (
+            &ShipInput,
+            &TractorBeam,
+            &Mass,
+            &mut Propulsion,
+            &mut Brake,
+            Forces,
+        ),
         (With<Ship>, Without<ShipInactive>),
     >,
     targets: Query<(&Position, &Rotation)>,
@@ -291,14 +328,21 @@ pub(crate) fn fly_ships(
             forces.apply_force(input.thrust * config.thrust_force);
         }
         // Towing: the engines push harder against the rope's pull from the last tick.
-        if let TractorBeam::Attached { target, local_anchor, tension, .. } = *beam
+        if let TractorBeam::Attached {
+            target,
+            local_anchor,
+            tension,
+            ..
+        } = *beam
             && let Ok((target_position, target_rotation)) = targets.get(target)
         {
             let anchor = target_position.0 + *target_rotation * local_anchor;
             let away = (forces.position() - anchor).normalize_or_zero();
             let pulling = input.thrust.dot(away).max(0.0);
             let pull = tension * beam_config.ship_max_force;
-            let fade = (1.0 - forces.linear_velocity().length() / config.towing_boost_top_speed.max(1e-3)).max(0.0);
+            let fade = (1.0
+                - forces.linear_velocity().length() / config.towing_boost_top_speed.max(1e-3))
+            .max(0.0);
             forces.apply_force(away * config.towing_boost * fade * pull * pulling);
         }
 
@@ -324,7 +368,11 @@ pub(crate) fn fly_ships(
         let moving = v.length() > STOPPED_SPEED;
         let thrusting = input.thrust.length() > config.brake_cancel_thrust;
         let engaged = (input.brake || *brake == Brake::Engaged) && moving && !thrusting;
-        brake.set_if_neq(if engaged { Brake::Engaged } else { Brake::Released });
+        brake.set_if_neq(if engaged {
+            Brake::Engaged
+        } else {
+            Brake::Released
+        });
         let mut brake_accel = Vec2::ZERO;
         // The brake's force stops an empty ship at `brake_accel`, a loaded one slower.
         let full_brake = config.brake_accel * empty_mass / mass.0.max(1e-6);
@@ -348,7 +396,9 @@ pub(crate) fn fly_ships(
 }
 
 /// Point turrets along the aim. Without aim they keep their angle.
-pub(crate) fn turn_turrets(mut ships: Query<(&ShipInput, &mut Turret), (With<Ship>, Without<ShipInactive>)>) {
+pub(crate) fn turn_turrets(
+    mut ships: Query<(&ShipInput, &mut Turret), (With<Ship>, Without<ShipInactive>)>,
+) {
     for (input, mut turret) in &mut ships {
         let Some(aim) = input.aim.try_normalize() else {
             continue;
@@ -372,10 +422,12 @@ fn destroy_ships(
         };
         lin.0 = Vec2::ZERO;
         ang.0 = 0.0;
-        commands.entity(event.entity).insert(ShipInactive::Destroyed {
-            at: position.0,
-            respawn_tick: config.respawn_tick(tick.0, settings.death_rule),
-        });
+        commands
+            .entity(event.entity)
+            .insert(ShipInactive::Destroyed {
+                at: position.0,
+                respawn_tick: config.respawn_tick(tick.0, settings.death_rule),
+            });
     }
 }
 
@@ -397,8 +449,13 @@ pub(crate) fn respawn_ships(
         &mut AngularVelocity,
     )>,
 ) {
-    for (entity, inactive, mut health, mut shield, mut turret, mut deployer, mut lin, mut ang) in &mut ships {
-        if inactive.respawn_tick().is_none_or(|respawn_tick| tick.0 < respawn_tick) {
+    for (entity, inactive, mut health, mut shield, mut turret, mut deployer, mut lin, mut ang) in
+        &mut ships
+    {
+        if inactive
+            .respawn_tick()
+            .is_none_or(|respawn_tick| tick.0 < respawn_tick)
+        {
             continue;
         }
         lin.0 = Vec2::ZERO;
@@ -409,19 +466,21 @@ pub(crate) fn respawn_ships(
         *turret = Turret::default();
         deployer.stock = canister_config.stock;
         // Position/Rotation are written via commands: SpatialQuery already reads them.
-        commands
-            .entity(entity)
-            .remove::<ShipInactive>()
-            .insert((
-                Position(spawn),
-                Rotation::IDENTITY,
-                Transform::from_translation(spawn.extend(0.0)),
-            ));
+        commands.entity(entity).remove::<ShipInactive>().insert((
+            Position(spawn),
+            Rotation::IDENTITY,
+            Transform::from_translation(spawn.extend(0.0)),
+        ));
     }
 }
 
 /// Random point within `radius` of the origin with no collider within `clearance`.
-pub fn find_free_spot(rng: &mut SimRng, spatial: &SpatialQuery, radius: f32, clearance: f32) -> Vec2 {
+pub fn find_free_spot(
+    rng: &mut SimRng,
+    spatial: &SpatialQuery,
+    radius: f32,
+    clearance: f32,
+) -> Vec2 {
     use rand::RngExt;
     let probe = Collider::circle(clearance);
     let filter = SpatialQueryFilter::default();
@@ -430,7 +489,10 @@ pub fn find_free_spot(rng: &mut SimRng, spatial: &SpatialQuery, radius: f32, cle
         candidate = Vec2::from_angle(rng.random_range(0.0..std::f32::consts::TAU))
             * rng.random_range(0.0..1.0f32).sqrt()
             * radius;
-        if spatial.shape_intersections(&probe, candidate, 0.0, &filter).is_empty() {
+        if spatial
+            .shape_intersections(&probe, candidate, 0.0, &filter)
+            .is_empty()
+        {
             break;
         }
     }
@@ -448,5 +510,7 @@ fn disable_destroyed_physics(trigger: On<Add<ShipInactive>>, mut commands: Comma
 /// `Remove` also fires when the ship is despawned, and the command then runs after the
 /// despawn, so it must tolerate a missing entity.
 fn enable_respawned_physics(trigger: On<Remove<ShipInactive>>, mut commands: Commands) {
-    commands.entity(trigger.entity).try_remove::<(RigidBodyDisabled, ColliderDisabled)>();
+    commands
+        .entity(trigger.entity)
+        .try_remove::<(RigidBodyDisabled, ColliderDisabled)>();
 }

@@ -11,7 +11,9 @@ use bevy::{
         extract_resource::ExtractResourcePlugin,
         render_asset::RenderAssets,
         render_resource::{
-            binding_types::{storage_buffer_read_only, texture_2d, texture_storage_2d, uniform_buffer},
+            binding_types::{
+                storage_buffer_read_only, texture_2d, texture_storage_2d, uniform_buffer,
+            },
             *,
         },
         renderer::{RenderContext, RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue},
@@ -107,7 +109,10 @@ fn init_light_field_pipelines(
                 (0, uniform_buffer::<LightFieldUniform>(false)),
                 (1, storage_buffer_read_only::<Vec<GpuOccluder>>(false)),
                 (2, storage_buffer_read_only::<Vec<Vec2>>(false)),
-                (3, texture_storage_2d(TextureFormat::Rg32Float, StorageTextureAccess::WriteOnly)),
+                (
+                    3,
+                    texture_storage_2d(TextureFormat::Rg32Float, StorageTextureAccess::WriteOnly),
+                ),
             ),
         ),
     );
@@ -117,7 +122,10 @@ fn init_light_field_pipelines(
             ShaderStages::COMPUTE,
             (
                 (4, unfilterable()),
-                (6, texture_storage_2d(TextureFormat::Rg32Float, StorageTextureAccess::WriteOnly)),
+                (
+                    6,
+                    texture_storage_2d(TextureFormat::Rg32Float, StorageTextureAccess::WriteOnly),
+                ),
             ),
         ),
     );
@@ -127,7 +135,10 @@ fn init_light_field_pipelines(
             ShaderStages::COMPUTE,
             (
                 (5, unfilterable()),
-                (6, texture_storage_2d(TextureFormat::Rg32Float, StorageTextureAccess::WriteOnly)),
+                (
+                    6,
+                    texture_storage_2d(TextureFormat::Rg32Float, StorageTextureAccess::WriteOnly),
+                ),
                 (7, uniform_buffer::<u32>(false)),
             ),
         ),
@@ -140,9 +151,18 @@ fn init_light_field_pipelines(
                 (0, uniform_buffer::<LightFieldUniform>(false)),
                 (4, unfilterable()),
                 (5, unfilterable()),
-                (8, texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly)),
-                (9, texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly)),
-                (10, texture_storage_2d(TextureFormat::Rgba8Unorm, StorageTextureAccess::WriteOnly)),
+                (
+                    8,
+                    texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+                ),
+                (
+                    9,
+                    texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+                ),
+                (
+                    10,
+                    texture_storage_2d(TextureFormat::Rgba8Unorm, StorageTextureAccess::WriteOnly),
+                ),
             ),
         ),
     );
@@ -215,7 +235,9 @@ fn write_light_field_buffers(
     for uniform in buffers.uniforms.iter_mut().take(frame.fields.len()) {
         uniform.write_buffer(&render_device, &render_queue);
     }
-    buffers.occluders.write_buffer(&render_device, &render_queue);
+    buffers
+        .occluders
+        .write_buffer(&render_device, &render_queue);
     buffers.vertices.write_buffer(&render_device, &render_queue);
 }
 
@@ -229,23 +251,38 @@ fn prepare_light_field_bind_groups(
     pipeline_cache: Res<PipelineCache>,
     render_device: Res<RenderDevice>,
 ) {
-    let (Some(occluder_map), Some(seeds_a), Some(seeds_b), Some(star_light), Some(source_light), Some(sight)) = (
+    let (
+        Some(occluder_map),
+        Some(seeds_a),
+        Some(seeds_b),
+        Some(star_light),
+        Some(source_light),
+        Some(sight),
+    ) = (
         gpu_images.get(&textures.occluder_map),
         gpu_images.get(&textures.edge_seeds[0]),
         gpu_images.get(&textures.edge_seeds[1]),
         gpu_images.get(&textures.star_light),
         gpu_images.get(&textures.source_light),
         gpu_images.get(&textures.sight),
-    ) else {
+    )
+    else {
         return;
     };
-    let (Some(occluders), Some(vertices)) = (buffers.occluders.binding(), buffers.vertices.binding()) else {
+    let (Some(occluders), Some(vertices)) =
+        (buffers.occluders.binding(), buffers.vertices.binding())
+    else {
         return;
     };
     let seeds = [&seeds_a.texture_view, &seeds_b.texture_view];
-    let bind_group = |label: &'static str, layout: &BindGroupLayoutDescriptor, entries: &[BindGroupEntry]| {
-        render_device.create_bind_group(label, &pipeline_cache.get_bind_group_layout(layout), entries)
-    };
+    let bind_group =
+        |label: &'static str, layout: &BindGroupLayoutDescriptor, entries: &[BindGroupEntry]| {
+            render_device.create_bind_group(
+                label,
+                &pipeline_cache.get_bind_group_layout(layout),
+                entries,
+            )
+        };
 
     // Seeding writes `seeds[0]`; each jump-flood pass reads one and writes the other.
     let seed_edges = bind_group(
@@ -287,8 +324,11 @@ fn prepare_light_field_bind_groups(
                     ..default()
                 })
             };
-            let (star_light_layer, source_light_layer, sight_layer) =
-                (layer_of(star_light), layer_of(source_light), layer_of(sight));
+            let (star_light_layer, source_light_layer, sight_layer) = (
+                layer_of(star_light),
+                layer_of(source_light),
+                layer_of(sight),
+            );
             let draw_occluder_map = bind_group(
                 "light_field_draw_occluder_map",
                 &pipelines.draw_occluder_map_layout,
@@ -311,7 +351,10 @@ fn prepare_light_field_bind_groups(
                     (10, &sight_layer),
                 )),
             );
-            Some(FieldBindGroups { draw_occluder_map, trace_light })
+            Some(FieldBindGroups {
+                draw_occluder_map,
+                trace_light,
+            })
         })
         .collect();
     commands.insert_resource(LightFieldBindGroups {
@@ -327,7 +370,9 @@ fn trace_light_field(
     bind_groups: Option<Res<LightFieldBindGroups>>,
     pipeline_cache: Res<PipelineCache>,
 ) {
-    let Some(bind_groups) = bind_groups else { return };
+    let Some(bind_groups) = bind_groups else {
+        return;
+    };
     let (Some(draw_occluder_map), Some(seed_edges), Some(jump_flood), Some(trace_light)) = (
         pipeline_cache.get_compute_pipeline(pipelines.draw_occluder_map),
         pipeline_cache.get_compute_pipeline(pipelines.seed_edges),
@@ -341,12 +386,13 @@ fn trace_light_field(
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(render_context.command_encoder(), "light_field");
     {
-        let mut pass = render_context
-            .command_encoder()
-            .begin_compute_pass(&ComputePassDescriptor {
-                label: Some("light_field"),
-                timestamp_writes: None,
-            });
+        let mut pass =
+            render_context
+                .command_encoder()
+                .begin_compute_pass(&ComputePassDescriptor {
+                    label: Some("light_field"),
+                    timestamp_writes: None,
+                });
         let workgroups = FIELD_TEXELS / WORKGROUP_SIZE;
         let mut dispatch = |pipeline: &ComputePipeline, bind_group: &BindGroup| {
             pass.set_pipeline(pipeline);

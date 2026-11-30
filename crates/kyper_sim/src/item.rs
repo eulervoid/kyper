@@ -134,7 +134,12 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<Inventory>()
         .register_type::<ItemUse>()
         .init_resource::<ItemConfig>()
-        .add_systems(FixedUpdate, use_items.in_set(SimSet::Control).after(crate::weapon::fire_weapons));
+        .add_systems(
+            FixedUpdate,
+            use_items
+                .in_set(SimSet::Control)
+                .after(crate::weapon::fire_weapons),
+        );
 }
 
 /// Pressing a use button starts using an item, if the ship has one and it would help.
@@ -157,14 +162,27 @@ pub(crate) fn use_items(
         With<Ship>,
     >,
 ) {
-    for (input, previous, mut item_use, mut inventory, mut shield, mut health, mut exposure, inactive) in &mut ships {
+    for (
+        input,
+        previous,
+        mut item_use,
+        mut inventory,
+        mut shield,
+        mut health,
+        mut exposure,
+        inactive,
+    ) in &mut ships
+    {
         if inactive {
             item_use.set_if_neq(ItemUse::Idle);
             continue;
         }
         match *item_use {
             ItemUse::Idle => {
-                let Some(kind) = input.use_item.filter(|kind| previous.0.use_item != Some(*kind)) else {
+                let Some(kind) = input
+                    .use_item
+                    .filter(|kind| previous.0.use_item != Some(*kind))
+                else {
                     continue;
                 };
                 if inventory.count(kind) == 0 || !kind.helps(&shield, &health) {
@@ -181,7 +199,8 @@ pub(crate) fn use_items(
                     if inventory.remove(kind) {
                         match kind {
                             ItemKind::ShieldCharge => {
-                                shield.charge = (shield.charge + config.shield_charge_amount).min(shield.max);
+                                shield.charge =
+                                    (shield.charge + config.shield_charge_amount).min(shield.max);
                             }
                             ItemKind::RepairKit => health.current = health.max,
                         }
@@ -191,6 +210,8 @@ pub(crate) fn use_items(
             }
         }
         // Using an item is loud, like calling the evac.
-        exposure.until_tick = exposure.until_tick.max(tick.0 + light.exposure_ticks as u64);
+        exposure.until_tick = exposure
+            .until_tick
+            .max(tick.0 + light.exposure_ticks as u64);
     }
 }

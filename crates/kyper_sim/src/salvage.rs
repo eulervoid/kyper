@@ -24,7 +24,6 @@ use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::TractorBeam;
 use crate::crystal::{Cargo, CrystalConfig, Spill, spawn_crystal_pickups};
 use crate::item::{Inventory, ItemConfig, ItemKind};
-use crate::weapon::{WeaponKind, Weapons};
 use crate::light::{Exposure, LightConfig, Occluder};
 use crate::match_loop::MatchState;
 use crate::mine::{Mine, hazard_spots};
@@ -32,6 +31,7 @@ use crate::pickup::{Pickup, PickupConfig, Thing, spawn_thing_pickup};
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipInactive};
+use crate::weapon::{WeaponKind, Weapons};
 use crate::{SimSet, SimTick, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -133,11 +133,15 @@ impl LootTable {
             (self.repair_kit, Loot::Item(ItemKind::RepairKit)),
             (self.crystals, Loot::Crystals { units }),
             (self.charge_cannon, Loot::Weapon(WeaponKind::ChargeCannon)),
-            (self.grenade_launcher, Loot::Weapon(WeaponKind::GrenadeLauncher)),
+            (
+                self.grenade_launcher,
+                Loot::Weapon(WeaponKind::GrenadeLauncher),
+            ),
             (self.nothing, Loot::Nothing),
         ];
         // All weights zero (or broken): an empty hatch.
-        odds.choose_weighted(&mut **rng, |&(weight, _)| weight.max(0.0)).map_or(Loot::Nothing, |&(_, loot)| loot)
+        odds.choose_weighted(&mut **rng, |&(weight, _)| weight.max(0.0))
+            .map_or(Loot::Nothing, |&(_, loot)| loot)
     }
 }
 
@@ -222,7 +226,10 @@ impl DerelictKind {
 
     /// Distance from the centre to the farthest point of the outline.
     pub fn bounding_radius(self) -> f32 {
-        self.outline().iter().map(|vertex| vertex.length()).fold(0.0, f32::max)
+        self.outline()
+            .iter()
+            .map(|vertex| vertex.length())
+            .fold(0.0, f32::max)
     }
 }
 
@@ -242,7 +249,9 @@ impl Derelict {
     }
 
     pub fn has_sealed_spots(&self) -> bool {
-        self.spots.iter().any(|spot| spot.state == SpotState::Sealed)
+        self.spots
+            .iter()
+            .any(|spot| spot.state == SpotState::Sealed)
     }
 
     /// The sealed spot closest to `point`, leaving out the `taken` ones.
@@ -292,7 +301,11 @@ pub enum Salvage {
     #[default]
     Idle,
     /// Salvaging spot `spot` of the derelict `body`; it opens at `done_tick`.
-    Working { body: Entity, spot: usize, done_tick: u64 },
+    Working {
+        body: Entity,
+        spot: usize,
+        done_tick: u64,
+    },
 }
 
 impl Salvage {
@@ -367,7 +380,10 @@ pub fn derelict_bundle(
     let loot = hatches.iter().map(|_| table.roll(rng)).collect();
     let spots = hatches
         .into_iter()
-        .map(|offset| SalvageSpot { offset, state: SpotState::Sealed })
+        .map(|offset| SalvageSpot {
+            offset,
+            state: SpotState::Sealed,
+        })
         .collect();
     let name = match kind {
         DerelictKind::Wreck => "Wreck",
@@ -380,7 +396,8 @@ pub fn derelict_bundle(
         derelict_physics(kind, config),
         Position(position),
         Rotation::radians(rotation),
-        Transform::from_translation(position.extend(0.0)).with_rotation(Quat::from_rotation_z(rotation)),
+        Transform::from_translation(position.extend(0.0))
+            .with_rotation(Quat::from_rotation_z(rotation)),
     )
 }
 
@@ -401,7 +418,16 @@ pub(crate) fn scatter_derelicts(
         (DerelictKind::Satellite, config.satellite_count),
     ] {
         let radius = kind.bounding_radius();
-        let spots = hazard_spots(&mut rng, &arena, &field, &asteroids, &taken, count, radius, radius + 8.0);
+        let spots = hazard_spots(
+            &mut rng,
+            &arena,
+            &field,
+            &asteroids,
+            &taken,
+            count,
+            radius,
+            radius + 8.0,
+        );
         for spot in spots {
             let rotation = rng.random_range(0.0..TAU);
             let derelict = derelict_bundle(&mut rng, &config, kind, spot, rotation);
@@ -422,28 +448,56 @@ pub(crate) fn salvage(
     config: Res<SalvageConfig>,
     light: Res<LightConfig>,
     mut salvaged: MessageWriter<Salvaged>,
-    mut ships: Query<(Entity, &TractorBeam, &mut Salvage, &mut Exposure, Has<ShipInactive>), With<Ship>>,
+    mut ships: Query<
+        (
+            Entity,
+            &TractorBeam,
+            &mut Salvage,
+            &mut Exposure,
+            Has<ShipInactive>,
+        ),
+        With<Ship>,
+    >,
     mut derelicts: Query<(&mut Derelict, &Position, &Rotation)>,
 ) {
     // Hatches being worked, so a second beam on the same derelict goes for another one.
-    let mut claimed: Vec<(Entity, usize)> = ships.iter().filter_map(|(.., salvage, _, _)| salvage.hatch()).collect();
+    let mut claimed: Vec<(Entity, usize)> = ships
+        .iter()
+        .filter_map(|(.., salvage, _, _)| salvage.hatch())
+        .collect();
     for (ship, beam, mut salvage, mut exposure, inactive) in &mut ships {
         let attached = match *beam {
-            TractorBeam::Attached { target, local_anchor, .. } if !inactive => Some((target, local_anchor)),
-            TractorBeam::Idle | TractorBeam::Searching { .. } | TractorBeam::Attached { .. } | TractorBeam::Broken => None,
+            TractorBeam::Attached {
+                target,
+                local_anchor,
+                ..
+            } if !inactive => Some((target, local_anchor)),
+            TractorBeam::Idle
+            | TractorBeam::Searching { .. }
+            | TractorBeam::Attached { .. }
+            | TractorBeam::Broken => None,
         };
-        let Some((body, mut derelict, position, rotation, local_anchor)) = attached.and_then(|(target, local_anchor)| {
-            let (derelict, position, rotation) = derelicts.get_mut(target).ok()?;
-            Some((target, derelict, position, rotation, local_anchor))
-        }) else {
+        let Some((body, mut derelict, position, rotation, local_anchor)) =
+            attached.and_then(|(target, local_anchor)| {
+                let (derelict, position, rotation) = derelicts.get_mut(target).ok()?;
+                Some((target, derelict, position, rotation, local_anchor))
+            })
+        else {
             claimed.retain(|&hatch| Some(hatch) != salvage.hatch());
             salvage.set_if_neq(Salvage::Idle);
             continue;
         };
 
         let mut next = match *salvage {
-            Salvage::Working { body: working, spot, done_tick }
-                if working == body && derelict.spots.get(spot).is_some_and(|s| s.state == SpotState::Sealed) =>
+            Salvage::Working {
+                body: working,
+                spot,
+                done_tick,
+            } if working == body
+                && derelict
+                    .spots
+                    .get(spot)
+                    .is_some_and(|s| s.state == SpotState::Sealed) =>
             {
                 if tick.0 >= done_tick {
                     derelict.spots[spot].state = SpotState::Spent;
@@ -458,7 +512,9 @@ pub(crate) fn salvage(
         claimed.retain(|&hatch| Some(hatch) != salvage.hatch());
         if next == Salvage::Idle {
             let anchor = position.0 + *rotation * local_anchor;
-            let spot = derelict.nearest_sealed_spot(anchor, position, rotation, |spot| claimed.contains(&(body, spot)));
+            let spot = derelict.nearest_sealed_spot(anchor, position, rotation, |spot| {
+                claimed.contains(&(body, spot))
+            });
             if let Some(spot) = spot {
                 next = Salvage::Working {
                     body,
@@ -471,7 +527,9 @@ pub(crate) fn salvage(
         salvage.set_if_neq(next);
         if next.hatch().is_some() {
             // Cutting a hatch open is loud.
-            exposure.until_tick = exposure.until_tick.max(tick.0 + light.exposure_ticks as u64);
+            exposure.until_tick = exposure
+                .until_tick
+                .max(tick.0 + light.exposure_ticks as u64);
         }
     }
 }
@@ -498,40 +556,72 @@ pub(crate) fn collect_salvaged_loot(
     crystal_config: Res<CrystalConfig>,
     item_config: Res<ItemConfig>,
     mut salvaged: MessageReader<Salvaged>,
-    derelicts: Query<(&Derelict, &DerelictLoot, &Position, &Rotation, &LinearVelocity, &AngularVelocity)>,
+    derelicts: Query<(
+        &Derelict,
+        &DerelictLoot,
+        &Position,
+        &Rotation,
+        &LinearVelocity,
+        &AngularVelocity,
+    )>,
     mut ships: Query<(&Position, &mut Cargo, &mut Inventory, &mut Weapons), With<Ship>>,
 ) {
     for event in salvaged.read() {
-        let Ok((derelict, loot, position, rotation, velocity, spin)) = derelicts.get(event.body) else {
+        let Ok((derelict, loot, position, rotation, velocity, spin)) = derelicts.get(event.body)
+        else {
             continue;
         };
         let Some(mut contents) = loot.0.get(event.spot).and_then(|loot| loot.pickup()) else {
             continue;
         };
-        let Ok((ship_position, mut cargo, mut inventory, mut weapons)) = ships.get_mut(event.ship) else {
+        let Ok((ship_position, mut cargo, mut inventory, mut weapons)) = ships.get_mut(event.ship)
+        else {
             continue;
         };
         if contents.stow(&mut cargo, &mut inventory, &mut weapons, &item_config) {
             continue;
         }
-        let (origin, velocity) = spot_motion(derelict, event.spot, position, rotation, velocity, spin);
+        let (origin, velocity) =
+            spot_motion(derelict, event.spot, position, rotation, velocity, spin);
         let towards_ship = (ship_position.0 - origin).normalize_or_zero();
         // Start a little out of the hull, so the pickups don't spawn inside it.
         let origin = origin + towards_ship * 0.5;
         match contents {
             Pickup::Item(kind) => {
-                spawn_thing_pickup(&mut commands, &mut rng, &pickup_config, Thing::Item(kind), origin, velocity, towards_ship);
-            }
-            Pickup::Weapon(kind) => {
-                spawn_thing_pickup(&mut commands, &mut rng, &pickup_config, Thing::Weapon(kind), origin, velocity, towards_ship);
-            }
-            Pickup::Crystals { units } => {
-                spawn_crystal_pickups(&mut commands, &mut rng, &pickup_config, &crystal_config, Spill {
-                    units,
+                spawn_thing_pickup(
+                    &mut commands,
+                    &mut rng,
+                    &pickup_config,
+                    Thing::Item(kind),
                     origin,
                     velocity,
-                    direction: towards_ship,
-                });
+                    towards_ship,
+                );
+            }
+            Pickup::Weapon(kind) => {
+                spawn_thing_pickup(
+                    &mut commands,
+                    &mut rng,
+                    &pickup_config,
+                    Thing::Weapon(kind),
+                    origin,
+                    velocity,
+                    towards_ship,
+                );
+            }
+            Pickup::Crystals { units } => {
+                spawn_crystal_pickups(
+                    &mut commands,
+                    &mut rng,
+                    &pickup_config,
+                    &crystal_config,
+                    Spill {
+                        units,
+                        origin,
+                        velocity,
+                        direction: towards_ship,
+                    },
+                );
             }
         }
     }

@@ -57,24 +57,34 @@ pub mod prelude {
     pub use crate::grappler::{Grappler, GrapplerConfig};
     pub use crate::health::{Health, HitZone, HitZones, Shield, ShieldBroken};
     pub use crate::impact::ImpactConfig;
-    pub use crate::weapon::{
-        Cannon, CannonConfig, Charge, ChargeCannon, ChargeCannonConfig, GrenadeLauncher, GrenadeLauncherConfig, Heat, HitSurface, Payload, Projectile,
-        ProjectileHit, ProjectileKind, ShotEnded, Weapon, WeaponConfigs, WeaponKind, Weapons,
-    };
     pub use crate::input::{CanisterTransfer, ShipInput};
     pub use crate::item::{Inventory, ItemConfig, ItemKind, ItemUse};
-    pub use crate::light::{Exposure, LightConfig, LightSource, LostContact, Observable, Occluder, Sight, SightRange};
-    pub use crate::match_loop::{DeathRule, MatchResults, MatchSettings, MatchState, RunningMatch, ShipFate, ShipResult};
+    pub use crate::light::{
+        Exposure, LightConfig, LightSource, LostContact, Observable, Occluder, Sight, SightRange,
+    };
+    pub use crate::match_loop::{
+        DeathRule, MatchResults, MatchSettings, MatchState, RunningMatch, ShipFate, ShipResult,
+    };
     pub use crate::mine::{Mine, MineConfig};
     pub use crate::noise::{Noise, NoiseKind, Noises};
     pub use crate::pickup::{Pickup, PickupConfig};
     pub use crate::rng::SimRng;
-    pub use crate::salvage::{Derelict, DerelictKind, Salvage, SalvageConfig, SalvageSpot, SpotState};
+    pub use crate::salvage::{
+        Derelict, DerelictKind, Salvage, SalvageConfig, SalvageSpot, SpotState,
+    };
     pub use crate::scavenger::{Nest, Scavenger, ScavengerConfig, ScavengerTask};
     pub use crate::seeker::{Seeker, SeekerConfig};
     pub use crate::sentry::{Sentry, SentryConfig, SentryMode, SentryMount};
     pub use crate::ship::{Brake, Propulsion, Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
-    pub use crate::transport::{Banked, BeaconCharge, CONTAINERS, Container, Course, Lane, Transport, TransportConfig, TransportState, WarpOut};
+    pub use crate::transport::{
+        Banked, BeaconCharge, CONTAINERS, Container, Course, Lane, Transport, TransportConfig,
+        TransportState, WarpOut,
+    };
+    pub use crate::weapon::{
+        Cannon, CannonConfig, Charge, ChargeCannon, ChargeCannonConfig, GrenadeLauncher,
+        GrenadeLauncherConfig, Heat, HitSurface, Payload, Projectile, ProjectileHit,
+        ProjectileKind, ShotEnded, Weapon, WeaponConfigs, WeaponKind, Weapons,
+    };
 }
 
 /// Simulation tick rate.
@@ -175,43 +185,56 @@ impl Plugin for SimPlugin {
             );
         }
         app.insert_resource(self.role)
-        .insert_resource(Gravity(Vec2::ZERO))
-        .insert_resource(Time::<Fixed>::from_hz(TICK_HZ))
-        .configure_sets(
-            FixedUpdate,
-            (
-                SimSet::Input,
-                SimSet::Control,
-                SimSet::Hazards,
-                SimSet::Beams,
-                SimSet::Projectiles,
-                SimSet::Damage,
-                SimSet::Destruction,
-                SimSet::Gameplay,
+            .insert_resource(Gravity(Vec2::ZERO))
+            .insert_resource(Time::<Fixed>::from_hz(TICK_HZ))
+            .configure_sets(
+                FixedUpdate,
+                (
+                    SimSet::Input,
+                    SimSet::Control,
+                    SimSet::Hazards,
+                    SimSet::Beams,
+                    SimSet::Projectiles,
+                    SimSet::Damage,
+                    SimSet::Destruction,
+                    SimSet::Gameplay,
+                )
+                    .chain()
+                    .run_if(in_state(MatchState::Running)),
             )
-                .chain()
-                .run_if(in_state(MatchState::Running)),
-        )
-        .init_resource::<SimTick>()
-        .register_type::<SimTick>()
-        .add_plugins((
-            input::plugin,
-            health::plugin,
-            impact::plugin,
-            ship::plugin,
-            weapon::plugin,
-            beam::plugin,
-            asteroid::plugin,
-            crystal::plugin,
-            canister::plugin,
-            transport::plugin,
-            // Hazards.
-            (mine::plugin, seeker::plugin, sentry::plugin, grappler::plugin, scavenger::plugin, explosion::plugin),
-            light::plugin,
-            ai::plugin,
-            arena::plugin,
-            match_loop::plugin,
-        ))
-        .add_plugins((item::plugin, pickup::plugin, salvage::plugin, weld::plugin, noise::plugin));
+            .init_resource::<SimTick>()
+            .register_type::<SimTick>()
+            .add_plugins((
+                input::plugin,
+                health::plugin,
+                impact::plugin,
+                ship::plugin,
+                weapon::plugin,
+                beam::plugin,
+                asteroid::plugin,
+                crystal::plugin,
+                canister::plugin,
+                transport::plugin,
+                // Hazards.
+                (
+                    mine::plugin,
+                    seeker::plugin,
+                    sentry::plugin,
+                    grappler::plugin,
+                    scavenger::plugin,
+                    explosion::plugin,
+                ),
+                light::plugin,
+                ai::plugin,
+                arena::plugin,
+                match_loop::plugin,
+            ))
+            .add_plugins((
+                item::plugin,
+                pickup::plugin,
+                salvage::plugin,
+                weld::plugin,
+                noise::plugin,
+            ));
     }
 }

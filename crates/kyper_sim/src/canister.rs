@@ -18,16 +18,16 @@ use rand::RngExt;
 
 use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidFieldConfig, AsteroidShape};
-use crate::match_loop::MatchState;
-use crate::mine::{Mine, hazard_spots};
-use crate::salvage::Derelict;
-use crate::seeker::Seeker;
+use crate::beam::TractorBeam;
 use crate::crystal::{Cargo, CrystalConfig, CrystalDeposit, Spill, spawn_crystal_pickups};
-use crate::pickup::PickupConfig;
 use crate::health::{Destroyed, Health};
 use crate::input::{CanisterTransfer, PreviousShipInput, ShipInput};
+use crate::match_loop::MatchState;
+use crate::mine::{Mine, hazard_spots};
+use crate::pickup::PickupConfig;
 use crate::rng::SimRng;
-use crate::beam::TractorBeam;
+use crate::salvage::Derelict;
+use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipInactive};
 use crate::weld::{Weld, WeldJoint, Welded};
 use crate::{SimSet, SimTick, is_authoritative};
@@ -108,10 +108,15 @@ impl Canister {
 /// What a ship's beam holds and which way crystals should move between it and the hold
 /// (see [`transfer_canisters`]), while a transfer button is held. Holding the beam alone
 /// moves nothing, so towing a canister off never empties the hold by accident.
-pub fn canister_transfer(input: &ShipInput, beam: &TractorBeam) -> Option<(Entity, CanisterTransfer)> {
+pub fn canister_transfer(
+    input: &ShipInput,
+    beam: &TractorBeam,
+) -> Option<(Entity, CanisterTransfer)> {
     match input.canister {
         CanisterTransfer::None => None,
-        transfer @ (CanisterTransfer::Fill | CanisterTransfer::Empty) => Some((beam.target()?, transfer)),
+        transfer @ (CanisterTransfer::Fill | CanisterTransfer::Empty) => {
+            Some((beam.target()?, transfer))
+        }
     }
 }
 
@@ -143,7 +148,10 @@ pub struct CanisterDeployer {
 
 impl Default for CanisterDeployer {
     fn default() -> Self {
-        Self { stock: CanisterConfig::default().stock, next_deploy_tick: 0 }
+        Self {
+            stock: CanisterConfig::default().stock,
+            next_deploy_tick: 0,
+        }
     }
 }
 
@@ -167,7 +175,9 @@ pub(crate) fn plugin(app: &mut App) {
                     release_canisters,
                     extract,
                     // Before everything else that fills or empties holds.
-                    transfer_canisters.run_if(is_authoritative).before(crate::pickup::collect_pickups),
+                    transfer_canisters
+                        .run_if(is_authoritative)
+                        .before(crate::pickup::collect_pickups),
                 )
                     .chain()
                     .in_set(SimSet::Gameplay)
@@ -187,7 +197,12 @@ pub fn canister_physics(config: &CanisterConfig) -> impl Bundle + use<> {
 
 /// A canister at `position`, turned by `rotation` (its bottom, -Y, towards the rock it is
 /// welded to).
-pub fn canister_bundle(config: &CanisterConfig, canister: Canister, position: Vec2, rotation: Rot2) -> impl Bundle + use<> {
+pub fn canister_bundle(
+    config: &CanisterConfig,
+    canister: Canister,
+    position: Vec2,
+    rotation: Rot2,
+) -> impl Bundle + use<> {
     (
         Name::new("Canister"),
         canister,
@@ -195,7 +210,8 @@ pub fn canister_bundle(config: &CanisterConfig, canister: Canister, position: Ve
         Health::new(config.max_health),
         Position(position),
         Rotation::from(rotation),
-        Transform::from_translation(position.extend(0.0)).with_rotation(Quat::from_rotation_z(rotation.as_radians())),
+        Transform::from_translation(position.extend(0.0))
+            .with_rotation(Quat::from_rotation_z(rotation.as_radians())),
     )
 }
 
@@ -214,10 +230,22 @@ pub(crate) fn scatter_canisters(
 ) {
     let taken: Vec<Vec2> = taken.iter().map(|position| position.0).collect();
     let count = config.loose_per_ship * ships.iter().count();
-    let spots = hazard_spots(&mut rng, &arena, &field, &asteroids, &taken, count, config.half_size.length(), 10.0);
+    let spots = hazard_spots(
+        &mut rng,
+        &arena,
+        &field,
+        &asteroids,
+        &taken,
+        count,
+        config.half_size.length(),
+        10.0,
+    );
     for spot in spots {
         let rotation = Rot2::radians(rng.random_range(0.0..TAU));
-        let canister = Canister { units: 0.0, state: CanisterState::Loose };
+        let canister = Canister {
+            units: 0.0,
+            state: CanisterState::Loose,
+        };
         commands.spawn(canister_bundle(&config, canister, spot, rotation));
     }
 }
@@ -228,13 +256,24 @@ pub(crate) fn deploy_canisters(
     config: Res<CanisterConfig>,
     spatial: SpatialQuery,
     mut ships: Query<
-        (Entity, &ShipInput, &PreviousShipInput, &Position, &Rotation, &mut CanisterDeployer),
+        (
+            Entity,
+            &ShipInput,
+            &PreviousShipInput,
+            &Position,
+            &Rotation,
+            &mut CanisterDeployer,
+        ),
         (With<Ship>, Without<ShipInactive>),
     >,
     asteroids: Query<(&Position, &Rotation), With<Asteroid>>,
 ) {
     for (ship, input, previous, position, rotation, mut deployer) in &mut ships {
-        if !input.deploy || previous.0.deploy || deployer.stock == 0 || tick.0 < deployer.next_deploy_tick {
+        if !input.deploy
+            || previous.0.deploy
+            || deployer.stock == 0
+            || tick.0 < deployer.next_deploy_tick
+        {
             continue;
         }
         let forward = Dir2::new_unchecked(*rotation * Vec2::Y);
@@ -259,8 +298,19 @@ pub(crate) fn deploy_canisters(
             Isometry2d::new(rock_position.0, Rot2::from(*rock_rotation)),
             Isometry2d::new(canister_position, canister_rotation),
         );
-        let canister = Canister { units: 0.0, state: CanisterState::Extracting { weld, strain_ticks: 0 } };
-        commands.spawn(canister_bundle(&config, canister, canister_position, canister_rotation));
+        let canister = Canister {
+            units: 0.0,
+            state: CanisterState::Extracting {
+                weld,
+                strain_ticks: 0,
+            },
+        };
+        commands.spawn(canister_bundle(
+            &config,
+            canister,
+            canister_position,
+            canister_rotation,
+        ));
     }
 }
 
@@ -281,7 +331,9 @@ fn release_canisters(
             .and_then(|joint| joints.get(joint.joint()).ok())
             .is_some_and(|forces| forces.force().length() > config.break_force);
         *strain_ticks = if strained { *strain_ticks + 1 } else { 0 };
-        let held = asteroids.get(weld.asteroid).is_ok_and(|shape| weld.is_held_by(&shape.vertices, config.half_size.y));
+        let held = asteroids
+            .get(weld.asteroid)
+            .is_ok_and(|shape| weld.is_held_by(&shape.vertices, config.half_size.y));
         if *strain_ticks >= config.break_ticks || !held {
             canister.state = CanisterState::Loose;
         }
@@ -365,12 +417,18 @@ pub(crate) fn burst_destroyed_canisters(
         let Ok((canister, position, velocity)) = canisters.get(event.entity) else {
             continue;
         };
-        spawn_crystal_pickups(&mut commands, &mut rng, &pickup_config, &crystal_config, Spill {
-            units: canister.units.floor() as u32,
-            origin: position.0,
-            velocity: velocity.0,
-            direction: Vec2::ZERO,
-        });
+        spawn_crystal_pickups(
+            &mut commands,
+            &mut rng,
+            &pickup_config,
+            &crystal_config,
+            Spill {
+                units: canister.units.floor() as u32,
+                origin: position.0,
+                velocity: velocity.0,
+                direction: Vec2::ZERO,
+            },
+        );
         commands.entity(event.entity).despawn();
     }
 }

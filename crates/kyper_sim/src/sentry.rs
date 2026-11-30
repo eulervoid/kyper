@@ -106,7 +106,11 @@ impl Default for SentryConfig {
 pub enum Sentry {
     /// Welded on and working. `aim` is the angle (rad) of searchlight and gun from the
     /// sentry's `+Y` (away from its rock), within the field of fire.
-    Active { mount: SentryMount, aim: f32, mode: SentryMode },
+    Active {
+        mount: SentryMount,
+        aim: f32,
+        mode: SentryMode,
+    },
     /// Shot down or knocked loose: an inert wreck.
     Dead,
 }
@@ -137,7 +141,11 @@ pub enum SentryMode {
     Tracking { target: Entity, next_shot_tick: u64 },
     /// Lost its target: the searchlight sweeps `search_arc` either side of `point`, where
     /// it expects the target, until `until_tick`.
-    Searching { point: Vec2, until_tick: u64, turning: Turning },
+    Searching {
+        point: Vec2,
+        until_tick: u64,
+        turning: Turning,
+    },
 }
 
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,16 +176,27 @@ pub(crate) fn plugin(app: &mut App) {
         .add_observer(set_sight_range)
         .add_systems(
             FixedUpdate,
-            (choose_targets.run_if(is_authoritative), aim_and_fire, point_searchlights)
+            (
+                choose_targets.run_if(is_authoritative),
+                aim_and_fire,
+                point_searchlights,
+            )
                 .chain()
                 .in_set(SimSet::Hazards),
         )
-        .add_systems(FixedUpdate, shoot_down_sentries.in_set(SimSet::Destruction).run_if(is_authoritative))
+        .add_systems(
+            FixedUpdate,
+            shoot_down_sentries
+                .in_set(SimSet::Destruction)
+                .run_if(is_authoritative),
+        )
         .add_systems(FixedUpdate, release_sentries.in_set(SimSet::Gameplay));
 }
 
 fn set_sight_range(trigger: On<Add<Sentry>>, config: Res<SentryConfig>, mut commands: Commands) {
-    commands.entity(trigger.entity).insert(SightRange(config.range));
+    commands
+        .entity(trigger.entity)
+        .insert(SightRange(config.range));
 }
 
 /// Physics of a sentry. Network clients add this to replicated sentries.
@@ -213,9 +232,14 @@ pub fn spawn_sentry(
         .spawn((
             Name::new("Sentry"),
             Sentry::Active {
-                mount: SentryMount { weld, strain_ticks: 0 },
+                mount: SentryMount {
+                    weld,
+                    strain_ticks: 0,
+                },
                 aim: 0.0,
-                mode: SentryMode::Sweeping { turning: Turning::CounterClockwise },
+                mode: SentryMode::Sweeping {
+                    turning: Turning::CounterClockwise,
+                },
             },
             sentry_physics(config),
             Health::new(config.max_health),
@@ -234,7 +258,13 @@ pub(crate) fn place_sentries(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     config: Res<SentryConfig>,
-    asteroids: Query<(Entity, &Position, &Rotation, &AsteroidShape, &CrystalDeposit)>,
+    asteroids: Query<(
+        Entity,
+        &Position,
+        &Rotation,
+        &AsteroidShape,
+        &CrystalDeposit,
+    )>,
 ) {
     let mut rich: Vec<_> = asteroids
         .iter()
@@ -243,7 +273,15 @@ pub(crate) fn place_sentries(
     rich.sort_by(|a, b| b.4.reserve.total_cmp(&a.4.reserve));
     for (asteroid, position, rotation, shape, _) in rich.into_iter().take(config.count) {
         let direction = Vec2::from_angle(rng.random_range(0.0..TAU));
-        spawn_sentry(&mut commands, &config, asteroid, position.0, Rot2::from(*rotation), &shape.vertices, direction);
+        spawn_sentry(
+            &mut commands,
+            &config,
+            asteroid,
+            position.0,
+            Rot2::from(*rotation),
+            &shape.vertices,
+            direction,
+        );
     }
 }
 
@@ -259,8 +297,12 @@ fn surface_towards(outline: &[Vec2], direction: Vec2) -> Option<(Vec2, Vec2)> {
         }
         let along_ray = start.perp_dot(edge) / denominator;
         let along_edge = start.perp_dot(direction) / denominator;
-        ((0.0..=1.0).contains(&along_edge) && along_ray > 0.0)
-            .then(|| (direction * along_ray, Vec2::new(edge.y, -edge.x).normalize()))
+        ((0.0..=1.0).contains(&along_edge) && along_ray > 0.0).then(|| {
+            (
+                direction * along_ray,
+                Vec2::new(edge.y, -edge.x).normalize(),
+            )
+        })
     })
 }
 
@@ -287,7 +329,9 @@ fn choose_targets(
     ships: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
 ) {
     for (entity, mut sentry, position, rotation, sight) in &mut sentries {
-        let Sentry::Active { mount, aim, mode } = *sentry else { continue };
+        let Sentry::Active { mount, aim, mode } = *sentry else {
+            continue;
+        };
         let distance_if_in_reach = |ship: Entity| {
             let offset = ships.get(ship).ok()?.0 - position.0;
             let in_reach = offset.length() <= config.range
@@ -308,30 +352,39 @@ fn choose_targets(
         // It can only turn to noises in its field of fire.
         let heard = noises
             .heard_last_tick(entity, position.0, sight, *tick)
-            .filter(|noise| local_angle(rotation, noise.position - position.0).abs() <= config.field_of_fire)
+            .filter(|noise| {
+                local_angle(rotation, noise.position - position.0).abs() <= config.field_of_fire
+            })
             .map(|noise| SentryMode::Searching {
                 point: noise.position,
                 until_tick: tick.0 + config.search_ticks as u64,
                 turning: Turning::CounterClockwise,
             });
         let next = match (nearest, mode) {
-            (Some((target, _)), _) => {
-                SentryMode::Tracking { target, next_shot_tick: tick.0 + config.lock_ticks as u64 }
-            }
+            (Some((target, _)), _) => SentryMode::Tracking {
+                target,
+                next_shot_tick: tick.0 + config.lock_ticks as u64,
+            },
             (None, SentryMode::Tracking { target, .. }) => match sight.lost_contact(target) {
                 Some(contact) => SentryMode::Searching {
                     point: contact.search_point(&light_config),
                     until_tick: tick.0 + config.search_ticks as u64,
                     turning: Turning::CounterClockwise,
                 },
-                None => heard.unwrap_or(SentryMode::Sweeping { turning: Turning::CounterClockwise }),
+                None => heard.unwrap_or(SentryMode::Sweeping {
+                    turning: Turning::CounterClockwise,
+                }),
             },
             (None, SentryMode::Sweeping { .. } | SentryMode::Searching { .. }) => match heard {
                 Some(search) => search,
                 None => continue,
             },
         };
-        *sentry = Sentry::Active { mount, aim, mode: next };
+        *sentry = Sentry::Active {
+            mount,
+            aim,
+            mode: next,
+        };
     }
 }
 
@@ -348,29 +401,50 @@ fn aim_and_fire(
 ) {
     let dt = time.delta_secs();
     for (entity, mut sentry, position, rotation, velocity) in &mut sentries {
-        let Sentry::Active { aim, mode, .. } = &mut *sentry else { continue };
+        let Sentry::Active { aim, mode, .. } = &mut *sentry else {
+            continue;
+        };
         match mode {
             SentryMode::Sweeping { turning } => {
-                sweep(aim, turning, -config.field_of_fire, config.field_of_fire, config.sweep_rate * dt);
+                sweep(
+                    aim,
+                    turning,
+                    -config.field_of_fire,
+                    config.field_of_fire,
+                    config.sweep_rate * dt,
+                );
             }
-            SentryMode::Searching { until_tick, turning, .. } if tick.0 >= *until_tick => {
+            SentryMode::Searching {
+                until_tick,
+                turning,
+                ..
+            } if tick.0 >= *until_tick => {
                 *mode = SentryMode::Sweeping { turning: *turning };
             }
             SentryMode::Searching { point, turning, .. } => {
                 let fof = config.field_of_fire;
                 let centre = local_angle(rotation, *point - position.0).clamp(-fof, fof);
-                let (from, to) = ((centre - config.search_arc).max(-fof), (centre + config.search_arc).min(fof));
+                let (from, to) = (
+                    (centre - config.search_arc).max(-fof),
+                    (centre + config.search_arc).min(fof),
+                );
                 sweep(aim, turning, from, to, config.sweep_rate * dt);
             }
-            SentryMode::Tracking { target, next_shot_tick } => {
-                let Ok((target_position, target_velocity)) = targets.get(*target) else { continue };
+            SentryMode::Tracking {
+                target,
+                next_shot_tick,
+            } => {
+                let Ok((target_position, target_velocity)) = targets.get(*target) else {
+                    continue;
+                };
                 // Shots inherit the sentry's velocity, so lead in its frame.
                 let lead = lead_direction(
                     target_position.0 - position.0,
                     target_velocity.0 - velocity.0,
                     weapon.muzzle_speed,
                 );
-                let wanted = local_angle(rotation, lead).clamp(-config.field_of_fire, config.field_of_fire);
+                let wanted =
+                    local_angle(rotation, lead).clamp(-config.field_of_fire, config.field_of_fire);
                 *aim = turn_towards(*aim, wanted, config.track_rate * dt);
                 if tick.0 < *next_shot_tick || (wanted - *aim).abs() > config.aim_tolerance {
                     continue;
@@ -379,7 +453,12 @@ fn aim_and_fire(
                 let barrel = aim_direction(rotation, *aim);
                 let muzzle = position.0 + barrel * config.muzzle_offset;
                 let shot_velocity = velocity.0 + barrel * weapon.muzzle_speed;
-                spawn_projectile(&mut commands, weapon.bolt(entity, *tick), muzzle, shot_velocity);
+                spawn_projectile(
+                    &mut commands,
+                    weapon.bolt(entity, *tick),
+                    muzzle,
+                    shot_velocity,
+                );
             }
         }
     }
@@ -463,12 +542,11 @@ pub(crate) fn point_searchlights(
 }
 
 /// Shot-down sentries go dead and drop off their rock.
-fn shoot_down_sentries(
-    mut destroyed: MessageReader<Destroyed>,
-    mut sentries: Query<&mut Sentry>,
-) {
+fn shoot_down_sentries(mut destroyed: MessageReader<Destroyed>, mut sentries: Query<&mut Sentry>) {
     for event in destroyed.read() {
-        let Ok(mut sentry) = sentries.get_mut(event.entity) else { continue };
+        let Ok(mut sentry) = sentries.get_mut(event.entity) else {
+            continue;
+        };
         if let Sentry::Active { .. } = *sentry {
             *sentry = Sentry::Dead;
         }
@@ -485,7 +563,9 @@ fn release_sentries(
     joints: Query<&JointForces>,
 ) {
     for (mut sentry, joint) in &mut sentries {
-        let Sentry::Active { mount, .. } = &mut *sentry else { continue };
+        let Sentry::Active { mount, .. } = &mut *sentry else {
+            continue;
+        };
         let strained = joint
             .and_then(|joint| joints.get(joint.joint()).ok())
             .is_some_and(|forces| forces.force().length() > config.break_force);
@@ -511,13 +591,25 @@ mod tests {
         // Shot and target arrive at the same point at the same time.
         let time = 30.0 / (direction.y * 60.0);
         let shot = direction * 60.0 * time;
-        assert!(shot.distance(offset + velocity * time) < 1e-3, "{shot} vs {}", offset + velocity * time);
+        assert!(
+            shot.distance(offset + velocity * time) < 1e-3,
+            "{shot} vs {}",
+            offset + velocity * time
+        );
     }
 
     #[test]
     fn surface_of_a_square() {
-        let square = [Vec2::new(-1.0, -1.0), Vec2::new(1.0, -1.0), Vec2::new(1.0, 1.0), Vec2::new(-1.0, 1.0)];
+        let square = [
+            Vec2::new(-1.0, -1.0),
+            Vec2::new(1.0, -1.0),
+            Vec2::new(1.0, 1.0),
+            Vec2::new(-1.0, 1.0),
+        ];
         let (point, normal) = surface_towards(&square, Vec2::X).unwrap();
-        assert!(point.distance(Vec2::X) < 1e-5 && normal.distance(Vec2::X) < 1e-5, "{point} {normal}");
+        assert!(
+            point.distance(Vec2::X) < 1e-5 && normal.distance(Vec2::X) < 1e-5,
+            "{point} {normal}"
+        );
     }
 }

@@ -32,12 +32,12 @@ use bevy::{
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     prelude::*,
     render::{
+        RenderApp,
         extract_resource::ExtractResource,
         render_resource::{
-            Extent3d, ShaderType, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
-            TextureViewDimension,
+            Extent3d, ShaderType, TextureDimension, TextureFormat, TextureUsages,
+            TextureViewDescriptor, TextureViewDimension,
         },
-        RenderApp,
     },
     transform::TransformSystems,
 };
@@ -145,14 +145,21 @@ impl FromWorld for LightFieldTextures {
                 ..default()
             });
             image.texture_view_descriptor = Some(TextureViewDescriptor {
-                dimension: Some(if layers > 1 { TextureViewDimension::D2Array } else { TextureViewDimension::D2 }),
+                dimension: Some(if layers > 1 {
+                    TextureViewDimension::D2Array
+                } else {
+                    TextureViewDimension::D2
+                }),
                 ..default()
             });
             images.add(image)
         };
         Self {
             occluder_map: texture(TextureFormat::Rg32Float, 1),
-            edge_seeds: [texture(TextureFormat::Rg32Float, 1), texture(TextureFormat::Rg32Float, 1)],
+            edge_seeds: [
+                texture(TextureFormat::Rg32Float, 1),
+                texture(TextureFormat::Rg32Float, 1),
+            ],
             star_light: texture(TextureFormat::Rgba16Float, MAX_VIEWS),
             source_light: texture(TextureFormat::Rgba16Float, MAX_VIEWS),
             sight: texture(TextureFormat::Rgba8Unorm, MAX_VIEWS),
@@ -178,15 +185,18 @@ impl LightFieldFrame {
     pub(crate) fn layer_nearest(&self, point: Vec2) -> u32 {
         self.field_centers()
             .enumerate()
-            .min_by(|(_, a), (_, b)| a.distance_squared(point).total_cmp(&b.distance_squared(point)))
+            .min_by(|(_, a), (_, b)| {
+                a.distance_squared(point)
+                    .total_cmp(&b.distance_squared(point))
+            })
             .map_or(0, |(layer, _)| layer as u32)
     }
 
     /// World position of each field's centre, in layer order.
     fn field_centers(&self) -> impl Iterator<Item = Vec2> + '_ {
-        self.fields
-            .iter()
-            .map(|field| (field.origin_texel + IVec2::splat(FIELD_TEXELS as i32 / 2)).as_vec2() * TEXEL_SIZE)
+        self.fields.iter().map(|field| {
+            (field.origin_texel + IVec2::splat(FIELD_TEXELS as i32 / 2)).as_vec2() * TEXEL_SIZE
+        })
     }
 }
 
@@ -258,21 +268,44 @@ fn update_light_field_frame(
     tick: Res<SimTick>,
     config: Res<LightConfig>,
     reveal: Res<RevealAll>,
-    cameras: Query<(&Camera, &GlobalTransform, Option<&RenderLayers>, Option<&PlayerView>), With<FollowCamera>>,
+    cameras: Query<
+        (
+            &Camera,
+            &GlobalTransform,
+            Option<&RenderLayers>,
+            Option<&PlayerView>,
+        ),
+        With<FollowCamera>,
+    >,
     ships: Query<&GlobalTransform, (With<Ship>, Without<ShipInactive>)>,
     occluders: Query<(&GlobalTransform, &Occluder)>,
-    light_sources: Query<(&GlobalTransform, &LightSource, &Visibility, Option<&RenderLayers>)>,
-    pools: Query<(&GlobalTransform, &LightPool, &InheritedVisibility, Option<&RenderLayers>)>,
+    light_sources: Query<(
+        &GlobalTransform,
+        &LightSource,
+        &Visibility,
+        Option<&RenderLayers>,
+    )>,
+    pools: Query<(
+        &GlobalTransform,
+        &LightPool,
+        &InheritedVisibility,
+        Option<&RenderLayers>,
+    )>,
     mut frame: ResMut<LightFieldFrame>,
 ) {
     let frame = &mut *frame;
-    let mut cameras: Vec<_> = cameras.iter().filter(|(camera, ..)| camera.is_active).collect();
+    let mut cameras: Vec<_> = cameras
+        .iter()
+        .filter(|(camera, ..)| camera.is_active)
+        .collect();
     cameras.sort_by_key(|(camera, ..)| camera.order);
     cameras.truncate(MAX_VIEWS);
     let field_origins: Vec<IVec2> = cameras
         .iter()
         .map(|(_, transform, ..)| {
-            let center_texel = (transform.translation().truncate() / TEXEL_SIZE).floor().as_ivec2();
+            let center_texel = (transform.translation().truncate() / TEXEL_SIZE)
+                .floor()
+                .as_ivec2();
             center_texel - IVec2::splat(FIELD_TEXELS as i32 / 2)
         })
         .collect();
@@ -288,15 +321,18 @@ fn update_light_field_frame(
     frame.vertices.clear();
     for (transform, occluder) in &occluders {
         let first_vertex = frame.vertices.len();
-        frame
-            .vertices
-            .extend(occluder.vertices().iter().map(|v| transform.transform_point(v.extend(0.0)).truncate()));
+        frame.vertices.extend(
+            occluder
+                .vertices()
+                .iter()
+                .map(|v| transform.transform_point(v.extend(0.0)).truncate()),
+        );
         let hull = &frame.vertices[first_vertex..];
         let bounds_min = hull.iter().copied().fold(Vec2::MAX, Vec2::min);
         let bounds_max = hull.iter().copied().fold(Vec2::MIN, Vec2::max);
-        let in_a_field = field_bounds
-            .iter()
-            .any(|(field_min, field_max)| bounds_max.cmpge(*field_min).all() && bounds_min.cmple(*field_max).all());
+        let in_a_field = field_bounds.iter().any(|(field_min, field_max)| {
+            bounds_max.cmpge(*field_min).all() && bounds_min.cmple(*field_max).all()
+        });
         if !in_a_field {
             frame.vertices.truncate(first_vertex);
             continue;
@@ -321,7 +357,12 @@ fn update_light_field_frame(
             let position = transform.translation().truncate();
             let source = GpuLightSource {
                 pose: position.extend(direction.x).extend(direction.y),
-                shape: Vec4::new(light.pool_radius, light.cone_range, light.cone_half_angle, 1.0),
+                shape: Vec4::new(
+                    light.pool_radius,
+                    light.cone_range,
+                    light.cone_half_angle,
+                    1.0,
+                ),
                 color: SIM_LIGHT_COLOR,
             };
             (source, layers.unwrap_or(&default_layers))
@@ -351,14 +392,21 @@ fn update_light_field_frame(
     frame.fields.clear();
     for ((_, _, camera_layers, view), origin_texel) in cameras.iter().zip(field_origins) {
         let camera_layers = camera_layers.unwrap_or(&default_layers);
-        let mut field = LightFieldUniform { origin_texel, ..shared.clone() };
+        let mut field = LightFieldUniform {
+            origin_texel,
+            ..shared.clone()
+        };
         // Fog only from an active ship, and none while everything is revealed.
-        let sight_origin = view.and_then(|view| ships.get(view.ship).ok()).filter(|_| !reveal.0);
+        let sight_origin = view
+            .and_then(|view| ships.get(view.ship).ok())
+            .filter(|_| !reveal.0);
         if let Some(ship) = sight_origin {
             field.sight_origin = ship.translation().truncate();
             field.sight_from_ship = 1;
         }
-        let drawn = light_sources.iter().filter(|(_, layers)| camera_layers.intersects(layers));
+        let drawn = light_sources
+            .iter()
+            .filter(|(_, layers)| camera_layers.intersects(layers));
         for (index, (light, _)) in drawn.take(MAX_LIGHT_SOURCES).enumerate() {
             field.light_source_poses[index] = light.pose;
             field.light_source_shapes[index] = light.shape;
@@ -382,16 +430,26 @@ mod tests {
     fn view_camera_of(app: &mut App, index: usize, ship: Entity) {
         let view = PlayerView { index, ship };
         app.world_mut().spawn((
-            Camera { order: index as isize, ..default() },
+            Camera {
+                order: index as isize,
+                ..default()
+            },
             GlobalTransform::default(),
-            FollowCamera { height: 0.0, smoothing: 0.0 },
+            FollowCamera {
+                height: 0.0,
+                smoothing: 0.0,
+            },
             view.render_layers(),
             view,
         ));
     }
 
     fn pool(app: &mut App, radius: f32, layers: Option<RenderLayers>) {
-        let light = LightPool { radius, brightness: 1.0, color: LinearRgba::WHITE };
+        let light = LightPool {
+            radius,
+            brightness: 1.0,
+            color: LinearRgba::WHITE,
+        };
         // Without the visibility systems, nothing computes it.
         let mut pool = app.world_mut().spawn((light, InheritedVisibility::VISIBLE));
         if let Some(layers) = layers {
@@ -401,14 +459,19 @@ mod tests {
 
     /// The pool radii each field traced, in layer order, smallest first.
     fn traced_radii(app: &mut App) -> Vec<Vec<f32>> {
-        app.world_mut().run_system_once(update_light_field_frame).unwrap();
+        app.world_mut()
+            .run_system_once(update_light_field_frame)
+            .unwrap();
         let frame = app.world().resource::<LightFieldFrame>();
         frame
             .fields
             .iter()
             .map(|field| {
-                let mut radii: Vec<f32> =
-                    field.light_source_shapes[..field.light_source_count as usize].iter().map(|shape| shape.x).collect();
+                let mut radii: Vec<f32> = field.light_source_shapes
+                    [..field.light_source_count as usize]
+                    .iter()
+                    .map(|shape| shape.x)
+                    .collect();
                 radii.sort_by(f32::total_cmp);
                 radii
             })
@@ -425,17 +488,31 @@ mod tests {
         view_camera(&mut app, 0);
         view_camera(&mut app, 1);
         pool(&mut app, 1.0, None);
-        pool(&mut app, 2.0, Some(RenderLayers::layer(PlayerView::own_layer(0))));
-        pool(&mut app, 3.0, Some(RenderLayers::layer(PlayerView::own_layer(1))));
+        pool(
+            &mut app,
+            2.0,
+            Some(RenderLayers::layer(PlayerView::own_layer(0))),
+        );
+        pool(
+            &mut app,
+            3.0,
+            Some(RenderLayers::layer(PlayerView::own_layer(1))),
+        );
         pool(&mut app, 4.0, Some(RenderLayers::none()));
         assert_eq!(traced_radii(&mut app), vec![vec![1.0, 2.0], vec![1.0, 3.0]]);
     }
 
     /// Where each field traces sight shadows from, in layer order.
     fn sight_origins(app: &mut App) -> Vec<Option<Vec2>> {
-        app.world_mut().run_system_once(update_light_field_frame).unwrap();
+        app.world_mut()
+            .run_system_once(update_light_field_frame)
+            .unwrap();
         let frame = app.world().resource::<LightFieldFrame>();
-        frame.fields.iter().map(|field| (field.sight_from_ship == 1).then_some(field.sight_origin)).collect()
+        frame
+            .fields
+            .iter()
+            .map(|field| (field.sight_from_ship == 1).then_some(field.sight_origin))
+            .collect()
     }
 
     #[test]
@@ -446,14 +523,24 @@ mod tests {
             .init_resource::<RevealAll>()
             .init_resource::<LightFieldFrame>();
         let ship = |app: &mut App, x: f32| {
-            app.world_mut().spawn((Ship, GlobalTransform::from_translation(Vec3::new(x, 0.0, 0.0)))).id()
+            app.world_mut()
+                .spawn((
+                    Ship,
+                    GlobalTransform::from_translation(Vec3::new(x, 0.0, 0.0)),
+                ))
+                .id()
         };
         let (first, second) = (ship(&mut app, 1.0), ship(&mut app, 2.0));
         view_camera_of(&mut app, 0, first);
         view_camera_of(&mut app, 1, second);
-        assert_eq!(sight_origins(&mut app), vec![Some(Vec2::X), Some(Vec2::new(2.0, 0.0))]);
+        assert_eq!(
+            sight_origins(&mut app),
+            vec![Some(Vec2::X), Some(Vec2::new(2.0, 0.0))]
+        );
 
-        app.world_mut().entity_mut(second).insert(ShipInactive::Aboard);
+        app.world_mut()
+            .entity_mut(second)
+            .insert(ShipInactive::Aboard);
         assert_eq!(sight_origins(&mut app), vec![Some(Vec2::X), None]);
 
         app.world_mut().resource_mut::<RevealAll>().0 = true;

@@ -16,8 +16,10 @@ use crate::smoke::{SMOKE_AMBIENT_GAIN, SMOKE_NOISE_WGSL};
 pub const BLAST_DUST_LIFETIME_MAX: f32 = 9.0;
 /// The texture slots every blast dust effect declares and binds, in this order: the light
 /// field's star and source light.
-pub const BLAST_DUST_TEXTURE_SLOTS: [(&str, SlotDimension); 2] =
-    [("star_light", SlotDimension::D2Array), ("source_light", SlotDimension::D2Array)];
+pub const BLAST_DUST_TEXTURE_SLOTS: [(&str, SlotDimension); 2] = [
+    ("star_light", SlotDimension::D2Array),
+    ("source_light", SlotDimension::D2Array),
+];
 
 const MOTE_PARTICLES: f32 = 320.0;
 const MOTE_LIFETIME_MIN: f32 = 4.0;
@@ -45,7 +47,11 @@ pub enum BlastDustForm {
 
 /// One blast dust effect. Takes the blast `radius` and the `light_layer` properties, both
 /// named by the caller so they match the other explosion effects.
-pub fn blast_dust_effect(form: BlastDustForm, radius_property: &str, light_layer_property: &str) -> EffectAsset {
+pub fn blast_dust_effect(
+    form: BlastDustForm,
+    radius_property: &str,
+    light_layer_property: &str,
+) -> EffectAsset {
     let writer = ExprWriter::new();
     let radius = writer.prop(writer.add_property(radius_property, 3.0.into()));
     let light_layer = writer.prop(writer.add_property(light_layer_property, 0.0.into()));
@@ -76,10 +82,14 @@ pub fn blast_dust_effect(form: BlastDustForm, radius_property: &str, light_layer
         radius: (radius.clone() * writer.lit(start_spread)).expr(),
         dimension: ShapeDimension::Volume,
     };
-    let init_velocity = SetVelocitySphereModifier { center: writer.lit(Vec3::ZERO).expr(), speed: speed.expr() };
+    let init_velocity = SetVelocitySphereModifier {
+        center: writer.lit(Vec3::ZERO).expr(),
+        speed: speed.expr(),
+    };
     let init_lifetime = SetAttributeModifier::new(
         Attribute::LIFETIME,
-        (writer.lit(lifetime_min) + random() * writer.lit(BLAST_DUST_LIFETIME_MAX - lifetime_min)).expr(),
+        (writer.lit(lifetime_min) + random() * writer.lit(BLAST_DUST_LIFETIME_MAX - lifetime_min))
+            .expr(),
     );
     // F32_0: size at birth.
     let init_base_size = SetAttributeModifier::new(Attribute::F32_0, size.expr());
@@ -88,22 +98,30 @@ pub fn blast_dust_effect(form: BlastDustForm, radius_property: &str, light_layer
         BlastDustForm::Motes => writer.lit(1.0),
         BlastDustForm::Haze => writer.lit(0.4) + progress.sqrt() * writer.lit(1.2),
     };
-    let update_size = SetAttributeModifier::new(Attribute::SIZE, (writer.attr(Attribute::F32_0) * growth).expr());
+    let update_size = SetAttributeModifier::new(
+        Attribute::SIZE,
+        (writer.attr(Attribute::F32_0) * growth).expr(),
+    );
     let update_drag = LinearDragModifier::new(writer.lit(drag).expr());
     // F32_1: the light layer, copied every frame (the views move while the dust hangs).
     let update_light_layer = SetAttributeModifier::new(Attribute::F32_1, light_layer.expr());
-    let shading = BlastDustModifier { form, light_layer: writer.attr(Attribute::F32_1).expr() };
+    let shading = BlastDustModifier {
+        form,
+        light_layer: writer.attr(Attribute::F32_1).expr(),
+    };
 
     // a: how much dust there is; rgb is unused. Motes show as soon as the blast throws them
     // out; the haze fades in as the smoke clears, so it doesn't cover the fireball.
     let amount = |share: f32| Vec4::new(0.0, 0.0, 0.0, share);
     let presence = match form {
-        BlastDustForm::Motes => {
-            Gradient::new().with_key(0.0, amount(0.0)).with_key(0.05, amount(1.0)).with_key(0.6, amount(0.7))
-        }
-        BlastDustForm::Haze => {
-            Gradient::new().with_key(0.0, amount(0.0)).with_key(0.12, amount(0.0)).with_key(0.35, amount(1.0))
-        }
+        BlastDustForm::Motes => Gradient::new()
+            .with_key(0.0, amount(0.0))
+            .with_key(0.05, amount(1.0))
+            .with_key(0.6, amount(0.7)),
+        BlastDustForm::Haze => Gradient::new()
+            .with_key(0.0, amount(0.0))
+            .with_key(0.12, amount(0.0))
+            .with_key(0.35, amount(1.0)),
     }
     .with_key(1.0, amount(0.0));
 
@@ -162,12 +180,18 @@ impl Modifier for BlastDustModifier {
     }
 
     fn apply(&self, _: &mut Module, _: &mut ShaderWriter) -> Result<(), ExprError> {
-        Err(ExprError::TypeError("BlastDustModifier only renders".to_string()))
+        Err(ExprError::TypeError(
+            "BlastDustModifier only renders".to_string(),
+        ))
     }
 }
 
 impl RenderModifier for BlastDustModifier {
-    fn apply_render(&self, module: &mut Module, context: &mut RenderContext) -> Result<(), ExprError> {
+    fn apply_render(
+        &self,
+        module: &mut Module,
+        context: &mut RenderContext,
+    ) -> Result<(), ExprError> {
         context.set_needs_uv();
         context.set_needs_particle_fragment();
         let light_layer = context.eval(module, self.light_layer)?;

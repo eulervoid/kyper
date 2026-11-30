@@ -38,7 +38,8 @@ pub fn install() {
 pub fn plugin(app: &mut App) {
     app.add_systems(
         PreUpdate,
-        (tag_quirky_gamepads, invert_stick_y).chain()
+        (tag_quirky_gamepads, invert_stick_y)
+            .chain()
             .after(InputSystems)
             .before(EnhancedInputSystems::Prepare),
     );
@@ -68,7 +69,10 @@ fn invert_stick_y(
         let RawGamepadEvent::Axis(axis_event) = event else {
             continue;
         };
-        if !matches!(axis_event.axis, GamepadAxis::LeftStickY | GamepadAxis::RightStickY) {
+        if !matches!(
+            axis_event.axis,
+            GamepadAxis::LeftStickY | GamepadAxis::RightStickY
+        ) {
             continue;
         }
         if let Ok(mut pad) = pads.get_mut(axis_event.gamepad) {

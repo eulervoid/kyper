@@ -40,12 +40,12 @@ use crate::arena::ArenaConfig;
 use crate::beam::TractorBeam;
 use crate::canister::{Canister, CanisterState};
 use crate::crystal::{Cargo, CrystalConfig, Spill, spawn_crystal_pickups};
-use crate::pickup::{Pickup, PickupConfig};
 use crate::health::{Damage, Destroyed, Health, HitZone, HitZoneDestroyed, HitZones, Shield};
 use crate::input::ShipInput;
 use crate::light::{Exposure, Occluder};
 use crate::match_loop::{DeathRule, MatchSettings, MatchState};
 use crate::mine::Mine;
+use crate::pickup::{Pickup, PickupConfig};
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipConfig, ShipInactive};
@@ -171,7 +171,10 @@ fn container_areas(half_size: Vec2) -> [Rect; CONTAINERS] {
     std::array::from_fn(|index| {
         let y = ROWS[index / 2];
         let side = if index % 2 == 0 { -1.0 } else { 1.0 };
-        Rect::from_corners(Vec2::new(side * INBOARD, y - HALF_LENGTH), Vec2::new(side * half_size.x, y + HALF_LENGTH))
+        Rect::from_corners(
+            Vec2::new(side * INBOARD, y - HALF_LENGTH),
+            Vec2::new(side * half_size.x, y + HALF_LENGTH),
+        )
     })
 }
 
@@ -192,7 +195,9 @@ pub struct Transport {
 /// A cargo container on a transport.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Container {
-    Intact { units: u32 },
+    Intact {
+        units: u32,
+    },
     /// Shot open: it spilled what it held and takes no more.
     Breached,
 }
@@ -224,7 +229,10 @@ pub enum TransportState {
     Departing { course: Course },
     /// Leaving the arena with the load it was given; the caller stays behind. Until
     /// `loads_until_tick` it still takes crystals over the tether.
-    Hauling { course: Course, loads_until_tick: u64 },
+    Hauling {
+        course: Course,
+        loads_until_tick: u64,
+    },
     /// Leaving empty: the caller missed it, died, or loaded nothing, and it collected no
     /// canisters.
     LeavingEmpty { course: Course },
@@ -286,7 +294,9 @@ impl Lane {
 
     /// The point on the lane's centre line closest to `point`.
     pub fn closest_point(&self, point: Vec2) -> Vec2 {
-        let along = (point - self.start).dot(self.direction()).clamp(0.0, self.length());
+        let along = (point - self.start)
+            .dot(self.direction())
+            .clamp(0.0, self.length());
         self.start + self.direction() * along
     }
 }
@@ -295,7 +305,9 @@ impl Transport {
     /// Warping in or waiting for its caller, which can't call another one meanwhile.
     pub fn is_coming_for_caller(&self) -> bool {
         match self.state {
-            TransportState::WarpingIn { .. } | TransportState::Waiting { .. } | TransportState::Loading { .. } => true,
+            TransportState::WarpingIn { .. }
+            | TransportState::Waiting { .. }
+            | TransportState::Loading { .. } => true,
             TransportState::Aborted { .. }
             | TransportState::Departing { .. }
             | TransportState::Hauling { .. }
@@ -305,7 +317,10 @@ impl Transport {
 
     /// The crystals aboard: what its intact containers hold.
     pub fn load(&self) -> u32 {
-        self.containers.iter().map(|container| container.units()).sum()
+        self.containers
+            .iter()
+            .map(|container| container.units())
+            .sum()
     }
 
     /// Whether every intact container is full, so it takes no more.
@@ -321,7 +336,9 @@ impl Transport {
     /// breached.
     pub fn stow(&mut self, units: u32, capacity: u32) -> u32 {
         for unit in 0..units {
-            let with_room = self.containers.iter().position(|container| matches!(container, Container::Intact { units } if *units < capacity));
+            let with_room = self.containers.iter().position(
+                |container| matches!(container, Container::Intact { units } if *units < capacity),
+            );
             let emptiest = || {
                 (0..CONTAINERS)
                     .filter(|&index| matches!(self.containers[index], Container::Intact { .. }))
@@ -342,12 +359,14 @@ impl Transport {
     pub fn holds_off_caller(&self, tick: SimTick) -> bool {
         match self.state {
             TransportState::Aborted { retry_tick } => tick.0 < retry_tick,
-            TransportState::WarpingIn { .. } | TransportState::Waiting { .. } | TransportState::Loading { .. } => true,
+            TransportState::WarpingIn { .. }
+            | TransportState::Waiting { .. }
+            | TransportState::Loading { .. } => true,
             // A departing transport has its caller aboard, so that ship can't call anyway. A
             // hauling one left its caller behind, free to call the next.
-            TransportState::Departing { .. } | TransportState::Hauling { .. } | TransportState::LeavingEmpty { .. } => {
-                false
-            }
+            TransportState::Departing { .. }
+            | TransportState::Hauling { .. }
+            | TransportState::LeavingEmpty { .. } => false,
         }
     }
 }
@@ -376,7 +395,13 @@ impl TransportConfig {
     /// which any hit scares off), plus its flight straight out to the edge. One at the
     /// beacon speeds up from a standstill; one already leaving is taken to be at full speed.
     /// `None` while it is in hyperspace.
-    pub fn time_left_under_fire(&self, state: TransportState, position: Vec2, arena: &ArenaConfig, tick: u64) -> Option<f32> {
+    pub fn time_left_under_fire(
+        &self,
+        state: TransportState,
+        position: Vec2,
+        arena: &ArenaConfig,
+        tick: u64,
+    ) -> Option<f32> {
         // Reaching full speed from a standstill takes `v / a` and covers `v² / 2a`: half
         // that time is lost against flying at full speed all the way.
         let speeding_up = self.departure_speed / (2.0 * self.departure_accel);
@@ -386,7 +411,9 @@ impl TransportConfig {
                 departs_tick.saturating_sub(tick) as f32 / crate::TICK_HZ as f32 + speeding_up
             }
             TransportState::Loading { .. } => speeding_up,
-            TransportState::Departing { .. } | TransportState::Hauling { .. } | TransportState::LeavingEmpty { .. } => 0.0,
+            TransportState::Departing { .. }
+            | TransportState::Hauling { .. }
+            | TransportState::LeavingEmpty { .. } => 0.0,
         };
         let flight = (arena.radius - position.length()).max(0.0) / self.departure_speed;
         Some(at_beacon + flight)
@@ -409,7 +436,9 @@ impl TransportState {
 
     /// Leaving empty, with its course still to be planned.
     pub fn leaving_empty() -> Self {
-        TransportState::LeavingEmpty { course: Course::Holding }
+        TransportState::LeavingEmpty {
+            course: Course::Holding,
+        }
     }
 
     /// Leaving without its caller, with `load` units aboard (empty if none: then it takes no
@@ -417,7 +446,10 @@ impl TransportState {
     /// be planned.
     pub fn leaving_with(load: u32, loads_until_tick: u64) -> Self {
         if load > 0 {
-            TransportState::Hauling { course: Course::Holding, loads_until_tick }
+            TransportState::Hauling {
+                course: Course::Holding,
+                loads_until_tick,
+            }
         } else {
             Self::leaving_empty()
         }
@@ -442,7 +474,9 @@ impl TransportState {
     pub fn takes_cargo(self, tick: u64) -> bool {
         match self {
             TransportState::Loading { .. } => true,
-            TransportState::Hauling { loads_until_tick, .. } => tick < loads_until_tick,
+            TransportState::Hauling {
+                loads_until_tick, ..
+            } => tick < loads_until_tick,
             TransportState::WarpingIn { .. }
             | TransportState::Aborted { .. }
             | TransportState::Waiting { .. }
@@ -528,7 +562,12 @@ pub(crate) fn plugin(app: &mut App) {
                 .in_set(SimSet::Gameplay)
                 .after(crate::pickup::collect_pickups),
         )
-        .add_systems(FixedUpdate, expire_warp_outs.in_set(SimSet::Gameplay).run_if(is_authoritative));
+        .add_systems(
+            FixedUpdate,
+            expire_warp_outs
+                .in_set(SimSet::Gameplay)
+                .run_if(is_authoritative),
+        );
 }
 
 /// Physics of a transport. Network clients add this to replicated transports. Kinematic:
@@ -555,14 +594,22 @@ pub fn transport_bundle(
     let angle = Vec2::Y.angle_to(heading);
     (
         Name::new("Transport"),
-        Transport { caller, beacon, state, containers: [Container::EMPTY; CONTAINERS] },
+        Transport {
+            caller,
+            beacon,
+            state,
+            containers: [Container::EMPTY; CONTAINERS],
+        },
         transport_physics(config),
         Health::new(config.max_health),
         HitZones(
             config
                 .containers
                 .iter()
-                .map(|&area| HitZone { area, health: Health::new(config.container_health) })
+                .map(|&area| HitZone {
+                    area,
+                    health: Health::new(config.container_health),
+                })
                 .collect(),
         ),
         Shield::new(config.max_shield),
@@ -585,7 +632,12 @@ impl LaneDebris<'_, '_> {
     /// Footprint area (m²) of the debris overlapping `lane`.
     fn area(&self, lane: &Lane, width: f32) -> f32 {
         self.spatial
-            .shape_intersections(&lane.shape(width), lane.centre(), lane.rotation(), &SpatialQueryFilter::default())
+            .shape_intersections(
+                &lane.shape(width),
+                lane.centre(),
+                lane.rotation(),
+                &SpatialQueryFilter::default(),
+            )
             .into_iter()
             .filter_map(|entity| self.debris.get(entity).ok())
             .map(|collider| collider.mass_properties(1.0).mass)
@@ -593,7 +645,13 @@ impl LaneDebris<'_, '_> {
     }
 
     /// The candidate lane to `beacon` with the least debris on it.
-    fn choose_lane(&self, config: &TransportConfig, arena: &ArenaConfig, rng: &mut SimRng, beacon: Vec2) -> Lane {
+    fn choose_lane(
+        &self,
+        config: &TransportConfig,
+        arena: &ArenaConfig,
+        rng: &mut SimRng,
+        beacon: Vec2,
+    ) -> Lane {
         // Straight out from the arena centre through the beacon, which leaves the arena at
         // the edge point nearest the beacon.
         let outward = if beacon.length() < 1.0 {
@@ -605,7 +663,9 @@ impl LaneDebris<'_, '_> {
         config
             .lane_angles
             .iter()
-            .map(|&angle| Lane::towards(beacon, Rot2::radians(angle) * outward, arena.radius, config))
+            .map(|&angle| {
+                Lane::towards(beacon, Rot2::radians(angle) * outward, arena.radius, config)
+            })
             .map(|lane| (lane, self.area(&lane, config.lane_width)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map_or(straight, |(lane, _)| lane)
@@ -617,7 +677,16 @@ pub(crate) fn charge_beacons(
     config: Res<TransportConfig>,
     light: Res<crate::light::LightConfig>,
     mut called: MessageWriter<BeaconCalled>,
-    mut ships: Query<(Entity, &ShipInput, &Position, &mut BeaconCharge, &mut Exposure), (With<Ship>, Without<ShipInactive>)>,
+    mut ships: Query<
+        (
+            Entity,
+            &ShipInput,
+            &Position,
+            &mut BeaconCharge,
+            &mut Exposure,
+        ),
+        (With<Ship>, Without<ShipInactive>),
+    >,
     transports: Query<&Transport>,
 ) {
     // One transport per ship: while one is coming for a ship, or during the cooldown after
@@ -639,7 +708,10 @@ pub(crate) fn charge_beacons(
             continue;
         }
         *charge = BeaconCharge::default();
-        called.write(BeaconCalled { caller: ship, beacon: position.0 });
+        called.write(BeaconCalled {
+            caller: ship,
+            beacon: position.0,
+        });
     }
 }
 
@@ -667,7 +739,13 @@ pub(crate) fn call_transports(
             lane,
             warp_tick: tick.0 + config.telegraph_ticks as u64,
         };
-        commands.spawn(transport_bundle(&config, caller, beacon, lane.direction(), state));
+        commands.spawn(transport_bundle(
+            &config,
+            caller,
+            beacon,
+            lane.direction(),
+            state,
+        ));
     }
 }
 
@@ -687,7 +765,9 @@ pub(crate) fn warp_in_transports(
     mut damage: MessageWriter<Damage>,
 ) {
     for (entity, mut transport) in &mut transports {
-        let caller_active = callers.get(transport.caller).is_ok_and(|inactive| !inactive);
+        let caller_active = callers
+            .get(transport.caller)
+            .is_ok_and(|inactive| !inactive);
         match transport.state {
             TransportState::WarpingIn { .. } if !caller_active => commands.entity(entity).despawn(),
             TransportState::WarpingIn { lane, warp_tick } if tick.0 >= warp_tick => {
@@ -704,7 +784,8 @@ pub(crate) fn warp_in_transports(
                     &SpatialQueryFilter::default(),
                 );
                 for body in in_lane {
-                    let Ok((rigid_body, position, mut velocity, is_ship)) = bodies.get_mut(body) else {
+                    let Ok((rigid_body, position, mut velocity, is_ship)) = bodies.get_mut(body)
+                    else {
                         continue;
                     };
                     if !rigid_body.is_dynamic() {
@@ -724,13 +805,17 @@ pub(crate) fn warp_in_transports(
                     }
                 }
                 transport.state = match settings.death_rule {
-                    DeathRule::Permadeath => TransportState::Waiting { departs_tick: tick.0 + config.wait_ticks as u64 },
-                    DeathRule::Respawn => {
-                        TransportState::Loading { departs_tick: tick.0 + config.loading_ticks as u64 }
-                    }
+                    DeathRule::Permadeath => TransportState::Waiting {
+                        departs_tick: tick.0 + config.wait_ticks as u64,
+                    },
+                    DeathRule::Respawn => TransportState::Loading {
+                        departs_tick: tick.0 + config.loading_ticks as u64,
+                    },
                 };
             }
-            TransportState::Aborted { retry_tick } if tick.0 >= retry_tick => commands.entity(entity).despawn(),
+            TransportState::Aborted { retry_tick } if tick.0 >= retry_tick => {
+                commands.entity(entity).despawn()
+            }
             TransportState::WarpingIn { .. }
             | TransportState::Aborted { .. }
             | TransportState::Waiting { .. }
@@ -778,11 +863,28 @@ pub(crate) fn fly_transports(
 ) {
     let dt = time.delta_secs().max(1e-6);
     let replan = tick.0.is_multiple_of(config.replan_ticks.max(1) as u64);
-    for (entity, mut transport, position, rotation, mut velocity, mut spin, health, containers, shield) in &mut transports {
+    for (
+        entity,
+        mut transport,
+        position,
+        rotation,
+        mut velocity,
+        mut spin,
+        health,
+        containers,
+        shield,
+    ) in &mut transports
+    {
         let caller_active = ships
             .get(transport.caller)
             .is_ok_and(|(inactive, ..)| inactive.is_none());
-        let hull = Hull { config: &config, arena: &arena, spatial: &spatial, obstacles: &obstacles, transport: entity };
+        let hull = Hull {
+            config: &config,
+            arena: &arena,
+            spatial: &spatial,
+            obstacles: &obstacles,
+            transport: entity,
+        };
         spin.0 = 0.0;
         let next = match transport.state {
             // In hyperspace: `warp_in_transports` decides what happens.
@@ -796,38 +898,69 @@ pub(crate) fn fly_transports(
             }
             TransportState::Waiting { departs_tick } => {
                 velocity.0 = Vec2::ZERO;
-                (tick.0 >= departs_tick).then_some(TransportState::leaving_with(transport.load(), tick.0))
+                (tick.0 >= departs_tick)
+                    .then_some(TransportState::leaving_with(transport.load(), tick.0))
             }
             TransportState::Loading { departs_tick } => {
                 velocity.0 = Vec2::ZERO;
                 // Any hit, on the shield, the hull or a container, scares it off with what it
                 // has, and so does losing its caller. Leaving on time, it keeps taking crystals
                 // for a while as it goes.
-                let hit = shield.charge < shield.max || health.current < health.max || containers.is_damaged();
+                let hit = shield.charge < shield.max
+                    || health.current < health.max
+                    || containers.is_damaged();
                 let flees = !caller_active || hit;
                 let full = transport.is_full(config.container_capacity);
                 let leaves = flees || full || tick.0 >= departs_tick;
-                let loads_until_tick = if flees || full { tick.0 } else { tick.0 + config.loading_grace_ticks as u64 };
-                leaves.then_some(TransportState::leaving_with(transport.load(), loads_until_tick))
+                let loads_until_tick = if flees || full {
+                    tick.0
+                } else {
+                    tick.0 + config.loading_grace_ticks as u64
+                };
+                leaves.then_some(TransportState::leaving_with(
+                    transport.load(),
+                    loads_until_tick,
+                ))
             }
             TransportState::Departing { course } => {
-                let course = if replan { hull.plan_course(position.0, *rotation) } else { course };
+                let course = if replan {
+                    hull.plan_course(position.0, *rotation)
+                } else {
+                    course
+                };
                 (velocity.0, spin.0) = hull.steer(course, position.0, *rotation, velocity.0, dt);
                 Some(TransportState::Departing { course })
             }
-            TransportState::Hauling { course, loads_until_tick } => {
-                let course = if replan { hull.plan_course(position.0, *rotation) } else { course };
+            TransportState::Hauling {
+                course,
+                loads_until_tick,
+            } => {
+                let course = if replan {
+                    hull.plan_course(position.0, *rotation)
+                } else {
+                    course
+                };
                 (velocity.0, spin.0) = hull.steer(course, position.0, *rotation, velocity.0, dt);
-                Some(TransportState::Hauling { course, loads_until_tick })
+                Some(TransportState::Hauling {
+                    course,
+                    loads_until_tick,
+                })
             }
             TransportState::LeavingEmpty { course } => {
-                let course = if replan { hull.plan_course(position.0, *rotation) } else { course };
+                let course = if replan {
+                    hull.plan_course(position.0, *rotation)
+                } else {
+                    course
+                };
                 (velocity.0, spin.0) = hull.steer(course, position.0, *rotation, velocity.0, dt);
                 Some(TransportState::LeavingEmpty { course })
             }
         };
         if let Some(next) = next {
-            transport.set_if_neq(Transport { state: next, ..*transport });
+            transport.set_if_neq(Transport {
+                state: next,
+                ..*transport
+            });
         }
         // Leaving transports warp out at the arena edge.
         let at_edge = position.length() >= arena.radius && position.dot(velocity.0) > 0.0;
@@ -840,10 +973,12 @@ pub(crate) fn fly_transports(
             TransportState::Departing { .. } => {
                 if let Ok((_, mut banked)) = ships.get_mut(transport.caller) {
                     banked.units += load;
-                    commands.entity(transport.caller).insert(ShipInactive::Extracted {
-                        banked: load,
-                        respawn_tick: ship_config.respawn_tick(tick.0, settings.death_rule),
-                    });
+                    commands
+                        .entity(transport.caller)
+                        .insert(ShipInactive::Extracted {
+                            banked: load,
+                            respawn_tick: ship_config.respawn_tick(tick.0, settings.death_rule),
+                        });
                 }
                 true
             }
@@ -902,7 +1037,8 @@ impl Hull<'_, '_, '_> {
     /// How far (m) the hull at `position`, turned to `heading`, gets along it before it comes
     /// within `gap` of an obstacle. Up to `distance`.
     fn free_distance(&self, position: Vec2, heading: Dir2, distance: f32, gap: f32) -> f32 {
-        let shape = Collider::rectangle(self.config.half_size.x * 2.0, self.config.half_size.y * 2.0);
+        let shape =
+            Collider::rectangle(self.config.half_size.x * 2.0, self.config.half_size.y * 2.0);
         let cast = ShapeCastConfig {
             max_distance: distance,
             target_distance: gap,
@@ -913,9 +1049,15 @@ impl Hull<'_, '_, '_> {
         let filter = SpatialQueryFilter::from_excluded_entities([self.transport]);
         let rotation = Rotation::radians(Vec2::Y.angle_to(*heading));
         self.spatial
-            .cast_shape_predicate(&shape, position, rotation, heading, &cast, &filter, &|hit| {
-                self.obstacles.contains(hit)
-            })
+            .cast_shape_predicate(
+                &shape,
+                position,
+                rotation,
+                heading,
+                &cast,
+                &filter,
+                &|hit| self.obstacles.contains(hit),
+            )
             .map_or(distance, |hit| hit.distance)
     }
 
@@ -923,7 +1065,8 @@ impl Hull<'_, '_, '_> {
     fn distance_to_edge(&self, position: Vec2, heading: Dir2) -> f32 {
         // Solve |position + t·heading| = radius for the positive root.
         let along = position.dot(*heading);
-        let discriminant = along * along - position.length_squared() + self.arena.radius * self.arena.radius;
+        let discriminant =
+            along * along - position.length_squared() + self.arena.radius * self.arena.radius;
         (-along + discriminant.max(0.0).sqrt()).max(0.0)
     }
 
@@ -934,14 +1077,23 @@ impl Hull<'_, '_, '_> {
         let facing = Dir2::new(rotation * Vec2::Y).unwrap_or(Dir2::Y);
         let direct = Dir2::new(position).unwrap_or(facing);
         let step = self.config.max_deviation / HEADING_SAMPLES_PER_SIDE as f32;
-        let turned_towards_facing = if direct.perp_dot(*facing) >= 0.0 { 1.0 } else { -1.0 };
+        let turned_towards_facing = if direct.perp_dot(*facing) >= 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
         let deviations = (0..=HEADING_SAMPLES_PER_SIDE).flat_map(|sample| {
             let deviation = sample as f32 * step * turned_towards_facing;
-            [deviation, -deviation].into_iter().take(if sample == 0 { 1 } else { 2 })
+            [deviation, -deviation]
+                .into_iter()
+                .take(if sample == 0 { 1 } else { 2 })
         });
         for deviation in deviations {
             let heading = Rot2::radians(deviation) * direct;
-            let needed = self.config.lookahead.min(self.distance_to_edge(position, heading));
+            let needed = self
+                .config
+                .lookahead
+                .min(self.distance_to_edge(position, heading));
             if self.free_distance(position, heading, needed, self.config.clearance) >= needed {
                 return Course::Heading(heading);
             }
@@ -953,7 +1105,14 @@ impl Hull<'_, '_, '_> {
     /// hull points, speed up or brake at `departure_accel`, and brake in time to stop before
     /// touching whatever is ahead, so a contact is a nudge. Holding, it keeps its facing and
     /// brakes to a stop.
-    fn steer(&self, course: Course, position: Vec2, rotation: Rotation, velocity: Vec2, dt: f32) -> (Vec2, f32) {
+    fn steer(
+        &self,
+        course: Course,
+        position: Vec2,
+        rotation: Rotation,
+        velocity: Vec2,
+        dt: f32,
+    ) -> (Vec2, f32) {
         let config = self.config;
         let facing = Dir2::new(rotation * Vec2::Y).unwrap_or(Dir2::Y);
         let (wanted_speed, spin) = match course {
@@ -992,10 +1151,14 @@ pub(crate) fn materialise_transports(
     for (entity, transport, disabled) in &transports {
         match (transport.state.is_materialised(), disabled) {
             (true, true) => {
-                commands.entity(entity).remove::<(ColliderDisabled, RigidBodyDisabled)>();
+                commands
+                    .entity(entity)
+                    .remove::<(ColliderDisabled, RigidBodyDisabled)>();
             }
             (false, false) => {
-                commands.entity(entity).insert((ColliderDisabled, RigidBodyDisabled));
+                commands
+                    .entity(entity)
+                    .insert((ColliderDisabled, RigidBodyDisabled));
             }
             (true, false) | (false, true) => {}
         }
@@ -1019,7 +1182,8 @@ pub(crate) fn dock_callers(
         let Ok((caller_position, mut cargo, beam)) = ships.get_mut(transport.caller) else {
             continue;
         };
-        if config.distance_to_hull(position.0, *rotation, caller_position.0) > config.docking_range {
+        if config.distance_to_hull(position.0, *rotation, caller_position.0) > config.docking_range
+        {
             continue;
         }
         let mut load = cargo.units;
@@ -1031,9 +1195,15 @@ pub(crate) fn dock_callers(
             }
         }
         // With every container shot open, the caller keeps its cargo (it can't bank it).
-        cargo.units = transport.stow(load, config.container_capacity).min(cargo.units);
-        transport.state = TransportState::Departing { course: Course::Holding };
-        commands.entity(transport.caller).insert(ShipInactive::Aboard);
+        cargo.units = transport
+            .stow(load, config.container_capacity)
+            .min(cargo.units);
+        transport.state = TransportState::Departing {
+            course: Course::Holding,
+        };
+        commands
+            .entity(transport.caller)
+            .insert(ShipInactive::Aboard);
     }
 }
 
@@ -1065,7 +1235,9 @@ pub(crate) fn load_over_tethers(
         transport.stow(1, config.container_capacity);
         // Full, a hauling transport takes no more.
         let full = transport.is_full(config.container_capacity);
-        if let TransportState::Hauling { loads_until_tick, .. } = &mut transport.state
+        if let TransportState::Hauling {
+            loads_until_tick, ..
+        } = &mut transport.state
             && full
         {
             *loads_until_tick = tick.0;
@@ -1077,7 +1249,15 @@ pub(crate) fn load_over_tethers(
 /// nearest to `point`, within `range` of its hull: its entity, the nearest hull point and
 /// its velocity.
 fn nearest_collecting_transport<'a>(
-    transports: impl Iterator<Item = (Entity, &'a Transport, &'a Position, &'a Rotation, &'a LinearVelocity)>,
+    transports: impl Iterator<
+        Item = (
+            Entity,
+            &'a Transport,
+            &'a Position,
+            &'a Rotation,
+            &'a LinearVelocity,
+        ),
+    >,
     config: &TransportConfig,
     tick: u64,
     point: Vec2,
@@ -1086,7 +1266,11 @@ fn nearest_collecting_transport<'a>(
     transports
         .filter(|(_, transport, ..)| transport.state.collects_canisters(tick))
         .map(|(entity, _, position, rotation, velocity)| {
-            (entity, config.nearest_hull_point(position.0, *rotation, point), velocity.0)
+            (
+                entity,
+                config.nearest_hull_point(position.0, *rotation, point),
+                velocity.0,
+            )
         })
         .filter(|(_, hull, _)| hull.distance(point) <= range)
         .min_by(|a, b| a.1.distance(point).total_cmp(&b.1.distance(point)))
@@ -1107,9 +1291,13 @@ pub(crate) fn pull_canisters(
             CanisterState::Extracting { .. } => continue,
         }
         let here = forces.position();
-        let Some((_, hull, hull_velocity)) =
-            nearest_collecting_transport(transports.iter(), &config, tick.0, here, config.canister_pull_range)
-        else {
+        let Some((_, hull, hull_velocity)) = nearest_collecting_transport(
+            transports.iter(),
+            &config,
+            tick.0,
+            here,
+            config.canister_pull_range,
+        ) else {
             continue;
         };
         let wanted = hull_velocity + (hull - here).normalize_or_zero() * config.canister_pull_speed;
@@ -1128,7 +1316,13 @@ pub(crate) fn collect_canisters(
     mut commands: Commands,
     tick: Res<SimTick>,
     config: Res<TransportConfig>,
-    mut transports: Query<(Entity, &mut Transport, &Position, &Rotation, &LinearVelocity)>,
+    mut transports: Query<(
+        Entity,
+        &mut Transport,
+        &Position,
+        &Rotation,
+        &LinearVelocity,
+    )>,
     canisters: Query<(Entity, &Canister, &Position)>,
 ) {
     for (canister_entity, canister, position) in &canisters {
@@ -1136,8 +1330,13 @@ pub(crate) fn collect_canisters(
             CanisterState::Loose => {}
             CanisterState::Extracting { .. } => continue,
         }
-        let collector =
-            nearest_collecting_transport(transports.iter(), &config, tick.0, position.0, config.canister_collect_range);
+        let collector = nearest_collecting_transport(
+            transports.iter(),
+            &config,
+            tick.0,
+            position.0,
+            config.canister_collect_range,
+        );
         let Some((transport_entity, ..)) = collector else {
             continue;
         };
@@ -1145,13 +1344,18 @@ pub(crate) fn collect_canisters(
             continue;
         };
         let units = canister.units.floor() as u32;
-        let breached = transport.containers.iter().all(|container| matches!(container, Container::Breached));
+        let breached = transport
+            .containers
+            .iter()
+            .all(|container| matches!(container, Container::Breached));
         if breached {
             continue;
         }
         transport.stow(units, config.container_capacity);
         let full = transport.is_full(config.container_capacity);
-        if let TransportState::Hauling { loads_until_tick, .. } = &mut transport.state
+        if let TransportState::Hauling {
+            loads_until_tick, ..
+        } = &mut transport.state
             && full
         {
             *loads_until_tick = tick.0;
@@ -1172,23 +1376,37 @@ pub(crate) fn breach_containers(
     mut transports: Query<(&mut Transport, &Position, &Rotation, &LinearVelocity)>,
 ) {
     for event in breached.read() {
-        let Ok((mut transport, position, rotation, velocity)) = transports.get_mut(event.entity) else {
+        let Ok((mut transport, position, rotation, velocity)) = transports.get_mut(event.entity)
+        else {
             continue;
         };
-        let (Some(container), Some(area)) = (transport.containers.get_mut(event.zone), config.containers.get(event.zone)) else {
+        let (Some(container), Some(area)) = (
+            transport.containers.get_mut(event.zone),
+            config.containers.get(event.zone),
+        ) else {
             continue;
         };
         let units = container.units();
         *container = Container::Breached;
-        let outboard_x = if area.center().x < 0.0 { area.min.x } else { area.max.x };
+        let outboard_x = if area.center().x < 0.0 {
+            area.min.x
+        } else {
+            area.max.x
+        };
         let flank = Vec2::new(outboard_x, area.center().y);
         let outward = *rotation * Vec2::new(outboard_x.signum(), 0.0);
-        spawn_crystal_pickups(&mut commands, &mut rng, &pickup_config, &crystal_config, Spill {
-            units,
-            origin: position.0 + *rotation * flank + outward * (pickup_config.radius + 0.1),
-            velocity: velocity.0,
-            direction: outward,
-        });
+        spawn_crystal_pickups(
+            &mut commands,
+            &mut rng,
+            &pickup_config,
+            &crystal_config,
+            Spill {
+                units,
+                origin: position.0 + *rotation * flank + outward * (pickup_config.radius + 0.1),
+                velocity: velocity.0,
+                direction: outward,
+            },
+        );
     }
 }
 
@@ -1209,18 +1427,26 @@ pub(crate) fn shoot_down_transports(
         let Ok((transport, position, velocity)) = transports.get(event.entity) else {
             continue;
         };
-        spawn_crystal_pickups(&mut commands, &mut rng, &pickup_config, &crystal_config, Spill {
-            units: transport.load(),
-            origin: position.0,
-            velocity: velocity.0,
-            direction: Vec2::ZERO,
-        });
+        spawn_crystal_pickups(
+            &mut commands,
+            &mut rng,
+            &pickup_config,
+            &crystal_config,
+            Spill {
+                units: transport.load(),
+                origin: position.0,
+                velocity: velocity.0,
+                direction: Vec2::ZERO,
+            },
+        );
         match transport.state {
             TransportState::Departing { .. } => {
-                commands.entity(transport.caller).insert(ShipInactive::Destroyed {
-                    at: position.0,
-                    respawn_tick: ship_config.respawn_tick(tick.0, settings.death_rule),
-                });
+                commands
+                    .entity(transport.caller)
+                    .insert(ShipInactive::Destroyed {
+                        at: position.0,
+                        respawn_tick: ship_config.respawn_tick(tick.0, settings.death_rule),
+                    });
             }
             TransportState::WarpingIn { .. }
             | TransportState::Aborted { .. }

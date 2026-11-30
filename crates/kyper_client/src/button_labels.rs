@@ -94,7 +94,12 @@ pub struct ButtonLabels<'w, 's> {
 impl ButtonLabels<'_, '_> {
     /// What the player on `device` presses for an action bound to `key` on the keyboard
     /// and `button` on a gamepad.
-    pub fn label(&self, device: InputDevice, key: &'static str, button: GamepadButton) -> &'static str {
+    pub fn label(
+        &self,
+        device: InputDevice,
+        key: &'static str,
+        button: GamepadButton,
+    ) -> &'static str {
         match device {
             InputDevice::KeyboardMouse => key,
             InputDevice::Gamepad(gamepad) => self.layout(gamepad).label(button),
@@ -105,7 +110,9 @@ impl ButtonLabels<'_, '_> {
     pub fn layout(&self, gamepad: Entity) -> ButtonLayout {
         self.gamepads
             .get(gamepad)
-            .map_or(ButtonLayout::Xbox, |(name, pad)| ButtonLayout::detect(name.as_str(), pad.vendor_id()))
+            .map_or(ButtonLayout::Xbox, |(name, pad)| {
+                ButtonLayout::detect(name.as_str(), pad.vendor_id())
+            })
     }
 
     /// The layouts of all connected gamepads, Xbox if none is.
@@ -115,7 +122,11 @@ impl ButtonLabels<'_, '_> {
             .iter()
             .map(|(name, pad)| ButtonLayout::detect(name.as_str(), pad.vendor_id()))
             .collect();
-        if layouts.is_empty() { BTreeSet::from([ButtonLayout::Xbox]) } else { layouts }
+        if layouts.is_empty() {
+            BTreeSet::from([ButtonLayout::Xbox])
+        } else {
+            layouts
+        }
     }
 }
 
@@ -127,20 +138,43 @@ mod tests {
 
     #[test]
     fn detects_layout_by_name_and_vendor() {
-        assert_eq!(ButtonLayout::detect("8BitDo Pro 2 (XInput mode)", Some(XBOX_VENDOR_ID)), ButtonLayout::Nintendo);
-        assert_eq!(ButtonLayout::detect("Xbox Wireless Controller", Some(XBOX_VENDOR_ID)), ButtonLayout::Xbox);
-        assert_eq!(ButtonLayout::detect("Pro Controller", Some(NINTENDO_VENDOR_ID)), ButtonLayout::Nintendo);
-        assert_eq!(ButtonLayout::detect("DualSense Wireless Controller", Some(SONY_VENDOR_ID)), ButtonLayout::PlayStation);
-        assert_eq!(ButtonLayout::detect("Unknown pad", None), ButtonLayout::Xbox);
+        assert_eq!(
+            ButtonLayout::detect("8BitDo Pro 2 (XInput mode)", Some(XBOX_VENDOR_ID)),
+            ButtonLayout::Nintendo
+        );
+        assert_eq!(
+            ButtonLayout::detect("Xbox Wireless Controller", Some(XBOX_VENDOR_ID)),
+            ButtonLayout::Xbox
+        );
+        assert_eq!(
+            ButtonLayout::detect("Pro Controller", Some(NINTENDO_VENDOR_ID)),
+            ButtonLayout::Nintendo
+        );
+        assert_eq!(
+            ButtonLayout::detect("DualSense Wireless Controller", Some(SONY_VENDOR_ID)),
+            ButtonLayout::PlayStation
+        );
+        assert_eq!(
+            ButtonLayout::detect("Unknown pad", None),
+            ButtonLayout::Xbox
+        );
     }
 
     #[test]
     fn face_buttons_are_named_by_the_printed_letters() {
-        let face = [GamepadButton::South, GamepadButton::East, GamepadButton::West, GamepadButton::North];
+        let face = [
+            GamepadButton::South,
+            GamepadButton::East,
+            GamepadButton::West,
+            GamepadButton::North,
+        ];
         let labels = |layout: ButtonLayout| face.map(|button| layout.label(button));
         assert_eq!(labels(ButtonLayout::Xbox), ["A", "B", "X", "Y"]);
         // The 8BitDo Pro 2: A right, B bottom, X top, Y left.
         assert_eq!(labels(ButtonLayout::Nintendo), ["B", "A", "Y", "X"]);
-        assert_eq!(labels(ButtonLayout::PlayStation), ["CROSS", "CIRCLE", "SQUARE", "TRIANGLE"]);
+        assert_eq!(
+            labels(ButtonLayout::PlayStation),
+            ["CROSS", "CIRCLE", "SQUARE", "TRIANGLE"]
+        );
     }
 }

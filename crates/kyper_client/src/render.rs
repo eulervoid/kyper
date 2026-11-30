@@ -48,18 +48,66 @@ use crate::{
 /// tail, RCS quads on the nose corners (a retro and a side thruster each), and on each
 /// outrigger pod a side thruster and a fore and aft one.
 const SHIP_THRUSTERS: [Thruster; 12] = [
-    Thruster { position: Vec2::new(-0.17, -1.17), exhaust: Vec2::NEG_Y, size: 0.85 },
-    Thruster { position: Vec2::new(0.17, -1.17), exhaust: Vec2::NEG_Y, size: 0.85 },
-    Thruster { position: Vec2::new(-0.33, 1.34), exhaust: Vec2::Y, size: 0.3 },
-    Thruster { position: Vec2::new(0.33, 1.34), exhaust: Vec2::Y, size: 0.3 },
-    Thruster { position: Vec2::new(-0.42, 1.25), exhaust: Vec2::NEG_X, size: 0.3 },
-    Thruster { position: Vec2::new(0.42, 1.25), exhaust: Vec2::X, size: 0.3 },
-    Thruster { position: Vec2::new(-1.21, -0.43), exhaust: Vec2::NEG_X, size: 0.4 },
-    Thruster { position: Vec2::new(1.21, -0.43), exhaust: Vec2::X, size: 0.4 },
-    Thruster { position: Vec2::new(-1.05, -0.26), exhaust: Vec2::Y, size: 0.3 },
-    Thruster { position: Vec2::new(1.05, -0.26), exhaust: Vec2::Y, size: 0.3 },
-    Thruster { position: Vec2::new(-1.05, -0.6), exhaust: Vec2::NEG_Y, size: 0.3 },
-    Thruster { position: Vec2::new(1.05, -0.6), exhaust: Vec2::NEG_Y, size: 0.3 },
+    Thruster {
+        position: Vec2::new(-0.17, -1.17),
+        exhaust: Vec2::NEG_Y,
+        size: 0.85,
+    },
+    Thruster {
+        position: Vec2::new(0.17, -1.17),
+        exhaust: Vec2::NEG_Y,
+        size: 0.85,
+    },
+    Thruster {
+        position: Vec2::new(-0.33, 1.34),
+        exhaust: Vec2::Y,
+        size: 0.3,
+    },
+    Thruster {
+        position: Vec2::new(0.33, 1.34),
+        exhaust: Vec2::Y,
+        size: 0.3,
+    },
+    Thruster {
+        position: Vec2::new(-0.42, 1.25),
+        exhaust: Vec2::NEG_X,
+        size: 0.3,
+    },
+    Thruster {
+        position: Vec2::new(0.42, 1.25),
+        exhaust: Vec2::X,
+        size: 0.3,
+    },
+    Thruster {
+        position: Vec2::new(-1.21, -0.43),
+        exhaust: Vec2::NEG_X,
+        size: 0.4,
+    },
+    Thruster {
+        position: Vec2::new(1.21, -0.43),
+        exhaust: Vec2::X,
+        size: 0.4,
+    },
+    Thruster {
+        position: Vec2::new(-1.05, -0.26),
+        exhaust: Vec2::Y,
+        size: 0.3,
+    },
+    Thruster {
+        position: Vec2::new(1.05, -0.26),
+        exhaust: Vec2::Y,
+        size: 0.3,
+    },
+    Thruster {
+        position: Vec2::new(-1.05, -0.6),
+        exhaust: Vec2::NEG_Y,
+        size: 0.3,
+    },
+    Thruster {
+        position: Vec2::new(1.05, -0.6),
+        exhaust: Vec2::NEG_Y,
+        size: 0.3,
+    },
 ];
 use crate::asteroid_mesh::{self, CarvedRock};
 
@@ -115,7 +163,13 @@ pub fn plugin(app: &mut App) {
                 point_seeker_flames,
                 aim_sentries,
                 fill_nests,
-                (show_transports, flash_warp_ins, draw_transports, draw_warp_in_flashes).chain(),
+                (
+                    show_transports,
+                    flash_warp_ins,
+                    draw_transports,
+                    draw_warp_in_flashes,
+                )
+                    .chain(),
                 draw_evac_pointers::<0>,
                 draw_evac_pointers::<1>,
                 draw_aim_tick::<0>,
@@ -157,11 +211,12 @@ struct ShipMaterials {
 impl FromWorld for SolidMaterials {
     fn from_world(world: &mut World) -> Self {
         let textures = world.resource::<LightFieldTextures>().clone();
-        let lit = |world: &mut World, color: Color, emissive: LinearRgba, star_shadow: StarShadow| {
-            world
-                .resource_mut::<Assets<LitMaterial>>()
-                .add(LitMaterial::new(&textures, color, emissive, star_shadow))
-        };
+        let lit =
+            |world: &mut World, color: Color, emissive: LinearRgba, star_shadow: StarShadow| {
+                world
+                    .resource_mut::<Assets<LitMaterial>>()
+                    .add(LitMaterial::new(&textures, color, emissive, star_shadow))
+            };
         let ship = |world: &mut World, color: Color| {
             let turret_color = color.mix(&Color::WHITE, 0.45);
             ShipMaterials {
@@ -169,45 +224,90 @@ impl FromWorld for SolidMaterials {
                 // The livery is paint, barely glowing; the turret's barrel glows more, so
                 // its heading reads at a glance.
                 hull_paint: lit(world, color, color.to_linear() * 0.08, StarShadow::Plane),
-                turret_paint: lit(world, turret_color, turret_color.to_linear() * 0.3, StarShadow::Plane),
+                turret_paint: lit(
+                    world,
+                    turret_color,
+                    turret_color.to_linear() * 0.3,
+                    StarShadow::Plane,
+                ),
             }
         };
         Self {
-            asteroid: lit(world, asteroid_mesh::SURFACE_COLOR, LinearRgba::BLACK, StarShadow::SurfaceHeight),
-            mine: lit(world, Color::srgb(0.35, 0.33, 0.32), LinearRgba::BLACK, StarShadow::Plane),
-            mine_light: world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
-                base_color: Color::WHITE,
-                emissive: LinearRgba::rgb(14.0, 1.5, 0.6),
-                unlit: true,
-                ..default()
-            }),
-            seeker: lit(world, Color::srgb(0.45, 0.2, 0.18), LinearRgba::rgb(0.08, 0.0, 0.0), StarShadow::Plane),
-            seeker_flame: world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
-                base_color: Color::WHITE,
-                emissive: LinearRgba::rgb(10.0, 3.0, 0.4),
-                unlit: true,
-                ..default()
-            }),
-            grappler: lit(world, Color::srgb(0.3, 0.36, 0.3), LinearRgba::BLACK, StarShadow::Plane),
-            grappler_lens: world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
-                base_color: Color::WHITE,
-                emissive: LinearRgba::rgb(2.0, 7.0, 9.0),
-                unlit: true,
-                ..default()
-            }),
-            scavenger: lit(world, Color::srgb(0.5, 0.4, 0.22), LinearRgba::BLACK, StarShadow::Plane),
-            scavenger_lens: world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
-                base_color: Color::WHITE,
-                emissive: LinearRgba::rgb(9.0, 5.0, 0.8),
-                unlit: true,
-                ..default()
-            }),
-            nest: lit(world, Color::srgb(0.36, 0.3, 0.24), LinearRgba::BLACK, StarShadow::Plane),
-            nest_store: world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
-                base_color: CRYSTAL_COLOR,
-                emissive: LinearRgba::rgb(0.6, 2.0, 1.4),
-                ..default()
-            }),
+            asteroid: lit(
+                world,
+                asteroid_mesh::SURFACE_COLOR,
+                LinearRgba::BLACK,
+                StarShadow::SurfaceHeight,
+            ),
+            mine: lit(
+                world,
+                Color::srgb(0.35, 0.33, 0.32),
+                LinearRgba::BLACK,
+                StarShadow::Plane,
+            ),
+            mine_light: world
+                .resource_mut::<Assets<StandardMaterial>>()
+                .add(StandardMaterial {
+                    base_color: Color::WHITE,
+                    emissive: LinearRgba::rgb(14.0, 1.5, 0.6),
+                    unlit: true,
+                    ..default()
+                }),
+            seeker: lit(
+                world,
+                Color::srgb(0.45, 0.2, 0.18),
+                LinearRgba::rgb(0.08, 0.0, 0.0),
+                StarShadow::Plane,
+            ),
+            seeker_flame: world
+                .resource_mut::<Assets<StandardMaterial>>()
+                .add(StandardMaterial {
+                    base_color: Color::WHITE,
+                    emissive: LinearRgba::rgb(10.0, 3.0, 0.4),
+                    unlit: true,
+                    ..default()
+                }),
+            grappler: lit(
+                world,
+                Color::srgb(0.3, 0.36, 0.3),
+                LinearRgba::BLACK,
+                StarShadow::Plane,
+            ),
+            grappler_lens: world
+                .resource_mut::<Assets<StandardMaterial>>()
+                .add(StandardMaterial {
+                    base_color: Color::WHITE,
+                    emissive: LinearRgba::rgb(2.0, 7.0, 9.0),
+                    unlit: true,
+                    ..default()
+                }),
+            scavenger: lit(
+                world,
+                Color::srgb(0.5, 0.4, 0.22),
+                LinearRgba::BLACK,
+                StarShadow::Plane,
+            ),
+            scavenger_lens: world.resource_mut::<Assets<StandardMaterial>>().add(
+                StandardMaterial {
+                    base_color: Color::WHITE,
+                    emissive: LinearRgba::rgb(9.0, 5.0, 0.8),
+                    unlit: true,
+                    ..default()
+                },
+            ),
+            nest: lit(
+                world,
+                Color::srgb(0.36, 0.3, 0.24),
+                LinearRgba::BLACK,
+                StarShadow::Plane,
+            ),
+            nest_store: world
+                .resource_mut::<Assets<StandardMaterial>>()
+                .add(StandardMaterial {
+                    base_color: CRYSTAL_COLOR,
+                    emissive: LinearRgba::rgb(0.6, 2.0, 1.4),
+                    ..default()
+                }),
             local_ship: ship(world, LOCAL_SHIP_COLOR),
             other_ship: ship(world, OTHER_SHIP_COLOR),
         }
@@ -227,13 +327,17 @@ fn spawn_dust(
     commands.spawn((
         Name::new("Dust"),
         Mesh3d(meshes.add(Circle::new(arena.radius + 60.0).mesh().resolution(128))),
-        MeshMaterial3d(materials.add(GlowMaterial::new(
-            &textures,
-            Color::BLACK,
-            Color::BLACK,
-            Color::srgb(0.05, 0.055, 0.065),
-        )
-        .with_fog(Color::srgb(0.02, 0.022, 0.026), 0.5))),
+        MeshMaterial3d(
+            materials.add(
+                GlowMaterial::new(
+                    &textures,
+                    Color::BLACK,
+                    Color::BLACK,
+                    Color::srgb(0.05, 0.055, 0.065),
+                )
+                .with_fog(Color::srgb(0.02, 0.022, 0.026), 0.5),
+            ),
+        ),
         Transform::from_xyz(0.0, 0.0, DUST_Z),
     ));
 }
@@ -272,14 +376,20 @@ fn spawn_dust_motes(
         // Mostly specks, a few larger flakes.
         let half = 0.03 + 0.04 * random().powi(3);
         let base = positions.len() as u32;
-        positions.extend([[-half, -half], [half, -half], [half, half], [-half, half]].map(|[x, y]| [center.x + x, center.y + y, z]));
+        positions.extend(
+            [[-half, -half], [half, -half], [half, half], [-half, half]]
+                .map(|[x, y]| [center.x + x, center.y + y, z]),
+        );
         indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
     }
     let normals = vec![[0.0, 0.0, 1.0]; positions.len()];
-    let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-        .with_inserted_indices(Indices::U32(indices));
+    let mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_indices(Indices::U32(indices));
     commands.spawn((
         Name::new("Dust motes"),
         Mesh3d(meshes.add(mesh)),
@@ -312,19 +422,33 @@ fn spawn_grid(
     let mut indices: Vec<u32> = Vec::new();
     let mut quad = |min: Vec2, max: Vec2| {
         let base = positions.len() as u32;
-        positions.extend([[min.x, min.y, 0.0], [max.x, min.y, 0.0], [max.x, max.y, 0.0], [min.x, max.y, 0.0]]);
+        positions.extend([
+            [min.x, min.y, 0.0],
+            [max.x, min.y, 0.0],
+            [max.x, max.y, 0.0],
+            [min.x, max.y, 0.0],
+        ]);
         indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
     };
     for i in 0..=cells {
         let offset = -half + i as f32 * GRID_SPACING;
-        quad(Vec2::new(offset - width, -half), Vec2::new(offset + width, half));
-        quad(Vec2::new(-half, offset - width), Vec2::new(half, offset + width));
+        quad(
+            Vec2::new(offset - width, -half),
+            Vec2::new(offset + width, half),
+        );
+        quad(
+            Vec2::new(-half, offset - width),
+            Vec2::new(half, offset + width),
+        );
     }
     let normals = vec![[0.0, 0.0, 1.0]; positions.len()];
-    let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-        .with_inserted_indices(Indices::U32(indices));
+    let mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_indices(Indices::U32(indices));
     commands.spawn((
         Name::new("Grid"),
         Mesh3d(meshes.add(mesh)),
@@ -357,7 +481,9 @@ fn spawn_nebula(
             let p = Vec2::new(x as f32, y as f32) / SIZE as f32 * 4.0;
             let a = fbm(p, 11);
             let b = fbm(p + Vec2::new(5.2, 1.3), 23);
-            let color = deep_blue.lerp(violet, b).lerp(teal, (a - 0.5).max(0.0) * 1.5);
+            let color = deep_blue
+                .lerp(violet, b)
+                .lerp(teal, (a - 0.5).max(0.0) * 1.5);
             // Mostly dark, with soft brighter clouds.
             let brightness = ((a - 0.3) * 1.8).clamp(0.0, 1.0).powi(2) * 1.6;
             let rgb = color * brightness;
@@ -366,7 +492,11 @@ fn spawn_nebula(
         }
     }
     let image = Image::new(
-        Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+        Extent3d {
+            width: SIZE,
+            height: SIZE,
+            depth_or_array_layers: 1,
+        },
         TextureDimension::D2,
         data,
         TextureFormat::Rgba8UnormSrgb,
@@ -399,7 +529,9 @@ fn fbm(p: Vec2, seed: u32) -> f32 {
 
 fn value_noise(p: Vec2, seed: u32) -> f32 {
     let hash = |x: i32, y: i32| {
-        let mut h = (x as u32).wrapping_mul(0x8da6_b343) ^ (y as u32).wrapping_mul(0xd816_3841) ^ seed.wrapping_mul(0xcb1a_b31f);
+        let mut h = (x as u32).wrapping_mul(0x8da6_b343)
+            ^ (y as u32).wrapping_mul(0xd816_3841)
+            ^ seed.wrapping_mul(0xcb1a_b31f);
         h ^= h >> 13;
         h = h.wrapping_mul(0x5bd1_e995);
         h ^= h >> 15;
@@ -463,16 +595,19 @@ fn spawn_starfield(
         commands.spawn((
             Name::new("Star dot"),
             Mesh3d(mesh.clone()),
-            MeshMaterial3d(layers[((depth_share * STAR_LAYERS as f32) as usize).min(STAR_LAYERS - 1)][(random() * 3.0) as usize % 3].clone()),
+            MeshMaterial3d(
+                layers[((depth_share * STAR_LAYERS as f32) as usize).min(STAR_LAYERS - 1)]
+                    [(random() * 3.0) as usize % 3]
+                    .clone(),
+            ),
             Transform::from_translation(position).with_scale(Vec3::splat(size)),
-            ));
+        ));
     }
 }
 
 /// Debug: draw everything regardless of what the local ship can see (F4).
 #[derive(Resource, Default)]
 pub struct RevealAll(pub(crate) bool);
-
 
 /// What each local player sees. Each split-screen view draws what its own player sees, as
 /// single player would: the other local ship too only if theirs sees it.
@@ -489,7 +624,10 @@ impl LocalSight<'_, '_> {
     pub fn sees(&self, view: &PlayerView, entity: Entity) -> bool {
         self.reveal.0
             || view.ship == entity
-            || self.sights.get(view.ship).is_ok_and(|sight| sight.visible.contains(&entity))
+            || self
+                .sights
+                .get(view.ship)
+                .is_ok_and(|sight| sight.visible.contains(&entity))
     }
 
     /// The render layers of the views that see `entity`: what to draw it on.
@@ -525,13 +663,22 @@ fn toggle_reveal_all(keys: Res<ButtonInput<KeyCode>>, mut reveal: ResMut<RevealA
 fn apply_sight(
     sight: LocalSight,
     mut observables: Query<
-        (Entity, &mut Visibility, Option<&mut Propagate<RenderLayers>>, Has<ShipInactive>),
+        (
+            Entity,
+            &mut Visibility,
+            Option<&mut Propagate<RenderLayers>>,
+            Has<ShipInactive>,
+        ),
         With<Observable>,
     >,
     mut commands: Commands,
 ) {
     for (entity, mut visibility, layers, inactive) in &mut observables {
-        visibility.set_if_neq(if inactive { Visibility::Hidden } else { Visibility::Inherited });
+        visibility.set_if_neq(if inactive {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
         let seeing = Propagate(sight.layers_seeing(entity));
         match layers {
             Some(mut layers) => {
@@ -586,10 +733,17 @@ fn create_projectile_assets(
 }
 
 /// Projectiles glow yellow and light up what they fly past.
-const PROJECTILE_LIGHT: LightPool =
-    LightPool { radius: 3.0, brightness: 1.2, color: LinearRgba::rgb(1.7, 1.15, 0.35) };
+const PROJECTILE_LIGHT: LightPool = LightPool {
+    radius: 3.0,
+    brightness: 1.2,
+    color: LinearRgba::rgb(1.7, 1.15, 0.35),
+};
 /// A shell lights up a wider patch, in its yellow-green, so it is seen coming.
-const SHELL_LIGHT: LightPool = LightPool { radius: 4.0, brightness: 1.2, color: LinearRgba::rgb(1.2, 1.6, 0.35) };
+const SHELL_LIGHT: LightPool = LightPool {
+    radius: 4.0,
+    brightness: 1.2,
+    color: LinearRgba::rgb(1.2, 1.6, 0.35),
+};
 
 fn add_projectile_visuals(
     add: On<Add<Projectile>>,
@@ -597,7 +751,9 @@ fn add_projectile_visuals(
     projectiles: Query<(&Projectile, &Transform)>,
     mut commands: Commands,
 ) {
-    let (Some(assets), Ok((projectile, transform))) = (assets, projectiles.get(add.entity)) else { return };
+    let (Some(assets), Ok((projectile, transform))) = (assets, projectiles.get(add.entity)) else {
+        return;
+    };
     let (mesh, material, light, scale) = match projectile.kind {
         ProjectileKind::Bolt => (&assets.mesh, assets.bolt.clone(), PROJECTILE_LIGHT, 1.0),
         ProjectileKind::Charged { charge } => {
@@ -606,7 +762,12 @@ fn add_projectile_visuals(
                 brightness: PROJECTILE_LIGHT.brightness * (1.0 + charge),
                 color: LinearRgba::rgb(1.2, 0.8, 1.9),
             };
-            (&assets.mesh, assets.charged.clone(), light, 1.3 + 1.7 * charge)
+            (
+                &assets.mesh,
+                assets.charged.clone(),
+                light,
+                1.3 + 1.7 * charge,
+            )
         }
         ProjectileKind::Shell => (&assets.shell_mesh, assets.shell.clone(), SHELL_LIGHT, 1.0),
     };
@@ -643,7 +804,11 @@ fn create_pickup_assets(
 ) {
     let radius = config.radius;
     let mut glowing = |base_color: Color, emissive: LinearRgba| {
-        materials.add(StandardMaterial { base_color, emissive, ..default() })
+        materials.add(StandardMaterial {
+            base_color,
+            emissive,
+            ..default()
+        })
     };
     commands.insert_resource(PickupAssets {
         shield_charge: PickupLook {
@@ -667,7 +832,12 @@ fn create_pickup_assets(
         },
         grenade_launcher: PickupLook {
             // Axis along Y, so it reads as a short, fat barrel from above.
-            mesh: meshes.add(Cylinder::new(radius * 0.75, radius * 1.6).mesh().resolution(10).build()),
+            mesh: meshes.add(
+                Cylinder::new(radius * 0.75, radius * 1.6)
+                    .mesh()
+                    .resolution(10)
+                    .build(),
+            ),
             material: glowing(GRENADE_LAUNCHER_COLOR, LinearRgba::rgb(2.6, 3.4, 0.8)),
         },
     });
@@ -679,7 +849,9 @@ fn add_pickup_visuals(
     pickups: Query<&Pickup>,
     mut commands: Commands,
 ) {
-    let (Some(assets), Ok(pickup)) = (assets, pickups.get(add.entity)) else { return };
+    let (Some(assets), Ok(pickup)) = (assets, pickups.get(add.entity)) else {
+        return;
+    };
     let look = match pickup {
         Pickup::Crystals { .. } => return,
         Pickup::Item(ItemKind::ShieldCharge) => &assets.shield_charge,
@@ -689,9 +861,10 @@ fn add_pickup_visuals(
         // Every ship has the standard cannon; it is never dropped.
         Pickup::Weapon(WeaponKind::Cannon) => return,
     };
-    commands
-        .entity(add.entity)
-        .insert((Mesh3d(look.mesh.clone()), MeshMaterial3d(look.material.clone())));
+    commands.entity(add.entity).insert((
+        Mesh3d(look.mesh.clone()),
+        MeshMaterial3d(look.material.clone()),
+    ));
 }
 
 /// The warning light on top of a mine, lit while it is armed.
@@ -709,13 +882,16 @@ fn add_mine_visuals(
 ) {
     let body = meshes.add(Sphere::new(config.radius).mesh().ico(1).unwrap());
     let light = meshes.add(Sphere::new(config.radius * 0.45).mesh().ico(1).unwrap());
-    commands.entity(add.entity).insert((Mesh3d(body), MeshMaterial3d(materials.mine.clone()))).with_child((
-        MineLight,
-        Mesh3d(light),
-        MeshMaterial3d(materials.mine_light.clone()),
-        Transform::from_xyz(0.0, 0.0, config.radius * 0.8),
-        Visibility::Hidden,
-    ));
+    commands
+        .entity(add.entity)
+        .insert((Mesh3d(body), MeshMaterial3d(materials.mine.clone())))
+        .with_child((
+            MineLight,
+            Mesh3d(light),
+            MeshMaterial3d(materials.mine_light.clone()),
+            Transform::from_xyz(0.0, 0.0, config.radius * 0.8),
+            Visibility::Hidden,
+        ));
 }
 
 /// Armed mines blink, faster as they are about to go off.
@@ -728,13 +904,21 @@ fn blink_armed_mines(
         let on = match *mine {
             Mine::Idle => false,
             Mine::Armed { detonate_tick } => {
-                let period = if detonate_tick.saturating_sub(tick.0) < 16 { 4 } else { 8 };
+                let period = if detonate_tick.saturating_sub(tick.0) < 16 {
+                    4
+                } else {
+                    8
+                };
                 tick.0 % period < period / 2
             }
         };
         for &child in children {
             if let Ok(mut visibility) = lights.get_mut(child) {
-                visibility.set_if_neq(if on { Visibility::Inherited } else { Visibility::Hidden });
+                visibility.set_if_neq(if on {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                });
             }
         }
     }
@@ -752,19 +936,22 @@ fn add_grappler_visuals(
     let body = meshes.add(Sphere::new(config.radius * 0.8).mesh().ico(0).unwrap());
     let ring = meshes.add(Torus::new(config.radius * 0.8, config.radius));
     let lens = meshes.add(Sphere::new(config.radius * 0.3).mesh().ico(1).unwrap());
-    commands.entity(add.entity).insert((Mesh3d(body), MeshMaterial3d(materials.grappler.clone()))).with_children(|parent| {
-        // The torus lies in its XZ plane; turn it into the sim's XY plane.
-        parent.spawn((
-            Mesh3d(ring),
-            MeshMaterial3d(materials.grappler.clone()),
-            Transform::from_rotation(Quat::from_rotation_x(FRAC_PI_2)),
-        ));
-        parent.spawn((
-            Mesh3d(lens),
-            MeshMaterial3d(materials.grappler_lens.clone()),
-            Transform::from_xyz(0.0, 0.0, config.radius * 0.7),
-        ));
-    });
+    commands
+        .entity(add.entity)
+        .insert((Mesh3d(body), MeshMaterial3d(materials.grappler.clone())))
+        .with_children(|parent| {
+            // The torus lies in its XZ plane; turn it into the sim's XY plane.
+            parent.spawn((
+                Mesh3d(ring),
+                MeshMaterial3d(materials.grappler.clone()),
+                Transform::from_rotation(Quat::from_rotation_x(FRAC_PI_2)),
+            ));
+            parent.spawn((
+                Mesh3d(lens),
+                MeshMaterial3d(materials.grappler_lens.clone()),
+                Transform::from_xyz(0.0, 0.0, config.radius * 0.7),
+            ));
+        });
 }
 
 /// A squat amber tug with two towing prongs and a glowing beam emitter in front. All of it
@@ -780,20 +967,23 @@ fn add_scavenger_visuals(
     let body = meshes.add(Cuboid::new(radius * 1.6, radius * 1.3, radius));
     let prong = meshes.add(Cuboid::new(radius * 0.25, radius * 0.8, radius * 0.5));
     let lens = meshes.add(Sphere::new(radius * 0.25).mesh().ico(1).unwrap());
-    commands.entity(add.entity).insert((Mesh3d(body), MeshMaterial3d(materials.scavenger.clone()))).with_children(|parent| {
-        for side in [-1.0, 1.0] {
+    commands
+        .entity(add.entity)
+        .insert((Mesh3d(body), MeshMaterial3d(materials.scavenger.clone())))
+        .with_children(|parent| {
+            for side in [-1.0, 1.0] {
+                parent.spawn((
+                    Mesh3d(prong.clone()),
+                    MeshMaterial3d(materials.scavenger.clone()),
+                    Transform::from_xyz(side * radius * 0.6, radius * 0.9, 0.0),
+                ));
+            }
             parent.spawn((
-                Mesh3d(prong.clone()),
-                MeshMaterial3d(materials.scavenger.clone()),
-                Transform::from_xyz(side * radius * 0.6, radius * 0.9, 0.0),
+                Mesh3d(lens),
+                MeshMaterial3d(materials.scavenger_lens.clone()),
+                Transform::from_xyz(0.0, radius * 0.5, radius * 0.5),
             ));
-        }
-        parent.spawn((
-            Mesh3d(lens),
-            MeshMaterial3d(materials.scavenger_lens.clone()),
-            Transform::from_xyz(0.0, radius * 0.5, radius * 0.5),
-        ));
-    });
+        });
 }
 
 /// The store inside a nest, scaled by how much it holds.
@@ -815,19 +1005,29 @@ fn add_nest_visuals(
     let radius = config.nest_radius;
     // The cylinder's axis is its Y; stand it up along Z.
     let hive = meshes.add(
-        Cylinder::new(radius, radius * 0.6).mesh().resolution(6).build().rotated_by(Quat::from_rotation_x(FRAC_PI_2)),
+        Cylinder::new(radius, radius * 0.6)
+            .mesh()
+            .resolution(6)
+            .build()
+            .rotated_by(Quat::from_rotation_x(FRAC_PI_2)),
     );
     let store = meshes.add(Sphere::new(radius * 0.45).mesh().ico(1).unwrap());
-    commands.entity(add.entity).insert((Mesh3d(hive), MeshMaterial3d(materials.nest.clone()))).with_child((
-        NestStore,
-        Mesh3d(store),
-        MeshMaterial3d(materials.nest_store.clone()),
-        Transform::from_xyz(0.0, 0.0, radius * 0.3).with_scale(Vec3::ZERO),
-    ));
+    commands
+        .entity(add.entity)
+        .insert((Mesh3d(hive), MeshMaterial3d(materials.nest.clone())))
+        .with_child((
+            NestStore,
+            Mesh3d(store),
+            MeshMaterial3d(materials.nest_store.clone()),
+            Transform::from_xyz(0.0, 0.0, radius * 0.3).with_scale(Vec3::ZERO),
+        ));
 }
 
 /// The store grows with the crystals in the nest.
-fn fill_nests(nests: Query<(&Nest, &Children), Changed<Nest>>, mut stores: Query<&mut Transform, With<NestStore>>) {
+fn fill_nests(
+    nests: Query<(&Nest, &Children), Changed<Nest>>,
+    mut stores: Query<&mut Transform, With<NestStore>>,
+) {
     for (nest, children) in &nests {
         let scale = match nest.units {
             0 => 0.0,
@@ -858,14 +1058,20 @@ fn add_seeker_visuals(
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let body = meshes.add(Sphere::new(config.radius).mesh().ico(1).unwrap());
-    let flame = meshes.add(Cone { radius: config.radius * 0.75, height: config.radius * SEEKER_FLAME_LENGTH });
-    commands.entity(add.entity).insert((Mesh3d(body), MeshMaterial3d(materials.seeker.clone()))).with_child((
-        SeekerFlame,
-        Mesh3d(flame),
-        MeshMaterial3d(materials.seeker_flame.clone()),
-        Transform::default(),
-        Visibility::Hidden,
-    ));
+    let flame = meshes.add(Cone {
+        radius: config.radius * 0.75,
+        height: config.radius * SEEKER_FLAME_LENGTH,
+    });
+    commands
+        .entity(add.entity)
+        .insert((Mesh3d(body), MeshMaterial3d(materials.seeker.clone())))
+        .with_child((
+            SeekerFlame,
+            Mesh3d(flame),
+            MeshMaterial3d(materials.seeker_flame.clone()),
+            Transform::default(),
+            Visibility::Hidden,
+        ));
 }
 
 /// While a seeker hunts, its flame points away from the target (where it thrusts) and
@@ -886,14 +1092,26 @@ fn point_seeker_flames(
                 .get(target)
                 .ok()
                 .and_then(|target| (target.translation.truncate() - here).try_normalize())
-                .map(|towards| (towards, 1.0, 0.85 + 0.15 * (time.elapsed_secs() * 47.0).sin())),
-            Seeker::Searching { point, .. } => (point - here)
-                .try_normalize()
-                .map(|towards| (towards, 0.55, 0.7 + 0.3 * (time.elapsed_secs() * 11.0).sin().abs())),
+                .map(|towards| {
+                    (
+                        towards,
+                        1.0,
+                        0.85 + 0.15 * (time.elapsed_secs() * 47.0).sin(),
+                    )
+                }),
+            Seeker::Searching { point, .. } => (point - here).try_normalize().map(|towards| {
+                (
+                    towards,
+                    0.55,
+                    0.7 + 0.3 * (time.elapsed_secs() * 11.0).sin().abs(),
+                )
+            }),
             Seeker::Drifting { .. } | Seeker::Spent => None,
         };
         for &child in children {
-            let Ok((mut flame, mut visibility)) = flames.get_mut(child) else { continue };
+            let Ok((mut flame, mut visibility)) = flames.get_mut(child) else {
+                continue;
+            };
             let Some((towards, size, flicker)) = thrust else {
                 visibility.set_if_neq(Visibility::Hidden);
                 continue;
@@ -927,7 +1145,11 @@ fn add_sentry_visuals(add: On<Add<Sentry>>, models: Res<Models>, mut commands: C
     let mut sentry = commands.entity(add.entity);
     models.insert_visuals(Model::SentryBase, &mut sentry, None);
     sentry.with_children(|parent| {
-        let mut head = parent.spawn((SentryHead, Transform::from_xyz(0.0, 0.0, SENTRY_HEAD_SEAT), Visibility::default()));
+        let mut head = parent.spawn((
+            SentryHead,
+            Transform::from_xyz(0.0, 0.0, SENTRY_HEAD_SEAT),
+            Visibility::default(),
+        ));
         models.insert_visuals(Model::SentryHead, &mut head, None);
     });
 }
@@ -943,12 +1165,18 @@ fn aim_sentries(
             Sentry::Active { aim, .. } => Some(aim),
             Sentry::Dead => None,
         };
-        let lamp_visibility = if aim.is_some() { Visibility::Inherited } else { Visibility::Hidden };
+        let lamp_visibility = if aim.is_some() {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
         for &child in children {
             if let Ok(mut visibility) = lamps.get_mut(child) {
                 visibility.set_if_neq(lamp_visibility);
             }
-            let Ok((mut transform, head_children)) = heads.get_mut(child) else { continue };
+            let Ok((mut transform, head_children)) = heads.get_mut(child) else {
+                continue;
+            };
             if let Some(aim) = aim {
                 transform.rotation = Quat::from_rotation_z(aim);
             }
@@ -969,17 +1197,14 @@ struct SightGizmos<const VIEW: usize>;
 
 fn configure_sight_gizmos(mut store: ResMut<GizmoConfigStore>) {
     fn configure<const VIEW: usize>(store: &mut GizmoConfigStore) {
-        store.config_mut::<SightGizmos<VIEW>>().0.render_layers = RenderLayers::layer(PlayerView::own_layer(VIEW));
+        store.config_mut::<SightGizmos<VIEW>>().0.render_layers =
+            RenderLayers::layer(PlayerView::own_layer(VIEW));
     }
     configure::<0>(&mut store);
     configure::<1>(&mut store);
 }
 
-fn add_transport_visuals(
-    add: On<Add<Transport>>,
-    models: Res<Models>,
-    mut commands: Commands,
-) {
+fn add_transport_visuals(add: On<Add<Transport>>, models: Res<Models>, mut commands: Commands) {
     models.insert_visuals(Model::Transport, &mut commands.entity(add.entity), None);
 }
 
@@ -1026,11 +1251,17 @@ fn flash_warp_ins(
             (TransportState::WarpingIn { lane, .. }, _) => {
                 commands.entity(entity).insert(PendingWarpIn(lane));
             }
-            (TransportState::Waiting { .. } | TransportState::Loading { .. }, Some(PendingWarpIn(lane))) => {
+            (
+                TransportState::Waiting { .. } | TransportState::Loading { .. },
+                Some(PendingWarpIn(lane)),
+            ) => {
                 commands
                     .entity(entity)
                     .remove::<PendingWarpIn>()
-                    .insert(WarpInFlash { lane: *lane, started_secs: time.elapsed_secs() });
+                    .insert(WarpInFlash {
+                        lane: *lane,
+                        started_secs: time.elapsed_secs(),
+                    });
             }
             (
                 TransportState::Aborted { .. }
@@ -1063,12 +1294,17 @@ fn draw_warp_in_flashes(
             continue;
         }
         let fade = 1.0 - progress;
-        let glow = LinearRgba::from(evac_color(local_ships.0.contains(&transport.caller))) * (1.0 + 8.0 * fade * fade);
+        let glow = LinearRgba::from(evac_color(local_ships.0.contains(&transport.caller)))
+            * (1.0 + 8.0 * fade * fade);
         let lane = flash.lane;
         let across = lane.direction().perp() * config.lane_width * 0.5 * fade;
         for offset in [-1.0, -0.5, 0.0, 0.5, 1.0] {
             let side = across * offset;
-            gizmos.line((lane.start + side).extend(BEAM_Z), (lane.end + side).extend(BEAM_Z), glow.with_alpha(fade));
+            gizmos.line(
+                (lane.start + side).extend(BEAM_Z),
+                (lane.end + side).extend(BEAM_Z),
+                glow.with_alpha(fade),
+            );
         }
         let center = transform.translation.truncate().extend(BEAM_Z);
         gizmos.rect(
@@ -1103,14 +1339,23 @@ fn draw_transports(
                     lane.centre().extend(BEAM_Z),
                     Quat::from_rotation_z(lane.rotation().as_radians()),
                 );
-                gizmos.rect(lane_isometry, Vec2::new(config.lane_width, lane.length()), color.with_alpha(0.7));
-                let remaining = warp_tick.saturating_sub(tick.0) as f32 / config.telegraph_ticks.max(1) as f32;
+                gizmos.rect(
+                    lane_isometry,
+                    Vec2::new(config.lane_width, lane.length()),
+                    color.with_alpha(0.7),
+                );
+                let remaining =
+                    warp_tick.saturating_sub(tick.0) as f32 / config.telegraph_ticks.max(1) as f32;
                 let filled = lane.length() * (1.0 - remaining).clamp(0.0, 1.0);
                 let across = lane.direction().perp() * config.lane_width * 0.5;
                 let mut along = 0.0;
                 while along <= filled {
                     let point = lane.start + lane.direction() * along;
-                    gizmos.line((point - across).extend(BEAM_Z), (point + across).extend(BEAM_Z), color.with_alpha(0.35));
+                    gizmos.line(
+                        (point - across).extend(BEAM_Z),
+                        (point + across).extend(BEAM_Z),
+                        color.with_alpha(0.35),
+                    );
                     along += LANE_FILL_SPACING;
                 }
                 let beacon = Isometry3d::from_translation(transport.beacon.extend(BEAM_Z));
@@ -1118,7 +1363,11 @@ fn draw_transports(
                 for i in 0..3 {
                     let phase = (time.elapsed_secs() * 0.6 + i as f32 / 3.0).fract();
                     gizmos
-                        .circle(beacon, 1.0 + phase * (config.half_size.y + config.docking_range), color.with_alpha(0.5 * (1.0 - phase)))
+                        .circle(
+                            beacon,
+                            1.0 + phase * (config.half_size.y + config.docking_range),
+                            color.with_alpha(0.5 * (1.0 - phase)),
+                        )
                         .resolution(64);
                 }
             }
@@ -1134,13 +1383,22 @@ fn draw_transports(
             // A load bar beside the hull, filling towards the level at which it leaves,
             // while it takes cargo. Its shield shows only in how it takes hits
             // (`crate::shield`), so there is no hull bar.
-            TransportState::Loading { .. } | TransportState::Hauling { .. } if transport.state.takes_cargo(tick.0) =>
+            TransportState::Loading { .. } | TransportState::Hauling { .. }
+                if transport.state.takes_cargo(tick.0) =>
             {
                 let start = center + Vec2::new(-config.half_size.y, config.half_size.y + 1.5);
                 let full = Vec2::X * config.half_size.y * 2.0;
                 let filled = (transport.load() as f32 / config.capacity().max(1) as f32).min(1.0);
-                gizmos.line(start.extend(BEAM_Z), (start + full).extend(BEAM_Z), Color::srgba(0.4, 0.4, 0.4, 0.5));
-                gizmos.line(start.extend(BEAM_Z), (start + full * filled).extend(BEAM_Z), CRYSTAL_COLOR);
+                gizmos.line(
+                    start.extend(BEAM_Z),
+                    (start + full).extend(BEAM_Z),
+                    Color::srgba(0.4, 0.4, 0.4, 0.5),
+                );
+                gizmos.line(
+                    start.extend(BEAM_Z),
+                    (start + full * filled).extend(BEAM_Z),
+                    CRYSTAL_COLOR,
+                );
             }
             TransportState::Aborted { .. }
             | TransportState::Loading { .. }
@@ -1180,14 +1438,26 @@ fn draw_aim_tick<const VIEW: usize>(
     ships: Query<(&Turret, &Transform, Has<LocalShip>), (With<Ship>, Without<ShipInactive>)>,
     materials: Res<SolidMaterials>,
 ) {
-    let Some(view) = views.iter().find(|view| view.index == VIEW) else { return };
-    let Ok((turret, transform, is_local)) = ships.get(view.ship) else { return };
-    let color = if is_local { materials.local_ship.color } else { materials.other_ship.color };
+    let Some(view) = views.iter().find(|view| view.index == VIEW) else {
+        return;
+    };
+    let Ok((turret, transform, is_local)) = ships.get(view.ship) else {
+        return;
+    };
+    let color = if is_local {
+        materials.local_ship.color
+    } else {
+        materials.other_ship.color
+    };
     let direction = turret.direction();
     let center = transform.translation.truncate();
     let start = center + direction * AIM_TICK_DISTANCE;
     let end = start + direction * AIM_TICK_LENGTH;
-    gizmos.line(start.extend(BEAM_Z), end.extend(BEAM_Z), color.with_alpha(AIM_TICK_ALPHA));
+    gizmos.line(
+        start.extend(BEAM_Z),
+        end.extend(BEAM_Z),
+        color.with_alpha(AIM_TICK_ALPHA),
+    );
 }
 
 /// How far (m) the charge line reaches from the muzzle, and how faint it is when the
@@ -1203,24 +1473,41 @@ fn draw_charge_lines<const VIEW: usize>(
     config: Res<ChargeCannonConfig>,
     sight: LocalSight,
     views: Query<&PlayerView>,
-    ships: Query<(Entity, &Weapons, &Turret, &Transform, Has<LocalShip>), (With<Ship>, Without<ShipInactive>)>,
+    ships: Query<
+        (Entity, &Weapons, &Turret, &Transform, Has<LocalShip>),
+        (With<Ship>, Without<ShipInactive>),
+    >,
     materials: Res<SolidMaterials>,
 ) {
-    let Some(view) = views.iter().find(|view| view.index == VIEW) else { return };
+    let Some(view) = views.iter().find(|view| view.index == VIEW) else {
+        return;
+    };
     for (ship, weapons, turret, transform, is_local) in &ships {
-        let Weapon::ChargeCannon(ChargeCannon { charge: Charge::Charging { since_tick }, .. }) = *weapons.active() else {
+        let Weapon::ChargeCannon(ChargeCannon {
+            charge: Charge::Charging { since_tick },
+            ..
+        }) = *weapons.active()
+        else {
             continue;
         };
         if !sight.sees(view, ship) {
             continue;
         }
         let charge = config.charge(since_tick, tick.0);
-        let color = if is_local { materials.local_ship.color } else { materials.other_ship.color };
+        let color = if is_local {
+            materials.local_ship.color
+        } else {
+            materials.other_ship.color
+        };
         let alpha = CHARGE_LINE_ALPHA[0] + (CHARGE_LINE_ALPHA[1] - CHARGE_LINE_ALPHA[0]) * charge;
         let direction = turret.direction();
         let start = transform.translation.truncate() + direction * config.muzzle_offset;
         let end = start + direction * CHARGE_LINE_LENGTH;
-        gizmos.line(start.extend(BEAM_Z), end.extend(BEAM_Z), color.with_alpha(alpha));
+        gizmos.line(
+            start.extend(BEAM_Z),
+            end.extend(BEAM_Z),
+            color.with_alpha(alpha),
+        );
     }
 }
 
@@ -1240,25 +1527,35 @@ fn draw_evac_pointers<const VIEW: usize>(
     transports: Query<(&Transport, &Transform)>,
 ) {
     let split = views.iter().count() > 1;
-    let Some((view, camera, camera_transform)) = views.iter().find(|(view, ..)| view.index == VIEW) else { return };
+    let Some((view, camera, camera_transform)) = views.iter().find(|(view, ..)| view.index == VIEW)
+    else {
+        return;
+    };
     if !active_ships.contains(view.ship) {
         return;
     }
-    let Some(rect) = camera.logical_viewport_rect() else { return };
+    let Some(rect) = camera.logical_viewport_rect() else {
+        return;
+    };
     let to_plane = |screen: Vec2| {
         let ray = camera.viewport_to_world(camera_transform, screen).ok()?;
         let distance = (BEAM_Z - ray.origin.z) / ray.direction.z;
         Some(ray.get_point(distance))
     };
     let bottom_inset = crate::hud::HudLayout::for_split(split).pointer_bottom_inset();
-    let (min, max) = (rect.min + POINTER_EDGE_INSET, rect.max - Vec2::new(POINTER_EDGE_INSET, bottom_inset));
+    let (min, max) = (
+        rect.min + POINTER_EDGE_INSET,
+        rect.max - Vec2::new(POINTER_EDGE_INSET, bottom_inset),
+    );
     let center = rect.center();
 
     let view_centre = to_plane(center).map(|point| point.truncate());
     for (transport, transform) in &transports {
         let target = match transport.state {
             // The nearest point of the lane, which matters more than the beacon at its end.
-            TransportState::WarpingIn { lane, .. } => view_centre.map_or(transport.beacon, |point| lane.closest_point(point)),
+            TransportState::WarpingIn { lane, .. } => {
+                view_centre.map_or(transport.beacon, |point| lane.closest_point(point))
+            }
             TransportState::Aborted { .. } => continue,
             TransportState::Waiting { .. }
             | TransportState::Loading { .. }
@@ -1266,7 +1563,9 @@ fn draw_evac_pointers<const VIEW: usize>(
             | TransportState::Hauling { .. }
             | TransportState::LeavingEmpty { .. } => transform.translation.truncate(),
         };
-        let Ok(screen) = camera.world_to_viewport(camera_transform, target.extend(BEAM_Z)) else { continue };
+        let Ok(screen) = camera.world_to_viewport(camera_transform, target.extend(BEAM_Z)) else {
+            continue;
+        };
         if screen.cmpge(min).all() && screen.cmple(max).all() {
             continue; // in view
         }
@@ -1280,7 +1579,11 @@ fn draw_evac_pointers<const VIEW: usize>(
         let tail = head_base - direction * POINTER_SHAFT;
         let side = direction.perp() * POINTER_HEAD_LENGTH;
 
-        let lines = [[tail, tip], [head_base - side, tip], [head_base + side, tip]];
+        let lines = [
+            [tail, tip],
+            [head_base - side, tip],
+            [head_base + side, tip],
+        ];
         let color = evac_color(transport.caller == view.ship);
         for [from, to] in lines {
             if let (Some(from), Some(to)) = (to_plane(from), to_plane(to)) {
@@ -1308,7 +1611,9 @@ fn draw_beams<const VIEW: usize>(
     canister_config: Res<CanisterConfig>,
     tick: Res<SimTick>,
 ) {
-    let Some(view) = views.iter().find(|view| view.index == VIEW) else { return };
+    let Some(view) = views.iter().find(|view| view.index == VIEW) else {
+        return;
+    };
     let secs = time.elapsed_secs();
     for (holder, beam, holder_tf) in &holders {
         if !sight.sees(view, holder) {
@@ -1360,11 +1665,19 @@ fn draw_beams<const VIEW: usize>(
                     transport.caller == holder && transport.state.takes_cargo(tick.0)
                 }) && hold.is_some_and(|(cargo, _)| cargo.units > 0);
                 // Crystals going between the hold and a canister (`transfer_canisters`).
-                let transfer = inputs.get(holder).ok().and_then(|input| canister_transfer(input, beam));
+                let transfer = inputs
+                    .get(holder)
+                    .ok()
+                    .and_then(|input| canister_transfer(input, beam));
                 let (filling, emptying) = match (transfer, canisters.get(target), hold) {
                     (Some((_, transfer)), Ok(canister), Some((cargo, _))) => match transfer {
-                        CanisterTransfer::Fill => (cargo.units > 0 && canister.has_room(&canister_config), false),
-                        CanisterTransfer::Empty => (false, canister.units >= 1.0 && cargo.free() > 0),
+                        CanisterTransfer::Fill => (
+                            cargo.units > 0 && canister.has_room(&canister_config),
+                            false,
+                        ),
+                        CanisterTransfer::Empty => {
+                            (false, canister.units >= 1.0 && cargo.free() > 0)
+                        }
                         CanisterTransfer::None => (false, false),
                     },
                     _ => (false, false),
@@ -1372,14 +1685,18 @@ fn draw_beams<const VIEW: usize>(
                 // Crystals leaving the hold along the beam, or coming into it.
                 let unloading = loading || filling;
                 // A derelict's hatch opening into the hold (`salvage`).
-                let salvaging = hold.is_some_and(|(_, salvage)| salvage.hatch().is_some_and(|(body, _)| body == target));
+                let salvaging = hold.is_some_and(|(_, salvage)| {
+                    salvage.hatch().is_some_and(|(body, _)| body == target)
+                });
                 let flow = match (unloading, salvaging || emptying) {
                     (true, _) => Some((from, anchor)),
                     (false, true) => Some((anchor, from)),
                     (false, false) => None,
                 };
                 match flow {
-                    Some((source, sink)) => draw_flowing_beam(&mut gizmos, source, sink, color, secs),
+                    Some((source, sink)) => {
+                        draw_flowing_beam(&mut gizmos, source, sink, color, secs)
+                    }
                     None => {
                         gizmos.line(from.extend(BEAM_Z), anchor.extend(BEAM_Z), color);
                     }
@@ -1403,16 +1720,27 @@ const BEAM_FLOW_SPEED: f32 = 4.0;
 /// A beam that something flows along, from `source` to `sink`: its brightness swells and
 /// dims in a gentle wave travelling that way, so a beam that moves loot reads apart from
 /// one that just holds on.
-fn draw_flowing_beam<Config: GizmoConfigGroup>(gizmos: &mut Gizmos<Config>, source: Vec2, sink: Vec2, color: Color, secs: f32) {
+fn draw_flowing_beam<Config: GizmoConfigGroup>(
+    gizmos: &mut Gizmos<Config>,
+    source: Vec2,
+    sink: Vec2,
+    color: Color,
+    secs: f32,
+) {
     let length = source.distance(sink);
     let steps = (length / 0.2).ceil().max(1.0) as usize;
     let alpha = color.alpha();
     let points = (0..=steps).map(|step| {
         let along = step as f32 / steps as f32;
         let distance = length * along;
-        let wave = (std::f32::consts::TAU * (distance - secs * BEAM_FLOW_SPEED) / BEAM_FLOW_WAVELENGTH).sin();
+        let wave = (std::f32::consts::TAU * (distance - secs * BEAM_FLOW_SPEED)
+            / BEAM_FLOW_WAVELENGTH)
+            .sin();
         let brightness = 0.55 + 0.45 * wave;
-        (source.lerp(sink, along).extend(BEAM_Z), color.with_alpha(alpha * brightness))
+        (
+            source.lerp(sink, along).extend(BEAM_Z),
+            color.with_alpha(alpha * brightness),
+        )
     });
     gizmos.linestrip_gradient(points);
 }
@@ -1428,7 +1756,12 @@ const VALUE_FLOW_AMPLITUDE: f32 = 0.18;
 /// Value moving along a beam, from the end that gives it (`source`) to the end that takes
 /// it (`sink`): bursts of wavy light travelling that way, which flatten and fade towards
 /// both ends.
-fn draw_value_flow<Config: GizmoConfigGroup>(gizmos: &mut Gizmos<Config>, source: Vec2, sink: Vec2, secs: f32) {
+fn draw_value_flow<Config: GizmoConfigGroup>(
+    gizmos: &mut Gizmos<Config>,
+    source: Vec2,
+    sink: Vec2,
+    secs: f32,
+) {
     let offset = sink - source;
     let length = offset.length();
     if length < 0.5 {
@@ -1443,9 +1776,14 @@ fn draw_value_flow<Config: GizmoConfigGroup>(gizmos: &mut Gizmos<Config>, source
         let phase = ((distance - travelled) / VALUE_FLOW_SPACING).rem_euclid(1.0);
         let burst = (1.0 - (phase - 0.5).abs() * 2.0).powi(3);
         let taper = (distance.min(length - distance) / 1.0).clamp(0.0, 1.0);
-        let ripple = (std::f32::consts::TAU * (distance - travelled * 1.5) / VALUE_FLOW_RIPPLE).sin();
-        let point = source + along * distance + across * ripple * VALUE_FLOW_AMPLITUDE * burst * taper;
-        (point.extend(BEAM_Z + 0.01), CRYSTAL_COLOR.with_alpha(0.15 + 0.85 * burst * taper))
+        let ripple =
+            (std::f32::consts::TAU * (distance - travelled * 1.5) / VALUE_FLOW_RIPPLE).sin();
+        let point =
+            source + along * distance + across * ripple * VALUE_FLOW_AMPLITUDE * burst * taper;
+        (
+            point.extend(BEAM_Z + 0.01),
+            CRYSTAL_COLOR.with_alpha(0.15 + 0.85 * burst * taper),
+        )
     });
     gizmos.linestrip_gradient(points);
 }
@@ -1464,12 +1802,21 @@ fn add_ship_visuals(
     mut commands: Commands,
 ) {
     for (ship, is_local, weapons) in &ships {
-        let materials = if is_local { &materials.local_ship } else { &materials.other_ship };
+        let materials = if is_local {
+            &materials.local_ship
+        } else {
+            &materials.other_ship
+        };
         let mut hull = commands.entity(ship);
-        hull.insert(Thrusters { layout: &SHIP_THRUSTERS, color: materials.color });
+        hull.insert(Thrusters {
+            layout: &SHIP_THRUSTERS,
+            color: materials.color,
+        });
         models.insert_visuals(Model::Ship, &mut hull, Some(&materials.hull_paint));
         // The barrel glows with the gun's heat, so each ship paints it with its own copy.
-        let Some(turret_paint) = lit_materials.get(&materials.turret_paint).cloned() else { continue };
+        let Some(turret_paint) = lit_materials.get(&materials.turret_paint).cloned() else {
+            continue;
+        };
         let barrel = Barrel {
             cold_color: turret_paint.base_color(),
             cold_emissive: turret_paint.emissive(),
@@ -1482,7 +1829,13 @@ fn add_ship_visuals(
 }
 
 /// The turret model showing a `weapon` on `ship`, its barrel painted with `barrel`.
-fn spawn_turret(commands: &mut Commands, ship: Entity, weapon: WeaponKind, barrel: Barrel, models: &Models) {
+fn spawn_turret(
+    commands: &mut Commands,
+    ship: Entity,
+    weapon: WeaponKind,
+    barrel: Barrel,
+    models: &Models,
+) {
     let mut turret = commands.spawn((
         Name::new("Turret"),
         TurretModel(weapon),
@@ -1543,12 +1896,21 @@ fn add_asteroid_visuals(
         return;
     };
     let carved = CarvedRock::new(shape, &models, previous);
-    let mesh = carved.as_ref().and_then(|carved| carved.render_mesh(shape, &models)).unwrap_or_else(|| {
-        warn!("could not build asteroid mesh from {:?}, using a prism", shape.source);
-        extruded_polygon(&shape.vertices, shape.height)
-    });
+    let mesh = carved
+        .as_ref()
+        .and_then(|carved| carved.render_mesh(shape, &models))
+        .unwrap_or_else(|| {
+            warn!(
+                "could not build asteroid mesh from {:?}, using a prism",
+                shape.source
+            );
+            extruded_polygon(&shape.vertices, shape.height)
+        });
     let mut asteroid = commands.entity(insert.entity);
-    asteroid.insert((Mesh3d(meshes.add(mesh)), MeshMaterial3d(materials.asteroid.clone())));
+    asteroid.insert((
+        Mesh3d(meshes.add(mesh)),
+        MeshMaterial3d(materials.asteroid.clone()),
+    ));
     match carved {
         Some(carved) => asteroid.insert(carved),
         None => asteroid.remove::<CarvedRock>(),
@@ -1627,27 +1989,46 @@ mod tests {
             .add_plugins(HierarchyPropagatePlugin::<RenderLayers>::new(PostUpdate))
             .add_systems(Update, apply_sight);
         let world = app.world_mut();
-        let ships = [0, 1].map(|_| world.spawn((Observable, Sight::default(), Visibility::default())).id());
+        let ships = [0, 1].map(|_| {
+            world
+                .spawn((Observable, Sight::default(), Visibility::default()))
+                .id()
+        });
         for (index, ship) in ships.into_iter().enumerate() {
             world.spawn(PlayerView { index, ship });
         }
-        let rival = world.spawn((Observable, Visibility::default())).with_child(Visibility::default()).id();
+        let rival = world
+            .spawn((Observable, Visibility::default()))
+            .with_child(Visibility::default())
+            .id();
         SplitScreen { app, ships, rival }
     }
 
     impl SplitScreen {
         fn sees(&mut self, ship: usize, seen: Entity) {
-            self.app.world_mut().get_mut::<Sight>(self.ships[ship]).unwrap().visible.push(seen);
+            self.app
+                .world_mut()
+                .get_mut::<Sight>(self.ships[ship])
+                .unwrap()
+                .visible
+                .push(seen);
         }
 
         fn layers(&mut self, entity: Entity) -> RenderLayers {
             self.app.update();
-            self.app.world().get::<RenderLayers>(entity).unwrap().clone()
+            self.app
+                .world()
+                .get::<RenderLayers>(entity)
+                .unwrap()
+                .clone()
         }
     }
 
     fn view_layers(indices: &[usize]) -> RenderLayers {
-        indices.iter().map(|&index| PlayerView::own_layer(index)).collect()
+        indices
+            .iter()
+            .map(|&index| PlayerView::own_layer(index))
+            .collect()
     }
 
     #[test]
@@ -1657,7 +2038,11 @@ mod tests {
         let rival = screen.rival;
         assert_eq!(screen.layers(rival), view_layers(&[0]));
         let child = screen.app.world().get::<Children>(rival).unwrap()[0];
-        assert_eq!(screen.layers(child), view_layers(&[0]), "children follow their observable");
+        assert_eq!(
+            screen.layers(child),
+            view_layers(&[0]),
+            "children follow their observable"
+        );
     }
 
     #[test]

@@ -95,7 +95,10 @@ impl CannonConfig {
             fired_tick: tick.0,
             expires_tick: tick.0 + self.lifetime_ticks as u64,
             kind: ProjectileKind::Bolt,
-            payload: Payload::Impact { damage: self.damage, impulse: self.hit_impulse },
+            payload: Payload::Impact {
+                damage: self.damage,
+                impulse: self.hit_impulse,
+            },
         }
     }
 }
@@ -179,7 +182,11 @@ impl Default for GrenadeLauncherConfig {
             muzzle_offset: 1.2,
             // Harder than a mine (7 m, 70) in a smaller radius: a direct hit breaks a
             // full shield.
-            blast: Blast { radius: 4.5, damage: 75.0, impulse: 18.0 },
+            blast: Blast {
+                radius: 4.5,
+                damage: 75.0,
+                impulse: 18.0,
+            },
         }
     }
 }
@@ -219,15 +226,18 @@ impl WeaponConfigs<'_> {
             // As fast as it cools, or as the cooldown allows if that is slower.
             WeaponKind::Cannon => {
                 let cannon = &self.cannon;
-                let shots = per_second(cannon.cooldown_ticks).min(cannon.cooling_per_second / cannon.heat_per_shot);
+                let shots = per_second(cannon.cooldown_ticks)
+                    .min(cannon.cooling_per_second / cannon.heat_per_shot);
                 cannon.damage * shots
             }
             WeaponKind::ChargeCannon => {
                 let charge_cannon = &self.charge_cannon;
-                charge_cannon.max_damage * per_second(charge_cannon.full_charge_ticks + charge_cannon.cooldown_ticks)
+                charge_cannon.max_damage
+                    * per_second(charge_cannon.full_charge_ticks + charge_cannon.cooldown_ticks)
             }
             WeaponKind::GrenadeLauncher => {
-                self.grenade_launcher.blast.damage * per_second(self.grenade_launcher.cooldown_ticks)
+                self.grenade_launcher.blast.damage
+                    * per_second(self.grenade_launcher.cooldown_ticks)
             }
         }
     }
@@ -244,7 +254,9 @@ impl WeaponConfigs<'_> {
             // Charge whenever it can, and let go once full and on target.
             Weapon::ChargeCannon(charge_cannon) => match charge_cannon.charge {
                 Charge::Idle => true,
-                Charge::Charging { since_tick } => !on_target || self.charge_cannon.charge(since_tick, tick) < 1.0,
+                Charge::Charging { since_tick } => {
+                    !on_target || self.charge_cannon.charge(since_tick, tick) < 1.0
+                }
             },
             Weapon::GrenadeLauncher(_) => on_target,
         }
@@ -338,7 +350,9 @@ pub struct Weapons {
 /// One slot, holding the cannon.
 impl Default for Weapons {
     fn default() -> Self {
-        Self { slots: vec![Weapon::new(WeaponKind::Cannon)] }
+        Self {
+            slots: vec![Weapon::new(WeaponKind::Cannon)],
+        }
     }
 }
 
@@ -366,7 +380,12 @@ impl Weapons {
     /// Takes out every weapon but the standard cannon, which the slots fall back to, and
     /// returns them: what a destroyed ship drops.
     pub fn take_found(&mut self) -> Vec<WeaponKind> {
-        let found = self.slots.iter().map(Weapon::kind).filter(|&kind| kind != WeaponKind::Cannon).collect();
+        let found = self
+            .slots
+            .iter()
+            .map(Weapon::kind)
+            .filter(|&kind| kind != WeaponKind::Cannon)
+            .collect();
         for slot in &mut self.slots {
             *slot = Weapon::new(WeaponKind::Cannon);
         }
@@ -462,8 +481,18 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<CannonConfig>()
         .init_resource::<ChargeCannonConfig>()
         .init_resource::<GrenadeLauncherConfig>()
-        .add_systems(FixedUpdate, fire_weapons.in_set(SimSet::Control).after(crate::ship::turn_turrets))
-        .add_systems(FixedUpdate, (expire_projectile_hits, projectile_hits).chain().in_set(SimSet::Projectiles));
+        .add_systems(
+            FixedUpdate,
+            fire_weapons
+                .in_set(SimSet::Control)
+                .after(crate::ship::turn_turrets),
+        )
+        .add_systems(
+            FixedUpdate,
+            (expire_projectile_hits, projectile_hits)
+                .chain()
+                .in_set(SimSet::Projectiles),
+        );
 }
 
 /// A shot leaving the barrel.
@@ -477,17 +506,28 @@ pub(crate) fn fire_weapons(
     mut commands: Commands,
     tick: Res<SimTick>,
     configs: WeaponConfigs,
-    mut ships: Query<(Entity, &ShipInput, &Turret, &mut Weapons, Forces), (With<Ship>, Without<ShipInactive>)>,
+    mut ships: Query<
+        (Entity, &ShipInput, &Turret, &mut Weapons, Forces),
+        (With<Ship>, Without<ShipInactive>),
+    >,
 ) {
     for (entity, input, turret, mut weapons, mut forces) in &mut ships {
         // Only touch `Weapons` when something changes, so it isn't re-sent every tick.
         let mut weapon = *weapons.active();
         let shot = match &mut weapon {
-            Weapon::Cannon(cannon) => fire_cannon(cannon, input.fire, *tick, &configs.cannon, entity),
-            Weapon::ChargeCannon(cannon) => fire_charge_cannon(cannon, input.fire, *tick, &configs.charge_cannon, entity),
-            Weapon::GrenadeLauncher(launcher) => {
-                fire_grenade_launcher(launcher, input.fire, *tick, &configs.grenade_launcher, entity)
+            Weapon::Cannon(cannon) => {
+                fire_cannon(cannon, input.fire, *tick, &configs.cannon, entity)
             }
+            Weapon::ChargeCannon(cannon) => {
+                fire_charge_cannon(cannon, input.fire, *tick, &configs.charge_cannon, entity)
+            }
+            Weapon::GrenadeLauncher(launcher) => fire_grenade_launcher(
+                launcher,
+                input.fire,
+                *tick,
+                &configs.grenade_launcher,
+                entity,
+            ),
         };
         if weapon != *weapons.active() {
             *weapons.active_mut() = weapon;
@@ -506,24 +546,40 @@ pub(crate) fn fire_weapons(
 
 /// Cools the cannon and fires it while the trigger is held, unless it is overheated or
 /// between shots.
-fn fire_cannon(cannon: &mut Cannon, trigger: bool, tick: SimTick, config: &CannonConfig, shooter: Entity) -> Option<Shot> {
+fn fire_cannon(
+    cannon: &mut Cannon,
+    trigger: bool,
+    tick: SimTick,
+    config: &CannonConfig,
+    shooter: Entity,
+) -> Option<Shot> {
     cannon.heat = match cannon.heat {
         Heat::Overheated { until_tick } if tick.0 >= until_tick => Heat::Firing(0.0),
         Heat::Overheated { until_tick } => Heat::Overheated { until_tick },
-        Heat::Firing(level) => Heat::Firing((level - config.cooling_per_second / crate::TICK_HZ as f32).max(0.0)),
+        Heat::Firing(level) => {
+            Heat::Firing((level - config.cooling_per_second / crate::TICK_HZ as f32).max(0.0))
+        }
     };
-    let Heat::Firing(level) = cannon.heat else { return None };
+    let Heat::Firing(level) = cannon.heat else {
+        return None;
+    };
     if !trigger || tick.0 < cannon.next_fire_tick {
         return None;
     }
     cannon.next_fire_tick = tick.0 + config.cooldown_ticks as u64;
     let level = level + config.heat_per_shot;
     cannon.heat = if level >= 1.0 {
-        Heat::Overheated { until_tick: tick.0 + config.overheat_ticks as u64 }
+        Heat::Overheated {
+            until_tick: tick.0 + config.overheat_ticks as u64,
+        }
     } else {
         Heat::Firing(level)
     };
-    Some(Shot { projectile: config.bolt(shooter, tick), muzzle_speed: config.muzzle_speed, recoil: config.recoil_impulse })
+    Some(Shot {
+        projectile: config.bolt(shooter, tick),
+        muzzle_speed: config.muzzle_speed,
+        recoil: config.recoil_impulse,
+    })
 }
 
 /// Starts charging when the trigger is pulled, and fires when it is let go or has been
@@ -557,7 +613,8 @@ fn fire_charge_cannon(
                     expires_tick: tick.0 + config.lifetime_ticks as u64,
                     kind: ProjectileKind::Charged { charge },
                     payload: Payload::Impact {
-                        damage: config.min_damage + (config.max_damage - config.min_damage) * charge,
+                        damage: config.min_damage
+                            + (config.max_damage - config.min_damage) * charge,
                         impulse: config.hit_impulse * charge,
                     },
                 },
@@ -598,7 +655,12 @@ fn fire_grenade_launcher(
 const SHELL_BLAST_STANDOFF: f32 = 0.1;
 
 /// Spawns `projectile` at `position`, flying at `velocity`. Its shooter can't hit it.
-pub(crate) fn spawn_projectile(commands: &mut Commands, projectile: Projectile, position: Vec2, velocity: Vec2) {
+pub(crate) fn spawn_projectile(
+    commands: &mut Commands,
+    projectile: Projectile,
+    position: Vec2,
+    velocity: Vec2,
+) {
     let angle = Vec2::Y.angle_to(velocity);
     commands.spawn((
         Name::new("Projectile"),
@@ -607,7 +669,8 @@ pub(crate) fn spawn_projectile(commands: &mut Commands, projectile: Projectile, 
         LinearVelocity(velocity),
         Position(position),
         Rotation::radians(angle),
-        Transform::from_translation(position.extend(0.0)).with_rotation(Quat::from_rotation_z(angle)),
+        Transform::from_translation(position.extend(0.0))
+            .with_rotation(Quat::from_rotation_z(angle)),
     ));
 }
 
@@ -644,13 +707,22 @@ fn projectile_hits(
 
         let point = position.0 + *direction * hit.distance;
         match projectile.payload {
-            Payload::Impact { damage: amount, impulse } => {
+            Payload::Impact {
+                damage: amount,
+                impulse,
+            } => {
                 if let Ok((body, mut forces)) = bodies.get_mut(hit.entity)
                     && body.is_dynamic()
                 {
                     forces.apply_linear_impulse_at_point(*direction * impulse, point);
                 }
-                damage.write(Damage { target: hit.entity, amount, point, direction: *direction, source: Some(projectile.shooter) });
+                damage.write(Damage {
+                    target: hit.entity,
+                    amount,
+                    point,
+                    direction: *direction,
+                    source: Some(projectile.shooter),
+                });
             }
             // The blast does the damage, through `apply_explosions`.
             Payload::Blast(blast) => {
@@ -686,7 +758,11 @@ fn projectile_hits(
     }
 }
 
-fn expire_projectile_hits(mut commands: Commands, tick: Res<SimTick>, hits: Query<(Entity, &ProjectileHit)>) {
+fn expire_projectile_hits(
+    mut commands: Commands,
+    tick: Res<SimTick>,
+    hits: Query<(Entity, &ProjectileHit)>,
+) {
     for (entity, hit) in &hits {
         if tick.0 >= hit.until_tick {
             commands.entity(entity).despawn();
@@ -709,7 +785,9 @@ mod tests {
     /// Holds the cannon's trigger for `ticks` ticks from `start`, returning the ticks it
     /// fired on.
     fn hold_cannon(cannon: &mut Cannon, config: &CannonConfig, start: u64, ticks: u64) -> Vec<u64> {
-        (start..start + ticks).filter(|&tick| fire_cannon(cannon, true, SimTick(tick), config, SHOOTER).is_some()).collect()
+        (start..start + ticks)
+            .filter(|&tick| fire_cannon(cannon, true, SimTick(tick), config, SHOOTER).is_some())
+            .collect()
     }
 
     #[test]
@@ -717,10 +795,23 @@ mod tests {
         let config = CannonConfig::default();
         let mut cannon = Cannon::default();
         let shots = hold_cannon(&mut cannon, &config, 0, 64);
-        assert_eq!(shots.len(), 5, "five shots, the last overheating it: {shots:?}");
-        let Heat::Overheated { until_tick } = cannon.heat else { panic!("overheated: {:?}", cannon.heat) };
-        assert!(hold_cannon(&mut cannon, &config, 64, until_tick - 64).is_empty(), "locked while overheated");
-        assert_eq!(hold_cannon(&mut cannon, &config, until_tick, 1), vec![until_tick], "fires again once cooled");
+        assert_eq!(
+            shots.len(),
+            5,
+            "five shots, the last overheating it: {shots:?}"
+        );
+        let Heat::Overheated { until_tick } = cannon.heat else {
+            panic!("overheated: {:?}", cannon.heat)
+        };
+        assert!(
+            hold_cannon(&mut cannon, &config, 64, until_tick - 64).is_empty(),
+            "locked while overheated"
+        );
+        assert_eq!(
+            hold_cannon(&mut cannon, &config, until_tick, 1),
+            vec![until_tick],
+            "fires again once cooled"
+        );
     }
 
     #[test]
@@ -731,21 +822,31 @@ mod tests {
         // Two shots a second for ten seconds.
         for tick in 0..640 {
             let trigger = tick % 32 == 0;
-            shots += usize::from(fire_cannon(&mut cannon, trigger, SimTick(tick), &config, SHOOTER).is_some());
+            shots += usize::from(
+                fire_cannon(&mut cannon, trigger, SimTick(tick), &config, SHOOTER).is_some(),
+            );
         }
         assert_eq!(shots, 20);
-        assert!(matches!(cannon.heat, Heat::Firing(_)), "still firing: {:?}", cannon.heat);
+        assert!(
+            matches!(cannon.heat, Heat::Firing(_)),
+            "still firing: {:?}",
+            cannon.heat
+        );
     }
 
     /// Holds the charge cannon's trigger for `ticks` ticks, then lets go: the shot it fired.
     fn charge_and_release(config: &ChargeCannonConfig, ticks: u64) -> Projectile {
         let mut cannon = ChargeCannon::default();
         for tick in 0..ticks {
-            if let Some(shot) = fire_charge_cannon(&mut cannon, true, SimTick(tick), config, SHOOTER) {
+            if let Some(shot) =
+                fire_charge_cannon(&mut cannon, true, SimTick(tick), config, SHOOTER)
+            {
                 return shot.projectile;
             }
         }
-        fire_charge_cannon(&mut cannon, false, SimTick(ticks), config, SHOOTER).expect("letting go fires").projectile
+        fire_charge_cannon(&mut cannon, false, SimTick(ticks), config, SHOOTER)
+            .expect("letting go fires")
+            .projectile
     }
 
     #[test]
@@ -759,7 +860,10 @@ mod tests {
             Payload::Blast(_) => panic!("a charged shot doesn't explode"),
         };
         let (tap, half, full_damage) = (damage(&tap), damage(&half), damage(&full));
-        assert!(tap < half && half < full_damage, "{tap} {half} {full_damage}");
+        assert!(
+            tap < half && half < full_damage,
+            "{tap} {half} {full_damage}"
+        );
         assert!((tap - config.min_damage).abs() < 1.0);
         assert_eq!(full_damage, config.max_damage);
         assert_eq!(full.kind, ProjectileKind::Charged { charge: 1.0 });
@@ -770,10 +874,16 @@ mod tests {
         let config = ChargeCannonConfig::default();
         let mut cannon = ChargeCannon::default();
         let fired: Vec<u64> = (0..config.longest_hold_ticks as u64 + 10)
-            .filter(|&tick| fire_charge_cannon(&mut cannon, true, SimTick(tick), &config, SHOOTER).is_some())
+            .filter(|&tick| {
+                fire_charge_cannon(&mut cannon, true, SimTick(tick), &config, SHOOTER).is_some()
+            })
             .collect();
         assert_eq!(fired, vec![config.longest_hold_ticks as u64]);
-        assert_eq!(cannon.charge, Charge::Idle, "and doesn't charge again before the cooldown");
+        assert_eq!(
+            cannon.charge,
+            Charge::Idle,
+            "and doesn't charge again before the cooldown"
+        );
     }
 
     #[test]
@@ -781,7 +891,10 @@ mod tests {
         let config = GrenadeLauncherConfig::default();
         let mut launcher = GrenadeLauncher::default();
         let fired: Vec<u64> = (0..200)
-            .filter(|&tick| fire_grenade_launcher(&mut launcher, true, SimTick(tick), &config, SHOOTER).is_some())
+            .filter(|&tick| {
+                fire_grenade_launcher(&mut launcher, true, SimTick(tick), &config, SHOOTER)
+                    .is_some()
+            })
             .collect();
         let cooldown = config.cooldown_ticks as u64;
         assert_eq!(fired, vec![0, cooldown, 2 * cooldown]);
@@ -794,7 +907,10 @@ mod tests {
         assert!(weapons.can_equip(WeaponKind::ChargeCannon));
         weapons.equip(WeaponKind::ChargeCannon);
         assert_eq!(weapons.active().kind(), WeaponKind::ChargeCannon);
-        assert!(!weapons.can_equip(WeaponKind::ChargeCannon), "a found weapon is never thrown away");
+        assert!(
+            !weapons.can_equip(WeaponKind::ChargeCannon),
+            "a found weapon is never thrown away"
+        );
         assert_eq!(weapons.take_found(), vec![WeaponKind::ChargeCannon]);
         assert_eq!(weapons, Weapons::default(), "back to the cannon");
     }

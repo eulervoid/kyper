@@ -111,7 +111,8 @@ fn lay_out_views(mut cameras: Query<(&mut Camera, &mut FollowCamera, Option<&Pla
         };
         let unchanged = match (&camera.viewport, &viewport) {
             (Some(current), Some(new)) => {
-                current.physical_position == new.physical_position && current.physical_size == new.physical_size
+                current.physical_position == new.physical_position
+                    && current.physical_size == new.physical_size
             }
             (None, None) => true,
             (Some(_), None) | (None, Some(_)) => false,
@@ -119,7 +120,11 @@ fn lay_out_views(mut cameras: Query<(&mut Camera, &mut FollowCamera, Option<&Pla
         if !unchanged {
             camera.viewport = viewport;
         }
-        let height = if split { SPLIT_VIEW_HEIGHT } else { SINGLE_VIEW_HEIGHT };
+        let height = if split {
+            SPLIT_VIEW_HEIGHT
+        } else {
+            SINGLE_VIEW_HEIGHT
+        };
         if follow.height != height {
             follow.height = height;
         }

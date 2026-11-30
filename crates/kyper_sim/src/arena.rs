@@ -24,7 +24,12 @@ impl Default for ArenaConfig {
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<ArenaConfig>()
         .init_resource::<ArenaConfig>()
-        .add_systems(FixedUpdate, soft_boundary.in_set(SimSet::Gameplay).after(crate::transport::carry_callers));
+        .add_systems(
+            FixedUpdate,
+            soft_boundary
+                .in_set(SimSet::Gameplay)
+                .after(crate::transport::carry_callers),
+        );
 }
 
 pub(crate) fn soft_boundary(arena: Res<ArenaConfig>, mut bodies: Query<(&RigidBody, Forces)>) {
@@ -35,7 +40,8 @@ pub(crate) fn soft_boundary(arena: Res<ArenaConfig>, mut bodies: Query<(&RigidBo
         let pos = forces.position();
         let overshoot = pos.length() - arena.radius;
         if overshoot > 0.0 {
-            forces.apply_linear_acceleration(-pos.normalize() * overshoot * arena.boundary_stiffness);
+            forces
+                .apply_linear_acceleration(-pos.normalize() * overshoot * arena.boundary_stiffness);
         }
     }
 }

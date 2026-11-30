@@ -32,7 +32,9 @@ pub struct Roster {
 
 impl Default for Roster {
     fn default() -> Self {
-        Self { slots: vec![RosterSlot::Ai; 4] }
+        Self {
+            slots: vec![RosterSlot::Ai; 4],
+        }
     }
 }
 
@@ -76,7 +78,11 @@ impl Roster {
 
     /// Hands the device's ship back to the AI. Returns whether the device was in.
     pub fn leave(&mut self, device: InputDevice) -> bool {
-        let Some(index) = self.slots.iter().position(|slot| *slot == RosterSlot::Local { device }) else {
+        let Some(index) = self
+            .slots
+            .iter()
+            .position(|slot| *slot == RosterSlot::Local { device })
+        else {
             return false;
         };
         self.slots.remove(index);
@@ -106,7 +112,10 @@ mod tests {
     fn joining_replaces_ai_and_keeps_the_ship_count() {
         let mut roster = Roster::default();
         assert!(roster.join(InputDevice::KeyboardMouse));
-        assert!(!roster.join(InputDevice::KeyboardMouse), "a device joins once");
+        assert!(
+            !roster.join(InputDevice::KeyboardMouse),
+            "a device joins once"
+        );
         assert!(roster.join(PAD));
         assert_eq!(roster.ship_count(), 4);
         assert_eq!(roster.ai_count(), 2);

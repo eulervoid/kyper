@@ -22,6 +22,7 @@ use avian2d::prelude::*;
 use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
+use crate::health::Health;
 use crate::input::ShipInput;
 use crate::ship::{Ship, ShipInactive, Turret};
 use crate::transport::Transport;
@@ -171,14 +172,21 @@ fn drive_ship_beams(mut ships: Query<(&ShipInput, &Turret, &mut BeamInput, Has<S
 }
 
 /// Firing, latching, reeling and line-of-sight checks.
+///
+/// A body whose health is gone counts as gone: the beam neither latches onto it nor sees it
+/// in the way, and lets go of it. On the authoritative side it is despawned in the same tick
+/// anyway; a client keeps a rock its prediction destroyed until the server's pieces arrive
+/// (breaks are the server's), and its beam lets go of it on the same tick as the server's.
 pub(crate) fn update_beam_state(
     config: Res<BeamConfig>,
     time: Res<Time>,
     spatial: SpatialQuery,
     mut holders: Query<(Entity, &BeamInput, &mut TractorBeam, &Position)>,
     bodies: Query<(&RigidBody, &Position, &Rotation, Has<Transport>)>,
+    health: Query<&Health>,
 ) {
     let dt = time.delta_secs();
+    let intact = |entity: Entity| health.get(entity).ok().is_none_or(|health| health.current > 0.0);
     for (holder, input, mut beam, holder_pos) in &mut holders {
         let BeamInput::On { direction: aim, reel } = *input else {
             beam.set_if_neq(TractorBeam::Idle);
@@ -191,7 +199,7 @@ pub(crate) fn update_beam_state(
             Dir2::new(aim)
                 .ok()
                 .and_then(|dir| {
-                    let hit = spatial.cast_ray(holder_pos.0, dir, config.range, true, &filter)?;
+                    let hit = spatial.cast_ray_predicate(holder_pos.0, dir, config.range, true, &filter, &intact)?;
                     let (body, pos, rot, is_transport) = bodies.get(hit.entity).ok()?;
                     if !body.is_dynamic() && !is_transport {
                         return None;
@@ -211,15 +219,15 @@ pub(crate) fn update_beam_state(
             TractorBeam::Idle => search(),
             TractorBeam::Searching { .. } => search(),
             TractorBeam::Attached { target, local_anchor, length, tension } => {
-                match bodies.get(target) {
-                    Err(_) => TractorBeam::Broken, // target destroyed
-                    Ok((_, pos, rot, _)) => {
+                match bodies.get(target).ok().filter(|_| intact(target)) {
+                    None => TractorBeam::Broken, // target destroyed
+                    Some((_, pos, rot, _)) => {
                         let anchor = pos.0 + *rot * local_anchor;
                         let to_anchor = anchor - holder_pos.0;
                         let distance = to_anchor.length();
                         // Line of sight: anything other than the target in between breaks the beam.
                         let blocked = Dir2::new(to_anchor).ok().and_then(|dir| {
-                            spatial.cast_ray(holder_pos.0, dir, (distance - 0.05).max(0.0), true, &filter)
+                            spatial.cast_ray_predicate(holder_pos.0, dir, (distance - 0.05).max(0.0), true, &filter, &intact)
                         });
                         if blocked.is_some_and(|hit| hit.entity != target)
                             || distance > length + config.break_stretch

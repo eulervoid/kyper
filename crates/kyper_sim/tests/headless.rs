@@ -3768,3 +3768,66 @@ fn the_towing_boost_gets_a_wreck_going_but_it_stays_heavy() {
     // Thrust alone gets it to about 0.35 m/s in 4 s.
     assert!((0.8..2.0).contains(&speeds[3]), "wreck speed after 4 s of towing: {speeds:?}");
 }
+
+/// A network client's sim without the netcode: its match runs on an empty field (the
+/// server spawns the world), and the test drives the tick.
+fn client_app() -> App {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, TransformPlugin, SimPlugin { role: SimRole::Client }))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+            1.0 / kyper_sim::TICK_HZ,
+        )))
+        .add_systems(FixedFirst, |mut tick: ResMut<SimTick>| tick.0 += 1);
+    app.finish();
+    app.cleanup();
+    start_match(&mut app);
+    app.update();
+    app
+}
+
+/// A network client predicts without `SimRng`: a rollback doesn't restore it, so nothing it
+/// runs may draw from it. Firing at a rock, calling a transport and salvaging run every
+/// predicted system that sits next to an authoritative, random one.
+#[test]
+fn client_predicts_without_the_rng() {
+    let mut app = client_app();
+    assert!(!app.world().contains_resource::<SimRng>());
+
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 15.0), 2.0);
+    let config = app.world().resource::<SalvageConfig>().clone();
+    let derelict = kyper_sim::salvage::derelict_bundle(&mut SimRng::from_seed(1), &config, DerelictKind::Satellite, Vec2::new(0.0, -3.0), 0.0);
+    app.world_mut().spawn(derelict);
+    app.world_mut().entity_mut(ship).insert(ShipInput { fire: true, beacon: true, deploy: true, ..default() });
+    let beacon_ticks = app.world().resource::<TransportConfig>().beacon_hold_ticks;
+    for _ in 0..beacon_ticks + 10 {
+        app.update();
+    }
+
+    let health = app.world().get::<Health>(rock).unwrap();
+    assert!(health.current < health.max, "the client predicts the hits");
+    let transports = app.world_mut().query::<&Transport>().iter(app.world()).count();
+    assert_eq!(transports, 0, "clients wait for the server's transport");
+}
+
+/// Breaks are the server's, so a client keeps a towed rock its prediction destroyed until
+/// the pieces arrive; its beam lets go of it right away, as the server's does.
+#[test]
+fn client_beam_lets_go_of_a_rock_its_prediction_destroyed() {
+    let mut app = client_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 12.0), 0.6);
+    app.update();
+    app.world_mut().entity_mut(ship).insert(ShipInput { beam: true, aim: Vec2::Y, ..default() });
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(matches!(app.world().get::<TractorBeam>(ship), Some(TractorBeam::Attached { .. })));
+
+    hit(&mut app, rock, 1000.0);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(app.world().get_entity(rock).is_ok(), "the client doesn't break rocks");
+    assert_eq!(app.world().get::<TractorBeam>(ship), Some(&TractorBeam::Broken));
+}

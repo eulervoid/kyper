@@ -38,7 +38,8 @@ The first prototype has minimal graphics. It focuses on mechanics, physics and c
     - Transports: `ServerTransport`/`ClientTransport` (`shared.rs`) pick iroh by invite code (`iroh.rs`) for real play or UDP for local tests.
   - The `kyper_net` binary (`main.rs`, `spike.rs`) is the milestone 5 spike on top of the library: scripted input, state logging, `report`.
 - **Determinism hygiene:**
-  - Seeded RNG, with the seed supplied by the match or server.
+  - Seeded RNG, with the seed supplied by the match or server. Only the authoritative side has `SimRng`: a rollback doesn't restore it, so predicted systems draw no randomness (a client running one fails for the missing resource). Random decisions are the server's; a predicted system that ever needs randomness derives it from replicated state and the tick.
+  - Sim messages (`Damage`, `Destroyed`, `ShieldBroken`, ...) are sent again on every resimulated tick. On clients their readers only change predicted state; presentation (explosions, shield hits, chip dust, sounds, HUD) keys off replicated or predicted state, never off the messages.
   - No wall-clock time in the simulation.
   - No iteration over unordered collections where the order affects the outcome.
 - **Version pinning:** choose the Bevy version that **lightyear** supports, not necessarily the newest Bevy, and the matching Avian version. Use lightyear's Avian integration when networking arrives.
@@ -466,11 +467,13 @@ Findings:
 - On localhost iroh matches UDP. Every run started on the relay (150–240 ms) and went **direct** within about a second. iroh adds ~5 ms RTT (the hop through its tokio thread, polled once per frame).
 - Datagram size: 1351–1414 B direct, 1162–1288 B over relays, above lightyear's 1024-byte packets on iroh links. A path below 1024 B would close the connection with `MtuTooSmall`.
 - **The relay fallback can't carry the spike's traffic.** The server sends ~100 kB/s per client (60 predicted rocks + ships at 20 Hz). A relayed client receives only 65–88 kB/s, lightyear's RTT grows to 0.5–0.8 s and prediction falls apart; with both clients relayed (sharing the host's relay connection), 1–2 s. A shorter QUIC datagram send buffer didn't help, so the queue is beyond QUIC. n0's public relays are rate-limited per connection. A relayed client with ~59 kB/s of traffic stayed at ~80 ms.
-- In 1 of 6 iroh runs at 60 ms, the clients ended with different rocks and cuts from the server (0 of 6 over UDP); not yet explained.
+- In 1 of 6 iroh runs at 60 ms, the clients ended with different rocks and cuts from the server. Explained (#tz3teg): the report compared too soon after a late change; it happens over UDP too. Shape changes reach clients up to ~32 ticks (0.5 s) after the server makes them, and every client state matched a server state within that window; the report now allows for it.
 - Build cost: `kyper_net`'s dependency tree grows from 257 to 428 crates (QUIC, rustls/ring, hyper/reqwest for relays, DNS, portmapper). On a clean build they take ~285 of 2419 CPU-seconds (12%), mostly in parallel with Bevy; the largest is `iroh` at 26 s. Touching `kyper_net` rebuilds in ~21 s. Only `kyper_net` (and through it `kyper_client`) depends on them.
 - **Still to do:** a real run between two machines on different networks (e.g. one on a phone hotspot): path type, RTT and prediction accuracy across a real NAT. `server --iroh` on one machine and `client 1 tow --iroh <code>` on the other print the same `P` (path) and `L` (RTT) lines the report summarises.
 
-Open for Milestone 10: pre-spawned predicted projectiles, predicted asteroid breaks and chips (both are server-only for now: a client whose prediction destroys a rock waits for the server), damage/destroy messages re-emitted during rollback, `SimRng` use in predicted systems, and a rendered networked client.
+**Asteroid breaks and chips stay server-only:** a client whose prediction destroys a rock keeps it (at zero health) until the server's pieces arrive, and sees chips when the new shape does. Predicting them isn't worth it yet: lightyear despawns pre-spawned entities spawned after the rollback tick on every rollback and respawns them in the replay, so with a rollback every 1–2 ticks each predicted piece and crystal pickup would be recreated under a new entity (beam targets lost, meshes rebuilt) until the server's copy matched it; `AsteroidShape` is immutable (its `Insert` observers rebuild collider and mesh), and predicted components must be mutable. The case where the delay matters, a towed rock, is predicted without the pieces: a beam lets go of a body whose health is gone, so the towing ship is freed on the same tick as on the server instead of pulling a rock the server already broke for up to 0.5 s.
+
+Open for Milestone 10: pre-spawned predicted projectiles (#t3cxqw; until then a rollback fires a client's shots again, and the shot sound and visual with them), and a rendered networked client.
 
 ### 10.2 Milestone 10: match loop
 

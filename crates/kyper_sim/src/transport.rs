@@ -474,7 +474,14 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<Banked>()
         .register_type::<WarpOut>()
         .init_resource::<TransportConfig>()
-        .add_systems(FixedUpdate, charge_beacons.in_set(SimSet::Control).after(crate::canister::deploy_canisters))
+        .add_message::<BeaconCalled>()
+        .add_systems(
+            FixedUpdate,
+            (charge_beacons, call_transports.run_if(is_authoritative))
+                .chain()
+                .in_set(SimSet::Control)
+                .after(crate::canister::deploy_canisters),
+        )
         .add_systems(
             FixedUpdate,
             (breach_containers, shoot_down_transports)
@@ -585,20 +592,16 @@ impl LaneDebris<'_, '_> {
 }
 
 pub(crate) fn charge_beacons(
-    mut commands: Commands,
     tick: Res<SimTick>,
-    role: Res<SimRole>,
     config: Res<TransportConfig>,
     light: Res<crate::light::LightConfig>,
-    arena: Res<ArenaConfig>,
-    mut rng: ResMut<SimRng>,
+    mut called: MessageWriter<BeaconCalled>,
     mut ships: Query<(Entity, &ShipInput, &Position, &mut BeaconCharge, &mut Exposure), (With<Ship>, Without<ShipInactive>)>,
     transports: Query<&Transport>,
-    debris: LaneDebris,
 ) {
     // One transport per ship: while one is coming for a ship, or during the cooldown after
     // a blocked lane, its beacon doesn't charge.
-    let mut callers: Vec<Entity> = transports
+    let callers: Vec<Entity> = transports
         .iter()
         .filter(|transport| transport.holds_off_caller(*tick))
         .map(|transport| transport.caller)
@@ -615,17 +618,35 @@ pub(crate) fn charge_beacons(
             continue;
         }
         *charge = BeaconCharge::default();
-        callers.push(ship);
-        // Clients wait for the server's transport.
-        if role.is_authoritative() {
-            let beacon = position.0;
-            let lane = debris.choose_lane(&config, &arena, &mut rng, beacon);
-            let state = TransportState::WarpingIn {
-                lane,
-                warp_tick: tick.0 + config.telegraph_ticks as u64,
-            };
-            commands.spawn(transport_bundle(&config, ship, beacon, lane.direction(), state));
-        }
+        called.write(BeaconCalled { caller: ship, beacon: position.0 });
+    }
+}
+
+/// A ship's beacon finished charging at `beacon` this tick.
+#[derive(Message, Clone, Copy, Debug)]
+pub(crate) struct BeaconCalled {
+    caller: Entity,
+    beacon: Vec2,
+}
+
+/// Sends a transport to every finished call: it picks the lane with the least debris and
+/// telegraphs its warp. Authoritative; clients wait for the server's transport.
+pub(crate) fn call_transports(
+    mut commands: Commands,
+    tick: Res<SimTick>,
+    config: Res<TransportConfig>,
+    arena: Res<ArenaConfig>,
+    mut rng: ResMut<SimRng>,
+    mut called: MessageReader<BeaconCalled>,
+    debris: LaneDebris,
+) {
+    for &BeaconCalled { caller, beacon } in called.read() {
+        let lane = debris.choose_lane(&config, &arena, &mut rng, beacon);
+        let state = TransportState::WarpingIn {
+            lane,
+            warp_tick: tick.0 + config.telegraph_ticks as u64,
+        };
+        commands.spawn(transport_bundle(&config, caller, beacon, lane.direction(), state));
     }
 }
 

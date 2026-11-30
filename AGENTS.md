@@ -33,6 +33,7 @@
   - Cargo resolves features per build, so `-p` compiles a separate copy of Bevy that misses the shared build cache and bloats `target/`
 - `cargo run` has no `--workspace` and `cargo run --bin <name>` builds a single package, so to run a binary, `cargo build --workspace` and start it from `target/debug/`
   - Client: `./target/debug/kyper`; add `KYPER_SCREENSHOT=/tmp/kyper.png` to save a screenshot after a few seconds and exit, to check visuals without looking at the window (`KYPER_SCREENSHOT_SECS` sets the delay; the camera renders offscreen then, so the window itself stays black); the client opens on the lobby, so add `KYPER_QUICKSTART=1` to join with keyboard and mouse and start a match right away (`KYPER_QUICKSTART=<secs>` also sets the match length); add `KYPER_QUICKSTART_PLAYERS=2` for a split-screen match with a second, AI-flown local player
+  - Repeatable screenshots (to compare before and after): `KYPER_SEED=<n>` fixes the world, `KYPER_NO_AI=1` leaves out the AI ships; screenshot runs ignore the mouse and keyboard, and `KYPER_HOLD=fire,beam` holds buttons instead (e.g. to check weapon visuals; all names in `crates/kyper_client/src/debug.rs`)
   - Netcode spike: `./target/debug/kyper_net report 20 50` (see its `main.rs` for the other modes)
 
 ## Commits

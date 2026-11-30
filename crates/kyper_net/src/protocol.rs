@@ -179,6 +179,7 @@ impl Plugin for ProtocolPlugin {
         app.component::<BeaconCharge>().replicate().predict();
         app.component::<Banked>().replicate().predict();
         app.component::<Exposure>().replicate().predict();
+        app.component::<Radar>().replicate().predict();
         // `Sight` and `BeamInput` are derived every tick on each side; not replicated.
         // `Sight` holds lost contacts, which build up over ticks, so it is rolled back with
         // the predicted world. Each side derives it from what it has, so a client's

@@ -10,6 +10,7 @@ use crate::input::{PreviousShipInput, ShipInput};
 use crate::item::{Inventory, ItemUse};
 use crate::light::{Exposure, Observable, Sight};
 use crate::match_loop::{DeathRule, MatchSettings, MatchState};
+use crate::radar::Radar;
 use crate::rng::SimRng;
 use crate::salvage::Salvage;
 use crate::transport::{Banked, BeaconCharge};
@@ -40,7 +41,8 @@ use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
     CanisterDeployer,
     Observable,
     Exposure,
-    Sight
+    Sight,
+    Radar
 )]
 pub struct Ship;
 

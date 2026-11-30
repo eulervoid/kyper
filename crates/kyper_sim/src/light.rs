@@ -399,7 +399,7 @@ impl SightTarget {
 /// Distance comes first: a target beyond an observer's [`SightRange`] takes no ray, and
 /// whether a target is lit (star shadow, light sources) is worked out the first time it is
 /// in some observer's range, so targets nobody is near cost nothing.
-fn update_sight(
+pub(crate) fn update_sight(
     tick: Res<SimTick>,
     config: Res<LightConfig>,
     spatial: SpatialQuery,

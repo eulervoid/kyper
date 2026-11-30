@@ -86,6 +86,11 @@ struct UseShieldCharge;
 #[action_output(f32)]
 struct UseRepairKit;
 
+/// Pings the radar (the sim acts on the press).
+#[derive(InputAction)]
+#[action_output(f32)]
+struct Ping;
+
 /// Toggles the ship lights (fires once per press).
 #[derive(InputAction)]
 #[action_output(f32)]
@@ -144,6 +149,7 @@ pub enum HeldButton {
     EmptyCanister,
     UseShieldCharge,
     UseRepairKit,
+    Ping,
 }
 
 impl std::str::FromStr for HeldButton {
@@ -162,6 +168,7 @@ impl std::str::FromStr for HeldButton {
             "empty_canister" => Self::EmptyCanister,
             "shield_charge" => Self::UseShieldCharge,
             "repair_kit" => Self::UseRepairKit,
+            "ping" => Self::Ping,
             _ => return Err(format!("no button named {name:?}")),
         })
     }
@@ -377,6 +384,15 @@ pub fn spawn_local_controller(
                     Binding(GamepadButton::DPadDown)
                 ]
                 --
+                Action::<Ping>::new()
+                ControlName("RADAR PING")
+                ~Down::new(BUTTON_ACTUATION)
+                Bindings [
+                    Binding(KeyCode::KeyR)
+                    --
+                    Binding(GamepadButton::RightThumb)
+                ]
+                --
                 Action::<ToggleLights>::new()
                 ControlName("LIGHTS")
                 ~Press::new(BUTTON_ACTUATION)
@@ -413,6 +429,7 @@ struct ActionQueries<'w, 's> {
     empty_canister: Query<'w, 's, &'static TriggerState, With<Action<EmptyCanister>>>,
     use_shield_charge: Query<'w, 's, &'static TriggerState, With<Action<UseShieldCharge>>>,
     use_repair_kit: Query<'w, 's, &'static TriggerState, With<Action<UseRepairKit>>>,
+    ping: Query<'w, 's, &'static TriggerState, With<Action<Ping>>>,
     toggle_lights: Query<'w, 's, &'static TriggerState, With<Action<ToggleLights>>>,
 }
 
@@ -431,6 +448,7 @@ impl ActionQueries<'_, '_> {
             HeldButton::EmptyCanister => self.empty_canister.contains(action),
             HeldButton::UseShieldCharge => self.use_shield_charge.contains(action),
             HeldButton::UseRepairKit => self.use_repair_kit.contains(action),
+            HeldButton::Ping => self.ping.contains(action),
         }
     }
 
@@ -447,6 +465,7 @@ impl ActionQueries<'_, '_> {
             || pressed(actions, &self.empty_canister)
             || pressed(actions, &self.use_shield_charge)
             || pressed(actions, &self.use_repair_kit)
+            || pressed(actions, &self.ping)
             || pressed(actions, &self.toggle_lights)
     }
 }
@@ -597,6 +616,7 @@ fn write_ship_input(
                 lights: lights.on,
                 beacon: pressed(ctrl_actions, &actions.beacon),
                 use_item,
+                ping: pressed(ctrl_actions, &actions.ping),
             }
         } else {
             ShipInput {

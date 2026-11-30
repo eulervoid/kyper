@@ -123,6 +123,8 @@ enum HudField {
     Canisters,
     Banked,
     Signature,
+    /// Ready to ping, or how long until it is.
+    Radar,
     Evac,
 }
 
@@ -339,6 +341,7 @@ fn spawn_hud(commands: &mut Commands, font: &UiFont, camera: Entity, layout: Hud
     let cargo = text_value(commands, font, HudField::Cargo);
     let canisters = text_value(commands, font, HudField::Canisters);
     let banked = text_value(commands, font, HudField::Banked);
+    let radar = text_value(commands, font, HudField::Radar);
     let evac = text_value(commands, font, HudField::Evac);
     let columns = [
         column(commands, font, "TIME", clock, 40.0),
@@ -351,6 +354,7 @@ fn spawn_hud(commands: &mut Commands, font: &UiFont, camera: Entity, layout: Hud
         column(commands, font, "CANS", canisters, 60.0),
         column(commands, font, "BANKED", banked, 44.0),
         column(commands, font, "SIGNAL", signature, 50.0),
+        column(commands, font, "RADAR", radar, 80.0),
         column(commands, font, "EVAC", evac, 150.0),
     ];
     let first_row = layout.first_row_columns(columns.len());
@@ -695,6 +699,7 @@ struct HudText {
     canisters: String,
     banked: String,
     signature: &'static str,
+    radar: String,
     evac: String,
     seen: bool,
     inactive: bool,
@@ -716,6 +721,7 @@ fn update_hud(
         &Banked,
         &BeaconCharge,
         &TractorBeam,
+        &Radar,
         Option<&ShipInactive>,
     )>,
     observers: Query<&Sight, Without<ShipInactive>>,
@@ -736,7 +742,7 @@ fn update_hud(
         |running| ui::clock(secs(running.end_tick)),
     );
     let hud_text = |local: Entity| -> Option<HudText> {
-        let (cargo, deployer, banked, charge, beam, inactive) = ships.get(local).ok()?;
+        let (cargo, deployer, banked, charge, beam, radar, inactive) = ships.get(local).ok()?;
         // Ours, unless it is leaving empty or its cooldown is over: then we can call another
         // one. One that is coming for us goes before one hauling our last load away.
         let (own_transport_entity, own_transport) = transports
@@ -768,6 +774,14 @@ fn update_hud(
         let deploy = device.map_or("F", |device| {
             labels.label(device, "F", GamepadButton::South)
         });
+        let ping = device.map_or("R", |device| {
+            labels.label(device, "R", GamepadButton::RightThumb)
+        });
+        let radar = match inactive {
+            Some(_) => "----".to_string(),
+            None if tick.0 >= radar.ready_tick => format!("READY [{ping}]"),
+            None => format!("T-{:.1}S", secs(radar.ready_tick)),
+        };
 
         let state = match inactive {
             Some(ShipInactive::Destroyed {
@@ -902,6 +916,7 @@ fn update_hud(
             canisters: format!("{} [{deploy}]", deployer.stock),
             banked: format!("{:03}", banked.units),
             signature,
+            radar,
             evac,
             seen,
             inactive: inactive.is_some(),
@@ -929,6 +944,7 @@ fn update_hud(
             HudField::Canisters => &hud.canisters,
             HudField::Banked => &hud.banked,
             HudField::Signature => hud.signature,
+            HudField::Radar => &hud.radar,
             HudField::Evac => &hud.evac,
         };
         if text.0 != *content {
@@ -941,7 +957,7 @@ fn update_hud(
             HudField::Clock => (QUIET, Color::NONE),
             HudField::State => (highlight_if(hud.inactive), Color::NONE),
             HudField::Cargo => (highlight_if(hud.hold_full), Color::NONE),
-            HudField::Canisters | HudField::Banked => (QUIET, Color::NONE),
+            HudField::Canisters | HudField::Banked | HudField::Radar => (QUIET, Color::NONE),
             HudField::Evac => (hud.evac_color, Color::NONE),
         };
         color.set_if_neq(TextColor(ink));
@@ -997,13 +1013,7 @@ fn update_contact_blips(
     views: Query<(Entity, &PlayerView, &Camera, &Transform)>,
     sights: Query<&Sight>,
     mut blips: Query<
-        (
-            Entity,
-            &ContactBlip,
-            &UiTargetCamera,
-            &mut Node,
-            &Children,
-        ),
+        (Entity, &ContactBlip, &UiTargetCamera, &mut Node, &Children),
         Without<BlipVelocityTick>,
     >,
     mut marks: Query<&mut BorderColor>,

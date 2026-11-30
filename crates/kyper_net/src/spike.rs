@@ -14,14 +14,19 @@ use aeronet_iroh::iroh::TransportAddr;
 use aeronet_iroh::session::{IrohSession, SelectedPath};
 use avian2d::prelude::*;
 use bevy::prelude::*;
-use kyper_net::iroh::{self, Invite, IrohNetwork};
+use kyper_net::client::connect;
+use kyper_net::iroh::{self, Invite, IrohNetwork, IrohTransportPlugin};
 use kyper_net::protocol::PlayerId;
+use kyper_net::server::{player_ship, start_server};
 use kyper_net::shared::PROTOCOL_ID;
-use kyper_net::{ClientTransport, NetClientPlugin, NetServerPlugin, ServerTransport};
+use kyper_net::{
+    ClientTransport, NetClientPlugin, NetServerPlugin, NetSharedPlugin, ServerTransport,
+};
 use kyper_sim::geometry::polygon_area;
 use kyper_sim::prelude::*;
 use lightyear::prelude::client::input::InputSystems;
 use lightyear::prelude::input::native::{ActionState, InputMarker, NativeBuffer};
+use lightyear::prelude::server::ClientOf;
 use lightyear::prelude::server::input::InputSystems as ServerInputSystems;
 use lightyear::prelude::*;
 
@@ -48,25 +53,62 @@ pub fn ensure_port_free(port: u16) {
 
 /// The spike's server: the library's, plus state logging.
 pub fn server_app(app: &mut App, transport: ServerTransport) {
-    app.add_plugins(NetServerPlugin { transport })
-        .add_plugins(SpikeMatchPlugin)
-        .add_systems(
-            FixedPostUpdate,
-            log_state::<true>.after(PhysicsSystems::Last),
-        )
-        .add_systems(
-            FixedPreUpdate,
-            log_input_margin.after(ServerInputSystems::UpdateActionState),
-        )
-        .add_observer(log_death)
-        .add_observer(log_server_shot)
-        .add_observer(log_server_shot_end)
-        .add_observer(log_respawn)
-        .add_systems(Update, log_hitch::<true>)
-        .add_observer(print_invite);
+    app.add_plugins((
+        NetServerPlugin,
+        NetSharedPlugin {
+            role: SimRole::Server,
+        },
+    ))
+    .add_plugins(SpikeMatchPlugin)
+    .add_systems(Startup, move |mut commands: Commands| {
+        start_server(&mut commands, transport);
+    })
+    .add_systems(
+        FixedPostUpdate,
+        log_state::<true>.after(PhysicsSystems::Last),
+    )
+    .add_systems(
+        FixedPreUpdate,
+        log_input_margin.after(ServerInputSystems::UpdateActionState),
+    )
+    .add_observer(give_ship)
+    .add_observer(log_death)
+    .add_observer(log_server_shot)
+    .add_observer(log_server_shot_end)
+    .add_observer(log_respawn)
+    .add_systems(Update, log_hitch::<true>)
+    .add_observer(print_invite);
     if let ServerTransport::Iroh = transport {
-        app.add_plugins(IrohDiagnosticsPlugin);
+        app.add_plugins((
+            IrohTransportPlugin {
+                network: IrohNetwork::Internet,
+            },
+            IrohDiagnosticsPlugin,
+        ));
     }
+}
+
+/// A client finished connecting: give it a ship in the next slot of a row. Netcode clients
+/// pick their ID (1, 2, ...); iroh peer IDs are random, so those take the slots in the order
+/// they connect.
+fn give_ship(
+    trigger: On<Add<Connected>>,
+    clients: Query<&RemoteId, With<ClientOf>>,
+    ships: Query<(), With<PlayerId>>,
+    config: Res<ShipConfig>,
+    mut commands: Commands,
+) {
+    let Ok(remote) = clients.get(trigger.entity) else {
+        return;
+    };
+    let slot = match remote.0 {
+        PeerId::Netcode(id) => id as f32,
+        _ => (ships.iter().count() + 1) as f32,
+    };
+    let ship = spawn_ship(&mut commands, &config, Vec2::new(-8.0 + slot * 6.0, 0.0));
+    commands
+        .entity(ship)
+        .insert(player_ship(trigger.entity, remote.0));
 }
 
 /// A spike client and how it plays.
@@ -86,11 +128,17 @@ pub fn client_app(app: &mut App, client: SpikeClient, latency_ms: u64, transport
         good_loss: 0.02,
         ..default()
     });
-    app.add_plugins(NetClientPlugin {
-        transport,
-        link_conditioner,
-    })
+    app.add_plugins((
+        NetClientPlugin,
+        NetSharedPlugin {
+            role: SimRole::Client,
+        },
+    ))
     .add_plugins(SpikeMatchPlugin)
+    .add_systems(Startup, move |mut commands: Commands| -> Result {
+        connect(&mut commands, transport, link_conditioner.clone())?;
+        Ok(())
+    })
     .insert_resource(client)
     .add_observer(print_own_peer)
     .add_systems(Update, log_hitch::<false>)
@@ -113,8 +161,8 @@ pub fn client_app(app: &mut App, client: SpikeClient, latency_ms: u64, transport
     )
     .add_systems(Last, print_shots_on_exit)
     .add_observer(count_shot_spawns);
-    if let ClientTransport::Iroh { .. } = transport {
-        app.add_plugins(IrohDiagnosticsPlugin);
+    if let ClientTransport::Iroh { network, .. } = transport {
+        app.add_plugins((IrohTransportPlugin { network }, IrohDiagnosticsPlugin));
     }
 }
 

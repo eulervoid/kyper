@@ -32,10 +32,10 @@ The first prototype has minimal graphics. It focuses on mechanics, physics and c
   - The game client (`kyper_client`): input, rendering, camera, audio.
   - Networking (`kyper_net`, a library the game client depends on):
     - `protocol.rs`: `ProtocolPlugin`, i.e. which components replicate and which are predicted, their rollback conditions, and `ShipInput` as lightyear's input.
-    - `NetServerPlugin` (`server.rs`): authority; accepts clients and gives each a ship, replicates the world. Later also AI and interest management.
-    - `NetClientPlugin` (`client.rs`): connects, predicts the world, adds the physics the replicated bodies don't carry, and marks the own ship for input. The app writes that ship's `ActionState<ShipInput>`.
-    - Both add lightyear's plugins and the sim (`NetSharedPlugin`, `shared.rs`); the app sets up the match (`MatchSettings`, `MatchState`) the same way on both sides.
-    - Transports: `ServerTransport`/`ClientTransport` (`shared.rs`) pick iroh by invite code (`iroh.rs`) for real play or UDP for local tests.
+    - `NetServerPlugin` (`server.rs`): authority; accepts clients, replicates the world and the running match (`HostMatch`). `start_server` opens it; the app spawns players' ships and gives them to their clients with `player_ship`. Later also AI and interest management.
+    - `NetClientPlugin` (`client.rs`): predicts the world, adds the physics the replicated bodies don't carry, marks the own ship for input and follows the host's match. `connect` joins a server. The app writes the own ship's `ActionState<ShipInput>`.
+    - `NetSharedPlugin` (`shared.rs`), added after either or both: the protocol and the sim on lightyear's timeline. The app sets up the match (`MatchSettings`, `MatchState`) itself.
+    - Transports: `ServerTransport`/`ClientTransport` (`shared.rs`) pick iroh by invite code (`iroh.rs`, `IrohTransportPlugin`) for real play or UDP for local tests.
   - The `kyper_net` binary (`main.rs`, `spike.rs`) is the milestone 5 spike on top of the library: scripted input, state logging, `report`.
 - **Determinism hygiene:**
   - Seeded RNG, with the seed supplied by the match or server. Only the authoritative side has `SimRng`: a rollback doesn't restore it, so predicted systems draw no randomness (a client running one fails for the missing resource). Random decisions are the server's; a predicted system that ever needs randomness derives it from replicated state and the tick.
@@ -49,6 +49,11 @@ The first prototype has minimal graphics. It focuses on mechanics, physics and c
 ### 2.3 Netcode strategy
 - Server-authoritative (lightyear 0.31, `LightyearAvianPlugin` in Position mode).
 - **Host and clients:** one player's process is the authoritative server; the others join it. lightyear's `p2p` session is for deterministic lockstep and isn't used.
+- **The game client** (`kyper_client/src/net.rs`) always runs the sim on lightyear's server setup, with both lightyear plugin groups in the app: a local match is a hosted match nobody joined. The lobby's **Host** starts an iroh server and shows its invite code; **Join** takes a code, switches the `SimRole` resource to `Client` and connects (the role is picked at runtime because plugins can't be added after startup). `KYPER_HOST=1` and `KYPER_JOIN=<code>` do the same without clicking.
+  - **Host:** renders the server's world directly. Local players (split-screen too) and the AI write `ShipInput` into their server-side ships; no prediction. lightyear's `HostClient` isn't used: it allows one host client per app (split-screen has two local players), and `Replicate` would mark the authoritative world's entities `Predicted` for it. At the start the host gives every connected client a ship; late joiners get none yet.
+  - **Joiner:** follows the host's match through the replicated `HostMatch` entity (its `RunningMatch`: seed and end tick), enters it once its own ship (`Controlled`) arrived, and renders the predicted world. lightyear 0.31 (replicon-based) keeps a predicted entity's server values in `ConfirmedHistory` on the same entity, so there is no separate confirmed copy and the client's rendering, HUD, lighting, sound and visibility read predicted state as they are. Only the authority spawns the world, runs the AI and ends the match (`is_authoritative`).
+  - In an app with both lightyear plugins, the client side of predicted shots (`shots.rs`) only runs while the role is `Client`: on a host, shots are the server's own.
+  - `ShipInput` is replicated and predicted: ships the host drives itself send no inputs, so clients predict them from their last replicated input. Bodies get `FrameInterpolate` for smooth rendering on both sides.
 - **Transport:** iroh for play across networks without setup: no port forwarding, no VPN. The host's iroh endpoint ID is the invite code (the `Invite` component on the server entity, which the spike prints); clients dial it by that ID, iroh punches through NAT and falls back to n0's relays. It is built on `aeronet_iroh` + `lightyear_aeronet` (`kyper_net/src/iroh.rs`), with lightyear packets as QUIC datagrams (1024 bytes on both sides) and `raw_connection` instead of netcode, since iroh's connection is already encrypted and tied to the peer's key. Peer IDs are the first 8 bytes of the endpoint key. UDP + netcode stays for local play and tests.
 - **Relays:** n0's public relays are rate-limited per connection (limits unpublished, meant for development). Current traffic (~0.8 Mbit/s per client) doesn't fit through them, so relayed players need either less traffic (interest management, below) or our own `iroh-relay`. See §10.1.
 - **Predicted** on every client: all ships and asteroids (lightyear's recommended setup for interacting physics bodies). Other ships are predicted from rebroadcast inputs. This removes the predicted/interpolated handover when towing.
@@ -438,7 +443,7 @@ Later:
 | 7 | **Black holes** ✅ | Open/close schedule, banking, mild gravity, end of run. Since replaced by the evac transport (§6.5). |
 | 8 | **Light & visibility** ✅ | Star (optionally moving), ship lights, shadow polygons, visibility rule, rendering only what the player can see. |
 | 9 | **AI ships** ✅ | Basic behaviour that respects visibility. |
-| 10 | **Match loop & multiplayer** | Match timer and scoring, respawn/permadeath setting, lobby and results screens and split-screen for up to 2 local players (§10.2, done), then full lightyear networking with interest management. |
+| 10 | **Match loop & multiplayer** | Match timer and scoring, respawn/permadeath setting, lobby and results screens and split-screen for up to 2 local players (§10.2, done), hosting and joining by invite code (§2.3, done), then a shared lobby and interest management. |
 
 ### 10.1 Milestone 5 results (netcode spike)
 `./target/debug/kyper_net report [--iroh [--relay-only]] <secs> <latency_ms>` (after `cargo build --workspace`) runs a headless server and two scripted clients over UDP on localhost (client 1 grabs, reels in and tows a rock; client 2 flies circles, shooting at the nearest big rock for the first 10 s) and compares client positions against the server at the same tick. It also checks that every client ends with the same rocks and cuts as the server (chips replicate), and prints per client the server's input margin (how many ticks before it is simulated each tick's input arrived) and the frames longer than 50 ms. Samples of a ship in the 32 ticks after it respawns are skipped (see below). 20 s runs at Milestone 5 (2026-11-28; current numbers in the iroh table below):
@@ -501,7 +506,7 @@ Findings:
 
 **The other predicted kinds** (pickups, mines, seekers, grapplers, scavengers, nests, canisters, transports, derelicts, sentries, rocks) are despawned only by the authoritative side (§2.2): collecting, detonating, breaking, docking and warping out all run there, so a client never despawns one it would need back after a rollback. The cost is a delay of up to about an RTT before a collected pickup or a mine that went off disappears on a client; the mine's arming, and the hits and pulls that lead up to it, are predicted. Pre-spawning them as shots are wasn't worth it: lightyear would recreate each one under a new entity on every rollback (see the asteroid breaks above). `client_leaves_despawns_to_the_server` (headless test) holds a client to this.
 
-Open for Milestone 10: a rendered networked client.
+The game client hosts and joins over the network (§2.3).
 
 ### 10.2 Milestone 10: match loop
 
@@ -515,7 +520,7 @@ The sim owns the match (`kyper_sim/src/match_loop.rs`); the client's screens onl
 - **Menus:** Bevy UI with `bevy_ui_widgets` buttons and `bevy_input_focus` directional navigation, driven by a `MenuController` input context separate from the ship's `PlayerController`. The look follows the Departure Mono specimen: pixel font at multiples of 11 px, hairline rules, small uppercase labels, dark panels over the starfield.
 - **Split-screen:** each local player gets a view, side by side with two (the camera a little higher, as each half is narrow), full screen with one. A view is a camera with a `PlayerView` naming its ship: it follows the ship, and the HUD strip (two rows when split), the salvage prompt and the evac pointers of that ship target it. A keyboard & mouse player aims through their own view's camera. Each view draws what its own ship sees (§7.4), and lighting traces a field per view. The lobby and results screens stay full screen.
 - In-match menu: §3.2.
-- Not yet: networked matches.
+- **Networked matches** (first step, §2.3): the lobby hosts or joins by invite code; the host starts the match and every player who joined before gets a ship. Not yet: a shared roster and settings, shared results (a joiner's results screen is empty), late joining, leaving mid-match, split-screen on a joining game.
 
 ### Later / backlog
 - Match velocity with a target body.

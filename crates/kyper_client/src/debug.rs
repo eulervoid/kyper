@@ -25,6 +25,11 @@
 //! `reel_out`, `brake`, `deploy`, `beacon`, `fill_canister`, `empty_canister`,
 //! `shield_charge`, `repair_kit`.
 //!
+//! `KYPER_HOST=1` hosts from the lobby and prints `invite <code>`; with `KYPER_QUICKSTART`,
+//! the match starts once a player joined. `KYPER_JOIN=<code>` joins that host with the
+//! keyboard & mouse; the match starts when the host starts it. Two processes with
+//! `KYPER_SCREENSHOT` show a networked match from both sides.
+//!
 //! `KYPER_TRIGGER_TRACE=1` logs, every frame a gamepad player fires or beams (and the
 //! frame it stops), the analog value and digital state Bevy holds for RT2 and LT2, to
 //! find which layer still says held when fire or the beam hangs. Join from the lobby
@@ -53,10 +58,14 @@ use kyper_sim::{
     prelude::*,
 };
 
+use kyper_sim::is_authoritative;
+use lightyear::prelude::Connected;
+use lightyear::prelude::server::ClientOf;
+
 use crate::camera::{FollowCamera, PlayerView};
 use crate::input::{ControlledShip, HeldButton, HeldInput, PlayerController};
 use crate::roster::{InputDevice, Roster};
-use crate::{GameState, LocalShips};
+use crate::{GameState, LocalShips, net};
 
 pub fn plugin(app: &mut App) {
     select_audio_device(app);
@@ -91,7 +100,9 @@ pub fn plugin(app: &mut App) {
         (
             toggle_physics_gizmos,
             log_gamepads,
-            drop_items.run_if(in_state(GameState::Match)),
+            drop_items
+                .run_if(in_state(GameState::Match))
+                .run_if(is_authoritative),
         ),
     )
     .add_systems(
@@ -104,7 +115,16 @@ pub fn plugin(app: &mut App) {
         (screenshot_and_exit, render_new_cameras_offscreen)
             .run_if(resource_exists::<ScreenshotRequest>),
     )
-    .add_systems(OnEnter(GameState::Lobby), quickstart)
+    .add_systems(
+        OnEnter(GameState::Lobby),
+        (host_or_join, quickstart).chain(),
+    )
+    .add_systems(
+        Update,
+        start_once_joined
+            .run_if(in_state(GameState::Lobby))
+            .run_if(resource_exists::<StartOnceJoined>),
+    )
     .add_systems(
         OnEnter(GameState::Match),
         (
@@ -230,6 +250,43 @@ const QUICKSTART_AI_DEVICE: InputDevice = InputDevice::Gamepad(Entity::PLACEHOLD
 #[derive(Resource)]
 struct QuickstartAiPlayer;
 
+/// `KYPER_HOST` and `KYPER_JOIN`, see the module docs.
+fn host_or_join(
+    mut commands: Commands,
+    mut roster: ResMut<Roster>,
+    mut done: Local<bool>,
+) -> Result {
+    if std::mem::replace(&mut *done, true) {
+        return Ok(());
+    }
+    if hosting_from_env() {
+        net::host(&mut commands);
+    } else if let Ok(code) = std::env::var("KYPER_JOIN") {
+        roster.join(InputDevice::KeyboardMouse);
+        net::join(&mut commands, &code)?;
+    }
+    Ok(())
+}
+
+fn hosting_from_env() -> bool {
+    std::env::var("KYPER_HOST").is_ok_and(|value| value == "1")
+}
+
+/// Set by `KYPER_QUICKSTART` with `KYPER_HOST`: the match starts once a player joined.
+#[derive(Resource)]
+struct StartOnceJoined;
+
+fn start_once_joined(
+    mut commands: Commands,
+    joined_players: Query<(), (With<ClientOf>, With<Connected>)>,
+    mut next_state: ResMut<NextState<GameState>>,
+) {
+    if !joined_players.is_empty() {
+        commands.remove_resource::<StartOnceJoined>();
+        next_state.set(GameState::Match);
+    }
+}
+
 fn quickstart(
     mut commands: Commands,
     mut roster: ResMut<Roster>,
@@ -253,7 +310,11 @@ fn quickstart(
         commands.insert_resource(QuickstartAiPlayer);
     }
     settings.ai_count = roster.ai_count();
-    next_state.set(GameState::Match);
+    if hosting_from_env() {
+        commands.insert_resource(StartOnceJoined);
+    } else {
+        next_state.set(GameState::Match);
+    }
 }
 
 /// Joins the second quickstart player only now: the lobby drops gamepads that aren't

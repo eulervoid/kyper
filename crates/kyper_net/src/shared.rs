@@ -48,9 +48,13 @@ pub fn tick_duration() -> Duration {
     Duration::from_secs_f64(1.0 / TICK_HZ)
 }
 
-/// Added by `NetServerPlugin` and `NetClientPlugin`. The app sets up the match itself
-/// (`MatchSettings`, `MatchState`), the same way on both sides.
-pub(crate) struct NetSharedPlugin {
+/// The protocol and the sim on lightyear's timeline. Add it after `NetServerPlugin`,
+/// `NetClientPlugin` or both. The app sets up the match itself (`MatchSettings`,
+/// `MatchState`), the same way on both sides.
+///
+/// `role` is the role the app starts in. An app with both plugins can switch between
+/// `SimRole::Server` and `SimRole::Client` by setting the resource before it hosts or joins.
+pub struct NetSharedPlugin {
     pub role: SimRole,
 }
 

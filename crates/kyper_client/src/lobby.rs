@@ -1,23 +1,29 @@
 //! The lobby, the first screen: local players join by pressing a button on their device,
-//! AI fills the other slots, and the match settings are set before starting.
+//! AI fills the other slots, and the match settings are set before starting. Below, the
+//! game can host (and shows the invite code) or join another game by its code.
 
 use std::time::Duration;
 
 use bevy::{
+    clipboard::Clipboard,
     input::InputSystems,
     input_focus::{InputFocus, InputFocusSystems},
     prelude::*,
+    text::EditableText,
     ui::InteractionDisabled,
-    ui_widgets::Activate,
+    ui_widgets::{Activate, TextInput},
 };
+use kyper_net::iroh::Invite;
 use kyper_sim::prelude::*;
+use lightyear::prelude::server::ClientOf;
+use lightyear::prelude::{Connected, Disconnected};
 
-use crate::GameState;
 use crate::button_labels::ButtonLabels;
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
 use crate::ui::{
     self, DIM, DefaultFocus, GAP, MenuItem, PAPER, Step, Stepper, TAN, TEXT, TITLE, UiFont,
 };
+use crate::{GameState, net};
 
 const MAX_DURATION_MINUTES: u64 = 20;
 
@@ -32,9 +38,16 @@ pub fn plugin(app: &mut App) {
                 // So the key that joins doesn't also press the focused button.
                 .before(InputFocusSystems::Dispatch),
         )
+        .init_resource::<JoinError>()
         .add_systems(
             Update,
-            (show_roster, show_join_hint, show_settings, enable_start)
+            (
+                show_roster,
+                show_join_hint,
+                show_settings,
+                enable_start,
+                show_session,
+            )
                 .run_if(in_state(GameState::Lobby)),
         );
 }
@@ -115,6 +128,27 @@ struct JoinHint;
 #[derive(Component)]
 struct StartButton;
 
+#[derive(Component)]
+struct HostButton;
+
+#[derive(Component)]
+struct JoinButton;
+
+/// Where the invite code of the game to join goes.
+#[derive(Component)]
+struct CodeField;
+
+#[derive(Component)]
+struct CopyButton;
+
+/// What hosting or joining is up to, and the invite code.
+#[derive(Component)]
+struct SessionStatus;
+
+/// Why the last join didn't start, until the next try.
+#[derive(Resource, Default)]
+struct JoinError(Option<String>);
+
 fn spawn_lobby(mut commands: Commands, font: Res<UiFont>) {
     let font = &*font;
     commands
@@ -137,6 +171,8 @@ fn spawn_lobby(mut commands: Commands, font: Res<UiFont>) {
                     });
                 panel.spawn(ui::rule());
                 spawn_lobby_body(panel, font);
+                panel.spawn(ui::rule());
+                spawn_session_rows(panel, font);
                 panel.spawn(ui::rule());
                 panel
                     .spawn(Node {
@@ -202,6 +238,145 @@ fn spawn_lobby_body(panel: &mut ChildSpawnerCommands, font: &UiFont) {
                 }
             });
         });
+}
+
+fn spawn_session_rows(panel: &mut ChildSpawnerCommands, font: &UiFont) {
+    panel
+        .spawn(Node {
+            column_gap: px(GAP),
+            align_items: AlignItems::Center,
+            ..default()
+        })
+        .with_children(|row| {
+            row.spawn((
+                font.label("Network"),
+                Node {
+                    width: px(66),
+                    ..default()
+                },
+            ));
+            row.spawn((HostButton, ui::menu_button(font, "Host")))
+                .observe(host);
+            row.spawn((
+                CodeField,
+                TextInput,
+                EditableText::default(),
+                font.at(TEXT),
+                TextColor(PAPER),
+                Node {
+                    flex_grow: 1.0,
+                    padding: UiRect::axes(px(GAP / 2.0), px(4)),
+                    border: UiRect::all(px(1)),
+                    ..default()
+                },
+                BorderColor::all(ui::RULE),
+            ));
+            row.spawn((JoinButton, ui::menu_button(font, "Join")))
+                .observe(join);
+        });
+    panel
+        .spawn(Node {
+            column_gap: px(GAP),
+            align_items: AlignItems::Center,
+            ..default()
+        })
+        .with_children(|row| {
+            row.spawn((
+                SessionStatus,
+                font.text("", TEXT, DIM),
+                Node {
+                    flex_grow: 1.0,
+                    ..default()
+                },
+            ));
+            row.spawn((CopyButton, ui::menu_button(font, "Copy")))
+                .observe(copy_invite);
+        });
+}
+
+fn host(_: On<Activate>, session: Res<net::Session>, mut commands: Commands) {
+    if *session == net::Session::Local {
+        net::host(&mut commands);
+    }
+}
+
+fn join(
+    _: On<Activate>,
+    session: Res<net::Session>,
+    field: Single<&EditableText, With<CodeField>>,
+    mut error: ResMut<JoinError>,
+    mut commands: Commands,
+) {
+    if *session != net::Session::Local {
+        return;
+    }
+    let code = field.value().to_string();
+    error.0 = net::join(&mut commands, &code)
+        .err()
+        .map(|_| "NOT AN INVITE CODE".to_string());
+}
+
+fn copy_invite(_: On<Activate>, invite: Option<Single<&Invite>>, mut clipboard: ResMut<Clipboard>) {
+    if let Some(invite) = invite
+        && let Err(error) = clipboard.set_text(invite.0.to_string())
+    {
+        warn!("couldn't copy the invite code: {error:?}");
+    }
+}
+
+/// Shows what hosting or joining is up to; only a local game can still host or join.
+fn show_session(
+    mut commands: Commands,
+    session: Res<net::Session>,
+    error: Res<JoinError>,
+    invites: Query<&Invite>,
+    joined_players: Query<(), (With<ClientOf>, With<Connected>)>,
+    clients: Query<(Has<Connected>, Has<Disconnected>)>,
+    mut status: Single<&mut Text, With<SessionStatus>>,
+    buttons: Query<
+        (
+            Entity,
+            Has<HostButton>,
+            Has<JoinButton>,
+            Has<InteractionDisabled>,
+        ),
+        Or<(With<HostButton>, With<JoinButton>, With<CopyButton>)>,
+    >,
+) {
+    let shown = match *session {
+        net::Session::Local => match &error.0 {
+            Some(error) => error.clone(),
+            None => "HOST TO LET OTHERS JOIN, OR PASTE THEIR CODE AND JOIN".to_string(),
+        },
+        net::Session::Host { server } => match invites.get(server) {
+            Ok(invite) => format!(
+                "INVITE CODE ({} JOINED)\n{}",
+                joined_players.iter().count(),
+                invite.0
+            ),
+            Err(_) => "OPENING THE GAME TO THE NETWORK...".to_string(),
+        },
+        net::Session::Join { client } => match clients.get(client) {
+            Ok((true, _)) => "JOINED: THE HOST STARTS THE MATCH".to_string(),
+            Ok((false, true)) => "COULDN'T REACH THE HOST".to_string(),
+            Ok((false, false)) | Err(_) => "JOINING...".to_string(),
+        },
+    };
+    if status.0 != shown {
+        status.0 = shown;
+    }
+    let has_invite = !invites.is_empty();
+    for (button, host_or_join_button, join_button, disabled) in &buttons {
+        let enabled = match host_or_join_button || join_button {
+            true => *session == net::Session::Local,
+            false => has_invite,
+        };
+        match (enabled, disabled) {
+            (true, true) => _ = commands.entity(button).remove::<InteractionDisabled>(),
+            (false, false) => _ = commands.entity(button).insert(InteractionDisabled),
+            (true, false) | (false, true) => {}
+        }
+    }
 }
 
 fn spawn_setting_row(parent: &mut ChildSpawnerCommands, font: &UiFont, setting: Setting) {
@@ -275,10 +450,11 @@ fn step_setting(
 fn start_match(
     _: On<Activate>,
     roster: Res<Roster>,
+    session: Res<net::Session>,
     mut settings: ResMut<MatchSettings>,
     mut next_state: ResMut<NextState<GameState>>,
 ) {
-    if roster.local_count() == 0 {
+    if roster.local_count() == 0 || matches!(*session, net::Session::Join { .. }) {
         return;
     }
     settings.ai_count = roster.ai_count();
@@ -427,14 +603,16 @@ fn show_settings(
     }
 }
 
-/// Start needs a local player.
+/// Start needs a local player; a joining game waits for its host to start.
 fn enable_start(
     mut commands: Commands,
     roster: Res<Roster>,
+    session: Res<net::Session>,
     start: Single<(Entity, Has<InteractionDisabled>), With<StartButton>>,
 ) {
     let (button, disabled) = *start;
-    match (roster.local_count() > 0, disabled) {
+    let can_start = roster.local_count() > 0 && !matches!(*session, net::Session::Join { .. });
+    match (can_start, disabled) {
         (true, true) => _ = commands.entity(button).remove::<InteractionDisabled>(),
         (false, false) => _ = commands.entity(button).insert(InteractionDisabled),
         (true, false) | (false, true) => {}

@@ -14,8 +14,11 @@ dev = ["bevy/dynamic_linking"]
 [dependencies]
 kyper_sim.workspace = true
 kyper_net.workspace = true
-# Without Bevy's `audio`: bevy_seedling plays the sound.
-bevy = { workspace = true, features = ["2d", "3d", "ui"] }
+# Features come from `kyper_net`.
+lightyear.workspace = true
+# Without Bevy's `audio`: bevy_seedling plays the sound. `system_clipboard`: invite codes
+# copy and paste to and from other apps.
+bevy = { workspace = true, features = ["2d", "3d", "ui", "system_clipboard"] }
 bevy_seedling = "0.9"
 # Only for its derive macros, which look for `firewheel` by name: custom audio nodes.
 firewheel = { version = "0.15", default-features = false, features = ["std"] }

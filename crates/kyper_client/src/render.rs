@@ -109,7 +109,8 @@ pub fn plugin(app: &mut App) {
                 (add_ship_visuals, swap_turret_models, orient_turrets).chain(),
                 toggle_reveal_all,
                 apply_sight,
-                draw_beams,
+                draw_beams::<0>,
+                draw_beams::<1>,
                 blink_armed_mines,
                 point_seeker_flames,
                 aim_sentries,
@@ -1289,10 +1290,13 @@ fn draw_evac_pointers<const VIEW: usize>(
     }
 }
 
-/// Beams of ships, grapplers and scavengers. They use the interpolated `Transform`s so the line stays
-/// glued to the meshes.
-fn draw_beams(
-    mut gizmos: Gizmos,
+/// Beams of the ships, grapplers and scavengers the view's player sees; an attached one only
+/// if they see its target too, so it doesn't give away where something hidden is. They use
+/// the interpolated `Transform`s so the line stays glued to the meshes.
+fn draw_beams<const VIEW: usize>(
+    mut gizmos: Gizmos<SightGizmos<VIEW>>,
+    sight: LocalSight,
+    views: Query<&PlayerView>,
     time: Res<Time>,
     config: Res<BeamConfig>,
     holders: Query<(Entity, &TractorBeam, &Transform)>,
@@ -1304,8 +1308,12 @@ fn draw_beams(
     canister_config: Res<CanisterConfig>,
     tick: Res<SimTick>,
 ) {
+    let Some(view) = views.iter().find(|view| view.index == VIEW) else { return };
     let secs = time.elapsed_secs();
     for (holder, beam, holder_tf) in &holders {
+        if !sight.sees(view, holder) {
+            continue;
+        }
         let from = holder_tf.translation.truncate();
         match *beam {
             TractorBeam::Searching { direction } => {
@@ -1328,6 +1336,9 @@ fn draw_beams(
                 tension,
                 ..
             } => {
+                if !sight.sees(view, target) {
+                    continue;
+                }
                 let Ok(target_tf) = targets.get(target) else {
                     continue;
                 };
@@ -1392,7 +1403,7 @@ const BEAM_FLOW_SPEED: f32 = 4.0;
 /// A beam that something flows along, from `source` to `sink`: its brightness swells and
 /// dims in a gentle wave travelling that way, so a beam that moves loot reads apart from
 /// one that just holds on.
-fn draw_flowing_beam(gizmos: &mut Gizmos, source: Vec2, sink: Vec2, color: Color, secs: f32) {
+fn draw_flowing_beam<Config: GizmoConfigGroup>(gizmos: &mut Gizmos<Config>, source: Vec2, sink: Vec2, color: Color, secs: f32) {
     let length = source.distance(sink);
     let steps = (length / 0.2).ceil().max(1.0) as usize;
     let alpha = color.alpha();
@@ -1417,7 +1428,7 @@ const VALUE_FLOW_AMPLITUDE: f32 = 0.18;
 /// Value moving along a beam, from the end that gives it (`source`) to the end that takes
 /// it (`sink`): bursts of wavy light travelling that way, which flatten and fade towards
 /// both ends.
-fn draw_value_flow(gizmos: &mut Gizmos, source: Vec2, sink: Vec2, secs: f32) {
+fn draw_value_flow<Config: GizmoConfigGroup>(gizmos: &mut Gizmos<Config>, source: Vec2, sink: Vec2, secs: f32) {
     let offset = sink - source;
     let length = offset.length();
     if length < 0.5 {

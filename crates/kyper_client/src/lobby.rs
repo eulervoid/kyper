@@ -15,7 +15,9 @@ use kyper_sim::prelude::*;
 use crate::GameState;
 use crate::button_labels::ButtonLabels;
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
-use crate::ui::{self, DIM, DefaultFocus, GAP, MenuItem, PAPER, Step, Stepper, TAN, TEXT, TITLE, UiFont};
+use crate::ui::{
+    self, DIM, DefaultFocus, GAP, MenuItem, PAPER, Step, Stepper, TAN, TEXT, TITLE, UiFont,
+};
 
 const MAX_DURATION_MINUTES: u64 = 20;
 
@@ -32,7 +34,8 @@ pub fn plugin(app: &mut App) {
         )
         .add_systems(
             Update,
-            (show_roster, show_join_hint, show_settings, enable_start).run_if(in_state(GameState::Lobby)),
+            (show_roster, show_join_hint, show_settings, enable_start)
+                .run_if(in_state(GameState::Lobby)),
         );
 }
 
@@ -72,10 +75,13 @@ impl Setting {
 
     fn step(self, by: i32, roster: &mut Roster, settings: &mut MatchSettings) {
         match self {
-            Setting::Ships => roster.set_ship_count(roster.ship_count().saturating_add_signed(by as isize)),
+            Setting::Ships => {
+                roster.set_ship_count(roster.ship_count().saturating_add_signed(by as isize))
+            }
             Setting::Duration => {
                 let minutes = (settings.duration.as_secs() / 60).saturating_add_signed(by as i64);
-                settings.duration = Duration::from_secs(minutes.clamp(1, MAX_DURATION_MINUTES) * 60);
+                settings.duration =
+                    Duration::from_secs(minutes.clamp(1, MAX_DURATION_MINUTES) * 60);
             }
             Setting::DeathRule => {
                 settings.death_rule = match settings.death_rule {
@@ -112,11 +118,19 @@ struct StartButton;
 fn spawn_lobby(mut commands: Commands, font: Res<UiFont>) {
     let font = &*font;
     commands
-        .spawn((Name::new("Lobby"), DespawnOnExit(GameState::Lobby), ui::screen()))
+        .spawn((
+            Name::new("Lobby"),
+            DespawnOnExit(GameState::Lobby),
+            ui::screen(),
+        ))
         .with_children(|screen| {
             screen.spawn(ui::panel(font, 572.0)).with_children(|panel| {
                 panel
-                    .spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::End, ..default() })
+                    .spawn(Node {
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: AlignItems::End,
+                        ..default()
+                    })
                     .with_children(|header| {
                         header.spawn(font.text("KYPER", TITLE, PAPER));
                         header.spawn(font.label("Lobby / match setup"));
@@ -125,10 +139,16 @@ fn spawn_lobby(mut commands: Commands, font: Res<UiFont>) {
                 spawn_lobby_body(panel, font);
                 panel.spawn(ui::rule());
                 panel
-                    .spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, ..default() })
+                    .spawn(Node {
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    })
                     .with_children(|footer| {
                         footer.spawn((JoinHint, font.text("", TEXT, DIM)));
-                        footer.spawn((StartButton, DefaultFocus, ui::menu_button(font, "Start"))).observe(start_match);
+                        footer
+                            .spawn((StartButton, DefaultFocus, ui::menu_button(font, "Start")))
+                            .observe(start_match);
                     });
             });
         });
@@ -136,21 +156,51 @@ fn spawn_lobby(mut commands: Commands, font: Res<UiFont>) {
 
 fn spawn_lobby_body(panel: &mut ChildSpawnerCommands, font: &UiFont) {
     panel
-        .spawn(Node { column_gap: px(GAP * 2.0), ..default() })
+        .spawn(Node {
+            column_gap: px(GAP * 2.0),
+            ..default()
+        })
         .with_children(|body| {
-            body.spawn(Node { flex_direction: FlexDirection::Column, flex_grow: 1.0, row_gap: px(GAP), ..default() })
-                .with_children(|column| {
-                    column.spawn(font.label("Roster"));
-                    column.spawn((RosterList, Node { flex_direction: FlexDirection::Column, ..default() }));
-                });
-            body.spawn((Node { width: px(1), ..default() }, BackgroundColor(ui::RULE)));
-            body.spawn(Node { flex_direction: FlexDirection::Column, width: px(242), row_gap: px(GAP), ..default() })
-                .with_children(|column| {
-                    column.spawn(font.label("Match"));
-                    for setting in [Setting::Ships, Setting::Duration, Setting::DeathRule, Setting::Seed] {
-                        spawn_setting_row(column, font, setting);
-                    }
-                });
+            body.spawn(Node {
+                flex_direction: FlexDirection::Column,
+                flex_grow: 1.0,
+                row_gap: px(GAP),
+                ..default()
+            })
+            .with_children(|column| {
+                column.spawn(font.label("Roster"));
+                column.spawn((
+                    RosterList,
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        ..default()
+                    },
+                ));
+            });
+            body.spawn((
+                Node {
+                    width: px(1),
+                    ..default()
+                },
+                BackgroundColor(ui::RULE),
+            ));
+            body.spawn(Node {
+                flex_direction: FlexDirection::Column,
+                width: px(242),
+                row_gap: px(GAP),
+                ..default()
+            })
+            .with_children(|column| {
+                column.spawn(font.label("Match"));
+                for setting in [
+                    Setting::Ships,
+                    Setting::Duration,
+                    Setting::DeathRule,
+                    Setting::Seed,
+                ] {
+                    spawn_setting_row(column, font, setting);
+                }
+            });
         });
 }
 
@@ -167,27 +217,47 @@ fn spawn_setting_row(parent: &mut ChildSpawnerCommands, font: &UiFont, setting: 
             setting,
             MenuItem,
             Stepper,
-            Node { padding: UiRect::axes(px(GAP / 2.0), px(3)), align_items: AlignItems::Center, ..default() },
+            Node {
+                padding: UiRect::axes(px(GAP / 2.0), px(3)),
+                align_items: AlignItems::Center,
+                ..default()
+            },
         ))
         .observe(ui::step_on_activate)
         .observe(step_setting)
         .with_children(|row| {
             row.spawn(font.text(setting.caption(), TEXT, PAPER));
-            row.spawn((arrow("<", -1), Node { margin: UiRect::left(auto()), ..default() }))
-                .observe(step_from_arrow);
+            row.spawn((
+                arrow("<", -1),
+                Node {
+                    margin: UiRect::left(auto()),
+                    ..default()
+                },
+            ))
+            .observe(step_from_arrow);
             row.spawn((
                 SettingValue(setting),
                 font.text("", TEXT, PAPER),
                 TextLayout::justify(Justify::Center),
-                Node { width: px(88), ..default() },
+                Node {
+                    width: px(88),
+                    ..default()
+                },
             ));
             row.spawn(arrow(">", 1)).observe(step_from_arrow);
         });
 }
 
-fn step_from_arrow(activate: On<Activate>, arrows: Query<(&StepArrow, &ChildOf)>, mut commands: Commands) {
+fn step_from_arrow(
+    activate: On<Activate>,
+    arrows: Query<(&StepArrow, &ChildOf)>,
+    mut commands: Commands,
+) {
     if let Ok((arrow, row)) = arrows.get(activate.entity) {
-        commands.trigger(Step { entity: row.parent(), by: arrow.0 });
+        commands.trigger(Step {
+            entity: row.parent(),
+            by: arrow.0,
+        });
     }
 }
 
@@ -226,7 +296,9 @@ fn join_and_leave(
 ) {
     let mut joins = Vec::new();
     let mut leaves = Vec::new();
-    if keys.any_just_pressed([KeyCode::Enter, KeyCode::Space]) || mouse.just_pressed(MouseButton::Left) {
+    if keys.any_just_pressed([KeyCode::Enter, KeyCode::Space])
+        || mouse.just_pressed(MouseButton::Left)
+    {
         joins.push(InputDevice::KeyboardMouse);
     }
     if keys.just_pressed(KeyCode::Escape) {
@@ -276,39 +348,67 @@ fn show_roster(
     if !roster.is_changed() {
         return;
     }
-    commands.entity(*list).despawn_children().with_children(|list| {
-        let mut player = 0;
-        for (index, slot) in roster.slots().iter().enumerate() {
-            let (name, detail, color) = match *slot {
-                RosterSlot::Local { device } => {
-                    player += 1;
-                    (format!("P{player}"), ui::device_name(device), TAN)
-                }
-                RosterSlot::Ai => ("AI".to_string(), "AUTOPILOT", DIM),
-            };
-            list.spawn(Node { column_gap: px(GAP * 2.0), padding: UiRect::vertical(px(3)), ..default() })
+    commands
+        .entity(*list)
+        .despawn_children()
+        .with_children(|list| {
+            let mut player = 0;
+            for (index, slot) in roster.slots().iter().enumerate() {
+                let (name, detail, color) = match *slot {
+                    RosterSlot::Local { device } => {
+                        player += 1;
+                        (format!("P{player}"), ui::device_name(device), TAN)
+                    }
+                    RosterSlot::Ai => ("AI".to_string(), "AUTOPILOT", DIM),
+                };
+                list.spawn(Node {
+                    column_gap: px(GAP * 2.0),
+                    padding: UiRect::vertical(px(3)),
+                    ..default()
+                })
                 .with_children(|row| {
                     row.spawn(font.text(format!("{:02}", index + 1), TEXT, DIM));
-                    row.spawn((font.text(name, TEXT, color), Node { width: px(22), ..default() }));
+                    row.spawn((
+                        font.text(name, TEXT, color),
+                        Node {
+                            width: px(22),
+                            ..default()
+                        },
+                    ));
                     row.spawn(font.text(detail, TEXT, color));
                 });
-        }
-    });
+            }
+        });
 }
 
 /// Names the gamepad buttons by the letters of every connected gamepad, since any of
 /// them can join.
-fn show_join_hint(roster: Res<Roster>, labels: ButtonLabels, mut hint: Single<&mut Text, With<JoinHint>>) {
+fn show_join_hint(
+    roster: Res<Roster>,
+    labels: ButtonLabels,
+    mut hint: Single<&mut Text, With<JoinHint>>,
+) {
     let layouts = labels.connected_layouts();
     let buttons = |button: GamepadButton| {
-        layouts.iter().map(|layout| format!("({})", layout.label(button))).collect::<Vec<_>>().join(" / ")
+        layouts
+            .iter()
+            .map(|layout| format!("({})", layout.label(button)))
+            .collect::<Vec<_>>()
+            .join(" / ")
     };
     let join = if roster.local_count() < MAX_LOCAL_PLAYERS {
-        format!("JOIN: ENTER / CLICK / {}   {}/{MAX_LOCAL_PLAYERS}", buttons(GamepadButton::South), roster.local_count())
+        format!(
+            "JOIN: ENTER / CLICK / {}   {}/{MAX_LOCAL_PLAYERS}",
+            buttons(GamepadButton::South),
+            roster.local_count()
+        )
     } else {
         format!("ROSTER FULL   {MAX_LOCAL_PLAYERS}/{MAX_LOCAL_PLAYERS}")
     };
-    let content = format!("{join}\nLEAVE: ESC / {}   MOVE: ARROWS / D-PAD", buttons(GamepadButton::East));
+    let content = format!(
+        "{join}\nLEAVE: ESC / {}   MOVE: ARROWS / D-PAD",
+        buttons(GamepadButton::East)
+    );
     if hint.0 != content {
         hint.0 = content;
     }

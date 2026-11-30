@@ -35,7 +35,12 @@ const MENU_CAMERA_ORDER: isize = 100;
 
 pub fn plugin(app: &mut App) {
     app.add_sub_state::<MatchMenu>()
-        .add_systems(Update, toggle_menu.run_if(in_state(GameState::Match)).run_if(in_state(MatchState::Running)))
+        .add_systems(
+            Update,
+            toggle_menu
+                .run_if(in_state(GameState::Match))
+                .run_if(in_state(MatchState::Running)),
+        )
         .add_systems(Update, show_menu.run_if(state_changed::<MatchMenu>))
         .add_systems(Update, pause_local_match);
 }
@@ -92,13 +97,32 @@ enum MenuPress {
 impl MatchMenu {
     fn after(self, press: MenuPress, device: InputDevice, mode: MenuMode) -> Self {
         match (self, press) {
-            (MatchMenu::Closed, MenuPress::Menu) => MatchMenu::Open { opener: device, page: MenuPage::Main, mode },
+            (MatchMenu::Closed, MenuPress::Menu) => MatchMenu::Open {
+                opener: device,
+                page: MenuPage::Main,
+                mode,
+            },
             (MatchMenu::Closed, MenuPress::Back)
             | (MatchMenu::Open { .. }, MenuPress::Menu)
-            | (MatchMenu::Open { page: MenuPage::Main, .. }, MenuPress::Back) => MatchMenu::Closed,
-            (MatchMenu::Open { opener, page: MenuPage::Controls, mode }, MenuPress::Back) => {
-                MatchMenu::Open { opener, page: MenuPage::Main, mode }
-            }
+            | (
+                MatchMenu::Open {
+                    page: MenuPage::Main,
+                    ..
+                },
+                MenuPress::Back,
+            ) => MatchMenu::Closed,
+            (
+                MatchMenu::Open {
+                    opener,
+                    page: MenuPage::Controls,
+                    mode,
+                },
+                MenuPress::Back,
+            ) => MatchMenu::Open {
+                opener,
+                page: MenuPage::Main,
+                mode,
+            },
         }
     }
 
@@ -194,10 +218,14 @@ fn show_menu(
             RenderLayers::none(),
         ))
         .id();
-    ui::spawn_menu_controller(&mut commands, opener).insert((MenuScreen, DespawnOnExit(MatchState::Running)));
+    ui::spawn_menu_controller(&mut commands, opener)
+        .insert((MenuScreen, DespawnOnExit(MatchState::Running)));
 
     let font = &*font;
-    let player = roster.local_devices().position(|device| device == opener).map_or(1, |index| index + 1);
+    let player = roster
+        .local_devices()
+        .position(|device| device == opener)
+        .map_or(1, |index| index + 1);
     let who = format!("P{player} / {}", ui::device_name(opener));
     let menu_label = match opener {
         InputDevice::KeyboardMouse => key_label(MENU_KEY),
@@ -207,7 +235,10 @@ fn show_menu(
     let hint = match opener {
         InputDevice::KeyboardMouse => format!("CLOSE: {menu_label}"),
         InputDevice::Gamepad(gamepad) => {
-            format!("CLOSE: {menu_label}   BACK: {}", labels.layout(gamepad).label(BACK_BUTTON))
+            format!(
+                "CLOSE: {menu_label}   BACK: {}",
+                labels.layout(gamepad).label(BACK_BUTTON)
+            )
         }
     };
     commands
@@ -230,11 +261,21 @@ fn show_menu(
                     panel.spawn(header(font, title, &who));
                     panel.spawn(ui::rule());
                     panel
-                        .spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(GAP / 2.0), ..default() })
+                        .spawn(Node {
+                            flex_direction: FlexDirection::Column,
+                            row_gap: px(GAP / 2.0),
+                            ..default()
+                        })
                         .with_children(|buttons| {
-                            buttons.spawn((DefaultFocus, ui::menu_button(font, "Continue"))).observe(close_menu);
-                            buttons.spawn(ui::menu_button(font, "Controls")).observe(show_controls);
-                            buttons.spawn(ui::menu_button(font, "Exit to lobby")).observe(exit_match);
+                            buttons
+                                .spawn((DefaultFocus, ui::menu_button(font, "Continue")))
+                                .observe(close_menu);
+                            buttons
+                                .spawn(ui::menu_button(font, "Controls"))
+                                .observe(show_controls);
+                            buttons
+                                .spawn(ui::menu_button(font, "Exit to lobby"))
+                                .observe(exit_match);
                         });
                     panel.spawn(ui::rule());
                     let hint = match mode {
@@ -255,10 +296,16 @@ fn show_menu(
                     panel.spawn(control_row(font, "MENU", menu_label.clone(), PAPER, TAN));
                     panel.spawn(ui::rule());
                     panel
-                        .spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, ..default() })
+                        .spawn(Node {
+                            justify_content: JustifyContent::SpaceBetween,
+                            align_items: AlignItems::Center,
+                            ..default()
+                        })
                         .with_children(|footer| {
                             footer.spawn(font.text(hint.clone(), TEXT, DIM));
-                            footer.spawn((DefaultFocus, ui::menu_button(font, "Back"))).observe(back_to_main);
+                            footer
+                                .spawn((DefaultFocus, ui::menu_button(font, "Back")))
+                                .observe(back_to_main);
                         });
                 });
             }
@@ -267,16 +314,36 @@ fn show_menu(
 
 fn header(font: &UiFont, title: &str, who: &str) -> impl Bundle {
     (
-        Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::End, ..default() },
+        Node {
+            justify_content: JustifyContent::SpaceBetween,
+            align_items: AlignItems::End,
+            ..default()
+        },
         children![font.text(title, TITLE, PAPER), font.label(who)],
     )
 }
 
-fn control_row(font: &UiFont, action: &str, input: String, action_color: Color, input_color: Color) -> impl Bundle {
+fn control_row(
+    font: &UiFont,
+    action: &str,
+    input: String,
+    action_color: Color,
+    input_color: Color,
+) -> impl Bundle {
     (
-        Node { align_items: AlignItems::Baseline, padding: UiRect::vertical(px(2)), ..default() },
+        Node {
+            align_items: AlignItems::Baseline,
+            padding: UiRect::vertical(px(2)),
+            ..default()
+        },
         children![
-            (font.text(action, TEXT, action_color), Node { width: px(198), ..default() }),
+            (
+                font.text(action, TEXT, action_color),
+                Node {
+                    width: px(198),
+                    ..default()
+                }
+            ),
             font.text(input, TEXT, input_color),
         ],
     )
@@ -286,11 +353,19 @@ fn close_menu(_: On<Activate>, mut next_menu: ResMut<NextState<MatchMenu>>) {
     next_menu.set(MatchMenu::Closed);
 }
 
-fn show_controls(_: On<Activate>, menu: Res<State<MatchMenu>>, mut next_menu: ResMut<NextState<MatchMenu>>) {
+fn show_controls(
+    _: On<Activate>,
+    menu: Res<State<MatchMenu>>,
+    mut next_menu: ResMut<NextState<MatchMenu>>,
+) {
     next_menu.set(menu.get().with_page(MenuPage::Controls));
 }
 
-fn back_to_main(_: On<Activate>, menu: Res<State<MatchMenu>>, mut next_menu: ResMut<NextState<MatchMenu>>) {
+fn back_to_main(
+    _: On<Activate>,
+    menu: Res<State<MatchMenu>>,
+    mut next_menu: ResMut<NextState<MatchMenu>>,
+) {
     next_menu.set(menu.get().with_page(MenuPage::Main));
 }
 
@@ -306,7 +381,13 @@ fn exit_match(
 
 /// Virtual time stops while the menu pauses the match; sound follows it (`audio`).
 fn pause_local_match(menu: Option<Res<State<MatchMenu>>>, mut time: ResMut<Time<Virtual>>) {
-    let paused = matches!(menu.map(|menu| *menu.get()), Some(MatchMenu::Open { mode: MenuMode::Pause, .. }));
+    let paused = matches!(
+        menu.map(|menu| *menu.get()),
+        Some(MatchMenu::Open {
+            mode: MenuMode::Pause,
+            ..
+        })
+    );
     match (paused, time.is_paused()) {
         (true, false) => time.pause(),
         (false, true) => time.unpause(),
@@ -321,7 +402,11 @@ mod tests {
     const PAD: InputDevice = InputDevice::Gamepad(Entity::PLACEHOLDER);
 
     fn open(page: MenuPage) -> MatchMenu {
-        MatchMenu::Open { opener: PAD, page, mode: MenuMode::Pause }
+        MatchMenu::Open {
+            opener: PAD,
+            page,
+            mode: MenuMode::Pause,
+        }
     }
 
     #[test]
@@ -329,14 +414,26 @@ mod tests {
         let opened = MatchMenu::Closed.after(MenuPress::Menu, PAD, MenuMode::Pause);
         assert_eq!(opened, open(MenuPage::Main));
         let other = InputDevice::KeyboardMouse;
-        assert_eq!(open(MenuPage::Controls).after(MenuPress::Menu, other, MenuMode::Pause), MatchMenu::Closed);
+        assert_eq!(
+            open(MenuPage::Controls).after(MenuPress::Menu, other, MenuMode::Pause),
+            MatchMenu::Closed
+        );
     }
 
     #[test]
     fn back_goes_up_a_page() {
-        assert_eq!(open(MenuPage::Controls).after(MenuPress::Back, PAD, MenuMode::Pause), open(MenuPage::Main));
-        assert_eq!(open(MenuPage::Main).after(MenuPress::Back, PAD, MenuMode::Pause), MatchMenu::Closed);
-        assert_eq!(MatchMenu::Closed.after(MenuPress::Back, PAD, MenuMode::Pause), MatchMenu::Closed);
+        assert_eq!(
+            open(MenuPage::Controls).after(MenuPress::Back, PAD, MenuMode::Pause),
+            open(MenuPage::Main)
+        );
+        assert_eq!(
+            open(MenuPage::Main).after(MenuPress::Back, PAD, MenuMode::Pause),
+            MatchMenu::Closed
+        );
+        assert_eq!(
+            MatchMenu::Closed.after(MenuPress::Back, PAD, MenuMode::Pause),
+            MatchMenu::Closed
+        );
     }
 
     #[test]
@@ -345,4 +442,3 @@ mod tests {
         assert_eq!(MenuMode::for_role(SimRole::Client), MenuMode::Overlay);
     }
 }
-

@@ -15,7 +15,10 @@
 
 use std::time::Duration;
 
-use bevy::{app::ScheduleRunnerPlugin, diagnostic::DiagnosticsPlugin, log::LogPlugin, prelude::*, state::app::StatesPlugin};
+use bevy::{
+    app::ScheduleRunnerPlugin, diagnostic::DiagnosticsPlugin, log::LogPlugin, prelude::*,
+    state::app::StatesPlugin,
+};
 
 mod spike;
 
@@ -27,7 +30,9 @@ use spike::TransportKind;
 fn headless_app() -> App {
     let mut app = App::new();
     app.add_plugins((
-        MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(1.0 / 240.0))),
+        MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(
+            1.0 / 240.0,
+        ))),
         TransformPlugin,
         DiagnosticsPlugin,
         StatesPlugin,
@@ -37,11 +42,14 @@ fn headless_app() -> App {
 }
 
 fn quit_after(app: &mut App, secs: f64) {
-    app.add_systems(Update, move |time: Res<Time<Real>>, mut exit: MessageWriter<AppExit>| {
-        if time.elapsed_secs_f64() > secs {
-            exit.write(AppExit::Success);
-        }
-    });
+    app.add_systems(
+        Update,
+        move |time: Res<Time<Real>>, mut exit: MessageWriter<AppExit>| {
+            if time.elapsed_secs_f64() > secs {
+                exit.write(AppExit::Success);
+            }
+        },
+    );
 }
 
 fn main() {
@@ -56,15 +64,24 @@ fn main() {
     // `--iroh` (and a client's invite code after it) may stand anywhere after the mode.
     let iroh = args.iter().position(|arg| arg == "--iroh").map(|i| {
         args.remove(i);
-        (args.first().map(String::as_str) == Some("client") && i < args.len()).then(|| args.remove(i))
+        (args.first().map(String::as_str) == Some("client") && i < args.len())
+            .then(|| args.remove(i))
     });
     let arg = |i: usize| args.get(i).map(String::as_str);
     let secs = |i: usize, default: f64| arg(i).and_then(|s| s.parse().ok()).unwrap_or(default);
-    let port = |i: usize| arg(i).and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_SERVER_PORT);
+    let port = |i: usize| {
+        arg(i)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(DEFAULT_SERVER_PORT)
+    };
 
     match arg(0) {
         Some("report") => {
-            let transport = if iroh.is_some() { TransportKind::Iroh(network) } else { TransportKind::Udp };
+            let transport = if iroh.is_some() {
+                TransportKind::Iroh(network)
+            } else {
+                TransportKind::Udp
+            };
             spike::run_report(transport, secs(1, 20.0), secs(2, 0.0) as u64);
         }
         Some("server") => {
@@ -83,7 +100,9 @@ fn main() {
         }
         Some("client") => {
             let id: u64 = arg(1).and_then(|s| s.parse().ok()).expect("client <id>");
-            let script = arg(2).and_then(spike::Script::parse).expect("script: tow|circle");
+            let script = arg(2)
+                .and_then(spike::Script::parse)
+                .expect("script: tow|circle");
             let mut app = headless_app();
             let latency_ms = secs(4, 0.0) as u64;
             let transport = match iroh {
@@ -97,9 +116,17 @@ fn main() {
                         }
                     }
                 }
-                None => ClientTransport::Udp { port: port(5), client_id: id },
+                None => ClientTransport::Udp {
+                    port: port(5),
+                    client_id: id,
+                },
             };
-            spike::client_app(&mut app, spike::SpikeClient { id, script }, latency_ms, transport);
+            spike::client_app(
+                &mut app,
+                spike::SpikeClient { id, script },
+                latency_ms,
+                transport,
+            );
             quit_after(&mut app, secs(3, f64::INFINITY));
             app.run();
         }

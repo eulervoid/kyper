@@ -53,10 +53,10 @@ use kyper_sim::{
     prelude::*,
 };
 
-use crate::{GameState, LocalShips};
 use crate::camera::{FollowCamera, PlayerView};
 use crate::input::{ControlledShip, HeldButton, HeldInput, PlayerController};
 use crate::roster::{InputDevice, Roster};
+use crate::{GameState, LocalShips};
 
 pub fn plugin(app: &mut App) {
     select_audio_device(app);
@@ -86,18 +86,31 @@ pub fn plugin(app: &mut App) {
     .add_systems(Startup, |mut store: ResMut<GizmoConfigStore>| {
         store.config_mut::<PhysicsGizmos>().0.enabled = false;
     })
-    .add_systems(Update, (toggle_physics_gizmos, log_gamepads, drop_items.run_if(in_state(GameState::Match))))
-    .add_systems(Update, trace_triggers.run_if(|| std::env::var_os("KYPER_TRIGGER_TRACE").is_some()))
+    .add_systems(
+        Update,
+        (
+            toggle_physics_gizmos,
+            log_gamepads,
+            drop_items.run_if(in_state(GameState::Match)),
+        ),
+    )
+    .add_systems(
+        Update,
+        trace_triggers.run_if(|| std::env::var_os("KYPER_TRIGGER_TRACE").is_some()),
+    )
     .add_systems(PostStartup, render_offscreen_for_screenshot)
     .add_systems(
         Update,
-        (screenshot_and_exit, render_new_cameras_offscreen).run_if(resource_exists::<ScreenshotRequest>),
+        (screenshot_and_exit, render_new_cameras_offscreen)
+            .run_if(resource_exists::<ScreenshotRequest>),
     )
     .add_systems(OnEnter(GameState::Lobby), quickstart)
     .add_systems(
         OnEnter(GameState::Match),
         (
-            fix_match_settings.after(join_quickstart_ai_player).before(crate::start_match),
+            fix_match_settings
+                .after(join_quickstart_ai_player)
+                .before(crate::start_match),
             hold_buttons.after(crate::start_match),
         ),
     )
@@ -125,13 +138,21 @@ fn select_audio_device(app: &mut App) {
         return;
     };
     let devices = default_host_enumerator().output_devices();
-    let Some(device) = devices.into_iter().find(|device| device.name.as_ref().is_some_and(|name| name.contains(&wanted))) else {
+    let Some(device) = devices.into_iter().find(|device| {
+        device
+            .name
+            .as_ref()
+            .is_some_and(|name| name.contains(&wanted))
+    }) else {
         warn!("KYPER_AUDIO_DEVICE: no output device named like {wanted:?}, using the default");
         return;
     };
     info!("KYPER_AUDIO_DEVICE: playing on {:?}", device.name);
     app.insert_resource(AudioStreamConfig(CpalConfig {
-        output: CpalOutputConfig { device_id: Some(device.id), ..default() },
+        output: CpalOutputConfig {
+            device_id: Some(device.id),
+            ..default()
+        },
         ..default()
     }));
 }
@@ -168,7 +189,9 @@ fn trace_triggers(
     mut held: Local<bevy::platform::collections::HashMap<Entity, bool>>,
 ) {
     for (device, ship) in &controllers {
-        let InputDevice::Gamepad(gamepad_entity) = *device else { continue };
+        let InputDevice::Gamepad(gamepad_entity) = *device else {
+            continue;
+        };
         let (Ok(input), Ok(gamepad)) = (ships.get(ship.0), gamepads.get(gamepad_entity)) else {
             continue;
         };
@@ -179,7 +202,14 @@ fn trace_triggers(
         }
         let trigger = |button| {
             let value = gamepad.get(button).unwrap_or(f32::NAN);
-            format!("{value:.4} {}", if gamepad.pressed(button) { "pressed" } else { "released" })
+            format!(
+                "{value:.4} {}",
+                if gamepad.pressed(button) {
+                    "pressed"
+                } else {
+                    "released"
+                }
+            )
         };
         info!(
             "frame {} gamepad {gamepad_entity}: fire {} beam {} | RT2 {} | LT2 {}",
@@ -269,7 +299,11 @@ fn hold_buttons(mut commands: Commands, controllers: Query<Entity, With<PlayerCo
             .split(',')
             .map(str::trim)
             .filter(|name| !name.is_empty())
-            .filter_map(|name| name.parse::<HeldButton>().inspect_err(|error| warn!("KYPER_HOLD: {error}")).ok())
+            .filter_map(|name| {
+                name.parse::<HeldButton>()
+                    .inspect_err(|error| warn!("KYPER_HOLD: {error}"))
+                    .ok()
+            })
             .collect(),
         Err(_) if std::env::var_os("KYPER_SCREENSHOT").is_some() => Vec::new(),
         Err(_) => return,
@@ -287,15 +321,23 @@ fn drop_items(
     ships: Query<&Position, Without<ShipInactive>>,
     mut commands: Commands,
 ) {
-    let Some(Ok(ship)) = local_ships.0.first().map(|&ship| ships.get(ship)) else { return };
+    let Some(Ok(ship)) = local_ships.0.first().map(|&ship| ships.get(ship)) else {
+        return;
+    };
     if !keys.just_pressed(KeyCode::F6) {
         return;
     }
     let drops = [
         (Pickup::Item(ItemKind::ShieldCharge), Vec2::new(-1.5, 3.0)),
         (Pickup::Item(ItemKind::RepairKit), Vec2::new(1.5, 3.0)),
-        (Pickup::Weapon(WeaponKind::ChargeCannon), Vec2::new(-1.5, 4.5)),
-        (Pickup::Weapon(WeaponKind::GrenadeLauncher), Vec2::new(1.5, 4.5)),
+        (
+            Pickup::Weapon(WeaponKind::ChargeCannon),
+            Vec2::new(-1.5, 4.5),
+        ),
+        (
+            Pickup::Weapon(WeaponKind::GrenadeLauncher),
+            Vec2::new(1.5, 4.5),
+        ),
     ];
     for (pickup, offset) in drops {
         let position = ship.0 + offset;
@@ -350,8 +392,14 @@ fn render_offscreen_for_screenshot(
         scale_factor: window.scale_factor(),
     });
     // UI only picks a camera that renders to a window by itself.
-    commands.entity(*camera).insert((target.clone(), IsDefaultUiCamera));
-    commands.insert_resource(ScreenshotRequest { path, delay_secs, target });
+    commands
+        .entity(*camera)
+        .insert((target.clone(), IsDefaultUiCamera));
+    commands.insert_resource(ScreenshotRequest {
+        path,
+        delay_secs,
+        target,
+    });
 }
 
 /// Cameras spawned later (further views, the in-match menu's) render into the
@@ -379,9 +427,11 @@ fn screenshot_and_exit(
         commands
             .spawn(Screenshot(request.target.clone()))
             .observe(save_to_disk(request.path.clone()))
-            .observe(|_: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
-                exit.write(AppExit::Success);
-            });
+            .observe(
+                |_: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
+                    exit.write(AppExit::Success);
+                },
+            );
     }
     // Fallback; normally the app exits once the screenshot is saved.
     if elapsed > request.delay_secs + 20.0 {
@@ -409,8 +459,19 @@ fn draw_light_test(
     light_sources: Query<(&Transform, &LightSource)>,
 ) {
     for (camera, view) in &cameras {
-        let sight_origin = view.and_then(|view| ships.get(view.ship).ok()).map(|position| position.0);
-        draw_light_test_around(&mut gizmos, &tick, &config, &spatial, &occluders, camera, sight_origin, &light_sources);
+        let sight_origin = view
+            .and_then(|view| ships.get(view.ship).ok())
+            .map(|position| position.0);
+        draw_light_test_around(
+            &mut gizmos,
+            &tick,
+            &config,
+            &spatial,
+            &occluders,
+            camera,
+            sight_origin,
+            &light_sources,
+        );
     }
 }
 
@@ -425,8 +486,10 @@ fn draw_light_test_around(
     light_sources: &Query<(&Transform, &LightSource)>,
 ) {
     let star = Dir2::new(config.star_direction(*tick)).unwrap_or(Dir2::X);
-    let lights: Vec<(Vec2, &LightSource)> =
-        light_sources.iter().map(|(transform, light)| (transform.translation.truncate(), light)).collect();
+    let lights: Vec<(Vec2, &LightSource)> = light_sources
+        .iter()
+        .map(|(transform, light)| (transform.translation.truncate(), light))
+        .collect();
     let center = (camera.translation.truncate() / LIGHT_TEST_SPACING).round() * LIGHT_TEST_SPACING;
     let steps = (LIGHT_TEST_REACH / LIGHT_TEST_SPACING) as i32;
     for y in -steps..=steps {
@@ -434,17 +497,25 @@ fn draw_light_test_around(
             let point = center + Vec2::new(x as f32, y as f32) * LIGHT_TEST_SPACING;
             // Occluder tops aren't in the plane; the sim never tests points there.
             let intersections = spatial.point_intersections(point, &SpatialQueryFilter::default());
-            if intersections.iter().any(|entity| occluders.contains(*entity)) {
+            if intersections
+                .iter()
+                .any(|entity| occluders.contains(*entity))
+            {
                 continue;
             }
             let no_filter = SpatialQueryFilter::default();
             let lit = !in_star_shadow(spatial, occluders, config, star, point, &no_filter)
                 || lights.iter().any(|(origin, light)| {
-                    light.covers(*origin, point) && !blocked_by_occluder(spatial, occluders, *origin, point, &no_filter)
+                    light.covers(*origin, point)
+                        && !blocked_by_occluder(spatial, occluders, *origin, point, &no_filter)
                 });
             if !lit {
                 let mark = point.extend(0.45);
-                gizmos.line(mark - Vec3::X * 0.08, mark + Vec3::X * 0.08, Color::srgb(1.0, 0.2, 0.2));
+                gizmos.line(
+                    mark - Vec3::X * 0.08,
+                    mark + Vec3::X * 0.08,
+                    Color::srgb(1.0, 0.2, 0.2),
+                );
             }
             // `update_sight`'s line-of-sight test, from the observer to the target.
             let out_of_sight = sight_origin.is_some_and(|origin| {
@@ -455,7 +526,11 @@ fn draw_light_test_around(
             });
             if out_of_sight {
                 let mark = point.extend(0.45);
-                gizmos.line(mark - Vec3::Y * 0.08, mark + Vec3::Y * 0.08, Color::srgb(0.3, 0.6, 1.0));
+                gizmos.line(
+                    mark - Vec3::Y * 0.08,
+                    mark + Vec3::Y * 0.08,
+                    Color::srgb(0.3, 0.6, 1.0),
+                );
             }
         }
     }

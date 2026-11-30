@@ -133,7 +133,9 @@ impl CrystalDeposit {
 
         // Cluster centres spread around the outline, each a row of slots along it. Rows
         // are short against the stretch of outline each cluster gets, so they don't meet.
-        let most_clusters = ((perimeter / config.perimeter_per_cluster) as usize + 1).clamp(1, 3).min(count);
+        let most_clusters = ((perimeter / config.perimeter_per_cluster) as usize + 1)
+            .clamp(1, 3)
+            .min(count);
         let clusters = rng.random_range(1..=most_clusters);
         let stretch = perimeter / clusters as f32;
         let first = rng.random_range(0.0..perimeter);
@@ -157,7 +159,10 @@ impl CrystalDeposit {
                 } else {
                     0.0
                 };
-                slots.push(CrystalSlot { local_position: point_at(along), amount });
+                slots.push(CrystalSlot {
+                    local_position: point_at(along),
+                    amount,
+                });
             }
         }
         Self { slots, reserve }
@@ -167,12 +172,20 @@ impl CrystalDeposit {
     /// outline, empty, shifted by `offset` (the fragment's centroid in this frame), and
     /// `reserve`. A cluster the cut went through stays a cluster; a fragment from a bare
     /// stretch stays bare.
-    pub(crate) fn of_fragment(parent_slots: &[CrystalSlot], outline: &[Vec2], offset: Vec2, reserve: f32) -> Self {
+    pub(crate) fn of_fragment(
+        parent_slots: &[CrystalSlot],
+        outline: &[Vec2],
+        offset: Vec2,
+        reserve: f32,
+    ) -> Self {
         let slots = parent_slots
             .iter()
             .map(|slot| slot.local_position - offset)
             .filter(|&local_position| polygon_distance(outline, local_position) < 1e-3)
-            .map(|local_position| CrystalSlot { local_position, amount: 0.0 })
+            .map(|local_position| CrystalSlot {
+                local_position,
+                amount: 0.0,
+            })
             .collect();
         Self { slots, reserve }
     }
@@ -332,7 +345,13 @@ pub(crate) fn knock_off_crystals(
     pickup_config: Res<PickupConfig>,
     config: Res<CrystalConfig>,
     mut hits: MessageReader<Damage>,
-    mut asteroids: Query<(&mut CrystalDeposit, &Position, &Rotation, &LinearVelocity, &AngularVelocity)>,
+    mut asteroids: Query<(
+        &mut CrystalDeposit,
+        &Position,
+        &Rotation,
+        &LinearVelocity,
+        &AngularVelocity,
+    )>,
 ) {
     for hit in hits.read() {
         let Ok((mut deposit, position, rotation, lin_vel, ang_vel)) = asteroids.get_mut(hit.target)
@@ -357,12 +376,18 @@ pub(crate) fn knock_off_crystals(
 
         let outward = (world - position.0).normalize_or(-hit.direction);
         let surface_velocity = lin_vel.0 + ang_vel.0 * (world - position.0).perp();
-        spawn_crystal_pickups(&mut commands, &mut rng, &pickup_config, &config, Spill {
-            units: units as u32,
-            origin: world + outward * (pickup_config.radius + 0.1),
-            velocity: surface_velocity,
-            direction: outward,
-        });
+        spawn_crystal_pickups(
+            &mut commands,
+            &mut rng,
+            &pickup_config,
+            &config,
+            Spill {
+                units: units as u32,
+                origin: world + outward * (pickup_config.radius + 0.1),
+                velocity: surface_velocity,
+                direction: outward,
+            },
+        );
     }
 }
 
@@ -375,10 +400,20 @@ fn spill_broken_deposits(
     pickup_config: Res<PickupConfig>,
     config: Res<CrystalConfig>,
     mut destroyed: MessageReader<Destroyed>,
-    asteroids: Query<(&CrystalDeposit, &Position, &Rotation, &LinearVelocity, &AngularVelocity), With<Asteroid>>,
+    asteroids: Query<
+        (
+            &CrystalDeposit,
+            &Position,
+            &Rotation,
+            &LinearVelocity,
+            &AngularVelocity,
+        ),
+        With<Asteroid>,
+    >,
 ) {
     for event in destroyed.read() {
-        let Ok((deposit, position, rotation, lin_vel, ang_vel)) = asteroids.get(event.entity) else {
+        let Ok((deposit, position, rotation, lin_vel, ang_vel)) = asteroids.get(event.entity)
+        else {
             continue;
         };
         for slot in &deposit.slots {
@@ -388,21 +423,33 @@ fn spill_broken_deposits(
             }
             let offset = *rotation * slot.local_position;
             let outward = offset.normalize_or(Vec2::X);
-            spawn_crystal_pickups(&mut commands, &mut rng, &pickup_config, &config, Spill {
-                units,
-                origin: position.0 + offset + outward * (pickup_config.radius + 0.1),
-                velocity: lin_vel.0 + ang_vel.0 * offset.perp(),
-                direction: outward,
-            });
+            spawn_crystal_pickups(
+                &mut commands,
+                &mut rng,
+                &pickup_config,
+                &config,
+                Spill {
+                    units,
+                    origin: position.0 + offset + outward * (pickup_config.radius + 0.1),
+                    velocity: lin_vel.0 + ang_vel.0 * offset.perp(),
+                    direction: outward,
+                },
+            );
         }
         let inside = (deposit.reserve * config.break_release).floor() as u32;
         let back = -event.direction.normalize_or(Vec2::X);
-        spawn_crystal_pickups(&mut commands, &mut rng, &pickup_config, &config, Spill {
-            units: inside,
-            origin: event.point + back * (pickup_config.radius + 0.3),
-            velocity: lin_vel.0,
-            direction: back,
-        });
+        spawn_crystal_pickups(
+            &mut commands,
+            &mut rng,
+            &pickup_config,
+            &config,
+            Spill {
+                units: inside,
+                origin: event.point + back * (pickup_config.radius + 0.3),
+                velocity: lin_vel.0,
+                direction: back,
+            },
+        );
     }
 }
 
@@ -424,10 +471,19 @@ mod tests {
         let mut rng = SimRng::from_seed(7);
         for seed in 0..50 {
             let outline = procedural_outline(seed, 3.0 + seed as f32 * 0.18);
-            let perimeter: f32 = (0..outline.len()).map(|i| outline[i].distance(outline[(i + 1) % outline.len()])).sum();
+            let perimeter: f32 = (0..outline.len())
+                .map(|i| outline[i].distance(outline[(i + 1) % outline.len()]))
+                .sum();
             let deposit = CrystalDeposit::generate(&mut rng, &outline, 1000.0, &config, true);
-            let positions: Vec<Vec2> = deposit.slots.iter().map(|slot| slot.local_position).collect();
-            assert_eq!(positions.len(), ((perimeter * config.slots_per_metre).round() as usize).max(1));
+            let positions: Vec<Vec2> = deposit
+                .slots
+                .iter()
+                .map(|slot| slot.local_position)
+                .collect();
+            assert_eq!(
+                positions.len(),
+                ((perimeter * config.slots_per_metre).round() as usize).max(1)
+            );
             if positions.len() < 2 {
                 continue;
             }
@@ -438,15 +494,27 @@ mod tests {
                     .filter(|&(other, _)| other != index)
                     .map(|(_, other)| other.distance(position))
                     .fold(f32::INFINITY, f32::min);
-                assert!(nearest > config.slot_spacing * 0.6, "rock {seed}: two gems overlap ({nearest} m)");
-                assert!(nearest < config.slot_spacing * 1.4, "rock {seed}: a slot is on its own ({nearest} m)");
+                assert!(
+                    nearest > config.slot_spacing * 0.6,
+                    "rock {seed}: two gems overlap ({nearest} m)"
+                );
+                assert!(
+                    nearest < config.slot_spacing * 1.4,
+                    "rock {seed}: a slot is on its own ({nearest} m)"
+                );
             }
-            let mut angles: Vec<f32> = positions.iter().map(|position| position.to_angle()).collect();
+            let mut angles: Vec<f32> = positions
+                .iter()
+                .map(|position| position.to_angle())
+                .collect();
             angles.sort_by(f32::total_cmp);
             let widest = (0..angles.len())
                 .map(|i| (angles[(i + 1) % angles.len()] - angles[i]).rem_euclid(TAU))
                 .fold(0.0, f32::max);
-            assert!(widest > TAU / 6.0, "rock {seed}: no bare stretch, widest gap {widest} rad");
+            assert!(
+                widest > TAU / 6.0,
+                "rock {seed}: no bare stretch, widest gap {widest} rad"
+            );
         }
     }
 
@@ -462,8 +530,12 @@ mod tests {
         let mut kept = 0;
         for side in [1.0, -1.0] {
             let (piece, centroid) = shape.cut(point, normal * side).unwrap();
-            let piece_deposit = CrystalDeposit::of_fragment(&deposit.slots, &piece.vertices, centroid, 10.0);
-            let expected = deposit.slots.iter().filter(|slot| (slot.local_position - point).dot(normal * side) > 0.0);
+            let piece_deposit =
+                CrystalDeposit::of_fragment(&deposit.slots, &piece.vertices, centroid, 10.0);
+            let expected = deposit
+                .slots
+                .iter()
+                .filter(|slot| (slot.local_position - point).dot(normal * side) > 0.0);
             assert_eq!(piece_deposit.slots.len(), expected.clone().count());
             for (slot, parent) in piece_deposit.slots.iter().zip(expected) {
                 assert!((slot.local_position + centroid).distance(parent.local_position) < 1e-4);

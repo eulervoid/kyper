@@ -116,7 +116,9 @@ pub enum Grappler {
 impl MapEntities for Grappler {
     fn map_entities<M: EntityMapper>(&mut self, mapper: &mut M) {
         match self {
-            Grappler::Approaching { target } | Grappler::Reeling { target } | Grappler::Retreating { target, .. } => {
+            Grappler::Approaching { target }
+            | Grappler::Reeling { target }
+            | Grappler::Retreating { target, .. } => {
                 *target = mapper.get_mapped(*target);
             }
             Grappler::Drifting | Grappler::Searching { .. } => {}
@@ -136,16 +138,31 @@ pub(crate) fn plugin(app: &mut App) {
                 .in_set(SimSet::Hazards)
                 .after(crate::seeker::steer_seekers),
         )
-        .add_systems(FixedUpdate, destroy_grapplers.in_set(SimSet::Destruction).run_if(is_authoritative));
+        .add_systems(
+            FixedUpdate,
+            destroy_grapplers
+                .in_set(SimSet::Destruction)
+                .run_if(is_authoritative),
+        );
 }
 
-fn set_sight_range(trigger: On<Add<Grappler>>, config: Res<GrapplerConfig>, mut commands: Commands) {
-    commands.entity(trigger.entity).insert(SightRange(config.sight_range));
+fn set_sight_range(
+    trigger: On<Add<Grappler>>,
+    config: Res<GrapplerConfig>,
+    mut commands: Commands,
+) {
+    commands
+        .entity(trigger.entity)
+        .insert(SightRange(config.sight_range));
 }
 
 /// Physics of a grappler. Network clients add this to replicated grapplers.
 pub fn grappler_physics(config: &GrapplerConfig) -> impl Bundle + use<> {
-    (RigidBody::Dynamic, Collider::circle(config.radius), ColliderDensity(config.density))
+    (
+        RigidBody::Dynamic,
+        Collider::circle(config.radius),
+        ColliderDensity(config.density),
+    )
 }
 
 pub fn grappler_bundle(config: &GrapplerConfig, position: Vec2) -> impl Bundle + use<> {
@@ -173,7 +190,16 @@ pub(crate) fn scatter_grapplers(
     taken: Query<&Position, Or<(With<Mine>, With<Seeker>, With<Derelict>)>>,
 ) {
     let taken: Vec<Vec2> = taken.iter().map(|position| position.0).collect();
-    let spots = hazard_spots(&mut rng, &arena, &field, &asteroids, &taken, config.count, config.radius, 8.0);
+    let spots = hazard_spots(
+        &mut rng,
+        &arena,
+        &field,
+        &asteroids,
+        &taken,
+        config.count,
+        config.radius,
+        8.0,
+    );
     for spot in spots {
         commands.spawn(grappler_bundle(&config, spot));
     }
@@ -193,10 +219,12 @@ fn choose_targets(
 ) {
     for (entity, mut grappler, position, sight) in &mut grapplers {
         let heard = || {
-            noises.heard_last_tick(entity, position.0, sight, *tick).map(|noise| Grappler::Searching {
-                point: noise.position,
-                until_tick: tick.0 + config.search_ticks as u64,
-            })
+            noises
+                .heard_last_tick(entity, position.0, sight, *tick)
+                .map(|noise| Grappler::Searching {
+                    point: noise.position,
+                    until_tick: tick.0 + config.search_ticks as u64,
+                })
         };
         match *grappler {
             Grappler::Drifting | Grappler::Searching { .. } => {
@@ -235,28 +263,60 @@ pub(crate) fn steer_grapplers(
     tick: Res<SimTick>,
     config: Res<GrapplerConfig>,
     spatial: SpatialQuery,
-    mut grapplers: Query<(Entity, &mut Grappler, &TractorBeam, &mut BeamInput, &mut Exposure, &Position, &ComputedMass, Forces)>,
-    ships: Query<(&Position, &LinearVelocity), (With<Ship>, Without<ShipInactive>, Without<Grappler>)>,
-    hazards: Query<&Position, (Or<(With<Asteroid>, With<Mine>, With<Seeker>)>, Without<Grappler>)>,
+    mut grapplers: Query<(
+        Entity,
+        &mut Grappler,
+        &TractorBeam,
+        &mut BeamInput,
+        &mut Exposure,
+        &Position,
+        &ComputedMass,
+        Forces,
+    )>,
+    ships: Query<
+        (&Position, &LinearVelocity),
+        (With<Ship>, Without<ShipInactive>, Without<Grappler>),
+    >,
+    hazards: Query<
+        &Position,
+        (
+            Or<(With<Asteroid>, With<Mine>, With<Seeker>)>,
+            Without<Grappler>,
+        ),
+    >,
 ) {
-    for (entity, mut grappler, beam, mut beam_input, mut exposure, position, mass, mut forces) in &mut grapplers {
-        let retreat = |target| Grappler::Retreating { target, until_tick: tick.0 + config.retreat_ticks as u64 };
+    for (entity, mut grappler, beam, mut beam_input, mut exposure, position, mass, mut forces) in
+        &mut grapplers
+    {
+        let retreat = |target| Grappler::Retreating {
+            target,
+            until_tick: tick.0 + config.retreat_ticks as u64,
+        };
         let next = match *grappler {
             Grappler::Drifting => Grappler::Drifting,
             Grappler::Approaching { target } => match *beam {
-                TractorBeam::Attached { target: caught, .. } if caught == target => Grappler::Reeling { target },
-                TractorBeam::Attached { .. } | TractorBeam::Broken => retreat(target),
-                TractorBeam::Idle | TractorBeam::Searching { .. } => Grappler::Approaching { target },
-            },
-            Grappler::Reeling { target } => match *beam {
-                TractorBeam::Attached { target: caught, .. } if caught == target && ships.contains(target) => {
+                TractorBeam::Attached { target: caught, .. } if caught == target => {
                     Grappler::Reeling { target }
                 }
-                TractorBeam::Idle | TractorBeam::Searching { .. } | TractorBeam::Attached { .. } | TractorBeam::Broken => {
-                    retreat(target)
+                TractorBeam::Attached { .. } | TractorBeam::Broken => retreat(target),
+                TractorBeam::Idle | TractorBeam::Searching { .. } => {
+                    Grappler::Approaching { target }
                 }
             },
-            Grappler::Retreating { until_tick, .. } | Grappler::Searching { until_tick, .. } if tick.0 >= until_tick => {
+            Grappler::Reeling { target } => match *beam {
+                TractorBeam::Attached { target: caught, .. }
+                    if caught == target && ships.contains(target) =>
+                {
+                    Grappler::Reeling { target }
+                }
+                TractorBeam::Idle
+                | TractorBeam::Searching { .. }
+                | TractorBeam::Attached { .. }
+                | TractorBeam::Broken => retreat(target),
+            },
+            Grappler::Retreating { until_tick, .. } | Grappler::Searching { until_tick, .. }
+                if tick.0 >= until_tick =>
+            {
                 Grappler::Drifting
             }
             retreating @ Grappler::Retreating { .. } => retreating,
@@ -268,13 +328,20 @@ pub(crate) fn steer_grapplers(
             let force = (wanted - forces.linear_velocity()) * config.steering_rate * mass.value();
             force.clamp_length_max(config.thrust_force)
         };
-        let ship = |target| ships.get(target).ok().map(|(ship_position, velocity)| (ship_position.0, velocity.0));
+        let ship = |target| {
+            ships
+                .get(target)
+                .ok()
+                .map(|(ship_position, velocity)| (ship_position.0, velocity.0))
+        };
         let (wanted_input, force) = match next {
             Grappler::Drifting => (BeamInput::Off, Vec2::ZERO),
             Grappler::Searching { point, .. } => {
                 // Slow down on arrival and hover there.
                 let offset = point - position.0;
-                let speed = config.search_speed.min(offset.length() * config.braking_rate);
+                let speed = config
+                    .search_speed
+                    .min(offset.length() * config.braking_rate);
                 (BeamInput::Off, steer(offset.normalize_or_zero() * speed))
             }
             Grappler::Approaching { target } => match ship(target) {
@@ -282,30 +349,49 @@ pub(crate) fn steer_grapplers(
                     let offset = ship_position - position.0;
                     let towards = offset.normalize_or_zero();
                     let input = if offset.length() <= config.latch_range {
-                        BeamInput::On { direction: towards, reel: 0.0 }
+                        BeamInput::On {
+                            direction: towards,
+                            reel: 0.0,
+                        }
                     } else {
                         BeamInput::Off
                     };
-                    (input, steer(ship_velocity + towards * config.approach_speed))
+                    (
+                        input,
+                        steer(ship_velocity + towards * config.approach_speed),
+                    )
                 }
                 None => (BeamInput::Off, Vec2::ZERO),
             },
             Grappler::Reeling { target } => match ship(target) {
                 Some((ship_position, _)) => {
-                    let input = BeamInput::On { direction: (ship_position - position.0).normalize_or_zero(), reel: 1.0 };
-                    let nearest_hazard = hazards
-                        .iter()
-                        .map(|hazard| hazard.0)
-                        .min_by(|a, b| a.distance_squared(ship_position).total_cmp(&b.distance_squared(ship_position)));
+                    let input = BeamInput::On {
+                        direction: (ship_position - position.0).normalize_or_zero(),
+                        reel: 1.0,
+                    };
+                    let nearest_hazard = hazards.iter().map(|hazard| hazard.0).min_by(|a, b| {
+                        a.distance_squared(ship_position)
+                            .total_cmp(&b.distance_squared(ship_position))
+                    });
                     let haul = nearest_hazard.map_or(Vec2::ZERO, |hazard| {
                         // Room left before the drone itself hits something on the way.
                         let offset = hazard - position.0;
                         let filter = SpatialQueryFilter::from_excluded_entities([entity, target]);
                         let room = Dir2::new(offset)
                             .ok()
-                            .and_then(|direction| spatial.cast_ray(position.0, direction, offset.length(), true, &filter))
+                            .and_then(|direction| {
+                                spatial.cast_ray(
+                                    position.0,
+                                    direction,
+                                    offset.length(),
+                                    true,
+                                    &filter,
+                                )
+                            })
                             .map_or(offset.length(), |hit| hit.distance);
-                        let speed = config.haul_speed.min((room - config.stop_distance).max(0.0) * config.braking_rate);
+                        let speed = config
+                            .haul_speed
+                            .min((room - config.stop_distance).max(0.0) * config.braking_rate);
                         steer(offset.normalize_or_zero() * speed)
                     });
                     (input, haul)

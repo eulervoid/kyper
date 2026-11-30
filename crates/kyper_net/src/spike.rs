@@ -49,7 +49,10 @@ pub fn ensure_port_free(port: u16) {
 pub fn server_app(app: &mut App, transport: ServerTransport) {
     app.add_plugins(NetServerPlugin { transport })
         .add_plugins(SpikeMatchPlugin)
-        .add_systems(FixedPostUpdate, log_state::<true>.after(PhysicsSystems::Last))
+        .add_systems(
+            FixedPostUpdate,
+            log_state::<true>.after(PhysicsSystems::Last),
+        )
         .add_observer(log_death)
         .add_observer(log_server_shot)
         .add_observer(log_server_shot_end)
@@ -76,26 +79,32 @@ pub fn client_app(app: &mut App, client: SpikeClient, latency_ms: u64, transport
         good_loss: 0.02,
         ..default()
     });
-    app.add_plugins(NetClientPlugin { transport, link_conditioner })
-        .add_plugins(SpikeMatchPlugin)
-        .insert_resource(client)
-        .add_observer(print_own_peer)
-        .add_systems(FixedPreUpdate, scripted_input.in_set(InputSystems::WriteClientInputs))
-        .init_resource::<ShotLog>()
-        .add_systems(
-            FixedUpdate,
-            fire_ghost_shot
-                .before(SimSet::Control)
-                .run_if(not(lightyear::prelude::is_in_rollback)),
-        )
-        .add_systems(
-            FixedPostUpdate,
-            (log_state::<false>, track_shots)
-                .after(PhysicsSystems::Last)
-                .run_if(not(lightyear::prelude::is_in_rollback)),
-        )
-        .add_systems(Last, print_shots_on_exit)
-        .add_observer(count_shot_spawns);
+    app.add_plugins(NetClientPlugin {
+        transport,
+        link_conditioner,
+    })
+    .add_plugins(SpikeMatchPlugin)
+    .insert_resource(client)
+    .add_observer(print_own_peer)
+    .add_systems(
+        FixedPreUpdate,
+        scripted_input.in_set(InputSystems::WriteClientInputs),
+    )
+    .init_resource::<ShotLog>()
+    .add_systems(
+        FixedUpdate,
+        fire_ghost_shot
+            .before(SimSet::Control)
+            .run_if(not(lightyear::prelude::is_in_rollback)),
+    )
+    .add_systems(
+        FixedPostUpdate,
+        (log_state::<false>, track_shots)
+            .after(PhysicsSystems::Last)
+            .run_if(not(lightyear::prelude::is_in_rollback)),
+    )
+    .add_systems(Last, print_shots_on_exit)
+    .add_observer(count_shot_spawns);
     if let ClientTransport::Iroh { .. } = transport {
         app.add_plugins(IrohDiagnosticsPlugin);
     }
@@ -112,7 +121,9 @@ impl Plugin for SpikeMatchPlugin {
             seed: Some(PROTOCOL_ID),
             ..default()
         })
-        .add_systems(Startup, |mut next: ResMut<NextState<MatchState>>| next.set(MatchState::Running));
+        .add_systems(Startup, |mut next: ResMut<NextState<MatchState>>| {
+            next.set(MatchState::Running)
+        });
     }
 }
 
@@ -148,9 +159,18 @@ fn log_server_shot(trigger: On<Add<Projectile>>, shots: Query<&Projectile>) {
 }
 
 /// `FX <shooter> <fired tick> <tick>`: a server shot hit something or expired.
-fn log_server_shot_end(trigger: On<Remove<Projectile>>, shots: Query<&Projectile>, tick: Res<SimTick>) {
+fn log_server_shot_end(
+    trigger: On<Remove<Projectile>>,
+    shots: Query<&Projectile>,
+    tick: Res<SimTick>,
+) {
     if let Ok(shot) = shots.get(trigger.entity) {
-        println!("FX {} {} {}", shot.shooter.to_bits(), shot.fired_tick, tick.0);
+        println!(
+            "FX {} {} {}",
+            shot.shooter.to_bits(),
+            shot.fired_tick,
+            tick.0
+        );
     }
 }
 
@@ -168,9 +188,16 @@ fn fire_ghost_shot(
         return;
     }
     for (mut weapons, input) in &mut ships {
-        let Weapon::Cannon(cannon) = weapons.active() else { continue };
-        if input.fire && matches!(cannon.heat, Heat::Firing(_)) && cannon.next_fire_tick > tick.0 + 2 {
-            let Weapon::Cannon(cannon) = weapons.active_mut() else { continue };
+        let Weapon::Cannon(cannon) = weapons.active() else {
+            continue;
+        };
+        if input.fire
+            && matches!(cannon.heat, Heat::Firing(_))
+            && cannon.next_fire_tick > tick.0 + 2
+        {
+            let Weapon::Cannon(cannon) = weapons.active_mut() else {
+                continue;
+            };
             cannon.next_fire_tick = tick.0;
             *last_ghost = tick.0;
         }
@@ -210,9 +237,13 @@ fn count_shot_spawns(
     entity_map: Option<Res<bevy_replicon::shared::server_entity_map::ServerEntityMap>>,
     mut log: ResMut<ShotLog>,
 ) {
-    let (Ok(shot), Some(entity_map)) = (shots.get(trigger.entity), entity_map) else { return };
+    let (Ok(shot), Some(entity_map)) = (shots.get(trigger.entity), entity_map) else {
+        return;
+    };
     if let Some(shooter) = entity_map.to_server().get(&shot.shooter) {
-        *log.spawns.entry((shooter.to_bits(), shot.fired_tick)).or_default() += 1;
+        *log.spawns
+            .entry((shooter.to_bits(), shot.fired_tick))
+            .or_default() += 1;
     }
 }
 
@@ -220,13 +251,23 @@ fn track_shots(
     tick: Res<SimTick>,
     mut log: ResMut<ShotLog>,
     // Ended shots are hidden, but can still be taken over by the server's copy.
-    shots: Query<(&Projectile, Has<Remote>, Has<PreSpawned>, Has<PredictionDisable>), Allow<PredictionDisable>>,
+    shots: Query<
+        (
+            &Projectile,
+            Has<Remote>,
+            Has<PreSpawned>,
+            Has<PredictionDisable>,
+        ),
+        Allow<PredictionDisable>,
+    >,
     own_ships: Query<(), With<InputMarker<ShipInput>>>,
     entity_map: Res<bevy_replicon::shared::server_entity_map::ServerEntityMap>,
 ) {
     let mut copies: HashMap<(u64, u64), usize> = HashMap::new();
     for (shot, remote, prespawned, hidden) in &shots {
-        let Some(shooter) = entity_map.to_server().get(&shot.shooter) else { continue };
+        let Some(shooter) = entity_map.to_server().get(&shot.shooter) else {
+            continue;
+        };
         let key = (shooter.to_bits(), shot.fired_tick);
         if hidden {
             if let Some(seen) = log.seen.get_mut(&key) {
@@ -260,7 +301,11 @@ fn track_shots(
 
 /// `X<id> <shooter> <fired> <first seen> <last seen> <gaps> <max copies> <own> <from server> <matched> <orphaned> <spawns>`
 /// per shot when the app exits.
-fn print_shots_on_exit(mut exit: MessageReader<AppExit>, log: Res<ShotLog>, spike: Res<SpikeClient>) {
+fn print_shots_on_exit(
+    mut exit: MessageReader<AppExit>,
+    log: Res<ShotLog>,
+    spike: Res<SpikeClient>,
+) {
     if exit.read().last().is_none() {
         return;
     }
@@ -286,7 +331,8 @@ struct IrohDiagnosticsPlugin;
 
 impl Plugin for IrohDiagnosticsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, report_path).add_systems(Last, report_traffic_on_exit);
+        app.add_systems(Update, report_path)
+            .add_systems(Last, report_traffic_on_exit);
     }
 }
 
@@ -296,7 +342,14 @@ struct ReportedPath(TransportAddr);
 
 /// `P <peer> <direct|relay> <rtt ms> <datagram size>` whenever a session's path changes.
 fn report_path(
-    sessions: Query<(Entity, &IrohSession, &SelectedPath, &PacketRtt, &Session, Option<&ReportedPath>)>,
+    sessions: Query<(
+        Entity,
+        &IrohSession,
+        &SelectedPath,
+        &PacketRtt,
+        &Session,
+        Option<&ReportedPath>,
+    )>,
     mut commands: Commands,
 ) {
     for (entity, session, path, rtt, io, reported) in &sessions {
@@ -323,7 +376,10 @@ fn report_path(
 }
 
 /// `B <peer> <bytes sent> <bytes received>` per session when the app exits.
-fn report_traffic_on_exit(mut exit: MessageReader<AppExit>, sessions: Query<(&IrohSession, &Session)>) {
+fn report_traffic_on_exit(
+    mut exit: MessageReader<AppExit>,
+    sessions: Query<(&IrohSession, &Session)>,
+) {
     if exit.read().last().is_none() {
         return;
     }
@@ -366,8 +422,12 @@ struct ScriptState {
     target: Option<Vec2>,
 }
 
-type OwnShip<'w, 's> =
-    Query<'w, 's, (&'static mut ActionState<ShipInput>, &'static Position), With<InputMarker<ShipInput>>>;
+type OwnShip<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut ActionState<ShipInput>, &'static Position),
+    With<InputMarker<ShipInput>>,
+>;
 
 fn scripted_input(
     spike: Res<SpikeClient>,
@@ -458,12 +518,23 @@ fn log_state<const SERVER: bool>(
         format!("C{}", spike.map(|s| s.id).unwrap_or(0))
     };
     let cuts: usize = rocks.iter().map(|shape| shape.cuts.len()).sum();
-    println!("A{} {} {} {cuts}", tag.trim_start_matches('C'), tick.0, rocks.iter().count());
+    println!(
+        "A{} {} {} {cuts}",
+        tag.trim_start_matches('C'),
+        tick.0,
+        rocks.iter().count()
+    );
     if !tick.0.is_multiple_of(8) {
         return;
     }
     for (player, pos, beam) in &ships {
-        let mut line = format!("{tag} {} {} {:.4} {:.4}", tick.0, player.0.to_bits(), pos.x, pos.y);
+        let mut line = format!(
+            "{tag} {} {} {:.4} {:.4}",
+            tick.0,
+            player.0.to_bits(),
+            pos.x,
+            pos.y
+        );
         if let TractorBeam::Attached { target, .. } = beam
             && let Ok(rock) = bodies.get(*target)
         {
@@ -471,11 +542,28 @@ fn log_state<const SERVER: bool>(
         }
         println!("{line}");
     }
-    if !SERVER && tick.0.is_multiple_of(64) && let Some(m) = metrics {
-        println!("R{} {} {} {}", tag.trim_start_matches('C'), tick.0, m.rollbacks, m.rollback_ticks);
+    if !SERVER
+        && tick.0.is_multiple_of(64)
+        && let Some(m) = metrics
+    {
+        println!(
+            "R{} {} {} {}",
+            tag.trim_start_matches('C'),
+            tick.0,
+            m.rollbacks,
+            m.rollback_ticks
+        );
     }
-    if !SERVER && tick.0.is_multiple_of(64) && let Ok(link) = client_link.single() {
-        println!("L{} {} {:.1}", tag.trim_start_matches('C'), tick.0, link.stats.rtt.as_secs_f64() * 1000.0);
+    if !SERVER
+        && tick.0.is_multiple_of(64)
+        && let Ok(link) = client_link.single()
+    {
+        println!(
+            "L{} {} {:.1}",
+            tag.trim_start_matches('C'),
+            tick.0,
+            link.stats.rtt.as_secs_f64() * 1000.0
+        );
     }
     if tick.0.is_multiple_of(64) {
         let sealed = derelicts
@@ -483,7 +571,12 @@ fn log_state<const SERVER: bool>(
             .flat_map(|derelict| &derelict.spots)
             .filter(|spot| spot.state == SpotState::Sealed)
             .count();
-        println!("W{} {} {} {sealed}", tag.trim_start_matches('C'), tick.0, derelicts.iter().count());
+        println!(
+            "W{} {} {} {sealed}",
+            tag.trim_start_matches('C'),
+            tick.0,
+            derelicts.iter().count()
+        );
         for transport in &transports {
             let state = match transport.state {
                 TransportState::WarpingIn { .. } => "warping-in",
@@ -508,7 +601,10 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
     let spawn = |args: &[&str]| {
         Command::new(&exe)
             .args(args)
-            .env("RUST_LOG", std::env::var("SPIKE_LOG").unwrap_or_else(|_| "warn".to_string()))
+            .env(
+                "RUST_LOG",
+                std::env::var("SPIKE_LOG").unwrap_or_else(|_| "warn".to_string()),
+            )
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
@@ -518,7 +614,10 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
     let collect = |child: std::process::Child, invite: Option<mpsc::Sender<String>>| {
         std::thread::spawn(move || {
             let mut lines = Vec::new();
-            for line in BufReader::new(child.stdout.unwrap()).lines().map_while(Result::ok) {
+            for line in BufReader::new(child.stdout.unwrap())
+                .lines()
+                .map_while(Result::ok)
+            {
                 if let (Some(invite), Some(code)) = (&invite, line.strip_prefix("invite ")) {
                     _ = invite.send(code.to_string());
                 }
@@ -532,20 +631,34 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
             let port_arg = free_port().to_string();
             let server = collect(spawn(&["server", &server_secs_arg, &port_arg]), None);
             std::thread::sleep(std::time::Duration::from_millis(800));
-            let client = |id, script| spawn(&["client", id, script, &secs_arg, &latency_arg, &port_arg]);
+            let client =
+                |id, script| spawn(&["client", id, script, &secs_arg, &latency_arg, &port_arg]);
             (server, client("1", "tow"), client("2", "circle"))
         }
         TransportKind::Iroh(network) => {
             let (invite_tx, invite_rx) = mpsc::channel();
-            let server = collect(spawn(&["server", "--iroh", &server_secs_arg]), Some(invite_tx));
+            let server = collect(
+                spawn(&["server", "--iroh", &server_secs_arg]),
+                Some(invite_tx),
+            );
             let Ok(code) = invite_rx.recv_timeout(std::time::Duration::from_secs(15)) else {
-                eprintln!("the iroh server printed no invite code within 15 s (no relay reachable?)");
+                eprintln!(
+                    "the iroh server printed no invite code within 15 s (no relay reachable?)"
+                );
                 std::process::exit(1);
             };
             // `--relay-only` relays client 1 only: n0's public relays pass about 1 Mbit/s per
             // connection, and two relayed clients share the host's one connection.
             let client = |id, script| {
-                let mut args = vec!["client", id, script, "--iroh", &code, &secs_arg, &latency_arg];
+                let mut args = vec![
+                    "client",
+                    id,
+                    script,
+                    "--iroh",
+                    &code,
+                    &secs_arg,
+                    &latency_arg,
+                ];
                 if network == IrohNetwork::RelayOnly && id == "1" {
                     args.push("--relay-only");
                 }
@@ -554,13 +667,24 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
             (server, client("1", "tow"), client("2", "circle"))
         }
     };
-    let handles = [("server".to_string(), server), ("C1".to_string(), collect(c1, None)), ("C2".to_string(), collect(c2, None))];
+    let handles = [
+        ("server".to_string(), server),
+        ("C1".to_string(), collect(c1, None)),
+        ("C2".to_string(), collect(c2, None)),
+    ];
     let mut lines = Vec::new();
     // Path reports (`P <peer> <kind> <rtt> <datagram size>`) per process.
     let mut paths: Vec<(String, Vec<String>)> = Vec::new();
     for (name, handle) in handles {
         let output = handle.join().unwrap();
-        paths.push((name, output.iter().filter(|line| line.starts_with("P ") || line.starts_with("B ")).cloned().collect()));
+        paths.push((
+            name,
+            output
+                .iter()
+                .filter(|line| line.starts_with("P ") || line.starts_with("B "))
+                .cloned()
+                .collect(),
+        ));
         lines.extend(output);
     }
 
@@ -596,21 +720,34 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
         }
         if f.first().is_some_and(|t| t.starts_with('L')) && f.len() == 3 {
             if let Some(rtt) = num(2) {
-                rtts.entry(format!("C{}", &f[0][1..])).or_default().push(rtt);
+                rtts.entry(format!("C{}", &f[0][1..]))
+                    .or_default()
+                    .push(rtt);
             }
             continue;
         }
         if f.first().is_some_and(|t| t.starts_with('R')) && f.len() == 4 {
-            rollbacks.insert(f[0].to_string(), (f[2].parse().unwrap_or(0), f[3].parse().unwrap_or(0)));
+            rollbacks.insert(
+                f[0].to_string(),
+                (f[2].parse().unwrap_or(0), f[3].parse().unwrap_or(0)),
+            );
             continue;
         }
         if f.first().is_some_and(|t| t.starts_with('W')) && f.len() == 4 {
-            derelicts.insert(f[0].to_string(), (f[2].parse().unwrap_or(0), f[3].parse().unwrap_or(0)));
+            derelicts.insert(
+                f[0].to_string(),
+                (f[2].parse().unwrap_or(0), f[3].parse().unwrap_or(0)),
+            );
             continue;
         }
         if f.first().is_some_and(|t| t.starts_with('A')) && f.len() == 4 {
-            let (Ok(tick), Ok(count), Ok(cuts)) = (f[1].parse(), f[2].parse(), f[3].parse()) else { continue };
-            rocks.entry(f[0].to_string()).or_default().insert(tick, (count, cuts));
+            let (Ok(tick), Ok(count), Ok(cuts)) = (f[1].parse(), f[2].parse(), f[3].parse()) else {
+                continue;
+            };
+            rocks
+                .entry(f[0].to_string())
+                .or_default()
+                .insert(tick, (count, cuts));
             continue;
         }
         if f.first().is_some_and(|t| t.starts_with('T')) && f.len() == 3 {
@@ -634,20 +771,36 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
         }
         if f.first().is_some_and(|t| t.starts_with('X')) && f.len() == 12 {
             let n: Vec<u64> = f[1..].iter().filter_map(|v| v.parse().ok()).collect();
-            if let [shooter, fired, first, last, gaps, max_copies, own, from_server, matched, orphaned, spawns] = n[..] {
-                client_shots.entry(format!("C{}", &f[0][1..])).or_default().push(ShotRecord {
-                    shooter,
-                    fired,
-                    first,
-                    last,
-                    gaps,
-                    max_copies,
-                    own: own == 1,
-                    from_server: from_server == 1,
-                    matched: matched == 1,
-                    orphaned: orphaned == 1,
-                    spawns,
-                });
+            if let [
+                shooter,
+                fired,
+                first,
+                last,
+                gaps,
+                max_copies,
+                own,
+                from_server,
+                matched,
+                orphaned,
+                spawns,
+            ] = n[..]
+            {
+                client_shots
+                    .entry(format!("C{}", &f[0][1..]))
+                    .or_default()
+                    .push(ShotRecord {
+                        shooter,
+                        fired,
+                        first,
+                        last,
+                        gaps,
+                        max_copies,
+                        own: own == 1,
+                        from_server: from_server == 1,
+                        matched: matched == 1,
+                        orphaned: orphaned == 1,
+                        spawns,
+                    });
             }
             continue;
         }
@@ -658,7 +811,9 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
         if f.len() < 5 {
             continue;
         }
-        let (Ok(tick), Ok(player), Some(x), Some(y)) = (f[1].parse::<u64>(), f[2].parse::<u64>(), num(3), num(4)) else {
+        let (Ok(tick), Ok(player), Some(x), Some(y)) =
+            (f[1].parse::<u64>(), f[2].parse::<u64>(), num(3), num(4))
+        else {
             continue;
         };
         let rock = num(5).zip(num(6)).map(|(x, y)| Vec2::new(x, y));
@@ -666,7 +821,10 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
         if f[0] == "S" {
             server_state.insert(entry.0, (entry.1, entry.2));
         } else if f[0].starts_with('C') {
-            client_state.entry(f[0].to_string()).or_default().push(entry);
+            client_state
+                .entry(f[0].to_string())
+                .or_default()
+                .push(entry);
         }
     }
 
@@ -680,9 +838,15 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
         latency_ms / 5
     );
     for (name, reports) in &paths {
-        let paths: Vec<&str> = reports.iter().filter_map(|line| line.strip_prefix("P ")).collect();
+        let paths: Vec<&str> = reports
+            .iter()
+            .filter_map(|line| line.strip_prefix("P "))
+            .collect();
         if !paths.is_empty() {
-            println!("iroh paths seen by {name} (peer, path, rtt ms, datagram bytes): {}", paths.join(" | "));
+            println!(
+                "iroh paths seen by {name} (peer, path, rtt ms, datagram bytes): {}",
+                paths.join(" | ")
+            );
         }
         for traffic in reports.iter().filter_map(|line| line.strip_prefix("B ")) {
             let f: Vec<&str> = traffic.split_whitespace().collect();
@@ -700,25 +864,47 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
     println!("server samples: {}", server_state.len());
     let (count, sealed) = derelicts.get("WS").copied().unwrap_or_default();
     println!("derelicts (server): {count}, sealed spots {sealed}");
-    println!("ship deaths (server): {}", if deaths.is_empty() { "none".to_string() } else { deaths.join(", ") });
+    println!(
+        "ship deaths (server): {}",
+        if deaths.is_empty() {
+            "none".to_string()
+        } else {
+            deaths.join(", ")
+        }
+    );
     let transport_line = |world: &str| {
-        transport_states.get(world).map_or_else(|| "none".to_string(), |states| states.join(" -> "))
+        transport_states
+            .get(world)
+            .map_or_else(|| "none".to_string(), |states| states.join(" -> "))
     };
     println!("transport states (server): {}", transport_line("TS"));
     let mut names: Vec<_> = client_state.keys().cloned().collect();
     names.sort();
     for name in names {
-        let own: u64 = own_peer.get(&name).copied().unwrap_or_else(|| name[1..].parse().unwrap_or(0));
+        let own: u64 = own_peer
+            .get(&name)
+            .copied()
+            .unwrap_or_else(|| name[1..].parse().unwrap_or(0));
         let samples = &client_state[&name];
         let mut stats: HashMap<&str, Vec<f32>> = HashMap::new();
         let mut worst: Vec<(f32, u64, &str)> = Vec::new();
         for ((tick, player), pos, rock) in samples {
-            let Some((spos, srock)) = server_state.get(&(*tick, *player)) else { continue };
-            let kind = if *player == own { "own ship" } else { "other ship" };
+            let Some((spos, srock)) = server_state.get(&(*tick, *player)) else {
+                continue;
+            };
+            let kind = if *player == own {
+                "own ship"
+            } else {
+                "other ship"
+            };
             stats.entry(kind).or_default().push(pos.distance(*spos));
             worst.push((pos.distance(*spos), *tick, kind));
             if let (Some(r), Some(sr)) = (rock, srock) {
-                let kind = if *player == own { "own towed rock" } else { "other's towed rock" };
+                let kind = if *player == own {
+                    "own towed rock"
+                } else {
+                    "other's towed rock"
+                };
                 stats.entry(kind).or_default().push(r.distance(*sr));
             }
         }
@@ -736,21 +922,38 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
             let mean = v.iter().sum::<f32>() / v.len() as f32;
             let p95 = v[(v.len() * 95 / 100).min(v.len() - 1)];
             let max = *v.last().unwrap();
-            println!("  {kind:<18} n={:<5} mean err {mean:.3} m   p95 {p95:.3} m   max {max:.3} m", v.len());
+            println!(
+                "  {kind:<18} n={:<5} mean err {mean:.3} m   p95 {p95:.3} m   max {max:.3} m",
+                v.len()
+            );
         }
         worst.sort_by(|a, b| b.0.total_cmp(&a.0));
         for (err, tick, kind) in worst.iter().take(3).filter(|w| w.0 > 1.0) {
             println!("  worst: {kind} err {err:.2} m at tick {tick}");
         }
         let index = &name[1..];
-        let r = rollbacks.get(&format!("R{index}")).copied().unwrap_or_default();
+        let r = rollbacks
+            .get(&format!("R{index}"))
+            .copied()
+            .unwrap_or_default();
         println!("  rollbacks: {} (resimulated ticks: {})", r.0, r.1);
-        let (count, sealed) = derelicts.get(&format!("W{index}")).copied().unwrap_or_default();
+        let (count, sealed) = derelicts
+            .get(&format!("W{index}"))
+            .copied()
+            .unwrap_or_default();
         println!("  derelicts: {count}, sealed spots {sealed}");
         // Shapes replicate with a delay, and a late ship death can still change them: the
         // client should end on what the server had at most `MAX_SHAPE_LAG` ticks before.
-        let (Some(server_rocks), Some(own_rocks)) = (rocks.get("AS"), rocks.get(&format!("A{index}"))) else { continue };
-        if let Some(tick) = own_rocks.keys().filter(|tick| server_rocks.contains_key(tick)).max() {
+        let (Some(server_rocks), Some(own_rocks)) =
+            (rocks.get("AS"), rocks.get(&format!("A{index}")))
+        else {
+            continue;
+        };
+        if let Some(tick) = own_rocks
+            .keys()
+            .filter(|tick| server_rocks.contains_key(tick))
+            .max()
+        {
             let (server, client) = (server_rocks[tick], own_rocks[tick]);
             let behind = (0..=MAX_SHAPE_LAG.min(*tick))
                 .find(|ticks| server_rocks.get(&(tick - ticks)) == Some(&client));
@@ -759,9 +962,14 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
                 Some(ticks) => format!("in sync with the server {ticks} ticks before"),
                 None => "DIFFERENT".to_string(),
             };
-            println!("  rocks and their cuts at tick {tick}: server {server:?}, client {client:?} ({verdict})");
+            println!(
+                "  rocks and their cuts at tick {tick}: server {server:?}, client {client:?} ({verdict})"
+            );
         }
-        println!("  transport states: {}", transport_line(&format!("T{index}")));
+        println!(
+            "  transport states: {}",
+            transport_line(&format!("T{index}"))
+        );
         if let Some(shots) = client_shots.get(&name) {
             report_shots(shots, &server_shots);
         }
@@ -794,8 +1002,9 @@ fn report_shots(shots: &[ShotRecord], server_shots: &HashMap<(u64, u64), Option<
             continue;
         }
         let shooters: Vec<u64> = shots.iter().map(|shot| shot.shooter).collect();
-        let (real, mispredicted): (Vec<&ShotRecord>, Vec<&ShotRecord>) =
-            shots.iter().partition(|shot| server_shots.contains_key(&(shot.shooter, shot.fired)));
+        let (real, mispredicted): (Vec<&ShotRecord>, Vec<&ShotRecord>) = shots
+            .iter()
+            .partition(|shot| server_shots.contains_key(&(shot.shooter, shot.fired)));
         // Shots the server ended on their fire tick are never seen.
         let missing = server_shots
             .iter()
@@ -805,17 +1014,35 @@ fn report_shots(shots: &[ShotRecord], server_shots: &HashMap<(u64, u64), Option<
             .filter(|(key, _)| !shots.iter().any(|shot| (shot.shooter, shot.fired) == **key))
             .count();
         let delays = |shots: &[&ShotRecord]| {
-            let mut delays: Vec<u64> = shots.iter().map(|shot| shot.first.saturating_sub(shot.fired)).collect();
+            let mut delays: Vec<u64> = shots
+                .iter()
+                .map(|shot| shot.first.saturating_sub(shot.fired))
+                .collect();
             delays.sort();
             delays
         };
         let summary = |values: &[u64]| match values {
             [] => "-".to_string(),
-            _ => format!("median {} max {}", values[values.len() / 2], values[values.len() - 1]),
+            _ => format!(
+                "median {} max {}",
+                values[values.len() / 2],
+                values[values.len() - 1]
+            ),
         };
-        let predicted: Vec<&ShotRecord> = real.iter().copied().filter(|shot| !shot.from_server).collect();
-        let from_server: Vec<&ShotRecord> = real.iter().copied().filter(|shot| shot.from_server).collect();
-        let on_fire_tick = predicted.iter().filter(|shot| shot.first == shot.fired).count();
+        let predicted: Vec<&ShotRecord> = real
+            .iter()
+            .copied()
+            .filter(|shot| !shot.from_server)
+            .collect();
+        let from_server: Vec<&ShotRecord> = real
+            .iter()
+            .copied()
+            .filter(|shot| shot.from_server)
+            .collect();
+        let on_fire_tick = predicted
+            .iter()
+            .filter(|shot| shot.first == shot.fired)
+            .count();
         // Ended more than 2 ticks apart from the server's copy.
         let ended_apart = real
             .iter()
@@ -824,7 +1051,10 @@ fn report_shots(shots: &[ShotRecord], server_shots: &HashMap<(u64, u64), Option<
                 None => false,
             })
             .count();
-        let mut shown_ticks: Vec<u64> = mispredicted.iter().map(|shot| shot.last - shot.first + 1).collect();
+        let mut shown_ticks: Vec<u64> = mispredicted
+            .iter()
+            .map(|shot| shot.last - shot.first + 1)
+            .collect();
         shown_ticks.sort();
         println!(
             "  {kind}: {} the server fired, {missing} of those never shown; predicted {} ({on_fire_tick} on the fire tick, \
@@ -846,6 +1076,9 @@ fn report_shots(shots: &[ShotRecord], server_shots: &HashMap<(u64, u64), Option<
         );
         let mut spawns: Vec<u64> = shots.iter().map(|shot| shot.spawns).collect();
         spawns.sort();
-        println!("    spawned per shot (rollbacks re-spawn them): {}", summary(&spawns));
+        println!(
+            "    spawned per shot (rollbacks re-spawn them): {}",
+            summary(&spawns)
+        );
     }
 }

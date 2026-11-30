@@ -1,6 +1,7 @@
 //! Network protocol: which components replicate/predict, and the input type.
 
 use bevy::prelude::*;
+use kyper_sim::canister::CanisterDeployer;
 use kyper_sim::transport::{Course, Transport, TransportState, WarpOut};
 use kyper_sim::{
     beam::TractorBeam,
@@ -8,9 +9,8 @@ use kyper_sim::{
     prelude::*,
     weapon::{Projectile, Weapons},
 };
-use kyper_sim::canister::CanisterDeployer;
-use lightyear::prelude::input::native::InputPlugin;
 use lightyear::prelude::input::InputConfig;
+use lightyear::prelude::input::native::InputPlugin;
 use lightyear::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -25,8 +25,18 @@ pub struct ProtocolPlugin;
 fn beam_should_rollback(confirmed: &TractorBeam, predicted: &TractorBeam) -> bool {
     match (confirmed, predicted) {
         (
-            TractorBeam::Attached { target: t1, length: l1, local_anchor: a1, .. },
-            TractorBeam::Attached { target: t2, length: l2, local_anchor: a2, .. },
+            TractorBeam::Attached {
+                target: t1,
+                length: l1,
+                local_anchor: a1,
+                ..
+            },
+            TractorBeam::Attached {
+                target: t2,
+                length: l2,
+                local_anchor: a2,
+                ..
+            },
         ) => t1 != t2 || (l1 - l2).abs() > 0.05 || a1.distance(*a2) > 0.05,
         (TractorBeam::Searching { .. }, TractorBeam::Searching { .. }) => false,
         _ => std::mem::discriminant(confirmed) != std::mem::discriminant(predicted),
@@ -38,8 +48,16 @@ fn beam_should_rollback(confirmed: &TractorBeam, predicted: &TractorBeam) -> boo
 fn sentry_should_rollback(confirmed: &Sentry, predicted: &Sentry) -> bool {
     match (confirmed, predicted) {
         (
-            Sentry::Active { mount: m1, aim: a1, mode: s1 },
-            Sentry::Active { mount: m2, aim: a2, mode: s2 },
+            Sentry::Active {
+                mount: m1,
+                aim: a1,
+                mode: s1,
+            },
+            Sentry::Active {
+                mount: m2,
+                aim: a2,
+                mode: s2,
+            },
         ) => m1 != m2 || s1 != s2 || (a1 - a2).abs() > 0.01,
         (Sentry::Dead, Sentry::Dead) => false,
         (Sentry::Active { .. }, Sentry::Dead) | (Sentry::Dead, Sentry::Active { .. }) => true,
@@ -50,17 +68,30 @@ fn sentry_should_rollback(confirmed: &Sentry, predicted: &Sentry) -> bool {
 /// from their own view of the drifting rocks.
 fn transport_should_rollback(confirmed: &Transport, predicted: &Transport) -> bool {
     let split = |transport: &Transport| match transport.state {
-        TransportState::Departing { course } => (TransportState::Departing { course: Course::Holding }, Some(course)),
-        TransportState::Hauling { course, loads_until_tick } => {
-            (TransportState::Hauling { course: Course::Holding, loads_until_tick }, Some(course))
-        }
+        TransportState::Departing { course } => (
+            TransportState::Departing {
+                course: Course::Holding,
+            },
+            Some(course),
+        ),
+        TransportState::Hauling {
+            course,
+            loads_until_tick,
+        } => (
+            TransportState::Hauling {
+                course: Course::Holding,
+                loads_until_tick,
+            },
+            Some(course),
+        ),
         TransportState::LeavingEmpty { course } => (TransportState::leaving_empty(), Some(course)),
         state @ (TransportState::WarpingIn { .. }
         | TransportState::Aborted { .. }
         | TransportState::Waiting { .. }
         | TransportState::Loading { .. }) => (state, None),
     };
-    let ((confirmed_state, confirmed_course), (predicted_state, predicted_course)) = (split(confirmed), split(predicted));
+    let ((confirmed_state, confirmed_course), (predicted_state, predicted_course)) =
+        (split(confirmed), split(predicted));
     let course_differs = match (confirmed_course, predicted_course) {
         (Some(Course::Heading(a)), Some(Course::Heading(b))) => a.angle_to(*b).abs() > 0.01,
         (a, b) => a != b,
@@ -76,7 +107,8 @@ fn transport_should_rollback(confirmed: &Transport, predicted: &Transport) -> bo
 fn hit_zones_should_rollback(confirmed: &HitZones, predicted: &HitZones) -> bool {
     confirmed.0.len() != predicted.0.len()
         || confirmed.0.iter().zip(&predicted.0).any(|(a, b)| {
-            (a.health.current <= 0.0) != (b.health.current <= 0.0) || (a.health.current - b.health.current).abs() > 0.5
+            (a.health.current <= 0.0) != (b.health.current <= 0.0)
+                || (a.health.current - b.health.current).abs() > 0.5
         })
 }
 
@@ -116,7 +148,10 @@ impl Plugin for ProtocolPlugin {
             .replicate()
             .predict()
             .with_rollback_condition(|a: &Turret, b: &Turret| {
-                Rot2::radians(a.angle).angle_to(Rot2::radians(b.angle)).abs() > 0.01
+                Rot2::radians(a.angle)
+                    .angle_to(Rot2::radians(b.angle))
+                    .abs()
+                    > 0.01
             });
         app.component::<Weapons>().replicate().predict();
         app.component::<Brake>().replicate().predict();

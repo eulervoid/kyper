@@ -1,2 +1,9 @@
 [alias]
 dev = "run -p kyper_client --features dev"
+
+# LLVM's asynchronous unwind tables (exact at every instruction) describe each early return
+# in DWARF, which compact unwind cannot encode. With all of Bevy linked in, `__eh_frame`
+# outgrows what ld can index ("ld: __eh_frame section too large"). Synchronous tables
+# (exact at calls) are all that panics and backtraces need, and fit compact unwind.
+[target.'cfg(target_os = "macos")']
+rustflags = ["-C", "force-unwind-tables=no"]

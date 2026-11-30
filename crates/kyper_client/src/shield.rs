@@ -30,27 +30,63 @@ const STRIKE_COLOR: LinearRgba = LinearRgba::rgb(1.2, 3.2, 5.0);
 /// A strike on a full shield and on a nearly empty one: half its length along the outline
 /// (m), its thickness in the middle (m), its brightness, how long it shows (s) and how much
 /// it flickers (0: steady, 1: flickers out entirely). In between, it blends.
-const STRIKE_FULL: StrikeLook = StrikeLook { half_length: 0.9, width: 0.26, brightness: 1.0, secs: 0.2, flicker: 0.0 };
-const STRIKE_EMPTY: StrikeLook = StrikeLook { half_length: 2.4, width: 0.42, brightness: 0.45, secs: 0.45, flicker: 0.8 };
+const STRIKE_FULL: StrikeLook = StrikeLook {
+    half_length: 0.9,
+    width: 0.26,
+    brightness: 1.0,
+    secs: 0.2,
+    flicker: 0.0,
+};
+const STRIKE_EMPTY: StrikeLook = StrikeLook {
+    half_length: 2.4,
+    width: 0.42,
+    brightness: 0.45,
+    secs: 0.45,
+    flicker: 0.8,
+};
 /// How often (Hz) a flickering strike or crackle changes brightness.
 const FLICKER_HZ: f32 = 28.0;
 /// Below this share of its charge a shield crackles between hits, more often the emptier
 /// it is, up to `CRACKLE_RATE` crackles a second.
 const CRACKLE_BELOW: f32 = 0.35;
 const CRACKLE_RATE: f32 = 4.0;
-const CRACKLE_LOOK: StrikeLook = StrikeLook { half_length: 0.7, width: 0.18, brightness: 0.4, secs: 0.12, flicker: 1.0 };
+const CRACKLE_LOOK: StrikeLook = StrikeLook {
+    half_length: 0.7,
+    width: 0.18,
+    brightness: 0.4,
+    secs: 0.12,
+    flicker: 1.0,
+};
 const BURST_COLOR: LinearRgba = LinearRgba::rgb(2.0, 5.0, 8.0);
 /// A ship's burst grows to 2.5 times the shield's size over half a second; a transport's,
 /// round a far bigger outline, grows less but is brighter, lasts longer, throws sparks all
 /// round and flashes the light field.
-const SHIP_BURST: Burst = Burst { growth: 2.5, secs: 0.5, brightness: 1.0, sparks: 0, flash: 0.0 };
-const TRANSPORT_BURST: Burst = Burst { growth: 1.6, secs: 0.9, brightness: 1.8, sparks: 14, flash: 3.0 };
+const SHIP_BURST: Burst = Burst {
+    growth: 2.5,
+    secs: 0.5,
+    brightness: 1.0,
+    sparks: 0,
+    flash: 0.0,
+};
+const TRANSPORT_BURST: Burst = Burst {
+    growth: 1.6,
+    secs: 0.9,
+    brightness: 1.8,
+    sparks: 14,
+    flash: 3.0,
+};
 const BURST_FLASH_REACH: f32 = 14.0;
 
 pub fn plugin(app: &mut App) {
     app.add_message::<ShieldImpact>().add_systems(
         Update,
-        (detect_shield_impacts, show_shield_impacts, show_shield_strikes, crackle_weak_shields, fade_shield_effects)
+        (
+            detect_shield_impacts,
+            show_shield_impacts,
+            show_shield_strikes,
+            crackle_weak_shields,
+            fade_shield_effects,
+        )
             .chain(),
     );
 }
@@ -78,14 +114,24 @@ pub(crate) struct ShieldOutline {
 
 /// One stretch of a [`ShieldOutline`], walked anticlockwise.
 enum Piece {
-    Side { start: Vec2, end: Vec2 },
+    Side {
+        start: Vec2,
+        end: Vec2,
+    },
     /// A quarter circle round `centre`, from `start_angle` (rad).
-    Corner { centre: Vec2, start_angle: f32 },
+    Corner {
+        centre: Vec2,
+        start_angle: f32,
+    },
 }
 
 impl ShieldOutline {
     /// Round a ship: the hull reaches out to 1.44 m at the nose. Above the hull and turret.
-    pub(crate) const SHIP: Self = Self { core: Vec2::ZERO, radius: 1.8, z: 0.5 };
+    pub(crate) const SHIP: Self = Self {
+        core: Vec2::ZERO,
+        radius: 1.8,
+        z: 0.5,
+    };
     /// Corner radius (m) of a transport's shield, and how far (m) it stands off the hull's
     /// sides and ends.
     const TRANSPORT_CORNER: f32 = 2.0;
@@ -93,12 +139,20 @@ impl ShieldOutline {
 
     pub(crate) fn transport(config: &TransportConfig) -> Self {
         let extent = config.half_size + Vec2::splat(Self::TRANSPORT_MARGIN);
-        Self { core: (extent - Vec2::splat(Self::TRANSPORT_CORNER)).max(Vec2::ZERO), radius: Self::TRANSPORT_CORNER, z: 1.2 }
+        Self {
+            core: (extent - Vec2::splat(Self::TRANSPORT_CORNER)).max(Vec2::ZERO),
+            radius: Self::TRANSPORT_CORNER,
+            z: 1.2,
+        }
     }
 
     /// The outline of a ship's shield, or of a transport's if `is_transport`.
     pub(crate) fn of(is_transport: bool, config: &TransportConfig) -> Self {
-        if is_transport { Self::transport(config) } else { Self::SHIP }
+        if is_transport {
+            Self::transport(config)
+        } else {
+            Self::SHIP
+        }
     }
 
     /// Negative inside, positive outside: the distance (m) from the outline.
@@ -130,14 +184,38 @@ impl ShieldOutline {
         let Vec2 { x, y } = self.core;
         let r = self.radius;
         [
-            Piece::Side { start: Vec2::new(x + r, -y), end: Vec2::new(x + r, y) },
-            Piece::Corner { centre: Vec2::new(x, y), start_angle: 0.0 },
-            Piece::Side { start: Vec2::new(x, y + r), end: Vec2::new(-x, y + r) },
-            Piece::Corner { centre: Vec2::new(-x, y), start_angle: FRAC_PI_2 },
-            Piece::Side { start: Vec2::new(-x - r, y), end: Vec2::new(-x - r, -y) },
-            Piece::Corner { centre: Vec2::new(-x, -y), start_angle: PI },
-            Piece::Side { start: Vec2::new(-x, -y - r), end: Vec2::new(x, -y - r) },
-            Piece::Corner { centre: Vec2::new(x, -y), start_angle: 3.0 * FRAC_PI_2 },
+            Piece::Side {
+                start: Vec2::new(x + r, -y),
+                end: Vec2::new(x + r, y),
+            },
+            Piece::Corner {
+                centre: Vec2::new(x, y),
+                start_angle: 0.0,
+            },
+            Piece::Side {
+                start: Vec2::new(x, y + r),
+                end: Vec2::new(-x, y + r),
+            },
+            Piece::Corner {
+                centre: Vec2::new(-x, y),
+                start_angle: FRAC_PI_2,
+            },
+            Piece::Side {
+                start: Vec2::new(-x - r, y),
+                end: Vec2::new(-x - r, -y),
+            },
+            Piece::Corner {
+                centre: Vec2::new(-x, -y),
+                start_angle: PI,
+            },
+            Piece::Side {
+                start: Vec2::new(-x, -y - r),
+                end: Vec2::new(x, -y - r),
+            },
+            Piece::Corner {
+                centre: Vec2::new(x, -y),
+                start_angle: 3.0 * FRAC_PI_2,
+            },
         ]
     }
 
@@ -181,22 +259,34 @@ impl ShieldOutline {
         for step in 0..=segments {
             let along = step as f32 / segments as f32 * 2.0 - 1.0;
             let (point, normal) = self.at(middle + along * half_length);
-            let thickness = if taper { width * (along * FRAC_PI_2).cos() } else { width };
+            let thickness = if taper {
+                width * (along * FRAC_PI_2).cos()
+            } else {
+                width
+            };
             positions.push((point - normal * thickness).extend(0.0).to_array());
             positions.push(point.extend(0.0).to_array());
         }
         let indices = (0..segments as u32)
             .flat_map(|segment| {
-                let (inner, outer, next_inner, next_outer) = (segment * 2, segment * 2 + 1, segment * 2 + 2, segment * 2 + 3);
+                let (inner, outer, next_inner, next_outer) = (
+                    segment * 2,
+                    segment * 2 + 1,
+                    segment * 2 + 2,
+                    segment * 2 + 3,
+                );
                 [inner, outer, next_outer, inner, next_outer, next_inner]
             })
             .collect();
         let count = positions.len();
-        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
-            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; count])
-            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; count])
-            .with_inserted_indices(bevy::mesh::Indices::U32(indices))
+        Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; count])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; count])
+        .with_inserted_indices(bevy::mesh::Indices::U32(indices))
     }
 
     /// The whole outline, as a thin band.
@@ -220,7 +310,10 @@ impl Piece {
                 let direction = (end - start).normalize_or_zero();
                 (start + direction * along, -direction.perp())
             }
-            Piece::Corner { centre, start_angle } => {
+            Piece::Corner {
+                centre,
+                start_angle,
+            } => {
                 let normal = Vec2::from_angle(start_angle + along / radius);
                 (centre + normal * radius, normal)
             }
@@ -232,13 +325,21 @@ impl Piece {
         match *self {
             Piece::Side { start, end } => {
                 let direction = (end - start).normalize_or_zero();
-                let along = (point - start).dot(direction).clamp(0.0, start.distance(end));
+                let along = (point - start)
+                    .dot(direction)
+                    .clamp(0.0, start.distance(end));
                 (along, point.distance(start + direction * along))
             }
-            Piece::Corner { centre, start_angle } => {
+            Piece::Corner {
+                centre,
+                start_angle,
+            } => {
                 let turned = ((point - centre).to_angle() - start_angle + PI).rem_euclid(TAU) - PI;
                 let angle = turned.clamp(0.0, FRAC_PI_2);
-                (angle * radius, point.distance(centre + Vec2::from_angle(start_angle + angle) * radius))
+                (
+                    angle * radius,
+                    point.distance(centre + Vec2::from_angle(start_angle + angle) * radius),
+                )
             }
         }
     }
@@ -247,7 +348,13 @@ impl Piece {
 /// Where a shot that hit at `point` (world), flying along `direction`, crossed the shield
 /// `outline` of an entity at `position` turned by `rotation` on its way in: where the
 /// shield took it.
-pub(crate) fn onto_shield(point: Vec2, direction: Dir2, position: Vec2, rotation: Quat, outline: &ShieldOutline) -> Vec2 {
+pub(crate) fn onto_shield(
+    point: Vec2,
+    direction: Dir2,
+    position: Vec2,
+    rotation: Quat,
+    outline: &ShieldOutline,
+) -> Vec2 {
     let to_local = |world: Vec2| (rotation.inverse() * world.extend(0.0)).truncate();
     let local = outline.entry(to_local(point - position), to_local(*direction));
     position + (rotation * local.extend(0.0)).truncate()
@@ -341,37 +448,77 @@ fn show_shield_impacts(
 ) {
     for impact in impacts.read() {
         let (ShieldImpact::Hit { entity } | ShieldImpact::Break { entity }) = *impact;
-        let Ok((transform, is_transport)) = shielded.get(entity) else { continue };
+        let Ok((transform, is_transport)) = shielded.get(entity) else {
+            continue;
+        };
         let outline = ShieldOutline::of(is_transport, &config);
         let ring = meshes.add(outline.ring_mesh());
         let seed = entity.to_bits() as u32;
         match *impact {
             ShieldImpact::Hit { .. } => {
-                let struck = strikes.iter().any(|hit| hit.target == entity && hit.surface == HitSurface::Shield);
+                let struck = strikes
+                    .iter()
+                    .any(|hit| hit.target == entity && hit.surface == HitSurface::Shield);
                 if struck {
                     continue;
                 }
-                let effect = ShieldEffect::new(&mut materials, &textures, SHIMMER_COLOR, SHIMMER_SECS, 1.0, 0.0, seed);
+                let effect = ShieldEffect::new(
+                    &mut materials,
+                    &textures,
+                    SHIMMER_COLOR,
+                    SHIMMER_SECS,
+                    1.0,
+                    0.0,
+                    seed,
+                );
                 effect.spawn(&mut commands, entity, ring, outline);
             }
             ShieldImpact::Break { .. } => {
-                let burst = if is_transport { TRANSPORT_BURST } else { SHIP_BURST };
+                let burst = if is_transport {
+                    TRANSPORT_BURST
+                } else {
+                    SHIP_BURST
+                };
                 let color = BURST_COLOR * burst.brightness;
-                let effect = ShieldEffect::new(&mut materials, &textures, color, burst.secs, burst.growth, 0.0, seed);
+                let effect = ShieldEffect::new(
+                    &mut materials,
+                    &textures,
+                    color,
+                    burst.secs,
+                    burst.growth,
+                    0.0,
+                    seed,
+                );
                 effect.spawn(&mut commands, entity, ring, outline);
                 let perimeter = outline.perimeter();
                 for spark in 0..burst.sparks {
-                    let (point, normal) = outline.at(perimeter * spark as f32 / burst.sparks as f32);
+                    let (point, normal) =
+                        outline.at(perimeter * spark as f32 / burst.sparks as f32);
                     let outward = (transform.rotation * normal.extend(0.0)).truncate();
-                    let sparks = spawn_shield_sparks(&mut commands, &hit_assets, point.extend(outline.z), outward, 2.0, seed ^ spark);
+                    let sparks = spawn_shield_sparks(
+                        &mut commands,
+                        &hit_assets,
+                        point.extend(outline.z),
+                        outward,
+                        2.0,
+                        seed ^ spark,
+                    );
                     commands.entity(entity).add_child(sparks);
                 }
                 if burst.flash > 0.0 {
                     let flash = commands
                         .spawn((
                             Name::new("Shield break flash"),
-                            LightPool { radius: BURST_FLASH_REACH, brightness: burst.flash, color: BURST_COLOR * 0.4 },
-                            FadingFlash { peak: burst.flash, age: 0.0, duration: burst.secs },
+                            LightPool {
+                                radius: BURST_FLASH_REACH,
+                                brightness: burst.flash,
+                                color: BURST_COLOR * 0.4,
+                            },
+                            FadingFlash {
+                                peak: burst.flash,
+                                age: 0.0,
+                                duration: burst.secs,
+                            },
                             Transform::from_xyz(0.0, 0.0, outline.z),
                             ExpiresAfter(Timer::from_seconds(burst.secs, TimerMode::Once)),
                         ))
@@ -399,14 +546,31 @@ fn show_shield_strikes(
         if hit.surface != HitSurface::Shield {
             continue;
         }
-        let Ok((center, transform, shield, is_transport)) = shielded.get(hit.target) else { continue };
+        let Ok((center, transform, shield, is_transport)) = shielded.get(hit.target) else {
+            continue;
+        };
         let outline = ShieldOutline::of(is_transport, &config);
-        let struck = onto_shield(position.0, hit.direction, center.0, transform.rotation, &outline) - center.0;
+        let struck = onto_shield(
+            position.0,
+            hit.direction,
+            center.0,
+            transform.rotation,
+            &outline,
+        ) - center.0;
         let local = (transform.rotation.inverse() * struck.extend(0.0)).truncate();
         let look = StrikeLook::for_charge(shield.fraction());
-        let mesh = meshes.add(outline.band_mesh(outline.along(local), look.half_length, look.width, true));
+        let mesh =
+            meshes.add(outline.band_mesh(outline.along(local), look.half_length, look.width, true));
         let seed = hit_entity.to_bits() as u32;
-        let effect = ShieldEffect::new(&mut materials, &textures, STRIKE_COLOR * look.brightness, look.secs, 1.0, look.flicker, seed);
+        let effect = ShieldEffect::new(
+            &mut materials,
+            &textures,
+            STRIKE_COLOR * look.brightness,
+            look.secs,
+            1.0,
+            look.flicker,
+            seed,
+        );
         effect.spawn(&mut commands, hit.target, mesh, outline);
     }
 }
@@ -428,7 +592,8 @@ fn crackle_weak_shields(
         if shield.is_broken() || shield.fraction() >= CRACKLE_BELOW {
             continue;
         }
-        let seed = (entity.to_bits() as u32).wrapping_mul(0x9E37_79B9) ^ frame.0.wrapping_mul(0x85EB_CA6B);
+        let seed =
+            (entity.to_bits() as u32).wrapping_mul(0x9E37_79B9) ^ frame.0.wrapping_mul(0x85EB_CA6B);
         let mut random = xorshift(seed);
         let rate = CRACKLE_RATE * (1.0 - shield.fraction() / CRACKLE_BELOW);
         if random() >= rate * time.delta_secs() {
@@ -436,8 +601,21 @@ fn crackle_weak_shields(
         }
         let outline = ShieldOutline::of(is_transport, &config);
         let look = CRACKLE_LOOK;
-        let mesh = meshes.add(outline.band_mesh(random() * outline.perimeter(), look.half_length, look.width, true));
-        let effect = ShieldEffect::new(&mut materials, &textures, STRIKE_COLOR * look.brightness, look.secs, 1.0, look.flicker, seed);
+        let mesh = meshes.add(outline.band_mesh(
+            random() * outline.perimeter(),
+            look.half_length,
+            look.width,
+            true,
+        ));
+        let effect = ShieldEffect::new(
+            &mut materials,
+            &textures,
+            STRIKE_COLOR * look.brightness,
+            look.secs,
+            1.0,
+            look.flicker,
+            seed,
+        );
         effect.spawn(&mut commands, entity, mesh, outline);
     }
 }
@@ -452,12 +630,31 @@ impl ShieldEffect {
         flicker: f32,
         seed: u32,
     ) -> Self {
-        let material = materials.add(GlowMaterial::new(textures, color.into(), Color::BLACK, Color::BLACK));
-        Self { material, color, age: 0.0, duration, growth, flicker, seed }
+        let material = materials.add(GlowMaterial::new(
+            textures,
+            color.into(),
+            Color::BLACK,
+            Color::BLACK,
+        ));
+        Self {
+            material,
+            color,
+            age: 0.0,
+            duration,
+            growth,
+            flicker,
+            seed,
+        }
     }
 
     /// As a child of `shielded`, showing `mesh` (in its local space) at the outline's height.
-    fn spawn(self, commands: &mut Commands, shielded: Entity, mesh: Handle<Mesh>, outline: ShieldOutline) {
+    fn spawn(
+        self,
+        commands: &mut Commands,
+        shielded: Entity,
+        mesh: Handle<Mesh>,
+        outline: ShieldOutline,
+    ) {
         let material = self.material.clone();
         let effect = commands
             .spawn((
@@ -489,7 +686,8 @@ fn fade_shield_effects(
         let scale = 1.0 + (effect.growth - 1.0) * expansion;
         transform.scale = Vec3::new(scale, scale, 1.0);
         let flicker_step = (effect.age * FLICKER_HZ) as u32;
-        let flicker = 1.0 - effect.flicker * xorshift(effect.seed ^ flicker_step.wrapping_mul(0x2545_F491))();
+        let flicker =
+            1.0 - effect.flicker * xorshift(effect.seed ^ flicker_step.wrapping_mul(0x2545_F491))();
         if let Some(mut material) = materials.get_mut(&effect.material) {
             material.set_unlit_color(effect.color * (1.0 - progress).powi(2) * flicker);
         }
@@ -506,11 +704,26 @@ mod tests {
     fn a_shield_hit_shows_where_the_shot_crossed_the_ring() {
         let outline = ShieldOutline::SHIP;
         // Shot flying +Y, hitting the hull 1 m below the centre.
-        let at = onto_shield(Vec2::new(0.0, -1.0), Dir2::Y, Vec2::ZERO, Quat::IDENTITY, &outline);
+        let at = onto_shield(
+            Vec2::new(0.0, -1.0),
+            Dir2::Y,
+            Vec2::ZERO,
+            Quat::IDENTITY,
+            &outline,
+        );
         assert!((at - Vec2::new(0.0, -SHIP_RADIUS)).length() < 1e-4, "{at}");
         // Off-centre: still on the ring, on the near side.
-        let at = onto_shield(Vec2::new(1.0, -1.0), Dir2::Y, Vec2::ZERO, Quat::IDENTITY, &outline);
-        assert!((at.length() - SHIP_RADIUS).abs() < 1e-4 && at.y < -1.0, "{at}");
+        let at = onto_shield(
+            Vec2::new(1.0, -1.0),
+            Dir2::Y,
+            Vec2::ZERO,
+            Quat::IDENTITY,
+            &outline,
+        );
+        assert!(
+            (at.length() - SHIP_RADIUS).abs() < 1e-4 && at.y < -1.0,
+            "{at}"
+        );
     }
 
     #[test]
@@ -518,15 +731,29 @@ mod tests {
         let config = TransportConfig::default();
         let outline = ShieldOutline::transport(&config);
         // Every hull corner is inside, and the outline stays close to the hull.
-        for corner in [Vec2::ONE, Vec2::NEG_ONE, Vec2::X - Vec2::Y, Vec2::Y - Vec2::X] {
+        for corner in [
+            Vec2::ONE,
+            Vec2::NEG_ONE,
+            Vec2::X - Vec2::Y,
+            Vec2::Y - Vec2::X,
+        ] {
             let distance = outline.signed_distance(corner * config.half_size);
-            assert!(distance < 0.0 && distance > -1.0, "corner {corner}: {distance}");
+            assert!(
+                distance < 0.0 && distance > -1.0,
+                "corner {corner}: {distance}"
+            );
         }
         // A shot from the side, on a transport turned a quarter: it lands off the hull's
         // flank, which now faces -Y.
         let rotation = Quat::from_rotation_z(FRAC_PI_2);
         let position = Vec2::new(10.0, 5.0);
-        let at = onto_shield(position + Vec2::new(0.0, -config.half_size.x), Dir2::Y, position, rotation, &outline);
+        let at = onto_shield(
+            position + Vec2::new(0.0, -config.half_size.x),
+            Dir2::Y,
+            position,
+            rotation,
+            &outline,
+        );
         let expected = position - Vec2::Y * (config.half_size.x + ShieldOutline::TRANSPORT_MARGIN);
         assert!(at.distance(expected) < 1e-3, "{at} vs {expected}");
     }
@@ -538,8 +765,14 @@ mod tests {
         for step in 0..40 {
             let along = perimeter * step as f32 / 40.0;
             let (point, normal) = outline.at(along);
-            assert!(outline.signed_distance(point).abs() < 1e-3, "on the outline at {along}");
-            assert!(outline.signed_distance(point + normal * 0.1) > 0.0, "the normal points out at {along}");
+            assert!(
+                outline.signed_distance(point).abs() < 1e-3,
+                "on the outline at {along}"
+            );
+            assert!(
+                outline.signed_distance(point + normal * 0.1) > 0.0,
+                "the normal points out at {along}"
+            );
             let found = outline.along(point);
             let gap = (found - along).abs().min(perimeter - (found - along).abs());
             assert!(gap < 1e-3, "{along} found at {found}");

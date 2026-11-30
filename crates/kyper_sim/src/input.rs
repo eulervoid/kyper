@@ -59,7 +59,11 @@ impl ShipInput {
         let finite = |v: Vec2| if v.is_finite() { v } else { Vec2::ZERO };
         self.thrust = finite(self.thrust).clamp_length_max(1.0);
         self.aim = finite(self.aim).normalize_or_zero();
-        self.reel = if self.reel.is_finite() { self.reel.clamp(-1.0, 1.0) } else { 0.0 };
+        self.reel = if self.reel.is_finite() {
+            self.reel.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
         self
     }
 }

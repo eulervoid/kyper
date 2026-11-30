@@ -57,7 +57,8 @@ const FLASH_BRIGHTNESS: f32 = 1.2;
 const FLASH_SECS: f32 = 0.12;
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<HitAssets>().add_systems(Update, show_projectile_hits);
+    app.init_resource::<HitAssets>()
+        .add_systems(Update, show_projectile_hits);
 }
 
 #[derive(Resource)]
@@ -122,7 +123,13 @@ fn show_projectile_hits(
         let at = match (hit.surface, target, shield) {
             (HitSurface::Shield, Some((center, ..)), Some((transform, _, is_transport))) => {
                 let outline = ShieldOutline::of(is_transport, &transport_config);
-                onto_shield(position.0, hit.direction, center.0, transform.rotation, &outline)
+                onto_shield(
+                    position.0,
+                    hit.direction,
+                    center.0,
+                    transform.rotation,
+                    &outline,
+                )
             }
             _ => position.0,
         };
@@ -132,7 +139,13 @@ fn show_projectile_hits(
                 let target_filter = SpatialQueryFilter::from_excluded_entities([hit.target]);
                 sight.layers_where(|view: &PlayerView| {
                     ships.get(view.ship).is_ok_and(|ship| {
-                        !blocked_by_occluder(&spatial, &occluders, ship.0, at + outward * 0.3, &target_filter)
+                        !blocked_by_occluder(
+                            &spatial,
+                            &occluders,
+                            ship.0,
+                            at + outward * 0.3,
+                            &target_filter,
+                        )
                     })
                 })
             }
@@ -141,7 +154,9 @@ fn show_projectile_hits(
             continue;
         }
         // Halfway up a rock's side, like the chip dust, so it isn't lost under the rock.
-        let z = target.and_then(|(.., shape)| shape).map_or(HIT_Z, |shape| shape.height * 0.5);
+        let z = target
+            .and_then(|(.., shape)| shape)
+            .map_or(HIT_Z, |shape| shape.height * 0.5);
         let strength = match hit.kind {
             ProjectileKind::Bolt => 1.0,
             ProjectileKind::Charged { charge } => 1.0 + (FULL_CHARGE_STRENGTH - 1.0) * charge,
@@ -155,9 +170,25 @@ fn show_projectile_hits(
         };
         let strength = strength * (1.0 + WEAK_SHIELD_EXTRA_STRENGTH * weakness);
         let seed = entity.to_bits() as u32 ^ at.x.to_bits() ^ at.y.to_bits().rotate_left(16);
-        spawn_hit(&mut commands, &assets, hit.surface, at.extend(z), outward, strength, seed, seeing.clone());
+        spawn_hit(
+            &mut commands,
+            &assets,
+            hit.surface,
+            at.extend(z),
+            outward,
+            strength,
+            seed,
+            seeing.clone(),
+        );
         for extra in 1..=(WEAK_SHIELD_EXTRA_SPARKS * weakness).round() as u32 {
-            let sparks = spawn_shield_sparks(&mut commands, &assets, at.extend(z), outward, strength, seed.rotate_left(extra * 5));
+            let sparks = spawn_shield_sparks(
+                &mut commands,
+                &assets,
+                at.extend(z),
+                outward,
+                strength,
+                seed.rotate_left(extra * 5),
+            );
             commands.entity(sparks).insert(seeing.clone());
         }
     }
@@ -183,7 +214,10 @@ fn spawn_hit(
     };
     commands.spawn((
         Name::new("Hit sparks"),
-        ParticleEffect { handle: assets.sparks(surface).clone(), prng_seed: Some(seed) },
+        ParticleEffect {
+            handle: assets.sparks(surface).clone(),
+            prng_seed: Some(seed),
+        },
         properties(),
         transform,
         layers.clone(),
@@ -192,14 +226,30 @@ fn spawn_hit(
     match surface {
         HitSurface::Shield => {}
         HitSurface::Hull | HitSurface::Rock => {
-            spawn_dust(commands, assets, &assets.dust, transform, properties(), seed, layers.clone());
+            spawn_dust(
+                commands,
+                assets,
+                &assets.dust,
+                transform,
+                properties(),
+                seed,
+                layers.clone(),
+            );
         }
     }
     let brightness = FLASH_BRIGHTNESS * strength;
     commands.spawn((
         Name::new("Hit flash"),
-        LightPool { radius: FLASH_REACH * strength, brightness, color: flash_color(surface) },
-        FadingFlash { peak: brightness, age: 0.0, duration: FLASH_SECS },
+        LightPool {
+            radius: FLASH_REACH * strength,
+            brightness,
+            color: flash_color(surface),
+        },
+        FadingFlash {
+            peak: brightness,
+            age: 0.0,
+            duration: FLASH_SECS,
+        },
         // Out from the surface, so it lights the hit side.
         transform.with_translation(at + (outward * 0.3).extend(0.0)),
         // The light field of a view only gets the flashes its player sees.
@@ -222,7 +272,10 @@ pub(crate) fn spawn_shield_sparks(
     commands
         .spawn((
             Name::new("Shield sparks"),
-            ParticleEffect { handle: assets.shield_sparks.clone(), prng_seed: Some(seed) },
+            ParticleEffect {
+                handle: assets.shield_sparks.clone(),
+                prng_seed: Some(seed),
+            },
             EffectProperties::default().with_properties([
                 (DIRECTION_PROPERTY.to_string(), outward.into()),
                 (STRENGTH_PROPERTY.to_string(), strength.into()),
@@ -253,13 +306,24 @@ pub(crate) fn spawn_chip_burst(
     };
     commands.spawn((
         Name::new("Chip sparks"),
-        ParticleEffect { handle: assets.chip_sparks.clone(), prng_seed: Some(seed) },
+        ParticleEffect {
+            handle: assets.chip_sparks.clone(),
+            prng_seed: Some(seed),
+        },
         properties(),
         transform,
         layers.clone(),
         ExpiresAfter(Timer::from_seconds(SPARK_LIFETIME_MAX, TimerMode::Once)),
     ));
-    spawn_dust(commands, assets, &assets.chip_dust, transform, properties(), seed, layers);
+    spawn_dust(
+        commands,
+        assets,
+        &assets.chip_dust,
+        transform,
+        properties(),
+        seed,
+        layers,
+    );
 }
 
 /// Smoke where a grenade launcher fires: dust like a chip's, blown out of the barrel along
@@ -276,7 +340,15 @@ pub(crate) fn spawn_muzzle_smoke(
         (DIRECTION_PROPERTY.to_string(), direction.into()),
         (STRENGTH_PROPERTY.to_string(), MUZZLE_SMOKE_STRENGTH.into()),
     ]);
-    spawn_dust(commands, assets, &assets.chip_dust, Transform::from_translation(at), properties, seed, layers);
+    spawn_dust(
+        commands,
+        assets,
+        &assets.chip_dust,
+        Transform::from_translation(at),
+        properties,
+        seed,
+        layers,
+    );
 }
 
 fn spawn_dust(
@@ -290,10 +362,15 @@ fn spawn_dust(
 ) {
     commands.spawn((
         Name::new("Hit dust"),
-        ParticleEffect { handle: effect.clone(), prng_seed: Some(seed.rotate_left(13)) },
+        ParticleEffect {
+            handle: effect.clone(),
+            prng_seed: Some(seed.rotate_left(13)),
+        },
         ReadsLightField,
         properties.with_properties([(LIGHT_LAYER_PROPERTY.to_string(), 0.0.into())]),
-        EffectMaterial { images: assets.light.clone() },
+        EffectMaterial {
+            images: assets.light.clone(),
+        },
         transform,
         layers,
         ExpiresAfter(Timer::from_seconds(DUST_LIFETIME_MAX, TimerMode::Once)),
@@ -321,9 +398,24 @@ fn spark_effect(surface: HitSurface, particles: Option<f32>) -> EffectAsset {
     let random = || writer.rand(ScalarType::Float);
 
     let (count, spread, hot, cooling) = match surface {
-        HitSurface::Shield => (56.0, 1.5, Vec3::new(8.0, 16.0, 28.0), Vec3::new(1.5, 5.0, 12.0)),
-        HitSurface::Hull => (36.0, 1.1, Vec3::new(24.0, 18.0, 6.0), Vec3::new(10.0, 5.0, 1.0)),
-        HitSurface::Rock => (18.0, 1.1, Vec3::new(28.0, 14.0, 4.0), Vec3::new(10.0, 3.0, 0.6)),
+        HitSurface::Shield => (
+            56.0,
+            1.5,
+            Vec3::new(8.0, 16.0, 28.0),
+            Vec3::new(1.5, 5.0, 12.0),
+        ),
+        HitSurface::Hull => (
+            36.0,
+            1.1,
+            Vec3::new(24.0, 18.0, 6.0),
+            Vec3::new(10.0, 5.0, 1.0),
+        ),
+        HitSurface::Rock => (
+            18.0,
+            1.1,
+            Vec3::new(28.0, 14.0, 4.0),
+            Vec3::new(10.0, 3.0, 0.6),
+        ),
     };
     let count: f32 = particles.unwrap_or(count);
     let init_position = SetPositionSphereModifier {
@@ -332,16 +424,22 @@ fn spark_effect(surface: HitSurface, particles: Option<f32>) -> EffectAsset {
         dimension: ShapeDimension::Volume,
     };
     let speed = strength * (writer.lit(2.0) + random() * random() * writer.lit(9.0));
-    let init_velocity = SetAttributeModifier::new(Attribute::VELOCITY, thrown_out(&writer, direction, spread, speed).expr());
+    let init_velocity = SetAttributeModifier::new(
+        Attribute::VELOCITY,
+        thrown_out(&writer, direction, spread, speed).expr(),
+    );
     let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
     let init_lifetime = SetAttributeModifier::new(
         Attribute::LIFETIME,
-        (writer.lit(SPARK_LIFETIME_MIN) + random() * writer.lit(SPARK_LIFETIME_MAX - SPARK_LIFETIME_MIN)).expr(),
+        (writer.lit(SPARK_LIFETIME_MIN)
+            + random() * writer.lit(SPARK_LIFETIME_MAX - SPARK_LIFETIME_MIN))
+        .expr(),
     );
     let update_drag = LinearDragModifier::new(writer.lit(7.0).expr());
     // Length follows speed, as if motion-blurred over a frame or two.
     let length = writer.attr(Attribute::VELOCITY).length() * writer.lit(0.025) + writer.lit(0.03);
-    let update_size = SetAttributeModifier::new(Attribute::SIZE2, length.vec2(writer.lit(0.035)).expr());
+    let update_size =
+        SetAttributeModifier::new(Attribute::SIZE2, length.vec2(writer.lit(0.035)).expr());
 
     let gradient = Gradient::new()
         .with_key(0.0, hot.extend(1.0))
@@ -352,17 +450,21 @@ fn spark_effect(surface: HitSurface, particles: Option<f32>) -> EffectAsset {
         HitSurface::Hull => "hull hit sparks",
         HitSurface::Rock => "rock hit sparks",
     };
-    EffectAsset::new(count.ceil() as u32, SpawnerSettings::once(count.into()), writer.finish())
-        .with_name(name)
-        .with_alpha_mode(bevy_hanabi::AlphaMode::Add)
-        .init(init_position)
-        .init(init_velocity)
-        .init(init_age)
-        .init(init_lifetime)
-        .update(update_drag)
-        .update(update_size)
-        .render(ColorOverLifetimeModifier::new(gradient))
-        .render(OrientModifier::new(OrientMode::AlongVelocity))
+    EffectAsset::new(
+        count.ceil() as u32,
+        SpawnerSettings::once(count.into()),
+        writer.finish(),
+    )
+    .with_name(name)
+    .with_alpha_mode(bevy_hanabi::AlphaMode::Add)
+    .init(init_position)
+    .init(init_velocity)
+    .init(init_age)
+    .init(init_lifetime)
+    .update(update_drag)
+    .update(update_size)
+    .render(ColorOverLifetimeModifier::new(gradient))
+    .render(OrientModifier::new(OrientMode::AlongVelocity))
 }
 
 /// The few motes a shot knocks off a rock or a hull: thrown back out slower than the
@@ -381,18 +483,27 @@ fn dust_effect(particles: f32) -> EffectAsset {
         dimension: ShapeDimension::Volume,
     };
     let speed = strength * (writer.lit(0.4) + random() * writer.lit(1.6));
-    let init_velocity =
-        SetAttributeModifier::new(Attribute::VELOCITY, thrown_out(&writer, direction, DUST_SPREAD, speed).expr());
+    let init_velocity = SetAttributeModifier::new(
+        Attribute::VELOCITY,
+        thrown_out(&writer, direction, DUST_SPREAD, speed).expr(),
+    );
     let init_lifetime = SetAttributeModifier::new(
         Attribute::LIFETIME,
-        (writer.lit(DUST_LIFETIME_MIN) + random() * writer.lit(DUST_LIFETIME_MAX - DUST_LIFETIME_MIN)).expr(),
+        (writer.lit(DUST_LIFETIME_MIN)
+            + random() * writer.lit(DUST_LIFETIME_MAX - DUST_LIFETIME_MIN))
+        .expr(),
     );
-    let init_size =
-        SetAttributeModifier::new(Attribute::SIZE, (writer.lit(0.04) + random() * random() * writer.lit(0.06)).expr());
+    let init_size = SetAttributeModifier::new(
+        Attribute::SIZE,
+        (writer.lit(0.04) + random() * random() * writer.lit(0.06)).expr(),
+    );
     let update_drag = LinearDragModifier::new(writer.lit(2.5).expr());
     // F32_1: the light layer, copied every frame, as `BlastDustModifier` reads it.
     let update_light_layer = SetAttributeModifier::new(Attribute::F32_1, light_layer.expr());
-    let shading = BlastDustModifier { form: BlastDustForm::Motes, light_layer: writer.attr(Attribute::F32_1).expr() };
+    let shading = BlastDustModifier {
+        form: BlastDustForm::Motes,
+        light_layer: writer.attr(Attribute::F32_1).expr(),
+    };
     // a: how much dust there is; rgb is unused.
     let amount = |share: f32| Vec4::new(0.0, 0.0, 0.0, share);
     let presence = Gradient::new()
@@ -405,25 +516,35 @@ fn dust_effect(particles: f32) -> EffectAsset {
     for (name, dimension) in BLAST_DUST_TEXTURE_SLOTS {
         module.add_texture_slot(name, dimension);
     }
-    EffectAsset::new(particles.ceil() as u32, SpawnerSettings::once(particles.into()), module)
-        .with_name("hit dust")
-        .with_alpha_mode(bevy_hanabi::AlphaMode::Premultiply)
-        .init(init_position)
-        .init(init_velocity)
-        .init(init_lifetime)
-        .init(init_size)
-        .update(update_drag)
-        .update(update_light_layer)
-        .render(ColorOverLifetimeModifier::new(presence))
-        .render(shading)
-        .render(OrientModifier::new(OrientMode::ParallelCameraDepthPlane))
+    EffectAsset::new(
+        particles.ceil() as u32,
+        SpawnerSettings::once(particles.into()),
+        module,
+    )
+    .with_name("hit dust")
+    .with_alpha_mode(bevy_hanabi::AlphaMode::Premultiply)
+    .init(init_position)
+    .init(init_velocity)
+    .init(init_lifetime)
+    .init(init_size)
+    .update(update_drag)
+    .update(update_light_layer)
+    .render(ColorOverLifetimeModifier::new(presence))
+    .render(shading)
+    .render(OrientModifier::new(OrientMode::ParallelCameraDepthPlane))
 }
 
 /// A velocity of `speed` in the plane, thrown along `direction` (a unit `Vec2`) and turned
 /// off it by up to `spread` (rad) either way, mostly little: the sum of two randoms leans
 /// to the middle.
-fn thrown_out(writer: &ExprWriter, direction: WriterExpr, spread: f32, speed: WriterExpr) -> WriterExpr {
-    let angle = (writer.rand(ScalarType::Float) + writer.rand(ScalarType::Float) - writer.lit(1.0)) * writer.lit(spread);
+fn thrown_out(
+    writer: &ExprWriter,
+    direction: WriterExpr,
+    spread: f32,
+    speed: WriterExpr,
+) -> WriterExpr {
+    let angle = (writer.rand(ScalarType::Float) + writer.rand(ScalarType::Float) - writer.lit(1.0))
+        * writer.lit(spread);
     let (cos, sin) = (angle.clone().cos(), angle.sin());
     let (x, y) = (direction.clone().x(), direction.y());
     let turned_x = x.clone() * cos.clone() - y.clone() * sin.clone();

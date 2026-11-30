@@ -32,7 +32,12 @@ pub struct ImpactConfig {
 
 impl Default for ImpactConfig {
     fn default() -> Self {
-        Self { threshold: 6.0, damage: 16.0, reference_mass: 40.0, max_mass_factor: 4.0 }
+        Self {
+            threshold: 6.0,
+            damage: 16.0,
+            reference_mass: 40.0,
+            max_mass_factor: 4.0,
+        }
     }
 }
 
@@ -40,7 +45,9 @@ impl ImpactConfig {
     /// Damage dealt by a body of `other_mass` (kg, infinite for kinematic bodies)
     /// approaching at `closing_speed` (m/s).
     pub fn damage(&self, closing_speed: f32, other_mass: f32) -> f32 {
-        let mass_factor = (other_mass / self.reference_mass).sqrt().min(self.max_mass_factor);
+        let mass_factor = (other_mass / self.reference_mass)
+            .sqrt()
+            .min(self.max_mass_factor);
         (closing_speed - self.threshold).max(0.0) * self.damage * mass_factor
     }
 }
@@ -65,13 +72,21 @@ pub(crate) fn plugin(app: &mut App) {
     app.register_type::<ImpactConfig>()
         .init_resource::<ImpactConfig>()
         .register_required_components::<RigidBody, PreStepVelocity>()
-        .add_systems(FixedPostUpdate, record_pre_step_velocity.in_set(PhysicsSystems::First))
+        .add_systems(
+            FixedPostUpdate,
+            record_pre_step_velocity.in_set(PhysicsSystems::First),
+        )
         .add_systems(FixedPostUpdate, impact_damage.in_set(PhysicsSystems::Last));
 }
 
-fn record_pre_step_velocity(mut bodies: Query<(&LinearVelocity, &AngularVelocity, &mut PreStepVelocity)>) {
+fn record_pre_step_velocity(
+    mut bodies: Query<(&LinearVelocity, &AngularVelocity, &mut PreStepVelocity)>,
+) {
     for (linear, angular, mut before) in &mut bodies {
-        *before = PreStepVelocity { linear: linear.0, angular: angular.0 };
+        *before = PreStepVelocity {
+            linear: linear.0,
+            angular: angular.0,
+        };
     }
 }
 
@@ -115,10 +130,16 @@ fn impact_damage(
         let hardest = pair
             .manifolds
             .iter()
-            .flat_map(|manifold| manifold.points.iter().map(move |point| (manifold.normal, point)))
+            .flat_map(|manifold| {
+                manifold
+                    .points
+                    .iter()
+                    .map(move |point| (manifold.normal, point))
+            })
             .filter(|(_, point)| point.normal_impulse > 0.0)
             .map(|(normal, point)| {
-                let closing = (body1.velocity.at(point.anchor1) - body2.velocity.at(point.anchor2)).dot(normal);
+                let closing = (body1.velocity.at(point.anchor1) - body2.velocity.at(point.anchor2))
+                    .dot(normal);
                 (closing, normal, point.point)
             })
             .max_by(|a, b| a.0.total_cmp(&b.0));
@@ -157,11 +178,16 @@ struct ImpactBody {
 impl ImpactBodyItem<'_, '_> {
     /// Kinematic bodies don't yield to anything: infinitely heavy.
     fn mass(&self) -> f32 {
-        if self.body.is_dynamic() { self.mass.value() } else { f32::INFINITY }
+        if self.body.is_dynamic() {
+            self.mass.value()
+        } else {
+            f32::INFINITY
+        }
     }
 
     fn is_thrown_by(&self, holder: &Self, tick: SimTick) -> bool {
-        self.thrown_by.is_some_and(|thrown_by| thrown_by.is_active(tick) && thrown_by.holder == holder.entity)
+        self.thrown_by
+            .is_some_and(|thrown_by| thrown_by.is_active(tick) && thrown_by.holder == holder.entity)
     }
 
     /// Who a hit by this body is credited to: the beam holder that towed or just threw it.

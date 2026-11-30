@@ -173,7 +173,9 @@ fn end_match(
     }
     let time_up = tick.0 >= running.end_tick;
     let everyone_out = !ships.is_empty()
-        && ships.iter().all(|(.., inactive)| inactive.is_some_and(ShipInactive::is_out_for_good));
+        && ships
+            .iter()
+            .all(|(.., inactive)| inactive.is_some_and(ShipInactive::is_out_for_good));
     if !time_up && !everyone_out {
         return;
     }

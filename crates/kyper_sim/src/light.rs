@@ -106,7 +106,10 @@ impl Occluder {
     /// Taller bodies are capped at [`Occluder::MAX_HEIGHT`], so they cast slightly short
     /// shadows.
     pub fn new(vertices: Vec<Vec2>, height: f32) -> Self {
-        Self { vertices, height: height.min(Self::MAX_HEIGHT) }
+        Self {
+            vertices,
+            height: height.min(Self::MAX_HEIGHT),
+        }
     }
 
     pub fn vertices(&self) -> &[Vec2] {
@@ -191,12 +194,17 @@ pub(crate) fn plugin(app: &mut App) {
         .add_systems(
             FixedUpdate,
             (
-                update_exposure.after(crate::transport::charge_beacons).after(crate::ship::fly_ships),
+                update_exposure
+                    .after(crate::transport::charge_beacons)
+                    .after(crate::ship::fly_ships),
                 switch_ship_lights.after(crate::ship::turn_turrets),
             )
                 .in_set(SimSet::Control),
         )
-        .add_systems(FixedUpdate, expose_broken_shields.in_set(SimSet::Destruction))
+        .add_systems(
+            FixedUpdate,
+            expose_broken_shields.in_set(SimSet::Destruction),
+        )
         // Last, so it sees this tick's spawns, deaths and extractions.
         .add_systems(
             FixedUpdate,
@@ -208,7 +216,9 @@ pub(crate) fn plugin(app: &mut App) {
 }
 
 fn set_ship_sight_range(trigger: On<Add<Ship>>, config: Res<LightConfig>, mut commands: Commands) {
-    commands.entity(trigger.entity).insert(SightRange(config.ship_sight_range));
+    commands
+        .entity(trigger.entity)
+        .insert(SightRange(config.ship_sight_range));
 }
 
 fn update_exposure(
@@ -228,7 +238,16 @@ fn update_exposure(
 fn switch_ship_lights(
     mut commands: Commands,
     config: Res<LightConfig>,
-    mut ships: Query<(Entity, &ShipInput, &Turret, Has<ShipInactive>, Option<&mut LightSource>), With<Ship>>,
+    mut ships: Query<
+        (
+            Entity,
+            &ShipInput,
+            &Turret,
+            Has<ShipInactive>,
+            Option<&mut LightSource>,
+        ),
+        With<Ship>,
+    >,
 ) {
     for (ship, input, turret, inactive, light) in &mut ships {
         if !input.lights || inactive {
@@ -263,7 +282,9 @@ fn expose_broken_shields(
 ) {
     for event in broken.read() {
         if let Ok(mut exposure) = exposures.get_mut(event.entity) {
-            exposure.until_tick = exposure.until_tick.max(tick.0 + config.exposure_ticks as u64);
+            exposure.until_tick = exposure
+                .until_tick
+                .max(tick.0 + config.exposure_ticks as u64);
         }
     }
 }
@@ -307,7 +328,14 @@ pub fn in_star_shadow(
     filter: &SpatialQueryFilter,
 ) -> bool {
     spatial
-        .ray_hits(point, star, config.shadow_length(Occluder::MAX_HEIGHT), 8, true, filter)
+        .ray_hits(
+            point,
+            star,
+            config.shadow_length(Occluder::MAX_HEIGHT),
+            8,
+            true,
+            filter,
+        )
         .iter()
         .any(|hit| {
             occluders
@@ -326,9 +354,13 @@ pub fn blocked_by_occluder(
     filter: &SpatialQueryFilter,
 ) -> bool {
     let offset = to - from;
-    let Ok(direction) = Dir2::new(offset) else { return false };
+    let Ok(direction) = Dir2::new(offset) else {
+        return false;
+    };
     spatial
-        .cast_ray_predicate(from, direction, offset.length(), true, filter, &|e| occluders.contains(e))
+        .cast_ray_predicate(from, direction, offset.length(), true, filter, &|e| {
+            occluders.contains(e)
+        })
         .is_some()
 }
 
@@ -345,7 +377,8 @@ struct SightTarget {
 
 impl SightTarget {
     fn filter(&self) -> &SpatialQueryFilter {
-        self.filter.get_or_init(|| SpatialQueryFilter::from_excluded_entities([self.entity]))
+        self.filter
+            .get_or_init(|| SpatialQueryFilter::from_excluded_entities([self.entity]))
     }
 }
 
@@ -362,14 +395,25 @@ fn update_sight(
     config: Res<LightConfig>,
     spatial: SpatialQuery,
     occluders: Query<&Occluder>,
-    targets: Query<(Entity, &Position, Option<&Exposure>), (With<Observable>, Without<ShipInactive>)>,
+    targets: Query<
+        (Entity, &Position, Option<&Exposure>),
+        (With<Observable>, Without<ShipInactive>),
+    >,
     light_sources: Query<(&Position, &LightSource)>,
     ships: Query<(&Position, &LinearVelocity), (With<Ship>, Without<ShipInactive>)>,
-    mut observers: Query<(Entity, &Position, &SightRange, &mut Sight, Has<ShipInactive>)>,
+    mut observers: Query<(
+        Entity,
+        &Position,
+        &SightRange,
+        &mut Sight,
+        Has<ShipInactive>,
+    )>,
 ) {
     let star = Dir2::new(config.star_direction(*tick)).unwrap_or(Dir2::X);
-    let lights: Vec<(Vec2, LightSource)> =
-        light_sources.iter().map(|(position, light)| (position.0, *light)).collect();
+    let lights: Vec<(Vec2, LightSource)> = light_sources
+        .iter()
+        .map(|(position, light)| (position.0, *light))
+        .collect();
     let targets: Vec<SightTarget> = targets
         .iter()
         .map(|(entity, position, exposure)| SightTarget {
@@ -387,7 +431,8 @@ fn update_sight(
             target.exposed
                 || !in_star_shadow(&spatial, &occluders, &config, star, point, filter)
                 || lights.iter().any(|(origin, light)| {
-                    light.covers(*origin, point) && !blocked_by_occluder(&spatial, &occluders, *origin, point, filter)
+                    light.covers(*origin, point)
+                        && !blocked_by_occluder(&spatial, &occluders, *origin, point, filter)
                 })
         })
     };
@@ -412,7 +457,13 @@ fn update_sight(
             let seen = distance_squared <= sensor_squared
                 || (distance_squared <= range_squared
                     && is_lit(target)
-                    && !blocked_by_occluder(&spatial, &occluders, here, target.position, target.filter()));
+                    && !blocked_by_occluder(
+                        &spatial,
+                        &occluders,
+                        here,
+                        target.position,
+                        target.filter(),
+                    ));
             if seen {
                 visible.push(target.entity);
             }

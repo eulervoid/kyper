@@ -138,7 +138,12 @@ impl TractorBeam {
 
     /// Anchor point in world space, if attached and the target still exists.
     pub fn anchor_world(&self, targets: &Query<(&Position, &Rotation)>) -> Option<Vec2> {
-        let TractorBeam::Attached { target, local_anchor, .. } = *self else {
+        let TractorBeam::Attached {
+            target,
+            local_anchor,
+            ..
+        } = *self
+        else {
             return None;
         };
         let (pos, rot) = targets.get(target).ok()?;
@@ -153,17 +158,27 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<BeamConfig>()
         .add_systems(
             FixedUpdate,
-            (drive_ship_beams, update_beam_state, apply_beam_forces, mark_thrown)
+            (
+                drive_ship_beams,
+                update_beam_state,
+                apply_beam_forces,
+                mark_thrown,
+            )
                 .chain()
                 .in_set(SimSet::Beams),
         );
 }
 
 /// Ships fire their beam from the turret while the button is held and they are active.
-fn drive_ship_beams(mut ships: Query<(&ShipInput, &Turret, &mut BeamInput, Has<ShipInactive>), With<Ship>>) {
+fn drive_ship_beams(
+    mut ships: Query<(&ShipInput, &Turret, &mut BeamInput, Has<ShipInactive>), With<Ship>>,
+) {
     for (input, turret, mut beam_input, inactive) in &mut ships {
         let wanted = if input.beam && !inactive {
-            BeamInput::On { direction: turret.direction(), reel: input.reel }
+            BeamInput::On {
+                direction: turret.direction(),
+                reel: input.reel,
+            }
         } else {
             BeamInput::Off
         };
@@ -186,9 +201,18 @@ pub(crate) fn update_beam_state(
     health: Query<&Health>,
 ) {
     let dt = time.delta_secs();
-    let intact = |entity: Entity| health.get(entity).ok().is_none_or(|health| health.current > 0.0);
+    let intact = |entity: Entity| {
+        health
+            .get(entity)
+            .ok()
+            .is_none_or(|health| health.current > 0.0)
+    };
     for (holder, input, mut beam, holder_pos) in &mut holders {
-        let BeamInput::On { direction: aim, reel } = *input else {
+        let BeamInput::On {
+            direction: aim,
+            reel,
+        } = *input
+        else {
             beam.set_if_neq(TractorBeam::Idle);
             continue;
         };
@@ -199,7 +223,14 @@ pub(crate) fn update_beam_state(
             Dir2::new(aim)
                 .ok()
                 .and_then(|dir| {
-                    let hit = spatial.cast_ray_predicate(holder_pos.0, dir, config.range, true, &filter, &intact)?;
+                    let hit = spatial.cast_ray_predicate(
+                        holder_pos.0,
+                        dir,
+                        config.range,
+                        true,
+                        &filter,
+                        &intact,
+                    )?;
                     let (body, pos, rot, is_transport) = bodies.get(hit.entity).ok()?;
                     if !body.is_dynamic() && !is_transport {
                         return None;
@@ -218,7 +249,12 @@ pub(crate) fn update_beam_state(
         let next = match *beam {
             TractorBeam::Idle => search(),
             TractorBeam::Searching { .. } => search(),
-            TractorBeam::Attached { target, local_anchor, length, tension } => {
+            TractorBeam::Attached {
+                target,
+                local_anchor,
+                length,
+                tension,
+            } => {
                 match bodies.get(target).ok().filter(|_| intact(target)) {
                     None => TractorBeam::Broken, // target destroyed
                     Some((_, pos, rot, _)) => {
@@ -227,7 +263,14 @@ pub(crate) fn update_beam_state(
                         let distance = to_anchor.length();
                         // Line of sight: anything other than the target in between breaks the beam.
                         let blocked = Dir2::new(to_anchor).ok().and_then(|dir| {
-                            spatial.cast_ray_predicate(holder_pos.0, dir, (distance - 0.05).max(0.0), true, &filter, &intact)
+                            spatial.cast_ray_predicate(
+                                holder_pos.0,
+                                dir,
+                                (distance - 0.05).max(0.0),
+                                true,
+                                &filter,
+                                &intact,
+                            )
                         });
                         if blocked.is_some_and(|hit| hit.entity != target)
                             || distance > length + config.break_stretch
@@ -236,7 +279,12 @@ pub(crate) fn update_beam_state(
                         } else {
                             let length = (length - reel * config.reel_speed * dt)
                                 .clamp(config.min_length, config.range);
-                            TractorBeam::Attached { target, local_anchor, length, tension }
+                            TractorBeam::Attached {
+                                target,
+                                local_anchor,
+                                length,
+                                tension,
+                            }
                         }
                     }
                 }
@@ -255,12 +303,26 @@ fn apply_beam_forces(
 ) {
     let omega = TAU * config.frequency;
     for (holder, mut beam, is_ship) in &mut holders {
-        let max_force = if is_ship { config.ship_max_force } else { config.drone_max_force };
-        let TractorBeam::Attached { target, local_anchor, length, ref mut tension } = *beam else {
+        let max_force = if is_ship {
+            config.ship_max_force
+        } else {
+            config.drone_max_force
+        };
+        let TractorBeam::Attached {
+            target,
+            local_anchor,
+            length,
+            ref mut tension,
+        } = *beam
+        else {
             continue;
         };
-        let Ok([(mut holder_forces, holder_mass), (mut target_forces, target_mass)]) =
-            bodies.get_many_mut([holder, target])
+        let Ok(
+            [
+                (mut holder_forces, holder_mass),
+                (mut target_forces, target_mass),
+            ],
+        ) = bodies.get_many_mut([holder, target])
         else {
             continue;
         };
@@ -277,10 +339,15 @@ fn apply_beam_forces(
         let dir = delta / distance;
 
         // Relative velocity along the rope (positive = separating).
-        let separating = (target_forces.velocity_at_point(anchor) - holder_forces.linear_velocity()).dot(dir);
+        let separating =
+            (target_forces.velocity_at_point(anchor) - holder_forces.linear_velocity()).dot(dir);
 
         let (m1, m2) = (holder_mass.value(), target_mass.value());
-        let reduced_mass = if m1.is_finite() && m2.is_finite() { m1 * m2 / (m1 + m2) } else { m1.min(m2) };
+        let reduced_mass = if m1.is_finite() && m2.is_finite() {
+            m1 * m2 / (m1 + m2)
+        } else {
+            m1.min(m2)
+        };
         let magnitude = (reduced_mass
             * (omega * omega * stretch + 2.0 * config.damping_ratio * omega * separating))
             .clamp(0.0, max_force);
@@ -307,7 +374,9 @@ pub(crate) fn mark_thrown(
     for (holder, beam) in &holders {
         if let TractorBeam::Attached { target, .. } = *beam {
             let until_tick = tick.0 + config.throw_credit_ticks as u64;
-            commands.entity(target).try_insert(ThrownBy { holder, until_tick });
+            commands
+                .entity(target)
+                .try_insert(ThrownBy { holder, until_tick });
         }
     }
 }

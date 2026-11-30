@@ -46,7 +46,11 @@ impl Default for MineConfig {
             trigger_radius: 4.0,
             arm_ticks: 38,
             max_health: 5.0,
-            blast: Blast { radius: 7.0, damage: 70.0, impulse: 25.0 },
+            blast: Blast {
+                radius: 7.0,
+                damage: 70.0,
+                impulse: 25.0,
+            },
         }
     }
 }
@@ -66,13 +70,27 @@ pub(crate) fn plugin(app: &mut App) {
     app.register_type::<MineConfig>()
         .register_type::<Mine>()
         .init_resource::<MineConfig>()
-        .add_systems(FixedUpdate, arm_mines.in_set(SimSet::Gameplay).after(crate::transport::carry_callers))
-        .add_systems(FixedUpdate, detonate_mines.in_set(SimSet::Destruction).run_if(is_authoritative));
+        .add_systems(
+            FixedUpdate,
+            arm_mines
+                .in_set(SimSet::Gameplay)
+                .after(crate::transport::carry_callers),
+        )
+        .add_systems(
+            FixedUpdate,
+            detonate_mines
+                .in_set(SimSet::Destruction)
+                .run_if(is_authoritative),
+        );
 }
 
 /// Physics of a mine. Network clients add this to replicated mines.
 pub fn mine_physics(config: &MineConfig) -> impl Bundle + use<> {
-    (RigidBody::Dynamic, Collider::circle(config.radius), ColliderDensity(config.density))
+    (
+        RigidBody::Dynamic,
+        Collider::circle(config.radius),
+        ColliderDensity(config.density),
+    )
 }
 
 pub fn mine_bundle(config: &MineConfig, position: Vec2) -> impl Bundle + use<> {
@@ -97,7 +115,16 @@ pub(crate) fn scatter_mines(
     field: Res<AsteroidFieldConfig>,
     asteroids: Query<(&Position, &AsteroidShape)>,
 ) {
-    let spots = hazard_spots(&mut rng, &arena, &field, &asteroids, &[], config.count, config.radius, config.blast.radius);
+    let spots = hazard_spots(
+        &mut rng,
+        &arena,
+        &field,
+        &asteroids,
+        &[],
+        config.count,
+        config.radius,
+        config.blast.radius,
+    );
     for spot in spots {
         commands.spawn(mine_bundle(&config, spot));
     }
@@ -119,7 +146,16 @@ pub(crate) fn hazard_spots(
     // Bounding circles: the outline is centred on the body's position.
     let rocks: Vec<(Vec2, f32)> = asteroids
         .iter()
-        .map(|(position, shape)| (position.0, shape.vertices.iter().map(|v| v.length()).fold(0.0, f32::max)))
+        .map(|(position, shape)| {
+            (
+                position.0,
+                shape
+                    .vertices
+                    .iter()
+                    .map(|v| v.length())
+                    .fold(0.0, f32::max),
+            )
+        })
         .collect();
     let mut placed: Vec<Vec2> = Vec::new();
     let mut attempts = 0;
@@ -128,8 +164,13 @@ pub(crate) fn hazard_spots(
         let spot = Vec2::from_angle(rng.random_range(0.0..TAU))
             * rng.random_range(0.0..1.0f32).sqrt()
             * (arena.radius - radius - 5.0);
-        let clear_of_rocks = rocks.iter().all(|&(rock, rock_radius)| rock.distance(spot) > rock_radius + radius + 1.5);
-        let clear_of_hazards = taken.iter().chain(&placed).all(|&other| other.distance(spot) > spacing);
+        let clear_of_rocks = rocks
+            .iter()
+            .all(|&(rock, rock_radius)| rock.distance(spot) > rock_radius + radius + 1.5);
+        let clear_of_hazards = taken
+            .iter()
+            .chain(&placed)
+            .all(|&other| other.distance(spot) > spacing);
         if spot.length() > field.spawn_clearance + radius && clear_of_rocks && clear_of_hazards {
             placed.push(spot);
         }
@@ -148,8 +189,13 @@ fn arm_mines(
     for (mut mine, position) in &mut mines {
         match *mine {
             Mine::Idle => {
-                if ships.iter().any(|ship| ship.0.distance(position.0) <= config.trigger_radius) {
-                    *mine = Mine::Armed { detonate_tick: tick.0 + config.arm_ticks as u64 };
+                if ships
+                    .iter()
+                    .any(|ship| ship.0.distance(position.0) <= config.trigger_radius)
+                {
+                    *mine = Mine::Armed {
+                        detonate_tick: tick.0 + config.arm_ticks as u64,
+                    };
                 }
             }
             Mine::Armed { .. } => {}

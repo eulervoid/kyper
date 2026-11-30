@@ -10,8 +10,8 @@ use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
 use crate::SimSet;
-use crate::geometry::nearest_surface;
 use crate::canister::Canister;
+use crate::geometry::nearest_surface;
 use crate::sentry::Sentry;
 
 /// The asteroid a body is welded onto, and the weld frame in the asteroid's space.
@@ -34,15 +34,20 @@ impl Weld {
     /// A weld onto `asteroid` that holds the body in its current pose.
     pub fn new(asteroid: Entity, rock: Isometry2d, body: Isometry2d) -> Self {
         let frame = rock.inverse() * body;
-        Self { asteroid, anchor: frame.translation, angle: frame.rotation.as_radians() }
+        Self {
+            asteroid,
+            anchor: frame.translation,
+            angle: frame.rotation.as_radians(),
+        }
     }
 
     /// Whether the rock with this `outline` (local, convex) still holds up a body standing
     /// `half_height` from its centre to its bottom. Chips keep the rock's frame, so the
     /// anchor stays put while the surface under it may recede.
     pub fn is_held_by(&self, outline: &[Vec2], half_height: f32) -> bool {
-        nearest_surface(outline, self.anchor)
-            .is_some_and(|(surface, _)| surface.distance(self.anchor) - half_height <= Self::MAX_GAP)
+        nearest_surface(outline, self.anchor).is_some_and(|(surface, _)| {
+            surface.distance(self.anchor) - half_height <= Self::MAX_GAP
+        })
     }
 
     fn frame(&self) -> Isometry2d {

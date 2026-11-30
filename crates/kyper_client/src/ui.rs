@@ -12,11 +12,16 @@
 //! button) or the gamepad's South button activates it. Left/right change a [`Stepper`].
 
 use bevy::{
-    input_focus::{InputFocus, directional_navigation::DirectionalNavigationPlugin, tab_navigation::TabIndex},
+    input_focus::{
+        InputFocus, directional_navigation::DirectionalNavigationPlugin, tab_navigation::TabIndex,
+    },
     math::CompassOctant,
     prelude::*,
     text::FontSmoothing,
-    ui::{InteractionDisabled, auto_directional_navigation::{AutoDirectionalNavigation, AutoDirectionalNavigator}},
+    ui::{
+        InteractionDisabled,
+        auto_directional_navigation::{AutoDirectionalNavigation, AutoDirectionalNavigator},
+    },
     ui_widgets::{Activate, Button},
 };
 use bevy_enhanced_input::prelude::*;
@@ -53,7 +58,9 @@ pub fn plugin(app: &mut App) {
         .add_systems(OnEnter(GameState::Results), spawn_menu_controllers)
         .add_systems(
             Update,
-            spawn_menu_controllers.run_if(in_state(GameState::Lobby)).run_if(resource_changed::<Roster>),
+            spawn_menu_controllers
+                .run_if(in_state(GameState::Lobby))
+                .run_if(resource_changed::<Roster>),
         )
         .add_systems(PreUpdate, navigate_menus.after(EnhancedInputSystems::Apply))
         .add_systems(Update, (focus_default_item, highlight_menu_items).chain());
@@ -65,7 +72,11 @@ pub struct UiFont(Handle<Font>);
 
 impl FromWorld for UiFont {
     fn from_world(world: &mut World) -> Self {
-        Self(world.resource::<AssetServer>().load("fonts/DepartureMono-Regular.otf"))
+        Self(
+            world
+                .resource::<AssetServer>()
+                .load("fonts/DepartureMono-Regular.otf"),
+        )
     }
 }
 
@@ -127,13 +138,24 @@ pub fn panel(font: &UiFont, width: f32) -> impl Bundle {
         },
         BackgroundColor(PANEL),
         BorderColor::all(RULE),
-        children![mark(true, true), mark(false, true), mark(true, false), mark(false, false)],
+        children![
+            mark(true, true),
+            mark(false, true),
+            mark(true, false),
+            mark(false, false)
+        ],
     )
 }
 
 /// A 1 px horizontal rule.
 pub fn rule() -> impl Bundle {
-    (Node { height: px(1), ..default() }, BackgroundColor(RULE))
+    (
+        Node {
+            height: px(1),
+            ..default()
+        },
+        BackgroundColor(RULE),
+    )
 }
 
 /// Something the menu focus can land on: a `bevy_ui_widgets` button that directional
@@ -189,7 +211,11 @@ struct Confirm;
 
 /// One menu controller per local player, on their device. Despawned during the match,
 /// where the ship controllers take over.
-fn spawn_menu_controllers(mut commands: Commands, roster: Res<Roster>, existing: Query<Entity, With<MenuController>>) {
+fn spawn_menu_controllers(
+    mut commands: Commands,
+    roster: Res<Roster>,
+    existing: Query<Entity, With<MenuController>>,
+) {
     for controller in &existing {
         commands.entity(controller).despawn();
     }
@@ -200,7 +226,10 @@ fn spawn_menu_controllers(mut commands: Commands, roster: Res<Roster>, existing:
 
 /// A menu controller on `device`. Its actions ignore what is held when it spawns until
 /// released, so the press that opened a screen doesn't also press its focused button.
-pub fn spawn_menu_controller<'a>(commands: &'a mut Commands, device: InputDevice) -> EntityCommands<'a> {
+pub fn spawn_menu_controller<'a>(
+    commands: &'a mut Commands,
+    device: InputDevice,
+) -> EntityCommands<'a> {
     let mut controller = commands.spawn_scene(bsn! {
         MenuController
         Actions<MenuController> [
@@ -243,17 +272,24 @@ fn navigate_menus(
             .filter_map(|action| navigate.get(action).ok())
             .find(|(_, state)| **state == TriggerState::Fired)
             .and_then(|(value, _)| Dir2::new(**value).ok());
-        let confirmed = actions
-            .iter()
-            .any(|action| confirm.get(action).is_ok_and(|state| *state == TriggerState::Fired));
+        let confirmed = actions.iter().any(|action| {
+            confirm
+                .get(action)
+                .is_ok_and(|state| *state == TriggerState::Fired)
+        });
         let focus = navigator.input_focus();
 
         if let Some(direction) = direction {
             let octant = CompassOctant::from(direction);
             match (focus, octant) {
-                (Some(stepper), CompassOctant::East | CompassOctant::West) if steppers.contains(stepper) => {
+                (Some(stepper), CompassOctant::East | CompassOctant::West)
+                    if steppers.contains(stepper) =>
+                {
                     let by = if octant == CompassOctant::East { 1 } else { -1 };
-                    commands.trigger(Step { entity: stepper, by });
+                    commands.trigger(Step {
+                        entity: stepper,
+                        by,
+                    });
                 }
                 // No neighbour that way: stay put.
                 _ => _ = navigator.navigate(octant),
@@ -267,7 +303,10 @@ fn navigate_menus(
 
 /// Steppers step forward when activated (clicked, or confirmed on).
 pub fn step_on_activate(activate: On<Activate>, mut commands: Commands) {
-    commands.trigger(Step { entity: activate.entity, by: 1 });
+    commands.trigger(Step {
+        entity: activate.entity,
+        by: 1,
+    });
 }
 
 /// Focus the screen's [`DefaultFocus`] item whenever the focus is lost, once a local
@@ -290,7 +329,16 @@ fn focus_default_item(
 /// Focused items are filled sage with dark text; disabled ones are dimmed.
 fn highlight_menu_items(
     focus: Res<InputFocus>,
-    mut items: Query<(Entity, &mut BackgroundColor, &mut BorderColor, &Children, Has<InteractionDisabled>), With<MenuItem>>,
+    mut items: Query<
+        (
+            Entity,
+            &mut BackgroundColor,
+            &mut BorderColor,
+            &Children,
+            Has<InteractionDisabled>,
+        ),
+        With<MenuItem>,
+    >,
     mut texts: Query<&mut TextColor>,
 ) {
     for (item, mut background, mut border, children, disabled) in &mut items {

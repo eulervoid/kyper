@@ -23,7 +23,10 @@ use crate::ui::{self, UiFont};
 
 pub fn plugin(app: &mut App) {
     app.add_observer(add_canister_visuals)
-        .add_systems(OnEnter(GameState::Match), spawn_prompts.after(crate::start_match))
+        .add_systems(
+            OnEnter(GameState::Match),
+            spawn_prompts.after(crate::start_match),
+        )
         .add_systems(Update, show_signals)
         .add_systems(Update, update_prompt.run_if(in_state(GameState::Match)));
 }
@@ -58,7 +61,11 @@ struct CanisterPrompt;
 
 /// One prompt per view, above its HUD, where the salvage prompt goes: that one only shows
 /// while the beam is free, this one while it holds a canister.
-fn spawn_prompts(mut commands: Commands, font: Res<UiFont>, views: Query<Entity, With<PlayerView>>) {
+fn spawn_prompts(
+    mut commands: Commands,
+    font: Res<UiFont>,
+    views: Query<Entity, With<PlayerView>>,
+) {
     let layout = HudLayout::for_split(views.iter().count() > 1);
     for camera in &views {
         commands.spawn((
@@ -91,17 +98,31 @@ fn update_prompt(
     for (mut text, camera) in &mut prompts {
         let view = camera.get().and_then(|camera| views.get(camera).ok());
         let ship = view.and_then(|view| ships.get(view.ship).ok());
-        let content = match ship.and_then(|ship| Some((ship, canisters.get(ship.2.target()?).ok()?))) {
+        let content = match ship
+            .and_then(|ship| Some((ship, canisters.get(ship.2.target()?).ok()?)))
+        {
             None => String::new(),
             Some(((entity, input, beam, cargo), canister)) => {
-                let level = format!("CANISTER {:02.0}/{:02.0}", canister.units.floor(), config.capacity);
+                let level = format!(
+                    "CANISTER {:02.0}/{:02.0}",
+                    canister.units.floor(),
+                    config.capacity
+                );
                 let can_fill = cargo.units > 0 && canister.has_room(&config);
                 let can_empty = canister.units >= 1.0 && cargo.free() > 0;
-                let device = controllers.iter().find(|(_, controlled)| controlled.0 == entity).map(|(device, _)| *device);
-                let button = |key, button| device.map_or(key, |device| labels.label(device, key, button));
+                let device = controllers
+                    .iter()
+                    .find(|(_, controlled)| controlled.0 == entity)
+                    .map(|(device, _)| *device);
+                let button =
+                    |key, button| device.map_or(key, |device| labels.label(device, key, button));
                 let fill = format!("{} FILL", button("3", GamepadButton::DPadUp));
                 let empty = format!("{} EMPTY", button("4", GamepadButton::DPadDown));
-                match (canister_transfer(input, beam).map(|(_, transfer)| transfer), can_fill, can_empty) {
+                match (
+                    canister_transfer(input, beam).map(|(_, transfer)| transfer),
+                    can_fill,
+                    can_empty,
+                ) {
                     (Some(CanisterTransfer::Fill), true, _) => format!("{level} / FILLING"),
                     (Some(CanisterTransfer::Empty), _, true) => format!("{level} / EMPTYING"),
                     (_, true, true) => format!("{level} / HOLD {fill} / {empty}"),

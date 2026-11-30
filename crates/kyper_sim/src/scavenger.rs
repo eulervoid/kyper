@@ -132,7 +132,9 @@ impl MapEntities for Scavenger {
     fn map_entities<M: EntityMapper>(&mut self, mapper: &mut M) {
         self.nest = mapper.get_mapped(self.nest);
         match &mut self.task {
-            ScavengerTask::Fetching { loot } | ScavengerTask::Towing { loot } => *loot = mapper.get_mapped(*loot),
+            ScavengerTask::Fetching { loot } | ScavengerTask::Towing { loot } => {
+                *loot = mapper.get_mapped(*loot)
+            }
             ScavengerTask::Waiting => {}
         }
     }
@@ -158,7 +160,9 @@ pub(crate) fn plugin(app: &mut App) {
                     .in_set(SimSet::Destruction)
                     // Both draw from `SimRng`.
                     .after(crate::ship::respawn_ships),
-                deliver_loot.in_set(SimSet::Gameplay).after(crate::transport::dock_callers),
+                deliver_loot
+                    .in_set(SimSet::Gameplay)
+                    .after(crate::transport::dock_callers),
             )
                 .run_if(is_authoritative),
         );
@@ -172,7 +176,9 @@ pub fn nest_physics(config: &ScavengerConfig) -> impl Bundle + use<> {
 pub fn nest_bundle(config: &ScavengerConfig, position: Vec2) -> impl Bundle + use<> {
     (
         Name::new("Nest"),
-        Nest { units: config.nest_start_units },
+        Nest {
+            units: config.nest_start_units,
+        },
         nest_physics(config),
         Health::new(config.nest_max_health),
         Position(position),
@@ -183,13 +189,24 @@ pub fn nest_bundle(config: &ScavengerConfig, position: Vec2) -> impl Bundle + us
 
 /// Physics of a scavenger. Network clients add this to replicated scavengers.
 pub fn scavenger_physics(config: &ScavengerConfig) -> impl Bundle + use<> {
-    (RigidBody::Dynamic, Collider::circle(config.radius), ColliderDensity(config.density))
+    (
+        RigidBody::Dynamic,
+        Collider::circle(config.radius),
+        ColliderDensity(config.density),
+    )
 }
 
-pub fn scavenger_bundle(config: &ScavengerConfig, nest: Entity, position: Vec2) -> impl Bundle + use<> {
+pub fn scavenger_bundle(
+    config: &ScavengerConfig,
+    nest: Entity,
+    position: Vec2,
+) -> impl Bundle + use<> {
     (
         Name::new("Scavenger"),
-        Scavenger { nest, task: ScavengerTask::Waiting },
+        Scavenger {
+            nest,
+            task: ScavengerTask::Waiting,
+        },
         scavenger_physics(config),
         Health::new(config.max_health),
         Position(position),
@@ -212,7 +229,16 @@ pub(crate) fn place_nests(
     taken: Query<&Position, Or<(With<Mine>, With<Seeker>, With<Grappler>, With<Derelict>)>>,
 ) {
     let taken: Vec<Vec2> = taken.iter().map(|position| position.0).collect();
-    let spots = hazard_spots(&mut rng, &arena, &field, &asteroids, &taken, config.nest_count, config.nest_radius, 30.0);
+    let spots = hazard_spots(
+        &mut rng,
+        &arena,
+        &field,
+        &asteroids,
+        &taken,
+        config.nest_count,
+        config.nest_radius,
+        30.0,
+    );
     for spot in spots {
         let nest = commands.spawn(nest_bundle(&config, spot)).id();
         for index in 0..config.drones_per_nest {
@@ -234,7 +260,10 @@ fn choose_loot(
     canisters: Query<(Entity, &Position), With<Canister>>,
     pickups: Query<(Entity, &Pickup, &Position)>,
 ) {
-    let mut claimed: Vec<Entity> = scavengers.iter().filter_map(|(_, scavenger, _)| scavenger.task.loot()).collect();
+    let mut claimed: Vec<Entity> = scavengers
+        .iter()
+        .filter_map(|(_, scavenger, _)| scavenger.task.loot())
+        .collect();
     claimed.extend(holders.iter().filter_map(|(_, beam)| match *beam {
         TractorBeam::Attached { target, .. } => Some(target),
         TractorBeam::Idle | TractorBeam::Searching { .. } | TractorBeam::Broken => None,
@@ -242,10 +271,14 @@ fn choose_loot(
     let loot: Vec<(Entity, Vec2)> = canisters
         .iter()
         .map(|(entity, position)| (entity, position.0))
-        .chain(pickups.iter().filter_map(|(entity, pickup, position)| match pickup {
-            Pickup::Crystals { .. } => Some((entity, position.0)),
-            Pickup::Item(_) | Pickup::Weapon(_) => None,
-        }))
+        .chain(
+            pickups
+                .iter()
+                .filter_map(|(entity, pickup, position)| match pickup {
+                    Pickup::Crystals { .. } => Some((entity, position.0)),
+                    Pickup::Item(_) | Pickup::Weapon(_) => None,
+                }),
+        )
         .collect();
 
     for (_, mut scavenger, position) in &mut scavengers {
@@ -260,7 +293,10 @@ fn choose_loot(
             .filter(|(entity, loot_position)| {
                 !claimed.contains(entity) && loot_position.distance(nest.0) <= config.forage_range
             })
-            .min_by(|a, b| a.1.distance_squared(position.0).total_cmp(&b.1.distance_squared(position.0)));
+            .min_by(|a, b| {
+                a.1.distance_squared(position.0)
+                    .total_cmp(&b.1.distance_squared(position.0))
+            });
         if let Some(&(loot, _)) = nearest {
             claimed.push(loot);
             scavenger.task = ScavengerTask::Fetching { loot };
@@ -275,10 +311,22 @@ fn steer_scavengers(
     tick: Res<SimTick>,
     config: Res<ScavengerConfig>,
     spatial: SpatialQuery,
-    mut scavengers: Query<(Entity, &mut Scavenger, &TractorBeam, &mut BeamInput, &mut Exposure, &Position, &ComputedMass, Forces)>,
+    mut scavengers: Query<(
+        Entity,
+        &mut Scavenger,
+        &TractorBeam,
+        &mut BeamInput,
+        &mut Exposure,
+        &Position,
+        &ComputedMass,
+        Forces,
+    )>,
     holders: Query<(Entity, &TractorBeam)>,
     nests: Query<&Position, (With<Nest>, Without<Scavenger>)>,
-    loot: Query<(&Position, &LinearVelocity), (Or<(With<Canister>, With<Pickup>)>, Without<Scavenger>)>,
+    loot: Query<
+        (&Position, &LinearVelocity),
+        (Or<(With<Canister>, With<Pickup>)>, Without<Scavenger>),
+    >,
 ) {
     // Whose beams hold what, from last tick.
     let attached: Vec<(Entity, Entity)> = holders
@@ -288,17 +336,27 @@ fn steer_scavengers(
             TractorBeam::Idle | TractorBeam::Searching { .. } | TractorBeam::Broken => None,
         })
         .collect();
-    for (entity, mut scavenger, beam, mut beam_input, mut exposure, position, mass, mut forces) in &mut scavengers {
-        let grabbed_by_another = |loot| attached.iter().any(|&(holder, target)| target == loot && holder != entity);
+    for (entity, mut scavenger, beam, mut beam_input, mut exposure, position, mass, mut forces) in
+        &mut scavengers
+    {
+        let grabbed_by_another = |loot| {
+            attached
+                .iter()
+                .any(|&(holder, target)| target == loot && holder != entity)
+        };
         let holds = |loot| matches!(*beam, TractorBeam::Attached { target, .. } if target == loot);
         let next = match scavenger.task {
             ScavengerTask::Waiting => ScavengerTask::Waiting,
             ScavengerTask::Fetching { loot: wanted } => match *beam {
                 _ if !loot.contains(wanted) || grabbed_by_another(wanted) => ScavengerTask::Waiting,
-                TractorBeam::Attached { target, .. } if target == wanted => ScavengerTask::Towing { loot: wanted },
+                TractorBeam::Attached { target, .. } if target == wanted => {
+                    ScavengerTask::Towing { loot: wanted }
+                }
                 // Caught something else.
                 TractorBeam::Attached { .. } | TractorBeam::Broken => ScavengerTask::Waiting,
-                TractorBeam::Idle | TractorBeam::Searching { .. } => ScavengerTask::Fetching { loot: wanted },
+                TractorBeam::Idle | TractorBeam::Searching { .. } => {
+                    ScavengerTask::Fetching { loot: wanted }
+                }
             },
             ScavengerTask::Towing { loot: towed } => {
                 if holds(towed) && loot.contains(towed) && !grabbed_by_another(towed) {
@@ -325,7 +383,9 @@ fn steer_scavengers(
         let nest = nests.get(scavenger.nest).ok().map(|nest| nest.0);
         let (wanted_input, force) = match next {
             ScavengerTask::Waiting => {
-                let wanted = nest.map_or(Vec2::ZERO, |nest| arrive(nest, config.approach_speed, config.wait_range));
+                let wanted = nest.map_or(Vec2::ZERO, |nest| {
+                    arrive(nest, config.approach_speed, config.wait_range)
+                });
                 (BeamInput::Off, steer(wanted))
             }
             ScavengerTask::Fetching { loot: wanted } => match loot.get(wanted) {
@@ -337,23 +397,38 @@ fn steer_scavengers(
                         let filter = SpatialQueryFilter::from_excluded_entities([entity]);
                         Dir2::new(offset)
                             .ok()
-                            .and_then(|ray| spatial.cast_ray(position.0, ray, offset.length(), true, &filter))
+                            .and_then(|ray| {
+                                spatial.cast_ray(position.0, ray, offset.length(), true, &filter)
+                            })
                             .is_some_and(|hit| hit.entity == wanted)
                     };
                     let input = if offset.length() <= config.latch_range && in_sight() {
-                        BeamInput::On { direction, reel: 0.0 }
+                        BeamInput::On {
+                            direction,
+                            reel: 0.0,
+                        }
                     } else {
                         BeamInput::Off
                     };
-                    let wanted_velocity = loot_velocity.0 + arrive(loot_position.0, config.approach_speed, config.latch_range * 0.5);
+                    let wanted_velocity = loot_velocity.0
+                        + arrive(
+                            loot_position.0,
+                            config.approach_speed,
+                            config.latch_range * 0.5,
+                        );
                     (input, steer(wanted_velocity))
                 }
                 Err(_) => (BeamInput::Off, Vec2::ZERO),
             },
             ScavengerTask::Towing { loot: towed } => match loot.get(towed) {
                 Ok((loot_position, _)) => {
-                    let input = BeamInput::On { direction: (loot_position.0 - position.0).normalize_or_zero(), reel: 1.0 };
-                    let wanted = nest.map_or(Vec2::ZERO, |nest| arrive(nest, config.tow_speed, config.deliver_range * 0.5));
+                    let input = BeamInput::On {
+                        direction: (loot_position.0 - position.0).normalize_or_zero(),
+                        reel: 1.0,
+                    };
+                    let wanted = nest.map_or(Vec2::ZERO, |nest| {
+                        arrive(nest, config.tow_speed, config.deliver_range * 0.5)
+                    });
                     (input, steer(wanted))
                 }
                 Err(_) => (BeamInput::Off, Vec2::ZERO),
@@ -427,12 +502,18 @@ fn burst_destroyed_nests(
         let Ok((nest, position)) = nests.get(event.entity) else {
             continue;
         };
-        spawn_crystal_pickups(&mut commands, &mut rng, &pickup_config, &crystal_config, Spill {
-            units: nest.units,
-            origin: position.0,
-            velocity: Vec2::ZERO,
-            direction: Vec2::ZERO,
-        });
+        spawn_crystal_pickups(
+            &mut commands,
+            &mut rng,
+            &pickup_config,
+            &crystal_config,
+            Spill {
+                units: nest.units,
+                origin: position.0,
+                velocity: Vec2::ZERO,
+                direction: Vec2::ZERO,
+            },
+        );
         commands.entity(event.entity).despawn();
     }
 }

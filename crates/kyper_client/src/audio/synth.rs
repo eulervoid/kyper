@@ -14,7 +14,9 @@ pub fn tractor_beam(rate: u32) -> Vec<f32> {
     let samples = (0..frames)
         .map(|frame| {
             let time = frame as f32 / rate as f32;
-            (TAU * 220.0 * time).sin() + (TAU * 221.0 * time).sin() + 0.4 * (TAU * 440.0 * time).sin()
+            (TAU * 220.0 * time).sin()
+                + (TAU * 221.0 * time).sin()
+                + 0.4 * (TAU * 440.0 * time).sin()
         })
         .collect();
     normalized(samples)
@@ -34,7 +36,9 @@ pub fn seeker_whine(rate: u32) -> Vec<f32> {
 }
 
 fn normalized(mut samples: Vec<f32>) -> Vec<f32> {
-    let peak = samples.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+    let peak = samples
+        .iter()
+        .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
     if peak > 0.0 {
         samples.iter_mut().for_each(|sample| *sample *= PEAK / peak);
     }
@@ -51,7 +55,9 @@ mod tests {
     fn sounds_are_normalized_and_finite() {
         for samples in [tractor_beam(RATE), seeker_whine(RATE)] {
             assert!(samples.iter().all(|sample| sample.is_finite()));
-            let peak = samples.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+            let peak = samples
+                .iter()
+                .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
             assert!((peak - PEAK).abs() < 1e-4, "peak {peak}");
         }
     }
@@ -60,8 +66,14 @@ mod tests {
     fn loops_have_no_seam() {
         for samples in [tractor_beam(RATE), seeker_whine(RATE)] {
             let jump = (samples[0] - samples[samples.len() - 1]).abs();
-            let largest_step = samples.windows(2).map(|pair| (pair[1] - pair[0]).abs()).fold(0.0, f32::max);
-            assert!(jump <= largest_step * 1.01, "seam {jump} vs step {largest_step}");
+            let largest_step = samples
+                .windows(2)
+                .map(|pair| (pair[1] - pair[0]).abs())
+                .fold(0.0, f32::max);
+            assert!(
+                jump <= largest_step * 1.01,
+                "seam {jump} vs step {largest_step}"
+            );
         }
     }
 }

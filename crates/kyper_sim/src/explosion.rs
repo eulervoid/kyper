@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::health::{Damage, Health};
-use crate::light::{Exposure, Observable, blocked_by_occluder, Occluder};
+use crate::light::{Exposure, Observable, Occluder, blocked_by_occluder};
 use crate::match_loop::MatchState;
 use crate::{SimSet, SimTick, is_authoritative};
 
@@ -80,24 +80,48 @@ pub(crate) fn apply_explosions(
     explosions: Query<(Entity, &Explosion, &Position), Added<Explosion>>,
     spatial: SpatialQuery,
     occluders: Query<&Occluder>,
-    mut bodies: Query<(&Collider, &Position, &Rotation, &RigidBody, Has<Health>, Forces)>,
+    mut bodies: Query<(
+        &Collider,
+        &Position,
+        &Rotation,
+        &RigidBody,
+        Has<Health>,
+        Forces,
+    )>,
     mut damage: MessageWriter<Damage>,
 ) {
     for (explosion, Explosion { blast, .. }, centre) in &explosions {
         let centre = centre.0;
         let reach = Collider::circle(blast.radius);
-        let caught = spatial.shape_intersections(&reach, centre, 0.0, &SpatialQueryFilter::default());
+        let caught =
+            spatial.shape_intersections(&reach, centre, 0.0, &SpatialQueryFilter::default());
         for target in caught {
-            let Ok((collider, position, rotation, body, has_health, mut forces)) = bodies.get_mut(target) else {
+            let Ok((collider, position, rotation, body, has_health, mut forces)) =
+                bodies.get_mut(target)
+            else {
                 continue;
             };
             // Measured to the nearest point, so big rocks are hit where the blast reaches them.
             let (nearest, inside) = collider.project_point(position.0, *rotation, centre, true);
-            let falloff = blast.falloff(if inside { 0.0 } else { nearest.distance(centre) });
-            if falloff <= 0.0 || blocked_by_occluder(&spatial, &occluders, centre, nearest, &SpatialQueryFilter::from_excluded_entities([target])) {
+            let falloff = blast.falloff(if inside {
+                0.0
+            } else {
+                nearest.distance(centre)
+            });
+            if falloff <= 0.0
+                || blocked_by_occluder(
+                    &spatial,
+                    &occluders,
+                    centre,
+                    nearest,
+                    &SpatialQueryFilter::from_excluded_entities([target]),
+                )
+            {
                 continue;
             }
-            let direction = (nearest - centre).try_normalize().unwrap_or_else(|| (position.0 - centre).normalize_or(Vec2::X));
+            let direction = (nearest - centre)
+                .try_normalize()
+                .unwrap_or_else(|| (position.0 - centre).normalize_or(Vec2::X));
             if body.is_dynamic() {
                 forces.apply_linear_impulse_at_point(direction * blast.impulse * falloff, nearest);
             }
@@ -114,7 +138,11 @@ pub(crate) fn apply_explosions(
     }
 }
 
-fn expire_explosions(mut commands: Commands, tick: Res<SimTick>, explosions: Query<(Entity, &Explosion)>) {
+fn expire_explosions(
+    mut commands: Commands,
+    tick: Res<SimTick>,
+    explosions: Query<(Entity, &Explosion)>,
+) {
     for (entity, explosion) in &explosions {
         if tick.0 >= explosion.until_tick {
             commands.entity(entity).despawn();

@@ -35,10 +35,22 @@ use crate::shot::ShotFired;
 /// How long a muzzle flash lasts: about four frames.
 const FLASH_SECS: f32 = 0.07;
 /// The bolt's flash: the colour of its light (`PROJECTILE_LIGHT` in `render`), brighter.
-const BOLT_FLASH_LIGHT: LightPool = LightPool { radius: 4.5, brightness: 3.0, color: LinearRgba::rgb(1.7, 1.15, 0.35) };
-const CHARGED_FLASH_LIGHT: LightPool = LightPool { radius: 4.5, brightness: 3.0, color: LinearRgba::rgb(1.2, 0.8, 1.9) };
+const BOLT_FLASH_LIGHT: LightPool = LightPool {
+    radius: 4.5,
+    brightness: 3.0,
+    color: LinearRgba::rgb(1.7, 1.15, 0.35),
+};
+const CHARGED_FLASH_LIGHT: LightPool = LightPool {
+    radius: 4.5,
+    brightness: 3.0,
+    color: LinearRgba::rgb(1.2, 0.8, 1.9),
+};
 /// A shell's flash: propellant fire, wide and bright.
-const SHELL_FLASH_LIGHT: LightPool = LightPool { radius: 7.0, brightness: 4.0, color: LinearRgba::rgb(1.9, 1.0, 0.3) };
+const SHELL_FLASH_LIGHT: LightPool = LightPool {
+    radius: 7.0,
+    brightness: 4.0,
+    color: LinearRgba::rgb(1.9, 1.0, 0.3),
+};
 /// How much bigger a shell's flash star is than a bolt's.
 const SHELL_FLASH_SIZE: f32 = 2.4;
 /// Just above a sentry's barrel, in its head's frame.
@@ -64,7 +76,11 @@ const HOT_METAL_COLOR: LinearRgba = LinearRgba::rgb(0.04, 0.035, 0.03);
 /// The charge cannon's barrel at a full charge.
 const CHARGE_GLOW: LinearRgba = LinearRgba::rgb(1.6, 0.8, 3.0);
 /// The pool of light at a red-hot barrel, at its hottest.
-const HEAT_LIGHT: LightPool = LightPool { radius: 2.2, brightness: 0.8, color: LinearRgba::rgb(1.6, 0.25, 0.05) };
+const HEAT_LIGHT: LightPool = LightPool {
+    radius: 2.2,
+    brightness: 0.8,
+    color: LinearRgba::rgb(1.6, 0.25, 0.05),
+};
 
 /// Where a turret model's barrel is, in the turret's frame (`tools/cad/kyper_cad/player.py`).
 struct BarrelLayout {
@@ -76,9 +92,18 @@ struct BarrelLayout {
 
 fn barrel_layout(weapon: WeaponKind) -> BarrelLayout {
     match weapon {
-        WeaponKind::Cannon => BarrelLayout { flash_z: 0.25, heat_light_at: Vec3::new(0.0, 0.75, 0.25) },
-        WeaponKind::ChargeCannon => BarrelLayout { flash_z: 0.25, heat_light_at: Vec3::new(0.0, 1.05, 0.25) },
-        WeaponKind::GrenadeLauncher => BarrelLayout { flash_z: 0.4, heat_light_at: Vec3::new(0.0, 0.6, 0.42) },
+        WeaponKind::Cannon => BarrelLayout {
+            flash_z: 0.25,
+            heat_light_at: Vec3::new(0.0, 0.75, 0.25),
+        },
+        WeaponKind::ChargeCannon => BarrelLayout {
+            flash_z: 0.25,
+            heat_light_at: Vec3::new(0.0, 1.05, 0.25),
+        },
+        WeaponKind::GrenadeLauncher => BarrelLayout {
+            flash_z: 0.4,
+            heat_light_at: Vec3::new(0.0, 0.6, 0.42),
+        },
     }
 }
 
@@ -116,7 +141,12 @@ impl FromWorld for FlashAssets {
         let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
         // Two-sided: flipped flashes are mirrored.
         let mut glowing = |color: LinearRgba| {
-            materials.add(StandardMaterial { base_color: color.into(), unlit: true, cull_mode: None, ..default() })
+            materials.add(StandardMaterial {
+                base_color: color.into(),
+                unlit: true,
+                cull_mode: None,
+                ..default()
+            })
         };
         Self {
             star,
@@ -142,7 +172,11 @@ fn flash_star() -> Mesh {
         (-0.6, 0.55),
     ];
     const INNER_RADIUS: f32 = 0.16;
-    let point = |angle: f32, length: f32| (Rot2::radians(angle) * Vec2::Y * length).extend(0.0).to_array();
+    let point = |angle: f32, length: f32| {
+        (Rot2::radians(angle) * Vec2::Y * length)
+            .extend(0.0)
+            .to_array()
+    };
     let mut positions = vec![[0.0, 0.0, 0.0]];
     for (index, &(angle, length)) in SPIKES.iter().enumerate() {
         let (next_angle, _) = SPIKES[(index + 1) % SPIKES.len()];
@@ -156,12 +190,17 @@ fn flash_star() -> Mesh {
     }
     let rim = positions.len() as u32 - 1;
     // A fan around the centre; the rim counter-clockwise seen from above.
-    let indices = (1..=rim).flat_map(|vertex| [0, vertex, vertex % rim + 1]).collect();
+    let indices = (1..=rim)
+        .flat_map(|vertex| [0, vertex, vertex % rim + 1])
+        .collect();
     let normals = vec![[0.0, 0.0, 1.0]; positions.len()];
-    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-        .with_inserted_indices(Indices::U32(indices))
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_indices(Indices::U32(indices))
 }
 
 /// A muzzle flash dying away from its peak.
@@ -186,35 +225,65 @@ fn flash_muzzle(
     turrets: Query<(Option<&TurretModel>, Has<SentryHead>)>,
     mut commands: Commands,
 ) {
-    let Ok((projectile, transform)) = projectiles.get(fired.entity) else { return };
-    let Ok((children, Propagate(layers))) = shooters.get(projectile.shooter) else { return };
+    let Ok((projectile, transform)) = projectiles.get(fired.entity) else {
+        return;
+    };
+    let Ok((children, Propagate(layers))) = shooters.get(projectile.shooter) else {
+        return;
+    };
     let turret = children.iter().find_map(|child| match turrets.get(child) {
-        Ok((Some(TurretModel(weapon)), _)) => Some((child, configs.muzzle_offset(*weapon), barrel_layout(*weapon).flash_z)),
+        Ok((Some(TurretModel(weapon)), _)) => Some((
+            child,
+            configs.muzzle_offset(*weapon),
+            barrel_layout(*weapon).flash_z,
+        )),
         Ok((None, true)) => Some((child, sentry_config.muzzle_offset, SENTRY_FLASH_Z)),
         _ => None,
     });
-    let Some((turret, muzzle_offset, flash_z)) = turret else { return };
+    let Some((turret, muzzle_offset, flash_z)) = turret else {
+        return;
+    };
     let (material, light, size) = match projectile.kind {
         ProjectileKind::Bolt => (assets.bolt.clone(), BOLT_FLASH_LIGHT, 1.0),
         ProjectileKind::Charged { charge } => {
-            let light = LightPool { radius: CHARGED_FLASH_LIGHT.radius * (1.0 + charge), ..CHARGED_FLASH_LIGHT };
+            let light = LightPool {
+                radius: CHARGED_FLASH_LIGHT.radius * (1.0 + charge),
+                ..CHARGED_FLASH_LIGHT
+            };
             (assets.charged.clone(), light, 1.3 + 1.2 * charge)
         }
         ProjectileKind::Shell => {
             let direction = (transform.rotation * Vec3::Y).truncate();
             let at = transform.translation.truncate().extend(flash_z);
             let seed = fired.entity.to_bits() as u32;
-            spawn_muzzle_smoke(&mut commands, &hit_assets, at, direction, seed, layers.clone());
+            spawn_muzzle_smoke(
+                &mut commands,
+                &hit_assets,
+                at,
+                direction,
+                seed,
+                layers.clone(),
+            );
             (assets.shell.clone(), SHELL_FLASH_LIGHT, SHELL_FLASH_SIZE)
         }
     };
     // Every flash a little different: longer or wider, flipped or not.
-    let random = |shift: u32| ((fired.entity.to_bits() as u32).wrapping_mul(2654435761).rotate_left(shift) % 1000) as f32 / 1000.0;
+    let random = |shift: u32| {
+        ((fired.entity.to_bits() as u32)
+            .wrapping_mul(2654435761)
+            .rotate_left(shift)
+            % 1000) as f32
+            / 1000.0
+    };
     let flip = if random(3) < 0.5 { -1.0 } else { 1.0 };
     let scale = size * Vec3::new(flip * (0.8 + 0.4 * random(11)), 0.8 + 0.5 * random(19), 1.0);
     commands.entity(turret).with_child((
         Name::new("Muzzle flash"),
-        MuzzleFlash { scale, brightness: light.brightness, age: 0.0 },
+        MuzzleFlash {
+            scale,
+            brightness: light.brightness,
+            age: 0.0,
+        },
         Mesh3d(assets.star.clone()),
         MeshMaterial3d(material),
         light,
@@ -248,9 +317,13 @@ fn fade_muzzle_flashes(
 /// over the lock.
 fn barrel_heat(heat: Heat, tick: SimTick, config: &CannonConfig) -> f32 {
     match heat {
-        Heat::Firing(level) => ((level - FIRING_GLOW_FROM) / (1.0 - FIRING_GLOW_FROM)).clamp(0.0, 1.0) * FIRING_GLOW_MAX,
+        Heat::Firing(level) => {
+            ((level - FIRING_GLOW_FROM) / (1.0 - FIRING_GLOW_FROM)).clamp(0.0, 1.0)
+                * FIRING_GLOW_MAX
+        }
         Heat::Overheated { until_tick } => {
-            let left = until_tick.saturating_sub(tick.0) as f32 / config.overheat_ticks.max(1) as f32;
+            let left =
+                until_tick.saturating_sub(tick.0) as f32 / config.overheat_ticks.max(1) as f32;
             // Quickly out of the bright orange, a long while in dull red.
             left.clamp(0.0, 1.0).powf(1.5)
         }
@@ -266,7 +339,11 @@ fn launcher_heat(next_fire_tick: u64, tick: SimTick, config: &GrenadeLauncherCon
 
 /// The glow of metal `heat` (`0..=1`) hot, along `HEAT_GLOW`.
 fn heat_glow(heat: f32) -> LinearRgba {
-    let upper = HEAT_GLOW.iter().position(|&(at, _)| at >= heat).unwrap_or(HEAT_GLOW.len() - 1).max(1);
+    let upper = HEAT_GLOW
+        .iter()
+        .position(|&(at, _)| at >= heat)
+        .unwrap_or(HEAT_GLOW.len() - 1)
+        .max(1);
     let ((from_at, from), (to_at, to)) = (HEAT_GLOW[upper - 1], HEAT_GLOW[upper]);
     let blend = ((heat - from_at) / (to_at - from_at)).clamp(0.0, 1.0);
     from.mix(&to, blend)
@@ -283,7 +360,9 @@ fn heat_barrels(
     mut commands: Commands,
 ) {
     for (turret, barrel, TurretModel(shown), child_of, children) in &barrels {
-        let Ok(weapons) = ships.get(child_of.parent()) else { continue };
+        let Ok(weapons) = ships.get(child_of.parent()) else {
+            continue;
+        };
         let (glow, heat) = match *weapons.active() {
             Weapon::Cannon(Cannon { heat, .. }) => {
                 let heat = barrel_heat(heat, *tick, &configs.cannon);
@@ -292,7 +371,9 @@ fn heat_barrels(
             Weapon::ChargeCannon(ChargeCannon { charge, .. }) => {
                 let level = match charge {
                     Charge::Idle => 0.0,
-                    Charge::Charging { since_tick } => configs.charge_cannon.charge(since_tick, tick.0),
+                    Charge::Charging { since_tick } => {
+                        configs.charge_cannon.charge(since_tick, tick.0)
+                    }
                 };
                 (CHARGE_GLOW * level, 0.0)
             }
@@ -303,9 +384,13 @@ fn heat_barrels(
         };
         let emissive = barrel.cold_emissive + glow;
         // Fully dark by the time it is red: the glow is the colour.
-        let color = barrel.cold_color.mix(&HOT_METAL_COLOR, (heat / FIRING_GLOW_MAX).min(1.0));
+        let color = barrel
+            .cold_color
+            .mix(&HOT_METAL_COLOR, (heat / FIRING_GLOW_MAX).min(1.0));
         // Only touch the material when the glow changes, so it isn't re-uploaded every frame.
-        if materials.get(&barrel.paint).is_some_and(|paint| paint.emissive() != emissive || paint.base_color() != color)
+        if materials
+            .get(&barrel.paint)
+            .is_some_and(|paint| paint.emissive() != emissive || paint.base_color() != color)
             && let Some(mut paint) = materials.get_mut(&barrel.paint)
         {
             paint.set_emissive(emissive);
@@ -313,8 +398,12 @@ fn heat_barrels(
         }
 
         // Only red-hot metal casts light: the overheated part of the curve.
-        let brightness = HEAT_LIGHT.brightness * ((heat - FIRING_GLOW_MAX) / (1.0 - FIRING_GLOW_MAX)).max(0.0);
-        let light = children.into_iter().flatten().find_map(|&child| heat_lights.get(child).ok().map(|_| child));
+        let brightness =
+            HEAT_LIGHT.brightness * ((heat - FIRING_GLOW_MAX) / (1.0 - FIRING_GLOW_MAX)).max(0.0);
+        let light = children
+            .into_iter()
+            .flatten()
+            .find_map(|&child| heat_lights.get(child).ok().map(|_| child));
         match light.and_then(|light| heat_lights.get_mut(light).ok()) {
             Some(mut light) => {
                 if light.brightness != brightness {
@@ -325,7 +414,10 @@ fn heat_barrels(
                 commands.entity(turret).with_child((
                     Name::new("Barrel heat light"),
                     BarrelHeatLight,
-                    LightPool { brightness, ..HEAT_LIGHT },
+                    LightPool {
+                        brightness,
+                        ..HEAT_LIGHT
+                    },
                     Transform::from_translation(barrel_layout(*shown).heat_light_at),
                 ));
             }
@@ -343,19 +435,34 @@ mod tests {
         let tick = SimTick(1000);
         assert_eq!(barrel_heat(Heat::Firing(0.3), tick, &config), 0.0);
         let brink = barrel_heat(Heat::Firing(0.99), tick, &config);
-        assert!(brink > 0.2 && brink <= FIRING_GLOW_MAX, "dull red at the brink: {brink}");
-        let overheated = Heat::Overheated { until_tick: tick.0 + config.overheat_ticks as u64 };
+        assert!(
+            brink > 0.2 && brink <= FIRING_GLOW_MAX,
+            "dull red at the brink: {brink}"
+        );
+        let overheated = Heat::Overheated {
+            until_tick: tick.0 + config.overheat_ticks as u64,
+        };
         assert_eq!(barrel_heat(overheated, tick, &config), 1.0);
         let cooled = Heat::Overheated { until_tick: tick.0 };
-        assert_eq!(barrel_heat(cooled, tick, &config), 0.0, "cold again as the lock ends");
+        assert_eq!(
+            barrel_heat(cooled, tick, &config),
+            0.0,
+            "cold again as the lock ends"
+        );
     }
 
     #[test]
     fn the_heat_glow_goes_from_black_through_red_to_orange() {
         assert_eq!(heat_glow(0.0), LinearRgba::BLACK);
         let dull = heat_glow(FIRING_GLOW_MAX);
-        assert!(dull.red > 5.0 * dull.green && dull.red < 1.0, "dull dark red: {dull:?}");
+        assert!(
+            dull.red > 5.0 * dull.green && dull.red < 1.0,
+            "dull dark red: {dull:?}"
+        );
         let hot = heat_glow(1.0);
-        assert!(hot.red > 2.0 && hot.green > 0.25 * hot.red, "bright orange: {hot:?}");
+        assert!(
+            hot.red > 2.0 && hot.green > 0.25 * hot.red,
+            "bright orange: {hot:?}"
+        );
     }
 }

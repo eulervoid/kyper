@@ -76,7 +76,11 @@ impl Default for SeekerConfig {
             thrust_force: 16.0,
             steering_rate: 4.0,
             fuel_ticks: 320,
-            blast: Blast { radius: 6.0, damage: 60.0, impulse: 20.0 },
+            blast: Blast {
+                radius: 6.0,
+                damage: 60.0,
+                impulse: 20.0,
+            },
         }
     }
 }
@@ -118,22 +122,35 @@ pub(crate) fn plugin(app: &mut App) {
                 .in_set(SimSet::Hazards)
                 .after(crate::sentry::point_searchlights),
         )
-        .add_systems(FixedUpdate, detonate_seekers.in_set(SimSet::Destruction).run_if(is_authoritative));
+        .add_systems(
+            FixedUpdate,
+            detonate_seekers
+                .in_set(SimSet::Destruction)
+                .run_if(is_authoritative),
+        );
 }
 
 fn set_sight_range(trigger: On<Add<Seeker>>, config: Res<SeekerConfig>, mut commands: Commands) {
-    commands.entity(trigger.entity).insert(SightRange(config.sight_range));
+    commands
+        .entity(trigger.entity)
+        .insert(SightRange(config.sight_range));
 }
 
 /// Physics of a seeker. Network clients add this to replicated seekers.
 pub fn seeker_physics(config: &SeekerConfig) -> impl Bundle + use<> {
-    (RigidBody::Dynamic, Collider::circle(config.radius), ColliderDensity(config.density))
+    (
+        RigidBody::Dynamic,
+        Collider::circle(config.radius),
+        ColliderDensity(config.density),
+    )
 }
 
 pub fn seeker_bundle(config: &SeekerConfig, position: Vec2) -> impl Bundle + use<> {
     (
         Name::new("Seeker"),
-        Seeker::Drifting { fuel: config.fuel_ticks },
+        Seeker::Drifting {
+            fuel: config.fuel_ticks,
+        },
         seeker_physics(config),
         Health::new(config.max_health),
         Position(position),
@@ -154,7 +171,16 @@ pub(crate) fn scatter_seekers(
     mines: Query<&Position, With<Mine>>,
 ) {
     let mines: Vec<Vec2> = mines.iter().map(|position| position.0).collect();
-    let spots = hazard_spots(&mut rng, &arena, &field, &asteroids, &mines, config.count, config.radius, config.blast.radius);
+    let spots = hazard_spots(
+        &mut rng,
+        &arena,
+        &field,
+        &asteroids,
+        &mines,
+        config.count,
+        config.radius,
+        config.blast.radius,
+    );
     for spot in spots {
         commands.spawn(seeker_bundle(&config, spot));
     }
@@ -176,7 +202,9 @@ fn choose_targets(
     for (entity, mut seeker, position, sight) in &mut seekers {
         let fuel = match *seeker {
             Seeker::Hunting { target, .. } if sight.visible.contains(&target) => continue,
-            Seeker::Drifting { fuel } | Seeker::Hunting { fuel, .. } | Seeker::Searching { fuel, .. } => fuel,
+            Seeker::Drifting { fuel }
+            | Seeker::Hunting { fuel, .. }
+            | Seeker::Searching { fuel, .. } => fuel,
             Seeker::Spent => continue,
         };
         let best = sight
@@ -188,17 +216,29 @@ fn choose_targets(
                 let exposed = tick.0 < exposure.until_tick;
                 (distance <= config.acquire_range).then_some((ship, !exposed, distance))
             })
-            .min_by(|a, b| (a.1, a.2).partial_cmp(&(b.1, b.2)).unwrap_or(std::cmp::Ordering::Equal));
+            .min_by(|a, b| {
+                (a.1, a.2)
+                    .partial_cmp(&(b.1, b.2))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
         let heard = noises
             .heard_last_tick(entity, position.0, sight, *tick)
-            .map(|noise| Seeker::Searching { point: noise.position, fuel });
+            .map(|noise| Seeker::Searching {
+                point: noise.position,
+                fuel,
+            });
         let next = match (best, *seeker) {
             (Some((target, ..)), _) => Seeker::Hunting { target, fuel },
             (None, Seeker::Hunting { target, .. }) => match sight.lost_contact(target) {
-                Some(contact) => Seeker::Searching { point: contact.search_point(&light_config), fuel },
+                Some(contact) => Seeker::Searching {
+                    point: contact.search_point(&light_config),
+                    fuel,
+                },
                 None => heard.unwrap_or(Seeker::Drifting { fuel }),
             },
-            (None, current @ (Seeker::Searching { .. } | Seeker::Drifting { .. })) => heard.unwrap_or(current),
+            (None, current @ (Seeker::Searching { .. } | Seeker::Drifting { .. })) => {
+                heard.unwrap_or(current)
+            }
             (None, Seeker::Spent) => Seeker::Drifting { fuel },
         };
         seeker.set_if_neq(next);
@@ -224,7 +264,9 @@ pub(crate) fn steer_seekers(
                     0 => Seeker::Spent,
                     left => Seeker::Hunting { target, fuel: left },
                 };
-                let Ok((target_position, target_velocity)) = targets.get(target) else { continue };
+                let Ok((target_position, target_velocity)) = targets.get(target) else {
+                    continue;
+                };
                 let towards = (target_position.0 - position.0).normalize_or_zero();
                 target_velocity.0 + towards * config.approach_speed
             }
@@ -233,11 +275,14 @@ pub(crate) fn steer_seekers(
                 let distance = offset.length();
                 *seeker = match fuel.saturating_sub(1) {
                     0 => Seeker::Spent,
-                    left if distance <= config.search_arrival_radius * 0.5 => Seeker::Drifting { fuel: left },
+                    left if distance <= config.search_arrival_radius * 0.5 => {
+                        Seeker::Drifting { fuel: left }
+                    }
                     left => Seeker::Searching { point, fuel: left },
                 };
                 // Slow down on arrival, so it drifts on gently.
-                let speed = config.search_speed * (distance / config.search_arrival_radius).min(1.0);
+                let speed =
+                    config.search_speed * (distance / config.search_arrival_radius).min(1.0);
                 offset.normalize_or_zero() * speed
             }
             Seeker::Drifting { .. } | Seeker::Spent => continue,
@@ -267,7 +312,11 @@ pub(crate) fn detonate_seekers(
                 .collisions_with(entity)
                 .filter(|pair| pair.is_touching())
                 .any(|pair| {
-                    let other = if pair.collider1 == entity { pair.collider2 } else { pair.collider1 };
+                    let other = if pair.collider1 == entity {
+                        pair.collider2
+                    } else {
+                        pair.collider1
+                    };
                     obstacles.contains(other)
                 }),
             Seeker::Drifting { .. } | Seeker::Spent => false,

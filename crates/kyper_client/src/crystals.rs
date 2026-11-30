@@ -68,19 +68,31 @@ fn create_crystal_assets(
 ) {
     let mut random = xorshift(0x9e37_79b9);
     let corner_counts = GEM_CORNERS.cycle().take(GEM_VARIANTS);
-    let shapes: Vec<Mesh> = corner_counts.map(|corners| gem_mesh(corners, &mut random)).collect();
-    let pickup_gems =
-        shapes.iter().map(|shape| meshes.add(shape.clone().scaled_by(Vec3::splat(PICKUP_GEM_RADIUS)))).collect();
+    let shapes: Vec<Mesh> = corner_counts
+        .map(|corners| gem_mesh(corners, &mut random))
+        .collect();
+    let pickup_gems = shapes
+        .iter()
+        .map(|shape| meshes.add(shape.clone().scaled_by(Vec3::splat(PICKUP_GEM_RADIUS))))
+        .collect();
     let gems = shapes.into_iter().map(|shape| meshes.add(shape)).collect();
     let mut glowing = |emissive: LinearRgba| {
-        materials.add(StandardMaterial { base_color: CRYSTAL_COLOR, emissive, ..default() })
+        materials.add(StandardMaterial {
+            base_color: CRYSTAL_COLOR,
+            emissive,
+            ..default()
+        })
     };
     commands.insert_resource(CrystalAssets {
         gems,
         pickup_gems,
         grown: glowing(LinearRgba::rgb(1.5, 5.0, 3.5)),
         growing: glowing(LinearRgba::rgb(0.3, 1.0, 0.7)),
-        streak: meshes.add(Triangle2d::new(Vec2::new(0.0, 0.5), Vec2::new(0.0, -0.5), Vec2::new(-1.0, 0.0))),
+        streak: meshes.add(Triangle2d::new(
+            Vec2::new(0.0, 0.5),
+            Vec2::new(0.0, -0.5),
+            Vec2::new(-1.0, 0.0),
+        )),
         streak_glow: materials.add(StandardMaterial {
             base_color: LinearRgba::rgb(0.25, 0.9, 0.6).into(),
             unlit: true,
@@ -102,7 +114,9 @@ fn add_pickup_gem(
     pickups: Query<&Pickup>,
     mut commands: Commands,
 ) {
-    let (Some(assets), Ok(pickup)) = (assets, pickups.get(add.entity)) else { return };
+    let (Some(assets), Ok(pickup)) = (assets, pickups.get(add.entity)) else {
+        return;
+    };
     match pickup {
         Pickup::Crystals { .. } => {
             commands.entity(add.entity).insert((
@@ -132,10 +146,15 @@ struct CrystalStreak;
 /// while the gem drifts.
 fn stretch_streaks(
     pickups: Query<(&LinearVelocity, &Transform), With<Pickup>>,
-    mut streaks: Query<(&ChildOf, &mut Transform, &mut Visibility), (With<CrystalStreak>, Without<Pickup>)>,
+    mut streaks: Query<
+        (&ChildOf, &mut Transform, &mut Visibility),
+        (With<CrystalStreak>, Without<Pickup>),
+    >,
 ) {
     for (child_of, mut transform, mut visibility) in &mut streaks {
-        let Ok((velocity, pickup_transform)) = pickups.get(child_of.parent()) else { continue };
+        let Ok((velocity, pickup_transform)) = pickups.get(child_of.parent()) else {
+            continue;
+        };
         let speed = velocity.length();
         if speed < STREAK_MIN_SPEED {
             visibility.set_if_neq(Visibility::Hidden);
@@ -143,7 +162,8 @@ fn stretch_streaks(
         }
         visibility.set_if_neq(Visibility::Inherited);
         // The gem spins; the streak keeps to the world's direction of travel.
-        transform.rotation = pickup_transform.rotation.inverse() * Quat::from_rotation_z(velocity.to_angle());
+        transform.rotation =
+            pickup_transform.rotation.inverse() * Quat::from_rotation_z(velocity.to_angle());
         let length = (speed - STREAK_MIN_SPEED) * STREAK_SECS;
         transform.scale = Vec3::new(length, STREAK_WIDTH, 1.0);
     }
@@ -167,8 +187,12 @@ fn sync_surface_crystals(
 ) {
     let Some(assets) = assets else { return };
     for (asteroid, deposit, children) in &deposits {
-        let existing: Vec<Entity> =
-            children.into_iter().flatten().copied().filter(|child| clusters.contains(*child)).collect();
+        let existing: Vec<Entity> = children
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|child| clusters.contains(*child))
+            .collect();
         if existing.len() != deposit.slots.len() {
             for cluster in existing {
                 commands.entity(cluster).despawn();
@@ -200,10 +224,15 @@ fn sync_surface_crystals(
             continue;
         }
         for cluster in existing {
-            let Ok((surface, mut transform, mut visibility, gem_children)) = clusters.get_mut(cluster) else { continue };
+            let Ok((surface, mut transform, mut visibility, gem_children)) =
+                clusters.get_mut(cluster)
+            else {
+                continue;
+            };
             let crystal = deposit.slots[surface.slot];
             let outward = crystal.local_position.normalize_or(Vec2::Y);
-            *transform = cluster_transform(&config, crystal.local_position, outward, crystal.amount);
+            *transform =
+                cluster_transform(&config, crystal.local_position, outward, crystal.amount);
             *visibility = cluster_visibility(crystal.amount);
             let material = cluster_material(&assets, crystal.amount);
             for gem in gem_children {
@@ -217,7 +246,12 @@ fn sync_surface_crystals(
     }
 }
 
-fn cluster_transform(config: &CrystalConfig, position: Vec2, outward: Vec2, amount: f32) -> Transform {
+fn cluster_transform(
+    config: &CrystalConfig,
+    position: Vec2,
+    outward: Vec2,
+    amount: f32,
+) -> Transform {
     let fill = (amount / config.slot_capacity).clamp(0.0, 1.0);
     let size = CLUSTER_SIZE_EMPTY + (CLUSTER_SIZE_FULL - CLUSTER_SIZE_EMPTY) * fill;
     Transform::from_translation(position.extend(0.0))
@@ -226,11 +260,19 @@ fn cluster_transform(config: &CrystalConfig, position: Vec2, outward: Vec2, amou
 }
 
 fn cluster_visibility(amount: f32) -> Visibility {
-    if amount < MIN_VISIBLE_AMOUNT { Visibility::Hidden } else { Visibility::Inherited }
+    if amount < MIN_VISIBLE_AMOUNT {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    }
 }
 
 fn cluster_material(assets: &CrystalAssets, amount: f32) -> Handle<StandardMaterial> {
-    if amount >= 1.0 { assets.grown.clone() } else { assets.growing.clone() }
+    if amount >= 1.0 {
+        assets.grown.clone()
+    } else {
+        assets.growing.clone()
+    }
 }
 
 /// A faceted gem of radius about 1: an irregular convex polygon with `corners` corners, extruded, with its top and
@@ -239,13 +281,16 @@ fn gem_mesh(corners: usize, random: &mut impl FnMut() -> f32) -> Mesh {
     // Irregular but convex enough: jittered angles, radii between 0.7 and 1.
     let outline: Vec<Vec2> = (0..corners)
         .map(|i| {
-            let angle = (i as f32 + (random() - 0.5) * 0.6) / corners as f32 * std::f32::consts::TAU;
+            let angle =
+                (i as f32 + (random() - 0.5) * 0.6) / corners as f32 * std::f32::consts::TAU;
             Vec2::from_angle(angle) * (0.7 + 0.3 * random())
         })
         .collect();
     let half_height = 0.3 + 0.15 * random();
     let bevel = 0.55 + 0.15 * random();
-    let ring = |z: f32, scale: f32| -> Vec<Vec3> { outline.iter().map(|p| (*p * scale).extend(z)).collect() };
+    let ring = |z: f32, scale: f32| -> Vec<Vec3> {
+        outline.iter().map(|p| (*p * scale).extend(z)).collect()
+    };
     let middle = ring(0.0, 1.0);
     let top = ring(half_height, bevel);
     let bottom = ring(-half_height, bevel);
@@ -253,7 +298,9 @@ fn gem_mesh(corners: usize, random: &mut impl FnMut() -> f32) -> Mesh {
     let mut positions = Vec::new();
     let mut normals = Vec::new();
     let mut add_face = |corners: &[Vec3]| {
-        let normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]).normalize_or(Vec3::Z);
+        let normal = (corners[1] - corners[0])
+            .cross(corners[2] - corners[0])
+            .normalize_or(Vec3::Z);
         for i in 1..corners.len() - 1 {
             for corner in [corners[0], corners[i], corners[i + 1]] {
                 positions.push(corner.to_array());
@@ -271,10 +318,13 @@ fn gem_mesh(corners: usize, random: &mut impl FnMut() -> f32) -> Mesh {
     add_face(&reversed);
 
     let vertex_count = positions.len() as u32;
-    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-        .with_inserted_indices(Indices::U32((0..vertex_count).collect()))
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_indices(Indices::U32((0..vertex_count).collect()))
 }
 
 /// Small deterministic random numbers in `0..1` for decoration, which needs no sim RNG.

@@ -66,14 +66,16 @@ const HIT_ZONE_MARGIN: f32 = 0.05;
 impl HitZones {
     /// The intact zone that `local` (in the body's frame) lands in.
     fn struck(&self, local: Vec2) -> Option<usize> {
-        self.0
-            .iter()
-            .position(|zone| zone.health.current > 0.0 && zone.area.inflate(HIT_ZONE_MARGIN).contains(local))
+        self.0.iter().position(|zone| {
+            zone.health.current > 0.0 && zone.area.inflate(HIT_ZONE_MARGIN).contains(local)
+        })
     }
 
     /// Whether any zone has taken damage.
     pub fn is_damaged(&self) -> bool {
-        self.0.iter().any(|zone| zone.health.current < zone.health.max)
+        self.0
+            .iter()
+            .any(|zone| zone.health.current < zone.health.max)
     }
 }
 
@@ -129,7 +131,11 @@ pub(crate) fn plugin(app: &mut App) {
 /// zone it strikes, if any, otherwise on the hull.
 fn apply_damage(
     mut damage: MessageReader<Damage>,
-    mut health: Query<(&mut Health, Option<&mut Shield>, Option<(&mut HitZones, &Position, &Rotation)>)>,
+    mut health: Query<(
+        &mut Health,
+        Option<&mut Shield>,
+        Option<(&mut HitZones, &Position, &Rotation)>,
+    )>,
     mut shield_broken: MessageWriter<ShieldBroken>,
     mut zone_destroyed: MessageWriter<HitZoneDestroyed>,
     mut destroyed: MessageWriter<Destroyed>,

@@ -57,14 +57,40 @@ fn main() {
         .add_plugins(dualsense::plugin)
         .init_state::<GameState>()
         .init_resource::<LocalShips>()
-        .add_plugins((gamepad_mappings::plugin, input::plugin, camera::plugin, lighting::plugin, render::plugin, thruster::plugin, explosion::plugin, crystals::plugin, shield::plugin, debug::plugin, hud::plugin))
-        .add_plugins((ui::plugin, lobby::plugin, match_menu::plugin, results::plugin, models::plugin, salvage::plugin, audio::plugin, hit::plugin, gun::plugin, canister::plugin, shot::plugin))
+        .add_plugins((
+            gamepad_mappings::plugin,
+            input::plugin,
+            camera::plugin,
+            lighting::plugin,
+            render::plugin,
+            thruster::plugin,
+            explosion::plugin,
+            crystals::plugin,
+            shield::plugin,
+            debug::plugin,
+            hud::plugin,
+        ))
+        .add_plugins((
+            ui::plugin,
+            lobby::plugin,
+            match_menu::plugin,
+            results::plugin,
+            models::plugin,
+            salvage::plugin,
+            audio::plugin,
+            hit::plugin,
+            gun::plugin,
+            canister::plugin,
+            shot::plugin,
+        ))
         .add_systems(OnEnter(GameState::Match), start_match)
         .add_systems(OnExit(GameState::Match), end_views)
         .add_systems(
             OnExit(MatchState::Running),
             // Leaving early from the menu writes no results and goes straight to the lobby.
-            show_results.run_if(in_state(GameState::Match)).run_if(resource_exists::<MatchResults>),
+            show_results
+                .run_if(in_state(GameState::Match))
+                .run_if(resource_exists::<MatchResults>),
         )
         .run();
 }
@@ -115,17 +141,24 @@ pub(crate) fn start_match(
     local_ships.0.clear();
     for (index, (device, spawn)) in roster.local_devices().zip(LOCAL_SPAWNS).enumerate() {
         let ship = spawn_ship(&mut commands, &config, spawn);
-        commands.entity(ship).insert((LocalShip, Name::new(format!("P{}", index + 1))));
+        commands
+            .entity(ship)
+            .insert((LocalShip, Name::new(format!("P{}", index + 1))));
         let camera = match index {
             0 => *session_camera,
             _ => commands
-                .spawn((camera::follow_camera(spawn, index as isize), DespawnOnExit(GameState::Match)))
+                .spawn((
+                    camera::follow_camera(spawn, index as isize),
+                    DespawnOnExit(GameState::Match),
+                ))
                 .id(),
         };
         let view = camera::PlayerView { index, ship };
         commands.entity(camera).insert((view, view.render_layers()));
         let controller = input::spawn_local_controller(&mut commands, device, ship, camera);
-        commands.entity(controller).insert(DespawnOnExit(GameState::Match));
+        commands
+            .entity(controller)
+            .insert(DespawnOnExit(GameState::Match));
         local_ships.0.push(ship);
     }
 }
@@ -134,7 +167,9 @@ pub(crate) fn start_match(
 /// the match).
 fn end_views(mut commands: Commands, views: Query<Entity, With<camera::PlayerView>>) {
     for camera in &views {
-        commands.entity(camera).try_remove::<(camera::PlayerView, RenderLayers)>();
+        commands
+            .entity(camera)
+            .try_remove::<(camera::PlayerView, RenderLayers)>();
     }
 }
 

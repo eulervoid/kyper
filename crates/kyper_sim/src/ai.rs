@@ -22,18 +22,18 @@ use rand::RngExt;
 
 use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidShape};
+use crate::beam::{BeamConfig, TractorBeam};
+use crate::canister::{Canister, CanisterConfig, CanisterState};
 use crate::crystal::{Cargo, CrystalDeposit};
 use crate::health::{Health, Shield};
-use crate::item::{Inventory, ItemConfig, ItemKind, ItemUse};
-use crate::pickup::{Hold, Pickup};
 use crate::input::{CanisterTransfer, ShipInput};
+use crate::item::{Inventory, ItemConfig, ItemKind, ItemUse};
 use crate::light::{LightConfig, Sight};
 use crate::match_loop::MatchSettings;
 use crate::mine::{Mine, MineConfig};
 use crate::noise::Noises;
+use crate::pickup::{Hold, Pickup};
 use crate::rng::SimRng;
-use crate::beam::{BeamConfig, TractorBeam};
-use crate::canister::{Canister, CanisterConfig, CanisterState};
 use crate::salvage::Derelict;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
@@ -164,28 +164,53 @@ impl Default for AiPilot {
 pub enum AiGoal {
     Idle,
     /// Shoot down a seeker that hunts us while backing away from it.
-    ShootSeeker { seeker: Entity },
+    ShootSeeker {
+        seeker: Entity,
+    },
     /// Fight `enemy`, holding fire until `fire_from_tick` (the pilot's reaction time).
-    Engage { enemy: Entity, fire_from_tick: u64 },
+    Engage {
+        enemy: Entity,
+        fire_from_tick: u64,
+    },
     /// Lost sight of the enemy it fought, or heard a noise it can't see the source of: fly
     /// to `point`, where it expects the enemy or heard the noise, with the lights on and
     /// the headlight sweeping, until `until_tick`.
-    Search { point: Vec2, until_tick: u64 },
+    Search {
+        point: Vec2,
+        until_tick: u64,
+    },
     /// Hold the beacon until a transport is on its way.
     CallTransport,
     /// Meet our transport at its beacon.
-    Evacuate { transport: Entity },
+    Evacuate {
+        transport: Entity,
+    },
     /// Fill a loose canister from the hold, while no transport can be called.
-    Stash { canister: Entity },
+    Stash {
+        canister: Entity,
+    },
     /// Shoot down a rival's transport for its load.
-    Raid { transport: Entity },
+    Raid {
+        transport: Entity,
+    },
     /// Tow a loose canister to our transport, which collects it.
-    Bank { canister: Entity, transport: Entity },
-    Collect { pickup: Entity },
+    Bank {
+        canister: Entity,
+        transport: Entity,
+    },
+    Collect {
+        pickup: Entity,
+    },
     /// Hold the beam on the derelict `body` until its hatches are all open.
-    Salvage { body: Entity },
-    Mine { asteroid: Entity },
-    Wander { point: Vec2 },
+    Salvage {
+        body: Entity,
+    },
+    Mine {
+        asteroid: Entity,
+    },
+    Wander {
+        point: Vec2,
+    },
 }
 
 pub(crate) fn plugin(app: &mut App) {
@@ -204,7 +229,9 @@ pub(crate) fn plugin(app: &mut App) {
 
 pub fn spawn_ai_ship(commands: &mut Commands, config: &ShipConfig, position: Vec2) -> Entity {
     let ship = spawn_ship(commands, config, position);
-    commands.entity(ship).insert((Name::new("AI ship"), AiPilot::default()));
+    commands
+        .entity(ship)
+        .insert((Name::new("AI ship"), AiPilot::default()));
     ship
 }
 
@@ -220,7 +247,16 @@ pub(crate) fn spawn_ai_ships(
 ) {
     let rocks: Vec<(Vec2, f32)> = asteroids
         .iter()
-        .map(|(p, shape)| (p.0, shape.vertices.iter().map(|v| v.length()).fold(0.0, f32::max)))
+        .map(|(p, shape)| {
+            (
+                p.0,
+                shape
+                    .vertices
+                    .iter()
+                    .map(|v| v.length())
+                    .fold(0.0, f32::max),
+            )
+        })
         .collect();
     let mut taken: Vec<Vec2> = ships.iter().map(|p| p.0).collect();
     for number in 1..=settings.ai_count {
@@ -236,7 +272,9 @@ pub(crate) fn spawn_ai_ships(
         }
         taken.push(spot);
         let ship = spawn_ai_ship(&mut commands, &ship_config, spot);
-        commands.entity(ship).insert(Name::new(format!("AI {number}")));
+        commands
+            .entity(ship)
+            .insert(Name::new(format!("AI {number}")));
     }
 }
 
@@ -248,8 +286,23 @@ fn choose_goals(
     arena: Res<ArenaConfig>,
     mut rng: ResMut<SimRng>,
     item_config: Res<ItemConfig>,
-    (canister_config, transport_config, weapon_configs): (Res<CanisterConfig>, Res<TransportConfig>, WeaponConfigs),
-    mut pilots: Query<(Entity, &mut AiPilot, &Position, &Cargo, &Inventory, &Weapons, &Sight), Without<ShipInactive>>,
+    (canister_config, transport_config, weapon_configs): (
+        Res<CanisterConfig>,
+        Res<TransportConfig>,
+        WeaponConfigs,
+    ),
+    mut pilots: Query<
+        (
+            Entity,
+            &mut AiPilot,
+            &Position,
+            &Cargo,
+            &Inventory,
+            &Weapons,
+            &Sight,
+        ),
+        Without<ShipInactive>,
+    >,
     ships: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
     transports: Query<(Entity, &Transport, &Position, &Rotation, &Shield, &Health)>,
     canisters: Query<(Entity, &Canister, &Position)>,
@@ -273,11 +326,9 @@ fn choose_goals(
 
         // A seeker shows itself with its flame while it hunts, so a pilot sees the one
         // hunting it as long as the seeker sees the pilot.
-        let seeker = sight
-            .visible
-            .iter()
-            .copied()
-            .find(|&e| matches!(seekers.get(e), Ok(Seeker::Hunting { target, .. }) if *target == ship));
+        let seeker = sight.visible.iter().copied().find(
+            |&e| matches!(seekers.get(e), Ok(Seeker::Hunting { target, .. }) if *target == ship),
+        );
         let enemy_in_sight = sight.visible.iter().any(|&e| ships.contains(e));
         let enemy = nearest(
             &mut sight
@@ -289,8 +340,16 @@ fn choose_goals(
         // Look for the enemy we fought where we lost it, otherwise where we heard something
         // we can't see since we last thought, then keep at it for a while.
         let heard = noises
-            .heard(ship, here, sight, tick.0.saturating_sub(config.think_interval_ticks as u64)..tick.0)
-            .map(|noise| AiGoal::Search { point: noise.position, until_tick: tick.0 + config.search_ticks as u64 });
+            .heard(
+                ship,
+                here,
+                sight,
+                tick.0.saturating_sub(config.think_interval_ticks as u64)..tick.0,
+            )
+            .map(|noise| AiGoal::Search {
+                point: noise.position,
+                until_tick: tick.0 + config.search_ticks as u64,
+            });
         let search = match pilot.goal {
             AiGoal::Engage { enemy, .. } => sight
                 .lost_contact(enemy)
@@ -318,52 +377,79 @@ fn choose_goals(
         // leaves), otherwise call one. After a blocked lane, get on with something else until
         // the beacon can be used again.
         let evacuation = match transports.iter().find(|(_, transport, ..)| {
-            transport.caller == ship && (transport.holds_off_caller(*tick) || transport.state.takes_cargo(tick.0))
+            transport.caller == ship
+                && (transport.holds_off_caller(*tick) || transport.state.takes_cargo(tick.0))
         }) {
-            Some((transport, ours, ..)) if ours.is_coming_for_caller() || ours.state.takes_cargo(tick.0) => {
+            Some((transport, ours, ..))
+                if ours.is_coming_for_caller() || ours.state.takes_cargo(tick.0) =>
+            {
                 Some(AiGoal::Evacuate { transport })
             }
             Some(_) => None,
             None => Some(AiGoal::CallTransport),
         };
         let loose = || {
-            canisters.iter().filter(|(_, canister, _)| match canister.state {
-                CanisterState::Loose => true,
-                CanisterState::Extracting { .. } => false,
-            })
+            canisters
+                .iter()
+                .filter(|(_, canister, _)| match canister.state {
+                    CanisterState::Loose => true,
+                    CanisterState::Extracting { .. } => false,
+                })
         };
         // No transport to be had: put the hold somewhere safer than the ship.
         let stash = nearest(
-            &mut loose().filter(|(_, canister, _)| canister.has_room(&canister_config)).map(|(e, _, p)| (e, p.0)),
+            &mut loose()
+                .filter(|(_, canister, _)| canister.has_room(&canister_config))
+                .map(|(e, _, p)| (e, p.0)),
         )
-        .filter(|(_, distance)| evacuation.is_none() && cargo.units > 0 && *distance <= config.collect_range);
+        .filter(|(_, distance)| {
+            evacuation.is_none() && cargo.units > 0 && *distance <= config.collect_range
+        });
         // Canisters near our transport, ours or anyone's, are as good as banked once towed there.
         let bank = transports
             .iter()
-            .find(|(_, transport, ..)| transport.caller == ship && transport.state.collects_canisters(tick.0))
+            .find(|(_, transport, ..)| {
+                transport.caller == ship && transport.state.collects_canisters(tick.0)
+            })
             .and_then(|(transport, _, transport_position, rotation, ..)| {
                 let near = loose()
                     .filter(|(_, canister, _)| canister.units >= 1.0)
-                    .map(|(e, _, p)| (e, transport_config.distance_to_hull(transport_position.0, *rotation, p.0)))
+                    .map(|(e, _, p)| {
+                        (
+                            e,
+                            transport_config.distance_to_hull(transport_position.0, *rotation, p.0),
+                        )
+                    })
                     .filter(|(_, distance)| *distance <= config.bank_range)
                     .min_by(|a, b| a.1.total_cmp(&b.1));
-                near.map(|(canister, _)| AiGoal::Bank { canister, transport })
+                near.map(|(canister, _)| AiGoal::Bank {
+                    canister,
+                    transport,
+                })
             });
         // A rival's transport with a load, which we can shoot down before it leaves the arena:
         // get there, then break its shield and hull at our weapon's sustained rate.
-        let damage_rate = weapon_configs.sustained_damage_rate(weapons.active().kind()) * config.raid_hit_fraction;
+        let damage_rate = weapon_configs.sustained_damage_rate(weapons.active().kind())
+            * config.raid_hit_fraction;
         let raid = nearest(
             &mut transports
                 .iter()
                 .filter(|(_, transport, transport_position, _, shield, health)| {
-                    let Some(time_left) =
-                        transport_config.time_left_under_fire(transport.state, transport_position.0, &arena, tick.0)
-                    else {
+                    let Some(time_left) = transport_config.time_left_under_fire(
+                        transport.state,
+                        transport_position.0,
+                        &arena,
+                        tick.0,
+                    ) else {
                         return false;
                     };
-                    let approach = (transport_position.0.distance(here) - config.raid_standoff).max(0.0) / config.cruise_speed;
+                    let approach = (transport_position.0.distance(here) - config.raid_standoff)
+                        .max(0.0)
+                        / config.cruise_speed;
                     let shooting = (shield.charge.max(0.0) + health.current) / damage_rate;
-                    transport.caller != ship && transport.load() > 0 && approach + shooting <= time_left
+                    transport.caller != ship
+                        && transport.load() > 0
+                        && approach + shooting <= time_left
                 })
                 .map(|(transport, _, transport_position, ..)| (transport, transport_position.0)),
         )
@@ -371,7 +457,16 @@ fn choose_goals(
         let pickup = nearest(
             &mut pickups
                 .iter()
-                .filter(|(.., pickup)| pickup.fits(Hold { cargo, inventory, weapons }, &item_config))
+                .filter(|(.., pickup)| {
+                    pickup.fits(
+                        Hold {
+                            cargo,
+                            inventory,
+                            weapons,
+                        },
+                        &item_config,
+                    )
+                })
                 .map(|(e, p, _)| (e, p.0)),
         )
         .filter(|(_, distance)| *distance <= config.collect_range);
@@ -382,10 +477,16 @@ fn choose_goals(
                 .map(|(e, p, _)| (e, p.0)),
         )
         .filter(|(_, distance)| *distance <= config.mine_range && cargo.free() > 0);
-        let has_sealed_spots = |body| derelicts.get(body).is_ok_and(|(_, derelict, _)| derelict.has_sealed_spots());
+        let has_sealed_spots = |body| {
+            derelicts
+                .get(body)
+                .is_ok_and(|(_, derelict, _)| derelict.has_sealed_spots())
+        };
         // Once the beam is on, keep at it until the derelict is empty.
         let salvaging = match pilot.goal {
-            AiGoal::Salvage { body } if has_sealed_spots(body) && !enemy_in_sight => Some(AiGoal::Salvage { body }),
+            AiGoal::Salvage { body } if has_sealed_spots(body) && !enemy_in_sight => {
+                Some(AiGoal::Salvage { body })
+            }
             AiGoal::Idle
             | AiGoal::ShootSeeker { .. }
             | AiGoal::Engage { .. }
@@ -412,7 +513,10 @@ fn choose_goals(
             AiGoal::ShootSeeker { seeker }
         } else if let Some((enemy, _)) = enemy {
             let fire_from_tick = match pilot.goal {
-                AiGoal::Engage { enemy: engaged, fire_from_tick } if engaged == enemy => fire_from_tick,
+                AiGoal::Engage {
+                    enemy: engaged,
+                    fire_from_tick,
+                } if engaged == enemy => fire_from_tick,
                 AiGoal::Idle
                 | AiGoal::ShootSeeker { .. }
                 | AiGoal::Engage { .. }
@@ -427,7 +531,10 @@ fn choose_goals(
                 | AiGoal::Mine { .. }
                 | AiGoal::Wander { .. } => tick.0 + config.reaction_ticks as u64,
             };
-            AiGoal::Engage { enemy, fire_from_tick }
+            AiGoal::Engage {
+                enemy,
+                fire_from_tick,
+            }
         } else if let Some(salvaging) = salvaging {
             salvaging
         } else if let Some(search) = search {
@@ -475,7 +582,17 @@ fn fly_to_goals(
     beam_config: Res<BeamConfig>,
     spatial: SpatialQuery,
     mut pilots: Query<
-        (Entity, &AiPilot, &mut ShipInput, &Position, &Turret, &LinearVelocity, &Sight, &Weapons, &TractorBeam),
+        (
+            Entity,
+            &AiPilot,
+            &mut ShipInput,
+            &Position,
+            &Turret,
+            &LinearVelocity,
+            &Sight,
+            &Weapons,
+            &TractorBeam,
+        ),
         Without<ShipInactive>,
     >,
     bodies: Query<(&Position, Option<&LinearVelocity>)>,
@@ -493,7 +610,9 @@ fn fly_to_goals(
         let muzzle_speed = weapon_configs.muzzle_speed(weapon);
         // Where a shot may land, at the least, so its blast spares us.
         let min_fire_distance = match weapon {
-            WeaponKind::GrenadeLauncher => weapon_configs.grenade_launcher.blast.radius + config.blast_margin,
+            WeaponKind::GrenadeLauncher => {
+                weapon_configs.grenade_launcher.blast.radius + config.blast_margin
+            }
             WeaponKind::Cannon | WeaponKind::ChargeCannon => 0.0,
         };
         let mut next = ShipInput::default();
@@ -504,7 +623,8 @@ fn fly_to_goals(
                 if let Ok((target, target_velocity)) = bodies.get(seeker) {
                     // Perfect aim and no reaction time: a seeker is small and closes fast.
                     let offset = target.0 - here;
-                    let relative_velocity = target_velocity.map_or(Vec2::ZERO, |v| v.0) - velocity.0;
+                    let relative_velocity =
+                        target_velocity.map_or(Vec2::ZERO, |v| v.0) - velocity.0;
                     next.aim = offset + relative_velocity * (offset.length() / muzzle_speed);
                     next.fire = barrel.angle_to(next.aim).abs() < config.fire_tolerance
                         && next.aim.length() > min_fire_distance;
@@ -536,15 +656,23 @@ fn fly_to_goals(
             }
             AiGoal::Salvage { body } => {
                 if let Ok((derelict, body_position, rotation, body_velocity)) = derelicts.get(body)
-                    && let Some(spot) = derelict.nearest_sealed_spot(here, body_position, rotation, |_| false)
+                    && let Some(spot) =
+                        derelict.nearest_sealed_spot(here, body_position, rotation, |_| false)
                 {
                     // Keep a standoff from the drifting hull on our side and beam the hatch
                     // nearest to us.
                     let hatch = derelict.spot_position(spot, body_position, rotation);
                     let outward = (here - body_position.0).normalize_or(Vec2::X);
-                    let station = body_position.0 + outward * (derelict.kind.bounding_radius() + config.salvage_standoff);
+                    let station = body_position.0
+                        + outward * (derelict.kind.bounding_radius() + config.salvage_standoff);
                     let relative_velocity = velocity.0 - body_velocity.0;
-                    next.thrust = seek(here, relative_velocity, station, config.cruise_speed * 0.6, 6.0);
+                    next.thrust = seek(
+                        here,
+                        relative_velocity,
+                        station,
+                        config.cruise_speed * 0.6,
+                        6.0,
+                    );
                     next.aim = hatch - here;
                     // Let go of anything else the beam caught (a rock in the way), then fire again.
                     next.beam = match *beam {
@@ -567,8 +695,13 @@ fn fly_to_goals(
                     let meeting_point = match transport.state {
                         TransportState::WarpingIn { lane, .. } => {
                             let approach = lane.direction();
-                            let side = if approach.perp_dot(here - transport.beacon) >= 0.0 { 1.0 } else { -1.0 };
-                            let clearance = transport_config.lane_width * 0.5 + transport_config.docking_range * 0.6;
+                            let side = if approach.perp_dot(here - transport.beacon) >= 0.0 {
+                                1.0
+                            } else {
+                                -1.0
+                            };
+                            let clearance = transport_config.lane_width * 0.5
+                                + transport_config.docking_range * 0.6;
                             transport.beacon + approach.perp() * side * clearance
                         }
                         // Hold off the hull and keep the beam on it while the hold empties,
@@ -605,26 +738,54 @@ fn fly_to_goals(
                     next.thrust = seek(here, velocity.0, target.0, config.cruise_speed * 0.6, 6.0);
                     next.aim = target.0 - here;
                     let holding = beam.target() == Some(canister);
-                    next.beam = beam_onto(beam, canister, barrel, next.aim, config.fire_tolerance, beam_config.range * 0.5);
-                    next.canister = if holding { CanisterTransfer::Fill } else { CanisterTransfer::None };
+                    next.beam = beam_onto(
+                        beam,
+                        canister,
+                        barrel,
+                        next.aim,
+                        config.fire_tolerance,
+                        beam_config.range * 0.5,
+                    );
+                    next.canister = if holding {
+                        CanisterTransfer::Fill
+                    } else {
+                        CanisterTransfer::None
+                    };
                     next.brake = holding;
                 }
             }
-            AiGoal::Bank { canister, transport: entity } => {
-                if let (Ok((target, _)), Ok((_, transport_position, rotation))) = (bodies.get(canister), transports.get(entity)) {
+            AiGoal::Bank {
+                canister,
+                transport: entity,
+            } => {
+                if let (Ok((target, _)), Ok((_, transport_position, rotation))) =
+                    (bodies.get(canister), transports.get(entity))
+                {
                     next.aim = target.0 - here;
                     if beam.target() == Some(canister) {
                         // Tow it to just off the hull and let the transport draw it in.
-                        let hull = transport_config.nearest_hull_point(transport_position.0, *rotation, here);
+                        let hull = transport_config.nearest_hull_point(
+                            transport_position.0,
+                            *rotation,
+                            here,
+                        );
                         let outward = (here - hull).normalize_or(Vec2::X);
                         let station = hull + outward * config.bank_standoff;
-                        next.thrust = seek(here, velocity.0, station, config.cruise_speed * 0.5, 6.0);
+                        next.thrust =
+                            seek(here, velocity.0, station, config.cruise_speed * 0.5, 6.0);
                         next.beam = true;
                         next.reel = 1.0;
                     } else {
-                        next.thrust = seek(here, velocity.0, target.0, config.cruise_speed * 0.6, 6.0);
-                        next.beam =
-                            beam_onto(beam, canister, barrel, next.aim, config.fire_tolerance, beam_config.range * 0.5);
+                        next.thrust =
+                            seek(here, velocity.0, target.0, config.cruise_speed * 0.6, 6.0);
+                        next.beam = beam_onto(
+                            beam,
+                            canister,
+                            barrel,
+                            next.aim,
+                            config.fire_tolerance,
+                            beam_config.range * 0.5,
+                        );
                     }
                 }
             }
@@ -639,7 +800,8 @@ fn fly_to_goals(
                     let on_target = barrel.angle_to(next.aim).abs() < config.fire_tolerance
                         && intercept.length() > min_fire_distance
                         && intercept.length() < config.raid_standoff * 2.0;
-                    next.fire = weapon_configs.sustained_trigger(weapons.active(), on_target, tick.0);
+                    next.fire =
+                        weapon_configs.sustained_trigger(weapons.active(), on_target, tick.0);
                     let station = target.0 - offset.normalize_or(Vec2::X) * config.raid_standoff;
                     next.thrust = seek(here, -relative_velocity, station, config.cruise_speed, 6.0);
                 }
@@ -656,7 +818,8 @@ fn fly_to_goals(
                         // Hover at a standoff on the crystal's side and shoot it off.
                         let outward = (crystal - rock.0).normalize_or(Vec2::X);
                         let station = crystal + outward * config.mining_standoff;
-                        next.thrust = seek(here, velocity.0, station, config.cruise_speed * 0.6, 6.0);
+                        next.thrust =
+                            seek(here, velocity.0, station, config.cruise_speed * 0.6, 6.0);
                         let to_crystal = crystal - here;
                         next.aim = to_crystal;
                         next.fire = barrel.angle_to(to_crystal).abs() < config.fire_tolerance
@@ -665,10 +828,14 @@ fn fly_to_goals(
                     }
                 }
             }
-            AiGoal::Engage { enemy, fire_from_tick } => {
+            AiGoal::Engage {
+                enemy,
+                fire_from_tick,
+            } => {
                 if let Ok((target, target_velocity)) = bodies.get(enemy) {
                     let offset = target.0 - here;
-                    let relative_velocity = target_velocity.map_or(Vec2::ZERO, |v| v.0) - velocity.0;
+                    let relative_velocity =
+                        target_velocity.map_or(Vec2::ZERO, |v| v.0) - velocity.0;
                     let time = offset.length() / muzzle_speed;
                     let intercept = offset + relative_velocity * time;
                     next.aim = Rot2::radians(pilot.aim_error) * intercept;
@@ -707,13 +874,20 @@ fn fly_to_goals(
         if let Ok(direction) = Dir2::new(velocity.0) {
             let look_ahead = 5.0 + velocity.length() * 1.2;
             let filter = SpatialQueryFilter::from_excluded_entities([ship]);
-            if let Some(hit) = spatial.cast_ray_predicate(here, direction, look_ahead, true, &filter, &|e| {
-                rocks.contains(e) && Some(e) != mining
-            }) {
+            if let Some(hit) =
+                spatial.cast_ray_predicate(here, direction, look_ahead, true, &filter, &|e| {
+                    rocks.contains(e) && Some(e) != mining
+                })
+            {
                 let urgency = 1.0 - hit.distance / look_ahead;
-                let side = if direction.perp().dot(hit.normal) >= 0.0 { 1.0 } else { -1.0 };
-                next.thrust = (next.thrust + direction.perp() * side * urgency * 1.5 + hit.normal * urgency)
-                    .clamp_length_max(1.0);
+                let side = if direction.perp().dot(hit.normal) >= 0.0 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                next.thrust =
+                    (next.thrust + direction.perp() * side * urgency * 1.5 + hit.normal * urgency)
+                        .clamp_length_max(1.0);
             }
         }
 
@@ -730,11 +904,20 @@ fn fly_to_goals(
 /// Whether to hold the beam to get it onto `target`, `aim` away: keep it while it holds the
 /// target, let go of anything else it caught (or a snapped beam) to fire again, and fire
 /// once the barrel points at the target within `range`.
-fn beam_onto(beam: &TractorBeam, target: Entity, barrel: Vec2, aim: Vec2, tolerance: f32, range: f32) -> bool {
+fn beam_onto(
+    beam: &TractorBeam,
+    target: Entity,
+    barrel: Vec2,
+    aim: Vec2,
+    tolerance: f32,
+    range: f32,
+) -> bool {
     match *beam {
         TractorBeam::Attached { target: held, .. } => held == target,
         TractorBeam::Broken => false,
-        TractorBeam::Idle | TractorBeam::Searching { .. } => barrel.angle_to(aim).abs() < tolerance && aim.length() < range,
+        TractorBeam::Idle | TractorBeam::Searching { .. } => {
+            barrel.angle_to(aim).abs() < tolerance && aim.length() < range
+        }
     }
 }
 
@@ -742,7 +925,10 @@ fn beam_onto(beam: &TractorBeam, target: Entity, barrel: Vec2, aim: Vec2, tolera
 /// low. Runs after `fly_to_goals`, which releases the button every tick.
 fn use_items(
     config: Res<AiConfig>,
-    mut pilots: Query<(&mut ShipInput, &ItemUse, &Inventory, &Shield, &Health), (With<AiPilot>, Without<ShipInactive>)>,
+    mut pilots: Query<
+        (&mut ShipInput, &ItemUse, &Inventory, &Shield, &Health),
+        (With<AiPilot>, Without<ShipInactive>),
+    >,
 ) {
     for (mut input, item_use, inventory, shield, health) in &mut pilots {
         let wanted = match item_use {
@@ -768,7 +954,9 @@ fn avoid_mine(here: Vec2, velocity: Vec2, thrust: Vec2, mine: Vec2, keep_out: f3
     if from_mine.length() < keep_out {
         return from_mine.normalize_or(Vec2::X);
     }
-    let Ok(direction) = Dir2::new(velocity) else { return thrust };
+    let Ok(direction) = Dir2::new(velocity) else {
+        return thrust;
+    };
     let look_ahead = 5.0 + velocity.length() * 1.2;
     let ahead = (mine - here).dot(*direction);
     if ahead <= 0.0 || ahead > look_ahead {

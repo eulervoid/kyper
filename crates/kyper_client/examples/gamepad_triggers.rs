@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gilrs::{ev::filter::axis_dpad_to_button, Axis, Button, EventType, Filter, GilrsBuilder};
+use gilrs::{Axis, Button, EventType, Filter, GilrsBuilder, ev::filter::axis_dpad_to_button};
 
 #[allow(dead_code)]
 #[path = "../src/gamepad_mappings.rs"]
@@ -22,7 +22,9 @@ mod gamepad_mappings;
 const TRIGGERS: [Button; 2] = [Button::LeftTrigger2, Button::RightTrigger2];
 
 fn main() {
-    let seconds = std::env::args().nth(1).map_or(120, |arg| arg.parse().expect("seconds"));
+    let seconds = std::env::args()
+        .nth(1)
+        .map_or(120, |arg| arg.parse().expect("seconds"));
     gamepad_mappings::install();
     let mut gilrs = GilrsBuilder::new()
         .with_default_filters(false)
@@ -30,7 +32,11 @@ fn main() {
         .build()
         .expect("gilrs init");
     for (id, pad) in gilrs.gamepads() {
-        println!("pad {id}: name={:?} mapping={:?}", pad.name(), pad.mapping_source());
+        println!(
+            "pad {id}: name={:?} mapping={:?}",
+            pad.name(),
+            pad.mapping_source()
+        );
     }
     println!("Press and release RT2/LT2 until one hangs in the game, for {seconds} s...");
 
@@ -57,7 +63,12 @@ fn main() {
                 EventType::ButtonPressed(button, _) | EventType::ButtonReleased(button, _)
                     if TRIGGERS.contains(&button) =>
                 {
-                    println!("{:>9.3}s pad {} {:?}", (now - start).as_secs_f32(), event.id, event.event);
+                    println!(
+                        "{:>9.3}s pad {} {:?}",
+                        (now - start).as_secs_f32(),
+                        event.id,
+                        event.event
+                    );
                     continue;
                 }
                 EventType::Connected => {
@@ -72,7 +83,12 @@ fn main() {
                     continue;
                 }
                 EventType::Disconnected | EventType::Dropped => {
-                    println!("{:>9.3}s pad {} {:?}", (now - start).as_secs_f32(), event.id, event.event);
+                    println!(
+                        "{:>9.3}s pad {} {:?}",
+                        (now - start).as_secs_f32(),
+                        event.id,
+                        event.event
+                    );
                     continue;
                 }
                 _ => continue,
@@ -89,7 +105,9 @@ fn main() {
         }
 
         let now = Instant::now();
-        if now - last_any_report > Duration::from_secs(1) && now - last_summary > Duration::from_secs(1) {
+        if now - last_any_report > Duration::from_secs(1)
+            && now - last_summary > Duration::from_secs(1)
+        {
             last_summary = now;
             for (id, pad) in gilrs.gamepads() {
                 let values: Vec<String> = TRIGGERS
@@ -101,7 +119,11 @@ fn main() {
                         format!("{button:?}={value}")
                     })
                     .collect();
-                println!("{:>9.3}s pad {id} stored {}", (now - start).as_secs_f32(), values.join(" "));
+                println!(
+                    "{:>9.3}s pad {id} stored {}",
+                    (now - start).as_secs_f32(),
+                    values.join(" ")
+                );
             }
         }
     }

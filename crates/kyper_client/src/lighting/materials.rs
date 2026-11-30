@@ -8,7 +8,10 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
-use super::{AMBIENT_COLOR, FIELD_SIZE, LightFieldFrame, LightFieldTextures, MAX_LIGHT_SOURCES, STAR_COLOR, update_light_field_frame};
+use super::{
+    AMBIENT_COLOR, FIELD_SIZE, LightFieldFrame, LightFieldTextures, MAX_LIGHT_SOURCES, STAR_COLOR,
+    update_light_field_frame,
+};
 use crate::camera::MAX_VIEWS;
 
 pub(super) fn plugin(app: &mut App) {
@@ -18,7 +21,10 @@ pub(super) fn plugin(app: &mut App) {
         MaterialPlugin::<LitMaterial>::default(),
         MaterialPlugin::<GlowMaterial>::default(),
     ))
-    .add_systems(PostUpdate, (update_lit_materials, update_glow_materials).after(update_light_field_frame));
+    .add_systems(
+        PostUpdate,
+        (update_lit_materials, update_glow_materials).after(update_light_field_frame),
+    );
 }
 
 /// Where each layer of the light textures is centred, so a material samples the layer of
@@ -58,7 +64,10 @@ struct LightSourceSpots {
 
 impl Default for LightSourceSpots {
     fn default() -> Self {
-        Self { count: 0, spots: [Vec4::ZERO; MAX_LIGHT_SOURCES] }
+        Self {
+            count: 0,
+            spots: [Vec4::ZERO; MAX_LIGHT_SOURCES],
+        }
     }
 }
 
@@ -137,7 +146,12 @@ impl StarShadow {
 }
 
 impl LitMaterial {
-    pub fn new(textures: &LightFieldTextures, base_color: Color, emissive: LinearRgba, star_shadow: StarShadow) -> Self {
+    pub fn new(
+        textures: &LightFieldTextures,
+        base_color: Color,
+        emissive: LinearRgba,
+        star_shadow: StarShadow,
+    ) -> Self {
         Self {
             params: LitParams {
                 base_color: base_color.to_linear(),
@@ -198,7 +212,10 @@ fn update_lit_materials(
             && params.light_source_spots == spots
             && params.light_layers == light_layers
     };
-    if materials.iter().all(|(_, material)| up_to_date(&material.params)) {
+    if materials
+        .iter()
+        .all(|(_, material)| up_to_date(&material.params))
+    {
         return;
     }
     for (_, material) in materials.iter_mut() {
@@ -211,7 +228,10 @@ fn update_lit_materials(
 /// Keep the glow materials' light layers on the fields traced this frame.
 fn update_glow_materials(frame: Res<LightFieldFrame>, mut materials: ResMut<Assets<GlowMaterial>>) {
     let light_layers = LightLayers::of(&frame);
-    if materials.iter().all(|(_, material)| material.params.light_layers == light_layers) {
+    if materials
+        .iter()
+        .all(|(_, material)| material.params.light_layers == light_layers)
+    {
         return;
     }
     for (_, material) in materials.iter_mut() {
@@ -251,7 +271,12 @@ struct GlowParams {
 }
 
 impl GlowMaterial {
-    pub fn new(textures: &LightFieldTextures, unlit_color: Color, star_color: Color, light_source_color: Color) -> Self {
+    pub fn new(
+        textures: &LightFieldTextures,
+        unlit_color: Color,
+        star_color: Color,
+        light_source_color: Color,
+    ) -> Self {
         Self {
             params: GlowParams {
                 unlit_color: unlit_color.to_linear(),

@@ -2683,8 +2683,8 @@ fn ships_see_nothing_beyond_their_sight_range() {
     assert!(!sees(&app, b, a), "and A beyond B's");
 }
 
-fn lost_contacts(app: &App, observer: Entity) -> Vec<kyper_sim::light::LostContact> {
-    app.world().get::<Sight>(observer).unwrap().lost.clone()
+fn contacts(app: &App, observer: Entity) -> Vec<kyper_sim::light::Contact> {
+    app.world().get::<Sight>(observer).unwrap().contacts.clone()
 }
 
 /// B starts lit and in A's view at (4, -12), then slips into the rock's shadow.
@@ -2692,7 +2692,7 @@ fn lost_contact_scene() -> (App, Entity, Entity) {
     let (mut app, a, b) = visibility_scene();
     teleport(&mut app, b, Vec2::new(4.0, -12.0));
     assert!(sees(&app, a, b));
-    assert!(lost_contacts(&app, a).is_empty());
+    assert!(contacts(&app, a).is_empty());
     teleport(&mut app, b, Vec2::new(4.0, 0.0));
     assert!(!sees(&app, a, b));
     (app, a, b)
@@ -2701,7 +2701,7 @@ fn lost_contact_scene() -> (App, Entity, Entity) {
 #[test]
 fn losing_sight_of_a_ship_remembers_where_it_was() {
     let (mut app, a, b) = lost_contact_scene();
-    let lost = lost_contacts(&app, a);
+    let lost = contacts(&app, a);
     assert_eq!(lost.len(), 1);
     assert_eq!(lost[0].ship, b);
     assert!(
@@ -2710,7 +2710,7 @@ fn losing_sight_of_a_ship_remembers_where_it_was() {
         lost[0]
     );
     assert!(
-        lost_contacts(&app, b)
+        contacts(&app, b)
             .iter()
             .all(|contact| contact.ship != a),
         "B never lost A"
@@ -2719,7 +2719,7 @@ fn losing_sight_of_a_ship_remembers_where_it_was() {
     teleport(&mut app, b, Vec2::new(4.0, -12.0));
     assert!(sees(&app, a, b));
     assert!(
-        lost_contacts(&app, a).is_empty(),
+        contacts(&app, a).is_empty(),
         "seen again: no longer lost"
     );
 }
@@ -2734,7 +2734,7 @@ fn a_lost_contact_is_forgotten_when_the_ship_is_destroyed() {
             respawn_tick: None,
         });
     app.update();
-    assert!(lost_contacts(&app, a).is_empty());
+    assert!(contacts(&app, a).is_empty());
 }
 
 #[test]
@@ -2745,9 +2745,9 @@ fn a_lost_contact_expires() {
     for _ in 0..memory_ticks - 2 {
         app.update();
     }
-    assert_eq!(lost_contacts(&app, a).len(), 1, "still remembered");
+    assert_eq!(contacts(&app, a).len(), 1, "still remembered");
     app.update();
-    assert!(lost_contacts(&app, a).is_empty(), "forgotten");
+    assert!(contacts(&app, a).is_empty(), "forgotten");
 }
 
 // --- AI --------------------------------------------------------------------------------

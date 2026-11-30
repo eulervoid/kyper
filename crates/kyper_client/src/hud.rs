@@ -4,8 +4,9 @@
 //! a broken shield, low hull, a full hold, the ship's state, the evac) lights up. Lives as
 //! long as the match.
 //!
-//! Over the world, each view also marks where its ship lost sight of other ships: a
-//! lost-contact blip, fading like the phosphor of a radar screen.
+//! Over the world, each view also marks the ships its ship knows of but doesn't see (where
+//! it lost sight of them, or where its radar found them): a contact blip, fading like the
+//! phosphor of a radar screen.
 
 use bevy::prelude::*;
 use bevy::ui::UiSystems;
@@ -61,7 +62,7 @@ pub fn plugin(app: &mut App) {
     // After the camera has followed its ship, so the blips stay put on the world as it moves.
     .add_systems(
         PostUpdate,
-        update_lost_contact_blips
+        update_contact_blips
             .after(crate::camera::follow_target)
             .before(UiSystems::Layout)
             .run_if(in_state(GameState::Match)),
@@ -950,14 +951,14 @@ fn update_hud(
     }
 }
 
-/// Lost-contact blip: corner marks around where the ship was last seen, and a tick off
+/// Contact blip: corner marks around where the ship was last known, and a tick off
 /// one side for the way it was moving (logical px).
 const BLIP_SIZE: f32 = 14.0;
 const BLIP_MARK_LENGTH: f32 = 4.0;
 const BLIP_VELOCITY_TICK_LENGTH: f32 = 7.0;
 /// Below this speed (m/s) the blip has no velocity tick.
 const BLIP_MIN_SPEED: f32 = 0.5;
-/// The phosphor flash at the moment contact is lost falls to 1/e in this time (s), so it
+/// The phosphor flash at the moment of the contact falls to 1/e in this time (s), so it
 /// has all but faded after about 2 s.
 const PHOSPHOR_DECAY_SECS: f32 = 0.6;
 /// The faint afterglow left once the flash has faded, which runs out when the memory
@@ -967,18 +968,18 @@ const PHOSPHOR_AFTERGLOW: f32 = 0.18;
 const PHOSPHOR_FLICKER: f32 = 0.2;
 const PHOSPHOR_FLICKER_HZ: f32 = 11.0;
 
-/// Marks where the view's ship lost sight of a ship: one blip per [`LostContact`] in its
+/// Marks where the view's ship last knew of a ship: one blip per [`Contact`] in its
 /// [`Sight`], for the view its `UiTargetCamera` targets.
 #[derive(Component)]
-struct LostContactBlip {
+struct ContactBlip {
     ship: Entity,
-    lost_tick: u64,
+    tick: u64,
 }
 
 #[derive(Component)]
 struct BlipVelocityTick;
 
-/// How bright (0..1) a blip is `age_secs` after contact was lost, for a memory that lasts
+/// How bright (0..1) a blip is `age_secs` after the contact, for a memory that lasts
 /// `memory_secs`.
 fn phosphor_brightness(age_secs: f32, memory_secs: f32) -> f32 {
     let flash = (-age_secs / PHOSPHOR_DECAY_SECS).exp();
@@ -986,9 +987,9 @@ fn phosphor_brightness(age_secs: f32, memory_secs: f32) -> f32 {
     flash.max(PHOSPHOR_AFTERGLOW) * remembered
 }
 
-/// Keeps one blip per lost contact in each view's ship's memory: spawns new ones, drops
+/// Keeps one blip per contact in each view's ship's memory: spawns new ones, drops
 /// those the memory no longer holds, and moves and fades the rest.
-fn update_lost_contact_blips(
+fn update_contact_blips(
     mut commands: Commands,
     tick: Res<SimTick>,
     time: Res<Time>,
@@ -998,7 +999,7 @@ fn update_lost_contact_blips(
     mut blips: Query<
         (
             Entity,
-            &LostContactBlip,
+            &ContactBlip,
             &UiTargetCamera,
             &mut Node,
             &Children,
@@ -1013,12 +1014,12 @@ fn update_lost_contact_blips(
 ) {
     let memory = |camera: Entity| {
         let (_, view, ..) = views.get(camera).ok()?;
-        Some(sights.get(view.ship).ok()?.lost.as_slice())
+        Some(sights.get(view.ship).ok()?.contacts.as_slice())
     };
-    let remembered = |blip: &LostContactBlip, camera: Entity| -> Option<LostContact> {
+    let remembered = |blip: &ContactBlip, camera: Entity| -> Option<Contact> {
         memory(camera)?
             .iter()
-            .find(|contact| contact.ship == blip.ship && contact.lost_tick == blip.lost_tick)
+            .find(|contact| contact.ship == blip.ship && contact.tick == blip.tick)
             .copied()
     };
 
@@ -1029,7 +1030,7 @@ fn update_lost_contact_blips(
             commands.entity(blip_entity).despawn();
             continue;
         };
-        shown.push((target.entity(), blip.ship, blip.lost_tick));
+        shown.push((target.entity(), blip.ship, blip.tick));
         let Ok((_, _, camera, camera_transform)) = views.get(target.entity()) else {
             continue;
         };
@@ -1054,7 +1055,7 @@ fn update_lost_contact_blips(
         node.left = px(screen.x - BLIP_SIZE * 0.5);
         node.top = px(screen.y - BLIP_SIZE * 0.5);
 
-        let age_secs = tick.0.saturating_sub(contact.lost_tick) as f32 / TICK_HZ as f32;
+        let age_secs = tick.0.saturating_sub(contact.tick) as f32 / TICK_HZ as f32;
         let flicker = 1.0
             - PHOSPHOR_FLICKER
                 * (0.5
@@ -1091,21 +1092,21 @@ fn update_lost_contact_blips(
 
     for (camera, ..) in &views {
         for contact in memory(camera).into_iter().flatten() {
-            if shown.contains(&(camera, contact.ship, contact.lost_tick)) {
+            if shown.contains(&(camera, contact.ship, contact.tick)) {
                 continue;
             }
-            spawn_lost_contact_blip(&mut commands, camera, contact);
+            spawn_contact_blip(&mut commands, camera, contact);
         }
     }
 }
 
-/// Hidden until [`update_lost_contact_blips`] places it in the view.
-fn spawn_lost_contact_blip(commands: &mut Commands, camera: Entity, contact: &LostContact) {
+/// Hidden until [`update_contact_blips`] places it in the view.
+fn spawn_contact_blip(commands: &mut Commands, camera: Entity, contact: &Contact) {
     let blip = commands
         .spawn((
-            LostContactBlip {
+            ContactBlip {
                 ship: contact.ship,
-                lost_tick: contact.lost_tick,
+                tick: contact.tick,
             },
             DespawnOnExit(GameState::Match),
             UiTargetCamera(camera),

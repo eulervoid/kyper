@@ -6,7 +6,7 @@
 //! sticks with its target for as long as it sees it. While hunting it thrusts towards
 //! the point where it meets the target, burning fuel; once the fuel is gone it is a dud.
 //! When it loses sight of its target, it searches: it thrusts, slower, towards where it
-//! expects the target ([`LostContact::search_point`](crate::light::LostContact::search_point))
+//! expects the target ([`Contact::search_point`](crate::light::Contact::search_point))
 //! and drifts again once there. A seeker that hears a noise whose source it can't see
 //! searches there the same way (PLAN §7.5).
 //!
@@ -229,7 +229,7 @@ fn choose_targets(
             });
         let next = match (best, *seeker) {
             (Some((target, ..)), _) => Seeker::Hunting { target, fuel },
-            (None, Seeker::Hunting { target, .. }) => match sight.lost_contact(target) {
+            (None, Seeker::Hunting { target, .. }) => match sight.contact(target) {
                 Some(contact) => Seeker::Searching {
                     point: contact.search_point(&light_config),
                     fuel,

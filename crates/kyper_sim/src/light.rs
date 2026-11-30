@@ -10,7 +10,8 @@
 //!   (occluders block both light and sight) within A's [`SightRange`], or if B is within
 //!   A's short-range sensor. The same rule holds for hazards that look for ships (seekers,
 //!   sentries, grapplers), each with its own range.
-//! - Observers remember for a few seconds where they lost sight of a ship ([`LostContact`]).
+//! - Observers remember for a few seconds where they lost sight of a ship, or where a
+//!   radar ping found one ([`Contact`]).
 
 use std::cell::OnceCell;
 
@@ -46,10 +47,10 @@ pub struct LightConfig {
     pub exposure_ticks: u32,
     /// Thrust above this (0..1) exposes a ship.
     pub exposure_thrust: f32,
-    /// How long (ticks) an observer remembers a ship it lost sight of.
+    /// How long (ticks) an observer remembers a [`Contact`].
     pub contact_memory_ticks: u32,
-    /// Observers that search for a lost ship look this far ahead (s) along its last
-    /// velocity ([`LostContact::search_point`]).
+    /// Observers that search for a ship they know of look this far ahead (s) along its last
+    /// velocity ([`Contact::search_point`]).
     pub contact_lead_secs: f32,
 }
 
@@ -135,31 +136,33 @@ pub struct Exposure {
 }
 
 /// What an observer can currently see (other than itself and the always-visible world),
-/// and the ships it lost sight of recently. Any entity with `Sight` and a `Position` is an
+/// and the ships it knows of but doesn't see. Any entity with `Sight` and a `Position` is an
 /// observer: ships, and hazards that hunt ships. Everyone sees by the same rule and has
 /// their own memory (PLAN §7.3).
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq)]
 #[reflect(Component)]
 pub struct Sight {
     pub visible: Vec<Entity>,
-    /// Ships that dropped out of `visible`, oldest first. A ship leaves this list when it
-    /// is seen again, is destroyed or extracted, or after
+    /// Ships that dropped out of `visible` or that a radar ping found
+    /// ([`crate::radar`]), oldest first, at most one per ship. A ship leaves this list
+    /// when it is seen again, is destroyed or extracted, or after
     /// [`LightConfig::contact_memory_ticks`].
-    pub lost: Vec<LostContact>,
+    pub contacts: Vec<Contact>,
 }
 
-/// Where and how fast a ship was moving when an observer lost sight of it.
+/// Where and how fast a ship the observer doesn't see was moving when it last knew of it:
+/// when it lost sight of the ship (a lost contact), or when a radar ping found it.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq)]
-pub struct LostContact {
+pub struct Contact {
     pub ship: Entity,
     pub position: Vec2,
     pub velocity: Vec2,
-    /// The first tick the ship was no longer visible.
-    pub lost_tick: u64,
+    /// When the ship was there: the first tick it was no longer visible, or the ping's.
+    pub tick: u64,
 }
 
-impl LostContact {
-    /// Where to look for the ship: a little ahead of where it was lost, along its velocity.
+impl Contact {
+    /// Where to look for the ship: a little ahead of where it was, along its velocity.
     pub fn search_point(&self, config: &LightConfig) -> Vec2 {
         self.position + self.velocity * config.contact_lead_secs
     }
@@ -174,9 +177,15 @@ impl LostContact {
 pub struct SightRange(pub f32);
 
 impl Sight {
-    /// The contact for `ship`, if it was lost recently.
-    pub fn lost_contact(&self, ship: Entity) -> Option<&LostContact> {
-        self.lost.iter().find(|contact| contact.ship == ship)
+    /// The contact for `ship`, if the observer knew of it recently.
+    pub fn contact(&self, ship: Entity) -> Option<&Contact> {
+        self.contacts.iter().find(|contact| contact.ship == ship)
+    }
+
+    /// Remembers `contact`, in place of an older one for the same ship.
+    pub fn remember(&mut self, contact: Contact) {
+        self.contacts.retain(|known| known.ship != contact.ship);
+        self.contacts.push(contact);
     }
 }
 
@@ -186,7 +195,7 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<Observable>()
         .register_type::<Exposure>()
         .register_type::<Sight>()
-        .register_type::<LostContact>()
+        .register_type::<Contact>()
         .register_type::<LightSource>()
         .register_type::<SightRange>()
         .init_resource::<LightConfig>()
@@ -440,11 +449,11 @@ fn update_sight(
 
     let mut previously_visible = Vec::new();
     for (observer, position, range, mut sight, inactive) in &mut observers {
-        let Sight { visible, lost } = &mut *sight;
+        let Sight { visible, contacts } = &mut *sight;
         previously_visible.clear();
         previously_visible.append(visible);
         if inactive {
-            lost.clear();
+            contacts.clear();
             continue;
         }
         let here = position.0;
@@ -469,8 +478,8 @@ fn update_sight(
             }
         }
 
-        lost.retain(|contact| {
-            tick.0 < contact.lost_tick + config.contact_memory_ticks as u64
+        contacts.retain(|contact| {
+            tick.0 < contact.tick + config.contact_memory_ticks as u64
                 && !visible.contains(&contact.ship)
                 && ships.contains(contact.ship)
         });
@@ -479,11 +488,11 @@ fn update_sight(
                 continue;
             }
             if let Ok((ship_position, velocity)) = ships.get(target) {
-                lost.push(LostContact {
+                contacts.push(Contact {
                     ship: target,
                     position: ship_position.0,
                     velocity: velocity.0,
-                    lost_tick: tick.0,
+                    tick: tick.0,
                 });
             }
         }

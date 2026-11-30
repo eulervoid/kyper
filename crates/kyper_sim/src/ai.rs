@@ -352,7 +352,7 @@ fn choose_goals(
             });
         let search = match pilot.goal {
             AiGoal::Engage { enemy, .. } => sight
-                .lost_contact(enemy)
+                .contact(enemy)
                 .map(|contact| AiGoal::Search {
                     point: contact.search_point(&light_config),
                     until_tick: tick.0 + config.search_ticks as u64,

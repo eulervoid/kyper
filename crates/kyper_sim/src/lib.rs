@@ -60,7 +60,7 @@ pub mod prelude {
     pub use crate::input::{CanisterTransfer, ShipInput};
     pub use crate::item::{Inventory, ItemConfig, ItemKind, ItemUse};
     pub use crate::light::{
-        Exposure, LightConfig, LightSource, LostContact, Observable, Occluder, Sight, SightRange,
+        Contact, Exposure, LightConfig, LightSource, Observable, Occluder, Sight, SightRange,
     };
     pub use crate::match_loop::{
         DeathRule, MatchResults, MatchSettings, MatchState, RunningMatch, ShipFate, ShipResult,

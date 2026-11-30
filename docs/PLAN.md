@@ -40,6 +40,8 @@ The first prototype has minimal graphics. It focuses on mechanics, physics and c
 - **Determinism hygiene:**
   - Seeded RNG, with the seed supplied by the match or server. Only the authoritative side has `SimRng`: a rollback doesn't restore it, so predicted systems draw no randomness (a client running one fails for the missing resource). Random decisions are the server's; a predicted system that ever needs randomness derives it from replicated state and the tick.
   - Sim messages (`Damage`, `Destroyed`, `ShieldBroken`, ...) are sent again on every resimulated tick. On clients their readers only change predicted state; presentation (explosions, shield hits, chip dust, sounds, HUD) keys off replicated or predicted state, never off the messages.
+  - Predicted entities are spawned and despawned only by the authoritative side; a client waits up to about an RTT for the replicated spawn or despawn. A rollback restores a predicted entity's components but not the entity, and replicon ignores updates for an entity the client despawned, so a despawn the client mispredicted would lose the entity on that client for good. Shots are the exception (§10.1): clients pre-spawn them, and hide ended ones instead of despawning them (`kyper_net::shots`).
+  - A rollback can spawn a predicted entity again (shots, on every replay that reaches their fire tick), so `Add` fires more than once for it. What lives on the entity (mesh, light) goes with `Add`; one-off effects (sound, muzzle flash) key on an id that stays the same across those spawns. For shots, `(shooter, fired_tick)`: the client's `ShotFired` fires once per shot.
   - No wall-clock time in the simulation.
   - No iteration over unordered collections where the order affects the outcome.
 - **Version pinning:** choose the Bevy version that **lightyear** supports, not necessarily the newest Bevy, and the matching Avian version. Use lightyear's Avian integration when networking arrives.
@@ -485,7 +487,7 @@ Findings:
 | Spawned per shot (rollback replays) | median 5–6, max 9 (0 ms: 4, max 5) | median 6–7, max 10 |
 
 - **Rival ships' shots are predicted**, not shown when the server's copy arrives: rival ships are predicted already, and a held trigger extrapolates, so almost all of them appear on their fire tick. A shot the server's copy reaches first keeps that copy (the replay's spawn is dropped); it didn't happen in these runs.
-- **Rollback re-spawns shots.** Each one is despawned and fired again by every replay that reaches its fire tick until the server's copy takes it over, about 6 times at 60 ms. `Add<Projectile>` fires each time, so sounds and effects must key on `(shooter, fired_tick)`, which stays the same (#plsve2). After the takeover a shot keeps its entity.
+- **Rollback re-spawns shots.** Each one is despawned and fired again by every replay that reaches its fire tick until the server's copy takes it over, about 6 times at 60 ms. `Add<Projectile>` fires each time, so the shot's sound and muzzle flash go with the client's `ShotFired`, which fires once per `(shooter, fired_tick)`; only its mesh and light go with `Add`. After the takeover a shot keeps its entity.
 - What lightyear's pre-spawning misses, handled in `shots.rs`:
   - A hit despawned a shot for good, so a rollback that undid the hit brought it back only if the replay fired it again. Ended shots are now hidden with `prediction_despawn`. Lightyear lifts *every* hidden entity on a rollback, so shots that ended before the rewound tick are hidden again, or they come back to life (seen: a shot the server ended on its fire tick reappeared 44 ticks later).
   - Lightyear despawns a matched pre-spawned entity when a rollback rewinds to before its spawn (rollbacks reach up to ~14 ticks back at 60 ms), and the replay's copy can't be matched again. The orphan then vanishes when lightyear's 50-tick cleanup of unmatched pre-spawns takes it. Matched shots are kept out of that and hidden until the replay fires them again, then take the replay's state.
@@ -494,7 +496,9 @@ Findings:
 - A mispredicted shot disappears without an effect: it is despawned (by a rollback or once the server has passed its tick), not ended, so it shows no hit. It is visible for up to about an RTT before that. The game client doesn't run networked yet, so this was checked in the spike, not on screen.
 - In a few shots per run, the client's hit is more than 2 ticks off the server's (`ended apart from the server`): the client hits a rock where the server misses, or the other way round, until a rollback corrects it.
 
-Open for Milestone 10: rollback-safe despawns for the other predicted kinds (pickups, mines, seekers, canisters, ...) and once-per-shot spawn effects (#plsve2; until then a rollback plays a shot's sound and visual again), and a rendered networked client.
+**The other predicted kinds** (pickups, mines, seekers, grapplers, scavengers, nests, canisters, transports, derelicts, sentries, rocks) are despawned only by the authoritative side (§2.2): collecting, detonating, breaking, docking and warping out all run there, so a client never despawns one it would need back after a rollback. The cost is a delay of up to about an RTT before a collected pickup or a mine that went off disappears on a client; the mine's arming, and the hits and pulls that lead up to it, are predicted. Pre-spawning them as shots are wasn't worth it: lightyear would recreate each one under a new entity on every rollback (see the asteroid breaks above). `client_leaves_despawns_to_the_server` (headless test) holds a client to this.
+
+Open for Milestone 10: a rendered networked client.
 
 ### 10.2 Milestone 10: match loop
 

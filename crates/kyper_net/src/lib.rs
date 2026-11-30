@@ -8,6 +8,7 @@ pub mod iroh;
 pub mod protocol;
 pub mod server;
 pub mod shared;
+mod shots;
 
 pub use client::NetClientPlugin;
 pub use server::NetServerPlugin;

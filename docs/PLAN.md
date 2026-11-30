@@ -50,6 +50,7 @@ The first prototype has minimal graphics. It focuses on mechanics, physics and c
 - **Transport:** iroh for play across networks without setup: no port forwarding, no VPN. The host's iroh endpoint ID is the invite code (the `Invite` component on the server entity, which the spike prints); clients dial it by that ID, iroh punches through NAT and falls back to n0's relays. It is built on `aeronet_iroh` + `lightyear_aeronet` (`kyper_net/src/iroh.rs`), with lightyear packets as QUIC datagrams (1024 bytes on both sides) and `raw_connection` instead of netcode, since iroh's connection is already encrypted and tied to the peer's key. Peer IDs are the first 8 bytes of the endpoint key. UDP + netcode stays for local play and tests.
 - **Relays:** n0's public relays are rate-limited per connection (limits unpublished, meant for development). Current traffic (~0.8 Mbit/s per client) doesn't fit through them, so relayed players need either less traffic (interest management, below) or our own `iroh-relay`. See §10.1.
 - **Predicted** on every client: all ships and asteroids (lightyear's recommended setup for interacting physics bodies). Other ships are predicted from rebroadcast inputs. This removes the predicted/interpolated handover when towing.
+- **Shots** are predicted the same way, and **pre-spawned** (`kyper_net/src/shots.rs`): each client spawns every shot its prediction fires, its own on the tick the trigger is pulled, rival ships' from their rebroadcast inputs. The server's copy takes it over by a hash of the fire tick and the shooter's server entity. A shot is identified by `Projectile::shooter` and `Projectile::fired_tick` on every side. See §10.1.
 - **Interpolated:** may come back later for far-away bodies if prediction cost becomes a problem.
 - **Interest management:** the server only replicates entities the player can perceive (see §7). Hidden ships are never sent, so wallhacks have nothing to show. This also saves bandwidth.
 - **Main risk (resolved in Milestone 5):** towing between a predicted ship and an interpolated body. Predicting everything sidesteps it; see §10.1 for measurements.
@@ -473,7 +474,27 @@ Findings:
 
 **Asteroid breaks and chips stay server-only:** a client whose prediction destroys a rock keeps it (at zero health) until the server's pieces arrive, and sees chips when the new shape does. Predicting them isn't worth it yet: lightyear despawns pre-spawned entities spawned after the rollback tick on every rollback and respawns them in the replay, so with a rollback every 1–2 ticks each predicted piece and crystal pickup would be recreated under a new entity (beam targets lost, meshes rebuilt) until the server's copy matched it; `AsteroidShape` is immutable (its `Insert` observers rebuild collider and mesh), and predicted components must be mutable. The case where the delay matters, a towed rock, is predicted without the pieces: a beam lets go of a body whose health is gone, so the towing ship is freed on the same tick as on the server instead of pulling a rock the server already broke for up to 0.5 s.
 
-Open for Milestone 10: pre-spawned predicted projectiles (#t3cxqw; until then a rollback fires a client's shots again, and the shot sound and visual with them), and a rendered networked client.
+**Predicted shots** (measured 2026-11-29; 20 s runs at 60 ms, 3 over UDP and 3 over iroh). The circling client fires about 75 shots per run and, every second, one shot the server never fires (`fire_ghost_shot` cuts its own gun's cooldown outside rollbacks). The report compares every shot a client showed, sampled at the end of each tick outside rollbacks, with the shots the server fired (`own shots` / `others' shots` lines):
+
+| | Own shots | Rival's shots |
+|---|---|---|
+| Shown on the fire tick | 434 of 435 (late one: 2 ticks) | 428 of 435 (late ones: up to 7 ticks) |
+| Duplicates, or a matched shot losing the server's copy | 0 | 0 |
+| Taken over by the server's copy | 92–97% (the rest ended before the copy arrived) | 88–95% |
+| Mispredicted: shown for | injected: 1–7 ticks | 1–13 ticks (the rival's input arrived late, or its ship was already dead on the server) |
+| Spawned per shot (rollback replays) | median 5–6, max 9 (0 ms: 4, max 5) | median 6–7, max 10 |
+
+- **Rival ships' shots are predicted**, not shown when the server's copy arrives: rival ships are predicted already, and a held trigger extrapolates, so almost all of them appear on their fire tick. A shot the server's copy reaches first keeps that copy (the replay's spawn is dropped); it didn't happen in these runs.
+- **Rollback re-spawns shots.** Each one is despawned and fired again by every replay that reaches its fire tick until the server's copy takes it over, about 6 times at 60 ms. `Add<Projectile>` fires each time, so sounds and effects must key on `(shooter, fired_tick)`, which stays the same (#plsve2). After the takeover a shot keeps its entity.
+- What lightyear's pre-spawning misses, handled in `shots.rs`:
+  - A hit despawned a shot for good, so a rollback that undid the hit brought it back only if the replay fired it again. Ended shots are now hidden with `prediction_despawn`. Lightyear lifts *every* hidden entity on a rollback, so shots that ended before the rewound tick are hidden again, or they come back to life (seen: a shot the server ended on its fire tick reappeared 44 ticks later).
+  - Lightyear despawns a matched pre-spawned entity when a rollback rewinds to before its spawn (rollbacks reach up to ~14 ticks back at 60 ms), and the replay's copy can't be matched again. The orphan then vanishes when lightyear's 50-tick cleanup of unmatched pre-spawns takes it. Matched shots are kept out of that and hidden until the replay fires them again, then take the replay's state.
+  - A rollback only drops the unmatched shots fired after the tick it rewinds to. Shots fired between the server's decision and the confirmed tick (a ship already dead on the server) flew on for 30–40 ticks. They are dropped once the server's replication has passed their fire tick (`ReplicationCheckpointMap::last_confirmed_tick`).
+  - Avian loses track of a body's solver slot when an entity hidden by lightyear's `PredictionDisable` is despawned (a panic in `prepare_solver_bodies`), so hidden shots also get `RigidBodyDisabled`.
+- A mispredicted shot disappears without an effect: it is despawned (by a rollback or once the server has passed its tick), not ended, so it shows no hit. It is visible for up to about an RTT before that. The game client doesn't run networked yet, so this was checked in the spike, not on screen.
+- In a few shots per run, the client's hit is more than 2 ticks off the server's (`ended apart from the server`): the client hits a rock where the server misses, or the other way round, until a rollback corrects it.
+
+Open for Milestone 10: rollback-safe despawns for the other predicted kinds (pickups, mines, seekers, canisters, ...) and once-per-shot spawn effects (#plsve2; until then a rollback plays a shot's sound and visual again), and a rendered networked client.
 
 ### 10.2 Milestone 10: match loop
 

@@ -92,6 +92,7 @@ impl CannonConfig {
     pub fn bolt(&self, shooter: Entity, tick: SimTick) -> Projectile {
         Projectile {
             shooter,
+            fired_tick: tick.0,
             expires_tick: tick.0 + self.lifetime_ticks as u64,
             kind: ProjectileKind::Bolt,
             payload: Payload::Impact { damage: self.damage, impulse: self.hit_impulse },
@@ -308,7 +309,7 @@ impl Weapons {
         &self.slots[0]
     }
 
-    fn active_mut(&mut self) -> &mut Weapon {
+    pub fn active_mut(&mut self) -> &mut Weapon {
         &mut self.slots[0]
     }
 
@@ -334,18 +335,23 @@ impl Weapons {
     }
 }
 
-#[derive(Component, Reflect, Debug)]
+/// A shot in flight. `shooter` and `fired_tick` identify it: a shooter fires at most once
+/// per tick, and both are the same wherever the shot is simulated (server, predicting clients,
+/// a rollback replaying the tick).
+#[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct Projectile {
+    #[entities]
     pub shooter: Entity,
+    pub fired_tick: u64,
     pub expires_tick: u64,
     pub kind: ProjectileKind,
     pub payload: Payload,
 }
 
 /// What a projectile does.
-#[derive(Reflect, Debug, Clone, Copy, PartialEq)]
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Payload {
     /// Damages and pushes (N·s) what it hits; gone when it runs out.
     Impact { damage: f32, impulse: f32 },
@@ -398,8 +404,17 @@ pub enum HitSurface {
     Rock,
 }
 
+/// A shot hit something or ran out of time. The authoritative side despawns it. A networked
+/// client leaves that to the netcode, which keeps the shot around in case a rollback replays
+/// the tick and the shot flies on.
+#[derive(EntityEvent, Debug)]
+pub struct ShotEnded {
+    pub entity: Entity,
+}
+
 pub(crate) fn plugin(app: &mut App) {
-    app.register_type::<CannonConfig>()
+    app.add_observer(despawn_ended_shot)
+        .register_type::<CannonConfig>()
         .register_type::<ChargeCannonConfig>()
         .register_type::<GrenadeLauncherConfig>()
         .register_type::<Weapons>()
@@ -499,6 +514,7 @@ fn fire_charge_cannon(
             Some(Shot {
                 projectile: Projectile {
                     shooter,
+                    fired_tick: tick.0,
                     expires_tick: tick.0 + config.lifetime_ticks as u64,
                     kind: ProjectileKind::Charged { charge },
                     payload: Payload::Impact {
@@ -528,6 +544,7 @@ fn fire_grenade_launcher(
     Some(Shot {
         projectile: Projectile {
             shooter,
+            fired_tick: tick.0,
             expires_tick: tick.0 + config.lifetime_ticks as u64,
             kind: ProjectileKind::Shell,
             payload: Payload::Blast(config.blast),
@@ -569,7 +586,7 @@ fn projectile_hits(
     let dt = time.delta_secs();
     for (entity, projectile, position, velocity) in &projectiles {
         if tick.0 >= projectile.expires_tick {
-            commands.entity(entity).despawn();
+            commands.trigger(ShotEnded { entity });
             if let Payload::Blast(blast) = projectile.payload
                 && role.is_authoritative()
             {
@@ -604,7 +621,7 @@ fn projectile_hits(
                 }
             }
         }
-        commands.entity(entity).despawn();
+        commands.trigger(ShotEnded { entity });
         if role.is_authoritative() {
             // The shield's charge before this tick's damage lands, so a second hit in the
             // same tick after one that empties it shows on the shield, though the hull
@@ -635,6 +652,12 @@ fn expire_projectile_hits(mut commands: Commands, tick: Res<SimTick>, hits: Quer
         if tick.0 >= hit.until_tick {
             commands.entity(entity).despawn();
         }
+    }
+}
+
+fn despawn_ended_shot(ended: On<ShotEnded>, role: Res<SimRole>, mut commands: Commands) {
+    if role.is_authoritative() {
+        commands.entity(ended.entity).despawn();
     }
 }
 

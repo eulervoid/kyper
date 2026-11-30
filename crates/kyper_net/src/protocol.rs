@@ -6,7 +6,7 @@ use kyper_sim::{
     beam::TractorBeam,
     input::{PreviousShipInput, ShipInput},
     prelude::*,
-    weapon::Weapons,
+    weapon::{Projectile, Weapons},
 };
 use kyper_sim::canister::CanisterDeployer;
 use lightyear::prelude::input::native::InputPlugin;
@@ -171,6 +171,10 @@ impl Plugin for ProtocolPlugin {
         app.component::<Salvage>().replicate().predict();
         // Spawned and applied by the server only; clients just show it.
         app.component::<Explosion>().replicate();
+        // Shots are pre-spawned: each client spawns the shots it predicts, and the server's
+        // copy takes over the one with the same hash (see `shots`). A shot never changes after it
+        // is fired; avian's components move it.
+        app.component::<Projectile>().replicate();
         app.component::<WarpOut>().replicate();
         app.component::<ProjectileHit>().replicate();
         // Position, Rotation, LinearVelocity, AngularVelocity: LightyearAvianPlugin.

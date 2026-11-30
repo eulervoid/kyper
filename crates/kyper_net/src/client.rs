@@ -23,6 +23,7 @@ use lightyear::prelude::input::native::InputMarker;
 use lightyear::prelude::*;
 
 use crate::protocol::PlayerId;
+use crate::shots;
 use crate::iroh::{IrohClient, IrohTransportPlugin};
 use crate::shared::{self, ClientTransport, NetSharedPlugin};
 
@@ -54,6 +55,7 @@ impl Plugin for NetClientPlugin {
             transport: self.transport,
             link_conditioner: self.link_conditioner.clone(),
         })
+        .add_plugins(shots::client_plugin)
         .add_systems(Startup, connect)
         .add_observer(on_controlled)
         .add_observer(ship_blueprint)

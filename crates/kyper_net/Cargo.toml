@@ -31,6 +31,10 @@ lightyear = { workspace = true, features = [
 aeronet_iroh = "0.22"
 aeronet_io = "0.22"
 lightyear_aeronet = { version = "0.31", default-features = false, features = ["std"] }
+# What lightyear doesn't re-export, for pre-spawned shots (`shots.rs`): replicon's
+# `ServerEntityMap` and lightyear's `PreSpawnedReceiver`. The versions lightyear builds on.
+bevy_replicon = { version = "0.45", default-features = false }
+lightyear_replication = { version = "0.31", default-features = false }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "time"] }
 
 [dev-dependencies]

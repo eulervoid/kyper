@@ -59,7 +59,7 @@ pub mod prelude {
     pub use crate::impact::ImpactConfig;
     pub use crate::weapon::{
         Cannon, CannonConfig, Charge, ChargeCannon, ChargeCannonConfig, GrenadeLauncher, GrenadeLauncherConfig, Heat, HitSurface, Payload, Projectile,
-        ProjectileHit, ProjectileKind, Weapon, WeaponConfigs, WeaponKind, Weapons,
+        ProjectileHit, ProjectileKind, ShotEnded, Weapon, WeaponConfigs, WeaponKind, Weapons,
     };
     pub use crate::input::{CanisterTransfer, ShipInput};
     pub use crate::item::{Inventory, ItemConfig, ItemKind, ItemUse};

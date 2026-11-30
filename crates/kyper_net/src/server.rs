@@ -10,6 +10,7 @@ use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 
 use crate::protocol::PlayerId;
+use crate::shots;
 use crate::iroh::{IrohHost, IrohNetwork, IrohTransportPlugin};
 use crate::shared::{self, NetSharedPlugin, ServerTransport};
 
@@ -43,6 +44,7 @@ impl Plugin for NetServerPlugin {
         .add_observer(replicate_predicted::<Scavenger>)
         .add_observer(replicate_predicted::<Nest>)
         .add_observer(replicate_predicted::<Derelict>)
+        .add_observer(shots::replicate_shot)
         .add_observer(replicate_explosion)
         .add_observer(replicate_warp_out)
         .add_observer(replicate_projectile_hit);

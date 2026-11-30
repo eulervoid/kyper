@@ -8,6 +8,9 @@
 //! anything still in sight [`LINGER_TICKS`] ago. Rocks, derelicts, crystals and transports
 //! are always visible and always sent.
 //!
+//! Shots and hits follow what they belong to: a shot is sent while its shooter is, a hit while
+//! what it hit is. Otherwise shots would give a hidden ship away.
+//!
 //! Beams tie bodies together, and prediction needs both ends: whatever a perceived beam
 //! holds and whatever holds a client's ship with a beam is perceived too.
 //!
@@ -35,15 +38,9 @@ pub const INTEREST_MARGIN: f32 = 12.0;
 /// and respawn on the client at the edge of sight.
 pub const LINGER_TICKS: u64 = 64;
 
-/// How far (m) each sound carries; the client's mix (`kyper_client::audio`) fades them to
-/// silence there. Keep the two in step.
-mod hearing_range {
-    pub const ENGINE: f32 = 40.0;
-    pub const TRACTOR_BEAM: f32 = 30.0;
-    pub const SEEKER: f32 = 35.0;
-    pub const SHOT: f32 = 60.0;
-    pub const EXPLOSION: f32 = 120.0;
-}
+/// How far (m) a hunting seeker's whine carries. The client's mix plays it this far; the
+/// sim makes no noise of it, so it has no `NoiseKind`.
+const SEEKER_HEARING_RANGE: f32 = 35.0;
 
 pub(crate) fn plugin(app: &mut App) {
     app.add_observer(add_interest).add_systems(
@@ -62,6 +59,8 @@ pub struct Interest {
     shown: EntityHashMap<u64>,
     /// Hidden from the client.
     hidden: EntityHashSet,
+    /// Shots and hits hidden from the client, because their shooter or target is.
+    hidden_followers: EntityHashSet,
     pub stats: InterestStats,
 }
 
@@ -135,18 +134,18 @@ impl NoiseItem<'_, '_> {
         let engine = self
             .propulsion
             .is_some_and(|propulsion| propulsion.linear != Vec2::ZERO || propulsion.angular != 0.0)
-            .then_some(hearing_range::ENGINE);
+            .then_some(NoiseKind::Engine.hearing_range());
         let beam = matches!(
             self.beam,
             Some(TractorBeam::Searching { .. } | TractorBeam::Attached { .. })
         )
-        .then_some(hearing_range::TRACTOR_BEAM);
+        .then_some(NoiseKind::TractorBeam.hearing_range());
         let seeker =
-            matches!(self.seeker, Some(Seeker::Hunting { .. })).then_some(hearing_range::SEEKER);
+            matches!(self.seeker, Some(Seeker::Hunting { .. })).then_some(SEEKER_HEARING_RANGE);
         let ship_shots = self
             .input
             .is_some_and(|input| input.fire)
-            .then_some(hearing_range::SHOT);
+            .then_some(NoiseKind::Shot.hearing_range());
         let sentry_shots = matches!(
             self.sentry,
             Some(Sentry::Active {
@@ -154,8 +153,10 @@ impl NoiseItem<'_, '_> {
                 ..
             })
         )
-        .then_some(hearing_range::SHOT);
-        let explosion = self.explosion.then_some(hearing_range::EXPLOSION);
+        .then_some(NoiseKind::Shot.hearing_range());
+        let explosion = self
+            .explosion
+            .then_some(NoiseKind::Explosion.hearing_range());
         [engine, beam, seeker, ship_shots, sentry_shots, explosion]
             .into_iter()
             .flatten()
@@ -169,6 +170,8 @@ fn update_interest(
     mut links: Query<(Entity, &mut Interest), With<ClientVisibility>>,
     own_ships: Query<(Entity, &ControlledBy, &Position, &Sight), With<Ship>>,
     observables: Query<(Entity, Noise), (With<Observable>, With<Replicate>)>,
+    shots: Query<(Entity, &Projectile), With<Replicate>>,
+    hits: Query<(Entity, &ProjectileHit), With<Replicate>>,
     mut commands: Commands,
 ) {
     let reveal_radius = light.sensor_radius + INTEREST_MARGIN;
@@ -245,6 +248,26 @@ fn update_interest(
                         }
                     }
                 },
+            }
+        }
+
+        interest
+            .hidden_followers
+            .retain(|entity| shots.contains(*entity) || hits.contains(*entity));
+        let followers = shots
+            .iter()
+            .map(|(shot, projectile)| (shot, projectile.shooter))
+            .chain(
+                hits.iter()
+                    .map(|(hit, projectile_hit)| (hit, projectile_hit.target)),
+            );
+        for (follower, leader) in followers {
+            if interest.hidden.contains(&leader) {
+                if interest.hidden_followers.insert(follower) {
+                    commands.lose_visibility(follower, link);
+                }
+            } else if interest.hidden_followers.remove(&follower) {
+                commands.gain_visibility(follower, link);
             }
         }
     }

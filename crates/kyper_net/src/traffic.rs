@@ -25,7 +25,7 @@ use kyper_sim::canister::CanisterDeployer;
 use kyper_sim::input::PreviousShipInput;
 use kyper_sim::prelude::*;
 use kyper_sim::transport::Transport;
-use kyper_sim::weapon::Gun;
+use kyper_sim::weapon::{Projectile, ProjectileHit, Weapons};
 use lightyear::prelude::server::ClientOf;
 use lightyear::prelude::*;
 use serde::Serialize;
@@ -47,7 +47,7 @@ pub fn plugin(app: &mut App) {
                     count::<Health>,
                     count::<Shield>,
                     count::<Turret>,
-                    count::<Gun>,
+                    count::<Weapons>,
                     count::<PreviousShipInput>,
                     count::<TractorBeam>,
                     count::<ShipInactive>,
@@ -76,6 +76,10 @@ pub fn plugin(app: &mut App) {
                     count::<Salvage>,
                     count::<Explosion>,
                     count::<WarpOut>,
+                    count::<Projectile>,
+                    count::<ProjectileHit>,
+                    count::<HitZones>,
+                    count::<Brake>,
                 ),
             )
                 .run_if(resource_changed::<ServerTick>)
@@ -177,7 +181,7 @@ fn short_type_name<C>() -> &'static str {
 }
 
 fn entity_kind(entity: EntityRef) -> &'static str {
-    let kinds: [(&'static str, bool); 14] = [
+    let kinds: [(&'static str, bool); 16] = [
         ("ship", entity.contains::<Ship>()),
         ("asteroid", entity.contains::<Asteroid>()),
         ("pickup", entity.contains::<Pickup>()),
@@ -192,6 +196,8 @@ fn entity_kind(entity: EntityRef) -> &'static str {
         ("derelict", entity.contains::<Derelict>()),
         ("explosion", entity.contains::<Explosion>()),
         ("warp-out", entity.contains::<WarpOut>()),
+        ("projectile", entity.contains::<Projectile>()),
+        ("projectile-hit", entity.contains::<ProjectileHit>()),
     ];
     kinds
         .into_iter()

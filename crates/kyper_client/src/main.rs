@@ -1,7 +1,5 @@
 use bevy::{camera::visibility::RenderLayers, prelude::*};
 use kyper_sim::prelude::*;
-use lightyear::prelude::server::ClientOf;
-use lightyear::prelude::{Connected, RemoteId};
 
 mod asteroid_mesh;
 mod audio;
@@ -33,7 +31,7 @@ mod smoke;
 mod thruster;
 mod ui;
 
-use roster::{InputDevice, Roster};
+use roster::{InputDevice, Roster, RosterSlot};
 
 fn main() {
     gamepad_mappings::install();
@@ -61,6 +59,7 @@ fn main() {
         .add_plugins(dualsense::plugin)
         .init_state::<GameState>()
         .init_resource::<LocalShips>()
+        .init_resource::<LocalPilots>()
         .add_plugins((
             gamepad_mappings::plugin,
             input::plugin,
@@ -91,10 +90,7 @@ fn main() {
         .add_systems(OnExit(GameState::Match), end_views)
         .add_systems(
             OnExit(MatchState::Running),
-            // Leaving early from the menu writes no results and goes straight to the lobby.
-            show_results
-                .run_if(in_state(GameState::Match))
-                .run_if(resource_exists::<MatchResults>),
+            leave_match.run_if(in_state(GameState::Match)),
         )
         .run();
 }
@@ -128,8 +124,11 @@ pub struct LocalShip;
 #[derive(Resource, Default)]
 pub struct LocalShips(pub Vec<Entity>);
 
-/// Where players start: local players first, in roster order, then those who joined from
-/// other machines (inside the asteroid field's clearance).
+/// The names of [`LocalShips`], which outlive the ships for the results.
+#[derive(Resource, Default)]
+pub struct LocalPilots(pub Vec<String>);
+
+/// Where players start, by roster slot (inside the asteroid field's clearance).
 const PLAYER_SPAWNS: [Vec2; roster::MAX_SHIPS] = [
     Vec2::new(-4.0, 0.0),
     Vec2::new(4.0, 0.0),
@@ -141,48 +140,66 @@ const PLAYER_SPAWNS: [Vec2; roster::MAX_SHIPS] = [
     Vec2::new(0.0, -8.0),
 ];
 
-/// Starts the match on a host: spawns each local player's ship, controller and view, and a
-/// ship for each player who joined. A joining game enters the host's match once its ship
-/// arrived (`net`); the first local player takes it.
+/// Starts the match on a host: spawns a ship for each player in the roster, with a
+/// controller and a view for the local ones. A joining game enters the host's match once its
+/// ship arrived (`net`); the first local player takes it.
 pub(crate) fn start_match(
     mut commands: Commands,
     config: Res<ShipConfig>,
     roster: Res<Roster>,
     session: Res<net::Session>,
     mut local_ships: ResMut<LocalShips>,
+    mut local_pilots: ResMut<LocalPilots>,
     session_camera: Single<Entity, With<camera::FollowCamera>>,
-    joined_players: Query<(Entity, &RemoteId), (With<ClientOf>, With<Connected>)>,
-    own_ships: Query<Entity, (With<Ship>, With<LocalShip>)>,
+    own_ships: Query<(Entity, &Name), (With<Ship>, With<LocalShip>)>,
+    mut settings: ResMut<MatchSettings>,
     mut next_match: ResMut<NextState<MatchState>>,
 ) {
     local_ships.0.clear();
+    local_pilots.0.clear();
     if let net::Session::Join { .. } = *session {
         let device = roster
             .local_devices()
             .next()
             .unwrap_or(InputDevice::KeyboardMouse);
-        if let Some(ship) = own_ships.iter().next() {
-            add_local_player(&mut commands, 0, device, ship, *session_camera);
+        if let Some((ship, name)) = own_ships.iter().next() {
+            add_local_player(&mut commands, 0, device, ship, Vec2::ZERO, *session_camera);
             local_ships.0.push(ship);
+            local_pilots.0.push(name.to_string());
         }
         return;
     }
+    settings.ai_count = roster.ai_count();
     next_match.set(MatchState::Running);
-    let mut spawns = PLAYER_SPAWNS.into_iter();
-    for (index, (device, spawn)) in roster.local_devices().zip(&mut spawns).enumerate() {
-        let ship = spawn_ship(&mut commands, &config, spawn);
-        commands
-            .entity(ship)
-            .insert((LocalShip, Name::new(format!("P{}", index + 1))));
-        add_local_player(&mut commands, index, device, ship, *session_camera);
-        local_ships.0.push(ship);
-    }
-    for (number, ((client, remote), spawn)) in joined_players.iter().zip(spawns).enumerate() {
-        let ship = spawn_ship(&mut commands, &config, spawn);
-        let name = Name::new(format!("P{}", roster.local_count() + number + 1));
-        commands
-            .entity(ship)
-            .insert((name, kyper_net::server::player_ship(client, remote.0)));
+    for (index, (slot, spawn)) in roster.slots().iter().zip(PLAYER_SPAWNS).enumerate() {
+        let name = roster::player_name(index);
+        match *slot {
+            RosterSlot::Local { device } => {
+                let ship = spawn_ship(&mut commands, &config, spawn);
+                commands
+                    .entity(ship)
+                    .insert((LocalShip, Name::new(name.clone())));
+                add_local_player(
+                    &mut commands,
+                    local_ships.0.len(),
+                    device,
+                    ship,
+                    spawn,
+                    *session_camera,
+                );
+                local_ships.0.push(ship);
+                local_pilots.0.push(name);
+            }
+            RosterSlot::Remote { client, peer } => {
+                let ship = spawn_ship(&mut commands, &config, spawn);
+                commands.entity(ship).insert((
+                    Name::new(name),
+                    kyper_net::server::player_ship(client, peer),
+                ));
+            }
+            // The sim spawns them (`MatchSettings::ai_count`).
+            RosterSlot::Ai => {}
+        }
     }
 }
 
@@ -193,13 +210,14 @@ fn add_local_player(
     index: usize,
     device: InputDevice,
     ship: Entity,
+    spawn: Vec2,
     session_camera: Entity,
 ) {
     let camera = match index {
         0 => session_camera,
         _ => commands
             .spawn((
-                camera::follow_camera(PLAYER_SPAWNS[index], index as isize),
+                camera::follow_camera(spawn, index as isize),
                 DespawnOnExit(GameState::Match),
             ))
             .id(),
@@ -222,6 +240,11 @@ fn end_views(mut commands: Commands, views: Query<Entity, With<camera::PlayerVie
     }
 }
 
-fn show_results(mut next_state: ResMut<NextState<GameState>>) {
-    next_state.set(GameState::Results);
+/// The match ended: on to its results, or straight back to the lobby if it was left early
+/// (from the menu, here or on the host), which writes none.
+fn leave_match(results: Option<Res<MatchResults>>, mut next_state: ResMut<NextState<GameState>>) {
+    next_state.set(match results {
+        Some(_) => GameState::Results,
+        None => GameState::Lobby,
+    });
 }

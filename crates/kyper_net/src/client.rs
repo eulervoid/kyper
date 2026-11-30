@@ -23,7 +23,7 @@ use lightyear::prelude::input::native::InputMarker;
 use lightyear::prelude::*;
 
 use crate::iroh::IrohClient;
-use crate::protocol::{HostMatch, PlayerId};
+use crate::protocol::{HostMatch, HostSettings, PlayerId};
 use crate::shared::{self, ClientTransport};
 use crate::shots;
 
@@ -41,8 +41,8 @@ impl Plugin for NetClientPlugin {
             tick_duration: shared::tick_duration(),
         })
         .add_plugins(shots::client_plugin)
-        .add_observer(start_host_match)
-        .add_observer(end_host_match)
+        .add_systems(Update, (follow_host_match, follow_host_settings))
+        .add_observer(leave_host_match)
         .add_observer(on_controlled)
         .add_observer(ship_blueprint)
         .add_observer(asteroid_blueprint)
@@ -106,38 +106,64 @@ pub fn connect(
     Ok(client)
 }
 
-/// The host started a match: play along until its end. (Clients have no `SimRng`.)
-fn start_host_match(
-    trigger: On<Add<HostMatch>>,
-    host_matches: Query<&HostMatch>,
+/// Follows the host's match: plays along while it runs, then keeps its results until the
+/// host is back in the lobby. (Clients have no `SimRng`.)
+fn follow_host_match(
+    sessions: Query<&HostMatch, Changed<HostMatch>>,
     role: Res<SimRole>,
     state: Res<State<MatchState>>,
     mut next_match: ResMut<NextState<MatchState>>,
     mut commands: Commands,
 ) {
-    let Ok(host_match) = host_matches.get(trigger.entity) else {
-        return;
-    };
     // On a host the entity is its own.
     if role.is_authoritative() {
         return;
     }
-    info!("the host started a match: {:?}", host_match.0);
-    commands.insert_resource(host_match.0);
-    commands.remove_resource::<MatchResults>();
-    if *state.get() != MatchState::Running {
-        next_match.set(MatchState::Running);
+    for host_match in &sessions {
+        info!("the host's match: {host_match:?}");
+        let match_state = match host_match {
+            HostMatch::Idle => {
+                commands.remove_resource::<MatchResults>();
+                MatchState::Idle
+            }
+            HostMatch::Running(running) => {
+                commands.insert_resource(*running);
+                commands.remove_resource::<MatchResults>();
+                MatchState::Running
+            }
+            HostMatch::Over(results) => {
+                commands.insert_resource(results.clone());
+                MatchState::Idle
+            }
+        };
+        if *state.get() != match_state {
+            next_match.set(match_state);
+        }
     }
 }
 
-/// The host's match ended.
-fn end_host_match(
+/// The lobby shows the host's settings.
+fn follow_host_settings(
+    sessions: Query<&HostSettings, Changed<HostSettings>>,
+    role: Res<SimRole>,
+    mut settings: ResMut<MatchSettings>,
+) {
+    if role.is_authoritative() {
+        return;
+    }
+    for session in &sessions {
+        settings.set_if_neq(session.0.clone());
+    }
+}
+
+/// The host is gone: its match ended.
+fn leave_host_match(
     _: On<Remove<HostMatch>>,
     role: Res<SimRole>,
     mut next_match: ResMut<NextState<MatchState>>,
 ) {
     if !role.is_authoritative() {
-        info!("the host's match ended");
+        info!("the host's session ended");
         next_match.set(MatchState::Idle);
     }
 }

@@ -1,6 +1,9 @@
 //! The lobby, the first screen: local players join by pressing a button on their device,
 //! AI fills the other slots, and the match settings are set before starting. Below, the
 //! game can host (and shows the invite code) or join another game by its code.
+//!
+//! A host's roster lists the players who joined too, each with a button to kick them. A game
+//! that joined shows the host's roster and settings, and can't change them.
 
 use std::time::Duration;
 
@@ -14,12 +17,13 @@ use bevy::{
     ui_widgets::{Activate, TextInput},
 };
 use kyper_net::iroh::Invite;
+use kyper_net::protocol::{HostRoster, HostRosterSlot};
 use kyper_sim::prelude::*;
 use lightyear::prelude::server::ClientOf;
-use lightyear::prelude::{Connected, Disconnected};
+use lightyear::prelude::{Connected, Disconnected, LocalId};
 
 use crate::button_labels::ButtonLabels;
-use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
+use crate::roster::{self, InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
 use crate::ui::{
     self, DIM, DefaultFocus, GAP, MenuItem, PAPER, Step, Stepper, TAN, TEXT, TITLE, UiFont,
 };
@@ -71,9 +75,9 @@ impl Setting {
         }
     }
 
-    fn value(self, roster: &Roster, settings: &MatchSettings) -> String {
+    fn value(self, ship_count: usize, settings: &MatchSettings) -> String {
         match self {
-            Setting::Ships => roster.ship_count().to_string(),
+            Setting::Ships => ship_count.to_string(),
             Setting::Duration => ui::clock(settings.duration.as_secs_f64()),
             Setting::DeathRule => match settings.death_rule {
                 DeathRule::Respawn => "RESPAWN".into(),
@@ -121,6 +125,10 @@ struct StepArrow(i32);
 
 #[derive(Component)]
 struct RosterList;
+
+/// Disconnects the player who joined through this link entity (on a host).
+#[derive(Component)]
+struct KickButton(Entity);
 
 #[derive(Component)]
 struct JoinHint;
@@ -436,12 +444,17 @@ fn step_from_arrow(
     }
 }
 
+/// Only the host (or a local game) sets up the match.
 fn step_setting(
     step: On<Step>,
     rows: Query<&Setting>,
+    session: Res<net::Session>,
     mut roster: ResMut<Roster>,
     mut settings: ResMut<MatchSettings>,
 ) {
+    if let net::Session::Join { .. } = *session {
+        return;
+    }
     if let Ok(setting) = rows.get(step.entity) {
         setting.step(step.by, &mut roster, &mut settings);
     }
@@ -451,13 +464,11 @@ fn start_match(
     _: On<Activate>,
     roster: Res<Roster>,
     session: Res<net::Session>,
-    mut settings: ResMut<MatchSettings>,
     mut next_state: ResMut<NextState<GameState>>,
 ) {
     if roster.local_count() == 0 || matches!(*session, net::Session::Join { .. }) {
         return;
     }
-    settings.ai_count = roster.ai_count();
     next_state.set(GameState::Match);
 }
 
@@ -515,46 +526,128 @@ fn join_and_leave(
     }
 }
 
+/// One line of the roster list.
+#[derive(Debug, Clone, PartialEq)]
+struct RosterRow {
+    name: String,
+    detail: &'static str,
+    color: Color,
+    /// The link of a player who joined, on the host: the row gets a button to kick them.
+    kick: Option<Entity>,
+}
+
+impl RosterRow {
+    fn player(index: usize, detail: &'static str, color: Color) -> Self {
+        Self {
+            name: roster::player_name(index),
+            detail,
+            color,
+            kick: None,
+        }
+    }
+
+    fn ai() -> Self {
+        Self {
+            name: "AI".into(),
+            detail: "AUTOPILOT",
+            color: DIM,
+            kick: None,
+        }
+    }
+}
+
+/// The local roster, or the host's once joined (with this game's own player highlighted).
 fn show_roster(
     mut commands: Commands,
     font: Res<UiFont>,
     roster: Res<Roster>,
+    session: Res<net::Session>,
+    host_rosters: Query<&HostRoster>,
+    local_ids: Query<&LocalId>,
     list: Single<Entity, With<RosterList>>,
+    mut shown: Local<Vec<RosterRow>>,
 ) {
-    if !roster.is_changed() {
+    let rows: Vec<RosterRow> = match *session {
+        net::Session::Local | net::Session::Host { .. } => roster
+            .slots()
+            .iter()
+            .enumerate()
+            .map(|(index, slot)| match *slot {
+                RosterSlot::Local { device } => {
+                    RosterRow::player(index, ui::device_name(device), TAN)
+                }
+                RosterSlot::Remote { client, .. } => RosterRow {
+                    kick: Some(client),
+                    ..RosterRow::player(index, "JOINED", PAPER)
+                },
+                RosterSlot::Ai => RosterRow::ai(),
+            })
+            .collect(),
+        net::Session::Join { client } => {
+            let own_peer = local_ids.get(client).ok().map(|id| id.0);
+            let own_device = roster
+                .local_devices()
+                .next()
+                .unwrap_or(InputDevice::KeyboardMouse);
+            host_rosters
+                .iter()
+                .flat_map(|host_roster| host_roster.0.iter().enumerate())
+                .map(|(index, slot)| match *slot {
+                    HostRosterSlot::Local => RosterRow::player(index, "HOST", PAPER),
+                    HostRosterSlot::Remote { peer } if Some(peer) == own_peer => {
+                        RosterRow::player(index, ui::device_name(own_device), TAN)
+                    }
+                    HostRosterSlot::Remote { .. } => RosterRow::player(index, "JOINED", PAPER),
+                    HostRosterSlot::Ai => RosterRow::ai(),
+                })
+                .collect()
+        }
+    };
+    if *shown == rows {
         return;
     }
     commands
         .entity(*list)
         .despawn_children()
         .with_children(|list| {
-            let mut player = 0;
-            for (index, slot) in roster.slots().iter().enumerate() {
-                let (name, detail, color) = match *slot {
-                    RosterSlot::Local { device } => {
-                        player += 1;
-                        (format!("P{player}"), ui::device_name(device), TAN)
-                    }
-                    RosterSlot::Ai => ("AI".to_string(), "AUTOPILOT", DIM),
-                };
+            for (index, row) in rows.iter().enumerate() {
                 list.spawn(Node {
                     column_gap: px(GAP * 2.0),
                     padding: UiRect::vertical(px(3)),
+                    align_items: AlignItems::Center,
                     ..default()
                 })
-                .with_children(|row| {
-                    row.spawn(font.text(format!("{:02}", index + 1), TEXT, DIM));
-                    row.spawn((
-                        font.text(name, TEXT, color),
+                .with_children(|line| {
+                    line.spawn(font.text(format!("{:02}", index + 1), TEXT, DIM));
+                    line.spawn((
+                        font.text(row.name.clone(), TEXT, row.color),
                         Node {
                             width: px(22),
                             ..default()
                         },
                     ));
-                    row.spawn(font.text(detail, TEXT, color));
+                    line.spawn(font.text(row.detail, TEXT, row.color));
+                    if let Some(client) = row.kick {
+                        line.spawn((KickButton(client), ui::menu_button(&font, "Kick")))
+                            // Smaller than the menu button's own node, at the end of the line.
+                            .insert(Node {
+                                margin: UiRect::left(auto()),
+                                padding: UiRect::horizontal(px(GAP / 2.0)),
+                                border: UiRect::all(px(1)),
+                                ..default()
+                            })
+                            .observe(kick);
+                    }
                 });
             }
         });
+    *shown = rows;
+}
+
+fn kick(activate: On<Activate>, buttons: Query<&KickButton>, mut commands: Commands) {
+    if let Ok(button) = buttons.get(activate.entity) {
+        kyper_net::server::kick(&mut commands, button.0);
+    }
 }
 
 /// Names the gamepad buttons by the letters of every connected gamepad, since any of
@@ -590,16 +683,35 @@ fn show_join_hint(
     }
 }
 
+/// The settings of the next match; a game that joined shows the host's, without the arrows.
 fn show_settings(
     roster: Res<Roster>,
     settings: Res<MatchSettings>,
+    session: Res<net::Session>,
+    host_rosters: Query<&HostRoster>,
     mut values: Query<(&SettingValue, &mut Text)>,
+    mut arrows: Query<&mut Visibility, With<StepArrow>>,
 ) {
+    let (ship_count, arrow_visibility) = match *session {
+        net::Session::Local | net::Session::Host { .. } => {
+            (roster.ship_count(), Visibility::Inherited)
+        }
+        net::Session::Join { .. } => (
+            host_rosters
+                .iter()
+                .map(|host_roster| host_roster.0.len())
+                .sum(),
+            Visibility::Hidden,
+        ),
+    };
     for (value, mut text) in &mut values {
-        let shown = value.0.value(&roster, &settings);
+        let shown = value.0.value(ship_count, &settings);
         if text.0 != shown {
             text.0 = shown;
         }
+    }
+    for mut visibility in &mut arrows {
+        visibility.set_if_neq(arrow_visibility);
     }
 }
 

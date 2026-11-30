@@ -25,10 +25,39 @@ use serde::{Deserialize, Serialize};
 #[derive(Component, Serialize, Deserialize, Clone, Debug, PartialEq, Reflect)]
 pub struct PlayerId(pub PeerId);
 
-/// The match the host is running, on an entity of its own for as long as it runs: clients
-/// start and end their match with it.
-#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
-pub struct HostMatch(pub RunningMatch);
+/// Where the host's match is, on the host's session entity (spawned by
+/// [`start_server`](crate::server::start_server) next to [`HostSettings`] and [`HostRoster`]).
+/// Players who joined follow it: into the match, to its results and back to the lobby.
+#[derive(Component, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub enum HostMatch {
+    /// In the lobby, before the first match or after the host left the results.
+    #[default]
+    Idle,
+    Running(RunningMatch),
+    /// The match ended and the host shows its results.
+    Over(MatchResults),
+}
+
+/// The settings of the host's next match. Only the host edits them.
+#[derive(Component, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct HostSettings(pub MatchSettings);
+
+/// The ships of the host's next match, in roster order: players in the order they joined,
+/// then AI. The host's app keeps it up to date.
+#[derive(Component, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct HostRoster(pub Vec<HostRosterSlot>);
+
+/// One ship in [`HostRoster`], as the host sees it.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostRosterSlot {
+    /// One of the host's own players.
+    Local,
+    /// A player who joined the host.
+    Remote {
+        peer: PeerId,
+    },
+    Ai,
+}
 
 pub struct ProtocolPlugin;
 
@@ -139,6 +168,8 @@ impl Plugin for ProtocolPlugin {
 
         app.component::<Name>().replicate();
         app.component::<HostMatch>().replicate();
+        app.component::<HostSettings>().replicate();
+        app.component::<HostRoster>().replicate();
         // Ships the server drives itself (local players on the host, AI) send no inputs:
         // clients predict them from their last replicated input. Ships of clients take
         // theirs from `ActionState<ShipInput>` every tick instead.

@@ -24,6 +24,7 @@
 - Write idiomatic, readable code, avoid overly clever tricks and unnecessary abstractions
 - Use clear and descriptive variable names, avoid single letters and overly short abbreviations
 - Before planning an implementation, check for published crates, don't reinvent the wheel
+- Code is formatted with `cargo fmt` (default config); run `cargo fmt --all` before committing
 
 ## Testing
 - Make an effort to keep tests performant

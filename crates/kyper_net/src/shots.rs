@@ -70,8 +70,9 @@ pub(crate) fn client_plugin(app: &mut App) {
 #[derive(Component, Debug, Clone, Copy)]
 enum HiddenShot {
     /// It hit something or expired on this tick. A rollback to before it lets the replay decide
-    /// again. The server's despawn, or lightyear's cleanup of an unmatched pre-spawned entity,
-    /// removes it for good.
+    /// again; so does any rollback if it is the server's copy, which the server still has
+    /// flying. The server's despawn, or lightyear's cleanup of an unmatched pre-spawned
+    /// entity, removes it for good.
     Ended { at: Tick },
     /// The server's copy, and a rollback rewound to before its fire tick: hidden until the
     /// replay fires it again.
@@ -173,8 +174,8 @@ fn keep_matched_shots(
 }
 
 /// On a rollback, after lightyear has lifted every `PredictionDisable`: the server's copies of
-/// shots fired during the replay wait for it to fire them again, and hidden shots that
-/// ended before the replay starts stay hidden.
+/// shots fired during the replay wait for it to fire them again, the server's copies of ended
+/// shots come back, and unmatched shots that ended before the replay starts stay hidden.
 fn rewind_shots(
     prediction: Res<PredictionManager>,
     shots: Query<(Entity, &Projectile, Has<Remote>, Option<&HiddenShot>), Allow<PredictionDisable>>,
@@ -190,7 +191,10 @@ fn rewind_shots(
             (true, true, _) => hide(&mut commands, entity, HiddenShot::AwaitingRefire),
             // Lightyear has despawned it; the replay fires it again.
             (false, true, _) => {}
-            (_, false, Some(HiddenShot::Ended { at })) if *at - start > 0 => {
+            // The server's copy is still here, so the server had it flying at `start`, even
+            // if it ended here before (a hit the server didn't see). The replay decides again.
+            (true, false, Some(HiddenShot::Ended { .. })) => unhide(&mut commands, entity),
+            (false, false, Some(HiddenShot::Ended { at })) if *at - start > 0 => {
                 unhide(&mut commands, entity)
             }
             (_, false, Some(&hidden)) => hide(&mut commands, entity, hidden),

@@ -149,9 +149,11 @@ pub fn client_app(app: &mut App, client: SpikeClient, latency_ms: u64, transport
     .init_resource::<ShotLog>()
     .add_systems(
         FixedUpdate,
-        fire_ghost_shot
-            .before(SimSet::Control)
-            .run_if(not(lightyear::prelude::is_in_rollback)),
+        (
+            (fire_ghost_shot.before(SimSet::Control), end_ghost_hit)
+                .run_if(not(lightyear::prelude::is_in_rollback)),
+            repeat_ghost_hits.before(end_ghost_hit),
+        ),
     )
     .add_systems(
         FixedPostUpdate,
@@ -275,6 +277,57 @@ fn fire_ghost_shot(
     }
 }
 
+/// Every 64 ticks (32 after a ghost shot) while the circling ship shoots, it ends one of its
+/// own shots that the server's copy has taken over, as if it hit something the server
+/// didn't see (`repeat_ghost_hits` repeats it in every replay). Measures whether the shot
+/// comes back once the server's state shows it flying on.
+fn end_ghost_hit(
+    spike: Res<SpikeClient>,
+    tick: Res<SimTick>,
+    mut last_hit: Local<u64>,
+    shots: Query<(Entity, &Projectile), (With<Remote>, With<PreSpawned>)>,
+    own_ships: Query<(), With<InputMarker<ShipInput>>>,
+    entity_map: Res<bevy_replicon::shared::server_entity_map::ServerEntityMap>,
+    mut log: ResMut<ShotLog>,
+    mut commands: Commands,
+) {
+    if spike.script != Script::Circle || (tick.0 + 32) / 64 == (*last_hit + 32) / 64 {
+        return;
+    }
+    let Some((entity, shot)) = shots
+        .iter()
+        .find(|(_, shot)| own_ships.contains(shot.shooter) && shot.fired_tick + 8 < tick.0)
+    else {
+        return;
+    };
+    let Some(shooter) = entity_map.to_server().get(&shot.shooter) else {
+        return;
+    };
+    log.ghost_hits
+        .insert((shooter.to_bits(), shot.fired_tick), tick.0);
+    commands.trigger(ShotEnded { entity });
+    *last_hit = tick.0;
+}
+
+/// A replay through the tick of a ghost hit ends the shot again, like a hit the client keeps
+/// predicting from its own state.
+fn repeat_ghost_hits(
+    tick: Res<SimTick>,
+    shots: Query<(Entity, &Projectile), (With<Remote>, With<PreSpawned>)>,
+    entity_map: Res<bevy_replicon::shared::server_entity_map::ServerEntityMap>,
+    log: Res<ShotLog>,
+    mut commands: Commands,
+) {
+    for (entity, shot) in &shots {
+        let Some(shooter) = entity_map.to_server().get(&shot.shooter) else {
+            continue;
+        };
+        if log.ghost_hits.get(&(shooter.to_bits(), shot.fired_tick)) == Some(&tick.0) {
+            commands.trigger(ShotEnded { entity });
+        }
+    }
+}
+
 /// What a client showed of one shot, sampled at the end of every tick outside rollbacks.
 #[derive(Clone, Copy)]
 struct ShotSeen {
@@ -300,6 +353,8 @@ struct ShotSeen {
 struct ShotLog {
     seen: HashMap<(u64, u64), ShotSeen>,
     spawns: HashMap<(u64, u64), u32>,
+    /// Shots ended by `end_ghost_hit`, and the tick it ended them on.
+    ghost_hits: HashMap<(u64, u64), u64>,
 }
 
 fn count_shot_spawns(
@@ -394,6 +449,9 @@ fn print_shots_on_exit(
             u8::from(seen.orphaned),
             log.spawns.get(&(shooter, fired)).copied().unwrap_or(0),
         );
+    }
+    for (&(shooter, fired), tick) in &log.ghost_hits {
+        println!("G{} {shooter} {fired} {tick}", spike.id);
     }
 }
 
@@ -819,6 +877,8 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
     let mut server_shots: HashMap<(u64, u64), Option<u64>> = HashMap::new();
     // Client tag -> what it showed of each shot.
     let mut client_shots: HashMap<String, Vec<ShotRecord>> = HashMap::new();
+    // Client tag -> the shots it ended by a ghost hit, and the tick it did.
+    let mut ghost_hits: HashMap<String, Vec<((u64, u64), u64)>> = HashMap::new();
     // Client tag ("C1") -> the peer ID its ship is logged under.
     let mut own_peer: HashMap<String, u64> = HashMap::new();
     // Client tag -> lightyear's RTT estimates (ms).
@@ -880,6 +940,15 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
         if f.first() == Some(&"FX") && f.len() == 4 {
             if let (Ok(shooter), Ok(fired), Ok(end)) = (f[1].parse(), f[2].parse(), f[3].parse()) {
                 server_shots.insert((shooter, fired), Some(end));
+            }
+            continue;
+        }
+        if f.first().is_some_and(|t| t.starts_with('G')) && f.len() == 4 {
+            if let (Ok(shooter), Ok(fired), Ok(tick)) = (f[1].parse(), f[2].parse(), f[3].parse()) {
+                ghost_hits
+                    .entry(format!("C{}", &f[0][1..]))
+                    .or_default()
+                    .push(((shooter, fired), tick));
             }
             continue;
         }
@@ -1169,8 +1238,38 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
         );
         if let Some(shots) = client_shots.get(&name) {
             report_shots(shots, &server_shots);
+            if let Some(hits) = ghost_hits.get(&name) {
+                report_ghost_hits(shots, hits, &server_shots);
+            }
         }
     }
+}
+
+/// Whether the shots a client ended by a ghost hit came back and flew on with the server.
+fn report_ghost_hits(
+    shots: &[ShotRecord],
+    hits: &[((u64, u64), u64)],
+    server_shots: &HashMap<(u64, u64), Option<u64>>,
+) {
+    let last_client_tick = shots.iter().map(|shot| shot.last).max().unwrap_or(0);
+    let shown = |key: &(u64, u64)| shots.iter().find(|shot| (shot.shooter, shot.fired) == *key);
+    let shown_again = hits
+        .iter()
+        .filter(|(key, tick)| shown(key).is_some_and(|shot| shot.last > *tick))
+        .count();
+    let ended_with_server = hits
+        .iter()
+        .filter(|(key, _)| match (shown(key), server_shots.get(key)) {
+            (Some(shot), Some(Some(end))) => {
+                *end < last_client_tick && shot.last.abs_diff(*end) <= 2
+            }
+            _ => false,
+        })
+        .count();
+    println!(
+        "    ghost hits (own shots ended here, not on the server) {}: shown again {shown_again}, ended with the server {ended_with_server}",
+        hits.len()
+    );
 }
 
 /// One `X` line: what a client showed of one shot.

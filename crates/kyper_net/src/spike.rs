@@ -21,7 +21,8 @@ use kyper_net::{ClientTransport, NetClientPlugin, NetServerPlugin, ServerTranspo
 use kyper_sim::geometry::polygon_area;
 use kyper_sim::prelude::*;
 use lightyear::prelude::client::input::InputSystems;
-use lightyear::prelude::input::native::{ActionState, InputMarker};
+use lightyear::prelude::input::native::{ActionState, InputMarker, NativeBuffer};
+use lightyear::prelude::server::input::InputSystems as ServerInputSystems;
 use lightyear::prelude::*;
 
 /// The transports `report` can run over.
@@ -53,9 +54,15 @@ pub fn server_app(app: &mut App, transport: ServerTransport) {
             FixedPostUpdate,
             log_state::<true>.after(PhysicsSystems::Last),
         )
+        .add_systems(
+            FixedPreUpdate,
+            log_input_margin.after(ServerInputSystems::UpdateActionState),
+        )
         .add_observer(log_death)
         .add_observer(log_server_shot)
         .add_observer(log_server_shot_end)
+        .add_observer(log_respawn)
+        .add_systems(Update, log_hitch::<true>)
         .add_observer(print_invite);
     if let ServerTransport::Iroh = transport {
         app.add_plugins(IrohDiagnosticsPlugin);
@@ -86,6 +93,7 @@ pub fn client_app(app: &mut App, client: SpikeClient, latency_ms: u64, transport
     .add_plugins(SpikeMatchPlugin)
     .insert_resource(client)
     .add_observer(print_own_peer)
+    .add_systems(Update, log_hitch::<false>)
     .add_systems(
         FixedPreUpdate,
         scripted_input.in_set(InputSystems::WriteClientInputs),
@@ -142,6 +150,21 @@ fn print_own_peer(
 ) {
     if let Ok(local) = clients.get(trigger.entity) {
         println!("I{} {}", spike.id, local.0.to_bits());
+    }
+}
+
+/// Every tick on the server: `N <tick> <player> <margin>`, how many ticks ahead of the
+/// simulated tick the newest input received from the ship's client is. Below 0, the server
+/// had no input for this tick and extrapolated the last one.
+fn log_input_margin(
+    timeline: Res<LocalTimeline>,
+    ships: Query<(&PlayerId, &NativeBuffer<ShipInput>)>,
+) {
+    let tick = timeline.tick();
+    for (player, buffer) in &ships {
+        if let Some(last) = buffer.last_remote_tick {
+            println!("N {} {} {}", tick.0, player.0.to_bits(), last - tick);
+        }
     }
 }
 
@@ -326,6 +349,33 @@ fn print_shots_on_exit(
     }
 }
 
+/// Frames longer than this are logged: a client that stalls sends its inputs late.
+const HITCH_MS: f32 = 50.0;
+
+/// `HS|H<id> <tick> <ms>` for every frame longer than `HITCH_MS`.
+fn log_hitch<const SERVER: bool>(
+    time: Res<Time<Real>>,
+    timeline: Res<LocalTimeline>,
+    spike: Option<Res<SpikeClient>>,
+) {
+    let ms = time.delta_secs() * 1000.0;
+    if ms > HITCH_MS {
+        let tag = if SERVER {
+            "S".to_string()
+        } else {
+            spike.map(|s| s.id).unwrap_or(0).to_string()
+        };
+        println!("H{tag} {} {ms:.0}", timeline.tick().0);
+    }
+}
+
+/// `Y <tick> <player>`: the server respawned a ship, at a spot clients can't predict.
+fn log_respawn(trigger: On<Remove<ShipInactive>>, tick: Res<SimTick>, ships: Query<&PlayerId>) {
+    if let Ok(player) = ships.get(trigger.entity) {
+        println!("Y {} {}", tick.0, player.0.to_bits());
+    }
+}
+
 /// Logs which paths iroh sessions take and how much they send.
 struct IrohDiagnosticsPlugin;
 
@@ -415,6 +465,10 @@ const SHOOT_TICKS: u64 = 640;
 /// How many ticks rock shapes may reach a client late. At +60 ms latency they arrive up to
 /// about 32 ticks late (two dozen report runs); this leaves room for more latency.
 const MAX_SHAPE_LAG: u64 = 64;
+/// How many ticks after a respawn the report skips that ship's samples: the server picks the
+/// spot, so a client shows the ship at its old place until the respawn reaches it (one-way
+/// latency plus how far its timeline runs ahead).
+const RESPAWN_SKIP: u64 = 32;
 
 #[derive(Default)]
 struct ScriptState {
@@ -677,6 +731,12 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
     let mut paths: Vec<(String, Vec<String>)> = Vec::new();
     for (name, handle) in handles {
         let output = handle.join().unwrap();
+        if let Ok(dir) = std::env::var("SPIKE_DUMP") {
+            let path = std::path::Path::new(&dir).join(format!("{name}.txt"));
+            if let Err(error) = std::fs::write(&path, output.join("\n")) {
+                eprintln!("could not write {}: {error}", path.display());
+            }
+        }
         paths.push((
             name,
             output
@@ -694,6 +754,12 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
     let mut client_state: HashMap<String, Vec<(Key, Vec2, Option<Vec2>)>> = HashMap::new();
     let mut rollbacks: HashMap<String, (u64, u64)> = HashMap::new();
     let mut deaths: Vec<String> = Vec::new();
+    // (tick, player) of each respawn on the server.
+    let mut respawns: Vec<(u64, u64)> = Vec::new();
+    // Player -> per server tick, how far ahead of it the newest input from its client was.
+    let mut input_margins: HashMap<u64, Vec<(u64, i32)>> = HashMap::new();
+    // Process tag ("S", "C1") -> frames that took longer than `HITCH_MS`, in ms.
+    let mut hitches: HashMap<String, Vec<f32>> = HashMap::new();
     // Last derelict count and sealed spots seen per world ("WS" = server).
     let mut derelicts: HashMap<String, (u64, u64)> = HashMap::new();
     // Rocks and their cuts per world and tick ("AS" = server).
@@ -804,6 +870,30 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
             }
             continue;
         }
+        if f.first() == Some(&"N") && f.len() == 4 {
+            let (Ok(tick), Ok(player), Ok(margin)) = (f[1].parse(), f[2].parse(), f[3].parse())
+            else {
+                continue;
+            };
+            input_margins
+                .entry(player)
+                .or_default()
+                .push((tick, margin));
+            continue;
+        }
+        if f.first().is_some_and(|t| t.starts_with('H')) && f.len() == 3 {
+            if let Some(ms) = num(2) {
+                hitches.entry(f[0][1..].to_string()).or_default().push(ms);
+            }
+            continue;
+        }
+        if f.first() == Some(&"Y") && f.len() == 3 {
+            let (Ok(tick), Ok(player)) = (f[1].parse(), f[2].parse()) else {
+                continue;
+            };
+            respawns.push((tick, player));
+            continue;
+        }
         if f.first() == Some(&"D") && f.len() == 3 {
             deaths.push(format!("player {} at tick {}", f[2], f[1]));
             continue;
@@ -862,6 +952,15 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
         }
     }
     println!("server samples: {}", server_state.len());
+    let hitch_line = |tag: &str| {
+        let frames = hitches.get(tag).map(Vec::as_slice).unwrap_or_default();
+        let longest = frames.iter().copied().fold(0.0, f32::max);
+        format!(
+            "frames over {HITCH_MS} ms: {} (longest {longest:.0} ms)",
+            frames.len()
+        )
+    };
+    println!("server {}", hitch_line("S"));
     let (count, sealed) = derelicts.get("WS").copied().unwrap_or_default();
     println!("derelicts (server): {count}, sealed spots {sealed}");
     println!(
@@ -872,6 +971,23 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
             deaths.join(", ")
         }
     );
+    let respawn_list: Vec<String> = respawns
+        .iter()
+        .map(|(tick, player)| format!("player {player} at tick {tick}"))
+        .collect();
+    println!(
+        "respawns (server): {}",
+        if respawn_list.is_empty() {
+            "none".to_string()
+        } else {
+            respawn_list.join(", ")
+        }
+    );
+    let just_respawned = |tick: u64, player: u64| {
+        respawns.iter().any(|&(respawn, respawned)| {
+            respawned == player && (respawn..respawn + RESPAWN_SKIP).contains(&tick)
+        })
+    };
     let transport_line = |world: &str| {
         transport_states
             .get(world)
@@ -888,10 +1004,15 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
         let samples = &client_state[&name];
         let mut stats: HashMap<&str, Vec<f32>> = HashMap::new();
         let mut worst: Vec<(f32, u64, &str)> = Vec::new();
+        let mut skipped = 0;
         for ((tick, player), pos, rock) in samples {
             let Some((spos, srock)) = server_state.get(&(*tick, *player)) else {
                 continue;
             };
+            if just_respawned(*tick, *player) {
+                skipped += 1;
+                continue;
+            }
             let kind = if *player == own {
                 "own ship"
             } else {
@@ -908,7 +1029,34 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
                 stats.entry(kind).or_default().push(r.distance(*sr));
             }
         }
-        println!("\n{name} ({} samples matched by tick):", samples.len());
+        println!(
+            "\n{name} ({} samples matched by tick, {skipped} skipped after respawns):",
+            samples.len()
+        );
+        // The server runs on after the clients quit; only count ticks the client played.
+        let last_tick = samples
+            .iter()
+            .map(|((tick, _), ..)| *tick)
+            .max()
+            .unwrap_or(0);
+        let mut sorted: Vec<i32> = input_margins
+            .get(&own)
+            .into_iter()
+            .flatten()
+            .filter(|(tick, _)| *tick <= last_tick)
+            .map(|(_, margin)| *margin)
+            .collect();
+        if !sorted.is_empty() {
+            sorted.sort();
+            let late = sorted.iter().filter(|margin| **margin < 0).count();
+            println!(
+                "  input margin on server  min {}   p5 {}   median {}   ticks without input {late} of {}",
+                sorted[0],
+                sorted[sorted.len() * 5 / 100],
+                sorted[sorted.len() / 2],
+                sorted.len()
+            );
+        }
         if let Some(rtts) = rtts.get(&name) {
             let mean = rtts.iter().sum::<f32>() / rtts.len() as f32;
             let max = rtts.iter().copied().fold(0.0, f32::max);
@@ -932,6 +1080,7 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
             println!("  worst: {kind} err {err:.2} m at tick {tick}");
         }
         let index = &name[1..];
+        println!("  {}", hitch_line(index));
         let r = rollbacks
             .get(&format!("R{index}"))
             .copied()

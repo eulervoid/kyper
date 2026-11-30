@@ -365,7 +365,7 @@ fn choose_targets(
                 target,
                 next_shot_tick: tick.0 + config.lock_ticks as u64,
             },
-            (None, SentryMode::Tracking { target, .. }) => match sight.lost_contact(target) {
+            (None, SentryMode::Tracking { target, .. }) => match sight.contact(target) {
                 Some(contact) => SentryMode::Searching {
                     point: contact.search_point(&light_config),
                     until_tick: tick.0 + config.search_ticks as u64,

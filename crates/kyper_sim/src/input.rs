@@ -30,6 +30,8 @@ pub struct ShipInput {
     pub beacon: bool,
     /// Press to use an item from the inventory.
     pub use_item: Option<ItemKind>,
+    /// Press to ping the radar.
+    pub ping: bool,
 }
 
 /// Which way crystals move between a ship's hold and the canister its beam holds.

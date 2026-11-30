@@ -242,7 +242,7 @@ fn choose_targets(
             }
             Grappler::Approaching { target } => {
                 if !sight.visible.contains(&target) {
-                    *grappler = match sight.lost_contact(target) {
+                    *grappler = match sight.contact(target) {
                         Some(contact) => Grappler::Searching {
                             point: contact.search_point(&light_config),
                             until_tick: tick.0 + config.search_ticks as u64,

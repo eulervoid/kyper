@@ -23,7 +23,7 @@
 //! buttons for them instead (in any run: the devices are then ignored too), through the
 //! normal input path, to check weapon visuals. Buttons: `fire`, `beam`, `reel_in`,
 //! `reel_out`, `brake`, `deploy`, `beacon`, `fill_canister`, `empty_canister`,
-//! `shield_charge`, `repair_kit`.
+//! `shield_charge`, `repair_kit`, `ping`.
 //!
 //! `KYPER_HOST=1` hosts from the lobby and prints `invite <code>`; with `KYPER_QUICKSTART`,
 //! the match starts once a player joined. `KYPER_JOIN=<code>` joins that host with the

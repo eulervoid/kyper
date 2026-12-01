@@ -106,10 +106,12 @@ pub enum ShieldImpact {
 struct ShownCharge(f32);
 
 /// The outline a shield's effects are drawn on, in the shielded entity's local space: the
-/// points `radius` out from a rectangle with half size `core`, at height `z`. Round a ship
-/// that is a circle; round a transport's long hull, a rounded box hugging it.
+/// points `radius` out from a rectangle with half size `core` round `centre`, at height
+/// `z`. Round a short ship that is a circle; round a long ship or a transport's long hull,
+/// a rounded box hugging it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ShieldOutline {
+    centre: Vec2,
     core: Vec2,
     radius: f32,
     z: f32,
@@ -129,26 +131,31 @@ enum Piece {
 }
 
 impl ShieldOutline {
-    /// Round a medium ship: the hull reaches out to 1.44 m at the nose. Above the hull and
-    /// turret.
+    /// Round a ship 1.8 m out from its centre. Above the hull and turret.
+    #[cfg(test)]
     pub(crate) const SHIP: Self = Self {
+        centre: Vec2::ZERO,
         core: Vec2::ZERO,
         radius: 1.8,
         z: 0.5,
     };
-    /// How far (m) a ship's shield stands off its nose.
-    const SHIP_MARGIN: f32 = 0.38;
+    /// How far (m) a ship's shield stands off its modules' sides, and off its bow and
+    /// stern.
+    const SHIP_SIDE_MARGIN: f32 = 0.6;
+    const SHIP_END_MARGIN: f32 = 0.4;
+    const SHIP_Z: f32 = 0.5;
 
-    /// Round a ship of another size: as wide as the medium one's, scaled, and stretched
-    /// along a longer hull.
-    pub(crate) fn ship(class: &ShipClassConfig) -> Self {
-        let radius = Self::SHIP.radius * class.hull_scale.x;
-        let reach =
-            (Self::SHIP.radius - Self::SHIP_MARGIN) * class.hull_scale.y + Self::SHIP_MARGIN;
+    /// Round a ship's modules: as wide as the widest, stretched along the spine.
+    pub(crate) fn ship(stats: &ShipStats) -> Self {
+        let bounds = stats.bounds();
+        let half = bounds.half_size();
+        let radius = half.x + Self::SHIP_SIDE_MARGIN;
+        let reach = half.y + Self::SHIP_END_MARGIN;
         Self {
+            centre: bounds.center(),
             core: Vec2::new(0.0, (reach - radius).max(0.0)),
             radius,
-            ..Self::SHIP
+            z: Self::SHIP_Z,
         }
     }
     /// Corner radius (m) of a transport's shield, and how far (m) it stands off the hull's
@@ -159,28 +166,25 @@ impl ShieldOutline {
     pub(crate) fn transport(config: &TransportConfig) -> Self {
         let extent = config.half_size + Vec2::splat(Self::TRANSPORT_MARGIN);
         Self {
+            centre: Vec2::ZERO,
             core: (extent - Vec2::splat(Self::TRANSPORT_CORNER)).max(Vec2::ZERO),
             radius: Self::TRANSPORT_CORNER,
             z: 1.2,
         }
     }
 
-    /// The outline of a ship's shield, by its class; without one, a transport's (the only
-    /// other shielded body).
-    pub(crate) fn of(
-        class: Option<&ShipClass>,
-        transports: &TransportConfig,
-        ships: &ShipConfig,
-    ) -> Self {
-        match class {
-            Some(&class) => Self::ship(ships.class(class)),
+    /// The outline of a ship's shield, by its modules; without them, a transport's (the
+    /// only other shielded body).
+    pub(crate) fn of(ship: Option<&ShipStats>, transports: &TransportConfig) -> Self {
+        match ship {
+            Some(stats) => Self::ship(stats),
             None => Self::transport(transports),
         }
     }
 
     /// Negative inside, positive outside: the distance (m) from the outline.
     fn signed_distance(&self, point: Vec2) -> f32 {
-        let beyond = point.abs() - self.core;
+        let beyond = (point - self.centre).abs() - self.core;
         beyond.max(Vec2::ZERO).length() + beyond.max_element().min(0.0) - self.radius
     }
 
@@ -191,7 +195,10 @@ impl ShieldOutline {
             return point;
         }
         // The outline is convex: going back along the shot, it is crossed exactly once.
-        let (mut inside, mut outside) = (0.0, 2.0 * (self.core.length() + self.radius));
+        let (mut inside, mut outside) = (
+            0.0,
+            2.0 * (self.centre.length() + self.core.length() + self.radius),
+        );
         for _ in 0..24 {
             let middle = (inside + outside) * 0.5;
             if self.signed_distance(point - direction * middle) < 0.0 {
@@ -206,7 +213,7 @@ impl ShieldOutline {
     fn pieces(&self) -> [Piece; 8] {
         let Vec2 { x, y } = self.core;
         let r = self.radius;
-        [
+        let pieces = [
             Piece::Side {
                 start: Vec2::new(x + r, -y),
                 end: Vec2::new(x + r, y),
@@ -239,7 +246,8 @@ impl ShieldOutline {
                 centre: Vec2::new(x, -y),
                 start_angle: 3.0 * FRAC_PI_2,
             },
-        ]
+        ];
+        pieces.map(|piece| piece.moved(self.centre))
     }
 
     fn perimeter(&self) -> f32 {
@@ -319,6 +327,22 @@ impl ShieldOutline {
 }
 
 impl Piece {
+    fn moved(self, offset: Vec2) -> Self {
+        match self {
+            Piece::Side { start, end } => Piece::Side {
+                start: start + offset,
+                end: end + offset,
+            },
+            Piece::Corner {
+                centre,
+                start_angle,
+            } => Piece::Corner {
+                centre: centre + offset,
+                start_angle,
+            },
+        }
+    }
+
     fn length(&self, radius: f32) -> f32 {
         match *self {
             Piece::Side { start, end } => start.distance(end),
@@ -478,9 +502,8 @@ fn detect_shield_impacts(
 fn show_shield_impacts(
     mut impacts: MessageReader<ShieldImpact>,
     strikes: Query<&ProjectileHit>,
-    shielded: Query<(&Transform, Option<&ShipClass>)>,
+    shielded: Query<(&Transform, Option<&ShipStats>)>,
     config: Res<TransportConfig>,
-    ship_config: Res<ShipConfig>,
     hit_assets: Res<HitAssets>,
     textures: Res<LightFieldTextures>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -489,10 +512,10 @@ fn show_shield_impacts(
 ) {
     for impact in impacts.read() {
         let (ShieldImpact::Hit { entity } | ShieldImpact::Break { entity }) = *impact;
-        let Ok((transform, class)) = shielded.get(entity) else {
+        let Ok((transform, ship)) = shielded.get(entity) else {
             continue;
         };
-        let outline = ShieldOutline::of(class, &config, &ship_config);
+        let outline = ShieldOutline::of(ship, &config);
         let ring = meshes.add(outline.ring_mesh());
         let seed = entity.to_bits() as u32;
         match *impact {
@@ -515,7 +538,7 @@ fn show_shield_impacts(
                 effect.spawn(&mut commands, entity, ring, outline);
             }
             ShieldImpact::Break { .. } => {
-                let burst = match class {
+                let burst = match ship {
                     Some(_) => SHIP_BURST,
                     None => TRANSPORT_BURST,
                 };
@@ -575,9 +598,8 @@ fn show_shield_impacts(
 #[allow(clippy::too_many_arguments)]
 fn show_shield_strikes(
     strikes: Query<(Entity, &ProjectileHit, &Position), Added<ProjectileHit>>,
-    shielded: Query<(&Position, &Transform, &Shield, Option<&ShipClass>)>,
+    shielded: Query<(&Position, &Transform, &Shield, Option<&ShipStats>)>,
     config: Res<TransportConfig>,
-    ship_config: Res<ShipConfig>,
     textures: Res<LightFieldTextures>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<GlowMaterial>>,
@@ -587,10 +609,10 @@ fn show_shield_strikes(
         if hit.surface != HitSurface::Shield {
             continue;
         }
-        let Ok((center, transform, shield, class)) = shielded.get(hit.target) else {
+        let Ok((center, transform, shield, ship)) = shielded.get(hit.target) else {
             continue;
         };
-        let outline = ShieldOutline::of(class, &config, &ship_config);
+        let outline = ShieldOutline::of(ship, &config);
         let struck = onto_shield(
             position.0,
             hit.direction,
@@ -622,15 +644,14 @@ fn show_shield_strikes(
 fn crackle_weak_shields(
     time: Res<Time>,
     frame: Res<FrameCount>,
-    shielded: Query<(Entity, &Shield, Option<&ShipClass>)>,
+    shielded: Query<(Entity, &Shield, Option<&ShipStats>)>,
     config: Res<TransportConfig>,
-    ship_config: Res<ShipConfig>,
     textures: Res<LightFieldTextures>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<GlowMaterial>>,
     mut commands: Commands,
 ) {
-    for (entity, shield, class) in &shielded {
+    for (entity, shield, ship) in &shielded {
         if shield.is_broken() || shield.fraction() >= CRACKLE_BELOW {
             continue;
         }
@@ -641,7 +662,7 @@ fn crackle_weak_shields(
         if random() >= rate * time.delta_secs() {
             continue;
         }
-        let outline = ShieldOutline::of(class, &config, &ship_config);
+        let outline = ShieldOutline::of(ship, &config);
         let look = CRACKLE_LOOK;
         let mesh = meshes.add(outline.band_mesh(
             random() * outline.perimeter(),

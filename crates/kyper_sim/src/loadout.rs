@@ -5,10 +5,12 @@
 //! A ship's loadout is at risk for one run. Extracting brings it out (with whatever else
 //! the ship carries) into the haul; being destroyed or stranded loses it. A ship that
 //! comes back in a respawn match flies the stock loadout: only extracted hauls go home.
+//! Its fitting stays: every module is stock for now, and stock modules are free (§11.2).
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::fitting::Fitting;
 use crate::health::Destroyed;
 use crate::item::{Inventory, ItemKind};
 use crate::match_loop::MatchSettings;
@@ -16,22 +18,27 @@ use crate::ship::Ship;
 use crate::weapon::{WeaponKind, Weapons};
 use crate::{SimSet, is_authoritative};
 
-/// What a ship takes into its run: its weapon and the items it carries. On a ship, the
-/// loadout of its current run, which it loses unless it extracts; the stock loadout (the
-/// cannon, no items) costs nothing to lose.
+/// What a ship takes into its run: its fitting, its weapon and the items it carries. On a
+/// ship, the loadout of its current run, which it loses unless it extracts; the stock
+/// loadout (a stock fitting, the cannon, no items) costs nothing to lose.
 #[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub struct Loadout {
+    /// What the ship is built from. A ship flies the [`Fitting`] component, which comes
+    /// from here.
+    #[serde(default)]
+    pub fitting: Fitting,
     /// For the one weapon slot.
     pub weapon: WeaponKind,
     /// Within the `ItemConfig` capacities.
     pub inventory: Inventory,
 }
 
-/// The stock loadout: the cannon, no items.
+/// The stock loadout: the medium stock fitting, the cannon, no items.
 impl Default for Loadout {
     fn default() -> Self {
         Self {
+            fitting: Fitting::default(),
             weapon: WeaponKind::Cannon,
             inventory: Inventory::default(),
         }
@@ -39,7 +46,16 @@ impl Default for Loadout {
 }
 
 impl Loadout {
-    /// What of it would be lost: everything but the stock cannon.
+    /// The stock loadout with `fitting`.
+    pub fn stock(fitting: Fitting) -> Self {
+        Self {
+            fitting,
+            ..default()
+        }
+    }
+
+    /// What of it would be lost: everything but the stock cannon (and the fitting, whose
+    /// modules are all stock).
     pub fn gear(&self) -> Gear {
         Gear {
             items: self.inventory.items().collect(),
@@ -92,12 +108,13 @@ impl Haul {
     ) {
         self.extracted.items.extend(inventory.take_all());
         self.extracted.weapons.extend(weapons.take_found());
-        *loadout = Loadout::default();
+        *loadout = Loadout::stock(loadout.fitting.clone());
     }
 
     /// The ship's run ended without extracting: its loadout is lost.
     pub(crate) fn lose(&mut self, loadout: &mut Loadout) {
-        self.lost.append(std::mem::take(loadout).gear());
+        let stock = Loadout::stock(loadout.fitting.clone());
+        self.lost.append(std::mem::replace(loadout, stock).gear());
     }
 }
 
@@ -119,18 +136,34 @@ pub(crate) fn plugin(app: &mut App) {
         );
 }
 
-/// New ships take in their loadout from [`MatchSettings::loadouts`], by name; ships not
-/// listed (AI) fly the stock loadout.
+/// New ships take in their loadout from [`MatchSettings::loadouts`], by name, and are
+/// built from its fitting; ships not listed (AI) fly the stock loadout, or the fitting
+/// they were spawned with.
 fn outfit_ships(
     settings: Res<MatchSettings>,
-    mut ships: Query<(&Name, &mut Loadout, &mut Inventory, &mut Weapons), Added<Ship>>,
+    mut ships: Query<
+        (
+            Entity,
+            &Name,
+            &Fitting,
+            &mut Loadout,
+            &mut Inventory,
+            &mut Weapons,
+        ),
+        Added<Ship>,
+    >,
+    mut commands: Commands,
 ) {
-    for (name, mut loadout, mut inventory, mut weapons) in &mut ships {
+    for (ship, name, fitting, mut loadout, mut inventory, mut weapons) in &mut ships {
         let Some(taken_in) = settings.loadouts.get(name.as_str()) else {
+            loadout.fitting = fitting.clone();
             continue;
         };
         *inventory = taken_in.inventory.clone();
         weapons.equip(taken_in.weapon);
+        if *fitting != taken_in.fitting {
+            commands.entity(ship).insert(taken_in.fitting.clone());
+        }
         *loadout = taken_in.clone();
     }
 }

@@ -19,7 +19,7 @@
 //! and the identity key there instead of the user's data directory.
 //!
 //! `KYPER_SHIP=light|medium|heavy` and `KYPER_STEERING=absolute|relative` preset the
-//! lobby's SHIP and STEERING (the local players' ship class and steering scheme).
+//! lobby's SHIP and STEERING (the local players' stock fitting and steering scheme).
 //!
 //! For screenshots that come out the same every run (to compare before and after a
 //! change): `KYPER_SEED=<n>` starts every match with that world seed, so the asteroid
@@ -85,6 +85,8 @@ pub fn plugin(app: &mut App) {
         EguiPlugin::default(),
         WorldInspectorPlugin::new().run_if(input_toggle_active(false, KeyCode::F1)),
         ResourceInspectorPlugin::<ShipConfig>::default()
+            .run_if(input_toggle_active(false, KeyCode::F2)),
+        ResourceInspectorPlugin::<ModuleConfig>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),
         ResourceInspectorPlugin::<CannonConfig>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),

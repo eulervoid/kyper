@@ -22,7 +22,7 @@ use kyper_net::protocol::{Readiness, ServerMatch, ServerRoster, ServerRosterSlot
 use kyper_sim::prelude::*;
 use lightyear::prelude::{Connected, LocalId};
 
-use crate::LocalShipClass;
+use crate::LocalFitting;
 use crate::button_labels::ButtonLabels;
 use crate::child_server::{self, ChildServer};
 use crate::input::SteeringScheme;
@@ -63,8 +63,8 @@ enum Setting {
     Duration,
     DeathRule,
     Seed,
-    /// The class of the local players' ships.
-    ShipClass,
+    /// The stock fitting the local players fly.
+    Ship,
     /// How the local players steer.
     Steering,
 }
@@ -73,7 +73,7 @@ enum Setting {
 struct SettingTargets<'a> {
     roster: &'a mut Roster,
     settings: &'a mut MatchSettings,
-    ship_class: &'a mut LocalShipClass,
+    fitting: &'a mut LocalFitting,
     steering: &'a mut SteeringScheme,
 }
 
@@ -84,7 +84,7 @@ impl Setting {
             Setting::Duration => "TIME",
             Setting::DeathRule => "DEATH",
             Setting::Seed => "SEED",
-            Setting::ShipClass => "SHIP",
+            Setting::Ship => "SHIP",
             Setting::Steering => "STEERING",
         }
     }
@@ -93,7 +93,7 @@ impl Setting {
         self,
         ship_count: usize,
         settings: &MatchSettings,
-        ship_class: LocalShipClass,
+        fitting: LocalFitting,
         steering: SteeringScheme,
     ) -> String {
         match self {
@@ -107,10 +107,10 @@ impl Setting {
                 None => "RANDOM".into(),
                 Some(seed) => seed.to_string(),
             },
-            Setting::ShipClass => match ship_class.0 {
-                ShipClass::Light => "LIGHT".into(),
-                ShipClass::Medium => "MEDIUM".into(),
-                ShipClass::Heavy => "HEAVY".into(),
+            Setting::Ship => match fitting.0 {
+                StockFitting::Light => "LIGHT".into(),
+                StockFitting::Medium => "MEDIUM".into(),
+                StockFitting::Heavy => "HEAVY".into(),
             },
             Setting::Steering => match steering {
                 SteeringScheme::Absolute => "TWIN-STICK".into(),
@@ -123,7 +123,7 @@ impl Setting {
         let SettingTargets {
             roster,
             settings,
-            ship_class,
+            fitting,
             steering,
         } = targets;
         match self {
@@ -146,14 +146,14 @@ impl Setting {
                 let next = settings.seed.unwrap_or(0).saturating_add_signed(by as i64);
                 settings.seed = (next > 0).then_some(next);
             }
-            Setting::ShipClass => {
-                let classes = ShipClass::ALL;
-                let index = classes
+            Setting::Ship => {
+                let fittings = StockFitting::ALL;
+                let index = fittings
                     .iter()
-                    .position(|&class| class == ship_class.0)
-                    .expect("every class is in ALL") as i32;
-                let next = (index + by).rem_euclid(classes.len() as i32);
-                ship_class.0 = classes[next as usize];
+                    .position(|&stock| stock == fitting.0)
+                    .expect("every stock fitting is in ALL") as i32;
+                let next = (index + by).rem_euclid(fittings.len() as i32);
+                fitting.0 = fittings[next as usize];
             }
             Setting::Steering => {
                 *steering = match *steering {
@@ -283,7 +283,7 @@ fn spawn_lobby_body(panel: &mut ChildSpawnerCommands, font: &UiFont) {
                     Setting::Duration,
                     Setting::DeathRule,
                     Setting::Seed,
-                    Setting::ShipClass,
+                    Setting::Ship,
                     Setting::Steering,
                 ] {
                     spawn_setting_row(column, font, setting);
@@ -490,7 +490,7 @@ fn step_setting(
     session: Res<net::Session>,
     mut roster: ResMut<Roster>,
     mut settings: ResMut<MatchSettings>,
-    mut ship_class: ResMut<LocalShipClass>,
+    mut fitting: ResMut<LocalFitting>,
     mut steering: ResMut<SteeringScheme>,
 ) {
     if let net::Session::Join { .. } = *session {
@@ -502,7 +502,7 @@ fn step_setting(
             SettingTargets {
                 roster: &mut roster,
                 settings: &mut settings,
-                ship_class: &mut ship_class,
+                fitting: &mut fitting,
                 steering: &mut steering,
             },
         );
@@ -752,7 +752,7 @@ fn show_settings(
     settings: Res<MatchSettings>,
     session: Res<net::Session>,
     server_rosters: Query<&ServerRoster>,
-    ship_class: Res<LocalShipClass>,
+    fitting: Res<LocalFitting>,
     steering: Res<SteeringScheme>,
     mut values: Query<(&SettingValue, &mut Text)>,
     mut arrows: Query<&mut Visibility, With<StepArrow>>,
@@ -768,7 +768,7 @@ fn show_settings(
         ),
     };
     for (value, mut text) in &mut values {
-        let shown = value.0.value(ship_count, &settings, *ship_class, *steering);
+        let shown = value.0.value(ship_count, &settings, *fitting, *steering);
         if text.0 != shown {
             text.0 = shown;
         }

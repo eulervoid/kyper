@@ -361,12 +361,12 @@ fn derelict_blueprint(
     trigger: On<Add<Derelict>>,
     derelicts: Query<&Derelict, Without<RigidBody>>,
     config: Res<SalvageConfig>,
-    ships: Res<ShipConfig>,
+    modules: Res<ModuleConfig>,
     mut commands: Commands,
 ) {
     if let Ok(derelict) = derelicts.get(trigger.entity) {
         commands
             .entity(trigger.entity)
-            .insert(derelict_physics(derelict.kind, &config, &ships));
+            .insert(derelict_physics(&derelict.kind, &config, &modules));
     }
 }

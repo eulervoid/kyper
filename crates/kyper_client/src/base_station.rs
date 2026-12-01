@@ -28,7 +28,7 @@ use lightyear::prelude::{LocalId, MessageReceiver, MessageSender};
 use crate::lobby::{own_seat, server_match_status};
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
 use crate::ui::{self, DIM, DefaultFocus, GAP, PAPER, Step, TAN, TEXT, TITLE, UiFont};
-use crate::{GameState, net};
+use crate::{GameState, LocalFitting, net};
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<LocalProfiles>()
@@ -621,6 +621,7 @@ fn launch(
     session: Res<net::Session>,
     roster: Res<Roster>,
     item_config: Res<ItemConfig>,
+    local_fitting: Res<LocalFitting>,
     mut profiles: ResMut<LocalProfiles>,
     mut settings: ResMut<MatchSettings>,
     mut next_state: ResMut<NextState<GameState>>,
@@ -638,7 +639,9 @@ fn launch(
     let mut taken = Vec::new();
     for ((index, local), ship) in profiles.0.iter_mut().enumerate().zip(local_ships) {
         let stash = &mut local.profile.stash;
-        let loadout = stash.fit(&local.profile.loadout, &item_config);
+        let mut loadout = stash.fit(&local.profile.loadout, &item_config);
+        // The lobby's SHIP setting picks the fitting until the base station fits modules.
+        loadout.fitting = local_fitting.0.fitting();
         stash
             .take(&loadout.gear())
             .expect("a fitted loadout is in the stash");

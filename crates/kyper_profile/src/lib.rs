@@ -82,7 +82,11 @@ impl Stash {
         } else {
             WeaponKind::Cannon
         };
-        Loadout { weapon, inventory }
+        Loadout {
+            fitting: loadout.fitting.clone(),
+            weapon,
+            inventory,
+        }
     }
 
     /// Whether the stash holds all of `gear`.
@@ -213,6 +217,7 @@ fn data_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kyper_sim::fitting::StockFitting;
 
     fn gear(items: &[ItemKind], weapons: &[WeaponKind]) -> Gear {
         Gear {
@@ -245,6 +250,7 @@ mod tests {
         let picked = Loadout {
             weapon: WeaponKind::GrenadeLauncher,
             inventory,
+            ..Loadout::default()
         };
         let mut stash = Stash::default();
         stash.put(&gear(&[ItemKind::RepairKit], &[]));
@@ -313,6 +319,7 @@ mod tests {
         let mut inventory = Inventory::default();
         inventory.add(ItemKind::RepairKit, &ItemConfig::default());
         profile.loadout = Loadout {
+            fitting: StockFitting::Heavy.fitting(),
             weapon: WeaponKind::ChargeCannon,
             inventory,
         };

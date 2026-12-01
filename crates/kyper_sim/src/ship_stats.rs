@@ -1,0 +1,430 @@
+//! How a ship built from a [`Fitting`] weighs, flies and holds (`docs/PLAN.md` §11.4):
+//! [`ShipStats`], laid out from the fitting with the module numbers in [`ModuleConfig`].
+//!
+//! The modules sit along the ship's `Y` axis (forward is `+Y`), with the core's centre at
+//! the ship's origin, where the turret turns. Each is a box (the bow tapers towards its
+//! nose); together they make the ship's collider, mass, centre of mass and angular
+//! inertia. Thrust comes from where the modules with nozzles sit: engines push forwards
+//! (and backwards, with their retros), the bow and stern carry manoeuvring jets that push
+//! sideways, and the core's gyros turn the ship. A long ship has more inertia for the
+//! same torque, so it turns slowly.
+
+use avian2d::prelude::*;
+use bevy::prelude::*;
+
+use crate::fitting::{Core, Engine, Fitting, Segment};
+use crate::geometry::convex_hull;
+
+/// A kind of module, as laid out on a ship.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Module {
+    Bow,
+    Core(Core),
+    Frame,
+    CargoPod,
+    Stern,
+    Engine(Engine),
+}
+
+/// The numbers of one kind of module.
+#[derive(Reflect, Debug, Clone, PartialEq)]
+pub struct ModuleSpec {
+    /// Width (`x`) and length (`y`) in metres.
+    pub size: Vec2,
+    /// kg.
+    pub mass: f32,
+    /// Thrust (N) of its engines forwards and of its retros backwards.
+    pub forward_thrust: f32,
+    pub reverse_thrust: f32,
+    /// Thrust (N) of its manoeuvring jets to either side.
+    pub lateral_thrust: f32,
+    /// Torque (N·m) of its gyros.
+    pub gyro_torque: f32,
+    /// Crystal units it holds.
+    pub hold: u32,
+}
+
+impl ModuleSpec {
+    /// A module with nothing but size and mass.
+    fn structure(size: Vec2, mass: f32) -> Self {
+        Self {
+            size,
+            mass,
+            forward_thrust: 0.0,
+            reverse_thrust: 0.0,
+            lateral_thrust: 0.0,
+            gyro_torque: 0.0,
+            hold: 0,
+        }
+    }
+}
+
+/// The numbers of every module kind. Editable live in the debug inspector; ships rebuild
+/// their stats when it changes.
+#[derive(Resource, Reflect, Debug, Clone, PartialEq)]
+#[reflect(Resource)]
+pub struct ModuleConfig {
+    pub bow: ModuleSpec,
+    /// The bow's nose is this share of its width.
+    pub bow_nose: f32,
+    pub basic_core: ModuleSpec,
+    pub frame: ModuleSpec,
+    pub cargo_pod: ModuleSpec,
+    pub stern: ModuleSpec,
+    pub small_engine: ModuleSpec,
+    pub large_engine: ModuleSpec,
+}
+
+impl Default for ModuleConfig {
+    /// Tuned so the medium stock fitting flies like the original ship: 2.4 kg, 60 N
+    /// forwards, 30 backwards, 24 sideways, a hold of 60.
+    fn default() -> Self {
+        Self {
+            bow: ModuleSpec {
+                reverse_thrust: 10.0,
+                lateral_thrust: 12.0,
+                ..ModuleSpec::structure(Vec2::new(1.0, 0.9), 0.4)
+            },
+            bow_nose: 0.4,
+            basic_core: ModuleSpec {
+                gyro_torque: 100.0,
+                hold: 30,
+                ..ModuleSpec::structure(Vec2::new(1.3, 1.0), 0.8)
+            },
+            frame: ModuleSpec::structure(Vec2::new(0.9, 0.8), 0.5),
+            cargo_pod: ModuleSpec {
+                hold: 30,
+                ..ModuleSpec::structure(Vec2::new(1.5, 0.8), 0.5)
+            },
+            stern: ModuleSpec {
+                lateral_thrust: 12.0,
+                ..ModuleSpec::structure(Vec2::new(1.1, 0.5), 0.4)
+            },
+            small_engine: ModuleSpec {
+                forward_thrust: 20.0,
+                reverse_thrust: 8.0,
+                ..ModuleSpec::structure(Vec2::new(0.35, 0.5), 0.15)
+            },
+            large_engine: ModuleSpec {
+                forward_thrust: 60.0,
+                reverse_thrust: 20.0,
+                ..ModuleSpec::structure(Vec2::new(0.6, 0.6), 0.3)
+            },
+        }
+    }
+}
+
+impl ModuleConfig {
+    pub fn spec(&self, module: Module) -> &ModuleSpec {
+        match module {
+            Module::Bow => &self.bow,
+            Module::Core(Core::Basic) => &self.basic_core,
+            Module::Frame => &self.frame,
+            Module::CargoPod => &self.cargo_pod,
+            Module::Stern => &self.stern,
+            Module::Engine(Engine::Small) => &self.small_engine,
+            Module::Engine(Engine::Large) => &self.large_engine,
+        }
+    }
+}
+
+/// A module where it sits on the ship.
+#[derive(Reflect, Debug, Clone, PartialEq)]
+pub struct PlacedModule {
+    pub module: Module,
+    /// Ship-local, forward is `+Y`.
+    pub centre: Vec2,
+    /// Width (`x`) and length (`y`).
+    pub size: Vec2,
+}
+
+impl PlacedModule {
+    /// Ship-local outline, convex, counter-clockwise.
+    pub fn outline(&self, config: &ModuleConfig) -> Vec<Vec2> {
+        let half = self.size / 2.0;
+        let front = match self.module {
+            Module::Bow => half.x * config.bow_nose,
+            Module::Core(_)
+            | Module::Frame
+            | Module::CargoPod
+            | Module::Stern
+            | Module::Engine(_) => half.x,
+        };
+        [
+            Vec2::new(front, half.y),
+            Vec2::new(-front, half.y),
+            Vec2::new(-half.x, -half.y),
+            Vec2::new(half.x, -half.y),
+        ]
+        .map(|corner| self.centre + corner)
+        .to_vec()
+    }
+}
+
+/// Thrust in one direction: the force (N), and the torque (N·m, counter-clockwise) it
+/// turns the ship with, from where the nozzles sit relative to the centre of mass.
+#[derive(Reflect, Debug, Default, Clone, Copy, PartialEq)]
+pub struct DirectionalThrust {
+    pub force: f32,
+    pub torque: f32,
+}
+
+/// How a ship built from a [`Fitting`] weighs, flies and holds. Derived on every side when
+/// the fitting arrives (`ship::build_ship`), so it isn't networked.
+#[derive(Component, Reflect, Debug, Clone, PartialEq)]
+#[reflect(Component)]
+pub struct ShipStats {
+    /// Bow first, then front to back; engines after the section they sit on.
+    pub modules: Vec<PlacedModule>,
+    /// kg, with an empty hold.
+    pub mass: f32,
+    /// Ship-local.
+    pub center_of_mass: Vec2,
+    /// kg·m², about the centre of mass, with an empty hold.
+    pub angular_inertia: f32,
+    /// Ship-local `+Y`, `-Y` and `+X` (pushing towards `-X` turns the other way).
+    pub forward: DirectionalThrust,
+    pub reverse: DirectionalThrust,
+    pub strafe: DirectionalThrust,
+    /// Most torque (N·m) the ship turns itself with: its gyros, and its manoeuvring jets
+    /// fore and aft of the centre of mass pushing opposite ways.
+    pub turn_torque: f32,
+    /// Crystal units.
+    pub hold_capacity: u32,
+}
+
+impl ShipStats {
+    pub fn new(fitting: &Fitting, config: &ModuleConfig) -> Self {
+        let modules = lay_out(fitting, config);
+        let specs: Vec<&ModuleSpec> = modules
+            .iter()
+            .map(|placed| config.spec(placed.module))
+            .collect();
+        let mass: f32 = specs.iter().map(|spec| spec.mass).sum();
+        let center_of_mass = modules
+            .iter()
+            .zip(&specs)
+            .map(|(placed, spec)| placed.centre * spec.mass)
+            .sum::<Vec2>()
+            / mass;
+        let mut stats = Self {
+            modules: Vec::new(),
+            mass,
+            center_of_mass,
+            angular_inertia: 0.0,
+            forward: DirectionalThrust::default(),
+            reverse: DirectionalThrust::default(),
+            strafe: DirectionalThrust::default(),
+            turn_torque: 0.0,
+            hold_capacity: 0,
+        };
+        for (placed, spec) in modules.iter().zip(&specs) {
+            // From the centre of mass to where the module's nozzles push.
+            let lever = placed.centre - center_of_mass;
+            stats.angular_inertia +=
+                spec.mass * (placed.size.length_squared() / 12.0 + lever.length_squared());
+            stats.forward.force += spec.forward_thrust;
+            stats.forward.torque += lever.perp_dot(Vec2::Y * spec.forward_thrust);
+            stats.reverse.force += spec.reverse_thrust;
+            stats.reverse.torque += lever.perp_dot(Vec2::NEG_Y * spec.reverse_thrust);
+            stats.strafe.force += spec.lateral_thrust;
+            stats.strafe.torque += lever.perp_dot(Vec2::X * spec.lateral_thrust);
+            stats.turn_torque += spec.gyro_torque + spec.lateral_thrust * lever.y.abs();
+            stats.hold_capacity += spec.hold;
+        }
+        stats.modules = modules;
+        stats
+    }
+
+    /// One box (or wedge) per module.
+    pub fn collider(&self, config: &ModuleConfig) -> Collider {
+        Collider::compound(
+            self.modules
+                .iter()
+                .map(|placed| {
+                    let outline = placed.outline(config);
+                    let shape = Collider::convex_hull(&outline)
+                        .expect("a module outline is a valid polygon");
+                    (Position::default(), Rotation::default(), shape)
+                })
+                .collect(),
+        )
+    }
+
+    /// The convex hull round all modules, counter-clockwise.
+    pub fn outline(&self, config: &ModuleConfig) -> Vec<Vec2> {
+        let corners: Vec<Vec2> = self
+            .modules
+            .iter()
+            .flat_map(|placed| placed.outline(config))
+            .collect();
+        convex_hull(&corners)
+    }
+
+    /// The smallest ship-local rectangle round all modules, as its min and max corners.
+    pub fn bounds(&self) -> Rect {
+        self.modules
+            .iter()
+            .map(|placed| Rect::from_center_size(placed.centre, placed.size))
+            .reduce(|bounds, rect| bounds.union(rect))
+            .unwrap_or_default()
+    }
+}
+
+/// Where each module of `fitting` sits: the spine along `Y` with the core's centre at the
+/// origin, flank engines beside their frames, the stern's engine behind it.
+fn lay_out(fitting: &Fitting, config: &ModuleConfig) -> Vec<PlacedModule> {
+    let spine = fitting.spine();
+    let mut modules = Vec::new();
+    let mut place = |module: Module, centre: Vec2| {
+        let size = config.spec(module).size;
+        modules.push(PlacedModule {
+            module,
+            centre,
+            size,
+        });
+    };
+    let core = Module::Core(spine.core);
+    let core_length = config.spec(core).size.y;
+
+    // Forwards from the core: the fore segments in reverse, then the bow.
+    let mut front = core_length / 2.0;
+    let mut fore = Vec::new();
+    for segment in spine.fore.iter().rev() {
+        let length = config.spec(segment_module(segment)).size.y;
+        fore.push((segment, front + length / 2.0));
+        front += length;
+    }
+    place(Module::Bow, Vec2::new(0.0, front + config.bow.size.y / 2.0));
+    for &(segment, y) in fore.iter().rev() {
+        place_segment(&mut place, config, segment, y);
+    }
+    place(core, Vec2::ZERO);
+
+    // Backwards from the core: the aft segments, then the stern and its engine.
+    let mut back = -core_length / 2.0;
+    for segment in &spine.aft {
+        let length = config.spec(segment_module(segment)).size.y;
+        place_segment(&mut place, config, segment, back - length / 2.0);
+        back -= length;
+    }
+    let stern_y = back - config.stern.size.y / 2.0;
+    place(Module::Stern, Vec2::new(0.0, stern_y));
+    back -= config.stern.size.y;
+    if let Some(engine) = spine.stern.engine {
+        let length = config.spec(Module::Engine(engine)).size.y;
+        place(Module::Engine(engine), Vec2::new(0.0, back - length / 2.0));
+    }
+    modules
+}
+
+fn segment_module(segment: &Segment) -> Module {
+    match segment {
+        Segment::Frame { .. } => Module::Frame,
+        Segment::CargoPod => Module::CargoPod,
+    }
+}
+
+/// A segment centred at `y`, with the engines on its flanks.
+fn place_segment(
+    place: &mut impl FnMut(Module, Vec2),
+    config: &ModuleConfig,
+    segment: &Segment,
+    y: f32,
+) {
+    let module = segment_module(segment);
+    place(module, Vec2::new(0.0, y));
+    if let Segment::Frame { left, right } = *segment {
+        let flank = config.spec(module).size.x / 2.0;
+        for (engine, side) in [(left, -1.0), (right, 1.0)] {
+            if let Some(engine) = engine {
+                let width = config.spec(Module::Engine(engine)).size.x;
+                place(
+                    Module::Engine(engine),
+                    Vec2::new(side * (flank + width / 2.0), y),
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fitting::{Spine, Stern, StockFitting};
+
+    fn stats(stock: StockFitting) -> ShipStats {
+        ShipStats::new(&stock.fitting(), &ModuleConfig::default())
+    }
+
+    #[test]
+    fn the_medium_stock_fitting_flies_like_the_original_ship() {
+        let medium = stats(StockFitting::Medium);
+        assert!((medium.mass - 2.4).abs() < 1e-4, "{}", medium.mass);
+        assert_eq!(medium.forward.force, 60.0);
+        assert_eq!(medium.reverse.force, 30.0);
+        assert_eq!(medium.strafe.force, 24.0);
+        assert_eq!(medium.hold_capacity, 60);
+        // Symmetric: thrusting forwards or backwards doesn't turn it.
+        assert!(medium.forward.torque.abs() < 1e-4);
+        assert!(medium.reverse.torque.abs() < 1e-4);
+    }
+
+    #[test]
+    fn modules_join_end_to_end() {
+        let heavy = stats(StockFitting::Heavy);
+        let spine: Vec<&PlacedModule> = heavy
+            .modules
+            .iter()
+            .filter(|placed| placed.centre.x == 0.0)
+            .collect();
+        for pair in spine.windows(2) {
+            let gap = (pair[0].centre.y - pair[0].size.y / 2.0)
+                - (pair[1].centre.y + pair[1].size.y / 2.0);
+            assert!(gap.abs() < 1e-4, "{:?} and {:?}", pair[0], pair[1]);
+        }
+        let core = heavy
+            .modules
+            .iter()
+            .find(|placed| matches!(placed.module, Module::Core(_)))
+            .unwrap();
+        assert_eq!(core.centre, Vec2::ZERO);
+        let length = heavy.bounds().height();
+        let medium_length = stats(StockFitting::Medium).bounds().height();
+        assert!(length > 1.5 * medium_length, "{length} vs {medium_length}");
+    }
+
+    #[test]
+    fn longer_ships_have_more_inertia_for_their_turning_torque() {
+        let [light, medium, heavy] = StockFitting::ALL.map(stats);
+        let turn = |stats: &ShipStats| stats.turn_torque / stats.angular_inertia;
+        assert!(
+            turn(&light) > turn(&medium) && turn(&medium) > 3.0 * turn(&heavy),
+            "{} {} {}",
+            turn(&light),
+            turn(&medium),
+            turn(&heavy)
+        );
+    }
+
+    #[test]
+    fn an_engine_on_one_flank_turns_the_ship() {
+        let spine = Spine {
+            fore: vec![Segment::Frame {
+                left: None,
+                right: Some(Engine::Small),
+            }],
+            core: Core::Basic,
+            aft: vec![],
+            stern: Stern {
+                engine: Some(Engine::Large),
+            },
+        };
+        let stats = ShipStats::new(&Fitting::new(spine).unwrap(), &ModuleConfig::default());
+        assert_eq!(stats.forward.force, 80.0);
+        // Pushing forwards on the right flank turns the nose left (counter-clockwise)...
+        assert!(stats.forward.torque > 1.0, "{}", stats.forward.torque);
+        // ...and the centre of mass moves towards it.
+        assert!(stats.center_of_mass.x > 0.0);
+    }
+}

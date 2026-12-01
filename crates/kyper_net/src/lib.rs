@@ -3,6 +3,7 @@
 //!
 //! The `kyper_net` binary is the milestone 5 netcode spike on top of this library.
 
+pub mod account;
 pub mod client;
 pub mod drift;
 pub mod interest;

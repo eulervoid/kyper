@@ -1,0 +1,102 @@
+//! `kyper_server`: the dedicated headless server. Prints `invite <code>` once players can
+//! reach it; the code stays the same as long as its key file does (`--key`).
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use bevy::{app::ScheduleRunnerPlugin, log::LogPlugin, prelude::*, state::app::StatesPlugin};
+use clap::{Parser, ValueEnum};
+use kyper_net::ServerTransport;
+use kyper_net::iroh::{Invite, IrohNetwork, IrohTransportPlugin};
+use kyper_server::ServerPlugin;
+use kyper_sim::prelude::*;
+
+#[derive(Parser, Debug)]
+#[command(about = "The dedicated Kyper server: players join by its invite code.")]
+struct Args {
+    /// The file with the server's key, which its invite code comes from. Created if missing.
+    /// [default: `kyper/server.key` in the user's data directory]
+    #[arg(long)]
+    key: Option<PathBuf>,
+    /// Match length in seconds.
+    #[arg(long, default_value_t = 300)]
+    secs: u64,
+    /// What happens to a destroyed or extracted ship.
+    #[arg(long, value_enum, default_value_t = Death::Respawn)]
+    death: Death,
+    /// World seed. A new random one for every match without it.
+    #[arg(long)]
+    seed: Option<u64>,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug)]
+enum Death {
+    /// Back into the arena after a while.
+    Respawn,
+    /// Out until the next match.
+    Permadeath,
+}
+
+impl From<Death> for DeathRule {
+    fn from(death: Death) -> Self {
+        match death {
+            Death::Respawn => DeathRule::Respawn,
+            Death::Permadeath => DeathRule::Permadeath,
+        }
+    }
+}
+
+fn main() {
+    let args = Args::parse();
+    let Some(key_path) = args.key.clone().or_else(kyper_server::key::default_path) else {
+        eprintln!("no data directory for the server's key; give one with --key <path>");
+        std::process::exit(1);
+    };
+    let secret_key = match kyper_net::iroh::load_or_create_secret_key(&key_path) {
+        Ok(key) => key,
+        Err(error) => {
+            eprintln!("the server's key ({}): {error}", key_path.display());
+            std::process::exit(1);
+        }
+    };
+    let settings = MatchSettings {
+        duration: Duration::from_secs(args.secs),
+        death_rule: args.death.into(),
+        seed: args.seed,
+        ..default()
+    };
+
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(
+            1.0 / 240.0,
+        ))),
+        TransformPlugin,
+        StatesPlugin,
+        LogPlugin::default(),
+    ))
+    .add_plugins(ServerPlugin)
+    // After the lightyear plugins, which add the link plugins it builds on.
+    .add_plugins(IrohTransportPlugin {
+        network: IrohNetwork::Internet,
+    })
+    .insert_resource(settings)
+    .add_systems(Startup, move |mut commands: Commands| {
+        kyper_net::server::start_server(
+            &mut commands,
+            ServerTransport::Iroh {
+                secret_key: secret_key.clone(),
+            },
+        );
+    })
+    .add_observer(print_invite)
+    .run();
+}
+
+/// `invite <code>` on stdout, for players and for scripts that start a client to join
+/// (`KYPER_JOIN`).
+fn print_invite(trigger: On<Add<Invite>>, invites: Query<&Invite>) {
+    if let Ok(invite) = invites.get(trigger.entity) {
+        println!("invite {}", invite.0);
+    }
+}

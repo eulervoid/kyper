@@ -109,7 +109,12 @@ pub fn joined(session: Res<Session>) -> bool {
 
 /// Starts hosting: the server gets its invite code once peers can reach it.
 pub fn host(commands: &mut Commands) {
-    let server = kyper_net::server::start_server(commands, ServerTransport::Iroh);
+    let server = kyper_net::server::start_server(
+        commands,
+        ServerTransport::Iroh {
+            secret_key: SecretKey::generate(),
+        },
+    );
     commands.insert_resource(Session::Host { server });
 }
 

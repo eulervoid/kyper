@@ -84,8 +84,8 @@ pub fn start_server(commands: &mut Commands, transport: ServerTransport) -> Enti
                 ))
                 .id()
         }
-        ServerTransport::Iroh => commands
-            .spawn((Name::new("Server"), RawServer, IrohHost))
+        ServerTransport::Iroh { secret_key } => commands
+            .spawn((Name::new("Server"), RawServer, IrohHost { secret_key }))
             .id(),
     };
     commands.trigger(Start { entity: server });

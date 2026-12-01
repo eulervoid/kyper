@@ -25,7 +25,7 @@ use lightyear::prelude::{Connected, LocalId};
 use crate::LocalShipClass;
 use crate::button_labels::ButtonLabels;
 use crate::input::SteeringScheme;
-use crate::roster::{self, InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
+use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
 use crate::ui::{self, DIM, DefaultFocus, GAP, PAPER, Step, StepArrow, TAN, TEXT, TITLE, UiFont};
 use crate::{GameState, net};
 
@@ -571,7 +571,7 @@ struct RosterRow {
 impl RosterRow {
     fn player(index: usize, detail: &'static str, color: Color) -> Self {
         Self {
-            name: roster::player_name(index),
+            name: player_name(index),
             detail,
             color,
             kick: None,

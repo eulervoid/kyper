@@ -153,18 +153,6 @@ impl LocalShipClass {
     }
 }
 
-/// Where players start, by roster slot (inside the asteroid field's clearance).
-const PLAYER_SPAWNS: [Vec2; roster::MAX_SHIPS] = [
-    Vec2::new(-4.0, 0.0),
-    Vec2::new(4.0, 0.0),
-    Vec2::new(0.0, 4.0),
-    Vec2::new(0.0, -4.0),
-    Vec2::new(-8.0, 0.0),
-    Vec2::new(8.0, 0.0),
-    Vec2::new(0.0, 8.0),
-    Vec2::new(0.0, -8.0),
-];
-
 /// Starts the match on a host: spawns a ship for each player in the roster, with a
 /// controller and a view for the local ones. A joining game enters the host's match once its
 /// ship arrived (`net`); the first local player takes it.
@@ -198,7 +186,7 @@ pub(crate) fn start_match(
     settings.ai_count = roster.ai_count();
     next_match.set(MatchState::Running);
     for (index, (slot, spawn)) in roster.slots().iter().zip(PLAYER_SPAWNS).enumerate() {
-        let name = roster::player_name(index);
+        let name = player_name(index);
         match *slot {
             RosterSlot::Local { device } => {
                 let ship = spawn_ship(&mut commands, &config, spawn);

@@ -66,7 +66,8 @@ pub mod prelude {
     };
     pub use crate::loadout::{Gear, Haul, Loadout};
     pub use crate::match_loop::{
-        DeathRule, MatchResults, MatchSettings, MatchState, RunningMatch, ShipFate, ShipResult,
+        DeathRule, MAX_SHIPS, MatchResults, MatchSettings, MatchState, PLAYER_SPAWNS, RunningMatch,
+        ShipFate, ShipResult, player_name,
     };
     pub use crate::mine::{Mine, MineConfig};
     pub use crate::noise::{Noise, NoiseKind, Noises};

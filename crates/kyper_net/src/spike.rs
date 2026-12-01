@@ -54,6 +54,7 @@ pub fn ensure_port_free(port: u16) {
 
 /// The spike's server: the library's, plus state logging.
 pub fn server_app(app: &mut App, transport: ServerTransport) {
+    let iroh = matches!(transport, ServerTransport::Iroh { .. });
     app.add_plugins((
         NetServerPlugin,
         NetSharedPlugin {
@@ -62,7 +63,7 @@ pub fn server_app(app: &mut App, transport: ServerTransport) {
     ))
     .add_plugins(SpikeMatchPlugin)
     .add_systems(Startup, move |mut commands: Commands| {
-        start_server(&mut commands, transport);
+        start_server(&mut commands, transport.clone());
     })
     .add_systems(
         FixedPostUpdate,
@@ -92,7 +93,7 @@ pub fn server_app(app: &mut App, transport: ServerTransport) {
     .add_observer(log_respawn)
     .add_systems(Update, log_hitch::<true>)
     .add_observer(print_invite);
-    if let ServerTransport::Iroh = transport {
+    if iroh {
         app.add_plugins((
             IrohTransportPlugin {
                 network: IrohNetwork::Internet,

@@ -15,7 +15,7 @@ use lightyear_replication::control::ControlledByRemote;
 
 use crate::iroh::IrohHost;
 use crate::protocol::{HostMatch, HostRoster, HostSettings, PlayerId};
-use crate::shared::{self, ServerTransport};
+use crate::shared::{self, HostUnlinkReason, ServerTransport};
 use crate::shots;
 use crate::{drift, interest};
 
@@ -168,7 +168,27 @@ fn hand_ships_to_ai(
 pub fn kick(commands: &mut Commands, client: Entity) {
     commands.trigger(Unlink {
         entity: client,
-        reason: UnlinkReason::UserRequested(Some("kicked by the host".into())),
+        reason: HostUnlinkReason::Kicked.unlink_reason(),
+    });
+}
+
+/// Ends hosting: disconnects every player and removes the session entity. The server entity
+/// stays, stopped, for the app to despawn.
+///
+/// `Unlink`, not `Stop`: `Stop` errors on an iroh host (see [`IrohHost`]).
+pub fn stop_server(commands: &mut Commands, server: Entity) {
+    commands.trigger(Unlink {
+        entity: server,
+        reason: HostUnlinkReason::HostLeft.unlink_reason(),
+    });
+    commands.queue(|world: &mut World| {
+        let sessions: Vec<Entity> = world
+            .query_filtered::<Entity, With<HostMatch>>()
+            .iter(world)
+            .collect();
+        for session in sessions {
+            world.despawn(session);
+        }
     });
 }
 

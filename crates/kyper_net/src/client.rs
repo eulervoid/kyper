@@ -23,7 +23,7 @@ use lightyear::prelude::*;
 
 use crate::iroh::IrohClient;
 use crate::protocol::{HostMatch, HostSettings, PlayerId};
-use crate::shared::{self, ClientTransport};
+use crate::shared::{self, ClientTransport, HostUnlinkReason};
 use crate::shots;
 
 /// Lets the app join a server: lightyear's `ClientPlugins` and the physics replicated bodies
@@ -103,6 +103,50 @@ pub fn connect(
     .id();
     commands.trigger(Connect { entity: client });
     Ok(client)
+}
+
+/// Leaves the host: closes the link, which despawns everything the host replicated. The
+/// client entity stays, disconnected, for the app to despawn ([`remove_client`]).
+pub fn disconnect(commands: &mut Commands, client: Entity) {
+    commands.trigger(Unlink {
+        entity: client,
+        reason: UnlinkReason::UserRequested(None),
+    });
+}
+
+/// How a connected client's link to the host ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostLinkEnd {
+    Kicked,
+    /// The host closed the connection: it stopped hosting or quit.
+    HostLeft,
+    /// The host stopped answering (crashed, or the network failed) or the link broke.
+    Lost,
+}
+
+impl HostLinkEnd {
+    pub fn of(reason: &DisconnectedReason) -> Self {
+        match reason {
+            DisconnectedReason::LinkFailed(UnlinkReason::ByPeer(text))
+            | DisconnectedReason::ByPeer(Some(text))
+                if text == HostUnlinkReason::Kicked.text() =>
+            {
+                Self::Kicked
+            }
+            DisconnectedReason::LinkFailed(UnlinkReason::ByPeer(_))
+            | DisconnectedReason::ByPeer(_) => Self::HostLeft,
+            DisconnectedReason::Unknown
+            | DisconnectedReason::LinkFailed(_)
+            | DisconnectedReason::UserRequested(_)
+            | DisconnectedReason::TransportError(_) => Self::Lost,
+        }
+    }
+}
+
+/// Removes a disconnected client and what [`connect`] set up for it.
+pub fn remove_client(commands: &mut Commands, client: Entity) {
+    commands.entity(client).try_despawn();
+    commands.remove_resource::<PredictionManager>();
 }
 
 /// Follows the host's match: plays along while it runs, then keeps its results until the

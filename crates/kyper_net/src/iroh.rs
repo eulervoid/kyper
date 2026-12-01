@@ -23,7 +23,7 @@ use aeronet_io::connection::{LocalAddr, PeerAddr};
 use aeronet_iroh::IrohRuntime;
 use aeronet_iroh::endpoint::{EndpointClosed, IrohEndpoint};
 use aeronet_iroh::iroh::endpoint::Builder;
-use aeronet_iroh::iroh::endpoint::presets;
+use aeronet_iroh::iroh::endpoint::{IdleTimeout, QuicTransportConfig, presets};
 use aeronet_iroh::iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
 use aeronet_iroh::session::{self, SessionRequest, SessionResponse};
 use bevy::prelude::*;
@@ -120,13 +120,33 @@ pub enum IrohNetwork {
 
 impl IrohNetwork {
     fn endpoint_builder(self) -> Builder {
-        match self {
+        let builder = match self {
             Self::Internet => Endpoint::builder(presets::N0),
             Self::RelayOnly => Endpoint::builder(presets::N0).clear_ip_transports(),
             #[cfg(test)]
             Self::Local => Endpoint::builder(presets::Minimal),
-        }
+        };
+        builder.transport_config(transport_config())
     }
+}
+
+/// A peer that sent nothing for this long is gone: its connection closes and its link
+/// unlinks. Long enough to ride out a brief relay hiccup or Wi-Fi reconnect, short enough to
+/// notice a crashed peer in seconds. (QUIC's default is 30 s; the smaller of both peers'
+/// timeouts applies.)
+const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How often an otherwise quiet connection (a lobby) sends a keep-alive, well within
+/// [`IDLE_TIMEOUT`] so a few lost ones don't close it.
+const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(1);
+
+fn transport_config() -> QuicTransportConfig {
+    QuicTransportConfig::builder()
+        .keep_alive_interval(KEEP_ALIVE_INTERVAL)
+        .max_idle_timeout(Some(
+            IdleTimeout::try_from(IDLE_TIMEOUT).expect("the idle timeout fits a QUIC varint"),
+        ))
+        .build()
 }
 
 pub struct IrohTransportPlugin {

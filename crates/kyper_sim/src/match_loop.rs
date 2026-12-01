@@ -24,7 +24,8 @@ pub enum MatchState {
     Running,
 }
 
-/// How the next match is played. Built by the lobby; the network will send the same type.
+/// How the next match is played. Built by the lobby; the host sends it to the players who
+/// joined.
 #[derive(Resource, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Resource)]
 pub struct MatchSettings {
@@ -65,25 +66,25 @@ pub struct RunningMatch {
     pub end_tick: u64,
 }
 
-/// Outcome of the last match, written when it ends.
-#[derive(Resource, Debug, Clone, PartialEq)]
+/// Outcome of the last match, written when it ends. The host sends it to the players who
+/// joined.
+#[derive(Resource, Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MatchResults {
     pub seed: u64,
     /// Every ship, most banked first.
     pub ships: Vec<ShipResult>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShipResult {
-    /// The ship's entity during the match (despawned by now; only for telling ships apart).
-    pub ship: Entity,
+    /// The ship's `Name`, unique in its match.
     pub name: String,
     pub banked: u32,
     pub fate: ShipFate,
 }
 
 /// Where a ship was when the match ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ShipFate {
     /// Left on a transport.
     Extracted,
@@ -164,7 +165,7 @@ fn end_match(
     tick: Res<SimTick>,
     running: Res<RunningMatch>,
     results: Option<Res<MatchResults>>,
-    ships: Query<(Entity, &Name, &Banked, Option<&ShipInactive>), With<Ship>>,
+    ships: Query<(&Name, &Banked, Option<&ShipInactive>), With<Ship>>,
     mut next_state: ResMut<NextState<MatchState>>,
 ) {
     // Already over; the state changes at the next transition.
@@ -181,8 +182,7 @@ fn end_match(
     }
     let mut ship_results: Vec<ShipResult> = ships
         .iter()
-        .map(|(ship, name, banked, inactive)| ShipResult {
-            ship,
+        .map(|(name, banked, inactive)| ShipResult {
             name: name.to_string(),
             banked: banked.units,
             fate: match inactive {

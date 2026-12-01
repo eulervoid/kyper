@@ -12,7 +12,7 @@ use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 
 use crate::iroh::IrohHost;
-use crate::protocol::{HostMatch, PlayerId};
+use crate::protocol::{HostMatch, HostRoster, HostSettings, PlayerId};
 use crate::shared::{self, ServerTransport};
 use crate::shots;
 use crate::{drift, interest};
@@ -35,9 +35,8 @@ impl Plugin for NetServerPlugin {
         .insert_resource(ReplicationMetadata::new(Duration::from_millis(50)))
         .add_systems(
             Update,
-            publish_match
-                .run_if(resource_added::<RunningMatch>)
-                .run_if(is_authoritative),
+            // Every frame, so a new session starts out right; only changes replicate.
+            (publish_match, publish_settings).run_if(is_authoritative),
         )
         .add_observer(on_new_link)
         .add_observer(on_client_connected)
@@ -61,8 +60,9 @@ impl Plugin for NetServerPlugin {
     }
 }
 
-/// Spawns the server entity and starts it. Over iroh, the app needs
-/// [`IrohTransportPlugin`](crate::iroh::IrohTransportPlugin) (after `NetServerPlugin`), and
+/// Spawns the server entity and starts it, and the session entity players who join follow
+/// ([`HostMatch`], [`HostSettings`] and an empty [`HostRoster`] the app fills). Over iroh,
+/// the app needs [`IrohTransportPlugin`](crate::iroh::IrohTransportPlugin) (after `NetServerPlugin`), and
 /// the server gets its [`Invite`](crate::iroh::Invite) once peers can reach it.
 pub fn start_server(commands: &mut Commands, transport: ServerTransport) -> Entity {
     let server = match transport {
@@ -87,17 +87,36 @@ pub fn start_server(commands: &mut Commands, transport: ServerTransport) -> Enti
             .id(),
     };
     commands.trigger(Start { entity: server });
+    commands.spawn((
+        Name::new("HostSession"),
+        HostMatch::default(),
+        HostSettings::default(),
+        HostRoster::default(),
+        Replicate::to_clients(NetworkTarget::All),
+    ));
     server
 }
 
-/// Clients follow the match through its `HostMatch` entity.
-fn publish_match(running: Res<RunningMatch>, mut commands: Commands) {
-    commands.spawn((
-        Name::new("HostMatch"),
-        HostMatch(*running),
-        Replicate::to_clients(NetworkTarget::All),
-        DespawnOnExit(MatchState::Running),
-    ));
+/// Mirrors the sim's match on the session entity.
+fn publish_match(
+    running: Option<Res<RunningMatch>>,
+    results: Option<Res<MatchResults>>,
+    mut sessions: Query<&mut HostMatch>,
+) {
+    let host_match = match (running, results) {
+        (Some(running), _) => HostMatch::Running(*running),
+        (None, Some(results)) => HostMatch::Over(results.clone()),
+        (None, None) => HostMatch::Idle,
+    };
+    for mut session in &mut sessions {
+        session.set_if_neq(host_match.clone());
+    }
+}
+
+fn publish_settings(settings: Res<MatchSettings>, mut sessions: Query<&mut HostSettings>) {
+    for mut session in &mut sessions {
+        session.set_if_neq(HostSettings(settings.clone()));
+    }
 }
 
 /// A new link (not yet authenticated): enable replication towards it.
@@ -115,6 +134,14 @@ pub fn player_ship(client: Entity, peer: PeerId) -> impl Bundle {
             lifetime: default(),
         },
     )
+}
+
+/// Disconnects the player linked through `client` (their link entity on the server).
+pub fn kick(commands: &mut Commands, client: Entity) {
+    commands.trigger(Unlink {
+        entity: client,
+        reason: UnlinkReason::UserRequested(Some("kicked by the host".into())),
+    });
 }
 
 fn on_client_connected(trigger: On<Add<Connected>>, clients: Query<&RemoteId, With<ClientOf>>) {

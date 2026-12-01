@@ -128,9 +128,8 @@ pub fn plugin(app: &mut App) {
     .add_systems(
         OnEnter(GameState::Match),
         (
-            fix_match_settings
-                .after(join_quickstart_ai_player)
-                .before(crate::start_match),
+            // After the match took its AI count from the roster.
+            fix_match_settings.after(crate::start_match),
             hold_buttons.after(crate::start_match),
         ),
     )
@@ -309,7 +308,6 @@ fn quickstart(
     if std::env::var("KYPER_QUICKSTART_PLAYERS").is_ok_and(|players| players == "2") {
         commands.insert_resource(QuickstartAiPlayer);
     }
-    settings.ai_count = roster.ai_count();
     if hosting_from_env() {
         commands.insert_resource(StartOnceJoined);
     } else {
@@ -319,9 +317,8 @@ fn quickstart(
 
 /// Joins the second quickstart player only now: the lobby drops gamepads that aren't
 /// connected.
-fn join_quickstart_ai_player(mut roster: ResMut<Roster>, mut settings: ResMut<MatchSettings>) {
+fn join_quickstart_ai_player(mut roster: ResMut<Roster>) {
     roster.join(QUICKSTART_AI_DEVICE);
-    settings.ai_count = roster.ai_count();
 }
 
 /// Swaps the quickstart's deviceless player's controller for an AI pilot.

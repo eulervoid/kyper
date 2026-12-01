@@ -1,11 +1,12 @@
 //! The results screen after a match: crystals banked per ship and how each run ended.
-//! Back to the lobby keeps the roster and settings.
+//! Back to the lobby keeps the roster and settings. The host takes the players who joined
+//! back with it.
 
-use bevy::{prelude::*, ui_widgets::Activate};
+use bevy::{prelude::*, ui::InteractionDisabled, ui_widgets::Activate};
 use kyper_sim::prelude::*;
 
 use crate::ui::{self, DIM, DefaultFocus, PAPER, TAN, TEXT, TITLE, UiFont};
-use crate::{GameState, LocalShips};
+use crate::{GameState, LocalPilots, net};
 
 pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(GameState::Results), spawn_results);
@@ -15,7 +16,8 @@ fn spawn_results(
     mut commands: Commands,
     font: Res<UiFont>,
     results: Option<Res<MatchResults>>,
-    locals: Res<LocalShips>,
+    locals: Res<LocalPilots>,
+    session: Res<net::Session>,
 ) {
     let font = &*font;
     let ships = results
@@ -50,7 +52,7 @@ fn spawn_results(
                     DIM,
                 ));
                 for (rank, ship) in ships.iter().enumerate() {
-                    let color = if locals.0.contains(&ship.ship) {
+                    let color = if locals.0.contains(&ship.name) {
                         TAN
                     } else {
                         PAPER
@@ -79,14 +81,23 @@ fn spawn_results(
                         ..default()
                     })
                     .with_children(|footer| {
-                        footer.spawn(font.text("BANKED: CRYSTALS EXTRACTED THIS MATCH", TEXT, DIM));
-                        footer
-                            .spawn((DefaultFocus, ui::menu_button(font, "Back to lobby")))
-                            .observe(
-                                |_: On<Activate>, mut next_state: ResMut<NextState<GameState>>| {
-                                    next_state.set(GameState::Lobby);
-                                },
-                            );
+                        let hint = match *session {
+                            net::Session::Join { .. } => "THE HOST TAKES EVERYONE BACK",
+                            net::Session::Local | net::Session::Host { .. } => {
+                                "BANKED: CRYSTALS EXTRACTED THIS MATCH"
+                            }
+                        };
+                        footer.spawn(font.text(hint, TEXT, DIM));
+                        let mut button =
+                            footer.spawn((DefaultFocus, ui::menu_button(font, "Back to lobby")));
+                        if let net::Session::Join { .. } = *session {
+                            button.insert(InteractionDisabled);
+                        }
+                        button.observe(
+                            |_: On<Activate>, mut next_state: ResMut<NextState<GameState>>| {
+                                next_state.set(GameState::Lobby);
+                            },
+                        );
                     });
             });
         });

@@ -6220,14 +6220,14 @@ fn client_leaves_despawns_to_the_server() {
 
 // --- Loadouts and hauls ------------------------------------------------------------------
 
-/// A grenade launcher and a shield charge.
+/// The light stock fitting, a grenade launcher and a shield charge.
 fn test_loadout() -> Loadout {
     let mut inventory = Inventory::default();
     assert!(inventory.add(ItemKind::ShieldCharge, &ItemConfig::default()));
     Loadout {
+        fitting: StockFitting::Light.fitting(),
         weapon: WeaponKind::GrenadeLauncher,
         inventory,
-        ..default()
     }
 }
 
@@ -6243,10 +6243,12 @@ fn spawn_outfitted_ship(app: &mut App, position: Vec2) -> Entity {
     ship
 }
 
+/// Flies the stock loadout, with the fitting it has (all modules are stock).
 fn is_stock(app: &App, ship: Entity) -> bool {
+    let fitting = app.world().get::<Fitting>(ship).unwrap().clone();
     app.world().get::<Weapons>(ship).unwrap().active().kind() == WeaponKind::Cannon
         && app.world().get::<Inventory>(ship).unwrap().items().count() == 0
-        && *app.world().get::<Loadout>(ship).unwrap() == Loadout::default()
+        && *app.world().get::<Loadout>(ship).unwrap() == Loadout::stock(fitting)
 }
 
 #[test]
@@ -6267,7 +6269,15 @@ fn a_ship_takes_in_its_loadout_and_others_fly_stock() {
         1
     );
     assert_eq!(app.world().get::<Loadout>(ship), Some(&test_loadout()));
+    // Built from the loadout's fitting: the light one has no cargo pod.
+    assert_eq!(
+        app.world().get::<Fitting>(ship),
+        Some(&StockFitting::Light.fitting())
+    );
+    let hold = |ship| app.world().get::<Cargo>(ship).unwrap().capacity;
+    assert!(hold(ship) < hold(other), "{} {}", hold(ship), hold(other));
     assert!(is_stock(&app, other), "a ship not listed flies stock");
+    assert_eq!(app.world().get::<Fitting>(other), Some(&Fitting::default()));
 }
 
 #[test]
@@ -6310,6 +6320,11 @@ fn an_extracted_ship_brings_its_loadout_out_and_comes_back_stock() {
         "it respawns"
     );
     assert!(is_stock(&app, ship), "it comes back with the stock loadout");
+    assert_eq!(
+        app.world().get::<Fitting>(ship),
+        Some(&StockFitting::Light.fitting()),
+        "and its fitting"
+    );
 }
 
 #[test]

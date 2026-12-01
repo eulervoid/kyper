@@ -39,21 +39,30 @@ fn main() {
     gamepad_mappings::install();
     let asset_root = asset_root();
 
-    App::new()
-        .add_plugins(
-            DefaultPlugins
-                .set(WindowPlugin {
-                    primary_window: Some(Window {
-                        title: "Kyper".into(),
-                        ..default()
-                    }),
-                    ..default()
-                })
-                .set(AssetPlugin {
-                    file_path: asset_root.to_string_lossy().into_owned(),
-                    ..default()
-                }),
-        )
+    let default_plugins = DefaultPlugins
+        .set(WindowPlugin {
+            primary_window: Some(Window {
+                title: "Kyper".into(),
+                ..default()
+            }),
+            ..default()
+        })
+        .set(AssetPlugin {
+            file_path: asset_root.to_string_lossy().into_owned(),
+            ..default()
+        });
+    let mut app = App::new();
+    if debug::screenshot_requested() {
+        // No OS window: the cameras render offscreen (`debug`), and the primary `Window`
+        // entity only gives them its size. Nothing pops up or takes the focus.
+        app.add_plugins(default_plugins.disable::<bevy::winit::WinitPlugin>())
+            .add_plugins(bevy::app::ScheduleRunnerPlugin::run_loop(
+                std::time::Duration::from_secs_f64(1.0 / 60.0),
+            ));
+    } else {
+        app.add_plugins(default_plugins);
+    }
+    app
         // Custom asteroid meshes: every .glb/.gltf in assets/asteroids.
         .insert_resource(AsteroidModels::load_dir(&asset_root.join("asteroids")))
         // The sim, on lightyear's timeline.

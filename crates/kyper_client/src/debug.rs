@@ -5,10 +5,10 @@
 //! player's ship.
 //!
 //! `KYPER_SCREENSHOT=<file.png>` saves a screenshot after a few seconds and exits
-//! (to check visuals without looking at the window). `KYPER_SCREENSHOT_SECS` sets the delay.
-//! The cameras then render into an offscreen image instead of the window, so the window
-//! stays black: macOS hands out no frame for an occluded window, and capturing the window
-//! then saves an all-black image.
+//! (to check visuals without a window). `KYPER_SCREENSHOT_SECS` sets the delay. The game
+//! then opens no OS window (`main` leaves out winit), and the cameras render into an
+//! offscreen image of the primary `Window`'s size (1280×720). Capturing a window wouldn't
+//! work anyway: macOS hands out no frame for an occluded one.
 //!
 //! `KYPER_QUICKSTART=1` skips the lobby once: the keyboard & mouse joins and the match
 //! starts. `KYPER_QUICKSTART=<secs>` also sets the match length. With
@@ -438,6 +438,11 @@ fn toggle_physics_gizmos(keys: Res<ButtonInput<KeyCode>>, mut store: ResMut<Gizm
         let config = store.config_mut::<PhysicsGizmos>().0;
         config.enabled = !config.enabled;
     }
+}
+
+/// `KYPER_SCREENSHOT` is set: the game runs without an OS window (`main`).
+pub fn screenshot_requested() -> bool {
+    std::env::var_os("KYPER_SCREENSHOT").is_some()
 }
 
 /// Set by `KYPER_SCREENSHOT`: where and when to save a screenshot of the cameras' views.

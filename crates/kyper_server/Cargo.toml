@@ -17,6 +17,9 @@ lightyear.workspace = true
 bevy = { workspace = true, features = ["std", "bevy_log", "bevy_state", "multi_threaded"] }
 clap = { version = "4", features = ["derive"] }
 dirs = "6"
+# The Ctrl+C handler (`main.rs`); `termination` makes SIGTERM exit the app gracefully too,
+# as service managers stop servers with it.
+ctrlc = { version = "3", features = ["termination"] }
 
 [lints]
 workspace = true

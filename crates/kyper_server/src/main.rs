@@ -92,6 +92,12 @@ fn main() {
         ..default()
     };
 
+    // Ctrl+C and SIGTERM exit the app, so a match cut short gives the players their loadouts
+    // back. Installed here, not by `TerminalCtrlCHandlerPlugin`: that one gives up if a signal
+    // isn't at its default (a background job ignores SIGINT, `nohup` SIGHUP); this overwrites.
+    if let Err(error) = ctrlc::set_handler(TerminalCtrlCHandlerPlugin::gracefully_exit) {
+        warn!("no Ctrl+C handler: {error}");
+    }
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(
@@ -100,7 +106,7 @@ fn main() {
         TransformPlugin,
         StatesPlugin,
         LogPlugin::default(),
-        // Ctrl+C exits the app, so a match cut short gives the players their loadouts back.
+        // Turns the handler's signal into `AppExit`.
         TerminalCtrlCHandlerPlugin,
     ))
     .add_plugins(ServerPlugin {

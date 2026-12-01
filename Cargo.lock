@@ -5786,6 +5786,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "clap",
+ "ctrlc",
  "dirs",
  "kyper_net",
  "kyper_profile",

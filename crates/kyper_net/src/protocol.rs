@@ -176,6 +176,8 @@ impl Plugin for ProtocolPlugin {
         app.component::<ShipInput>().replicate().predict();
         app.component::<PlayerId>().replicate();
         app.component::<Ship>().replicate();
+        // Fixed for a ship's life; each side builds the physics from it.
+        app.component::<ShipClass>().replicate();
         app.component::<Asteroid>().replicate();
         app.component::<AsteroidShape>().replicate();
 

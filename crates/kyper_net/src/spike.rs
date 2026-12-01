@@ -688,7 +688,9 @@ fn scripted_input(
                     input.beacon = true;
                     input.brake = true;
                 } else {
-                    input.thrust = Vec2::from_angle(angle) * 0.5;
+                    input.steering = Steering::Absolute {
+                        thrust: Vec2::from_angle(angle) * 0.5,
+                    };
                 }
                 let nearest_big = rocks
                     .iter()
@@ -702,10 +704,10 @@ fn scripted_input(
                 // Away from the others (they start at smaller x), below the exposing thrust.
                 let out = Vec2::new(1.0, 0.3).normalize();
                 match t {
-                    0..192 => input.thrust = out * 0.7,
+                    0..192 => input.steering = Steering::Absolute { thrust: out * 0.7 },
                     192..320 | 832..960 => input.brake = true,
                     320..640 => {}
-                    640..832 => input.thrust = -out * 0.7,
+                    640..832 => input.steering = Steering::Absolute { thrust: -out * 0.7 },
                     _ => {}
                 }
             }
@@ -730,8 +732,9 @@ fn scripted_input(
                         // Tow it in a curve.
                         input.beam = true;
                         let angle = (t - 256) as f32 / 64.0 * 0.8;
-                        input.thrust = Vec2::from_angle(angle) * 0.7;
-                        input.aim = input.thrust;
+                        let thrust = Vec2::from_angle(angle) * 0.7;
+                        input.steering = Steering::Absolute { thrust };
+                        input.aim = thrust;
                     }
                     _ => {}
                 }

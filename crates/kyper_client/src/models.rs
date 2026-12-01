@@ -31,7 +31,8 @@ pub fn plugin(app: &mut App) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Model {
-    Ship,
+    /// The player ship, scaled to its class's hull (`ShipClassConfig::hull_scale`).
+    Ship(ShipClass),
     /// The ship's turrets, one per weapon. Each turns on the ship's centre, mounted
     /// `SHIP_TURRET_SEAT` above the plane.
     CannonTurret,
@@ -52,8 +53,10 @@ pub const SHIP_TURRET_SEAT: f32 = 0.24;
 pub const SENTRY_HEAD_SEAT: f32 = 0.17;
 
 impl Model {
-    const ALL: [Model; 10] = [
-        Model::Ship,
+    const ALL: [Model; 12] = [
+        Model::Ship(ShipClass::Light),
+        Model::Ship(ShipClass::Medium),
+        Model::Ship(ShipClass::Heavy),
         Model::CannonTurret,
         Model::ChargeCannonTurret,
         Model::GrenadeLauncherTurret,
@@ -67,7 +70,7 @@ impl Model {
 
     fn file_name(self) -> &'static str {
         match self {
-            Model::Ship => "ship.glb",
+            Model::Ship(_) => "ship.glb",
             Model::CannonTurret => "cannon_turret.glb",
             Model::ChargeCannonTurret => "charge_cannon_turret.glb",
             Model::GrenadeLauncherTurret => "grenade_launcher_turret.glb",
@@ -80,12 +83,28 @@ impl Model {
         }
     }
 
+    /// How the model is scaled from its file: a ship to its class's hull.
+    fn scale(self, ships: &ShipConfig) -> Vec3 {
+        match self {
+            Model::Ship(class) => ships.class(class).hull_scale.extend(1.0),
+            Model::CannonTurret
+            | Model::ChargeCannonTurret
+            | Model::GrenadeLauncherTurret
+            | Model::SentryBase
+            | Model::SentryHead
+            | Model::Wreck
+            | Model::Satellite
+            | Model::Transport
+            | Model::Canister => Vec3::ONE,
+        }
+    }
+
     /// Derelicts shade like rocks (they cast shadows in the light field), everything else
     /// like a ship.
     fn star_shadow(self) -> StarShadow {
         match self {
             Model::Wreck | Model::Satellite => StarShadow::SurfaceHeight,
-            Model::Ship
+            Model::Ship(_)
             | Model::CannonTurret
             | Model::ChargeCannonTurret
             | Model::GrenadeLauncherTurret
@@ -112,14 +131,14 @@ impl Model {
                 CanisterSignal::Loose.blink()
             }
             (
-                Model::Ship
+                Model::Ship(_)
                 | Model::CannonTurret
                 | Model::ChargeCannonTurret
                 | Model::GrenadeLauncherTurret,
                 Lamp::NavRed,
             ) => flash(1.0, 0.12, 0.0, 5.0),
             (
-                Model::Ship
+                Model::Ship(_)
                 | Model::CannonTurret
                 | Model::ChargeCannonTurret
                 | Model::GrenadeLauncherTurret,
@@ -490,10 +509,14 @@ impl Models {
 impl FromWorld for Models {
     fn from_world(world: &mut World) -> Self {
         let textures = world.resource::<LightFieldTextures>().clone();
+        let ships = world
+            .get_resource::<ShipConfig>()
+            .cloned()
+            .unwrap_or_default();
         let dir = crate::asset_root().join("models");
         Self(Model::ALL.map(|model| {
             let path = dir.join(model.file_name());
-            let meshes = match ModelMeshes::load(&path) {
+            let meshes = match ModelMeshes::load(&path, model.scale(&ships)) {
                 Ok(meshes) => meshes,
                 Err(error) => {
                     error!(
@@ -712,8 +735,8 @@ impl MeshBuilder {
 
 impl ModelMeshes {
     /// Loads every triangle primitive of the default scene, with node transforms applied,
-    /// rotated from glTF's Y up to our Z up (like asteroid models).
-    fn load(path: &Path) -> Result<Self, gltf::Error> {
+    /// rotated from glTF's Y up to our Z up (like asteroid models), then scaled by `scale`.
+    fn load(path: &Path, scale: Vec3) -> Result<Self, gltf::Error> {
         let (document, buffers, _images) = gltf::import(path)?;
         let mut body = MeshBuilder::default();
         let mut team_paint: Option<MeshBuilder> = None;
@@ -721,7 +744,8 @@ impl ModelMeshes {
         let mut cargo_fills: Vec<(usize, LinearRgba, MeshBuilder)> = Vec::new();
         let mut breaches: Vec<(usize, MeshBuilder)> = Vec::new();
 
-        let y_up_to_z_up = Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        let y_up_to_z_up =
+            Mat4::from_scale(scale) * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
         let roots = document
             .default_scene()
             .or_else(|| document.scenes().next())
@@ -859,7 +883,7 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("assets/models")
             .join(model.file_name());
-        ModelMeshes::load(&path).unwrap()
+        ModelMeshes::load(&path, model.scale(&ShipConfig::default())).unwrap()
     }
 
     fn mesh_bounds(mesh: &Mesh) -> (Vec3, Vec3) {
@@ -906,7 +930,6 @@ mod tests {
     /// parts, turret and sentry head, reach past them with their barrels.)
     #[test]
     fn models_match_their_sim_shapes() {
-        use kyper_sim::ship::SHIP_HULL;
         for kind in [DerelictKind::Wreck, DerelictKind::Satellite] {
             let outline_min = kind.outline().iter().fold(Vec2::MAX, |a, &b| a.min(b));
             let outline_max = kind.outline().iter().fold(Vec2::MIN, |a, &b| a.max(b));
@@ -955,9 +978,13 @@ mod tests {
         assert_inside(Model::SentryBase, -half_size, half_size);
         let half_size = CanisterConfig::default().half_size;
         assert_inside(Model::Canister, -half_size, half_size);
-        let hull_min = SHIP_HULL.iter().fold(Vec2::MAX, |a, &b| a.min(b));
-        let hull_max = SHIP_HULL.iter().fold(Vec2::MIN, |a, &b| a.max(b));
-        assert_inside(Model::Ship, hull_min, hull_max);
+        let ships = ShipConfig::default();
+        for class in ShipClass::ALL {
+            let hull = ships.class(class).hull();
+            let hull_min = hull.iter().fold(Vec2::MAX, |a, &b| a.min(b));
+            let hull_max = hull.iter().fold(Vec2::MIN, |a, &b| a.max(b));
+            assert_inside(Model::Ship(class), hull_min, hull_max);
+        }
         // Every turret turns on the same mount, and its barrel ends just short of where its
         // shots spawn.
         let configs = (
@@ -991,7 +1018,7 @@ mod tests {
                 .map(|lamp| lamp.lamp)
                 .collect::<Vec<_>>()
         };
-        for model in [Model::Transport, Model::Ship] {
+        for model in [Model::Transport, Model::Ship(ShipClass::Medium)] {
             let found = lamps(model);
             assert!(
                 found.contains(&Lamp::NavRed) && found.contains(&Lamp::NavGreen),
@@ -1020,7 +1047,7 @@ mod tests {
         for model in Model::ALL {
             let painted = matches!(
                 model,
-                Model::Ship
+                Model::Ship(_)
                     | Model::CannonTurret
                     | Model::ChargeCannonTurret
                     | Model::GrenadeLauncherTurret
@@ -1029,7 +1056,7 @@ mod tests {
         }
         // Six pods (containers on the transport), filling front to back a pair at a time,
         // each strip across the hull, starting inboard.
-        for model in [Model::Ship, Model::Transport] {
+        for model in [Model::Ship(ShipClass::Medium), Model::Transport] {
             let fills = load(model).cargo_fills;
             assert_eq!(fills.len(), 6, "{model:?}");
             for pair in fills.chunks(2) {
@@ -1047,7 +1074,7 @@ mod tests {
                 );
             }
         }
-        assert!(load(Model::Ship).breaches.is_empty());
+        assert!(load(Model::Ship(ShipClass::Medium)).breaches.is_empty());
         // The canister: signal lamps and one window, filling from its foot.
         assert_eq!(lamps(Model::Canister), vec![Lamp::Signal]);
         let fills = load(Model::Canister).cargo_fills;
@@ -1065,8 +1092,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let broken = dir.join("broken.glb");
         std::fs::write(&broken, b"not a model").unwrap();
-        assert!(ModelMeshes::load(&broken).is_err());
-        assert!(ModelMeshes::load(&dir.join("missing.glb")).is_err());
+        assert!(ModelMeshes::load(&broken, Vec3::ONE).is_err());
+        assert!(ModelMeshes::load(&dir.join("missing.glb"), Vec3::ONE).is_err());
     }
 
     #[test]

@@ -22,7 +22,9 @@ use kyper_sim::prelude::*;
 use lightyear::prelude::server::ClientOf;
 use lightyear::prelude::{Connected, Disconnected, LocalId};
 
+use crate::LocalShipClass;
 use crate::button_labels::ButtonLabels;
+use crate::input::SteeringScheme;
 use crate::roster::{self, InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
 use crate::ui::{
     self, DIM, DefaultFocus, GAP, MenuItem, PAPER, Step, Stepper, TAN, TEXT, TITLE, UiFont,
@@ -63,6 +65,18 @@ enum Setting {
     Duration,
     DeathRule,
     Seed,
+    /// The class of the local players' ships.
+    ShipClass,
+    /// How the local players steer.
+    Steering,
+}
+
+/// What the settings set: the match's and the local players' choices.
+struct SettingTargets<'a> {
+    roster: &'a mut Roster,
+    settings: &'a mut MatchSettings,
+    ship_class: &'a mut LocalShipClass,
+    steering: &'a mut SteeringScheme,
 }
 
 impl Setting {
@@ -72,10 +86,18 @@ impl Setting {
             Setting::Duration => "TIME",
             Setting::DeathRule => "DEATH",
             Setting::Seed => "SEED",
+            Setting::ShipClass => "SHIP",
+            Setting::Steering => "STEERING",
         }
     }
 
-    fn value(self, ship_count: usize, settings: &MatchSettings) -> String {
+    fn value(
+        self,
+        ship_count: usize,
+        settings: &MatchSettings,
+        ship_class: LocalShipClass,
+        steering: SteeringScheme,
+    ) -> String {
         match self {
             Setting::Ships => ship_count.to_string(),
             Setting::Duration => ui::clock(settings.duration.as_secs_f64()),
@@ -87,10 +109,25 @@ impl Setting {
                 None => "RANDOM".into(),
                 Some(seed) => seed.to_string(),
             },
+            Setting::ShipClass => match ship_class.0 {
+                ShipClass::Light => "LIGHT".into(),
+                ShipClass::Medium => "MEDIUM".into(),
+                ShipClass::Heavy => "HEAVY".into(),
+            },
+            Setting::Steering => match steering {
+                SteeringScheme::Absolute => "TWIN-STICK".into(),
+                SteeringScheme::Relative => "ROTATE".into(),
+            },
         }
     }
 
-    fn step(self, by: i32, roster: &mut Roster, settings: &mut MatchSettings) {
+    fn step(self, by: i32, targets: SettingTargets) {
+        let SettingTargets {
+            roster,
+            settings,
+            ship_class,
+            steering,
+        } = targets;
         match self {
             Setting::Ships => {
                 roster.set_ship_count(roster.ship_count().saturating_add_signed(by as isize))
@@ -110,6 +147,21 @@ impl Setting {
             Setting::Seed => {
                 let next = settings.seed.unwrap_or(0).saturating_add_signed(by as i64);
                 settings.seed = (next > 0).then_some(next);
+            }
+            Setting::ShipClass => {
+                let classes = ShipClass::ALL;
+                let index = classes
+                    .iter()
+                    .position(|&class| class == ship_class.0)
+                    .expect("every class is in ALL") as i32;
+                let next = (index + by).rem_euclid(classes.len() as i32);
+                ship_class.0 = classes[next as usize];
+            }
+            Setting::Steering => {
+                *steering = match *steering {
+                    SteeringScheme::Absolute => SteeringScheme::Relative,
+                    SteeringScheme::Relative => SteeringScheme::Absolute,
+                }
             }
         }
     }
@@ -241,6 +293,8 @@ fn spawn_lobby_body(panel: &mut ChildSpawnerCommands, font: &UiFont) {
                     Setting::Duration,
                     Setting::DeathRule,
                     Setting::Seed,
+                    Setting::ShipClass,
+                    Setting::Steering,
                 ] {
                     spawn_setting_row(column, font, setting);
                 }
@@ -451,12 +505,22 @@ fn step_setting(
     session: Res<net::Session>,
     mut roster: ResMut<Roster>,
     mut settings: ResMut<MatchSettings>,
+    mut ship_class: ResMut<LocalShipClass>,
+    mut steering: ResMut<SteeringScheme>,
 ) {
     if let net::Session::Join { .. } = *session {
         return;
     }
     if let Ok(setting) = rows.get(step.entity) {
-        setting.step(step.by, &mut roster, &mut settings);
+        setting.step(
+            step.by,
+            SettingTargets {
+                roster: &mut roster,
+                settings: &mut settings,
+                ship_class: &mut ship_class,
+                steering: &mut steering,
+            },
+        );
     }
 }
 
@@ -689,6 +753,8 @@ fn show_settings(
     settings: Res<MatchSettings>,
     session: Res<net::Session>,
     host_rosters: Query<&HostRoster>,
+    ship_class: Res<LocalShipClass>,
+    steering: Res<SteeringScheme>,
     mut values: Query<(&SettingValue, &mut Text)>,
     mut arrows: Query<&mut Visibility, With<StepArrow>>,
 ) {
@@ -705,7 +771,7 @@ fn show_settings(
         ),
     };
     for (value, mut text) in &mut values {
-        let shown = value.0.value(ship_count, &settings);
+        let shown = value.0.value(ship_count, &settings, *ship_class, *steering);
         if text.0 != shown {
             text.0 = shown;
         }

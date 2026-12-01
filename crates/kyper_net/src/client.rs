@@ -14,7 +14,6 @@ use kyper_sim::salvage::derelict_physics;
 use kyper_sim::scavenger::{nest_physics, scavenger_physics};
 use kyper_sim::seeker::seeker_physics;
 use kyper_sim::sentry::sentry_physics;
-use kyper_sim::ship::ship_physics;
 use kyper_sim::transport::{Transport, transport_physics};
 use lightyear::netcode::NetcodeClient;
 use lightyear::netcode::client_plugin::NetcodeConfig;
@@ -44,7 +43,6 @@ impl Plugin for NetClientPlugin {
         .add_systems(Update, (follow_host_match, follow_host_settings))
         .add_observer(leave_host_match)
         .add_observer(on_controlled)
-        .add_observer(ship_blueprint)
         .add_observer(asteroid_blueprint)
         .add_observer(pickup_blueprint)
         .add_observer(canister_blueprint)
@@ -178,20 +176,6 @@ fn on_controlled(
         commands
             .entity(trigger.entity)
             .insert(InputMarker::<ShipInput>::default());
-    }
-}
-
-/// Replicated ships only carry state; add the constant physics components locally.
-fn ship_blueprint(
-    trigger: On<Add<Ship>>,
-    ships: Query<(), Without<RigidBody>>,
-    config: Res<ShipConfig>,
-    mut commands: Commands,
-) {
-    if ships.contains(trigger.entity) {
-        commands
-            .entity(trigger.entity)
-            .insert(ship_physics(&config));
     }
 }
 

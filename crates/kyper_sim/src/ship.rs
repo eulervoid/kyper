@@ -6,7 +6,7 @@ use crate::beam::{BeamConfig, TractorBeam};
 use crate::canister::CanisterDeployer;
 use crate::crystal::{Cargo, CrystalConfig};
 use crate::health::{Destroyed, Health, Shield};
-use crate::input::{PreviousShipInput, ShipInput};
+use crate::input::{PreviousShipInput, ShipInput, Steering};
 use crate::item::{Inventory, ItemUse};
 use crate::light::{Exposure, Observable, Sight};
 use crate::match_loop::{DeathRule, MatchSettings, MatchState};
@@ -19,12 +19,13 @@ use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
 
 /// A player- or AI-controlled ship. Local forward is `+Y`.
 ///
-/// The hull (the body's `Rotation`) turns towards the thrust input; the [`Turret`] on
+/// The hull (the body's `Rotation`) turns as the [`Steering`] says; the [`Turret`] on
 /// top faces the aim.
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 #[require(
+    ShipClass,
     ShipInput,
     PreviousShipInput,
     Propulsion,
@@ -45,6 +46,51 @@ use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
     Radar
 )]
 pub struct Ship;
+
+/// How big a ship is and how it flies: a prototype stand-in for fitting ships from modules
+/// (`docs/PLAN.md` §11.6). Its numbers are in [`ShipConfig::class`]. Fixed for a ship's
+/// life; inserting it (re)builds the ship's collider and mass.
+#[derive(
+    Component, Reflect, Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+#[reflect(Component)]
+pub enum ShipClass {
+    /// Smaller and lighter: quick to get going and to turn.
+    Light,
+    /// The original ship.
+    #[default]
+    Medium,
+    /// Twice as long and much heavier: slow to turn, weak backwards and sideways.
+    Heavy,
+}
+
+impl ShipClass {
+    pub const ALL: [ShipClass; 3] = [ShipClass::Light, ShipClass::Medium, ShipClass::Heavy];
+}
+
+/// Size and handling of a [`ShipClass`].
+#[derive(Reflect, Debug, Clone, PartialEq)]
+pub struct ShipClassConfig {
+    /// Scales [`SHIP_HULL`] (and the model) across (`x`) and along (`y`) the ship.
+    pub hull_scale: Vec2,
+    /// Thrust force (N) at full stick: in every direction with [`Steering::Absolute`],
+    /// forwards with [`Steering::Relative`].
+    pub thrust_force: f32,
+    /// Shares of `thrust_force` the engines give backwards and sideways
+    /// ([`Steering::Relative`] only).
+    pub reverse_thrust: f32,
+    pub strafe_thrust: f32,
+    /// Fastest the hull turns (rad/s), and how quickly it gets there (rad/s²).
+    pub max_turn_rate: f32,
+    pub max_angular_accel: f32,
+}
+
+impl ShipClassConfig {
+    /// The hull outline in local space (forward = `+Y`), convex.
+    pub fn hull(&self) -> [Vec2; SHIP_HULL.len()] {
+        SHIP_HULL.map(|point| point * self.hull_scale)
+    }
+}
 
 /// The ship's turret: the last aim direction, independent of the hull. It snaps to
 /// `ShipInput::aim` and keeps its angle while there is no aim. Gun, beam and headlight
@@ -67,9 +113,9 @@ impl Turret {
 #[derive(Component, Reflect, Debug, Default, Clone, Copy, PartialEq)]
 #[reflect(Component)]
 pub struct Propulsion {
-    /// Thrust plus brake, in world space, length `<= 1` (1 is `thrust_force`).
+    /// Thrust plus brake, in world space, length `<= 1` (1 is the class's `thrust_force`).
     pub linear: Vec2,
-    /// Turning, in `-1..=1` (1 is `max_angular_accel`, counter-clockwise).
+    /// Turning, in `-1..=1` (1 is the class's `max_angular_accel`, counter-clockwise).
     pub angular: f32,
 }
 
@@ -124,12 +170,13 @@ impl ShipInactive {
     }
 }
 
-/// Flight tuning, shared by all ships for now. Editable live in the debug inspector.
+/// Flight tuning. Editable live in the debug inspector.
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
 pub struct ShipConfig {
-    /// Thrust force at full stick (N).
-    pub thrust_force: f32,
+    pub light: ShipClassConfig,
+    pub medium: ShipClassConfig,
+    pub heavy: ShipClassConfig,
     /// While the beam pulls a load, the engines push this much harder against the rope, as
     /// a share of its pull (below 1). Only thrust away from the anchor counts, and the boost
     /// pushes straight away from it, so it moves the load but can't spin the ship up around
@@ -144,10 +191,11 @@ pub struct ShipConfig {
     pub density: f32,
     pub linear_damping: f32,
     pub angular_damping: f32,
-    /// Turning PD controller: stiffness (1/s²) and damping (1/s).
-    pub turn_stiffness: f32,
-    pub turn_damping: f32,
-    pub max_angular_accel: f32,
+    /// Turning: the hull's spin follows a target turn rate with this gain (1/s), up to
+    /// the class's `max_angular_accel`. [`Steering::Absolute`] sets the target from the
+    /// angle left to the thrust direction, times `heading_gain` (1/s).
+    pub turn_gain: f32,
+    pub heading_gain: f32,
     /// Braking deceleration (m/s²) of an empty ship, applied against the current velocity.
     /// The brake is a force, so a loaded ship brakes more slowly.
     pub brake_accel: f32,
@@ -162,16 +210,38 @@ pub struct ShipConfig {
 impl Default for ShipConfig {
     fn default() -> Self {
         Self {
-            thrust_force: 60.0,
+            light: ShipClassConfig {
+                hull_scale: Vec2::splat(0.8),
+                thrust_force: 45.0,
+                reverse_thrust: 0.6,
+                strafe_thrust: 0.6,
+                max_turn_rate: 7.0,
+                max_angular_accel: 80.0,
+            },
+            medium: ShipClassConfig {
+                hull_scale: Vec2::ONE,
+                thrust_force: 60.0,
+                reverse_thrust: 0.5,
+                strafe_thrust: 0.4,
+                max_turn_rate: 5.0,
+                max_angular_accel: 50.0,
+            },
+            heavy: ShipClassConfig {
+                hull_scale: Vec2::new(1.1, 2.0),
+                thrust_force: 100.0,
+                reverse_thrust: 0.35,
+                strafe_thrust: 0.25,
+                max_turn_rate: 2.2,
+                max_angular_accel: 8.0,
+            },
             towing_boost: TOWING_BOOST,
             towing_boost_top_speed: 20.0,
             // The mass of the first, smaller hull (2.4 kg), which the handling is tuned to.
             density: 0.574,
             linear_damping: 0.05,
             angular_damping: 0.5,
-            turn_stiffness: 400.0,
-            turn_damping: 36.0,
-            max_angular_accel: 200.0,
+            turn_gain: 36.0,
+            heading_gain: 11.0,
             brake_accel: 30.0,
             brake_cancel_thrust: 0.1,
             max_health: 25.0,
@@ -182,9 +252,18 @@ impl Default for ShipConfig {
 }
 
 impl ShipConfig {
-    /// Mass (kg) of a ship with an empty hold.
-    pub fn empty_mass(&self) -> f32 {
-        crate::geometry::polygon_area(&crate::geometry::convex_hull(&SHIP_HULL)) * self.density
+    pub fn class(&self, class: ShipClass) -> &ShipClassConfig {
+        match class {
+            ShipClass::Light => &self.light,
+            ShipClass::Medium => &self.medium,
+            ShipClass::Heavy => &self.heavy,
+        }
+    }
+
+    /// Mass (kg) of a ship of `class` with an empty hold.
+    pub fn empty_mass(&self, class: ShipClass) -> f32 {
+        let hull = self.class(class).hull();
+        crate::geometry::polygon_area(&crate::geometry::convex_hull(&hull)) * self.density
     }
 
     /// When a ship whose run ends at `tick` comes back, if it does.
@@ -196,7 +275,7 @@ impl ShipConfig {
     }
 }
 
-/// Ship hull outline in local space (forward = +Y), convex: the hull of the ship model's
+/// Hull outline of a medium ship in local space (forward = +Y), convex: the hull of the ship model's
 /// outline (`tools/cad/kyper_cad/player.py`) from the flat nose round the front RCS
 /// quads, the outrigger pods and the main engines.
 pub const SHIP_HULL: [Vec2; 10] = [
@@ -214,6 +293,7 @@ pub const SHIP_HULL: [Vec2; 10] = [
 
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<Ship>()
+        .register_type::<ShipClass>()
         .register_type::<Turret>()
         .register_type::<Propulsion>()
         .register_type::<Brake>()
@@ -236,17 +316,18 @@ pub(crate) fn plugin(app: &mut App) {
                 // confirmed state to restore.
                 .run_if(is_authoritative),
         )
+        .add_observer(build_ship_physics)
         .add_observer(disable_destroyed_physics)
         .add_observer(enable_respawned_physics);
 }
 
-/// Spawn a ship with physics. Visuals and controls are added by the client.
+/// Spawn a medium ship; insert another [`ShipClass`] to change it. Physics comes with the
+/// class ([`build_ship_physics`]). Visuals and controls are added by the client.
 pub fn spawn_ship(commands: &mut Commands, config: &ShipConfig, position: Vec2) -> Entity {
     commands
         .spawn((
             Name::new("Ship"),
             Ship,
-            ship_physics(config),
             Health::new(config.max_health),
             Shield::new(config.max_shield),
             Position(position),
@@ -256,20 +337,36 @@ pub fn spawn_ship(commands: &mut Commands, config: &ShipConfig, position: Vec2) 
         .id()
 }
 
-/// Physics components of a ship that are constant and therefore not networked. Network
-/// clients add these to replicated ships ("blueprint" pattern).
-pub fn ship_physics(config: &ShipConfig) -> impl Bundle + use<> {
+/// Physics components of a ship of `class`. They follow from the class, so they aren't
+/// networked: every side adds them when the class arrives ("blueprint" pattern).
+pub fn ship_physics(config: &ShipConfig, class: ShipClass) -> impl Bundle + use<> {
     (
         RigidBody::Dynamic,
-        Collider::convex_hull(&SHIP_HULL).expect("the ship hull is a valid polygon"),
+        Collider::convex_hull(&config.class(class).hull())
+            .expect("the ship hull is a valid polygon"),
         // The density still sets the collider's rotational inertia; `Mass` overrides its
         // mass, and `weigh_holds` adds the cargo to it.
         ColliderDensity(config.density),
-        Mass(config.empty_mass()),
+        Mass(config.empty_mass(class)),
         LinearDamping(config.linear_damping),
         AngularDamping(config.angular_damping),
         SleepingDisabled,
     )
+}
+
+/// A ship's collider and mass follow its class, on every side (spawned, changed, or
+/// replicated).
+fn build_ship_physics(
+    trigger: On<Insert<ShipClass>>,
+    config: Res<ShipConfig>,
+    ships: Query<&ShipClass, With<Ship>>,
+    mut commands: Commands,
+) {
+    if let Ok(&class) = ships.get(trigger.entity) {
+        commands
+            .entity(trigger.entity)
+            .insert(ship_physics(&config, class));
+    }
 }
 
 fn apply_damping_config(
@@ -290,10 +387,10 @@ fn apply_damping_config(
 fn weigh_holds(
     config: Res<ShipConfig>,
     crystals: Res<CrystalConfig>,
-    mut ships: Query<(&Cargo, &mut Mass), With<Ship>>,
+    mut ships: Query<(&ShipClass, &Cargo, &mut Mass), With<Ship>>,
 ) {
-    let empty = config.empty_mass();
-    for (cargo, mut mass) in &mut ships {
+    for (&class, cargo, mut mass) in &mut ships {
+        let empty = config.empty_mass(class);
         mass.set_if_neq(Mass(empty + cargo.units as f32 * crystals.unit_mass));
     }
 }
@@ -310,6 +407,7 @@ pub(crate) fn fly_ships(
     time: Res<Time>,
     mut ships: Query<
         (
+            &ShipClass,
             &ShipInput,
             &TractorBeam,
             &Mass,
@@ -322,12 +420,25 @@ pub(crate) fn fly_ships(
     targets: Query<(&Position, &Rotation)>,
 ) {
     let dt = time.delta_secs().max(1e-6);
-    let empty_mass = config.empty_mass();
 
-    for (input, beam, mass, mut propulsion, mut brake, mut forces) in &mut ships {
-        // Thrust: omnidirectional (twin-stick), in world space.
-        if input.thrust != Vec2::ZERO {
-            forces.apply_force(input.thrust * config.thrust_force);
+    for (&class, input, beam, mass, mut propulsion, mut brake, mut forces) in &mut ships {
+        let class_config = config.class(class);
+        let heading = forces.rotation() * Vec2::Y;
+        // Thrust, as a share of the class's full thrust, in world space.
+        let thrust = match input.steering {
+            Steering::Absolute { thrust } => thrust,
+            Steering::Relative { thrust, .. } => {
+                let reverse = if thrust.y < 0.0 {
+                    class_config.reverse_thrust
+                } else {
+                    1.0
+                };
+                let local = Vec2::new(thrust.x * class_config.strafe_thrust, thrust.y * reverse);
+                forces.rotation() * local
+            }
+        };
+        if thrust != Vec2::ZERO {
+            forces.apply_force(thrust * class_config.thrust_force);
         }
         // Towing: the engines push harder against the rope's pull from the last tick.
         if let TractorBeam::Attached {
@@ -340,7 +451,7 @@ pub(crate) fn fly_ships(
         {
             let anchor = target_position.0 + *target_rotation * local_anchor;
             let away = (forces.position() - anchor).normalize_or_zero();
-            let pulling = input.thrust.dot(away).max(0.0);
+            let pulling = thrust.dot(away).max(0.0);
             let pull = tension * beam_config.ship_max_force;
             let fade = (1.0
                 - forces.linear_velocity().length() / config.towing_boost_top_speed.max(1e-3))
@@ -348,19 +459,26 @@ pub(crate) fn fly_ships(
             forces.apply_force(away * config.towing_boost * fade * pull * pulling);
         }
 
-        // Turn the hull towards the thrust input with a PD controller on angular
-        // acceleration, so turning feels the same regardless of ship mass.
+        // Turn the hull: its spin follows a target turn rate, with an acceleration that
+        // doesn't depend on the ship's mass, so each class turns as tuned.
         let omega = forces.angular_velocity();
-        // `try_normalize` also rejects tiny (denormal) inputs, which make `angle_to` NaN.
-        let mut angular_accel = if let Some(thrust_direction) = input.thrust.try_normalize() {
-            let heading = forces.rotation() * Vec2::Y;
-            let error = heading.angle_to(thrust_direction);
-            config.turn_stiffness * error - config.turn_damping * omega
-        } else {
-            // Not thrusting: keep the heading, just settle the spin.
-            -config.turn_damping * omega
-        };
-        angular_accel = angular_accel.clamp(-config.max_angular_accel, config.max_angular_accel);
+        let max_accel = class_config.max_angular_accel;
+        let target_rate = match input.steering {
+            // `try_normalize` also rejects tiny (denormal) inputs, which make `angle_to` NaN.
+            Steering::Absolute { thrust } => match thrust.try_normalize() {
+                Some(thrust_direction) => {
+                    let error = heading.angle_to(thrust_direction);
+                    // No faster than it can still stop at the thrust direction.
+                    let stopping_rate = (2.0 * max_accel * error.abs()).sqrt();
+                    (config.heading_gain * error).clamp(-stopping_rate, stopping_rate)
+                }
+                // Not thrusting: keep the heading, just settle the spin.
+                None => 0.0,
+            },
+            Steering::Relative { turn, .. } => turn * class_config.max_turn_rate,
+        }
+        .clamp(-class_config.max_turn_rate, class_config.max_turn_rate);
+        let angular_accel = (config.turn_gain * (target_rate - omega)).clamp(-max_accel, max_accel);
         forces.apply_angular_acceleration(angular_accel);
 
         // Brake: decelerate against the world frame without overshooting zero. Holding
@@ -368,7 +486,7 @@ pub(crate) fn fly_ships(
         // brake works as before: it holds the ship still and brakes again after thrust.
         let v = forces.linear_velocity();
         let moving = v.length() > STOPPED_SPEED;
-        let thrusting = input.thrust.length() > config.brake_cancel_thrust;
+        let thrusting = input.steering.thrust_strength() > config.brake_cancel_thrust;
         let engaged = (input.brake || *brake == Brake::Engaged) && moving && !thrusting;
         brake.set_if_neq(if engaged {
             Brake::Engaged
@@ -377,7 +495,7 @@ pub(crate) fn fly_ships(
         });
         let mut brake_accel = Vec2::ZERO;
         // The brake's force stops an empty ship at `brake_accel`, a loaded one slower.
-        let full_brake = config.brake_accel * empty_mass / mass.0.max(1e-6);
+        let full_brake = config.brake_accel * config.empty_mass(class) / mass.0.max(1e-6);
         if engaged {
             let max_dv = full_brake * dt;
             brake_accel = if v.length() <= max_dv {
@@ -391,8 +509,8 @@ pub(crate) fn fly_ships(
         // The brake counts as thrust of the same strength.
         let brake_fraction = brake_accel / full_brake.max(1e-6);
         propulsion.set_if_neq(Propulsion {
-            linear: (input.thrust + brake_fraction).clamp_length_max(1.0),
-            angular: angular_accel / config.max_angular_accel.max(1e-6),
+            linear: (thrust + brake_fraction).clamp_length_max(1.0),
+            angular: angular_accel / max_accel.max(1e-6),
         });
     }
 }

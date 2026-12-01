@@ -15,6 +15,9 @@
 //! `KYPER_QUICKSTART_PLAYERS=2`, a second local player joins without a device, flown by
 //! the AI, so split-screen can be checked with a screenshot.
 //!
+//! `KYPER_SHIP=light|medium|heavy` and `KYPER_STEERING=absolute|relative` preset the
+//! lobby's SHIP and STEERING (the local players' ship class and steering scheme).
+//!
 //! For screenshots that come out the same every run (to compare before and after a
 //! change): `KYPER_SEED=<n>` starts every match with that world seed, so the asteroid
 //! field and everything else drawn from `SimRng` repeats, and `KYPER_NO_AI=1` leaves the

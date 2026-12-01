@@ -58,7 +58,7 @@ pub mod prelude {
     pub use crate::grappler::{Grappler, GrapplerConfig};
     pub use crate::health::{Health, HitZone, HitZones, Shield, ShieldBroken};
     pub use crate::impact::ImpactConfig;
-    pub use crate::input::{CanisterTransfer, ShipInput};
+    pub use crate::input::{CanisterTransfer, ShipInput, Steering};
     pub use crate::item::{Inventory, ItemConfig, ItemKind, ItemUse};
     pub use crate::light::{
         Contact, Exposure, LightConfig, LightSource, Observable, Occluder, Sight, SightRange,
@@ -77,7 +77,10 @@ pub mod prelude {
     pub use crate::scavenger::{Nest, Scavenger, ScavengerConfig, ScavengerTask};
     pub use crate::seeker::{Seeker, SeekerConfig};
     pub use crate::sentry::{Sentry, SentryConfig, SentryMode, SentryMount};
-    pub use crate::ship::{Brake, Propulsion, Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
+    pub use crate::ship::{
+        Brake, Propulsion, Ship, ShipClass, ShipClassConfig, ShipConfig, ShipInactive, Turret,
+        spawn_ship,
+    };
     pub use crate::transport::{
         Banked, BeaconCharge, CONTAINERS, Container, Course, Lane, Transport, TransportConfig,
         TransportState, WarpOut,

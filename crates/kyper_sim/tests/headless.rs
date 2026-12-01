@@ -45,7 +45,7 @@ fn ship_thrusts_and_turns_headless() {
 
     // Thrust right, aim down: the hull faces the thrust, the turret the aim.
     app.world_mut().entity_mut(ship).insert(ShipInput {
-        thrust: Vec2::X,
+        steering: Steering::Absolute { thrust: Vec2::X },
         aim: Vec2::NEG_Y,
         ..default()
     });
@@ -440,6 +440,114 @@ fn heading(app: &App, ship: Entity) -> Vec2 {
     (app.world().get::<Transform>(ship).unwrap().rotation * Vec3::Y).truncate()
 }
 
+fn spawn_test_ship_of(app: &mut App, class: ShipClass, position: Vec2) -> Entity {
+    let ship = spawn_test_ship(app, position);
+    app.world_mut().entity_mut(ship).insert(class);
+    app.world_mut().flush();
+    ship
+}
+
+/// Rotate-and-thrust: turning spins the hull and stops when let go; thrust pushes along
+/// the hull, weaker backwards.
+#[test]
+fn relative_steering_turns_and_thrusts_along_the_hull() {
+    use avian2d::prelude::{AngularVelocity, LinearVelocity};
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    let steer = |app: &mut App, thrust: Vec2, turn: f32| {
+        app.world_mut().entity_mut(ship).insert(ShipInput {
+            steering: Steering::Relative { thrust, turn },
+            ..default()
+        });
+    };
+
+    // Turn left (counter-clockwise) for a quarter second, then let go.
+    steer(&mut app, Vec2::ZERO, 1.0);
+    for _ in 0..16 {
+        app.update();
+    }
+    let turned = Vec2::Y.angle_to(heading(&app, ship));
+    assert!(turned > 0.3, "the hull should turn left: {turned}");
+    steer(&mut app, Vec2::ZERO, 0.0);
+    for _ in 0..32 {
+        app.update();
+    }
+    let spin = app.world().get::<AngularVelocity>(ship).unwrap().0;
+    assert!(spin.abs() < 0.05, "the spin should stop: {spin}");
+
+    // Full throttle: along the hull, not along the world's +Y.
+    let facing = heading(&app, ship);
+    steer(&mut app, Vec2::Y, 0.0);
+    for _ in 0..32 {
+        app.update();
+    }
+    let velocity = app.world().get::<LinearVelocity>(ship).unwrap().0;
+    assert!(
+        velocity.angle_to(facing).abs() < 0.05,
+        "thrust along the hull {facing}: {velocity}"
+    );
+    let forward_speed = velocity.length();
+
+    // Backwards for as long: slower than forwards.
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(LinearVelocity(Vec2::ZERO));
+    steer(&mut app, Vec2::NEG_Y, 0.0);
+    for _ in 0..32 {
+        app.update();
+    }
+    let velocity = app.world().get::<LinearVelocity>(ship).unwrap().0;
+    assert!(
+        velocity.dot(facing) < 0.0 && velocity.length() < forward_speed * 0.7,
+        "reverse is weaker: {velocity} vs {forward_speed} forwards"
+    );
+}
+
+/// The classes differ in size and handling: a heavy ship is longer and heavier and turns
+/// slower than a light one.
+#[test]
+fn ship_classes_differ_in_size_and_turning() {
+    use avian2d::prelude::{ColliderAabb, Mass};
+    let mut app = empty_app();
+    let ships = ShipClass::ALL.map(|class| {
+        let index = ShipClass::ALL.iter().position(|&c| c == class).unwrap() as f32;
+        spawn_test_ship_of(&mut app, class, Vec2::new(index * 12.0 - 12.0, 0.0))
+    });
+    app.update();
+    let masses = ships.map(|ship| app.world().get::<Mass>(ship).unwrap().0);
+    assert!(
+        masses[0] < masses[1] && masses[1] < masses[2],
+        "light < medium < heavy: {masses:?}"
+    );
+    let lengths = ships.map(|ship| {
+        let aabb = app.world().get::<ColliderAabb>(ship).unwrap();
+        aabb.max.y - aabb.min.y
+    });
+    assert!(
+        lengths[2] > lengths[1] * 1.8 && lengths[0] < lengths[1],
+        "{lengths:?}"
+    );
+
+    for &ship in &ships {
+        app.world_mut().entity_mut(ship).insert(ShipInput {
+            steering: Steering::Relative {
+                thrust: Vec2::ZERO,
+                turn: 1.0,
+            },
+            ..default()
+        });
+    }
+    for _ in 0..32 {
+        app.update();
+    }
+    let turned = ships.map(|ship| Vec2::Y.angle_to(heading(&app, ship)).abs());
+    assert!(
+        turned[0] > turned[1] && turned[1] > turned[2],
+        "light turns fastest, heavy slowest: {turned:?}"
+    );
+}
+
 #[test]
 fn hull_follows_thrust_while_gun_follows_turret() {
     use avian2d::prelude::LinearVelocity;
@@ -449,7 +557,9 @@ fn hull_follows_thrust_while_gun_follows_turret() {
 
     // Thrust left, aim down: the turret snaps to the aim at once.
     app.world_mut().entity_mut(ship).insert(ShipInput {
-        thrust: Vec2::NEG_X,
+        steering: Steering::Absolute {
+            thrust: Vec2::NEG_X,
+        },
         aim: Vec2::NEG_Y,
         ..default()
     });
@@ -495,7 +605,7 @@ fn hull_follows_thrust_while_gun_follows_turret() {
         app.update();
     }
     app.world_mut().entity_mut(ship).insert(ShipInput {
-        thrust: Vec2::X,
+        steering: Steering::Absolute { thrust: Vec2::X },
         ..default()
     });
     for _ in 0..64 {
@@ -603,7 +713,7 @@ fn a_full_hold_makes_the_ship_sluggish() {
     app.world_mut().get_mut::<Cargo>(loaded).unwrap().units = capacity;
     for ship in [empty, loaded] {
         app.world_mut().entity_mut(ship).insert(ShipInput {
-            thrust: Vec2::Y,
+            steering: Steering::Absolute { thrust: Vec2::Y },
             ..default()
         });
     }
@@ -661,7 +771,7 @@ fn thrust_cancels_the_brake() {
         &mut app,
         ship,
         ShipInput {
-            thrust: Vec2::Y,
+            steering: Steering::Absolute { thrust: Vec2::Y },
             ..default()
         },
     );
@@ -685,7 +795,9 @@ fn thrust_cancels_the_brake() {
         },
     );
     app.world_mut().entity_mut(ship).insert(ShipInput {
-        thrust: Vec2::Y * 0.05,
+        steering: Steering::Absolute {
+            thrust: Vec2::Y * 0.05,
+        },
         ..default()
     });
     app.update();
@@ -837,7 +949,7 @@ fn beam_snaps_under_overload() {
     app.world_mut().entity_mut(ship).insert(ShipInput {
         beam: true,
         aim: Vec2::Y,
-        thrust: -Vec2::Y,
+        steering: Steering::Absolute { thrust: -Vec2::Y },
         ..default()
     });
     let mut states = Vec::new();
@@ -1097,7 +1209,7 @@ fn shot_crystal_flies_off_and_is_collected() {
         let thrust =
             (to_target.normalize_or_zero() * 0.4).clamp_length_max(to_target.length() * 0.2);
         app.world_mut().entity_mut(ship).insert(ShipInput {
-            thrust,
+            steering: Steering::Absolute { thrust },
             brake: to_target.length() < 3.0,
             ..default()
         });
@@ -1441,7 +1553,9 @@ fn canister_extracts_and_can_be_towed_off() {
     app.world_mut().entity_mut(ship).insert(ShipInput {
         beam: true,
         reel: 1.0,
-        thrust: Vec2::NEG_Y,
+        steering: Steering::Absolute {
+            thrust: Vec2::NEG_Y,
+        },
         aim: Vec2::Y,
         ..default()
     });
@@ -1952,7 +2066,9 @@ fn transport_picks_up_caller_and_banks_once_it_leaves() {
 
     // Fly in, towing the crystal.
     app.world_mut().entity_mut(ship).insert(ShipInput {
-        thrust: Vec2::Y * 0.5,
+        steering: Steering::Absolute {
+            thrust: Vec2::Y * 0.5,
+        },
         beam: true,
         ..default()
     });
@@ -2068,7 +2184,9 @@ fn a_waiting_transport_banks_a_towed_canister_for_its_caller() {
         },
         ShipInput {
             beam: true,
-            thrust: Vec2::NEG_X * 0.3,
+            steering: Steering::Absolute {
+                thrust: Vec2::NEG_X * 0.3,
+            },
             ..default()
         },
     ));
@@ -3989,7 +4107,9 @@ fn seeker_searches_where_it_hears_a_ship_it_cannot_see() {
     let seeker = spawn_test_seeker(&mut app, Vec2::new(24.0, 0.0));
     let state = |app: &App| *app.world().get::<Seeker>(seeker).unwrap();
     app.world_mut().entity_mut(ship).insert(ShipInput {
-        thrust: Vec2::NEG_X * 0.5,
+        steering: Steering::Absolute {
+            thrust: Vec2::NEG_X * 0.5,
+        },
         ..default()
     });
     for _ in 0..16 {
@@ -4002,7 +4122,9 @@ fn seeker_searches_where_it_hears_a_ship_it_cannot_see() {
     );
 
     app.world_mut().entity_mut(ship).insert(ShipInput {
-        thrust: Vec2::NEG_X,
+        steering: Steering::Absolute {
+            thrust: Vec2::NEG_X,
+        },
         ..default()
     });
     run_until(&mut app, 8, |app| {
@@ -5150,7 +5272,9 @@ fn sentry_is_shot_down_or_pulled_off() {
     app.world_mut().entity_mut(ship).insert(ShipInput {
         beam: true,
         reel: 1.0,
-        thrust: Vec2::NEG_X,
+        steering: Steering::Absolute {
+            thrust: Vec2::NEG_X,
+        },
         aim: Vec2::X,
         ..default()
     });
@@ -5644,7 +5768,7 @@ fn tow(app: &mut App, ship: Entity, load: Entity, secs: u32) -> (Vec<f32>, f32) 
     app.world_mut().entity_mut(ship).insert(ShipInput {
         beam: true,
         aim: Vec2::Y,
-        thrust: -Vec2::Y,
+        steering: Steering::Absolute { thrust: -Vec2::Y },
         ..default()
     });
     let mut speeds = Vec::new();

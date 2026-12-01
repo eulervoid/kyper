@@ -106,7 +106,7 @@ Dev builds use Bevy's `dynamic_linking` feature.
 - Mostly Newtonian with **very slight linear and angular damping**. All values are tunable.
 - **Brake:** press to brake to a stop; thrust cancels. The brake decelerates against the world frame at 30 m/s² (thrust gives about 25 m/s²) and lands on zero, then releases (`Brake`, part of the predicted ship state). Holding it keeps the ship still. It counts as thrust for the retros and for exposure.
 - **Hull and turret** turn separately (`kyper_sim/src/ship.rs`):
-  - The **hull** (the body's `Rotation` and its triangle collider) turns towards the thrust input. Without thrust, it keeps its heading, so drifting, braking and bumps don't swing it round. A PD controller on angular acceleration (`turn_stiffness`, `turn_damping`, `max_angular_accel`) turns it, so turning feels the same regardless of mass.
+  - The **hull** (the body's `Rotation` and its triangle collider) turns as the steering says (§11.6): towards the thrust input with twin-stick steering (`Steering::Absolute`), at the turn input's rate with rotate-and-thrust (`Steering::Relative`). Without thrust or turn input, it keeps its heading, so drifting, braking and bumps don't swing it round. Its spin follows a target turn rate (`turn_gain`, `heading_gain`) up to the ship class's `max_turn_rate` and `max_angular_accel`, so turning doesn't depend on mass.
   - The **turret** (`Turret`, a world-space angle) points straight along the aim, with no turn delay. Without aim, it keeps its angle. It is plain state, replicated and predicted like `Gun`.
   - The turret carries the gun (direction and muzzle), the tractor beam's search direction and the headlight, so the light shows where you aim. The hull carries the canister deploy ray. Recoil pushes the body through its centre, against the barrel.
 - **Thrusters** are visual. Forces act through the centre, and `fly_ships` records what it applied (thrust plus brake, and turning) in `Propulsion`. The client (`kyper_client/src/thruster.rs`) gives a body a layout of nozzles (`Thrusters`); each fires as much as its push lines up with that force, plus its share of the turn from its lever. The ship has a main engine, two retros and a front and rear side thruster on each flank. Other bodies (drones, seekers) get thrusters by writing `Propulsion` and giving their model a layout.
@@ -588,7 +588,85 @@ The sim owns the match (`kyper_sim/src/match_loop.rs`); the client's screens onl
 ### Later / backlog
 - Match velocity with a target body.
 - Light probes (shootable).
-- Ship upgrades (cargo capacity, beam strength, etc.).
+- Ship upgrades: see §11.
 - Radiance-cascade global illumination (§7.4).
 - Better graphics, VFX, sound design (own sounds in place of Kenney's placeholders, §7.5).
 - Larger player counts and performance profiling.
+
+---
+
+## 11. Progression & ship building (draft)
+
+**Status: draft.** Direction agreed, details open. The steering prototype (§11.6) is built; next is the meta loop.
+
+Between matches, players keep what they extracted, refine and craft it at the **base station**, and build the ship for their next raid from modules. In a raid, everything fitted or carried is at risk.
+
+### 11.1 Vocabulary
+| Concept | Name | Notes |
+|---|---|---|
+| Crystals and other resources a ship carries in a raid | **Hold** | today's `Cargo` |
+| Items a ship carries in a raid | **Inventory** | today's `Inventory` |
+| What the player keeps between raids | **Stash** | |
+| What a ship takes into a raid | **Loadout** | its `Fitting` plus its inventory |
+| What a ship brings out (or loses) | **Haul** | |
+| A building block of a ship | **Module** | the frame segments are modules too |
+| Where a module attaches | **Connector** | |
+| Between raids: refining, crafting, fitting | **Base station** | the hangar screen |
+
+"Hull" stays the health layer under the shield (§3.3); a ship's structure is its modules. `Turret` (the aim) becomes `Aim` once ships carry several turret modules.
+
+### 11.2 Meta layer and sim boundary
+- The sim never knows the stash. `MatchSettings` carries a `Loadout` per ship; `MatchResults` returns a `Haul` per ship (extracted: hold, inventory, modules; destroyed: what was lost).
+- A new crate (`kyper_profile`) holds `Profile`, `Stash`, recipes and persistence: plain data and serde, no sim. Local file for now; later the server owns profiles so they can't be edited.
+- The client gets a base station screen between the lobby and the match.
+- **Death:** stock modules are always free, so a player never runs out of a flyable ship. Found or crafted modules and carried items are lost and drop as pickups (as found weapons do today). In respawn matches a ship comes back with the stock fitting. *Open:* whether respawn matches should count for progression at all.
+
+### 11.3 Resources and crafting
+- Several resources, each tied to a **place and its risk**, so where to go is the decision. First set:
+  - **Common crystal** (today's): everywhere.
+  - **Sun crystal:** on rocks in full starlight; mining it exposes you (§7.3).
+  - **Shadow crystal:** deep in shadows, where mines and ambushes wait; you need your headlight.
+  - **Volatile ore:** unstable rocks that explode when shot or towed too long (§9.3).
+  - **Scrap alloy, electronics:** from derelicts (§6.7).
+  - **Drone cores:** from destroyed seekers, sentries and scavenger nests.
+- The hold counts each resource within one capacity. Each resource has its own **density**, so rare ones are heavy and slow the ship (§6.3). Pods show each resource's colour.
+- **Refining happens at the base station only:** raw resources → refined materials. **Crafting:** refined materials plus components → modules and consumables. Recipes are a data table in `kyper_profile` (numbers to balance, not behaviour).
+- Banked crystals become credits (exact economy open).
+
+### 11.4 Modular ships
+- Everything is a **module** joined at **connectors**, along a **spine**: a bow, N frame segments, a stern. Segments carry side connectors, mirrored by default. The base station screen is a list along the spine, not a free grid; the connector model allows a grid later.
+- **Module kinds:**
+  - **Core** (one per ship): bridge and reactor; sets the power budget and module limit. Better cores are a progression step.
+  - **Frame segments:** lengthen the ship and add connectors. **Cargo pods** are segments too, so more cargo means a longer ship.
+  - **Function modules:** engines, turrets, beam emitter, shield generator, sensors, launchers.
+- **Connectors are typed:** `Structural`, `Hardpoint { arc }`, `Engine` (facing aft), `Utility`. A module only fits its kind of connector (enforced by the types). A turret's firing arc comes from its connector.
+- **`Fitting`** is validated once (connectors, power budget, size cap). **`ShipStats`** are derived from it at spawn and replace the global `ShipConfig` numbers: compound collider, mass, centre of mass, real angular inertia (long ships turn slowly), thrust per direction from where the engines sit, hold capacity.
+- The fitting is fixed for a life, so it replicates once; per-module state (turret angles, heat) is predicted.
+- **Modules are hit zones** (`HitZones`, §6.5): shoot off an engine to slow a ship, breach a pod to spill its hold. Destroyed modules are disabled, not detached (the collider never changes mid-life).
+- **Size costs:** bigger target, slower turns, more mass, maybe seen from further away. A hard size cap keeps ships able to pass rock gaps and dock with the evac.
+- **Turrets:** each tracks the aim within its arc at its own turn rate; the trigger fires every turret of its fire group that can bear. Every ship keeps one 360° dorsal mount (beam, main gun); narrow arcs are the price of heavy weapons. A second fire group (rockets) needs a button: the gamepad layout gets reworked with fire groups.
+
+### 11.5 Item ideas
+- **Weapons:** rocket pod (dumbfire salvo, narrow arc); guided missile (locks only onto a ship you see, §7.3); flak; mining laser (strong on crystals, weak on shields); point defence (shoots seekers and rockets on its own); mine layer; torpedo (slow, heavy, towable); harpoon (rigid tether).
+- **Utility modules:** beam variants (strong, long, twin); smoke launcher (a temporary occluder: a shadow to hide in); flare launcher (a light source to reveal or bait); heat sink (less exposure from thrust and fire); decoy (fake radar contact plus noise); sensor array; shield generators (capacity vs slow regen); armour plates; afterburner; inertial damper (stronger brake); collector magnet; drone bay (own scavenger or grappler); canister rack; better extractor; refinery is *not* one (refining is base-only).
+- **Rare:** personal warp beacon (one-shot evac without a lane); secure vault (keeps N units on death); smuggler compartment (hidden from scans); beam jammer, flash mine, limpet launcher (§9.3) as player items.
+- **Valuables:** black boxes and data cores from wrecks, rare crystal variants, artifacts.
+
+### 11.6 Steering (prototype)
+Modular ships make heading matter (turret arcs, engine layout, long ships), so steering moves towards **rotate-and-thrust** (Asteroids, SubSpace, Reassembly, Starsector), prototyped next to today's twin-stick scheme:
+- `ShipInput::steering` is a `Steering`: `Absolute { thrust }` (twin-stick: world-space thrust, the hull turns towards it) or `Relative { thrust, turn }` (thrust in the hull's frame: `y` throttle, `x` strafe; `turn` sets a turn rate). AI ships fly `Absolute`.
+- Relative: forward is full thrust, reverse and strafe weaker (per ship class). Turning drives the spin towards `turn × max_turn_rate`, limited by `max_angular_accel`; without turn input the spin stops. Both schemes turn the hull through the same turn-rate controller, so a class turns equally fast in either.
+- Controls (relative): W/S or left stick up/down throttle, A/D or left stick left/right turn, Z/C strafe (keyboard only for now; the gamepad's bumpers reel the beam). The stick uses a per-axis dead zone so pushing up doesn't also turn. Aim is unchanged.
+- **Ship classes** (prototype stand-ins for fittings, `ShipClass`): **light** (smaller, lighter, agile), **medium** (today's ship), **heavy** (twice as long, heavier, slow to turn, weak strafe). Each has its own hull outline (today's, scaled), mass, thrust split and turn limits. The model is today's, scaled.
+- Lobby: **SHIP** (class of the local players' ships) and **STEERING** (scheme of the local players). `KYPER_SHIP=light|medium|heavy` and `KYPER_STEERING=absolute|relative` set them for quickstart runs.
+- **Playtest (2026-12-01):** both schemes feel good; rotate-and-thrust is slightly preferred. Both stay, as a player setting.
+- *Still open:* drift (an optional flight assist that cancels sideways drift), gamepad strafe, whether turning should come from real inertia instead of per-class limits (it will once fittings exist).
+
+### 11.7 Phases
+1. **Steering prototype** with ship classes (§11.6).
+2. **Meta loop:** `Profile`, `Stash`, `Loadout`, `Haul` with today's items and weapons; base station screen; file persistence.
+3. **Modules:** spine, core, frame segments, cargo pods, engines; `ShipStats` derived from the fitting.
+4. **Multiple turrets:** hardpoints with arcs, fire groups.
+5. **Resources and crafting:** new resources in the world, refining and recipes at the base station.
+6. **Modules as hit zones.**
+7. **More content:** rockets, missiles, utility modules, more cores.

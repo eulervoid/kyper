@@ -60,6 +60,7 @@ fn main() {
         .init_state::<GameState>()
         .init_resource::<LocalShips>()
         .init_resource::<LocalPilots>()
+        .insert_resource(LocalShipClass::from_env().unwrap_or_default())
         .add_plugins((
             gamepad_mappings::plugin,
             input::plugin,
@@ -128,6 +129,26 @@ pub struct LocalShips(pub Vec<Entity>);
 #[derive(Resource, Default)]
 pub struct LocalPilots(pub Vec<String>);
 
+/// The class of the local players' ships (`docs/PLAN.md` §11.6). Set in the lobby, or with
+/// `KYPER_SHIP=light|medium|heavy`.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct LocalShipClass(pub ShipClass);
+
+impl LocalShipClass {
+    fn from_env() -> Option<Self> {
+        let class = match std::env::var("KYPER_SHIP").ok()?.as_str() {
+            "light" => ShipClass::Light,
+            "medium" => ShipClass::Medium,
+            "heavy" => ShipClass::Heavy,
+            other => {
+                warn!("KYPER_SHIP: no class named {other:?} (light, medium, heavy)");
+                return None;
+            }
+        };
+        Some(Self(class))
+    }
+}
+
 /// Where players start, by roster slot (inside the asteroid field's clearance).
 const PLAYER_SPAWNS: [Vec2; roster::MAX_SHIPS] = [
     Vec2::new(-4.0, 0.0),
@@ -147,6 +168,7 @@ pub(crate) fn start_match(
     mut commands: Commands,
     config: Res<ShipConfig>,
     roster: Res<Roster>,
+    local_class: Res<LocalShipClass>,
     session: Res<net::Session>,
     mut local_ships: ResMut<LocalShips>,
     mut local_pilots: ResMut<LocalPilots>,
@@ -178,7 +200,7 @@ pub(crate) fn start_match(
                 let ship = spawn_ship(&mut commands, &config, spawn);
                 commands
                     .entity(ship)
-                    .insert((LocalShip, Name::new(name.clone())));
+                    .insert((LocalShip, local_class.0, Name::new(name.clone())));
                 add_local_player(
                     &mut commands,
                     local_ships.0.len(),

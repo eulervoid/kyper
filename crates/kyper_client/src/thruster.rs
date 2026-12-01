@@ -57,7 +57,7 @@ pub struct Thruster {
 /// The nozzles of a body and the colour of their flames.
 #[derive(Component, Debug, Clone)]
 pub struct Thrusters {
-    pub layout: &'static [Thruster],
+    pub layout: Vec<Thruster>,
     pub color: Color,
 }
 
@@ -193,7 +193,7 @@ fn fire_thrusters(
                 thruster,
                 linear,
                 propulsion.angular,
-                max_lever(thrusters.layout),
+                max_lever(&thrusters.layout),
             )
         };
         let rate = if target > flame.level {

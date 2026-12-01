@@ -44,7 +44,7 @@ use crate::{
     thruster::{Thruster, Thrusters},
 };
 
-/// Nozzles of the ship model (`tools/cad/kyper_cad/player.py`): twin main engines at the
+/// Nozzles of the (medium) ship model (`tools/cad/kyper_cad/player.py`): twin main engines at the
 /// tail, RCS quads on the nose corners (a retro and a side thruster each), and on each
 /// outrigger pod a side thruster and a fore and aft one.
 const SHIP_THRUSTERS: [Thruster; 12] = [
@@ -1809,24 +1809,38 @@ pub struct TurretModel(pub WeaponKind);
 /// A system rather than an `Add<Ship>` observer: the colour depends on `LocalShip`,
 /// which is inserted after the ship is spawned.
 fn add_ship_visuals(
-    ships: Query<(Entity, Has<LocalShip>, Option<&Weapons>), (With<Ship>, Without<Mesh3d>)>,
+    ships: Query<
+        (Entity, &ShipClass, Has<LocalShip>, Option<&Weapons>),
+        (With<Ship>, Without<Mesh3d>),
+    >,
+    ship_config: Res<ShipConfig>,
     materials: Res<SolidMaterials>,
     mut lit_materials: ResMut<Assets<LitMaterial>>,
     models: Res<Models>,
     mut commands: Commands,
 ) {
-    for (ship, is_local, weapons) in &ships {
+    for (ship, &class, is_local, weapons) in &ships {
         let materials = if is_local {
             &materials.local_ship
         } else {
             &materials.other_ship
         };
         let mut hull = commands.entity(ship);
+        // The nozzles sit on the model, which is scaled to the class's hull.
+        let scale = ship_config.class(class).hull_scale;
+        let layout = SHIP_THRUSTERS
+            .iter()
+            .map(|thruster| Thruster {
+                position: thruster.position * scale,
+                size: thruster.size * scale.x,
+                ..*thruster
+            })
+            .collect();
         hull.insert(Thrusters {
-            layout: &SHIP_THRUSTERS,
+            layout,
             color: materials.color,
         });
-        models.insert_visuals(Model::Ship, &mut hull, Some(&materials.hull_paint));
+        models.insert_visuals(Model::Ship(class), &mut hull, Some(&materials.hull_paint));
         // The barrel glows with the gun's heat, so each ship paints it with its own copy.
         let Some(turret_paint) = lit_materials.get(&materials.turret_paint).cloned() else {
             continue;

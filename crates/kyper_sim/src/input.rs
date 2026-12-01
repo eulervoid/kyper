@@ -7,7 +7,8 @@ use crate::SimSet;
 use crate::item::ItemKind;
 
 /// Per-tick control state of a ship. Written by the local device, an AI, or (later)
-/// the network; read by the simulation. Everything is in world space.
+/// the network; read by the simulation. Everything is in world space, except a
+/// [`Steering::Relative`] thrust.
 ///
 /// Buttons are stored as "held" state; systems that need edges compare against
 /// [`PreviousShipInput`], so this works the same when inputs arrive over the network.
@@ -19,8 +20,8 @@ use crate::item::ItemKind;
 #[reflect(Component)]
 #[serde(into = "WireShipInput", from = "WireShipInput")]
 pub struct ShipInput {
-    /// Desired thrust direction and strength, length `<= 1`.
-    pub thrust: Vec2,
+    /// Thrust and turning.
+    pub steering: Steering,
     /// Desired facing direction. `Vec2::ZERO` means "keep current heading".
     pub aim: Vec2,
     pub fire: bool,
@@ -39,6 +40,56 @@ pub struct ShipInput {
     pub use_item: Option<ItemKind>,
     /// Press to ping the radar.
     pub ping: bool,
+}
+
+/// How the pilot steers the hull (`docs/PLAN.md` §11.6).
+#[derive(Reflect, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Steering {
+    /// Twin-stick: `thrust` in world space, length `<= 1`, at full force in every
+    /// direction; the hull turns towards it.
+    Absolute { thrust: Vec2 },
+    /// Rotate-and-thrust: `thrust` in the hull's frame (`+Y` forward, `+X` right), length
+    /// `<= 1`, weaker backwards and sideways; `turn` in `-1..=1` (counter-clockwise
+    /// positive) sets the turn rate.
+    Relative { thrust: Vec2, turn: f32 },
+}
+
+impl Default for Steering {
+    fn default() -> Self {
+        Steering::Absolute { thrust: Vec2::ZERO }
+    }
+}
+
+impl Steering {
+    /// How hard the pilot thrusts, `0..=1`, whichever way.
+    pub fn thrust_strength(&self) -> f32 {
+        match *self {
+            Steering::Absolute { thrust } | Steering::Relative { thrust, .. } => thrust.length(),
+        }
+    }
+
+    fn sanitized(self) -> Self {
+        let thrust = |thrust: Vec2| {
+            if thrust.is_finite() {
+                thrust.clamp_length_max(1.0)
+            } else {
+                Vec2::ZERO
+            }
+        };
+        match self {
+            Steering::Absolute { thrust: raw } => Steering::Absolute {
+                thrust: thrust(raw),
+            },
+            Steering::Relative { thrust: raw, turn } => Steering::Relative {
+                thrust: thrust(raw),
+                turn: if turn.is_finite() {
+                    turn.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                },
+            },
+        }
+    }
 }
 
 /// Which way crystals move between a ship's hold and the canister its beam holds.
@@ -67,7 +118,7 @@ impl ShipInput {
     /// Never trust input from a device or client.
     pub fn sanitized(mut self) -> Self {
         let finite = |v: Vec2| if v.is_finite() { v } else { Vec2::ZERO };
-        self.thrust = finite(self.thrust).clamp_length_max(1.0);
+        self.steering = self.steering.sanitized();
         self.aim = finite(self.aim).normalize_or_zero();
         self.reel = if self.reel.is_finite() {
             self.reel.clamp(-1.0, 1.0)
@@ -78,22 +129,28 @@ impl ShipInput {
     }
 }
 
-/// Steps per unit of the analog values (thrust, reel) on the wire: one signed byte each.
+/// Steps per unit of the analog values (thrust, turn, reel) on the wire: one signed byte each.
 const ANALOG_STEPS: f32 = 127.0;
 /// Steps per turn of the aim on the wire: two bytes.
 const AIM_STEPS: f32 = 65536.0;
 
 /// How [`ShipInput`] goes over the network: analog values in steps, the aim as an angle,
-/// the buttons as bits. About 9 bytes instead of 28.
+/// the buttons as bits. About 10 bytes (12 at most) instead of 32.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct WireShipInput {
-    thrust: [i8; 2],
+    steering: WireSteering,
     /// `None` keeps the current heading.
     aim: Option<u16>,
     reel: i8,
     buttons: u8,
     canister: CanisterTransfer,
     use_item: Option<ItemKind>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+enum WireSteering {
+    Absolute { thrust: [i8; 2] },
+    Relative { thrust: [i8; 2], turn: i8 },
 }
 
 /// The order of the buttons in [`WireShipInput::buttons`].
@@ -108,24 +165,22 @@ const PING: u8 = 1 << 6;
 impl WireShipInput {
     /// Rounds an input that is already in range (sanitized but for the rounding).
     fn encode(input: ShipInput) -> Self {
-        let steps = |value: f32| (value * ANALOG_STEPS).round() as i8;
-        let mut thrust = [steps(input.thrust.x), steps(input.thrust.y)];
-        // Rounding may push the length past 1: shorten the longer axis until it isn't.
-        while analog(thrust[0]).hypot(analog(thrust[1])) > 1.0 {
-            let longer = if thrust[0].abs() >= thrust[1].abs() {
-                0
-            } else {
-                1
-            };
-            thrust[longer] -= thrust[longer].signum();
-        }
+        let steering = match input.steering {
+            Steering::Absolute { thrust } => WireSteering::Absolute {
+                thrust: encode_thrust(thrust),
+            },
+            Steering::Relative { thrust, turn } => WireSteering::Relative {
+                thrust: encode_thrust(thrust),
+                turn: steps(turn),
+            },
+        };
         let aim = (input.aim != Vec2::ZERO).then(|| {
             let turns = input.aim.to_angle().rem_euclid(TAU) / TAU;
             ((turns * AIM_STEPS).round() as u32 % AIM_STEPS as u32) as u16
         });
         let button = |held: bool, bit: u8| if held { bit } else { 0 };
         Self {
-            thrust,
+            steering,
             aim,
             reel: steps(input.reel),
             buttons: button(input.fire, FIRE)
@@ -141,8 +196,31 @@ impl WireShipInput {
     }
 }
 
+fn steps(value: f32) -> i8 {
+    (value * ANALOG_STEPS).round() as i8
+}
+
+/// A thrust of length `<= 1` in steps, still no longer than 1.
+fn encode_thrust(thrust: Vec2) -> [i8; 2] {
+    let mut thrust = [steps(thrust.x), steps(thrust.y)];
+    // Rounding may push the length past 1: shorten the longer axis until it isn't.
+    while analog(thrust[0]).hypot(analog(thrust[1])) > 1.0 {
+        let longer = if thrust[0].abs() >= thrust[1].abs() {
+            0
+        } else {
+            1
+        };
+        thrust[longer] -= thrust[longer].signum();
+    }
+    thrust
+}
+
 fn analog(steps: i8) -> f32 {
     steps as f32 / ANALOG_STEPS
+}
+
+fn decode_thrust(thrust: [i8; 2]) -> Vec2 {
+    Vec2::new(analog(thrust[0]), analog(thrust[1]))
 }
 
 impl From<ShipInput> for WireShipInput {
@@ -155,7 +233,15 @@ impl From<WireShipInput> for ShipInput {
     fn from(wire: WireShipInput) -> Self {
         let held = |bit: u8| wire.buttons & bit != 0;
         Self {
-            thrust: Vec2::new(analog(wire.thrust[0]), analog(wire.thrust[1])),
+            steering: match wire.steering {
+                WireSteering::Absolute { thrust } => Steering::Absolute {
+                    thrust: decode_thrust(thrust),
+                },
+                WireSteering::Relative { thrust, turn } => Steering::Relative {
+                    thrust: decode_thrust(thrust),
+                    turn: analog(turn),
+                },
+            },
             aim: wire.aim.map_or(Vec2::ZERO, |steps| {
                 Vec2::from_angle(steps as f32 / AIM_STEPS * TAU)
             }),
@@ -201,9 +287,17 @@ mod tests {
     fn inputs() -> impl Iterator<Item = ShipInput> {
         (0..2000).map(|i| {
             let f = i as f32;
+            let thrust =
+                Vec2::new((f * 0.37).sin(), (f * 0.91).cos()) * (1.0 + (f * 0.13).sin() * 0.3);
             ShipInput {
-                thrust: Vec2::new((f * 0.37).sin(), (f * 0.91).cos())
-                    * (1.0 + (f * 0.13).sin() * 0.3),
+                steering: if i % 2 == 0 {
+                    Steering::Absolute { thrust }
+                } else {
+                    Steering::Relative {
+                        thrust,
+                        turn: (f * 0.53).sin() * 1.2,
+                    }
+                },
                 aim: if i % 7 == 0 {
                     Vec2::ZERO
                 } else {
@@ -230,7 +324,7 @@ mod tests {
         for input in inputs() {
             let once = input.sanitized();
             assert_eq!(once.sanitized(), once, "{input:?}");
-            assert!(once.thrust.length() <= 1.0);
+            assert!(once.steering.thrust_strength() <= 1.0);
         }
     }
 
@@ -239,7 +333,7 @@ mod tests {
     fn the_wire_carries_the_sanitized_input() {
         for input in inputs() {
             let bytes = postcard::to_allocvec(&input).unwrap();
-            assert!(bytes.len() <= 10, "{} bytes", bytes.len());
+            assert!(bytes.len() <= 12, "{} bytes", bytes.len());
             let received: ShipInput = postcard::from_bytes(&bytes).unwrap();
             assert_eq!(received, input.sanitized(), "{input:?}");
         }

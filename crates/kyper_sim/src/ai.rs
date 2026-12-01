@@ -26,7 +26,7 @@ use crate::beam::{BeamConfig, TractorBeam};
 use crate::canister::{Canister, CanisterConfig, CanisterState};
 use crate::crystal::{Cargo, CrystalDeposit};
 use crate::health::{Health, Shield};
-use crate::input::{CanisterTransfer, ShipInput};
+use crate::input::{CanisterTransfer, ShipInput, Steering};
 use crate::item::{Inventory, ItemConfig, ItemKind, ItemUse};
 use crate::light::{LightConfig, Sight};
 use crate::match_loop::MatchSettings;
@@ -616,6 +616,8 @@ fn fly_to_goals(
             WeaponKind::Cannon | WeaponKind::ChargeCannon => 0.0,
         };
         let mut next = ShipInput::default();
+        // World-space thrust: AI pilots fly twin-stick (`Steering::Absolute`).
+        let mut thrust = Vec2::ZERO;
 
         match pilot.goal {
             AiGoal::Idle => {}
@@ -630,11 +632,11 @@ fn fly_to_goals(
                         && next.aim.length() > min_fire_distance;
                     // Backing away buys time to shoot it before it gets close.
                     let away = here - offset.normalize_or(Vec2::X) * config.engage_range;
-                    next.thrust = seek(here, velocity.0, away, config.cruise_speed, 0.0);
+                    thrust = seek(here, velocity.0, away, config.cruise_speed, 0.0);
                 }
             }
             AiGoal::Search { point, .. } => {
-                next.thrust = seek(here, velocity.0, point, config.search_speed, 6.0);
+                thrust = seek(here, velocity.0, point, config.search_speed, 6.0);
                 let offset = point - here;
                 let sweep = tick.0 as f32 / TICK_HZ as f32 * config.search_sweep_rate;
                 next.aim = if offset.length() > 6.0 {
@@ -645,12 +647,12 @@ fn fly_to_goals(
                 next.lights = true;
             }
             AiGoal::Wander { point } => {
-                next.thrust = seek(here, velocity.0, point, config.cruise_speed * 0.6, 8.0);
-                next.aim = next.thrust;
+                thrust = seek(here, velocity.0, point, config.cruise_speed * 0.6, 8.0);
+                next.aim = thrust;
             }
             AiGoal::Collect { pickup } => {
                 if let Ok((target, _)) = bodies.get(pickup) {
-                    next.thrust = seek(here, velocity.0, target.0, config.cruise_speed * 0.6, 4.0);
+                    thrust = seek(here, velocity.0, target.0, config.cruise_speed * 0.6, 4.0);
                     next.aim = target.0 - here;
                 }
             }
@@ -666,7 +668,7 @@ fn fly_to_goals(
                     let station = body_position.0
                         + outward * (derelict.kind.bounding_radius() + config.salvage_standoff);
                     let relative_velocity = velocity.0 - body_velocity.0;
-                    next.thrust = seek(
+                    thrust = seek(
                         here,
                         relative_velocity,
                         station,
@@ -715,8 +717,8 @@ fn fly_to_goals(
                         | TransportState::Departing { .. }
                         | TransportState::LeavingEmpty { .. } => transport.beacon,
                     };
-                    next.thrust = seek(here, velocity.0, meeting_point, config.cruise_speed, 6.0);
-                    next.aim = next.thrust;
+                    thrust = seek(here, velocity.0, meeting_point, config.cruise_speed, 6.0);
+                    next.aim = thrust;
                     if transport.state.takes_cargo(tick.0) {
                         next.aim = transport_position.0 - here;
                         // Let go of a snapped beam, or one that caught something else on the
@@ -735,7 +737,7 @@ fn fly_to_goals(
             AiGoal::Stash { canister } => {
                 if let Ok((target, _)) = bodies.get(canister) {
                     // Hold still near it, beam it and fill it.
-                    next.thrust = seek(here, velocity.0, target.0, config.cruise_speed * 0.6, 6.0);
+                    thrust = seek(here, velocity.0, target.0, config.cruise_speed * 0.6, 6.0);
                     next.aim = target.0 - here;
                     let holding = beam.target() == Some(canister);
                     next.beam = beam_onto(
@@ -771,13 +773,11 @@ fn fly_to_goals(
                         );
                         let outward = (here - hull).normalize_or(Vec2::X);
                         let station = hull + outward * config.bank_standoff;
-                        next.thrust =
-                            seek(here, velocity.0, station, config.cruise_speed * 0.5, 6.0);
+                        thrust = seek(here, velocity.0, station, config.cruise_speed * 0.5, 6.0);
                         next.beam = true;
                         next.reel = 1.0;
                     } else {
-                        next.thrust =
-                            seek(here, velocity.0, target.0, config.cruise_speed * 0.6, 6.0);
+                        thrust = seek(here, velocity.0, target.0, config.cruise_speed * 0.6, 6.0);
                         next.beam = beam_onto(
                             beam,
                             canister,
@@ -803,7 +803,7 @@ fn fly_to_goals(
                     next.fire =
                         weapon_configs.sustained_trigger(weapons.active(), on_target, tick.0);
                     let station = target.0 - offset.normalize_or(Vec2::X) * config.raid_standoff;
-                    next.thrust = seek(here, -relative_velocity, station, config.cruise_speed, 6.0);
+                    thrust = seek(here, -relative_velocity, station, config.cruise_speed, 6.0);
                 }
             }
             AiGoal::Mine { asteroid } => {
@@ -818,8 +818,7 @@ fn fly_to_goals(
                         // Hover at a standoff on the crystal's side and shoot it off.
                         let outward = (crystal - rock.0).normalize_or(Vec2::X);
                         let station = crystal + outward * config.mining_standoff;
-                        next.thrust =
-                            seek(here, velocity.0, station, config.cruise_speed * 0.6, 6.0);
+                        thrust = seek(here, velocity.0, station, config.cruise_speed * 0.6, 6.0);
                         let to_crystal = crystal - here;
                         next.aim = to_crystal;
                         next.fire = barrel.angle_to(to_crystal).abs() < config.fire_tolerance
@@ -850,7 +849,7 @@ fn fly_to_goals(
                     // Keep a medium distance: close in if far, back off if close.
                     let preferred = config.engage_range * 0.6;
                     let station = target.0 - offset.normalize_or(Vec2::X) * preferred;
-                    next.thrust = seek(here, velocity.0, station, config.cruise_speed, 6.0);
+                    thrust = seek(here, velocity.0, station, config.cruise_speed, 6.0);
                 }
             }
         }
@@ -885,18 +884,18 @@ fn fly_to_goals(
                 } else {
                     -1.0
                 };
-                next.thrust =
-                    (next.thrust + direction.perp() * side * urgency * 1.5 + hit.normal * urgency)
-                        .clamp_length_max(1.0);
+                thrust = (thrust + direction.perp() * side * urgency * 1.5 + hit.normal * urgency)
+                    .clamp_length_max(1.0);
             }
         }
 
         // Keep clear of the mines in sight.
         let keep_out = mine_config.trigger_radius + config.mine_margin;
         for mine in sight.visible.iter().filter_map(|&e| mines.get(e).ok()) {
-            next.thrust = avoid_mine(here, velocity.0, next.thrust, mine.0, keep_out);
+            thrust = avoid_mine(here, velocity.0, thrust, mine.0, keep_out);
         }
 
+        next.steering = Steering::Absolute { thrust };
         input.set_if_neq(next);
     }
 }

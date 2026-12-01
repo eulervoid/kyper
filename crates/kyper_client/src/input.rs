@@ -39,6 +39,15 @@ struct Thrust;
 #[action_output(Vec2)]
 struct AimStick;
 
+/// Strafing with [`SteeringScheme::Relative`] (keyboard only for now).
+#[derive(InputAction)]
+#[action_output(f32)]
+struct StrafeLeft;
+
+#[derive(InputAction)]
+#[action_output(f32)]
+struct StrafeRight;
+
 #[derive(InputAction)]
 #[action_output(f32)]
 struct Fire;
@@ -129,6 +138,65 @@ impl Default for LightSwitch {
     }
 }
 
+/// How the local players steer (`docs/PLAN.md` §11.6): what the thrust stick (or WASD)
+/// means. Set in the lobby, or with `KYPER_STEERING=absolute|relative`.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SteeringScheme {
+    /// Twin-stick: push where to go; the hull turns that way.
+    #[default]
+    Absolute,
+    /// Rotate-and-thrust: up and down thrust forwards and backwards, left and right turn.
+    Relative,
+}
+
+impl SteeringScheme {
+    pub fn from_env() -> Option<Self> {
+        match std::env::var("KYPER_STEERING").ok()?.as_str() {
+            "absolute" => Some(SteeringScheme::Absolute),
+            "relative" => Some(SteeringScheme::Relative),
+            other => {
+                warn!("KYPER_STEERING: no scheme named {other:?} (absolute, relative)");
+                None
+            }
+        }
+    }
+
+    /// The ship's steering for a thrust stick at `stick` and strafe buttons at `strafe`
+    /// (`-1` left, `+1` right).
+    fn steering(self, stick: Vec2, strafe: f32) -> Steering {
+        match self {
+            SteeringScheme::Absolute => Steering::Absolute { thrust: stick },
+            SteeringScheme::Relative => {
+                let axes = independent_axes(stick);
+                Steering::Relative {
+                    thrust: Vec2::new(strafe, axes.y),
+                    // Right turns clockwise.
+                    turn: -axes.x,
+                }
+            }
+        }
+    }
+}
+
+/// Dead zone of each stick axis on its own, with [`SteeringScheme::Relative`]: pushing
+/// up doesn't also turn a little.
+const AXIS_DEAD_ZONE: f32 = 0.2;
+
+/// A stick's two axes as separate inputs: stretched from the disc to the square (so
+/// up-and-right on the keys, or a full diagonal on the stick, is full on both), each with
+/// its own dead zone.
+fn independent_axes(stick: Vec2) -> Vec2 {
+    let longer = stick.x.abs().max(stick.y.abs());
+    if longer <= 0.0 {
+        return Vec2::ZERO;
+    }
+    let square = (stick * stick.length() / longer).clamp(Vec2::NEG_ONE, Vec2::ONE);
+    let dead_zone = |value: f32| {
+        value.signum() * ((value.abs() - AXIS_DEAD_ZONE) / (1.0 - AXIS_DEAD_ZONE)).max(0.0)
+    };
+    Vec2::new(dead_zone(square.x), dead_zone(square.y))
+}
+
 /// Debug (`KYPER_HOLD`): the controller ignores its device, mouse cursor included, and
 /// its ship gets these buttons held and nothing else. They go through the actions (as BEI
 /// mocks), so the ship sees them as a player's.
@@ -189,6 +257,7 @@ const STICK_AIM_THRESHOLD: f32 = 0.3;
 pub fn plugin(app: &mut App) {
     app.add_plugins(EnhancedInputPlugin)
         .add_input_context::<PlayerController>()
+        .insert_resource(SteeringScheme::from_env().unwrap_or_default())
         .add_systems(
             PreUpdate,
             (
@@ -270,7 +339,7 @@ pub fn spawn_local_controller(
             PlayerController
             Actions<PlayerController> [
                 Action::<Thrust>::new()
-                ControlName("THRUST")
+                ControlName("THRUST / TURN")
                 DeadZone
                 Bindings [
                     {preset::cardinal::wasd_keys()}
@@ -282,6 +351,16 @@ pub fn spawn_local_controller(
                 ControlName("AIM")
                 CursorAim
                 Bindings [ {preset::axial::right_stick()} ]
+                --
+                Action::<StrafeLeft>::new()
+                ControlName("STRAFE LEFT")
+                ~Down::new(BUTTON_ACTUATION)
+                Bindings [ Binding(KeyCode::KeyZ) ]
+                --
+                Action::<StrafeRight>::new()
+                ControlName("STRAFE RIGHT")
+                ~Down::new(BUTTON_ACTUATION)
+                Bindings [ Binding(KeyCode::KeyC) ]
                 --
                 Action::<Fire>::new()
                 ControlName("FIRE")
@@ -418,6 +497,8 @@ pub fn spawn_local_controller(
 struct ActionQueries<'w, 's> {
     thrust: Query<'w, 's, &'static Action<Thrust>>,
     aim_stick: Query<'w, 's, &'static Action<AimStick>>,
+    strafe_left: Query<'w, 's, &'static TriggerState, With<Action<StrafeLeft>>>,
+    strafe_right: Query<'w, 's, &'static TriggerState, With<Action<StrafeRight>>>,
     fire: Query<'w, 's, &'static TriggerState, With<Action<Fire>>>,
     beam: Query<'w, 's, &'static TriggerState, With<Action<Beam>>>,
     reel_in: Query<'w, 's, &'static TriggerState, With<Action<ReelIn>>>,
@@ -536,6 +617,7 @@ fn write_ship_input(
         Has<HeldInput>,
     )>,
     actions: ActionQueries,
+    scheme: Res<SteeringScheme>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
     cameras: Query<(&Camera, &GlobalTransform)>,
     mut ships: Query<(
@@ -582,6 +664,10 @@ fn write_ship_input(
                 .unwrap_or(Vec2::ZERO),
         };
 
+        let strafe = pressed(ctrl_actions, &actions.strafe_right) as i32 as f32
+            - pressed(ctrl_actions, &actions.strafe_left) as i32 as f32;
+        let steering = scheme.steering(read(ctrl_actions, &actions.thrust), strafe);
+
         let reel = pressed(ctrl_actions, &actions.reel_in) as i32 as f32
             - pressed(ctrl_actions, &actions.reel_out) as i32 as f32;
 
@@ -605,7 +691,7 @@ fn write_ship_input(
 
         let new_input = if buttons {
             ShipInput {
-                thrust: read(ctrl_actions, &actions.thrust),
+                steering,
                 aim,
                 fire: pressed(ctrl_actions, &actions.fire),
                 beam: pressed(ctrl_actions, &actions.beam),
@@ -620,7 +706,7 @@ fn write_ship_input(
             }
         } else {
             ShipInput {
-                thrust: read(ctrl_actions, &actions.thrust),
+                steering,
                 aim,
                 lights: lights.on,
                 ..default()
@@ -701,6 +787,8 @@ impl ShipControls<'_, '_> {
                 }
                 (name.0, join_labels(labels))
             })
+            // Not on this device (strafing on a gamepad, for now).
+            .filter(|(_, input)| !input.is_empty())
             .collect()
     }
 }
@@ -868,6 +956,23 @@ mod tests {
         assert!(!input(&app, ship).fire && !input(&app, ship).beam);
     }
 
+    #[test]
+    fn relative_steering_reads_the_axes_on_their_own() {
+        // Mostly up on the stick: full throttle, no turn.
+        let axes = independent_axes(Vec2::new(0.15, 0.98));
+        assert_eq!(axes.x, 0.0);
+        assert!(axes.y > 0.95, "{axes}");
+        // W and D (a normalized diagonal): full throttle and full turn.
+        let axes = independent_axes(Vec2::new(1.0, 1.0).normalize());
+        assert!((axes - Vec2::ONE).length() < 1e-4, "{axes}");
+        // D turns clockwise; C strafes right.
+        let Steering::Relative { thrust, turn } = SteeringScheme::Relative.steering(Vec2::X, 1.0)
+        else {
+            panic!("relative steering");
+        };
+        assert!(turn < -0.99 && thrust == Vec2::X, "{thrust} {turn}");
+    }
+
     /// The controls page lists every action, named for both kinds of device.
     #[test]
     fn every_action_has_a_named_control() {
@@ -886,14 +991,16 @@ mod tests {
                 .world_mut()
                 .run_system_once(move |controls: ShipControls| controls.rows(device))
                 .unwrap();
+            // Strafing has no gamepad buttons yet (PLAN §11.6).
+            let unbound = match device {
+                InputDevice::KeyboardMouse => 0,
+                InputDevice::Gamepad(_) => 2,
+            };
             assert_eq!(
-                rows.len(),
+                rows.len() + unbound,
                 actions,
-                "an action without a `ControlName` is missing from the page"
+                "an action without a `ControlName` or input is missing from the page"
             );
-            for (action, input) in rows {
-                assert!(!input.is_empty(), "{action} has no input on {device:?}");
-            }
         }
     }
 
@@ -904,7 +1011,7 @@ mod tests {
             .world_mut()
             .run_system_once(|controls: ShipControls| controls.rows(InputDevice::KeyboardMouse))
             .unwrap();
-        assert!(rows.contains(&("THRUST", "WASD".to_string())));
+        assert!(rows.contains(&("THRUST / TURN", "WASD".to_string())));
         assert!(rows.contains(&("AIM", "MOUSE".to_string())));
         let (mut app, _) = app_with_player(|_| InputDevice::Gamepad(Entity::PLACEHOLDER));
         let pad = InputDevice::Gamepad(Entity::PLACEHOLDER);
@@ -913,7 +1020,7 @@ mod tests {
             .run_system_once(move |controls: ShipControls| controls.rows(pad))
             .unwrap();
         assert!(rows.contains(&("BRAKE", "B / LS".to_string())));
-        assert!(rows.contains(&("THRUST", "LEFT STICK".to_string())));
+        assert!(rows.contains(&("THRUST / TURN", "LEFT STICK".to_string())));
     }
 
     /// A button held when the menu closes (or the match starts) stays off until released.

@@ -1,0 +1,21 @@
+[package]
+name = "kyper_server"
+description = "The dedicated headless server: players join it over iroh, take seats, ready up and play its matches."
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "kyper_server"
+path = "src/main.rs"
+
+[dependencies]
+kyper_sim.workspace = true
+kyper_net.workspace = true
+# Features come from `kyper_net`.
+lightyear.workspace = true
+bevy = { workspace = true, features = ["std", "bevy_log", "bevy_state", "multi_threaded"] }
+clap = { version = "4", features = ["derive"] }
+dirs = "6"
+
+[lints]
+workspace = true

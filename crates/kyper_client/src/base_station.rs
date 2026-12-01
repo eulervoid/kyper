@@ -15,7 +15,7 @@ use bevy::{prelude::*, ui_widgets::Activate};
 use kyper_profile::{Profile, Stash, price, profile_path};
 use kyper_sim::prelude::*;
 
-use crate::roster::{self, InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
+use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
 use crate::ui::{self, DIM, DefaultFocus, GAP, PAPER, Step, TAN, TEXT, TITLE, UiFont};
 use crate::{GameState, net};
 
@@ -272,7 +272,7 @@ fn spawn_player_column(
                 ..default()
             })
             .with_children(|line| {
-                line.spawn(font.text(roster::player_name(roster_slot), TEXT, TAN));
+                line.spawn(font.text(player_name(roster_slot), TEXT, TAN));
                 line.spawn(font.text(ui::device_name(device), TEXT, TAN));
             });
         column.spawn(font.label("Stash"));
@@ -411,7 +411,7 @@ fn launch(
         .iter()
         .enumerate()
         .filter(|(_, slot)| matches!(slot, RosterSlot::Local { .. }))
-        .map(|(index, _)| roster::player_name(index));
+        .map(|(index, _)| player_name(index));
     settings.loadouts.clear();
     let mut taken = Vec::new();
     for ((index, local), ship) in profiles.0.iter_mut().enumerate().zip(local_ships) {

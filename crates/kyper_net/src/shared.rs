@@ -23,12 +23,15 @@ pub fn server_addr(port: u16) -> SocketAddr {
 }
 
 /// How the server accepts clients.
-#[derive(Clone, Copy, Debug)]
+// Built once per server: the size of the key doesn't matter.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Debug)]
 pub enum ServerTransport {
     /// UDP with netcode's token handshake, for local play and tests.
     Udp { port: u16 },
-    /// iroh, for play across networks: clients join with the printed invite code.
-    Iroh,
+    /// iroh, for play across networks: clients join with the printed invite code, the public
+    /// half of `secret_key`.
+    Iroh { secret_key: crate::iroh::SecretKey },
 }
 
 /// How a client reaches the server.

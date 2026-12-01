@@ -25,6 +25,26 @@ pub enum MatchState {
     Running,
 }
 
+/// Most ships in a match, players and AI together.
+pub const MAX_SHIPS: usize = 8;
+
+/// Where players start, by roster slot (inside the asteroid field's clearance).
+pub const PLAYER_SPAWNS: [Vec2; MAX_SHIPS] = [
+    Vec2::new(-4.0, 0.0),
+    Vec2::new(4.0, 0.0),
+    Vec2::new(0.0, 4.0),
+    Vec2::new(0.0, -4.0),
+    Vec2::new(-8.0, 0.0),
+    Vec2::new(8.0, 0.0),
+    Vec2::new(0.0, 8.0),
+    Vec2::new(0.0, -8.0),
+];
+
+/// The name of the player in roster slot `index`, which their ship takes in the match.
+pub fn player_name(index: usize) -> String {
+    format!("P{}", index + 1)
+}
+
 /// How the next match is played. Built by the lobby; the host sends it to the players who
 /// joined.
 #[derive(Resource, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -54,11 +54,16 @@ const NO_SOCKET_ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V6(Ipv6Addr
 /// Hosts a game over iroh: put next to `RawServer` on the server entity, then trigger `Start`.
 /// Gets its [`Invite`] once the endpoint is reachable through its relay.
 ///
+/// The endpoint takes `secret_key`, whose public half is the invite code: the same key keeps
+/// the same code across restarts.
+///
 /// Stop the host with `Unlink`, never `Stop`: `Unlink` also ends in `Stopped` and unlinks every
 /// client, while `RawServer`'s `Stop` returns an error for every client whose `RemoteId` is not
 /// `PeerId::Raw` (lightyear_raw_connection 0.31), and Bevy's default error handler panics.
 #[derive(Component)]
-pub struct IrohHost;
+pub struct IrohHost {
+    pub secret_key: SecretKey,
+}
 
 /// The code peers join an [`IrohHost`] with: its endpoint ID. Added to the host once peers
 /// can dial it by ID alone.
@@ -231,14 +236,17 @@ impl Plugin for IrohTransportPlugin {
 /// `LinkStart` on a host or client entity opens its iroh endpoint as a child.
 fn open_endpoint(
     trigger: On<LinkStart>,
-    hosts: Query<(), (With<IrohHost>, Without<Linking>, Without<Linked>)>,
+    hosts: Query<&IrohHost, (Without<Linking>, Without<Linked>)>,
     clients: Query<&IrohClient, (Without<Linking>, Without<Linked>)>,
     network: Res<IrohNetwork>,
     mut commands: Commands,
 ) {
     let owner = trigger.entity;
-    if hosts.contains(owner) {
-        let builder = network.endpoint_builder().alpns(vec![ALPN.to_vec()]);
+    if let Ok(host) = hosts.get(owner) {
+        let builder = network
+            .endpoint_builder()
+            .secret_key(host.secret_key.clone())
+            .alpns(vec![ALPN.to_vec()]);
         commands
             .spawn((
                 ChildOf(owner),
@@ -455,7 +463,15 @@ mod tests {
 
     /// [`linked_pair`], the client joining with `secret_key`.
     fn linked_pair_with(app: &mut App, secret_key: SecretKey) -> (Entity, Entity, Entity) {
-        let host = app.world_mut().spawn((IrohHost, RawServer)).id();
+        let host = app
+            .world_mut()
+            .spawn((
+                IrohHost {
+                    secret_key: SecretKey::generate(),
+                },
+                RawServer,
+            ))
+            .id();
         app.world_mut().trigger(LinkStart { entity: host });
         update_until(app, "the host to open", |world| {
             world.get::<Linked>(host).is_some()

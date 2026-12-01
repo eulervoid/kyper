@@ -2,12 +2,11 @@
 //! who joined this game from other machines, and AI ships filling the remaining slots.
 
 use bevy::prelude::*;
+use kyper_sim::prelude::MAX_SHIPS;
 use lightyear::prelude::PeerId;
 
 /// At most two local players (split-screen).
 pub const MAX_LOCAL_PLAYERS: usize = 2;
-/// Most ships in a match, players and AI together.
-pub const MAX_SHIPS: usize = 8;
 
 /// The device a local player plays with. Each device drives at most one player.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -45,11 +44,6 @@ impl Default for Roster {
             slots: vec![RosterSlot::Ai; 4],
         }
     }
-}
-
-/// The name of the player in roster slot `index`, which their ship takes in the match.
-pub fn player_name(index: usize) -> String {
-    format!("P{}", index + 1)
 }
 
 impl Roster {

@@ -89,7 +89,9 @@ fn main() {
         }
         Some("server") => {
             let transport = match iroh {
-                Some(_) => ServerTransport::Iroh,
+                Some(_) => ServerTransport::Iroh {
+                    secret_key: SecretKey::generate(),
+                },
                 None => {
                     let port = port(2);
                     spike::ensure_port_free(port);

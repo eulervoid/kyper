@@ -3,7 +3,8 @@
 //! game can host (and shows the invite code) or join another game by its code.
 //!
 //! A host's roster lists the players who joined too, each with a button to kick them. A game
-//! that joined shows the host's roster and settings, and can't change them.
+//! that joined shows the host's roster and settings, and can't change them; instead of
+//! starting the match, its player readies up, and the server starts once everyone is.
 
 use std::time::Duration;
 
@@ -17,15 +18,17 @@ use bevy::{
     ui_widgets::{Activate, TextInput},
 };
 use kyper_net::iroh::Invite;
-use kyper_net::protocol::{HostRoster, HostRosterSlot};
+use kyper_net::protocol::{
+    HostMatch, HostRoster, HostRosterSlot, LobbyChannel, Readiness, SetReadiness,
+};
 use kyper_sim::prelude::*;
 use lightyear::prelude::server::ClientOf;
-use lightyear::prelude::{Connected, LocalId};
+use lightyear::prelude::{Connected, LocalId, MessageSender};
 
 use crate::LocalShipClass;
 use crate::button_labels::ButtonLabels;
 use crate::input::SteeringScheme;
-use crate::roster::{self, InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
+use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
 use crate::ui::{self, DIM, DefaultFocus, GAP, PAPER, Step, StepArrow, TAN, TEXT, TITLE, UiFont};
 use crate::{GameState, net};
 
@@ -49,6 +52,7 @@ pub fn plugin(app: &mut App) {
                 show_join_hint,
                 show_settings,
                 enable_start,
+                show_ready_button,
                 show_session,
             )
                 .run_if(in_state(GameState::Lobby)),
@@ -181,6 +185,10 @@ struct JoinHint;
 #[derive(Component)]
 struct StartButton;
 
+/// Marks this game's player ready or not ready, once joined.
+#[derive(Component)]
+struct ReadyButton;
+
 #[derive(Component)]
 struct HostButton;
 
@@ -238,6 +246,9 @@ fn spawn_lobby(mut commands: Commands, font: Res<UiFont>) {
                         footer
                             .spawn((StartButton, DefaultFocus, ui::menu_button(font, "Start")))
                             .observe(start_match);
+                        footer
+                            .spawn((ReadyButton, DefaultFocus, ui::menu_button(font, "Ready")))
+                            .observe(toggle_ready);
                     });
             });
         });
@@ -401,6 +412,7 @@ fn show_session(
     invites: Query<&Invite>,
     joined_players: Query<(), (With<ClientOf>, With<Connected>)>,
     clients: Query<(), With<Connected>>,
+    host_matches: Query<&HostMatch>,
     mut status: Single<&mut Text, With<SessionStatus>>,
     buttons: Query<
         (
@@ -436,9 +448,18 @@ fn show_session(
             ),
             Err(_) => "OPENING THE GAME TO THE NETWORK...".to_string(),
         },
-        net::Session::Join { client } => match clients.contains(client) {
-            true => "JOINED: THE HOST STARTS THE MATCH".to_string(),
-            false => "JOINING...".to_string(),
+        net::Session::Join { client } => match (clients.contains(client), host_matches.single()) {
+            (false, _) | (true, Err(_)) => "JOINING...".to_string(),
+            (true, Ok(HostMatch::Idle)) => {
+                "JOINED: THE MATCH STARTS ONCE EVERYONE IS READY".to_string()
+            }
+            (true, Ok(HostMatch::Countdown { seconds_left })) => {
+                format!("EVERYONE IS READY: THE MATCH STARTS IN {seconds_left}")
+            }
+            (true, Ok(HostMatch::Running(_))) => {
+                "A MATCH IS ON: YOU PLAY IN THE NEXT ONE".to_string()
+            }
+            (true, Ok(HostMatch::Over(_))) => "THE MATCH IS OVER".to_string(),
         },
     };
     if status.0 != shown {
@@ -571,7 +592,7 @@ struct RosterRow {
 impl RosterRow {
     fn player(index: usize, detail: &'static str, color: Color) -> Self {
         Self {
-            name: roster::player_name(index),
+            name: player_name(index),
             detail,
             color,
             kick: None,
@@ -617,19 +638,15 @@ fn show_roster(
             .collect(),
         net::Session::Join { client } => {
             let own_peer = local_ids.get(client).ok().map(|id| id.0);
-            let own_device = roster
-                .local_devices()
-                .next()
-                .unwrap_or(InputDevice::KeyboardMouse);
             host_rosters
                 .iter()
                 .flat_map(|host_roster| host_roster.0.iter().enumerate())
                 .map(|(index, slot)| match *slot {
                     HostRosterSlot::Local => RosterRow::player(index, "HOST", PAPER),
-                    HostRosterSlot::Remote { peer } if Some(peer) == own_peer => {
-                        RosterRow::player(index, ui::device_name(own_device), TAN)
+                    HostRosterSlot::Remote { peer, readiness } => {
+                        let color = if Some(peer) == own_peer { TAN } else { PAPER };
+                        RosterRow::player(index, readiness_name(readiness), color)
                     }
-                    HostRosterSlot::Remote { .. } => RosterRow::player(index, "JOINED", PAPER),
                     HostRosterSlot::Ai => RosterRow::ai(),
                 })
                 .collect()
@@ -674,6 +691,99 @@ fn show_roster(
             }
         });
     *shown = rows;
+}
+
+fn readiness_name(readiness: Readiness) -> &'static str {
+    match readiness {
+        Readiness::Ready => "READY",
+        Readiness::NotReady => "NOT READY",
+    }
+}
+
+/// This game's player's readiness in the server's roster, once joined and seated.
+pub(crate) fn own_readiness(
+    session: net::Session,
+    host_rosters: &Query<&HostRoster>,
+    local_ids: &Query<&LocalId>,
+) -> Option<Readiness> {
+    let net::Session::Join { client } = session else {
+        return None;
+    };
+    let own_peer = local_ids.get(client).ok()?.0;
+    host_rosters
+        .iter()
+        .flat_map(|host_roster| &host_roster.0)
+        .find_map(|slot| match *slot {
+            HostRosterSlot::Remote { peer, readiness } if peer == own_peer => Some(readiness),
+            HostRosterSlot::Local | HostRosterSlot::Remote { .. } | HostRosterSlot::Ai => None,
+        })
+}
+
+/// Asks the server to mark this game's player the other way.
+fn toggle_ready(
+    _: On<Activate>,
+    session: Res<net::Session>,
+    host_rosters: Query<&HostRoster>,
+    local_ids: Query<&LocalId>,
+    mut senders: Query<&mut MessageSender<SetReadiness>>,
+) {
+    let net::Session::Join { client } = *session else {
+        return;
+    };
+    let Some(readiness) = own_readiness(*session, &host_rosters, &local_ids) else {
+        return;
+    };
+    if let Ok(mut sender) = senders.get_mut(client) {
+        sender.send::<LobbyChannel>(SetReadiness(readiness.toggled()));
+    }
+}
+
+/// The Ready button takes the Start button's place once joined. It reads what pressing it
+/// does, and works while the server is in its lobby.
+fn show_ready_button(
+    mut commands: Commands,
+    session: Res<net::Session>,
+    host_rosters: Query<&HostRoster>,
+    local_ids: Query<&LocalId>,
+    host_matches: Query<&HostMatch>,
+    start: Single<&mut Node, (With<StartButton>, Without<ReadyButton>)>,
+    ready: Single<(Entity, &mut Node, &Children, Has<InteractionDisabled>), With<ReadyButton>>,
+    mut texts: Query<&mut Text>,
+) {
+    let joined = matches!(*session, net::Session::Join { .. });
+    let (start_display, ready_display) = match joined {
+        true => (Display::None, Display::Flex),
+        false => (Display::Flex, Display::None),
+    };
+    let mut start_node = start.into_inner();
+    if start_node.display != start_display {
+        start_node.display = start_display;
+    }
+    let (button, mut node, children, disabled) = ready.into_inner();
+    if node.display != ready_display {
+        node.display = ready_display;
+    }
+    let readiness = own_readiness(*session, &host_rosters, &local_ids);
+    let in_lobby = host_matches
+        .iter()
+        .any(|host_match| matches!(host_match, HostMatch::Idle | HostMatch::Countdown { .. }));
+    let caption = match readiness {
+        Some(Readiness::Ready) => "NOT READY",
+        Some(Readiness::NotReady) | None => "READY",
+    };
+    for child in children {
+        if let Ok(mut text) = texts.get_mut(*child)
+            && text.0 != caption
+        {
+            text.0 = caption.into();
+        }
+    }
+    let enabled = readiness.is_some() && in_lobby;
+    match (enabled, disabled) {
+        (true, true) => _ = commands.entity(button).remove::<InteractionDisabled>(),
+        (false, false) => _ = commands.entity(button).insert(InteractionDisabled),
+        (true, false) | (false, true) => {}
+    }
 }
 
 fn kick(activate: On<Activate>, buttons: Query<&KickButton>, mut commands: Commands) {

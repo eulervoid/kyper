@@ -33,8 +33,10 @@
 //!
 //! `KYPER_HOST=1` hosts from the lobby and prints `invite <code>`; with `KYPER_QUICKSTART`,
 //! the match starts once a player joined. `KYPER_JOIN=<code>` joins that host with the
-//! keyboard & mouse; the match starts when the host starts it. Two processes with
-//! `KYPER_SCREENSHOT` show a networked match from both sides.
+//! keyboard & mouse; the match starts when the host starts it. With `KYPER_READY=1`, a game
+//! that joined a server readies up once seated (once per run), so a `kyper_server` starts
+//! its match without anyone pressing Ready. Two processes with `KYPER_SCREENSHOT` show a
+//! networked match from both sides.
 //!
 //! `KYPER_TRIGGER_TRACE=1` logs, every frame a gamepad player fires or beams (and the
 //! frame it stops), the analog value and digital state Bevy holds for RT2 and LT2, to
@@ -64,9 +66,10 @@ use kyper_sim::{
     prelude::*,
 };
 
+use kyper_net::protocol::{HostRoster, LobbyChannel, Readiness, SetReadiness};
 use kyper_sim::is_authoritative;
-use lightyear::prelude::Connected;
 use lightyear::prelude::server::ClientOf;
+use lightyear::prelude::{Connected, LocalId, MessageSender};
 
 use crate::camera::{FollowCamera, PlayerView};
 use crate::input::{ControlledShip, HeldButton, HeldInput, PlayerController};
@@ -124,6 +127,12 @@ pub fn plugin(app: &mut App) {
     .add_systems(
         OnEnter(GameState::Lobby),
         (host_or_join, quickstart).chain(),
+    )
+    .add_systems(
+        Update,
+        ready_once_seated
+            .run_if(in_state(GameState::Lobby))
+            .run_if(|| std::env::var("KYPER_READY").is_ok_and(|value| value == "1")),
     )
     .add_systems(
         Update,
@@ -275,6 +284,27 @@ fn host_or_join(
 
 fn hosting_from_env() -> bool {
     std::env::var("KYPER_HOST").is_ok_and(|value| value == "1")
+}
+
+/// `KYPER_READY`, see the module docs.
+fn ready_once_seated(
+    session: Res<net::Session>,
+    host_rosters: Query<&HostRoster>,
+    local_ids: Query<&LocalId>,
+    mut senders: Query<&mut MessageSender<SetReadiness>>,
+    mut done: Local<bool>,
+) {
+    let net::Session::Join { client } = *session else {
+        return;
+    };
+    if *done || crate::lobby::own_readiness(*session, &host_rosters, &local_ids).is_none() {
+        return;
+    }
+    if let Ok(mut sender) = senders.get_mut(client) {
+        info!("KYPER_READY: ready");
+        sender.send::<LobbyChannel>(SetReadiness(Readiness::Ready));
+        *done = true;
+    }
 }
 
 /// Set by `KYPER_QUICKSTART` with `KYPER_HOST`: the match starts once a player joined.

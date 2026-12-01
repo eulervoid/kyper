@@ -291,7 +291,7 @@ mod tests {
     use bevy::state::app::StatesPlugin;
     use bevy::time::TimeUpdateStrategy;
     use kyper_net::iroh::SecretKey;
-    use kyper_net::protocol::{HostMatch, HostRoster, HostSettings, Readiness};
+    use kyper_net::protocol::{Readiness, ServerMatch, ServerRoster, ServerSettings};
     use kyper_sim::match_loop::{ShipFate, ShipResult};
 
     use super::*;
@@ -480,9 +480,9 @@ mod tests {
         app.finish();
         app.cleanup();
         app.world_mut().spawn((
-            HostMatch::default(),
-            HostSettings::default(),
-            HostRoster::default(),
+            ServerMatch::default(),
+            ServerSettings::default(),
+            ServerRoster::default(),
         ));
         app.update();
         app

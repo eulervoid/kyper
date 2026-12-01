@@ -2086,7 +2086,7 @@ fn transport_picks_up_caller_and_banks_once_it_leaves() {
     assert_eq!(load(&app, transport), 11);
     app.update();
     assert_eq!(
-        app.world().get::<Banked>(ship).unwrap().units,
+        app.world().get::<Haul>(ship).unwrap().crystals,
         0,
         "not banked before it leaves"
     );
@@ -2102,7 +2102,7 @@ fn transport_picks_up_caller_and_banks_once_it_leaves() {
         app.world().get::<ShipInactive>(ship),
         Some(ShipInactive::Extracted { banked: 11, .. })
     ));
-    assert_eq!(app.world().get::<Banked>(ship).unwrap().units, 11);
+    assert_eq!(app.world().get::<Haul>(ship).unwrap().crystals, 11);
 }
 
 /// A loading transport draws in a loose canister a few metres off its hull and takes its
@@ -2217,8 +2217,8 @@ fn a_waiting_transport_banks_a_towed_canister_for_its_caller() {
         app.world().get_entity(transport).is_err(),
         "transport should leave the arena"
     );
-    assert_eq!(app.world().get::<Banked>(caller).unwrap().units, 8);
-    assert_eq!(app.world().get::<Banked>(rival).unwrap().units, 0);
+    assert_eq!(app.world().get::<Haul>(caller).unwrap().crystals, 8);
+    assert_eq!(app.world().get::<Haul>(rival).unwrap().crystals, 0);
     assert!(
         app.world().get::<ShipInactive>(caller).is_none(),
         "the caller stays in the arena"
@@ -2317,7 +2317,7 @@ fn shooting_down_a_departing_transport_spills_its_load() {
         Some(ShipInactive::Destroyed { .. })
     ));
     assert_eq!(loose_units(&mut app), 9);
-    assert_eq!(app.world().get::<Banked>(ship).unwrap().units, 0);
+    assert_eq!(app.world().get::<Haul>(ship).unwrap().crystals, 0);
 }
 
 #[test]
@@ -3119,9 +3119,9 @@ fn respawn_ai_calls_a_transport_and_loads_it_over_the_tether() {
     app.update();
     app.world_mut().get_mut::<Cargo>(ai).unwrap().units = 50;
     run_until(&mut app, 64 * 50, |app| {
-        app.world().get::<Banked>(ai).unwrap().units > 0
+        app.world().get::<Haul>(ai).unwrap().crystals > 0
     });
-    assert_eq!(app.world().get::<Banked>(ai).unwrap().units, 50);
+    assert_eq!(app.world().get::<Haul>(ai).unwrap().crystals, 50);
     assert!(
         app.world().get::<ShipInactive>(ai).is_none(),
         "the ship stays in the arena"
@@ -3201,7 +3201,7 @@ fn ai_raids_a_rival_transport_and_collects_the_spill() {
     });
     assert!(app.world().get_entity(transport).is_err(), "shot down");
     assert_eq!(
-        app.world().get::<Banked>(rival).unwrap().units,
+        app.world().get::<Haul>(rival).unwrap().crystals,
         0,
         "before it got out"
     );
@@ -3288,7 +3288,7 @@ fn a_tethered_transport_is_loaded_and_leaves_when_full() {
     run_until(&mut app, 64 * 20, |app| {
         app.world().get_entity(transport).is_err()
     });
-    assert_eq!(app.world().get::<Banked>(ship).unwrap().units, fill);
+    assert_eq!(app.world().get::<Haul>(ship).unwrap().crystals, fill);
     assert!(
         app.world().get::<ShipInactive>(ship).is_none(),
         "the caller stays in the arena"
@@ -3527,7 +3527,7 @@ fn a_shot_container_spills_its_share_and_the_rest_is_banked() {
     });
     assert!(app.world().get_entity(transport).is_err(), "it warps out");
     assert_eq!(
-        app.world().get::<Banked>(ship).unwrap().units,
+        app.world().get::<Haul>(ship).unwrap().crystals,
         15,
         "what is left aboard is banked"
     );
@@ -3699,11 +3699,11 @@ fn soak_ai_match() {
     println!("goal ticks: {goals:?}");
     let mut q = app
         .world_mut()
-        .query::<(&Cargo, &Banked, &Health, Option<&ShipInactive>)>();
-    for (cargo, banked, health, inactive) in q.iter(app.world()) {
+        .query::<(&Cargo, &Haul, &Health, Option<&ShipInactive>)>();
+    for (cargo, haul, health, inactive) in q.iter(app.world()) {
         println!(
             "cargo {} banked {} health {:.0} inactive {:?}",
-            cargo.units, banked.units, health.current, inactive
+            cargo.units, haul.crystals, health.current, inactive
         );
     }
     println!("loose crystals: {}", loose_units(&mut app));
@@ -6049,5 +6049,154 @@ fn client_leaves_despawns_to_the_server() {
         app.world().get::<Cargo>(ship).unwrap().units,
         0,
         "collecting is the server's"
+    );
+}
+
+// --- Loadouts and hauls ------------------------------------------------------------------
+
+/// A grenade launcher and a shield charge.
+fn test_loadout() -> Loadout {
+    let mut inventory = Inventory::default();
+    assert!(inventory.add(ItemKind::ShieldCharge, &ItemConfig::default()));
+    Loadout {
+        weapon: WeaponKind::GrenadeLauncher,
+        inventory,
+    }
+}
+
+/// A ship named `P1`, which takes in [`test_loadout`].
+fn spawn_outfitted_ship(app: &mut App, position: Vec2) -> Entity {
+    app.world_mut()
+        .resource_mut::<MatchSettings>()
+        .loadouts
+        .insert("P1".into(), test_loadout());
+    let ship = spawn_test_ship(app, position);
+    app.world_mut().entity_mut(ship).insert(Name::new("P1"));
+    app.update();
+    ship
+}
+
+fn is_stock(app: &App, ship: Entity) -> bool {
+    app.world().get::<Weapons>(ship).unwrap().active().kind() == WeaponKind::Cannon
+        && app.world().get::<Inventory>(ship).unwrap().items().count() == 0
+        && *app.world().get::<Loadout>(ship).unwrap() == Loadout::default()
+}
+
+#[test]
+fn a_ship_takes_in_its_loadout_and_others_fly_stock() {
+    let mut app = empty_app();
+    let ship = spawn_outfitted_ship(&mut app, Vec2::ZERO);
+    let other = spawn_test_ship(&mut app, Vec2::new(10.0, 0.0));
+    app.update();
+    assert_eq!(
+        app.world().get::<Weapons>(ship).unwrap().active().kind(),
+        WeaponKind::GrenadeLauncher
+    );
+    assert_eq!(
+        app.world()
+            .get::<Inventory>(ship)
+            .unwrap()
+            .count(ItemKind::ShieldCharge),
+        1
+    );
+    assert_eq!(app.world().get::<Loadout>(ship), Some(&test_loadout()));
+    assert!(is_stock(&app, other), "a ship not listed flies stock");
+}
+
+#[test]
+fn an_extracted_ship_brings_its_loadout_out_and_comes_back_stock() {
+    let mut app = small_arena_app();
+    let ship = spawn_outfitted_ship(&mut app, Vec2::new(0.0, -12.0));
+    let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
+    app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 7;
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        steering: Steering::Absolute {
+            thrust: Vec2::Y * 0.5,
+        },
+        ..default()
+    });
+    run_until(&mut app, 64 * 25, |app| {
+        app.world().get_entity(transport).is_err()
+    });
+    assert!(matches!(
+        app.world().get::<ShipInactive>(ship),
+        Some(ShipInactive::Extracted { banked: 7, .. })
+    ));
+    assert_eq!(
+        app.world().get::<Haul>(ship),
+        Some(&Haul {
+            crystals: 7,
+            extracted: test_loadout().gear(),
+            lost: Gear::default(),
+        })
+    );
+    assert!(is_stock(&app, ship), "it left everything in the haul");
+
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(ShipInput::default());
+    run_until(&mut app, 64 * 10, |app| {
+        app.world().get::<ShipInactive>(ship).is_none()
+    });
+    assert!(
+        app.world().get::<ShipInactive>(ship).is_none(),
+        "it respawns"
+    );
+    assert!(is_stock(&app, ship), "it comes back with the stock loadout");
+}
+
+#[test]
+fn a_destroyed_ship_loses_its_loadout() {
+    let mut app = empty_app();
+    let ship = spawn_outfitted_ship(&mut app, Vec2::ZERO);
+    destroy_ship(&mut app, ship);
+    assert_eq!(
+        app.world().get::<Haul>(ship),
+        Some(&Haul {
+            lost: test_loadout().gear(),
+            ..default()
+        })
+    );
+    assert!(is_stock(&app, ship));
+    let mut dropped = app.world_mut().query::<&Pickup>();
+    let mut dropped: Vec<Pickup> = dropped.iter(app.world()).cloned().collect();
+    dropped.sort_by_key(|pickup| format!("{pickup:?}"));
+    assert_eq!(
+        dropped,
+        [
+            Pickup::Item(ItemKind::ShieldCharge),
+            Pickup::Weapon(WeaponKind::GrenadeLauncher)
+        ],
+        "what it carried drops for others to find"
+    );
+
+    // Its next run is with the stock loadout, which costs nothing to lose.
+    let respawn_ticks = app.world().resource::<ShipConfig>().respawn_ticks;
+    run_until(&mut app, respawn_ticks + 5, |app| {
+        app.world().get::<ShipInactive>(ship).is_none()
+    });
+    destroy_ship(&mut app, ship);
+    assert_eq!(
+        app.world().get::<Haul>(ship).unwrap().lost,
+        test_loadout().gear(),
+        "nothing more is lost"
+    );
+}
+
+#[test]
+fn the_results_carry_each_ships_haul_and_a_stranded_ship_loses_its_loadout() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<RunningMatch>().end_tick = tick(&app) + 4;
+    spawn_outfitted_ship(&mut app, Vec2::ZERO);
+    run_until(&mut app, 16, |app| match_state(app) == MatchState::Idle);
+    let results = app.world().resource::<MatchResults>();
+    let result = results.ships.iter().find(|ship| ship.name == "P1").unwrap();
+    assert_eq!(result.fate, ShipFate::Stranded);
+    assert_eq!(
+        result.haul,
+        Haul {
+            lost: test_loadout().gear(),
+            ..default()
+        }
     );
 }

@@ -599,7 +599,7 @@ The sim owns the match (`kyper_sim/src/match_loop.rs`); the client's screens onl
 
 ## 11. Progression & ship building (draft)
 
-**Status: draft.** Direction agreed, details open. The steering prototype (§11.6) is built; next is the meta loop.
+**Status: draft.** Direction agreed, details open. The steering prototype (§11.6) and the meta loop (§11.7, phase 2) are built; next are modules.
 
 Between matches, players keep what they extracted, refine and craft it at the **base station**, and build the ship for their next raid from modules. In a raid, everything fitted or carried is at risk.
 
@@ -621,7 +621,7 @@ Between matches, players keep what they extracted, refine and craft it at the **
 - The sim never knows the stash. `MatchSettings` carries a `Loadout` per ship; `MatchResults` returns a `Haul` per ship (extracted: hold, inventory, modules; destroyed: what was lost).
 - A new crate (`kyper_profile`) holds `Profile`, `Stash`, recipes and persistence: plain data and serde, no sim. Local file for now; later the server owns profiles so they can't be edited.
 - The client gets a base station screen between the lobby and the match.
-- **Death:** stock modules are always free, so a player never runs out of a flyable ship. Found or crafted modules and carried items are lost and drop as pickups (as found weapons do today). In respawn matches a ship comes back with the stock fitting. *Open:* whether respawn matches should count for progression at all.
+- **Death:** stock modules are always free, so a player never runs out of a flyable ship. Found or crafted modules and carried items are lost and drop as pickups (as found weapons do today). In respawn matches a ship comes back with the stock fitting. *Open:* whether respawn matches should count for progression at all (for now they do, see §11.8).
 
 ### 11.3 Resources and crafting
 - Several resources, each tied to a **place and its risk**, so where to go is the decision. First set:
@@ -666,9 +666,20 @@ Modular ships make heading matter (turret arcs, engine layout, long ships), so s
 
 ### 11.7 Phases
 1. **Steering prototype** with ship classes (§11.6).
-2. **Meta loop:** `Profile`, `Stash`, `Loadout`, `Haul` with today's items and weapons; base station screen; file persistence.
+2. **Meta loop:** `Profile`, `Stash`, `Loadout`, `Haul` with today's items and weapons; base station screen; file persistence. *Built* (§11.8), except loadouts of players who joined.
 3. **Modules:** spine, core, frame segments, cargo pods, engines; `ShipStats` derived from the fitting.
 4. **Multiple turrets:** hardpoints with arcs, fire groups.
 5. **Resources and crafting:** new resources in the world, refining and recipes at the base station.
 6. **Modules as hit zones.**
 7. **More content:** rockets, missiles, utility modules, more cores.
+
+### 11.8 Meta loop (as built)
+Phase 2, with today's items and weapons.
+- **Boundary:** `MatchSettings::loadouts` maps ship names to a `Loadout { weapon, inventory }` (one weapon slot, items within the `ItemConfig` caps); ships not listed (AI) fly the stock loadout (`Loadout::default()`: the cannon, no items). Names are the key because the sim doesn't spawn player ships and `ShipResult` already names them. Each `ShipResult` carries a `Haul { crystals, extracted, lost }`; the `Haul` component replaces `Banked`.
+- **In the match** (`kyper_sim::loadout`): a ship's `Loadout` component is what its current run took in. Extracting moves its inventory and found weapons into `haul.extracted` and leaves it stock; being destroyed (also aboard a shot-down transport) or stranded at time-out puts the run's loadout into `haul.lost` (its gear drops as pickups as before).
+- **Respawn matches:** a ship comes back with the stock loadout; only extracted hauls go to the stash. They count for progression like permadeath matches.
+- **`kyper_profile`:** `Profile { stash, loadout }` (the loadout picked last), `Stash` (credits, items, found weapons; the cannon is free and never stashed). One RON file per local player slot (`profile-<n>.ron` in the user's data directory, or `KYPER_PROFILE_DIR`).
+- **Settling:** launching takes the loadout out of the stash (and saves), so quitting mid-match loses it. The match's end banks the haul: crystals become credits (1 each), extracted gear goes into the stash. A match left without results gives the loadout back.
+- **Base station** (client screen between lobby and match): per local player, the stash, loadout steppers (weapon, item counts) and buying items for credits (shield charge 20, repair kit 30; weapons are only found). Quickstart runs skip it, fly stock and leave profiles alone.
+- **Results:** each ship's banked crystals plus what it brought out and lost.
+- **Joiners (not built yet):** they fly the stock loadout and their profiles stay untouched. Planned: a joiner's loadout comes from their own machine's profile and travels to the host with the roster; the host puts it into `MatchSettings::loadouts` under their ship's name, and the joiner settles their own profile from the replicated `MatchResults`. The host has to trust it until the server owns profiles.

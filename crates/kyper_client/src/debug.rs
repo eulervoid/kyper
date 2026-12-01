@@ -13,7 +13,10 @@
 //! `KYPER_QUICKSTART=1` skips the lobby once: the keyboard & mouse joins and the match
 //! starts. `KYPER_QUICKSTART=<secs>` also sets the match length. With
 //! `KYPER_QUICKSTART_PLAYERS=2`, a second local player joins without a device, flown by
-//! the AI, so split-screen can be checked with a screenshot.
+//! the AI, so split-screen can be checked with a screenshot. Quickstart matches fly the
+//! stock loadout and leave the profiles alone. `KYPER_QUICKSTART=base` opens the base
+//! station instead of starting the match. `KYPER_PROFILE_DIR=<dir>` keeps the profiles
+//! there instead of the user's data directory.
 //!
 //! `KYPER_SHIP=light|medium|heavy` and `KYPER_STEERING=absolute|relative` preset the
 //! lobby's SHIP and STEERING (the local players' ship class and steering scheme).
@@ -308,6 +311,10 @@ fn quickstart(
         settings.duration = std::time::Duration::from_secs(secs);
     }
     roster.join(InputDevice::KeyboardMouse);
+    if value == "base" {
+        next_state.set(GameState::BaseStation);
+        return;
+    }
     if std::env::var("KYPER_QUICKSTART_PLAYERS").is_ok_and(|players| players == "2") {
         commands.insert_resource(QuickstartAiPlayer);
     }

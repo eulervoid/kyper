@@ -220,7 +220,7 @@ impl Plugin for ProtocolPlugin {
             .predict()
             .with_rollback_condition(transport_should_rollback);
         app.component::<BeaconCharge>().replicate().predict();
-        app.component::<Banked>().replicate().predict();
+        app.component::<Haul>().replicate().predict();
         app.component::<Exposure>().replicate().predict();
         app.component::<Radar>().replicate().predict();
         // `Sight` and `BeamInput` are derived every tick on each side; not replicated.

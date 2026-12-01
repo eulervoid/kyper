@@ -56,7 +56,7 @@ pub fn plugin(app: &mut App) {
                     count::<Pickup>,
                     count::<Transport>,
                     count::<BeaconCharge>,
-                    count::<Banked>,
+                    count::<Haul>,
                     count::<Exposure>,
                     count::<CrystalDeposit>,
                     count::<Cargo>,

@@ -14,6 +14,7 @@ dev = ["bevy/dynamic_linking"]
 [dependencies]
 kyper_sim.workspace = true
 kyper_net.workspace = true
+kyper_profile.workspace = true
 # Features come from `kyper_net`.
 lightyear.workspace = true
 # Without Bevy's `audio`: bevy_seedling plays the sound. `system_clipboard`: invite codes

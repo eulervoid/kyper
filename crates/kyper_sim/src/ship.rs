@@ -9,11 +9,12 @@ use crate::health::{Destroyed, Health, Shield};
 use crate::input::{PreviousShipInput, ShipInput, Steering};
 use crate::item::{Inventory, ItemUse};
 use crate::light::{Exposure, Observable, Sight};
+use crate::loadout::{Haul, Loadout};
 use crate::match_loop::{DeathRule, MatchSettings, MatchState};
 use crate::radar::Radar;
 use crate::rng::SimRng;
 use crate::salvage::Salvage;
-use crate::transport::{Banked, BeaconCharge};
+use crate::transport::BeaconCharge;
 use crate::weapon::Weapons;
 use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
 
@@ -37,7 +38,8 @@ use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
     Inventory,
     ItemUse,
     Salvage,
-    Banked,
+    Loadout,
+    Haul,
     BeaconCharge,
     CanisterDeployer,
     Observable,

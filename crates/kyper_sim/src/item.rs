@@ -10,7 +10,9 @@ use crate::light::{Exposure, LightConfig};
 use crate::ship::{Ship, ShipInactive};
 use crate::{SimSet, SimTick};
 
-#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Reflect, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub enum ItemKind {
     /// Restores part of the shield, also a broken one.
     ShieldCharge,
@@ -108,12 +110,16 @@ impl Inventory {
         had
     }
 
-    /// Empties the inventory, returning every item it held.
-    pub fn take_all(&mut self) -> Vec<ItemKind> {
-        let items = ItemKind::ALL
+    /// Every item it holds, one entry each.
+    pub fn items(&self) -> impl Iterator<Item = ItemKind> + '_ {
+        ItemKind::ALL
             .into_iter()
             .flat_map(|kind| std::iter::repeat_n(kind, self.count(kind) as usize))
-            .collect();
+    }
+
+    /// Empties the inventory, returning every item it held.
+    pub fn take_all(&mut self) -> Vec<ItemKind> {
+        let items = self.items().collect();
         *self = Self::default();
         items
     }

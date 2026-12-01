@@ -3,6 +3,7 @@ use kyper_sim::prelude::*;
 
 mod asteroid_mesh;
 mod audio;
+mod base_station;
 mod blast_dust;
 mod button_labels;
 mod camera;
@@ -77,6 +78,7 @@ fn main() {
         .add_plugins((
             ui::plugin,
             lobby::plugin,
+            base_station::plugin,
             match_menu::plugin,
             results::plugin,
             models::plugin,
@@ -113,6 +115,8 @@ pub(crate) fn asset_root() -> std::path::PathBuf {
 pub enum GameState {
     #[default]
     Lobby,
+    /// Between the lobby and the match: the local players put their loadouts together.
+    BaseStation,
     Match,
     Results,
 }

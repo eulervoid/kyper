@@ -26,9 +26,7 @@ use crate::LocalShipClass;
 use crate::button_labels::ButtonLabels;
 use crate::input::SteeringScheme;
 use crate::roster::{self, InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
-use crate::ui::{
-    self, DIM, DefaultFocus, GAP, MenuItem, PAPER, Step, Stepper, TAN, TEXT, TITLE, UiFont,
-};
+use crate::ui::{self, DIM, DefaultFocus, GAP, PAPER, Step, StepArrow, TAN, TEXT, TITLE, UiFont};
 use crate::{GameState, net};
 
 const MAX_DURATION_MINUTES: u64 = 20;
@@ -57,7 +55,7 @@ pub fn plugin(app: &mut App) {
         );
 }
 
-/// A match setting, shown as a [`Stepper`] row.
+/// A match setting, shown as a [`ui::Stepper`] row.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 enum Setting {
     Ships,
@@ -169,10 +167,6 @@ impl Setting {
 /// Shows a setting's value.
 #[derive(Component)]
 struct SettingValue(Setting);
-
-/// Left/right arrow next to a setting's value, for the mouse.
-#[derive(Component)]
-struct StepArrow(i32);
 
 #[derive(Component)]
 struct RosterList;
@@ -467,60 +461,9 @@ fn show_session(
 }
 
 fn spawn_setting_row(parent: &mut ChildSpawnerCommands, font: &UiFont, setting: Setting) {
-    let arrow = |caption: &'static str, by: i32| {
-        (
-            StepArrow(by),
-            bevy::ui_widgets::Button,
-            font.text(caption, TEXT, PAPER),
-        )
-    };
-    parent
-        .spawn((
-            setting,
-            MenuItem,
-            Stepper,
-            Node {
-                padding: UiRect::axes(px(GAP / 2.0), px(3)),
-                align_items: AlignItems::Center,
-                ..default()
-            },
-        ))
-        .observe(ui::step_on_activate)
-        .observe(step_setting)
-        .with_children(|row| {
-            row.spawn(font.text(setting.caption(), TEXT, PAPER));
-            row.spawn((
-                arrow("<", -1),
-                Node {
-                    margin: UiRect::left(auto()),
-                    ..default()
-                },
-            ))
-            .observe(step_from_arrow);
-            row.spawn((
-                SettingValue(setting),
-                font.text("", TEXT, PAPER),
-                TextLayout::justify(Justify::Center),
-                Node {
-                    width: px(88),
-                    ..default()
-                },
-            ));
-            row.spawn(arrow(">", 1)).observe(step_from_arrow);
-        });
-}
-
-fn step_from_arrow(
-    activate: On<Activate>,
-    arrows: Query<(&StepArrow, &ChildOf)>,
-    mut commands: Commands,
-) {
-    if let Ok((arrow, row)) = arrows.get(activate.entity) {
-        commands.trigger(Step {
-            entity: row.parent(),
-            by: arrow.0,
-        });
-    }
+    ui::spawn_stepper_row(parent, font, setting.caption(), SettingValue(setting), 88.0)
+        .insert(setting)
+        .observe(step_setting);
 }
 
 /// Only the host (or a local game) sets up the match.
@@ -558,7 +501,7 @@ fn start_match(
     if roster.local_count() == 0 || matches!(*session, net::Session::Join { .. }) {
         return;
     }
-    next_state.set(GameState::Match);
+    next_state.set(GameState::BaseStation);
 }
 
 /// Enter, Space or a click joins with the keyboard and mouse, South or Start with a

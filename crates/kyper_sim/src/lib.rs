@@ -28,6 +28,7 @@ pub mod impact;
 pub mod input;
 pub mod item;
 pub mod light;
+pub mod loadout;
 pub mod match_loop;
 pub mod mine;
 pub mod noise;
@@ -63,6 +64,7 @@ pub mod prelude {
     pub use crate::light::{
         Contact, Exposure, LightConfig, LightSource, Observable, Occluder, Sight, SightRange,
     };
+    pub use crate::loadout::{Gear, Haul, Loadout};
     pub use crate::match_loop::{
         DeathRule, MatchResults, MatchSettings, MatchState, RunningMatch, ShipFate, ShipResult,
     };
@@ -82,7 +84,7 @@ pub mod prelude {
         spawn_ship,
     };
     pub use crate::transport::{
-        Banked, BeaconCharge, CONTAINERS, Container, Course, Lane, Transport, TransportConfig,
+        BeaconCharge, CONTAINERS, Container, Course, Lane, Transport, TransportConfig,
         TransportState, WarpOut,
     };
     pub use crate::weapon::{
@@ -241,6 +243,7 @@ impl Plugin for SimPlugin {
                 weld::plugin,
                 noise::plugin,
                 radar::plugin,
+                loadout::plugin,
             ));
     }
 }

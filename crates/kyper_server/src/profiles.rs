@@ -1,0 +1,575 @@
+//! The players' profiles (`docs/PLAN.md` §11.8): the server owns them, so players can't edit
+//! their own. One RON file per player in the profile directory (`--profiles`), named by
+//! the key they join with (their link's [`RemoteEndpointId`]). A new player starts with a
+//! new profile.
+//!
+//! Each player sees only their own profile ([`OwnProfile`]) and changes it by request
+//! ([`ProfileRequest`]); the server checks every request against their stash. A match
+//! settles the profiles like a local game does: its start takes each player's loadout out of
+//! their stash ([`TakenLoadouts`]), its end banks each ship's haul, and a match that ends
+//! without results (the server shutting down) gives the loadouts back. A player who leaves
+//! mid-match loses what they took in.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use bevy::prelude::*;
+use kyper_net::iroh::{EndpointId, RemoteEndpointId};
+use kyper_net::protocol::{LobbyChannel, OwnProfile, ProfileRequest};
+use kyper_profile::Profile;
+use kyper_sim::prelude::*;
+use lightyear::prelude::server::ClientOf;
+use lightyear::prelude::*;
+
+pub(crate) fn plugin(app: &mut App) {
+    app.add_observer(forfeit_taken_loadouts)
+        .add_systems(
+            Update,
+            (send_profiles_to_new_players, receive_profile_requests),
+        )
+        .add_systems(OnEnter(MatchState::Running), take_loadouts)
+        .add_systems(
+            OnExit(MatchState::Running),
+            settle_profiles.run_if(resource_exists::<TakenLoadouts>),
+        )
+        .add_systems(
+            Last,
+            give_loadouts_back_on_exit.run_if(resource_exists::<TakenLoadouts>),
+        );
+}
+
+/// Where the profiles go without `--profiles`: `profiles` in the user's data directory.
+/// `None` if there is none.
+pub fn default_dir() -> Option<PathBuf> {
+    Some(dirs::data_dir()?.join("kyper").join("profiles"))
+}
+
+/// The players' profiles, loaded from the profile directory as players need them.
+#[derive(Resource)]
+pub struct Profiles {
+    dir: PathBuf,
+    loaded: HashMap<EndpointId, StoredProfile>,
+}
+
+struct StoredProfile {
+    /// Where it is saved; `None` if its file didn't load (so it isn't overwritten).
+    path: Option<PathBuf>,
+    profile: Profile,
+}
+
+impl Profiles {
+    /// The profiles in `dir`, one file each.
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            dir: dir.into(),
+            loaded: HashMap::new(),
+        }
+    }
+
+    /// The file of `player`'s profile.
+    pub fn path(&self, player: EndpointId) -> PathBuf {
+        self.dir.join(format!("{player}.ron"))
+    }
+
+    /// `player`'s profile: from their file, or a new one if they have none yet.
+    pub fn profile(&mut self, player: EndpointId) -> &Profile {
+        &self.stored(player).profile
+    }
+
+    /// Changes `player`'s profile and saves it.
+    pub fn change<R>(&mut self, player: EndpointId, change: impl FnOnce(&mut Profile) -> R) -> R {
+        let stored = self.stored(player);
+        let result = change(&mut stored.profile);
+        if let Some(path) = &stored.path
+            && let Err(error) = stored.profile.save(path)
+        {
+            warn!("{}: {error}", path.display());
+        }
+        result
+    }
+
+    fn stored(&mut self, player: EndpointId) -> &mut StoredProfile {
+        let path = self.path(player);
+        self.loaded.entry(player).or_insert_with(|| load(path))
+    }
+}
+
+fn load(path: PathBuf) -> StoredProfile {
+    match Profile::load(&path) {
+        Ok(profile) => StoredProfile {
+            path: Some(path),
+            profile,
+        },
+        Err(error) => {
+            warn!("{}: {error}; the player plays without it", path.display());
+            StoredProfile {
+                path: None,
+                profile: Profile::default(),
+            }
+        }
+    }
+}
+
+/// The loadouts the players took out of their stashes into the running match.
+#[derive(Resource, Debug, Default)]
+pub struct TakenLoadouts(Vec<TakenLoadout>);
+
+#[derive(Debug)]
+struct TakenLoadout {
+    player: EndpointId,
+    /// Their ship's name, which their haul comes back under.
+    ship: String,
+    loadout: Loadout,
+}
+
+/// Sends `player` their profile, if they are still linked through `client`.
+fn send_profile(
+    senders: &mut Query<&mut MessageSender<OwnProfile>>,
+    client: Entity,
+    profile: &Profile,
+) {
+    if let Ok(mut sender) = senders.get_mut(client) {
+        sender.send::<LobbyChannel>(OwnProfile(profile.clone()));
+    }
+}
+
+/// A player joined: they get their profile.
+fn send_profiles_to_new_players(
+    new_players: Query<(Entity, &RemoteEndpointId), (With<ClientOf>, Added<Connected>)>,
+    mut profiles: ResMut<Profiles>,
+    mut senders: Query<&mut MessageSender<OwnProfile>>,
+) {
+    for (client, player) in &new_players {
+        send_profile(&mut senders, client, profiles.profile(player.0));
+    }
+}
+
+/// Players change their loadout or buy, within what their stash holds; they get the profile
+/// back either way, so they always see what the server keeps.
+fn receive_profile_requests(
+    mut clients: Query<
+        (
+            Entity,
+            &RemoteEndpointId,
+            &mut MessageReceiver<ProfileRequest>,
+        ),
+        With<ClientOf>,
+    >,
+    item_config: Res<ItemConfig>,
+    mut profiles: ResMut<Profiles>,
+    mut senders: Query<&mut MessageSender<OwnProfile>>,
+) {
+    for (client, player, mut receiver) in &mut clients {
+        let requests: Vec<ProfileRequest> = receiver.receive().collect();
+        if requests.is_empty() {
+            continue;
+        }
+        for request in requests {
+            profiles.change(player.0, |profile| apply(request, profile, &item_config));
+        }
+        send_profile(&mut senders, client, profiles.profile(player.0));
+    }
+}
+
+/// Changes `profile` as `request` asks, within what its stash holds.
+fn apply(request: ProfileRequest, profile: &mut Profile, item_config: &ItemConfig) {
+    match request {
+        ProfileRequest::SetLoadout(loadout) => {
+            profile.loadout = profile.stash.fit(&loadout, item_config);
+        }
+        ProfileRequest::Buy(kind) => {
+            profile.stash.buy(kind);
+        }
+    }
+}
+
+/// The match starts: each player's ship takes their loadout out of their stash, as far as
+/// it still holds it.
+fn take_loadouts(
+    ships: Query<(&Name, &ControlledBy), With<Ship>>,
+    players: Query<&RemoteEndpointId, With<ClientOf>>,
+    item_config: Res<ItemConfig>,
+    mut profiles: ResMut<Profiles>,
+    mut settings: ResMut<MatchSettings>,
+    mut senders: Query<&mut MessageSender<OwnProfile>>,
+    mut commands: Commands,
+) {
+    settings.loadouts.clear();
+    let mut taken = Vec::new();
+    for (name, controlled_by) in &ships {
+        let Ok(player) = players.get(controlled_by.owner) else {
+            continue;
+        };
+        let loadout = profiles.change(player.0, |profile| {
+            let loadout = profile.stash.fit(&profile.loadout, &item_config);
+            profile
+                .stash
+                .take(&loadout.gear())
+                .expect("a fitted loadout is in the stash");
+            loadout
+        });
+        send_profile(
+            &mut senders,
+            controlled_by.owner,
+            profiles.profile(player.0),
+        );
+        settings.loadouts.insert(name.to_string(), loadout.clone());
+        taken.push(TakenLoadout {
+            player: player.0,
+            ship: name.to_string(),
+            loadout,
+        });
+    }
+    commands.insert_resource(TakenLoadouts(taken));
+}
+
+/// A player left mid-match: what they took in stays in the match.
+fn forfeit_taken_loadouts(
+    trigger: On<Remove<Connected>>,
+    players: Query<&RemoteEndpointId, With<ClientOf>>,
+    taken: Option<ResMut<TakenLoadouts>>,
+) {
+    let (Ok(player), Some(mut taken)) = (players.get(trigger.entity), taken) else {
+        return;
+    };
+    taken.0.retain(|taken| taken.player != player.0);
+}
+
+/// The match is over: each player banks their ship's haul. Without results, they get their
+/// loadouts back.
+fn settle_profiles(
+    taken: Res<TakenLoadouts>,
+    results: Option<Res<MatchResults>>,
+    players: Query<(Entity, &RemoteEndpointId), (With<ClientOf>, With<Connected>)>,
+    mut profiles: ResMut<Profiles>,
+    mut senders: Query<&mut MessageSender<OwnProfile>>,
+    mut commands: Commands,
+) {
+    settle(&taken, results.as_deref(), &mut profiles);
+    for (client, player) in &players {
+        send_profile(&mut senders, client, profiles.profile(player.0));
+    }
+    commands.remove_resource::<TakenLoadouts>();
+}
+
+fn settle(taken: &TakenLoadouts, results: Option<&MatchResults>, profiles: &mut Profiles) {
+    for taken in &taken.0 {
+        match results {
+            Some(results) => {
+                // A ship that is gone (its player left) brings nothing home.
+                if let Some(ship) = results.ships.iter().find(|ship| ship.name == taken.ship) {
+                    profiles.change(taken.player, |profile| profile.stash.bank(&ship.haul));
+                }
+            }
+            None => profiles.change(taken.player, |profile| {
+                profile.stash.put(&taken.loadout.gear())
+            }),
+        }
+    }
+}
+
+/// The server shuts down mid-match: the match ends without results, so the players get
+/// their loadouts back.
+fn give_loadouts_back_on_exit(
+    mut exits: MessageReader<AppExit>,
+    taken: Res<TakenLoadouts>,
+    mut profiles: ResMut<Profiles>,
+    mut commands: Commands,
+) {
+    if exits.read().last().is_none() {
+        return;
+    }
+    info!("shutting down mid-match: the players get their loadouts back");
+    settle(&taken, None, &mut profiles);
+    commands.remove_resource::<TakenLoadouts>();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use bevy::state::app::StatesPlugin;
+    use bevy::time::TimeUpdateStrategy;
+    use kyper_net::iroh::SecretKey;
+    use kyper_net::protocol::{HostMatch, HostRoster, HostSettings, Readiness};
+    use kyper_sim::match_loop::{ShipFate, ShipResult};
+
+    use super::*;
+    use crate::ServerPlugin;
+    use crate::lobby::{LobbyTimes, Seats};
+
+    /// An empty directory of its own for `test`.
+    fn temp_dir(test: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("kyper_server_{test}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn player(n: u8) -> EndpointId {
+        SecretKey::from_bytes(&[n; 32]).public()
+    }
+
+    fn repair_kits(count: u32) -> Gear {
+        Gear {
+            items: vec![ItemKind::RepairKit; count as usize],
+            weapons: Vec::new(),
+        }
+    }
+
+    /// 100 credits and a repair kit, which the loadout takes.
+    fn stocked_profile() -> Profile {
+        let mut profile = Profile::default();
+        profile.stash.bank(&Haul {
+            crystals: 100,
+            extracted: repair_kits(1),
+            lost: Gear::default(),
+        });
+        profile
+            .loadout
+            .inventory
+            .add(ItemKind::RepairKit, &ItemConfig::default());
+        profile
+    }
+
+    #[test]
+    fn each_player_keeps_their_profile_in_their_own_file() {
+        let dir = temp_dir("files");
+        let mut profiles = Profiles::new(&dir);
+        profiles.change(player(1), |profile| *profile = stocked_profile());
+        assert_eq!(Profiles::new(&dir).profile(player(1)), &stocked_profile());
+        assert_eq!(
+            Profiles::new(&dir).profile(player(2)),
+            &Profile::default(),
+            "a new player"
+        );
+
+        // An unreadable file is played around, never overwritten.
+        let unreadable = profiles.path(player(3));
+        std::fs::write(&unreadable, "not a profile").unwrap();
+        let mut profiles = Profiles::new(&dir);
+        profiles.change(player(3), |profile| *profile = stocked_profile());
+        assert_eq!(
+            std::fs::read_to_string(&unreadable).unwrap(),
+            "not a profile"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn requests_stay_within_the_stash() {
+        let config = ItemConfig::default();
+        let mut profile = stocked_profile();
+        let mut greedy = Loadout {
+            weapon: WeaponKind::GrenadeLauncher,
+            ..default()
+        };
+        for _ in 0..3 {
+            greedy.inventory.add(ItemKind::RepairKit, &config);
+        }
+        apply(ProfileRequest::SetLoadout(greedy), &mut profile, &config);
+        assert_eq!(profile.loadout.weapon, WeaponKind::Cannon, "not stashed");
+        assert_eq!(profile.loadout.inventory.count(ItemKind::RepairKit), 1);
+
+        apply(
+            ProfileRequest::Buy(ItemKind::RepairKit),
+            &mut profile,
+            &config,
+        );
+        assert_eq!(profile.stash.item_count(ItemKind::RepairKit), 2);
+        assert_eq!(
+            profile.stash.credits(),
+            100 - kyper_profile::price(ItemKind::RepairKit)
+        );
+
+        let mut broke = Profile::default();
+        apply(
+            ProfileRequest::Buy(ItemKind::RepairKit),
+            &mut broke,
+            &config,
+        );
+        assert_eq!(broke, Profile::default());
+    }
+
+    #[test]
+    fn a_haul_is_banked_by_ship_and_without_results_the_loadout_comes_back() {
+        let dir = temp_dir("settle");
+        let mut profiles = Profiles::new(&dir);
+        let taken = TakenLoadouts(
+            [1, 2]
+                .map(|n| {
+                    let loadout = stocked_profile().loadout;
+                    profiles.change(player(n), |profile| {
+                        *profile = stocked_profile();
+                        profile.stash.take(&loadout.gear()).unwrap()
+                    });
+                    TakenLoadout {
+                        player: player(n),
+                        ship: format!("P{n}"),
+                        loadout,
+                    }
+                })
+                .into(),
+        );
+        let results = MatchResults {
+            seed: 1,
+            // P2 left mid-match: their ship is gone.
+            ships: vec![ShipResult {
+                name: "P1".into(),
+                haul: Haul {
+                    crystals: 7,
+                    extracted: repair_kits(2),
+                    lost: Gear::default(),
+                },
+                fate: ShipFate::Extracted,
+            }],
+        };
+        settle(&taken, Some(&results), &mut profiles);
+        let banked = profiles.profile(player(1)).stash.clone();
+        assert_eq!(banked.credits(), 100 + 7);
+        assert_eq!(banked.item_count(ItemKind::RepairKit), 2);
+        assert_eq!(
+            profiles
+                .profile(player(2))
+                .stash
+                .item_count(ItemKind::RepairKit),
+            0
+        );
+
+        settle(&taken, None, &mut profiles);
+        assert_eq!(
+            profiles
+                .profile(player(1))
+                .stash
+                .item_count(ItemKind::RepairKit),
+            3
+        );
+        assert_eq!(
+            profiles
+                .profile(player(2))
+                .stash
+                .item_count(ItemKind::RepairKit),
+            1
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    const FRAME: Duration = Duration::from_millis(50);
+
+    /// A server without a transport, a short match, and `players` stocked profiles.
+    fn app(dir: &std::path::Path, players: &[u8]) -> App {
+        let mut profiles = Profiles::new(dir);
+        for &n in players {
+            profiles.change(player(n), |profile| *profile = stocked_profile());
+        }
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TransformPlugin, StatesPlugin))
+            .add_plugins(ServerPlugin {
+                seats: Seats::new(2, 0),
+                profile_dir: dir.into(),
+            })
+            .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME))
+            .insert_resource(LobbyTimes {
+                countdown: Duration::ZERO,
+                results: Duration::from_millis(500),
+            })
+            .insert_resource(MatchSettings {
+                duration: Duration::from_secs(1),
+                seed: Some(1),
+                ..default()
+            });
+        app.finish();
+        app.cleanup();
+        app.world_mut().spawn((
+            HostMatch::default(),
+            HostSettings::default(),
+            HostRoster::default(),
+        ));
+        app.update();
+        app
+    }
+
+    /// Player `n` connects and readies up; returns their link on the server.
+    fn join_ready(app: &mut App, n: u8) -> Entity {
+        let world = app.world_mut();
+        let client = world
+            .spawn((
+                ClientOf,
+                RemoteId(PeerId::Entity(n.into())),
+                RemoteEndpointId(player(n)),
+            ))
+            .id();
+        world.entity_mut(client).insert(Connected);
+        world
+            .resource_mut::<Seats>()
+            .set_readiness(client, Readiness::Ready);
+        client
+    }
+
+    fn update_until(app: &mut App, what: &str, mut done: impl FnMut(&mut App) -> bool) {
+        for _ in 0..400 {
+            if done(app) {
+                return;
+            }
+            app.update();
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    fn stashed_kits(app: &mut App, n: u8) -> u32 {
+        app.world_mut()
+            .resource_mut::<Profiles>()
+            .profile(player(n))
+            .stash
+            .item_count(ItemKind::RepairKit)
+    }
+
+    fn running(app: &mut App) -> bool {
+        app.world().contains_resource::<RunningMatch>()
+    }
+
+    #[test]
+    fn a_match_takes_each_loadout_into_the_match_under_the_ship_name() {
+        let dir = temp_dir("take");
+        let mut app = app(&dir, &[1]);
+        join_ready(&mut app, 1);
+        update_until(&mut app, "the match", running);
+        assert_eq!(
+            app.world().resource::<MatchSettings>().loadouts.get("P1"),
+            Some(&stocked_profile().loadout)
+        );
+        assert_eq!(stashed_kits(&mut app, 1), 0);
+        assert_eq!(
+            Profile::load(&Profiles::new(&dir).path(player(1)))
+                .unwrap()
+                .stash
+                .item_count(ItemKind::RepairKit),
+            0,
+            "saved"
+        );
+
+        // Stranded at the end: the kit is lost.
+        update_until(&mut app, "the results", |app| !running(app));
+        assert_eq!(stashed_kits(&mut app, 1), 0);
+        assert!(!app.world().contains_resource::<TakenLoadouts>());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn shutting_down_mid_match_gives_back_the_loadouts_of_those_who_stayed() {
+        let dir = temp_dir("shutdown");
+        let mut app = app(&dir, &[1, 2]);
+        join_ready(&mut app, 1);
+        let leaver = join_ready(&mut app, 2);
+        update_until(&mut app, "the match", running);
+        app.update();
+        assert_eq!(stashed_kits(&mut app, 1), 0);
+        assert_eq!(stashed_kits(&mut app, 2), 0);
+
+        app.world_mut().entity_mut(leaver).remove::<Connected>();
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
+        assert_eq!(stashed_kits(&mut app, 1), 1);
+        assert_eq!(stashed_kits(&mut app, 2), 0, "left mid-match");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

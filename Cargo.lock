@@ -5758,6 +5758,7 @@ dependencies = [
  "bevy",
  "bevy_replicon",
  "bytes",
+ "kyper_profile",
  "kyper_sim",
  "lightyear",
  "lightyear_aeronet",
@@ -5787,6 +5788,7 @@ dependencies = [
  "clap",
  "dirs",
  "kyper_net",
+ "kyper_profile",
  "kyper_sim",
  "lightyear",
 ]

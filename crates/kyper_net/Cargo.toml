@@ -10,6 +10,8 @@ path = "src/main.rs"
 
 [dependencies]
 kyper_sim.workspace = true
+# For the profile messages (`protocol.rs`).
+kyper_profile.workspace = true
 bevy = { workspace = true, features = ["std", "bevy_log", "bevy_state", "multi_threaded", "serialize"] }
 avian2d.workspace = true
 serde.workspace = true

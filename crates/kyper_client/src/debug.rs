@@ -37,9 +37,9 @@
 //! mouse. With `KYPER_READY=1`, a game that joined a server readies up once seated (once per
 //! run), so the server starts its match without anyone pressing Ready. Two processes with
 //! `KYPER_SCREENSHOT` show a networked match from both sides.
-//! With `KYPER_JOIN`, `KYPER_QUICKSTART=base` opens the base station once seated, and
-//! `KYPER_BUY=repair_kit,shield_charge` buys those items on the server once the profile
-//! arrived (once per run) and takes them into the loadout.
+//! With `KYPER_JOIN` or `KYPER_HOST`, `KYPER_QUICKSTART=base` opens the base station once
+//! seated, and `KYPER_BUY=repair_kit,shield_charge` buys those items on the server once the
+//! profile arrived (once per run) and takes them into the loadout.
 //!
 //! `KYPER_TRIGGER_TRACE=1` logs, every frame a gamepad player fires or beams (and the
 //! frame it stops), the analog value and digital state Bevy holds for RT2 and LT2, to
@@ -392,7 +392,7 @@ fn quickstart(
     }
     roster.join(InputDevice::KeyboardMouse);
     if value == "base" {
-        if std::env::var_os("KYPER_JOIN").is_some() {
+        if std::env::var_os("KYPER_JOIN").is_some() || hosting_from_env() {
             commands.insert_resource(BaseStationOnceSeated);
         } else {
             next_state.set(GameState::BaseStation);

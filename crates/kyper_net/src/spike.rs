@@ -741,7 +741,8 @@ fn scripted_input(
     action.0 = input;
 }
 
-/// Every tick: `A<id> <tick> <rocks> <cuts>` (all cuts of all rocks: chips and splits).
+/// Every tick: `A<id> <tick> <rocks> <cuts>` (all cuts of all rocks: chips and splits),
+/// and `X<id> <tick> <cuts> <area> <x> <y>` per rock whose shape arrived or changed.
 /// Every 8 ticks: `S|C<id> <tick> <player> <x> <y> [<rock_x> <rock_y>]` (rock = beam target),
 /// plus client rollback metrics, lightyear's RTT estimate (`L<id> <tick> <ms>`) and, every 64 ticks, `W<id> <tick> <derelicts> <sealed spots>`
 /// and `T<id> <tick> <state>` per transport.
@@ -752,6 +753,7 @@ fn log_state<const SERVER: bool>(
     bodies: Query<&Position>,
     derelicts: Query<&Derelict>,
     rocks: Query<&AsteroidShape>,
+    changed_rocks: Query<(&AsteroidShape, &Position), Changed<AsteroidShape>>,
     transports: Query<&kyper_sim::transport::Transport>,
     metrics: Option<Res<lightyear::prediction::diagnostics::PredictionMetrics>>,
     client_link: Query<&Link, With<Client>>,
@@ -768,6 +770,17 @@ fn log_state<const SERVER: bool>(
         tick.0,
         rocks.iter().count()
     );
+    for (shape, pos) in &changed_rocks {
+        println!(
+            "X{} {} {} {:.6} {:.2} {:.2}",
+            tag.trim_start_matches('C'),
+            tick.0,
+            shape.cuts.len(),
+            shape.area(),
+            pos.x,
+            pos.y
+        );
+    }
     if !tick.0.is_multiple_of(8) {
         return;
     }

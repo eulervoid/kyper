@@ -13,13 +13,15 @@
 
 use avian2d::prelude::RigidBody;
 use bevy::prelude::*;
+use kyper_net::client::HostLinkEnd;
 use kyper_net::iroh::{Invite, IrohNetwork, IrohTransportPlugin};
 use kyper_net::protocol::{HostMatch, HostRoster, HostRosterSlot};
 use kyper_net::{
     ClientTransport, NetClientPlugin, NetServerPlugin, NetSharedPlugin, ServerTransport,
 };
 use kyper_sim::prelude::*;
-use lightyear::prelude::server::ClientOf;
+use lightyear::prelude::client::Client;
+use lightyear::prelude::server::{ClientOf, Server, Stopped};
 use lightyear::prelude::*;
 
 use crate::roster::{Roster, RosterSlot};
@@ -38,7 +40,9 @@ pub fn plugin(app: &mut App) {
         },
     ))
     .init_resource::<Session>()
+    .init_resource::<SessionNotice>()
     .add_observer(print_invite)
+    .add_observer(mark_host_reached)
     .add_observer(interpolate_frames)
     .add_observer(mark_own_ship)
     .add_observer(seat_remote_player)
@@ -47,6 +51,8 @@ pub fn plugin(app: &mut App) {
         Update,
         (
             publish_roster.run_if(not(joined)),
+            end_lost_session.run_if(joined),
+            despawn_ended_links,
             follow_host_into_match
                 .run_if(joined)
                 .run_if(in_state(MatchState::Running))
@@ -75,6 +81,24 @@ pub enum Session {
     Join { client: Entity },
 }
 
+/// Why the last session didn't start or ended without this game leaving it, shown in the
+/// lobby until the next try.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SessionNotice {
+    #[default]
+    None,
+    NotAnInviteCode,
+    HostUnreachable,
+    Kicked,
+    HostLeft,
+    HostLost,
+}
+
+/// Marks a client that connected to its host, to tell a host that went away from one that
+/// was never reached.
+#[derive(Component)]
+struct HostReached;
+
 /// Run condition: this game joined another player's host.
 pub fn joined(session: Res<Session>) -> bool {
     matches!(*session, Session::Join { .. })
@@ -97,6 +121,83 @@ pub fn join(commands: &mut Commands, code: &str) -> Result {
     commands.insert_resource(SimRole::Client);
     commands.insert_resource(Session::Join { client });
     Ok(())
+}
+
+/// Ends hosting or leaves the host; a local game stays as it is. Everyone who joined this
+/// host is told it left and goes back to their lobby; its roster hands their ships to the AI.
+pub fn leave(commands: &mut Commands, session: &mut Session) {
+    match *session {
+        Session::Local => return,
+        Session::Host { server } => kyper_net::server::stop_server(commands, server),
+        Session::Join { client } => {
+            kyper_net::client::disconnect(commands, client);
+            commands.insert_resource(SimRole::Server);
+        }
+    }
+    *session = Session::Local;
+}
+
+fn mark_host_reached(
+    trigger: On<Add<Connected>>,
+    clients: Query<(), With<Client>>,
+    mut commands: Commands,
+) {
+    if clients.contains(trigger.entity) {
+        commands.entity(trigger.entity).insert(HostReached);
+    }
+}
+
+/// The link to the host ended without this game leaving: back to the lobby, local again,
+/// with a notice why. Ends a match or its results on the spot (no host migration).
+fn end_lost_session(
+    mut session: ResMut<Session>,
+    clients: Query<(&Disconnected, Has<HostReached>)>,
+    mut notice: ResMut<SessionNotice>,
+    mut next_state: ResMut<NextState<GameState>>,
+    mut next_match: ResMut<NextState<MatchState>>,
+    mut commands: Commands,
+) {
+    let Session::Join { client } = *session else {
+        return;
+    };
+    let Ok((disconnected, reached)) = clients.get(client) else {
+        return;
+    };
+    let Some(end) = HostLinkEnd::of(&disconnected.reason) else {
+        return;
+    };
+    info!("left the host: {}", disconnected.reason);
+    *notice = match (reached, end) {
+        (false, _) => SessionNotice::HostUnreachable,
+        (true, HostLinkEnd::Kicked) => SessionNotice::Kicked,
+        (true, HostLinkEnd::HostLeft) => SessionNotice::HostLeft,
+        (true, HostLinkEnd::Lost) => SessionNotice::HostLost,
+    };
+    *session = Session::Local;
+    commands.insert_resource(SimRole::Server);
+    commands.remove_resource::<MatchResults>();
+    next_match.set(MatchState::Idle);
+    next_state.set(GameState::Lobby);
+}
+
+/// Hosts and clients of sessions that ended go once they stopped or disconnected.
+fn despawn_ended_links(
+    session: Res<Session>,
+    servers: Query<Entity, (With<Server>, With<Stopped>)>,
+    clients: Query<Entity, (With<Client>, With<Disconnected>)>,
+    mut commands: Commands,
+) {
+    let current = match *session {
+        Session::Local => None,
+        Session::Host { server } => Some(server),
+        Session::Join { client } => Some(client),
+    };
+    for server in servers.iter().filter(|server| Some(*server) != current) {
+        commands.entity(server).despawn();
+    }
+    for client in clients.iter().filter(|client| Some(*client) != current) {
+        kyper_net::client::remove_client(&mut commands, client);
+    }
 }
 
 /// `invite <code>` on stdout, for scripts that start a second game to join (`KYPER_JOIN`).

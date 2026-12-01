@@ -18,12 +18,12 @@ use kyper_sim::transport::{Transport, transport_physics};
 use lightyear::netcode::NetcodeClient;
 use lightyear::netcode::client_plugin::NetcodeConfig;
 use lightyear::prelude::client::*;
-use lightyear::prelude::input::native::InputMarker;
+use lightyear::prelude::input::native::{ActionState, InputMarker, NativeBuffer};
 use lightyear::prelude::*;
 
 use crate::iroh::IrohClient;
 use crate::protocol::{HostMatch, HostSettings, PlayerId};
-use crate::shared::{self, ClientTransport};
+use crate::shared::{self, ClientTransport, HostUnlinkReason};
 use crate::shots;
 
 /// Lets the app join a server: lightyear's `ClientPlugins` and the physics replicated bodies
@@ -43,6 +43,7 @@ impl Plugin for NetClientPlugin {
         .add_systems(Update, (follow_host_match, follow_host_settings))
         .add_observer(leave_host_match)
         .add_observer(on_controlled)
+        .add_observer(drop_player_inputs)
         .add_observer(asteroid_blueprint)
         .add_observer(pickup_blueprint)
         .add_observer(canister_blueprint)
@@ -102,6 +103,54 @@ pub fn connect(
     .id();
     commands.trigger(Connect { entity: client });
     Ok(client)
+}
+
+/// Leaves the host: closes the link, which despawns everything the host replicated. The
+/// client entity stays, disconnected, for the app to despawn ([`remove_client`]).
+pub fn disconnect(commands: &mut Commands, client: Entity) {
+    commands.trigger(Unlink {
+        entity: client,
+        reason: UnlinkReason::UserRequested(None),
+    });
+}
+
+/// How a connected client's link to the host ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostLinkEnd {
+    Kicked,
+    /// The host closed the connection: it stopped hosting or quit.
+    HostLeft,
+    /// The host stopped answering (crashed, or the network failed) or the link broke.
+    Lost,
+}
+
+impl HostLinkEnd {
+    /// How the link ended, or `None` while it hasn't: a client is `Disconnected` (for no
+    /// reason yet) from its spawn until it connects.
+    pub fn of(reason: &DisconnectedReason) -> Option<Self> {
+        match reason {
+            DisconnectedReason::Unknown | DisconnectedReason::LinkFailed(UnlinkReason::Initial) => {
+                None
+            }
+            DisconnectedReason::LinkFailed(UnlinkReason::ByPeer(text))
+            | DisconnectedReason::ByPeer(Some(text))
+                if text == HostUnlinkReason::Kicked.text() =>
+            {
+                Some(Self::Kicked)
+            }
+            DisconnectedReason::LinkFailed(UnlinkReason::ByPeer(_))
+            | DisconnectedReason::ByPeer(_) => Some(Self::HostLeft),
+            DisconnectedReason::LinkFailed(_)
+            | DisconnectedReason::UserRequested(_)
+            | DisconnectedReason::TransportError(_) => Some(Self::Lost),
+        }
+    }
+}
+
+/// Removes a disconnected client and what [`connect`] set up for it.
+pub fn remove_client(commands: &mut Commands, client: Entity) {
+    commands.entity(client).try_despawn();
+    commands.remove_resource::<PredictionManager>();
 }
 
 /// Follows the host's match: plays along while it runs, then keeps its results until the
@@ -177,6 +226,16 @@ fn on_controlled(
             .entity(trigger.entity)
             .insert(InputMarker::<ShipInput>::default());
     }
+}
+
+/// The host's AI took over a ship whose player left: predict it from its replicated
+/// `ShipInput`, like every AI ship, instead of the player's last inputs.
+fn drop_player_inputs(trigger: On<Remove<PlayerId>>, mut commands: Commands) {
+    commands.entity(trigger.entity).try_remove::<(
+        ActionState<ShipInput>,
+        NativeBuffer<ShipInput>,
+        InputMarker<ShipInput>,
+    )>();
 }
 
 /// The collider follows the replicated `AsteroidShape` in the sim.

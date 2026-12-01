@@ -20,7 +20,7 @@ use kyper_net::iroh::Invite;
 use kyper_net::protocol::{HostRoster, HostRosterSlot};
 use kyper_sim::prelude::*;
 use lightyear::prelude::server::ClientOf;
-use lightyear::prelude::{Connected, Disconnected, LocalId};
+use lightyear::prelude::{Connected, LocalId};
 
 use crate::LocalShipClass;
 use crate::button_labels::ButtonLabels;
@@ -44,7 +44,6 @@ pub fn plugin(app: &mut App) {
                 // So the key that joins doesn't also press the focused button.
                 .before(InputFocusSystems::Dispatch),
         )
-        .init_resource::<JoinError>()
         .add_systems(
             Update,
             (
@@ -201,13 +200,13 @@ struct CodeField;
 #[derive(Component)]
 struct CopyButton;
 
+/// Ends hosting or leaves the host.
+#[derive(Component)]
+struct LeaveButton;
+
 /// What hosting or joining is up to, and the invite code.
 #[derive(Component)]
 struct SessionStatus;
-
-/// Why the last join didn't start, until the next try.
-#[derive(Resource, Default)]
-struct JoinError(Option<String>);
 
 fn spawn_lobby(mut commands: Commands, font: Res<UiFont>) {
     let font = &*font;
@@ -353,12 +352,20 @@ fn spawn_session_rows(panel: &mut ChildSpawnerCommands, font: &UiFont) {
             ));
             row.spawn((CopyButton, ui::menu_button(font, "Copy")))
                 .observe(copy_invite);
+            row.spawn((LeaveButton, ui::menu_button(font, "Leave")))
+                .observe(leave);
         });
 }
 
-fn host(_: On<Activate>, session: Res<net::Session>, mut commands: Commands) {
+fn host(
+    _: On<Activate>,
+    session: Res<net::Session>,
+    mut notice: ResMut<net::SessionNotice>,
+    mut commands: Commands,
+) {
     if *session == net::Session::Local {
         net::host(&mut commands);
+        *notice = net::SessionNotice::None;
     }
 }
 
@@ -366,16 +373,21 @@ fn join(
     _: On<Activate>,
     session: Res<net::Session>,
     field: Single<&EditableText, With<CodeField>>,
-    mut error: ResMut<JoinError>,
+    mut notice: ResMut<net::SessionNotice>,
     mut commands: Commands,
 ) {
     if *session != net::Session::Local {
         return;
     }
     let code = field.value().to_string();
-    error.0 = net::join(&mut commands, &code)
-        .err()
-        .map(|_| "NOT AN INVITE CODE".to_string());
+    *notice = match net::join(&mut commands, &code) {
+        Ok(()) => net::SessionNotice::None,
+        Err(_) => net::SessionNotice::NotAnInviteCode,
+    };
+}
+
+fn leave(_: On<Activate>, mut session: ResMut<net::Session>, mut commands: Commands) {
+    net::leave(&mut commands, &mut session);
 }
 
 fn copy_invite(_: On<Activate>, invite: Option<Single<&Invite>>, mut clipboard: ResMut<Clipboard>) {
@@ -386,30 +398,42 @@ fn copy_invite(_: On<Activate>, invite: Option<Single<&Invite>>, mut clipboard: 
     }
 }
 
-/// Shows what hosting or joining is up to; only a local game can still host or join.
+/// Shows what hosting or joining is up to; only a local game can still host or join, and
+/// only a hosting or joined one leave.
 fn show_session(
     mut commands: Commands,
     session: Res<net::Session>,
-    error: Res<JoinError>,
+    notice: Res<net::SessionNotice>,
     invites: Query<&Invite>,
     joined_players: Query<(), (With<ClientOf>, With<Connected>)>,
-    clients: Query<(Has<Connected>, Has<Disconnected>)>,
+    clients: Query<(), With<Connected>>,
     mut status: Single<&mut Text, With<SessionStatus>>,
     buttons: Query<
         (
             Entity,
             Has<HostButton>,
             Has<JoinButton>,
+            Has<LeaveButton>,
             Has<InteractionDisabled>,
         ),
-        Or<(With<HostButton>, With<JoinButton>, With<CopyButton>)>,
+        Or<(
+            With<HostButton>,
+            With<JoinButton>,
+            With<LeaveButton>,
+            With<CopyButton>,
+        )>,
     >,
 ) {
     let shown = match *session {
-        net::Session::Local => match &error.0 {
-            Some(error) => error.clone(),
-            None => "HOST TO LET OTHERS JOIN, OR PASTE THEIR CODE AND JOIN".to_string(),
-        },
+        net::Session::Local => match *notice {
+            net::SessionNotice::None => "HOST TO LET OTHERS JOIN, OR PASTE THEIR CODE AND JOIN",
+            net::SessionNotice::NotAnInviteCode => "NOT AN INVITE CODE",
+            net::SessionNotice::HostUnreachable => "COULDN'T REACH THE HOST",
+            net::SessionNotice::Kicked => "THE HOST REMOVED YOU FROM THE GAME",
+            net::SessionNotice::HostLeft => "THE HOST LEFT THE GAME",
+            net::SessionNotice::HostLost => "LOST THE CONNECTION TO THE HOST",
+        }
+        .to_string(),
         net::Session::Host { server } => match invites.get(server) {
             Ok(invite) => format!(
                 "INVITE CODE ({} JOINED)\n{}",
@@ -418,20 +442,21 @@ fn show_session(
             ),
             Err(_) => "OPENING THE GAME TO THE NETWORK...".to_string(),
         },
-        net::Session::Join { client } => match clients.get(client) {
-            Ok((true, _)) => "JOINED: THE HOST STARTS THE MATCH".to_string(),
-            Ok((false, true)) => "COULDN'T REACH THE HOST".to_string(),
-            Ok((false, false)) | Err(_) => "JOINING...".to_string(),
+        net::Session::Join { client } => match clients.contains(client) {
+            true => "JOINED: THE HOST STARTS THE MATCH".to_string(),
+            false => "JOINING...".to_string(),
         },
     };
     if status.0 != shown {
         status.0 = shown;
     }
+    let local = *session == net::Session::Local;
     let has_invite = !invites.is_empty();
-    for (button, host_or_join_button, join_button, disabled) in &buttons {
-        let enabled = match host_or_join_button || join_button {
-            true => *session == net::Session::Local,
-            false => has_invite,
+    for (button, host_button, join_button, leave_button, disabled) in &buttons {
+        let enabled = match (host_button || join_button, leave_button) {
+            (true, _) => local,
+            (false, true) => !local,
+            (false, false) => has_invite,
         };
         match (enabled, disabled) {
             (true, true) => _ = commands.entity(button).remove::<InteractionDisabled>(),

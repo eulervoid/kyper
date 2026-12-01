@@ -44,6 +44,27 @@ pub enum ClientTransport {
     },
 }
 
+/// Why a host closed a player's link. It travels as the connection's close reason, so the
+/// player can tell being kicked from the host leaving.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostUnlinkReason {
+    Kicked,
+    HostLeft,
+}
+
+impl HostUnlinkReason {
+    pub(crate) fn text(self) -> &'static str {
+        match self {
+            Self::Kicked => "kicked by the host",
+            Self::HostLeft => "the host left",
+        }
+    }
+
+    pub fn unlink_reason(self) -> UnlinkReason {
+        UnlinkReason::UserRequested(Some(self.text().into()))
+    }
+}
+
 pub fn tick_duration() -> Duration {
     Duration::from_secs_f64(1.0 / TICK_HZ)
 }

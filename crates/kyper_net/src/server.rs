@@ -13,8 +13,8 @@ use lightyear::prelude::*;
 use lightyear_replication::control::ControlledByRemote;
 
 use crate::iroh::IrohHost;
-use crate::protocol::{HostMatch, HostRoster, HostSettings, PlayerId};
-use crate::shared::{self, HostUnlinkReason, ServerTransport};
+use crate::protocol::{PlayerId, ServerMatch, ServerRoster, ServerSettings};
+use crate::shared::{self, ServerTransport, ServerUnlinkReason};
 use crate::shots;
 use crate::{drift, interest};
 
@@ -63,7 +63,7 @@ impl Plugin for NetServerPlugin {
 }
 
 /// Spawns the server entity and starts it, and the session entity players who join follow
-/// ([`HostMatch`], [`HostSettings`] and an empty [`HostRoster`] the app fills). Over iroh,
+/// ([`ServerMatch`], [`ServerSettings`] and an empty [`ServerRoster`] the app fills). Over iroh,
 /// the app needs [`IrohTransportPlugin`](crate::iroh::IrohTransportPlugin) (after `NetServerPlugin`), and
 /// the server gets its [`Invite`](crate::iroh::Invite) once peers can reach it.
 pub fn start_server(commands: &mut Commands, transport: ServerTransport) -> Entity {
@@ -90,17 +90,17 @@ pub fn start_server(commands: &mut Commands, transport: ServerTransport) -> Enti
     };
     commands.trigger(Start { entity: server });
     commands.spawn((
-        Name::new("HostSession"),
-        HostMatch::default(),
-        HostSettings::default(),
-        HostRoster::default(),
+        Name::new("ServerSession"),
+        ServerMatch::default(),
+        ServerSettings::default(),
+        ServerRoster::default(),
         Replicate::to_clients(NetworkTarget::All),
     ));
     server
 }
 
 /// The countdown to the next match, in the lobby. The app inserts it, ticks it and starts
-/// the match when it is done; the players who joined see it ([`HostMatch::Countdown`]).
+/// the match when it is done; the players who joined see it ([`ServerMatch::Countdown`]).
 #[derive(Resource, Debug, Clone)]
 pub struct MatchCountdown(pub Timer);
 
@@ -109,24 +109,24 @@ fn publish_match(
     running: Option<Res<RunningMatch>>,
     results: Option<Res<MatchResults>>,
     countdown: Option<Res<MatchCountdown>>,
-    mut sessions: Query<&mut HostMatch>,
+    mut sessions: Query<&mut ServerMatch>,
 ) {
-    let host_match = match (running, results, countdown) {
-        (Some(running), ..) => HostMatch::Running(*running),
-        (None, Some(results), _) => HostMatch::Over(results.clone()),
-        (None, None, Some(countdown)) => HostMatch::Countdown {
+    let server_match = match (running, results, countdown) {
+        (Some(running), ..) => ServerMatch::Running(*running),
+        (None, Some(results), _) => ServerMatch::Over(results.clone()),
+        (None, None, Some(countdown)) => ServerMatch::Countdown {
             seconds_left: countdown.0.remaining_secs().ceil() as u32,
         },
-        (None, None, None) => HostMatch::Idle,
+        (None, None, None) => ServerMatch::Idle,
     };
     for mut session in &mut sessions {
-        session.set_if_neq(host_match.clone());
+        session.set_if_neq(server_match.clone());
     }
 }
 
-fn publish_settings(settings: Res<MatchSettings>, mut sessions: Query<&mut HostSettings>) {
+fn publish_settings(settings: Res<MatchSettings>, mut sessions: Query<&mut ServerSettings>) {
     for mut session in &mut sessions {
-        session.set_if_neq(HostSettings(settings.clone()));
+        session.set_if_neq(ServerSettings(settings.clone()));
     }
 }
 
@@ -169,7 +169,7 @@ fn abandon_player_ships(
 pub fn kick(commands: &mut Commands, client: Entity) {
     commands.trigger(Unlink {
         entity: client,
-        reason: HostUnlinkReason::Kicked.unlink_reason(),
+        reason: ServerUnlinkReason::Kicked.unlink_reason(),
     });
 }
 
@@ -180,11 +180,11 @@ pub fn kick(commands: &mut Commands, client: Entity) {
 pub fn stop_server(commands: &mut Commands, server: Entity) {
     commands.trigger(Unlink {
         entity: server,
-        reason: HostUnlinkReason::HostLeft.unlink_reason(),
+        reason: ServerUnlinkReason::ServerStopped.unlink_reason(),
     });
     commands.queue(|world: &mut World| {
         let sessions: Vec<Entity> = world
-            .query_filtered::<Entity, With<HostMatch>>()
+            .query_filtered::<Entity, With<ServerMatch>>()
             .iter(world)
             .collect();
         for session in sessions {

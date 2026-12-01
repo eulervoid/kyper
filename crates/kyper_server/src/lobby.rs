@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use bevy::prelude::*;
-use kyper_net::protocol::{HostRoster, HostRosterSlot, Readiness, SetReadiness};
+use kyper_net::protocol::{Readiness, ServerRoster, ServerRosterSlot, SetReadiness};
 use kyper_net::server::{MatchCountdown, kick, player_ship};
 use kyper_sim::prelude::*;
 use lightyear::prelude::server::ClientOf;
@@ -127,13 +127,13 @@ impl Seats {
     }
 
     /// The roster the players see: theirs first, then AI.
-    pub fn roster(&self) -> HostRoster {
-        let players = self.players.iter().map(|seat| HostRosterSlot::Remote {
+    pub fn roster(&self) -> ServerRoster {
+        let players = self.players.iter().map(|seat| ServerRosterSlot::Remote {
             peer: seat.peer,
             readiness: seat.readiness,
         });
-        let ai = std::iter::repeat_n(HostRosterSlot::Ai, self.ai_count());
-        HostRoster(players.chain(ai).collect())
+        let ai = std::iter::repeat_n(ServerRosterSlot::Ai, self.ai_count());
+        ServerRoster(players.chain(ai).collect())
     }
 }
 
@@ -273,7 +273,7 @@ fn close_results(
 
 /// Mirrors the seats on the session entity, for the players.
 /// Every frame, so a new session starts out right; only changes replicate.
-fn publish_roster(seats: Res<Seats>, mut sessions: Query<&mut HostRoster>) {
+fn publish_roster(seats: Res<Seats>, mut sessions: Query<&mut ServerRoster>) {
     let roster = seats.roster();
     for mut session in &mut sessions {
         session.set_if_neq(roster.clone());
@@ -284,7 +284,7 @@ fn publish_roster(seats: Res<Seats>, mut sessions: Query<&mut HostRoster>) {
 mod tests {
     use bevy::state::app::StatesPlugin;
     use bevy::time::TimeUpdateStrategy;
-    use kyper_net::protocol::{HostMatch, HostSettings, PlayerId};
+    use kyper_net::protocol::{PlayerId, ServerMatch, ServerSettings};
 
     use super::*;
     use crate::ServerPlugin;
@@ -311,9 +311,9 @@ mod tests {
         app.finish();
         app.cleanup();
         app.world_mut().spawn((
-            HostMatch::default(),
-            HostSettings::default(),
-            HostRoster::default(),
+            ServerMatch::default(),
+            ServerSettings::default(),
+            ServerRoster::default(),
         ));
         app.update();
         app
@@ -337,9 +337,9 @@ mod tests {
             .set_readiness(client, readiness);
     }
 
-    fn host_match(app: &mut App) -> HostMatch {
+    fn server_match(app: &mut App) -> ServerMatch {
         let world = app.world_mut();
-        world.query::<&HostMatch>().single(world).unwrap().clone()
+        world.query::<&ServerMatch>().single(world).unwrap().clone()
     }
 
     fn update_for(app: &mut App, duration: Duration) {
@@ -391,49 +391,49 @@ mod tests {
         let first = join(&mut app, 1);
         let second = join(&mut app, 2);
         app.update();
-        assert_eq!(host_match(&mut app), HostMatch::Idle);
+        assert_eq!(server_match(&mut app), ServerMatch::Idle);
         assert_eq!(
             app.world_mut()
-                .query::<&HostRoster>()
+                .query::<&ServerRoster>()
                 .single(app.world())
                 .unwrap()
                 .0,
             [
-                HostRosterSlot::Remote {
+                ServerRosterSlot::Remote {
                     peer: PeerId::Entity(1),
                     readiness: Readiness::NotReady
                 },
-                HostRosterSlot::Remote {
+                ServerRosterSlot::Remote {
                     peer: PeerId::Entity(2),
                     readiness: Readiness::NotReady
                 },
-                HostRosterSlot::Ai,
+                ServerRosterSlot::Ai,
             ]
         );
 
         set_ready(&mut app, first, Readiness::Ready);
         update_for(&mut app, Duration::from_secs(1));
-        assert_eq!(host_match(&mut app), HostMatch::Idle, "one isn't ready");
+        assert_eq!(server_match(&mut app), ServerMatch::Idle, "one isn't ready");
 
         set_ready(&mut app, second, Readiness::Ready);
         app.update();
         app.update();
         assert!(matches!(
-            host_match(&mut app),
-            HostMatch::Countdown { seconds_left: 1 }
+            server_match(&mut app),
+            ServerMatch::Countdown { seconds_left: 1 }
         ));
 
         update_until(&mut app, "the match", |app| {
-            matches!(host_match(app), HostMatch::Running(_))
+            matches!(server_match(app), ServerMatch::Running(_))
         });
         assert_eq!(player_ships(&mut app), 2);
         assert_eq!(app.world().resource::<MatchSettings>().ai_count, 1);
 
         update_until(&mut app, "the results", |app| {
-            matches!(host_match(app), HostMatch::Over(_))
+            matches!(server_match(app), ServerMatch::Over(_))
         });
         update_until(&mut app, "the lobby", |app| {
-            host_match(app) == HostMatch::Idle
+            server_match(app) == ServerMatch::Idle
         });
         assert!(
             app.world()
@@ -444,8 +444,8 @@ mod tests {
         );
         update_for(&mut app, Duration::from_secs(1));
         assert_eq!(
-            host_match(&mut app),
-            HostMatch::Idle,
+            server_match(&mut app),
+            ServerMatch::Idle,
             "nobody is ready again"
         );
     }
@@ -459,12 +459,15 @@ mod tests {
         set_ready(&mut app, second, Readiness::Ready);
         app.update();
         app.update();
-        assert!(matches!(host_match(&mut app), HostMatch::Countdown { .. }));
+        assert!(matches!(
+            server_match(&mut app),
+            ServerMatch::Countdown { .. }
+        ));
 
         set_ready(&mut app, second, Readiness::NotReady);
         app.update();
         app.update();
-        assert_eq!(host_match(&mut app), HostMatch::Idle);
+        assert_eq!(server_match(&mut app), ServerMatch::Idle);
 
         // Leaving stops it too; the one left is ready, so it starts over.
         set_ready(&mut app, second, Readiness::Ready);

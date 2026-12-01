@@ -25,12 +25,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Component, Serialize, Deserialize, Clone, Debug, PartialEq, Reflect)]
 pub struct PlayerId(pub PeerId);
 
-/// Where the host's match is, on the host's session entity (spawned by
-/// [`start_server`](crate::server::start_server) next to [`HostSettings`] and [`HostRoster`]).
+/// Where the server's match is, on its session entity (spawned by
+/// [`start_server`](crate::server::start_server) next to [`ServerSettings`] and [`ServerRoster`]).
 /// Players who joined follow it: into the match, to its results and back to the lobby.
 #[derive(Component, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-pub enum HostMatch {
-    /// In the lobby, before the first match or after the host left the results.
+pub enum ServerMatch {
+    /// In the lobby, before the first match or after the server left the results.
     #[default]
     Idle,
     /// In the lobby, every player ready: the match starts in `seconds_left` (rounded up).
@@ -38,22 +38,22 @@ pub enum HostMatch {
         seconds_left: u32,
     },
     Running(RunningMatch),
-    /// The match ended and the host shows its results.
+    /// The match ended and the server shows its results.
     Over(MatchResults),
 }
 
-/// The settings of the host's next match. Only the host edits them.
+/// The settings of the server's next match. Only the server edits them.
 #[derive(Component, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-pub struct HostSettings(pub MatchSettings);
+pub struct ServerSettings(pub MatchSettings);
 
-/// The ships of the host's next match, in roster order: players in the order they joined,
-/// then AI. The host's app keeps it up to date.
+/// The ships of the server's next match, in roster order: players in the order they joined,
+/// then AI. The server keeps it up to date.
 #[derive(Component, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-pub struct HostRoster(pub Vec<HostRosterSlot>);
+pub struct ServerRoster(pub Vec<ServerRosterSlot>);
 
-/// One ship in [`HostRoster`], as the server sees it.
+/// One ship in [`ServerRoster`], as the server sees it.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HostRosterSlot {
+pub enum ServerRosterSlot {
     /// A player who joined the server.
     Remote {
         peer: PeerId,
@@ -203,9 +203,9 @@ impl Plugin for ProtocolPlugin {
             .add_direction(NetworkDirection::ClientToServer);
 
         app.component::<Name>().replicate();
-        app.component::<HostMatch>().replicate();
-        app.component::<HostSettings>().replicate();
-        app.component::<HostRoster>().replicate();
+        app.component::<ServerMatch>().replicate();
+        app.component::<ServerSettings>().replicate();
+        app.component::<ServerRoster>().replicate();
         // Ships the server drives itself (local players on the host, AI) send no inputs:
         // clients predict them from their last replicated input. Ships of clients take
         // theirs from `ActionState<ShipInput>` every tick instead.

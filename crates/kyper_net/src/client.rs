@@ -22,8 +22,8 @@ use lightyear::prelude::input::native::InputMarker;
 use lightyear::prelude::*;
 
 use crate::iroh::IrohClient;
-use crate::protocol::{HostMatch, HostSettings, PlayerId};
-use crate::shared::{self, ClientTransport, HostUnlinkReason};
+use crate::protocol::{PlayerId, ServerMatch, ServerSettings};
+use crate::shared::{self, ClientTransport, ServerUnlinkReason};
 use crate::shots;
 
 /// Lets the app join a server: lightyear's `ClientPlugins` and the physics replicated bodies
@@ -40,8 +40,8 @@ impl Plugin for NetClientPlugin {
             tick_duration: shared::tick_duration(),
         })
         .add_plugins(shots::client_plugin)
-        .add_systems(Update, (follow_host_match, follow_host_settings))
-        .add_observer(leave_host_match)
+        .add_systems(Update, (follow_server_match, follow_server_settings))
+        .add_observer(leave_server_match)
         .add_observer(on_controlled)
         .add_observer(asteroid_blueprint)
         .add_observer(pickup_blueprint)
@@ -103,7 +103,7 @@ pub fn connect(
     Ok(client)
 }
 
-/// Leaves the host: closes the link, which despawns everything the host replicated. The
+/// Leaves the server: closes the link, which despawns everything the server replicated. The
 /// client entity stays, disconnected, for the app to despawn ([`remove_client`]).
 pub fn disconnect(commands: &mut Commands, client: Entity) {
     commands.trigger(Unlink {
@@ -112,17 +112,17 @@ pub fn disconnect(commands: &mut Commands, client: Entity) {
     });
 }
 
-/// How a connected client's link to the host ended.
+/// How a connected client's link to the server ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HostLinkEnd {
+pub enum ServerLinkEnd {
     Kicked,
-    /// The host closed the connection: it stopped hosting or quit.
-    HostLeft,
-    /// The host stopped answering (crashed, or the network failed) or the link broke.
+    /// The server closed the connection: it stopped or quit.
+    ServerStopped,
+    /// The server stopped answering (crashed, or the network failed) or the link broke.
     Lost,
 }
 
-impl HostLinkEnd {
+impl ServerLinkEnd {
     /// How the link ended, or `None` while it hasn't: a client is `Disconnected` (for no
     /// reason yet) from its spawn until it connects.
     pub fn of(reason: &DisconnectedReason) -> Option<Self> {
@@ -132,12 +132,12 @@ impl HostLinkEnd {
             }
             DisconnectedReason::LinkFailed(UnlinkReason::ByPeer(text))
             | DisconnectedReason::ByPeer(Some(text))
-                if text == HostUnlinkReason::Kicked.text() =>
+                if text == ServerUnlinkReason::Kicked.text() =>
             {
                 Some(Self::Kicked)
             }
             DisconnectedReason::LinkFailed(UnlinkReason::ByPeer(_))
-            | DisconnectedReason::ByPeer(_) => Some(Self::HostLeft),
+            | DisconnectedReason::ByPeer(_) => Some(Self::ServerStopped),
             DisconnectedReason::LinkFailed(_)
             | DisconnectedReason::UserRequested(_)
             | DisconnectedReason::TransportError(_) => Some(Self::Lost),
@@ -151,32 +151,32 @@ pub fn remove_client(commands: &mut Commands, client: Entity) {
     commands.remove_resource::<PredictionManager>();
 }
 
-/// Follows the host's match: plays along while it runs, then keeps its results until the
-/// host is back in the lobby. (Clients have no `SimRng`.)
-fn follow_host_match(
-    sessions: Query<&HostMatch, Changed<HostMatch>>,
+/// Follows the server's match: plays along while it runs, then keeps its results until the
+/// server is back in the lobby. (Clients have no `SimRng`.)
+fn follow_server_match(
+    sessions: Query<&ServerMatch, Changed<ServerMatch>>,
     role: Res<SimRole>,
     state: Res<State<MatchState>>,
     mut next_match: ResMut<NextState<MatchState>>,
     mut commands: Commands,
 ) {
-    // On a host the entity is its own.
+    // On the server the entity is its own.
     if role.is_authoritative() {
         return;
     }
-    for host_match in &sessions {
-        info!("the host's match: {host_match:?}");
-        let match_state = match host_match {
-            HostMatch::Idle | HostMatch::Countdown { .. } => {
+    for server_match in &sessions {
+        info!("the server's match: {server_match:?}");
+        let match_state = match server_match {
+            ServerMatch::Idle | ServerMatch::Countdown { .. } => {
                 commands.remove_resource::<MatchResults>();
                 MatchState::Idle
             }
-            HostMatch::Running(running) => {
+            ServerMatch::Running(running) => {
                 commands.insert_resource(*running);
                 commands.remove_resource::<MatchResults>();
                 MatchState::Running
             }
-            HostMatch::Over(results) => {
+            ServerMatch::Over(results) => {
                 commands.insert_resource(results.clone());
                 MatchState::Idle
             }
@@ -187,9 +187,9 @@ fn follow_host_match(
     }
 }
 
-/// The lobby shows the host's settings.
-fn follow_host_settings(
-    sessions: Query<&HostSettings, Changed<HostSettings>>,
+/// The lobby shows the server's settings.
+fn follow_server_settings(
+    sessions: Query<&ServerSettings, Changed<ServerSettings>>,
     role: Res<SimRole>,
     mut settings: ResMut<MatchSettings>,
 ) {
@@ -201,14 +201,14 @@ fn follow_host_settings(
     }
 }
 
-/// The host is gone: its match ended.
-fn leave_host_match(
-    _: On<Remove<HostMatch>>,
+/// The server is gone: its match ended.
+fn leave_server_match(
+    _: On<Remove<ServerMatch>>,
     role: Res<SimRole>,
     mut next_match: ResMut<NextState<MatchState>>,
 ) {
     if !role.is_authoritative() {
-        info!("the host's session ended");
+        info!("the server's session ended");
         next_match.set(MatchState::Idle);
     }
 }

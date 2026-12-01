@@ -19,7 +19,7 @@ use bevy::{
     ui_widgets::{Activate, TextInput},
 };
 use kyper_net::protocol::{
-    HostMatch, HostRoster, HostRosterSlot, LobbyChannel, Readiness, SetReadiness,
+    LobbyChannel, Readiness, ServerMatch, ServerRoster, ServerRosterSlot, SetReadiness,
 };
 use kyper_sim::prelude::*;
 use lightyear::prelude::{Connected, LocalId, MessageSender};
@@ -414,7 +414,7 @@ fn show_session(
     notice: Res<net::SessionNotice>,
     child: Option<Res<ChildServer>>,
     clients: Query<(), With<Connected>>,
-    host_matches: Query<&HostMatch>,
+    server_matches: Query<&ServerMatch>,
     mut status: Single<&mut Text, With<SessionStatus>>,
     buttons: Query<
         (
@@ -447,18 +447,18 @@ fn show_session(
         }
         .to_string(),
         (net::Session::Join { client }, _) => {
-            let joined = match (clients.contains(client), host_matches.single()) {
+            let joined = match (clients.contains(client), server_matches.single()) {
                 (false, _) | (true, Err(_)) => "JOINING...".to_string(),
-                (true, Ok(HostMatch::Idle)) => {
+                (true, Ok(ServerMatch::Idle)) => {
                     "JOINED: THE MATCH STARTS ONCE EVERYONE IS READY".to_string()
                 }
-                (true, Ok(HostMatch::Countdown { seconds_left })) => {
+                (true, Ok(ServerMatch::Countdown { seconds_left })) => {
                     format!("EVERYONE IS READY: THE MATCH STARTS IN {seconds_left}")
                 }
-                (true, Ok(HostMatch::Running(_))) => {
+                (true, Ok(ServerMatch::Running(_))) => {
                     "A MATCH IS ON: YOU PLAY IN THE NEXT ONE".to_string()
                 }
-                (true, Ok(HostMatch::Over(_))) => "THE MATCH IS OVER".to_string(),
+                (true, Ok(ServerMatch::Over(_))) => "THE MATCH IS OVER".to_string(),
             };
             match invite {
                 Some(invite) => format!("{joined}\nINVITE CODE {invite}"),
@@ -614,7 +614,7 @@ fn show_roster(
     font: Res<UiFont>,
     roster: Res<Roster>,
     session: Res<net::Session>,
-    host_rosters: Query<&HostRoster>,
+    server_rosters: Query<&ServerRoster>,
     local_ids: Query<&LocalId>,
     list: Single<Entity, With<RosterList>>,
     mut shown: Local<Vec<RosterRow>>,
@@ -633,15 +633,15 @@ fn show_roster(
             .collect(),
         net::Session::Join { client } => {
             let own_peer = local_ids.get(client).ok().map(|id| id.0);
-            host_rosters
+            server_rosters
                 .iter()
-                .flat_map(|host_roster| host_roster.0.iter().enumerate())
+                .flat_map(|server_roster| server_roster.0.iter().enumerate())
                 .map(|(index, slot)| match *slot {
-                    HostRosterSlot::Remote { peer, readiness } => {
+                    ServerRosterSlot::Remote { peer, readiness } => {
                         let color = if Some(peer) == own_peer { TAN } else { PAPER };
                         RosterRow::player(index, readiness_name(readiness), color)
                     }
-                    HostRosterSlot::Ai => RosterRow::ai(),
+                    ServerRosterSlot::Ai => RosterRow::ai(),
                 })
                 .collect()
         }
@@ -686,19 +686,19 @@ fn readiness_name(readiness: Readiness) -> &'static str {
 /// This game's player's readiness in the server's roster, once joined and seated.
 pub(crate) fn own_readiness(
     session: net::Session,
-    host_rosters: &Query<&HostRoster>,
+    server_rosters: &Query<&ServerRoster>,
     local_ids: &Query<&LocalId>,
 ) -> Option<Readiness> {
     let net::Session::Join { client } = session else {
         return None;
     };
     let own_peer = local_ids.get(client).ok()?.0;
-    host_rosters
+    server_rosters
         .iter()
-        .flat_map(|host_roster| &host_roster.0)
+        .flat_map(|server_roster| &server_roster.0)
         .find_map(|slot| match *slot {
-            HostRosterSlot::Remote { peer, readiness } if peer == own_peer => Some(readiness),
-            HostRosterSlot::Remote { .. } | HostRosterSlot::Ai => None,
+            ServerRosterSlot::Remote { peer, readiness } if peer == own_peer => Some(readiness),
+            ServerRosterSlot::Remote { .. } | ServerRosterSlot::Ai => None,
         })
 }
 
@@ -706,14 +706,14 @@ pub(crate) fn own_readiness(
 fn toggle_ready(
     _: On<Activate>,
     session: Res<net::Session>,
-    host_rosters: Query<&HostRoster>,
+    server_rosters: Query<&ServerRoster>,
     local_ids: Query<&LocalId>,
     mut senders: Query<&mut MessageSender<SetReadiness>>,
 ) {
     let net::Session::Join { client } = *session else {
         return;
     };
-    let Some(readiness) = own_readiness(*session, &host_rosters, &local_ids) else {
+    let Some(readiness) = own_readiness(*session, &server_rosters, &local_ids) else {
         return;
     };
     if let Ok(mut sender) = senders.get_mut(client) {
@@ -726,9 +726,9 @@ fn toggle_ready(
 fn show_ready_button(
     mut commands: Commands,
     session: Res<net::Session>,
-    host_rosters: Query<&HostRoster>,
+    server_rosters: Query<&ServerRoster>,
     local_ids: Query<&LocalId>,
-    host_matches: Query<&HostMatch>,
+    server_matches: Query<&ServerMatch>,
     start: Single<&mut Node, (With<StartButton>, Without<ReadyButton>)>,
     ready: Single<(Entity, &mut Node, &Children, Has<InteractionDisabled>), With<ReadyButton>>,
     mut texts: Query<&mut Text>,
@@ -746,10 +746,13 @@ fn show_ready_button(
     if node.display != ready_display {
         node.display = ready_display;
     }
-    let readiness = own_readiness(*session, &host_rosters, &local_ids);
-    let in_lobby = host_matches
-        .iter()
-        .any(|host_match| matches!(host_match, HostMatch::Idle | HostMatch::Countdown { .. }));
+    let readiness = own_readiness(*session, &server_rosters, &local_ids);
+    let in_lobby = server_matches.iter().any(|server_match| {
+        matches!(
+            server_match,
+            ServerMatch::Idle | ServerMatch::Countdown { .. }
+        )
+    });
     let caption = match readiness {
         Some(Readiness::Ready) => "NOT READY",
         Some(Readiness::NotReady) | None => "READY",
@@ -807,7 +810,7 @@ fn show_settings(
     roster: Res<Roster>,
     settings: Res<MatchSettings>,
     session: Res<net::Session>,
-    host_rosters: Query<&HostRoster>,
+    server_rosters: Query<&ServerRoster>,
     ship_class: Res<LocalShipClass>,
     steering: Res<SteeringScheme>,
     mut values: Query<(&SettingValue, &mut Text)>,
@@ -816,9 +819,9 @@ fn show_settings(
     let (ship_count, arrow_visibility) = match *session {
         net::Session::Local => (roster.ship_count(), Visibility::Inherited),
         net::Session::Join { .. } => (
-            host_rosters
+            server_rosters
                 .iter()
-                .map(|host_roster| host_roster.0.len())
+                .map(|server_roster| server_roster.0.len())
                 .sum(),
             Visibility::Hidden,
         ),

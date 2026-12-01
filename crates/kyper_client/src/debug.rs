@@ -66,7 +66,7 @@ use kyper_sim::{
     prelude::*,
 };
 
-use kyper_net::protocol::{HostRoster, LobbyChannel, Readiness, SetReadiness};
+use kyper_net::protocol::{LobbyChannel, Readiness, ServerRoster, SetReadiness};
 use kyper_sim::is_authoritative;
 use lightyear::prelude::{LocalId, MessageSender};
 
@@ -288,7 +288,7 @@ fn hosting_from_env() -> bool {
 /// `KYPER_READY`, see the module docs.
 fn ready_once_seated(
     session: Res<net::Session>,
-    host_rosters: Query<&HostRoster>,
+    server_rosters: Query<&ServerRoster>,
     local_ids: Query<&LocalId>,
     mut senders: Query<&mut MessageSender<SetReadiness>>,
     mut done: Local<bool>,
@@ -296,7 +296,7 @@ fn ready_once_seated(
     let net::Session::Join { client } = *session else {
         return;
     };
-    if *done || crate::lobby::own_readiness(*session, &host_rosters, &local_ids).is_none() {
+    if *done || crate::lobby::own_readiness(*session, &server_rosters, &local_ids).is_none() {
         return;
     }
     if let Ok(mut sender) = senders.get_mut(client) {

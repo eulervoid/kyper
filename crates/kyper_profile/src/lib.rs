@@ -1,0 +1,265 @@
+//! What a player keeps between matches (`docs/PLAN.md` §11.2): their [`Profile`], with the
+//! [`Stash`] they build loadouts from at the base station and bank their hauls into.
+//!
+//! Plain data, no sim: the match only sees the [`Loadout`] a ship takes in and returns the
+//! [`Haul`] it brought out. Profiles live in local files for now ([`Profile::load`],
+//! [`Profile::save`]); later the server owns them, so they can't be edited.
+//!
+//! A match settles a profile in two steps: the loadout leaves the stash when the match
+//! starts ([`Stash::take`]), and the haul comes in when it ends ([`Stash::bank`]). A match
+//! left early, without results, gives the loadout back ([`Stash::put`]).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use kyper_sim::item::ItemKind;
+use kyper_sim::loadout::{Gear, Haul, Loadout};
+use kyper_sim::weapon::WeaponKind;
+use serde::{Deserialize, Serialize};
+
+/// Credits a banked crystal is worth.
+pub const CREDITS_PER_CRYSTAL: u64 = 1;
+
+/// What an item costs at the base station. Weapons can't be bought, only found.
+pub fn price(kind: ItemKind) -> u64 {
+    match kind {
+        ItemKind::ShieldCharge => 20,
+        ItemKind::RepairKit => 30,
+    }
+}
+
+/// One player's progress.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    pub stash: Stash,
+    /// The loadout picked last, to start from next time. Not taken from the stash yet.
+    pub loadout: Loadout,
+}
+
+/// What a player keeps between raids: credits, items and found weapons. The stock cannon
+/// is free and never stashed.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stash {
+    credits: u64,
+    items: BTreeMap<ItemKind, u32>,
+    weapons: BTreeMap<WeaponKind, u32>,
+}
+
+/// Taking gear the stash doesn't hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the stash doesn't hold that")]
+pub struct NotInStash;
+
+impl Stash {
+    pub fn credits(&self) -> u64 {
+        self.credits
+    }
+
+    pub fn item_count(&self, kind: ItemKind) -> u32 {
+        self.items.get(&kind).copied().unwrap_or(0)
+    }
+
+    pub fn weapon_count(&self, kind: WeaponKind) -> u32 {
+        self.weapons.get(&kind).copied().unwrap_or(0)
+    }
+
+    /// Whether a loadout can take `kind`: the cannon always, others while stashed.
+    pub fn has_weapon(&self, kind: WeaponKind) -> bool {
+        kind == WeaponKind::Cannon || self.weapon_count(kind) > 0
+    }
+
+    /// Whether the stash holds all of `gear`.
+    pub fn holds(&self, gear: &Gear) -> bool {
+        let mut rest = self.clone();
+        rest.take(gear).is_ok()
+    }
+
+    pub fn put(&mut self, gear: &Gear) {
+        for &kind in &gear.items {
+            *self.items.entry(kind).or_default() += 1;
+        }
+        for &kind in &gear.weapons {
+            if kind != WeaponKind::Cannon {
+                *self.weapons.entry(kind).or_default() += 1;
+            }
+        }
+    }
+
+    /// Takes all of `gear` out, or nothing if any of it is missing.
+    pub fn take(&mut self, gear: &Gear) -> Result<(), NotInStash> {
+        let mut rest = self.clone();
+        for &kind in &gear.items {
+            take_one(&mut rest.items, kind)?;
+        }
+        for &kind in &gear.weapons {
+            if kind != WeaponKind::Cannon {
+                take_one(&mut rest.weapons, kind)?;
+            }
+        }
+        *self = rest;
+        Ok(())
+    }
+
+    /// Banks what a ship brought out: its crystals become credits, its gear goes in.
+    pub fn bank(&mut self, haul: &Haul) {
+        self.credits += haul.crystals as u64 * CREDITS_PER_CRYSTAL;
+        self.put(&haul.extracted);
+    }
+
+    /// Buys one `kind` for its [`price`]; returns whether the credits were enough.
+    pub fn buy(&mut self, kind: ItemKind) -> bool {
+        let Some(credits) = self.credits.checked_sub(price(kind)) else {
+            return false;
+        };
+        self.credits = credits;
+        *self.items.entry(kind).or_default() += 1;
+        true
+    }
+}
+
+fn take_one<K: Ord>(counts: &mut BTreeMap<K, u32>, kind: K) -> Result<(), NotInStash> {
+    let count = counts.get_mut(&kind).filter(|count| **count > 0);
+    let count = count.ok_or(NotInStash)?;
+    *count -= 1;
+    if *count == 0 {
+        counts.remove(&kind);
+    }
+    Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProfileError {
+    #[error("profile file: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("profile file: {0}")]
+    Parse(#[from] ron::error::SpannedError),
+    #[error("profile file: {0}")]
+    Write(#[from] ron::Error),
+}
+
+impl Profile {
+    /// Loads the profile at `path`; a new one if there is no file yet.
+    pub fn load(path: &Path) -> Result<Self, ProfileError> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Ok(ron::from_str(&text)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Writes the profile to `path`, replacing the old file only once the new one is
+    /// complete.
+    pub fn save(&self, path: &Path) -> Result<(), ProfileError> {
+        let text = ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let partial = path.with_extension("ron.partial");
+        std::fs::write(&partial, text)?;
+        std::fs::rename(&partial, path)?;
+        Ok(())
+    }
+}
+
+/// The file of the profile of local player `index` (0 for the first): in
+/// `KYPER_PROFILE_DIR` if set, else in the user's data directory. `None` if there is none.
+pub fn profile_path(index: usize) -> Option<PathBuf> {
+    let dir = match std::env::var_os("KYPER_PROFILE_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => dirs::data_dir()?.join("kyper"),
+    };
+    Some(dir.join(format!("profile-{}.ron", index + 1)))
+}
+
+#[cfg(test)]
+mod tests {
+    use kyper_sim::item::{Inventory, ItemConfig};
+
+    use super::*;
+
+    fn gear(items: &[ItemKind], weapons: &[WeaponKind]) -> Gear {
+        Gear {
+            items: items.to_vec(),
+            weapons: weapons.to_vec(),
+        }
+    }
+
+    #[test]
+    fn taking_is_all_or_nothing() {
+        let mut stash = Stash::default();
+        stash.put(&gear(&[ItemKind::RepairKit], &[WeaponKind::ChargeCannon]));
+        let before = stash.clone();
+        let too_much = gear(&[ItemKind::RepairKit, ItemKind::RepairKit], &[]);
+        assert_eq!(stash.take(&too_much), Err(NotInStash));
+        assert_eq!(stash, before);
+
+        let loadout = gear(&[ItemKind::RepairKit], &[WeaponKind::ChargeCannon]);
+        assert!(stash.holds(&loadout));
+        assert_eq!(stash.take(&loadout), Ok(()));
+        assert_eq!(stash, Stash::default());
+    }
+
+    #[test]
+    fn the_cannon_is_free_and_never_stashed() {
+        let mut stash = Stash::default();
+        assert!(stash.has_weapon(WeaponKind::Cannon));
+        assert!(!stash.has_weapon(WeaponKind::GrenadeLauncher));
+        stash.put(&gear(&[], &[WeaponKind::Cannon]));
+        assert_eq!(stash, Stash::default());
+        assert_eq!(stash.take(&gear(&[], &[WeaponKind::Cannon])), Ok(()));
+    }
+
+    #[test]
+    fn a_haul_banks_credits_and_gear_but_not_what_was_lost() {
+        let mut stash = Stash::default();
+        stash.bank(&Haul {
+            crystals: 40,
+            extracted: gear(&[ItemKind::ShieldCharge], &[WeaponKind::GrenadeLauncher]),
+            lost: gear(&[ItemKind::RepairKit], &[]),
+        });
+        assert_eq!(stash.credits(), 40 * CREDITS_PER_CRYSTAL);
+        assert_eq!(stash.item_count(ItemKind::ShieldCharge), 1);
+        assert_eq!(stash.weapon_count(WeaponKind::GrenadeLauncher), 1);
+        assert_eq!(stash.item_count(ItemKind::RepairKit), 0);
+    }
+
+    #[test]
+    fn buying_spends_credits() {
+        let mut stash = Stash::default();
+        assert!(!stash.buy(ItemKind::ShieldCharge));
+        stash.bank(&Haul {
+            crystals: (price(ItemKind::ShieldCharge) / CREDITS_PER_CRYSTAL) as u32,
+            ..Default::default()
+        });
+        assert!(stash.buy(ItemKind::ShieldCharge));
+        assert_eq!(stash.credits(), 0);
+        assert_eq!(stash.item_count(ItemKind::ShieldCharge), 1);
+    }
+
+    #[test]
+    fn a_profile_survives_its_file() {
+        let dir = std::env::temp_dir().join(format!("kyper_profile_test_{}", std::process::id()));
+        let path = dir.join("profile-1.ron");
+        assert_eq!(
+            Profile::load(&path).unwrap(),
+            Profile::default(),
+            "no file yet"
+        );
+
+        let mut profile = Profile::default();
+        profile.stash.bank(&Haul {
+            crystals: 12,
+            extracted: gear(&[ItemKind::RepairKit], &[WeaponKind::ChargeCannon]),
+            lost: Gear::default(),
+        });
+        let mut inventory = Inventory::default();
+        inventory.add(ItemKind::RepairKit, &ItemConfig::default());
+        profile.loadout = Loadout {
+            weapon: WeaponKind::ChargeCannon,
+            inventory,
+        };
+        profile.save(&path).unwrap();
+        assert_eq!(Profile::load(&path).unwrap(), profile);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

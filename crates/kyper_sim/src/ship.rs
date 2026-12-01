@@ -296,6 +296,7 @@ pub const SHIP_HULL: [Vec2; 10] = [
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<Ship>()
         .register_type::<ShipClass>()
+        .register_type::<crate::fitting::Fitting>()
         .register_type::<Turret>()
         .register_type::<Propulsion>()
         .register_type::<Brake>()

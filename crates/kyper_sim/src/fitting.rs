@@ -1,0 +1,309 @@
+//! What a ship is built from (`docs/PLAN.md` §11.4): a [`Fitting`] of modules along a
+//! spine, from the bow to the stern, with the core somewhere between.
+//!
+//! Modules join at connectors, and a module only fits its kind of connector, which the
+//! types enforce: spine sections join end to end (`Structural`), so they are the
+//! [`Spine`]'s sections in order; an engine connector (facing aft) holds an
+//! `Option<Engine>` and nothing else. The core carries the one 360° dorsal turret mount
+//! (`Hardpoint`); turret modules on hardpoints of their own and `Utility` modules come
+//! later (§11.7).
+//!
+//! The rest is checked once, by [`Fitting::new`]: the engines draw no more power than the
+//! core supplies, the spine is no longer than the core allows, and the ship has an engine.
+//! A [`Fitting`] can't be built (or deserialized) any other way, so every fitting flies.
+//!
+//! What a fitting weighs and how it flies follows from it with the module numbers in
+//! [`ModuleConfig`](crate::ship_stats::ModuleConfig): see [`ShipStats`](crate::ship_stats::ShipStats).
+
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+
+/// The modules of a ship, front to back, before they are checked. The bow is always
+/// there and comes in one kind, so it has no field yet.
+#[derive(Reflect, Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Spine {
+    /// Between the bow and the core, front to back.
+    pub fore: Vec<Segment>,
+    pub core: Core,
+    /// Between the core and the stern, front to back.
+    pub aft: Vec<Segment>,
+    pub stern: Stern,
+}
+
+/// The bridge and reactor, one per ship: it sets the power budget and how long the spine
+/// may be. Better cores are a progression step (§11.4).
+#[derive(Reflect, Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Core {
+    #[default]
+    Basic,
+}
+
+impl Core {
+    /// Power the core supplies to the modules.
+    pub fn power_budget(self) -> u32 {
+        match self {
+            Core::Basic => 10,
+        }
+    }
+
+    /// Most segments the spine may have, fore and aft together: the size cap that keeps
+    /// ships able to pass rock gaps and dock.
+    pub fn max_segments(self) -> usize {
+        match self {
+            Core::Basic => 4,
+        }
+    }
+}
+
+/// A section of the spine between the bow and the stern, besides the core.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Segment {
+    /// Lengthens the ship and carries an engine connector on each flank, facing aft.
+    Frame {
+        left: Option<Engine>,
+        right: Option<Engine>,
+    },
+    /// A segment with a hold: more cargo makes a longer ship.
+    CargoPod,
+}
+
+impl Segment {
+    /// A frame segment with the same engine (or none) on both flanks.
+    pub fn frame(engines: Option<Engine>) -> Self {
+        Segment::Frame {
+            left: engines,
+            right: engines,
+        }
+    }
+}
+
+/// The aft end of the spine, with one engine connector in the middle.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Stern {
+    pub engine: Option<Engine>,
+}
+
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Engine {
+    Small,
+    Large,
+}
+
+impl Engine {
+    /// Power it draws from the core.
+    pub fn power(self) -> u32 {
+        match self {
+            Engine::Small => 2,
+            Engine::Large => 4,
+        }
+    }
+}
+
+/// Why a [`Spine`] isn't a valid [`Fitting`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum FittingError {
+    #[error("the engines draw {draw} power, the core supplies {budget}")]
+    OverPowerBudget { draw: u32, budget: u32 },
+    #[error("{segments} segments, the core allows {max}")]
+    TooLong { segments: usize, max: usize },
+    #[error("no engine")]
+    NoEngine,
+}
+
+/// A checked [`Spine`]: what a ship is built from. Fixed for a ship's life, so it is
+/// replicated once and every side builds the ship's physics from it (`ship::build_ship`).
+#[derive(Component, Reflect, Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[reflect(Component)]
+#[serde(try_from = "Spine", into = "Spine")]
+pub struct Fitting {
+    spine: Spine,
+}
+
+impl Fitting {
+    pub fn new(spine: Spine) -> Result<Self, FittingError> {
+        let engines: Vec<Engine> = spine_engines(&spine).collect();
+        if engines.is_empty() {
+            return Err(FittingError::NoEngine);
+        }
+        let draw = engines.iter().map(|engine| engine.power()).sum();
+        let budget = spine.core.power_budget();
+        if draw > budget {
+            return Err(FittingError::OverPowerBudget { draw, budget });
+        }
+        let segments = spine.fore.len() + spine.aft.len();
+        let max = spine.core.max_segments();
+        if segments > max {
+            return Err(FittingError::TooLong { segments, max });
+        }
+        Ok(Self { spine })
+    }
+
+    pub fn spine(&self) -> &Spine {
+        &self.spine
+    }
+
+    /// Every engine fitted.
+    pub fn engines(&self) -> impl Iterator<Item = Engine> + '_ {
+        spine_engines(&self.spine)
+    }
+}
+
+fn spine_engines(spine: &Spine) -> impl Iterator<Item = Engine> + '_ {
+    let flanks = spine
+        .fore
+        .iter()
+        .chain(&spine.aft)
+        .flat_map(|segment| match *segment {
+            Segment::Frame { left, right } => [left, right],
+            Segment::CargoPod => [None, None],
+        });
+    flanks.chain([spine.stern.engine]).flatten()
+}
+
+impl TryFrom<Spine> for Fitting {
+    type Error = FittingError;
+
+    fn try_from(spine: Spine) -> Result<Self, Self::Error> {
+        Self::new(spine)
+    }
+}
+
+impl From<Fitting> for Spine {
+    fn from(fitting: Fitting) -> Self {
+        fitting.spine
+    }
+}
+
+/// The medium stock fitting.
+impl Default for Fitting {
+    fn default() -> Self {
+        StockFitting::default().fitting()
+    }
+}
+
+/// The fittings every player can fly for free, until the base station builds others
+/// (`docs/PLAN.md` §11.7).
+#[derive(Reflect, Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum StockFitting {
+    /// Bow, core and a large engine: short, light, quick to turn, a small hold.
+    Light,
+    /// The light one with a cargo pod.
+    #[default]
+    Medium,
+    /// Twice as long: two cargo pods between frames, small engines on the front frame's
+    /// flanks. Slow to turn, a big hold.
+    Heavy,
+}
+
+impl StockFitting {
+    pub const ALL: [StockFitting; 3] = [
+        StockFitting::Light,
+        StockFitting::Medium,
+        StockFitting::Heavy,
+    ];
+
+    pub fn fitting(self) -> Fitting {
+        let stern = Stern {
+            engine: Some(Engine::Large),
+        };
+        let spine = match self {
+            StockFitting::Light => Spine {
+                fore: vec![],
+                core: Core::Basic,
+                aft: vec![],
+                stern,
+            },
+            StockFitting::Medium => Spine {
+                fore: vec![],
+                core: Core::Basic,
+                aft: vec![Segment::CargoPod],
+                stern,
+            },
+            StockFitting::Heavy => Spine {
+                fore: vec![Segment::frame(Some(Engine::Small))],
+                core: Core::Basic,
+                aft: vec![Segment::CargoPod, Segment::CargoPod, Segment::frame(None)],
+                stern,
+            },
+        };
+        Fitting::new(spine).expect("the stock fittings are valid")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spine(fore: Vec<Segment>, aft: Vec<Segment>, stern: Option<Engine>) -> Spine {
+        Spine {
+            fore,
+            core: Core::Basic,
+            aft,
+            stern: Stern { engine: stern },
+        }
+    }
+
+    #[test]
+    fn stock_fittings_are_valid() {
+        for stock in StockFitting::ALL {
+            stock.fitting();
+        }
+    }
+
+    #[test]
+    fn too_many_engines_for_the_core_are_rejected() {
+        let large = Some(Engine::Large);
+        let result = Fitting::new(spine(
+            vec![Segment::frame(large)],
+            vec![],
+            Some(Engine::Large),
+        ));
+        assert_eq!(
+            result,
+            Err(FittingError::OverPowerBudget {
+                draw: 12,
+                budget: 10
+            })
+        );
+    }
+
+    #[test]
+    fn a_spine_longer_than_the_core_allows_is_rejected() {
+        let result = Fitting::new(spine(
+            vec![Segment::CargoPod, Segment::CargoPod],
+            vec![Segment::CargoPod, Segment::CargoPod, Segment::frame(None)],
+            Some(Engine::Small),
+        ));
+        assert_eq!(
+            result,
+            Err(FittingError::TooLong {
+                segments: 5,
+                max: 4
+            })
+        );
+    }
+
+    #[test]
+    fn a_ship_without_engines_is_rejected() {
+        let result = Fitting::new(spine(vec![Segment::frame(None)], vec![], None));
+        assert_eq!(result, Err(FittingError::NoEngine));
+        // An engine on a flank is enough.
+        let flank = Segment::Frame {
+            left: Some(Engine::Small),
+            right: None,
+        };
+        assert!(Fitting::new(spine(vec![flank], vec![], None)).is_ok());
+    }
+
+    /// The network and the profile files can't smuggle in an invalid fitting.
+    #[test]
+    fn deserializing_checks_the_fitting() {
+        let valid = StockFitting::Heavy.fitting();
+        let bytes = postcard::to_allocvec(&valid).unwrap();
+        assert_eq!(postcard::from_bytes::<Fitting>(&bytes).unwrap(), valid);
+
+        let invalid = spine(vec![], vec![], None);
+        let bytes = postcard::to_allocvec(&invalid).unwrap();
+        assert!(postcard::from_bytes::<Fitting>(&bytes).is_err());
+    }
+}

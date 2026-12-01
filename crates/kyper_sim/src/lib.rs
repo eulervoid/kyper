@@ -21,6 +21,7 @@ pub mod beam;
 pub mod canister;
 pub mod crystal;
 pub mod explosion;
+pub mod fitting;
 pub mod geometry;
 pub mod grappler;
 pub mod health;

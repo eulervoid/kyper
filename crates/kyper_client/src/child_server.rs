@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use bevy::platform::cell::SyncCell;
 use bevy::prelude::*;
-use kyper_profile::child_server_key_path;
+use kyper_profile::{child_server_key_path, child_server_profile_dir};
 use kyper_sim::prelude::*;
 
 use crate::net::{self, SessionNotice};
@@ -90,6 +90,9 @@ pub fn host(
     }
     if let Some(key) = child_server_key_path() {
         command.arg("--key").arg(key);
+    }
+    if let Some(profiles) = child_server_profile_dir() {
+        command.arg("--profiles").arg(profiles);
     }
     let mut process = command.spawn().map_err(|error| {
         warn!("couldn't start {}: {error}", path.display());

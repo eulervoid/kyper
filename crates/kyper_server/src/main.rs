@@ -4,7 +4,12 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use bevy::{app::ScheduleRunnerPlugin, log::LogPlugin, prelude::*, state::app::StatesPlugin};
+use bevy::{
+    app::{ScheduleRunnerPlugin, TerminalCtrlCHandlerPlugin},
+    log::LogPlugin,
+    prelude::*,
+    state::app::StatesPlugin,
+};
 use clap::{Parser, ValueEnum};
 use kyper_net::ServerTransport;
 use kyper_net::iroh::{Invite, IrohNetwork, IrohTransportPlugin};
@@ -19,6 +24,10 @@ struct Args {
     /// [default: `kyper/server.key` in the user's data directory]
     #[arg(long)]
     key: Option<PathBuf>,
+    /// The directory of the players' profiles, one file per player.
+    /// [default: `kyper/profiles` in the user's data directory]
+    #[arg(long)]
+    profiles: Option<PathBuf>,
     /// Ships in a match: one seat each. Players take seats as they join; AI ships fill the
     /// free ones (see `--ai`).
     #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u8).range(1..=MAX_SHIPS as i64))]
@@ -67,6 +76,14 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let Some(profile_dir) = args
+        .profiles
+        .clone()
+        .or_else(kyper_server::profiles::default_dir)
+    else {
+        eprintln!("no data directory for the players' profiles; give one with --profiles <dir>");
+        std::process::exit(1);
+    };
     let ships = usize::from(args.ships);
     let settings = MatchSettings {
         duration: Duration::from_secs(args.secs),
@@ -75,6 +92,12 @@ fn main() {
         ..default()
     };
 
+    // Ctrl+C and SIGTERM exit the app, so a match cut short gives the players their loadouts
+    // back. Installed here, not by `TerminalCtrlCHandlerPlugin`: that one gives up if a signal
+    // isn't at its default (a background job ignores SIGINT, `nohup` SIGHUP); this overwrites.
+    if let Err(error) = ctrlc::set_handler(TerminalCtrlCHandlerPlugin::gracefully_exit) {
+        warn!("no Ctrl+C handler: {error}");
+    }
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(
@@ -83,9 +106,12 @@ fn main() {
         TransformPlugin,
         StatesPlugin,
         LogPlugin::default(),
+        // Turns the handler's signal into `AppExit`.
+        TerminalCtrlCHandlerPlugin,
     ))
     .add_plugins(ServerPlugin {
         seats: Seats::new(ships, args.ai.unwrap_or(ships)),
+        profile_dir,
     })
     // After the lightyear plugins, which add the link plugins it builds on.
     .add_plugins(IrohTransportPlugin {

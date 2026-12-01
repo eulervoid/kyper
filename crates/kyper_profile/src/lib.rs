@@ -194,6 +194,12 @@ pub fn child_server_key_path() -> Option<PathBuf> {
     Some(data_dir()?.join("child_server.key"))
 }
 
+/// The directory of the players' profiles on the `kyper_server` the lobby's Host starts, in
+/// [`data_dir`].
+pub fn child_server_profile_dir() -> Option<PathBuf> {
+    Some(data_dir()?.join("child_server_profiles"))
+}
+
 /// Where the game keeps what lasts between runs: `KYPER_PROFILE_DIR` if set (so two games on
 /// one machine can be different players), else the user's data directory. `None` if there
 /// is none.

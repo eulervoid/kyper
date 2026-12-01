@@ -4,6 +4,7 @@ use std::f32::consts::TAU;
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
+use kyper_profile::Profile;
 use kyper_sim::canister::CanisterDeployer;
 use kyper_sim::transport::{Course, Transport, TransportState, WarpOut};
 use kyper_sim::{
@@ -83,6 +84,23 @@ impl Readiness {
 /// A player marks themselves ready or not ready, client to server, on [`LobbyChannel`].
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SetReadiness(pub Readiness);
+
+/// A player changes their profile on the server, client to server, on [`LobbyChannel`]. The
+/// server checks it against the player's stash, saves the profile and sends it back
+/// ([`OwnProfile`]).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub enum ProfileRequest {
+    /// Pick the loadout for the next match; the server fits it to the stash and the item
+    /// capacities (`Stash::fit`).
+    SetLoadout(Loadout),
+    /// Buy one item for its price.
+    Buy(ItemKind),
+}
+
+/// A player's own profile, server to that player only, on [`LobbyChannel`]: once they join,
+/// after each [`ProfileRequest`] and whenever a match takes their loadout or banks their haul.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct OwnProfile(pub Profile);
 
 /// Lobby messages: few, and each must arrive, in order.
 pub struct LobbyChannel;
@@ -198,9 +216,13 @@ impl Plugin for ProtocolPlugin {
             mode: ChannelMode::OrderedReliable(ReliableSettings::default()),
             ..default()
         })
-        .add_direction(NetworkDirection::ClientToServer);
+        .add_direction(NetworkDirection::Bidirectional);
         app.register_message::<SetReadiness>()
             .add_direction(NetworkDirection::ClientToServer);
+        app.register_message::<ProfileRequest>()
+            .add_direction(NetworkDirection::ClientToServer);
+        app.register_message::<OwnProfile>()
+            .add_direction(NetworkDirection::ServerToClient);
 
         app.component::<Name>().replicate();
         app.component::<ServerMatch>().replicate();

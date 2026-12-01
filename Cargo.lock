@@ -5758,6 +5758,7 @@ dependencies = [
  "bevy",
  "bevy_replicon",
  "bytes",
+ "kyper_profile",
  "kyper_sim",
  "lightyear",
  "lightyear_aeronet",
@@ -5785,8 +5786,10 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "clap",
+ "ctrlc",
  "dirs",
  "kyper_net",
+ "kyper_profile",
  "kyper_sim",
  "lightyear",
 ]

@@ -6,15 +6,26 @@
 //! (`MatchSettings::loadouts`); the match's end banks each ship's haul, or gives the
 //! loadouts back if it was left without results ([`settle_profiles`]).
 //!
-//! Players who joined from another machine fly the stock loadout for now; their own
-//! profiles stay untouched. So do quickstart runs (`debug`), which skip the base station.
+//! A game that joined a server shows its player's profile on the server instead
+//! ([`ServerProfile`]): the server owns it, so every change is a request the server checks
+//! (`ProfileRequest`), and the screen shows the profile the server sends back. Launch becomes
+//! Ready: the server takes the loadout into the match once everyone is ready, and settles it.
+//!
+//! Quickstart runs (`debug`) skip the base station, fly the stock loadout and leave the
+//! profiles alone.
 
 use std::path::PathBuf;
 
-use bevy::{prelude::*, ui_widgets::Activate};
+use bevy::{prelude::*, ui::InteractionDisabled, ui_widgets::Activate};
+use kyper_net::protocol::{
+    LobbyChannel, OwnProfile, ProfileRequest, Readiness, ServerMatch, ServerRoster, SetReadiness,
+};
 use kyper_profile::{Profile, Stash, price, profile_path};
 use kyper_sim::prelude::*;
+use lightyear::prelude::client::Client;
+use lightyear::prelude::{LocalId, MessageReceiver, MessageSender};
 
+use crate::lobby::{own_seat, server_match_status};
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
 use crate::ui::{self, DIM, DefaultFocus, GAP, PAPER, Step, TAN, TEXT, TITLE, UiFont};
 use crate::{GameState, net};
@@ -23,12 +34,18 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<LocalProfiles>()
         .add_systems(
             OnEnter(GameState::BaseStation),
-            (fit_loadouts, spawn_base_station).chain(),
+            (fit_loadouts.run_if(not(net::joined)), spawn_base_station).chain(),
         )
-        .add_systems(OnExit(GameState::BaseStation), save_profiles)
+        .add_systems(
+            OnExit(GameState::BaseStation),
+            save_profiles.run_if(not(net::joined)),
+        )
+        .add_systems(Update, receive_own_profile)
         .add_systems(
             Update,
-            show_profiles.run_if(in_state(GameState::BaseStation)),
+            (show_profiles, show_ready_button, show_server_status)
+                .after(receive_own_profile)
+                .run_if(in_state(GameState::BaseStation)),
         )
         .add_systems(
             OnExit(MatchState::Running),
@@ -85,6 +102,50 @@ impl LocalProfile {
         {
             warn!("{}: {error}", path.display());
         }
+    }
+}
+
+/// The profile of the player of a game that joined a server, on its client entity, as the
+/// server last sent it.
+#[derive(Component, Debug, Clone)]
+pub(crate) struct ServerProfile(pub(crate) Profile);
+
+fn receive_own_profile(
+    mut clients: Query<(Entity, &mut MessageReceiver<OwnProfile>), With<Client>>,
+    mut commands: Commands,
+) {
+    for (client, mut receiver) in &mut clients {
+        if let Some(OwnProfile(profile)) = receiver.receive().last() {
+            commands.entity(client).insert(ServerProfile(profile));
+        }
+    }
+}
+
+/// The profiles the base station shows, by column: the local players', or the profile on the
+/// server of a game that joined one (none until it arrives).
+fn shown_profiles<'a>(
+    session: net::Session,
+    local: &'a LocalProfiles,
+    server_profiles: &'a Query<&ServerProfile>,
+) -> Vec<&'a Profile> {
+    match session {
+        net::Session::Local => local.0.iter().map(|local| &local.profile).collect(),
+        net::Session::Join { client } => server_profiles
+            .get(client)
+            .map(|server_profile| &server_profile.0)
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// Sends a request to change the profile on the server, once joined.
+fn request(
+    senders: &mut Query<&mut MessageSender<ProfileRequest>>,
+    client: Entity,
+    request: ProfileRequest,
+) {
+    if let Ok(mut sender) = senders.get_mut(client) {
+        sender.send::<LobbyChannel>(request);
     }
 }
 
@@ -162,8 +223,17 @@ struct LoadoutValue {
 }
 
 /// Shows what local player `player`'s stash holds and their credits.
+/// Once joined, `player` is 0, this game's player.
 #[derive(Component)]
 struct StashText(usize);
+
+/// Asks the server to mark this game's player ready or not, once joined: Launch's place.
+#[derive(Component)]
+struct ReadyButton;
+
+/// Where the server's match is, once joined.
+#[derive(Component)]
+struct ServerStatus;
 
 /// Buys one `kind` for local player `player`.
 #[derive(Component)]
@@ -172,17 +242,32 @@ struct BuyButton {
     kind: ItemKind,
 }
 
-fn spawn_base_station(mut commands: Commands, font: Res<UiFont>, roster: Res<Roster>) {
+fn spawn_base_station(
+    mut commands: Commands,
+    font: Res<UiFont>,
+    roster: Res<Roster>,
+    session: Res<net::Session>,
+    server_rosters: Query<&ServerRoster>,
+    local_ids: Query<&LocalId>,
+) {
     let font = &*font;
-    let players: Vec<(usize, InputDevice)> = roster
+    let local_players = roster
         .slots()
         .iter()
         .enumerate()
         .filter_map(|(index, slot)| match *slot {
-            RosterSlot::Local { device } => Some((index, device)),
+            RosterSlot::Local { device } => Some((index, Some(device))),
             RosterSlot::Ai => None,
-        })
-        .collect();
+        });
+    // Each column's roster slot (which names the ship) and device.
+    let players: Vec<(usize, Option<InputDevice>)> = match *session {
+        net::Session::Local => local_players.collect(),
+        net::Session::Join { .. } => own_seat(*session, &server_rosters, &local_ids)
+            .map(|(seat, _)| (seat, roster.local_devices().next()))
+            .into_iter()
+            .collect(),
+    };
+    let joined = net::joined(session);
     commands
         .spawn((
             Name::new("Base station"),
@@ -222,6 +307,9 @@ fn spawn_base_station(mut commands: Commands, font: Res<UiFont>, roster: Res<Ros
                         }
                     });
                 panel.spawn(ui::rule());
+                if joined {
+                    panel.spawn((ServerStatus, font.text("", TEXT, DIM)));
+                }
                 panel
                     .spawn(Node {
                         column_gap: px(GAP),
@@ -243,9 +331,15 @@ fn spawn_base_station(mut commands: Commands, font: Res<UiFont>, roster: Res<Ros
                         footer
                             .spawn(ui::menu_button(font, "Back"))
                             .observe(back_to_lobby);
-                        footer
-                            .spawn((DefaultFocus, ui::menu_button(font, "Launch")))
-                            .observe(launch);
+                        if joined {
+                            footer
+                                .spawn((ReadyButton, DefaultFocus, ui::menu_button(font, "Ready")))
+                                .observe(toggle_ready);
+                        } else {
+                            footer
+                                .spawn((DefaultFocus, ui::menu_button(font, "Launch")))
+                                .observe(launch);
+                        }
                     });
             });
         });
@@ -256,7 +350,7 @@ fn spawn_player_column(
     font: &UiFont,
     player: usize,
     roster_slot: usize,
-    device: InputDevice,
+    device: Option<InputDevice>,
 ) {
     body.spawn(Node {
         flex_direction: FlexDirection::Column,
@@ -273,7 +367,8 @@ fn spawn_player_column(
             })
             .with_children(|line| {
                 line.spawn(font.text(player_name(roster_slot), TEXT, TAN));
-                line.spawn(font.text(ui::device_name(device), TEXT, TAN));
+                let device = device.map_or("JOINED", ui::device_name);
+                line.spawn(font.text(device, TEXT, TAN));
             });
         column.spawn(font.label("Stash"));
         column.spawn((StashText(player), font.text("", TEXT, PAPER)));
@@ -307,13 +402,38 @@ fn step_loadout(
     step: On<Step>,
     rows: Query<&LoadoutRow>,
     item_config: Res<ItemConfig>,
+    session: Res<net::Session>,
     mut profiles: ResMut<LocalProfiles>,
+    server_profiles: Query<&ServerProfile>,
+    mut senders: Query<&mut MessageSender<ProfileRequest>>,
 ) {
     let Ok(row) = rows.get(step.entity) else {
         return;
     };
-    let Profile { stash, loadout } = &mut profiles.0[row.player].profile;
-    match row.part {
+    match *session {
+        net::Session::Local => {
+            let profile = &mut profiles.0[row.player].profile;
+            profile.loadout = stepped_loadout(profile, row.part, step.by, &item_config);
+        }
+        net::Session::Join { client } => {
+            if let Ok(ServerProfile(profile)) = server_profiles.get(client) {
+                let loadout = stepped_loadout(profile, row.part, step.by, &item_config);
+                request(&mut senders, client, ProfileRequest::SetLoadout(loadout));
+            }
+        }
+    }
+}
+
+/// `profile`'s loadout with `part` stepped `by`, within what its stash holds.
+fn stepped_loadout(
+    profile: &Profile,
+    part: LoadoutPart,
+    by: i32,
+    item_config: &ItemConfig,
+) -> Loadout {
+    let Profile { stash, loadout } = profile;
+    let mut loadout = loadout.clone();
+    match part {
         LoadoutPart::Weapon => {
             let choices: Vec<WeaponKind> = WeaponKind::ALL
                 .into_iter()
@@ -323,41 +443,65 @@ fn step_loadout(
                 .iter()
                 .position(|&kind| kind == loadout.weapon)
                 .unwrap_or(0) as i32;
-            loadout.weapon = choices[(index + step.by).rem_euclid(choices.len() as i32) as usize];
+            loadout.weapon = choices[(index + by).rem_euclid(choices.len() as i32) as usize];
         }
         LoadoutPart::Item(kind) => {
-            if step.by > 0 {
+            if by > 0 {
                 if loadout.inventory.count(kind) < stash.item_count(kind) {
-                    loadout.inventory.add(kind, &item_config);
+                    loadout.inventory.add(kind, item_config);
                 }
             } else {
                 loadout.inventory.remove(kind);
             }
         }
     }
+    loadout
 }
 
-fn buy(activate: On<Activate>, buttons: Query<&BuyButton>, mut profiles: ResMut<LocalProfiles>) {
-    if let Ok(button) = buttons.get(activate.entity) {
-        profiles.0[button.player].profile.stash.buy(button.kind);
+fn buy(
+    activate: On<Activate>,
+    buttons: Query<&BuyButton>,
+    session: Res<net::Session>,
+    mut profiles: ResMut<LocalProfiles>,
+    mut senders: Query<&mut MessageSender<ProfileRequest>>,
+) {
+    let Ok(button) = buttons.get(activate.entity) else {
+        return;
+    };
+    match *session {
+        net::Session::Local => {
+            profiles.0[button.player].profile.stash.buy(button.kind);
+        }
+        net::Session::Join { client } => {
+            request(&mut senders, client, ProfileRequest::Buy(button.kind));
+        }
     }
 }
 
 fn show_profiles(
+    session: Res<net::Session>,
     profiles: Res<LocalProfiles>,
+    server_profiles: Query<&ServerProfile>,
     item_config: Res<ItemConfig>,
     mut stash_texts: Query<(&StashText, &mut Text), Without<LoadoutValue>>,
     mut values: Query<(&LoadoutValue, &mut Text), Without<StashText>>,
 ) {
-    if !profiles.is_changed() {
-        return;
-    }
+    let shown = shown_profiles(*session, &profiles, &server_profiles);
     for (stash_text, mut text) in &mut stash_texts {
-        text.0 = stash_listing(&profiles.0[stash_text.0].profile.stash);
+        let listing = match shown.get(stash_text.0) {
+            Some(profile) => stash_listing(&profile.stash),
+            None => "LOADING...".to_string(),
+        };
+        if text.0 != listing {
+            text.0 = listing;
+        }
     }
     for (value, mut text) in &mut values {
-        let loadout = &profiles.0[value.player].profile.loadout;
-        text.0 = match value.part {
+        let Some(profile) = shown.get(value.player) else {
+            continue;
+        };
+        let loadout = &profile.loadout;
+        let value = match value.part {
             LoadoutPart::Weapon => ui::weapon_name(loadout.weapon).to_string(),
             LoadoutPart::Item(kind) => format!(
                 "{} / {}",
@@ -365,6 +509,9 @@ fn show_profiles(
                 item_config.capacity(kind)
             ),
         };
+        if text.0 != value {
+            text.0 = value;
+        }
     }
 }
 
@@ -391,8 +538,83 @@ fn back_to_lobby(_: On<Activate>, mut next_state: ResMut<NextState<GameState>>) 
     next_state.set(GameState::Lobby);
 }
 
+/// Asks the server to mark this game's player the other way. The server takes the loadout
+/// it keeps for them once the match starts.
+fn toggle_ready(
+    _: On<Activate>,
+    session: Res<net::Session>,
+    server_rosters: Query<&ServerRoster>,
+    local_ids: Query<&LocalId>,
+    mut senders: Query<&mut MessageSender<SetReadiness>>,
+) {
+    let net::Session::Join { client } = *session else {
+        return;
+    };
+    let Some((_, readiness)) = own_seat(*session, &server_rosters, &local_ids) else {
+        return;
+    };
+    if let Ok(mut sender) = senders.get_mut(client) {
+        sender.send::<LobbyChannel>(SetReadiness(readiness.toggled()));
+    }
+}
+
+/// The Ready button reads what pressing it does, and works while the server is in its
+/// lobby.
+fn show_ready_button(
+    mut commands: Commands,
+    session: Res<net::Session>,
+    server_rosters: Query<&ServerRoster>,
+    local_ids: Query<&LocalId>,
+    server_matches: Query<&ServerMatch>,
+    ready: Option<Single<(Entity, &Children, Has<InteractionDisabled>), With<ReadyButton>>>,
+    mut texts: Query<&mut Text>,
+) {
+    let Some(ready) = ready else {
+        return;
+    };
+    let (button, children, disabled) = ready.into_inner();
+    let readiness = own_seat(*session, &server_rosters, &local_ids).map(|(_, readiness)| readiness);
+    let in_lobby = server_matches.iter().any(|server_match| {
+        matches!(
+            server_match,
+            ServerMatch::Idle | ServerMatch::Countdown { .. }
+        )
+    });
+    let caption = match readiness {
+        Some(Readiness::Ready) => "NOT READY",
+        Some(Readiness::NotReady) | None => "READY",
+    };
+    for child in children {
+        if let Ok(mut text) = texts.get_mut(*child)
+            && text.0 != caption
+        {
+            text.0 = caption.into();
+        }
+    }
+    let enabled = readiness.is_some() && in_lobby;
+    match (enabled, disabled) {
+        (true, true) => _ = commands.entity(button).remove::<InteractionDisabled>(),
+        (false, false) => _ = commands.entity(button).insert(InteractionDisabled),
+        (true, false) | (false, true) => {}
+    }
+}
+
+fn show_server_status(
+    server_matches: Query<&ServerMatch>,
+    mut status: Query<&mut Text, With<ServerStatus>>,
+) {
+    let (Ok(server_match), Ok(mut status)) = (server_matches.single(), status.single_mut()) else {
+        return;
+    };
+    let shown = server_match_status(server_match);
+    if status.0 != shown {
+        status.0 = shown;
+    }
+}
+
 /// Takes the loadout each local player picked out of their stash and into the match
-/// settings, under their ship's name. Only a local game gets here (`lobby`).
+/// settings, under their ship's name. Only a local game launches; a game that joined
+/// readies up instead ([`toggle_ready`]).
 fn launch(
     _: On<Activate>,
     mut commands: Commands,

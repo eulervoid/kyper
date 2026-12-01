@@ -229,7 +229,8 @@ fn count_down(
     next_match.set(MatchState::Running);
 }
 
-/// Spawns a ship for every seated player, with stock loadouts; the sim spawns the AI.
+/// Spawns a ship for every seated player (their loadouts come from their profiles,
+/// `profiles`); the sim spawns the AI.
 fn start_match(
     commands: &mut Commands,
     seats: &Seats,
@@ -297,6 +298,7 @@ mod tests {
         app.add_plugins((MinimalPlugins, TransformPlugin, StatesPlugin))
             .add_plugins(ServerPlugin {
                 seats: Seats::new(3, 1),
+                profile_dir: std::env::temp_dir().join("kyper_server_lobby_test"),
             })
             .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME))
             .insert_resource(LobbyTimes {

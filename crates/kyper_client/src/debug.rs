@@ -37,6 +37,9 @@
 //! mouse. With `KYPER_READY=1`, a game that joined a server readies up once seated (once per
 //! run), so the server starts its match without anyone pressing Ready. Two processes with
 //! `KYPER_SCREENSHOT` show a networked match from both sides.
+//! With `KYPER_JOIN` or `KYPER_HOST`, `KYPER_QUICKSTART=base` opens the base station once
+//! seated, and `KYPER_BUY=repair_kit,shield_charge` buys those items on the server once the
+//! profile arrived (once per run) and takes them into the loadout.
 //!
 //! `KYPER_TRIGGER_TRACE=1` logs, every frame a gamepad player fires or beams (and the
 //! frame it stops), the analog value and digital state Bevy holds for RT2 and LT2, to
@@ -66,10 +69,11 @@ use kyper_sim::{
     prelude::*,
 };
 
-use kyper_net::protocol::{LobbyChannel, Readiness, ServerRoster, SetReadiness};
+use kyper_net::protocol::{LobbyChannel, ProfileRequest, Readiness, ServerRoster, SetReadiness};
 use kyper_sim::is_authoritative;
 use lightyear::prelude::{LocalId, MessageSender};
 
+use crate::base_station::ServerProfile;
 use crate::camera::{FollowCamera, PlayerView};
 use crate::input::{ControlledShip, HeldButton, HeldInput, PlayerController};
 use crate::roster::{InputDevice, Roster};
@@ -131,8 +135,17 @@ pub fn plugin(app: &mut App) {
     .add_systems(
         Update,
         ready_once_seated
-            .run_if(in_state(GameState::Lobby))
+            .run_if(not(in_state(GameState::Match)))
             .run_if(|| std::env::var("KYPER_READY").is_ok_and(|value| value == "1")),
+    )
+    .add_systems(
+        Update,
+        (
+            base_station_once_seated
+                .run_if(in_state(GameState::Lobby))
+                .run_if(resource_exists::<BaseStationOnceSeated>),
+            buy_once_joined.run_if(|| std::env::var_os("KYPER_BUY").is_some()),
+        ),
     )
     .add_systems(
         OnEnter(GameState::Match),
@@ -296,7 +309,7 @@ fn ready_once_seated(
     let net::Session::Join { client } = *session else {
         return;
     };
-    if *done || crate::lobby::own_readiness(*session, &server_rosters, &local_ids).is_none() {
+    if *done || crate::lobby::own_seat(*session, &server_rosters, &local_ids).is_none() {
         return;
     }
     if let Ok(mut sender) = senders.get_mut(client) {
@@ -304,6 +317,59 @@ fn ready_once_seated(
         sender.send::<LobbyChannel>(SetReadiness(Readiness::Ready));
         *done = true;
     }
+}
+
+/// Set by `KYPER_QUICKSTART=base` with `KYPER_JOIN`: the base station opens once seated.
+#[derive(Resource)]
+struct BaseStationOnceSeated;
+
+fn base_station_once_seated(
+    mut commands: Commands,
+    session: Res<net::Session>,
+    server_rosters: Query<&ServerRoster>,
+    local_ids: Query<&LocalId>,
+    mut next_state: ResMut<NextState<GameState>>,
+) {
+    if crate::lobby::own_seat(*session, &server_rosters, &local_ids).is_some() {
+        commands.remove_resource::<BaseStationOnceSeated>();
+        next_state.set(GameState::BaseStation);
+    }
+}
+
+/// `KYPER_BUY`, see the module docs.
+fn buy_once_joined(
+    session: Res<net::Session>,
+    profiles: Query<&ServerProfile>,
+    item_config: Res<ItemConfig>,
+    mut senders: Query<&mut MessageSender<ProfileRequest>>,
+    mut done: Local<bool>,
+) {
+    let net::Session::Join { client } = *session else {
+        return;
+    };
+    let (false, Ok(ServerProfile(profile)), Ok(mut sender)) =
+        (*done, profiles.get(client), senders.get_mut(client))
+    else {
+        return;
+    };
+    *done = true;
+    let value = std::env::var("KYPER_BUY").unwrap_or_default();
+    let mut loadout = profile.loadout.clone();
+    for name in value.split(',').filter(|name| !name.is_empty()) {
+        let kind = match name {
+            "shield_charge" => ItemKind::ShieldCharge,
+            "repair_kit" => ItemKind::RepairKit,
+            _ => {
+                warn!("KYPER_BUY: no item {name:?}");
+                continue;
+            }
+        };
+        info!("KYPER_BUY: {name}");
+        sender.send::<LobbyChannel>(ProfileRequest::Buy(kind));
+        loadout.inventory.add(kind, &item_config);
+    }
+    // The server takes requests in order: this one sees the items bought.
+    sender.send::<LobbyChannel>(ProfileRequest::SetLoadout(loadout));
 }
 
 fn quickstart(
@@ -326,7 +392,11 @@ fn quickstart(
     }
     roster.join(InputDevice::KeyboardMouse);
     if value == "base" {
-        next_state.set(GameState::BaseStation);
+        if std::env::var_os("KYPER_JOIN").is_some() || hosting_from_env() {
+            commands.insert_resource(BaseStationOnceSeated);
+        } else {
+            next_state.set(GameState::BaseStation);
+        }
         return;
     }
     if std::env::var("KYPER_QUICKSTART_PLAYERS").is_ok_and(|players| players == "2") {

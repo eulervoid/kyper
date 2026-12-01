@@ -142,6 +142,10 @@ pub fn client_app(app: &mut App, client: SpikeClient, latency_ms: u64, transport
         good_loss: 0.02,
         ..default()
     });
+    let iroh_network = match transport {
+        ClientTransport::Iroh { network, .. } => Some(network),
+        ClientTransport::Udp { .. } => None,
+    };
     app.add_plugins((
         NetClientPlugin,
         NetSharedPlugin {
@@ -150,7 +154,7 @@ pub fn client_app(app: &mut App, client: SpikeClient, latency_ms: u64, transport
     ))
     .add_plugins(SpikeMatchPlugin)
     .add_systems(Startup, move |mut commands: Commands| -> Result {
-        connect(&mut commands, transport, link_conditioner.clone())?;
+        connect(&mut commands, transport.clone(), link_conditioner.clone())?;
         Ok(())
     })
     .insert_resource(client)
@@ -177,7 +181,7 @@ pub fn client_app(app: &mut App, client: SpikeClient, latency_ms: u64, transport
     )
     .add_systems(Last, print_shots_on_exit)
     .add_observer(count_shot_spawns);
-    if let ClientTransport::Iroh { network, .. } = transport {
+    if let Some(network) = iroh_network {
         app.add_plugins((IrohTransportPlugin { network }, IrohDiagnosticsPlugin));
     }
 }

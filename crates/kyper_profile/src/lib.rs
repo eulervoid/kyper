@@ -178,14 +178,24 @@ impl Profile {
     }
 }
 
-/// The file of the profile of local player `index` (0 for the first): in
-/// `KYPER_PROFILE_DIR` if set, else in the user's data directory. `None` if there is none.
+/// The file of the profile of local player `index` (0 for the first), in [`data_dir`].
 pub fn profile_path(index: usize) -> Option<PathBuf> {
-    let dir = match std::env::var_os("KYPER_PROFILE_DIR") {
-        Some(dir) => PathBuf::from(dir),
-        None => dirs::data_dir()?.join("kyper"),
-    };
-    Some(dir.join(format!("profile-{}.ron", index + 1)))
+    Some(data_dir()?.join(format!("profile-{}.ron", index + 1)))
+}
+
+/// The file of this game's identity, the iroh key it joins hosts with, in [`data_dir`].
+pub fn identity_key_path() -> Option<PathBuf> {
+    Some(data_dir()?.join("identity.key"))
+}
+
+/// Where the game keeps what lasts between runs: `KYPER_PROFILE_DIR` if set (so two games on
+/// one machine can be different players), else the user's data directory. `None` if there
+/// is none.
+fn data_dir() -> Option<PathBuf> {
+    match std::env::var_os("KYPER_PROFILE_DIR") {
+        Some(dir) => Some(PathBuf::from(dir)),
+        None => Some(dirs::data_dir()?.join("kyper")),
+    }
 }
 
 #[cfg(test)]

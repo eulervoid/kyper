@@ -32,15 +32,22 @@ pub enum ServerTransport {
 }
 
 /// How a client reaches the server.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "made once per join; the iroh key is the large one"
+)]
 pub enum ClientTransport {
     /// The server's UDP port on this machine, and the netcode client ID to connect with
     /// (each client on a server needs its own).
     Udp { port: u16, client_id: u64 },
-    /// The host's iroh endpoint ID, i.e. its invite code, and the paths to try.
+    /// The host's iroh endpoint ID, i.e. its invite code, the paths to try, and the key the
+    /// client joins with: the host knows the player by its public key (see
+    /// [`RemoteEndpointId`](crate::iroh::RemoteEndpointId)).
     Iroh {
         host: aeronet_iroh::iroh::EndpointId,
         network: crate::iroh::IrohNetwork,
+        secret_key: aeronet_iroh::iroh::SecretKey,
     },
 }
 

@@ -14,11 +14,14 @@
 use avian2d::prelude::RigidBody;
 use bevy::prelude::*;
 use kyper_net::client::HostLinkEnd;
-use kyper_net::iroh::{Invite, IrohNetwork, IrohTransportPlugin};
+use kyper_net::iroh::{
+    Invite, IrohNetwork, IrohTransportPlugin, SecretKey, load_or_create_secret_key,
+};
 use kyper_net::protocol::{HostMatch, HostRoster, HostRosterSlot};
 use kyper_net::{
     ClientTransport, NetClientPlugin, NetServerPlugin, NetSharedPlugin, ServerTransport,
 };
+use kyper_profile::identity_key_path;
 use kyper_sim::prelude::*;
 use lightyear::prelude::client::Client;
 use lightyear::prelude::server::{ClientOf, Server, Stopped};
@@ -116,11 +119,28 @@ pub fn join(commands: &mut Commands, code: &str) -> Result {
     let transport = ClientTransport::Iroh {
         host,
         network: IrohNetwork::Internet,
+        secret_key: identity_key(),
     };
     let client = kyper_net::client::connect(commands, transport, None)?;
     commands.insert_resource(SimRole::Client);
     commands.insert_resource(Session::Join { client });
     Ok(())
+}
+
+/// The key this game joins hosts with, the same every run: hosts know the player by it. A
+/// one-off key if it can't be kept.
+fn identity_key() -> SecretKey {
+    let Some(path) = identity_key_path() else {
+        warn!("no place for the identity key: joining as a new player");
+        return SecretKey::generate();
+    };
+    load_or_create_secret_key(&path).unwrap_or_else(|error| {
+        warn!(
+            "identity key {}: {error}; joining as a new player",
+            path.display()
+        );
+        SecretKey::generate()
+    })
 }
 
 /// Ends hosting or leaves the host; a local game stays as it is. Everyone who joined this

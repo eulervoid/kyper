@@ -24,6 +24,7 @@ use bevy::{
 mod spike;
 mod traffic;
 
+use aeronet_iroh::iroh::SecretKey;
 use kyper_net::iroh::IrohNetwork;
 use kyper_net::shared::DEFAULT_SERVER_PORT;
 use kyper_net::{ClientTransport, ServerTransport};
@@ -111,7 +112,11 @@ fn main() {
                 Some(code) => {
                     let code = code.expect("client --iroh <invite code>");
                     match code.parse() {
-                        Ok(host) => ClientTransport::Iroh { host, network },
+                        Ok(host) => ClientTransport::Iroh {
+                            host,
+                            network,
+                            secret_key: SecretKey::generate(),
+                        },
                         Err(error) => {
                             eprintln!("invalid invite code {code:?}: {error}");
                             std::process::exit(1);

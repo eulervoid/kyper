@@ -6,14 +6,15 @@
 //! The host may also end a match early by setting `Idle` itself; then it leaves no
 //! [`MatchResults`].
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::loadout::{Haul, Loadout};
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive};
-use crate::transport::Banked;
 use crate::{SimRole, SimSet, SimTick, TICK_HZ, is_authoritative};
 
 /// Whether a match is being played. The sim's gameplay only runs while `Running`.
@@ -35,6 +36,8 @@ pub struct MatchSettings {
     pub death_rule: DeathRule,
     /// World seed. `None` picks a new random one for every match.
     pub seed: Option<u64>,
+    /// What the ships take in, by ship name. Ships not listed (AI) fly the stock loadout.
+    pub loadouts: BTreeMap<String, Loadout>,
 }
 
 impl Default for MatchSettings {
@@ -44,6 +47,7 @@ impl Default for MatchSettings {
             duration: Duration::from_secs(5 * 60),
             death_rule: DeathRule::Respawn,
             seed: None,
+            loadouts: BTreeMap::new(),
         }
     }
 }
@@ -71,7 +75,7 @@ pub struct RunningMatch {
 #[derive(Resource, Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MatchResults {
     pub seed: u64,
-    /// Every ship, most banked first.
+    /// Every ship, most crystals banked first.
     pub ships: Vec<ShipResult>,
 }
 
@@ -79,7 +83,7 @@ pub struct MatchResults {
 pub struct ShipResult {
     /// The ship's `Name`, unique in its match.
     pub name: String,
-    pub banked: u32,
+    pub haul: Haul,
     pub fate: ShipFate,
 }
 
@@ -165,7 +169,7 @@ fn end_match(
     tick: Res<SimTick>,
     running: Res<RunningMatch>,
     results: Option<Res<MatchResults>>,
-    ships: Query<(&Name, &Banked, Option<&ShipInactive>), With<Ship>>,
+    mut ships: Query<(&Name, &mut Haul, &mut Loadout, Option<&ShipInactive>), With<Ship>>,
     mut next_state: ResMut<NextState<MatchState>>,
 ) {
     // Already over; the state changes at the next transition.
@@ -181,18 +185,30 @@ fn end_match(
         return;
     }
     let mut ship_results: Vec<ShipResult> = ships
-        .iter()
-        .map(|(name, banked, inactive)| ShipResult {
-            name: name.to_string(),
-            banked: banked.units,
-            fate: match inactive {
+        .iter_mut()
+        .map(|(name, mut haul, mut loadout, inactive)| {
+            let fate = match inactive {
                 Some(ShipInactive::Extracted { .. }) => ShipFate::Extracted,
                 Some(ShipInactive::Destroyed { .. }) => ShipFate::Destroyed,
                 Some(ShipInactive::Aboard) | None => ShipFate::Stranded,
-            },
+            };
+            // A stranded ship loses the loadout of its run, like a destroyed one.
+            if fate == ShipFate::Stranded {
+                haul.lose(&mut loadout);
+            }
+            ShipResult {
+                name: name.to_string(),
+                haul: haul.clone(),
+                fate,
+            }
         })
         .collect();
-    ship_results.sort_by(|a, b| b.banked.cmp(&a.banked).then_with(|| a.name.cmp(&b.name)));
+    ship_results.sort_by(|a, b| {
+        b.haul
+            .crystals
+            .cmp(&a.haul.crystals)
+            .then_with(|| a.name.cmp(&b.name))
+    });
     commands.insert_resource(MatchResults {
         seed: running.seed,
         ships: ship_results,

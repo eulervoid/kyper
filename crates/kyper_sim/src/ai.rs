@@ -278,7 +278,7 @@ pub(crate) fn spawn_ai_ships(
     }
 }
 
-fn choose_goals(
+pub(crate) fn choose_goals(
     tick: Res<SimTick>,
     config: Res<AiConfig>,
     light_config: Res<LightConfig>,

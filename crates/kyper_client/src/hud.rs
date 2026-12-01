@@ -718,7 +718,7 @@ fn update_hud(
     ships: Query<(
         &Cargo,
         &CanisterDeployer,
-        &Banked,
+        &Haul,
         &BeaconCharge,
         &TractorBeam,
         &Radar,
@@ -742,7 +742,7 @@ fn update_hud(
         |running| ui::clock(secs(running.end_tick)),
     );
     let hud_text = |local: Entity| -> Option<HudText> {
-        let (cargo, deployer, banked, charge, beam, radar, inactive) = ships.get(local).ok()?;
+        let (cargo, deployer, haul, charge, beam, radar, inactive) = ships.get(local).ok()?;
         // Ours, unless it is leaving empty or its cooldown is over: then we can call another
         // one. One that is coming for us goes before one hauling our last load away.
         let (own_transport_entity, own_transport) = transports
@@ -914,7 +914,7 @@ fn update_hud(
             state,
             cargo: format!("{:02}/{:02}", cargo.units, cargo.capacity),
             canisters: format!("{} [{deploy}]", deployer.stock),
-            banked: format!("{:03}", banked.units),
+            banked: format!("{:03}", haul.crystals),
             signature,
             radar,
             evac,

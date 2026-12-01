@@ -42,13 +42,16 @@ use crate::canister::{Canister, CanisterState};
 use crate::crystal::{Cargo, CrystalConfig, Spill, spawn_crystal_pickups};
 use crate::health::{Damage, Destroyed, Health, HitZone, HitZoneDestroyed, HitZones, Shield};
 use crate::input::ShipInput;
+use crate::item::Inventory;
 use crate::light::{Exposure, Occluder};
+use crate::loadout::{Haul, Loadout};
 use crate::match_loop::{DeathRule, MatchSettings, MatchState};
 use crate::mine::Mine;
 use crate::pickup::{Pickup, PickupConfig};
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipConfig, ShipInactive};
+use crate::weapon::Weapons;
 use crate::{SimRole, SimSet, SimTick, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -515,18 +518,10 @@ pub struct BeaconCharge {
     pub held_ticks: u32,
 }
 
-/// Crystals a ship has extracted over the match.
-#[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
-#[reflect(Component)]
-pub struct Banked {
-    pub units: u32,
-}
-
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<TransportConfig>()
         .register_type::<Transport>()
         .register_type::<BeaconCharge>()
-        .register_type::<Banked>()
         .register_type::<WarpOut>()
         .init_resource::<TransportConfig>()
         .add_message::<BeaconCalled>()
@@ -859,7 +854,16 @@ pub(crate) fn fly_transports(
         ),
         Without<Ship>,
     >,
-    mut ships: Query<(Option<&ShipInactive>, &mut Banked), With<Ship>>,
+    mut ships: Query<
+        (
+            Option<&ShipInactive>,
+            &mut Haul,
+            &mut Inventory,
+            &mut Weapons,
+            &mut Loadout,
+        ),
+        With<Ship>,
+    >,
 ) {
     let dt = time.delta_secs().max(1e-6);
     let replan = tick.0.is_multiple_of(config.replan_ticks.max(1) as u64);
@@ -971,8 +975,11 @@ pub(crate) fn fly_transports(
         let load = transport.load();
         let warped_out = match transport.state {
             TransportState::Departing { .. } => {
-                if let Ok((_, mut banked)) = ships.get_mut(transport.caller) {
-                    banked.units += load;
+                if let Ok((_, mut haul, mut inventory, mut weapons, mut loadout)) =
+                    ships.get_mut(transport.caller)
+                {
+                    haul.crystals += load;
+                    haul.extract(&mut inventory, &mut weapons, &mut loadout);
                     commands
                         .entity(transport.caller)
                         .insert(ShipInactive::Extracted {
@@ -984,8 +991,8 @@ pub(crate) fn fly_transports(
             }
             // The caller stays in the arena; only its load is banked.
             TransportState::Hauling { .. } => {
-                if let Ok((_, mut banked)) = ships.get_mut(transport.caller) {
-                    banked.units += load;
+                if let Ok((_, mut haul, ..)) = ships.get_mut(transport.caller) {
+                    haul.crystals += load;
                 }
                 true
             }
@@ -1422,6 +1429,7 @@ pub(crate) fn shoot_down_transports(
     settings: Res<MatchSettings>,
     mut destroyed: MessageReader<Destroyed>,
     transports: Query<(&Transport, &Position, &LinearVelocity)>,
+    mut ships: Query<(&mut Haul, &mut Inventory, &mut Weapons, &mut Loadout), With<Ship>>,
 ) {
     for event in destroyed.read() {
         let Ok((transport, position, velocity)) = transports.get(event.entity) else {
@@ -1441,7 +1449,15 @@ pub(crate) fn shoot_down_transports(
         );
         match transport.state {
             TransportState::Departing { .. } => {
-                // The caller is gone if its player left the match aboard (`AbandonShip`).
+                // The caller goes down with it, and so does everything it carried. It is
+                // gone if its player left the match aboard (`AbandonShip`).
+                if let Ok((mut haul, mut inventory, mut weapons, mut loadout)) =
+                    ships.get_mut(transport.caller)
+                {
+                    haul.lose(&mut loadout);
+                    inventory.take_all();
+                    weapons.take_found();
+                }
                 commands
                     .entity(transport.caller)
                     .try_insert(ShipInactive::Destroyed {

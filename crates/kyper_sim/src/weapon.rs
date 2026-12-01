@@ -264,12 +264,22 @@ impl WeaponConfigs<'_> {
 }
 
 /// What a weapon slot can hold, and what a weapon pickup carries.
-#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Reflect, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub enum WeaponKind {
     /// The standard cannon every ship starts with.
     Cannon,
     ChargeCannon,
     GrenadeLauncher,
+}
+
+impl WeaponKind {
+    pub const ALL: [WeaponKind; 3] = [
+        WeaponKind::Cannon,
+        WeaponKind::ChargeCannon,
+        WeaponKind::GrenadeLauncher,
+    ];
 }
 
 /// A weapon in a slot, with its state.

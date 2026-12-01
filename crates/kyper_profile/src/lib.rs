@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use kyper_sim::item::ItemKind;
+use kyper_sim::item::{Inventory, ItemConfig, ItemKind};
 use kyper_sim::loadout::{Gear, Haul, Loadout};
 use kyper_sim::weapon::WeaponKind;
 use serde::{Deserialize, Serialize};
@@ -66,6 +66,23 @@ impl Stash {
     /// Whether a loadout can take `kind`: the cannon always, others while stashed.
     pub fn has_weapon(&self, kind: WeaponKind) -> bool {
         kind == WeaponKind::Cannon || self.weapon_count(kind) > 0
+    }
+
+    /// The part of `loadout` the stash holds, within the item capacities: what is left of
+    /// a picked loadout after the stash lost some of it.
+    pub fn fit(&self, loadout: &Loadout, config: &ItemConfig) -> Loadout {
+        let mut inventory = Inventory::default();
+        for kind in ItemKind::ALL {
+            for _ in 0..loadout.inventory.count(kind).min(self.item_count(kind)) {
+                inventory.add(kind, config);
+            }
+        }
+        let weapon = if self.has_weapon(loadout.weapon) {
+            loadout.weapon
+        } else {
+            WeaponKind::Cannon
+        };
+        Loadout { weapon, inventory }
     }
 
     /// Whether the stash holds all of `gear`.
@@ -173,8 +190,6 @@ pub fn profile_path(index: usize) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use kyper_sim::item::{Inventory, ItemConfig};
-
     use super::*;
 
     fn gear(items: &[ItemKind], weapons: &[WeaponKind]) -> Gear {
@@ -197,6 +212,27 @@ mod tests {
         assert!(stash.holds(&loadout));
         assert_eq!(stash.take(&loadout), Ok(()));
         assert_eq!(stash, Stash::default());
+    }
+
+    #[test]
+    fn a_loadout_fits_to_what_the_stash_holds() {
+        let config = ItemConfig::default();
+        let mut inventory = Inventory::default();
+        inventory.add(ItemKind::RepairKit, &config);
+        inventory.add(ItemKind::RepairKit, &config);
+        let picked = Loadout {
+            weapon: WeaponKind::GrenadeLauncher,
+            inventory,
+        };
+        let mut stash = Stash::default();
+        stash.put(&gear(&[ItemKind::RepairKit], &[]));
+        let fitted = stash.fit(&picked, &config);
+        assert_eq!(fitted.weapon, WeaponKind::Cannon);
+        assert_eq!(fitted.inventory.count(ItemKind::RepairKit), 1);
+        assert!(stash.holds(&fitted.gear()));
+
+        stash.put(&picked.gear());
+        assert_eq!(stash.fit(&picked, &config), picked, "all there");
     }
 
     #[test]

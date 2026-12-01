@@ -1,4 +1,4 @@
-//! Look and input of the screens around a match (lobby, results) and of the in-match
+//! Look and input of the screens around a match (lobby, base station, results) and of the in-match
 //! menu, shared with the HUD.
 //!
 //! The look follows the Departure Mono specimen (departuremono.com): the pixel font at
@@ -25,6 +25,7 @@ use bevy::{
     ui_widgets::{Activate, Button, TextInput},
 };
 use bevy_enhanced_input::prelude::*;
+use kyper_sim::prelude::*;
 
 use crate::GameState;
 use crate::input::gamepad_filter;
@@ -178,6 +179,67 @@ pub struct Stepper;
 pub struct Step {
     pub entity: Entity,
     pub by: i32,
+}
+
+/// Left/right arrow next to a stepper's value, for the mouse.
+#[derive(Component)]
+pub struct StepArrow(i32);
+
+/// A [`Stepper`] row: `caption`, then the value between `<` and `>` arrows that step it.
+/// `value` marks the value's text. The caller observes [`Step`] on the returned row.
+pub fn spawn_stepper_row<'a>(
+    parent: &'a mut ChildSpawnerCommands,
+    font: &UiFont,
+    caption: &str,
+    value: impl Bundle,
+    value_width: f32,
+) -> EntityCommands<'a> {
+    let arrow =
+        |caption: &'static str, by: i32| (StepArrow(by), Button, font.text(caption, TEXT, PAPER));
+    let mut row = parent.spawn((
+        MenuItem,
+        Stepper,
+        Node {
+            padding: UiRect::axes(px(GAP / 2.0), px(3)),
+            align_items: AlignItems::Center,
+            ..default()
+        },
+    ));
+    row.observe(step_on_activate).with_children(|row| {
+        row.spawn(font.text(caption, TEXT, PAPER));
+        row.spawn((
+            arrow("<", -1),
+            Node {
+                margin: UiRect::left(auto()),
+                ..default()
+            },
+        ))
+        .observe(step_from_arrow);
+        row.spawn((
+            value,
+            font.text("", TEXT, PAPER),
+            TextLayout::justify(Justify::Center),
+            Node {
+                width: px(value_width),
+                ..default()
+            },
+        ));
+        row.spawn(arrow(">", 1)).observe(step_from_arrow);
+    });
+    row
+}
+
+fn step_from_arrow(
+    activate: On<Activate>,
+    arrows: Query<(&StepArrow, &ChildOf)>,
+    mut commands: Commands,
+) {
+    if let Ok((arrow, row)) = arrows.get(activate.entity) {
+        commands.trigger(Step {
+            entity: row.parent(),
+            by: arrow.0,
+        });
+    }
 }
 
 /// A bordered menu button with a centred caption.
@@ -370,6 +432,23 @@ fn highlight_menu_items(
 pub fn clock(secs: f64) -> String {
     let secs = secs.max(0.0).ceil() as u64;
     format!("{:02}:{:02}", secs / 60, secs % 60)
+}
+
+/// What an item is called in menus.
+pub fn item_name(kind: ItemKind) -> &'static str {
+    match kind {
+        ItemKind::ShieldCharge => "SHIELD CHARGE",
+        ItemKind::RepairKit => "REPAIR KIT",
+    }
+}
+
+/// What a weapon is called in menus.
+pub fn weapon_name(kind: WeaponKind) -> &'static str {
+    match kind {
+        WeaponKind::Cannon => "CANNON",
+        WeaponKind::ChargeCannon => "CHARGE CANNON",
+        WeaponKind::GrenadeLauncher => "GRENADE LAUNCHER",
+    }
 }
 
 /// What a device is called in menus.

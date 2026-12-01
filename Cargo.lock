@@ -5725,6 +5725,7 @@ dependencies = [
  "gltf",
  "hidapi",
  "kyper_net",
+ "kyper_profile",
  "kyper_sim",
  "lightyear",
  "noise",

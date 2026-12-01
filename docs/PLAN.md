@@ -156,6 +156,7 @@ The input layer is `bevy_enhanced_input`; its output is written into `ShipInput`
   - A **break** is a burst ring growing out from the outline, with the break sound; a transport's is brighter and longer, throws sparks all round, flashes the light field, and sounds deeper and louder.
 - When a ship is destroyed, **all cargo drops** as physics pickups.
 - `MatchSettings::death_rule`: **respawn** during the match, or **permadeath** (classic extraction rules: out until the next match, for destroyed and extracted ships alike).
+- **A player who leaves mid-match** (quits, drops or is kicked) hands their ship to the AI (`kyper_net/src/server.rs`), with its hull, shield, cargo and place in the results, the way the AI takes their roster slot in the lobby. Not a death: a quit would drop cargo for whoever is nearby and end a fight without a kill, and removing the ship would take its cargo out of the match. The others play on against as many ships as the match started with.
 
 ### 3.4 Items
 Implemented in `kyper_sim/src/item.rs`. Consumables a ship carries and uses on a button.

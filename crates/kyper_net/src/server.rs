@@ -8,8 +8,10 @@ use bevy::prelude::*;
 use kyper_sim::is_authoritative;
 use kyper_sim::prelude::*;
 use kyper_sim::transport::{Transport, WarpOut};
+use lightyear::prelude::input::native::{ActionState, NativeBuffer};
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
+use lightyear_replication::control::ControlledByRemote;
 
 use crate::iroh::IrohHost;
 use crate::protocol::{HostMatch, HostRoster, HostSettings, PlayerId};
@@ -41,6 +43,7 @@ impl Plugin for NetServerPlugin {
         .add_observer(on_new_link)
         .add_observer(on_client_connected)
         .add_observer(on_client_disconnected)
+        .add_observer(hand_ships_to_ai)
         .add_observer(replicate_predicted::<Ship>)
         .add_observer(replicate_predicted::<Asteroid>)
         .add_observer(replicate_predicted::<Pickup>)
@@ -126,14 +129,39 @@ fn on_new_link(trigger: On<Add<LinkOf>>, mut commands: Commands) {
 
 /// What makes `ship` the ship of the connected client `client` (its link entity on the
 /// server): the client predicts it with its own inputs, the others from rebroadcast ones.
+/// If the client leaves, the AI takes the ship over ([`hand_ships_to_ai`]).
 pub fn player_ship(client: Entity, peer: PeerId) -> impl Bundle {
     (
         PlayerId(peer),
         ControlledBy {
             owner: client,
-            lifetime: default(),
+            lifetime: Lifetime::Persistent,
         },
     )
+}
+
+/// A player left (quit, timed out or was kicked) mid-match: the AI flies their ship on, with
+/// its cargo and its place in the results, like the AI takes their roster slot in the lobby.
+fn hand_ships_to_ai(
+    trigger: On<Add<Disconnected>>,
+    clients: Query<&ControlledByRemote, With<ClientOf>>,
+    mut commands: Commands,
+) {
+    let Ok(ships) = clients.get(trigger.entity) else {
+        return;
+    };
+    for &ship in ships.collection() {
+        info!("the AI takes over {ship}");
+        commands
+            .entity(ship)
+            .try_remove::<(
+                ControlledBy,
+                PlayerId,
+                ActionState<ShipInput>,
+                NativeBuffer<ShipInput>,
+            )>()
+            .try_insert(AiPilot::default());
+    }
 }
 
 /// Disconnects the player linked through `client` (their link entity on the server).
@@ -151,11 +179,11 @@ fn on_client_connected(trigger: On<Add<Connected>>, clients: Query<&RemoteId, Wi
 }
 
 fn on_client_disconnected(
-    trigger: On<Remove<Connected>>,
-    clients: Query<&RemoteId, With<ClientOf>>,
+    trigger: On<Add<Disconnected>>,
+    clients: Query<(&RemoteId, &Disconnected), With<ClientOf>>,
 ) {
-    if let Ok(remote) = clients.get(trigger.entity) {
-        info!("client {:?} disconnected", remote.0);
+    if let Ok((remote, disconnected)) = clients.get(trigger.entity) {
+        info!("client {:?} left: {}", remote.0, disconnected.reason);
     }
 }
 
@@ -188,4 +216,35 @@ fn replicate_projectile_hit(trigger: On<Add<ProjectileHit>>, mut commands: Comma
     commands
         .entity(trigger.entity)
         .insert(Replicate::to_clients(NetworkTarget::All));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ai_takes_over_the_ship_of_a_player_who_left() {
+        let mut app = App::new();
+        app.add_observer(hand_ships_to_ai);
+        let world = app.world_mut();
+        let client = world.spawn(ClientOf).id();
+        let ship = world
+            .spawn((
+                player_ship(client, PeerId::Entity(7)),
+                ShipInput::default(),
+                ActionState(ShipInput::default()),
+            ))
+            .id();
+        let other_ship = world.spawn(ShipInput::default()).id();
+
+        world.entity_mut(client).insert(Disconnected::default());
+        world.flush();
+
+        let ship = world.entity(ship);
+        assert!(ship.contains::<AiPilot>());
+        assert!(!ship.contains::<ControlledBy>());
+        assert!(!ship.contains::<PlayerId>());
+        assert!(!ship.contains::<ActionState<ShipInput>>());
+        assert!(!world.entity(other_ship).contains::<AiPilot>());
+    }
 }

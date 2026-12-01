@@ -51,12 +51,10 @@ pub struct HostSettings(pub MatchSettings);
 #[derive(Component, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct HostRoster(pub Vec<HostRosterSlot>);
 
-/// One ship in [`HostRoster`], as the host sees it.
+/// One ship in [`HostRoster`], as the server sees it.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostRosterSlot {
-    /// One of the host's own players.
-    Local,
-    /// A player who joined the host.
+    /// A player who joined the server.
     Remote {
         peer: PeerId,
         readiness: Readiness,

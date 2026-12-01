@@ -31,12 +31,12 @@
 //! `reel_out`, `brake`, `deploy`, `beacon`, `fill_canister`, `empty_canister`,
 //! `shield_charge`, `repair_kit`, `ping`.
 //!
-//! `KYPER_HOST=1` hosts from the lobby and prints `invite <code>`; with `KYPER_QUICKSTART`,
-//! the match starts once a player joined. `KYPER_JOIN=<code>` joins that host with the
-//! keyboard & mouse; the match starts when the host starts it. With `KYPER_READY=1`, a game
-//! that joined a server readies up once seated (once per run), so a `kyper_server` starts
-//! its match without anyone pressing Ready. Two processes with `KYPER_SCREENSHOT` show a
-//! networked match from both sides.
+//! `KYPER_HOST=1` presses the lobby's Host once: starts `kyper_server` with the lobby's
+//! settings (`KYPER_QUICKSTART=<secs>` sets the match length), joins it with the keyboard &
+//! mouse and prints `invite <code>`. `KYPER_JOIN=<code>` joins that server with the keyboard &
+//! mouse. With `KYPER_READY=1`, a game that joined a server readies up once seated (once per
+//! run), so the server starts its match without anyone pressing Ready. Two processes with
+//! `KYPER_SCREENSHOT` show a networked match from both sides.
 //!
 //! `KYPER_TRIGGER_TRACE=1` logs, every frame a gamepad player fires or beams (and the
 //! frame it stops), the analog value and digital state Bevy holds for RT2 and LT2, to
@@ -68,8 +68,7 @@ use kyper_sim::{
 
 use kyper_net::protocol::{HostRoster, LobbyChannel, Readiness, SetReadiness};
 use kyper_sim::is_authoritative;
-use lightyear::prelude::server::ClientOf;
-use lightyear::prelude::{Connected, LocalId, MessageSender};
+use lightyear::prelude::{LocalId, MessageSender};
 
 use crate::camera::{FollowCamera, PlayerView};
 use crate::input::{ControlledShip, HeldButton, HeldInput, PlayerController};
@@ -126,19 +125,14 @@ pub fn plugin(app: &mut App) {
     )
     .add_systems(
         OnEnter(GameState::Lobby),
-        (host_or_join, quickstart).chain(),
+        // Quickstart first: hosting takes its match length.
+        (quickstart, host_or_join).chain(),
     )
     .add_systems(
         Update,
         ready_once_seated
             .run_if(in_state(GameState::Lobby))
             .run_if(|| std::env::var("KYPER_READY").is_ok_and(|value| value == "1")),
-    )
-    .add_systems(
-        Update,
-        start_once_joined
-            .run_if(in_state(GameState::Lobby))
-            .run_if(resource_exists::<StartOnceJoined>),
     )
     .add_systems(
         OnEnter(GameState::Match),
@@ -268,13 +262,18 @@ struct QuickstartAiPlayer;
 fn host_or_join(
     mut commands: Commands,
     mut roster: ResMut<Roster>,
+    settings: Res<MatchSettings>,
+    mut notice: ResMut<net::SessionNotice>,
     mut done: Local<bool>,
 ) -> Result {
     if std::mem::replace(&mut *done, true) {
         return Ok(());
     }
     if hosting_from_env() {
-        net::host(&mut commands);
+        roster.join(InputDevice::KeyboardMouse);
+        if let Err(failed) = crate::child_server::host(&mut commands, &roster, &settings) {
+            *notice = failed;
+        }
     } else if let Ok(code) = std::env::var("KYPER_JOIN") {
         roster.join(InputDevice::KeyboardMouse);
         net::join(&mut commands, &code)?;
@@ -307,21 +306,6 @@ fn ready_once_seated(
     }
 }
 
-/// Set by `KYPER_QUICKSTART` with `KYPER_HOST`: the match starts once a player joined.
-#[derive(Resource)]
-struct StartOnceJoined;
-
-fn start_once_joined(
-    mut commands: Commands,
-    joined_players: Query<(), (With<ClientOf>, With<Connected>)>,
-    mut next_state: ResMut<NextState<GameState>>,
-) {
-    if !joined_players.is_empty() {
-        commands.remove_resource::<StartOnceJoined>();
-        next_state.set(GameState::Match);
-    }
-}
-
 fn quickstart(
     mut commands: Commands,
     mut roster: ResMut<Roster>,
@@ -348,9 +332,8 @@ fn quickstart(
     if std::env::var("KYPER_QUICKSTART_PLAYERS").is_ok_and(|players| players == "2") {
         commands.insert_resource(QuickstartAiPlayer);
     }
-    if hosting_from_env() {
-        commands.insert_resource(StartOnceJoined);
-    } else {
+    // A hosted server starts its match once everyone is ready.
+    if !hosting_from_env() {
         next_state.set(GameState::Match);
     }
 }

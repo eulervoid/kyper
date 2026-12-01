@@ -1,7 +1,7 @@
 //! The results screen after a match: each ship's haul (crystals banked, gear brought out
 //! and lost) and how its run ended.
-//! Back to the lobby keeps the roster and settings. The host takes the players who joined
-//! back with it.
+//! Back to the lobby keeps the roster and settings. A game that joined goes back when the
+//! server does.
 
 use bevy::{prelude::*, ui::InteractionDisabled, ui_widgets::Activate};
 use kyper_sim::prelude::*;
@@ -90,8 +90,8 @@ fn spawn_results(
                     })
                     .with_children(|footer| {
                         let hint = match *session {
-                            net::Session::Join { .. } => "THE HOST TAKES EVERYONE BACK",
-                            net::Session::Local | net::Session::Host { .. } => {
+                            net::Session::Join { .. } => "THE SERVER TAKES EVERYONE BACK",
+                            net::Session::Local => {
                                 "YOUR HAUL GOES TO YOUR STASH, CRYSTALS AS CREDITS"
                             }
                         };

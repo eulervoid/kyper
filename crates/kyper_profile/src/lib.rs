@@ -183,9 +183,15 @@ pub fn profile_path(index: usize) -> Option<PathBuf> {
     Some(data_dir()?.join(format!("profile-{}.ron", index + 1)))
 }
 
-/// The file of this game's identity, the iroh key it joins hosts with, in [`data_dir`].
+/// The file of this game's identity, the iroh key it joins servers with, in [`data_dir`].
 pub fn identity_key_path() -> Option<PathBuf> {
     Some(data_dir()?.join("identity.key"))
+}
+
+/// The key file of the `kyper_server` the lobby's Host starts, in [`data_dir`], so its
+/// invite code stays the same between playtests.
+pub fn child_server_key_path() -> Option<PathBuf> {
+    Some(data_dir()?.join("child_server.key"))
 }
 
 /// Where the game keeps what lasts between runs: `KYPER_PROFILE_DIR` if set (so two games on

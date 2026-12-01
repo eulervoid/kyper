@@ -1,10 +1,11 @@
 //! The lobby, the first screen: local players join by pressing a button on their device,
 //! AI fills the other slots, and the match settings are set before starting. Below, the
-//! game can host (and shows the invite code) or join another game by its code.
+//! game can join a `kyper_server` by its code, or host: start one with these settings and
+//! join it (`child_server`), showing its invite code.
 //!
-//! A host's roster lists the players who joined too, each with a button to kick them. A game
-//! that joined shows the host's roster and settings, and can't change them; instead of
-//! starting the match, its player readies up, and the server starts once everyone is.
+//! A game that joined shows the server's roster and settings, and can't change them;
+//! instead of starting the match, its player readies up, and the server starts once
+//! everyone is.
 
 use std::time::Duration;
 
@@ -17,16 +18,15 @@ use bevy::{
     ui::InteractionDisabled,
     ui_widgets::{Activate, TextInput},
 };
-use kyper_net::iroh::Invite;
 use kyper_net::protocol::{
     HostMatch, HostRoster, HostRosterSlot, LobbyChannel, Readiness, SetReadiness,
 };
 use kyper_sim::prelude::*;
-use lightyear::prelude::server::ClientOf;
 use lightyear::prelude::{Connected, LocalId, MessageSender};
 
 use crate::LocalShipClass;
 use crate::button_labels::ButtonLabels;
+use crate::child_server::{self, ChildServer};
 use crate::input::SteeringScheme;
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
 use crate::ui::{self, DIM, DefaultFocus, GAP, PAPER, Step, StepArrow, TAN, TEXT, TITLE, UiFont};
@@ -175,10 +175,6 @@ struct SettingValue(Setting);
 #[derive(Component)]
 struct RosterList;
 
-/// Disconnects the player who joined through this link entity (on a host).
-#[derive(Component)]
-struct KickButton(Entity);
-
 #[derive(Component)]
 struct JoinHint;
 
@@ -202,11 +198,11 @@ struct CodeField;
 #[derive(Component)]
 struct CopyButton;
 
-/// Ends hosting or leaves the host.
+/// Leaves the server, and stops it if this game started it.
 #[derive(Component)]
 struct LeaveButton;
 
-/// What hosting or joining is up to, and the invite code.
+/// What hosting or joining is up to, and the invite code of a server this game started.
 #[derive(Component)]
 struct SessionStatus;
 
@@ -365,23 +361,30 @@ fn spawn_session_rows(panel: &mut ChildSpawnerCommands, font: &UiFont) {
 fn host(
     _: On<Activate>,
     session: Res<net::Session>,
+    child: Option<Res<ChildServer>>,
+    roster: Res<Roster>,
+    settings: Res<MatchSettings>,
     mut notice: ResMut<net::SessionNotice>,
     mut commands: Commands,
 ) {
-    if *session == net::Session::Local {
-        net::host(&mut commands);
-        *notice = net::SessionNotice::None;
+    if *session != net::Session::Local || child.is_some() {
+        return;
     }
+    *notice = match child_server::host(&mut commands, &roster, &settings) {
+        Ok(()) => net::SessionNotice::None,
+        Err(notice) => notice,
+    };
 }
 
 fn join(
     _: On<Activate>,
     session: Res<net::Session>,
+    child: Option<Res<ChildServer>>,
     field: Single<&EditableText, With<CodeField>>,
     mut notice: ResMut<net::SessionNotice>,
     mut commands: Commands,
 ) {
-    if *session != net::Session::Local {
+    if *session != net::Session::Local || child.is_some() {
         return;
     }
     let code = field.value().to_string();
@@ -395,22 +398,21 @@ fn leave(_: On<Activate>, mut session: ResMut<net::Session>, mut commands: Comma
     net::leave(&mut commands, &mut session);
 }
 
-fn copy_invite(_: On<Activate>, invite: Option<Single<&Invite>>, mut clipboard: ResMut<Clipboard>) {
-    if let Some(invite) = invite
-        && let Err(error) = clipboard.set_text(invite.0.to_string())
+fn copy_invite(_: On<Activate>, child: Option<Res<ChildServer>>, mut clipboard: ResMut<Clipboard>) {
+    if let Some(invite) = child.as_ref().and_then(|child| child.invite())
+        && let Err(error) = clipboard.set_text(invite)
     {
         warn!("couldn't copy the invite code: {error:?}");
     }
 }
 
 /// Shows what hosting or joining is up to; only a local game can still host or join, and
-/// only a hosting or joined one leave.
+/// only a joined one, or one starting its server, leave.
 fn show_session(
     mut commands: Commands,
     session: Res<net::Session>,
     notice: Res<net::SessionNotice>,
-    invites: Query<&Invite>,
-    joined_players: Query<(), (With<ClientOf>, With<Connected>)>,
+    child: Option<Res<ChildServer>>,
     clients: Query<(), With<Connected>>,
     host_matches: Query<&HostMatch>,
     mut status: Single<&mut Text, With<SessionStatus>>,
@@ -430,48 +432,49 @@ fn show_session(
         )>,
     >,
 ) {
-    let shown = match *session {
-        net::Session::Local => match *notice {
-            net::SessionNotice::None => "HOST TO LET OTHERS JOIN, OR PASTE THEIR CODE AND JOIN",
+    let invite = child.as_ref().and_then(|child| child.invite());
+    let shown = match (*session, &child) {
+        (net::Session::Local, Some(_)) => "STARTING THE SERVER...".to_string(),
+        (net::Session::Local, None) => match *notice {
+            net::SessionNotice::None => "HOST A SERVER, OR PASTE ITS CODE AND JOIN",
             net::SessionNotice::NotAnInviteCode => "NOT AN INVITE CODE",
-            net::SessionNotice::HostUnreachable => "COULDN'T REACH THE HOST",
-            net::SessionNotice::Kicked => "THE HOST REMOVED YOU FROM THE GAME",
-            net::SessionNotice::HostLeft => "THE HOST LEFT THE GAME",
-            net::SessionNotice::HostLost => "LOST THE CONNECTION TO THE HOST",
+            net::SessionNotice::ServerUnreachable => "COULDN'T REACH THE SERVER",
+            net::SessionNotice::Kicked => "THE SERVER REMOVED YOU FROM THE GAME",
+            net::SessionNotice::ServerStopped => "THE SERVER STOPPED",
+            net::SessionNotice::ServerLost => "LOST THE CONNECTION TO THE SERVER",
+            net::SessionNotice::ServerMissing => "NO KYPER_SERVER NEXT TO THE GAME TO HOST WITH",
+            net::SessionNotice::ServerFailed => "THE SERVER DIDN'T START",
         }
         .to_string(),
-        net::Session::Host { server } => match invites.get(server) {
-            Ok(invite) => format!(
-                "INVITE CODE ({} JOINED)\n{}",
-                joined_players.iter().count(),
-                invite.0
-            ),
-            Err(_) => "OPENING THE GAME TO THE NETWORK...".to_string(),
-        },
-        net::Session::Join { client } => match (clients.contains(client), host_matches.single()) {
-            (false, _) | (true, Err(_)) => "JOINING...".to_string(),
-            (true, Ok(HostMatch::Idle)) => {
-                "JOINED: THE MATCH STARTS ONCE EVERYONE IS READY".to_string()
+        (net::Session::Join { client }, _) => {
+            let joined = match (clients.contains(client), host_matches.single()) {
+                (false, _) | (true, Err(_)) => "JOINING...".to_string(),
+                (true, Ok(HostMatch::Idle)) => {
+                    "JOINED: THE MATCH STARTS ONCE EVERYONE IS READY".to_string()
+                }
+                (true, Ok(HostMatch::Countdown { seconds_left })) => {
+                    format!("EVERYONE IS READY: THE MATCH STARTS IN {seconds_left}")
+                }
+                (true, Ok(HostMatch::Running(_))) => {
+                    "A MATCH IS ON: YOU PLAY IN THE NEXT ONE".to_string()
+                }
+                (true, Ok(HostMatch::Over(_))) => "THE MATCH IS OVER".to_string(),
+            };
+            match invite {
+                Some(invite) => format!("{joined}\nINVITE CODE {invite}"),
+                None => joined,
             }
-            (true, Ok(HostMatch::Countdown { seconds_left })) => {
-                format!("EVERYONE IS READY: THE MATCH STARTS IN {seconds_left}")
-            }
-            (true, Ok(HostMatch::Running(_))) => {
-                "A MATCH IS ON: YOU PLAY IN THE NEXT ONE".to_string()
-            }
-            (true, Ok(HostMatch::Over(_))) => "THE MATCH IS OVER".to_string(),
-        },
+        }
     };
     if status.0 != shown {
         status.0 = shown;
     }
-    let local = *session == net::Session::Local;
-    let has_invite = !invites.is_empty();
+    let local = *session == net::Session::Local && child.is_none();
     for (button, host_button, join_button, leave_button, disabled) in &buttons {
         let enabled = match (host_button || join_button, leave_button) {
             (true, _) => local,
             (false, true) => !local,
-            (false, false) => has_invite,
+            (false, false) => invite.is_some(),
         };
         match (enabled, disabled) {
             (true, true) => _ = commands.entity(button).remove::<InteractionDisabled>(),
@@ -487,7 +490,7 @@ fn spawn_setting_row(parent: &mut ChildSpawnerCommands, font: &UiFont, setting: 
         .observe(step_setting);
 }
 
-/// Only the host (or a local game) sets up the match.
+/// Only a local game sets up the match; a joined one shows the server's.
 fn step_setting(
     step: On<Step>,
     rows: Query<&Setting>,
@@ -585,8 +588,6 @@ struct RosterRow {
     name: String,
     detail: &'static str,
     color: Color,
-    /// The link of a player who joined, on the host: the row gets a button to kick them.
-    kick: Option<Entity>,
 }
 
 impl RosterRow {
@@ -595,7 +596,6 @@ impl RosterRow {
             name: player_name(index),
             detail,
             color,
-            kick: None,
         }
     }
 
@@ -604,12 +604,11 @@ impl RosterRow {
             name: "AI".into(),
             detail: "AUTOPILOT",
             color: DIM,
-            kick: None,
         }
     }
 }
 
-/// The local roster, or the host's once joined (with this game's own player highlighted).
+/// The local roster, or the server's once joined (with this game's own player highlighted).
 fn show_roster(
     mut commands: Commands,
     font: Res<UiFont>,
@@ -621,7 +620,7 @@ fn show_roster(
     mut shown: Local<Vec<RosterRow>>,
 ) {
     let rows: Vec<RosterRow> = match *session {
-        net::Session::Local | net::Session::Host { .. } => roster
+        net::Session::Local => roster
             .slots()
             .iter()
             .enumerate()
@@ -629,10 +628,6 @@ fn show_roster(
                 RosterSlot::Local { device } => {
                     RosterRow::player(index, ui::device_name(device), TAN)
                 }
-                RosterSlot::Remote { client, .. } => RosterRow {
-                    kick: Some(client),
-                    ..RosterRow::player(index, "JOINED", PAPER)
-                },
                 RosterSlot::Ai => RosterRow::ai(),
             })
             .collect(),
@@ -642,7 +637,6 @@ fn show_roster(
                 .iter()
                 .flat_map(|host_roster| host_roster.0.iter().enumerate())
                 .map(|(index, slot)| match *slot {
-                    HostRosterSlot::Local => RosterRow::player(index, "HOST", PAPER),
                     HostRosterSlot::Remote { peer, readiness } => {
                         let color = if Some(peer) == own_peer { TAN } else { PAPER };
                         RosterRow::player(index, readiness_name(readiness), color)
@@ -676,17 +670,6 @@ fn show_roster(
                         },
                     ));
                     line.spawn(font.text(row.detail, TEXT, row.color));
-                    if let Some(client) = row.kick {
-                        line.spawn((KickButton(client), ui::menu_button(&font, "Kick")))
-                            // Smaller than the menu button's own node, at the end of the line.
-                            .insert(Node {
-                                margin: UiRect::left(auto()),
-                                padding: UiRect::horizontal(px(GAP / 2.0)),
-                                border: UiRect::all(px(1)),
-                                ..default()
-                            })
-                            .observe(kick);
-                    }
                 });
             }
         });
@@ -715,7 +698,7 @@ pub(crate) fn own_readiness(
         .flat_map(|host_roster| &host_roster.0)
         .find_map(|slot| match *slot {
             HostRosterSlot::Remote { peer, readiness } if peer == own_peer => Some(readiness),
-            HostRosterSlot::Local | HostRosterSlot::Remote { .. } | HostRosterSlot::Ai => None,
+            HostRosterSlot::Remote { .. } | HostRosterSlot::Ai => None,
         })
 }
 
@@ -786,12 +769,6 @@ fn show_ready_button(
     }
 }
 
-fn kick(activate: On<Activate>, buttons: Query<&KickButton>, mut commands: Commands) {
-    if let Ok(button) = buttons.get(activate.entity) {
-        kyper_net::server::kick(&mut commands, button.0);
-    }
-}
-
 /// Names the gamepad buttons by the letters of every connected gamepad, since any of
 /// them can join.
 fn show_join_hint(
@@ -825,7 +802,7 @@ fn show_join_hint(
     }
 }
 
-/// The settings of the next match; a game that joined shows the host's, without the arrows.
+/// The settings of the next match; a game that joined shows the server's, without the arrows.
 fn show_settings(
     roster: Res<Roster>,
     settings: Res<MatchSettings>,
@@ -837,9 +814,7 @@ fn show_settings(
     mut arrows: Query<&mut Visibility, With<StepArrow>>,
 ) {
     let (ship_count, arrow_visibility) = match *session {
-        net::Session::Local | net::Session::Host { .. } => {
-            (roster.ship_count(), Visibility::Inherited)
-        }
+        net::Session::Local => (roster.ship_count(), Visibility::Inherited),
         net::Session::Join { .. } => (
             host_rosters
                 .iter()
@@ -859,7 +834,7 @@ fn show_settings(
     }
 }
 
-/// Start needs a local player; a joining game waits for its host to start.
+/// Start needs a local player; a joined game readies up instead.
 fn enable_start(
     mut commands: Commands,
     roster: Res<Roster>,

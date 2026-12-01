@@ -1,4 +1,4 @@
-//! The base station, between the lobby and the match (`docs/PLAN.md` §11.7): each local
+//! The base station, between the lobby and the match (`docs/PLAN.md` §11.8): each local
 //! player sees their stash, puts a loadout together from it and spends credits.
 //!
 //! Each local player has their own profile (`kyper_profile`), by their place among the

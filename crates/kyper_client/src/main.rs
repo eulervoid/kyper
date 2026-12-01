@@ -8,6 +8,7 @@ mod blast_dust;
 mod button_labels;
 mod camera;
 mod canister;
+mod child_server;
 mod crystals;
 mod debug;
 mod dualsense;
@@ -56,7 +57,7 @@ fn main() {
         // Custom asteroid meshes: every .glb/.gltf in assets/asteroids.
         .insert_resource(AsteroidModels::load_dir(&asset_root.join("asteroids")))
         // The sim, on lightyear's timeline.
-        .add_plugins(net::plugin)
+        .add_plugins((net::plugin, child_server::plugin))
         .add_plugins(dualsense::plugin)
         .init_state::<GameState>()
         .init_resource::<LocalShips>()
@@ -153,9 +154,9 @@ impl LocalShipClass {
     }
 }
 
-/// Starts the match on a host: spawns a ship for each player in the roster, with a
-/// controller and a view for the local ones. A joining game enters the host's match once its
-/// ship arrived (`net`); the first local player takes it.
+/// Starts a local match: spawns a ship with a controller and a view for each local player
+/// in the roster. A game that joined a server enters its match once its ship arrived
+/// (`net`); the first local player takes it.
 pub(crate) fn start_match(
     mut commands: Commands,
     config: Res<ShipConfig>,
@@ -204,13 +205,6 @@ pub(crate) fn start_match(
                 local_ships.0.push(ship);
                 local_pilots.0.push(name);
             }
-            RosterSlot::Remote { client, peer } => {
-                let ship = spawn_ship(&mut commands, &config, spawn);
-                commands.entity(ship).insert((
-                    Name::new(name),
-                    kyper_net::server::player_ship(client, peer),
-                ));
-            }
             // The sim spawns them (`MatchSettings::ai_count`).
             RosterSlot::Ai => {}
         }
@@ -255,7 +249,7 @@ fn end_views(mut commands: Commands, views: Query<Entity, With<camera::PlayerVie
 }
 
 /// The match ended: on to its results, or straight back to the lobby if it was left early
-/// (from the menu, here or on the host), which writes none.
+/// (from the menu, here or on the server), which writes none.
 fn leave_match(results: Option<Res<MatchResults>>, mut next_state: ResMut<NextState<GameState>>) {
     next_state.set(match results {
         Some(_) => GameState::Results,

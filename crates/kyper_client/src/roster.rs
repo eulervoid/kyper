@@ -1,9 +1,8 @@
-//! Who plays the next match: up to two local players, each on their own device, the players
-//! who joined this game from other machines, and AI ships filling the remaining slots.
+//! Who plays the next local match: up to two local players, each on their own device, and
+//! AI ships filling the remaining slots.
 
 use bevy::prelude::*;
 use kyper_sim::prelude::MAX_SHIPS;
-use lightyear::prelude::PeerId;
 
 /// At most two local players (split-screen).
 pub const MAX_LOCAL_PLAYERS: usize = 2;
@@ -19,15 +18,7 @@ pub enum InputDevice {
 /// One ship in the next match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RosterSlot {
-    Local {
-        device: InputDevice,
-    },
-    /// A player who joined this game from another machine: `client` is their link on the
-    /// server, `peer` their ID.
-    Remote {
-        client: Entity,
-        peer: PeerId,
-    },
+    Local { device: InputDevice },
     Ai,
 }
 
@@ -54,7 +45,7 @@ impl Roster {
     pub fn local_devices(&self) -> impl Iterator<Item = InputDevice> + '_ {
         self.slots.iter().filter_map(|slot| match *slot {
             RosterSlot::Local { device } => Some(device),
-            RosterSlot::Remote { .. } | RosterSlot::Ai => None,
+            RosterSlot::Ai => None,
         })
     }
 
@@ -62,7 +53,6 @@ impl Roster {
         self.local_devices().count()
     }
 
-    /// Local and remote players.
     pub fn player_count(&self) -> usize {
         self.slots.len() - self.ai_count()
     }
@@ -83,37 +73,8 @@ impl Roster {
         if self.contains(device) || self.local_count() >= MAX_LOCAL_PLAYERS {
             return false;
         }
-        self.add_player(RosterSlot::Local { device })
-    }
-
-    /// Adds a player who joined from another machine in place of an AI ship. Returns whether
-    /// there was room.
-    pub fn join_remote(&mut self, client: Entity, peer: PeerId) -> bool {
-        self.add_player(RosterSlot::Remote { client, peer })
-    }
-
-    /// Hands the device's ship back to the AI. Returns whether the device was in.
-    pub fn leave(&mut self, device: InputDevice) -> bool {
-        self.remove_player(RosterSlot::Local { device })
-    }
-
-    /// Hands the ship of the remote player linked through `client` back to the AI. Returns
-    /// whether they were in.
-    pub fn leave_remote(&mut self, client: Entity) -> bool {
-        let Some(slot) = self.slots.iter().copied().find(
-            |slot| matches!(*slot, RosterSlot::Remote { client: remote, .. } if remote == client),
-        ) else {
-            return false;
-        };
-        self.remove_player(slot)
-    }
-
-    fn add_player(&mut self, slot: RosterSlot) -> bool {
-        let players = self.player_count();
-        if players >= MAX_SHIPS {
-            return false;
-        }
-        self.slots.insert(players, slot);
+        self.slots
+            .insert(self.player_count(), RosterSlot::Local { device });
         // AI ships come last; without one to replace, the match grows by a ship.
         if self.ai_count() > 0 {
             self.slots.pop();
@@ -121,8 +82,13 @@ impl Roster {
         true
     }
 
-    fn remove_player(&mut self, slot: RosterSlot) -> bool {
-        let Some(index) = self.slots.iter().position(|taken| *taken == slot) else {
+    /// Hands the device's ship back to the AI. Returns whether the device was in.
+    pub fn leave(&mut self, device: InputDevice) -> bool {
+        let Some(index) = self
+            .slots
+            .iter()
+            .position(|slot| *slot == RosterSlot::Local { device })
+        else {
             return false;
         };
         self.slots.remove(index);
@@ -188,39 +154,6 @@ mod tests {
         assert!(roster.leave(InputDevice::KeyboardMouse));
         assert_eq!(roster.slots()[0], RosterSlot::Local { device: PAD });
         assert_eq!(roster.ai_count(), 3);
-    }
-
-    #[test]
-    fn remote_players_join_in_turn_and_leave_to_the_ai() {
-        let mut roster = Roster::default();
-        let client = Entity::from_raw_u32(9).unwrap();
-        roster.join(InputDevice::KeyboardMouse);
-        assert!(roster.join_remote(client, PeerId::Entity(9)));
-        roster.join(PAD);
-        assert_eq!(
-            roster.slots()[1],
-            RosterSlot::Remote {
-                client,
-                peer: PeerId::Entity(9)
-            }
-        );
-        assert_eq!(roster.slots()[2], RosterSlot::Local { device: PAD });
-        assert_eq!((roster.ship_count(), roster.ai_count()), (4, 1));
-        assert!(roster.leave_remote(client));
-        assert!(!roster.leave_remote(client));
-        assert_eq!(roster.player_count(), 2);
-        assert_eq!(roster.ship_count(), 4);
-    }
-
-    #[test]
-    fn no_more_players_than_ships() {
-        let mut roster = Roster::default();
-        for number in 0..MAX_SHIPS as u32 {
-            let client = Entity::from_raw_u32(number + 1).unwrap();
-            assert!(roster.join_remote(client, PeerId::Entity(number.into())));
-        }
-        assert!(!roster.join(InputDevice::KeyboardMouse));
-        assert_eq!(roster.ship_count(), MAX_SHIPS);
     }
 
     #[test]

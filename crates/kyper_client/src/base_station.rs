@@ -180,7 +180,7 @@ fn spawn_base_station(mut commands: Commands, font: Res<UiFont>, roster: Res<Ros
         .enumerate()
         .filter_map(|(index, slot)| match *slot {
             RosterSlot::Local { device } => Some((index, device)),
-            RosterSlot::Remote { .. } | RosterSlot::Ai => None,
+            RosterSlot::Ai => None,
         })
         .collect();
     commands
@@ -392,7 +392,7 @@ fn back_to_lobby(_: On<Activate>, mut next_state: ResMut<NextState<GameState>>) 
 }
 
 /// Takes the loadout each local player picked out of their stash and into the match
-/// settings, under their ship's name. Only a host or a local game gets here (`lobby`).
+/// settings, under their ship's name. Only a local game gets here (`lobby`).
 fn launch(
     _: On<Activate>,
     mut commands: Commands,

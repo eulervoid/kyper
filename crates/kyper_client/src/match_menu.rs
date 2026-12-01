@@ -81,7 +81,7 @@ impl MenuMode {
     fn for_session(session: net::Session) -> Self {
         match session {
             net::Session::Local => MenuMode::Pause,
-            net::Session::Host { .. } | net::Session::Join { .. } => MenuMode::Overlay,
+            net::Session::Join { .. } => MenuMode::Overlay,
         }
     }
 }
@@ -371,7 +371,7 @@ fn back_to_main(
 }
 
 /// Leaves the match without results: the sim ends it without writing `MatchResults`. A
-/// player who joined leaves the host too, so the host doesn't keep their ship.
+/// game that joined leaves the server too (and stops it if it started it).
 fn exit_match(
     _: On<Activate>,
     mut session: ResMut<net::Session>,

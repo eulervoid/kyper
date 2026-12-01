@@ -1,11 +1,12 @@
-//! The results screen after a match: crystals banked per ship and how each run ended.
+//! The results screen after a match: each ship's haul (crystals banked, gear brought out
+//! and lost) and how its run ended.
 //! Back to the lobby keeps the roster and settings. The host takes the players who joined
 //! back with it.
 
 use bevy::{prelude::*, ui::InteractionDisabled, ui_widgets::Activate};
 use kyper_sim::prelude::*;
 
-use crate::ui::{self, DIM, DefaultFocus, PAPER, TAN, TEXT, TITLE, UiFont};
+use crate::ui::{self, DIM, DefaultFocus, GAP, PAPER, TAN, TEXT, TITLE, UiFont};
 use crate::{GameState, LocalPilots, net};
 
 pub fn plugin(app: &mut App) {
@@ -72,6 +73,13 @@ fn spawn_results(
                         ],
                         color,
                     ));
+                    for (caption, gear) in
+                        [("OUT", &ship.haul.extracted), ("LOST", &ship.haul.lost)]
+                    {
+                        if !gear.is_empty() {
+                            panel.spawn(gear_row(font, caption, gear));
+                        }
+                    }
                 }
                 panel.spawn(ui::rule());
                 panel
@@ -84,7 +92,7 @@ fn spawn_results(
                         let hint = match *session {
                             net::Session::Join { .. } => "THE HOST TAKES EVERYONE BACK",
                             net::Session::Local | net::Session::Host { .. } => {
-                                "BANKED: CRYSTALS EXTRACTED THIS MATCH"
+                                "YOUR HAUL GOES TO YOUR STASH, CRYSTALS AS CREDITS"
                             }
                         };
                         footer.spawn(font.text(hint, TEXT, DIM));
@@ -126,6 +134,36 @@ fn table_row(font: &UiFont, cells: [String; 4], color: Color) -> impl Bundle {
             cell(pilot, 176.0),
             cell(banked, 110.0),
             cell(fate, 176.0)
+        ],
+    )
+}
+
+/// What a ship brought out or lost, under its row: `OUT  GRENADE LAUNCHER, 2 SHIELD CHARGE`.
+fn gear_row(font: &UiFont, caption: &str, gear: &Gear) -> impl Bundle {
+    let weapons = gear
+        .weapons
+        .iter()
+        .map(|&kind| ui::weapon_name(kind).to_string());
+    let items = ItemKind::ALL.into_iter().filter_map(|kind| {
+        let count = gear.items.iter().filter(|&&item| item == kind).count();
+        (count > 0).then(|| format!("{count} {}", ui::item_name(kind)))
+    });
+    let listing = weapons.chain(items).collect::<Vec<_>>().join(", ");
+    (
+        Node {
+            padding: UiRect::left(px(55)),
+            column_gap: px(GAP),
+            ..default()
+        },
+        children![
+            (
+                font.text(caption, TEXT, DIM),
+                Node {
+                    width: px(44),
+                    ..default()
+                }
+            ),
+            font.text(listing, TEXT, DIM),
         ],
     )
 }

@@ -72,7 +72,7 @@ pub mod prelude {
     pub use crate::radar::{Radar, RadarConfig};
     pub use crate::rng::SimRng;
     pub use crate::salvage::{
-        Derelict, DerelictKind, Salvage, SalvageConfig, SalvageSpot, SpotState,
+        AbandonShip, Derelict, DerelictKind, Salvage, SalvageConfig, SalvageSpot, SpotState,
     };
     pub use crate::scavenger::{Nest, Scavenger, ScavengerConfig, ScavengerTask};
     pub use crate::seeker::{Seeker, SeekerConfig};

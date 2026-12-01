@@ -1,5 +1,6 @@
 //! The in-match menu, opened with Start on a gamepad or Escape on the keyboard: Continue,
-//! Controls and Exit (to the lobby, without results, keeping the roster and settings).
+//! Controls and Exit (to the lobby, without results, keeping the roster and settings; a
+//! player who joined another game leaves it, and their ship stays behind as a derelict).
 //!
 //! Either local player opens it with their own device; it covers every view, and whoever
 //! opened it navigates it. Start or Escape on any local device closes it again, East
@@ -369,12 +370,18 @@ fn back_to_main(
     next_menu.set(menu.get().with_page(MenuPage::Main));
 }
 
-/// Leaves the match without results: the sim ends it without writing `MatchResults`.
+/// Leaves the match without results: the sim ends it without writing `MatchResults`. A
+/// player who joined leaves the host too, so the host doesn't keep their ship.
 fn exit_match(
     _: On<Activate>,
+    mut session: ResMut<net::Session>,
     mut next_match: ResMut<NextState<MatchState>>,
     mut next_state: ResMut<NextState<GameState>>,
+    mut commands: Commands,
 ) {
+    if let net::Session::Join { .. } = *session {
+        net::leave(&mut commands, &mut session);
+    }
     next_match.set(MatchState::Idle);
     next_state.set(GameState::Lobby);
 }

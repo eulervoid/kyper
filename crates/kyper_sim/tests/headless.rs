@@ -5297,9 +5297,11 @@ fn spawn_test_derelict(
 ) -> Entity {
     use kyper_sim::salvage::{DerelictLoot, derelict_bundle};
     let config = app.world().resource::<SalvageConfig>().clone();
+    let ships = app.world().resource::<ShipConfig>().clone();
     let bundle = derelict_bundle(
         &mut app.world_mut().resource_mut::<SimRng>(),
         &config,
+        &ships,
         kind,
         position,
         0.0,
@@ -5535,6 +5537,76 @@ fn salvage_that_does_not_fit_the_hold_spills() {
     );
 }
 
+/// A player who leaves mid-match leaves their ship behind as a derelict, drifting on, with
+/// what it carried behind its hatches.
+#[test]
+fn an_abandoned_ship_becomes_a_derelict_holding_what_it_carried() {
+    use avian2d::prelude::LinearVelocity;
+    use kyper_sim::item::{Inventory, ItemConfig, ItemKind};
+    use kyper_sim::salvage::{DerelictLoot, Loot};
+    use kyper_sim::weapon::{WeaponKind, Weapons};
+    let mut app = empty_app();
+    let ship = spawn_test_ship_of(&mut app, ShipClass::Heavy, Vec2::new(3.0, 4.0));
+    let item_config = app.world().resource::<ItemConfig>().clone();
+    let mut entity = app.world_mut().entity_mut(ship);
+    entity.get_mut::<Cargo>().unwrap().units = 12;
+    let mut inventory = entity.get_mut::<Inventory>().unwrap();
+    assert!(inventory.add(ItemKind::RepairKit, &item_config));
+    entity
+        .get_mut::<Weapons>()
+        .unwrap()
+        .equip(WeaponKind::GrenadeLauncher);
+    entity.insert(LinearVelocity(Vec2::new(1.5, 0.0)));
+
+    app.world_mut().trigger(AbandonShip { entity: ship });
+    app.world_mut().flush();
+
+    assert!(app.world().get_entity(ship).is_err(), "the ship is gone");
+    let (derelict, loot, velocity) = app
+        .world_mut()
+        .query::<(&Derelict, &DerelictLoot, &LinearVelocity)>()
+        .single(app.world())
+        .unwrap();
+    assert_eq!(derelict.kind, DerelictKind::Ship(ShipClass::Heavy));
+    assert_eq!(
+        loot.0,
+        [
+            Loot::Crystals { units: 12 },
+            Loot::Item(ItemKind::RepairKit),
+            Loot::Weapon(WeaponKind::GrenadeLauncher),
+        ]
+    );
+    assert_eq!(derelict.spots.len(), 3);
+    assert!(
+        derelict
+            .spots
+            .iter()
+            .all(|spot| spot.state == SpotState::Sealed)
+    );
+    assert_eq!(velocity.0, Vec2::new(1.5, 0.0), "it drifts on");
+}
+
+/// A ship that is out (destroyed, aboard or extracted) leaves nothing behind.
+#[test]
+fn an_abandoned_ship_that_is_out_leaves_no_derelict() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(ShipInactive::Aboard);
+
+    app.world_mut().trigger(AbandonShip { entity: ship });
+    app.world_mut().flush();
+
+    assert!(app.world().get_entity(ship).is_err());
+    let derelicts = app
+        .world_mut()
+        .query::<&Derelict>()
+        .iter(app.world())
+        .count();
+    assert_eq!(derelicts, 0);
+}
+
 #[test]
 fn two_beams_on_one_wreck_work_different_hatches() {
     use kyper_sim::salvage::DerelictLoot;
@@ -5542,7 +5614,7 @@ fn two_beams_on_one_wreck_work_different_hatches() {
     let mut app = empty_app();
     let wreck = spawn_test_derelict(&mut app, DerelictKind::Wreck, Vec2::ZERO, Loot::Nothing);
     // All four hatches, whichever one the roll left out.
-    let hatches = DerelictKind::Wreck.hatches();
+    let hatches = DerelictKind::Wreck.hatches(&ShipConfig::default());
     app.world_mut().get_mut::<Derelict>(wreck).unwrap().spots = hatches
         .iter()
         .map(|&offset| SalvageSpot {
@@ -5876,6 +5948,7 @@ fn client_predicts_without_the_rng() {
     let derelict = kyper_sim::salvage::derelict_bundle(
         &mut SimRng::from_seed(1),
         &config,
+        &ShipConfig::default(),
         DerelictKind::Satellite,
         Vec2::new(0.0, -3.0),
         0.0,

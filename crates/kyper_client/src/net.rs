@@ -124,7 +124,7 @@ pub fn join(commands: &mut Commands, code: &str) -> Result {
 }
 
 /// Ends hosting or leaves the host; a local game stays as it is. Everyone who joined this
-/// host is told it left and goes back to their lobby; its roster hands their ships to the AI.
+/// host is told it left and goes back to their lobby; its roster gives their slots to the AI.
 pub fn leave(commands: &mut Commands, session: &mut Session) {
     match *session {
         Session::Local => return,

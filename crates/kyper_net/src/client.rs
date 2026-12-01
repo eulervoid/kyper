@@ -18,7 +18,7 @@ use kyper_sim::transport::{Transport, transport_physics};
 use lightyear::netcode::NetcodeClient;
 use lightyear::netcode::client_plugin::NetcodeConfig;
 use lightyear::prelude::client::*;
-use lightyear::prelude::input::native::{ActionState, InputMarker, NativeBuffer};
+use lightyear::prelude::input::native::InputMarker;
 use lightyear::prelude::*;
 
 use crate::iroh::IrohClient;
@@ -43,7 +43,6 @@ impl Plugin for NetClientPlugin {
         .add_systems(Update, (follow_host_match, follow_host_settings))
         .add_observer(leave_host_match)
         .add_observer(on_controlled)
-        .add_observer(drop_player_inputs)
         .add_observer(asteroid_blueprint)
         .add_observer(pickup_blueprint)
         .add_observer(canister_blueprint)
@@ -228,16 +227,6 @@ fn on_controlled(
     }
 }
 
-/// The host's AI took over a ship whose player left: predict it from its replicated
-/// `ShipInput`, like every AI ship, instead of the player's last inputs.
-fn drop_player_inputs(trigger: On<Remove<PlayerId>>, mut commands: Commands) {
-    commands.entity(trigger.entity).try_remove::<(
-        ActionState<ShipInput>,
-        NativeBuffer<ShipInput>,
-        InputMarker<ShipInput>,
-    )>();
-}
-
 /// The collider follows the replicated `AsteroidShape` in the sim.
 fn asteroid_blueprint(
     trigger: On<Add<Asteroid>>,
@@ -373,11 +362,12 @@ fn derelict_blueprint(
     trigger: On<Add<Derelict>>,
     derelicts: Query<&Derelict, Without<RigidBody>>,
     config: Res<SalvageConfig>,
+    ships: Res<ShipConfig>,
     mut commands: Commands,
 ) {
     if let Ok(derelict) = derelicts.get(trigger.entity) {
         commands
             .entity(trigger.entity)
-            .insert(derelict_physics(derelict.kind, &config));
+            .insert(derelict_physics(derelict.kind, &config, &ships));
     }
 }

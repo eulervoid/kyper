@@ -1441,9 +1441,10 @@ pub(crate) fn shoot_down_transports(
         );
         match transport.state {
             TransportState::Departing { .. } => {
+                // The caller is gone if its player left the match aboard (`AbandonShip`).
                 commands
                     .entity(transport.caller)
-                    .insert(ShipInactive::Destroyed {
+                    .try_insert(ShipInactive::Destroyed {
                         at: position.0,
                         respawn_tick: ship_config.respawn_tick(tick.0, settings.death_rule),
                     });

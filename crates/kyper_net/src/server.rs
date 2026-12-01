@@ -8,7 +8,6 @@ use bevy::prelude::*;
 use kyper_sim::is_authoritative;
 use kyper_sim::prelude::*;
 use kyper_sim::transport::{Transport, WarpOut};
-use lightyear::prelude::input::native::{ActionState, NativeBuffer};
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 use lightyear_replication::control::ControlledByRemote;
@@ -43,7 +42,7 @@ impl Plugin for NetServerPlugin {
         .add_observer(on_new_link)
         .add_observer(on_client_connected)
         .add_observer(on_client_disconnected)
-        .add_observer(hand_ships_to_ai)
+        .add_observer(abandon_player_ships)
         .add_observer(replicate_predicted::<Ship>)
         .add_observer(replicate_predicted::<Asteroid>)
         .add_observer(replicate_predicted::<Pickup>)
@@ -129,7 +128,7 @@ fn on_new_link(trigger: On<Add<LinkOf>>, mut commands: Commands) {
 
 /// What makes `ship` the ship of the connected client `client` (its link entity on the
 /// server): the client predicts it with its own inputs, the others from rebroadcast ones.
-/// If the client leaves, the AI takes the ship over ([`hand_ships_to_ai`]).
+/// If the client leaves, the ship becomes a derelict ([`abandon_player_ships`]).
 pub fn player_ship(client: Entity, peer: PeerId) -> impl Bundle {
     (
         PlayerId(peer),
@@ -140,9 +139,10 @@ pub fn player_ship(client: Entity, peer: PeerId) -> impl Bundle {
     )
 }
 
-/// A player left (quit, timed out or was kicked) mid-match: the AI flies their ship on, with
-/// its cargo and its place in the results, like the AI takes their roster slot in the lobby.
-fn hand_ships_to_ai(
+/// A player left (quit, timed out or was kicked) mid-match: their ship becomes a derelict
+/// others can salvage (`AbandonShip`). The ship's `ControlledBy` is `Lifetime::Persistent`,
+/// so lightyear leaves the ship to this.
+fn abandon_player_ships(
     trigger: On<Add<Disconnected>>,
     clients: Query<&ControlledByRemote, With<ClientOf>>,
     mut commands: Commands,
@@ -151,16 +151,8 @@ fn hand_ships_to_ai(
         return;
     };
     for &ship in ships.collection() {
-        info!("the AI takes over {ship}");
-        commands
-            .entity(ship)
-            .try_remove::<(
-                ControlledBy,
-                PlayerId,
-                ActionState<ShipInput>,
-                NativeBuffer<ShipInput>,
-            )>()
-            .try_insert(AiPilot::default());
+        info!("{ship} is abandoned");
+        commands.trigger(AbandonShip { entity: ship });
     }
 }
 
@@ -243,28 +235,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_ai_takes_over_the_ship_of_a_player_who_left() {
+    fn a_player_who_left_abandons_their_ship() {
+        #[derive(Resource, Default)]
+        struct Abandoned(Vec<Entity>);
+
         let mut app = App::new();
-        app.add_observer(hand_ships_to_ai);
+        app.init_resource::<Abandoned>()
+            .add_observer(abandon_player_ships)
+            .add_observer(
+                |trigger: On<AbandonShip>, mut abandoned: ResMut<Abandoned>| {
+                    abandoned.0.push(trigger.entity);
+                },
+            );
         let world = app.world_mut();
         let client = world.spawn(ClientOf).id();
-        let ship = world
-            .spawn((
-                player_ship(client, PeerId::Entity(7)),
-                ShipInput::default(),
-                ActionState(ShipInput::default()),
-            ))
-            .id();
-        let other_ship = world.spawn(ShipInput::default()).id();
+        let ship = world.spawn(player_ship(client, PeerId::Entity(7))).id();
+        world.spawn(ShipInput::default());
 
         world.entity_mut(client).insert(Disconnected::default());
         world.flush();
 
-        let ship = world.entity(ship);
-        assert!(ship.contains::<AiPilot>());
-        assert!(!ship.contains::<ControlledBy>());
-        assert!(!ship.contains::<PlayerId>());
-        assert!(!ship.contains::<ActionState<ShipInput>>());
-        assert!(!world.entity(other_ship).contains::<AiPilot>());
+        assert_eq!(world.resource::<Abandoned>().0, [ship]);
     }
 }

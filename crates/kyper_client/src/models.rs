@@ -224,6 +224,7 @@ impl From<DerelictKind> for Model {
         match kind {
             DerelictKind::Wreck => Model::Wreck,
             DerelictKind::Satellite => Model::Satellite,
+            DerelictKind::Ship(class) => Model::Ship(class),
         }
     }
 }
@@ -930,9 +931,11 @@ mod tests {
     /// parts, turret and sentry head, reach past them with their barrels.)
     #[test]
     fn models_match_their_sim_shapes() {
+        let ships = ShipConfig::default();
         for kind in [DerelictKind::Wreck, DerelictKind::Satellite] {
-            let outline_min = kind.outline().iter().fold(Vec2::MAX, |a, &b| a.min(b));
-            let outline_max = kind.outline().iter().fold(Vec2::MIN, |a, &b| a.max(b));
+            let outline = kind.outline(&ships);
+            let outline_min = outline.iter().fold(Vec2::MAX, |a, &b| a.min(b));
+            let outline_max = outline.iter().fold(Vec2::MIN, |a, &b| a.max(b));
             assert_inside(kind.into(), outline_min, outline_max);
             let (min, _) = bounds(&load(kind.into()));
             assert!(

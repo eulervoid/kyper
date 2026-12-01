@@ -580,6 +580,7 @@ fn fly_to_goals(
     transport_config: Res<TransportConfig>,
     mine_config: Res<MineConfig>,
     beam_config: Res<BeamConfig>,
+    ship_config: Res<ShipConfig>,
     spatial: SpatialQuery,
     mut pilots: Query<
         (
@@ -666,7 +667,9 @@ fn fly_to_goals(
                     let hatch = derelict.spot_position(spot, body_position, rotation);
                     let outward = (here - body_position.0).normalize_or(Vec2::X);
                     let station = body_position.0
-                        + outward * (derelict.kind.bounding_radius() + config.salvage_standoff);
+                        + outward
+                            * (derelict.kind.bounding_radius(&ship_config)
+                                + config.salvage_standoff);
                     let relative_velocity = velocity.0 - body_velocity.0;
                     thrust = seek(
                         here,

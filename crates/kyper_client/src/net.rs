@@ -163,8 +163,11 @@ fn end_lost_session(
     let Ok((disconnected, reached)) = clients.get(client) else {
         return;
     };
+    let Some(end) = HostLinkEnd::of(&disconnected.reason) else {
+        return;
+    };
     info!("left the host: {}", disconnected.reason);
-    *notice = match (reached, HostLinkEnd::of(&disconnected.reason)) {
+    *notice = match (reached, end) {
         (false, _) => SessionNotice::HostUnreachable,
         (true, HostLinkEnd::Kicked) => SessionNotice::Kicked,
         (true, HostLinkEnd::HostLeft) => SessionNotice::HostLeft,

@@ -125,20 +125,24 @@ pub enum HostLinkEnd {
 }
 
 impl HostLinkEnd {
-    pub fn of(reason: &DisconnectedReason) -> Self {
+    /// How the link ended, or `None` while it hasn't: a client is `Disconnected` (for no
+    /// reason yet) from its spawn until it connects.
+    pub fn of(reason: &DisconnectedReason) -> Option<Self> {
         match reason {
+            DisconnectedReason::Unknown | DisconnectedReason::LinkFailed(UnlinkReason::Initial) => {
+                None
+            }
             DisconnectedReason::LinkFailed(UnlinkReason::ByPeer(text))
             | DisconnectedReason::ByPeer(Some(text))
                 if text == HostUnlinkReason::Kicked.text() =>
             {
-                Self::Kicked
+                Some(Self::Kicked)
             }
             DisconnectedReason::LinkFailed(UnlinkReason::ByPeer(_))
-            | DisconnectedReason::ByPeer(_) => Self::HostLeft,
-            DisconnectedReason::Unknown
-            | DisconnectedReason::LinkFailed(_)
+            | DisconnectedReason::ByPeer(_) => Some(Self::HostLeft),
+            DisconnectedReason::LinkFailed(_)
             | DisconnectedReason::UserRequested(_)
-            | DisconnectedReason::TransportError(_) => Self::Lost,
+            | DisconnectedReason::TransportError(_) => Some(Self::Lost),
         }
     }
 }

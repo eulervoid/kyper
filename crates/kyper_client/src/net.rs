@@ -12,9 +12,9 @@
 
 use avian2d::prelude::RigidBody;
 use bevy::prelude::*;
-use kyper_net::client::HostLinkEnd;
+use kyper_net::client::ServerLinkEnd;
 use kyper_net::iroh::{IrohNetwork, IrohTransportPlugin, SecretKey, load_or_create_secret_key};
-use kyper_net::protocol::HostMatch;
+use kyper_net::protocol::ServerMatch;
 use kyper_net::{ClientTransport, NetClientPlugin, NetServerPlugin, NetSharedPlugin};
 use kyper_profile::identity_key_path;
 use kyper_sim::prelude::*;
@@ -46,11 +46,11 @@ pub fn plugin(app: &mut App) {
         (
             end_lost_session.run_if(joined),
             despawn_ended_links,
-            follow_host_into_match
+            follow_server_into_match
                 .run_if(joined)
                 .run_if(in_state(MatchState::Running))
                 .run_if(not(in_state(GameState::Match))),
-            follow_host_to_lobby
+            follow_server_to_lobby
                 .run_if(joined)
                 .run_if(in_state(GameState::Results)),
         ),
@@ -165,15 +165,15 @@ fn end_lost_session(
     let Ok((disconnected, reached)) = clients.get(client) else {
         return;
     };
-    let Some(end) = HostLinkEnd::of(&disconnected.reason) else {
+    let Some(end) = ServerLinkEnd::of(&disconnected.reason) else {
         return;
     };
     info!("left the server: {}", disconnected.reason);
     *notice = match (reached, end) {
         (false, _) => SessionNotice::ServerUnreachable,
-        (true, HostLinkEnd::Kicked) => SessionNotice::Kicked,
-        (true, HostLinkEnd::HostLeft) => SessionNotice::ServerStopped,
-        (true, HostLinkEnd::Lost) => SessionNotice::ServerLost,
+        (true, ServerLinkEnd::Kicked) => SessionNotice::Kicked,
+        (true, ServerLinkEnd::ServerStopped) => SessionNotice::ServerStopped,
+        (true, ServerLinkEnd::Lost) => SessionNotice::ServerLost,
     };
     *session = Session::Local;
     commands.remove_resource::<ChildServer>();
@@ -209,7 +209,7 @@ fn mark_own_ship(trigger: On<Add<Controlled>>, mut commands: Commands) {
 }
 
 /// The server started a match: show it once the ship it gave this game arrived.
-fn follow_host_into_match(
+fn follow_server_into_match(
     own_ships: Query<(), (With<Ship>, With<LocalShip>)>,
     mut next_state: ResMut<NextState<GameState>>,
 ) {
@@ -219,14 +219,16 @@ fn follow_host_into_match(
 }
 
 /// The server left the results for the lobby.
-fn follow_host_to_lobby(
-    host_matches: Query<&HostMatch>,
+fn follow_server_to_lobby(
+    server_matches: Query<&ServerMatch>,
     mut next_state: ResMut<NextState<GameState>>,
 ) {
-    if host_matches
-        .iter()
-        .any(|host_match| matches!(host_match, HostMatch::Idle | HostMatch::Countdown { .. }))
-    {
+    if server_matches.iter().any(|server_match| {
+        matches!(
+            server_match,
+            ServerMatch::Idle | ServerMatch::Countdown { .. }
+        )
+    }) {
         next_state.set(GameState::Lobby);
     }
 }

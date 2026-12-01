@@ -44,8 +44,8 @@ pub enum ClientTransport {
     /// The server's UDP port on this machine, and the netcode client ID to connect with
     /// (each client on a server needs its own).
     Udp { port: u16, client_id: u64 },
-    /// The host's iroh endpoint ID, i.e. its invite code, the paths to try, and the key the
-    /// client joins with: the host knows the player by its public key (see
+    /// The server's iroh endpoint ID, i.e. its invite code, the paths to try, and the key the
+    /// client joins with: the server knows the player by its public key (see
     /// [`RemoteEndpointId`](crate::iroh::RemoteEndpointId)).
     Iroh {
         host: aeronet_iroh::iroh::EndpointId,
@@ -54,19 +54,19 @@ pub enum ClientTransport {
     },
 }
 
-/// Why a host closed a player's link. It travels as the connection's close reason, so the
-/// player can tell being kicked from the host leaving.
+/// Why the server closed a player's link. It travels as the connection's close reason, so the
+/// player can tell being kicked from the server stopping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HostUnlinkReason {
+pub enum ServerUnlinkReason {
     Kicked,
-    HostLeft,
+    ServerStopped,
 }
 
-impl HostUnlinkReason {
+impl ServerUnlinkReason {
     pub(crate) fn text(self) -> &'static str {
         match self {
-            Self::Kicked => "kicked by the host",
-            Self::HostLeft => "the host left",
+            Self::Kicked => "kicked by the server",
+            Self::ServerStopped => "the server stopped",
         }
     }
 

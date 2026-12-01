@@ -6,25 +6,30 @@
 //! its sessions and lightyear `Link`s. This module wires both to lightyear's server and client:
 //!
 //! - **Host:** a server entity with [`IrohHost`] opens an endpoint that accepts kyper's ALPN.
-//!   Each accepted session gets a `Link` entity that is `LinkOf` the server.
+//!   Each accepted session gets a `Link` entity that is `LinkOf` the server, with the
+//!   peer's [`RemoteEndpointId`].
 //!   Once peers can dial it by ID alone, the host gets its [`Invite`] code.
 //! - **Client:** a client entity with [`IrohClient`] opens an endpoint and dials the host; the
-//!   session moves the client's own `Link`.
+//!   session moves the client's own `Link`. A game joins with the same key every run
+//!   ([`load_or_create_secret_key`]), so hosts know its player by it.
 //!
 //! The connection layer is `raw_connection`: iroh's QUIC connection is already encrypted and
 //! tied to the peer's key, so netcode's token handshake would add nothing. Unlinking closes
 //! the session's connection, and a closed connection unlinks (both via `lightyear_aeronet`).
 
+use std::io;
 use std::net::{Ipv6Addr, SocketAddr};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use aeronet_io::connection::{LocalAddr, PeerAddr};
 use aeronet_iroh::IrohRuntime;
 use aeronet_iroh::endpoint::{EndpointClosed, IrohEndpoint};
+pub use aeronet_iroh::iroh::SecretKey;
 use aeronet_iroh::iroh::endpoint::Builder;
 use aeronet_iroh::iroh::endpoint::{IdleTimeout, QuicTransportConfig, presets};
-use aeronet_iroh::iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
+use aeronet_iroh::iroh::{Endpoint, EndpointAddr, EndpointId};
 use aeronet_iroh::session::{self, SessionRequest, SessionResponse};
 use bevy::prelude::*;
 use lightyear::prelude::*;
@@ -83,14 +88,55 @@ impl IrohClient {
     }
 }
 
+/// The iroh endpoint ID of the peer on the other end of a host's link: the public key the
+/// player joined with, which stays the same between runs. Its first 8 bytes are the link's
+/// `RemoteId` ([`peer_id`]).
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RemoteEndpointId(pub EndpointId);
+
 /// The lightyear peer ID of an iroh endpoint: the first 8 bytes of its public key.
 ///
-/// The key is random per run, so the ID is too; 64 bits make collisions in a lobby negligible.
+/// 64 bits make collisions in a lobby negligible; [`RemoteEndpointId`] has the whole key.
 /// `PeerId::Entity` is the plain-number variant; `PeerId::Raw` would need a socket address.
 /// (Which is why [`IrohHost`] must be stopped with `Unlink`.)
 pub fn peer_id(endpoint: EndpointId) -> PeerId {
     let bytes = endpoint.as_bytes();
     PeerId::Entity(u64::from_le_bytes(bytes[..8].try_into().expect("8 bytes")))
+}
+
+/// The secret key in the file at `path`, or a new one, written there, if there is no file
+/// yet. A file that holds no key is an error, not replaced: it may be someone's identity.
+pub fn load_or_create_secret_key(path: &Path) -> io::Result<SecretKey> {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let bytes: [u8; 32] = bytes.try_into().map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{} holds no 32-byte key", path.display()),
+                )
+            })?;
+            Ok(SecretKey::from_bytes(&bytes))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let secret_key = SecretKey::generate();
+            write_secret_key(path, &secret_key)?;
+            Ok(secret_key)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Writes the key readable by its owner only, replacing no file that is there.
+fn write_secret_key(path: &Path, secret_key: &SecretKey) -> io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(&secret_key.to_bytes())
 }
 
 /// Marks the endpoint a host or client opened as its child.
@@ -301,6 +347,7 @@ fn on_session_request(
             LinkOf { endpoint: host },
             Link::default().with_mtu(LinkMtu::new(IROH_MTU)),
             RemoteId(peer_id(request.peer_id)),
+            RemoteEndpointId(request.peer_id),
             PeerAddr(NO_SOCKET_ADDR),
             Name::new("IrohLinkOf"),
         ))
@@ -403,6 +450,11 @@ mod tests {
     /// a `RawServer`, as in `server.rs`.
     /// Returns the host, the client and the host's link to the client.
     fn linked_pair(app: &mut App) -> (Entity, Entity, Entity) {
+        linked_pair_with(app, SecretKey::generate())
+    }
+
+    /// [`linked_pair`], the client joining with `secret_key`.
+    fn linked_pair_with(app: &mut App, secret_key: SecretKey) -> (Entity, Entity, Entity) {
         let host = app.world_mut().spawn((IrohHost, RawServer)).id();
         app.world_mut().trigger(LinkStart { entity: host });
         update_until(app, "the host to open", |world| {
@@ -415,11 +467,7 @@ mod tests {
         let host_addr = world.query::<&IrohEndpoint>().single(world).unwrap().addr();
 
         let client = world
-            .spawn(IrohClient::bundle(
-                host_addr,
-                SecretKey::generate(),
-                Link::default(),
-            ))
+            .spawn(IrohClient::bundle(host_addr, secret_key, Link::default()))
             .id();
         world.trigger(LinkStart { entity: client });
         update_until(app, "the client to link", |world| {
@@ -431,6 +479,37 @@ mod tests {
 
     fn unlinked_or_gone(world: &World, entity: Entity) -> bool {
         world.get_entity(entity).is_err() || world.get::<Unlinked>(entity).is_some()
+    }
+
+    #[test]
+    fn the_hosts_link_knows_the_clients_endpoint() {
+        let mut app = app();
+        let secret_key = SecretKey::generate();
+        let endpoint_id = secret_key.public();
+        let (_, _, link) = linked_pair_with(&mut app, secret_key);
+        let world = app.world();
+        assert_eq!(
+            world.get::<RemoteEndpointId>(link),
+            Some(&RemoteEndpointId(endpoint_id))
+        );
+        assert_eq!(
+            world.get::<RemoteId>(link).map(|remote| remote.0),
+            Some(peer_id(endpoint_id))
+        );
+    }
+
+    #[test]
+    fn a_secret_key_file_keeps_its_key() {
+        let dir = std::env::temp_dir().join(format!("kyper-key-{}", std::process::id()));
+        let path = dir.join("identity.key");
+        let created = load_or_create_secret_key(&path).unwrap();
+        let loaded = load_or_create_secret_key(&path).unwrap();
+        assert_eq!(loaded.public(), created.public());
+
+        std::fs::write(&path, b"not a key").unwrap();
+        assert!(load_or_create_secret_key(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"not a key", "left alone");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

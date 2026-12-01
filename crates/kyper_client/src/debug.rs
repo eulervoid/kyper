@@ -16,7 +16,7 @@
 //! the AI, so split-screen can be checked with a screenshot. Quickstart matches fly the
 //! stock loadout and leave the profiles alone. `KYPER_QUICKSTART=base` opens the base
 //! station instead of starting the match. `KYPER_PROFILE_DIR=<dir>` keeps the profiles
-//! there instead of the user's data directory.
+//! and the identity key there instead of the user's data directory.
 //!
 //! `KYPER_SHIP=light|medium|heavy` and `KYPER_STEERING=absolute|relative` preset the
 //! lobby's SHIP and STEERING (the local players' ship class and steering scheme).

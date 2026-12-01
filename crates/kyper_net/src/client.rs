@@ -94,10 +94,9 @@ pub fn connect(
                 UdpIo::default(),
             ))
         }
-        ClientTransport::Iroh { host, .. } => {
-            let secret_key = aeronet_iroh::iroh::SecretKey::generate();
-            commands.spawn((base, RawClient, IrohClient::bundle(host, secret_key, link)))
-        }
+        ClientTransport::Iroh {
+            host, secret_key, ..
+        } => commands.spawn((base, RawClient, IrohClient::bundle(host, secret_key, link))),
     }
     .id();
     commands.trigger(Connect { entity: client });

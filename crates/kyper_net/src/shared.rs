@@ -23,6 +23,8 @@ pub fn server_addr(port: u16) -> SocketAddr {
 }
 
 /// How the server accepts clients.
+// Built once per server: the size of the key doesn't matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum ServerTransport {
     /// UDP with netcode's token handshake, for local play and tests.

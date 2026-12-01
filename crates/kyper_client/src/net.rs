@@ -17,7 +17,7 @@ use kyper_net::client::HostLinkEnd;
 use kyper_net::iroh::{
     Invite, IrohNetwork, IrohTransportPlugin, SecretKey, load_or_create_secret_key,
 };
-use kyper_net::protocol::{HostMatch, HostRoster, HostRosterSlot};
+use kyper_net::protocol::{HostMatch, HostRoster, HostRosterSlot, Readiness};
 use kyper_net::{
     ClientTransport, NetClientPlugin, NetServerPlugin, NetSharedPlugin, ServerTransport,
 };
@@ -269,7 +269,10 @@ fn publish_roster(roster: Res<Roster>, mut sessions: Query<&mut HostRoster>) {
             .iter()
             .map(|slot| match *slot {
                 RosterSlot::Local { .. } => HostRosterSlot::Local,
-                RosterSlot::Remote { peer, .. } => HostRosterSlot::Remote { peer },
+                RosterSlot::Remote { peer, .. } => HostRosterSlot::Remote {
+                    peer,
+                    readiness: Readiness::NotReady,
+                },
                 RosterSlot::Ai => HostRosterSlot::Ai,
             })
             .collect(),
@@ -306,7 +309,7 @@ fn follow_host_to_lobby(
 ) {
     if host_matches
         .iter()
-        .any(|host_match| *host_match == HostMatch::Idle)
+        .any(|host_match| matches!(host_match, HostMatch::Idle | HostMatch::Countdown { .. }))
     {
         next_state.set(GameState::Lobby);
     }

@@ -9,6 +9,7 @@ use clap::{Parser, ValueEnum};
 use kyper_net::ServerTransport;
 use kyper_net::iroh::{Invite, IrohNetwork, IrohTransportPlugin};
 use kyper_server::ServerPlugin;
+use kyper_server::lobby::Seats;
 use kyper_sim::prelude::*;
 
 #[derive(Parser, Debug)]
@@ -18,6 +19,13 @@ struct Args {
     /// [default: `kyper/server.key` in the user's data directory]
     #[arg(long)]
     key: Option<PathBuf>,
+    /// Ships in a match: one seat each. Players take seats as they join; AI ships fill the
+    /// free ones (see `--ai`).
+    #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u8).range(1..=MAX_SHIPS as i64))]
+    ships: u8,
+    /// Most AI ships in a match, in seats no player took. [default: every free seat]
+    #[arg(long)]
+    ai: Option<usize>,
     /// Match length in seconds.
     #[arg(long, default_value_t = 300)]
     secs: u64,
@@ -59,6 +67,7 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let ships = usize::from(args.ships);
     let settings = MatchSettings {
         duration: Duration::from_secs(args.secs),
         death_rule: args.death.into(),
@@ -75,7 +84,9 @@ fn main() {
         StatesPlugin,
         LogPlugin::default(),
     ))
-    .add_plugins(ServerPlugin)
+    .add_plugins(ServerPlugin {
+        seats: Seats::new(ships, args.ai.unwrap_or(ships)),
+    })
     // After the lightyear plugins, which add the link plugins it builds on.
     .add_plugins(IrohTransportPlugin {
         network: IrohNetwork::Internet,

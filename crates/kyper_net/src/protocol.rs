@@ -33,6 +33,10 @@ pub enum HostMatch {
     /// In the lobby, before the first match or after the host left the results.
     #[default]
     Idle,
+    /// In the lobby, every player ready: the match starts in `seconds_left` (rounded up).
+    Countdown {
+        seconds_left: u32,
+    },
     Running(RunningMatch),
     /// The match ended and the host shows its results.
     Over(MatchResults),
@@ -55,9 +59,35 @@ pub enum HostRosterSlot {
     /// A player who joined the host.
     Remote {
         peer: PeerId,
+        readiness: Readiness,
     },
     Ai,
 }
+
+/// Whether a player who joined a server wants the next match to start. Once every seated
+/// player is ready, the server counts down and starts it.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Readiness {
+    #[default]
+    NotReady,
+    Ready,
+}
+
+impl Readiness {
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::NotReady => Self::Ready,
+            Self::Ready => Self::NotReady,
+        }
+    }
+}
+
+/// A player marks themselves ready or not ready, client to server, on [`LobbyChannel`].
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetReadiness(pub Readiness);
+
+/// Lobby messages: few, and each must arrive, in order.
+pub struct LobbyChannel;
 
 pub struct ProtocolPlugin;
 
@@ -165,6 +195,14 @@ impl Plugin for ProtocolPlugin {
                 ..default()
             },
         });
+
+        app.add_channel::<LobbyChannel>(ChannelSettings {
+            mode: ChannelMode::OrderedReliable(ReliableSettings::default()),
+            ..default()
+        })
+        .add_direction(NetworkDirection::ClientToServer);
+        app.register_message::<SetReadiness>()
+            .add_direction(NetworkDirection::ClientToServer);
 
         app.component::<Name>().replicate();
         app.component::<HostMatch>().replicate();

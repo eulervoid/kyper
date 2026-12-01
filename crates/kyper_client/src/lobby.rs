@@ -626,7 +626,7 @@ fn show_roster(
                 .flat_map(|host_roster| host_roster.0.iter().enumerate())
                 .map(|(index, slot)| match *slot {
                     HostRosterSlot::Local => RosterRow::player(index, "HOST", PAPER),
-                    HostRosterSlot::Remote { peer } if Some(peer) == own_peer => {
+                    HostRosterSlot::Remote { peer, .. } if Some(peer) == own_peer => {
                         RosterRow::player(index, ui::device_name(own_device), TAN)
                     }
                     HostRosterSlot::Remote { .. } => RosterRow::player(index, "JOINED", PAPER),

@@ -99,16 +99,25 @@ pub fn start_server(commands: &mut Commands, transport: ServerTransport) -> Enti
     server
 }
 
+/// The countdown to the next match, in the lobby. The app inserts it, ticks it and starts
+/// the match when it is done; the players who joined see it ([`HostMatch::Countdown`]).
+#[derive(Resource, Debug, Clone)]
+pub struct MatchCountdown(pub Timer);
+
 /// Mirrors the sim's match on the session entity.
 fn publish_match(
     running: Option<Res<RunningMatch>>,
     results: Option<Res<MatchResults>>,
+    countdown: Option<Res<MatchCountdown>>,
     mut sessions: Query<&mut HostMatch>,
 ) {
-    let host_match = match (running, results) {
-        (Some(running), _) => HostMatch::Running(*running),
-        (None, Some(results)) => HostMatch::Over(results.clone()),
-        (None, None) => HostMatch::Idle,
+    let host_match = match (running, results, countdown) {
+        (Some(running), ..) => HostMatch::Running(*running),
+        (None, Some(results), _) => HostMatch::Over(results.clone()),
+        (None, None, Some(countdown)) => HostMatch::Countdown {
+            seconds_left: countdown.0.remaining_secs().ceil() as u32,
+        },
+        (None, None, None) => HostMatch::Idle,
     };
     for mut session in &mut sessions {
         session.set_if_neq(host_match.clone());

@@ -167,7 +167,7 @@ fn follow_host_match(
     for host_match in &sessions {
         info!("the host's match: {host_match:?}");
         let match_state = match host_match {
-            HostMatch::Idle => {
+            HostMatch::Idle | HostMatch::Countdown { .. } => {
                 commands.remove_resource::<MatchResults>();
                 MatchState::Idle
             }

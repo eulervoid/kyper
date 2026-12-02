@@ -1,6 +1,9 @@
 use bevy::{
-    camera::{Viewport, visibility::RenderLayers},
-    core_pipeline::prepass::DepthPrepass,
+    anti_alias::taa::TemporalAntiAliasing,
+    camera::{Exposure, Hdr, ShadowLodOrigin, Viewport, visibility::RenderLayers},
+    core_pipeline::tonemapping::Tonemapping,
+    light::ShadowFilteringMethod,
+    pbr::ScreenSpaceAmbientOcclusion,
     post_process::bloom::Bloom,
     prelude::*,
     transform::TransformSystems,
@@ -70,15 +73,28 @@ pub fn plugin(app: &mut App) {
 }
 
 /// A camera looking straight down from above `position`. Cameras on the same screen
-/// render in `order`.
+/// render in `order`. Lit by Bevy's 3D pipeline (PLAN §7.4): HDR with an AgX tone curve and
+/// bloom, SSAO, and TAA, which also smooths the soft shadows' noise
+/// (`ShadowFilteringMethod::Temporal`) and the jagged edges of shadows at the low star. TAA
+/// and SSAO bring the depth, normal and motion vector prepasses; fog clouds also stop their
+/// march at the depth (`crate::lighting::FogMaterial`).
 pub fn follow_camera(position: Vec2, order: isize) -> impl Bundle {
     (
         Name::new("Camera"),
         Camera3d::default(),
         Camera { order, ..default() },
-        Bloom::NATURAL,
-        // Fog clouds stop their march at what's opaque (`crate::lighting::FogMaterial`).
-        DepthPrepass,
+        (
+            Hdr,
+            Msaa::Off,
+            TemporalAntiAliasing::default(),
+            ShadowFilteringMethod::Temporal,
+            ScreenSpaceAmbientOcclusion::default(),
+            Tonemapping::AgX,
+            Bloom::NATURAL,
+            unit_exposure(),
+            // Each view's camera; Bevy picks one of them for the shadows' level of detail.
+            ShadowLodOrigin,
+        ),
         Projection::Perspective(PerspectiveProjection {
             fov: 45f32.to_radians(),
             ..default()
@@ -90,6 +106,15 @@ pub fn follow_camera(position: Vec2, order: isize) -> impl Bundle {
             smoothing: 8.0,
         },
     )
+}
+
+/// Exposure 1: light reaches the tone curve as bright as the materials' and lights' values
+/// say, on the scale the game's colours were tuned on before Bevy's lights.
+fn unit_exposure() -> Exposure {
+    // `Exposure::exposure` is 1 / (1.2 · 2^ev100).
+    Exposure {
+        ev100: -(1.2f32).log2(),
+    }
 }
 
 fn spawn_session_camera(mut commands: Commands) {

@@ -3,34 +3,14 @@
 import bevy_pbr::{
     render::{
         forward_io::VertexOutput,
-        mesh_view_bindings::{globals, view},
+        mesh_view_bindings::{globals, lights, view},
+        mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
+        shadows::fetch_directional_shadow,
         view_transformations::{frag_coord_to_ndc, position_ndc_to_world},
     },
     prepass::utils::prepass_depth,
 };
-
-/// `LightLayers` in `materials.rs`: where each layer of the light texture is centred.
-struct LightLayers {
-    centers: array<vec4<f32>, 2>,
-    count: u32,
-}
-
-/// The layer of the light texture traced around the view drawing this: the one whose
-/// field centre is nearest the view's camera. (The same in `lit_material.wesl`.)
-fn light_layer(layers: LightLayers) -> i32 {
-    let eye = view.world_position.xy;
-    var nearest = 0;
-    var nearest_distance = 1e30;
-    for (var i = 0u; i < layers.count; i++) {
-        let offset = layers.centers[i].xy - eye;
-        let distance = dot(offset, offset);
-        if distance < nearest_distance {
-            nearest_distance = distance;
-            nearest = i32(i);
-        }
-    }
-    return nearest;
-}
+import super::visibility::{LightLayers, light_layer, fogged};
 
 struct FogParams {
     // xy = centre, z = radius, w = density.
@@ -50,12 +30,8 @@ struct FogParams {
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> params: FogParams;
-// r = hard star, g = soft star, b = star ceiling times a, a = 1 where an occluder blocks the
-// star at some height (see `star_light` in `light_field.wesl`).
-@group(constants::MATERIAL_BIND_GROUP) @binding(1) var star_light: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var light_sampler: sampler;
-// rgb = the light sources' light, in their colours; a = the star ceiling's penumbra (half its
-// width) times `star_light.a`.
+// rgb = the light sources' light, in their colours (see `light_field.wesl`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var source_light: texture_2d_array<f32>;
 // r = 1 where the view's ship sees, 0 in sight shadow.
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var sight: texture_2d_array<f32>;
@@ -87,9 +63,6 @@ const SOURCE_KNEE: f32 = 8.0;
 /// The light sources' light in the fog is this much more saturated, so a coloured light
 /// still tints the fog clearly through the grey it scatters and the tonemapping.
 const SOURCE_SATURATION: f32 = 1.4;
-/// The star ceiling's edge across the cloud is at least this soft (m); the star's penumbra
-/// widens it further from the caster. (Like `STAR_CEILING_SOFTNESS` on rock surfaces.)
-const STAR_CEILING_SOFTNESS: f32 = 0.15;
 /// How fast (m/s) the noise drifts. The billows are stretched along it into streaks.
 const DRIFT: vec3<f32> = vec3(0.35, 0.12, 0.0);
 /// How much shorter the billows are across the wind than along it.
@@ -115,17 +88,6 @@ const NOISE_CELLS: f32 = 8.0;
 /// a billow in the way makes it: the side of a billow away from the star is darker.
 const SELF_SHADOW_REACH: f32 = 1.6;
 const SELF_SHADOW: f32 = 5.0;
-
-/// Sight shadows (fog of war) keep this share of a colour's brightness and of its
-/// saturation. (The same in `lit_material.wesl`.)
-const FOG_BRIGHTNESS: f32 = 0.35;
-const FOG_SATURATION: f32 = 0.2;
-
-/// How `color` looks in sight shadow: darker and nearly grey.
-fn fogged(color: vec3<f32>) -> vec3<f32> {
-    let grey = vec3(dot(color, vec3(0.2126, 0.7152, 0.0722)));
-    return mix(grey, color, FOG_SATURATION) * FOG_BRIGHTNESS;
-}
 
 /// `KNEE` in `saturate_density` (`kyper_sim::fog`).
 const DENSITY_KNEE: f32 = 0.5;
@@ -232,6 +194,18 @@ fn source_light_in_fog(color: vec3<f32>) -> vec3<f32> {
     return max(mix(grey, eased, SOURCE_SATURATION), vec3(0.0));
 }
 
+/// The share of the star's light that reaches `point` past the solid bodies: Bevy's star
+/// shadow map, so a rock's shadow cuts through the cloud at the right height. 1 without a
+/// star (or without its shadow map).
+fn star_reaches(point: vec3<f32>, frag_coord: vec2<f32>) -> f32 {
+    if lights.n_directional_lights == 0u
+        || (lights.directional_lights[0].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) == 0u {
+        return 1.0;
+    }
+    let view_z = (view.view_from_world * vec4(point, 1.0)).z;
+    return fetch_directional_shadow(0u, vec4(point, 1.0), params.star_direction, view_z, frag_coord);
+}
+
 /// Interleaved gradient noise: a per-pixel offset for the march, so its steps don't show
 /// as bands.
 fn pixel_jitter(frag_coord: vec2<f32>) -> f32 {
@@ -278,15 +252,8 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
             continue;
         }
         let uv = point.xy / params.field_size;
-        let star_here = textureSampleLevel(star_light, light_sampler, uv, layer, 0.0);
         let sources_here = textureSampleLevel(source_light, light_sampler, uv, layer, 0.0);
-        // The star reaches above the ceiling, softened by its penumbra (as rock surfaces
-        // read it), so a rock's shadow cuts through the cloud at the right height.
-        let blocked = star_here.a;
-        let ceiling = star_here.b / max(blocked, 1e-4);
-        let softness = STAR_CEILING_SOFTNESS + sources_here.a / max(blocked, 1e-4);
-        let below_ceiling = 1.0 - smoothstep(ceiling - softness, ceiling + softness, point.z);
-        let star_reaches = 1.0 - blocked * below_ceiling;
+        let star_reaches = star_reaches(point, mesh.position.xy);
         // The fog between here and the star, its own and other clouds': the light pass
         // says how much of the star's light gets through to the plane here, and a sample
         // higher up has less of the layer left to cross, so the top and the star's side

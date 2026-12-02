@@ -1,13 +1,16 @@
-//! 2D ray-traced lighting (PLAN §7.4): the renderer traces the sim's own light model
-//! (`kyper_sim::light`) instead of using Bevy's 3D lights and shadow maps.
+//! Lighting (PLAN §7.4). The star is Bevy's sun with a soft shadow map (`star`), and
+//! everything drawn in the world uses one material, `SceneMaterial`, which adds the game's
+//! rules to Bevy's `StandardMaterial`. The lamps, the sight shadows and the star in the plane
+//! for particles still come from a 2D ray-traced light field, until Bevy's lights replace it:
 //!
 //! Each frame, on the GPU (`pipeline`):
 //! 1. Occluder hulls are drawn into an occluder map: which occluder covers each texel, and its
 //!    half-height `h/2`.
 //! 2. A distance field to the hull edges is built with the jump-flood algorithm.
 //! 3. Each texel marches towards the star, stepping by the distance field. The ray rises
-//!    at `tan(elevation)`, and the texel is in shadow where an occluder is above the ray: the
-//!    sim's shadow test. A few deeper start heights give soft, volume-like trails.
+//!    at `tan(elevation)`, and the texel is in shadow where an occluder is above the ray. A
+//!    few deeper start heights give soft, volume-like trails. Only particles and the glow
+//!    materials read it; surfaces and fog clouds read the star's shadow map.
 //! 4. Light sources (ship lights, sentry searchlights, and the client's own `LightPool`s:
 //!    blast flashes, engines, projectiles) are marched in the plane, each a pool plus a cone
 //!    in its own colour; any occluder blocks them.
@@ -59,10 +62,14 @@ mod materials;
 mod noise_texture;
 mod pipeline;
 mod rock_texture;
+mod scene_material;
+mod star;
 
 pub use fog_material::{FOG_BOTTOM, FOG_TOP, FogMaterial, FogNoise};
-pub use materials::{GlowMaterial, LitMaterial, StarShadow};
+pub use materials::GlowMaterial;
 pub use rock_texture::RockTexture;
+pub use scene_material::{SceneMaterial, SightFog, rock_scene_material, scene_material};
+pub use star::StarLooks;
 
 /// Texels along each side of the field.
 pub const FIELD_TEXELS: u32 = 1280;
@@ -87,7 +94,12 @@ pub fn plugin(app: &mut App) {
         .init_resource::<RockTexture>()
         .add_observer(asteroid_occluder)
         .add_observer(derelict_occluder)
-        .add_plugins((materials::plugin, fog_material::plugin))
+        .add_plugins((
+            materials::plugin,
+            scene_material::plugin,
+            fog_material::plugin,
+            star::plugin,
+        ))
         .add_systems(
             PostUpdate,
             update_light_field_frame.after(TransformSystems::Propagate),
@@ -161,14 +173,13 @@ pub struct LightFieldTextures {
     occluder_map: Handle<Image>,
     /// Jump-flood ping-pong: nearest hull-edge texel for each texel. Field-local.
     edge_seeds: [Handle<Image>; 2],
-    /// The star's light reaching each texel, addressed toroidally by world position, one
-    /// layer per field: r = hard (the sim's test), g = soft (averaged over the dust depths),
-    /// b = star ceiling (the lowest height the star reaches there) times a, a = 1 where an
-    /// occluder blocks the star at some height, else 0 (see `star_light` in `light_field.wesl`).
+    /// The star's light reaching each texel in the plane, addressed toroidally by world
+    /// position, one layer per field: r = hard (the sim's test, on the prisms), g = soft
+    /// (averaged over the dust depths). Only for what can't read Bevy's star shadow map yet:
+    /// particles and the glow materials (see `star_light` in `light_field.wesl`).
     pub star_light: Handle<Image>,
     /// The light sources' light reaching each texel, in colour (rgb), addressed like
-    /// `star_light`; a = the star ceiling's penumbra (half its width, m) times
-    /// `star_light`'s a, which has no channel left there.
+    /// `star_light`.
     pub source_light: Handle<Image>,
     /// Whether the view's ship sees each texel, addressed like `star_light`: r = 1 in sight,
     /// 0 in sight shadow. 1 everywhere without a ship to see from. (Rgba8 because that is

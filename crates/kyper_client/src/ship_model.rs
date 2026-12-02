@@ -12,7 +12,7 @@ use bevy::{
 use kyper_sim::fitting::{Bow, Core, Engine, Module};
 use kyper_sim::prelude::*;
 
-use crate::lighting::{LightFieldTextures, LitMaterial, StarShadow};
+use crate::lighting::{LightFieldTextures, SceneMaterial, SightFog, scene_material};
 use crate::models::{CargoFill, ModuleModelMeshes, load_module_model};
 use crate::render::CRYSTAL_COLOR;
 use crate::thruster::Thruster;
@@ -24,7 +24,7 @@ pub fn plugin(app: &mut App) {
 /// Materials every ship model shares: lit by the match's lighting, or (the base station's
 /// preview) by Bevy's.
 #[derive(Resource)]
-pub struct ShipModelAssets<M: Material = LitMaterial> {
+pub struct ShipModelAssets<M: Material = SceneMaterial> {
     paint: Handle<M>,
     engine_glow: Handle<M>,
     cargo_fill: Handle<M>,
@@ -82,14 +82,14 @@ impl FromWorld for ShipModelAssets {
     fn from_world(world: &mut World) -> Self {
         let textures = world.resource::<LightFieldTextures>().clone();
         let ram_bow = ModuleModel::load(RAM_BOW_FILE, &mut world.resource_mut::<Assets<Mesh>>());
-        let mut materials = world.resource_mut::<Assets<LitMaterial>>();
-        let mut lit = |color: Color, emissive: LinearRgba| {
-            materials.add(LitMaterial::new(
-                &textures,
-                color,
+        let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
+        let mut lit = |base_color: Color, emissive: LinearRgba| {
+            let base = StandardMaterial {
+                base_color,
                 emissive,
-                StarShadow::Plane,
-            ))
+                ..default()
+            };
+            materials.add(scene_material(&textures, base, SightFog::Fogged))
         };
         Self {
             paint: lit(Color::srgb(0.62, 0.64, 0.68), LinearRgba::BLACK),

@@ -1,8 +1,8 @@
 //! The rock surface's detail, finer than the rock meshes (`asteroid_mesh`): a solid texture
 //! in the rock's source space, so it sticks to a spinning rock, runs on across the faces a
-//! chip cuts, and continues from one fragment to the next. Lit materials with
-//! `LitSurface::Rock` read it for detail normals, darker pits and
-//! cracks, and a slight colour variation (`lit_material.wesl`). Detail normals throw no
+//! chip cuts, and continues from one fragment to the next. Scene materials with
+//! `SceneSurface::Rock` read it for detail normals, darker pits and cracks, and a slight
+//! colour variation (`scene_material.wesl`). Detail normals throw no
 //! shadows, so at the low star they add grain without the dark blotches bumps in the mesh
 //! would.
 
@@ -13,7 +13,7 @@ use super::noise_texture::{random_sequence, tiling_image, tiling_value_noise};
 /// Texels along each side of the texture.
 const ROCK_TEXELS: usize = 64;
 /// Lattice cells along each side for the cracks (cells of about 1.6 m at the period the
-/// shader reads it, `ROCK_PERIOD` in `lit_material.wesl`).
+/// shader reads it, `ROCK_PERIOD` in `scene_material.wesl`).
 const CRACK_CELLS: usize = 5;
 /// Width of a crack (in cells) and how deep it cuts into the grain.
 const CRACK_WIDTH: f32 = 0.04;

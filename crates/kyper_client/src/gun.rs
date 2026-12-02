@@ -30,7 +30,7 @@ use kyper_sim::prelude::*;
 use crate::GameState;
 use crate::hit::{HitAssets, spawn_muzzle_smoke};
 use crate::laser::LASER_AXIS_Z;
-use crate::lighting::{LightPool, LitMaterial};
+use crate::lighting::{LightFieldTextures, LightPool, SceneMaterial, SightFog, scene_material};
 use crate::render::{SentryHead, TurretModel};
 use crate::shot::ShotFired;
 
@@ -124,7 +124,7 @@ pub fn plugin(app: &mut App) {
 /// A ship's barrel: its own copy of the turret paint, whose glow follows the gun.
 #[derive(Component, Clone)]
 pub struct Barrel {
-    pub paint: Handle<LitMaterial>,
+    pub paint: Handle<SceneMaterial>,
     /// The paint's colour and glow when cold.
     pub cold_color: LinearRgba,
     pub cold_emissive: LinearRgba,
@@ -138,23 +138,25 @@ struct BarrelHeatLight;
 #[derive(Resource)]
 struct FlashAssets {
     star: Handle<Mesh>,
-    bolt: Handle<StandardMaterial>,
-    charged: Handle<StandardMaterial>,
-    shell: Handle<StandardMaterial>,
+    bolt: Handle<SceneMaterial>,
+    charged: Handle<SceneMaterial>,
+    shell: Handle<SceneMaterial>,
 }
 
 impl FromWorld for FlashAssets {
     fn from_world(world: &mut World) -> Self {
         let star = world.resource_mut::<Assets<Mesh>>().add(flash_star());
-        let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
+        let textures = world.resource::<LightFieldTextures>().clone();
+        let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
         // Two-sided: flipped flashes are mirrored.
         let mut glowing = |color: LinearRgba| {
-            materials.add(StandardMaterial {
+            let base = StandardMaterial {
                 base_color: color.into(),
                 unlit: true,
                 cull_mode: None,
                 ..default()
-            })
+            };
+            materials.add(scene_material(&textures, base, SightFog::Fogged))
         };
         Self {
             star,
@@ -364,7 +366,7 @@ fn heat_barrels(
     ships: Query<(&Weapons, &ShipInput, Has<ShipInactive>)>,
     barrels: Query<(Entity, &Barrel, &TurretModel, &ChildOf, Option<&Children>)>,
     mut heat_lights: Query<&mut LightPool, With<BarrelHeatLight>>,
-    mut materials: ResMut<Assets<LitMaterial>>,
+    mut materials: ResMut<Assets<SceneMaterial>>,
     mut commands: Commands,
 ) {
     for (turret, barrel, TurretModel(shown), child_of, children) in &barrels {
@@ -400,13 +402,12 @@ fn heat_barrels(
             .cold_color
             .mix(&HOT_METAL_COLOR, (heat / FIRING_GLOW_MAX).min(1.0));
         // Only touch the material when the glow changes, so it isn't re-uploaded every frame.
-        if materials
-            .get(&barrel.paint)
-            .is_some_and(|paint| paint.emissive() != emissive || paint.base_color() != color)
-            && let Some(mut paint) = materials.get_mut(&barrel.paint)
+        if materials.get(&barrel.paint).is_some_and(|paint| {
+            paint.base.emissive != emissive || paint.base.base_color.to_linear() != color
+        }) && let Some(mut paint) = materials.get_mut(&barrel.paint)
         {
-            paint.set_emissive(emissive);
-            paint.set_base_color(color);
+            paint.base.emissive = emissive;
+            paint.base.base_color = color.into();
         }
 
         // Only red-hot metal casts light: the overheated part of the curve.

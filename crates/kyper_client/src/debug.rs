@@ -91,6 +91,7 @@ use crate::base_station::ServerProfile;
 use crate::camera::{FollowCamera, PlayerView};
 use crate::glimpse::GlimpseLooks;
 use crate::input::{ControlledShip, HeldButton, HeldInput, PlayerController};
+use crate::lighting::StarLooks;
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster};
 use crate::{GameState, LocalShips, net};
 
@@ -125,8 +126,12 @@ pub fn plugin(app: &mut App) {
             .run_if(input_toggle_active(false, KeyCode::F2)),
         ResourceInspectorPlugin::<ConcealmentConfig>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),
-        ResourceInspectorPlugin::<GlimpseLooks>::default()
-            .run_if(input_toggle_active(false, KeyCode::F2)),
+        (
+            ResourceInspectorPlugin::<StarLooks>::default()
+                .run_if(input_toggle_active(false, KeyCode::F2)),
+            ResourceInspectorPlugin::<GlimpseLooks>::default()
+                .run_if(input_toggle_active(false, KeyCode::F2)),
+        ),
         ResourceInspectorPlugin::<ItemConfig>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),
         PhysicsDebugPlugin,

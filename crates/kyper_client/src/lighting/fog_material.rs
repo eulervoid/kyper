@@ -93,9 +93,7 @@ fn bake_fog_noise() -> Image {
 pub struct FogMaterial {
     #[uniform(0)]
     params: FogParams,
-    #[texture(1, dimension = "2d_array")]
     #[sampler(2)]
-    star_light: Handle<Image>,
     #[texture(3, dimension = "2d_array")]
     source_light: Handle<Image>,
     #[texture(4, dimension = "2d_array")]
@@ -171,7 +169,6 @@ impl FogMaterial {
                 top: FOG_TOP,
                 light_layers: LightLayers::default(),
             },
-            star_light: textures.star_light.clone(),
             source_light: textures.source_light.clone(),
             sight: textures.sight.clone(),
             noise: noise.0.clone(),

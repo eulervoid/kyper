@@ -347,16 +347,45 @@ Visibility is **gameplay logic computed in the simulation**, not just a renderin
 - A point is in shadow if the ray towards the star hits an occluder within that occluder's shadow length. The renderer traces the same rays (§7.4), so what you see is what the game computes.
 - The shadow ends at that length with a hard tip: a ship just inside it is hidden, one just past it is seen. Only the drawing fades it (§7.4); the fade is centred on that tip, and ships and the HUD keep the hard test.
 - Ship lights: a 6 m pool plus a 28 m headlight cone on the turret, which follows the aim. Toggle with L or North; they start on. They light anything they reach unblocked, including your own ship, so lights let you see into shadows but make you visible. They are rendered by the same 2D lighting pass (§7.4).
-- A point is **lit** if any light reaches it without being blocked.
+- How **lit** a point is: 1 in starlight, otherwise the brightness of the lights that reach it without being blocked (§7.3).
 
 ### 7.3 Visibility rule
-Ship B is visible to observer A if any of these holds (observers are ships and hazards that hunt ships, like seekers, sentries and grapplers; lights are ship lights and sentry searchlights):
-1. B is **lit** by any light **and** A has **line of sight** to B (fog of war: occluders block vision) **and** B is within A's **sight range**, or
-2. B is within A's small **close-range sensor radius**.
+Being hidden is a continuous value, not lit-or-not. Each observable has a **concealment** from 0 (in plain view) to 1 (invisible) against each observer, and an observer sees it when its **optics**, at that distance, beat the concealment. Observers are ships and the hazards that hunt ships (seekers, sentries, grapplers); lights are ship lights and sentry searchlights.
 
-**Sight ranges** (`SightRange`, set from each observer kind's config when it is added): ships see 100 m (`LightConfig::ship_sight_range`), safely beyond the corner of a view at the follow camera's zoom (about 60 m on a 16:9 screen, 74 m on 21:9, 47 m on a split-screen half; a 32:9 screen's corner, about 107 m, is just past it). Players see nothing farther away anyway, and the AI (§8) and the HUD's `HIDDEN` / `SEEN` follow the same range. Hazards see only as far as they use their sight (§6.6): seekers and grapplers 45 m, sentries 32 m. Beyond its range an observer can't see a ship, so a ship it hunted becomes a lost contact there, and it hears that ship's noises (§7.5) like those of a hidden one. The range also keeps `update_sight` cheap: distance comes before any ray, and whether a target is lit is worked out only once some observer has it in range, once per tick.
+Ship B is visible to observer A if either holds:
+1. A has **line of sight** to B (occluders block it fully) **and** B is within A's **reach** for B's concealment against A: `distance ≤ optics range × (1 − concealment)`, or
+2. B is within A's small **close-range sensor radius** (8 m), which sees everything, through rocks too.
 
-Actions that reveal you (temporarily or while active): firing, strong thrust, using the tractor beam, and your own lights. Holding the beacon exposes the ship while it charges, and so do using an item and salvaging. Firing, thrust above 80%, the beam and a breaking shield (its flash gives you away) each expose the ship for 1 s. Sensor radius: 8 m. Ships, canisters, mines, seekers, sentries, grapplers, scavengers, nests and explosions follow the rule (an explosion is lit by its own flash and a working sentry by its searchlight's glow, so line of sight is enough); asteroids, derelicts (§6.7), crystals, transports and fog clouds (§7.4) are always visible.
+**Concealment** (`kyper_sim::concealment`) multiplies how much of B is left to see after darkness and after fog, so each factor reads on its own and they stack:
+- **Darkness.** How lit B is (`light`, 0..1): 1 in starlight (the hard star test, §7.2), otherwise the light sources' brightness at B, added up and capped at 1. Darkness hides `ConcealmentConfig::darkness` (0.85) of an unlit ship: `darkness × (1 − light)`.
+- **Fog.** The fog's optical depth: the density around B (`FogCloud::density_at`) × `fog_around` (2.0), plus the density integrated along the line from A to B (`FogCloud::density_along`, exact for the blobs' shape) × `fog_between` (0.15 per m). What gets through is `exp(−depth)`. Fog around the ship hides it from every side; fog in between hides it from those looking through the cloud, and also blinds an observer inside one.
+- `concealment = 1 − (1 − darkness × (1 − light)) × exp(−depth)`.
+- **Exposure.** Actions that reveal a ship (firing, thrust above 80 %, the tractor beam, a breaking shield, each for 1 s; charging the beacon, using an item, salvaging and a radar ping while they last) take `exposure_reveal` (75 %) off its concealment, so a fired gun shows even in fog. The ship's own lights reveal it through `light`: their pool lights it fully.
+
+**Light sources** are graded the way they are drawn (§7.4): `LightSource::brightness_at` is the light pass's pool and cone shape (a point light's pool and a cone with soft sides, both fading out a little past their nominal range), and `light` is that brightness over `LightSource::FULL_BRIGHTNESS`, capped at 1. So a ship's own pool lights it fully, a headlight lights a ship fully out to its 28 m and fades to nothing by about 50 m, and what looks lit is as lit in the sim. Rocks block a light fully. The star stays hard: in or out of its shadow.
+
+**Optics** (`Optics { range }`, set from each observer kind's config when it is added, replacing `SightRange`): the distance at which the observer sees a ship in plain view. Ships 100 m (`LightConfig::ship_sight_range`), safely beyond the corner of a view at the follow camera's zoom (about 60 m on a 16:9 screen, 74 m on 21:9, 47 m on a split-screen half; a 32:9 screen's corner, about 107 m, is just past it). Hazards see only as far as they use their sight (§6.6): seekers and grapplers 45 m, sentries 32 m. Later sensor modules (§11.4) change a ship's optics. The reach falls linearly with concealment. With the defaults (and the 8 m sensor):
+
+| B is | concealment | ship sees it at | seeker / sentry |
+|---|---|---|---|
+| in starlight, in the open | 0 | 100 m | 45 / 32 m |
+| in star shadow | 0.85 | 15 m | sensor only |
+| in a cloud's core, in starlight | ~0.9 | ~10 m | sensor only |
+| in shadow and fog | ~0.98 | sensor only | sensor only |
+| firing in a cloud's core | ~0.22 | ~75 m | ~35 / 25 m |
+| in shadow, in another ship's headlight (≤ 28 m) | 0 | 100 m | 45 / 32 m |
+
+**Hysteresis.** An observer that saw B last tick keeps it while B is within its reach × 1.1 (`ConcealmentConfig::hysteresis`), so a ship on the threshold doesn't flicker in and out of view. Sight is rolled back with the predicted world (`local_rollback`), so last tick's view is the same on every side.
+
+**Determinism.** Concealment is a function of the replicated state (positions, `Exposure`, light sources derived every tick, fog clouds) and the tick, with no randomness, so clients predict `Sight` as before.
+
+**Cost.** Distance comes before anything else: a target beyond an observer's optics range (× 1.1 if it was seen) takes nothing more. What hides a target wherever it is seen from (its light, the fog around it, its exposure: `Cover`) is worked out the first time some observer has it in range, once per tick; the fog in between is a few closed-form terms per blob; the line-of-sight ray comes last, only if the target is within reach.
+
+**The HUD's `SIGNAL`** (§7.4) shows how hidden the player's ship is as a meter: the bar is its concealment against the nearest observer the client knows of, and a mark on it what that observer's optics beat at its distance (`1 − distance / range`); below the mark, it sees you. Without a known observer nearby, the bar is the concealment without fog in between. `HIDDEN` / `SEEN` stays beside it, from the sim's sights.
+
+Ships, canisters, mines, seekers, sentries, grapplers, scavengers, nests and explosions follow the rule (an explosion is exposed by its own flash and a working sentry lit by its searchlight's glow, so line of sight is enough within their reach); asteroids, derelicts (§6.7), crystals, transports and fog clouds (§7.4) are always visible. Beyond its reach an observer can't see a ship, so a ship it hunted becomes a lost contact there, and it hears that ship's noises (§7.5) like those of a hidden one.
+
+Rejected: concealment as a sum of factors (fog and darkness would saturate each other and a third factor would have nothing left to add); a random detection roll (clients couldn't predict it, and a ship would blink in and out); grading the star's shadow by depth (its drawn tip fades, but the hard test is what ships are drawn with, and one clear edge reads better than a gradient no one can see on a ship).
 
 **Contacts.** An observer remembers the ships it knows of but doesn't see, so breaking line of sight is a move others can read, and bluff (duck behind a rock, then go the other way). When a ship drops out of view, its observer records where it was, how it was moving and the tick (`Sight::contacts`, a `Contact` each): a *lost contact*. A radar ping (§7.6) adds contacts the same way. An observer holds at most one contact per ship, the newest. The contact is forgotten when the ship is seen again, is destroyed or extracted, or after 4 s (`LightConfig::contact_memory_ticks`). Every observer (ships, seekers, sentries, grapplers) keeps its own memory, and nothing is merged between local players. AI ships, seekers, grapplers and sentries search where they lost a ship (§8, §9.1): a little ahead of where it was lost, along its last velocity (`Contact::search_point`, 0.5 s ahead, `LightConfig::contact_lead_secs`). The HUD draws each contact as a blip that flashes and fades like a radar screen's phosphor.
 - Like the rest of `Sight`, each side derives it every tick and nothing is replicated. Because it builds up over ticks, clients roll it back with the predicted world (`local_rollback`). A client's memory comes only from entities it already has, and the server's memories (a seeker's, a rival's) are never sent, so it leaks nothing.

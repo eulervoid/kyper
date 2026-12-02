@@ -39,7 +39,7 @@ use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
 use crate::ship_stats::ModuleConfig;
 use crate::transport::{Transport, TransportConfig, TransportState};
-use crate::weapon::{WeaponConfigs, WeaponKind, Weapons};
+use crate::weapon::{HitSurface, WeaponConfigs, WeaponKind, Weapons};
 use crate::{SimSet, SimTick, TICK_HZ, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -430,8 +430,11 @@ pub(crate) fn choose_goals(
             });
         // A rival's transport with a load, which we can shoot down before it leaves the arena:
         // get there, then break its shield and hull at our weapon's sustained rate.
-        let damage_rate = weapon_configs.sustained_damage_rate(weapons.active().kind())
-            * config.raid_hit_fraction;
+        let weapon = weapons.active().kind();
+        let damage_rate = |surface| {
+            (weapon_configs.sustained_damage_rate(weapon, surface) * config.raid_hit_fraction)
+                .max(1e-3)
+        };
         let raid = nearest(
             &mut transports
                 .iter()
@@ -447,7 +450,8 @@ pub(crate) fn choose_goals(
                     let approach = (transport_position.0.distance(here) - config.raid_standoff)
                         .max(0.0)
                         / config.cruise_speed;
-                    let shooting = (shield.charge.max(0.0) + health.current) / damage_rate;
+                    let shooting = shield.charge.max(0.0) / damage_rate(HitSurface::Shield)
+                        + health.current / damage_rate(HitSurface::Hull);
                     transport.caller != ship
                         && transport.load() > 0
                         && approach + shooting <= time_left
@@ -608,15 +612,17 @@ fn fly_to_goals(
         let here = position.0;
         let barrel = turret.direction();
         let weapon = weapons.active().kind();
-        // The slow shell is led by its own speed.
-        let muzzle_speed = weapon_configs.muzzle_speed(weapon);
+        // Each shot is led by its own flight time (the slow shell most, the beam not at all).
+        let flight_time = |distance| weapon_configs.flight_time(weapon, distance);
+        let range = weapon_configs.range(weapon);
         // Where a shot may land, at the least, so its blast spares us.
         let min_fire_distance = match weapon {
             WeaponKind::GrenadeLauncher => {
                 weapon_configs.grenade_launcher.blast.radius + config.blast_margin
             }
-            WeaponKind::Cannon | WeaponKind::ChargeCannon => 0.0,
+            WeaponKind::MiningLaser | WeaponKind::Cannon | WeaponKind::ChargeCannon => 0.0,
         };
+        let in_range = |distance: f32| distance > min_fire_distance && distance < range;
         let mut next = ShipInput::default();
         // World-space thrust: AI pilots fly twin-stick (`Steering::Absolute`).
         let mut thrust = Vec2::ZERO;
@@ -629,9 +635,9 @@ fn fly_to_goals(
                     let offset = target.0 - here;
                     let relative_velocity =
                         target_velocity.map_or(Vec2::ZERO, |v| v.0) - velocity.0;
-                    next.aim = offset + relative_velocity * (offset.length() / muzzle_speed);
+                    next.aim = offset + relative_velocity * flight_time(offset.length());
                     next.fire = barrel.angle_to(next.aim).abs() < config.fire_tolerance
-                        && next.aim.length() > min_fire_distance;
+                        && in_range(next.aim.length());
                     // Backing away buys time to shoot it before it gets close.
                     let away = here - offset.normalize_or(Vec2::X) * config.engage_range;
                     thrust = seek(here, velocity.0, away, config.cruise_speed, 0.0);
@@ -798,10 +804,10 @@ fn fly_to_goals(
                     let offset = target.0 - here;
                     let target_velocity = target_velocity.map_or(Vec2::ZERO, |v| v.0);
                     let relative_velocity = target_velocity - velocity.0;
-                    let intercept = offset + relative_velocity * (offset.length() / muzzle_speed);
+                    let intercept = offset + relative_velocity * flight_time(offset.length());
                     next.aim = Rot2::radians(pilot.aim_error) * intercept;
                     let on_target = barrel.angle_to(next.aim).abs() < config.fire_tolerance
-                        && intercept.length() > min_fire_distance
+                        && in_range(intercept.length())
                         && intercept.length() < config.raid_standoff * 2.0;
                     next.fire =
                         weapon_configs.sustained_trigger(weapons.active(), on_target, tick.0);
@@ -826,7 +832,7 @@ fn fly_to_goals(
                         next.aim = to_crystal;
                         next.fire = barrel.angle_to(to_crystal).abs() < config.fire_tolerance
                             && to_crystal.length() < config.mining_standoff * 2.0
-                            && to_crystal.length() > min_fire_distance;
+                            && in_range(to_crystal.length());
                     }
                 }
             }
@@ -838,8 +844,7 @@ fn fly_to_goals(
                     let offset = target.0 - here;
                     let relative_velocity =
                         target_velocity.map_or(Vec2::ZERO, |v| v.0) - velocity.0;
-                    let time = offset.length() / muzzle_speed;
-                    let intercept = offset + relative_velocity * time;
+                    let intercept = offset + relative_velocity * flight_time(offset.length());
                     next.aim = Rot2::radians(pilot.aim_error) * intercept;
                     let burst_cycle = (config.burst_ticks + config.burst_pause_ticks).max(1) as u64;
                     let in_burst = tick
@@ -848,9 +853,9 @@ fn fly_to_goals(
                         .is_some_and(|since| since % burst_cycle < config.burst_ticks as u64);
                     next.fire = in_burst
                         && barrel.angle_to(next.aim).abs() < config.fire_tolerance
-                        && intercept.length() > min_fire_distance;
-                    // Keep a medium distance: close in if far, back off if close.
-                    let preferred = config.engage_range * 0.6;
+                        && in_range(intercept.length());
+                    // Keep a medium distance, within reach: close in if far, back off if close.
+                    let preferred = (config.engage_range * 0.6).min(range * 0.75);
                     let station = target.0 - offset.normalize_or(Vec2::X) * preferred;
                     thrust = seek(here, velocity.0, station, config.cruise_speed, 6.0);
                 }

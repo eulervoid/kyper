@@ -67,7 +67,7 @@ pub mod prelude {
     pub use crate::light::{
         Contact, Exposure, LightConfig, LightSource, Observable, Occluder, Sight, SightRange,
     };
-    pub use crate::loadout::{Gear, Haul, Loadout};
+    pub use crate::loadout::{Gear, Haul, Loadout, STOCK_WEAPON};
     pub use crate::match_loop::{
         DeathRule, MAX_SHIPS, MatchResults, MatchSettings, MatchState, PLAYER_SPAWNS, RunningMatch,
         ShipFate, ShipResult, player_name,
@@ -91,8 +91,9 @@ pub mod prelude {
     };
     pub use crate::weapon::{
         Cannon, CannonConfig, Charge, ChargeCannon, ChargeCannonConfig, GrenadeLauncher,
-        GrenadeLauncherConfig, Heat, HitSurface, Payload, Projectile, ProjectileHit,
-        ProjectileKind, ShotEnded, Weapon, WeaponConfigs, WeaponKind, Weapons,
+        GrenadeLauncherConfig, Heat, HitSurface, MiningLaser, MiningLaserBeam, MiningLaserConfig,
+        Payload, Projectile, ProjectileHit, ProjectileKind, ShotEnded, Weapon, WeaponConfigs,
+        WeaponKind, Weapons,
     };
 }
 

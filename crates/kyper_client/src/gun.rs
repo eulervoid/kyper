@@ -4,8 +4,9 @@
 //!   while it is cool, dull dark red close to overheating, bright orange-red the moment it
 //!   overheats, cooling back through dark red over the lock (`Heat`). A faint red pool of
 //!   light at the barrel goes with it while it is hot. A charge cannon's rails glow violet
-//!   while it charges instead, and a grenade launcher's barrel is warm after each shot,
-//!   cooling as it loads the next. Each ship's barrel has its own material for this.
+//!   while it charges instead, a grenade launcher's barrel is warm after each shot,
+//!   cooling as it loads the next, and a mining laser's emitter glows red while its beam
+//!   is on (the beam itself is `crate::laser`). Each ship's barrel has its own material for this.
 //! - **Muzzle flash:** every shot flashes at the muzzle for a few frames: a star of light
 //!   pointing along the shot and a short pool of light, yellow for bolts, violet and bigger
 //!   with the charge for charged shots, a big fiery one blowing out smoke for shells. Each
@@ -28,6 +29,7 @@ use kyper_sim::prelude::*;
 
 use crate::GameState;
 use crate::hit::{HitAssets, spawn_muzzle_smoke};
+use crate::laser::LASER_AXIS_Z;
 use crate::lighting::{LightPool, LitMaterial};
 use crate::render::{SentryHead, TurretModel};
 use crate::shot::ShotFired;
@@ -73,6 +75,8 @@ const FIRING_GLOW_FROM: f32 = 0.35;
 /// What the paint darkens to as it heats, so the glow shows on it rather than washing
 /// out to white: soot-dark metal.
 const HOT_METAL_COLOR: LinearRgba = LinearRgba::rgb(0.04, 0.035, 0.03);
+/// The mining laser's emitter while its beam is on.
+const LASER_GLOW: LinearRgba = LinearRgba::rgb(2.2, 0.35, 0.2);
 /// The charge cannon's barrel at a full charge.
 const CHARGE_GLOW: LinearRgba = LinearRgba::rgb(1.6, 0.8, 3.0);
 /// The pool of light at a red-hot barrel, at its hottest.
@@ -92,6 +96,10 @@ struct BarrelLayout {
 
 fn barrel_layout(weapon: WeaponKind) -> BarrelLayout {
     match weapon {
+        WeaponKind::MiningLaser => BarrelLayout {
+            flash_z: LASER_AXIS_Z,
+            heat_light_at: Vec3::new(0.0, 1.1, LASER_AXIS_Z),
+        },
         WeaponKind::Cannon => BarrelLayout {
             flash_z: 0.25,
             heat_light_at: Vec3::new(0.0, 0.75, 0.25),
@@ -353,17 +361,21 @@ fn heat_glow(heat: f32) -> LinearRgba {
 fn heat_barrels(
     tick: Res<SimTick>,
     configs: WeaponConfigs,
-    ships: Query<&Weapons>,
+    ships: Query<(&Weapons, &ShipInput, Has<ShipInactive>)>,
     barrels: Query<(Entity, &Barrel, &TurretModel, &ChildOf, Option<&Children>)>,
     mut heat_lights: Query<&mut LightPool, With<BarrelHeatLight>>,
     mut materials: ResMut<Assets<LitMaterial>>,
     mut commands: Commands,
 ) {
     for (turret, barrel, TurretModel(shown), child_of, children) in &barrels {
-        let Ok(weapons) = ships.get(child_of.parent()) else {
+        let Ok((weapons, input, inactive)) = ships.get(child_of.parent()) else {
             continue;
         };
         let (glow, heat) = match *weapons.active() {
+            Weapon::MiningLaser(_) => {
+                let on = !inactive && weapons.fires_mining_laser(input);
+                (if on { LASER_GLOW } else { LinearRgba::NONE }, 0.0)
+            }
             Weapon::Cannon(Cannon { heat, .. }) => {
                 let heat = barrel_heat(heat, *tick, &configs.cannon);
                 (heat_glow(heat), heat)

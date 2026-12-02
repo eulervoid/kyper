@@ -556,7 +556,7 @@ fn stash_listing(stash: &Stash) -> String {
         .map(|kind| (ui::item_name(kind), stash.item_count(kind)));
     let weapons = WeaponKind::ALL
         .into_iter()
-        .filter(|&kind| kind != WeaponKind::Cannon)
+        .filter(|&kind| kind != STOCK_WEAPON)
         .map(|kind| (ui::weapon_name(kind), stash.weapon_count(kind)));
     let mut lines = vec![format!("{:<18}{:>5}", "CREDITS", stash.credits())];
     lines.extend(

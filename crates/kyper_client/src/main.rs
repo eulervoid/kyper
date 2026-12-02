@@ -18,6 +18,7 @@ mod gun;
 mod hit;
 mod hud;
 mod input;
+mod laser;
 mod lighting;
 mod lobby;
 mod match_menu;
@@ -98,6 +99,7 @@ fn main() {
             audio::plugin,
             hit::plugin,
             gun::plugin,
+            laser::plugin,
             canister::plugin,
             shot::plugin,
         ))

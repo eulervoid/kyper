@@ -69,14 +69,16 @@ impl Default for SalvageConfig {
             wreck_ticks: 192,
             satellite_ticks: 128,
             ship_ticks: 128,
-            // One hatch in five holds a charge cannon, one in ten a grenade launcher.
+            // Two hatches in five hold a weapon: one in five a cannon, the combat weapon
+            // ships don't start with.
             wreck_loot: LootTable {
-                shield_charge: 0.28,
-                repair_kit: 0.17,
-                crystals: 0.21,
-                charge_cannon: 0.20,
-                grenade_launcher: 0.10,
-                nothing: 0.04,
+                shield_charge: 0.24,
+                repair_kit: 0.14,
+                crystals: 0.18,
+                cannon: 0.20,
+                charge_cannon: 0.14,
+                grenade_launcher: 0.07,
+                nothing: 0.03,
                 min_crystals: 3,
                 max_crystals: 8,
             },
@@ -84,6 +86,7 @@ impl Default for SalvageConfig {
                 shield_charge: 0.5,
                 repair_kit: 0.5,
                 crystals: 0.0,
+                cannon: 0.0,
                 charge_cannon: 0.0,
                 grenade_launcher: 0.0,
                 nothing: 0.0,
@@ -110,6 +113,7 @@ pub struct LootTable {
     pub shield_charge: f32,
     pub repair_kit: f32,
     pub crystals: f32,
+    pub cannon: f32,
     pub charge_cannon: f32,
     pub grenade_launcher: f32,
     pub nothing: f32,
@@ -126,6 +130,7 @@ impl LootTable {
             (self.shield_charge, Loot::Item(ItemKind::ShieldCharge)),
             (self.repair_kit, Loot::Item(ItemKind::RepairKit)),
             (self.crystals, Loot::Crystals { units }),
+            (self.cannon, Loot::Weapon(WeaponKind::Cannon)),
             (self.charge_cannon, Loot::Weapon(WeaponKind::ChargeCannon)),
             (
                 self.grenade_launcher,

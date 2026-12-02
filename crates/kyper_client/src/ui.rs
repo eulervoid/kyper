@@ -445,6 +445,7 @@ pub fn item_name(kind: ItemKind) -> &'static str {
 /// What a weapon is called in menus.
 pub fn weapon_name(kind: WeaponKind) -> &'static str {
     match kind {
+        WeaponKind::MiningLaser => "MINING LASER",
         WeaponKind::Cannon => "CANNON",
         WeaponKind::ChargeCannon => "CHARGE CANNON",
         WeaponKind::GrenadeLauncher => "GRENADE LAUNCHER",

@@ -1,10 +1,14 @@
 //! Ship weapons and projectiles.
 //!
-//! A ship has weapon slots ([`Weapons`]); this ship has one, holding the standard
-//! [`Cannon`] unless it found something better. Weapons are found as pickups
-//! ([`crate::pickup::Pickup::Weapon`]): a ship whose slot holds the cannon picks one up and
-//! fits it in place of the cannon, and drops it again when it is destroyed.
+//! A ship has weapon slots ([`Weapons`]); this ship has one, holding the stock weapon
+//! ([`STOCK_WEAPON`], part of the free loadout) unless it found something better. Weapons
+//! are found as pickups ([`crate::pickup::Pickup::Weapon`]): a ship whose slot holds the
+//! stock weapon picks one up and fits it in place of it, and drops it again when it is
+//! destroyed.
 //!
+//! - The **mining laser** (the stock weapon) is a continuous beam while the trigger is held: it eats through
+//!   rocks and knocks crystals off them, but barely scratches a shield. It fires no
+//!   projectile: every tick its beam damages the first thing along it ([`MiningLaserBeam`]).
 //! - The **cannon** fires bolts as long as the trigger is held, but every shot heats it up:
 //!   a few shots in a row overheat it, and it is locked until it has cooled down.
 //! - The **charge cannon** charges while the trigger is held and fires one shot when it is
@@ -36,12 +40,56 @@ use crate::asteroid::Asteroid;
 use crate::explosion::{Blast, spawn_explosion};
 use crate::health::{Damage, Shield};
 use crate::input::ShipInput;
+use crate::loadout::STOCK_WEAPON;
 use crate::match_loop::MatchState;
+use crate::pickup::Pickup;
 use crate::ship::{Ship, ShipInactive, Turret};
 use crate::{SimRole, SimSet, SimTick};
 
 /// How long (ticks) a [`ProjectileHit`] stays around: long enough to replicate and be shown.
 pub const PROJECTILE_HIT_TICKS: u64 = 16;
+
+/// The mining laser: a continuous beam, strong on rocks and weak on shields.
+#[derive(Resource, Reflect, Debug, Clone)]
+#[reflect(Resource)]
+pub struct MiningLaserConfig {
+    /// How far (m) the beam reaches from the muzzle.
+    pub range: f32,
+    /// Damage per second to an asteroid.
+    pub rock_damage_per_second: f32,
+    /// Damage per second to a shield with charge left.
+    pub shield_damage_per_second: f32,
+    /// Damage per second to everything else: bare hulls, derelicts, hazards, canisters.
+    pub hull_damage_per_second: f32,
+    /// Distance from the ship centre where the beam starts: the emitter's lens.
+    pub muzzle_offset: f32,
+}
+
+impl Default for MiningLaserConfig {
+    fn default() -> Self {
+        Self {
+            range: 24.0,
+            // A 3 m rock (about 42 health) breaks in about a second.
+            rock_damage_per_second: 40.0,
+            // A full shield (100) takes 25 s.
+            shield_damage_per_second: 4.0,
+            // A bare hull (25) goes in about 1.25 s.
+            hull_damage_per_second: 20.0,
+            // The emitter's lens sits 1.6 m out (`tools/cad/kyper_cad/player.py`).
+            muzzle_offset: 1.7,
+        }
+    }
+}
+
+impl MiningLaserConfig {
+    pub fn damage_per_second(&self, surface: HitSurface) -> f32 {
+        match surface {
+            HitSurface::Rock => self.rock_damage_per_second,
+            HitSurface::Shield => self.shield_damage_per_second,
+            HitSurface::Hull => self.hull_damage_per_second,
+        }
+    }
+}
 
 /// The cannon's bolts, which sentries fire too.
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -194,35 +242,60 @@ impl Default for GrenadeLauncherConfig {
 /// Every weapon's config, for what depends on the weapon kind.
 #[derive(SystemParam)]
 pub struct WeaponConfigs<'w> {
+    pub mining_laser: Res<'w, MiningLaserConfig>,
     pub cannon: Res<'w, CannonConfig>,
     pub charge_cannon: Res<'w, ChargeCannonConfig>,
     pub grenade_launcher: Res<'w, GrenadeLauncherConfig>,
 }
 
 impl WeaponConfigs<'_> {
-    /// How fast a `kind`'s shots leave the barrel, relative to the ship (m/s): what to lead by.
-    pub fn muzzle_speed(&self, kind: WeaponKind) -> f32 {
-        match kind {
+    /// How long (s) a `kind`'s shot takes to fly `distance` (m), relative to the ship: what
+    /// to lead by. The mining laser's beam is there at once.
+    pub fn flight_time(&self, kind: WeaponKind, distance: f32) -> f32 {
+        let muzzle_speed = match kind {
+            WeaponKind::MiningLaser => return 0.0,
             WeaponKind::Cannon => self.cannon.muzzle_speed,
             WeaponKind::ChargeCannon => self.charge_cannon.muzzle_speed,
             WeaponKind::GrenadeLauncher => self.grenade_launcher.muzzle_speed,
+        };
+        distance / muzzle_speed
+    }
+
+    /// How far (m) a `kind` reaches from the muzzle, relative to the ship.
+    pub fn range(&self, kind: WeaponKind) -> f32 {
+        let reach = |muzzle_speed: f32, lifetime_ticks: u32| {
+            muzzle_speed * lifetime_ticks as f32 / crate::TICK_HZ as f32
+        };
+        match kind {
+            WeaponKind::MiningLaser => self.mining_laser.range,
+            WeaponKind::Cannon => reach(self.cannon.muzzle_speed, self.cannon.lifetime_ticks),
+            WeaponKind::ChargeCannon => reach(
+                self.charge_cannon.muzzle_speed,
+                self.charge_cannon.lifetime_ticks,
+            ),
+            WeaponKind::GrenadeLauncher => reach(
+                self.grenade_launcher.muzzle_speed,
+                self.grenade_launcher.lifetime_ticks,
+            ),
         }
     }
 
     /// Distance from the ship centre where a `kind`'s shots spawn, at the end of its barrel.
     pub fn muzzle_offset(&self, kind: WeaponKind) -> f32 {
         match kind {
+            WeaponKind::MiningLaser => self.mining_laser.muzzle_offset,
             WeaponKind::Cannon => self.cannon.muzzle_offset,
             WeaponKind::ChargeCannon => self.charge_cannon.muzzle_offset,
             WeaponKind::GrenadeLauncher => self.grenade_launcher.muzzle_offset,
         }
     }
 
-    /// Damage per second a `kind` keeps up for as long as its trigger follows
+    /// Damage per second a `kind` keeps up on a `surface` for as long as its trigger follows
     /// [`WeaponConfigs::sustained_trigger`] and every shot lands.
-    pub fn sustained_damage_rate(&self, kind: WeaponKind) -> f32 {
+    pub fn sustained_damage_rate(&self, kind: WeaponKind, surface: HitSurface) -> f32 {
         let per_second = |ticks: u32| crate::TICK_HZ as f32 / ticks.max(1) as f32;
         match kind {
+            WeaponKind::MiningLaser => self.mining_laser.damage_per_second(surface),
             // As fast as it cools, or as the cooldown allows if that is slower.
             WeaponKind::Cannon => {
                 let cannon = &self.cannon;
@@ -247,6 +320,7 @@ impl WeaponConfigs<'_> {
     /// charged.
     pub fn sustained_trigger(&self, weapon: &Weapon, on_target: bool, tick: u64) -> bool {
         match weapon {
+            Weapon::MiningLaser(_) => on_target,
             Weapon::Cannon(cannon) => match cannon.heat {
                 Heat::Firing(level) => on_target && level + self.cannon.heat_per_shot < 1.0,
                 Heat::Overheated { .. } => false,
@@ -268,14 +342,15 @@ impl WeaponConfigs<'_> {
     Reflect, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 pub enum WeaponKind {
-    /// The standard cannon every ship starts with.
+    MiningLaser,
     Cannon,
     ChargeCannon,
     GrenadeLauncher,
 }
 
 impl WeaponKind {
-    pub const ALL: [WeaponKind; 3] = [
+    pub const ALL: [WeaponKind; 4] = [
+        WeaponKind::MiningLaser,
         WeaponKind::Cannon,
         WeaponKind::ChargeCannon,
         WeaponKind::GrenadeLauncher,
@@ -285,6 +360,7 @@ impl WeaponKind {
 /// A weapon in a slot, with its state.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Weapon {
+    MiningLaser(MiningLaser),
     Cannon(Cannon),
     ChargeCannon(ChargeCannon),
     GrenadeLauncher(GrenadeLauncher),
@@ -293,6 +369,7 @@ pub enum Weapon {
 impl Weapon {
     pub fn new(kind: WeaponKind) -> Self {
         match kind {
+            WeaponKind::MiningLaser => Self::MiningLaser(MiningLaser),
             WeaponKind::Cannon => Self::Cannon(Cannon::default()),
             WeaponKind::ChargeCannon => Self::ChargeCannon(ChargeCannon::default()),
             WeaponKind::GrenadeLauncher => Self::GrenadeLauncher(GrenadeLauncher::default()),
@@ -301,12 +378,17 @@ impl Weapon {
 
     pub fn kind(&self) -> WeaponKind {
         match self {
+            Self::MiningLaser(_) => WeaponKind::MiningLaser,
             Self::Cannon(_) => WeaponKind::Cannon,
             Self::ChargeCannon(_) => WeaponKind::ChargeCannon,
             Self::GrenadeLauncher(_) => WeaponKind::GrenadeLauncher,
         }
     }
 }
+
+/// The mining laser has no state of its own: its beam is on while the trigger is held.
+#[derive(Reflect, Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MiningLaser;
 
 #[derive(Reflect, Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Cannon {
@@ -357,11 +439,11 @@ pub struct Weapons {
     slots: Vec<Weapon>,
 }
 
-/// One slot, holding the cannon.
+/// One slot, holding the stock weapon.
 impl Default for Weapons {
     fn default() -> Self {
         Self {
-            slots: vec![Weapon::new(WeaponKind::Cannon)],
+            slots: vec![Weapon::new(STOCK_WEAPON)],
         }
     }
 }
@@ -376,10 +458,16 @@ impl Weapons {
         &mut self.slots[0]
     }
 
-    /// Whether picking up a `kind` would fit it: only in place of the standard cannon, so a
+    /// Whether the mining laser's beam is on: it is the active weapon and `input` holds the
+    /// trigger. For a ship that is in play.
+    pub fn fires_mining_laser(&self, input: &ShipInput) -> bool {
+        input.fire && matches!(self.active(), Weapon::MiningLaser(_))
+    }
+
+    /// Whether picking up a `kind` would fit it: only in place of the stock weapon, so a
     /// ship never throws away a weapon it found.
     pub fn can_equip(&self, kind: WeaponKind) -> bool {
-        self.active().kind() == WeaponKind::Cannon && kind != WeaponKind::Cannon
+        self.active().kind() == STOCK_WEAPON && kind != STOCK_WEAPON
     }
 
     /// Fits a `kind` into the active slot, in place of what it held.
@@ -387,17 +475,17 @@ impl Weapons {
         *self.active_mut() = Weapon::new(kind);
     }
 
-    /// Takes out every weapon but the standard cannon, which the slots fall back to, and
+    /// Takes out every weapon but the stock one, which the slots fall back to, and
     /// returns them: what a destroyed ship drops.
     pub fn take_found(&mut self) -> Vec<WeaponKind> {
         let found = self
             .slots
             .iter()
             .map(Weapon::kind)
-            .filter(|&kind| kind != WeaponKind::Cannon)
+            .filter(|&kind| kind != STOCK_WEAPON)
             .collect();
         for slot in &mut self.slots {
-            *slot = Weapon::new(WeaponKind::Cannon);
+            *slot = Weapon::new(STOCK_WEAPON);
         }
         found
     }
@@ -472,6 +560,18 @@ pub enum HitSurface {
     Rock,
 }
 
+impl HitSurface {
+    /// What a body takes a hit on: its `shield` while it has charge, else rock if it is an
+    /// asteroid, else its hull.
+    pub fn of(shield: Option<&Shield>, is_asteroid: bool) -> Self {
+        match shield {
+            Some(shield) if !shield.is_broken() => HitSurface::Shield,
+            _ if is_asteroid => HitSurface::Rock,
+            _ => HitSurface::Hull,
+        }
+    }
+}
+
 /// A shot hit something or ran out of time. The authoritative side despawns it. A networked
 /// client leaves that to the netcode, which keeps the shot around in case a rollback replays
 /// the tick and the shot flies on.
@@ -482,12 +582,14 @@ pub struct ShotEnded {
 
 pub(crate) fn plugin(app: &mut App) {
     app.add_observer(despawn_ended_shot)
+        .register_type::<MiningLaserConfig>()
         .register_type::<CannonConfig>()
         .register_type::<ChargeCannonConfig>()
         .register_type::<GrenadeLauncherConfig>()
         .register_type::<Weapons>()
         .register_type::<Projectile>()
         .register_type::<ProjectileHit>()
+        .init_resource::<MiningLaserConfig>()
         .init_resource::<CannonConfig>()
         .init_resource::<ChargeCannonConfig>()
         .init_resource::<GrenadeLauncherConfig>()
@@ -499,7 +601,7 @@ pub(crate) fn plugin(app: &mut App) {
         )
         .add_systems(
             FixedUpdate,
-            (expire_projectile_hits, projectile_hits)
+            (expire_projectile_hits, projectile_hits, fire_mining_lasers)
                 .chain()
                 .in_set(SimSet::Projectiles),
         );
@@ -525,6 +627,8 @@ pub(crate) fn fire_weapons(
         // Only touch `Weapons` when something changes, so it isn't re-sent every tick.
         let mut weapon = *weapons.active();
         let shot = match &mut weapon {
+            // Its beam acts in `fire_mining_lasers`.
+            Weapon::MiningLaser(_) => None,
             Weapon::Cannon(cannon) => {
                 fire_cannon(cannon, input.fire, *tick, &configs.cannon, entity)
             }
@@ -747,11 +851,7 @@ fn projectile_hits(
             // The shield's charge before this tick's damage lands, so a second hit in the
             // same tick after one that empties it shows on the shield, though the hull
             // takes it. Rare enough not to matter.
-            let surface = match surfaces.get(hit.entity) {
-                Ok((Some(shield), _)) if !shield.is_broken() => HitSurface::Shield,
-                Ok((_, true)) => HitSurface::Rock,
-                Ok((_, false)) | Err(_) => HitSurface::Hull,
-            };
+            let surface = hit_surface(&surfaces, hit.entity);
             commands.spawn((
                 Name::new("Projectile hit"),
                 ProjectileHit {
@@ -765,6 +865,95 @@ fn projectile_hits(
                 Transform::from_translation(point.extend(0.0)),
             ));
         }
+    }
+}
+
+/// What `target` takes a hit on: its shield's charge before this tick's damage lands.
+fn hit_surface(surfaces: &Query<(Option<&Shield>, Has<Asteroid>)>, target: Entity) -> HitSurface {
+    surfaces
+        .get(target)
+        .map_or(HitSurface::Hull, |(shield, is_asteroid)| {
+            HitSurface::of(shield, is_asteroid)
+        })
+}
+
+/// A mining laser's beam this tick: from the muzzle to the first body along it, or out to
+/// its range.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MiningLaserBeam {
+    pub start: Vec2,
+    pub direction: Dir2,
+    pub length: f32,
+    /// What it hits at its end.
+    pub target: Option<Entity>,
+}
+
+impl MiningLaserBeam {
+    /// The beam of `shooter`'s laser, its ship at `position` with its turret along `barrel`.
+    /// It passes through pickups, so the crystals it knocks off don't block it on their way
+    /// to the ship.
+    pub fn cast(
+        spatial: &SpatialQuery,
+        config: &MiningLaserConfig,
+        pickups: &Query<(), With<Pickup>>,
+        shooter: Entity,
+        position: Vec2,
+        barrel: Vec2,
+    ) -> Self {
+        let barrel = Dir2::new(barrel).unwrap_or(Dir2::Y);
+        let start = position + *barrel * config.muzzle_offset;
+        let filter = SpatialQueryFilter::from_excluded_entities([shooter]);
+        let hit =
+            spatial.cast_ray_predicate(start, barrel, config.range, true, &filter, &|entity| {
+                !pickups.contains(entity)
+            });
+        Self {
+            start,
+            direction: barrel,
+            length: hit.map_or(config.range, |hit| hit.distance),
+            target: hit.map(|hit| hit.entity),
+        }
+    }
+
+    pub fn end(&self) -> Vec2 {
+        self.start + *self.direction * self.length
+    }
+}
+
+/// Every ship whose mining laser's trigger is held damages what its beam hits, a tick's share
+/// of the laser's rate for that surface.
+fn fire_mining_lasers(
+    spatial: SpatialQuery,
+    config: Res<MiningLaserConfig>,
+    ships: Query<
+        (Entity, &ShipInput, &Turret, &Weapons, &Position),
+        (With<Ship>, Without<ShipInactive>),
+    >,
+    pickups: Query<(), With<Pickup>>,
+    surfaces: Query<(Option<&Shield>, Has<Asteroid>)>,
+    mut damage: MessageWriter<Damage>,
+) {
+    for (ship, input, turret, weapons, position) in &ships {
+        if !weapons.fires_mining_laser(input) {
+            continue;
+        }
+        let beam = MiningLaserBeam::cast(
+            &spatial,
+            &config,
+            &pickups,
+            ship,
+            position.0,
+            turret.direction(),
+        );
+        let Some(target) = beam.target else { continue };
+        let surface = hit_surface(&surfaces, target);
+        damage.write(Damage {
+            target,
+            amount: config.damage_per_second(surface) / crate::TICK_HZ as f32,
+            point: beam.end(),
+            direction: *beam.direction,
+            source: Some(ship),
+        });
     }
 }
 
@@ -911,9 +1100,10 @@ mod tests {
     }
 
     #[test]
-    fn only_the_standard_cannon_is_swapped_for_a_found_weapon() {
+    fn only_the_stock_weapon_is_swapped_for_a_found_weapon() {
         let mut weapons = Weapons::default();
-        assert!(!weapons.can_equip(WeaponKind::Cannon));
+        assert_eq!(weapons.active().kind(), STOCK_WEAPON);
+        assert!(!weapons.can_equip(STOCK_WEAPON));
         assert!(weapons.can_equip(WeaponKind::ChargeCannon));
         weapons.equip(WeaponKind::ChargeCannon);
         assert_eq!(weapons.active().kind(), WeaponKind::ChargeCannon);
@@ -922,6 +1112,6 @@ mod tests {
             "a found weapon is never thrown away"
         );
         assert_eq!(weapons.take_found(), vec![WeaponKind::ChargeCannon]);
-        assert_eq!(weapons, Weapons::default(), "back to the cannon");
+        assert_eq!(weapons, Weapons::default(), "back to the stock weapon");
     }
 }

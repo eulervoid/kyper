@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use kyper_sim::item::{Inventory, ItemConfig, ItemKind};
-use kyper_sim::loadout::{Gear, Haul, Loadout};
+use kyper_sim::loadout::{Gear, Haul, Loadout, STOCK_WEAPON};
 use kyper_sim::weapon::WeaponKind;
 use serde::{Deserialize, Serialize};
 
@@ -36,8 +36,8 @@ pub struct Profile {
     pub loadout: Loadout,
 }
 
-/// What a player keeps between raids: credits, items and found weapons. The stock cannon
-/// is free and never stashed.
+/// What a player keeps between raids: credits, items and found weapons. The stock weapon
+/// ([`STOCK_WEAPON`]) is free and never stashed.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stash {
     credits: u64,
@@ -63,9 +63,9 @@ impl Stash {
         self.weapons.get(&kind).copied().unwrap_or(0)
     }
 
-    /// Whether a loadout can take `kind`: the cannon always, others while stashed.
+    /// Whether a loadout can take `kind`: the stock weapon always, others while stashed.
     pub fn has_weapon(&self, kind: WeaponKind) -> bool {
-        kind == WeaponKind::Cannon || self.weapon_count(kind) > 0
+        kind == STOCK_WEAPON || self.weapon_count(kind) > 0
     }
 
     /// The part of `loadout` the stash holds, within the item capacities: what is left of
@@ -80,7 +80,7 @@ impl Stash {
         let weapon = if self.has_weapon(loadout.weapon) {
             loadout.weapon
         } else {
-            WeaponKind::Cannon
+            STOCK_WEAPON
         };
         Loadout {
             fitting: loadout.fitting.clone(),
@@ -100,7 +100,7 @@ impl Stash {
             *self.items.entry(kind).or_default() += 1;
         }
         for &kind in &gear.weapons {
-            if kind != WeaponKind::Cannon {
+            if kind != STOCK_WEAPON {
                 *self.weapons.entry(kind).or_default() += 1;
             }
         }
@@ -113,7 +113,7 @@ impl Stash {
             take_one(&mut rest.items, kind)?;
         }
         for &kind in &gear.weapons {
-            if kind != WeaponKind::Cannon {
+            if kind != STOCK_WEAPON {
                 take_one(&mut rest.weapons, kind)?;
             }
         }
@@ -255,7 +255,7 @@ mod tests {
         let mut stash = Stash::default();
         stash.put(&gear(&[ItemKind::RepairKit], &[]));
         let fitted = stash.fit(&picked, &config);
-        assert_eq!(fitted.weapon, WeaponKind::Cannon);
+        assert_eq!(fitted.weapon, STOCK_WEAPON);
         assert_eq!(fitted.inventory.count(ItemKind::RepairKit), 1);
         assert!(stash.holds(&fitted.gear()));
 
@@ -264,13 +264,13 @@ mod tests {
     }
 
     #[test]
-    fn the_cannon_is_free_and_never_stashed() {
+    fn the_stock_weapon_is_free_and_never_stashed() {
         let mut stash = Stash::default();
-        assert!(stash.has_weapon(WeaponKind::Cannon));
+        assert!(stash.has_weapon(STOCK_WEAPON));
         assert!(!stash.has_weapon(WeaponKind::GrenadeLauncher));
-        stash.put(&gear(&[], &[WeaponKind::Cannon]));
+        stash.put(&gear(&[], &[STOCK_WEAPON]));
         assert_eq!(stash, Stash::default());
-        assert_eq!(stash.take(&gear(&[], &[WeaponKind::Cannon])), Ok(()));
+        assert_eq!(stash.take(&gear(&[], &[STOCK_WEAPON])), Ok(()));
     }
 
     #[test]

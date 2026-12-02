@@ -22,6 +22,24 @@ pub fn tractor_beam(rate: u32) -> Vec<f32> {
     normalized(samples)
 }
 
+/// Mining laser: a buzzing hum (a soft square wave at 110 Hz) under a thin, pulsing
+/// sizzle. 1 s loop; every frequency is a whole number of hertz, so it loops seamlessly.
+pub fn mining_laser(rate: u32) -> Vec<f32> {
+    let frames = rate as usize;
+    let samples = (0..frames)
+        .map(|frame| {
+            let time = frame as f32 / rate as f32;
+            let hum: f32 = [1.0f32, 3.0, 5.0, 7.0, 9.0]
+                .iter()
+                .map(|harmonic| (TAU * 110.0 * harmonic * time).sin() / harmonic)
+                .sum();
+            let pulse = 0.5 + 0.5 * (TAU * 12.0 * time).cos();
+            hum + 0.25 * pulse * (TAU * 1650.0 * time).sin()
+        })
+        .collect();
+    normalized(samples)
+}
+
 /// Hunting seeker: a high whine pulsing four times a second. 0.5 s loop.
 pub fn seeker_whine(rate: u32) -> Vec<f32> {
     let frames = rate as usize / 2;
@@ -53,7 +71,7 @@ mod tests {
 
     #[test]
     fn sounds_are_normalized_and_finite() {
-        for samples in [tractor_beam(RATE), seeker_whine(RATE)] {
+        for samples in [tractor_beam(RATE), mining_laser(RATE), seeker_whine(RATE)] {
             assert!(samples.iter().all(|sample| sample.is_finite()));
             let peak = samples
                 .iter()
@@ -64,7 +82,7 @@ mod tests {
 
     #[test]
     fn loops_have_no_seam() {
-        for samples in [tractor_beam(RATE), seeker_whine(RATE)] {
+        for samples in [tractor_beam(RATE), mining_laser(RATE), seeker_whine(RATE)] {
             let jump = (samples[0] - samples[samples.len() - 1]).abs();
             let largest_step = samples
                 .windows(2)

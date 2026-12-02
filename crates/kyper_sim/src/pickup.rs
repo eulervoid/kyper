@@ -1,6 +1,6 @@
 //! Loose things floating in space that ships collect by flying close (or reeling them in
 //! with the tractor beam; crystals they also draw in from a few metres away): crystals go to the [`Cargo`], items to the [`Inventory`], and a
-//! weapon into the ship's [`Weapons`] in place of its standard cannon. A destroyed ship
+//! weapon into the ship's [`Weapons`] in place of its stock weapon. A destroyed ship
 //! drops everything it carries and every weapon it found as pickups.
 
 use std::f32::consts::TAU;

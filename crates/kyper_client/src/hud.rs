@@ -17,7 +17,8 @@ use crate::button_labels::ButtonLabels;
 use crate::camera::PlayerView;
 use crate::input::ControlledShip;
 use crate::render::{
-    CHARGE_CANNON_COLOR, GRENADE_LAUNCHER_COLOR, REPAIR_KIT_COLOR, SHIELD_CHARGE_COLOR, evac_color,
+    CHARGE_CANNON_COLOR, GRENADE_LAUNCHER_COLOR, MINING_LASER_COLOR, REPAIR_KIT_COLOR,
+    SHIELD_CHARGE_COLOR, evac_color,
 };
 use crate::roster::InputDevice;
 use crate::shield::ShieldImpact;
@@ -553,12 +554,21 @@ fn update_weapon(
     charge_config: Res<ChargeCannonConfig>,
     launcher_config: Res<GrenadeLauncherConfig>,
     views: Query<&PlayerView>,
-    ships: Query<&Weapons>,
+    ships: Query<(&Weapons, &ShipInput)>,
     mut names: Query<(&mut Text, &mut TextColor, &ComputedUiTargetCamera), With<WeaponName>>,
     mut fills: Query<(&mut Node, &mut BackgroundColor, &ComputedUiTargetCamera), With<WeaponFill>>,
 ) {
     // What the strip shows for a weapon: its name, the name's colour, and the bar.
-    let shown = |weapons: &Weapons| match *weapons.active() {
+    let shown = |(weapons, input): (&Weapons, &ShipInput)| match *weapons.active() {
+        // The bar is full while the beam is on.
+        Weapon::MiningLaser(_) => {
+            let on = if weapons.fires_mining_laser(input) {
+                1.0
+            } else {
+                0.0
+            };
+            ("LASER", MINING_LASER_COLOR, on, MINING_LASER_COLOR)
+        }
         Weapon::Cannon(Cannon {
             heat: Heat::Firing(level),
             ..
@@ -591,20 +601,20 @@ fn update_weapon(
         }
     };
     for (mut text, mut color, camera) in &mut names {
-        let Some(Ok(weapons)) = viewed_ship(&views, camera).map(|ship| ships.get(ship)) else {
+        let Some(Ok(ship)) = viewed_ship(&views, camera).map(|ship| ships.get(ship)) else {
             continue;
         };
-        let (name, name_color, ..) = shown(weapons);
+        let (name, name_color, ..) = shown(ship);
         if text.0 != name {
             text.0 = name.to_owned();
         }
         color.set_if_neq(TextColor(name_color));
     }
     for (mut node, mut color, camera) in &mut fills {
-        let Some(Ok(weapons)) = viewed_ship(&views, camera).map(|ship| ships.get(ship)) else {
+        let Some(Ok(ship)) = viewed_ship(&views, camera).map(|ship| ships.get(ship)) else {
             continue;
         };
-        let (.., level, bar_color) = shown(weapons);
+        let (.., level, bar_color) = shown(ship);
         color.set_if_neq(BackgroundColor(bar_color));
         let width = percent(level * 100.0);
         if node.width != width {

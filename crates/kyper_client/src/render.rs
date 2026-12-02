@@ -21,6 +21,10 @@ use kyper_sim::{arena::ArenaConfig, canister::canister_transfer, prelude::*};
 pub const CRYSTAL_COLOR: Color = Color::srgb(0.4, 1.0, 0.8);
 pub const SHIELD_CHARGE_COLOR: Color = Color::srgb(0.45, 0.8, 1.0);
 pub const REPAIR_KIT_COLOR: Color = Color::srgb(1.0, 0.6, 0.25);
+/// Laser red: the mining laser's beam and its glow.
+pub const MINING_LASER_COLOR: Color = Color::srgb(1.0, 0.3, 0.22);
+/// The bolts' yellow: the cannon and its pickup.
+pub const CANNON_COLOR: Color = Color::srgb(1.0, 0.8, 0.4);
 pub const CHARGE_CANNON_COLOR: Color = Color::srgb(0.8, 0.55, 1.0);
 /// Hazard yellow-green: the grenade launcher, its pickup and its shells.
 pub const GRENADE_LAUNCHER_COLOR: Color = Color::srgb(0.8, 1.0, 0.3);
@@ -652,7 +656,7 @@ fn create_projectile_assets(
         // Capsules are aligned with local Y, which is the projectile's direction of travel.
         mesh: meshes.add(Capsule3d::new(0.08, 0.9)),
         bolt: materials.add(StandardMaterial {
-            base_color: Color::srgb(1.0, 0.8, 0.4),
+            base_color: CANNON_COLOR,
             emissive: LinearRgba::rgb(12.0, 6.0, 1.5),
             unlit: true,
             ..default()
@@ -727,13 +731,14 @@ struct PickupLook {
 }
 
 /// One look per kind of item and weapon pickup: shield charges are small glowing blue
-/// cells, repair kits small orange boxes, charge cannons long violet rods, grenade
-/// launchers short, fat yellow-green drums. Crystal pickups are
+/// cells, repair kits small orange boxes, cannons stubby yellow blocks, charge cannons
+/// long violet rods, grenade launchers short, fat yellow-green drums. Crystal pickups are
 /// gems (`crate::crystals`).
 #[derive(Resource)]
 struct PickupAssets {
     shield_charge: PickupLook,
     repair_kit: PickupLook,
+    cannon: PickupLook,
     charge_cannon: PickupLook,
     grenade_launcher: PickupLook,
 }
@@ -768,6 +773,10 @@ fn create_pickup_assets(
             mesh: meshes.add(Cuboid::from_length(radius * 1.5)),
             material: glowing(REPAIR_KIT_COLOR, LinearRgba::rgb(4.0, 1.6, 0.4)),
         },
+        cannon: PickupLook {
+            mesh: meshes.add(Cuboid::new(radius * 1.0, radius * 2.0, radius * 0.7)),
+            material: glowing(CANNON_COLOR, LinearRgba::rgb(4.0, 2.6, 0.8)),
+        },
         charge_cannon: PickupLook {
             mesh: meshes.add(Cuboid::new(radius * 0.8, radius * 3.0, radius * 0.8)),
             material: glowing(CHARGE_CANNON_COLOR, LinearRgba::rgb(3.0, 1.6, 5.0)),
@@ -798,10 +807,11 @@ fn add_pickup_visuals(
         Pickup::Crystals { .. } => return,
         Pickup::Item(ItemKind::ShieldCharge) => &assets.shield_charge,
         Pickup::Item(ItemKind::RepairKit) => &assets.repair_kit,
+        Pickup::Weapon(WeaponKind::Cannon) => &assets.cannon,
         Pickup::Weapon(WeaponKind::ChargeCannon) => &assets.charge_cannon,
         Pickup::Weapon(WeaponKind::GrenadeLauncher) => &assets.grenade_launcher,
-        // Every ship has the standard cannon; it is never dropped.
-        Pickup::Weapon(WeaponKind::Cannon) => return,
+        // Every ship has the stock mining laser; it is never dropped.
+        Pickup::Weapon(WeaponKind::MiningLaser) => return,
     };
     commands.entity(add.entity).insert((
         Mesh3d(look.mesh.clone()),
@@ -1796,7 +1806,7 @@ fn add_ship_visuals(
             paint: lit_materials.add(turret_paint),
         };
         // `swap_turret_models` follows the weapon from here on.
-        let weapon = weapons.map_or(WeaponKind::Cannon, |weapons| weapons.active().kind());
+        let weapon = weapons.map_or(STOCK_WEAPON, |weapons| weapons.active().kind());
         spawn_turret(&mut commands, ship, weapon, barrel, &models);
     }
 }
@@ -1864,7 +1874,7 @@ fn spawn_turret(
 }
 
 /// Swaps a ship's turret model for the one of the weapon it now has: a found weapon
-/// picked up, the cannon back when the ship is destroyed and drops it. The barrel keeps
+/// picked up, the stock weapon back when the ship is destroyed and drops it. The barrel keeps
 /// its paint; its muzzle flashes and heat light go with the old model.
 fn swap_turret_models(
     ships: Query<(Entity, &Weapons, &Children), Changed<Weapons>>,

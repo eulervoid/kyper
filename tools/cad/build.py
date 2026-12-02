@@ -114,6 +114,7 @@ PARTS = {
 # The game's models (`kyper_client/src/models.rs`), not assembled from sockets.
 GAME_MODELS = {
     "ship": player.ship,
+    "mining_laser_turret": player.mining_laser_turret,
     "cannon_turret": player.cannon_turret,
     "charge_cannon_turret": player.charge_cannon_turret,
     "grenade_launcher_turret": player.grenade_launcher_turret,

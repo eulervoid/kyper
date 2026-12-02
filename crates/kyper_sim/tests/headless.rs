@@ -441,6 +441,14 @@ fn heading(app: &App, ship: Entity) -> Vec2 {
     (app.world().get::<Transform>(ship).unwrap().rotation * Vec3::Y).truncate()
 }
 
+/// Fits `ship` with the cannon, for tests of what its bolts do.
+fn fit_cannon(app: &mut App, ship: Entity) {
+    app.world_mut()
+        .get_mut::<Weapons>(ship)
+        .unwrap()
+        .equip(WeaponKind::Cannon);
+}
+
 fn spawn_test_ship_of(app: &mut App, fitting: Fitting, position: Vec2) -> Entity {
     let ship = spawn_test_ship(app, position);
     app.world_mut().entity_mut(ship).insert(fitting);
@@ -717,6 +725,7 @@ fn hull_follows_thrust_while_gun_follows_turret() {
     use avian2d::prelude::LinearVelocity;
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    fit_cannon(&mut app, ship);
     app.update();
 
     // Thrust left, aim down: the turret snaps to the aim at once.
@@ -1176,12 +1185,93 @@ fn hit_surfaces(app: &mut App, target: Entity) -> Vec<HitSurface> {
     hits.into_iter().map(|(_, surface)| surface).collect()
 }
 
+/// The mining laser, every ship's to start with, burns what its beam reaches every tick:
+/// rock fast, a shield slowly, a bare hull at full strength; nothing beyond its range.
+#[test]
+fn the_mining_laser_burns_rock_fast_and_shields_slowly() {
+    let laser = MiningLaserConfig::default();
+    let secs = 0.5;
+    let ticks = (secs * 64.0) as usize;
+    let fire = ShipInput {
+        fire: true,
+        ..default()
+    };
+
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 12.0), 6.0);
+    app.update();
+    let health = |app: &App| app.world().get::<Health>(rock).unwrap().current;
+    let before = health(&app);
+    app.world_mut().entity_mut(ship).insert(fire);
+    for _ in 0..ticks {
+        app.update();
+    }
+    let burnt = before - health(&app);
+    let expected = laser.rock_damage_per_second * secs;
+    assert!(
+        (burnt - expected).abs() < expected * 0.1,
+        "rock: {burnt} of about {expected}"
+    );
+    assert_eq!(
+        app.world_mut()
+            .query::<&Projectile>()
+            .iter(app.world())
+            .count(),
+        0,
+        "a beam, no shots"
+    );
+
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let target = spawn_test_ship(&mut app, Vec2::new(0.0, 8.0));
+    app.update();
+    let shield = |app: &App| app.world().get::<Shield>(target).unwrap().charge;
+    let before = shield(&app);
+    app.world_mut().entity_mut(ship).insert(fire);
+    for _ in 0..ticks {
+        app.update();
+    }
+    let worn = before - shield(&app);
+    let expected = laser.shield_damage_per_second * secs;
+    assert!(
+        (worn - expected).abs() < expected * 0.1,
+        "shield: {worn} of about {expected}"
+    );
+    app.world_mut().get_mut::<Shield>(target).unwrap().charge = 0.0;
+    let hull = |app: &App| app.world().get::<Health>(target).unwrap().current;
+    let before = hull(&app);
+    for _ in 0..16 {
+        app.update();
+    }
+    let expected = laser.hull_damage_per_second * 0.25;
+    assert!(
+        (before - hull(&app) - expected).abs() < expected * 0.1,
+        "bare hull: {} of about {expected}",
+        before - hull(&app)
+    );
+
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let far = laser.muzzle_offset + laser.range + 4.0;
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, far + 2.0), 2.0);
+    app.update();
+    let health = |app: &App| app.world().get::<Health>(rock).unwrap().current;
+    let before = health(&app);
+    app.world_mut().entity_mut(ship).insert(fire);
+    for _ in 0..ticks {
+        app.update();
+    }
+    assert_eq!(health(&app), before, "out of reach");
+}
+
 /// Every shot leaves a hit marker saying what took it: the shield while it has charge,
 /// the hit that empties it too, then the hull; a rock is rock.
 #[test]
 fn shots_leave_a_hit_saying_what_took_it() {
     let mut app = empty_app();
     let shooter = spawn_test_ship(&mut app, Vec2::ZERO);
+    fit_cannon(&mut app, shooter);
     let target = spawn_test_ship(&mut app, Vec2::new(0.0, 10.0));
     app.update();
     // One shot short of breaking it.
@@ -1204,6 +1294,7 @@ fn shots_leave_a_hit_saying_what_took_it() {
 
     let mut app = empty_app();
     let shooter = spawn_test_ship(&mut app, Vec2::ZERO);
+    fit_cannon(&mut app, shooter);
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 15.0), 2.0);
     app.update();
     app.world_mut().entity_mut(shooter).insert(ShipInput {
@@ -1423,6 +1514,7 @@ fn gun_hits_wear_a_rock_down_and_it_stays_convex() {
     use avian2d::prelude::ComputedMass;
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    fit_cannon(&mut app, ship);
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 10.0);
     app.update();
     let before = app.world().get::<AsteroidShape>(rock).unwrap().clone();
@@ -2395,6 +2487,7 @@ fn a_transport_shield_takes_the_shots_before_its_hull() {
     let mut app = small_arena_app();
     let caller = spawn_test_ship(&mut app, Vec2::new(-20.0, 0.0));
     let shooter = spawn_test_ship(&mut app, Vec2::new(0.0, -15.0));
+    fit_cannon(&mut app, shooter);
     let transport = spawn_test_transport(&mut app, caller, Vec2::ZERO);
     app.update();
     app.world_mut().entity_mut(shooter).insert(ShipInput {
@@ -3356,6 +3449,8 @@ fn ai_raids_a_rival_transport_and_collects_the_spill() {
     let transport = spawn_test_transport_in(&mut app, rival, Vec2::ZERO, state);
     stow(&mut app, transport, 20);
     let ai = spawn_test_ai(&mut app, Vec2::new(0.0, -20.0));
+    // The mining laser is too weak on a shield to bring a transport down in time.
+    fit_cannon(&mut app, ai);
     let goal = |app: &App| app.world().get::<AiPilot>(ai).unwrap().goal;
     run_until(&mut app, 32, |app| goal(app) == AiGoal::Raid { transport });
     assert_eq!(goal(&app), AiGoal::Raid { transport });
@@ -4906,15 +5001,15 @@ fn active_weapon(app: &App, ship: Entity) -> WeaponKind {
     app.world().get::<Weapons>(ship).unwrap().active().kind()
 }
 
-/// A found charge cannon replaces the standard cannon, and a destroyed ship drops it for
-/// the next ship to take.
+/// A found charge cannon replaces the stock weapon, and a destroyed ship drops it for the
+/// next ship to take.
 #[test]
-fn a_found_weapon_replaces_the_cannon_and_drops_on_death() {
+fn a_found_weapon_replaces_the_stock_weapon_and_drops_on_death() {
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     let rival = spawn_test_ship(&mut app, Vec2::new(40.0, 0.0));
     app.update();
-    assert_eq!(active_weapon(&app, ship), WeaponKind::Cannon);
+    assert_eq!(active_weapon(&app, ship), STOCK_WEAPON);
     let pickup = spawn_test_pickup(
         &mut app,
         Vec2::new(1.0, 0.0),
@@ -4932,8 +5027,8 @@ fn a_found_weapon_replaces_the_cannon_and_drops_on_death() {
     destroy_ship(&mut app, ship);
     assert_eq!(
         active_weapon(&app, ship),
-        WeaponKind::Cannon,
-        "back to the standard cannon"
+        STOCK_WEAPON,
+        "back to the stock weapon"
     );
     let dropped: Vec<(Entity, WeaponKind)> = app
         .world_mut()
@@ -5121,32 +5216,39 @@ fn a_shell_that_runs_out_explodes_where_it_is() {
     assert!((at.x - range).abs() < 6.0, "about {range} m out: {at}");
 }
 
-/// One wreck hatch in five holds a charge cannon, one in ten a grenade launcher;
-/// satellites never hold a weapon.
+/// One wreck hatch in five holds a cannon, a little fewer a charge cannon, one in fourteen
+/// a grenade launcher; satellites never hold a weapon, and none holds the stock weapon.
 #[test]
 fn wreck_hatches_hold_weapons_at_their_odds() {
     use kyper_sim::salvage::Loot;
     let config = SalvageConfig::default();
     let mut rng = SimRng::from_seed(7);
     let rolls = 20_000;
+    let mut cannons = 0;
     let mut charge_cannons = 0;
     let mut launchers = 0;
     for _ in 0..rolls {
         match config.wreck_loot.roll(&mut rng) {
+            Loot::Weapon(WeaponKind::Cannon) => cannons += 1,
             Loot::Weapon(WeaponKind::ChargeCannon) => charge_cannons += 1,
             Loot::Weapon(WeaponKind::GrenadeLauncher) => launchers += 1,
-            Loot::Weapon(WeaponKind::Cannon) => panic!("the standard cannon is never loot"),
+            Loot::Weapon(WeaponKind::MiningLaser) => panic!("the stock weapon is never loot"),
             Loot::Nothing | Loot::Item(_) | Loot::Crystals { .. } => {}
         }
     }
     let share = |count: i32| count as f32 / rolls as f32;
     assert!(
-        (share(charge_cannons) - 0.2).abs() < 0.015,
+        (share(cannons) - 0.2).abs() < 0.015,
+        "cannons: {}",
+        share(cannons)
+    );
+    assert!(
+        (share(charge_cannons) - 0.14).abs() < 0.015,
         "charge cannons: {}",
         share(charge_cannons)
     );
     assert!(
-        (share(launchers) - 0.1).abs() < 0.01,
+        (share(launchers) - 0.07).abs() < 0.01,
         "grenade launchers: {}",
         share(launchers)
     );
@@ -6246,7 +6348,7 @@ fn spawn_outfitted_ship(app: &mut App, position: Vec2) -> Entity {
 /// Flies the stock loadout, with the fitting it has (all modules are stock).
 fn is_stock(app: &App, ship: Entity) -> bool {
     let fitting = app.world().get::<Fitting>(ship).unwrap().clone();
-    app.world().get::<Weapons>(ship).unwrap().active().kind() == WeaponKind::Cannon
+    app.world().get::<Weapons>(ship).unwrap().active().kind() == STOCK_WEAPON
         && app.world().get::<Inventory>(ship).unwrap().items().count() == 0
         && *app.world().get::<Loadout>(ship).unwrap() == Loadout::stock(fitting)
 }

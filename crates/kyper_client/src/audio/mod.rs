@@ -127,9 +127,10 @@ enum LoopSound {
 }
 
 impl LoopSound {
-    const ALL: [Self; 3] = [
+    const ALL: [Self; 4] = [
         Self::Engine,
         Self::Sampled(SampledLoop::TractorBeam),
+        Self::Sampled(SampledLoop::MiningLaser),
         Self::Sampled(SampledLoop::SeekerWhine),
     ];
 
@@ -145,6 +146,10 @@ impl LoopSound {
                 volume: 0.35,
                 hearing_range: NoiseKind::TractorBeam.hearing_range(),
             },
+            Self::Sampled(SampledLoop::MiningLaser) => Mix {
+                volume: 0.3,
+                hearing_range: NoiseKind::MiningLaser.hearing_range(),
+            },
             Self::Sampled(SampledLoop::SeekerWhine) => Mix {
                 volume: 0.4,
                 hearing_range: 35.0,
@@ -158,17 +163,20 @@ impl LoopSound {
 enum SampledLoop {
     /// A ship's, grappler's or scavenger's tractor beam.
     TractorBeam,
+    /// A ship's mining laser, while its beam is on.
+    MiningLaser,
     /// A seeker homing in.
     SeekerWhine,
 }
 
 impl SampledLoop {
-    const ALL: [Self; 2] = [Self::TractorBeam, Self::SeekerWhine];
+    const ALL: [Self; 3] = [Self::TractorBeam, Self::MiningLaser, Self::SeekerWhine];
 
     /// The sample, mono.
     fn synthesize(self, rate: u32) -> Vec<f32> {
         match self {
             Self::TractorBeam => synth::tractor_beam(rate),
+            Self::MiningLaser => synth::mining_laser(rate),
             Self::SeekerWhine => synth::seeker_whine(rate),
         }
     }
@@ -438,6 +446,8 @@ struct LoopSource {
     position: &'static Position,
     propulsion: Option<&'static Propulsion>,
     beam: Option<&'static TractorBeam>,
+    weapons: Option<&'static Weapons>,
+    input: Option<&'static ShipInput>,
     seeker: Option<&'static Seeker>,
     inactive: Has<ShipInactive>,
 }
@@ -451,6 +461,17 @@ impl LoopSourceItem<'_, '_> {
                 speed: 1.0,
             }),
             LoopSound::Sampled(SampledLoop::TractorBeam) => self.beam.map(beam_intensity),
+            LoopSound::Sampled(SampledLoop::MiningLaser) => {
+                let (weapons, input) = self.weapons.zip(self.input)?;
+                Some(Intensity {
+                    level: if weapons.fires_mining_laser(input) {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                    speed: 1.0,
+                })
+            }
             LoopSound::Sampled(SampledLoop::SeekerWhine) => self.seeker.map(seeker_intensity),
         }?;
         Some(if self.inactive {

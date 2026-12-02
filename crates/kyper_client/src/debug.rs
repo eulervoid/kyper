@@ -491,6 +491,7 @@ fn drop_items(
             Pickup::Weapon(WeaponKind::GrenadeLauncher),
             Vec2::new(1.5, 4.5),
         ),
+        (Pickup::Weapon(WeaponKind::Cannon), Vec2::new(0.0, 6.0)),
     ];
     for (pickup, offset) in drops {
         let position = ship.0 + offset;

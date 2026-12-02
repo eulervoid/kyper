@@ -16,7 +16,7 @@ use crate::input::ControlledShip;
 use crate::lighting::{LightFieldTextures, LitMaterial, StarShadow};
 use crate::models::{Model, Models};
 use crate::render::{
-    BEAM_Z, CHARGE_CANNON_COLOR, CRYSTAL_COLOR, GRENADE_LAUNCHER_COLOR, LocalSight,
+    BEAM_Z, CANNON_COLOR, CHARGE_CANNON_COLOR, CRYSTAL_COLOR, GRENADE_LAUNCHER_COLOR, LocalSight,
     REPAIR_KIT_COLOR, SHIELD_CHARGE_COLOR,
 };
 use crate::roster::InputDevice;
@@ -62,6 +62,7 @@ struct SalvageAssets {
     crystals: Handle<StandardMaterial>,
     shield_charge: Handle<StandardMaterial>,
     repair_kit: Handle<StandardMaterial>,
+    cannon: Handle<StandardMaterial>,
     charge_cannon: Handle<StandardMaterial>,
     grenade_launcher: Handle<StandardMaterial>,
 }
@@ -96,6 +97,7 @@ impl FromWorld for SalvageAssets {
             crystals: glowing(CRYSTAL_COLOR, 3.0),
             shield_charge: glowing(SHIELD_CHARGE_COLOR, 3.0),
             repair_kit: glowing(REPAIR_KIT_COLOR, 3.0),
+            cannon: glowing(CANNON_COLOR, 3.0),
             charge_cannon: glowing(CHARGE_CANNON_COLOR, 3.0),
             grenade_launcher: glowing(GRENADE_LAUNCHER_COLOR, 3.0),
         }
@@ -367,7 +369,7 @@ impl HoldCount {
             (self.shield_charges > before.shield_charges)
                 .then_some(Pickup::Item(ItemKind::ShieldCharge)),
             (self.repair_kits > before.repair_kits).then_some(Pickup::Item(ItemKind::RepairKit)),
-            (self.weapon != before.weapon && self.weapon != WeaponKind::Cannon)
+            (self.weapon != before.weapon && self.weapon != STOCK_WEAPON)
                 .then_some(Pickup::Weapon(self.weapon)),
         ]
         .into_iter()
@@ -432,9 +434,9 @@ fn watch_salvage(
                     Pickup::Crystals { .. } => &assets.crystals,
                     Pickup::Item(ItemKind::ShieldCharge) => &assets.shield_charge,
                     Pickup::Item(ItemKind::RepairKit) => &assets.repair_kit,
-                    Pickup::Weapon(WeaponKind::ChargeCannon | WeaponKind::Cannon) => {
-                        &assets.charge_cannon
-                    }
+                    // The stock weapon is never loot; it shows as the cannon if it ever is.
+                    Pickup::Weapon(WeaponKind::Cannon | WeaponKind::MiningLaser) => &assets.cannon,
+                    Pickup::Weapon(WeaponKind::ChargeCannon) => &assets.charge_cannon,
                     Pickup::Weapon(WeaponKind::GrenadeLauncher) => &assets.grenade_launcher,
                 };
                 commands.spawn((

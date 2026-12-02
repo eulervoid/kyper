@@ -20,7 +20,7 @@ use crate::{SimSet, is_authoritative};
 
 /// What a ship takes into its run: its fitting, its weapon and the items it carries. On a
 /// ship, the loadout of its current run, which it loses unless it extracts; the stock
-/// loadout (a stock fitting, the cannon, no items) costs nothing to lose.
+/// loadout (a stock fitting, the [`STOCK_WEAPON`], no items) costs nothing to lose.
 #[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub struct Loadout {
@@ -34,12 +34,16 @@ pub struct Loadout {
     pub inventory: Inventory,
 }
 
-/// The stock loadout: the medium stock fitting, the cannon, no items.
+/// The weapon of the free stock loadout: every ship starts with it, a slot falls back to it
+/// when its found weapon is taken out, and it is never stashed or dropped.
+pub const STOCK_WEAPON: WeaponKind = WeaponKind::MiningLaser;
+
+/// The stock loadout, free: the medium stock fitting, the [`STOCK_WEAPON`], no items.
 impl Default for Loadout {
     fn default() -> Self {
         Self {
             fitting: Fitting::default(),
-            weapon: WeaponKind::Cannon,
+            weapon: STOCK_WEAPON,
             inventory: Inventory::default(),
         }
     }
@@ -54,20 +58,20 @@ impl Loadout {
         }
     }
 
-    /// What of it would be lost: everything but the stock cannon (and the fitting, whose
+    /// What of it would be lost: everything but the stock weapon (and the fitting, whose
     /// modules are all stock).
     pub fn gear(&self) -> Gear {
         Gear {
             items: self.inventory.items().collect(),
             weapons: [self.weapon]
                 .into_iter()
-                .filter(|&weapon| weapon != WeaponKind::Cannon)
+                .filter(|&weapon| weapon != STOCK_WEAPON)
                 .collect(),
         }
     }
 }
 
-/// Items and weapons, one entry each, without the stock cannon.
+/// Items and weapons, one entry each, without the stock weapon.
 #[derive(Reflect, Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gear {
     pub items: Vec<ItemKind>,

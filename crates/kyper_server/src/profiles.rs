@@ -286,6 +286,7 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
     use kyper_net::iroh::{EndpointId, RemoteEndpointId, SecretKey};
     use kyper_net::protocol::{Readiness, ServerMatch, ServerRoster, ServerSettings};
+    use kyper_sim::loadout::STOCK_WEAPON;
     use kyper_sim::match_loop::{ShipFate, ShipResult};
 
     use super::*;
@@ -366,7 +367,7 @@ mod tests {
             greedy.inventory.add(ItemKind::RepairKit, &config);
         }
         apply(ProfileRequest::SetLoadout(greedy), &mut profile, &config);
-        assert_eq!(profile.loadout.weapon, WeaponKind::Cannon, "not stashed");
+        assert_eq!(profile.loadout.weapon, STOCK_WEAPON, "not stashed");
         assert_eq!(profile.loadout.inventory.count(ItemKind::RepairKit), 1);
 
         apply(

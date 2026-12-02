@@ -680,7 +680,7 @@ Modular ships make heading matter (turret arcs, engine layout, long ships), so s
 - Controls (relative): W/S or left stick up/down throttle, A/D or left stick left/right turn, Z/C strafe (keyboard only for now; the gamepad's bumpers reel the beam). The stick uses a per-axis dead zone so pushing up doesn't also turn. Aim is unchanged.
 - **Ship classes** (prototype stand-ins for fittings) are replaced by the three stock fittings (§11.4, phase 3); light, medium and heavy are now only their names.
 - Lobby: **SHIP** (the local players' stock fitting) and **STEERING** (scheme of the local players). `KYPER_SHIP=light|medium|heavy` and `KYPER_STEERING=absolute|relative` set them for quickstart runs.
-- **Playtest (2026-12-01):** both schemes feel good; rotate-and-thrust is slightly preferred. Both stay, as a player setting.
+- **Playtest (2026-12-01):** both schemes feel good; rotate-and-thrust is slightly preferred. Both stay, as a player setting; rotate-and-thrust is the default (2026-12-02).
 - *Still open:* drift (an optional flight assist that cancels sideways drift), gamepad strafe, and whether turning from real inertia (built, §11.4) flies well enough or long ships need a turn assist.
 
 ### 11.7 Phases

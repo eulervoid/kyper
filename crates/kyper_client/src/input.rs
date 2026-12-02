@@ -143,9 +143,9 @@ impl Default for LightSwitch {
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SteeringScheme {
     /// Twin-stick: push where to go; the hull turns that way.
-    #[default]
     Absolute,
     /// Rotate-and-thrust: up and down thrust forwards and backwards, left and right turn.
+    #[default]
     Relative,
 }
 

@@ -738,6 +738,7 @@ struct PickupLook {
 struct PickupAssets {
     shield_charge: PickupLook,
     repair_kit: PickupLook,
+    mining_laser: PickupLook,
     cannon: PickupLook,
     charge_cannon: PickupLook,
     grenade_launcher: PickupLook,
@@ -772,6 +773,16 @@ fn create_pickup_assets(
         repair_kit: PickupLook {
             mesh: meshes.add(Cuboid::from_length(radius * 1.5)),
             material: glowing(REPAIR_KIT_COLOR, LinearRgba::rgb(4.0, 1.6, 0.4)),
+        },
+        mining_laser: PickupLook {
+            // Axis along Y: a thin rod, the emitter.
+            mesh: meshes.add(
+                Cylinder::new(radius * 0.4, radius * 2.6)
+                    .mesh()
+                    .resolution(8)
+                    .build(),
+            ),
+            material: glowing(MINING_LASER_COLOR, LinearRgba::rgb(4.0, 0.7, 0.5)),
         },
         cannon: PickupLook {
             mesh: meshes.add(Cuboid::new(radius * 1.0, radius * 2.0, radius * 0.7)),
@@ -810,8 +821,7 @@ fn add_pickup_visuals(
         Pickup::Weapon(WeaponKind::Cannon) => &assets.cannon,
         Pickup::Weapon(WeaponKind::ChargeCannon) => &assets.charge_cannon,
         Pickup::Weapon(WeaponKind::GrenadeLauncher) => &assets.grenade_launcher,
-        // Every ship has the stock mining laser; it is never dropped.
-        Pickup::Weapon(WeaponKind::MiningLaser) => return,
+        Pickup::Weapon(WeaponKind::MiningLaser) => &assets.mining_laser,
     };
     commands.entity(add.entity).insert((
         Mesh3d(look.mesh.clone()),
@@ -1572,7 +1582,8 @@ fn draw_beams<const VIEW: usize>(
     holders: Query<(Entity, &TractorBeam, &Transform)>,
     targets: Query<&Transform>,
     observables: Query<(), With<Observable>>,
-    holds: Query<(&Cargo, &Salvage)>,
+    holds: Query<(&Hold, &Salvage)>,
+    hold_config: Res<HoldConfig>,
     inputs: Query<&ShipInput>,
     transports: Query<&Transport>,
     canisters: Query<&Canister>,
@@ -1631,21 +1642,22 @@ fn draw_beams<const VIEW: usize>(
                 // The caller's crystals going over to its loading transport (`load_over_tethers`).
                 let loading = transports.get(target).is_ok_and(|transport| {
                     transport.caller == holder && transport.state.takes_cargo(tick.0)
-                }) && hold.is_some_and(|(cargo, _)| cargo.units > 0);
+                }) && hold.is_some_and(|(hold, _)| hold.crystals() > 0);
                 // Crystals going between the hold and a canister (`transfer_canisters`).
                 let transfer = inputs
                     .get(holder)
                     .ok()
                     .and_then(|input| canister_transfer(input, beam));
                 let (filling, emptying) = match (transfer, canisters.get(target), hold) {
-                    (Some((_, transfer)), Ok(canister), Some((cargo, _))) => match transfer {
+                    (Some((_, transfer)), Ok(canister), Some((hold, _))) => match transfer {
                         CanisterTransfer::Fill => (
-                            cargo.units > 0 && canister.has_room(&canister_config),
+                            hold.crystals() > 0 && canister.has_room(&canister_config),
                             false,
                         ),
-                        CanisterTransfer::Empty => {
-                            (false, canister.units >= 1.0 && cargo.free() > 0)
-                        }
+                        CanisterTransfer::Empty => (
+                            false,
+                            canister.units >= 1.0 && hold.room_for_crystals(&hold_config) > 0,
+                        ),
                         CanisterTransfer::None => (false, false),
                     },
                     _ => (false, false),
@@ -1806,7 +1818,7 @@ fn add_ship_visuals(
             paint: lit_materials.add(turret_paint),
         };
         // `swap_turret_models` follows the weapon from here on.
-        let weapon = weapons.map_or(STOCK_WEAPON, |weapons| weapons.active().kind());
+        let weapon = weapons.map_or(Loadout::FREE_WEAPON, Weapons::fitted);
         spawn_turret(&mut commands, ship, weapon, barrel, &models);
     }
 }
@@ -1873,8 +1885,8 @@ fn spawn_turret(
     turret.insert(barrel);
 }
 
-/// Swaps a ship's turret model for the one of the weapon it now has: a found weapon
-/// picked up, the stock weapon back when the ship is destroyed and drops it. The barrel keeps
+/// Swaps a ship's turret model for the one of the weapon it now has fitted: a spare swapped
+/// in, the free loadout's weapon back when the ship is destroyed and drops it. The barrel keeps
 /// its paint; its muzzle flashes and heat light go with the old model.
 fn swap_turret_models(
     ships: Query<(Entity, &Weapons, &Children), Changed<Weapons>>,

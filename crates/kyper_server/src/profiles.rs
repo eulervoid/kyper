@@ -149,7 +149,8 @@ fn send_profiles_to_new_players(
 /// back either way, so they always see what the server keeps.
 fn receive_profile_requests(
     mut clients: Query<(Entity, &Account, &mut MessageReceiver<ProfileRequest>), With<ClientOf>>,
-    item_config: Res<ItemConfig>,
+    hold_config: Res<HoldConfig>,
+    modules: Res<ModuleConfig>,
     mut profiles: ResMut<Profiles>,
     mut senders: Query<&mut MessageSender<OwnProfile>>,
 ) {
@@ -159,17 +160,24 @@ fn receive_profile_requests(
             continue;
         }
         for request in requests {
-            profiles.change(player.0, |profile| apply(request, profile, &item_config));
+            profiles.change(player.0, |profile| {
+                apply(request, profile, &hold_config, &modules)
+            });
         }
         send_profile(&mut senders, client, profiles.profile(player.0));
     }
 }
 
 /// Changes `profile` as `request` asks, within what its stash holds.
-fn apply(request: ProfileRequest, profile: &mut Profile, item_config: &ItemConfig) {
+fn apply(
+    request: ProfileRequest,
+    profile: &mut Profile,
+    hold_config: &HoldConfig,
+    modules: &ModuleConfig,
+) {
     match request {
         ProfileRequest::SetLoadout(loadout) => {
-            profile.loadout = profile.stash.fit(&loadout, item_config);
+            profile.loadout = profile.stash.fit(&loadout, hold_config, modules);
         }
         ProfileRequest::Buy(kind) => {
             profile.stash.buy(kind);
@@ -182,7 +190,8 @@ fn apply(request: ProfileRequest, profile: &mut Profile, item_config: &ItemConfi
 fn take_loadouts(
     ships: Query<(&Name, &ControlledBy), With<Ship>>,
     players: Query<&Account, With<ClientOf>>,
-    item_config: Res<ItemConfig>,
+    hold_config: Res<HoldConfig>,
+    modules: Res<ModuleConfig>,
     mut profiles: ResMut<Profiles>,
     mut settings: ResMut<MatchSettings>,
     mut senders: Query<&mut MessageSender<OwnProfile>>,
@@ -195,7 +204,7 @@ fn take_loadouts(
             continue;
         };
         let loadout = profiles.change(player.0, |profile| {
-            let loadout = profile.stash.fit(&profile.loadout, &item_config);
+            let loadout = profile.stash.fit(&profile.loadout, &hold_config, &modules);
             profile
                 .stash
                 .take(&loadout.gear())
@@ -286,7 +295,6 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
     use kyper_net::iroh::{EndpointId, RemoteEndpointId, SecretKey};
     use kyper_net::protocol::{Readiness, ServerMatch, ServerRoster, ServerSettings};
-    use kyper_sim::loadout::STOCK_WEAPON;
     use kyper_sim::match_loop::{ShipFate, ShipResult};
 
     use super::*;
@@ -323,10 +331,7 @@ mod tests {
             extracted: repair_kits(1),
             lost: Gear::default(),
         });
-        profile
-            .loadout
-            .inventory
-            .add(ItemKind::RepairKit, &ItemConfig::default());
+        profile.loadout.carried = repair_kits(1);
         profile
     }
 
@@ -357,23 +362,27 @@ mod tests {
 
     #[test]
     fn requests_stay_within_the_stash() {
-        let config = ItemConfig::default();
+        let config = (HoldConfig::default(), ModuleConfig::default());
         let mut profile = stocked_profile();
-        let mut greedy = Loadout {
+        let greedy = Loadout {
             weapon: WeaponKind::GrenadeLauncher,
+            carried: repair_kits(3),
             ..default()
         };
-        for _ in 0..3 {
-            greedy.inventory.add(ItemKind::RepairKit, &config);
-        }
-        apply(ProfileRequest::SetLoadout(greedy), &mut profile, &config);
-        assert_eq!(profile.loadout.weapon, STOCK_WEAPON, "not stashed");
-        assert_eq!(profile.loadout.inventory.count(ItemKind::RepairKit), 1);
+        apply(
+            ProfileRequest::SetLoadout(greedy),
+            &mut profile,
+            &config.0,
+            &config.1,
+        );
+        assert_eq!(profile.loadout.weapon, Loadout::FREE_WEAPON, "not stashed");
+        assert_eq!(profile.loadout.carried.count(ItemKind::RepairKit), 1);
 
         apply(
             ProfileRequest::Buy(ItemKind::RepairKit),
             &mut profile,
-            &config,
+            &config.0,
+            &config.1,
         );
         assert_eq!(profile.stash.item_count(ItemKind::RepairKit), 2);
         assert_eq!(
@@ -385,7 +394,8 @@ mod tests {
         apply(
             ProfileRequest::Buy(ItemKind::RepairKit),
             &mut broke,
-            &config,
+            &config.0,
+            &config.1,
         );
         assert_eq!(broke, Profile::default());
     }

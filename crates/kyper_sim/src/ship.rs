@@ -4,11 +4,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::beam::{BeamConfig, TractorBeam};
 use crate::canister::CanisterDeployer;
-use crate::crystal::{Cargo, CrystalConfig};
 use crate::fitting::Fitting;
 use crate::health::{Destroyed, Health, Shield};
+use crate::hold::{Hold, HoldConfig};
 use crate::input::{PreviousShipInput, ShipInput, Steering};
-use crate::item::{Inventory, ItemUse};
+use crate::item::ItemUse;
 use crate::light::{Exposure, Observable, Sight};
 use crate::loadout::{Haul, Loadout};
 use crate::match_loop::{DeathRule, MatchSettings, MatchState};
@@ -36,8 +36,7 @@ use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
     Turret,
     Weapons,
     TractorBeam,
-    Cargo,
-    Inventory,
+    Hold,
     ItemUse,
     Salvage,
     Loadout,
@@ -282,12 +281,12 @@ fn build_ship(
     trigger: On<Insert<Fitting>>,
     config: Res<ShipConfig>,
     modules: Res<ModuleConfig>,
-    mut ships: Query<(&Fitting, &mut Cargo), With<Ship>>,
+    mut ships: Query<(&Fitting, &mut Hold), With<Ship>>,
     mut commands: Commands,
 ) {
-    if let Ok((fitting, mut cargo)) = ships.get_mut(trigger.entity) {
+    if let Ok((fitting, mut hold)) = ships.get_mut(trigger.entity) {
         let stats = ShipStats::new(fitting, &modules);
-        cargo.capacity = stats.hold_capacity;
+        hold.set_capacity(stats.hold_capacity_grams);
         commands
             .entity(trigger.entity)
             .insert(ship_physics(stats, &config, &modules));
@@ -298,15 +297,15 @@ fn build_ship(
 fn rebuild_ships(
     config: Res<ShipConfig>,
     modules: Res<ModuleConfig>,
-    mut ships: Query<(Entity, &Fitting, &mut Cargo), With<Ship>>,
+    mut ships: Query<(Entity, &Fitting, &mut Hold), With<Ship>>,
     mut commands: Commands,
 ) {
     if modules.is_added() {
         return;
     }
-    for (ship, fitting, mut cargo) in &mut ships {
+    for (ship, fitting, mut hold) in &mut ships {
         let stats = ShipStats::new(fitting, &modules);
-        cargo.capacity = stats.hold_capacity;
+        hold.set_capacity(stats.hold_capacity_grams);
         commands
             .entity(ship)
             .insert(ship_physics(stats, &config, &modules));
@@ -326,15 +325,15 @@ fn apply_damping_config(
     }
 }
 
-/// A ship weighs its modules plus its cargo, spread over the ship like its modules. Set
-/// every tick from the hold, so a rollback that restores the hold restores the mass with
-/// it.
+/// A ship weighs its modules plus its hold's load, spread over the ship like its modules.
+/// Set every tick from the hold, so a rollback that restores the hold restores the mass
+/// with it.
 fn weigh_holds(
-    crystals: Res<CrystalConfig>,
-    mut ships: Query<(&ShipStats, &Cargo, &mut Mass, &mut AngularInertia), With<Ship>>,
+    config: Res<HoldConfig>,
+    mut ships: Query<(&ShipStats, &Hold, &mut Mass, &mut AngularInertia), With<Ship>>,
 ) {
-    for (stats, cargo, mut mass, mut inertia) in &mut ships {
-        let loaded = stats.mass + cargo.units as f32 * crystals.unit_mass;
+    for (stats, hold, mut mass, mut inertia) in &mut ships {
+        let loaded = stats.mass + hold.load_grams(&config) as f32 / 1000.0;
         mass.set_if_neq(Mass(loaded));
         inertia.set_if_neq(AngularInertia(stats.angular_inertia * loaded / stats.mass));
     }

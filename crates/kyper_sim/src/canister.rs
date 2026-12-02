@@ -19,8 +19,9 @@ use rand::RngExt;
 use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidFieldConfig, AsteroidShape};
 use crate::beam::TractorBeam;
-use crate::crystal::{Cargo, CrystalConfig, CrystalDeposit, Spill, spawn_crystal_pickups};
+use crate::crystal::{CrystalConfig, CrystalDeposit, Spill, spawn_crystal_pickups};
 use crate::health::{Destroyed, Health};
+use crate::hold::{Hold, HoldConfig};
 use crate::input::{CanisterTransfer, PreviousShipInput, ShipInput};
 use crate::match_loop::MatchState;
 use crate::mine::{Mine, hazard_spots};
@@ -378,13 +379,14 @@ pub(crate) fn extract(
 pub(crate) fn transfer_canisters(
     tick: Res<SimTick>,
     config: Res<CanisterConfig>,
-    mut ships: Query<(&ShipInput, &TractorBeam, &mut Cargo), (With<Ship>, Without<ShipInactive>)>,
+    hold_config: Res<HoldConfig>,
+    mut ships: Query<(&ShipInput, &TractorBeam, &mut Hold), (With<Ship>, Without<ShipInactive>)>,
     mut canisters: Query<&mut Canister>,
 ) {
     if !tick.0.is_multiple_of(config.fill_ticks.max(1) as u64) {
         return;
     }
-    for (input, beam, mut cargo) in &mut ships {
+    for (input, beam, mut hold) in &mut ships {
         let Some((target, transfer)) = canister_transfer(input, beam) else {
             continue;
         };
@@ -392,13 +394,14 @@ pub(crate) fn transfer_canisters(
             continue;
         };
         match transfer {
-            CanisterTransfer::Fill if cargo.units > 0 && canister.has_room(&config) => {
-                cargo.units -= 1;
+            CanisterTransfer::Fill if hold.crystals() > 0 && canister.has_room(&config) => {
+                hold.take_crystals(1);
                 canister.units += 1.0;
             }
-            CanisterTransfer::Empty if canister.units >= 1.0 && cargo.free() > 0 => {
+            CanisterTransfer::Empty
+                if canister.units >= 1.0 && hold.add_crystals(1, &hold_config) == 1 =>
+            {
                 canister.units -= 1.0;
-                cargo.units += 1;
             }
             CanisterTransfer::None | CanisterTransfer::Fill | CanisterTransfer::Empty => {}
         }

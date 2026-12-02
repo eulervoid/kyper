@@ -11,7 +11,7 @@
 //! (`ProfileRequest`), and the screen shows the profile the server sends back. Launch becomes
 //! Ready: the server takes the loadout into the match once everyone is ready, and settles it.
 //!
-//! Quickstart runs (`debug`) skip the base station, fly the stock loadout and leave the
+//! Quickstart runs (`debug`) skip the base station, fly the free loadout and leave the
 //! profiles alone.
 
 use std::path::PathBuf;
@@ -218,14 +218,19 @@ fn settle_profiles(
     commands.remove_resource::<TakenLoadouts>();
 }
 
-/// Trims each picked loadout to what the stash still holds (the last match may have lost
-/// it).
-fn fit_loadouts(mut profiles: ResMut<LocalProfiles>, item_config: Res<ItemConfig>) {
+/// Builds each picked loadout on the lobby's SHIP setting (until the base station fits
+/// modules) and trims it to what the stash still holds (the last match may have lost it)
+/// and its hold takes.
+fn fit_loadouts(
+    mut profiles: ResMut<LocalProfiles>,
+    local_fitting: Res<LocalFitting>,
+    hold_config: Res<HoldConfig>,
+    modules: Res<ModuleConfig>,
+) {
     for local in &mut profiles.0 {
-        local.profile.loadout = local
-            .profile
-            .stash
-            .fit(&local.profile.loadout, &item_config);
+        let profile = &mut local.profile;
+        profile.loadout.fitting = local_fitting.0.fitting();
+        profile.loadout = profile.stash.fit(&profile.loadout, &hold_config, &modules);
     }
 }
 
@@ -238,8 +243,12 @@ fn save_profiles(profiles: Res<LocalProfiles>) {
 /// A part of a loadout, shown as a stepper row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LoadoutPart {
+    /// The fitted weapon.
     Weapon,
+    /// Items in the hold.
     Item(ItemKind),
+    /// Spare weapons in the hold.
+    SpareWeapon(WeaponKind),
 }
 
 /// A stepper row for local player `player`'s loadout part.
@@ -255,6 +264,10 @@ struct LoadoutValue {
     player: usize,
     part: LoadoutPart,
 }
+
+/// Shows how much of local player `player`'s hold their loadout takes.
+#[derive(Component, Debug, Clone, Copy)]
+struct HoldText(usize);
 
 /// Shows what local player `player`'s stash holds and their credits.
 /// Once joined, `player` is 0, this game's player.
@@ -353,7 +366,7 @@ fn spawn_base_station(
                     .with_children(|footer| {
                         footer.spawn((
                             font.text(
-                                "WHAT YOU TAKE IN IS LOST IF YOUR SHIP IS.\nTHE CANNON IS ALWAYS FREE.",
+                                "WHAT YOU TAKE IN IS LOST IF YOUR SHIP IS.\nTHE MINING LASER IS ALWAYS FREE.",
                                 TEXT,
                                 DIM,
                             ),
@@ -409,17 +422,23 @@ fn spawn_player_column(
         column.spawn(font.label("Loadout"));
         let parts = [LoadoutPart::Weapon]
             .into_iter()
-            .chain(ItemKind::ALL.map(LoadoutPart::Item));
+            .chain(ItemKind::ALL.map(LoadoutPart::Item))
+            .chain(WeaponKind::ALL.map(LoadoutPart::SpareWeapon));
         for part in parts {
             let caption = match part {
                 LoadoutPart::Weapon => "WEAPON",
                 LoadoutPart::Item(ItemKind::ShieldCharge) => "SHIELD",
                 LoadoutPart::Item(ItemKind::RepairKit) => "REPAIR",
+                LoadoutPart::SpareWeapon(WeaponKind::MiningLaser) => "+LASER",
+                LoadoutPart::SpareWeapon(WeaponKind::Cannon) => "+CANNON",
+                LoadoutPart::SpareWeapon(WeaponKind::ChargeCannon) => "+CHARGE",
+                LoadoutPart::SpareWeapon(WeaponKind::GrenadeLauncher) => "+LAUNCHER",
             };
             ui::spawn_stepper_row(column, font, caption, LoadoutValue { player, part }, 154.0)
                 .insert(LoadoutRow { player, part })
                 .observe(step_loadout);
         }
+        column.spawn((HoldText(player), font.text("", TEXT, DIM)));
         column.spawn(font.label("Buy"));
         for kind in ItemKind::ALL {
             column
@@ -435,7 +454,8 @@ fn spawn_player_column(
 fn step_loadout(
     step: On<Step>,
     rows: Query<&LoadoutRow>,
-    item_config: Res<ItemConfig>,
+    hold_config: Res<HoldConfig>,
+    modules: Res<ModuleConfig>,
     session: Res<net::Session>,
     mut profiles: ResMut<LocalProfiles>,
     server_profiles: Query<&ServerProfile>,
@@ -447,26 +467,35 @@ fn step_loadout(
     match *session {
         net::Session::Local => {
             let profile = &mut profiles.0[row.player].profile;
-            profile.loadout = stepped_loadout(profile, row.part, step.by, &item_config);
+            profile.loadout = stepped_loadout(profile, row.part, step.by, &hold_config, &modules);
         }
         net::Session::Join { client } => {
             if let Ok(ServerProfile(profile)) = server_profiles.get(client) {
-                let loadout = stepped_loadout(profile, row.part, step.by, &item_config);
+                let loadout = stepped_loadout(profile, row.part, step.by, &hold_config, &modules);
                 request(&mut senders, client, ProfileRequest::SetLoadout(loadout));
             }
         }
     }
 }
 
-/// `profile`'s loadout with `part` stepped `by`, within what its stash holds.
+/// `profile`'s loadout with `part` stepped `by`, within what its stash holds and its hold
+/// takes. Adding what doesn't fit leaves it as it is.
 fn stepped_loadout(
     profile: &Profile,
     part: LoadoutPart,
     by: i32,
-    item_config: &ItemConfig,
+    hold_config: &HoldConfig,
+    modules: &ModuleConfig,
 ) -> Loadout {
     let Profile { stash, loadout } = profile;
-    let mut loadout = loadout.clone();
+    let mut stepped = loadout.clone();
+    let mut step_carried = |thing| {
+        if by > 0 {
+            stepped.carried.push(thing);
+        } else {
+            stepped.carried.remove(thing);
+        }
+    };
     match part {
         LoadoutPart::Weapon => {
             let choices: Vec<WeaponKind> = WeaponKind::ALL
@@ -477,19 +506,22 @@ fn stepped_loadout(
                 .iter()
                 .position(|&kind| kind == loadout.weapon)
                 .unwrap_or(0) as i32;
-            loadout.weapon = choices[(index + by).rem_euclid(choices.len() as i32) as usize];
+            stepped.weapon = choices[(index + by).rem_euclid(choices.len() as i32) as usize];
         }
-        LoadoutPart::Item(kind) => {
-            if by > 0 {
-                if loadout.inventory.count(kind) < stash.item_count(kind) {
-                    loadout.inventory.add(kind, item_config);
-                }
-            } else {
-                loadout.inventory.remove(kind);
-            }
-        }
+        LoadoutPart::Item(kind) => step_carried(Thing::Item(kind)),
+        LoadoutPart::SpareWeapon(kind) => step_carried(Thing::Weapon(kind)),
     }
-    loadout
+    let fitted = stash.fit(&stepped, hold_config, modules);
+    let added = match part {
+        LoadoutPart::Weapon => false,
+        LoadoutPart::Item(_) | LoadoutPart::SpareWeapon(_) => by > 0,
+    };
+    // Adding what doesn't fit would trim something else instead.
+    if added && fitted != stepped {
+        loadout.clone()
+    } else {
+        fitted
+    }
 }
 
 fn buy(
@@ -516,9 +548,11 @@ fn show_profiles(
     session: Res<net::Session>,
     profiles: Res<LocalProfiles>,
     server_profiles: Query<&ServerProfile>,
-    item_config: Res<ItemConfig>,
-    mut stash_texts: Query<(&StashText, &mut Text), Without<LoadoutValue>>,
-    mut values: Query<(&LoadoutValue, &mut Text), Without<StashText>>,
+    hold_config: Res<HoldConfig>,
+    modules: Res<ModuleConfig>,
+    mut stash_texts: Query<(&StashText, &mut Text), (Without<LoadoutValue>, Without<HoldText>)>,
+    mut values: Query<(&LoadoutValue, &mut Text), (Without<StashText>, Without<HoldText>)>,
+    mut hold_texts: Query<(&HoldText, &mut Text), (Without<StashText>, Without<LoadoutValue>)>,
 ) {
     let shown = shown_profiles(*session, &profiles, &server_profiles);
     for (stash_text, mut text) in &mut stash_texts {
@@ -537,14 +571,28 @@ fn show_profiles(
         let loadout = &profile.loadout;
         let value = match value.part {
             LoadoutPart::Weapon => ui::weapon_name(loadout.weapon).to_string(),
-            LoadoutPart::Item(kind) => format!(
-                "{} / {}",
-                loadout.inventory.count(kind),
-                item_config.capacity(kind)
-            ),
+            LoadoutPart::Item(kind) => loadout.carried.count(kind).to_string(),
+            LoadoutPart::SpareWeapon(kind) => loadout.carried.weapon_count(kind).to_string(),
         };
         if text.0 != value {
             text.0 = value;
+        }
+    }
+    for (HoldText(player), mut text) in &mut hold_texts {
+        let Some(profile) = shown.get(*player) else {
+            continue;
+        };
+        let loadout = &profile.loadout;
+        let capacity = ShipStats::new(&loadout.fitting, &modules).hold_capacity_grams;
+        let taken = hold_config.gear_grams(&loadout.carried);
+        let room = capacity.saturating_sub(taken) / hold_config.crystal_grams.max(1);
+        let listing = format!(
+            "HOLD {:.2} / {:.2} KG, ROOM FOR {room} CRYSTALS",
+            taken as f32 / 1000.0,
+            capacity as f32 / 1000.0
+        );
+        if text.0 != listing {
+            text.0 = listing;
         }
     }
 }
@@ -556,7 +604,7 @@ fn stash_listing(stash: &Stash) -> String {
         .map(|kind| (ui::item_name(kind), stash.item_count(kind)));
     let weapons = WeaponKind::ALL
         .into_iter()
-        .filter(|&kind| kind != STOCK_WEAPON)
+        .filter(|&kind| kind != Loadout::FREE_WEAPON)
         .map(|kind| (ui::weapon_name(kind), stash.weapon_count(kind)));
     let mut lines = vec![format!("{:<18}{:>5}", "CREDITS", stash.credits())];
     lines.extend(
@@ -654,7 +702,8 @@ fn launch(
     mut commands: Commands,
     session: Res<net::Session>,
     roster: Res<Roster>,
-    item_config: Res<ItemConfig>,
+    hold_config: Res<HoldConfig>,
+    modules: Res<ModuleConfig>,
     local_fitting: Res<LocalFitting>,
     mut profiles: ResMut<LocalProfiles>,
     mut settings: ResMut<MatchSettings>,
@@ -673,9 +722,12 @@ fn launch(
     let mut taken = Vec::new();
     for ((index, local), ship) in profiles.0.iter_mut().enumerate().zip(local_ships) {
         let stash = &mut local.profile.stash;
-        let mut loadout = stash.fit(&local.profile.loadout, &item_config);
         // The lobby's SHIP setting picks the fitting until the base station fits modules.
-        loadout.fitting = local_fitting.0.fitting();
+        let picked = Loadout {
+            fitting: local_fitting.0.fitting(),
+            ..local.profile.loadout.clone()
+        };
+        let loadout = stash.fit(&picked, &hold_config, &modules);
         stash
             .take(&loadout.gear())
             .expect("a fitted loadout is in the stash");

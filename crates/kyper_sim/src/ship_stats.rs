@@ -40,8 +40,8 @@ pub struct ModuleSpec {
     pub lateral_thrust: f32,
     /// Torque (N·m) of its gyros.
     pub gyro_torque: f32,
-    /// Crystal units it holds.
-    pub hold: u32,
+    /// What its hold takes (g, `HoldConfig`).
+    pub hold_grams: u32,
 }
 
 impl ModuleSpec {
@@ -54,7 +54,7 @@ impl ModuleSpec {
             reverse_thrust: 0.0,
             lateral_thrust: 0.0,
             gyro_torque: 0.0,
-            hold: 0,
+            hold_grams: 0,
         }
     }
 }
@@ -77,7 +77,7 @@ pub struct ModuleConfig {
 
 impl Default for ModuleConfig {
     /// Tuned so the medium stock fitting flies like the original ship: 2.4 kg, 60 N
-    /// forwards, 30 backwards, 24 sideways, a hold of 60.
+    /// forwards, 30 backwards, 24 sideways, a hold of 1920 g (60 crystals).
     fn default() -> Self {
         Self {
             bow: ModuleSpec {
@@ -88,12 +88,12 @@ impl Default for ModuleConfig {
             bow_nose: 0.4,
             basic_core: ModuleSpec {
                 gyro_torque: 100.0,
-                hold: 30,
+                hold_grams: 960,
                 ..ModuleSpec::structure(Vec2::new(1.3, 1.0), 0.8)
             },
             frame: ModuleSpec::structure(Vec2::new(0.9, 0.8), 0.5),
             cargo_pod: ModuleSpec {
-                hold: 30,
+                hold_grams: 960,
                 ..ModuleSpec::structure(Vec2::new(1.5, 0.8), 0.5)
             },
             stern: ModuleSpec {
@@ -189,8 +189,8 @@ pub struct ShipStats {
     /// Most torque (N·m) the ship turns itself with: its gyros, and its manoeuvring jets
     /// fore and aft of the centre of mass pushing opposite ways.
     pub turn_torque: f32,
-    /// Crystal units.
-    pub hold_capacity: u32,
+    /// What its hold takes (g, `HoldConfig`).
+    pub hold_capacity_grams: u32,
 }
 
 impl ShipStats {
@@ -216,7 +216,7 @@ impl ShipStats {
             reverse: DirectionalThrust::default(),
             strafe: DirectionalThrust::default(),
             turn_torque: 0.0,
-            hold_capacity: 0,
+            hold_capacity_grams: 0,
         };
         for (placed, spec) in modules.iter().zip(&specs) {
             // From the centre of mass to where the module's nozzles push.
@@ -230,7 +230,7 @@ impl ShipStats {
             stats.strafe.force += spec.lateral_thrust;
             stats.strafe.torque += lever.perp_dot(Vec2::X * spec.lateral_thrust);
             stats.turn_torque += spec.gyro_torque + spec.lateral_thrust * lever.y.abs();
-            stats.hold_capacity += spec.hold;
+            stats.hold_capacity_grams += spec.hold_grams;
         }
         stats.modules = modules;
         stats
@@ -364,7 +364,7 @@ mod tests {
         assert_eq!(medium.forward.force, 60.0);
         assert_eq!(medium.reverse.force, 30.0);
         assert_eq!(medium.strafe.force, 24.0);
-        assert_eq!(medium.hold_capacity, 60);
+        assert_eq!(medium.hold_capacity_grams, 1920);
         // Symmetric: thrusting forwards or backwards doesn't turn it.
         assert!(medium.forward.torque.abs() < 1e-4);
         assert!(medium.reverse.torque.abs() < 1e-4);

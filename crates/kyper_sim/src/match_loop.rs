@@ -56,7 +56,7 @@ pub struct MatchSettings {
     pub death_rule: DeathRule,
     /// World seed. `None` picks a new random one for every match.
     pub seed: Option<u64>,
-    /// What the ships take in, by ship name. Ships not listed (AI) fly the stock loadout.
+    /// What the ships take in, by ship name. Ships not listed (AI) fly the free loadout.
     pub loadouts: BTreeMap<String, Loadout>,
 }
 

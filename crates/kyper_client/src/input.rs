@@ -15,6 +15,8 @@ use bevy::{
     window::PrimaryWindow,
 };
 use bevy_enhanced_input::prelude::*;
+// The input condition, not the ship's hold.
+use bevy_enhanced_input::prelude::Hold;
 use kyper_sim::prelude::*;
 use lightyear::prelude::PredictionSystems;
 use lightyear::prelude::input::native::ActionState;
@@ -100,10 +102,22 @@ struct UseRepairKit;
 #[action_output(f32)]
 struct Ping;
 
-/// Toggles the ship lights (fires once per press).
+/// Toggles the ship lights (fires once per press, or once per hold of the gamepad's
+/// North, whose tap swaps weapons).
 #[derive(InputAction)]
 #[action_output(f32)]
 struct ToggleLights;
+
+/// Swaps the fitted weapon for the next one in the hold (the sim acts on the press).
+#[derive(InputAction)]
+#[action_output(f32)]
+struct SwapWeapon;
+
+/// North does two things: a tap swaps weapons, holding it this long (s) toggles the lights.
+const NORTH_HOLD_SECS: f32 = 0.3;
+/// How long (s) a weapon swap stays pressed in the ship's input: a gamepad tap fires for
+/// a single frame, which may fall between two sim ticks.
+const SWAP_PRESS_SECS: f32 = 0.05;
 
 /// What the controls page calls an action. Every ship action has one, so the page lists
 /// exactly what is bound.
@@ -124,6 +138,12 @@ pub enum ShipInputGate {
     /// The ship flies, but its buttons stay off until every one is released, so the press
     /// that closed the menu (or started the match) doesn't fire or deploy.
     AwaitingRelease,
+}
+
+/// Until when (s, elapsed) a controller's ship holds the weapon swap button.
+#[derive(Component, Default, Clone, Copy)]
+struct SwapPress {
+    until_secs: f32,
 }
 
 /// State of a controller's light switch. Starts on, so new players can see.
@@ -218,6 +238,7 @@ pub enum HeldButton {
     UseShieldCharge,
     UseRepairKit,
     Ping,
+    SwapWeapon,
 }
 
 impl std::str::FromStr for HeldButton {
@@ -237,6 +258,7 @@ impl std::str::FromStr for HeldButton {
             "shield_charge" => Self::UseShieldCharge,
             "repair_kit" => Self::UseRepairKit,
             "ping" => Self::Ping,
+            "swap_weapon" => Self::SwapWeapon,
             _ => return Err(format!("no button named {name:?}")),
         })
     }
@@ -472,13 +494,24 @@ pub fn spawn_local_controller(
                     Binding(GamepadButton::RightThumb)
                 ]
                 --
-                Action::<ToggleLights>::new()
-                ControlName("LIGHTS")
-                ~Press::new(BUTTON_ACTUATION)
+                Action::<SwapWeapon>::new()
+                ControlName("SWAP WEAPON")
                 Bindings [
-                    Binding(KeyCode::KeyL)
+                    Binding(KeyCode::Tab)
+                    ~Down::new(BUTTON_ACTUATION)
                     --
                     Binding(GamepadButton::North)
+                    ~Tap::new(NORTH_HOLD_SECS)
+                ]
+                --
+                Action::<ToggleLights>::new()
+                ControlName("LIGHTS")
+                Bindings [
+                    Binding(KeyCode::KeyL)
+                    ~Press::new(BUTTON_ACTUATION)
+                    --
+                    Binding(GamepadButton::North)
+                    ~Hold::new(NORTH_HOLD_SECS).one_shot(true)
                 ]
             ]
         })
@@ -488,6 +521,7 @@ pub fn spawn_local_controller(
             ControlledShip(ship),
             ControllerCamera(camera),
             LightSwitch::default(),
+            SwapPress::default(),
             ShipInputGate::AwaitingRelease,
         ))
         .id()
@@ -512,6 +546,7 @@ struct ActionQueries<'w, 's> {
     use_repair_kit: Query<'w, 's, &'static TriggerState, With<Action<UseRepairKit>>>,
     ping: Query<'w, 's, &'static TriggerState, With<Action<Ping>>>,
     toggle_lights: Query<'w, 's, &'static TriggerState, With<Action<ToggleLights>>>,
+    swap_weapon: Query<'w, 's, &'static TriggerState, With<Action<SwapWeapon>>>,
 }
 
 impl ActionQueries<'_, '_> {
@@ -530,6 +565,7 @@ impl ActionQueries<'_, '_> {
             HeldButton::UseShieldCharge => self.use_shield_charge.contains(action),
             HeldButton::UseRepairKit => self.use_repair_kit.contains(action),
             HeldButton::Ping => self.ping.contains(action),
+            HeldButton::SwapWeapon => self.swap_weapon.contains(action),
         }
     }
 
@@ -548,6 +584,7 @@ impl ActionQueries<'_, '_> {
             || pressed(actions, &self.use_repair_kit)
             || pressed(actions, &self.ping)
             || pressed(actions, &self.toggle_lights)
+            || pressed(actions, &self.swap_weapon)
     }
 }
 
@@ -613,9 +650,11 @@ fn write_ship_input(
         &ControllerCamera,
         &InputDevice,
         &mut LightSwitch,
+        &mut SwapPress,
         &mut ShipInputGate,
         Has<HeldInput>,
     )>,
+    time: Res<Time>,
     actions: ActionQueries,
     scheme: Res<SteeringScheme>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
@@ -626,7 +665,9 @@ fn write_ship_input(
         &GlobalTransform,
     )>,
 ) {
-    for (ctrl_actions, ship, camera, device, mut lights, mut gate, held_input) in &mut controllers {
+    for (ctrl_actions, ship, camera, device, mut lights, mut swap, mut gate, held_input) in
+        &mut controllers
+    {
         let Ok((mut input, network_input, ship_tf)) = ships.get_mut(ship.0) else {
             continue;
         };
@@ -648,6 +689,10 @@ fn write_ship_input(
         };
         if buttons && pressed(ctrl_actions, &actions.toggle_lights) {
             lights.on = !lights.on;
+        }
+        let now = time.elapsed_secs();
+        if buttons && pressed(ctrl_actions, &actions.swap_weapon) {
+            swap.until_secs = now + SWAP_PRESS_SECS;
         }
 
         let stick = read(ctrl_actions, &actions.aim_stick);
@@ -703,6 +748,7 @@ fn write_ship_input(
                 beacon: pressed(ctrl_actions, &actions.beacon),
                 use_item,
                 ping: pressed(ctrl_actions, &actions.ping),
+                swap_weapon: now < swap.until_secs,
             }
         } else {
             ShipInput {

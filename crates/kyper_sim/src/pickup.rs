@@ -1,7 +1,7 @@
-//! Loose things floating in space that ships collect by flying close (or reeling them in
-//! with the tractor beam; crystals they also draw in from a few metres away): crystals go to the [`Cargo`], items to the [`Inventory`], and a
-//! weapon into the ship's [`Weapons`] in place of its stock weapon. A destroyed ship
-//! drops everything it carries and every weapon it found as pickups.
+//! Loose things floating in space that ships collect into their [`Hold`] by flying close
+//! (or reeling them in with the tractor beam; crystals they also draw in from a few metres
+//! away), as far as its capacity by weight takes them. A destroyed ship drops everything
+//! it carries and its fitted weapon as pickups.
 
 use std::f32::consts::TAU;
 
@@ -11,9 +11,11 @@ use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
 use crate::beam::TractorBeam;
-use crate::crystal::{Cargo, CrystalConfig, Spill, spawn_crystal_pickups};
+use crate::crystal::{CrystalConfig, Spill, spawn_crystal_pickups};
 use crate::health::Destroyed;
-use crate::item::{Inventory, ItemConfig, ItemKind};
+use crate::hold::{Hold, HoldConfig, Thing};
+use crate::item::ItemKind;
+use crate::loadout::Loadout;
 use crate::match_loop::MatchState;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive};
@@ -66,46 +68,25 @@ pub enum Pickup {
     Weapon(WeaponKind),
 }
 
-/// What a ship holds that pickups go into.
-pub struct Hold<'a> {
-    pub cargo: &'a Cargo,
-    pub inventory: &'a Inventory,
-    pub weapons: &'a Weapons,
-}
-
 impl Pickup {
     /// Whether a ship with this hold can take (some of) it.
-    pub fn fits(&self, hold: Hold, config: &ItemConfig) -> bool {
+    pub fn fits(&self, hold: &Hold, config: &HoldConfig) -> bool {
         match *self {
-            Pickup::Crystals { units } => units > 0 && hold.cargo.free() > 0,
-            Pickup::Item(kind) => hold.inventory.has_room(kind, config),
-            Pickup::Weapon(kind) => hold.weapons.can_equip(kind),
+            Pickup::Crystals { units } => units > 0 && hold.room_for_crystals(config) > 0,
+            Pickup::Item(kind) => hold.fits(Thing::Item(kind), config),
+            Pickup::Weapon(kind) => hold.fits(Thing::Weapon(kind), config),
         }
     }
 
     /// Puts as much of it into the hold as fits; returns whether all of it went in.
-    pub(crate) fn stow(
-        &mut self,
-        cargo: &mut Cargo,
-        inventory: &mut Inventory,
-        weapons: &mut Weapons,
-        config: &ItemConfig,
-    ) -> bool {
+    pub(crate) fn stow(&mut self, hold: &mut Hold, config: &HoldConfig) -> bool {
         match *self {
             Pickup::Crystals { ref mut units } => {
-                let taken = (*units).min(cargo.free());
-                cargo.units += taken;
-                *units -= taken;
+                *units -= hold.add_crystals(*units, config);
                 *units == 0
             }
-            Pickup::Item(kind) => inventory.add(kind, config),
-            Pickup::Weapon(kind) => {
-                let fits = weapons.can_equip(kind);
-                if fits {
-                    weapons.equip(kind);
-                }
-                fits
-            }
+            Pickup::Item(kind) => hold.add(Thing::Item(kind), config),
+            Pickup::Weapon(kind) => hold.add(Thing::Weapon(kind), config),
         }
     }
 }
@@ -184,53 +165,36 @@ pub(crate) fn spawn_thing_pickup(
     ));
 }
 
-/// A single pickup that isn't crystals: an item or a weapon.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Thing {
-    Item(ItemKind),
-    Weapon(WeaponKind),
-}
-
-/// A destroyed ship spills its cargo, items and the weapons it found.
+/// A destroyed ship spills its hold and its fitted weapon.
 pub(crate) fn drop_loot_of_destroyed_ships(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     config: Res<PickupConfig>,
     crystal_config: Res<CrystalConfig>,
     mut destroyed: MessageReader<Destroyed>,
-    mut ships: Query<
-        (
-            &mut Cargo,
-            &mut Inventory,
-            &mut Weapons,
-            &Position,
-            &LinearVelocity,
-        ),
-        With<Ship>,
-    >,
+    mut ships: Query<(&mut Hold, &mut Weapons, &Position, &LinearVelocity), With<Ship>>,
 ) {
     for event in destroyed.read() {
-        let Ok((mut cargo, mut inventory, mut weapons, position, velocity)) =
-            ships.get_mut(event.entity)
-        else {
+        let Ok((mut hold, mut weapons, position, velocity)) = ships.get_mut(event.entity) else {
             continue;
         };
+        let (crystals, mut gear) = hold.take_all();
         spawn_crystal_pickups(
             &mut commands,
             &mut rng,
             &config,
             &crystal_config,
             Spill {
-                units: cargo.units,
+                units: crystals,
                 origin: position.0,
                 velocity: velocity.0,
                 direction: Vec2::ZERO,
             },
         );
-        cargo.units = 0;
-        let items = inventory.take_all().into_iter().map(Thing::Item);
-        let found = weapons.take_found().into_iter().map(Thing::Weapon);
-        for thing in items.chain(found) {
+        // It comes back (in a respawn match) with the free loadout's weapon.
+        gear.push(Thing::Weapon(weapons.fitted()));
+        weapons.fit(Loadout::FREE_WEAPON);
+        for thing in gear.things() {
             spawn_thing_pickup(
                 &mut commands,
                 &mut rng,
@@ -249,7 +213,8 @@ pub(crate) fn drop_loot_of_destroyed_ships(
 /// ship. One a tractor beam holds stays with the beam.
 pub(crate) fn pull_crystals(
     config: Res<PickupConfig>,
-    ships: Query<(&Cargo, &Position, &LinearVelocity), (With<Ship>, Without<ShipInactive>)>,
+    hold_config: Res<HoldConfig>,
+    ships: Query<(&Hold, &Position, &LinearVelocity), (With<Ship>, Without<ShipInactive>)>,
     beams: Query<&TractorBeam>,
     mut pickups: Query<(Entity, &Pickup, Forces), Without<Ship>>,
 ) {
@@ -271,7 +236,7 @@ pub(crate) fn pull_crystals(
         let here = forces.position();
         let nearest = ships
             .iter()
-            .filter(|(cargo, ..)| cargo.free() > 0)
+            .filter(|(hold, ..)| hold.room_for_crystals(&hold_config) > 0)
             .map(|(_, position, velocity)| (position.0.distance(here), position.0, velocity.0))
             .filter(|(distance, ..)| *distance < config.pull_radius)
             .min_by(|a, b| a.0.total_cmp(&b.0));
@@ -295,26 +260,18 @@ pub(crate) fn pull_crystals(
 pub(crate) fn collect_pickups(
     mut commands: Commands,
     config: Res<PickupConfig>,
-    item_config: Res<ItemConfig>,
-    mut ships: Query<
-        (&mut Cargo, &mut Inventory, &mut Weapons, &Position),
-        (With<Ship>, Without<ShipInactive>),
-    >,
+    hold_config: Res<HoldConfig>,
+    mut ships: Query<(&mut Hold, &Position), (With<Ship>, Without<ShipInactive>)>,
     mut pickups: Query<(Entity, &mut Pickup, &Position)>,
 ) {
     for (entity, mut pickup, position) in &mut pickups {
-        for (mut cargo, mut inventory, mut weapons, ship_position) in &mut ships {
-            let hold = Hold {
-                cargo: &cargo,
-                inventory: &inventory,
-                weapons: &weapons,
-            };
-            if !pickup.fits(hold, &item_config)
+        for (mut hold, ship_position) in &mut ships {
+            if !pickup.fits(&hold, &hold_config)
                 || position.distance(ship_position.0) > config.collect_radius
             {
                 continue;
             }
-            if pickup.stow(&mut cargo, &mut inventory, &mut weapons, &item_config) {
+            if pickup.stow(&mut hold, &hold_config) {
                 commands.entity(entity).despawn();
                 break;
             }

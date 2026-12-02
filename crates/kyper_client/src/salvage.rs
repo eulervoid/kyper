@@ -17,7 +17,7 @@ use crate::lighting::{LightFieldTextures, LitMaterial, StarShadow};
 use crate::models::{Model, Models};
 use crate::render::{
     BEAM_Z, CANNON_COLOR, CHARGE_CANNON_COLOR, CRYSTAL_COLOR, GRENADE_LAUNCHER_COLOR, LocalSight,
-    REPAIR_KIT_COLOR, SHIELD_CHARGE_COLOR,
+    MINING_LASER_COLOR, REPAIR_KIT_COLOR, SHIELD_CHARGE_COLOR,
 };
 use crate::roster::InputDevice;
 use crate::ship_model::{ShipModelAssets, insert_ship_model};
@@ -62,6 +62,7 @@ struct SalvageAssets {
     crystals: Handle<StandardMaterial>,
     shield_charge: Handle<StandardMaterial>,
     repair_kit: Handle<StandardMaterial>,
+    mining_laser: Handle<StandardMaterial>,
     cannon: Handle<StandardMaterial>,
     charge_cannon: Handle<StandardMaterial>,
     grenade_launcher: Handle<StandardMaterial>,
@@ -97,6 +98,7 @@ impl FromWorld for SalvageAssets {
             crystals: glowing(CRYSTAL_COLOR, 3.0),
             shield_charge: glowing(SHIELD_CHARGE_COLOR, 3.0),
             repair_kit: glowing(REPAIR_KIT_COLOR, 3.0),
+            mining_laser: glowing(MINING_LASER_COLOR, 3.0),
             cannon: glowing(CANNON_COLOR, 3.0),
             charge_cannon: glowing(CHARGE_CANNON_COLOR, 3.0),
             grenade_launcher: glowing(GRENADE_LAUNCHER_COLOR, 3.0),
@@ -341,39 +343,35 @@ struct OpenedHatch {
     until_secs: f32,
 }
 
-/// The parts of a hold that salvage adds to.
-#[derive(Clone, Copy, PartialEq)]
+/// What a hold carries, to tell what salvage added to it.
+#[derive(Clone, PartialEq)]
 struct HoldCount {
     crystals: u32,
-    shield_charges: u32,
-    repair_kits: u32,
-    weapon: WeaponKind,
+    gear: Gear,
 }
 
 impl HoldCount {
-    fn of(cargo: &Cargo, inventory: &Inventory, weapons: &Weapons) -> Self {
+    fn of(hold: &Hold) -> Self {
         Self {
-            crystals: cargo.units,
-            shield_charges: inventory.count(ItemKind::ShieldCharge),
-            repair_kits: inventory.count(ItemKind::RepairKit),
-            weapon: weapons.active().kind(),
+            crystals: hold.crystals(),
+            gear: hold.gear(),
         }
     }
 
     /// The kinds of loot that `self` holds more of than `before`.
-    fn gained_since(self, before: HoldCount) -> impl Iterator<Item = Pickup> {
-        [
-            (self.crystals > before.crystals).then(|| Pickup::Crystals {
-                units: self.crystals - before.crystals,
-            }),
-            (self.shield_charges > before.shield_charges)
-                .then_some(Pickup::Item(ItemKind::ShieldCharge)),
-            (self.repair_kits > before.repair_kits).then_some(Pickup::Item(ItemKind::RepairKit)),
-            (self.weapon != before.weapon && self.weapon != STOCK_WEAPON)
-                .then_some(Pickup::Weapon(self.weapon)),
-        ]
-        .into_iter()
-        .flatten()
+    fn gained_since(&self, before: &HoldCount) -> impl Iterator<Item = Pickup> {
+        let crystals = (self.crystals > before.crystals).then(|| Pickup::Crystals {
+            units: self.crystals - before.crystals,
+        });
+        let items = ItemKind::ALL
+            .into_iter()
+            .filter(|&kind| self.gear.count(kind) > before.gear.count(kind))
+            .map(Pickup::Item);
+        let weapons = WeaponKind::ALL
+            .into_iter()
+            .filter(|&kind| self.gear.weapon_count(kind) > before.gear.weapon_count(kind))
+            .map(Pickup::Weapon);
+        crystals.into_iter().chain(items).chain(weapons)
     }
 }
 
@@ -390,20 +388,13 @@ struct ReeledLoot {
 fn watch_salvage(
     time: Res<Time>,
     assets: Res<SalvageAssets>,
-    mut ships: Query<(
-        Entity,
-        &Salvage,
-        &Cargo,
-        &Inventory,
-        &Weapons,
-        Option<&mut SalvageWatch>,
-    )>,
+    mut ships: Query<(Entity, &Salvage, &Hold, Option<&mut SalvageWatch>)>,
     derelicts: Query<&Derelict>,
     mut commands: Commands,
 ) {
     let now = time.elapsed_secs();
-    for (ship, salvage, cargo, inventory, weapons, watch) in &mut ships {
-        let hold = HoldCount::of(cargo, inventory, weapons);
+    for (ship, salvage, hold, watch) in &mut ships {
+        let hold = HoldCount::of(hold);
         let Some(mut watch) = watch else {
             commands.entity(ship).insert(SalvageWatch {
                 working: salvage.hatch(),
@@ -429,13 +420,13 @@ fn watch_salvage(
         }
         watch.working = salvage.hatch();
         if let Some(opened) = watch.opened.filter(|opened| now < opened.until_secs) {
-            for pickup in hold.gained_since(watch.hold) {
+            for pickup in hold.gained_since(&watch.hold) {
                 let material = match pickup {
                     Pickup::Crystals { .. } => &assets.crystals,
                     Pickup::Item(ItemKind::ShieldCharge) => &assets.shield_charge,
                     Pickup::Item(ItemKind::RepairKit) => &assets.repair_kit,
-                    // The stock weapon is never loot; it shows as the cannon if it ever is.
-                    Pickup::Weapon(WeaponKind::Cannon | WeaponKind::MiningLaser) => &assets.cannon,
+                    Pickup::Weapon(WeaponKind::MiningLaser) => &assets.mining_laser,
+                    Pickup::Weapon(WeaponKind::Cannon) => &assets.cannon,
                     Pickup::Weapon(WeaponKind::ChargeCannon) => &assets.charge_cannon,
                     Pickup::Weapon(WeaponKind::GrenadeLauncher) => &assets.grenade_launcher,
                 };

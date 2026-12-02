@@ -1,12 +1,11 @@
 //! Ship weapons and projectiles.
 //!
-//! A ship has weapon slots ([`Weapons`]); this ship has one, holding the stock weapon
-//! ([`STOCK_WEAPON`], part of the free loadout) unless it found something better. Weapons
-//! are found as pickups ([`crate::pickup::Pickup::Weapon`]): a ship whose slot holds the
-//! stock weapon picks one up and fits it in place of it, and drops it again when it is
-//! destroyed.
+//! A ship has one fitted weapon ([`Weapons`]), the trigger fires it, and it carries spare
+//! ones in its hold ([`Hold`]): the swap button fits the next spare and puts the fitted
+//! one into the hold ([`swap_weapons`]). Every weapon is loot: found as a pickup
+//! ([`crate::pickup::Pickup::Weapon`]), dropped by a destroyed ship, extracted with it.
 //!
-//! - The **mining laser** (the stock weapon) is a continuous beam while the trigger is held: it eats through
+//! - The **mining laser** (the free loadout's weapon) is a continuous beam while the trigger is held: it eats through
 //!   rocks and knocks crystals off them, but barely scratches a shield. It fires no
 //!   projectile: every tick its beam damages the first thing along it ([`MiningLaserBeam`]).
 //! - The **cannon** fires bolts as long as the trigger is held, but every shot heats it up:
@@ -39,8 +38,10 @@ use serde::{Deserialize, Serialize};
 use crate::asteroid::Asteroid;
 use crate::explosion::{Blast, spawn_explosion};
 use crate::health::{Damage, Shield};
+use crate::hold::Hold;
+use crate::input::PreviousShipInput;
 use crate::input::ShipInput;
-use crate::loadout::STOCK_WEAPON;
+use crate::loadout::Loadout;
 use crate::match_loop::MatchState;
 use crate::pickup::Pickup;
 use crate::ship::{Ship, ShipInactive, Turret};
@@ -431,63 +432,67 @@ pub struct GrenadeLauncher {
     pub next_fire_tick: u64,
 }
 
-/// A ship's weapon slots. The trigger fires the first; ships with more than one slot will
-/// switch between them.
+/// A ship's fitted weapon, which the trigger fires.
 #[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub struct Weapons {
-    slots: Vec<Weapon>,
+    fitted: Weapon,
 }
 
-/// One slot, holding the stock weapon.
+/// The free loadout's weapon.
 impl Default for Weapons {
     fn default() -> Self {
-        Self {
-            slots: vec![Weapon::new(STOCK_WEAPON)],
-        }
+        Self::new(Loadout::FREE_WEAPON)
     }
 }
 
 impl Weapons {
+    pub fn new(kind: WeaponKind) -> Self {
+        Self {
+            fitted: Weapon::new(kind),
+        }
+    }
+
     /// The weapon the trigger fires.
     pub fn active(&self) -> &Weapon {
-        &self.slots[0]
+        &self.fitted
     }
 
     pub fn active_mut(&mut self) -> &mut Weapon {
-        &mut self.slots[0]
+        &mut self.fitted
     }
 
-    /// Whether the mining laser's beam is on: it is the active weapon and `input` holds the
+    pub fn fitted(&self) -> WeaponKind {
+        self.fitted.kind()
+    }
+
+    /// Fits a `kind`, fresh, in place of what was fitted.
+    pub fn fit(&mut self, kind: WeaponKind) {
+        self.fitted = Weapon::new(kind);
+    }
+
+    /// Whether the mining laser's beam is on: it is the fitted weapon and `input` holds the
     /// trigger. For a ship that is in play.
     pub fn fires_mining_laser(&self, input: &ShipInput) -> bool {
-        input.fire && matches!(self.active(), Weapon::MiningLaser(_))
+        input.fire && matches!(self.fitted, Weapon::MiningLaser(_))
     }
+}
 
-    /// Whether picking up a `kind` would fit it: only in place of the stock weapon, so a
-    /// ship never throws away a weapon it found.
-    pub fn can_equip(&self, kind: WeaponKind) -> bool {
-        self.active().kind() == STOCK_WEAPON && kind != STOCK_WEAPON
-    }
-
-    /// Fits a `kind` into the active slot, in place of what it held.
-    pub fn equip(&mut self, kind: WeaponKind) {
-        *self.active_mut() = Weapon::new(kind);
-    }
-
-    /// Takes out every weapon but the stock one, which the slots fall back to, and
-    /// returns them: what a destroyed ship drops.
-    pub fn take_found(&mut self) -> Vec<WeaponKind> {
-        let found = self
-            .slots
-            .iter()
-            .map(Weapon::kind)
-            .filter(|&kind| kind != STOCK_WEAPON)
-            .collect();
-        for slot in &mut self.slots {
-            *slot = Weapon::new(STOCK_WEAPON);
+/// Pressing the swap button fits the next spare weapon from the hold, which takes the
+/// fitted one in its place. A weapon swapped in starts fresh (cold, uncharged, loaded).
+pub(crate) fn swap_weapons(
+    mut ships: Query<
+        (&ShipInput, &PreviousShipInput, &mut Hold, &mut Weapons),
+        (With<Ship>, Without<ShipInactive>),
+    >,
+) {
+    for (input, previous, mut hold, mut weapons) in &mut ships {
+        if !input.swap_weapon || previous.0.swap_weapon || hold.weapons().is_empty() {
+            continue;
         }
-        found
+        if let Some(next) = hold.swap_weapon(weapons.fitted()) {
+            weapons.fit(next);
+        }
     }
 }
 
@@ -595,7 +600,8 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<GrenadeLauncherConfig>()
         .add_systems(
             FixedUpdate,
-            fire_weapons
+            (swap_weapons, fire_weapons)
+                .chain()
                 .in_set(SimSet::Control)
                 .after(crate::ship::turn_turrets),
         )
@@ -1097,21 +1103,5 @@ mod tests {
             .collect();
         let cooldown = config.cooldown_ticks as u64;
         assert_eq!(fired, vec![0, cooldown, 2 * cooldown]);
-    }
-
-    #[test]
-    fn only_the_stock_weapon_is_swapped_for_a_found_weapon() {
-        let mut weapons = Weapons::default();
-        assert_eq!(weapons.active().kind(), STOCK_WEAPON);
-        assert!(!weapons.can_equip(STOCK_WEAPON));
-        assert!(weapons.can_equip(WeaponKind::ChargeCannon));
-        weapons.equip(WeaponKind::ChargeCannon);
-        assert_eq!(weapons.active().kind(), WeaponKind::ChargeCannon);
-        assert!(
-            !weapons.can_equip(WeaponKind::ChargeCannon),
-            "a found weapon is never thrown away"
-        );
-        assert_eq!(weapons.take_found(), vec![WeaponKind::ChargeCannon]);
-        assert_eq!(weapons, Weapons::default(), "back to the stock weapon");
     }
 }

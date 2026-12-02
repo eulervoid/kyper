@@ -39,10 +39,10 @@ use serde::{Deserialize, Serialize};
 use crate::arena::ArenaConfig;
 use crate::beam::TractorBeam;
 use crate::canister::{Canister, CanisterState};
-use crate::crystal::{Cargo, CrystalConfig, Spill, spawn_crystal_pickups};
+use crate::crystal::{CrystalConfig, Spill, spawn_crystal_pickups};
 use crate::health::{Damage, Destroyed, Health, HitZone, HitZoneDestroyed, HitZones, Shield};
+use crate::hold::Hold;
 use crate::input::ShipInput;
-use crate::item::Inventory;
 use crate::light::{Exposure, Occluder};
 use crate::loadout::{Haul, Loadout};
 use crate::match_loop::{DeathRule, MatchSettings, MatchState};
@@ -858,7 +858,7 @@ pub(crate) fn fly_transports(
         (
             Option<&ShipInactive>,
             &mut Haul,
-            &mut Inventory,
+            &mut Hold,
             &mut Weapons,
             &mut Loadout,
         ),
@@ -975,11 +975,11 @@ pub(crate) fn fly_transports(
         let load = transport.load();
         let warped_out = match transport.state {
             TransportState::Departing { .. } => {
-                if let Ok((_, mut haul, mut inventory, mut weapons, mut loadout)) =
+                if let Ok((_, mut haul, mut hold, mut weapons, mut loadout)) =
                     ships.get_mut(transport.caller)
                 {
                     haul.crystals += load;
-                    haul.extract(&mut inventory, &mut weapons, &mut loadout);
+                    haul.extract(&mut hold, &mut weapons, &mut loadout);
                     commands
                         .entity(transport.caller)
                         .insert(ShipInactive::Extracted {
@@ -1178,7 +1178,7 @@ pub(crate) fn dock_callers(
     mut commands: Commands,
     config: Res<TransportConfig>,
     mut transports: Query<(&mut Transport, &Position, &Rotation)>,
-    mut ships: Query<(&Position, &mut Cargo, &TractorBeam), (With<Ship>, Without<ShipInactive>)>,
+    mut ships: Query<(&Position, &mut Hold, &TractorBeam), (With<Ship>, Without<ShipInactive>)>,
     canisters: Query<&Canister>,
     pickups: Query<&Pickup>,
 ) {
@@ -1186,14 +1186,14 @@ pub(crate) fn dock_callers(
         let TransportState::Waiting { .. } = transport.state else {
             continue;
         };
-        let Ok((caller_position, mut cargo, beam)) = ships.get_mut(transport.caller) else {
+        let Ok((caller_position, mut hold, beam)) = ships.get_mut(transport.caller) else {
             continue;
         };
         if config.distance_to_hull(position.0, *rotation, caller_position.0) > config.docking_range
         {
             continue;
         }
-        let mut load = cargo.units;
+        let mut load = hold.crystals();
         if let TractorBeam::Attached { target, .. } = *beam {
             let towed = loot_units(target, &canisters, &pickups);
             if towed > 0 {
@@ -1201,10 +1201,11 @@ pub(crate) fn dock_callers(
                 commands.entity(target).despawn();
             }
         }
-        // With every container shot open, the caller keeps its cargo (it can't bank it).
-        cargo.units = transport
-            .stow(load, config.container_capacity)
-            .min(cargo.units);
+        // With every container shot open, the caller keeps its crystals (it can't bank
+        // them).
+        let left = transport.stow(load, config.container_capacity);
+        let banked = hold.crystals().saturating_sub(left);
+        hold.take_crystals(banked);
         transport.state = TransportState::Departing {
             course: Course::Holding,
         };
@@ -1221,7 +1222,7 @@ pub(crate) fn load_over_tethers(
     tick: Res<SimTick>,
     config: Res<TransportConfig>,
     mut transports: Query<(Entity, &mut Transport)>,
-    mut ships: Query<(&mut Cargo, &TractorBeam), (With<Ship>, Without<ShipInactive>)>,
+    mut ships: Query<(&mut Hold, &TractorBeam), (With<Ship>, Without<ShipInactive>)>,
 ) {
     if !tick.0.is_multiple_of(config.transfer_ticks.max(1) as u64) {
         return;
@@ -1231,14 +1232,14 @@ pub(crate) fn load_over_tethers(
         if !transport.state.takes_cargo(tick.0) {
             continue;
         }
-        let Ok((mut cargo, beam)) = ships.get_mut(transport.caller) else {
+        let Ok((mut hold, beam)) = ships.get_mut(transport.caller) else {
             continue;
         };
         let tethered = matches!(*beam, TractorBeam::Attached { target, .. } if target == entity);
-        if !tethered || cargo.units == 0 || transport.is_full(config.container_capacity) {
+        if !tethered || hold.crystals() == 0 || transport.is_full(config.container_capacity) {
             continue;
         }
-        cargo.units -= 1;
+        hold.take_crystals(1);
         transport.stow(1, config.container_capacity);
         // Full, a hauling transport takes no more.
         let full = transport.is_full(config.container_capacity);
@@ -1429,7 +1430,7 @@ pub(crate) fn shoot_down_transports(
     settings: Res<MatchSettings>,
     mut destroyed: MessageReader<Destroyed>,
     transports: Query<(&Transport, &Position, &LinearVelocity)>,
-    mut ships: Query<(&mut Haul, &mut Inventory, &mut Weapons, &mut Loadout), With<Ship>>,
+    mut ships: Query<(&mut Haul, &mut Hold, &mut Weapons, &mut Loadout), With<Ship>>,
 ) {
     for event in destroyed.read() {
         let Ok((transport, position, velocity)) = transports.get(event.entity) else {
@@ -1451,12 +1452,12 @@ pub(crate) fn shoot_down_transports(
             TransportState::Departing { .. } => {
                 // The caller goes down with it, and so does everything it carried. It is
                 // gone if its player left the match aboard (`AbandonShip`).
-                if let Ok((mut haul, mut inventory, mut weapons, mut loadout)) =
+                if let Ok((mut haul, mut hold, mut weapons, mut loadout)) =
                     ships.get_mut(transport.caller)
                 {
                     haul.lose(&mut loadout);
-                    inventory.take_all();
-                    weapons.take_found();
+                    hold.take_all();
+                    weapons.fit(Loadout::FREE_WEAPON);
                 }
                 commands
                     .entity(transport.caller)

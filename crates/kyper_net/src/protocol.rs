@@ -288,8 +288,7 @@ impl Plugin for ProtocolPlugin {
         app.local_rollback::<Sight>();
         // Growth happens in steps (`CrystalConfig::step_ticks`), so this rarely changes.
         app.component::<CrystalDeposit>().replicate().predict();
-        app.component::<Cargo>().replicate().predict();
-        app.component::<Inventory>().replicate().predict();
+        app.component::<Hold>().replicate().predict();
         app.component::<ItemUse>().replicate().predict();
         app.component::<CanisterDeployer>().replicate().predict();
         app.component::<Canister>()

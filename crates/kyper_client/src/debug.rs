@@ -14,7 +14,7 @@
 //! starts. `KYPER_QUICKSTART=<secs>` also sets the match length. With
 //! `KYPER_QUICKSTART_PLAYERS=2`, a second local player joins without a device, flown by
 //! the AI, so split-screen can be checked with a screenshot. Quickstart matches fly the
-//! stock loadout and leave the profiles alone. `KYPER_QUICKSTART=base` opens the base
+//! free loadout and leave the profiles alone. `KYPER_QUICKSTART=base` opens the base
 //! station instead of starting the match. `KYPER_PROFILE_DIR=<dir>` keeps the profiles
 //! and the identity key there instead of the user's data directory.
 //!
@@ -342,7 +342,6 @@ fn base_station_once_seated(
 fn buy_once_joined(
     session: Res<net::Session>,
     profiles: Query<&ServerProfile>,
-    item_config: Res<ItemConfig>,
     mut senders: Query<&mut MessageSender<ProfileRequest>>,
     mut done: Local<bool>,
 ) {
@@ -368,7 +367,7 @@ fn buy_once_joined(
         };
         info!("KYPER_BUY: {name}");
         sender.send::<LobbyChannel>(ProfileRequest::Buy(kind));
-        loadout.inventory.add(kind, &item_config);
+        loadout.carried.items.push(kind);
     }
     // The server takes requests in order: this one sees the items bought.
     sender.send::<LobbyChannel>(ProfileRequest::SetLoadout(loadout));

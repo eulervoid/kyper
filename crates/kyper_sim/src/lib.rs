@@ -25,6 +25,7 @@ pub mod fitting;
 pub mod geometry;
 pub mod grappler;
 pub mod health;
+pub mod hold;
 pub mod impact;
 pub mod input;
 pub mod item;
@@ -56,18 +57,19 @@ pub mod prelude {
     pub use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
     pub use crate::beam::{BeamConfig, ThrownBy, TractorBeam};
     pub use crate::canister::{Canister, CanisterConfig, CanisterDeployer, CanisterState};
-    pub use crate::crystal::{Cargo, CrystalConfig, CrystalDeposit};
+    pub use crate::crystal::{CrystalConfig, CrystalDeposit};
     pub use crate::explosion::{Blast, Explosion};
     pub use crate::fitting::{Fitting, StockFitting};
     pub use crate::grappler::{Grappler, GrapplerConfig};
     pub use crate::health::{Health, HitZone, HitZones, Shield, ShieldBroken};
+    pub use crate::hold::{Hold, HoldConfig, Thing};
     pub use crate::impact::ImpactConfig;
     pub use crate::input::{CanisterTransfer, ShipInput, Steering};
-    pub use crate::item::{Inventory, ItemConfig, ItemKind, ItemUse};
+    pub use crate::item::{ItemConfig, ItemKind, ItemUse};
     pub use crate::light::{
         Contact, Exposure, LightConfig, LightSource, Observable, Occluder, Sight, SightRange,
     };
-    pub use crate::loadout::{Gear, Haul, Loadout, STOCK_WEAPON};
+    pub use crate::loadout::{Gear, Haul, Loadout};
     pub use crate::match_loop::{
         DeathRule, MAX_SHIPS, MatchResults, MatchSettings, MatchState, PLAYER_SPAWNS, RunningMatch,
         ShipFate, ShipResult, player_name,
@@ -241,6 +243,7 @@ impl Plugin for SimPlugin {
             ))
             .add_plugins((
                 item::plugin,
+                hold::plugin,
                 pickup::plugin,
                 salvage::plugin,
                 weld::plugin,

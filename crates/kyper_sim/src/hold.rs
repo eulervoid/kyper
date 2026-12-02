@@ -1,0 +1,311 @@
+//! What a ship carries (`docs/PLAN.md` §6.3): crystals, items and spare weapons in one
+//! [`Hold`], whose capacity is a weight that comes from the ship's modules. Everything in
+//! it weighs something ([`HoldConfig`]), and its load adds to the ship's mass, so a full
+//! hold is slow to get going and to turn.
+//!
+//! The fitted weapon is part of the ship, not the hold. Swapping it for a carried one
+//! ([`Hold::swap_weapon`]) puts it into the hold in the other's place; every weapon weighs
+//! the same, so a swap never overfills the hold.
+
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::item::ItemKind;
+use crate::loadout::Gear;
+use crate::weapon::WeaponKind;
+
+pub(crate) fn plugin(app: &mut App) {
+    app.register_type::<HoldConfig>()
+        .register_type::<Hold>()
+        .init_resource::<HoldConfig>();
+}
+
+/// What things weigh in a hold (g). A ship's capacity is in the same unit
+/// (`ShipStats::hold_capacity_grams`).
+#[derive(Resource, Reflect, Debug, Clone)]
+#[reflect(Resource)]
+pub struct HoldConfig {
+    /// A crystal unit: a full medium hold (60 units) makes the ship about 80% heavier.
+    pub crystal_grams: u32,
+    pub shield_charge_grams: u32,
+    pub repair_kit_grams: u32,
+    /// Any weapon, about ten crystals' worth. All weigh the same, so swapping the fitted
+    /// weapon for a carried one never changes the load.
+    pub weapon_grams: u32,
+}
+
+impl Default for HoldConfig {
+    fn default() -> Self {
+        Self {
+            crystal_grams: 32,
+            shield_charge_grams: 128,
+            repair_kit_grams: 128,
+            weapon_grams: 320,
+        }
+    }
+}
+
+impl HoldConfig {
+    pub fn grams(&self, thing: Thing) -> u32 {
+        match thing {
+            Thing::Item(ItemKind::ShieldCharge) => self.shield_charge_grams,
+            Thing::Item(ItemKind::RepairKit) => self.repair_kit_grams,
+            Thing::Weapon(_) => self.weapon_grams,
+        }
+    }
+
+    /// What all of `gear` weighs.
+    pub fn gear_grams(&self, gear: &Gear) -> u32 {
+        gear.things().map(|thing| self.grams(thing)).sum()
+    }
+}
+
+/// One thing a hold carries, other than crystals: an item or a weapon.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Thing {
+    Item(ItemKind),
+    Weapon(WeaponKind),
+}
+
+/// Everything a ship carries, within a capacity by weight.
+#[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[reflect(Component)]
+pub struct Hold {
+    /// From the ship's modules.
+    capacity_grams: u32,
+    crystals: u32,
+    shield_charges: u32,
+    repair_kits: u32,
+    /// Spare weapons, in the order the swap button brings them up.
+    weapons: Vec<WeaponKind>,
+}
+
+impl Hold {
+    pub fn with_capacity(capacity_grams: u32) -> Self {
+        Self {
+            capacity_grams,
+            ..default()
+        }
+    }
+
+    /// The ship's modules changed: what is already in it stays, even if it no longer fits.
+    pub fn set_capacity(&mut self, capacity_grams: u32) {
+        self.capacity_grams = capacity_grams;
+    }
+
+    pub fn capacity_grams(&self) -> u32 {
+        self.capacity_grams
+    }
+
+    pub fn crystals(&self) -> u32 {
+        self.crystals
+    }
+
+    pub fn count(&self, kind: ItemKind) -> u32 {
+        match kind {
+            ItemKind::ShieldCharge => self.shield_charges,
+            ItemKind::RepairKit => self.repair_kits,
+        }
+    }
+
+    fn count_mut(&mut self, kind: ItemKind) -> &mut u32 {
+        match kind {
+            ItemKind::ShieldCharge => &mut self.shield_charges,
+            ItemKind::RepairKit => &mut self.repair_kits,
+        }
+    }
+
+    /// The spare weapons, the next one the swap button brings up first.
+    pub fn weapons(&self) -> &[WeaponKind] {
+        &self.weapons
+    }
+
+    /// Items and weapons, one entry each, without the crystals.
+    pub fn gear(&self) -> Gear {
+        Gear {
+            items: ItemKind::ALL
+                .into_iter()
+                .flat_map(|kind| std::iter::repeat_n(kind, self.count(kind) as usize))
+                .collect(),
+            weapons: self.weapons.clone(),
+        }
+    }
+
+    /// What it all weighs (g).
+    pub fn load_grams(&self, config: &HoldConfig) -> u32 {
+        self.crystals * config.crystal_grams + config.gear_grams(&self.gear())
+    }
+
+    /// How much more it takes (g).
+    pub fn free_grams(&self, config: &HoldConfig) -> u32 {
+        self.capacity_grams.saturating_sub(self.load_grams(config))
+    }
+
+    /// How full it is, `0..=1`.
+    pub fn fill(&self, config: &HoldConfig) -> f32 {
+        (self.load_grams(config) as f32 / self.capacity_grams.max(1) as f32).min(1.0)
+    }
+
+    /// How many more crystal units fit.
+    pub fn room_for_crystals(&self, config: &HoldConfig) -> u32 {
+        self.free_grams(config) / config.crystal_grams.max(1)
+    }
+
+    pub fn fits(&self, thing: Thing, config: &HoldConfig) -> bool {
+        config.grams(thing) <= self.free_grams(config)
+    }
+
+    /// Takes in up to `units` crystals, as many as fit; returns how many it took.
+    pub fn add_crystals(&mut self, units: u32, config: &HoldConfig) -> u32 {
+        let taken = units.min(self.room_for_crystals(config));
+        self.crystals += taken;
+        taken
+    }
+
+    /// Sets how many crystals it holds, whether or not they fit.
+    pub fn set_crystals(&mut self, units: u32) {
+        self.crystals = units;
+    }
+
+    /// Gives out up to `units` crystals; returns how many it gave.
+    pub fn take_crystals(&mut self, units: u32) -> u32 {
+        let given = units.min(self.crystals);
+        self.crystals -= given;
+        given
+    }
+
+    /// Takes in `thing` if it fits; returns whether it did.
+    pub fn add(&mut self, thing: Thing, config: &HoldConfig) -> bool {
+        let fits = self.fits(thing, config);
+        if fits {
+            self.put(thing);
+        }
+        fits
+    }
+
+    /// Takes in `thing` whether or not it fits.
+    fn put(&mut self, thing: Thing) {
+        match thing {
+            Thing::Item(kind) => *self.count_mut(kind) += 1,
+            Thing::Weapon(kind) => self.weapons.push(kind),
+        }
+    }
+
+    /// Takes in all of `gear`, whether or not it fits: a loadout fitted to the hold before
+    /// the match, when the capacity may not be set yet.
+    pub fn put_gear(&mut self, gear: &Gear) {
+        for thing in gear.things() {
+            self.put(thing);
+        }
+    }
+
+    /// Takes in as much of `gear` as fits, in order; returns the rest.
+    pub fn add_gear(&mut self, gear: &Gear, config: &HoldConfig) -> Gear {
+        let mut rest = Gear::default();
+        for thing in gear.things() {
+            if !self.add(thing, config) {
+                rest.push(thing);
+            }
+        }
+        rest
+    }
+
+    /// Takes one item out if there is any; returns whether it did.
+    pub fn remove_item(&mut self, kind: ItemKind) -> bool {
+        let count = self.count_mut(kind);
+        let had = *count > 0;
+        if had {
+            *count -= 1;
+        }
+        had
+    }
+
+    /// Swaps the `fitted` weapon for the next spare one, which it returns; `fitted` goes to
+    /// the back of the line. Nothing if it carries no spare weapon.
+    pub fn swap_weapon(&mut self, fitted: WeaponKind) -> Option<WeaponKind> {
+        if self.weapons.is_empty() {
+            return None;
+        }
+        let next = self.weapons.remove(0);
+        self.weapons.push(fitted);
+        Some(next)
+    }
+
+    /// Swaps the fitted weapon for the spare `kind`, if it carries one; returns whether it
+    /// did. For the AI, which picks a weapon rather than cycling through them.
+    pub fn swap_weapon_for(&mut self, fitted: &mut WeaponKind, kind: WeaponKind) -> bool {
+        let Some(index) = self.weapons.iter().position(|&spare| spare == kind) else {
+            return false;
+        };
+        self.weapons[index] = std::mem::replace(fitted, kind);
+        true
+    }
+
+    /// Empties it, returning its crystals and everything else.
+    pub fn take_all(&mut self) -> (u32, Gear) {
+        let crystals = std::mem::take(&mut self.crystals);
+        let gear = self.gear();
+        *self = Self::with_capacity(self.capacity_grams);
+        (crystals, gear)
+    }
+
+    /// Empties it of everything but its crystals, returning it.
+    pub fn take_gear(&mut self) -> Gear {
+        let gear = self.gear();
+        *self = Self {
+            crystals: self.crystals,
+            ..Self::with_capacity(self.capacity_grams)
+        };
+        gear
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn everything_shares_the_weight() {
+        let config = HoldConfig::default();
+        let capacity = 60 * config.crystal_grams;
+        let mut hold = Hold::with_capacity(capacity);
+        assert_eq!(hold.room_for_crystals(&config), 60);
+        assert!(hold.add(Thing::Weapon(WeaponKind::Cannon), &config));
+        assert_eq!(
+            hold.room_for_crystals(&config),
+            60 - config.weapon_grams / config.crystal_grams
+        );
+        assert_eq!(hold.add_crystals(100, &config), 50, "as many as fit");
+        assert!(!hold.add(Thing::Item(ItemKind::RepairKit), &config), "full");
+        assert_eq!(hold.take_crystals(10), 10);
+        assert!(hold.add(Thing::Item(ItemKind::RepairKit), &config));
+        assert_eq!(
+            hold.load_grams(&config),
+            capacity - 10 * config.crystal_grams + config.repair_kit_grams
+        );
+    }
+
+    #[test]
+    fn swapping_cycles_the_spare_weapons() {
+        let config = HoldConfig::default();
+        let mut hold = Hold::with_capacity(10_000);
+        assert_eq!(hold.swap_weapon(WeaponKind::MiningLaser), None, "no spare");
+        hold.add(Thing::Weapon(WeaponKind::Cannon), &config);
+        hold.add(Thing::Weapon(WeaponKind::GrenadeLauncher), &config);
+        let load = hold.load_grams(&config);
+        assert_eq!(
+            hold.swap_weapon(WeaponKind::MiningLaser),
+            Some(WeaponKind::Cannon)
+        );
+        assert_eq!(
+            hold.weapons(),
+            [WeaponKind::GrenadeLauncher, WeaponKind::MiningLaser]
+        );
+        assert_eq!(hold.load_grams(&config), load, "a swap weighs the same");
+
+        let mut fitted = WeaponKind::Cannon;
+        assert!(hold.swap_weapon_for(&mut fitted, WeaponKind::MiningLaser));
+        assert_eq!(fitted, WeaponKind::MiningLaser);
+        assert!(!hold.swap_weapon_for(&mut fitted, WeaponKind::ChargeCannon));
+    }
+}

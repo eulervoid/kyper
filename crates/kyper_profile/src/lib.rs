@@ -12,8 +12,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use kyper_sim::item::{Inventory, ItemConfig, ItemKind};
-use kyper_sim::loadout::{Gear, Haul, Loadout, STOCK_WEAPON};
+use kyper_sim::hold::{HoldConfig, Thing};
+use kyper_sim::item::ItemKind;
+use kyper_sim::loadout::{Gear, Haul, Loadout};
+use kyper_sim::ship_stats::{ModuleConfig, ShipStats};
 use kyper_sim::weapon::WeaponKind;
 use serde::{Deserialize, Serialize};
 
@@ -36,8 +38,8 @@ pub struct Profile {
     pub loadout: Loadout,
 }
 
-/// What a player keeps between raids: credits, items and found weapons. The stock weapon
-/// ([`STOCK_WEAPON`]) is free and never stashed.
+/// What a player keeps between raids: credits, items and weapons. The free loadout's parts
+/// ([`Loadout::FREE_WEAPON`]) are there for the taking and never stashed.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stash {
     credits: u64,
@@ -63,29 +65,36 @@ impl Stash {
         self.weapons.get(&kind).copied().unwrap_or(0)
     }
 
-    /// Whether a loadout can take `kind`: the stock weapon always, others while stashed.
+    /// Whether a loadout can take `kind`: the free one always, others while stashed.
     pub fn has_weapon(&self, kind: WeaponKind) -> bool {
-        kind == STOCK_WEAPON || self.weapon_count(kind) > 0
+        kind == Loadout::FREE_WEAPON || self.weapon_count(kind) > 0
     }
 
-    /// The part of `loadout` the stash holds, within the item capacities: what is left of
-    /// a picked loadout after the stash lost some of it.
-    pub fn fit(&self, loadout: &Loadout, config: &ItemConfig) -> Loadout {
-        let mut inventory = Inventory::default();
-        for kind in ItemKind::ALL {
-            for _ in 0..loadout.inventory.count(kind).min(self.item_count(kind)) {
-                inventory.add(kind, config);
-            }
-        }
-        let weapon = if self.has_weapon(loadout.weapon) {
+    /// The part of `loadout` the stash holds and its fitting's hold takes: what is left of a
+    /// picked loadout after the stash lost some of it, or after a smaller fitting was
+    /// picked. A weapon the stash no longer holds is swapped for the free one.
+    pub fn fit(&self, loadout: &Loadout, hold: &HoldConfig, modules: &ModuleConfig) -> Loadout {
+        let mut left = self.clone();
+        let is_free = |thing| thing == Thing::Weapon(Loadout::FREE_WEAPON);
+        let mut take = |thing| is_free(thing) || left.take_thing(thing).is_ok();
+        let weapon = if take(Thing::Weapon(loadout.weapon)) {
             loadout.weapon
         } else {
-            STOCK_WEAPON
+            Loadout::FREE_WEAPON
         };
+        let mut free_grams = ShipStats::new(&loadout.fitting, modules).hold_capacity_grams;
+        let mut carried = Gear::default();
+        for thing in loadout.carried.things() {
+            let grams = hold.grams(thing);
+            if grams <= free_grams && take(thing) {
+                free_grams -= grams;
+                carried.push(thing);
+            }
+        }
         Loadout {
             fitting: loadout.fitting.clone(),
             weapon,
-            inventory,
+            carried,
         }
     }
 
@@ -100,25 +109,30 @@ impl Stash {
             *self.items.entry(kind).or_default() += 1;
         }
         for &kind in &gear.weapons {
-            if kind != STOCK_WEAPON {
+            if kind != Loadout::FREE_WEAPON {
                 *self.weapons.entry(kind).or_default() += 1;
             }
         }
     }
 
-    /// Takes all of `gear` out, or nothing if any of it is missing.
+    /// Takes all of `gear` out (the free weapon costs nothing), or nothing if any of it is
+    /// missing.
     pub fn take(&mut self, gear: &Gear) -> Result<(), NotInStash> {
         let mut rest = self.clone();
-        for &kind in &gear.items {
-            take_one(&mut rest.items, kind)?;
-        }
-        for &kind in &gear.weapons {
-            if kind != STOCK_WEAPON {
-                take_one(&mut rest.weapons, kind)?;
+        for thing in gear.things() {
+            if thing != Thing::Weapon(Loadout::FREE_WEAPON) {
+                rest.take_thing(thing)?;
             }
         }
         *self = rest;
         Ok(())
+    }
+
+    fn take_thing(&mut self, thing: Thing) -> Result<(), NotInStash> {
+        match thing {
+            Thing::Item(kind) => take_one(&mut self.items, kind),
+            Thing::Weapon(kind) => take_one(&mut self.weapons, kind),
+        }
     }
 
     /// Banks what a ship brought out: its crystals become credits, its gear goes in.
@@ -243,34 +257,55 @@ mod tests {
 
     #[test]
     fn a_loadout_fits_to_what_the_stash_holds() {
-        let config = ItemConfig::default();
-        let mut inventory = Inventory::default();
-        inventory.add(ItemKind::RepairKit, &config);
-        inventory.add(ItemKind::RepairKit, &config);
+        let (hold, modules) = (HoldConfig::default(), ModuleConfig::default());
         let picked = Loadout {
             weapon: WeaponKind::GrenadeLauncher,
-            inventory,
+            carried: gear(
+                &[ItemKind::RepairKit, ItemKind::RepairKit],
+                &[WeaponKind::GrenadeLauncher, Loadout::FREE_WEAPON],
+            ),
             ..Loadout::default()
         };
         let mut stash = Stash::default();
-        stash.put(&gear(&[ItemKind::RepairKit], &[]));
-        let fitted = stash.fit(&picked, &config);
-        assert_eq!(fitted.weapon, STOCK_WEAPON);
-        assert_eq!(fitted.inventory.count(ItemKind::RepairKit), 1);
-        assert!(stash.holds(&fitted.gear()));
+        stash.put(&gear(
+            &[ItemKind::RepairKit],
+            &[WeaponKind::GrenadeLauncher],
+        ));
+        let fitted = stash.fit(&picked, &hold, &modules);
+        assert_eq!(fitted.weapon, WeaponKind::GrenadeLauncher);
+        assert_eq!(
+            fitted.carried,
+            gear(&[ItemKind::RepairKit], &[Loadout::FREE_WEAPON]),
+            "one launcher, and it is fitted"
+        );
+        assert!(stash.holds(&fitted.paid_gear()));
 
-        stash.put(&picked.gear());
-        assert_eq!(stash.fit(&picked, &config), picked, "all there");
+        stash.put(&picked.paid_gear());
+        assert_eq!(stash.fit(&picked, &hold, &modules), picked, "all there");
     }
 
     #[test]
-    fn the_stock_weapon_is_free_and_never_stashed() {
+    fn a_loadout_fits_to_its_hold() {
+        let (hold, modules) = (HoldConfig::default(), ModuleConfig::default());
+        let capacity = ShipStats::new(&Loadout::default().fitting, &modules).hold_capacity_grams;
+        let lasers = (capacity / hold.weapon_grams + 2) as usize;
+        let picked = Loadout {
+            carried: gear(&[], &vec![Loadout::FREE_WEAPON; lasers]),
+            ..Loadout::default()
+        };
+        let fitted = Stash::default().fit(&picked, &hold, &modules);
+        assert_eq!(fitted.carried.weapons.len(), lasers - 2);
+        assert!(hold.gear_grams(&fitted.carried) <= capacity);
+    }
+
+    #[test]
+    fn the_free_weapon_is_free_and_never_stashed() {
         let mut stash = Stash::default();
-        assert!(stash.has_weapon(STOCK_WEAPON));
+        assert!(stash.has_weapon(Loadout::FREE_WEAPON));
         assert!(!stash.has_weapon(WeaponKind::GrenadeLauncher));
-        stash.put(&gear(&[], &[STOCK_WEAPON]));
+        stash.put(&gear(&[], &[Loadout::FREE_WEAPON]));
         assert_eq!(stash, Stash::default());
-        assert_eq!(stash.take(&gear(&[], &[STOCK_WEAPON])), Ok(()));
+        assert_eq!(stash.take(&gear(&[], &[Loadout::FREE_WEAPON])), Ok(()));
     }
 
     #[test]
@@ -316,12 +351,10 @@ mod tests {
             extracted: gear(&[ItemKind::RepairKit], &[WeaponKind::ChargeCannon]),
             lost: Gear::default(),
         });
-        let mut inventory = Inventory::default();
-        inventory.add(ItemKind::RepairKit, &ItemConfig::default());
         profile.loadout = Loadout {
             fitting: StockFitting::Heavy.fitting(),
             weapon: WeaponKind::ChargeCannon,
-            inventory,
+            carried: gear(&[ItemKind::RepairKit], &[WeaponKind::Cannon]),
         };
         profile.save(&path).unwrap();
         assert_eq!(Profile::load(&path).unwrap(), profile);

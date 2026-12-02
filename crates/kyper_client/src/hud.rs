@@ -119,7 +119,7 @@ impl HudLayout {
 enum HudField {
     Clock,
     State,
-    Cargo,
+    Hold,
     /// Canisters left to deploy.
     Canisters,
     Banked,
@@ -339,7 +339,7 @@ fn spawn_hud(commands: &mut Commands, font: &UiFont, camera: Entity, layout: Hud
 
     let clock = text_value(commands, font, HudField::Clock);
     let state = text_value(commands, font, HudField::State);
-    let cargo = text_value(commands, font, HudField::Cargo);
+    let hold = text_value(commands, font, HudField::Hold);
     let canisters = text_value(commands, font, HudField::Canisters);
     let banked = text_value(commands, font, HudField::Banked);
     let radar = text_value(commands, font, HudField::Radar);
@@ -349,9 +349,9 @@ fn spawn_hud(commands: &mut Commands, font: &UiFont, camera: Entity, layout: Hud
         column(commands, font, "STATE", state, 132.0),
         column(commands, font, "SHIELD", shield, GAUGE_WIDTH),
         column(commands, font, "HULL", hull, GAUGE_WIDTH),
-        column(commands, font, "GUN", weapon, 60.0),
+        column(commands, font, "GUN", weapon, 84.0),
         column(commands, font, "ITEMS", items, 76.0),
-        column(commands, font, "CARGO", cargo, 40.0),
+        column(commands, font, "HOLD", hold, 64.0),
         column(commands, font, "CANS", canisters, 60.0),
         column(commands, font, "BANKED", banked, 44.0),
         column(commands, font, "SIGNAL", signature, 50.0),
@@ -554,12 +554,12 @@ fn update_weapon(
     charge_config: Res<ChargeCannonConfig>,
     launcher_config: Res<GrenadeLauncherConfig>,
     views: Query<&PlayerView>,
-    ships: Query<(&Weapons, &ShipInput)>,
+    ships: Query<(&Weapons, &ShipInput, &Hold)>,
     mut names: Query<(&mut Text, &mut TextColor, &ComputedUiTargetCamera), With<WeaponName>>,
     mut fills: Query<(&mut Node, &mut BackgroundColor, &ComputedUiTargetCamera), With<WeaponFill>>,
 ) {
     // What the strip shows for a weapon: its name, the name's colour, and the bar.
-    let shown = |(weapons, input): (&Weapons, &ShipInput)| match *weapons.active() {
+    let shown = |(weapons, input, _): (&Weapons, &ShipInput, &Hold)| match *weapons.active() {
         // The bar is full while the beam is on.
         Weapon::MiningLaser(_) => {
             let on = if weapons.fires_mining_laser(input) {
@@ -605,8 +605,13 @@ fn update_weapon(
             continue;
         };
         let (name, name_color, ..) = shown(ship);
+        // How many spares the swap button brings up.
+        let name = match ship.2.weapons().len() {
+            0 => name.to_owned(),
+            spares => format!("{name} +{spares}"),
+        };
         if text.0 != name {
-            text.0 = name.to_owned();
+            text.0 = name;
         }
         color.set_if_neq(TextColor(name_color));
     }
@@ -627,21 +632,15 @@ fn update_items(
     tick: Res<SimTick>,
     config: Res<ItemConfig>,
     views: Query<&PlayerView>,
-    ships: Query<(&Inventory, &ItemUse)>,
+    ships: Query<(&Hold, &ItemUse)>,
     mut counts: Query<(&ItemCount, &mut Text, &ComputedUiTargetCamera)>,
     mut fills: Query<(&mut Node, &mut BackgroundColor, &ComputedUiTargetCamera), With<ItemUseFill>>,
 ) {
     for (ItemCount(kind), mut text, camera) in &mut counts {
-        let Some(Ok((inventory, _))) = viewed_ship(&views, camera).map(|ship| ships.get(ship))
-        else {
+        let Some(Ok((hold, _))) = viewed_ship(&views, camera).map(|ship| ships.get(ship)) else {
             continue;
         };
-        let content = format!(
-            "{} {}/{}",
-            item_name(*kind),
-            inventory.count(*kind),
-            config.capacity(*kind)
-        );
+        let content = format!("{} {}", item_name(*kind), hold.count(*kind));
         if text.0 != content {
             text.0 = content;
         }
@@ -705,7 +704,7 @@ fn flash_shield_bar(
 struct HudText {
     clock: String,
     state: String,
-    cargo: String,
+    hold: String,
     canisters: String,
     banked: String,
     signature: &'static str,
@@ -724,9 +723,10 @@ fn update_hud(
     tick: Res<SimTick>,
     running: Option<Res<RunningMatch>>,
     config: Res<TransportConfig>,
+    hold_config: Res<HoldConfig>,
     views: Query<(Entity, &PlayerView)>,
     ships: Query<(
-        &Cargo,
+        &Hold,
         &CanisterDeployer,
         &Haul,
         &BeaconCharge,
@@ -752,7 +752,7 @@ fn update_hud(
         |running| ui::clock(secs(running.end_tick)),
     );
     let hud_text = |local: Entity| -> Option<HudText> {
-        let (cargo, deployer, haul, charge, beam, radar, inactive) = ships.get(local).ok()?;
+        let (hold, deployer, haul, charge, beam, radar, inactive) = ships.get(local).ok()?;
         // Ours, unless it is leaving empty or its cooldown is over: then we can call another
         // one. One that is coming for us goes before one hauling our last load away.
         let (own_transport_entity, own_transport) = transports
@@ -922,7 +922,12 @@ fn update_hud(
         Some(HudText {
             clock: clock.clone(),
             state,
-            cargo: format!("{:02}/{:02}", cargo.units, cargo.capacity),
+            // Crystals, and how full the hold is with everything in it.
+            hold: format!(
+                "{:02} / {:.0}%",
+                hold.crystals(),
+                hold.fill(&hold_config) * 100.0
+            ),
             canisters: format!("{} [{deploy}]", deployer.stock),
             banked: format!("{:03}", haul.crystals),
             signature,
@@ -930,7 +935,7 @@ fn update_hud(
             evac,
             seen,
             inactive: inactive.is_some(),
-            hold_full: cargo.units >= cargo.capacity,
+            hold_full: hold.room_for_crystals(&hold_config) == 0,
             evac_color: evac_highlight,
         })
     };
@@ -950,7 +955,7 @@ fn update_hud(
         let content = match field {
             HudField::Clock => &hud.clock,
             HudField::State => &hud.state,
-            HudField::Cargo => &hud.cargo,
+            HudField::Hold => &hud.hold,
             HudField::Canisters => &hud.canisters,
             HudField::Banked => &hud.banked,
             HudField::Signature => hud.signature,
@@ -966,7 +971,7 @@ fn update_hud(
             HudField::Signature => (QUIET, Color::NONE),
             HudField::Clock => (QUIET, Color::NONE),
             HudField::State => (highlight_if(hud.inactive), Color::NONE),
-            HudField::Cargo => (highlight_if(hud.hold_full), Color::NONE),
+            HudField::Hold => (highlight_if(hud.hold_full), Color::NONE),
             HudField::Canisters | HudField::Banked | HudField::Radar => (QUIET, Color::NONE),
             HudField::Evac => (hud.evac_color, Color::NONE),
         };

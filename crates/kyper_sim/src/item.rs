@@ -1,10 +1,11 @@
-//! Consumables ships carry in their [`Inventory`] and use on a button: shield charges and
+//! Consumables ships carry in their [`Hold`] and use on a button: shield charges and
 //! repair kits. Using one takes a moment ([`ItemUse`]), during which the ship is exposed.
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::health::{Health, Shield};
+use crate::hold::Hold;
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::light::{Exposure, LightConfig};
 use crate::ship::{Ship, ShipInactive};
@@ -39,9 +40,6 @@ pub struct ItemConfig {
     pub shield_charge_amount: f32,
     /// How long (ticks) using an item takes.
     pub use_ticks: u32,
-    /// How many of each kind a ship carries at most.
-    pub shield_charge_capacity: u32,
-    pub repair_kit_capacity: u32,
 }
 
 impl Default for ItemConfig {
@@ -49,79 +47,7 @@ impl Default for ItemConfig {
         Self {
             shield_charge_amount: 50.0,
             use_ticks: 64,
-            shield_charge_capacity: 2,
-            repair_kit_capacity: 2,
         }
-    }
-}
-
-impl ItemConfig {
-    pub fn capacity(&self, kind: ItemKind) -> u32 {
-        match kind {
-            ItemKind::ShieldCharge => self.shield_charge_capacity,
-            ItemKind::RepairKit => self.repair_kit_capacity,
-        }
-    }
-}
-
-/// Items a ship carries, counted per kind. Capacities are in [`ItemConfig`].
-#[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
-#[reflect(Component)]
-pub struct Inventory {
-    shield_charges: u32,
-    repair_kits: u32,
-}
-
-impl Inventory {
-    pub fn count(&self, kind: ItemKind) -> u32 {
-        match kind {
-            ItemKind::ShieldCharge => self.shield_charges,
-            ItemKind::RepairKit => self.repair_kits,
-        }
-    }
-
-    fn count_mut(&mut self, kind: ItemKind) -> &mut u32 {
-        match kind {
-            ItemKind::ShieldCharge => &mut self.shield_charges,
-            ItemKind::RepairKit => &mut self.repair_kits,
-        }
-    }
-
-    pub fn has_room(&self, kind: ItemKind, config: &ItemConfig) -> bool {
-        self.count(kind) < config.capacity(kind)
-    }
-
-    /// Adds one item if there is room; returns whether it did.
-    pub fn add(&mut self, kind: ItemKind, config: &ItemConfig) -> bool {
-        let room = self.has_room(kind, config);
-        if room {
-            *self.count_mut(kind) += 1;
-        }
-        room
-    }
-
-    /// Takes one item out if there is any; returns whether it did.
-    pub fn remove(&mut self, kind: ItemKind) -> bool {
-        let count = self.count_mut(kind);
-        let had = *count > 0;
-        if had {
-            *count -= 1;
-        }
-        had
-    }
-
-    /// Every item it holds, one entry each.
-    pub fn items(&self) -> impl Iterator<Item = ItemKind> + '_ {
-        ItemKind::ALL
-            .into_iter()
-            .flat_map(|kind| std::iter::repeat_n(kind, self.count(kind) as usize))
-    }
-
-    /// Empties the inventory, returning every item it held.
-    pub fn take_all(&mut self) -> Vec<ItemKind> {
-        let items = self.items().collect();
-        *self = Self::default();
-        items
     }
 }
 
@@ -137,7 +63,6 @@ pub enum ItemUse {
 
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<ItemConfig>()
-        .register_type::<Inventory>()
         .register_type::<ItemUse>()
         .init_resource::<ItemConfig>()
         .add_systems(
@@ -159,7 +84,7 @@ pub(crate) fn use_items(
             &ShipInput,
             &PreviousShipInput,
             &mut ItemUse,
-            &mut Inventory,
+            &mut Hold,
             &mut Shield,
             &mut Health,
             &mut Exposure,
@@ -168,16 +93,8 @@ pub(crate) fn use_items(
         With<Ship>,
     >,
 ) {
-    for (
-        input,
-        previous,
-        mut item_use,
-        mut inventory,
-        mut shield,
-        mut health,
-        mut exposure,
-        inactive,
-    ) in &mut ships
+    for (input, previous, mut item_use, mut hold, mut shield, mut health, mut exposure, inactive) in
+        &mut ships
     {
         if inactive {
             item_use.set_if_neq(ItemUse::Idle);
@@ -191,7 +108,7 @@ pub(crate) fn use_items(
                 else {
                     continue;
                 };
-                if inventory.count(kind) == 0 || !kind.helps(&shield, &health) {
+                if hold.count(kind) == 0 || !kind.helps(&shield, &health) {
                     continue;
                 }
                 *item_use = ItemUse::Using {
@@ -202,7 +119,7 @@ pub(crate) fn use_items(
             ItemUse::Using { kind, done_tick } => {
                 if tick.0 >= done_tick {
                     *item_use = ItemUse::Idle;
-                    if inventory.remove(kind) {
+                    if hold.remove_item(kind) {
                         match kind {
                             ItemKind::ShieldCharge => {
                                 shield.charge =

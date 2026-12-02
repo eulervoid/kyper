@@ -620,17 +620,18 @@ fn blink_lamps(time: Res<Time>, models: Res<Models>, mut materials: ResMut<Asset
 /// hold or a canister, or how full its transport's container is.
 fn fill_strips(
     mut fills: Query<(&CargoFill, &ChildOf, &mut Transform, &mut Visibility)>,
-    ships: Query<&Cargo>,
+    ships: Query<&Hold>,
     transports: Query<&Transport>,
     canisters: Query<&Canister>,
+    hold_config: Res<HoldConfig>,
     transport_config: Res<TransportConfig>,
     canister_config: Res<CanisterConfig>,
 ) {
     for (fill, parent, mut transform, mut visibility) in &mut fills {
         // Of the whole the pods share, in order.
         let pod_share = |filled: f32| filled * fill.pods as f32 - fill.index as f32;
-        let share = if let Ok(cargo) = ships.get(parent.parent()) {
-            pod_share(cargo.units as f32 / cargo.capacity.max(1) as f32)
+        let share = if let Ok(hold) = ships.get(parent.parent()) {
+            pod_share(hold.fill(&hold_config))
         } else if let Ok(transport) = transports.get(parent.parent()) {
             let units = transport
                 .containers

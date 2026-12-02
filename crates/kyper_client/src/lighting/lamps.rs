@@ -6,10 +6,10 @@
 //! light by how clearly it draws the owner, `slice_visibility.wesl`). Their shape is the
 //! sim's (`kyper_sim::Lamp`), so what looks lit is lit.
 //!
-//! The plane's cross-sections block every lamp ([`SliceOccluded`], `slice_rows`). Bevy's
-//! shadow maps cost about 0.8 ms per spotlight and 3.7 ms per point light, whatever their
-//! size, so only the few spotlights nearest the cameras get one ([`LampLooks`]), and point
-//! lights never do.
+//! The plane's cross-sections block every lamp ([`SliceOccluded`], `slice_rows`). A Bevy
+//! shadow map costs about 0.13 ms per spotlight here and a point light's cube about 3.7 ms
+//! (in the spike), so only the few spotlights nearest the cameras get one ([`LampLooks`]),
+//! and point lights never do.
 
 use std::f32::consts::PI;
 
@@ -37,7 +37,7 @@ pub(super) fn plugin(app: &mut App) {
 pub struct LampLooks {
     /// How many spotlights (the sim's cones, nearest the cameras and brightest first) get a
     /// real shadow map, so the rocks' 3D shapes shadow them. The rest are blocked by the
-    /// cross-sections only. Each costs about 0.8 ms.
+    /// cross-sections only. Each costs about 0.13 ms.
     pub shadowed_spotlights: usize,
     /// A pool's size as a share of its radius: how soft the edges of what blocks it are.
     pub pool_size: f32,

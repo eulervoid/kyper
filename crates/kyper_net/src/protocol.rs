@@ -95,6 +95,9 @@ pub enum ProfileRequest {
     SetLoadout(Loadout),
     /// Buy one item for its price.
     Buy(ItemKind),
+    /// Buy all these modules for their prices, or none if the credits aren't enough
+    /// (`Stash::buy_modules`).
+    BuyModules(Vec<Module>),
 }
 
 /// A player's own profile, server to that player only, on [`LobbyChannel`]: once they join,

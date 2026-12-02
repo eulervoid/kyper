@@ -174,6 +174,9 @@ fn apply(request: ProfileRequest, profile: &mut Profile, item_config: &ItemConfi
         ProfileRequest::Buy(kind) => {
             profile.stash.buy(kind);
         }
+        ProfileRequest::BuyModules(modules) => {
+            profile.stash.buy_modules(&modules);
+        }
     }
 }
 
@@ -286,6 +289,7 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
     use kyper_net::iroh::{EndpointId, RemoteEndpointId, SecretKey};
     use kyper_net::protocol::{Readiness, ServerMatch, ServerRoster, ServerSettings};
+    use kyper_profile::module_price;
     use kyper_sim::match_loop::{ShipFate, ShipResult};
 
     use super::*;
@@ -310,7 +314,7 @@ mod tests {
     fn repair_kits(count: u32) -> Gear {
         Gear {
             items: vec![ItemKind::RepairKit; count as usize],
-            weapons: Vec::new(),
+            ..Gear::default()
         }
     }
 
@@ -387,6 +391,39 @@ mod tests {
             &config,
         );
         assert_eq!(broke, Profile::default());
+    }
+
+    /// A joiner's own fitting: buying its modules, then picking it, in that order.
+    #[test]
+    fn an_own_fitting_is_picked_once_its_modules_are_bought() {
+        let config = ItemConfig::default();
+        let mut profile = stocked_profile();
+        profile.stash.bank(&Haul {
+            crystals: 200,
+            ..default()
+        });
+        let light = StockFitting::Light.fitting();
+        let owned = Loadout {
+            fitting: LoadoutFitting::Owned(light.clone()),
+            ..default()
+        };
+        apply(
+            ProfileRequest::SetLoadout(owned.clone()),
+            &mut profile,
+            &config,
+        );
+        assert_eq!(profile.loadout.fitting, LoadoutFitting::Free, "not stashed");
+
+        let modules = light.spine().modules();
+        let cost: u64 = modules.iter().map(|&module| module_price(module)).sum();
+        apply(ProfileRequest::BuyModules(modules), &mut profile, &config);
+        apply(
+            ProfileRequest::SetLoadout(owned.clone()),
+            &mut profile,
+            &config,
+        );
+        assert_eq!(profile.loadout.fitting, owned.fitting);
+        assert_eq!(profile.stash.credits(), 300 - cost);
     }
 
     #[test]

@@ -26,6 +26,7 @@ use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::TractorBeam;
 use crate::crystal::{Cargo, CrystalConfig, Spill, spawn_crystal_pickups};
 use crate::fitting::Fitting;
+use crate::fitting::Module;
 use crate::geometry::polygon_area;
 use crate::item::{Inventory, ItemConfig, ItemKind};
 use crate::light::{Exposure, LightConfig, Occluder};
@@ -35,7 +36,7 @@ use crate::pickup::{Pickup, PickupConfig, Thing, spawn_thing_pickup};
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipInactive};
-use crate::ship_stats::{Module, ModuleConfig, ShipStats};
+use crate::ship_stats::{ModuleConfig, ShipStats};
 use crate::weapon::{WeaponKind, Weapons};
 use crate::{SimSet, SimTick, is_authoritative};
 

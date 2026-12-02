@@ -12,19 +12,9 @@
 use avian2d::prelude::*;
 use bevy::prelude::*;
 
-use crate::fitting::{Core, Engine, Fitting, Segment};
+use crate::fitting::{Core, Engine, Fitting, Module, Segment, Spine};
 use crate::geometry::convex_hull;
-
-/// A kind of module, as laid out on a ship.
-#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Module {
-    Bow,
-    Core(Core),
-    Frame,
-    CargoPod,
-    Stern,
-    Engine(Engine),
-}
+use crate::ship::ShipConfig;
 
 /// The numbers of one kind of module.
 #[derive(Reflect, Debug, Clone, PartialEq)]
@@ -195,7 +185,13 @@ pub struct ShipStats {
 
 impl ShipStats {
     pub fn new(fitting: &Fitting, config: &ModuleConfig) -> Self {
-        let modules = lay_out(fitting, config);
+        Self::of_spine(fitting.spine(), config)
+    }
+
+    /// The stats of a spine that may not be a valid [`Fitting`] yet: what the base station
+    /// shows while a ship is being fitted.
+    pub fn of_spine(spine: &Spine, config: &ModuleConfig) -> Self {
+        let modules = lay_out(spine, config);
         let specs: Vec<&ModuleSpec> = modules
             .iter()
             .map(|placed| config.spec(placed.module))
@@ -236,6 +232,16 @@ impl ShipStats {
         stats
     }
 
+    /// Acceleration (m/s²) of its forward thrust, with an empty hold.
+    pub fn acceleration(&self) -> f32 {
+        self.forward.force / self.mass
+    }
+
+    /// The fastest it turns (rad/s), with an empty hold.
+    pub fn top_turn_rate(&self, config: &ShipConfig) -> f32 {
+        config.top_turn_rate(self.turn_torque / self.angular_inertia)
+    }
+
     /// One box (or wedge) per module.
     pub fn collider(&self, config: &ModuleConfig) -> Collider {
         Collider::compound(
@@ -271,10 +277,9 @@ impl ShipStats {
     }
 }
 
-/// Where each module of `fitting` sits: the spine along `Y` with the core's centre at the
-/// origin, flank engines beside their frames, the stern's engine behind it.
-fn lay_out(fitting: &Fitting, config: &ModuleConfig) -> Vec<PlacedModule> {
-    let spine = fitting.spine();
+/// Where each module of `spine` sits: along `Y` with the core's centre at the origin, flank
+/// engines beside their frames, the stern's engine behind it.
+fn lay_out(spine: &Spine, config: &ModuleConfig) -> Vec<PlacedModule> {
     let mut modules = Vec::new();
     let mut place = |module: Module, centre: Vec2| {
         let size = config.spec(module).size;
@@ -291,7 +296,7 @@ fn lay_out(fitting: &Fitting, config: &ModuleConfig) -> Vec<PlacedModule> {
     let mut front = core_length / 2.0;
     let mut fore = Vec::new();
     for segment in spine.fore.iter().rev() {
-        let length = config.spec(segment_module(segment)).size.y;
+        let length = config.spec(segment.module()).size.y;
         fore.push((segment, front + length / 2.0));
         front += length;
     }
@@ -304,7 +309,7 @@ fn lay_out(fitting: &Fitting, config: &ModuleConfig) -> Vec<PlacedModule> {
     // Backwards from the core: the aft segments, then the stern and its engine.
     let mut back = -core_length / 2.0;
     for segment in &spine.aft {
-        let length = config.spec(segment_module(segment)).size.y;
+        let length = config.spec(segment.module()).size.y;
         place_segment(&mut place, config, segment, back - length / 2.0);
         back -= length;
     }
@@ -318,13 +323,6 @@ fn lay_out(fitting: &Fitting, config: &ModuleConfig) -> Vec<PlacedModule> {
     modules
 }
 
-fn segment_module(segment: &Segment) -> Module {
-    match segment {
-        Segment::Frame { .. } => Module::Frame,
-        Segment::CargoPod => Module::CargoPod,
-    }
-}
-
 /// A segment centred at `y`, with the engines on its flanks.
 fn place_segment(
     place: &mut impl FnMut(Module, Vec2),
@@ -332,7 +330,7 @@ fn place_segment(
     segment: &Segment,
     y: f32,
 ) {
-    let module = segment_module(segment);
+    let module = segment.module();
     place(module, Vec2::new(0.0, y));
     if let Segment::Frame { left, right } = *segment {
         let flank = config.spec(module).size.x / 2.0;

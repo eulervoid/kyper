@@ -73,7 +73,6 @@ fn main() {
         .init_state::<GameState>()
         .init_resource::<LocalShips>()
         .init_resource::<LocalPilots>()
-        .insert_resource(LocalFitting::from_env().unwrap_or_default())
         .add_plugins((
             gamepad_mappings::plugin,
             input::plugin,
@@ -147,26 +146,6 @@ pub struct LocalShips(pub Vec<Entity>);
 #[derive(Resource, Default)]
 pub struct LocalPilots(pub Vec<String>);
 
-/// The stock fitting the local players fly (`docs/PLAN.md` §11.7). Set in the lobby's SHIP
-/// setting, or with `KYPER_SHIP=light|medium|heavy`.
-#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct LocalFitting(pub StockFitting);
-
-impl LocalFitting {
-    fn from_env() -> Option<Self> {
-        let stock = match std::env::var("KYPER_SHIP").ok()?.as_str() {
-            "light" => StockFitting::Light,
-            "medium" => StockFitting::Medium,
-            "heavy" => StockFitting::Heavy,
-            other => {
-                warn!("KYPER_SHIP: no stock fitting named {other:?} (light, medium, heavy)");
-                return None;
-            }
-        };
-        Some(Self(stock))
-    }
-}
-
 /// Starts a local match: spawns a ship with a controller and a view for each local player
 /// in the roster. A game that joined a server enters its match once its ship arrived
 /// (`net`); the first local player takes it.
@@ -174,7 +153,6 @@ pub(crate) fn start_match(
     mut commands: Commands,
     config: Res<ShipConfig>,
     roster: Res<Roster>,
-    local_fitting: Res<LocalFitting>,
     session: Res<net::Session>,
     mut local_ships: ResMut<LocalShips>,
     mut local_pilots: ResMut<LocalPilots>,
@@ -204,11 +182,10 @@ pub(crate) fn start_match(
         match *slot {
             RosterSlot::Local { device } => {
                 let ship = spawn_ship(&mut commands, &config, spawn);
-                commands.entity(ship).insert((
-                    LocalShip,
-                    local_fitting.0.fitting(),
-                    Name::new(name.clone()),
-                ));
+                // Built from its loadout's fitting (`MatchSettings::loadouts`).
+                commands
+                    .entity(ship)
+                    .insert((LocalShip, Name::new(name.clone())));
                 add_local_player(
                     &mut commands,
                     local_ships.0.len(),

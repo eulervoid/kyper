@@ -25,6 +25,7 @@ use bevy::{
     ui_widgets::{Activate, Button, TextInput},
 };
 use bevy_enhanced_input::prelude::*;
+use kyper_sim::fitting::{Core, Engine};
 use kyper_sim::prelude::*;
 
 use crate::GameState;
@@ -381,7 +382,7 @@ pub fn step_on_activate(activate: On<Activate>, mut commands: Commands) {
 
 /// Focus the screen's [`DefaultFocus`] item whenever the focus is lost, once a local
 /// player can navigate.
-fn focus_default_item(
+pub(crate) fn focus_default_item(
     mut focus: ResMut<InputFocus>,
     items: Query<(), Or<(With<MenuItem>, With<TextInput>)>>,
     default: Query<Entity, (With<DefaultFocus>, Without<InteractionDisabled>)>,
@@ -448,6 +449,19 @@ pub fn weapon_name(kind: WeaponKind) -> &'static str {
         WeaponKind::Cannon => "CANNON",
         WeaponKind::ChargeCannon => "CHARGE CANNON",
         WeaponKind::GrenadeLauncher => "GRENADE LAUNCHER",
+    }
+}
+
+/// What a module is called in menus.
+pub fn module_name(module: Module) -> &'static str {
+    match module {
+        Module::Bow => "BOW",
+        Module::Core(Core::Basic) => "BASIC CORE",
+        Module::Frame => "FRAME",
+        Module::CargoPod => "CARGO POD",
+        Module::Stern => "STERN",
+        Module::Engine(Engine::Small) => "SMALL ENGINE",
+        Module::Engine(Engine::Large) => "LARGE ENGINE",
     }
 }
 

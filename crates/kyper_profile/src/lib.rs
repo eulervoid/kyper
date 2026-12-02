@@ -12,8 +12,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use kyper_sim::fitting::{Core, Engine, Module};
 use kyper_sim::item::{Inventory, ItemConfig, ItemKind};
-use kyper_sim::loadout::{Gear, Haul, Loadout};
+use kyper_sim::loadout::{Gear, Haul, Loadout, LoadoutFitting};
 use kyper_sim::weapon::WeaponKind;
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +29,20 @@ pub fn price(kind: ItemKind) -> u64 {
     }
 }
 
+/// What a module costs at the base station, until crafting makes them (`docs/PLAN.md`
+/// §11.3).
+pub fn module_price(module: Module) -> u64 {
+    match module {
+        Module::Bow => 20,
+        Module::Core(Core::Basic) => 60,
+        Module::Frame => 20,
+        Module::CargoPod => 30,
+        Module::Stern => 20,
+        Module::Engine(Engine::Small) => 30,
+        Module::Engine(Engine::Large) => 50,
+    }
+}
+
 /// One player's progress.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
@@ -36,13 +51,15 @@ pub struct Profile {
     pub loadout: Loadout,
 }
 
-/// What a player keeps between raids: credits, items and found weapons. The stock cannon
-/// is free and never stashed.
+/// What a player keeps between raids: credits, items, found weapons and modules. The stock
+/// cannon is free and never stashed, and so is the free fitting.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stash {
     credits: u64,
     items: BTreeMap<ItemKind, u32>,
     weapons: BTreeMap<WeaponKind, u32>,
+    #[serde(default)]
+    modules: BTreeMap<Module, u32>,
 }
 
 /// Taking gear the stash doesn't hold.
@@ -61,6 +78,20 @@ impl Stash {
 
     pub fn weapon_count(&self, kind: WeaponKind) -> u32 {
         self.weapons.get(&kind).copied().unwrap_or(0)
+    }
+
+    pub fn module_count(&self, module: Module) -> u32 {
+        self.modules.get(&module).copied().unwrap_or(0)
+    }
+
+    /// The modules of `modules` the stash lacks, one entry each.
+    pub fn missing_modules(&self, modules: &[Module]) -> Vec<Module> {
+        let mut rest = self.modules.clone();
+        modules
+            .iter()
+            .copied()
+            .filter(|&module| take_one(&mut rest, module).is_err())
+            .collect()
     }
 
     /// Whether a loadout can take `kind`: the cannon always, others while stashed.
@@ -82,8 +113,13 @@ impl Stash {
         } else {
             WeaponKind::Cannon
         };
+        let fitting = if self.missing_modules(&loadout.fitting.modules()).is_empty() {
+            loadout.fitting.clone()
+        } else {
+            LoadoutFitting::Free
+        };
         Loadout {
-            fitting: loadout.fitting.clone(),
+            fitting,
             weapon,
             inventory,
         }
@@ -104,6 +140,9 @@ impl Stash {
                 *self.weapons.entry(kind).or_default() += 1;
             }
         }
+        for &module in &gear.modules {
+            *self.modules.entry(module).or_default() += 1;
+        }
     }
 
     /// Takes all of `gear` out, or nothing if any of it is missing.
@@ -116,6 +155,9 @@ impl Stash {
             if kind != WeaponKind::Cannon {
                 take_one(&mut rest.weapons, kind)?;
             }
+        }
+        for &module in &gear.modules {
+            take_one(&mut rest.modules, module)?;
         }
         *self = rest;
         Ok(())
@@ -134,6 +176,20 @@ impl Stash {
         };
         self.credits = credits;
         *self.items.entry(kind).or_default() += 1;
+        true
+    }
+
+    /// Buys all of `modules` for their [`module_price`]s, or none if the credits aren't
+    /// enough; returns whether it bought them.
+    pub fn buy_modules(&mut self, modules: &[Module]) -> bool {
+        let cost = modules.iter().map(|&module| module_price(module)).sum();
+        let Some(credits) = self.credits.checked_sub(cost) else {
+            return false;
+        };
+        self.credits = credits;
+        for &module in modules {
+            *self.modules.entry(module).or_default() += 1;
+        }
         true
     }
 }
@@ -223,7 +279,103 @@ mod tests {
         Gear {
             items: items.to_vec(),
             weapons: weapons.to_vec(),
+            modules: Vec::new(),
         }
+    }
+
+    /// The light stock fitting, of own modules.
+    fn owned_light() -> LoadoutFitting {
+        LoadoutFitting::Owned(StockFitting::Light.fitting())
+    }
+
+    #[test]
+    fn an_own_fitting_takes_its_modules_out_of_the_stash() {
+        let loadout = Loadout {
+            fitting: owned_light(),
+            ..Loadout::default()
+        };
+        let modules = loadout.gear().modules;
+        assert_eq!(
+            modules,
+            [
+                Module::Bow,
+                Module::Core(Core::Basic),
+                Module::Stern,
+                Module::Engine(Engine::Large)
+            ]
+        );
+        let mut stash = Stash::default();
+        assert_eq!(stash.missing_modules(&modules), modules);
+        assert_eq!(stash.take(&loadout.gear()), Err(NotInStash));
+
+        stash.put(&loadout.gear());
+        assert!(stash.missing_modules(&modules).is_empty());
+        assert_eq!(stash.take(&loadout.gear()), Ok(()));
+        assert_eq!(stash, Stash::default());
+        assert!(
+            Loadout::default().gear().is_empty(),
+            "the free fitting takes nothing"
+        );
+    }
+
+    #[test]
+    fn an_own_fitting_the_stash_lacks_falls_back_to_the_free_one() {
+        let config = ItemConfig::default();
+        let picked = Loadout {
+            fitting: owned_light(),
+            ..Loadout::default()
+        };
+        let mut stash = Stash::default();
+        stash.put(&Gear {
+            modules: vec![Module::Bow, Module::Core(Core::Basic), Module::Stern],
+            ..Gear::default()
+        });
+        assert_eq!(stash.fit(&picked, &config).fitting, LoadoutFitting::Free);
+        stash.put(&Gear {
+            modules: vec![Module::Engine(Engine::Large)],
+            ..Gear::default()
+        });
+        assert_eq!(stash.fit(&picked, &config), picked);
+    }
+
+    #[test]
+    fn modules_are_banked_when_extracted_and_not_when_lost() {
+        let mut stash = Stash::default();
+        stash.bank(&Haul {
+            crystals: 0,
+            extracted: Gear {
+                modules: vec![Module::Frame, Module::Frame],
+                ..Gear::default()
+            },
+            lost: Gear {
+                modules: vec![Module::CargoPod],
+                ..Gear::default()
+            },
+        });
+        assert_eq!(stash.module_count(Module::Frame), 2);
+        assert_eq!(stash.module_count(Module::CargoPod), 0);
+    }
+
+    #[test]
+    fn buying_modules_is_all_or_nothing() {
+        let wanted = [Module::Frame, Module::Engine(Engine::Small)];
+        let cost: u64 = wanted.iter().map(|&module| module_price(module)).sum();
+        let mut stash = Stash::default();
+        stash.bank(&Haul {
+            crystals: (cost / CREDITS_PER_CRYSTAL) as u32 - 1,
+            ..Default::default()
+        });
+        let before = stash.clone();
+        assert!(!stash.buy_modules(&wanted));
+        assert_eq!(stash, before);
+
+        stash.bank(&Haul {
+            crystals: 1,
+            ..Default::default()
+        });
+        assert!(stash.buy_modules(&wanted));
+        assert_eq!(stash.credits(), 0);
+        assert!(stash.missing_modules(&wanted).is_empty());
     }
 
     #[test]
@@ -319,7 +471,7 @@ mod tests {
         let mut inventory = Inventory::default();
         inventory.add(ItemKind::RepairKit, &ItemConfig::default());
         profile.loadout = Loadout {
-            fitting: StockFitting::Heavy.fitting(),
+            fitting: LoadoutFitting::Owned(StockFitting::Heavy.fitting()),
             weapon: WeaponKind::ChargeCannon,
             inventory,
         };

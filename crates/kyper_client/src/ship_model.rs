@@ -9,8 +9,8 @@ use bevy::{
     prelude::*,
 };
 use kyper_sim::fitting::Engine;
+use kyper_sim::fitting::Module;
 use kyper_sim::prelude::*;
-use kyper_sim::ship_stats::Module;
 
 use crate::lighting::{LightFieldTextures, LitMaterial, StarShadow};
 use crate::models::CargoFill;
@@ -21,12 +21,33 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<ShipModelAssets>();
 }
 
-/// Materials every ship model shares.
+/// Materials every ship model shares: lit by the match's lighting, or (the base station's
+/// preview) by Bevy's.
 #[derive(Resource)]
-pub struct ShipModelAssets {
-    paint: Handle<LitMaterial>,
-    engine_glow: Handle<LitMaterial>,
-    cargo_fill: Handle<LitMaterial>,
+pub struct ShipModelAssets<M: Material = LitMaterial> {
+    paint: Handle<M>,
+    engine_glow: Handle<M>,
+    cargo_fill: Handle<M>,
+}
+
+impl FromWorld for ShipModelAssets<StandardMaterial> {
+    fn from_world(world: &mut World) -> Self {
+        let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
+        let mut emissive = |emissive: LinearRgba| {
+            materials.add(StandardMaterial {
+                base_color: Color::BLACK,
+                emissive,
+                ..default()
+            })
+        };
+        Self {
+            engine_glow: emissive(
+                Color::srgb(1.0, 0.55, 0.25).to_linear() * ENGINE_GLOW_BRIGHTNESS,
+            ),
+            cargo_fill: emissive(CRYSTAL_COLOR.to_linear() * CARGO_FILL_BRIGHTNESS),
+            paint: materials.add(Color::srgb(0.62, 0.64, 0.68)),
+        }
+    }
 }
 
 impl FromWorld for ShipModelAssets {
@@ -77,12 +98,12 @@ fn height(module: Module) -> f32 {
 
 /// Puts the modules' meshes on `entity` as children. The bow and the core wear `livery`
 /// (the player's colour) if there is one.
-pub fn insert_ship_model(
+pub fn insert_ship_model<M: Material>(
     entity: &mut EntityCommands,
     stats: &ShipStats,
     modules: &ModuleConfig,
-    assets: &ShipModelAssets,
-    livery: Option<&Handle<LitMaterial>>,
+    assets: &ShipModelAssets<M>,
+    livery: Option<&Handle<M>>,
     meshes: &mut Assets<Mesh>,
 ) {
     entity.insert_if_new(Visibility::default());

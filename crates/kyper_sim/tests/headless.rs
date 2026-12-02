@@ -6242,12 +6242,12 @@ fn client_leaves_despawns_to_the_server() {
 
 // --- Loadouts and hauls ------------------------------------------------------------------
 
-/// The light stock fitting, a grenade launcher and a shield charge.
+/// The light stock fitting of own modules, a grenade launcher and a shield charge.
 fn test_loadout() -> Loadout {
     let mut inventory = Inventory::default();
     assert!(inventory.add(ItemKind::ShieldCharge, &ItemConfig::default()));
     Loadout {
-        fitting: StockFitting::Light.fitting(),
+        fitting: LoadoutFitting::Owned(StockFitting::Light.fitting()),
         weapon: WeaponKind::GrenadeLauncher,
         inventory,
     }
@@ -6265,12 +6265,11 @@ fn spawn_outfitted_ship(app: &mut App, position: Vec2) -> Entity {
     ship
 }
 
-/// Flies the stock loadout, with the fitting it has (all modules are stock).
+/// Flies the stock loadout: the cannon, no items, the free fitting (once it is built again).
 fn is_stock(app: &App, ship: Entity) -> bool {
-    let fitting = app.world().get::<Fitting>(ship).unwrap().clone();
     app.world().get::<Weapons>(ship).unwrap().active().kind() == WeaponKind::Cannon
         && app.world().get::<Inventory>(ship).unwrap().items().count() == 0
-        && *app.world().get::<Loadout>(ship).unwrap() == Loadout::stock(fitting)
+        && *app.world().get::<Loadout>(ship).unwrap() == Loadout::default()
 }
 
 #[test]
@@ -6342,10 +6341,11 @@ fn an_extracted_ship_brings_its_loadout_out_and_comes_back_stock() {
         "it respawns"
     );
     assert!(is_stock(&app, ship), "it comes back with the stock loadout");
+    app.update();
     assert_eq!(
         app.world().get::<Fitting>(ship),
-        Some(&StockFitting::Light.fitting()),
-        "and its fitting"
+        Some(&Fitting::default()),
+        "and the free fitting: its own modules went into the haul"
     );
 }
 

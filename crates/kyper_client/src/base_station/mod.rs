@@ -11,8 +11,13 @@
 //! (`ProfileRequest`), and the screen shows the profile the server sends back. Launch becomes
 //! Ready: the server takes the loadout into the match once everyone is ready, and settles it.
 //!
+//! Each column also fits the player's ship along its spine ([`configurator`]); the fitting
+//! goes into the loadout.
+//!
 //! Quickstart runs (`debug`) skip the base station, fly the stock loadout and leave the
 //! profiles alone.
+
+mod configurator;
 
 use std::path::PathBuf;
 
@@ -28,10 +33,12 @@ use lightyear::prelude::{LocalId, MessageReceiver, MessageSender};
 use crate::lobby::{own_seat, server_match_status};
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
 use crate::ui::{self, DIM, DefaultFocus, GAP, PAPER, Step, TAN, TEXT, TITLE, UiFont};
-use crate::{GameState, LocalFitting, net};
+use crate::{GameState, net};
+use configurator::{SpineDrafts, spawn_configurator, spawn_preview};
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<LocalProfiles>()
+    app.add_plugins(configurator::plugin)
+        .init_resource::<LocalProfiles>()
         .add_systems(
             OnEnter(GameState::BaseStation),
             (fit_loadouts.run_if(not(net::joined)), spawn_base_station).chain(),
@@ -40,17 +47,15 @@ pub fn plugin(app: &mut App) {
             OnExit(GameState::BaseStation),
             save_profiles.run_if(not(net::joined)),
         )
+        .add_systems(Update, receive_own_profile)
         .add_systems(
             Update,
             (
-                receive_own_profile,
-                request_local_fitting.run_if(net::joined),
+                show_profiles,
+                show_ready_button,
+                show_launch_button,
+                show_server_status,
             )
-                .chain(),
-        )
-        .add_systems(
-            Update,
-            (show_profiles, show_ready_button, show_server_status)
                 .after(receive_own_profile)
                 .run_if(in_state(GameState::BaseStation)),
         )
@@ -102,6 +107,18 @@ impl Default for LocalProfiles {
     }
 }
 
+impl LocalProfiles {
+    /// The profiles of the local players in `roster`.
+    fn in_play(&self, roster: &Roster) -> Vec<&Profile> {
+        let players = roster.local_devices().count();
+        self.0
+            .iter()
+            .take(players)
+            .map(|local| &local.profile)
+            .collect()
+    }
+}
+
 impl LocalProfile {
     fn save(&self) {
         if let Some(path) = &self.path
@@ -116,33 +133,6 @@ impl LocalProfile {
 /// server last sent it.
 #[derive(Component, Debug, Clone)]
 pub(crate) struct ServerProfile(pub(crate) Profile);
-
-/// A joined player flies the lobby's SHIP too: while the loadout their profile on the
-/// server keeps has another fitting, ask for it (when either changes). The server takes it
-/// with the loadout once the match starts.
-fn request_local_fitting(
-    session: Res<net::Session>,
-    local_fitting: Res<LocalFitting>,
-    server_profiles: Query<Ref<ServerProfile>>,
-    mut senders: Query<&mut MessageSender<ProfileRequest>>,
-) {
-    let net::Session::Join { client } = *session else {
-        return;
-    };
-    let Ok(profile) = server_profiles.get(client) else {
-        return;
-    };
-    let fitting = local_fitting.0.fitting();
-    if !(profile.is_changed() || local_fitting.is_changed()) || profile.0.loadout.fitting == fitting
-    {
-        return;
-    }
-    let loadout = Loadout {
-        fitting,
-        ..profile.0.loadout.clone()
-    };
-    request(&mut senders, client, ProfileRequest::SetLoadout(loadout));
-}
 
 fn receive_own_profile(
     mut clients: Query<(Entity, &mut MessageReceiver<OwnProfile>), With<Client>>,
@@ -265,6 +255,10 @@ struct StashText(usize);
 #[derive(Component)]
 struct ReadyButton;
 
+/// Starts a local game's match.
+#[derive(Component)]
+struct LaunchButton;
+
 /// Where the server's match is, once joined.
 #[derive(Component)]
 struct ServerStatus;
@@ -278,6 +272,7 @@ struct BuyButton {
 
 fn spawn_base_station(
     mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
     font: Res<UiFont>,
     roster: Res<Roster>,
     session: Res<net::Session>,
@@ -302,6 +297,10 @@ fn spawn_base_station(
             .collect(),
     };
     let joined = net::joined(session);
+    let previews: Vec<Handle<Image>> = (0..players.len())
+        .map(|player| spawn_preview(&mut commands, &mut images, player))
+        .collect();
+    let width = 32.0 + players.len() as f32 * (COLUMN_WIDTH + GAP * 2.0);
     commands
         .spawn((
             Name::new("Base station"),
@@ -309,7 +308,7 @@ fn spawn_base_station(
             ui::screen(),
         ))
         .with_children(|screen| {
-            screen.spawn(ui::panel(font, 572.0)).with_children(|panel| {
+            screen.spawn(ui::panel(font, width)).with_children(|panel| {
                 panel
                     .spawn(Node {
                         justify_content: JustifyContent::SpaceBetween,
@@ -318,7 +317,7 @@ fn spawn_base_station(
                     })
                     .with_children(|header| {
                         header.spawn(font.text("BASE STATION", TITLE, PAPER));
-                        header.spawn(font.label("Stash / loadout"));
+                        header.spawn(font.label("Stash / loadout / ship"));
                     });
                 panel.spawn(ui::rule());
                 panel
@@ -337,7 +336,8 @@ fn spawn_base_station(
                                     BackgroundColor(ui::RULE),
                                 ));
                             }
-                            spawn_player_column(body, font, player, *slot, *device);
+                            let preview = previews[player].clone();
+                            spawn_player_column(body, font, player, *slot, *device, preview);
                         }
                     });
                 panel.spawn(ui::rule());
@@ -353,7 +353,7 @@ fn spawn_base_station(
                     .with_children(|footer| {
                         footer.spawn((
                             font.text(
-                                "WHAT YOU TAKE IN IS LOST IF YOUR SHIP IS.\nTHE CANNON IS ALWAYS FREE.",
+                                "WHAT YOU TAKE IN IS LOST IF YOUR SHIP IS.\nTHE CANNON AND THE FREE FITTING COST NOTHING.",
                                 TEXT,
                                 DIM,
                             ),
@@ -371,7 +371,11 @@ fn spawn_base_station(
                                 .observe(toggle_ready);
                         } else {
                             footer
-                                .spawn((DefaultFocus, ui::menu_button(font, "Launch")))
+                                .spawn((
+                                    LaunchButton,
+                                    DefaultFocus,
+                                    ui::menu_button(font, "Launch"),
+                                ))
                                 .observe(launch);
                         }
                     });
@@ -379,21 +383,49 @@ fn spawn_base_station(
         });
 }
 
+/// A player's column: stash, loadout and buying on the left, the ship on the right.
+const COLUMN_WIDTH: f32 = 600.0;
+const GEAR_COLUMN_WIDTH: f32 = 253.0;
+
 fn spawn_player_column(
     body: &mut ChildSpawnerCommands,
     font: &UiFont,
     player: usize,
     roster_slot: usize,
     device: Option<InputDevice>,
+    preview: Handle<Image>,
 ) {
-    body.spawn(Node {
+    // The gear at its width, the ship in the rest.
+    let sub_column = |width: f32| Node {
         flex_direction: FlexDirection::Column,
-        flex_grow: 1.0,
-        flex_basis: px(0),
+        flex_basis: px(width),
+        flex_grow: if width == 0.0 { 1.0 } else { 0.0 },
         row_gap: px(GAP),
         ..default()
+    };
+    body.spawn(Node {
+        width: px(COLUMN_WIDTH),
+        column_gap: px(GAP * 2.0),
+        ..default()
     })
-    .with_children(|column| {
+    .with_children(|columns| {
+        columns
+            .spawn(sub_column(GEAR_COLUMN_WIDTH))
+            .with_children(|column| spawn_gear_column(column, font, player, roster_slot, device));
+        columns
+            .spawn(sub_column(0.0))
+            .with_children(|column| spawn_configurator(column, font, player, preview));
+    });
+}
+
+fn spawn_gear_column(
+    column: &mut ChildSpawnerCommands,
+    font: &UiFont,
+    player: usize,
+    roster_slot: usize,
+    device: Option<InputDevice>,
+) {
+    {
         column
             .spawn(Node {
                 column_gap: px(GAP),
@@ -429,7 +461,7 @@ fn spawn_player_column(
                 ))
                 .observe(buy);
         }
-    });
+    }
 }
 
 fn step_loadout(
@@ -437,6 +469,7 @@ fn step_loadout(
     rows: Query<&LoadoutRow>,
     item_config: Res<ItemConfig>,
     session: Res<net::Session>,
+    drafts: Res<SpineDrafts>,
     mut profiles: ResMut<LocalProfiles>,
     server_profiles: Query<&ServerProfile>,
     mut senders: Query<&mut MessageSender<ProfileRequest>>,
@@ -451,7 +484,11 @@ fn step_loadout(
         }
         net::Session::Join { client } => {
             if let Ok(ServerProfile(profile)) = server_profiles.get(client) {
-                let loadout = stepped_loadout(profile, row.part, step.by, &item_config);
+                let mut loadout = stepped_loadout(profile, row.part, step.by, &item_config);
+                // The draft's fitting, in case the server hasn't sent it back yet.
+                if let Some(fitting) = drafts.loadout_fitting(row.player, &profile.stash) {
+                    loadout.fitting = fitting;
+                }
                 request(&mut senders, client, ProfileRequest::SetLoadout(loadout));
             }
         }
@@ -558,10 +595,14 @@ fn stash_listing(stash: &Stash) -> String {
         .into_iter()
         .filter(|&kind| kind != WeaponKind::Cannon)
         .map(|kind| (ui::weapon_name(kind), stash.weapon_count(kind)));
+    let modules = Module::ALL
+        .into_iter()
+        .map(|module| (ui::module_name(module), stash.module_count(module)));
     let mut lines = vec![format!("{:<18}{:>5}", "CREDITS", stash.credits())];
     lines.extend(
         items
             .chain(weapons)
+            .chain(modules)
             .filter(|(_, count)| *count > 0)
             .map(|(name, count)| format!("{name:<18}{count:>5}")),
     );
@@ -600,6 +641,8 @@ fn show_ready_button(
     server_rosters: Query<&ServerRoster>,
     local_ids: Query<&LocalId>,
     server_matches: Query<&ServerMatch>,
+    drafts: Res<SpineDrafts>,
+    server_profiles: Query<&ServerProfile>,
     ready: Option<Single<(Entity, &Children, Has<InteractionDisabled>), With<ReadyButton>>>,
     mut texts: Query<&mut Text>,
 ) {
@@ -625,7 +668,38 @@ fn show_ready_button(
             text.0 = caption.into();
         }
     }
-    let enabled = readiness.is_some() && in_lobby;
+    // Un-readying is always fine; readying needs a ship that flies.
+    let profile = match *session {
+        net::Session::Join { client } => server_profiles.get(client).ok(),
+        net::Session::Local => None,
+    };
+    let flies = profile.is_some_and(|ServerProfile(profile)| drafts.all_fly(&[profile]));
+    let can_ready = flies || readiness == Some(Readiness::Ready);
+    enable(
+        &mut commands,
+        button,
+        disabled,
+        readiness.is_some() && in_lobby && can_ready,
+    );
+}
+
+/// Launch needs every local player's ship to fly.
+fn show_launch_button(
+    mut commands: Commands,
+    roster: Res<Roster>,
+    profiles: Res<LocalProfiles>,
+    drafts: Res<SpineDrafts>,
+    launch: Option<Single<(Entity, Has<InteractionDisabled>), With<LaunchButton>>>,
+) {
+    let Some(launch) = launch else {
+        return;
+    };
+    let (button, disabled) = *launch;
+    let enabled = drafts.all_fly(&profiles.in_play(&roster));
+    enable(&mut commands, button, disabled, enabled);
+}
+
+fn enable(commands: &mut Commands, button: Entity, disabled: bool, enabled: bool) {
     match (enabled, disabled) {
         (true, true) => _ = commands.entity(button).remove::<InteractionDisabled>(),
         (false, false) => _ = commands.entity(button).insert(InteractionDisabled),
@@ -655,12 +729,13 @@ fn launch(
     session: Res<net::Session>,
     roster: Res<Roster>,
     item_config: Res<ItemConfig>,
-    local_fitting: Res<LocalFitting>,
+    drafts: Res<SpineDrafts>,
     mut profiles: ResMut<LocalProfiles>,
     mut settings: ResMut<MatchSettings>,
     mut next_state: ResMut<NextState<GameState>>,
 ) {
-    if matches!(*session, net::Session::Join { .. }) {
+    if matches!(*session, net::Session::Join { .. }) || !drafts.all_fly(&profiles.in_play(&roster))
+    {
         return;
     }
     let local_ships = roster
@@ -673,9 +748,7 @@ fn launch(
     let mut taken = Vec::new();
     for ((index, local), ship) in profiles.0.iter_mut().enumerate().zip(local_ships) {
         let stash = &mut local.profile.stash;
-        let mut loadout = stash.fit(&local.profile.loadout, &item_config);
-        // The lobby's SHIP setting picks the fitting until the base station fits modules.
-        loadout.fitting = local_fitting.0.fitting();
+        let loadout = stash.fit(&local.profile.loadout, &item_config);
         stash
             .take(&loadout.gear())
             .expect("a fitted loadout is in the stash");

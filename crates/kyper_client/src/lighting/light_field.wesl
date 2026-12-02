@@ -381,7 +381,7 @@ fn light_sources(point: vec2<f32>) -> vec3<f32> {
 const FOG_ABSORPTION: f32 = 0.12;
 
 /// The fog clouds' density integrated along the segment from `start` to `end`, in closed
-/// form per blob (`FogBlob::depth_along` in `kyper_sim::fog`): exact at any length, with
+/// form per blob (`FogBlob::density_along` in `kyper_sim::fog`): exact at any length, with
 /// no steps to miss a thin cloud.
 fn fog_depth(start: vec2<f32>, end: vec2<f32>) -> f32 {
     let length = distance(start, end);

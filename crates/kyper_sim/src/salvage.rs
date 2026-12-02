@@ -72,7 +72,7 @@ impl Default for SalvageConfig {
             satellite_ticks: 128,
             ship_ticks: 128,
             // Two hatches in five hold a weapon: one in five a cannon, the combat weapon
-            // ships don't start with. About one in eleven holds a module, so a player who
+            // ships don't start with. About one in ten holds a module, so a player who
             // salvages a wreck or two per raid finds one every two or three raids; a large
             // core one hatch in a hundred.
             wreck_loot: LootTable {

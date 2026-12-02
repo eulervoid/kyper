@@ -47,6 +47,8 @@ struct GlowParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var source_light: texture_2d_array<f32>;
 // r = 1 where the view's ship sees, 0 in sight shadow.
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var sight: texture_2d_array<f32>;
+// r = the share of the star's light the fog clouds let through (see `light_field.wesl`).
+@group(constants::MATERIAL_BIND_GROUP) @binding(5) var cloud_shade: texture_2d_array<f32>;
 
 /// Share of the star glow that follows the shadow in the plane, so its edge reads crisply;
 /// the rest follows the soft trails.
@@ -97,7 +99,8 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     let sources_here = textureSample(source_light, light_sampler, uv, layer);
     let sources = sources_here.rgb;
     let fog = 1.0 - textureSample(sight, light_sampler, uv, layer).r;
-    let star = mix(star_here.g, star_in_plane(star_here, sources_here), PLANE_SHARE);
+    let through_fog = textureSample(cloud_shade, light_sampler, uv, layer).r;
+    let star = mix(star_here.g, star_in_plane(star_here, sources_here), PLANE_SHARE) * through_fog;
     var color = params.unlit_color.rgb + params.star_color.rgb * star
         + params.light_source_color.rgb * min(sources, vec3(LIGHT_SOURCE_LIMIT));
     color = mix(color, fogged(color), fog) + params.fog_hatch_color.rgb * hatching(mesh.world_position.xy) * fog;

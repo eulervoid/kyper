@@ -15,8 +15,11 @@
 //!    way, the ship can't see there, the sim's line-of-sight test. Materials draw those sight
 //!    shadows as fog. The sim's sensor radius is not drawn: the shadows run on through it,
 //!    and what the sensor reveals behind rocks is drawn fogged.
+//! 6. Fog clouds (`kyper_sim::fog`) absorb light: the star's ray and each light source's
+//!    are dimmed by the fog they cross, integrated in closed form per blob. Looks only: the
+//!    sim's light and sight tests ignore fog.
 //!
-//! The result is three textures: `star_light`, `source_light` and `sight`. The field is a square of
+//! The result is four textures: `star_light`, `source_light`, `sight` and `cloud_shade`. The field is a square of
 //! texels around the camera, snapped to whole texels. The textures are addressed toroidally (world texel modulo the field size), so materials
 //! sample them by world XY alone and never need to know where the field currently is.
 //!
@@ -121,6 +124,10 @@ pub struct LightFieldTextures {
     /// 0 in sight shadow. 1 everywhere without a ship to see from. (Rgba8 because that is
     /// the smallest format every backend can write from a compute shader.)
     pub sight: Handle<Image>,
+    /// How much of the star's light the fog clouds let through to each texel, addressed
+    /// like `star_light`: r = the share (0..1) left after the fog the star's ray crosses
+    /// on its way up through the fog's layer. 1 outside clouds. (Rgba8, like `sight`.)
+    pub cloud_shade: Handle<Image>,
 }
 
 impl FromWorld for LightFieldTextures {
@@ -165,6 +172,7 @@ impl FromWorld for LightFieldTextures {
             star_light: texture(TextureFormat::Rgba16Float, MAX_VIEWS),
             source_light: texture(TextureFormat::Rgba16Float, MAX_VIEWS),
             sight: texture(TextureFormat::Rgba8Unorm, MAX_VIEWS),
+            cloud_shade: texture(TextureFormat::Rgba8Unorm, MAX_VIEWS),
         }
     }
 }
@@ -179,6 +187,9 @@ pub(crate) struct LightFieldFrame {
     occluders: Vec<GpuOccluder>,
     /// Hull vertices of all `occluders`, in world space, counter-clockwise.
     vertices: Vec<Vec2>,
+    /// The blobs of the fog clouds that can shade a field: xy = centre, z = radius,
+    /// w = density.
+    fog_blobs: Vec<Vec4>,
 }
 
 impl LightFieldFrame {
@@ -219,6 +230,9 @@ struct LightFieldUniform {
     /// 1: the field's sight shadows are traced from `sight_origin`; 0: no fog (no ship to
     /// see from, or everything revealed).
     sight_from_ship: u32,
+    /// Height (m) of the layer the fog clouds fill: the star's ray crosses fog until it
+    /// rises above it.
+    fog_top: f32,
     /// Per light: xy = position, zw = cone direction.
     light_source_poses: [Vec4; MAX_LIGHT_SOURCES],
     /// Per light: x = pool radius, y = cone range, z = cone half angle, w = brightness.
@@ -240,6 +254,7 @@ impl Default for LightFieldUniform {
             light_source_count: 0,
             sight_origin: Vec2::ZERO,
             sight_from_ship: 0,
+            fog_top: FOG_TOP - FOG_BOTTOM,
             light_source_poses: [Vec4::ZERO; MAX_LIGHT_SOURCES],
             light_source_shapes: [Vec4::ZERO; MAX_LIGHT_SOURCES],
             light_source_colors: [Vec4::ZERO; MAX_LIGHT_SOURCES],
@@ -281,6 +296,7 @@ fn update_light_field_frame(
     >,
     ships: Query<&GlobalTransform, (With<Ship>, Without<ShipInactive>)>,
     occluders: Query<(&GlobalTransform, &Occluder)>,
+    clouds: Query<&FogCloud>,
     light_sources: Query<(
         &GlobalTransform,
         &LightSource,
@@ -346,6 +362,27 @@ fn update_light_field_frame(
             first_vertex: first_vertex as u32,
             vertex_count: hull.len() as u32,
         });
+    }
+
+    // A cloud shades a field if it lies in it, or near enough for the star's ray from the
+    // field to cross it before it rises above the fog.
+    let tan_elevation = config.star_elevation.tan().max(1e-3);
+    let star_reach = (FOG_TOP - FOG_BOTTOM) / tan_elevation;
+    frame.fog_blobs.clear();
+    for cloud in &clouds {
+        let bounds = cloud.bounds();
+        let near_a_field = field_bounds.iter().any(|(field_min, field_max)| {
+            let field = Rect::from_corners(*field_min, *field_max).inflate(star_reach);
+            !field.intersect(bounds).is_empty()
+        });
+        if near_a_field {
+            frame.fog_blobs.extend(
+                cloud
+                    .blobs()
+                    .iter()
+                    .map(|blob| blob.center.extend(blob.radius).extend(blob.density)),
+            );
+        }
     }
 
     // A field only gets the lights its camera draws: those of things its view's player
@@ -547,5 +584,42 @@ mod tests {
 
         app.world_mut().resource_mut::<RevealAll>().0 = true;
         assert_eq!(sight_origins(&mut app), vec![None, None]);
+    }
+
+    #[test]
+    fn fields_get_the_clouds_that_can_shade_them() {
+        let mut app = App::new();
+        app.init_resource::<SimTick>()
+            .init_resource::<LightConfig>()
+            .init_resource::<RevealAll>()
+            .init_resource::<LightFieldFrame>();
+        view_camera(&mut app, 0);
+        let cloud = |app: &mut App, x: f32| {
+            let blob = FogBlob {
+                center: Vec2::new(x, 0.0),
+                radius: 10.0,
+                density: 1.0,
+            };
+            app.world_mut()
+                .spawn(FogCloud::new(FogKind::Patch, vec![blob]));
+        };
+        let field_edge = FIELD_SIZE / 2.0;
+        // In the field, just past its edge (the star's ray from the field can still cross
+        // it), and far away.
+        cloud(&mut app, 20.0);
+        cloud(&mut app, field_edge + 20.0);
+        cloud(&mut app, field_edge + 2000.0);
+        app.world_mut()
+            .run_system_once(update_light_field_frame)
+            .unwrap();
+        let mut centers: Vec<f32> = app
+            .world()
+            .resource::<LightFieldFrame>()
+            .fog_blobs
+            .iter()
+            .map(|blob| blob.x)
+            .collect();
+        centers.sort_by(f32::total_cmp);
+        assert_eq!(centers, vec![20.0, field_edge + 20.0]);
     }
 }

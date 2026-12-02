@@ -15,6 +15,8 @@ struct LightFieldUniform {
     sight_origin: vec2<f32>,
     // 1: trace sight shadows from `sight_origin`; 0: everything is in sight.
     sight_from_ship: u32,
+    // Height (m) of the layer the fog clouds fill, from the plane up.
+    fog_top: f32,
     // xy = position, zw = cone direction.
     light_source_poses: array<vec4<f32>, 48>,
     // x = pool radius, y = cone range, z = cone half angle, w = brightness.
@@ -42,6 +44,9 @@ struct Occluder {
 @group(0) @binding(8) var star_light_out: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(9) var source_light_out: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(10) var sight_out: texture_storage_2d<rgba8unorm, write>;
+// The fog clouds' blobs (`FogBlob`): xy = centre, z = radius, w = density.
+@group(0) @binding(11) var<storage, read> fog_blobs: array<vec4<f32>>;
+@group(0) @binding(12) var cloud_shade_out: texture_storage_2d<rgba8unorm, write>;
 
 /// Marks texels with no hull edge found (yet).
 const NO_SEED: vec2<f32> = vec2(-1.0);
@@ -363,10 +368,58 @@ fn light_sources(point: vec2<f32>) -> vec3<f32> {
         }
         brightness *= shape.w;
         if brightness > 1e-3 && !occluder_between(point, -offset / max(distance, 1e-6), distance, MAX_MARCH_STEPS) {
-            total += brightness * field.light_source_colors[i].rgb;
+            total += brightness * fog_transmittance(point, pose.xy) * field.light_source_colors[i].rgb;
         }
     }
     return total;
+}
+
+/// Light the fog clouds take away, per metre of fog at density 1 (optical depth). A blob
+/// holds 32/35 of its radius times its density along a line through its centre, so a
+/// headlight across a dense patch keeps about a quarter of its light, and the plane under
+/// a heap's core gets a quarter to a half of the starlight.
+const FOG_ABSORPTION: f32 = 0.12;
+
+/// The fog clouds' density integrated along the segment from `start` to `end`, in closed
+/// form per blob (`FogBlob::depth_along` in `kyper_sim::fog`): exact at any length, with
+/// no steps to miss a thin cloud.
+fn fog_depth(start: vec2<f32>, end: vec2<f32>) -> f32 {
+    let length = distance(start, end);
+    if length < 1e-6 {
+        return 0.0;
+    }
+    let direction = (end - start) / length;
+    var depth = 0.0;
+    for (var i = 0u; i < arrayLength(&fog_blobs); i++) {
+        let blob = fog_blobs[i];
+        // Along the line, measured from the point nearest the centre.
+        let nearest = dot(blob.xy - start, direction);
+        let miss = start + direction * nearest - blob.xy;
+        let w2 = blob.z * blob.z - dot(miss, miss);
+        if w2 <= 0.0 {
+            continue;
+        }
+        let half_chord = sqrt(w2);
+        let enter = clamp(-nearest, -half_chord, half_chord);
+        let leave = clamp(length - nearest, -half_chord, half_chord);
+        if leave <= enter {
+            continue;
+        }
+        // The antiderivative of (w² − x²)³; 1 − r²/R² = (w² − x²)/R² along the line.
+        let r2 = blob.z * blob.z;
+        depth += blob.w * (fog_antiderivative(leave, w2) - fog_antiderivative(enter, w2)) / (r2 * r2 * r2);
+    }
+    return depth;
+}
+
+fn fog_antiderivative(x: f32, w2: f32) -> f32 {
+    let x2 = x * x;
+    return x * (w2 * w2 * w2 - x2 * (w2 * w2 - x2 * (0.6 * w2 - x2 / 7.0)));
+}
+
+/// The share of the light the fog clouds let through along a segment.
+fn fog_transmittance(start: vec2<f32>, end: vec2<f32>) -> f32 {
+    return exp(-FOG_ABSORPTION * fog_depth(start, end));
 }
 
 /// Sight rays reach across the whole field, so they get more steps than light rays: a ray
@@ -401,4 +454,9 @@ fn trace_light(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(star_light_out, light_texel, star.light);
     textureStore(source_light_out, light_texel, vec4(sources, star.ceiling_penumbra));
     textureStore(sight_out, light_texel, vec4(select(0.0, 1.0, in_sight(point)), 0.0, 0.0, 0.0));
+    // The star's ray rises through the fog's layer: count the fog it crosses until it is
+    // above the layer's top.
+    let fog_reach = max(field.fog_top - start_height, 0.0) / max(field.tan_elevation, 1e-3);
+    let star_through_fog = fog_transmittance(point, point + field.star_direction * fog_reach);
+    textureStore(cloud_shade_out, light_texel, vec4(star_through_fog, 0.0, 0.0, 0.0));
 }

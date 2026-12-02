@@ -55,6 +55,8 @@ struct LitParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var source_light: texture_2d_array<f32>;
 // r = 1 where the view's ship sees, 0 in sight shadow.
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var sight: texture_2d_array<f32>;
+// r = the share of the star's light the fog clouds let through (see `light_field.wesl`).
+@group(constants::MATERIAL_BIND_GROUP) @binding(5) var cloud_shade: texture_2d_array<f32>;
 
 /// `StarShadow` in `materials.rs`.
 const STAR_SHADOW_PLANE: u32 = 0u;
@@ -124,6 +126,8 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
         let below_ceiling = 1.0 - smoothstep(ceiling - softness, ceiling + softness, mesh.world_position.z);
         star_reaches = 1.0 - blocked * below_ceiling;
     }
+    // Fog clouds between the surface and the star dim it.
+    star_reaches *= textureSample(cloud_shade, light_sampler, inside_uv, layer).r;
     let star = star_reaches * max(dot(normal, params.towards_star), 0.0);
     let sources = inside_sources.rgb * light_source_facing(position, normal, layer);
     let irradiance = params.ambient_color + params.star_color * star + sources;

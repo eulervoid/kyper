@@ -22,6 +22,7 @@ pub mod canister;
 pub mod crystal;
 pub mod explosion;
 pub mod fitting;
+pub mod fog;
 pub mod geometry;
 pub mod grappler;
 pub mod health;
@@ -59,6 +60,7 @@ pub mod prelude {
     pub use crate::crystal::{Cargo, CrystalConfig, CrystalDeposit};
     pub use crate::explosion::{Blast, Explosion};
     pub use crate::fitting::{Fitting, StockFitting};
+    pub use crate::fog::{FogBlob, FogCloud, FogConfig};
     pub use crate::grappler::{Grappler, GrapplerConfig};
     pub use crate::health::{Health, HitZone, HitZones, Shield, ShieldBroken};
     pub use crate::impact::ImpactConfig;
@@ -246,6 +248,7 @@ impl Plugin for SimPlugin {
                 noise::plugin,
                 radar::plugin,
                 loadout::plugin,
+                fog::plugin,
             ));
     }
 }

@@ -57,6 +57,7 @@ impl Plugin for NetServerPlugin {
         .add_observer(replicate_predicted::<Derelict>)
         .add_observer(shots::replicate_shot)
         .add_observer(replicate_explosion)
+        .add_observer(replicate_fog_cloud)
         .add_observer(replicate_warp_out)
         .add_observer(replicate_projectile_hit);
     }
@@ -220,6 +221,13 @@ fn replicate_predicted<C: Component>(trigger: On<Add<C>>, mut commands: Commands
 
 /// Explosions are applied by the server; clients only show them.
 fn replicate_explosion(trigger: On<Add<Explosion>>, mut commands: Commands) {
+    commands
+        .entity(trigger.entity)
+        .insert(Replicate::to_clients(NetworkTarget::All));
+}
+
+/// Fog clouds are placed by the server and always visible; clients only show them.
+fn replicate_fog_cloud(trigger: On<Add<FogCloud>>, mut commands: Commands) {
     commands
         .entity(trigger.entity)
         .insert(Replicate::to_clients(NetworkTarget::All));

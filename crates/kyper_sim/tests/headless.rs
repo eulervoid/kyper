@@ -105,6 +105,28 @@ fn same_seed_same_world() {
     assert_ne!(positions(1), positions(2));
 }
 
+#[test]
+fn same_seed_same_fog() {
+    let clouds = |seed| {
+        let mut app = match_app(MatchSettings {
+            ai_count: 0,
+            seed: Some(seed),
+            ..default()
+        });
+        app.update();
+        let mut q = app.world_mut().query::<&FogCloud>();
+        q.iter(app.world()).cloned().collect::<Vec<_>>()
+    };
+    let first = clouds(1);
+    assert!(
+        (1..=2).contains(&first.len()),
+        "one or two clouds, got {}",
+        first.len()
+    );
+    assert_eq!(first, clouds(1));
+    assert_ne!(first, clouds(2));
+}
+
 // --- Match loop ------------------------------------------------------------------------
 
 fn match_state(app: &App) -> MatchState {

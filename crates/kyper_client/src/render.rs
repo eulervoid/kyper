@@ -575,8 +575,10 @@ fn spawn_starfield(
             (random() - 0.5) * 2.0 * spread,
             -depth,
         );
-        // Mostly faint pinpricks, a few brighter ones.
-        let size = depth * 0.0005 * (1.0 + 2.5 * random().powi(6));
+        // Mostly faint pinpricks about a pixel across from the follow camera, a few
+        // brighter ones. Smaller dots would only be hit now and then by TAA's jittered
+        // samples, which averages them away.
+        let size = (depth + 70.0) * 0.0006 * (1.0 + 2.5 * random().powi(6));
         commands.spawn((
             Name::new("Star dot"),
             Mesh3d(mesh.clone()),

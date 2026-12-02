@@ -5730,8 +5730,8 @@ fn a_shell_that_runs_out_explodes_where_it_is() {
 }
 
 /// One wreck hatch in five holds a cannon, a little fewer a charge cannon, one in fourteen
-/// a grenade launcher, about one in eleven a module; satellites never hold a weapon or a
-/// module, and none holds the mining laser.
+/// a grenade launcher, about one in ten a module, one in a hundred a large core; satellites
+/// never hold a weapon or a module, and none holds the mining laser.
 #[test]
 fn wreck_hatches_hold_weapons_and_modules_at_their_odds() {
     use kyper_sim::salvage::Loot;
@@ -5742,6 +5742,7 @@ fn wreck_hatches_hold_weapons_and_modules_at_their_odds() {
     let mut charge_cannons = 0;
     let mut launchers = 0;
     let mut modules = 0;
+    let mut large_cores = 0;
     for _ in 0..rolls {
         match config.wreck_loot.roll(&mut rng) {
             Loot::Weapon(WeaponKind::Cannon) => cannons += 1,
@@ -5750,10 +5751,18 @@ fn wreck_hatches_hold_weapons_and_modules_at_their_odds() {
             Loot::Weapon(WeaponKind::MiningLaser) => panic!("a hatch never holds the mining laser"),
             Loot::Module(module) => {
                 assert!(
-                    matches!(module, Module::CargoPod | Module::Engine(Engine::Large)),
+                    matches!(
+                        module,
+                        Module::CargoPod
+                            | Module::Engine(Engine::Large)
+                            | Module::Core(Core::Large)
+                    ),
                     "{module:?}"
                 );
                 modules += 1;
+                if module == Module::Core(Core::Large) {
+                    large_cores += 1;
+                }
             }
             Loot::Nothing | Loot::Item(_) | Loot::Crystals { .. } => {}
         }
@@ -5776,9 +5785,14 @@ fn wreck_hatches_hold_weapons_and_modules_at_their_odds() {
     );
     // A wreck has 3–4 hatches, so about one in four holds a module.
     assert!(
-        (share(modules) - 0.09).abs() < 0.01,
+        (share(modules) - 0.1).abs() < 0.01,
         "modules: {}",
         share(modules)
+    );
+    assert!(
+        (share(large_cores) - 0.01).abs() < 0.005,
+        "large cores: {}",
+        share(large_cores)
     );
     for _ in 0..1000 {
         assert!(matches!(

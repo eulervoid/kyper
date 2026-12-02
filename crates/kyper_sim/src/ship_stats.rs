@@ -60,6 +60,7 @@ pub struct ModuleConfig {
     pub basic_bow: ModuleSpec,
     pub ram_bow: ModuleSpec,
     pub basic_core: ModuleSpec,
+    pub large_core: ModuleSpec,
     pub frame: ModuleSpec,
     pub cargo_pod: ModuleSpec,
     pub stern: ModuleSpec,
@@ -91,6 +92,14 @@ impl Default for ModuleConfig {
                 hold_grams: 960,
                 ..ModuleSpec::structure(Vec2::new(1.3, 1.0), 0.8)
             },
+            // A bigger reactor: twice the basic core's mass for 1.6 times its power, so
+            // it only pays with the engines to use it. Stronger gyros, not enough to
+            // make up for its weight.
+            large_core: ModuleSpec {
+                gyro_torque: 120.0,
+                hold_grams: 960,
+                ..ModuleSpec::structure(Vec2::new(1.6, 1.3), 1.6)
+            },
             frame: ModuleSpec::structure(Vec2::new(0.9, 0.8), 0.5),
             cargo_pod: ModuleSpec {
                 hold_grams: 960,
@@ -120,6 +129,7 @@ impl ModuleConfig {
             Module::Bow(Bow::Basic) => &self.basic_bow,
             Module::Bow(Bow::Ram) => &self.ram_bow,
             Module::Core(Core::Basic) => &self.basic_core,
+            Module::Core(Core::Large) => &self.large_core,
             Module::Frame => &self.frame,
             Module::CargoPod => &self.cargo_pod,
             Module::Stern => &self.stern,
@@ -471,5 +481,33 @@ mod tests {
         assert_eq!(ram.forward, basic.forward);
         assert_eq!(ram.hold_capacity_grams, basic.hold_capacity_grams);
         assert_eq!(ram.bow().map(|(bow, _)| bow), Some(Bow::Ram));
+    }
+
+    /// The large core alone makes a ship heavier and slower; only the engines its power
+    /// allows make up for it.
+    #[test]
+    fn a_large_core_is_heavier_and_slower() {
+        let basic = StockFitting::Medium.fitting().spine().clone();
+        let large = Spine {
+            core: Core::Large,
+            ..basic.clone()
+        };
+        let config = ModuleConfig::default();
+        let [basic, large] = [basic, large].map(|spine| ShipStats::of_spine(&spine, &config));
+        assert!(
+            large.mass > basic.mass + 0.5,
+            "{} vs {}",
+            large.mass,
+            basic.mass
+        );
+        assert!(large.acceleration() < 0.8 * basic.acceleration());
+        let turn = |stats: &ShipStats| stats.turn_torque / stats.angular_inertia;
+        assert!(
+            turn(&large) < turn(&basic),
+            "{} vs {}",
+            turn(&large),
+            turn(&basic)
+        );
+        assert_eq!(large.forward, basic.forward);
     }
 }

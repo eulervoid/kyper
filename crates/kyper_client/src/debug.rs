@@ -19,7 +19,8 @@
 //! and the identity key there instead of the user's data directory.
 //!
 //! `KYPER_SHIP=light|medium|heavy` sets the stock fitting of a local quickstart match's
-//! players (the base station fits the others), and `KYPER_BOW=basic|ram` its bow.
+//! players (the base station fits the others), `KYPER_BOW=basic|ram` its bow and
+//! `KYPER_CORE=basic|large` its core.
 //! `KYPER_STEERING=absolute|relative` presets the lobby's STEERING (the local players'
 //! steering scheme).
 //!
@@ -80,7 +81,7 @@ use bevy_inspector_egui::quick::{ResourceInspectorPlugin, WorldInspectorPlugin};
 use kyper_sim::{asteroid::AsteroidFieldConfig, pickup::pickup_physics, prelude::*};
 
 use kyper_net::protocol::{LobbyChannel, ProfileRequest, Readiness, ServerRoster, SetReadiness};
-use kyper_sim::fitting::{Bow, Spine};
+use kyper_sim::fitting::{Bow, Core, Spine};
 use kyper_sim::is_authoritative;
 use lightyear::prelude::{LocalId, MessageSender};
 
@@ -479,12 +480,13 @@ fn quickstart(
     }
 }
 
-/// `KYPER_SHIP`'s stock fitting (or the medium one) with `KYPER_BOW`'s bow, if either is
-/// set.
+/// `KYPER_SHIP`'s stock fitting (or the medium one) with `KYPER_BOW`'s bow and
+/// `KYPER_CORE`'s core, if any is set.
 fn fitting_from_env() -> Option<Fitting> {
     let ship = std::env::var("KYPER_SHIP").ok();
     let bow = std::env::var("KYPER_BOW").ok();
-    if ship.is_none() && bow.is_none() {
+    let core = std::env::var("KYPER_CORE").ok();
+    if ship.is_none() && bow.is_none() && core.is_none() {
         return None;
     }
     let stock = match ship.as_deref() {
@@ -504,11 +506,20 @@ fn fitting_from_env() -> Option<Fitting> {
             Bow::Basic
         }
     };
+    let core = match core.as_deref() {
+        None | Some("basic") => Core::Basic,
+        Some("large") => Core::Large,
+        Some(other) => {
+            warn!("KYPER_CORE: no core named {other:?} (basic, large)");
+            Core::Basic
+        }
+    };
     let spine = Spine {
         bow,
+        core,
         ..stock.fitting().spine().clone()
     };
-    Some(Fitting::new(spine).expect("a stock fitting is valid with any bow"))
+    Some(Fitting::new(spine).expect("a stock fitting is valid with any bow and core"))
 }
 
 /// Joins the second quickstart player only now: the lobby drops gamepads that aren't

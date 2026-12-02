@@ -76,15 +76,18 @@ impl Bow {
 pub enum Core {
     #[default]
     Basic,
+    /// More power for more and larger engines, but bigger and heavier.
+    Large,
 }
 
 impl Core {
-    pub const ALL: [Core; 1] = [Core::Basic];
+    pub const ALL: [Core; 2] = [Core::Basic, Core::Large];
 
     /// Power the core supplies to the modules.
     pub fn power_budget(self) -> u32 {
         match self {
             Core::Basic => 10,
+            Core::Large => 16,
         }
     }
 
@@ -92,7 +95,7 @@ impl Core {
     /// ships able to pass rock gaps and dock.
     pub fn max_segments(self) -> usize {
         match self {
-            Core::Basic => 4,
+            Core::Basic | Core::Large => 4,
         }
     }
 }
@@ -112,10 +115,11 @@ pub enum Module {
 }
 
 impl Module {
-    pub const ALL: [Module; 8] = [
+    pub const ALL: [Module; 9] = [
         Module::Bow(Bow::Basic),
         Module::Bow(Bow::Ram),
         Module::Core(Core::Basic),
+        Module::Core(Core::Large),
         Module::Frame,
         Module::CargoPod,
         Module::Stern,
@@ -376,6 +380,49 @@ mod tests {
                 budget: 10
             })
         );
+    }
+
+    /// A large stern engine and large engines on two frames: over the basic core's budget,
+    /// within the large core's.
+    #[test]
+    fn the_large_core_powers_what_the_basic_core_cannot() {
+        let large = Some(Engine::Large);
+        let basic = spine(
+            vec![Segment::frame(large)],
+            vec![Segment::frame(large)],
+            large,
+        );
+        assert_eq!(
+            Fitting::new(basic.clone()),
+            Err(FittingError::OverPowerBudget {
+                draw: 20,
+                budget: 10
+            })
+        );
+        let mut large_core = basic.clone();
+        large_core.core = Core::Large;
+        assert_eq!(
+            Fitting::new(large_core),
+            Err(FittingError::OverPowerBudget {
+                draw: 20,
+                budget: 16
+            })
+        );
+        // A frame of large and one of small engines: 4 + 8 + 4 = 16.
+        let mut large_core = spine(
+            vec![Segment::frame(large)],
+            vec![Segment::frame(Some(Engine::Small))],
+            large,
+        );
+        assert!(matches!(
+            Fitting::new(large_core.clone()),
+            Err(FittingError::OverPowerBudget {
+                draw: 16,
+                budget: 10
+            })
+        ));
+        large_core.core = Core::Large;
+        assert!(Fitting::new(large_core).is_ok());
     }
 
     #[test]

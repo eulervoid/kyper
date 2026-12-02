@@ -9,7 +9,7 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
-use kyper_sim::fitting::{Bow, Engine, Module};
+use kyper_sim::fitting::{Bow, Core, Engine, Module};
 use kyper_sim::prelude::*;
 
 use crate::lighting::{LightFieldTextures, LitMaterial, StarShadow};
@@ -221,7 +221,21 @@ pub fn insert_ship_model<M: Material>(
                 ));
                 pod_index += 1;
             }
-            Module::Bow(_) | Module::Core(_) | Module::Frame | Module::Stern => {}
+            Module::Core(Core::Large) => {
+                // Reactor vents glowing along both flanks, clear of the turret on top.
+                let size = Vec3::new(0.12, placed.size.y * 0.7, 0.02);
+                let offset = placed.size.x / 2.0 - size.x;
+                for side in [-1.0, 1.0] {
+                    let at = placed.centre + Vec2::X * side * offset;
+                    entity.with_child((
+                        ShipModelPart,
+                        Mesh3d(meshes.add(Cuboid::from_size(size))),
+                        MeshMaterial3d(assets.engine_glow.clone()),
+                        Transform::from_translation(at.extend(height + size.z / 2.0)),
+                    ));
+                }
+            }
+            Module::Bow(_) | Module::Core(Core::Basic) | Module::Frame | Module::Stern => {}
         }
     }
 }

@@ -25,7 +25,7 @@ use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::TractorBeam;
 use crate::crystal::{CrystalConfig, Spill, spawn_crystal_pickups};
-use crate::fitting::{Engine, Fitting, Module};
+use crate::fitting::{Core, Engine, Fitting, Module};
 use crate::geometry::polygon_area;
 use crate::hold::{Hold, HoldConfig, Thing};
 use crate::item::ItemKind;
@@ -72,8 +72,9 @@ impl Default for SalvageConfig {
             satellite_ticks: 128,
             ship_ticks: 128,
             // Two hatches in five hold a weapon: one in five a cannon, the combat weapon
-            // ships don't start with. About one in eleven holds a module, so a player who
-            // salvages a wreck or two per raid finds one every two or three raids.
+            // ships don't start with. About one in ten holds a module, so a player who
+            // salvages a wreck or two per raid finds one every two or three raids; a large
+            // core one hatch in a hundred.
             wreck_loot: LootTable {
                 shield_charge: 0.21,
                 repair_kit: 0.12,
@@ -82,6 +83,7 @@ impl Default for SalvageConfig {
                 charge_cannon: 0.14,
                 grenade_launcher: 0.07,
                 large_engine: 0.04,
+                large_core: 0.01,
                 cargo_pod: 0.05,
                 nothing: 0.01,
                 min_crystals: 3,
@@ -95,6 +97,7 @@ impl Default for SalvageConfig {
                 charge_cannon: 0.0,
                 grenade_launcher: 0.0,
                 large_engine: 0.0,
+                large_core: 0.0,
                 cargo_pod: 0.0,
                 nothing: 0.0,
                 min_crystals: 0,
@@ -126,6 +129,7 @@ pub struct LootTable {
     /// Modules (`docs/PLAN.md` §11.4), until crafting makes them: a ship carries them out to
     /// the stash.
     pub large_engine: f32,
+    pub large_core: f32,
     pub cargo_pod: f32,
     pub nothing: f32,
     /// Crystal units in a hatch that holds crystals, both inclusive.
@@ -151,6 +155,7 @@ impl LootTable {
                 self.large_engine,
                 Loot::Module(Module::Engine(Engine::Large)),
             ),
+            (self.large_core, Loot::Module(Module::Core(Core::Large))),
             (self.cargo_pod, Loot::Module(Module::CargoPod)),
             (self.nothing, Loot::Nothing),
         ];

@@ -459,6 +459,7 @@ pub fn module_name(module: Module) -> &'static str {
         Module::Bow(Bow::Basic) => "BASIC BOW",
         Module::Bow(Bow::Ram) => "RAM BOW",
         Module::Core(Core::Basic) => "BASIC CORE",
+        Module::Core(Core::Large) => "LARGE CORE",
         Module::Frame => "FRAME",
         Module::CargoPod => "CARGO POD",
         Module::Stern => "STERN",

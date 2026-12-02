@@ -236,9 +236,10 @@ fn convex_parts(outline: &[Vec2]) -> Vec<Vec<Vec2>> {
         &mut indices,
     );
     let triangles: Vec<[u32; 3]> = indices
-        .chunks_exact(3)
-        .map(|triangle| {
-            let [a, b, c] = [triangle[0], triangle[1], triangle[2]];
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&[a, b, c]| {
             let ccw = (outline[b as usize] - outline[a as usize])
                 .perp_dot(outline[c as usize] - outline[a as usize])
                 >= 0.0;
@@ -575,5 +576,56 @@ mod tests {
             "not towards the star"
         );
         assert_eq!(CrossSection::convex(&square).area(), 4.0);
+    }
+
+    /// Cost of building a rock's mesh and slices, and of the star test near it:
+    /// `cargo test --workspace --release slice_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing, run by hand"]
+    fn slice_cost() {
+        let models = AsteroidModels::default();
+        let rocks: Vec<AsteroidShape> = (0..40)
+            .map(|seed| AsteroidShape::procedural(seed, 0.6 + 11.4 * (seed as f32 / 40.0).powi(2)))
+            .collect();
+        let start = std::time::Instant::now();
+        let meshes: Vec<RockMesh> = rocks
+            .iter()
+            .map(|shape| RockMesh::new(shape, &models, None).unwrap())
+            .collect();
+        let built = start.elapsed() / rocks.len() as u32;
+        let start = std::time::Instant::now();
+        let casters: Vec<ShadowCaster> = meshes
+            .iter()
+            .map(|mesh| {
+                std::hint::black_box(mesh.cross_section());
+                mesh.shadow_caster()
+            })
+            .collect();
+        let sliced = start.elapsed() / rocks.len() as u32;
+        let star = star(2.5);
+        let start = std::time::Instant::now();
+        for caster in &casters {
+            std::hint::black_box(caster.footprint(star));
+        }
+        let footprint = start.elapsed() / rocks.len() as u32;
+        // Points in and near the shadow of the biggest rock, and far from it.
+        let caster = casters.last().unwrap();
+        let near: Vec<Vec2> = grid(20.0, 0.5)
+            .map(|point| point - star.truncate() * 12.0)
+            .collect();
+        let start = std::time::Instant::now();
+        for &point in &near {
+            std::hint::black_box(caster.shades(point, star));
+        }
+        let shades_near = start.elapsed() / near.len() as u32;
+        let start = std::time::Instant::now();
+        for &point in &near {
+            std::hint::black_box(caster.shades(point + Vec2::splat(100.0), star));
+        }
+        let shades_far = start.elapsed() / near.len() as u32;
+        println!(
+            "per rock: mesh {built:?}, slices {sliced:?}, footprint {footprint:?} ({} triangles in the biggest); star test near a big rock {shades_near:?}, far {shades_far:?}",
+            casters.last().unwrap().footprint(star).parts().len()
+        );
     }
 }

@@ -262,10 +262,7 @@ fn unit_icosphere(subdivisions: usize) -> (Vec<Vec3>, Vec<[u32; 3]>) {
     for main_triangle in 0..20 {
         sphere.get_indices(main_triangle, &mut indices);
     }
-    let triangles = indices
-        .chunks_exact(3)
-        .map(|triangle| [triangle[0], triangle[1], triangle[2]])
-        .collect();
+    let triangles = indices.as_chunks::<3>().0.to_vec();
     (directions, triangles)
 }
 

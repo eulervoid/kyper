@@ -390,6 +390,7 @@ fn slot_value(spine: &Spine, slot: SpineSlot) -> String {
         SpineSlot::NewSegment(_) => "NONE".into(),
         SpineSlot::Core => match spine.core {
             Core::Basic => "BASIC".into(),
+            Core::Large => "LARGE".into(),
         },
         SpineSlot::SternEngine => engine_name(spine.stern.engine).into(),
     }
@@ -1111,5 +1112,31 @@ mod tests {
             &ImpactConfig::default(),
         );
         assert!(listing.contains("×0.25"), "{listing}");
+    }
+
+    /// The core row steps to the large core, which supplies more power, to buy like the rest.
+    #[test]
+    fn the_core_steps_to_a_large_core_to_buy() {
+        let (spine, focus) = stepped_spine(&light(), SpineSlot::Core, 1);
+        assert_eq!(spine.core, Core::Large);
+        assert_eq!(focus, SpineSlot::Core);
+        assert_eq!(slot_value(&spine, SpineSlot::Core), "LARGE");
+        let draft = FittingDraft {
+            choice: FittingChoice::Own,
+            own: spine.clone(),
+        };
+        let mut stash = Stash::default();
+        stash.put(&Gear {
+            modules: light().modules(),
+            ..Gear::default()
+        });
+        assert_eq!(draft.missing(&stash), vec![Module::Core(Core::Large)]);
+        let listing = stats_listing(
+            &spine,
+            &ModuleConfig::default(),
+            &ShipConfig::default(),
+            &ImpactConfig::default(),
+        );
+        assert!(listing.contains("4 / 16"), "{listing}");
     }
 }

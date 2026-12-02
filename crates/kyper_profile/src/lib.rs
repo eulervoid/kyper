@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use kyper_sim::fitting::{Core, Engine, Module};
+use kyper_sim::fitting::{Bow, Core, Engine, Module};
 use kyper_sim::hold::{HoldConfig, Thing};
 use kyper_sim::item::ItemKind;
 use kyper_sim::loadout::{Gear, Haul, Loadout, LoadoutFitting};
@@ -35,7 +35,8 @@ pub fn price(kind: ItemKind) -> u64 {
 /// §11.3).
 pub fn module_price(module: Module) -> u64 {
     match module {
-        Module::Bow => 20,
+        Module::Bow(Bow::Basic) => 20,
+        Module::Bow(Bow::Ram) => 80,
         Module::Core(Core::Basic) => 60,
         Module::Frame => 20,
         Module::CargoPod => 30,
@@ -312,7 +313,7 @@ mod tests {
         assert_eq!(
             modules,
             [
-                Module::Bow,
+                Module::Bow(Bow::Basic),
                 Module::Core(Core::Basic),
                 Module::Stern,
                 Module::Engine(Engine::Large)
@@ -341,7 +342,11 @@ mod tests {
         };
         let mut stash = Stash::default();
         stash.put(&Gear {
-            modules: vec![Module::Bow, Module::Core(Core::Basic), Module::Stern],
+            modules: vec![
+                Module::Bow(Bow::Basic),
+                Module::Core(Core::Basic),
+                Module::Stern,
+            ],
             ..Gear::default()
         });
         assert_eq!(

@@ -11,7 +11,7 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::fitting::{Core, Engine, Module};
+use crate::fitting::{Bow, Core, Engine, Module};
 use crate::item::ItemKind;
 use crate::loadout::Gear;
 use crate::weapon::WeaponKind;
@@ -37,7 +37,8 @@ pub struct HoldConfig {
     /// Modules carried as gear, roughly as heavy as the modules are (`ModuleConfig`): a
     /// frame about ten crystals' worth, an engine's machinery and the core more than
     /// their size alone.
-    pub bow_grams: u32,
+    pub basic_bow_grams: u32,
+    pub ram_bow_grams: u32,
     pub basic_core_grams: u32,
     pub frame_grams: u32,
     pub cargo_pod_grams: u32,
@@ -53,7 +54,8 @@ impl Default for HoldConfig {
             shield_charge_grams: 128,
             repair_kit_grams: 128,
             weapon_grams: 320,
-            bow_grams: 256,
+            basic_bow_grams: 256,
+            ram_bow_grams: 640,
             basic_core_grams: 512,
             frame_grams: 320,
             cargo_pod_grams: 320,
@@ -76,7 +78,8 @@ impl HoldConfig {
 
     pub fn module_grams(&self, module: Module) -> u32 {
         match module {
-            Module::Bow => self.bow_grams,
+            Module::Bow(Bow::Basic) => self.basic_bow_grams,
+            Module::Bow(Bow::Ram) => self.ram_bow_grams,
             Module::Core(Core::Basic) => self.basic_core_grams,
             Module::Frame => self.frame_grams,
             Module::CargoPod => self.cargo_pod_grams,

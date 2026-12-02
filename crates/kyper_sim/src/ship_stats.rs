@@ -2,8 +2,8 @@
 //! [`ShipStats`], laid out from the fitting with the module numbers in [`ModuleConfig`].
 //!
 //! The modules sit along the ship's `Y` axis (forward is `+Y`), with the core's centre at
-//! the ship's origin, where the turret turns. Each is a box (the bow tapers towards its
-//! nose); together they make the ship's collider, mass, centre of mass and angular
+//! the ship's origin, where the turret turns. Each is a box, or a wedge when its front
+//! is narrower ([`ModuleSpec::nose`]: the bows); together they make the ship's collider, mass, centre of mass and angular
 //! inertia. Thrust comes from where the modules with nozzles sit: engines push forwards
 //! (and backwards, with their retros), the bow and stern carry manoeuvring jets that push
 //! sideways, and the core's gyros turn the ship. A long ship has more inertia for the
@@ -12,7 +12,7 @@
 use avian2d::prelude::*;
 use bevy::prelude::*;
 
-use crate::fitting::{Core, Engine, Fitting, Module, Segment, Spine};
+use crate::fitting::{Bow, Core, Engine, Fitting, Module, Segment, Spine};
 use crate::geometry::convex_hull;
 use crate::ship::ShipConfig;
 
@@ -21,6 +21,8 @@ use crate::ship::ShipConfig;
 pub struct ModuleSpec {
     /// Width (`x`) and length (`y`) in metres.
     pub size: Vec2,
+    /// Width of its front end as a share of its width: 1 for a box, less for a wedge.
+    pub nose: f32,
     /// kg.
     pub mass: f32,
     /// Thrust (N) of its engines forwards and of its retros backwards.
@@ -39,6 +41,7 @@ impl ModuleSpec {
     fn structure(size: Vec2, mass: f32) -> Self {
         Self {
             size,
+            nose: 1.0,
             mass,
             forward_thrust: 0.0,
             reverse_thrust: 0.0,
@@ -54,9 +57,8 @@ impl ModuleSpec {
 #[derive(Resource, Reflect, Debug, Clone, PartialEq)]
 #[reflect(Resource)]
 pub struct ModuleConfig {
-    pub bow: ModuleSpec,
-    /// The bow's nose is this share of its width.
-    pub bow_nose: f32,
+    pub basic_bow: ModuleSpec,
+    pub ram_bow: ModuleSpec,
     pub basic_core: ModuleSpec,
     pub frame: ModuleSpec,
     pub cargo_pod: ModuleSpec,
@@ -70,12 +72,20 @@ impl Default for ModuleConfig {
     /// forwards, 30 backwards, 24 sideways, a hold of 1920 g (60 crystals).
     fn default() -> Self {
         Self {
-            bow: ModuleSpec {
+            basic_bow: ModuleSpec {
+                nose: 0.4,
                 reverse_thrust: 10.0,
                 lateral_thrust: 12.0,
                 ..ModuleSpec::structure(Vec2::new(1.0, 0.9), 0.4)
             },
-            bow_nose: 0.4,
+            // Armour plate: a blunt, broad nose to ram with, heavy enough to cost the
+            // medium fitting a fifth of its acceleration.
+            ram_bow: ModuleSpec {
+                nose: 0.7,
+                reverse_thrust: 10.0,
+                lateral_thrust: 12.0,
+                ..ModuleSpec::structure(Vec2::new(1.2, 0.9), 1.0)
+            },
             basic_core: ModuleSpec {
                 gyro_torque: 100.0,
                 hold_grams: 960,
@@ -107,7 +117,8 @@ impl Default for ModuleConfig {
 impl ModuleConfig {
     pub fn spec(&self, module: Module) -> &ModuleSpec {
         match module {
-            Module::Bow => &self.bow,
+            Module::Bow(Bow::Basic) => &self.basic_bow,
+            Module::Bow(Bow::Ram) => &self.ram_bow,
             Module::Core(Core::Basic) => &self.basic_core,
             Module::Frame => &self.frame,
             Module::CargoPod => &self.cargo_pod,
@@ -132,14 +143,7 @@ impl PlacedModule {
     /// Ship-local outline, convex, counter-clockwise.
     pub fn outline(&self, config: &ModuleConfig) -> Vec<Vec2> {
         let half = self.size / 2.0;
-        let front = match self.module {
-            Module::Bow => half.x * config.bow_nose,
-            Module::Core(_)
-            | Module::Frame
-            | Module::CargoPod
-            | Module::Stern
-            | Module::Engine(_) => half.x,
-        };
+        let front = half.x * config.spec(self.module).nose;
         [
             Vec2::new(front, half.y),
             Vec2::new(-front, half.y),
@@ -242,6 +246,18 @@ impl ShipStats {
         config.top_turn_rate(self.turn_torque / self.angular_inertia)
     }
 
+    /// The bow's kind and where it sits.
+    pub fn bow(&self) -> Option<(Bow, &PlacedModule)> {
+        self.modules.iter().find_map(|placed| match placed.module {
+            Module::Bow(bow) => Some((bow, placed)),
+            Module::Core(_)
+            | Module::Frame
+            | Module::CargoPod
+            | Module::Stern
+            | Module::Engine(_) => None,
+        })
+    }
+
     /// One box (or wedge) per module.
     pub fn collider(&self, config: &ModuleConfig) -> Collider {
         Collider::compound(
@@ -300,7 +316,8 @@ fn lay_out(spine: &Spine, config: &ModuleConfig) -> Vec<PlacedModule> {
         fore.push((segment, front + length / 2.0));
         front += length;
     }
-    place(Module::Bow, Vec2::new(0.0, front + config.bow.size.y / 2.0));
+    let bow = Module::Bow(spine.bow);
+    place(bow, Vec2::new(0.0, front + config.spec(bow).size.y / 2.0));
     for &(segment, y) in fore.iter().rev() {
         place_segment(&mut place, config, segment, y);
     }
@@ -408,6 +425,7 @@ mod tests {
     #[test]
     fn an_engine_on_one_flank_turns_the_ship() {
         let spine = Spine {
+            bow: Bow::Basic,
             fore: vec![Segment::Frame {
                 left: None,
                 right: Some(Engine::Small),
@@ -424,5 +442,34 @@ mod tests {
         assert!(stats.forward.torque > 1.0, "{}", stats.forward.torque);
         // ...and the centre of mass moves towards it.
         assert!(stats.center_of_mass.x > 0.0);
+    }
+
+    #[test]
+    fn a_ram_bow_is_heavier_and_slower() {
+        let basic = StockFitting::Medium.fitting().spine().clone();
+        let ram = Spine {
+            bow: Bow::Ram,
+            ..basic.clone()
+        };
+        let config = ModuleConfig::default();
+        let [basic, ram] = [basic, ram].map(|spine| ShipStats::of_spine(&spine, &config));
+        assert!(
+            ram.mass > basic.mass + 0.5,
+            "{} vs {}",
+            ram.mass,
+            basic.mass
+        );
+        assert!(ram.acceleration() < 0.85 * basic.acceleration());
+        let turn = |stats: &ShipStats| stats.turn_torque / stats.angular_inertia;
+        assert!(
+            turn(&ram) < 0.85 * turn(&basic),
+            "{} vs {}",
+            turn(&ram),
+            turn(&basic)
+        );
+        // The same thrust and hold: only the weight and the shape change.
+        assert_eq!(ram.forward, basic.forward);
+        assert_eq!(ram.hold_capacity_grams, basic.hold_capacity_grams);
+        assert_eq!(ram.bow().map(|(bow, _)| bow), Some(Bow::Ram));
     }
 }

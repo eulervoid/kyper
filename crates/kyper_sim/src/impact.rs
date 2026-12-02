@@ -5,14 +5,19 @@
 //! same velocity change from any rock heavier than itself, so pebbles and boulders would
 //! hurt alike; here a thrown boulder hits much harder than a pebble, and flying into a
 //! still rock hurts exactly as much as being hit by it at the same speed.
+//!
+//! A ship's bow changes the hits that land on it, head on: a ram bow takes a share of the
+//! damage and deals more to what it hits ([`BowImpact`]).
 
 use avian2d::prelude::*;
 use bevy::{ecs::query::QueryData, prelude::*};
 
 use crate::SimTick;
 use crate::beam::ThrownBy;
+use crate::fitting::Bow;
 use crate::health::{Damage, Health};
 use crate::pickup::Pickup;
+use crate::ship_stats::ShipStats;
 
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
@@ -28,6 +33,28 @@ pub struct ImpactConfig {
     pub reference_mass: f32,
     /// Cap on the mass factor; also used for kinematic bodies, which have no finite mass.
     pub max_mass_factor: f32,
+    /// A hit lands on a ship's bow, head on, when its contact point lies in the bow and the
+    /// contact normal (out of the ship) is at least this close to the ship's forward (the
+    /// cosine of the widest angle between them). Others count as hits on its sides.
+    pub head_on: f32,
+    pub ram_bow: BowImpact,
+}
+
+/// How a bow changes the hits that land on it head on.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq)]
+pub struct BowImpact {
+    /// Factor on the damage the ship takes.
+    pub taken: f32,
+    /// Factor on the damage what it hits takes.
+    pub dealt: f32,
+}
+
+impl BowImpact {
+    /// A hit like any other.
+    pub const PLAIN: BowImpact = BowImpact {
+        taken: 1.0,
+        dealt: 1.0,
+    };
 }
 
 impl Default for ImpactConfig {
@@ -37,6 +64,14 @@ impl Default for ImpactConfig {
             damage: 16.0,
             reference_mass: 40.0,
             max_mass_factor: 4.0,
+            head_on: 0.5,
+            // Ramming a still medium ship at 20 m/s deals it about 120 (more than a full
+            // shield, which the breaking hit can't carry over to the hull) and costs the
+            // rammer about 15.
+            ram_bow: BowImpact {
+                taken: 0.25,
+                dealt: 2.0,
+            },
         }
     }
 }
@@ -50,6 +85,27 @@ impl ImpactConfig {
             .min(self.max_mass_factor);
         (closing_speed - self.threshold).max(0.0) * self.damage * mass_factor
     }
+
+    pub fn bow_impact(&self, bow: Bow) -> BowImpact {
+        match bow {
+            Bow::Basic => BowImpact::PLAIN,
+            Bow::Ram => self.ram_bow,
+        }
+    }
+}
+
+/// A ship's ram bow hit something head on, hard enough to hurt: what the client shows
+/// and plays a ram's hit by.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct Rammed {
+    pub rammer: Entity,
+    pub target: Entity,
+    /// World space.
+    pub point: Vec2,
+    /// Into the target.
+    pub direction: Vec2,
+    /// m/s.
+    pub closing_speed: f32,
 }
 
 /// A body's velocity right before the current physics step. Only valid within the tick
@@ -71,6 +127,7 @@ impl PreStepVelocity {
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<ImpactConfig>()
         .init_resource::<ImpactConfig>()
+        .add_message::<Rammed>()
         .register_required_components::<RigidBody, PreStepVelocity>()
         .add_systems(
             FixedPostUpdate,
@@ -106,12 +163,16 @@ fn record_pre_step_velocity(
 ///
 /// Pickups neither deal nor take impact damage: spilled crystals fly off fast, and every
 /// hit near a crystal knocks more loose, which would feed itself.
+///
+/// A hit on a ship's bow, head on, is scaled by the bow's [`BowImpact`] on both sides: what
+/// the ship takes, and what it deals to the other body. A ram bow's sends [`Rammed`].
 fn impact_damage(
     config: Res<ImpactConfig>,
     tick: Res<SimTick>,
     collisions: Collisions,
     bodies: Query<ImpactBody, Without<Pickup>>,
     mut damage: MessageWriter<Damage>,
+    mut rammed: MessageWriter<Rammed>,
 ) {
     for pair in collisions.iter() {
         let (Some(entity1), Some(entity2)) = (pair.body1, pair.body2) else {
@@ -140,24 +201,45 @@ fn impact_damage(
             .map(|(normal, point)| {
                 let closing = (body1.velocity.at(point.anchor1) - body2.velocity.at(point.anchor2))
                     .dot(normal);
-                (closing, normal, point.point)
+                (closing, normal, point)
             })
             .max_by(|a, b| a.0.total_cmp(&b.0));
-        let Some((closing_speed, normal, point)) = hardest else {
+        let Some((closing_speed, normal, contact)) = hardest else {
             continue;
         };
         if closing_speed <= config.threshold {
             continue;
         }
-        // Each side is hit from the other's side of the contact.
-        for (target, other, direction) in [(&body1, &body2, -normal), (&body2, &body1, normal)] {
+        // Each side is hit from the other's side of the contact, and its bow faces the
+        // other's way.
+        let bows = [
+            body1.bow_hit(contact.anchor1, normal, &config),
+            body2.bow_hit(contact.anchor2, -normal, &config),
+        ];
+        for (side, (target, other, direction)) in
+            [(&body1, &body2, -normal), (&body2, &body1, normal)]
+                .into_iter()
+                .enumerate()
+        {
+            let other_bow = bows[1 - side];
+            if other_bow == Some(Bow::Ram) {
+                rammed.write(Rammed {
+                    rammer: other.entity,
+                    target: target.entity,
+                    point: contact.point,
+                    direction,
+                    closing_speed,
+                });
+            }
             if !target.health {
                 continue;
             }
+            let [taken, dealt] = [bows[side], other_bow]
+                .map(|bow| bow.map_or(BowImpact::PLAIN, |bow| config.bow_impact(bow)));
             damage.write(Damage {
                 target: target.entity,
-                amount: config.damage(closing_speed, other.mass()),
-                point,
+                amount: config.damage(closing_speed, other.mass()) * taken.taken * dealt.dealt,
+                point: contact.point,
                 direction,
                 source: Some(other.credited(*tick)),
             });
@@ -173,6 +255,7 @@ struct ImpactBody {
     velocity: &'static PreStepVelocity,
     health: Has<Health>,
     thrown_by: Option<&'static ThrownBy>,
+    ship: Option<(&'static ShipStats, &'static Rotation)>,
 }
 
 impl ImpactBodyItem<'_, '_> {
@@ -183,6 +266,18 @@ impl ImpactBodyItem<'_, '_> {
         } else {
             f32::INFINITY
         }
+    }
+
+    /// The bow a contact lands on head on, if this is a ship and it does: `anchor` is the
+    /// contact point from the centre of mass, `outward` the contact normal out of the
+    /// body, both in world space.
+    fn bow_hit(&self, anchor: Vec2, outward: Vec2, config: &ImpactConfig) -> Option<Bow> {
+        let (stats, rotation) = self.ship?;
+        let (bow, placed) = stats.bow()?;
+        let local_point = stats.center_of_mass + rotation.inverse() * anchor;
+        let local_outward = rotation.inverse() * outward;
+        let in_bow = local_point.y >= placed.centre.y - placed.size.y / 2.0;
+        (in_bow && local_outward.y >= config.head_on).then_some(bow)
     }
 
     fn is_thrown_by(&self, holder: &Self, tick: SimTick) -> bool {

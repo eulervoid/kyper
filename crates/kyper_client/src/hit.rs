@@ -195,7 +195,7 @@ fn show_projectile_hits(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_hit(
+pub(crate) fn spawn_hit(
     commands: &mut Commands,
     assets: &HitAssets,
     surface: HitSurface,

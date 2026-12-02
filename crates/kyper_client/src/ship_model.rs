@@ -1,19 +1,19 @@
-//! Placeholder ship models, built from the modules (`docs/PLAN.md` §11.4): a box per
-//! module (the bow a wedge) where the sim's [`ShipStats`] lays it out, glowing engine
-//! cores, fill strips on the cargo pods, and the thruster layout at the engines, the bow
-//! and the stern.
+//! Ship models, built from the modules (`docs/PLAN.md` §11.4): a placeholder box per
+//! module (the bow a wedge) where the sim's [`ShipStats`] lays it out, or its CAD model
+//! where it has one (the ram bow, `tools/cad/kyper_cad/bow.py`); glowing engine cores,
+//! fill strips on the cargo pods, and the thruster layout at the engines, the bow and the
+//! stern.
 
 use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
-use kyper_sim::fitting::Engine;
-use kyper_sim::fitting::Module;
+use kyper_sim::fitting::{Bow, Engine, Module};
 use kyper_sim::prelude::*;
 
 use crate::lighting::{LightFieldTextures, LitMaterial, StarShadow};
-use crate::models::CargoFill;
+use crate::models::{CargoFill, ModuleModelMeshes, load_module_model};
 use crate::render::CRYSTAL_COLOR;
 use crate::thruster::Thruster;
 
@@ -28,10 +28,36 @@ pub struct ShipModelAssets<M: Material = LitMaterial> {
     paint: Handle<M>,
     engine_glow: Handle<M>,
     cargo_fill: Handle<M>,
+    /// White, for the CAD models' vertex colours.
+    model_body: Handle<M>,
+    /// `None` if it failed to load: the placeholder wedge stands in.
+    ram_bow: Option<ModuleModel>,
 }
+
+/// A module's CAD model, uploaded.
+struct ModuleModel {
+    body: Handle<Mesh>,
+    team_paint: Option<Handle<Mesh>>,
+}
+
+impl ModuleModel {
+    fn load(file_name: &str, meshes: &mut Assets<Mesh>) -> Option<Self> {
+        let ModuleModelMeshes { body, team_paint } = load_module_model(file_name)?;
+        Some(Self {
+            body: meshes.add(body),
+            team_paint: team_paint.map(|mesh| meshes.add(mesh)),
+        })
+    }
+}
+
+/// The footprint (m) `tools/cad/kyper_cad/bow.py` builds the ram bow to: the default
+/// `ModuleConfig::ram_bow` size. Placed, it is stretched to the spec's size.
+const RAM_BOW_MODEL_SIZE: Vec2 = Vec2::new(1.2, 0.9);
+const RAM_BOW_FILE: &str = "ram_bow.glb";
 
 impl FromWorld for ShipModelAssets<StandardMaterial> {
     fn from_world(world: &mut World) -> Self {
+        let ram_bow = ModuleModel::load(RAM_BOW_FILE, &mut world.resource_mut::<Assets<Mesh>>());
         let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
         let mut emissive = |emissive: LinearRgba| {
             materials.add(StandardMaterial {
@@ -46,6 +72,8 @@ impl FromWorld for ShipModelAssets<StandardMaterial> {
             ),
             cargo_fill: emissive(CRYSTAL_COLOR.to_linear() * CARGO_FILL_BRIGHTNESS),
             paint: materials.add(Color::srgb(0.62, 0.64, 0.68)),
+            model_body: materials.add(Color::WHITE),
+            ram_bow,
         }
     }
 }
@@ -53,6 +81,7 @@ impl FromWorld for ShipModelAssets<StandardMaterial> {
 impl FromWorld for ShipModelAssets {
     fn from_world(world: &mut World) -> Self {
         let textures = world.resource::<LightFieldTextures>().clone();
+        let ram_bow = ModuleModel::load(RAM_BOW_FILE, &mut world.resource_mut::<Assets<Mesh>>());
         let mut materials = world.resource_mut::<Assets<LitMaterial>>();
         let mut lit = |color: Color, emissive: LinearRgba| {
             materials.add(LitMaterial::new(
@@ -72,6 +101,8 @@ impl FromWorld for ShipModelAssets {
                 Color::BLACK,
                 CRYSTAL_COLOR.to_linear() * CARGO_FILL_BRIGHTNESS,
             ),
+            model_body: lit(Color::WHITE, LinearRgba::BLACK),
+            ram_bow,
         }
     }
 }
@@ -90,7 +121,7 @@ fn height(module: Module) -> f32 {
     match module {
         Module::Core(_) => 0.24,
         Module::CargoPod => 0.3,
-        Module::Bow | Module::Stern => 0.2,
+        Module::Bow(_) | Module::Stern => 0.2,
         Module::Frame => 0.16,
         Module::Engine(_) => 0.22,
     }
@@ -115,21 +146,55 @@ pub fn insert_ship_model<M: Material>(
     let mut pod_index = 0;
     for placed in &stats.modules {
         let height = height(placed.module);
-        let outline: Vec<Vec2> = placed
-            .outline(modules)
-            .into_iter()
-            .map(|corner| corner - placed.centre)
-            .collect();
-        let material = match (placed.module, livery) {
-            (Module::Bow | Module::Core(_), Some(livery)) => livery,
+        let model = match placed.module {
+            Module::Bow(Bow::Ram) => assets
+                .ram_bow
+                .as_ref()
+                .map(|model| (model, RAM_BOW_MODEL_SIZE)),
+            Module::Bow(Bow::Basic)
+            | Module::Core(_)
+            | Module::Frame
+            | Module::CargoPod
+            | Module::Stern
+            | Module::Engine(_) => None,
+        };
+        let livery_or_paint = match (placed.module, livery) {
+            (Module::Bow(_) | Module::Core(_), Some(livery)) => livery,
             _ => &assets.paint,
         };
-        entity.with_child((
-            ShipModelPart,
-            Mesh3d(meshes.add(prism(&outline, height))),
-            MeshMaterial3d(material.clone()),
-            Transform::from_translation(placed.centre.extend(0.0)),
-        ));
+        match model {
+            Some((model, built_size)) => {
+                let transform = Transform::from_translation(placed.centre.extend(0.0))
+                    .with_scale((placed.size / built_size).extend(1.0));
+                entity.with_child((
+                    ShipModelPart,
+                    Mesh3d(model.body.clone()),
+                    MeshMaterial3d(assets.model_body.clone()),
+                    transform,
+                ));
+                if let Some(team_paint) = &model.team_paint {
+                    entity.with_child((
+                        ShipModelPart,
+                        Mesh3d(team_paint.clone()),
+                        MeshMaterial3d(livery_or_paint.clone()),
+                        transform,
+                    ));
+                }
+            }
+            None => {
+                let outline: Vec<Vec2> = placed
+                    .outline(modules)
+                    .into_iter()
+                    .map(|corner| corner - placed.centre)
+                    .collect();
+                entity.with_child((
+                    ShipModelPart,
+                    Mesh3d(meshes.add(prism(&outline, height))),
+                    MeshMaterial3d(livery_or_paint.clone()),
+                    Transform::from_translation(placed.centre.extend(0.0)),
+                ));
+            }
+        }
         match placed.module {
             Module::Engine(_) => {
                 // The core, glowing in the nozzle at its aft end.
@@ -156,7 +221,7 @@ pub fn insert_ship_model<M: Material>(
                 ));
                 pod_index += 1;
             }
-            Module::Bow | Module::Core(_) | Module::Frame | Module::Stern => {}
+            Module::Bow(_) | Module::Core(_) | Module::Frame | Module::Stern => {}
         }
     }
 }
@@ -194,8 +259,8 @@ pub fn thruster_layout(stats: &ShipStats, modules: &ModuleConfig) -> Vec<Thruste
                     Engine::Large => 1.0,
                 },
             }),
-            Module::Bow => {
-                let nose = half.x * modules.bow_nose;
+            Module::Bow(_) => {
+                let nose = half.x * modules.spec(placed.module).nose;
                 layout.extend([-nose, nose].map(|x| Thruster {
                     position: placed.centre + Vec2::new(x, half.y),
                     exhaust: Vec2::Y,
@@ -254,6 +319,31 @@ fn prism(outline: &[Vec2], height: f32) -> Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The ram bow's model is built to its module's footprint (armour may stand a little
+    /// proud of it).
+    #[test]
+    fn the_ram_bow_model_fits_its_module() {
+        assert_eq!(ModuleConfig::default().ram_bow.size, RAM_BOW_MODEL_SIZE);
+        let model = load_module_model(RAM_BOW_FILE).expect("the ram bow model loads");
+        assert!(model.team_paint.is_some(), "it wears the player's colour");
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) =
+            model.body.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("no positions");
+        };
+        let (min, max) = positions
+            .iter()
+            .fold((Vec3::MAX, Vec3::MIN), |(min, max), &p| {
+                (min.min(Vec3::from(p)), max.max(Vec3::from(p)))
+            });
+        let half = RAM_BOW_MODEL_SIZE / 2.0 + Vec2::splat(0.03);
+        assert!(
+            min.truncate().cmpge(-half).all() && max.truncate().cmple(half).all(),
+            "{min} {max}"
+        );
+        assert!(min.z > -0.05 && max.z < 0.3, "{min} {max}");
+    }
 
     /// The side faces point away from the middle.
     #[test]

@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use bevy::{prelude::*, time::TimeUpdateStrategy};
-use kyper_sim::fitting::{Core, Engine, Segment, Spine, Stern};
+use kyper_sim::fitting::{Bow, Core, Engine, Segment, Spine, Stern};
 use kyper_sim::prelude::*;
 
 /// App whose match starts with the next update: no AI, a fixed seed.
@@ -572,6 +572,7 @@ fn fly_fittings(
 
 fn fitting(fore: Vec<Segment>, aft: Vec<Segment>, stern: Option<Engine>) -> Fitting {
     Fitting::new(Spine {
+        bow: Bow::Basic,
         fore,
         core: Core::Basic,
         aft,
@@ -4384,6 +4385,130 @@ fn thrown_rocks_set_off_mines_and_split_asteroids() {
     assert_eq!(hit.source, Some(thrown));
 }
 
+/// The medium stock fitting with `bow`.
+fn medium_with(bow: Bow) -> Fitting {
+    Fitting::new(Spine {
+        bow,
+        ..Fitting::default().spine().clone()
+    })
+    .unwrap()
+}
+
+/// What a ship with `bow`, facing `+Y`, takes and deals when it flies at `velocity` into
+/// what `spawn_target` puts in its way: the first impact damage on each, and both masses.
+struct RamTest {
+    ship_damage: f32,
+    target_damage: f32,
+    ship_mass: f32,
+}
+
+fn ram_test(bow: Bow, velocity: Vec2, spawn_target: impl FnOnce(&mut App) -> Entity) -> RamTest {
+    let mut app = empty_app();
+    log_impacts(&mut app);
+    app.world_mut().resource_mut::<ShipConfig>().linear_damping = 0.0;
+    let ship = spawn_test_ship_of(&mut app, medium_with(bow), Vec2::ZERO);
+    let target = spawn_target(&mut app);
+    app.update();
+    set_velocity(&mut app, ship, velocity);
+    run_until(&mut app, 96, |app| {
+        !impacts_on(app, ship).is_empty() && !impacts_on(app, target).is_empty()
+    });
+    let first = |entity| {
+        impacts_on(&app, entity)
+            .first()
+            .map_or(0.0, |hit| hit.amount)
+    };
+    RamTest {
+        ship_damage: first(ship),
+        target_damage: first(target),
+        ship_mass: mass(&app, ship),
+    }
+}
+
+fn assert_near(actual: f32, expected: f32, what: &str) {
+    assert!(
+        (actual - expected).abs() < 0.05 * expected,
+        "{what}: {actual}, expected about {expected}"
+    );
+}
+
+/// A ram bow flown head on into a ship or a rock takes a quarter of what a basic bow does,
+/// and deals twice as much (and a bit more, from its weight).
+#[test]
+fn a_ram_bow_takes_less_and_deals_more_head_on() {
+    let config = ImpactConfig::default();
+    let targets: [(&str, fn(&mut App) -> Entity); 2] = [
+        ("ship", |app| spawn_test_ship(app, Vec2::new(0.0, 6.0))),
+        ("rock", |app| {
+            spawn_test_asteroid(app, Vec2::new(0.0, 5.0), 2.0)
+        }),
+    ];
+    for (what, spawn_target) in targets {
+        let velocity = Vec2::new(0.0, 20.0);
+        let basic = ram_test(Bow::Basic, velocity, spawn_target);
+        let ram = ram_test(Bow::Ram, velocity, spawn_target);
+        assert!(
+            basic.ship_damage > 0.0 && basic.target_damage > 0.0,
+            "{what}"
+        );
+        assert_near(
+            ram.ship_damage,
+            basic.ship_damage * config.ram_bow.taken,
+            &format!("{what}: the ram ship's damage"),
+        );
+        let heavier = (ram.ship_mass / basic.ship_mass).sqrt();
+        assert_near(
+            ram.target_damage,
+            basic.target_damage * config.ram_bow.dealt * heavier,
+            &format!("{what}: the {what}'s damage"),
+        );
+    }
+}
+
+/// Rammed at cruise speed, a ship loses its full shield but keeps its hull (the breaking
+/// hit doesn't carry over); with its shield down, the same ram destroys it.
+#[test]
+fn a_ram_at_cruise_speed_breaks_a_shield_and_kills_without_one() {
+    let still_ship = |app: &mut App| spawn_test_ship(app, Vec2::new(0.0, 6.0));
+    let ram = ram_test(Bow::Ram, Vec2::new(0.0, 20.0), still_ship);
+    let config = ShipConfig::default();
+    assert!(
+        ram.target_damage > config.max_shield,
+        "a ram breaks a full shield: {}",
+        ram.target_damage
+    );
+    assert!(
+        ram.target_damage > config.max_health,
+        "a ram kills a ship with its shield down: {}",
+        ram.target_damage
+    );
+    assert!(
+        ram.ship_damage < 0.25 * config.max_shield,
+        "and costs the rammer little: {}",
+        ram.ship_damage
+    );
+}
+
+/// A hit on a ram ship's side counts as on any other ship's.
+#[test]
+fn a_hit_on_a_ram_ships_side_is_plain() {
+    // The still ship is the one with the bow under test; a basic one flies into its side.
+    let side_hit = |bow: Bow| {
+        let mut app = empty_app();
+        log_impacts(&mut app);
+        app.world_mut().resource_mut::<ShipConfig>().linear_damping = 0.0;
+        let still = spawn_test_ship_of(&mut app, medium_with(bow), Vec2::ZERO);
+        let flying = spawn_test_ship(&mut app, Vec2::new(-5.0, 0.0));
+        app.update();
+        set_velocity(&mut app, flying, Vec2::new(20.0, 0.0));
+        run_until(&mut app, 96, |app| !impacts_on(app, still).is_empty());
+        impacts_on(&app, still)[0].amount
+    };
+    let (basic, ram) = (side_hit(Bow::Basic), side_hit(Bow::Ram));
+    assert!(basic > 0.0);
+    assert_near(ram, basic, "the side hit on the ram ship");
+}
+
 /// Hits by a towed rock, and by one released a moment ago, are credited to the ship that
 /// threw it; the record expires a few seconds after release.
 #[test]
@@ -6824,7 +6949,7 @@ fn a_destroyed_ship_loses_its_loadout() {
         dropped,
         [
             Pickup::Item(ItemKind::ShieldCharge),
-            Pickup::Module(Module::Bow),
+            Pickup::Module(Module::Bow(Bow::Basic)),
             Pickup::Module(Module::Core(Core::Basic)),
             Pickup::Module(Module::Engine(Engine::Large)),
             Pickup::Module(Module::Stern),

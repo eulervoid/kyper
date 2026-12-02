@@ -18,16 +18,43 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-/// The modules of a ship, front to back, before they are checked. The bow is always
-/// there and comes in one kind, so it has no field yet.
+/// The modules of a ship, front to back, before they are checked.
 #[derive(Reflect, Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Spine {
+    pub bow: Bow,
     /// Between the bow and the core, front to back.
     pub fore: Vec<Segment>,
     pub core: Core,
     /// Between the core and the stern, front to back.
     pub aft: Vec<Segment>,
     pub stern: Stern,
+}
+
+/// The front of the spine, one per ship: it carries the retros and manoeuvring jets, and
+/// takes the hits a ship flies into (`docs/PLAN.md` §3.3).
+#[derive(
+    Reflect,
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+)]
+pub enum Bow {
+    #[default]
+    Basic,
+    /// Reinforced for ramming: heavier, takes less from what it hits and deals more.
+    Ram,
+}
+
+impl Bow {
+    pub const ALL: [Bow; 2] = [Bow::Basic, Bow::Ram];
 }
 
 /// The bridge and reactor, one per ship: it sets the power budget and how long the spine
@@ -76,7 +103,7 @@ impl Core {
     Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
 )]
 pub enum Module {
-    Bow,
+    Bow(Bow),
     Core(Core),
     Frame,
     CargoPod,
@@ -85,8 +112,9 @@ pub enum Module {
 }
 
 impl Module {
-    pub const ALL: [Module; 7] = [
-        Module::Bow,
+    pub const ALL: [Module; 8] = [
+        Module::Bow(Bow::Basic),
+        Module::Bow(Bow::Ram),
         Module::Core(Core::Basic),
         Module::Frame,
         Module::CargoPod,
@@ -196,7 +224,7 @@ impl Spine {
                 .into_iter()
                 .chain(flanks.into_iter().flatten().map(Module::Engine))
         };
-        let mut modules = vec![Module::Bow];
+        let mut modules = vec![Module::Bow(self.bow)];
         modules.extend(self.fore.iter().flat_map(segment_modules));
         modules.push(Module::Core(self.core));
         modules.extend(self.aft.iter().flat_map(segment_modules));
@@ -287,18 +315,21 @@ impl StockFitting {
         };
         let spine = match self {
             StockFitting::Light => Spine {
+                bow: Bow::Basic,
                 fore: vec![],
                 core: Core::Basic,
                 aft: vec![],
                 stern,
             },
             StockFitting::Medium => Spine {
+                bow: Bow::Basic,
                 fore: vec![],
                 core: Core::Basic,
                 aft: vec![Segment::CargoPod],
                 stern,
             },
             StockFitting::Heavy => Spine {
+                bow: Bow::Basic,
                 fore: vec![Segment::frame(Some(Engine::Small))],
                 core: Core::Basic,
                 aft: vec![Segment::CargoPod, Segment::CargoPod, Segment::frame(None)],
@@ -315,6 +346,7 @@ mod tests {
 
     fn spine(fore: Vec<Segment>, aft: Vec<Segment>, stern: Option<Engine>) -> Spine {
         Spine {
+            bow: Bow::Basic,
             fore,
             core: Core::Basic,
             aft,

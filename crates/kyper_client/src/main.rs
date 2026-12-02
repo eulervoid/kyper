@@ -25,6 +25,7 @@ mod lobby;
 mod match_menu;
 mod models;
 mod net;
+mod ram;
 mod render;
 mod results;
 mod roster;
@@ -99,6 +100,7 @@ fn main() {
             salvage::plugin,
             audio::plugin,
             hit::plugin,
+            ram::plugin,
             gun::plugin,
             laser::plugin,
             canister::plugin,

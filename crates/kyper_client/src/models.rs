@@ -1,6 +1,7 @@
 //! Models built in CAD (`tools/cad`, written by its `build.py` into `assets/models`): the
 //! player ship and its turrets (one per weapon), the sentry, the derelicts, the evac
-//! transport and the canister.
+//! transport and the canister. Module models (the ram bow) are only loaded here, by
+//! [`load_module_model`]: `ship_model.rs` places them.
 //!
 //! Each model is merged into one vertex-coloured body mesh, lit like everything else, a
 //! team-paint mesh the caller colours (the ship's player colour), a mesh per lamp that
@@ -453,6 +454,29 @@ impl ModelAssets {
                 MeshMaterial3d(self.body_material.clone()),
                 Visibility::Hidden,
             ));
+        }
+    }
+}
+
+/// The meshes of a model that stands in for one module of a ship (`ship_model.rs`).
+pub(crate) struct ModuleModelMeshes {
+    /// Coloured per vertex.
+    pub body: Mesh,
+    pub team_paint: Option<Mesh>,
+}
+
+/// Loads the module model `file_name` from `assets/models`; `None` (logged) if it fails.
+/// Module models have no lamps or fills.
+pub(crate) fn load_module_model(file_name: &str) -> Option<ModuleModelMeshes> {
+    let path = crate::asset_root().join("models").join(file_name);
+    match ModelMeshes::load(&path, Vec3::ONE) {
+        Ok(meshes) => Some(ModuleModelMeshes {
+            body: meshes.body,
+            team_paint: meshes.team_paint,
+        }),
+        Err(error) => {
+            error!("loading {}, drawing a placeholder: {error}", path.display());
+            None
         }
     }
 }

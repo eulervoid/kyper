@@ -37,7 +37,7 @@ use bevy_seedling::{
 };
 use kyper_sim::{health::Health, impact::PreStepVelocity, prelude::*, seeker::Seeker};
 
-use crate::{GameState, LocalShip, shield::ShieldImpact, shot::ShotFired};
+use crate::{GameState, LocalShip, ram::RamHit, shield::ShieldImpact, shot::ShotFired};
 use thruster::ThrusterNode;
 
 /// Sounds closer than this (m) play at full volume.
@@ -58,6 +58,7 @@ pub fn plugin(app: &mut App) {
             (
                 (start_and_stop_loops, drive_loops).chain(),
                 play_shield_impacts,
+                play_ram_hits,
                 play_health_hits,
                 play_container_breaches,
                 play_sim_explosions,
@@ -198,6 +199,8 @@ enum SoundFile {
     RockHit,
     /// An asteroid knocking into something.
     RockBump,
+    /// A ram bow connecting: a deep clang of armour.
+    RamHit,
     Explosion,
     /// A mine noticing a ship and arming.
     MineArmed,
@@ -206,7 +209,7 @@ enum SoundFile {
 }
 
 impl SoundFile {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Shot,
         Self::ChargedShot,
         Self::LauncherShot,
@@ -215,6 +218,7 @@ impl SoundFile {
         Self::HullHit,
         Self::RockHit,
         Self::RockBump,
+        Self::RamHit,
         Self::Explosion,
         Self::MineArmed,
         Self::ScavengerSpots,
@@ -230,7 +234,8 @@ impl SoundFile {
             Self::LauncherShot => ("sonniss/rock_hit", 7),
             Self::ShieldHit => ("sonniss/shield_hit", 1),
             Self::ShieldBreak => ("sonniss/shield_break", 1),
-            Self::HullHit => ("kenney/impactMetal", 5),
+            // Ram hits play the metal impacts slow and loud.
+            Self::HullHit | Self::RamHit => ("kenney/impactMetal", 5),
             // Single hits cut from one recording of rocks landing; a bump plays them slower.
             Self::RockHit | Self::RockBump => ("sonniss/rock_hit", 7),
             Self::Explosion => ("sonniss/explosion", 1),
@@ -276,6 +281,10 @@ impl SoundFile {
             Self::RockBump => Mix {
                 volume: 0.7,
                 hearing_range: 50.0,
+            },
+            Self::RamHit => Mix {
+                volume: 1.0,
+                hearing_range: 60.0,
             },
             Self::Explosion => Mix {
                 volume: 0.7,
@@ -793,6 +802,30 @@ fn play_shield_impacts(
             file,
             position.0,
             Playing::new(seed).speed(speed + wobble(seed)).level(level),
+        );
+    }
+}
+
+/// A ram connecting: the metal impact, slowed down to a clang, over a rock's thud for the
+/// weight behind it; deeper and louder the harder it hits.
+fn play_ram_hits(mut hits: MessageReader<RamHit>, mut sounds: OneShots) {
+    for hit in hits.read() {
+        let seed = hit.rammer.to_bits() ^ hit.at.x.to_bits() as u64;
+        let level = (0.6 + 0.4 * hit.strength).min(1.0);
+        let deeper = 0.1 * (hit.strength as f64 - 1.0);
+        sounds.play(
+            SoundFile::RamHit,
+            hit.at,
+            Playing::new(seed)
+                .level(level)
+                .speed(0.6 - deeper + wobble(seed)),
+        );
+        sounds.play(
+            SoundFile::RockBump,
+            hit.at,
+            Playing::new(seed.rotate_left(13))
+                .level(level)
+                .speed(0.55 - deeper + wobble(seed)),
         );
     }
 }

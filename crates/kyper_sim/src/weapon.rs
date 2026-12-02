@@ -50,12 +50,16 @@ use crate::{SimRole, SimSet, SimTick};
 /// How long (ticks) a [`ProjectileHit`] stays around: long enough to replicate and be shown.
 pub const PROJECTILE_HIT_TICKS: u64 = 16;
 
-/// The mining laser: a continuous beam, strong on rocks and weak on shields.
+/// The mining laser: a continuous beam, strong on rocks and weak on shields. It burns at full
+/// strength up to `full_strength_range` from the muzzle, then weaker and weaker until it
+/// fades out at its `range` ([`MiningLaserConfig::strength`]).
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
 pub struct MiningLaserConfig {
     /// How far (m) the beam reaches from the muzzle.
     pub range: f32,
+    /// How far (m) from the muzzle the beam keeps its full strength.
+    pub full_strength_range: f32,
     /// Damage per second to an asteroid.
     pub rock_damage_per_second: f32,
     /// Damage per second to a shield with charge left.
@@ -69,7 +73,10 @@ pub struct MiningLaserConfig {
 impl Default for MiningLaserConfig {
     fn default() -> Self {
         Self {
-            range: 24.0,
+            range: 30.0,
+            // Well past the AI's mining standoff (`AiConfig::mining_standoff`, 9 m from the
+            // crystal, about 7 m from the muzzle).
+            full_strength_range: 12.0,
             // A 3 m rock (about 42 health) breaks in about a second.
             rock_damage_per_second: 40.0,
             // A full shield (100) takes 25 s.
@@ -83,6 +90,19 @@ impl Default for MiningLaserConfig {
 }
 
 impl MiningLaserConfig {
+    /// How strong the beam is `distance` (m) from the muzzle, from 1 (full) to 0: full up
+    /// to `full_strength_range`, then easing out to nothing at `range`. Scales its damage
+    /// and how bright it is drawn.
+    pub fn strength(&self, distance: f32) -> f32 {
+        let fade = self.range - self.full_strength_range;
+        if fade <= 0.0 {
+            return if distance <= self.range { 1.0 } else { 0.0 };
+        }
+        let t = ((distance - self.full_strength_range) / fade).clamp(0.0, 1.0);
+        1.0 - t * t * (3.0 - 2.0 * t)
+    }
+
+    /// Damage per second at full strength.
     pub fn damage_per_second(&self, surface: HitSurface) -> f32 {
         match surface {
             HitSurface::Rock => self.rock_damage_per_second,
@@ -927,7 +947,7 @@ impl MiningLaserBeam {
 }
 
 /// Every ship whose mining laser's trigger is held damages what its beam hits, a tick's share
-/// of the laser's rate for that surface.
+/// of the laser's rate for that surface, weaker the farther away it is.
 fn fire_mining_lasers(
     spatial: SpatialQuery,
     config: Res<MiningLaserConfig>,
@@ -955,7 +975,8 @@ fn fire_mining_lasers(
         let surface = hit_surface(&surfaces, target);
         damage.write(Damage {
             target,
-            amount: config.damage_per_second(surface) / crate::TICK_HZ as f32,
+            amount: config.damage_per_second(surface) * config.strength(beam.length)
+                / crate::TICK_HZ as f32,
             point: beam.end(),
             direction: *beam.direction,
             source: Some(ship),
@@ -993,6 +1014,26 @@ mod tests {
         (start..start + ticks)
             .filter(|&tick| fire_cannon(cannon, true, SimTick(tick), config, SHOOTER).is_some())
             .collect()
+    }
+
+    #[test]
+    fn the_mining_laser_is_full_strength_up_close_and_fades_out_at_its_range() {
+        let laser = MiningLaserConfig::default();
+        assert_eq!(laser.strength(0.0), 1.0);
+        assert_eq!(laser.strength(laser.full_strength_range), 1.0);
+        assert_eq!(laser.strength(laser.range), 0.0);
+        let middle = laser.strength((laser.full_strength_range + laser.range) / 2.0);
+        assert!(
+            (middle - 0.5).abs() < 1e-5,
+            "halfway through the fade: {middle}"
+        );
+        let samples: Vec<f32> = (0..=48)
+            .map(|step| laser.strength(step as f32 * 0.5))
+            .collect();
+        assert!(
+            samples.windows(2).all(|pair| pair[1] <= pair[0]),
+            "never stronger farther away: {samples:?}"
+        );
     }
 
     #[test]

@@ -56,7 +56,8 @@ pub struct AiConfig {
     pub aim_error: f32,
     /// How long (ticks) a pilot takes to open fire on an enemy it just spotted.
     pub reaction_ticks: u32,
-    /// In a fight, pilots fire in bursts of `burst_ticks`, then pause for `burst_pause_ticks`.
+    /// In a fight, pilots fire their guns in bursts of `burst_ticks`, then pause for
+    /// `burst_pause_ticks`. The mining laser burns for as long as it is on target.
     pub burst_ticks: u32,
     pub burst_pause_ticks: u32,
     /// Call a transport and evacuate once the hold is this full (0..1).
@@ -874,11 +875,24 @@ fn fly_to_goals(
                         .0
                         .checked_sub(fire_from_tick)
                         .is_some_and(|since| since % burst_cycle < config.burst_ticks as u64);
-                    next.fire = in_burst
+                    let trigger = match weapon {
+                        WeaponKind::MiningLaser => true,
+                        WeaponKind::Cannon
+                        | WeaponKind::ChargeCannon
+                        | WeaponKind::GrenadeLauncher => in_burst,
+                    };
+                    next.fire = trigger
                         && barrel.angle_to(next.aim).abs() < config.fire_tolerance
                         && in_range(intercept.length());
                     // Keep a medium distance, within reach: close in if far, back off if close.
-                    let preferred = (config.engage_range * 0.6).min(range * 0.75);
+                    // The laser only hits hard up close.
+                    let reach = match weapon {
+                        WeaponKind::MiningLaser => weapon_configs.mining_laser.full_strength_range,
+                        WeaponKind::Cannon
+                        | WeaponKind::ChargeCannon
+                        | WeaponKind::GrenadeLauncher => range * 0.75,
+                    };
+                    let preferred = (config.engage_range * 0.6).min(reach);
                     let station = target.0 - offset.normalize_or(Vec2::X) * preferred;
                     thrust = seek(here, velocity.0, station, config.cruise_speed, 6.0);
                 }

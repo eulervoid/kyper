@@ -1217,6 +1217,41 @@ fn hit_surfaces(app: &mut App, target: Entity) -> Vec<HitSurface> {
     hits.into_iter().map(|(_, surface)| surface).collect()
 }
 
+/// The mining laser burns at full strength up close and weaker the farther its target is,
+/// fading out towards its range.
+#[test]
+fn the_mining_laser_burns_less_the_farther_away() {
+    let burnt_at = |distance: f32| {
+        let mut app = empty_app();
+        let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+        let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, distance), 6.0);
+        app.update();
+        let health = |app: &App| app.world().get::<Health>(rock).unwrap().current;
+        let before = health(&app);
+        app.world_mut().entity_mut(ship).insert(ShipInput {
+            fire: true,
+            ..default()
+        });
+        for _ in 0..32 {
+            app.update();
+        }
+        before - health(&app)
+    };
+    // Rock faces about 4 m and 23 m from the muzzle.
+    let near = burnt_at(12.0);
+    let far = burnt_at(31.0);
+    let laser = MiningLaserConfig::default();
+    let full = laser.rock_damage_per_second * 0.5;
+    assert!(
+        (near - full).abs() < full * 0.1,
+        "near: {near} of about {full}"
+    );
+    assert!(
+        far > 0.0 && far < near * 0.7,
+        "far burns less: {far} against {near}"
+    );
+}
+
 /// The mining laser, every ship's to start with, burns what its beam reaches every tick:
 /// rock fast, a shield slowly, a bare hull at full strength; nothing beyond its range.
 #[test]
@@ -3397,6 +3432,33 @@ fn ai_attacks_visible_enemies() {
     );
 }
 
+/// An AI fighting with the mining laser burns its target continuously instead of in bursts
+/// like its guns.
+#[test]
+fn ai_burns_an_enemy_with_the_laser_continuously() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<AiConfig>().aim_error = 0.0;
+    let pilot = spawn_test_ai(&mut app, Vec2::ZERO);
+    spawn_test_ship(&mut app, Vec2::new(5.0, 18.0));
+    let config = app.world().resource::<AiConfig>().clone();
+    let mut held = 0;
+    let mut longest = 0;
+    for _ in 0..64 * 3 {
+        app.update();
+        let fire = app.world().get::<ShipInput>(pilot).unwrap().fire;
+        held = if fire { held + 1 } else { 0 };
+        longest = longest.max(held);
+    }
+    assert_eq!(
+        app.world().get::<Weapons>(pilot).unwrap().fitted(),
+        WeaponKind::MiningLaser
+    );
+    assert!(
+        longest > 2 * config.burst_ticks,
+        "the laser held for {longest} ticks in a row, no longer than a burst"
+    );
+}
+
 /// An AI fights with the best weapon it carries and mines with the laser.
 #[test]
 fn ai_swaps_to_its_best_weapon_to_fight_and_back_to_the_laser_to_mine() {
@@ -4844,6 +4906,7 @@ fn shooting_a_grappler_destroys_it() {
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     let drone = spawn_test_grappler(&mut app, Vec2::new(0.0, 25.0));
+    fit_cannon(&mut app, ship);
     app.update();
     app.world_mut().entity_mut(ship).insert(ShipInput {
         fire: true,
@@ -5786,6 +5849,7 @@ fn sentry_is_shot_down_or_pulled_off() {
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
     let shot = spawn_test_sentry(&mut app, rock, Vec2::NEG_Y);
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    fit_cannon(&mut app, ship);
     app.update();
     let aim = pos(&app, shot);
     app.world_mut().entity_mut(ship).insert(ShipInput {

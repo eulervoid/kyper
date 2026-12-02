@@ -2,9 +2,11 @@
 //!
 //! While a ship's mining laser is on (`Weapons::fires_mining_laser`), a thin, bright red
 //! beam runs from the emitter's lens to the first thing along it, or out to its range. The
-//! client casts it from its own state, as the sim does (`MiningLaserBeam`). Where it burns,
-//! a red pool of light flickers and sparks fly off the surface: orange off rock, yellow off
-//! a hull, blue off a shield, where the beam stops at the shield's outline.
+//! client casts it from its own state, as the sim does (`MiningLaserBeam`). It fades along
+//! its length as it weakens (`MiningLaserConfig::strength`), so how bright it burns shows
+//! how hard it hits. Where it burns, a red pool of light flickers and sparks fly off the
+//! surface: orange off rock, yellow off a hull, blue off a shield, where the beam stops at
+//! the shield's outline. Both dim with the beam's strength there.
 //!
 //! The beam and its light are children of the turret model, so they show only in the
 //! views that see the shooter; the sparks go into the same views.
@@ -32,9 +34,18 @@ const GLOW_RADIUS: f32 = 0.12;
 /// How much the beam's width flickers, and how fast (Hz).
 const FLICKER: f32 = 0.2;
 const FLICKER_HZ: f32 = 23.0;
-/// Spark bursts a second where it burns, and how far they fly (1 for a bolt's).
+/// Spark bursts a second where it burns at full strength, and how far they fly (1 for a
+/// bolt's).
 const SPARKS_PER_SECOND: f32 = 14.0;
 const SPARK_STRENGTH: f32 = 0.6;
+/// Below this strength where it burns, it throws no sparks.
+const MIN_SPARK_STRENGTH: f32 = 0.1;
+/// Sides of the beam's tube, and the spacing (m) of its rings where it fades.
+const BEAM_SIDES: usize = 8;
+const FADE_RING_SPACING: f32 = 0.5;
+/// The beam's core is so bright (it blooms) that it would look full strength until its
+/// strength is nearly gone, so its alpha falls with this power of the strength instead.
+const FADE_POWER: f32 = 3.0;
 /// The pool of light where it burns, pulled back this far (m) along the beam, so it lights
 /// the side facing the shooter.
 const SPOT: LightPool = LightPool {
@@ -60,28 +71,22 @@ impl LaserTargets {
     }
 }
 
+/// The beam's materials. Both add their light, scaled by the beam mesh's vertex alpha, so
+/// the beam fades where it weakens.
 #[derive(Resource)]
 struct LaserAssets {
-    /// A unit cylinder along +Y from 0 to 1, scaled to the beam's length.
-    mesh: Handle<Mesh>,
     core: Handle<StandardMaterial>,
     glow: Handle<StandardMaterial>,
 }
 
 impl FromWorld for LaserAssets {
     fn from_world(world: &mut World) -> Self {
-        let mesh = world.resource_mut::<Assets<Mesh>>().add(
-            Cylinder::new(1.0, 1.0)
-                .mesh()
-                .resolution(8)
-                .build()
-                .translated_by(Vec3::Y * 0.5),
-        );
         let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
         let core = materials.add(StandardMaterial {
             base_color: Color::srgb(1.0, 0.85, 0.8),
             emissive: LinearRgba::rgb(16.0, 4.0, 3.0),
             unlit: true,
+            alpha_mode: AlphaMode::Add,
             ..default()
         });
         let glow = materials.add(StandardMaterial {
@@ -91,15 +96,68 @@ impl FromWorld for LaserAssets {
             alpha_mode: AlphaMode::Add,
             ..default()
         });
-        Self { mesh, core, glow }
+        Self { core, glow }
     }
 }
 
-/// A mining laser turret's beam: scaled along +Y to the beam's length.
+/// A mining laser turret's beam, along +Y from the lens. Its mesh is its own: a tube of
+/// radius 1 (its core and glow scale it) as long as the beam, rebuilt as the beam changes.
 #[derive(Component)]
 struct LaserBeamModel {
+    mesh: Handle<Mesh>,
     /// When (s, elapsed) it throws its next sparks.
     next_sparks_secs: f32,
+}
+
+/// The beam's tube, `length` (m) along +Y, with each ring's vertex alpha following the
+/// laser's strength at that distance ([`FADE_POWER`]): rings at both ends, where the fade starts and every
+/// [`FADE_RING_SPACING`] through the fade.
+fn beam_mesh(length: f32, config: &MiningLaserConfig) -> Mesh {
+    let mut rings = vec![0.0];
+    let mut along = config.full_strength_range;
+    while along < length {
+        rings.push(along);
+        along += FADE_RING_SPACING;
+    }
+    rings.push(length.max(0.0));
+
+    let mut positions = Vec::with_capacity(rings.len() * BEAM_SIDES);
+    let mut normals = Vec::with_capacity(rings.len() * BEAM_SIDES);
+    let mut colors = Vec::with_capacity(rings.len() * BEAM_SIDES);
+    for &y in &rings {
+        let alpha = config.strength(y).powf(FADE_POWER);
+        for side in 0..BEAM_SIDES {
+            let angle = side as f32 / BEAM_SIDES as f32 * std::f32::consts::TAU;
+            let (sin, cos) = angle.sin_cos();
+            positions.push([cos, y, sin]);
+            normals.push([cos, 0.0, sin]);
+            colors.push([1.0, 1.0, 1.0, alpha]);
+        }
+    }
+    let mut indices = Vec::with_capacity((rings.len() - 1) * BEAM_SIDES * 6);
+    for ring in 0..rings.len() - 1 {
+        let base = (ring * BEAM_SIDES) as u32;
+        let next = base + BEAM_SIDES as u32;
+        for side in 0..BEAM_SIDES as u32 {
+            let around = (side + 1) % BEAM_SIDES as u32;
+            indices.extend([
+                base + side,
+                next + side,
+                base + around,
+                base + around,
+                next + side,
+                next + around,
+            ]);
+        }
+    }
+    Mesh::new(
+        bevy::mesh::PrimitiveTopology::TriangleList,
+        bevy::asset::RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_indices(bevy::mesh::Indices::U32(indices))
 }
 
 /// The pool of light where a mining laser burns, a child of its turret model.
@@ -111,17 +169,20 @@ fn add_laser_beams(
     turrets: Query<(Entity, &TurretModel), Added<TurretModel>>,
     config: Res<MiningLaserConfig>,
     assets: Res<LaserAssets>,
+    mut meshes: ResMut<Assets<Mesh>>,
     mut commands: Commands,
 ) {
     for (turret, TurretModel(weapon)) in &turrets {
         if *weapon != WeaponKind::MiningLaser {
             continue;
         }
+        let mesh = meshes.add(beam_mesh(0.0, &config));
         commands.entity(turret).with_children(|turret| {
             turret
                 .spawn((
                     Name::new("Laser beam"),
                     LaserBeamModel {
+                        mesh: mesh.clone(),
                         next_sparks_secs: 0.0,
                     },
                     Transform::from_xyz(0.0, config.muzzle_offset, LASER_AXIS_Z),
@@ -132,7 +193,7 @@ fn add_laser_beams(
                         [(&assets.core, CORE_RADIUS), (&assets.glow, GLOW_RADIUS)]
                     {
                         beam.spawn((
-                            Mesh3d(assets.mesh.clone()),
+                            Mesh3d(mesh.clone()),
                             MeshMaterial3d(material.clone()),
                             Transform::from_scale(Vec3::new(radius, 1.0, radius)),
                         ));
@@ -184,6 +245,7 @@ fn aim_laser_beams(
     mut spots: Query<(&mut LightPool, &mut Transform), (With<LaserSpot>, Without<LaserBeamModel>)>,
     burnt: Query<Burnt, (Without<LaserBeamModel>, Without<LaserSpot>)>,
     pickups: Query<(), With<Pickup>>,
+    mut meshes: ResMut<Assets<Mesh>>,
     mut targets: ResMut<LaserTargets>,
     mut commands: Commands,
 ) {
@@ -241,12 +303,16 @@ fn aim_laser_beams(
         };
 
         *visibility = Visibility::Inherited;
-        beam_transform.scale = Vec3::new(flicker, length, flicker);
+        beam_transform.scale = Vec3::new(flicker, 1.0, flicker);
+        if let Some(mut mesh) = meshes.get_mut(&model.mesh) {
+            *mesh = beam_mesh(length, &config);
+        }
+        let strength = config.strength(length);
         if let Some((mut light, mut light_transform)) =
             spot_entity.and_then(|spot| spots.get_mut(spot).ok())
         {
             light.brightness = if burning.is_some() {
-                SPOT.brightness * flicker
+                SPOT.brightness * flicker * strength
             } else {
                 0.0
             };
@@ -258,10 +324,10 @@ fn aim_laser_beams(
             continue;
         };
         targets.0.insert(target);
-        if now < model.next_sparks_secs {
+        if now < model.next_sparks_secs || strength < MIN_SPARK_STRENGTH {
             continue;
         }
-        model.next_sparks_secs = now + 1.0 / SPARKS_PER_SECOND;
+        model.next_sparks_secs = now + 1.0 / (SPARKS_PER_SECOND * strength);
         let seed = ship.to_bits() as u32 ^ now.to_bits();
         let sparks = spawn_sparks(
             &mut commands,
@@ -269,7 +335,7 @@ fn aim_laser_beams(
             surface,
             at.extend(z),
             -*beam.direction,
-            SPARK_STRENGTH,
+            SPARK_STRENGTH * strength,
             seed,
         );
         if let Some(Propagate(layers)) = layers {

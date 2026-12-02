@@ -4,10 +4,15 @@
 //! a broken shield, low hull, a full hold, the ship's state, the evac) lights up. Lives as
 //! long as the match.
 //!
+//! `SIGNAL` shows how hidden the ship is (PLAN §7.3): `HIDDEN` or `SEEN` from the sim's
+//! sights, over a meter of its concealment against the observer closest to seeing it, with
+//! a mark where that observer's optics stop beating it.
+//!
 //! Over the world, each view also marks the ships its ship knows of but doesn't see (where
 //! it lost sight of them, or where its radar found them): a contact blip, fading like the
 //! phosphor of a radar screen.
 
+use avian2d::prelude::{Position, SpatialQueryFilter};
 use bevy::prelude::*;
 use bevy::ui::UiSystems;
 use kyper_sim::{TICK_HZ, prelude::*};
@@ -56,6 +61,7 @@ pub fn plugin(app: &mut App) {
             update_gauges,
             update_weapon,
             update_items,
+            update_concealment_meter,
             flash_shield_bar,
         )
             .run_if(in_state(GameState::Match)),
@@ -156,6 +162,15 @@ struct ItemCount(ItemKind);
 /// Fills while an item is being used.
 #[derive(Component)]
 struct ItemUseFill;
+
+/// Fills with how hidden the ship is.
+#[derive(Component)]
+struct ConcealmentFill;
+
+/// On the concealment meter: the concealment the observer closest to seeing the ship
+/// beats; the ship is seen while the fill stays short of it.
+#[derive(Component)]
+struct ThreatMark;
 
 fn item_name(kind: ItemKind) -> &'static str {
     match kind {
@@ -324,16 +339,57 @@ fn spawn_hud(commands: &mut Commands, font: &UiFont, camera: Entity, layout: Hud
             ],
         ))
         .id();
+    // `HIDDEN` / `SEEN` above the concealment meter.
     let signature = commands
         .spawn((
-            font.text("", ui::TEXT, QUIET),
             Node {
-                padding: UiRect::horizontal(px(3)),
-                align_self: AlignSelf::Start,
+                flex_direction: FlexDirection::Column,
+                row_gap: px(2),
                 ..default()
             },
-            BackgroundColor(Color::NONE),
-            HudField::Signature,
+            children![
+                (
+                    font.text("", ui::TEXT, QUIET),
+                    Node {
+                        padding: UiRect::horizontal(px(3)),
+                        align_self: AlignSelf::Start,
+                        ..default()
+                    },
+                    BackgroundColor(Color::NONE),
+                    HudField::Signature,
+                ),
+                (
+                    Node {
+                        width: percent(100),
+                        height: px(3),
+                        ..default()
+                    },
+                    BackgroundColor(LINE.with_alpha(0.25)),
+                    children![
+                        (
+                            ConcealmentFill,
+                            Node {
+                                height: percent(100),
+                                width: percent(0),
+                                ..default()
+                            },
+                            BackgroundColor(QUIET)
+                        ),
+                        (
+                            ThreatMark,
+                            Node {
+                                position_type: PositionType::Absolute,
+                                width: px(1),
+                                top: px(-2),
+                                bottom: px(-2),
+                                ..default()
+                            },
+                            BackgroundColor(HIGHLIGHT),
+                            Visibility::Hidden,
+                        ),
+                    ],
+                ),
+            ],
         ))
         .id();
 
@@ -354,7 +410,7 @@ fn spawn_hud(commands: &mut Commands, font: &UiFont, camera: Entity, layout: Hud
         column(commands, font, "HOLD", hold, 64.0),
         column(commands, font, "CANS", canisters, 60.0),
         column(commands, font, "BANKED", banked, 44.0),
-        column(commands, font, "SIGNAL", signature, 50.0),
+        column(commands, font, "SIGNAL", signature, 56.0),
         column(commands, font, "RADAR", radar, 80.0),
         column(commands, font, "EVAC", evac, 150.0),
     ];
@@ -624,6 +680,78 @@ fn update_weapon(
         let width = percent(level * 100.0);
         if node.width != width {
             node.width = width;
+        }
+    }
+}
+
+/// The concealment meter: how hidden the view's ship is from the observer closest to
+/// seeing it, among those the client knows of (ships and hazards with optics, in line of
+/// sight and within their optics' range), and the concealment that observer beats at its
+/// distance. Without one, the bar is the concealment without fog in between, and no mark.
+fn update_concealment_meter(
+    tick: Res<SimTick>,
+    light_config: Res<LightConfig>,
+    surroundings: Surroundings,
+    views: Query<&PlayerView>,
+    ships: Query<(&Position, Option<&Exposure>), Without<ShipInactive>>,
+    observers: Query<(Entity, &Position, &Optics), Without<ShipInactive>>,
+    mut fills: Query<(&mut Node, &ComputedUiTargetCamera), With<ConcealmentFill>>,
+    mut marks: Query<
+        (&mut Node, &mut Visibility, &ComputedUiTargetCamera),
+        (With<ThreatMark>, Without<ConcealmentFill>),
+    >,
+) {
+    // (concealment, threshold of the observer closest to seeing the ship) per ship.
+    let meter = |ship: Entity| -> Option<(f32, Option<f32>)> {
+        let (position, exposure) = ships.get(ship).ok()?;
+        let here = position.0;
+        let exposed = exposure.is_some_and(|exposure| tick.0 < exposure.until_tick);
+        let filter = SpatialQueryFilter::from_excluded_entities([ship]);
+        let cover = surroundings.cover(here, exposed, &filter);
+        let closest = observers
+            .iter()
+            .filter(|(observer, ..)| *observer != ship)
+            .filter_map(|(_, observer, optics)| {
+                let distance = observer.0.distance(here);
+                if distance <= light_config.sensor_radius {
+                    return Some((surroundings.concealment(&cover, observer.0, here), 1.0));
+                }
+                if distance > optics.range || surroundings.blocked(observer.0, here, &filter) {
+                    return None;
+                }
+                let concealment = surroundings.concealment(&cover, observer.0, here);
+                Some((concealment, optics.threshold(distance)))
+            })
+            .min_by(|(a, a_threshold), (b, b_threshold)| {
+                (a - a_threshold).total_cmp(&(b - b_threshold))
+            });
+        Some(match closest {
+            Some((concealment, threshold)) => (concealment, Some(threshold)),
+            None => (surroundings.config.concealment(&cover, 0.0), None),
+        })
+    };
+    for (mut node, camera) in &mut fills {
+        let shown = viewed_ship(&views, camera).and_then(meter);
+        let width = percent(shown.map_or(0.0, |(concealment, _)| concealment) * 100.0);
+        if node.width != width {
+            node.width = width;
+        }
+    }
+    for (mut node, mut visibility, camera) in &mut marks {
+        let threshold = viewed_ship(&views, camera)
+            .and_then(meter)
+            .and_then(|(_, threshold)| threshold);
+        match threshold {
+            Some(threshold) => {
+                let left = percent(threshold * 100.0);
+                if node.left != left {
+                    node.left = left;
+                }
+                visibility.set_if_neq(Visibility::Inherited);
+            }
+            None => {
+                visibility.set_if_neq(Visibility::Hidden);
+            }
         }
     }
 }

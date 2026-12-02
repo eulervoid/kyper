@@ -74,12 +74,7 @@ use bevy::{
 };
 use bevy_egui::EguiPlugin;
 use bevy_inspector_egui::quick::{ResourceInspectorPlugin, WorldInspectorPlugin};
-use kyper_sim::{
-    asteroid::AsteroidFieldConfig,
-    light::{blocked_by_occluder, in_star_shadow},
-    pickup::pickup_physics,
-    prelude::*,
-};
+use kyper_sim::{asteroid::AsteroidFieldConfig, pickup::pickup_physics, prelude::*};
 
 use kyper_net::protocol::{LobbyChannel, ProfileRequest, Readiness, ServerRoster, SetReadiness};
 use kyper_sim::is_authoritative;
@@ -696,93 +691,61 @@ const LIGHT_TEST_SPACING: f32 = 0.5;
 /// Half-size (m) of the square around each camera the light test covers.
 const LIGHT_TEST_REACH: f32 = 24.0;
 
-/// Marks points in the plane that the sim considers dark (neither star nor ship light
-/// reaches them) with a red dash, and those the view's ship can't see (sight shadow) with a
-/// blue one across it, using the sim's own tests. Rendered shadows and fog should line up
-/// with them, except that the renderer leaves out lights of things no local player can see.
+/// Marks points in the plane that the sim considers dark with a red dash, the darker the
+/// redder (how lit they are: star, then light sources, PLAN §7.3), and those the view's
+/// ship can't see even in plain view (sight shadow, or beyond its optics) with a blue one
+/// across it, using the sim's own tests. Rendered shadows and fog should line up with
+/// them, except that the renderer leaves out lights of things no local player can see.
 fn draw_light_test(
     mut gizmos: Gizmos,
-    tick: Res<SimTick>,
     config: Res<LightConfig>,
+    surroundings: Surroundings,
     spatial: SpatialQuery,
     occluders: Query<&Occluder>,
     cameras: Query<(&Transform, Option<&PlayerView>), With<FollowCamera>>,
-    ships: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
-    light_sources: Query<(&Transform, &LightSource)>,
+    ships: Query<(&Position, &Optics), (With<Ship>, Without<ShipInactive>)>,
 ) {
+    let no_filter = SpatialQueryFilter::default();
     for (camera, view) in &cameras {
-        let sight_origin = view
-            .and_then(|view| ships.get(view.ship).ok())
-            .map(|position| position.0);
-        draw_light_test_around(
-            &mut gizmos,
-            &tick,
-            &config,
-            &spatial,
-            &occluders,
-            camera,
-            sight_origin,
-            &light_sources,
-        );
-    }
-}
-
-fn draw_light_test_around(
-    gizmos: &mut Gizmos,
-    tick: &SimTick,
-    config: &LightConfig,
-    spatial: &SpatialQuery,
-    occluders: &Query<&Occluder>,
-    camera: &Transform,
-    sight_origin: Option<Vec2>,
-    light_sources: &Query<(&Transform, &LightSource)>,
-) {
-    let star = Dir2::new(config.star_direction(*tick)).unwrap_or(Dir2::X);
-    let lights: Vec<(Vec2, &LightSource)> = light_sources
-        .iter()
-        .map(|(transform, light)| (transform.translation.truncate(), light))
-        .collect();
-    let center = (camera.translation.truncate() / LIGHT_TEST_SPACING).round() * LIGHT_TEST_SPACING;
-    let steps = (LIGHT_TEST_REACH / LIGHT_TEST_SPACING) as i32;
-    for y in -steps..=steps {
-        for x in -steps..=steps {
-            let point = center + Vec2::new(x as f32, y as f32) * LIGHT_TEST_SPACING;
-            // Occluder tops aren't in the plane; the sim never tests points there.
-            let intersections = spatial.point_intersections(point, &SpatialQueryFilter::default());
-            if intersections
-                .iter()
-                .any(|entity| occluders.contains(*entity))
-            {
-                continue;
-            }
-            let no_filter = SpatialQueryFilter::default();
-            let lit = !in_star_shadow(spatial, occluders, config, star, point, &no_filter)
-                || lights.iter().any(|(origin, light)| {
-                    light.covers(*origin, point)
-                        && !blocked_by_occluder(spatial, occluders, *origin, point, &no_filter)
+        let sight = view.and_then(|view| ships.get(view.ship).ok());
+        let center =
+            (camera.translation.truncate() / LIGHT_TEST_SPACING).round() * LIGHT_TEST_SPACING;
+        let steps = (LIGHT_TEST_REACH / LIGHT_TEST_SPACING) as i32;
+        for y in -steps..=steps {
+            for x in -steps..=steps {
+                let point = center + Vec2::new(x as f32, y as f32) * LIGHT_TEST_SPACING;
+                // Occluder tops aren't in the plane; the sim never tests points there.
+                if spatial
+                    .point_intersections(point, &no_filter)
+                    .iter()
+                    .any(|entity| occluders.contains(*entity))
+                {
+                    continue;
+                }
+                let darkness = 1.0 - surroundings.light_at(point, &no_filter);
+                if darkness > 0.01 {
+                    let mark = point.extend(0.45);
+                    gizmos.line(
+                        mark - Vec3::X * 0.08,
+                        mark + Vec3::X * 0.08,
+                        Color::srgba(1.0, 0.2, 0.2, darkness),
+                    );
+                }
+                // `update_sight`'s range and line-of-sight tests, from the observer.
+                let out_of_sight = sight.is_some_and(|(origin, optics)| {
+                    let distance = origin.0.distance(point);
+                    distance > config.sensor_radius
+                        && (distance > optics.range
+                            || surroundings.blocked(origin.0, point, &no_filter))
                 });
-            if !lit {
-                let mark = point.extend(0.45);
-                gizmos.line(
-                    mark - Vec3::X * 0.08,
-                    mark + Vec3::X * 0.08,
-                    Color::srgb(1.0, 0.2, 0.2),
-                );
-            }
-            // `update_sight`'s line-of-sight test, from the observer to the target.
-            let out_of_sight = sight_origin.is_some_and(|origin| {
-                let distance = origin.distance(point);
-                distance > config.sensor_radius
-                    && (distance > config.ship_sight_range
-                        || blocked_by_occluder(spatial, occluders, origin, point, &no_filter))
-            });
-            if out_of_sight {
-                let mark = point.extend(0.45);
-                gizmos.line(
-                    mark - Vec3::Y * 0.08,
-                    mark + Vec3::Y * 0.08,
-                    Color::srgb(0.3, 0.6, 1.0),
-                );
+                if out_of_sight {
+                    let mark = point.extend(0.45);
+                    gizmos.line(
+                        mark - Vec3::Y * 0.08,
+                        mark + Vec3::Y * 0.08,
+                        Color::srgb(0.3, 0.6, 1.0),
+                    );
+                }
             }
         }
     }

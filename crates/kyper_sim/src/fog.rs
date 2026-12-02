@@ -1,8 +1,8 @@
 //! Fog clouds (PLAN §7.4): patches of fog in the plane, placed when a match starts and
-//! always visible. For now they only change the looks: the client draws them as a volume lit
-//! by the light field and adds drifting detail of its own. Their shape is analytic, a few
-//! soft blobs, so the sim can read the fog at a point ([`FogCloud::density_at`]) once fog
-//! conceals ships.
+//! always visible. They conceal what is in them or behind them (PLAN §7.3): the sim reads
+//! their analytic shape, a few soft blobs, at a point ([`FogCloud::density_at`]) and along a
+//! line of sight ([`FogCloud::density_along`]). The client draws them as a volume lit by the
+//! light field and adds drifting detail of its own.
 
 use std::f32::consts::TAU;
 
@@ -78,6 +78,40 @@ impl FogBlob {
         let reach = (point.distance_squared(self.center) / (self.radius * self.radius)).min(1.0);
         self.density * (1.0 - reach) * (1.0 - reach)
     }
+
+    /// The density integrated along the segment from `from` to `to` (density × m): exact
+    /// for the blob's shape, a polynomial along any line through it.
+    pub fn density_along(&self, from: Vec2, to: Vec2) -> f32 {
+        let offset = to - from;
+        let length = offset.length();
+        if length <= f32::EPSILON {
+            return 0.0;
+        }
+        let direction = offset / length;
+        // Along the line, `s` from the point nearest the centre, the blob is
+        // `density / radius⁴ × (half_chord² − s²)²` within the chord.
+        let nearest = direction.dot(self.center - from);
+        let half_chord_squared =
+            self.radius * self.radius - (self.center - from).length_squared() + nearest * nearest;
+        if half_chord_squared <= 0.0 {
+            return 0.0;
+        }
+        let half_chord = half_chord_squared.sqrt();
+        let start = (-nearest).clamp(-half_chord, half_chord);
+        let end = (length - nearest).clamp(-half_chord, half_chord);
+        if end <= start {
+            return 0.0;
+        }
+        let antiderivative = |s: f32| {
+            let s_squared = s * s;
+            s * (half_chord_squared * half_chord_squared
+                - 2.0 / 3.0 * half_chord_squared * s_squared
+                + s_squared * s_squared / 5.0)
+        };
+        let radius_squared = self.radius * self.radius;
+        self.density * (antiderivative(end) - antiderivative(start))
+            / (radius_squared * radius_squared)
+    }
 }
 
 impl FogCloud {
@@ -101,6 +135,17 @@ impl FogCloud {
             .map(|blob| blob.density_at(point))
             .sum::<f32>()
             .min(1.0)
+    }
+
+    /// The density integrated along the segment from `from` to `to` (density × m): the
+    /// blobs' integrals added up. Where blobs overlap, this can count more than the
+    /// [`Self::density_at`] cap of 1 lets through; the blobs are thin enough that it rarely
+    /// matters.
+    pub fn density_along(&self, from: Vec2, to: Vec2) -> f32 {
+        self.blobs
+            .iter()
+            .map(|blob| blob.density_along(from, to))
+            .sum()
     }
 
     /// The smallest rectangle outside which the fog is 0.
@@ -219,6 +264,43 @@ mod tests {
         assert_eq!(cloud.density_at(Vec2::new(30.0, 30.0)), 0.0);
         // Where blobs overlap, they add up, but never past 1.
         assert!(cloud.density_at(Vec2::new(6.0, 0.0)) <= 1.0);
+    }
+
+    #[test]
+    fn density_along_matches_a_numeric_integral() {
+        let cloud = cloud();
+        let lines = [
+            (Vec2::new(-20.0, 0.0), Vec2::new(20.0, 0.0)),
+            (Vec2::new(-3.0, -15.0), Vec2::new(5.0, 2.0)),
+            (Vec2::new(2.0, 1.0), Vec2::new(9.0, 3.0)),
+            (Vec2::new(0.0, 12.0), Vec2::new(20.0, 12.0)),
+        ];
+        for (from, to) in lines {
+            let steps = 20_000;
+            let step = from.distance(to) / steps as f32;
+            let numeric: f32 = (0..steps)
+                .map(|index| {
+                    let point = from.lerp(to, (index as f32 + 0.5) / steps as f32);
+                    cloud
+                        .blobs()
+                        .iter()
+                        .map(|blob| blob.density_at(point))
+                        .sum::<f32>()
+                        * step
+                })
+                .sum();
+            let exact = cloud.density_along(from, to);
+            assert!(
+                (exact - numeric).abs() < 1e-3,
+                "{from} → {to}: {exact} vs {numeric}"
+            );
+            // The same both ways.
+            assert!((cloud.density_along(to, from) - exact).abs() < 1e-3);
+        }
+        // Straight through a lone blob: 16/15 × density × radius.
+        let blob = cloud.blobs()[0];
+        let through = blob.density_along(Vec2::new(-20.0, 0.0), Vec2::new(20.0, 0.0));
+        assert!((through - 16.0 / 15.0 * 0.8 * 10.0).abs() < 1e-3);
     }
 
     #[test]

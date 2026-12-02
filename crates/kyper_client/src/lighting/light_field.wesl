@@ -308,8 +308,11 @@ fn occluder_between(point: vec2<f32>, direction: vec2<f32>, distance: f32, max_s
     return false;
 }
 
-/// How far past the sim's range (as a multiple of it) light visibly fades out. The tail
-/// is cosmetic, like the soft star trails: hidden ships aren't drawn, so it reveals nothing.
+// The pool and cone shape, `falloff` and `light_sources` mirror the sim's
+// `LightSource::brightness_at` (`kyper_sim::light`), which conceals by the same brightness
+// (PLAN §7.3): change both together.
+
+/// How far past the sim's nominal range (as a multiple of it) light fades out.
 const POOL_FADE_FACTOR: f32 = 1.6;
 const POOL_BRIGHTNESS: f32 = 0.6;
 /// Share of the pool radius within which the pool stays near full brightness.
@@ -331,8 +334,8 @@ fn falloff(distance: f32, fade_distance: f32) -> f32 {
 }
 
 /// Light from the light sources' pools and cones, in their colours. Both fade smoothly to
-/// zero a little past the sim's range; the sim's lit area is where they are still clearly
-/// bright.
+/// zero a little past their nominal range; the sim counts a point as lit by how bright
+/// they are there.
 fn light_sources(point: vec2<f32>) -> vec3<f32> {
     var total = vec3(0.0);
     for (var i = 0u; i < field.light_source_count; i++) {

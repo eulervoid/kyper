@@ -19,6 +19,7 @@ pub mod asteroid;
 pub mod asteroid_model;
 pub mod beam;
 pub mod canister;
+pub mod concealment;
 pub mod crystal;
 pub mod explosion;
 pub mod fitting;
@@ -58,6 +59,7 @@ pub mod prelude {
     pub use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
     pub use crate::beam::{BeamConfig, ThrownBy, TractorBeam};
     pub use crate::canister::{Canister, CanisterConfig, CanisterDeployer, CanisterState};
+    pub use crate::concealment::{ConcealmentConfig, Cover, Optics, Surroundings};
     pub use crate::crystal::{CrystalConfig, CrystalDeposit};
     pub use crate::explosion::{Blast, Explosion};
     pub use crate::fitting::{Fitting, Module, StockFitting};
@@ -69,7 +71,7 @@ pub mod prelude {
     pub use crate::input::{CanisterTransfer, ShipInput, Steering};
     pub use crate::item::{ItemConfig, ItemKind, ItemUse};
     pub use crate::light::{
-        Contact, Exposure, LightConfig, LightSource, Observable, Occluder, Sight, SightRange,
+        Contact, Exposure, LightConfig, LightSource, Observable, Occluder, Sight,
     };
     pub use crate::loadout::{Gear, Haul, Loadout, LoadoutFitting};
     pub use crate::match_loop::{
@@ -238,7 +240,7 @@ impl Plugin for SimPlugin {
                     scavenger::plugin,
                     explosion::plugin,
                 ),
-                light::plugin,
+                (light::plugin, concealment::plugin),
                 ai::plugin,
                 arena::plugin,
                 match_loop::plugin,

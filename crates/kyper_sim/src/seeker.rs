@@ -20,9 +20,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidFieldConfig, AsteroidShape};
+use crate::concealment::Optics;
 use crate::explosion::{Blast, spawn_explosion};
 use crate::health::{Destroyed, Health};
-use crate::light::{Exposure, LightConfig, Sight, SightRange};
+use crate::light::{Exposure, LightConfig, Sight};
 use crate::match_loop::MatchState;
 use crate::mine::{Mine, hazard_spots};
 use crate::noise::Noises;
@@ -40,7 +41,8 @@ pub struct SeekerConfig {
     pub max_health: f32,
     /// A drifting seeker picks a target among the ships it sees within this distance (m).
     pub acquire_range: f32,
-    /// A seeker sees this far (m): a hunting one keeps its target while it sees it, so
+    /// A seeker sees a ship in plain view this far (m, its `Optics`): a hunting one keeps
+    /// its target while it sees it, so
     /// until the target gets this far away or out of sight. Above `acquire_range`.
     pub sight_range: f32,
     /// Speed (m/s) at which a hunting seeker closes in on its target.
@@ -114,7 +116,7 @@ pub(crate) fn plugin(app: &mut App) {
     app.register_type::<SeekerConfig>()
         .register_type::<Seeker>()
         .init_resource::<SeekerConfig>()
-        .add_observer(set_sight_range)
+        .add_observer(set_optics)
         .add_systems(
             FixedUpdate,
             (choose_targets.run_if(is_authoritative), steer_seekers)
@@ -130,10 +132,10 @@ pub(crate) fn plugin(app: &mut App) {
         );
 }
 
-fn set_sight_range(trigger: On<Add<Seeker>>, config: Res<SeekerConfig>, mut commands: Commands) {
-    commands
-        .entity(trigger.entity)
-        .insert(SightRange(config.sight_range));
+fn set_optics(trigger: On<Add<Seeker>>, config: Res<SeekerConfig>, mut commands: Commands) {
+    commands.entity(trigger.entity).insert(Optics {
+        range: config.sight_range,
+    });
 }
 
 /// Physics of a seeker. Network clients add this to replicated seekers.

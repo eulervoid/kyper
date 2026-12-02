@@ -10,7 +10,8 @@ import bevy_pbr::{
     },
     prepass::utils::prepass_depth,
 };
-import super::visibility::{LightLayers, light_layer, fogged};
+import super::visibility::fogged;
+import super::slice_visibility::{view_index, in_sight};
 
 struct FogParams {
     // xy = centre, z = radius, w = density.
@@ -26,15 +27,12 @@ struct FogParams {
     field_size: f32,
     bottom: f32,
     top: f32,
-    light_layers: LightLayers,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> params: FogParams;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var light_sampler: sampler;
 // rgb = the light sources' light, in their colours (see `light_field.wesl`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var source_light: texture_2d_array<f32>;
-// r = 1 where the view's ship sees, 0 in sight shadow.
-@group(constants::MATERIAL_BIND_GROUP) @binding(4) var sight: texture_2d_array<f32>;
 // Smooth value noise in 0..1 that tiles (`FogNoise`): r = billows, g = clumps (twice as
 // large), b and a = a sideways push.
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var noise_texture: texture_3d<f32>;
@@ -232,7 +230,9 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
 
-    let layer = light_layer(params.light_layers);
+    // The view drawing this, and its layer of the light field.
+    let view = view_index();
+    let layer = i32(view);
     let time = globals.time;
     let step_length = march_length / f32(STEPS);
     let luminance = vec3(0.2126, 0.7152, 0.0722);
@@ -284,7 +284,6 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     light *= ALBEDO * fog_tint(middle.xy, time);
     // Fog of war: like everything in the plane, the fog looks darker and greyer where the
     // view's ship can't see.
-    let in_sight = textureSampleLevel(sight, light_sampler, middle.xy / params.field_size, layer, 0.0).r;
-    light = mix(fogged(light), light, in_sight);
+    light = mix(fogged(light), light, in_sight(view, middle.xy));
     return vec4(light, 1.0 - transmittance);
 }

@@ -12,18 +12,18 @@ import bevy_pbr::{
         pbr_types,
     },
 };
-import super::visibility::{LightLayers, light_layer, drawn_clarity, dithered_out};
+import super::visibility::{drawn_clarity, dithered_out};
+import super::slice_visibility::view_index;
 
 /// The start of `SceneParams` in `scene_material.wesl`.
 struct ScenePrepassParams {
     glimpse: vec4<f32>,
-    light_layers: LightLayers,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> params: ScenePrepassParams;
 
 fn drop_glimpsed(in: prepass_io::VertexOutput) {
-    let clarity = drawn_clarity(in.instance_index, light_layer(params.light_layers));
+    let clarity = drawn_clarity(in.instance_index, i32(view_index()));
     if dithered_out(params.glimpse, clarity, in.position.xy) {
         discard;
     }

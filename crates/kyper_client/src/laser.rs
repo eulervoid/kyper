@@ -21,7 +21,7 @@ use bevy::{
 use kyper_sim::prelude::*;
 
 use crate::hit::{HIT_Z, HitAssets, spawn_sparks};
-use crate::lighting::{LightFieldTextures, LightPool, SceneMaterial, SightFog, scene_material};
+use crate::lighting::{LightPool, SceneMaterial, SightFog, SliceRows, scene_material};
 use crate::render::{MINING_LASER_COLOR, TurretModel};
 use crate::shield::{ShieldOutline, onto_shield};
 
@@ -81,10 +81,10 @@ struct LaserAssets {
 
 impl FromWorld for LaserAssets {
     fn from_world(world: &mut World) -> Self {
-        let textures = world.resource::<LightFieldTextures>().clone();
+        let slice_rows = world.resource::<SliceRows>().clone();
         let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
         let mut add = |base: StandardMaterial| {
-            materials.add(scene_material(&textures, base, SightFog::Fogged))
+            materials.add(scene_material(&slice_rows, base, SightFog::Fogged))
         };
         let core = add(StandardMaterial {
             base_color: Color::srgb(1.0, 0.85, 0.8),

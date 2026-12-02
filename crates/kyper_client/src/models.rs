@@ -23,7 +23,7 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
-use crate::lighting::{LightFieldTextures, SceneMaterial, SightFog, scene_material};
+use crate::lighting::{SceneMaterial, SightFog, SliceRows, scene_material};
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Models>()
@@ -528,7 +528,7 @@ impl Models {
 
 impl FromWorld for Models {
     fn from_world(world: &mut World) -> Self {
-        let textures = world.resource::<LightFieldTextures>().clone();
+        let slice_rows = world.resource::<SliceRows>().clone();
         let dir = crate::asset_root().join("models");
         Self(Model::ALL.map(|model| {
             let path = dir.join(model.file_name());
@@ -564,7 +564,7 @@ impl FromWorld for Models {
             let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
             // White: the models are coloured per vertex.
             let body_material = materials.add(scene_material(
-                &textures,
+                &slice_rows,
                 StandardMaterial::from_color(Color::WHITE),
                 sight_fog,
             ));
@@ -574,7 +574,7 @@ impl FromWorld for Models {
                     emissive,
                     ..default()
                 };
-                materials.add(scene_material(&textures, base, sight_fog))
+                materials.add(scene_material(&slice_rows, base, sight_fog))
             };
             let lamps = lamp_meshes
                 .into_iter()

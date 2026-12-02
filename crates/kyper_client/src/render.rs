@@ -50,7 +50,7 @@ use crate::{
     gun::Barrel,
     lighting::{
         GlowMaterial, LightFieldTextures, LightPool, RockTexture, SceneMaterial, SightFog,
-        rock_scene_material, scene_material,
+        SliceRows, rock_scene_material, scene_material,
     },
     models::{Model, ModelLamp, Models, SENTRY_HEAD_SEAT, SHIP_TURRET_SEAT},
     ship_model::{ShipModelAssets, ShipModelPart, insert_ship_model, module_mesh, thruster_layout},
@@ -172,11 +172,11 @@ struct ShipMaterials {
 
 impl FromWorld for SolidMaterials {
     fn from_world(world: &mut World) -> Self {
-        let textures = world.resource::<LightFieldTextures>().clone();
+        let slice_rows = world.resource::<SliceRows>().clone();
         let scene = |world: &mut World, base: StandardMaterial, sight_fog: SightFog| {
             world
                 .resource_mut::<Assets<SceneMaterial>>()
-                .add(scene_material(&textures, base, sight_fog))
+                .add(scene_material(&slice_rows, base, sight_fog))
         };
         let lit = |world: &mut World, color: Color, emissive: LinearRgba, sight_fog: SightFog| {
             let base = StandardMaterial {
@@ -206,7 +206,7 @@ impl FromWorld for SolidMaterials {
             asteroid: world
                 .resource_mut::<Assets<SceneMaterial>>()
                 .add(rock_scene_material(
-                    &textures,
+                    &slice_rows,
                     StandardMaterial {
                         base_color: asteroid_mesh::SURFACE_COLOR,
                         perceptual_roughness: 0.92,
@@ -306,6 +306,7 @@ fn spawn_dust(
     mut commands: Commands,
     arena: Res<ArenaConfig>,
     textures: Res<LightFieldTextures>,
+    slice_rows: Res<SliceRows>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<GlowMaterial>>,
 ) {
@@ -316,6 +317,7 @@ fn spawn_dust(
             materials.add(
                 GlowMaterial::new(
                     &textures,
+                    &slice_rows,
                     Color::BLACK,
                     Color::BLACK,
                     Color::srgb(0.05, 0.055, 0.065),
@@ -346,6 +348,7 @@ fn spawn_dust_motes(
     mut commands: Commands,
     arena: Res<ArenaConfig>,
     textures: Res<LightFieldTextures>,
+    slice_rows: Res<SliceRows>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<GlowMaterial>>,
 ) {
@@ -380,6 +383,7 @@ fn spawn_dust_motes(
         Mesh3d(meshes.add(mesh)),
         MeshMaterial3d(materials.add(GlowMaterial::new(
             &textures,
+            &slice_rows,
             Color::BLACK,
             Color::BLACK,
             Color::srgb(1.2, 1.3, 1.45),
@@ -397,6 +401,7 @@ fn spawn_grid(
     mut commands: Commands,
     arena: Res<ArenaConfig>,
     textures: Res<LightFieldTextures>,
+    slice_rows: Res<SliceRows>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<GlowMaterial>>,
 ) {
@@ -439,6 +444,7 @@ fn spawn_grid(
         Mesh3d(meshes.add(mesh)),
         MeshMaterial3d(materials.add(GlowMaterial::new(
             &textures,
+            &slice_rows,
             Color::srgb(0.012, 0.016, 0.024),
             Color::srgb(0.012, 0.016, 0.024),
             Color::srgb(0.012, 0.016, 0.024),
@@ -712,10 +718,10 @@ fn create_projectile_assets(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<SceneMaterial>>,
-    textures: Res<LightFieldTextures>,
+    slice_rows: Res<SliceRows>,
 ) {
     let mut glowing =
-        |base: StandardMaterial| materials.add(scene_material(&textures, base, SightFog::Fogged));
+        |base: StandardMaterial| materials.add(scene_material(&slice_rows, base, SightFog::Fogged));
     commands.insert_resource(ProjectileAssets {
         // Capsules are aligned with local Y, which is the projectile's direction of travel.
         mesh: meshes.add(Capsule3d::new(0.08, 0.9)),
@@ -817,7 +823,7 @@ fn create_pickup_assets(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<SceneMaterial>>,
-    textures: Res<LightFieldTextures>,
+    slice_rows: Res<SliceRows>,
     config: Res<PickupConfig>,
     module_config: Res<ModuleConfig>,
 ) {
@@ -828,7 +834,7 @@ fn create_pickup_assets(
             emissive,
             ..default()
         };
-        materials.add(scene_material(&textures, base, SightFog::Fogged))
+        materials.add(scene_material(&slice_rows, base, SightFog::Fogged))
     };
     let module_material = glowing(MODULE_COLOR, LinearRgba::rgb(1.6, 1.8, 2.2));
     commands.insert_resource(PickupAssets {

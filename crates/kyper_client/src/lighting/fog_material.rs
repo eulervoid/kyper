@@ -20,15 +20,18 @@
 use bevy::{
     asset::{embedded_asset, embedded_path},
     prelude::*,
-    render::render_resource::{AsBindGroup, ShaderType},
+    render::{
+        render_resource::{AsBindGroup, ShaderType},
+        storage::ShaderBuffer,
+    },
     shader::ShaderRef,
 };
 use kyper_sim::prelude::*;
 
-use super::materials::{LightLayers, shader};
+use super::materials::shader;
 use super::noise_texture::{random_sequence, tiling_image, tiling_value_noise};
 use super::{
-    AMBIENT_COLOR, FIELD_SIZE, LightFieldFrame, LightFieldTextures, STAR_COLOR,
+    AMBIENT_COLOR, FIELD_SIZE, LightFieldFrame, LightFieldTextures, STAR_COLOR, SliceRows,
     update_light_field_frame,
 };
 
@@ -96,13 +99,16 @@ pub struct FogMaterial {
     #[sampler(2)]
     #[texture(3, dimension = "2d_array")]
     source_light: Handle<Image>,
-    #[texture(4, dimension = "2d_array")]
-    sight: Handle<Image>,
     #[texture(5, dimension = "3d")]
     #[sampler(6)]
     noise: Handle<Image>,
     #[texture(7, dimension = "2d_array")]
     cloud_shade: Handle<Image>,
+    /// `SliceRows`: which view draws it, and what its ship sees.
+    #[storage(120, read_only)]
+    slice_lamps: Handle<ShaderBuffer>,
+    #[storage(121, read_only)]
+    slice_rows: Handle<ShaderBuffer>,
 }
 
 /// Must match `FogParams` in `fog_material.wesl`.
@@ -121,7 +127,6 @@ struct FogParams {
     field_size: f32,
     bottom: f32,
     top: f32,
-    light_layers: LightLayers,
 }
 
 /// How a kind of cloud looks at its edge.
@@ -149,7 +154,12 @@ impl FogLooks {
 }
 
 impl FogMaterial {
-    pub fn new(textures: &LightFieldTextures, noise: &FogNoise, cloud: &FogCloud) -> Self {
+    pub fn new(
+        textures: &LightFieldTextures,
+        slice_rows: &SliceRows,
+        noise: &FogNoise,
+        cloud: &FogCloud,
+    ) -> Self {
         let mut blobs = [Vec4::ZERO; FogCloud::MAX_BLOBS];
         for (packed, blob) in blobs.iter_mut().zip(cloud.blobs()) {
             *packed = blob.center.extend(blob.radius).extend(blob.density);
@@ -167,12 +177,12 @@ impl FogMaterial {
                 field_size: FIELD_SIZE,
                 bottom: FOG_BOTTOM,
                 top: FOG_TOP,
-                light_layers: LightLayers::default(),
             },
             source_light: textures.source_light.clone(),
-            sight: textures.sight.clone(),
             noise: noise.0.clone(),
             cloud_shade: textures.cloud_shade.clone(),
+            slice_lamps: slice_rows.lamps.clone(),
+            slice_rows: slice_rows.rows.clone(),
         }
     }
 }
@@ -188,18 +198,16 @@ impl Material for FogMaterial {
     }
 }
 
-/// Keep the light layers on the fields traced this frame, and the star where it is.
+/// Keep the star where it is.
 fn update_fog_materials(frame: Res<LightFieldFrame>, mut materials: ResMut<Assets<FogMaterial>>) {
-    let light_layers = LightLayers::of(&frame);
     let star_direction = frame.star_direction();
-    if materials.iter().all(|(_, material)| {
-        material.params.light_layers == light_layers
-            && material.params.star_direction == star_direction
-    }) {
+    if materials
+        .iter()
+        .all(|(_, material)| material.params.star_direction == star_direction)
+    {
         return;
     }
     for (_, material) in materials.iter_mut() {
-        material.params.light_layers = light_layers;
         material.params.star_direction = star_direction;
     }
 }

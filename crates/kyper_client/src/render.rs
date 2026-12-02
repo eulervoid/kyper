@@ -6,6 +6,7 @@
 //! are the shadows that hide ships. Ships, canisters, mines, seekers, sentries, grapplers,
 //! scavengers and nests are drawn only in the views whose player sees them.
 
+use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_2;
 
 use bevy::{
@@ -16,7 +17,7 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
-use kyper_sim::{arena::ArenaConfig, canister::canister_transfer, prelude::*};
+use kyper_sim::{arena::ArenaConfig, canister::canister_transfer, fitting::Module, prelude::*};
 
 pub const CRYSTAL_COLOR: Color = Color::srgb(0.4, 1.0, 0.8);
 pub const SHIELD_CHARGE_COLOR: Color = Color::srgb(0.45, 0.8, 1.0);
@@ -47,7 +48,7 @@ use crate::{
     gun::Barrel,
     lighting::{GlowMaterial, LightFieldTextures, LightPool, LitMaterial, StarShadow},
     models::{Model, ModelLamp, Models, SENTRY_HEAD_SEAT, SHIP_TURRET_SEAT},
-    ship_model::{ShipModelAssets, ShipModelPart, insert_ship_model, thruster_layout},
+    ship_model::{ShipModelAssets, ShipModelPart, insert_ship_model, module_mesh, thruster_layout},
     thruster::Thrusters,
 };
 
@@ -734,8 +735,9 @@ struct PickupLook {
 
 /// One look per kind of item and weapon pickup: shield charges are small glowing blue
 /// cells, repair kits small orange boxes, cannons stubby yellow blocks, charge cannons
-/// long violet rods, grenade launchers short, fat yellow-green drums. Modules (any kind,
-/// for now) are wide, flat steel crates. Crystal pickups are gems (`crate::crystals`).
+/// long violet rods, grenade launchers short, fat yellow-green drums. Modules are small
+/// pale steel copies of their own model (`ship_model::module_mesh`), so a core reads
+/// apart from an engine. Crystal pickups are gems (`crate::crystals`).
 #[derive(Resource)]
 struct PickupAssets {
     shield_charge: PickupLook,
@@ -744,14 +746,18 @@ struct PickupAssets {
     cannon: PickupLook,
     charge_cannon: PickupLook,
     grenade_launcher: PickupLook,
-    module: PickupLook,
+    modules: HashMap<Module, PickupLook>,
 }
+
+/// A module pickup is its module this much smaller: a core about as long as a cannon.
+const MODULE_PICKUP_SCALE: f32 = 0.6;
 
 fn create_pickup_assets(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     config: Res<PickupConfig>,
+    module_config: Res<ModuleConfig>,
 ) {
     let radius = config.radius;
     let mut glowing = |base_color: Color, emissive: LinearRgba| {
@@ -761,6 +767,7 @@ fn create_pickup_assets(
             ..default()
         })
     };
+    let module_material = glowing(MODULE_COLOR, LinearRgba::rgb(1.6, 1.8, 2.2));
     commands.insert_resource(PickupAssets {
         shield_charge: PickupLook {
             // Axis along Z, so the cell reads as a disc from above.
@@ -805,10 +812,19 @@ fn create_pickup_assets(
             ),
             material: glowing(GRENADE_LAUNCHER_COLOR, LinearRgba::rgb(2.6, 3.4, 0.8)),
         },
-        module: PickupLook {
-            mesh: meshes.add(Cuboid::new(radius * 2.6, radius * 1.8, radius * 0.9)),
-            material: glowing(MODULE_COLOR, LinearRgba::rgb(1.6, 1.8, 2.2)),
-        },
+        modules: Module::ALL
+            .into_iter()
+            .map(|module| {
+                let look = PickupLook {
+                    mesh: meshes.add(
+                        module_mesh(module, &module_config)
+                            .scaled_by(Vec3::splat(MODULE_PICKUP_SCALE)),
+                    ),
+                    material: module_material.clone(),
+                };
+                (module, look)
+            })
+            .collect(),
     });
 }
 
@@ -829,7 +845,7 @@ fn add_pickup_visuals(
         Pickup::Weapon(WeaponKind::ChargeCannon) => &assets.charge_cannon,
         Pickup::Weapon(WeaponKind::GrenadeLauncher) => &assets.grenade_launcher,
         Pickup::Weapon(WeaponKind::MiningLaser) => &assets.mining_laser,
-        Pickup::Module(_) => &assets.module,
+        Pickup::Module(module) => &assets.modules[module],
     };
     commands.entity(add.entity).insert((
         Mesh3d(look.mesh.clone()),

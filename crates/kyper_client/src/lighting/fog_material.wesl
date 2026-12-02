@@ -13,7 +13,7 @@ import bevy_pbr::{
 import super::media::{fogged, media_light, media_grid_light};
 import super::visibility::view_index;
 import super::slice_visibility::in_sight;
-import super::fog_shade::star_through_fog;
+import super::fog_shade::{star_fog_depth, fog_transmittance_of};
 
 struct FogParams {
     // xy = centre, z = radius, w = density.
@@ -217,6 +217,18 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     let towards_star = select(vec3(0.0, 0.0, 1.0), lights.directional_lights[0].direction_to_light, has_star);
     let time = globals.time;
     let step_length = march_length / f32(STEPS);
+    // The fog between each sample and the star, its own and other clouds': worked out at
+    // both ends of the march and interpolated between them (it changes smoothly along a
+    // few metres of ray), as the closed form per sample made the fog cost several times as
+    // much. The cloud's top and its side towards the star catch the light, and other clouds
+    // shade it too.
+    var star_depth_at = vec2(0.0);
+    if has_star {
+        star_depth_at = vec2(
+            star_fog_depth(entry, towards_star),
+            star_fog_depth(entry + direction * march_length, towards_star),
+        );
+    }
     var transmittance = 1.0;
     var light = vec3(0.0);
     var t = step_length * pixel_jitter(mesh.position.xy);
@@ -233,12 +245,11 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
             continue;
         }
         let here = media_grid_light(media_grid, media_grid_sampler, view, point);
-        // The star where the rocks and the fog between here and it let it through: the
-        // cloud's top and its side towards the star catch the light, and other clouds shade
-        // it too.
+        // The star where the rocks and the fog between here and it let it through.
         var star_reach = 0.0;
         if has_star {
-            star_reach = star_unshadowed(point, towards_star, mesh.position.xy) * star_through_fog(point, towards_star);
+            let star_depth = mix(star_depth_at.x, star_depth_at.y, saturate((t - step_length) / march_length));
+            star_reach = star_unshadowed(point, towards_star, mesh.position.xy) * fog_transmittance_of(star_depth);
             // Billows between here and the star shade it: their far side is darker.
             let towards_billow = coarse_at(point + towards_star * SELF_SHADOW_REACH, time, noise.warp);
             star_reach *= exp(-SELF_SHADOW * max(towards_billow - noise.coarse, 0.0) * min(clumped_shape(shape, noise), 1.0));

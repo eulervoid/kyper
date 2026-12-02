@@ -76,18 +76,28 @@ fn fog_depth(start: vec2<f32>, end: vec2<f32>) -> f32 {
 
 /// The share of a lamp's light the fog lets through from the lamp at `lamp` to `point`.
 fn fog_transmittance(lamp: vec2<f32>, point: vec2<f32>) -> f32 {
-    return exp(-FOG_ABSORPTION * fog_depth(lamp, point));
+    return fog_transmittance_of(fog_depth(lamp, point));
 }
 
-/// The share of the star's light the fog lets through to `point`: its ray, along
-/// `towards_star` (a unit vector), crosses fog until it rises above the fog's layer, so a
-/// point higher up has less of it left to cross.
-fn star_through_fog(point: vec3<f32>, towards_star: vec3<f32>) -> f32 {
+/// The fog the star's ray crosses on its way to `point` (optical depth, before
+/// `FOG_ABSORPTION`): its ray, along `towards_star` (a unit vector), crosses fog until it
+/// rises above the fog's layer, so a point higher up has less of it left to cross.
+fn star_fog_depth(point: vec3<f32>, towards_star: vec3<f32>) -> f32 {
     let horizontal = length(towards_star.xy);
     if fog_clouds.cloud_count == 0u || horizontal < 1e-4 {
-        return 1.0;
+        return 0.0;
     }
     let reach = max(fog_clouds.top - max(point.z, 0.0), 0.0) * horizontal / max(towards_star.z, 1e-3);
     let end = point.xy + towards_star.xy / horizontal * reach;
-    return exp(-FOG_ABSORPTION * fog_depth(point.xy, end));
+    return fog_depth(point.xy, end);
+}
+
+/// The share of light the fog lets through past an optical depth `depth` (`fog_depth`).
+fn fog_transmittance_of(depth: f32) -> f32 {
+    return exp(-FOG_ABSORPTION * depth);
+}
+
+/// The share of the star's light the fog lets through to `point` (`star_fog_depth`).
+fn star_through_fog(point: vec3<f32>, towards_star: vec3<f32>) -> f32 {
+    return fog_transmittance_of(star_fog_depth(point, towards_star));
 }

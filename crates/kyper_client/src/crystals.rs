@@ -441,3 +441,50 @@ fn xorshift(seed: u32) -> impl FnMut() -> f32 {
         state as f32 / u32::MAX as f32
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kyper_sim::crystal::CrystalSlot;
+
+    fn deposit(positions: &[Vec2], amount: f32) -> CrystalDeposit {
+        CrystalDeposit {
+            slots: positions
+                .iter()
+                .map(|&local_position| CrystalSlot {
+                    local_position,
+                    amount,
+                })
+                .collect(),
+            reserve: 0.0,
+        }
+    }
+
+    #[test]
+    fn nearby_slots_share_a_light() {
+        let deposit = deposit(
+            &[
+                Vec2::new(10.0, 0.0),
+                Vec2::new(10.0, 0.9),
+                Vec2::new(-10.0, 0.0),
+                Vec2::new(10.0, 1.8),
+            ],
+            5.0,
+        );
+        assert_eq!(slot_groups(&deposit), vec![vec![0, 1, 3], vec![2]]);
+    }
+
+    #[test]
+    fn a_group_light_grows_with_its_crystals_up_to_a_cap() {
+        let config = CrystalConfig::default();
+        let one = deposit(&[Vec2::new(10.0, 0.0)], config.slot_capacity);
+        let (light, transform) = slot_group_light(&config, &one, &[0]);
+        assert_eq!(light.brightness, SLOT_GROUP_LIGHT.brightness);
+        assert!(transform.translation.x > 10.0, "held out of the rock");
+        let many = deposit(&[Vec2::new(10.0, 0.0); 8], config.slot_capacity);
+        let (light, _) = slot_group_light(&config, &many, &[0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(light.brightness, MAX_SLOT_GROUP_BRIGHTNESS);
+        let empty = deposit(&[Vec2::new(10.0, 0.0)], 0.0);
+        assert_eq!(slot_group_light(&config, &empty, &[0]).0.brightness, 0.0);
+    }
+}

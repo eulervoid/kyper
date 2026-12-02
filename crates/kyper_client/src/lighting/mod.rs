@@ -28,6 +28,7 @@ mod materials;
 mod media_grid;
 mod noise_texture;
 mod rock_texture;
+mod scene_looks;
 mod scene_material;
 mod slice_rows;
 mod slice_rows_pipeline;
@@ -39,6 +40,7 @@ pub use materials::GlowMaterial;
 pub(crate) use media_grid::MediaFrame;
 pub use media_grid::MediaGrid;
 pub use rock_texture::RockTexture;
+pub use scene_looks::SceneLooks;
 pub use scene_material::{
     SceneMaterial, SightFog, additive_glow, rock_scene_material, scene_material,
 };
@@ -103,6 +105,7 @@ pub fn plugin(app: &mut App) {
         .add_plugins((
             materials::plugin,
             scene_material::plugin,
+            scene_looks::plugin,
             fog_material::plugin,
             star::plugin,
             lamps::plugin,

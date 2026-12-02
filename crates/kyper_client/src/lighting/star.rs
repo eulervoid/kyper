@@ -9,19 +9,12 @@ use bevy::{
 use kyper_sim::prelude::*;
 use kyper_sim::slice::ShadowCaster;
 
-use super::{AMBIENT_COLOR, STAR_COLOR};
+use super::STAR_COLOR;
 
 pub(super) fn plugin(app: &mut App) {
     app.register_type::<StarLooks>()
         .init_resource::<StarLooks>()
         .insert_resource(DirectionalLightShadowMap { size: 4096 })
-        .insert_resource(GlobalAmbientLight {
-            color: Color::LinearRgba(LinearRgba::from_vec3(
-                AMBIENT_COLOR / AMBIENT_COLOR.max_element(),
-            )),
-            brightness: AMBIENT_COLOR.max_element(),
-            ..default()
-        })
         .add_systems(Startup, spawn_star)
         .add_systems(PostUpdate, (follow_star, cast_only_from_solid_bodies));
 }
@@ -49,7 +42,7 @@ const SHADOW_NEAR: f32 = 40.0;
 const SHADOW_FAR: f32 = 110.0;
 
 fn spawn_star(mut commands: Commands) {
-    // With exposure 1 (`crate::camera`), a white surface facing the star is `STAR_COLOR`
+    // With exposure 1 (`SceneLooks`), a white surface facing the star is `STAR_COLOR`
     // bright, as before Bevy's lights: Lambert divides by π.
     let brightest = STAR_COLOR.max_element();
     commands.spawn((

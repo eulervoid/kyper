@@ -88,6 +88,7 @@ pub fn server_app(app: &mut App, transport: ServerTransport) {
     .add_plugins(crate::traffic::plugin)
     .add_observer(give_ship)
     .add_observer(log_death)
+    .add_observer(log_explosion)
     .add_observer(log_server_shot)
     .add_observer(log_server_shot_end)
     .add_observer(log_respawn)
@@ -242,6 +243,21 @@ fn log_input_margin(
 fn log_death(trigger: On<Add<ShipInactive>>, tick: Res<SimTick>, ships: Query<&PlayerId>) {
     if let Ok(player) = ships.get(trigger.entity) {
         println!("D {} {}", tick.0, player.0.to_bits());
+    }
+}
+
+/// `E <tick> <x> <y> <radius>`: an explosion went off. Only the server has them, so a
+/// client predicts no knockback until the next rollback.
+fn log_explosion(
+    trigger: On<Add<Explosion>>,
+    tick: Res<SimTick>,
+    explosions: Query<(&Explosion, &Position)>,
+) {
+    if let Ok((explosion, position)) = explosions.get(trigger.entity) {
+        println!(
+            "E {} {:.2} {:.2} {}",
+            tick.0, position.x, position.y, explosion.blast.radius
+        );
     }
 }
 
@@ -651,10 +667,12 @@ const SHOOT_TICKS: u64 = 640;
 /// How many ticks rock shapes may reach a client late. At +60 ms latency they arrive up to
 /// about 32 ticks late (two dozen report runs); this leaves room for more latency.
 const MAX_SHAPE_LAG: u64 = 64;
-/// How many ticks after a respawn the report skips that ship's samples: the server picks the
-/// spot, so a client shows the ship at its old place until the respawn reaches it (one-way
-/// latency plus how far its timeline runs ahead).
-const RESPAWN_SKIP: u64 = 32;
+/// How many ticks after a death or respawn the report skips that ship's samples: both are the
+/// server's call, so a client flies the ship on, or shows it at its old place, until the news
+/// reaches it (one-way latency plus how far its timeline runs ahead).
+const DEATH_SKIP: u64 = 32;
+/// Every how many ticks server and clients log where the ships are.
+const SAMPLE_TICKS: u64 = 8;
 
 #[derive(Default)]
 struct ScriptState {
@@ -791,7 +809,7 @@ fn log_state<const SERVER: bool>(
             pos.y
         );
     }
-    if !tick.0.is_multiple_of(8) {
+    if !tick.0.is_multiple_of(SAMPLE_TICKS) {
         return;
     }
     for (player, pos, beam) in &ships {
@@ -977,7 +995,8 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
     let mut server_state: HashMap<Key, (Vec2, Option<Vec2>)> = HashMap::new();
     let mut client_state: HashMap<String, Vec<(Key, Vec2, Option<Vec2>)>> = HashMap::new();
     let mut rollbacks: HashMap<String, (u64, u64)> = HashMap::new();
-    let mut deaths: Vec<String> = Vec::new();
+    let mut deaths: Vec<(u64, u64)> = Vec::new();
+    let mut explosions: Vec<(u64, Vec2, f32)> = Vec::new();
     // (tick, player) of each respawn on the server.
     let mut respawns: Vec<(u64, u64)> = Vec::new();
     // Player -> per server tick, how far ahead of it the newest input from its client was.
@@ -1168,8 +1187,20 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
             }
             continue;
         }
+        if f.first() == Some(&"E") && f.len() == 5 {
+            let (Ok(tick), Ok(x), Ok(y), Ok(radius)) =
+                (f[1].parse(), f[2].parse(), f[3].parse(), f[4].parse())
+            else {
+                continue;
+            };
+            explosions.push((tick, Vec2::new(x, y), radius));
+            continue;
+        }
         if f.first() == Some(&"D") && f.len() == 3 {
-            deaths.push(format!("player {} at tick {}", f[2], f[1]));
+            let (Ok(tick), Ok(player)) = (f[1].parse(), f[2].parse()) else {
+                continue;
+            };
+            deaths.push((tick, player));
             continue;
         }
         if f.len() < 5 {
@@ -1259,30 +1290,23 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
     println!("server {}", hitch_line("S"));
     let (count, sealed) = derelicts.get("WS").copied().unwrap_or_default();
     println!("derelicts (server): {count}, sealed spots {sealed}");
-    println!(
-        "ship deaths (server): {}",
-        if deaths.is_empty() {
-            "none".to_string()
-        } else {
-            deaths.join(", ")
+    let player_ticks = |events: &[(u64, u64)]| {
+        if events.is_empty() {
+            return "none".to_string();
         }
-    );
-    let respawn_list: Vec<String> = respawns
-        .iter()
-        .map(|(tick, player)| format!("player {player} at tick {tick}"))
-        .collect();
-    println!(
-        "respawns (server): {}",
-        if respawn_list.is_empty() {
-            "none".to_string()
-        } else {
-            respawn_list.join(", ")
-        }
-    );
-    let just_respawned = |tick: u64, player: u64| {
-        respawns.iter().any(|&(respawn, respawned)| {
-            respawned == player && (respawn..respawn + RESPAWN_SKIP).contains(&tick)
-        })
+        let list: Vec<String> = events
+            .iter()
+            .map(|(tick, player)| format!("player {player} at tick {tick}"))
+            .collect();
+        list.join(", ")
+    };
+    println!("ship deaths (server): {}", player_ticks(&deaths));
+    println!("respawns (server): {}", player_ticks(&respawns));
+    let just_died_or_respawned = |tick: u64, player: u64| {
+        deaths
+            .iter()
+            .chain(&respawns)
+            .any(|&(event, of)| of == player && (event..event + DEATH_SKIP).contains(&tick))
     };
     let transport_line = |world: &str| {
         transport_states
@@ -1299,14 +1323,26 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
             .unwrap_or_else(|| name[1..].parse().unwrap_or(0));
         let samples = &client_state[&name];
         let mut stats: HashMap<&str, Vec<f32>> = HashMap::new();
-        let mut worst: Vec<(f32, u64, &str)> = Vec::new();
-        let mut skipped = 0;
+        let mut worst: Vec<(f32, u64, u64, &str)> = Vec::new();
+        let (mut skipped_deaths, mut skipped_sightings) = (0, 0);
+        // The tick each ship was last sampled on this client.
+        let mut last_sampled: HashMap<u64, u64> = HashMap::new();
         for ((tick, player), pos, rock) in samples {
+            // A ship coming into view is spawned at the last state the server sent, which
+            // lags behind; the next rollback brings it up to the predicted tick. Interest
+            // sends ships before they come into sight, so this happens out of sight.
+            let first_sighting = last_sampled
+                .insert(*player, *tick)
+                .is_none_or(|last| tick - last > SAMPLE_TICKS);
             let Some((spos, srock)) = server_state.get(&(*tick, *player)) else {
                 continue;
             };
-            if just_respawned(*tick, *player) {
-                skipped += 1;
+            if just_died_or_respawned(*tick, *player) {
+                skipped_deaths += 1;
+                continue;
+            }
+            if first_sighting {
+                skipped_sightings += 1;
                 continue;
             }
             let kind = if *player == own {
@@ -1315,7 +1351,7 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
                 "other ship"
             };
             stats.entry(kind).or_default().push(pos.distance(*spos));
-            worst.push((pos.distance(*spos), *tick, kind));
+            worst.push((pos.distance(*spos), *tick, *player, kind));
             if let (Some(r), Some(sr)) = (rock, srock) {
                 let kind = if *player == own {
                     "own towed rock"
@@ -1326,7 +1362,7 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
             }
         }
         println!(
-            "\n{name} ({} samples matched by tick, {skipped} skipped after respawns):",
+            "\n{name} ({} samples matched by tick; skipped {skipped_deaths} after deaths and respawns, {skipped_sightings} first sightings):",
             samples.len()
         );
         // The server runs on after the clients quit; only count ticks the client played.
@@ -1372,8 +1408,18 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
             );
         }
         worst.sort_by(|a, b| b.0.total_cmp(&a.0));
-        for (err, tick, kind) in worst.iter().take(3).filter(|w| w.0 > 1.0) {
-            println!("  worst: {kind} err {err:.2} m at tick {tick}");
+        for (err, tick, player, kind) in worst.iter().take(3).filter(|w| w.0 > 1.0) {
+            // An explosion close by pushed the ship on the server only (a ship flies up to
+            // about a metre per tick, so it may have left the blast since).
+            let blast = explosions.iter().find(|(exploded, at, radius)| {
+                (tick.saturating_sub(DEATH_SKIP)..=*tick).contains(exploded)
+                    && server_state[&(*tick, *player)].0.distance(*at)
+                        < radius + (tick - exploded) as f32
+            });
+            let cause = blast.map_or(String::new(), |(exploded, ..)| {
+                format!(" (explosion on the server at tick {exploded})")
+            });
+            println!("  worst: {kind} err {err:.2} m at tick {tick}{cause}");
         }
         let index = &name[1..];
         println!("  {}", hitch_line(index));

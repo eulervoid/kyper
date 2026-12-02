@@ -433,14 +433,11 @@ fn write_media_buffers(
     buffers.views.resize_with(frame.views.len(), default);
     buffers.lamps.resize_with(frame.views.len(), default);
     for (index, view) in frame.views.iter().enumerate() {
-        let mut view_lamps: Vec<GpuMediaLamp> = lamps
-            .iter()
-            .filter(|(_, lamp)| view.layers.intersects(&lamp.layers))
-            .filter_map(|(entity, lamp)| {
-                let &light_id = lights.entity_to_index.get(&entity)?;
-                (light_id < MAX_LAMPS).then(|| GpuMediaLamp::new(lamp, light_id))
-            })
-            .collect();
+        let numbered = lamps.iter().filter_map(|(entity, lamp)| {
+            let &light_id = lights.entity_to_index.get(&entity)?;
+            Some((lamp, light_id))
+        });
+        let mut view_lamps = lamps_drawn_by(&view.layers, numbered);
         let lamp_count = view_lamps.len() as u32;
         // Storage buffers can't be empty: a lamp of no range lights nothing.
         if view_lamps.is_empty() {
@@ -460,6 +457,19 @@ fn write_media_buffers(
         buffers.lamps[index].set(view_lamps);
         buffers.lamps[index].write_buffer(&render_device, &render_queue);
     }
+}
+
+/// The lamps a view with `layers` draws, of `lamps` (each with the index Bevy gave its
+/// light): a lamp lights only the grids of the views that draw its owner, so a glow never
+/// reveals a ship to a player who can't see it. Lamps past `MAX_LAMPS` have no slice row.
+fn lamps_drawn_by<'a>(
+    layers: &RenderLayers,
+    lamps: impl Iterator<Item = (&'a ExtractedSliceLamp, usize)>,
+) -> Vec<GpuMediaLamp> {
+    lamps
+        .filter(|(lamp, light_id)| layers.intersects(&lamp.layers) && *light_id < MAX_LAMPS)
+        .map(|(lamp, light_id)| GpuMediaLamp::new(lamp, light_id))
+        .collect()
 }
 
 /// A bind group for each view's camera, with its own star shadow map and lights.
@@ -556,6 +566,7 @@ fn fill_media_grid(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::camera::PlayerView;
 
     #[test]
     fn fog_clouds_pack_their_blobs_in_order() {
@@ -572,6 +583,41 @@ mod tests {
         assert_eq!(packed.clouds[1].blob_count, 1);
         assert_eq!(packed.blobs[2].x, 50.0);
         assert_eq!(packed.clouds[0].center, Vec2::new(1.5, 0.0));
+    }
+
+    #[test]
+    fn each_view_gets_only_the_lamps_it_draws() {
+        let lamp = |layers: RenderLayers| ExtractedSliceLamp {
+            position: Vec3::ZERO,
+            range: 5.0,
+            color: Vec3::ONE,
+            radius: 0.1,
+            cone: None,
+            faintness: 0,
+            layers,
+        };
+        let everywhere = lamp(RenderLayers::default());
+        let first_only = lamp(RenderLayers::layer(PlayerView::own_layer(0)));
+        let second_only = lamp(RenderLayers::layer(PlayerView::own_layer(1)));
+        let hidden = lamp(RenderLayers::none());
+        let lamps = [
+            (&everywhere, 0),
+            (&first_only, 1),
+            (&second_only, 2),
+            (&hidden, 3),
+            (&everywhere, MAX_LAMPS),
+        ];
+        let drawn = |view: usize| {
+            let layers = PlayerView {
+                index: view,
+                ship: Entity::PLACEHOLDER,
+            }
+            .render_layers();
+            let lamps = lamps_drawn_by(&layers, lamps.iter().copied());
+            lamps.iter().map(|lamp| lamp.light_id).collect::<Vec<_>>()
+        };
+        assert_eq!(drawn(0), vec![0, 1]);
+        assert_eq!(drawn(1), vec![0, 2]);
     }
 
     /// The value of `const <name>` in `source`, as written.

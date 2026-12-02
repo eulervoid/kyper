@@ -63,7 +63,7 @@ pub mod prelude {
     pub use crate::crystal::{CrystalConfig, CrystalDeposit};
     pub use crate::explosion::{Blast, Explosion};
     pub use crate::fitting::{Fitting, Module, StockFitting};
-    pub use crate::fog::{FogBlob, FogCloud, FogConfig};
+    pub use crate::fog::{FogBlob, FogCloud, FogConfig, FogKind};
     pub use crate::grappler::{Grappler, GrapplerConfig};
     pub use crate::health::{Health, HitZone, HitZones, Shield, ShieldBroken};
     pub use crate::hold::{Hold, HoldConfig, Thing};

@@ -69,6 +69,7 @@ struct LightFieldBuffers {
     uniforms: Vec<UniformBuffer<LightFieldUniform>>,
     occluders: StorageBuffer<Vec<GpuOccluder>>,
     vertices: StorageBuffer<Vec<Vec2>>,
+    fog_blobs: StorageBuffer<Vec<Vec4>>,
     /// One per jump-flood pass, largest step first.
     jump_steps: Vec<UniformBuffer<u32>>,
 }
@@ -163,6 +164,11 @@ fn init_light_field_pipelines(
                     10,
                     texture_storage_2d(TextureFormat::Rgba8Unorm, StorageTextureAccess::WriteOnly),
                 ),
+                (11, storage_buffer_read_only::<Vec<Vec4>>(false)),
+                (
+                    12,
+                    texture_storage_2d(TextureFormat::Rgba8Unorm, StorageTextureAccess::WriteOnly),
+                ),
             ),
         ),
     );
@@ -199,6 +205,7 @@ fn init_light_field_pipelines(
         uniforms: (0..MAX_VIEWS).map(|_| default()).collect(),
         occluders: default(),
         vertices: default(),
+        fog_blobs: default(),
         jump_steps,
     });
 }
@@ -229,8 +236,14 @@ fn write_light_field_buffers(
     if vertices.is_empty() {
         vertices.push(Vec2::ZERO);
     }
+    // A blob of radius 0 holds no fog.
+    let mut fog_blobs = frame.fog_blobs.clone();
+    if fog_blobs.is_empty() {
+        fog_blobs.push(Vec4::ZERO);
+    }
     buffers.occluders.set(occluders);
     buffers.vertices.set(vertices);
+    buffers.fog_blobs.set(fog_blobs);
     let buffers = buffers.into_inner();
     for uniform in buffers.uniforms.iter_mut().take(frame.fields.len()) {
         uniform.write_buffer(&render_device, &render_queue);
@@ -239,6 +252,9 @@ fn write_light_field_buffers(
         .occluders
         .write_buffer(&render_device, &render_queue);
     buffers.vertices.write_buffer(&render_device, &render_queue);
+    buffers
+        .fog_blobs
+        .write_buffer(&render_device, &render_queue);
 }
 
 fn prepare_light_field_bind_groups(
@@ -258,6 +274,7 @@ fn prepare_light_field_bind_groups(
         Some(star_light),
         Some(source_light),
         Some(sight),
+        Some(cloud_shade),
     ) = (
         gpu_images.get(&textures.occluder_map),
         gpu_images.get(&textures.edge_seeds[0]),
@@ -265,13 +282,16 @@ fn prepare_light_field_bind_groups(
         gpu_images.get(&textures.star_light),
         gpu_images.get(&textures.source_light),
         gpu_images.get(&textures.sight),
+        gpu_images.get(&textures.cloud_shade),
     )
     else {
         return;
     };
-    let (Some(occluders), Some(vertices)) =
-        (buffers.occluders.binding(), buffers.vertices.binding())
-    else {
+    let (Some(occluders), Some(vertices), Some(fog_blobs)) = (
+        buffers.occluders.binding(),
+        buffers.vertices.binding(),
+        buffers.fog_blobs.binding(),
+    ) else {
         return;
     };
     let seeds = [&seeds_a.texture_view, &seeds_b.texture_view];
@@ -324,10 +344,11 @@ fn prepare_light_field_bind_groups(
                     ..default()
                 })
             };
-            let (star_light_layer, source_light_layer, sight_layer) = (
+            let (star_light_layer, source_light_layer, sight_layer, cloud_shade_layer) = (
                 layer_of(star_light),
                 layer_of(source_light),
                 layer_of(sight),
+                layer_of(cloud_shade),
             );
             let draw_occluder_map = bind_group(
                 "light_field_draw_occluder_map",
@@ -349,6 +370,8 @@ fn prepare_light_field_bind_groups(
                     (8, &star_light_layer),
                     (9, &source_light_layer),
                     (10, &sight_layer),
+                    (11, fog_blobs.clone()),
+                    (12, &cloud_shade_layer),
                 )),
             );
             Some(FieldBindGroups {

@@ -34,11 +34,13 @@ fn light_layer(layers: LightLayers) -> i32 {
 
 struct FogParams {
     // xy = centre, z = radius, w = density.
-    blobs: array<vec4<f32>, 6>,
+    blobs: array<vec4<f32>, 10>,
     blob_count: u32,
+    // See `FogLooks` in `fog_material.rs`.
+    wispiness: f32,
+    noise_scale: f32,
     ambient_color: vec3<f32>,
     star_color: vec3<f32>,
-    towards_star: vec3<f32>,
     field_size: f32,
     bottom: f32,
     top: f32,
@@ -58,6 +60,8 @@ struct FogParams {
 // Smooth value noise in 0..1 that tiles, two octaves (`FogNoise`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var noise_texture: texture_3d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var noise_sampler: sampler;
+// r = the share of the star's light the fog clouds let through (see `light_field.wesl`).
+@group(constants::MATERIAL_BIND_GROUP) @binding(7) var cloud_shade: texture_2d_array<f32>;
 
 /// Samples along each view ray through the layer.
 const STEPS: i32 = 14;
@@ -74,15 +78,13 @@ const SOURCE_GAIN: f32 = 1.3;
 /// The star ceiling's edge across the cloud is at least this soft (m); the star's penumbra
 /// widens it further from the caster. (Like `STAR_CEILING_SOFTNESS` on rock surfaces.)
 const STAR_CEILING_SOFTNESS: f32 = 0.15;
-/// How far (m) towards the star the cloud's own shadow is read, and how dark it gets: the
-/// side facing the star and the cloud's top are lit, its far side and bottom less.
-const SELF_SHADOW_REACH: array<f32, 2> = array(1.5, 5.0);
-const SELF_SHADOW: f32 = 0.9;
-/// Size (m) of the noise's largest features, and how fast (m/s) it drifts.
-const NOISE_SCALE: f32 = 6.0;
+/// How fast (m/s) the noise drifts.
 const DRIFT: vec3<f32> = vec3(0.35, 0.12, 0.0);
 /// How fast (1/s) the noise changes shape while it drifts.
 const CHURN: f32 = 0.05;
+/// Half the band of noise values (0..1) over which the erosion fades in: the wider, the
+/// softer a wisp's edge.
+const EROSION_SOFTNESS: f32 = 0.22;
 /// Lattice cells of the noise texture's coarse octave along each side
 /// (`NOISE_OCTAVE_CELLS[0]` in `fog_material.rs`).
 const NOISE_CELLS: f32 = 8.0;
@@ -98,6 +100,9 @@ fn fogged(color: vec3<f32>) -> vec3<f32> {
     return mix(grey, color, FOG_SATURATION) * FOG_BRIGHTNESS;
 }
 
+/// `KNEE` in `saturate_density` (`kyper_sim::fog`).
+const DENSITY_KNEE: f32 = 0.5;
+
 /// The sim's cloud shape: how thick the fog is at `point` (0..1), its blobs added up.
 /// (`FogCloud::density_at`.)
 fn cloud_shape(point: vec2<f32>) -> f32 {
@@ -105,17 +110,19 @@ fn cloud_shape(point: vec2<f32>) -> f32 {
     for (var i = 0u; i < params.blob_count; i++) {
         let blob = params.blobs[i];
         let offset = point - blob.xy;
-        let reach = min(dot(offset, offset) / (blob.z * blob.z), 1.0);
-        density += blob.w * (1.0 - reach) * (1.0 - reach);
+        let rest = 1.0 - min(dot(offset, offset) / (blob.z * blob.z), 1.0);
+        density += blob.w * rest * rest * rest;
     }
-    return min(density, 1.0);
+    // Eased into 1, without a crease where the sum crosses it (`saturate_density`).
+    let over = clamp(density - (1.0 - DENSITY_KNEE), 0.0, 2.0 * DENSITY_KNEE);
+    return min(density, 1.0 + DENSITY_KNEE) - over * over / (4.0 * DENSITY_KNEE);
 }
 
 /// Billowing detail: the noise texture at two scales, drifting with the wind, each a
 /// little differently, so the fog slowly changes shape as it goes. Squashed vertically, so
 /// it reads as layers.
 fn fog_noise(point: vec3<f32>, time: f32) -> f32 {
-    let base = (point * vec3(1.0, 1.0, 2.2) - DRIFT * time) / (NOISE_SCALE * NOISE_CELLS);
+    let base = (point * vec3(1.0, 1.0, 2.2) - DRIFT * time) / (params.noise_scale * NOISE_CELLS);
     let churn = vec3(0.0, 0.0, time * CHURN / NOISE_CELLS);
     let coarse = textureSampleLevel(noise_texture, noise_sampler, base + churn, 0.0).r;
     let fine = textureSampleLevel(noise_texture, noise_sampler, base * 2.37 + vec3(0.31, 0.57, 0.13) - churn * 2.0, 0.0).r;
@@ -124,12 +131,14 @@ fn fog_noise(point: vec3<f32>, time: f32) -> f32 {
 
 /// The fog's density (0..1) at a world point: the cloud's shape, eroded by the noise
 /// (thin parts break up into wisps, the core stays thick), with a billowing top that is
-/// highest over the cloud's core.
+/// highest over the cloud's core. Every edge is a gentle ramp: the erosion fades in over a
+/// wide band of the noise, and the top always thins out to nothing below the slab's top.
 fn fog_density(point: vec3<f32>, shape: f32, noise: f32) -> f32 {
-    let eroded = saturate((noise - (1.0 - shape) * 0.9) * 3.0) * shape;
-    let top = params.bottom + (params.top - params.bottom) * (0.35 + 0.65 * shape) * (0.75 + 0.5 * noise);
+    let threshold = (1.0 - shape) * params.wispiness;
+    let eroded = smoothstep(threshold - EROSION_SOFTNESS, threshold + EROSION_SOFTNESS, noise) * shape;
+    let top = params.bottom + (params.top - params.bottom) * (0.4 + 0.6 * shape) * (0.8 + 0.2 * noise);
     let height = (point.z - params.bottom) / max(top - params.bottom, 1e-3);
-    return eroded * (1.0 - smoothstep(0.45, 1.0, height)) * smoothstep(-0.05, 0.15, height);
+    return eroded * (1.0 - smoothstep(0.2, 1.0, height)) * smoothstep(-0.05, 0.15, height);
 }
 
 /// Interleaved gradient noise: a per-pixel offset for the march, so its steps don't show
@@ -161,7 +170,6 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     let layer = light_layer(params.light_layers);
     let time = globals.time;
     let step_length = march_length / f32(STEPS);
-    let to_star = normalize(params.towards_star.xy + vec2(1e-5, 0.0));
     let luminance = vec3(0.2126, 0.7152, 0.0722);
     var transmittance = 1.0;
     var light = vec3(0.0);
@@ -187,15 +195,15 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
         let softness = STAR_CEILING_SOFTNESS + sources_here.a / max(blocked, 1e-4);
         let below_ceiling = 1.0 - smoothstep(ceiling - softness, ceiling + softness, point.z);
         let star_reaches = 1.0 - blocked * below_ceiling;
-        // The cloud's own shadow: how much fog lies between here and the star, thinning
-        // towards the top, so the top and the star's side catch the light.
-        let above = 1.0 - saturate((point.z - params.bottom) / (params.top - params.bottom));
-        let between = cloud_shape(point.xy + to_star * SELF_SHADOW_REACH[0])
-            + cloud_shape(point.xy + to_star * SELF_SHADOW_REACH[1]);
-        let self_shadow = exp(-SELF_SHADOW * between * above);
+        // The fog between here and the star, its own and other clouds': the light pass
+        // says how much of the star's light gets through to the plane here, and a sample
+        // higher up has less of the layer left to cross, so the top and the star's side
+        // catch the light.
+        let below_top = 1.0 - saturate((point.z - params.bottom) / (params.top - params.bottom));
+        let through_fog = pow(textureSampleLevel(cloud_shade, light_sampler, uv, layer, 0.0).r, below_top);
         // Light sources sit in the plane, so the fog's underside gets more of their light.
         let source_reach = 1.0 - 0.4 * (point.z - params.bottom) / (params.top - params.bottom);
-        let lit = params.star_color * star_reaches * self_shadow
+        let lit = params.star_color * star_reaches * through_fog
             + SOURCE_GAIN * sources_here.rgb * source_reach
             + AMBIENT_GAIN * params.ambient_color;
         let coverage = 1.0 - exp(-density * EXTINCTION * step_length);

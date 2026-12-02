@@ -2,8 +2,10 @@
 //! layer of space above the plane, as high as the rocks, and composited front to back over
 //! the scene. The density is the sim's cloud shape times drifting 3D noise (looks only). Each
 //! sample is lit like the rock surfaces read the light textures: by its height against the
-//! star ceiling, so a rock's shadow cuts through the cloud at the right height, plus the
-//! light sources' light and some ambient light; and it is fogged in sight shadow.
+//! star ceiling, so a rock's shadow cuts through the cloud at the right height, dimmed by
+//! the fog between it and the star (`cloud_shade`, less of it higher up), plus the light
+//! sources' light (already dimmed by the fog it crossed) and some ambient light; and it is
+//! fogged in sight shadow.
 //!
 //! The march stops at whatever opaque thing the ray hits first (from the depth prepass), so
 //! ships and rocks inside a cloud are covered by the fog in front of them only.
@@ -142,6 +144,8 @@ pub struct FogMaterial {
     #[texture(5, dimension = "3d")]
     #[sampler(6)]
     noise: Handle<Image>,
+    #[texture(7, dimension = "2d_array")]
+    cloud_shade: Handle<Image>,
 }
 
 /// Must match `FogParams` in `fog_material.wesl`.
@@ -150,15 +154,39 @@ struct FogParams {
     /// Per blob: xy = centre, z = radius, w = density (see `FogBlob`).
     blobs: [Vec4; FogCloud::MAX_BLOBS],
     blob_count: u32,
+    wispiness: f32,
+    noise_scale: f32,
     /// `AMBIENT_COLOR` and `STAR_COLOR`, which WESL can't import from Rust.
     ambient_color: Vec3,
     star_color: Vec3,
-    /// Unit vector towards the star: the cloud shades its far side.
-    towards_star: Vec3,
     field_size: f32,
     bottom: f32,
     top: f32,
     light_layers: LightLayers,
+}
+
+/// How a kind of cloud looks at its edge.
+struct FogLooks {
+    /// How far into the cloud the noise eats (0..1): near 0, only the outermost rim breaks
+    /// up; near 1, the thin parts are all wisps.
+    wispiness: f32,
+    /// Size (m) of the noise's largest features.
+    noise_scale: f32,
+}
+
+impl FogLooks {
+    fn of(kind: FogKind) -> Self {
+        let (wispiness, noise_scale) = match kind {
+            FogKind::Heap => (0.75, 7.0),
+            FogKind::Bank => (0.65, 9.0),
+            FogKind::Patch => (0.5, 5.0),
+            FogKind::Veil => (0.95, 10.0),
+        };
+        Self {
+            wispiness,
+            noise_scale,
+        }
+    }
 }
 
 impl FogMaterial {
@@ -167,13 +195,15 @@ impl FogMaterial {
         for (packed, blob) in blobs.iter_mut().zip(cloud.blobs()) {
             *packed = blob.center.extend(blob.radius).extend(blob.density);
         }
+        let looks = FogLooks::of(cloud.kind());
         Self {
             params: FogParams {
                 blobs,
                 blob_count: cloud.blobs().len() as u32,
+                wispiness: looks.wispiness,
+                noise_scale: looks.noise_scale,
                 ambient_color: AMBIENT_COLOR,
                 star_color: STAR_COLOR,
-                towards_star: Vec3::Z,
                 field_size: FIELD_SIZE,
                 bottom: FOG_BOTTOM,
                 top: FOG_TOP,
@@ -183,6 +213,7 @@ impl FogMaterial {
             source_light: textures.source_light.clone(),
             sight: textures.sight.clone(),
             noise: noise.0.clone(),
+            cloud_shade: textures.cloud_shade.clone(),
         }
     }
 }
@@ -198,28 +229,16 @@ impl Material for FogMaterial {
     }
 }
 
-/// Keep the fog on the sim's (possibly moving) star and the light layers on the fields
-/// traced this frame.
-fn update_fog_materials(
-    tick: Res<SimTick>,
-    config: Res<LightConfig>,
-    frame: Res<LightFieldFrame>,
-    mut materials: ResMut<Assets<FogMaterial>>,
-) {
-    let elevation = config.star_elevation;
-    let towards_star = (config.star_direction(*tick) * elevation.cos()).extend(elevation.sin());
+/// Keep the light layers on the fields traced this frame.
+fn update_fog_materials(frame: Res<LightFieldFrame>, mut materials: ResMut<Assets<FogMaterial>>) {
     let light_layers = LightLayers::of(&frame);
-    let up_to_date = |params: &FogParams| {
-        params.towards_star == towards_star && params.light_layers == light_layers
-    };
     if materials
         .iter()
-        .all(|(_, material)| up_to_date(&material.params))
+        .all(|(_, material)| material.params.light_layers == light_layers)
     {
         return;
     }
     for (_, material) in materials.iter_mut() {
-        material.params.towards_star = towards_star;
         material.params.light_layers = light_layers;
     }
 }

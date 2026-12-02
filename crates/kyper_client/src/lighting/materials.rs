@@ -102,6 +102,8 @@ pub struct LitMaterial {
     source_light: Handle<Image>,
     #[texture(4, dimension = "2d_array")]
     sight: Handle<Image>,
+    #[texture(5, dimension = "2d_array")]
+    cloud_shade: Handle<Image>,
 }
 
 #[derive(ShaderType, Clone)]
@@ -167,6 +169,7 @@ impl LitMaterial {
             star_light: textures.star_light.clone(),
             source_light: textures.source_light.clone(),
             sight: textures.sight.clone(),
+            cloud_shade: textures.cloud_shade.clone(),
         }
     }
 
@@ -252,6 +255,8 @@ pub struct GlowMaterial {
     source_light: Handle<Image>,
     #[texture(4, dimension = "2d_array")]
     sight: Handle<Image>,
+    #[texture(5, dimension = "2d_array")]
+    cloud_shade: Handle<Image>,
 }
 
 #[derive(ShaderType, Clone)]
@@ -290,6 +295,7 @@ impl GlowMaterial {
             star_light: textures.star_light.clone(),
             source_light: textures.source_light.clone(),
             sight: textures.sight.clone(),
+            cloud_shade: textures.cloud_shade.clone(),
         }
     }
 

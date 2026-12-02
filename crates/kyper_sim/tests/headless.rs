@@ -463,6 +463,20 @@ fn heading(app: &App, ship: Entity) -> Vec2 {
     (app.world().get::<Transform>(ship).unwrap().rotation * Vec3::Y).truncate()
 }
 
+/// Fits `ship` with the cannon, for tests of what its bolts do.
+fn fit_cannon(app: &mut App, ship: Entity) {
+    app.world_mut()
+        .get_mut::<Weapons>(ship)
+        .unwrap()
+        .fit(WeaponKind::Cannon);
+}
+
+/// How many crystal units `ship`'s empty hold takes.
+fn crystal_capacity(app: &App, ship: Entity) -> u32 {
+    let config = app.world().resource::<HoldConfig>();
+    app.world().get::<Hold>(ship).unwrap().capacity_grams() / config.crystal_grams
+}
+
 fn spawn_test_ship_of(app: &mut App, fitting: Fitting, position: Vec2) -> Entity {
     let ship = spawn_test_ship(app, position);
     app.world_mut().entity_mut(ship).insert(fitting);
@@ -726,7 +740,7 @@ fn cargo_pods_add_hold() {
     let ships = fly_fittings(&mut app, &fittings, ShipInput::default(), 1);
     let holds: Vec<u32> = ships
         .iter()
-        .map(|&ship| app.world().get::<Cargo>(ship).unwrap().capacity)
+        .map(|&ship| crystal_capacity(&app, ship))
         .collect();
     assert!(
         holds[0] > 0 && holds[1] > holds[0] && holds[2] - holds[1] == holds[1] - holds[0],
@@ -739,6 +753,7 @@ fn hull_follows_thrust_while_gun_follows_turret() {
     use avian2d::prelude::LinearVelocity;
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    fit_cannon(&mut app, ship);
     app.update();
 
     // Thrust left, aim down: the turret snaps to the aim at once.
@@ -895,8 +910,11 @@ fn a_full_hold_makes_the_ship_sluggish() {
     let mut app = empty_app();
     let empty = spawn_test_ship(&mut app, Vec2::new(-20.0, 0.0));
     let loaded = spawn_test_ship(&mut app, Vec2::new(20.0, 0.0));
-    let capacity = app.world().get::<Cargo>(loaded).unwrap().capacity;
-    app.world_mut().get_mut::<Cargo>(loaded).unwrap().units = capacity;
+    let capacity = crystal_capacity(&app, loaded);
+    app.world_mut()
+        .get_mut::<Hold>(loaded)
+        .unwrap()
+        .set_crystals(capacity);
     for ship in [empty, loaded] {
         app.world_mut().entity_mut(ship).insert(ShipInput {
             steering: Steering::Absolute { thrust: Vec2::Y },
@@ -1198,12 +1216,93 @@ fn hit_surfaces(app: &mut App, target: Entity) -> Vec<HitSurface> {
     hits.into_iter().map(|(_, surface)| surface).collect()
 }
 
+/// The mining laser, every ship's to start with, burns what its beam reaches every tick:
+/// rock fast, a shield slowly, a bare hull at full strength; nothing beyond its range.
+#[test]
+fn the_mining_laser_burns_rock_fast_and_shields_slowly() {
+    let laser = MiningLaserConfig::default();
+    let secs = 0.5;
+    let ticks = (secs * 64.0) as usize;
+    let fire = ShipInput {
+        fire: true,
+        ..default()
+    };
+
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 12.0), 6.0);
+    app.update();
+    let health = |app: &App| app.world().get::<Health>(rock).unwrap().current;
+    let before = health(&app);
+    app.world_mut().entity_mut(ship).insert(fire);
+    for _ in 0..ticks {
+        app.update();
+    }
+    let burnt = before - health(&app);
+    let expected = laser.rock_damage_per_second * secs;
+    assert!(
+        (burnt - expected).abs() < expected * 0.1,
+        "rock: {burnt} of about {expected}"
+    );
+    assert_eq!(
+        app.world_mut()
+            .query::<&Projectile>()
+            .iter(app.world())
+            .count(),
+        0,
+        "a beam, no shots"
+    );
+
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let target = spawn_test_ship(&mut app, Vec2::new(0.0, 8.0));
+    app.update();
+    let shield = |app: &App| app.world().get::<Shield>(target).unwrap().charge;
+    let before = shield(&app);
+    app.world_mut().entity_mut(ship).insert(fire);
+    for _ in 0..ticks {
+        app.update();
+    }
+    let worn = before - shield(&app);
+    let expected = laser.shield_damage_per_second * secs;
+    assert!(
+        (worn - expected).abs() < expected * 0.1,
+        "shield: {worn} of about {expected}"
+    );
+    app.world_mut().get_mut::<Shield>(target).unwrap().charge = 0.0;
+    let hull = |app: &App| app.world().get::<Health>(target).unwrap().current;
+    let before = hull(&app);
+    for _ in 0..16 {
+        app.update();
+    }
+    let expected = laser.hull_damage_per_second * 0.25;
+    assert!(
+        (before - hull(&app) - expected).abs() < expected * 0.1,
+        "bare hull: {} of about {expected}",
+        before - hull(&app)
+    );
+
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let far = laser.muzzle_offset + laser.range + 4.0;
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, far + 2.0), 2.0);
+    app.update();
+    let health = |app: &App| app.world().get::<Health>(rock).unwrap().current;
+    let before = health(&app);
+    app.world_mut().entity_mut(ship).insert(fire);
+    for _ in 0..ticks {
+        app.update();
+    }
+    assert_eq!(health(&app), before, "out of reach");
+}
+
 /// Every shot leaves a hit marker saying what took it: the shield while it has charge,
 /// the hit that empties it too, then the hull; a rock is rock.
 #[test]
 fn shots_leave_a_hit_saying_what_took_it() {
     let mut app = empty_app();
     let shooter = spawn_test_ship(&mut app, Vec2::ZERO);
+    fit_cannon(&mut app, shooter);
     let target = spawn_test_ship(&mut app, Vec2::new(0.0, 10.0));
     app.update();
     // One shot short of breaking it.
@@ -1226,6 +1325,7 @@ fn shots_leave_a_hit_saying_what_took_it() {
 
     let mut app = empty_app();
     let shooter = spawn_test_ship(&mut app, Vec2::ZERO);
+    fit_cannon(&mut app, shooter);
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 15.0), 2.0);
     app.update();
     app.world_mut().entity_mut(shooter).insert(ShipInput {
@@ -1401,7 +1501,7 @@ fn shot_crystal_flies_off_and_is_collected() {
         });
         app.update();
     }
-    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, 5);
+    assert_eq!(app.world().get::<Hold>(ship).unwrap().crystals(), 5);
     assert_eq!(loose_units(&mut app), 0);
 }
 
@@ -1445,6 +1545,7 @@ fn gun_hits_wear_a_rock_down_and_it_stays_convex() {
     use avian2d::prelude::ComputedMass;
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    fit_cannon(&mut app, ship);
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 10.0);
     app.update();
     let before = app.world().get::<AsteroidShape>(rock).unwrap().clone();
@@ -1611,7 +1712,7 @@ fn a_ship_draws_in_nearby_crystals() {
         app.world().get_entity(pickup).is_err()
     });
     assert_eq!(
-        app.world().get::<Cargo>(ship).unwrap().units,
+        app.world().get::<Hold>(ship).unwrap().crystals(),
         4,
         "the crystal should be drawn in"
     );
@@ -1627,8 +1728,11 @@ fn a_full_hold_does_not_draw_in_crystals() {
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     let start = Vec2::new(5.0, 3.0);
     let pickup = spawn_test_pickup(&mut app, start, Pickup::Crystals { units: 4 });
-    let mut cargo = app.world_mut().get_mut::<Cargo>(ship).unwrap();
-    cargo.units = cargo.capacity;
+    let capacity = crystal_capacity(&app, ship);
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(capacity);
     for _ in 0..64 * 2 {
         app.update();
     }
@@ -1645,13 +1749,16 @@ fn crystals_go_to_the_nearest_ship_with_room() {
     let far = spawn_test_ship(&mut app, Vec2::new(5.0, 0.0));
     let full = spawn_test_ship(&mut app, Vec2::new(0.0, 2.5));
     let pickup = spawn_test_pickup(&mut app, Vec2::ZERO, Pickup::Crystals { units: 4 });
-    let mut cargo = app.world_mut().get_mut::<Cargo>(full).unwrap();
-    cargo.units = cargo.capacity;
+    let capacity = crystal_capacity(&app, full);
+    app.world_mut()
+        .get_mut::<Hold>(full)
+        .unwrap()
+        .set_crystals(capacity);
     run_until(&mut app, 64 * 3, |app| {
         app.world().get_entity(pickup).is_err()
     });
-    assert_eq!(app.world().get::<Cargo>(near).unwrap().units, 4);
-    assert_eq!(app.world().get::<Cargo>(far).unwrap().units, 0);
+    assert_eq!(app.world().get::<Hold>(near).unwrap().crystals(), 4);
+    assert_eq!(app.world().get::<Hold>(far).unwrap().crystals(), 0);
 }
 
 #[test]
@@ -1680,7 +1787,7 @@ fn a_crystal_on_the_beam_is_not_drawn_in() {
         app.world().get_entity(pickup).is_ok(),
         "the beam holds the crystal"
     );
-    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, 0);
+    assert_eq!(app.world().get::<Hold>(ship).unwrap().crystals(), 0);
 }
 
 #[test]
@@ -1688,9 +1795,12 @@ fn ship_death_drops_cargo() {
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     app.update();
-    app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 12;
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(12);
     destroy_ship(&mut app, ship);
-    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, 0);
+    assert_eq!(app.world().get::<Hold>(ship).unwrap().crystals(), 0);
     assert_eq!(loose_units(&mut app), 12);
 }
 
@@ -1849,7 +1959,10 @@ fn filling_and_emptying_a_held_canister_moves_crystals_both_ways() {
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     let canister = spawn_loose_canister(&mut app, Vec2::new(0.0, 5.0), 0.0);
     app.update();
-    app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 30;
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(30);
     let hold = |transfer| ShipInput {
         beam: true,
         aim: Vec2::Y,
@@ -1870,7 +1983,7 @@ fn filling_and_emptying_a_held_canister_moves_crystals_both_ways() {
         app.update();
     }
     assert_eq!(
-        app.world().get::<Cargo>(ship).unwrap().units,
+        app.world().get::<Hold>(ship).unwrap().crystals(),
         30,
         "the beam alone moves nothing"
     );
@@ -1884,7 +1997,7 @@ fn filling_and_emptying_a_held_canister_moves_crystals_both_ways() {
         app.update();
     }
     let units = app.world().get::<Canister>(canister).unwrap().units;
-    let cargo = app.world().get::<Cargo>(ship).unwrap().units;
+    let cargo = app.world().get::<Hold>(ship).unwrap().crystals();
     assert!((9.0..=11.0).contains(&units), "about ten units in: {units}");
     assert_eq!(cargo as f32 + units, 30.0, "what leaves the hold goes in");
     assert!(
@@ -1902,18 +2015,24 @@ fn filling_and_emptying_a_held_canister_moves_crystals_both_ways() {
         app.world().get::<Canister>(canister).unwrap().units,
         capacity
     );
-    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, cargo - 2);
+    assert_eq!(app.world().get::<Hold>(ship).unwrap().crystals(), cargo - 2);
 
     // Emptying moves them back, until the hold is full.
-    app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 55;
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(55);
     app.world_mut()
         .entity_mut(ship)
         .insert(hold(CanisterTransfer::Empty));
     for _ in 0..fill_ticks * 10 {
         app.update();
     }
-    let hold_capacity = app.world().get::<Cargo>(ship).unwrap().capacity;
-    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, hold_capacity);
+    let hold_capacity = crystal_capacity(&app, ship);
+    assert_eq!(
+        app.world().get::<Hold>(ship).unwrap().crystals(),
+        hold_capacity
+    );
     assert_eq!(
         app.world().get::<Canister>(canister).unwrap().units,
         capacity - (hold_capacity - 55) as f32
@@ -1928,7 +2047,10 @@ fn the_transfer_buttons_need_a_canister_on_the_beam() {
     let canister = spawn_loose_canister(&mut app, Vec2::new(6.0, 0.0), 10.0);
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 6.0), 1.5);
     app.update();
-    app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 20;
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(20);
     // The beam on a rock, then on nothing.
     for (beam, transfer) in [
         (true, CanisterTransfer::Fill),
@@ -1946,7 +2068,7 @@ fn the_transfer_buttons_need_a_canister_on_the_beam() {
         }
     }
     assert!(app.world().get_entity(rock).is_ok());
-    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, 20);
+    assert_eq!(app.world().get::<Hold>(ship).unwrap().crystals(), 20);
     assert_eq!(app.world().get::<Canister>(canister).unwrap().units, 10.0);
 }
 
@@ -2234,7 +2356,10 @@ fn transport_picks_up_caller_and_banks_once_it_leaves() {
     );
     let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
     app.update();
-    app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 7;
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(7);
     app.world_mut().entity_mut(ship).insert((
         TractorBeam::Attached {
             target: pickup,
@@ -2417,6 +2542,7 @@ fn a_transport_shield_takes_the_shots_before_its_hull() {
     let mut app = small_arena_app();
     let caller = spawn_test_ship(&mut app, Vec2::new(-20.0, 0.0));
     let shooter = spawn_test_ship(&mut app, Vec2::new(0.0, -15.0));
+    fit_cannon(&mut app, shooter);
     let transport = spawn_test_transport(&mut app, caller, Vec2::ZERO);
     app.update();
     app.world_mut().entity_mut(shooter).insert(ShipInput {
@@ -3157,13 +3283,13 @@ fn ai_mines_crystals_and_collects_them() {
     );
     for _ in 0..64 * 20 {
         app.update();
-        if app.world().get::<Cargo>(ai).unwrap().units >= 5 {
+        if app.world().get::<Hold>(ai).unwrap().crystals() >= 5 {
             break;
         }
     }
     let goal = app.world().get::<AiPilot>(ai).unwrap().goal;
     assert!(
-        app.world().get::<Cargo>(ai).unwrap().units >= 5,
+        app.world().get::<Hold>(ai).unwrap().crystals() >= 5,
         "AI should mine and collect, goal: {goal:?}"
     );
 }
@@ -3184,6 +3310,33 @@ fn ai_attacks_visible_enemies() {
         destroyed || charge < 100.0,
         "AI should shoot the enemy, shield {charge}"
     );
+}
+
+/// An AI fights with the best weapon it carries and mines with the laser.
+#[test]
+fn ai_swaps_to_its_best_weapon_to_fight_and_back_to_the_laser_to_mine() {
+    let mut app = empty_app();
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    let config = app.world().resource::<HoldConfig>().clone();
+    app.update();
+    assert!(
+        app.world_mut()
+            .get_mut::<Hold>(ai)
+            .unwrap()
+            .add(Thing::Weapon(WeaponKind::Cannon), &config)
+    );
+    let fitted = |app: &App| app.world().get::<Weapons>(ai).unwrap().fitted();
+    let enemy = spawn_test_ship(&mut app, Vec2::new(5.0, 18.0));
+    run_until(&mut app, 64, |app| fitted(app) == WeaponKind::Cannon);
+    assert_eq!(fitted(&app), WeaponKind::Cannon, "the cannon to fight");
+
+    app.world_mut().despawn(enemy);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
+    set_deposit(&mut app, rock, &[(Vec2::new(0.0, -3.0), 5.0)], 0.0);
+    run_until(&mut app, 64 * 3, |app| {
+        fitted(app) == WeaponKind::MiningLaser
+    });
+    assert_eq!(fitted(&app), WeaponKind::MiningLaser, "the laser to mine");
 }
 
 #[test]
@@ -3303,7 +3456,10 @@ fn respawn_ai_calls_a_transport_and_loads_it_over_the_tether() {
         .loading_ticks = 64 * 15;
     let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
     app.update();
-    app.world_mut().get_mut::<Cargo>(ai).unwrap().units = 50;
+    app.world_mut()
+        .get_mut::<Hold>(ai)
+        .unwrap()
+        .set_crystals(50);
     run_until(&mut app, 64 * 50, |app| {
         app.world().get::<Haul>(ai).unwrap().crystals > 0
     });
@@ -3312,7 +3468,7 @@ fn respawn_ai_calls_a_transport_and_loads_it_over_the_tether() {
         app.world().get::<ShipInactive>(ai).is_none(),
         "the ship stays in the arena"
     );
-    assert_eq!(app.world().get::<Cargo>(ai).unwrap().units, 0);
+    assert_eq!(app.world().get::<Hold>(ai).unwrap().crystals(), 0);
 }
 
 /// With a heavy hold and no transport to be had (the beacon cooling down), a pilot empties
@@ -3331,9 +3487,12 @@ fn ai_stashes_a_heavy_hold_in_a_canister_while_it_cannot_call() {
     );
     let canister = spawn_loose_canister(&mut app, Vec2::new(10.0, -12.0), 0.0);
     app.update();
-    app.world_mut().get_mut::<Cargo>(ai).unwrap().units = 50;
+    app.world_mut()
+        .get_mut::<Hold>(ai)
+        .unwrap()
+        .set_crystals(50);
     run_until(&mut app, 64 * 20, |app| {
-        app.world().get::<Cargo>(ai).unwrap().units == 10
+        app.world().get::<Hold>(ai).unwrap().crystals() == 10
     });
     let capacity = app.world().resource::<CanisterConfig>().capacity;
     assert_eq!(
@@ -3341,7 +3500,7 @@ fn ai_stashes_a_heavy_hold_in_a_canister_while_it_cannot_call() {
         capacity,
         "filled to the brim"
     );
-    assert_eq!(app.world().get::<Cargo>(ai).unwrap().units, 10);
+    assert_eq!(app.world().get::<Hold>(ai).unwrap().crystals(), 10);
 }
 
 /// A pilot tows a loose canister near its loading transport there, whoever filled it.
@@ -3378,6 +3537,8 @@ fn ai_raids_a_rival_transport_and_collects_the_spill() {
     let transport = spawn_test_transport_in(&mut app, rival, Vec2::ZERO, state);
     stow(&mut app, transport, 20);
     let ai = spawn_test_ai(&mut app, Vec2::new(0.0, -20.0));
+    // The mining laser is too weak on a shield to bring a transport down in time.
+    fit_cannon(&mut app, ai);
     let goal = |app: &App| app.world().get::<AiPilot>(ai).unwrap().goal;
     run_until(&mut app, 32, |app| goal(app) == AiGoal::Raid { transport });
     assert_eq!(goal(&app), AiGoal::Raid { transport });
@@ -3392,10 +3553,10 @@ fn ai_raids_a_rival_transport_and_collects_the_spill() {
         "before it got out"
     );
     run_until(&mut app, 64 * 20, |app| {
-        app.world().get::<Cargo>(ai).unwrap().units >= 10
+        app.world().get::<Hold>(ai).unwrap().crystals() >= 10
     });
     assert!(
-        app.world().get::<Cargo>(ai).unwrap().units >= 10,
+        app.world().get::<Hold>(ai).unwrap().crystals() >= 10,
         "collects the spill, goal: {:?}",
         goal(&app)
     );
@@ -3433,7 +3594,10 @@ fn a_tethered_transport_is_loaded_and_leaves_when_full() {
     };
     let transport = spawn_test_transport_in(&mut app, ship, beacon, loading);
     let fill = app.world().resource::<TransportConfig>().capacity();
-    app.world_mut().get_mut::<Cargo>(ship).unwrap().units = fill + 4;
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(fill + 4);
     app.update();
     let state = |app: &App| {
         app.world()
@@ -3463,7 +3627,7 @@ fn a_tethered_transport_is_loaded_and_leaves_when_full() {
     );
     assert_eq!(load(&app, transport), fill);
     assert_eq!(
-        app.world().get::<Cargo>(ship).unwrap().units,
+        app.world().get::<Hold>(ship).unwrap().crystals(),
         4,
         "it takes a full hold, no more"
     );
@@ -3496,7 +3660,10 @@ fn a_transport_leaving_on_time_keeps_loading_for_a_while() {
         .world()
         .resource::<TransportConfig>()
         .loading_grace_ticks as u64;
-    app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 60;
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(60);
     app.world_mut().entity_mut(ship).insert(ShipInput {
         aim: Vec2::NEG_Y,
         beam: true,
@@ -3545,7 +3712,7 @@ fn a_transport_leaving_on_time_keeps_loading_for_a_while() {
         grace_load > left_with + 10,
         "loaded {left_with} -> {grace_load} as it left"
     );
-    let cargo = app.world().get::<Cargo>(ship).unwrap().units;
+    let cargo = app.world().get::<Hold>(ship).unwrap().crystals();
     assert!(cargo > 0, "the grace ended before the hold emptied");
     assert_eq!(cargo + grace_load, 60, "every unit moved across");
 
@@ -3553,7 +3720,7 @@ fn a_transport_leaving_on_time_keeps_loading_for_a_while() {
         app.update();
     }
     assert_eq!(load(&app, transport), grace_load, "it takes no more");
-    assert_eq!(app.world().get::<Cargo>(ship).unwrap().units, cargo);
+    assert_eq!(app.world().get::<Hold>(ship).unwrap().crystals(), cargo);
 }
 
 /// A hit scares a loading transport off with what it has; shot down, it spills it.
@@ -3640,7 +3807,10 @@ fn containers_fill_in_order() {
             departs_tick: u64::MAX,
         },
     );
-    app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 13;
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(13);
     app.world_mut().entity_mut(ship).insert(ShipInput {
         aim: Vec2::NEG_Y,
         beam: true,
@@ -3789,7 +3959,10 @@ fn permadeath_ai_calls_a_transport_and_docks() {
     app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
     let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
     app.update();
-    app.world_mut().get_mut::<Cargo>(ai).unwrap().units = 50;
+    app.world_mut()
+        .get_mut::<Hold>(ai)
+        .unwrap()
+        .set_crystals(50);
     run_until(&mut app, 64 * 40, |app| {
         matches!(
             app.world().get::<ShipInactive>(ai),
@@ -3808,7 +3981,10 @@ fn ai_gets_on_with_other_things_after_a_blocked_lane_and_calls_again() {
     let mut app = small_arena_app();
     let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
     app.update();
-    app.world_mut().get_mut::<Cargo>(ai).unwrap().units = 50;
+    app.world_mut()
+        .get_mut::<Hold>(ai)
+        .unwrap()
+        .set_crystals(50);
     let config = app.world().resource::<TransportConfig>().clone();
     let retry_tick = tick(&app) + config.abort_cooldown_ticks as u64;
     let state = TransportState::Aborted { retry_tick };
@@ -3885,11 +4061,14 @@ fn soak_ai_match() {
     println!("goal ticks: {goals:?}");
     let mut q = app
         .world_mut()
-        .query::<(&Cargo, &Haul, &Health, Option<&ShipInactive>)>();
-    for (cargo, haul, health, inactive) in q.iter(app.world()) {
+        .query::<(&Hold, &Haul, &Health, Option<&ShipInactive>)>();
+    for (hold, haul, health, inactive) in q.iter(app.world()) {
         println!(
-            "cargo {} banked {} health {:.0} inactive {:?}",
-            cargo.units, haul.crystals, health.current, inactive
+            "crystals {} banked {} health {:.0} inactive {:?}",
+            hold.crystals(),
+            haul.crystals,
+            health.current,
+            inactive
         );
     }
     println!("loose crystals: {}", loose_units(&mut app));
@@ -4739,15 +4918,15 @@ fn destroying_a_nest_spills_its_store() {
 // --- Items -----------------------------------------------------------------------------
 
 fn give_items(app: &mut App, ship: Entity, kind: ItemKind, count: u32) {
-    let config = app.world().resource::<ItemConfig>().clone();
-    let mut inventory = app.world_mut().get_mut::<Inventory>(ship).unwrap();
+    let config = app.world().resource::<HoldConfig>().clone();
+    let mut hold = app.world_mut().get_mut::<Hold>(ship).unwrap();
     for _ in 0..count {
-        assert!(inventory.add(kind, &config));
+        assert!(hold.add(Thing::Item(kind), &config));
     }
 }
 
 fn item_count(app: &App, ship: Entity, kind: ItemKind) -> u32 {
-    app.world().get::<Inventory>(ship).unwrap().count(kind)
+    app.world().get::<Hold>(ship).unwrap().count(kind)
 }
 
 fn item_use(app: &App, ship: Entity) -> ItemUse {
@@ -4863,34 +5042,31 @@ fn using_an_item_that_cannot_help_costs_nothing() {
 }
 
 #[test]
-fn full_inventory_leaves_the_pickup() {
+fn a_full_hold_leaves_the_pickup() {
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     app.update();
-    give_items(&mut app, ship, ItemKind::ShieldCharge, 2);
-    let charge = spawn_test_pickup(
-        &mut app,
-        Vec2::new(1.0, 0.0),
-        Pickup::Item(ItemKind::ShieldCharge),
-    );
-    let kit = spawn_test_pickup(
-        &mut app,
-        Vec2::new(-1.0, 0.0),
-        Pickup::Item(ItemKind::RepairKit),
-    );
+    // Room for one item, not two.
+    let config = app.world().resource::<HoldConfig>().clone();
+    let item_units = config.shield_charge_grams.div_ceil(config.crystal_grams);
+    let capacity = crystal_capacity(&app, ship);
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(capacity - item_units);
+    let pickups = [ItemKind::ShieldCharge, ItemKind::RepairKit]
+        .map(|kind| spawn_test_pickup(&mut app, Vec2::new(1.0, 0.0), Pickup::Item(kind)));
     for _ in 0..3 {
         app.update();
     }
-    assert!(
-        app.world().get_entity(charge).is_ok(),
-        "no room: the charge should stay"
-    );
-    assert!(
-        app.world().get_entity(kit).is_err(),
-        "the kit should be collected"
-    );
-    assert_eq!(item_count(&app, ship, ItemKind::ShieldCharge), 2);
-    assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 1);
+    let left = pickups
+        .iter()
+        .filter(|&&pickup| app.world().get_entity(pickup).is_ok())
+        .count();
+    assert_eq!(left, 1, "no room for the second: it should stay");
+    let carried = item_count(&app, ship, ItemKind::ShieldCharge)
+        + item_count(&app, ship, ItemKind::RepairKit);
+    assert_eq!(carried, 1);
 }
 
 #[test]
@@ -4928,15 +5104,19 @@ fn active_weapon(app: &App, ship: Entity) -> WeaponKind {
     app.world().get::<Weapons>(ship).unwrap().active().kind()
 }
 
-/// A found charge cannon replaces the standard cannon, and a destroyed ship drops it for
-/// the next ship to take.
+fn spare_weapons(app: &App, ship: Entity) -> Vec<WeaponKind> {
+    app.world().get::<Hold>(ship).unwrap().weapons().to_vec()
+}
+
+/// A found charge cannon goes into the hold, the swap button fits it, and a destroyed ship
+/// drops every weapon aboard for the next ship to take.
 #[test]
-fn a_found_weapon_replaces_the_cannon_and_drops_on_death() {
+fn a_found_weapon_goes_into_the_hold_swaps_in_and_drops_on_death() {
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     let rival = spawn_test_ship(&mut app, Vec2::new(40.0, 0.0));
     app.update();
-    assert_eq!(active_weapon(&app, ship), WeaponKind::Cannon);
+    assert_eq!(active_weapon(&app, ship), Loadout::FREE_WEAPON);
     let pickup = spawn_test_pickup(
         &mut app,
         Vec2::new(1.0, 0.0),
@@ -4949,15 +5129,31 @@ fn a_found_weapon_replaces_the_cannon_and_drops_on_death() {
         app.world().get_entity(pickup).is_err(),
         "the ship picks it up"
     );
+    assert_eq!(active_weapon(&app, ship), Loadout::FREE_WEAPON);
+    assert_eq!(spare_weapons(&app, ship), [WeaponKind::ChargeCannon]);
+
+    // A press swaps once, however long it is held.
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        swap_weapon: true,
+        ..default()
+    });
+    for _ in 0..4 {
+        app.update();
+    }
     assert_eq!(active_weapon(&app, ship), WeaponKind::ChargeCannon);
+    assert_eq!(spare_weapons(&app, ship), [Loadout::FREE_WEAPON]);
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(ShipInput::default());
 
     destroy_ship(&mut app, ship);
     assert_eq!(
         active_weapon(&app, ship),
-        WeaponKind::Cannon,
-        "back to the standard cannon"
+        Loadout::FREE_WEAPON,
+        "it comes back with the free loadout's weapon"
     );
-    let dropped: Vec<(Entity, WeaponKind)> = app
+    assert!(spare_weapons(&app, ship).is_empty());
+    let mut dropped: Vec<(Entity, WeaponKind)> = app
         .world_mut()
         .query::<(Entity, &Pickup)>()
         .iter(app.world())
@@ -4966,19 +5162,63 @@ fn a_found_weapon_replaces_the_cannon_and_drops_on_death() {
             Pickup::Crystals { .. } | Pickup::Item(_) => None,
         })
         .collect();
-    let [(dropped, WeaponKind::ChargeCannon)] = dropped[..] else {
-        panic!("one charge cannon dropped: {dropped:?}")
+    dropped.sort_by_key(|(_, kind)| *kind);
+    let [
+        (_, WeaponKind::MiningLaser),
+        (cannon, WeaponKind::ChargeCannon),
+    ] = dropped[..]
+    else {
+        panic!("the fitted charge cannon and the spare laser dropped: {dropped:?}")
     };
 
     // The rival flies over it and takes it.
-    let at = pos(&app, dropped);
+    let at = pos(&app, cannon);
     app.world_mut()
         .entity_mut(rival)
         .insert(avian2d::prelude::Position(at));
     for _ in 0..3 {
         app.update();
     }
-    assert_eq!(active_weapon(&app, rival), WeaponKind::ChargeCannon);
+    assert!(spare_weapons(&app, rival).contains(&WeaponKind::ChargeCannon));
+}
+
+/// Everything in the hold weighs: weapons and items take room crystals would have taken.
+#[test]
+fn weapons_and_items_take_room_in_the_hold() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    let capacity = crystal_capacity(&app, ship);
+    let config = app.world().resource::<HoldConfig>().clone();
+    let weapon_units = config.weapon_grams / config.crystal_grams;
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(capacity - weapon_units + 1);
+    let pickup = spawn_test_pickup(
+        &mut app,
+        Vec2::new(1.0, 0.0),
+        Pickup::Weapon(WeaponKind::Cannon),
+    );
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(app.world().get_entity(pickup).is_ok(), "no room for it");
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .take_crystals(1);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(app.world().get_entity(pickup).is_err(), "just fits");
+    assert_eq!(
+        app.world()
+            .get::<Hold>(ship)
+            .unwrap()
+            .room_for_crystals(&config),
+        0
+    );
 }
 
 /// Holding the charge cannon's trigger fires nothing until it is let go; then one shot,
@@ -4991,7 +5231,7 @@ fn the_charge_cannon_fires_when_let_go() {
     app.world_mut()
         .get_mut::<Weapons>(ship)
         .unwrap()
-        .equip(WeaponKind::ChargeCannon);
+        .fit(WeaponKind::ChargeCannon);
     let shots = |app: &mut App| {
         let mut shots = app.world_mut().query::<&Projectile>();
         shots
@@ -5030,7 +5270,7 @@ fn fire_one_shell(app: &mut App, ship: Entity, aim: Vec2) {
     app.world_mut()
         .get_mut::<Weapons>(ship)
         .unwrap()
-        .equip(WeaponKind::GrenadeLauncher);
+        .fit(WeaponKind::GrenadeLauncher);
     app.world_mut().entity_mut(ship).insert(ShipInput {
         aim,
         fire: true,
@@ -5143,32 +5383,39 @@ fn a_shell_that_runs_out_explodes_where_it_is() {
     assert!((at.x - range).abs() < 6.0, "about {range} m out: {at}");
 }
 
-/// One wreck hatch in five holds a charge cannon, one in ten a grenade launcher;
-/// satellites never hold a weapon.
+/// One wreck hatch in five holds a cannon, a little fewer a charge cannon, one in fourteen
+/// a grenade launcher; satellites never hold a weapon, and none holds the mining laser.
 #[test]
 fn wreck_hatches_hold_weapons_at_their_odds() {
     use kyper_sim::salvage::Loot;
     let config = SalvageConfig::default();
     let mut rng = SimRng::from_seed(7);
     let rolls = 20_000;
+    let mut cannons = 0;
     let mut charge_cannons = 0;
     let mut launchers = 0;
     for _ in 0..rolls {
         match config.wreck_loot.roll(&mut rng) {
+            Loot::Weapon(WeaponKind::Cannon) => cannons += 1,
             Loot::Weapon(WeaponKind::ChargeCannon) => charge_cannons += 1,
             Loot::Weapon(WeaponKind::GrenadeLauncher) => launchers += 1,
-            Loot::Weapon(WeaponKind::Cannon) => panic!("the standard cannon is never loot"),
+            Loot::Weapon(WeaponKind::MiningLaser) => panic!("a hatch never holds the mining laser"),
             Loot::Nothing | Loot::Item(_) | Loot::Crystals { .. } => {}
         }
     }
     let share = |count: i32| count as f32 / rolls as f32;
     assert!(
-        (share(charge_cannons) - 0.2).abs() < 0.015,
+        (share(cannons) - 0.2).abs() < 0.015,
+        "cannons: {}",
+        share(cannons)
+    );
+    assert!(
+        (share(charge_cannons) - 0.14).abs() < 0.015,
         "charge cannons: {}",
         share(charge_cannons)
     );
     assert!(
-        (share(launchers) - 0.1).abs() < 0.01,
+        (share(launchers) - 0.07).abs() < 0.01,
         "grenade launchers: {}",
         share(launchers)
     );
@@ -5639,7 +5886,7 @@ fn a_beam_on_a_wreck_opens_its_hatches_one_by_one_nearest_first() {
     assert_eq!(spent_spots(&app, wreck), 1, "one hatch at a time");
     app.update();
     assert_eq!(
-        app.world().get::<Cargo>(ship).unwrap().units,
+        app.world().get::<Hold>(ship).unwrap().crystals(),
         5,
         "the crystals go into the hold"
     );
@@ -5704,11 +5951,11 @@ fn salvage_that_does_not_fit_the_hold_spills() {
         Loot::Item(ItemKind::RepairKit),
     );
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
-    let capacity = app
-        .world()
-        .resource::<ItemConfig>()
-        .capacity(ItemKind::RepairKit);
-    give_items(&mut app, ship, ItemKind::RepairKit, capacity);
+    let capacity = crystal_capacity(&app, ship);
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(capacity);
     app.update();
     hold_beam(&mut app, ship, Vec2::Y, true);
     let ticks = app.world().resource::<SalvageConfig>().satellite_ticks;
@@ -5716,7 +5963,7 @@ fn salvage_that_does_not_fit_the_hold_spills() {
         spot_state(app, satellite) == SpotState::Spent
     });
     app.update();
-    assert_eq!(item_count(&app, ship, ItemKind::RepairKit), capacity);
+    assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 0);
     assert_eq!(
         loose_items(&mut app, ItemKind::RepairKit),
         1,
@@ -5729,21 +5976,21 @@ fn salvage_that_does_not_fit_the_hold_spills() {
 #[test]
 fn an_abandoned_ship_becomes_a_derelict_holding_what_it_carried() {
     use avian2d::prelude::LinearVelocity;
-    use kyper_sim::item::{Inventory, ItemConfig, ItemKind};
+    use kyper_sim::item::ItemKind;
     use kyper_sim::salvage::{DerelictLoot, Loot};
     use kyper_sim::weapon::{WeaponKind, Weapons};
     let mut app = empty_app();
     let heavy = StockFitting::Heavy.fitting();
     let ship = spawn_test_ship_of(&mut app, heavy.clone(), Vec2::new(3.0, 4.0));
-    let item_config = app.world().resource::<ItemConfig>().clone();
+    let hold_config = app.world().resource::<HoldConfig>().clone();
     let mut entity = app.world_mut().entity_mut(ship);
-    entity.get_mut::<Cargo>().unwrap().units = 12;
-    let mut inventory = entity.get_mut::<Inventory>().unwrap();
-    assert!(inventory.add(ItemKind::RepairKit, &item_config));
+    let mut hold = entity.get_mut::<Hold>().unwrap();
+    hold.set_crystals(12);
+    assert!(hold.add(Thing::Item(ItemKind::RepairKit), &hold_config));
     entity
         .get_mut::<Weapons>()
         .unwrap()
-        .equip(WeaponKind::GrenadeLauncher);
+        .fit(WeaponKind::GrenadeLauncher);
     entity.insert(LinearVelocity(Vec2::new(1.5, 0.0)));
 
     app.world_mut().trigger(AbandonShip { entity: ship });
@@ -5888,10 +6135,10 @@ fn ai_routes_around_a_mine_in_its_path() {
             Some(&Mine::Idle),
             "the pilot armed the mine"
         );
-        app.world().get::<Cargo>(ai).unwrap().units > 0
+        app.world().get::<Hold>(ai).unwrap().crystals() > 0
     });
     assert_eq!(
-        app.world().get::<Cargo>(ai).unwrap().units,
+        app.world().get::<Hold>(ai).unwrap().crystals(),
         3,
         "the pilot should reach the pickup"
     );
@@ -6234,7 +6481,7 @@ fn client_leaves_despawns_to_the_server() {
         );
     }
     assert_eq!(
-        app.world().get::<Cargo>(ship).unwrap().units,
+        app.world().get::<Hold>(ship).unwrap().crystals(),
         0,
         "collecting is the server's"
     );
@@ -6244,12 +6491,13 @@ fn client_leaves_despawns_to_the_server() {
 
 /// The light stock fitting of own modules, a grenade launcher and a shield charge.
 fn test_loadout() -> Loadout {
-    let mut inventory = Inventory::default();
-    assert!(inventory.add(ItemKind::ShieldCharge, &ItemConfig::default()));
     Loadout {
         fitting: LoadoutFitting::Owned(StockFitting::Light.fitting()),
         weapon: WeaponKind::GrenadeLauncher,
-        inventory,
+        carried: Gear {
+            items: vec![ItemKind::ShieldCharge],
+            ..default()
+        },
     }
 }
 
@@ -6265,15 +6513,16 @@ fn spawn_outfitted_ship(app: &mut App, position: Vec2) -> Entity {
     ship
 }
 
-/// Flies the stock loadout: the cannon, no items, the free fitting (once it is built again).
-fn is_stock(app: &App, ship: Entity) -> bool {
-    app.world().get::<Weapons>(ship).unwrap().active().kind() == WeaponKind::Cannon
-        && app.world().get::<Inventory>(ship).unwrap().items().count() == 0
+/// Flies the free loadout: the mining laser, an empty hold, the free fitting (once it is
+/// built again).
+fn is_free(app: &App, ship: Entity) -> bool {
+    app.world().get::<Weapons>(ship).unwrap().fitted() == Loadout::FREE_WEAPON
+        && app.world().get::<Hold>(ship).unwrap().gear().is_empty()
         && *app.world().get::<Loadout>(ship).unwrap() == Loadout::default()
 }
 
 #[test]
-fn a_ship_takes_in_its_loadout_and_others_fly_stock() {
+fn a_ship_takes_in_its_loadout_and_others_fly_the_free_one() {
     let mut app = empty_app();
     let ship = spawn_outfitted_ship(&mut app, Vec2::ZERO);
     let other = spawn_test_ship(&mut app, Vec2::new(10.0, 0.0));
@@ -6284,7 +6533,7 @@ fn a_ship_takes_in_its_loadout_and_others_fly_stock() {
     );
     assert_eq!(
         app.world()
-            .get::<Inventory>(ship)
+            .get::<Hold>(ship)
             .unwrap()
             .count(ItemKind::ShieldCharge),
         1
@@ -6295,18 +6544,24 @@ fn a_ship_takes_in_its_loadout_and_others_fly_stock() {
         app.world().get::<Fitting>(ship),
         Some(&StockFitting::Light.fitting())
     );
-    let hold = |ship| app.world().get::<Cargo>(ship).unwrap().capacity;
+    let hold = |ship| crystal_capacity(&app, ship);
     assert!(hold(ship) < hold(other), "{} {}", hold(ship), hold(other));
-    assert!(is_stock(&app, other), "a ship not listed flies stock");
+    assert!(
+        is_free(&app, other),
+        "a ship not listed flies the free loadout"
+    );
     assert_eq!(app.world().get::<Fitting>(other), Some(&Fitting::default()));
 }
 
 #[test]
-fn an_extracted_ship_brings_its_loadout_out_and_comes_back_stock() {
+fn an_extracted_ship_brings_its_loadout_out_and_comes_back_free() {
     let mut app = small_arena_app();
     let ship = spawn_outfitted_ship(&mut app, Vec2::new(0.0, -12.0));
     let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
-    app.world_mut().get_mut::<Cargo>(ship).unwrap().units = 7;
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(7);
     app.world_mut().entity_mut(ship).insert(ShipInput {
         steering: Steering::Absolute {
             thrust: Vec2::Y * 0.5,
@@ -6328,7 +6583,7 @@ fn an_extracted_ship_brings_its_loadout_out_and_comes_back_stock() {
             lost: Gear::default(),
         })
     );
-    assert!(is_stock(&app, ship), "it left everything in the haul");
+    assert!(is_free(&app, ship), "it left everything in the haul");
 
     app.world_mut()
         .entity_mut(ship)
@@ -6340,7 +6595,7 @@ fn an_extracted_ship_brings_its_loadout_out_and_comes_back_stock() {
         app.world().get::<ShipInactive>(ship).is_none(),
         "it respawns"
     );
-    assert!(is_stock(&app, ship), "it comes back with the stock loadout");
+    assert!(is_free(&app, ship), "it comes back with the free loadout");
     app.update();
     assert_eq!(
         app.world().get::<Fitting>(ship),
@@ -6361,7 +6616,7 @@ fn a_destroyed_ship_loses_its_loadout() {
             ..default()
         })
     );
-    assert!(is_stock(&app, ship));
+    assert!(is_free(&app, ship));
     let mut dropped = app.world_mut().query::<&Pickup>();
     let mut dropped: Vec<Pickup> = dropped.iter(app.world()).cloned().collect();
     dropped.sort_by_key(|pickup| format!("{pickup:?}"));
@@ -6374,7 +6629,7 @@ fn a_destroyed_ship_loses_its_loadout() {
         "what it carried drops for others to find"
     );
 
-    // Its next run is with the stock loadout, which costs nothing to lose.
+    // Its next run is with the free loadout, which costs nothing to lose.
     let respawn_ticks = app.world().resource::<ShipConfig>().respawn_ticks;
     run_until(&mut app, respawn_ticks + 5, |app| {
         app.world().get::<ShipInactive>(ship).is_none()

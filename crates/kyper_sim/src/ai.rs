@@ -24,22 +24,23 @@ use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidShape};
 use crate::beam::{BeamConfig, TractorBeam};
 use crate::canister::{Canister, CanisterConfig, CanisterState};
-use crate::crystal::{Cargo, CrystalDeposit};
+use crate::crystal::CrystalDeposit;
 use crate::health::{Health, Shield};
+use crate::hold::{Hold, HoldConfig};
 use crate::input::{CanisterTransfer, ShipInput, Steering};
-use crate::item::{Inventory, ItemConfig, ItemKind, ItemUse};
+use crate::item::{ItemKind, ItemUse};
 use crate::light::{LightConfig, Sight};
 use crate::match_loop::MatchSettings;
 use crate::mine::{Mine, MineConfig};
 use crate::noise::Noises;
-use crate::pickup::{Hold, Pickup};
+use crate::pickup::Pickup;
 use crate::rng::SimRng;
 use crate::salvage::Derelict;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
 use crate::ship_stats::ModuleConfig;
 use crate::transport::{Transport, TransportConfig, TransportState};
-use crate::weapon::{WeaponConfigs, WeaponKind, Weapons};
+use crate::weapon::{HitSurface, WeaponConfigs, WeaponKind, Weapons};
 use crate::{SimSet, SimTick, TICK_HZ, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -286,22 +287,14 @@ pub(crate) fn choose_goals(
     noises: Res<Noises>,
     arena: Res<ArenaConfig>,
     mut rng: ResMut<SimRng>,
-    item_config: Res<ItemConfig>,
+    hold_config: Res<HoldConfig>,
     (canister_config, transport_config, weapon_configs): (
         Res<CanisterConfig>,
         Res<TransportConfig>,
         WeaponConfigs,
     ),
     mut pilots: Query<
-        (
-            Entity,
-            &mut AiPilot,
-            &Position,
-            &Cargo,
-            &Inventory,
-            &Weapons,
-            &Sight,
-        ),
+        (Entity, &mut AiPilot, &Position, &Hold, &Weapons, &Sight),
         Without<ShipInactive>,
     >,
     ships: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
@@ -312,7 +305,7 @@ pub(crate) fn choose_goals(
     seekers: Query<&Seeker>,
     derelicts: Query<(Entity, &Derelict, &Position)>,
 ) {
-    for (ship, mut pilot, position, cargo, inventory, weapons, sight) in &mut pilots {
+    for (ship, mut pilot, position, hold, weapons, sight) in &mut pilots {
         if tick.0 < pilot.next_think_tick {
             continue;
         }
@@ -373,7 +366,8 @@ pub(crate) fn choose_goals(
             | AiGoal::Mine { .. }
             | AiGoal::Wander { .. } => heard,
         };
-        let fill = cargo.units as f32 / cargo.capacity.max(1) as f32;
+        let fill = hold.fill(&hold_config);
+        let has_room_for_crystals = hold.room_for_crystals(&hold_config) > 0;
         // One transport per ship: meet ours if it is coming (or still takes cargo as it
         // leaves), otherwise call one. After a blocked lane, get on with something else until
         // the beacon can be used again.
@@ -404,7 +398,7 @@ pub(crate) fn choose_goals(
                 .map(|(e, _, p)| (e, p.0)),
         )
         .filter(|(_, distance)| {
-            evacuation.is_none() && cargo.units > 0 && *distance <= config.collect_range
+            evacuation.is_none() && hold.crystals() > 0 && *distance <= config.collect_range
         });
         // Canisters near our transport, ours or anyone's, are as good as banked once towed there.
         let bank = transports
@@ -429,9 +423,12 @@ pub(crate) fn choose_goals(
                 })
             });
         // A rival's transport with a load, which we can shoot down before it leaves the arena:
-        // get there, then break its shield and hull at our weapon's sustained rate.
-        let damage_rate = weapon_configs.sustained_damage_rate(weapons.active().kind())
-            * config.raid_hit_fraction;
+        // get there, then break its shield and hull at our best weapon's sustained rate.
+        let weapon = combat_weapon(weapons, hold, &weapon_configs);
+        let damage_rate = |surface| {
+            (weapon_configs.sustained_damage_rate(weapon, surface) * config.raid_hit_fraction)
+                .max(1e-3)
+        };
         let raid = nearest(
             &mut transports
                 .iter()
@@ -447,27 +444,19 @@ pub(crate) fn choose_goals(
                     let approach = (transport_position.0.distance(here) - config.raid_standoff)
                         .max(0.0)
                         / config.cruise_speed;
-                    let shooting = (shield.charge.max(0.0) + health.current) / damage_rate;
+                    let shooting = shield.charge.max(0.0) / damage_rate(HitSurface::Shield)
+                        + health.current / damage_rate(HitSurface::Hull);
                     transport.caller != ship
                         && transport.load() > 0
                         && approach + shooting <= time_left
                 })
                 .map(|(transport, _, transport_position, ..)| (transport, transport_position.0)),
         )
-        .filter(|(_, distance)| *distance <= config.raid_range && cargo.free() > 0);
+        .filter(|(_, distance)| *distance <= config.raid_range && has_room_for_crystals);
         let pickup = nearest(
             &mut pickups
                 .iter()
-                .filter(|(.., pickup)| {
-                    pickup.fits(
-                        Hold {
-                            cargo,
-                            inventory,
-                            weapons,
-                        },
-                        &item_config,
-                    )
-                })
+                .filter(|(.., pickup)| pickup.fits(hold, &hold_config))
                 .map(|(e, p, _)| (e, p.0)),
         )
         .filter(|(_, distance)| *distance <= config.collect_range);
@@ -477,7 +466,7 @@ pub(crate) fn choose_goals(
                 .filter(|(.., deposit)| deposit.slots.iter().any(|slot| slot.amount >= 1.0))
                 .map(|(e, p, _)| (e, p.0)),
         )
-        .filter(|(_, distance)| *distance <= config.mine_range && cargo.free() > 0);
+        .filter(|(_, distance)| *distance <= config.mine_range && has_room_for_crystals);
         let has_sealed_spots = |body| {
             derelicts
                 .get(body)
@@ -542,7 +531,7 @@ pub(crate) fn choose_goals(
             search
         } else if let Some(evacuation) = evacuation.filter(|_| {
             // Once at it, keep loading until the hold is empty, though it drops below the fill.
-            let evacuating = matches!(pilot.goal, AiGoal::Evacuate { .. }) && cargo.units > 0;
+            let evacuating = matches!(pilot.goal, AiGoal::Evacuate { .. }) && hold.crystals() > 0;
             fill >= config.evacuate_fill || evacuating
         }) {
             evacuation
@@ -574,6 +563,21 @@ pub(crate) fn choose_goals(
     }
 }
 
+/// The weapon a pilot fights with: of the fitted one and its spares, the one that wears a
+/// shield down fastest (the fitted one on a tie).
+fn combat_weapon(weapons: &Weapons, hold: &Hold, configs: &WeaponConfigs) -> WeaponKind {
+    let rate = |kind| configs.sustained_damage_rate(kind, HitSurface::Shield);
+    hold.weapons()
+        .iter()
+        .fold(weapons.fitted(), |best, &spare| {
+            if rate(spare) > rate(best) {
+                spare
+            } else {
+                best
+            }
+        })
+}
+
 fn fly_to_goals(
     tick: Res<SimTick>,
     config: Res<AiConfig>,
@@ -593,6 +597,7 @@ fn fly_to_goals(
             &LinearVelocity,
             &Sight,
             &Weapons,
+            &Hold,
             &TractorBeam,
         ),
         Without<ShipInactive>,
@@ -604,20 +609,44 @@ fn fly_to_goals(
     mines: Query<&Position, With<Mine>>,
     rocks: Query<(), With<Asteroid>>,
 ) {
-    for (ship, pilot, mut input, position, turret, velocity, sight, weapons, beam) in &mut pilots {
+    for (ship, pilot, mut input, position, turret, velocity, sight, weapons, hold, beam) in
+        &mut pilots
+    {
         let here = position.0;
         let barrel = turret.direction();
         let weapon = weapons.active().kind();
-        // The slow shell is led by its own speed.
-        let muzzle_speed = weapon_configs.muzzle_speed(weapon);
+        // Each shot is led by its own flight time (the slow shell most, the beam not at all).
+        let flight_time = |distance| weapon_configs.flight_time(weapon, distance);
+        let range = weapon_configs.range(weapon);
         // Where a shot may land, at the least, so its blast spares us.
         let min_fire_distance = match weapon {
             WeaponKind::GrenadeLauncher => {
                 weapon_configs.grenade_launcher.blast.radius + config.blast_margin
             }
-            WeaponKind::Cannon | WeaponKind::ChargeCannon => 0.0,
+            WeaponKind::MiningLaser | WeaponKind::Cannon | WeaponKind::ChargeCannon => 0.0,
         };
+        let in_range = |distance: f32| distance > min_fire_distance && distance < range;
         let mut next = ShipInput::default();
+        // Fight with the best weapon aboard, mine with the laser: press the swap button
+        // every other tick until the one wanted is fitted.
+        let wanted_weapon = match pilot.goal {
+            AiGoal::ShootSeeker { .. } | AiGoal::Engage { .. } | AiGoal::Raid { .. } => {
+                Some(combat_weapon(weapons, hold, &weapon_configs))
+            }
+            AiGoal::Mine { .. } => Some(WeaponKind::MiningLaser)
+                .filter(|laser| hold.weapons().contains(laser) || weapons.fitted() == *laser),
+            AiGoal::Idle
+            | AiGoal::Search { .. }
+            | AiGoal::CallTransport
+            | AiGoal::Evacuate { .. }
+            | AiGoal::Stash { .. }
+            | AiGoal::Bank { .. }
+            | AiGoal::Collect { .. }
+            | AiGoal::Salvage { .. }
+            | AiGoal::Wander { .. } => None,
+        };
+        next.swap_weapon = wanted_weapon.is_some_and(|wanted| wanted != weapons.fitted())
+            && tick.0.is_multiple_of(2);
         // World-space thrust: AI pilots fly twin-stick (`Steering::Absolute`).
         let mut thrust = Vec2::ZERO;
 
@@ -629,9 +658,9 @@ fn fly_to_goals(
                     let offset = target.0 - here;
                     let relative_velocity =
                         target_velocity.map_or(Vec2::ZERO, |v| v.0) - velocity.0;
-                    next.aim = offset + relative_velocity * (offset.length() / muzzle_speed);
+                    next.aim = offset + relative_velocity * flight_time(offset.length());
                     next.fire = barrel.angle_to(next.aim).abs() < config.fire_tolerance
-                        && next.aim.length() > min_fire_distance;
+                        && in_range(next.aim.length());
                     // Backing away buys time to shoot it before it gets close.
                     let away = here - offset.normalize_or(Vec2::X) * config.engage_range;
                     thrust = seek(here, velocity.0, away, config.cruise_speed, 0.0);
@@ -798,10 +827,10 @@ fn fly_to_goals(
                     let offset = target.0 - here;
                     let target_velocity = target_velocity.map_or(Vec2::ZERO, |v| v.0);
                     let relative_velocity = target_velocity - velocity.0;
-                    let intercept = offset + relative_velocity * (offset.length() / muzzle_speed);
+                    let intercept = offset + relative_velocity * flight_time(offset.length());
                     next.aim = Rot2::radians(pilot.aim_error) * intercept;
                     let on_target = barrel.angle_to(next.aim).abs() < config.fire_tolerance
-                        && intercept.length() > min_fire_distance
+                        && in_range(intercept.length())
                         && intercept.length() < config.raid_standoff * 2.0;
                     next.fire =
                         weapon_configs.sustained_trigger(weapons.active(), on_target, tick.0);
@@ -826,7 +855,7 @@ fn fly_to_goals(
                         next.aim = to_crystal;
                         next.fire = barrel.angle_to(to_crystal).abs() < config.fire_tolerance
                             && to_crystal.length() < config.mining_standoff * 2.0
-                            && to_crystal.length() > min_fire_distance;
+                            && in_range(to_crystal.length());
                     }
                 }
             }
@@ -838,8 +867,7 @@ fn fly_to_goals(
                     let offset = target.0 - here;
                     let relative_velocity =
                         target_velocity.map_or(Vec2::ZERO, |v| v.0) - velocity.0;
-                    let time = offset.length() / muzzle_speed;
-                    let intercept = offset + relative_velocity * time;
+                    let intercept = offset + relative_velocity * flight_time(offset.length());
                     next.aim = Rot2::radians(pilot.aim_error) * intercept;
                     let burst_cycle = (config.burst_ticks + config.burst_pause_ticks).max(1) as u64;
                     let in_burst = tick
@@ -848,9 +876,9 @@ fn fly_to_goals(
                         .is_some_and(|since| since % burst_cycle < config.burst_ticks as u64);
                     next.fire = in_burst
                         && barrel.angle_to(next.aim).abs() < config.fire_tolerance
-                        && intercept.length() > min_fire_distance;
-                    // Keep a medium distance: close in if far, back off if close.
-                    let preferred = config.engage_range * 0.6;
+                        && in_range(intercept.length());
+                    // Keep a medium distance, within reach: close in if far, back off if close.
+                    let preferred = (config.engage_range * 0.6).min(range * 0.75);
                     let station = target.0 - offset.normalize_or(Vec2::X) * preferred;
                     thrust = seek(here, velocity.0, station, config.cruise_speed, 6.0);
                 }
@@ -928,11 +956,11 @@ fn beam_onto(
 fn use_items(
     config: Res<AiConfig>,
     mut pilots: Query<
-        (&mut ShipInput, &ItemUse, &Inventory, &Shield, &Health),
+        (&mut ShipInput, &ItemUse, &Hold, &Shield, &Health),
         (With<AiPilot>, Without<ShipInactive>),
     >,
 ) {
-    for (mut input, item_use, inventory, shield, health) in &mut pilots {
+    for (mut input, item_use, hold, shield, health) in &mut pilots {
         let wanted = match item_use {
             ItemUse::Using { .. } => None,
             ItemUse::Idle => [
@@ -940,7 +968,7 @@ fn use_items(
                 (ItemKind::RepairKit, health.fraction() < config.repair_below),
             ]
             .into_iter()
-            .find(|&(kind, needed)| needed && inventory.count(kind) > 0)
+            .find(|&(kind, needed)| needed && hold.count(kind) > 0)
             .map(|(kind, _)| kind),
         };
         if input.use_item != wanted {

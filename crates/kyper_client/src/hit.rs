@@ -22,7 +22,7 @@ use crate::render::LocalSight;
 use crate::shield::{ShieldOutline, onto_shield};
 
 /// Over the ships, like the explosions.
-const HIT_Z: f32 = 0.6;
+pub(crate) const HIT_Z: f32 = 0.6;
 
 /// Name of the effect property holding the way the sparks and dust are thrown (a unit
 /// vector in the plane): straight back against the shot.
@@ -269,11 +269,34 @@ pub(crate) fn spawn_shield_sparks(
     strength: f32,
     seed: u32,
 ) -> Entity {
+    spawn_sparks(
+        commands,
+        assets,
+        HitSurface::Shield,
+        at,
+        outward,
+        strength,
+        seed,
+    )
+}
+
+/// A burst of sparks off a `surface`, on its own (no dust or flash): for what wears at a
+/// surface without a shot, like a mining laser's beam. Without render layers, like
+/// [`spawn_shield_sparks`].
+pub(crate) fn spawn_sparks(
+    commands: &mut Commands,
+    assets: &HitAssets,
+    surface: HitSurface,
+    at: Vec3,
+    outward: Vec2,
+    strength: f32,
+    seed: u32,
+) -> Entity {
     commands
         .spawn((
-            Name::new("Shield sparks"),
+            Name::new("Sparks"),
             ParticleEffect {
-                handle: assets.shield_sparks.clone(),
+                handle: assets.sparks(surface).clone(),
                 prng_seed: Some(seed),
             },
             EffectProperties::default().with_properties([

@@ -201,6 +201,30 @@ def _turret_mount(power_unit=True):
     return pieces
 
 
+# The mining laser's lens ends here (mm forward of the mount).
+LASER_END = 1600
+
+
+def mining_laser_turret():
+    """A slim emitter tube in team paint, cooled by a stack of dark fins near the housing,
+    with a wide focusing head and a lens at its tip."""
+    pieces = _turret_mount()
+    axis_z = 160
+    pieces.append(paint(rod((0, 200, axis_z), (0, LASER_END - 230, axis_z), 62), style.TEAM, "emitter"))
+    # Cooling fins: thin discs, wider than the tube, so they read as a ribbed block from above.
+    for i in range(5):
+        y = 380 + i * 75
+        pieces.append(paint(rod((0, y, axis_z), (0, y + 28, axis_z), 115), style.DARK, "cooling_fin"))
+    # Collar and focusing head, then the lens.
+    pieces.append(paint(rod((0, 980, axis_z), (0, 1030, axis_z), 85), style.DARK, "collar"))
+    head = rod((0, LASER_END - 240, axis_z), (0, LASER_END - 40, axis_z), 95)
+    pieces.append(paint(head, style.DARK, "focusing_head"))
+    pieces.append(paint(rod((0, LASER_END - 40, axis_z), (0, LASER_END, axis_z), 60), style.LENS, "laser_lens"))
+    # Power feed from the housing along the underside.
+    pieces.append(paint(Pos(0, 300, 95) * rounded_box(160, 200, 70, 20), style.PANEL, "emitter_cradle"))
+    return Compound(children=pieces, label="mining_laser_turret")
+
+
 def cannon_turret():
     """Turns on the ship's centre; its origin is the mount, the barrel along +Y."""
     pieces = _turret_mount()

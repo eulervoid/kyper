@@ -23,9 +23,14 @@ use lightyear::prelude::ConfirmedHistory;
 
 use crate::explosion::{ExpiresAfter, FadingFlash, xorshift};
 use crate::hit::{HitAssets, spawn_shield_sparks};
+use crate::laser::LaserTargets;
 use crate::lighting::{GlowMaterial, LightFieldTextures, LightPool};
 
 const SHIMMER_SECS: f32 = 0.25;
+/// A drop in charge smaller than this, on a shield a mining laser burns, is the laser's
+/// wear: a few ticks' worth, as an update from the server can bring several at once. A hit
+/// by anything else is bigger.
+const LASER_WEAR_PER_UPDATE: f32 = 2.0;
 const SHIMMER_COLOR: LinearRgba = LinearRgba::rgb(0.25, 0.65, 1.0);
 /// Thickness (m) of the band a shimmer or burst lights up all around.
 const RING_WIDTH: f32 = 0.22;
@@ -468,6 +473,7 @@ fn detect_shield_impacts(
         ),
         Or<(Changed<Shield>, Changed<ConfirmedHistory<Shield>>)>,
     >,
+    lasers: Res<LaserTargets>,
     mut impacts: MessageWriter<ShieldImpact>,
     mut commands: Commands,
 ) {
@@ -483,12 +489,16 @@ fn detect_shield_impacts(
             commands.entity(entity).insert(ShownCharge(shield.charge));
             continue;
         };
+        // A mining laser's steady wear isn't a hit (`crate::laser` shows it), unless it
+        // breaks the shield.
+        let worn_by_laser =
+            lasers.contains(entity) && shown.0 - shield.charge < LASER_WEAR_PER_UPDATE;
         if shield.charge < shown.0 {
-            impacts.write(if shield.is_broken() {
-                ShieldImpact::Break { entity }
-            } else {
-                ShieldImpact::Hit { entity }
-            });
+            if shield.is_broken() {
+                impacts.write(ShieldImpact::Break { entity });
+            } else if !worn_by_laser {
+                impacts.write(ShieldImpact::Hit { entity });
+            }
         }
         shown.0 = shield.charge;
     }

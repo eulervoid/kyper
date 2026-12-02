@@ -40,6 +40,8 @@ pub struct ShipInput {
     pub use_item: Option<ItemKind>,
     /// Press to ping the radar.
     pub ping: bool,
+    /// Press to swap the fitted weapon for the next one in the hold.
+    pub swap_weapon: bool,
 }
 
 /// How the pilot steers the hull (`docs/PLAN.md` §11.6).
@@ -161,6 +163,7 @@ const DEPLOY: u8 = 1 << 3;
 const LIGHTS: u8 = 1 << 4;
 const BEACON: u8 = 1 << 5;
 const PING: u8 = 1 << 6;
+const SWAP_WEAPON: u8 = 1 << 7;
 
 impl WireShipInput {
     /// Rounds an input that is already in range (sanitized but for the rounding).
@@ -189,7 +192,8 @@ impl WireShipInput {
                 | button(input.deploy, DEPLOY)
                 | button(input.lights, LIGHTS)
                 | button(input.beacon, BEACON)
-                | button(input.ping, PING),
+                | button(input.ping, PING)
+                | button(input.swap_weapon, SWAP_WEAPON),
             canister: input.canister,
             use_item: input.use_item,
         }
@@ -253,6 +257,7 @@ impl From<WireShipInput> for ShipInput {
             lights: held(LIGHTS),
             beacon: held(BEACON),
             ping: held(PING),
+            swap_weapon: held(SWAP_WEAPON),
             canister: wire.canister,
             use_item: wire.use_item,
         }
@@ -311,6 +316,7 @@ mod tests {
                 lights: i % 13 == 0,
                 beacon: i % 17 == 0,
                 ping: i % 19 == 0,
+                swap_weapon: i % 23 == 0,
                 canister: CanisterTransfer::None,
                 use_item: None,
             }

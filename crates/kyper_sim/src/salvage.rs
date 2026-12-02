@@ -24,15 +24,16 @@ use serde::{Deserialize, Serialize};
 use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::TractorBeam;
-use crate::crystal::{Cargo, CrystalConfig, Spill, spawn_crystal_pickups};
+use crate::crystal::{CrystalConfig, Spill, spawn_crystal_pickups};
 use crate::fitting::Fitting;
 use crate::fitting::Module;
 use crate::geometry::polygon_area;
-use crate::item::{Inventory, ItemConfig, ItemKind};
+use crate::hold::{Hold, HoldConfig, Thing};
+use crate::item::ItemKind;
 use crate::light::{Exposure, LightConfig, Occluder};
 use crate::match_loop::MatchState;
 use crate::mine::{Mine, hazard_spots};
-use crate::pickup::{Pickup, PickupConfig, Thing, spawn_thing_pickup};
+use crate::pickup::{Pickup, PickupConfig, spawn_thing_pickup};
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipInactive};
@@ -70,14 +71,16 @@ impl Default for SalvageConfig {
             wreck_ticks: 192,
             satellite_ticks: 128,
             ship_ticks: 128,
-            // One hatch in five holds a charge cannon, one in ten a grenade launcher.
+            // Two hatches in five hold a weapon: one in five a cannon, the combat weapon
+            // ships don't start with.
             wreck_loot: LootTable {
-                shield_charge: 0.28,
-                repair_kit: 0.17,
-                crystals: 0.21,
-                charge_cannon: 0.20,
-                grenade_launcher: 0.10,
-                nothing: 0.04,
+                shield_charge: 0.24,
+                repair_kit: 0.14,
+                crystals: 0.18,
+                cannon: 0.20,
+                charge_cannon: 0.14,
+                grenade_launcher: 0.07,
+                nothing: 0.03,
                 min_crystals: 3,
                 max_crystals: 8,
             },
@@ -85,6 +88,7 @@ impl Default for SalvageConfig {
                 shield_charge: 0.5,
                 repair_kit: 0.5,
                 crystals: 0.0,
+                cannon: 0.0,
                 charge_cannon: 0.0,
                 grenade_launcher: 0.0,
                 nothing: 0.0,
@@ -111,6 +115,7 @@ pub struct LootTable {
     pub shield_charge: f32,
     pub repair_kit: f32,
     pub crystals: f32,
+    pub cannon: f32,
     pub charge_cannon: f32,
     pub grenade_launcher: f32,
     pub nothing: f32,
@@ -127,6 +132,7 @@ impl LootTable {
             (self.shield_charge, Loot::Item(ItemKind::ShieldCharge)),
             (self.repair_kit, Loot::Item(ItemKind::RepairKit)),
             (self.crystals, Loot::Crystals { units }),
+            (self.cannon, Loot::Weapon(WeaponKind::Cannon)),
             (self.charge_cannon, Loot::Weapon(WeaponKind::ChargeCannon)),
             (
                 self.grenade_launcher,
@@ -481,16 +487,15 @@ fn abandon_ship(
     trigger: On<AbandonShip>,
     config: Res<SalvageConfig>,
     modules: Res<ModuleConfig>,
-    mut ships: Query<
+    ships: Query<
         (
             &Fitting,
             &Position,
             &Rotation,
             &LinearVelocity,
             &AngularVelocity,
-            &Cargo,
-            &Inventory,
-            &mut Weapons,
+            &Hold,
+            &Weapons,
             Has<ShipInactive>,
         ),
         With<Ship>,
@@ -498,8 +503,8 @@ fn abandon_ship(
     mut commands: Commands,
 ) {
     let ship = trigger.entity;
-    let Ok((fitting, position, rotation, velocity, spin, cargo, inventory, mut weapons, inactive)) =
-        ships.get_mut(ship)
+    let Ok((fitting, position, rotation, velocity, spin, hold, weapons, inactive)) =
+        ships.get(ship)
     else {
         return;
     };
@@ -507,12 +512,17 @@ fn abandon_ship(
     if inactive {
         return;
     }
-    let crystals = (cargo.units > 0).then_some(Loot::Crystals { units: cargo.units });
-    let items = [ItemKind::ShieldCharge, ItemKind::RepairKit]
-        .into_iter()
-        .flat_map(|kind| std::iter::repeat_n(Loot::Item(kind), inventory.count(kind) as usize));
-    let found = weapons.take_found().into_iter().map(Loot::Weapon);
-    let loot: Vec<Loot> = crystals.into_iter().chain(items).chain(found).collect();
+    // Its hold and its fitted weapon stay aboard, for whoever salvages it.
+    let crystals = (hold.crystals() > 0).then_some(Loot::Crystals {
+        units: hold.crystals(),
+    });
+    let mut gear = hold.gear();
+    gear.weapons.insert(0, weapons.fitted());
+    let things = gear.things().map(|thing| match thing {
+        Thing::Item(kind) => Loot::Item(kind),
+        Thing::Weapon(kind) => Loot::Weapon(kind),
+    });
+    let loot: Vec<Loot> = crystals.into_iter().chain(things).collect();
     let kind = DerelictKind::Ship(fitting.clone());
     let mut hatches = kind.hatches(&modules);
     hatches.truncate(loot.len());
@@ -683,7 +693,7 @@ pub(crate) fn collect_salvaged_loot(
     mut rng: ResMut<SimRng>,
     pickup_config: Res<PickupConfig>,
     crystal_config: Res<CrystalConfig>,
-    item_config: Res<ItemConfig>,
+    hold_config: Res<HoldConfig>,
     mut salvaged: MessageReader<Salvaged>,
     derelicts: Query<(
         &Derelict,
@@ -693,7 +703,7 @@ pub(crate) fn collect_salvaged_loot(
         &LinearVelocity,
         &AngularVelocity,
     )>,
-    mut ships: Query<(&Position, &mut Cargo, &mut Inventory, &mut Weapons), With<Ship>>,
+    mut ships: Query<(&Position, &mut Hold), With<Ship>>,
 ) {
     for event in salvaged.read() {
         let Ok((derelict, loot, position, rotation, velocity, spin)) = derelicts.get(event.body)
@@ -703,11 +713,10 @@ pub(crate) fn collect_salvaged_loot(
         let Some(mut contents) = loot.0.get(event.spot).and_then(|loot| loot.pickup()) else {
             continue;
         };
-        let Ok((ship_position, mut cargo, mut inventory, mut weapons)) = ships.get_mut(event.ship)
-        else {
+        let Ok((ship_position, mut hold)) = ships.get_mut(event.ship) else {
             continue;
         };
-        if contents.stow(&mut cargo, &mut inventory, &mut weapons, &item_config) {
+        if contents.stow(&mut hold, &hold_config) {
             continue;
         }
         let (origin, velocity) =

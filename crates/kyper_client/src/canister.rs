@@ -88,10 +88,11 @@ fn spawn_prompts(
 /// "filling" or "emptying" while crystals move, or where to take it.
 fn update_prompt(
     config: Res<CanisterConfig>,
+    hold_config: Res<HoldConfig>,
     labels: ButtonLabels,
     views: Query<&PlayerView>,
     controllers: Query<(&InputDevice, &ControlledShip)>,
-    ships: Query<(Entity, &ShipInput, &TractorBeam, &Cargo), Without<ShipInactive>>,
+    ships: Query<(Entity, &ShipInput, &TractorBeam, &Hold), Without<ShipInactive>>,
     canisters: Query<&Canister>,
     mut prompts: Query<(&mut Text, &ComputedUiTargetCamera), With<CanisterPrompt>>,
 ) {
@@ -102,14 +103,14 @@ fn update_prompt(
             .and_then(|ship| Some((ship, canisters.get(ship.2.target()?).ok()?)))
         {
             None => String::new(),
-            Some(((entity, input, beam, cargo), canister)) => {
+            Some(((entity, input, beam, hold), canister)) => {
                 let level = format!(
                     "CANISTER {:02.0}/{:02.0}",
                     canister.units.floor(),
                     config.capacity
                 );
-                let can_fill = cargo.units > 0 && canister.has_room(&config);
-                let can_empty = canister.units >= 1.0 && cargo.free() > 0;
+                let can_fill = hold.crystals() > 0 && canister.has_room(&config);
+                let can_empty = canister.units >= 1.0 && hold.room_for_crystals(&hold_config) > 0;
                 let device = controllers
                     .iter()
                     .find(|(_, controlled)| controlled.0 == entity)

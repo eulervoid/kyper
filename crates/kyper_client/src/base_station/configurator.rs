@@ -755,7 +755,10 @@ fn stats_listing(spine: &Spine, modules: &ModuleConfig, ship_config: &ShipConfig
                 stats.forward.force, stats.reverse.force, stats.strafe.force
             ),
         ),
-        ("HOLD", stats.hold_capacity.to_string()),
+        (
+            "HOLD",
+            format!("{:.2} KG", stats.hold_capacity_grams as f32 / 1000.0),
+        ),
         (
             "POWER",
             format!("{} / {}", spine.power_draw(), spine.core.power_budget()),

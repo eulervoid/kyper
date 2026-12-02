@@ -33,6 +33,7 @@ pub fn plugin(app: &mut App) {
 pub enum Model {
     /// The ship's turrets, one per weapon. Each turns on the ship's centre, mounted
     /// `SHIP_TURRET_SEAT` above the plane.
+    MiningLaserTurret,
     CannonTurret,
     ChargeCannonTurret,
     GrenadeLauncherTurret,
@@ -51,7 +52,8 @@ pub const SHIP_TURRET_SEAT: f32 = 0.24;
 pub const SENTRY_HEAD_SEAT: f32 = 0.17;
 
 impl Model {
-    const ALL: [Model; 9] = [
+    const ALL: [Model; 10] = [
+        Model::MiningLaserTurret,
         Model::CannonTurret,
         Model::ChargeCannonTurret,
         Model::GrenadeLauncherTurret,
@@ -65,6 +67,7 @@ impl Model {
 
     fn file_name(self) -> &'static str {
         match self {
+            Model::MiningLaserTurret => "mining_laser_turret.glb",
             Model::CannonTurret => "cannon_turret.glb",
             Model::ChargeCannonTurret => "charge_cannon_turret.glb",
             Model::GrenadeLauncherTurret => "grenade_launcher_turret.glb",
@@ -82,7 +85,8 @@ impl Model {
     fn star_shadow(self) -> StarShadow {
         match self {
             Model::Wreck | Model::Satellite => StarShadow::SurfaceHeight,
-            Model::CannonTurret
+            Model::MiningLaserTurret
+            | Model::CannonTurret
             | Model::ChargeCannonTurret
             | Model::GrenadeLauncherTurret
             | Model::SentryBase
@@ -108,11 +112,17 @@ impl Model {
                 CanisterSignal::Loose.blink()
             }
             (
-                Model::CannonTurret | Model::ChargeCannonTurret | Model::GrenadeLauncherTurret,
+                Model::MiningLaserTurret
+                | Model::CannonTurret
+                | Model::ChargeCannonTurret
+                | Model::GrenadeLauncherTurret,
                 Lamp::NavRed,
             ) => flash(1.0, 0.12, 0.0, 5.0),
             (
-                Model::CannonTurret | Model::ChargeCannonTurret | Model::GrenadeLauncherTurret,
+                Model::MiningLaserTurret
+                | Model::CannonTurret
+                | Model::ChargeCannonTurret
+                | Model::GrenadeLauncherTurret,
                 Lamp::NavGreen,
             ) => flash(1.0, 0.12, 0.5, 5.0),
             (Model::SentryBase | Model::SentryHead, Lamp::NavRed | Lamp::NavGreen) => {
@@ -183,6 +193,7 @@ impl CanisterSignal {
 impl From<WeaponKind> for Model {
     fn from(kind: WeaponKind) -> Self {
         match kind {
+            WeaponKind::MiningLaser => Model::MiningLaserTurret,
             WeaponKind::Cannon => Model::CannonTurret,
             WeaponKind::ChargeCannon => Model::ChargeCannonTurret,
             WeaponKind::GrenadeLauncher => Model::GrenadeLauncherTurret,
@@ -609,17 +620,18 @@ fn blink_lamps(time: Res<Time>, models: Res<Models>, mut materials: ResMut<Asset
 /// hold or a canister, or how full its transport's container is.
 fn fill_strips(
     mut fills: Query<(&CargoFill, &ChildOf, &mut Transform, &mut Visibility)>,
-    ships: Query<&Cargo>,
+    ships: Query<&Hold>,
     transports: Query<&Transport>,
     canisters: Query<&Canister>,
+    hold_config: Res<HoldConfig>,
     transport_config: Res<TransportConfig>,
     canister_config: Res<CanisterConfig>,
 ) {
     for (fill, parent, mut transform, mut visibility) in &mut fills {
         // Of the whole the pods share, in order.
         let pod_share = |filled: f32| filled * fill.pods as f32 - fill.index as f32;
-        let share = if let Ok(cargo) = ships.get(parent.parent()) {
-            pod_share(cargo.units as f32 / cargo.capacity.max(1) as f32)
+        let share = if let Ok(hold) = ships.get(parent.parent()) {
+            pod_share(hold.fill(&hold_config))
         } else if let Ok(transport) = transports.get(parent.parent()) {
             let units = transport
                 .containers
@@ -964,15 +976,20 @@ mod tests {
         assert_inside(Model::Canister, -half_size, half_size);
         // Every turret turns on the same mount, and its barrel ends just short of where its
         // shots spawn.
-        let configs = (
-            CannonConfig::default(),
-            ChargeCannonConfig::default(),
-            GrenadeLauncherConfig::default(),
-        );
         for (kind, muzzle_offset) in [
-            (WeaponKind::Cannon, configs.0.muzzle_offset),
-            (WeaponKind::ChargeCannon, configs.1.muzzle_offset),
-            (WeaponKind::GrenadeLauncher, configs.2.muzzle_offset),
+            (
+                WeaponKind::MiningLaser,
+                MiningLaserConfig::default().muzzle_offset,
+            ),
+            (WeaponKind::Cannon, CannonConfig::default().muzzle_offset),
+            (
+                WeaponKind::ChargeCannon,
+                ChargeCannonConfig::default().muzzle_offset,
+            ),
+            (
+                WeaponKind::GrenadeLauncher,
+                GrenadeLauncherConfig::default().muzzle_offset,
+            ),
         ] {
             let (min, max) = bounds(&load(kind.into()));
             assert!(
@@ -1015,6 +1032,7 @@ mod tests {
             "the searchlight"
         );
         for model in [
+            Model::MiningLaserTurret,
             Model::CannonTurret,
             Model::ChargeCannonTurret,
             Model::GrenadeLauncherTurret,
@@ -1024,7 +1042,10 @@ mod tests {
         for model in Model::ALL {
             let painted = matches!(
                 model,
-                Model::CannonTurret | Model::ChargeCannonTurret | Model::GrenadeLauncherTurret
+                Model::MiningLaserTurret
+                    | Model::CannonTurret
+                    | Model::ChargeCannonTurret
+                    | Model::GrenadeLauncherTurret
             );
             assert_eq!(load(model).team_paint.is_some(), painted, "{model:?}");
         }

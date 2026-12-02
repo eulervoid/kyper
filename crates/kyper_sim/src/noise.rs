@@ -1,6 +1,6 @@
 //! Noise (PLAN §7.5): loud actions leave a short-lived [`Noise`] where they happen, which
 //! AI ships and hunting hazards hear and investigate. Shots, thrust above the exposure
-//! threshold, working tractor beams, explosions and breaking shields make noise, as far as
+//! threshold, working tractor beams and mining lasers, explosions and breaking shields make noise, as far as
 //! players hear the same sounds ([`NoiseKind::hearing_range`]).
 //!
 //! Hearing ignores rocks, like the players' ears, but a listener only reacts to a noise
@@ -14,10 +14,11 @@ use bevy::prelude::*;
 use crate::beam::TractorBeam;
 use crate::explosion::Explosion;
 use crate::health::ShieldBroken;
+use crate::input::ShipInput;
 use crate::light::{LightConfig, Sight};
 use crate::match_loop::MatchState;
 use crate::ship::{Propulsion, Ship, ShipInactive};
-use crate::weapon::Projectile;
+use crate::weapon::{Projectile, Weapons};
 use crate::{SimRole, SimSet, SimTick, TICK_HZ, is_authoritative};
 
 /// How long (ticks) a noise stays around to be heard. Longer than an AI pilot takes to
@@ -30,6 +31,7 @@ pub enum NoiseKind {
     /// Thrust above [`LightConfig::exposure_thrust`].
     Engine,
     TractorBeam,
+    MiningLaser,
     Shot,
     ShieldBreak,
     Explosion,
@@ -41,6 +43,7 @@ impl NoiseKind {
         match self {
             NoiseKind::Engine => 40.0,
             NoiseKind::TractorBeam => 30.0,
+            NoiseKind::MiningLaser => 35.0,
             NoiseKind::Shot => 60.0,
             NoiseKind::ShieldBreak => 50.0,
             NoiseKind::Explosion => 120.0,
@@ -137,14 +140,20 @@ fn make_noises(
     light_config: Res<LightConfig>,
     mut noises: ResMut<Noises>,
     mut broken: MessageReader<ShieldBroken>,
-    ships: Query<(Entity, &Position, &Propulsion), (With<Ship>, Without<ShipInactive>)>,
+    ships: Query<
+        (Entity, &Position, &Propulsion, &ShipInput, &Weapons),
+        (With<Ship>, Without<ShipInactive>),
+    >,
     beams: Query<(Entity, &Position, &TractorBeam), Without<ShipInactive>>,
     positions: Query<&Position>,
 ) {
     noises.0.retain(|noise| tick.0 < noise.tick + NOISE_TICKS);
-    for (ship, position, propulsion) in &ships {
+    for (ship, position, propulsion, input, weapons) in &ships {
         if propulsion.linear.length() > light_config.exposure_thrust {
             noises.make(NoiseKind::Engine, ship, position.0, *tick);
+        }
+        if weapons.fires_mining_laser(input) {
+            noises.make(NoiseKind::MiningLaser, ship, position.0, *tick);
         }
     }
     for (holder, position, beam) in &beams {

@@ -48,9 +48,6 @@ pub struct CrystalConfig {
     pub knock_speed: f32,
     /// Maximum units per pickup; larger amounts are split into several.
     pub units_per_pickup: u32,
-    /// Mass (kg) of one unit of crystal in a ship's hold: a full hold is a heavier,
-    /// slower ship.
-    pub unit_mass: f32,
 }
 
 impl Default for CrystalConfig {
@@ -67,8 +64,6 @@ impl Default for CrystalConfig {
             knock_radius: 1.2,
             knock_speed: 3.0,
             units_per_pickup: 5,
-            // A full hold (60 units) adds about 80% to an empty ship's 2.4 kg.
-            unit_mass: 0.032,
         }
     }
 }
@@ -223,25 +218,9 @@ pub(crate) fn whole_units(rng: &mut SimRng, amount: f32) -> u32 {
     amount.floor() as u32 + u32::from(rng.random_range(0.0..1.0f32) < amount.fract())
 }
 
-/// Crystals carried by a ship.
-#[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
-#[reflect(Component)]
-pub struct Cargo {
-    pub units: u32,
-    /// From the ship's modules (`ShipStats::hold_capacity`).
-    pub capacity: u32,
-}
-
-impl Cargo {
-    pub fn free(&self) -> u32 {
-        self.capacity.saturating_sub(self.units)
-    }
-}
-
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<CrystalConfig>()
         .register_type::<CrystalDeposit>()
-        .register_type::<Cargo>()
         .init_resource::<CrystalConfig>()
         .add_systems(
             FixedUpdate,

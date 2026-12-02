@@ -157,7 +157,9 @@ pub(crate) fn plugin(app: &mut App) {
                     .before(crate::ai::choose_goals),
                 lose_loadouts_of_destroyed_ships
                     .in_set(SimSet::Destruction)
-                    .after(crate::transport::shoot_down_transports),
+                    .after(crate::transport::shoot_down_transports)
+                    // A respawn rebuilds the ship from what its loadout became.
+                    .before(crate::ship::respawn_ships),
             )
                 .run_if(is_authoritative),
         );

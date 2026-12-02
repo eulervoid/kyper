@@ -1,15 +1,17 @@
-//! What a ship carries (`docs/PLAN.md` §6.3): crystals, items and spare weapons in one
-//! [`Hold`], whose capacity is a weight that comes from the ship's modules. Everything in
+//! What a ship carries (`docs/PLAN.md` §6.3): crystals, items, spare weapons and found
+//! modules in one [`Hold`], whose capacity is a weight that comes from the ship's modules. Everything in
 //! it weighs something ([`HoldConfig`]), and its load adds to the ship's mass, so a full
 //! hold is slow to get going and to turn.
 //!
 //! The fitted weapon is part of the ship, not the hold. Swapping it for a carried one
 //! ([`Hold::swap_weapon`]) puts it into the hold in the other's place; every weapon weighs
-//! the same, so a swap never overfills the hold.
+//! the same, so a swap never overfills the hold. Modules in the hold are gear, not fitted:
+//! the ship is built from its [`Fitting`](crate::fitting::Fitting) alone.
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::fitting::Module;
 use crate::item::ItemKind;
 use crate::loadout::Gear;
 use crate::weapon::WeaponKind;
@@ -32,6 +34,8 @@ pub struct HoldConfig {
     /// Any weapon, about ten crystals' worth. All weigh the same, so swapping the fitted
     /// weapon for a carried one never changes the load.
     pub weapon_grams: u32,
+    /// Any module carried as gear, about fifteen crystals' worth.
+    pub module_grams: u32,
 }
 
 impl Default for HoldConfig {
@@ -41,6 +45,7 @@ impl Default for HoldConfig {
             shield_charge_grams: 128,
             repair_kit_grams: 128,
             weapon_grams: 320,
+            module_grams: 480,
         }
     }
 }
@@ -51,6 +56,7 @@ impl HoldConfig {
             Thing::Item(ItemKind::ShieldCharge) => self.shield_charge_grams,
             Thing::Item(ItemKind::RepairKit) => self.repair_kit_grams,
             Thing::Weapon(_) => self.weapon_grams,
+            Thing::Module(_) => self.module_grams,
         }
     }
 
@@ -60,11 +66,12 @@ impl HoldConfig {
     }
 }
 
-/// One thing a hold carries, other than crystals: an item or a weapon.
+/// One thing a hold carries, other than crystals: an item, a weapon or a module.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Thing {
     Item(ItemKind),
     Weapon(WeaponKind),
+    Module(Module),
 }
 
 /// Everything a ship carries, within a capacity by weight.
@@ -78,6 +85,9 @@ pub struct Hold {
     repair_kits: u32,
     /// Spare weapons, in the order the swap button brings them up.
     weapons: Vec<WeaponKind>,
+    /// Found modules, carried out to the stash.
+    #[serde(default)]
+    modules: Vec<Module>,
 }
 
 impl Hold {
@@ -120,7 +130,12 @@ impl Hold {
         &self.weapons
     }
 
-    /// Items and weapons, one entry each, without the crystals.
+    /// The modules it carries, in the order it took them in.
+    pub fn modules(&self) -> &[Module] {
+        &self.modules
+    }
+
+    /// Items, weapons and modules, one entry each, without the crystals.
     pub fn gear(&self) -> Gear {
         Gear {
             items: ItemKind::ALL
@@ -128,7 +143,7 @@ impl Hold {
                 .flat_map(|kind| std::iter::repeat_n(kind, self.count(kind) as usize))
                 .collect(),
             weapons: self.weapons.clone(),
-            modules: Vec::new(),
+            modules: self.modules.clone(),
         }
     }
 
@@ -189,6 +204,7 @@ impl Hold {
         match thing {
             Thing::Item(kind) => *self.count_mut(kind) += 1,
             Thing::Weapon(kind) => self.weapons.push(kind),
+            Thing::Module(module) => self.modules.push(module),
         }
     }
 

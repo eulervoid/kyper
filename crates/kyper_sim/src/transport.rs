@@ -1477,8 +1477,8 @@ pub(crate) fn shoot_down_transports(
     }
 }
 
-/// Crystals contained in a canister or crystal pickup (0 for anything else: items and
-/// weapons don't bank).
+/// Crystals contained in a canister or crystal pickup (0 for anything else: items, weapons
+/// and modules don't bank).
 pub(crate) fn loot_units(
     entity: Entity,
     canisters: &Query<&Canister>,
@@ -1489,6 +1489,6 @@ pub(crate) fn loot_units(
     }
     match pickups.get(entity).cloned() {
         Ok(Pickup::Crystals { units }) => units,
-        Ok(Pickup::Item(_) | Pickup::Weapon(_)) | Err(_) => 0,
+        Ok(Pickup::Item(_) | Pickup::Weapon(_) | Pickup::Module(_)) | Err(_) => 0,
     }
 }

@@ -165,9 +165,6 @@ impl Stash {
                 rest.take_thing(thing)?;
             }
         }
-        for &module in &gear.modules {
-            take_one(&mut rest.modules, module)?;
-        }
         *self = rest;
         Ok(())
     }
@@ -176,6 +173,7 @@ impl Stash {
         match thing {
             Thing::Item(kind) => take_one(&mut self.items, kind),
             Thing::Weapon(kind) => take_one(&mut self.weapons, kind),
+            Thing::Module(module) => take_one(&mut self.modules, module),
         }
     }
 

@@ -25,12 +25,12 @@ use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::TractorBeam;
 use crate::crystal::{CrystalConfig, Spill, spawn_crystal_pickups};
-use crate::fitting::Fitting;
-use crate::fitting::Module;
+use crate::fitting::{Engine, Fitting, Module};
 use crate::geometry::polygon_area;
 use crate::hold::{Hold, HoldConfig, Thing};
 use crate::item::ItemKind;
 use crate::light::{Exposure, LightConfig, Occluder};
+use crate::loadout::Loadout;
 use crate::match_loop::MatchState;
 use crate::mine::{Mine, hazard_spots};
 use crate::pickup::{Pickup, PickupConfig, spawn_thing_pickup};
@@ -72,15 +72,18 @@ impl Default for SalvageConfig {
             satellite_ticks: 128,
             ship_ticks: 128,
             // Two hatches in five hold a weapon: one in five a cannon, the combat weapon
-            // ships don't start with.
+            // ships don't start with. About one in eleven holds a module, so a player who
+            // salvages a wreck or two per raid finds one every two or three raids.
             wreck_loot: LootTable {
-                shield_charge: 0.24,
-                repair_kit: 0.14,
-                crystals: 0.18,
+                shield_charge: 0.21,
+                repair_kit: 0.12,
+                crystals: 0.16,
                 cannon: 0.20,
                 charge_cannon: 0.14,
                 grenade_launcher: 0.07,
-                nothing: 0.03,
+                large_engine: 0.04,
+                cargo_pod: 0.05,
+                nothing: 0.01,
                 min_crystals: 3,
                 max_crystals: 8,
             },
@@ -91,6 +94,8 @@ impl Default for SalvageConfig {
                 cannon: 0.0,
                 charge_cannon: 0.0,
                 grenade_launcher: 0.0,
+                large_engine: 0.0,
+                cargo_pod: 0.0,
                 nothing: 0.0,
                 min_crystals: 0,
                 max_crystals: 0,
@@ -118,6 +123,10 @@ pub struct LootTable {
     pub cannon: f32,
     pub charge_cannon: f32,
     pub grenade_launcher: f32,
+    /// Modules (`docs/PLAN.md` §11.4), until crafting makes them: a ship carries them out to
+    /// the stash.
+    pub large_engine: f32,
+    pub cargo_pod: f32,
     pub nothing: f32,
     /// Crystal units in a hatch that holds crystals, both inclusive.
     pub min_crystals: u32,
@@ -138,6 +147,11 @@ impl LootTable {
                 self.grenade_launcher,
                 Loot::Weapon(WeaponKind::GrenadeLauncher),
             ),
+            (
+                self.large_engine,
+                Loot::Module(Module::Engine(Engine::Large)),
+            ),
+            (self.cargo_pod, Loot::Module(Module::CargoPod)),
             (self.nothing, Loot::Nothing),
         ];
         // All weights zero (or broken): an empty hatch.
@@ -152,6 +166,7 @@ pub enum Loot {
     Nothing,
     Item(ItemKind),
     Weapon(WeaponKind),
+    Module(Module),
     Crystals { units: u32 },
 }
 
@@ -162,6 +177,7 @@ impl Loot {
             Loot::Nothing => None,
             Loot::Item(kind) => Some(Pickup::Item(kind)),
             Loot::Weapon(kind) => Some(Pickup::Weapon(kind)),
+            Loot::Module(module) => Some(Pickup::Module(module)),
             Loot::Crystals { units } => Some(Pickup::Crystals { units }),
         }
     }
@@ -475,8 +491,8 @@ pub fn derelict_bundle(
 }
 
 /// A player left mid-match (they quit, dropped or were kicked): their ship becomes a
-/// derelict that drifts on, and whatever it carried (cargo, items, found weapons) is behind
-/// its hatches for anyone to salvage. A ship that is out (destroyed, aboard or extracted)
+/// derelict that drifts on, and whatever it carried (cargo, items, weapons, modules) and its
+/// own modules are behind its hatches for anyone to salvage. A ship that is out (destroyed, aboard or extracted)
 /// leaves nothing behind. Authoritative.
 #[derive(EntityEvent, Debug, Clone, Copy)]
 pub struct AbandonShip {
@@ -496,6 +512,7 @@ fn abandon_ship(
             &AngularVelocity,
             &Hold,
             &Weapons,
+            &Loadout,
             Has<ShipInactive>,
         ),
         With<Ship>,
@@ -503,7 +520,7 @@ fn abandon_ship(
     mut commands: Commands,
 ) {
     let ship = trigger.entity;
-    let Ok((fitting, position, rotation, velocity, spin, hold, weapons, inactive)) =
+    let Ok((fitting, position, rotation, velocity, spin, hold, weapons, loadout, inactive)) =
         ships.get(ship)
     else {
         return;
@@ -512,15 +529,17 @@ fn abandon_ship(
     if inactive {
         return;
     }
-    // Its hold and its fitted weapon stay aboard, for whoever salvages it.
+    // Its hold, its fitted weapon and its own modules stay aboard, for whoever salvages it.
     let crystals = (hold.crystals() > 0).then_some(Loot::Crystals {
         units: hold.crystals(),
     });
     let mut gear = hold.gear();
     gear.weapons.insert(0, weapons.fitted());
+    gear.modules.extend(loadout.fitting.modules());
     let things = gear.things().map(|thing| match thing {
         Thing::Item(kind) => Loot::Item(kind),
         Thing::Weapon(kind) => Loot::Weapon(kind),
+        Thing::Module(module) => Loot::Module(module),
     });
     let loot: Vec<Loot> = crystals.into_iter().chain(things).collect();
     let kind = DerelictKind::Ship(fitting.clone());
@@ -724,29 +743,10 @@ pub(crate) fn collect_salvaged_loot(
         let towards_ship = (ship_position.0 - origin).normalize_or_zero();
         // Start a little out of the hull, so the pickups don't spawn inside it.
         let origin = origin + towards_ship * 0.5;
-        match contents {
-            Pickup::Item(kind) => {
-                spawn_thing_pickup(
-                    &mut commands,
-                    &mut rng,
-                    &pickup_config,
-                    Thing::Item(kind),
-                    origin,
-                    velocity,
-                    towards_ship,
-                );
-            }
-            Pickup::Weapon(kind) => {
-                spawn_thing_pickup(
-                    &mut commands,
-                    &mut rng,
-                    &pickup_config,
-                    Thing::Weapon(kind),
-                    origin,
-                    velocity,
-                    towards_ship,
-                );
-            }
+        let thing = match contents {
+            Pickup::Item(kind) => Thing::Item(kind),
+            Pickup::Weapon(kind) => Thing::Weapon(kind),
+            Pickup::Module(module) => Thing::Module(module),
             Pickup::Crystals { units } => {
                 spawn_crystal_pickups(
                     &mut commands,
@@ -760,7 +760,17 @@ pub(crate) fn collect_salvaged_loot(
                         direction: towards_ship,
                     },
                 );
+                continue;
             }
-        }
+        };
+        spawn_thing_pickup(
+            &mut commands,
+            &mut rng,
+            &pickup_config,
+            thing,
+            origin,
+            velocity,
+            towards_ship,
+        );
     }
 }

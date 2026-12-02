@@ -133,8 +133,8 @@ fn add_pickup_gem(
                 ChildOf(add.entity),
             ));
         }
-        // Items and weapons get their look in `render`.
-        Pickup::Item(_) | Pickup::Weapon(_) => {}
+        // Items, weapons and modules get their look in `render`.
+        Pickup::Item(_) | Pickup::Weapon(_) | Pickup::Module(_) => {}
     }
 }
 

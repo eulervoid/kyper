@@ -28,6 +28,8 @@ pub const CANNON_COLOR: Color = Color::srgb(1.0, 0.8, 0.4);
 pub const CHARGE_CANNON_COLOR: Color = Color::srgb(0.8, 0.55, 1.0);
 /// Hazard yellow-green: the grenade launcher, its pickup and its shells.
 pub const GRENADE_LAUNCHER_COLOR: Color = Color::srgb(0.8, 1.0, 0.3);
+/// Pale steel: a module found as gear, its pickup and its mote on the salvage beam.
+pub const MODULE_COLOR: Color = Color::srgb(0.85, 0.9, 1.0);
 
 pub const BEAM_Z: f32 = 0.4;
 /// Height of the reference grid, just below the ships.
@@ -732,8 +734,8 @@ struct PickupLook {
 
 /// One look per kind of item and weapon pickup: shield charges are small glowing blue
 /// cells, repair kits small orange boxes, cannons stubby yellow blocks, charge cannons
-/// long violet rods, grenade launchers short, fat yellow-green drums. Crystal pickups are
-/// gems (`crate::crystals`).
+/// long violet rods, grenade launchers short, fat yellow-green drums. Modules (any kind,
+/// for now) are wide, flat steel crates. Crystal pickups are gems (`crate::crystals`).
 #[derive(Resource)]
 struct PickupAssets {
     shield_charge: PickupLook,
@@ -742,6 +744,7 @@ struct PickupAssets {
     cannon: PickupLook,
     charge_cannon: PickupLook,
     grenade_launcher: PickupLook,
+    module: PickupLook,
 }
 
 fn create_pickup_assets(
@@ -802,6 +805,10 @@ fn create_pickup_assets(
             ),
             material: glowing(GRENADE_LAUNCHER_COLOR, LinearRgba::rgb(2.6, 3.4, 0.8)),
         },
+        module: PickupLook {
+            mesh: meshes.add(Cuboid::new(radius * 2.6, radius * 1.8, radius * 0.9)),
+            material: glowing(MODULE_COLOR, LinearRgba::rgb(1.6, 1.8, 2.2)),
+        },
     });
 }
 
@@ -822,6 +829,7 @@ fn add_pickup_visuals(
         Pickup::Weapon(WeaponKind::ChargeCannon) => &assets.charge_cannon,
         Pickup::Weapon(WeaponKind::GrenadeLauncher) => &assets.grenade_launcher,
         Pickup::Weapon(WeaponKind::MiningLaser) => &assets.mining_laser,
+        Pickup::Module(_) => &assets.module,
     };
     commands.entity(add.entity).insert((
         Mesh3d(look.mesh.clone()),

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::beam::TractorBeam;
 use crate::crystal::{CrystalConfig, Spill, spawn_crystal_pickups};
+use crate::fitting::Module;
 use crate::health::Destroyed;
 use crate::hold::{Hold, HoldConfig, Thing};
 use crate::item::ItemKind;
@@ -66,6 +67,7 @@ pub enum Pickup {
     Crystals { units: u32 },
     Item(ItemKind),
     Weapon(WeaponKind),
+    Module(Module),
 }
 
 impl Pickup {
@@ -75,6 +77,7 @@ impl Pickup {
             Pickup::Crystals { units } => units > 0 && hold.room_for_crystals(config) > 0,
             Pickup::Item(kind) => hold.fits(Thing::Item(kind), config),
             Pickup::Weapon(kind) => hold.fits(Thing::Weapon(kind), config),
+            Pickup::Module(module) => hold.fits(Thing::Module(module), config),
         }
     }
 
@@ -87,6 +90,7 @@ impl Pickup {
             }
             Pickup::Item(kind) => hold.add(Thing::Item(kind), config),
             Pickup::Weapon(kind) => hold.add(Thing::Weapon(kind), config),
+            Pickup::Module(module) => hold.add(Thing::Module(module), config),
         }
     }
 }
@@ -100,7 +104,9 @@ pub(crate) fn plugin(app: &mut App) {
             (
                 drop_loot_of_destroyed_ships
                     .in_set(SimSet::Destruction)
-                    .after(crate::transport::shoot_down_transports),
+                    .after(crate::transport::shoot_down_transports)
+                    // Its own modules drop while the loadout still lists them.
+                    .before(crate::loadout::lose_loadouts_of_destroyed_ships),
                 collect_pickups
                     .in_set(SimSet::Gameplay)
                     .after(crate::canister::extract),
@@ -132,7 +138,7 @@ pub fn pickup_physics(config: &PickupConfig) -> impl Bundle + use<> {
     )
 }
 
-/// An item or weapon flying off from `origin`, which moves at `velocity`. It heads roughly
+/// An item, weapon or module flying off from `origin`, which moves at `velocity`. It heads roughly
 /// along `direction`, or anywhere if that is `Vec2::ZERO`.
 pub(crate) fn spawn_thing_pickup(
     commands: &mut Commands,
@@ -153,6 +159,7 @@ pub(crate) fn spawn_thing_pickup(
     let (name, pickup) = match thing {
         Thing::Item(kind) => ("Item", Pickup::Item(kind)),
         Thing::Weapon(kind) => ("Weapon", Pickup::Weapon(kind)),
+        Thing::Module(module) => ("Module", Pickup::Module(module)),
     };
     commands.spawn((
         Name::new(name),
@@ -165,17 +172,28 @@ pub(crate) fn spawn_thing_pickup(
     ));
 }
 
-/// A destroyed ship spills its hold and its fitted weapon.
+/// A destroyed ship spills its hold, its fitted weapon and its own modules (none for the
+/// free fitting).
 pub(crate) fn drop_loot_of_destroyed_ships(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     config: Res<PickupConfig>,
     crystal_config: Res<CrystalConfig>,
     mut destroyed: MessageReader<Destroyed>,
-    mut ships: Query<(&mut Hold, &mut Weapons, &Position, &LinearVelocity), With<Ship>>,
+    mut ships: Query<
+        (
+            &mut Hold,
+            &mut Weapons,
+            &Loadout,
+            &Position,
+            &LinearVelocity,
+        ),
+        With<Ship>,
+    >,
 ) {
     for event in destroyed.read() {
-        let Ok((mut hold, mut weapons, position, velocity)) = ships.get_mut(event.entity) else {
+        let Ok((mut hold, mut weapons, loadout, position, velocity)) = ships.get_mut(event.entity)
+        else {
             continue;
         };
         let (crystals, mut gear) = hold.take_all();
@@ -194,6 +212,7 @@ pub(crate) fn drop_loot_of_destroyed_ships(
         // It comes back (in a respawn match) with the free loadout's weapon.
         gear.push(Thing::Weapon(weapons.fitted()));
         weapons.fit(Loadout::FREE_WEAPON);
+        gear.modules.extend(loadout.fitting.modules());
         for thing in gear.things() {
             spawn_thing_pickup(
                 &mut commands,
@@ -228,7 +247,9 @@ pub(crate) fn pull_crystals(
     for (entity, pickup, mut forces) in &mut pickups {
         match pickup {
             Pickup::Crystals { units } if *units > 0 => {}
-            Pickup::Crystals { .. } | Pickup::Item(_) | Pickup::Weapon(_) => continue,
+            Pickup::Crystals { .. } | Pickup::Item(_) | Pickup::Weapon(_) | Pickup::Module(_) => {
+                continue;
+            }
         }
         if held.contains(&entity) {
             continue;

@@ -134,6 +134,7 @@ fn lay_out_views(mut cameras: Query<(&mut Camera, &mut FollowCamera, Option<&Pla
         } else {
             SINGLE_VIEW_HEIGHT
         };
+        let height = crate::debug::camera_height().unwrap_or(height);
         if follow.height != height {
             follow.height = height;
         }

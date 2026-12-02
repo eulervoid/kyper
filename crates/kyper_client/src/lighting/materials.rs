@@ -8,6 +8,7 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
+use super::RockTexture;
 use super::{
     AMBIENT_COLOR, FIELD_SIZE, LightFieldFrame, LightFieldTextures, MAX_LIGHT_SOURCES, STAR_COLOR,
     update_light_field_frame,
@@ -106,6 +107,10 @@ pub struct LitMaterial {
     sight: Handle<Image>,
     #[texture(5, dimension = "2d_array")]
     cloud_shade: Handle<Image>,
+    /// `RockTexture`, for `LitSurface::Rock`.
+    #[texture(6, dimension = "3d")]
+    #[sampler(7)]
+    rock_texture: Option<Handle<Image>>,
 }
 
 #[derive(ShaderType, Clone)]
@@ -124,6 +129,8 @@ struct LitParams {
     field_size: f32,
     /// `StarShadow` as the shader reads it.
     star_shadow: u32,
+    /// `LitSurface` as the shader reads it.
+    surface: u32,
     /// Where the light sources of each layer are, so surfaces can be shaded by which way
     /// they face them.
     light_source_spots: [LightSourceSpots; MAX_VIEWS],
@@ -152,6 +159,28 @@ impl StarShadow {
     }
 }
 
+/// What a `LitMaterial`'s surface is like, finer than its mesh.
+#[derive(Clone, Copy)]
+pub(super) enum LitSurface {
+    /// Plain colour.
+    Plain,
+    /// Rock (`RockTexture`): detail normals, pits and cracks, a slight colour variation,
+    /// read at the mesh's source-space position (UV 0 = x, y; UV 1 = z, see
+    /// `asteroid_mesh`), and a faint sky light from above, so tops turned away from the
+    /// low star still show their shape. Meshes without both UVs are drawn plain.
+    Rock,
+}
+
+impl LitSurface {
+    /// Must match the constants in `lit_material.wesl`.
+    fn shader_value(self) -> u32 {
+        match self {
+            LitSurface::Plain => 0,
+            LitSurface::Rock => 1,
+        }
+    }
+}
+
 impl LitMaterial {
     pub fn new(
         textures: &LightFieldTextures,
@@ -170,13 +199,22 @@ impl LitMaterial {
                 towards_star: Vec3::Z,
                 field_size: FIELD_SIZE,
                 star_shadow: star_shadow.shader_value(),
+                surface: LitSurface::Plain.shader_value(),
                 light_source_spots: [LightSourceSpots::default(); MAX_VIEWS],
             },
             star_light: textures.star_light.clone(),
             source_light: textures.source_light.clone(),
             sight: textures.sight.clone(),
             cloud_shade: textures.cloud_shade.clone(),
+            rock_texture: None,
         }
+    }
+
+    /// The same material with a rock's surface (`LitSurface::Rock`).
+    pub fn with_rock_surface(mut self, texture: &RockTexture) -> Self {
+        self.params.surface = LitSurface::Rock.shader_value();
+        self.rock_texture = Some(texture.0.clone());
+        self
     }
 
     pub fn base_color(&self) -> LinearRgba {

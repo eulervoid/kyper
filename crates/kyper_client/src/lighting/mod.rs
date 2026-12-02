@@ -56,10 +56,13 @@ use crate::render::RevealAll;
 
 mod fog_material;
 mod materials;
+mod noise_texture;
 mod pipeline;
+mod rock_texture;
 
 pub use fog_material::{FOG_BOTTOM, FOG_TOP, FogMaterial, FogNoise};
 pub use materials::{GlowMaterial, LitMaterial, StarShadow};
+pub use rock_texture::RockTexture;
 
 /// Texels along each side of the field.
 pub const FIELD_TEXELS: u32 = 1280;
@@ -81,6 +84,7 @@ pub const AMBIENT_COLOR: Vec3 = Vec3::new(0.02, 0.022, 0.03);
 pub fn plugin(app: &mut App) {
     app.init_resource::<LightFieldTextures>()
         .init_resource::<LightFieldFrame>()
+        .init_resource::<RockTexture>()
         .add_observer(asteroid_occluder)
         .add_observer(derelict_occluder)
         .add_plugins((materials::plugin, fog_material::plugin))

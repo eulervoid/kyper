@@ -38,7 +38,9 @@
 //! at a spot away from the spawn area (local matches only). The client logs where the fog
 //! clouds lie. `KYPER_DRIFTER=<x>,<y>,<vx>,<vy>` adds an unpiloted ship there that flies at
 //! that velocity (m/s) for the whole match, to watch a ship cross shadows, fog and the
-//! glimpse band in a screenshot sequence (local matches only).
+//! glimpse band in a screenshot sequence (local matches only). Screenshot runs log where the
+//! biggest rocks lie, to put the ship next to one. `KYPER_CAMERA_HEIGHT=<m>` sets the
+//! follow camera's height (70 m with one view), to look at things closer up.
 //!
 //! To measure frame cost: `KYPER_RENDER_STATS=1` logs the frame time every second, and in
 //! `KYPER_SCREENSHOT` runs renders as fast as it can instead of at 60 Hz, so in a release
@@ -204,6 +206,12 @@ pub fn plugin(app: &mut App) {
         spawn_drifter
             .run_if(is_authoritative)
             .run_if(|| std::env::var_os("KYPER_DRIFTER").is_some()),
+    )
+    .add_systems(
+        Update,
+        log_big_rocks
+            .run_if(in_state(GameState::Match))
+            .run_if(|| std::env::var_os("KYPER_SCREENSHOT").is_some()),
     )
     .add_systems(FixedUpdate, fly_drifters.before(SimSet::Control));
 }
@@ -553,6 +561,25 @@ pub fn screenshot_frame_interval() -> std::time::Duration {
     }
 }
 
+/// Where the biggest rocks lie, for `KYPER_SHIP_AT` (see the module docs).
+fn log_big_rocks(mut logged: Local<bool>, rocks: Query<(&AsteroidShape, &Position)>) {
+    if *logged || rocks.is_empty() {
+        return;
+    }
+    *logged = true;
+    let mut rocks: Vec<_> = rocks.iter().collect();
+    rocks.sort_by(|(a, _), (b, _)| b.area().total_cmp(&a.area()));
+    for (shape, position) in rocks.iter().take(6) {
+        info!(
+            "rock at {} ({:.0} m², {:.1} m tall, {:?})",
+            position.0,
+            shape.area(),
+            shape.height,
+            shape.source
+        );
+    }
+}
+
 /// `KYPER_SHIP_AT`, see the module docs.
 fn move_ships_once(
     mut moved: Local<bool>,
@@ -838,4 +865,10 @@ fn draw_light_test(
             }
         }
     }
+}
+
+/// `KYPER_CAMERA_HEIGHT`, see the module docs.
+pub(crate) fn camera_height() -> Option<f32> {
+    static HEIGHT: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *HEIGHT.get_or_init(|| std::env::var("KYPER_CAMERA_HEIGHT").ok()?.parse().ok())
 }

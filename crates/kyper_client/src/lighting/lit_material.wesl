@@ -45,6 +45,7 @@ struct LitParams {
     towards_star: vec3<f32>,
     field_size: f32,
     star_shadow: u32,
+    surface: u32,
     light_source_spots: array<LightSourceSpots, 2>,
 }
 
@@ -60,6 +61,9 @@ struct LitParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var sight: texture_2d_array<f32>;
 // r = the share of the star's light the fog clouds let through (see `light_field.wesl`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var cloud_shade: texture_2d_array<f32>;
+// `RockTexture`: rgb = the gradient of the rock's detail height, a = the height.
+@group(constants::MATERIAL_BIND_GROUP) @binding(6) var rock_texture: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(7) var rock_sampler: sampler;
 
 /// `StarShadow` in `materials.rs`.
 const STAR_SHADOW_PLANE: u32 = 0u;
@@ -80,6 +84,45 @@ const LIGHT_SOURCE_LIFT: f32 = 0.6;
 /// Within this distance (m) of a light, surfaces are lit regardless of facing: a ship's
 /// own hull sits around its light.
 const LIGHT_SOURCE_CORE: f32 = 2.0;
+
+/// `LitSurface` in `materials.rs`.
+const SURFACE_PLAIN: u32 = 0u;
+const SURFACE_ROCK: u32 = 1u;
+/// The rock texture repeats every this many metres of source space.
+const ROCK_PERIOD: f32 = 8.0;
+/// How far the rock texture's grain tilts the normal, at its period and at the finer
+/// scale it is read at again (`ROCK_FINE_SCALE` times smaller).
+const ROCK_GRAIN: f32 = 0.35;
+const ROCK_FINE_GRAIN: f32 = 0.2;
+const ROCK_FINE_SCALE: f32 = 2.7;
+/// Faint light from straight above on rocks only, so tops turned away from the low star
+/// still show their shape (ships in star shadow stay dark).
+const ROCK_SKY_LIGHT: vec3<f32> = vec3(0.055, 0.062, 0.08);
+
+/// A rock's surface at `source` (source-space position, m): its shading normal tilted by
+/// the grain, and how its colour varies (pits and cracks darker, broad patches a little
+/// warmer or cooler).
+struct RockSurface {
+    normal: vec3<f32>,
+    tint: vec3<f32>,
+}
+
+fn rock_surface(source: vec3<f32>, normal: vec3<f32>, instance_index: u32) -> RockSurface {
+    let coarse = textureSample(rock_texture, rock_sampler, source / ROCK_PERIOD);
+    let fine = textureSample(rock_texture, rock_sampler, source * ROCK_FINE_SCALE / ROCK_PERIOD + 0.37);
+    let broad = textureSample(rock_texture, rock_sampler, source / (ROCK_PERIOD * 5.0) + 0.61).a;
+    let gradient = (coarse.rgb * 2.0 - 1.0) * ROCK_GRAIN + (fine.rgb * 2.0 - 1.0) * ROCK_FINE_GRAIN;
+    // Source space turns with the rock (its squash is left out: the grain is a look).
+    let world_gradient = (mesh_functions::get_world_from_local(instance_index) * vec4(gradient, 0.0)).xyz;
+    let along_surface = world_gradient - dot(world_gradient, normal) * normal;
+    var surface: RockSurface;
+    surface.normal = normalize(normal - along_surface);
+    let height = coarse.a * 0.65 + fine.a * 0.35;
+    let pits = mix(0.35, 1.0, smoothstep(0.12, 0.5, height));
+    let warmth = smoothstep(0.3, 0.7, broad);
+    surface.tint = pits * mix(vec3(0.9, 0.92, 0.96), vec3(1.07, 1.02, 0.96), warmth);
+    return surface;
+}
 
 /// Sight shadows (fog) keep this share of a colour's brightness and of its saturation.
 /// (The same in `glow_material.wesl`.)
@@ -158,10 +201,21 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     }
     // Fog clouds between the surface and the star dim it.
     star_reaches *= textureSample(cloud_shade, light_sampler, inside_uv, layer).r;
-    let star = star_reaches * max(dot(normal, params.towards_star), 0.0);
-    let sources = inside_sources.rgb * light_source_facing(position, normal, layer);
-    let irradiance = params.ambient_color + params.star_color * star + sources;
+    var shading_normal = normal;
     var base_color = params.base_color.rgb;
+    var sky = vec3(0.0);
+    @if(VERTEX_UVS_A && VERTEX_UVS_B)
+    {
+        if params.surface == SURFACE_ROCK {
+            let rock = rock_surface(vec3(mesh.uv, mesh.uv_b.x), normal, mesh.instance_index);
+            shading_normal = rock.normal;
+            base_color *= rock.tint;
+            sky = ROCK_SKY_LIGHT * (0.5 + 0.5 * shading_normal.z);
+        }
+    }
+    let star = star_reaches * max(dot(shading_normal, params.towards_star), 0.0);
+    let sources = inside_sources.rgb * light_source_facing(position, shading_normal, layer);
+    let irradiance = params.ambient_color + sky + params.star_color * star + sources;
     // Meshes with vertex colours (asteroids) tint the material colour.
     @if(VERTEX_COLORS)
     base_color *= mesh.color.rgb;

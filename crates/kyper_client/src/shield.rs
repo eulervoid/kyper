@@ -25,7 +25,7 @@ use crate::explosion::{ExpiresAfter, FadingFlash, xorshift};
 use crate::hit::{HitAssets, spawn_shield_sparks};
 use crate::laser::LaserTargets;
 use crate::lighting::{
-    LightPool, SceneMaterial, SightFog, SliceRows, additive_glow, scene_material,
+    LightPool, SceneBuffers, SceneMaterial, SightFog, additive_glow, scene_material,
 };
 
 const SHIMMER_SECS: f32 = 0.25;
@@ -517,7 +517,7 @@ fn show_shield_impacts(
     shielded: Query<(&Transform, Option<&ShipStats>)>,
     config: Res<TransportConfig>,
     hit_assets: Res<HitAssets>,
-    slice_rows: Res<SliceRows>,
+    scene_buffers: Res<SceneBuffers>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<SceneMaterial>>,
     mut commands: Commands,
@@ -540,7 +540,7 @@ fn show_shield_impacts(
                 }
                 let effect = ShieldEffect::new(
                     &mut materials,
-                    &slice_rows,
+                    &scene_buffers,
                     SHIMMER_COLOR,
                     SHIMMER_SECS,
                     1.0,
@@ -557,7 +557,7 @@ fn show_shield_impacts(
                 let color = BURST_COLOR * burst.brightness;
                 let effect = ShieldEffect::new(
                     &mut materials,
-                    &slice_rows,
+                    &scene_buffers,
                     color,
                     burst.secs,
                     burst.growth,
@@ -612,7 +612,7 @@ fn show_shield_strikes(
     strikes: Query<(Entity, &ProjectileHit, &Position), Added<ProjectileHit>>,
     shielded: Query<(&Position, &Transform, &Shield, Option<&ShipStats>)>,
     config: Res<TransportConfig>,
-    slice_rows: Res<SliceRows>,
+    scene_buffers: Res<SceneBuffers>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<SceneMaterial>>,
     mut commands: Commands,
@@ -639,7 +639,7 @@ fn show_shield_strikes(
         let seed = hit_entity.to_bits() as u32;
         let effect = ShieldEffect::new(
             &mut materials,
-            &slice_rows,
+            &scene_buffers,
             STRIKE_COLOR * look.brightness,
             look.secs,
             1.0,
@@ -658,7 +658,7 @@ fn crackle_weak_shields(
     frame: Res<FrameCount>,
     shielded: Query<(Entity, &Shield, Option<&ShipStats>)>,
     config: Res<TransportConfig>,
-    slice_rows: Res<SliceRows>,
+    scene_buffers: Res<SceneBuffers>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<SceneMaterial>>,
     mut commands: Commands,
@@ -684,7 +684,7 @@ fn crackle_weak_shields(
         ));
         let effect = ShieldEffect::new(
             &mut materials,
-            &slice_rows,
+            &scene_buffers,
             STRIKE_COLOR * look.brightness,
             look.secs,
             1.0,
@@ -698,7 +698,7 @@ fn crackle_weak_shields(
 impl ShieldEffect {
     fn new(
         materials: &mut Assets<SceneMaterial>,
-        slice_rows: &SliceRows,
+        scene_buffers: &SceneBuffers,
         color: LinearRgba,
         duration: f32,
         growth: f32,
@@ -706,7 +706,7 @@ impl ShieldEffect {
         seed: u32,
     ) -> Self {
         let material = materials.add(scene_material(
-            slice_rows,
+            scene_buffers,
             additive_glow(color),
             SightFog::Fogged,
         ));

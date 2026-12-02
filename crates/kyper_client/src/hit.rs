@@ -16,8 +16,8 @@ use kyper_sim::prelude::*;
 
 use crate::blast_dust::{BLAST_DUST_TEXTURE_SLOTS, BlastDustForm, BlastDustModifier};
 use crate::camera::PlayerView;
-use crate::explosion::{ExpiresAfter, FadingFlash, LIGHT_LAYER_PROPERTY, ReadsLightField};
-use crate::lighting::{LightFieldTextures, LightPool};
+use crate::explosion::{ExpiresAfter, FadingFlash, LIGHT_VIEW_PROPERTY, ReadsMediaGrid};
+use crate::lighting::{LightPool, MediaGrid};
 use crate::render::LocalSight;
 use crate::shield::{ShieldOutline, onto_shield};
 
@@ -75,8 +75,7 @@ pub(crate) struct HitAssets {
 
 impl FromWorld for HitAssets {
     fn from_world(world: &mut World) -> Self {
-        let textures = world.resource::<LightFieldTextures>();
-        let light = vec![textures.star_light.clone(), textures.source_light.clone()];
+        let light = vec![world.resource::<MediaGrid>().light.clone()];
         let mut effects = world.resource_mut::<Assets<EffectAsset>>();
         Self {
             shield_sparks: effects.add(spark_effect(HitSurface::Shield, None)),
@@ -389,8 +388,8 @@ fn spawn_dust(
             handle: effect.clone(),
             prng_seed: Some(seed.rotate_left(13)),
         },
-        ReadsLightField,
-        properties.with_properties([(LIGHT_LAYER_PROPERTY.to_string(), 0.0.into())]),
+        ReadsMediaGrid,
+        properties.with_properties([(LIGHT_VIEW_PROPERTY.to_string(), 0.0.into())]),
         EffectMaterial {
             images: assets.light.clone(),
         },
@@ -497,7 +496,7 @@ fn dust_effect(particles: f32) -> EffectAsset {
     let writer = ExprWriter::new();
     let direction = writer.prop(writer.add_property(DIRECTION_PROPERTY, Vec2::Y.into()));
     let strength = writer.prop(writer.add_property(STRENGTH_PROPERTY, 1.0.into()));
-    let light_layer = writer.prop(writer.add_property(LIGHT_LAYER_PROPERTY, 0.0.into()));
+    let light_view = writer.prop(writer.add_property(LIGHT_VIEW_PROPERTY, 0.0.into()));
     let random = || writer.rand(ScalarType::Float);
 
     let init_position = SetPositionSphereModifier {
@@ -521,11 +520,11 @@ fn dust_effect(particles: f32) -> EffectAsset {
         (writer.lit(0.04) + random() * random() * writer.lit(0.06)).expr(),
     );
     let update_drag = LinearDragModifier::new(writer.lit(2.5).expr());
-    // F32_1: the light layer, copied every frame, as `BlastDustModifier` reads it.
-    let update_light_layer = SetAttributeModifier::new(Attribute::F32_1, light_layer.expr());
+    // F32_1: the light view, copied every frame, as `BlastDustModifier` reads it.
+    let update_light_view = SetAttributeModifier::new(Attribute::F32_1, light_view.expr());
     let shading = BlastDustModifier {
         form: BlastDustForm::Motes,
-        light_layer: writer.attr(Attribute::F32_1).expr(),
+        light_view: writer.attr(Attribute::F32_1).expr(),
     };
     // a: how much dust there is; rgb is unused.
     let amount = |share: f32| Vec4::new(0.0, 0.0, 0.0, share);
@@ -551,7 +550,7 @@ fn dust_effect(particles: f32) -> EffectAsset {
     .init(init_lifetime)
     .init(init_size)
     .update(update_drag)
-    .update(update_light_layer)
+    .update(update_light_view)
     .render(ColorOverLifetimeModifier::new(presence))
     .render(shading)
     .render(OrientModifier::new(OrientMode::ParallelCameraDepthPlane))

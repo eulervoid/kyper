@@ -95,6 +95,8 @@ impl DrawnClarity {
 }
 
 /// How clearly view `view` draws whatever carries `tag` (see [`DrawnClarity::mesh_tag`]).
+/// The shaders read it (`visibility.wesl`); tests check the tags with it.
+#[cfg(test)]
 pub fn tag_clarity(tag: Option<&MeshTag>, view: usize) -> f32 {
     let Some(tag) = tag else {
         return 1.0;

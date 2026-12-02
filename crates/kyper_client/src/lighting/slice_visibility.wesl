@@ -1,8 +1,9 @@
 // What a point in the world sees of the plane's cross-sections, from the slice visibility
-// rows (`slice_rows.rs`): which view draws it, whether the view's ship sees it (fog of war)
-// and how much of each lamp reaches it. Every material that draws things in the world binds
-// the rows at 120 and 121 (`SliceRows`); import from here, don't copy.
-import bevy_pbr::render::mesh_view_bindings::view;
+// rows (`slice_rows.rs`): whether the view's ship sees it (fog of war) and how much of each
+// lamp reaches it. Every material that draws things in the world binds the rows at 120 and
+// 121 (`SceneBuffers`), and so does the media grid's pass, which has no Bevy view: keep
+// this free of Bevy's bindings (`view_index` in `visibility.wesl` reads the view). Import
+// from here, don't copy.
 
 /// `GpuSliceView` in `slice_rows.rs`.
 struct SliceView {
@@ -39,10 +40,9 @@ const SIGHT_DIRECTIONS: u32 = 4096u;
 
 const TAU: f32 = 6.28318530718;
 
-/// The view drawing this: the one whose camera is nearest the camera drawing it. Its
-/// index is also its layer of the light field and its byte of a `MeshTag`.
-fn view_index() -> u32 {
-    let eye = view.world_position.xy;
+/// The view whose camera is nearest `eye` (a camera's position): the one that camera
+/// draws for.
+fn view_nearest(eye: vec2<f32>) -> u32 {
     var nearest = 0u;
     var nearest_distance = 1e30;
     for (var i = 0u; i < slice_lamps.view_count; i++) {

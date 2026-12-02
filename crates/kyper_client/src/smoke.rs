@@ -9,9 +9,10 @@
 //! the six axes, with a cheap multiple-scattering approximation, and the view ray composites
 //! it front to back.
 //!
-//! On top of that, `SixWaySmokeModifier` reads our 2D light field (`crate::lighting`) at
-//! each fragment: smoke in a rock's star shadow goes dark, and ship lights and blast flashes
-//! light it up. Puffs erode as they age, so they thin out into wisps instead of fading as
+//! On top of that, `SixWaySmokeModifier` reads the media grid (`crate::lighting::MediaGrid`)
+//! at each fragment and shades with the media's model (`media.wesl`): smoke in a rock's star
+//! shadow or under a fog cloud goes dark, ship lights and blast flashes light it up in their
+//! colours, and out of the view's sight it is fogged. Puffs erode as they age, so they thin out into wisps instead of fading as
 //! a whole. Fire is the particle's emissive colour, brightest where the smoke is thick, and
 //! it lights the smoke's underside.
 
@@ -25,7 +26,7 @@ use bevy::{
 use bevy_hanabi::prelude::*;
 use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
 
-use crate::lighting::{AMBIENT_COLOR, FIELD_SIZE, STAR_COLOR};
+use crate::lighting::{AMBIENT_COLOR, MEDIA_WGSL, STAR_COLOR};
 
 /// Sprites in the smoke atlases, along each side: `SMOKE_GRID²` different puffs.
 pub const SMOKE_GRID: u32 = 3;
@@ -54,8 +55,7 @@ const CLOUD_NOISE_SCALE: f32 = 2.2;
 /// Smoke scatters light sources' light this much more strongly than the materials' base
 /// response: it fills a headlight beam, so a lit cloud should glow.
 const SMOKE_SOURCE_GAIN: f32 = 1.8;
-/// How far apart (m) the light texture is read to tell which way a light source's light
-/// comes from.
+/// How far apart (m) the media grid is read to tell which way a lamp's light comes from.
 const SOURCE_GRADIENT_STEP: f32 = 0.5;
 /// How quickly a change in light across that step counts as light from one side.
 const SOURCE_DIRECTION_SHARPNESS: f32 = 4.0;
@@ -260,15 +260,14 @@ fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
 }
 
 /// Texture slots the smoke effect must declare, in this order, and bind in its
-/// `EffectMaterial`: the two lightmaps and the light field's star and source light.
-pub const SMOKE_TEXTURE_SLOTS: [(&str, SlotDimension); 4] = [
+/// `EffectMaterial`: the two lightmaps and the media grid.
+pub const SMOKE_TEXTURE_SLOTS: [(&str, SlotDimension); 3] = [
     ("smoke_positive", SlotDimension::D2),
     ("smoke_negative", SlotDimension::D2),
-    ("star_light", SlotDimension::D2Array),
-    ("source_light", SlotDimension::D2Array),
+    ("media_grid", SlotDimension::D2Array),
 ];
 
-/// Shades smoke particles with the six-way lightmaps and the light field (see the module
+/// Shades smoke particles with the six-way lightmaps and the media grid (see the module
 /// docs). Replaces the texture modifier: it samples the lightmaps itself. The particle's
 /// colour is the fire: rgb is its glow, a how much smoke there is (0 while it's all fire).
 #[derive(Debug, Clone, Copy, PartialEq, Reflect)]
@@ -277,8 +276,8 @@ pub struct SixWaySmokeModifier {
     pub rotation: ExprHandle,
     /// Unit vector towards the star.
     pub towards_star: ExprHandle,
-    /// Which layer of the light texture covers the particle, as a float.
-    pub light_layer: ExprHandle,
+    /// Which view's media grid covers the particle, as a float.
+    pub light_view: ExprHandle,
     /// Where the blast went off (xy, world space), and its radius: the particles shade
     /// themselves as parts of one cloud around it.
     pub cloud_center: ExprHandle,
@@ -328,10 +327,11 @@ impl RenderModifier for SixWaySmokeModifier {
         context.set_needs_particle_fragment();
         let rotation = context.eval(module, self.rotation)?;
         let towards_star = context.eval(module, self.towards_star)?;
-        let light_layer = context.eval(module, self.light_layer)?;
+        let light_view = context.eval(module, self.light_view)?;
         let cloud_center = context.eval(module, self.cloud_center)?;
         let cloud_radius = context.eval(module, self.cloud_radius)?;
         context.render_extra += SMOKE_NOISE_WGSL;
+        context.render_extra += MEDIA_WGSL;
         let vec3 = |v: Vec3| format!("vec3<f32>({:.4}, {:.4}, {:.4})", v.x, v.y, v.z);
         // The particle quad spans (u - 0.5, 0.5 - v) of its sprite along the axes the
         // `OrientModifier` turns by the rotation: x = (cos, sin), y = (sin, -cos). The
@@ -353,17 +353,18 @@ impl RenderModifier for SixWaySmokeModifier {
     // Each puff's own lighting, softened, so puffs don't each show a crisp rim.
     let from_star = mix(all_around * 1.5, six_way.x + six_way.y + six_way.z, {puff_contrast:.3});
 
-    // Where this fragment is in the world, to read the light field there.
+    // Where this fragment is in the world, to read the media grid there.
     let sprite = fract(uv * {grid:.1}) - 0.5;
     let world = particle.position.xy + (sprite.x * axis_x - sprite.y * axis_y) * particle.size;
-    let layer = i32({light_layer} + 0.5);
-    let star_here = textureSample(material_texture_2, material_sampler_2, world / {field_size:.3}, layer);
-    // Light sources' light, in their colours, and how strong it is overall.
-    let sources = textureSample(material_texture_3, material_sampler_3, world / {field_size:.3}, layer).rgb;
+    let view = u32({light_view} + 0.5);
+    let height = particle.position.z;
+    let here = media_grid_light(material_texture_2, material_sampler_2, view, vec3<f32>(world, height));
+    let in_sight = media_grid_in_sight(material_texture_2, material_sampler_2, view, world);
+    // The lamps' light, in their colours, and how strong it is overall.
+    let sources = here.rgb;
     let luminance = vec3<f32>(0.2126, 0.7152, 0.0722);
     let source_level = dot(luminance, sources);
-    // The soft star channel: smoke is a volume, so its shadow edge is soft too.
-    let star_reaches = star_here.g;
+    let star_reaches = here.a;
 
     // The whole cloud as one volume: a sphere that billows out and thins with age. Light
     // from the star crosses the cloud to reach this point, so the far side is in the
@@ -379,16 +380,16 @@ impl RenderModifier for SixWaySmokeModifier {
     let cloud_light = (exp(-cloud_depth) + 0.5 * exp(-0.3 * cloud_depth)) / 1.5;
     let core = clamp(1.0 - length(offset) / extent, 0.0, 1.0);
 
-    // Light sources (ship lights, sentry searchlights, blast flashes). The light texture only
-    // says how much of their light arrives, not from where, so the direction is read from
-    // how it changes around this point: it grows towards the source. Smoke then gets a lit
-    // side towards the light and its own shadow on the far side, like with the star.
+    // Lamps (ship lights, sentry searchlights, blast flashes). The grid only says how much of
+    // their light arrives, not from where, so the direction is read from how it changes
+    // around this point: it grows towards the lamp. Smoke then gets a lit side towards the
+    // light and its own shadow on the far side, like with the star.
     let step = {gradient_step:.3};
     let source_at = vec4<f32>(
-        dot(luminance, textureSample(material_texture_3, material_sampler_3, (world + vec2<f32>(step, 0.0)) / {field_size:.3}, layer).rgb),
-        dot(luminance, textureSample(material_texture_3, material_sampler_3, (world - vec2<f32>(step, 0.0)) / {field_size:.3}, layer).rgb),
-        dot(luminance, textureSample(material_texture_3, material_sampler_3, (world + vec2<f32>(0.0, step)) / {field_size:.3}, layer).rgb),
-        dot(luminance, textureSample(material_texture_3, material_sampler_3, (world - vec2<f32>(0.0, step)) / {field_size:.3}, layer).rgb),
+        dot(luminance, media_grid_light(material_texture_2, material_sampler_2, view, vec3<f32>(world + vec2<f32>(step, 0.0), height)).rgb),
+        dot(luminance, media_grid_light(material_texture_2, material_sampler_2, view, vec3<f32>(world - vec2<f32>(step, 0.0), height)).rgb),
+        dot(luminance, media_grid_light(material_texture_2, material_sampler_2, view, vec3<f32>(world + vec2<f32>(0.0, step), height)).rgb),
+        dot(luminance, media_grid_light(material_texture_2, material_sampler_2, view, vec3<f32>(world - vec2<f32>(0.0, step), height)).rgb),
     );
     let source_gradient = vec2<f32>(source_at.x - source_at.y, source_at.z - source_at.w);
     let source_strength = length(source_gradient);
@@ -405,10 +406,16 @@ impl RenderModifier for SixWaySmokeModifier {
     let source_depth = {cloud_extinction:.3} * source_chord / extent * thickness * directed;
     let source_cloud_light = (exp(-source_depth) + 0.5 * exp(-0.3 * source_depth)) / 1.5;
 
-    let light = {star_color} * star_reaches * cloud_light * from_star
-        + {source_gain:.3} * sources * source_cloud_light * from_source
-        + {ambient_gain:.3} * {ambient_color} * all_around * (1.0 - 0.5 * core * thickness);
-    let smoke = {albedo} * light * color.a;
+    // The media's shading, with the star, the lamps and the ambient light each shaded by the
+    // puffs and the cloud as a whole.
+    let lit = media_light(
+        {star_color},
+        star_reaches * cloud_light * from_star,
+        sources * source_cloud_light * from_source,
+        {source_gain:.3},
+        {ambient_gain:.3} * {ambient_color} * all_around * (1.0 - 0.5 * core * thickness),
+    );
+    let smoke = {albedo} * mix(fogged(lit), lit, in_sight) * color.a;
     // Fire glows brightest in the thick parts and the cloud's core, and lights the smoke's
     // underside.
     let fire = color.rgb * (positive.a * positive.a + {underglow:.3} * negative.b) * (0.45 + 1.1 * core);
@@ -425,7 +432,6 @@ impl RenderModifier for SixWaySmokeModifier {
 }}
 "#,
             grid = SMOKE_GRID as f32,
-            field_size = FIELD_SIZE,
             star_color = vec3(STAR_COLOR),
             source_gain = SMOKE_SOURCE_GAIN,
             gradient_step = SOURCE_GRADIENT_STEP,

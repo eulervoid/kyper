@@ -1,17 +1,14 @@
-// How the visibility rule (PLAN §7.3) is drawn, per view: sight shadows as fog, and
-// glimpsed things fading by their drawn clarity, dithered. (Which view draws a thing, and
-// what its ship sees, come from `slice_visibility.wesl`.) Shared
-// by every material that draws things in the world; import from here, don't copy.
-import bevy_pbr::render::mesh_functions;
+// How the visibility rule (PLAN §7.3) is drawn, per view: which view draws a thing, and
+// glimpsed things fading by their drawn clarity, dithered. (What the view's ship sees comes
+// from `slice_visibility.wesl`, how sight shadow looks from `media.wesl`.) Shared by every
+// material that draws things in the world; import from here, don't copy.
+import bevy_pbr::render::{mesh_functions, mesh_view_bindings::view};
+import super::slice_visibility::view_nearest;
 
-/// Sight shadows (fog) keep this share of a colour's brightness and of its saturation.
-const FOG_BRIGHTNESS: f32 = 0.35;
-const FOG_SATURATION: f32 = 0.2;
-
-/// How `color` looks in sight shadow: darker and nearly grey.
-fn fogged(color: vec3<f32>) -> vec3<f32> {
-    let grey = vec3(dot(color, vec3(0.2126, 0.7152, 0.0722)));
-    return mix(grey, color, FOG_SATURATION) * FOG_BRIGHTNESS;
+/// The view drawing this: the one whose camera is nearest the camera drawing it. Its
+/// index is also its byte of a `MeshTag` and its part of the media grid.
+fn view_index() -> u32 {
+    return view_nearest(view.world_position.xy);
 }
 
 /// How clearly the view drawing this draws the thing it belongs to (0..1): its byte of the

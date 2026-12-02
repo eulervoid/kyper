@@ -30,7 +30,7 @@ use kyper_sim::prelude::*;
 use crate::GameState;
 use crate::hit::{HitAssets, spawn_muzzle_smoke};
 use crate::laser::LASER_AXIS_Z;
-use crate::lighting::{LightPool, SceneMaterial, SightFog, SliceRows, scene_material};
+use crate::lighting::{LightPool, SceneBuffers, SceneMaterial, SightFog, scene_material};
 use crate::render::{SentryHead, TurretModel};
 use crate::shot::ShotFired;
 
@@ -146,7 +146,7 @@ struct FlashAssets {
 impl FromWorld for FlashAssets {
     fn from_world(world: &mut World) -> Self {
         let star = world.resource_mut::<Assets<Mesh>>().add(flash_star());
-        let slice_rows = world.resource::<SliceRows>().clone();
+        let scene_buffers = world.resource::<SceneBuffers>().clone();
         let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
         // Two-sided: flipped flashes are mirrored.
         let mut glowing = |color: LinearRgba| {
@@ -156,7 +156,7 @@ impl FromWorld for FlashAssets {
                 cull_mode: None,
                 ..default()
             };
-            materials.add(scene_material(&slice_rows, base, SightFog::Fogged))
+            materials.add(scene_material(&scene_buffers, base, SightFog::Fogged))
         };
         Self {
             star,

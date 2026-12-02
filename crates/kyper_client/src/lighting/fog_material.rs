@@ -1,11 +1,11 @@
 //! Fog clouds (`kyper_sim::fog`) drawn as a volume: each view ray is marched through a thin
 //! layer of space above the plane, as high as the rocks, and composited front to back over
 //! the scene. The density is the sim's cloud shape times drifting 3D noise (looks only). Each
-//! sample is lit by the star where its shadow map says it reaches, so a rock's shadow cuts
-//! through the cloud at the right height, dimmed by
-//! the fog between it and the star (`cloud_shade`, less of it higher up), plus the light
-//! sources' light (already dimmed by the fog it crossed) and some ambient light; and it is
-//! fogged in sight shadow.
+//! sample is shaded like every medium (`media.wesl`): lit by the star where its shadow map
+//! says it reaches, so a rock's shadow cuts through the cloud at the right height, dimmed by
+//! the fog between it and the star (`fog_shade.wesl`, less of it higher up), plus the
+//! lamps' light from the media grid (already dimmed by the fog it crossed) and some ambient
+//! light; and it is fogged in sight shadow.
 //!
 //! The march stops at whatever opaque thing the ray hits first (from the depth prepass), so
 //! ships and rocks inside a cloud are covered by the fog in front of them only.
@@ -30,19 +30,12 @@ use kyper_sim::prelude::*;
 
 use super::materials::shader;
 use super::noise_texture::{random_sequence, tiling_image, tiling_value_noise};
-use super::{
-    AMBIENT_COLOR, FIELD_SIZE, LightFieldFrame, LightFieldTextures, STAR_COLOR, SliceRows,
-    update_light_field_frame,
-};
+use super::{AMBIENT_COLOR, MediaGrid, STAR_COLOR, SceneBuffers};
 
 pub(super) fn plugin(app: &mut App) {
     embedded_asset!(app, "fog_material.wesl");
     app.init_resource::<FogNoise>()
-        .add_plugins(MaterialPlugin::<FogMaterial>::default())
-        .add_systems(
-            PostUpdate,
-            update_fog_materials.after(update_light_field_frame),
-        );
+        .add_plugins(MaterialPlugin::<FogMaterial>::default());
 }
 
 /// The layer of space fog fills (world z, m): from the plane to a little above the tallest
@@ -96,19 +89,20 @@ fn bake_fog_noise() -> Image {
 pub struct FogMaterial {
     #[uniform(0)]
     params: FogParams,
-    #[sampler(2)]
-    #[texture(3, dimension = "2d_array")]
-    source_light: Handle<Image>,
     #[texture(5, dimension = "3d")]
     #[sampler(6)]
     noise: Handle<Image>,
-    #[texture(7, dimension = "2d_array")]
-    cloud_shade: Handle<Image>,
-    /// `SliceRows`: which view draws it, and what its ship sees.
+    /// `SceneBuffers`: which view draws it, what its ship sees, and the fog clouds.
     #[storage(120, read_only)]
     slice_lamps: Handle<ShaderBuffer>,
     #[storage(121, read_only)]
     slice_rows: Handle<ShaderBuffer>,
+    #[storage(122, read_only)]
+    fog_clouds: Handle<ShaderBuffer>,
+    /// `MediaGrid`.
+    #[texture(123, dimension = "2d_array")]
+    #[sampler(124)]
+    media_grid: Handle<Image>,
 }
 
 /// Must match `FogParams` in `fog_material.wesl`.
@@ -119,12 +113,9 @@ struct FogParams {
     blob_count: u32,
     wispiness: f32,
     noise_scale: f32,
-    /// Unit vector towards the star.
-    star_direction: Vec3,
     /// `AMBIENT_COLOR` and `STAR_COLOR`, which WESL can't import from Rust.
     ambient_color: Vec3,
     star_color: Vec3,
-    field_size: f32,
     bottom: f32,
     top: f32,
 }
@@ -155,8 +146,8 @@ impl FogLooks {
 
 impl FogMaterial {
     pub fn new(
-        textures: &LightFieldTextures,
-        slice_rows: &SliceRows,
+        grid: &MediaGrid,
+        scene_buffers: &SceneBuffers,
         noise: &FogNoise,
         cloud: &FogCloud,
     ) -> Self {
@@ -171,18 +162,16 @@ impl FogMaterial {
                 blob_count: cloud.blobs().len() as u32,
                 wispiness: looks.wispiness,
                 noise_scale: looks.noise_scale,
-                star_direction: Vec3::Z,
                 ambient_color: AMBIENT_COLOR,
                 star_color: STAR_COLOR,
-                field_size: FIELD_SIZE,
                 bottom: FOG_BOTTOM,
                 top: FOG_TOP,
             },
-            source_light: textures.source_light.clone(),
             noise: noise.0.clone(),
-            cloud_shade: textures.cloud_shade.clone(),
-            slice_lamps: slice_rows.lamps.clone(),
-            slice_rows: slice_rows.rows.clone(),
+            slice_lamps: scene_buffers.slice_lamps.clone(),
+            slice_rows: scene_buffers.slice_rows.clone(),
+            fog_clouds: scene_buffers.fog_clouds.clone(),
+            media_grid: grid.light.clone(),
         }
     }
 }
@@ -195,19 +184,5 @@ impl Material for FogMaterial {
     /// The march composites the fog's light (premultiplied) and coverage.
     fn alpha_mode(&self) -> AlphaMode {
         AlphaMode::Premultiplied
-    }
-}
-
-/// Keep the star where it is.
-fn update_fog_materials(frame: Res<LightFieldFrame>, mut materials: ResMut<Assets<FogMaterial>>) {
-    let star_direction = frame.star_direction();
-    if materials
-        .iter()
-        .all(|(_, material)| material.params.star_direction == star_direction)
-    {
-        return;
-    }
-    for (_, material) in materials.iter_mut() {
-        material.params.star_direction = star_direction;
     }
 }

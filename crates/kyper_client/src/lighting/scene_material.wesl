@@ -8,8 +8,9 @@ import bevy_pbr::render::{
     pbr_functions::{alpha_discard, main_pass_post_lighting_processing},
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
 };
-import super::visibility::{fogged, drawn_clarity, glimpsed, dithered_out};
-import super::slice_visibility::{view_index, in_sight};
+import super::media::fogged;
+import super::visibility::{view_index, drawn_clarity, glimpsed, dithered_out};
+import super::slice_visibility::in_sight;
 import super::scene_lighting::apply_scene_lighting;
 
 /// `SceneParams` in `scene_material.rs`. `scene_prepass.wesl` reads only the first.

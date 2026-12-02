@@ -3,8 +3,9 @@
 //! the client's ships can perceive. Hidden ships are never sent, so a modified client has
 //! nothing to show, and they cost no traffic.
 //!
-//! Perceive = the sim's `Sight` (§7.3) plus a margin, so things are sent a little before
-//! they come into sight: everything within the sensor radius plus [`INTEREST_MARGIN`], and
+//! Perceive = the sim's `Sight` (§7.3), what the ships see and what they glimpse in the band
+//! beyond their reach (which the client draws faintly), plus a margin, so things are sent a
+//! little before they come into sight: everything within the sensor radius plus [`INTEREST_MARGIN`], and
 //! anything still in sight [`LINGER_TICKS`] ago. Rocks, derelicts, crystals, transports and fog
 //! clouds are always visible and always sent.
 //!
@@ -16,8 +17,8 @@
 //!
 //! Hidden things can still be heard (§7.5): anything making a sound within its hearing
 //! range of one of the client's ships is sent too. The client plays sounds from what it
-//! predicts (a ship's engines, beam and shots) and draws only what its own ships see, so a
-//! hidden ship is heard but not shown. A modified client could show it, but the sound
+//! predicts (a ship's engines, beam and shots) and draws only what its own ships see or
+//! glimpse, so a hidden ship is heard but not shown. A modified client could show it, but the sound
 //! already gives it away.
 
 use avian2d::prelude::*;
@@ -103,7 +104,7 @@ fn add_interest(
 /// Why a client perceives something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Perceived {
-    /// One of its ships sees it (or it is one of its ships).
+    /// One of its ships sees or glimpses it (or it is one of its ships).
     InSight,
     /// Close enough that it may come into sight any moment, or tied to a perceived body
     /// by a beam.
@@ -182,13 +183,9 @@ fn update_interest(
             .map(|(ship, _, position, sight)| (ship, position.0, sight))
             .collect();
 
-        let mut perceived: EntityHashMap<Perceived> = EntityHashMap::default();
-        for &(ship, _, sight) in &ships {
-            perceived.insert(ship, Perceived::InSight);
-            for &visible in &sight.visible {
-                perceived.insert(visible, Perceived::InSight);
-            }
-        }
+        let mut perceived: EntityHashMap<Perceived> = in_sight(&ships)
+            .map(|entity| (entity, Perceived::InSight))
+            .collect();
         for (entity, noise) in &observables {
             let distance = ships
                 .iter()
@@ -273,6 +270,16 @@ fn update_interest(
     }
 }
 
+/// The client's ships and what they see or glimpse. Ships deeper in shadow or fog than the
+/// glimpse band are in neither list, so they stay unsent.
+fn in_sight<'a>(ships: &'a [(Entity, Vec2, &Sight)]) -> impl Iterator<Item = Entity> + 'a {
+    ships.iter().flat_map(|&(ship, _, sight)| {
+        std::iter::once(ship)
+            .chain(sight.visible.iter().copied())
+            .chain(sight.glimpsed.iter().map(|glimpse| glimpse.entity))
+    })
+}
+
 fn beam_target(beam: Option<&TractorBeam>) -> Option<Entity> {
     match beam? {
         TractorBeam::Attached { target, .. } => Some(*target),
@@ -315,5 +322,28 @@ fn rebroadcast_inputs_to_viewers(
                 .entity(link)
                 .insert(ShipInputRebroadcaster::Target(target));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glimpsed_ships_are_sent_and_deeper_ones_not() {
+        let mut world = World::new();
+        let [own, seen, glimpsed, deep] = [(); 4].map(|_| world.spawn_empty().id());
+        let sight = Sight {
+            visible: vec![seen],
+            glimpsed: vec![Glimpse {
+                entity: glimpsed,
+                clarity: 0.3,
+            }],
+            contacts: Vec::new(),
+        };
+        let ships = [(own, Vec2::ZERO, &sight)];
+        let sent: Vec<Entity> = in_sight(&ships).collect();
+        assert_eq!(sent, [own, seen, glimpsed]);
+        assert!(!sent.contains(&deep), "beyond the band");
     }
 }

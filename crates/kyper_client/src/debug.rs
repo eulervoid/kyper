@@ -35,7 +35,9 @@
 //!
 //! `KYPER_SHIP_AT=<x>,<y>` puts the local ships there (m) once the match started, to look
 //! at a spot away from the spawn area (local matches only). The client logs where the fog
-//! clouds lie.
+//! clouds lie. `KYPER_DRIFTER=<x>,<y>,<vx>,<vy>` adds an unpiloted ship there that flies at
+//! that velocity (m/s) for the whole match, to watch a ship cross shadows, fog and the
+//! glimpse band in a screenshot sequence (local matches only).
 //!
 //! To measure frame cost: `KYPER_RENDER_STATS=1` logs the frame time every second, and in
 //! `KYPER_SCREENSHOT` runs renders as fast as it can instead of at 60 Hz, so in a release
@@ -84,6 +86,7 @@ use lightyear::prelude::{LocalId, MessageSender};
 
 use crate::base_station::ServerProfile;
 use crate::camera::{FollowCamera, PlayerView};
+use crate::glimpse::GlimpseLooks;
 use crate::input::{ControlledShip, HeldButton, HeldInput, PlayerController};
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster};
 use crate::{GameState, LocalShips, net};
@@ -116,6 +119,10 @@ pub fn plugin(app: &mut App) {
         ResourceInspectorPlugin::<CanisterConfig>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),
         ResourceInspectorPlugin::<LightConfig>::default()
+            .run_if(input_toggle_active(false, KeyCode::F2)),
+        ResourceInspectorPlugin::<ConcealmentConfig>::default()
+            .run_if(input_toggle_active(false, KeyCode::F2)),
+        ResourceInspectorPlugin::<GlimpseLooks>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),
         ResourceInspectorPlugin::<ItemConfig>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),
@@ -190,7 +197,39 @@ pub fn plugin(app: &mut App) {
     .add_systems(
         Update,
         draw_light_test.run_if(input_toggle_active(false, KeyCode::F5)),
-    );
+    )
+    .add_systems(
+        OnEnter(MatchState::Running),
+        spawn_drifter
+            .run_if(is_authoritative)
+            .run_if(|| std::env::var_os("KYPER_DRIFTER").is_some()),
+    )
+    .add_systems(FixedUpdate, fly_drifters.before(SimSet::Control));
+}
+
+/// `KYPER_DRIFTER`'s ship: flies at this velocity, whatever happens to it.
+#[derive(Component)]
+struct Drifter(Vec2);
+
+fn spawn_drifter(mut commands: Commands, config: Res<ShipConfig>) {
+    let value = std::env::var("KYPER_DRIFTER").unwrap_or_default();
+    let numbers: Vec<f32> = value
+        .split(',')
+        .filter_map(|number| number.trim().parse().ok())
+        .collect();
+    let [x, y, vx, vy] = numbers[..] else {
+        warn!("KYPER_DRIFTER: {value:?} is no x,y,vx,vy");
+        return;
+    };
+    let ship = spawn_ship(&mut commands, &config, Vec2::new(x, y));
+    commands.entity(ship).insert(Drifter(Vec2::new(vx, vy)));
+    info!("KYPER_DRIFTER: a ship flies from ({x}, {y}) at ({vx}, {vy}) m/s");
+}
+
+fn fly_drifters(mut drifters: Query<(&Drifter, &mut LinearVelocity)>) {
+    for (drifter, mut velocity) in &mut drifters {
+        velocity.0 = drifter.0;
+    }
 }
 
 /// Picks the output device named in `KYPER_AUDIO_DEVICE`, before the audio stream starts.
@@ -716,6 +755,8 @@ const LIGHT_TEST_REACH: f32 = 24.0;
 /// ship can't see even in plain view (sight shadow, or beyond its optics) with a blue one
 /// across it, using the sim's own tests. Rendered shadows and fog should line up with
 /// them, except that the renderer leaves out lights of things no local player can see.
+/// What the view's ship glimpses (PLAN §7.3) gets a yellow ring, as strong as clearly the
+/// sim says it is made out, so the fade can be checked against the band.
 fn draw_light_test(
     mut gizmos: Gizmos,
     config: Res<LightConfig>,
@@ -724,8 +765,25 @@ fn draw_light_test(
     occluders: Query<&Occluder>,
     cameras: Query<(&Transform, Option<&PlayerView>), With<FollowCamera>>,
     ships: Query<(&Position, &Optics), (With<Ship>, Without<ShipInactive>)>,
+    sights: Query<&Sight>,
+    positions: Query<&Position>,
 ) {
     let no_filter = SpatialQueryFilter::default();
+    for view in cameras.iter().filter_map(|(_, view)| view) {
+        let glimpsed = sights
+            .get(view.ship)
+            .map(|sight| sight.glimpsed.as_slice())
+            .unwrap_or_default();
+        for glimpse in glimpsed {
+            if let Ok(position) = positions.get(glimpse.entity) {
+                gizmos.circle(
+                    Isometry3d::from_translation(position.0.extend(0.5)),
+                    2.5,
+                    Color::srgba(1.0, 0.85, 0.2, 0.25 + 0.75 * glimpse.clarity),
+                );
+            }
+        }
+    }
     for (camera, view) in &cameras {
         let sight = view.and_then(|view| ships.get(view.ship).ok());
         let center =

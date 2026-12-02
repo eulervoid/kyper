@@ -523,6 +523,6 @@ fn move_reeled_loot(
         visibility.set_if_neq(Visibility::Inherited);
         commands
             .entity(entity)
-            .insert(sight.layers_seeing(reeled.ship));
+            .insert(sight.layers_drawing(reeled.ship));
     }
 }

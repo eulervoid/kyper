@@ -259,7 +259,7 @@ fn show_sim_explosions(
     mut commands: Commands,
 ) {
     for (entity, explosion, position, shown_in) in &mut explosions {
-        let seeing = sight.layers_seeing(entity);
+        let seeing = sight.layers_drawing(entity);
         let unshown = match &shown_in {
             Some(shown_in) => shown_in
                 .0

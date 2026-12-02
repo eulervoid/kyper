@@ -20,7 +20,7 @@ use avian2d::prelude::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::concealment::{Cover, Optics, Surroundings};
+use crate::concealment::{Cover, Optics, Surroundings, clarity};
 use crate::health::ShieldBroken;
 use crate::input::ShipInput;
 use crate::ship::{Propulsion, Ship, ShipInactive, Turret};
@@ -146,11 +146,23 @@ pub struct Exposure {
 #[reflect(Component)]
 pub struct Sight {
     pub visible: Vec<Entity>,
+    /// Targets in line of sight just beyond the reach, in the glimpse band
+    /// ([`ConcealmentConfig::glimpse_band`](crate::concealment::ConcealmentConfig)): not
+    /// seen, so nothing in the game reacts to them, but a player's client draws them
+    /// faintly. Only ships glimpse, as players look through them.
+    pub glimpsed: Vec<Glimpse>,
     /// Ships that dropped out of `visible` or that a radar ping found
     /// ([`crate::radar`]), oldest first, at most one per ship. A ship leaves this list
     /// when it is seen again, is destroyed or extracted, or after
     /// [`LightConfig::contact_memory_ticks`].
     pub contacts: Vec<Contact>,
+}
+
+/// A target an observer glimpses, and how clearly (between 0 and 1, both excluded).
+#[derive(Reflect, Debug, Clone, Copy, PartialEq)]
+pub struct Glimpse {
+    pub entity: Entity,
+    pub clarity: f32,
 }
 
 /// Where and how fast a ship the observer doesn't see was moving when it last knew of it:
@@ -172,6 +184,18 @@ impl Contact {
 }
 
 impl Sight {
+    /// How clearly the observer makes out `entity` (PLAN §7.3): 1 if it sees it, less in
+    /// the glimpse band, 0 if it is hidden.
+    pub fn clarity(&self, entity: Entity) -> f32 {
+        if self.visible.contains(&entity) {
+            return 1.0;
+        }
+        self.glimpsed
+            .iter()
+            .find(|glimpse| glimpse.entity == entity)
+            .map_or(0.0, |glimpse| glimpse.clarity)
+    }
+
     /// The contact for `ship`, if the observer knew of it recently.
     pub fn contact(&self, ship: Entity) -> Option<&Contact> {
         self.contacts.iter().find(|contact| contact.ship == ship)
@@ -190,6 +214,7 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<Observable>()
         .register_type::<Exposure>()
         .register_type::<Sight>()
+        .register_type::<Glimpse>()
         .register_type::<Contact>()
         .register_type::<LightSource>()
         .init_resource::<LightConfig>()
@@ -454,13 +479,15 @@ impl SightTarget {
 /// An observer sees a target in line of sight within its optics' reach for the target's
 /// concealment against it, or within the sensor radius. One it saw last tick it keeps a
 /// little farther ([`ConcealmentConfig::hysteresis`](crate::concealment::ConcealmentConfig)).
-/// Ships that dropped out of view since last tick become lost contacts, recorded where they
-/// are now (one tick past the last sighting).
+/// Ships also glimpse targets in line of sight in the band beyond their reach
+/// ([`Sight::glimpsed`]). Ships that dropped out of view since last tick become lost
+/// contacts, recorded where they are now (one tick past the last sighting).
 ///
-/// Distance comes first: a target beyond an observer's [`Optics::range`] takes nothing
-/// more. What hides a target wherever it is seen from ([`Cover`]: its light, the fog around
-/// it, its exposure) is worked out the first time it is in some observer's range, so
-/// targets nobody is near cost nothing; the line-of-sight ray comes last.
+/// Distance comes first: a target beyond an observer's [`Optics::range`] (times the band,
+/// for ships) takes nothing more. What hides a target wherever it is seen from ([`Cover`]:
+/// its light, the fog around it, its exposure) is worked out the first time it is in some
+/// observer's range, so targets nobody is near cost nothing; the line-of-sight ray comes
+/// last.
 pub(crate) fn update_sight(
     tick: Res<SimTick>,
     config: Res<LightConfig>,
@@ -470,7 +497,14 @@ pub(crate) fn update_sight(
         (With<Observable>, Without<ShipInactive>),
     >,
     ships: Query<(&Position, &LinearVelocity), (With<Ship>, Without<ShipInactive>)>,
-    mut observers: Query<(Entity, &Position, &Optics, &mut Sight, Has<ShipInactive>)>,
+    mut observers: Query<(
+        Entity,
+        &Position,
+        &Optics,
+        &mut Sight,
+        Has<Ship>,
+        Has<ShipInactive>,
+    )>,
 ) {
     let targets: Vec<SightTarget> = targets
         .iter()
@@ -486,14 +520,24 @@ pub(crate) fn update_sight(
     let keep_stretch = 1.0 + surroundings.config.hysteresis;
 
     let mut previously_visible = Vec::new();
-    for (observer, position, optics, mut sight, inactive) in &mut observers {
-        let Sight { visible, contacts } = &mut *sight;
+    for (observer, position, optics, mut sight, is_ship, inactive) in &mut observers {
+        let Sight {
+            visible,
+            glimpsed,
+            contacts,
+        } = &mut *sight;
         previously_visible.clear();
         previously_visible.append(visible);
+        glimpsed.clear();
         if inactive {
             contacts.clear();
             continue;
         }
+        let band = if is_ship {
+            surroundings.config.glimpse_band.max(1.0)
+        } else {
+            1.0
+        };
         let here = position.0;
         for target in &targets {
             if target.entity == observer {
@@ -505,21 +549,34 @@ pub(crate) fn update_sight(
                 1.0
             };
             let distance_squared = target.position.distance_squared(here);
-            let seen = distance_squared <= sensor_squared || {
-                let range = optics.range * stretch;
-                distance_squared <= range * range && {
-                    let concealment = surroundings.concealment(
-                        target.cover(&surroundings),
-                        here,
-                        target.position,
-                    );
-                    let reach = optics.reach(concealment) * stretch;
-                    distance_squared <= reach * reach
-                        && !surroundings.blocked(here, target.position, target.filter())
-                }
+            if distance_squared <= sensor_squared {
+                visible.push(target.entity);
+                continue;
+            }
+            let range = optics.range * stretch.max(band);
+            if distance_squared > range * range {
+                continue;
+            }
+            let concealment =
+                surroundings.concealment(target.cover(&surroundings), here, target.position);
+            let reach = optics.reach(concealment);
+            let distance = distance_squared.sqrt();
+            let seen = distance <= reach * stretch;
+            let clarity = if seen {
+                1.0
+            } else {
+                clarity(reach, band, distance)
             };
+            if clarity <= 0.0 || surroundings.blocked(here, target.position, target.filter()) {
+                continue;
+            }
             if seen {
                 visible.push(target.entity);
+            } else {
+                glimpsed.push(Glimpse {
+                    entity: target.entity,
+                    clarity,
+                });
             }
         }
 

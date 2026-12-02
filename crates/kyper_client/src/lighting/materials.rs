@@ -13,9 +13,11 @@ use super::{
     update_light_field_frame,
 };
 use crate::camera::MAX_VIEWS;
+use crate::glimpse::GlimpseLooks;
 
 pub(super) fn plugin(app: &mut App) {
     embedded_asset!(app, "lit_material.wesl");
+    embedded_asset!(app, "lit_prepass.wesl");
     embedded_asset!(app, "glow_material.wesl");
     app.add_plugins((
         MaterialPlugin::<LitMaterial>::default(),
@@ -108,6 +110,10 @@ pub struct LitMaterial {
 
 #[derive(ShaderType, Clone)]
 struct LitParams {
+    /// `GlimpseLooks::shader_params`: how faintly glimpsed things are drawn. First, with
+    /// `light_layers`, as `lit_prepass.wesl` reads only these two.
+    glimpse: Vec4,
+    light_layers: LightLayers,
     base_color: LinearRgba,
     emissive: LinearRgba,
     /// `AMBIENT_COLOR` and `STAR_COLOR`, which WESL can't import from Rust.
@@ -121,7 +127,6 @@ struct LitParams {
     /// Where the light sources of each layer are, so surfaces can be shaded by which way
     /// they face them.
     light_source_spots: [LightSourceSpots; MAX_VIEWS],
-    light_layers: LightLayers,
 }
 
 /// How a `LitMaterial` decides whether the star reaches a surface.
@@ -156,6 +161,8 @@ impl LitMaterial {
     ) -> Self {
         Self {
             params: LitParams {
+                glimpse: GlimpseLooks::default().shader_params(),
+                light_layers: LightLayers::default(),
                 base_color: base_color.to_linear(),
                 emissive,
                 ambient_color: AMBIENT_COLOR,
@@ -164,7 +171,6 @@ impl LitMaterial {
                 field_size: FIELD_SIZE,
                 star_shadow: star_shadow.shader_value(),
                 light_source_spots: [LightSourceSpots::default(); MAX_VIEWS],
-                light_layers: LightLayers::default(),
             },
             star_light: textures.star_light.clone(),
             source_light: textures.source_light.clone(),
@@ -194,6 +200,21 @@ impl Material for LitMaterial {
     fn fragment_shader() -> ShaderRef {
         shader(embedded_path!("lit_material.wesl"))
     }
+
+    /// Things in the plane fade out by dropping a share of their pixels when glimpsed
+    /// (`crate::glimpse`), so they stay in the opaque passes (no sorting, depth for the fog)
+    /// and the depth prepass drops the same pixels (`lit_prepass.wesl`).
+    fn prepass_fragment_shader() -> ShaderRef {
+        shader(embedded_path!("lit_prepass.wesl"))
+    }
+
+    fn alpha_mode(&self) -> AlphaMode {
+        if self.params.star_shadow == StarShadow::Plane.shader_value() {
+            AlphaMode::Mask(0.5)
+        } else {
+            AlphaMode::Opaque
+        }
+    }
 }
 
 /// Keep the shading directions on the sim's (possibly moving) star and on the light sources
@@ -202,8 +223,10 @@ fn update_lit_materials(
     tick: Res<SimTick>,
     config: Res<LightConfig>,
     frame: Res<LightFieldFrame>,
+    looks: Res<GlimpseLooks>,
     mut materials: ResMut<Assets<LitMaterial>>,
 ) {
+    let glimpse = looks.shader_params();
     let elevation = config.star_elevation;
     let towards_star = (config.star_direction(*tick) * elevation.cos()).extend(elevation.sin());
     let spots = LightSourceSpots::of(&frame);
@@ -212,6 +235,7 @@ fn update_lit_materials(
     // sources move, so with any on, that is every frame, for the handful of shared materials.
     let up_to_date = |params: &LitParams| {
         params.towards_star == towards_star
+            && params.glimpse == glimpse
             && params.light_source_spots == spots
             && params.light_layers == light_layers
     };
@@ -223,22 +247,28 @@ fn update_lit_materials(
     }
     for (_, material) in materials.iter_mut() {
         material.params.towards_star = towards_star;
+        material.params.glimpse = glimpse;
         material.params.light_source_spots = spots;
         material.params.light_layers = light_layers;
     }
 }
 
 /// Keep the glow materials' light layers on the fields traced this frame.
-fn update_glow_materials(frame: Res<LightFieldFrame>, mut materials: ResMut<Assets<GlowMaterial>>) {
+fn update_glow_materials(
+    frame: Res<LightFieldFrame>,
+    looks: Res<GlimpseLooks>,
+    mut materials: ResMut<Assets<GlowMaterial>>,
+) {
     let light_layers = LightLayers::of(&frame);
-    if materials
-        .iter()
-        .all(|(_, material)| material.params.light_layers == light_layers)
-    {
+    let glimpse = looks.shader_params();
+    if materials.iter().all(|(_, material)| {
+        material.params.light_layers == light_layers && material.params.glimpse == glimpse
+    }) {
         return;
     }
     for (_, material) in materials.iter_mut() {
         material.params.light_layers = light_layers;
+        material.params.glimpse = glimpse;
     }
 }
 
@@ -273,6 +303,8 @@ struct GlowParams {
     fog_cover: f32,
     field_size: f32,
     light_layers: LightLayers,
+    /// `GlimpseLooks::shader_params`: how faintly glimpsed things are drawn.
+    glimpse: Vec4,
 }
 
 impl GlowMaterial {
@@ -291,6 +323,7 @@ impl GlowMaterial {
                 fog_cover: 0.0,
                 field_size: FIELD_SIZE,
                 light_layers: LightLayers::default(),
+                glimpse: GlimpseLooks::default().shader_params(),
             },
             star_light: textures.star_light.clone(),
             source_light: textures.source_light.clone(),

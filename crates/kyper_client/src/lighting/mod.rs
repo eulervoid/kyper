@@ -33,6 +33,7 @@ use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::RenderLayers,
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
+    mesh::MeshTag,
     prelude::*,
     render::{
         RenderApp,
@@ -47,6 +48,7 @@ use bevy::{
 use kyper_sim::prelude::*;
 
 use crate::camera::{FollowCamera, MAX_VIEWS, PlayerView};
+use crate::glimpse::tag_clarity;
 use crate::render::RevealAll;
 
 mod fog_material;
@@ -302,12 +304,14 @@ fn update_light_field_frame(
         &LightSource,
         &Visibility,
         Option<&RenderLayers>,
+        Option<&MeshTag>,
     )>,
     pools: Query<(
         &GlobalTransform,
         &LightPool,
         &InheritedVisibility,
         Option<&RenderLayers>,
+        Option<&MeshTag>,
     )>,
     mut frame: ResMut<LightFieldFrame>,
 ) {
@@ -386,12 +390,13 @@ fn update_light_field_frame(
     }
 
     // A field only gets the lights its camera draws: those of things its view's player
-    // sees. A glow must not reveal them.
+    // sees, as bright as clearly as it draws them (their `MeshTag`, `crate::glimpse`). A
+    // glow must not reveal them.
     let default_layers = RenderLayers::default();
     let shown = light_sources
         .iter()
-        .filter(|(_, _, visibility, _)| **visibility != Visibility::Hidden)
-        .map(|(transform, light, _, layers)| {
+        .filter(|(_, _, visibility, ..)| **visibility != Visibility::Hidden)
+        .map(|(transform, light, _, layers, tag)| {
             let direction = light.cone_direction;
             let position = transform.translation().truncate();
             let source = GpuLightSource {
@@ -404,18 +409,18 @@ fn update_light_field_frame(
                 ),
                 color: SIM_LIGHT_COLOR,
             };
-            (source, layers.unwrap_or(&default_layers))
+            (source, layers.unwrap_or(&default_layers), tag)
         });
     let pools = pools
         .iter()
-        .filter(|(_, pool, visibility, _)| visibility.get() && pool.brightness > 0.0)
-        .map(|(transform, pool, _, layers)| {
+        .filter(|(_, pool, visibility, ..)| visibility.get() && pool.brightness > 0.0)
+        .map(|(transform, pool, _, layers, tag)| {
             let source = GpuLightSource {
                 pose: transform.translation().truncate().extend(0.0).extend(0.0),
                 shape: Vec4::new(pool.radius, 0.0, 0.0, pool.brightness),
                 color: pool.color,
             };
-            (source, layers.unwrap_or(&default_layers))
+            (source, layers.unwrap_or(&default_layers), tag)
         });
     let light_sources: Vec<_> = shown.chain(pools).collect();
 
@@ -429,7 +434,10 @@ fn update_light_field_frame(
         ..default()
     };
     frame.fields.clear();
-    for ((_, _, camera_layers, view), origin_texel) in cameras.iter().zip(field_origins) {
+    for (field_index, ((_, _, camera_layers, view), origin_texel)) in
+        cameras.iter().zip(field_origins).enumerate()
+    {
+        let view_index = view.map_or(field_index, |view| view.index);
         let camera_layers = camera_layers.unwrap_or(&default_layers);
         let mut field = LightFieldUniform {
             origin_texel,
@@ -445,10 +453,11 @@ fn update_light_field_frame(
         }
         let drawn = light_sources
             .iter()
-            .filter(|(_, layers)| camera_layers.intersects(layers));
-        for (index, (light, _)) in drawn.take(MAX_LIGHT_SOURCES).enumerate() {
+            .filter(|(_, layers, _)| camera_layers.intersects(layers));
+        for (index, (light, _, tag)) in drawn.take(MAX_LIGHT_SOURCES).enumerate() {
             field.light_source_poses[index] = light.pose;
             field.light_source_shapes[index] = light.shape;
+            field.light_source_shapes[index].w *= tag_clarity(*tag, view_index);
             field.light_source_colors[index] = light.color.to_vec4();
             field.light_source_count += 1;
         }

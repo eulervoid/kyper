@@ -11,7 +11,7 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::fitting::Module;
+use crate::fitting::{Core, Engine, Module};
 use crate::item::ItemKind;
 use crate::loadout::Gear;
 use crate::weapon::WeaponKind;
@@ -34,8 +34,16 @@ pub struct HoldConfig {
     /// Any weapon, about ten crystals' worth. All weigh the same, so swapping the fitted
     /// weapon for a carried one never changes the load.
     pub weapon_grams: u32,
-    /// Any module carried as gear, about fifteen crystals' worth.
-    pub module_grams: u32,
+    /// Modules carried as gear, roughly as heavy as the modules are (`ModuleConfig`): a
+    /// frame about ten crystals' worth, an engine's machinery and the core more than
+    /// their size alone.
+    pub bow_grams: u32,
+    pub basic_core_grams: u32,
+    pub frame_grams: u32,
+    pub cargo_pod_grams: u32,
+    pub stern_grams: u32,
+    pub small_engine_grams: u32,
+    pub large_engine_grams: u32,
 }
 
 impl Default for HoldConfig {
@@ -45,7 +53,13 @@ impl Default for HoldConfig {
             shield_charge_grams: 128,
             repair_kit_grams: 128,
             weapon_grams: 320,
-            module_grams: 480,
+            bow_grams: 256,
+            basic_core_grams: 512,
+            frame_grams: 320,
+            cargo_pod_grams: 320,
+            stern_grams: 256,
+            small_engine_grams: 192,
+            large_engine_grams: 384,
         }
     }
 }
@@ -56,7 +70,19 @@ impl HoldConfig {
             Thing::Item(ItemKind::ShieldCharge) => self.shield_charge_grams,
             Thing::Item(ItemKind::RepairKit) => self.repair_kit_grams,
             Thing::Weapon(_) => self.weapon_grams,
-            Thing::Module(_) => self.module_grams,
+            Thing::Module(module) => self.module_grams(module),
+        }
+    }
+
+    pub fn module_grams(&self, module: Module) -> u32 {
+        match module {
+            Module::Bow => self.bow_grams,
+            Module::Core(Core::Basic) => self.basic_core_grams,
+            Module::Frame => self.frame_grams,
+            Module::CargoPod => self.cargo_pod_grams,
+            Module::Stern => self.stern_grams,
+            Module::Engine(Engine::Small) => self.small_engine_grams,
+            Module::Engine(Engine::Large) => self.large_engine_grams,
         }
     }
 
@@ -324,5 +350,24 @@ mod tests {
         assert!(hold.swap_weapon_for(&mut fitted, WeaponKind::MiningLaser));
         assert_eq!(fitted, WeaponKind::MiningLaser);
         assert!(!hold.swap_weapon_for(&mut fitted, WeaponKind::ChargeCannon));
+    }
+
+    #[test]
+    fn modules_weigh_by_kind_and_come_out_as_gear() {
+        let config = HoldConfig::default();
+        let engine = Module::Engine(Engine::Large);
+        let mut hold = Hold::with_capacity(config.frame_grams + config.large_engine_grams);
+        assert!(hold.add(Thing::Module(Module::Frame), &config));
+        assert!(
+            !hold.fits(Thing::Module(Module::Core(Core::Basic)), &config),
+            "a core outweighs what is left"
+        );
+        assert!(hold.add(Thing::Module(engine), &config));
+        assert_eq!(hold.free_grams(&config), 0);
+        hold.set_crystals(3);
+        let gear = hold.take_gear();
+        assert_eq!(gear.modules, [Module::Frame, engine]);
+        assert!(hold.modules().is_empty());
+        assert_eq!(hold.crystals(), 3, "the crystals stay");
     }
 }

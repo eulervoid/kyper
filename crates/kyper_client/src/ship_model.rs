@@ -161,6 +161,17 @@ pub fn insert_ship_model<M: Material>(
     }
 }
 
+/// One module's box (the bow a wedge) on its own, round the origin: a module pickup
+/// (`render.rs`) is a small copy of it.
+pub fn module_mesh(module: Module, modules: &ModuleConfig) -> Mesh {
+    let placed = PlacedModule {
+        module,
+        centre: Vec2::ZERO,
+        size: modules.spec(module).size,
+    };
+    prism(&placed.outline(modules), height(module))
+}
+
 /// The nozzles of a ship: a main nozzle at the aft end of each engine, retros at the bow's
 /// nose and side jets on the bow's and stern's flanks, as the sim's thrust comes from them.
 pub fn thruster_layout(stats: &ShipStats, modules: &ModuleConfig) -> Vec<Thruster> {

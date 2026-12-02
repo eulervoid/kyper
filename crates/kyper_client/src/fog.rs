@@ -26,7 +26,12 @@ fn add_fog_visuals(
         return;
     };
     let bounds = cloud.bounds();
-    info!("fog cloud from {} to {}", bounds.min, bounds.max);
+    info!(
+        "fog cloud ({:?}) from {} to {}",
+        cloud.kind(),
+        bounds.min,
+        bounds.max
+    );
     let height = FOG_TOP - FOG_BOTTOM;
     commands.entity(add.entity).insert((
         Mesh3d(meshes.add(Cuboid::new(bounds.width(), bounds.height(), height))),

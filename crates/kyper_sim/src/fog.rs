@@ -242,13 +242,10 @@ impl FogCloud {
         &self.blobs
     }
 
-    /// How thick the fog is at `point` (0..1): the blobs added up, at most 1.
+    /// How thick the fog is at `point` (0..1): the blobs added up, eased into 1 (see
+    /// [`saturate_density`]).
     pub fn density_at(&self, point: Vec2) -> f32 {
-        self.blobs
-            .iter()
-            .map(|blob| blob.density_at(point))
-            .sum::<f32>()
-            .min(1.0)
+        saturate_density(self.blobs.iter().map(|blob| blob.density_at(point)).sum())
     }
 
     /// The density integrated along the segment from `from` to `to` (density × m): the
@@ -270,6 +267,16 @@ impl FogCloud {
             .reduce(|bounds, blob| bounds.union(blob))
             .unwrap_or_default()
     }
+}
+
+/// Blob densities added up, eased into 1 instead of cut off there: unchanged up to
+/// `1 − KNEE`, then a parabola that meets 1 flat at `1 + KNEE`. A hard cap left a crease
+/// where the sum crossed 1, which showed as a ring inside dense clouds. (The same in
+/// `fog_material.wesl` on the client.)
+fn saturate_density(sum: f32) -> f32 {
+    const KNEE: f32 = 0.5;
+    let over = (sum - (1.0 - KNEE)).clamp(0.0, 2.0 * KNEE);
+    sum.min(1.0 + KNEE) - over * over / (4.0 * KNEE)
 }
 
 pub(crate) fn plugin(app: &mut App) {
@@ -364,12 +371,16 @@ mod tests {
     #[test]
     fn density_is_thickest_in_the_core_and_zero_outside() {
         let cloud = cloud();
-        assert!((cloud.density_at(Vec2::ZERO) - 0.8).abs() < 1e-5);
+        // Past 0.5, the sum eases into 1: 0.8 reads as 0.755.
+        assert!((cloud.density_at(Vec2::ZERO) - 0.755).abs() < 1e-5);
         assert!(cloud.density_at(Vec2::new(5.0, 0.0)) > cloud.density_at(Vec2::new(0.0, 5.0)));
         assert_eq!(cloud.density_at(Vec2::new(0.0, 10.0)), 0.0);
         assert_eq!(cloud.density_at(Vec2::new(30.0, 30.0)), 0.0);
         // Where blobs overlap, they add up, but never past 1.
         assert!(cloud.density_at(Vec2::new(6.0, 0.0)) <= 1.0);
+        assert_eq!(saturate_density(0.3), 0.3);
+        assert_eq!(saturate_density(1.5), 1.0);
+        assert_eq!(saturate_density(4.0), 1.0);
     }
 
     #[test]

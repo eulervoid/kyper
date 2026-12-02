@@ -150,6 +150,8 @@ struct FogParams {
     /// Per blob: xy = centre, z = radius, w = density (see `FogBlob`).
     blobs: [Vec4; FogCloud::MAX_BLOBS],
     blob_count: u32,
+    wispiness: f32,
+    noise_scale: f32,
     /// `AMBIENT_COLOR` and `STAR_COLOR`, which WESL can't import from Rust.
     ambient_color: Vec3,
     star_color: Vec3,
@@ -161,16 +163,43 @@ struct FogParams {
     light_layers: LightLayers,
 }
 
+/// How a kind of cloud looks at its edge.
+struct FogLooks {
+    /// How far into the cloud the noise eats (0..1): near 0, only the outermost rim breaks
+    /// up; near 1, the thin parts are all wisps.
+    wispiness: f32,
+    /// Size (m) of the noise's largest features.
+    noise_scale: f32,
+}
+
+impl FogLooks {
+    fn of(kind: FogKind) -> Self {
+        let (wispiness, noise_scale) = match kind {
+            FogKind::Heap => (0.75, 7.0),
+            FogKind::Bank => (0.65, 9.0),
+            FogKind::Patch => (0.5, 5.0),
+            FogKind::Veil => (0.95, 10.0),
+        };
+        Self {
+            wispiness,
+            noise_scale,
+        }
+    }
+}
+
 impl FogMaterial {
     pub fn new(textures: &LightFieldTextures, noise: &FogNoise, cloud: &FogCloud) -> Self {
         let mut blobs = [Vec4::ZERO; FogCloud::MAX_BLOBS];
         for (packed, blob) in blobs.iter_mut().zip(cloud.blobs()) {
             *packed = blob.center.extend(blob.radius).extend(blob.density);
         }
+        let looks = FogLooks::of(cloud.kind());
         Self {
             params: FogParams {
                 blobs,
                 blob_count: cloud.blobs().len() as u32,
+                wispiness: looks.wispiness,
+                noise_scale: looks.noise_scale,
                 ambient_color: AMBIENT_COLOR,
                 star_color: STAR_COLOR,
                 towards_star: Vec3::Z,

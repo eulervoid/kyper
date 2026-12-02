@@ -6,7 +6,8 @@
 //!   satellite is small, easy to tow (into a shadow, say) and has one.
 //! - A derelict ship ([`AbandonShip`]) keeps its hull and mass, and has a hatch for its cargo
 //!   and one for each item and found weapon it carried.
-//! - Both are solid [`Occluder`]s, can't be destroyed, and are always visible like rocks.
+//! - Both are solid prisms that block light and sight and cast star shadows
+//!   ([`CrossSection`], [`ShadowCaster`]), can't be destroyed, and are always visible like rocks.
 //! - The loot is rolled when the match starts and kept in [`DerelictLoot`], which only the
 //!   authoritative instance has, so clients can't peek into a sealed hatch.
 //! - Salvaging ([`Salvage`]) takes a moment per hatch, during which the ship is exposed. The
@@ -29,7 +30,7 @@ use crate::fitting::{Core, Engine, Fitting, Module};
 use crate::geometry::polygon_area;
 use crate::hold::{Hold, HoldConfig, Thing};
 use crate::item::ItemKind;
-use crate::light::{Exposure, LightConfig, Occluder};
+use crate::light::{Exposure, LightConfig};
 use crate::loadout::Loadout;
 use crate::match_loop::MatchState;
 use crate::mine::{Mine, hazard_spots};
@@ -38,6 +39,7 @@ use crate::rng::SimRng;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipInactive};
 use crate::ship_stats::{ModuleConfig, ShipStats};
+use crate::slice::{CrossSection, ShadowCaster};
 use crate::weapon::{WeaponKind, Weapons};
 use crate::{SimSet, SimTick, is_authoritative};
 
@@ -424,7 +426,8 @@ pub fn derelict_physics(
         RigidBody::Dynamic,
         collider,
         ColliderDensity(density),
-        Occluder::new(outline, kind.height()),
+        CrossSection::convex(&outline),
+        ShadowCaster::prism(&outline, kind.height()),
     )
 }
 

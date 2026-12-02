@@ -54,7 +54,7 @@ use crate::{
     thruster::Thrusters,
 };
 
-use crate::asteroid_mesh::{self, CarvedRock};
+use crate::asteroid_mesh;
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(ClearColor(Color::srgb(0.0, 0.0, 0.0)))
@@ -1984,39 +1984,27 @@ fn orient_turrets(
     }
 }
 
-/// Builds the mesh of an asteroid, and rebuilds it whenever a chip changes its shape
-/// (carving only the new cuts into the rock's [`CarvedRock`]).
+/// Draws an asteroid's mesh, and redraws it whenever a chip changes its shape. The sim
+/// builds the mesh along with the slices it plays on; a rock it could only make a prism
+/// of is drawn as one.
 fn add_asteroid_visuals(
-    insert: On<Insert<AsteroidShape>>,
-    shapes: Query<(&AsteroidShape, Option<&CarvedRock>)>,
+    insert: On<Insert<ShadowCaster>>,
+    rocks: Query<(&AsteroidShape, Option<&RockMesh>)>,
     materials: Res<SolidMaterials>,
-    models: Res<AsteroidModels>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    let Ok((shape, previous)) = shapes.get(insert.entity) else {
+    let Ok((shape, rock)) = rocks.get(insert.entity) else {
         return;
     };
-    let carved = CarvedRock::new(shape, &models, previous);
-    let mesh = carved
-        .as_ref()
-        .and_then(|carved| carved.render_mesh(shape, &models))
-        .unwrap_or_else(|| {
-            warn!(
-                "could not build asteroid mesh from {:?}, using a prism",
-                shape.source
-            );
-            extruded_polygon(&shape.vertices, shape.height)
-        });
-    let mut asteroid = commands.entity(insert.entity);
-    asteroid.insert((
+    let mesh = match rock {
+        Some(rock) => asteroid_mesh::render_mesh(rock),
+        None => extruded_polygon(&shape.vertices, shape.height),
+    };
+    commands.entity(insert.entity).insert((
         Mesh3d(meshes.add(mesh)),
         MeshMaterial3d(materials.asteroid.clone()),
     ));
-    match carved {
-        Some(carved) => asteroid.insert(carved),
-        None => asteroid.remove::<CarvedRock>(),
-    };
 }
 
 fn draw_reference(mut gizmos: Gizmos, arena: Res<ArenaConfig>) {

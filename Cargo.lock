@@ -5753,7 +5753,6 @@ dependencies = [
  "kyper_sim",
  "lightyear",
  "noise",
- "parry3d",
  "uuid",
 ]
 

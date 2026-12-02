@@ -25,6 +25,9 @@ pub struct ConcealmentConfig {
     /// An observer keeps a target it saw last tick out to this share beyond its reach, so
     /// a target on the threshold doesn't flicker in and out of view.
     pub hysteresis: f32,
+    /// Ships glimpse a target in line of sight out to this multiple of their reach for it:
+    /// not seen, but drawn faintly on their player's screen ([`clarity`]).
+    pub glimpse_band: f32,
 }
 
 impl Default for ConcealmentConfig {
@@ -35,6 +38,7 @@ impl Default for ConcealmentConfig {
             fog_between: 0.25,
             exposure_reveal: 0.75,
             hysteresis: 0.1,
+            glimpse_band: 1.5,
         }
     }
 }
@@ -75,6 +79,21 @@ impl Optics {
     pub fn threshold(&self, distance: f32) -> f32 {
         (1.0 - distance / self.range).max(0.0)
     }
+}
+
+/// How clearly an observer makes out a target in line of sight at `distance` (PLAN §7.3),
+/// from 0 to 1: 1 within its `reach` for the target, falling smoothly to 0 at `band` × the
+/// reach (the glimpse band's edge).
+pub fn clarity(reach: f32, band: f32, distance: f32) -> f32 {
+    if distance <= reach {
+        return 1.0;
+    }
+    let band_edge = reach * band;
+    if distance >= band_edge {
+        return 0.0;
+    }
+    let t = (distance - reach) / (band_edge - reach);
+    1.0 - t * t * (3.0 - 2.0 * t)
 }
 
 /// What hides a target wherever it is seen from: how dark it is, the fog it sits in and
@@ -210,5 +229,24 @@ mod tests {
         // Hidden exactly when the concealment is above the threshold at that distance.
         assert!((optics.threshold(15.0) - 0.85).abs() < 1e-6);
         assert_eq!(optics.threshold(150.0), 0.0);
+    }
+
+    #[test]
+    fn clarity_falls_smoothly_across_the_band() {
+        assert_eq!(clarity(20.0, 1.5, 10.0), 1.0);
+        assert_eq!(clarity(20.0, 1.5, 20.0), 1.0);
+        assert!((clarity(20.0, 1.5, 25.0) - 0.5).abs() < 1e-6);
+        assert_eq!(clarity(20.0, 1.5, 30.0), 0.0);
+        assert_eq!(clarity(0.0, 1.5, 1.0), 0.0, "no reach, no band");
+        assert_eq!(clarity(20.0, 1.0, 21.0), 0.0, "no band");
+        let mut previous = 1.0;
+        for step in 0..=100 {
+            let now = clarity(20.0, 1.5, 20.0 + step as f32 * 0.1);
+            assert!(
+                now <= previous && previous - now < 0.03,
+                "{previous} -> {now}"
+            );
+            previous = now;
+        }
     }
 }

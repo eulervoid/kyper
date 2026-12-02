@@ -3237,6 +3237,75 @@ fn firing_in_fog_gives_a_ship_away() {
     assert!(sees(&app, observer, hidden), "60 m away, firing");
 }
 
+/// How clearly `observer` makes out `target` (PLAN §7.3): 1 seen, less glimpsed, 0 hidden.
+fn clarity(app: &App, observer: Entity, target: Entity) -> f32 {
+    app.world().get::<Sight>(observer).unwrap().clarity(target)
+}
+
+fn glimpsed(app: &App, observer: Entity, target: Entity) -> bool {
+    let clarity = clarity(app, observer, target);
+    !sees(app, observer, target) && clarity > 0.0 && clarity < 1.0
+}
+
+/// Beyond its reach for a ship in a shadow, an observer glimpses it, out to the band's
+/// edge (reach 15 m, band to 22.5 m).
+#[test]
+fn a_ship_slipping_into_shadow_is_glimpsed_then_hidden_farther_away() {
+    let (mut app, a, b) = visibility_scene();
+    teleport(&mut app, b, Vec2::new(4.0, -12.0));
+    assert!(sees(&app, a, b), "lit");
+    assert_eq!(clarity(&app, a, b), 1.0);
+    teleport(&mut app, b, Vec2::new(4.0, 0.0));
+    assert!(glimpsed(&app, a, b), "20 m away in the shadow");
+    let in_band = clarity(&app, a, b);
+    teleport(&mut app, a, Vec2::new(4.0, 17.0));
+    assert!(clarity(&app, a, b) > in_band, "clearer closer to the reach");
+    teleport(&mut app, a, Vec2::new(4.0, 30.0));
+    assert_eq!(clarity(&app, a, b), 0.0, "30 m away, beyond the band");
+}
+
+#[test]
+fn a_ship_in_fog_is_glimpsed_then_hidden_farther_away() {
+    let (mut app, hidden) = fog_scene();
+    let observer = spawn_test_ship(&mut app, Vec2::new(12.0, 0.0));
+    app.update();
+    app.update();
+    assert!(
+        glimpsed(&app, observer, hidden),
+        "12 m away, just past the reach"
+    );
+    teleport(&mut app, observer, Vec2::new(9.0, 0.0));
+    assert!(sees(&app, observer, hidden));
+    teleport(&mut app, observer, Vec2::new(20.0, 0.0));
+    assert_eq!(clarity(&app, observer, hidden), 0.0, "20 m away");
+}
+
+#[test]
+fn a_ship_flying_away_is_glimpsed_past_the_sight_range() {
+    let mut app = empty_app();
+    let range = app.world().resource::<LightConfig>().ship_sight_range;
+    let a = spawn_test_ship(&mut app, Vec2::ZERO);
+    let b = spawn_test_ship(&mut app, Vec2::new(range - 2.0, 0.0));
+    app.update();
+    app.update();
+    assert!(sees(&app, a, b));
+    teleport(&mut app, b, Vec2::new(range * 1.2, 0.0));
+    assert!(glimpsed(&app, a, b));
+    teleport(&mut app, b, Vec2::new(range * 1.6, 0.0));
+    assert_eq!(clarity(&app, a, b), 0.0);
+}
+
+/// Line of sight comes first: a ship in plain view behind a rock is hidden, not glimpsed.
+#[test]
+fn a_ship_out_of_line_of_sight_is_never_glimpsed() {
+    let (mut app, a, b) = visibility_scene();
+    teleport(&mut app, b, Vec2::new(18.0, 0.0));
+    teleport(&mut app, a, Vec2::new(-12.0, 0.0));
+    assert_eq!(clarity(&app, a, b), 0.0);
+    teleport(&mut app, a, Vec2::new(-40.0, 0.0));
+    assert_eq!(clarity(&app, a, b), 0.0, "farther, still behind the rock");
+}
+
 fn contacts(app: &App, observer: Entity) -> Vec<kyper_sim::light::Contact> {
     app.world().get::<Sight>(observer).unwrap().contacts.clone()
 }

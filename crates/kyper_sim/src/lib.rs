@@ -71,7 +71,7 @@ pub mod prelude {
     pub use crate::input::{CanisterTransfer, ShipInput, Steering};
     pub use crate::item::{ItemConfig, ItemKind, ItemUse};
     pub use crate::light::{
-        Contact, Exposure, LightConfig, LightSource, Observable, Occluder, Sight,
+        Contact, Exposure, Glimpse, LightConfig, LightSource, Observable, Occluder, Sight,
     };
     pub use crate::loadout::{Gear, Haul, Loadout, LoadoutFitting};
     pub use crate::match_loop::{

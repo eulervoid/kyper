@@ -43,7 +43,7 @@ use crate::crystal::{CrystalConfig, Spill, spawn_crystal_pickups};
 use crate::health::{Damage, Destroyed, Health, HitZone, HitZoneDestroyed, HitZones, Shield};
 use crate::hold::Hold;
 use crate::input::ShipInput;
-use crate::light::{Exposure, Occluder};
+use crate::light::Exposure;
 use crate::loadout::{Haul, Loadout};
 use crate::match_loop::{DeathRule, MatchSettings, MatchState};
 use crate::mine::Mine;
@@ -51,6 +51,7 @@ use crate::pickup::{Pickup, PickupConfig};
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipConfig, ShipInactive};
+use crate::slice::CrossSection;
 use crate::weapon::Weapons;
 use crate::{SimRole, SimSet, SimTick, is_authoritative};
 
@@ -824,7 +825,7 @@ pub(crate) fn warp_in_transports(
 
 /// What a leaving transport steers around. Ships aren't on the list: they can get out of
 /// the way, and parking in front of a transport mustn't hold it up.
-type Obstacle = Or<(With<Occluder>, With<Canister>, With<Mine>, With<Seeker>)>;
+type Obstacle = Or<(With<CrossSection>, With<Canister>, With<Mine>, With<Seeker>)>;
 
 /// Headings tried on each side of the direct way out, spread evenly up to `max_deviation`.
 const HEADING_SAMPLES_PER_SIDE: u32 = 6;

@@ -23,7 +23,7 @@ use avian2d::prelude::{Position, Rotation, SpatialQuery, SpatialQueryFilter};
 use bevy::{app::Propagate, camera::visibility::RenderLayers, prelude::*};
 use bevy_hanabi::{Gradient, prelude::*};
 use kyper_sim::geometry::{clip_half_plane, polygon_area, polygon_centroid};
-use kyper_sim::light::blocked_by_occluder;
+use kyper_sim::light::blocked_by_cross_section;
 use kyper_sim::prelude::*;
 
 use crate::GameState;
@@ -861,7 +861,7 @@ fn show_chip_dust(
     sight: LocalSight,
     ships: Query<&Position>,
     spatial: SpatialQuery,
-    occluders: Query<&Occluder>,
+    sections: Query<(), With<CrossSection>>,
     assets: Res<ExplosionAssets>,
     hit_assets: Res<HitAssets>,
     textures: Res<LightFieldTextures>,
@@ -889,7 +889,13 @@ fn show_chip_dust(
             let rock = SpatialQueryFilter::from_excluded_entities([asteroid]);
             let seeing = sight.layers_where(|view: &PlayerView| {
                 ships.get(view.ship).is_ok_and(|ship| {
-                    !blocked_by_occluder(&spatial, &occluders, ship.0, at + outward * 0.3, &rock)
+                    !blocked_by_cross_section(
+                        &spatial,
+                        &sections,
+                        ship.0,
+                        at + outward * 0.3,
+                        &rock,
+                    )
                 })
             });
             if seeing != RenderLayers::none() {

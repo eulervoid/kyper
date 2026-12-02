@@ -45,7 +45,10 @@ use bevy::{
     },
     transform::TransformSystems,
 };
+use kyper_sim::geometry::convex_hull;
 use kyper_sim::prelude::*;
+use kyper_sim::salvage::Derelict;
+use kyper_sim::ship_stats::ModuleConfig;
 
 use crate::camera::{FollowCamera, MAX_VIEWS, PlayerView};
 use crate::glimpse::tag_clarity;
@@ -78,6 +81,8 @@ pub const AMBIENT_COLOR: Vec3 = Vec3::new(0.02, 0.022, 0.03);
 pub fn plugin(app: &mut App) {
     app.init_resource::<LightFieldTextures>()
         .init_resource::<LightFieldFrame>()
+        .add_observer(asteroid_occluder)
+        .add_observer(derelict_occluder)
         .add_plugins((materials::plugin, fog_material::plugin))
         .add_systems(
             PostUpdate,
@@ -85,6 +90,45 @@ pub fn plugin(app: &mut App) {
         );
     if app.get_sub_app(RenderApp).is_some() {
         pipeline::build(app);
+    }
+}
+
+/// A vertical prism the light field traces for a solid body: its outline from above and
+/// its height, centred on the plane. The sim plays on the body's slices
+/// (`kyper_sim::slice`), derived from its mesh; until Bevy's 3D pipeline replaces the light
+/// field (PLAN §7.4), the field still draws prisms, so its shadows only roughly follow the
+/// sim's star footprints.
+#[derive(Component, Debug, Clone)]
+pub struct Occluder {
+    /// Convex outline in local space, counter-clockwise.
+    vertices: Vec<Vec2>,
+    height: f32,
+}
+
+fn asteroid_occluder(
+    insert: On<Insert<AsteroidShape>>,
+    shapes: Query<&AsteroidShape>,
+    mut commands: Commands,
+) {
+    if let Ok(shape) = shapes.get(insert.entity) {
+        commands.entity(insert.entity).insert(Occluder {
+            vertices: shape.vertices.clone(),
+            height: shape.height,
+        });
+    }
+}
+
+fn derelict_occluder(
+    insert: On<Insert<Derelict>>,
+    derelicts: Query<&Derelict>,
+    modules: Res<ModuleConfig>,
+    mut commands: Commands,
+) {
+    if let Ok(derelict) = derelicts.get(insert.entity) {
+        commands.entity(insert.entity).insert(Occluder {
+            vertices: convex_hull(&derelict.kind.outline(&modules)),
+            height: derelict.kind.height(),
+        });
     }
 }
 
@@ -354,7 +398,7 @@ fn update_light_field_frame(
         let first_vertex = frame.vertices.len();
         frame.vertices.extend(
             occluder
-                .vertices()
+                .vertices
                 .iter()
                 .map(|v| transform.transform_point(v.extend(0.0)).truncate()),
         );
@@ -371,7 +415,7 @@ fn update_light_field_frame(
         frame.occluders.push(GpuOccluder {
             bounds_min,
             bounds_max,
-            half_height: occluder.height() * 0.5,
+            half_height: occluder.height * 0.5,
             first_vertex: first_vertex as u32,
             vertex_count: hull.len() as u32,
         });
@@ -439,7 +483,7 @@ fn update_light_field_frame(
         occluder_count: frame.occluders.len() as u32,
         star_direction: config.star_direction(*tick),
         tan_elevation: config.star_elevation.tan(),
-        max_half_height: Occluder::MAX_HEIGHT * 0.5,
+        max_half_height: AsteroidShape::MAX_HEIGHT * 0.5,
         ..default()
     };
     frame.fields.clear();

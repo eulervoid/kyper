@@ -2,7 +2,7 @@
 //! the blast radius. Shared by everything that blows up (mines, seekers, later
 //! volatile rocks).
 //!
-//! - Occluders (asteroids, for now) block the blast, so rocks are cover. An asteroid
+//! - Solid bodies' cross-sections block the blast, so rocks are cover. An asteroid
 //!   caught in it is damaged (and may split) like anything else with `Health`.
 //! - An explosion is a short-lived entity rather than a message, so it replicates and the
 //!   client can show it from replicated state (messages are re-emitted during rollback).
@@ -13,8 +13,9 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::health::{Damage, Health};
-use crate::light::{Exposure, Observable, Occluder, blocked_by_occluder};
+use crate::light::{Exposure, Observable, blocked_by_cross_section};
 use crate::match_loop::MatchState;
+use crate::slice::CrossSection;
 use crate::{SimSet, SimTick, is_authoritative};
 
 /// How long (ticks) an explosion entity stays around after it went off: long enough to
@@ -79,7 +80,7 @@ pub fn spawn_explosion(commands: &mut Commands, tick: SimTick, blast: Blast, at:
 pub(crate) fn apply_explosions(
     explosions: Query<(Entity, &Explosion, &Position), Added<Explosion>>,
     spatial: SpatialQuery,
-    occluders: Query<&Occluder>,
+    sections: Query<(), With<CrossSection>>,
     mut bodies: Query<(
         &Collider,
         &Position,
@@ -109,9 +110,9 @@ pub(crate) fn apply_explosions(
                 nearest.distance(centre)
             });
             if falloff <= 0.0
-                || blocked_by_occluder(
+                || blocked_by_cross_section(
                     &spatial,
-                    &occluders,
+                    &sections,
                     centre,
                     nearest,
                     &SpatialQueryFilter::from_excluded_entities([target]),

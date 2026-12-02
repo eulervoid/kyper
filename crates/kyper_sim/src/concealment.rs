@@ -9,7 +9,8 @@ use bevy::prelude::*;
 
 use crate::SimTick;
 use crate::fog::FogCloud;
-use crate::light::{LightConfig, LightSource, Occluder, blocked_by_occluder, in_star_shadow};
+use crate::light::{LightConfig, LightSource, blocked_by_cross_section, in_star_shadow};
+use crate::slice::{CrossSection, ShadowCaster};
 
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
@@ -115,7 +116,8 @@ pub struct Surroundings<'w, 's> {
     light_config: Res<'w, LightConfig>,
     pub config: Res<'w, ConcealmentConfig>,
     spatial: SpatialQuery<'w, 's>,
-    occluders: Query<'w, 's, &'static Occluder>,
+    sections: Query<'w, 's, (), With<CrossSection>>,
+    casters: Query<'w, 's, (&'static Position, &'static Rotation, &'static ShadowCaster)>,
     light_sources: Query<'w, 's, (&'static Position, &'static LightSource)>,
     fog_clouds: Query<'w, 's, &'static FogCloud>,
 }
@@ -125,15 +127,8 @@ impl Surroundings<'_, '_> {
     /// sources that reach it unblocked, over [`LightSource::FULL_BRIGHTNESS`]. `filter`
     /// usually excludes the thing at `point`.
     pub fn light_at(&self, point: Vec2, filter: &SpatialQueryFilter) -> f32 {
-        let star = Dir2::new(self.light_config.star_direction(*self.tick)).unwrap_or(Dir2::X);
-        if !in_star_shadow(
-            &self.spatial,
-            &self.occluders,
-            &self.light_config,
-            star,
-            point,
-            filter,
-        ) {
+        let star = self.light_config.star_vector(*self.tick);
+        if !in_star_shadow(&self.casters, star, point) {
             return 1.0;
         }
         let mut brightness = 0.0;
@@ -181,9 +176,10 @@ impl Surroundings<'_, '_> {
             .concealment(cover, self.fog_between(observer, target))
     }
 
-    /// Whether an occluder that `filter` lets through blocks the line from `from` to `to`.
+    /// Whether a body's cross-section that `filter` lets through blocks the line from
+    /// `from` to `to`.
     pub fn blocked(&self, from: Vec2, to: Vec2, filter: &SpatialQueryFilter) -> bool {
-        blocked_by_occluder(&self.spatial, &self.occluders, from, to, filter)
+        blocked_by_cross_section(&self.spatial, &self.sections, from, to, filter)
     }
 }
 

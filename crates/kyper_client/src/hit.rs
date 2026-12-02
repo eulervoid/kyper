@@ -11,7 +11,7 @@
 use avian2d::prelude::{Position, SpatialQuery, SpatialQueryFilter};
 use bevy::{camera::visibility::RenderLayers, prelude::*};
 use bevy_hanabi::{Gradient, prelude::*};
-use kyper_sim::light::blocked_by_occluder;
+use kyper_sim::light::blocked_by_cross_section;
 use kyper_sim::prelude::*;
 
 use crate::blast_dust::{BLAST_DUST_TEXTURE_SLOTS, BlastDustForm, BlastDustModifier};
@@ -112,7 +112,7 @@ fn show_projectile_hits(
     ships: Query<&Position>,
     sight: LocalSight,
     spatial: SpatialQuery,
-    occluders: Query<&Occluder>,
+    sections: Query<(), With<CrossSection>>,
     assets: Res<HitAssets>,
     mut commands: Commands,
 ) {
@@ -139,9 +139,9 @@ fn show_projectile_hits(
                 let target_filter = SpatialQueryFilter::from_excluded_entities([hit.target]);
                 sight.layers_where(|view: &PlayerView| {
                     ships.get(view.ship).is_ok_and(|ship| {
-                        !blocked_by_occluder(
+                        !blocked_by_cross_section(
                             &spatial,
-                            &occluders,
+                            &sections,
                             ship.0,
                             at + outward * 0.3,
                             &target_filter,

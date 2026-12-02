@@ -1,13 +1,13 @@
 //! Light, shadow and visibility (PLAN §7). Gameplay logic, not just rendering.
 //!
-//! - The star shines at a low elevation, so every [`Occluder`] (asteroids and any other
-//!   solid body) casts a shadow whose length follows from its height (the renderer's real
-//!   shadows match this).
+//! - The star shines at a low elevation, so every solid body (asteroids, derelicts) casts
+//!   a long shadow: its [`StarFootprint`](crate::slice::StarFootprint), derived from the
+//!   part of its mesh above the plane ([`ShadowCaster`]).
 //! - Ships can switch on their own lights (a small pool plus a headlight cone), and
 //!   sentries sweep a searchlight. Both are a [`LightSource`] and light anything they reach.
 //! - Firing, using the beam, hard thrust and a breaking shield *expose* a ship for a moment.
-//! - Ship B is visible to ship A if A has line of sight to it (occluders block both light
-//!   and sight) and A's [`Optics`] beat B's concealment at that distance (darkness, fog and
+//! - Ship B is visible to ship A if A has line of sight to it (a body's
+//!   [`CrossSection`] blocks both light and sight) and A's [`Optics`] beat B's concealment at that distance (darkness, fog and
 //!   exposure, [`crate::concealment`]), or if B is within A's short-range sensor. The same
 //!   rule holds for hazards that look for ships (seekers, sentries, grapplers), each with
 //!   its own optics.
@@ -24,6 +24,7 @@ use crate::concealment::{Cover, Optics, Surroundings, clarity};
 use crate::health::ShieldBroken;
 use crate::input::ShipInput;
 use crate::ship::{Propulsion, Ship, ShipInactive, Turret};
+use crate::slice::{CrossSection, ShadowCaster};
 use crate::{SimSet, SimTick, TICK_HZ};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -83,45 +84,9 @@ impl LightConfig {
         Vec2::from_angle(self.star_azimuth + self.star_rotation_speed * secs)
     }
 
-    /// Length of the shadow an object of this height (centred on the plane) casts onto
-    /// things in the plane.
-    pub fn shadow_length(&self, height: f32) -> f32 {
-        height * 0.5 / self.star_elevation.tan()
-    }
-}
-
-/// A vertical prism that blocks light and sight and casts a star shadow. Asteroids get one
-/// from their [`AsteroidShape`](crate::asteroid::AsteroidShape); any other body can add one.
-/// The sim's ray tests hit the entity's collider; the renderer draws `vertices`.
-#[derive(Component, Reflect, Debug, Clone, PartialEq)]
-#[reflect(Component)]
-pub struct Occluder {
-    /// Convex outline in local space, counter-clockwise.
-    vertices: Vec<Vec2>,
-    /// Vertical extent (m), centred on the plane. At most [`Occluder::MAX_HEIGHT`].
-    height: f32,
-}
-
-impl Occluder {
-    /// Height of the tallest occluder. Bounds the shadow search in the sim and the
-    /// renderer's shadow rays.
-    pub const MAX_HEIGHT: f32 = 6.0;
-
-    /// Taller bodies are capped at [`Occluder::MAX_HEIGHT`], so they cast slightly short
-    /// shadows.
-    pub fn new(vertices: Vec<Vec2>, height: f32) -> Self {
-        Self {
-            vertices,
-            height: height.min(Self::MAX_HEIGHT),
-        }
-    }
-
-    pub fn vertices(&self) -> &[Vec2] {
-        &self.vertices
-    }
-
-    pub fn height(&self) -> f32 {
-        self.height
+    /// Unit vector towards the star, above the plane.
+    pub fn star_vector(&self, tick: SimTick) -> Vec3 {
+        (self.star_direction(tick) * self.star_elevation.cos()).extend(self.star_elevation.sin())
     }
 }
 
@@ -210,7 +175,6 @@ impl Sight {
 
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<LightConfig>()
-        .register_type::<Occluder>()
         .register_type::<Observable>()
         .register_type::<Exposure>()
         .register_type::<Sight>()
@@ -404,39 +368,26 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Whether the star's light is blocked before reaching `point` (PLAN §7.2): the ray
-/// towards the star hits an occluder within that occluder's shadow length. `filter`
-/// usually excludes the thing at `point`.
+/// Whether the star's light is blocked before reaching `point` (PLAN §7.2): it lies in a
+/// body's star footprint. `star` points towards the star ([`LightConfig::star_vector`]).
 pub fn in_star_shadow(
-    spatial: &SpatialQuery,
-    occluders: &Query<&Occluder>,
-    config: &LightConfig,
-    star: Dir2,
+    casters: &Query<(&Position, &Rotation, &ShadowCaster)>,
+    star: Vec3,
     point: Vec2,
-    filter: &SpatialQueryFilter,
 ) -> bool {
-    spatial
-        .ray_hits(
-            point,
-            star,
-            config.shadow_length(Occluder::MAX_HEIGHT),
-            8,
-            true,
-            filter,
-        )
-        .iter()
-        .any(|hit| {
-            occluders
-                .get(hit.entity)
-                .is_ok_and(|occluder| hit.distance <= config.shadow_length(occluder.height))
-        })
+    casters.iter().any(|(position, rotation, caster)| {
+        let to_local = rotation.inverse();
+        let local_star = (to_local * star.truncate()).extend(star.z);
+        caster.shades(to_local * (point - position.0), local_star)
+    })
 }
 
-/// Whether a straight line between two points is blocked by an occluder that `filter`
-/// lets through (it usually excludes the thing at `to`).
-pub fn blocked_by_occluder(
+/// Whether a straight line between two points is blocked by a body's cross-section that
+/// `filter` lets through (it usually excludes the thing at `to`). The cross-section is the
+/// body's collider, so this is a ray cast.
+pub fn blocked_by_cross_section(
     spatial: &SpatialQuery,
-    occluders: &Query<&Occluder>,
+    sections: &Query<(), With<CrossSection>>,
     from: Vec2,
     to: Vec2,
     filter: &SpatialQueryFilter,
@@ -447,7 +398,7 @@ pub fn blocked_by_occluder(
     };
     spatial
         .cast_ray_predicate(from, direction, offset.length(), true, filter, &|e| {
-            occluders.contains(e)
+            sections.contains(e)
         })
         .is_some()
 }

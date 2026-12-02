@@ -2813,7 +2813,8 @@ fn blocked_transport_waits_for_a_gap() {
         .spawn((
             RigidBody::Static,
             Collider::rectangle(half.x * 2.0, half.y * 2.0),
-            Occluder::new(outline, 3.2),
+            CrossSection::convex(&outline),
+            ShadowCaster::prism(&outline, 3.2),
             Position(Vec2::new(0.0, 14.0)),
             Transform::from_translation(Vec3::new(0.0, 14.0, 0.0)),
         ))
@@ -3059,7 +3060,7 @@ fn asteroids_block_line_of_sight() {
 }
 
 /// A wreck-like body: a static box that is no asteroid but blocks light and sight.
-fn spawn_test_occluder(app: &mut App, position: Vec2) -> Entity {
+fn spawn_test_solid(app: &mut App, position: Vec2) -> Entity {
     use avian2d::prelude::{Collider, Position, RigidBody};
     let half = Vec2::new(3.0, 4.0);
     let outline = vec![
@@ -3072,7 +3073,8 @@ fn spawn_test_occluder(app: &mut App, position: Vec2) -> Entity {
         .spawn((
             RigidBody::Static,
             Collider::rectangle(half.x * 2.0, half.y * 2.0),
-            Occluder::new(outline, 3.2),
+            CrossSection::convex(&outline),
+            ShadowCaster::prism(&outline, 3.2),
             Position(position),
             Transform::from_translation(position.extend(0.0)),
         ))
@@ -3080,21 +3082,21 @@ fn spawn_test_occluder(app: &mut App, position: Vec2) -> Entity {
 }
 
 #[test]
-fn any_occluder_casts_shadows_and_blocks_sight() {
+fn any_solid_body_casts_shadows_and_blocks_sight() {
     let mut app = empty_app();
     app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
-    spawn_test_occluder(&mut app, Vec2::new(10.0, 0.0));
+    spawn_test_solid(&mut app, Vec2::new(10.0, 0.0));
     let a = spawn_test_ship(&mut app, Vec2::new(4.0, 20.0));
     let b = spawn_test_ship(&mut app, Vec2::new(4.0, 0.0));
     app.update();
     app.update();
-    assert!(!sees(&app, a, b), "B is in the occluder's shadow");
+    assert!(!sees(&app, a, b), "B is in the body's shadow");
     teleport(&mut app, b, Vec2::new(4.0, -12.0));
     assert!(sees(&app, a, b), "B is lit and in line of sight");
-    // B lit, on the star side; A on the far side, occluder in between.
+    // B lit, on the star side; A on the far side, the body in between.
     teleport(&mut app, b, Vec2::new(18.0, 0.0));
     teleport(&mut app, a, Vec2::new(-12.0, 0.0));
-    assert!(!sees(&app, a, b), "the occluder blocks the view");
+    assert!(!sees(&app, a, b), "the body blocks the view");
 }
 
 #[test]

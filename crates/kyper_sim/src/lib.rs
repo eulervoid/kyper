@@ -39,12 +39,14 @@ pub mod noise;
 pub mod pickup;
 pub mod radar;
 pub mod rng;
+pub mod rock_mesh;
 pub mod salvage;
 pub mod scavenger;
 pub mod seeker;
 pub mod sentry;
 pub mod ship;
 pub mod ship_stats;
+pub mod slice;
 pub mod transport;
 pub mod weapon;
 pub mod weld;
@@ -71,7 +73,7 @@ pub mod prelude {
     pub use crate::input::{CanisterTransfer, ShipInput, Steering};
     pub use crate::item::{ItemConfig, ItemKind, ItemUse};
     pub use crate::light::{
-        Contact, Exposure, Glimpse, LightConfig, LightSource, Observable, Occluder, Sight,
+        Contact, Exposure, Glimpse, LightConfig, LightSource, Observable, Sight,
     };
     pub use crate::loadout::{Gear, Haul, Loadout, LoadoutFitting};
     pub use crate::match_loop::{
@@ -83,6 +85,7 @@ pub mod prelude {
     pub use crate::pickup::{Pickup, PickupConfig};
     pub use crate::radar::{Radar, RadarConfig};
     pub use crate::rng::SimRng;
+    pub use crate::rock_mesh::RockMesh;
     pub use crate::salvage::{
         AbandonShip, Derelict, DerelictKind, Salvage, SalvageConfig, SalvageSpot, SpotState,
     };
@@ -91,6 +94,7 @@ pub mod prelude {
     pub use crate::sentry::{Sentry, SentryConfig, SentryMode, SentryMount};
     pub use crate::ship::{Brake, Propulsion, Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
     pub use crate::ship_stats::{ModuleConfig, PlacedModule, ShipStats};
+    pub use crate::slice::{CrossSection, ShadowCaster, StarFootprint};
     pub use crate::transport::{
         BeaconCharge, CONTAINERS, Container, Course, Lane, Transport, TransportConfig,
         TransportState, WarpOut,
@@ -240,7 +244,7 @@ impl Plugin for SimPlugin {
                     scavenger::plugin,
                     explosion::plugin,
                 ),
-                (light::plugin, concealment::plugin),
+                (light::plugin, concealment::plugin, slice::plugin),
                 ai::plugin,
                 arena::plugin,
                 match_loop::plugin,

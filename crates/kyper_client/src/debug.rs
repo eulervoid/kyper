@@ -773,7 +773,7 @@ fn draw_light_test(
     config: Res<LightConfig>,
     surroundings: Surroundings,
     spatial: SpatialQuery,
-    occluders: Query<&Occluder>,
+    sections: Query<(), With<CrossSection>>,
     cameras: Query<(&Transform, Option<&PlayerView>), With<FollowCamera>>,
     ships: Query<(&Position, &Optics), (With<Ship>, Without<ShipInactive>)>,
     sights: Query<&Sight>,
@@ -803,11 +803,11 @@ fn draw_light_test(
         for y in -steps..=steps {
             for x in -steps..=steps {
                 let point = center + Vec2::new(x as f32, y as f32) * LIGHT_TEST_SPACING;
-                // Occluder tops aren't in the plane; the sim never tests points there.
+                // Inside a rock; the sim never tests points there.
                 if spatial
                     .point_intersections(point, &no_filter)
                     .iter()
-                    .any(|entity| occluders.contains(*entity))
+                    .any(|entity| sections.contains(*entity))
                 {
                     continue;
                 }

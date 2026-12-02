@@ -15,10 +15,11 @@ use crate::geometry::{
     clip_half_plane, convex_hull, nearest_surface, polygon_area, polygon_centroid, polygon_width,
 };
 use crate::health::{Damage, Destroyed, Health};
-use crate::light::Occluder;
 use crate::match_loop::MatchState;
 use crate::pickup::PickupConfig;
 use crate::rng::SimRng;
+use crate::rock_mesh::RockMesh;
+use crate::slice::{CrossSection, ShadowCaster};
 use crate::{SimSet, is_authoritative};
 
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -63,8 +64,8 @@ pub struct Cut {
 
 /// Gameplay shape of an asteroid plus how it was made.
 ///
-/// Immutable: a chip replaces the whole shape, so `Insert` observers (collider, occluder,
-/// the client's mesh) see every change, on the server and on replicating clients alike.
+/// Immutable: a chip replaces the whole shape, so `Insert` observers (the mesh and its
+/// slices) see every change, on the server and on replicating clients alike.
 #[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[component(immutable)]
 #[reflect(Component)]
@@ -78,15 +79,16 @@ pub struct AsteroidShape {
     /// orientation of their source, so this offset is the only difference between frames.
     pub source_offset: Vec2,
     /// Convex outline in local space, counter-clockwise: the source outline clipped by
-    /// `cuts`. The collider and mass are built from it. Centred on the centroid when the
+    /// `cuts`, the mesh's silhouette from above (its hull, for a concave model). Chips,
+    /// splits, health and crystal slots follow it; the collider is the mesh's
+    /// cross-section ([`crate::rock_mesh::RockMesh::cross_section`]). Centred on the centroid when the
     /// asteroid is spawned or split off; chips keep the frame (so welds, beam anchors and
     /// crystal slots stay put) and leave the centroid off the origin.
     pub vertices: Vec<Vec2>,
-    /// Vertical extent (m), centred on the plane. Not simulated physically (everything is
-    /// 2D), but it sets how long the asteroid's shadow is. Uncut asteroids have the height
-    /// of their source; cut ones the height a rock of their thickness would have (see
-    /// [`AsteroidShape::cut`]), so thin pieces come out low. The client squashes the carved
-    /// source mesh to it.
+    /// Vertical extent (m), centred on the plane. Uncut asteroids have the height of their
+    /// source; cut ones the height a rock of their thickness would have (see
+    /// [`AsteroidShape::cut`]), so thin pieces come out low. The carved source mesh is
+    /// squashed to it, so it sets how long the asteroid's shadow is.
     pub height: f32,
 }
 
@@ -111,10 +113,13 @@ impl AsteroidShape {
     /// Distance (m) within which an outline vertex counts as lying on a cut line.
     const ON_CUT: f32 = 1e-3;
 
+    /// Height of the tallest asteroid (m). Bounds the 2D light field's shadow rays.
+    pub const MAX_HEIGHT: f32 = 6.0;
+
     /// Height of a procedural rock of the given radius. Bigger rocks are taller, so they
     /// read as more massive.
     pub fn procedural_height(radius: f32) -> f32 {
-        (radius * 0.8).clamp(0.4, Occluder::MAX_HEIGHT)
+        (radius * 0.8).clamp(0.4, Self::MAX_HEIGHT)
     }
 
     pub fn procedural(seed: u64, radius: f32) -> Self {
@@ -135,10 +140,9 @@ impl AsteroidShape {
         )
     }
 
-    /// Capped like the occluder, so the mesh matches its shadow; very tall models cast
-    /// slightly short shadows.
+    /// Capped at [`AsteroidShape::MAX_HEIGHT`]: very tall models are squashed a little.
     fn model_height(model: &AsteroidModel, scale: f32) -> f32 {
-        (model.height * scale).min(Occluder::MAX_HEIGHT)
+        (model.height * scale).min(Self::MAX_HEIGHT)
     }
 
     fn uncut(source: AsteroidSource, outline: Vec<Vec2>, height: f32) -> Self {
@@ -221,10 +225,6 @@ impl AsteroidShape {
     /// Narrowest width of the outline (m).
     pub fn thickness(&self) -> f32 {
         polygon_width(&self.vertices)
-    }
-
-    pub fn occluder(&self) -> Occluder {
-        Occluder::new(self.vertices.clone(), self.height)
     }
 }
 
@@ -364,7 +364,7 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<AsteroidFieldConfig>()
         .init_resource::<AsteroidFieldConfig>()
         .init_resource::<AsteroidModels>()
-        .add_observer(shape_collider_and_occluder)
+        .add_observer(build_rock)
         .add_systems(
             FixedUpdate,
             (
@@ -384,22 +384,48 @@ pub(crate) fn plugin(app: &mut App) {
         );
 }
 
-/// Asteroids collide and block light and sight with their shape, rebuilt whenever it
-/// changes (chips). An observer rather than part of [`asteroid_bundle`], so replicated
-/// asteroids on network clients get it too. Avian recomputes the mass from the new
-/// collider.
-fn shape_collider_and_occluder(
+/// Builds an asteroid's mesh from its shape, and its slices from the mesh: the
+/// cross-section is its collider (Avian recomputes the mass from it) and blocks light and
+/// sight, the part above the plane casts its star shadow (PLAN §7.4). Rebuilt whenever the
+/// shape changes (chips), carving only the new cuts. An observer rather than part of
+/// [`asteroid_bundle`], so replicated asteroids on network clients get it too.
+///
+/// A rock whose mesh can't be built (an unknown model, or cuts that leave nothing by
+/// rounding) is a prism over its outline instead, as is the section of one whose mesh
+/// misses the plane.
+fn build_rock(
     trigger: On<Insert<AsteroidShape>>,
-    shapes: Query<&AsteroidShape>,
+    rocks: Query<(&AsteroidShape, Option<&RockMesh>)>,
+    models: Res<AsteroidModels>,
     mut commands: Commands,
 ) {
-    if let Ok(shape) = shapes.get(trigger.entity) {
-        let collider =
-            Collider::convex_hull(&shape.vertices).unwrap_or_else(|| Collider::circle(0.5));
-        commands
-            .entity(trigger.entity)
-            .insert((collider, shape.occluder()));
-    }
+    let Ok((shape, previous)) = rocks.get(trigger.entity) else {
+        return;
+    };
+    let mesh = RockMesh::new(shape, &models, previous);
+    let section = mesh
+        .as_ref()
+        .and_then(RockMesh::cross_section)
+        .unwrap_or_else(|| CrossSection::convex(&shape.vertices));
+    let caster = match &mesh {
+        Some(mesh) => mesh.shadow_caster(),
+        None => {
+            warn!(
+                "could not build asteroid mesh from {:?}, using a prism",
+                shape.source
+            );
+            ShadowCaster::prism(&shape.vertices, shape.height)
+        }
+    };
+    let collider = section.collider().unwrap_or_else(|| Collider::circle(0.5));
+    // One insert, so observers of the slices see the mesh they come from.
+    let mut rock = commands.entity(trigger.entity);
+    match mesh {
+        Some(mesh) => rock.insert((collider, section, caster, mesh)),
+        None => rock
+            .remove::<RockMesh>()
+            .insert((collider, section, caster)),
+    };
 }
 
 /// Convex outline of a procedural asteroid: points around a circle with jittered radius,
@@ -443,7 +469,7 @@ pub fn asteroid_bundle(
 
 /// Constant physics components of an asteroid. Network clients add these to replicated
 /// asteroids ("blueprint" pattern); the collider follows the shape (see
-/// [`shape_collider_and_occluder`]).
+/// [`build_rock`]).
 pub fn asteroid_physics(config: &AsteroidFieldConfig) -> impl Bundle + use<> {
     (RigidBody::Dynamic, ColliderDensity(config.density))
 }
@@ -778,9 +804,14 @@ mod tests {
             "chipping a corner off keeps the rest as tall"
         );
 
-        let light = crate::light::LightConfig::default();
-        let shadow = |shape: &AsteroidShape| light.shadow_length(shape.occluder().height());
-        assert!(shadow(&sliver) < shadow(&rock) * 0.25);
+        // The shadow is as long as the mesh is high.
+        let top = |shape: &AsteroidShape| {
+            RockMesh::new(shape, &AsteroidModels::default(), None)
+                .unwrap()
+                .shadow_caster()
+                .top()
+        };
+        assert!(top(&sliver) < top(&rock) * 0.25);
 
         let (sliver_of_sliver, _) = sliver.cut(Vec2::ZERO, Vec2::Y).unwrap();
         assert!(

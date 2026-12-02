@@ -43,7 +43,7 @@ pub(super) fn plugin(app: &mut App) {
 }
 
 /// The layer of space fog fills (world z, m): from the plane to a little above the tallest
-/// rocks' tops (`Occluder::MAX_HEIGHT / 2`).
+/// rocks' tops (`AsteroidShape::MAX_HEIGHT / 2`).
 pub const FOG_BOTTOM: f32 = 0.0;
 pub const FOG_TOP: f32 = 4.0;
 

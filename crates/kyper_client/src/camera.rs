@@ -107,12 +107,12 @@ pub fn plugin(app: &mut App) {
         );
 }
 
-/// A camera looking straight down from above `position`. Cameras on the same screen
-/// render in `order`; each renders into an image of its own, which the composite camera
-/// shows (`lay_out_views`). Lit by Bevy's 3D pipeline (PLAN §7.4): HDR with an AgX tone curve and
-/// bloom, SSAO, and TAA, which also smooths the soft shadows' noise
-/// (`ShadowFilteringMethod::Temporal`) and the jagged edges of shadows at the low star. TAA and SSAO bring the depth, normal and motion
-/// vector prepasses; fog clouds also stop their march at the depth
+/// A camera looking straight down from above `position`, rendering in `order` into an
+/// image of its own, which the composite camera shows (`lay_out_views`). Lit by Bevy's 3D
+/// pipeline (PLAN §7.4): HDR with an AgX tone curve and bloom, SSAO, and TAA, which also
+/// smooths the soft shadows' noise (`ShadowFilteringMethod::Temporal`) and the jagged edges
+/// of shadows at the low star. TAA and SSAO bring the depth, normal and motion vector
+/// prepasses; fog clouds also stop their march at the depth
 /// (`crate::lighting::FogMaterial`).
 pub fn follow_camera(position: Vec2, order: isize) -> impl Bundle {
     (
@@ -243,25 +243,27 @@ fn lay_out_views(
             physical_area.min.as_vec2() / scale_factor,
             physical_area.max.as_vec2() / scale_factor,
         );
-        if !fits || area.0 != logical_area {
-            let image = images.add(Image::new_target_texture(
-                size.x,
-                size.y,
-                TextureFormat::Rgba8UnormSrgb,
-                None,
-            ));
+        if !fits {
             *target = RenderTarget::Image(ImageRenderTarget {
-                handle: image.clone(),
+                handle: images.add(Image::new_target_texture(
+                    size.x,
+                    size.y,
+                    TextureFormat::Rgba8UnormSrgb,
+                    None,
+                )),
                 scale_factor,
             });
+        }
+        if (!fits || area.0 != logical_area)
+            && let RenderTarget::Image(image_target) = &*target
+            && let Ok((mut sprite, mut transform)) = tiles.get_mut(shown_by.0)
+        {
             area.0 = logical_area;
-            if let Ok((mut sprite, mut transform)) = tiles.get_mut(shown_by.0) {
-                sprite.image = image;
-                sprite.custom_size = Some(logical_area.size());
-                // The composite camera's origin is the window's centre, with +Y up.
-                let centre = logical_area.center() - window.size() / 2.0;
-                transform.translation = Vec3::new(centre.x, -centre.y, 0.0);
-            }
+            sprite.image = image_target.handle.clone();
+            sprite.custom_size = Some(logical_area.size());
+            // The composite camera's origin is the window's centre, with +Y up.
+            let centre = logical_area.center() - window.size() / 2.0;
+            transform.translation = Vec3::new(centre.x, -centre.y, 0.0);
         }
         let height = if split {
             SPLIT_VIEW_HEIGHT

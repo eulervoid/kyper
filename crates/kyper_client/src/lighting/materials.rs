@@ -1,30 +1,30 @@
-//! Materials that read the light textures by world XY, and what they share.
+//! Materials that read the light field's textures by world XY, and what the materials share.
 
 use bevy::{
     asset::{AssetPath, embedded_asset, embedded_path},
     prelude::*,
-    render::render_resource::{AsBindGroup, ShaderType},
+    render::{
+        render_resource::{AsBindGroup, ShaderType},
+        storage::ShaderBuffer,
+    },
     shader::ShaderRef,
 };
 
-use super::{
-    FIELD_SIZE, LightFieldFrame, LightFieldTextures, MAX_LIGHT_SOURCES, update_light_field_frame,
-};
-use crate::camera::MAX_VIEWS;
+use super::{FIELD_SIZE, LightFieldTextures, SliceRows};
 use crate::glimpse::GlimpseLooks;
 
 pub(super) fn plugin(app: &mut App) {
     embedded_asset!(app, "visibility.wesl");
+    embedded_asset!(app, "slice_visibility.wesl");
+    embedded_asset!(app, "scene_lighting.wesl");
     embedded_asset!(app, "glow_material.wesl");
     app.add_plugins(MaterialPlugin::<GlowMaterial>::default())
         .init_resource::<SharedShaders>()
-        .add_systems(
-            PostUpdate,
-            update_glow_materials.after(update_light_field_frame),
-        );
+        .add_systems(PostUpdate, update_glow_materials);
 }
 
-/// Shader modules other shaders import (`visibility.wesl`), kept loaded: Bevy only loads
+/// Shader modules other shaders import (`visibility.wesl`, `slice_visibility.wesl`,
+/// `scene_lighting.wesl`), kept loaded: Bevy only loads
 /// the imports of embedded shaders that something holds.
 #[derive(Resource)]
 struct SharedShaders(#[allow(dead_code)] Vec<Handle<Shader>>);
@@ -32,67 +32,12 @@ struct SharedShaders(#[allow(dead_code)] Vec<Handle<Shader>>);
 impl FromWorld for SharedShaders {
     fn from_world(world: &mut World) -> Self {
         let assets = world.resource::<AssetServer>();
-        Self(vec![assets.load(
-            AssetPath::from_path_buf(embedded_path!("visibility.wesl")).with_source("embedded"),
-        )])
-    }
-}
-
-/// Where each layer of the light textures is centred, so a material samples the layer of
-/// the field around the view drawing it: the one whose centre is nearest the view's
-/// camera. Must match `LightLayers` in `visibility.wesl`.
-#[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct LightLayers {
-    /// xy = centre of each layer's field.
-    centers: [Vec4; MAX_VIEWS],
-    count: u32,
-}
-
-impl LightLayers {
-    pub(super) fn of(frame: &LightFieldFrame) -> Self {
-        let count = frame.fields.len() as u32;
-        let mut centers = [Vec4::ZERO; MAX_VIEWS];
-        // With one field there is nothing to pick from. Its centre stays out of the
-        // materials, which would otherwise change (and re-upload) whenever the camera moves.
-        if count > 1 {
-            for (center, field_center) in centers.iter_mut().zip(frame.field_centers()) {
-                *center = field_center.extend(0.0).extend(0.0);
-            }
-        }
-        Self { centers, count }
-    }
-}
-
-/// Where the light sources of one layer of the light textures are. The light texture says
-/// how much light arrives, not from where, so surfaces use these to shade by which way
-/// they face the lights. Must match `LightSourceSpots` in `scene_material.wesl`.
-#[derive(ShaderType, Clone, Copy, Debug, PartialEq)]
-pub(super) struct LightSourceSpots {
-    count: u32,
-    /// xy = position, in the order of the layer's field.
-    spots: [Vec4; MAX_LIGHT_SOURCES],
-}
-
-impl Default for LightSourceSpots {
-    fn default() -> Self {
-        Self {
-            count: 0,
-            spots: [Vec4::ZERO; MAX_LIGHT_SOURCES],
-        }
-    }
-}
-
-impl LightSourceSpots {
-    /// Per layer, the light sources its field traced.
-    pub(super) fn of(frame: &LightFieldFrame) -> [Self; MAX_VIEWS] {
-        let mut layers = [Self::default(); MAX_VIEWS];
-        for (layer, field) in layers.iter_mut().zip(&frame.fields) {
-            layer.count = field.light_source_count;
-            for (spot, pose) in layer.spots.iter_mut().zip(&field.light_source_poses) {
-                *spot = pose.truncate().truncate().extend(0.0).extend(0.0);
-            }
-        }
-        layers
+        let load = |path| assets.load(AssetPath::from_path_buf(path).with_source("embedded"));
+        Self(vec![
+            load(embedded_path!("visibility.wesl")),
+            load(embedded_path!("slice_visibility.wesl")),
+            load(embedded_path!("scene_lighting.wesl")),
+        ])
     }
 }
 
@@ -100,22 +45,16 @@ pub(super) fn shader(path: std::path::PathBuf) -> ShaderRef {
     ShaderRef::Path(AssetPath::from_path_buf(path).with_source("embedded"))
 }
 
-/// Keep the glow materials' light layers on the fields traced this frame.
-fn update_glow_materials(
-    frame: Res<LightFieldFrame>,
-    looks: Res<GlimpseLooks>,
-    mut materials: ResMut<Assets<GlowMaterial>>,
-) {
-    let light_layers = LightLayers::of(&frame);
-    let glimpse = looks.shader_params();
-    if materials.iter().all(|(_, material)| {
-        material.params.light_layers == light_layers && material.params.glimpse == glimpse
-    }) {
+/// Keep the glow materials on the glimpse looks (F2).
+fn update_glow_materials(looks: Res<GlimpseLooks>, mut materials: ResMut<Assets<GlowMaterial>>) {
+    if !looks.is_changed() {
         return;
     }
+    let glimpse = looks.shader_params();
     for (_, material) in materials.iter_mut() {
-        material.params.light_layers = light_layers;
-        material.params.glimpse = glimpse;
+        if material.params.glimpse != glimpse {
+            material.params.glimpse = glimpse;
+        }
     }
 }
 
@@ -130,10 +69,13 @@ pub struct GlowMaterial {
     star_light: Handle<Image>,
     #[texture(3, dimension = "2d_array")]
     source_light: Handle<Image>,
-    #[texture(4, dimension = "2d_array")]
-    sight: Handle<Image>,
     #[texture(5, dimension = "2d_array")]
     cloud_shade: Handle<Image>,
+    /// `SliceRows`: which view draws it, and what its ship sees.
+    #[storage(120, read_only)]
+    slice_lamps: Handle<ShaderBuffer>,
+    #[storage(121, read_only)]
+    slice_rows: Handle<ShaderBuffer>,
 }
 
 #[derive(ShaderType, Clone)]
@@ -149,7 +91,6 @@ struct GlowParams {
     /// In sight shadow, how much of what lies behind is hidden (0..1).
     fog_cover: f32,
     field_size: f32,
-    light_layers: LightLayers,
     /// `GlimpseLooks::shader_params`: how faintly glimpsed things are drawn.
     glimpse: Vec4,
 }
@@ -157,6 +98,7 @@ struct GlowParams {
 impl GlowMaterial {
     pub fn new(
         textures: &LightFieldTextures,
+        slice_rows: &SliceRows,
         unlit_color: Color,
         star_color: Color,
         light_source_color: Color,
@@ -169,13 +111,13 @@ impl GlowMaterial {
                 fog_hatch_color: LinearRgba::NONE,
                 fog_cover: 0.0,
                 field_size: FIELD_SIZE,
-                light_layers: LightLayers::default(),
                 glimpse: GlimpseLooks::default().shader_params(),
             },
             star_light: textures.star_light.clone(),
             source_light: textures.source_light.clone(),
-            sight: textures.sight.clone(),
             cloud_shade: textures.cloud_shade.clone(),
+            slice_lamps: slice_rows.lamps.clone(),
+            slice_rows: slice_rows.rows.clone(),
         }
     }
 

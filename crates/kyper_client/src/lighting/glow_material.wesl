@@ -1,9 +1,8 @@
 // Faint additive surfaces in the plane, glowing where light reaches and fading in sight
 // shadow (see `lighting/mod.rs`).
 import bevy_pbr::render::forward_io::VertexOutput;
-import super::visibility::{
-    LightLayers, light_layer, fogged, drawn_clarity, glimpse_opacity, glimpsed,
-};
+import super::visibility::{fogged, drawn_clarity, glimpse_opacity, glimpsed};
+import super::slice_visibility::{view_index, in_sight};
 
 struct GlowParams {
     unlit_color: vec4<f32>,
@@ -12,7 +11,6 @@ struct GlowParams {
     fog_hatch_color: vec4<f32>,
     fog_cover: f32,
     field_size: f32,
-    light_layers: LightLayers,
     // x = faint brightness, y = faint saturation, z = opaque clarity (`GlimpseLooks`).
     glimpse: vec4<f32>,
 }
@@ -23,8 +21,6 @@ struct GlowParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var light_sampler: sampler;
 // rgb = the light sources' light, in their colours.
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var source_light: texture_2d_array<f32>;
-// r = 1 where the view's ship sees, 0 in sight shadow.
-@group(constants::MATERIAL_BIND_GROUP) @binding(4) var sight: texture_2d_array<f32>;
 // r = the share of the star's light the fog clouds let through (see `light_field.wesl`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var cloud_shade: texture_2d_array<f32>;
 
@@ -49,12 +45,14 @@ fn hatching(position: vec2<f32>) -> f32 {
 
 @fragment
 fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
-    let layer = light_layer(params.light_layers);
+    // The view drawing this, and its layer of the light field.
+    let view = view_index();
+    let layer = i32(view);
     let uv = mesh.world_position.xy / params.field_size;
     let star_here = textureSample(star_light, light_sampler, uv, layer);
     let sources_here = textureSample(source_light, light_sampler, uv, layer);
     let sources = sources_here.rgb;
-    let fog = 1.0 - textureSample(sight, light_sampler, uv, layer).r;
+    let fog = 1.0 - in_sight(view, mesh.world_position.xy);
     let through_fog = textureSample(cloud_shade, light_sampler, uv, layer).r;
     let star = mix(star_here.g, star_here.r, PLANE_SHARE) * through_fog;
     var color = params.unlit_color.rgb + params.star_color.rgb * star

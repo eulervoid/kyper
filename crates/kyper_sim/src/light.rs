@@ -297,76 +297,142 @@ pub struct LightSource {
 }
 
 impl LightSource {
-    /// Brightness at which a point counts as fully lit (PLAN §7.3): the pool's at its
-    /// source, so a light always lights its owner fully.
-    pub const FULL_BRIGHTNESS: f32 = POOL_BRIGHTNESS;
+    /// Brightness at which a point counts as fully lit (PLAN §7.3): the cone's at its
+    /// nominal range, on its axis. The pool is twice as bright at its source, so a light
+    /// always lights its owner fully.
+    pub const FULL_BRIGHTNESS: f32 = 0.3;
     /// Brightness below which a light adds nothing, and takes no ray.
     pub const MIN_BRIGHTNESS: f32 = 1e-3;
 
-    /// How bright this light at `origin` is at `point`, ignoring rocks: the shape the
-    /// client's light pass draws (`light_field.wesl`, which mirrors these constants), so
-    /// what looks lit is as lit in the sim. The pool peaks at the source and falls off
-    /// like a point light; the cone has soft sides. Both fade out smoothly a little past
-    /// their nominal range.
+    /// How bright this light at `origin` is at `point`, ignoring rocks: its pool's and its
+    /// cone's lamps, as the client's Bevy lights shine them (falloff and cone, PLAN §7.4),
+    /// so what looks lit is as lit in the sim.
     pub fn brightness_at(&self, origin: Vec2, point: Vec2) -> f32 {
         let offset = point - origin;
-        let distance = offset.length();
-        let mut brightness = 0.0;
-        if self.pool_radius > 0.0 {
-            let core = POOL_CORE * self.pool_radius;
-            let pool_shape = 1.0 / (1.0 + (distance * distance) / (core * core));
-            brightness += POOL_BRIGHTNESS
-                * pool_shape
-                * falloff(distance, self.pool_radius * POOL_FADE_FACTOR);
+        let pool = self.pool().map_or(0.0, |pool| pool.brightness_at(offset));
+        let cone = self.cone().map_or(0.0, |cone| cone.brightness_at(offset));
+        pool + cone
+    }
+
+    /// The pool, a point light: as bright as a [`Lamp::pool`] of `pool_radius`.
+    pub fn pool(&self) -> Option<Lamp> {
+        (self.pool_radius > 0.0).then(|| Lamp::pool(self.pool_radius, 1.0))
+    }
+
+    /// The cone, a spotlight along `cone_direction`: as bright as [`FULL_BRIGHTNESS`] on
+    /// its axis at `cone_range`, fading out a little past it, with soft sides.
+    ///
+    /// [`FULL_BRIGHTNESS`]: Self::FULL_BRIGHTNESS
+    pub fn cone(&self) -> Option<ConeLamp> {
+        if self.cone_range <= 0.0 {
+            return None;
         }
-        if self.cone_range > 0.0 {
-            // Not `angle_to`, which is NaN at the source.
-            let angle = self
-                .cone_direction
-                .perp_dot(offset)
-                .atan2(self.cone_direction.dot(offset))
-                .abs();
-            let across = 1.0
-                - smoothstep(
-                    CONE_CORE * self.cone_half_angle,
-                    CONE_EDGE * self.cone_half_angle,
-                    angle,
-                );
-            let emerging = smoothstep(0.0, CONE_EMERGE, distance);
-            brightness += CONE_BRIGHTNESS
-                * across
-                * emerging
-                * falloff(distance, self.cone_range * CONE_FADE_FACTOR);
-        }
-        brightness
+        let mut cone = ConeLamp {
+            lamp: Lamp {
+                height: CONE_HEIGHT,
+                intensity: 1.0,
+                range: self.cone_range * CONE_FADE_FACTOR,
+            },
+            direction: self.cone_direction,
+            inner_angle: CONE_CORE * self.cone_half_angle,
+            outer_angle: CONE_EDGE * self.cone_half_angle,
+        };
+        let at_range = cone.brightness_at(self.cone_direction * self.cone_range);
+        cone.lamp.intensity = CONE_REACH_MARGIN * Self::FULL_BRIGHTNESS / at_range.max(1e-9);
+        Some(cone)
     }
 }
 
-/// How far past its nominal range (as a multiple of it) a light fades out.
+/// A light that shines from a point above the plane, as Bevy's point lights do (PLAN
+/// §7.4): inverse square, windowed to nothing at `range` (Bevy's `getDistanceAttenuation`).
+/// Brightness is how bright it draws a white surface facing it, on the scale the client's
+/// colours are tuned on (the star's light is `STAR_COLOR`, about 1.9).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lamp {
+    /// Height (m) above the plane it shines from.
+    pub height: f32,
+    /// Brightness 1 m from it (brightness × m²).
+    pub intensity: f32,
+    /// Distance (m) at which it has faded to nothing.
+    pub range: f32,
+}
+
+impl Lamp {
+    /// A pool of light around a point in the plane, `radius` (m) across in effect and
+    /// `brightness` times as bright as a ship light's pool. It shines from half its radius
+    /// up, so it falls off gently near its source (`1 / (1 + d² / h²)`) and like a point
+    /// light further out, and fades out a little past its radius.
+    pub fn pool(radius: f32, brightness: f32) -> Self {
+        let height = POOL_CORE * radius;
+        Self {
+            height,
+            intensity: POOL_BRIGHTNESS * brightness * height * height,
+            range: radius * POOL_FADE_FACTOR,
+        }
+    }
+
+    /// How bright it is at `offset` from the point in the plane below it.
+    pub fn brightness_at(&self, offset: Vec2) -> f32 {
+        let distance_squared = offset.length_squared() + self.height * self.height;
+        self.intensity * distance_attenuation(distance_squared, self.range)
+    }
+}
+
+/// A spotlight: a [`Lamp`] that shines only along `direction` (in the plane), fully within
+/// `inner_angle` of it and fading to nothing at `outer_angle` (Bevy's spot attenuation).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ConeLamp {
+    pub lamp: Lamp,
+    /// World-space unit vector.
+    pub direction: Vec2,
+    /// Half angles (rad).
+    pub inner_angle: f32,
+    pub outer_angle: f32,
+}
+
+impl ConeLamp {
+    /// How bright it is at `offset` from the point in the plane below it.
+    pub fn brightness_at(&self, offset: Vec2) -> f32 {
+        let towards = offset.extend(-self.lamp.height);
+        let Some(towards) = towards.try_normalize() else {
+            return 0.0;
+        };
+        let cos_angle = towards.dot(self.direction.extend(0.0));
+        self.lamp.brightness_at(offset) * self.attenuation(cos_angle)
+    }
+
+    /// Bevy's spot attenuation (Filament's): smooth between the cone's inner and outer
+    /// angle, by the cosine of the angle from its axis.
+    fn attenuation(&self, cos_angle: f32) -> f32 {
+        let cos_outer = self.outer_angle.cos();
+        let scale = 1.0 / (self.inner_angle.cos() - cos_outer).max(1e-4);
+        let attenuation = ((cos_angle - cos_outer) * scale).clamp(0.0, 1.0);
+        attenuation * attenuation
+    }
+}
+
+/// Bevy's `getDistanceAttenuation`: inverse square, windowed smoothly to 0 at `range`.
+fn distance_attenuation(distance_squared: f32, range: f32) -> f32 {
+    let factor = distance_squared / (range * range);
+    let window = (1.0 - factor * factor).clamp(0.0, 1.0);
+    window * window / distance_squared.max(1e-4)
+}
+
+/// How far past its radius (as a multiple of it) a pool fades out.
 const POOL_FADE_FACTOR: f32 = 1.6;
-const POOL_BRIGHTNESS: f32 = 0.6;
-/// Share of the pool radius within which the pool stays near full brightness.
+/// A ship light's pool at its source: twice what lights a point fully.
+const POOL_BRIGHTNESS: f32 = 2.0 * LightSource::FULL_BRIGHTNESS;
+/// Share of the pool radius it shines from, above the plane.
 const POOL_CORE: f32 = 0.5;
+/// How far past its nominal range (as a multiple of it) a cone fades out.
 const CONE_FADE_FACTOR: f32 = 1.8;
 /// The cone's sides soften from this share of its half angle to past it.
 const CONE_CORE: f32 = 0.5;
 const CONE_EDGE: f32 = 1.3;
-const CONE_BRIGHTNESS: f32 = 1.5;
-/// Distance (m) over which a cone builds up, so it doesn't add to the pool at the source.
-const CONE_EMERGE: f32 = 3.0;
-
-/// Smooth falloff from 1 at the light to 0 at `fade_distance`, flat near the light.
-fn falloff(distance: f32, fade_distance: f32) -> f32 {
-    let x = (distance / fade_distance).clamp(0.0, 1.0);
-    let window = 1.0 - x * x;
-    window * window
-}
-
-/// WGSL's `smoothstep`.
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
+/// Height (m) a cone shines from: about a ship's turret.
+const CONE_HEIGHT: f32 = 1.0;
+/// A cone is a little brighter than full at its range, so it lights a point there fully.
+const CONE_REACH_MARGIN: f32 = 1.02;
 
 /// Whether the star's light is blocked before reaching `point` (PLAN §7.2): it lies in a
 /// body's star footprint. `star` points towards the star ([`LightConfig::star_vector`]).
@@ -576,5 +642,16 @@ mod tests {
         assert!(dim > 0.1 && dim < 0.6, "past the cone: {dim}");
         assert_eq!(lit(Vec2::X * 55.0), 0.0, "faded out");
         assert!(lit(Vec2::Y * 20.0) < 0.01, "beside the cone");
+    }
+
+    #[test]
+    fn a_pool_lights_its_source_fully_falls_off_gently_and_fades_past_its_radius() {
+        let pool = Lamp::pool(6.0, 1.0);
+        let at = |distance: f32| pool.brightness_at(Vec2::X * distance);
+        assert!(at(0.0) > 1.9 * LightSource::FULL_BRIGHTNESS, "{}", at(0.0));
+        // `1 / (1 + d² / h²)` near the source, h = 3 m, a little less for the window.
+        let half_height = at(3.0) / at(0.0);
+        assert!(half_height > 0.42 && half_height <= 0.5, "{half_height}");
+        assert_eq!(at(6.0 * 1.6), 0.0);
     }
 }

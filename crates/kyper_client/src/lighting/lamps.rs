@@ -1,0 +1,251 @@
+//! The game's lamps as Bevy lights (PLAN §7.4). A sim `LightSource` (ship lights, sentry
+//! searchlights) shines as a `PointLight` (its pool) and a `SpotLight` (its cone); a
+//! client `LightPool` (flashes, engines, projectiles, the laser's spot, shield bursts) as a
+//! `PointLight`. Both are children of what gives them off, so they take its render layers
+//! (only the views that draw it get its light) and its `MeshTag` (each view scales the
+//! light by how clearly it draws the owner, `slice_visibility.wesl`). Their shape is the
+//! sim's (`kyper_sim::Lamp`), so what looks lit is lit.
+//!
+//! The plane's cross-sections block every lamp ([`SliceOccluded`], `slice_rows`). A Bevy
+//! shadow map costs about 0.13 ms per spotlight here and a point light's cube about 3.7 ms
+//! (in the spike), so only the few spotlights nearest the cameras get one ([`LampLooks`]),
+//! and point lights never do.
+
+use std::f32::consts::PI;
+
+use bevy::{prelude::*, transform::TransformSystems};
+use kyper_sim::prelude::*;
+
+use super::{LightPool, SIM_LIGHT_COLOR, slice_rows::SliceOccluded};
+use crate::camera::FollowCamera;
+
+pub(super) fn plugin(app: &mut App) {
+    app.register_type::<LampLooks>()
+        .init_resource::<LampLooks>()
+        .add_observer(light_pool_lamp)
+        .add_systems(
+            PostUpdate,
+            (shine_sim_lights, shine_light_pools, budget_shadow_maps)
+                .chain()
+                .before(TransformSystems::Propagate),
+        );
+}
+
+/// How the lamps look (F2).
+#[derive(Resource, Reflect, Debug, Clone, PartialEq)]
+#[reflect(Resource)]
+pub struct LampLooks {
+    /// How many spotlights (the sim's cones, nearest the cameras and brightest first) get a
+    /// real shadow map, so the rocks' 3D shapes shadow them. The rest are blocked by the
+    /// cross-sections only. Each costs about 0.13 ms.
+    pub shadowed_spotlights: usize,
+    /// A pool's size as a share of its radius: how soft the edges of what blocks it are.
+    pub pool_size: f32,
+    /// A cone's size (m).
+    pub cone_size: f32,
+}
+
+impl Default for LampLooks {
+    fn default() -> Self {
+        Self {
+            shadowed_spotlights: 2,
+            pool_size: 0.08,
+            cone_size: 0.3,
+        }
+    }
+}
+
+/// A Bevy light's intensity (lumens) that draws a white surface facing it as bright as
+/// `intensity` (brightness at 1 m, `kyper_sim::Lamp`): Bevy divides lumens by 4π for its
+/// luminous intensity, and Lambert divides by π (the exposure is 1, `crate::camera`).
+fn bevy_intensity(intensity: f32) -> f32 {
+    intensity * 4.0 * PI * PI
+}
+
+/// The Bevy lights of a sim `LightSource`, children of its owner.
+#[derive(Component, Debug)]
+struct SimLightLamps {
+    pool: Entity,
+    cone: Entity,
+}
+
+/// The sim's cone of a `SimLightLamps`.
+#[derive(Component, Debug)]
+struct SimCone;
+
+/// Keep a `PointLight` and a `SpotLight` on everything with a `LightSource`, shaped as its
+/// pool and cone.
+fn shine_sim_lights(
+    mut commands: Commands,
+    looks: Res<LampLooks>,
+    sources: Query<(
+        Entity,
+        &LightSource,
+        &GlobalTransform,
+        Option<&SimLightLamps>,
+    )>,
+    switched_off: Query<(Entity, &SimLightLamps), Without<LightSource>>,
+    mut pools: Query<(&mut PointLight, &mut Transform), Without<SpotLight>>,
+    mut cones: Query<(&mut SpotLight, &mut Transform), Without<PointLight>>,
+) {
+    for (owner, lamps) in &switched_off {
+        commands.entity(lamps.pool).despawn();
+        commands.entity(lamps.cone).despawn();
+        commands.entity(owner).remove::<SimLightLamps>();
+    }
+    for (owner, source, owner_transform, lamps) in &sources {
+        let lamps = match lamps {
+            Some(lamps) => lamps,
+            None => {
+                let pool = commands
+                    .spawn((
+                        Name::new("Pool light"),
+                        PointLight::default(),
+                        SliceOccluded,
+                        ChildOf(owner),
+                    ))
+                    .id();
+                let cone = commands
+                    .spawn((
+                        Name::new("Cone light"),
+                        SpotLight::default(),
+                        SimCone,
+                        SliceOccluded,
+                        ChildOf(owner),
+                    ))
+                    .id();
+                commands.entity(owner).insert(SimLightLamps { pool, cone });
+                continue;
+            }
+        };
+        let to_local = owner_transform.rotation().inverse();
+        if let (Ok((mut light, mut transform)), Some(pool)) =
+            (pools.get_mut(lamps.pool), source.pool())
+        {
+            // Lights have no `PartialEq`; Bevy extracts them every frame anyway.
+            *light = PointLight {
+                color: Color::LinearRgba(SIM_LIGHT_COLOR),
+                intensity: bevy_intensity(pool.intensity),
+                range: pool.range,
+                radius: looks.pool_size * source.pool_radius,
+                shadow_maps_enabled: false,
+                ..*light
+            };
+            transform.set_if_neq(Transform::from_xyz(0.0, 0.0, pool.height));
+        }
+        if let (Ok((mut light, mut transform)), Some(cone)) =
+            (cones.get_mut(lamps.cone), source.cone())
+        {
+            *light = SpotLight {
+                color: Color::LinearRgba(SIM_LIGHT_COLOR),
+                intensity: bevy_intensity(cone.lamp.intensity),
+                range: cone.lamp.range,
+                radius: looks.cone_size,
+                inner_angle: cone.inner_angle,
+                outer_angle: cone.outer_angle,
+                ..*light
+            };
+            let along = to_local * cone.direction.extend(0.0);
+            transform.set_if_neq(
+                Transform::from_xyz(0.0, 0.0, cone.lamp.height).looking_to(along, Vec3::Z),
+            );
+        }
+    }
+}
+
+/// The `PointLight` a `LightPool` shines as: a child, so the pool's owner code moves and
+/// fades the pool and the light follows.
+#[derive(Component, Debug)]
+struct PoolLamp(Entity);
+
+fn light_pool_lamp(
+    add: On<Add<LightPool>>,
+    looks: Res<LampLooks>,
+    pools: Query<&LightPool>,
+    mut commands: Commands,
+) {
+    let Ok(pool) = pools.get(add.entity) else {
+        return;
+    };
+    let lamp = commands
+        .spawn((
+            Name::new("Light pool light"),
+            pool_light(pool, &looks),
+            SliceOccluded,
+            ChildOf(add.entity),
+        ))
+        .id();
+    commands.entity(add.entity).insert(PoolLamp(lamp));
+}
+
+/// A pool's light, shaped as the pool (`LightPool::lamp`), above it by the lamp's height. A
+/// pool that casts nothing hides its light, so it takes no row.
+fn pool_light(pool: &LightPool, looks: &LampLooks) -> (PointLight, Transform, Visibility) {
+    let shape = pool.lamp();
+    let light = PointLight {
+        color: Color::LinearRgba(pool.color),
+        intensity: bevy_intensity(shape.intensity),
+        range: shape.range,
+        radius: looks.pool_size * pool.radius,
+        shadow_maps_enabled: false,
+        ..default()
+    };
+    let visibility = if pool.brightness > 0.0 {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    (
+        light,
+        Transform::from_xyz(0.0, 0.0, shape.height),
+        visibility,
+    )
+}
+
+fn shine_light_pools(
+    looks: Res<LampLooks>,
+    pools: Query<(&LightPool, &PoolLamp), Changed<LightPool>>,
+    mut lights: Query<(&mut PointLight, &mut Transform, &mut Visibility)>,
+) {
+    for (pool, lamp) in &pools {
+        let Ok((mut light, mut transform, mut visibility)) = lights.get_mut(lamp.0) else {
+            continue;
+        };
+        let (wanted_light, wanted_transform, wanted_visibility) = pool_light(pool, &looks);
+        *light = wanted_light;
+        transform.set_if_neq(wanted_transform);
+        visibility.set_if_neq(wanted_visibility);
+    }
+}
+
+/// Give a shadow map to the `LampLooks::shadowed_spotlights` sim cones that matter most:
+/// bright and near a camera.
+fn budget_shadow_maps(
+    looks: Res<LampLooks>,
+    cameras: Query<&GlobalTransform, With<FollowCamera>>,
+    mut cones: Query<(Entity, &GlobalTransform, &mut SpotLight), With<SimCone>>,
+) {
+    let cameras: Vec<Vec2> = cameras
+        .iter()
+        .map(|camera| camera.translation().truncate())
+        .collect();
+    let mut ranked: Vec<(Entity, f32)> = cones
+        .iter()
+        .map(|(entity, transform, light)| {
+            let position = transform.translation().truncate();
+            let nearest = cameras
+                .iter()
+                .map(|camera| camera.distance_squared(position))
+                .fold(f32::INFINITY, f32::min);
+            (entity, light.intensity / (1.0 + nearest))
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    ranked.truncate(looks.shadowed_spotlights);
+    for (entity, _, mut light) in &mut cones {
+        let shadowed = ranked.iter().any(|(chosen, _)| *chosen == entity);
+        if light.shadow_maps_enabled != shadowed {
+            light.shadow_maps_enabled = shadowed;
+        }
+    }
+}

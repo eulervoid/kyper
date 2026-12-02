@@ -160,10 +160,6 @@ fn init_light_field_pipelines(
                     9,
                     texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
                 ),
-                (
-                    10,
-                    texture_storage_2d(TextureFormat::Rgba8Unorm, StorageTextureAccess::WriteOnly),
-                ),
                 (11, storage_buffer_read_only::<Vec<Vec4>>(false)),
                 (
                     12,
@@ -273,7 +269,6 @@ fn prepare_light_field_bind_groups(
         Some(seeds_b),
         Some(star_light),
         Some(source_light),
-        Some(sight),
         Some(cloud_shade),
     ) = (
         gpu_images.get(&textures.occluder_map),
@@ -281,7 +276,6 @@ fn prepare_light_field_bind_groups(
         gpu_images.get(&textures.edge_seeds[1]),
         gpu_images.get(&textures.star_light),
         gpu_images.get(&textures.source_light),
-        gpu_images.get(&textures.sight),
         gpu_images.get(&textures.cloud_shade),
     )
     else {
@@ -344,10 +338,9 @@ fn prepare_light_field_bind_groups(
                     ..default()
                 })
             };
-            let (star_light_layer, source_light_layer, sight_layer, cloud_shade_layer) = (
+            let (star_light_layer, source_light_layer, cloud_shade_layer) = (
                 layer_of(star_light),
                 layer_of(source_light),
-                layer_of(sight),
                 layer_of(cloud_shade),
             );
             let draw_occluder_map = bind_group(
@@ -369,7 +362,6 @@ fn prepare_light_field_bind_groups(
                     (5, final_seeds),
                     (8, &star_light_layer),
                     (9, &source_light_layer),
-                    (10, &sight_layer),
                     (11, fog_blobs.clone()),
                     (12, &cloud_shade_layer),
                 )),

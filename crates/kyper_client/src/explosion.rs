@@ -32,7 +32,7 @@ use crate::blast_dust::{
 };
 use crate::camera::PlayerView;
 use crate::hit::{HitAssets, spawn_chip_burst};
-use crate::lighting::{GlowMaterial, LightFieldFrame, LightFieldTextures, LightPool};
+use crate::lighting::{GlowMaterial, LightFieldFrame, LightFieldTextures, LightPool, SliceRows};
 use crate::render::LocalSight;
 use crate::smoke::{
     SMOKE_GRID, SMOKE_TEXTURE_SLOTS, SixWaySmokeModifier, SmokeLightmaps, bake_smoke_lightmaps,
@@ -454,6 +454,7 @@ fn show_warp_outs(
     warps: Query<(Entity, &WarpOut, &Position), Without<Shown>>,
     assets: Res<ExplosionAssets>,
     textures: Res<LightFieldTextures>,
+    slice_rows: Res<SliceRows>,
     mut materials: ResMut<Assets<GlowMaterial>>,
     mut commands: Commands,
 ) {
@@ -461,6 +462,7 @@ fn show_warp_outs(
         commands.entity(entity).insert(Shown);
         let material = materials.add(GlowMaterial::new(
             &textures,
+            &slice_rows,
             WARP_COLOR.into(),
             Color::BLACK,
             Color::BLACK,
@@ -865,6 +867,7 @@ fn show_chip_dust(
     assets: Res<ExplosionAssets>,
     hit_assets: Res<HitAssets>,
     textures: Res<LightFieldTextures>,
+    slice_rows: Res<SliceRows>,
     mut materials: ResMut<Assets<GlowMaterial>>,
     mut commands: Commands,
 ) {
@@ -917,6 +920,7 @@ fn show_chip_dust(
                     &mut commands,
                     &assets,
                     &textures,
+                    &slice_rows,
                     &mut materials,
                     at.extend(z),
                     outward,
@@ -935,6 +939,7 @@ fn spawn_chip_debris(
     commands: &mut Commands,
     assets: &ExplosionAssets,
     textures: &LightFieldTextures,
+    slice_rows: &SliceRows,
     materials: &mut Assets<GlowMaterial>,
     at: Vec3,
     outward: Vec2,
@@ -943,7 +948,7 @@ fn spawn_chip_debris(
     layers: RenderLayers,
 ) {
     let glow = |color: LinearRgba, lit: LinearRgba| {
-        GlowMaterial::new(textures, color.into(), lit.into(), lit.into())
+        GlowMaterial::new(textures, slice_rows, color.into(), lit.into(), lit.into())
     };
     let mut random = xorshift(seed ^ at.x.to_bits() ^ at.y.to_bits().rotate_left(16));
 

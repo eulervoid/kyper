@@ -18,7 +18,7 @@ use bevy::{
 use kyper_sim::prelude::*;
 
 use crate::lighting::{
-    LightFieldTextures, LightPool, SceneMaterial, SightFog, additive_glow, scene_material,
+    LightPool, SceneMaterial, SightFog, SliceRows, additive_glow, scene_material,
 };
 
 /// Firing rises this fast (1/s), so a burst shows at once...
@@ -134,7 +134,7 @@ fn add_flames(
     bodies: Query<(Entity, &Thrusters, Option<&Children>), Changed<Thrusters>>,
     flames: Query<(), With<Flame>>,
     mesh: Res<FlameMesh>,
-    textures: Res<LightFieldTextures>,
+    slice_rows: Res<SliceRows>,
     mut materials: ResMut<Assets<SceneMaterial>>,
     mut commands: Commands,
 ) {
@@ -145,7 +145,7 @@ fn add_flames(
             }
         }
         let glow =
-            |color: LinearRgba| scene_material(&textures, additive_glow(color), SightFog::Fogged);
+            |color: LinearRgba| scene_material(&slice_rows, additive_glow(color), SightFog::Fogged);
         let flame_color = thrusters.color.mix(&Color::WHITE, 0.1).to_linear() * 2.5;
         let flame_material = materials.add(glow(flame_color));
         let core_material = materials.add(glow(CORE_COLOR));

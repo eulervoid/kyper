@@ -70,7 +70,7 @@ const CRACKLE_LOOK: StrikeLook = StrikeLook {
 const BURST_COLOR: LinearRgba = LinearRgba::rgb(2.0, 5.0, 8.0);
 /// A ship's burst grows to 2.5 times the shield's size over half a second; a transport's,
 /// round a far bigger outline, grows less but is brighter, lasts longer, throws sparks all
-/// round and flashes the light field.
+/// round and flashes its light around.
 const SHIP_BURST: Burst = Burst {
     growth: 2.5,
     secs: 0.5,
@@ -446,7 +446,7 @@ struct Burst {
     brightness: f32,
     /// Spark bursts thrown out all round the outline.
     sparks: u32,
-    /// Brightness of the flash in the light field (0: none).
+    /// Brightness of the flash's light (0: none).
     flash: f32,
 }
 

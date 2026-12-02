@@ -57,7 +57,10 @@ fn star_reach(mesh: VertexOutput) -> f32 {
 fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     let view = view_index();
     let point = mesh.world_position.xyz;
-    let lamps = media_grid_light(media_grid, media_grid_sampler, view, point).rgb;
+    // Below the plane (the dust sheet, the grid, the lowest motes), the plane's light, which
+    // the sim lights things by: the lamps' cones, 1 m up, would reach under it only further
+    // out, so the dust would show less of what is lit.
+    let lamps = media_grid_light(media_grid, media_grid_sampler, view, vec3(point.xy, max(point.z, 0.0))).rgb;
     var color = params.unlit_color.rgb + params.lamp_color.rgb * media_lamp_light(lamps);
     if any(params.star_color.rgb > vec3(0.0)) {
         color += params.star_color.rgb * star_reach(mesh);

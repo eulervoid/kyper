@@ -299,7 +299,7 @@ fn flash_muzzle(
         light,
         Transform::from_xyz(0.0, muzzle_offset, flash_z).with_scale(scale),
         // The views that see the shooter, which it would inherit only later in the frame: its
-        // light must not reach the others' light fields even for a frame.
+        // light must not reach the others' views even for a frame.
         layers.clone(),
     ));
 }

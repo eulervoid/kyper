@@ -38,8 +38,12 @@ pub const BEAM_Z: f32 = 0.4;
 const GRID_Z: f32 = -0.3;
 /// Height of the dust sheet, just below the grid.
 const DUST_Z: f32 = -0.35;
-/// Dust motes float in a slab around the plane, for a little parallax.
-const DUST_MOTE_Z: std::ops::Range<f32> = -3.0..1.0;
+/// Dust motes float in a slab around the plane, for a little parallax, and around the
+/// lamps' cones (1 m up, `kyper_sim::ConeLamp`), so beams pass through them.
+const DUST_MOTE_Z: std::ops::Range<f32> = -1.0..2.0;
+/// How bright a mote is in the star's light: faint, so open space stays dark, but the star's
+/// shadows show as darker stretches of space.
+const DUST_MOTE_STARLIT: Color = Color::srgb(0.22, 0.21, 0.2);
 /// Motes per square metre.
 const DUST_MOTE_DENSITY: f32 = 0.12;
 
@@ -320,7 +324,7 @@ fn spawn_dust(
                     &scene_buffers,
                     Color::BLACK,
                     Color::BLACK,
-                    Color::srgb(0.05, 0.055, 0.065),
+                    Color::srgb(0.057, 0.063, 0.074),
                 )
                 .with_fog(Color::srgb(0.02, 0.022, 0.026), 0.5),
             ),
@@ -341,9 +345,10 @@ fn decoration_random(seed: u32) -> impl FnMut() -> f32 {
     }
 }
 
-/// Tiny dust motes scattered over the arena. Dark on their own and in the star's light,
-/// they catch the light sources, so headlight beams and their shadows read as volumes. One static mesh of small
-/// quads; the light texture is sampled per mote by world XY.
+/// Tiny dust motes scattered over the arena, the media's specks: dark on their own, they
+/// catch the lamps and faintly the star, so headlight beams and their shadows read as
+/// volumes, and star shadows show in space. One static mesh of small quads, lit from the
+/// media grid (`GlowMaterial`).
 fn spawn_dust_motes(
     mut commands: Commands,
     arena: Res<ArenaConfig>,
@@ -385,8 +390,8 @@ fn spawn_dust_motes(
             &grid,
             &scene_buffers,
             Color::BLACK,
-            Color::BLACK,
-            Color::srgb(1.2, 1.3, 1.45),
+            DUST_MOTE_STARLIT,
+            Color::srgb(1.37, 1.48, 1.65),
         ))),
         Transform::default(),
     ));

@@ -1,7 +1,7 @@
 //! Hit effects where a shot lands: a small burst of sparks thrown back out against the
 //! shot, blue where a shield takes it, yellow off a hull, orange off rock; a few motes of
-//! dust off hulls and rocks, lit by the light field like blast dust (a shield hit is a clean
-//! energy splash); and a tiny flash in the light field. Built like the explosions
+//! dust off hulls and rocks, lit like blast dust (a shield hit is a clean energy splash);
+//! and a tiny flash of light. Built like the explosions
 //! (`crate::explosion`), only much smaller and shorter. Presentation only.
 //!
 //! Triggered by the replicated `ProjectileHit` the sim leaves where a shot lands, not by its
@@ -51,7 +51,7 @@ const DUST_LIFETIME_MAX: f32 = 1.4;
 /// Half the angle (rad) the dust spreads over, around straight back out.
 const DUST_SPREAD: f32 = 1.3;
 
-/// The flash lights the light field this far (m) for a bolt.
+/// The flash lights the world this far (m) for a bolt.
 const FLASH_REACH: f32 = 2.0;
 const FLASH_BRIGHTNESS: f32 = 1.2;
 const FLASH_SECS: f32 = 0.12;
@@ -69,7 +69,7 @@ pub(crate) struct HitAssets {
     dust: Handle<EffectAsset>,
     chip_sparks: Handle<EffectAsset>,
     chip_dust: Handle<EffectAsset>,
-    /// The light field's star and source light, which the dust reads.
+    /// The media grid, which the dust reads.
     light: Vec<Handle<Image>>,
 }
 
@@ -251,7 +251,7 @@ pub(crate) fn spawn_hit(
         },
         // Out from the surface, so it lights the hit side.
         transform.with_translation(at + (outward * 0.3).extend(0.0)),
-        // The light field of a view only gets the flashes its player sees.
+        // A view only gets the flashes its player sees.
         layers,
         ExpiresAfter(Timer::from_seconds(FLASH_SECS, TimerMode::Once)),
     ));

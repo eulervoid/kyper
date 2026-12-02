@@ -7,9 +7,9 @@
 //! - a fireball of GPU particles (`bevy_hanabi`) that starts white hot, cools through orange and
 //!   red and turns into dark smoke that drifts and thins out,
 //! - sparks: fast, thin streaks stretched along their velocity, cooling as they slow down,
-//! - dust that lingers after the smoke: motes and a faint haze, lit by the light field
+//! - dust that lingers after the smoke: motes and a faint haze, lit like the smoke
 //!   (`crate::blast_dust`),
-//! - a flash (a `LightPool`) in the light field, so rocks around the blast light up and cast shadows.
+//! - a flash (a `LightPool`), so rocks around the blast light up and cast shadows.
 //!
 //! A chip throws dust and sparks like a shot hit, only more (`crate::hit`); its debris and
 //! warp-outs are simple meshes whose glow material fades out (`Fading`).
@@ -50,7 +50,7 @@ const RADIUS_PROPERTY: &str = "radius";
 const TOWARDS_STAR_PROPERTY: &str = "towards_star";
 /// Name of the fireball's property holding where it went off (world xy).
 const CENTER_PROPERTY: &str = "center";
-/// Name of the fireball's property holding the layer of the light texture that covers it.
+/// Name of the effects' property holding which view's media grid covers them.
 pub(crate) const LIGHT_VIEW_PROPERTY: &str = "light_view";
 
 const FIRE_PARTICLES: f32 = 110.0;
@@ -60,7 +60,7 @@ const SPARK_PARTICLES: f32 = 70.0;
 const SPARK_LIFETIME_MIN: f32 = 0.3;
 const SPARK_LIFETIME_MAX: f32 = 1.1;
 
-/// The flash lights the light field out to this many blast radii.
+/// The flash lights the world out to this many blast radii.
 const FLASH_REACH: f32 = 2.5;
 const FLASH_BRIGHTNESS: f32 = 5.0;
 const FLASH_SECS: f32 = 0.6;
@@ -381,7 +381,7 @@ fn spawn_explosion(
             duration: FLASH_SECS,
         },
         transform,
-        // The light field of a view only gets the flashes its player sees.
+        // A view only gets the flashes its player sees.
         layers,
         ExpiresAfter(Timer::from_seconds(FLASH_SECS, TimerMode::Once)),
     ));

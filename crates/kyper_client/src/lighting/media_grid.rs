@@ -68,12 +68,13 @@ const GRID_TEXEL_SIZE: f32 = 0.25;
 /// World size (m) of a view's grid: a 16:9 view from the follow camera and more (the corner
 /// of a 32:9 view lies about 107 m from its centre, past it, where little is seen).
 const GRID_SIZE: f32 = GRID_TEXELS as f32 * GRID_TEXEL_SIZE;
-/// Height (m) of the lowest layer (the deepest dust motes), and between layers. The highest
-/// is the fog's top.
-const GRID_BOTTOM: f32 = -3.0;
-const GRID_LAYER_STEP: f32 = 1.0;
+/// Height (m) of the lowest layer (below the deepest dust motes), and between layers: fine
+/// enough for a cone 1 m up, which lights a slab only a few metres thick. The highest is the
+/// fog's top.
+const GRID_BOTTOM: f32 = -2.0;
+const GRID_LAYER_STEP: f32 = 0.5;
 /// Height layers per view.
-const GRID_HEIGHTS: u32 = 8;
+const GRID_HEIGHTS: u32 = 13;
 /// Layers per view in the grid texture: the heights, then the sight layer.
 const GRID_LAYERS_PER_VIEW: u32 = GRID_HEIGHTS + 1;
 /// The fog clouds the media and surfaces are shaded by. Must match `fog_shade.wesl`.

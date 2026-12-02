@@ -76,6 +76,9 @@ fn distance_attenuation(distance_squared: f32, range: f32) -> f32 {
     return window * window / max(distance_squared, 1e-4);
 }
 
+/// Within this share of its range, a lamp lights the media as brightly as there.
+const MEDIA_LAMP_NEAR: f32 = 0.1;
+
 /// The lamps' light at `point`, in their colours: each as bright as Bevy lights a surface
 /// facing it, blocked by the cross-sections as the sim blocks it, as faint as the view draws
 /// its owner, and dimmed by the fog it crosses.
@@ -90,7 +93,13 @@ fn lamps_light(point: vec3<f32>) -> vec3<f32> {
         }
         let cos_angle = dot(offset, lamp.direction) * inverseSqrt(max(distance_squared, 1e-8));
         let cone = saturate(cos_angle * lamp.cone_scale + lamp.cone_offset);
-        let brightness = distance_attenuation(distance_squared, lamp.range) * cone * cone
+        // Near the lamp, no brighter than a tenth of its range away, or right below it on
+        // the plane: the sim's lamps are shaped to light the plane out to their range (a
+        // headlight is hundreds of times as bright 1 m out), and the fog around a lamp would
+        // glow over everything near it, its own ship too.
+        let near = max(lamp.position.z, MEDIA_LAMP_NEAR * lamp.range);
+        let lit_distance_squared = max(distance_squared, near * near);
+        let brightness = distance_attenuation(lit_distance_squared, lamp.range) * cone * cone
             * lamp_clarity(lamp.light_id, grid.view_index);
         if brightness < 1e-4 {
             continue;

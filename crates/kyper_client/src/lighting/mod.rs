@@ -108,8 +108,8 @@ impl FromWorld for SceneBuffers {
 /// A pool of coloured light that only the client draws: an explosion's flash, an engine's
 /// glow, a projectile's. Lights the scene like a sim `LightSource` pool, but the sim knows
 /// nothing of it, so it never reveals anyone; and like everything drawn, it is left out
-/// while hidden, and out of the fields of the views that don't draw it (a ship's engines
-/// cast no light for a player who can't see the ship).
+/// while hidden, and out of the views that don't draw it (a ship's engines cast no light for
+/// a player who can't see the ship).
 #[derive(Component, Debug, Clone, Copy)]
 #[require(Transform, Visibility)]
 pub struct LightPool {

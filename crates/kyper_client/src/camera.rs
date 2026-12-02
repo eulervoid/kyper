@@ -70,7 +70,7 @@ pub struct FollowCamera {
 
 /// A local player's view of the match, on the camera that follows their ship. The HUD,
 /// evac pointers and salvage prompt of the view target its camera, and the lighting
-/// traces a light field around each.
+/// fills a media grid around each.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct PlayerView {
     /// Position on screen, from the left; also the view's own render layer.

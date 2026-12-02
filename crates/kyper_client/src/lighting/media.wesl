@@ -46,10 +46,10 @@ fn media_light(
 
 // The media grid's layout (`media_grid.rs`; a test checks they match).
 const MEDIA_GRID_SIZE: f32 = 160.0;
-const MEDIA_GRID_BOTTOM: f32 = -3.0;
-const MEDIA_GRID_LAYER_STEP: f32 = 1.0;
-const MEDIA_GRID_HEIGHTS: u32 = 8u;
-const MEDIA_GRID_LAYERS_PER_VIEW: u32 = 9u;
+const MEDIA_GRID_BOTTOM: f32 = -2.0;
+const MEDIA_GRID_LAYER_STEP: f32 = 0.5;
+const MEDIA_GRID_HEIGHTS: u32 = 13u;
+const MEDIA_GRID_LAYERS_PER_VIEW: u32 = 14u;
 
 /// The light the media grid `grid` holds for view `view` at `point`, between the two height
 /// layers around it: rgb = the lamps' light, a = the star's share.

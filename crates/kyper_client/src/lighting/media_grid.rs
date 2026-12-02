@@ -12,13 +12,13 @@
 //! - Above the height layers, one layer says whether the view's ship sees each texel (its
 //!   sight row), so particles get the fog of war.
 //!
-//! The grid is one `Rgba16Float` 2D array, [`GRID_LAYERS_PER_VIEW`] layers per view (in 8
-//! bits the faint end of smooth light bands). Its texels are addressed toroidally by world
-//! texel, so readers sample it by world XY alone, between the two height layers around them.
-//! Particles read everything from it (`MEDIA_GRID_WGSL`); the fog clouds and glow materials
-//! read the lamps from it, but take the star from the shadow map per pixel: at the star's 7°
-//! a layer apart shifts a shadow by about 8 m, so the grid's star is only good enough for
-//! the soft particles. All of them shade with `media.wesl`.
+//! The grid is one `Rgba16Float` 2D array, [`GRID_LAYERS_PER_VIEW`] layers per view (not 8
+//! bits: the faint end of smooth light would band). Its texels are addressed toroidally by
+//! world texel, so readers sample it by world XY alone, between the two height layers around
+//! them (`media_grid_light` in `media.wesl`). Particles read everything from it; the fog
+//! clouds and glow materials read the lamps from it, but take the star from the shadow map
+//! per pixel: at the star's 7° a layer apart shifts a shadow by about 4 m, so the grid's star
+//! is only good enough for the soft particles. All of them shade with `media.wesl`.
 //!
 //! The fog clouds' blobs are written here too, for every material that dims light by the
 //! fog (`SceneBuffers::fog_clouds`).

@@ -175,4 +175,154 @@ mod tests {
             "gone before the server stops sending it"
         );
     }
+
+    /// A ship in sight of a local player, as the sim and this client run it: one frame per
+    /// `app.update()` at 60 Hz (the sim ticks at 64 Hz in between).
+    struct GlimpseScene {
+        app: App,
+        observer: Entity,
+        target: Entity,
+    }
+
+    fn glimpse_scene() -> GlimpseScene {
+        use std::time::Duration;
+
+        use bevy::time::TimeUpdateStrategy;
+        use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_bundle};
+        use kyper_sim::{SimPlugin, prelude::*};
+
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            SimPlugin::default(),
+            plugin,
+        ))
+        .init_resource::<RevealAll>()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+            1.0 / 60.0,
+        )))
+        .insert_resource(MatchSettings {
+            ai_count: 0,
+            seed: Some(1),
+            ..default()
+        });
+        app.finish();
+        app.cleanup();
+        app.world_mut()
+            .resource_mut::<NextState<MatchState>>()
+            .set(MatchState::Running);
+        app.update();
+        // An empty field but for one rock; the star towards +X, so it shades the area left
+        // of it.
+        let field: Vec<Entity> = app
+            .world_mut()
+            .query_filtered::<Entity, Or<(
+                With<Asteroid>,
+                With<Observable>,
+                With<Derelict>,
+                With<FogCloud>,
+            )>>()
+            .iter(app.world())
+            .collect();
+        for entity in field {
+            app.world_mut().despawn(entity);
+        }
+        app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
+        let rock_config = app.world().resource::<AsteroidFieldConfig>().clone();
+        let shape = AsteroidShape::procedural(7, 4.0);
+        app.world_mut().spawn(asteroid_bundle(
+            shape,
+            &rock_config,
+            Vec2::new(10.0, 0.0),
+            0.0,
+        ));
+        let ship_config = app.world().resource::<ShipConfig>().clone();
+        let [observer, target] = [Vec2::new(4.0, 20.0), Vec2::new(4.0, -12.0)].map(|at| {
+            let mut commands = app.world_mut().commands();
+            spawn_ship(&mut commands, &ship_config, at)
+        });
+        app.world_mut().spawn(PlayerView {
+            index: 0,
+            ship: observer,
+        });
+        GlimpseScene {
+            app,
+            observer,
+            target,
+        }
+    }
+
+    impl GlimpseScene {
+        fn place(&mut self, ship: Entity, at: Vec2) {
+            use avian2d::prelude::Position;
+            self.app
+                .world_mut()
+                .entity_mut(ship)
+                .insert((Position(at), Transform::from_translation(at.extend(0.0))));
+        }
+
+        /// One frame; how opaque the view draws the target.
+        fn frame(&mut self) -> f32 {
+            self.app.update();
+            let drawn = self.app.world().get::<DrawnClarity>(self.target).unwrap();
+            GlimpseLooks::default().opacity(drawn.0[0])
+        }
+
+        /// Flies `ship` from `from` to `to` over `secs`, a frame at a time, and returns how
+        /// opaque the target is drawn each frame, then for another second.
+        fn fly(&mut self, ship: Entity, from: Vec2, to: Vec2, secs: f32) -> Vec<f32> {
+            let frames = (secs * 60.0) as usize;
+            let mut opacities = Vec::new();
+            for frame in 0..=frames + 60 {
+                let along = (frame as f32 / frames as f32).min(1.0);
+                self.place(ship, from.lerp(to, along));
+                opacities.push(self.frame());
+            }
+            opacities
+        }
+    }
+
+    /// Largest change of opacity from one 60 Hz frame to the next.
+    const MAX_STEP: f32 = 0.08;
+
+    fn assert_no_jumps(opacities: &[f32], what: &str) {
+        for pair in opacities.windows(2) {
+            assert!(
+                (pair[1] - pair[0]).abs() <= MAX_STEP,
+                "{what}: jumps from {} to {}",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
+
+    /// A ship slipping into a rock's shadow 20 m from the observer (reach 15 m there, band
+    /// to 22.5 m) and out again, then the observer backing off across the band's edge:
+    /// the sim's clarity jumps at the shadow's edge, the drawn opacity doesn't.
+    #[test]
+    fn a_ship_crossing_a_shadow_edge_or_the_band_edge_fades_without_jumps() {
+        let mut scene = glimpse_scene();
+        let (observer, target) = (scene.observer, scene.target);
+        let lit = Vec2::new(4.0, -12.0);
+        let shadowed = Vec2::new(4.0, 0.0);
+        let settled = scene.fly(target, lit, lit, 0.5);
+        assert_eq!(settled.last(), Some(&1.0), "lit, faded in");
+
+        let into_shadow = scene.fly(target, lit, shadowed, 1.0);
+        assert_no_jumps(&into_shadow, "into the shadow");
+        let glimpsed = *into_shadow.last().unwrap();
+        assert!(glimpsed > 0.0 && glimpsed < 1.0, "glimpsed: {glimpsed}");
+
+        let away = scene.fly(observer, Vec2::new(4.0, 20.0), Vec2::new(4.0, 30.0), 1.0);
+        assert_no_jumps(&away, "across the band's edge");
+        assert_eq!(away.last(), Some(&0.0), "beyond the band");
+
+        let back = scene.fly(observer, Vec2::new(4.0, 30.0), Vec2::new(4.0, 12.0), 0.5);
+        assert_no_jumps(&back, "back within the reach");
+        assert_eq!(back.last(), Some(&1.0));
+
+        let out_of_shadow = scene.fly(target, shadowed, lit, 0.3);
+        assert_no_jumps(&out_of_shadow, "out of the shadow");
+    }
 }

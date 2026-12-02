@@ -2085,10 +2085,22 @@ mod tests {
     }
 
     fn split_screen() -> SplitScreen {
+        // Each frame a second long, so the drawn clarity eases all the way at once.
         let mut app = App::new();
         app.init_resource::<RevealAll>()
-            .add_plugins(HierarchyPropagatePlugin::<RenderLayers>::new(PostUpdate))
-            .add_systems(Update, apply_sight);
+            .add_plugins((
+                bevy::time::TimePlugin,
+                HierarchyPropagatePlugin::<RenderLayers>::new(PostUpdate),
+                HierarchyPropagatePlugin::<MeshTag>::new(PostUpdate),
+                crate::glimpse::plugin,
+            ))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_secs(1),
+            ))
+            .add_systems(
+                Update,
+                apply_sight.after(crate::glimpse::ease_drawn_clarity),
+            );
         let world = app.world_mut();
         let ships = [0, 1].map(|_| {
             world
@@ -2116,6 +2128,8 @@ mod tests {
         }
 
         fn layers(&mut self, entity: Entity) -> RenderLayers {
+            // The first frame has no time passed.
+            self.app.update();
             self.app.update();
             self.app
                 .world()
@@ -2153,6 +2167,26 @@ mod tests {
         screen.sees(1, first);
         assert_eq!(screen.layers(first), view_layers(&[0, 1]));
         assert_eq!(screen.layers(second), view_layers(&[1]));
+    }
+
+    #[test]
+    fn a_glimpsed_ship_is_drawn_faintly_only_in_its_view() {
+        let mut screen = split_screen();
+        let rival = screen.rival;
+        screen
+            .app
+            .world_mut()
+            .get_mut::<Sight>(screen.ships[1])
+            .unwrap()
+            .glimpsed
+            .push(Glimpse {
+                entity: rival,
+                clarity: 0.4,
+            });
+        assert_eq!(screen.layers(rival), view_layers(&[1]));
+        let tag = screen.app.world().get::<MeshTag>(rival);
+        assert_eq!(crate::glimpse::tag_clarity(tag, 0), 0.0);
+        assert!((crate::glimpse::tag_clarity(tag, 1) - 0.4).abs() < 0.01);
     }
 
     #[test]

@@ -6,8 +6,8 @@
 //! transparent, gone at 0.
 //!
 //! The drawn clarity reaches the GPU as the observable's [`MeshTag`], one byte per view,
-//! which `render::apply_sight` propagates to its children. The lit and glow materials and
-//! the light pass read it: a ship's hull, turret, lamps and flames fade with it, and so do
+//! which `render::apply_sight` propagates to its children. The scene and glow materials and
+//! the light pass read it (`lighting/visibility.wesl`): a ship's hull, turret, lamps and flames fade with it, and so do
 //! its lights and light pools.
 
 use bevy::{mesh::MeshTag, prelude::*};
@@ -54,8 +54,8 @@ impl Default for GlimpseLooks {
 }
 
 impl GlimpseLooks {
-    /// How opaque a thing at drawn `clarity` is. `lit_material.wesl` and
-    /// `glow_material.wesl` work it out themselves; this is for the tests.
+    /// How opaque a thing at drawn `clarity` is. The shaders work it out themselves
+    /// (`lighting/visibility.wesl`); this is for the tests.
     #[cfg(test)]
     pub fn opacity(&self, clarity: f32) -> f32 {
         (clarity / self.opaque_clarity.max(1e-3)).clamp(0.0, 1.0)

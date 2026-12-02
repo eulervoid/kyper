@@ -35,7 +35,7 @@ const VOLUME_SIZE: usize = 64;
 /// Extinction per unit of density, per volume width. Higher gives denser, darker cores.
 const EXTINCTION: f32 = 7.0;
 
-/// Smoke and blast dust take this much more of `AMBIENT_COLOR` than the lit materials: with
+/// Smoke and blast dust take this much more of `AMBIENT_COLOR` than the scene materials: with
 /// theirs, dark soot in a rock's shadow would be black on black space, and a cloud should
 /// still read as one there. (The puffs' own all-around response, about 0.6 of their
 /// opacity, is not what this makes up for: blast dust has none and takes the same gain.)

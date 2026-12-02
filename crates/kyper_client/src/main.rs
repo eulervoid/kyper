@@ -13,6 +13,7 @@ mod crystals;
 mod debug;
 mod dualsense;
 mod explosion;
+mod fog;
 mod gamepad_mappings;
 mod gun;
 mod hit;
@@ -58,7 +59,7 @@ fn main() {
         // entity only gives them its size. Nothing pops up or takes the focus.
         app.add_plugins(default_plugins.disable::<bevy::winit::WinitPlugin>())
             .add_plugins(bevy::app::ScheduleRunnerPlugin::run_loop(
-                std::time::Duration::from_secs_f64(1.0 / 60.0),
+                debug::screenshot_frame_interval(),
             ));
     } else {
         app.add_plugins(default_plugins);
@@ -81,6 +82,7 @@ fn main() {
             render::plugin,
             thruster::plugin,
             explosion::plugin,
+            fog::plugin,
             crystals::plugin,
             shield::plugin,
             debug::plugin,

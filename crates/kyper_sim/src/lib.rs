@@ -39,12 +39,14 @@ pub mod noise;
 pub mod pickup;
 pub mod radar;
 pub mod rng;
+pub mod rock_mesh;
 pub mod salvage;
 pub mod scavenger;
 pub mod seeker;
 pub mod sentry;
 pub mod ship;
 pub mod ship_stats;
+pub mod slice;
 pub mod transport;
 pub mod weapon;
 pub mod weld;
@@ -240,7 +242,7 @@ impl Plugin for SimPlugin {
                     scavenger::plugin,
                     explosion::plugin,
                 ),
-                (light::plugin, concealment::plugin),
+                (light::plugin, concealment::plugin, slice::plugin),
                 ai::plugin,
                 arena::plugin,
                 match_loop::plugin,

@@ -186,6 +186,12 @@ impl Default for ShipConfig {
 }
 
 impl ShipConfig {
+    /// The fastest a ship turns (rad/s) that starts turning with `angular_acceleration`
+    /// (rad/s²): see [`ShipConfig::turn_spin_up`].
+    pub fn top_turn_rate(&self, angular_acceleration: f32) -> f32 {
+        (2.0 * self.turn_spin_up * angular_acceleration).sqrt()
+    }
+
     /// When a ship whose run ends at `tick` comes back, if it does.
     pub fn respawn_tick(&self, tick: u64, death_rule: DeathRule) -> Option<u64> {
         match death_rule {
@@ -411,7 +417,7 @@ pub(crate) fn fly_ships(
         // torque allows for its inertia (with what it carries), so a long ship turns slowly.
         let inertia = stats.angular_inertia * mass.0 / stats.mass.max(1e-6);
         let max_accel = stats.turn_torque / inertia.max(1e-6);
-        let max_turn_rate = (2.0 * config.turn_spin_up * max_accel).sqrt();
+        let max_turn_rate = config.top_turn_rate(max_accel);
         let omega = forces.angular_velocity();
         let target_rate = match input.steering {
             // `try_normalize` also rejects tiny (denormal) inputs, which make `angle_to` NaN.

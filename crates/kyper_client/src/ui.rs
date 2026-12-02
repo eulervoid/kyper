@@ -381,7 +381,7 @@ pub fn step_on_activate(activate: On<Activate>, mut commands: Commands) {
 
 /// Focus the screen's [`DefaultFocus`] item whenever the focus is lost, once a local
 /// player can navigate.
-fn focus_default_item(
+pub(crate) fn focus_default_item(
     mut focus: ResMut<InputFocus>,
     items: Query<(), Or<(With<MenuItem>, With<TextInput>)>>,
     default: Query<Entity, (With<DefaultFocus>, Without<InteractionDisabled>)>,

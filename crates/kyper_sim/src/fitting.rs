@@ -39,6 +39,8 @@ pub enum Core {
 }
 
 impl Core {
+    pub const ALL: [Core; 1] = [Core::Basic];
+
     /// Power the core supplies to the modules.
     pub fn power_budget(self) -> u32 {
         match self {
@@ -90,6 +92,8 @@ pub enum Engine {
 }
 
 impl Engine {
+    pub const ALL: [Engine; 2] = [Engine::Small, Engine::Large];
+
     /// Power it draws from the core.
     pub fn power(self) -> u32 {
         match self {
@@ -119,18 +123,42 @@ pub struct Fitting {
     spine: Spine,
 }
 
+impl Spine {
+    /// Every engine fitted.
+    pub fn engines(&self) -> impl Iterator<Item = Engine> + '_ {
+        let flanks = self
+            .fore
+            .iter()
+            .chain(&self.aft)
+            .flat_map(|segment| match *segment {
+                Segment::Frame { left, right } => [left, right],
+                Segment::CargoPod => [None, None],
+            });
+        flanks.chain([self.stern.engine]).flatten()
+    }
+
+    /// Power the engines draw from the core.
+    pub fn power_draw(&self) -> u32 {
+        self.engines().map(Engine::power).sum()
+    }
+
+    /// Segments fore and aft together.
+    pub fn segment_count(&self) -> usize {
+        self.fore.len() + self.aft.len()
+    }
+}
+
 impl Fitting {
     pub fn new(spine: Spine) -> Result<Self, FittingError> {
-        let engines: Vec<Engine> = spine_engines(&spine).collect();
-        if engines.is_empty() {
+        if spine.engines().next().is_none() {
             return Err(FittingError::NoEngine);
         }
-        let draw = engines.iter().map(|engine| engine.power()).sum();
+        let draw = spine.power_draw();
         let budget = spine.core.power_budget();
         if draw > budget {
             return Err(FittingError::OverPowerBudget { draw, budget });
         }
-        let segments = spine.fore.len() + spine.aft.len();
+        let segments = spine.segment_count();
         let max = spine.core.max_segments();
         if segments > max {
             return Err(FittingError::TooLong { segments, max });
@@ -141,23 +169,6 @@ impl Fitting {
     pub fn spine(&self) -> &Spine {
         &self.spine
     }
-
-    /// Every engine fitted.
-    pub fn engines(&self) -> impl Iterator<Item = Engine> + '_ {
-        spine_engines(&self.spine)
-    }
-}
-
-fn spine_engines(spine: &Spine) -> impl Iterator<Item = Engine> + '_ {
-    let flanks = spine
-        .fore
-        .iter()
-        .chain(&spine.aft)
-        .flat_map(|segment| match *segment {
-            Segment::Frame { left, right } => [left, right],
-            Segment::CargoPod => [None, None],
-        });
-    flanks.chain([spine.stern.engine]).flatten()
 }
 
 impl TryFrom<Spine> for Fitting {

@@ -140,7 +140,7 @@ struct SolidMaterials {
     other_ship: ShipMaterials,
 }
 
-const LOCAL_SHIP_COLOR: Color = Color::srgb(0.3, 0.8, 1.0);
+pub(crate) const LOCAL_SHIP_COLOR: Color = Color::srgb(0.3, 0.8, 1.0);
 const OTHER_SHIP_COLOR: Color = Color::srgb(1.0, 0.4, 0.3);
 
 struct ShipMaterials {

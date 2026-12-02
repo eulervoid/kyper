@@ -18,8 +18,9 @@
 //! station instead of starting the match. `KYPER_PROFILE_DIR=<dir>` keeps the profiles
 //! and the identity key there instead of the user's data directory.
 //!
-//! `KYPER_SHIP=light|medium|heavy` and `KYPER_STEERING=absolute|relative` preset the
-//! lobby's SHIP and STEERING (the local players' stock fitting and steering scheme).
+//! `KYPER_SHIP=light|medium|heavy` sets the stock fitting of a local quickstart match's
+//! players (the base station fits the others). `KYPER_STEERING=absolute|relative` presets
+//! the lobby's STEERING (the local players' steering scheme).
 //!
 //! For screenshots that come out the same every run (to compare before and after a
 //! change): `KYPER_SEED=<n>` starts every match with that world seed, so the asteroid
@@ -87,7 +88,7 @@ use lightyear::prelude::{LocalId, MessageSender};
 use crate::base_station::ServerProfile;
 use crate::camera::{FollowCamera, PlayerView};
 use crate::input::{ControlledShip, HeldButton, HeldInput, PlayerController};
-use crate::roster::{InputDevice, Roster};
+use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster};
 use crate::{GameState, LocalShips, net};
 
 pub fn plugin(app: &mut App) {
@@ -428,10 +429,30 @@ fn quickstart(
     if std::env::var("KYPER_QUICKSTART_PLAYERS").is_ok_and(|players| players == "2") {
         commands.insert_resource(QuickstartAiPlayer);
     }
+    if let Some(fitting) = fitting_from_env() {
+        for index in 0..MAX_LOCAL_PLAYERS {
+            let loadout = Loadout::stock(fitting.clone());
+            settings.loadouts.insert(player_name(index), loadout);
+        }
+    }
     // A hosted server starts its match once everyone is ready.
     if !hosting_from_env() {
         next_state.set(GameState::Match);
     }
+}
+
+/// `KYPER_SHIP`'s stock fitting, if set.
+fn fitting_from_env() -> Option<Fitting> {
+    let stock = match std::env::var("KYPER_SHIP").ok()?.as_str() {
+        "light" => StockFitting::Light,
+        "medium" => StockFitting::Medium,
+        "heavy" => StockFitting::Heavy,
+        other => {
+            warn!("KYPER_SHIP: no stock fitting named {other:?} (light, medium, heavy)");
+            return None;
+        }
+    };
+    Some(stock.fitting())
 }
 
 /// Joins the second quickstart player only now: the lobby drops gamepads that aren't
@@ -622,15 +643,18 @@ fn render_offscreen_for_screenshot(
     });
 }
 
-/// Cameras spawned later (further views, the in-match menu's) render into the
-/// screenshot's image too.
+/// Cameras spawned later for the window (further views, the in-match menu's) render into
+/// the screenshot's image too. Those rendering into images of their own (the base
+/// station's preview) keep them.
 fn render_new_cameras_offscreen(
     mut commands: Commands,
     request: Res<ScreenshotRequest>,
-    cameras: Query<Entity, Added<Camera>>,
+    cameras: Query<(Entity, &RenderTarget), Added<Camera>>,
 ) {
-    for camera in &cameras {
-        commands.entity(camera).insert(request.target.clone());
+    for (camera, target) in &cameras {
+        if let RenderTarget::Window(_) = target {
+            commands.entity(camera).insert(request.target.clone());
+        }
     }
 }
 

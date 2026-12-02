@@ -38,6 +38,7 @@ pub fn module_price(module: Module) -> u64 {
         Module::Bow(Bow::Basic) => 20,
         Module::Bow(Bow::Ram) => 80,
         Module::Core(Core::Basic) => 60,
+        Module::Core(Core::Large) => 200,
         Module::Frame => 20,
         Module::CargoPod => 30,
         Module::Stern => 20,

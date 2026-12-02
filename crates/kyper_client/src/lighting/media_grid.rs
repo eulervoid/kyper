@@ -276,7 +276,7 @@ fn update_media_frame(
             }
         })
         .collect();
-    frame.fog_clouds = GpuFogClouds::new(&clouds);
+    frame.fog_clouds = GpuFogClouds::new(clouds);
 }
 
 /// Must match `MediaGridView` in `media_grid.wesl`.

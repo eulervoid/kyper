@@ -31,7 +31,7 @@ impl Default for ConcealmentConfig {
     fn default() -> Self {
         Self {
             darkness: 0.85,
-            fog_around: 1.5,
+            fog_around: 1.2,
             fog_between: 0.25,
             exposure_reveal: 0.75,
             hysteresis: 0.1,

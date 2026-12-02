@@ -3177,16 +3177,16 @@ fn sight_holds_a_ship_on_the_threshold() {
     assert!(!sees(&app, a, b), "not found again until within the reach");
 }
 
-/// One fog cloud like a match's core: a blob of radius 10 m and density 0.8 at the origin,
-/// in open starlit space, with a ship in its middle.
+/// One fog cloud like a match's dense patch: a blob of radius 12 m and density 0.9 at the
+/// origin, in open starlit space, with a ship in its middle.
 fn fog_scene() -> (App, Entity) {
     let mut app = empty_app();
     app.world_mut().spawn(FogCloud::new(
         FogKind::Patch,
         vec![FogBlob {
             center: Vec2::ZERO,
-            radius: 10.0,
-            density: 0.8,
+            radius: 12.0,
+            density: 0.9,
         }],
     ));
     let hidden = spawn_test_ship(&mut app, Vec2::ZERO);

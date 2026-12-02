@@ -361,7 +361,7 @@ Ship B is visible to observer A if either holds:
 
 **Concealment** (`kyper_sim::concealment`) multiplies how much of B is left to see after darkness and after fog, so each factor reads on its own and they stack:
 - **Darkness.** How lit B is (`light`, 0..1): 1 in starlight (the hard star test, §7.2), otherwise the light sources' brightness at B, added up and capped at 1. Darkness hides `ConcealmentConfig::darkness` (0.85) of an unlit ship: `darkness × (1 − light)`.
-- **Fog.** The fog's optical depth: the density around B (`FogCloud::density_at`) × `fog_around` (1.5), plus the density integrated along the line from A to B (`FogCloud::density_along`, exact for the blobs' shape) × `fog_between` (0.25 per m). What gets through is `exp(−depth)`. Fog around the ship hides it from every side; fog in between hides it from those looking through the cloud, and also blinds an observer inside one. The two are balanced so that a ship behind a cloud is about as hidden as one in its core.
+- **Fog.** The fog's optical depth: the density around B (`FogCloud::density_at`) × `fog_around` (1.2), plus the density integrated along the line from A to B (`FogCloud::density_along`, exact for the blobs' shape) × `fog_between` (0.25 per m). What gets through is `exp(−depth)`. Fog around the ship hides it from every side; fog in between hides it from those looking through the cloud, and also blinds an observer inside one. The two are balanced so that a ship behind a cloud is about as hidden as one in its core.
 - `concealment = 1 − (1 − darkness × (1 − light)) × exp(−depth)`.
 - **Exposure.** Actions that reveal a ship (firing, thrust above 80 %, the tractor beam, a breaking shield, each for 1 s; charging the beacon, using an item, salvaging and a radar ping while they last) take `exposure_reveal` (75 %) off its concealment, so a fired gun shows even in fog. The ship's own lights reveal it through `light`: their pool lights it fully.
 
@@ -373,7 +373,8 @@ Ship B is visible to observer A if either holds:
 |---|---|---|---|
 | in starlight, in the open | 0 | 100 m | 45 / 32 m |
 | in star shadow | 0.85 | 15 m | sensor only |
-| in a cloud's core, in starlight | ~0.9 | ~10 m | sensor only |
+| in a dense patch's core, in starlight | ~0.89 | ~11 m | sensor only |
+| deep in a heap or bank, in starlight | ~0.95 | sensor only (reach 4–6 m) | sensor only |
 | in shadow and fog | ~0.98 | sensor only | sensor only |
 | firing in a cloud's core | ~0.22 | ~75 m | ~35 / 25 m |
 | in shadow, in another ship's headlight (≤ 28 m) | 0 | 100 m | 45 / 32 m |

@@ -46,9 +46,11 @@ use kyper_sim::prelude::*;
 use crate::camera::{FollowCamera, MAX_VIEWS, PlayerView};
 use crate::render::RevealAll;
 
+mod fog_material;
 mod materials;
 mod pipeline;
 
+pub use fog_material::{FOG_BOTTOM, FOG_TOP, FogMaterial, FogNoise};
 pub use materials::{GlowMaterial, LitMaterial, StarShadow};
 
 /// Texels along each side of the field.
@@ -71,7 +73,7 @@ pub const AMBIENT_COLOR: Vec3 = Vec3::new(0.02, 0.022, 0.03);
 pub fn plugin(app: &mut App) {
     app.init_resource::<LightFieldTextures>()
         .init_resource::<LightFieldFrame>()
-        .add_plugins(materials::plugin)
+        .add_plugins((materials::plugin, fog_material::plugin))
         .add_systems(
             PostUpdate,
             update_light_field_frame.after(TransformSystems::Propagate),

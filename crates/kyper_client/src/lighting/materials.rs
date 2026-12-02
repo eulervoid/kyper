@@ -31,14 +31,14 @@ pub(super) fn plugin(app: &mut App) {
 /// the field around the view drawing it: the one whose centre is nearest the view's
 /// camera. Must match `LightLayers` in the material shaders.
 #[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
-struct LightLayers {
+pub(super) struct LightLayers {
     /// xy = centre of each layer's field.
     centers: [Vec4; MAX_VIEWS],
     count: u32,
 }
 
 impl LightLayers {
-    fn of(frame: &LightFieldFrame) -> Self {
+    pub(super) fn of(frame: &LightFieldFrame) -> Self {
         let count = frame.fields.len() as u32;
         let mut centers = [Vec4::ZERO; MAX_VIEWS];
         // With one field there is nothing to pick from. Its centre stays out of the
@@ -85,7 +85,7 @@ impl LightSourceSpots {
     }
 }
 
-fn shader(path: std::path::PathBuf) -> ShaderRef {
+pub(super) fn shader(path: std::path::PathBuf) -> ShaderRef {
     ShaderRef::Path(AssetPath::from_path_buf(path).with_source("embedded"))
 }
 

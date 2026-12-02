@@ -142,8 +142,10 @@ pub(crate) fn plugin(app: &mut App) {
                 crate::grappler::scatter_grapplers.run_if(is_authoritative),
                 // After the grapplers, which the nests keep clear of.
                 crate::scavenger::place_nests.run_if(is_authoritative),
-                // After the ships, which set the count, and last for the RNG sequence.
+                // After the ships, which set the count.
                 crate::canister::scatter_canisters.run_if(is_authoritative),
+                // Last, so the RNG sequence before it stays the same.
+                crate::fog::place_fog.run_if(is_authoritative),
             )
                 .chain(),
         )

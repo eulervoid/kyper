@@ -1,5 +1,6 @@
 use bevy::{
     camera::{Viewport, visibility::RenderLayers},
+    core_pipeline::prepass::DepthPrepass,
     post_process::bloom::Bloom,
     prelude::*,
     transform::TransformSystems,
@@ -70,6 +71,8 @@ pub fn follow_camera(position: Vec2, order: isize) -> impl Bundle {
         Camera3d::default(),
         Camera { order, ..default() },
         Bloom::NATURAL,
+        // Fog clouds stop their march at what's opaque (`crate::lighting::FogMaterial`).
+        DepthPrepass,
         Projection::Perspective(PerspectiveProjection {
             fov: 45f32.to_radians(),
             ..default()

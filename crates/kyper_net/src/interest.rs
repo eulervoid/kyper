@@ -5,8 +5,8 @@
 //!
 //! Perceive = the sim's `Sight` (§7.3) plus a margin, so things are sent a little before
 //! they come into sight: everything within the sensor radius plus [`INTEREST_MARGIN`], and
-//! anything still in sight [`LINGER_TICKS`] ago. Rocks, derelicts, crystals and transports
-//! are always visible and always sent.
+//! anything still in sight [`LINGER_TICKS`] ago. Rocks, derelicts, crystals, transports and fog
+//! clouds are always visible and always sent.
 //!
 //! Shots and hits follow what they belong to: a shot is sent while its shooter is, a hit while
 //! what it hit is. Otherwise shots would give a hidden ship away.

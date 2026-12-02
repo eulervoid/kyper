@@ -318,6 +318,8 @@ impl Plugin for ProtocolPlugin {
         app.component::<Salvage>().replicate().predict();
         // Spawned and applied by the server only; clients just show it.
         app.component::<Explosion>().replicate();
+        // Placed by the server when a match starts; never changes.
+        app.component::<FogCloud>().replicate();
         // Shots are pre-spawned: each client spawns the shots it predicts, and the server's
         // copy takes over the one with the same hash (see `shots`). A shot never changes after it
         // is fired; avian's components move it.

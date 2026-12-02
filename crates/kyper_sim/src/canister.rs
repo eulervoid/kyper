@@ -216,8 +216,8 @@ pub fn canister_bundle(
 }
 
 /// Empty canisters at random spots in the field, `loose_per_ship` for every ship there is
-/// by now, clear of the hazards and derelicts. Authoritative; runs last when a match
-/// starts, so the RNG sequence before it stays the same.
+/// by now, clear of the hazards and derelicts. Authoritative; runs when a match starts,
+/// after the ships.
 pub(crate) fn scatter_canisters(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,

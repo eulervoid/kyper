@@ -31,6 +31,17 @@
 //! `reel_out`, `brake`, `deploy`, `beacon`, `fill_canister`, `empty_canister`,
 //! `shield_charge`, `repair_kit`, `ping`.
 //!
+//! `KYPER_SHIP_AT=<x>,<y>` puts the local ships there (m) once the match started, to look
+//! at a spot away from the spawn area (local matches only). The client logs where the fog
+//! clouds lie.
+//!
+//! To measure frame cost: `KYPER_RENDER_STATS=1` logs the frame time every second, and in
+//! `KYPER_SCREENSHOT` runs renders as fast as it can instead of at 60 Hz, so in a release
+//! build `frame_time` shows what a frame costs. (Bevy's `RenderDiagnosticsPlugin` can't time
+//! passes on Metal, which has no timestamps inside encoders, and uncapped it runs out of
+//! counter sample buffers and loses the device.) `KYPER_NO_FOG=1` leaves the fog clouds
+//! undrawn, to compare.
+//!
 //! `KYPER_HOST=1` presses the lobby's Host once: starts `kyper_server` with the lobby's
 //! settings (`KYPER_QUICKSTART=<secs>` sets the match length), joins it with the keyboard &
 //! mouse and prints `invite <code>`. `KYPER_JOIN=<code>` joins that server with the keyboard &
@@ -81,6 +92,12 @@ use crate::{GameState, LocalShips, net};
 
 pub fn plugin(app: &mut App) {
     select_audio_device(app);
+    if std::env::var_os("KYPER_RENDER_STATS").is_some() {
+        app.add_plugins((
+            bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(),
+            bevy::diagnostic::LogDiagnosticsPlugin::default(),
+        ));
+    }
     app.add_plugins((
         EguiPlugin::default(),
         WorldInspectorPlugin::new().run_if(input_toggle_active(false, KeyCode::F1)),
@@ -164,6 +181,13 @@ pub fn plugin(app: &mut App) {
             hand_quickstart_player_to_ai.after(crate::start_match),
         )
             .run_if(resource_exists::<QuickstartAiPlayer>),
+    )
+    .add_systems(
+        Update,
+        move_ships_once
+            .run_if(in_state(GameState::Match))
+            .run_if(is_authoritative)
+            .run_if(|| std::env::var_os("KYPER_SHIP_AT").is_some()),
     )
     .add_systems(
         Update,
@@ -429,6 +453,44 @@ fn hand_quickstart_player_to_ai(
             commands.entity(ship.0).insert(AiPilot::default());
         }
     }
+}
+
+/// How often a screenshot run renders: 60 times a second, or as fast as it can with
+/// `KYPER_RENDER_STATS`, so the frame time shows what the frame costs.
+pub fn screenshot_frame_interval() -> std::time::Duration {
+    if std::env::var_os("KYPER_RENDER_STATS").is_some() {
+        std::time::Duration::ZERO
+    } else {
+        std::time::Duration::from_secs_f64(1.0 / 60.0)
+    }
+}
+
+/// `KYPER_SHIP_AT`, see the module docs.
+fn move_ships_once(
+    mut moved: Local<bool>,
+    local_ships: Res<LocalShips>,
+    mut ships: Query<(&mut Position, &mut Transform), With<Ship>>,
+) {
+    if *moved || local_ships.0.is_empty() {
+        return;
+    }
+    *moved = true;
+    let value = std::env::var("KYPER_SHIP_AT").unwrap_or_default();
+    let spot = value
+        .split_once(',')
+        .and_then(|(x, y)| Some(Vec2::new(x.trim().parse().ok()?, y.trim().parse().ok()?)));
+    let Some(spot) = spot else {
+        warn!("KYPER_SHIP_AT: {value:?} is no position, give x,y");
+        return;
+    };
+    for (index, ship) in local_ships.0.iter().enumerate() {
+        if let Ok((mut position, mut transform)) = ships.get_mut(*ship) {
+            let offset = Vec2::X * 6.0 * index as f32;
+            position.0 = spot + offset;
+            transform.translation = (spot + offset).extend(transform.translation.z);
+        }
+    }
+    info!("KYPER_SHIP_AT: local ships moved to {spot}");
 }
 
 /// Applies `KYPER_SEED` and `KYPER_NO_AI` (see the module docs).

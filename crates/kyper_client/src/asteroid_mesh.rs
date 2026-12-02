@@ -18,7 +18,7 @@ const CREASE_COSINE: f32 = 0.92;
 /// breaks. Vertex colours tint the material: white on the surface, lighter on cut faces so
 /// they read as interior rock. UV 0 and UV 1 hold each vertex's source-space position (x, y
 /// and z), moved by an offset of its own per source, for the rock surface's solid texture
-/// (`LitSurface::Rock`): it sticks to the spinning rock, runs on across cut faces and from
+/// (`SceneSurface::Rock`): it sticks to the spinning rock, runs on across cut faces and from
 /// one fragment to the next, and differs from rock to rock.
 pub fn render_mesh(rock: &RockMesh, source: &AsteroidSource) -> Mesh {
     let vertices = rock.vertices();

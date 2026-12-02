@@ -15,7 +15,7 @@ use crate::button_labels::ButtonLabels;
 use crate::camera::PlayerView;
 use crate::hud::HudLayout;
 use crate::input::ControlledShip;
-use crate::lighting::LitMaterial;
+use crate::lighting::SceneMaterial;
 use crate::models::{CanisterSignal, Model, ModelLamp, Models};
 use crate::render::CRYSTAL_COLOR;
 use crate::roster::InputDevice;
@@ -40,7 +40,7 @@ fn show_signals(
     config: Res<CanisterConfig>,
     models: Res<Models>,
     canisters: Query<(&Canister, &Children)>,
-    mut lamps: Query<&mut MeshMaterial3d<LitMaterial>, With<ModelLamp>>,
+    mut lamps: Query<&mut MeshMaterial3d<SceneMaterial>, With<ModelLamp>>,
 ) {
     for (canister, children) in &canisters {
         let Some(material) = models.canister_signal(CanisterSignal::of(canister, &config)) else {

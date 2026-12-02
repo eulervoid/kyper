@@ -48,7 +48,10 @@ use crate::{
     camera::PlayerView,
     glimpse::DrawnClarity,
     gun::Barrel,
-    lighting::{GlowMaterial, LightFieldTextures, LightPool, LitMaterial, RockTexture, StarShadow},
+    lighting::{
+        GlowMaterial, LightFieldTextures, LightPool, RockTexture, SceneMaterial, SightFog,
+        rock_scene_material, scene_material,
+    },
     models::{Model, ModelLamp, Models, SENTRY_HEAD_SEAT, SHIP_TURRET_SEAT},
     ship_model::{ShipModelAssets, ShipModelPart, insert_ship_model, module_mesh, thruster_layout},
     thruster::Thrusters,
@@ -142,17 +145,17 @@ pub fn plugin(app: &mut App) {
 /// Shared materials of the solid meshes.
 #[derive(Resource)]
 struct SolidMaterials {
-    asteroid: Handle<LitMaterial>,
-    mine: Handle<LitMaterial>,
-    mine_light: Handle<StandardMaterial>,
-    seeker: Handle<LitMaterial>,
-    seeker_flame: Handle<StandardMaterial>,
-    grappler: Handle<LitMaterial>,
-    grappler_lens: Handle<StandardMaterial>,
-    scavenger: Handle<LitMaterial>,
-    scavenger_lens: Handle<StandardMaterial>,
-    nest: Handle<LitMaterial>,
-    nest_store: Handle<StandardMaterial>,
+    asteroid: Handle<SceneMaterial>,
+    mine: Handle<SceneMaterial>,
+    mine_light: Handle<SceneMaterial>,
+    seeker: Handle<SceneMaterial>,
+    seeker_flame: Handle<SceneMaterial>,
+    grappler: Handle<SceneMaterial>,
+    grappler_lens: Handle<SceneMaterial>,
+    scavenger: Handle<SceneMaterial>,
+    scavenger_lens: Handle<SceneMaterial>,
+    nest: Handle<SceneMaterial>,
+    nest_store: Handle<SceneMaterial>,
     local_ship: ShipMaterials,
     other_ship: ShipMaterials,
 }
@@ -163,114 +166,133 @@ const OTHER_SHIP_COLOR: Color = Color::srgb(1.0, 0.4, 0.3);
 struct ShipMaterials {
     color: Color,
     /// The models' team paint (see `models`): the hull's livery and the turret's barrel.
-    hull_paint: Handle<LitMaterial>,
-    turret_paint: Handle<LitMaterial>,
+    hull_paint: Handle<SceneMaterial>,
+    turret_paint: Handle<SceneMaterial>,
 }
 
 impl FromWorld for SolidMaterials {
     fn from_world(world: &mut World) -> Self {
         let textures = world.resource::<LightFieldTextures>().clone();
-        let lit =
-            |world: &mut World, color: Color, emissive: LinearRgba, star_shadow: StarShadow| {
-                world
-                    .resource_mut::<Assets<LitMaterial>>()
-                    .add(LitMaterial::new(&textures, color, emissive, star_shadow))
+        let scene = |world: &mut World, base: StandardMaterial, sight_fog: SightFog| {
+            world
+                .resource_mut::<Assets<SceneMaterial>>()
+                .add(scene_material(&textures, base, sight_fog))
+        };
+        let lit = |world: &mut World, color: Color, emissive: LinearRgba, sight_fog: SightFog| {
+            let base = StandardMaterial {
+                base_color: color,
+                emissive,
+                ..default()
             };
+            scene(world, base, sight_fog)
+        };
         let ship = |world: &mut World, color: Color| {
             let turret_color = color.mix(&Color::WHITE, 0.45);
             ShipMaterials {
                 color,
                 // The livery is paint, barely glowing; the turret's barrel glows more, so
                 // its heading reads at a glance.
-                hull_paint: lit(world, color, color.to_linear() * 0.08, StarShadow::Plane),
+                hull_paint: lit(world, color, color.to_linear() * 0.08, SightFog::Fogged),
                 turret_paint: lit(
                     world,
                     turret_color,
                     turret_color.to_linear() * 0.3,
-                    StarShadow::Plane,
+                    SightFog::Fogged,
                 ),
             }
         };
         let rock_texture = world.resource::<RockTexture>().clone();
         Self {
-            asteroid: world.resource_mut::<Assets<LitMaterial>>().add(
-                LitMaterial::new(
+            asteroid: world
+                .resource_mut::<Assets<SceneMaterial>>()
+                .add(rock_scene_material(
                     &textures,
-                    asteroid_mesh::SURFACE_COLOR,
-                    LinearRgba::BLACK,
-                    StarShadow::SurfaceHeight,
-                )
-                .with_rock_surface(&rock_texture),
-            ),
+                    StandardMaterial {
+                        base_color: asteroid_mesh::SURFACE_COLOR,
+                        perceptual_roughness: 0.92,
+                        ..default()
+                    },
+                    &rock_texture,
+                )),
             mine: lit(
                 world,
                 Color::srgb(0.35, 0.33, 0.32),
                 LinearRgba::BLACK,
-                StarShadow::Plane,
+                SightFog::Fogged,
             ),
-            mine_light: world
-                .resource_mut::<Assets<StandardMaterial>>()
-                .add(StandardMaterial {
+            mine_light: scene(
+                world,
+                StandardMaterial {
                     base_color: Color::WHITE,
                     emissive: LinearRgba::rgb(14.0, 1.5, 0.6),
                     unlit: true,
                     ..default()
-                }),
+                },
+                SightFog::Fogged,
+            ),
             seeker: lit(
                 world,
                 Color::srgb(0.45, 0.2, 0.18),
                 LinearRgba::rgb(0.08, 0.0, 0.0),
-                StarShadow::Plane,
+                SightFog::Fogged,
             ),
-            seeker_flame: world
-                .resource_mut::<Assets<StandardMaterial>>()
-                .add(StandardMaterial {
+            seeker_flame: scene(
+                world,
+                StandardMaterial {
                     base_color: Color::WHITE,
                     emissive: LinearRgba::rgb(10.0, 3.0, 0.4),
                     unlit: true,
                     ..default()
-                }),
+                },
+                SightFog::Fogged,
+            ),
             grappler: lit(
                 world,
                 Color::srgb(0.3, 0.36, 0.3),
                 LinearRgba::BLACK,
-                StarShadow::Plane,
+                SightFog::Fogged,
             ),
-            grappler_lens: world
-                .resource_mut::<Assets<StandardMaterial>>()
-                .add(StandardMaterial {
+            grappler_lens: scene(
+                world,
+                StandardMaterial {
                     base_color: Color::WHITE,
                     emissive: LinearRgba::rgb(2.0, 7.0, 9.0),
                     unlit: true,
                     ..default()
-                }),
+                },
+                SightFog::Fogged,
+            ),
             scavenger: lit(
                 world,
                 Color::srgb(0.5, 0.4, 0.22),
                 LinearRgba::BLACK,
-                StarShadow::Plane,
+                SightFog::Fogged,
             ),
-            scavenger_lens: world.resource_mut::<Assets<StandardMaterial>>().add(
+            scavenger_lens: scene(
+                world,
                 StandardMaterial {
                     base_color: Color::WHITE,
                     emissive: LinearRgba::rgb(9.0, 5.0, 0.8),
                     unlit: true,
                     ..default()
                 },
+                SightFog::Fogged,
             ),
             nest: lit(
                 world,
                 Color::srgb(0.36, 0.3, 0.24),
                 LinearRgba::BLACK,
-                StarShadow::Plane,
+                SightFog::Fogged,
             ),
-            nest_store: world
-                .resource_mut::<Assets<StandardMaterial>>()
-                .add(StandardMaterial {
+            nest_store: scene(
+                world,
+                StandardMaterial {
                     base_color: CRYSTAL_COLOR,
                     emissive: LinearRgba::rgb(0.6, 2.0, 1.4),
                     ..default()
-                }),
+                },
+                SightFog::Fogged,
+            ),
             local_ship: ship(world, LOCAL_SHIP_COLOR),
             other_ship: ship(world, OTHER_SHIP_COLOR),
         }
@@ -553,8 +575,10 @@ fn spawn_starfield(
             (random() - 0.5) * 2.0 * spread,
             -depth,
         );
-        // Mostly faint pinpricks, a few brighter ones.
-        let size = depth * 0.0005 * (1.0 + 2.5 * random().powi(6));
+        // Mostly faint pinpricks about a pixel across from the follow camera, a few
+        // brighter ones. Smaller dots would only be hit now and then by TAA's jittered
+        // samples, which averages them away.
+        let size = (depth + 70.0) * 0.0006 * (1.0 + 2.5 * random().powi(6));
         commands.spawn((
             Name::new("Star dot"),
             Mesh3d(mesh.clone()),
@@ -678,27 +702,30 @@ fn apply_sight(
 #[derive(Resource)]
 struct ProjectileAssets {
     mesh: Handle<Mesh>,
-    bolt: Handle<StandardMaterial>,
-    charged: Handle<StandardMaterial>,
+    bolt: Handle<SceneMaterial>,
+    charged: Handle<SceneMaterial>,
     shell_mesh: Handle<Mesh>,
-    shell: Handle<StandardMaterial>,
+    shell: Handle<SceneMaterial>,
 }
 
 fn create_projectile_assets(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<SceneMaterial>>,
+    textures: Res<LightFieldTextures>,
 ) {
+    let mut glowing =
+        |base: StandardMaterial| materials.add(scene_material(&textures, base, SightFog::Fogged));
     commands.insert_resource(ProjectileAssets {
         // Capsules are aligned with local Y, which is the projectile's direction of travel.
         mesh: meshes.add(Capsule3d::new(0.08, 0.9)),
-        bolt: materials.add(StandardMaterial {
+        bolt: glowing(StandardMaterial {
             base_color: CANNON_COLOR,
             emissive: LinearRgba::rgb(12.0, 6.0, 1.5),
             unlit: true,
             ..default()
         }),
-        charged: materials.add(StandardMaterial {
+        charged: glowing(StandardMaterial {
             base_color: CHARGE_CANNON_COLOR,
             emissive: LinearRgba::rgb(9.0, 5.0, 16.0),
             unlit: true,
@@ -706,7 +733,7 @@ fn create_projectile_assets(
         }),
         // A round, fat slug, slower than a bolt and easy to tell from one.
         shell_mesh: meshes.add(Capsule3d::new(0.2, 0.25)),
-        shell: materials.add(StandardMaterial {
+        shell: glowing(StandardMaterial {
             base_color: GRENADE_LAUNCHER_COLOR,
             emissive: LinearRgba::rgb(5.0, 7.0, 1.2),
             unlit: true,
@@ -764,7 +791,7 @@ fn add_projectile_visuals(
 
 struct PickupLook {
     mesh: Handle<Mesh>,
-    material: Handle<StandardMaterial>,
+    material: Handle<SceneMaterial>,
 }
 
 /// One look per kind of item and weapon pickup: shield charges are small glowing blue
@@ -789,17 +816,19 @@ const MODULE_PICKUP_SCALE: f32 = 0.6;
 fn create_pickup_assets(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<SceneMaterial>>,
+    textures: Res<LightFieldTextures>,
     config: Res<PickupConfig>,
     module_config: Res<ModuleConfig>,
 ) {
     let radius = config.radius;
     let mut glowing = |base_color: Color, emissive: LinearRgba| {
-        materials.add(StandardMaterial {
+        let base = StandardMaterial {
             base_color,
             emissive,
             ..default()
-        })
+        };
+        materials.add(scene_material(&textures, base, SightFog::Fogged))
     };
     let module_material = glowing(MODULE_COLOR, LinearRgba::rgb(1.6, 1.8, 2.2));
     commands.insert_resource(PickupAssets {
@@ -1851,7 +1880,7 @@ fn add_ship_visuals(
     >,
     modules: Res<ModuleConfig>,
     materials: Res<SolidMaterials>,
-    mut lit_materials: ResMut<Assets<LitMaterial>>,
+    mut scene_materials: ResMut<Assets<SceneMaterial>>,
     models: Res<Models>,
     ship_models: Res<ShipModelAssets>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -1877,13 +1906,13 @@ fn add_ship_visuals(
             &mut meshes,
         );
         // The barrel glows with the gun's heat, so each ship paints it with its own copy.
-        let Some(turret_paint) = lit_materials.get(&materials.turret_paint).cloned() else {
+        let Some(turret_paint) = scene_materials.get(&materials.turret_paint).cloned() else {
             continue;
         };
         let barrel = Barrel {
-            cold_color: turret_paint.base_color(),
-            cold_emissive: turret_paint.emissive(),
-            paint: lit_materials.add(turret_paint),
+            cold_color: turret_paint.base.base_color.to_linear(),
+            cold_emissive: turret_paint.base.emissive,
+            paint: scene_materials.add(turret_paint),
         };
         // `swap_turret_models` follows the weapon from here on.
         let weapon = weapons.map_or(Loadout::FREE_WEAPON, Weapons::fitted);

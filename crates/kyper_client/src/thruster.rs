@@ -17,7 +17,9 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
-use crate::lighting::{GlowMaterial, LightFieldTextures, LightPool};
+use crate::lighting::{
+    LightFieldTextures, LightPool, SceneMaterial, SightFog, additive_glow, scene_material,
+};
 
 /// Firing rises this fast (1/s), so a burst shows at once...
 const IGNITE_RATE: f32 = 30.0;
@@ -133,7 +135,7 @@ fn add_flames(
     flames: Query<(), With<Flame>>,
     mesh: Res<FlameMesh>,
     textures: Res<LightFieldTextures>,
-    mut materials: ResMut<Assets<GlowMaterial>>,
+    mut materials: ResMut<Assets<SceneMaterial>>,
     mut commands: Commands,
 ) {
     for (body, thrusters, children) in &bodies {
@@ -142,10 +144,11 @@ fn add_flames(
                 commands.entity(child).despawn();
             }
         }
-        let glow = |color: Color| GlowMaterial::new(&textures, color, Color::BLACK, Color::BLACK);
+        let glow =
+            |color: LinearRgba| scene_material(&textures, additive_glow(color), SightFog::Fogged);
         let flame_color = thrusters.color.mix(&Color::WHITE, 0.1).to_linear() * 2.5;
-        let flame_material = materials.add(glow(flame_color.into()));
-        let core_material = materials.add(glow(CORE_COLOR.into()));
+        let flame_material = materials.add(glow(flame_color));
+        let core_material = materials.add(glow(CORE_COLOR));
         commands.entity(body).with_children(|parent| {
             for (index, thruster) in thrusters.layout.iter().enumerate() {
                 parent.spawn((

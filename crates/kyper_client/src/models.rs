@@ -23,7 +23,7 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
-use crate::lighting::{LightFieldTextures, LitMaterial, StarShadow};
+use crate::lighting::{LightFieldTextures, SceneMaterial, SightFog, scene_material};
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Models>()
@@ -81,11 +81,11 @@ impl Model {
         }
     }
 
-    /// Derelicts shade like rocks (they cast shadows in the light field), everything else
-    /// like a ship.
-    fn star_shadow(self) -> StarShadow {
+    /// Derelicts are solid bodies, always visible like rocks; everything else lives in the
+    /// plane and fogs like a ship.
+    fn sight_fog(self) -> SightFog {
         match self {
-            Model::Wreck | Model::Satellite => StarShadow::SurfaceHeight,
+            Model::Wreck | Model::Satellite => SightFog::Unfogged,
             Model::MiningLaserTurret
             | Model::CannonTurret
             | Model::ChargeCannonTurret
@@ -93,7 +93,7 @@ impl Model {
             | Model::SentryBase
             | Model::SentryHead
             | Model::Transport
-            | Model::Canister => StarShadow::Plane,
+            | Model::Canister => SightFog::Fogged,
         }
     }
 
@@ -383,7 +383,7 @@ struct ContainerBreach {
 /// A model as the GPU gets it.
 struct ModelAssets {
     body: Handle<Mesh>,
-    body_material: Handle<LitMaterial>,
+    body_material: Handle<SceneMaterial>,
     team_paint: Option<Handle<Mesh>>,
     lamps: Vec<LampAssets>,
     /// In fill order.
@@ -394,7 +394,7 @@ struct ModelAssets {
 
 struct CargoFillAssets {
     mesh: Handle<Mesh>,
-    material: Handle<LitMaterial>,
+    material: Handle<SceneMaterial>,
     shape: FillShape,
 }
 
@@ -407,7 +407,7 @@ struct LampAssets {
 
 struct LampLook {
     /// Shared by every instance of the model, so they blink together.
-    material: Handle<LitMaterial>,
+    material: Handle<SceneMaterial>,
     color: LinearRgba,
     blink: Blink,
 }
@@ -418,7 +418,7 @@ impl ModelAssets {
     fn insert_visuals(
         &self,
         entity: &mut EntityCommands,
-        team_paint: Option<&Handle<LitMaterial>>,
+        team_paint: Option<&Handle<SceneMaterial>>,
     ) {
         entity.insert((
             Mesh3d(self.body.clone()),
@@ -493,7 +493,7 @@ impl Models {
         &self,
         model: Model,
         entity: &mut EntityCommands,
-        team_paint: Option<&Handle<LitMaterial>>,
+        team_paint: Option<&Handle<SceneMaterial>>,
     ) {
         let index = Model::ALL
             .iter()
@@ -508,7 +508,7 @@ impl Models {
     }
 
     /// The material of a canister's signal lamps with `signal`, if the canister loaded.
-    pub fn canister_signal(&self, signal: CanisterSignal) -> Option<&Handle<LitMaterial>> {
+    pub fn canister_signal(&self, signal: CanisterSignal) -> Option<&Handle<SceneMaterial>> {
         let index = Model::ALL
             .iter()
             .position(|&candidate| candidate == Model::Canister)
@@ -542,7 +542,7 @@ impl FromWorld for Models {
                     return None;
                 }
             };
-            let star_shadow = model.star_shadow();
+            let sight_fog = model.sight_fog();
             let mut mesh_assets = world.resource_mut::<Assets<Mesh>>();
             let body = mesh_assets.add(meshes.body);
             let team_paint = meshes.team_paint.map(|mesh| mesh_assets.add(mesh));
@@ -561,13 +561,21 @@ impl FromWorld for Models {
                 .into_iter()
                 .map(|fill| (fill.color, fill.shape, mesh_assets.add(fill.mesh)))
                 .collect();
-            let mut materials = world.resource_mut::<Assets<LitMaterial>>();
-            let body_material = materials.add(LitMaterial::new(
+            let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
+            // White: the models are coloured per vertex.
+            let body_material = materials.add(scene_material(
                 &textures,
-                Color::WHITE,
-                LinearRgba::BLACK,
-                star_shadow,
+                StandardMaterial::from_color(Color::WHITE),
+                sight_fog,
             ));
+            let mut glowing = |emissive: LinearRgba| {
+                let base = StandardMaterial {
+                    base_color: Color::BLACK,
+                    emissive,
+                    ..default()
+                };
+                materials.add(scene_material(&textures, base, sight_fog))
+            };
             let lamps = lamp_meshes
                 .into_iter()
                 .map(|(lamp, color, mesh)| {
@@ -581,12 +589,7 @@ impl FromWorld for Models {
                     let looks = looks
                         .into_iter()
                         .map(|(color, blink)| LampLook {
-                            material: materials.add(LitMaterial::new(
-                                &textures,
-                                Color::BLACK,
-                                color * blink.brightness(0.0),
-                                star_shadow,
-                            )),
+                            material: glowing(color * blink.brightness(0.0)),
                             color,
                             blink,
                         })
@@ -598,12 +601,7 @@ impl FromWorld for Models {
                 .into_iter()
                 .map(|(color, shape, mesh)| CargoFillAssets {
                     mesh,
-                    material: materials.add(LitMaterial::new(
-                        &textures,
-                        Color::BLACK,
-                        color * CARGO_FILL_BRIGHTNESS,
-                        star_shadow,
-                    )),
+                    material: glowing(color * CARGO_FILL_BRIGHTNESS),
                     shape,
                 })
                 .collect();
@@ -621,7 +619,7 @@ impl FromWorld for Models {
 
 /// Switches blinking lamps on and off. Their materials only change on a switch, which
 /// keeps their bind groups from re-uploading every frame.
-fn blink_lamps(time: Res<Time>, models: Res<Models>, mut materials: ResMut<Assets<LitMaterial>>) {
+fn blink_lamps(time: Res<Time>, models: Res<Models>, mut materials: ResMut<Assets<SceneMaterial>>) {
     let seconds = time.elapsed_secs();
     for lamp in models
         .0
@@ -633,9 +631,9 @@ fn blink_lamps(time: Res<Time>, models: Res<Models>, mut materials: ResMut<Asset
         let emissive = lamp.color * lamp.blink.brightness(seconds);
         // `AssetMut` only marks the material modified when written to, so reading it costs nothing.
         if let Some(mut material) = materials.get_mut(&lamp.material)
-            && material.emissive() != emissive
+            && material.base.emissive != emissive
         {
-            material.set_emissive(emissive);
+            material.base.emissive = emissive;
         }
     }
 }

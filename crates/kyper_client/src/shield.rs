@@ -24,7 +24,9 @@ use lightyear::prelude::ConfirmedHistory;
 use crate::explosion::{ExpiresAfter, FadingFlash, xorshift};
 use crate::hit::{HitAssets, spawn_shield_sparks};
 use crate::laser::LaserTargets;
-use crate::lighting::{GlowMaterial, LightFieldTextures, LightPool};
+use crate::lighting::{
+    LightFieldTextures, LightPool, SceneMaterial, SightFog, additive_glow, scene_material,
+};
 
 const SHIMMER_SECS: f32 = 0.25;
 /// A drop in charge smaller than this, on a shield a mining laser burns, is the laser's
@@ -452,7 +454,7 @@ struct Burst {
 /// by `flicker`. A child of the shielded entity, so it follows it and is hidden with it.
 #[derive(Component)]
 struct ShieldEffect {
-    material: Handle<GlowMaterial>,
+    material: Handle<SceneMaterial>,
     color: LinearRgba,
     age: f32,
     duration: f32,
@@ -517,7 +519,7 @@ fn show_shield_impacts(
     hit_assets: Res<HitAssets>,
     textures: Res<LightFieldTextures>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<GlowMaterial>>,
+    mut materials: ResMut<Assets<SceneMaterial>>,
     mut commands: Commands,
 ) {
     for impact in impacts.read() {
@@ -612,7 +614,7 @@ fn show_shield_strikes(
     config: Res<TransportConfig>,
     textures: Res<LightFieldTextures>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<GlowMaterial>>,
+    mut materials: ResMut<Assets<SceneMaterial>>,
     mut commands: Commands,
 ) {
     for (hit_entity, hit, position) in &strikes {
@@ -658,7 +660,7 @@ fn crackle_weak_shields(
     config: Res<TransportConfig>,
     textures: Res<LightFieldTextures>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<GlowMaterial>>,
+    mut materials: ResMut<Assets<SceneMaterial>>,
     mut commands: Commands,
 ) {
     for (entity, shield, ship) in &shielded {
@@ -695,7 +697,7 @@ fn crackle_weak_shields(
 
 impl ShieldEffect {
     fn new(
-        materials: &mut Assets<GlowMaterial>,
+        materials: &mut Assets<SceneMaterial>,
         textures: &LightFieldTextures,
         color: LinearRgba,
         duration: f32,
@@ -703,11 +705,10 @@ impl ShieldEffect {
         flicker: f32,
         seed: u32,
     ) -> Self {
-        let material = materials.add(GlowMaterial::new(
+        let material = materials.add(scene_material(
             textures,
-            color.into(),
-            Color::BLACK,
-            Color::BLACK,
+            additive_glow(color),
+            SightFog::Fogged,
         ));
         Self {
             material,
@@ -745,7 +746,7 @@ impl ShieldEffect {
 fn fade_shield_effects(
     time: Res<Time>,
     mut effects: Query<(Entity, &mut ShieldEffect, &mut Transform)>,
-    mut materials: ResMut<Assets<GlowMaterial>>,
+    mut materials: ResMut<Assets<SceneMaterial>>,
     mut commands: Commands,
 ) {
     for (entity, mut effect, mut transform) in &mut effects {
@@ -762,7 +763,7 @@ fn fade_shield_effects(
         let flicker =
             1.0 - effect.flicker * xorshift(effect.seed ^ flicker_step.wrapping_mul(0x2545_F491))();
         if let Some(mut material) = materials.get_mut(&effect.material) {
-            material.set_unlit_color(effect.color * (1.0 - progress).powi(2) * flicker);
+            material.base.base_color = (effect.color * (1.0 - progress).powi(2) * flicker).into();
         }
     }
 }

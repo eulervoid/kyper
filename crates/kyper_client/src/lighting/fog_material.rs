@@ -1,8 +1,8 @@
 //! Fog clouds (`kyper_sim::fog`) drawn as a volume: each view ray is marched through a thin
 //! layer of space above the plane, as high as the rocks, and composited front to back over
 //! the scene. The density is the sim's cloud shape times drifting 3D noise (looks only). Each
-//! sample is lit like the rock surfaces read the light textures: by its height against the
-//! star ceiling, so a rock's shadow cuts through the cloud at the right height, dimmed by
+//! sample is lit by the star where its shadow map says it reaches, so a rock's shadow cuts
+//! through the cloud at the right height, dimmed by
 //! the fog between it and the star (`cloud_shade`, less of it higher up), plus the light
 //! sources' light (already dimmed by the fog it crossed) and some ambient light; and it is
 //! fogged in sight shadow.
@@ -93,9 +93,7 @@ fn bake_fog_noise() -> Image {
 pub struct FogMaterial {
     #[uniform(0)]
     params: FogParams,
-    #[texture(1, dimension = "2d_array")]
     #[sampler(2)]
-    star_light: Handle<Image>,
     #[texture(3, dimension = "2d_array")]
     source_light: Handle<Image>,
     #[texture(4, dimension = "2d_array")]
@@ -171,7 +169,6 @@ impl FogMaterial {
                 top: FOG_TOP,
                 light_layers: LightLayers::default(),
             },
-            star_light: textures.star_light.clone(),
             source_light: textures.source_light.clone(),
             sight: textures.sight.clone(),
             noise: noise.0.clone(),

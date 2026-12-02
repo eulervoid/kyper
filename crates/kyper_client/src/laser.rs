@@ -21,7 +21,7 @@ use bevy::{
 use kyper_sim::prelude::*;
 
 use crate::hit::{HIT_Z, HitAssets, spawn_sparks};
-use crate::lighting::LightPool;
+use crate::lighting::{LightFieldTextures, LightPool, SceneMaterial, SightFog, scene_material};
 use crate::render::{MINING_LASER_COLOR, TurretModel};
 use crate::shield::{ShieldOutline, onto_shield};
 
@@ -75,21 +75,25 @@ impl LaserTargets {
 /// the beam fades where it weakens.
 #[derive(Resource)]
 struct LaserAssets {
-    core: Handle<StandardMaterial>,
-    glow: Handle<StandardMaterial>,
+    core: Handle<SceneMaterial>,
+    glow: Handle<SceneMaterial>,
 }
 
 impl FromWorld for LaserAssets {
     fn from_world(world: &mut World) -> Self {
-        let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
-        let core = materials.add(StandardMaterial {
+        let textures = world.resource::<LightFieldTextures>().clone();
+        let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
+        let mut add = |base: StandardMaterial| {
+            materials.add(scene_material(&textures, base, SightFog::Fogged))
+        };
+        let core = add(StandardMaterial {
             base_color: Color::srgb(1.0, 0.85, 0.8),
             emissive: LinearRgba::rgb(16.0, 4.0, 3.0),
             unlit: true,
             alpha_mode: AlphaMode::Add,
             ..default()
         });
-        let glow = materials.add(StandardMaterial {
+        let glow = add(StandardMaterial {
             base_color: MINING_LASER_COLOR.with_alpha(0.35),
             emissive: LinearRgba::rgb(3.0, 0.4, 0.25),
             unlit: true,

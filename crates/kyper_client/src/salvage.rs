@@ -13,7 +13,7 @@ use crate::button_labels::ButtonLabels;
 use crate::camera::PlayerView;
 use crate::hud::HudLayout;
 use crate::input::ControlledShip;
-use crate::lighting::{LightFieldTextures, LitMaterial, StarShadow};
+use crate::lighting::{LightFieldTextures, SceneMaterial, SightFog, scene_material};
 use crate::models::{Model, Models};
 use crate::render::{
     BEAM_Z, CANNON_COLOR, CHARGE_CANNON_COLOR, CRYSTAL_COLOR, GRENADE_LAUNCHER_COLOR, LocalSight,
@@ -55,41 +55,41 @@ pub fn plugin(app: &mut App) {
 #[derive(Resource)]
 struct SalvageAssets {
     marker: Handle<Mesh>,
-    sealed: Handle<StandardMaterial>,
-    spent: Handle<LitMaterial>,
+    sealed: Handle<SceneMaterial>,
+    spent: Handle<SceneMaterial>,
     /// Loot on its way into a ship, one glowing material per kind of contents.
     loot: Handle<Mesh>,
-    crystals: Handle<StandardMaterial>,
-    shield_charge: Handle<StandardMaterial>,
-    repair_kit: Handle<StandardMaterial>,
-    mining_laser: Handle<StandardMaterial>,
-    cannon: Handle<StandardMaterial>,
-    charge_cannon: Handle<StandardMaterial>,
-    grenade_launcher: Handle<StandardMaterial>,
-    module: Handle<StandardMaterial>,
+    crystals: Handle<SceneMaterial>,
+    shield_charge: Handle<SceneMaterial>,
+    repair_kit: Handle<SceneMaterial>,
+    mining_laser: Handle<SceneMaterial>,
+    cannon: Handle<SceneMaterial>,
+    charge_cannon: Handle<SceneMaterial>,
+    grenade_launcher: Handle<SceneMaterial>,
+    module: Handle<SceneMaterial>,
 }
 
 impl FromWorld for SalvageAssets {
     fn from_world(world: &mut World) -> Self {
         let textures = world.resource::<LightFieldTextures>().clone();
-        let mut lit = world.resource_mut::<Assets<LitMaterial>>();
-        let spent = lit.add(LitMaterial::new(
+        let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
+        let spent = materials.add(scene_material(
             &textures,
-            Color::srgb(0.12, 0.12, 0.12),
-            LinearRgba::BLACK,
-            StarShadow::SurfaceHeight,
+            StandardMaterial::from_color(Color::srgb(0.12, 0.12, 0.12)),
+            SightFog::Unfogged,
         ));
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
         let marker = meshes.add(Sphere::new(0.18).mesh().ico(1).unwrap());
         let loot = meshes.add(Sphere::new(0.22).mesh().ico(1).unwrap());
-        let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
+        let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
         let mut glowing = |color: Color, glow: f32| {
-            materials.add(StandardMaterial {
+            let base = StandardMaterial {
                 base_color: color,
                 emissive: color.to_linear() * glow,
                 unlit: true,
                 ..default()
-            })
+            };
+            materials.add(scene_material(&textures, base, SightFog::Fogged))
         };
         Self {
             marker,
@@ -155,20 +155,23 @@ fn add_derelict_visuals(
 }
 
 /// Sealed hatches blink. Once spent, a marker goes dark for good: it swaps its glowing
-/// material for a dull one, which also takes it out of this query.
+/// material for a dull one.
 fn update_spot_markers(
     time: Res<Time>,
     assets: Res<SalvageAssets>,
     derelicts: Query<(&Derelict, &Children)>,
-    mut glowing: Query<(&SpotMarker, &mut Visibility), With<MeshMaterial3d<StandardMaterial>>>,
+    mut markers: Query<(&SpotMarker, &mut Visibility, &MeshMaterial3d<SceneMaterial>)>,
     mut commands: Commands,
 ) {
     let blink_on = time.elapsed_secs().fract() < 0.5;
     for (derelict, children) in &derelicts {
         for &child in children {
-            let Ok((SpotMarker(index), mut visibility)) = glowing.get_mut(child) else {
+            let Ok((SpotMarker(index), mut visibility, material)) = markers.get_mut(child) else {
                 continue;
             };
+            if material.0 == assets.spent {
+                continue;
+            }
             match derelict.spots.get(*index).map(|spot| spot.state) {
                 Some(SpotState::Sealed) => {
                     visibility.set_if_neq(if blink_on {
@@ -181,7 +184,6 @@ fn update_spot_markers(
                     *visibility = Visibility::Inherited;
                     commands
                         .entity(child)
-                        .remove::<MeshMaterial3d<StandardMaterial>>()
                         .insert(MeshMaterial3d(assets.spent.clone()));
                 }
             }

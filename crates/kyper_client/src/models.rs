@@ -23,7 +23,7 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
-use crate::lighting::{SceneBuffers, SceneMaterial, SightFog, scene_material};
+use crate::lighting::{Finish, SceneBuffers, SceneMaterial, SightFog, scene_material};
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Models>()
@@ -565,7 +565,7 @@ impl FromWorld for Models {
             // White: the models are coloured per vertex.
             let body_material = materials.add(scene_material(
                 &scene_buffers,
-                StandardMaterial::from_color(Color::WHITE),
+                Finish::HULL.apply(StandardMaterial::from_color(Color::WHITE)),
                 sight_fog,
             ));
             let mut glowing = |emissive: LinearRgba| {

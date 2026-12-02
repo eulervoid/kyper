@@ -52,6 +52,45 @@ pub const STAR_COLOR: Vec3 = Vec3::new(1.9, 1.8, 1.65);
 /// Light from everywhere: faint starlight scattered back by the dust.
 pub const AMBIENT_COLOR: Vec3 = Vec3::new(0.02, 0.022, 0.03);
 
+/// How a surface takes the lamps' and the star's highlights: ships and structures shine
+/// where a lamp catches them, rocks stay matte.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Finish {
+    pub metallic: f32,
+    pub perceptual_roughness: f32,
+    pub reflectance: f32,
+}
+
+impl Finish {
+    /// Bare hull plating: ships' bodies, turrets, hazards, derelicts.
+    pub const HULL: Self = Self {
+        metallic: 0.35,
+        perceptual_roughness: 0.42,
+        reflectance: 0.5,
+    };
+    /// Glossy paint over the hull: the team livery.
+    pub const PAINT: Self = Self {
+        metallic: 0.0,
+        perceptual_roughness: 0.32,
+        reflectance: 0.5,
+    };
+    /// Rock: rough, with little sheen.
+    pub const STONE: Self = Self {
+        metallic: 0.0,
+        perceptual_roughness: 0.92,
+        reflectance: 0.2,
+    };
+
+    pub fn apply(self, base: StandardMaterial) -> StandardMaterial {
+        StandardMaterial {
+            metallic: self.metallic,
+            perceptual_roughness: self.perceptual_roughness,
+            reflectance: self.reflectance,
+            ..base
+        }
+    }
+}
+
 /// The media shading model (`media.wesl`) as text, for the particle shaders, which can't
 /// import it.
 pub const MEDIA_WGSL: &str = include_str!("media.wesl");

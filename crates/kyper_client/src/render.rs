@@ -53,8 +53,8 @@ use crate::{
     glimpse::DrawnClarity,
     gun::Barrel,
     lighting::{
-        GlowMaterial, LightPool, MediaGrid, RockTexture, SceneBuffers, SceneMaterial, SightFog,
-        rock_scene_material, scene_material,
+        Finish, GlowMaterial, LightPool, MediaGrid, RockTexture, SceneBuffers, SceneMaterial,
+        SightFog, rock_scene_material, scene_material,
     },
     models::{Model, ModelLamp, Models, SENTRY_HEAD_SEAT, SHIP_TURRET_SEAT},
     ship_model::{ShipModelAssets, ShipModelPart, insert_ship_model, module_mesh, thruster_layout},
@@ -96,6 +96,7 @@ pub fn plugin(app: &mut App) {
         .add_observer(add_scavenger_visuals)
         .add_observer(add_nest_visuals)
         .add_observer(add_transport_visuals)
+        .add_observer(add_beam_lights)
         .add_systems(
             Startup,
             (
@@ -125,6 +126,7 @@ pub fn plugin(app: &mut App) {
                 apply_sight.after(crate::glimpse::ease_drawn_clarity),
                 draw_beams::<0>,
                 draw_beams::<1>,
+                light_beams,
                 blink_armed_mines,
                 point_seeker_flames,
                 aim_sentries,
@@ -182,12 +184,16 @@ impl FromWorld for SolidMaterials {
                 .resource_mut::<Assets<SceneMaterial>>()
                 .add(scene_material(&scene_buffers, base, sight_fog))
         };
-        let lit = |world: &mut World, color: Color, emissive: LinearRgba, sight_fog: SightFog| {
-            let base = StandardMaterial {
+        let lit = |world: &mut World,
+                   finish: Finish,
+                   color: Color,
+                   emissive: LinearRgba,
+                   sight_fog: SightFog| {
+            let base = finish.apply(StandardMaterial {
                 base_color: color,
                 emissive,
                 ..default()
-            };
+            });
             scene(world, base, sight_fog)
         };
         let ship = |world: &mut World, color: Color| {
@@ -196,9 +202,16 @@ impl FromWorld for SolidMaterials {
                 color,
                 // The livery is paint, barely glowing; the turret's barrel glows more, so
                 // its heading reads at a glance.
-                hull_paint: lit(world, color, color.to_linear() * 0.08, SightFog::Fogged),
+                hull_paint: lit(
+                    world,
+                    Finish::PAINT,
+                    color,
+                    color.to_linear() * 0.08,
+                    SightFog::Fogged,
+                ),
                 turret_paint: lit(
                     world,
+                    Finish::PAINT,
                     turret_color,
                     turret_color.to_linear() * 0.3,
                     SightFog::Fogged,
@@ -211,15 +224,15 @@ impl FromWorld for SolidMaterials {
                 .resource_mut::<Assets<SceneMaterial>>()
                 .add(rock_scene_material(
                     &scene_buffers,
-                    StandardMaterial {
+                    Finish::STONE.apply(StandardMaterial {
                         base_color: asteroid_mesh::SURFACE_COLOR,
-                        perceptual_roughness: 0.92,
                         ..default()
-                    },
+                    }),
                     &rock_texture,
                 )),
             mine: lit(
                 world,
+                Finish::HULL,
                 Color::srgb(0.35, 0.33, 0.32),
                 LinearRgba::BLACK,
                 SightFog::Fogged,
@@ -236,6 +249,7 @@ impl FromWorld for SolidMaterials {
             ),
             seeker: lit(
                 world,
+                Finish::HULL,
                 Color::srgb(0.45, 0.2, 0.18),
                 LinearRgba::rgb(0.08, 0.0, 0.0),
                 SightFog::Fogged,
@@ -252,6 +266,7 @@ impl FromWorld for SolidMaterials {
             ),
             grappler: lit(
                 world,
+                Finish::HULL,
                 Color::srgb(0.3, 0.36, 0.3),
                 LinearRgba::BLACK,
                 SightFog::Fogged,
@@ -268,6 +283,7 @@ impl FromWorld for SolidMaterials {
             ),
             scavenger: lit(
                 world,
+                Finish::HULL,
                 Color::srgb(0.5, 0.4, 0.22),
                 LinearRgba::BLACK,
                 SightFog::Fogged,
@@ -284,6 +300,7 @@ impl FromWorld for SolidMaterials {
             ),
             nest: lit(
                 world,
+                Finish::STONE,
                 Color::srgb(0.36, 0.3, 0.24),
                 LinearRgba::BLACK,
                 SightFog::Fogged,
@@ -932,6 +949,28 @@ fn add_pickup_visuals(
 #[derive(Component)]
 struct MineLight;
 
+/// The light the glowing bits of hazards cast around them, in their glow's colour.
+const MINE_LIGHT: LightPool = LightPool {
+    radius: 3.0,
+    brightness: 0.5,
+    color: LinearRgba::rgb(1.9, 0.25, 0.1),
+};
+const SEEKER_FLAME_LIGHT: LightPool = LightPool {
+    radius: 3.0,
+    brightness: 0.5,
+    color: LinearRgba::rgb(1.8, 0.6, 0.12),
+};
+const GRAPPLER_LENS_LIGHT: LightPool = LightPool {
+    radius: 3.0,
+    brightness: 0.35,
+    color: LinearRgba::rgb(0.4, 1.4, 1.8),
+};
+const SCAVENGER_LENS_LIGHT: LightPool = LightPool {
+    radius: 3.0,
+    brightness: 0.35,
+    color: LinearRgba::rgb(1.8, 1.0, 0.2),
+};
+
 /// A faceted ball with a warning light on top. Both stay hidden with the mine itself, so
 /// the light never gives away a mine no local player can see.
 fn add_mine_visuals(
@@ -952,6 +991,7 @@ fn add_mine_visuals(
             MeshMaterial3d(materials.mine_light.clone()),
             Transform::from_xyz(0.0, 0.0, config.radius * 0.8),
             Visibility::Hidden,
+            children![MINE_LIGHT],
         ));
 }
 
@@ -1011,6 +1051,7 @@ fn add_grappler_visuals(
                 Mesh3d(lens),
                 MeshMaterial3d(materials.grappler_lens.clone()),
                 Transform::from_xyz(0.0, 0.0, config.radius * 0.7),
+                children![GRAPPLER_LENS_LIGHT],
             ));
         });
 }
@@ -1043,6 +1084,7 @@ fn add_scavenger_visuals(
                 Mesh3d(lens),
                 MeshMaterial3d(materials.scavenger_lens.clone()),
                 Transform::from_xyz(0.0, radius * 0.5, radius * 0.5),
+                children![SCAVENGER_LENS_LIGHT],
             ));
         });
 }
@@ -1132,6 +1174,7 @@ fn add_seeker_visuals(
             MeshMaterial3d(materials.seeker_flame.clone()),
             Transform::default(),
             Visibility::Hidden,
+            children![SEEKER_FLAME_LIGHT],
         ));
 }
 
@@ -1796,6 +1839,90 @@ fn draw_beams<const VIEW: usize>(
                 }
             }
             TractorBeam::Idle | TractorBeam::Broken => {}
+        }
+    }
+}
+
+/// An attached tractor beam lights what it passes: this many pools spread along it, slack
+/// cyan to taut red like the beam.
+const BEAM_LIGHTS: usize = 3;
+const BEAM_LIGHT: LightPool = LightPool {
+    radius: 2.5,
+    brightness: 0.0,
+    color: LinearRgba::rgb(0.25, 0.9, 1.3),
+};
+const BEAM_LIGHT_BRIGHTNESS: f32 = 0.15;
+const TAUT_BEAM_LIGHT_COLOR: LinearRgba = LinearRgba::rgb(1.6, 0.5, 0.35);
+
+/// One of the [`BEAM_LIGHTS`] of a tractor beam, the `index`th from its holder; a child of
+/// the holder, so it shows only in the views that draw the holder.
+#[derive(Component)]
+struct BeamLight {
+    index: usize,
+}
+
+fn add_beam_lights(add: On<Add<TractorBeam>>, mut commands: Commands) {
+    commands.entity(add.entity).with_children(|holder| {
+        for index in 0..BEAM_LIGHTS {
+            holder.spawn((
+                Name::new("Tractor beam light"),
+                BeamLight { index },
+                BEAM_LIGHT,
+            ));
+        }
+    });
+}
+
+/// Spreads each attached beam's lights between its holder and its anchor. A target that can
+/// hide dims them as faintly as the local views draw it, so the light doesn't point out
+/// something hidden (`draw_beams` leaves the beam out for the same reason).
+fn light_beams(
+    sight: LocalSight,
+    views: Query<&PlayerView>,
+    holders: Query<(&TractorBeam, &Transform, &Children)>,
+    targets: Query<&Transform, Without<BeamLight>>,
+    observables: Query<(), With<Observable>>,
+    mut lights: Query<(&BeamLight, &mut LightPool, &mut Transform), Without<TractorBeam>>,
+) {
+    for (beam, holder_tf, children) in &holders {
+        let attached = match *beam {
+            TractorBeam::Attached {
+                target,
+                local_anchor,
+                tension,
+                ..
+            } => targets.get(target).ok().map(|target_tf| {
+                let anchor = target_tf.transform_point(local_anchor.extend(0.0));
+                let clarity = if observables.contains(target) {
+                    views
+                        .iter()
+                        .map(|view| sight.clarity(view, target))
+                        .fold(1.0, f32::min)
+                } else {
+                    1.0
+                };
+                (anchor, tension.clamp(0.0, 1.0), clarity)
+            }),
+            TractorBeam::Searching { .. } | TractorBeam::Idle | TractorBeam::Broken => None,
+        };
+        for &child in children {
+            let Ok((light, mut pool, mut transform)) = lights.get_mut(child) else {
+                continue;
+            };
+            let Some((anchor, tension, clarity)) = attached else {
+                if pool.brightness != 0.0 {
+                    pool.brightness = 0.0;
+                }
+                continue;
+            };
+            let along = (light.index as f32 + 0.5) / BEAM_LIGHTS as f32;
+            let point = holder_tf.translation.lerp(anchor, along).with_z(BEAM_Z);
+            transform.translation = holder_tf.rotation.inverse() * (point - holder_tf.translation);
+            *pool = LightPool {
+                brightness: BEAM_LIGHT_BRIGHTNESS * (1.0 + tension) * clarity,
+                color: BEAM_LIGHT.color.mix(&TAUT_BEAM_LIGHT_COLOR, tension),
+                ..BEAM_LIGHT
+            };
         }
     }
 }

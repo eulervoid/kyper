@@ -1,6 +1,7 @@
 //! Crystals as small faceted gems: irregular polygons, extruded and bevelled. Loose crystal
 //! pickups are single gems, which streak as they speed up (when a ship draws them in);
 //! surface crystals are clusters on the asteroid's outline that grow with the slot's amount.
+//! Both light their surroundings in the crystals' green, a full cluster more than a gem.
 
 use avian2d::prelude::LinearVelocity;
 use bevy::{
@@ -10,7 +11,7 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
-use crate::lighting::{SceneBuffers, SceneMaterial, SightFog, scene_material};
+use crate::lighting::{LightPool, SceneBuffers, SceneMaterial, SightFog, scene_material};
 use crate::render::CRYSTAL_COLOR;
 
 /// Different gem shapes; each crystal picks one. Two of each corner count.
@@ -31,6 +32,19 @@ const CLUSTER_SIZE_EMPTY: f32 = 0.12;
 const CLUSTER_SIZE_FULL: f32 = 0.42;
 /// Slots with less than this don't show.
 const MIN_VISIBLE_AMOUNT: f32 = 0.05;
+/// The light of a full cluster (a growing one is dimmer), held this far (m) out of the rock
+/// so the rock's own outline doesn't block it, and of a loose gem.
+const CLUSTER_LIGHT: LightPool = LightPool {
+    radius: 3.0,
+    brightness: 0.35,
+    color: LinearRgba::rgb(0.3, 1.6, 1.1),
+};
+const CLUSTER_LIGHT_OUT: f32 = 0.5;
+const PICKUP_LIGHT: LightPool = LightPool {
+    radius: 1.5,
+    brightness: 0.2,
+    ..CLUSTER_LIGHT
+};
 /// The gems of a cluster, in the slot's frame (x points out of the rock, size 1): offset,
 /// angle off the outward direction, scale.
 const CLUSTER_GEMS: [(Vec2, f32, f32); 3] = [
@@ -125,10 +139,13 @@ fn add_pickup_gem(
     };
     match pickup {
         Pickup::Crystals { .. } => {
-            commands.entity(add.entity).insert((
-                Mesh3d(pick(&assets.pickup_gems, add.entity.to_bits())),
-                MeshMaterial3d(assets.grown.clone()),
-            ));
+            commands
+                .entity(add.entity)
+                .insert((
+                    Mesh3d(pick(&assets.pickup_gems, add.entity.to_bits())),
+                    MeshMaterial3d(assets.grown.clone()),
+                ))
+                .with_child((Name::new("Crystal light"), PICKUP_LIGHT));
             commands.spawn((
                 Name::new("Crystal streak"),
                 CrystalStreak,
@@ -181,6 +198,13 @@ struct SurfaceCrystal {
     slot: usize,
 }
 
+/// The light of a crystal slot's cluster, a child of its asteroid beside the cluster: the
+/// cluster scales with its amount, which would scale the light's height too.
+#[derive(Component)]
+struct SurfaceCrystalLight {
+    slot: usize,
+}
+
 /// Spawns a cluster per slot when a deposit appears (or its slots change), and sizes and
 /// colours them by the slot's amount whenever it changes.
 fn sync_surface_crystals(
@@ -188,6 +212,10 @@ fn sync_surface_crystals(
     config: Res<CrystalConfig>,
     deposits: Query<(Entity, &CrystalDeposit, Option<&Children>), Changed<CrystalDeposit>>,
     mut clusters: Query<(&SurfaceCrystal, &mut Transform, &mut Visibility, &Children)>,
+    mut lights: Query<
+        (&SurfaceCrystalLight, &mut LightPool, &mut Transform),
+        Without<SurfaceCrystal>,
+    >,
     mut gems: Query<&mut MeshMaterial3d<SceneMaterial>>,
     mut commands: Commands,
 ) {
@@ -199,8 +227,14 @@ fn sync_surface_crystals(
             .copied()
             .filter(|child| clusters.contains(*child))
             .collect();
+        let existing_lights: Vec<Entity> = children
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|child| lights.contains(*child))
+            .collect();
         if existing.len() != deposit.slots.len() {
-            for cluster in existing {
+            for cluster in existing.into_iter().chain(existing_lights) {
                 commands.entity(cluster).despawn();
             }
             for (slot, crystal) in deposit.slots.iter().enumerate() {
@@ -215,6 +249,13 @@ fn sync_surface_crystals(
                         ChildOf(asteroid),
                     ))
                     .id();
+                commands.spawn((
+                    Name::new("Surface crystal light"),
+                    SurfaceCrystalLight { slot },
+                    cluster_light(&config, crystal.amount),
+                    cluster_light_transform(crystal.local_position, outward),
+                    ChildOf(asteroid),
+                ));
                 for (index, (offset, angle, scale)) in CLUSTER_GEMS.into_iter().enumerate() {
                     commands.spawn((
                         Mesh3d(pick(&assets.gems, seed.wrapping_add(index as u64))),
@@ -228,6 +269,15 @@ fn sync_surface_crystals(
                 }
             }
             continue;
+        }
+        for light in existing_lights {
+            let Ok((surface, mut pool, mut transform)) = lights.get_mut(light) else {
+                continue;
+            };
+            let crystal = deposit.slots[surface.slot];
+            let outward = crystal.local_position.normalize_or(Vec2::Y);
+            *pool = cluster_light(&config, crystal.amount);
+            *transform = cluster_light_transform(crystal.local_position, outward);
         }
         for cluster in existing {
             let Ok((surface, mut transform, mut visibility, gem_children)) =
@@ -263,6 +313,23 @@ fn cluster_transform(
     Transform::from_translation(position.extend(0.0))
         .with_rotation(Quat::from_rotation_z(outward.to_angle()))
         .with_scale(Vec3::splat(size))
+}
+
+fn cluster_light(config: &CrystalConfig, amount: f32) -> LightPool {
+    let fill = (amount / config.slot_capacity).clamp(0.0, 1.0);
+    let brightness = if amount < MIN_VISIBLE_AMOUNT {
+        0.0
+    } else {
+        CLUSTER_LIGHT.brightness * (0.2 + 0.8 * fill)
+    };
+    LightPool {
+        brightness,
+        ..CLUSTER_LIGHT
+    }
+}
+
+fn cluster_light_transform(position: Vec2, outward: Vec2) -> Transform {
+    Transform::from_translation((position + outward * CLUSTER_LIGHT_OUT).extend(0.0))
 }
 
 fn cluster_visibility(amount: f32) -> Visibility {

@@ -17,7 +17,7 @@ use crate::lighting::{LightFieldTextures, LitMaterial, StarShadow};
 use crate::models::{Model, Models};
 use crate::render::{
     BEAM_Z, CANNON_COLOR, CHARGE_CANNON_COLOR, CRYSTAL_COLOR, GRENADE_LAUNCHER_COLOR, LocalSight,
-    MINING_LASER_COLOR, REPAIR_KIT_COLOR, SHIELD_CHARGE_COLOR,
+    MINING_LASER_COLOR, MODULE_COLOR, REPAIR_KIT_COLOR, SHIELD_CHARGE_COLOR,
 };
 use crate::roster::InputDevice;
 use crate::ship_model::{ShipModelAssets, insert_ship_model};
@@ -66,6 +66,7 @@ struct SalvageAssets {
     cannon: Handle<StandardMaterial>,
     charge_cannon: Handle<StandardMaterial>,
     grenade_launcher: Handle<StandardMaterial>,
+    module: Handle<StandardMaterial>,
 }
 
 impl FromWorld for SalvageAssets {
@@ -102,6 +103,7 @@ impl FromWorld for SalvageAssets {
             cannon: glowing(CANNON_COLOR, 3.0),
             charge_cannon: glowing(CHARGE_CANNON_COLOR, 3.0),
             grenade_launcher: glowing(GRENADE_LAUNCHER_COLOR, 3.0),
+            module: glowing(MODULE_COLOR, 3.0),
         }
     }
 }
@@ -371,7 +373,15 @@ impl HoldCount {
             .into_iter()
             .filter(|&kind| self.gear.weapon_count(kind) > before.gear.weapon_count(kind))
             .map(Pickup::Weapon);
-        crystals.into_iter().chain(items).chain(weapons)
+        let modules = Module::ALL
+            .into_iter()
+            .filter(|&module| self.gear.module_count(module) > before.gear.module_count(module))
+            .map(Pickup::Module);
+        crystals
+            .into_iter()
+            .chain(items)
+            .chain(weapons)
+            .chain(modules)
     }
 }
 
@@ -429,6 +439,7 @@ fn watch_salvage(
                     Pickup::Weapon(WeaponKind::Cannon) => &assets.cannon,
                     Pickup::Weapon(WeaponKind::ChargeCannon) => &assets.charge_cannon,
                     Pickup::Weapon(WeaponKind::GrenadeLauncher) => &assets.grenade_launcher,
+                    Pickup::Module(_) => &assets.module,
                 };
                 commands.spawn((
                     Name::new("Reeled loot"),

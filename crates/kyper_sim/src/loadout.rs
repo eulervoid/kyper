@@ -36,7 +36,7 @@ pub struct Loadout {
     pub fitting: LoadoutFitting,
     /// The fitted weapon.
     pub weapon: WeaponKind,
-    /// Items and spare weapons in the hold, within its capacity by weight.
+    /// Items, spare weapons and spare modules in the hold, within its capacity by weight.
     #[serde(default)]
     pub carried: Gear,
 }
@@ -89,10 +89,8 @@ impl Loadout {
     /// What of it comes out of the stash, and is lost with it: everything but the free
     /// loadout's parts.
     pub fn gear(&self) -> Gear {
-        let mut gear = Gear {
-            modules: self.fitting.modules(),
-            ..self.carried.clone()
-        };
+        let mut gear = self.carried.clone();
+        gear.modules.splice(0..0, self.fitting.modules());
         gear.weapons.insert(0, self.weapon);
         gear.weapons.retain(|&weapon| weapon != Self::FREE_WEAPON);
         gear
@@ -123,13 +121,16 @@ impl Gear {
         match thing {
             Thing::Item(kind) => self.items.push(kind),
             Thing::Weapon(kind) => self.weapons.push(kind),
+            Thing::Module(module) => self.modules.push(module),
         }
     }
 
-    /// Every item, then every weapon (not the modules: a hold doesn't carry them).
+    /// Every item, then every weapon, then every module.
     pub fn things(&self) -> impl Iterator<Item = Thing> + '_ {
         let items = self.items.iter().map(|&kind| Thing::Item(kind));
-        items.chain(self.weapons.iter().map(|&kind| Thing::Weapon(kind)))
+        let weapons = self.weapons.iter().map(|&kind| Thing::Weapon(kind));
+        let modules = self.modules.iter().map(|&module| Thing::Module(module));
+        items.chain(weapons).chain(modules)
     }
 
     pub fn count(&self, kind: ItemKind) -> u32 {
@@ -143,6 +144,10 @@ impl Gear {
             .count() as u32
     }
 
+    pub fn module_count(&self, module: Module) -> u32 {
+        self.modules.iter().filter(|&&own| own == module).count() as u32
+    }
+
     /// Takes out one `thing`, if there is one; returns whether it did.
     pub fn remove(&mut self, thing: Thing) -> bool {
         fn remove_one<T: PartialEq>(list: &mut Vec<T>, wanted: &T) -> bool {
@@ -152,6 +157,7 @@ impl Gear {
         match thing {
             Thing::Item(kind) => remove_one(&mut self.items, &kind),
             Thing::Weapon(kind) => remove_one(&mut self.weapons, &kind),
+            Thing::Module(module) => remove_one(&mut self.modules, &module),
         }
     }
 }
@@ -249,7 +255,7 @@ fn outfit_ships(
     }
 }
 
-fn lose_loadouts_of_destroyed_ships(
+pub(crate) fn lose_loadouts_of_destroyed_ships(
     mut destroyed: MessageReader<Destroyed>,
     mut ships: Query<(&mut Loadout, &mut Haul), With<Ship>>,
 ) {

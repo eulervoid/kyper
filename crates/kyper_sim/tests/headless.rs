@@ -1450,7 +1450,7 @@ fn loose_units(app: &mut App) -> u32 {
     q.iter(app.world())
         .map(|pickup| match pickup {
             Pickup::Crystals { units } => *units,
-            Pickup::Item(_) | Pickup::Weapon(_) => 0,
+            Pickup::Item(_) | Pickup::Weapon(_) | Pickup::Module(_) => 0,
         })
         .sum()
 }
@@ -5086,7 +5086,7 @@ fn ship_death_drops_items() {
         .iter(app.world())
         .filter_map(|pickup| match pickup {
             Pickup::Item(kind) => Some(*kind),
-            Pickup::Crystals { .. } | Pickup::Weapon(_) => None,
+            Pickup::Crystals { .. } | Pickup::Weapon(_) | Pickup::Module(_) => None,
         })
         .collect();
     dropped.sort_by_key(|kind| *kind as u8);
@@ -5159,7 +5159,7 @@ fn a_found_weapon_goes_into_the_hold_swaps_in_and_drops_on_death() {
         .iter(app.world())
         .filter_map(|(entity, pickup)| match pickup {
             Pickup::Weapon(kind) => Some((entity, *kind)),
-            Pickup::Crystals { .. } | Pickup::Item(_) => None,
+            Pickup::Crystals { .. } | Pickup::Item(_) | Pickup::Module(_) => None,
         })
         .collect();
     dropped.sort_by_key(|(_, kind)| *kind);
@@ -5384,9 +5384,10 @@ fn a_shell_that_runs_out_explodes_where_it_is() {
 }
 
 /// One wreck hatch in five holds a cannon, a little fewer a charge cannon, one in fourteen
-/// a grenade launcher; satellites never hold a weapon, and none holds the mining laser.
+/// a grenade launcher, about one in eleven a module; satellites never hold a weapon or a
+/// module, and none holds the mining laser.
 #[test]
-fn wreck_hatches_hold_weapons_at_their_odds() {
+fn wreck_hatches_hold_weapons_and_modules_at_their_odds() {
     use kyper_sim::salvage::Loot;
     let config = SalvageConfig::default();
     let mut rng = SimRng::from_seed(7);
@@ -5394,12 +5395,20 @@ fn wreck_hatches_hold_weapons_at_their_odds() {
     let mut cannons = 0;
     let mut charge_cannons = 0;
     let mut launchers = 0;
+    let mut modules = 0;
     for _ in 0..rolls {
         match config.wreck_loot.roll(&mut rng) {
             Loot::Weapon(WeaponKind::Cannon) => cannons += 1,
             Loot::Weapon(WeaponKind::ChargeCannon) => charge_cannons += 1,
             Loot::Weapon(WeaponKind::GrenadeLauncher) => launchers += 1,
             Loot::Weapon(WeaponKind::MiningLaser) => panic!("a hatch never holds the mining laser"),
+            Loot::Module(module) => {
+                assert!(
+                    matches!(module, Module::CargoPod | Module::Engine(Engine::Large)),
+                    "{module:?}"
+                );
+                modules += 1;
+            }
             Loot::Nothing | Loot::Item(_) | Loot::Crystals { .. } => {}
         }
     }
@@ -5419,10 +5428,16 @@ fn wreck_hatches_hold_weapons_at_their_odds() {
         "grenade launchers: {}",
         share(launchers)
     );
+    // A wreck has 3–4 hatches, so about one in four holds a module.
+    assert!(
+        (share(modules) - 0.09).abs() < 0.01,
+        "modules: {}",
+        share(modules)
+    );
     for _ in 0..1000 {
-        assert!(!matches!(
+        assert!(matches!(
             config.satellite_loot.roll(&mut rng),
-            Loot::Weapon(_)
+            Loot::Item(_) | Loot::Crystals { .. } | Loot::Nothing
         ));
     }
 }
@@ -5987,6 +6002,7 @@ fn an_abandoned_ship_becomes_a_derelict_holding_what_it_carried() {
     let mut hold = entity.get_mut::<Hold>().unwrap();
     hold.set_crystals(12);
     assert!(hold.add(Thing::Item(ItemKind::RepairKit), &hold_config));
+    assert!(hold.add(Thing::Module(Module::CargoPod), &hold_config));
     entity
         .get_mut::<Weapons>()
         .unwrap()
@@ -6009,9 +6025,10 @@ fn an_abandoned_ship_becomes_a_derelict_holding_what_it_carried() {
             Loot::Crystals { units: 12 },
             Loot::Item(ItemKind::RepairKit),
             Loot::Weapon(WeaponKind::GrenadeLauncher),
+            Loot::Module(Module::CargoPod),
         ]
     );
-    assert_eq!(derelict.spots.len(), 3);
+    assert_eq!(derelict.spots.len(), 4);
     assert!(
         derelict
             .spots
@@ -6019,6 +6036,36 @@ fn an_abandoned_ship_becomes_a_derelict_holding_what_it_carried() {
             .all(|spot| spot.state == SpotState::Sealed)
     );
     assert_eq!(velocity.0, Vec2::new(1.5, 0.0), "it drifts on");
+}
+
+/// A module behind a hatch goes into the hold as gear, by its weight; it isn't fitted.
+#[test]
+fn a_salvaged_module_is_carried_not_fitted() {
+    use kyper_sim::salvage::Loot;
+    let mut app = empty_app();
+    let satellite = spawn_test_derelict(
+        &mut app,
+        DerelictKind::Satellite,
+        Vec2::new(0.0, 12.0),
+        Loot::Module(Module::Engine(Engine::Large)),
+    );
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    hold_beam(&mut app, ship, Vec2::Y, true);
+    let ticks = app.world().resource::<SalvageConfig>().satellite_ticks;
+    run_until(&mut app, ticks + 8, |app| {
+        spot_state(app, satellite) == SpotState::Spent
+    });
+    app.update();
+    let hold_config = app.world().resource::<HoldConfig>().clone();
+    let hold = app.world().get::<Hold>(ship).unwrap();
+    assert_eq!(hold.modules(), [Module::Engine(Engine::Large)]);
+    assert_eq!(hold.load_grams(&hold_config), hold_config.module_grams);
+    assert_eq!(
+        app.world().get::<Fitting>(ship),
+        Some(&Fitting::default()),
+        "not fitted mid-raid"
+    );
 }
 
 /// A ship that is out (destroyed, aboard or extracted) leaves nothing behind.
@@ -6624,9 +6671,13 @@ fn a_destroyed_ship_loses_its_loadout() {
         dropped,
         [
             Pickup::Item(ItemKind::ShieldCharge),
+            Pickup::Module(Module::Bow),
+            Pickup::Module(Module::Core(Core::Basic)),
+            Pickup::Module(Module::Engine(Engine::Large)),
+            Pickup::Module(Module::Stern),
             Pickup::Weapon(WeaponKind::GrenadeLauncher)
         ],
-        "what it carried drops for others to find"
+        "what it carried and its own modules drop for others to find"
     );
 
     // Its next run is with the free loadout, which costs nothing to lose.
@@ -6639,6 +6690,81 @@ fn a_destroyed_ship_loses_its_loadout() {
         app.world().get::<Haul>(ship).unwrap().lost,
         test_loadout().gear(),
         "nothing more is lost"
+    );
+}
+
+/// A ship named `P1` that takes in [`test_loadout`] and found a cargo pod.
+fn spawn_outfitted_ship_with_found_pod(app: &mut App, position: Vec2) -> Entity {
+    let ship = spawn_outfitted_ship(app, position);
+    let hold_config = app.world().resource::<HoldConfig>().clone();
+    let mut hold = app.world_mut().get_mut::<Hold>(ship).unwrap();
+    assert!(hold.add(Thing::Module(Module::CargoPod), &hold_config));
+    ship
+}
+
+#[test]
+fn an_extracted_ship_brings_out_the_modules_it_found() {
+    let mut app = small_arena_app();
+    let ship = spawn_outfitted_ship_with_found_pod(&mut app, Vec2::new(0.0, -12.0));
+    let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        steering: Steering::Absolute {
+            thrust: Vec2::Y * 0.5,
+        },
+        ..default()
+    });
+    run_until(&mut app, 64 * 25, |app| {
+        app.world().get_entity(transport).is_err()
+    });
+    let haul = app.world().get::<Haul>(ship).unwrap();
+    assert_eq!(haul.extracted.module_count(Module::CargoPod), 1, "the pod");
+    let mut own = test_loadout().gear();
+    own.modules.push(Module::CargoPod);
+    assert_eq!(
+        haul.extracted.modules.len(),
+        own.modules.len(),
+        "and its own modules"
+    );
+    assert!(haul.lost.is_empty());
+    assert!(app.world().get::<Hold>(ship).unwrap().modules().is_empty());
+}
+
+#[test]
+fn a_destroyed_ship_drops_the_modules_it_found_for_others() {
+    let mut app = empty_app();
+    let ship = spawn_outfitted_ship_with_found_pod(&mut app, Vec2::ZERO);
+    destroy_ship(&mut app, ship);
+    assert_eq!(
+        app.world().get::<Haul>(ship).unwrap().lost,
+        test_loadout().gear(),
+        "the pod was never the player's, so it isn't lost"
+    );
+    let pods: Vec<Entity> = app
+        .world_mut()
+        .query::<(Entity, &Pickup)>()
+        .iter(app.world())
+        .filter(|(_, pickup)| **pickup == Pickup::Module(Module::CargoPod))
+        .map(|(entity, _)| entity)
+        .collect();
+    let [pod] = pods[..] else {
+        panic!("one pod dropped: {pods:?}")
+    };
+
+    // A rival flies over it and carries it.
+    let rival = spawn_test_ship(&mut app, Vec2::new(30.0, 0.0));
+    let at = pos(&app, pod);
+    app.world_mut()
+        .entity_mut(rival)
+        .insert(avian2d::prelude::Position(at));
+    app.update();
+    app.update();
+    assert!(app.world().get_entity(pod).is_err());
+    assert!(
+        app.world()
+            .get::<Hold>(rival)
+            .unwrap()
+            .modules()
+            .contains(&Module::CargoPod)
     );
 }
 

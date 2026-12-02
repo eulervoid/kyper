@@ -138,7 +138,8 @@ fn table_row(font: &UiFont, cells: [String; 4], color: Color) -> impl Bundle {
     )
 }
 
-/// What a ship brought out or lost, under its row: `OUT  GRENADE LAUNCHER, 2 SHIELD CHARGE`.
+/// What a ship brought out or lost, under its row:
+/// `OUT  GRENADE LAUNCHER, 2 SHIELD CHARGE, 1 CARGO POD`.
 fn gear_row(font: &UiFont, caption: &str, gear: &Gear) -> impl Bundle {
     let weapons = gear
         .weapons
@@ -148,7 +149,15 @@ fn gear_row(font: &UiFont, caption: &str, gear: &Gear) -> impl Bundle {
         let count = gear.items.iter().filter(|&&item| item == kind).count();
         (count > 0).then(|| format!("{count} {}", ui::item_name(kind)))
     });
-    let listing = weapons.chain(items).collect::<Vec<_>>().join(", ");
+    let modules = Module::ALL.into_iter().filter_map(|module| {
+        let count = gear.module_count(module);
+        (count > 0).then(|| format!("{count} {}", ui::module_name(module)))
+    });
+    let listing = weapons
+        .chain(items)
+        .chain(modules)
+        .collect::<Vec<_>>()
+        .join(", ");
     (
         Node {
             padding: UiRect::left(px(55)),

@@ -1,7 +1,7 @@
 //! Debug tooling. F1: world inspector, F2: tuning, F3: physics gizmos, F4: reveal all
 //! (see `render`), F5: the sim's light and sight tests (to check the rendered lighting and
 //! sight shadows against them),
-//! F6: drop a shield charge, a repair kit and a charge cannon next to the first local
+//! F6: drop one of each item, the found weapons and a cargo pod next to the first local
 //! player's ship.
 //!
 //! `KYPER_SCREENSHOT=<file.png>` saves a screenshot after a few seconds and exits
@@ -551,7 +551,7 @@ fn hold_buttons(mut commands: Commands, controllers: Query<Entity, With<PlayerCo
     }
 }
 
-/// Items and weapons come from salvage; F6 drops them right away for testing.
+/// Items, weapons and modules come from salvage; F6 drops them right away for testing.
 fn drop_items(
     keys: Res<ButtonInput<KeyCode>>,
     config: Res<PickupConfig>,
@@ -577,6 +577,7 @@ fn drop_items(
             Vec2::new(1.5, 4.5),
         ),
         (Pickup::Weapon(WeaponKind::Cannon), Vec2::new(0.0, 6.0)),
+        (Pickup::Module(Module::CargoPod), Vec2::new(0.0, 7.5)),
     ];
     for (pickup, offset) in drops {
         let position = ship.0 + offset;

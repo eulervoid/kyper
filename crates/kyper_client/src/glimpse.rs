@@ -55,7 +55,8 @@ impl Default for GlimpseLooks {
 
 impl GlimpseLooks {
     /// How opaque a thing at drawn `clarity` is. `lit_material.wesl` and
-    /// `glow_material.wesl` do the same.
+    /// `glow_material.wesl` work it out themselves; this is for the tests.
+    #[cfg(test)]
     pub fn opacity(&self, clarity: f32) -> f32 {
         (clarity / self.opaque_clarity.max(1e-3)).clamp(0.0, 1.0)
     }

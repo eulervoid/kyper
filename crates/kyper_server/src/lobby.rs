@@ -15,6 +15,8 @@ use kyper_sim::prelude::*;
 use lightyear::prelude::server::ClientOf;
 use lightyear::prelude::*;
 
+use crate::accounts::Account;
+
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<LobbyTimes>()
         .add_observer(seat_player)
@@ -137,9 +139,10 @@ impl Seats {
     }
 }
 
-/// A player joined: they take a free seat, or are turned away if there is none.
+/// A player joined (their link has their [`Account`]): they take a free seat, or are turned
+/// away if there is none.
 fn seat_player(
-    trigger: On<Add<Connected>>,
+    trigger: On<Add<Account>>,
     clients: Query<&RemoteId, With<ClientOf>>,
     mut seats: ResMut<Seats>,
     mut commands: Commands,
@@ -285,6 +288,7 @@ fn publish_roster(seats: Res<Seats>, mut sessions: Query<&mut ServerRoster>) {
 mod tests {
     use bevy::state::app::StatesPlugin;
     use bevy::time::TimeUpdateStrategy;
+    use kyper_net::iroh::{RemoteEndpointId, SecretKey};
     use kyper_net::protocol::{PlayerId, ServerMatch, ServerSettings};
 
     use super::*;
@@ -321,10 +325,17 @@ mod tests {
         app
     }
 
-    /// A player who connected, as their link on the server.
-    fn join(app: &mut App, peer: u64) -> Entity {
+    /// A player who connected with the key `[peer; 32]`, as their link on the server.
+    fn join(app: &mut App, peer: u8) -> Entity {
         let world = app.world_mut();
-        let client = world.spawn((ClientOf, RemoteId(PeerId::Entity(peer)))).id();
+        let endpoint = SecretKey::from_bytes(&[peer; 32]).public();
+        let client = world
+            .spawn((
+                ClientOf,
+                RemoteId(PeerId::Entity(peer.into())),
+                RemoteEndpointId(endpoint),
+            ))
+            .id();
         world.entity_mut(client).insert(Connected);
         client
     }
@@ -498,5 +509,23 @@ mod tests {
                 .iter()
                 .all(|seat| seat.client != fourth)
         );
+    }
+
+    #[test]
+    fn an_account_already_playing_is_turned_away() {
+        let mut app = app();
+        let first = join(&mut app, 1);
+        let again = join(&mut app, 1);
+        app.update();
+        let seats = app.world().resource::<Seats>().players();
+        assert_eq!(seats.len(), 1);
+        assert_eq!(seats[0].client, first);
+        assert!(app.world().get::<Account>(again).is_none());
+
+        // Once the first link is gone, the account can play again.
+        leave(&mut app, first);
+        let back = join(&mut app, 1);
+        app.update();
+        assert_eq!(app.world().resource::<Seats>().players()[0].client, back);
     }
 }

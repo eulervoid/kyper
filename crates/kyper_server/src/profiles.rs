@@ -1,7 +1,6 @@
 //! The players' profiles (`docs/PLAN.md` §11.8): the server owns them, so players can't edit
 //! their own. One RON file per player in the profile directory (`--profiles`), named by
-//! the key they join with (their link's [`RemoteEndpointId`]). A new player starts with a
-//! new profile.
+//! their [`Account`] (`iroh-<endpoint id>.ron`). A new player starts with a new profile.
 //!
 //! Each player sees only their own profile ([`OwnProfile`]) and changes it by request
 //! ([`ProfileRequest`]); the server checks every request against their stash. A match
@@ -14,12 +13,14 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use bevy::prelude::*;
-use kyper_net::iroh::{EndpointId, RemoteEndpointId};
+use kyper_net::account::AccountId;
 use kyper_net::protocol::{LobbyChannel, OwnProfile, ProfileRequest};
 use kyper_profile::Profile;
 use kyper_sim::prelude::*;
 use lightyear::prelude::server::ClientOf;
 use lightyear::prelude::*;
+
+use crate::accounts::Account;
 
 pub(crate) fn plugin(app: &mut App) {
     app.add_observer(forfeit_taken_loadouts)
@@ -48,7 +49,7 @@ pub fn default_dir() -> Option<PathBuf> {
 #[derive(Resource)]
 pub struct Profiles {
     dir: PathBuf,
-    loaded: HashMap<EndpointId, StoredProfile>,
+    loaded: HashMap<AccountId, StoredProfile>,
 }
 
 struct StoredProfile {
@@ -67,17 +68,17 @@ impl Profiles {
     }
 
     /// The file of `player`'s profile.
-    pub fn path(&self, player: EndpointId) -> PathBuf {
+    pub fn path(&self, player: AccountId) -> PathBuf {
         self.dir.join(format!("{player}.ron"))
     }
 
     /// `player`'s profile: from their file, or a new one if they have none yet.
-    pub fn profile(&mut self, player: EndpointId) -> &Profile {
+    pub fn profile(&mut self, player: AccountId) -> &Profile {
         &self.stored(player).profile
     }
 
     /// Changes `player`'s profile and saves it.
-    pub fn change<R>(&mut self, player: EndpointId, change: impl FnOnce(&mut Profile) -> R) -> R {
+    pub fn change<R>(&mut self, player: AccountId, change: impl FnOnce(&mut Profile) -> R) -> R {
         let stored = self.stored(player);
         let result = change(&mut stored.profile);
         if let Some(path) = &stored.path
@@ -88,7 +89,7 @@ impl Profiles {
         result
     }
 
-    fn stored(&mut self, player: EndpointId) -> &mut StoredProfile {
+    fn stored(&mut self, player: AccountId) -> &mut StoredProfile {
         let path = self.path(player);
         self.loaded.entry(player).or_insert_with(|| load(path))
     }
@@ -116,7 +117,7 @@ pub struct TakenLoadouts(Vec<TakenLoadout>);
 
 #[derive(Debug)]
 struct TakenLoadout {
-    player: EndpointId,
+    player: AccountId,
     /// Their ship's name, which their haul comes back under.
     ship: String,
     loadout: Loadout,
@@ -133,9 +134,9 @@ fn send_profile(
     }
 }
 
-/// A player joined: they get their profile.
+/// A player joined (their link has their [`Account`]): they get their profile.
 fn send_profiles_to_new_players(
-    new_players: Query<(Entity, &RemoteEndpointId), (With<ClientOf>, Added<Connected>)>,
+    new_players: Query<(Entity, &Account), (With<ClientOf>, Added<Account>)>,
     mut profiles: ResMut<Profiles>,
     mut senders: Query<&mut MessageSender<OwnProfile>>,
 ) {
@@ -147,14 +148,7 @@ fn send_profiles_to_new_players(
 /// Players change their loadout or buy, within what their stash holds; they get the profile
 /// back either way, so they always see what the server keeps.
 fn receive_profile_requests(
-    mut clients: Query<
-        (
-            Entity,
-            &RemoteEndpointId,
-            &mut MessageReceiver<ProfileRequest>,
-        ),
-        With<ClientOf>,
-    >,
+    mut clients: Query<(Entity, &Account, &mut MessageReceiver<ProfileRequest>), With<ClientOf>>,
     item_config: Res<ItemConfig>,
     mut profiles: ResMut<Profiles>,
     mut senders: Query<&mut MessageSender<OwnProfile>>,
@@ -187,7 +181,7 @@ fn apply(request: ProfileRequest, profile: &mut Profile, item_config: &ItemConfi
 /// it still holds it.
 fn take_loadouts(
     ships: Query<(&Name, &ControlledBy), With<Ship>>,
-    players: Query<&RemoteEndpointId, With<ClientOf>>,
+    players: Query<&Account, With<ClientOf>>,
     item_config: Res<ItemConfig>,
     mut profiles: ResMut<Profiles>,
     mut settings: ResMut<MatchSettings>,
@@ -226,7 +220,7 @@ fn take_loadouts(
 /// A player left mid-match: what they took in stays in the match.
 fn forfeit_taken_loadouts(
     trigger: On<Remove<Connected>>,
-    players: Query<&RemoteEndpointId, With<ClientOf>>,
+    players: Query<&Account, With<ClientOf>>,
     taken: Option<ResMut<TakenLoadouts>>,
 ) {
     let (Ok(player), Some(mut taken)) = (players.get(trigger.entity), taken) else {
@@ -240,7 +234,7 @@ fn forfeit_taken_loadouts(
 fn settle_profiles(
     taken: Res<TakenLoadouts>,
     results: Option<Res<MatchResults>>,
-    players: Query<(Entity, &RemoteEndpointId), (With<ClientOf>, With<Connected>)>,
+    players: Query<(Entity, &Account), (With<ClientOf>, With<Connected>)>,
     mut profiles: ResMut<Profiles>,
     mut senders: Query<&mut MessageSender<OwnProfile>>,
     mut commands: Commands,
@@ -290,7 +284,7 @@ mod tests {
 
     use bevy::state::app::StatesPlugin;
     use bevy::time::TimeUpdateStrategy;
-    use kyper_net::iroh::SecretKey;
+    use kyper_net::iroh::{EndpointId, RemoteEndpointId, SecretKey};
     use kyper_net::protocol::{Readiness, ServerMatch, ServerRoster, ServerSettings};
     use kyper_sim::match_loop::{ShipFate, ShipResult};
 
@@ -305,8 +299,12 @@ mod tests {
         dir
     }
 
-    fn player(n: u8) -> EndpointId {
+    fn endpoint(n: u8) -> EndpointId {
         SecretKey::from_bytes(&[n; 32]).public()
+    }
+
+    fn player(n: u8) -> AccountId {
+        AccountId::Iroh(endpoint(n))
     }
 
     fn repair_kits(count: u32) -> Gear {
@@ -336,6 +334,7 @@ mod tests {
         let dir = temp_dir("files");
         let mut profiles = Profiles::new(&dir);
         profiles.change(player(1), |profile| *profile = stocked_profile());
+        assert!(dir.join(format!("iroh-{}.ron", endpoint(1))).exists());
         assert_eq!(Profiles::new(&dir).profile(player(1)), &stocked_profile());
         assert_eq!(
             Profiles::new(&dir).profile(player(2)),
@@ -495,7 +494,7 @@ mod tests {
             .spawn((
                 ClientOf,
                 RemoteId(PeerId::Entity(n.into())),
-                RemoteEndpointId(player(n)),
+                RemoteEndpointId(endpoint(n)),
             ))
             .id();
         world.entity_mut(client).insert(Connected);

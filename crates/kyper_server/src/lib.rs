@@ -1,6 +1,7 @@
 //! The dedicated server: a headless app that runs the matches players join over iroh by its
 //! invite code. It has no players of its own.
 
+pub mod accounts;
 pub mod key;
 pub mod lobby;
 pub mod profiles;
@@ -34,6 +35,6 @@ impl Plugin for ServerPlugin {
         ))
         .insert_resource(self.seats.clone())
         .insert_resource(Profiles::new(self.profile_dir.clone()))
-        .add_plugins((lobby::plugin, profiles::plugin));
+        .add_plugins((accounts::plugin, lobby::plugin, profiles::plugin));
     }
 }

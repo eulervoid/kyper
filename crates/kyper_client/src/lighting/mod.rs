@@ -128,7 +128,8 @@ pub struct LightFieldTextures {
     pub sight: Handle<Image>,
     /// How much of the star's light the fog clouds let through to each texel, addressed
     /// like `star_light`: r = the share (0..1) left after the fog the star's ray crosses
-    /// on its way up through the fog's layer. 1 outside clouds. (Rgba8, like `sight`.)
+    /// on its way up through the fog's layer. 1 outside clouds. (Rgba16Float: in 8 bits the
+    /// share's steps showed as bands following a cloud's outline in its darker parts.)
     pub cloud_shade: Handle<Image>,
 }
 
@@ -174,7 +175,7 @@ impl FromWorld for LightFieldTextures {
             star_light: texture(TextureFormat::Rgba16Float, MAX_VIEWS),
             source_light: texture(TextureFormat::Rgba16Float, MAX_VIEWS),
             sight: texture(TextureFormat::Rgba8Unorm, MAX_VIEWS),
-            cloud_shade: texture(TextureFormat::Rgba8Unorm, MAX_VIEWS),
+            cloud_shade: texture(TextureFormat::Rgba16Float, MAX_VIEWS),
         }
     }
 }

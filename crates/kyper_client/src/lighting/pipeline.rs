@@ -167,7 +167,7 @@ fn init_light_field_pipelines(
                 (11, storage_buffer_read_only::<Vec<Vec4>>(false)),
                 (
                     12,
-                    texture_storage_2d(TextureFormat::Rgba8Unorm, StorageTextureAccess::WriteOnly),
+                    texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
                 ),
             ),
         ),

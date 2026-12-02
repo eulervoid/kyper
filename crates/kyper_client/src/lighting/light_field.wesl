@@ -46,7 +46,7 @@ struct Occluder {
 @group(0) @binding(10) var sight_out: texture_storage_2d<rgba8unorm, write>;
 // The fog clouds' blobs (`FogBlob`): xy = centre, z = radius, w = density.
 @group(0) @binding(11) var<storage, read> fog_blobs: array<vec4<f32>>;
-@group(0) @binding(12) var cloud_shade_out: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(12) var cloud_shade_out: texture_storage_2d<rgba16float, write>;
 
 /// Marks texels with no hull edge found (yet).
 const NO_SEED: vec2<f32> = vec2(-1.0);

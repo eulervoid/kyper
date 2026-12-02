@@ -35,7 +35,9 @@
 //!
 //! `KYPER_SHIP_AT=<x>,<y>` puts the local ships there (m) once the match started, to look
 //! at a spot away from the spawn area (local matches only). The client logs where the fog
-//! clouds lie.
+//! clouds lie. `KYPER_DRIFTER=<x>,<y>,<vx>,<vy>` adds an unpiloted ship there that flies at
+//! that velocity (m/s) for the whole match, to watch a ship cross shadows, fog and the
+//! glimpse band in a screenshot sequence (local matches only).
 //!
 //! To measure frame cost: `KYPER_RENDER_STATS=1` logs the frame time every second, and in
 //! `KYPER_SCREENSHOT` runs renders as fast as it can instead of at 60 Hz, so in a release
@@ -195,7 +197,39 @@ pub fn plugin(app: &mut App) {
     .add_systems(
         Update,
         draw_light_test.run_if(input_toggle_active(false, KeyCode::F5)),
-    );
+    )
+    .add_systems(
+        OnEnter(MatchState::Running),
+        spawn_drifter
+            .run_if(is_authoritative)
+            .run_if(|| std::env::var_os("KYPER_DRIFTER").is_some()),
+    )
+    .add_systems(FixedUpdate, fly_drifters.before(SimSet::Control));
+}
+
+/// `KYPER_DRIFTER`'s ship: flies at this velocity, whatever happens to it.
+#[derive(Component)]
+struct Drifter(Vec2);
+
+fn spawn_drifter(mut commands: Commands, config: Res<ShipConfig>) {
+    let value = std::env::var("KYPER_DRIFTER").unwrap_or_default();
+    let numbers: Vec<f32> = value
+        .split(',')
+        .filter_map(|number| number.trim().parse().ok())
+        .collect();
+    let [x, y, vx, vy] = numbers[..] else {
+        warn!("KYPER_DRIFTER: {value:?} is no x,y,vx,vy");
+        return;
+    };
+    let ship = spawn_ship(&mut commands, &config, Vec2::new(x, y));
+    commands.entity(ship).insert(Drifter(Vec2::new(vx, vy)));
+    info!("KYPER_DRIFTER: a ship flies from ({x}, {y}) at ({vx}, {vy}) m/s");
+}
+
+fn fly_drifters(mut drifters: Query<(&Drifter, &mut LinearVelocity)>) {
+    for (drifter, mut velocity) in &mut drifters {
+        velocity.0 = drifter.0;
+    }
 }
 
 /// Picks the output device named in `KYPER_AUDIO_DEVICE`, before the audio stream starts.

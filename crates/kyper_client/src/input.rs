@@ -22,6 +22,7 @@ use lightyear::prelude::PredictionSystems;
 use lightyear::prelude::input::native::ActionState;
 
 use crate::button_labels::{ButtonLabels, ButtonLayout};
+use crate::camera::ViewArea;
 use crate::roster::InputDevice;
 
 #[derive(Component, Default, Clone)]
@@ -658,7 +659,7 @@ fn write_ship_input(
     actions: ActionQueries,
     scheme: Res<SteeringScheme>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
-    cameras: Query<(&Camera, &GlobalTransform)>,
+    cameras: Query<(&Camera, &GlobalTransform, &ViewArea)>,
     mut ships: Query<(
         &mut ShipInput,
         Option<&mut ActionState<ShipInput>>,
@@ -910,14 +911,16 @@ fn join_labels(labels: Vec<String>) -> String {
     labels.join(" / ")
 }
 
-/// Where the cursor ray hits the game plane (z = 0).
+/// Where the ray through the cursor (in the window) hits the game plane (z = 0).
 fn cursor_on_plane(
-    cameras: &Query<(&Camera, &GlobalTransform)>,
+    cameras: &Query<(&Camera, &GlobalTransform, &ViewArea)>,
     camera: Entity,
     cursor: Vec2,
 ) -> Option<Vec2> {
-    let (camera, camera_tf) = cameras.get(camera).ok()?;
-    let ray = camera.viewport_to_world(camera_tf, cursor).ok()?;
+    let (camera, camera_tf, area) = cameras.get(camera).ok()?;
+    let ray = camera
+        .viewport_to_world(camera_tf, cursor - area.0.min)
+        .ok()?;
     let distance = ray.intersect_plane(Vec3::ZERO, InfinitePlane3d::new(Vec3::Z))?;
     Some(ray.get_point(distance).truncate())
 }

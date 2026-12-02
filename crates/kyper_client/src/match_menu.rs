@@ -11,12 +11,7 @@
 //! sim (timer and deadlines are ticks), physics, effects and sound. A networked match
 //! can't pause: the menu only overlays it ([`MenuMode`]).
 
-use bevy::{
-    camera::{CameraOutputMode, visibility::RenderLayers},
-    prelude::*,
-    render::render_resource::BlendState,
-    ui_widgets::Activate,
-};
+use bevy::{prelude::*, ui_widgets::Activate};
 use kyper_sim::prelude::*;
 
 use crate::button_labels::ButtonLabels;
@@ -30,9 +25,6 @@ const MENU_KEY: KeyCode = KeyCode::Escape;
 const MENU_BUTTON: GamepadButton = GamepadButton::Start;
 /// Goes back a page (and closes the menu from its first page).
 const BACK_BUTTON: GamepadButton = GamepadButton::East;
-
-/// Above the views, so the menu covers all of them.
-const MENU_CAMERA_ORDER: isize = 100;
 
 pub fn plugin(app: &mut App) {
     app.add_sub_state::<MatchMenu>()
@@ -166,8 +158,8 @@ fn toggle_menu(
     }
 }
 
-/// Everything shown while the menu is open: its own camera above the views, the screen
-/// and the opener's menu controller.
+/// Everything shown while the menu is open: the screen, which covers all views (on the
+/// composite camera), and the opener's menu controller.
 #[derive(Component)]
 struct MenuScreen;
 
@@ -198,27 +190,6 @@ fn show_menu(
         gate.set_if_neq(ShipInputGate::Blocked);
     }
 
-    let camera = commands
-        .spawn((
-            Name::new("Menu camera"),
-            MenuScreen,
-            DespawnOnExit(MatchState::Running),
-            Camera2d,
-            // Its own transparent image, blended over the views (which render in HDR, so
-            // they don't share its texture).
-            Camera {
-                order: MENU_CAMERA_ORDER,
-                clear_color: ClearColorConfig::Custom(Color::NONE),
-                output_mode: CameraOutputMode::Write {
-                    blend_state: Some(BlendState::ALPHA_BLENDING),
-                    clear_color: ClearColorConfig::None,
-                },
-                ..default()
-            },
-            // Only the UI.
-            RenderLayers::none(),
-        ))
-        .id();
     ui::spawn_menu_controller(&mut commands, opener)
         .insert((MenuScreen, DespawnOnExit(MatchState::Running)));
 
@@ -247,7 +218,6 @@ fn show_menu(
             Name::new("Match menu"),
             MenuScreen,
             DespawnOnExit(MatchState::Running),
-            UiTargetCamera(camera),
             ui::screen(),
             // Dims the game.
             BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.5)),

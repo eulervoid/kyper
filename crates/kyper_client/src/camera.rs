@@ -1,12 +1,17 @@
 use bevy::{
     anti_alias::taa::TemporalAntiAliasing,
-    camera::{Exposure, Hdr, ShadowLodOrigin, Viewport, visibility::RenderLayers},
+    camera::{
+        Exposure, Hdr, ImageRenderTarget, RenderTarget, ShadowLodOrigin, visibility::RenderLayers,
+    },
     core_pipeline::tonemapping::Tonemapping,
     light::ShadowFilteringMethod,
     pbr::ScreenSpaceAmbientOcclusion,
     post_process::bloom::Bloom,
     prelude::*,
+    render::render_resource::TextureFormat,
+    sprite::SpriteAlphaMode,
     transform::TransformSystems,
+    window::PrimaryWindow,
 };
 
 use crate::roster::MAX_LOCAL_PLAYERS;
@@ -21,6 +26,35 @@ const SPLIT_VIEW_HEIGHT: f32 = 85.0;
 const SPLIT_SEAM: u32 = 2;
 /// Render layers `VIEW_LAYERS_START + index` are seen by one view only (per-view gizmos).
 const VIEW_LAYERS_START: usize = 1;
+/// The composite camera's render layer, after the views' and the ship previews' layers:
+/// it sees only the views' tiles.
+const COMPOSITE_LAYER: usize = VIEW_LAYERS_START + 2 * MAX_VIEWS;
+/// The composite camera renders after the views, whose orders are their indices.
+const COMPOSITE_CAMERA_ORDER: isize = MAX_VIEWS as isize;
+
+/// The camera that draws to the window: each view camera's image as a tile at the view's
+/// place, and the menus and screens over them (the default UI camera).
+///
+/// Views don't share the window through viewports: Bevy 0.20's full-screen passes, TAA's
+/// resolve among them, cover the whole render target and so squeezed each view into its
+/// own part of it.
+#[derive(Component, Debug)]
+pub struct CompositeCamera;
+
+/// Where a view camera's image shows in the window (logical px from its top left corner),
+/// to turn the cursor into a point of the view.
+#[derive(Component, Debug, Default)]
+pub struct ViewArea(pub Rect);
+
+/// On a tile of the composite: the view camera whose image it shows.
+#[derive(Component, Debug)]
+#[relationship(relationship_target = ShownBy)]
+struct TileOf(Entity);
+
+/// On a view camera: the tile that shows its image, which goes with it.
+#[derive(Component, Debug)]
+#[relationship_target(relationship = TileOf, linked_spawn)]
+struct ShownBy(Entity);
 
 /// Top-down camera that follows its view's ship in the XY plane. One is there for the
 /// whole session and shows the menus; each match gives it the first local player's view and
@@ -64,7 +98,8 @@ impl PlayerView {
 
 pub fn plugin(app: &mut App) {
     app.register_type::<FollowCamera>()
-        .add_systems(Startup, spawn_session_camera)
+        .add_observer(add_tile)
+        .add_systems(Startup, (spawn_composite_camera, spawn_session_camera))
         .add_systems(Update, lay_out_views)
         .add_systems(
             PostUpdate,
@@ -72,12 +107,12 @@ pub fn plugin(app: &mut App) {
         );
 }
 
-/// A camera looking straight down from above `position`. Cameras on the same screen
-/// render in `order`. Lit by Bevy's 3D pipeline (PLAN §7.4): HDR with an AgX tone curve and
-/// bloom, SSAO, and TAA, which also smooths the soft shadows' noise
-/// (`ShadowFilteringMethod::Temporal`) and the jagged edges of shadows at the low star (only
-/// with one view, see `lay_out_views`). TAA and SSAO bring the depth, normal and motion
-/// vector prepasses; fog clouds also stop their march at the depth
+/// A camera looking straight down from above `position`, rendering in `order` into an
+/// image of its own, which the composite camera shows (`lay_out_views`). Lit by Bevy's 3D
+/// pipeline (PLAN §7.4): HDR with an AgX tone curve and bloom, SSAO, and TAA, which also
+/// smooths the soft shadows' noise (`ShadowFilteringMethod::Temporal`) and the jagged edges
+/// of shadows at the low star. TAA and SSAO bring the depth, normal and motion vector
+/// prepasses; fog clouds also stop their march at the depth
 /// (`crate::lighting::FogMaterial`).
 pub fn follow_camera(position: Vec2, order: isize) -> impl Bundle {
     (
@@ -118,71 +153,117 @@ fn unit_exposure() -> Exposure {
     }
 }
 
-fn spawn_session_camera(mut commands: Commands) {
-    // The menus and results show on it, full screen.
-    commands.spawn((follow_camera(Vec2::ZERO, 0), IsDefaultUiCamera));
+fn spawn_composite_camera(mut commands: Commands) {
+    commands.spawn((
+        Name::new("Composite camera"),
+        CompositeCamera,
+        Camera2d,
+        Camera {
+            order: COMPOSITE_CAMERA_ORDER,
+            // Shows in the seam between split views.
+            clear_color: ClearColorConfig::Custom(Color::BLACK),
+            ..default()
+        },
+        // The views' images are tone mapped already.
+        Tonemapping::None,
+        Msaa::Off,
+        RenderLayers::layer(COMPOSITE_LAYER),
+        IsDefaultUiCamera,
+    ));
 }
 
-/// One view fills the screen; two split it side by side, which suits a top-down view
-/// better than one above the other. Follows the render target's size.
-///
-/// Split views go without TAA: Bevy 0.20's TAA resolves the whole render target into the
-/// viewport, which squeezed each view into half of its own. Their soft shadows are filtered
-/// spatially instead.
+fn spawn_session_camera(mut commands: Commands) {
+    // The menus and results show over it, full screen.
+    commands.spawn(follow_camera(Vec2::ZERO, 0));
+}
+
+/// A view camera's tile in the composite, which `lay_out_views` gives its image, size and
+/// place.
+fn add_tile(add: On<Add<FollowCamera>>, mut commands: Commands) {
+    commands.entity(add.entity).insert(ViewArea::default());
+    commands.spawn((
+        Name::new("View tile"),
+        TileOf(add.entity),
+        Sprite {
+            alpha_mode: SpriteAlphaMode::Opaque,
+            ..default()
+        },
+        RenderLayers::layer(COMPOSITE_LAYER),
+    ));
+}
+
+/// One view fills the window; two split it side by side, which suits a top-down view
+/// better than one above the other. Each view camera renders into an image of the size its
+/// part of the window has, which is made anew when that size changes, and its tile shows it
+/// there.
 fn lay_out_views(
+    window: Single<&Window, With<PrimaryWindow>>,
     mut cameras: Query<(
-        Entity,
-        &mut Camera,
+        &mut RenderTarget,
         &mut FollowCamera,
+        &mut ViewArea,
+        &ShownBy,
         Option<&PlayerView>,
-        Has<TemporalAntiAliasing>,
     )>,
-    mut commands: Commands,
+    mut tiles: Query<(&mut Sprite, &mut Transform), Without<FollowCamera>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
-    let split = cameras
-        .iter()
-        .filter(|(.., view, _)| view.is_some())
-        .count()
-        > 1;
-    for (entity, mut camera, mut follow, view, has_taa) in &mut cameras {
-        if split == has_taa {
-            let mut camera = commands.entity(entity);
-            if split {
-                camera.remove::<TemporalAntiAliasing>();
-                camera.insert(ShadowFilteringMethod::Gaussian);
-            } else {
-                camera.insert((
-                    TemporalAntiAliasing::default(),
-                    ShadowFilteringMethod::Temporal,
-                ));
-            }
-        }
-        let viewport = match view {
-            Some(view) if split => camera.physical_target_size().map(|size| {
-                let width = size.x / MAX_VIEWS as u32;
+    let window_size = window.physical_size();
+    if window_size.cmpeq(UVec2::ZERO).any() {
+        return; // minimised
+    }
+    let scale_factor = window.scale_factor();
+    let split = cameras.iter().filter(|(.., view)| view.is_some()).count() > 1;
+    for (mut target, mut follow, mut area, shown_by, view) in &mut cameras {
+        let physical_area = match view {
+            Some(view) if split => {
+                let width = window_size.x / MAX_VIEWS as u32;
                 let left = width * view.index as u32;
                 // The seam comes off the inner edges.
                 let inner = |side: bool| if side { SPLIT_SEAM / 2 } else { 0 };
                 let start = left + inner(view.index > 0);
                 let end = left + width - inner(view.index + 1 < MAX_VIEWS);
-                Viewport {
-                    physical_position: UVec2::new(start, 0),
-                    physical_size: UVec2::new(end - start, size.y),
-                    ..default()
-                }
-            }),
-            Some(_) | None => None,
-        };
-        let unchanged = match (&camera.viewport, &viewport) {
-            (Some(current), Some(new)) => {
-                current.physical_position == new.physical_position
-                    && current.physical_size == new.physical_size
+                URect::new(start, 0, end, window_size.y)
             }
-            (None, None) => true,
-            (Some(_), None) | (None, Some(_)) => false,
+            Some(_) | None => URect::from_corners(UVec2::ZERO, window_size),
         };
-        if !unchanged {
-            camera.viewport = viewport;
+        let size = physical_area.size();
+        let fits = match &*target {
+            RenderTarget::Image(image_target) => {
+                image_target.scale_factor == scale_factor
+                    && images
+                        .get(&image_target.handle)
+                        .is_some_and(|image| image.size() == size)
+            }
+            RenderTarget::Window(_) | RenderTarget::TextureView(_) | RenderTarget::None { .. } => {
+                false
+            }
+        };
+        let logical_area = Rect::from_corners(
+            physical_area.min.as_vec2() / scale_factor,
+            physical_area.max.as_vec2() / scale_factor,
+        );
+        if !fits {
+            *target = RenderTarget::Image(ImageRenderTarget {
+                handle: images.add(Image::new_target_texture(
+                    size.x,
+                    size.y,
+                    TextureFormat::Rgba8UnormSrgb,
+                    None,
+                )),
+                scale_factor,
+            });
+        }
+        if (!fits || area.0 != logical_area)
+            && let RenderTarget::Image(image_target) = &*target
+            && let Ok((mut sprite, mut transform)) = tiles.get_mut(shown_by.0)
+        {
+            area.0 = logical_area;
+            sprite.image = image_target.handle.clone();
+            sprite.custom_size = Some(logical_area.size());
+            // The composite camera's origin is the window's centre, with +Y up.
+            let centre = logical_area.center() - window.size() / 2.0;
+            transform.translation = Vec3::new(centre.x, -centre.y, 0.0);
         }
         let height = if split {
             SPLIT_VIEW_HEIGHT

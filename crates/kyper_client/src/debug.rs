@@ -7,9 +7,9 @@
 //!
 //! `KYPER_SCREENSHOT=<file.png>` saves a screenshot after a few seconds and exits
 //! (to check visuals without a window). `KYPER_SCREENSHOT_SECS` sets the delay. The game
-//! then opens no OS window (`main` leaves out winit), and the cameras that would draw to the
-//! window (the composite camera, which shows the views, and the in-match menu's) render
-//! into an offscreen image of the primary `Window`'s size (1280×720). Capturing a window
+//! then opens no OS window (`main` leaves out winit), and the camera that would draw to the
+//! window (the composite camera, which shows the views and the menus) renders into an
+//! offscreen image of the primary `Window`'s size (1280×720). Capturing a window
 //! wouldn't work anyway: macOS hands out no frame for an occluded one.
 //!
 //! `KYPER_QUICKSTART=1` skips the lobby once: the keyboard & mouse joins and the match
@@ -168,8 +168,7 @@ pub fn plugin(app: &mut App) {
     .add_systems(PostStartup, render_offscreen_for_screenshot)
     .add_systems(
         Update,
-        (screenshot_and_exit, render_new_cameras_offscreen)
-            .run_if(resource_exists::<ScreenshotRequest>),
+        screenshot_and_exit.run_if(resource_exists::<ScreenshotRequest>),
     )
     .add_systems(
         OnEnter(GameState::Lobby),
@@ -725,17 +724,16 @@ pub fn screenshot_requested() -> bool {
 struct ScreenshotRequest {
     path: String,
     delay_secs: f32,
-    /// The offscreen image the window's cameras render into.
+    /// The offscreen image the composite camera renders into.
     target: RenderTarget,
 }
 
-/// Points the cameras that draw to the window at an offscreen image of its size, which
-/// renders whether or not the window is visible.
+/// Points the composite camera at an offscreen image of the window's size, which renders
+/// whether or not the window is visible.
 fn render_offscreen_for_screenshot(
     mut commands: Commands,
     window: Single<&Window, With<PrimaryWindow>>,
-    // The views render into images of their own once laid out.
-    cameras: Query<(Entity, &RenderTarget), Without<FollowCamera>>,
+    camera: Single<Entity, With<CompositeCamera>>,
     mut images: ResMut<Assets<Image>>,
 ) {
     let Ok(path) = std::env::var("KYPER_SCREENSHOT") else {
@@ -747,37 +745,18 @@ fn render_offscreen_for_screenshot(
         .unwrap_or(4.0);
     let size = window.physical_size();
     let image = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
-    // The screenshot must name the exact target the cameras render to (scale factor
-    // included), or it captures a texture no camera draws into.
+    // The screenshot must name the exact target the camera renders to (scale factor
+    // included), or it captures a texture the camera never draws into.
     let target = RenderTarget::Image(ImageRenderTarget {
         handle: images.add(image),
         scale_factor: window.scale_factor(),
     });
-    for (camera, camera_target) in &cameras {
-        if let RenderTarget::Window(_) = camera_target {
-            commands.entity(camera).insert(target.clone());
-        }
-    }
+    commands.entity(*camera).insert(target.clone());
     commands.insert_resource(ScreenshotRequest {
         path,
         delay_secs,
         target,
     });
-}
-
-/// Cameras spawned later for the window (the in-match menu's) render into the screenshot's
-/// image too. Those rendering into images of their own (the views, the base station's
-/// preview) keep them.
-fn render_new_cameras_offscreen(
-    mut commands: Commands,
-    request: Res<ScreenshotRequest>,
-    cameras: Query<(Entity, &RenderTarget), (Added<Camera>, Without<FollowCamera>)>,
-) {
-    for (camera, target) in &cameras {
-        if let RenderTarget::Window(_) = target {
-            commands.entity(camera).insert(request.target.clone());
-        }
-    }
 }
 
 fn screenshot_and_exit(

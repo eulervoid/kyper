@@ -90,7 +90,7 @@ fn height(module: Module) -> f32 {
     match module {
         Module::Core(_) => 0.24,
         Module::CargoPod => 0.3,
-        Module::Bow | Module::Stern => 0.2,
+        Module::Bow(_) | Module::Stern => 0.2,
         Module::Frame => 0.16,
         Module::Engine(_) => 0.22,
     }
@@ -121,7 +121,7 @@ pub fn insert_ship_model<M: Material>(
             .map(|corner| corner - placed.centre)
             .collect();
         let material = match (placed.module, livery) {
-            (Module::Bow | Module::Core(_), Some(livery)) => livery,
+            (Module::Bow(_) | Module::Core(_), Some(livery)) => livery,
             _ => &assets.paint,
         };
         entity.with_child((
@@ -156,7 +156,7 @@ pub fn insert_ship_model<M: Material>(
                 ));
                 pod_index += 1;
             }
-            Module::Bow | Module::Core(_) | Module::Frame | Module::Stern => {}
+            Module::Bow(_) | Module::Core(_) | Module::Frame | Module::Stern => {}
         }
     }
 }
@@ -194,8 +194,8 @@ pub fn thruster_layout(stats: &ShipStats, modules: &ModuleConfig) -> Vec<Thruste
                     Engine::Large => 1.0,
                 },
             }),
-            Module::Bow => {
-                let nose = half.x * modules.bow_nose;
+            Module::Bow(_) => {
+                let nose = half.x * modules.spec(placed.module).nose;
                 layout.extend([-nose, nose].map(|x| Thruster {
                     position: placed.centre + Vec2::new(x, half.y),
                     exhaust: Vec2::Y,

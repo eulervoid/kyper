@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use bevy::{prelude::*, time::TimeUpdateStrategy};
-use kyper_sim::fitting::{Core, Engine, Segment, Spine, Stern};
+use kyper_sim::fitting::{Bow, Core, Engine, Segment, Spine, Stern};
 use kyper_sim::prelude::*;
 
 /// App whose match starts with the next update: no AI, a fixed seed.
@@ -572,6 +572,7 @@ fn fly_fittings(
 
 fn fitting(fore: Vec<Segment>, aft: Vec<Segment>, stern: Option<Engine>) -> Fitting {
     Fitting::new(Spine {
+        bow: Bow::Basic,
         fore,
         core: Core::Basic,
         aft,
@@ -6824,7 +6825,7 @@ fn a_destroyed_ship_loses_its_loadout() {
         dropped,
         [
             Pickup::Item(ItemKind::ShieldCharge),
-            Pickup::Module(Module::Bow),
+            Pickup::Module(Module::Bow(Bow::Basic)),
             Pickup::Module(Module::Core(Core::Basic)),
             Pickup::Module(Module::Engine(Engine::Large)),
             Pickup::Module(Module::Stern),

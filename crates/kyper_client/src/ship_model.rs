@@ -9,8 +9,8 @@ use bevy::{
     prelude::*,
 };
 use kyper_sim::fitting::Engine;
+use kyper_sim::fitting::Module;
 use kyper_sim::prelude::*;
-use kyper_sim::ship_stats::Module;
 
 use crate::lighting::{LightFieldTextures, LitMaterial, StarShadow};
 use crate::models::CargoFill;

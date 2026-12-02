@@ -32,7 +32,20 @@ pub struct Spine {
 
 /// The bridge and reactor, one per ship: it sets the power budget and how long the spine
 /// may be. Better cores are a progression step (§11.4).
-#[derive(Reflect, Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Reflect,
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+)]
 pub enum Core {
     #[default]
     Basic,
@@ -57,6 +70,32 @@ impl Core {
     }
 }
 
+/// A kind of module. Every module a fitting is built from is owned: it comes out of the
+/// stash, and is lost with the ship or comes back when it extracts (`docs/PLAN.md` §11.4).
+#[derive(
+    Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+pub enum Module {
+    Bow,
+    Core(Core),
+    Frame,
+    CargoPod,
+    Stern,
+    Engine(Engine),
+}
+
+impl Module {
+    pub const ALL: [Module; 7] = [
+        Module::Bow,
+        Module::Core(Core::Basic),
+        Module::Frame,
+        Module::CargoPod,
+        Module::Stern,
+        Module::Engine(Engine::Small),
+        Module::Engine(Engine::Large),
+    ];
+}
+
 /// A section of the spine between the bow and the stern, besides the core.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Segment {
@@ -70,6 +109,13 @@ pub enum Segment {
 }
 
 impl Segment {
+    pub fn module(&self) -> Module {
+        match self {
+            Segment::Frame { .. } => Module::Frame,
+            Segment::CargoPod => Module::CargoPod,
+        }
+    }
+
     /// A frame segment with the same engine (or none) on both flanks.
     pub fn frame(engines: Option<Engine>) -> Self {
         Segment::Frame {
@@ -85,7 +131,9 @@ pub struct Stern {
     pub engine: Option<Engine>,
 }
 
-#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 pub enum Engine {
     Small,
     Large,
@@ -135,6 +183,26 @@ impl Spine {
                 Segment::CargoPod => [None, None],
             });
         flanks.chain([self.stern.engine]).flatten()
+    }
+
+    /// Every module, bow to stern, one entry each.
+    pub fn modules(&self) -> Vec<Module> {
+        let segment_modules = |segment: &Segment| {
+            let flanks = match *segment {
+                Segment::Frame { left, right } => [left, right],
+                Segment::CargoPod => [None, None],
+            };
+            [segment.module()]
+                .into_iter()
+                .chain(flanks.into_iter().flatten().map(Module::Engine))
+        };
+        let mut modules = vec![Module::Bow];
+        modules.extend(self.fore.iter().flat_map(segment_modules));
+        modules.push(Module::Core(self.core));
+        modules.extend(self.aft.iter().flat_map(segment_modules));
+        modules.push(Module::Stern);
+        modules.extend(self.stern.engine.map(Module::Engine));
+        modules
     }
 
     /// Power the engines draw from the core.

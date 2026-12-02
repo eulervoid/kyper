@@ -527,10 +527,22 @@ pub(crate) fn respawn_ships(
         &mut CanisterDeployer,
         &mut LinearVelocity,
         &mut AngularVelocity,
+        &Fitting,
+        &Loadout,
     )>,
 ) {
-    for (entity, inactive, mut health, mut shield, mut turret, mut deployer, mut lin, mut ang) in
-        &mut ships
+    for (
+        entity,
+        inactive,
+        mut health,
+        mut shield,
+        mut turret,
+        mut deployer,
+        mut lin,
+        mut ang,
+        fitting,
+        loadout,
+    ) in &mut ships
     {
         if inactive
             .respawn_tick()
@@ -551,6 +563,11 @@ pub(crate) fn respawn_ships(
             Rotation::IDENTITY,
             Transform::from_translation(spawn.extend(0.0)),
         ));
+        // The run that ended took its own modules (out, or lost): back to the free fitting.
+        let comes_back_with = loadout.fitting.fitting();
+        if *fitting != comes_back_with {
+            commands.entity(entity).insert(comes_back_with);
+        }
     }
 }
 

@@ -25,6 +25,7 @@ use bevy::{
     ui_widgets::{Activate, Button, TextInput},
 };
 use bevy_enhanced_input::prelude::*;
+use kyper_sim::fitting::{Core, Engine};
 use kyper_sim::prelude::*;
 
 use crate::GameState;
@@ -448,6 +449,19 @@ pub fn weapon_name(kind: WeaponKind) -> &'static str {
         WeaponKind::Cannon => "CANNON",
         WeaponKind::ChargeCannon => "CHARGE CANNON",
         WeaponKind::GrenadeLauncher => "GRENADE LAUNCHER",
+    }
+}
+
+/// What a module is called in menus.
+pub fn module_name(module: Module) -> &'static str {
+    match module {
+        Module::Bow => "BOW",
+        Module::Core(Core::Basic) => "BASIC CORE",
+        Module::Frame => "FRAME",
+        Module::CargoPod => "CARGO POD",
+        Module::Stern => "STERN",
+        Module::Engine(Engine::Small) => "SMALL ENGINE",
+        Module::Engine(Engine::Large) => "LARGE ENGINE",
     }
 }
 

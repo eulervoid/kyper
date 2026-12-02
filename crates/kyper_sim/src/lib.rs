@@ -59,7 +59,7 @@ pub mod prelude {
     pub use crate::canister::{Canister, CanisterConfig, CanisterDeployer, CanisterState};
     pub use crate::crystal::{Cargo, CrystalConfig, CrystalDeposit};
     pub use crate::explosion::{Blast, Explosion};
-    pub use crate::fitting::{Fitting, StockFitting};
+    pub use crate::fitting::{Fitting, Module, StockFitting};
     pub use crate::fog::{FogBlob, FogCloud, FogConfig};
     pub use crate::grappler::{Grappler, GrapplerConfig};
     pub use crate::health::{Health, HitZone, HitZones, Shield, ShieldBroken};
@@ -69,7 +69,7 @@ pub mod prelude {
     pub use crate::light::{
         Contact, Exposure, LightConfig, LightSource, Observable, Occluder, Sight, SightRange,
     };
-    pub use crate::loadout::{Gear, Haul, Loadout};
+    pub use crate::loadout::{Gear, Haul, Loadout, LoadoutFitting};
     pub use crate::match_loop::{
         DeathRule, MAX_SHIPS, MatchResults, MatchSettings, MatchState, PLAYER_SPAWNS, RunningMatch,
         ShipFate, ShipResult, player_name,

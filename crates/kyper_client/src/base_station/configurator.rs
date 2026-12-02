@@ -2,10 +2,12 @@
 //! spine, bow to stern, where each row steps through the modules that fit its connector,
 //! with what the ship comes out to and a preview of it.
 //!
-//! Each column fits a draft [`Spine`] ([`SpineDrafts`]), which may not be a valid
-//! [`Fitting`] while it is being changed (no engine yet, over the power budget). Whenever
-//! it is valid, it goes into the profile's loadout (by request, once joined), so the profile
-//! keeps the fitting picked last; Launch and Ready wait for every draft to be valid.
+//! A ship flies the free fitting or one of the player's own modules (`LoadoutFitting`). Each
+//! column fits a [`FittingDraft`]: the free fitting, or a [`Spine`] that may not be a
+//! valid [`Fitting`] while it is being changed (no engine yet, over the power budget), and
+//! whose modules the stash may not hold yet (they can be bought). Whenever it can fly, it
+//! goes into the profile's loadout (by request, once joined), so the profile keeps the
+//! fitting picked last; Launch and Ready wait for every draft to fly.
 
 use bevy::{
     app::Propagate,
@@ -14,7 +16,9 @@ use bevy::{
     prelude::*,
     render::render_resource::TextureFormat,
 };
+use bevy::{ui::InteractionDisabled, ui_widgets::Activate};
 use kyper_net::protocol::ProfileRequest;
+use kyper_profile::{Profile, Stash, module_price};
 use kyper_sim::fitting::{Core, Engine, FittingError, Segment, Spine};
 use kyper_sim::prelude::*;
 use kyper_sim::ship_stats::ModuleConfig;
@@ -39,6 +43,7 @@ pub(super) fn plugin(app: &mut App) {
                 rebuild_spine_rows.before(ui::focus_default_item),
                 show_spine_values,
                 show_fitting_stats,
+                show_buy_missing_button,
                 rebuild_previews,
             )
                 .chain()
@@ -47,29 +52,120 @@ pub(super) fn plugin(app: &mut App) {
         );
 }
 
-/// The spine each column is fitting, by column; may not be a valid fitting yet. Starts from
-/// the loadout's fitting once the column's profile is there.
+/// What each column is fitting, by column. Starts from the loadout's fitting once the
+/// column's profile is there.
 #[derive(Resource, Default)]
-pub(super) struct SpineDrafts(Vec<Spine>);
+pub(super) struct SpineDrafts(Vec<FittingDraft>);
 
 impl SpineDrafts {
-    /// Column `player`'s draft, if it is a valid fitting.
-    pub(super) fn fitting(&self, player: usize) -> Option<Fitting> {
-        Fitting::new(self.0.get(player)?.clone()).ok()
+    /// Column `player`'s draft as a loadout's fitting, if it can fly from `stash`.
+    pub(super) fn loadout_fitting(&self, player: usize, stash: &Stash) -> Option<LoadoutFitting> {
+        self.0.get(player)?.loadout_fitting(stash).ok()
     }
 
-    /// Whether every column has a draft, all valid: what launching needs.
-    pub(super) fn all_valid(&self, columns: usize) -> bool {
-        self.0.len() >= columns
-            && self.0[..columns]
+    /// Whether every column of `profiles` has a draft, and all can fly: what launching
+    /// needs.
+    pub(super) fn all_fly(&self, profiles: &[&Profile]) -> bool {
+        self.0.len() >= profiles.len()
+            && self
+                .0
                 .iter()
-                .all(|spine| Fitting::new(spine.clone()).is_ok())
+                .zip(profiles)
+                .all(|(draft, profile)| draft.loadout_fitting(&profile.stash).is_ok())
     }
 }
 
-/// The row to focus once the rows are rebuilt after a step: column and slot.
+/// Whether a column flies the free fitting or its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FittingChoice {
+    Free,
+    Own,
+}
+
+/// What a column is fitting: its choice, and its own spine, kept while the free fitting is
+/// picked.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct FittingDraft {
+    choice: FittingChoice,
+    own: Spine,
+}
+
+/// Why a draft can't fly.
+#[derive(Debug, Clone, PartialEq)]
+enum DraftProblem {
+    Invalid(FittingError),
+    /// Modules the stash lacks, one entry each.
+    Missing(Vec<Module>),
+}
+
+impl FittingDraft {
+    fn of(fitting: &LoadoutFitting) -> Self {
+        match fitting {
+            LoadoutFitting::Free => Self {
+                choice: FittingChoice::Free,
+                own: Fitting::default().spine().clone(),
+            },
+            LoadoutFitting::Owned(fitting) => Self {
+                choice: FittingChoice::Own,
+                own: fitting.spine().clone(),
+            },
+        }
+    }
+
+    /// What the ship would be built from.
+    fn spine(&self) -> Spine {
+        match self.choice {
+            FittingChoice::Free => Fitting::default().spine().clone(),
+            FittingChoice::Own => self.own.clone(),
+        }
+    }
+
+    fn loadout_fitting(&self, stash: &Stash) -> Result<LoadoutFitting, DraftProblem> {
+        match self.choice {
+            FittingChoice::Free => Ok(LoadoutFitting::Free),
+            FittingChoice::Own => {
+                let fitting = Fitting::new(self.own.clone()).map_err(DraftProblem::Invalid)?;
+                let missing = stash.missing_modules(&self.own.modules());
+                if missing.is_empty() {
+                    Ok(LoadoutFitting::Owned(fitting))
+                } else {
+                    Err(DraftProblem::Missing(missing))
+                }
+            }
+        }
+    }
+
+    /// Own modules to buy before it flies: none while it is free.
+    fn missing(&self, stash: &Stash) -> Vec<Module> {
+        match self.choice {
+            FittingChoice::Free => Vec::new(),
+            FittingChoice::Own => stash.missing_modules(&self.own.modules()),
+        }
+    }
+}
+
+/// A row of the configurator: the choice between the free fitting and the column's own,
+/// then (for its own) the places along the spine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfiguratorRow {
+    Choice,
+    Spine(SpineSlot),
+}
+
+fn configurator_rows(draft: &FittingDraft) -> Vec<ConfiguratorRow> {
+    let spine_rows = match draft.choice {
+        FittingChoice::Free => Vec::new(),
+        FittingChoice::Own => spine_slots(&draft.own),
+    };
+    [ConfiguratorRow::Choice]
+        .into_iter()
+        .chain(spine_rows.into_iter().map(ConfiguratorRow::Spine))
+        .collect()
+}
+
+/// The row to focus once the rows are rebuilt after a step: column and row.
 #[derive(Resource, Default)]
-struct SpineFocus(Option<(usize, SpineSlot)>);
+struct SpineFocus(Option<(usize, ConfiguratorRow)>);
 
 /// Between the bow and the core, or between the core and the stern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,7 +345,11 @@ fn stepped_spine(spine: &Spine, slot: SpineSlot, by: i32) -> (Spine, SpineSlot) 
     (spine, focus)
 }
 
-fn slot_caption(slot: SpineSlot) -> &'static str {
+fn row_caption(row: ConfiguratorRow) -> &'static str {
+    let slot = match row {
+        ConfiguratorRow::Choice => return "FITTING",
+        ConfiguratorRow::Spine(slot) => slot,
+    };
     match slot {
         SpineSlot::Segment(_) => "SEGMENT",
         SpineSlot::FlankEngines(_) => "  FLANKS",
@@ -293,26 +393,30 @@ fn engine_name(engine: Option<Engine>) -> &'static str {
     }
 }
 
-/// The rows of column `player`'s spine, rebuilt when its slots change.
+/// The rows of column `player`'s configurator, rebuilt when they change.
 #[derive(Component)]
-pub(super) struct SpineRows {
+struct ConfiguratorRows {
     player: usize,
-    slots: Vec<SpineSlot>,
+    rows: Vec<ConfiguratorRow>,
 }
 
 /// A configurator row of column `player`.
 #[derive(Component, Debug, Clone, Copy)]
-struct SpineRow {
+struct ConfiguratorStepper {
     player: usize,
-    slot: SpineSlot,
+    row: ConfiguratorRow,
 }
 
 /// Shows a configurator row's value.
 #[derive(Component, Debug, Clone, Copy)]
-struct SpineValue {
+struct ConfiguratorValue {
     player: usize,
-    slot: SpineSlot,
+    row: ConfiguratorRow,
 }
+
+/// Buys the modules column `player`'s own fitting lacks.
+#[derive(Component)]
+struct BuyMissingButton(usize);
 
 /// What column `player`'s draft comes out to.
 #[derive(Component)]
@@ -352,28 +456,10 @@ pub(super) fn spawn_configurator(
                 ..default()
             })
             .with_children(|spine| {
-                // The bow has one kind: a row to read, not to step.
-                spine
-                    .spawn(Node {
-                        padding: UiRect::axes(px(GAP / 2.0), px(3)),
-                        justify_content: JustifyContent::SpaceBetween,
-                        ..default()
-                    })
-                    .with_children(|bow| {
-                        bow.spawn(font.text("BOW", TEXT, DIM));
-                        bow.spawn((
-                            font.text("STANDARD", TEXT, DIM),
-                            TextLayout::justify(Justify::Center),
-                            Node {
-                                width: px(STEPPER_VALUE_WIDTH + GAP * 2.0),
-                                ..default()
-                            },
-                        ));
-                    });
                 spine.spawn((
-                    SpineRows {
+                    ConfiguratorRows {
                         player,
-                        slots: Vec::new(),
+                        rows: Vec::new(),
                     },
                     Node {
                         flex_direction: FlexDirection::Column,
@@ -393,6 +479,33 @@ pub(super) fn spawn_configurator(
         });
     column.spawn((FittingStats(player), font.text("", TEXT, PAPER)));
     column.spawn((FittingProblem(player), font.text("", TEXT, TAN)));
+    column
+        .spawn((
+            BuyMissingButton(player),
+            ui::menu_button(font, "Buy missing modules"),
+        ))
+        .observe(buy_missing);
+}
+
+/// The bow comes in one kind: a row to read, not to step.
+fn spawn_bow_row(parent: &mut ChildSpawnerCommands, font: &UiFont) {
+    parent
+        .spawn(Node {
+            padding: UiRect::axes(px(GAP / 2.0), px(3)),
+            justify_content: JustifyContent::SpaceBetween,
+            ..default()
+        })
+        .with_children(|bow| {
+            bow.spawn(font.text("BOW", TEXT, DIM));
+            bow.spawn((
+                font.text("STANDARD", TEXT, DIM),
+                TextLayout::justify(Justify::Center),
+                Node {
+                    width: px(STEPPER_VALUE_WIDTH + GAP * 2.0),
+                    ..default()
+                },
+            ));
+        });
 }
 
 fn clear_drafts(mut drafts: ResMut<SpineDrafts>, mut focus: ResMut<SpineFocus>) {
@@ -409,75 +522,77 @@ fn start_drafts(
 ) {
     let shown = shown_profiles(*session, &profiles, &server_profiles);
     for profile in shown.iter().skip(drafts.0.len()) {
-        drafts.0.push(profile.loadout.fitting.spine().clone());
+        drafts.0.push(FittingDraft::of(&profile.loadout.fitting));
     }
 }
 
-/// Respawns a column's rows when its slots change, and keeps the focus on the row stepped
-/// (or the one in its place).
+/// Respawns a column's rows when they change, and keeps the focus on the row stepped (or
+/// the one in its place).
 fn rebuild_spine_rows(
     mut commands: Commands,
     font: Res<UiFont>,
     drafts: Res<SpineDrafts>,
     mut pending_focus: ResMut<SpineFocus>,
     mut focus: ResMut<InputFocus>,
-    mut containers: Query<(Entity, &mut SpineRows)>,
-    rows: Query<&SpineRow>,
+    mut containers: Query<(Entity, &mut ConfiguratorRows)>,
+    steppers: Query<&ConfiguratorStepper>,
 ) {
     let font = &*font;
     let pending = pending_focus.0.take();
-    for (container, mut spine_rows) in &mut containers {
-        let Some(spine) = drafts.0.get(spine_rows.player) else {
+    for (container, mut shown) in &mut containers {
+        let player = shown.player;
+        let Some(draft) = drafts.0.get(player) else {
             continue;
         };
-        let slots = spine_slots(spine);
-        if slots == spine_rows.slots {
+        let rows = configurator_rows(draft);
+        if rows == shown.rows {
             continue;
         }
-        let player = spine_rows.player;
-        let focused_row = focus
+        let focused = focus
             .get()
-            .and_then(|entity| rows.get(entity).ok())
-            .filter(|row| row.player == player);
+            .and_then(|entity| steppers.get(entity).ok())
+            .filter(|stepper| stepper.player == player);
         let wanted = match pending {
-            Some((focus_player, slot)) if focus_player == player => Some(slot),
-            _ => focused_row.map(|row| row.slot),
+            Some((focus_player, row)) if focus_player == player => Some(row),
+            _ => focused.map(|stepper| stepper.row),
         };
         // The row to focus: the one wanted, or the one at its old place.
         let focus_index = wanted.map(|wanted| {
-            slots
-                .iter()
-                .position(|&slot| slot == wanted)
+            rows.iter()
+                .position(|&row| row == wanted)
                 .unwrap_or_else(|| {
-                    let old_index = spine_rows.slots.iter().position(|&slot| slot == wanted);
-                    old_index.unwrap_or(0).min(slots.len() - 1)
+                    let old_index = shown.rows.iter().position(|&row| row == wanted);
+                    old_index.unwrap_or(0).min(rows.len() - 1)
                 })
         });
         commands.entity(container).despawn_related::<Children>();
         commands.entity(container).with_children(|parent| {
-            for (index, &slot) in slots.iter().enumerate() {
-                let row = ui::spawn_stepper_row(
+            for (index, &row) in rows.iter().enumerate() {
+                let stepper = ui::spawn_stepper_row(
                     parent,
                     font,
-                    slot_caption(slot),
-                    SpineValue { player, slot },
+                    row_caption(row),
+                    ConfiguratorValue { player, row },
                     STEPPER_VALUE_WIDTH,
                 )
-                .insert(SpineRow { player, slot })
-                .observe(step_spine)
+                .insert(ConfiguratorStepper { player, row })
+                .observe(step_configurator)
                 .id();
                 if focus_index == Some(index) {
-                    focus.set(row, FocusCause::Navigated);
+                    focus.set(stepper, FocusCause::Navigated);
+                }
+                if row == ConfiguratorRow::Choice && draft.choice == FittingChoice::Own {
+                    spawn_bow_row(parent, font);
                 }
             }
         });
-        spine_rows.slots = slots;
+        shown.rows = rows;
     }
 }
 
-fn step_spine(
+fn step_configurator(
     step: On<Step>,
-    rows: Query<&SpineRow>,
+    steppers: Query<&ConfiguratorStepper>,
     session: Res<net::Session>,
     mut drafts: ResMut<SpineDrafts>,
     mut pending_focus: ResMut<SpineFocus>,
@@ -485,22 +600,36 @@ fn step_spine(
     server_profiles: Query<&ServerProfile>,
     mut senders: Query<&mut MessageSender<ProfileRequest>>,
 ) {
-    let Ok(row) = rows.get(step.entity) else {
+    let Ok(stepper) = steppers.get(step.entity) else {
         return;
     };
-    let Some(draft) = drafts.0.get_mut(row.player) else {
+    let player = stepper.player;
+    let Some(draft) = drafts.0.get_mut(player) else {
         return;
     };
-    let (spine, focus) = stepped_spine(draft, row.slot, step.by);
-    *draft = spine;
-    pending_focus.0 = Some((row.player, focus));
-    let Some(fitting) = drafts.fitting(row.player) else {
-        return;
-    };
+    match stepper.row {
+        ConfiguratorRow::Choice => {
+            let choices = [FittingChoice::Free, FittingChoice::Own];
+            draft.choice = cycle(&choices, draft.choice, step.by);
+        }
+        ConfiguratorRow::Spine(slot) => {
+            let (spine, focus) = stepped_spine(&draft.own, slot, step.by);
+            draft.own = spine;
+            pending_focus.0 = Some((player, ConfiguratorRow::Spine(focus)));
+        }
+    }
+    let draft = draft.clone();
     match *session {
-        net::Session::Local => profiles.0[row.player].profile.loadout.fitting = fitting,
+        net::Session::Local => {
+            let profile = &mut profiles.0[player].profile;
+            if let Ok(fitting) = draft.loadout_fitting(&profile.stash) {
+                profile.loadout.fitting = fitting;
+            }
+        }
         net::Session::Join { client } => {
-            if let Ok(ServerProfile(profile)) = server_profiles.get(client) {
+            if let Ok(ServerProfile(profile)) = server_profiles.get(client)
+                && let Ok(fitting) = draft.loadout_fitting(&profile.stash)
+            {
                 let loadout = Loadout {
                     fitting,
                     ..profile.loadout.clone()
@@ -511,12 +640,63 @@ fn step_spine(
     }
 }
 
-fn show_spine_values(drafts: Res<SpineDrafts>, mut values: Query<(&SpineValue, &mut Text)>) {
+/// Buys what the column's own fitting lacks, and picks it once it flies.
+fn buy_missing(
+    activate: On<Activate>,
+    buttons: Query<&BuyMissingButton>,
+    session: Res<net::Session>,
+    drafts: Res<SpineDrafts>,
+    mut profiles: ResMut<LocalProfiles>,
+    server_profiles: Query<&ServerProfile>,
+    mut senders: Query<&mut MessageSender<ProfileRequest>>,
+) {
+    let Ok(BuyMissingButton(player)) = buttons.get(activate.entity) else {
+        return;
+    };
+    let Some(draft) = drafts.0.get(*player) else {
+        return;
+    };
+    let owned = Fitting::new(draft.own.clone()).map(LoadoutFitting::Owned);
+    match *session {
+        net::Session::Local => {
+            let profile = &mut profiles.0[*player].profile;
+            let missing = draft.missing(&profile.stash);
+            if profile.stash.buy_modules(&missing)
+                && let Ok(fitting) = owned
+            {
+                profile.loadout.fitting = fitting;
+            }
+        }
+        net::Session::Join { client } => {
+            let Ok(ServerProfile(profile)) = server_profiles.get(client) else {
+                return;
+            };
+            let missing = draft.missing(&profile.stash);
+            request(&mut senders, client, ProfileRequest::BuyModules(missing));
+            // The server takes requests in order: this one sees the modules bought.
+            if let Ok(fitting) = owned {
+                let loadout = Loadout {
+                    fitting,
+                    ..profile.loadout.clone()
+                };
+                request(&mut senders, client, ProfileRequest::SetLoadout(loadout));
+            }
+        }
+    }
+}
+
+fn show_spine_values(drafts: Res<SpineDrafts>, mut values: Query<(&ConfiguratorValue, &mut Text)>) {
     for (value, mut text) in &mut values {
-        let Some(spine) = drafts.0.get(value.player) else {
+        let Some(draft) = drafts.0.get(value.player) else {
             continue;
         };
-        let shown = slot_value(spine, value.slot);
+        let shown = match value.row {
+            ConfiguratorRow::Choice => match draft.choice {
+                FittingChoice::Free => "FREE".into(),
+                FittingChoice::Own => "OWN".into(),
+            },
+            ConfiguratorRow::Spine(slot) => slot_value(&draft.own, slot),
+        };
         if text.0 != shown {
             text.0 = shown;
         }
@@ -524,28 +704,33 @@ fn show_spine_values(drafts: Res<SpineDrafts>, mut values: Query<(&SpineValue, &
 }
 
 fn show_fitting_stats(
+    session: Res<net::Session>,
+    profiles: Res<LocalProfiles>,
+    server_profiles: Query<&ServerProfile>,
     drafts: Res<SpineDrafts>,
     modules: Res<ModuleConfig>,
     ship_config: Res<ShipConfig>,
     mut stats_texts: Query<(&FittingStats, &mut Text), Without<FittingProblem>>,
     mut problems: Query<(&FittingProblem, &mut Text), Without<FittingStats>>,
 ) {
+    let shown_profiles = shown_profiles(*session, &profiles, &server_profiles);
     for (stats_text, mut text) in &mut stats_texts {
-        let Some(spine) = drafts.0.get(stats_text.0) else {
+        let Some(draft) = drafts.0.get(stats_text.0) else {
             continue;
         };
-        let shown = stats_listing(spine, &modules, &ship_config);
+        let shown = stats_listing(&draft.spine(), &modules, &ship_config);
         if text.0 != shown {
             text.0 = shown;
         }
     }
     for (problem, mut text) in &mut problems {
-        let Some(spine) = drafts.0.get(problem.0) else {
+        let (Some(draft), Some(profile)) = (drafts.0.get(problem.0), shown_profiles.get(problem.0))
+        else {
             continue;
         };
-        let shown = match Fitting::new(spine.clone()) {
+        let shown = match draft.loadout_fitting(&profile.stash) {
             Ok(_) => String::new(),
-            Err(error) => problem_text(error),
+            Err(problem) => problem_text(problem),
         };
         if text.0 != shown {
             text.0 = shown;
@@ -581,15 +766,71 @@ fn stats_listing(spine: &Spine, modules: &ModuleConfig, ship_config: &ShipConfig
         .join("\n")
 }
 
-fn problem_text(error: FittingError) -> String {
-    match error {
-        FittingError::NoEngine => "NO ENGINE: FIT ONE TO LAUNCH".into(),
-        FittingError::OverPowerBudget { draw, budget } => {
+fn problem_text(problem: DraftProblem) -> String {
+    match problem {
+        DraftProblem::Invalid(FittingError::NoEngine) => "NO ENGINE: FIT ONE TO LAUNCH".into(),
+        DraftProblem::Invalid(FittingError::OverPowerBudget { draw, budget }) => {
             format!("THE ENGINES DRAW {draw} POWER, THE CORE SUPPLIES {budget}")
         }
-        FittingError::TooLong { segments, max } => {
+        DraftProblem::Invalid(FittingError::TooLong { segments, max }) => {
             format!("{segments} SEGMENTS, THE CORE ALLOWS {max}")
         }
+        DraftProblem::Missing(missing) => format!("NOT IN THE STASH: {}", module_list(&missing)),
+    }
+}
+
+/// `modules` by name, with their counts: `2 × FRAME, LARGE ENGINE`.
+fn module_list(modules: &[Module]) -> String {
+    Module::ALL
+        .into_iter()
+        .filter_map(|module| {
+            let count = modules.iter().filter(|&&listed| listed == module).count();
+            match count {
+                0 => None,
+                1 => Some(ui::module_name(module).to_string()),
+                _ => Some(format!("{count} × {}", ui::module_name(module))),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Reads what buying the missing modules costs, and works while there are some and the
+/// credits are enough.
+fn show_buy_missing_button(
+    mut commands: Commands,
+    session: Res<net::Session>,
+    profiles: Res<LocalProfiles>,
+    server_profiles: Query<&ServerProfile>,
+    drafts: Res<SpineDrafts>,
+    buttons: Query<(
+        Entity,
+        &BuyMissingButton,
+        &Children,
+        Has<InteractionDisabled>,
+    )>,
+    mut texts: Query<&mut Text>,
+) {
+    let shown = shown_profiles(*session, &profiles, &server_profiles);
+    for (button, &BuyMissingButton(player), children, disabled) in &buttons {
+        let (Some(draft), Some(profile)) = (drafts.0.get(player), shown.get(player)) else {
+            continue;
+        };
+        let missing = draft.missing(&profile.stash);
+        let cost: u64 = missing.iter().map(|&module| module_price(module)).sum();
+        let caption = match missing.len() {
+            0 => "BUY MISSING MODULES".to_string(),
+            _ => format!("BUY MISSING MODULES {cost}"),
+        };
+        for child in children {
+            if let Ok(mut text) = texts.get_mut(*child)
+                && text.0 != caption
+            {
+                text.0 = caption.clone();
+            }
+        }
+        let enabled = !missing.is_empty() && cost <= profile.stash.credits();
+        super::enable(&mut commands, button, disabled, enabled);
     }
 }
 
@@ -688,13 +929,14 @@ fn rebuild_previews(
     mut previews: Query<(Entity, &mut FittingPreview)>,
 ) {
     for (root, mut preview) in &mut previews {
-        let Some(spine) = drafts.0.get(preview.player) else {
+        let Some(draft) = drafts.0.get(preview.player) else {
             continue;
         };
-        if preview.shown.as_ref() == Some(spine) && !modules.is_changed() {
+        let spine = draft.spine();
+        if preview.shown.as_ref() == Some(&spine) && !modules.is_changed() {
             continue;
         }
-        let stats = ShipStats::of_spine(spine, &modules);
+        let stats = ShipStats::of_spine(&spine, &modules);
         commands.entity(root).despawn_related::<Children>();
         let centre = stats.bounds().center();
         let mut model = commands.spawn((
@@ -709,7 +951,7 @@ fn rebuild_previews(
             Some(&materials.livery),
             &mut meshes,
         );
-        preview.shown = Some(spine.clone());
+        preview.shown = Some(spine);
     }
 }
 
@@ -801,6 +1043,31 @@ mod tests {
         let (spine, _) = stepped_spine(&spine, flanks, 1);
         assert_eq!(spine.fore, vec![Segment::frame(Some(Engine::Large))]);
         assert_eq!(slot_value(&spine, flanks), "LARGE ×2");
+    }
+
+    #[test]
+    fn an_own_fitting_flies_once_the_stash_holds_its_modules() {
+        let mut draft = FittingDraft::of(&LoadoutFitting::Free);
+        let mut stash = Stash::default();
+        assert_eq!(draft.loadout_fitting(&stash), Ok(LoadoutFitting::Free));
+        assert!(configurator_rows(&draft) == [ConfiguratorRow::Choice]);
+
+        draft.choice = FittingChoice::Own;
+        let medium = Fitting::default();
+        let modules = medium.spine().modules();
+        assert_eq!(
+            draft.loadout_fitting(&stash),
+            Err(DraftProblem::Missing(modules.clone()))
+        );
+        assert_eq!(draft.missing(&stash), modules);
+        stash.put(&Gear {
+            modules,
+            ..Gear::default()
+        });
+        assert_eq!(
+            draft.loadout_fitting(&stash),
+            Ok(LoadoutFitting::Owned(medium))
+        );
     }
 
     /// Every step gives a spine, valid or not; the stats show for both.

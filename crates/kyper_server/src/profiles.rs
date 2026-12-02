@@ -174,6 +174,9 @@ fn apply(request: ProfileRequest, profile: &mut Profile, item_config: &ItemConfi
         ProfileRequest::Buy(kind) => {
             profile.stash.buy(kind);
         }
+        ProfileRequest::BuyModules(modules) => {
+            profile.stash.buy_modules(&modules);
+        }
     }
 }
 
@@ -310,7 +313,7 @@ mod tests {
     fn repair_kits(count: u32) -> Gear {
         Gear {
             items: vec![ItemKind::RepairKit; count as usize],
-            weapons: Vec::new(),
+            ..Gear::default()
         }
     }
 

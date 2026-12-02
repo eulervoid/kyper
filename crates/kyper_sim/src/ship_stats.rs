@@ -12,20 +12,9 @@
 use avian2d::prelude::*;
 use bevy::prelude::*;
 
-use crate::fitting::{Core, Engine, Fitting, Segment, Spine};
+use crate::fitting::{Core, Engine, Fitting, Module, Segment, Spine};
 use crate::geometry::convex_hull;
 use crate::ship::ShipConfig;
-
-/// A kind of module, as laid out on a ship.
-#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Module {
-    Bow,
-    Core(Core),
-    Frame,
-    CargoPod,
-    Stern,
-    Engine(Engine),
-}
 
 /// The numbers of one kind of module.
 #[derive(Reflect, Debug, Clone, PartialEq)]
@@ -307,7 +296,7 @@ fn lay_out(spine: &Spine, config: &ModuleConfig) -> Vec<PlacedModule> {
     let mut front = core_length / 2.0;
     let mut fore = Vec::new();
     for segment in spine.fore.iter().rev() {
-        let length = config.spec(segment_module(segment)).size.y;
+        let length = config.spec(segment.module()).size.y;
         fore.push((segment, front + length / 2.0));
         front += length;
     }
@@ -320,7 +309,7 @@ fn lay_out(spine: &Spine, config: &ModuleConfig) -> Vec<PlacedModule> {
     // Backwards from the core: the aft segments, then the stern and its engine.
     let mut back = -core_length / 2.0;
     for segment in &spine.aft {
-        let length = config.spec(segment_module(segment)).size.y;
+        let length = config.spec(segment.module()).size.y;
         place_segment(&mut place, config, segment, back - length / 2.0);
         back -= length;
     }
@@ -334,13 +323,6 @@ fn lay_out(spine: &Spine, config: &ModuleConfig) -> Vec<PlacedModule> {
     modules
 }
 
-fn segment_module(segment: &Segment) -> Module {
-    match segment {
-        Segment::Frame { .. } => Module::Frame,
-        Segment::CargoPod => Module::CargoPod,
-    }
-}
-
 /// A segment centred at `y`, with the engines on its flanks.
 fn place_segment(
     place: &mut impl FnMut(Module, Vec2),
@@ -348,7 +330,7 @@ fn place_segment(
     segment: &Segment,
     y: f32,
 ) {
-    let module = segment_module(segment);
+    let module = segment.module();
     place(module, Vec2::new(0.0, y));
     if let Segment::Frame { left, right } = *segment {
         let flank = config.spec(module).size.x / 2.0;

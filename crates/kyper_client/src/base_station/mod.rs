@@ -107,6 +107,18 @@ impl Default for LocalProfiles {
     }
 }
 
+impl LocalProfiles {
+    /// The profiles of the local players in `roster`.
+    fn in_play(&self, roster: &Roster) -> Vec<&Profile> {
+        let players = roster.local_devices().count();
+        self.0
+            .iter()
+            .take(players)
+            .map(|local| &local.profile)
+            .collect()
+    }
+}
+
 impl LocalProfile {
     fn save(&self) {
         if let Some(path) = &self.path
@@ -341,7 +353,7 @@ fn spawn_base_station(
                     .with_children(|footer| {
                         footer.spawn((
                             font.text(
-                                "WHAT YOU TAKE IN IS LOST IF YOUR SHIP IS.\nTHE CANNON IS ALWAYS FREE.",
+                                "WHAT YOU TAKE IN IS LOST IF YOUR SHIP IS.\nTHE CANNON AND THE FREE FITTING COST NOTHING.",
                                 TEXT,
                                 DIM,
                             ),
@@ -474,7 +486,7 @@ fn step_loadout(
             if let Ok(ServerProfile(profile)) = server_profiles.get(client) {
                 let mut loadout = stepped_loadout(profile, row.part, step.by, &item_config);
                 // The draft's fitting, in case the server hasn't sent it back yet.
-                if let Some(fitting) = drafts.fitting(row.player) {
+                if let Some(fitting) = drafts.loadout_fitting(row.player, &profile.stash) {
                     loadout.fitting = fitting;
                 }
                 request(&mut senders, client, ProfileRequest::SetLoadout(loadout));
@@ -583,10 +595,14 @@ fn stash_listing(stash: &Stash) -> String {
         .into_iter()
         .filter(|&kind| kind != WeaponKind::Cannon)
         .map(|kind| (ui::weapon_name(kind), stash.weapon_count(kind)));
+    let modules = Module::ALL
+        .into_iter()
+        .map(|module| (ui::module_name(module), stash.module_count(module)));
     let mut lines = vec![format!("{:<18}{:>5}", "CREDITS", stash.credits())];
     lines.extend(
         items
             .chain(weapons)
+            .chain(modules)
             .filter(|(_, count)| *count > 0)
             .map(|(name, count)| format!("{name:<18}{count:>5}")),
     );
@@ -626,6 +642,7 @@ fn show_ready_button(
     local_ids: Query<&LocalId>,
     server_matches: Query<&ServerMatch>,
     drafts: Res<SpineDrafts>,
+    server_profiles: Query<&ServerProfile>,
     ready: Option<Single<(Entity, &Children, Has<InteractionDisabled>), With<ReadyButton>>>,
     mut texts: Query<&mut Text>,
 ) {
@@ -652,7 +669,12 @@ fn show_ready_button(
         }
     }
     // Un-readying is always fine; readying needs a ship that flies.
-    let can_ready = drafts.all_valid(1) || readiness == Some(Readiness::Ready);
+    let profile = match *session {
+        net::Session::Join { client } => server_profiles.get(client).ok(),
+        net::Session::Local => None,
+    };
+    let flies = profile.is_some_and(|ServerProfile(profile)| drafts.all_fly(&[profile]));
+    let can_ready = flies || readiness == Some(Readiness::Ready);
     enable(
         &mut commands,
         button,
@@ -665,6 +687,7 @@ fn show_ready_button(
 fn show_launch_button(
     mut commands: Commands,
     roster: Res<Roster>,
+    profiles: Res<LocalProfiles>,
     drafts: Res<SpineDrafts>,
     launch: Option<Single<(Entity, Has<InteractionDisabled>), With<LaunchButton>>>,
 ) {
@@ -672,7 +695,7 @@ fn show_launch_button(
         return;
     };
     let (button, disabled) = *launch;
-    let enabled = drafts.all_valid(roster.local_devices().count());
+    let enabled = drafts.all_fly(&profiles.in_play(&roster));
     enable(&mut commands, button, disabled, enabled);
 }
 
@@ -711,8 +734,7 @@ fn launch(
     mut settings: ResMut<MatchSettings>,
     mut next_state: ResMut<NextState<GameState>>,
 ) {
-    if matches!(*session, net::Session::Join { .. })
-        || !drafts.all_valid(roster.local_devices().count())
+    if matches!(*session, net::Session::Join { .. }) || !drafts.all_fly(&profiles.in_play(&roster))
     {
         return;
     }

@@ -431,7 +431,10 @@ fn quickstart(
     }
     if let Some(fitting) = fitting_from_env() {
         for index in 0..MAX_LOCAL_PLAYERS {
-            let loadout = Loadout::stock(fitting.clone());
+            let loadout = Loadout {
+                fitting: LoadoutFitting::Owned(fitting.clone()),
+                ..default()
+            };
             settings.loadouts.insert(player_name(index), loadout);
         }
     }

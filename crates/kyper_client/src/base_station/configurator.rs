@@ -19,7 +19,7 @@ use bevy::{
 use bevy::{ui::InteractionDisabled, ui_widgets::Activate};
 use kyper_net::protocol::ProfileRequest;
 use kyper_profile::{Profile, Stash, module_price};
-use kyper_sim::fitting::{Core, Engine, FittingError, Segment, Spine};
+use kyper_sim::fitting::{Bow, Core, Engine, FittingError, Segment, Spine};
 use kyper_sim::prelude::*;
 use kyper_sim::ship_stats::ModuleConfig;
 use lightyear::prelude::MessageSender;
@@ -28,7 +28,7 @@ use super::{LocalProfiles, ServerProfile, request, shown_profiles};
 use crate::camera::PlayerView;
 use crate::render::LOCAL_SHIP_COLOR;
 use crate::ship_model::{ShipModelAssets, insert_ship_model};
-use crate::ui::{self, DIM, GAP, PAPER, Step, TAN, TEXT, UiFont};
+use crate::ui::{self, GAP, PAPER, Step, TAN, TEXT, UiFont};
 use crate::{GameState, net};
 
 pub(super) fn plugin(app: &mut App) {
@@ -181,10 +181,10 @@ struct SegmentSlot {
     index: usize,
 }
 
-/// A row of the configurator: a place along the spine. The bow comes in one kind, so it
-/// has no row to step.
+/// A row of the configurator: a place along the spine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SpineSlot {
+    Bow,
     /// A frame segment or cargo pod; stepping to none takes it out.
     Segment(SegmentSlot),
     /// The engine connectors on a frame's flanks, fitted alike.
@@ -268,7 +268,8 @@ fn spine_slots(spine: &Spine) -> Vec<SpineSlot> {
             })
             .flatten()
     };
-    let mut slots: Vec<SpineSlot> = segment_slots(Section::Fore).collect();
+    let mut slots = vec![SpineSlot::Bow];
+    slots.extend(segment_slots(Section::Fore));
     slots.extend(room.then_some(SpineSlot::NewSegment(Section::Fore)));
     slots.push(SpineSlot::Core);
     slots.extend(room.then_some(SpineSlot::NewSegment(Section::Aft)));
@@ -291,6 +292,10 @@ fn cycle<T: Copy + PartialEq>(choices: &[T], current: T, by: i32) -> T {
 fn stepped_spine(spine: &Spine, slot: SpineSlot, by: i32) -> (Spine, SpineSlot) {
     let mut spine = spine.clone();
     let focus = match slot {
+        SpineSlot::Bow => {
+            spine.bow = cycle(&Bow::ALL, spine.bow, by);
+            slot
+        }
         SpineSlot::Segment(segment_slot @ SegmentSlot { section, index }) => {
             let segments = section.segments_mut(&mut spine);
             let Some(segment) = segments.get_mut(index) else {
@@ -351,6 +356,7 @@ fn row_caption(row: ConfiguratorRow) -> &'static str {
         ConfiguratorRow::Spine(slot) => slot,
     };
     match slot {
+        SpineSlot::Bow => "BOW",
         SpineSlot::Segment(_) => "SEGMENT",
         SpineSlot::FlankEngines(_) => "  FLANKS",
         SpineSlot::NewSegment(_) => "+ SEGMENT",
@@ -362,6 +368,10 @@ fn row_caption(row: ConfiguratorRow) -> &'static str {
 fn slot_value(spine: &Spine, slot: SpineSlot) -> String {
     let segment = |SegmentSlot { section, index }| section.segments(spine).get(index);
     match slot {
+        SpineSlot::Bow => match spine.bow {
+            Bow::Basic => "BASIC".into(),
+            Bow::Ram => "RAM".into(),
+        },
         SpineSlot::Segment(segment_slot) => match segment(segment_slot) {
             Some(Segment::Frame { .. }) => "FRAME".into(),
             Some(Segment::CargoPod) => "CARGO POD".into(),
@@ -487,27 +497,6 @@ pub(super) fn spawn_configurator(
         .observe(buy_missing);
 }
 
-/// The bow comes in one kind: a row to read, not to step.
-fn spawn_bow_row(parent: &mut ChildSpawnerCommands, font: &UiFont) {
-    parent
-        .spawn(Node {
-            padding: UiRect::axes(px(GAP / 2.0), px(3)),
-            justify_content: JustifyContent::SpaceBetween,
-            ..default()
-        })
-        .with_children(|bow| {
-            bow.spawn(font.text("BOW", TEXT, DIM));
-            bow.spawn((
-                font.text("STANDARD", TEXT, DIM),
-                TextLayout::justify(Justify::Center),
-                Node {
-                    width: px(STEPPER_VALUE_WIDTH + GAP * 2.0),
-                    ..default()
-                },
-            ));
-        });
-}
-
 fn clear_drafts(mut drafts: ResMut<SpineDrafts>, mut focus: ResMut<SpineFocus>) {
     drafts.0.clear();
     focus.0 = None;
@@ -580,9 +569,6 @@ fn rebuild_spine_rows(
                 .id();
                 if focus_index == Some(index) {
                     focus.set(stepper, FocusCause::Navigated);
-                }
-                if row == ConfiguratorRow::Choice && draft.choice == FittingChoice::Own {
-                    spawn_bow_row(parent, font);
                 }
             }
         });
@@ -710,6 +696,7 @@ fn show_fitting_stats(
     drafts: Res<SpineDrafts>,
     modules: Res<ModuleConfig>,
     ship_config: Res<ShipConfig>,
+    impact: Res<ImpactConfig>,
     mut stats_texts: Query<(&FittingStats, &mut Text), Without<FittingProblem>>,
     mut problems: Query<(&FittingProblem, &mut Text), Without<FittingStats>>,
 ) {
@@ -718,7 +705,7 @@ fn show_fitting_stats(
         let Some(draft) = drafts.0.get(stats_text.0) else {
             continue;
         };
-        let shown = stats_listing(&draft.spine(), &modules, &ship_config);
+        let shown = stats_listing(&draft.spine(), &modules, &ship_config, &impact);
         if text.0 != shown {
             text.0 = shown;
         }
@@ -739,8 +726,14 @@ fn show_fitting_stats(
 }
 
 /// What a ship built from `spine` comes out to, a line per number.
-fn stats_listing(spine: &Spine, modules: &ModuleConfig, ship_config: &ShipConfig) -> String {
+fn stats_listing(
+    spine: &Spine,
+    modules: &ModuleConfig,
+    ship_config: &ShipConfig,
+    impact: &ImpactConfig,
+) -> String {
     let stats = ShipStats::of_spine(spine, modules);
+    let bow = impact.bow_impact(spine.bow);
     let lines = [
         ("MASS", format!("{:.1} KG", stats.mass)),
         ("ACCELERATION", format!("{:.0} M/S²", stats.acceleration())),
@@ -763,6 +756,9 @@ fn stats_listing(spine: &Spine, modules: &ModuleConfig, ship_config: &ShipConfig
             "POWER",
             format!("{} / {}", spine.power_draw(), spine.core.power_budget()),
         ),
+        // Of the impact damage, when the bow hits head on.
+        ("BOW TAKES", format!("×{}", bow.taken)),
+        ("BOW DEALS", format!("×{}", bow.dealt)),
     ];
     lines
         .map(|(caption, value)| format!("{caption:<14}{value:>14}"))
@@ -982,6 +978,7 @@ mod tests {
         assert_eq!(
             spine_slots(&heavy),
             vec![
+                SpineSlot::Bow,
                 SpineSlot::Segment(fore(0)),
                 SpineSlot::FlankEngines(fore(0)),
                 SpineSlot::Core,
@@ -995,6 +992,7 @@ mod tests {
         assert_eq!(
             spine_slots(&light()),
             vec![
+                SpineSlot::Bow,
                 SpineSlot::NewSegment(Section::Fore),
                 SpineSlot::Core,
                 SpineSlot::NewSegment(Section::Aft),
@@ -1079,7 +1077,39 @@ mod tests {
         let (spine, _) = stepped_spine(&light(), SpineSlot::SternEngine, 1);
         assert_eq!(spine.stern, Stern { engine: None });
         assert_eq!(Fitting::new(spine.clone()), Err(FittingError::NoEngine));
-        let listing = stats_listing(&spine, &ModuleConfig::default(), &ShipConfig::default());
+        let listing = stats_listing(
+            &spine,
+            &ModuleConfig::default(),
+            &ShipConfig::default(),
+            &ImpactConfig::default(),
+        );
         assert!(listing.contains("POWER"), "{listing}");
+    }
+
+    /// The bow row steps between the kinds, and a ram bow is a module to own like the rest.
+    #[test]
+    fn the_bow_steps_to_a_ram_bow_to_buy() {
+        let (spine, focus) = stepped_spine(&light(), SpineSlot::Bow, 1);
+        assert_eq!(spine.bow, Bow::Ram);
+        assert_eq!(focus, SpineSlot::Bow);
+        assert_eq!(slot_value(&spine, SpineSlot::Bow), "RAM");
+        assert_eq!(spine.modules()[0], Module::Bow(Bow::Ram));
+        let draft = FittingDraft {
+            choice: FittingChoice::Own,
+            own: spine.clone(),
+        };
+        let mut stash = Stash::default();
+        stash.put(&Gear {
+            modules: light().modules(),
+            ..Gear::default()
+        });
+        assert_eq!(draft.missing(&stash), vec![Module::Bow(Bow::Ram)]);
+        let listing = stats_listing(
+            &spine,
+            &ModuleConfig::default(),
+            &ShipConfig::default(),
+            &ImpactConfig::default(),
+        );
+        assert!(listing.contains("×0.25"), "{listing}");
     }
 }

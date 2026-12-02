@@ -5,6 +5,7 @@
 //! light field and adds drifting detail of its own.
 
 use std::f32::consts::TAU;
+use std::ops::{Range, RangeInclusive};
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
@@ -24,14 +25,11 @@ pub struct FogConfig {
     /// shadow cuts through the fog; the others in open space.
     pub min_clouds: usize,
     pub max_clouds: usize,
-    /// Blobs per cloud, at random between these, at most [`FogCloud::MAX_BLOBS`].
-    pub min_blobs: usize,
-    pub max_blobs: usize,
-    /// Radius (m) of a blob, at random between these.
-    pub min_blob_radius: f32,
-    pub max_blob_radius: f32,
-    /// How far (m) a blob's centre lies from the cloud's at most.
-    pub spread: f32,
+    /// Cloud centres in open space lie at least this far (m) from each other and from the
+    /// first cloud, so clouds stay apart.
+    pub spacing: f32,
+    /// Cloud centres lie at least this far (m) inside the arena's edge.
+    pub edge_margin: f32,
     /// Rocks at least this tall (m) are the ones the first cloud lies by.
     pub min_rock_height: f32,
 }
@@ -39,24 +37,139 @@ pub struct FogConfig {
 impl Default for FogConfig {
     fn default() -> Self {
         Self {
-            min_clouds: 1,
-            max_clouds: 2,
-            min_blobs: 3,
-            max_blobs: 5,
-            min_blob_radius: 7.0,
-            max_blob_radius: 13.0,
-            spread: 10.0,
+            min_clouds: 2,
+            max_clouds: 3,
+            spacing: 100.0,
+            edge_margin: 50.0,
             min_rock_height: 4.0,
         }
     }
 }
 
-/// A cloud of fog: a few soft blobs that merge into one. Fixed in the world, it never moves
-/// or changes during a match.
+/// What a cloud looks like, picked from the seed: its blobs' layout, and (on the client)
+/// how wispy its edge is.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FogKind {
+    /// A big round cloud, thick in the middle, billowing at its edge: about 60–80 m across.
+    Heap,
+    /// A long bank along a gentle curve, thickest in the middle and tapering to its ends:
+    /// about 85–130 m long and 30 m wide.
+    Bank,
+    /// A small, dense patch: about 30–40 m across.
+    Patch,
+    /// A wide, thin, wispy veil, a little stretched: about 75–105 m across.
+    Veil,
+}
+
+impl FogKind {
+    const ALL: [Self; 4] = [Self::Heap, Self::Bank, Self::Patch, Self::Veil];
+
+    /// The blobs of a cloud of this kind around `center`.
+    fn blobs(self, rng: &mut SimRng, center: Vec2) -> Vec<FogBlob> {
+        let heading = Vec2::from_angle(rng.random_range(0.0..TAU));
+        match self {
+            Self::Bank => {
+                let count = rng.random_range(7..=FogCloud::MAX_BLOBS);
+                let length = rng.random_range(80.0..110.0f32);
+                // How far the middle bows out sideways from the line between the ends.
+                let bow = rng.random_range(-15.0..15.0f32);
+                (0..count)
+                    .map(|index| {
+                        // -1 at one end, 1 at the other.
+                        let along = index as f32 / (count - 1) as f32 * 2.0 - 1.0;
+                        let jitter =
+                            Vec2::new(rng.random_range(-3.0..3.0), rng.random_range(-4.0..4.0));
+                        let offset =
+                            Vec2::new(along * length * 0.5, bow * (1.0 - along * along)) + jitter;
+                        let taper = 1.0 - 0.45 * along.abs();
+                        FogBlob {
+                            center: center + heading.rotate(offset),
+                            radius: rng.random_range(13.0..18.0) * taper,
+                            density: rng.random_range(0.55..0.9) * (0.6 + 0.4 * taper),
+                        }
+                    })
+                    .collect()
+            }
+            Self::Heap => clump(
+                rng,
+                center,
+                heading,
+                6..=9,
+                14.0..22.0,
+                22.0,
+                0.7..1.0,
+                0.65..1.0,
+            ),
+            Self::Patch => clump(
+                rng,
+                center,
+                heading,
+                3..=5,
+                9.0..13.0,
+                9.0,
+                0.6..1.0,
+                0.9..1.0,
+            ),
+            Self::Veil => clump(
+                rng,
+                center,
+                heading,
+                7..=10,
+                17.0..25.0,
+                34.0,
+                0.4..0.7,
+                0.3..0.5,
+            ),
+        }
+    }
+}
+
+/// A clump of blobs around `center`: the first, largest, on it, so the cloud has a core
+/// there; the others scattered within `spread` (m), squashed across `heading` by `aspect`,
+/// so the clump is a little stretched.
+#[expect(clippy::too_many_arguments)]
+fn clump(
+    rng: &mut SimRng,
+    center: Vec2,
+    heading: Vec2,
+    count: RangeInclusive<usize>,
+    radius: Range<f32>,
+    spread: f32,
+    aspect: Range<f32>,
+    density: Range<f32>,
+) -> Vec<FogBlob> {
+    let count = rng.random_range(count);
+    let aspect = rng.random_range(aspect);
+    (0..count)
+        .map(|index| {
+            let offset = if index == 0 {
+                Vec2::ZERO
+            } else {
+                let unit = Vec2::from_angle(rng.random_range(0.0..TAU))
+                    * rng.random_range(0.3..1.0f32).sqrt();
+                heading.rotate(Vec2::new(unit.x, unit.y * aspect)) * spread
+            };
+            let radius = if index == 0 {
+                radius.end
+            } else {
+                rng.random_range(radius.clone())
+            };
+            FogBlob {
+                center: center + offset,
+                radius,
+                density: rng.random_range(density.clone()),
+            }
+        })
+        .collect()
+}
+
+/// A cloud of fog: soft blobs that merge into one. Fixed in the world, it never moves or
+/// changes during a match.
 #[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct FogCloud {
+    kind: FogKind,
     blobs: Vec<FogBlob>,
 }
 
@@ -72,56 +185,57 @@ pub struct FogBlob {
 }
 
 impl FogBlob {
-    /// How thick this blob is at `point` (0..`density`): a smooth bump, flat at the centre
-    /// and at its radius, so blobs merge without creases.
+    /// How thick this blob is at `point` (0..`density`): `density · (1 − r²/R²)³`, a smooth
+    /// bump, flat at the centre and thinning out slowly towards its radius, so blobs merge
+    /// without creases and the cloud has no visible rim.
     pub fn density_at(&self, point: Vec2) -> f32 {
         let reach = (point.distance_squared(self.center) / (self.radius * self.radius)).min(1.0);
-        self.density * (1.0 - reach) * (1.0 - reach)
+        self.density * (1.0 - reach).powi(3)
     }
 
-    /// The density integrated along the segment from `from` to `to` (density × m): exact
-    /// for the blob's shape, a polynomial along any line through it.
+    /// The density integrated along the segment from `from` to `to` (density × m), in
+    /// closed form: a polynomial along any line through the blob. (The same in
+    /// `light_field.wesl` on the client.)
     pub fn density_along(&self, from: Vec2, to: Vec2) -> f32 {
-        let offset = to - from;
-        let length = offset.length();
-        if length <= f32::EPSILON {
+        let length = from.distance(to);
+        if length < 1e-6 {
             return 0.0;
         }
-        let direction = offset / length;
-        // Along the line, `s` from the point nearest the centre, the blob is
-        // `density / radius⁴ × (half_chord² − s²)²` within the chord.
-        let nearest = direction.dot(self.center - from);
-        let half_chord_squared =
-            self.radius * self.radius - (self.center - from).length_squared() + nearest * nearest;
+        let direction = (to - from) / length;
+        // Along the line, measured from the point nearest the centre.
+        let nearest = (self.center - from).dot(direction);
+        let miss_squared = (from + direction * nearest).distance_squared(self.center);
+        let half_chord_squared = self.radius * self.radius - miss_squared;
         if half_chord_squared <= 0.0 {
             return 0.0;
         }
         let half_chord = half_chord_squared.sqrt();
         let start = (-nearest).clamp(-half_chord, half_chord);
         let end = (length - nearest).clamp(-half_chord, half_chord);
-        if end <= start {
-            return 0.0;
-        }
-        let antiderivative = |s: f32| {
-            let s_squared = s * s;
-            s * (half_chord_squared * half_chord_squared
-                - 2.0 / 3.0 * half_chord_squared * s_squared
-                + s_squared * s_squared / 5.0)
+        // Along the line, 1 − r²/R² = (w² − x²)/R², with w the half chord; this is the
+        // antiderivative of (w² − x²)³.
+        let w2 = half_chord_squared;
+        let antiderivative = |x: f32| {
+            let x2 = x * x;
+            x * (w2 * w2 * w2 - x2 * (w2 * w2 - x2 * (0.6 * w2 - x2 / 7.0)))
         };
-        let radius_squared = self.radius * self.radius;
-        self.density * (antiderivative(end) - antiderivative(start))
-            / (radius_squared * radius_squared)
+        let r6 = self.radius.powi(6);
+        self.density * (antiderivative(end) - antiderivative(start)) / r6
     }
 }
 
 impl FogCloud {
     /// Most blobs a cloud has: the client's fog material holds this many.
-    pub const MAX_BLOBS: usize = 6;
+    pub const MAX_BLOBS: usize = 10;
 
     /// A cloud of up to [`Self::MAX_BLOBS`] blobs; any more are left out.
-    pub fn new(mut blobs: Vec<FogBlob>) -> Self {
+    pub fn new(kind: FogKind, mut blobs: Vec<FogBlob>) -> Self {
         blobs.truncate(Self::MAX_BLOBS);
-        Self { blobs }
+        Self { kind, blobs }
+    }
+
+    pub fn kind(&self) -> FogKind {
+        self.kind
     }
 
     pub fn blobs(&self) -> &[FogBlob] {
@@ -165,7 +279,8 @@ pub(crate) fn plugin(app: &mut App) {
 }
 
 /// The match's fog clouds: the first by a tall rock outside the spawn area, the others at
-/// spots clear of rocks. Authoritative; runs when a match starts, after the asteroid field.
+/// spots clear of rocks, each of a kind picked at random. Authoritative; runs when a match
+/// starts, after the asteroid field.
 pub(crate) fn place_fog(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
@@ -184,8 +299,8 @@ pub(crate) fn place_fog(
         .iter()
         .filter(|(position, shape)| {
             shape.height >= config.min_rock_height
-                && position.0.length() > field.spawn_clearance + config.spread
-                && position.0.length() < arena.radius - config.spread - config.max_blob_radius
+                && position.0.length() > field.spawn_clearance + CORE_RADIUS
+                && position.0.length() < arena.radius - config.edge_margin
         })
         .map(|(position, shape)| {
             let radius = shape
@@ -208,51 +323,42 @@ pub(crate) fn place_fog(
         &asteroids,
         &centers,
         count - centers.len(),
-        config.min_blob_radius,
-        config.spread * 4.0,
+        CORE_RADIUS,
+        config.spacing,
     );
-    centers.extend(open);
+    // Pulled in from the edge, so a cloud doesn't spill far past it.
+    let inside = arena.radius - config.edge_margin;
+    centers.extend(open.into_iter().map(|spot| spot.clamp_length_max(inside)));
     for center in centers {
-        let blob_count =
-            rng.random_range(config.min_blobs..=config.max_blobs.max(config.min_blobs));
-        let blobs = (0..blob_count)
-            .map(|index| {
-                // The first blob sits on the centre, so the cloud has a thick core there.
-                let offset = if index == 0 {
-                    Vec2::ZERO
-                } else {
-                    Vec2::from_angle(rng.random_range(0.0..TAU))
-                        * rng.random_range(0.3..1.0f32).sqrt()
-                        * config.spread
-                };
-                FogBlob {
-                    center: center + offset,
-                    radius: rng.random_range(config.min_blob_radius..=config.max_blob_radius),
-                    density: rng.random_range(0.55..1.0),
-                }
-            })
-            .collect();
-        commands.spawn((Name::new("FogCloud"), FogCloud::new(blobs)));
+        let kind = FogKind::ALL[rng.random_range(0..FogKind::ALL.len())];
+        let blobs = kind.blobs(&mut rng, center);
+        commands.spawn((Name::new("FogCloud"), FogCloud::new(kind, blobs)));
     }
 }
+
+/// Clouds in open space have no rock within this far (m) of their centre.
+const CORE_RADIUS: f32 = 10.0;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn cloud() -> FogCloud {
-        FogCloud::new(vec![
-            FogBlob {
-                center: Vec2::ZERO,
-                radius: 10.0,
-                density: 0.8,
-            },
-            FogBlob {
-                center: Vec2::new(8.0, 0.0),
-                radius: 6.0,
-                density: 0.6,
-            },
-        ])
+        FogCloud::new(
+            FogKind::Heap,
+            vec![
+                FogBlob {
+                    center: Vec2::ZERO,
+                    radius: 10.0,
+                    density: 0.8,
+                },
+                FogBlob {
+                    center: Vec2::new(8.0, 0.0),
+                    radius: 6.0,
+                    density: 0.6,
+                },
+            ],
+        )
     }
 
     #[test]
@@ -297,10 +403,11 @@ mod tests {
             // The same both ways.
             assert!((cloud.density_along(to, from) - exact).abs() < 1e-3);
         }
-        // Straight through a lone blob: 16/15 × density × radius.
+        // Straight through a lone blob: 32/35 × density × radius.
         let blob = cloud.blobs()[0];
         let through = blob.density_along(Vec2::new(-20.0, 0.0), Vec2::new(20.0, 0.0));
-        assert!((through - 16.0 / 15.0 * 0.8 * 10.0).abs() < 1e-3);
+        assert!((through - 32.0 / 35.0 * 0.8 * 10.0).abs() < 1e-3);
+        assert_eq!(cloud.density_along(Vec2::ZERO, Vec2::ZERO), 0.0);
     }
 
     #[test]
@@ -308,5 +415,24 @@ mod tests {
         let bounds = cloud().bounds();
         assert_eq!(bounds.min, Vec2::new(-10.0, -10.0));
         assert_eq!(bounds.max, Vec2::new(14.0, 10.0));
+    }
+
+    #[test]
+    fn every_kind_has_at_most_max_blobs_and_reaches_its_size() {
+        let mut rng = SimRng::from_seed(7);
+        for _ in 0..50 {
+            for kind in FogKind::ALL {
+                let blobs = kind.blobs(&mut rng, Vec2::ZERO);
+                assert!((1..=FogCloud::MAX_BLOBS).contains(&blobs.len()), "{kind:?}");
+                let span = FogCloud::new(kind, blobs).bounds().size().max_element();
+                let expected = match kind {
+                    FogKind::Patch => 25.0..45.0,
+                    FogKind::Heap => 55.0..90.0,
+                    FogKind::Bank => 80.0..135.0,
+                    FogKind::Veil => 70.0..115.0,
+                };
+                assert!(expected.contains(&span), "{kind:?} spans {span}");
+            }
+        }
     }
 }

@@ -34,7 +34,7 @@ fn light_layer(layers: LightLayers) -> i32 {
 
 struct FogParams {
     // xy = centre, z = radius, w = density.
-    blobs: array<vec4<f32>, 6>,
+    blobs: array<vec4<f32>, 10>,
     blob_count: u32,
     ambient_color: vec3<f32>,
     star_color: vec3<f32>,
@@ -105,8 +105,8 @@ fn cloud_shape(point: vec2<f32>) -> f32 {
     for (var i = 0u; i < params.blob_count; i++) {
         let blob = params.blobs[i];
         let offset = point - blob.xy;
-        let reach = min(dot(offset, offset) / (blob.z * blob.z), 1.0);
-        density += blob.w * (1.0 - reach) * (1.0 - reach);
+        let rest = 1.0 - min(dot(offset, offset) / (blob.z * blob.z), 1.0);
+        density += blob.w * rest * rest * rest;
     }
     return min(density, 1.0);
 }

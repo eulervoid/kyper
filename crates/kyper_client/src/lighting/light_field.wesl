@@ -19,9 +19,12 @@ struct LightFieldUniform {
     fog_top: f32,
     // xy = position, zw = cone direction.
     light_source_poses: array<vec4<f32>, 48>,
-    // x = pool radius, y = cone range, z = cone half angle, w = brightness.
-    light_source_shapes: array<vec4<f32>, 48>,
-    // rgb = colour.
+    // The pool (`kyper_sim::Lamp`): x = height, y = intensity, z = range.
+    light_source_pools: array<vec4<f32>, 48>,
+    // The cone (`kyper_sim::ConeLamp`): x = height, y = intensity, z = range, w = cos of
+    // its outer angle.
+    light_source_cones: array<vec4<f32>, 48>,
+    // rgb = colour, a = cos of the cone's inner angle.
     light_source_colors: array<vec4<f32>, 48>,
 }
 
@@ -275,62 +278,53 @@ fn occluder_between(point: vec2<f32>, direction: vec2<f32>, distance: f32, max_s
     return false;
 }
 
-// The pool and cone shape, `falloff` and `light_sources` mirror the sim's
-// `LightSource::brightness_at` (`kyper_sim::light`), which conceals by the same brightness
-// (PLAN §7.3): change both together.
+// `lamp_brightness` and `cone_attenuation` mirror the sim's `Lamp` and `ConeLamp`
+// (`kyper_sim::light`), which conceal by the same brightness (PLAN §7.3) and are Bevy's
+// point and spot light falloff: change them together.
 
-/// How far past the sim's nominal range (as a multiple of it) light fades out.
-const POOL_FADE_FACTOR: f32 = 1.6;
-const POOL_BRIGHTNESS: f32 = 0.6;
-/// Share of the pool radius within which the pool stays near full brightness.
-const POOL_CORE: f32 = 0.5;
-const CONE_FADE_FACTOR: f32 = 1.8;
-/// The cone's sides soften from this share of the sim's half angle to past it.
-const CONE_CORE: f32 = 0.5;
-const CONE_EDGE: f32 = 1.3;
-const CONE_BRIGHTNESS: f32 = 1.5;
-/// Distance (m) over which a cone builds up, so it doesn't add to the pool at the source.
-const CONE_EMERGE: f32 = 3.0;
-
-/// Smooth falloff from 1 at the light to 0 at `fade_distance`, flat near the light and
-/// with no visible step where it ends.
-fn falloff(distance: f32, fade_distance: f32) -> f32 {
-    let x = saturate(distance / fade_distance);
-    let window = 1.0 - x * x;
-    return window * window;
+/// Bevy's `getDistanceAttenuation`: inverse square, windowed smoothly to 0 at `range`.
+fn distance_attenuation(distance_squared: f32, range: f32) -> f32 {
+    let factor = distance_squared / (range * range);
+    let window = saturate(1.0 - factor * factor);
+    return window * window / max(distance_squared, 1e-4);
 }
 
-/// Light from the light sources' pools and cones, in their colours. Both fade smoothly to
-/// zero a little past their nominal range; the sim counts a point as lit by how bright
-/// they are there.
+/// A lamp `lamp` (x = height, y = intensity, z = range) above a point `offset` away in the
+/// plane: how bright it is there, and the unit vector from the lamp to the point.
+fn lamp_brightness(lamp: vec4<f32>, offset: vec2<f32>) -> f32 {
+    let distance_squared = dot(offset, offset) + lamp.x * lamp.x;
+    return lamp.y * distance_attenuation(distance_squared, lamp.z);
+}
+
+/// Bevy's spot attenuation, by the cos of the angle from the cone's axis.
+fn cone_attenuation(cos_angle: f32, cos_inner: f32, cos_outer: f32) -> f32 {
+    let scale = 1.0 / max(cos_inner - cos_outer, 1e-4);
+    let attenuation = saturate((cos_angle - cos_outer) * scale);
+    return attenuation * attenuation;
+}
+
+/// Light from the light sources' pools and cones, in their colours. The sim counts a point
+/// as lit by how bright they are there.
 fn light_sources(point: vec2<f32>) -> vec3<f32> {
     var total = vec3(0.0);
     for (var i = 0u; i < field.light_source_count; i++) {
         let pose = field.light_source_poses[i];
-        let shape = field.light_source_shapes[i];
-        let pool_radius = shape.x;
-        let cone_range = shape.y;
-        let cone_half_angle = shape.z;
+        let pool = field.light_source_pools[i];
+        let cone = field.light_source_cones[i];
+        let color = field.light_source_colors[i];
         let offset = point - pose.xy;
         let distance = length(offset);
         var brightness = 0.0;
-        if pool_radius > 0.0 {
-            // The pool peaks at the source and falls off like a point light (inverse
-            // square, softened within the core), windowed to zero.
-            let core = POOL_CORE * pool_radius;
-            let pool_shape = 1.0 / (1.0 + (distance * distance) / (core * core));
-            brightness += POOL_BRIGHTNESS * pool_shape * falloff(distance, pool_radius * POOL_FADE_FACTOR);
+        if pool.y > 0.0 {
+            brightness += lamp_brightness(pool, offset);
         }
-        if cone_range > 0.0 {
-            let direction = pose.zw;
-            let angle = abs(atan2(direction.x * offset.y - direction.y * offset.x, dot(direction, offset)));
-            let across = 1.0 - smoothstep(CONE_CORE * cone_half_angle, CONE_EDGE * cone_half_angle, angle);
-            let emerging = smoothstep(0.0, CONE_EMERGE, distance);
-            brightness += CONE_BRIGHTNESS * across * emerging * falloff(distance, cone_range * CONE_FADE_FACTOR);
+        if cone.y > 0.0 {
+            let towards = normalize(vec3(offset, -cone.x));
+            let cos_angle = dot(towards, vec3(pose.zw, 0.0));
+            brightness += lamp_brightness(cone, offset) * cone_attenuation(cos_angle, color.a, cone.w);
         }
-        brightness *= shape.w;
         if brightness > 1e-3 && !occluder_between(point, -offset / max(distance, 1e-6), distance, MAX_MARCH_STEPS) {
-            total += brightness * fog_transmittance(point, pose.xy) * field.light_source_colors[i].rgb;
+            total += brightness * fog_transmittance(point, pose.xy) * color.rgb;
         }
     }
     return total;

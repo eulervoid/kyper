@@ -165,6 +165,13 @@ pub struct LightPool {
     pub color: LinearRgba,
 }
 
+impl LightPool {
+    /// The point light it shines as (`kyper_sim::Lamp::pool`).
+    pub fn lamp(&self) -> Lamp {
+        Lamp::pool(self.radius, self.brightness)
+    }
+}
+
 /// The textures of the lighting pass. Only `star_light` and `source_light` are meant to be
 /// sampled by materials.
 #[derive(Resource, Clone, ExtractResource)]
@@ -307,8 +314,13 @@ struct LightFieldUniform {
     fog_top: f32,
     /// Per light: xy = position, zw = cone direction.
     light_source_poses: [Vec4; MAX_LIGHT_SOURCES],
-    /// Per light: x = pool radius, y = cone range, z = cone half angle, w = brightness.
-    light_source_shapes: [Vec4; MAX_LIGHT_SOURCES],
+    /// Per light, its pool (`kyper_sim::Lamp`): x = height, y = intensity, z = range
+    /// (intensity 0: none).
+    light_source_pools: [Vec4; MAX_LIGHT_SOURCES],
+    /// Per light, its cone (`kyper_sim::ConeLamp`): x = height, y = intensity, z = range,
+    /// w = cos of its outer angle; and the cos of its inner angle in `light_source_colors`'
+    /// alpha (intensity 0: none).
+    light_source_cones: [Vec4; MAX_LIGHT_SOURCES],
     /// Per light: rgb = colour.
     light_source_colors: [Vec4; MAX_LIGHT_SOURCES],
 }
@@ -328,7 +340,8 @@ impl Default for LightFieldUniform {
             sight_from_ship: 0,
             fog_top: FOG_TOP - FOG_BOTTOM,
             light_source_poses: [Vec4::ZERO; MAX_LIGHT_SOURCES],
-            light_source_shapes: [Vec4::ZERO; MAX_LIGHT_SOURCES],
+            light_source_pools: [Vec4::ZERO; MAX_LIGHT_SOURCES],
+            light_source_cones: [Vec4::ZERO; MAX_LIGHT_SOURCES],
             light_source_colors: [Vec4::ZERO; MAX_LIGHT_SOURCES],
         }
     }
@@ -337,8 +350,35 @@ impl Default for LightFieldUniform {
 /// One light source, as the light pass and the materials see it.
 struct GpuLightSource {
     pose: Vec4,
-    shape: Vec4,
-    color: LinearRgba,
+    pool: Vec4,
+    cone: Vec4,
+    /// rgb = colour, a = the cos of the cone's inner angle.
+    color: Vec4,
+}
+
+impl GpuLightSource {
+    fn new(position: Vec2, pool: Option<Lamp>, cone: Option<ConeLamp>, color: LinearRgba) -> Self {
+        let direction = cone.map_or(Vec2::X, |cone| cone.direction);
+        let pool = pool.map_or(Vec4::ZERO, |pool| {
+            Vec4::new(pool.height, pool.intensity, pool.range, 0.0)
+        });
+        let (cone, cos_inner) = cone.map_or((Vec4::ZERO, 1.0), |cone| {
+            let lamp = cone.lamp;
+            let shape = Vec4::new(
+                lamp.height,
+                lamp.intensity,
+                lamp.range,
+                cone.outer_angle.cos(),
+            );
+            (shape, cone.inner_angle.cos())
+        });
+        Self {
+            pose: position.extend(direction.x).extend(direction.y),
+            pool,
+            cone,
+            color: color.to_vec3().extend(cos_inner),
+        }
+    }
 }
 
 #[derive(ShaderType, Clone, Copy)]
@@ -467,29 +507,16 @@ fn update_light_field_frame(
         .iter()
         .filter(|(_, _, visibility, ..)| **visibility != Visibility::Hidden)
         .map(|(transform, light, _, layers, tag)| {
-            let direction = light.cone_direction;
             let position = transform.translation().truncate();
-            let source = GpuLightSource {
-                pose: position.extend(direction.x).extend(direction.y),
-                shape: Vec4::new(
-                    light.pool_radius,
-                    light.cone_range,
-                    light.cone_half_angle,
-                    1.0,
-                ),
-                color: SIM_LIGHT_COLOR,
-            };
+            let source = GpuLightSource::new(position, light.pool(), light.cone(), SIM_LIGHT_COLOR);
             (source, layers.unwrap_or(&default_layers), tag)
         });
     let pools = pools
         .iter()
         .filter(|(_, pool, visibility, ..)| visibility.get() && pool.brightness > 0.0)
         .map(|(transform, pool, _, layers, tag)| {
-            let source = GpuLightSource {
-                pose: transform.translation().truncate().extend(0.0).extend(0.0),
-                shape: Vec4::new(pool.radius, 0.0, 0.0, pool.brightness),
-                color: pool.color,
-            };
+            let position = transform.translation().truncate();
+            let source = GpuLightSource::new(position, Some(pool.lamp()), None, pool.color);
             (source, layers.unwrap_or(&default_layers), tag)
         });
     let light_sources: Vec<_> = shown.chain(pools).collect();
@@ -525,10 +552,11 @@ fn update_light_field_frame(
             .iter()
             .filter(|(_, layers, _)| camera_layers.intersects(layers));
         for (index, (light, _, tag)) in drawn.take(MAX_LIGHT_SOURCES).enumerate() {
+            let clarity = tag_clarity(*tag, view_index);
             field.light_source_poses[index] = light.pose;
-            field.light_source_shapes[index] = light.shape;
-            field.light_source_shapes[index].w *= tag_clarity(*tag, view_index);
-            field.light_source_colors[index] = light.color.to_vec4();
+            field.light_source_pools[index] = light.pool * Vec4::new(1.0, clarity, 1.0, 1.0);
+            field.light_source_cones[index] = light.cone * Vec4::new(1.0, clarity, 1.0, 1.0);
+            field.light_source_colors[index] = light.color;
             field.light_source_count += 1;
         }
         frame.fields.push(field);
@@ -585,10 +613,11 @@ mod tests {
             .fields
             .iter()
             .map(|field| {
-                let mut radii: Vec<f32> = field.light_source_shapes
+                // A pool's range is 1.6 times its radius.
+                let mut radii: Vec<f32> = field.light_source_pools
                     [..field.light_source_count as usize]
                     .iter()
-                    .map(|shape| shape.x)
+                    .map(|pool| (pool.z / 1.6 * 1e3).round() / 1e3)
                     .collect();
                 radii.sort_by(f32::total_cmp);
                 radii

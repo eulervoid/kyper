@@ -1,6 +1,7 @@
 //! Debug tooling. F1: world inspector, F2: tuning, F3: physics gizmos, F4: reveal all
-//! (see `render`), F5: the sim's light and sight tests (to check the rendered lighting and
-//! sight shadows against them),
+//! (see `render`), F5: the sim's light and sight tests and the rocks' star footprints (to
+//! check the rendered lighting, star shadows and sight shadows against them;
+//! `KYPER_LIGHT_TEST=1` starts with it on, for screenshots),
 //! F6: drop one of each item, the found weapons and one of each module next to the first local
 //! player's ship.
 //!
@@ -204,7 +205,10 @@ pub fn plugin(app: &mut App) {
     )
     .add_systems(
         Update,
-        draw_light_test.run_if(input_toggle_active(false, KeyCode::F5)),
+        (draw_light_test, draw_star_footprints).run_if(input_toggle_active(
+            std::env::var_os("KYPER_LIGHT_TEST").is_some(),
+            KeyCode::F5,
+        )),
     )
     .add_systems(
         OnEnter(MatchState::Running),
@@ -785,6 +789,57 @@ fn screenshot_and_exit(
     // Fallback; normally the app exits once the screenshot is saved.
     if elapsed > request.delay_secs + 20.0 {
         exit.write(AppExit::Success);
+    }
+}
+
+/// How far (m) from a camera the footprints of rocks are drawn: past the corner of a view.
+const FOOTPRINT_REACH: f32 = 90.0;
+
+/// Outlines each solid body's star footprint (PLAN §7.2), where the sim says its shadow
+/// lies on the plane, in orange: the rendered shadow's soft edge should be centred on it.
+/// The outline is the edges of the footprint's triangles that no other triangle shares.
+fn draw_star_footprints(
+    mut gizmos: Gizmos,
+    tick: Res<SimTick>,
+    config: Res<LightConfig>,
+    cameras: Query<&Transform, With<FollowCamera>>,
+    casters: Query<(&Position, &Rotation, &ShadowCaster)>,
+) {
+    let star = config.star_vector(*tick);
+    // Shared edges cancel out; points are compared to a tenth of a millimetre, as a
+    // clipped vertex comes out of both of its triangles' arithmetic.
+    let key = |point: Vec2| (point * 1e4).round().as_ivec2();
+    let mut edges: bevy::platform::collections::HashMap<(IVec2, IVec2), (Vec2, Vec2, u32)> =
+        default();
+    for (position, rotation, caster) in &casters {
+        let near_a_camera = cameras
+            .iter()
+            .any(|camera| camera.translation.truncate().distance(position.0) < FOOTPRINT_REACH);
+        if !near_a_camera {
+            continue;
+        }
+        let local_star = (rotation.inverse() * star.truncate()).extend(star.z);
+        edges.clear();
+        for triangle in caster.footprint(local_star).parts() {
+            for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+                let (start, end) = (triangle[a], triangle[b]);
+                let (key_start, key_end) = (key(start), key(end));
+                let ordered = if (key_start.x, key_start.y) < (key_end.x, key_end.y) {
+                    (key_start, key_end)
+                } else {
+                    (key_end, key_start)
+                };
+                edges.entry(ordered).or_insert((start, end, 0)).2 += 1;
+            }
+        }
+        let to_world = |point: Vec2| (position.0 + *rotation * point).extend(0.05);
+        for (start, end, _) in edges.values().filter(|(.., count)| *count == 1) {
+            gizmos.line(
+                to_world(*start),
+                to_world(*end),
+                Color::srgb(1.0, 0.55, 0.1),
+            );
+        }
     }
 }
 

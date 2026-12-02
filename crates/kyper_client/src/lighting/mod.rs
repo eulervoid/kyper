@@ -68,7 +68,9 @@ mod star;
 pub use fog_material::{FOG_BOTTOM, FOG_TOP, FogMaterial, FogNoise};
 pub use materials::GlowMaterial;
 pub use rock_texture::RockTexture;
-pub use scene_material::{SceneMaterial, SightFog, rock_scene_material, scene_material};
+pub use scene_material::{
+    SceneMaterial, SightFog, additive_glow, rock_scene_material, scene_material,
+};
 pub use star::StarLooks;
 
 /// Texels along each side of the field.

@@ -70,6 +70,17 @@ pub fn rock_scene_material(
     material
 }
 
+/// A faint glow added to what lies behind it (engine flames, shield shimmer): `color`,
+/// unlit.
+pub fn additive_glow(color: LinearRgba) -> StandardMaterial {
+    StandardMaterial {
+        base_color: color.into(),
+        unlit: true,
+        alpha_mode: AlphaMode::Add,
+        ..default()
+    }
+}
+
 /// Whether a thing is fogged in sight shadow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SightFog {

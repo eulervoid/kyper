@@ -10,6 +10,7 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
+use crate::lighting::{LightFieldTextures, SceneMaterial, SightFog, scene_material};
 use crate::render::CRYSTAL_COLOR;
 
 /// Different gem shapes; each crystal picks one. Two of each corner count.
@@ -52,20 +53,24 @@ struct CrystalAssets {
     /// their collider.
     pickup_gems: Vec<Handle<Mesh>>,
     /// A whole unit or more.
-    grown: Handle<StandardMaterial>,
+    grown: Handle<SceneMaterial>,
     /// Less than a unit: dimmer, still growing.
-    growing: Handle<StandardMaterial>,
+    growing: Handle<SceneMaterial>,
     /// Unit length behind its base, which sits at the origin across y; tapering to a point.
     streak: Handle<Mesh>,
     /// Added like light.
-    streak_glow: Handle<StandardMaterial>,
+    streak_glow: Handle<SceneMaterial>,
 }
 
 fn create_crystal_assets(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<SceneMaterial>>,
+    textures: Res<LightFieldTextures>,
 ) {
+    // Crystals are always visible, like the rocks they grow on (PLAN §7.3).
+    let mut add =
+        |base: StandardMaterial| materials.add(scene_material(&textures, base, SightFog::Unfogged));
     let mut random = xorshift(0x9e37_79b9);
     let corner_counts = GEM_CORNERS.cycle().take(GEM_VARIANTS);
     let shapes: Vec<Mesh> = corner_counts
@@ -77,7 +82,7 @@ fn create_crystal_assets(
         .collect();
     let gems = shapes.into_iter().map(|shape| meshes.add(shape)).collect();
     let mut glowing = |emissive: LinearRgba| {
-        materials.add(StandardMaterial {
+        add(StandardMaterial {
             base_color: CRYSTAL_COLOR,
             emissive,
             ..default()
@@ -93,7 +98,7 @@ fn create_crystal_assets(
             Vec2::new(0.0, -0.5),
             Vec2::new(-1.0, 0.0),
         )),
-        streak_glow: materials.add(StandardMaterial {
+        streak_glow: add(StandardMaterial {
             base_color: LinearRgba::rgb(0.25, 0.9, 0.6).into(),
             unlit: true,
             alpha_mode: AlphaMode::Add,
@@ -182,7 +187,7 @@ fn sync_surface_crystals(
     config: Res<CrystalConfig>,
     deposits: Query<(Entity, &CrystalDeposit, Option<&Children>), Changed<CrystalDeposit>>,
     mut clusters: Query<(&SurfaceCrystal, &mut Transform, &mut Visibility, &Children)>,
-    mut gems: Query<&mut MeshMaterial3d<StandardMaterial>>,
+    mut gems: Query<&mut MeshMaterial3d<SceneMaterial>>,
     mut commands: Commands,
 ) {
     let Some(assets) = assets else { return };
@@ -267,7 +272,7 @@ fn cluster_visibility(amount: f32) -> Visibility {
     }
 }
 
-fn cluster_material(assets: &CrystalAssets, amount: f32) -> Handle<StandardMaterial> {
+fn cluster_material(assets: &CrystalAssets, amount: f32) -> Handle<SceneMaterial> {
     if amount >= 1.0 {
         assets.grown.clone()
     } else {

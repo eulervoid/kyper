@@ -10,9 +10,12 @@
 //! The march stops at whatever opaque thing the ray hits first (from the depth prepass), so
 //! ships and rocks inside a cloud are covered by the fog in front of them only.
 //!
-//! The noise is baked once into a small tiling 3D texture (`FogNoise`) and read twice per
-//! sample, at two scales drifting apart: computing value noise in the shader (three octaves,
-//! 24 hashes a sample) made the fog cost about 2.5 times as much on the GPU.
+//! The noise is baked once into a small tiling 3D texture (`FogNoise`), four noises in its
+//! four channels, and read four times per sample: computing value noise in the shader
+//! (three octaves, 24 hashes a sample) made the fog cost about 2.5 times as much on the GPU.
+//!
+//! Each cloud has a faint colour of its own (`FogLooks`), picked from its kind and where it
+//! lies, so it repeats with the world seed.
 
 use bevy::{
     asset::{RenderAssetUsages, embedded_asset, embedded_path},
@@ -46,10 +49,18 @@ pub const FOG_TOP: f32 = 4.0;
 
 /// Texels along each side of the fog's noise texture.
 const NOISE_TEXELS: usize = 64;
-/// Lattice cells of the noise's two octaves along each side of the texture.
-const NOISE_OCTAVE_CELLS: [usize; 2] = [8, 16];
+/// The noise in each channel of the texture: (lattice cells along each side, weight) per
+/// octave. r = billows (`NOISE_CELLS` in `fog_material.wesl` is its coarse octave's cells),
+/// g = clumps, larger, b and a = a sideways push that warps the billows into folds.
+const NOISE_CHANNELS: [&[(usize, f32)]; 4] = [
+    &[(8, 0.65), (16, 0.35)],
+    &[(4, 0.7), (8, 0.3)],
+    &[(8, 1.0)],
+    &[(8, 1.0)],
+];
 
-/// The fog's noise: smooth value noise in a 3D texture that tiles, two octaves baked in.
+/// The fog's noise: smooth value noise in a 3D texture that tiles, four noises in its
+/// channels (`NOISE_CHANNELS`).
 #[derive(Resource)]
 pub struct FogNoise(Handle<Image>);
 
@@ -68,9 +79,17 @@ fn bake_fog_noise() -> Image {
         state ^= state << 5;
         state as f32 / u32::MAX as f32
     };
-    let octaves: Vec<Vec<f32>> = NOISE_OCTAVE_CELLS
+    let channels: Vec<Vec<(usize, f32, Vec<f32>)>> = NOISE_CHANNELS
         .iter()
-        .map(|cells| (0..cells * cells * cells).map(|_| random()).collect())
+        .map(|octaves| {
+            octaves
+                .iter()
+                .map(|&(cells, weight)| {
+                    let lattice = (0..cells * cells * cells).map(|_| random()).collect();
+                    (cells, weight, lattice)
+                })
+                .collect()
+        })
         .collect();
     let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
     let octave = |lattice: &[f32], cells: usize, texel: [usize; 3]| {
@@ -96,14 +115,17 @@ fn bake_fog_noise() -> Image {
         };
         lerp(plane(0), plane(1), t[2])
     };
-    let mut data = Vec::with_capacity(NOISE_TEXELS.pow(3));
+    let mut data = Vec::with_capacity(NOISE_TEXELS.pow(3) * channels.len());
     for z in 0..NOISE_TEXELS {
         for y in 0..NOISE_TEXELS {
             for x in 0..NOISE_TEXELS {
-                let texel = [x, y, z];
-                let value = 0.65 * octave(&octaves[0], NOISE_OCTAVE_CELLS[0], texel)
-                    + 0.35 * octave(&octaves[1], NOISE_OCTAVE_CELLS[1], texel);
-                data.push((value.clamp(0.0, 1.0) * 255.0).round() as u8);
+                for octaves in &channels {
+                    let value: f32 = octaves
+                        .iter()
+                        .map(|(cells, weight, lattice)| weight * octave(lattice, *cells, [x, y, z]))
+                        .sum();
+                    data.push((value.clamp(0.0, 1.0) * 255.0).round() as u8);
+                }
             }
         }
     }
@@ -115,7 +137,7 @@ fn bake_fog_noise() -> Image {
         },
         TextureDimension::D3,
         data,
-        TextureFormat::R8Unorm,
+        TextureFormat::Rgba8Unorm,
         RenderAssetUsages::RENDER_WORLD,
     );
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
@@ -156,6 +178,10 @@ struct FogParams {
     blob_count: u32,
     wispiness: f32,
     noise_scale: f32,
+    /// The cloud's own colour, between these two from place to place (see `FogLooks`).
+    tints: [Vec3; 2],
+    /// Unit vector towards the star.
+    star_direction: Vec3,
     /// `AMBIENT_COLOR` and `STAR_COLOR`, which WESL can't import from Rust.
     ambient_color: Vec3,
     star_color: Vec3,
@@ -165,26 +191,64 @@ struct FogParams {
     light_layers: LightLayers,
 }
 
-/// How a kind of cloud looks at its edge.
+/// How a cloud looks: its edge, from its kind, and its colour.
 struct FogLooks {
     /// How far into the cloud the noise eats (0..1): near 0, only the outermost rim breaks
     /// up; near 1, the thin parts are all wisps.
     wispiness: f32,
-    /// Size (m) of the noise's largest features.
+    /// Size (m) of the noise's billows.
     noise_scale: f32,
+    /// The cloud's colour: what it scatters, relative to a neutral grey (about 1 in
+    /// luminance). It drifts between the two from clump to clump.
+    tints: [Vec3; 2],
+}
+
+/// Faint colours a cloud can have. Kept close to grey, so the HUD, ships and the light
+/// sources' colours stay what stands out.
+mod tint {
+    use bevy::math::Vec3;
+
+    pub const GREY: Vec3 = Vec3::new(1.0, 1.0, 1.0);
+    pub const COLD_BLUE: Vec3 = Vec3::new(0.9, 0.99, 1.14);
+    pub const DUST_BROWN: Vec3 = Vec3::new(1.1, 0.99, 0.86);
+    pub const MOSS_GREEN: Vec3 = Vec3::new(0.93, 1.05, 0.93);
+    pub const VIOLET: Vec3 = Vec3::new(1.06, 0.94, 1.14);
 }
 
 impl FogLooks {
-    fn of(kind: FogKind) -> Self {
-        let (wispiness, noise_scale) = match kind {
-            FogKind::Heap => (0.75, 7.0),
-            FogKind::Bank => (0.65, 9.0),
-            FogKind::Patch => (0.5, 5.0),
-            FogKind::Veil => (0.95, 10.0),
+    fn of(cloud: &FogCloud) -> Self {
+        use tint::*;
+        let (wispiness, noise_scale, palette): (_, _, &[[Vec3; 2]]) = match cloud.kind() {
+            FogKind::Heap => (
+                0.75,
+                7.0,
+                &[[GREY, DUST_BROWN], [COLD_BLUE, GREY], [GREY, VIOLET]],
+            ),
+            FogKind::Bank => (
+                0.65,
+                9.0,
+                &[[DUST_BROWN, GREY], [GREY, MOSS_GREEN], [COLD_BLUE, GREY]],
+            ),
+            FogKind::Patch => (
+                0.5,
+                5.0,
+                &[[MOSS_GREEN, GREY], [VIOLET, COLD_BLUE], [DUST_BROWN, GREY]],
+            ),
+            FogKind::Veil => (
+                0.95,
+                10.0,
+                &[[COLD_BLUE, GREY], [COLD_BLUE, VIOLET], [VIOLET, GREY]],
+            ),
         };
+        // The cloud has no seed of its own, but its first blob lies where the seed put it.
+        let anchor = cloud.blobs().first().map_or(Vec2::ZERO, |blob| blob.center);
+        let pick = (anchor.x.to_bits() ^ anchor.y.to_bits().rotate_left(16))
+            .wrapping_mul(0x9e37_79b9)
+            >> 16;
         Self {
             wispiness,
             noise_scale,
+            tints: palette[pick as usize % palette.len()],
         }
     }
 }
@@ -195,13 +259,15 @@ impl FogMaterial {
         for (packed, blob) in blobs.iter_mut().zip(cloud.blobs()) {
             *packed = blob.center.extend(blob.radius).extend(blob.density);
         }
-        let looks = FogLooks::of(cloud.kind());
+        let looks = FogLooks::of(cloud);
         Self {
             params: FogParams {
                 blobs,
                 blob_count: cloud.blobs().len() as u32,
                 wispiness: looks.wispiness,
                 noise_scale: looks.noise_scale,
+                tints: looks.tints,
+                star_direction: Vec3::Z,
                 ambient_color: AMBIENT_COLOR,
                 star_color: STAR_COLOR,
                 field_size: FIELD_SIZE,
@@ -229,16 +295,18 @@ impl Material for FogMaterial {
     }
 }
 
-/// Keep the light layers on the fields traced this frame.
+/// Keep the light layers on the fields traced this frame, and the star where it is.
 fn update_fog_materials(frame: Res<LightFieldFrame>, mut materials: ResMut<Assets<FogMaterial>>) {
     let light_layers = LightLayers::of(&frame);
-    if materials
-        .iter()
-        .all(|(_, material)| material.params.light_layers == light_layers)
-    {
+    let star_direction = frame.star_direction();
+    if materials.iter().all(|(_, material)| {
+        material.params.light_layers == light_layers
+            && material.params.star_direction == star_direction
+    }) {
         return;
     }
     for (_, material) in materials.iter_mut() {
         material.params.light_layers = light_layers;
+        material.params.star_direction = star_direction;
     }
 }

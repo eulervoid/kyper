@@ -214,6 +214,14 @@ impl LightFieldFrame {
             (field.origin_texel + IVec2::splat(FIELD_TEXELS as i32 / 2)).as_vec2() * TEXEL_SIZE
         })
     }
+
+    /// Unit vector towards the star, in 3D (the same for every field). Straight up without
+    /// a field.
+    pub(super) fn star_direction(&self) -> Vec3 {
+        self.fields.first().map_or(Vec3::Z, |field| {
+            field.star_direction.extend(field.tan_elevation).normalize()
+        })
+    }
 }
 
 #[derive(ShaderType, Clone)]

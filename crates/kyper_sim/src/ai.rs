@@ -37,6 +37,7 @@ use crate::rng::SimRng;
 use crate::salvage::Derelict;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
+use crate::ship_stats::ModuleConfig;
 use crate::transport::{Transport, TransportConfig, TransportState};
 use crate::weapon::{WeaponConfigs, WeaponKind, Weapons};
 use crate::{SimSet, SimTick, TICK_HZ, is_authoritative};
@@ -580,7 +581,7 @@ fn fly_to_goals(
     transport_config: Res<TransportConfig>,
     mine_config: Res<MineConfig>,
     beam_config: Res<BeamConfig>,
-    ship_config: Res<ShipConfig>,
+    modules: Res<ModuleConfig>,
     spatial: SpatialQuery,
     mut pilots: Query<
         (
@@ -668,8 +669,7 @@ fn fly_to_goals(
                     let outward = (here - body_position.0).normalize_or(Vec2::X);
                     let station = body_position.0
                         + outward
-                            * (derelict.kind.bounding_radius(&ship_config)
-                                + config.salvage_standoff);
+                            * (derelict.kind.bounding_radius(&modules) + config.salvage_standoff);
                     let relative_velocity = velocity.0 - body_velocity.0;
                     thrust = seek(
                         here,

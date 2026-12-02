@@ -127,14 +127,21 @@ fn flame_mesh() -> Mesh {
     .with_inserted_indices(Indices::U32(indices))
 }
 
+/// A flame per nozzle, made again when the layout changes (a ship's modules arrive).
 fn add_flames(
-    bodies: Query<(Entity, &Thrusters), Added<Thrusters>>,
+    bodies: Query<(Entity, &Thrusters, Option<&Children>), Changed<Thrusters>>,
+    flames: Query<(), With<Flame>>,
     mesh: Res<FlameMesh>,
     textures: Res<LightFieldTextures>,
     mut materials: ResMut<Assets<GlowMaterial>>,
     mut commands: Commands,
 ) {
-    for (body, thrusters) in &bodies {
+    for (body, thrusters, children) in &bodies {
+        for &child in children.into_iter().flatten() {
+            if flames.contains(child) {
+                commands.entity(child).despawn();
+            }
+        }
         let glow = |color: Color| GlowMaterial::new(&textures, color, Color::BLACK, Color::BLACK);
         let flame_color = thrusters.color.mix(&Color::WHITE, 0.1).to_linear() * 2.5;
         let flame_material = materials.add(glow(flame_color.into()));
@@ -184,7 +191,10 @@ fn fire_thrusters(
         let Ok((thrusters, propulsion, rotation, inactive)) = bodies.get(child_of.parent()) else {
             continue;
         };
-        let thruster = &thrusters.layout[flame.index];
+        // A flame of an old layout, despawned with the next commands.
+        let Some(thruster) = thrusters.layout.get(flame.index) else {
+            continue;
+        };
         let target = if inactive {
             0.0
         } else {

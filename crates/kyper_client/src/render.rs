@@ -41,74 +41,10 @@ use crate::{
     gun::Barrel,
     lighting::{GlowMaterial, LightFieldTextures, LightPool, LitMaterial, StarShadow},
     models::{Model, ModelLamp, Models, SENTRY_HEAD_SEAT, SHIP_TURRET_SEAT},
-    thruster::{Thruster, Thrusters},
+    ship_model::{ShipModelAssets, ShipModelPart, insert_ship_model, thruster_layout},
+    thruster::Thrusters,
 };
 
-/// Nozzles of the (medium) ship model (`tools/cad/kyper_cad/player.py`): twin main engines at the
-/// tail, RCS quads on the nose corners (a retro and a side thruster each), and on each
-/// outrigger pod a side thruster and a fore and aft one.
-const SHIP_THRUSTERS: [Thruster; 12] = [
-    Thruster {
-        position: Vec2::new(-0.17, -1.17),
-        exhaust: Vec2::NEG_Y,
-        size: 0.85,
-    },
-    Thruster {
-        position: Vec2::new(0.17, -1.17),
-        exhaust: Vec2::NEG_Y,
-        size: 0.85,
-    },
-    Thruster {
-        position: Vec2::new(-0.33, 1.34),
-        exhaust: Vec2::Y,
-        size: 0.3,
-    },
-    Thruster {
-        position: Vec2::new(0.33, 1.34),
-        exhaust: Vec2::Y,
-        size: 0.3,
-    },
-    Thruster {
-        position: Vec2::new(-0.42, 1.25),
-        exhaust: Vec2::NEG_X,
-        size: 0.3,
-    },
-    Thruster {
-        position: Vec2::new(0.42, 1.25),
-        exhaust: Vec2::X,
-        size: 0.3,
-    },
-    Thruster {
-        position: Vec2::new(-1.21, -0.43),
-        exhaust: Vec2::NEG_X,
-        size: 0.4,
-    },
-    Thruster {
-        position: Vec2::new(1.21, -0.43),
-        exhaust: Vec2::X,
-        size: 0.4,
-    },
-    Thruster {
-        position: Vec2::new(-1.05, -0.26),
-        exhaust: Vec2::Y,
-        size: 0.3,
-    },
-    Thruster {
-        position: Vec2::new(1.05, -0.26),
-        exhaust: Vec2::Y,
-        size: 0.3,
-    },
-    Thruster {
-        position: Vec2::new(-1.05, -0.6),
-        exhaust: Vec2::NEG_Y,
-        size: 0.3,
-    },
-    Thruster {
-        position: Vec2::new(1.05, -0.6),
-        exhaust: Vec2::NEG_Y,
-        size: 0.3,
-    },
-];
 use crate::asteroid_mesh::{self, CarvedRock};
 
 pub fn plugin(app: &mut App) {
@@ -154,7 +90,13 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 draw_reference,
-                (add_ship_visuals, swap_turret_models, orient_turrets).chain(),
+                (
+                    add_ship_visuals,
+                    rebuild_ship_models,
+                    swap_turret_models,
+                    orient_turrets,
+                )
+                    .chain(),
                 toggle_reveal_all,
                 apply_sight,
                 draw_beams::<0>,
@@ -1807,40 +1749,41 @@ fn draw_value_flow<Config: GizmoConfigGroup>(
 pub struct TurretModel(pub WeaponKind);
 
 /// A system rather than an `Add<Ship>` observer: the colour depends on `LocalShip`,
-/// which is inserted after the ship is spawned.
+/// which is inserted after the ship is spawned, and the model on `ShipStats`, which the
+/// fitting brings.
+#[allow(clippy::too_many_arguments)]
 fn add_ship_visuals(
     ships: Query<
-        (Entity, &ShipClass, Has<LocalShip>, Option<&Weapons>),
-        (With<Ship>, Without<Mesh3d>),
+        (Entity, &ShipStats, Has<LocalShip>, Option<&Weapons>),
+        (With<Ship>, Without<Thrusters>),
     >,
-    ship_config: Res<ShipConfig>,
+    modules: Res<ModuleConfig>,
     materials: Res<SolidMaterials>,
     mut lit_materials: ResMut<Assets<LitMaterial>>,
     models: Res<Models>,
+    ship_models: Res<ShipModelAssets>,
+    mut meshes: ResMut<Assets<Mesh>>,
     mut commands: Commands,
 ) {
-    for (ship, &class, is_local, weapons) in &ships {
+    for (ship, stats, is_local, weapons) in &ships {
         let materials = if is_local {
             &materials.local_ship
         } else {
             &materials.other_ship
         };
         let mut hull = commands.entity(ship);
-        // The nozzles sit on the model, which is scaled to the class's hull.
-        let scale = ship_config.class(class).hull_scale;
-        let layout = SHIP_THRUSTERS
-            .iter()
-            .map(|thruster| Thruster {
-                position: thruster.position * scale,
-                size: thruster.size * scale.x,
-                ..*thruster
-            })
-            .collect();
         hull.insert(Thrusters {
-            layout,
+            layout: thruster_layout(stats, &modules),
             color: materials.color,
         });
-        models.insert_visuals(Model::Ship(class), &mut hull, Some(&materials.hull_paint));
+        insert_ship_model(
+            &mut hull,
+            stats,
+            &modules,
+            &ship_models,
+            Some(&materials.hull_paint),
+            &mut meshes,
+        );
         // The barrel glows with the gun's heat, so each ship paints it with its own copy.
         let Some(turret_paint) = lit_materials.get(&materials.turret_paint).cloned() else {
             continue;
@@ -1853,6 +1796,49 @@ fn add_ship_visuals(
         // `swap_turret_models` follows the weapon from here on.
         let weapon = weapons.map_or(WeaponKind::Cannon, |weapons| weapons.active().kind());
         spawn_turret(&mut commands, ship, weapon, barrel, &models);
+    }
+}
+
+/// A ship's model and nozzles follow its modules: a client first builds the ship from the
+/// fitting it requires by default, then again once the replicated one arrives.
+fn rebuild_ship_models(
+    mut ships: Query<
+        (
+            Entity,
+            &ShipStats,
+            Has<LocalShip>,
+            &Children,
+            &mut Thrusters,
+        ),
+        (With<Ship>, Changed<ShipStats>),
+    >,
+    parts: Query<(), With<ShipModelPart>>,
+    modules: Res<ModuleConfig>,
+    materials: Res<SolidMaterials>,
+    ship_models: Res<ShipModelAssets>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut commands: Commands,
+) {
+    for (ship, stats, is_local, children, mut thrusters) in &mut ships {
+        let materials = if is_local {
+            &materials.local_ship
+        } else {
+            &materials.other_ship
+        };
+        for &child in children {
+            if parts.contains(child) {
+                commands.entity(child).despawn();
+            }
+        }
+        thrusters.layout = thruster_layout(stats, &modules);
+        insert_ship_model(
+            &mut commands.entity(ship),
+            stats,
+            &modules,
+            &ship_models,
+            Some(&materials.hull_paint),
+            &mut meshes,
+        );
     }
 }
 

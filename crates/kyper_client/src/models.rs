@@ -31,8 +31,6 @@ pub fn plugin(app: &mut App) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Model {
-    /// The player ship, scaled to its class's hull (`ShipClassConfig::hull_scale`).
-    Ship(ShipClass),
     /// The ship's turrets, one per weapon. Each turns on the ship's centre, mounted
     /// `SHIP_TURRET_SEAT` above the plane.
     CannonTurret,
@@ -53,10 +51,7 @@ pub const SHIP_TURRET_SEAT: f32 = 0.24;
 pub const SENTRY_HEAD_SEAT: f32 = 0.17;
 
 impl Model {
-    const ALL: [Model; 12] = [
-        Model::Ship(ShipClass::Light),
-        Model::Ship(ShipClass::Medium),
-        Model::Ship(ShipClass::Heavy),
+    const ALL: [Model; 9] = [
         Model::CannonTurret,
         Model::ChargeCannonTurret,
         Model::GrenadeLauncherTurret,
@@ -70,7 +65,6 @@ impl Model {
 
     fn file_name(self) -> &'static str {
         match self {
-            Model::Ship(_) => "ship.glb",
             Model::CannonTurret => "cannon_turret.glb",
             Model::ChargeCannonTurret => "charge_cannon_turret.glb",
             Model::GrenadeLauncherTurret => "grenade_launcher_turret.glb",
@@ -83,29 +77,12 @@ impl Model {
         }
     }
 
-    /// How the model is scaled from its file: a ship to its class's hull.
-    fn scale(self, ships: &ShipConfig) -> Vec3 {
-        match self {
-            Model::Ship(class) => ships.class(class).hull_scale.extend(1.0),
-            Model::CannonTurret
-            | Model::ChargeCannonTurret
-            | Model::GrenadeLauncherTurret
-            | Model::SentryBase
-            | Model::SentryHead
-            | Model::Wreck
-            | Model::Satellite
-            | Model::Transport
-            | Model::Canister => Vec3::ONE,
-        }
-    }
-
     /// Derelicts shade like rocks (they cast shadows in the light field), everything else
     /// like a ship.
     fn star_shadow(self) -> StarShadow {
         match self {
             Model::Wreck | Model::Satellite => StarShadow::SurfaceHeight,
-            Model::Ship(_)
-            | Model::CannonTurret
+            Model::CannonTurret
             | Model::ChargeCannonTurret
             | Model::GrenadeLauncherTurret
             | Model::SentryBase
@@ -131,17 +108,11 @@ impl Model {
                 CanisterSignal::Loose.blink()
             }
             (
-                Model::Ship(_)
-                | Model::CannonTurret
-                | Model::ChargeCannonTurret
-                | Model::GrenadeLauncherTurret,
+                Model::CannonTurret | Model::ChargeCannonTurret | Model::GrenadeLauncherTurret,
                 Lamp::NavRed,
             ) => flash(1.0, 0.12, 0.0, 5.0),
             (
-                Model::Ship(_)
-                | Model::CannonTurret
-                | Model::ChargeCannonTurret
-                | Model::GrenadeLauncherTurret,
+                Model::CannonTurret | Model::ChargeCannonTurret | Model::GrenadeLauncherTurret,
                 Lamp::NavGreen,
             ) => flash(1.0, 0.12, 0.5, 5.0),
             (Model::SentryBase | Model::SentryHead, Lamp::NavRed | Lamp::NavGreen) => {
@@ -219,12 +190,14 @@ impl From<WeaponKind> for Model {
     }
 }
 
-impl From<DerelictKind> for Model {
-    fn from(kind: DerelictKind) -> Self {
+impl Model {
+    /// The model of a derelict; a derelict ship has none, it is built from its modules
+    /// (`ship_model`).
+    pub fn of_derelict(kind: &DerelictKind) -> Option<Model> {
         match kind {
-            DerelictKind::Wreck => Model::Wreck,
-            DerelictKind::Satellite => Model::Satellite,
-            DerelictKind::Ship(class) => Model::Ship(class),
+            DerelictKind::Wreck => Some(Model::Wreck),
+            DerelictKind::Satellite => Some(Model::Satellite),
+            DerelictKind::Ship(_) => None,
         }
     }
 }
@@ -332,12 +305,23 @@ const CARGO_FILL_BRIGHTNESS: f32 = 2.5;
 /// canister's window): shown as long as the share of the whole that its pod holds (a
 /// transport's: of its container), growing along the strip.
 #[derive(Component)]
-struct CargoFill {
+pub(crate) struct CargoFill {
     /// The pods fill in order: this one once the ones before it are full.
     index: usize,
     /// Out of this many pods.
     pods: usize,
     shape: FillShape,
+}
+
+impl CargoFill {
+    /// The `index`th of `pods` strips, spanning `min` to `max` in its parent's frame.
+    pub(crate) fn new(index: usize, pods: usize, min: Vec3, max: Vec3) -> Self {
+        Self {
+            index,
+            pods,
+            shape: FillShape::of(min, max),
+        }
+    }
 }
 
 /// Where a fill strip starts and which way it grows, in the model's frame.
@@ -510,14 +494,10 @@ impl Models {
 impl FromWorld for Models {
     fn from_world(world: &mut World) -> Self {
         let textures = world.resource::<LightFieldTextures>().clone();
-        let ships = world
-            .get_resource::<ShipConfig>()
-            .cloned()
-            .unwrap_or_default();
         let dir = crate::asset_root().join("models");
         Self(Model::ALL.map(|model| {
             let path = dir.join(model.file_name());
-            let meshes = match ModelMeshes::load(&path, model.scale(&ships)) {
+            let meshes = match ModelMeshes::load(&path, Vec3::ONE) {
                 Ok(meshes) => meshes,
                 Err(error) => {
                     error!(
@@ -884,7 +864,7 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("assets/models")
             .join(model.file_name());
-        ModelMeshes::load(&path, model.scale(&ShipConfig::default())).unwrap()
+        ModelMeshes::load(&path, Vec3::ONE).unwrap()
     }
 
     fn mesh_bounds(mesh: &Mesh) -> (Vec3, Vec3) {
@@ -931,13 +911,14 @@ mod tests {
     /// parts, turret and sentry head, reach past them with their barrels.)
     #[test]
     fn models_match_their_sim_shapes() {
-        let ships = ShipConfig::default();
+        let modules = ModuleConfig::default();
         for kind in [DerelictKind::Wreck, DerelictKind::Satellite] {
-            let outline = kind.outline(&ships);
+            let outline = kind.outline(&modules);
             let outline_min = outline.iter().fold(Vec2::MAX, |a, &b| a.min(b));
             let outline_max = outline.iter().fold(Vec2::MIN, |a, &b| a.max(b));
-            assert_inside(kind.into(), outline_min, outline_max);
-            let (min, _) = bounds(&load(kind.into()));
+            let model = Model::of_derelict(&kind).unwrap();
+            assert_inside(model, outline_min, outline_max);
+            let (min, _) = bounds(&load(model));
             assert!(
                 min.z > -kind.height() * 0.5 - 0.1,
                 "{kind:?} sits on the plane like its occluder: {min}"
@@ -981,13 +962,6 @@ mod tests {
         assert_inside(Model::SentryBase, -half_size, half_size);
         let half_size = CanisterConfig::default().half_size;
         assert_inside(Model::Canister, -half_size, half_size);
-        let ships = ShipConfig::default();
-        for class in ShipClass::ALL {
-            let hull = ships.class(class).hull();
-            let hull_min = hull.iter().fold(Vec2::MAX, |a, &b| a.min(b));
-            let hull_max = hull.iter().fold(Vec2::MIN, |a, &b| a.max(b));
-            assert_inside(Model::Ship(class), hull_min, hull_max);
-        }
         // Every turret turns on the same mount, and its barrel ends just short of where its
         // shots spawn.
         let configs = (
@@ -1021,7 +995,7 @@ mod tests {
                 .map(|lamp| lamp.lamp)
                 .collect::<Vec<_>>()
         };
-        for model in [Model::Transport, Model::Ship(ShipClass::Medium)] {
+        for model in [Model::Transport] {
             let found = lamps(model);
             assert!(
                 found.contains(&Lamp::NavRed) && found.contains(&Lamp::NavGreen),
@@ -1050,16 +1024,13 @@ mod tests {
         for model in Model::ALL {
             let painted = matches!(
                 model,
-                Model::Ship(_)
-                    | Model::CannonTurret
-                    | Model::ChargeCannonTurret
-                    | Model::GrenadeLauncherTurret
+                Model::CannonTurret | Model::ChargeCannonTurret | Model::GrenadeLauncherTurret
             );
             assert_eq!(load(model).team_paint.is_some(), painted, "{model:?}");
         }
-        // Six pods (containers on the transport), filling front to back a pair at a time,
-        // each strip across the hull, starting inboard.
-        for model in [Model::Ship(ShipClass::Medium), Model::Transport] {
+        // Six containers, filling front to back a pair at a time, each strip across the
+        // hull, starting inboard.
+        for model in [Model::Transport] {
             let fills = load(model).cargo_fills;
             assert_eq!(fills.len(), 6, "{model:?}");
             for pair in fills.chunks(2) {
@@ -1077,7 +1048,6 @@ mod tests {
                 );
             }
         }
-        assert!(load(Model::Ship(ShipClass::Medium)).breaches.is_empty());
         // The canister: signal lamps and one window, filling from its foot.
         assert_eq!(lamps(Model::Canister), vec![Lamp::Signal]);
         let fills = load(Model::Canister).cargo_fills;

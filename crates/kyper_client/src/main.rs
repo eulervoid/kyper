@@ -28,6 +28,7 @@ mod results;
 mod roster;
 mod salvage;
 mod shield;
+mod ship_model;
 mod shot;
 mod smoke;
 mod thruster;
@@ -71,7 +72,7 @@ fn main() {
         .init_state::<GameState>()
         .init_resource::<LocalShips>()
         .init_resource::<LocalPilots>()
-        .insert_resource(LocalShipClass::from_env().unwrap_or_default())
+        .insert_resource(LocalFitting::from_env().unwrap_or_default())
         .add_plugins((
             gamepad_mappings::plugin,
             input::plugin,
@@ -92,6 +93,7 @@ fn main() {
             match_menu::plugin,
             results::plugin,
             models::plugin,
+            ship_model::plugin,
             salvage::plugin,
             audio::plugin,
             hit::plugin,
@@ -143,23 +145,23 @@ pub struct LocalShips(pub Vec<Entity>);
 #[derive(Resource, Default)]
 pub struct LocalPilots(pub Vec<String>);
 
-/// The class of the local players' ships (`docs/PLAN.md` §11.6). Set in the lobby, or with
-/// `KYPER_SHIP=light|medium|heavy`.
+/// The stock fitting the local players fly (`docs/PLAN.md` §11.7). Set in the lobby's SHIP
+/// setting, or with `KYPER_SHIP=light|medium|heavy`.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct LocalShipClass(pub ShipClass);
+pub struct LocalFitting(pub StockFitting);
 
-impl LocalShipClass {
+impl LocalFitting {
     fn from_env() -> Option<Self> {
-        let class = match std::env::var("KYPER_SHIP").ok()?.as_str() {
-            "light" => ShipClass::Light,
-            "medium" => ShipClass::Medium,
-            "heavy" => ShipClass::Heavy,
+        let stock = match std::env::var("KYPER_SHIP").ok()?.as_str() {
+            "light" => StockFitting::Light,
+            "medium" => StockFitting::Medium,
+            "heavy" => StockFitting::Heavy,
             other => {
-                warn!("KYPER_SHIP: no class named {other:?} (light, medium, heavy)");
+                warn!("KYPER_SHIP: no stock fitting named {other:?} (light, medium, heavy)");
                 return None;
             }
         };
-        Some(Self(class))
+        Some(Self(stock))
     }
 }
 
@@ -170,7 +172,7 @@ pub(crate) fn start_match(
     mut commands: Commands,
     config: Res<ShipConfig>,
     roster: Res<Roster>,
-    local_class: Res<LocalShipClass>,
+    local_fitting: Res<LocalFitting>,
     session: Res<net::Session>,
     mut local_ships: ResMut<LocalShips>,
     mut local_pilots: ResMut<LocalPilots>,
@@ -200,9 +202,11 @@ pub(crate) fn start_match(
         match *slot {
             RosterSlot::Local { device } => {
                 let ship = spawn_ship(&mut commands, &config, spawn);
-                commands
-                    .entity(ship)
-                    .insert((LocalShip, local_class.0, Name::new(name.clone())));
+                commands.entity(ship).insert((
+                    LocalShip,
+                    local_fitting.0.fitting(),
+                    Name::new(name.clone()),
+                ));
                 add_local_player(
                     &mut commands,
                     local_ships.0.len(),

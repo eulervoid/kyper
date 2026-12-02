@@ -14,12 +14,13 @@ use crate::camera::PlayerView;
 use crate::hud::HudLayout;
 use crate::input::ControlledShip;
 use crate::lighting::{LightFieldTextures, LitMaterial, StarShadow};
-use crate::models::Models;
+use crate::models::{Model, Models};
 use crate::render::{
     BEAM_Z, CHARGE_CANNON_COLOR, CRYSTAL_COLOR, GRENADE_LAUNCHER_COLOR, LocalSight,
     REPAIR_KIT_COLOR, SHIELD_CHARGE_COLOR,
 };
 use crate::roster::InputDevice;
+use crate::ship_model::{ShipModelAssets, insert_ship_model};
 use crate::ui::{self, UiFont};
 use crate::{GameState, LocalShip};
 
@@ -110,13 +111,32 @@ fn add_derelict_visuals(
     derelicts: Query<&Derelict>,
     assets: Res<SalvageAssets>,
     models: Res<Models>,
+    ship_models: Res<ShipModelAssets>,
+    modules: Res<ModuleConfig>,
+    mut meshes: ResMut<Assets<Mesh>>,
     mut commands: Commands,
 ) {
     let Ok(derelict) = derelicts.get(add.entity) else {
         return;
     };
-    let kind = derelict.kind;
-    models.insert_visuals(kind.into(), &mut commands.entity(add.entity), None);
+    let kind = &derelict.kind;
+    let mut entity = commands.entity(add.entity);
+    match (Model::of_derelict(kind), kind) {
+        (Some(model), _) => models.insert_visuals(model, &mut entity, None),
+        // Without livery: nobody flies it any more.
+        (None, DerelictKind::Ship(fitting)) => {
+            let stats = ShipStats::new(fitting, &modules);
+            insert_ship_model(
+                &mut entity,
+                &stats,
+                &modules,
+                &ship_models,
+                None,
+                &mut meshes,
+            );
+        }
+        (None, DerelictKind::Wreck | DerelictKind::Satellite) => {}
+    }
     for (index, spot) in derelict.spots.iter().enumerate() {
         commands.entity(add.entity).with_child((
             SpotMarker(index),
@@ -192,7 +212,7 @@ fn draw_progress_ring(
         else {
             continue;
         };
-        let total = config.salvage_ticks(derelict.kind).max(1) as f32;
+        let total = config.salvage_ticks(&derelict.kind).max(1) as f32;
         let progress = (1.0 - done_tick.saturating_sub(tick.0) as f32 / total).clamp(0.0, 1.0);
         gizmos
             .circle(Isometry3d::from_translation(center), RING_RADIUS, ui::RULE)

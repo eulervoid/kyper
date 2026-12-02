@@ -28,7 +28,7 @@ use lightyear::prelude::{LocalId, MessageReceiver, MessageSender};
 use crate::lobby::{own_seat, server_match_status};
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
 use crate::ui::{self, DIM, DefaultFocus, GAP, PAPER, Step, TAN, TEXT, TITLE, UiFont};
-use crate::{GameState, net};
+use crate::{GameState, LocalFitting, net};
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<LocalProfiles>()
@@ -40,7 +40,14 @@ pub fn plugin(app: &mut App) {
             OnExit(GameState::BaseStation),
             save_profiles.run_if(not(net::joined)),
         )
-        .add_systems(Update, receive_own_profile)
+        .add_systems(
+            Update,
+            (
+                receive_own_profile,
+                request_local_fitting.run_if(net::joined),
+            )
+                .chain(),
+        )
         .add_systems(
             Update,
             (show_profiles, show_ready_button, show_server_status)
@@ -109,6 +116,33 @@ impl LocalProfile {
 /// server last sent it.
 #[derive(Component, Debug, Clone)]
 pub(crate) struct ServerProfile(pub(crate) Profile);
+
+/// A joined player flies the lobby's SHIP too: while the loadout their profile on the
+/// server keeps has another fitting, ask for it (when either changes). The server takes it
+/// with the loadout once the match starts.
+fn request_local_fitting(
+    session: Res<net::Session>,
+    local_fitting: Res<LocalFitting>,
+    server_profiles: Query<Ref<ServerProfile>>,
+    mut senders: Query<&mut MessageSender<ProfileRequest>>,
+) {
+    let net::Session::Join { client } = *session else {
+        return;
+    };
+    let Ok(profile) = server_profiles.get(client) else {
+        return;
+    };
+    let fitting = local_fitting.0.fitting();
+    if !(profile.is_changed() || local_fitting.is_changed()) || profile.0.loadout.fitting == fitting
+    {
+        return;
+    }
+    let loadout = Loadout {
+        fitting,
+        ..profile.0.loadout.clone()
+    };
+    request(&mut senders, client, ProfileRequest::SetLoadout(loadout));
+}
 
 fn receive_own_profile(
     mut clients: Query<(Entity, &mut MessageReceiver<OwnProfile>), With<Client>>,
@@ -621,6 +655,7 @@ fn launch(
     session: Res<net::Session>,
     roster: Res<Roster>,
     item_config: Res<ItemConfig>,
+    local_fitting: Res<LocalFitting>,
     mut profiles: ResMut<LocalProfiles>,
     mut settings: ResMut<MatchSettings>,
     mut next_state: ResMut<NextState<GameState>>,
@@ -638,7 +673,9 @@ fn launch(
     let mut taken = Vec::new();
     for ((index, local), ship) in profiles.0.iter_mut().enumerate().zip(local_ships) {
         let stash = &mut local.profile.stash;
-        let loadout = stash.fit(&local.profile.loadout, &item_config);
+        let mut loadout = stash.fit(&local.profile.loadout, &item_config);
+        // The lobby's SHIP setting picks the fitting until the base station fits modules.
+        loadout.fitting = local_fitting.0.fitting();
         stash
             .take(&loadout.gear())
             .expect("a fitted loadout is in the stash");

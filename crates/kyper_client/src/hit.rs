@@ -107,9 +107,8 @@ impl HitAssets {
 fn show_projectile_hits(
     hits: Query<(Entity, &ProjectileHit, &Position), Added<ProjectileHit>>,
     targets: Query<(&Position, Has<Observable>, Option<&AsteroidShape>)>,
-    shielded: Query<(&Transform, &Shield, Option<&ShipClass>)>,
+    shielded: Query<(&Transform, &Shield, Option<&ShipStats>)>,
     transport_config: Res<TransportConfig>,
-    ship_config: Res<ShipConfig>,
     ships: Query<&Position>,
     sight: LocalSight,
     spatial: SpatialQuery,
@@ -122,8 +121,8 @@ fn show_projectile_hits(
         let outward = -*hit.direction;
         let shield = shielded.get(hit.target).ok();
         let at = match (hit.surface, target, shield) {
-            (HitSurface::Shield, Some((center, ..)), Some((transform, _, class))) => {
-                let outline = ShieldOutline::of(class, &transport_config, &ship_config);
+            (HitSurface::Shield, Some((center, ..)), Some((transform, _, ship))) => {
+                let outline = ShieldOutline::of(ship, &transport_config);
                 onto_shield(
                     position.0,
                     hit.direction,

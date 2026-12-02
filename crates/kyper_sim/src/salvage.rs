@@ -25,6 +25,8 @@ use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::TractorBeam;
 use crate::crystal::{Cargo, CrystalConfig, Spill, spawn_crystal_pickups};
+use crate::fitting::Fitting;
+use crate::geometry::polygon_area;
 use crate::item::{Inventory, ItemConfig, ItemKind};
 use crate::light::{Exposure, LightConfig, Occluder};
 use crate::match_loop::MatchState;
@@ -32,7 +34,8 @@ use crate::mine::{Mine, hazard_spots};
 use crate::pickup::{Pickup, PickupConfig, Thing, spawn_thing_pickup};
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
-use crate::ship::{Ship, ShipClass, ShipConfig, ShipInactive};
+use crate::ship::{Ship, ShipInactive};
+use crate::ship_stats::{Module, ModuleConfig, ShipStats};
 use crate::weapon::{WeaponKind, Weapons};
 use crate::{SimSet, SimTick, is_authoritative};
 
@@ -92,7 +95,7 @@ impl Default for SalvageConfig {
 }
 
 impl SalvageConfig {
-    pub fn salvage_ticks(&self, kind: DerelictKind) -> u32 {
+    pub fn salvage_ticks(&self, kind: &DerelictKind) -> u32 {
         match kind {
             DerelictKind::Wreck => self.wreck_ticks,
             DerelictKind::Satellite => self.satellite_ticks,
@@ -157,12 +160,12 @@ impl Loot {
     }
 }
 
-#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Reflect, Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DerelictKind {
     Wreck,
     Satellite,
-    /// The ship of a player who left mid-match ([`AbandonShip`]).
-    Ship(ShipClass),
+    /// The ship of a player who left mid-match ([`AbandonShip`]), as it was fitted.
+    Ship(Fitting),
 }
 
 /// Hull of a wreck: an old freighter, nose towards `+Y`. Counter-clockwise.
@@ -191,41 +194,42 @@ const SATELLITE_OUTLINE: [Vec2; 6] = [
     Vec2::new(0.85, 0.5),
 ];
 const SATELLITE_HATCHES: [Vec2; 1] = [Vec2::new(0.0, 0.7)];
-/// Hatches of a derelict ship on [`SHIP_HULL`](crate::ship::SHIP_HULL) (scaled with it), taken in order: as many as
-/// there are things in it. Enough for a full hold, two of each item and a found weapon.
-const SHIP_HATCHES: [Vec2; 6] = [
-    Vec2::new(0.0, 0.2),
-    Vec2::new(-0.75, -0.35),
-    Vec2::new(0.75, -0.35),
-    Vec2::new(0.0, 0.95),
-    Vec2::new(-0.3, -0.8),
-    Vec2::new(0.3, -0.8),
-];
-
 impl DerelictKind {
     /// Convex outline in local space, counter-clockwise.
-    pub fn outline(self, ships: &ShipConfig) -> Vec<Vec2> {
+    pub fn outline(&self, modules: &ModuleConfig) -> Vec<Vec2> {
         match self {
             DerelictKind::Wreck => WRECK_OUTLINE.to_vec(),
             DerelictKind::Satellite => SATELLITE_OUTLINE.to_vec(),
-            DerelictKind::Ship(class) => ships.class(class).hull().to_vec(),
+            DerelictKind::Ship(fitting) => ShipStats::new(fitting, modules).outline(modules),
         }
     }
 
-    /// Where the hatches can be, in local space.
-    pub fn hatches(self, ships: &ShipConfig) -> Vec<Vec2> {
+    /// Where the hatches can be, in local space. A derelict ship's are taken in order, as
+    /// many as there are things in it: one in the middle of each spine module, then one on
+    /// either side of each.
+    pub fn hatches(&self, modules: &ModuleConfig) -> Vec<Vec2> {
         match self {
             DerelictKind::Wreck => WRECK_HATCHES.to_vec(),
             DerelictKind::Satellite => SATELLITE_HATCHES.to_vec(),
-            DerelictKind::Ship(class) => {
-                let scale = ships.class(class).hull_scale;
-                SHIP_HATCHES.map(|hatch| hatch * scale).to_vec()
+            DerelictKind::Ship(fitting) => {
+                let stats = ShipStats::new(fitting, modules);
+                let spine: Vec<_> = stats
+                    .modules
+                    .iter()
+                    .filter(|placed| !matches!(placed.module, Module::Engine(_)))
+                    .collect();
+                let middles = spine.iter().map(|placed| placed.centre);
+                let sides = spine.iter().flat_map(|placed| {
+                    let across = Vec2::X * placed.size.x * SHIP_HATCH_SPREAD;
+                    [placed.centre - across, placed.centre + across]
+                });
+                middles.chain(sides).collect()
             }
         }
     }
 
     /// Vertical extent (m), for shadows and the mesh.
-    pub fn height(self) -> f32 {
+    pub fn height(&self) -> f32 {
         match self {
             DerelictKind::Wreck => 4.0,
             DerelictKind::Satellite => 1.2,
@@ -234,13 +238,17 @@ impl DerelictKind {
     }
 
     /// Distance from the centre to the farthest point of the outline.
-    pub fn bounding_radius(self, ships: &ShipConfig) -> f32 {
-        self.outline(ships)
+    pub fn bounding_radius(&self, modules: &ModuleConfig) -> f32 {
+        self.outline(modules)
             .iter()
             .map(|vertex| vertex.length())
             .fold(0.0, f32::max)
     }
 }
+
+/// How far a derelict ship's side hatches sit off its spine, as a share of each module's
+/// width.
+const SHIP_HATCH_SPREAD: f32 = 0.3;
 
 /// A shipwreck or satellite with hatches to salvage. Has no `Health`: it can't be destroyed.
 #[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -364,20 +372,29 @@ pub(crate) fn plugin(app: &mut App) {
 /// Physics and light blocking of a derelict, all derived from its kind. Network clients
 /// add this to replicated derelicts.
 pub fn derelict_physics(
-    kind: DerelictKind,
+    kind: &DerelictKind,
     config: &SalvageConfig,
-    ships: &ShipConfig,
+    modules: &ModuleConfig,
 ) -> impl Bundle + use<> {
-    let outline = kind.outline(ships);
-    let density = match kind {
-        DerelictKind::Wreck => config.wreck_density,
-        DerelictKind::Satellite => config.satellite_density,
-        // As heavy as the ship was with an empty hold.
-        DerelictKind::Ship(_) => ships.density,
+    let outline = kind.outline(modules);
+    let hull = || Collider::convex_hull(&outline).unwrap_or_else(|| Collider::circle(1.0));
+    let (collider, density) = match kind {
+        DerelictKind::Wreck => (hull(), config.wreck_density),
+        DerelictKind::Satellite => (hull(), config.satellite_density),
+        // Its modules, as heavy as the ship was with an empty hold.
+        DerelictKind::Ship(fitting) => {
+            let stats = ShipStats::new(fitting, modules);
+            let area: f32 = stats
+                .modules
+                .iter()
+                .map(|placed| polygon_area(&placed.outline(modules)))
+                .sum();
+            (stats.collider(modules), stats.mass / area.max(1e-6))
+        }
     };
     (
         RigidBody::Dynamic,
-        Collider::convex_hull(&outline).unwrap_or_else(|| Collider::circle(1.0)),
+        collider,
         ColliderDensity(density),
         Occluder::new(outline, kind.height()),
     )
@@ -387,7 +404,7 @@ pub fn derelict_physics(
 /// [`DerelictKind::hatches`].
 fn derelict_bundle_with_loot(
     config: &SalvageConfig,
-    ships: &ShipConfig,
+    modules: &ModuleConfig,
     kind: DerelictKind,
     hatches: Vec<Vec2>,
     loot: Vec<Loot>,
@@ -406,11 +423,12 @@ fn derelict_bundle_with_loot(
         DerelictKind::Satellite => "Satellite",
         DerelictKind::Ship(_) => "DerelictShip",
     };
+    let physics = derelict_physics(&kind, config, modules);
     (
         Name::new(name),
         Derelict { kind, spots },
         DerelictLoot(loot),
-        derelict_physics(kind, config, ships),
+        physics,
         Position(position),
         Rotation::radians(rotation),
         Transform::from_translation(position.extend(0.0))
@@ -423,12 +441,12 @@ fn derelict_bundle_with_loot(
 pub fn derelict_bundle(
     rng: &mut SimRng,
     config: &SalvageConfig,
-    ships: &ShipConfig,
+    modules: &ModuleConfig,
     kind: DerelictKind,
     position: Vec2,
     rotation: f32,
 ) -> impl Bundle + use<> {
-    let mut hatches = kind.hatches(ships);
+    let mut hatches = kind.hatches(modules);
     let table = match kind {
         DerelictKind::Wreck => {
             if rng.random_bool(0.5) {
@@ -446,7 +464,7 @@ pub fn derelict_bundle(
             Vec::new()
         }
     };
-    derelict_bundle_with_loot(config, ships, kind, hatches, loot, position, rotation)
+    derelict_bundle_with_loot(config, modules, kind, hatches, loot, position, rotation)
 }
 
 /// A player left mid-match (they quit, dropped or were kicked): their ship becomes a
@@ -461,10 +479,10 @@ pub struct AbandonShip {
 fn abandon_ship(
     trigger: On<AbandonShip>,
     config: Res<SalvageConfig>,
-    ships_config: Res<ShipConfig>,
+    modules: Res<ModuleConfig>,
     mut ships: Query<
         (
-            &ShipClass,
+            &Fitting,
             &Position,
             &Rotation,
             &LinearVelocity,
@@ -479,7 +497,7 @@ fn abandon_ship(
     mut commands: Commands,
 ) {
     let ship = trigger.entity;
-    let Ok((&class, position, rotation, velocity, spin, cargo, inventory, mut weapons, inactive)) =
+    let Ok((fitting, position, rotation, velocity, spin, cargo, inventory, mut weapons, inactive)) =
         ships.get_mut(ship)
     else {
         return;
@@ -494,12 +512,12 @@ fn abandon_ship(
         .flat_map(|kind| std::iter::repeat_n(Loot::Item(kind), inventory.count(kind) as usize));
     let found = weapons.take_found().into_iter().map(Loot::Weapon);
     let loot: Vec<Loot> = crystals.into_iter().chain(items).chain(found).collect();
-    let kind = DerelictKind::Ship(class);
-    let mut hatches = kind.hatches(&ships_config);
+    let kind = DerelictKind::Ship(fitting.clone());
+    let mut hatches = kind.hatches(&modules);
     hatches.truncate(loot.len());
     let derelict = derelict_bundle_with_loot(
         &config,
-        &ships_config,
+        &modules,
         kind,
         hatches,
         loot,
@@ -515,7 +533,7 @@ pub(crate) fn scatter_derelicts(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     config: Res<SalvageConfig>,
-    ships: Res<ShipConfig>,
+    modules: Res<ModuleConfig>,
     arena: Res<ArenaConfig>,
     field: Res<AsteroidFieldConfig>,
     asteroids: Query<(&Position, &AsteroidShape)>,
@@ -526,7 +544,7 @@ pub(crate) fn scatter_derelicts(
         (DerelictKind::Wreck, config.wreck_count),
         (DerelictKind::Satellite, config.satellite_count),
     ] {
-        let radius = kind.bounding_radius(&ships);
+        let radius = kind.bounding_radius(&modules);
         let spots = hazard_spots(
             &mut rng,
             &arena,
@@ -539,7 +557,8 @@ pub(crate) fn scatter_derelicts(
         );
         for spot in spots {
             let rotation = rng.random_range(0.0..TAU);
-            let derelict = derelict_bundle(&mut rng, &config, &ships, kind, spot, rotation);
+            let derelict =
+                derelict_bundle(&mut rng, &config, &modules, kind.clone(), spot, rotation);
             let drift = Vec2::from_angle(rng.random_range(0.0..TAU)) * rng.random_range(0.0..0.4);
             let spin = rng.random_range(-0.05..0.05);
             commands.spawn((derelict, LinearVelocity(drift), AngularVelocity(spin)));
@@ -628,7 +647,7 @@ pub(crate) fn salvage(
                 next = Salvage::Working {
                     body,
                     spot,
-                    done_tick: tick.0 + config.salvage_ticks(derelict.kind) as u64,
+                    done_tick: tick.0 + config.salvage_ticks(&derelict.kind) as u64,
                 };
             }
         }

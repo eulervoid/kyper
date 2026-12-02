@@ -105,7 +105,8 @@ pub fn server_app(app: &mut App, transport: ServerTransport) {
 
 /// A client finished connecting: give it a ship in the next slot of a row. Netcode clients
 /// pick their ID (1, 2, ...); iroh peer IDs are random, so those take the slots in the order
-/// they connect.
+/// they connect. The slots take turns at the stock fittings, so clients build all three
+/// from the replicated fitting.
 fn give_ship(
     trigger: On<Add<Connected>>,
     clients: Query<&RemoteId, With<ClientOf>>,
@@ -121,9 +122,10 @@ fn give_ship(
         _ => (ships.iter().count() + 1) as f32,
     };
     let ship = spawn_ship(&mut commands, &config, Vec2::new(-8.0 + slot * 6.0, 0.0));
+    let stock = StockFitting::ALL[slot as usize % StockFitting::ALL.len()];
     commands
         .entity(ship)
-        .insert(player_ship(trigger.entity, remote.0));
+        .insert((player_ship(trigger.entity, remote.0), stock.fitting()));
 }
 
 /// A spike client and how it plays.

@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use bevy::{prelude::*, time::TimeUpdateStrategy};
+use kyper_sim::fitting::{Core, Engine, Segment, Spine, Stern};
 use kyper_sim::prelude::*;
 
 /// App whose match starts with the next update: no AI, a fixed seed.
@@ -440,9 +441,9 @@ fn heading(app: &App, ship: Entity) -> Vec2 {
     (app.world().get::<Transform>(ship).unwrap().rotation * Vec3::Y).truncate()
 }
 
-fn spawn_test_ship_of(app: &mut App, class: ShipClass, position: Vec2) -> Entity {
+fn spawn_test_ship_of(app: &mut App, fitting: Fitting, position: Vec2) -> Entity {
     let ship = spawn_test_ship(app, position);
-    app.world_mut().entity_mut(ship).insert(class);
+    app.world_mut().entity_mut(ship).insert(fitting);
     app.world_mut().flush();
     ship
 }
@@ -504,47 +505,210 @@ fn relative_steering_turns_and_thrusts_along_the_hull() {
     );
 }
 
-/// The classes differ in size and handling: a heavy ship is longer and heavier and turns
-/// slower than a light one.
-#[test]
-fn ship_classes_differ_in_size_and_turning() {
-    use avian2d::prelude::{ColliderAabb, Mass};
-    let mut app = empty_app();
-    let ships = ShipClass::ALL.map(|class| {
-        let index = ShipClass::ALL.iter().position(|&c| c == class).unwrap() as f32;
-        spawn_test_ship_of(&mut app, class, Vec2::new(index * 12.0 - 12.0, 0.0))
-    });
+/// Spawns a ship of each fitting side by side, gives them all `input` for `ticks` ticks.
+fn fly_fittings(
+    app: &mut App,
+    fittings: &[Fitting],
+    input: ShipInput,
+    ticks: usize,
+) -> Vec<Entity> {
+    let ships: Vec<Entity> = fittings
+        .iter()
+        .enumerate()
+        .map(|(index, fitting)| {
+            spawn_test_ship_of(
+                app,
+                fitting.clone(),
+                Vec2::new(index as f32 * 15.0 - 15.0, 0.0),
+            )
+        })
+        .collect();
     app.update();
-    let masses = ships.map(|ship| app.world().get::<Mass>(ship).unwrap().0);
+    for &ship in &ships {
+        app.world_mut().entity_mut(ship).insert(input);
+    }
+    for _ in 0..ticks {
+        app.update();
+    }
+    ships
+}
+
+fn fitting(fore: Vec<Segment>, aft: Vec<Segment>, stern: Option<Engine>) -> Fitting {
+    Fitting::new(Spine {
+        fore,
+        core: Core::Basic,
+        aft,
+        stern: Stern { engine: stern },
+    })
+    .unwrap()
+}
+
+/// The stock fittings differ in size and handling: the heavy one is longer and heavier
+/// and turns slower than the light one, from its inertia alone.
+#[test]
+fn stock_fittings_differ_in_size_and_turning() {
+    use avian2d::prelude::Mass;
+    let mut app = empty_app();
+    let turn = ShipInput {
+        steering: Steering::Relative {
+            thrust: Vec2::ZERO,
+            turn: 1.0,
+        },
+        ..default()
+    };
+    let ships = fly_fittings(
+        &mut app,
+        &StockFitting::ALL.map(StockFitting::fitting),
+        turn,
+        32,
+    );
+    let masses: Vec<f32> = ships
+        .iter()
+        .map(|&ship| app.world().get::<Mass>(ship).unwrap().0)
+        .collect();
     assert!(
         masses[0] < masses[1] && masses[1] < masses[2],
         "light < medium < heavy: {masses:?}"
     );
-    let lengths = ships.map(|ship| {
-        let aabb = app.world().get::<ColliderAabb>(ship).unwrap();
-        aabb.max.y - aabb.min.y
-    });
+    let lengths: Vec<f32> = ships
+        .iter()
+        .map(|&ship| {
+            app.world()
+                .get::<ShipStats>(ship)
+                .unwrap()
+                .bounds()
+                .height()
+        })
+        .collect();
     assert!(
-        lengths[2] > lengths[1] * 1.8 && lengths[0] < lengths[1],
+        lengths[2] > lengths[1] * 1.5 && lengths[0] < lengths[1],
         "{lengths:?}"
     );
+    let turned: Vec<f32> = ships
+        .iter()
+        .map(|&ship| Vec2::Y.angle_to(heading(&app, ship)).abs())
+        .collect();
+    assert!(
+        turned[0] > turned[1] && turned[1] > 1.5 * turned[2],
+        "light turns fastest, heavy slowest: {turned:?}"
+    );
+}
 
-    for &ship in &ships {
-        app.world_mut().entity_mut(ship).insert(ShipInput {
+/// The same ship with more frame segments has more inertia, so it turns slower, in both
+/// steering schemes.
+#[test]
+fn a_longer_ship_turns_slower() {
+    let short = fitting(vec![], vec![], Some(Engine::Large));
+    let long = fitting(
+        vec![Segment::frame(None), Segment::frame(None)],
+        vec![Segment::frame(None), Segment::frame(None)],
+        Some(Engine::Large),
+    );
+    for steering in [
+        Steering::Relative {
+            thrust: Vec2::ZERO,
+            turn: 1.0,
+        },
+        // Twin-stick: thrust to the left, the hull turns towards it.
+        Steering::Absolute {
+            thrust: Vec2::NEG_X,
+        },
+    ] {
+        let mut app = empty_app();
+        let input = ShipInput {
+            steering,
+            ..default()
+        };
+        let ships = fly_fittings(&mut app, &[short.clone(), long.clone()], input, 12);
+        let turned: Vec<f32> = ships
+            .iter()
+            .map(|&ship| Vec2::Y.angle_to(heading(&app, ship)))
+            .collect();
+        assert!(
+            turned[0] > 0.1 && turned[1] > 0.0 && turned[0] > 1.5 * turned[1],
+            "{steering:?}: the short ship turns faster: {turned:?}"
+        );
+    }
+}
+
+/// Engines on the flanks add their thrust to the stern's.
+#[test]
+fn more_engines_thrust_harder() {
+    use avian2d::prelude::LinearVelocity;
+    let mut app = empty_app();
+    let single = fitting(vec![Segment::frame(None)], vec![], Some(Engine::Large));
+    let triple = fitting(
+        vec![Segment::frame(Some(Engine::Small))],
+        vec![],
+        Some(Engine::Large),
+    );
+    let full_throttle = ShipInput {
+        steering: Steering::Relative {
+            thrust: Vec2::Y,
+            turn: 0.0,
+        },
+        ..default()
+    };
+    let ships = fly_fittings(&mut app, &[single, triple], full_throttle, 16);
+    let speeds: Vec<f32> = ships
+        .iter()
+        .map(|&ship| app.world().get::<LinearVelocity>(ship).unwrap().0.y)
+        .collect();
+    assert!(speeds[1] > speeds[0] * 1.3, "{speeds:?}");
+}
+
+/// An engine on one flank pushes off-centre: at full throttle it turns the ship away from
+/// it, so the ship turns that way faster than the other, its gyros and jets fighting the
+/// engine.
+#[test]
+fn an_off_centre_engine_turns_the_ship() {
+    let lopsided = fitting(
+        vec![Segment::Frame {
+            left: None,
+            right: Some(Engine::Large),
+        }],
+        vec![Segment::CargoPod, Segment::CargoPod],
+        None,
+    );
+    let turned = [1.0, -1.0].map(|turn| {
+        let mut app = empty_app();
+        let input = ShipInput {
             steering: Steering::Relative {
-                thrust: Vec2::ZERO,
-                turn: 1.0,
+                thrust: Vec2::Y,
+                turn,
             },
             ..default()
-        });
-    }
-    for _ in 0..32 {
-        app.update();
-    }
-    let turned = ships.map(|ship| Vec2::Y.angle_to(heading(&app, ship)).abs());
+        };
+        let ships = fly_fittings(&mut app, std::slice::from_ref(&lopsided), input, 8);
+        Vec2::Y.angle_to(heading(&app, ships[0]))
+    });
     assert!(
-        turned[0] > turned[1] && turned[1] > turned[2],
-        "light turns fastest, heavy slowest: {turned:?}"
+        turned[0] > 0.0 && turned[1] < 0.0 && turned[0] > 1.2 * -turned[1],
+        "away from the engine (left) is faster: {turned:?}"
+    );
+}
+
+/// Each cargo pod adds to the hold.
+#[test]
+fn cargo_pods_add_hold() {
+    let mut app = empty_app();
+    let fittings = [
+        fitting(vec![], vec![], Some(Engine::Large)),
+        fitting(vec![], vec![Segment::CargoPod], Some(Engine::Large)),
+        fitting(
+            vec![Segment::CargoPod],
+            vec![Segment::CargoPod],
+            Some(Engine::Large),
+        ),
+    ];
+    let ships = fly_fittings(&mut app, &fittings, ShipInput::default(), 1);
+    let holds: Vec<u32> = ships
+        .iter()
+        .map(|&ship| app.world().get::<Cargo>(ship).unwrap().capacity)
+        .collect();
+    assert!(
+        holds[0] > 0 && holds[1] > holds[0] && holds[2] - holds[1] == holds[1] - holds[0],
+        "{holds:?}"
     );
 }
 
@@ -4892,8 +5056,9 @@ fn a_shell_explodes_on_the_ship_it_hits() {
     let [(_, at)] = explosions[..] else {
         panic!("one explosion: {explosions:?}")
     };
+    // The target's engine reaches 2.4 m aft.
     assert!(
-        at.distance(Vec2::new(0.0, 15.0)) < 2.0,
+        at.distance(Vec2::new(0.0, 15.0)) < 3.0,
         "on the target: {at}"
     );
     let blast = app.world().resource::<GrenadeLauncherConfig>().blast;
@@ -5297,11 +5462,11 @@ fn spawn_test_derelict(
 ) -> Entity {
     use kyper_sim::salvage::{DerelictLoot, derelict_bundle};
     let config = app.world().resource::<SalvageConfig>().clone();
-    let ships = app.world().resource::<ShipConfig>().clone();
+    let modules = app.world().resource::<ModuleConfig>().clone();
     let bundle = derelict_bundle(
         &mut app.world_mut().resource_mut::<SimRng>(),
         &config,
-        &ships,
+        &modules,
         kind,
         position,
         0.0,
@@ -5352,7 +5517,7 @@ fn match_start_places_wrecks_and_satellites() {
     let mut derelicts = app.world_mut().query::<&Derelict>();
     let kinds: Vec<(DerelictKind, usize)> = derelicts
         .iter(app.world())
-        .map(|derelict| (derelict.kind, derelict.spots.len()))
+        .map(|derelict| (derelict.kind.clone(), derelict.spots.len()))
         .collect();
     let wrecks: Vec<usize> = kinds
         .iter()
@@ -5546,7 +5711,8 @@ fn an_abandoned_ship_becomes_a_derelict_holding_what_it_carried() {
     use kyper_sim::salvage::{DerelictLoot, Loot};
     use kyper_sim::weapon::{WeaponKind, Weapons};
     let mut app = empty_app();
-    let ship = spawn_test_ship_of(&mut app, ShipClass::Heavy, Vec2::new(3.0, 4.0));
+    let heavy = StockFitting::Heavy.fitting();
+    let ship = spawn_test_ship_of(&mut app, heavy.clone(), Vec2::new(3.0, 4.0));
     let item_config = app.world().resource::<ItemConfig>().clone();
     let mut entity = app.world_mut().entity_mut(ship);
     entity.get_mut::<Cargo>().unwrap().units = 12;
@@ -5567,7 +5733,7 @@ fn an_abandoned_ship_becomes_a_derelict_holding_what_it_carried() {
         .query::<(&Derelict, &DerelictLoot, &LinearVelocity)>()
         .single(app.world())
         .unwrap();
-    assert_eq!(derelict.kind, DerelictKind::Ship(ShipClass::Heavy));
+    assert_eq!(derelict.kind, DerelictKind::Ship(heavy));
     assert_eq!(
         loot.0,
         [
@@ -5614,7 +5780,7 @@ fn two_beams_on_one_wreck_work_different_hatches() {
     let mut app = empty_app();
     let wreck = spawn_test_derelict(&mut app, DerelictKind::Wreck, Vec2::ZERO, Loot::Nothing);
     // All four hatches, whichever one the roll left out.
-    let hatches = DerelictKind::Wreck.hatches(&ShipConfig::default());
+    let hatches = DerelictKind::Wreck.hatches(&ModuleConfig::default());
     app.world_mut().get_mut::<Derelict>(wreck).unwrap().spots = hatches
         .iter()
         .map(|&offset| SalvageSpot {
@@ -5948,7 +6114,7 @@ fn client_predicts_without_the_rng() {
     let derelict = kyper_sim::salvage::derelict_bundle(
         &mut SimRng::from_seed(1),
         &config,
-        &ShipConfig::default(),
+        &ModuleConfig::default(),
         DerelictKind::Satellite,
         Vec2::new(0.0, -3.0),
         0.0,
@@ -6054,11 +6220,12 @@ fn client_leaves_despawns_to_the_server() {
 
 // --- Loadouts and hauls ------------------------------------------------------------------
 
-/// A grenade launcher and a shield charge.
+/// The light stock fitting, a grenade launcher and a shield charge.
 fn test_loadout() -> Loadout {
     let mut inventory = Inventory::default();
     assert!(inventory.add(ItemKind::ShieldCharge, &ItemConfig::default()));
     Loadout {
+        fitting: StockFitting::Light.fitting(),
         weapon: WeaponKind::GrenadeLauncher,
         inventory,
     }
@@ -6076,10 +6243,12 @@ fn spawn_outfitted_ship(app: &mut App, position: Vec2) -> Entity {
     ship
 }
 
+/// Flies the stock loadout, with the fitting it has (all modules are stock).
 fn is_stock(app: &App, ship: Entity) -> bool {
+    let fitting = app.world().get::<Fitting>(ship).unwrap().clone();
     app.world().get::<Weapons>(ship).unwrap().active().kind() == WeaponKind::Cannon
         && app.world().get::<Inventory>(ship).unwrap().items().count() == 0
-        && *app.world().get::<Loadout>(ship).unwrap() == Loadout::default()
+        && *app.world().get::<Loadout>(ship).unwrap() == Loadout::stock(fitting)
 }
 
 #[test]
@@ -6100,7 +6269,15 @@ fn a_ship_takes_in_its_loadout_and_others_fly_stock() {
         1
     );
     assert_eq!(app.world().get::<Loadout>(ship), Some(&test_loadout()));
+    // Built from the loadout's fitting: the light one has no cargo pod.
+    assert_eq!(
+        app.world().get::<Fitting>(ship),
+        Some(&StockFitting::Light.fitting())
+    );
+    let hold = |ship| app.world().get::<Cargo>(ship).unwrap().capacity;
+    assert!(hold(ship) < hold(other), "{} {}", hold(ship), hold(other));
     assert!(is_stock(&app, other), "a ship not listed flies stock");
+    assert_eq!(app.world().get::<Fitting>(other), Some(&Fitting::default()));
 }
 
 #[test]
@@ -6143,6 +6320,11 @@ fn an_extracted_ship_brings_its_loadout_out_and_comes_back_stock() {
         "it respawns"
     );
     assert!(is_stock(&app, ship), "it comes back with the stock loadout");
+    assert_eq!(
+        app.world().get::<Fitting>(ship),
+        Some(&StockFitting::Light.fitting()),
+        "and its fitting"
+    );
 }
 
 #[test]

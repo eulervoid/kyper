@@ -1,0 +1,262 @@
+//! Placeholder ship models, built from the modules (`docs/PLAN.md` §11.4): a box per
+//! module (the bow a wedge) where the sim's [`ShipStats`] lays it out, glowing engine
+//! cores, fill strips on the cargo pods, and the thruster layout at the engines, the bow
+//! and the stern.
+
+use bevy::{
+    asset::RenderAssetUsages,
+    mesh::{Indices, PrimitiveTopology},
+    prelude::*,
+};
+use kyper_sim::fitting::Engine;
+use kyper_sim::prelude::*;
+use kyper_sim::ship_stats::Module;
+
+use crate::lighting::{LightFieldTextures, LitMaterial, StarShadow};
+use crate::models::CargoFill;
+use crate::render::CRYSTAL_COLOR;
+use crate::thruster::Thruster;
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<ShipModelAssets>();
+}
+
+/// Materials every ship model shares.
+#[derive(Resource)]
+pub struct ShipModelAssets {
+    paint: Handle<LitMaterial>,
+    engine_glow: Handle<LitMaterial>,
+    cargo_fill: Handle<LitMaterial>,
+}
+
+impl FromWorld for ShipModelAssets {
+    fn from_world(world: &mut World) -> Self {
+        let textures = world.resource::<LightFieldTextures>().clone();
+        let mut materials = world.resource_mut::<Assets<LitMaterial>>();
+        let mut lit = |color: Color, emissive: LinearRgba| {
+            materials.add(LitMaterial::new(
+                &textures,
+                color,
+                emissive,
+                StarShadow::Plane,
+            ))
+        };
+        Self {
+            paint: lit(Color::srgb(0.62, 0.64, 0.68), LinearRgba::BLACK),
+            engine_glow: lit(
+                Color::BLACK,
+                Color::srgb(1.0, 0.55, 0.25).to_linear() * ENGINE_GLOW_BRIGHTNESS,
+            ),
+            cargo_fill: lit(
+                Color::BLACK,
+                CRYSTAL_COLOR.to_linear() * CARGO_FILL_BRIGHTNESS,
+            ),
+        }
+    }
+}
+
+/// A child of a ship (or derelict ship) that is part of its model, so it can be rebuilt
+/// when the ship's modules change.
+#[derive(Component)]
+pub struct ShipModelPart;
+
+const ENGINE_GLOW_BRIGHTNESS: f32 = 2.5;
+const CARGO_FILL_BRIGHTNESS: f32 = 2.5;
+
+/// How tall (m) a module's box stands. The core is as tall as the turret's seat
+/// (`models::SHIP_TURRET_SEAT`), which sits on it.
+fn height(module: Module) -> f32 {
+    match module {
+        Module::Core(_) => 0.24,
+        Module::CargoPod => 0.3,
+        Module::Bow | Module::Stern => 0.2,
+        Module::Frame => 0.16,
+        Module::Engine(_) => 0.22,
+    }
+}
+
+/// Puts the modules' meshes on `entity` as children. The bow and the core wear `livery`
+/// (the player's colour) if there is one.
+pub fn insert_ship_model(
+    entity: &mut EntityCommands,
+    stats: &ShipStats,
+    modules: &ModuleConfig,
+    assets: &ShipModelAssets,
+    livery: Option<&Handle<LitMaterial>>,
+    meshes: &mut Assets<Mesh>,
+) {
+    entity.insert_if_new(Visibility::default());
+    let pods = stats
+        .modules
+        .iter()
+        .filter(|placed| placed.module == Module::CargoPod)
+        .count();
+    let mut pod_index = 0;
+    for placed in &stats.modules {
+        let height = height(placed.module);
+        let outline: Vec<Vec2> = placed
+            .outline(modules)
+            .into_iter()
+            .map(|corner| corner - placed.centre)
+            .collect();
+        let material = match (placed.module, livery) {
+            (Module::Bow | Module::Core(_), Some(livery)) => livery,
+            _ => &assets.paint,
+        };
+        entity.with_child((
+            ShipModelPart,
+            Mesh3d(meshes.add(prism(&outline, height))),
+            MeshMaterial3d(material.clone()),
+            Transform::from_translation(placed.centre.extend(0.0)),
+        ));
+        match placed.module {
+            Module::Engine(_) => {
+                // The core, glowing in the nozzle at its aft end.
+                let size = Vec3::new(placed.size.x * 0.6, 0.06, height * 0.6);
+                let at = placed.centre - Vec2::Y * (placed.size.y / 2.0 + size.y / 2.0);
+                entity.with_child((
+                    ShipModelPart,
+                    Mesh3d(meshes.add(Cuboid::from_size(size))),
+                    MeshMaterial3d(assets.engine_glow.clone()),
+                    Transform::from_translation(at.extend(height / 2.0)),
+                ));
+            }
+            Module::CargoPod => {
+                // A strip across the pod's top, in ship space: it grows from its left end.
+                let half = Vec3::new(placed.size.x * 0.4, placed.size.y * 0.15, 0.01);
+                let centre = placed.centre.extend(height + half.z);
+                let strip = Mesh::from(Cuboid::from_size(half * 2.0)).translated_by(centre);
+                entity.with_child((
+                    ShipModelPart,
+                    CargoFill::new(pod_index, pods, centre - half, centre + half),
+                    Mesh3d(meshes.add(strip)),
+                    MeshMaterial3d(assets.cargo_fill.clone()),
+                    Visibility::Hidden,
+                ));
+                pod_index += 1;
+            }
+            Module::Bow | Module::Core(_) | Module::Frame | Module::Stern => {}
+        }
+    }
+}
+
+/// The nozzles of a ship: a main nozzle at the aft end of each engine, retros at the bow's
+/// nose and side jets on the bow's and stern's flanks, as the sim's thrust comes from them.
+pub fn thruster_layout(stats: &ShipStats, modules: &ModuleConfig) -> Vec<Thruster> {
+    let mut layout = Vec::new();
+    for placed in &stats.modules {
+        let half = placed.size / 2.0;
+        let side_jets = |size: f32| {
+            [Vec2::NEG_X, Vec2::X].map(|exhaust| Thruster {
+                position: placed.centre + exhaust * half.x,
+                exhaust,
+                size,
+            })
+        };
+        match placed.module {
+            Module::Engine(engine) => layout.push(Thruster {
+                position: placed.centre - Vec2::Y * half.y,
+                exhaust: Vec2::NEG_Y,
+                size: match engine {
+                    Engine::Small => 0.6,
+                    Engine::Large => 1.0,
+                },
+            }),
+            Module::Bow => {
+                let nose = half.x * modules.bow_nose;
+                layout.extend([-nose, nose].map(|x| Thruster {
+                    position: placed.centre + Vec2::new(x, half.y),
+                    exhaust: Vec2::Y,
+                    size: 0.3,
+                }));
+                layout.extend(side_jets(0.3));
+            }
+            Module::Stern => layout.extend(side_jets(0.4)),
+            Module::Core(_) | Module::Frame | Module::CargoPod => {}
+        }
+    }
+    layout
+}
+
+/// A convex `outline` (counter-clockwise, round the origin) raised to `height`: its top
+/// and its sides, which is all a top-down view sees.
+fn prism(outline: &[Vec2], height: f32) -> Mesh {
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut indices = Vec::new();
+    // Top: a fan.
+    for corner in outline {
+        positions.push(corner.extend(height).to_array());
+        normals.push([0.0, 0.0, 1.0]);
+    }
+    for index in 1..outline.len().saturating_sub(1) as u32 {
+        indices.extend([0, index, index + 1]);
+    }
+    // Sides: a quad per edge, facing out.
+    for (index, &start) in outline.iter().enumerate() {
+        let end = outline[(index + 1) % outline.len()];
+        let normal = (end - start).perp().normalize_or_zero() * -1.0;
+        let base = positions.len() as u32;
+        for corner in [
+            start.extend(0.0),
+            end.extend(0.0),
+            end.extend(height),
+            start.extend(height),
+        ] {
+            positions.push(corner.to_array());
+            normals.push(normal.extend(0.0).to_array());
+        }
+        indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    let count = positions.len();
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; count])
+    .with_inserted_indices(Indices::U32(indices))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The side faces point away from the middle.
+    #[test]
+    fn prism_sides_face_out() {
+        let square = [
+            Vec2::new(1.0, 1.0),
+            Vec2::new(-1.0, 1.0),
+            Vec2::new(-1.0, -1.0),
+            Vec2::new(1.0, -1.0),
+        ];
+        let mesh = prism(&square, 0.5);
+        let positions = mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap();
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(normals)) =
+            mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
+        else {
+            panic!("normals");
+        };
+        for (position, normal) in positions.iter().zip(normals).skip(square.len()) {
+            let outward = Vec2::new(position[0], position[1]);
+            assert!(outward.dot(Vec2::new(normal[0], normal[1])) > 0.0);
+        }
+    }
+
+    #[test]
+    fn every_engine_has_a_main_nozzle() {
+        let modules = ModuleConfig::default();
+        let stats = ShipStats::new(&StockFitting::Heavy.fitting(), &modules);
+        let mains = thruster_layout(&stats, &modules)
+            .iter()
+            .filter(|thruster| thruster.exhaust == Vec2::NEG_Y)
+            .count();
+        assert_eq!(mains, 3);
+    }
+}

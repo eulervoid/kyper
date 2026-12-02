@@ -21,6 +21,7 @@ pub mod beam;
 pub mod canister;
 pub mod crystal;
 pub mod explosion;
+pub mod fitting;
 pub mod geometry;
 pub mod grappler;
 pub mod health;
@@ -40,6 +41,7 @@ pub mod scavenger;
 pub mod seeker;
 pub mod sentry;
 pub mod ship;
+pub mod ship_stats;
 pub mod transport;
 pub mod weapon;
 pub mod weld;
@@ -56,6 +58,7 @@ pub mod prelude {
     pub use crate::canister::{Canister, CanisterConfig, CanisterDeployer, CanisterState};
     pub use crate::crystal::{Cargo, CrystalConfig, CrystalDeposit};
     pub use crate::explosion::{Blast, Explosion};
+    pub use crate::fitting::{Fitting, StockFitting};
     pub use crate::grappler::{Grappler, GrapplerConfig};
     pub use crate::health::{Health, HitZone, HitZones, Shield, ShieldBroken};
     pub use crate::impact::ImpactConfig;
@@ -80,10 +83,8 @@ pub mod prelude {
     pub use crate::scavenger::{Nest, Scavenger, ScavengerConfig, ScavengerTask};
     pub use crate::seeker::{Seeker, SeekerConfig};
     pub use crate::sentry::{Sentry, SentryConfig, SentryMode, SentryMount};
-    pub use crate::ship::{
-        Brake, Propulsion, Ship, ShipClass, ShipClassConfig, ShipConfig, ShipInactive, Turret,
-        spawn_ship,
-    };
+    pub use crate::ship::{Brake, Propulsion, Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
+    pub use crate::ship_stats::{ModuleConfig, PlacedModule, ShipStats};
     pub use crate::transport::{
         BeaconCharge, CONTAINERS, Container, Course, Lane, Transport, TransportConfig,
         TransportState, WarpOut,

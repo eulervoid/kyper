@@ -17,8 +17,8 @@
 //!
 //! Hidden things can still be heard (§7.5): anything making a sound within its hearing
 //! range of one of the client's ships is sent too. The client plays sounds from what it
-//! predicts (a ship's engines, beam and shots) and draws only what its own ships see, so a
-//! hidden ship is heard but not shown. A modified client could show it, but the sound
+//! predicts (a ship's engines, beam and shots) and draws only what its own ships see or
+//! glimpse, so a hidden ship is heard but not shown. A modified client could show it, but the sound
 //! already gives it away.
 
 use avian2d::prelude::*;

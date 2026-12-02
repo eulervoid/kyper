@@ -4,7 +4,8 @@
 //!
 //! Lighting traces the simulation's light model (`crate::lighting`), so the shadows drawn
 //! are the shadows that hide ships. Ships, canisters, mines, seekers, sentries, grapplers,
-//! scavengers and nests are drawn only in the views whose player sees them.
+//! scavengers and nests are drawn only in the views whose player sees or glimpses them, as
+//! faintly as they are glimpsed (`crate::glimpse`).
 
 use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_2;

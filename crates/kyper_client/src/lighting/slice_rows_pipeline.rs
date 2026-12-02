@@ -19,9 +19,10 @@ use bevy::{
     },
 };
 
+use super::SceneBuffers;
 use super::slice_rows::{
     ExtractedSliceLamp, GpuLampSlice, GpuSectionPart, GpuSliceLamps, GpuSliceView, LAMP_DIRECTIONS,
-    MAX_LAMPS, NO_ROW, SIGHT_DIRECTIONS, SIGHT_RANGE, SliceFrame, SliceRows, lamp_row, sight_row,
+    MAX_LAMPS, NO_ROW, SIGHT_DIRECTIONS, SIGHT_RANGE, SliceFrame, lamp_row, sight_row,
 };
 use crate::camera::MAX_VIEWS;
 
@@ -105,7 +106,7 @@ fn init_slice_rows_pipeline(
 #[allow(clippy::too_many_arguments)]
 fn write_slice_rows_buffers(
     frame: Res<SliceFrame>,
-    rows: Res<SliceRows>,
+    scene_buffers: Res<SceneBuffers>,
     lamps: Query<(Entity, &ExtractedSliceLamp)>,
     lights: Res<GlobalClusterableObjectMeta>,
     gpu_buffers: Res<RenderAssets<GpuShaderBuffer>>,
@@ -113,7 +114,7 @@ fn write_slice_rows_buffers(
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
 ) {
-    let Some(lamp_buffer) = gpu_buffers.get(&rows.lamps) else {
+    let Some(lamp_buffer) = gpu_buffers.get(&scene_buffers.slice_lamps) else {
         return;
     };
     let mut header = GpuSliceLamps {
@@ -149,7 +150,7 @@ fn write_slice_rows_buffers(
             faintness: lamp.faintness,
         };
         jobs.push(GpuRowJob {
-            origin: lamp.origin,
+            origin: lamp.position.truncate(),
             range: lamp.range,
             first: lamp_row(index),
             directions: LAMP_DIRECTIONS,
@@ -198,7 +199,7 @@ fn write_slice_rows_buffers(
 fn prepare_slice_rows_bind_group(
     mut commands: Commands,
     pipeline: Res<SliceRowsPipeline>,
-    rows: Res<SliceRows>,
+    scene_buffers: Res<SceneBuffers>,
     buffers: Res<SliceRowsBuffers>,
     gpu_buffers: Res<RenderAssets<GpuShaderBuffer>>,
     pipeline_cache: Res<PipelineCache>,
@@ -208,7 +209,7 @@ fn prepare_slice_rows_bind_group(
         buffers.jobs.binding(),
         buffers.parts.binding(),
         buffers.vertices.binding(),
-        gpu_buffers.get(&rows.rows),
+        gpu_buffers.get(&scene_buffers.slice_rows),
     ) else {
         commands.remove_resource::<SliceRowsBindGroup>();
         return;

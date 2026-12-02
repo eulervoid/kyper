@@ -10,7 +10,7 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
-use crate::lighting::{SceneMaterial, SightFog, SliceRows, scene_material};
+use crate::lighting::{SceneBuffers, SceneMaterial, SightFog, scene_material};
 use crate::render::CRYSTAL_COLOR;
 
 /// Different gem shapes; each crystal picks one. Two of each corner count.
@@ -66,11 +66,11 @@ fn create_crystal_assets(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<SceneMaterial>>,
-    slice_rows: Res<SliceRows>,
+    scene_buffers: Res<SceneBuffers>,
 ) {
     // Crystals are always visible, like the rocks they grow on (PLAN §7.3).
     let mut add = |base: StandardMaterial| {
-        materials.add(scene_material(&slice_rows, base, SightFog::Unfogged))
+        materials.add(scene_material(&scene_buffers, base, SightFog::Unfogged))
     };
     let mut random = xorshift(0x9e37_79b9);
     let corner_counts = GEM_CORNERS.cycle().take(GEM_VARIANTS);

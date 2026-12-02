@@ -6,9 +6,9 @@
 //! transparent, gone at 0.
 //!
 //! The drawn clarity reaches the GPU as the observable's [`MeshTag`], one byte per view,
-//! which `render::apply_sight` propagates to its children. The scene and glow materials and
-//! the light pass read it (`lighting/visibility.wesl`): a ship's hull, turret, lamps and flames fade with it, and so do
-//! its lights and light pools.
+//! which `render::apply_sight` propagates to its children. The scene and glow materials read
+//! it (`lighting/visibility.wesl`): a ship's hull, turret, lamps and flames fade with it, and
+//! so do its lights and light pools (`lamp_clarity`, for surfaces and the media grid).
 
 use bevy::{mesh::MeshTag, prelude::*};
 use kyper_sim::prelude::*;
@@ -95,6 +95,8 @@ impl DrawnClarity {
 }
 
 /// How clearly view `view` draws whatever carries `tag` (see [`DrawnClarity::mesh_tag`]).
+/// The shaders read it (`visibility.wesl`); tests check the tags with it.
+#[cfg(test)]
 pub fn tag_clarity(tag: Option<&MeshTag>, view: usize) -> f32 {
     let Some(tag) = tag else {
         return 1.0;

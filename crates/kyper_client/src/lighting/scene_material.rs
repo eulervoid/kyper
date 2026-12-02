@@ -1,7 +1,7 @@
 //! One material for everything drawn in the world (PLAN §7.4): Bevy's `StandardMaterial`,
 //! lit by Bevy's lights and shadow maps, extended with the game's rules: the lamps blocked by
-//! the cross-sections in the plane and as faint as their owners are drawn
-//! (`scene_lighting.wesl`), fog of war, glimpse fading and rock surface detail.
+//! the cross-sections in the plane and as faint as their owners are drawn, every light dimmed
+//! by the fog clouds it crosses (`scene_lighting.wesl`), fog of war, glimpse fading and rock surface detail.
 
 use bevy::{
     asset::{embedded_asset, embedded_path},
@@ -15,7 +15,7 @@ use bevy::{
 };
 
 use super::materials::shader;
-use super::{RockTexture, SliceRows};
+use super::{RockTexture, SceneBuffers};
 use crate::glimpse::GlimpseLooks;
 
 /// Everything drawn in the world: ships, hazards, pickups, projectiles, rocks, derelicts
@@ -33,7 +33,7 @@ pub(super) fn plugin(app: &mut App) {
 /// `base`, drawn by the game's rules. Glimpsed things fade by their `MeshTag`
 /// (`crate::glimpse`), whatever `sight_fog` says.
 pub fn scene_material(
-    slice_rows: &SliceRows,
+    scene_buffers: &SceneBuffers,
     base: StandardMaterial,
     sight_fog: SightFog,
 ) -> SceneMaterial {
@@ -46,19 +46,20 @@ pub fn scene_material(
                 surface: SceneSurface::Plain.shader_value(),
             },
             rock_texture: None,
-            slice_lamps: slice_rows.lamps.clone(),
-            slice_rows: slice_rows.rows.clone(),
+            slice_lamps: scene_buffers.slice_lamps.clone(),
+            slice_rows: scene_buffers.slice_rows.clone(),
+            fog_clouds: scene_buffers.fog_clouds.clone(),
         },
     }
 }
 
 /// `base` with a rock's surface (`SceneSurface::Rock`), never fogged: for asteroids.
 pub fn rock_scene_material(
-    slice_rows: &SliceRows,
+    scene_buffers: &SceneBuffers,
     base: StandardMaterial,
     rock_texture: &RockTexture,
 ) -> SceneMaterial {
-    let mut material = scene_material(slice_rows, base, SightFog::Unfogged);
+    let mut material = scene_material(scene_buffers, base, SightFog::Unfogged);
     material.extension.params.surface = SceneSurface::Rock.shader_value();
     material.extension.rock_texture = Some(rock_texture.0.clone());
     material
@@ -125,11 +126,14 @@ pub struct SceneExtension {
     #[texture(104, dimension = "3d")]
     #[sampler(105)]
     rock_texture: Option<Handle<Image>>,
-    /// `SliceRows`: where each lamp's and each view's row lies, and the rows.
+    /// `SceneBuffers`: where each lamp's and each view's row lies, the rows, and the fog
+    /// clouds.
     #[storage(120, read_only)]
     slice_lamps: Handle<ShaderBuffer>,
     #[storage(121, read_only)]
     slice_rows: Handle<ShaderBuffer>,
+    #[storage(122, read_only)]
+    fog_clouds: Handle<ShaderBuffer>,
 }
 
 /// Must match `SceneParams` in `scene_material.wesl`.

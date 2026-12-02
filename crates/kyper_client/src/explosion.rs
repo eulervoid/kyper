@@ -7,9 +7,9 @@
 //! - a fireball of GPU particles (`bevy_hanabi`) that starts white hot, cools through orange and
 //!   red and turns into dark smoke that drifts and thins out,
 //! - sparks: fast, thin streaks stretched along their velocity, cooling as they slow down,
-//! - dust that lingers after the smoke: motes and a faint haze, lit by the light field
+//! - dust that lingers after the smoke: motes and a faint haze, lit like the smoke
 //!   (`crate::blast_dust`),
-//! - a flash (a `LightPool`) in the light field, so rocks around the blast light up and cast shadows.
+//! - a flash (a `LightPool`), so rocks around the blast light up and cast shadows.
 //!
 //! A chip throws dust and sparks like a shot hit, only more (`crate::hit`); its debris and
 //! warp-outs are simple meshes whose glow material fades out (`Fading`).
@@ -32,7 +32,7 @@ use crate::blast_dust::{
 };
 use crate::camera::PlayerView;
 use crate::hit::{HitAssets, spawn_chip_burst};
-use crate::lighting::{GlowMaterial, LightFieldFrame, LightFieldTextures, LightPool, SliceRows};
+use crate::lighting::{GlowMaterial, LightPool, MediaFrame, MediaGrid, SceneBuffers};
 use crate::render::LocalSight;
 use crate::smoke::{
     SMOKE_GRID, SMOKE_TEXTURE_SLOTS, SixWaySmokeModifier, SmokeLightmaps, bake_smoke_lightmaps,
@@ -50,8 +50,8 @@ const RADIUS_PROPERTY: &str = "radius";
 const TOWARDS_STAR_PROPERTY: &str = "towards_star";
 /// Name of the fireball's property holding where it went off (world xy).
 const CENTER_PROPERTY: &str = "center";
-/// Name of the fireball's property holding the layer of the light texture that covers it.
-pub(crate) const LIGHT_LAYER_PROPERTY: &str = "light_layer";
+/// Name of the effects' property holding which view's media grid covers them.
+pub(crate) const LIGHT_VIEW_PROPERTY: &str = "light_view";
 
 const FIRE_PARTICLES: f32 = 110.0;
 const FIRE_LIFETIME_MIN: f32 = 1.4;
@@ -60,7 +60,7 @@ const SPARK_PARTICLES: f32 = 70.0;
 const SPARK_LIFETIME_MIN: f32 = 0.3;
 const SPARK_LIFETIME_MAX: f32 = 1.1;
 
-/// The flash lights the light field out to this many blast radii.
+/// The flash lights the world out to this many blast radii.
 const FLASH_REACH: f32 = 2.5;
 const FLASH_BRIGHTNESS: f32 = 5.0;
 const FLASH_SECS: f32 = 0.6;
@@ -93,7 +93,7 @@ pub fn plugin(app: &mut App) {
                 expire_effects,
                 fade_meshes,
                 move_shards,
-                follow_light_layers,
+                follow_light_views,
             ),
         );
 }
@@ -104,10 +104,10 @@ struct ExplosionAssets {
     sparks: Handle<EffectAsset>,
     dust_motes: Handle<EffectAsset>,
     dust_haze: Handle<EffectAsset>,
-    /// The light field's star and source light, which the blast dust reads.
+    /// The media grid, which the blast dust reads.
     light: Vec<Handle<Image>>,
-    /// What the fireball's smoke is drawn with: its six-way lightmaps and the light field's
-    /// star and source light, in `SMOKE_TEXTURE_SLOTS` order.
+    /// What the fireball's smoke is drawn with: its six-way lightmaps and the media grid, in
+    /// `SMOKE_TEXTURE_SLOTS` order.
     smoke_textures: Vec<Handle<Image>>,
     /// The warp flash.
     disc: Handle<Mesh>,
@@ -120,8 +120,7 @@ struct ExplosionAssets {
 impl FromWorld for ExplosionAssets {
     fn from_world(world: &mut World) -> Self {
         let SmokeLightmaps { positive, negative } = bake_smoke_lightmaps();
-        let textures = world.resource::<LightFieldTextures>();
-        let light = vec![textures.star_light.clone(), textures.source_light.clone()];
+        let light = vec![world.resource::<MediaGrid>().light.clone()];
         let mut images = world.resource_mut::<Assets<Image>>();
         let smoke_textures = [
             vec![images.add(positive), images.add(negative)],
@@ -134,7 +133,7 @@ impl FromWorld for ExplosionAssets {
             effects.add(blast_dust_effect(
                 form,
                 RADIUS_PROPERTY,
-                LIGHT_LAYER_PROPERTY,
+                LIGHT_VIEW_PROPERTY,
             ))
         };
         let (dust_motes, dust_haze) = (dust(BlastDustForm::Motes), dust(BlastDustForm::Haze));
@@ -312,11 +311,11 @@ fn spawn_explosion(
             handle: assets.fire.clone(),
             prng_seed: Some(seed),
         },
-        ReadsLightField,
+        ReadsMediaGrid,
         properties().with_properties([
             (TOWARDS_STAR_PROPERTY.to_string(), towards_star.into()),
             (CENTER_PROPERTY.to_string(), at.into()),
-            (LIGHT_LAYER_PROPERTY.to_string(), 0.0.into()),
+            (LIGHT_VIEW_PROPERTY.to_string(), 0.0.into()),
         ]),
         EffectMaterial {
             images: assets.smoke_textures.clone(),
@@ -356,8 +355,8 @@ fn spawn_explosion(
                 handle: effect.clone(),
                 prng_seed: Some(seed),
             },
-            ReadsLightField,
-            properties().with_properties([(LIGHT_LAYER_PROPERTY.to_string(), 0.0.into())]),
+            ReadsMediaGrid,
+            properties().with_properties([(LIGHT_VIEW_PROPERTY.to_string(), 0.0.into())]),
             EffectMaterial {
                 images: assets.light.clone(),
             },
@@ -382,32 +381,32 @@ fn spawn_explosion(
             duration: FLASH_SECS,
         },
         transform,
-        // The light field of a view only gets the flashes its player sees.
+        // A view only gets the flashes its player sees.
         layers,
         ExpiresAfter(Timer::from_seconds(FLASH_SECS, TimerMode::Once)),
     ));
 }
 
-/// A particle effect shaded by the light field, which needs to know which layer to read.
+/// A particle effect shaded by the media grid, which needs to know which view's grid to read.
 #[derive(Component)]
-pub(crate) struct ReadsLightField;
+pub(crate) struct ReadsMediaGrid;
 
-/// Keep each effect reading the layer of the light texture traced around it: with
-/// split-screen, the one whose field centre is nearest the effect, in every view. Lit and
-/// glow materials instead pick the field nearest the camera drawing them, which they can
-/// do per view in their shader. An effect can't, because its layer is a property set here
-/// once for all views. Picking by the effect is as good: a point on screen is within half
-/// a view's diagonal of that view's camera, well inside half a field, so the field nearest
-/// to the point covers it too. Smoke a few metres from the effect's origin stays inside it
-/// as well.
-fn follow_light_layers(
-    frame: Res<LightFieldFrame>,
-    mut effects: Query<(&GlobalTransform, &mut EffectProperties), With<ReadsLightField>>,
+/// Keep each effect reading the media grid filled around it: with split-screen, the one
+/// whose centre is nearest the effect, in every view. Materials instead read the grid of
+/// the view drawing them, which they can do per view in their shader. An effect can't,
+/// because its view is a property set here once for all views. Picking by the effect is
+/// nearly as good: a point on screen is within half a view's diagonal of that view's
+/// camera, inside half a grid, so the grid nearest to the point covers it too; but it holds
+/// the lamps that grid's view draws. Smoke a few metres from the effect's origin stays
+/// inside it as well.
+fn follow_light_views(
+    frame: Res<MediaFrame>,
+    mut effects: Query<(&GlobalTransform, &mut EffectProperties), With<ReadsMediaGrid>>,
 ) {
     for (transform, mut properties) in &mut effects {
-        let layer = frame.layer_nearest(transform.translation().truncate()) as f32;
-        if properties.get_stored(LIGHT_LAYER_PROPERTY) != Some(layer.into()) {
-            properties.set(LIGHT_LAYER_PROPERTY, layer.into());
+        let view = frame.view_nearest(transform.translation().truncate()) as f32;
+        if properties.get_stored(LIGHT_VIEW_PROPERTY) != Some(view.into()) {
+            properties.set(LIGHT_VIEW_PROPERTY, view.into());
         }
     }
 }
@@ -453,16 +452,16 @@ fn expire_effects(
 fn show_warp_outs(
     warps: Query<(Entity, &WarpOut, &Position), Without<Shown>>,
     assets: Res<ExplosionAssets>,
-    textures: Res<LightFieldTextures>,
-    slice_rows: Res<SliceRows>,
+    grid: Res<MediaGrid>,
+    scene_buffers: Res<SceneBuffers>,
     mut materials: ResMut<Assets<GlowMaterial>>,
     mut commands: Commands,
 ) {
     for (entity, warp, position) in &warps {
         commands.entity(entity).insert(Shown);
         let material = materials.add(GlowMaterial::new(
-            &textures,
-            &slice_rows,
+            &grid,
+            &scene_buffers,
             WARP_COLOR.into(),
             Color::BLACK,
             Color::BLACK,
@@ -620,7 +619,7 @@ fn fire_effect() -> EffectAsset {
         .expr(),
     );
     // Particle attributes: F32_0 rotation at birth, F32_1 size at birth, F32_2 and F32_5 the
-    // blast's centre, F32_3 and F32_4 the star direction, F32_6 the light layer, F32_7 the
+    // blast's centre, F32_3 and F32_4 the star direction, F32_6 the light view, F32_7 the
     // blast radius. Properties don't reach the fragment shader, so the smoke shading's
     // inputs are copied into each particle.
     let init_rotation = SetAttributeModifier::new(
@@ -672,12 +671,12 @@ fn fire_effect() -> EffectAsset {
     let towards_star = star_x.vec3(star_y, star_z).expr();
     // The light layer can change while the smoke hangs (split-screen views move), so it's
     // copied every frame, into F32_6.
-    let light_layer = writer.prop(writer.add_property(LIGHT_LAYER_PROPERTY, 0.0.into()));
-    let update_light_layer = SetAttributeModifier::new(Attribute::F32_6, light_layer.expr());
+    let light_view = writer.prop(writer.add_property(LIGHT_VIEW_PROPERTY, 0.0.into()));
+    let update_light_view = SetAttributeModifier::new(Attribute::F32_6, light_view.expr());
     let shading = SixWaySmokeModifier {
         rotation,
         towards_star,
-        light_layer: writer.attr(Attribute::F32_6).expr(),
+        light_view: writer.attr(Attribute::F32_6).expr(),
         cloud_center: writer
             .attr(Attribute::F32_2)
             .vec2(writer.attr(Attribute::F32_5))
@@ -717,7 +716,7 @@ fn fire_effect() -> EffectAsset {
     effect
         .update(update_size)
         .update(update_drag)
-        .update(update_light_layer)
+        .update(update_light_view)
         .render(ColorOverLifetimeModifier::new(cooling))
         .render(shading)
         .render(FlipbookModifier {
@@ -811,7 +810,7 @@ fn fade_meshes(
         if let Some(mut material) = materials.get_mut(&fading.material) {
             material.set_unlit_color(fading.color * brightness);
             material.set_star_color(fading.lit_color * brightness);
-            material.set_light_source_color(fading.lit_color * brightness);
+            material.set_lamp_color(fading.lit_color * brightness);
         }
     }
 }
@@ -866,8 +865,8 @@ fn show_chip_dust(
     sections: Query<(), With<CrossSection>>,
     assets: Res<ExplosionAssets>,
     hit_assets: Res<HitAssets>,
-    textures: Res<LightFieldTextures>,
-    slice_rows: Res<SliceRows>,
+    grid: Res<MediaGrid>,
+    scene_buffers: Res<SceneBuffers>,
     mut materials: ResMut<Assets<GlowMaterial>>,
     mut commands: Commands,
 ) {
@@ -919,8 +918,8 @@ fn show_chip_dust(
                 spawn_chip_debris(
                     &mut commands,
                     &assets,
-                    &textures,
-                    &slice_rows,
+                    &grid,
+                    &scene_buffers,
                     &mut materials,
                     at.extend(z),
                     outward,
@@ -938,8 +937,8 @@ fn show_chip_dust(
 fn spawn_chip_debris(
     commands: &mut Commands,
     assets: &ExplosionAssets,
-    textures: &LightFieldTextures,
-    slice_rows: &SliceRows,
+    grid: &MediaGrid,
+    scene_buffers: &SceneBuffers,
     materials: &mut Assets<GlowMaterial>,
     at: Vec3,
     outward: Vec2,
@@ -948,7 +947,7 @@ fn spawn_chip_debris(
     layers: RenderLayers,
 ) {
     let glow = |color: LinearRgba, lit: LinearRgba| {
-        GlowMaterial::new(textures, slice_rows, color.into(), lit.into(), lit.into())
+        GlowMaterial::new(grid, scene_buffers, color.into(), lit.into(), lit.into())
     };
     let mut random = xorshift(seed ^ at.x.to_bits() ^ at.y.to_bits().rotate_left(16));
 

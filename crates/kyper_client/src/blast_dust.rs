@@ -1,25 +1,24 @@
 //! Dust a blast throws out, which lingers well after the smoke: fine motes that fly out wide
 //! and drift, and a faint haze that spreads and thins. Both are GPU particles (`bevy_hanabi`)
-//! lit by the light field, like the smoke (`crate::smoke`): they glint where the star or a
-//! ship's light reaches them and vanish in a rock's shadow, so a blast leaves its light and
-//! shadows hanging in the air for a while.
+//! lit from the media grid (`crate::lighting::MediaGrid`) and shaded like every medium
+//! (`media.wesl`), like the smoke (`crate::smoke`): they glint where the star or a ship's
+//! light reaches them and vanish in a rock's shadow, so a blast leaves its light and shadows
+//! hanging in the air for a while.
 
 use std::borrow::Cow;
 
 use bevy::prelude::*;
 use bevy_hanabi::{Gradient, prelude::*};
 
-use crate::lighting::{AMBIENT_COLOR, FIELD_SIZE, STAR_COLOR};
+use crate::lighting::{AMBIENT_COLOR, MEDIA_WGSL, STAR_COLOR};
 use crate::smoke::{SMOKE_AMBIENT_GAIN, SMOKE_NOISE_WGSL};
 
 /// How long blast dust lingers at most (s).
 pub const BLAST_DUST_LIFETIME_MAX: f32 = 9.0;
-/// The texture slots every blast dust effect declares and binds, in this order: the light
-/// field's star and source light.
-pub const BLAST_DUST_TEXTURE_SLOTS: [(&str, SlotDimension); 2] = [
-    ("star_light", SlotDimension::D2Array),
-    ("source_light", SlotDimension::D2Array),
-];
+/// The texture slots every blast dust effect declares and binds, in this order: the media
+/// grid.
+pub const BLAST_DUST_TEXTURE_SLOTS: [(&str, SlotDimension); 1] =
+    [("media_grid", SlotDimension::D2Array)];
 
 const MOTE_PARTICLES: f32 = 320.0;
 const MOTE_LIFETIME_MIN: f32 = 4.0;
@@ -45,16 +44,16 @@ pub enum BlastDustForm {
     Haze,
 }
 
-/// One blast dust effect. Takes the blast `radius` and the `light_layer` properties, both
+/// One blast dust effect. Takes the blast `radius` and the `light_view` properties, both
 /// named by the caller so they match the other explosion effects.
 pub fn blast_dust_effect(
     form: BlastDustForm,
     radius_property: &str,
-    light_layer_property: &str,
+    light_view_property: &str,
 ) -> EffectAsset {
     let writer = ExprWriter::new();
     let radius = writer.prop(writer.add_property(radius_property, 3.0.into()));
-    let light_layer = writer.prop(writer.add_property(light_layer_property, 0.0.into()));
+    let light_view = writer.prop(writer.add_property(light_view_property, 0.0.into()));
     let random = || writer.rand(ScalarType::Float);
 
     let (count, lifetime_min, start_spread, speed, drag, size) = match form {
@@ -103,11 +102,11 @@ pub fn blast_dust_effect(
         (writer.attr(Attribute::F32_0) * growth).expr(),
     );
     let update_drag = LinearDragModifier::new(writer.lit(drag).expr());
-    // F32_1: the light layer, copied every frame (the views move while the dust hangs).
-    let update_light_layer = SetAttributeModifier::new(Attribute::F32_1, light_layer.expr());
+    // F32_1: the light view, copied every frame (the views move while the dust hangs).
+    let update_light_view = SetAttributeModifier::new(Attribute::F32_1, light_view.expr());
     let shading = BlastDustModifier {
         form,
-        light_layer: writer.attr(Attribute::F32_1).expr(),
+        light_view: writer.attr(Attribute::F32_1).expr(),
     };
 
     // a: how much dust there is; rgb is unused. Motes show as soon as the blast throws them
@@ -142,20 +141,20 @@ pub fn blast_dust_effect(
         .init(init_base_size)
         .update(update_size)
         .update(update_drag)
-        .update(update_light_layer)
+        .update(update_light_view)
         .render(ColorOverLifetimeModifier::new(presence))
         .render(shading)
         .render(OrientModifier::new(OrientMode::ParallelCameraDepthPlane))
 }
 
-/// Shades blast dust by the light field where it hangs. Motes are soft round specks; the
+/// Shades blast dust by the media grid where it hangs. Motes are soft round specks; the
 /// haze is a soft blob broken up by noise fixed in the world, so its veils don't look like
 /// round sprites.
 #[derive(Debug, Clone, Copy, PartialEq, Reflect)]
 pub struct BlastDustModifier {
     pub form: BlastDustForm,
-    /// Which layer of the light texture covers the particle, as a float.
-    pub light_layer: ExprHandle,
+    /// Which view's media grid covers the particle, as a float.
+    pub light_view: ExprHandle,
 }
 
 impl Modifier for BlastDustModifier {
@@ -194,7 +193,7 @@ impl RenderModifier for BlastDustModifier {
     ) -> Result<(), ExprError> {
         context.set_needs_uv();
         context.set_needs_particle_fragment();
-        let light_layer = context.eval(module, self.light_layer)?;
+        let light_view = context.eval(module, self.light_view)?;
         let vec3 = |v: Vec3| format!("vec3<f32>({:.4}, {:.4}, {:.4})", v.x, v.y, v.z);
         let albedo = match self.form {
             BlastDustForm::Motes => MOTE_ALBEDO,
@@ -211,20 +210,21 @@ impl RenderModifier for BlastDustModifier {
                 )
             }
         };
+        context.render_extra += MEDIA_WGSL;
         // Unrotated quads: the sprite's x and y are the world's.
         context.fragment_code += &format!(
             r#"{{
     let sprite = uv - 0.5;
     let world = particle.position.xy + vec2<f32>(sprite.x, -sprite.y) * particle.size;
-    let layer = i32({light_layer} + 0.5);
-    let star = textureSample(material_texture_0, material_sampler_0, world / {field_size:.3}, layer).g;
-    let sources = textureSample(material_texture_1, material_sampler_1, world / {field_size:.3}, layer).rgb;
-    let light = {star_color} * star + sources + {ambient_gain:.3} * {ambient_color};
+    let view = u32({light_view} + 0.5);
+    let point = vec3<f32>(world, particle.position.z);
+    let here = media_grid_light(material_texture_0, material_sampler_0, view, point);
+    let in_sight = media_grid_in_sight(material_texture_0, material_sampler_0, view, world);
+    let light = media_light({star_color}, here.a, here.rgb, 1.0, {ambient_gain:.3} * {ambient_color});
     let density = ({density}) * color.a;
-    color = vec4<f32>({albedo} * light * density, density);
+    color = vec4<f32>({albedo} * mix(fogged(light), light, in_sight) * density, density);
 }}
 "#,
-            field_size = FIELD_SIZE,
             star_color = vec3(STAR_COLOR),
             ambient_gain = SMOKE_AMBIENT_GAIN,
             ambient_color = vec3(AMBIENT_COLOR),

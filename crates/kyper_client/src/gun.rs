@@ -30,7 +30,7 @@ use kyper_sim::prelude::*;
 use crate::GameState;
 use crate::hit::{HitAssets, spawn_muzzle_smoke};
 use crate::laser::LASER_AXIS_Z;
-use crate::lighting::{LightPool, SceneMaterial, SightFog, SliceRows, scene_material};
+use crate::lighting::{LightPool, SceneBuffers, SceneMaterial, SightFog, scene_material};
 use crate::render::{SentryHead, TurretModel};
 use crate::shot::ShotFired;
 
@@ -146,7 +146,7 @@ struct FlashAssets {
 impl FromWorld for FlashAssets {
     fn from_world(world: &mut World) -> Self {
         let star = world.resource_mut::<Assets<Mesh>>().add(flash_star());
-        let slice_rows = world.resource::<SliceRows>().clone();
+        let scene_buffers = world.resource::<SceneBuffers>().clone();
         let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
         // Two-sided: flipped flashes are mirrored.
         let mut glowing = |color: LinearRgba| {
@@ -156,7 +156,7 @@ impl FromWorld for FlashAssets {
                 cull_mode: None,
                 ..default()
             };
-            materials.add(scene_material(&slice_rows, base, SightFog::Fogged))
+            materials.add(scene_material(&scene_buffers, base, SightFog::Fogged))
         };
         Self {
             star,
@@ -299,7 +299,7 @@ fn flash_muzzle(
         light,
         Transform::from_xyz(0.0, muzzle_offset, flash_z).with_scale(scale),
         // The views that see the shooter, which it would inherit only later in the frame: its
-        // light must not reach the others' light fields even for a frame.
+        // light must not reach the others' views even for a frame.
         layers.clone(),
     ));
 }

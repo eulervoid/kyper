@@ -10,8 +10,10 @@ import bevy_pbr::{
     },
     prepass::utils::prepass_depth,
 };
-import super::visibility::fogged;
-import super::slice_visibility::{view_index, in_sight};
+import super::media::{fogged, media_light, media_grid_light};
+import super::visibility::view_index;
+import super::slice_visibility::in_sight;
+import super::fog_shade::{star_fog_depth, fog_transmittance_of};
 
 struct FogParams {
     // xy = centre, z = radius, w = density.
@@ -20,25 +22,20 @@ struct FogParams {
     // See `FogLooks` in `fog_material.rs`.
     wispiness: f32,
     noise_scale: f32,
-    // Unit vector towards the star.
-    star_direction: vec3<f32>,
     ambient_color: vec3<f32>,
     star_color: vec3<f32>,
-    field_size: f32,
     bottom: f32,
     top: f32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> params: FogParams;
-@group(constants::MATERIAL_BIND_GROUP) @binding(2) var light_sampler: sampler;
-// rgb = the light sources' light, in their colours (see `light_field.wesl`).
-@group(constants::MATERIAL_BIND_GROUP) @binding(3) var source_light: texture_2d_array<f32>;
 // Smooth value noise in 0..1 that tiles (`FogNoise`): r = billows, g = clumps (twice as
 // large), b and a = a sideways push.
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var noise_texture: texture_3d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var noise_sampler: sampler;
-// r = the share of the star's light the fog clouds let through (see `light_field.wesl`).
-@group(constants::MATERIAL_BIND_GROUP) @binding(7) var cloud_shade: texture_2d_array<f32>;
+// The media grid (`media_grid.rs`).
+@group(constants::MATERIAL_BIND_GROUP) @binding(123) var media_grid: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(124) var media_grid_sampler: sampler;
 
 /// Samples along each view ray through the layer.
 const STEPS: i32 = 14;
@@ -51,16 +48,9 @@ const ALBEDO: vec3<f32> = vec3(0.25, 0.265, 0.29);
 /// fog that neither the star nor a light source reaches is a faint dark shape against
 /// space, so the light is what makes it bright.
 const AMBIENT_GAIN: f32 = 0.6;
-/// The fog scatters light sources' light this much more strongly than the materials' base
-/// response, more than smoke (`SMOKE_SOURCE_GAIN`): a headlight beam fills it.
-const SOURCE_GAIN: f32 = 4.0;
-/// The light sources' light in the fog eases into this brightness (its brightest
-/// channel), keeping its hue: near a light, it stays its own colour instead of washing
-/// out into white.
-const SOURCE_KNEE: f32 = 8.0;
-/// The light sources' light in the fog is this much more saturated, so a coloured light
-/// still tints the fog clearly through the grey it scatters and the tonemapping.
-const SOURCE_SATURATION: f32 = 1.4;
+/// The fog scatters the lamps' light this much more strongly than a surface takes it, more
+/// than smoke (`SMOKE_SOURCE_GAIN`): a headlight beam fills it.
+const LAMP_GAIN: f32 = 4.0;
 /// How fast (m/s) the noise drifts. The billows are stretched along it into streaks.
 const DRIFT: vec3<f32> = vec3(0.35, 0.12, 0.0);
 /// How much shorter the billows are across the wind than along it.
@@ -184,24 +174,15 @@ fn fog_tint(point: vec2<f32>, time: f32) -> vec3<f32> {
     return vec3(1.0) + axes.x * cold_to_warm + axes.y * green_to_violet;
 }
 
-/// `color` eased into a brightness of `knee` (its brightest channel), keeping its hue, and
-/// made more saturated.
-fn source_light_in_fog(color: vec3<f32>) -> vec3<f32> {
-    let eased = color / (1.0 + max(color.r, max(color.g, color.b)) / SOURCE_KNEE);
-    let grey = vec3(dot(eased, vec3(0.2126, 0.7152, 0.0722)));
-    return max(mix(grey, eased, SOURCE_SATURATION), vec3(0.0));
-}
-
 /// The share of the star's light that reaches `point` past the solid bodies: Bevy's star
-/// shadow map, so a rock's shadow cuts through the cloud at the right height. 1 without a
-/// star (or without its shadow map).
-fn star_reaches(point: vec3<f32>, frag_coord: vec2<f32>) -> f32 {
-    if lights.n_directional_lights == 0u
-        || (lights.directional_lights[0].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) == 0u {
+/// shadow map, so a rock's shadow cuts through the cloud at the right height. 1 without its
+/// shadow map.
+fn star_unshadowed(point: vec3<f32>, towards_star: vec3<f32>, frag_coord: vec2<f32>) -> f32 {
+    if (lights.directional_lights[0].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) == 0u {
         return 1.0;
     }
     let view_z = (view.view_from_world * vec4(point, 1.0)).z;
-    return fetch_directional_shadow(0u, vec4(point, 1.0), params.star_direction, view_z, frag_coord);
+    return fetch_directional_shadow(0u, vec4(point, 1.0), towards_star, view_z, frag_coord);
 }
 
 /// Interleaved gradient noise: a per-pixel offset for the march, so its steps don't show
@@ -230,12 +211,24 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
 
-    // The view drawing this, and its layer of the light field.
+    // The view drawing this, and the star (none: the fog is lit by the lamps alone).
     let view = view_index();
-    let layer = i32(view);
+    let has_star = lights.n_directional_lights > 0u;
+    let towards_star = select(vec3(0.0, 0.0, 1.0), lights.directional_lights[0].direction_to_light, has_star);
     let time = globals.time;
     let step_length = march_length / f32(STEPS);
-    let luminance = vec3(0.2126, 0.7152, 0.0722);
+    // The fog between each sample and the star, its own and other clouds': worked out at
+    // both ends of the march and interpolated between them (it changes smoothly along a
+    // few metres of ray), as the closed form per sample made the fog cost several times as
+    // much. The cloud's top and its side towards the star catch the light, and other clouds
+    // shade it too.
+    var star_depth_at = vec2(0.0);
+    if has_star {
+        star_depth_at = vec2(
+            star_fog_depth(entry, towards_star),
+            star_fog_depth(entry + direction * march_length, towards_star),
+        );
+    }
     var transmittance = 1.0;
     var light = vec3(0.0);
     var t = step_length * pixel_jitter(mesh.position.xy);
@@ -251,23 +244,17 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
         if density <= 0.0 {
             continue;
         }
-        let uv = point.xy / params.field_size;
-        let sources_here = textureSampleLevel(source_light, light_sampler, uv, layer, 0.0);
-        let star_reaches = star_reaches(point, mesh.position.xy);
-        // The fog between here and the star, its own and other clouds': the light pass
-        // says how much of the star's light gets through to the plane here, and a sample
-        // higher up has less of the layer left to cross, so the top and the star's side
-        // catch the light.
-        let below_top = 1.0 - saturate((point.z - params.bottom) / (params.top - params.bottom));
-        let through_fog = pow(textureSampleLevel(cloud_shade, light_sampler, uv, layer, 0.0).r, below_top);
-        // Billows between here and the star shade it: their far side is darker.
-        let towards_star = coarse_at(point + params.star_direction * SELF_SHADOW_REACH, time, noise.warp);
-        let self_shade = exp(-SELF_SHADOW * max(towards_star - noise.coarse, 0.0) * min(clumped_shape(shape, noise), 1.0));
-        // Light sources sit in the plane, so the fog's underside gets more of their light.
-        let source_reach = 1.0 - 0.4 * (point.z - params.bottom) / (params.top - params.bottom);
-        let lit = params.star_color * star_reaches * through_fog * self_shade
-            + source_light_in_fog(SOURCE_GAIN * sources_here.rgb * source_reach)
-            + AMBIENT_GAIN * params.ambient_color;
+        let here = media_grid_light(media_grid, media_grid_sampler, view, point);
+        // The star where the rocks and the fog between here and it let it through.
+        var star_reach = 0.0;
+        if has_star {
+            let star_depth = mix(star_depth_at.x, star_depth_at.y, saturate((t - step_length) / march_length));
+            star_reach = star_unshadowed(point, towards_star, mesh.position.xy) * fog_transmittance_of(star_depth);
+            // Billows between here and the star shade it: their far side is darker.
+            let towards_billow = coarse_at(point + towards_star * SELF_SHADOW_REACH, time, noise.warp);
+            star_reach *= exp(-SELF_SHADOW * max(towards_billow - noise.coarse, 0.0) * min(clumped_shape(shape, noise), 1.0));
+        }
+        let lit = media_light(params.star_color, star_reach, here.rgb, LAMP_GAIN, AMBIENT_GAIN * params.ambient_color);
         let coverage = 1.0 - exp(-density * EXTINCTION * step_length);
         light += transmittance * coverage * lit;
         transmittance *= 1.0 - coverage;

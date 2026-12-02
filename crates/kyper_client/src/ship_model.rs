@@ -12,7 +12,7 @@ use bevy::{
 use kyper_sim::fitting::{Bow, Core, Engine, Module};
 use kyper_sim::prelude::*;
 
-use crate::lighting::{SceneMaterial, SightFog, SliceRows, scene_material};
+use crate::lighting::{SceneBuffers, SceneMaterial, SightFog, scene_material};
 use crate::models::{CargoFill, ModuleModelMeshes, load_module_model};
 use crate::render::CRYSTAL_COLOR;
 use crate::thruster::Thruster;
@@ -80,7 +80,7 @@ impl FromWorld for ShipModelAssets<StandardMaterial> {
 
 impl FromWorld for ShipModelAssets {
     fn from_world(world: &mut World) -> Self {
-        let slice_rows = world.resource::<SliceRows>().clone();
+        let scene_buffers = world.resource::<SceneBuffers>().clone();
         let ram_bow = ModuleModel::load(RAM_BOW_FILE, &mut world.resource_mut::<Assets<Mesh>>());
         let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
         let mut lit = |base_color: Color, emissive: LinearRgba| {
@@ -89,7 +89,7 @@ impl FromWorld for ShipModelAssets {
                 emissive,
                 ..default()
             };
-            materials.add(scene_material(&slice_rows, base, SightFog::Fogged))
+            materials.add(scene_material(&scene_buffers, base, SightFog::Fogged))
         };
         Self {
             paint: lit(Color::srgb(0.62, 0.64, 0.68), LinearRgba::BLACK),

@@ -1,4 +1,4 @@
-//! Materials that read the light field's textures by world XY, and what the materials share.
+//! The glow material, and what the materials share.
 
 use bevy::{
     asset::{AssetPath, embedded_asset, embedded_path},
@@ -10,7 +10,7 @@ use bevy::{
     shader::ShaderRef,
 };
 
-use super::{FIELD_SIZE, LightFieldTextures, SliceRows};
+use super::{MediaGrid, SceneBuffers};
 use crate::glimpse::GlimpseLooks;
 
 pub(super) fn plugin(app: &mut App) {
@@ -24,8 +24,8 @@ pub(super) fn plugin(app: &mut App) {
 }
 
 /// Shader modules other shaders import (`visibility.wesl`, `slice_visibility.wesl`,
-/// `scene_lighting.wesl`), kept loaded: Bevy only loads
-/// the imports of embedded shaders that something holds.
+/// `scene_lighting.wesl`, `media.wesl`, `fog_shade.wesl`), kept loaded: Bevy only loads the
+/// imports of embedded shaders that something holds.
 #[derive(Resource)]
 struct SharedShaders(#[allow(dead_code)] Vec<Handle<Shader>>);
 
@@ -37,6 +37,8 @@ impl FromWorld for SharedShaders {
             load(embedded_path!("visibility.wesl")),
             load(embedded_path!("slice_visibility.wesl")),
             load(embedded_path!("scene_lighting.wesl")),
+            load(embedded_path!("media.wesl")),
+            load(embedded_path!("fog_shade.wesl")),
         ])
     }
 }
@@ -58,66 +60,63 @@ fn update_glow_materials(looks: Res<GlimpseLooks>, mut materials: ResMut<Assets<
     }
 }
 
-/// Faint additive surfaces in the plane (dust, grid): glow where light reaches them, and
-/// fade in sight shadow.
+/// Faint additive surfaces and specks (the dust, its motes, the grid, explosion glows):
+/// glow where light reaches them, and fade in sight shadow. Lit like the media
+/// (`media.wesl`): the lamps' light from the media grid, the star from its shadow map.
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 pub struct GlowMaterial {
     #[uniform(0)]
     params: GlowParams,
-    #[texture(1, dimension = "2d_array")]
-    #[sampler(2)]
-    star_light: Handle<Image>,
-    #[texture(3, dimension = "2d_array")]
-    source_light: Handle<Image>,
-    #[texture(5, dimension = "2d_array")]
-    cloud_shade: Handle<Image>,
-    /// `SliceRows`: which view draws it, and what its ship sees.
+    /// `SceneBuffers`: which view draws it, what its ship sees, and the fog clouds.
     #[storage(120, read_only)]
     slice_lamps: Handle<ShaderBuffer>,
     #[storage(121, read_only)]
     slice_rows: Handle<ShaderBuffer>,
+    #[storage(122, read_only)]
+    fog_clouds: Handle<ShaderBuffer>,
+    /// `MediaGrid`.
+    #[texture(123, dimension = "2d_array")]
+    #[sampler(124)]
+    media_grid: Handle<Image>,
 }
 
 #[derive(ShaderType, Clone)]
 struct GlowParams {
     /// Shown regardless of light.
     unlit_color: LinearRgba,
-    /// Added where the star reaches (a hard shadow edge with soft trails).
+    /// Added where the star reaches.
     star_color: LinearRgba,
-    /// Multiplies the light sources' light where it reaches.
-    light_source_color: LinearRgba,
+    /// Multiplies the lamps' light where it reaches.
+    lamp_color: LinearRgba,
     /// In sight shadow, a faint hatching in this colour.
     fog_hatch_color: LinearRgba,
     /// In sight shadow, how much of what lies behind is hidden (0..1).
     fog_cover: f32,
-    field_size: f32,
     /// `GlimpseLooks::shader_params`: how faintly glimpsed things are drawn.
     glimpse: Vec4,
 }
 
 impl GlowMaterial {
     pub fn new(
-        textures: &LightFieldTextures,
-        slice_rows: &SliceRows,
+        grid: &MediaGrid,
+        scene_buffers: &SceneBuffers,
         unlit_color: Color,
         star_color: Color,
-        light_source_color: Color,
+        lamp_color: Color,
     ) -> Self {
         Self {
             params: GlowParams {
                 unlit_color: unlit_color.to_linear(),
                 star_color: star_color.to_linear(),
-                light_source_color: light_source_color.to_linear(),
+                lamp_color: lamp_color.to_linear(),
                 fog_hatch_color: LinearRgba::NONE,
                 fog_cover: 0.0,
-                field_size: FIELD_SIZE,
                 glimpse: GlimpseLooks::default().shader_params(),
             },
-            star_light: textures.star_light.clone(),
-            source_light: textures.source_light.clone(),
-            cloud_shade: textures.cloud_shade.clone(),
-            slice_lamps: slice_rows.lamps.clone(),
-            slice_rows: slice_rows.rows.clone(),
+            slice_lamps: scene_buffers.slice_lamps.clone(),
+            slice_rows: scene_buffers.slice_rows.clone(),
+            fog_clouds: scene_buffers.fog_clouds.clone(),
+            media_grid: grid.light.clone(),
         }
     }
 
@@ -138,8 +137,8 @@ impl GlowMaterial {
         self.params.star_color = color;
     }
 
-    pub fn set_light_source_color(&mut self, color: LinearRgba) {
-        self.params.light_source_color = color;
+    pub fn set_lamp_color(&mut self, color: LinearRgba) {
+        self.params.lamp_color = color;
     }
 }
 

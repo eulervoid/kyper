@@ -5,7 +5,7 @@
 //! Bevy light marked [`SliceOccluded`], 1024 directions) and a sight row for every view's
 //! ship (4096, so the fog of war stays sharp up close), from the outlines.
 //!
-//! Every material that draws things in the world binds the rows ([`SliceRows`]) and reads
+//! Every material that draws things in the world binds the rows (`SceneBuffers`) and reads
 //! them with `slice_visibility.wesl`: scene materials multiply each lamp by the share of it
 //! that gets past the cross-sections (soft by the lamp's size), all of them fog what the
 //! view's ship can't see. The rows are the sim's tests (light and sight blocked by the
@@ -17,7 +17,8 @@
 
 use bevy::{
     app::Propagate,
-    asset::{RenderAssetUsages, embedded_asset},
+    asset::embedded_asset,
+    camera::visibility::RenderLayers,
     mesh::MeshTag,
     prelude::*,
     render::{
@@ -25,7 +26,6 @@ use bevy::{
         extract_component::{ExtractComponent, ExtractComponentPlugin},
         extract_resource::{ExtractResource, ExtractResourcePlugin},
         render_resource::ShaderType,
-        storage::ShaderBuffer,
         sync_component::SyncComponent,
     },
     transform::TransformSystems,
@@ -51,8 +51,7 @@ const BODY_REACH: f32 = SIGHT_RANGE + 50.0;
 
 pub(super) fn plugin(app: &mut App) {
     embedded_asset!(app, "slice_rows.wesl");
-    app.init_resource::<SliceRows>()
-        .init_resource::<SliceFrame>()
+    app.init_resource::<SliceFrame>()
         .add_observer(tag_occluder)
         .add_systems(
             PostUpdate,
@@ -60,7 +59,6 @@ pub(super) fn plugin(app: &mut App) {
         );
     if app.get_sub_app(RenderApp).is_some() {
         app.add_plugins((
-            ExtractResourcePlugin::<SliceRows>::default(),
             ExtractResourcePlugin::<SliceFrame>::default(),
             ExtractComponentPlugin::<SliceOccluded>::default(),
         ));
@@ -72,13 +70,29 @@ pub(super) fn plugin(app: &mut App) {
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct SliceOccluded;
 
-/// A lamp as the rows see it, in the render world.
-#[derive(Component, Clone, Copy, Debug)]
+/// A lamp as the rows and the media grid see it, in the render world.
+#[derive(Component, Clone, Debug)]
 pub struct ExtractedSliceLamp {
-    pub(super) origin: Vec2,
+    pub(super) position: Vec3,
     pub(super) range: f32,
+    /// Its colour times its brightness at 1 m (`kyper_sim::Lamp::intensity`).
+    pub(super) color: Vec3,
+    /// Its size (m), which softens the edges of what blocks it.
+    pub(super) radius: f32,
+    /// A spotlight's cone; none for a point light.
+    pub(super) cone: Option<ExtractedCone>,
     /// Per view, a byte of how faint its owner is drawn (`DrawnClarity::mesh_tag`).
     pub(super) faintness: u32,
+    /// The views that draw it: only they get its light.
+    pub(super) layers: RenderLayers,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ExtractedCone {
+    /// Unit vector along its axis.
+    pub(super) direction: Vec3,
+    pub(super) inner_angle: f32,
+    pub(super) outer_angle: f32,
 }
 
 impl SyncComponent<RenderApp> for SliceOccluded {
@@ -91,55 +105,61 @@ impl ExtractComponent<RenderApp> for SliceOccluded {
         Option<&'static PointLight>,
         Option<&'static SpotLight>,
         Option<&'static MeshTag>,
+        Option<&'static RenderLayers>,
     );
     type QueryFilter = ();
     type Out = ExtractedSliceLamp;
 
     fn extract_component(
-        (transform, point, spot, tag): (
+        (transform, point, spot, tag, layers): (
             &GlobalTransform,
             Option<&PointLight>,
             Option<&SpotLight>,
             Option<&MeshTag>,
+            Option<&RenderLayers>,
         ),
     ) -> Option<ExtractedSliceLamp> {
-        let range = point
-            .map(|light| light.range)
-            .or(spot.map(|light| light.range))?;
+        let (color, intensity, range, radius, cone) = match (point, spot) {
+            (Some(light), _) => (
+                light.color,
+                light.intensity,
+                light.range,
+                light.radius,
+                None,
+            ),
+            (None, Some(light)) => {
+                let cone = ExtractedCone {
+                    direction: transform.forward().into(),
+                    inner_angle: light.inner_angle,
+                    outer_angle: light.outer_angle,
+                };
+                (
+                    light.color,
+                    light.intensity,
+                    light.range,
+                    light.radius,
+                    Some(cone),
+                )
+            }
+            (None, None) => return None,
+        };
         Some(ExtractedSliceLamp {
-            origin: transform.translation().truncate(),
+            position: transform.translation(),
             range,
+            color: color.to_linear().to_vec3() * lamp_intensity(intensity),
+            radius,
+            cone,
             // The upper half carries an occluder id, never a lamp's (`occluder_id`).
             faintness: tag.map_or(0, |tag| tag.value & 0xffff),
+            layers: layers.cloned().unwrap_or_default(),
         })
     }
 }
 
-/// The storage buffers the materials bind (at 120 and 121): `lamps` holds, per Bevy light
-/// and per view, where its row lies (`GpuSliceLamps`); `rows` the rows themselves.
-#[derive(Resource, Clone, ExtractResource)]
-#[extract_app(RenderApp)]
-pub struct SliceRows {
-    pub lamps: Handle<ShaderBuffer>,
-    pub rows: Handle<ShaderBuffer>,
-}
-
-impl FromWorld for SliceRows {
-    fn from_world(world: &mut World) -> Self {
-        let mut buffers = world.resource_mut::<Assets<ShaderBuffer>>();
-        let lamps = GpuSliceLamps::min_size().get();
-        let rows = ROW_ENTRIES as u64 * std::mem::size_of::<Vec2>() as u64;
-        Self {
-            lamps: buffers.add(ShaderBuffer::with_size(
-                lamps,
-                RenderAssetUsages::RENDER_WORLD,
-            )),
-            rows: buffers.add(ShaderBuffer::with_size(
-                rows,
-                RenderAssetUsages::RENDER_WORLD,
-            )),
-        }
-    }
+/// A Bevy light's brightness at 1 m (`kyper_sim::Lamp::intensity`) from its intensity in
+/// lumens: the inverse of `lamps::bevy_intensity`.
+fn lamp_intensity(lumens: f32) -> f32 {
+    lumens / (4.0 * std::f32::consts::PI * std::f32::consts::PI)
 }
 
 /// Directions in all rows together: the views' sight rows first, then the lamps'.

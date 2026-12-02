@@ -1,7 +1,8 @@
-// Bevy's `apply_pbr_lighting` (bevy_pbr 0.20.1, `render/pbr_functions.wesl`) with one
-// change: each point and spot light is multiplied by how much of it reaches the pixel past
+// Bevy's `apply_pbr_lighting` (bevy_pbr 0.20.1, `render/pbr_functions.wesl`) with two
+// changes: each point and spot light is multiplied by how much of it reaches the pixel past
 // the plane's cross-sections (`slice_visibility::lamp_clear`), unless Bevy gave it a shadow
-// map, and by how clearly the view draws its owner (`lamp_clarity`). The features no `SceneMaterial` uses
+// map, and by how clearly the view draws its owner (`lamp_clarity`); and every light by the
+// share of it the fog clouds let through (`fog_shade`). The features no `SceneMaterial` uses
 // (clearcoat, anisotropy, transmission, lightmaps, irradiance volumes, environment maps,
 // rect lights, contact shadows, cluster debugging) are left out. On a Bevy upgrade, diff
 // the light loop against Bevy's.
@@ -18,9 +19,10 @@ import bevy_pbr::render::{
     mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
 };
 import super::slice_visibility::{lamp_clarity, lamp_clear};
+import super::fog_shade::{fog_transmittance, star_through_fog};
 
 /// `pbr_input` lit by the star, the lamps (each blocked by the cross-sections, as the sim
-/// blocks it) and the ambient light. `view_index` is the view drawing it (`view_index`),
+/// blocks it), both dimmed by the fog they cross, and the ambient light. `view_index` is the view drawing it (`view_index`),
 /// `own_occluder` the occluder id of the body it lies on (0 for none).
 fn apply_scene_lighting(in: pbr_types::PbrInput, view_index: u32, own_occluder: u32) -> vec4<f32> {
     var output_color: vec4<f32> = in.material.base_color;
@@ -72,8 +74,12 @@ fn apply_scene_lighting(in: pbr_types::PbrInput, view_index: u32, own_occluder: 
             i = i + 1u) {
         let light_id = clustering::get_clusterable_object_id(i);
         let light = &view_bindings::clustered_lights.data[light_id];
-        let reach = lamp_clarity(light_id, view_index)
+        var reach = lamp_clarity(light_id, view_index)
             * lamp_clear(light_id, (*light).position_radius.xy, (*light).position_radius.w, point, own_occluder);
+        if reach <= 0.0 {
+            continue;
+        }
+        reach *= fog_transmittance((*light).position_radius.xy, point);
         if reach <= 0.0 {
             continue;
         }
@@ -107,6 +113,7 @@ fn apply_scene_lighting(in: pbr_types::PbrInput, view_index: u32, own_occluder: 
         if reach <= 0.0 {
             continue;
         }
+        reach *= fog_transmittance((*light).position_radius.xy, point);
         direct_light += lighting::spot_light(light_id, &lighting_input, true) * reach;
     }
 
@@ -119,6 +126,7 @@ fn apply_scene_lighting(in: pbr_types::PbrInput, view_index: u32, own_occluder: 
             shadow = shadows::fetch_directional_shadow(i, in.world_position, in.world_normal, view_z, in.frag_coord.xy);
             shadow *= in.directional_shadow_factor;
         }
+        shadow *= star_through_fog(in.world_position.xyz, view_bindings::lights.directional_lights[i].direction_to_light);
         direct_light += lighting::directional_light(i, &lighting_input, true) * shadow;
     }
 

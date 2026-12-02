@@ -13,7 +13,7 @@ use crate::button_labels::ButtonLabels;
 use crate::camera::PlayerView;
 use crate::hud::HudLayout;
 use crate::input::ControlledShip;
-use crate::lighting::{SceneMaterial, SightFog, SliceRows, scene_material};
+use crate::lighting::{SceneBuffers, SceneMaterial, SightFog, scene_material};
 use crate::models::{Model, Models};
 use crate::render::{
     BEAM_Z, CANNON_COLOR, CHARGE_CANNON_COLOR, CRYSTAL_COLOR, GRENADE_LAUNCHER_COLOR, LocalSight,
@@ -71,10 +71,10 @@ struct SalvageAssets {
 
 impl FromWorld for SalvageAssets {
     fn from_world(world: &mut World) -> Self {
-        let slice_rows = world.resource::<SliceRows>().clone();
+        let scene_buffers = world.resource::<SceneBuffers>().clone();
         let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
         let spent = materials.add(scene_material(
-            &slice_rows,
+            &scene_buffers,
             StandardMaterial::from_color(Color::srgb(0.12, 0.12, 0.12)),
             SightFog::Unfogged,
         ));
@@ -89,7 +89,7 @@ impl FromWorld for SalvageAssets {
                 unlit: true,
                 ..default()
             };
-            materials.add(scene_material(&slice_rows, base, SightFog::Fogged))
+            materials.add(scene_material(&scene_buffers, base, SightFog::Fogged))
         };
         Self {
             marker,

@@ -12,8 +12,7 @@ import bevy_pbr::{
         pbr_types,
     },
 };
-import super::visibility::{drawn_clarity, dithered_out};
-import super::slice_visibility::view_index;
+import super::visibility::{view_index, drawn_clarity, dithered_out};
 
 /// The start of `SceneParams` in `scene_material.wesl`.
 struct ScenePrepassParams {

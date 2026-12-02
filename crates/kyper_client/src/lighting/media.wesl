@@ -1,0 +1,70 @@
+// The media shading model (PLAN §7.4): how the fog clouds, smoke, blast dust and the dust
+// motes turn the light that reaches them into the light they scatter, and how sight shadow
+// (the fog of war) looks. Plain WGSL, without imports or bindings: materials import it, and
+// the particle shaders (bevy_hanabi), which can't import, include it as text
+// (`lighting::MEDIA_WGSL`). Change it here only.
+
+/// Sight shadows (fog) keep this share of a colour's brightness and of its saturation.
+const FOG_OF_WAR_BRIGHTNESS: f32 = 0.35;
+const FOG_OF_WAR_SATURATION: f32 = 0.2;
+
+/// The lamps' light in a medium eases into this brightness (its brightest channel), keeping
+/// its hue: near a lamp, it stays its own colour instead of washing out into white.
+const MEDIA_LAMP_KNEE: f32 = 8.0;
+/// The lamps' light in a medium is this much more saturated, so a coloured lamp still tints
+/// it clearly through its grey and the tonemapping.
+const MEDIA_LAMP_SATURATION: f32 = 1.4;
+
+/// How `color` looks in sight shadow: darker and nearly grey.
+fn fogged(color: vec3<f32>) -> vec3<f32> {
+    let grey = vec3(dot(color, vec3(0.2126, 0.7152, 0.0722)));
+    return mix(grey, color, FOG_OF_WAR_SATURATION) * FOG_OF_WAR_BRIGHTNESS;
+}
+
+/// `color` eased into a brightness of `MEDIA_LAMP_KNEE` (its brightest channel), keeping
+/// its hue, and made more saturated.
+fn media_lamp_light(color: vec3<f32>) -> vec3<f32> {
+    let eased = color / (1.0 + max(color.r, max(color.g, color.b)) / MEDIA_LAMP_KNEE);
+    let grey = vec3(dot(eased, vec3(0.2126, 0.7152, 0.0722)));
+    return max(mix(grey, eased, MEDIA_LAMP_SATURATION), vec3(0.0));
+}
+
+/// The light a medium scatters (before its albedo): the star's light where it reaches
+/// (`star_reach`, 0..1, past the rocks and the fog), the lamps' light (`lamps`, in their
+/// colours, past the cross-sections and the fog), scattered `lamp_gain` times as strongly as
+/// a surface takes it, and the ambient light. Out of the view's sight, fog the result
+/// (`fogged`).
+fn media_light(
+    star_color: vec3<f32>,
+    star_reach: f32,
+    lamps: vec3<f32>,
+    lamp_gain: f32,
+    ambient: vec3<f32>,
+) -> vec3<f32> {
+    return star_color * star_reach + media_lamp_light(lamp_gain * lamps) + ambient;
+}
+
+// The media grid's layout (`media_grid.rs`; a test checks they match).
+const MEDIA_GRID_SIZE: f32 = 160.0;
+const MEDIA_GRID_BOTTOM: f32 = -2.0;
+const MEDIA_GRID_LAYER_STEP: f32 = 0.5;
+const MEDIA_GRID_HEIGHTS: u32 = 13u;
+const MEDIA_GRID_LAYERS_PER_VIEW: u32 = 14u;
+
+/// The light the media grid `grid` holds for view `view` at `point`, between the two height
+/// layers around it: rgb = the lamps' light, a = the star's share.
+fn media_grid_light(grid: texture_2d_array<f32>, grid_sampler: sampler, view: u32, point: vec3<f32>) -> vec4<f32> {
+    let uv = point.xy / MEDIA_GRID_SIZE;
+    let height = clamp((point.z - MEDIA_GRID_BOTTOM) / MEDIA_GRID_LAYER_STEP, 0.0, f32(MEDIA_GRID_HEIGHTS - 1u));
+    let below = min(u32(height), MEDIA_GRID_HEIGHTS - 2u);
+    let first = view * MEDIA_GRID_LAYERS_PER_VIEW + below;
+    let lower = textureSampleLevel(grid, grid_sampler, uv, first, 0.0);
+    let upper = textureSampleLevel(grid, grid_sampler, uv, first + 1u, 0.0);
+    return mix(lower, upper, height - f32(below));
+}
+
+/// Whether view `view`'s ship sees `point` (0..1), from the media grid `grid`.
+fn media_grid_in_sight(grid: texture_2d_array<f32>, grid_sampler: sampler, view: u32, point: vec2<f32>) -> f32 {
+    let layer = view * MEDIA_GRID_LAYERS_PER_VIEW + MEDIA_GRID_HEIGHTS;
+    return textureSampleLevel(grid, grid_sampler, point / MEDIA_GRID_SIZE, layer, 0.0).r;
+}

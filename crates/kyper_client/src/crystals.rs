@@ -32,18 +32,24 @@ const CLUSTER_SIZE_EMPTY: f32 = 0.12;
 const CLUSTER_SIZE_FULL: f32 = 0.42;
 /// Slots with less than this don't show.
 const MIN_VISIBLE_AMOUNT: f32 = 0.05;
-/// The light of a full cluster (a growing one is dimmer), held this far (m) out of the rock
-/// so the rock's own outline doesn't block it, and of a loose gem.
-const CLUSTER_LIGHT: LightPool = LightPool {
-    radius: 3.0,
-    brightness: 0.35,
+/// Slots this close (m) to the first of a group share its light: every light costs per
+/// pixel and per media texel near it, so a rock's crystals light it as a few groups (the
+/// sim places slots in up to three runs along the outline), not slot by slot.
+const SLOT_GROUP_REACH: f32 = 4.0;
+/// The light of a group of slots, held this far (m) out of the rock so the rock's own
+/// outline doesn't block it, as bright as `brightness` per full slot (a growing one is
+/// dimmer), up to [`MAX_SLOT_GROUP_BRIGHTNESS`]; and the light of a loose gem.
+const SLOT_GROUP_LIGHT: LightPool = LightPool {
+    radius: 4.0,
+    brightness: 0.1,
     color: LinearRgba::rgb(0.3, 1.6, 1.1),
 };
-const CLUSTER_LIGHT_OUT: f32 = 0.5;
+const MAX_SLOT_GROUP_BRIGHTNESS: f32 = 0.4;
+const SLOT_GROUP_LIGHT_OUT: f32 = 0.6;
 const PICKUP_LIGHT: LightPool = LightPool {
     radius: 1.5,
-    brightness: 0.2,
-    ..CLUSTER_LIGHT
+    brightness: 0.15,
+    ..SLOT_GROUP_LIGHT
 };
 /// The gems of a cluster, in the slot's frame (x points out of the rock, size 1): offset,
 /// angle off the outward direction, scale.
@@ -198,11 +204,31 @@ struct SurfaceCrystal {
     slot: usize,
 }
 
-/// The light of a crystal slot's cluster, a child of its asteroid beside the cluster: the
-/// cluster scales with its amount, which would scale the light's height too.
+/// The light of a group of slots near each other ([`SLOT_GROUP_REACH`]), a child of their
+/// asteroid (not of a cluster: clusters scale with their amount, which would scale the
+/// light's height too).
 #[derive(Component)]
-struct SurfaceCrystalLight {
-    slot: usize,
+struct SlotGroupLight {
+    slots: Vec<usize>,
+}
+
+/// The deposit's slots in groups: each slot joins the first group whose first slot lies
+/// within [`SLOT_GROUP_REACH`], or starts one.
+fn slot_groups(deposit: &CrystalDeposit) -> Vec<Vec<usize>> {
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (slot, crystal) in deposit.slots.iter().enumerate() {
+        let near = groups.iter_mut().find(|group| {
+            deposit.slots[group[0]]
+                .local_position
+                .distance(crystal.local_position)
+                <= SLOT_GROUP_REACH
+        });
+        match near {
+            Some(group) => group.push(slot),
+            None => groups.push(vec![slot]),
+        }
+    }
+    groups
 }
 
 /// Spawns a cluster per slot when a deposit appears (or its slots change), and sizes and
@@ -212,10 +238,7 @@ fn sync_surface_crystals(
     config: Res<CrystalConfig>,
     deposits: Query<(Entity, &CrystalDeposit, Option<&Children>), Changed<CrystalDeposit>>,
     mut clusters: Query<(&SurfaceCrystal, &mut Transform, &mut Visibility, &Children)>,
-    mut lights: Query<
-        (&SurfaceCrystalLight, &mut LightPool, &mut Transform),
-        Without<SurfaceCrystal>,
-    >,
+    mut lights: Query<(&SlotGroupLight, &mut LightPool, &mut Transform), Without<SurfaceCrystal>>,
     mut gems: Query<&mut MeshMaterial3d<SceneMaterial>>,
     mut commands: Commands,
 ) {
@@ -249,13 +272,6 @@ fn sync_surface_crystals(
                         ChildOf(asteroid),
                     ))
                     .id();
-                commands.spawn((
-                    Name::new("Surface crystal light"),
-                    SurfaceCrystalLight { slot },
-                    cluster_light(&config, crystal.amount),
-                    cluster_light_transform(crystal.local_position, outward),
-                    ChildOf(asteroid),
-                ));
                 for (index, (offset, angle, scale)) in CLUSTER_GEMS.into_iter().enumerate() {
                     commands.spawn((
                         Mesh3d(pick(&assets.gems, seed.wrapping_add(index as u64))),
@@ -268,16 +284,23 @@ fn sync_surface_crystals(
                     ));
                 }
             }
+            for slots in slot_groups(deposit) {
+                let (light, transform) = slot_group_light(&config, deposit, &slots);
+                commands.spawn((
+                    Name::new("Crystal slot group light"),
+                    SlotGroupLight { slots },
+                    light,
+                    transform,
+                    ChildOf(asteroid),
+                ));
+            }
             continue;
         }
         for light in existing_lights {
-            let Ok((surface, mut pool, mut transform)) = lights.get_mut(light) else {
+            let Ok((group, mut pool, mut transform)) = lights.get_mut(light) else {
                 continue;
             };
-            let crystal = deposit.slots[surface.slot];
-            let outward = crystal.local_position.normalize_or(Vec2::Y);
-            *pool = cluster_light(&config, crystal.amount);
-            *transform = cluster_light_transform(crystal.local_position, outward);
+            (*pool, *transform) = slot_group_light(&config, deposit, &group.slots);
         }
         for cluster in existing {
             let Ok((surface, mut transform, mut visibility, gem_children)) =
@@ -315,21 +338,29 @@ fn cluster_transform(
         .with_scale(Vec3::splat(size))
 }
 
-fn cluster_light(config: &CrystalConfig, amount: f32) -> LightPool {
-    let fill = (amount / config.slot_capacity).clamp(0.0, 1.0);
-    let brightness = if amount < MIN_VISIBLE_AMOUNT {
-        0.0
-    } else {
-        CLUSTER_LIGHT.brightness * (0.2 + 0.8 * fill)
+/// The light of the group of `slots`: as bright as their crystals, out of the rock from
+/// their middle.
+fn slot_group_light(
+    config: &CrystalConfig,
+    deposit: &CrystalDeposit,
+    slots: &[usize],
+) -> (LightPool, Transform) {
+    let crystals = slots.iter().map(|&slot| deposit.slots[slot]);
+    let full_slots: f32 = crystals
+        .clone()
+        .filter(|crystal| crystal.amount >= MIN_VISIBLE_AMOUNT)
+        .map(|crystal| 0.2 + 0.8 * (crystal.amount / config.slot_capacity).clamp(0.0, 1.0))
+        .sum();
+    let middle =
+        crystals.map(|crystal| crystal.local_position).sum::<Vec2>() / slots.len().max(1) as f32;
+    let outward = middle.normalize_or(Vec2::Y);
+    let light = LightPool {
+        brightness: (SLOT_GROUP_LIGHT.brightness * full_slots).min(MAX_SLOT_GROUP_BRIGHTNESS),
+        ..SLOT_GROUP_LIGHT
     };
-    LightPool {
-        brightness,
-        ..CLUSTER_LIGHT
-    }
-}
-
-fn cluster_light_transform(position: Vec2, outward: Vec2) -> Transform {
-    Transform::from_translation((position + outward * CLUSTER_LIGHT_OUT).extend(0.0))
+    let transform =
+        Transform::from_translation((middle + outward * SLOT_GROUP_LIGHT_OUT).extend(0.0));
+    (light, transform)
 }
 
 fn cluster_visibility(amount: f32) -> Visibility {

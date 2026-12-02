@@ -55,6 +55,11 @@ impl FromWorld for ShipModelAssets {
     }
 }
 
+/// A child of a ship (or derelict ship) that is part of its model, so it can be rebuilt
+/// when the ship's modules change.
+#[derive(Component)]
+pub struct ShipModelPart;
+
 const ENGINE_GLOW_BRIGHTNESS: f32 = 2.5;
 const CARGO_FILL_BRIGHTNESS: f32 = 2.5;
 
@@ -99,6 +104,7 @@ pub fn insert_ship_model(
             _ => &assets.paint,
         };
         entity.with_child((
+            ShipModelPart,
             Mesh3d(meshes.add(prism(&outline, height))),
             MeshMaterial3d(material.clone()),
             Transform::from_translation(placed.centre.extend(0.0)),
@@ -109,6 +115,7 @@ pub fn insert_ship_model(
                 let size = Vec3::new(placed.size.x * 0.6, 0.06, height * 0.6);
                 let at = placed.centre - Vec2::Y * (placed.size.y / 2.0 + size.y / 2.0);
                 entity.with_child((
+                    ShipModelPart,
                     Mesh3d(meshes.add(Cuboid::from_size(size))),
                     MeshMaterial3d(assets.engine_glow.clone()),
                     Transform::from_translation(at.extend(height / 2.0)),
@@ -120,6 +127,7 @@ pub fn insert_ship_model(
                 let centre = placed.centre.extend(height + half.z);
                 let strip = Mesh::from(Cuboid::from_size(half * 2.0)).translated_by(centre);
                 entity.with_child((
+                    ShipModelPart,
                     CargoFill::new(pod_index, pods, centre - half, centre + half),
                     Mesh3d(meshes.add(strip)),
                     MeshMaterial3d(assets.cargo_fill.clone()),

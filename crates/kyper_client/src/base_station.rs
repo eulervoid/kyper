@@ -40,7 +40,14 @@ pub fn plugin(app: &mut App) {
             OnExit(GameState::BaseStation),
             save_profiles.run_if(not(net::joined)),
         )
-        .add_systems(Update, receive_own_profile)
+        .add_systems(
+            Update,
+            (
+                receive_own_profile,
+                request_local_fitting.run_if(net::joined),
+            )
+                .chain(),
+        )
         .add_systems(
             Update,
             (show_profiles, show_ready_button, show_server_status)
@@ -109,6 +116,33 @@ impl LocalProfile {
 /// server last sent it.
 #[derive(Component, Debug, Clone)]
 pub(crate) struct ServerProfile(pub(crate) Profile);
+
+/// A joined player flies the lobby's SHIP too: while the loadout their profile on the
+/// server keeps has another fitting, ask for it (when either changes). The server takes it
+/// with the loadout once the match starts.
+fn request_local_fitting(
+    session: Res<net::Session>,
+    local_fitting: Res<LocalFitting>,
+    server_profiles: Query<Ref<ServerProfile>>,
+    mut senders: Query<&mut MessageSender<ProfileRequest>>,
+) {
+    let net::Session::Join { client } = *session else {
+        return;
+    };
+    let Ok(profile) = server_profiles.get(client) else {
+        return;
+    };
+    let fitting = local_fitting.0.fitting();
+    if !(profile.is_changed() || local_fitting.is_changed()) || profile.0.loadout.fitting == fitting
+    {
+        return;
+    }
+    let loadout = Loadout {
+        fitting,
+        ..profile.0.loadout.clone()
+    };
+    request(&mut senders, client, ProfileRequest::SetLoadout(loadout));
+}
 
 fn receive_own_profile(
     mut clients: Query<(Entity, &mut MessageReceiver<OwnProfile>), With<Client>>,

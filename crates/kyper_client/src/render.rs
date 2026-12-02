@@ -1550,8 +1550,9 @@ fn draw_evac_pointers<const VIEW: usize>(
 }
 
 /// Beams of the ships, grapplers and scavengers the view's player sees; an attached one only
-/// if they see its target too, so it doesn't give away where something hidden is. They use
-/// the interpolated `Transform`s so the line stays glued to the meshes.
+/// if they see its target too, so it doesn't give away where something hidden is. Targets
+/// that are always visible (rocks, derelicts, transports: not `Observable`) never hide it.
+/// They use the interpolated `Transform`s so the line stays glued to the meshes.
 fn draw_beams<const VIEW: usize>(
     mut gizmos: Gizmos<SightGizmos<VIEW>>,
     sight: LocalSight,
@@ -1560,6 +1561,7 @@ fn draw_beams<const VIEW: usize>(
     config: Res<BeamConfig>,
     holders: Query<(Entity, &TractorBeam, &Transform)>,
     targets: Query<&Transform>,
+    observables: Query<(), With<Observable>>,
     holds: Query<(&Cargo, &Salvage)>,
     inputs: Query<&ShipInput>,
     transports: Query<&Transport>,
@@ -1597,7 +1599,7 @@ fn draw_beams<const VIEW: usize>(
                 tension,
                 ..
             } => {
-                if !sight.sees(view, target) {
+                if observables.contains(target) && !sight.sees(view, target) {
                     continue;
                 }
                 let Ok(target_tf) = targets.get(target) else {

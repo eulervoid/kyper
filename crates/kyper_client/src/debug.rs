@@ -84,6 +84,7 @@ use lightyear::prelude::{LocalId, MessageSender};
 
 use crate::base_station::ServerProfile;
 use crate::camera::{FollowCamera, PlayerView};
+use crate::glimpse::GlimpseLooks;
 use crate::input::{ControlledShip, HeldButton, HeldInput, PlayerController};
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster};
 use crate::{GameState, LocalShips, net};
@@ -116,6 +117,10 @@ pub fn plugin(app: &mut App) {
         ResourceInspectorPlugin::<CanisterConfig>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),
         ResourceInspectorPlugin::<LightConfig>::default()
+            .run_if(input_toggle_active(false, KeyCode::F2)),
+        ResourceInspectorPlugin::<ConcealmentConfig>::default()
+            .run_if(input_toggle_active(false, KeyCode::F2)),
+        ResourceInspectorPlugin::<GlimpseLooks>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),
         ResourceInspectorPlugin::<ItemConfig>::default()
             .run_if(input_toggle_active(false, KeyCode::F2)),
@@ -716,6 +721,8 @@ const LIGHT_TEST_REACH: f32 = 24.0;
 /// ship can't see even in plain view (sight shadow, or beyond its optics) with a blue one
 /// across it, using the sim's own tests. Rendered shadows and fog should line up with
 /// them, except that the renderer leaves out lights of things no local player can see.
+/// What the view's ship glimpses (PLAN §7.3) gets a yellow ring, as strong as clearly the
+/// sim says it is made out, so the fade can be checked against the band.
 fn draw_light_test(
     mut gizmos: Gizmos,
     config: Res<LightConfig>,
@@ -724,8 +731,25 @@ fn draw_light_test(
     occluders: Query<&Occluder>,
     cameras: Query<(&Transform, Option<&PlayerView>), With<FollowCamera>>,
     ships: Query<(&Position, &Optics), (With<Ship>, Without<ShipInactive>)>,
+    sights: Query<&Sight>,
+    positions: Query<&Position>,
 ) {
     let no_filter = SpatialQueryFilter::default();
+    for view in cameras.iter().filter_map(|(_, view)| view) {
+        let glimpsed = sights
+            .get(view.ship)
+            .map(|sight| sight.glimpsed.as_slice())
+            .unwrap_or_default();
+        for glimpse in glimpsed {
+            if let Ok(position) = positions.get(glimpse.entity) {
+                gizmos.circle(
+                    Isometry3d::from_translation(position.0.extend(0.5)),
+                    2.5,
+                    Color::srgba(1.0, 0.85, 0.2, 0.25 + 0.75 * glimpse.clarity),
+                );
+            }
+        }
+    }
     for (camera, view) in &cameras {
         let sight = view.and_then(|view| ships.get(view.ship).ok());
         let center =

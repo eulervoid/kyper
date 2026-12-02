@@ -15,6 +15,7 @@ mod dualsense;
 mod explosion;
 mod fog;
 mod gamepad_mappings;
+mod glimpse;
 mod gun;
 mod hit;
 mod hud;
@@ -88,6 +89,7 @@ fn main() {
             shield::plugin,
             debug::plugin,
             hud::plugin,
+            glimpse::plugin,
         ))
         .add_plugins((
             ui::plugin,

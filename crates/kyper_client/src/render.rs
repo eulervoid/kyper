@@ -14,7 +14,7 @@ use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::{RenderLayers, VisibilitySystems},
     ecs::system::SystemParam,
-    mesh::{Indices, PrimitiveTopology},
+    mesh::{Indices, MeshTag, PrimitiveTopology},
     prelude::*,
 };
 use kyper_sim::{arena::ArenaConfig, canister::canister_transfer, fitting::Module, prelude::*};
@@ -45,6 +45,7 @@ const DUST_MOTE_DENSITY: f32 = 0.12;
 use crate::{
     LocalShip, LocalShips,
     camera::PlayerView,
+    glimpse::DrawnClarity,
     gun::Barrel,
     lighting::{GlowMaterial, LightFieldTextures, LightPool, LitMaterial, StarShadow},
     models::{Model, ModelLamp, Models, SENTRY_HEAD_SEAT, SHIP_TURRET_SEAT},
@@ -62,12 +63,20 @@ pub fn plugin(app: &mut App) {
         .init_gizmo_group::<PointerGizmos<1>>()
         .init_gizmo_group::<SightGizmos<0>>()
         .init_gizmo_group::<SightGizmos<1>>()
-        // `apply_sight` puts each observable on the layers of the views that see it, and
-        // its children (thrusters, beams, lamps, shields) follow.
-        .add_plugins(HierarchyPropagatePlugin::<RenderLayers>::new(PostUpdate))
+        // `apply_sight` puts each observable on the layers of the views that draw it, with
+        // how faintly each draws it, and its children (thrusters, beams, lamps, shields)
+        // follow.
+        .add_plugins((
+            HierarchyPropagatePlugin::<RenderLayers>::new(PostUpdate),
+            HierarchyPropagatePlugin::<MeshTag>::new(PostUpdate),
+        ))
         .configure_sets(
             PostUpdate,
-            PropagateSet::<RenderLayers>::default().before(VisibilitySystems::CheckVisibility),
+            (
+                PropagateSet::<RenderLayers>::default(),
+                PropagateSet::<MeshTag>::default(),
+            )
+                .before(VisibilitySystems::CheckVisibility),
         )
         .add_observer(add_asteroid_visuals)
         .add_observer(add_projectile_visuals)
@@ -105,7 +114,7 @@ pub fn plugin(app: &mut App) {
                 )
                     .chain(),
                 toggle_reveal_all,
-                apply_sight,
+                apply_sight.after(crate::glimpse::ease_drawn_clarity),
                 draw_beams::<0>,
                 draw_beams::<1>,
                 blink_armed_mines,
@@ -558,42 +567,50 @@ fn spawn_starfield(
 #[derive(Resource, Default)]
 pub struct RevealAll(pub(crate) bool);
 
-/// What each local player sees. Each split-screen view draws what its own player sees, as
-/// single player would: the other local ship too only if theirs sees it.
+/// What each local player sees, and how clearly each view draws it ([`DrawnClarity`]). Each
+/// split-screen view draws what its own player sees, as single player would: the other
+/// local ship too only if theirs sees it.
 #[derive(SystemParam)]
 pub struct LocalSight<'w, 's> {
     reveal: Res<'w, RevealAll>,
     views: Query<'w, 's, &'static PlayerView>,
-    sights: Query<'w, 's, &'static Sight>,
+    drawn: Query<'w, 's, &'static DrawnClarity>,
 }
 
 impl LocalSight<'_, '_> {
-    /// Whether `view`'s player sees `entity`: their own ship, anything in its sight, and
-    /// everything when revealed.
-    pub fn sees(&self, view: &PlayerView, entity: Entity) -> bool {
-        self.reveal.0
-            || view.ship == entity
-            || self
-                .sights
-                .get(view.ship)
-                .is_ok_and(|sight| sight.visible.contains(&entity))
+    /// How clearly `view` draws `entity` (0..1): its own ship and everything while revealed
+    /// fully, observables by their [`DrawnClarity`], anything else not at all.
+    pub fn clarity(&self, view: &PlayerView, entity: Entity) -> f32 {
+        if self.reveal.0 || view.ship == entity {
+            return 1.0;
+        }
+        self.drawn
+            .get(entity)
+            .ok()
+            .and_then(|drawn| drawn.0.get(view.index).copied())
+            .unwrap_or(0.0)
     }
 
-    /// The render layers of the views that see `entity`: what to draw it on.
-    pub fn layers_seeing(&self, entity: Entity) -> RenderLayers {
-        self.layers_where(|view| self.sees(view, entity))
+    /// Whether `view` draws `entity` at all.
+    pub fn draws(&self, view: &PlayerView, entity: Entity) -> bool {
+        self.clarity(view, entity) > 0.0
     }
 
-    /// The render layers of the views for which `seen` holds, or of all views when
+    /// The render layers of the views that draw `entity`: what to draw it on.
+    pub fn layers_drawing(&self, entity: Entity) -> RenderLayers {
+        self.layers_where(|view| self.draws(view, entity))
+    }
+
+    /// The render layers of the views for which `drawn` holds, or of all views when
     /// revealed. Without views (no match on), layer 0, which every camera draws.
-    pub fn layers_where(&self, mut seen: impl FnMut(&PlayerView) -> bool) -> RenderLayers {
+    pub fn layers_where(&self, mut drawn: impl FnMut(&PlayerView) -> bool) -> RenderLayers {
         if self.views.is_empty() {
             return RenderLayers::default();
         }
         let layers = self
             .views
             .iter()
-            .filter(|view| self.reveal.0 || seen(view))
+            .filter(|view| self.reveal.0 || drawn(view))
             .map(|view| PlayerView::own_layer(view.index));
         RenderLayers::from_iter(layers)
     }
@@ -607,8 +624,9 @@ fn toggle_reveal_all(keys: Res<ButtonInput<KeyCode>>, mut reveal: ResMut<RevealA
 }
 
 /// Draw ships, canisters, mines, seekers, sentries, grapplers, scavengers and nests only in
-/// the views whose player sees them, children included (`Propagate`); hide inactive ships
-/// in every view.
+/// the views that draw them (clarity above 0), children included (`Propagate`), and as
+/// faintly as each view draws them (their `MeshTag`, propagated likewise); hide inactive
+/// ships in every view.
 fn apply_sight(
     sight: LocalSight,
     mut observables: Query<
@@ -616,25 +634,36 @@ fn apply_sight(
             Entity,
             &mut Visibility,
             Option<&mut Propagate<RenderLayers>>,
+            Option<&mut Propagate<MeshTag>>,
+            Option<&DrawnClarity>,
             Has<ShipInactive>,
         ),
         With<Observable>,
     >,
     mut commands: Commands,
 ) {
-    for (entity, mut visibility, layers, inactive) in &mut observables {
+    for (entity, mut visibility, layers, tag, drawn, inactive) in &mut observables {
         visibility.set_if_neq(if inactive {
             Visibility::Hidden
         } else {
             Visibility::Inherited
         });
-        let seeing = Propagate(sight.layers_seeing(entity));
+        let drawing = Propagate(sight.layers_drawing(entity));
         match layers {
             Some(mut layers) => {
-                layers.set_if_neq(seeing);
+                layers.set_if_neq(drawing);
             }
             None => {
-                commands.entity(entity).insert(seeing);
+                commands.entity(entity).insert(drawing);
+            }
+        }
+        let faintness = Propagate(drawn.copied().unwrap_or_default().mesh_tag());
+        match tag {
+            Some(mut tag) => {
+                tag.set_if_neq(faintness);
+            }
+            None => {
+                commands.entity(entity).insert(faintness);
             }
         }
     }
@@ -1490,7 +1519,8 @@ fn draw_charge_lines<const VIEW: usize>(
         else {
             continue;
         };
-        if !sight.sees(view, ship) {
+        let clarity = sight.clarity(view, ship);
+        if clarity <= 0.0 {
             continue;
         }
         let charge = config.charge(since_tick, tick.0);
@@ -1499,7 +1529,8 @@ fn draw_charge_lines<const VIEW: usize>(
         } else {
             materials.other_ship.color
         };
-        let alpha = CHARGE_LINE_ALPHA[0] + (CHARGE_LINE_ALPHA[1] - CHARGE_LINE_ALPHA[0]) * charge;
+        let alpha = (CHARGE_LINE_ALPHA[0] + (CHARGE_LINE_ALPHA[1] - CHARGE_LINE_ALPHA[0]) * charge)
+            * clarity;
         let direction = turret.direction();
         let start = transform.translation.truncate() + direction * config.muzzle_offset;
         let end = start + direction * CHARGE_LINE_LENGTH;
@@ -1619,7 +1650,9 @@ fn draw_beams<const VIEW: usize>(
     };
     let secs = time.elapsed_secs();
     for (holder, beam, holder_tf) in &holders {
-        if !sight.sees(view, holder) {
+        // A beam fades with its holder (and with what it holds, if that can hide).
+        let mut fade = sight.clarity(view, holder);
+        if fade <= 0.0 {
             continue;
         }
         let from = holder_tf.translation.truncate();
@@ -1628,11 +1661,12 @@ fn draw_beams<const VIEW: usize>(
                 // Full strength for the first half of its reach, then fading out smoothly
                 // towards the end of it.
                 let direction = direction.normalize_or_zero();
+                let holder_fade = fade;
                 const STEPS: usize = 16;
                 let points = (0..=STEPS).map(|step| {
                     let along = step as f32 / STEPS as f32;
                     let fade = 1.0 - ((along - 0.5) / 0.5).clamp(0.0, 1.0);
-                    let alpha = 0.12 * fade * fade * (3.0 - 2.0 * fade);
+                    let alpha = 0.12 * fade * fade * (3.0 - 2.0 * fade) * holder_fade;
                     let point = from + direction * config.range * along;
                     (point.extend(BEAM_Z), Color::srgba(0.4, 0.9, 1.0, alpha))
                 });
@@ -1644,8 +1678,11 @@ fn draw_beams<const VIEW: usize>(
                 tension,
                 ..
             } => {
-                if observables.contains(target) && !sight.sees(view, target) {
-                    continue;
+                if observables.contains(target) {
+                    fade = fade.min(sight.clarity(view, target));
+                    if fade <= 0.0 {
+                        continue;
+                    }
                 }
                 let Ok(target_tf) = targets.get(target) else {
                     continue;
@@ -1657,6 +1694,7 @@ fn draw_beams<const VIEW: usize>(
                 let slack = Color::srgba(0.3, 0.8, 1.0, 0.35);
                 let taut = Color::srgb(1.0, 0.5, 0.4);
                 let color = slack.mix(&taut, tension.clamp(0.0, 1.0));
+                let color = color.with_alpha(color.alpha() * fade);
                 gizmos.circle(
                     Isometry3d::from_translation(anchor.extend(BEAM_Z)),
                     0.25,
@@ -1706,9 +1744,9 @@ fn draw_beams<const VIEW: usize>(
                     }
                 }
                 if unloading {
-                    draw_value_flow(&mut gizmos, from, anchor, secs);
+                    draw_value_flow(&mut gizmos, from, anchor, secs, fade);
                 } else if emptying {
-                    draw_value_flow(&mut gizmos, anchor, from, secs);
+                    draw_value_flow(&mut gizmos, anchor, from, secs, fade);
                 }
             }
             TractorBeam::Idle | TractorBeam::Broken => {}
@@ -1759,12 +1797,13 @@ const VALUE_FLOW_AMPLITUDE: f32 = 0.18;
 
 /// Value moving along a beam, from the end that gives it (`source`) to the end that takes
 /// it (`sink`): bursts of wavy light travelling that way, which flatten and fade towards
-/// both ends.
+/// both ends. `fade` scales its alpha, as the beam's.
 fn draw_value_flow<Config: GizmoConfigGroup>(
     gizmos: &mut Gizmos<Config>,
     source: Vec2,
     sink: Vec2,
     secs: f32,
+    fade: f32,
 ) {
     let offset = sink - source;
     let length = offset.length();
@@ -1786,7 +1825,7 @@ fn draw_value_flow<Config: GizmoConfigGroup>(
             source + along * distance + across * ripple * VALUE_FLOW_AMPLITUDE * burst * taper;
         (
             point.extend(BEAM_Z + 0.01),
-            CRYSTAL_COLOR.with_alpha(0.15 + 0.85 * burst * taper),
+            CRYSTAL_COLOR.with_alpha((0.15 + 0.85 * burst * taper) * fade),
         )
     });
     gizmos.linestrip_gradient(points);

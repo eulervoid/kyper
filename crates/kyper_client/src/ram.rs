@@ -81,7 +81,7 @@ fn show_ram_hits(
     mut commands: Commands,
 ) {
     for hit in hits.read() {
-        let seeing = sight.layers_seeing(hit.rammer);
+        let seeing = sight.layers_drawing(hit.rammer);
         let at = hit.at.extend(HIT_Z);
         let seed = hit.rammer.to_bits() as u32 ^ hit.at.x.to_bits() ^ hit.at.y.to_bits();
         spawn_hit(

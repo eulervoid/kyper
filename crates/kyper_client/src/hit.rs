@@ -134,7 +134,7 @@ fn show_projectile_hits(
             _ => position.0,
         };
         let seeing = match target {
-            Some((_, true, _)) => sight.layers_seeing(hit.target),
+            Some((_, true, _)) => sight.layers_drawing(hit.target),
             Some((_, false, _)) | None => {
                 let target_filter = SpatialQueryFilter::from_excluded_entities([hit.target]);
                 sight.layers_where(|view: &PlayerView| {

@@ -2,6 +2,7 @@
 // shadow (see `lighting/mod.rs`).
 import bevy_pbr::render::forward_io::VertexOutput;
 import bevy_pbr::render::mesh_view_bindings::view;
+import bevy_pbr::render::mesh_functions;
 
 /// `LightLayers` in `materials.rs`: where each layer of the light texture is centred.
 struct LightLayers {
@@ -35,6 +36,8 @@ struct GlowParams {
     fog_cover: f32,
     field_size: f32,
     light_layers: LightLayers,
+    // x = faint brightness, y = faint saturation, z = opaque clarity (`GlimpseLooks`).
+    glimpse: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> params: GlowParams;
@@ -79,6 +82,27 @@ fn fogged(color: vec3<f32>) -> vec3<f32> {
     return mix(grey, color, FOG_SATURATION) * FOG_BRIGHTNESS;
 }
 
+/// How clearly the view drawing this draws the thing it belongs to (0..1): its byte of the
+/// mesh's tag (`DrawnClarity::mesh_tag` in `glimpse.rs`) says how faint it is. The view is
+/// the light layer's: one field per view, in view order. Untagged meshes are clear.
+/// (The same in `lit_material.wesl`, `lit_prepass.wesl` and `glow_material.wesl`.)
+fn drawn_clarity(instance_index: u32, layer: i32) -> f32 {
+    let faint = (mesh_functions::get_tag(instance_index) >> (8u * u32(layer))) & 0xffu;
+    return 1.0 - f32(faint) / 255.0;
+}
+
+/// How opaque a thing drawn at `clarity` is (`GlimpseLooks::opacity`).
+fn glimpse_opacity(glimpse: vec4<f32>, clarity: f32) -> f32 {
+    return saturate(clarity / glimpse.z);
+}
+
+/// How `color` looks on a thing drawn at `clarity`: darker and greyer the fainter it is.
+fn glimpsed(glimpse: vec4<f32>, color: vec3<f32>, clarity: f32) -> vec3<f32> {
+    let grey = vec3(dot(color, vec3(0.2126, 0.7152, 0.0722)));
+    let saturation = mix(glimpse.y, 1.0, clarity);
+    return mix(grey, color, saturation) * mix(glimpse.x, 1.0, clarity);
+}
+
 /// Spacing (m) and line width (m) of the fog's diagonal hatching.
 const HATCH_SPACING: f32 = 0.8;
 const HATCH_WIDTH: f32 = 0.09;
@@ -104,7 +128,11 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     var color = params.unlit_color.rgb + params.star_color.rgb * star
         + params.light_source_color.rgb * min(sources, vec3(LIGHT_SOURCE_LIMIT));
     color = mix(color, fogged(color), fog) + params.fog_hatch_color.rgb * hatching(mesh.world_position.xy) * fog;
+    // Glimpsed things (a faint ship's flames, its shield's shimmer) fade with it.
+    let clarity = drawn_clarity(mesh.instance_index, layer);
+    let opacity = glimpse_opacity(params.glimpse, clarity);
+    color = glimpsed(params.glimpse, color, clarity) * opacity;
     // `AlphaMode::Premultiplied`: alpha 0 adds the colour to what's behind; the fog's cover
     // hides some of it.
-    return vec4(color, params.fog_cover * fog);
+    return vec4(color, params.fog_cover * fog * opacity);
 }

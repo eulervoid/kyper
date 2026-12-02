@@ -6060,7 +6060,10 @@ fn a_salvaged_module_is_carried_not_fitted() {
     let hold_config = app.world().resource::<HoldConfig>().clone();
     let hold = app.world().get::<Hold>(ship).unwrap();
     assert_eq!(hold.modules(), [Module::Engine(Engine::Large)]);
-    assert_eq!(hold.load_grams(&hold_config), hold_config.module_grams);
+    assert_eq!(
+        hold.load_grams(&hold_config),
+        hold_config.large_engine_grams
+    );
     assert_eq!(
         app.world().get::<Fitting>(ship),
         Some(&Fitting::default()),
@@ -6690,6 +6693,24 @@ fn a_destroyed_ship_loses_its_loadout() {
         app.world().get::<Haul>(ship).unwrap().lost,
         test_loadout().gear(),
         "nothing more is lost"
+    );
+}
+
+#[test]
+fn the_free_fitting_drops_no_modules() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    destroy_ship(&mut app, ship);
+    let dropped: Vec<Pickup> = app
+        .world_mut()
+        .query::<&Pickup>()
+        .iter(app.world())
+        .cloned()
+        .collect();
+    assert_eq!(
+        dropped,
+        [Pickup::Weapon(WeaponKind::MiningLaser)],
+        "only the fitted weapon: the free fitting isn't loot"
     );
 }
 

@@ -39,7 +39,6 @@ struct FogParams {
     // See `FogLooks` in `fog_material.rs`.
     wispiness: f32,
     noise_scale: f32,
-    tints: array<vec3<f32>, 2>,
     // Unit vector towards the star.
     star_direction: vec3<f32>,
     ambient_color: vec3<f32>,
@@ -72,7 +71,7 @@ const STEPS: i32 = 14;
 /// Extinction (per m) where the cloud is at its thickest.
 const EXTINCTION: f32 = 0.55;
 /// A light, slightly blue grey (against the star's warm white): the share of the light the
-/// fog scatters, before the cloud's own tint.
+/// fog scatters, before its tint (`fog_tint`).
 const ALBEDO: vec3<f32> = vec3(0.25, 0.265, 0.29);
 /// The fog takes this much of the ambient light, less than smoke (`SMOKE_AMBIENT_GAIN`):
 /// fog that neither the star nor a light source reaches is a faint dark shape against
@@ -102,6 +101,13 @@ const WARP: f32 = 0.9;
 /// Half the band of noise values (0..1) over which the erosion fades in: the wider, the
 /// softer a wisp's edge.
 const EROSION_SOFTNESS: f32 = 0.2;
+/// Size (m) of the fog's colour patches: a cloud can shift from one hue to another across
+/// its extent, and clouds in different places get different hues.
+const TINT_SCALE: f32 = 50.0;
+/// How far the fog's colour strays from grey along each of its two axes (a share of the
+/// brightness, at the noise's extremes): kept faint, so the HUD, ships and the light
+/// sources' colours stay what stands out.
+const TINT_STRENGTH: f32 = 0.09;
 /// Lattice cells of the noise texture's billows along each side (the first octave of
 /// `NOISE_CHANNELS[0]` in `fog_material.rs`).
 const NOISE_CELLS: f32 = 8.0;
@@ -204,6 +210,20 @@ fn fog_density(point: vec3<f32>, shape: f32, noise: FogNoise) -> f32 {
     return min(billowed, 1.5) * (1.0 - smoothstep(0.2, 1.0, height)) * smoothstep(-0.05, 0.15, height);
 }
 
+/// The fog's faint colour at a world point, relative to grey (about 1 in luminance): a
+/// low-frequency colour noise drifting with the wind, from cold blue to dusty brown on one
+/// axis and from moss green to violet on the other, so all of them and grey in between
+/// occur. Read from the push channels, which are independent of the billows.
+fn fog_tint(point: vec2<f32>, time: f32) -> vec3<f32> {
+    let at = (point - DRIFT.xy * time) / (TINT_SCALE * NOISE_CELLS);
+    let noise = textureSampleLevel(noise_texture, noise_sampler, vec3(at, 0.37), 0.0).ba;
+    // Value noise stays near its middle; stretched, its extremes reach the full strength.
+    let axes = clamp((noise - 0.5) * 2.0, vec2(-1.0), vec2(1.0)) * TINT_STRENGTH;
+    let cold_to_warm = vec3(1.0, -0.05, -1.0);
+    let green_to_violet = vec3(0.6, -1.0, 1.0);
+    return vec3(1.0) + axes.x * cold_to_warm + axes.y * green_to_violet;
+}
+
 /// `color` eased into a brightness of `knee` (its brightest channel), keeping its hue, and
 /// made more saturated.
 fn source_light_in_fog(color: vec3<f32>) -> vec3<f32> {
@@ -281,10 +301,8 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
         let lit = params.star_color * star_reaches * through_fog * self_shade
             + source_light_in_fog(SOURCE_GAIN * sources_here.rgb * source_reach)
             + AMBIENT_GAIN * params.ambient_color;
-        // The cloud's own colour drifts between its two tints from clump to clump.
-        let tint = mix(params.tints[0], params.tints[1], smoothstep(0.3, 0.7, noise.clumps));
         let coverage = 1.0 - exp(-density * EXTINCTION * step_length);
-        light += transmittance * coverage * ALBEDO * tint * lit;
+        light += transmittance * coverage * lit;
         transmittance *= 1.0 - coverage;
         if transmittance < 0.01 {
             break;
@@ -293,9 +311,12 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     if transmittance >= 0.999 {
         discard;
     }
+    // The fog scatters a share of the light in its colour, which drifts too slowly to
+    // change along one ray.
+    let middle = entry + direction * (0.5 * march_length);
+    light *= ALBEDO * fog_tint(middle.xy, time);
     // Fog of war: like everything in the plane, the fog looks darker and greyer where the
     // view's ship can't see.
-    let middle = entry + direction * (0.5 * march_length);
     let in_sight = textureSampleLevel(sight, light_sampler, middle.xy / params.field_size, layer, 0.0).r;
     light = mix(fogged(light), light, in_sight);
     return vec4(light, 1.0 - transmittance);

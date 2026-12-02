@@ -93,11 +93,12 @@ fn lamps_light(point: vec3<f32>) -> vec3<f32> {
         }
         let cos_angle = dot(offset, lamp.direction) * inverseSqrt(max(distance_squared, 1e-8));
         let cone = saturate(cos_angle * lamp.cone_scale + lamp.cone_offset);
-        // Near the lamp, no brighter than a tenth of its range away, or right below it on
-        // the plane: the sim's lamps are shaped to light the plane out to their range (a
-        // headlight is hundreds of times as bright 1 m out), and the fog around a lamp would
-        // glow over everything near it, its own ship too.
-        let near = max(lamp.position.z, MEDIA_LAMP_NEAR * lamp.range);
+        // Near the lamp, no brighter than a tenth of its range away, nor than the plane right
+        // below it, and dimmer the higher above the plane: the sim's lamps are shaped to light
+        // the plane (a headlight is hundreds of times as bright 1 m out, and a pool's lamp
+        // hangs in the fog's layer), and the fog around a lamp would glow over everything near
+        // it, its own ship too.
+        let near = max(lamp.position.z + max(point.z, 0.0), MEDIA_LAMP_NEAR * lamp.range);
         let lit_distance_squared = max(distance_squared, near * near);
         let brightness = distance_attenuation(lit_distance_squared, lamp.range) * cone * cone
             * lamp_clarity(lamp.light_id, grid.view_index);

@@ -7,12 +7,14 @@
 //! ([`crate::slice`]). Server and clients build it from the replicated
 //! [`AsteroidShape`], so they derive the same slices.
 
-use std::f32::consts::FRAC_PI_2;
+use std::f32::consts::{FRAC_PI_2, TAU};
 
-use ::noise::{Fbm, NoiseFn, Perlin};
+use ::noise::{Fbm, MultiFractal, NoiseFn, Perlin};
 use bevy::prelude::*;
 use parry3d::query::SplitResult;
 use parry3d::shape::{TriMesh, TriMeshFlags};
+use rand::{RngExt, SeedableRng};
+use rand_chacha::ChaCha8Rng;
 
 use crate::asteroid::{AsteroidShape, AsteroidSource, Cut, procedural_outline};
 use crate::asteroid_model::AsteroidModels;
@@ -183,22 +185,39 @@ fn carve(mut mesh: TriMesh, cuts: &[Cut]) -> Option<TriMesh> {
     Some(mesh)
 }
 
-/// Subdivisions of the icosahedron a procedural rock starts from: 10 (n + 1)² + 2
-/// vertices, so about 1000 here.
-const ROCK_SUBDIVISIONS: usize = 9;
+/// About how long (m) the edges of a procedural rock's triangles are: the icosahedron it
+/// starts from is subdivided more the bigger the rock, so facets have straighter edges on
+/// big rocks and small rocks stay cheap. Up to `ROCK_MAX_SUBDIVISIONS`.
+const ROCK_EDGE_LENGTH: f32 = 0.8;
+/// 10 (n + 1)² + 2 vertices, so about 1500 on the biggest rocks: their chips stay below
+/// a millisecond to carve.
+const ROCK_MAX_SUBDIVISIONS: usize = 11;
 /// Latitude band (sine of the angle) around the equator that forms the rock's side: its
 /// vertices sit on the outline, so the silhouette is the outline.
 const ROCK_SIDE_BAND: f32 = 0.2;
 
-/// A lumpy, pebble-shaped rock over the procedural outline: an icosphere stretched to the
-/// outline sideways and to the rock's height vertically, then roughened with noise. A
+/// A rock over the procedural outline: an icosphere stretched to the outline sideways and
+/// to the rock's height vertically, swollen by a few broad lumps and sliced by facets. A
 /// band around its equator lies on the outline, with a vertex on each corner, so seen from
-/// above its silhouette is the outline; the lumps above and below only ever dent inwards.
+/// above its silhouette is the outline; the lumps and facets above and below only ever
+/// dent inwards.
+///
+/// The star sits only 7° above the plane, so every bump on a rock's top throws a shadow
+/// several times its height: the shape keeps to a few broad swells and flat facets, and
+/// the client draws the finer detail, which throws none.
 fn procedural_rock(seed: u64, radius: f32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
     let outline = procedural_outline(seed, radius);
     let half_height = AsteroidShape::procedural_height(radius) * 0.5;
-    let noise = Fbm::<Perlin>::new(seed as u32);
-    let (directions, triangles) = unit_icosphere(ROCK_SUBDIVISIONS);
+    let lumps = Fbm::<Perlin>::new(seed as u32).set_octaves(2);
+    let mut rng = ChaCha8Rng::seed_from_u64(seed ^ FACET_SEED);
+    let facets = [
+        Facet::cap(&mut rng, radius, half_height),
+        Facet::cap(&mut rng, radius, half_height),
+    ];
+    // An icosahedron's edge spans about 1.1 radians, split into `subdivisions + 1`.
+    let subdivisions =
+        ((1.1 * radius / ROCK_EDGE_LENGTH).ceil() as usize).clamp(4, ROCK_MAX_SUBDIVISIONS + 1) - 1;
+    let (directions, triangles) = unit_icosphere(subdivisions);
 
     let mut positions: Vec<Vec3> = directions
         .iter()
@@ -211,16 +230,19 @@ fn procedural_rock(seed: u64, radius: f32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
             let angle_above_band =
                 (latitude.asin() - band_angle).max(0.0) / (FRAC_PI_2 - band_angle) * FRAC_PI_2;
             let width = angle_above_band.cos();
-            // Lumps fade in away from the side band, which stays on the outline.
+            // Lumps and facets fade in away from the side band, which stays on the outline.
             let lumpiness = smoothstep(ROCK_SIDE_BAND, ROCK_SIDE_BAND + 0.35, latitude);
-            let bump = noise.get((direction * 2.2).as_dvec3().to_array()) as f32;
-            let dent = 1.0 - 0.18 * lumpiness * (bump * 0.5 + 0.5);
+            let lump = lumps.get((direction * 0.9).as_dvec3().to_array()) as f32;
+            let dent = 1.0 - 0.12 * lumpiness * (lump * 0.5 + 0.5);
             let xy = match Dir2::new(across) {
                 Ok(heading) => *heading * outline_reach(&outline, heading) * width * dent,
                 Err(_) => Vec2::ZERO,
             };
-            let height = (latitude * half_height * (1.0 + 0.3 * lumpiness * bump))
-                .max(latitude * half_height * 0.5);
+            let swollen = latitude * half_height * (1.0 + 0.35 * lumpiness * lump);
+            let cap = &facets[usize::from(direction.z < 0.0)];
+            let faceted = cap.height_at(xy).min(swollen);
+            let height =
+                (swollen + (faceted - swollen) * lumpiness).max(latitude * half_height * 0.45);
             xy.extend(height.copysign(direction.z))
         })
         .collect();
@@ -245,6 +267,60 @@ fn procedural_rock(seed: u64, radius: f32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
         }
     }
     (positions, triangles)
+}
+
+/// Salts a rock's seed for its facets, so they don't follow its outline's random numbers.
+const FACET_SEED: u64 = 0x5eed_fac7;
+
+/// Flat faces cut into a rock's top or bottom, like the cleavage faces of a broken stone:
+/// planes whose heights the cap may not rise above.
+struct Facet {
+    planes: Vec<FacetPlane>,
+}
+
+/// A plane over the rock's top: `level` high over its middle, falling by `slope` per
+/// metre (a gradient in the plane).
+struct FacetPlane {
+    level: f32,
+    slope: Vec2,
+}
+
+impl Facet {
+    /// Four to seven tilted faces around the cap, each falling towards one side, and
+    /// sometimes a flat table over the middle.
+    fn cap(rng: &mut ChaCha8Rng, radius: f32, half_height: f32) -> Self {
+        let count = rng.random_range(4..=7);
+        let turn = rng.random_range(0.0..TAU);
+        let mut planes: Vec<FacetPlane> = (0..count)
+            .map(|index| {
+                let angle =
+                    turn + (index as f32 + rng.random_range(-0.3..0.3)) / count as f32 * TAU;
+                // Through the cap's middle at `level`, down to `edge` of the height at
+                // 0.9 of the radius on its side.
+                let level = half_height * rng.random_range(0.85..1.1);
+                let edge = half_height * rng.random_range(-0.1..0.5);
+                FacetPlane {
+                    level,
+                    slope: Vec2::from_angle(angle) * (level - edge) / (0.9 * radius),
+                }
+            })
+            .collect();
+        if rng.random_bool(0.5) {
+            planes.push(FacetPlane {
+                level: half_height * rng.random_range(0.7..0.9),
+                slope: Vec2::from_angle(rng.random_range(0.0..TAU)) * 0.04,
+            });
+        }
+        Self { planes }
+    }
+
+    /// The highest the cap may rise over `xy`.
+    fn height_at(&self, xy: Vec2) -> f32 {
+        self.planes
+            .iter()
+            .map(|plane| plane.level - plane.slope.dot(xy))
+            .fold(f32::INFINITY, f32::min)
+    }
 }
 
 /// Vertices on the unit sphere, poles on ±Z, and outward-facing triangles of a subdivided

@@ -9,11 +9,17 @@ pub const SURFACE_COLOR: Color = Color::srgb(0.45, 0.42, 0.4);
 /// Freshly exposed rock on cut faces.
 const INTERIOR_COLOR: Color = Color::srgb(0.62, 0.56, 0.5);
 
-/// The render mesh of a rock, in its local frame. The rock surface is smooth-shaded; cut
-/// faces stay flat, so the cut edges read as sharp breaks. Vertex colours tint the
-/// material: white on the surface, lighter on cut faces so they read as interior rock.
+/// Faces meeting at a sharper angle than this (cosine, about 23°) keep a hard edge
+/// between them: the rock's facets and ridges read as breaks, its swells stay smooth.
+const CREASE_COSINE: f32 = 0.92;
+
+/// The render mesh of a rock, in its local frame. The rock surface is smooth-shaded except
+/// across creases (`CREASE_COSINE`); cut faces stay flat, so the cut edges read as sharp
+/// breaks. Vertex colours tint the material: white on the surface, lighter on cut faces so
+/// they read as interior rock.
 pub fn render_mesh(rock: &RockMesh) -> Mesh {
     let vertices = rock.vertices();
+    // The cross product's length is twice the area, so sums of these are area-weighted.
     let face_normal =
         |corners: &[Vec3; 3]| (corners[1] - corners[0]).cross(corners[2] - corners[0]);
     let faces: Vec<([Vec3; 3], [u32; 3], bool)> = rock
@@ -24,14 +30,17 @@ pub fn render_mesh(rock: &RockMesh) -> Mesh {
             (corners, indices, rock.is_cut_face(indices))
         })
         .collect();
-
-    // Area-weighted average of the adjacent surface faces (the cross product's length is
-    // twice the area). Split vertices are shared between triangles, so indices suffice.
-    let mut smooth_normals = vec![Vec3::ZERO; vertices.len()];
-    for (corners, indices, is_cut) in &faces {
+    let unit_normals: Vec<Vec3> = faces
+        .iter()
+        .map(|(corners, ..)| face_normal(corners).normalize_or_zero())
+        .collect();
+    // The surface faces around each vertex. Split vertices are shared between triangles,
+    // so indices suffice.
+    let mut faces_at = vec![Vec::new(); vertices.len()];
+    for (face, (_, indices, is_cut)) in faces.iter().enumerate() {
         if !is_cut {
             for index in indices {
-                smooth_normals[*index as usize] += face_normal(corners);
+                faces_at[*index as usize].push(face);
             }
         }
     }
@@ -45,14 +54,21 @@ pub fn render_mesh(rock: &RockMesh) -> Mesh {
     .extend(1.0)
     .to_array();
 
-    for (corners, indices, is_cut) in &faces {
-        let flat_normal = face_normal(corners).normalize_or_zero();
+    for (face, (corners, indices, is_cut)) in faces.iter().enumerate() {
+        let flat_normal = unit_normals[face];
         let color = if *is_cut { interior_tint } else { [1.0; 4] };
         for (corner, index) in corners.iter().zip(indices) {
             let normal = if *is_cut {
                 flat_normal
             } else {
-                smooth_normals[*index as usize].normalize_or(flat_normal)
+                // Averaged over the faces around this corner on the same side of every
+                // crease.
+                faces_at[*index as usize]
+                    .iter()
+                    .filter(|&&other| unit_normals[other].dot(flat_normal) > CREASE_COSINE)
+                    .map(|&other| face_normal(&faces[other].0))
+                    .sum::<Vec3>()
+                    .normalize_or(flat_normal)
             };
             positions.push(corner.to_array());
             normals.push(normal.to_array());

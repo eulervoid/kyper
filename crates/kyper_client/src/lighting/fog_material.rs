@@ -18,15 +18,15 @@
 //! another across its extent, and clouds in different places differ (`fog_tint`).
 
 use bevy::{
-    asset::{RenderAssetUsages, embedded_asset, embedded_path},
-    image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
+    asset::{embedded_asset, embedded_path},
     prelude::*,
-    render::render_resource::{AsBindGroup, Extent3d, ShaderType, TextureDimension, TextureFormat},
+    render::render_resource::{AsBindGroup, ShaderType},
     shader::ShaderRef,
 };
 use kyper_sim::prelude::*;
 
 use super::materials::{LightLayers, shader};
+use super::noise_texture::{random_sequence, tiling_image, tiling_value_noise};
 use super::{
     AMBIENT_COLOR, FIELD_SIZE, LightFieldFrame, LightFieldTextures, STAR_COLOR,
     update_light_field_frame,
@@ -71,85 +71,21 @@ impl FromWorld for FogNoise {
     }
 }
 
-/// Value noise on a lattice that wraps around the texture's edges, so the texture tiles.
+/// The four noises of `NOISE_CHANNELS`, interleaved per texel.
 fn bake_fog_noise() -> Image {
-    let mut state = 0x2545_f491_u32;
-    let mut random = move || {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        state as f32 / u32::MAX as f32
-    };
-    let channels: Vec<Vec<(usize, f32, Vec<f32>)>> = NOISE_CHANNELS
+    let mut random = random_sequence(0x2545_f491);
+    let channels: Vec<Vec<f32>> = NOISE_CHANNELS
         .iter()
-        .map(|octaves| {
-            octaves
+        .map(|octaves| tiling_value_noise(&mut random, NOISE_TEXELS, octaves))
+        .collect();
+    let data = (0..NOISE_TEXELS.pow(3))
+        .flat_map(|texel| {
+            channels
                 .iter()
-                .map(|&(cells, weight)| {
-                    let lattice = (0..cells * cells * cells).map(|_| random()).collect();
-                    (cells, weight, lattice)
-                })
-                .collect()
+                .map(move |channel| (channel[texel].clamp(0.0, 1.0) * 255.0).round() as u8)
         })
         .collect();
-    let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
-    let octave = |lattice: &[f32], cells: usize, texel: [usize; 3]| {
-        let cell_texels = (NOISE_TEXELS / cells) as f32;
-        let at = texel.map(|axis| axis as f32 / cell_texels);
-        let base = at.map(|axis| axis.floor() as usize);
-        let t = [0, 1, 2].map(|axis| smooth(at[axis].fract()));
-        let value = |dx: usize, dy: usize, dz: usize| {
-            let [x, y, z] = [
-                (base[0] + dx) % cells,
-                (base[1] + dy) % cells,
-                (base[2] + dz) % cells,
-            ];
-            lattice[(z * cells + y) * cells + x]
-        };
-        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
-        let plane = |dz| {
-            lerp(
-                lerp(value(0, 0, dz), value(1, 0, dz), t[0]),
-                lerp(value(0, 1, dz), value(1, 1, dz), t[0]),
-                t[1],
-            )
-        };
-        lerp(plane(0), plane(1), t[2])
-    };
-    let mut data = Vec::with_capacity(NOISE_TEXELS.pow(3) * channels.len());
-    for z in 0..NOISE_TEXELS {
-        for y in 0..NOISE_TEXELS {
-            for x in 0..NOISE_TEXELS {
-                for octaves in &channels {
-                    let value: f32 = octaves
-                        .iter()
-                        .map(|(cells, weight, lattice)| weight * octave(lattice, *cells, [x, y, z]))
-                        .sum();
-                    data.push((value.clamp(0.0, 1.0) * 255.0).round() as u8);
-                }
-            }
-        }
-    }
-    let mut image = Image::new(
-        Extent3d {
-            width: NOISE_TEXELS as u32,
-            height: NOISE_TEXELS as u32,
-            depth_or_array_layers: NOISE_TEXELS as u32,
-        },
-        TextureDimension::D3,
-        data,
-        TextureFormat::Rgba8Unorm,
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: ImageAddressMode::Repeat,
-        address_mode_v: ImageAddressMode::Repeat,
-        address_mode_w: ImageAddressMode::Repeat,
-        mag_filter: ImageFilterMode::Linear,
-        min_filter: ImageFilterMode::Linear,
-        ..default()
-    });
-    image
+    tiling_image(NOISE_TEXELS, data)
 }
 
 /// A fog cloud's volume. One per cloud: it holds the cloud's blobs.

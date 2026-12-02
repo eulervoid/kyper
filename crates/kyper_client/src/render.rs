@@ -48,7 +48,7 @@ use crate::{
     camera::PlayerView,
     glimpse::DrawnClarity,
     gun::Barrel,
-    lighting::{GlowMaterial, LightFieldTextures, LightPool, LitMaterial, StarShadow},
+    lighting::{GlowMaterial, LightFieldTextures, LightPool, LitMaterial, RockTexture, StarShadow},
     models::{Model, ModelLamp, Models, SENTRY_HEAD_SEAT, SHIP_TURRET_SEAT},
     ship_model::{ShipModelAssets, ShipModelPart, insert_ship_model, module_mesh, thruster_layout},
     thruster::Thrusters,
@@ -191,12 +191,16 @@ impl FromWorld for SolidMaterials {
                 ),
             }
         };
+        let rock_texture = world.resource::<RockTexture>().clone();
         Self {
-            asteroid: lit(
-                world,
-                asteroid_mesh::SURFACE_COLOR,
-                LinearRgba::BLACK,
-                StarShadow::SurfaceHeight,
+            asteroid: world.resource_mut::<Assets<LitMaterial>>().add(
+                LitMaterial::new(
+                    &textures,
+                    asteroid_mesh::SURFACE_COLOR,
+                    LinearRgba::BLACK,
+                    StarShadow::SurfaceHeight,
+                )
+                .with_rock_surface(&rock_texture),
             ),
             mine: lit(
                 world,
@@ -1998,7 +2002,7 @@ fn add_asteroid_visuals(
         return;
     };
     let mesh = match rock {
-        Some(rock) => asteroid_mesh::render_mesh(rock),
+        Some(rock) => asteroid_mesh::render_mesh(rock, &shape.source),
         None => extruded_polygon(&shape.vertices, shape.height),
     };
     commands.entity(insert.entity).insert((

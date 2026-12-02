@@ -208,7 +208,7 @@ fn spawn_rocks(
             continue;
         };
         commands.spawn((
-            Mesh3d(meshes.add(asteroid_mesh::render_mesh(&rock))),
+            Mesh3d(meshes.add(asteroid_mesh::render_mesh(&rock, &shape.source))),
             MeshMaterial3d(material.clone()),
             Transform::from_translation(position.extend(0.0)),
         ));

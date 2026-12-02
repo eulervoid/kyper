@@ -119,6 +119,12 @@ impl RockMesh {
         &self.vertices
     }
 
+    /// [`RockMesh::vertices`] where they lie in the uncut source, unsquashed: the same
+    /// point of rock has the same source position in every fragment cut from it.
+    pub fn source_vertices(&self) -> &[Vec3] {
+        self.carved.vertices()
+    }
+
     /// Counter-clockwise (outward facing) triangles, indexing [`RockMesh::vertices`].
     pub fn triangles(&self) -> &[[u32; 3]] {
         &self.triangles

@@ -6,10 +6,11 @@
 //! - Ships can switch on their own lights (a small pool plus a headlight cone), and
 //!   sentries sweep a searchlight. Both are a [`LightSource`] and light anything they reach.
 //! - Firing, using the beam, hard thrust and a breaking shield *expose* a ship for a moment.
-//! - Ship B is visible to ship A if B is lit (or exposed) and A has line of sight to it
-//!   (occluders block both light and sight) within A's [`SightRange`], or if B is within
-//!   A's short-range sensor. The same rule holds for hazards that look for ships (seekers,
-//!   sentries, grapplers), each with its own range.
+//! - Ship B is visible to ship A if A has line of sight to it (occluders block both light
+//!   and sight) and A's [`Optics`] beat B's concealment at that distance (darkness, fog and
+//!   exposure, [`crate::concealment`]), or if B is within A's short-range sensor. The same
+//!   rule holds for hazards that look for ships (seekers, sentries, grapplers), each with
+//!   its own optics.
 //! - Observers remember for a few seconds where they lost sight of a ship, or where a
 //!   radar ping found one ([`Contact`]).
 
@@ -19,6 +20,7 @@ use avian2d::prelude::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::concealment::{Cover, Optics, Surroundings};
 use crate::health::ShieldBroken;
 use crate::input::ShipInput;
 use crate::ship::{Propulsion, Ship, ShipInactive, Turret};
@@ -40,8 +42,9 @@ pub struct LightConfig {
     pub headlight_half_angle: f32,
     /// Ships see everything within this distance (m), lit or not, through rocks.
     pub sensor_radius: f32,
-    /// Ships see nothing farther away than this (m): safely beyond the corner of a view
-    /// (about 60 m on a 16:9 screen, 74 m on 21:9, 47 m on a split-screen half).
+    /// Ships' [`Optics::range`] (m): how far they see a ship in plain view, safely beyond
+    /// the corner of a view (about 60 m on a 16:9 screen, 74 m on 21:9, 47 m on a
+    /// split-screen half).
     pub ship_sight_range: f32,
     /// How long (ticks) firing, beam use, hard thrust or a shield break keep a ship exposed.
     pub exposure_ticks: u32,
@@ -168,14 +171,6 @@ impl Contact {
     }
 }
 
-/// How far (m) an observer sees lit things (PLAN §7.3); its sensor sees within
-/// [`LightConfig::sensor_radius`] regardless. Every observer kind sets it from its config
-/// when it is added: ships from [`LightConfig::ship_sight_range`], hazards as far as they
-/// use their `Sight`. An entity with `Sight` but no `SightRange` sees nothing.
-#[derive(Component, Reflect, Debug, Clone, Copy, PartialEq)]
-#[reflect(Component)]
-pub struct SightRange(pub f32);
-
 impl Sight {
     /// The contact for `ship`, if the observer knew of it recently.
     pub fn contact(&self, ship: Entity) -> Option<&Contact> {
@@ -197,9 +192,8 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<Sight>()
         .register_type::<Contact>()
         .register_type::<LightSource>()
-        .register_type::<SightRange>()
         .init_resource::<LightConfig>()
-        .add_observer(set_ship_sight_range)
+        .add_observer(set_ship_optics)
         .add_systems(
             FixedUpdate,
             (
@@ -224,10 +218,10 @@ pub(crate) fn plugin(app: &mut App) {
         );
 }
 
-fn set_ship_sight_range(trigger: On<Add<Ship>>, config: Res<LightConfig>, mut commands: Commands) {
-    commands
-        .entity(trigger.entity)
-        .insert(SightRange(config.ship_sight_range));
+fn set_ship_optics(trigger: On<Add<Ship>>, config: Res<LightConfig>, mut commands: Commands) {
+    commands.entity(trigger.entity).insert(Optics {
+        range: config.ship_sight_range,
+    });
 }
 
 fn update_exposure(
@@ -314,15 +308,75 @@ pub struct LightSource {
 }
 
 impl LightSource {
-    /// Whether `point` lies in the pool or cone of this light at `origin` (ignoring rocks).
-    pub fn covers(&self, origin: Vec2, point: Vec2) -> bool {
+    /// Brightness at which a point counts as fully lit (PLAN §7.3): the pool's at its
+    /// source, so a light always lights its owner fully.
+    pub const FULL_BRIGHTNESS: f32 = POOL_BRIGHTNESS;
+    /// Brightness below which a light adds nothing, and takes no ray.
+    pub const MIN_BRIGHTNESS: f32 = 1e-3;
+
+    /// How bright this light at `origin` is at `point`, ignoring rocks: the shape the
+    /// client's light pass draws (`light_field.wesl`, which mirrors these constants), so
+    /// what looks lit is as lit in the sim. The pool peaks at the source and falls off
+    /// like a point light; the cone has soft sides. Both fade out smoothly a little past
+    /// their nominal range.
+    pub fn brightness_at(&self, origin: Vec2, point: Vec2) -> f32 {
         let offset = point - origin;
         let distance = offset.length();
-        let in_pool = distance <= self.pool_radius;
-        let in_cone = distance <= self.cone_range
-            && self.cone_direction.angle_to(offset).abs() <= self.cone_half_angle;
-        in_pool || in_cone
+        let mut brightness = 0.0;
+        if self.pool_radius > 0.0 {
+            let core = POOL_CORE * self.pool_radius;
+            let pool_shape = 1.0 / (1.0 + (distance * distance) / (core * core));
+            brightness += POOL_BRIGHTNESS
+                * pool_shape
+                * falloff(distance, self.pool_radius * POOL_FADE_FACTOR);
+        }
+        if self.cone_range > 0.0 {
+            // Not `angle_to`, which is NaN at the source.
+            let angle = self
+                .cone_direction
+                .perp_dot(offset)
+                .atan2(self.cone_direction.dot(offset))
+                .abs();
+            let across = 1.0
+                - smoothstep(
+                    CONE_CORE * self.cone_half_angle,
+                    CONE_EDGE * self.cone_half_angle,
+                    angle,
+                );
+            let emerging = smoothstep(0.0, CONE_EMERGE, distance);
+            brightness += CONE_BRIGHTNESS
+                * across
+                * emerging
+                * falloff(distance, self.cone_range * CONE_FADE_FACTOR);
+        }
+        brightness
     }
+}
+
+/// How far past its nominal range (as a multiple of it) a light fades out.
+const POOL_FADE_FACTOR: f32 = 1.6;
+const POOL_BRIGHTNESS: f32 = 0.6;
+/// Share of the pool radius within which the pool stays near full brightness.
+const POOL_CORE: f32 = 0.5;
+const CONE_FADE_FACTOR: f32 = 1.8;
+/// The cone's sides soften from this share of its half angle to past it.
+const CONE_CORE: f32 = 0.5;
+const CONE_EDGE: f32 = 1.3;
+const CONE_BRIGHTNESS: f32 = 1.5;
+/// Distance (m) over which a cone builds up, so it doesn't add to the pool at the source.
+const CONE_EMERGE: f32 = 3.0;
+
+/// Smooth falloff from 1 at the light to 0 at `fade_distance`, flat near the light.
+fn falloff(distance: f32, fade_distance: f32) -> f32 {
+    let x = (distance / fade_distance).clamp(0.0, 1.0);
+    let window = 1.0 - x * x;
+    window * window
+}
+
+/// WGSL's `smoothstep`.
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Whether the star's light is blocked before reaching `point` (PLAN §7.2): the ray
@@ -381,7 +435,7 @@ struct SightTarget {
     exposed: bool,
     /// Excludes the target itself from the rays that end at it.
     filter: OnceCell<SpatialQueryFilter>,
-    lit: OnceCell<bool>,
+    cover: OnceCell<Cover>,
 }
 
 impl SightTarget {
@@ -389,40 +443,35 @@ impl SightTarget {
         self.filter
             .get_or_init(|| SpatialQueryFilter::from_excluded_entities([self.entity]))
     }
+
+    fn cover(&self, surroundings: &Surroundings) -> &Cover {
+        self.cover
+            .get_or_init(|| surroundings.cover(self.position, self.exposed, self.filter()))
+    }
 }
 
-/// Fills the `Sight` of every observer: ships, and hazards that hunt ships. Lights come
-/// from every [`LightSource`]: ships and sentries. Ships that dropped out of view since
-/// last tick become lost contacts, recorded where they are now (one tick past the last
-/// sighting).
+/// Fills the `Sight` of every observer: ships, and hazards that hunt ships (PLAN §7.3).
+/// An observer sees a target in line of sight within its optics' reach for the target's
+/// concealment against it, or within the sensor radius. One it saw last tick it keeps a
+/// little farther ([`ConcealmentConfig::hysteresis`](crate::concealment::ConcealmentConfig)).
+/// Ships that dropped out of view since last tick become lost contacts, recorded where they
+/// are now (one tick past the last sighting).
 ///
-/// Distance comes first: a target beyond an observer's [`SightRange`] takes no ray, and
-/// whether a target is lit (star shadow, light sources) is worked out the first time it is
-/// in some observer's range, so targets nobody is near cost nothing.
+/// Distance comes first: a target beyond an observer's [`Optics::range`] takes nothing
+/// more. What hides a target wherever it is seen from ([`Cover`]: its light, the fog around
+/// it, its exposure) is worked out the first time it is in some observer's range, so
+/// targets nobody is near cost nothing; the line-of-sight ray comes last.
 pub(crate) fn update_sight(
     tick: Res<SimTick>,
     config: Res<LightConfig>,
-    spatial: SpatialQuery,
-    occluders: Query<&Occluder>,
+    surroundings: Surroundings,
     targets: Query<
         (Entity, &Position, Option<&Exposure>),
         (With<Observable>, Without<ShipInactive>),
     >,
-    light_sources: Query<(&Position, &LightSource)>,
     ships: Query<(&Position, &LinearVelocity), (With<Ship>, Without<ShipInactive>)>,
-    mut observers: Query<(
-        Entity,
-        &Position,
-        &SightRange,
-        &mut Sight,
-        Has<ShipInactive>,
-    )>,
+    mut observers: Query<(Entity, &Position, &Optics, &mut Sight, Has<ShipInactive>)>,
 ) {
-    let star = Dir2::new(config.star_direction(*tick)).unwrap_or(Dir2::X);
-    let lights: Vec<(Vec2, LightSource)> = light_sources
-        .iter()
-        .map(|(position, light)| (position.0, *light))
-        .collect();
     let targets: Vec<SightTarget> = targets
         .iter()
         .map(|(entity, position, exposure)| SightTarget {
@@ -430,25 +479,14 @@ pub(crate) fn update_sight(
             position: position.0,
             exposed: exposure.is_some_and(|exposure| tick.0 < exposure.until_tick),
             filter: OnceCell::new(),
-            lit: OnceCell::new(),
+            cover: OnceCell::new(),
         })
         .collect();
-    let is_lit = |target: &SightTarget| {
-        *target.lit.get_or_init(|| {
-            let point = target.position;
-            let filter = target.filter();
-            target.exposed
-                || !in_star_shadow(&spatial, &occluders, &config, star, point, filter)
-                || lights.iter().any(|(origin, light)| {
-                    light.covers(*origin, point)
-                        && !blocked_by_occluder(&spatial, &occluders, *origin, point, filter)
-                })
-        })
-    };
     let sensor_squared = config.sensor_radius * config.sensor_radius;
+    let keep_stretch = 1.0 + surroundings.config.hysteresis;
 
     let mut previously_visible = Vec::new();
-    for (observer, position, range, mut sight, inactive) in &mut observers {
+    for (observer, position, optics, mut sight, inactive) in &mut observers {
         let Sight { visible, contacts } = &mut *sight;
         previously_visible.clear();
         previously_visible.append(visible);
@@ -457,22 +495,29 @@ pub(crate) fn update_sight(
             continue;
         }
         let here = position.0;
-        let range_squared = range.0 * range.0;
         for target in &targets {
             if target.entity == observer {
                 continue;
             }
+            let stretch = if previously_visible.contains(&target.entity) {
+                keep_stretch
+            } else {
+                1.0
+            };
             let distance_squared = target.position.distance_squared(here);
-            let seen = distance_squared <= sensor_squared
-                || (distance_squared <= range_squared
-                    && is_lit(target)
-                    && !blocked_by_occluder(
-                        &spatial,
-                        &occluders,
+            let seen = distance_squared <= sensor_squared || {
+                let range = optics.range * stretch;
+                distance_squared <= range * range && {
+                    let concealment = surroundings.concealment(
+                        target.cover(&surroundings),
                         here,
                         target.position,
-                        target.filter(),
-                    ));
+                    );
+                    let reach = optics.reach(concealment) * stretch;
+                    distance_squared <= reach * reach
+                        && !surroundings.blocked(here, target.position, target.filter())
+                }
+            };
             if seen {
                 visible.push(target.entity);
             }
@@ -496,5 +541,32 @@ pub(crate) fn update_sight(
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ship_light_lights_its_ship_and_its_cone_fully_then_fades() {
+        let config = LightConfig::default();
+        let light = LightSource {
+            pool_radius: config.ship_light_radius,
+            cone_direction: Vec2::X,
+            cone_range: config.headlight_range,
+            cone_half_angle: config.headlight_half_angle,
+        };
+        let lit =
+            |point: Vec2| light.brightness_at(Vec2::ZERO, point) / LightSource::FULL_BRIGHTNESS;
+        assert!(lit(Vec2::ZERO) >= 1.0, "its own ship");
+        assert!(
+            lit(Vec2::X * config.headlight_range) >= 1.0,
+            "the cone's end"
+        );
+        let dim = lit(Vec2::X * 40.0);
+        assert!(dim > 0.1 && dim < 0.6, "past the cone: {dim}");
+        assert_eq!(lit(Vec2::X * 55.0), 0.0, "faded out");
+        assert!(lit(Vec2::Y * 20.0) < 0.01, "beside the cone");
     }
 }

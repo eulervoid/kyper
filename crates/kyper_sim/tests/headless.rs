@@ -272,6 +272,7 @@ fn empty_app() -> App {
             With<Nest>,
             With<Scavenger>,
             With<Canister>,
+            With<FogCloud>,
         )>>()
         .iter(app.world())
         .collect();
@@ -3098,19 +3099,103 @@ fn headlight_reveals_shadowed_ships_and_firing_exposes() {
     assert!(sees(&app, a, b), "firing reveals B");
 }
 
-/// In open, starlit space: seen within `ship_sight_range`, not beyond it.
+/// In open, starlit space: seen within `ship_sight_range`, not beyond it (once out of
+/// view: one in view is kept a little farther).
 #[test]
 fn ships_see_nothing_beyond_their_sight_range() {
     let mut app = empty_app();
     let range = app.world().resource::<LightConfig>().ship_sight_range;
     let a = spawn_test_ship(&mut app, Vec2::ZERO);
-    let b = spawn_test_ship(&mut app, Vec2::new(range - 2.0, 0.0));
+    let b = spawn_test_ship(&mut app, Vec2::new(range + 2.0, 0.0));
     app.update();
     app.update();
-    assert!(sees(&app, a, b), "B is lit, in line of sight and in range");
-    teleport(&mut app, b, Vec2::new(range + 2.0, 0.0));
     assert!(!sees(&app, a, b), "B is beyond A's sight range");
     assert!(!sees(&app, b, a), "and A beyond B's");
+    teleport(&mut app, b, Vec2::new(range - 2.0, 0.0));
+    assert!(sees(&app, a, b), "B is lit, in line of sight and in range");
+}
+
+/// Balance (PLAN §7.3): a ship in a rock's shadow is seen only close, not at the range a
+/// lit one is.
+#[test]
+fn a_ship_in_star_shadow_is_seen_only_close() {
+    let (mut app, a, b) = visibility_scene();
+    assert!(!sees(&app, a, b), "20 m away in the shadow");
+    teleport(&mut app, a, Vec2::new(4.0, 12.0));
+    assert!(sees(&app, a, b), "12 m away, beyond the sensor");
+}
+
+/// A ship on the threshold doesn't flicker: once seen, it is kept a little beyond the
+/// reach it is found at, and found again only within that reach.
+#[test]
+fn sight_holds_a_ship_on_the_threshold() {
+    let (mut app, a, b) = visibility_scene();
+    let reach = 15.0; // 100 m optics, 0.85 concealment in the shadow
+    teleport(&mut app, a, Vec2::new(4.0, reach - 1.0));
+    assert!(sees(&app, a, b));
+    teleport(&mut app, a, Vec2::new(4.0, reach + 1.0));
+    assert!(sees(&app, a, b), "kept just past the reach");
+    teleport(&mut app, a, Vec2::new(4.0, reach * 1.1 + 0.5));
+    assert!(!sees(&app, a, b), "lost past the margin");
+    teleport(&mut app, a, Vec2::new(4.0, reach + 1.0));
+    assert!(!sees(&app, a, b), "not found again until within the reach");
+}
+
+/// One fog cloud like a match's core: a blob of radius 10 m and density 0.8 at the origin,
+/// in open starlit space, with a ship in its middle.
+fn fog_scene() -> (App, Entity) {
+    let mut app = empty_app();
+    app.world_mut().spawn(FogCloud::new(vec![FogBlob {
+        center: Vec2::ZERO,
+        radius: 10.0,
+        density: 0.8,
+    }]));
+    let hidden = spawn_test_ship(&mut app, Vec2::ZERO);
+    (app, hidden)
+}
+
+/// Balance (PLAN §7.3): fog hides a ship even closer than a shadow does.
+#[test]
+fn a_ship_in_fog_is_seen_closer_still() {
+    let (mut app, hidden) = fog_scene();
+    let observer = spawn_test_ship(&mut app, Vec2::new(12.0, 0.0));
+    app.update();
+    app.update();
+    assert!(
+        !sees(&app, observer, hidden),
+        "12 m away: a shadow would show it"
+    );
+    teleport(&mut app, observer, Vec2::new(9.0, 0.0));
+    assert!(sees(&app, observer, hidden), "9 m away, beyond the sensor");
+    // The fog in between blinds the observer too: a ship it looks at through the cloud
+    // is about as hidden as one in it.
+    let behind = spawn_test_ship(&mut app, Vec2::new(-12.0, 0.0));
+    teleport(&mut app, observer, Vec2::new(12.0, 0.0));
+    assert!(
+        !sees(&app, observer, behind),
+        "24 m away, through the cloud"
+    );
+    teleport(&mut app, observer, Vec2::new(-12.0, 30.0));
+    assert!(sees(&app, observer, behind), "30 m away, past the cloud");
+}
+
+/// Balance (PLAN §7.3): firing in fog gives a ship away from afar.
+#[test]
+fn firing_in_fog_gives_a_ship_away() {
+    let (mut app, hidden) = fog_scene();
+    let observer = spawn_test_ship(&mut app, Vec2::new(60.0, 0.0));
+    app.update();
+    app.update();
+    assert!(!sees(&app, observer, hidden));
+    // It fires away from the observer.
+    app.world_mut().entity_mut(hidden).insert(ShipInput {
+        aim: Vec2::NEG_X,
+        fire: true,
+        ..default()
+    });
+    app.update();
+    app.update();
+    assert!(sees(&app, observer, hidden), "60 m away, firing");
 }
 
 fn contacts(app: &App, observer: Entity) -> Vec<kyper_sim::light::Contact> {
@@ -3360,9 +3445,10 @@ fn ai_ignores_enemies_it_cannot_see() {
 fn ai_searches_where_it_lost_an_enemy_and_finds_it() {
     let (mut app, observer, target) = visibility_scene();
     app.world_mut().despawn(observer);
-    let ai = spawn_test_ai(&mut app, Vec2::new(4.0, 12.0));
+    // 18 m from the shadow: too far to see a ship in it.
+    let ai = spawn_test_ai(&mut app, Vec2::new(4.0, 18.0));
     let goal = |app: &mut App| app.world().get::<AiPilot>(ai).unwrap().goal;
-    teleport(&mut app, target, Vec2::new(4.0, -12.0));
+    teleport(&mut app, target, Vec2::new(4.0, -8.0));
     run_until(
         &mut app,
         64,

@@ -2,7 +2,7 @@
 //! and from each view's ship. A row is a circle of directions around a point in the plane,
 //! each with the distance to the first cross-section that way and which body's it is.
 //! Each frame, one compute dispatch (`slice_rows_pipeline`) builds a row for every lamp (a
-//! Bevy light marked [`SliceOccluded`], 1024 directions) and a sight row for every view's
+//! Bevy light marked [`PlaneLamp`], 1024 directions) and a sight row for every view's
 //! ship (4096, so the fog of war stays sharp up close), from the outlines.
 //!
 //! Every material that draws things in the world binds the rows (`SceneBuffers`) and reads
@@ -60,15 +60,20 @@ pub(super) fn plugin(app: &mut App) {
     if app.get_sub_app(RenderApp).is_some() {
         app.add_plugins((
             ExtractResourcePlugin::<SliceFrame>::default(),
-            ExtractComponentPlugin::<SliceOccluded>::default(),
+            ExtractComponentPlugin::<PlaneLamp>::default(),
         ));
         super::slice_rows_pipeline::build(app);
     }
 }
 
-/// A Bevy light the cross-sections block: every lamp of the game's (`crate::lighting::lamps`).
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct SliceOccluded;
+/// A Bevy light of the game's lamps (`crate::lighting::lamps`), shining from the plane as
+/// the sim's `kyper_sim::Lamp` does: the cross-sections block it, and it is softened near
+/// its source like the sim's lamp (`lamp_softening` in `slice_visibility.wesl`).
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+pub struct PlaneLamp {
+    /// `kyper_sim::Lamp::softening` (m).
+    pub softening: f32,
+}
 
 /// A lamp as the rows and the media grid see it, in the render world.
 #[derive(Component, Clone, Debug)]
@@ -79,6 +84,8 @@ pub struct ExtractedSliceLamp {
     pub(super) color: Vec3,
     /// Its size (m), which softens the edges of what blocks it.
     pub(super) radius: f32,
+    /// `PlaneLamp::softening`.
+    pub(super) softening: f32,
     /// A spotlight's cone; none for a point light.
     pub(super) cone: Option<ExtractedCone>,
     /// Per view, a byte of how faint its owner is drawn (`DrawnClarity::mesh_tag`).
@@ -95,12 +102,13 @@ pub(super) struct ExtractedCone {
     pub(super) outer_angle: f32,
 }
 
-impl SyncComponent<RenderApp> for SliceOccluded {
+impl SyncComponent<RenderApp> for PlaneLamp {
     type Target = ExtractedSliceLamp;
 }
 
-impl ExtractComponent<RenderApp> for SliceOccluded {
+impl ExtractComponent<RenderApp> for PlaneLamp {
     type QueryData = (
+        &'static PlaneLamp,
         &'static GlobalTransform,
         Option<&'static PointLight>,
         Option<&'static SpotLight>,
@@ -111,7 +119,8 @@ impl ExtractComponent<RenderApp> for SliceOccluded {
     type Out = ExtractedSliceLamp;
 
     fn extract_component(
-        (transform, point, spot, tag, layers): (
+        (lamp, transform, point, spot, tag, layers): (
+            &PlaneLamp,
             &GlobalTransform,
             Option<&PointLight>,
             Option<&SpotLight>,
@@ -148,6 +157,7 @@ impl ExtractComponent<RenderApp> for SliceOccluded {
             range,
             color: color.to_linear().to_vec3() * lamp_intensity(intensity),
             radius,
+            softening: lamp.softening,
             cone,
             // The upper half carries an occluder id, never a lamp's (`occluder_id`).
             faintness: tag.map_or(0, |tag| tag.value & 0xffff),
@@ -189,12 +199,14 @@ pub(super) struct GpuSliceView {
 pub(super) struct GpuLampSlice {
     pub(super) row: u32,
     pub(super) faintness: u32,
+    pub(super) softening: f32,
 }
 
 impl GpuLampSlice {
     pub(super) const NONE: Self = Self {
         row: NO_ROW,
         faintness: 0,
+        softening: 0.0,
     };
 }
 

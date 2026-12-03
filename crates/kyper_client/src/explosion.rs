@@ -31,7 +31,7 @@ use crate::blast_dust::{
     BLAST_DUST_LIFETIME_MAX, BlastDustForm, HAZE_DEPTH, MOTE_DEPTH, blast_dust_effect,
 };
 use crate::camera::PlayerView;
-use crate::hit::{HitAssets, spawn_chip_burst};
+use crate::hit::{HitAssets, ROCK_HIT_Z, spawn_chip_burst};
 use crate::lighting::{GlowMaterial, LightPool, MediaFrame, MediaGrid, SceneBuffers};
 use crate::render::LocalSight;
 use crate::smoke::{
@@ -901,7 +901,7 @@ fn show_chip_dust(
                 })
             });
             if seeing != RenderLayers::none() {
-                let z = shape.height * 0.5;
+                let z = ROCK_HIT_Z;
                 let seed = asteroid.to_bits() as u32 ^ cut.point.x.to_bits();
                 let area = polygon_area(&chip);
                 // Bigger chips throw their dust further.

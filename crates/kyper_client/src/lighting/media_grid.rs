@@ -4,7 +4,7 @@
 //! lamps' light in a medium needs the fog's absorption along each lamp's ray, too much per
 //! pixel; so one compute pass per view fills the grid, after the view's shadow passes and
 //! before its main pass (`fill_media_grid`):
-//! - rgb: the lamps' light (the Bevy lights of [`SliceOccluded`] lamps the view draws), as
+//! - rgb: the lamps' light (the Bevy lights of [`PlaneLamp`] lamps the view draws), as
 //!   bright as Bevy lights a surface facing them, blocked by their slice rows, as faint as
 //!   the view draws their owners, and dimmed by the fog they cross (`fog_shade.wesl`);
 //! - a: the share of the star's light that reaches the texel: the view's own star shadow
@@ -23,7 +23,7 @@
 //! The fog clouds' blobs are written here too, for every material that dims light by the
 //! fog (`SceneBuffers::fog_clouds`).
 //!
-//! [`SliceOccluded`]: super::slice_rows::SliceOccluded
+//! [`PlaneLamp`]: super::slice_rows::PlaneLamp
 
 use bevy::{
     asset::{RenderAssetUsages, embedded_asset, load_embedded_asset},
@@ -303,6 +303,7 @@ struct GpuMediaLamp {
     cone_scale: f32,
     cone_offset: f32,
     light_id: u32,
+    softening: f32,
 }
 
 impl GpuMediaLamp {
@@ -316,6 +317,7 @@ impl GpuMediaLamp {
         cone_scale: 0.0,
         cone_offset: 1.0,
         light_id: 0,
+        softening: 0.0,
     };
 
     fn new(lamp: &ExtractedSliceLamp, light_id: usize) -> Self {
@@ -337,6 +339,7 @@ impl GpuMediaLamp {
             cone_scale,
             cone_offset,
             light_id: light_id as u32,
+            softening: lamp.softening,
         }
     }
 }
@@ -592,6 +595,7 @@ mod tests {
             range: 5.0,
             color: Vec3::ONE,
             radius: 0.1,
+            softening: 0.5,
             cone: None,
             faintness: 0,
             layers,

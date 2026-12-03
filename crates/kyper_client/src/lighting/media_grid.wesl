@@ -36,6 +36,8 @@ struct MediaLamp {
     cone_offset: f32,
     /// The index Bevy gave the light this frame: its slice row and faintness.
     light_id: u32,
+    /// `PlaneLamp::softening` (m): no brighter than this far away.
+    softening: f32,
 }
 
 /// The part of Bevy's `DirectionalLight` (`mesh_view_types.wesl`) the grid reads: the star,
@@ -93,13 +95,13 @@ fn lamps_light(point: vec3<f32>) -> vec3<f32> {
         }
         let cos_angle = dot(offset, lamp.direction) * inverseSqrt(max(distance_squared, 1e-8));
         let cone = saturate(cos_angle * lamp.cone_scale + lamp.cone_offset);
-        // Near the lamp, no brighter than a tenth of its range away, nor than the plane right
-        // below it, and dimmer the higher above the plane: the sim's lamps are shaped to light
-        // the plane (a headlight is hundreds of times as bright 1 m out, and a pool's lamp
-        // hangs in the fog's layer), and the fog around a lamp would glow over everything near
-        // it, its own ship too.
-        let near = max(lamp.position.z + max(point.z, 0.0), MEDIA_LAMP_NEAR * lamp.range);
-        let lit_distance_squared = max(distance_squared, near * near);
+        // Softened like the sim's lamp, and near the lamp no brighter than a tenth of its
+        // range away, nor than its height above the plane away: the sim's lamps are shaped to
+        // light the plane (a headlight is hundreds of times as bright 1 m out), and the fog
+        // around a lamp would glow over everything near it, its own ship too.
+        let near = max(max(point.z, 0.0), MEDIA_LAMP_NEAR * lamp.range);
+        let lit_distance_squared =
+            max(distance_squared + lamp.softening * lamp.softening, near * near);
         let brightness = distance_attenuation(lit_distance_squared, lamp.range) * cone * cone
             * lamp_clarity(lamp.light_id, grid.view_index);
         if brightness < 1e-4 {

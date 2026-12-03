@@ -1,7 +1,8 @@
 // Bevy's `apply_pbr_lighting` (bevy_pbr 0.20.1, `render/pbr_functions.wesl`) with two
 // changes: each point and spot light is multiplied by how much of it reaches the pixel past
 // the plane's cross-sections (`slice_visibility::lamp_clear`), unless Bevy gave it a shadow
-// map, and by how clearly the view draws its owner (`lamp_clarity`); and every light by the
+// map, by how clearly the view draws its owner (`lamp_clarity`) and by its softening near
+// its source (`lamp_softening`, the sim's falloff); and every light by the
 // share of it the fog clouds let through (`fog_shade`). The features no `SceneMaterial` uses
 // (clearcoat, anisotropy, transmission, lightmaps, irradiance volumes, environment maps,
 // rect lights, contact shadows, cluster debugging) are left out. On a Bevy upgrade, diff
@@ -18,7 +19,7 @@ import bevy_pbr::render::{
     pbr_functions::{calculate_diffuse_color, calculate_F0, calculate_F0_dielectric},
     mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
 };
-import super::slice_visibility::{lamp_clarity, lamp_clear};
+import super::slice_visibility::{lamp_clarity, lamp_clear, lamp_softening};
 import super::fog_shade::{fog_transmittance, star_through_fog};
 
 /// `pbr_input` lit by the star, the lamps (each blocked by the cross-sections, as the sim
@@ -83,6 +84,8 @@ fn apply_scene_lighting(in: pbr_types::PbrInput, view_index: u32, own_occluder: 
         if reach <= 0.0 {
             continue;
         }
+        let to_light = (*light).position_radius.xyz - in.world_position.xyz;
+        reach *= lamp_softening(light_id, dot(to_light, to_light));
         direct_light += lighting::point_light(light_id, &lighting_input, true, true) * reach;
     }
 
@@ -114,6 +117,8 @@ fn apply_scene_lighting(in: pbr_types::PbrInput, view_index: u32, own_occluder: 
             continue;
         }
         reach *= fog_transmittance((*light).position_radius.xy, point);
+        let to_light = (*light).position_radius.xyz - in.world_position.xyz;
+        reach *= lamp_softening(light_id, dot(to_light, to_light));
         direct_light += lighting::spot_light(light_id, &lighting_input, true) * reach;
     }
 

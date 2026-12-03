@@ -23,6 +23,8 @@ use crate::shield::{ShieldOutline, onto_shield};
 
 /// Over the ships, like the explosions.
 pub(crate) const HIT_Z: f32 = 0.6;
+/// On a rock: in the plane, where the sim cuts it (its cross-section) and its crystals sit.
+pub(crate) const ROCK_HIT_Z: f32 = 0.0;
 
 /// Name of the effect property holding the way the sparks and dust are thrown (a unit
 /// vector in the plane): straight back against the shot.
@@ -152,10 +154,10 @@ fn show_projectile_hits(
         if seeing == RenderLayers::none() {
             continue;
         }
-        // Halfway up a rock's side, like the chip dust, so it isn't lost under the rock.
-        let z = target
-            .and_then(|(.., shape)| shape)
-            .map_or(HIT_Z, |shape| shape.height * 0.5);
+        let z = match target {
+            Some((_, _, Some(_))) => ROCK_HIT_Z,
+            Some(_) | None => HIT_Z,
+        };
         let strength = match hit.kind {
             ProjectileKind::Bolt => 1.0,
             ProjectileKind::Charged { charge } => 1.0 + (FULL_CHARGE_STRENGTH - 1.0) * charge,

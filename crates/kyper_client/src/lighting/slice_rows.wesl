@@ -11,6 +11,8 @@ struct RowJob {
     first: u32,
     /// Its directions, evenly around the circle, the first along +x.
     directions: u32,
+    /// How many of `parts` are this frame's: the buffer can hold stale ones past them.
+    part_count: u32,
 }
 
 /// `GpuSectionPart` in `slice_rows.rs`: one convex part of a body's cross-section.
@@ -59,7 +61,7 @@ fn build_rows(@builtin(global_invocation_id) id: vec3<u32>) {
     let direction = vec2(cos(angle), sin(angle));
     var nearest = job.range;
     var occluder = 0u;
-    for (var i = 0u; i < arrayLength(&parts); i++) {
+    for (var i = 0u; i < job.part_count; i++) {
         let part = parts[i];
         // Skip parts the ray can't reach before what it already hit: behind it, beside it
         // or farther away.

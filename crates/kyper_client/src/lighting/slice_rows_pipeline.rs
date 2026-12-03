@@ -53,6 +53,9 @@ struct GpuRowJob {
     range: f32,
     first: u32,
     directions: u32,
+    /// How many of the parts it is built from: this frame's. The bound buffer can hold
+    /// more, stale ones, as Bevy's `StorageBuffer` never binds less than its largest write.
+    part_count: u32,
 }
 
 #[derive(Resource)]
@@ -122,6 +125,7 @@ fn write_slice_rows_buffers(
         views: [GpuSliceView::default(); MAX_VIEWS],
         lamps: [GpuLampSlice::NONE; MAX_LAMPS],
     };
+    let part_count = frame.parts.len() as u32;
     let mut jobs = Vec::new();
     for (index, view) in frame.views.iter().enumerate() {
         header.views[index] = GpuSliceView {
@@ -135,6 +139,7 @@ fn write_slice_rows_buffers(
                 range: SIGHT_RANGE,
                 first: sight_row(index),
                 directions: SIGHT_DIRECTIONS,
+                part_count,
             });
         }
     }
@@ -148,12 +153,14 @@ fn write_slice_rows_buffers(
         header.lamps[index] = GpuLampSlice {
             row: lamp_row(index),
             faintness: lamp.faintness,
+            softening: lamp.softening,
         };
         jobs.push(GpuRowJob {
             origin: lamp.position.truncate(),
             range: lamp.range,
             first: lamp_row(index),
             directions: LAMP_DIRECTIONS,
+            part_count,
         });
     }
     let mut bytes = encase::StorageBuffer::new(Vec::<u8>::new());
@@ -172,6 +179,7 @@ fn write_slice_rows_buffers(
             range: 0.0,
             first: 0,
             directions: 0,
+            part_count: 0,
         });
     }
     let mut parts = frame.parts.clone();

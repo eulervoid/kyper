@@ -4,9 +4,10 @@
 //! `PointLight`. Both are children of what gives them off, so they take its render layers
 //! (only the views that draw it get its light) and its `MeshTag` (each view scales the
 //! light by how clearly it draws the owner, `slice_visibility.wesl`). Their shape is the
-//! sim's (`kyper_sim::Lamp`), so what looks lit is lit.
+//! sim's (`kyper_sim::Lamp`), so what looks lit is lit: they shine from their owner, in the
+//! plane, softened near their source as the sim's lamps are ([`PlaneLamp`]).
 //!
-//! The plane's cross-sections block every lamp ([`SliceOccluded`], `slice_rows`). A Bevy
+//! The plane's cross-sections block every lamp ([`PlaneLamp`], `slice_rows`). A Bevy
 //! shadow map costs about 0.13 ms per spotlight here and a point light's cube about 3.7 ms
 //! (in the spike), so only the few spotlights nearest the cameras get one ([`LampLooks`]),
 //! and point lights never do.
@@ -16,7 +17,7 @@ use std::f32::consts::PI;
 use bevy::{prelude::*, transform::TransformSystems};
 use kyper_sim::prelude::*;
 
-use super::{LightPool, SIM_LIGHT_COLOR, slice_rows::SliceOccluded};
+use super::{LightPool, SIM_LIGHT_COLOR, slice_rows::PlaneLamp};
 use crate::camera::FollowCamera;
 
 pub(super) fn plugin(app: &mut App) {
@@ -85,8 +86,8 @@ fn shine_sim_lights(
         Option<&SimLightLamps>,
     )>,
     switched_off: Query<(Entity, &SimLightLamps), Without<LightSource>>,
-    mut pools: Query<(&mut PointLight, &mut Transform), Without<SpotLight>>,
-    mut cones: Query<(&mut SpotLight, &mut Transform), Without<PointLight>>,
+    mut pools: Query<(&mut PointLight, &mut PlaneLamp), Without<SpotLight>>,
+    mut cones: Query<(&mut SpotLight, &mut PlaneLamp, &mut Transform), Without<PointLight>>,
 ) {
     for (owner, lamps) in &switched_off {
         commands.entity(lamps.pool).despawn();
@@ -101,7 +102,7 @@ fn shine_sim_lights(
                     .spawn((
                         Name::new("Pool light"),
                         PointLight::default(),
-                        SliceOccluded,
+                        PlaneLamp::default(),
                         ChildOf(owner),
                     ))
                     .id();
@@ -110,7 +111,7 @@ fn shine_sim_lights(
                         Name::new("Cone light"),
                         SpotLight::default(),
                         SimCone,
-                        SliceOccluded,
+                        PlaneLamp::default(),
                         ChildOf(owner),
                     ))
                     .id();
@@ -119,8 +120,7 @@ fn shine_sim_lights(
             }
         };
         let to_local = owner_transform.rotation().inverse();
-        if let (Ok((mut light, mut transform)), Some(pool)) =
-            (pools.get_mut(lamps.pool), source.pool())
+        if let (Ok((mut light, mut lamp)), Some(pool)) = (pools.get_mut(lamps.pool), source.pool())
         {
             // Lights have no `PartialEq`; Bevy extracts them every frame anyway.
             *light = PointLight {
@@ -131,9 +131,11 @@ fn shine_sim_lights(
                 shadow_maps_enabled: false,
                 ..*light
             };
-            transform.set_if_neq(Transform::from_xyz(0.0, 0.0, pool.height));
+            lamp.set_if_neq(PlaneLamp {
+                softening: pool.softening,
+            });
         }
-        if let (Ok((mut light, mut transform)), Some(cone)) =
+        if let (Ok((mut light, mut lamp, mut transform)), Some(cone)) =
             (cones.get_mut(lamps.cone), source.cone())
         {
             *light = SpotLight {
@@ -145,10 +147,11 @@ fn shine_sim_lights(
                 outer_angle: cone.outer_angle,
                 ..*light
             };
+            lamp.set_if_neq(PlaneLamp {
+                softening: cone.lamp.softening,
+            });
             let along = to_local * cone.direction.extend(0.0);
-            transform.set_if_neq(
-                Transform::from_xyz(0.0, 0.0, cone.lamp.height).looking_to(along, Vec3::Z),
-            );
+            transform.set_if_neq(Transform::default().looking_to(along, Vec3::Z));
         }
     }
 }
@@ -171,16 +174,15 @@ fn light_pool_lamp(
         .spawn((
             Name::new("Light pool light"),
             pool_light(pool, &looks),
-            SliceOccluded,
             ChildOf(add.entity),
         ))
         .id();
     commands.entity(add.entity).insert(PoolLamp(lamp));
 }
 
-/// A pool's light, shaped as the pool (`LightPool::lamp`), above it by the lamp's height. A
-/// pool that casts nothing hides its light, so it takes no row.
-fn pool_light(pool: &LightPool, looks: &LampLooks) -> (PointLight, Transform, Visibility) {
+/// A pool's light, shaped as the pool (`LightPool::lamp`). A pool that casts nothing hides
+/// its light, so it takes no row.
+fn pool_light(pool: &LightPool, looks: &LampLooks) -> (PointLight, PlaneLamp, Visibility) {
     let shape = pool.lamp();
     let light = PointLight {
         color: Color::LinearRgba(pool.color),
@@ -195,25 +197,24 @@ fn pool_light(pool: &LightPool, looks: &LampLooks) -> (PointLight, Transform, Vi
     } else {
         Visibility::Hidden
     };
-    (
-        light,
-        Transform::from_xyz(0.0, 0.0, shape.height),
-        visibility,
-    )
+    let lamp = PlaneLamp {
+        softening: shape.softening,
+    };
+    (light, lamp, visibility)
 }
 
 fn shine_light_pools(
     looks: Res<LampLooks>,
     pools: Query<(&LightPool, &PoolLamp), Changed<LightPool>>,
-    mut lights: Query<(&mut PointLight, &mut Transform, &mut Visibility)>,
+    mut lights: Query<(&mut PointLight, &mut PlaneLamp, &mut Visibility)>,
 ) {
     for (pool, lamp) in &pools {
-        let Ok((mut light, mut transform, mut visibility)) = lights.get_mut(lamp.0) else {
+        let Ok((mut light, mut plane_lamp, mut visibility)) = lights.get_mut(lamp.0) else {
             continue;
         };
-        let (wanted_light, wanted_transform, wanted_visibility) = pool_light(pool, &looks);
+        let (wanted_light, wanted_lamp, wanted_visibility) = pool_light(pool, &looks);
         *light = wanted_light;
-        transform.set_if_neq(wanted_transform);
+        plane_lamp.set_if_neq(wanted_lamp);
         visibility.set_if_neq(wanted_visibility);
     }
 }

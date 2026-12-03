@@ -19,6 +19,8 @@ struct LampSlice {
     row: u32,
     /// Per view, a byte of how faint its owner is drawn (`DrawnClarity::mesh_tag`).
     faintness: u32,
+    /// `PlaneLamp::softening` (m).
+    softening: f32,
 }
 
 /// `GpuSliceLamps` in `slice_rows.rs`.
@@ -127,6 +129,18 @@ fn lamp_clarity(light_id: u32, view_index: u32) -> f32 {
     }
     let faint = (slice_lamps.lamps[light_id].faintness >> (8u * view_index)) & 0xffu;
     return 1.0 - f32(faint) / 255.0;
+}
+
+/// What turns Bevy's inverse-square falloff of lamp `light_id` into the sim's softened one
+/// (`kyper_sim::Lamp`), at `distance_squared` from it: `d² / (d² + softening²)`. 1 for
+/// lights that aren't lamps of ours.
+fn lamp_softening(light_id: u32, distance_squared: f32) -> f32 {
+    if lamp_row(light_id) == NO_ROW {
+        return 1.0;
+    }
+    let softening = slice_lamps.lamps[light_id].softening;
+    // Bevy divides by `max(d², 1e-4)`.
+    return max(distance_squared, 1e-4) / max(distance_squared + softening * softening, 1e-4);
 }
 
 /// How much of lamp `light_id` at `origin`, `size` across (its radius), reaches `point`

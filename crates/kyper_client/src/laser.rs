@@ -20,7 +20,7 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
-use crate::hit::{HIT_Z, HitAssets, spawn_sparks};
+use crate::hit::{HIT_Z, HitAssets, ROCK_HIT_Z, spawn_sparks};
 use crate::lighting::{LightPool, SceneBuffers, SceneMaterial, SightFog, scene_material};
 use crate::render::{MINING_LASER_COLOR, TurretModel};
 use crate::shield::{ShieldOutline, onto_shield};
@@ -297,8 +297,10 @@ fn aim_laser_beams(
                 ),
                 HitSurface::Hull | HitSurface::Rock => beam.end(),
             };
-            // Halfway up a rock's side, like the hit effects.
-            let z = body.shape.map_or(HIT_Z, |shape| shape.height * 0.5);
+            let z = match body.shape {
+                Some(_) => ROCK_HIT_Z,
+                None => HIT_Z,
+            };
             Some((target, surface, at, z))
         });
         let length = match burning {

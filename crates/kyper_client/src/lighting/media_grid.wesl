@@ -81,13 +81,22 @@ fn distance_attenuation(distance_squared: f32, range: f32) -> f32 {
 /// Within this share of its range, a lamp lights the media as brightly as there.
 const MEDIA_LAMP_NEAR: f32 = 0.1;
 
+/// A workgroup's texels side by side: a tile of the grid at one height.
+const TILE_TEXELS: u32 = 8u;
+/// Most lamps a tile takes; past them, the rest leave it dark.
+const MAX_TILE_LAMPS: u32 = 128u;
+/// The lamps whose range reaches the workgroup's tile, gathered by the whole workgroup
+/// first, so each texel loops over a few lamps instead of all of them.
+var<workgroup> tile_lamps: array<u32, MAX_TILE_LAMPS>;
+var<workgroup> tile_lamp_count: atomic<u32>;
+
 /// The lamps' light at `point`, in their colours: each as bright as Bevy lights a surface
 /// facing it, blocked by the cross-sections as the sim blocks it, as faint as the view draws
 /// its owner, and dimmed by the fog it crosses.
-fn lamps_light(point: vec3<f32>) -> vec3<f32> {
+fn lamps_light(point: vec3<f32>, tile_lamp_total: u32) -> vec3<f32> {
     var total = vec3(0.0);
-    for (var i = 0u; i < grid.lamp_count; i++) {
-        let lamp = lamps[i];
+    for (var i = 0u; i < tile_lamp_total; i++) {
+        let lamp = lamps[tile_lamps[i]];
         let offset = point - lamp.position;
         let distance_squared = dot(offset, offset);
         if distance_squared >= lamp.range * lamp.range {
@@ -145,8 +154,40 @@ fn star_unshadowed(point: vec3<f32>) -> f32 {
     return lit * 0.25;
 }
 
-@compute @workgroup_size(8, 8, 1)
-fn fill_media_grid(@builtin(global_invocation_id) id: vec3<u32>) {
+/// Gathers the lamps whose range reaches the workgroup's tile (`tile_lamps`), each thread
+/// testing every 64th lamp; returns how many there are. Every thread of the workgroup
+/// must call it.
+fn gather_tile_lamps(workgroup: vec3<u32>, local_index: u32) -> u32 {
+    if local_index == 0u {
+        atomicStore(&tile_lamp_count, 0u);
+    }
+    workgroupBarrier();
+    if workgroup.z < grid.heights {
+        let corner = vec2<f32>(grid.origin_texel + vec2<i32>(workgroup.xy * TILE_TEXELS));
+        let tile_min = vec3(corner * grid.texel_size, grid.bottom + f32(workgroup.z) * grid.layer_step);
+        let tile_max = tile_min + vec3(vec2(f32(TILE_TEXELS) * grid.texel_size), 0.0);
+        for (var i = local_index; i < grid.lamp_count; i += TILE_TEXELS * TILE_TEXELS) {
+            let lamp = lamps[i];
+            let offset = lamp.position - clamp(lamp.position, tile_min, tile_max);
+            if dot(offset, offset) < lamp.range * lamp.range {
+                let slot = atomicAdd(&tile_lamp_count, 1u);
+                if slot < MAX_TILE_LAMPS {
+                    tile_lamps[slot] = i;
+                }
+            }
+        }
+    }
+    workgroupBarrier();
+    return min(atomicLoad(&tile_lamp_count), MAX_TILE_LAMPS);
+}
+
+@compute @workgroup_size(TILE_TEXELS, TILE_TEXELS, 1)
+fn fill_media_grid(
+    @builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(workgroup_id) workgroup: vec3<u32>,
+    @builtin(local_invocation_index) local_index: u32,
+) {
+    let tile_lamp_total = gather_tile_lamps(workgroup, local_index);
     let size = vec2<i32>(textureDimensions(media_out));
     if any(vec2<i32>(id.xy) >= size) || id.z > grid.heights {
         return;
@@ -163,5 +204,5 @@ fn fill_media_grid(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let point = vec3(point_xy, grid.bottom + f32(id.z) * grid.layer_step);
     let star_reach = star_unshadowed(point) * star_through_fog(point, star.direction_to_light);
-    textureStore(media_out, stored, layer, vec4(lamps_light(point), star_reach));
+    textureStore(media_out, stored, layer, vec4(lamps_light(point, tile_lamp_total), star_reach));
 }

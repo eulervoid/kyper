@@ -1,12 +1,9 @@
 use bevy::{
     anti_alias::taa::TemporalAntiAliasing,
-    camera::{
-        Exposure, Hdr, ImageRenderTarget, RenderTarget, ShadowLodOrigin, visibility::RenderLayers,
-    },
+    camera::{Hdr, ImageRenderTarget, RenderTarget, ShadowLodOrigin, visibility::RenderLayers},
     core_pipeline::tonemapping::Tonemapping,
     light::ShadowFilteringMethod,
     pbr::ScreenSpaceAmbientOcclusion,
-    post_process::bloom::Bloom,
     prelude::*,
     render::render_resource::TextureFormat,
     sprite::SpriteAlphaMode,
@@ -14,6 +11,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 
+use crate::lighting::SceneLooks;
 use crate::roster::MAX_LOCAL_PLAYERS;
 
 /// Most views on screen at once: one per local player (split-screen).
@@ -115,6 +113,7 @@ pub fn plugin(app: &mut App) {
 /// prepasses; fog clouds also stop their march at the depth
 /// (`crate::lighting::FogMaterial`).
 pub fn follow_camera(position: Vec2, order: isize) -> impl Bundle {
+    let looks = SceneLooks::default();
     (
         Name::new("Camera"),
         Camera3d::default(),
@@ -126,8 +125,9 @@ pub fn follow_camera(position: Vec2, order: isize) -> impl Bundle {
             ShadowFilteringMethod::Temporal,
             ScreenSpaceAmbientOcclusion::default(),
             Tonemapping::AgX,
-            Bloom::NATURAL,
-            unit_exposure(),
+            // Kept on the knobs by `SceneLooks`.
+            looks.bloom(),
+            looks.exposure(),
             // Each view's camera; Bevy picks one of them for the shadows' level of detail.
             ShadowLodOrigin,
         ),
@@ -142,15 +142,6 @@ pub fn follow_camera(position: Vec2, order: isize) -> impl Bundle {
             smoothing: 8.0,
         },
     )
-}
-
-/// Exposure 1: light reaches the tone curve as bright as the materials' and lights' values
-/// say, on the scale the game's colours were tuned on before Bevy's lights.
-fn unit_exposure() -> Exposure {
-    // `Exposure::exposure` is 1 / (1.2 · 2^ev100).
-    Exposure {
-        ev100: -(1.2f32).log2(),
-    }
 }
 
 fn spawn_composite_camera(mut commands: Commands) {

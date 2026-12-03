@@ -12,7 +12,7 @@ use bevy::{
 use kyper_sim::fitting::{Bow, Core, Engine, Module};
 use kyper_sim::prelude::*;
 
-use crate::lighting::{SceneBuffers, SceneMaterial, SightFog, scene_material};
+use crate::lighting::{Finish, SceneBuffers, SceneMaterial, SightFog, scene_material};
 use crate::models::{CargoFill, ModuleModelMeshes, load_module_model};
 use crate::render::CRYSTAL_COLOR;
 use crate::thruster::Thruster;
@@ -71,8 +71,8 @@ impl FromWorld for ShipModelAssets<StandardMaterial> {
                 Color::srgb(1.0, 0.55, 0.25).to_linear() * ENGINE_GLOW_BRIGHTNESS,
             ),
             cargo_fill: emissive(CRYSTAL_COLOR.to_linear() * CARGO_FILL_BRIGHTNESS),
-            paint: materials.add(Color::srgb(0.62, 0.64, 0.68)),
-            model_body: materials.add(Color::WHITE),
+            paint: materials.add(Finish::HULL.apply(Color::srgb(0.62, 0.64, 0.68).into())),
+            model_body: materials.add(Finish::HULL.apply(Color::WHITE.into())),
             ram_bow,
         }
     }
@@ -84,11 +84,11 @@ impl FromWorld for ShipModelAssets {
         let ram_bow = ModuleModel::load(RAM_BOW_FILE, &mut world.resource_mut::<Assets<Mesh>>());
         let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
         let mut lit = |base_color: Color, emissive: LinearRgba| {
-            let base = StandardMaterial {
+            let base = Finish::HULL.apply(StandardMaterial {
                 base_color,
                 emissive,
                 ..default()
-            };
+            });
             materials.add(scene_material(&scene_buffers, base, SightFog::Fogged))
         };
         Self {

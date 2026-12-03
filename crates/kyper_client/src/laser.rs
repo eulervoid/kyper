@@ -54,6 +54,14 @@ const SPOT: LightPool = LightPool {
     color: LinearRgba::rgb(1.8, 0.35, 0.18),
 };
 const SPOT_PULL_BACK: f32 = 0.3;
+/// The beam itself lights what it passes: this many pools spread along it, each as strong
+/// as the beam where it sits.
+const BEAM_LIGHTS: usize = 3;
+const BEAM_LIGHT: LightPool = LightPool {
+    radius: 2.0,
+    brightness: 0.3,
+    color: LinearRgba::rgb(1.8, 0.35, 0.18),
+};
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<LaserAssets>()
@@ -111,6 +119,12 @@ struct LaserBeamModel {
     mesh: Handle<Mesh>,
     /// When (s, elapsed) it throws its next sparks.
     next_sparks_secs: f32,
+}
+
+/// One of the [`BEAM_LIGHTS`] along a beam, the `index`th from the lens.
+#[derive(Component)]
+struct LaserBeamLight {
+    index: usize,
 }
 
 /// The beam's tube, `length` (m) along +Y, with each ring's vertex alpha following the
@@ -193,6 +207,13 @@ fn add_laser_beams(
                     Visibility::Hidden,
                 ))
                 .with_children(|beam| {
+                    for index in 0..BEAM_LIGHTS {
+                        beam.spawn((
+                            Name::new("Laser beam light"),
+                            LaserBeamLight { index },
+                            BEAM_LIGHT,
+                        ));
+                    }
                     for (material, radius) in
                         [(&assets.core, CORE_RADIUS), (&assets.glow, GLOW_RADIUS)]
                     {
@@ -245,9 +266,32 @@ fn aim_laser_beams(
         Option<&Propagate<RenderLayers>>,
     )>,
     turrets: Query<(&ChildOf, &Children), With<TurretModel>>,
-    mut beams: Query<(&mut LaserBeamModel, &mut Transform, &mut Visibility)>,
-    mut spots: Query<(&mut LightPool, &mut Transform), (With<LaserSpot>, Without<LaserBeamModel>)>,
-    burnt: Query<Burnt, (Without<LaserBeamModel>, Without<LaserSpot>)>,
+    mut beams: Query<(
+        &mut LaserBeamModel,
+        &mut Transform,
+        &mut Visibility,
+        &Children,
+    )>,
+    mut beam_lights: Query<
+        (&LaserBeamLight, &mut LightPool, &mut Transform),
+        (Without<LaserBeamModel>, Without<LaserSpot>),
+    >,
+    mut spots: Query<
+        (&mut LightPool, &mut Transform),
+        (
+            With<LaserSpot>,
+            Without<LaserBeamModel>,
+            Without<LaserBeamLight>,
+        ),
+    >,
+    burnt: Query<
+        Burnt,
+        (
+            Without<LaserBeamModel>,
+            Without<LaserSpot>,
+            Without<LaserBeamLight>,
+        ),
+    >,
     pickups: Query<(), With<Pickup>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut targets: ResMut<LaserTargets>,
@@ -265,7 +309,7 @@ fn aim_laser_beams(
         let Ok((weapons, input, turret, position, inactive, layers)) = ships.get(ship) else {
             continue;
         };
-        let (mut model, mut beam_transform, mut visibility) =
+        let (mut model, mut beam_transform, mut visibility, beam_children) =
             beams.get_mut(beam_entity).expect("found above");
         if inactive || !weapons.fires_mining_laser(input) {
             visibility.set_if_neq(Visibility::Hidden);
@@ -314,6 +358,14 @@ fn aim_laser_beams(
             *mesh = beam_mesh(length, &config);
         }
         let strength = config.strength(length);
+        for &child in beam_children {
+            let Ok((light, mut pool, mut light_transform)) = beam_lights.get_mut(child) else {
+                continue;
+            };
+            let along = length * (light.index as f32 + 0.5) / BEAM_LIGHTS as f32;
+            pool.brightness = BEAM_LIGHT.brightness * flicker * config.strength(along);
+            light_transform.translation.y = along;
+        }
         if let Some((mut light, mut light_transform)) =
             spot_entity.and_then(|spot| spots.get_mut(spot).ok())
         {

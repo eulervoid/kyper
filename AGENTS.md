@@ -2,7 +2,7 @@
 - We are still in rapid development mode, so you don't need to worry about braking changes
 
 ## Design
-- Check design decisions against the goal in `design.md`
+- Check design decisions against the game and its rules in `docs/PLAN.md`: the concept in §1, the look (art direction) in §7.4
 - Don't be afraid to question previous assumptions if something does not click
 - Consider future implications of your changes, but lean towards simplicity and **don't over-engineer**
 - Use precise language and take great care that the names and concepts you use are descriptive and consistent 

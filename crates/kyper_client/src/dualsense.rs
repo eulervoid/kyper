@@ -254,7 +254,7 @@ mod macos {
                     };
                     let mut button = |button: GamepadButton, value: f32| {
                         let event = RawGamepadButtonChangedEvent::new(gamepad, button, value);
-                        events.write(event.clone().into());
+                        events.write(event.into());
                         button_events.write(event);
                     };
                     for (index, held) in state.buttons.into_iter().enumerate() {
@@ -281,7 +281,7 @@ mod macos {
                         if state.sticks[index] != previous.sticks[index] {
                             let event =
                                 RawGamepadAxisChangedEvent::new(gamepad, axis, state.sticks[index]);
-                            events.write(event.clone().into());
+                            events.write(event.into());
                             axis_events.write(event);
                         }
                     }

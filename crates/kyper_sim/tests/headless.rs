@@ -6238,14 +6238,11 @@ fn a_beam_on_a_wreck_opens_its_hatches_one_by_one_nearest_first() {
     use kyper_sim::salvage::Loot;
     let mut app = empty_app();
     let wreck = spawn_test_derelict(&mut app, DerelictKind::Wreck, Vec2::ZERO, Loot::Nothing);
-    for loot in &mut app
-        .world_mut()
+    app.world_mut()
         .get_mut::<kyper_sim::salvage::DerelictLoot>(wreck)
         .unwrap()
         .0
-    {
-        *loot = Loot::Crystals { units: 5 };
-    }
+        .fill(Loot::Crystals { units: 5 });
     // Below the stern: the beam catches it there, nearest the rear hatches.
     let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -15.0));
     app.update();

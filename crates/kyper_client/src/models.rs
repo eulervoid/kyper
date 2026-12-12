@@ -1034,13 +1034,11 @@ mod tests {
                 .map(|lamp| lamp.lamp)
                 .collect::<Vec<_>>()
         };
-        for model in [Model::Transport] {
-            let found = lamps(model);
-            assert!(
-                found.contains(&Lamp::NavRed) && found.contains(&Lamp::NavGreen),
-                "{model:?}: {found:?}"
-            );
-        }
+        let found = lamps(Model::Transport);
+        assert!(
+            found.contains(&Lamp::NavRed) && found.contains(&Lamp::NavGreen),
+            "Transport: {found:?}"
+        );
         // Green blinking on a derelict reads as a salvage marker.
         for model in [Model::Wreck, Model::Satellite] {
             let found = lamps(model);

@@ -5,6 +5,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use bevy::prelude::*;
+use bevy_replicon::prelude::AppVisibilityExt;
 use kyper_sim::is_authoritative;
 use kyper_sim::prelude::*;
 use kyper_sim::transport::{Transport, WarpOut};
@@ -12,6 +13,7 @@ use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 use lightyear_replication::control::ControlledByRemote;
 
+use crate::contacts::{self, ContactsOwner, ServerContacts};
 use crate::iroh::IrohHost;
 use crate::protocol::{PlayerId, ServerMatch, ServerRoster, ServerSettings};
 use crate::shared::{self, ServerTransport, ServerUnlinkReason};
@@ -32,6 +34,8 @@ impl Plugin for NetServerPlugin {
         })
         .add_plugins(interest::plugin)
         .add_plugins(drift::plugin)
+        .add_plugins(contacts::server_plugin)
+        .add_visibility_filter::<ContactsOwner>()
         // Replication send rate.
         .insert_resource(ReplicationMetadata::new(Duration::from_millis(50)))
         .add_systems(
@@ -138,6 +142,7 @@ fn on_new_link(trigger: On<Add<LinkOf>>, mut commands: Commands) {
 
 /// What makes `ship` the ship of the connected client `client` (its link entity on the
 /// server): the client predicts it with its own inputs, the others from rebroadcast ones.
+/// The client is sent the ship's contacts ([`ServerContacts`]), which the others aren't.
 /// If the client leaves, the ship becomes a derelict ([`abandon_player_ships`]).
 pub fn player_ship(client: Entity, peer: PeerId) -> impl Bundle {
     (
@@ -146,6 +151,8 @@ pub fn player_ship(client: Entity, peer: PeerId) -> impl Bundle {
             owner: client,
             lifetime: Lifetime::Persistent,
         },
+        ServerContacts::default(),
+        ContactsOwner(client),
     )
 }
 

@@ -15,6 +15,7 @@ use aeronet_iroh::session::{IrohSession, SelectedPath};
 use avian2d::prelude::*;
 use bevy::prelude::*;
 use kyper_net::client::connect;
+use kyper_net::contacts::KnownContacts;
 use kyper_net::interest::{Interest, InterestStats};
 use kyper_net::iroh::{self, Invite, IrohNetwork, IrohTransportPlugin};
 use kyper_net::protocol::PlayerId;
@@ -67,7 +68,7 @@ pub fn server_app(app: &mut App, transport: ServerTransport) {
     })
     .add_systems(
         FixedPostUpdate,
-        log_state::<true>.after(PhysicsSystems::Last),
+        (log_state::<true>, log_server_contacts).after(PhysicsSystems::Last),
     )
     .add_systems(
         FixedPreUpdate,
@@ -179,7 +180,7 @@ pub fn client_app(app: &mut App, client: SpikeClient, latency_ms: u64, transport
     )
     .add_systems(
         FixedPostUpdate,
-        (log_state::<false>, track_shots)
+        (log_state::<false>, log_known_contacts, track_shots)
             .after(PhysicsSystems::Last)
             .run_if(not(lightyear::prelude::is_in_rollback)),
     )
@@ -877,6 +878,45 @@ fn log_state<const SERVER: bool>(
     }
 }
 
+/// Every 8 ticks: `U <tick> <player> <contacts>` per player ship, what it remembers on the
+/// server.
+fn log_server_contacts(tick: Res<SimTick>, ships: Query<(&PlayerId, &Sight)>) {
+    if !tick.0.is_multiple_of(SAMPLE_TICKS) {
+        return;
+    }
+    for (player, sight) in &ships {
+        println!(
+            "U {} {} {}",
+            tick.0,
+            player.0.to_bits(),
+            sight.contacts.len()
+        );
+    }
+}
+
+/// Every 8 ticks: `U<id> <tick> <contacts> <from the server>`, the contacts the client shows
+/// for its ship, and how many of them only the server's contacts gave it.
+fn log_known_contacts(
+    tick: Res<SimTick>,
+    spike: Res<SpikeClient>,
+    ship: Query<(Entity, &Sight), With<InputMarker<ShipInput>>>,
+    known_contacts: KnownContacts,
+) {
+    if !tick.0.is_multiple_of(SAMPLE_TICKS) {
+        return;
+    }
+    let Ok((ship, sight)) = ship.single() else {
+        return;
+    };
+    let known = known_contacts.of(ship).len();
+    println!(
+        "U{} {} {known} {}",
+        spike.id,
+        tick.0,
+        known.saturating_sub(sight.contacts.len())
+    );
+}
+
 /// Run server + three clients as child processes and report prediction accuracy.
 pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
     let exe = std::env::current_exe().expect("current exe");
@@ -1028,6 +1068,10 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
     let mut own_peer: HashMap<String, u64> = HashMap::new();
     // Client tag -> lightyear's RTT estimates (ms).
     let mut rtts: HashMap<String, Vec<f32>> = HashMap::new();
+    // Player -> sampled ticks its ship remembered a contact on the server.
+    let mut server_contacts: HashMap<u64, Vec<u64>> = HashMap::new();
+    // Client tag -> per sampled tick, the contacts it showed and how many only through the server.
+    let mut client_contacts: HashMap<String, BTreeMap<u64, (u64, u64)>> = HashMap::new();
     for line in &lines {
         let f: Vec<&str> = line.split_whitespace().collect();
         let num = |i: usize| f.get(i).and_then(|v| v.parse::<f32>().ok());
@@ -1162,6 +1206,26 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
             }
             continue;
         }
+        if f.first() == Some(&"U") && f.len() == 4 {
+            if let (Ok(tick), Ok(player), Ok(count)) =
+                (f[1].parse(), f[2].parse(), f[3].parse::<u64>())
+                && count > 0
+            {
+                server_contacts.entry(player).or_default().push(tick);
+            }
+            continue;
+        }
+        if f.first().is_some_and(|t| t.starts_with('U')) && f.len() == 4 {
+            if let (Ok(tick), Ok(count), Ok(from_server)) =
+                (f[1].parse(), f[2].parse(), f[3].parse())
+            {
+                client_contacts
+                    .entry(format!("C{}", &f[0][1..]))
+                    .or_default()
+                    .insert(tick, (count, from_server));
+            }
+            continue;
+        }
         if f.first() == Some(&"V") && f.len() == 6 {
             interest.insert(f[1].parse::<u64>().unwrap_or(0), f[2..].join(" "));
             continue;
@@ -1278,6 +1342,7 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
             "interest for {name}: shown {early} times early, {popped} only in sight, {heard} heard; hidden {hidden} times"
         );
     }
+    report_contacts(&own_peer, &server_contacts, &client_contacts);
     println!("server samples: {}", server_state.len());
     let hitch_line = |tag: &str| {
         let frames = hitches.get(tag).map(Vec::as_slice).unwrap_or_default();
@@ -1471,6 +1536,50 @@ pub fn run_report(transport: TransportKind, secs: f64, latency_ms: u64) {
 }
 
 /// Whether the shots a client ended by a ghost hit came back and flew on with the server.
+/// How many ticks after the server a client may show a contact: the server's contacts take an
+/// RTT and a send to arrive, while the client's timeline runs ahead.
+const CONTACT_LAG: u64 = 48;
+
+/// Per client: of the samples where its ship remembered a contact on the server, in how many
+/// the client showed one too (within `CONTACT_LAG`), and in how many samples it showed one
+/// only the server's contacts gave it.
+fn report_contacts(
+    own_peer: &HashMap<String, u64>,
+    server_contacts: &HashMap<u64, Vec<u64>>,
+    client_contacts: &HashMap<String, BTreeMap<u64, (u64, u64)>>,
+) {
+    let mut clients: Vec<_> = own_peer.iter().collect();
+    clients.sort();
+    for (name, peer) in clients {
+        let held = server_contacts
+            .get(peer)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let shown = client_contacts.get(name);
+        let shown_by = |tick: u64| {
+            shown.is_some_and(|samples| {
+                samples
+                    .range(tick..=tick + CONTACT_LAG)
+                    .any(|(_, &(count, _))| count > 0)
+            })
+        };
+        let matched = held.iter().filter(|&&tick| shown_by(tick)).count();
+        let through_server = shown
+            .map(|samples| {
+                samples
+                    .values()
+                    .filter(|(_, from_server)| *from_server > 0)
+                    .count()
+            })
+            .unwrap_or(0);
+        println!(
+            "contacts of {name}: held on the server in {} samples, shown by the client in {matched}; \
+             {through_server} samples showed contacts only the server gave",
+            held.len()
+        );
+    }
+}
+
 fn report_ghost_hits(
     shots: &[ShotRecord],
     hits: &[((u64, u64), u64)],

@@ -23,7 +23,9 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
-use crate::lighting::{Finish, SceneBuffers, SceneMaterial, SightFog, scene_material};
+use crate::lighting::{
+    Finish, SEARCHLIGHT_COLOR, SceneBuffers, SceneMaterial, SightFog, scene_material,
+};
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Models>()
@@ -584,6 +586,12 @@ impl FromWorld for Models {
                             .iter()
                             .map(|signal| (signal.color(color), signal.blink()))
                             .collect(),
+                        // The searchlight's lens glows in its light's colour, as bright as
+                        // the glTF's lenses.
+                        (Model::SentryHead, Lamp::Lens) => vec![(
+                            SEARCHLIGHT_COLOR * (1.0 / SEARCHLIGHT_COLOR.red),
+                            model.blink(lamp),
+                        )],
                         _ => vec![(color, model.blink(lamp))],
                     };
                     let looks = looks

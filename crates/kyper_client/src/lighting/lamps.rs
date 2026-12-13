@@ -17,7 +17,7 @@ use std::f32::consts::PI;
 use bevy::{prelude::*, transform::TransformSystems};
 use kyper_sim::prelude::*;
 
-use super::{LightPool, SIM_LIGHT_COLOR, slice_rows::PlaneLamp};
+use super::{LightPool, SEARCHLIGHT_COLOR, SHIP_LIGHT_COLOR, slice_rows::PlaneLamp};
 use crate::camera::FollowCamera;
 
 pub(super) fn plugin(app: &mut App) {
@@ -75,7 +75,7 @@ struct SimLightLamps {
 struct SimCone;
 
 /// Keep a `PointLight` and a `SpotLight` on everything with a `LightSource`, shaped as its
-/// pool and cone.
+/// pool and cone, in its owner's colour.
 fn shine_sim_lights(
     mut commands: Commands,
     looks: Res<LampLooks>,
@@ -84,6 +84,7 @@ fn shine_sim_lights(
         &LightSource,
         &GlobalTransform,
         Option<&SimLightLamps>,
+        Has<Sentry>,
     )>,
     switched_off: Query<(Entity, &SimLightLamps), Without<LightSource>>,
     mut pools: Query<(&mut PointLight, &mut PlaneLamp), Without<SpotLight>>,
@@ -94,7 +95,7 @@ fn shine_sim_lights(
         commands.entity(lamps.cone).despawn();
         commands.entity(owner).remove::<SimLightLamps>();
     }
-    for (owner, source, owner_transform, lamps) in &sources {
+    for (owner, source, owner_transform, lamps, sentry) in &sources {
         let lamps = match lamps {
             Some(lamps) => lamps,
             None => {
@@ -119,12 +120,17 @@ fn shine_sim_lights(
                 continue;
             }
         };
+        let color = Color::LinearRgba(if sentry {
+            SEARCHLIGHT_COLOR
+        } else {
+            SHIP_LIGHT_COLOR
+        });
         let to_local = owner_transform.rotation().inverse();
         if let (Ok((mut light, mut lamp)), Some(pool)) = (pools.get_mut(lamps.pool), source.pool())
         {
             // Lights have no `PartialEq`; Bevy extracts them every frame anyway.
             *light = PointLight {
-                color: Color::LinearRgba(SIM_LIGHT_COLOR),
+                color,
                 intensity: bevy_intensity(pool.intensity),
                 range: pool.range,
                 radius: looks.pool_size * source.pool_radius,
@@ -139,7 +145,7 @@ fn shine_sim_lights(
             (cones.get_mut(lamps.cone), source.cone())
         {
             *light = SpotLight {
-                color: Color::LinearRgba(SIM_LIGHT_COLOR),
+                color,
                 intensity: bevy_intensity(cone.lamp.intensity),
                 range: cone.lamp.range,
                 radius: looks.cone_size,

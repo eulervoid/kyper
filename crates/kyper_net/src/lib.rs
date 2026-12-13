@@ -5,6 +5,7 @@
 
 pub mod account;
 pub mod client;
+pub mod contacts;
 pub mod drift;
 pub mod interest;
 pub mod iroh;

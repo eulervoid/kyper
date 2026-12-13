@@ -6,6 +6,8 @@ use avian2d::prelude::*;
 use bevy::prelude::*;
 use kyper_profile::Profile;
 use kyper_sim::canister::CanisterDeployer;
+
+use crate::contacts::ServerContacts;
 use kyper_sim::transport::{Course, Transport, TransportState, WarpOut};
 use kyper_sim::{
     beam::TractorBeam,
@@ -289,6 +291,8 @@ impl Plugin for ProtocolPlugin {
         // the predicted world. Each side derives it from what it has, so a client's
         // never holds more than it already saw (PLAN §7.3).
         app.local_rollback::<Sight>();
+        // The server's contacts of a player's ships, to that player only (`contacts`).
+        app.component::<ServerContacts>().replicate();
         // Growth happens in steps (`CrystalConfig::step_ticks`), so this rarely changes.
         app.component::<CrystalDeposit>().replicate().predict();
         app.component::<Hold>().replicate().predict();

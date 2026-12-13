@@ -13,8 +13,10 @@
 //! phosphor of a radar screen.
 
 use avian2d::prelude::{Position, SpatialQueryFilter};
+use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 use bevy::ui::UiSystems;
+use kyper_net::contacts::{KnownContacts, ServerContact};
 use kyper_sim::{TICK_HZ, prelude::*};
 
 use crate::GameState;
@@ -1127,10 +1129,11 @@ const PHOSPHOR_AFTERGLOW: f32 = 0.18;
 const PHOSPHOR_FLICKER: f32 = 0.2;
 const PHOSPHOR_FLICKER_HZ: f32 = 11.0;
 
-/// Marks where the view's ship last knew of a ship: one blip per [`Contact`] in its
-/// [`Sight`], for the view its `UiTargetCamera` targets.
+/// Marks where the view's ship last knew of a ship: one blip per contact it knows
+/// ([`KnownContacts`]), for the view its `UiTargetCamera` targets.
 #[derive(Component)]
 struct ContactBlip {
+    /// As the server knows it, so a contact the server takes over keeps its blip.
     ship: Entity,
     tick: u64,
 }
@@ -1154,7 +1157,7 @@ fn update_contact_blips(
     time: Res<Time>,
     config: Res<LightConfig>,
     views: Query<(Entity, &PlayerView, &Camera, &Transform)>,
-    sights: Query<&Sight>,
+    known_contacts: KnownContacts,
     mut blips: Query<
         (Entity, &ContactBlip, &UiTargetCamera, &mut Node, &Children),
         Without<BlipVelocityTick>,
@@ -1165,11 +1168,12 @@ fn update_contact_blips(
         With<BlipVelocityTick>,
     >,
 ) {
-    let memory = |camera: Entity| {
-        let (_, view, ..) = views.get(camera).ok()?;
-        Some(sights.get(view.ship).ok()?.contacts.as_slice())
-    };
-    let remembered = |blip: &ContactBlip, camera: Entity| -> Option<Contact> {
+    let memories: EntityHashMap<Vec<ServerContact>> = views
+        .iter()
+        .map(|(camera, view, ..)| (camera, known_contacts.of(view.ship)))
+        .collect();
+    let memory = |camera: Entity| memories.get(&camera);
+    let remembered = |blip: &ContactBlip, camera: Entity| -> Option<ServerContact> {
         memory(camera)?
             .iter()
             .find(|contact| contact.ship == blip.ship && contact.tick == blip.tick)
@@ -1254,7 +1258,7 @@ fn update_contact_blips(
 }
 
 /// Hidden until [`update_contact_blips`] places it in the view.
-fn spawn_contact_blip(commands: &mut Commands, camera: Entity, contact: &Contact) {
+fn spawn_contact_blip(commands: &mut Commands, camera: Entity, contact: &ServerContact) {
     let blip = commands
         .spawn((
             ContactBlip {

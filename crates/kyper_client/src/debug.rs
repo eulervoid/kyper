@@ -1,4 +1,5 @@
-//! Debug tooling. F1: world inspector, F2: tuning, F3: physics gizmos, F4: reveal all
+//! Debug tooling. F1: world inspector, F2: tuning panel (`KYPER_TUNING_PANEL=1` starts with
+//! it open, for screenshots), F3: physics gizmos, F4: reveal all
 //! (see `render`), F5: the sim's light and sight tests and the rocks' star footprints (to
 //! check the rendered lighting, star shadows and sight shadows against them;
 //! `KYPER_LIGHT_TEST=1` starts with it on, for screenshots),
@@ -81,8 +82,8 @@ use bevy::{
     window::PrimaryWindow,
 };
 use bevy_egui::{EguiGlobalSettings, EguiPlugin, PrimaryEguiContext};
-use bevy_inspector_egui::quick::{ResourceInspectorPlugin, WorldInspectorPlugin};
-use kyper_sim::{asteroid::AsteroidFieldConfig, pickup::pickup_physics, prelude::*};
+use bevy_inspector_egui::quick::WorldInspectorPlugin;
+use kyper_sim::{pickup::pickup_physics, prelude::*};
 
 use kyper_net::protocol::{LobbyChannel, ProfileRequest, Readiness, ServerRoster, SetReadiness};
 use kyper_sim::fitting::{Bow, Core, Spine};
@@ -91,11 +92,11 @@ use lightyear::prelude::{LocalId, MessageSender};
 
 use crate::base_station::ServerProfile;
 use crate::camera::{CompositeCamera, FollowCamera, PlayerView};
-use crate::glimpse::GlimpseLooks;
 use crate::input::{ControlledShip, HeldButton, HeldInput, PlayerController};
-use crate::lighting::{LampLooks, SceneLooks, StarLooks};
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster};
 use crate::{GameState, LocalShips, net};
+
+mod tuning_panel;
 
 pub fn plugin(app: &mut App) {
     select_audio_device(app);
@@ -108,38 +109,7 @@ pub fn plugin(app: &mut App) {
     app.add_plugins((
         EguiPlugin::default(),
         WorldInspectorPlugin::new().run_if(input_toggle_active(false, KeyCode::F1)),
-        ResourceInspectorPlugin::<ShipConfig>::default()
-            .run_if(input_toggle_active(false, KeyCode::F2)),
-        ResourceInspectorPlugin::<ModuleConfig>::default()
-            .run_if(input_toggle_active(false, KeyCode::F2)),
-        ResourceInspectorPlugin::<CannonConfig>::default()
-            .run_if(input_toggle_active(false, KeyCode::F2)),
-        ResourceInspectorPlugin::<BeamConfig>::default()
-            .run_if(input_toggle_active(false, KeyCode::F2)),
-        ResourceInspectorPlugin::<ImpactConfig>::default()
-            .run_if(input_toggle_active(false, KeyCode::F2)),
-        ResourceInspectorPlugin::<AsteroidFieldConfig>::default()
-            .run_if(input_toggle_active(false, KeyCode::F2)),
-        ResourceInspectorPlugin::<CrystalConfig>::default()
-            .run_if(input_toggle_active(false, KeyCode::F2)),
-        ResourceInspectorPlugin::<CanisterConfig>::default()
-            .run_if(input_toggle_active(false, KeyCode::F2)),
-        ResourceInspectorPlugin::<LightConfig>::default()
-            .run_if(input_toggle_active(false, KeyCode::F2)),
-        ResourceInspectorPlugin::<ConcealmentConfig>::default()
-            .run_if(input_toggle_active(false, KeyCode::F2)),
-        (
-            ResourceInspectorPlugin::<StarLooks>::default()
-                .run_if(input_toggle_active(false, KeyCode::F2)),
-            ResourceInspectorPlugin::<LampLooks>::default()
-                .run_if(input_toggle_active(false, KeyCode::F2)),
-            ResourceInspectorPlugin::<GlimpseLooks>::default()
-                .run_if(input_toggle_active(false, KeyCode::F2)),
-            ResourceInspectorPlugin::<SceneLooks>::default()
-                .run_if(input_toggle_active(false, KeyCode::F2)),
-        ),
-        ResourceInspectorPlugin::<ItemConfig>::default()
-            .run_if(input_toggle_active(false, KeyCode::F2)),
+        tuning_panel::plugin,
         PhysicsDebugPlugin,
     ))
     .add_systems(Startup, |mut store: ResMut<GizmoConfigStore>| {

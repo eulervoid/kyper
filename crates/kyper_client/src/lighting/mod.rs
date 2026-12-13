@@ -46,8 +46,12 @@ pub use scene_material::{
 };
 pub use star::StarLooks;
 
-/// The colour of the sim's light sources (ship lights, sentry searchlights): a cool white.
-const SIM_LIGHT_COLOR: LinearRgba = LinearRgba::rgb(1.1, 1.15, 1.25);
+/// The colour of ship lights: a cool white, the scale the client's lights are coloured on.
+const SHIP_LIGHT_COLOR: LinearRgba = LinearRgba::rgb(1.1, 1.15, 1.25);
+/// The colour of sentry searchlights: red, so a cone that means a gun is watching reads
+/// apart from a rival's headlight, in fog and on the ship it catches. About as bright to the
+/// eye as `SHIP_LIGHT_COLOR`, since the sim lights both the same.
+pub const SEARCHLIGHT_COLOR: LinearRgba = LinearRgba::rgb(2.6, 0.7, 0.5);
 /// The star's light: the sun's colour and brightness (`star`), and what the media take where
 /// it reaches. (Glow materials pick their own glow per material.)
 pub const STAR_COLOR: Vec3 = Vec3::new(1.9, 1.8, 1.65);
@@ -158,7 +162,7 @@ pub struct LightPool {
     pub radius: f32,
     /// 1 is as bright as a ship light's pool. 0 casts nothing.
     pub brightness: f32,
-    /// Its colour, on the scale of `SIM_LIGHT_COLOR`.
+    /// Its colour, on the scale of `SHIP_LIGHT_COLOR`.
     pub color: LinearRgba,
 }
 

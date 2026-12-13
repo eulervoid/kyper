@@ -401,7 +401,7 @@ fn spawn_dust(
     ));
 }
 
-/// The colour of a hit's flash, on the scale of `SIM_LIGHT_COLOR`.
+/// The colour of a hit's flash, on the scale of `SHIP_LIGHT_COLOR`.
 fn flash_color(surface: HitSurface) -> LinearRgba {
     match surface {
         // The shield's own blue.

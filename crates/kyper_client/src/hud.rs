@@ -113,11 +113,21 @@ impl HudLayout {
         }
     }
 
-    /// How many of the strip's columns go in its first row.
+    /// How many of the strip's columns go in its first row: in two rows, the ship's
+    /// (`TIME` to `ITEMS`) above the haul's (`HOLD` to `EVAC`), about equally wide.
     fn first_row_columns(self, columns: usize) -> usize {
         match self {
             HudLayout::OneRow => columns,
-            HudLayout::TwoRows => 5,
+            HudLayout::TwoRows => 6,
+        }
+    }
+
+    /// Space (logical px) on each side of a column rule. Tighter in two rows, so each row,
+    /// with its longest `STATE` or `EVAC`, fits in half a 1280 px wide screen.
+    fn column_gap(self) -> f32 {
+        match self {
+            HudLayout::OneRow => 10.0,
+            HudLayout::TwoRows => 6.0,
         }
     }
 }
@@ -438,7 +448,7 @@ fn spawn_hud(commands: &mut Commands, font: &UiFont, camera: Entity, layout: Hud
         let row = commands
             .spawn(Node {
                 align_items: AlignItems::Stretch,
-                column_gap: px(10),
+                column_gap: px(layout.column_gap()),
                 ..default()
             })
             .id();

@@ -118,10 +118,12 @@ fn main() {
 }
 
 /// The client's asset folder: `assets` next to the executable (or in `BEVY_ASSET_ROOT`),
-/// and in dev builds started from `target/debug`, which has none, the crate's own.
+/// and in builds started from the workspace's `target/debug` or `target/release`, which
+/// have none, the crate's own. Release builds need them as much as debug builds: without
+/// the asteroid models, the same seed lays out a different world.
 pub(crate) fn asset_root() -> std::path::PathBuf {
     let shipped = bevy::asset::io::file::FileAssetReader::get_base_path().join("assets");
-    if cfg!(debug_assertions) && !shipped.is_dir() {
+    if !shipped.is_dir() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets")
     } else {
         shipped

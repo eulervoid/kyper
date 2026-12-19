@@ -5457,7 +5457,7 @@ fn spare_weapons(app: &App, ship: Entity) -> Vec<WeaponKind> {
 }
 
 /// A found charge cannon goes into the hold, the swap button fits it, and a destroyed ship
-/// drops every weapon aboard for the next ship to take.
+/// drops it for the next ship to take.
 #[test]
 fn a_found_weapon_goes_into_the_hold_swaps_in_and_drops_on_death() {
     let mut app = empty_app();
@@ -5501,7 +5501,7 @@ fn a_found_weapon_goes_into_the_hold_swaps_in_and_drops_on_death() {
         "it comes back with the free loadout's weapon"
     );
     assert!(spare_weapons(&app, ship).is_empty());
-    let mut dropped: Vec<(Entity, WeaponKind)> = app
+    let dropped: Vec<(Entity, WeaponKind)> = app
         .world_mut()
         .query::<(Entity, &Pickup)>()
         .iter(app.world())
@@ -5510,13 +5510,8 @@ fn a_found_weapon_goes_into_the_hold_swaps_in_and_drops_on_death() {
             Pickup::Crystals { .. } | Pickup::Item(_) | Pickup::Module(_) => None,
         })
         .collect();
-    dropped.sort_by_key(|(_, kind)| *kind);
-    let [
-        (_, WeaponKind::MiningLaser),
-        (cannon, WeaponKind::ChargeCannon),
-    ] = dropped[..]
-    else {
-        panic!("the fitted charge cannon and the spare laser dropped: {dropped:?}")
+    let [(cannon, WeaponKind::ChargeCannon)] = dropped[..] else {
+        panic!("the fitted charge cannon dropped, but not the spare free laser: {dropped:?}")
     };
 
     // The rival flies over it and takes it.
@@ -7056,8 +7051,10 @@ fn a_destroyed_ship_loses_its_loadout() {
     );
 }
 
+/// Anyone has the free loadout for nothing, so it isn't loot: neither the free fitting's
+/// modules nor the free weapon, or kills would mostly drop mining lasers.
 #[test]
-fn the_free_fitting_drops_no_modules() {
+fn the_free_loadout_drops_nothing() {
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     destroy_ship(&mut app, ship);
@@ -7067,11 +7064,55 @@ fn the_free_fitting_drops_no_modules() {
         .iter(app.world())
         .cloned()
         .collect();
+    assert_eq!(dropped, []);
+}
+
+/// An AI ship that starts with a found weapon carries the laser to mine with, and a kill
+/// drops the found weapon.
+#[test]
+fn an_ai_ship_can_start_with_a_found_weapon_and_drops_it() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, TransformPlugin, SimPlugin::default()))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+            1.0 / kyper_sim::TICK_HZ,
+        )))
+        .insert_resource(MatchSettings {
+            ai_count: 1,
+            seed: Some(1),
+            ..default()
+        })
+        .insert_resource(AiConfig {
+            starting_weapons: vec![(1.0, WeaponKind::ChargeCannon)],
+            ..default()
+        });
+    app.finish();
+    app.cleanup();
+    start_match(&mut app);
+    app.update();
+    app.update();
+    let ship = app
+        .world_mut()
+        .query_filtered::<Entity, With<AiPilot>>()
+        .single(app.world())
+        .unwrap();
+    assert_eq!(active_weapon(&app, ship), WeaponKind::ChargeCannon);
+    assert_eq!(spare_weapons(&app, ship), [Loadout::FREE_WEAPON]);
     assert_eq!(
-        dropped,
-        [Pickup::Weapon(WeaponKind::MiningLaser)],
-        "only the fitted weapon: the free fitting isn't loot"
+        app.world().get::<Loadout>(ship).unwrap().weapon,
+        WeaponKind::ChargeCannon
     );
+
+    destroy_ship(&mut app, ship);
+    let dropped: Vec<WeaponKind> = app
+        .world_mut()
+        .query::<&Pickup>()
+        .iter(app.world())
+        .filter_map(|pickup| match pickup {
+            Pickup::Weapon(kind) => Some(*kind),
+            Pickup::Crystals { .. } | Pickup::Item(_) | Pickup::Module(_) => None,
+        })
+        .collect();
+    assert_eq!(dropped, [WeaponKind::ChargeCannon]);
 }
 
 /// A ship named `P1` that takes in [`test_loadout`] and found a cargo pod.

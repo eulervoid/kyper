@@ -179,8 +179,8 @@ fn apply(
         ProfileRequest::SetLoadout(loadout) => {
             profile.loadout = profile.stash.fit(&loadout, hold_config, modules);
         }
-        ProfileRequest::Buy(kind) => {
-            profile.stash.buy(kind);
+        ProfileRequest::Buy(thing) => {
+            profile.stash.buy(thing);
         }
         ProfileRequest::BuyModules(modules) => {
             profile.stash.buy_modules(&modules);
@@ -383,7 +383,7 @@ mod tests {
         assert_eq!(profile.loadout.carried.count(ItemKind::RepairKit), 1);
 
         apply(
-            ProfileRequest::Buy(ItemKind::RepairKit),
+            ProfileRequest::Buy(Thing::Item(ItemKind::RepairKit)),
             &mut profile,
             &config.0,
             &config.1,
@@ -391,12 +391,12 @@ mod tests {
         assert_eq!(profile.stash.item_count(ItemKind::RepairKit), 2);
         assert_eq!(
             profile.stash.credits(),
-            100 - kyper_profile::price(ItemKind::RepairKit)
+            100 - kyper_profile::price(Thing::Item(ItemKind::RepairKit)).unwrap()
         );
 
         let mut broke = Profile::default();
         apply(
-            ProfileRequest::Buy(ItemKind::RepairKit),
+            ProfileRequest::Buy(Thing::Item(ItemKind::RepairKit)),
             &mut broke,
             &config.0,
             &config.1,

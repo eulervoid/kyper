@@ -18,7 +18,7 @@ use std::f32::consts::TAU;
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
-use rand::RngExt;
+use rand::{RngExt, seq::IndexedRandom};
 
 use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidShape};
@@ -30,6 +30,7 @@ use crate::hold::{Hold, HoldConfig};
 use crate::input::{CanisterTransfer, ShipInput, Steering};
 use crate::item::{ItemKind, ItemUse};
 use crate::light::{LightConfig, Sight};
+use crate::loadout::{Gear, Loadout};
 use crate::match_loop::MatchSettings;
 use crate::mine::{Mine, MineConfig};
 use crate::noise::Noises;
@@ -88,6 +89,10 @@ pub struct AiConfig {
     pub raid_hit_fraction: f32,
     /// Distance (m) to keep from a mine beyond its trigger radius.
     pub mine_margin: f32,
+    /// Relative odds of the weapon each AI ship starts a match with, so killing one can
+    /// pay off with a found weapon (a destroyed ship drops no free laser). One that starts
+    /// with a found weapon carries the laser as a spare, to mine with.
+    pub starting_weapons: Vec<(f32, WeaponKind)>,
     /// Hold a grenade launcher's fire while the target is closer than its blast radius
     /// plus this (m), out of its own blast.
     pub blast_margin: f32,
@@ -133,6 +138,13 @@ impl Default for AiConfig {
             raid_hit_fraction: 0.8,
             mine_margin: 2.5,
             // The hull reaches 1.4 m out from the centre.
+            // Half fly a found weapon, about as rare as in wreck hatches.
+            starting_weapons: vec![
+                (0.50, Loadout::FREE_WEAPON),
+                (0.25, WeaponKind::Cannon),
+                (0.15, WeaponKind::ChargeCannon),
+                (0.10, WeaponKind::GrenadeLauncher),
+            ],
             blast_margin: 2.5,
             repair_below: 0.7,
             cruise_speed: 14.0,
@@ -238,11 +250,13 @@ pub fn spawn_ai_ship(commands: &mut Commands, config: &ShipConfig, position: Vec
     ship
 }
 
-/// Spawn `MatchSettings::ai_count` ships spread over the arena, clear of rocks and other ships.
+/// Spawn `MatchSettings::ai_count` ships spread over the arena, clear of rocks and other ships,
+/// each fitted with a weapon from `AiConfig::starting_weapons`.
 pub(crate) fn spawn_ai_ships(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     settings: Res<MatchSettings>,
+    config: Res<AiConfig>,
     ship_config: Res<ShipConfig>,
     arena: Res<ArenaConfig>,
     asteroids: Query<(&Position, &AsteroidShape)>,
@@ -275,9 +289,27 @@ pub(crate) fn spawn_ai_ships(
         }
         taken.push(spot);
         let ship = spawn_ai_ship(&mut commands, &ship_config, spot);
-        commands
-            .entity(ship)
-            .insert(Name::new(format!("AI {number}")));
+        let weapon = config
+            .starting_weapons
+            .choose_weighted(&mut **rng, |&(weight, _)| weight.max(0.0))
+            .map_or(Loadout::FREE_WEAPON, |&(_, kind)| kind);
+        // One with a found weapon carries the laser as a spare, to mine with.
+        let mut carried = Gear::default();
+        if weapon != Loadout::FREE_WEAPON {
+            carried.weapons.push(Loadout::FREE_WEAPON);
+        }
+        let mut hold = Hold::default();
+        hold.put_gear(&carried);
+        commands.entity(ship).insert((
+            Name::new(format!("AI {number}")),
+            Weapons::new(weapon),
+            hold,
+            Loadout {
+                weapon,
+                carried,
+                ..default()
+            },
+        ));
     }
 }
 

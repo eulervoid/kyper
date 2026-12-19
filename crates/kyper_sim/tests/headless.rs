@@ -7067,6 +7067,54 @@ fn the_free_loadout_drops_nothing() {
     assert_eq!(dropped, []);
 }
 
+/// An AI ship that starts with a found weapon carries the laser to mine with, and a kill
+/// drops the found weapon.
+#[test]
+fn an_ai_ship_can_start_with_a_found_weapon_and_drops_it() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, TransformPlugin, SimPlugin::default()))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+            1.0 / kyper_sim::TICK_HZ,
+        )))
+        .insert_resource(MatchSettings {
+            ai_count: 1,
+            seed: Some(1),
+            ..default()
+        })
+        .insert_resource(AiConfig {
+            starting_weapons: vec![(1.0, WeaponKind::ChargeCannon)],
+            ..default()
+        });
+    app.finish();
+    app.cleanup();
+    start_match(&mut app);
+    app.update();
+    app.update();
+    let ship = app
+        .world_mut()
+        .query_filtered::<Entity, With<AiPilot>>()
+        .single(app.world())
+        .unwrap();
+    assert_eq!(active_weapon(&app, ship), WeaponKind::ChargeCannon);
+    assert_eq!(spare_weapons(&app, ship), [Loadout::FREE_WEAPON]);
+    assert_eq!(
+        app.world().get::<Loadout>(ship).unwrap().weapon,
+        WeaponKind::ChargeCannon
+    );
+
+    destroy_ship(&mut app, ship);
+    let dropped: Vec<WeaponKind> = app
+        .world_mut()
+        .query::<&Pickup>()
+        .iter(app.world())
+        .filter_map(|pickup| match pickup {
+            Pickup::Weapon(kind) => Some(*kind),
+            Pickup::Crystals { .. } | Pickup::Item(_) | Pickup::Module(_) => None,
+        })
+        .collect();
+    assert_eq!(dropped, [WeaponKind::ChargeCannon]);
+}
+
 /// A ship named `P1` that takes in [`test_loadout`] and found a cargo pod.
 fn spawn_outfitted_ship_with_found_pod(app: &mut App, position: Vec2) -> Entity {
     let ship = spawn_outfitted_ship(app, position);

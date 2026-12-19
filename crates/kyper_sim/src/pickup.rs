@@ -172,8 +172,9 @@ pub(crate) fn spawn_thing_pickup(
     ));
 }
 
-/// A destroyed ship spills its hold, its fitted weapon and its own modules (none for the
-/// free fitting).
+/// A destroyed ship spills its hold, its fitted weapon and its own modules, but none of the
+/// free loadout's parts: no modules for the free fitting and no [`Loadout::FREE_WEAPON`], fitted
+/// or spare, which anyone has for nothing.
 pub(crate) fn drop_loot_of_destroyed_ships(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
@@ -212,6 +213,8 @@ pub(crate) fn drop_loot_of_destroyed_ships(
         // It comes back (in a respawn match) with the free loadout's weapon.
         gear.push(Thing::Weapon(weapons.fitted()));
         weapons.fit(Loadout::FREE_WEAPON);
+        gear.weapons
+            .retain(|&weapon| weapon != Loadout::FREE_WEAPON);
         gear.modules.extend(loadout.fitting.modules());
         for thing in gear.things() {
             spawn_thing_pickup(

@@ -10,6 +10,7 @@
 //! that player's device, so only joined devices navigate. `bevy_input_focus` directional
 //! navigation moves the focus between [`MenuItem`]s; Enter/Space (the `bevy_ui_widgets`
 //! button) or the gamepad's South button activates it. Left/right change a [`Stepper`].
+//! The gamepad's West button (or B) asks the focused item to [`Buy`] one of what it shows.
 
 use bevy::{
     input_focus::{
@@ -182,6 +183,17 @@ pub struct Step {
     pub by: i32,
 }
 
+/// Buy one of what menu item `entity` shows: the gamepad's West button (or B) on the
+/// focused item, or its buy icon clicked. Items that sell something observe it.
+#[derive(EntityEvent, Debug, Clone, Copy)]
+pub struct Buy {
+    pub entity: Entity,
+}
+
+/// The gamepad button and the key that [`Buy`] on the focused item.
+pub const BUY_BUTTON: GamepadButton = GamepadButton::West;
+pub const BUY_KEY: &str = "B";
+
 /// Left/right arrow next to a stepper's value, for the mouse.
 #[derive(Component)]
 pub struct StepArrow(i32);
@@ -258,6 +270,33 @@ pub fn menu_button(font: &UiFont, caption: &str) -> impl Bundle {
     )
 }
 
+/// A small `+price` button for the mouse at the end of a menu item's row, which [`Buy`]s
+/// on the row. Spawned as a child of the row.
+pub fn buy_icon(font: &UiFont, price: u64) -> impl Bundle {
+    (
+        Button,
+        Node {
+            width: px(BUY_ICON_WIDTH),
+            justify_content: JustifyContent::End,
+            ..default()
+        },
+        children![font.text(format!("+{price}"), TEXT, PAPER)],
+    )
+}
+
+/// Wide enough for a `+` and three digits; rows that sell nothing leave it empty so their
+/// arrows line up.
+pub const BUY_ICON_WIDTH: f32 = 40.0;
+
+/// Clicking a buy icon buys on its row.
+pub fn buy_from_icon(activate: On<Activate>, icons: Query<&ChildOf>, mut commands: Commands) {
+    if let Ok(row) = icons.get(activate.entity) {
+        commands.trigger(Buy {
+            entity: row.parent(),
+        });
+    }
+}
+
 /// Menu input of one local player.
 #[derive(Component, Default, Clone)]
 pub struct MenuController;
@@ -271,6 +310,11 @@ struct Navigate;
 #[derive(InputAction)]
 #[action_output(bool)]
 struct Confirm;
+
+/// [`Buy`] on the focused item.
+#[derive(InputAction)]
+#[action_output(bool)]
+struct PressBuy;
 
 /// One menu controller per local player, on their device. Despawned during the match,
 /// where the ship controllers take over.
@@ -315,6 +359,11 @@ pub fn spawn_menu_controller<'a>(
             ActionSettings { require_reset: true }
             ~Press::default()
             Bindings [ Binding(GamepadButton::South) ]
+            --
+            Action::<PressBuy>::new()
+            ActionSettings { require_reset: true }
+            ~Press::default()
+            Bindings [ Binding(BUY_BUTTON) -- Binding(KeyCode::KeyB) ]
         ]
     });
     controller.insert((device, gamepad_filter(device)));
@@ -326,6 +375,7 @@ fn navigate_menus(
     controllers: Query<&Actions<MenuController>>,
     navigate: Query<(&Action<Navigate>, &TriggerState)>,
     confirm: Query<&TriggerState, With<Action<Confirm>>>,
+    press_buy: Query<&TriggerState, With<Action<PressBuy>>>,
     steppers: Query<(), With<Stepper>>,
     text_inputs: Query<(), With<TextInput>>,
     mut navigator: AutoDirectionalNavigator,
@@ -345,6 +395,11 @@ fn navigate_menus(
             .and_then(|(value, _)| Dir2::new(**value).ok());
         let confirmed = actions.iter().any(|action| {
             confirm
+                .get(action)
+                .is_ok_and(|state| *state == TriggerState::Fired)
+        });
+        let bought = actions.iter().any(|action| {
+            press_buy
                 .get(action)
                 .is_ok_and(|state| *state == TriggerState::Fired)
         });
@@ -368,6 +423,9 @@ fn navigate_menus(
         }
         if confirmed && let Some(focused) = focus {
             commands.trigger(Activate { entity: focused });
+        }
+        if bought && let Some(focused) = focus {
+            commands.trigger(Buy { entity: focused });
         }
     }
 }

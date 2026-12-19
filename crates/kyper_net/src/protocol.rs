@@ -95,8 +95,9 @@ pub enum ProfileRequest {
     /// Pick the loadout for the next match; the server fits it to the stash and the item
     /// capacities (`Stash::fit`).
     SetLoadout(Loadout),
-    /// Buy one item for its price.
-    Buy(ItemKind),
+    /// Buy one item, weapon or module for its price (`kyper_profile::price`), if it is for
+    /// sale and the credits are enough.
+    Buy(Thing),
     /// Buy all these modules for their prices, or none if the credits aren't enough
     /// (`Stash::buy_modules`).
     BuyModules(Vec<Module>),

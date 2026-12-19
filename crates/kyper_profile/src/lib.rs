@@ -23,11 +23,17 @@ use serde::{Deserialize, Serialize};
 /// Credits a banked crystal is worth.
 pub const CREDITS_PER_CRYSTAL: u64 = 1;
 
-/// What an item costs at the base station. Weapons can't be bought, only found.
-pub fn price(kind: ItemKind) -> u64 {
-    match kind {
-        ItemKind::ShieldCharge => 20,
-        ItemKind::RepairKit => 30,
+/// What a thing costs at the base station; `None` for [`Loadout::FREE_WEAPON`], which
+/// costs nothing and is never stashed, so there is nothing to buy.
+pub fn price(thing: Thing) -> Option<u64> {
+    match thing {
+        Thing::Item(ItemKind::ShieldCharge) => Some(20),
+        Thing::Item(ItemKind::RepairKit) => Some(30),
+        Thing::Weapon(WeaponKind::MiningLaser) => None,
+        Thing::Weapon(WeaponKind::Cannon) => Some(60),
+        Thing::Weapon(WeaponKind::GrenadeLauncher) => Some(90),
+        Thing::Weapon(WeaponKind::ChargeCannon) => Some(120),
+        Thing::Module(module) => Some(module_price(module)),
     }
 }
 
@@ -145,16 +151,18 @@ impl Stash {
     }
 
     pub fn put(&mut self, gear: &Gear) {
-        for &kind in &gear.items {
-            *self.items.entry(kind).or_default() += 1;
+        for thing in gear.things() {
+            self.put_thing(thing);
         }
-        for &kind in &gear.weapons {
-            if kind != Loadout::FREE_WEAPON {
-                *self.weapons.entry(kind).or_default() += 1;
-            }
-        }
-        for &module in &gear.modules {
-            *self.modules.entry(module).or_default() += 1;
+    }
+
+    /// Puts one `thing` in; the free weapon is never stashed.
+    fn put_thing(&mut self, thing: Thing) {
+        match thing {
+            Thing::Item(kind) => *self.items.entry(kind).or_default() += 1,
+            Thing::Weapon(Loadout::FREE_WEAPON) => {}
+            Thing::Weapon(kind) => *self.weapons.entry(kind).or_default() += 1,
+            Thing::Module(module) => *self.modules.entry(module).or_default() += 1,
         }
     }
 
@@ -185,13 +193,14 @@ impl Stash {
         self.put(&haul.extracted);
     }
 
-    /// Buys one `kind` for its [`price`]; returns whether the credits were enough.
-    pub fn buy(&mut self, kind: ItemKind) -> bool {
-        let Some(credits) = self.credits.checked_sub(price(kind)) else {
+    /// Buys one `thing` for its [`price`]; returns whether it is for sale and the credits
+    /// were enough.
+    pub fn buy(&mut self, thing: Thing) -> bool {
+        let Some(credits) = price(thing).and_then(|price| self.credits.checked_sub(price)) else {
             return false;
         };
         self.credits = credits;
-        *self.items.entry(kind).or_default() += 1;
+        self.put_thing(thing);
         true
     }
 
@@ -486,15 +495,31 @@ mod tests {
 
     #[test]
     fn buying_spends_credits() {
+        let shield = Thing::Item(ItemKind::ShieldCharge);
+        let cannon = Thing::Weapon(WeaponKind::Cannon);
+        let cost = price(shield).unwrap() + price(cannon).unwrap();
         let mut stash = Stash::default();
-        assert!(!stash.buy(ItemKind::ShieldCharge));
+        assert!(!stash.buy(shield));
         stash.bank(&Haul {
-            crystals: (price(ItemKind::ShieldCharge) / CREDITS_PER_CRYSTAL) as u32,
+            crystals: (cost / CREDITS_PER_CRYSTAL) as u32,
             ..Default::default()
         });
-        assert!(stash.buy(ItemKind::ShieldCharge));
+        assert!(stash.buy(shield));
+        assert!(stash.buy(cannon));
         assert_eq!(stash.credits(), 0);
         assert_eq!(stash.item_count(ItemKind::ShieldCharge), 1);
+        assert_eq!(stash.weapon_count(WeaponKind::Cannon), 1);
+    }
+
+    #[test]
+    fn the_free_weapon_is_not_for_sale() {
+        let mut stash = Stash::default();
+        stash.bank(&Haul {
+            crystals: 1000,
+            ..Default::default()
+        });
+        assert!(!stash.buy(Thing::Weapon(Loadout::FREE_WEAPON)));
+        assert_eq!(stash.credits(), 1000 * CREDITS_PER_CRYSTAL);
     }
 
     #[test]

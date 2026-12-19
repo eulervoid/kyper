@@ -427,7 +427,7 @@ fn buy_once_joined(
             }
         };
         info!("KYPER_BUY: {name}");
-        sender.send::<LobbyChannel>(ProfileRequest::Buy(kind));
+        sender.send::<LobbyChannel>(ProfileRequest::Buy(Thing::Item(kind)));
         loadout.carried.items.push(kind);
     }
     // The server takes requests in order: this one sees the items bought.

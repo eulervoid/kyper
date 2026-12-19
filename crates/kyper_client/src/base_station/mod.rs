@@ -21,7 +21,7 @@ mod configurator;
 
 use std::path::PathBuf;
 
-use bevy::{prelude::*, ui::InteractionDisabled, ui_widgets::Activate};
+use bevy::{input_focus::InputFocus, prelude::*, ui::InteractionDisabled, ui_widgets::Activate};
 use kyper_net::protocol::{
     LobbyChannel, OwnProfile, ProfileRequest, Readiness, ServerMatch, ServerRoster, SetReadiness,
 };
@@ -30,9 +30,10 @@ use kyper_sim::prelude::*;
 use lightyear::prelude::client::Client;
 use lightyear::prelude::{LocalId, MessageReceiver, MessageSender};
 
+use crate::button_labels::ButtonLabels;
 use crate::lobby::{own_seat, server_match_status};
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
-use crate::ui::{self, DIM, DefaultFocus, GAP, PAPER, Step, TAN, TEXT, TITLE, UiFont};
+use crate::ui::{self, DIM, DefaultFocus, GAP, INK, PAPER, Step, TAN, TEXT, TITLE, UiFont};
 use crate::{GameState, net};
 use configurator::{SpineDrafts, spawn_configurator, spawn_preview};
 
@@ -52,6 +53,8 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 show_profiles,
+                show_buy_icons,
+                show_buy_hints,
                 show_ready_button,
                 show_launch_button,
                 show_server_status,
@@ -238,6 +241,18 @@ enum LoadoutPart {
     SpareWeapon(WeaponKind),
 }
 
+impl LoadoutPart {
+    /// What one more of this part is, to buy: none for the fitted weapon, which steps
+    /// through what the stash holds.
+    fn thing(self) -> Option<Thing> {
+        match self {
+            LoadoutPart::Weapon => None,
+            LoadoutPart::Item(kind) => Some(Thing::Item(kind)),
+            LoadoutPart::SpareWeapon(kind) => Some(Thing::Weapon(kind)),
+        }
+    }
+}
+
 /// A stepper row for local player `player`'s loadout part.
 #[derive(Component, Debug, Clone, Copy)]
 struct LoadoutRow {
@@ -273,12 +288,13 @@ struct LaunchButton;
 #[derive(Component)]
 struct ServerStatus;
 
-/// Buys one `kind` for local player `player`.
+/// A loadout row's buy icon, dimmed while the credits aren't enough.
 #[derive(Component)]
-struct BuyButton {
-    player: usize,
-    kind: ItemKind,
-}
+struct BuyIcon;
+
+/// Names the button that buys on the focused row, for the column's device.
+#[derive(Component)]
+struct BuyHint(Option<InputDevice>);
 
 fn spawn_base_station(
     mut commands: Commands,
@@ -393,7 +409,7 @@ fn spawn_base_station(
         });
 }
 
-/// A player's column: stash, loadout and buying on the left, the ship on the right.
+/// A player's column: stash and loadout (where it buys) on the left, the ship on the right.
 const COLUMN_WIDTH: f32 = 600.0;
 const GEAR_COLUMN_WIDTH: f32 = 253.0;
 
@@ -463,20 +479,27 @@ fn spawn_gear_column(
                 LoadoutPart::SpareWeapon(WeaponKind::ChargeCannon) => "+CHARGE",
                 LoadoutPart::SpareWeapon(WeaponKind::GrenadeLauncher) => "+LAUNCHER",
             };
-            ui::spawn_stepper_row(column, font, caption, LoadoutValue { player, part }, 154.0)
-                .insert(LoadoutRow { player, part })
-                .observe(step_loadout);
+            let value = LoadoutValue { player, part };
+            let mut row = ui::spawn_stepper_row(column, font, caption, value, 114.0);
+            row.insert(LoadoutRow { player, part })
+                .observe(step_loadout)
+                .observe(buy);
+            let price = part.thing().and_then(price);
+            row.with_children(|row| match price {
+                Some(price) => {
+                    row.spawn((BuyIcon, ui::buy_icon(font, price)))
+                        .observe(ui::buy_from_icon);
+                }
+                None => {
+                    row.spawn(Node {
+                        width: px(ui::BUY_ICON_WIDTH),
+                        ..default()
+                    });
+                }
+            });
         }
         column.spawn((HoldText(player), font.text("", TEXT, DIM)));
-        column.spawn(font.label("Buy"));
-        for kind in ItemKind::ALL {
-            column
-                .spawn((
-                    BuyButton { player, kind },
-                    ui::menu_button(font, &format!("{} {}", ui::item_name(kind), price(kind))),
-                ))
-                .observe(buy);
-        }
+        column.spawn((BuyHint(device), font.text("", TEXT, DIM)));
     }
 }
 
@@ -559,22 +582,74 @@ fn stepped_loadout(
     }
 }
 
+/// Buys one of what a loadout row carries into the stash.
 fn buy(
-    activate: On<Activate>,
-    buttons: Query<&BuyButton>,
+    buy: On<ui::Buy>,
+    rows: Query<&LoadoutRow>,
     session: Res<net::Session>,
     mut profiles: ResMut<LocalProfiles>,
     mut senders: Query<&mut MessageSender<ProfileRequest>>,
 ) {
-    let Ok(button) = buttons.get(activate.entity) else {
+    let Some((row, thing)) = rows
+        .get(buy.entity)
+        .ok()
+        .and_then(|row| Some((row, row.part.thing()?)))
+    else {
         return;
     };
     match *session {
         net::Session::Local => {
-            profiles.0[button.player].profile.stash.buy(button.kind);
+            profiles.0[row.player].profile.stash.buy(thing);
         }
         net::Session::Join { client } => {
-            request(&mut senders, client, ProfileRequest::Buy(button.kind));
+            request(&mut senders, client, ProfileRequest::Buy(thing));
+        }
+    }
+}
+
+/// Buy icons read like their row's text while the credits are enough, dimmed otherwise.
+fn show_buy_icons(
+    session: Res<net::Session>,
+    profiles: Res<LocalProfiles>,
+    server_profiles: Query<&ServerProfile>,
+    focus: Res<InputFocus>,
+    icons: Query<(&ChildOf, &Children), With<BuyIcon>>,
+    rows: Query<&LoadoutRow>,
+    mut texts: Query<&mut TextColor>,
+) {
+    let shown = shown_profiles(*session, &profiles, &server_profiles);
+    for (row_entity, children) in &icons {
+        let row_entity = row_entity.parent();
+        let Ok(row) = rows.get(row_entity) else {
+            continue;
+        };
+        let affordable = shown.get(row.player).is_some_and(|profile| {
+            let cost = row.part.thing().and_then(price);
+            cost.is_some_and(|cost| cost <= profile.stash.credits())
+        });
+        let color = match (affordable, focus.get() == Some(row_entity)) {
+            (false, _) => DIM,
+            (true, true) => INK,
+            (true, false) => PAPER,
+        };
+        for child in children {
+            if let Ok(mut text) = texts.get_mut(*child) {
+                text.set_if_neq(TextColor(color));
+            }
+        }
+    }
+}
+
+/// Names the buy button on the player's device: the key for the keyboard, the face button
+/// on their gamepad's layout.
+fn show_buy_hints(labels: ButtonLabels, mut hints: Query<(&BuyHint, &mut Text)>) {
+    for (BuyHint(device), mut text) in &mut hints {
+        let button = device.map_or(ui::BUY_KEY, |device| {
+            labels.label(device, ui::BUY_KEY, ui::BUY_BUTTON)
+        });
+        let hint = format!("{button}: BUY ONE OF THE FOCUSED ROW");
+        if text.0 != hint {
+            text.0 = hint;
         }
     }
 }

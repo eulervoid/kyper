@@ -1,0 +1,79 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="stylesheet" href="hud.css">
+<script src="icons.js"></script>
+<script src="sheet.js"></script>
+<body></body>
+<script>
+// Variant A, Strip: the current bottom strip, kept as one framed strip, but without
+// labels: icons and gauges in the same order (ship, gun and item, haul, signal, evac).
+// Narrow enough (about 560 px) to stay one row in a split-screen view.
+
+function strip(p) {
+  const group = (inner, gap = 5) => `<div class="row" style="gap:${gap}px">${inner}</div>`;
+  const parts = [
+    `<span class="paper">${p.clock}</span>`,
+    `<div class="col" style="gap:3px">
+      ${group(icon.shield() + segmentBar(p.shield, 10, COLOR.shield, 64, 5), 4)}
+      ${group(icon.hull() + segmentBar(p.hullLit / p.hullCells, p.hullCells, COLOR.quiet, 64, 5, 3), 4)}
+    </div>`,
+    `<div class="col" style="gap:3px">${icon[p.weapon.glyph]()}${segmentBar(p.weapon.heat, 1, p.weapon.color, 16, 2, 0)}</div>`,
+    group(`${icon[p.item.glyph]()}<span style="color:${p.item.color}">${p.item.count}</span>${key(p.item.key)}`, 4),
+    drill(p.drill, p.vein),
+    `<div class="col" style="gap:3px">
+      ${holdGauge(p.hold, p.capacity, 72, 6)}
+      <div class="row" style="justify-content:space-between"><span>${holdUnits(p.hold)}/${p.capacity}</span>
+        <span class="row" style="gap:2px">${Array.from({ length: 3 }, (_, i) => icon.canister(COLOR.quiet, i < p.canisters)).join("")}</span></div>
+    </div>${key(p.canisterKey)}`,
+    group(`${icon.bank()}<span>${String(p.banked).padStart(3, "0")}</span>`, 4),
+    `<div class="col" style="gap:2px;align-items:center">${eye(p.signal)}${concealmentMeter(p.concealment, p.threat, 26)}</div>`,
+    group(`${evac(p.evac.state, p.evac.fraction ?? 0, 10)}${p.evac.state === "ready" ? key(p.evac.key) : `<span style="color:${COLOR.evac}">${p.evac.text}</span>`}`, 4),
+  ];
+  const body = parts.map((part) => `<div class="row" style="gap:5px">${part}</div>`).join('<div class="vrule"></div>');
+  return `<div class="panel marks row" style="padding:6px 10px;gap:9px;height:38px">
+    <i class="m1"></i><i class="m2"></i>${body}</div>`;
+}
+
+// Notices get a lane of their own right above the strip: three lines are reserved there,
+// newest at the bottom, so a notice never reaches the strip, and prompts sit above the lane.
+function notices(p) {
+  return `<div class="notices" style="align-items:center">
+    ${p.notices.map((n) => `<div class="notice" style="color:${n.color}">${n.text}</div>`).join("")}</div>`;
+}
+
+function view(p, left, width) {
+  return `<div class="view" style="left:${left}px;width:${width}px">
+    <div class="abs row" style="left:0;right:0;bottom:18px;justify-content:center">${strip(p)}</div>
+    <div class="abs row" style="left:0;right:0;bottom:66px;justify-content:center">${notices(p)}</div>
+  </div>`;
+}
+
+const scene = params.get("scene") ?? "main";
+if (scene === "main") {
+  document.body.innerHTML = `<div class="stage" style="background-image:url(bg-single.png)"></div>${view(SITUATION.p1, 0, 1280)}`;
+} else if (scene === "split") {
+  document.body.innerHTML = `<div class="stage" style="background-image:url(bg-split.png)"></div>
+    ${view(SITUATION.p1, 0, 639)}${view(SITUATION.p2, 641, 639)}<div class="split-rule"></div>`;
+} else {
+  renderSheet({
+    letter: "A",
+    name: "STRIP",
+    idea: "THE STRIP STAYS, THE LABELS GO: ICONS AND GAUGES IN ONE FRAMED ROW",
+    layoutDiagram:
+      miniScreen("ONE VIEW", [
+        { x: 360, y: 654, w: 560, h: 40, label: "STRIP" },
+        { x: 440, y: 560, w: 400, h: 80, label: "NOTICES · 3 LINES", color: NOTICE_ZONE, dashed: true },
+        { x: 470, y: 510, w: 340, h: 40, label: "PROMPTS", dashed: true },
+      ]) +
+      miniScreen("SPLIT SCREEN: STILL ONE ROW PER VIEW", [
+        { x: 40, y: 654, w: 560, h: 40, label: "STRIP" },
+        { x: 120, y: 560, w: 400, h: 80, label: "NOTICES", color: NOTICE_ZONE, dashed: true },
+        { x: 680, y: 654, w: 560, h: 40, label: "STRIP" },
+        { x: 760, y: 560, w: 400, h: 80, label: "NOTICES", color: NOTICE_ZONE, dashed: true },
+      ], true) +
+      `<div class="caption" style="line-height:14px">LEFT TO RIGHT: CLOCK · SHIELD OVER HULL · GUN + HEAT · ITEM, COUNT, KEY ·
+        DRILL · HOLD BY KIND, CANISTERS, KEY · BANKED · SIGNAL · EVAC.<br>
+        NOTICES OWN A FIXED LANE ABOVE THE STRIP; NOTHING ELSE MAY ENTER IT.</div>`,
+  });
+}
+</script>

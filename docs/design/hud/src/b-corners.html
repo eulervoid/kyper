@@ -1,0 +1,109 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="stylesheet" href="hud.css">
+<script src="icons.js"></script>
+<script src="sheet.js"></script>
+<body></body>
+<script>
+// Variant B, Corners: the strip splits by what it is about. The ship (a diagram of it,
+// shield ring around, hull cells inside; gun and item) bottom left, the haul (drill, hold,
+// canisters, banked, evac) bottom right, the match (clock, signal) top centre with the
+// notices under it. The middle of the bottom edge stays free for the world.
+
+function shipCorner(p) {
+  const size = 56;
+  const diagram = svg(size, size,
+    arcSegments(p.shield, 10, 24, COLOR.shield, { centre: size / 2, stroke: 3, gapDeg: 6 }) +
+    `<g transform="translate(${size / 2} ${size / 2})">${shipDiagram(p.hullLit, p.hullCells)}</g>`,
+    'shape-rendering="auto"');
+  return `<div class="panel marks row" style="padding:8px 10px;gap:10px">
+    <i class="m1"></i><i class="m2"></i>
+    ${diagram}
+    <div class="col" style="gap:8px">
+      <div class="row" style="gap:5px">${icon[p.weapon.glyph]()}${segmentBar(p.weapon.heat, 1, p.weapon.color, 34, 3, 0)}</div>
+      <div class="row" style="gap:5px">${icon[p.item.glyph]()}<span style="color:${p.item.color}">${p.item.count}</span>${key(p.item.key)}</div>
+    </div>
+  </div>`;
+}
+
+function haulCorner(p) {
+  const evacLabel = p.evac.state === "ready" ? key(p.evac.key) : `<span style="color:${COLOR.evac}">${p.evac.text}</span>`;
+  return `<div class="panel marks row" style="padding:8px 10px;gap:10px">
+    <i class="m1"></i><i class="m2"></i>
+    ${drill(p.drill, p.vein)}
+    <div class="vrule"></div>
+    <div class="col" style="gap:5px">
+      ${holdGauge(p.hold, p.capacity, 96, 8)}
+      <div class="row" style="gap:6px">
+        <span>${holdUnits(p.hold)}/${p.capacity}</span>
+        <span class="row" style="gap:2px;margin-left:auto">${Array.from({ length: 3 }, (_, i) => icon.canister(COLOR.quiet, i < p.canisters)).join("")}</span>${key(p.canisterKey)}
+      </div>
+    </div>
+    <div class="vrule"></div>
+    <div class="row" style="gap:4px">${icon.bank()}<span>${String(p.banked).padStart(3, "0")}</span></div>
+    <div class="vrule"></div>
+    <div class="row" style="gap:5px">${evac(p.evac.state, p.evac.fraction ?? 0, 13)}${evacLabel}</div>
+  </div>`;
+}
+
+function matchTop(p) {
+  return `<div class="panel marks row" style="padding:5px 10px;gap:10px">
+    <i class="m1"></i><i class="m2"></i>
+    <span class="paper">${p.clock}</span><div class="vrule"></div>
+    <div class="row" style="gap:5px">${eye(p.signal)}${concealmentMeter(p.concealment, p.threat, 30)}</div>
+  </div>`;
+}
+
+// Notices hang under the clock, at the top: nothing else lives there, and the eye goes
+// up to them from the ship as often as down to the corners.
+function notices(p) {
+  return `<div class="notices" style="align-items:center">
+    ${p.notices.map((n) => `<div class="notice" style="color:${n.color}">${n.text}</div>`).join("")}</div>`;
+}
+
+function view(p, left, width) {
+  return `<div class="view" style="left:${left}px;width:${width}px">
+    <div class="abs" style="left:18px;bottom:18px">${shipCorner(p)}</div>
+    <div class="abs" style="right:18px;bottom:18px">${haulCorner(p)}</div>
+    <div class="abs row" style="left:0;right:0;top:14px;justify-content:center">${matchTop(p)}</div>
+    <div class="abs row" style="left:0;right:0;top:52px;justify-content:center">${notices(p)}</div>
+  </div>`;
+}
+
+const scene = params.get("scene") ?? "main";
+if (scene === "main") {
+  document.body.innerHTML = `<div class="stage" style="background-image:url(bg-single.png)"></div>${view(SITUATION.p1, 0, 1280)}`;
+} else if (scene === "split") {
+  document.body.innerHTML = `<div class="stage" style="background-image:url(bg-split.png)"></div>
+    ${view(SITUATION.p1, 0, 639)}${view(SITUATION.p2, 641, 639)}<div class="split-rule"></div>`;
+} else {
+  const ringCell = (shield, lit, name, note) => stateCell(
+    svg(44, 44, arcSegments(shield, 10, 18, COLOR.shield, { centre: 22, stroke: 3, gapDeg: 6 }) +
+      `<g transform="translate(22 22) scale(0.8)">${shipDiagram(lit, 3, lit === 1 ? COLOR.paper : COLOR.quiet)}</g>`, 'shape-rendering="auto" style="zoom:0.6"'),
+    name, note);
+  renderSheet({
+    letter: "B",
+    name: "CORNERS",
+    idea: "SHIP BOTTOM LEFT, HAUL BOTTOM RIGHT, MATCH AND NOTICES TOP CENTRE",
+    extraRows: [],
+    layoutDiagram:
+      miniScreen("ONE VIEW", [
+        { x: 18, y: 618, w: 160, h: 84, label: "SHIP" },
+        { x: 860, y: 640, w: 402, h: 62, label: "HAUL" },
+        { x: 560, y: 14, w: 160, h: 28, label: "" },
+        { x: 440, y: 52, w: 400, h: 72, label: "NOTICES · 3 LINES", color: NOTICE_ZONE, dashed: true },
+      ]) +
+      miniScreen("SPLIT SCREEN: HAUL GETS TIGHT", [
+        { x: 18, y: 618, w: 160, h: 84, label: "SHIP" },
+        { x: 220, y: 640, w: 402, h: 62, label: "HAUL" },
+        { x: 240, y: 14, w: 160, h: 28, label: "" },
+        { x: 160, y: 52, w: 320, h: 72, label: "NOTICES", color: NOTICE_ZONE, dashed: true },
+        { x: 659, y: 618, w: 160, h: 84, label: "SHIP" },
+        { x: 860, y: 640, w: 402, h: 62, label: "HAUL" },
+        { x: 880, y: 14, w: 160, h: 28, label: "" },
+        { x: 800, y: 52, w: 320, h: 72, label: "NOTICES", color: NOTICE_ZONE, dashed: true },
+      ], true) +
+      `<div class="row" style="gap:0">${ringCell(0.55, 3, "SHIP: HIT", "RING = SHIELD,<br>BANDS = HULL")}${ringCell(0, 1, "BROKEN, LOW", "LAST BAND<br>LIGHTS UP")}${ringCell(1, 3, "FULL", "")}</div>`,
+  });
+}
+</script>

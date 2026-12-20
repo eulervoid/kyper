@@ -1,0 +1,65 @@
+/* Shared look of the HUD mockups: the game's Departure Mono at 11 px, the palette of
+   `kyper_client::ui` and `hud.rs`, hairlines and corner marks. */
+@font-face {
+  font-family: "Departure Mono";
+  src: url("../../../../crates/kyper_client/assets/fonts/DepartureMono-Regular.otf");
+}
+:root {
+  --paper: #eeeeee;
+  --quiet: rgba(238, 238, 238, 0.5);
+  --line: rgba(143, 143, 128, 0.6);
+  --dim: #8f8f80;
+  --track: rgba(143, 143, 128, 0.18);
+  --panel: rgba(5, 5, 5, 0.55);
+  --ink: #2a2a2a;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  width: 1280px;
+  height: 720px;
+  overflow: hidden;
+  background: #000;
+  font-family: "Departure Mono", monospace;
+  font-size: 11px;
+  line-height: 11px;
+  color: var(--quiet);
+  -webkit-font-smoothing: none;
+  text-transform: uppercase;
+}
+.stage { position: absolute; inset: 0; background-size: cover; }
+.view { position: absolute; top: 0; bottom: 0; overflow: hidden; }
+.split-rule { position: absolute; top: 0; bottom: 0; left: 639px; width: 2px; background: #000; }
+.abs { position: absolute; }
+.row { display: flex; align-items: center; }
+.col { display: flex; flex-direction: column; }
+.panel { background: var(--panel); border: 1px solid var(--line); }
+.marks::before, .marks::after, .marks > .m1, .marks > .m2 { content: ""; position: absolute; width: 6px; height: 6px; border-color: var(--quiet); border-style: solid; }
+.marks::before { left: -4px; top: -4px; border-width: 1px 0 0 1px; }
+.marks::after { right: -4px; top: -4px; border-width: 1px 1px 0 0; }
+.marks > .m1 { left: -4px; bottom: -4px; border-width: 0 0 1px 1px; }
+.marks > .m2 { right: -4px; bottom: -4px; border-width: 0 1px 1px 0; }
+.vrule { width: 1px; align-self: stretch; background: var(--line); }
+.hrule { height: 1px; align-self: stretch; background: var(--line); }
+.paper { color: var(--paper); }
+.dimtext { color: var(--dim); }
+.key {
+  display: inline-block;
+  border: 1px solid var(--quiet);
+  padding: 1px 2px 0 2px;
+  min-width: 11px;
+  text-align: center;
+  color: var(--quiet);
+  line-height: 9px;
+  height: 12px;
+}
+.key.hot { border-color: var(--paper); color: var(--paper); }
+.notices { display: flex; flex-direction: column; gap: 4px; }
+.notice { padding: 2px 6px; background: var(--panel); white-space: nowrap; }
+svg { display: block; overflow: visible; }
+/* Sheet */
+.sheet-title { font-size: 22px; line-height: 22px; color: var(--paper); }
+.caption { color: var(--dim); }
+.cell { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.annot { position: absolute; border: 1px dashed rgba(255, 220, 120, 0.8); color: rgba(255, 220, 120, 0.9); }
+.annot span { position: absolute; top: -13px; left: 0; white-space: nowrap; }

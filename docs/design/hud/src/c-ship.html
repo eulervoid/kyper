@@ -1,0 +1,98 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="stylesheet" href="hud.css">
+<script src="icons.js"></script>
+<script src="sheet.js"></script>
+<body></body>
+<script>
+// Variant C, Around the ship: what matters in a fight sits on a thin ring around the
+// player's own ship, where the eyes already are: the shield as the lower arc, the hull as
+// ticks inside it, the signal eye and the drill beside it, the item and the gun's heat on
+// the sides. The haul is one quiet line along the bottom edge, the clock top right.
+
+// Where the ship lies in each background (px).
+const SHIP = { single: [643, 368], left: [323, 368], right: [310, 365] };
+
+function shipRing(p, [x, y]) {
+  const radius = 46;
+  const size = 2 * (radius + 6);
+  const c = size / 2;
+  const hullTicks = arcSegments(p.hullLit / p.hullCells, p.hullCells, radius - 6, COLOR.quiet, { fromDeg: 150, toDeg: 210, centre: c, stroke: 3, gapDeg: 4 });
+  const shield = arcSegments(p.shield, 10, radius, COLOR.shield, { fromDeg: 120, toDeg: 240, centre: c, stroke: 3, gapDeg: 3, dimColor: "rgba(143,143,128,0.35)" });
+  const heat = arcSegments(p.weapon.heat, 1, radius, p.weapon.color === COLOR.quiet ? COLOR.paper : p.weapon.color, { fromDeg: 250, toDeg: 290, centre: c, stroke: 2, gapDeg: 0 });
+  const ring = svg(size, size, shield + hullTicks + heat, 'shape-rendering="auto"');
+  return `
+    <div class="abs" style="left:${x - c}px;top:${y - c}px">${ring}</div>
+    <div class="abs row" style="left:${x + 40}px;top:${y - 44}px;gap:4px">${eye(p.signal)}</div>
+    <div class="abs row" style="left:${x + 52}px;top:${y - 6}px;gap:4px">${icon[p.item.glyph]()}<span style="color:${p.item.color}">${p.item.count}</span>${key(p.item.key)}</div>
+    ${p.drill === "idle" ? "" : `<div class="abs" style="left:${x - 78}px;top:${y - 10}px">${drill(p.drill, p.vein)}</div>`}`;
+}
+
+function haulLine(p, width) {
+  const evacLabel = p.evac.state === "ready" ? key(p.evac.key) : `<span style="color:${COLOR.evac}">${p.evac.text}</span>`;
+  const gauge = Math.min(260, width - 320);
+  return `<div class="row" style="gap:10px;padding:5px 10px;background:linear-gradient(transparent, rgba(0,0,0,0.55))">
+    ${holdGauge(p.hold, p.capacity, gauge, 4)}
+    <span>${holdUnits(p.hold)}/${p.capacity}</span>
+    <span class="row" style="gap:2px">${Array.from({ length: 3 }, (_, i) => icon.canister(COLOR.quiet, i < p.canisters)).join("")}</span>${key(p.canisterKey)}
+    <div class="row" style="gap:4px">${icon.bank()}<span>${String(p.banked).padStart(3, "0")}</span></div>
+    <div class="row" style="gap:4px">${evac(p.evac.state, p.evac.fraction ?? 0, 9)}${evacLabel}</div>
+  </div>`;
+}
+
+// Notices go top centre: far from the ring and the bottom line, and in the one place
+// nothing else is drawn.
+function notices(p) {
+  return `<div class="notices" style="align-items:center">
+    ${p.notices.map((n) => `<div class="notice" style="color:${n.color}">${n.text}</div>`).join("")}</div>`;
+}
+
+function view(p, left, width, ship) {
+  return `<div class="view" style="left:${left}px;width:${width}px">
+    ${shipRing(p, ship)}
+    <div class="abs row" style="left:0;right:0;bottom:10px;justify-content:center">${haulLine(p, width)}</div>
+    <div class="abs row" style="right:16px;top:14px;gap:5px">${icon.clock()}<span class="paper">${p.clock}</span></div>
+    <div class="abs row" style="left:0;right:0;top:16px;justify-content:center">${notices(p)}</div>
+  </div>`;
+}
+
+const scene = params.get("scene") ?? "main";
+if (scene === "main") {
+  document.body.innerHTML = `<div class="stage" style="background-image:url(bg-single.png)"></div>${view(SITUATION.p1, 0, 1280, SHIP.single)}`;
+} else if (scene === "split") {
+  document.body.innerHTML = `<div class="stage" style="background-image:url(bg-split.png)"></div>
+    ${view(SITUATION.p1, 0, 639, SHIP.left)}${view(SITUATION.p2, 641, 639, SHIP.right)}<div class="split-rule"></div>`;
+} else {
+  const ringCell = (shield, lit, heat, name, note) => {
+    const c = 34;
+    return stateCell(svg(68, 68,
+      arcSegments(shield, 10, 28, COLOR.shield, { fromDeg: 120, toDeg: 240, centre: c, stroke: 2, gapDeg: 3 }) +
+      arcSegments(lit / 3, 3, 23, lit === 1 ? COLOR.paper : COLOR.quiet, { fromDeg: 150, toDeg: 210, centre: c, stroke: 3, gapDeg: 4 }) +
+      arcSegments(heat, 1, 28, COLOR.paper, { fromDeg: 250, toDeg: 290, centre: c, stroke: 2, gapDeg: 0 }) +
+      `<path d="M${c} ${c - 7} L${c + 4} ${c + 5} L${c - 4} ${c + 5} Z" fill="${COLOR.shield}"/>`, 'shape-rendering="auto" style="zoom:0.5"'),
+      name, note);
+  };
+  renderSheet({
+    letter: "C",
+    name: "AROUND THE SHIP",
+    idea: "FIGHT STATE ON A RING AROUND YOUR SHIP, THE HAUL AS ONE LINE AT THE BOTTOM",
+    layoutDiagram:
+      miniScreen("ONE VIEW", [
+        { x: 560, y: 290, w: 160, h: 150, label: "RING" },
+        { x: 340, y: 690, w: 600, h: 26, label: "HAUL LINE" },
+        { x: 1180, y: 10, w: 90, h: 24, label: "" },
+        { x: 440, y: 14, w: 400, h: 72, label: "NOTICES · 3 LINES", color: NOTICE_ZONE, dashed: true },
+      ]) +
+      miniScreen("SPLIT SCREEN", [
+        { x: 240, y: 290, w: 160, h: 150, label: "RING" },
+        { x: 30, y: 690, w: 580, h: 26, label: "HAUL" },
+        { x: 160, y: 14, w: 320, h: 72, label: "NOTICES", color: NOTICE_ZONE, dashed: true },
+        { x: 880, y: 290, w: 160, h: 150, label: "RING" },
+        { x: 670, y: 690, w: 580, h: 26, label: "HAUL" },
+        { x: 800, y: 14, w: 320, h: 72, label: "NOTICES", color: NOTICE_ZONE, dashed: true },
+      ], true) +
+      `<div class="row">${ringCell(0.55, 3, 0.35, "RING", "SHIELD BELOW,<br>GUN HEAT LEFT")}${ringCell(0, 1, 1, "BROKEN, HOT", "HULL TICKS,<br>LAST ONE LIT")}${ringCell(1, 3, 0, "QUIET", "FULL ARCS<br>FADE OUT")}</div>
+      <div class="caption">RING FADES WHEN FULL AND COLD; DRILL ONLY WHILE IT WORKS</div>`,
+  });
+}
+</script>

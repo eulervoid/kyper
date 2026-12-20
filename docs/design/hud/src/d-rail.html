@@ -1,0 +1,79 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="stylesheet" href="hud.css">
+<script src="icons.js"></script>
+<script src="sheet.js"></script>
+<body></body>
+<script>
+// Variant D, Rail: one narrow vertical rail on the view's outer edge, read top to bottom
+// like an instrument column: clock, signal, ship, gun and item, drill, the hold as a tube
+// filling in layers of crystal colour, canisters, banked, evac. Vertical gauges fit a
+// split view's narrow halves without wrapping, and the bottom centre is left to notices.
+
+function rail(p) {
+  const evacLabel = p.evac.state === "ready" ? key(p.evac.key) : `<span style="color:${COLOR.evac}">${p.evac.text}</span>`;
+  const verticalBar = (fraction, count, color, height, gap) =>
+    `<div style="transform:rotate(-90deg);width:6px;height:${height}px;display:flex;align-items:center;justify-content:center">
+      <div style="flex:none">${segmentBar(fraction, count, color, height, 5, gap)}</div></div>`;
+  const section = (inner, gap = 6) => `<div class="col" style="gap:${gap}px;align-items:center">${inner}</div>`;
+  const parts = [
+    `<span class="paper">${p.clock}</span>`,
+    section(eye(p.signal) + concealmentMeter(p.concealment, p.threat, 30), 3),
+    `<div class="row" style="gap:6px;height:72px;align-items:flex-end">
+      <div class="col" style="gap:4px;align-items:center">${verticalBar(p.shield, 10, COLOR.shield, 60, 2)}${icon.shield()}</div>
+      <div class="col" style="gap:4px;align-items:center">${verticalBar(p.hullLit / p.hullCells, p.hullCells, COLOR.quiet, 60, 3)}${icon.hull()}</div>
+    </div>`,
+    section(icon[p.weapon.glyph]() + segmentBar(p.weapon.heat, 1, p.weapon.color, 24, 2, 0), 3),
+    section(`<div class="row" style="gap:4px">${icon[p.item.glyph]()}<span style="color:${p.item.color}">${p.item.count}</span></div>${key(p.item.key)}`, 4),
+    drill(p.drill, p.vein),
+    section(`${holdGauge(p.hold, p.capacity, 14, 96, { vertical: true })}<span>${holdUnits(p.hold)}/${p.capacity}</span>`, 4),
+    section(`<div class="row" style="gap:2px">${Array.from({ length: 3 }, (_, i) => icon.canister(COLOR.quiet, i < p.canisters)).join("")}</div>${key(p.canisterKey)}`, 4),
+    section(`${icon.bank()}<span>${String(p.banked).padStart(3, "0")}</span>`, 3),
+    section(`${evac(p.evac.state, p.evac.fraction ?? 0, 11)}${evacLabel}`, 4),
+  ];
+  return `<div class="panel marks col" style="width:58px;padding:9px 0;gap:9px;align-items:center">
+    <i class="m1"></i><i class="m2"></i>${parts.join('<div class="hrule" style="margin:0 8px"></div>')}</div>`;
+}
+
+// Notices take the bottom centre, where the strip used to be: newest at the bottom, the
+// lane three lines high, prompts above it.
+function notices(p) {
+  return `<div class="notices" style="align-items:center">
+    ${p.notices.map((n) => `<div class="notice" style="color:${n.color}">${n.text}</div>`).join("")}</div>`;
+}
+
+function view(p, left, width, edge) {
+  return `<div class="view" style="left:${left}px;width:${width}px">
+    <div class="abs" style="${edge}:16px;bottom:16px">${rail(p)}</div>
+    <div class="abs row" style="left:0;right:0;bottom:22px;justify-content:center">${notices(p)}</div>
+  </div>`;
+}
+
+const scene = params.get("scene") ?? "main";
+if (scene === "main") {
+  document.body.innerHTML = `<div class="stage" style="background-image:url(bg-single.png)"></div>${view(SITUATION.p1, 0, 1280, "left")}`;
+} else if (scene === "split") {
+  document.body.innerHTML = `<div class="stage" style="background-image:url(bg-split.png)"></div>
+    ${view(SITUATION.p1, 0, 639, "left")}${view(SITUATION.p2, 641, 639, "right")}<div class="split-rule"></div>`;
+} else {
+  const tube = (hold, label, note) => stateCell(holdGauge(hold, 32, 10, 30, { vertical: true }), label, note);
+  renderSheet({
+    letter: "D",
+    name: "RAIL",
+    idea: "ONE INSTRUMENT COLUMN ON THE OUTER EDGE, NOTICES BOTTOM CENTRE",
+    layoutDiagram:
+      miniScreen("ONE VIEW", [
+        { x: 16, y: 150, w: 58, h: 554, label: "" },
+        { x: 440, y: 620, w: 400, h: 80, label: "NOTICES · 3 LINES", color: NOTICE_ZONE, dashed: true },
+        { x: 470, y: 570, w: 340, h: 40, label: "PROMPTS", dashed: true },
+      ]) +
+      miniScreen("SPLIT SCREEN: RAILS ON THE OUTER EDGES", [
+        { x: 16, y: 150, w: 58, h: 554, label: "" },
+        { x: 120, y: 620, w: 400, h: 80, label: "NOTICES", color: NOTICE_ZONE, dashed: true },
+        { x: 1206, y: 150, w: 58, h: 554, label: "" },
+        { x: 760, y: 620, w: 400, h: 80, label: "NOTICES", color: NOTICE_ZONE, dashed: true },
+      ], true) +
+      `<div class="row">${tube(SITUATION.p1.hold, "HOLD TUBE", "LAYERS BY KIND")}${tube([{ units: 30, color: COLOR.common }, { units: 2, color: COLOR.cargo }], "FULL", "LIGHTS UP")}${tube([], "EMPTY", "")}</div>`,
+  });
+}
+</script>

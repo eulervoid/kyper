@@ -21,8 +21,10 @@ pub mod beam;
 pub mod canister;
 pub mod concealment;
 pub mod crystal;
+pub mod decoy;
 pub mod explosion;
 pub mod fitting;
+pub mod flare;
 pub mod fog;
 pub mod geometry;
 pub mod grappler;
@@ -37,9 +39,10 @@ pub mod match_loop;
 pub mod mine;
 pub mod noise;
 pub mod pickup;
-pub mod radar;
+pub mod probe;
 pub mod rng;
 pub mod rock_mesh;
+pub mod rocket;
 pub mod salvage;
 pub mod scavenger;
 pub mod seeker;
@@ -47,6 +50,7 @@ pub mod sentry;
 pub mod ship;
 pub mod ship_stats;
 pub mod slice;
+pub mod smoke;
 pub mod transport;
 pub mod weapon;
 pub mod weld;
@@ -63,17 +67,20 @@ pub mod prelude {
     pub use crate::canister::{Canister, CanisterConfig, CanisterDeployer, CanisterState};
     pub use crate::concealment::{ConcealmentConfig, Cover, Optics, Surroundings};
     pub use crate::crystal::{CrystalConfig, CrystalDeposit};
+    pub use crate::decoy::{Decoy, DecoyConfig};
     pub use crate::explosion::{Blast, Explosion};
     pub use crate::fitting::{Fitting, Module, StockFitting};
+    pub use crate::flare::{Flare, FlareConfig};
     pub use crate::fog::{FogBlob, FogCloud, FogConfig, FogKind};
     pub use crate::grappler::{Grappler, GrapplerConfig};
     pub use crate::health::{Health, HitZone, HitZones, Shield, ShieldBroken};
     pub use crate::hold::{Hold, HoldConfig, Thing};
     pub use crate::impact::ImpactConfig;
-    pub use crate::input::{CanisterTransfer, ShipInput, Steering};
+    pub use crate::input::{CanisterTransfer, PointHeading, ShipInput, Steering};
     pub use crate::item::{ItemConfig, ItemKind, ItemUse};
     pub use crate::light::{
-        ConeLamp, Contact, Exposure, Glimpse, Lamp, LightConfig, LightSource, Observable, Sight,
+        ConeLamp, Contact, ContactKind, Exposure, Glimpse, Lamp, LightConfig, LightSource,
+        Observable, Sight,
     };
     pub use crate::loadout::{Gear, Haul, Loadout, LoadoutFitting};
     pub use crate::match_loop::{
@@ -83,9 +90,10 @@ pub mod prelude {
     pub use crate::mine::{Mine, MineConfig};
     pub use crate::noise::{Noise, NoiseKind, Noises};
     pub use crate::pickup::{Pickup, PickupConfig};
-    pub use crate::radar::{Radar, RadarConfig};
+    pub use crate::probe::{Probe, ProbeConfig, ProbeKind};
     pub use crate::rng::SimRng;
     pub use crate::rock_mesh::RockMesh;
+    pub use crate::rocket::RocketConfig;
     pub use crate::salvage::{
         AbandonShip, Derelict, DerelictKind, Salvage, SalvageConfig, SalvageSpot, SpotState,
     };
@@ -95,6 +103,7 @@ pub mod prelude {
     pub use crate::ship::{Brake, Propulsion, Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
     pub use crate::ship_stats::{ModuleConfig, PlacedModule, ShipStats};
     pub use crate::slice::{CrossSection, ShadowCaster, StarFootprint};
+    pub use crate::smoke::{Smoke, SmokeConfig};
     pub use crate::transport::{
         BeaconCharge, CONTAINERS, Container, Course, Lane, Transport, TransportConfig,
         TransportState, WarpOut,
@@ -256,7 +265,9 @@ impl Plugin for SimPlugin {
                 salvage::plugin,
                 weld::plugin,
                 noise::plugin,
-                radar::plugin,
+                probe::plugin,
+                rocket::plugin,
+                (flare::plugin, decoy::plugin, smoke::plugin),
                 loadout::plugin,
                 fog::plugin,
             ));

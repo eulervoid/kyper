@@ -16,8 +16,9 @@ use crate::input::ControlledShip;
 use crate::lighting::{SceneBuffers, SceneMaterial, SightFog, scene_material};
 use crate::models::{Model, Models};
 use crate::render::{
-    BEAM_Z, CANNON_COLOR, CHARGE_CANNON_COLOR, CRYSTAL_COLOR, GRENADE_LAUNCHER_COLOR, LocalSight,
-    MINING_LASER_COLOR, MODULE_COLOR, REPAIR_KIT_COLOR, SHIELD_CHARGE_COLOR,
+    BEAM_Z, CANNON_COLOR, CHARGE_CANNON_COLOR, CRYSTAL_COLOR, DECOY_COLOR, FLARE_COLOR,
+    GRENADE_LAUNCHER_COLOR, LocalSight, MINE_COLOR, MINING_LASER_COLOR, MODULE_COLOR, PROBE_COLOR,
+    REPAIR_KIT_COLOR, ROCKET_COLOR, SHIELD_CHARGE_COLOR, SMOKE_COLOR,
 };
 use crate::roster::InputDevice;
 use crate::ship_model::{ShipModelAssets, insert_ship_model};
@@ -62,6 +63,12 @@ struct SalvageAssets {
     crystals: Handle<SceneMaterial>,
     shield_charge: Handle<SceneMaterial>,
     repair_kit: Handle<SceneMaterial>,
+    probe: Handle<SceneMaterial>,
+    rocket: Handle<SceneMaterial>,
+    mine: Handle<SceneMaterial>,
+    flare: Handle<SceneMaterial>,
+    smoke: Handle<SceneMaterial>,
+    decoy: Handle<SceneMaterial>,
     mining_laser: Handle<SceneMaterial>,
     cannon: Handle<SceneMaterial>,
     charge_cannon: Handle<SceneMaterial>,
@@ -99,6 +106,12 @@ impl FromWorld for SalvageAssets {
             crystals: glowing(CRYSTAL_COLOR, 3.0),
             shield_charge: glowing(SHIELD_CHARGE_COLOR, 3.0),
             repair_kit: glowing(REPAIR_KIT_COLOR, 3.0),
+            probe: glowing(PROBE_COLOR, 3.0),
+            rocket: glowing(ROCKET_COLOR, 3.0),
+            mine: glowing(MINE_COLOR, 3.0),
+            flare: glowing(FLARE_COLOR, 3.0),
+            smoke: glowing(SMOKE_COLOR, 3.0),
+            decoy: glowing(DECOY_COLOR, 3.0),
             mining_laser: glowing(MINING_LASER_COLOR, 3.0),
             cannon: glowing(CANNON_COLOR, 3.0),
             charge_cannon: glowing(CHARGE_CANNON_COLOR, 3.0),
@@ -437,6 +450,12 @@ fn watch_salvage(
                     Pickup::Crystals { .. } => &assets.crystals,
                     Pickup::Item(ItemKind::ShieldCharge) => &assets.shield_charge,
                     Pickup::Item(ItemKind::RepairKit) => &assets.repair_kit,
+                    Pickup::Item(ItemKind::BasicProbe | ItemKind::DroneProbe) => &assets.probe,
+                    Pickup::Item(ItemKind::Rocket) => &assets.rocket,
+                    Pickup::Item(ItemKind::Mine) => &assets.mine,
+                    Pickup::Item(ItemKind::Flare) => &assets.flare,
+                    Pickup::Item(ItemKind::Smoke) => &assets.smoke,
+                    Pickup::Item(ItemKind::Decoy) => &assets.decoy,
                     Pickup::Weapon(WeaponKind::MiningLaser) => &assets.mining_laser,
                     Pickup::Weapon(WeaponKind::Cannon) => &assets.cannon,
                     Pickup::Weapon(WeaponKind::ChargeCannon) => &assets.charge_cannon,

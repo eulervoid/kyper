@@ -77,8 +77,9 @@ const GRID_LAYER_STEP: f32 = 0.5;
 const GRID_HEIGHTS: u32 = 13;
 /// Layers per view in the grid texture: the heights, then the sight layer.
 const GRID_LAYERS_PER_VIEW: u32 = GRID_HEIGHTS + 1;
-/// The fog clouds the media and surfaces are shaded by. Must match `fog_shade.wesl`.
-const MAX_FOG_CLOUDS: usize = 8;
+/// The fog clouds the media and surfaces are shaded by: a match's few, and room for ships'
+/// smoke. Must match `fog_shade.wesl`.
+const MAX_FOG_CLOUDS: usize = 16;
 const MAX_FOG_BLOBS: usize = MAX_FOG_CLOUDS * FogCloud::MAX_BLOBS;
 
 const WORKGROUP_SIZE: u32 = 8;

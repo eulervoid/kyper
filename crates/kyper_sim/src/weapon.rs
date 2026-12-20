@@ -5,10 +5,10 @@
 //! one into the hold ([`swap_weapons`]). Every weapon is loot: found as a pickup
 //! ([`crate::pickup::Pickup::Weapon`]), dropped by a destroyed ship, extracted with it.
 //!
-//! - The **mining laser** (the free loadout's weapon) is a continuous beam while the trigger is held: it eats through
+//! - The **mining laser** is a continuous beam while the trigger is held: it eats through
 //!   rocks and knocks crystals off them, but barely scratches a shield. It fires no
 //!   projectile: every tick its beam damages the first thing along it ([`MiningLaserBeam`]).
-//! - The **cannon** fires bolts as long as the trigger is held, but every shot heats it up:
+//! - The **cannon** (the free loadout's weapon) fires bolts as long as the trigger is held, but every shot heats it up:
 //!   a few shots in a row overheat it, and it is locked until it has cooled down.
 //! - The **charge cannon** charges while the trigger is held and fires one shot when it is
 //!   let go, or by itself once held too long. The longer it charged, the harder the shot.
@@ -548,6 +548,27 @@ pub enum ProjectileKind {
     Charged { charge: f32 },
     /// A grenade launcher's shell.
     Shell,
+    /// A rocket, an item (`crate::rocket`): speeds up as it flies.
+    Rocket,
+}
+
+/// What fired a shot: the gun, or an item (a rocket). A ship can do both in the same tick,
+/// so this tells apart the shots its shooter fired that tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ShotSource {
+    Gun,
+    Item,
+}
+
+impl ProjectileKind {
+    pub fn source(self) -> ShotSource {
+        match self {
+            ProjectileKind::Bolt | ProjectileKind::Charged { .. } | ProjectileKind::Shell => {
+                ShotSource::Gun
+            }
+            ProjectileKind::Rocket => ShotSource::Item,
+        }
+    }
 }
 
 /// Where a projectile landed, at its `Position`. Left by the authoritative sim only, so a
@@ -814,7 +835,7 @@ pub(crate) fn spawn_projectile(
     ));
 }
 
-fn projectile_hits(
+pub(crate) fn projectile_hits(
     mut commands: Commands,
     tick: Res<SimTick>,
     time: Res<Time>,

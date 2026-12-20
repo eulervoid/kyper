@@ -52,6 +52,9 @@ const SHIP_LIGHT_COLOR: LinearRgba = LinearRgba::rgb(1.1, 1.15, 1.25);
 /// apart from a rival's headlight, in fog and on the ship it catches. About as bright to the
 /// eye as `SHIP_LIGHT_COLOR`, since the sim lights both the same.
 pub const SEARCHLIGHT_COLOR: LinearRgba = LinearRgba::rgb(2.6, 0.7, 0.5);
+/// The colour of a burning flare (`kyper_sim::flare`): a warm white, a little warmer than a
+/// ship's light, as bright to the eye.
+const FLARE_LIGHT_COLOR: LinearRgba = LinearRgba::rgb(1.35, 1.15, 0.8);
 /// The star's light: the sun's colour and brightness (`star`), and what the media take where
 /// it reaches. (Glow materials pick their own glow per material.)
 pub const STAR_COLOR: Vec3 = Vec3::new(1.9, 1.8, 1.65);

@@ -199,8 +199,10 @@ fn despawn_ended_links(
 }
 
 /// Bodies are drawn between the last two ticks, so they move smoothly at any frame rate.
+/// A body can arrive and go in the same batch (a dropped mine the blast of another sets
+/// off), so it may be gone by the time the insert runs.
 fn interpolate_frames(trigger: On<Add<RigidBody>>, mut commands: Commands) {
-    commands.entity(trigger.entity).insert(FrameInterpolate);
+    commands.entity(trigger.entity).try_insert(FrameInterpolate);
 }
 
 /// The ship the server gave this game arrived.

@@ -11,7 +11,7 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::fitting::{Bow, Core, Engine, Module};
+use crate::fitting::{Bow, Core, Engine, Jets, Module};
 use crate::item::ItemKind;
 use crate::loadout::Gear;
 use crate::weapon::WeaponKind;
@@ -31,6 +31,13 @@ pub struct HoldConfig {
     pub crystal_grams: u32,
     pub shield_charge_grams: u32,
     pub repair_kit_grams: u32,
+    pub basic_probe_grams: u32,
+    pub drone_probe_grams: u32,
+    pub rocket_grams: u32,
+    pub mine_grams: u32,
+    pub flare_grams: u32,
+    pub smoke_grams: u32,
+    pub decoy_grams: u32,
     /// Any weapon, about ten crystals' worth. All weigh the same, so swapping the fitted
     /// weapon for a carried one never changes the load.
     pub weapon_grams: u32,
@@ -41,11 +48,16 @@ pub struct HoldConfig {
     pub ram_bow_grams: u32,
     pub basic_core_grams: u32,
     pub large_core_grams: u32,
+    pub fusion_core_grams: u32,
     pub frame_grams: u32,
     pub cargo_pod_grams: u32,
     pub stern_grams: u32,
     pub small_engine_grams: u32,
     pub large_engine_grams: u32,
+    pub vectored_engine_grams: u32,
+    pub basic_jets_grams: u32,
+    pub strong_jets_grams: u32,
+    pub vectored_jets_grams: u32,
 }
 
 impl Default for HoldConfig {
@@ -54,16 +66,28 @@ impl Default for HoldConfig {
             crystal_grams: 32,
             shield_charge_grams: 128,
             repair_kit_grams: 128,
+            basic_probe_grams: 64,
+            drone_probe_grams: 160,
+            rocket_grams: 256,
+            mine_grams: 192,
+            flare_grams: 64,
+            smoke_grams: 128,
+            decoy_grams: 160,
             weapon_grams: 320,
             basic_bow_grams: 256,
             ram_bow_grams: 640,
             basic_core_grams: 512,
             large_core_grams: 1024,
+            fusion_core_grams: 1536,
             frame_grams: 320,
             cargo_pod_grams: 320,
             stern_grams: 256,
             small_engine_grams: 192,
             large_engine_grams: 384,
+            vectored_engine_grams: 512,
+            basic_jets_grams: 64,
+            strong_jets_grams: 128,
+            vectored_jets_grams: 192,
         }
     }
 }
@@ -73,6 +97,13 @@ impl HoldConfig {
         match thing {
             Thing::Item(ItemKind::ShieldCharge) => self.shield_charge_grams,
             Thing::Item(ItemKind::RepairKit) => self.repair_kit_grams,
+            Thing::Item(ItemKind::BasicProbe) => self.basic_probe_grams,
+            Thing::Item(ItemKind::DroneProbe) => self.drone_probe_grams,
+            Thing::Item(ItemKind::Rocket) => self.rocket_grams,
+            Thing::Item(ItemKind::Mine) => self.mine_grams,
+            Thing::Item(ItemKind::Flare) => self.flare_grams,
+            Thing::Item(ItemKind::Smoke) => self.smoke_grams,
+            Thing::Item(ItemKind::Decoy) => self.decoy_grams,
             Thing::Weapon(_) => self.weapon_grams,
             Thing::Module(module) => self.module_grams(module),
         }
@@ -84,11 +115,16 @@ impl HoldConfig {
             Module::Bow(Bow::Ram) => self.ram_bow_grams,
             Module::Core(Core::Basic) => self.basic_core_grams,
             Module::Core(Core::Large) => self.large_core_grams,
+            Module::Core(Core::Fusion) => self.fusion_core_grams,
             Module::Frame => self.frame_grams,
             Module::CargoPod => self.cargo_pod_grams,
             Module::Stern => self.stern_grams,
             Module::Engine(Engine::Small) => self.small_engine_grams,
             Module::Engine(Engine::Large) => self.large_engine_grams,
+            Module::Engine(Engine::Vectored) => self.vectored_engine_grams,
+            Module::Jets(Jets::Basic) => self.basic_jets_grams,
+            Module::Jets(Jets::Strong) => self.strong_jets_grams,
+            Module::Jets(Jets::Vectored) => self.vectored_jets_grams,
         }
     }
 
@@ -115,6 +151,20 @@ pub struct Hold {
     crystals: u32,
     shield_charges: u32,
     repair_kits: u32,
+    #[serde(default)]
+    basic_probes: u32,
+    #[serde(default)]
+    drone_probes: u32,
+    #[serde(default)]
+    rockets: u32,
+    #[serde(default)]
+    mines: u32,
+    #[serde(default)]
+    flares: u32,
+    #[serde(default)]
+    smokes: u32,
+    #[serde(default)]
+    decoys: u32,
     /// Spare weapons, in the order the swap button brings them up.
     weapons: Vec<WeaponKind>,
     /// Found modules, carried out to the stash.
@@ -147,6 +197,13 @@ impl Hold {
         match kind {
             ItemKind::ShieldCharge => self.shield_charges,
             ItemKind::RepairKit => self.repair_kits,
+            ItemKind::BasicProbe => self.basic_probes,
+            ItemKind::DroneProbe => self.drone_probes,
+            ItemKind::Rocket => self.rockets,
+            ItemKind::Mine => self.mines,
+            ItemKind::Flare => self.flares,
+            ItemKind::Smoke => self.smokes,
+            ItemKind::Decoy => self.decoys,
         }
     }
 
@@ -154,6 +211,13 @@ impl Hold {
         match kind {
             ItemKind::ShieldCharge => &mut self.shield_charges,
             ItemKind::RepairKit => &mut self.repair_kits,
+            ItemKind::BasicProbe => &mut self.basic_probes,
+            ItemKind::DroneProbe => &mut self.drone_probes,
+            ItemKind::Rocket => &mut self.rockets,
+            ItemKind::Mine => &mut self.mines,
+            ItemKind::Flare => &mut self.flares,
+            ItemKind::Smoke => &mut self.smokes,
+            ItemKind::Decoy => &mut self.decoys,
         }
     }
 

@@ -2,7 +2,8 @@
 //! about enemy ships that are in their [`Sight`] (PLAN §7.3).
 //!
 //! Each pilot re-evaluates its goal every few ticks, by priority: shoot down a seeker
-//! hunting it, fight a visible enemy, search where it lost the enemy it fought or where it
+//! hunting it, flee a visible enemy it expects to lose against (no shield left, a much
+//! weaker gun) and hide behind a rock, fight a visible enemy, search where it lost the enemy it fought or where it
 //! heard something it can't see (PLAN §7.5), evacuate with a full-ish hold (call a
 //! transport, then dock with it, or in respawn matches tether it and load it), or, while
 //! no transport can be called, stash the hold in a loose canister; raid a rival transport
@@ -12,7 +13,8 @@
 //! beam is on a derelict, a pilot keeps salvaging until it is empty or an enemy shows up.
 //!
 //! Whatever the goal, pilots steer around rocks and clear of the mines they see, use a
-//! shield charge as soon as the shield breaks and a repair kit once the hull is low.
+//! shield charge as soon as the shield breaks and a repair kit once the hull is low, and,
+//! fleeing from an enemy in sight, drop smoke or a mine behind them.
 
 use std::f32::consts::TAU;
 
@@ -28,7 +30,7 @@ use crate::crystal::CrystalDeposit;
 use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig};
 use crate::input::{CanisterTransfer, ShipInput, Steering};
-use crate::item::{ItemKind, ItemUse};
+use crate::item::{ItemConfig, ItemKind, ItemUse};
 use crate::light::{LightConfig, Sight};
 use crate::loadout::{Gear, Loadout};
 use crate::match_loop::MatchSettings;
@@ -90,12 +92,25 @@ pub struct AiConfig {
     /// Distance (m) to keep from a mine beyond its trigger radius.
     pub mine_margin: f32,
     /// Relative odds of the weapon each AI ship starts a match with, so killing one can
-    /// pay off with a found weapon (a destroyed ship drops no free laser). One that starts
-    /// with a found weapon carries the laser as a spare, to mine with.
+    /// pay off with a found weapon (a destroyed ship drops no free cannon). One that starts
+    /// with a found weapon carries the cannon as a spare, to fall back on.
     pub starting_weapons: Vec<(f32, WeaponKind)>,
     /// Hold a grenade launcher's fire while the target is closer than its blast radius
     /// plus this (m), out of its own blast.
     pub blast_margin: f32,
+    /// Flee an enemy that would break the pilot's shield and hull in less than this times
+    /// as long as the pilot would take to break the enemy's (both at their weapons'
+    /// sustained rates, the pilot's shield charges counted in).
+    pub flee_odds: f32,
+    /// How long (ticks) a fleeing pilot keeps hiding once it no longer sees the enemy.
+    pub flee_ticks: u32,
+    /// A fleeing pilot hides behind a rock at least `cover_radius` (m) across, within
+    /// `hide_range` (m), this far (m) beyond the rock's far side from the enemy.
+    pub hide_range: f32,
+    pub cover_radius: f32,
+    pub hide_standoff: f32,
+    /// A fleeing pilot fires back at an enemy closer than this (m).
+    pub cornered_range: f32,
     /// Use a repair kit once the hull is below this fraction.
     pub repair_below: f32,
     /// Cruise speed (m/s).
@@ -141,11 +156,18 @@ impl Default for AiConfig {
             // Half fly a found weapon, about as rare as in wreck hatches.
             starting_weapons: vec![
                 (0.50, Loadout::FREE_WEAPON),
-                (0.25, WeaponKind::Cannon),
-                (0.15, WeaponKind::ChargeCannon),
-                (0.10, WeaponKind::GrenadeLauncher),
+                (0.20, WeaponKind::MiningLaser),
+                (0.18, WeaponKind::ChargeCannon),
+                (0.12, WeaponKind::GrenadeLauncher),
             ],
             blast_margin: 2.5,
+            // Even odds are worth a fight; worse are not.
+            flee_odds: 1.0,
+            flee_ticks: 6 * TICK_HZ as u32,
+            hide_range: 70.0,
+            cover_radius: 3.0,
+            hide_standoff: 4.0,
+            cornered_range: 12.0,
             repair_below: 0.7,
             cruise_speed: 14.0,
             search_ticks: 4 * TICK_HZ as u32,
@@ -181,6 +203,14 @@ pub enum AiGoal {
     /// Shoot down a seeker that hunts us while backing away from it.
     ShootSeeker {
         seeker: Entity,
+    },
+    /// Get away from `threat`, an enemy it expects to lose against: hide at `hide_at`,
+    /// behind a rock from where it last saw the threat, and keep out of sight until
+    /// `until_tick`. Fires back only if the threat comes close.
+    Flee {
+        threat: Entity,
+        hide_at: Vec2,
+        until_tick: u64,
     },
     /// Fight `enemy`, holding fire until `fire_from_tick` (the pilot's reaction time).
     Engage {
@@ -293,7 +323,7 @@ pub(crate) fn spawn_ai_ships(
             .starting_weapons
             .choose_weighted(&mut **rng, |&(weight, _)| weight.max(0.0))
             .map_or(Loadout::FREE_WEAPON, |&(_, kind)| kind);
-        // One with a found weapon carries the laser as a spare, to mine with.
+        // One with a found weapon carries the cannon as a spare, to fall back on.
         let mut carried = Gear::default();
         if weapon != Loadout::FREE_WEAPON {
             carried.weapons.push(Loadout::FREE_WEAPON);
@@ -321,24 +351,34 @@ pub(crate) fn choose_goals(
     arena: Res<ArenaConfig>,
     mut rng: ResMut<SimRng>,
     hold_config: Res<HoldConfig>,
-    (canister_config, transport_config, weapon_configs): (
+    (canister_config, transport_config, weapon_configs, item_config): (
         Res<CanisterConfig>,
         Res<TransportConfig>,
         WeaponConfigs,
+        Res<ItemConfig>,
     ),
     mut pilots: Query<
-        (Entity, &mut AiPilot, &Position, &Hold, &Weapons, &Sight),
+        (
+            Entity,
+            &mut AiPilot,
+            &Position,
+            &Hold,
+            &Weapons,
+            &Sight,
+            &Shield,
+            &Health,
+        ),
         Without<ShipInactive>,
     >,
-    ships: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
+    ships: Query<(&Position, &Weapons, &Shield, &Health), (With<Ship>, Without<ShipInactive>)>,
     transports: Query<(Entity, &Transport, &Position, &Rotation, &Shield, &Health)>,
     canisters: Query<(Entity, &Canister, &Position)>,
     pickups: Query<(Entity, &Position, &Pickup)>,
-    asteroids: Query<(Entity, &Position, &CrystalDeposit), With<Asteroid>>,
+    asteroids: Query<(Entity, &Position, &CrystalDeposit, Option<&AsteroidShape>), With<Asteroid>>,
     seekers: Query<&Seeker>,
     derelicts: Query<(Entity, &Derelict, &Position)>,
 ) {
-    for (ship, mut pilot, position, hold, weapons, sight) in &mut pilots {
+    for (ship, mut pilot, position, hold, weapons, sight, shield, health) in &mut pilots {
         if tick.0 < pilot.next_think_tick {
             continue;
         }
@@ -361,7 +401,7 @@ pub(crate) fn choose_goals(
             &mut sight
                 .visible
                 .iter()
-                .filter_map(|&e| ships.get(e).ok().map(|p| (e, p.0))),
+                .filter_map(|&e| ships.get(e).ok().map(|(p, ..)| (e, p.0))),
         )
         .filter(|(_, distance)| *distance <= config.engage_range);
         // Look for the enemy we fought where we lost it, otherwise where we heard something
@@ -388,6 +428,7 @@ pub(crate) fn choose_goals(
             AiGoal::Search { until_tick, .. } if tick.0 < until_tick => heard.or(Some(pilot.goal)),
             AiGoal::Idle
             | AiGoal::ShootSeeker { .. }
+            | AiGoal::Flee { .. }
             | AiGoal::Search { .. }
             | AiGoal::CallTransport
             | AiGoal::Evacuate { .. }
@@ -496,8 +537,8 @@ pub(crate) fn choose_goals(
         let rock = nearest(
             &mut asteroids
                 .iter()
-                .filter(|(.., deposit)| deposit.slots.iter().any(|slot| slot.amount >= 1.0))
-                .map(|(e, p, _)| (e, p.0)),
+                .filter(|(_, _, deposit, _)| deposit.slots.iter().any(|slot| slot.amount >= 1.0))
+                .map(|(e, p, ..)| (e, p.0)),
         )
         .filter(|(_, distance)| *distance <= config.mine_range && has_room_for_crystals);
         let has_sealed_spots = |body| {
@@ -512,6 +553,7 @@ pub(crate) fn choose_goals(
             }
             AiGoal::Idle
             | AiGoal::ShootSeeker { .. }
+            | AiGoal::Flee { .. }
             | AiGoal::Engage { .. }
             | AiGoal::Search { .. }
             | AiGoal::CallTransport
@@ -532,8 +574,68 @@ pub(crate) fn choose_goals(
         )
         .filter(|(_, distance)| *distance <= config.salvage_range && !enemy_in_sight);
 
+        // Flee an enemy that would win the fight, and keep fleeing while it is in sight.
+        let outmatched = |enemy: Entity| {
+            let Ok((_, enemy_weapons, enemy_shield, enemy_health)) = ships.get(enemy) else {
+                return false;
+            };
+            let shield_charges = hold.count(ItemKind::ShieldCharge) as f32
+                * item_config.shield_charge_amount.min(shield.max);
+            let survive_secs = time_to_break(
+                &weapon_configs,
+                enemy_weapons.fitted(),
+                shield.charge + shield_charges,
+                health.current,
+            );
+            let win_secs = time_to_break(
+                &weapon_configs,
+                weapon,
+                enemy_shield.charge,
+                enemy_health.current,
+            );
+            survive_secs < win_secs * config.flee_odds
+        };
+        let fleeing = matches!(pilot.goal, AiGoal::Flee { .. });
+        let flee = match enemy {
+            Some((threat, _)) if fleeing || outmatched(threat) => {
+                let threat_position = ships.get(threat).map_or(here, |(p, ..)| p.0);
+                let cover = asteroids.iter().filter_map(|(_, p, _, shape)| {
+                    let radius = shape?
+                        .vertices
+                        .iter()
+                        .map(|v| v.length())
+                        .fold(0.0, f32::max);
+                    (radius >= config.cover_radius).then_some((p.0, radius))
+                });
+                Some(AiGoal::Flee {
+                    threat,
+                    hide_at: hiding_spot(here, threat_position, cover, &config, &arena),
+                    until_tick: tick.0 + config.flee_ticks as u64,
+                })
+            }
+            Some(_) | None => match pilot.goal {
+                AiGoal::Flee { until_tick, .. } if tick.0 < until_tick => Some(pilot.goal),
+                AiGoal::Idle
+                | AiGoal::ShootSeeker { .. }
+                | AiGoal::Flee { .. }
+                | AiGoal::Engage { .. }
+                | AiGoal::Search { .. }
+                | AiGoal::CallTransport
+                | AiGoal::Evacuate { .. }
+                | AiGoal::Stash { .. }
+                | AiGoal::Raid { .. }
+                | AiGoal::Bank { .. }
+                | AiGoal::Collect { .. }
+                | AiGoal::Salvage { .. }
+                | AiGoal::Mine { .. }
+                | AiGoal::Wander { .. } => None,
+            },
+        };
+
         pilot.goal = if let Some(seeker) = seeker {
             AiGoal::ShootSeeker { seeker }
+        } else if let Some(flee) = flee {
+            flee
         } else if let Some((enemy, _)) = enemy {
             let fire_from_tick = match pilot.goal {
                 AiGoal::Engage {
@@ -542,6 +644,7 @@ pub(crate) fn choose_goals(
                 } if engaged == enemy => fire_from_tick,
                 AiGoal::Idle
                 | AiGoal::ShootSeeker { .. }
+                | AiGoal::Flee { .. }
                 | AiGoal::Engage { .. }
                 | AiGoal::Search { .. }
                 | AiGoal::CallTransport
@@ -611,6 +714,34 @@ fn combat_weapon(weapons: &Weapons, hold: &Hold, configs: &WeaponConfigs) -> Wea
         })
 }
 
+/// How long (s) `weapon` takes to break `shield` and then `hull` at its sustained rate.
+fn time_to_break(configs: &WeaponConfigs, weapon: WeaponKind, shield: f32, hull: f32) -> f32 {
+    let rate = |surface| configs.sustained_damage_rate(weapon, surface).max(1e-3);
+    shield.max(0.0) / rate(HitSurface::Shield) + hull.max(0.0) / rate(HitSurface::Hull)
+}
+
+/// Where a pilot at `here` hides from an enemy at `threat`: the nearest spot behind a rock
+/// of `cover` (centre, radius) that lies farther from the threat than the pilot, otherwise
+/// straight away from it.
+fn hiding_spot(
+    here: Vec2,
+    threat: Vec2,
+    cover: impl Iterator<Item = (Vec2, f32)>,
+    config: &AiConfig,
+    arena: &ArenaConfig,
+) -> Vec2 {
+    let away = (here - threat).normalize_or(Vec2::X);
+    let threat_distance = here.distance(threat);
+    cover
+        .filter(|(rock, _)| rock.distance(here) <= config.hide_range)
+        .map(|(rock, radius)| {
+            rock + (rock - threat).normalize_or(away) * (radius + config.hide_standoff)
+        })
+        .filter(|spot| spot.distance(threat) > threat_distance)
+        .min_by(|a, b| a.distance(here).total_cmp(&b.distance(here)))
+        .unwrap_or((here + away * config.hide_range).clamp_length_max(arena.radius * 0.9))
+}
+
 fn fly_to_goals(
     tick: Res<SimTick>,
     config: Res<AiConfig>,
@@ -663,9 +794,10 @@ fn fly_to_goals(
         // Fight with the best weapon aboard, mine with the laser: press the swap button
         // every other tick until the one wanted is fitted.
         let wanted_weapon = match pilot.goal {
-            AiGoal::ShootSeeker { .. } | AiGoal::Engage { .. } | AiGoal::Raid { .. } => {
-                Some(combat_weapon(weapons, hold, &weapon_configs))
-            }
+            AiGoal::ShootSeeker { .. }
+            | AiGoal::Flee { .. }
+            | AiGoal::Engage { .. }
+            | AiGoal::Raid { .. } => Some(combat_weapon(weapons, hold, &weapon_configs)),
             AiGoal::Mine { .. } => Some(WeaponKind::MiningLaser)
                 .filter(|laser| hold.weapons().contains(laser) || weapons.fitted() == *laser),
             AiGoal::Idle
@@ -697,6 +829,31 @@ fn fly_to_goals(
                     // Backing away buys time to shoot it before it gets close.
                     let away = here - offset.normalize_or(Vec2::X) * config.engage_range;
                     thrust = seek(here, velocity.0, away, config.cruise_speed, 0.0);
+                }
+            }
+            AiGoal::Flee {
+                threat, hide_at, ..
+            } => {
+                // Lights off, full speed to cover; fire back only at a threat that is close
+                // and in sight, so as not to show where we are.
+                thrust = seek(here, velocity.0, hide_at, config.cruise_speed, 3.0);
+                next.aim = thrust;
+                let close_threat = sight
+                    .visible
+                    .contains(&threat)
+                    .then(|| bodies.get(threat).ok())
+                    .flatten()
+                    .filter(|(target, _)| target.0.distance(here) < config.cornered_range);
+                if let Some((target, target_velocity)) = close_threat {
+                    let offset = target.0 - here;
+                    let relative_velocity =
+                        target_velocity.map_or(Vec2::ZERO, |v| v.0) - velocity.0;
+                    let intercept = offset + relative_velocity * flight_time(offset.length());
+                    next.aim = Rot2::radians(pilot.aim_error) * intercept;
+                    let on_target = barrel.angle_to(next.aim).abs() < config.fire_tolerance
+                        && in_range(intercept.length());
+                    next.fire =
+                        weapon_configs.sustained_trigger(weapons.active(), on_target, tick.0);
                 }
             }
             AiGoal::Search { point, .. } => {
@@ -936,6 +1093,7 @@ fn fly_to_goals(
             AiGoal::Mine { asteroid } => Some(asteroid),
             AiGoal::Idle
             | AiGoal::ShootSeeker { .. }
+            | AiGoal::Flee { .. }
             | AiGoal::Engage { .. }
             | AiGoal::Search { .. }
             | AiGoal::CallTransport
@@ -998,25 +1156,44 @@ fn beam_onto(
 }
 
 /// Use a shield charge as soon as the shield breaks, and a repair kit once the hull is
-/// low. Runs after `fly_to_goals`, which releases the button every tick.
+/// low; fleeing from a threat in sight, drop smoke, or else a mine. Runs after
+/// `fly_to_goals`, which releases the button every tick.
 fn use_items(
     config: Res<AiConfig>,
     mut pilots: Query<
-        (&mut ShipInput, &ItemUse, &Hold, &Shield, &Health),
-        (With<AiPilot>, Without<ShipInactive>),
+        (
+            &AiPilot,
+            &mut ShipInput,
+            &ItemUse,
+            &Hold,
+            &Shield,
+            &Health,
+            &Sight,
+        ),
+        Without<ShipInactive>,
     >,
 ) {
-    for (mut input, item_use, hold, shield, health) in &mut pilots {
-        let wanted = match item_use {
+    for (pilot, mut input, item_use, hold, shield, health, sight) in &mut pilots {
+        let carried = |kind: ItemKind| hold.count(kind) > 0;
+        let repair = match item_use {
             ItemUse::Using { .. } => None,
             ItemUse::Idle => [
                 (ItemKind::ShieldCharge, shield.is_broken()),
                 (ItemKind::RepairKit, health.fraction() < config.repair_below),
             ]
             .into_iter()
-            .find(|&(kind, needed)| needed && hold.count(kind) > 0)
+            .find(|&(kind, needed)| needed && carried(kind))
             .map(|(kind, _)| kind),
         };
+        let chased = if let AiGoal::Flee { threat, .. } = pilot.goal {
+            sight.visible.contains(&threat)
+        } else {
+            false
+        };
+        let cover = [ItemKind::Smoke, ItemKind::Mine]
+            .into_iter()
+            .find(|&kind| chased && carried(kind));
+        let wanted = repair.or(cover);
         if input.use_item != wanted {
             input.use_item = wanted;
         }

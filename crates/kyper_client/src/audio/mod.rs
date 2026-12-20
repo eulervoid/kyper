@@ -747,6 +747,11 @@ fn play_shot(
             SoundFile::LauncherShot,
             Playing::new(seed).speed(0.55 + wobble(seed)),
         ),
+        // The launcher's thump, deeper and louder.
+        ProjectileKind::Rocket => (
+            SoundFile::LauncherShot,
+            Playing::new(seed).level(1.0).speed(0.4 + wobble(seed)),
+        ),
     };
     sounds.play(file, position.0, playing);
 }
@@ -842,7 +847,7 @@ fn play_mine_arming(
 ) {
     for (entity, &mine, position, heard) in &mut mines {
         let armed = match mine {
-            Mine::Idle => None,
+            Mine::Settling { .. } | Mine::Idle => None,
             Mine::Armed { detonate_tick } => Some(detonate_tick),
         };
         let Some(mut heard) = heard else {

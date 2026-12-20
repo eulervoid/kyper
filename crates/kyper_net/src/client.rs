@@ -10,11 +10,13 @@ use kyper_sim::grappler::grappler_physics;
 use kyper_sim::mine::mine_physics;
 use kyper_sim::pickup::pickup_physics;
 use kyper_sim::prelude::*;
+use kyper_sim::probe::probe_physics;
 use kyper_sim::salvage::derelict_physics;
 use kyper_sim::scavenger::{nest_physics, scavenger_physics};
 use kyper_sim::seeker::seeker_physics;
 use kyper_sim::sentry::sentry_physics;
 use kyper_sim::transport::{Transport, transport_physics};
+use kyper_sim::{decoy::decoy_physics, flare::flare_physics};
 use lightyear::netcode::NetcodeClient;
 use lightyear::netcode::client_plugin::NetcodeConfig;
 use lightyear::prelude::client::*;
@@ -49,6 +51,9 @@ impl Plugin for NetClientPlugin {
         .add_observer(transport_blueprint)
         .add_observer(mine_blueprint)
         .add_observer(seeker_blueprint)
+        .add_observer(probe_blueprint)
+        .add_observer(flare_blueprint)
+        .add_observer(decoy_blueprint)
         .add_observer(sentry_blueprint)
         .add_observer(grappler_blueprint)
         .add_observer(scavenger_blueprint)
@@ -302,6 +307,48 @@ fn seeker_blueprint(
         commands
             .entity(trigger.entity)
             .insert(seeker_physics(&config));
+    }
+}
+
+fn probe_blueprint(
+    trigger: On<Add<Probe>>,
+    without_body: Query<(), Without<RigidBody>>,
+    probes: Query<&Probe>,
+    config: Res<ProbeConfig>,
+    mut commands: Commands,
+) {
+    if without_body.contains(trigger.entity)
+        && let Ok(probe) = probes.get(trigger.entity)
+    {
+        commands
+            .entity(trigger.entity)
+            .insert(probe_physics(&config, &probe.kind));
+    }
+}
+
+fn flare_blueprint(
+    trigger: On<Add<Flare>>,
+    without_body: Query<(), Without<RigidBody>>,
+    config: Res<FlareConfig>,
+    mut commands: Commands,
+) {
+    if without_body.contains(trigger.entity) {
+        commands
+            .entity(trigger.entity)
+            .insert(flare_physics(&config));
+    }
+}
+
+fn decoy_blueprint(
+    trigger: On<Add<Decoy>>,
+    without_body: Query<(), Without<RigidBody>>,
+    config: Res<DecoyConfig>,
+    mut commands: Commands,
+) {
+    if without_body.contains(trigger.entity) {
+        commands
+            .entity(trigger.entity)
+            .insert(decoy_physics(&config));
     }
 }
 

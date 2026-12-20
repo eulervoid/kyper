@@ -262,7 +262,8 @@ fn flash_muzzle(
             };
             (assets.charged.clone(), light, 1.3 + 1.2 * charge)
         }
-        ProjectileKind::Shell => {
+        // Both blow smoke out of the tube.
+        ProjectileKind::Shell | ProjectileKind::Rocket => {
             let direction = (transform.rotation * Vec3::Y).truncate();
             let at = transform.translation.truncate().extend(flash_z);
             let seed = fired.entity.to_bits() as u32;

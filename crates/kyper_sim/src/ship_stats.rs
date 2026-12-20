@@ -5,14 +5,14 @@
 //! the ship's origin, where the turret turns. Each is a box, or a wedge when its front
 //! is narrower ([`ModuleSpec::nose`]: the bows); together they make the ship's collider, mass, centre of mass and angular
 //! inertia. Thrust comes from where the modules with nozzles sit: engines push forwards
-//! (and backwards, with their retros), the bow and stern carry manoeuvring jets that push
-//! sideways, and the core's gyros turn the ship. A long ship has more inertia for the
+//! (and backwards, with their retros; a vectored engine sideways too), the jets on the
+//! bow's and the stern's jet mounts push sideways, and the core's gyros turn the ship. A long ship has more inertia for the
 //! same torque, so it turns slowly.
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
 
-use crate::fitting::{Bow, Core, Engine, Fitting, Module, Segment, Spine};
+use crate::fitting::{Bow, Core, Engine, Fitting, Jets, Module, Segment, Spine};
 use crate::geometry::convex_hull;
 use crate::ship::ShipConfig;
 
@@ -28,7 +28,7 @@ pub struct ModuleSpec {
     /// Thrust (N) of its engines forwards and of its retros backwards.
     pub forward_thrust: f32,
     pub reverse_thrust: f32,
-    /// Thrust (N) of its manoeuvring jets to either side.
+    /// Thrust (N) to either side: of manoeuvring jets, or of an engine's swivelling nozzle.
     pub lateral_thrust: f32,
     /// Torque (N·m) of its gyros.
     pub gyro_torque: f32,
@@ -61,11 +61,17 @@ pub struct ModuleConfig {
     pub ram_bow: ModuleSpec,
     pub basic_core: ModuleSpec,
     pub large_core: ModuleSpec,
+    pub fusion_core: ModuleSpec,
     pub frame: ModuleSpec,
     pub cargo_pod: ModuleSpec,
     pub stern: ModuleSpec,
     pub small_engine: ModuleSpec,
     pub large_engine: ModuleSpec,
+    pub vectored_engine: ModuleSpec,
+    /// Jets sit on their mount's flanks: their size is only what a pickup of them shows.
+    pub basic_jets: ModuleSpec,
+    pub strong_jets: ModuleSpec,
+    pub vectored_jets: ModuleSpec,
 }
 
 impl Default for ModuleConfig {
@@ -76,16 +82,14 @@ impl Default for ModuleConfig {
             basic_bow: ModuleSpec {
                 nose: 0.4,
                 reverse_thrust: 10.0,
-                lateral_thrust: 12.0,
-                ..ModuleSpec::structure(Vec2::new(1.0, 0.9), 0.4)
+                ..ModuleSpec::structure(Vec2::new(1.0, 0.9), 0.32)
             },
             // Armour plate: a blunt, broad nose to ram with, heavy enough to cost the
             // medium fitting a fifth of its acceleration.
             ram_bow: ModuleSpec {
                 nose: 0.7,
                 reverse_thrust: 10.0,
-                lateral_thrust: 12.0,
-                ..ModuleSpec::structure(Vec2::new(1.2, 0.9), 1.0)
+                ..ModuleSpec::structure(Vec2::new(1.2, 0.9), 0.92)
             },
             basic_core: ModuleSpec {
                 gyro_torque: 100.0,
@@ -100,15 +104,19 @@ impl Default for ModuleConfig {
                 hold_grams: 960,
                 ..ModuleSpec::structure(Vec2::new(1.6, 1.3), 1.6)
             },
+            // The most power (24), for the heaviest core yet: worth it only on a ship
+            // whose engines and jets use it.
+            fusion_core: ModuleSpec {
+                gyro_torque: 150.0,
+                hold_grams: 960,
+                ..ModuleSpec::structure(Vec2::new(1.8, 1.5), 2.4)
+            },
             frame: ModuleSpec::structure(Vec2::new(0.9, 0.8), 0.5),
             cargo_pod: ModuleSpec {
                 hold_grams: 960,
                 ..ModuleSpec::structure(Vec2::new(1.5, 0.8), 0.5)
             },
-            stern: ModuleSpec {
-                lateral_thrust: 12.0,
-                ..ModuleSpec::structure(Vec2::new(1.1, 0.5), 0.4)
-            },
+            stern: ModuleSpec::structure(Vec2::new(1.1, 0.5), 0.32),
             small_engine: ModuleSpec {
                 forward_thrust: 20.0,
                 reverse_thrust: 8.0,
@@ -118,6 +126,30 @@ impl Default for ModuleConfig {
                 forward_thrust: 60.0,
                 reverse_thrust: 20.0,
                 ..ModuleSpec::structure(Vec2::new(0.6, 0.6), 0.3)
+            },
+            // A large engine on a gimbal: its nozzle swings about 40°, so it pushes
+            // sideways with `sin 40° ×` its thrust. The gimbal makes it longer and heavier.
+            vectored_engine: ModuleSpec {
+                forward_thrust: 60.0,
+                reverse_thrust: 20.0,
+                lateral_thrust: 38.0,
+                ..ModuleSpec::structure(Vec2::new(0.6, 0.75), 0.4)
+            },
+            basic_jets: ModuleSpec {
+                lateral_thrust: 12.0,
+                ..ModuleSpec::structure(Vec2::new(0.3, 0.25), 0.08)
+            },
+            strong_jets: ModuleSpec {
+                lateral_thrust: 30.0,
+                ..ModuleSpec::structure(Vec2::new(0.4, 0.3), 0.15)
+            },
+            // Jets on gimbals, swinging about 45°: as strong sideways as strong jets
+            // nearly, and they add `sin 45° ×` their thrust forwards and backwards.
+            vectored_jets: ModuleSpec {
+                forward_thrust: 18.0,
+                reverse_thrust: 18.0,
+                lateral_thrust: 26.0,
+                ..ModuleSpec::structure(Vec2::new(0.4, 0.35), 0.2)
             },
         }
     }
@@ -130,11 +162,16 @@ impl ModuleConfig {
             Module::Bow(Bow::Ram) => &self.ram_bow,
             Module::Core(Core::Basic) => &self.basic_core,
             Module::Core(Core::Large) => &self.large_core,
+            Module::Core(Core::Fusion) => &self.fusion_core,
             Module::Frame => &self.frame,
             Module::CargoPod => &self.cargo_pod,
             Module::Stern => &self.stern,
             Module::Engine(Engine::Small) => &self.small_engine,
             Module::Engine(Engine::Large) => &self.large_engine,
+            Module::Engine(Engine::Vectored) => &self.vectored_engine,
+            Module::Jets(Jets::Basic) => &self.basic_jets,
+            Module::Jets(Jets::Strong) => &self.strong_jets,
+            Module::Jets(Jets::Vectored) => &self.vectored_jets,
         }
     }
 }
@@ -165,6 +202,16 @@ impl PlacedModule {
     }
 }
 
+/// A jet mount and the jets on it: a pair, one on each flank of the bow or the stern.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq)]
+pub struct JetMount {
+    pub jets: Jets,
+    /// Ship-local centre of the module it sits on; the jets sit on its flanks.
+    pub centre: Vec2,
+    /// Width (m) of the module it sits on.
+    pub width: f32,
+}
+
 /// Thrust in one direction: the force (N), and the torque (N·m, counter-clockwise) it
 /// turns the ship with, from where the nozzles sit relative to the centre of mass.
 #[derive(Reflect, Debug, Default, Clone, Copy, PartialEq)]
@@ -178,8 +225,11 @@ pub struct DirectionalThrust {
 #[derive(Component, Reflect, Debug, Clone, PartialEq)]
 #[reflect(Component)]
 pub struct ShipStats {
-    /// Bow first, then front to back; engines after the section they sit on.
+    /// Bow first, then front to back; engines after the section they sit on. The jets
+    /// aren't among them: they sit on the bow and the stern ([`Self::jet_mounts`]).
     pub modules: Vec<PlacedModule>,
+    /// The bow's jets, then the stern's.
+    pub jet_mounts: [JetMount; 2],
     /// kg, with an empty hold.
     pub mass: f32,
     /// Ship-local.
@@ -206,19 +256,40 @@ impl ShipStats {
     /// shows while a ship is being fitted.
     pub fn of_spine(spine: &Spine, config: &ModuleConfig) -> Self {
         let modules = lay_out(spine, config);
-        let specs: Vec<&ModuleSpec> = modules
+        let mount_on = |module: Module, jets: Jets| {
+            let host = modules
+                .iter()
+                .find(|placed| placed.module == module)
+                .expect("every spine has a bow and a stern");
+            JetMount {
+                jets,
+                centre: host.centre,
+                width: host.size.x,
+            }
+        };
+        let jet_mounts = [
+            mount_on(Module::Bow(spine.bow), spine.bow_jets),
+            mount_on(Module::Stern, spine.stern.jets),
+        ];
+        // What weighs and pushes, and where: the modules, and the jets on their mounts
+        // (no size of their own: their mass sits on the mount's centre line).
+        let parts: Vec<(Vec2, Vec2, &ModuleSpec)> = modules
             .iter()
-            .map(|placed| config.spec(placed.module))
+            .map(|placed| (placed.centre, placed.size, config.spec(placed.module)))
+            .chain(jet_mounts.iter().map(|mount| {
+                let spec = config.spec(Module::Jets(mount.jets));
+                (mount.centre, Vec2::ZERO, spec)
+            }))
             .collect();
-        let mass: f32 = specs.iter().map(|spec| spec.mass).sum();
-        let center_of_mass = modules
+        let mass: f32 = parts.iter().map(|(_, _, spec)| spec.mass).sum();
+        let center_of_mass = parts
             .iter()
-            .zip(&specs)
-            .map(|(placed, spec)| placed.centre * spec.mass)
+            .map(|&(centre, _, spec)| centre * spec.mass)
             .sum::<Vec2>()
             / mass;
         let mut stats = Self {
             modules: Vec::new(),
+            jet_mounts,
             mass,
             center_of_mass,
             angular_inertia: 0.0,
@@ -228,11 +299,11 @@ impl ShipStats {
             turn_torque: 0.0,
             hold_capacity_grams: 0,
         };
-        for (placed, spec) in modules.iter().zip(&specs) {
+        for &(centre, size, spec) in &parts {
             // From the centre of mass to where the module's nozzles push.
-            let lever = placed.centre - center_of_mass;
+            let lever = centre - center_of_mass;
             stats.angular_inertia +=
-                spec.mass * (placed.size.length_squared() / 12.0 + lever.length_squared());
+                spec.mass * (size.length_squared() / 12.0 + lever.length_squared());
             stats.forward.force += spec.forward_thrust;
             stats.forward.torque += lever.perp_dot(Vec2::Y * spec.forward_thrust);
             stats.reverse.force += spec.reverse_thrust;
@@ -264,7 +335,8 @@ impl ShipStats {
             | Module::Frame
             | Module::CargoPod
             | Module::Stern
-            | Module::Engine(_) => None,
+            | Module::Engine(_)
+            | Module::Jets(_) => None,
         })
     }
 
@@ -291,6 +363,13 @@ impl ShipStats {
             .flat_map(|placed| placed.outline(config))
             .collect();
         convex_hull(&corners)
+    }
+
+    /// How far (m) the hull reaches from the ship's centre, at most: what a ship launches
+    /// or drops starts this far out, clear of the hull whichever way it points.
+    pub fn hull_reach(&self) -> f32 {
+        let bounds = self.bounds();
+        bounds.min.length().max(bounds.max.length())
     }
 
     /// The smallest ship-local rectangle round all modules, as its min and max corners.
@@ -436,6 +515,7 @@ mod tests {
     fn an_engine_on_one_flank_turns_the_ship() {
         let spine = Spine {
             bow: Bow::Basic,
+            bow_jets: Jets::Basic,
             fore: vec![Segment::Frame {
                 left: None,
                 right: Some(Engine::Small),
@@ -444,6 +524,7 @@ mod tests {
             aft: vec![],
             stern: Stern {
                 engine: Some(Engine::Large),
+                jets: Jets::Basic,
             },
         };
         let stats = ShipStats::new(&Fitting::new(spine).unwrap(), &ModuleConfig::default());
@@ -509,5 +590,86 @@ mod tests {
             turn(&basic)
         );
         assert_eq!(large.forward, basic.forward);
+    }
+
+    /// A vectored engine at the stern pushes as hard as a large one, and adds strafe and
+    /// a lot of turning from its long lever, for a little weight.
+    #[test]
+    fn a_vectored_engine_turns_and_strafes() {
+        let large = StockFitting::Heavy.fitting().spine().clone();
+        let mut vectored = large.clone();
+        vectored.stern.engine = Some(Engine::Vectored);
+        let config = ModuleConfig::default();
+        let [large, vectored] = [large, vectored].map(|spine| ShipStats::of_spine(&spine, &config));
+        assert_eq!(vectored.forward.force, large.forward.force);
+        assert!(vectored.strafe.force > 2.0 * large.strafe.force);
+        let turn = |stats: &ShipStats| stats.turn_torque / stats.angular_inertia;
+        assert!(
+            turn(&vectored) > 1.5 * turn(&large),
+            "{} vs {}",
+            turn(&vectored),
+            turn(&large)
+        );
+    }
+
+    /// Strong jets on both mounts strafe harder and turn quicker; the medium fitting's
+    /// basic jets sit on its bow and stern.
+    #[test]
+    fn strong_jets_turn_and_strafe_harder() {
+        let basic = StockFitting::Medium.fitting().spine().clone();
+        let mut strong = basic.clone();
+        strong.bow_jets = Jets::Strong;
+        strong.stern.jets = Jets::Strong;
+        let config = ModuleConfig::default();
+        let [basic, strong] = [basic, strong].map(|spine| ShipStats::of_spine(&spine, &config));
+        assert_eq!(basic.jet_mounts.map(|mount| mount.jets), [Jets::Basic; 2]);
+        let [bow, stern] = basic.jet_mounts;
+        assert!(bow.centre.y > 0.0 && stern.centre.y < 0.0);
+        assert!(strong.strafe.force > 2.0 * basic.strafe.force);
+        let turn = |stats: &ShipStats| stats.turn_torque / stats.angular_inertia;
+        assert!(
+            turn(&strong) > 1.2 * turn(&basic),
+            "{} vs {}",
+            turn(&strong),
+            turn(&basic)
+        );
+    }
+
+    /// Vectored jets push sideways about as hard as strong ones, and forwards and
+    /// backwards too.
+    #[test]
+    fn vectored_jets_push_every_way() {
+        let basic = StockFitting::Medium.fitting().spine().clone();
+        let mut vectored = basic.clone();
+        vectored.bow_jets = Jets::Vectored;
+        vectored.stern.jets = Jets::Vectored;
+        let config = ModuleConfig::default();
+        let [basic, vectored] = [basic, vectored].map(|spine| ShipStats::of_spine(&spine, &config));
+        assert!(vectored.strafe.force > 2.0 * basic.strafe.force);
+        assert!(vectored.forward.force > basic.forward.force + 30.0);
+        assert!(vectored.reverse.force > basic.reverse.force + 30.0);
+        // A jet each side of the bow and the stern: pushing straight doesn't turn it.
+        assert!(
+            vectored.forward.torque.abs() < 1e-3,
+            "{}",
+            vectored.forward.torque
+        );
+    }
+
+    /// The fusion core is the heaviest: on its own it makes a ship slower still.
+    #[test]
+    fn a_fusion_core_is_heavier_than_a_large_one() {
+        let large = Spine {
+            core: Core::Large,
+            ..StockFitting::Medium.fitting().spine().clone()
+        };
+        let fusion = Spine {
+            core: Core::Fusion,
+            ..large.clone()
+        };
+        let config = ModuleConfig::default();
+        let [large, fusion] = [large, fusion].map(|spine| ShipStats::of_spine(&spine, &config));
+        assert!(fusion.mass > large.mass + 0.5);
+        assert!(fusion.acceleration() < large.acceleration());
     }
 }

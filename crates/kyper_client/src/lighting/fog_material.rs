@@ -136,6 +136,8 @@ impl FogLooks {
             FogKind::Bank => (0.65, 9.0),
             FogKind::Patch => (0.5, 5.0),
             FogKind::Veil => (0.95, 10.0),
+            // Small, close billows, so it reads as smoke, not a cloud.
+            FogKind::Smoke => (0.55, 2.5),
         };
         Self {
             wispiness,
@@ -151,15 +153,11 @@ impl FogMaterial {
         noise: &FogNoise,
         cloud: &FogCloud,
     ) -> Self {
-        let mut blobs = [Vec4::ZERO; FogCloud::MAX_BLOBS];
-        for (packed, blob) in blobs.iter_mut().zip(cloud.blobs()) {
-            *packed = blob.center.extend(blob.radius).extend(blob.density);
-        }
         let looks = FogLooks::of(cloud.kind());
-        Self {
+        let mut material = Self {
             params: FogParams {
-                blobs,
-                blob_count: cloud.blobs().len() as u32,
+                blobs: [Vec4::ZERO; FogCloud::MAX_BLOBS],
+                blob_count: 0,
                 wispiness: looks.wispiness,
                 noise_scale: looks.noise_scale,
                 ambient_color: AMBIENT_COLOR,
@@ -172,7 +170,18 @@ impl FogMaterial {
             slice_rows: scene_buffers.slice_rows.clone(),
             fog_clouds: scene_buffers.fog_clouds.clone(),
             media_grid: grid.light.clone(),
+        };
+        material.set_blobs(cloud);
+        material
+    }
+
+    /// Takes `cloud`'s blobs, as they are now (smoke thickens and thins out).
+    pub fn set_blobs(&mut self, cloud: &FogCloud) {
+        self.params.blobs = [Vec4::ZERO; FogCloud::MAX_BLOBS];
+        for (packed, blob) in self.params.blobs.iter_mut().zip(cloud.blobs()) {
+            *packed = blob.center.extend(blob.radius).extend(blob.density);
         }
+        self.params.blob_count = cloud.blobs().len() as u32;
     }
 }
 

@@ -135,7 +135,7 @@ pub(crate) fn plugin(app: &mut App) {
 }
 
 /// Noises of ongoing actions (hard thrust, beams) and breaking shields; drops old ones.
-fn make_noises(
+pub(crate) fn make_noises(
     tick: Res<SimTick>,
     light_config: Res<LightConfig>,
     mut noises: ResMut<Noises>,

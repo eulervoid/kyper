@@ -7,12 +7,11 @@ use crate::canister::CanisterDeployer;
 use crate::fitting::Fitting;
 use crate::health::{Destroyed, Health, Shield};
 use crate::hold::{Hold, HoldConfig};
-use crate::input::{PreviousShipInput, ShipInput, Steering};
+use crate::input::{PointHeading, PreviousShipInput, ShipInput, Steering};
 use crate::item::ItemUse;
 use crate::light::{Exposure, Observable, Sight};
 use crate::loadout::{Haul, Loadout};
 use crate::match_loop::{DeathRule, MatchSettings, MatchState};
-use crate::radar::Radar;
 use crate::rng::SimRng;
 use crate::salvage::Salvage;
 use crate::ship_stats::{ModuleConfig, ShipStats};
@@ -45,8 +44,7 @@ use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
     CanisterDeployer,
     Observable,
     Exposure,
-    Sight,
-    Radar
+    Sight
 )]
 pub struct Ship;
 
@@ -146,7 +144,8 @@ pub struct ShipConfig {
     pub angular_damping: f32,
     /// Turning: the hull's spin follows a target turn rate with this gain (1/s), as fast
     /// as the ship's turning torque allows ([`ShipStats::turn_torque`]).
-    /// [`Steering::Absolute`] sets the target from the angle left to the thrust direction,
+    /// [`Steering::Absolute`] and [`Steering::Point`] set the target from the angle left to
+    /// the thrust direction,
     /// times `heading_gain` (1/s).
     pub turn_gain: f32,
     pub heading_gain: f32,
@@ -376,19 +375,23 @@ pub(crate) fn fly_ships(
         // Thrust in world space, as a share of the ship's forward thrust, and the torque
         // it turns the ship with where its nozzles sit off the centre of mass.
         let full_thrust = stats.forward.force.max(1e-6);
+        // Thrust in the hull's frame, pushed by the engines that point that way: the main
+        // engine forwards, the retros backwards, the side jets sideways.
+        let hull_thrust = |local: Vec2| {
+            let along = if local.y < 0.0 {
+                stats.reverse
+            } else {
+                stats.forward
+            };
+            let force = Vec2::new(local.x * stats.strafe.force, local.y * along.force);
+            let torque = local.x * stats.strafe.torque + local.y.abs() * along.torque;
+            (forces.rotation() * force / full_thrust, torque)
+        };
         let (thrust, thrust_torque) = match input.steering {
             // The engines push wherever the stick says while the hull turns that way.
             Steering::Absolute { thrust } => (thrust, thrust.length() * stats.forward.torque),
-            Steering::Relative { thrust, .. } => {
-                let along = if thrust.y < 0.0 {
-                    stats.reverse
-                } else {
-                    stats.forward
-                };
-                let local = Vec2::new(thrust.x * stats.strafe.force, thrust.y * along.force);
-                let torque = thrust.x * stats.strafe.torque + thrust.y.abs() * along.torque;
-                (forces.rotation() * local / full_thrust, torque)
-            }
+            Steering::Relative { thrust, .. } => hull_thrust(thrust),
+            Steering::Point { thrust, .. } => hull_thrust(forces.rotation().inverse() * thrust),
         };
         if thrust != Vec2::ZERO {
             forces.apply_force(thrust * full_thrust);
@@ -418,18 +421,27 @@ pub(crate) fn fly_ships(
         let max_accel = stats.turn_torque / inertia.max(1e-6);
         let max_turn_rate = config.top_turn_rate(max_accel);
         let omega = forces.angular_velocity();
-        let target_rate = match input.steering {
+        let turn_towards = |thrust: Vec2| match thrust.try_normalize() {
             // `try_normalize` also rejects tiny (denormal) inputs, which make `angle_to` NaN.
-            Steering::Absolute { thrust } => match thrust.try_normalize() {
-                Some(thrust_direction) => {
-                    let error = heading.angle_to(thrust_direction);
-                    // No faster than it can still stop at the thrust direction.
-                    let stopping_rate = (2.0 * max_accel * error.abs()).sqrt();
-                    (config.heading_gain * error).clamp(-stopping_rate, stopping_rate)
-                }
-                // Not thrusting: keep the heading, just settle the spin.
-                None => 0.0,
-            },
+            Some(thrust_direction) => {
+                let error = heading.angle_to(thrust_direction);
+                // No faster than it can still stop at the thrust direction.
+                let stopping_rate = (2.0 * max_accel * error.abs()).sqrt();
+                (config.heading_gain * error).clamp(-stopping_rate, stopping_rate)
+            }
+            // Not thrusting: keep the heading, just settle the spin.
+            None => 0.0,
+        };
+        let target_rate = match input.steering {
+            Steering::Absolute { thrust }
+            | Steering::Point {
+                thrust,
+                heading: PointHeading::FollowThrust,
+            } => turn_towards(thrust),
+            Steering::Point {
+                heading: PointHeading::Hold,
+                ..
+            } => 0.0,
             Steering::Relative { turn, .. } => turn * max_turn_rate,
         }
         .clamp(-max_turn_rate, max_turn_rate);

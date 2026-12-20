@@ -26,7 +26,7 @@ use bevy::{
     ui_widgets::{Activate, Button, TextInput},
 };
 use bevy_enhanced_input::prelude::*;
-use kyper_sim::fitting::{Bow, Core, Engine};
+use kyper_sim::fitting::{Bow, Core, Engine, Jets};
 use kyper_sim::prelude::*;
 
 use crate::GameState;
@@ -498,6 +498,13 @@ pub fn item_name(kind: ItemKind) -> &'static str {
     match kind {
         ItemKind::ShieldCharge => "SHIELD CHARGE",
         ItemKind::RepairKit => "REPAIR KIT",
+        ItemKind::BasicProbe => "PROBE",
+        ItemKind::DroneProbe => "DRONE PROBE",
+        ItemKind::Rocket => "ROCKET",
+        ItemKind::Mine => "MINE",
+        ItemKind::Flare => "FLARE",
+        ItemKind::Smoke => "SMOKE",
+        ItemKind::Decoy => "DECOY",
     }
 }
 
@@ -518,11 +525,16 @@ pub fn module_name(module: Module) -> &'static str {
         Module::Bow(Bow::Ram) => "RAM BOW",
         Module::Core(Core::Basic) => "BASIC CORE",
         Module::Core(Core::Large) => "LARGE CORE",
+        Module::Core(Core::Fusion) => "FUSION CORE",
         Module::Frame => "FRAME",
         Module::CargoPod => "CARGO POD",
         Module::Stern => "STERN",
         Module::Engine(Engine::Small) => "SMALL ENGINE",
         Module::Engine(Engine::Large) => "LARGE ENGINE",
+        Module::Engine(Engine::Vectored) => "VECTORED ENGINE",
+        Module::Jets(Jets::Basic) => "BASIC JETS",
+        Module::Jets(Jets::Strong) => "STRONG JETS",
+        Module::Jets(Jets::Vectored) => "VECTORED JETS",
     }
 }
 

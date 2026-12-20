@@ -9,7 +9,7 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
-use kyper_sim::fitting::{Bow, Core, Engine, Module};
+use kyper_sim::fitting::{Bow, Core, Engine, Jets, Module};
 use kyper_sim::prelude::*;
 
 use crate::lighting::{Finish, SceneBuffers, SceneMaterial, SightFog, scene_material};
@@ -124,6 +124,7 @@ fn height(module: Module) -> f32 {
         Module::Bow(_) | Module::Stern => 0.2,
         Module::Frame => 0.16,
         Module::Engine(_) => 0.22,
+        Module::Jets(_) => 0.14,
     }
 }
 
@@ -156,7 +157,8 @@ pub fn insert_ship_model<M: Material>(
             | Module::Frame
             | Module::CargoPod
             | Module::Stern
-            | Module::Engine(_) => None,
+            | Module::Engine(_)
+            | Module::Jets(_) => None,
         };
         let livery_or_paint = match (placed.module, livery) {
             (Module::Bow(_) | Module::Core(_), Some(livery)) => livery,
@@ -221,7 +223,7 @@ pub fn insert_ship_model<M: Material>(
                 ));
                 pod_index += 1;
             }
-            Module::Core(Core::Large) => {
+            Module::Core(Core::Large | Core::Fusion) => {
                 // Reactor vents glowing along both flanks, clear of the turret on top.
                 let size = Vec3::new(0.12, placed.size.y * 0.7, 0.02);
                 let offset = placed.size.x / 2.0 - size.x;
@@ -235,10 +237,41 @@ pub fn insert_ship_model<M: Material>(
                     ));
                 }
             }
-            Module::Bow(_) | Module::Core(Core::Basic) | Module::Frame | Module::Stern => {}
+            Module::Bow(_)
+            | Module::Core(Core::Basic)
+            | Module::Frame
+            | Module::Stern
+            | Module::Jets(_) => {}
+        }
+    }
+    // Strong jets stand out as a pod on each flank of their mount, vectored ones as a
+    // round gimbal; basic ones sit flush.
+    let pod_height = height(Module::Stern);
+    for mount in &stats.jet_mounts {
+        let pod = match mount.jets {
+            Jets::Basic => continue,
+            Jets::Strong => Mesh::from(Cuboid::new(JET_POD.x, JET_POD.y, pod_height)),
+            Jets::Vectored => Cylinder::new(JET_POD.x / 2.0, pod_height)
+                .mesh()
+                .build()
+                .rotated_by(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
+        };
+        let pod = meshes.add(pod);
+        for side in [-1.0, 1.0] {
+            let at = mount.centre + Vec2::X * side * (mount.width + JET_POD.x) / 2.0;
+            entity.with_child((
+                ShipModelPart,
+                Mesh3d(pod.clone()),
+                MeshMaterial3d(assets.paint.clone()),
+                Transform::from_translation(at.extend(pod_height / 2.0)),
+            ));
         }
     }
 }
+
+/// Width and length (m) of a jet pod on its mount's flank (a vectored one is round, as
+/// wide as this).
+const JET_POD: Vec2 = Vec2::new(0.16, 0.3);
 
 /// One module's box (the bow a wedge) on its own, round the origin: a module pickup
 /// (`render.rs`) is a small copy of it.
@@ -251,42 +284,64 @@ pub fn module_mesh(module: Module, modules: &ModuleConfig) -> Mesh {
     prism(&placed.outline(modules), height(module))
 }
 
-/// The nozzles of a ship: a main nozzle at the aft end of each engine, retros at the bow's
-/// nose and side jets on the bow's and stern's flanks, as the sim's thrust comes from them.
+/// The nozzles of a ship: a main nozzle at the aft end of each engine (a vectored one
+/// swivels), retros at the bow's nose and side jets on the flanks of the jet mounts, as
+/// the sim's thrust comes from them.
 pub fn thruster_layout(stats: &ShipStats, modules: &ModuleConfig) -> Vec<Thruster> {
     let mut layout = Vec::new();
     for placed in &stats.modules {
         let half = placed.size / 2.0;
-        let side_jets = |size: f32| {
-            [Vec2::NEG_X, Vec2::X].map(|exhaust| Thruster {
-                position: placed.centre + exhaust * half.x,
-                exhaust,
-                size,
-            })
-        };
+        let spec = modules.spec(placed.module);
         match placed.module {
             Module::Engine(engine) => layout.push(Thruster {
                 position: placed.centre - Vec2::Y * half.y,
                 exhaust: Vec2::NEG_Y,
                 size: match engine {
                     Engine::Small => 0.6,
-                    Engine::Large => 1.0,
+                    Engine::Large | Engine::Vectored => 1.0,
                 },
+                gimbal: gimbal(spec.lateral_thrust, spec.forward_thrust),
             }),
             Module::Bow(_) => {
-                let nose = half.x * modules.spec(placed.module).nose;
+                let nose = half.x * spec.nose;
                 layout.extend([-nose, nose].map(|x| Thruster {
                     position: placed.centre + Vec2::new(x, half.y),
                     exhaust: Vec2::Y,
                     size: 0.3,
+                    gimbal: 0.0,
                 }));
-                layout.extend(side_jets(0.3));
             }
-            Module::Stern => layout.extend(side_jets(0.4)),
-            Module::Core(_) | Module::Frame | Module::CargoPod => {}
+            Module::Core(_)
+            | Module::Frame
+            | Module::CargoPod
+            | Module::Stern
+            | Module::Jets(_) => {}
         }
     }
+    for mount in &stats.jet_mounts {
+        let size = match mount.jets {
+            Jets::Basic => 0.35,
+            Jets::Strong | Jets::Vectored => 0.6,
+        };
+        let reach = match mount.jets {
+            Jets::Basic => mount.width / 2.0,
+            Jets::Strong | Jets::Vectored => mount.width / 2.0 + JET_POD.x,
+        };
+        let spec = modules.spec(Module::Jets(mount.jets));
+        layout.extend([Vec2::NEG_X, Vec2::X].map(|exhaust| Thruster {
+            position: mount.centre + exhaust * reach,
+            exhaust,
+            size,
+            gimbal: gimbal(spec.forward_thrust, spec.lateral_thrust),
+        }));
+    }
     layout
+}
+
+/// How far (rad) a nozzle swivels that turns `off_axis` of its `thrust` (N) aside: the angle
+/// whose sine is that share. 0 for a fixed nozzle.
+fn gimbal(off_axis: f32, thrust: f32) -> f32 {
+    (off_axis / thrust.max(1e-6)).clamp(0.0, 1.0).asin()
 }
 
 /// A convex `outline` (counter-clockwise, round the origin) raised to `height`: its top

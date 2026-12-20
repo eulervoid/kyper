@@ -286,7 +286,6 @@ impl Plugin for ProtocolPlugin {
         app.component::<BeaconCharge>().replicate().predict();
         app.component::<Haul>().replicate().predict();
         app.component::<Exposure>().replicate().predict();
-        app.component::<Radar>().replicate().predict();
         // `Sight` and `BeamInput` are derived every tick on each side; not replicated.
         // `Sight` holds lost contacts, which build up over ticks, so it is rolled back with
         // the predicted world. Each side derives it from what it has, so a client's
@@ -308,6 +307,10 @@ impl Plugin for ProtocolPlugin {
         app.component::<Mine>().replicate().predict();
         // The target is chosen by the server; steering and fuel are predicted.
         app.component::<Seeker>().replicate().predict();
+        // Launched and retired by the server; a drone's flight is predicted.
+        app.component::<Probe>().replicate().predict();
+        app.component::<Flare>().replicate().predict();
+        app.component::<Decoy>().replicate().predict();
         // The target is chosen by the server; latching, reeling and retreating are predicted.
         app.component::<Grappler>().replicate().predict();
         // The loot is chosen and delivered by the server; fetching and towing are predicted.
@@ -325,7 +328,8 @@ impl Plugin for ProtocolPlugin {
         app.component::<Salvage>().replicate().predict();
         // Spawned and applied by the server only; clients just show it.
         app.component::<Explosion>().replicate();
-        // Placed by the server when a match starts; never changes.
+        // Placed by the server when a match starts and never changes, or dropped as smoke,
+        // which thickens and thins out.
         app.component::<FogCloud>().replicate();
         // Shots are pre-spawned: each client spawns the shots it predicts, and the server's
         // copy takes over the one with the same hash (see `shots`). A shot never changes after it

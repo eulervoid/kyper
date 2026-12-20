@@ -22,9 +22,10 @@
 //! and the identity key there instead of the user's data directory.
 //!
 //! `KYPER_SHIP=light|medium|heavy` sets the stock fitting of a local quickstart match's
-//! players (the base station fits the others), `KYPER_BOW=basic|ram` its bow and
-//! `KYPER_CORE=basic|large` its core.
-//! `KYPER_STEERING=absolute|relative` presets the lobby's STEERING (the local players'
+//! players (the base station fits the others), `KYPER_BOW=basic|ram` its bow,
+//! `KYPER_CORE=basic|large|fusion` its core, `KYPER_STERN=small|large|vectored` its stern engine
+//! and `KYPER_JETS=basic|strong|vectored` the jets on both its mounts.
+//! `KYPER_STEERING=absolute|relative|point` presets the lobby's STEERING (the local players'
 //! steering scheme).
 //!
 //! For screenshots that come out the same every run (to compare before and after a
@@ -35,7 +36,10 @@
 //! buttons for them instead (in any run: the devices are then ignored too), through the
 //! normal input path, to check weapon visuals. Buttons: `fire`, `beam`, `reel_in`,
 //! `reel_out`, `brake`, `deploy`, `beacon`, `fill_canister`, `empty_canister`,
-//! `shield_charge`, `repair_kit`, `ping`.
+//! `item` (held long enough, it opens the item menu), `swap_weapon`.
+//! `KYPER_ITEMS=probe,probe,rocket` fills a quickstart's local holds with those items
+//! (`shield_charge`, `repair_kit`, `probe`, `drone_probe`, `rocket`, `mine`, `flare`, `smoke`,
+//! `decoy`).
 //!
 //! `KYPER_SHIP_AT=<x>,<y>` puts the local ships there (m) once the match started, to look
 //! at a spot away from the spawn area (local matches only). The client logs where the fog
@@ -86,7 +90,7 @@ use bevy_inspector_egui::quick::WorldInspectorPlugin;
 use kyper_sim::{pickup::pickup_physics, prelude::*};
 
 use kyper_net::protocol::{LobbyChannel, ProfileRequest, Readiness, ServerRoster, SetReadiness};
-use kyper_sim::fitting::{Bow, Core, Spine};
+use kyper_sim::fitting::{Bow, Core, Engine, Jets, Spine, Stern};
 use kyper_sim::is_authoritative;
 use lightyear::prelude::{LocalId, MessageSender};
 
@@ -418,13 +422,9 @@ fn buy_once_joined(
     let value = std::env::var("KYPER_BUY").unwrap_or_default();
     let mut loadout = profile.loadout.clone();
     for name in value.split(',').filter(|name| !name.is_empty()) {
-        let kind = match name {
-            "shield_charge" => ItemKind::ShieldCharge,
-            "repair_kit" => ItemKind::RepairKit,
-            _ => {
-                warn!("KYPER_BUY: no item {name:?}");
-                continue;
-            }
+        let Some(kind) = item_named(name) else {
+            warn!("KYPER_BUY: no item {name:?}");
+            continue;
         };
         info!("KYPER_BUY: {name}");
         sender.send::<LobbyChannel>(ProfileRequest::Buy(Thing::Item(kind)));
@@ -464,12 +464,17 @@ fn quickstart(
     if std::env::var("KYPER_QUICKSTART_PLAYERS").is_ok_and(|players| players == "2") {
         commands.insert_resource(QuickstartAiPlayer);
     }
-    if let Some(fitting) = fitting_from_env() {
+    let fitting = fitting_from_env();
+    let items = items_from_env();
+    if fitting.is_some() || !items.is_empty() {
         for index in 0..MAX_LOCAL_PLAYERS {
-            let loadout = Loadout {
-                fitting: LoadoutFitting::Owned(fitting.clone()),
+            let mut loadout = Loadout {
+                fitting: fitting
+                    .clone()
+                    .map_or(LoadoutFitting::Free, LoadoutFitting::Owned),
                 ..default()
             };
+            loadout.carried.items = items.clone();
             settings.loadouts.insert(player_name(index), loadout);
         }
     }
@@ -479,13 +484,51 @@ fn quickstart(
     }
 }
 
-/// `KYPER_SHIP`'s stock fitting (or the medium one) with `KYPER_BOW`'s bow and
-/// `KYPER_CORE`'s core, if any is set.
+/// The item named `name` in `KYPER_BUY` and `KYPER_ITEMS`.
+fn item_named(name: &str) -> Option<ItemKind> {
+    match name {
+        "shield_charge" => Some(ItemKind::ShieldCharge),
+        "repair_kit" => Some(ItemKind::RepairKit),
+        "probe" => Some(ItemKind::BasicProbe),
+        "drone_probe" => Some(ItemKind::DroneProbe),
+        "rocket" => Some(ItemKind::Rocket),
+        "mine" => Some(ItemKind::Mine),
+        "flare" => Some(ItemKind::Flare),
+        "smoke" => Some(ItemKind::Smoke),
+        "decoy" => Some(ItemKind::Decoy),
+        _ => None,
+    }
+}
+
+/// `KYPER_ITEMS=probe,probe,drone_probe`: what a quickstart's local ships carry in.
+fn items_from_env() -> Vec<ItemKind> {
+    let value = std::env::var("KYPER_ITEMS").unwrap_or_default();
+    value
+        .split(',')
+        .filter(|name| !name.is_empty())
+        .filter_map(|name| {
+            item_named(name).or_else(|| {
+                warn!(
+                    "KYPER_ITEMS: no item {name:?} (shield_charge, repair_kit, probe, drone_probe)"
+                );
+                None
+            })
+        })
+        .collect()
+}
+
+/// `KYPER_SHIP`'s stock fitting (or the medium one) with `KYPER_BOW`'s bow,
+/// `KYPER_CORE`'s core, `KYPER_STERN`'s stern engine and `KYPER_JETS`' jets, if any is set.
 fn fitting_from_env() -> Option<Fitting> {
     let ship = std::env::var("KYPER_SHIP").ok();
     let bow = std::env::var("KYPER_BOW").ok();
     let core = std::env::var("KYPER_CORE").ok();
-    if ship.is_none() && bow.is_none() && core.is_none() {
+    let stern = std::env::var("KYPER_STERN").ok();
+    let jets = std::env::var("KYPER_JETS").ok();
+    if [&ship, &bow, &core, &stern, &jets]
+        .iter()
+        .all(|value| value.is_none())
+    {
         return None;
     }
     let stock = match ship.as_deref() {
@@ -508,17 +551,45 @@ fn fitting_from_env() -> Option<Fitting> {
     let core = match core.as_deref() {
         None | Some("basic") => Core::Basic,
         Some("large") => Core::Large,
+        Some("fusion") => Core::Fusion,
         Some(other) => {
-            warn!("KYPER_CORE: no core named {other:?} (basic, large)");
+            warn!("KYPER_CORE: no core named {other:?} (basic, large, fusion)");
             Core::Basic
+        }
+    };
+    let stock_spine = stock.fitting().spine().clone();
+    let stern_engine = match stern.as_deref() {
+        None => stock_spine.stern.engine,
+        Some("small") => Some(Engine::Small),
+        Some("large") => Some(Engine::Large),
+        Some("vectored") => Some(Engine::Vectored),
+        Some(other) => {
+            warn!("KYPER_STERN: no engine named {other:?} (small, large, vectored)");
+            stock_spine.stern.engine
+        }
+    };
+    let jets = match jets.as_deref() {
+        None | Some("basic") => Jets::Basic,
+        Some("strong") => Jets::Strong,
+        Some("vectored") => Jets::Vectored,
+        Some(other) => {
+            warn!("KYPER_JETS: no jets named {other:?} (basic, strong, vectored)");
+            Jets::Basic
         }
     };
     let spine = Spine {
         bow,
+        bow_jets: jets,
         core,
-        ..stock.fitting().spine().clone()
+        stern: Stern {
+            engine: stern_engine,
+            jets,
+        },
+        ..stock_spine
     };
-    Some(Fitting::new(spine).expect("a stock fitting is valid with any bow and core"))
+    Fitting::new(spine)
+        .inspect_err(|error| warn!("KYPER_SHIP and co.: not a fitting that flies: {error}"))
+        .ok()
 }
 
 /// Joins the second quickstart player only now: the lobby drops gamepads that aren't
@@ -660,6 +731,13 @@ fn drop_items(
             Vec2::new(1.5, 4.5),
         ),
         (Pickup::Weapon(WeaponKind::Cannon), Vec2::new(0.0, 6.0)),
+        (Pickup::Item(ItemKind::BasicProbe), Vec2::new(-1.5, 7.5)),
+        (Pickup::Item(ItemKind::DroneProbe), Vec2::new(1.5, 7.5)),
+        (Pickup::Item(ItemKind::Rocket), Vec2::new(0.0, 9.0)),
+        (Pickup::Item(ItemKind::Mine), Vec2::new(-2.25, 10.5)),
+        (Pickup::Item(ItemKind::Flare), Vec2::new(-0.75, 10.5)),
+        (Pickup::Item(ItemKind::Smoke), Vec2::new(0.75, 10.5)),
+        (Pickup::Item(ItemKind::Decoy), Vec2::new(2.25, 10.5)),
     ];
     // A row of one module of each kind.
     let modules = Module::ALL.into_iter().enumerate().map(|(index, module)| {

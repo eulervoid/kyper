@@ -9,7 +9,7 @@
 //! a mark where that observer's optics stop beating it.
 //!
 //! Over the world, each view also marks the ships its ship knows of but doesn't see (where
-//! it lost sight of them, or where its radar found them): a contact blip, fading like the
+//! it lost sight of them, or where its probes pinged them): a contact blip, fading like the
 //! phosphor of a radar screen.
 
 use avian2d::prelude::{Position, SpatialQueryFilter};
@@ -23,9 +23,11 @@ use crate::GameState;
 use crate::button_labels::ButtonLabels;
 use crate::camera::PlayerView;
 use crate::input::ControlledShip;
+use crate::item_menu::{ReadyItem, ready_item};
 use crate::render::{
-    CHARGE_CANNON_COLOR, GRENADE_LAUNCHER_COLOR, MINING_LASER_COLOR, REPAIR_KIT_COLOR,
-    SHIELD_CHARGE_COLOR, evac_color,
+    CHARGE_CANNON_COLOR, DECOY_COLOR, FLARE_COLOR, GRENADE_LAUNCHER_COLOR, MINE_COLOR,
+    MINING_LASER_COLOR, PROBE_COLOR, REPAIR_KIT_COLOR, ROCKET_COLOR, SHIELD_CHARGE_COLOR,
+    SMOKE_COLOR, evac_color,
 };
 use crate::roster::InputDevice;
 use crate::shield::ShieldImpact;
@@ -37,7 +39,7 @@ const HIGHLIGHT: Color = ui::PAPER;
 const QUIET: Color = Color::srgba(0.933, 0.933, 0.933, 0.5);
 /// Labels and hairlines: the specimen's olive-grey line colour.
 const LINE: Color = Color::srgba(0.56, 0.56, 0.5, 0.6);
-const PANEL_BACKGROUND: Color = Color::srgba(0.02, 0.02, 0.02, 0.55);
+pub(crate) const PANEL_BACKGROUND: Color = Color::srgba(0.02, 0.02, 0.02, 0.55);
 const MARK_LENGTH: f32 = 6.0;
 /// Gauges: the shield bar, the hull cells, the weapon bar and the item-use bar.
 const GAUGE_WIDTH: f32 = 88.0;
@@ -142,8 +144,6 @@ enum HudField {
     Canisters,
     Banked,
     Signature,
-    /// Ready to ping, or how long until it is.
-    Radar,
     Evac,
 }
 
@@ -167,9 +167,9 @@ struct WeaponName;
 #[derive(Component)]
 struct WeaponFill;
 
-/// How many items of a kind the ship carries.
+/// The ready item (`crate::item_menu`), how many the ship carries, and its button.
 #[derive(Component)]
-struct ItemCount(ItemKind);
+struct ReadyItemText;
 
 /// Fills while an item is being used.
 #[derive(Component)]
@@ -184,17 +184,30 @@ struct ConcealmentFill;
 #[derive(Component)]
 struct ThreatMark;
 
-fn item_name(kind: ItemKind) -> &'static str {
+pub(crate) fn item_name(kind: ItemKind) -> &'static str {
     match kind {
         ItemKind::ShieldCharge => "CHG",
         ItemKind::RepairKit => "KIT",
+        ItemKind::BasicProbe => "PRB",
+        ItemKind::DroneProbe => "DRN",
+        ItemKind::Rocket => "RKT",
+        ItemKind::Mine => "MNE",
+        ItemKind::Flare => "FLR",
+        ItemKind::Smoke => "SMK",
+        ItemKind::Decoy => "DCY",
     }
 }
 
-fn item_color(kind: ItemKind) -> Color {
+pub(crate) fn item_color(kind: ItemKind) -> Color {
     match kind {
         ItemKind::ShieldCharge => SHIELD_CHARGE_COLOR,
         ItemKind::RepairKit => REPAIR_KIT_COLOR,
+        ItemKind::BasicProbe | ItemKind::DroneProbe => PROBE_COLOR,
+        ItemKind::Rocket => ROCKET_COLOR,
+        ItemKind::Mine => MINE_COLOR,
+        ItemKind::Flare => FLARE_COLOR,
+        ItemKind::Smoke => SMOKE_COLOR,
+        ItemKind::Decoy => DECOY_COLOR,
     }
 }
 
@@ -276,7 +289,8 @@ fn spawn_hud(commands: &mut Commands, font: &UiFont, camera: Entity, layout: Hud
             },
         ))
         .id();
-    // Counts above a bar that fills while one is in use, so the column never changes size.
+    // The ready item above a bar that fills while one is in use, so the column never
+    // changes size.
     let items = commands
         .spawn((
             Node {
@@ -285,22 +299,7 @@ fn spawn_hud(commands: &mut Commands, font: &UiFont, camera: Entity, layout: Hud
                 ..default()
             },
             children![
-                (
-                    Node {
-                        column_gap: px(8),
-                        ..default()
-                    },
-                    children![
-                        (
-                            ItemCount(ItemKind::ShieldCharge),
-                            font.text("", ui::TEXT, item_color(ItemKind::ShieldCharge))
-                        ),
-                        (
-                            ItemCount(ItemKind::RepairKit),
-                            font.text("", ui::TEXT, item_color(ItemKind::RepairKit))
-                        ),
-                    ],
-                ),
+                (ReadyItemText, font.text("", ui::TEXT, QUIET)),
                 (
                     Node {
                         width: percent(100),
@@ -410,7 +409,6 @@ fn spawn_hud(commands: &mut Commands, font: &UiFont, camera: Entity, layout: Hud
     let hold = text_value(commands, font, HudField::Hold);
     let canisters = text_value(commands, font, HudField::Canisters);
     let banked = text_value(commands, font, HudField::Banked);
-    let radar = text_value(commands, font, HudField::Radar);
     let evac = text_value(commands, font, HudField::Evac);
     let columns = [
         column(commands, font, "TIME", clock, 40.0),
@@ -418,12 +416,11 @@ fn spawn_hud(commands: &mut Commands, font: &UiFont, camera: Entity, layout: Hud
         column(commands, font, "SHIELD", shield, GAUGE_WIDTH),
         column(commands, font, "HULL", hull, GAUGE_WIDTH),
         column(commands, font, "GUN", weapon, 84.0),
-        column(commands, font, "ITEMS", items, 76.0),
+        column(commands, font, "ITEM", items, 76.0),
         column(commands, font, "HOLD", hold, 64.0),
         column(commands, font, "CANS", canisters, 60.0),
         column(commands, font, "BANKED", banked, 44.0),
         column(commands, font, "SIGNAL", signature, 56.0),
-        column(commands, font, "RADAR", radar, 80.0),
         column(commands, font, "EVAC", evac, 150.0),
     ];
     let first_row = layout.first_row_columns(columns.len());
@@ -773,17 +770,39 @@ fn update_items(
     config: Res<ItemConfig>,
     views: Query<&PlayerView>,
     ships: Query<(&Hold, &ItemUse)>,
-    mut counts: Query<(&ItemCount, &mut Text, &ComputedUiTargetCamera)>,
+    controllers: Query<(&InputDevice, &ControlledShip, &ReadyItem)>,
+    labels: ButtonLabels,
+    mut ready_texts: Query<
+        (&mut Text, &mut TextColor, &ComputedUiTargetCamera),
+        With<ReadyItemText>,
+    >,
     mut fills: Query<(&mut Node, &mut BackgroundColor, &ComputedUiTargetCamera), With<ItemUseFill>>,
 ) {
-    for (ItemCount(kind), mut text, camera) in &mut counts {
-        let Some(Ok((hold, _))) = viewed_ship(&views, camera).map(|ship| ships.get(ship)) else {
+    for (mut text, mut color, camera) in &mut ready_texts {
+        let Some(ship) = viewed_ship(&views, camera) else {
             continue;
         };
-        let content = format!("{} {}", item_name(*kind), hold.count(*kind));
+        let Ok((hold, _)) = ships.get(ship) else {
+            continue;
+        };
+        let Some((device, _, chosen)) = controllers
+            .iter()
+            .find(|(_, controlled, _)| controlled.0 == ship)
+        else {
+            continue;
+        };
+        let button = labels.label(*device, "R", GamepadButton::RightTrigger);
+        let (content, ink) = match ready_item(*chosen, hold) {
+            Some(kind) => (
+                format!("{} {} [{button}]", item_name(kind), hold.count(kind)),
+                item_color(kind),
+            ),
+            None => (format!("--- [{button}]"), QUIET),
+        };
         if text.0 != content {
             text.0 = content;
         }
+        color.set_if_neq(TextColor(ink));
     }
     for (mut fill_node, mut color, camera) in &mut fills {
         let Some(Ok((_, item_use))) = viewed_ship(&views, camera).map(|ship| ships.get(ship))
@@ -848,7 +867,6 @@ struct HudText {
     canisters: String,
     banked: String,
     signature: &'static str,
-    radar: String,
     evac: String,
     seen: bool,
     inactive: bool,
@@ -871,7 +889,6 @@ fn update_hud(
         &Haul,
         &BeaconCharge,
         &TractorBeam,
-        &Radar,
         Option<&ShipInactive>,
     )>,
     observers: Query<&Sight, Without<ShipInactive>>,
@@ -892,7 +909,7 @@ fn update_hud(
         |running| ui::clock(secs(running.end_tick)),
     );
     let hud_text = |local: Entity| -> Option<HudText> {
-        let (hold, deployer, haul, charge, beam, radar, inactive) = ships.get(local).ok()?;
+        let (hold, deployer, haul, charge, beam, inactive) = ships.get(local).ok()?;
         // Ours, unless it is leaving empty or its cooldown is over: then we can call another
         // one. One that is coming for us goes before one hauling our last load away.
         let (own_transport_entity, own_transport) = transports
@@ -924,14 +941,6 @@ fn update_hud(
         let deploy = device.map_or("F", |device| {
             labels.label(device, "F", GamepadButton::South)
         });
-        let ping = device.map_or("R", |device| {
-            labels.label(device, "R", GamepadButton::RightThumb)
-        });
-        let radar = match inactive {
-            Some(_) => "----".to_string(),
-            None if tick.0 >= radar.ready_tick => format!("READY [{ping}]"),
-            None => format!("T-{:.1}S", secs(radar.ready_tick)),
-        };
 
         let state = match inactive {
             Some(ShipInactive::Destroyed {
@@ -1071,7 +1080,6 @@ fn update_hud(
             canisters: format!("{} [{deploy}]", deployer.stock),
             banked: format!("{:03}", haul.crystals),
             signature,
-            radar,
             evac,
             seen,
             inactive: inactive.is_some(),
@@ -1099,7 +1107,6 @@ fn update_hud(
             HudField::Canisters => &hud.canisters,
             HudField::Banked => &hud.banked,
             HudField::Signature => hud.signature,
-            HudField::Radar => &hud.radar,
             HudField::Evac => &hud.evac,
         };
         if text.0 != *content {
@@ -1112,7 +1119,7 @@ fn update_hud(
             HudField::Clock => (QUIET, Color::NONE),
             HudField::State => (highlight_if(hud.inactive), Color::NONE),
             HudField::Hold => (highlight_if(hud.hold_full), Color::NONE),
-            HudField::Canisters | HudField::Banked | HudField::Radar => (QUIET, Color::NONE),
+            HudField::Canisters | HudField::Banked => (QUIET, Color::NONE),
             HudField::Evac => (hud.evac_color, Color::NONE),
         };
         color.set_if_neq(TextColor(ink));

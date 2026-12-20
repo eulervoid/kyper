@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use kyper_sim::fitting::{Bow, Core, Engine, Module};
+use kyper_sim::fitting::{Bow, Core, Engine, Jets, Module};
 use kyper_sim::hold::{HoldConfig, Thing};
 use kyper_sim::item::ItemKind;
 use kyper_sim::loadout::{Gear, Haul, Loadout, LoadoutFitting};
@@ -29,8 +29,15 @@ pub fn price(thing: Thing) -> Option<u64> {
     match thing {
         Thing::Item(ItemKind::ShieldCharge) => Some(20),
         Thing::Item(ItemKind::RepairKit) => Some(30),
-        Thing::Weapon(WeaponKind::MiningLaser) => None,
-        Thing::Weapon(WeaponKind::Cannon) => Some(60),
+        Thing::Item(ItemKind::BasicProbe) => Some(10),
+        Thing::Item(ItemKind::DroneProbe) => Some(45),
+        Thing::Item(ItemKind::Rocket) => Some(30),
+        Thing::Item(ItemKind::Mine) => Some(25),
+        Thing::Item(ItemKind::Flare) => Some(15),
+        Thing::Item(ItemKind::Smoke) => Some(20),
+        Thing::Item(ItemKind::Decoy) => Some(25),
+        Thing::Weapon(WeaponKind::MiningLaser) => Some(60),
+        Thing::Weapon(WeaponKind::Cannon) => None,
         Thing::Weapon(WeaponKind::GrenadeLauncher) => Some(90),
         Thing::Weapon(WeaponKind::ChargeCannon) => Some(120),
         Thing::Module(module) => Some(module_price(module)),
@@ -45,11 +52,17 @@ pub fn module_price(module: Module) -> u64 {
         Module::Bow(Bow::Ram) => 80,
         Module::Core(Core::Basic) => 60,
         Module::Core(Core::Large) => 200,
+        Module::Core(Core::Fusion) => 450,
         Module::Frame => 20,
         Module::CargoPod => 30,
         Module::Stern => 20,
         Module::Engine(Engine::Small) => 30,
         Module::Engine(Engine::Large) => 50,
+        // Premium: the gimbal turns a slow ship round.
+        Module::Engine(Engine::Vectored) => 300,
+        Module::Jets(Jets::Basic) => 10,
+        Module::Jets(Jets::Strong) => 120,
+        Module::Jets(Jets::Vectored) => 250,
     }
 }
 
@@ -324,8 +337,10 @@ mod tests {
             modules,
             [
                 Module::Bow(Bow::Basic),
+                Module::Jets(Jets::Basic),
                 Module::Core(Core::Basic),
                 Module::Stern,
+                Module::Jets(Jets::Basic),
                 Module::Engine(Engine::Large)
             ]
         );
@@ -354,8 +369,10 @@ mod tests {
         stash.put(&Gear {
             modules: vec![
                 Module::Bow(Bow::Basic),
+                Module::Jets(Jets::Basic),
                 Module::Core(Core::Basic),
                 Module::Stern,
+                Module::Jets(Jets::Basic),
             ],
             ..Gear::default()
         });
@@ -496,8 +513,8 @@ mod tests {
     #[test]
     fn buying_spends_credits() {
         let shield = Thing::Item(ItemKind::ShieldCharge);
-        let cannon = Thing::Weapon(WeaponKind::Cannon);
-        let cost = price(shield).unwrap() + price(cannon).unwrap();
+        let laser = Thing::Weapon(WeaponKind::MiningLaser);
+        let cost = price(shield).unwrap() + price(laser).unwrap();
         let mut stash = Stash::default();
         assert!(!stash.buy(shield));
         stash.bank(&Haul {
@@ -505,10 +522,10 @@ mod tests {
             ..Default::default()
         });
         assert!(stash.buy(shield));
-        assert!(stash.buy(cannon));
+        assert!(stash.buy(laser));
         assert_eq!(stash.credits(), 0);
         assert_eq!(stash.item_count(ItemKind::ShieldCharge), 1);
-        assert_eq!(stash.weapon_count(WeaponKind::Cannon), 1);
+        assert_eq!(stash.weapon_count(WeaponKind::MiningLaser), 1);
     }
 
     #[test]

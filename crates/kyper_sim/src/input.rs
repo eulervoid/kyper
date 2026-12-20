@@ -38,8 +38,6 @@ pub struct ShipInput {
     pub beacon: bool,
     /// Press to use an item from the inventory.
     pub use_item: Option<ItemKind>,
-    /// Press to ping the radar.
-    pub ping: bool,
     /// Press to swap the fitted weapon for the next one in the hold.
     pub swap_weapon: bool,
 }
@@ -54,6 +52,21 @@ pub enum Steering {
     /// `<= 1`, weaker backwards and sideways; `turn` in `-1..=1` (counter-clockwise
     /// positive) sets the turn rate.
     Relative { thrust: Vec2, turn: f32 },
+    /// Point-and-burn: `thrust` in world space, length `<= 1`, but pushed by the hull's
+    /// engines: each pushes by how far the thrust lines up with it, so the ship burns
+    /// forwards once it faces the thrust, and weaker backwards and sideways meanwhile (as
+    /// [`Steering::Relative`]). `heading` says whether the hull turns towards the thrust.
+    Point { thrust: Vec2, heading: PointHeading },
+}
+
+/// Whether a [`Steering::Point`] hull turns towards the thrust.
+#[derive(Reflect, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PointHeading {
+    /// The hull turns towards the thrust, as with [`Steering::Absolute`].
+    FollowThrust,
+    /// The hull keeps its heading: the thrust only translates, on the retros and side jets
+    /// (and the main engine, for thrust ahead).
+    Hold,
 }
 
 impl Default for Steering {
@@ -66,7 +79,9 @@ impl Steering {
     /// How hard the pilot thrusts, `0..=1`, whichever way.
     pub fn thrust_strength(&self) -> f32 {
         match *self {
-            Steering::Absolute { thrust } | Steering::Relative { thrust, .. } => thrust.length(),
+            Steering::Absolute { thrust }
+            | Steering::Relative { thrust, .. }
+            | Steering::Point { thrust, .. } => thrust.length(),
         }
     }
 
@@ -89,6 +104,13 @@ impl Steering {
                 } else {
                     0.0
                 },
+            },
+            Steering::Point {
+                thrust: raw,
+                heading,
+            } => Steering::Point {
+                thrust: thrust(raw),
+                heading,
             },
         }
     }
@@ -151,8 +173,17 @@ struct WireShipInput {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 enum WireSteering {
-    Absolute { thrust: [i8; 2] },
-    Relative { thrust: [i8; 2], turn: i8 },
+    Absolute {
+        thrust: [i8; 2],
+    },
+    Relative {
+        thrust: [i8; 2],
+        turn: i8,
+    },
+    Point {
+        thrust: [i8; 2],
+        heading: PointHeading,
+    },
 }
 
 /// The order of the buttons in [`WireShipInput::buttons`].
@@ -162,7 +193,6 @@ const BRAKE: u8 = 1 << 2;
 const DEPLOY: u8 = 1 << 3;
 const LIGHTS: u8 = 1 << 4;
 const BEACON: u8 = 1 << 5;
-const PING: u8 = 1 << 6;
 const SWAP_WEAPON: u8 = 1 << 7;
 
 impl WireShipInput {
@@ -175,6 +205,10 @@ impl WireShipInput {
             Steering::Relative { thrust, turn } => WireSteering::Relative {
                 thrust: encode_thrust(thrust),
                 turn: steps(turn),
+            },
+            Steering::Point { thrust, heading } => WireSteering::Point {
+                thrust: encode_thrust(thrust),
+                heading,
             },
         };
         let aim = (input.aim != Vec2::ZERO).then(|| {
@@ -192,7 +226,6 @@ impl WireShipInput {
                 | button(input.deploy, DEPLOY)
                 | button(input.lights, LIGHTS)
                 | button(input.beacon, BEACON)
-                | button(input.ping, PING)
                 | button(input.swap_weapon, SWAP_WEAPON),
             canister: input.canister,
             use_item: input.use_item,
@@ -245,6 +278,10 @@ impl From<WireShipInput> for ShipInput {
                     thrust: decode_thrust(thrust),
                     turn: analog(turn),
                 },
+                WireSteering::Point { thrust, heading } => Steering::Point {
+                    thrust: decode_thrust(thrust),
+                    heading,
+                },
             },
             aim: wire.aim.map_or(Vec2::ZERO, |steps| {
                 Vec2::from_angle(steps as f32 / AIM_STEPS * TAU)
@@ -256,7 +293,6 @@ impl From<WireShipInput> for ShipInput {
             deploy: held(DEPLOY),
             lights: held(LIGHTS),
             beacon: held(BEACON),
-            ping: held(PING),
             swap_weapon: held(SWAP_WEAPON),
             canister: wire.canister,
             use_item: wire.use_item,
@@ -295,13 +331,20 @@ mod tests {
             let thrust =
                 Vec2::new((f * 0.37).sin(), (f * 0.91).cos()) * (1.0 + (f * 0.13).sin() * 0.3);
             ShipInput {
-                steering: if i % 2 == 0 {
-                    Steering::Absolute { thrust }
-                } else {
-                    Steering::Relative {
+                steering: match i % 4 {
+                    0 => Steering::Absolute { thrust },
+                    1 => Steering::Point {
+                        thrust,
+                        heading: PointHeading::FollowThrust,
+                    },
+                    2 => Steering::Point {
+                        thrust,
+                        heading: PointHeading::Hold,
+                    },
+                    _ => Steering::Relative {
                         thrust,
                         turn: (f * 0.53).sin() * 1.2,
-                    }
+                    },
                 },
                 aim: if i % 7 == 0 {
                     Vec2::ZERO
@@ -315,7 +358,6 @@ mod tests {
                 deploy: i % 11 == 0,
                 lights: i % 13 == 0,
                 beacon: i % 17 == 0,
-                ping: i % 19 == 0,
                 swap_weapon: i % 23 == 0,
                 canister: CanisterTransfer::None,
                 use_item: None,

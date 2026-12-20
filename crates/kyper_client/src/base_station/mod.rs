@@ -379,7 +379,7 @@ fn spawn_base_station(
                     .with_children(|footer| {
                         footer.spawn((
                             font.text(
-                                "WHAT YOU TAKE IN IS LOST IF YOUR SHIP IS.\nTHE MINING LASER AND THE FREE FITTING COST NOTHING.",
+                                "WHAT YOU TAKE IN IS LOST IF YOUR SHIP IS.\nTHE CANNON AND THE FREE FITTING COST NOTHING.",
                                 TEXT,
                                 DIM,
                             ),
@@ -474,6 +474,13 @@ fn spawn_gear_column(
                 LoadoutPart::Weapon => "WEAPON",
                 LoadoutPart::Item(ItemKind::ShieldCharge) => "SHIELD",
                 LoadoutPart::Item(ItemKind::RepairKit) => "REPAIR",
+                LoadoutPart::Item(ItemKind::BasicProbe) => "PROBE",
+                LoadoutPart::Item(ItemKind::DroneProbe) => "DRONE",
+                LoadoutPart::Item(ItemKind::Rocket) => "ROCKET",
+                LoadoutPart::Item(ItemKind::Mine) => "MINE",
+                LoadoutPart::Item(ItemKind::Flare) => "FLARE",
+                LoadoutPart::Item(ItemKind::Smoke) => "SMOKE",
+                LoadoutPart::Item(ItemKind::Decoy) => "DECOY",
                 LoadoutPart::SpareWeapon(WeaponKind::MiningLaser) => "+LASER",
                 LoadoutPart::SpareWeapon(WeaponKind::Cannon) => "+CANNON",
                 LoadoutPart::SpareWeapon(WeaponKind::ChargeCannon) => "+CHARGE",

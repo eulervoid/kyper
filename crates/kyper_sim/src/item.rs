@@ -1,5 +1,8 @@
 //! Consumables ships carry in their [`Hold`] and use on a button: shield charges and
-//! repair kits. Using one takes a moment ([`ItemUse`]), during which the ship is exposed.
+//! repair kits, which take a moment to use ([`ItemUse`]), during which the ship is
+//! exposed, and the rest, which are launched or dropped at once ([`crate::probe`],
+//! [`crate::rocket`], [`crate::flare`], [`crate::decoy`], [`crate::smoke`],
+//! [`crate::mine`]).
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -19,18 +22,61 @@ pub enum ItemKind {
     ShieldCharge,
     /// Restores the full hull.
     RepairKit,
+    /// Shot out along the aim; drifts on and scans what it passes.
+    BasicProbe,
+    /// Flies out along the aim round the rocks in its way, then hovers and scans.
+    DroneProbe,
+    /// Fired along the aim; speeds up and explodes where it hits.
+    Rocket,
+    /// Dropped behind the ship: a proximity mine, live once the ship is clear.
+    Mine,
+    /// Shot out along the aim; burns bright for a while and lights up what is near it, for
+    /// everyone.
+    Flare,
+    /// Dropped where the ship is: bursts into a cloud of smoke that hides what is in it and
+    /// behind it for a while.
+    Smoke,
+    /// Flies on along the aim, as loud as a ship: listeners hear its engine and probes
+    /// ping it.
+    Decoy,
 }
 
 impl ItemKind {
-    pub const ALL: [ItemKind; 2] = [ItemKind::ShieldCharge, ItemKind::RepairKit];
+    pub const ALL: [ItemKind; 9] = [
+        ItemKind::ShieldCharge,
+        ItemKind::RepairKit,
+        ItemKind::BasicProbe,
+        ItemKind::DroneProbe,
+        ItemKind::Rocket,
+        ItemKind::Mine,
+        ItemKind::Flare,
+        ItemKind::Smoke,
+        ItemKind::Decoy,
+    ];
 
-    /// Whether using this item would change anything.
+    /// Whether using this item (not a launched one: those don't take a use) would change
+    /// anything.
     pub fn helps(self, shield: &Shield, health: &Health) -> bool {
         match self {
             ItemKind::ShieldCharge => shield.charge < shield.max,
             ItemKind::RepairKit => health.current < health.max,
+            ItemKind::BasicProbe
+            | ItemKind::DroneProbe
+            | ItemKind::Rocket
+            | ItemKind::Mine
+            | ItemKind::Flare
+            | ItemKind::Smoke
+            | ItemKind::Decoy => false,
         }
     }
+}
+
+/// The item a ship's use button newly presses this tick: launched and dropped items go
+/// once per press.
+pub(crate) fn pressed_item(input: &ShipInput, previous: &PreviousShipInput) -> Option<ItemKind> {
+    input
+        .use_item
+        .filter(|kind| previous.0.use_item != Some(*kind))
 }
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -126,6 +172,14 @@ pub(crate) fn use_items(
                                     (shield.charge + config.shield_charge_amount).min(shield.max);
                             }
                             ItemKind::RepairKit => health.current = health.max,
+                            // Never used: `helps` keeps them out.
+                            ItemKind::BasicProbe
+                            | ItemKind::DroneProbe
+                            | ItemKind::Rocket
+                            | ItemKind::Mine
+                            | ItemKind::Flare
+                            | ItemKind::Smoke
+                            | ItemKind::Decoy => {}
                         }
                     }
                     continue;

@@ -25,6 +25,8 @@ use crate::lighting::{
 const IGNITE_RATE: f32 = 30.0;
 /// ...and falls this fast (1/s), so it trails off.
 const FADE_RATE: f32 = 10.0;
+/// A swivelling nozzle turns towards where it is wanted this fast (1/s).
+const GIMBAL_RATE: f32 = 12.0;
 /// Below this level a flame is hidden; the turning controller always settles a little.
 const MIN_LEVEL: f32 = 0.04;
 /// Flame length (m) at full fire per unit of thruster size.
@@ -54,6 +56,8 @@ pub struct Thruster {
     pub exhaust: Vec2,
     /// Scales the flame; 1 is a main engine.
     pub size: f32,
+    /// How far (rad) the nozzle swivels to either side: 0 for a fixed one.
+    pub gimbal: f32,
 }
 
 /// The nozzles of a body and the colour of their flames.
@@ -82,6 +86,17 @@ pub fn firing(thruster: &Thruster, linear: Vec2, angular: f32, max_lever: f32) -
     (linear_share + turning_share).min(1.0)
 }
 
+/// How far (rad, counter-clockwise) a swivelling `thruster` turns its push from straight,
+/// for a body-local `linear` push and `angular` turn: towards the side the push asks for,
+/// and the side whose push turns the body the commanded way.
+pub fn deflection(thruster: &Thruster, linear: Vec2, angular: f32) -> f32 {
+    let push = -thruster.exhaust;
+    // Swivelling clockwise pushes towards `right`.
+    let right = -push.perp();
+    let turning = angular * thruster.position.perp_dot(right).signum();
+    -(linear.dot(right) + turning).clamp(-1.0, 1.0) * thruster.gimbal
+}
+
 fn max_lever(layout: &[Thruster]) -> f32 {
     layout
         .iter()
@@ -95,6 +110,8 @@ struct Flame {
     index: usize,
     /// Smoothed firing level.
     level: f32,
+    /// Smoothed swivel of the nozzle (rad, counter-clockwise), see [`deflection`].
+    deflection: f32,
 }
 
 #[derive(Resource)]
@@ -154,7 +171,11 @@ fn add_flames(
             for (index, thruster) in thrusters.layout.iter().enumerate() {
                 parent.spawn((
                     Name::new("Thruster flame"),
-                    Flame { index, level: 0.0 },
+                    Flame {
+                        index,
+                        level: 0.0,
+                        deflection: 0.0,
+                    },
                     Mesh3d(mesh.0.clone()),
                     MeshMaterial3d(flame_material.clone()),
                     Transform::from_translation(thruster.position.extend(FLAME_Z))
@@ -199,12 +220,24 @@ fn fire_thrusters(
         let Some(thruster) = thrusters.layout.get(flame.index) else {
             continue;
         };
+        let linear = rotation.inverse() * propulsion.linear;
+        let target_deflection = if inactive || thruster.gimbal == 0.0 {
+            0.0
+        } else {
+            deflection(thruster, linear, propulsion.angular)
+        };
+        flame.deflection +=
+            (target_deflection - flame.deflection) * (1.0 - (-GIMBAL_RATE * delta).exp());
+        // The nozzle as it points now.
+        let swivelled = Thruster {
+            exhaust: Vec2::from_angle(flame.deflection).rotate(thruster.exhaust),
+            ..*thruster
+        };
         let target = if inactive {
             0.0
         } else {
-            let linear = rotation.inverse() * propulsion.linear;
             firing(
-                thruster,
+                &swivelled,
                 linear,
                 propulsion.angular,
                 max_lever(&thrusters.layout),
@@ -216,6 +249,9 @@ fn fire_thrusters(
             FADE_RATE
         };
         flame.level += (target - flame.level) * (1.0 - (-rate * delta).exp());
+        if thruster.gimbal != 0.0 {
+            transform.rotation = Quat::from_rotation_z(Vec2::Y.angle_to(swivelled.exhaust));
+        }
 
         if flame.level < MIN_LEVEL {
             visibility.set_if_neq(Visibility::Hidden);
@@ -244,24 +280,28 @@ mod tests {
             position: Vec2::new(0.0, -0.6),
             exhaust: Vec2::NEG_Y,
             size: 1.0,
+            gimbal: 0.0,
         },
         // Retro at the nose.
         Thruster {
             position: Vec2::new(0.0, 0.6),
             exhaust: Vec2::Y,
             size: 0.3,
+            gimbal: 0.0,
         },
         // Left side at the back, exhaust to the left: pushes right, turns counter-clockwise.
         Thruster {
             position: Vec2::new(-0.6, -0.6),
             exhaust: Vec2::NEG_X,
             size: 0.3,
+            gimbal: 0.0,
         },
         // Left side at the front: pushes right, turns clockwise.
         Thruster {
             position: Vec2::new(-0.3, 0.4),
             exhaust: Vec2::NEG_X,
             size: 0.3,
+            gimbal: 0.0,
         },
     ];
 
@@ -302,5 +342,22 @@ mod tests {
             "shorter lever fires less: {}",
             clockwise[3]
         );
+    }
+
+    #[test]
+    fn a_swivelling_nozzle_turns_its_push_where_it_is_wanted() {
+        let vectored = Thruster {
+            gimbal: 0.6,
+            ..LAYOUT[0]
+        };
+        assert_eq!(deflection(&vectored, Vec2::Y, 0.0), 0.0);
+        // Strafing right: the push swings right (clockwise), the exhaust left.
+        let right = deflection(&vectored, Vec2::X, 0.0);
+        assert!((right + 0.6).abs() < 1e-5, "{right}");
+        let push = -Vec2::from_angle(right).rotate(vectored.exhaust);
+        assert!(push.x > 0.5, "{push}");
+        // Turning counter-clockwise from the back of the ship: it pushes right too.
+        assert!(deflection(&vectored, Vec2::ZERO, 1.0) < -0.5);
+        assert_eq!(deflection(&LAYOUT[0], Vec2::X, 1.0), -0.0);
     }
 }

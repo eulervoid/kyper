@@ -23,10 +23,16 @@ use kyper_sim::prelude::*;
 use lightyear::prelude::*;
 use lightyear_replication::prespawn::PreSpawnedReceiver;
 
-/// The pre-spawn hash of a shot: its fire tick and its shooter as the server knows it.
-fn shot_hash(fired_tick: u64, shooter_on_server: Entity) -> u64 {
+/// The pre-spawn hash of a shot: its fire tick, its shooter as the server knows it, and what
+/// fired it.
+fn shot_hash(shot: &Projectile, shooter_on_server: Entity) -> u64 {
     let mut hasher = std::hash::DefaultHasher::new();
-    (fired_tick, shooter_on_server.to_bits()).hash(&mut hasher);
+    (
+        shot.fired_tick,
+        shooter_on_server.to_bits(),
+        shot.kind.source(),
+    )
+        .hash(&mut hasher);
     hasher.finish()
 }
 
@@ -42,7 +48,7 @@ pub(crate) fn replicate_shot(
     commands.entity(trigger.entity).insert((
         Replicate::to_clients(NetworkTarget::All),
         PredictionTarget::to_clients(NetworkTarget::All),
-        PreSpawned::new(shot_hash(shot.fired_tick, shot.shooter)),
+        PreSpawned::new(shot_hash(shot, shot.shooter)),
     ));
 }
 
@@ -120,6 +126,7 @@ fn prespawn_shot(
         *other != entity
             && other_shot.shooter == shot.shooter
             && other_shot.fired_tick == shot.fired_tick
+            && other_shot.kind.source() == shot.kind.source()
     });
     match (server_copy, entity_map.to_server().get(&shot.shooter)) {
         (Some((copy, _, _, Some(HiddenShot::AwaitingRefire))), _) => {
@@ -133,10 +140,9 @@ fn prespawn_shot(
         }
         (Some(_), _) => commands.entity(entity).despawn(),
         (None, Some(&shooter_on_server)) => {
-            commands.entity(entity).insert(PreSpawned::new(shot_hash(
-                shot.fired_tick,
-                shooter_on_server,
-            )));
+            commands
+                .entity(entity)
+                .insert(PreSpawned::new(shot_hash(shot, shooter_on_server)));
         }
         // A shooter the server doesn't know can't have a server copy to match.
         (None, None) => commands.entity(entity).despawn(),

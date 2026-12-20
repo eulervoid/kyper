@@ -12,7 +12,7 @@
 //!   rule holds for hazards that look for ships (seekers, sentries, grapplers), each with
 //!   its own optics.
 //! - Observers remember for a few seconds where they lost sight of a ship, or where a
-//!   radar ping found one ([`Contact`]).
+//!   probe pinged one ([`Contact`]).
 
 use std::cell::OnceCell;
 
@@ -116,8 +116,8 @@ pub struct Sight {
     /// seen, so nothing in the game reacts to them, but a player's client draws them
     /// faintly. Only ships glimpse, as players look through them.
     pub glimpsed: Vec<Glimpse>,
-    /// Ships that dropped out of `visible` or that a radar ping found
-    /// ([`crate::radar`]), oldest first, at most one per ship. A ship leaves this list
+    /// Ships that dropped out of `visible` or that a probe pinged
+    /// ([`crate::probe`]), oldest first, at most one per ship. A ship leaves this list
     /// when it is seen again, is destroyed or extracted, or after
     /// [`LightConfig::contact_memory_ticks`].
     pub contacts: Vec<Contact>,
@@ -131,14 +131,25 @@ pub struct Glimpse {
 }
 
 /// Where and how fast a ship the observer doesn't see was moving when it last knew of it:
-/// when it lost sight of the ship (a lost contact), or when a radar ping found it.
+/// when it lost sight of the ship (a lost contact), or when one of its probes pinged it.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq)]
 pub struct Contact {
+    /// The ship, or a decoy a probe took for one ([`crate::decoy`]).
     pub ship: Entity,
     pub position: Vec2,
     pub velocity: Vec2,
     /// When the ship was there: the first tick it was no longer visible, or the ping's.
     pub tick: u64,
+    pub kind: ContactKind,
+}
+
+/// How the observer came to know of a ship it doesn't see.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContactKind {
+    /// It lost sight of the ship.
+    LostSight,
+    /// One of its probes pinged the ship (PLAN §7.6).
+    Pinged,
 }
 
 impl Contact {
@@ -213,7 +224,7 @@ fn set_ship_optics(trigger: On<Add<Ship>>, config: Res<LightConfig>, mut command
     });
 }
 
-fn update_exposure(
+pub(crate) fn update_exposure(
     tick: Res<SimTick>,
     config: Res<LightConfig>,
     mut ships: Query<(&ShipInput, &Propulsion, &mut Exposure), (With<Ship>, Without<ShipInactive>)>,
@@ -517,6 +528,7 @@ pub(crate) fn update_sight(
         (With<Observable>, Without<ShipInactive>),
     >,
     ships: Query<(&Position, &LinearVelocity), (With<Ship>, Without<ShipInactive>)>,
+    decoys: Query<(), With<crate::decoy::Decoy>>,
     mut observers: Query<(
         Entity,
         &Position,
@@ -603,7 +615,7 @@ pub(crate) fn update_sight(
         contacts.retain(|contact| {
             tick.0 < contact.tick + config.contact_memory_ticks as u64
                 && !visible.contains(&contact.ship)
-                && ships.contains(contact.ship)
+                && (ships.contains(contact.ship) || decoys.contains(contact.ship))
         });
         for &target in &previously_visible {
             if visible.contains(&target) {
@@ -615,6 +627,7 @@ pub(crate) fn update_sight(
                     position: ship_position.0,
                     velocity: velocity.0,
                     tick: tick.0,
+                    kind: ContactKind::LostSight,
                 });
             }
         }

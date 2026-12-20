@@ -54,6 +54,9 @@ impl Plugin for NetServerPlugin {
         .add_observer(replicate_predicted::<Transport>)
         .add_observer(replicate_predicted::<Mine>)
         .add_observer(replicate_predicted::<Seeker>)
+        .add_observer(replicate_predicted::<Probe>)
+        .add_observer(replicate_predicted::<Flare>)
+        .add_observer(replicate_predicted::<Decoy>)
         .add_observer(replicate_predicted::<Sentry>)
         .add_observer(replicate_predicted::<Grappler>)
         .add_observer(replicate_predicted::<Scavenger>)
@@ -233,7 +236,8 @@ fn replicate_explosion(trigger: On<Add<Explosion>>, mut commands: Commands) {
         .insert(Replicate::to_clients(NetworkTarget::All));
 }
 
-/// Fog clouds are placed by the server and always visible; clients only show them.
+/// Fog clouds (and smoke) are placed by the server and always visible; clients only show
+/// them.
 fn replicate_fog_cloud(trigger: On<Add<FogCloud>>, mut commands: Commands) {
     commands
         .entity(trigger.entity)

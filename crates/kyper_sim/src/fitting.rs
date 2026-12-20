@@ -4,11 +4,12 @@
 //! Modules join at connectors, and a module only fits its kind of connector, which the
 //! types enforce: spine sections join end to end (`Structural`), so they are the
 //! [`Spine`]'s sections in order; an engine connector (facing aft) holds an
-//! `Option<Engine>` and nothing else. The core carries the one 360° dorsal turret mount
+//! `Option<Engine>` and nothing else; the jet mounts on the bow and the stern hold the
+//! manoeuvring [`Jets`]. The core carries the one 360° dorsal turret mount
 //! (`Hardpoint`); turret modules on hardpoints of their own and `Utility` modules come
 //! later (§11.7).
 //!
-//! The rest is checked once, by [`Fitting::new`]: the engines draw no more power than the
+//! The rest is checked once, by [`Fitting::new`]: the engines and jets draw no more power than the
 //! core supplies, the spine is no longer than the core allows, and the ship has an engine.
 //! A [`Fitting`] can't be built (or deserialized) any other way, so every fitting flies.
 //!
@@ -22,6 +23,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Reflect, Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Spine {
     pub bow: Bow,
+    /// The manoeuvring jets on the bow's flanks. Profiles from before jets were modules
+    /// load with the basic ones.
+    #[serde(default)]
+    pub bow_jets: Jets,
     /// Between the bow and the core, front to back.
     pub fore: Vec<Segment>,
     pub core: Core,
@@ -30,8 +35,8 @@ pub struct Spine {
     pub stern: Stern,
 }
 
-/// The front of the spine, one per ship: it carries the retros and manoeuvring jets, and
-/// takes the hits a ship flies into (`docs/PLAN.md` §3.3).
+/// The front of the spine, one per ship: it carries the retros and a jet mount, and takes
+/// the hits a ship flies into (`docs/PLAN.md` §3.3).
 #[derive(
     Reflect,
     Debug,
@@ -57,6 +62,44 @@ impl Bow {
     pub const ALL: [Bow; 2] = [Bow::Basic, Bow::Ram];
 }
 
+/// Manoeuvring jets, a pair on the flanks of the bow or the stern: they push the ship
+/// sideways and, fore and aft of the centre of mass, turn it.
+#[derive(
+    Reflect,
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+)]
+pub enum Jets {
+    #[default]
+    Basic,
+    /// More than twice the thrust, for a little more weight: quicker turns and strafing.
+    Strong,
+    /// Jets on gimbals: they swivel to push forwards and backwards too, not just sideways.
+    Vectored,
+}
+
+impl Jets {
+    pub const ALL: [Jets; 3] = [Jets::Basic, Jets::Strong, Jets::Vectored];
+
+    /// Power the pair draws from the core.
+    pub fn power(self) -> u32 {
+        match self {
+            Jets::Basic => 0,
+            Jets::Strong => 1,
+            Jets::Vectored => 3,
+        }
+    }
+}
+
 /// The bridge and reactor, one per ship: it sets the power budget and how long the spine
 /// may be. Better cores are a progression step (§11.4).
 #[derive(
@@ -78,16 +121,20 @@ pub enum Core {
     Basic,
     /// More power for more and larger engines, but bigger and heavier.
     Large,
+    /// The most power, for a ship full of vectored engines and jets; the biggest and
+    /// heaviest core.
+    Fusion,
 }
 
 impl Core {
-    pub const ALL: [Core; 2] = [Core::Basic, Core::Large];
+    pub const ALL: [Core; 3] = [Core::Basic, Core::Large, Core::Fusion];
 
     /// Power the core supplies to the modules.
     pub fn power_budget(self) -> u32 {
         match self {
             Core::Basic => 10,
             Core::Large => 16,
+            Core::Fusion => 24,
         }
     }
 
@@ -95,7 +142,7 @@ impl Core {
     /// ships able to pass rock gaps and dock.
     pub fn max_segments(self) -> usize {
         match self {
-            Core::Basic | Core::Large => 4,
+            Core::Basic | Core::Large | Core::Fusion => 4,
         }
     }
 }
@@ -112,19 +159,25 @@ pub enum Module {
     CargoPod,
     Stern,
     Engine(Engine),
+    Jets(Jets),
 }
 
 impl Module {
-    pub const ALL: [Module; 9] = [
+    pub const ALL: [Module; 14] = [
         Module::Bow(Bow::Basic),
         Module::Bow(Bow::Ram),
         Module::Core(Core::Basic),
         Module::Core(Core::Large),
+        Module::Core(Core::Fusion),
         Module::Frame,
         Module::CargoPod,
         Module::Stern,
         Module::Engine(Engine::Small),
         Module::Engine(Engine::Large),
+        Module::Engine(Engine::Vectored),
+        Module::Jets(Jets::Basic),
+        Module::Jets(Jets::Strong),
+        Module::Jets(Jets::Vectored),
     ];
 }
 
@@ -157,10 +210,13 @@ impl Segment {
     }
 }
 
-/// The aft end of the spine, with one engine connector in the middle.
+/// The aft end of the spine, with one engine connector in the middle and a jet mount.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Stern {
     pub engine: Option<Engine>,
+    /// See [`Spine::bow_jets`].
+    #[serde(default)]
+    pub jets: Jets,
 }
 
 #[derive(
@@ -169,16 +225,20 @@ pub struct Stern {
 pub enum Engine {
     Small,
     Large,
+    /// A large engine whose nozzle swivels: it also pushes sideways where it sits, so it
+    /// turns the ship (most from the stern) and strafes. Premium: costly and power-hungry.
+    Vectored,
 }
 
 impl Engine {
-    pub const ALL: [Engine; 2] = [Engine::Small, Engine::Large];
+    pub const ALL: [Engine; 3] = [Engine::Small, Engine::Large, Engine::Vectored];
 
     /// Power it draws from the core.
     pub fn power(self) -> u32 {
         match self {
             Engine::Small => 2,
             Engine::Large => 4,
+            Engine::Vectored => 6,
         }
     }
 }
@@ -186,7 +246,7 @@ impl Engine {
 /// Why a [`Spine`] isn't a valid [`Fitting`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum FittingError {
-    #[error("the engines draw {draw} power, the core supplies {budget}")]
+    #[error("the engines and jets draw {draw} power, the core supplies {budget}")]
     OverPowerBudget { draw: u32, budget: u32 },
     #[error("{segments} segments, the core allows {max}")]
     TooLong { segments: usize, max: usize },
@@ -228,18 +288,20 @@ impl Spine {
                 .into_iter()
                 .chain(flanks.into_iter().flatten().map(Module::Engine))
         };
-        let mut modules = vec![Module::Bow(self.bow)];
+        let mut modules = vec![Module::Bow(self.bow), Module::Jets(self.bow_jets)];
         modules.extend(self.fore.iter().flat_map(segment_modules));
         modules.push(Module::Core(self.core));
         modules.extend(self.aft.iter().flat_map(segment_modules));
-        modules.push(Module::Stern);
+        modules.extend([Module::Stern, Module::Jets(self.stern.jets)]);
         modules.extend(self.stern.engine.map(Module::Engine));
         modules
     }
 
-    /// Power the engines draw from the core.
+    /// Power the engines and jets draw from the core.
     pub fn power_draw(&self) -> u32 {
-        self.engines().map(Engine::power).sum()
+        self.engines().map(Engine::power).sum::<u32>()
+            + self.bow_jets.power()
+            + self.stern.jets.power()
     }
 
     /// Segments fore and aft together.
@@ -316,10 +378,12 @@ impl StockFitting {
     pub fn fitting(self) -> Fitting {
         let stern = Stern {
             engine: Some(Engine::Large),
+            jets: Jets::Basic,
         };
         let spine = match self {
             StockFitting::Light => Spine {
                 bow: Bow::Basic,
+                bow_jets: Jets::Basic,
                 fore: vec![],
                 core: Core::Basic,
                 aft: vec![],
@@ -327,6 +391,7 @@ impl StockFitting {
             },
             StockFitting::Medium => Spine {
                 bow: Bow::Basic,
+                bow_jets: Jets::Basic,
                 fore: vec![],
                 core: Core::Basic,
                 aft: vec![Segment::CargoPod],
@@ -334,6 +399,7 @@ impl StockFitting {
             },
             StockFitting::Heavy => Spine {
                 bow: Bow::Basic,
+                bow_jets: Jets::Basic,
                 fore: vec![Segment::frame(Some(Engine::Small))],
                 core: Core::Basic,
                 aft: vec![Segment::CargoPod, Segment::CargoPod, Segment::frame(None)],
@@ -351,10 +417,14 @@ mod tests {
     fn spine(fore: Vec<Segment>, aft: Vec<Segment>, stern: Option<Engine>) -> Spine {
         Spine {
             bow: Bow::Basic,
+            bow_jets: Jets::Basic,
             fore,
             core: Core::Basic,
             aft,
-            stern: Stern { engine: stern },
+            stern: Stern {
+                engine: stern,
+                jets: Jets::Basic,
+            },
         }
     }
 
@@ -463,5 +533,28 @@ mod tests {
         let invalid = spine(vec![], vec![], None);
         let bytes = postcard::to_allocvec(&invalid).unwrap();
         assert!(postcard::from_bytes::<Fitting>(&bytes).is_err());
+    }
+
+    /// Jets draw power too: a fitting full of vectored engines and jets needs the fusion
+    /// core.
+    #[test]
+    fn the_fusion_core_powers_what_the_large_core_cannot() {
+        let vectored = Some(Engine::Vectored);
+        let mut spine = spine(vec![Segment::frame(Some(Engine::Small))], vec![], vectored);
+        spine.bow_jets = Jets::Vectored;
+        spine.stern.jets = Jets::Vectored;
+        // Small engines 4, vectored engine 6, vectored jets 2 × 3.
+        assert_eq!(spine.power_draw(), 16);
+        spine.fore = vec![Segment::frame(Some(Engine::Large))];
+        spine.core = Core::Large;
+        assert_eq!(
+            Fitting::new(spine.clone()),
+            Err(FittingError::OverPowerBudget {
+                draw: 20,
+                budget: 16
+            })
+        );
+        spine.core = Core::Fusion;
+        assert!(Fitting::new(spine).is_ok());
     }
 }

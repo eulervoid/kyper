@@ -26,7 +26,7 @@ use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::TractorBeam;
 use crate::crystal::{CrystalConfig, Spill, spawn_crystal_pickups};
-use crate::fitting::{Core, Engine, Fitting, Module};
+use crate::fitting::{Core, Engine, Fitting, Jets, Module};
 use crate::geometry::polygon_area;
 use crate::hold::{Hold, HoldConfig, Thing};
 use crate::item::ItemKind;
@@ -73,33 +73,57 @@ impl Default for SalvageConfig {
             wreck_ticks: 192,
             satellite_ticks: 128,
             ship_ticks: 128,
-            // Two hatches in five hold a weapon: one in five a cannon, the combat weapon
-            // ships don't start with. About one in ten holds a module, so a player who
+            // Two hatches in five hold a weapon: one in five a mining laser, the tool ships
+            // don't start with. About one in ten holds a module, so a player who
             // salvages a wreck or two per raid finds one every two or three raids; a large
-            // core one hatch in a hundred.
+            // core or strong jets one hatch in a hundred, a vectored engine, vectored jets
+            // or a fusion core one in 200. Probes, flares and decoys are mostly in
+            // satellites.
             wreck_loot: LootTable {
                 shield_charge: 0.21,
                 repair_kit: 0.12,
+                basic_probe: 0.06,
+                drone_probe: 0.02,
+                rocket: 0.04,
+                mine: 0.03,
+                flare: 0.03,
+                smoke: 0.03,
+                decoy: 0.01,
                 crystals: 0.16,
-                cannon: 0.20,
+                mining_laser: 0.20,
                 charge_cannon: 0.14,
                 grenade_launcher: 0.07,
                 large_engine: 0.04,
                 large_core: 0.01,
+                fusion_core: 0.005,
+                vectored_engine: 0.005,
+                strong_jets: 0.01,
+                vectored_jets: 0.005,
                 cargo_pod: 0.05,
                 nothing: 0.01,
                 min_crystals: 3,
                 max_crystals: 8,
             },
             satellite_loot: LootTable {
-                shield_charge: 0.5,
-                repair_kit: 0.5,
+                shield_charge: 0.3,
+                repair_kit: 0.3,
+                basic_probe: 0.28,
+                drone_probe: 0.12,
+                rocket: 0.0,
+                mine: 0.0,
+                flare: 0.14,
+                smoke: 0.06,
+                decoy: 0.08,
                 crystals: 0.0,
-                cannon: 0.0,
+                mining_laser: 0.0,
                 charge_cannon: 0.0,
                 grenade_launcher: 0.0,
                 large_engine: 0.0,
                 large_core: 0.0,
+                fusion_core: 0.0,
+                vectored_engine: 0.0,
+                strong_jets: 0.0,
+                vectored_jets: 0.0,
                 cargo_pod: 0.0,
                 nothing: 0.0,
                 min_crystals: 0,
@@ -123,15 +147,26 @@ impl SalvageConfig {
 #[derive(Reflect, Debug, Clone)]
 pub struct LootTable {
     pub shield_charge: f32,
+    pub basic_probe: f32,
+    pub drone_probe: f32,
+    pub rocket: f32,
+    pub mine: f32,
+    pub flare: f32,
+    pub smoke: f32,
+    pub decoy: f32,
     pub repair_kit: f32,
     pub crystals: f32,
-    pub cannon: f32,
+    pub mining_laser: f32,
     pub charge_cannon: f32,
     pub grenade_launcher: f32,
     /// Modules (`docs/PLAN.md` §11.4), until crafting makes them: a ship carries them out to
     /// the stash.
     pub large_engine: f32,
     pub large_core: f32,
+    pub fusion_core: f32,
+    pub vectored_engine: f32,
+    pub strong_jets: f32,
+    pub vectored_jets: f32,
     pub cargo_pod: f32,
     pub nothing: f32,
     /// Crystal units in a hatch that holds crystals, both inclusive.
@@ -145,9 +180,16 @@ impl LootTable {
         let units = rng.random_range(self.min_crystals..=self.max_crystals.max(self.min_crystals));
         let odds = [
             (self.shield_charge, Loot::Item(ItemKind::ShieldCharge)),
+            (self.basic_probe, Loot::Item(ItemKind::BasicProbe)),
+            (self.drone_probe, Loot::Item(ItemKind::DroneProbe)),
+            (self.rocket, Loot::Item(ItemKind::Rocket)),
+            (self.mine, Loot::Item(ItemKind::Mine)),
+            (self.flare, Loot::Item(ItemKind::Flare)),
+            (self.smoke, Loot::Item(ItemKind::Smoke)),
+            (self.decoy, Loot::Item(ItemKind::Decoy)),
             (self.repair_kit, Loot::Item(ItemKind::RepairKit)),
             (self.crystals, Loot::Crystals { units }),
-            (self.cannon, Loot::Weapon(WeaponKind::Cannon)),
+            (self.mining_laser, Loot::Weapon(WeaponKind::MiningLaser)),
             (self.charge_cannon, Loot::Weapon(WeaponKind::ChargeCannon)),
             (
                 self.grenade_launcher,
@@ -158,6 +200,16 @@ impl LootTable {
                 Loot::Module(Module::Engine(Engine::Large)),
             ),
             (self.large_core, Loot::Module(Module::Core(Core::Large))),
+            (
+                self.vectored_engine,
+                Loot::Module(Module::Engine(Engine::Vectored)),
+            ),
+            (self.strong_jets, Loot::Module(Module::Jets(Jets::Strong))),
+            (self.fusion_core, Loot::Module(Module::Core(Core::Fusion))),
+            (
+                self.vectored_jets,
+                Loot::Module(Module::Jets(Jets::Vectored)),
+            ),
             (self.cargo_pod, Loot::Module(Module::CargoPod)),
             (self.nothing, Loot::Nothing),
         ];

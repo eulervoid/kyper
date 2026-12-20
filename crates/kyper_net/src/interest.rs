@@ -9,6 +9,9 @@
 //! anything still in sight [`LINGER_TICKS`] ago. Rocks, derelicts, crystals, transports and fog
 //! clouds are always visible and always sent.
 //!
+//! A client's own probes and decoys are always sent: the player follows them wherever they
+//! go.
+//!
 //! Shots and hits follow what they belong to: a shot is sent while its shooter is, a hit while
 //! what it hit is. Otherwise shots would give a hidden ship away.
 //!
@@ -171,6 +174,8 @@ fn update_interest(
     mut links: Query<(Entity, &mut Interest), With<ClientVisibility>>,
     own_ships: Query<(Entity, &ControlledBy, &Position, &Sight), With<Ship>>,
     observables: Query<(Entity, Noise), (With<Observable>, With<Replicate>)>,
+    probes: Query<(Entity, &Probe), With<Replicate>>,
+    decoys: Query<(Entity, &Decoy), With<Replicate>>,
     shots: Query<(Entity, &Projectile), With<Replicate>>,
     hits: Query<(Entity, &ProjectileHit), With<Replicate>>,
     mut commands: Commands,
@@ -197,6 +202,19 @@ fn update_interest(
                 perceived.entry(entity).or_insert(Perceived::Nearby);
             } else if noise.hearing_range().is_some_and(|range| distance <= range) {
                 perceived.entry(entity).or_insert(Perceived::Audible);
+            }
+        }
+        let own = probes
+            .iter()
+            .map(|(probe, Probe { owner, .. })| (probe, *owner))
+            .chain(
+                decoys
+                    .iter()
+                    .map(|(decoy, Decoy { owner, .. })| (decoy, *owner)),
+            );
+        for (entity, owner) in own {
+            if ships.iter().any(|&(ship, ..)| ship == owner) {
+                perceived.insert(entity, Perceived::InSight);
             }
         }
         // What perceived beams hold (beams on ships the client doesn't perceive don't matter).

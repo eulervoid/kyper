@@ -20,6 +20,7 @@ mod gun;
 mod hit;
 mod hud;
 mod input;
+mod item_menu;
 mod laser;
 mod lighting;
 mod lobby;
@@ -89,6 +90,7 @@ fn main() {
             shield::plugin,
             debug::plugin,
             hud::plugin,
+            item_menu::plugin,
             glimpse::plugin,
         ))
         .add_plugins((

@@ -1,6 +1,6 @@
 //! Contacts over the network (PLAN §7.3, §7.6). Each side derives `Sight::contacts` from the
 //! ships it has, but interest management (`interest`) leaves hidden ships off a client: a
-//! lost contact's ship is despawned there after `LINGER_TICKS`, and a radar ping can't mark a
+//! lost contact's ship is despawned there after `LINGER_TICKS`, and a probe can't ping a
 //! ship the client doesn't have. So the server sends each player its own ships' contacts as
 //! it knows them ([`ServerContacts`]): snapshots, never the ships.
 //!
@@ -29,6 +29,7 @@ pub struct ServerContact {
     pub position: Vec2,
     pub velocity: Vec2,
     pub tick: u64,
+    pub kind: ContactKind,
 }
 
 /// The link (on the server) of the client a ship's [`ServerContacts`] go to.
@@ -66,6 +67,7 @@ fn publish_contacts(mut ships: Query<(&Sight, &mut ServerContacts)>) {
                 position: contact.position,
                 velocity: contact.velocity,
                 tick: contact.tick,
+                kind: contact.kind,
             })
             .collect();
         server_contacts.set_if_neq(ServerContacts(contacts));
@@ -100,6 +102,7 @@ impl KnownContacts<'_, '_> {
                 position: contact.position,
                 velocity: contact.velocity,
                 tick: contact.tick,
+                kind: contact.kind,
             })
         });
         let here = |server_ship: &Entity| {

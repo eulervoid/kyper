@@ -19,7 +19,7 @@ use bevy::{
 use bevy::{ui::InteractionDisabled, ui_widgets::Activate};
 use kyper_net::protocol::ProfileRequest;
 use kyper_profile::{Profile, Stash, module_price};
-use kyper_sim::fitting::{Bow, Core, Engine, FittingError, Segment, Spine};
+use kyper_sim::fitting::{Bow, Core, Engine, FittingError, Jets, Segment, Spine};
 use kyper_sim::prelude::*;
 use kyper_sim::ship_stats::ModuleConfig;
 use lightyear::prelude::MessageSender;
@@ -185,6 +185,8 @@ struct SegmentSlot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SpineSlot {
     Bow,
+    /// The jets on the bow's flanks.
+    BowJets,
     /// A frame segment or cargo pod; stepping to none takes it out.
     Segment(SegmentSlot),
     /// The engine connectors on a frame's flanks, fitted alike.
@@ -193,6 +195,8 @@ enum SpineSlot {
     NewSegment(Section),
     Core,
     SternEngine,
+    /// The jets on the stern's flanks.
+    SternJets,
 }
 
 /// What a segment row steps through; `None` is no segment.
@@ -200,7 +204,12 @@ const SEGMENT_CHOICES: [Option<SegmentKind>; 3] =
     [None, Some(SegmentKind::Frame), Some(SegmentKind::CargoPod)];
 
 /// What an engine connector steps through.
-const ENGINE_CHOICES: [Option<Engine>; 3] = [None, Some(Engine::Small), Some(Engine::Large)];
+const ENGINE_CHOICES: [Option<Engine>; 4] = [
+    None,
+    Some(Engine::Small),
+    Some(Engine::Large),
+    Some(Engine::Vectored),
+];
 
 /// A [`Segment`] without what is fitted to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,13 +277,13 @@ fn spine_slots(spine: &Spine) -> Vec<SpineSlot> {
             })
             .flatten()
     };
-    let mut slots = vec![SpineSlot::Bow];
+    let mut slots = vec![SpineSlot::Bow, SpineSlot::BowJets];
     slots.extend(segment_slots(Section::Fore));
     slots.extend(room.then_some(SpineSlot::NewSegment(Section::Fore)));
     slots.push(SpineSlot::Core);
     slots.extend(room.then_some(SpineSlot::NewSegment(Section::Aft)));
     slots.extend(segment_slots(Section::Aft));
-    slots.push(SpineSlot::SternEngine);
+    slots.extend([SpineSlot::SternEngine, SpineSlot::SternJets]);
     slots
 }
 
@@ -294,6 +303,14 @@ fn stepped_spine(spine: &Spine, slot: SpineSlot, by: i32) -> (Spine, SpineSlot) 
     let focus = match slot {
         SpineSlot::Bow => {
             spine.bow = cycle(&Bow::ALL, spine.bow, by);
+            slot
+        }
+        SpineSlot::BowJets => {
+            spine.bow_jets = cycle(&Jets::ALL, spine.bow_jets, by);
+            slot
+        }
+        SpineSlot::SternJets => {
+            spine.stern.jets = cycle(&Jets::ALL, spine.stern.jets, by);
             slot
         }
         SpineSlot::Segment(segment_slot @ SegmentSlot { section, index }) => {
@@ -357,11 +374,13 @@ fn row_caption(row: ConfiguratorRow) -> &'static str {
     };
     match slot {
         SpineSlot::Bow => "BOW",
+        SpineSlot::BowJets => "  JETS",
         SpineSlot::Segment(_) => "SEGMENT",
         SpineSlot::FlankEngines(_) => "  FLANKS",
         SpineSlot::NewSegment(_) => "+ SEGMENT",
         SpineSlot::Core => "CORE",
         SpineSlot::SternEngine => "STERN ENGINE",
+        SpineSlot::SternJets => "STERN JETS",
     }
 }
 
@@ -391,8 +410,19 @@ fn slot_value(spine: &Spine, slot: SpineSlot) -> String {
         SpineSlot::Core => match spine.core {
             Core::Basic => "BASIC".into(),
             Core::Large => "LARGE".into(),
+            Core::Fusion => "FUSION".into(),
         },
         SpineSlot::SternEngine => engine_name(spine.stern.engine).into(),
+        SpineSlot::BowJets => jets_name(spine.bow_jets).into(),
+        SpineSlot::SternJets => jets_name(spine.stern.jets).into(),
+    }
+}
+
+fn jets_name(jets: Jets) -> &'static str {
+    match jets {
+        Jets::Basic => "BASIC",
+        Jets::Strong => "STRONG",
+        Jets::Vectored => "VECTORED",
     }
 }
 
@@ -401,6 +431,7 @@ fn engine_name(engine: Option<Engine>) -> &'static str {
         None => "NONE",
         Some(Engine::Small) => "SMALL",
         Some(Engine::Large) => "LARGE",
+        Some(Engine::Vectored) => "VECTORED",
     }
 }
 
@@ -958,7 +989,6 @@ fn rebuild_previews(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kyper_sim::fitting::Stern;
 
     fn light() -> Spine {
         StockFitting::Light.fitting().spine().clone()
@@ -980,6 +1010,7 @@ mod tests {
             spine_slots(&heavy),
             vec![
                 SpineSlot::Bow,
+                SpineSlot::BowJets,
                 SpineSlot::Segment(fore(0)),
                 SpineSlot::FlankEngines(fore(0)),
                 SpineSlot::Core,
@@ -988,16 +1019,19 @@ mod tests {
                 SpineSlot::Segment(aft(2)),
                 SpineSlot::FlankEngines(aft(2)),
                 SpineSlot::SternEngine,
+                SpineSlot::SternJets,
             ]
         );
         assert_eq!(
             spine_slots(&light()),
             vec![
                 SpineSlot::Bow,
+                SpineSlot::BowJets,
                 SpineSlot::NewSegment(Section::Fore),
                 SpineSlot::Core,
                 SpineSlot::NewSegment(Section::Aft),
                 SpineSlot::SternEngine,
+                SpineSlot::SternJets,
             ]
         );
     }
@@ -1075,8 +1109,9 @@ mod tests {
     /// Every step gives a spine, valid or not; the stats show for both.
     #[test]
     fn an_invalid_draft_still_has_stats() {
-        let (spine, _) = stepped_spine(&light(), SpineSlot::SternEngine, 1);
-        assert_eq!(spine.stern, Stern { engine: None });
+        // Large, vectored, none.
+        let (spine, _) = stepped_spine(&light(), SpineSlot::SternEngine, 2);
+        assert_eq!(spine.stern.engine, None);
         assert_eq!(Fitting::new(spine.clone()), Err(FittingError::NoEngine));
         let listing = stats_listing(
             &spine,
@@ -1085,6 +1120,24 @@ mod tests {
             &ImpactConfig::default(),
         );
         assert!(listing.contains("POWER"), "{listing}");
+    }
+
+    /// Each jet mount has a row of its own, next to its module, and steps to strong jets.
+    #[test]
+    fn the_jet_mounts_step_on_their_own() {
+        let slots = spine_slots(&light());
+        assert_eq!(slots[..2], [SpineSlot::Bow, SpineSlot::BowJets]);
+        assert_eq!(
+            slots[slots.len() - 2..],
+            [SpineSlot::SternEngine, SpineSlot::SternJets]
+        );
+        let (spine, _) = stepped_spine(&light(), SpineSlot::SternJets, 1);
+        assert_eq!(
+            (spine.bow_jets, spine.stern.jets),
+            (Jets::Basic, Jets::Strong)
+        );
+        assert_eq!(slot_value(&spine, SpineSlot::SternJets), "STRONG");
+        assert!(spine.modules().contains(&Module::Jets(Jets::Strong)));
     }
 
     /// The bow row steps between the kinds, and a ram bow is a module to own like the rest.

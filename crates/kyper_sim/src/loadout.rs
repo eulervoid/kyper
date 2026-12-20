@@ -84,7 +84,7 @@ impl Default for Loadout {
 
 impl Loadout {
     /// The free loadout's weapon: anyone takes one in for nothing.
-    pub const FREE_WEAPON: WeaponKind = WeaponKind::MiningLaser;
+    pub const FREE_WEAPON: WeaponKind = WeaponKind::Cannon;
 
     /// What of it comes out of the stash, and is lost with it: everything but the free
     /// loadout's parts.

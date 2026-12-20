@@ -18,11 +18,24 @@ use bevy::{
     mesh::{Indices, MeshTag, PrimitiveTopology},
     prelude::*,
 };
-use kyper_sim::{arena::ArenaConfig, canister::canister_transfer, fitting::Module, prelude::*};
+use kyper_net::contacts::KnownContacts;
+use kyper_sim::{
+    TICK_HZ, arena::ArenaConfig, canister::canister_transfer, fitting::Module, prelude::*,
+};
 
 pub const CRYSTAL_COLOR: Color = Color::srgb(0.4, 1.0, 0.8);
 pub const SHIELD_CHARGE_COLOR: Color = Color::srgb(0.45, 0.8, 1.0);
 pub const REPAIR_KIT_COLOR: Color = Color::srgb(1.0, 0.6, 0.25);
+/// Rocket orange: rockets, their exhaust and their pickups.
+pub const ROCKET_COLOR: Color = Color::srgb(1.0, 0.5, 0.25);
+/// Signal pink: probes, their pickups and their scan rings.
+pub const PROBE_COLOR: Color = Color::srgb(1.0, 0.45, 0.75);
+/// A dropped mine's, red like the mines' lights.
+pub const MINE_COLOR: Color = Color::srgb(1.0, 0.22, 0.3);
+/// A burning flare is white-hot.
+pub const FLARE_COLOR: Color = Color::srgb(1.0, 0.95, 0.7);
+pub const SMOKE_COLOR: Color = Color::srgb(0.75, 0.78, 0.82);
+pub const DECOY_COLOR: Color = Color::srgb(1.0, 0.8, 0.2);
 /// Laser red: the mining laser's beam and its glow.
 pub const MINING_LASER_COLOR: Color = Color::srgb(1.0, 0.3, 0.22);
 /// The bolts' yellow: the cannon and its pickup.
@@ -54,11 +67,11 @@ use crate::{
     gun::Barrel,
     lighting::{
         Finish, GlowMaterial, LightPool, MediaGrid, RockTexture, SceneBuffers, SceneMaterial,
-        SightFog, rock_scene_material, scene_material,
+        SightFog, additive_glow, rock_scene_material, scene_material,
     },
     models::{Model, ModelLamp, Models, SENTRY_HEAD_SEAT, SHIP_TURRET_SEAT},
     ship_model::{ShipModelAssets, ShipModelPart, insert_ship_model, module_mesh, thruster_layout},
-    thruster::Thrusters,
+    thruster::{Thruster, Thrusters},
 };
 
 use crate::asteroid_mesh;
@@ -91,6 +104,9 @@ pub fn plugin(app: &mut App) {
         .add_observer(add_pickup_visuals)
         .add_observer(add_mine_visuals)
         .add_observer(add_seeker_visuals)
+        .add_observer(add_probe_visuals)
+        .add_observer(add_flare_visuals)
+        .add_observer(add_decoy_visuals)
         .add_observer(add_sentry_visuals)
         .add_observer(add_grappler_visuals)
         .add_observer(add_scavenger_visuals)
@@ -142,10 +158,22 @@ pub fn plugin(app: &mut App) {
                 draw_evac_pointers::<1>,
                 draw_aim_tick::<0>,
                 draw_aim_tick::<1>,
+                draw_heading_tick::<0>,
+                draw_heading_tick::<1>,
                 draw_charge_lines::<0>,
                 draw_charge_lines::<1>,
             ),
-        );
+        )
+        .add_systems(
+            Update,
+            (
+                draw_probe_scans::<0>,
+                draw_probe_scans::<1>,
+                draw_own_decoys::<0>,
+                draw_own_decoys::<1>,
+            ),
+        )
+        .add_systems(Update, flicker_flares);
 }
 
 /// Shared materials of the solid meshes.
@@ -156,6 +184,10 @@ struct SolidMaterials {
     mine_light: Handle<SceneMaterial>,
     seeker: Handle<SceneMaterial>,
     seeker_flame: Handle<SceneMaterial>,
+    probe: Handle<SceneMaterial>,
+    probe_light: Handle<SceneMaterial>,
+    flare: Handle<SceneMaterial>,
+    decoy_light: Handle<SceneMaterial>,
     grappler: Handle<SceneMaterial>,
     grappler_lens: Handle<SceneMaterial>,
     scavenger: Handle<SceneMaterial>,
@@ -259,6 +291,44 @@ impl FromWorld for SolidMaterials {
                 StandardMaterial {
                     base_color: Color::WHITE,
                     emissive: LinearRgba::rgb(10.0, 3.0, 0.4),
+                    unlit: true,
+                    ..default()
+                },
+                SightFog::Fogged,
+            ),
+            probe: lit(
+                world,
+                Finish::HULL,
+                Color::srgb(0.32, 0.3, 0.33),
+                LinearRgba::BLACK,
+                SightFog::Fogged,
+            ),
+            probe_light: scene(
+                world,
+                StandardMaterial {
+                    base_color: Color::WHITE,
+                    emissive: LinearRgba::from(PROBE_COLOR) * 8.0,
+                    unlit: true,
+                    ..default()
+                },
+                SightFog::Fogged,
+            ),
+            // Unfogged: a flare is a light everyone sees from afar.
+            flare: scene(
+                world,
+                StandardMaterial {
+                    base_color: Color::WHITE,
+                    emissive: LinearRgba::from(FLARE_COLOR) * 30.0,
+                    unlit: true,
+                    ..default()
+                },
+                SightFog::Unfogged,
+            ),
+            decoy_light: scene(
+                world,
+                StandardMaterial {
+                    base_color: Color::WHITE,
+                    emissive: LinearRgba::from(DECOY_COLOR) * 8.0,
                     unlit: true,
                     ..default()
                 },
@@ -734,6 +804,8 @@ struct ProjectileAssets {
     charged: Handle<SceneMaterial>,
     shell_mesh: Handle<Mesh>,
     shell: Handle<SceneMaterial>,
+    rocket_mesh: Handle<Mesh>,
+    rocket: Handle<SceneMaterial>,
 }
 
 fn create_projectile_assets(
@@ -768,6 +840,14 @@ fn create_projectile_assets(
             unlit: true,
             ..default()
         }),
+        // A long, thin body with a white-hot tail.
+        rocket_mesh: meshes.add(Capsule3d::new(0.13, 0.7)),
+        rocket: glowing(StandardMaterial {
+            base_color: ROCKET_COLOR,
+            emissive: LinearRgba::rgb(9.0, 3.6, 1.0),
+            unlit: true,
+            ..default()
+        }),
     });
 }
 
@@ -776,6 +856,12 @@ const PROJECTILE_LIGHT: LightPool = LightPool {
     radius: 3.0,
     brightness: 1.2,
     color: LinearRgba::rgb(1.7, 1.15, 0.35),
+};
+/// A rocket's motor lights up a wide patch, orange, so it is seen coming.
+const ROCKET_LIGHT: LightPool = LightPool {
+    radius: 6.0,
+    brightness: 1.8,
+    color: LinearRgba::rgb(1.9, 0.9, 0.3),
 };
 /// A shell lights up a wider patch, in its yellow-green, so it is seen coming.
 const SHELL_LIGHT: LightPool = LightPool {
@@ -809,6 +895,12 @@ fn add_projectile_visuals(
             )
         }
         ProjectileKind::Shell => (&assets.shell_mesh, assets.shell.clone(), SHELL_LIGHT, 1.0),
+        ProjectileKind::Rocket => (
+            &assets.rocket_mesh,
+            assets.rocket.clone(),
+            ROCKET_LIGHT,
+            1.0,
+        ),
     };
     commands.entity(add.entity).insert((
         Mesh3d(mesh.clone()),
@@ -832,6 +924,13 @@ struct PickupLook {
 struct PickupAssets {
     shield_charge: PickupLook,
     repair_kit: PickupLook,
+    basic_probe: PickupLook,
+    drone_probe: PickupLook,
+    rocket: PickupLook,
+    mine: PickupLook,
+    flare: PickupLook,
+    smoke: PickupLook,
+    decoy: PickupLook,
     mining_laser: PickupLook,
     cannon: PickupLook,
     charge_cannon: PickupLook,
@@ -875,6 +974,68 @@ fn create_pickup_assets(
         repair_kit: PickupLook {
             mesh: meshes.add(Cuboid::from_length(radius * 1.5)),
             material: glowing(REPAIR_KIT_COLOR, LinearRgba::rgb(4.0, 1.6, 0.4)),
+        },
+        basic_probe: PickupLook {
+            mesh: meshes.add(
+                Sphere::new(radius * 0.6)
+                    .mesh()
+                    .ico(1)
+                    .expect("a small ico sphere"),
+            ),
+            material: glowing(PROBE_COLOR, LinearRgba::rgb(4.0, 1.4, 2.6)),
+        },
+        drone_probe: PickupLook {
+            mesh: meshes.add(
+                Cylinder::new(radius * 0.9, radius * 0.5)
+                    .mesh()
+                    .resolution(6)
+                    .build()
+                    .rotated_by(Quat::from_rotation_x(FRAC_PI_2)),
+            ),
+            material: glowing(PROBE_COLOR, LinearRgba::rgb(4.0, 1.4, 2.6)),
+        },
+        rocket: PickupLook {
+            mesh: meshes.add(Capsule3d::new(radius * 0.35, radius * 2.0)),
+            material: glowing(ROCKET_COLOR, LinearRgba::rgb(4.0, 1.6, 0.5)),
+        },
+        mine: PickupLook {
+            mesh: meshes.add(
+                Sphere::new(radius * 0.7)
+                    .mesh()
+                    .ico(0)
+                    .expect("a small ico sphere"),
+            ),
+            material: glowing(MINE_COLOR, LinearRgba::rgb(4.0, 0.6, 0.8)),
+        },
+        flare: PickupLook {
+            // Axis along Y: a short stick.
+            mesh: meshes.add(
+                Cylinder::new(radius * 0.3, radius * 1.8)
+                    .mesh()
+                    .resolution(6)
+                    .build(),
+            ),
+            material: glowing(FLARE_COLOR, LinearRgba::rgb(4.0, 3.6, 2.4)),
+        },
+        smoke: PickupLook {
+            // Axis along Y: a squat can.
+            mesh: meshes.add(
+                Cylinder::new(radius * 0.6, radius * 1.2)
+                    .mesh()
+                    .resolution(8)
+                    .build(),
+            ),
+            material: glowing(SMOKE_COLOR, LinearRgba::rgb(1.6, 1.7, 1.9)),
+        },
+        decoy: PickupLook {
+            mesh: meshes.add(
+                Cylinder::new(radius * 0.8, radius * 0.4)
+                    .mesh()
+                    .resolution(4)
+                    .build()
+                    .rotated_by(Quat::from_rotation_x(FRAC_PI_2)),
+            ),
+            material: glowing(DECOY_COLOR, LinearRgba::rgb(4.0, 3.0, 0.6)),
         },
         mining_laser: PickupLook {
             // Axis along Y: a thin rod, the emitter.
@@ -933,6 +1094,13 @@ fn add_pickup_visuals(
         Pickup::Crystals { .. } => return,
         Pickup::Item(ItemKind::ShieldCharge) => &assets.shield_charge,
         Pickup::Item(ItemKind::RepairKit) => &assets.repair_kit,
+        Pickup::Item(ItemKind::BasicProbe) => &assets.basic_probe,
+        Pickup::Item(ItemKind::DroneProbe) => &assets.drone_probe,
+        Pickup::Item(ItemKind::Rocket) => &assets.rocket,
+        Pickup::Item(ItemKind::Mine) => &assets.mine,
+        Pickup::Item(ItemKind::Flare) => &assets.flare,
+        Pickup::Item(ItemKind::Smoke) => &assets.smoke,
+        Pickup::Item(ItemKind::Decoy) => &assets.decoy,
         Pickup::Weapon(WeaponKind::Cannon) => &assets.cannon,
         Pickup::Weapon(WeaponKind::ChargeCannon) => &assets.charge_cannon,
         Pickup::Weapon(WeaponKind::GrenadeLauncher) => &assets.grenade_launcher,
@@ -1003,7 +1171,7 @@ fn blink_armed_mines(
 ) {
     for (mine, children) in &mines {
         let on = match *mine {
-            Mine::Idle => false,
+            Mine::Settling { .. } | Mine::Idle => false,
             Mine::Armed { detonate_tick } => {
                 let period = if detonate_tick.saturating_sub(tick.0) < 16 {
                     4
@@ -1141,6 +1309,252 @@ fn fill_nests(
                 transform.scale = Vec3::splat(scale);
             }
         }
+    }
+}
+
+/// A probe: a small dark ball (a basic probe) or a hexagonal disc with four thrusters (a
+/// drone), with a pink signal lamp on top.
+fn add_probe_visuals(
+    add: On<Add<Probe>>,
+    config: Res<ProbeConfig>,
+    probes: Query<&Probe>,
+    materials: Res<SolidMaterials>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let Ok(probe) = probes.get(add.entity) else {
+        return;
+    };
+    let radius = config.radius;
+    let lamp = (
+        Mesh3d(meshes.add(Sphere::new(radius * 0.45).mesh().ico(1).unwrap())),
+        MeshMaterial3d(materials.probe_light.clone()),
+        Transform::from_xyz(0.0, 0.0, radius * 0.8),
+    );
+    let mut entity = commands.entity(add.entity);
+    match probe.kind {
+        ProbeKind::Basic => {
+            let body = meshes.add(Sphere::new(radius).mesh().ico(1).unwrap());
+            entity.insert((Mesh3d(body), MeshMaterial3d(materials.probe.clone())));
+        }
+        ProbeKind::Drone { .. } => {
+            let disc = radius * 1.3;
+            let body = meshes.add(
+                Cylinder::new(disc, radius * 0.8)
+                    .mesh()
+                    .resolution(6)
+                    .build()
+                    .rotated_by(Quat::from_rotation_x(FRAC_PI_2)),
+            );
+            let layout = [Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::NEG_Y]
+                .map(|exhaust| Thruster {
+                    position: exhaust * disc,
+                    exhaust,
+                    size: 0.3,
+                    gimbal: 0.0,
+                })
+                .to_vec();
+            entity.insert((
+                Mesh3d(body),
+                MeshMaterial3d(materials.probe.clone()),
+                Thrusters {
+                    layout,
+                    color: PROBE_COLOR,
+                },
+            ));
+        }
+    }
+    entity.with_child(lamp);
+}
+
+/// A flare's glow: discs (radius in m, brightness) added on top of each other, a soft
+/// halo round its white-hot core, so it reads from afar in open space, where its light
+/// has nothing to fall on. It flickers.
+const FLARE_GLOW: [(f32, f32); 3] = [(0.6, 1.2), (1.5, 0.45), (3.2, 0.15)];
+
+/// The glow of a burning flare, which flickers.
+#[derive(Component)]
+struct FlareGlow;
+
+/// A flare: a small white-hot ball in a glowing halo. Its light is the sim's
+/// (`LightSource`, `crate::lighting`).
+fn add_flare_visuals(
+    add: On<Add<Flare>>,
+    config: Res<FlareConfig>,
+    materials: Res<SolidMaterials>,
+    scene_buffers: Res<SceneBuffers>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut scene_materials: ResMut<Assets<SceneMaterial>>,
+) {
+    let body = meshes.add(Sphere::new(config.radius).mesh().ico(1).unwrap());
+    let glow = commands
+        .spawn((
+            FlareGlow,
+            Transform::default(),
+            Visibility::default(),
+            ChildOf(add.entity),
+        ))
+        .id();
+    for (index, (radius, brightness)) in FLARE_GLOW.into_iter().enumerate() {
+        let color = LinearRgba::from(FLARE_COLOR) * brightness;
+        commands.spawn((
+            Mesh3d(meshes.add(Circle::new(radius))),
+            MeshMaterial3d(scene_materials.add(scene_material(
+                &scene_buffers,
+                additive_glow(color),
+                SightFog::Unfogged,
+            ))),
+            // Stacked a little apart, above the plane, so they don't fight.
+            Transform::from_xyz(0.0, 0.0, 0.3 + index as f32 * 0.01),
+            ChildOf(glow),
+        ));
+    }
+    commands
+        .entity(add.entity)
+        .insert((Mesh3d(body), MeshMaterial3d(materials.flare.clone())));
+}
+
+/// Flares flicker: their glow breathes in size, a little unevenly.
+fn flicker_flares(time: Res<Time>, mut glows: Query<(&ChildOf, &mut Transform), With<FlareGlow>>) {
+    let secs = time.elapsed_secs();
+    for (parent, mut transform) in &mut glows {
+        // Each flare out of step with the others.
+        let phase = (parent.0.index_u32() % 17) as f32;
+        let flicker = 1.0 + 0.08 * (secs * 23.0 + phase).sin() + 0.05 * (secs * 37.0 + phase).sin();
+        transform.scale = Vec3::new(flicker, flicker, 1.0);
+    }
+}
+
+/// A decoy: a small dark diamond with an amber lamp on top and one thruster at its tail,
+/// to look busy.
+fn add_decoy_visuals(
+    add: On<Add<Decoy>>,
+    config: Res<DecoyConfig>,
+    materials: Res<SolidMaterials>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let radius = config.radius;
+    let body = meshes.add(
+        Cylinder::new(radius * 1.2, radius * 0.7)
+            .mesh()
+            .resolution(4)
+            .build()
+            .rotated_by(Quat::from_rotation_x(FRAC_PI_2)),
+    );
+    let lamp = (
+        Mesh3d(meshes.add(Sphere::new(radius * 0.6).mesh().ico(1).unwrap())),
+        MeshMaterial3d(materials.decoy_light.clone()),
+        Transform::from_xyz(0.0, 0.0, radius * 0.7),
+    );
+    commands
+        .entity(add.entity)
+        .insert((Mesh3d(body), MeshMaterial3d(materials.probe.clone())))
+        .with_child(lamp);
+}
+
+/// A marker ring round each of a player's own probes (radius, m), so a small, dark probe
+/// can be found against the stars, and how faint the ring of its scan range is.
+const PROBE_MARKER_RADIUS: f32 = 0.7;
+const PROBE_MARKER_ALPHA: f32 = 0.7;
+const PROBE_RANGE_ALPHA: f32 = 0.1;
+/// An arrow from a probe towards each ship it pinged: this long (m), shown this long (s)
+/// after the ping, fading. Scans come every 0.5 s, so a ship that stays found keeps its
+/// arrow.
+const PING_ARROW_LENGTH: f32 = 2.2;
+const PING_ARROW_SECS: f32 = 0.9;
+/// Alarm red, like the arrows to rival transports.
+const PING_ARROW_COLOR: Color = Color::srgb(1.0, 0.28, 0.22);
+
+/// Around each of the view's own probes: a marker ring, a faint ring where its scan
+/// reaches, and an arrow towards each ship it pinged ([`ContactKind::Pinged`] contacts in
+/// its range).
+fn draw_probe_scans<const VIEW: usize>(
+    mut gizmos: Gizmos<PointerGizmos<VIEW>>,
+    tick: Res<SimTick>,
+    config: Res<ProbeConfig>,
+    views: Query<&PlayerView>,
+    probes: Query<(&Probe, &Transform)>,
+    known_contacts: KnownContacts,
+) {
+    let Some(view) = views.iter().find(|view| view.index == VIEW) else {
+        return;
+    };
+    let pings: Vec<(Vec2, f32)> = known_contacts
+        .of(view.ship)
+        .into_iter()
+        .filter(|contact| contact.kind == ContactKind::Pinged)
+        .map(|contact| {
+            let age_secs = tick.0.saturating_sub(contact.tick) as f32 / TICK_HZ as f32;
+            (contact.position, age_secs)
+        })
+        .filter(|(_, age_secs)| *age_secs < PING_ARROW_SECS)
+        .collect();
+    for (probe, transform) in &probes {
+        if probe.owner != view.ship {
+            continue;
+        }
+        let here = transform.translation.truncate();
+        let centre = Isometry3d::from_translation(here.extend(BEAM_Z));
+        gizmos
+            .circle(
+                centre,
+                PROBE_MARKER_RADIUS,
+                PROBE_COLOR.with_alpha(PROBE_MARKER_ALPHA),
+            )
+            .resolution(16);
+        gizmos
+            .circle(
+                centre,
+                config.scan_range,
+                PROBE_COLOR.with_alpha(PROBE_RANGE_ALPHA),
+            )
+            .resolution(96);
+        for &(position, age_secs) in &pings {
+            let offset = position - here;
+            if offset.length() > config.scan_range {
+                continue;
+            }
+            let Some(direction) = offset.try_normalize() else {
+                continue;
+            };
+            let start = here + direction * (PROBE_MARKER_RADIUS + 0.2);
+            let end = start + direction * PING_ARROW_LENGTH;
+            let alpha = 1.0 - age_secs / PING_ARROW_SECS;
+            gizmos
+                .arrow(
+                    start.extend(BEAM_Z),
+                    end.extend(BEAM_Z),
+                    PING_ARROW_COLOR.with_alpha(alpha),
+                )
+                .with_tip_length(0.6);
+        }
+    }
+}
+
+/// A marker ring round each of the view's own decoys, as round its probes, in the decoy's
+/// amber, so the player can find it.
+fn draw_own_decoys<const VIEW: usize>(
+    mut gizmos: Gizmos<PointerGizmos<VIEW>>,
+    views: Query<&PlayerView>,
+    decoys: Query<(&Decoy, &Transform)>,
+) {
+    let Some(view) = views.iter().find(|view| view.index == VIEW) else {
+        return;
+    };
+    for (decoy, transform) in &decoys {
+        if decoy.owner != view.ship {
+            continue;
+        }
+        let centre = Isometry3d::from_translation(transform.translation.truncate().extend(BEAM_Z));
+        gizmos
+            .circle(
+                centre,
+                PROBE_MARKER_RADIUS,
+                DECOY_COLOR.with_alpha(PROBE_MARKER_ALPHA),
+            )
+            .resolution(16);
     }
 }
 
@@ -1575,6 +1989,60 @@ fn draw_aim_tick<const VIEW: usize>(
         start.extend(BEAM_Z),
         end.extend(BEAM_Z),
         color.with_alpha(AIM_TICK_ALPHA),
+    );
+}
+
+/// The heading tick: with point-and-burn steering, a short hairline across where the hull
+/// is turning to, at the aim tick's distance, while it still has this far (rad) to go. It
+/// lies across the direction, so it doesn't read as an aim tick.
+const HEADING_TICK_MIN_ANGLE: f32 = 0.1;
+const HEADING_TICK_LENGTH: f32 = 1.0;
+const HEADING_TICK_ALPHA: f32 = 0.6;
+
+/// Where the view's own ship is turning to with [`Steering::Point`]: a slow hull shows
+/// it took the stick before it gets there.
+fn draw_heading_tick<const VIEW: usize>(
+    mut gizmos: Gizmos<PointerGizmos<VIEW>>,
+    views: Query<&PlayerView>,
+    ships: Query<(&ShipInput, &Transform, Has<LocalShip>), (With<Ship>, Without<ShipInactive>)>,
+    materials: Res<SolidMaterials>,
+) {
+    let Some(view) = views.iter().find(|view| view.index == VIEW) else {
+        return;
+    };
+    let Ok((input, transform, is_local)) = ships.get(view.ship) else {
+        return;
+    };
+    let target = match input.steering {
+        Steering::Point {
+            thrust,
+            heading: PointHeading::FollowThrust,
+        } => thrust.try_normalize(),
+        Steering::Point {
+            heading: PointHeading::Hold,
+            ..
+        }
+        | Steering::Absolute { .. }
+        | Steering::Relative { .. } => None,
+    };
+    let Some(target) = target else {
+        return;
+    };
+    let hull = (transform.rotation * Vec3::Y).truncate();
+    if hull.angle_to(target).abs() < HEADING_TICK_MIN_ANGLE {
+        return;
+    }
+    let color = if is_local {
+        materials.local_ship.color
+    } else {
+        materials.other_ship.color
+    };
+    let center = transform.translation.truncate() + target * AIM_TICK_DISTANCE;
+    let across = target.perp() * HEADING_TICK_LENGTH / 2.0;
+    gizmos.line(
+        (center - across).extend(BEAM_Z),
+        (center + across).extend(BEAM_Z),
+        color.with_alpha(HEADING_TICK_ALPHA),
     );
 }
 

@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use bevy::{prelude::*, time::TimeUpdateStrategy};
-use kyper_sim::fitting::{Bow, Core, Engine, Segment, Spine, Stern};
+use kyper_sim::fitting::{Bow, Core, Engine, Jets, Segment, Spine, Stern};
 use kyper_sim::prelude::*;
 
 /// App whose match starts with the next update: no AI, a fixed seed.
@@ -465,11 +465,9 @@ fn heading(app: &App, ship: Entity) -> Vec2 {
 }
 
 /// Fits `ship` with the cannon, for tests of what its bolts do.
-fn fit_cannon(app: &mut App, ship: Entity) {
-    app.world_mut()
-        .get_mut::<Weapons>(ship)
-        .unwrap()
-        .fit(WeaponKind::Cannon);
+/// Fits `ship` with `kind`.
+fn fit_weapon(app: &mut App, ship: Entity, kind: WeaponKind) {
+    app.world_mut().get_mut::<Weapons>(ship).unwrap().fit(kind);
 }
 
 /// How many crystal units `ship`'s empty hold takes.
@@ -542,6 +540,66 @@ fn relative_steering_turns_and_thrusts_along_the_hull() {
     );
 }
 
+/// Point-and-burn: thrust behind the ship turns the hull round while the retros push
+/// weakly; once it faces the thrust, the main engine burns. Holding the heading keeps the
+/// hull still and only translates.
+#[test]
+fn point_steering_turns_then_burns_along_the_hull() {
+    use avian2d::prelude::LinearVelocity;
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    let steer = |app: &mut App, thrust: Vec2, heading: PointHeading| {
+        app.world_mut().entity_mut(ship).insert(ShipInput {
+            steering: Steering::Point { thrust, heading },
+            ..default()
+        });
+    };
+    let velocity = |app: &App| app.world().get::<LinearVelocity>(ship).unwrap().0;
+
+    // Held heading: the hull stays put and the retros push it backwards, gently.
+    steer(&mut app, Vec2::NEG_Y, PointHeading::Hold);
+    for _ in 0..16 {
+        app.update();
+    }
+    let facing = heading(&app, ship);
+    assert!(facing.angle_to(Vec2::Y).abs() < 0.01, "held: {facing}");
+    let reversing = velocity(&app);
+    assert!(reversing.y < 0.0, "the retros push back: {reversing}");
+
+    // Let go of the heading: the hull turns round, then the main engine takes over.
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(LinearVelocity(Vec2::ZERO));
+    steer(&mut app, Vec2::NEG_Y, PointHeading::FollowThrust);
+    for _ in 0..16 {
+        app.update();
+    }
+    assert!(
+        velocity(&app).y > reversing.y * 1.5,
+        "turning round, it is no faster than on the retros: {} vs {reversing}",
+        velocity(&app)
+    );
+    for _ in 0..64 {
+        app.update();
+    }
+    let facing = heading(&app, ship);
+    assert!(
+        facing.angle_to(Vec2::NEG_Y).abs() < 0.1,
+        "the hull faces the thrust: {facing}"
+    );
+    let speed_before = velocity(&app).y;
+    for _ in 0..16 {
+        app.update();
+    }
+    let gained = speed_before - velocity(&app).y;
+    assert!(
+        gained > -reversing.y * 1.3,
+        "facing the thrust, the main engine burns harder than the retros: {gained} vs {}",
+        -reversing.y
+    );
+}
+
 /// Spawns a ship of each fitting side by side, gives them all `input` for `ticks` ticks.
 fn fly_fittings(
     app: &mut App,
@@ -573,10 +631,14 @@ fn fly_fittings(
 fn fitting(fore: Vec<Segment>, aft: Vec<Segment>, stern: Option<Engine>) -> Fitting {
     Fitting::new(Spine {
         bow: Bow::Basic,
+        bow_jets: Jets::Basic,
         fore,
         core: Core::Basic,
         aft,
-        stern: Stern { engine: stern },
+        stern: Stern {
+            engine: stern,
+            jets: Jets::Basic,
+        },
     })
     .unwrap()
 }
@@ -632,8 +694,8 @@ fn stock_fittings_differ_in_size_and_turning() {
     );
 }
 
-/// The same ship with more frame segments has more inertia, so it turns slower, in both
-/// steering schemes.
+/// The same ship with more frame segments has more inertia, so it turns slower, in every
+/// steering scheme.
 #[test]
 fn a_longer_ship_turns_slower() {
     let short = fitting(vec![], vec![], Some(Engine::Large));
@@ -650,6 +712,10 @@ fn a_longer_ship_turns_slower() {
         // Twin-stick: thrust to the left, the hull turns towards it.
         Steering::Absolute {
             thrust: Vec2::NEG_X,
+        },
+        Steering::Point {
+            thrust: Vec2::NEG_X,
+            heading: PointHeading::FollowThrust,
         },
     ] {
         let mut app = empty_app();
@@ -755,7 +821,7 @@ fn hull_follows_thrust_while_gun_follows_turret() {
     use avian2d::prelude::LinearVelocity;
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
-    fit_cannon(&mut app, ship);
+    fit_weapon(&mut app, ship, WeaponKind::Cannon);
     app.update();
 
     // Thrust left, aim down: the turret snaps to the aim at once.
@@ -1225,6 +1291,7 @@ fn the_mining_laser_burns_less_the_farther_away() {
     let burnt_at = |distance: f32| {
         let mut app = empty_app();
         let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+        fit_weapon(&mut app, ship, WeaponKind::MiningLaser);
         let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, distance), 6.0);
         app.update();
         let health = |app: &App| app.world().get::<Health>(rock).unwrap().current;
@@ -1253,7 +1320,7 @@ fn the_mining_laser_burns_less_the_farther_away() {
     );
 }
 
-/// The mining laser, every ship's to start with, burns what its beam reaches every tick:
+/// The mining laser burns what its beam reaches every tick:
 /// rock fast, a shield slowly, a bare hull at full strength; nothing beyond its range.
 #[test]
 fn the_mining_laser_burns_rock_fast_and_shields_slowly() {
@@ -1267,6 +1334,7 @@ fn the_mining_laser_burns_rock_fast_and_shields_slowly() {
 
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    fit_weapon(&mut app, ship, WeaponKind::MiningLaser);
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 12.0), 6.0);
     app.update();
     let health = |app: &App| app.world().get::<Health>(rock).unwrap().current;
@@ -1292,6 +1360,7 @@ fn the_mining_laser_burns_rock_fast_and_shields_slowly() {
 
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    fit_weapon(&mut app, ship, WeaponKind::MiningLaser);
     let target = spawn_test_ship(&mut app, Vec2::new(0.0, 8.0));
     app.update();
     let shield = |app: &App| app.world().get::<Shield>(target).unwrap().charge;
@@ -1321,6 +1390,7 @@ fn the_mining_laser_burns_rock_fast_and_shields_slowly() {
 
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    fit_weapon(&mut app, ship, WeaponKind::MiningLaser);
     let far = laser.muzzle_offset + laser.range + 4.0;
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, far + 2.0), 2.0);
     app.update();
@@ -1339,7 +1409,7 @@ fn the_mining_laser_burns_rock_fast_and_shields_slowly() {
 fn shots_leave_a_hit_saying_what_took_it() {
     let mut app = empty_app();
     let shooter = spawn_test_ship(&mut app, Vec2::ZERO);
-    fit_cannon(&mut app, shooter);
+    fit_weapon(&mut app, shooter, WeaponKind::Cannon);
     let target = spawn_test_ship(&mut app, Vec2::new(0.0, 10.0));
     app.update();
     // One shot short of breaking it.
@@ -1362,7 +1432,7 @@ fn shots_leave_a_hit_saying_what_took_it() {
 
     let mut app = empty_app();
     let shooter = spawn_test_ship(&mut app, Vec2::ZERO);
-    fit_cannon(&mut app, shooter);
+    fit_weapon(&mut app, shooter, WeaponKind::Cannon);
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 15.0), 2.0);
     app.update();
     app.world_mut().entity_mut(shooter).insert(ShipInput {
@@ -1582,7 +1652,7 @@ fn gun_hits_wear_a_rock_down_and_it_stays_convex() {
     use avian2d::prelude::ComputedMass;
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
-    fit_cannon(&mut app, ship);
+    fit_weapon(&mut app, ship, WeaponKind::Cannon);
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 10.0);
     app.update();
     let before = app.world().get::<AsteroidShape>(rock).unwrap().clone();
@@ -2579,7 +2649,7 @@ fn a_transport_shield_takes_the_shots_before_its_hull() {
     let mut app = small_arena_app();
     let caller = spawn_test_ship(&mut app, Vec2::new(-20.0, 0.0));
     let shooter = spawn_test_ship(&mut app, Vec2::new(0.0, -15.0));
-    fit_cannon(&mut app, shooter);
+    fit_weapon(&mut app, shooter, WeaponKind::Cannon);
     let transport = spawn_test_transport(&mut app, caller, Vec2::ZERO);
     app.update();
     app.world_mut().entity_mut(shooter).insert(ShipInput {
@@ -3370,11 +3440,11 @@ fn a_lost_contact_expires() {
     assert!(contacts(&app, a).is_empty(), "forgotten");
 }
 
-// --- Radar -----------------------------------------------------------------------------
+// --- Probes ----------------------------------------------------------------------------
 
 /// A at (20, 0) and B at (4, 0) on either side of the rock at (10, 0), B in its shadow:
 /// neither sees the other, and neither remembers the other.
-fn radar_scene() -> (App, Entity, Entity) {
+fn probe_scene() -> (App, Entity, Entity) {
     let (mut app, a, b) = visibility_scene();
     teleport(&mut app, a, Vec2::new(20.0, 0.0));
     assert!(!sees(&app, a, b) && !sees(&app, b, a));
@@ -3388,69 +3458,287 @@ fn radar_scene() -> (App, Entity, Entity) {
     (app, a, b)
 }
 
-fn ping(app: &mut App, ship: Entity, aim: Vec2) {
+/// Turns `ship`'s turret to `aim`, then presses `kind`'s use button for a tick.
+fn launch_item(app: &mut App, ship: Entity, kind: ItemKind, aim: Vec2) {
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(ShipInput { aim, ..default() });
+    app.update();
     app.world_mut().entity_mut(ship).insert(ShipInput {
         aim,
-        ping: true,
+        use_item: Some(kind),
         ..default()
     });
     app.update();
     app.world_mut()
         .entity_mut(ship)
         .insert(ShipInput { aim, ..default() });
-    app.update();
 }
 
-#[test]
-fn a_ping_marks_a_ship_behind_a_rock_and_tells_it_where_from() {
-    let (mut app, a, b) = radar_scene();
-    let tick = app.world().resource::<SimTick>().0;
-    ping(&mut app, a, Vec2::NEG_X);
-
-    assert!(!sees(&app, a, b), "a mark, not sight");
-    let found = contacts(&app, a);
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].ship, b);
-    assert!(
-        found[0].position.distance(Vec2::new(4.0, 0.0)) < 0.1,
-        "{found:?}"
-    );
-    let pinged_by = contacts(&app, b);
-    assert_eq!(pinged_by.len(), 1);
-    assert_eq!(pinged_by[0].ship, a);
-    assert!(
-        pinged_by[0].position.distance(Vec2::new(20.0, 0.0)) < 0.1,
-        "{pinged_by:?}"
-    );
-    assert!(
-        app.world().get::<Exposure>(a).unwrap().until_tick > tick + 2,
-        "pinging exposes the ship"
-    );
+fn probes(app: &mut App) -> Vec<(Entity, Probe, Vec2)> {
+    use avian2d::prelude::Position;
+    app.world_mut()
+        .query::<(Entity, &Probe, &Position)>()
+        .iter(app.world())
+        .map(|(entity, probe, position)| (entity, *probe, position.0))
+        .collect()
 }
 
+/// Smoke dropped by a lit ship in plain view hides it within a moment, and once it has
+/// thinned out and is gone, the ship is in view again.
 #[test]
-fn a_ping_off_the_beam_finds_nothing_and_tells_no_one() {
-    let (mut app, a, b) = radar_scene();
-    // 0.2 rad off the line to B, wider than the beam.
-    ping(&mut app, a, Vec2::from_angle(std::f32::consts::PI + 0.2));
-    assert!(contacts(&app, a).is_empty());
-    assert!(contacts(&app, b).is_empty());
-}
-
-#[test]
-fn the_radar_recharges_between_pings() {
-    let (mut app, a, b) = radar_scene();
-    let cooldown = app.world().resource::<RadarConfig>().cooldown_ticks;
-    // Aimed away: uses up the ping.
-    ping(&mut app, a, Vec2::X);
-    ping(&mut app, a, Vec2::NEG_X);
-    assert!(contacts(&app, a).is_empty(), "still recharging");
-    for _ in 0..cooldown {
+fn smoke_hides_a_ship_until_it_thins_out() {
+    let (mut app, a, b) = visibility_scene();
+    {
+        let mut config = app.world_mut().resource_mut::<SmokeConfig>();
+        config.lifetime_ticks = 128;
+        config.thin_ticks = 32;
+    }
+    teleport(&mut app, b, Vec2::new(4.0, -12.0));
+    assert!(sees(&app, a, b), "lit, 32 m away");
+    give_items(&mut app, b, ItemKind::Smoke, 1);
+    launch_item(&mut app, b, ItemKind::Smoke, Vec2::Y);
+    assert_eq!(item_count(&app, b, ItemKind::Smoke), 0);
+    let smoke = |app: &mut App| {
+        app.world_mut()
+            .query::<&FogCloud>()
+            .iter(app.world())
+            .filter(|cloud| cloud.kind() == FogKind::Smoke)
+            .count()
+    };
+    assert_eq!(smoke(&mut app), 1);
+    for _ in 0..48 {
         app.update();
     }
-    ping(&mut app, a, Vec2::NEG_X);
-    assert_eq!(contacts(&app, a).len(), 1, "ready again");
-    assert_eq!(contacts(&app, a)[0].ship, b);
+    assert!(!sees(&app, a, b), "in the smoke");
+    for _ in 0..96 {
+        app.update();
+    }
+    assert_eq!(smoke(&mut app), 0, "gone");
+    assert!(sees(&app, a, b), "in view again");
+}
+
+/// A flare shot towards a ship hiding in a rock's shadow lights it up, until it burns out.
+#[test]
+fn a_flare_lights_up_a_ship_in_a_shadow_until_it_burns_out() {
+    let (mut app, a, b) = visibility_scene();
+    {
+        let mut config = app.world_mut().resource_mut::<FlareConfig>();
+        // It stops about 12 m out, 7 m short of B.
+        config.launch_speed = 12.0 * config.damping;
+        config.burn_ticks = 192;
+    }
+    assert!(!sees(&app, a, b), "20 m away in the shadow");
+    give_items(&mut app, a, ItemKind::Flare, 1);
+    launch_item(&mut app, a, ItemKind::Flare, Vec2::NEG_Y);
+    let flares = |app: &mut App| {
+        app.world_mut()
+            .query::<(&Flare, &avian2d::prelude::Position)>()
+            .iter(app.world())
+            .map(|(_, position)| position.0)
+            .collect::<Vec<_>>()
+    };
+    for _ in 0..128 {
+        app.update();
+    }
+    let [flare] = flares(&mut app)[..] else {
+        panic!("one flare: {:?}", flares(&mut app));
+    };
+    assert!(
+        flare.distance(Vec2::new(4.0, 0.0)) < 12.0,
+        "near B: {flare}"
+    );
+    assert!(sees(&app, a, b), "lit by the flare");
+    for _ in 0..64 {
+        app.update();
+    }
+    assert!(flares(&mut app).is_empty(), "burnt out");
+    assert!(!sees(&app, a, b), "in the dark again");
+}
+
+/// A decoy sounds like a ship's engine, and another ship's probe pings it as if it were
+/// one.
+#[test]
+fn a_decoy_is_heard_and_pinged_like_a_ship() {
+    let (mut app, a, b) = probe_scene();
+    give_items(&mut app, b, ItemKind::Decoy, 1);
+    give_items(&mut app, a, ItemKind::BasicProbe, 1);
+    // Along the rock's shadow, so A doesn't see it.
+    launch_item(&mut app, b, ItemKind::Decoy, Vec2::NEG_X);
+    let mut decoys = app.world_mut().query_filtered::<Entity, With<Decoy>>();
+    let [decoy] = decoys.iter(app.world()).collect::<Vec<_>>()[..] else {
+        panic!("one decoy");
+    };
+    app.update();
+    let tick = app.world().resource::<SimTick>().0;
+    let heard = app
+        .world()
+        .resource::<Noises>()
+        .heard(a, Vec2::new(-20.0, 0.0), &Sight::default(), tick - 1..tick)
+        .copied();
+    assert!(
+        heard.is_some_and(|noise| noise.source == decoy),
+        "an engine: {heard:?}"
+    );
+    launch_item(&mut app, a, ItemKind::BasicProbe, Vec2::new(-1.0, 0.7));
+    for _ in 0..64 {
+        app.update();
+    }
+    let pinged: Vec<Entity> = contacts(&app, a)
+        .iter()
+        .map(|contact| contact.ship)
+        .collect();
+    assert!(!sees(&app, a, decoy), "a ping, not sight");
+    assert!(pinged.contains(&decoy), "{pinged:?}");
+    let own: Vec<Entity> = contacts(&app, b)
+        .iter()
+        .map(|contact| contact.ship)
+        .collect();
+    assert!(!own.contains(&decoy), "not by its own ship's probes");
+}
+
+/// A mine dropped behind a ship stays inert while the ship gets clear; once live, it is
+/// anybody's: a ship that stayed by it sets it off.
+#[test]
+fn a_dropped_mine_spares_its_ship_for_a_moment_then_arms() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    give_items(&mut app, ship, ItemKind::Mine, 1);
+    launch_item(&mut app, ship, ItemKind::Mine, Vec2::Y);
+    assert_eq!(item_count(&app, ship, ItemKind::Mine), 0);
+    let mine = |app: &mut App| {
+        app.world_mut()
+            .query::<(&Mine, &avian2d::prelude::Position)>()
+            .iter(app.world())
+            .map(|(mine, position)| (*mine, position.0))
+            .next()
+    };
+    let Some((Mine::Settling { live_tick }, spot)) = mine(&mut app) else {
+        panic!("settling: {:?}", mine(&mut app));
+    };
+    assert!(spot.y < -1.0, "behind the ship: {spot}");
+    while app.world().resource::<SimTick>().0 < live_tick {
+        assert!(matches!(mine(&mut app), Some((Mine::Settling { .. }, _))));
+        app.update();
+    }
+    app.update();
+    assert!(
+        matches!(mine(&mut app), Some((Mine::Armed { .. }, _))),
+        "{:?}",
+        mine(&mut app)
+    );
+}
+
+/// A rocket leaves slowly, speeds up to its top speed and blows up the ship in its way.
+#[test]
+fn a_rocket_speeds_up_and_blows_up_what_it_hits() {
+    use avian2d::prelude::LinearVelocity;
+    let mut app = empty_app();
+    let a = spawn_test_ship(&mut app, Vec2::ZERO);
+    let b = spawn_test_ship(&mut app, Vec2::new(0.0, 60.0));
+    app.update();
+    give_items(&mut app, a, ItemKind::Rocket, 1);
+    launch_item(&mut app, a, ItemKind::Rocket, Vec2::Y);
+    assert_eq!(item_count(&app, a, ItemKind::Rocket), 0);
+    let speed = |app: &mut App| -> Option<f32> {
+        app.world_mut()
+            .query::<(&Projectile, &LinearVelocity)>()
+            .iter(app.world())
+            .find(|(projectile, _)| projectile.kind == ProjectileKind::Rocket)
+            .map(|(_, velocity)| velocity.length())
+    };
+    let launch_speed = speed(&mut app).expect("a rocket in flight");
+    let config = app.world().resource::<RocketConfig>().clone();
+    assert!(launch_speed < config.launch_speed + 5.0, "{launch_speed}");
+    for _ in 0..30 {
+        app.update();
+    }
+    let later = speed(&mut app).expect("still flying");
+    assert!(later > launch_speed + 20.0, "{launch_speed} -> {later}");
+    let shield_before = app.world().get::<Shield>(b).unwrap().max;
+    for _ in 0..64 {
+        app.update();
+    }
+    assert!(speed(&mut app).is_none(), "exploded");
+    let shield = app.world().get::<Shield>(b).unwrap().charge;
+    assert!(shield < shield_before - 50.0, "{shield}");
+}
+
+/// A basic probe shot past the rock finds B in its shadow: a ping for A, not sight. The
+/// probe came out of A's hold, and launching it exposed A.
+#[test]
+fn a_basic_probe_pings_a_ship_behind_a_rock() {
+    let (mut app, a, b) = probe_scene();
+    give_items(&mut app, a, ItemKind::BasicProbe, 2);
+    let tick = app.world().resource::<SimTick>().0;
+    launch_item(&mut app, a, ItemKind::BasicProbe, Vec2::new(-1.0, 0.7));
+    assert_eq!(item_count(&app, a, ItemKind::BasicProbe), 1);
+    assert_eq!(probes(&mut app).len(), 1);
+    assert!(
+        app.world().get::<Exposure>(a).unwrap().until_tick > tick + 2,
+        "launching exposes the ship"
+    );
+    for _ in 0..64 {
+        app.update();
+    }
+    assert!(!sees(&app, a, b), "a ping, not sight");
+    let found = contacts(&app, a);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].ship, b);
+    assert!(found[0].position.distance(Vec2::new(4.0, 0.0)) < 0.5);
+    assert!(contacts(&app, b).is_empty(), "B isn't told");
+}
+
+/// Without a probe in the hold, the button does nothing; a probe shot straight into the
+/// rock breaks on it, having found nothing behind it.
+#[test]
+fn probes_need_the_item_and_a_clear_line() {
+    let (mut app, a, b) = probe_scene();
+    launch_item(&mut app, a, ItemKind::BasicProbe, Vec2::new(-1.0, 0.7));
+    assert!(probes(&mut app).is_empty());
+
+    give_items(&mut app, a, ItemKind::BasicProbe, 1);
+    launch_item(&mut app, a, ItemKind::BasicProbe, Vec2::NEG_X);
+    assert_eq!(probes(&mut app).len(), 1);
+    for _ in 0..64 {
+        app.update();
+    }
+    assert!(probes(&mut app).is_empty(), "broken on the rock");
+    assert!(contacts(&app, a).iter().all(|contact| contact.ship != b));
+}
+
+/// A drone probe flies round the rock in its way to its goal, holds there and dies when
+/// its battery is flat.
+#[test]
+fn a_drone_probe_flies_round_a_rock_and_holds_at_its_goal() {
+    use avian2d::prelude::LinearVelocity;
+    let (mut app, a, _) = probe_scene();
+    give_items(&mut app, a, ItemKind::DroneProbe, 1);
+    launch_item(&mut app, a, ItemKind::DroneProbe, Vec2::NEG_X);
+    let [(drone, probe, _)] = probes(&mut app)[..] else {
+        panic!("one drone");
+    };
+    let ProbeKind::Drone { goal } = probe.kind else {
+        panic!("a drone: {probe:?}");
+    };
+    let config = app.world().resource::<ProbeConfig>().clone();
+    assert!(goal.distance(Vec2::new(20.0 - config.drone_range, 0.0)) < 0.1);
+
+    for _ in 0..12 * 64 {
+        app.update();
+    }
+    let [(_, _, at)] = probes(&mut app)[..] else {
+        panic!("still flying");
+    };
+    assert!(at.distance(goal) < 3.0, "at its goal {goal}: {at}");
+    let speed = app.world().get::<LinearVelocity>(drone).unwrap().0.length();
+    assert!(speed < 1.0, "holding: {speed}");
+
+    for _ in 0..config.drone_battery_ticks {
+        app.update();
+    }
+    assert!(probes(&mut app).is_empty(), "battery flat");
 }
 
 // --- AI --------------------------------------------------------------------------------
@@ -3507,6 +3795,57 @@ fn ai_attacks_visible_enemies() {
     );
 }
 
+/// An AI whose shield is gone, with no charge to restore it, doesn't take on a shielded
+/// enemy: it hides behind the nearest rock, away from the enemy, with its lights off, and
+/// drops the smoke it carries.
+#[test]
+fn ai_flees_an_enemy_it_would_lose_against_and_hides_behind_a_rock() {
+    let mut app = empty_app();
+    let pilot = spawn_test_ai(&mut app, Vec2::ZERO);
+    let rock = Vec2::new(0.0, 20.0);
+    spawn_test_asteroid(&mut app, rock, 5.0);
+    let enemy = spawn_test_ship(&mut app, Vec2::new(0.0, -18.0));
+    app.update();
+    app.world_mut().get_mut::<Shield>(pilot).unwrap().charge = 0.0;
+    give_items(&mut app, pilot, ItemKind::Smoke, 1);
+    for _ in 0..64 * 2 {
+        app.update();
+    }
+    let AiGoal::Flee {
+        threat, hide_at, ..
+    } = app.world().get::<AiPilot>(pilot).unwrap().goal
+    else {
+        panic!(
+            "flees: {:?}",
+            app.world().get::<AiPilot>(pilot).unwrap().goal
+        );
+    };
+    assert_eq!(threat, enemy);
+    assert!(hide_at.y > rock.y + 5.0, "behind the rock: {hide_at}");
+    let position = app
+        .world()
+        .get::<avian2d::prelude::Position>(pilot)
+        .unwrap()
+        .0;
+    assert!(position.y > 3.0, "on its way: {position}");
+    let input = app.world().get::<ShipInput>(pilot).unwrap();
+    assert!(!input.lights && !input.fire, "dark and quiet: {input:?}");
+    assert_eq!(item_count(&app, pilot, ItemKind::Smoke), 0, "smoke dropped");
+}
+
+/// An AI with an even chance takes the fight.
+#[test]
+fn ai_fights_an_even_enemy() {
+    let mut app = empty_app();
+    let pilot = spawn_test_ai(&mut app, Vec2::ZERO);
+    spawn_test_ship(&mut app, Vec2::new(0.0, 18.0));
+    for _ in 0..64 {
+        app.update();
+    }
+    let goal = app.world().get::<AiPilot>(pilot).unwrap().goal;
+    assert!(matches!(goal, AiGoal::Engage { .. }), "{goal:?}");
+}
+
 /// An AI fighting with the mining laser burns its target continuously instead of in bursts
 /// like its guns.
 #[test]
@@ -3514,7 +3853,10 @@ fn ai_burns_an_enemy_with_the_laser_continuously() {
     let mut app = empty_app();
     app.world_mut().resource_mut::<AiConfig>().aim_error = 0.0;
     let pilot = spawn_test_ai(&mut app, Vec2::ZERO);
-    spawn_test_ship(&mut app, Vec2::new(5.0, 18.0));
+    fit_weapon(&mut app, pilot, WeaponKind::MiningLaser);
+    // Armed alike, or the pilot would rather not take it on.
+    let enemy = spawn_test_ship(&mut app, Vec2::new(5.0, 18.0));
+    fit_weapon(&mut app, enemy, WeaponKind::MiningLaser);
     let config = app.world().resource::<AiConfig>().clone();
     let mut held = 0;
     let mut longest = 0;
@@ -3539,6 +3881,7 @@ fn ai_burns_an_enemy_with_the_laser_continuously() {
 fn ai_swaps_to_its_best_weapon_to_fight_and_back_to_the_laser_to_mine() {
     let mut app = empty_app();
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    fit_weapon(&mut app, ai, WeaponKind::MiningLaser);
     let config = app.world().resource::<HoldConfig>().clone();
     app.update();
     assert!(
@@ -3761,7 +4104,7 @@ fn ai_raids_a_rival_transport_and_collects_the_spill() {
     stow(&mut app, transport, 20);
     let ai = spawn_test_ai(&mut app, Vec2::new(0.0, -20.0));
     // The mining laser is too weak on a shield to bring a transport down in time.
-    fit_cannon(&mut app, ai);
+    fit_weapon(&mut app, ai, WeaponKind::Cannon);
     let goal = |app: &App| app.world().get::<AiPilot>(ai).unwrap().goal;
     run_until(&mut app, 32, |app| goal(app) == AiGoal::Raid { transport });
     assert_eq!(goal(&app), AiGoal::Raid { transport });
@@ -4264,6 +4607,7 @@ fn soak_ai_match() {
             let name = match pilot.goal {
                 AiGoal::Idle => "idle",
                 AiGoal::ShootSeeker { .. } => "shoot seeker",
+                AiGoal::Flee { .. } => "flee",
                 AiGoal::Engage { .. } => "engage",
                 AiGoal::Search { .. } => "search",
                 AiGoal::CallTransport => "call transport",
@@ -5105,7 +5449,7 @@ fn shooting_a_grappler_destroys_it() {
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     let drone = spawn_test_grappler(&mut app, Vec2::new(0.0, 25.0));
-    fit_cannon(&mut app, ship);
+    fit_weapon(&mut app, ship, WeaponKind::Cannon);
     app.update();
     app.world_mut().entity_mut(ship).insert(ShipInput {
         fire: true,
@@ -5377,14 +5721,15 @@ fn using_an_item_that_cannot_help_costs_nothing() {
     app.update();
     give_items(&mut app, ship, ItemKind::ShieldCharge, 1);
     give_items(&mut app, ship, ItemKind::RepairKit, 1);
-    for kind in ItemKind::ALL {
+    let used = [ItemKind::ShieldCharge, ItemKind::RepairKit];
+    for kind in used {
         press_use(&mut app, ship, kind);
         assert_eq!(item_use(&app, ship), ItemUse::Idle);
     }
     for _ in 0..use_ticks(&app) {
         app.update();
     }
-    for kind in ItemKind::ALL {
+    for kind in used {
         assert_eq!(item_count(&app, ship, kind), 1);
     }
 }
@@ -5511,7 +5856,7 @@ fn a_found_weapon_goes_into_the_hold_swaps_in_and_drops_on_death() {
         })
         .collect();
     let [(cannon, WeaponKind::ChargeCannon)] = dropped[..] else {
-        panic!("the fitted charge cannon dropped, but not the spare free laser: {dropped:?}")
+        panic!("the fitted charge cannon dropped, but not the spare free cannon: {dropped:?}")
     };
 
     // The rival flies over it and takes it.
@@ -5726,33 +6071,34 @@ fn a_shell_that_runs_out_explodes_where_it_is() {
     assert!((at.x - range).abs() < 6.0, "about {range} m out: {at}");
 }
 
-/// One wreck hatch in five holds a cannon, a little fewer a charge cannon, one in fourteen
-/// a grenade launcher, about one in ten a module, one in a hundred a large core; satellites
-/// never hold a weapon or a module, and none holds the mining laser.
+/// One wreck hatch in five holds a mining laser, a little fewer a charge cannon, one in
+/// fourteen a grenade launcher, about one in ten a module, one in a hundred a large core;
+/// satellites never hold a weapon or a module, and none holds the free cannon.
 #[test]
 fn wreck_hatches_hold_weapons_and_modules_at_their_odds() {
     use kyper_sim::salvage::Loot;
     let config = SalvageConfig::default();
     let mut rng = SimRng::from_seed(7);
     let rolls = 20_000;
-    let mut cannons = 0;
+    let mut lasers = 0;
     let mut charge_cannons = 0;
     let mut launchers = 0;
     let mut modules = 0;
     let mut large_cores = 0;
     for _ in 0..rolls {
         match config.wreck_loot.roll(&mut rng) {
-            Loot::Weapon(WeaponKind::Cannon) => cannons += 1,
+            Loot::Weapon(WeaponKind::MiningLaser) => lasers += 1,
             Loot::Weapon(WeaponKind::ChargeCannon) => charge_cannons += 1,
             Loot::Weapon(WeaponKind::GrenadeLauncher) => launchers += 1,
-            Loot::Weapon(WeaponKind::MiningLaser) => panic!("a hatch never holds the mining laser"),
+            Loot::Weapon(WeaponKind::Cannon) => panic!("a hatch never holds the free cannon"),
             Loot::Module(module) => {
                 assert!(
                     matches!(
                         module,
                         Module::CargoPod
-                            | Module::Engine(Engine::Large)
-                            | Module::Core(Core::Large)
+                            | Module::Engine(Engine::Large | Engine::Vectored)
+                            | Module::Core(Core::Large | Core::Fusion)
+                            | Module::Jets(Jets::Strong | Jets::Vectored)
                     ),
                     "{module:?}"
                 );
@@ -5765,29 +6111,60 @@ fn wreck_hatches_hold_weapons_and_modules_at_their_odds() {
         }
     }
     let share = |count: i32| count as f32 / rolls as f32;
+    // What each weight comes to as a share of all of them.
+    let table = &config.wreck_loot;
+    let total = table.shield_charge
+        + table.repair_kit
+        + table.basic_probe
+        + table.drone_probe
+        + table.rocket
+        + table.mine
+        + table.flare
+        + table.smoke
+        + table.decoy
+        + table.crystals
+        + table.mining_laser
+        + table.charge_cannon
+        + table.grenade_launcher
+        + table.large_engine
+        + table.large_core
+        + table.fusion_core
+        + table.vectored_engine
+        + table.strong_jets
+        + table.vectored_jets
+        + table.cargo_pod
+        + table.nothing;
+    let odds = |weight: f32| weight / total;
+    let module_weight = table.large_engine
+        + table.large_core
+        + table.fusion_core
+        + table.vectored_engine
+        + table.strong_jets
+        + table.vectored_jets
+        + table.cargo_pod;
     assert!(
-        (share(cannons) - 0.2).abs() < 0.015,
-        "cannons: {}",
-        share(cannons)
+        (share(lasers) - odds(table.mining_laser)).abs() < 0.015,
+        "lasers: {}",
+        share(lasers)
     );
     assert!(
-        (share(charge_cannons) - 0.14).abs() < 0.015,
+        (share(charge_cannons) - odds(table.charge_cannon)).abs() < 0.015,
         "charge cannons: {}",
         share(charge_cannons)
     );
     assert!(
-        (share(launchers) - 0.07).abs() < 0.01,
+        (share(launchers) - odds(table.grenade_launcher)).abs() < 0.01,
         "grenade launchers: {}",
         share(launchers)
     );
     // A wreck has 3–4 hatches, so about one in four holds a module.
     assert!(
-        (share(modules) - 0.1).abs() < 0.01,
+        (share(modules) - odds(module_weight)).abs() < 0.01,
         "modules: {}",
         share(modules)
     );
     assert!(
-        (share(large_cores) - 0.01).abs() < 0.005,
+        (share(large_cores) - odds(table.large_core)).abs() < 0.005,
         "large cores: {}",
         share(large_cores)
     );
@@ -6057,7 +6434,7 @@ fn sentry_is_shot_down_or_pulled_off() {
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
     let shot = spawn_test_sentry(&mut app, rock, Vec2::NEG_Y);
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
-    fit_cannon(&mut app, ship);
+    fit_weapon(&mut app, ship, WeaponKind::Cannon);
     app.update();
     let aim = pos(&app, shot);
     app.world_mut().entity_mut(ship).insert(ShipInput {
@@ -6918,7 +7295,7 @@ fn spawn_outfitted_ship(app: &mut App, position: Vec2) -> Entity {
     ship
 }
 
-/// Flies the free loadout: the mining laser, an empty hold, the free fitting (once it is
+/// Flies the free loadout: the cannon, an empty hold, the free fitting (once it is
 /// built again).
 fn is_free(app: &App, ship: Entity) -> bool {
     app.world().get::<Weapons>(ship).unwrap().fitted() == Loadout::FREE_WEAPON
@@ -7032,6 +7409,8 @@ fn a_destroyed_ship_loses_its_loadout() {
             Pickup::Module(Module::Bow(Bow::Basic)),
             Pickup::Module(Module::Core(Core::Basic)),
             Pickup::Module(Module::Engine(Engine::Large)),
+            Pickup::Module(Module::Jets(Jets::Basic)),
+            Pickup::Module(Module::Jets(Jets::Basic)),
             Pickup::Module(Module::Stern),
             Pickup::Weapon(WeaponKind::GrenadeLauncher)
         ],
@@ -7052,7 +7431,7 @@ fn a_destroyed_ship_loses_its_loadout() {
 }
 
 /// Anyone has the free loadout for nothing, so it isn't loot: neither the free fitting's
-/// modules nor the free weapon, or kills would mostly drop mining lasers.
+/// modules nor the free weapon, or kills would mostly drop cannons.
 #[test]
 fn the_free_loadout_drops_nothing() {
     let mut app = empty_app();

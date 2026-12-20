@@ -104,6 +104,7 @@ impl Setting {
             Setting::Steering => match steering {
                 SteeringScheme::Absolute => "TWIN-STICK".into(),
                 SteeringScheme::Relative => "ROTATE".into(),
+                SteeringScheme::Point => "POINT".into(),
             },
         }
     }
@@ -135,10 +136,14 @@ impl Setting {
                 settings.seed = (next > 0).then_some(next);
             }
             Setting::Steering => {
-                *steering = match *steering {
-                    SteeringScheme::Absolute => SteeringScheme::Relative,
-                    SteeringScheme::Relative => SteeringScheme::Absolute,
-                }
+                let schemes = [
+                    SteeringScheme::Relative,
+                    SteeringScheme::Point,
+                    SteeringScheme::Absolute,
+                ];
+                let index = schemes.iter().position(|scheme| scheme == steering);
+                let next = index.unwrap_or(0) as i32 + by;
+                *steering = schemes[next.rem_euclid(schemes.len() as i32) as usize];
             }
         }
     }

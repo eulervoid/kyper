@@ -59,13 +59,16 @@ pub enum FogKind {
     Patch,
     /// A wide, thin, wispy veil, a little stretched: about 75–105 m across.
     Veil,
+    /// A ship's smoke ([`crate::smoke`]): a small, dense ball, about 20 m across, there
+    /// for a few seconds. Never placed with the match.
+    Smoke,
 }
 
 impl FogKind {
     const ALL: [Self; 4] = [Self::Heap, Self::Bank, Self::Patch, Self::Veil];
 
-    /// The blobs of a cloud of this kind around `center`.
-    fn blobs(self, rng: &mut SimRng, center: Vec2) -> Vec<FogBlob> {
+    /// The blobs of a cloud of this kind around `center`, at full strength.
+    pub(crate) fn blobs(self, rng: &mut SimRng, center: Vec2) -> Vec<FogBlob> {
         let heading = Vec2::from_angle(rng.random_range(0.0..TAU));
         match self {
             Self::Bank => {
@@ -119,6 +122,16 @@ impl FogKind {
                 34.0,
                 0.4..0.7,
                 0.3..0.5,
+            ),
+            Self::Smoke => clump(
+                rng,
+                center,
+                heading,
+                4..=5,
+                6.0..9.0,
+                6.0,
+                0.8..1.0,
+                0.9..1.0,
             ),
         }
     }
@@ -432,7 +445,7 @@ mod tests {
     fn every_kind_has_at_most_max_blobs_and_reaches_its_size() {
         let mut rng = SimRng::from_seed(7);
         for _ in 0..50 {
-            for kind in FogKind::ALL {
+            for kind in FogKind::ALL.into_iter().chain([FogKind::Smoke]) {
                 let blobs = kind.blobs(&mut rng, Vec2::ZERO);
                 assert!((1..=FogCloud::MAX_BLOBS).contains(&blobs.len()), "{kind:?}");
                 let span = FogCloud::new(kind, blobs).bounds().size().max_element();
@@ -441,6 +454,7 @@ mod tests {
                     FogKind::Heap => 55.0..90.0,
                     FogKind::Bank => 80.0..135.0,
                     FogKind::Veil => 70.0..115.0,
+                    FogKind::Smoke => 14.0..32.0,
                 };
                 assert!(expected.contains(&span), "{kind:?} spans {span}");
             }

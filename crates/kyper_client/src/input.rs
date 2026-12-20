@@ -15,14 +15,15 @@ use bevy::{
     window::PrimaryWindow,
 };
 use bevy_enhanced_input::prelude::*;
-// The input condition, not the ship's hold.
-use bevy_enhanced_input::prelude::Hold;
+// The ship's hold, not the input condition.
+use kyper_sim::hold::Hold;
 use kyper_sim::prelude::*;
 use lightyear::prelude::PredictionSystems;
 use lightyear::prelude::input::native::ActionState;
 
 use crate::button_labels::{ButtonLabels, ButtonLayout};
 use crate::camera::ViewArea;
+use crate::item_menu::{ItemMenu, MenuControls, ReadyItem};
 use crate::roster::InputDevice;
 
 #[derive(Component, Default, Clone)]
@@ -50,6 +51,12 @@ struct StrafeLeft;
 #[derive(InputAction)]
 #[action_output(f32)]
 struct StrafeRight;
+
+/// Hold to keep the hull's heading with [`SteeringScheme::Point`]: the thrust stick then
+/// only translates.
+#[derive(InputAction)]
+#[action_output(f32)]
+struct HoldHeading;
 
 #[derive(InputAction)]
 #[action_output(f32)]
@@ -90,21 +97,13 @@ struct FillCanister;
 #[action_output(f32)]
 struct EmptyCanister;
 
+/// The item button: a tap uses the ready item, a hold opens the item menu
+/// ([`crate::item_menu`]).
 #[derive(InputAction)]
 #[action_output(f32)]
-struct UseShieldCharge;
+struct ItemButton;
 
-#[derive(InputAction)]
-#[action_output(f32)]
-struct UseRepairKit;
-
-/// Pings the radar (the sim acts on the press).
-#[derive(InputAction)]
-#[action_output(f32)]
-struct Ping;
-
-/// Toggles the ship lights (fires once per press, or once per hold of the gamepad's
-/// North, whose tap swaps weapons).
+/// Toggles the ship lights (fires once per press).
 #[derive(InputAction)]
 #[action_output(f32)]
 struct ToggleLights;
@@ -114,11 +113,9 @@ struct ToggleLights;
 #[action_output(f32)]
 struct SwapWeapon;
 
-/// North does two things: a tap swaps weapons, holding it this long (s) toggles the lights.
-const NORTH_HOLD_SECS: f32 = 0.3;
-/// How long (s) a weapon swap stays pressed in the ship's input: a gamepad tap fires for
-/// a single frame, which may fall between two sim ticks.
-const SWAP_PRESS_SECS: f32 = 0.05;
+/// How long (s) a weapon swap or an item's use stays pressed in the ship's input: a tap
+/// fires for a single frame, which may fall between two sim ticks.
+const SHORT_PRESS_SECS: f32 = 0.05;
 
 /// What the controls page calls an action. Every ship action has one, so the page lists
 /// exactly what is bound.
@@ -147,6 +144,26 @@ struct SwapPress {
     until_secs: f32,
 }
 
+/// The item a controller's ship is using, held in its input until `until_secs` (elapsed),
+/// like [`SwapPress`].
+#[derive(Component, Default, Clone, Copy)]
+enum ItemPress {
+    #[default]
+    Idle,
+    Pressing {
+        kind: ItemKind,
+        until_secs: f32,
+    },
+}
+
+/// Buttons that used the item menu while it was open (South, the left click): they stay off
+/// for the ship until released, so closing the menu doesn't deploy a canister or fire.
+#[derive(Component, Default, Clone, Copy)]
+struct SpentOnMenu {
+    deploy: bool,
+    fire: bool,
+}
+
 /// State of a controller's light switch. Starts on, so new players can see.
 #[derive(Component, Clone, Copy)]
 pub struct LightSwitch {
@@ -160,7 +177,7 @@ impl Default for LightSwitch {
 }
 
 /// How the local players steer (`docs/PLAN.md` §11.6): what the thrust stick (or WASD)
-/// means. Set in the lobby, or with `KYPER_STEERING=absolute|relative`.
+/// means. Set in the lobby, or with `KYPER_STEERING=absolute|relative|point`.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SteeringScheme {
     /// Twin-stick: push where to go; the hull turns that way.
@@ -168,6 +185,9 @@ pub enum SteeringScheme {
     /// Rotate-and-thrust: up and down thrust forwards and backwards, left and right turn.
     #[default]
     Relative,
+    /// Point-and-burn: push where to go; the hull turns that way and its engines push
+    /// along it. Holding [`HoldHeading`] keeps the heading.
+    Point,
 }
 
 impl SteeringScheme {
@@ -175,17 +195,22 @@ impl SteeringScheme {
         match std::env::var("KYPER_STEERING").ok()?.as_str() {
             "absolute" => Some(SteeringScheme::Absolute),
             "relative" => Some(SteeringScheme::Relative),
+            "point" => Some(SteeringScheme::Point),
             other => {
-                warn!("KYPER_STEERING: no scheme named {other:?} (absolute, relative)");
+                warn!("KYPER_STEERING: no scheme named {other:?} (absolute, relative, point)");
                 None
             }
         }
     }
 
-    /// The ship's steering for a thrust stick at `stick` and strafe buttons at `strafe`
-    /// (`-1` left, `+1` right).
-    fn steering(self, stick: Vec2, strafe: f32) -> Steering {
+    /// The ship's steering for a thrust stick at `stick`, strafe buttons at `strafe` (`-1`
+    /// left, `+1` right) and the heading held or not.
+    fn steering(self, stick: Vec2, strafe: f32, heading: PointHeading) -> Steering {
         match self {
+            SteeringScheme::Point => Steering::Point {
+                thrust: stick,
+                heading,
+            },
             SteeringScheme::Absolute => Steering::Absolute { thrust: stick },
             SteeringScheme::Relative => {
                 let axes = independent_axes(stick);
@@ -236,9 +261,7 @@ pub enum HeldButton {
     Beacon,
     FillCanister,
     EmptyCanister,
-    UseShieldCharge,
-    UseRepairKit,
-    Ping,
+    ItemButton,
     SwapWeapon,
 }
 
@@ -256,9 +279,7 @@ impl std::str::FromStr for HeldButton {
             "beacon" => Self::Beacon,
             "fill_canister" => Self::FillCanister,
             "empty_canister" => Self::EmptyCanister,
-            "shield_charge" => Self::UseShieldCharge,
-            "repair_kit" => Self::UseRepairKit,
-            "ping" => Self::Ping,
+            "item" => Self::ItemButton,
             "swap_weapon" => Self::SwapWeapon,
             _ => return Err(format!("no button named {name:?}")),
         })
@@ -385,6 +406,15 @@ pub fn spawn_local_controller(
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [ Binding(KeyCode::KeyC) ]
                 --
+                Action::<HoldHeading>::new()
+                ControlName("HOLD HEADING")
+                ~Down::new(BUTTON_ACTUATION)
+                Bindings [
+                    Binding(KeyCode::ShiftLeft)
+                    --
+                    Binding(GamepadButton::East)
+                ]
+                --
                 Action::<Fire>::new()
                 ControlName("FIRE")
                 ~Down::new(BUTTON_ACTUATION)
@@ -409,7 +439,7 @@ pub fn spawn_local_controller(
                 Bindings [
                     Binding(KeyCode::KeyE)
                     --
-                    Binding(GamepadButton::RightTrigger)
+                    Binding(GamepadButton::DPadUp)
                 ]
                 --
                 Action::<ReelOut>::new()
@@ -418,7 +448,7 @@ pub fn spawn_local_controller(
                 Bindings [
                     Binding(KeyCode::KeyQ)
                     --
-                    Binding(GamepadButton::LeftTrigger)
+                    Binding(GamepadButton::DPadDown)
                 ]
                 --
                 Action::<Brake>::new()
@@ -426,8 +456,6 @@ pub fn spawn_local_controller(
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::Space)
-                    --
-                    Binding(GamepadButton::East)
                     --
                     Binding(GamepadButton::LeftThumb)
                 ]
@@ -450,69 +478,49 @@ pub fn spawn_local_controller(
                     Binding(GamepadButton::West)
                 ]
                 --
-                Action::<UseShieldCharge>::new()
-                ControlName("SHIELD CHARGE")
-                ~Down::new(BUTTON_ACTUATION)
-                Bindings [
-                    Binding(KeyCode::Digit1)
-                    --
-                    Binding(GamepadButton::DPadLeft)
-                ]
-                --
-                Action::<UseRepairKit>::new()
-                ControlName("REPAIR KIT")
-                ~Down::new(BUTTON_ACTUATION)
-                Bindings [
-                    Binding(KeyCode::Digit2)
-                    --
-                    Binding(GamepadButton::DPadRight)
-                ]
-                --
                 Action::<FillCanister>::new()
                 ControlName("FILL CANISTER (HOLD)")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
-                    Binding(KeyCode::Digit3)
+                    Binding(KeyCode::Digit1)
                     --
-                    Binding(GamepadButton::DPadUp)
+                    Binding(GamepadButton::DPadRight)
                 ]
                 --
                 Action::<EmptyCanister>::new()
                 ControlName("EMPTY CANISTER (HOLD)")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
-                    Binding(KeyCode::Digit4)
+                    Binding(KeyCode::Digit2)
                     --
-                    Binding(GamepadButton::DPadDown)
+                    Binding(GamepadButton::DPadLeft)
                 ]
                 --
-                Action::<Ping>::new()
-                ControlName("RADAR PING")
+                Action::<ItemButton>::new()
+                ControlName("USE ITEM (TAP) / ITEM MENU (HOLD)")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::KeyR)
                     --
-                    Binding(GamepadButton::RightThumb)
+                    Binding(GamepadButton::RightTrigger)
                 ]
                 --
                 Action::<SwapWeapon>::new()
                 ControlName("SWAP WEAPON")
+                ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::Tab)
-                    ~Down::new(BUTTON_ACTUATION)
                     --
                     Binding(GamepadButton::North)
-                    ~Tap::new(NORTH_HOLD_SECS)
                 ]
                 --
                 Action::<ToggleLights>::new()
                 ControlName("LIGHTS")
+                ~Press::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::KeyL)
-                    ~Press::new(BUTTON_ACTUATION)
                     --
-                    Binding(GamepadButton::North)
-                    ~Hold::new(NORTH_HOLD_SECS).one_shot(true)
+                    Binding(GamepadButton::RightThumb)
                 ]
             ]
         })
@@ -523,6 +531,10 @@ pub fn spawn_local_controller(
             ControllerCamera(camera),
             LightSwitch::default(),
             SwapPress::default(),
+            ItemPress::default(),
+            ItemMenu::default(),
+            ReadyItem::default(),
+            SpentOnMenu::default(),
             ShipInputGate::AwaitingRelease,
         ))
         .id()
@@ -534,6 +546,7 @@ struct ActionQueries<'w, 's> {
     aim_stick: Query<'w, 's, &'static Action<AimStick>>,
     strafe_left: Query<'w, 's, &'static TriggerState, With<Action<StrafeLeft>>>,
     strafe_right: Query<'w, 's, &'static TriggerState, With<Action<StrafeRight>>>,
+    hold_heading: Query<'w, 's, &'static TriggerState, With<Action<HoldHeading>>>,
     fire: Query<'w, 's, &'static TriggerState, With<Action<Fire>>>,
     beam: Query<'w, 's, &'static TriggerState, With<Action<Beam>>>,
     reel_in: Query<'w, 's, &'static TriggerState, With<Action<ReelIn>>>,
@@ -543,9 +556,7 @@ struct ActionQueries<'w, 's> {
     beacon: Query<'w, 's, &'static TriggerState, With<Action<Beacon>>>,
     fill_canister: Query<'w, 's, &'static TriggerState, With<Action<FillCanister>>>,
     empty_canister: Query<'w, 's, &'static TriggerState, With<Action<EmptyCanister>>>,
-    use_shield_charge: Query<'w, 's, &'static TriggerState, With<Action<UseShieldCharge>>>,
-    use_repair_kit: Query<'w, 's, &'static TriggerState, With<Action<UseRepairKit>>>,
-    ping: Query<'w, 's, &'static TriggerState, With<Action<Ping>>>,
+    item_button: Query<'w, 's, &'static TriggerState, With<Action<ItemButton>>>,
     toggle_lights: Query<'w, 's, &'static TriggerState, With<Action<ToggleLights>>>,
     swap_weapon: Query<'w, 's, &'static TriggerState, With<Action<SwapWeapon>>>,
 }
@@ -563,9 +574,7 @@ impl ActionQueries<'_, '_> {
             HeldButton::Beacon => self.beacon.contains(action),
             HeldButton::FillCanister => self.fill_canister.contains(action),
             HeldButton::EmptyCanister => self.empty_canister.contains(action),
-            HeldButton::UseShieldCharge => self.use_shield_charge.contains(action),
-            HeldButton::UseRepairKit => self.use_repair_kit.contains(action),
-            HeldButton::Ping => self.ping.contains(action),
+            HeldButton::ItemButton => self.item_button.contains(action),
             HeldButton::SwapWeapon => self.swap_weapon.contains(action),
         }
     }
@@ -581,9 +590,7 @@ impl ActionQueries<'_, '_> {
             || pressed(actions, &self.beacon)
             || pressed(actions, &self.fill_canister)
             || pressed(actions, &self.empty_canister)
-            || pressed(actions, &self.use_shield_charge)
-            || pressed(actions, &self.use_repair_kit)
-            || pressed(actions, &self.ping)
+            || pressed(actions, &self.item_button)
             || pressed(actions, &self.toggle_lights)
             || pressed(actions, &self.swap_weapon)
     }
@@ -644,15 +651,27 @@ fn pressed<A: InputAction>(
         .any(|e| q.get(e).is_ok_and(|state| *state == TriggerState::Fired))
 }
 
+/// How far (m) from the ship the cursor must be to point at a slice of the item menu.
+const CURSOR_POINTER_MIN: f32 = 1.5;
+
+#[allow(clippy::type_complexity)]
 fn write_ship_input(
     mut controllers: Query<(
-        &Actions<PlayerController>,
-        &ControlledShip,
-        &ControllerCamera,
-        &InputDevice,
-        &mut LightSwitch,
-        &mut SwapPress,
-        &mut ShipInputGate,
+        (
+            &Actions<PlayerController>,
+            &ControlledShip,
+            &ControllerCamera,
+            &InputDevice,
+        ),
+        (
+            &mut LightSwitch,
+            &mut SwapPress,
+            &mut ItemPress,
+            &mut ItemMenu,
+            &mut ReadyItem,
+            &mut SpentOnMenu,
+            &mut ShipInputGate,
+        ),
         Has<HeldInput>,
     )>,
     time: Res<Time>,
@@ -664,17 +683,22 @@ fn write_ship_input(
         &mut ShipInput,
         Option<&mut ActionState<ShipInput>>,
         &GlobalTransform,
+        &Hold,
     )>,
 ) {
-    for (ctrl_actions, ship, camera, device, mut lights, mut swap, mut gate, held_input) in
-        &mut controllers
+    for (
+        (ctrl_actions, ship, camera, device),
+        (mut lights, mut swap, mut item_press, mut menu, mut ready, mut spent, mut gate),
+        held_input,
+    ) in &mut controllers
     {
-        let Ok((mut input, network_input, ship_tf)) = ships.get_mut(ship.0) else {
+        let Ok((mut input, network_input, ship_tf, hold)) = ships.get_mut(ship.0) else {
             continue;
         };
         let buttons = match *gate {
             ShipInputGate::Passing => true,
             ShipInputGate::Blocked => {
+                *menu = ItemMenu::Closed;
                 let blocked = ShipInput {
                     lights: lights.on,
                     ..default()
@@ -688,43 +712,85 @@ fn write_ship_input(
                 true
             }
         };
-        if buttons && pressed(ctrl_actions, &actions.toggle_lights) {
-            lights.on = !lights.on;
-        }
         let now = time.elapsed_secs();
-        if buttons && pressed(ctrl_actions, &actions.swap_weapon) {
-            swap.until_secs = now + SWAP_PRESS_SECS;
-        }
 
+        // Where the right stick, or the cursor from the ship, points: the turret's aim, or
+        // a slice of the item menu while it is open.
         let stick = read(ctrl_actions, &actions.aim_stick);
-        let aim = match *device {
-            InputDevice::Gamepad(_) if stick.length() > STICK_AIM_THRESHOLD => stick,
-            // Stick released: keep the current heading.
-            InputDevice::Gamepad(_) => Vec2::ZERO,
-            InputDevice::KeyboardMouse if held_input => Vec2::ZERO,
+        let pointer = match *device {
+            InputDevice::Gamepad(_) => {
+                Some(stick).filter(|stick| stick.length() > STICK_AIM_THRESHOLD)
+            }
+            InputDevice::KeyboardMouse if held_input => None,
             InputDevice::KeyboardMouse => window
                 .as_deref()
                 .and_then(|w| w.cursor_position())
                 .and_then(|cursor| cursor_on_plane(&cameras, camera.0, cursor))
-                .map(|p| p - ship_tf.translation().truncate())
-                .unwrap_or(Vec2::ZERO),
+                .map(|p| p - ship_tf.translation().truncate()),
+        };
+
+        // While the menu is open, South and a right stick click (a left click on the
+        // keyboard) use the highlighted item instead of deploying, toggling lights or firing.
+        let menu_was_open = menu.is_open();
+        let deploy_pressed = pressed(ctrl_actions, &actions.deploy);
+        let fire_pressed = pressed(ctrl_actions, &actions.fire);
+        let lights_pressed = pressed(ctrl_actions, &actions.toggle_lights);
+        let cursor_fire = *device == InputDevice::KeyboardMouse && fire_pressed;
+        let used_now = if buttons {
+            let controls = MenuControls {
+                item_button: pressed(ctrl_actions, &actions.item_button),
+                pointer: match *device {
+                    InputDevice::Gamepad(_) => pointer,
+                    InputDevice::KeyboardMouse => {
+                        pointer.filter(|offset| offset.length() > CURSOR_POINTER_MIN)
+                    }
+                },
+                use_button: deploy_pressed || lights_pressed || cursor_fire,
+            };
+            menu.step(controls, now, hold, &mut ready)
+        } else {
+            *menu = ItemMenu::Closed;
+            None
+        };
+        let menu_open = menu_was_open || menu.is_open();
+        spent.deploy = deploy_pressed && (spent.deploy || menu_open);
+        spent.fire = cursor_fire && (spent.fire || menu_open);
+        if let Some(kind) = used_now {
+            *item_press = ItemPress::Pressing {
+                kind,
+                until_secs: now + SHORT_PRESS_SECS,
+            };
+        }
+        let use_item = match *item_press {
+            ItemPress::Pressing { kind, until_secs } if now < until_secs => Some(kind),
+            ItemPress::Pressing { .. } | ItemPress::Idle => None,
+        };
+
+        if buttons && lights_pressed && !menu_open {
+            lights.on = !lights.on;
+        }
+        if buttons && pressed(ctrl_actions, &actions.swap_weapon) {
+            swap.until_secs = now + SHORT_PRESS_SECS;
+        }
+
+        // Pointing nowhere (the stick let go), or the menu open: the turret keeps its aim.
+        let aim = if menu_open {
+            Vec2::ZERO
+        } else {
+            pointer.unwrap_or(Vec2::ZERO)
         };
 
         let strafe = pressed(ctrl_actions, &actions.strafe_right) as i32 as f32
             - pressed(ctrl_actions, &actions.strafe_left) as i32 as f32;
-        let steering = scheme.steering(read(ctrl_actions, &actions.thrust), strafe);
+        let heading = if pressed(ctrl_actions, &actions.hold_heading) {
+            PointHeading::Hold
+        } else {
+            PointHeading::FollowThrust
+        };
+        let steering = scheme.steering(read(ctrl_actions, &actions.thrust), strafe, heading);
 
         let reel = pressed(ctrl_actions, &actions.reel_in) as i32 as f32
             - pressed(ctrl_actions, &actions.reel_out) as i32 as f32;
-
-        // Both held: the shield charge wins.
-        let use_item = if pressed(ctrl_actions, &actions.use_shield_charge) {
-            Some(ItemKind::ShieldCharge)
-        } else if pressed(ctrl_actions, &actions.use_repair_kit) {
-            Some(ItemKind::RepairKit)
-        } else {
-            None
-        };
 
         // Both held: filling wins.
         let canister = if pressed(ctrl_actions, &actions.fill_canister) {
@@ -739,16 +805,15 @@ fn write_ship_input(
             ShipInput {
                 steering,
                 aim,
-                fire: pressed(ctrl_actions, &actions.fire),
+                fire: fire_pressed && !spent.fire,
                 beam: pressed(ctrl_actions, &actions.beam),
                 reel,
                 brake: pressed(ctrl_actions, &actions.brake),
-                deploy: pressed(ctrl_actions, &actions.deploy),
+                deploy: deploy_pressed && !spent.deploy,
                 canister,
                 lights: lights.on,
                 beacon: pressed(ctrl_actions, &actions.beacon),
                 use_item,
-                ping: pressed(ctrl_actions, &actions.ping),
                 swap_weapon: now < swap.until_secs,
             }
         } else {
@@ -881,6 +946,7 @@ pub fn key_label(key: KeyCode) -> String {
     match key {
         KeyCode::Escape => "ESC".into(),
         KeyCode::Enter => "ENTER".into(),
+        KeyCode::ShiftLeft => "SHIFT".into(),
         _ => {
             let name = format!("{key:?}");
             let name = name
@@ -937,6 +1003,8 @@ mod tests {
         mouse::MouseButtonInput,
     };
 
+    use bevy::time::TimeUpdateStrategy;
+
     use super::*;
 
     /// An app with a local player of `device` driving a ship; returns the ship.
@@ -953,7 +1021,11 @@ mod tests {
         let device = device(&mut app);
         let world = app.world_mut();
         let ship = world
-            .spawn((ShipInput::default(), GlobalTransform::default()))
+            .spawn((
+                ShipInput::default(),
+                GlobalTransform::default(),
+                Hold::default(),
+            ))
             .id();
         let camera = world.spawn_empty().id();
         let mut commands = world.commands();
@@ -988,6 +1060,64 @@ mod tests {
         app.update();
     }
 
+    fn give_rockets(app: &mut App, ship: Entity, count: usize) {
+        let mut gear = Gear::default();
+        for _ in 0..count {
+            gear.push(Thing::Item(ItemKind::Rocket));
+        }
+        app.world_mut()
+            .get_mut::<Hold>(ship)
+            .unwrap()
+            .put_gear(&gear);
+    }
+
+    fn only_gamepad(app: &mut App) -> Entity {
+        app.world_mut()
+            .query_filtered::<Entity, With<Gamepad>>()
+            .single(app.world())
+            .unwrap()
+    }
+
+    /// A tap of RB uses the ready item, on release.
+    #[test]
+    fn tapping_the_item_button_uses_the_ready_item() {
+        let (mut app, ship) = app_with_player(connect_gamepad);
+        give_rockets(&mut app, ship, 2);
+        let gamepad = only_gamepad(&mut app);
+        set_trigger(&mut app, gamepad, GamepadButton::RightTrigger, 1.0);
+        assert_eq!(
+            input(&app, ship).use_item,
+            None,
+            "a press may become a hold"
+        );
+        set_trigger(&mut app, gamepad, GamepadButton::RightTrigger, 0.0);
+        assert_eq!(input(&app, ship).use_item, Some(ItemKind::Rocket));
+    }
+
+    /// Held, RB opens the menu: the turret holds its aim, and South uses the highlighted
+    /// item instead of deploying a canister, also after the menu closes while it is held.
+    #[test]
+    fn south_in_the_open_menu_uses_the_item_and_deploys_nothing() {
+        let (mut app, ship) = app_with_player(connect_gamepad);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(100),
+        ));
+        give_rockets(&mut app, ship, 2);
+        let gamepad = only_gamepad(&mut app);
+        set_trigger(&mut app, gamepad, GamepadButton::RightTrigger, 1.0);
+        app.update();
+        app.update();
+        set_trigger(&mut app, gamepad, GamepadButton::South, 1.0);
+        assert_eq!(input(&app, ship).use_item, Some(ItemKind::Rocket));
+        assert!(!input(&app, ship).deploy);
+        set_trigger(&mut app, gamepad, GamepadButton::RightTrigger, 0.0);
+        app.update();
+        assert!(!input(&app, ship).deploy, "South still held from the menu");
+        set_trigger(&mut app, gamepad, GamepadButton::South, 0.0);
+        set_trigger(&mut app, gamepad, GamepadButton::South, 1.0);
+        assert!(input(&app, ship).deploy, "a fresh press deploys again");
+    }
+
     /// The 8BitDo Pro 2 sometimes comes to rest a little above zero after a release.
     #[test]
     fn trigger_resting_above_zero_stops_fire_and_beam() {
@@ -1015,7 +1145,8 @@ mod tests {
         let axes = independent_axes(Vec2::new(1.0, 1.0).normalize());
         assert!((axes - Vec2::ONE).length() < 1e-4, "{axes}");
         // D turns clockwise; C strafes right.
-        let Steering::Relative { thrust, turn } = SteeringScheme::Relative.steering(Vec2::X, 1.0)
+        let Steering::Relative { thrust, turn } =
+            SteeringScheme::Relative.steering(Vec2::X, 1.0, PointHeading::FollowThrust)
         else {
             panic!("relative steering");
         };
@@ -1068,7 +1199,8 @@ mod tests {
             .world_mut()
             .run_system_once(move |controls: ShipControls| controls.rows(pad))
             .unwrap();
-        assert!(rows.contains(&("BRAKE", "B / LS".to_string())));
+        assert!(rows.contains(&("BRAKE", "LS".to_string())));
+        assert!(rows.contains(&("HOLD HEADING", "B".to_string())));
         assert!(rows.contains(&("THRUST / TURN", "LEFT STICK".to_string())));
     }
 

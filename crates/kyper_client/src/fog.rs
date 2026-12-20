@@ -1,5 +1,6 @@
-//! Fog clouds (`kyper_sim::fog`): each one is drawn as a box over the cloud, filled by the
-//! fog material's march (`crate::lighting::FogMaterial`). Always visible, in every view.
+//! Fog clouds (`kyper_sim::fog`), smoke too: each one is drawn as a box over the cloud,
+//! filled by the fog material's march (`crate::lighting::FogMaterial`). Always visible, in
+//! every view.
 
 use bevy::prelude::*;
 use kyper_sim::prelude::*;
@@ -9,7 +10,21 @@ use crate::lighting::{FOG_BOTTOM, FOG_TOP, FogMaterial, FogNoise, MediaGrid, Sce
 pub fn plugin(app: &mut App) {
     // `KYPER_NO_FOG`, to measure what the fog costs (see `crate::debug`).
     if std::env::var_os("KYPER_NO_FOG").is_none() {
-        app.add_observer(add_fog_visuals);
+        app.add_observer(add_fog_visuals)
+            .add_systems(Update, update_fog_visuals);
+    }
+}
+
+/// A cloud that changed (smoke thickening or thinning out) changes its material. Its blobs
+/// stay where they are, so its box still fits.
+fn update_fog_visuals(
+    clouds: Query<(&FogCloud, &MeshMaterial3d<FogMaterial>), Changed<FogCloud>>,
+    mut materials: ResMut<Assets<FogMaterial>>,
+) {
+    for (cloud, material) in &clouds {
+        if let Some(mut material) = materials.get_mut(&material.0) {
+            material.set_blobs(cloud);
+        }
     }
 }
 

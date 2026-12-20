@@ -17,9 +17,9 @@ struct FogClouds {
     /// Height (m) of the layer the fog fills, from the plane up.
     top: f32,
     cloud_count: u32,
-    clouds: array<FogCloudShade, 8>,
+    clouds: array<FogCloudShade, 16>,
     /// xy = centre, z = radius, w = density (`FogBlob`).
-    blobs: array<vec4<f32>, 80>,
+    blobs: array<vec4<f32>, 160>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(122) var<storage, read> fog_clouds: FogClouds;

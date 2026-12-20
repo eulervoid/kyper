@@ -1,6 +1,8 @@
 //! Proximity mines: a hazard that belongs to nobody (PLAN §6.6).
 //!
-//! Scattered through the asteroid field when a match starts. Any active ship that comes within
+//! Scattered through the asteroid field when a match starts, and dropped by ships that
+//! carry one as an item ([`ItemKind::Mine`]): a dropped mine stays inert for a moment, so
+//! the ship that dropped it gets clear, then it is anybody's. Any active ship that comes within
 //! `trigger_radius` arms a mine; it goes off `arm_ticks` later, so a fast ship gets
 //! through and a careless one doesn't. Shooting a mine sets it off at once, so mines
 //! chain. Mines are small dynamic bodies, so the tractor beam can tow one into a rival.
@@ -17,16 +19,22 @@ use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::explosion::{Blast, spawn_explosion};
 use crate::health::{Destroyed, Health};
+use crate::hold::Hold;
+use crate::input::{PreviousShipInput, ShipInput};
+use crate::item::{ItemKind, pressed_item};
 use crate::match_loop::MatchState;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive};
-use crate::{SimSet, SimTick, is_authoritative};
+use crate::ship_stats::ShipStats;
+use crate::{SimSet, SimTick, TICK_HZ, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
 pub struct MineConfig {
     /// Mines scattered at the start of a match.
     pub count: usize,
+    /// How long (ticks) a dropped mine stays inert.
+    pub settle_ticks: u32,
     pub radius: f32,
     pub density: f32,
     /// An active ship this close (m, centre to centre) arms a mine.
@@ -40,7 +48,8 @@ pub struct MineConfig {
 impl Default for MineConfig {
     fn default() -> Self {
         Self {
-            count: 40,
+            count: 24,
+            settle_ticks: 2 * TICK_HZ as u32,
             radius: 0.35,
             density: 2.0,
             trigger_radius: 4.0,
@@ -59,6 +68,8 @@ impl Default for MineConfig {
 #[reflect(Component)]
 #[require(crate::light::Observable, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub enum Mine {
+    /// Just dropped by a ship: inert until `live_tick`, so the ship gets clear.
+    Settling { live_tick: u64 },
     /// Waiting for a ship to come close.
     #[default]
     Idle,
@@ -75,6 +86,13 @@ pub(crate) fn plugin(app: &mut App) {
             arm_mines
                 .in_set(SimSet::Gameplay)
                 .after(crate::transport::carry_callers),
+        )
+        .add_systems(
+            FixedUpdate,
+            drop_mines
+                .run_if(is_authoritative)
+                .in_set(SimSet::Control)
+                .after(crate::smoke::drop_smoke),
         )
         .add_systems(
             FixedUpdate,
@@ -103,6 +121,39 @@ pub fn mine_bundle(config: &MineConfig, position: Vec2) -> impl Bundle + use<> {
         Rotation::IDENTITY,
         Transform::from_translation(position.extend(0.0)),
     )
+}
+
+/// Pressing a mine's use button drops one from the hold behind the ship, if it carries one.
+pub(crate) fn drop_mines(
+    mut commands: Commands,
+    tick: Res<SimTick>,
+    config: Res<MineConfig>,
+    mut ships: Query<
+        (
+            &ShipInput,
+            &PreviousShipInput,
+            &Position,
+            &Rotation,
+            &ShipStats,
+            &mut Hold,
+        ),
+        (With<Ship>, Without<ShipInactive>),
+    >,
+) {
+    for (input, previous, position, rotation, stats, mut hold) in &mut ships {
+        if pressed_item(input, previous) != Some(ItemKind::Mine)
+            || !hold.remove_item(ItemKind::Mine)
+        {
+            continue;
+        }
+        let behind = *rotation * Vec2::NEG_Y;
+        let spot = position.0 + behind * (stats.hull_reach() + config.radius + 0.3);
+        commands
+            .spawn(mine_bundle(&config, spot))
+            .insert(Mine::Settling {
+                live_tick: tick.0 + config.settle_ticks as u64,
+            });
+    }
 }
 
 /// Mines at random spots in the field. Authoritative; runs when a match starts, after the
@@ -188,6 +239,11 @@ fn arm_mines(
 ) {
     for (mut mine, position) in &mut mines {
         match *mine {
+            Mine::Settling { live_tick } => {
+                if tick.0 >= live_tick {
+                    *mine = Mine::Idle;
+                }
+            }
             Mine::Idle => {
                 if ships
                     .iter()
@@ -214,7 +270,7 @@ pub(crate) fn detonate_mines(
     let shot: Vec<Entity> = destroyed.read().map(|event| event.entity).collect();
     for (entity, mine, position) in &mines {
         let due = match *mine {
-            Mine::Idle => false,
+            Mine::Settling { .. } | Mine::Idle => false,
             Mine::Armed { detonate_tick } => tick.0 >= detonate_tick,
         };
         if due || shot.contains(&entity) {

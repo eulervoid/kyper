@@ -15,7 +15,6 @@ use bevy::prelude::*;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
-use crate::megastructure::MegastructureFootprint;
 use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::explosion::{Blast, spawn_explosion};
@@ -24,6 +23,7 @@ use crate::hold::Hold;
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::item::{ItemKind, pressed_item};
 use crate::match_loop::MatchState;
+use crate::megastructure::MegastructureFootprint;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive};
 use crate::ship_stats::ShipStats;

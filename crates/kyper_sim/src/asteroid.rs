@@ -7,7 +7,6 @@ use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::arena::ArenaConfig;
-use crate::megastructure::MegastructureFootprint;
 use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
 use crate::crystal::{
     CrystalConfig, CrystalDeposit, CrystalKind, choose_deposit_rocks, kept_after_break, whole_units,
@@ -17,6 +16,7 @@ use crate::geometry::{
 };
 use crate::health::{Damage, Destroyed, Health};
 use crate::match_loop::MatchState;
+use crate::megastructure::MegastructureFootprint;
 use crate::rng::SimRng;
 use crate::rock_mesh::RockMesh;
 use crate::slice::{CrossSection, ShadowCaster};
@@ -503,8 +503,7 @@ pub(crate) fn spawn_asteroid_field(
             * rng.random_range(0.0..1.0f32).sqrt()
             * (arena.radius - radius - 5.0);
 
-        if pos.length() < field.spawn_clearance + radius || !footprint.is_clear(pos, radius + 2.0)
-        {
+        if pos.length() < field.spawn_clearance + radius || !footprint.is_clear(pos, radius + 2.0) {
             continue;
         }
         if placed

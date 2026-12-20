@@ -23,7 +23,6 @@ use bevy::prelude::*;
 use rand::{RngExt, seq::IndexedRandom};
 
 use crate::arena::ArenaConfig;
-use crate::megastructure::MegastructureFootprint;
 use crate::asteroid::{Asteroid, AsteroidFieldConfig, AsteroidShape};
 use crate::beam::{BeamConfig, TractorBeam};
 use crate::canister::{Canister, CanisterConfig};
@@ -36,6 +35,7 @@ use crate::item::{ItemConfig, ItemKind, ItemUse};
 use crate::light::{LightConfig, Sight};
 use crate::loadout::{Gear, Loadout};
 use crate::match_loop::MatchSettings;
+use crate::megastructure::MegastructureFootprint;
 use crate::mine::{Mine, MineConfig};
 use crate::noise::Noises;
 use crate::pickup::Pickup;

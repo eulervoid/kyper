@@ -14,7 +14,6 @@ use std::f32::consts::TAU;
 
 use rand::RngExt;
 
-use crate::megastructure::MegastructureFootprint;
 use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::TractorBeam;
@@ -23,6 +22,7 @@ use crate::health::{Destroyed, Health};
 use crate::hold::{Hold, HoldConfig};
 use crate::input::{CanisterTransfer, ShipInput};
 use crate::match_loop::MatchState;
+use crate::megastructure::MegastructureFootprint;
 use crate::mine::{Harm, Mine, hazard_spots};
 use crate::pickup::PickupConfig;
 use crate::rng::SimRng;

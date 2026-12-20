@@ -22,7 +22,6 @@ use bevy::{ecs::entity::MapEntities, prelude::*};
 use rand::{RngExt, seq::IndexedRandom};
 use serde::{Deserialize, Serialize};
 
-use crate::megastructure::MegastructureFootprint;
 use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::TractorBeam;
@@ -34,6 +33,7 @@ use crate::item::ItemKind;
 use crate::light::{Exposure, LightConfig};
 use crate::loadout::Loadout;
 use crate::match_loop::MatchState;
+use crate::megastructure::MegastructureFootprint;
 use crate::mine::{Harm, Mine, hazard_spots};
 use crate::pickup::{Pickup, PickupConfig, spawn_thing_pickup};
 use crate::rng::SimRng;

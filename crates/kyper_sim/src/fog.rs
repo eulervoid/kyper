@@ -12,10 +12,10 @@ use bevy::prelude::*;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
-use crate::megastructure::MegastructureFootprint;
 use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::match_loop::MatchState;
+use crate::megastructure::MegastructureFootprint;
 use crate::mine::{Harm, hazard_spots};
 use crate::rng::SimRng;
 

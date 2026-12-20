@@ -76,9 +76,6 @@ pub mod prelude {
     pub use crate::fitting::{Fitting, Module, StockFitting};
     pub use crate::flare::{Flare, FlareConfig};
     pub use crate::fog::{FogBlob, FogCloud, FogConfig, FogKind};
-    pub use crate::megastructure::{
-        MegastructureConfig, MegastructureLayout, MegastructureSegment, Slab, SlabKind,
-    };
     pub use crate::grappler::{Grappler, GrapplerConfig};
     pub use crate::health::{Health, HitZone, HitZones, Shield, ShieldBroken};
     pub use crate::hold::{Hold, HoldConfig, Thing};
@@ -93,6 +90,9 @@ pub mod prelude {
     pub use crate::match_loop::{
         DeathRule, MAX_SHIPS, MatchResults, MatchSettings, MatchState, PLAYER_SPAWNS, RunningMatch,
         ShipFate, ShipResult, player_name,
+    };
+    pub use crate::megastructure::{
+        MegastructureConfig, MegastructureLayout, MegastructureSegment, Slab, SlabKind,
     };
     pub use crate::mine::{Mine, MineConfig};
     pub use crate::noise::{Noise, NoiseKind, Noises};

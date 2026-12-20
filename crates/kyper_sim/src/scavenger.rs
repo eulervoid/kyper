@@ -14,7 +14,6 @@ use avian2d::prelude::*;
 use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
-use crate::megastructure::MegastructureFootprint;
 use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::{BeamInput, TractorBeam};
@@ -25,6 +24,7 @@ use crate::grappler::Grappler;
 use crate::health::{Destroyed, Health};
 use crate::light::{Exposure, Observable};
 use crate::match_loop::MatchState;
+use crate::megastructure::MegastructureFootprint;
 use crate::mine::{Harm, Mine, hazard_spots};
 use crate::pickup::{Pickup, PickupConfig};
 use crate::rng::SimRng;

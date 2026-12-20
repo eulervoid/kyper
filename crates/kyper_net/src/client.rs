@@ -11,6 +11,7 @@ use kyper_sim::mine::mine_physics;
 use kyper_sim::pickup::pickup_physics;
 use kyper_sim::prelude::*;
 use kyper_sim::probe::probe_physics;
+use kyper_sim::rig::{MiningRig, RigConfig, rig_physics};
 use kyper_sim::salvage::derelict_physics;
 use kyper_sim::scavenger::{nest_physics, scavenger_physics};
 use kyper_sim::seeker::seeker_physics;
@@ -48,6 +49,7 @@ impl Plugin for NetClientPlugin {
         .add_observer(asteroid_blueprint)
         .add_observer(pickup_blueprint)
         .add_observer(canister_blueprint)
+        .add_observer(rig_blueprint)
         .add_observer(transport_blueprint)
         .add_observer(mine_blueprint)
         .add_observer(seeker_blueprint)
@@ -268,6 +270,17 @@ fn canister_blueprint(
         commands
             .entity(trigger.entity)
             .insert(canister_physics(&config));
+    }
+}
+
+fn rig_blueprint(
+    trigger: On<Add<MiningRig>>,
+    without_body: Query<(), Without<RigidBody>>,
+    config: Res<RigConfig>,
+    mut commands: Commands,
+) {
+    if without_body.contains(trigger.entity) {
+        commands.entity(trigger.entity).insert(rig_physics(&config));
     }
 }
 

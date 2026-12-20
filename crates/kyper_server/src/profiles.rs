@@ -297,6 +297,8 @@ fn give_loadouts_back_on_exit(
 mod tests {
     use std::time::Duration;
 
+    use kyper_sim::crystal::{CrystalKind, Crystals};
+
     use bevy::state::app::StatesPlugin;
     use bevy::time::TimeUpdateStrategy;
     use kyper_net::iroh::{EndpointId, RemoteEndpointId, SecretKey};
@@ -334,7 +336,7 @@ mod tests {
     fn stocked_profile() -> Profile {
         let mut profile = Profile::default();
         profile.stash.bank(&Haul {
-            crystals: 100,
+            crystals: Crystals::of(CrystalKind::Common, 100),
             extracted: repair_kits(1),
             lost: Gear::default(),
         });
@@ -429,7 +431,7 @@ mod tests {
         let config = (HoldConfig::default(), ModuleConfig::default());
         let mut profile = stocked_profile();
         profile.stash.bank(&Haul {
-            crystals: 200,
+            crystals: Crystals::of(CrystalKind::Common, 200),
             ..default()
         });
         let light = StockFitting::Light.fitting();
@@ -489,7 +491,7 @@ mod tests {
             ships: vec![ShipResult {
                 name: "P1".into(),
                 haul: Haul {
-                    crystals: 7,
+                    crystals: Crystals::of(CrystalKind::Common, 7),
                     extracted: repair_kits(2),
                     lost: Gear::default(),
                 },

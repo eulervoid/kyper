@@ -103,7 +103,7 @@ pub const OUT_LINGER_SECS: f64 = 2.5;
 #[derive(Resource, Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MatchResults {
     pub seed: u64,
-    /// Every ship, most crystals banked first.
+    /// Every ship, most credits banked first.
     pub ships: Vec<ShipResult>,
 }
 
@@ -135,6 +135,8 @@ pub(crate) fn plugin(app: &mut App) {
                 // A network client follows the host's match instead (`RunningMatch` arrives
                 // from the host).
                 begin_match.run_if(is_authoritative),
+                // First, on an RNG of its own: everything else keeps clear of it.
+                crate::megastructure::place_megastructure.run_if(is_authoritative),
                 crate::asteroid::spawn_asteroid_field.run_if(is_authoritative),
                 // After the asteroid field, which the mines keep clear of.
                 crate::mine::scatter_mines.run_if(is_authoritative),
@@ -256,7 +258,8 @@ fn end_match(
     ship_results.sort_by(|a, b| {
         b.haul
             .crystals
-            .cmp(&a.haul.crystals)
+            .credits()
+            .cmp(&a.haul.crystals.credits())
             .then_with(|| a.name.cmp(&b.name))
     });
     commands.insert_resource(MatchResults {

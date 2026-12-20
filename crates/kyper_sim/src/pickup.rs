@@ -11,7 +11,7 @@ use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
 use crate::beam::TractorBeam;
-use crate::crystal::{CrystalConfig, Spill, spawn_crystal_pickups};
+use crate::crystal::{CrystalConfig, CrystalKind, Crystals, Spill, spawn_crystal_pickups};
 use crate::fitting::Module;
 use crate::health::Destroyed;
 use crate::hold::{Hold, HoldConfig, Thing};
@@ -64,7 +64,11 @@ impl Default for PickupConfig {
 #[reflect(Component)]
 #[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub enum Pickup {
-    Crystals { units: u32 },
+    /// Crystals of one kind.
+    Crystals {
+        kind: CrystalKind,
+        units: u32,
+    },
     Item(ItemKind),
     Weapon(WeaponKind),
     Module(Module),
@@ -74,7 +78,7 @@ impl Pickup {
     /// Whether a ship with this hold can take (some of) it.
     pub fn fits(&self, hold: &Hold, config: &HoldConfig) -> bool {
         match *self {
-            Pickup::Crystals { units } => units > 0 && hold.room_for_crystals(config) > 0,
+            Pickup::Crystals { units, .. } => units > 0 && hold.room_for_crystals(config) > 0,
             Pickup::Item(kind) => hold.fits(Thing::Item(kind), config),
             Pickup::Weapon(kind) => hold.fits(Thing::Weapon(kind), config),
             Pickup::Module(module) => hold.fits(Thing::Module(module), config),
@@ -84,8 +88,13 @@ impl Pickup {
     /// Puts as much of it into the hold as fits; returns whether all of it went in.
     pub(crate) fn stow(&mut self, hold: &mut Hold, config: &HoldConfig) -> bool {
         match *self {
-            Pickup::Crystals { ref mut units } => {
-                *units -= hold.add_crystals(*units, config);
+            Pickup::Crystals {
+                kind,
+                ref mut units,
+            } => {
+                *units -= hold
+                    .add_crystals(Crystals::of(kind, *units), config)
+                    .units();
                 *units == 0
             }
             Pickup::Item(kind) => hold.add(Thing::Item(kind), config),
@@ -109,18 +118,16 @@ pub(crate) fn plugin(app: &mut App) {
                     .before(crate::loadout::lose_loadouts_of_destroyed_ships),
                 collect_pickups
                     .in_set(SimSet::Gameplay)
-                    .after(crate::canister::extract),
+                    .after(crate::canister::transfer_canisters),
             )
                 .run_if(is_authoritative),
         )
         // On every instance, like any other force: pickups and cargo are predicted.
-        // After crystals knocked off this tick exist, so they feel the pull like any other, and
-        // after canisters filled or emptied holds, so the pull sees the room that is left.
+        // After canisters filled or emptied holds, so the pull sees the room that is left.
         .add_systems(
             FixedUpdate,
             pull_crystals
                 .in_set(SimSet::Gameplay)
-                .after(crate::crystal::knock_off_crystals)
                 .after(crate::canister::transfer_canisters)
                 .before(collect_pickups),
         );
@@ -204,7 +211,7 @@ pub(crate) fn drop_loot_of_destroyed_ships(
             &config,
             &crystal_config,
             Spill {
-                units: crystals,
+                crystals,
                 origin: position.0,
                 velocity: velocity.0,
                 direction: Vec2::ZERO,
@@ -249,7 +256,7 @@ pub(crate) fn pull_crystals(
         .collect();
     for (entity, pickup, mut forces) in &mut pickups {
         match pickup {
-            Pickup::Crystals { units } if *units > 0 => {}
+            Pickup::Crystals { units, .. } if *units > 0 => {}
             Pickup::Crystals { .. } | Pickup::Item(_) | Pickup::Weapon(_) | Pickup::Module(_) => {
                 continue;
             }

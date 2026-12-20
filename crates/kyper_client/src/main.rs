@@ -25,6 +25,8 @@ mod laser;
 mod lighting;
 mod lobby;
 mod match_menu;
+mod megastructure;
+mod mining;
 mod models;
 mod net;
 mod ram;
@@ -109,8 +111,8 @@ fn main() {
             ram::plugin,
             gun::plugin,
             laser::plugin,
-            canister::plugin,
-            shot::plugin,
+            (canister::plugin, mining::plugin),
+            (shot::plugin, megastructure::plugin),
         ))
         .add_systems(OnEnter(GameState::Match), start_match)
         .add_systems(OnExit(GameState::Match), end_views)

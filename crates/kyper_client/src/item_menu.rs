@@ -139,6 +139,7 @@ pub fn ready_item(chosen: ReadyItem, hold: &Hold) -> Option<ItemKind> {
             ItemKind::Flare => &[ItemKind::Flare],
             ItemKind::Smoke => &[ItemKind::Smoke],
             ItemKind::Decoy => &[ItemKind::Decoy],
+            ItemKind::MiningRig => &[ItemKind::MiningRig],
         }
     };
     chosen

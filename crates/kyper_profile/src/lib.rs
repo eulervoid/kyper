@@ -20,9 +20,6 @@ use kyper_sim::ship_stats::{ModuleConfig, ShipStats};
 use kyper_sim::weapon::WeaponKind;
 use serde::{Deserialize, Serialize};
 
-/// Credits a banked crystal is worth.
-pub const CREDITS_PER_CRYSTAL: u64 = 1;
-
 /// What a thing costs at the base station; `None` for [`Loadout::FREE_WEAPON`], which
 /// costs nothing and is never stashed, so there is nothing to buy.
 pub fn price(thing: Thing) -> Option<u64> {
@@ -36,6 +33,7 @@ pub fn price(thing: Thing) -> Option<u64> {
         Thing::Item(ItemKind::Flare) => Some(15),
         Thing::Item(ItemKind::Smoke) => Some(20),
         Thing::Item(ItemKind::Decoy) => Some(25),
+        Thing::Item(ItemKind::MiningRig) => Some(120),
         Thing::Weapon(WeaponKind::MiningLaser) => Some(60),
         Thing::Weapon(WeaponKind::Cannon) => None,
         Thing::Weapon(WeaponKind::GrenadeLauncher) => Some(90),
@@ -208,7 +206,7 @@ impl Stash {
 
     /// Banks what a ship brought out: its crystals become credits, its gear goes in.
     pub fn bank(&mut self, haul: &Haul) {
-        self.credits += haul.crystals as u64 * CREDITS_PER_CRYSTAL;
+        self.credits += haul.crystals.credits() as u64;
         self.put(&haul.extracted);
     }
 
@@ -340,6 +338,7 @@ fn data_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kyper_sim::crystal::{CrystalKind, Crystals};
     use kyper_sim::fitting::StockFitting;
 
     fn gear(items: &[ItemKind], weapons: &[WeaponKind]) -> Gear {
@@ -420,7 +419,7 @@ mod tests {
     fn modules_are_banked_when_extracted_and_not_when_lost() {
         let mut stash = Stash::default();
         stash.bank(&Haul {
-            crystals: 0,
+            crystals: Crystals::of(CrystalKind::Common, 0),
             extracted: Gear {
                 modules: vec![Module::Frame, Module::Frame],
                 ..Gear::default()
@@ -440,7 +439,7 @@ mod tests {
         let cost: u64 = wanted.iter().map(|&module| module_price(module)).sum();
         let mut stash = Stash::default();
         stash.bank(&Haul {
-            crystals: (cost / CREDITS_PER_CRYSTAL) as u32 - 1,
+            crystals: Crystals::of(CrystalKind::Common, cost as u32 - 1),
             ..Default::default()
         });
         let before = stash.clone();
@@ -448,7 +447,7 @@ mod tests {
         assert_eq!(stash, before);
 
         stash.bank(&Haul {
-            crystals: 1,
+            crystals: Crystals::of(CrystalKind::Common, 1),
             ..Default::default()
         });
         assert!(stash.buy_modules(&wanted));
@@ -529,11 +528,11 @@ mod tests {
     fn a_haul_banks_credits_and_gear_but_not_what_was_lost() {
         let mut stash = Stash::default();
         stash.bank(&Haul {
-            crystals: 40,
+            crystals: Crystals::of(CrystalKind::Common, 40),
             extracted: gear(&[ItemKind::ShieldCharge], &[WeaponKind::GrenadeLauncher]),
             lost: gear(&[ItemKind::RepairKit], &[]),
         });
-        assert_eq!(stash.credits(), 40 * CREDITS_PER_CRYSTAL);
+        assert_eq!(stash.credits(), 40);
         assert_eq!(stash.item_count(ItemKind::ShieldCharge), 1);
         assert_eq!(stash.weapon_count(WeaponKind::GrenadeLauncher), 1);
         assert_eq!(stash.item_count(ItemKind::RepairKit), 0);
@@ -547,7 +546,7 @@ mod tests {
         let mut stash = Stash::default();
         assert!(!stash.buy(shield));
         stash.bank(&Haul {
-            crystals: (cost / CREDITS_PER_CRYSTAL) as u32,
+            crystals: Crystals::of(CrystalKind::Common, cost as u32),
             ..Default::default()
         });
         assert!(stash.buy(shield));
@@ -561,11 +560,11 @@ mod tests {
     fn the_free_weapon_is_not_for_sale() {
         let mut stash = Stash::default();
         stash.bank(&Haul {
-            crystals: 1000,
+            crystals: Crystals::of(CrystalKind::Common, 1000),
             ..Default::default()
         });
         assert!(!stash.buy(Thing::Weapon(Loadout::FREE_WEAPON)));
-        assert_eq!(stash.credits(), 1000 * CREDITS_PER_CRYSTAL);
+        assert_eq!(stash.credits(), 1000);
     }
 
     #[test]
@@ -580,7 +579,7 @@ mod tests {
 
         let mut profile = Profile::default();
         profile.stash.bank(&Haul {
-            crystals: 12,
+            crystals: Crystals::of(CrystalKind::Common, 12),
             extracted: gear(&[ItemKind::RepairKit], &[WeaponKind::ChargeCannon]),
             lost: Gear::default(),
         });

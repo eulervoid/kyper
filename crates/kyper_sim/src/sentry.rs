@@ -39,8 +39,6 @@ use crate::{SimSet, SimTick, is_authoritative};
 pub struct SentryConfig {
     /// At most this many sentries, on the richest rocks.
     pub count: usize,
-    /// Only rocks with at least this crystal reserve get a sentry.
-    pub min_reserve: f32,
     pub half_size: Vec2,
     pub density: f32,
     pub max_health: f32,
@@ -79,7 +77,6 @@ impl Default for SentryConfig {
     fn default() -> Self {
         Self {
             count: 6,
-            min_reserve: 120.0,
             half_size: Vec2::new(0.6, 0.5),
             density: 4.0,
             max_health: 30.0,
@@ -254,7 +251,7 @@ pub fn spawn_sentry(
     Some(sentry)
 }
 
-/// Sentries on the richest rocks, at a random spot of each one's surface. Authoritative;
+/// Sentries on the rocks with the most valuable deposits, at a random spot of each one's surface. Authoritative;
 /// runs when a match starts, after the asteroid field exists.
 pub(crate) fn place_sentries(
     mut commands: Commands,
@@ -268,11 +265,9 @@ pub(crate) fn place_sentries(
         &CrystalDeposit,
     )>,
 ) {
-    let mut rich: Vec<_> = asteroids
-        .iter()
-        .filter(|(.., deposit)| deposit.reserve >= config.min_reserve)
-        .collect();
-    rich.sort_by(|a, b| b.4.reserve.total_cmp(&a.4.reserve));
+    // The most valuable deposits first.
+    let mut rich: Vec<_> = asteroids.iter().collect();
+    rich.sort_by_key(|(.., deposit)| std::cmp::Reverse(deposit.reserve * deposit.kind.credits()));
     for (asteroid, position, rotation, shape, _) in rich.into_iter().take(config.count) {
         let direction = Vec2::from_angle(rng.random_range(0.0..TAU));
         spawn_sentry(

@@ -15,6 +15,7 @@ use bevy::prelude::*;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
+use crate::megastructure::MegastructureFootprint;
 use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::explosion::{Blast, spawn_explosion};
@@ -165,12 +166,14 @@ pub(crate) fn scatter_mines(
     arena: Res<ArenaConfig>,
     field: Res<AsteroidFieldConfig>,
     asteroids: Query<(&Position, &AsteroidShape)>,
+    footprint: Res<MegastructureFootprint>,
 ) {
     let spots = hazard_spots(
         &mut rng,
         &arena,
         &field,
         &asteroids,
+        &footprint,
         Harm::Harmful { ships: &[] },
         &[],
         config.count,
@@ -198,6 +201,7 @@ pub(crate) fn hazard_spots(
     arena: &ArenaConfig,
     field: &AsteroidFieldConfig,
     asteroids: &Query<(&Position, &AsteroidShape)>,
+    footprint: &MegastructureFootprint,
     harm: Harm,
     taken: &[Vec2],
     count: usize,
@@ -241,6 +245,7 @@ pub(crate) fn hazard_spots(
             .all(|&ship| ship.distance(spot) > ship_clearance + radius);
         if spot.length() > centre_clearance + radius
             && clear_of_rocks
+            && footprint.is_clear(spot, radius + 1.5)
             && clear_of_hazards
             && clear_of_ships
         {

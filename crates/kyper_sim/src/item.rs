@@ -39,10 +39,13 @@ pub enum ItemKind {
     /// Flies on along the aim, as loud as a ship: listeners hear its engine and probes
     /// ping it.
     Decoy,
+    /// Set on the vein the turret points at: drills on its own and pushes out full
+    /// canisters ([`crate::rig`]).
+    MiningRig,
 }
 
 impl ItemKind {
-    pub const ALL: [ItemKind; 9] = [
+    pub const ALL: [ItemKind; 10] = [
         ItemKind::ShieldCharge,
         ItemKind::RepairKit,
         ItemKind::BasicProbe,
@@ -52,6 +55,7 @@ impl ItemKind {
         ItemKind::Flare,
         ItemKind::Smoke,
         ItemKind::Decoy,
+        ItemKind::MiningRig,
     ];
 
     /// Whether using this item (not a launched one: those don't take a use) would change
@@ -66,7 +70,8 @@ impl ItemKind {
             | ItemKind::Mine
             | ItemKind::Flare
             | ItemKind::Smoke
-            | ItemKind::Decoy => false,
+            | ItemKind::Decoy
+            | ItemKind::MiningRig => false,
         }
     }
 }
@@ -179,7 +184,8 @@ pub(crate) fn use_items(
                             | ItemKind::Mine
                             | ItemKind::Flare
                             | ItemKind::Smoke
-                            | ItemKind::Decoy => {}
+                            | ItemKind::Decoy
+                            | ItemKind::MiningRig => {}
                         }
                     }
                     continue;

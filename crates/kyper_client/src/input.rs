@@ -80,7 +80,7 @@ struct Brake;
 
 #[derive(InputAction)]
 #[action_output(f32)]
-struct Deploy;
+struct Drill;
 
 /// Hold to call the evac transport.
 #[derive(InputAction)]
@@ -134,7 +134,7 @@ pub enum ShipInputGate {
     /// The ship gets neutral input (lights stay as they are).
     Blocked,
     /// The ship flies, but its buttons stay off until every one is released, so the press
-    /// that closed the menu (or started the match) doesn't fire or deploy.
+    /// that closed the menu (or started the match) doesn't fire or drill.
     AwaitingRelease,
 }
 
@@ -157,10 +157,10 @@ enum ItemPress {
 }
 
 /// Buttons that used the item menu while it was open (South, the left click): they stay off
-/// for the ship until released, so closing the menu doesn't deploy a canister or fire.
+/// for the ship until released, so closing the menu doesn't drill or fire.
 #[derive(Component, Default, Clone, Copy)]
 struct SpentOnMenu {
-    deploy: bool,
+    drill: bool,
     fire: bool,
 }
 
@@ -257,7 +257,7 @@ pub enum HeldButton {
     ReelIn,
     ReelOut,
     Brake,
-    Deploy,
+    Drill,
     Beacon,
     FillCanister,
     EmptyCanister,
@@ -275,7 +275,7 @@ impl std::str::FromStr for HeldButton {
             "reel_in" => Self::ReelIn,
             "reel_out" => Self::ReelOut,
             "brake" => Self::Brake,
-            "deploy" => Self::Deploy,
+            "drill" => Self::Drill,
             "beacon" => Self::Beacon,
             "fill_canister" => Self::FillCanister,
             "empty_canister" => Self::EmptyCanister,
@@ -298,16 +298,24 @@ const BUTTON_ACTUATION: f32 = 0.5;
 /// Stick deflection above which the right stick takes over aiming.
 const STICK_AIM_THRESHOLD: f32 = 0.3;
 
-/// A player pressed deploy for `ship` (a fresh press that reaches the ship, not one the
+/// A player pressed drill for `ship` (a fresh press that reaches the ship, not one the
 /// item menu took).
 #[derive(Message, Debug, Clone, Copy)]
-pub struct DeployPressed {
+pub struct DrillPressed {
     pub ship: Entity,
+}
+
+/// A player used an item for `ship`, with a tap or from the item menu.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct ItemUsed {
+    pub ship: Entity,
+    pub kind: ItemKind,
 }
 
 pub fn plugin(app: &mut App) {
     app.add_plugins(EnhancedInputPlugin)
-        .add_message::<DeployPressed>()
+        .add_message::<DrillPressed>()
+        .add_message::<ItemUsed>()
         .add_input_context::<PlayerController>()
         .insert_resource(SteeringScheme::from_env().unwrap_or_default())
         .add_systems(
@@ -468,8 +476,8 @@ pub fn spawn_local_controller(
                     Binding(GamepadButton::LeftThumb)
                 ]
                 --
-                Action::<Deploy>::new()
-                ControlName("DEPLOY CANISTER")
+                Action::<Drill>::new()
+                ControlName("DRILL (HOLD)")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::KeyF)
@@ -560,7 +568,7 @@ struct ActionQueries<'w, 's> {
     reel_in: Query<'w, 's, &'static TriggerState, With<Action<ReelIn>>>,
     reel_out: Query<'w, 's, &'static TriggerState, With<Action<ReelOut>>>,
     brake: Query<'w, 's, &'static TriggerState, With<Action<Brake>>>,
-    deploy: Query<'w, 's, &'static TriggerState, With<Action<Deploy>>>,
+    drill: Query<'w, 's, &'static TriggerState, With<Action<Drill>>>,
     beacon: Query<'w, 's, &'static TriggerState, With<Action<Beacon>>>,
     fill_canister: Query<'w, 's, &'static TriggerState, With<Action<FillCanister>>>,
     empty_canister: Query<'w, 's, &'static TriggerState, With<Action<EmptyCanister>>>,
@@ -578,7 +586,7 @@ impl ActionQueries<'_, '_> {
             HeldButton::ReelIn => self.reel_in.contains(action),
             HeldButton::ReelOut => self.reel_out.contains(action),
             HeldButton::Brake => self.brake.contains(action),
-            HeldButton::Deploy => self.deploy.contains(action),
+            HeldButton::Drill => self.drill.contains(action),
             HeldButton::Beacon => self.beacon.contains(action),
             HeldButton::FillCanister => self.fill_canister.contains(action),
             HeldButton::EmptyCanister => self.empty_canister.contains(action),
@@ -594,7 +602,7 @@ impl ActionQueries<'_, '_> {
             || pressed(actions, &self.reel_in)
             || pressed(actions, &self.reel_out)
             || pressed(actions, &self.brake)
-            || pressed(actions, &self.deploy)
+            || pressed(actions, &self.drill)
             || pressed(actions, &self.beacon)
             || pressed(actions, &self.fill_canister)
             || pressed(actions, &self.empty_canister)
@@ -693,8 +701,9 @@ fn write_ship_input(
         &GlobalTransform,
         &Hold,
     )>,
-    mut deploy_held: Local<bevy::ecs::entity::EntityHashSet>,
-    mut deploy_presses: MessageWriter<DeployPressed>,
+    mut drill_held: Local<bevy::ecs::entity::EntityHashSet>,
+    mut drill_presses: MessageWriter<DrillPressed>,
+    mut item_uses: MessageWriter<ItemUsed>,
 ) {
     for (
         (ctrl_actions, ship, camera, device),
@@ -740,9 +749,9 @@ fn write_ship_input(
         };
 
         // While the menu is open, South and a right stick click (a left click on the
-        // keyboard) use the highlighted item instead of deploying, toggling lights or firing.
+        // keyboard) use the highlighted item instead of drilling, toggling lights or firing.
         let menu_was_open = menu.is_open();
-        let deploy_pressed = pressed(ctrl_actions, &actions.deploy);
+        let drill_pressed = pressed(ctrl_actions, &actions.drill);
         let fire_pressed = pressed(ctrl_actions, &actions.fire);
         let lights_pressed = pressed(ctrl_actions, &actions.toggle_lights);
         let cursor_fire = *device == InputDevice::KeyboardMouse && fire_pressed;
@@ -755,7 +764,7 @@ fn write_ship_input(
                         pointer.filter(|offset| offset.length() > CURSOR_POINTER_MIN)
                     }
                 },
-                use_button: deploy_pressed || lights_pressed || cursor_fire,
+                use_button: drill_pressed || lights_pressed || cursor_fire,
             };
             menu.step(controls, now, hold, &mut ready)
         } else {
@@ -763,9 +772,10 @@ fn write_ship_input(
             None
         };
         let menu_open = menu_was_open || menu.is_open();
-        spent.deploy = deploy_pressed && (spent.deploy || menu_open);
+        spent.drill = drill_pressed && (spent.drill || menu_open);
         spent.fire = cursor_fire && (spent.fire || menu_open);
         if let Some(kind) = used_now {
+            item_uses.write(ItemUsed { ship: ship.0, kind });
             *item_press = ItemPress::Pressing {
                 kind,
                 until_secs: now + SHORT_PRESS_SECS,
@@ -819,7 +829,7 @@ fn write_ship_input(
                 beam: pressed(ctrl_actions, &actions.beam),
                 reel,
                 brake: pressed(ctrl_actions, &actions.brake),
-                deploy: deploy_pressed && !spent.deploy,
+                drill: drill_pressed && !spent.drill,
                 canister,
                 lights: lights.on,
                 beacon: pressed(ctrl_actions, &actions.beacon),
@@ -835,12 +845,12 @@ fn write_ship_input(
             }
         }
         .sanitized();
-        if new_input.deploy {
-            if deploy_held.insert(ship.0) {
-                deploy_presses.write(DeployPressed { ship: ship.0 });
+        if new_input.drill {
+            if drill_held.insert(ship.0) {
+                drill_presses.write(DrillPressed { ship: ship.0 });
             }
         } else {
-            deploy_held.remove(&ship.0);
+            drill_held.remove(&ship.0);
         }
         apply_ship_input(&mut input, network_input, new_input);
     }
@@ -1112,9 +1122,9 @@ mod tests {
     }
 
     /// Held, RB opens the menu: the turret holds its aim, and South uses the highlighted
-    /// item instead of deploying a canister, also after the menu closes while it is held.
+    /// item instead of drilling, also after the menu closes while it is held.
     #[test]
-    fn south_in_the_open_menu_uses_the_item_and_deploys_nothing() {
+    fn south_in_the_open_menu_uses_the_item_and_drills_nothing() {
         let (mut app, ship) = app_with_player(connect_gamepad);
         app.insert_resource(TimeUpdateStrategy::ManualDuration(
             std::time::Duration::from_millis(100),
@@ -1126,13 +1136,13 @@ mod tests {
         app.update();
         set_trigger(&mut app, gamepad, GamepadButton::South, 1.0);
         assert_eq!(input(&app, ship).use_item, Some(ItemKind::Rocket));
-        assert!(!input(&app, ship).deploy);
+        assert!(!input(&app, ship).drill);
         set_trigger(&mut app, gamepad, GamepadButton::RightTrigger, 0.0);
         app.update();
-        assert!(!input(&app, ship).deploy, "South still held from the menu");
+        assert!(!input(&app, ship).drill, "South still held from the menu");
         set_trigger(&mut app, gamepad, GamepadButton::South, 0.0);
         set_trigger(&mut app, gamepad, GamepadButton::South, 1.0);
-        assert!(input(&app, ship).deploy, "a fresh press deploys again");
+        assert!(input(&app, ship).drill, "a fresh press drills again");
     }
 
     /// The 8BitDo Pro 2 sometimes comes to rest a little above zero after a release.

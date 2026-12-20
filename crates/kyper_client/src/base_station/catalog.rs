@@ -56,6 +56,9 @@ pub(super) fn description(thing: Thing) -> &'static str {
         Thing::Item(ItemKind::Rocket) => {
             "SPEEDS UP AND EXPLODES WHERE IT HITS: A DIRECT HIT TAKES A FULL SHIELD AND PART OF THE HULL. IT DOESN'T HOME."
         }
+        Thing::Item(ItemKind::MiningRig) => {
+            "DRILLS A VEIN ON ITS OWN AND PUSHES OUT A FULL CANISTER EVERY 10 UNITS. LOUD, AND ANYONE CAN TAKE WHAT IT MAKES: GUARD IT."
+        }
         Thing::Item(ItemKind::Mine) => {
             "BLOWS UP ON ANY SHIP THAT COMES CLOSE, YOURS TOO. HARMLESS FOR 2 S AFTER IT IS DROPPED."
         }
@@ -144,6 +147,9 @@ pub(super) fn usage(thing: Thing, buttons: &UseButtons) -> String {
         }
         Thing::Item(ItemKind::Mine) => item_use("DROPPED BEHIND YOU"),
         Thing::Item(ItemKind::Smoke) => item_use("DROPPED WHERE YOU ARE"),
+        Thing::Item(ItemKind::MiningRig) => {
+            item_use("SET ON THE VEIN YOUR AIM POINTS AT, UP TO 12 M OFF")
+        }
         Thing::Weapon(_) => format!(
             "FIT IT, OR CARRY IT AS A SPARE. {} FIRES THE FITTED WEAPON, {} SWAPS IN THE NEXT SPARE.",
             buttons.fire, buttons.swap_weapon
@@ -406,6 +412,24 @@ fn art(thing: Thing) -> Art {
             "......1221......",
             ".......11.......",
             "................",
+        ],
+        Thing::Item(ItemKind::MiningRig) => [
+            "................",
+            "......1##1......",
+            "..111111111111..",
+            "..143333333341..",
+            "..132222222231..",
+            "..132222222231..",
+            "..133333333331..",
+            "..111114411111..",
+            "......1441......",
+            "......1441......",
+            ".......11.......",
+            "..11111441111...",
+            ".1222221122221..",
+            "12222#####22221.",
+            "1222222222#2221.",
+            "1111111111111111",
         ],
         Thing::Weapon(WeaponKind::MiningLaser) => [
             ".......+#.......",

@@ -38,8 +38,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::arena::ArenaConfig;
 use crate::beam::TractorBeam;
-use crate::canister::{Canister, CanisterState};
-use crate::crystal::{CrystalConfig, Spill, spawn_crystal_pickups};
+use crate::canister::Canister;
+use crate::crystal::{CrystalConfig, Crystals, Spill, spawn_crystal_pickups};
 use crate::health::{Damage, Destroyed, Health, HitZone, HitZoneDestroyed, HitZones, Shield};
 use crate::hold::Hold;
 use crate::input::ShipInput;
@@ -200,20 +200,22 @@ pub struct Transport {
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Container {
     Intact {
-        units: u32,
+        crystals: Crystals,
     },
     /// Shot open: it spilled what it held and takes no more.
     Breached,
 }
 
 impl Container {
-    pub const EMPTY: Container = Container::Intact { units: 0 };
+    pub const EMPTY: Container = Container::Intact {
+        crystals: Crystals::NONE,
+    };
 
-    /// The units it holds, which bank or spill with it.
-    pub fn units(self) -> u32 {
+    /// The crystals it holds, which bank or spill with it.
+    pub fn crystals(self) -> Crystals {
         match self {
-            Container::Intact { units } => units,
-            Container::Breached => 0,
+            Container::Intact { crystals } => crystals,
+            Container::Breached => Crystals::NONE,
         }
     }
 }
@@ -320,42 +322,43 @@ impl Transport {
     }
 
     /// The crystals aboard: what its intact containers hold.
-    pub fn load(&self) -> u32 {
-        self.containers
-            .iter()
-            .map(|container| container.units())
-            .sum()
+    pub fn load(&self) -> Crystals {
+        let mut load = Crystals::NONE;
+        for container in &self.containers {
+            load.add(container.crystals());
+        }
+        load
     }
 
     /// Whether every intact container is full, so it takes no more.
     pub fn is_full(&self, capacity: u32) -> bool {
         self.containers.iter().all(|container| match container {
-            Container::Intact { units } => *units >= capacity,
+            Container::Intact { crystals } => crystals.units() >= capacity,
             Container::Breached => true,
         })
     }
 
-    /// Stows `units`: each goes into the first intact container with room, then, once all
-    /// are full, into the emptiest. Returns the units left over when every container is
-    /// breached.
-    pub fn stow(&mut self, units: u32, capacity: u32) -> u32 {
-        for unit in 0..units {
-            let with_room = self.containers.iter().position(
-                |container| matches!(container, Container::Intact { units } if *units < capacity),
-            );
+    /// Stows `crystals`: each unit goes into the first intact container with room, then,
+    /// once all are full, into the emptiest. Returns what is left over when every container
+    /// is breached.
+    pub fn stow(&mut self, mut crystals: Crystals, capacity: u32) -> Crystals {
+        while !crystals.is_empty() {
+            let with_room = self.containers.iter().position(|container| {
+                matches!(container, Container::Intact { crystals } if crystals.units() < capacity)
+            });
             let emptiest = || {
                 (0..CONTAINERS)
                     .filter(|&index| matches!(self.containers[index], Container::Intact { .. }))
-                    .min_by_key(|&index| self.containers[index].units())
+                    .min_by_key(|&index| self.containers[index].crystals().units())
             };
             let Some(index) = with_room.or_else(emptiest) else {
-                return units - unit;
+                return crystals;
             };
-            if let Container::Intact { units } = &mut self.containers[index] {
-                *units += 1;
+            if let Container::Intact { crystals: held } = &mut self.containers[index] {
+                held.add(crystals.take(1));
             }
         }
-        0
+        Crystals::NONE
     }
 
     /// Whether the caller's beacon is held off: while this transport comes for it, or
@@ -448,8 +451,8 @@ impl TransportState {
     /// Leaving without its caller, with `load` units aboard (empty if none: then it takes no
     /// more), taking crystals over the tether until `loads_until_tick`, its course still to
     /// be planned.
-    pub fn leaving_with(load: u32, loads_until_tick: u64) -> Self {
-        if load > 0 {
+    pub fn leaving_with(load: Crystals, loads_until_tick: u64) -> Self {
+        if !load.is_empty() {
             TransportState::Hauling {
                 course: Course::Holding,
                 loads_until_tick,
@@ -531,7 +534,7 @@ pub(crate) fn plugin(app: &mut App) {
             (charge_beacons, call_transports.run_if(is_authoritative))
                 .chain()
                 .in_set(SimSet::Control)
-                .after(crate::canister::deploy_canisters),
+                .after(crate::item::use_items),
         )
         .add_systems(
             FixedUpdate,
@@ -979,7 +982,7 @@ pub(crate) fn fly_transports(
                 if let Ok((_, mut haul, mut hold, mut weapons, mut loadout)) =
                     ships.get_mut(transport.caller)
                 {
-                    haul.crystals += load;
+                    haul.crystals.add(load);
                     haul.extract(&mut hold, &mut weapons, &mut loadout);
                     commands
                         .entity(transport.caller)
@@ -993,7 +996,7 @@ pub(crate) fn fly_transports(
             // The caller stays in the arena; only its load is banked.
             TransportState::Hauling { .. } => {
                 if let Ok((_, mut haul, ..)) = ships.get_mut(transport.caller) {
-                    haul.crystals += load;
+                    haul.crystals.add(load);
                 }
                 true
             }
@@ -1194,19 +1197,19 @@ pub(crate) fn dock_callers(
         {
             continue;
         }
-        let mut load = hold.crystals();
+        let carried = hold.crystals();
+        let mut load = carried;
         if let TractorBeam::Attached { target, .. } = *beam {
-            let towed = loot_units(target, &canisters, &pickups);
-            if towed > 0 {
-                load += towed;
+            let towed = loot_crystals(target, &canisters, &pickups);
+            if !towed.is_empty() {
+                load.add(towed);
                 commands.entity(target).despawn();
             }
         }
         // With every container shot open, the caller keeps its crystals (it can't bank
         // them).
         let left = transport.stow(load, config.container_capacity);
-        let banked = hold.crystals().saturating_sub(left);
-        hold.take_crystals(banked);
+        hold.set_crystals(left);
         transport.state = TransportState::Departing {
             course: Course::Holding,
         };
@@ -1237,11 +1240,11 @@ pub(crate) fn load_over_tethers(
             continue;
         };
         let tethered = matches!(*beam, TractorBeam::Attached { target, .. } if target == entity);
-        if !tethered || hold.crystals() == 0 || transport.is_full(config.container_capacity) {
+        if !tethered || hold.crystals().is_empty() || transport.is_full(config.container_capacity) {
             continue;
         }
-        hold.take_crystals(1);
-        transport.stow(1, config.container_capacity);
+        let unit = hold.take_crystals(1);
+        transport.stow(unit, config.container_capacity);
         // Full, a hauling transport takes no more.
         let full = transport.is_full(config.container_capacity);
         if let TransportState::Hauling {
@@ -1287,18 +1290,14 @@ fn nearest_collecting_transport<'a>(
 
 /// Loose canisters near a transport that collects them drift towards its hull, also while
 /// a beam holds them: towing one there banks it, and a beam towing one away wins against
-/// the gentle pull. Welded ones stay put.
+/// the gentle pull.
 pub(crate) fn pull_canisters(
     tick: Res<SimTick>,
     config: Res<TransportConfig>,
     transports: Query<(Entity, &Transport, &Position, &Rotation, &LinearVelocity)>,
     mut canisters: Query<(&Canister, Forces), Without<Transport>>,
 ) {
-    for (canister, mut forces) in &mut canisters {
-        match canister.state {
-            CanisterState::Loose => {}
-            CanisterState::Extracting { .. } => continue,
-        }
+    for (_, mut forces) in &mut canisters {
         let here = forces.position();
         let Some((_, hull, hull_velocity)) = nearest_collecting_transport(
             transports.iter(),
@@ -1317,7 +1316,7 @@ pub(crate) fn pull_canisters(
     }
 }
 
-/// A loose canister that touches the hull of a transport that collects it goes aboard: its
+/// A canister that touches the hull of a transport that collects it goes aboard: its
 /// whole units are stowed in the containers (a full load makes a loading transport leave,
 /// and a hauling one take no more). With every container shot open, it stays outside. Any
 /// transport takes any canister, so towing a rival's canister to yours banks it for you.
@@ -1335,10 +1334,6 @@ pub(crate) fn collect_canisters(
     canisters: Query<(Entity, &Canister, &Position)>,
 ) {
     for (canister_entity, canister, position) in &canisters {
-        match canister.state {
-            CanisterState::Loose => {}
-            CanisterState::Extracting { .. } => continue,
-        }
         let collector = nearest_collecting_transport(
             transports.iter(),
             &config,
@@ -1352,7 +1347,7 @@ pub(crate) fn collect_canisters(
         let Ok((_, mut transport, ..)) = transports.get_mut(transport_entity) else {
             continue;
         };
-        let units = canister.units.floor() as u32;
+        let crystals = canister.crystals;
         let breached = transport
             .containers
             .iter()
@@ -1360,7 +1355,7 @@ pub(crate) fn collect_canisters(
         if breached {
             continue;
         }
-        transport.stow(units, config.container_capacity);
+        transport.stow(crystals, config.container_capacity);
         let full = transport.is_full(config.container_capacity);
         if let TransportState::Hauling {
             loads_until_tick, ..
@@ -1395,7 +1390,7 @@ pub(crate) fn breach_containers(
         ) else {
             continue;
         };
-        let units = container.units();
+        let crystals = container.crystals();
         *container = Container::Breached;
         let outboard_x = if area.center().x < 0.0 {
             area.min.x
@@ -1410,7 +1405,7 @@ pub(crate) fn breach_containers(
             &pickup_config,
             &crystal_config,
             Spill {
-                units,
+                crystals,
                 origin: position.0 + *rotation * flank + outward * (pickup_config.radius + 0.1),
                 velocity: velocity.0,
                 direction: outward,
@@ -1443,7 +1438,7 @@ pub(crate) fn shoot_down_transports(
             &pickup_config,
             &crystal_config,
             Spill {
-                units: transport.load(),
+                crystals: transport.load(),
                 origin: position.0,
                 velocity: velocity.0,
                 direction: Vec2::ZERO,
@@ -1478,18 +1473,18 @@ pub(crate) fn shoot_down_transports(
     }
 }
 
-/// Crystals contained in a canister or crystal pickup (0 for anything else: items, weapons
-/// and modules don't bank).
-pub(crate) fn loot_units(
+/// Crystals contained in a canister or crystal pickup (none in anything else: items,
+/// weapons and modules don't bank).
+pub(crate) fn loot_crystals(
     entity: Entity,
     canisters: &Query<&Canister>,
     pickups: &Query<&Pickup>,
-) -> u32 {
+) -> Crystals {
     if let Ok(canister) = canisters.get(entity) {
-        return canister.units.floor() as u32;
+        return canister.crystals;
     }
     match pickups.get(entity).cloned() {
-        Ok(Pickup::Crystals { units }) => units,
-        Ok(Pickup::Item(_) | Pickup::Weapon(_) | Pickup::Module(_)) | Err(_) => 0,
+        Ok(Pickup::Crystals { kind, units }) => Crystals::of(kind, units),
+        Ok(Pickup::Item(_) | Pickup::Weapon(_) | Pickup::Module(_)) | Err(_) => Crystals::NONE,
     }
 }

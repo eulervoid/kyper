@@ -29,8 +29,8 @@ use crate::input::ControlledShip;
 use crate::item_menu::{ReadyItem, ready_item};
 use crate::render::{
     CHARGE_CANNON_COLOR, DECOY_COLOR, FLARE_COLOR, GRENADE_LAUNCHER_COLOR, MINE_COLOR,
-    MINING_LASER_COLOR, PROBE_COLOR, REPAIR_KIT_COLOR, ROCKET_COLOR, SHIELD_CHARGE_COLOR,
-    SMOKE_COLOR, evac_color,
+    MINING_LASER_COLOR, MINING_RIG_COLOR, PROBE_COLOR, REPAIR_KIT_COLOR, ROCKET_COLOR,
+    SHIELD_CHARGE_COLOR, SMOKE_COLOR, evac_color,
 };
 use crate::roster::InputDevice;
 use crate::shield::ShieldImpact;
@@ -180,8 +180,8 @@ enum HudField {
     Clock,
     State,
     Hold,
-    /// Canisters left to deploy.
-    Canisters,
+    /// What the drill does, or its button.
+    Drill,
     Banked,
     Signature,
     Evac,
@@ -235,6 +235,7 @@ pub(crate) fn item_name(kind: ItemKind) -> &'static str {
         ItemKind::Flare => "FLR",
         ItemKind::Smoke => "SMK",
         ItemKind::Decoy => "DCY",
+        ItemKind::MiningRig => "RIG",
     }
 }
 
@@ -248,6 +249,7 @@ pub(crate) fn item_color(kind: ItemKind) -> Color {
         ItemKind::Flare => FLARE_COLOR,
         ItemKind::Smoke => SMOKE_COLOR,
         ItemKind::Decoy => DECOY_COLOR,
+        ItemKind::MiningRig => MINING_RIG_COLOR,
     }
 }
 
@@ -462,7 +464,7 @@ fn spawn_hud(commands: &mut Commands, font: &UiFont, camera: Entity, layout: Hud
     let clock = text_value(commands, font, HudField::Clock);
     let state = text_value(commands, font, HudField::State);
     let hold = text_value(commands, font, HudField::Hold);
-    let canisters = text_value(commands, font, HudField::Canisters);
+    let drill = text_value(commands, font, HudField::Drill);
     let banked = text_value(commands, font, HudField::Banked);
     let evac = text_value(commands, font, HudField::Evac);
     let columns = [
@@ -473,7 +475,7 @@ fn spawn_hud(commands: &mut Commands, font: &UiFont, camera: Entity, layout: Hud
         column(commands, font, "GUN", weapon, 84.0),
         column(commands, font, "ITEM", items, 76.0),
         column(commands, font, "HOLD", hold, 64.0),
-        column(commands, font, "CANS", canisters, 60.0),
+        column(commands, font, "DRILL", drill, 60.0),
         column(commands, font, "BANKED", banked, 44.0),
         column(commands, font, "SIGNAL", signature, 56.0),
         column(commands, font, "EVAC", evac, 150.0),
@@ -919,13 +921,15 @@ struct HudText {
     clock: String,
     state: String,
     hold: String,
-    canisters: String,
+    drill: String,
     banked: String,
     signature: &'static str,
     evac: String,
     seen: bool,
     inactive: bool,
     hold_full: bool,
+    /// Anchored to a rock: can't move, and exposed.
+    anchored: bool,
     evac_color: Color,
 }
 
@@ -937,10 +941,11 @@ fn update_hud(
     running: Option<Res<RunningMatch>>,
     config: Res<TransportConfig>,
     hold_config: Res<HoldConfig>,
+    drill_config: Res<DrillConfig>,
     views: Query<(Entity, &PlayerView)>,
     ships: Query<(
         &Hold,
-        &CanisterDeployer,
+        &Drill,
         &Haul,
         &BeaconCharge,
         &TractorBeam,
@@ -964,7 +969,7 @@ fn update_hud(
         |running| ui::clock(secs(running.end_tick)),
     );
     let hud_text = |local: Entity| -> Option<HudText> {
-        let (hold, deployer, haul, charge, beam, inactive) = ships.get(local).ok()?;
+        let (hold, drill, haul, charge, beam, inactive) = ships.get(local).ok()?;
         // Ours, unless it is leaving empty or its cooldown is over: then we can call another
         // one. One that is coming for us goes before one hauling our last load away.
         let (own_transport_entity, own_transport) = transports
@@ -993,7 +998,7 @@ fn update_hud(
             .find(|(_, ship)| ship.0 == local)
             .map(|(device, _)| *device);
         let beacon = device.map_or("X", |device| labels.label(device, "X", GamepadButton::West));
-        let deploy = device.map_or("F", |device| {
+        let drill_button = device.map_or("F", |device| {
             labels.label(device, "F", GamepadButton::South)
         });
 
@@ -1008,19 +1013,23 @@ fn update_hud(
                 respawn_tick: None, ..
             }) => "DESTROYED / OUT".to_string(),
             Some(ShipInactive::Aboard) => {
-                let load = own_transport.map_or(0, |transport| transport.load());
+                let load = own_transport.map_or(0, |transport| transport.load().units());
                 format!("ABOARD / {load:03}")
             }
             Some(ShipInactive::Extracted {
                 banked,
                 respawn_tick: Some(respawn_tick),
             }) => {
-                format!("EXTRACTED +{banked} T-{:.1}S", secs(*respawn_tick))
+                format!(
+                    "EXTRACTED +{} CR T-{:.1}S",
+                    banked.credits(),
+                    secs(*respawn_tick)
+                )
             }
             Some(ShipInactive::Extracted {
                 banked,
                 respawn_tick: None,
-            }) => format!("EXTRACTED +{banked} / OUT"),
+            }) => format!("EXTRACTED +{} CR / OUT", banked.credits()),
             None => "ACTIVE".to_string(),
         };
         // From the sim's visibility, not the lighting: hidden means no other ship sees us.
@@ -1034,7 +1043,7 @@ fn update_hud(
 
         let (evac, evac_highlight) = match own_transport {
             Some(transport) => {
-                let (load, capacity) = (transport.load(), config.capacity());
+                let (load, capacity) = (transport.load().units(), config.capacity());
                 let text = match transport.state {
                     TransportState::WarpingIn { warp_tick, .. } => {
                         format!("WARP T-{:.0}S / CLEAR LANE", secs(warp_tick))
@@ -1126,19 +1135,28 @@ fn update_hud(
         Some(HudText {
             clock: clock.clone(),
             state,
-            // Crystals, and how full the hold is with everything in it.
+            // Crystals, what they are worth, and how full the hold is with everything in it.
             hold: format!(
-                "{:02} / {:.0}%",
-                hold.crystals(),
+                "{:02} {} CR / {:.0}%",
+                hold.crystals().units(),
+                hold.crystals().credits(),
                 hold.fill(&hold_config) * 100.0
             ),
-            canisters: format!("{} [{deploy}]", deployer.stock),
-            banked: format!("{:03}", haul.crystals),
+            drill: match drill {
+                Drill::Idle => format!("[{drill_button}]"),
+                Drill::Drilling { .. } if drill.bites(tick.0, &drill_config) => {
+                    "DRILLING".to_string()
+                }
+                Drill::Drilling { .. } => "BITING".to_string(),
+                Drill::Retracting { .. } => "RETRACT".to_string(),
+            },
+            banked: format!("{:03} CR", haul.crystals.credits()),
             signature,
             evac,
             seen,
             inactive: inactive.is_some(),
             hold_full: hold.room_for_crystals(&hold_config) == 0,
+            anchored: drill.is_anchored(),
             evac_color: evac_highlight,
         })
     };
@@ -1159,7 +1177,7 @@ fn update_hud(
             HudField::Clock => &hud.clock,
             HudField::State => &hud.state,
             HudField::Hold => &hud.hold,
-            HudField::Canisters => &hud.canisters,
+            HudField::Drill => &hud.drill,
             HudField::Banked => &hud.banked,
             HudField::Signature => hud.signature,
             HudField::Evac => &hud.evac,
@@ -1174,7 +1192,8 @@ fn update_hud(
             HudField::Clock => (QUIET, Color::NONE),
             HudField::State => (highlight_if(hud.inactive), Color::NONE),
             HudField::Hold => (highlight_if(hud.hold_full), Color::NONE),
-            HudField::Canisters | HudField::Banked => (QUIET, Color::NONE),
+            HudField::Drill => (highlight_if(hud.anchored), Color::NONE),
+            HudField::Banked => (QUIET, Color::NONE),
             HudField::Evac => (hud.evac_color, Color::NONE),
         };
         color.set_if_neq(TextColor(ink));

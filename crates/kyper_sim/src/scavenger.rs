@@ -14,11 +14,13 @@ use avian2d::prelude::*;
 use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
+use crate::megastructure::MegastructureFootprint;
 use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::{BeamInput, TractorBeam};
 use crate::canister::Canister;
 use crate::crystal::{CrystalConfig, Spill, spawn_crystal_pickups};
+use crate::crystal::{CrystalKind, Crystals};
 use crate::grappler::Grappler;
 use crate::health::{Destroyed, Health};
 use crate::light::{Exposure, Observable};
@@ -28,7 +30,7 @@ use crate::pickup::{Pickup, PickupConfig};
 use crate::rng::SimRng;
 use crate::salvage::Derelict;
 use crate::seeker::Seeker;
-use crate::transport::loot_units;
+use crate::transport::loot_crystals;
 use crate::{SimSet, SimTick, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -95,7 +97,7 @@ impl Default for ScavengerConfig {
 #[require(Observable, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct Nest {
     /// Crystals in store.
-    pub units: u32,
+    pub crystals: Crystals,
 }
 
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -177,7 +179,7 @@ pub fn nest_bundle(config: &ScavengerConfig, position: Vec2) -> impl Bundle + us
     (
         Name::new("Nest"),
         Nest {
-            units: config.nest_start_units,
+            crystals: Crystals::of(CrystalKind::Common, config.nest_start_units),
         },
         nest_physics(config),
         Health::new(config.nest_max_health),
@@ -226,6 +228,7 @@ pub(crate) fn place_nests(
     arena: Res<ArenaConfig>,
     field: Res<AsteroidFieldConfig>,
     asteroids: Query<(&Position, &AsteroidShape)>,
+    footprint: Res<MegastructureFootprint>,
     taken: Query<&Position, Or<(With<Mine>, With<Seeker>, With<Grappler>, With<Derelict>)>>,
 ) {
     let taken: Vec<Vec2> = taken.iter().map(|position| position.0).collect();
@@ -234,6 +237,7 @@ pub(crate) fn place_nests(
         &arena,
         &field,
         &asteroids,
+        &footprint,
         Harm::Harmless,
         &taken,
         config.nest_count,
@@ -471,7 +475,7 @@ fn deliver_loot(
         if !canisters.contains(loot) && !pickups.contains(loot) {
             continue;
         }
-        nest.units += loot_units(loot, &canisters, &pickups);
+        nest.crystals.add(loot_crystals(loot, &canisters, &pickups));
         commands.entity(loot).despawn();
         scavenger.task = ScavengerTask::Waiting;
     }
@@ -509,7 +513,7 @@ fn burst_destroyed_nests(
             &pickup_config,
             &crystal_config,
             Spill {
-                units: nest.units,
+                crystals: nest.crystals,
                 origin: position.0,
                 velocity: Vec2::ZERO,
                 direction: Vec2::ZERO,

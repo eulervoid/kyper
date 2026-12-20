@@ -35,18 +35,18 @@
 //! cursor included, so the ship keeps its spawn heading. `KYPER_HOLD=fire,beam` holds
 //! buttons for them instead (in any run: the devices are then ignored too), through the
 //! normal input path, to check weapon visuals. Buttons: `fire`, `beam`, `reel_in`,
-//! `reel_out`, `brake`, `deploy`, `beacon`, `fill_canister`, `empty_canister`,
+//! `reel_out`, `brake`, `drill`, `beacon`, `fill_canister`, `empty_canister`,
 //! `item` (held long enough, it opens the item menu), `swap_weapon`.
 //! `KYPER_ITEMS=probe,probe,rocket` fills a quickstart's local holds with those items
 //! (`shield_charge`, `repair_kit`, `probe`, `drone_probe`, `rocket`, `mine`, `flare`, `smoke`,
-//! `decoy`).
+//! `decoy`, `mining_rig`).
 //!
 //! `KYPER_SHIP_AT=<x>,<y>` puts the local ships there (m) once the match started, to look
 //! at a spot away from the spawn area (local matches only). The client logs where the fog
 //! clouds lie. `KYPER_DRIFTER=<x>,<y>,<vx>,<vy>` adds an unpiloted ship there that flies at
 //! that velocity (m/s) for the whole match, to watch a ship cross shadows, fog and the
 //! glimpse band in a screenshot sequence (local matches only). Screenshot runs log where the
-//! biggest rocks lie, to put the ship next to one. `KYPER_CAMERA_HEIGHT=<m>` sets the
+//! biggest rocks and the veins lie, to put the ship next to one. `KYPER_CAMERA_HEIGHT=<m>` sets the
 //! follow camera's height (70 m with one view), to look at things closer up.
 //!
 //! To measure frame cost: `KYPER_RENDER_STATS=1` logs the frame time every second, and in
@@ -499,6 +499,7 @@ fn item_named(name: &str) -> Option<ItemKind> {
         "flare" => Some(ItemKind::Flare),
         "smoke" => Some(ItemKind::Smoke),
         "decoy" => Some(ItemKind::Decoy),
+        "mining_rig" => Some(ItemKind::MiningRig),
         _ => None,
     }
 }
@@ -626,8 +627,12 @@ pub fn screenshot_frame_interval() -> std::time::Duration {
     }
 }
 
-/// Where the biggest rocks lie, for `KYPER_SHIP_AT` (see the module docs).
-fn log_big_rocks(mut logged: Local<bool>, rocks: Query<(&AsteroidShape, &Position)>) {
+/// Where the biggest rocks and the veins lie, for `KYPER_SHIP_AT` (see the module docs).
+fn log_big_rocks(
+    mut logged: Local<bool>,
+    rocks: Query<(&AsteroidShape, &Position)>,
+    veins: Query<(&CrystalDeposit, &Position, &Rotation)>,
+) {
     if *logged || rocks.is_empty() {
         return;
     }
@@ -641,6 +646,17 @@ fn log_big_rocks(mut logged: Local<bool>, rocks: Query<(&AsteroidShape, &Positio
             shape.area(),
             shape.height,
             shape.source
+        );
+    }
+    for (deposit, position, rotation) in &veins {
+        let Some(&middle) = deposit.vein.get(deposit.vein.len() / 2) else {
+            continue;
+        };
+        let surface = position.0 + *rotation * middle;
+        let outward = (surface - position.0).normalize_or(Vec2::Y);
+        info!(
+            "{:?} vein at {} (outward {}, {} units)",
+            deposit.kind, surface, outward, deposit.reserve
         );
     }
 }

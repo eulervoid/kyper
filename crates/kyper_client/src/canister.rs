@@ -6,7 +6,6 @@
 //! everything else it is drawn only in the views whose player sees it (PLAN §7.3), so
 //! a canister in a rock's shadow stays hidden.
 
-use avian2d::prelude::{Position, SpatialQuery};
 use bevy::prelude::*;
 use kyper_sim::canister::canister_transfer;
 use kyper_sim::prelude::*;
@@ -14,8 +13,8 @@ use kyper_sim::prelude::*;
 use crate::GameState;
 use crate::button_labels::ButtonLabels;
 use crate::camera::PlayerView;
-use crate::hud::{HudLayout, HudNotice};
-use crate::input::{ControlledShip, DeployPressed};
+use crate::hud::HudLayout;
+use crate::input::ControlledShip;
 use crate::lighting::SceneMaterial;
 use crate::models::{CanisterSignal, Model, ModelLamp, Models};
 use crate::render::CRYSTAL_COLOR;
@@ -29,56 +28,7 @@ pub fn plugin(app: &mut App) {
             spawn_prompts.after(crate::start_match),
         )
         .add_systems(Update, show_signals)
-        .add_systems(
-            Update,
-            (update_prompt, explain_refused_deploys).run_if(in_state(GameState::Match)),
-        );
-}
-
-/// The canister's orange bands.
-const REFUSED_DEPLOY_COLOR: Color = Color::srgb(1.0, 0.6, 0.25);
-
-/// A deploy press that does nothing says why in the HUD, by the sim's own rule
-/// ([`deploy_spot`]).
-fn explain_refused_deploys(
-    mut presses: MessageReader<DeployPressed>,
-    mut notices: MessageWriter<HudNotice>,
-    tick: Res<SimTick>,
-    config: Res<CanisterConfig>,
-    spatial: SpatialQuery,
-    ships: Query<(&Position, &Turret, &CanisterDeployer), Without<ShipInactive>>,
-    asteroids: Query<(), With<Asteroid>>,
-) {
-    for press in presses.read() {
-        let Ok((position, turret, deployer)) = ships.get(press.ship) else {
-            continue;
-        };
-        let refusal = deploy_spot(
-            &config,
-            tick.0,
-            &spatial,
-            press.ship,
-            position.0,
-            turret,
-            deployer,
-            |entity| asteroids.contains(entity),
-        )
-        .err();
-        let text = match refusal {
-            None => continue,
-            Some(DeployRefusal::NoneLeft) => "NO CANISTERS LEFT".to_string(),
-            Some(DeployRefusal::CoolingDown) => "CANISTER NOT READY YET".to_string(),
-            Some(DeployRefusal::NoRockInReach) => format!(
-                "AIM AT A ROCK WITHIN {:.0} M TO DEPLOY A CANISTER",
-                config.deploy_range
-            ),
-        };
-        notices.write(HudNotice {
-            ship: press.ship,
-            text,
-            color: REFUSED_DEPLOY_COLOR,
-        });
-    }
+        .add_systems(Update, update_prompt.run_if(in_state(GameState::Match)));
 }
 
 fn add_canister_visuals(add: On<Add<Canister>>, models: Res<Models>, mut commands: Commands) {
@@ -87,13 +37,12 @@ fn add_canister_visuals(add: On<Add<Canister>>, models: Res<Models>, mut command
 
 /// Switches each canister's signal lamps to the look for its state.
 fn show_signals(
-    config: Res<CanisterConfig>,
     models: Res<Models>,
     canisters: Query<(&Canister, &Children)>,
     mut lamps: Query<&mut MeshMaterial3d<SceneMaterial>, With<ModelLamp>>,
 ) {
     for (canister, children) in &canisters {
-        let Some(material) = models.canister_signal(CanisterSignal::of(canister, &config)) else {
+        let Some(material) = models.canister_signal(CanisterSignal::of(canister)) else {
             continue;
         };
         for &child in children {
@@ -155,12 +104,13 @@ fn update_prompt(
             None => String::new(),
             Some(((entity, input, beam, hold), canister)) => {
                 let level = format!(
-                    "CANISTER {:02.0}/{:02.0}",
-                    canister.units.floor(),
+                    "CANISTER {:02}/{:02}",
+                    canister.crystals.units(),
                     config.capacity
                 );
-                let can_fill = hold.crystals() > 0 && canister.has_room(&config);
-                let can_empty = canister.units >= 1.0 && hold.room_for_crystals(&hold_config) > 0;
+                let can_fill = !hold.crystals().is_empty() && canister.has_room(&config);
+                let can_empty =
+                    !canister.crystals.is_empty() && hold.room_for_crystals(&hold_config) > 0;
                 let device = controllers
                     .iter()
                     .find(|(_, controlled)| controlled.0 == entity)

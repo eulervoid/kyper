@@ -29,7 +29,8 @@ pub struct ShipInput {
     /// Reel the tractor beam: `+1` in, `-1` out.
     pub reel: f32,
     pub brake: bool,
-    pub deploy: bool,
+    /// Hold to drill the vein the turret points at (`crate::drill`).
+    pub drill: bool,
     /// Move crystals between the hold and the canister the beam holds, while held.
     pub canister: CanisterTransfer,
     /// Ship lights on. Lights let you see into shadows but make you visible.
@@ -190,7 +191,7 @@ enum WireSteering {
 const FIRE: u8 = 1;
 const BEAM: u8 = 1 << 1;
 const BRAKE: u8 = 1 << 2;
-const DEPLOY: u8 = 1 << 3;
+const DRILL: u8 = 1 << 3;
 const LIGHTS: u8 = 1 << 4;
 const BEACON: u8 = 1 << 5;
 const SWAP_WEAPON: u8 = 1 << 7;
@@ -223,7 +224,7 @@ impl WireShipInput {
             buttons: button(input.fire, FIRE)
                 | button(input.beam, BEAM)
                 | button(input.brake, BRAKE)
-                | button(input.deploy, DEPLOY)
+                | button(input.drill, DRILL)
                 | button(input.lights, LIGHTS)
                 | button(input.beacon, BEACON)
                 | button(input.swap_weapon, SWAP_WEAPON),
@@ -290,7 +291,7 @@ impl From<WireShipInput> for ShipInput {
             beam: held(BEAM),
             reel: analog(wire.reel),
             brake: held(BRAKE),
-            deploy: held(DEPLOY),
+            drill: held(DRILL),
             lights: held(LIGHTS),
             beacon: held(BEACON),
             swap_weapon: held(SWAP_WEAPON),
@@ -355,7 +356,7 @@ mod tests {
                 beam: i % 3 == 0,
                 reel: (f * 0.21).sin() * 1.2,
                 brake: i % 5 == 0,
-                deploy: i % 11 == 0,
+                drill: i % 11 == 0,
                 lights: i % 13 == 0,
                 beacon: i % 17 == 0,
                 swap_weapon: i % 23 == 0,

@@ -5,7 +5,8 @@ use std::f32::consts::TAU;
 use avian2d::prelude::*;
 use bevy::prelude::*;
 use kyper_profile::Profile;
-use kyper_sim::canister::CanisterDeployer;
+use kyper_sim::drill::Drill;
+use kyper_sim::rig::MiningRig;
 
 use crate::contacts::ServerContacts;
 use kyper_sim::transport::{Course, Transport, TransportState, WarpOut};
@@ -296,17 +297,18 @@ impl Plugin for ProtocolPlugin {
         app.local_rollback::<Sight>();
         // The server's contacts of a player's ships, to that player only (`contacts`).
         app.component::<ServerContacts>().replicate();
-        // Growth happens in steps (`CrystalConfig::step_ticks`), so this rarely changes.
+        // The vein and its reserve, which drills and rigs draw down unit by unit.
         app.component::<CrystalDeposit>().replicate().predict();
         app.component::<Hold>().replicate().predict();
         app.component::<ItemUse>().replicate().predict();
-        app.component::<CanisterDeployer>().replicate().predict();
+        // Anchoring and retracting are predicted; units are drilled by the server.
+        app.component::<Drill>().replicate().predict();
+        // Set and stored by the server; clients see it drill and tear loose.
+        app.component::<MiningRig>().replicate().predict();
         app.component::<Canister>()
             .replicate()
             .predict()
-            .with_rollback_condition(|a: &Canister, b: &Canister| {
-                a.state != b.state || (a.units - b.units).abs() > 0.5
-            });
+            .with_rollback_condition(|a: &Canister, b: &Canister| a != b);
         app.component::<Mine>().replicate().predict();
         // The target is chosen by the server; steering and fuel are predicted.
         app.component::<Seeker>().replicate().predict();
@@ -334,6 +336,9 @@ impl Plugin for ProtocolPlugin {
         // Placed by the server when a match starts and never changes, or dropped as smoke,
         // which thickens and thins out.
         app.component::<FogCloud>().replicate();
+        // Placed by the server when a match starts and never changes; each side builds the
+        // mesh, slices and static body from its slabs.
+        app.component::<MegastructureSegment>().replicate();
         // Shots are pre-spawned: each client spawns the shots it predicts, and the server's
         // copy takes over the one with the same hash (see `shots`). A shot never changes after it
         // is fired; avian's components move it.

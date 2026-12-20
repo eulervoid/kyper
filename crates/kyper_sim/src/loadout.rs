@@ -12,6 +12,7 @@
 //! A ship flies the free fitting or one built from the player's own modules
 //! ([`LoadoutFitting`]); own modules are gear like the rest (§11.2).
 
+use crate::crystal::Crystals;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -167,7 +168,7 @@ impl Gear {
 #[reflect(Component)]
 pub struct Haul {
     /// Crystals banked: carried out on the ship's transports, or hauled off in canisters.
-    pub crystals: u32,
+    pub crystals: Crystals,
     /// The fitted weapon, the gear in the hold and the own modules when the ship left on a
     /// transport.
     pub extracted: Gear,

@@ -51,6 +51,7 @@ impl Plugin for NetServerPlugin {
         .add_observer(replicate_predicted::<Asteroid>)
         .add_observer(replicate_predicted::<Pickup>)
         .add_observer(replicate_predicted::<Canister>)
+        .add_observer(replicate_predicted::<MiningRig>)
         .add_observer(replicate_predicted::<Transport>)
         .add_observer(replicate_predicted::<Mine>)
         .add_observer(replicate_predicted::<Seeker>)
@@ -65,6 +66,7 @@ impl Plugin for NetServerPlugin {
         .add_observer(shots::replicate_shot)
         .add_observer(replicate_explosion)
         .add_observer(replicate_fog_cloud)
+        .add_observer(replicate_megastructure)
         .add_observer(replicate_warp_out)
         .add_observer(replicate_projectile_hit);
     }
@@ -239,6 +241,13 @@ fn replicate_explosion(trigger: On<Add<Explosion>>, mut commands: Commands) {
 /// Fog clouds (and smoke) are placed by the server and always visible; clients only show
 /// them.
 fn replicate_fog_cloud(trigger: On<Add<FogCloud>>, mut commands: Commands) {
+    commands
+        .entity(trigger.entity)
+        .insert(Replicate::to_clients(NetworkTarget::All));
+}
+
+/// The megastructure is placed by the server, static and always visible.
+fn replicate_megastructure(trigger: On<Add<MegastructureSegment>>, mut commands: Commands) {
     commands
         .entity(trigger.entity)
         .insert(Replicate::to_clients(NetworkTarget::All));

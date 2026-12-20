@@ -68,7 +68,7 @@ fn spawn_results(
                         [
                             format!("{:02}", rank + 1),
                             ship.name.to_uppercase(),
-                            ship.haul.crystals.to_string(),
+                            format!("{} CR", ship.haul.crystals.credits()),
                             fate.into(),
                         ],
                         color,

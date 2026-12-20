@@ -1,4 +1,4 @@
-//! What prompts call a button. Controls are bound by position (South deploys, East
+//! What prompts call a button. Controls are bound by position (South drills, East
 //! brakes), but controllers print different letters on those positions, so prompts name
 //! a button by the letters on the player's own controller.
 

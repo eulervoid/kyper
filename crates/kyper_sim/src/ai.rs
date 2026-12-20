@@ -23,10 +23,12 @@ use bevy::prelude::*;
 use rand::{RngExt, seq::IndexedRandom};
 
 use crate::arena::ArenaConfig;
+use crate::megastructure::MegastructureFootprint;
 use crate::asteroid::{Asteroid, AsteroidFieldConfig, AsteroidShape};
 use crate::beam::{BeamConfig, TractorBeam};
-use crate::canister::{Canister, CanisterConfig, CanisterState};
+use crate::canister::{Canister, CanisterConfig};
 use crate::crystal::CrystalDeposit;
+use crate::drill::Drill;
 use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig};
 use crate::input::{CanisterTransfer, ShipInput, Steering};
@@ -67,7 +69,7 @@ pub struct AiConfig {
     pub evacuate_fill: f32,
     pub collect_range: f32,
     pub mine_range: f32,
-    /// Distance (m) to keep from a rock while shooting crystals off it.
+    /// Distance (m) from the vein to stop at and drill.
     pub mining_standoff: f32,
     /// Salvage derelicts with sealed hatches this close (m) while no enemy is in sight.
     pub salvage_range: f32,
@@ -140,7 +142,7 @@ impl Default for AiConfig {
             evacuate_fill: 0.6,
             collect_range: 40.0,
             mine_range: 90.0,
-            mining_standoff: 9.0,
+            mining_standoff: 3.5,
             salvage_range: 40.0,
             salvage_standoff: 6.0,
             // Clear of the hull (7 m to the nose), well within beam range.
@@ -291,6 +293,7 @@ pub(crate) fn spawn_ai_ships(
     arena: Res<ArenaConfig>,
     field: Res<AsteroidFieldConfig>,
     asteroids: Query<(&Position, &AsteroidShape)>,
+    footprint: Res<MegastructureFootprint>,
     ships: Query<&Position, With<Ship>>,
     hazards: Query<&Position, Or<(With<Mine>, With<Seeker>)>>,
 ) {
@@ -317,7 +320,8 @@ pub(crate) fn spawn_ai_ships(
         for _ in 0..64 {
             spot = Vec2::from_angle(rng.random_range(0.0..TAU))
                 * rng.random_range(arena.radius * 0.35..arena.radius * 0.8);
-            let clear_of_rocks = rocks.iter().all(|(p, r)| p.distance(spot) > r + 4.0);
+            let clear_of_rocks = rocks.iter().all(|(p, r)| p.distance(spot) > r + 4.0)
+                && footprint.is_clear(spot, 6.0);
             let clear_of_ships = taken.iter().all(|p| p.distance(spot) > 40.0);
             if !clear_of_rocks || !clear_of_ships {
                 continue;
@@ -474,14 +478,7 @@ pub(crate) fn choose_goals(
             Some(_) => None,
             None => Some(AiGoal::CallTransport),
         };
-        let loose = || {
-            canisters
-                .iter()
-                .filter(|(_, canister, _)| match canister.state {
-                    CanisterState::Loose => true,
-                    CanisterState::Extracting { .. } => false,
-                })
-        };
+        let loose = || canisters.iter();
         // No transport to be had: put the hold somewhere safer than the ship.
         let stash = nearest(
             &mut loose()
@@ -489,7 +486,7 @@ pub(crate) fn choose_goals(
                 .map(|(e, _, p)| (e, p.0)),
         )
         .filter(|(_, distance)| {
-            evacuation.is_none() && hold.crystals() > 0 && *distance <= config.collect_range
+            evacuation.is_none() && !hold.crystals().is_empty() && *distance <= config.collect_range
         });
         // Canisters near our transport, ours or anyone's, are as good as banked once towed there.
         let bank = transports
@@ -499,7 +496,7 @@ pub(crate) fn choose_goals(
             })
             .and_then(|(transport, _, transport_position, rotation, ..)| {
                 let near = loose()
-                    .filter(|(_, canister, _)| canister.units >= 1.0)
+                    .filter(|(_, canister, _)| !canister.crystals.is_empty())
                     .map(|(e, _, p)| {
                         (
                             e,
@@ -538,7 +535,7 @@ pub(crate) fn choose_goals(
                     let shooting = shield.charge.max(0.0) / damage_rate(HitSurface::Shield)
                         + health.current / damage_rate(HitSurface::Hull);
                     transport.caller != ship
-                        && transport.load() > 0
+                        && !transport.load().is_empty()
                         && approach + shooting <= time_left
                 })
                 .map(|(transport, _, transport_position, ..)| (transport, transport_position.0)),
@@ -551,13 +548,21 @@ pub(crate) fn choose_goals(
                 .map(|(e, p, _)| (e, p.0)),
         )
         .filter(|(_, distance)| *distance <= config.collect_range);
-        let rock = nearest(
-            &mut asteroids
-                .iter()
-                .filter(|(_, _, deposit, _)| deposit.slots.iter().any(|slot| slot.amount >= 1.0))
-                .map(|(e, p, ..)| (e, p.0)),
-        )
-        .filter(|(_, distance)| *distance <= config.mine_range && has_room_for_crystals);
+        // The best vein in reach: worth going further for a rarer kind.
+        let rock = asteroids
+            .iter()
+            .filter(|(_, _, deposit, _)| deposit.reserve > 0)
+            .map(|(rock, position, deposit, _)| {
+                (rock, position.0.distance(here), deposit.kind.credits())
+            })
+            .filter(|(_, distance, _)| *distance <= config.mine_range && has_room_for_crystals)
+            .min_by(|a, b| {
+                let cost = |(_, distance, credits): &(Entity, f32, u32)| {
+                    distance / (1.0 + *credits as f32 * 0.25)
+                };
+                cost(a).total_cmp(&cost(b))
+            })
+            .map(|(rock, distance, _)| (rock, distance));
         let has_sealed_spots = |body| {
             derelicts
                 .get(body)
@@ -684,7 +689,8 @@ pub(crate) fn choose_goals(
             search
         } else if let Some(evacuation) = evacuation.filter(|_| {
             // Once at it, keep loading until the hold is empty, though it drops below the fill.
-            let evacuating = matches!(pilot.goal, AiGoal::Evacuate { .. }) && hold.crystals() > 0;
+            let evacuating =
+                matches!(pilot.goal, AiGoal::Evacuate { .. }) && !hold.crystals().is_empty();
             fill >= config.evacuate_fill || evacuating
         }) {
             evacuation
@@ -780,6 +786,7 @@ fn fly_to_goals(
             &Weapons,
             &Hold,
             &TractorBeam,
+            &Drill,
         ),
         Without<ShipInactive>,
     >,
@@ -790,7 +797,7 @@ fn fly_to_goals(
     mines: Query<&Position, With<Mine>>,
     rocks: Query<(), With<Asteroid>>,
 ) {
-    for (ship, pilot, mut input, position, turret, velocity, sight, weapons, hold, beam) in
+    for (ship, pilot, mut input, position, turret, velocity, sight, weapons, hold, beam, drill) in
         &mut pilots
     {
         let here = position.0;
@@ -815,9 +822,8 @@ fn fly_to_goals(
             | AiGoal::Flee { .. }
             | AiGoal::Engage { .. }
             | AiGoal::Raid { .. } => Some(combat_weapon(weapons, hold, &weapon_configs)),
-            AiGoal::Mine { .. } => Some(WeaponKind::MiningLaser)
-                .filter(|laser| hold.weapons().contains(laser) || weapons.fitted() == *laser),
-            AiGoal::Idle
+            AiGoal::Mine { .. }
+            | AiGoal::Idle
             | AiGoal::Search { .. }
             | AiGoal::CallTransport
             | AiGoal::Evacuate { .. }
@@ -1047,22 +1053,27 @@ fn fly_to_goals(
             }
             AiGoal::Mine { asteroid } => {
                 if let Ok((rock, rock_rotation, deposit)) = asteroids.get(asteroid) {
-                    let crystal = deposit
-                        .slots
+                    let vein = deposit
+                        .vein
                         .iter()
-                        .filter(|slot| slot.amount >= 1.0)
-                        .map(|slot| rock.0 + *rock_rotation * slot.local_position)
+                        .map(|point| rock.0 + *rock_rotation * *point)
                         .min_by(|a, b| a.distance(here).total_cmp(&b.distance(here)));
-                    if let Some(crystal) = crystal {
-                        // Hover at a standoff on the crystal's side and shoot it off.
-                        let outward = (crystal - rock.0).normalize_or(Vec2::X);
-                        let station = crystal + outward * config.mining_standoff;
-                        thrust = seek(here, velocity.0, station, config.cruise_speed * 0.6, 6.0);
-                        let to_crystal = crystal - here;
-                        next.aim = to_crystal;
-                        next.fire = barrel.angle_to(to_crystal).abs() < config.fire_tolerance
-                            && to_crystal.length() < config.mining_standoff * 2.0
-                            && in_range(to_crystal.length());
+                    if let Some(vein) = vein {
+                        // Stop just off the vein, turret on it, and drill.
+                        let outward = (vein - rock.0).normalize_or(Vec2::X);
+                        let station = vein + outward * config.mining_standoff;
+                        let to_vein = vein - here;
+                        next.aim = to_vein;
+                        if drill.is_anchored() {
+                            next.drill = true;
+                        } else {
+                            thrust =
+                                seek(here, velocity.0, station, config.cruise_speed * 0.6, 6.0);
+                            let in_place = here.distance(station) < config.mining_standoff * 0.5
+                                && barrel.angle_to(to_vein).abs() < config.fire_tolerance;
+                            // A fresh press each time: the drill anchors on a press.
+                            next.drill = in_place && !input.drill;
+                        }
                     }
                 }
             }

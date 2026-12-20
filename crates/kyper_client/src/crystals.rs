@@ -1,7 +1,8 @@
 //! Crystals as small faceted gems: irregular polygons, extruded and bevelled. Loose crystal
-//! pickups are single gems, which streak as they speed up (when a ship draws them in);
-//! surface crystals are clusters on the asteroid's outline that grow with the slot's amount.
-//! Both light their surroundings in the crystals' green, a full cluster more than a gem.
+//! pickups are single gems, which streak as they speed up (when a ship draws them in); a
+//! rock's vein is a seam of small gems set into its outline. Both glow and light their
+//! surroundings in their kind's colour (`render::crystal_color`); a vein drilled dry goes
+//! dark.
 
 use avian2d::prelude::LinearVelocity;
 use bevy::{
@@ -12,7 +13,7 @@ use bevy::{
 use kyper_sim::prelude::*;
 
 use crate::lighting::{LightPool, SceneBuffers, SceneMaterial, SightFog, scene_material};
-use crate::render::CRYSTAL_COLOR;
+use crate::render::crystal_color;
 
 /// Different gem shapes; each crystal picks one. Two of each corner count.
 const GEM_VARIANTS: usize = 8;
@@ -27,59 +28,66 @@ const STREAK_MIN_SPEED: f32 = 5.0;
 const STREAK_SECS: f32 = 0.08;
 /// ...and as wide as the gem.
 const STREAK_WIDTH: f32 = 2.0 * PICKUP_GEM_RADIUS;
-/// Size of a surface cluster when its slot is empty and when it is full.
-const CLUSTER_SIZE_EMPTY: f32 = 0.12;
-const CLUSTER_SIZE_FULL: f32 = 0.42;
-/// Slots with less than this don't show.
-const MIN_VISIBLE_AMOUNT: f32 = 0.05;
-/// Slots this close (m) to the first of a group share its light: every light costs per
-/// pixel and per media texel near it, so a rock's crystals light it as a few groups (the
-/// sim places slots in up to three runs along the outline), not slot by slot.
-const SLOT_GROUP_REACH: f32 = 4.0;
-/// The light of a group of slots, held this far (m) out of the rock so the rock's own
-/// outline doesn't block it, as bright as `brightness` per full slot (a growing one is
-/// dimmer), up to [`MAX_SLOT_GROUP_BRIGHTNESS`]; and the light of a loose gem.
-const SLOT_GROUP_LIGHT: LightPool = LightPool {
-    radius: 4.0,
-    brightness: 0.1,
+/// Size of a vein's gems, every other one smaller, and how far (m) they sit inside the
+/// outline.
+const VEIN_GEM_SIZE: f32 = 0.24;
+const VEIN_GEM_SMALL: f32 = 0.6;
+const VEIN_GEM_INSET: f32 = 0.06;
+/// A vein's light, held this far (m) out of the rock from the vein's middle so the rock's
+/// own outline doesn't block it. One per vein: every light costs per pixel.
+const VEIN_LIGHT: LightPool = LightPool {
+    radius: 4.5,
+    brightness: 0.3,
     color: LinearRgba::rgb(0.3, 1.6, 1.1),
 };
-const MAX_SLOT_GROUP_BRIGHTNESS: f32 = 0.4;
-const SLOT_GROUP_LIGHT_OUT: f32 = 0.6;
+const VEIN_LIGHT_OUT: f32 = 0.7;
 const PICKUP_LIGHT: LightPool = LightPool {
     radius: 1.5,
     brightness: 0.15,
-    ..SLOT_GROUP_LIGHT
+    ..VEIN_LIGHT
 };
-/// The gems of a cluster, in the slot's frame (x points out of the rock, size 1): offset,
-/// angle off the outward direction, scale.
-const CLUSTER_GEMS: [(Vec2, f32, f32); 3] = [
-    (Vec2::new(0.25, 0.0), 0.0, 1.0),
-    (Vec2::new(0.1, 0.45), 0.7, 0.6),
-    (Vec2::new(0.05, -0.4), -0.6, 0.5),
-];
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, create_crystal_assets)
         .add_observer(add_pickup_gem)
-        .add_systems(Update, (sync_surface_crystals, stretch_streaks));
+        .add_systems(Update, (sync_veins, stretch_streaks));
+}
+
+/// A kind's glowing material and the colour of its light.
+struct KindLook {
+    glowing: Handle<SceneMaterial>,
+    light: LinearRgba,
 }
 
 #[derive(Resource)]
 struct CrystalAssets {
-    /// Radius about 1, for the clusters, which scale themselves.
+    /// Radius about 1, for the veins, which scale themselves.
     gems: Vec<Handle<Mesh>>,
     /// The same shapes at pickup size. Pickups can't be scaled: their transform scales
     /// their collider.
     pickup_gems: Vec<Handle<Mesh>>,
-    /// A whole unit or more.
-    grown: Handle<SceneMaterial>,
-    /// Less than a unit: dimmer, still growing.
-    growing: Handle<SceneMaterial>,
+    /// By kind ([`kind_index`]).
+    kinds: [KindLook; 3],
+    /// A vein drilled dry: dark glass.
+    spent: Handle<SceneMaterial>,
     /// Unit length behind its base, which sits at the origin across y; tapering to a point.
     streak: Handle<Mesh>,
     /// Added like light.
     streak_glow: Handle<SceneMaterial>,
+}
+
+fn kind_index(kind: CrystalKind) -> usize {
+    match kind {
+        CrystalKind::Common => 0,
+        CrystalKind::Rare => 1,
+        CrystalKind::Exotic => 2,
+    }
+}
+
+impl CrystalAssets {
+    fn look(&self, kind: CrystalKind) -> &KindLook {
+        &self.kinds[kind_index(kind)]
+    }
 }
 
 fn create_crystal_assets(
@@ -102,18 +110,32 @@ fn create_crystal_assets(
         .map(|shape| meshes.add(shape.clone().scaled_by(Vec3::splat(PICKUP_GEM_RADIUS))))
         .collect();
     let gems = shapes.into_iter().map(|shape| meshes.add(shape)).collect();
-    let mut glowing = |emissive: LinearRgba| {
-        add(StandardMaterial {
-            base_color: CRYSTAL_COLOR,
-            emissive,
-            ..default()
-        })
+    let mut kind_look = |kind: CrystalKind| {
+        let color = crystal_color(kind);
+        let linear = color.to_linear();
+        KindLook {
+            glowing: add(StandardMaterial {
+                base_color: color,
+                emissive: linear * 4.0,
+                ..default()
+            }),
+            light: linear * 1.4,
+        }
     };
+    let kinds = [
+        kind_look(CrystalKind::Common),
+        kind_look(CrystalKind::Rare),
+        kind_look(CrystalKind::Exotic),
+    ];
     commands.insert_resource(CrystalAssets {
         gems,
         pickup_gems,
-        grown: glowing(LinearRgba::rgb(1.5, 5.0, 3.5)),
-        growing: glowing(LinearRgba::rgb(0.3, 1.0, 0.7)),
+        kinds,
+        spent: add(StandardMaterial {
+            base_color: Color::srgb(0.12, 0.13, 0.14),
+            perceptual_roughness: 0.3,
+            ..default()
+        }),
         streak: meshes.add(Triangle2d::new(
             Vec2::new(0.0, 0.5),
             Vec2::new(0.0, -0.5),
@@ -144,14 +166,21 @@ fn add_pickup_gem(
         return;
     };
     match pickup {
-        Pickup::Crystals { .. } => {
+        Pickup::Crystals { kind, .. } => {
+            let look = assets.look(*kind);
             commands
                 .entity(add.entity)
                 .insert((
                     Mesh3d(pick(&assets.pickup_gems, add.entity.to_bits())),
-                    MeshMaterial3d(assets.grown.clone()),
+                    MeshMaterial3d(look.glowing.clone()),
                 ))
-                .with_child((Name::new("Crystal light"), PICKUP_LIGHT));
+                .with_child((
+                    Name::new("Crystal light"),
+                    LightPool {
+                        color: look.light,
+                        ..PICKUP_LIGHT
+                    },
+                ));
             commands.spawn((
                 Name::new("Crystal streak"),
                 CrystalStreak,
@@ -198,185 +227,118 @@ fn stretch_streaks(
     }
 }
 
-/// One crystal slot's cluster, a child of its asteroid.
+/// A gem of a rock's vein, a child of its asteroid.
 #[derive(Component)]
-struct SurfaceCrystal {
-    slot: usize,
-}
+struct VeinGem;
 
-/// The light of a group of slots near each other ([`SLOT_GROUP_REACH`]), a child of their
-/// asteroid (not of a cluster: clusters scale with their amount, which would scale the
-/// light's height too).
+/// The light of a rock's vein, a child of its asteroid.
 #[derive(Component)]
-struct SlotGroupLight {
-    slots: Vec<usize>,
-}
+struct VeinLight;
 
-/// The deposit's slots in groups: each slot joins the first group whose first slot lies
-/// within [`SLOT_GROUP_REACH`], or starts one.
-fn slot_groups(deposit: &CrystalDeposit) -> Vec<Vec<usize>> {
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    for (slot, crystal) in deposit.slots.iter().enumerate() {
-        let near = groups.iter_mut().find(|group| {
-            deposit.slots[group[0]]
-                .local_position
-                .distance(crystal.local_position)
-                <= SLOT_GROUP_REACH
-        });
-        match near {
-            Some(group) => group.push(slot),
-            None => groups.push(vec![slot]),
-        }
-    }
-    groups
-}
-
-/// Spawns a cluster per slot when a deposit appears (or its slots change), and sizes and
-/// colours them by the slot's amount whenever it changes.
-fn sync_surface_crystals(
+/// Sets a gem into the outline at each point of a deposit's vein when it appears, or its
+/// vein changes (a chip or a split), and darkens them and puts out the light once it is
+/// drilled dry.
+#[allow(clippy::type_complexity)]
+fn sync_veins(
     assets: Option<Res<CrystalAssets>>,
-    config: Res<CrystalConfig>,
     deposits: Query<(Entity, &CrystalDeposit, Option<&Children>), Changed<CrystalDeposit>>,
-    mut clusters: Query<(&SurfaceCrystal, &mut Transform, &mut Visibility, &Children)>,
-    mut lights: Query<(&SlotGroupLight, &mut LightPool, &mut Transform), Without<SurfaceCrystal>>,
-    mut gems: Query<&mut MeshMaterial3d<SceneMaterial>>,
+    vein_gems: Query<(), With<VeinGem>>,
+    mut vein_lights: Query<&mut LightPool, With<VeinLight>>,
+    mut materials: Query<&mut MeshMaterial3d<SceneMaterial>, With<VeinGem>>,
     mut commands: Commands,
 ) {
     let Some(assets) = assets else { return };
     for (asteroid, deposit, children) in &deposits {
-        let existing: Vec<Entity> = children
-            .into_iter()
-            .flatten()
+        let children: Vec<Entity> = children.into_iter().flatten().copied().collect();
+        let gems: Vec<Entity> = children
+            .iter()
             .copied()
-            .filter(|child| clusters.contains(*child))
+            .filter(|child| vein_gems.contains(*child))
             .collect();
-        let existing_lights: Vec<Entity> = children
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|child| lights.contains(*child))
-            .collect();
-        if existing.len() != deposit.slots.len() {
-            for cluster in existing.into_iter().chain(existing_lights) {
-                commands.entity(cluster).despawn();
-            }
-            for (slot, crystal) in deposit.slots.iter().enumerate() {
-                let seed = asteroid.to_bits() ^ (slot as u64).wrapping_mul(0x2545_f491_4f6c_dd1d);
-                let outward = crystal.local_position.normalize_or(Vec2::Y);
-                let cluster = commands
-                    .spawn((
-                        Name::new("Surface crystal"),
-                        SurfaceCrystal { slot },
-                        cluster_transform(&config, crystal.local_position, outward, crystal.amount),
-                        cluster_visibility(crystal.amount),
-                        ChildOf(asteroid),
-                    ))
-                    .id();
-                for (index, (offset, angle, scale)) in CLUSTER_GEMS.into_iter().enumerate() {
-                    commands.spawn((
-                        Mesh3d(pick(&assets.gems, seed.wrapping_add(index as u64))),
-                        MeshMaterial3d(cluster_material(&assets, crystal.amount)),
-                        // Gems are long along x: point them out of the rock.
-                        Transform::from_translation(offset.extend(0.0))
-                            .with_rotation(Quat::from_rotation_z(angle))
-                            .with_scale(Vec3::new(1.4, 0.8, 1.0) * scale),
-                        ChildOf(cluster),
-                    ));
-                }
-            }
-            for slots in slot_groups(deposit) {
-                let (light, transform) = slot_group_light(&config, deposit, &slots);
-                commands.spawn((
-                    Name::new("Crystal slot group light"),
-                    SlotGroupLight { slots },
-                    light,
-                    transform,
-                    ChildOf(asteroid),
-                ));
-            }
-            continue;
-        }
-        for light in existing_lights {
-            let Ok((group, mut pool, mut transform)) = lights.get_mut(light) else {
-                continue;
-            };
-            (*pool, *transform) = slot_group_light(&config, deposit, &group.slots);
-        }
-        for cluster in existing {
-            let Ok((surface, mut transform, mut visibility, gem_children)) =
-                clusters.get_mut(cluster)
-            else {
-                continue;
-            };
-            let crystal = deposit.slots[surface.slot];
-            let outward = crystal.local_position.normalize_or(Vec2::Y);
-            *transform =
-                cluster_transform(&config, crystal.local_position, outward, crystal.amount);
-            *visibility = cluster_visibility(crystal.amount);
-            let material = cluster_material(&assets, crystal.amount);
-            for gem in gem_children {
-                if let Ok(mut gem_material) = gems.get_mut(*gem)
-                    && gem_material.0 != material
+        let look = assets.look(deposit.kind);
+        let material = if deposit.reserve > 0 {
+            &look.glowing
+        } else {
+            &assets.spent
+        };
+        let light = vein_light(deposit, look);
+        if gems.len() == deposit.vein.len() {
+            for gem in gems {
+                if let Ok(mut gem_material) = materials.get_mut(gem)
+                    && gem_material.0 != *material
                 {
                     gem_material.0 = material.clone();
                 }
             }
+            for child in &children {
+                if let Ok(mut pool) = vein_lights.get_mut(*child) {
+                    *pool = light.0;
+                }
+            }
+            continue;
         }
+        for child in children {
+            if vein_gems.contains(child) || vein_lights.contains(child) {
+                commands.entity(child).despawn();
+            }
+        }
+        for (index, point) in deposit.vein.iter().enumerate() {
+            let seed = asteroid.to_bits() ^ (index as u64).wrapping_mul(0x2545_f491_4f6c_dd1d);
+            commands.spawn((
+                Name::new("Vein gem"),
+                VeinGem,
+                Mesh3d(pick(&assets.gems, seed)),
+                MeshMaterial3d(material.clone()),
+                vein_gem_transform(&deposit.vein, index, *point),
+                ChildOf(asteroid),
+            ));
+        }
+        commands.spawn((
+            Name::new("Vein light"),
+            VeinLight,
+            light.0,
+            light.1,
+            ChildOf(asteroid),
+        ));
     }
 }
 
-fn cluster_transform(
-    config: &CrystalConfig,
-    position: Vec2,
-    outward: Vec2,
-    amount: f32,
-) -> Transform {
-    let fill = (amount / config.slot_capacity).clamp(0.0, 1.0);
-    let size = CLUSTER_SIZE_EMPTY + (CLUSTER_SIZE_FULL - CLUSTER_SIZE_EMPTY) * fill;
-    Transform::from_translation(position.extend(0.0))
-        .with_rotation(Quat::from_rotation_z(outward.to_angle()))
-        .with_scale(Vec3::splat(size))
+/// A gem at `point`, the `index`th of `vein`: just inside the outline, long along it, every
+/// other one smaller.
+fn vein_gem_transform(vein: &[Vec2], index: usize, point: Vec2) -> Transform {
+    let previous = vein[index.saturating_sub(1)];
+    let next = vein[(index + 1).min(vein.len() - 1)];
+    let along = (next - previous).normalize_or(Vec2::X);
+    let outward = point.normalize_or(Vec2::Y);
+    let size = if index.is_multiple_of(2) {
+        VEIN_GEM_SIZE
+    } else {
+        VEIN_GEM_SIZE * VEIN_GEM_SMALL
+    };
+    Transform::from_translation((point - outward * VEIN_GEM_INSET).extend(0.0))
+        .with_rotation(Quat::from_rotation_z(along.to_angle()))
+        .with_scale(Vec3::new(1.5, 0.8, 1.0) * size)
 }
 
-/// The light of the group of `slots`: as bright as their crystals, out of the rock from
-/// their middle.
-fn slot_group_light(
-    config: &CrystalConfig,
-    deposit: &CrystalDeposit,
-    slots: &[usize],
-) -> (LightPool, Transform) {
-    let crystals = slots.iter().map(|&slot| deposit.slots[slot]);
-    let full_slots: f32 = crystals
-        .clone()
-        .filter(|crystal| crystal.amount >= MIN_VISIBLE_AMOUNT)
-        .map(|crystal| 0.2 + 0.8 * (crystal.amount / config.slot_capacity).clamp(0.0, 1.0))
-        .sum();
-    let middle =
-        crystals.map(|crystal| crystal.local_position).sum::<Vec2>() / slots.len().max(1) as f32;
+/// The light of a vein, out of the rock from its middle point; out once drilled dry.
+fn vein_light(deposit: &CrystalDeposit, look: &KindLook) -> (LightPool, Transform) {
+    let middle = deposit
+        .vein
+        .get(deposit.vein.len() / 2)
+        .copied()
+        .unwrap_or(Vec2::ZERO);
     let outward = middle.normalize_or(Vec2::Y);
     let light = LightPool {
-        brightness: (SLOT_GROUP_LIGHT.brightness * full_slots).min(MAX_SLOT_GROUP_BRIGHTNESS),
-        ..SLOT_GROUP_LIGHT
+        color: look.light,
+        brightness: if deposit.reserve > 0 {
+            VEIN_LIGHT.brightness
+        } else {
+            0.0
+        },
+        ..VEIN_LIGHT
     };
-    let transform =
-        Transform::from_translation((middle + outward * SLOT_GROUP_LIGHT_OUT).extend(0.0));
+    let transform = Transform::from_translation((middle + outward * VEIN_LIGHT_OUT).extend(0.0));
     (light, transform)
-}
-
-fn cluster_visibility(amount: f32) -> Visibility {
-    if amount < MIN_VISIBLE_AMOUNT {
-        Visibility::Hidden
-    } else {
-        Visibility::Inherited
-    }
-}
-
-fn cluster_material(assets: &CrystalAssets, amount: f32) -> Handle<SceneMaterial> {
-    if amount >= 1.0 {
-        assets.grown.clone()
-    } else {
-        assets.growing.clone()
-    }
 }
 
 /// A faceted gem of radius about 1: an irregular convex polygon with `corners` corners, extruded, with its top and
@@ -445,46 +407,20 @@ fn xorshift(seed: u32) -> impl FnMut() -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kyper_sim::crystal::CrystalSlot;
-
-    fn deposit(positions: &[Vec2], amount: f32) -> CrystalDeposit {
-        CrystalDeposit {
-            slots: positions
-                .iter()
-                .map(|&local_position| CrystalSlot {
-                    local_position,
-                    amount,
-                })
-                .collect(),
-            reserve: 0.0,
-        }
-    }
 
     #[test]
-    fn nearby_slots_share_a_light() {
-        let deposit = deposit(
-            &[
-                Vec2::new(10.0, 0.0),
-                Vec2::new(10.0, 0.9),
-                Vec2::new(-10.0, 0.0),
-                Vec2::new(10.0, 1.8),
-            ],
-            5.0,
-        );
-        assert_eq!(slot_groups(&deposit), vec![vec![0, 1, 3], vec![2]]);
-    }
-
-    #[test]
-    fn a_group_light_grows_with_its_crystals_up_to_a_cap() {
-        let config = CrystalConfig::default();
-        let one = deposit(&[Vec2::new(10.0, 0.0)], config.slot_capacity);
-        let (light, transform) = slot_group_light(&config, &one, &[0]);
-        assert_eq!(light.brightness, SLOT_GROUP_LIGHT.brightness);
-        assert!(transform.translation.x > 10.0, "held out of the rock");
-        let many = deposit(&[Vec2::new(10.0, 0.0); 8], config.slot_capacity);
-        let (light, _) = slot_group_light(&config, &many, &[0, 1, 2, 3, 4, 5, 6, 7]);
-        assert_eq!(light.brightness, MAX_SLOT_GROUP_BRIGHTNESS);
-        let empty = deposit(&[Vec2::new(10.0, 0.0)], 0.0);
-        assert_eq!(slot_group_light(&config, &empty, &[0]).0.brightness, 0.0);
+    fn vein_gems_lie_inside_the_outline_along_the_vein() {
+        let vein = [
+            Vec2::new(5.0, 0.0),
+            Vec2::new(5.0, 0.5),
+            Vec2::new(5.0, 1.0),
+        ];
+        let transform = vein_gem_transform(&vein, 1, vein[1]);
+        assert!(transform.translation.x < 5.0, "set into the rock");
+        let along = transform.rotation * Vec3::X;
+        assert!(along.y.abs() > 0.99, "long along the vein: {along}");
+        let small = transform.scale.x;
+        let large = vein_gem_transform(&vein, 0, vein[0]).scale.x;
+        assert!(small < large);
     }
 }

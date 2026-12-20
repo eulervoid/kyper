@@ -11,7 +11,10 @@
 //! sim (timer and deadlines are ticks), physics, effects and sound. A networked match
 //! can't pause: the menu only overlays it ([`MenuMode`]).
 
-use bevy::{prelude::*, ui_widgets::Activate};
+use bevy::{
+    prelude::*,
+    ui_widgets::{Activate, ScrollArea},
+};
 use kyper_sim::prelude::*;
 
 use crate::button_labels::ButtonLabels;
@@ -25,6 +28,13 @@ const MENU_KEY: KeyCode = KeyCode::Escape;
 const MENU_BUTTON: GamepadButton = GamepadButton::Start;
 /// Goes back a page (and closes the menu from its first page).
 const BACK_BUTTON: GamepadButton = GamepadButton::East;
+/// The menu's size on every page, in shares of the window (with a floor in px for small
+/// windows), so it doesn't jump between pages; what doesn't fit scrolls.
+const MENU_WIDTH_VW: f32 = 36.0;
+const MENU_MIN_WIDTH: f32 = 440.0;
+const MENU_HEIGHT_VH: f32 = 64.0;
+/// How fast (px/s) the right stick scrolls the menu at full tilt.
+const STICK_SCROLL_SPEED: f32 = 900.0;
 
 pub fn plugin(app: &mut App) {
     app.add_sub_state::<MatchMenu>()
@@ -35,6 +45,8 @@ pub fn plugin(app: &mut App) {
                 .run_if(in_state(MatchState::Running)),
         )
         .add_systems(Update, show_menu.run_if(state_changed::<MatchMenu>))
+        .add_systems(Update, scroll_with_right_stick)
+        .add_systems(OnEnter(MatchState::Running), open_from_env)
         .add_systems(Update, pause_local_match);
 }
 
@@ -125,6 +137,25 @@ impl MatchMenu {
             MatchMenu::Open { opener, mode, .. } => MatchMenu::Open { opener, page, mode },
         }
     }
+}
+
+/// `KYPER_MENU=main|controls` opens the menu on that page as the match starts, for
+/// screenshots.
+fn open_from_env(session: Res<net::Session>, mut next_menu: ResMut<NextState<MatchMenu>>) {
+    let page = match std::env::var("KYPER_MENU").as_deref() {
+        Ok("main") => MenuPage::Main,
+        Ok("controls") => MenuPage::Controls,
+        Ok(other) => {
+            warn!("KYPER_MENU={other}: expected main or controls");
+            return;
+        }
+        Err(_) => return,
+    };
+    next_menu.set(MatchMenu::Open {
+        opener: InputDevice::KeyboardMouse,
+        page,
+        mode: MenuMode::for_session(*session),
+    });
 }
 
 /// Start / Escape and East from the local players' devices.
@@ -228,15 +259,11 @@ fn show_menu(
                     MenuMode::Pause => "PAUSED",
                     MenuMode::Overlay => "MENU",
                 };
-                screen.spawn(ui::panel(font, 286.0)).with_children(|panel| {
+                menu_panel(screen, font).with_children(|panel| {
                     panel.spawn(header(font, title, &who));
                     panel.spawn(ui::rule());
                     panel
-                        .spawn(Node {
-                            flex_direction: FlexDirection::Column,
-                            row_gap: px(GAP / 2.0),
-                            ..default()
-                        })
+                        .spawn(scrolling_body(GAP / 2.0))
                         .with_children(|buttons| {
                             buttons
                                 .spawn((DefaultFocus, ui::menu_button(font, "Continue")))
@@ -257,14 +284,16 @@ fn show_menu(
                 });
             }
             MenuPage::Controls => {
-                screen.spawn(ui::panel(font, 440.0)).with_children(|panel| {
+                menu_panel(screen, font).with_children(|panel| {
                     panel.spawn(header(font, "CONTROLS", &who));
                     panel.spawn(ui::rule());
                     panel.spawn(control_row(font, "ACTION", "INPUT".into(), DIM, DIM));
-                    for (action, input) in controls.rows(opener) {
-                        panel.spawn(control_row(font, action, input, PAPER, TAN));
-                    }
-                    panel.spawn(control_row(font, "MENU", menu_label.clone(), PAPER, TAN));
+                    panel.spawn(scrolling_body(0.0)).with_children(|rows| {
+                        for (action, input) in controls.rows(opener) {
+                            rows.spawn(control_row(font, action, input, PAPER, TAN));
+                        }
+                        rows.spawn(control_row(font, "MENU", menu_label.clone(), PAPER, TAN));
+                    });
                     panel.spawn(ui::rule());
                     panel
                         .spawn(Node {
@@ -281,6 +310,69 @@ fn show_menu(
                 });
             }
         });
+}
+
+/// The menu's panel, the same size on every page (`MENU_WIDTH_VW`, `MENU_HEIGHT_VH`).
+fn menu_panel<'a>(screen: &'a mut ChildSpawnerCommands, font: &UiFont) -> EntityCommands<'a> {
+    let mut panel = screen.spawn(ui::panel(font, MENU_MIN_WIDTH));
+    panel.entry::<Node>().and_modify(|mut node| {
+        node.width = vw(MENU_WIDTH_VW);
+        node.min_width = px(MENU_MIN_WIDTH);
+        node.height = vh(MENU_HEIGHT_VH);
+    });
+    panel
+}
+
+/// The part of a page between its header and footer: takes the panel's free height and
+/// scrolls what doesn't fit (mouse wheel, trackpad, the right stick).
+#[derive(Component)]
+struct MenuBody;
+
+fn scrolling_body(row_gap: f32) -> impl Bundle {
+    (
+        MenuBody,
+        ScrollArea,
+        Node {
+            flex_direction: FlexDirection::Column,
+            row_gap: px(row_gap),
+            flex_grow: 1.0,
+            // Lets it shrink below its content, which then scrolls.
+            min_height: px(0),
+            overflow: Overflow::scroll_y(),
+            ..default()
+        },
+    )
+}
+
+/// The opener's right stick scrolls the open page, in real time (the menu pauses virtual
+/// time).
+fn scroll_with_right_stick(
+    menu: Option<Res<State<MatchMenu>>>,
+    gamepads: Query<&Gamepad>,
+    time: Res<Time<Real>>,
+    mut bodies: Query<(&ComputedNode, &mut ScrollPosition), With<MenuBody>>,
+) {
+    let Some(MatchMenu::Open {
+        opener: InputDevice::Gamepad(gamepad),
+        ..
+    }) = menu.map(|menu| *menu.get())
+    else {
+        return;
+    };
+    let Ok(gamepad) = gamepads.get(gamepad) else {
+        return;
+    };
+    let tilt = gamepad.right_stick().y;
+    if tilt.abs() < 0.2 {
+        return;
+    }
+    for (computed, mut scroll) in &mut bodies {
+        let visible = computed.size().y * computed.inverse_scale_factor;
+        let content = computed.content_size().y * computed.inverse_scale_factor;
+        let max = (content - visible).max(0.0);
+        // Stick up scrolls up.
+        scroll.y = (scroll.y - tilt * STICK_SCROLL_SPEED * time.delta_secs()).clamp(0.0, max);
+    }
 }
 
 fn header(font: &UiFont, title: &str, who: &str) -> impl Bundle {

@@ -26,6 +26,7 @@ use kyper_sim::prelude::*;
 use crate::lighting::{
     Finish, SEARCHLIGHT_COLOR, SceneBuffers, SceneMaterial, SightFog, scene_material,
 };
+use crate::render::crystal_color;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Models>()
@@ -47,15 +48,22 @@ pub enum Model {
     Satellite,
     Transport,
     Canister,
+    RigBase,
+    /// Spins and plunges from `RIG_BIT_SEAT`, along -Y; ships that drill show it too.
+    RigBit,
 }
 
 /// Where `tools/cad/kyper_cad/player.py` mounts the turret (`TURRET_SEAT`), in metres.
 pub const SHIP_TURRET_SEAT: f32 = 0.24;
 /// Where `tools/cad/kyper_cad/sentry.py` mounts the head (`HEAD_SEAT`), in metres.
 pub const SENTRY_HEAD_SEAT: f32 = 0.17;
+/// Where `tools/cad/kyper_cad/rig.py` has the bit leave the guide (`BIT_SEAT`), and how
+/// long the bit is (`BIT_LENGTH`), in metres.
+pub const RIG_BIT_SEAT: f32 = -0.43;
+pub const RIG_BIT_LENGTH: f32 = 0.9;
 
 impl Model {
-    const ALL: [Model; 10] = [
+    const ALL: [Model; 12] = [
         Model::MiningLaserTurret,
         Model::CannonTurret,
         Model::ChargeCannonTurret,
@@ -66,6 +74,8 @@ impl Model {
         Model::Satellite,
         Model::Transport,
         Model::Canister,
+        Model::RigBase,
+        Model::RigBit,
     ];
 
     fn file_name(self) -> &'static str {
@@ -80,6 +90,8 @@ impl Model {
             Model::Satellite => "satellite.glb",
             Model::Transport => "transport.glb",
             Model::Canister => "canister.glb",
+            Model::RigBase => "rig_base.glb",
+            Model::RigBit => "rig_bit.glb",
         }
     }
 
@@ -95,7 +107,9 @@ impl Model {
             | Model::SentryBase
             | Model::SentryHead
             | Model::Transport
-            | Model::Canister => SightFog::Fogged,
+            | Model::Canister
+            | Model::RigBase
+            | Model::RigBit => SightFog::Fogged,
         }
     }
 
@@ -112,7 +126,7 @@ impl Model {
         match (self, lamp) {
             (_, Lamp::Glow | Lamp::Lens) => Blink::Steady,
             (_, Lamp::Signal) | (Model::Canister, Lamp::NavRed | Lamp::NavGreen) => {
-                CanisterSignal::Loose.blink()
+                CanisterSignal::Empty.blink()
             }
             (
                 Model::MiningLaserTurret
@@ -135,6 +149,9 @@ impl Model {
             (Model::Transport, Lamp::NavGreen) => flash(1.2, 0.18, 0.6, 6.0),
             (Model::Wreck, Lamp::NavRed | Lamp::NavGreen) => flash(2.4, 0.5, 0.0, 5.0),
             (Model::Satellite, Lamp::NavRed | Lamp::NavGreen) => flash(1.7, 0.12, 0.3, 3.0),
+            (Model::RigBase | Model::RigBit, Lamp::NavRed | Lamp::NavGreen) => {
+                flash(1.0, 0.2, 0.0, 5.0)
+            }
         }
     }
 }
@@ -142,52 +159,44 @@ impl Model {
 /// What a canister's signal lamps say about it, each with its own look.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CanisterSignal {
-    /// Welded on and filling from its rock: a slow blink.
-    Extracting,
-    /// Floating free: a faster blink, to be found.
-    Loose,
-    /// Full: steady, in the crystals' colour.
-    Full,
+    /// Empty: a quick blink, to be found.
+    Empty,
+    /// Holding crystals: steady, in the colour of the most valuable kind it holds.
+    Holding(CrystalKind),
 }
 
 impl CanisterSignal {
-    const ALL: [CanisterSignal; 3] = [
-        CanisterSignal::Extracting,
-        CanisterSignal::Loose,
-        CanisterSignal::Full,
+    const ALL: [CanisterSignal; 4] = [
+        CanisterSignal::Empty,
+        CanisterSignal::Holding(CrystalKind::Common),
+        CanisterSignal::Holding(CrystalKind::Rare),
+        CanisterSignal::Holding(CrystalKind::Exotic),
     ];
 
-    pub fn of(canister: &Canister, config: &CanisterConfig) -> Self {
-        match canister.state {
-            _ if canister.is_full(config) => CanisterSignal::Full,
-            CanisterState::Extracting { .. } => CanisterSignal::Extracting,
-            CanisterState::Loose => CanisterSignal::Loose,
-        }
+    pub fn of(canister: &Canister) -> Self {
+        canister
+            .crystals
+            .best_kind()
+            .map_or(CanisterSignal::Empty, CanisterSignal::Holding)
     }
 
     fn blink(self) -> Blink {
         match self {
-            CanisterSignal::Extracting => Blink::Flash {
-                period: 2.0,
-                duration: 0.3,
-                phase: 0.0,
-                brightness: 5.0,
-            },
-            CanisterSignal::Loose => Blink::Flash {
+            CanisterSignal::Empty => Blink::Flash {
                 period: 0.6,
                 duration: 0.15,
                 phase: 0.0,
                 brightness: 6.0,
             },
-            CanisterSignal::Full => Blink::Steady,
+            CanisterSignal::Holding(_) => Blink::Steady,
         }
     }
 
-    /// The lamp's colour with this signal: its own (`lamp`), or the crystals' when full.
+    /// Its colour, given the lamp's own.
     fn color(self, lamp: LinearRgba) -> LinearRgba {
         match self {
-            CanisterSignal::Extracting | CanisterSignal::Loose => lamp,
-            CanisterSignal::Full => Color::srgb(0.4, 1.0, 0.8).to_linear(),
+            CanisterSignal::Empty => lamp,
+            CanisterSignal::Holding(kind) => crystal_color(kind).to_linear(),
         }
     }
 }
@@ -653,9 +662,11 @@ fn fill_strips(
     ships: Query<&Hold>,
     transports: Query<&Transport>,
     canisters: Query<&Canister>,
+    rigs: Query<&MiningRig>,
     hold_config: Res<HoldConfig>,
     transport_config: Res<TransportConfig>,
     canister_config: Res<CanisterConfig>,
+    rig_config: Res<RigConfig>,
 ) {
     for (fill, parent, mut transform, mut visibility) in &mut fills {
         // Of the whole the pods share, in order.
@@ -666,10 +677,12 @@ fn fill_strips(
             let units = transport
                 .containers
                 .get(fill.index)
-                .map_or(0, |container| container.units());
+                .map_or(0, |container| container.crystals().units());
             units as f32 / transport_config.container_capacity.max(1) as f32
         } else if let Ok(canister) = canisters.get(parent.parent()) {
-            pod_share(canister.units.floor() / canister_config.capacity.max(1.0))
+            pod_share(canister.crystals.units() as f32 / canister_config.capacity.max(1) as f32)
+        } else if let Ok(rig) = rigs.get(parent.parent()) {
+            pod_share(rig.store.units() as f32 / rig_config.canister_units.max(1) as f32)
         } else {
             continue;
         };
@@ -1004,6 +1017,8 @@ mod tests {
         assert_inside(Model::SentryBase, -half_size, half_size);
         let half_size = CanisterConfig::default().half_size;
         assert_inside(Model::Canister, -half_size, half_size);
+        let half_size = RigConfig::default().half_size;
+        assert_inside(Model::RigBase, -half_size, half_size);
         // Every turret turns on the same mount, and its barrel ends just short of where its
         // shots spawn.
         for (kind, muzzle_offset) in [

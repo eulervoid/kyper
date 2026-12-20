@@ -23,7 +23,20 @@ use kyper_sim::{
     TICK_HZ, arena::ArenaConfig, canister::canister_transfer, fitting::Module, prelude::*,
 };
 
+/// Crystal teal: crystals in general, the common kind, holds, mining rigs.
 pub const CRYSTAL_COLOR: Color = Color::srgb(0.4, 1.0, 0.8);
+pub const RARE_CRYSTAL_COLOR: Color = Color::srgb(1.0, 0.72, 0.28);
+pub const EXOTIC_CRYSTAL_COLOR: Color = Color::srgb(0.85, 0.4, 1.0);
+pub const MINING_RIG_COLOR: Color = CRYSTAL_COLOR;
+
+/// The colour a kind of crystal glows in: its veins, pickups and canisters.
+pub fn crystal_color(kind: CrystalKind) -> Color {
+    match kind {
+        CrystalKind::Common => CRYSTAL_COLOR,
+        CrystalKind::Rare => RARE_CRYSTAL_COLOR,
+        CrystalKind::Exotic => EXOTIC_CRYSTAL_COLOR,
+    }
+}
 pub const SHIELD_CHARGE_COLOR: Color = Color::srgb(0.45, 0.8, 1.0);
 pub const REPAIR_KIT_COLOR: Color = Color::srgb(1.0, 0.6, 0.25);
 /// Rocket orange: rockets, their exhaust and their pickups.
@@ -938,6 +951,7 @@ struct PickupAssets {
     flare: PickupLook,
     smoke: PickupLook,
     decoy: PickupLook,
+    mining_rig: PickupLook,
     mining_laser: PickupLook,
     cannon: PickupLook,
     charge_cannon: PickupLook,
@@ -1044,6 +1058,10 @@ fn create_pickup_assets(
             ),
             material: glowing(DECOY_COLOR, LinearRgba::rgb(4.0, 3.0, 0.6)),
         },
+        mining_rig: PickupLook {
+            mesh: meshes.add(Cuboid::new(radius * 1.4, radius * 1.1, radius * 0.8)),
+            material: glowing(MINING_RIG_COLOR, LinearRgba::rgb(0.8, 2.0, 1.6)),
+        },
         mining_laser: PickupLook {
             // Axis along Y: a thin rod, the emitter.
             mesh: meshes.add(
@@ -1108,6 +1126,7 @@ fn add_pickup_visuals(
         Pickup::Item(ItemKind::Flare) => &assets.flare,
         Pickup::Item(ItemKind::Smoke) => &assets.smoke,
         Pickup::Item(ItemKind::Decoy) => &assets.decoy,
+        Pickup::Item(ItemKind::MiningRig) => &assets.mining_rig,
         Pickup::Weapon(WeaponKind::Cannon) => &assets.cannon,
         Pickup::Weapon(WeaponKind::ChargeCannon) => &assets.charge_cannon,
         Pickup::Weapon(WeaponKind::GrenadeLauncher) => &assets.grenade_launcher,
@@ -1307,7 +1326,7 @@ fn fill_nests(
     mut stores: Query<&mut Transform, With<NestStore>>,
 ) {
     for (nest, children) in &nests {
-        let scale = match nest.units {
+        let scale = match nest.crystals.units() {
             0 => 0.0,
             units => 0.3 + 0.7 * (units as f32 / NEST_FULL_UNITS).min(1.0).sqrt(),
         };
@@ -1926,7 +1945,8 @@ fn draw_transports(
             {
                 let start = center + Vec2::new(-config.half_size.y, config.half_size.y + 1.5);
                 let full = Vec2::X * config.half_size.y * 2.0;
-                let filled = (transport.load() as f32 / config.capacity().max(1) as f32).min(1.0);
+                let filled =
+                    (transport.load().units() as f32 / config.capacity().max(1) as f32).min(1.0);
                 gizmos.line(
                     start.extend(BEAM_Z),
                     (start + full).extend(BEAM_Z),
@@ -2379,7 +2399,7 @@ fn draw_beams<const VIEW: usize>(
                 // The caller's crystals going over to its loading transport (`load_over_tethers`).
                 let loading = transports.get(target).is_ok_and(|transport| {
                     transport.caller == holder && transport.state.takes_cargo(tick.0)
-                }) && hold.is_some_and(|(hold, _)| hold.crystals() > 0);
+                }) && hold.is_some_and(|(hold, _)| !hold.crystals().is_empty());
                 // Crystals going between the hold and a canister (`transfer_canisters`).
                 let transfer = inputs
                     .get(holder)
@@ -2388,12 +2408,13 @@ fn draw_beams<const VIEW: usize>(
                 let (filling, emptying) = match (transfer, canisters.get(target), hold) {
                     (Some((_, transfer)), Ok(canister), Some((hold, _))) => match transfer {
                         CanisterTransfer::Fill => (
-                            hold.crystals() > 0 && canister.has_room(&canister_config),
+                            !hold.crystals().is_empty() && canister.has_room(&canister_config),
                             false,
                         ),
                         CanisterTransfer::Empty => (
                             false,
-                            canister.units >= 1.0 && hold.room_for_crystals(&hold_config) > 0,
+                            !canister.crystals.is_empty()
+                                && hold.room_for_crystals(&hold_config) > 0,
                         ),
                         CanisterTransfer::None => (false, false),
                     },

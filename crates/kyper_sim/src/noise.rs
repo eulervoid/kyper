@@ -1,7 +1,8 @@
 //! Noise (PLAN §7.5): loud actions leave a short-lived [`Noise`] where they happen, which
 //! AI ships and hunting hazards hear and investigate. Shots, thrust above the exposure
-//! threshold, working tractor beams and mining lasers, explosions and breaking shields make noise, as far as
-//! players hear the same sounds ([`NoiseKind::hearing_range`]).
+//! threshold, working tractor beams and mining lasers, drills and mining rigs biting into
+//! rock, explosions and breaking shields make noise, as far as players hear the same
+//! sounds ([`NoiseKind::hearing_range`]).
 //!
 //! Hearing ignores rocks, like the players' ears, but a listener only reacts to a noise
 //! whose source it can't see: a heard ship is neither revealed nor drawn, it just draws a
@@ -12,11 +13,13 @@ use avian2d::prelude::*;
 use bevy::prelude::*;
 
 use crate::beam::TractorBeam;
+use crate::drill::{Drill, DrillConfig};
 use crate::explosion::Explosion;
 use crate::health::ShieldBroken;
 use crate::input::ShipInput;
 use crate::light::{LightConfig, Sight};
 use crate::match_loop::MatchState;
+use crate::rig::{MiningRig, RigState};
 use crate::ship::{Propulsion, Ship, ShipInactive};
 use crate::weapon::{Projectile, Weapons};
 use crate::{SimRole, SimSet, SimTick, TICK_HZ, is_authoritative};
@@ -32,6 +35,8 @@ pub enum NoiseKind {
     Engine,
     TractorBeam,
     MiningLaser,
+    /// A ship's drill or a mining rig at work: the sound that gives a mining operation away.
+    Drill,
     Shot,
     ShieldBreak,
     Explosion,
@@ -44,6 +49,7 @@ impl NoiseKind {
             NoiseKind::Engine => 40.0,
             NoiseKind::TractorBeam => 30.0,
             NoiseKind::MiningLaser => 35.0,
+            NoiseKind::Drill => 55.0,
             NoiseKind::Shot => 60.0,
             NoiseKind::ShieldBreak => 50.0,
             NoiseKind::Explosion => 120.0,
@@ -138,22 +144,33 @@ pub(crate) fn plugin(app: &mut App) {
 pub(crate) fn make_noises(
     tick: Res<SimTick>,
     light_config: Res<LightConfig>,
+    drill_config: Res<DrillConfig>,
     mut noises: ResMut<Noises>,
     mut broken: MessageReader<ShieldBroken>,
     ships: Query<
-        (Entity, &Position, &Propulsion, &ShipInput, &Weapons),
+        (Entity, &Position, &Propulsion, &ShipInput, &Weapons, &Drill),
         (With<Ship>, Without<ShipInactive>),
     >,
+    rigs: Query<(Entity, &Position, &MiningRig)>,
     beams: Query<(Entity, &Position, &TractorBeam), Without<ShipInactive>>,
     positions: Query<&Position>,
 ) {
     noises.0.retain(|noise| tick.0 < noise.tick + NOISE_TICKS);
-    for (ship, position, propulsion, input, weapons) in &ships {
+    for (ship, position, propulsion, input, weapons, drill) in &ships {
         if propulsion.linear.length() > light_config.exposure_thrust {
             noises.make(NoiseKind::Engine, ship, position.0, *tick);
         }
         if weapons.fires_mining_laser(input) {
             noises.make(NoiseKind::MiningLaser, ship, position.0, *tick);
+        }
+        if drill.bites(tick.0, &drill_config) {
+            noises.make(NoiseKind::Drill, ship, position.0, *tick);
+        }
+    }
+    for (rig, position, mining_rig) in &rigs {
+        match mining_rig.state {
+            RigState::Drilling { .. } => noises.make(NoiseKind::Drill, rig, position.0, *tick),
+            RigState::Loose => {}
         }
     }
     for (holder, position, beam) in &beams {

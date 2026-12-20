@@ -17,8 +17,8 @@ use crate::lighting::{SceneBuffers, SceneMaterial, SightFog, scene_material};
 use crate::models::{Model, Models};
 use crate::render::{
     BEAM_Z, CANNON_COLOR, CHARGE_CANNON_COLOR, CRYSTAL_COLOR, DECOY_COLOR, FLARE_COLOR,
-    GRENADE_LAUNCHER_COLOR, LocalSight, MINE_COLOR, MINING_LASER_COLOR, MODULE_COLOR, PROBE_COLOR,
-    REPAIR_KIT_COLOR, ROCKET_COLOR, SHIELD_CHARGE_COLOR, SMOKE_COLOR,
+    GRENADE_LAUNCHER_COLOR, LocalSight, MINE_COLOR, MINING_LASER_COLOR, MINING_RIG_COLOR,
+    MODULE_COLOR, PROBE_COLOR, REPAIR_KIT_COLOR, ROCKET_COLOR, SHIELD_CHARGE_COLOR, SMOKE_COLOR,
 };
 use crate::roster::InputDevice;
 use crate::ship_model::{ShipModelAssets, insert_ship_model};
@@ -69,6 +69,7 @@ struct SalvageAssets {
     flare: Handle<SceneMaterial>,
     smoke: Handle<SceneMaterial>,
     decoy: Handle<SceneMaterial>,
+    mining_rig: Handle<SceneMaterial>,
     mining_laser: Handle<SceneMaterial>,
     cannon: Handle<SceneMaterial>,
     charge_cannon: Handle<SceneMaterial>,
@@ -112,6 +113,7 @@ impl FromWorld for SalvageAssets {
             flare: glowing(FLARE_COLOR, 3.0),
             smoke: glowing(SMOKE_COLOR, 3.0),
             decoy: glowing(DECOY_COLOR, 3.0),
+            mining_rig: glowing(MINING_RIG_COLOR, 3.0),
             mining_laser: glowing(MINING_LASER_COLOR, 3.0),
             cannon: glowing(CANNON_COLOR, 3.0),
             charge_cannon: glowing(CHARGE_CANNON_COLOR, 3.0),
@@ -363,7 +365,7 @@ struct OpenedHatch {
 /// What a hold carries, to tell what salvage added to it.
 #[derive(Clone, PartialEq)]
 struct HoldCount {
-    crystals: u32,
+    crystals: Crystals,
     gear: Gear,
 }
 
@@ -377,8 +379,15 @@ impl HoldCount {
 
     /// The kinds of loot that `self` holds more of than `before`.
     fn gained_since(&self, before: &HoldCount) -> impl Iterator<Item = Pickup> {
-        let crystals = (self.crystals > before.crystals).then(|| Pickup::Crystals {
-            units: self.crystals - before.crystals,
+        let (now, before_crystals) = (self.crystals, before.crystals);
+        let crystals = CrystalKind::BY_WORTH.into_iter().filter_map(move |kind| {
+            let gained = now
+                .units_of(kind)
+                .saturating_sub(before_crystals.units_of(kind));
+            (gained > 0).then_some(Pickup::Crystals {
+                kind,
+                units: gained,
+            })
         });
         let items = ItemKind::ALL
             .into_iter()
@@ -392,11 +401,7 @@ impl HoldCount {
             .into_iter()
             .filter(|&module| self.gear.module_count(module) > before.gear.module_count(module))
             .map(Pickup::Module);
-        crystals
-            .into_iter()
-            .chain(items)
-            .chain(weapons)
-            .chain(modules)
+        crystals.chain(items).chain(weapons).chain(modules)
     }
 }
 
@@ -456,6 +461,7 @@ fn watch_salvage(
                     Pickup::Item(ItemKind::Flare) => &assets.flare,
                     Pickup::Item(ItemKind::Smoke) => &assets.smoke,
                     Pickup::Item(ItemKind::Decoy) => &assets.decoy,
+                    Pickup::Item(ItemKind::MiningRig) => &assets.mining_rig,
                     Pickup::Weapon(WeaponKind::MiningLaser) => &assets.mining_laser,
                     Pickup::Weapon(WeaponKind::Cannon) => &assets.cannon,
                     Pickup::Weapon(WeaponKind::ChargeCannon) => &assets.charge_cannon,

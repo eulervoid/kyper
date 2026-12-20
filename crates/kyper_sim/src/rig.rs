@@ -1,0 +1,337 @@
+//! Mining rigs (`docs/PLAN.md` §6.4): the drill that works on its own.
+//!
+//! A rig is an item. Used with the turret on a vein within `reach` ([`rig_spot`]), it is
+//! welded onto the rock there ([`crate::weld`]) and drills a unit every `unit_ticks` into
+//! its store. Each time the store holds a canister's worth, and once more when the vein
+//! runs dry, it pushes the store out as a full canister ([`crate::canister`]), loose
+//! beside it, for whoever comes for it. The ship that set it stays free to fly, so a rig is
+//! an operation to guard: it is loud ([`crate::noise`]), it can be shot, and a beam that
+//! pulls it hard enough tears it off, after which it drills nothing.
+
+use avian2d::prelude::*;
+use bevy::{ecs::entity::MapEntities, prelude::*};
+use serde::{Deserialize, Serialize};
+
+use crate::asteroid::{Asteroid, AsteroidShape};
+use crate::canister::{Canister, CanisterConfig, canister_bundle};
+use crate::crystal::{
+    CrystalConfig, CrystalDeposit, Crystals, Spill, VeinAim, VeinRocks, VeinSpot, aim_at_vein,
+    spawn_crystal_pickups,
+};
+use crate::health::{Destroyed, Health};
+use crate::hold::Hold;
+use crate::input::{PreviousShipInput, ShipInput};
+use crate::item::{ItemKind, pressed_item};
+use crate::match_loop::MatchState;
+use crate::pickup::PickupConfig;
+use crate::rng::SimRng;
+use crate::ship::{Ship, ShipInactive, Turret};
+use crate::weld::{Weld, WeldJoint, WeldStrength, Welded, weld_holds};
+use crate::{SimSet, SimTick, is_authoritative};
+
+#[derive(Resource, Reflect, Debug, Clone)]
+#[reflect(Resource)]
+pub struct RigConfig {
+    /// How far (m) along its turret from its centre a ship can set a rig.
+    pub reach: f32,
+    /// How close (m) to a vein point the rig must stand.
+    pub vein_reach: f32,
+    /// A unit goes into the store every this many ticks.
+    pub unit_ticks: u32,
+    /// Units it pushes out in each canister.
+    pub canister_units: u32,
+    pub half_size: Vec2,
+    pub density: f32,
+    pub max_health: f32,
+    /// What pull tears it off its rock: a beam can, a hit can't.
+    pub strength: WeldStrength,
+}
+
+impl Default for RigConfig {
+    fn default() -> Self {
+        Self {
+            reach: 12.0,
+            vein_reach: 1.5,
+            unit_ticks: 128,
+            canister_units: 10,
+            half_size: Vec2::new(0.6, 0.5),
+            density: 3.0,
+            max_health: 80.0,
+            strength: WeldStrength {
+                break_force: 80.0,
+                break_ticks: 8,
+            },
+        }
+    }
+}
+
+/// A mining rig, and the units it drilled since it last pushed out a canister.
+#[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[reflect(Component)]
+#[component(map_entities)]
+#[require(crate::light::Observable, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
+pub struct MiningRig {
+    pub state: RigState,
+    pub store: Crystals,
+}
+
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum RigState {
+    /// Welded onto its rock and drilling (while the vein lasts). `strain_ticks` counts the
+    /// ticks in a row the weld has been pulled harder than it holds.
+    Drilling { weld: Weld, strain_ticks: u32 },
+    /// Torn off its rock, or the rock broke up: it drills no more.
+    Loose,
+}
+
+impl Welded for MiningRig {
+    fn weld(&self) -> Option<&Weld> {
+        match &self.state {
+            RigState::Drilling { weld, .. } => Some(weld),
+            RigState::Loose => None,
+        }
+    }
+}
+
+impl MapEntities for MiningRig {
+    fn map_entities<M: EntityMapper>(&mut self, mapper: &mut M) {
+        match &mut self.state {
+            RigState::Drilling { weld, .. } => weld.map_entities(mapper),
+            RigState::Loose => {}
+        }
+    }
+}
+
+/// Why using a rig sets none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RigRefusal {
+    /// The hold has no rig.
+    NoRig,
+    /// No rock along the turret within `reach`.
+    NoRockInReach,
+    /// A rock, but no vein where the turret points.
+    NoVeinInReach,
+}
+
+/// Where a ship would set a rig now, or why it can't. The authority sets it by this; a
+/// client tells its player why a press did nothing.
+#[allow(clippy::too_many_arguments)]
+pub fn rig_spot(
+    config: &RigConfig,
+    spatial: &SpatialQuery,
+    rocks: &VeinRocks,
+    ship: Entity,
+    position: Vec2,
+    turret: &Turret,
+    hold: &Hold,
+) -> Result<VeinSpot, RigRefusal> {
+    if hold.count(ItemKind::MiningRig) == 0 {
+        return Err(RigRefusal::NoRig);
+    }
+    match aim_at_vein(
+        spatial,
+        rocks,
+        position,
+        turret.direction(),
+        config.reach,
+        ship,
+        config.vein_reach,
+    ) {
+        VeinAim::Vein(spot) => Ok(spot),
+        VeinAim::BareRock => Err(RigRefusal::NoVeinInReach),
+        VeinAim::NoRock => Err(RigRefusal::NoRockInReach),
+    }
+}
+
+pub(crate) fn plugin(app: &mut App) {
+    app.register_type::<RigConfig>()
+        .register_type::<MiningRig>()
+        .init_resource::<RigConfig>()
+        .add_systems(
+            FixedUpdate,
+            (
+                set_rigs
+                    .in_set(SimSet::Control)
+                    .after(crate::smoke::drop_smoke)
+                    .after(crate::mine::drop_mines)
+                    .run_if(is_authoritative),
+                (release_rigs, run_rigs.run_if(is_authoritative))
+                    .chain()
+                    .in_set(SimSet::Gameplay)
+                    .before(crate::pickup::pull_crystals)
+                    .before(crate::arena::soft_boundary),
+                spill_destroyed_rigs
+                    .in_set(SimSet::Destruction)
+                    .after(crate::asteroid::split_asteroids)
+                    .before(crate::canister::burst_destroyed_canisters)
+                    .run_if(is_authoritative),
+            ),
+        );
+}
+
+/// Physics of a rig. Network clients add this to replicated rigs.
+pub fn rig_physics(config: &RigConfig) -> impl Bundle + use<> {
+    (
+        RigidBody::Dynamic,
+        Collider::rectangle(config.half_size.x * 2.0, config.half_size.y * 2.0),
+        ColliderDensity(config.density),
+    )
+}
+
+/// A press of the item button with a rig sets it where the turret points, if there is a
+/// vein there; the rig leaves the hold.
+#[allow(clippy::type_complexity)]
+fn set_rigs(
+    mut commands: Commands,
+    config: Res<RigConfig>,
+    spatial: SpatialQuery,
+    rocks: VeinRocks,
+    mut ships: Query<
+        (
+            Entity,
+            &ShipInput,
+            &PreviousShipInput,
+            &Position,
+            &Turret,
+            &mut Hold,
+        ),
+        (With<Ship>, Without<ShipInactive>),
+    >,
+) {
+    for (ship, input, previous, position, turret, mut hold) in &mut ships {
+        if pressed_item(input, previous) != Some(ItemKind::MiningRig) {
+            continue;
+        }
+        let Ok(spot) = rig_spot(&config, &spatial, &rocks, ship, position.0, turret, &hold) else {
+            continue;
+        };
+        let Ok((rock_position, rock_rotation, _)) = rocks.get(spot.rock) else {
+            continue;
+        };
+        hold.remove_item(ItemKind::MiningRig);
+        // Stand on the surface, bottom (-Y) towards the rock.
+        let rig_position = spot.surface + spot.normal * (config.half_size.y + 0.05);
+        let rig_rotation = Rot2::radians(Vec2::Y.angle_to(spot.normal));
+        let weld = Weld::new(
+            spot.rock,
+            Isometry2d::new(rock_position.0, Rot2::from(*rock_rotation)),
+            Isometry2d::new(rig_position, rig_rotation),
+        );
+        commands.spawn((
+            Name::new("Mining rig"),
+            MiningRig {
+                state: RigState::Drilling {
+                    weld,
+                    strain_ticks: 0,
+                },
+                store: Crystals::NONE,
+            },
+            rig_physics(&config),
+            Health::new(config.max_health),
+            Position(rig_position),
+            Rotation::from(rig_rotation),
+            Transform::from_translation(rig_position.extend(0.0))
+                .with_rotation(Quat::from_rotation_z(rig_rotation.as_radians())),
+        ));
+    }
+}
+
+/// A rig pulled too hard for too long, or whose rock is gone or chipped away under it,
+/// comes loose.
+fn release_rigs(
+    config: Res<RigConfig>,
+    joints: Query<&JointForces>,
+    rocks: Query<&AsteroidShape, With<Asteroid>>,
+    mut rigs: Query<(&mut MiningRig, Option<&WeldJoint>)>,
+) {
+    for (mut rig, joint) in &mut rigs {
+        let RigState::Drilling { weld, strain_ticks } = &mut rig.state else {
+            continue;
+        };
+        if !weld_holds(
+            weld,
+            strain_ticks,
+            config.strength,
+            config.half_size.y,
+            joint,
+            &joints,
+            &rocks,
+        ) {
+            rig.state = RigState::Loose;
+        }
+    }
+}
+
+/// Every `unit_ticks` a drilling rig takes a unit from its vein into its store. A full
+/// store, or the last of a dry vein, goes out as a canister beside the rig.
+fn run_rigs(
+    mut commands: Commands,
+    tick: Res<SimTick>,
+    config: Res<RigConfig>,
+    canister_config: Res<CanisterConfig>,
+    mut deposits: Query<&mut CrystalDeposit>,
+    mut rigs: Query<(&mut MiningRig, &Position, &Rotation, &LinearVelocity)>,
+) {
+    if !tick.0.is_multiple_of(config.unit_ticks.max(1) as u64) {
+        return;
+    }
+    for (mut rig, position, rotation, velocity) in &mut rigs {
+        let RigState::Drilling { weld, .. } = rig.state else {
+            continue;
+        };
+        let Ok(mut deposit) = deposits.get_mut(weld.asteroid) else {
+            continue;
+        };
+        let unit = deposit.extract(1);
+        rig.store.add(unit);
+        let full = rig.store.units() >= config.canister_units;
+        let dry = deposit.reserve == 0 && !rig.store.is_empty();
+        if !(full || dry) {
+            continue;
+        }
+        // Out of its side, away from the rock, drifting off slowly.
+        let side = *rotation * Vec2::X;
+        let offset = config.half_size.x + canister_config.half_size.x + 0.3;
+        let canister_position = position.0 + side * offset;
+        commands.spawn((
+            canister_bundle(
+                &canister_config,
+                Canister {
+                    crystals: std::mem::take(&mut rig.store),
+                },
+                canister_position,
+                Rot2::from(*rotation),
+            ),
+            LinearVelocity(velocity.0 + side * 0.8),
+        ));
+    }
+}
+
+/// A rig shot apart spills what it drilled.
+fn spill_destroyed_rigs(
+    mut commands: Commands,
+    mut rng: ResMut<SimRng>,
+    pickup_config: Res<PickupConfig>,
+    crystal_config: Res<CrystalConfig>,
+    mut destroyed: MessageReader<Destroyed>,
+    rigs: Query<(&MiningRig, &Position, &LinearVelocity)>,
+) {
+    for event in destroyed.read() {
+        let Ok((rig, position, velocity)) = rigs.get(event.entity) else {
+            continue;
+        };
+        spawn_crystal_pickups(
+            &mut commands,
+            &mut rng,
+            &pickup_config,
+            &crystal_config,
+            Spill {
+                crystals: rig.store,
+                origin: position.0,
+                velocity: velocity.0,
+                direction: Vec2::ZERO,
+            },
+        );
+        commands.entity(event.entity).despawn();
+    }
+}

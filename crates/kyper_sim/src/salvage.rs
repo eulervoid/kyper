@@ -22,10 +22,11 @@ use bevy::{ecs::entity::MapEntities, prelude::*};
 use rand::{RngExt, seq::IndexedRandom};
 use serde::{Deserialize, Serialize};
 
+use crate::megastructure::MegastructureFootprint;
 use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::TractorBeam;
-use crate::crystal::{CrystalConfig, Spill, spawn_crystal_pickups};
+use crate::crystal::{CrystalConfig, CrystalKind, Crystals, Spill, spawn_crystal_pickups};
 use crate::fitting::{Core, Engine, Fitting, Jets, Module};
 use crate::geometry::polygon_area;
 use crate::hold::{Hold, HoldConfig, Thing};
@@ -188,7 +189,13 @@ impl LootTable {
             (self.smoke, Loot::Item(ItemKind::Smoke)),
             (self.decoy, Loot::Item(ItemKind::Decoy)),
             (self.repair_kit, Loot::Item(ItemKind::RepairKit)),
-            (self.crystals, Loot::Crystals { units }),
+            (
+                self.crystals,
+                Loot::Crystals {
+                    kind: CrystalKind::Rare,
+                    units,
+                },
+            ),
             (self.mining_laser, Loot::Weapon(WeaponKind::MiningLaser)),
             (self.charge_cannon, Loot::Weapon(WeaponKind::ChargeCannon)),
             (
@@ -226,7 +233,7 @@ pub enum Loot {
     Item(ItemKind),
     Weapon(WeaponKind),
     Module(Module),
-    Crystals { units: u32 },
+    Crystals { kind: CrystalKind, units: u32 },
 }
 
 impl Loot {
@@ -237,7 +244,7 @@ impl Loot {
             Loot::Item(kind) => Some(Pickup::Item(kind)),
             Loot::Weapon(kind) => Some(Pickup::Weapon(kind)),
             Loot::Module(module) => Some(Pickup::Module(module)),
-            Loot::Crystals { units } => Some(Pickup::Crystals { units }),
+            Loot::Crystals { kind, units } => Some(Pickup::Crystals { kind, units }),
         }
     }
 }
@@ -590,9 +597,11 @@ fn abandon_ship(
         return;
     }
     // Its hold, its fitted weapon and its own modules stay aboard, for whoever salvages it.
-    let crystals = (hold.crystals() > 0).then_some(Loot::Crystals {
-        units: hold.crystals(),
-    });
+    let crystals: Vec<Loot> = hold
+        .crystals()
+        .kinds()
+        .map(|(kind, units)| Loot::Crystals { kind, units })
+        .collect();
     let mut gear = hold.gear();
     gear.weapons.insert(0, weapons.fitted());
     gear.modules.extend(loadout.fitting.modules());
@@ -627,6 +636,7 @@ pub(crate) fn scatter_derelicts(
     arena: Res<ArenaConfig>,
     field: Res<AsteroidFieldConfig>,
     asteroids: Query<(&Position, &AsteroidShape)>,
+    footprint: Res<MegastructureFootprint>,
     hazards: Query<&Position, Or<(With<Mine>, With<Seeker>)>>,
 ) {
     let mut taken: Vec<Vec2> = hazards.iter().map(|position| position.0).collect();
@@ -640,6 +650,7 @@ pub(crate) fn scatter_derelicts(
             &arena,
             &field,
             &asteroids,
+            &footprint,
             Harm::Harmless,
             &taken,
             count,
@@ -808,14 +819,14 @@ pub(crate) fn collect_salvaged_loot(
             Pickup::Item(kind) => Thing::Item(kind),
             Pickup::Weapon(kind) => Thing::Weapon(kind),
             Pickup::Module(module) => Thing::Module(module),
-            Pickup::Crystals { units } => {
+            Pickup::Crystals { kind, units } => {
                 spawn_crystal_pickups(
                     &mut commands,
                     &mut rng,
                     &pickup_config,
                     &crystal_config,
                     Spill {
-                        units,
+                        crystals: Crystals::of(kind, units),
                         origin,
                         velocity,
                         direction: towards_ship,

@@ -11,6 +11,7 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::crystal::Crystals;
 use crate::fitting::{Bow, Core, Engine, Jets, Module};
 use crate::item::ItemKind;
 use crate::loadout::Gear;
@@ -38,6 +39,8 @@ pub struct HoldConfig {
     pub flare_grams: u32,
     pub smoke_grams: u32,
     pub decoy_grams: u32,
+    /// A mining rig: heavy, about twenty crystals' worth.
+    pub mining_rig_grams: u32,
     /// Any weapon, about ten crystals' worth. All weigh the same, so swapping the fitted
     /// weapon for a carried one never changes the load.
     pub weapon_grams: u32,
@@ -73,6 +76,7 @@ impl Default for HoldConfig {
             flare_grams: 64,
             smoke_grams: 128,
             decoy_grams: 160,
+            mining_rig_grams: 640,
             weapon_grams: 320,
             basic_bow_grams: 256,
             ram_bow_grams: 640,
@@ -104,6 +108,7 @@ impl HoldConfig {
             Thing::Item(ItemKind::Flare) => self.flare_grams,
             Thing::Item(ItemKind::Smoke) => self.smoke_grams,
             Thing::Item(ItemKind::Decoy) => self.decoy_grams,
+            Thing::Item(ItemKind::MiningRig) => self.mining_rig_grams,
             Thing::Weapon(_) => self.weapon_grams,
             Thing::Module(module) => self.module_grams(module),
         }
@@ -148,7 +153,7 @@ pub enum Thing {
 pub struct Hold {
     /// From the ship's modules.
     capacity_grams: u32,
-    crystals: u32,
+    crystals: Crystals,
     shield_charges: u32,
     repair_kits: u32,
     #[serde(default)]
@@ -165,6 +170,8 @@ pub struct Hold {
     smokes: u32,
     #[serde(default)]
     decoys: u32,
+    #[serde(default)]
+    mining_rigs: u32,
     /// Spare weapons, in the order the swap button brings them up.
     weapons: Vec<WeaponKind>,
     /// Found modules, carried out to the stash.
@@ -189,7 +196,7 @@ impl Hold {
         self.capacity_grams
     }
 
-    pub fn crystals(&self) -> u32 {
+    pub fn crystals(&self) -> Crystals {
         self.crystals
     }
 
@@ -204,6 +211,7 @@ impl Hold {
             ItemKind::Flare => self.flares,
             ItemKind::Smoke => self.smokes,
             ItemKind::Decoy => self.decoys,
+            ItemKind::MiningRig => self.mining_rigs,
         }
     }
 
@@ -218,6 +226,7 @@ impl Hold {
             ItemKind::Flare => &mut self.flares,
             ItemKind::Smoke => &mut self.smokes,
             ItemKind::Decoy => &mut self.decoys,
+            ItemKind::MiningRig => &mut self.mining_rigs,
         }
     }
 
@@ -245,7 +254,7 @@ impl Hold {
 
     /// What it all weighs (g).
     pub fn load_grams(&self, config: &HoldConfig) -> u32 {
-        self.crystals * config.crystal_grams + config.gear_grams(&self.gear())
+        self.crystals.units() * config.crystal_grams + config.gear_grams(&self.gear())
     }
 
     /// How much more it takes (g).
@@ -267,23 +276,22 @@ impl Hold {
         config.grams(thing) <= self.free_grams(config)
     }
 
-    /// Takes in up to `units` crystals, as many as fit; returns how many it took.
-    pub fn add_crystals(&mut self, units: u32, config: &HoldConfig) -> u32 {
-        let taken = units.min(self.room_for_crystals(config));
-        self.crystals += taken;
+    /// Takes in as many of `crystals` as fit, the most valuable first; returns what it
+    /// took.
+    pub fn add_crystals(&mut self, mut crystals: Crystals, config: &HoldConfig) -> Crystals {
+        let taken = crystals.take(self.room_for_crystals(config));
+        self.crystals.add(taken);
         taken
     }
 
-    /// Sets how many crystals it holds, whether or not they fit.
-    pub fn set_crystals(&mut self, units: u32) {
-        self.crystals = units;
+    /// Sets the crystals it holds, whether or not they fit.
+    pub fn set_crystals(&mut self, crystals: Crystals) {
+        self.crystals = crystals;
     }
 
-    /// Gives out up to `units` crystals; returns how many it gave.
-    pub fn take_crystals(&mut self, units: u32) -> u32 {
-        let given = units.min(self.crystals);
-        self.crystals -= given;
-        given
+    /// Gives out up to `units` crystals, the most valuable first; returns them.
+    pub fn take_crystals(&mut self, units: u32) -> Crystals {
+        self.crystals.take(units)
     }
 
     /// Takes in `thing` if it fits; returns whether it did.
@@ -355,7 +363,7 @@ impl Hold {
     }
 
     /// Empties it, returning its crystals and everything else.
-    pub fn take_all(&mut self) -> (u32, Gear) {
+    pub fn take_all(&mut self) -> (Crystals, Gear) {
         let crystals = std::mem::take(&mut self.crystals);
         let gear = self.gear();
         *self = Self::with_capacity(self.capacity_grams);
@@ -376,6 +384,7 @@ impl Hold {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crystal::CrystalKind;
 
     #[test]
     fn everything_shares_the_weight() {
@@ -388,9 +397,13 @@ mod tests {
             hold.room_for_crystals(&config),
             60 - config.weapon_grams / config.crystal_grams
         );
-        assert_eq!(hold.add_crystals(100, &config), 50, "as many as fit");
+        assert_eq!(
+            hold.add_crystals(Crystals::of(CrystalKind::Common, 100), &config),
+            Crystals::of(CrystalKind::Common, 50),
+            "as many as fit"
+        );
         assert!(!hold.add(Thing::Item(ItemKind::RepairKit), &config), "full");
-        assert_eq!(hold.take_crystals(10), 10);
+        assert_eq!(hold.take_crystals(10).units(), 10);
         assert!(hold.add(Thing::Item(ItemKind::RepairKit), &config));
         assert_eq!(
             hold.load_grams(&config),
@@ -434,10 +447,10 @@ mod tests {
         );
         assert!(hold.add(Thing::Module(engine), &config));
         assert_eq!(hold.free_grams(&config), 0);
-        hold.set_crystals(3);
+        hold.set_crystals(Crystals::of(CrystalKind::Rare, 3));
         let gear = hold.take_gear();
         assert_eq!(gear.modules, [Module::Frame, engine]);
         assert!(hold.modules().is_empty());
-        assert_eq!(hold.crystals(), 3, "the crystals stay");
+        assert_eq!(hold.crystals().units(), 3, "the crystals stay");
     }
 }

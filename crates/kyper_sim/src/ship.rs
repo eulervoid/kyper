@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::beam::{BeamConfig, TractorBeam};
-use crate::canister::CanisterDeployer;
+use crate::crystal::Crystals;
 use crate::fitting::Fitting;
 use crate::health::{Destroyed, Health, Shield};
 use crate::hold::{Hold, HoldConfig};
@@ -41,7 +41,7 @@ use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
     Loadout,
     Haul,
     BeaconCharge,
-    CanisterDeployer,
+    crate::drill::Drill,
     Observable,
     Exposure,
     Sight
@@ -99,9 +99,9 @@ pub enum ShipInactive {
     /// with [`ShipInactive::Extracted`] once it leaves, or [`ShipInactive::Destroyed`] if
     /// it is shot down first.
     Aboard,
-    /// Ended the run by leaving on a transport, banking `banked` units.
+    /// Ended the run by leaving on a transport, banking `banked`.
     Extracted {
-        banked: u32,
+        banked: Crystals,
         respawn_tick: Option<u64>,
     },
 }
@@ -299,7 +299,7 @@ fn build_ship(
 }
 
 /// Module numbers edited live: every ship is rebuilt with them.
-fn rebuild_ships(
+pub(crate) fn rebuild_ships(
     config: Res<ShipConfig>,
     modules: Res<ModuleConfig>,
     mut ships: Query<(Entity, &Fitting, &mut Hold), With<Ship>>,
@@ -333,7 +333,7 @@ fn apply_damping_config(
 /// A ship weighs its modules plus its hold's load, spread over the ship like its modules.
 /// Set every tick from the hold, so a rollback that restores the hold restores the mass
 /// with it.
-fn weigh_holds(
+pub(crate) fn weigh_holds(
     config: Res<HoldConfig>,
     mut ships: Query<(&ShipStats, &Hold, &mut Mass, &mut AngularInertia), With<Ship>>,
 ) {
@@ -362,6 +362,7 @@ pub(crate) fn fly_ships(
             &Mass,
             &mut Propulsion,
             &mut Brake,
+            &crate::drill::Drill,
             Forces,
         ),
         (With<Ship>, Without<ShipInactive>),
@@ -370,7 +371,12 @@ pub(crate) fn fly_ships(
 ) {
     let dt = time.delta_secs().max(1e-6);
 
-    for (stats, input, beam, mass, mut propulsion, mut brake, mut forces) in &mut ships {
+    for (stats, input, beam, mass, mut propulsion, mut brake, drill, mut forces) in &mut ships {
+        // Anchored to a rock: the engines are idle.
+        if drill.is_anchored() {
+            *propulsion = Propulsion::default();
+            continue;
+        }
         let heading = forces.rotation() * Vec2::Y;
         // Thrust in world space, as a share of the ship's forward thrust, and the torque
         // it turns the ship with where its nozzles sit off the centre of mass.
@@ -527,7 +533,6 @@ pub(crate) fn respawn_ships(
     tick: Res<SimTick>,
     mut rng: ResMut<SimRng>,
     arena: Res<ArenaConfig>,
-    canister_config: Res<crate::canister::CanisterConfig>,
     field: Res<crate::asteroid::AsteroidFieldConfig>,
     spatial: SpatialQuery,
     hazards: Query<
@@ -544,7 +549,6 @@ pub(crate) fn respawn_ships(
         &mut Health,
         &mut Shield,
         &mut Turret,
-        &mut CanisterDeployer,
         &mut LinearVelocity,
         &mut AngularVelocity,
         &Fitting,
@@ -557,7 +561,6 @@ pub(crate) fn respawn_ships(
         mut health,
         mut shield,
         mut turret,
-        mut deployer,
         mut lin,
         mut ang,
         fitting,
@@ -584,7 +587,6 @@ pub(crate) fn respawn_ships(
         health.current = health.max;
         shield.charge = shield.max;
         *turret = Turret::default();
-        deployer.stock = canister_config.stock;
         // Position/Rotation are written via commands: SpatialQuery already reads them.
         commands.entity(entity).remove::<ShipInactive>().insert((
             Position(spawn),

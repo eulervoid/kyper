@@ -40,6 +40,32 @@ pub fn mining_laser(rate: u32) -> Vec<f32> {
     normalized(samples)
 }
 
+/// Drill: a motor's low growl (a soft sawtooth at 60 Hz) under rock grinding, a rough
+/// noise that swells with each turn of the bit (6 a second). 1 s loop; the noise repeats
+/// with the loop.
+pub fn drill(rate: u32) -> Vec<f32> {
+    let frames = rate as usize;
+    let mut state = 0x2545_f491u32;
+    let mut smoothed = 0.0f32;
+    let samples = (0..frames)
+        .map(|frame| {
+            let time = frame as f32 / rate as f32;
+            let growl: f32 = (1..=6)
+                .map(|harmonic| (TAU * 60.0 * harmonic as f32 * time).sin() / harmonic as f32)
+                .sum();
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let white = state as f32 / u32::MAX as f32 * 2.0 - 1.0;
+            // Low-passed: grinding, not hiss.
+            smoothed += (white - smoothed) * 0.15;
+            let turn = 0.55 + 0.45 * (TAU * 6.0 * time).cos();
+            0.6 * growl + 1.6 * turn * smoothed
+        })
+        .collect();
+    normalized(samples)
+}
+
 /// Hunting seeker: a high whine pulsing four times a second. 0.5 s loop.
 pub fn seeker_whine(rate: u32) -> Vec<f32> {
     let frames = rate as usize / 2;
@@ -71,7 +97,12 @@ mod tests {
 
     #[test]
     fn sounds_are_normalized_and_finite() {
-        for samples in [tractor_beam(RATE), mining_laser(RATE), seeker_whine(RATE)] {
+        for samples in [
+            tractor_beam(RATE),
+            mining_laser(RATE),
+            seeker_whine(RATE),
+            drill(RATE),
+        ] {
             assert!(samples.iter().all(|sample| sample.is_finite()));
             let peak = samples
                 .iter()
@@ -82,7 +113,12 @@ mod tests {
 
     #[test]
     fn loops_have_no_seam() {
-        for samples in [tractor_beam(RATE), mining_laser(RATE), seeker_whine(RATE)] {
+        for samples in [
+            tractor_beam(RATE),
+            mining_laser(RATE),
+            seeker_whine(RATE),
+            drill(RATE),
+        ] {
             let jump = (samples[0] - samples[samples.len() - 1]).abs();
             let largest_step = samples
                 .windows(2)

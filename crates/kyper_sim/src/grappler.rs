@@ -16,6 +16,7 @@ use avian2d::prelude::*;
 use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
+use crate::megastructure::MegastructureFootprint;
 use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidFieldConfig, AsteroidShape};
 use crate::beam::{BeamInput, TractorBeam};
@@ -186,6 +187,7 @@ pub(crate) fn scatter_grapplers(
     arena: Res<ArenaConfig>,
     field: Res<AsteroidFieldConfig>,
     asteroids: Query<(&Position, &AsteroidShape)>,
+    footprint: Res<MegastructureFootprint>,
     taken: Query<&Position, Or<(With<Mine>, With<Seeker>, With<Derelict>)>>,
     ships: Query<&Position, With<Ship>>,
 ) {
@@ -197,6 +199,7 @@ pub(crate) fn scatter_grapplers(
         &arena,
         &field,
         &asteroids,
+        &footprint,
         Harm::Harmful { ships: &ships },
         &taken,
         config.count,

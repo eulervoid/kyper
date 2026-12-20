@@ -129,11 +129,12 @@ enum LoopSound {
 }
 
 impl LoopSound {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::Engine,
         Self::Sampled(SampledLoop::TractorBeam),
         Self::Sampled(SampledLoop::MiningLaser),
         Self::Sampled(SampledLoop::SeekerWhine),
+        Self::Sampled(SampledLoop::Drill),
     ];
 
     fn mix(self) -> Mix {
@@ -156,6 +157,10 @@ impl LoopSound {
                 volume: 0.4,
                 hearing_range: 35.0,
             },
+            Self::Sampled(SampledLoop::Drill) => Mix {
+                volume: 0.45,
+                hearing_range: NoiseKind::Drill.hearing_range(),
+            },
         }
     }
 }
@@ -169,10 +174,17 @@ enum SampledLoop {
     MiningLaser,
     /// A seeker homing in.
     SeekerWhine,
+    /// A ship's drill or a mining rig at work.
+    Drill,
 }
 
 impl SampledLoop {
-    const ALL: [Self; 3] = [Self::TractorBeam, Self::MiningLaser, Self::SeekerWhine];
+    const ALL: [Self; 4] = [
+        Self::TractorBeam,
+        Self::MiningLaser,
+        Self::SeekerWhine,
+        Self::Drill,
+    ];
 
     /// The sample, mono.
     fn synthesize(self, rate: u32) -> Vec<f32> {
@@ -180,6 +192,7 @@ impl SampledLoop {
             Self::TractorBeam => synth::tractor_beam(rate),
             Self::MiningLaser => synth::mining_laser(rate),
             Self::SeekerWhine => synth::seeker_whine(rate),
+            Self::Drill => synth::drill(rate),
         }
     }
 }
@@ -459,6 +472,8 @@ struct LoopSource {
     weapons: Option<&'static Weapons>,
     input: Option<&'static ShipInput>,
     seeker: Option<&'static Seeker>,
+    drill: Option<&'static Drill>,
+    rig: Option<&'static MiningRig>,
     inactive: Has<ShipInactive>,
 }
 
@@ -483,6 +498,11 @@ impl LoopSourceItem<'_, '_> {
                 })
             }
             LoopSound::Sampled(SampledLoop::SeekerWhine) => self.seeker.map(seeker_intensity),
+            LoopSound::Sampled(SampledLoop::Drill) => match (self.drill, self.rig) {
+                (Some(drill), _) => Some(drill_intensity(drill)),
+                (None, Some(rig)) => Some(rig_intensity(rig)),
+                (None, None) => None,
+            },
         }?;
         Some(if self.inactive {
             Intensity::SILENT
@@ -532,6 +552,32 @@ fn seeker_intensity(seeker: &Seeker) -> Intensity {
             speed: 0.8,
         },
         Seeker::Drifting { .. } | Seeker::Spent => Intensity::SILENT,
+    }
+}
+
+fn drill_intensity(drill: &Drill) -> Intensity {
+    match drill {
+        Drill::Idle => Intensity::SILENT,
+        Drill::Drilling { .. } => Intensity {
+            level: 1.0,
+            speed: 1.0,
+        },
+        // Spinning down.
+        Drill::Retracting { .. } => Intensity {
+            level: 0.6,
+            speed: 0.75,
+        },
+    }
+}
+
+/// A rig grinds slower and deeper than a ship's drill.
+fn rig_intensity(rig: &MiningRig) -> Intensity {
+    match rig.state {
+        RigState::Drilling { .. } => Intensity {
+            level: 0.8,
+            speed: 0.8,
+        },
+        RigState::Loose => Intensity::SILENT,
     }
 }
 

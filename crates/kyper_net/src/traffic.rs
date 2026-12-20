@@ -21,9 +21,10 @@ use kyper_net::interest::Interest;
 use kyper_net::protocol::{
     PlayerId, WireAngularVelocity, WireLinearVelocity, WirePosition, WireRotation,
 };
-use kyper_sim::canister::CanisterDeployer;
+use kyper_sim::drill::Drill;
 use kyper_sim::input::PreviousShipInput;
 use kyper_sim::prelude::*;
+use kyper_sim::rig::MiningRig;
 use kyper_sim::transport::Transport;
 use kyper_sim::weapon::{Projectile, ProjectileHit, Weapons};
 use lightyear::prelude::server::ClientOf;
@@ -61,7 +62,7 @@ pub fn plugin(app: &mut App) {
                     count::<CrystalDeposit>,
                     count::<Hold>,
                     count::<ItemUse>,
-                    count::<CanisterDeployer>,
+                    count::<Drill>,
                     count::<Canister>,
                     count::<Mine>,
                     count::<Seeker>,
@@ -70,6 +71,7 @@ pub fn plugin(app: &mut App) {
                 ),
                 (
                     count::<Nest>,
+                    count::<MiningRig>,
                     count::<Sentry>,
                     count::<Derelict>,
                     count::<Salvage>,
@@ -180,11 +182,12 @@ fn short_type_name<C>() -> &'static str {
 }
 
 fn entity_kind(entity: EntityRef) -> &'static str {
-    let kinds: [(&'static str, bool); 16] = [
+    let kinds: [(&'static str, bool); 17] = [
         ("ship", entity.contains::<Ship>()),
         ("asteroid", entity.contains::<Asteroid>()),
         ("pickup", entity.contains::<Pickup>()),
         ("canister", entity.contains::<Canister>()),
+        ("mining-rig", entity.contains::<MiningRig>()),
         ("transport", entity.contains::<Transport>()),
         ("mine", entity.contains::<Mine>()),
         ("seeker", entity.contains::<Seeker>()),

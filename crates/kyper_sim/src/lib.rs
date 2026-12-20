@@ -22,6 +22,7 @@ pub mod canister;
 pub mod concealment;
 pub mod crystal;
 pub mod decoy;
+pub mod drill;
 pub mod explosion;
 pub mod fitting;
 pub mod flare;
@@ -36,10 +37,12 @@ pub mod item;
 pub mod light;
 pub mod loadout;
 pub mod match_loop;
+pub mod megastructure;
 pub mod mine;
 pub mod noise;
 pub mod pickup;
 pub mod probe;
+pub mod rig;
 pub mod rng;
 pub mod rock_mesh;
 pub mod rocket;
@@ -64,16 +67,18 @@ pub mod prelude {
     pub use crate::asteroid::{Asteroid, AsteroidShape, AsteroidSource, Cut};
     pub use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
     pub use crate::beam::{BeamConfig, ThrownBy, TractorBeam};
-    pub use crate::canister::{
-        Canister, CanisterConfig, CanisterDeployer, CanisterState, DeployRefusal, deploy_spot,
-    };
+    pub use crate::canister::{Canister, CanisterConfig};
     pub use crate::concealment::{ConcealmentConfig, Cover, Optics, Surroundings};
-    pub use crate::crystal::{CrystalConfig, CrystalDeposit};
+    pub use crate::crystal::{CrystalConfig, CrystalDeposit, CrystalKind, Crystals};
     pub use crate::decoy::{Decoy, DecoyConfig};
+    pub use crate::drill::{Drill, DrillConfig, DrillRefusal, drill_spot};
     pub use crate::explosion::{Blast, Explosion};
     pub use crate::fitting::{Fitting, Module, StockFitting};
     pub use crate::flare::{Flare, FlareConfig};
     pub use crate::fog::{FogBlob, FogCloud, FogConfig, FogKind};
+    pub use crate::megastructure::{
+        MegastructureConfig, MegastructureLayout, MegastructureSegment, Slab, SlabKind,
+    };
     pub use crate::grappler::{Grappler, GrapplerConfig};
     pub use crate::health::{Health, HitZone, HitZones, Shield, ShieldBroken};
     pub use crate::hold::{Hold, HoldConfig, Thing};
@@ -93,6 +98,7 @@ pub mod prelude {
     pub use crate::noise::{Noise, NoiseKind, Noises};
     pub use crate::pickup::{Pickup, PickupConfig};
     pub use crate::probe::{Probe, ProbeConfig, ProbeKind};
+    pub use crate::rig::{MiningRig, RigConfig, RigRefusal, RigState, rig_spot};
     pub use crate::rng::SimRng;
     pub use crate::rock_mesh::RockMesh;
     pub use crate::rocket::RocketConfig;
@@ -244,7 +250,7 @@ impl Plugin for SimPlugin {
                 beam::plugin,
                 asteroid::plugin,
                 crystal::plugin,
-                canister::plugin,
+                (canister::plugin, drill::plugin, rig::plugin),
                 transport::plugin,
                 // Hazards.
                 (
@@ -272,6 +278,7 @@ impl Plugin for SimPlugin {
                 (flare::plugin, decoy::plugin, smoke::plugin),
                 loadout::plugin,
                 fog::plugin,
+                megastructure::plugin,
             ));
     }
 }

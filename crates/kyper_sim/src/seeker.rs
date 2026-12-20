@@ -18,6 +18,7 @@ use avian2d::prelude::*;
 use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
+use crate::megastructure::MegastructureFootprint;
 use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidFieldConfig, AsteroidShape};
 use crate::concealment::Optics;
@@ -170,6 +171,7 @@ pub(crate) fn scatter_seekers(
     arena: Res<ArenaConfig>,
     field: Res<AsteroidFieldConfig>,
     asteroids: Query<(&Position, &AsteroidShape)>,
+    footprint: Res<MegastructureFootprint>,
     mines: Query<&Position, With<Mine>>,
 ) {
     let mines: Vec<Vec2> = mines.iter().map(|position| position.0).collect();
@@ -178,6 +180,7 @@ pub(crate) fn scatter_seekers(
         &arena,
         &field,
         &asteroids,
+        &footprint,
         Harm::Harmful { ships: &[] },
         &mines,
         config.count,

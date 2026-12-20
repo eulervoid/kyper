@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::beam::{BeamConfig, TractorBeam};
 use crate::crystal::Crystals;
+use crate::drill::{ClampPose, Drill, DrillConfig, approach_thrust};
 use crate::fitting::Fitting;
 use crate::health::{Destroyed, Health, Shield};
 use crate::hold::{Hold, HoldConfig};
@@ -41,7 +42,7 @@ use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
     Loadout,
     Haul,
     BeaconCharge,
-    crate::drill::Drill,
+    Drill,
     Observable,
     Exposure,
     Sight
@@ -350,9 +351,11 @@ const TOWING_BOOST: f32 = 0.75;
 /// Below this speed (m/s) a ship counts as stopped, which releases the brake.
 const STOPPED_SPEED: f32 = 1e-3;
 
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn fly_ships(
     config: Res<ShipConfig>,
     beam_config: Res<BeamConfig>,
+    drill_config: Res<DrillConfig>,
     time: Res<Time>,
     mut ships: Query<
         (
@@ -362,25 +365,76 @@ pub(crate) fn fly_ships(
             &Mass,
             &mut Propulsion,
             &mut Brake,
-            &crate::drill::Drill,
+            &Drill,
             Forces,
         ),
         (With<Ship>, Without<ShipInactive>),
     >,
     targets: Query<(&Position, &Rotation)>,
+    rock_motion: Query<(&Position, &Rotation, &LinearVelocity, &AngularVelocity), Without<Ship>>,
 ) {
     let dt = time.delta_secs().max(1e-6);
 
     for (stats, input, beam, mass, mut propulsion, mut brake, drill, mut forces) in &mut ships {
-        // Anchored to a rock: the engines are idle.
-        if drill.is_anchored() {
-            *propulsion = Propulsion::default();
-            continue;
-        }
         let heading = forces.rotation() * Vec2::Y;
         // Thrust in world space, as a share of the ship's forward thrust, and the torque
         // it turns the ship with where its nozzles sit off the centre of mass.
         let full_thrust = stats.forward.force.max(1e-6);
+        let inertia = stats.angular_inertia * mass.0 / stats.mass.max(1e-6);
+        let max_accel = stats.turn_torque / inertia.max(1e-6);
+        let max_turn_rate = config.top_turn_rate(max_accel);
+        let turn_towards = |direction: Vec2| match direction.try_normalize() {
+            // `try_normalize` also rejects tiny (denormal) inputs, which make `angle_to` NaN.
+            Some(direction) => {
+                let error = heading.angle_to(direction);
+                // No faster than it can still stop at the direction.
+                let stopping_rate = (2.0 * max_accel * error.abs()).sqrt();
+                (config.heading_gain * error).clamp(-stopping_rate, stopping_rate)
+            }
+            // No direction: keep the heading, just settle the spin.
+            None => 0.0,
+        };
+        // Drilling: anchored to a rock the engines are idle; approaching it, the ship
+        // flies itself (the player's thrust and brake do nothing), nose to the rock.
+        let approach = match *drill {
+            Drill::Idle => None,
+            Drill::Approaching {
+                rock, spot, normal, ..
+            } => rock_motion.get(rock).ok().map(
+                |(rock_position, rock_rotation, rock_velocity, rock_spin)| {
+                    let pose = ClampPose::new(
+                        spot,
+                        normal,
+                        drill_config.standoff(stats),
+                        Isometry2d::new(rock_position.0, Rot2::from(*rock_rotation)),
+                    );
+                    let pose_velocity =
+                        rock_velocity.0 + rock_spin.0 * (pose.position - rock_position.0).perp();
+                    let thrust = approach_thrust(
+                        &drill_config,
+                        forces.position(),
+                        forces.linear_velocity(),
+                        pose,
+                        pose_velocity,
+                        mass.0,
+                        full_thrust,
+                    );
+                    ShipInput {
+                        steering: Steering::Relative {
+                            thrust: forces.rotation().inverse() * thrust,
+                            turn: turn_towards(pose.facing) / max_turn_rate.max(1e-6),
+                        },
+                        brake: false,
+                        ..*input
+                    }
+                },
+            ),
+            Drill::Drilling { .. } | Drill::Releasing { .. } => {
+                *propulsion = Propulsion::default();
+                continue;
+            }
+        };
+        let input = approach.as_ref().unwrap_or(input);
         // Thrust in the hull's frame, pushed by the engines that point that way: the main
         // engine forwards, the retros backwards, the side jets sideways.
         let hull_thrust = |local: Vec2| {
@@ -423,21 +477,7 @@ pub(crate) fn fly_ships(
 
         // Turn the hull: its spin follows a target turn rate, as fast as the ship's turning
         // torque allows for its inertia (with what it carries), so a long ship turns slowly.
-        let inertia = stats.angular_inertia * mass.0 / stats.mass.max(1e-6);
-        let max_accel = stats.turn_torque / inertia.max(1e-6);
-        let max_turn_rate = config.top_turn_rate(max_accel);
         let omega = forces.angular_velocity();
-        let turn_towards = |thrust: Vec2| match thrust.try_normalize() {
-            // `try_normalize` also rejects tiny (denormal) inputs, which make `angle_to` NaN.
-            Some(thrust_direction) => {
-                let error = heading.angle_to(thrust_direction);
-                // No faster than it can still stop at the thrust direction.
-                let stopping_rate = (2.0 * max_accel * error.abs()).sqrt();
-                (config.heading_gain * error).clamp(-stopping_rate, stopping_rate)
-            }
-            // Not thrusting: keep the heading, just settle the spin.
-            None => 0.0,
-        };
         let target_rate = match input.steering {
             Steering::Absolute { thrust }
             | Steering::Point {

@@ -27,7 +27,7 @@ use crate::asteroid::{Asteroid, AsteroidFieldConfig, AsteroidShape};
 use crate::beam::{BeamConfig, TractorBeam};
 use crate::canister::{Canister, CanisterConfig};
 use crate::crystal::CrystalDeposit;
-use crate::drill::Drill;
+use crate::drill::{Drill, DrillConfig};
 use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig};
 use crate::input::{CanisterTransfer, ShipInput, Steering};
@@ -69,7 +69,8 @@ pub struct AiConfig {
     pub evacuate_fill: f32,
     pub collect_range: f32,
     pub mine_range: f32,
-    /// Distance (m) from the vein to stop at and drill.
+    /// Distance (m) off the vein to head for while beaming it, before the drill flies the
+    /// ship in.
     pub mining_standoff: f32,
     /// Salvage derelicts with sealed hatches this close (m) while no enemy is in sight.
     pub salvage_range: f32,
@@ -142,7 +143,7 @@ impl Default for AiConfig {
             evacuate_fill: 0.6,
             collect_range: 40.0,
             mine_range: 90.0,
-            mining_standoff: 3.5,
+            mining_standoff: 6.0,
             salvage_range: 40.0,
             salvage_standoff: 6.0,
             // Clear of the hull (7 m to the nose), well within beam range.
@@ -772,6 +773,7 @@ fn fly_to_goals(
     transport_config: Res<TransportConfig>,
     mine_config: Res<MineConfig>,
     beam_config: Res<BeamConfig>,
+    drill_config: Res<DrillConfig>,
     modules: Res<ModuleConfig>,
     spatial: SpatialQuery,
     mut pilots: Query<
@@ -1059,20 +1061,49 @@ fn fly_to_goals(
                         .map(|point| rock.0 + *rock_rotation * *point)
                         .min_by(|a, b| a.distance(here).total_cmp(&b.distance(here)));
                     if let Some(vein) = vein {
-                        // Stop just off the vein, turret on it, and drill.
-                        let outward = (vein - rock.0).normalize_or(Vec2::X);
-                        let station = vein + outward * config.mining_standoff;
-                        let to_vein = vein - here;
-                        next.aim = to_vein;
-                        if drill.is_anchored() {
-                            next.drill = true;
-                        } else {
-                            thrust =
-                                seek(here, velocity.0, station, config.cruise_speed * 0.6, 6.0);
-                            let in_place = here.distance(station) < config.mining_standoff * 0.5
-                                && barrel.angle_to(to_vein).abs() < config.fire_tolerance;
-                            // A fresh press each time: the drill anchors on a press.
-                            next.drill = in_place && !input.drill;
+                        next.aim = vein - here;
+                        match *drill {
+                            // On its way, or clamped on: the drill flies the ship.
+                            Drill::Approaching { .. }
+                            | Drill::Drilling { .. }
+                            | Drill::Releasing { .. } => {}
+                            // Head for the vein, beam it and press drill.
+                            Drill::Idle => {
+                                let outward = (vein - rock.0).normalize_or(Vec2::X);
+                                let station = vein + outward * config.mining_standoff;
+                                thrust =
+                                    seek(here, velocity.0, station, config.cruise_speed * 0.6, 6.0);
+                                let held_by_vein = match *beam {
+                                    TractorBeam::Attached {
+                                        target,
+                                        local_anchor,
+                                        ..
+                                    } => {
+                                        target == asteroid
+                                            && deposit.nearest_vein_point(local_anchor).is_some_and(
+                                                |(_, distance)| distance <= drill_config.vein_reach,
+                                            )
+                                    }
+                                    TractorBeam::Idle
+                                    | TractorBeam::Searching { .. }
+                                    | TractorBeam::Broken => false,
+                                };
+                                // Let go of the rock if the beam caught it off the vein.
+                                next.beam = if beam.target() == Some(asteroid) {
+                                    held_by_vein
+                                } else {
+                                    beam_onto(
+                                        beam,
+                                        asteroid,
+                                        barrel,
+                                        next.aim,
+                                        config.fire_tolerance,
+                                        beam_config.range * 0.5,
+                                    )
+                                };
+                                // A fresh press: the drill starts on a press.
+                                next.drill = held_by_vein && !input.drill;
+                            }
                         }
                     }
                 }
@@ -1133,6 +1164,14 @@ fn fly_to_goals(
             | AiGoal::Salvage { .. }
             | AiGoal::Wander { .. } => None,
         };
+        // A drill busy on a rock the pilot no longer mines is aborted: a fresh press.
+        let drill_busy = match *drill {
+            Drill::Approaching { .. } | Drill::Drilling { .. } => true,
+            Drill::Idle | Drill::Releasing { .. } => false,
+        };
+        if drill_busy && drill.rock() != mining {
+            next.drill = !input.drill;
+        }
         if let Ok(direction) = Dir2::new(velocity.0) {
             let look_ahead = 5.0 + velocity.length() * 1.2;
             let filter = SpatialQueryFilter::from_excluded_entities([ship]);

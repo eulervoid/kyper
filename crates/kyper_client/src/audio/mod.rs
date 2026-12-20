@@ -557,13 +557,13 @@ fn seeker_intensity(seeker: &Seeker) -> Intensity {
 
 fn drill_intensity(drill: &Drill) -> Intensity {
     match drill {
-        Drill::Idle => Intensity::SILENT,
+        Drill::Idle | Drill::Approaching { .. } => Intensity::SILENT,
         Drill::Drilling { .. } => Intensity {
             level: 1.0,
             speed: 1.0,
         },
         // Spinning down.
-        Drill::Retracting { .. } => Intensity {
+        Drill::Releasing { .. } => Intensity {
             level: 0.6,
             speed: 0.75,
         },

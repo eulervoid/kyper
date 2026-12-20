@@ -9,7 +9,7 @@
 
 use std::f32::consts::TAU;
 
-use avian2d::prelude::{LinearVelocity, Position, SpatialQuery};
+use avian2d::prelude::{Position, SpatialQuery};
 use bevy::{app::Propagate, camera::visibility::RenderLayers, prelude::*};
 use kyper_sim::crystal::VeinRocks;
 use kyper_sim::prelude::*;
@@ -49,63 +49,30 @@ const RIG_PLUNGE_SECS: f32 = 2.4;
 /// A drill throws a puff of dust this often (s).
 const DUST_SECS: f32 = 0.3;
 
-/// A press of the drill button that anchors nothing says why in the HUD, by the sim's own
-/// rule ([`drill_spot`]).
-#[allow(clippy::type_complexity)]
+/// A press of the drill button that starts nothing says why in the HUD, by the sim's own
+/// rule ([`drill_spot`]). A press that aborts a drill says nothing.
 fn explain_refused_drills(
     mut presses: MessageReader<DrillPressed>,
     mut notices: MessageWriter<HudNotice>,
     config: Res<DrillConfig>,
     hold_config: Res<HoldConfig>,
-    spatial: SpatialQuery,
-    rocks: VeinRocks,
-    velocities: Query<&LinearVelocity>,
-    ships: Query<
-        (
-            &Position,
-            &LinearVelocity,
-            &Turret,
-            &ShipStats,
-            &Hold,
-            &Drill,
-        ),
-        Without<ShipInactive>,
-    >,
+    rocks: DrillRocks,
+    ships: Query<(&TractorBeam, &Hold, &Drill), Without<ShipInactive>>,
 ) {
     for press in presses.read() {
-        let Ok((position, velocity, turret, stats, hold, drill)) = ships.get(press.ship) else {
+        let Ok((beam, hold, drill)) = ships.get(press.ship) else {
             continue;
         };
-        if drill.is_anchored() {
+        if *drill != Drill::Idle {
             continue;
         }
-        let refusal = drill_spot(
-            &config,
-            &hold_config,
-            &spatial,
-            &rocks,
-            |rock| {
-                velocities
-                    .get(rock)
-                    .map_or(Vec2::ZERO, |velocity| velocity.0)
-            },
-            press.ship,
-            position.0,
-            velocity.0,
-            turret,
-            stats,
-            hold,
-        )
-        .err();
-        let text = match refusal {
-            None => continue,
-            Some(DrillRefusal::NoRockInReach) => format!(
-                "AIM AT A VEIN WITHIN {:.0} M OF THE HULL TO DRILL",
-                config.reach
-            ),
-            Some(DrillRefusal::NoVeinInReach) => "NO VEIN THERE: AIM AT A GLOWING SEAM".to_string(),
-            Some(DrillRefusal::TooFast) => "TOO FAST TO ANCHOR: SLOW DOWN".to_string(),
-            Some(DrillRefusal::HoldFull) => "HOLD FULL".to_string(),
+        let text = match drill_spot(&config, &hold_config, &rocks, beam, hold) {
+            Ok(_) => continue,
+            Err(DrillRefusal::NoRockHeld) => "BEAM A VEIN, THEN DRILL".to_string(),
+            Err(DrillRefusal::NoVeinHeld) => {
+                "NO VEIN WHERE THE BEAM HOLDS: BEAM A GLOWING SEAM".to_string()
+            }
+            Err(DrillRefusal::HoldFull) => "HOLD FULL".to_string(),
         };
         notices.write(HudNotice {
             ship: press.ship,
@@ -329,14 +296,14 @@ fn run_ship_drill_bits(
         }
         let surface = bite.map_or(0.0, |bite| (bite.distance(here) - hull).max(0.0));
         let wanted = match drill {
-            Drill::Idle => 0.0,
+            Drill::Idle | Drill::Approaching { .. } => 0.0,
             Drill::Drilling { since_tick, .. } => {
                 let biting = (tick.0.saturating_sub(*since_tick) as f32
                     / config.spin_up_ticks.max(1) as f32)
                     .min(1.0);
                 (surface + BITE_DEPTH) * biting
             }
-            Drill::Retracting { .. } => 0.0,
+            Drill::Releasing { .. } => 0.0,
         };
         bit.extension += (wanted - bit.extension) * (1.0 - (-6.0 * delta).exp());
         let shown = drill.is_anchored() || bit.extension > 0.05;

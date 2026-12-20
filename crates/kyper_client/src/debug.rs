@@ -48,7 +48,9 @@
 //! clouds lie. `KYPER_DRIFTER=<x>,<y>,<vx>,<vy>` adds an unpiloted ship there that flies at
 //! that velocity (m/s) for the whole match, to watch a ship cross shadows, fog and the
 //! glimpse band in a screenshot sequence (local matches only). Screenshot runs log where the
-//! biggest rocks and the veins lie, to put the ship next to one. `KYPER_CAMERA_HEIGHT=<m>` sets the
+//! biggest rocks and the veins lie, to put the ship next to one. `KYPER_RIG=1` then sets a
+//! drilling mining rig on the vein nearest the first local ship, once, to look at one (local
+//! matches only; screenshot runs can't aim one). `KYPER_CAMERA_HEIGHT=<m>` sets the
 //! follow camera's height (70 m with one view), to look at things closer up.
 //! `KYPER_NOTICES=1` keeps the longest notices showing in every view's notice area, and
 //! the longest salvage and canister prompts in its prompt slot, to check that nothing in
@@ -92,6 +94,8 @@ use bevy::{
 };
 use bevy_egui::{EguiGlobalSettings, EguiPlugin, PrimaryEguiContext};
 use bevy_inspector_egui::quick::WorldInspectorPlugin;
+use kyper_sim::crystal::VeinSpot;
+use kyper_sim::rig::spawn_rig;
 use kyper_sim::{pickup::pickup_physics, prelude::*};
 
 use kyper_net::protocol::{LobbyChannel, ProfileRequest, Readiness, ServerRoster, SetReadiness};
@@ -205,10 +209,13 @@ pub fn plugin(app: &mut App) {
     )
     .add_systems(
         Update,
-        move_ships_once
+        (
+            move_ships_once.run_if(|| std::env::var_os("KYPER_SHIP_AT").is_some()),
+            set_rig_once.run_if(|| std::env::var_os("KYPER_RIG").is_some()),
+        )
+            .chain()
             .run_if(in_state(GameState::Match))
-            .run_if(is_authoritative)
-            .run_if(|| std::env::var_os("KYPER_SHIP_AT").is_some()),
+            .run_if(is_authoritative),
     )
     .add_systems(
         Update,
@@ -756,6 +763,61 @@ fn move_ships_once(
         }
     }
     info!("KYPER_SHIP_AT: local ships moved to {spot}");
+}
+
+/// `KYPER_RIG`, see the module docs.
+fn set_rig_once(
+    mut commands: Commands,
+    mut set: Local<bool>,
+    config: Res<RigConfig>,
+    local_ships: Res<LocalShips>,
+    ships: Query<&Position, With<Ship>>,
+    rocks: Query<(
+        Entity,
+        &AsteroidShape,
+        &CrystalDeposit,
+        &Position,
+        &Rotation,
+    )>,
+) {
+    let Some(ship) = local_ships.0.first().and_then(|&ship| ships.get(ship).ok()) else {
+        return;
+    };
+    if *set {
+        return;
+    }
+    *set = true;
+    // The vein point nearest the ship, in its rock's frame.
+    let nearest = rocks
+        .iter()
+        .flat_map(|(rock, shape, deposit, position, rotation)| {
+            let pose = Isometry2d::new(position.0, Rot2::from(*rotation));
+            deposit
+                .vein
+                .iter()
+                .map(move |&point| (rock, shape, pose, point))
+        })
+        .min_by(|a, b| {
+            let distance = |(_, _, pose, point): &(Entity, &AsteroidShape, Isometry2d, Vec2)| {
+                pose.transform_point(*point).distance(ship.0)
+            };
+            distance(a).total_cmp(&distance(b))
+        });
+    let Some((rock, shape, pose, point)) = nearest else {
+        warn!("KYPER_RIG: no vein to set a rig on");
+        return;
+    };
+    let Some((surface, outward)) = kyper_sim::geometry::nearest_surface(&shape.vertices, point)
+    else {
+        return;
+    };
+    let spot = VeinSpot {
+        rock,
+        surface: pose.transform_point(surface),
+        normal: pose.rotation * outward,
+    };
+    spawn_rig(&mut commands, &config, spot, pose);
+    info!("KYPER_RIG: rig set at {}", spot.surface);
 }
 
 /// Applies `KYPER_SEED` and `KYPER_NO_AI` (see the module docs).

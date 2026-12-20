@@ -6,8 +6,11 @@
 //! rock, then the rig's bit (`Model::RigBit`), smaller, runs out of its nose on a boom into
 //! the rock and spins while it drills. Released, the bit pulls back, then the arms fold. A
 //! rig's bit plunges in and out of its guide while it drills.
-//! Both throw rock dust where they bite. Presentation only: the sim's `Drill` and
-//! `MiningRig` say what happens.
+//! Both throw rock dust where they bite. A drilling rig is lit up to be seen from afar: its
+//! beacon turns, sweeping an amber light round it, its running lamps chase towards the rock,
+//! floodlights light the rock round the bit and the hopper glows in its vein's colour (the
+//! sim's `LightSource` adds its work lights' pool, `lighting::lamps`); a loose rig is dark.
+//! Presentation only: the sim's `Drill` and `MiningRig` say what happens.
 
 use std::f32::consts::{PI, TAU};
 
@@ -20,10 +23,12 @@ use crate::GameState;
 use crate::hit::{HitAssets, ROCK_HIT_Z, spawn_chip_burst};
 use crate::hud::HudNotice;
 use crate::input::{DrillPressed, ItemUsed};
-use crate::lighting::{SceneBuffers, SceneMaterial, SightFog, scene_material};
+use crate::lighting::{LightPool, SceneBuffers, SceneMaterial, SightFog, scene_material};
 use crate::models::{
-    CLAMP_FOREARM_LENGTH, CLAMP_UPPER_ARM_LENGTH, Model, Models, RIG_BIT_LENGTH, RIG_BIT_SEAT,
+    CLAMP_FOREARM_LENGTH, CLAMP_UPPER_ARM_LENGTH, Model, ModelLamp, Models, RIG_BEACON_SEAT,
+    RIG_BIT_LENGTH, RIG_BIT_SEAT,
 };
+use crate::render::crystal_color;
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, create_boom_assets)
@@ -33,7 +38,7 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 (explain_refused_drills, explain_refused_rigs).run_if(in_state(GameState::Match)),
-                (run_ship_drills, run_rig_bits),
+                (run_ship_drills, run_rig_bits, run_rig_lights),
             ),
         );
 }
@@ -42,8 +47,10 @@ pub fn plugin(app: &mut App) {
 const REFUSAL_COLOR: Color = Color::srgb(1.0, 0.6, 0.25);
 /// How fast bits spin (rad/s).
 const BIT_SPIN: f32 = 18.0;
-/// A ship's bit, as a share of the rig's.
+/// A ship's bit, as a share of the model's.
 const SHIP_BIT_SCALE: f32 = 0.7;
+/// A rig's bit, as a share of the model's.
+const RIG_BIT_SCALE: f32 = 1.5;
 /// How far (m) a biting bit's tip is in the rock past its surface.
 const BITE_DEPTH: f32 = 0.35;
 /// How far (m) a rig's bit plunges past its seat, at least and at most, and how long (s) a
@@ -52,6 +59,26 @@ const RIG_PLUNGE: (f32, f32) = (0.15, 0.4);
 const RIG_PLUNGE_SECS: f32 = 2.4;
 /// A drill throws a puff of dust this often (s).
 const DUST_SECS: f32 = 0.3;
+/// How fast (rad/s) a drilling rig's beacon turns.
+const BEACON_SPIN: f32 = 4.5;
+/// How far (m) out from the beacon its light falls, on the side it faces.
+const BEACON_LIGHT_REACH: f32 = 1.6;
+const BEACON_LIGHT: LightPool = LightPool {
+    radius: 5.0,
+    brightness: 1.2,
+    color: LinearRgba::rgb(2.0, 0.95, 0.2),
+};
+/// Floodlights on the rock round the bit, this far (m) past the bit's seat.
+const FLOOD_LIGHT_REACH: f32 = 0.4;
+const FLOOD_LIGHT: LightPool = LightPool {
+    radius: 3.5,
+    brightness: 1.5,
+    color: LinearRgba::rgb(1.4, 1.3, 1.1),
+};
+/// The hopper's glow, at the hopper (m, in the rig's frame); coloured by its vein.
+const HOPPER_LIGHT_AT: Vec2 = Vec2::new(0.45, 0.43);
+const HOPPER_LIGHT_RADIUS: f32 = 2.5;
+const HOPPER_LIGHT_BRIGHTNESS: f32 = 0.8;
 
 /// A press of the drill button that starts nothing says why in the HUD, by the sim's own
 /// rule ([`drill_spot`]). A press that aborts a drill says nothing.
@@ -159,17 +186,151 @@ struct RigBit {
     next_dust_secs: f32,
 }
 
+/// A rig's beacon, a child of the rig, turning while it drills.
+#[derive(Component)]
+struct RigBeacon;
+
+/// A light a drilling rig shines, on a `LightPool` child of it; off while it is loose.
+#[derive(Component, Clone, Copy, Debug)]
+enum RigLight {
+    /// The beacon's amber light, swept round with it.
+    Beacon,
+    /// The floodlights on the rock round the bit.
+    Flood,
+    /// The hopper's glow, in its vein's colour.
+    Hopper,
+}
+
 fn add_rig_visuals(add: On<Add<MiningRig>>, models: Res<Models>, mut commands: Commands) {
     let mut rig = commands.entity(add.entity);
     models.insert_visuals(Model::RigBase, &mut rig, None);
     rig.with_children(|parent| {
         let mut bit = parent.spawn((
             RigBit::default(),
-            Transform::from_xyz(0.0, RIG_BIT_SEAT, 0.0),
+            Transform::from_xyz(0.0, RIG_BIT_SEAT, 0.0).with_scale(Vec3::splat(RIG_BIT_SCALE)),
             Visibility::default(),
         ));
         models.insert_visuals(Model::RigBit, &mut bit, None);
+        let mut beacon = parent.spawn((
+            RigBeacon,
+            Transform::from_translation(RIG_BEACON_SEAT),
+            Visibility::default(),
+        ));
+        models.insert_visuals(Model::RigBeacon, &mut beacon, None);
+        // Off until `run_rig_lights` sees it drill.
+        let off = |light: LightPool| LightPool {
+            brightness: 0.0,
+            ..light
+        };
+        parent.spawn((RigLight::Beacon, off(BEACON_LIGHT)));
+        parent.spawn((
+            RigLight::Flood,
+            off(FLOOD_LIGHT),
+            Transform::from_xyz(0.0, RIG_BIT_SEAT - FLOOD_LIGHT_REACH, 0.0),
+        ));
+        parent.spawn((
+            RigLight::Hopper,
+            off(LightPool {
+                radius: HOPPER_LIGHT_RADIUS,
+                brightness: HOPPER_LIGHT_BRIGHTNESS,
+                color: LinearRgba::BLACK,
+            }),
+            Transform::from_translation(HOPPER_LIGHT_AT.extend(0.0)),
+        ));
     });
+}
+
+/// A drilling rig's lights: the beacon turns and sweeps its light round, the lamps glow (the
+/// running lamps chase by their blink, `models`), the hopper in its vein's colour. A loose
+/// rig's are off and its beacon stands still.
+#[allow(clippy::type_complexity)]
+fn run_rig_lights(
+    time: Res<Time>,
+    models: Res<Models>,
+    rigs: Query<(&MiningRig, &Children)>,
+    deposits: Query<&CrystalDeposit>,
+    mut beacons: Query<(&mut Transform, &Children), With<RigBeacon>>,
+    mut lamps: Query<(
+        &ModelLamp,
+        &mut Visibility,
+        &mut MeshMaterial3d<SceneMaterial>,
+    )>,
+    mut lights: Query<(&RigLight, &mut LightPool, &mut Transform), Without<RigBeacon>>,
+) {
+    let beacon_angle = time.elapsed_secs() * BEACON_SPIN;
+    for (rig, children) in &rigs {
+        let (drilling, vein) = match rig.state {
+            RigState::Drilling { weld, .. } => (
+                true,
+                deposits.get(weld.asteroid).ok().map(|deposit| deposit.kind),
+            ),
+            RigState::Loose => (false, None),
+        };
+        let hopper = vein.and_then(|kind| models.rig_hopper(kind));
+        switch_rig_lamps(&mut lamps, children, drilling, hopper);
+        for &child in children {
+            if let Ok((mut transform, beacon_children)) = beacons.get_mut(child) {
+                if drilling {
+                    transform.rotation = Quat::from_rotation_z(beacon_angle);
+                }
+                switch_rig_lamps(&mut lamps, beacon_children, drilling, hopper);
+            }
+            let Ok((light, mut pool, mut transform)) = lights.get_mut(child) else {
+                continue;
+            };
+            let wanted = match light {
+                RigLight::Beacon => {
+                    let reach = Vec2::from_angle(beacon_angle) * BEACON_LIGHT_REACH;
+                    transform.translation = (RIG_BEACON_SEAT.truncate() + reach).extend(0.0);
+                    BEACON_LIGHT
+                }
+                RigLight::Flood => FLOOD_LIGHT,
+                RigLight::Hopper => LightPool {
+                    radius: HOPPER_LIGHT_RADIUS,
+                    brightness: HOPPER_LIGHT_BRIGHTNESS,
+                    color: vein.map_or(LinearRgba::BLACK, |kind| crystal_color(kind).to_linear()),
+                },
+            };
+            *pool = if drilling {
+                wanted
+            } else {
+                LightPool {
+                    brightness: 0.0,
+                    ..wanted
+                }
+            };
+        }
+    }
+}
+
+/// Shows or hides the model lamps among `children`, and gives the hopper rim `hopper`.
+fn switch_rig_lamps(
+    lamps: &mut Query<(
+        &ModelLamp,
+        &mut Visibility,
+        &mut MeshMaterial3d<SceneMaterial>,
+    )>,
+    children: &Children,
+    on: bool,
+    hopper: Option<&Handle<SceneMaterial>>,
+) {
+    let visibility = if on {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    for &child in children {
+        let Ok((lamp, mut lamp_visibility, mut material)) = lamps.get_mut(child) else {
+            continue;
+        };
+        lamp_visibility.set_if_neq(visibility);
+        if lamp.is_hopper()
+            && let Some(hopper) = hopper
+            && material.0 != *hopper
+        {
+            material.0 = hopper.clone();
+        }
+    }
 }
 
 /// While its rig drills, a bit spins and plunges in and out past its seat, throwing dust

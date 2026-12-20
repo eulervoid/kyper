@@ -10,7 +10,8 @@
 //! window), and the torn-open roof of each transport container, shown once it is shot
 //! open. They are told apart by their material name, a contract with
 //! `tools/cad/kyper_cad/style.py`. Navigation lamps blink; a canister's signal lamps blink
-//! by its state.
+//! by its state; a mining rig's hopper rim glows in its vein's colour and its running lamps
+//! chase.
 //!
 //! A model that fails to load is logged and left undrawn.
 
@@ -51,6 +52,8 @@ pub enum Model {
     RigBase,
     /// Spins and plunges from `RIG_BIT_SEAT`, along -Y; ships that drill show it too.
     RigBit,
+    /// Turns on the rig's derrick, at `RIG_BEACON_SEAT`.
+    RigBeacon,
     /// A drilling ship's clamp arm, in two parts that each lie along +Y from their joint:
     /// the upper arm from the shoulder to the elbow (`CLAMP_UPPER_ARM_LENGTH`), the
     /// forearm from the elbow to where its claw grips (`CLAMP_FOREARM_LENGTH`).
@@ -64,15 +67,21 @@ pub const SHIP_TURRET_SEAT: f32 = 0.24;
 pub const SENTRY_HEAD_SEAT: f32 = 0.17;
 /// Where `tools/cad/kyper_cad/rig.py` has the bit leave the guide (`BIT_SEAT`), and how
 /// long the bit is (`BIT_LENGTH`), in metres.
-pub const RIG_BIT_SEAT: f32 = -0.43;
+pub const RIG_BIT_SEAT: f32 = -0.9;
 pub const RIG_BIT_LENGTH: f32 = 0.9;
+/// Where `tools/cad/kyper_cad/rig.py` has the beacon turn (`BEACON_SEAT`), in metres.
+pub const RIG_BEACON_SEAT: Vec3 = Vec3::new(0.0, -0.48, 1.15);
+/// A rig's running lamps per row (`CHASE_LAMPS`), lit in turn, and how long (s) a round of
+/// them takes.
+const RIG_CHASE_LAMPS: usize = 6;
+const RIG_CHASE_SECS: f32 = 0.9;
 /// How long `tools/cad/kyper_cad/clamp.py` makes the parts of a clamp arm (`UPPER_LENGTH`,
 /// `FOREARM_LENGTH`), in metres.
 pub const CLAMP_UPPER_ARM_LENGTH: f32 = 0.52;
 pub const CLAMP_FOREARM_LENGTH: f32 = 0.46;
 
 impl Model {
-    const ALL: [Model; 14] = [
+    const ALL: [Model; 15] = [
         Model::MiningLaserTurret,
         Model::CannonTurret,
         Model::ChargeCannonTurret,
@@ -85,6 +94,7 @@ impl Model {
         Model::Canister,
         Model::RigBase,
         Model::RigBit,
+        Model::RigBeacon,
         Model::ClampUpperArm,
         Model::ClampForearm,
     ];
@@ -103,6 +113,7 @@ impl Model {
             Model::Canister => "canister.glb",
             Model::RigBase => "rig_base.glb",
             Model::RigBit => "rig_bit.glb",
+            Model::RigBeacon => "rig_beacon.glb",
             Model::ClampUpperArm => "clamp_upper_arm.glb",
             Model::ClampForearm => "clamp_forearm.glb",
         }
@@ -123,6 +134,7 @@ impl Model {
             | Model::Canister
             | Model::RigBase
             | Model::RigBit
+            | Model::RigBeacon
             | Model::ClampUpperArm
             | Model::ClampForearm => SightFog::Fogged,
         }
@@ -130,7 +142,8 @@ impl Model {
 
     /// How a lamp blinks on this model. Ships and the transport flash red and green in
     /// turn; the sentry's warning beacon blinks fast; the derelicts' distress beacons are
-    /// slow, the satellite's dim and failing. Signal lamps blink as on a loose canister.
+    /// slow, the satellite's dim and failing. Signal lamps blink as on a loose canister. A
+    /// rig's running lamps light in turn, from the back towards the rock.
     fn blink(self, lamp: Lamp) -> Blink {
         let flash = |period, duration, phase, brightness| Blink::Flash {
             period,
@@ -139,7 +152,11 @@ impl Model {
             brightness,
         };
         match (self, lamp) {
-            (_, Lamp::Glow | Lamp::Lens) => Blink::Steady,
+            (_, Lamp::Glow | Lamp::Lens | Lamp::Beacon | Lamp::Hopper) => Blink::Steady,
+            (_, Lamp::Chase(index)) => {
+                let step = RIG_CHASE_SECS / RIG_CHASE_LAMPS as f32;
+                flash(RIG_CHASE_SECS, step * 1.5, step * index as f32, 6.0)
+            }
             (_, Lamp::Signal) | (Model::Canister, Lamp::NavRed | Lamp::NavGreen) => {
                 CanisterSignal::Empty.blink()
             }
@@ -165,7 +182,11 @@ impl Model {
             (Model::Wreck, Lamp::NavRed | Lamp::NavGreen) => flash(2.4, 0.5, 0.0, 5.0),
             (Model::Satellite, Lamp::NavRed | Lamp::NavGreen) => flash(1.7, 0.12, 0.3, 3.0),
             (
-                Model::RigBase | Model::RigBit | Model::ClampUpperArm | Model::ClampForearm,
+                Model::RigBase
+                | Model::RigBit
+                | Model::RigBeacon
+                | Model::ClampUpperArm
+                | Model::ClampForearm,
                 Lamp::NavRed | Lamp::NavGreen,
             ) => flash(1.0, 0.2, 0.0, 5.0),
         }
@@ -266,15 +287,22 @@ impl Surface {
             Some("lamp.nav_red") => Surface::Lamp(Lamp::NavRed),
             Some("lamp.nav_green") => Surface::Lamp(Lamp::NavGreen),
             Some("lamp.signal") => Surface::Lamp(Lamp::Signal),
+            Some("lamp.beacon") => Surface::Lamp(Lamp::Beacon),
+            Some("lamp.hopper") => Surface::Lamp(Lamp::Hopper),
             Some(name) => {
                 let numbered = |prefix: &str| {
                     name.strip_prefix(prefix)
                         .and_then(|index| index.parse().ok())
                 };
-                match (numbered("cargo."), numbered("breach.")) {
-                    (Some(index), _) => Surface::CargoFill(index),
-                    (None, Some(index)) => Surface::Breach(index),
-                    (None, None) => Surface::Paint,
+                match (
+                    numbered("cargo."),
+                    numbered("breach."),
+                    numbered("lamp.chase."),
+                ) {
+                    (Some(index), _, _) => Surface::CargoFill(index),
+                    (None, Some(index), _) => Surface::Breach(index),
+                    (None, None, Some(index)) => Surface::Lamp(Lamp::Chase(index)),
+                    (None, None, None) => Surface::Paint,
                 }
             }
             None => Surface::Paint,
@@ -293,6 +321,12 @@ enum Lamp {
     NavGreen,
     /// A canister's lamps, which say what state it is in ([`CanisterSignal`]).
     Signal,
+    /// A mining rig's turning beacon.
+    Beacon,
+    /// The rim of a mining rig's hopper, glowing in its vein's colour.
+    Hopper,
+    /// A mining rig's running lamps, the `n`th of each row; they light in turn.
+    Chase(usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -333,9 +367,17 @@ impl Blink {
     }
 }
 
-/// A lamp on a spawned model, so its owner can switch it off (a dead sentry's).
+/// A lamp on a spawned model, so its owner can switch it off (a dead sentry's, a loose
+/// rig's).
 #[derive(Component)]
-pub struct ModelLamp;
+pub struct ModelLamp(Lamp);
+
+impl ModelLamp {
+    /// Whether this is a rig's hopper rim.
+    pub fn is_hopper(&self) -> bool {
+        self.0 == Lamp::Hopper
+    }
+}
 
 /// How bright a full fill strip glows, in multiples of its colour.
 const CARGO_FILL_BRIGHTNESS: f32 = 2.5;
@@ -426,9 +468,11 @@ struct CargoFillAssets {
 }
 
 struct LampAssets {
+    lamp: Lamp,
     mesh: Handle<Mesh>,
     /// How it can look: one look for most lamps, a canister's signal lamps one per
-    /// [`CanisterSignal`] in its order. Instances start with the first.
+    /// [`CanisterSignal`] in its order, a rig's hopper one per [`CrystalKind`] by worth.
+    /// Instances start with the first.
     looks: Vec<LampLook>,
 }
 
@@ -456,7 +500,7 @@ impl ModelAssets {
         }
         for lamp in &self.lamps {
             entity.with_child((
-                ModelLamp,
+                ModelLamp(lamp.lamp),
                 Mesh3d(lamp.mesh.clone()),
                 MeshMaterial3d(lamp.looks[0].material.clone()),
             ));
@@ -536,20 +580,33 @@ impl Models {
 
     /// The material of a canister's signal lamps with `signal`, if the canister loaded.
     pub fn canister_signal(&self, signal: CanisterSignal) -> Option<&Handle<SceneMaterial>> {
+        let look = CanisterSignal::ALL
+            .iter()
+            .position(|&candidate| candidate == signal)
+            .expect("every signal is in ALL");
+        self.lamp_look(Model::Canister, Lamp::Signal, look)
+    }
+
+    /// The material of a rig's hopper rim on a vein of `kind`, if the rig loaded.
+    pub fn rig_hopper(&self, kind: CrystalKind) -> Option<&Handle<SceneMaterial>> {
+        let look = CrystalKind::BY_WORTH
+            .iter()
+            .position(|&candidate| candidate == kind)
+            .expect("every kind is in BY_WORTH");
+        self.lamp_look(Model::RigBase, Lamp::Hopper, look)
+    }
+
+    fn lamp_look(&self, model: Model, lamp: Lamp, look: usize) -> Option<&Handle<SceneMaterial>> {
         let index = Model::ALL
             .iter()
-            .position(|&candidate| candidate == Model::Canister)
+            .position(|&candidate| candidate == model)
             .expect("every model is in ALL");
         let lamp = self.0[index]
             .as_ref()?
             .lamps
             .iter()
-            .find(|lamp| lamp.looks.len() == CanisterSignal::ALL.len())?;
-        let look = CanisterSignal::ALL
-            .iter()
-            .position(|&candidate| candidate == signal)
-            .expect("every signal is in ALL");
-        Some(&lamp.looks[look].material)
+            .find(|candidate| candidate.lamp == lamp)?;
+        Some(&lamp.looks.get(look)?.material)
     }
 }
 
@@ -611,6 +668,10 @@ impl FromWorld for Models {
                             .iter()
                             .map(|signal| (signal.color(color), signal.blink()))
                             .collect(),
+                        (Model::RigBase, Lamp::Hopper) => CrystalKind::BY_WORTH
+                            .iter()
+                            .map(|&kind| (crystal_color(kind).to_linear(), model.blink(lamp)))
+                            .collect(),
                         // The searchlight's lens glows in its light's colour, as bright as
                         // the glTF's lenses.
                         (Model::SentryHead, Lamp::Lens) => vec![(
@@ -627,7 +688,7 @@ impl FromWorld for Models {
                             blink,
                         })
                         .collect();
-                    LampAssets { mesh, looks }
+                    LampAssets { lamp, mesh, looks }
                 })
                 .collect();
             let cargo_fills = fill_meshes

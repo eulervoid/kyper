@@ -6,7 +6,9 @@
 //! runs dry, it pushes the store out as a full canister ([`crate::canister`]), loose
 //! beside it, for whoever comes for it. The ship that set it stays free to fly, so a rig is
 //! an operation to guard: it is loud ([`crate::noise`]), it can be shot, and a beam that
-//! pulls it hard enough tears it off, after which it drills nothing.
+//! pulls it hard enough tears it off, after which it drills nothing. While it drills, its
+//! work lights are a [`LightSource`]: it lights itself and whoever comes near it for every
+//! observer, so it is seen from afar.
 
 use avian2d::prelude::*;
 use bevy::{ecs::entity::MapEntities, prelude::*};
@@ -22,6 +24,7 @@ use crate::health::{Destroyed, Health};
 use crate::hold::Hold;
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::item::{ItemKind, pressed_item};
+use crate::light::LightSource;
 use crate::match_loop::MatchState;
 use crate::pickup::PickupConfig;
 use crate::rng::SimRng;
@@ -43,6 +46,9 @@ pub struct RigConfig {
     pub half_size: Vec2,
     pub density: f32,
     pub max_health: f32,
+    /// The radius (m) of the pool its work lights light while it drills (a
+    /// [`LightSource`]'s `pool_radius`).
+    pub light_radius: f32,
     /// What pull tears it off its rock: a beam can, a hit can't.
     pub strength: WeldStrength,
 }
@@ -54,9 +60,11 @@ impl Default for RigConfig {
             vein_reach: 1.5,
             unit_ticks: 128,
             canister_units: 10,
-            half_size: Vec2::new(0.6, 0.5),
+            half_size: Vec2::new(1.2, 1.0),
             density: 3.0,
-            max_health: 80.0,
+            max_health: 160.0,
+            // A ship's own pool is 6 m, a flare's 20 m.
+            light_radius: 12.0,
             strength: WeldStrength {
                 break_force: 80.0,
                 break_ticks: 8,
@@ -155,7 +163,7 @@ pub(crate) fn plugin(app: &mut App) {
                     .after(crate::smoke::drop_smoke)
                     .after(crate::mine::drop_mines)
                     .run_if(is_authoritative),
-                (release_rigs, run_rigs.run_if(is_authoritative))
+                (release_rigs, run_rigs.run_if(is_authoritative), light_rigs)
                     .chain()
                     .in_set(SimSet::Gameplay)
                     .before(crate::pickup::pull_crystals)
@@ -209,15 +217,32 @@ fn set_rigs(
             continue;
         };
         hold.remove_item(ItemKind::MiningRig);
-        // Stand on the surface, bottom (-Y) towards the rock.
-        let rig_position = spot.surface + spot.normal * (config.half_size.y + 0.05);
-        let rig_rotation = Rot2::radians(Vec2::Y.angle_to(spot.normal));
-        let weld = Weld::new(
-            spot.rock,
+        spawn_rig(
+            &mut commands,
+            &config,
+            spot,
             Isometry2d::new(rock_position.0, Rot2::from(*rock_rotation)),
-            Isometry2d::new(rig_position, rig_rotation),
         );
-        commands.spawn((
+    }
+}
+
+/// Sets a drilling rig on `spot`, welded to its rock, which stands at `rock_pose`.
+pub fn spawn_rig(
+    commands: &mut Commands,
+    config: &RigConfig,
+    spot: VeinSpot,
+    rock_pose: Isometry2d,
+) -> Entity {
+    // Stand on the surface, bottom (-Y) towards the rock.
+    let rig_position = spot.surface + spot.normal * (config.half_size.y + 0.05);
+    let rig_rotation = Rot2::radians(Vec2::Y.angle_to(spot.normal));
+    let weld = Weld::new(
+        spot.rock,
+        rock_pose,
+        Isometry2d::new(rig_position, rig_rotation),
+    );
+    commands
+        .spawn((
             Name::new("Mining rig"),
             MiningRig {
                 state: RigState::Drilling {
@@ -226,14 +251,14 @@ fn set_rigs(
                 },
                 store: Crystals::NONE,
             },
-            rig_physics(&config),
+            rig_physics(config),
             Health::new(config.max_health),
             Position(rig_position),
             Rotation::from(rig_rotation),
             Transform::from_translation(rig_position.extend(0.0))
                 .with_rotation(Quat::from_rotation_z(rig_rotation.as_radians())),
-        ));
-    }
+        ))
+        .id()
 }
 
 /// A rig pulled too hard for too long, or whose rock is gone or chipped away under it,
@@ -304,6 +329,30 @@ fn run_rigs(
             ),
             LinearVelocity(velocity.0 + side * 0.8),
         ));
+    }
+}
+
+/// Drilling rigs carry their work lights as a [`LightSource`]; loose ones are dark.
+fn light_rigs(
+    mut commands: Commands,
+    config: Res<RigConfig>,
+    rigs: Query<(Entity, &MiningRig, Has<LightSource>)>,
+) {
+    for (entity, rig, lit) in &rigs {
+        match (rig.state, lit) {
+            (RigState::Drilling { .. }, false) => {
+                commands.entity(entity).insert(LightSource {
+                    pool_radius: config.light_radius,
+                    cone_direction: Vec2::Y,
+                    cone_range: 0.0,
+                    cone_half_angle: 0.0,
+                });
+            }
+            (RigState::Loose, true) => {
+                commands.entity(entity).remove::<LightSource>();
+            }
+            (RigState::Drilling { .. }, true) | (RigState::Loose, false) => {}
+        }
     }
 }
 

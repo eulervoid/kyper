@@ -48,6 +48,9 @@
 //! glimpse band in a screenshot sequence (local matches only). Screenshot runs log where the
 //! biggest rocks and the veins lie, to put the ship next to one. `KYPER_CAMERA_HEIGHT=<m>` sets the
 //! follow camera's height (70 m with one view), to look at things closer up.
+//! `KYPER_NOTICES=1` keeps the longest notices showing in every view's notice area, and
+//! the longest salvage and canister prompts in its prompt slot, to check that nothing in
+//! the HUD draws over anything else.
 //!
 //! To measure frame cost: `KYPER_RENDER_STATS=1` logs the frame time every second, and in
 //! `KYPER_SCREENSHOT` runs renders as fast as it can instead of at 60 Hz, so in a release
@@ -96,6 +99,7 @@ use lightyear::prelude::{LocalId, MessageSender};
 
 use crate::base_station::ServerProfile;
 use crate::camera::{CompositeCamera, FollowCamera, PlayerView};
+use crate::hud::{HudNotice, HudPrompts};
 use crate::input::{ControlledShip, HeldButton, HeldInput, PlayerController};
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster};
 use crate::{GameState, LocalShips, net};
@@ -171,7 +175,10 @@ pub fn plugin(app: &mut App) {
         (
             // After the match took its AI count from the roster.
             fix_match_settings.after(crate::start_match),
-            hold_buttons.after(crate::start_match),
+            // After the quickstart's AI player lost its controller, so none is held.
+            hold_buttons
+                .after(crate::start_match)
+                .after(hand_quickstart_player_to_ai),
         ),
     )
     .add_systems(
@@ -181,6 +188,18 @@ pub fn plugin(app: &mut App) {
             hand_quickstart_player_to_ai.after(crate::start_match),
         )
             .run_if(resource_exists::<QuickstartAiPlayer>),
+    )
+    .add_systems(
+        OnEnter(GameState::Match),
+        show_longest_prompts
+            .after(crate::hud::spawn_huds)
+            .run_if(|| std::env::var_os("KYPER_NOTICES").is_some()),
+    )
+    .add_systems(
+        Update,
+        post_longest_notices
+            .run_if(in_state(GameState::Match))
+            .run_if(|| std::env::var_os("KYPER_NOTICES").is_some()),
     )
     .add_systems(
         Update,
@@ -658,6 +677,54 @@ fn log_big_rocks(
             "{:?} vein at {} (outward {}, {} units)",
             deposit.kind, surface, outward, deposit.reserve
         );
+    }
+}
+
+/// `KYPER_NOTICES`, see the module docs: the longest notices, posted again before the
+/// last ones go.
+fn post_longest_notices(
+    time: Res<Time>,
+    mut last_posted_secs: Local<Option<f32>>,
+    views: Query<&PlayerView>,
+    mut notices: MessageWriter<HudNotice>,
+) {
+    let now = time.elapsed_secs();
+    if last_posted_secs.is_some_and(|last| now - last < 3.0) {
+        return;
+    }
+    *last_posted_secs = Some(now);
+    for view in &views {
+        for text in [
+            "PROBE FOUND 12 SHIPS / NEAREST 1234 M",
+            "CANISTER NOT READY YET",
+            "AIM AT A VEIN WITHIN 12 M OF THE HULL TO DRILL",
+        ] {
+            notices.write(HudNotice {
+                ship: view.ship,
+                text: text.to_string(),
+                color: Color::srgb(1.0, 0.6, 0.25),
+            });
+        }
+    }
+}
+
+/// `KYPER_NOTICES`, see the module docs: the longest prompts, both at once (in a match,
+/// one at a time).
+fn show_longest_prompts(
+    mut commands: Commands,
+    font: Res<crate::ui::UiFont>,
+    slots: Query<Entity, With<HudPrompts>>,
+) {
+    for slot in &slots {
+        for text in [
+            "HOLD LT TO SALVAGE",
+            "CANISTER 00/20 / HOLD DOWN EMPTY / TOW IT TO A TRANSPORT",
+        ] {
+            commands.spawn((
+                font.text(text, crate::ui::TEXT, Color::WHITE),
+                ChildOf(slot),
+            ));
+        }
     }
 }
 

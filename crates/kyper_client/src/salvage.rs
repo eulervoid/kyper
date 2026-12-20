@@ -11,7 +11,7 @@ use kyper_sim::prelude::*;
 
 use crate::button_labels::ButtonLabels;
 use crate::camera::PlayerView;
-use crate::hud::HudLayout;
+use crate::hud::HudPrompts;
 use crate::input::ControlledShip;
 use crate::lighting::{SceneBuffers, SceneMaterial, SightFog, scene_material};
 use crate::models::{Model, Models};
@@ -39,7 +39,7 @@ pub fn plugin(app: &mut App) {
         .add_observer(add_derelict_visuals)
         .add_systems(
             OnEnter(GameState::Match),
-            spawn_prompts.after(crate::start_match),
+            spawn_prompts.after(crate::hud::spawn_huds),
         )
         .add_systems(Update, update_spot_markers)
         .add_systems(
@@ -259,25 +259,17 @@ fn draw_progress_ring(
 #[derive(Component)]
 struct SalvagePrompt;
 
-/// One prompt per view, above its HUD.
+/// One prompt per view, in its HUD's prompt slot.
 fn spawn_prompts(
     mut commands: Commands,
     font: Res<UiFont>,
-    views: Query<Entity, With<PlayerView>>,
+    slots: Query<Entity, With<HudPrompts>>,
 ) {
-    let layout = HudLayout::for_split(views.iter().count() > 1);
-    for camera in &views {
+    for slot in &slots {
         commands.spawn((
-            DespawnOnExit(GameState::Match),
-            UiTargetCamera(camera),
-            Node {
-                position_type: PositionType::Absolute,
-                width: percent(100),
-                bottom: px(layout.prompt_bottom()),
-                justify_content: JustifyContent::Center,
-                ..default()
-            },
-            children![(SalvagePrompt, font.text("", ui::TEXT, MARKER_COLOR))],
+            SalvagePrompt,
+            font.text("", ui::TEXT, MARKER_COLOR),
+            ChildOf(slot),
         ));
     }
 }

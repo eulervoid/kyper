@@ -8,7 +8,7 @@
 //! sights, over a meter of its concealment against the observer closest to seeing it, with
 //! a mark where that observer's optics stop beating it.
 //!
-//! Above the strip (and the salvage prompt) is each view's notice area: short news for its
+//! Above the strip (and the salvage and canister prompts) is each view's notice area: short news for its
 //! player ([`HudNotice`]), newest at the bottom, each for a few seconds.
 //!
 //! Over the world, each view also marks the ships its ship knows of but doesn't see (where
@@ -71,6 +71,11 @@ pub struct HudNotice {
 #[derive(Component)]
 struct HudNotices;
 
+/// Where a view's prompts go (`crate::salvage`, `crate::canister`), one line each: between
+/// the notice area and the strip.
+#[derive(Component)]
+pub struct HudPrompts;
+
 /// A notice in a notice area, shown from `since_secs` (elapsed time).
 #[derive(Component)]
 struct NoticeShown {
@@ -129,18 +134,6 @@ impl HudLayout {
         } else {
             HudLayout::OneRow
         }
-    }
-
-    /// Height (logical px) above the view's bottom edge that the strip leaves free of
-    /// the salvage prompt.
-    pub fn prompt_bottom(self) -> f32 {
-        48.0 + self.extra_height()
-    }
-
-    /// Height (logical px) above the view's bottom edge of the notice area, above the
-    /// salvage prompt's line.
-    fn notice_bottom(self) -> f32 {
-        self.prompt_bottom() + 26.0
     }
 
     /// Distance (logical px) of the evac pointers from the view's bottom edge.
@@ -266,7 +259,11 @@ fn gauge_track() -> impl Bundle {
 
 /// One HUD per view, showing its ship. Its elements find the ship through the camera
 /// they target.
-fn spawn_huds(mut commands: Commands, font: Res<UiFont>, views: Query<Entity, With<PlayerView>>) {
+pub(crate) fn spawn_huds(
+    mut commands: Commands,
+    font: Res<UiFont>,
+    views: Query<Entity, With<PlayerView>>,
+) {
     let layout = HudLayout::for_split(views.iter().count() > 1);
     for camera in &views {
         spawn_hud(&mut commands, &font, camera, layout);
@@ -274,21 +271,29 @@ fn spawn_huds(mut commands: Commands, font: Res<UiFont>, views: Query<Entity, Wi
 }
 
 fn spawn_hud(commands: &mut Commands, font: &UiFont, camera: Entity, layout: HudLayout) {
-    commands.spawn((
-        HudNotices,
-        DespawnOnExit(GameState::Match),
-        UiTargetCamera(camera),
-        Node {
-            position_type: PositionType::Absolute,
-            left: px(0),
-            right: px(0),
-            bottom: px(layout.notice_bottom()),
-            flex_direction: FlexDirection::Column,
-            align_items: AlignItems::Center,
-            row_gap: px(4),
-            ..default()
-        },
-    ));
+    let notices = commands
+        .spawn((
+            HudNotices,
+            Node {
+                width: percent(100),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: px(4),
+                ..default()
+            },
+        ))
+        .id();
+    let prompts = commands
+        .spawn((
+            HudPrompts,
+            Node {
+                width: percent(100),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+        ))
+        .id();
     let strip = commands
         .spawn((
             Node {
@@ -302,6 +307,8 @@ fn spawn_hud(commands: &mut Commands, font: &UiFont, camera: Entity, layout: Hud
             BorderColor::all(LINE),
         ))
         .id();
+    // Stacked, so however many lines the notices and prompts wrap to, they push what is
+    // above them up instead of drawing over it.
     commands
         .spawn((
             DespawnOnExit(GameState::Match),
@@ -311,11 +318,13 @@ fn spawn_hud(commands: &mut Commands, font: &UiFont, camera: Entity, layout: Hud
                 left: px(0),
                 right: px(0),
                 bottom: px(18),
-                justify_content: JustifyContent::Center,
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: px(6),
                 ..default()
             },
         ))
-        .add_child(strip);
+        .add_children(&[notices, prompts, strip]);
     for mark in registration_marks() {
         let mark = commands.spawn((mark, BorderColor::all(QUIET))).id();
         commands.entity(strip).add_child(mark);

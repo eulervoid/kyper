@@ -13,7 +13,7 @@ use kyper_sim::prelude::*;
 use crate::GameState;
 use crate::button_labels::ButtonLabels;
 use crate::camera::PlayerView;
-use crate::hud::HudLayout;
+use crate::hud::HudPrompts;
 use crate::input::ControlledShip;
 use crate::lighting::SceneMaterial;
 use crate::models::{CanisterSignal, Model, ModelLamp, Models};
@@ -25,7 +25,7 @@ pub fn plugin(app: &mut App) {
     app.add_observer(add_canister_visuals)
         .add_systems(
             OnEnter(GameState::Match),
-            spawn_prompts.after(crate::start_match),
+            spawn_prompts.after(crate::hud::spawn_huds),
         )
         .add_systems(Update, show_signals)
         .add_systems(Update, update_prompt.run_if(in_state(GameState::Match)));
@@ -58,26 +58,18 @@ fn show_signals(
 #[derive(Component)]
 struct CanisterPrompt;
 
-/// One prompt per view, above its HUD, where the salvage prompt goes: that one only shows
+/// One prompt per view, in its HUD's prompt slot with the salvage prompt: that one only shows
 /// while the beam is free, this one while it holds a canister.
 fn spawn_prompts(
     mut commands: Commands,
     font: Res<UiFont>,
-    views: Query<Entity, With<PlayerView>>,
+    slots: Query<Entity, With<HudPrompts>>,
 ) {
-    let layout = HudLayout::for_split(views.iter().count() > 1);
-    for camera in &views {
+    for slot in &slots {
         commands.spawn((
-            DespawnOnExit(GameState::Match),
-            UiTargetCamera(camera),
-            Node {
-                position_type: PositionType::Absolute,
-                width: percent(100),
-                bottom: px(layout.prompt_bottom()),
-                justify_content: JustifyContent::Center,
-                ..default()
-            },
-            children![(CanisterPrompt, font.text("", ui::TEXT, CRYSTAL_COLOR))],
+            CanisterPrompt,
+            font.text("", ui::TEXT, CRYSTAL_COLOR),
+            ChildOf(slot),
         ));
     }
 }

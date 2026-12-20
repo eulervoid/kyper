@@ -44,6 +44,12 @@ pub fn price(thing: Thing) -> Option<u64> {
     }
 }
 
+/// What the trader pays for a thing: half its [`price`]. `None` for what isn't for sale
+/// (the free weapon).
+pub fn sell_price(thing: Thing) -> Option<u64> {
+    price(thing).map(|price| price / 2)
+}
+
 /// What a module costs at the base station, until crafting makes them (`docs/PLAN.md`
 /// §11.3).
 pub fn module_price(module: Module) -> u64 {
@@ -217,6 +223,19 @@ impl Stash {
         true
     }
 
+    /// Sells one `thing` for its [`sell_price`]; returns whether the stash held one and it
+    /// sells.
+    pub fn sell(&mut self, thing: Thing) -> bool {
+        let Some(credits) = sell_price(thing) else {
+            return false;
+        };
+        if self.take_thing(thing).is_err() {
+            return false;
+        }
+        self.credits += credits;
+        true
+    }
+
     /// Buys all of `modules` for their [`module_price`]s, or none if the credits aren't
     /// enough; returns whether it bought them.
     pub fn buy_modules(&mut self, modules: &[Module]) -> bool {
@@ -253,6 +272,16 @@ pub enum ProfileError {
 }
 
 impl Profile {
+    /// Sells one `thing` out of the stash ([`Stash::sell`]); the loadout lets go of what
+    /// the stash no longer holds.
+    pub fn sell(&mut self, thing: Thing, hold: &HoldConfig, modules: &ModuleConfig) -> bool {
+        let sold = self.stash.sell(thing);
+        if sold {
+            self.loadout = self.stash.fit(&self.loadout, hold, modules);
+        }
+        sold
+    }
+
     /// Loads the profile at `path`; a new one if there is no file yet.
     pub fn load(path: &Path) -> Result<Self, ProfileError> {
         match std::fs::read_to_string(path) {
@@ -563,5 +592,35 @@ mod tests {
         profile.save(&path).unwrap();
         assert_eq!(Profile::load(&path).unwrap(), profile);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn selling_pays_half_the_price_and_the_loadout_lets_go_of_it() {
+        let config = (HoldConfig::default(), ModuleConfig::default());
+        let mut profile = Profile::default();
+        profile
+            .stash
+            .put(&gear(&[ItemKind::RepairKit], &[WeaponKind::ChargeCannon]));
+        profile.loadout.weapon = WeaponKind::ChargeCannon;
+        profile
+            .loadout
+            .carried
+            .push(Thing::Item(ItemKind::RepairKit));
+
+        let charge_cannon = Thing::Weapon(WeaponKind::ChargeCannon);
+        assert!(profile.sell(charge_cannon, &config.0, &config.1));
+        assert_eq!(profile.stash.credits(), price(charge_cannon).unwrap() / 2);
+        assert_eq!(profile.loadout.weapon, Loadout::FREE_WEAPON);
+        assert_eq!(profile.loadout.carried.count(ItemKind::RepairKit), 1);
+
+        assert!(
+            !profile.sell(charge_cannon, &config.0, &config.1),
+            "none left"
+        );
+        let cannon = Thing::Weapon(WeaponKind::Cannon);
+        assert!(
+            !profile.sell(cannon, &config.0, &config.1),
+            "free, never stashed"
+        );
     }
 }

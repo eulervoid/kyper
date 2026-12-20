@@ -10,7 +10,8 @@
 //! that player's device, so only joined devices navigate. `bevy_input_focus` directional
 //! navigation moves the focus between [`MenuItem`]s; Enter/Space (the `bevy_ui_widgets`
 //! button) or the gamepad's South button activates it. Left/right change a [`Stepper`].
-//! The gamepad's West button (or B) asks the focused item to [`Buy`] one of what it shows.
+//! The shoulder buttons (Q/E) [`SwitchTab`] on screens with tabs, and the gamepad's North
+//! button (I) [`ToggleDetails`] on screens that describe what is focused.
 
 use bevy::{
     input_focus::{
@@ -183,20 +184,27 @@ pub struct Step {
     pub by: i32,
 }
 
-/// Buy one of what menu item `entity` shows: the gamepad's West button (or B) on the
-/// focused item, or its buy icon clicked. Items that sell something observe it.
-#[derive(EntityEvent, Debug, Clone, Copy)]
-pub struct Buy {
-    pub entity: Entity,
+/// Switch to the tab `by` tabs over, on screens with tabs.
+#[derive(Event, Debug, Clone, Copy)]
+pub struct SwitchTab {
+    pub by: i32,
 }
 
-/// The gamepad button and the key that [`Buy`] on the focused item.
-pub const BUY_BUTTON: GamepadButton = GamepadButton::West;
-pub const BUY_KEY: &str = "B";
+/// Show or hide the details of what is focused, on screens that have them.
+#[derive(Event, Debug, Clone, Copy)]
+pub struct ToggleDetails;
 
-/// Left/right arrow next to a stepper's value, for the mouse.
+/// The gamepad buttons and keys that [`SwitchTab`] and [`ToggleDetails`].
+pub const PREVIOUS_TAB_BUTTON: GamepadButton = GamepadButton::LeftTrigger;
+pub const PREVIOUS_TAB_KEY: &str = "Q";
+pub const NEXT_TAB_BUTTON: GamepadButton = GamepadButton::RightTrigger;
+pub const NEXT_TAB_KEY: &str = "E";
+pub const DETAILS_BUTTON: GamepadButton = GamepadButton::North;
+pub const DETAILS_KEY: &str = "I";
+
+/// Left/right arrow next to a stepper's value, for the mouse: steps its parent row `0`.
 #[derive(Component)]
-pub struct StepArrow(i32);
+pub struct StepArrow(pub i32);
 
 /// A [`Stepper`] row: `caption`, then the value between `<` and `>` arrows that step it.
 /// `value` marks the value's text. The caller observes [`Step`] on the returned row.
@@ -242,7 +250,7 @@ pub fn spawn_stepper_row<'a>(
     row
 }
 
-fn step_from_arrow(
+pub fn step_from_arrow(
     activate: On<Activate>,
     arrows: Query<(&StepArrow, &ChildOf)>,
     mut commands: Commands,
@@ -270,33 +278,6 @@ pub fn menu_button(font: &UiFont, caption: &str) -> impl Bundle {
     )
 }
 
-/// A small `+price` button for the mouse at the end of a menu item's row, which [`Buy`]s
-/// on the row. Spawned as a child of the row.
-pub fn buy_icon(font: &UiFont, price: u64) -> impl Bundle {
-    (
-        Button,
-        Node {
-            width: px(BUY_ICON_WIDTH),
-            justify_content: JustifyContent::End,
-            ..default()
-        },
-        children![font.text(format!("+{price}"), TEXT, PAPER)],
-    )
-}
-
-/// Wide enough for a `+` and three digits; rows that sell nothing leave it empty so their
-/// arrows line up.
-pub const BUY_ICON_WIDTH: f32 = 40.0;
-
-/// Clicking a buy icon buys on its row.
-pub fn buy_from_icon(activate: On<Activate>, icons: Query<&ChildOf>, mut commands: Commands) {
-    if let Ok(row) = icons.get(activate.entity) {
-        commands.trigger(Buy {
-            entity: row.parent(),
-        });
-    }
-}
-
 /// Menu input of one local player.
 #[derive(Component, Default, Clone)]
 pub struct MenuController;
@@ -311,10 +292,17 @@ struct Navigate;
 #[action_output(bool)]
 struct Confirm;
 
-/// [`Buy`] on the focused item.
 #[derive(InputAction)]
 #[action_output(bool)]
-struct PressBuy;
+struct PreviousTab;
+
+#[derive(InputAction)]
+#[action_output(bool)]
+struct NextTab;
+
+#[derive(InputAction)]
+#[action_output(bool)]
+struct PressDetails;
 
 /// One menu controller per local player, on their device. Despawned during the match,
 /// where the ship controllers take over.
@@ -360,10 +348,20 @@ pub fn spawn_menu_controller<'a>(
             ~Press::default()
             Bindings [ Binding(GamepadButton::South) ]
             --
-            Action::<PressBuy>::new()
+            Action::<PreviousTab>::new()
             ActionSettings { require_reset: true }
             ~Press::default()
-            Bindings [ Binding(BUY_BUTTON) -- Binding(KeyCode::KeyB) ]
+            Bindings [ Binding(PREVIOUS_TAB_BUTTON) -- Binding(KeyCode::KeyQ) ]
+            --
+            Action::<NextTab>::new()
+            ActionSettings { require_reset: true }
+            ~Press::default()
+            Bindings [ Binding(NEXT_TAB_BUTTON) -- Binding(KeyCode::KeyE) ]
+            --
+            Action::<PressDetails>::new()
+            ActionSettings { require_reset: true }
+            ~Press::default()
+            Bindings [ Binding(DETAILS_BUTTON) -- Binding(KeyCode::KeyI) ]
         ]
     });
     controller.insert((device, gamepad_filter(device)));
@@ -375,7 +373,9 @@ fn navigate_menus(
     controllers: Query<&Actions<MenuController>>,
     navigate: Query<(&Action<Navigate>, &TriggerState)>,
     confirm: Query<&TriggerState, With<Action<Confirm>>>,
-    press_buy: Query<&TriggerState, With<Action<PressBuy>>>,
+    previous_tab: Query<&TriggerState, With<Action<PreviousTab>>>,
+    next_tab: Query<&TriggerState, With<Action<NextTab>>>,
+    press_details: Query<&TriggerState, With<Action<PressDetails>>>,
     steppers: Query<(), With<Stepper>>,
     text_inputs: Query<(), With<TextInput>>,
     mut navigator: AutoDirectionalNavigator,
@@ -398,11 +398,9 @@ fn navigate_menus(
                 .get(action)
                 .is_ok_and(|state| *state == TriggerState::Fired)
         });
-        let bought = actions.iter().any(|action| {
-            press_buy
-                .get(action)
-                .is_ok_and(|state| *state == TriggerState::Fired)
-        });
+        let tab_by =
+            i32::from(fired(actions, &next_tab)) - i32::from(fired(actions, &previous_tab));
+        let details = fired(actions, &press_details);
         let focus = navigator.input_focus();
 
         if let Some(direction) = direction {
@@ -424,10 +422,25 @@ fn navigate_menus(
         if confirmed && let Some(focused) = focus {
             commands.trigger(Activate { entity: focused });
         }
-        if bought && let Some(focused) = focus {
-            commands.trigger(Buy { entity: focused });
+        if tab_by != 0 {
+            commands.trigger(SwitchTab { by: tab_by });
+        }
+        if details {
+            commands.trigger(ToggleDetails);
         }
     }
+}
+
+/// Whether one of `actions` is the press action that `presses` finds, and it fired.
+fn fired<A: InputAction>(
+    actions: &Actions<MenuController>,
+    presses: &Query<&TriggerState, With<Action<A>>>,
+) -> bool {
+    actions.iter().any(|action| {
+        presses
+            .get(action)
+            .is_ok_and(|state| *state == TriggerState::Fired)
+    })
 }
 
 /// Steppers step forward when activated (clicked, or confirmed on).

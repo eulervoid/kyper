@@ -1,9 +1,11 @@
 //! Probes (PLAN §7.6): items a ship launches along its aim to find ships hiding behind
 //! rocks and in shadows. A probe scans every so often: each other active ship within its
-//! scan range that no rock hides from it becomes a [`Contact`] of the ship that launched
-//! it, a ping, not sight. Light and fog don't matter to the scan, only rocks.
+//! scan range that no rock hides from it is pinged, and the ship that launched the probe
+//! tracks it for a while ([`Track`]): wherever it goes, it is a [`Contact`] of the
+//! launcher's (unless the launcher sees it), not sight. Light and fog don't matter to the
+//! scan, only rocks.
 //!
-//! - A **basic probe** is shot out like a slow round and coasts, slowing down, until its
+//! - A **basic probe** is shot out like a slow round and flies straight on until its
 //!   battery dies.
 //! - A **drone probe** flies itself: out along the aim to a point at its range, round the
 //!   rocks in its way, then holds there until its battery dies.
@@ -39,11 +41,11 @@ pub struct ProbeConfig {
     pub scan_range: f32,
     /// Ticks from one scan to the next: each scan pings what it finds anew.
     pub scan_interval_ticks: u32,
-    /// How fast (m/s) a basic probe leaves the ship, on top of the ship's own velocity.
+    /// How long (ticks) a ping tracks a ship.
+    pub track_ticks: u32,
+    /// How fast (m/s) a basic probe leaves the ship, on top of the ship's own velocity. It
+    /// keeps that speed.
     pub basic_launch_speed: f32,
-    /// How fast a basic probe slows down: its linear damping (1/s). It coasts about
-    /// `launch speed / damping` metres.
-    pub basic_damping: f32,
     pub basic_battery_ticks: u32,
     /// How fast (m/s) a drone probe leaves the ship.
     pub drone_launch_speed: f32,
@@ -71,9 +73,10 @@ impl Default for ProbeConfig {
             max_health: 5.0,
             scan_range: 40.0,
             scan_interval_ticks: TICK_HZ as u32 / 2,
+            track_ticks: 10 * TICK_HZ as u32,
             basic_launch_speed: 35.0,
-            basic_damping: 0.5,
-            basic_battery_ticks: 12 * TICK_HZ as u32,
+            // About 350 m (from a still ship): across the arena.
+            basic_battery_ticks: 10 * TICK_HZ as u32,
             drone_launch_speed: 8.0,
             drone_range: 60.0,
             drone_cruise_speed: 12.0,
@@ -162,24 +165,21 @@ pub(crate) fn plugin(app: &mut App) {
         // After sight, so a ping skips ships the owner already sees.
         .add_systems(
             FixedUpdate,
-            scan_probes
+            (scan_probes, follow_tracks)
+                .chain()
                 .in_set(SimSet::Gameplay)
                 .after(crate::light::update_sight),
         );
 }
 
 /// Physics of a probe. Network clients add this to replicated probes.
-pub fn probe_physics(config: &ProbeConfig, kind: &ProbeKind) -> impl Bundle + use<> {
-    let damping = match kind {
-        ProbeKind::Basic => config.basic_damping,
-        // It brakes with its thrusters.
-        ProbeKind::Drone { .. } => 0.0,
-    };
+/// Undamped: a basic probe flies on, a drone brakes with its thrusters.
+pub fn probe_physics(config: &ProbeConfig) -> impl Bundle + use<> {
     (
         RigidBody::Dynamic,
         Collider::circle(config.radius),
         ColliderDensity(config.density),
-        LinearDamping(damping),
+        LinearDamping(0.0),
         Propulsion::default(),
     )
 }
@@ -240,7 +240,7 @@ pub(crate) fn launch_probes(
                 launched_tick: tick.0,
                 kind,
             },
-            probe_physics(&config, &kind),
+            probe_physics(&config),
             Health::new(config.max_health),
             Position(start),
             Rotation::IDENTITY,
@@ -338,16 +338,16 @@ pub(crate) fn fly_drone_probes(
 }
 
 /// Every scan interval, each probe pings the other active ships within its scan range that
-/// no rock hides from it, and other ships' decoys, which pass for ships: each becomes a
-/// contact of the probe's owner, unless the owner sees it anyway.
+/// no rock hides from it, and other ships' decoys, which pass for ships: the probe's owner
+/// tracks each ([`follow_tracks`]).
 fn scan_probes(
     tick: Res<SimTick>,
     config: Res<ProbeConfig>,
     spatial: SpatialQuery,
     sections: Query<(), With<CrossSection>>,
     probes: Query<(Entity, &Probe, &Position)>,
-    ships: Query<(Entity, &Position, &LinearVelocity), (With<Ship>, Without<ShipInactive>)>,
-    decoys: Query<(Entity, &Position, &LinearVelocity, &Decoy)>,
+    ships: Query<(Entity, &Position), (With<Ship>, Without<ShipInactive>)>,
+    decoys: Query<(Entity, &Position, &Decoy)>,
     mut sights: Query<&mut Sight, With<Ship>>,
 ) {
     let range_squared = config.scan_range * config.scan_range;
@@ -361,12 +361,9 @@ fn scan_probes(
         let others = decoys
             .iter()
             .filter(|(.., decoy)| decoy.owner != probe.owner)
-            .map(|(decoy, position, velocity, _)| (decoy, position, velocity));
-        for (ship, position, velocity) in ships.iter().chain(others) {
-            if ship == probe.owner
-                || sight.visible.contains(&ship)
-                || position.0.distance_squared(here.0) > range_squared
-            {
+            .map(|(decoy, position, _)| (decoy, position));
+        for (ship, position) in ships.iter().chain(others) {
+            if ship == probe.owner || position.0.distance_squared(here.0) > range_squared {
                 continue;
             }
             let filter = SpatialQueryFilter::from_excluded_entities([entity, ship]);
@@ -375,14 +372,48 @@ fn scan_probes(
             ) {
                 continue;
             }
-            sight.remember(Contact {
-                ship,
-                position: position.0,
-                velocity: velocity.0,
-                tick: tick.0,
-                kind: ContactKind::Pinged,
-            });
+            sight.track(ship, tick.0 + config.track_ticks as u64);
         }
+    }
+}
+
+/// Each tracked ship the observer doesn't see is a contact where it is now; tracks of ships
+/// that are gone (destroyed, extracted, a decoy run down) or that ran out end.
+pub(crate) fn follow_tracks(
+    tick: Res<SimTick>,
+    ships: Query<(&Position, &LinearVelocity), (With<Ship>, Without<ShipInactive>)>,
+    decoys: Query<(&Position, &LinearVelocity), With<Decoy>>,
+    mut sights: Query<&mut Sight>,
+) {
+    for mut sight in &mut sights {
+        if sight.tracks.is_empty() {
+            continue;
+        }
+        let Sight {
+            visible,
+            contacts,
+            tracks,
+            ..
+        } = &mut *sight;
+        tracks.retain(|track| {
+            let Ok((position, velocity)) = ships.get(track.ship).or(decoys.get(track.ship)) else {
+                return false;
+            };
+            if tick.0 >= track.until_tick {
+                return false;
+            }
+            if !visible.contains(&track.ship) {
+                contacts.retain(|known| known.ship != track.ship);
+                contacts.push(Contact {
+                    ship: track.ship,
+                    position: position.0,
+                    velocity: velocity.0,
+                    tick: tick.0,
+                    kind: ContactKind::Tracked,
+                });
+            }
+            true
+        });
     }
 }
 

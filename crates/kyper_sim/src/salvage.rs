@@ -33,7 +33,7 @@ use crate::item::ItemKind;
 use crate::light::{Exposure, LightConfig};
 use crate::loadout::Loadout;
 use crate::match_loop::MatchState;
-use crate::mine::{Mine, hazard_spots};
+use crate::mine::{Harm, Mine, hazard_spots};
 use crate::pickup::{Pickup, PickupConfig, spawn_thing_pickup};
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
@@ -640,6 +640,7 @@ pub(crate) fn scatter_derelicts(
             &arena,
             &field,
             &asteroids,
+            Harm::Harmless,
             &taken,
             count,
             radius,

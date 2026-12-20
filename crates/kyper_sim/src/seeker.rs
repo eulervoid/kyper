@@ -25,7 +25,7 @@ use crate::explosion::{Blast, spawn_explosion};
 use crate::health::{Destroyed, Health};
 use crate::light::{Exposure, LightConfig, Sight};
 use crate::match_loop::MatchState;
-use crate::mine::{Mine, hazard_spots};
+use crate::mine::{Harm, Mine, hazard_spots};
 use crate::noise::Noises;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive};
@@ -178,6 +178,7 @@ pub(crate) fn scatter_seekers(
         &arena,
         &field,
         &asteroids,
+        Harm::Harmful { ships: &[] },
         &mines,
         config.count,
         config.radius,

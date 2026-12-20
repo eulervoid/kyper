@@ -64,6 +64,7 @@ pub fn plugin(app: &mut App) {
                 play_sim_explosions,
                 play_mine_arming,
                 play_scavenger_spotting,
+                play_track_chirps,
                 mute_while_paused,
             ),
         )
@@ -898,6 +899,21 @@ fn play_scavenger_spotting(
             );
         }
         heard.0 = fetching;
+    }
+}
+
+/// A chirp at the player's ship when one of its probes finds a ship: the scavenger's,
+/// higher, until the probe has a sound of its own.
+fn play_track_chirps(
+    mut started: MessageReader<crate::tracking::TrackStarted>,
+    mut sounds: OneShots,
+) {
+    for track in started.read() {
+        sounds.play(
+            SoundFile::ScavengerSpots,
+            track.observer_position,
+            Playing::new(0).speed(1.35),
+        );
     }
 }
 

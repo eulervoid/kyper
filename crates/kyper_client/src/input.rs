@@ -298,8 +298,16 @@ const BUTTON_ACTUATION: f32 = 0.5;
 /// Stick deflection above which the right stick takes over aiming.
 const STICK_AIM_THRESHOLD: f32 = 0.3;
 
+/// A player pressed deploy for `ship` (a fresh press that reaches the ship, not one the
+/// item menu took).
+#[derive(Message, Debug, Clone, Copy)]
+pub struct DeployPressed {
+    pub ship: Entity,
+}
+
 pub fn plugin(app: &mut App) {
     app.add_plugins(EnhancedInputPlugin)
+        .add_message::<DeployPressed>()
         .add_input_context::<PlayerController>()
         .insert_resource(SteeringScheme::from_env().unwrap_or_default())
         .add_systems(
@@ -685,6 +693,8 @@ fn write_ship_input(
         &GlobalTransform,
         &Hold,
     )>,
+    mut deploy_held: Local<bevy::ecs::entity::EntityHashSet>,
+    mut deploy_presses: MessageWriter<DeployPressed>,
 ) {
     for (
         (ctrl_actions, ship, camera, device),
@@ -825,6 +835,13 @@ fn write_ship_input(
             }
         }
         .sanitized();
+        if new_input.deploy {
+            if deploy_held.insert(ship.0) {
+                deploy_presses.write(DeployPressed { ship: ship.0 });
+            }
+        } else {
+            deploy_held.remove(&ship.0);
+        }
         apply_ship_input(&mut input, network_input, new_input);
     }
 }

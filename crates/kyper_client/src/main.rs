@@ -37,6 +37,7 @@ mod ship_model;
 mod shot;
 mod smoke;
 mod thruster;
+mod tracking;
 mod ui;
 
 use roster::{InputDevice, Roster, RosterSlot};
@@ -92,6 +93,7 @@ fn main() {
             hud::plugin,
             item_menu::plugin,
             glimpse::plugin,
+            tracking::plugin,
         ))
         .add_plugins((
             ui::plugin,

@@ -171,6 +171,8 @@ pub fn plugin(app: &mut App) {
                 draw_probe_scans::<1>,
                 draw_own_decoys::<0>,
                 draw_own_decoys::<1>,
+                draw_track_pointers::<0>,
+                draw_track_pointers::<1>,
             ),
         )
         .add_systems(Update, flicker_flares);
@@ -390,9 +392,14 @@ impl FromWorld for SolidMaterials {
     }
 }
 
-/// Faint, additive dust sheet just below the plane. It glows softly only where light
-/// sources (ship lights, searchlights, flashes) reach it, not in the star's light, so the
-/// dark stays black; the stars shine through, dimmed and hatched in sight shadow.
+/// How bright the dust sheet is in the star's light: a faint haze, so starlit space reads
+/// apart from the star's shadows, which stay black.
+const DUST_STARLIT: Color = Color::srgb(0.055, 0.05, 0.044);
+
+/// Faint, additive dust sheet just below the plane. It glows softly where light sources
+/// (ship lights, searchlights, flashes) reach it, and faintly in the star's light, so the
+/// star's shadows show in open space; the stars shine through, dimmed and hatched in sight
+/// shadow.
 fn spawn_dust(
     mut commands: Commands,
     arena: Res<ArenaConfig>,
@@ -410,7 +417,7 @@ fn spawn_dust(
                     &grid,
                     &scene_buffers,
                     Color::BLACK,
-                    Color::BLACK,
+                    DUST_STARLIT,
                     Color::srgb(0.057, 0.063, 0.074),
                 )
                 .with_fog(Color::srgb(0.02, 0.022, 0.026), 0.5),
@@ -1468,8 +1475,7 @@ const PING_ARROW_SECS: f32 = 0.9;
 const PING_ARROW_COLOR: Color = Color::srgb(1.0, 0.28, 0.22);
 
 /// Around each of the view's own probes: a marker ring, a faint ring where its scan
-/// reaches, and an arrow towards each ship it pinged ([`ContactKind::Pinged`] contacts in
-/// its range).
+/// reaches, and an arrow towards each tracked ship in its range (`crate::tracking`).
 fn draw_probe_scans<const VIEW: usize>(
     mut gizmos: Gizmos<PointerGizmos<VIEW>>,
     tick: Res<SimTick>,
@@ -1484,7 +1490,7 @@ fn draw_probe_scans<const VIEW: usize>(
     let pings: Vec<(Vec2, f32)> = known_contacts
         .of(view.ship)
         .into_iter()
-        .filter(|contact| contact.kind == ContactKind::Pinged)
+        .filter(|contact| crate::tracking::is_tracked(contact, tick.0))
         .map(|contact| {
             let age_secs = tick.0.saturating_sub(contact.tick) as f32 / TICK_HZ as f32;
             (contact.position, age_secs)
@@ -2106,6 +2112,112 @@ const POINTER_SHAFT: f32 = 22.0;
 const POINTER_HEAD_LENGTH: f32 = 9.0;
 const POINTER_EDGE_INSET: f32 = 24.0;
 
+/// How an edge pointer is drawn.
+#[derive(Clone, Copy)]
+enum PointerWeight {
+    /// Three hairlines.
+    Hairline,
+    /// Half again as big, each line three pixels wide: for what must catch the eye.
+    Bold,
+}
+
+/// Arrows at a view's edge towards what is out of it, laid out in screen space and drawn
+/// on the play plane.
+struct EdgePointers<'a> {
+    camera: &'a Camera,
+    camera_transform: &'a GlobalTransform,
+    /// The view's rectangle, inset, that the arrows sit on.
+    min: Vec2,
+    max: Vec2,
+    center: Vec2,
+}
+
+impl<'a> EdgePointers<'a> {
+    fn new(camera: &'a Camera, camera_transform: &'a GlobalTransform, split: bool) -> Option<Self> {
+        let rect = camera.logical_viewport_rect()?;
+        let bottom_inset = crate::hud::HudLayout::for_split(split).pointer_bottom_inset();
+        Some(Self {
+            camera,
+            camera_transform,
+            min: rect.min + POINTER_EDGE_INSET,
+            max: rect.max - Vec2::new(POINTER_EDGE_INSET, bottom_inset),
+            center: rect.center(),
+        })
+    }
+
+    /// The point on the plane under `screen`.
+    fn to_plane(&self, screen: Vec2) -> Option<Vec3> {
+        let ray = self
+            .camera
+            .viewport_to_world(self.camera_transform, screen)
+            .ok()?;
+        let distance = (BEAM_Z - ray.origin.z) / ray.direction.z;
+        Some(ray.get_point(distance))
+    }
+
+    /// Where on the plane the view's centre is.
+    fn view_centre(&self) -> Option<Vec2> {
+        self.to_plane(self.center).map(|point| point.truncate())
+    }
+
+    /// Whether `target` is in the inset view.
+    fn in_view(&self, target: Vec2) -> bool {
+        self.camera
+            .world_to_viewport(self.camera_transform, target.extend(BEAM_Z))
+            .is_ok_and(|screen| screen.cmpge(self.min).all() && screen.cmple(self.max).all())
+    }
+
+    /// Draws an arrow towards `target` where the line to it from the view's centre leaves
+    /// the inset view, if it is out of view.
+    fn draw<const VIEW: usize>(
+        &self,
+        gizmos: &mut Gizmos<PointerGizmos<VIEW>>,
+        target: Vec2,
+        color: Color,
+        weight: PointerWeight,
+    ) {
+        let Ok(screen) = self
+            .camera
+            .world_to_viewport(self.camera_transform, target.extend(BEAM_Z))
+        else {
+            return;
+        };
+        let (min, max, center) = (self.min, self.max, self.center);
+        if screen.cmpge(min).all() && screen.cmple(max).all() {
+            return;
+        }
+        let offset = screen - center;
+        let limit = Vec2::select(offset.cmpgt(Vec2::ZERO), max - center, center - min);
+        let scale = (limit / offset.abs()).min_element();
+        let direction = offset.normalize();
+        let (size, strokes): (f32, &[f32]) = match weight {
+            PointerWeight::Hairline => (1.0, &[0.0]),
+            PointerWeight::Bold => (1.5, &[-1.0, 0.0, 1.0]),
+        };
+        let tip = center + offset * scale;
+        let head_base = tip - direction * POINTER_HEAD_LENGTH * size;
+        let tail = head_base - direction * POINTER_SHAFT * size;
+        let side = direction.perp() * POINTER_HEAD_LENGTH * size;
+        let lines = [
+            [tail, tip],
+            [head_base - side, tip],
+            [head_base + side, tip],
+        ];
+        for [from, to] in lines {
+            // Strokes side by side, a pixel apart across the line.
+            let across = (to - from).normalize_or_zero().perp();
+            for stroke in strokes {
+                let shift = across * *stroke;
+                if let (Some(from), Some(to)) =
+                    (self.to_plane(from + shift), self.to_plane(to + shift))
+                {
+                    gizmos.line(from, to, color);
+                }
+            }
+        }
+    }
+}
+
 /// Arrow at the view's edge towards a transport (ours or someone else's) that is out of
 /// view: three hairlines, laid out in screen space and drawn on the play plane.
 fn draw_evac_pointers<const VIEW: usize>(
@@ -2122,22 +2234,10 @@ fn draw_evac_pointers<const VIEW: usize>(
     if !active_ships.contains(view.ship) {
         return;
     }
-    let Some(rect) = camera.logical_viewport_rect() else {
+    let Some(pointers) = EdgePointers::new(camera, camera_transform, split) else {
         return;
     };
-    let to_plane = |screen: Vec2| {
-        let ray = camera.viewport_to_world(camera_transform, screen).ok()?;
-        let distance = (BEAM_Z - ray.origin.z) / ray.direction.z;
-        Some(ray.get_point(distance))
-    };
-    let bottom_inset = crate::hud::HudLayout::for_split(split).pointer_bottom_inset();
-    let (min, max) = (
-        rect.min + POINTER_EDGE_INSET,
-        rect.max - Vec2::new(POINTER_EDGE_INSET, bottom_inset),
-    );
-    let center = rect.center();
-
-    let view_centre = to_plane(center).map(|point| point.truncate());
+    let view_centre = pointers.view_centre();
     for (transport, transform) in &transports {
         let target = match transport.state {
             // The nearest point of the lane, which matters more than the beacon at its end.
@@ -2151,32 +2251,50 @@ fn draw_evac_pointers<const VIEW: usize>(
             | TransportState::Hauling { .. }
             | TransportState::LeavingEmpty { .. } => transform.translation.truncate(),
         };
-        let Ok(screen) = camera.world_to_viewport(camera_transform, target.extend(BEAM_Z)) else {
-            continue;
-        };
-        if screen.cmpge(min).all() && screen.cmple(max).all() {
-            continue; // in view
-        }
-        // Where the line from the view's centre to the target leaves the inset rectangle.
-        let offset = screen - center;
-        let limit = Vec2::select(offset.cmpgt(Vec2::ZERO), max - center, center - min);
-        let scale = (limit / offset.abs()).min_element();
-        let direction = offset.normalize();
-        let tip = center + offset * scale;
-        let head_base = tip - direction * POINTER_HEAD_LENGTH;
-        let tail = head_base - direction * POINTER_SHAFT;
-        let side = direction.perp() * POINTER_HEAD_LENGTH;
+        pointers.draw(
+            &mut gizmos,
+            target,
+            evac_color(transport.caller == view.ship),
+            PointerWeight::Hairline,
+        );
+    }
+}
 
-        let lines = [
-            [tail, tip],
-            [head_base - side, tip],
-            [head_base + side, tip],
-        ];
-        let color = evac_color(transport.caller == view.ship);
-        for [from, to] in lines {
-            if let (Some(from), Some(to)) = (to_plane(from), to_plane(to)) {
-                gizmos.line(from, to, color);
-            }
+/// Half the diagonal (m) of the diamond round a tracked ship in view.
+const TRACK_MARK_RADIUS: f32 = 2.6;
+
+/// Towards each ship the view's ship tracks (`crate::tracking`): a bold arrow at the view's
+/// edge like an evac pointer, in the track's pink, or a diamond round it in view.
+fn draw_track_pointers<const VIEW: usize>(
+    mut gizmos: Gizmos<PointerGizmos<VIEW>>,
+    tick: Res<SimTick>,
+    views: Query<(&PlayerView, &Camera, &GlobalTransform)>,
+    active_ships: Query<(), (With<Ship>, Without<ShipInactive>)>,
+    known_contacts: KnownContacts,
+) {
+    let split = views.iter().count() > 1;
+    let Some((view, camera, camera_transform)) = views.iter().find(|(view, ..)| view.index == VIEW)
+    else {
+        return;
+    };
+    if !active_ships.contains(view.ship) {
+        return;
+    }
+    let Some(pointers) = EdgePointers::new(camera, camera_transform, split) else {
+        return;
+    };
+    let color = crate::tracking::TRACK_COLOR;
+    for contact in known_contacts.of(view.ship) {
+        if !crate::tracking::is_tracked(&contact, tick.0) {
+            continue;
+        }
+        let target = contact.position;
+        if pointers.in_view(target) {
+            let corners = [Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::NEG_Y]
+                .map(|corner| (target + corner * TRACK_MARK_RADIUS).extend(BEAM_Z));
+            gizmos.linestrip(corners.into_iter().chain([corners[0]]), color);
+        } else {
+            pointers.draw(&mut gizmos, target, color, PointerWeight::Bold);
         }
     }
 }

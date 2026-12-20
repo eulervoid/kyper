@@ -6,10 +6,12 @@ use bevy::{prelude::*, time::TimeUpdateStrategy};
 use kyper_sim::fitting::{Bow, Core, Engine, Jets, Segment, Spine, Stern};
 use kyper_sim::prelude::*;
 
-/// App whose match starts with the next update: no AI, a fixed seed.
+/// App whose match starts with the next update: no AI, a fixed seed. Ships respawn, so a
+/// match with a destroyed ship goes on.
 fn headless_app() -> App {
     match_app(MatchSettings {
         ai_count: 0,
+        death_rule: DeathRule::Respawn,
         seed: Some(0x6b_7970_6572),
         ..default()
     })
@@ -246,13 +248,105 @@ fn permadeath_ends_the_match_once_every_ship_is_out() {
     );
 
     destroy_ship(&mut app, ships[1]);
-    assert_eq!(match_state(&app), MatchState::Idle);
+    linger_after_the_last_player(&mut app);
     let results = app.world().resource::<MatchResults>();
     assert!(
         results
             .ships
             .iter()
             .all(|ship| ship.fate == ShipFate::Destroyed)
+    );
+}
+
+/// The match goes on for a moment after the last player is out, so they see it, then
+/// ends.
+fn linger_after_the_last_player(app: &mut App) {
+    let linger_ticks = (kyper_sim::match_loop::OUT_LINGER_SECS * kyper_sim::TICK_HZ).round() as u64;
+    for _ in 0..linger_ticks - 2 {
+        app.update();
+    }
+    assert_eq!(match_state(app), MatchState::Running, "still lingering");
+    for _ in 0..4 {
+        app.update();
+    }
+    assert_eq!(match_state(app), MatchState::Idle);
+}
+
+/// Nothing that hurts ships starts near where they spawn: the players round the origin, the
+/// AI ships at theirs.
+#[test]
+fn no_mine_seeker_or_grappler_starts_near_a_spawn() {
+    use avian2d::prelude::Position;
+    for seed in 1..=4 {
+        let mut app = match_app(MatchSettings {
+            ai_count: 3,
+            seed: Some(seed),
+            ..default()
+        });
+        app.update();
+        let field = app
+            .world()
+            .resource::<kyper_sim::asteroid::AsteroidFieldConfig>()
+            .clone();
+        let hazards: Vec<Vec2> = app
+            .world_mut()
+            .query_filtered::<&Position, Or<(With<Mine>, With<Seeker>, With<Grappler>)>>()
+            .iter(app.world())
+            .map(|position| position.0)
+            .collect();
+        let ai_spawns: Vec<Vec2> = app
+            .world_mut()
+            .query_filtered::<&Position, With<AiPilot>>()
+            .iter(app.world())
+            .map(|position| position.0)
+            .collect();
+        assert!(hazards.len() > 20 && ai_spawns.len() == 3);
+        for hazard in &hazards {
+            assert!(
+                hazard.length() > field.hazard_clearance,
+                "seed {seed}: {hazard}"
+            );
+            // AI spawns are as far from the mines and seekers as the field lets them be;
+            // grapplers keep the full distance.
+            for spawn in &ai_spawns {
+                assert!(
+                    spawn.distance(*hazard) > 20.0,
+                    "seed {seed}: {spawn} {hazard}"
+                );
+            }
+        }
+    }
+}
+
+/// AI ships don't keep a permadeath match going once the players are out.
+#[test]
+fn permadeath_ends_the_match_once_the_players_are_out_even_with_ai_flying() {
+    let mut app = match_app(MatchSettings {
+        ai_count: 1,
+        death_rule: DeathRule::Permadeath,
+        seed: Some(1),
+        ..default()
+    });
+    app.update();
+    let config = app.world().resource::<ShipConfig>().clone();
+    let player = {
+        let mut commands = app.world_mut().commands();
+        spawn_ship(&mut commands, &config, Vec2::new(-5.0, 0.0))
+    };
+    app.world_mut().flush();
+    app.update();
+
+    destroy_ship(&mut app, player);
+    linger_after_the_last_player(&mut app);
+    let results = app.world().resource::<MatchResults>();
+    assert_eq!(results.ships.len(), 2);
+    assert!(
+        results
+            .ships
+            .iter()
+            .any(|ship| ship.fate == ShipFate::Stranded),
+        "the AI ship was still flying: {:?}",
+        results.ships
     );
 }
 
@@ -1909,6 +2003,25 @@ fn ship_death_drops_cargo() {
     destroy_ship(&mut app, ship);
     assert_eq!(app.world().get::<Hold>(ship).unwrap().crystals(), 0);
     assert_eq!(loose_units(&mut app), 12);
+}
+
+/// A canister goes where the turret points, not the nose: onto a rock off to the side,
+/// as far as `deploy_range` reaches.
+#[test]
+fn a_canister_deploys_along_the_turret() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    spawn_test_asteroid(&mut app, Vec2::new(12.0, 0.0), 4.0);
+    app.update();
+    app.world_mut().get_mut::<Turret>(ship).unwrap().angle = -std::f32::consts::FRAC_PI_2;
+    let deployer = app.world().get::<CanisterDeployer>(ship).unwrap().clone();
+    let canister = deploy_test_canister(&mut app, ship);
+    let position = app.world().get::<Transform>(canister).unwrap().translation;
+    assert!(position.x > 7.0 && position.y.abs() < 1.0, "{position}");
+    assert_eq!(
+        app.world().get::<CanisterDeployer>(ship).unwrap().stock,
+        deployer.stock - 1
+    );
 }
 
 #[test]
@@ -3665,6 +3778,31 @@ fn a_rocket_speeds_up_and_blows_up_what_it_hits() {
     assert!(shield < shield_before - 50.0, "{shield}");
 }
 
+/// A rocket fired from a ship drifting sideways flies along the turret, not off at an angle.
+#[test]
+fn a_rocket_flies_along_the_turret_from_a_drifting_ship() {
+    use avian2d::prelude::LinearVelocity;
+    let mut app = empty_app();
+    let a = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    app.world_mut()
+        .entity_mut(a)
+        .insert(LinearVelocity(Vec2::new(25.0, 10.0)));
+    give_items(&mut app, a, ItemKind::Rocket, 1);
+    launch_item(&mut app, a, ItemKind::Rocket, Vec2::Y);
+    for _ in 0..20 {
+        app.update();
+        let velocity = app
+            .world_mut()
+            .query::<(&Projectile, &LinearVelocity)>()
+            .iter(app.world())
+            .find(|(projectile, _)| projectile.kind == ProjectileKind::Rocket)
+            .map(|(_, velocity)| velocity.0)
+            .expect("a rocket in flight");
+        assert!(velocity.x.abs() < 0.01 && velocity.y > 10.0, "{velocity}");
+    }
+}
+
 /// A basic probe shot past the rock finds B in its shadow: a ping for A, not sight. The
 /// probe came out of A's hold, and launching it exposed A.
 #[test]
@@ -3688,6 +3826,54 @@ fn a_basic_probe_pings_a_ship_behind_a_rock() {
     assert_eq!(found[0].ship, b);
     assert!(found[0].position.distance(Vec2::new(4.0, 0.0)) < 0.5);
     assert!(contacts(&app, b).is_empty(), "B isn't told");
+}
+
+/// A ping tracks the ship: A knows where B is as B flies off, until the track runs out.
+/// The basic probe flies on at its launch speed meanwhile.
+#[test]
+fn a_ping_tracks_the_ship_until_the_track_runs_out() {
+    use avian2d::prelude::LinearVelocity;
+    let (mut app, a, b) = probe_scene();
+    give_items(&mut app, a, ItemKind::BasicProbe, 1);
+    launch_item(&mut app, a, ItemKind::BasicProbe, Vec2::new(-1.0, 0.7));
+    let [(probe, ..)] = probes(&mut app)[..] else {
+        panic!("one probe");
+    };
+    let launch_speed = app.world().get::<LinearVelocity>(probe).unwrap().length();
+    for _ in 0..64 {
+        app.update();
+    }
+    let speed = app.world().get::<LinearVelocity>(probe).unwrap().length();
+    assert!(
+        (speed - launch_speed).abs() < 0.5,
+        "{launch_speed} -> {speed}"
+    );
+    let tracks = app.world().get::<Sight>(a).unwrap().tracks.clone();
+    assert_eq!(tracks.len(), 1, "{tracks:?}");
+
+    // Farther off than A sees, and out of the probe's range.
+    let away = Vec2::new(-180.0, -100.0);
+    teleport(&mut app, b, away);
+    app.update();
+    assert!(!sees(&app, a, b));
+    let found = contacts(&app, a);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].kind, ContactKind::Tracked);
+    assert!(found[0].position.distance(away) < 1.0, "{found:?}");
+
+    // The last ping, before B left, renewed the track for this long.
+    let track_ticks = app.world().resource::<ProbeConfig>().track_ticks;
+    for _ in 0..track_ticks + 64 {
+        app.update();
+    }
+    assert!(app.world().get::<Sight>(a).unwrap().tracks.is_empty());
+    let tick = app.world().resource::<SimTick>().0;
+    assert!(
+        contacts(&app, a)
+            .iter()
+            .all(|contact| contact.tick + 32 < tick),
+        "no longer followed"
+    );
 }
 
 /// Without a probe in the hold, the button does nothing; a probe shot straight into the
@@ -7457,6 +7643,8 @@ fn an_ai_ship_can_start_with_a_found_weapon_and_drops_it() {
         )))
         .insert_resource(MatchSettings {
             ai_count: 1,
+            // The match goes on once its only ship is destroyed.
+            death_rule: DeathRule::Respawn,
             seed: Some(1),
             ..default()
         })

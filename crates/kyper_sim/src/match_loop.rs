@@ -1,6 +1,6 @@
 //! The match loop: whoever hosts the game (the client's menus, later the server) sets
 //! [`MatchSettings`] and enters [`MatchState::Running`]. The sim then spawns the world,
-//! runs its `FixedUpdate` sets, ends the match when the time is up or every ship is out,
+//! runs its `FixedUpdate` sets, ends the match when the time is up or every player's ship is out,
 //! leaves [`MatchResults`] behind and returns to [`MatchState::Idle`]. Every match entity
 //! carries `DespawnOnExit(MatchState::Running)`, so nothing outlives its match.
 //! The host may also end a match early by setting `Idle` itself; then it leaves no
@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use bevy::prelude::*;
+
+use crate::ai::AiPilot;
 use serde::{Deserialize, Serialize};
 
 use crate::loadout::{Haul, Loadout};
@@ -65,7 +67,7 @@ impl Default for MatchSettings {
         Self {
             ai_count: 3,
             duration: Duration::from_secs(5 * 60),
-            death_rule: DeathRule::Respawn,
+            death_rule: DeathRule::Permadeath,
             seed: None,
             loadouts: BTreeMap::new(),
         }
@@ -75,11 +77,11 @@ impl Default for MatchSettings {
 /// What happens to a ship whose run ends (destroyed or extracted).
 #[derive(Reflect, Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DeathRule {
-    /// Back into the arena after `ShipConfig::respawn_ticks`.
+    /// Out until the next match (classic extraction rules): the main match.
     #[default]
-    Respawn,
-    /// Out until the next match (classic extraction rules).
     Permadeath,
+    /// Back into the arena after `ShipConfig::respawn_ticks`.
+    Respawn,
 }
 
 /// The match being played. Present only while [`MatchState::Running`].
@@ -87,8 +89,14 @@ pub enum DeathRule {
 pub struct RunningMatch {
     /// The seed the world was built from (resolved from `MatchSettings::seed`).
     pub seed: u64,
+    /// When it ends: when its time is up, or brought forward to a moment after the last
+    /// player is out ([`OUT_LINGER_SECS`]).
     pub end_tick: u64,
 }
+
+/// How long (s) a match goes on after the last player is out, so they see their ship
+/// explode or their transport warp out before the results.
+pub const OUT_LINGER_SECS: f64 = 2.5;
 
 /// Outcome of the last match, written when it ends. The host sends it to the players who
 /// joined.
@@ -184,14 +192,25 @@ fn begin_match(
     commands.remove_resource::<MatchResults>();
 }
 
-/// End the match once the time is up, or early when no ship can play on (with
-/// permadeath, once every ship is destroyed or extracted).
+/// End the match once the time is up, or early when no player can play on (with
+/// permadeath, once every player's ship is destroyed or extracted): then
+/// [`OUT_LINGER_SECS`] later. AI ships don't keep a match going, unless there are only AI
+/// ships.
 fn end_match(
     mut commands: Commands,
     tick: Res<SimTick>,
-    running: Res<RunningMatch>,
+    mut running: ResMut<RunningMatch>,
     results: Option<Res<MatchResults>>,
-    mut ships: Query<(&Name, &mut Haul, &mut Loadout, Option<&ShipInactive>), With<Ship>>,
+    mut ships: Query<
+        (
+            &Name,
+            &mut Haul,
+            &mut Loadout,
+            Option<&ShipInactive>,
+            Has<AiPilot>,
+        ),
+        With<Ship>,
+    >,
     mut next_state: ResMut<NextState<MatchState>>,
 ) {
     // Already over; the state changes at the next transition.
@@ -199,16 +218,25 @@ fn end_match(
         return;
     }
     let time_up = tick.0 >= running.end_tick;
+    let only_ai = ships.iter().all(|(.., ai)| ai);
     let everyone_out = !ships.is_empty()
         && ships
             .iter()
-            .all(|(.., inactive)| inactive.is_some_and(ShipInactive::is_out_for_good));
-    if !time_up && !everyone_out {
+            .filter(|(.., ai)| only_ai || !ai)
+            .all(|(_, _, _, inactive, _)| inactive.is_some_and(ShipInactive::is_out_for_good));
+    if everyone_out {
+        let linger_ticks = (OUT_LINGER_SECS * TICK_HZ).round() as u64;
+        let end_tick = running.end_tick.min(tick.0 + linger_ticks);
+        if end_tick != running.end_tick {
+            running.end_tick = end_tick;
+        }
+    }
+    if !time_up {
         return;
     }
     let mut ship_results: Vec<ShipResult> = ships
         .iter_mut()
-        .map(|(name, mut haul, mut loadout, inactive)| {
+        .map(|(name, mut haul, mut loadout, inactive, _)| {
             let fate = match inactive {
                 Some(ShipInactive::Extracted { .. }) => ShipFate::Extracted,
                 Some(ShipInactive::Destroyed { .. }) => ShipFate::Destroyed,

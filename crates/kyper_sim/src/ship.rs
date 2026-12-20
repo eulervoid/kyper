@@ -528,7 +528,16 @@ pub(crate) fn respawn_ships(
     mut rng: ResMut<SimRng>,
     arena: Res<ArenaConfig>,
     canister_config: Res<crate::canister::CanisterConfig>,
+    field: Res<crate::asteroid::AsteroidFieldConfig>,
     spatial: SpatialQuery,
+    hazards: Query<
+        &Position,
+        Or<(
+            With<crate::mine::Mine>,
+            With<crate::seeker::Seeker>,
+            With<crate::grappler::Grappler>,
+        )>,
+    >,
     mut ships: Query<(
         Entity,
         &ShipInactive,
@@ -563,7 +572,15 @@ pub(crate) fn respawn_ships(
         }
         lin.0 = Vec2::ZERO;
         ang.0 = 0.0;
-        let spawn = find_free_spot(&mut rng, &spatial, arena.radius * 0.8, 4.0);
+        let hazards: Vec<Vec2> = hazards.iter().map(|position| position.0).collect();
+        let spawn = find_free_spot(
+            &mut rng,
+            &spatial,
+            arena.radius * 0.8,
+            4.0,
+            &hazards,
+            field.hazard_clearance,
+        );
         health.current = health.max;
         shield.charge = shield.max;
         *turret = Turret::default();
@@ -582,29 +599,49 @@ pub(crate) fn respawn_ships(
     }
 }
 
-/// Random point within `radius` of the origin with no collider within `clearance`.
+/// Random point within `radius` of the origin with no collider within `clearance` and no
+/// hazard within `hazard_clearance`. If none turns up, the free point farthest from the
+/// hazards.
 pub fn find_free_spot(
     rng: &mut SimRng,
     spatial: &SpatialQuery,
     radius: f32,
     clearance: f32,
+    hazards: &[Vec2],
+    hazard_clearance: f32,
 ) -> Vec2 {
     use rand::RngExt;
     let probe = Collider::circle(clearance);
     let filter = SpatialQueryFilter::default();
+    let mut best: Option<(Vec2, f32)> = None;
     let mut candidate = Vec2::ZERO;
     for _ in 0..32 {
         candidate = Vec2::from_angle(rng.random_range(0.0..std::f32::consts::TAU))
             * rng.random_range(0.0..1.0f32).sqrt()
             * radius;
-        if spatial
+        if !spatial
             .shape_intersections(&probe, candidate, 0.0, &filter)
             .is_empty()
         {
-            break;
+            continue;
+        }
+        let hazard_distance = nearest_distance(candidate, hazards);
+        if hazard_distance > hazard_clearance {
+            return candidate;
+        }
+        if best.is_none_or(|(_, distance)| hazard_distance > distance) {
+            best = Some((candidate, hazard_distance));
         }
     }
-    candidate
+    best.map_or(candidate, |(spot, _)| spot)
+}
+
+/// How far `point` is from the nearest of `others` (infinitely far from none).
+pub(crate) fn nearest_distance(point: Vec2, others: &[Vec2]) -> f32 {
+    others
+        .iter()
+        .map(|other| other.distance(point))
+        .fold(f32::INFINITY, f32::min)
 }
 
 /// Physics follows the `ShipInactive` marker (also when the netcode adds or removes it

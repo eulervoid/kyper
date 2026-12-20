@@ -23,7 +23,7 @@ use crate::concealment::Optics;
 use crate::health::{Destroyed, Health};
 use crate::light::{Exposure, LightConfig, Observable, Sight};
 use crate::match_loop::MatchState;
-use crate::mine::{Mine, hazard_spots};
+use crate::mine::{Harm, Mine, hazard_spots};
 use crate::noise::Noises;
 use crate::rng::SimRng;
 use crate::salvage::Derelict;
@@ -175,7 +175,8 @@ pub fn grappler_bundle(config: &GrapplerConfig, position: Vec2) -> impl Bundle +
     )
 }
 
-/// Grapplers at random spots in the field, clear of the other hazards and the derelicts.
+/// Grapplers at random spots in the field, clear of the other hazards, the derelicts and
+/// where the ships spawned.
 /// Authoritative; runs last when a match starts, so the RNG sequence before it stays the
 /// same.
 pub(crate) fn scatter_grapplers(
@@ -186,13 +187,17 @@ pub(crate) fn scatter_grapplers(
     field: Res<AsteroidFieldConfig>,
     asteroids: Query<(&Position, &AsteroidShape)>,
     taken: Query<&Position, Or<(With<Mine>, With<Seeker>, With<Derelict>)>>,
+    ships: Query<&Position, With<Ship>>,
 ) {
     let taken: Vec<Vec2> = taken.iter().map(|position| position.0).collect();
+    // The AI ships, which spawned before; players spawn round the origin.
+    let ships: Vec<Vec2> = ships.iter().map(|position| position.0).collect();
     let spots = hazard_spots(
         &mut rng,
         &arena,
         &field,
         &asteroids,
+        Harm::Harmful { ships: &ships },
         &taken,
         config.count,
         config.radius,

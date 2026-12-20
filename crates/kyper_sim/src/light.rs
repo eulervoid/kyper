@@ -116,11 +116,21 @@ pub struct Sight {
     /// seen, so nothing in the game reacts to them, but a player's client draws them
     /// faintly. Only ships glimpse, as players look through them.
     pub glimpsed: Vec<Glimpse>,
-    /// Ships that dropped out of `visible` or that a probe pinged
+    /// Ships that dropped out of `visible` or that a probe tracks
     /// ([`crate::probe`]), oldest first, at most one per ship. A ship leaves this list
     /// when it is seen again, is destroyed or extracted, or after
     /// [`LightConfig::contact_memory_ticks`].
     pub contacts: Vec<Contact>,
+    /// Ships (or decoys) one of the observer's probes pinged, which it knows where they are
+    /// until the track runs out, seen or not ([`crate::probe::follow_tracks`]).
+    pub tracks: Vec<Track>,
+}
+
+/// A ship a probe pinged, followed until `until_tick`.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq)]
+pub struct Track {
+    pub ship: Entity,
+    pub until_tick: u64,
 }
 
 /// A target an observer glimpses, and how clearly (between 0 and 1, both excluded).
@@ -148,8 +158,9 @@ pub struct Contact {
 pub enum ContactKind {
     /// It lost sight of the ship.
     LostSight,
-    /// One of its probes pinged the ship (PLAN §7.6).
-    Pinged,
+    /// One of its probes pinged the ship, and it is tracked: the contact follows it, a
+    /// new one every tick, until the track runs out (PLAN §7.6).
+    Tracked,
 }
 
 impl Contact {
@@ -175,6 +186,14 @@ impl Sight {
     /// The contact for `ship`, if the observer knew of it recently.
     pub fn contact(&self, ship: Entity) -> Option<&Contact> {
         self.contacts.iter().find(|contact| contact.ship == ship)
+    }
+
+    /// Tracks `ship` until `until_tick`, or longer if it is tracked longer already.
+    pub fn track(&mut self, ship: Entity, until_tick: u64) {
+        match self.tracks.iter_mut().find(|track| track.ship == ship) {
+            Some(track) => track.until_tick = track.until_tick.max(until_tick),
+            None => self.tracks.push(Track { ship, until_tick }),
+        }
     }
 
     /// Remembers `contact`, in place of an older one for the same ship.
@@ -557,6 +576,7 @@ pub(crate) fn update_sight(
             visible,
             glimpsed,
             contacts,
+            tracks: _,
         } = &mut *sight;
         previously_visible.clear();
         previously_visible.append(visible);

@@ -171,6 +171,7 @@ pub(crate) fn scatter_mines(
         &arena,
         &field,
         &asteroids,
+        Harm::Harmful { ships: &[] },
         &[],
         config.count,
         config.radius,
@@ -181,19 +182,32 @@ pub(crate) fn scatter_mines(
     }
 }
 
+/// Whether what is placed hurts ships, which decides how far it keeps from their spawns.
+pub(crate) enum Harm<'a> {
+    /// Keeps out of the spawn area (`AsteroidFieldConfig::spawn_clearance`).
+    Harmless,
+    /// Keeps `AsteroidFieldConfig::hazard_clearance` from the origin and from `ships`.
+    Harmful { ships: &'a [Vec2] },
+}
+
 /// Up to `count` random spots in the field for bodies of `radius`, clear of rocks, of the
-/// spawn area, of `taken` and of each other by `spacing`.
+/// ships' spawns (by `harm`), of `taken` and of each other by `spacing`.
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn hazard_spots(
     rng: &mut SimRng,
     arena: &ArenaConfig,
     field: &AsteroidFieldConfig,
     asteroids: &Query<(&Position, &AsteroidShape)>,
+    harm: Harm,
     taken: &[Vec2],
     count: usize,
     radius: f32,
     spacing: f32,
 ) -> Vec<Vec2> {
+    let (centre_clearance, ships, ship_clearance) = match harm {
+        Harm::Harmless => (field.spawn_clearance, &[][..], 0.0),
+        Harm::Harmful { ships } => (field.hazard_clearance, ships, field.hazard_clearance),
+    };
     // Bounding circles: the outline is centred on the body's position.
     let rocks: Vec<(Vec2, f32)> = asteroids
         .iter()
@@ -222,7 +236,14 @@ pub(crate) fn hazard_spots(
             .iter()
             .chain(&placed)
             .all(|&other| other.distance(spot) > spacing);
-        if spot.length() > field.spawn_clearance + radius && clear_of_rocks && clear_of_hazards {
+        let clear_of_ships = ships
+            .iter()
+            .all(|&ship| ship.distance(spot) > ship_clearance + radius);
+        if spot.length() > centre_clearance + radius
+            && clear_of_rocks
+            && clear_of_hazards
+            && clear_of_ships
+        {
             placed.push(spot);
         }
     }

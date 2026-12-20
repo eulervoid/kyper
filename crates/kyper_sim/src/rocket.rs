@@ -1,6 +1,7 @@
 //! Rockets (PLAN §3.4): items a ship fires along its aim. A rocket leaves slowly, speeds up
 //! to its top speed and explodes where it hits, or where its motor burns out. It doesn't
-//! home. It is a [`Projectile`] like a gun's shot (`ProjectileKind::Rocket`), so it flies,
+//! home, and it flies straight along the turret: of the ship's velocity it keeps only the
+//! part along the turret, so a ship drifting sideways doesn't throw it off course. It is a [`Projectile`] like a gun's shot (`ProjectileKind::Rocket`), so it flies,
 //! hits and is predicted the same way; only its speeding up is its own.
 //!
 //! Launching one exposes the ship like firing.
@@ -21,7 +22,7 @@ use crate::{SimSet, SimTick, TICK_HZ};
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
 pub struct RocketConfig {
-    /// How fast (m/s) a rocket leaves the ship, on top of the ship's own velocity.
+    /// How fast (m/s) a rocket leaves the ship, on top of the ship's speed along the turret.
     pub launch_speed: f32,
     /// How fast (m/s²) it speeds up, up to `top_speed`.
     pub acceleration: f32,
@@ -99,6 +100,9 @@ pub(crate) fn launch_rockets(
             continue;
         }
         let direction = turret.direction();
+        // The ship's speed along the turret, none of its drift across it, and nothing
+        // backwards, so the rocket never leaves slower than `launch_speed`.
+        let carried_speed = velocity.0.dot(direction).max(0.0);
         let projectile = Projectile {
             shooter: ship,
             fired_tick: tick.0,
@@ -110,7 +114,7 @@ pub(crate) fn launch_rockets(
             &mut commands,
             projectile,
             position.0 + direction * (stats.hull_reach() + 0.4),
-            velocity.0 + direction * config.launch_speed,
+            direction * (carried_speed + config.launch_speed),
         );
         exposure.until_tick = exposure
             .until_tick

@@ -24,19 +24,20 @@ use crate::health::{Destroyed, Health};
 use crate::hold::{Hold, HoldConfig};
 use crate::input::{CanisterTransfer, PreviousShipInput, ShipInput};
 use crate::match_loop::MatchState;
-use crate::mine::{Mine, hazard_spots};
+use crate::mine::{Harm, Mine, hazard_spots};
 use crate::pickup::PickupConfig;
 use crate::rng::SimRng;
 use crate::salvage::Derelict;
 use crate::seeker::Seeker;
-use crate::ship::{Ship, ShipInactive};
+use crate::ship::{Ship, ShipInactive, Turret};
 use crate::weld::{Weld, WeldJoint, Welded};
 use crate::{SimSet, SimTick, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
 pub struct CanisterConfig {
-    /// How far ahead (m) a ship can deploy onto an asteroid surface.
+    /// How far (m) along its turret from its centre a ship can deploy onto an asteroid
+    /// surface.
     pub deploy_range: f32,
     pub deploy_cooldown_ticks: u32,
     /// Canisters a ship carries to deploy, refilled when it respawns.
@@ -61,7 +62,7 @@ pub struct CanisterConfig {
 impl Default for CanisterConfig {
     fn default() -> Self {
         Self {
-            deploy_range: 6.0,
+            deploy_range: 12.0,
             deploy_cooldown_ticks: 320,
             stock: 2,
             loose_per_ship: 2,
@@ -236,6 +237,7 @@ pub(crate) fn scatter_canisters(
         &arena,
         &field,
         &asteroids,
+        Harm::Harmless,
         &taken,
         count,
         config.half_size.length(),
@@ -251,6 +253,61 @@ pub(crate) fn scatter_canisters(
     }
 }
 
+/// Why a ship can't deploy a canister right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeployRefusal {
+    /// It has deployed all it carries.
+    NoneLeft,
+    /// It deployed one a moment ago.
+    CoolingDown,
+    /// No rock surface lies along its turret within `deploy_range`.
+    NoRockInReach,
+}
+
+/// Where a ship's canister would go: the rock along its turret, the point on its surface and
+/// the surface normal there.
+#[derive(Debug, Clone, Copy)]
+pub struct DeploySpot {
+    pub rock: Entity,
+    pub surface: Vec2,
+    pub normal: Vec2,
+}
+
+/// Where `ship` would deploy a canister now, or why it can't: along its turret, onto the
+/// first thing within `deploy_range` if that is a rock. The authority deploys by it; a
+/// client tells its player why a press did nothing.
+#[allow(clippy::too_many_arguments)]
+pub fn deploy_spot(
+    config: &CanisterConfig,
+    tick: u64,
+    spatial: &SpatialQuery,
+    ship: Entity,
+    position: Vec2,
+    turret: &Turret,
+    deployer: &CanisterDeployer,
+    is_rock: impl Fn(Entity) -> bool,
+) -> Result<DeploySpot, DeployRefusal> {
+    if deployer.stock == 0 {
+        return Err(DeployRefusal::NoneLeft);
+    }
+    if tick < deployer.next_deploy_tick {
+        return Err(DeployRefusal::CoolingDown);
+    }
+    let direction = Dir2::new(turret.direction()).unwrap_or(Dir2::Y);
+    let filter = SpatialQueryFilter::from_excluded_entities([ship]);
+    spatial
+        .cast_ray(position, direction, config.deploy_range, true, &filter)
+        .filter(|hit| is_rock(hit.entity))
+        .map(|hit| DeploySpot {
+            rock: hit.entity,
+            surface: position + *direction * hit.distance,
+            normal: hit.normal,
+        })
+        .ok_or(DeployRefusal::NoRockInReach)
+}
+
+/// On the press of deploy, welds a canister onto the rock along the turret
+/// ([`deploy_spot`]). Authoritative.
 pub(crate) fn deploy_canisters(
     mut commands: Commands,
     tick: Res<SimTick>,
@@ -262,40 +319,41 @@ pub(crate) fn deploy_canisters(
             &ShipInput,
             &PreviousShipInput,
             &Position,
-            &Rotation,
+            &Turret,
             &mut CanisterDeployer,
         ),
         (With<Ship>, Without<ShipInactive>),
     >,
     asteroids: Query<(&Position, &Rotation), With<Asteroid>>,
 ) {
-    for (ship, input, previous, position, rotation, mut deployer) in &mut ships {
-        if !input.deploy
-            || previous.0.deploy
-            || deployer.stock == 0
-            || tick.0 < deployer.next_deploy_tick
-        {
+    for (ship, input, previous, position, turret, mut deployer) in &mut ships {
+        if !input.deploy || previous.0.deploy {
             continue;
         }
-        let forward = Dir2::new_unchecked(*rotation * Vec2::Y);
-        let filter = SpatialQueryFilter::from_excluded_entities([ship]);
-        let Some(hit) = spatial.cast_ray(position.0, forward, config.deploy_range, true, &filter)
-        else {
+        let Ok(spot) = deploy_spot(
+            &config,
+            tick.0,
+            &spatial,
+            ship,
+            position.0,
+            turret,
+            &deployer,
+            |entity| asteroids.contains(entity),
+        ) else {
             continue;
         };
-        let Ok((rock_position, rock_rotation)) = asteroids.get(hit.entity) else {
+        let Ok((rock_position, rock_rotation)) = asteroids.get(spot.rock) else {
             continue;
         };
         deployer.stock -= 1;
         deployer.next_deploy_tick = tick.0 + config.deploy_cooldown_ticks as u64;
 
         // Stand on the surface, bottom (-Y) towards the rock.
-        let surface = position.0 + *forward * hit.distance;
-        let canister_position = surface + hit.normal * (config.half_size.y + 0.05);
-        let canister_rotation = Rot2::radians(Vec2::Y.angle_to(hit.normal));
+        let canister_position = spot.surface + spot.normal * (config.half_size.y + 0.05);
+        let canister_rotation = Rot2::radians(Vec2::Y.angle_to(spot.normal));
 
         let weld = Weld::new(
-            hit.entity,
+            spot.rock,
             Isometry2d::new(rock_position.0, Rot2::from(*rock_rotation)),
             Isometry2d::new(canister_position, canister_rotation),
         );

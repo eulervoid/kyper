@@ -18,7 +18,7 @@
 //! `KYPER_QUICKSTART_PLAYERS=2`, a second local player joins without a device, flown by
 //! the AI, so split-screen can be checked with a screenshot. Quickstart matches fly the
 //! free loadout and leave the profiles alone. `KYPER_QUICKSTART=base` opens the base
-//! station instead of starting the match. `KYPER_PROFILE_DIR=<dir>` keeps the profiles
+//! station instead of starting the match (`KYPER_QUICKSTART=trader` on its trader tab). `KYPER_PROFILE_DIR=<dir>` keeps the profiles
 //! and the identity key there instead of the user's data directory.
 //!
 //! `KYPER_SHIP=light|medium|heavy` sets the stock fitting of a local quickstart match's
@@ -453,7 +453,10 @@ fn quickstart(
         settings.duration = std::time::Duration::from_secs(secs);
     }
     roster.join(InputDevice::KeyboardMouse);
-    if value == "base" {
+    if value == "base" || value == "trader" {
+        if value == "trader" {
+            commands.insert_resource(crate::base_station::Tab::Trader);
+        }
         if std::env::var_os("KYPER_JOIN").is_some() || hosting_from_env() {
             commands.insert_resource(BaseStationOnceSeated);
         } else {

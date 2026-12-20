@@ -39,7 +39,7 @@ struct Args {
     #[arg(long, default_value_t = 300)]
     secs: u64,
     /// What happens to a destroyed or extracted ship.
-    #[arg(long, value_enum, default_value_t = Death::Respawn)]
+    #[arg(long, value_enum, default_value_t = Death::Permadeath)]
     death: Death,
     /// World seed. A new random one for every match without it.
     #[arg(long)]

@@ -6,6 +6,7 @@
 //! everything else it is drawn only in the views whose player sees it (PLAN §7.3), so
 //! a canister in a rock's shadow stays hidden.
 
+use avian2d::prelude::{Position, SpatialQuery};
 use bevy::prelude::*;
 use kyper_sim::canister::canister_transfer;
 use kyper_sim::prelude::*;
@@ -13,8 +14,8 @@ use kyper_sim::prelude::*;
 use crate::GameState;
 use crate::button_labels::ButtonLabels;
 use crate::camera::PlayerView;
-use crate::hud::HudLayout;
-use crate::input::ControlledShip;
+use crate::hud::{HudLayout, HudNotice};
+use crate::input::{ControlledShip, DeployPressed};
 use crate::lighting::SceneMaterial;
 use crate::models::{CanisterSignal, Model, ModelLamp, Models};
 use crate::render::CRYSTAL_COLOR;
@@ -28,7 +29,56 @@ pub fn plugin(app: &mut App) {
             spawn_prompts.after(crate::start_match),
         )
         .add_systems(Update, show_signals)
-        .add_systems(Update, update_prompt.run_if(in_state(GameState::Match)));
+        .add_systems(
+            Update,
+            (update_prompt, explain_refused_deploys).run_if(in_state(GameState::Match)),
+        );
+}
+
+/// The canister's orange bands.
+const REFUSED_DEPLOY_COLOR: Color = Color::srgb(1.0, 0.6, 0.25);
+
+/// A deploy press that does nothing says why in the HUD, by the sim's own rule
+/// ([`deploy_spot`]).
+fn explain_refused_deploys(
+    mut presses: MessageReader<DeployPressed>,
+    mut notices: MessageWriter<HudNotice>,
+    tick: Res<SimTick>,
+    config: Res<CanisterConfig>,
+    spatial: SpatialQuery,
+    ships: Query<(&Position, &Turret, &CanisterDeployer), Without<ShipInactive>>,
+    asteroids: Query<(), With<Asteroid>>,
+) {
+    for press in presses.read() {
+        let Ok((position, turret, deployer)) = ships.get(press.ship) else {
+            continue;
+        };
+        let refusal = deploy_spot(
+            &config,
+            tick.0,
+            &spatial,
+            press.ship,
+            position.0,
+            turret,
+            deployer,
+            |entity| asteroids.contains(entity),
+        )
+        .err();
+        let text = match refusal {
+            None => continue,
+            Some(DeployRefusal::NoneLeft) => "NO CANISTERS LEFT".to_string(),
+            Some(DeployRefusal::CoolingDown) => "CANISTER NOT READY YET".to_string(),
+            Some(DeployRefusal::NoRockInReach) => format!(
+                "AIM AT A ROCK WITHIN {:.0} M TO DEPLOY A CANISTER",
+                config.deploy_range
+            ),
+        };
+        notices.write(HudNotice {
+            ship: press.ship,
+            text,
+            color: REFUSED_DEPLOY_COLOR,
+        });
+    }
 }
 
 fn add_canister_visuals(add: On<Add<Canister>>, models: Res<Models>, mut commands: Commands) {

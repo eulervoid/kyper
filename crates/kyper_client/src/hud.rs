@@ -8,8 +8,11 @@
 //! sights, over a meter of its concealment against the observer closest to seeing it, with
 //! a mark where that observer's optics stop beating it.
 //!
+//! Above the strip (and the salvage prompt) is each view's notice area: short news for its
+//! player ([`HudNotice`]), newest at the bottom, each for a few seconds.
+//!
 //! Over the world, each view also marks the ships its ship knows of but doesn't see (where
-//! it lost sight of them, or where its probes pinged them): a contact blip, fading like the
+//! it lost sight of them, or where its probes track them): a contact blip, fading like the
 //! phosphor of a radar screen.
 
 use avian2d::prelude::{Position, SpatialQueryFilter};
@@ -50,34 +53,65 @@ const SHIELD_FLASH_SECS: f32 = 0.6;
 /// Hull fraction below which the hull lights up.
 const LOW_HULL: f32 = 0.35;
 
+/// How long (s) a notice shows, how long it blinks first, and how many a view shows at
+/// once (the oldest goes).
+const NOTICE_SECS: f32 = 4.0;
+const NOTICE_BLINK_SECS: f32 = 0.6;
+const MAX_NOTICES: usize = 3;
+
+/// News for the player of the view whose ship is `ship`, in its notice area.
+#[derive(Message, Debug, Clone)]
+pub struct HudNotice {
+    pub ship: Entity,
+    pub text: String,
+    pub color: Color,
+}
+
+/// A view's notice area.
+#[derive(Component)]
+struct HudNotices;
+
+/// A notice in a notice area, shown from `since_secs` (elapsed time).
+#[derive(Component)]
+struct NoticeShown {
+    since_secs: f32,
+}
+
 /// Height (logical px) the second row adds to a two-row strip.
 const SECOND_ROW_HEIGHT: f32 = 44.0;
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(
-        OnEnter(GameState::Match),
-        spawn_huds.after(crate::start_match),
-    )
-    .add_systems(
-        Update,
-        (
-            update_hud,
-            update_gauges,
-            update_weapon,
-            update_items,
-            update_concealment_meter,
-            flash_shield_bar,
+    app.add_message::<HudNotice>()
+        .add_systems(
+            OnEnter(GameState::Match),
+            spawn_huds.after(crate::start_match),
         )
-            .run_if(in_state(GameState::Match)),
-    )
-    // After the camera has followed its ship, so the blips stay put on the world as it moves.
-    .add_systems(
-        PostUpdate,
-        update_contact_blips
-            .after(crate::camera::follow_target)
-            .before(UiSystems::Layout)
-            .run_if(in_state(GameState::Match)),
-    );
+        .add_systems(
+            Update,
+            (post_notices, expire_notices)
+                .chain()
+                .run_if(in_state(GameState::Match)),
+        )
+        .add_systems(
+            Update,
+            (
+                update_hud,
+                update_gauges,
+                update_weapon,
+                update_items,
+                update_concealment_meter,
+                flash_shield_bar,
+            )
+                .run_if(in_state(GameState::Match)),
+        )
+        // After the camera has followed its ship, so the blips stay put on the world as it moves.
+        .add_systems(
+            PostUpdate,
+            update_contact_blips
+                .after(crate::camera::follow_target)
+                .before(UiSystems::Layout)
+                .run_if(in_state(GameState::Match)),
+        );
 }
 
 /// How a view's HUD strip is laid out: one row across the full screen, two in the narrow
@@ -101,6 +135,12 @@ impl HudLayout {
     /// the salvage prompt.
     pub fn prompt_bottom(self) -> f32 {
         48.0 + self.extra_height()
+    }
+
+    /// Height (logical px) above the view's bottom edge of the notice area, above the
+    /// salvage prompt's line.
+    fn notice_bottom(self) -> f32 {
+        self.prompt_bottom() + 26.0
     }
 
     /// Distance (logical px) of the evac pointers from the view's bottom edge.
@@ -232,6 +272,21 @@ fn spawn_huds(mut commands: Commands, font: Res<UiFont>, views: Query<Entity, Wi
 }
 
 fn spawn_hud(commands: &mut Commands, font: &UiFont, camera: Entity, layout: HudLayout) {
+    commands.spawn((
+        HudNotices,
+        DespawnOnExit(GameState::Match),
+        UiTargetCamera(camera),
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(0),
+            right: px(0),
+            bottom: px(layout.notice_bottom()),
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
+            row_gap: px(4),
+            ..default()
+        },
+    ));
     let strip = commands
         .spawn((
             Node {
@@ -1309,6 +1364,71 @@ fn spawn_contact_blip(commands: &mut Commands, camera: Entity, contact: &ServerC
     for mark in corner_marks(BLIP_MARK_LENGTH, px(0)) {
         let mark = commands.spawn((mark, BorderColor::all(Color::NONE))).id();
         commands.entity(blip).add_child(mark);
+    }
+}
+
+/// Puts each notice in the notice area of the view of its ship.
+fn post_notices(
+    mut commands: Commands,
+    time: Res<Time>,
+    font: Res<UiFont>,
+    mut notices: MessageReader<HudNotice>,
+    views: Query<&PlayerView>,
+    areas: Query<(Entity, &ComputedUiTargetCamera, Option<&Children>), With<HudNotices>>,
+) {
+    for notice in notices.read() {
+        for (area, camera, shown) in &areas {
+            let view = camera.get().and_then(|camera| views.get(camera).ok());
+            if view.is_none_or(|view| view.ship != notice.ship) {
+                continue;
+            }
+            // Room for the new one.
+            let shown = shown.map_or(&[][..], |children| &children[..]);
+            for old in shown
+                .iter()
+                .take((shown.len() + 1).saturating_sub(MAX_NOTICES))
+            {
+                commands.entity(*old).despawn();
+            }
+            let notice = commands
+                .spawn((
+                    NoticeShown {
+                        since_secs: time.elapsed_secs(),
+                    },
+                    Node {
+                        padding: UiRect::axes(px(8), px(3)),
+                        border: UiRect::all(px(1)),
+                        ..default()
+                    },
+                    BackgroundColor(PANEL_BACKGROUND),
+                    BorderColor::all(notice.color),
+                    children![font.text(notice.text.clone(), ui::TEXT, notice.color)],
+                ))
+                .id();
+            commands.entity(area).add_child(notice);
+        }
+    }
+}
+
+/// Notices blink as they come in and go after a few seconds.
+fn expire_notices(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut notices: Query<(Entity, &NoticeShown, &mut Visibility)>,
+) {
+    let now = time.elapsed_secs();
+    for (notice, shown, mut visibility) in &mut notices {
+        let age = now - shown.since_secs;
+        if age > NOTICE_SECS {
+            commands.entity(notice).despawn();
+            continue;
+        }
+        let blink_off = age < NOTICE_BLINK_SECS && (age * 10.0) as i32 % 2 == 1;
+        visibility.set_if_neq(if blink_off {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
     }
 }
 

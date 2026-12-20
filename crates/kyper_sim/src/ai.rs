@@ -23,7 +23,7 @@ use bevy::prelude::*;
 use rand::{RngExt, seq::IndexedRandom};
 
 use crate::arena::ArenaConfig;
-use crate::asteroid::{Asteroid, AsteroidShape};
+use crate::asteroid::{Asteroid, AsteroidFieldConfig, AsteroidShape};
 use crate::beam::{BeamConfig, TractorBeam};
 use crate::canister::{Canister, CanisterConfig, CanisterState};
 use crate::crystal::CrystalDeposit;
@@ -40,7 +40,7 @@ use crate::pickup::Pickup;
 use crate::rng::SimRng;
 use crate::salvage::Derelict;
 use crate::seeker::Seeker;
-use crate::ship::{Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
+use crate::ship::{Ship, ShipConfig, ShipInactive, Turret, nearest_distance, spawn_ship};
 use crate::ship_stats::ModuleConfig;
 use crate::transport::{Transport, TransportConfig, TransportState};
 use crate::weapon::{HitSurface, WeaponConfigs, WeaponKind, Weapons};
@@ -289,9 +289,12 @@ pub(crate) fn spawn_ai_ships(
     config: Res<AiConfig>,
     ship_config: Res<ShipConfig>,
     arena: Res<ArenaConfig>,
+    field: Res<AsteroidFieldConfig>,
     asteroids: Query<(&Position, &AsteroidShape)>,
     ships: Query<&Position, With<Ship>>,
+    hazards: Query<&Position, Or<(With<Mine>, With<Seeker>)>>,
 ) {
+    let hazards: Vec<Vec2> = hazards.iter().map(|position| position.0).collect();
     let rocks: Vec<(Vec2, f32)> = asteroids
         .iter()
         .map(|(p, shape)| {
@@ -307,15 +310,29 @@ pub(crate) fn spawn_ai_ships(
         .collect();
     let mut taken: Vec<Vec2> = ships.iter().map(|p| p.0).collect();
     for number in 1..=settings.ai_count {
+        // The first spot clear of everything, or else the one farthest from the hazards
+        // that is clear of rocks and ships.
         let mut spot = Vec2::ZERO;
+        let mut best: Option<(Vec2, f32)> = None;
         for _ in 0..64 {
             spot = Vec2::from_angle(rng.random_range(0.0..TAU))
                 * rng.random_range(arena.radius * 0.35..arena.radius * 0.8);
             let clear_of_rocks = rocks.iter().all(|(p, r)| p.distance(spot) > r + 4.0);
             let clear_of_ships = taken.iter().all(|p| p.distance(spot) > 40.0);
-            if clear_of_rocks && clear_of_ships {
+            if !clear_of_rocks || !clear_of_ships {
+                continue;
+            }
+            let hazard_distance = nearest_distance(spot, &hazards);
+            if hazard_distance > field.hazard_clearance {
+                best = None;
                 break;
             }
+            if best.is_none_or(|(_, distance)| hazard_distance > distance) {
+                best = Some((spot, hazard_distance));
+            }
+        }
+        if let Some((farthest, _)) = best {
+            spot = farthest;
         }
         taken.push(spot);
         let ship = spawn_ai_ship(&mut commands, &ship_config, spot);

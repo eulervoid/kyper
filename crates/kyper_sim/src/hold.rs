@@ -135,7 +135,7 @@ impl HoldConfig {
 }
 
 /// One thing a hold carries, other than crystals: an item, a weapon or a module.
-#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Thing {
     Item(ItemKind),
     Weapon(WeaponKind),

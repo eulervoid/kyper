@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::match_loop::MatchState;
-use crate::mine::hazard_spots;
+use crate::mine::{Harm, hazard_spots};
 use crate::rng::SimRng;
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -341,6 +341,7 @@ pub(crate) fn place_fog(
         &arena,
         &field,
         &asteroids,
+        Harm::Harmless,
         &centers,
         count - centers.len(),
         CORE_RADIUS,

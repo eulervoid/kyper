@@ -358,6 +358,7 @@ mod tests {
                 clarity: 0.3,
             }],
             contacts: Vec::new(),
+            tracks: Vec::new(),
         };
         let ships = [(own, Vec2::ZERO, &sight)];
         let sent: Vec<Entity> = in_sight(&ships).collect();

@@ -313,16 +313,14 @@ fn seeker_blueprint(
 fn probe_blueprint(
     trigger: On<Add<Probe>>,
     without_body: Query<(), Without<RigidBody>>,
-    probes: Query<&Probe>,
+    probes: Query<(), With<Probe>>,
     config: Res<ProbeConfig>,
     mut commands: Commands,
 ) {
-    if without_body.contains(trigger.entity)
-        && let Ok(probe) = probes.get(trigger.entity)
-    {
+    if without_body.contains(trigger.entity) && probes.contains(trigger.entity) {
         commands
             .entity(trigger.entity)
-            .insert(probe_physics(&config, &probe.kind));
+            .insert(probe_physics(&config));
     }
 }
 

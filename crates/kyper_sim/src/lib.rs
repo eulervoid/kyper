@@ -64,7 +64,9 @@ pub mod prelude {
     pub use crate::asteroid::{Asteroid, AsteroidShape, AsteroidSource, Cut};
     pub use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
     pub use crate::beam::{BeamConfig, ThrownBy, TractorBeam};
-    pub use crate::canister::{Canister, CanisterConfig, CanisterDeployer, CanisterState};
+    pub use crate::canister::{
+        Canister, CanisterConfig, CanisterDeployer, CanisterState, DeployRefusal, deploy_spot,
+    };
     pub use crate::concealment::{ConcealmentConfig, Cover, Optics, Surroundings};
     pub use crate::crystal::{CrystalConfig, CrystalDeposit};
     pub use crate::decoy::{Decoy, DecoyConfig};
@@ -80,7 +82,7 @@ pub mod prelude {
     pub use crate::item::{ItemConfig, ItemKind, ItemUse};
     pub use crate::light::{
         ConeLamp, Contact, ContactKind, Exposure, Glimpse, Lamp, LightConfig, LightSource,
-        Observable, Sight,
+        Observable, Sight, Track,
     };
     pub use crate::loadout::{Gear, Haul, Loadout, LoadoutFitting};
     pub use crate::match_loop::{

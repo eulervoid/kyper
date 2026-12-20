@@ -23,7 +23,7 @@ use crate::grappler::Grappler;
 use crate::health::{Destroyed, Health};
 use crate::light::{Exposure, Observable};
 use crate::match_loop::MatchState;
-use crate::mine::{Mine, hazard_spots};
+use crate::mine::{Harm, Mine, hazard_spots};
 use crate::pickup::{Pickup, PickupConfig};
 use crate::rng::SimRng;
 use crate::salvage::Derelict;
@@ -234,6 +234,7 @@ pub(crate) fn place_nests(
         &arena,
         &field,
         &asteroids,
+        Harm::Harmless,
         &taken,
         config.nest_count,
         config.nest_radius,

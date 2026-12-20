@@ -240,6 +240,11 @@ pub struct AsteroidFieldConfig {
     pub max_initial_spin: f32,
     /// Keep this area around the origin free for spawning.
     pub spawn_clearance: f32,
+    /// How far (m) what hurts ships (mines, seekers, grapplers) keeps from where ships
+    /// spawn: the origin, the AI ships' spawns and a respawning ship's spot. Beyond a
+    /// seeker's and a grappler's acquire range, so nothing goes for a ship that just
+    /// spawned.
+    pub hazard_clearance: f32,
     /// Asteroid health per m² of area.
     pub health_per_area: f32,
     /// Fragments smaller than this (m²) turn to dust.
@@ -342,6 +347,7 @@ impl Default for AsteroidFieldConfig {
             max_initial_speed: 1.5,
             max_initial_spin: 0.3,
             spawn_clearance: 15.0,
+            hazard_clearance: 45.0,
             health_per_area: 1.5,
             min_fragment_area: 0.5,
             min_fragment_thickness: 0.5,

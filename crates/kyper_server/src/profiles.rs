@@ -182,6 +182,9 @@ fn apply(
         ProfileRequest::Buy(thing) => {
             profile.stash.buy(thing);
         }
+        ProfileRequest::Sell(thing) => {
+            profile.sell(thing, hold_config, modules);
+        }
         ProfileRequest::BuyModules(modules) => {
             profile.stash.buy_modules(&modules);
         }
@@ -402,6 +405,22 @@ mod tests {
             &config.1,
         );
         assert_eq!(broke, Profile::default());
+
+        // Selling both kits: the loadout lets go of the one it took, and a third sells for
+        // nothing.
+        let credits = profile.stash.credits();
+        for _ in 0..3 {
+            apply(
+                ProfileRequest::Sell(Thing::Item(ItemKind::RepairKit)),
+                &mut profile,
+                &config.0,
+                &config.1,
+            );
+        }
+        assert_eq!(profile.stash.item_count(ItemKind::RepairKit), 0);
+        assert_eq!(profile.loadout.carried.count(ItemKind::RepairKit), 0);
+        let sell_price = kyper_profile::sell_price(Thing::Item(ItemKind::RepairKit)).unwrap();
+        assert_eq!(profile.stash.credits(), credits + 2 * sell_price);
     }
 
     /// A joiner's own fitting: buying its modules, then picking it, in that order.

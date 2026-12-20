@@ -10,6 +10,7 @@ use bevy_egui::{EguiContext, EguiPrimaryContextPass, PrimaryEguiContext, egui};
 use bevy_inspector_egui::bevy_inspector;
 use kyper_sim::{asteroid::AsteroidFieldConfig, prelude::*};
 
+use crate::camera::RetroLooks;
 use crate::glimpse::GlimpseLooks;
 use crate::lighting::{LampLooks, SceneLooks, StarLooks};
 
@@ -43,6 +44,7 @@ fn show(world: &mut World) {
             section::<StarLooks>(world, ui, true);
             section::<LampLooks>(world, ui, true);
             section::<GlimpseLooks>(world, ui, false);
+            section::<RetroLooks>(world, ui, true);
 
             ui.separator();
             ui.heading("Gameplay");
@@ -56,6 +58,7 @@ fn show(world: &mut World) {
             section::<CrystalConfig>(world, ui, false);
             section::<CanisterConfig>(world, ui, false);
             section::<LightConfig>(world, ui, false);
+            section::<MegastructureConfig>(world, ui, false);
             section::<ConcealmentConfig>(world, ui, false);
             section::<ItemConfig>(world, ui, false);
         });

@@ -6,12 +6,15 @@ use bevy::{
     pbr::ScreenSpaceAmbientOcclusion,
     prelude::*,
     render::render_resource::TextureFormat,
-    sprite::SpriteAlphaMode,
     transform::TransformSystems,
     window::PrimaryWindow,
 };
 
 use crate::lighting::SceneLooks;
+pub use retro::RetroLooks;
+use retro::{RetroMaterial, RetroParams};
+
+mod retro;
 use crate::roster::MAX_LOCAL_PLAYERS;
 
 /// Most views on screen at once: one per local player (split-screen).
@@ -95,10 +98,12 @@ impl PlayerView {
 }
 
 pub fn plugin(app: &mut App) {
-    app.register_type::<FollowCamera>()
+    app.add_plugins(retro::plugin)
+        .register_type::<FollowCamera>()
         .add_observer(add_tile)
         .add_systems(Startup, (spawn_composite_camera, spawn_session_camera))
         .add_systems(Update, lay_out_views)
+        .add_systems(PostUpdate, apply_retro_looks.after(follow_target))
         .add_systems(
             PostUpdate,
             follow_target.before(TransformSystems::Propagate),
@@ -169,18 +174,53 @@ fn spawn_session_camera(mut commands: Commands) {
 }
 
 /// A view camera's tile in the composite, which `lay_out_views` gives its image, size and
-/// place.
-fn add_tile(add: On<Add<FollowCamera>>, mut commands: Commands) {
+/// place: a unit square scaled to the view's size, drawing the image through the retro pass
+/// (`retro`).
+fn add_tile(
+    add: On<Add<FollowCamera>>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<RetroMaterial>>,
+) {
     commands.entity(add.entity).insert(ViewArea::default());
     commands.spawn((
         Name::new("View tile"),
         TileOf(add.entity),
-        Sprite {
-            alpha_mode: SpriteAlphaMode::Opaque,
-            ..default()
-        },
+        Mesh2d(meshes.add(Rectangle::new(1.0, 1.0))),
+        MeshMaterial2d(materials.add(RetroMaterial {
+            params: RetroParams::default(),
+            image: Handle::default(),
+        })),
         RenderLayers::layer(COMPOSITE_LAYER),
     ));
+}
+
+/// Keeps each tile's retro pass on the looks (F2), with its dither pattern anchored to the
+/// plane under the view's camera.
+fn apply_retro_looks(
+    looks: Res<RetroLooks>,
+    cameras: Query<(&Transform, &Projection, &ViewArea, &ShownBy, &Camera), With<FollowCamera>>,
+    tiles: Query<&MeshMaterial2d<RetroMaterial>>,
+    mut materials: ResMut<Assets<RetroMaterial>>,
+) {
+    for (transform, projection, area, shown_by, camera) in &cameras {
+        let Ok(tile) = tiles.get(shown_by.0) else {
+            continue;
+        };
+        let Projection::Perspective(perspective) = projection else {
+            continue;
+        };
+        let physical_height = camera
+            .physical_viewport_size()
+            .map_or(area.0.height(), |size| size.y as f32);
+        // The plane lies at z = 0, `translation.z` below the camera.
+        let visible_height = 2.0 * transform.translation.z * (perspective.fov / 2.0).tan();
+        let pixels_per_metre = physical_height / visible_height.max(1e-3);
+        let params = RetroParams::new(&looks, transform.translation.truncate(), pixels_per_metre);
+        if let Some(mut material) = materials.get_mut(&tile.0) {
+            material.params = params;
+        }
+    }
 }
 
 /// One view fills the window; two split it side by side, which suits a top-down view
@@ -196,8 +236,9 @@ fn lay_out_views(
         &ShownBy,
         Option<&PlayerView>,
     )>,
-    mut tiles: Query<(&mut Sprite, &mut Transform), Without<FollowCamera>>,
+    mut tiles: Query<(&MeshMaterial2d<RetroMaterial>, &mut Transform), Without<FollowCamera>>,
     mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<RetroMaterial>>,
 ) {
     let window_size = window.physical_size();
     if window_size.cmpeq(UVec2::ZERO).any() {
@@ -247,14 +288,16 @@ fn lay_out_views(
         }
         if (!fits || area.0 != logical_area)
             && let RenderTarget::Image(image_target) = &*target
-            && let Ok((mut sprite, mut transform)) = tiles.get_mut(shown_by.0)
+            && let Ok((tile, mut transform)) = tiles.get_mut(shown_by.0)
         {
             area.0 = logical_area;
-            sprite.image = image_target.handle.clone();
-            sprite.custom_size = Some(logical_area.size());
+            if let Some(mut material) = materials.get_mut(&tile.0) {
+                material.image = image_target.handle.clone();
+            }
             // The composite camera's origin is the window's centre, with +Y up.
             let centre = logical_area.center() - window.size() / 2.0;
             transform.translation = Vec3::new(centre.x, -centre.y, 0.0);
+            transform.scale = logical_area.size().extend(1.0);
         }
         let height = if split {
             SPLIT_VIEW_HEIGHT

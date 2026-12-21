@@ -5160,6 +5160,7 @@ fn soak_extraction_under_guards() {
         let (mut loaded, mut banked, mut out, mut lost, mut shot_down) = (0, 0, 0, 0, 0);
         let mut ticks_spent = Duration::ZERO;
         let mut played = 0u32;
+        let mut deaths: std::collections::BTreeMap<(&'static str, bool), u32> = Default::default();
         for seed in seeds {
             let mut app = match_app(MatchSettings {
                 ai_count: 4,
@@ -5168,6 +5169,7 @@ fn soak_extraction_under_guards() {
                 ..default()
             });
             app.world_mut().resource_mut::<GuardConfig>().schedule = schedule;
+            log_ai_deaths(&mut app);
             let started = std::time::Instant::now();
             let mut fates: std::collections::HashMap<Entity, Option<u32>> = Default::default();
             // Each transport's last state and position, to tell shot down from warped out.
@@ -5223,6 +5225,9 @@ fn soak_extraction_under_guards() {
                 transports_seen = now;
             }
             ticks_spent += started.elapsed();
+            for &death in &app.world().resource::<AiDeathLog>().0 {
+                *deaths.entry(death).or_default() += 1;
+            }
             for fate in fates.values() {
                 match fate {
                     Some(units) => {
@@ -5238,7 +5243,40 @@ fn soak_extraction_under_guards() {
              {shot_down} transports shot down; {:?}/tick",
             ticks_spent / played.max(1)
         );
+        println!("  AI ships destroyed (by, transport out): {deaths:?}");
     }
+}
+
+/// Who destroyed each AI ship (a Guard, another AI ship, or something else: hazards,
+/// impacts, the warp-in), and whether its transport was out then.
+#[derive(Resource, Default)]
+struct AiDeathLog(Vec<(&'static str, bool)>);
+
+fn log_ai_deaths(app: &mut App) {
+    app.init_resource::<AiDeathLog>().add_systems(
+        FixedPostUpdate,
+        |mut destroyed: MessageReader<kyper_sim::health::Destroyed>,
+         ai: Query<(), With<AiPilot>>,
+         guards: Query<(), With<GuardShip>>,
+         projectiles: Query<&Projectile>,
+         transports: Query<&Transport>,
+         mut log: ResMut<AiDeathLog>| {
+            for event in destroyed.read().filter(|event| ai.contains(event.entity)) {
+                let shooter = event
+                    .source
+                    .map(|source| projectiles.get(source).map_or(source, |p| p.shooter));
+                let by = match shooter {
+                    Some(shooter) if guards.contains(shooter) => "guard",
+                    Some(shooter) if ai.contains(shooter) => "ai",
+                    _ => "other",
+                };
+                let transport_out = transports
+                    .iter()
+                    .any(|transport| transport.caller == event.entity);
+                log.0.push((by, transport_out));
+            }
+        },
+    );
 }
 
 // --- Impacts ---------------------------------------------------------------------------

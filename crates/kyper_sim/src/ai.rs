@@ -29,7 +29,7 @@ use crate::beam::{BeamConfig, TractorBeam};
 use crate::canister::{Canister, CanisterConfig};
 use crate::crystal::CrystalDeposit;
 use crate::drill::{Drill, DrillConfig};
-use crate::guards::GuardShip;
+use crate::guards::{GuardShip, firepower};
 use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig};
 use crate::input::{CanisterTransfer, ShipInput, Steering};
@@ -409,7 +409,7 @@ pub(crate) fn choose_goals(
         Without<ShipInactive>,
     >,
     ships: Query<
-        (&Position, &Weapons, &Shield, &Health, Has<GuardShip>),
+        (&Position, &Weapons, &Shield, &Health, Option<&GuardShip>),
         (With<Ship>, Without<ShipInactive>),
     >,
     transports: Query<(Entity, &Transport, &Position, &Rotation, &Shield, &Health)>,
@@ -625,12 +625,12 @@ pub(crate) fn choose_goals(
             let Ok((.., guard)) = ships.get(enemy) else {
                 return false;
             };
-            let enemies: Vec<_> = if guard {
+            let enemies: Vec<_> = if guard.is_some() {
                 sight
                     .visible
                     .iter()
                     .filter_map(|&e| ships.get(e).ok())
-                    .filter(|(.., guard)| *guard)
+                    .filter(|(.., guard)| guard.is_some())
                     .collect()
             } else {
                 ships.get(enemy).into_iter().collect()
@@ -640,8 +640,9 @@ pub(crate) fn choose_goals(
             let enemy_rate = |surface| {
                 enemies
                     .iter()
-                    .map(|(_, enemy_weapons, ..)| {
+                    .map(|(_, enemy_weapons, .., guard)| {
                         weapon_configs.sustained_damage_rate(enemy_weapons.fitted(), surface)
+                            * firepower(*guard)
                     })
                     .sum::<f32>()
                     .max(1e-3)

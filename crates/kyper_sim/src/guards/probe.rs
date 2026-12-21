@@ -98,13 +98,16 @@ pub(crate) fn drop_probes(
     leaders: Query<(&Position, &LinearVelocity), (With<GuardShip>, Without<ShipInactive>)>,
     probes: Query<&Position, With<GuardProbe>>,
 ) {
-    let Some(alert) = running.and_then(|running| running.guard_alert(&config, tick.0)) else {
+    let Some(stage) = running
+        .and_then(|running| running.guard_alert(&config, tick.0))
+        .and_then(|alert| alert.stage(&config))
+    else {
         return;
     };
     let mut placed: Vec<Vec2> = probes.iter().map(|position| position.0).collect();
     let clearance = Collider::circle(config.probe_radius + 0.5);
     for squad in &squads {
-        if placed.len() >= alert.probe_cap(&config) {
+        if placed.len() >= stage.probes {
             return;
         }
         let SquadTask::Roam { .. } = squad.task else {

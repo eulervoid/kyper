@@ -6,12 +6,13 @@
 //! [`ShipInput`](crate::input::ShipInput), so it flies, fights, sees and is seen by the
 //! same rules as everyone, and hazards treat it like any ship. The marker keeps it off the
 //! roster, the results, the evac and the meta loop. GuardShips come in squads
-//! ([`GuardSquad`]) of 2–4 that share what they find in [`GuardIntel`].
+//! ([`GuardSquad`]) of 2–4, fewer and weaker early on, that share what they find in [`GuardIntel`].
 //!
 //! Arrivals, intel, squad orders and target choice are authoritative; the ships' bodies and
 //! shots are predicted like any ship's.
 
 use std::f32::consts::TAU;
+use std::ops::RangeInclusive;
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
@@ -41,6 +42,12 @@ pub use pilot::{AttackRole, GuardOrder, GuardPilot};
 pub use probe::{GuardProbe, guard_probe_body, spawn_guard_probe};
 pub use squad::{GuardSquad, SquadTask};
 
+/// Share of a ship's weapon damage `guard`'s shots deal: its firepower if it is a GuardShip,
+/// full damage for everyone else.
+pub(crate) fn firepower(guard: Option<&GuardShip>) -> f32 {
+    guard.map_or(1.0, |guard| guard.firepower)
+}
+
 /// Tuning of the Guards. Starting values, to tune in play.
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
@@ -52,13 +59,11 @@ pub struct GuardConfig {
     pub patrol_from: f32,
     pub search_from: f32,
     pub lockdown_from: f32,
-    /// Most squads in the arena at once, by stage.
-    pub patrol_squads: usize,
-    pub search_squads: usize,
-    pub lockdown_squads: usize,
-    /// Ships in a squad, drawn for each squad.
-    pub min_squad_size: usize,
-    pub max_squad_size: usize,
+    /// What comes in at each stage: the pressure builds from a few weak pairs to many
+    /// full-strength squads and a net of probes.
+    pub patrol: GuardStageConfig,
+    pub search: GuardStageConfig,
+    pub lockdown: GuardStageConfig,
     /// Least time (ticks) between two squads coming in, and from the loss of a squad to
     /// its replacement.
     pub arrival_interval_ticks: u32,
@@ -104,9 +109,6 @@ pub struct GuardConfig {
     pub intel_memory_ticks: u32,
     /// Hold fire while a fellow Guard is this close (m) to the line of fire.
     pub friendly_fire_clearance: f32,
-    /// Most GuardProbes in the arena at once, by stage (none before Search).
-    pub search_probes: usize,
-    pub lockdown_probes: usize,
     /// A roaming squad drops a probe this far (m) behind its leader, at least this far
     /// inside the arena edge and from every other probe.
     pub probe_drop_behind: f32,
@@ -131,11 +133,24 @@ impl Default for GuardConfig {
             patrol_from: 0.25,
             search_from: 0.55,
             lockdown_from: 0.85,
-            patrol_squads: 1,
-            search_squads: 2,
-            lockdown_squads: 3,
-            min_squad_size: 2,
-            max_squad_size: 4,
+            patrol: GuardStageConfig {
+                squads: 1,
+                squad_size: 2..=2,
+                firepower: 0.5,
+                probes: 0,
+            },
+            search: GuardStageConfig {
+                squads: 2,
+                squad_size: 2..=3,
+                firepower: 0.75,
+                probes: 4,
+            },
+            lockdown: GuardStageConfig {
+                squads: 3,
+                squad_size: 3..=4,
+                firepower: 1.0,
+                probes: 10,
+            },
             arrival_interval_ticks: 15 * TICK_HZ as u32,
             edge_inset: 8.0,
             warp_in_speed: 6.0,
@@ -161,8 +176,6 @@ impl Default for GuardConfig {
             regroup_ticks: 4 * TICK_HZ as u32,
             intel_memory_ticks: 20 * TICK_HZ as u32,
             friendly_fire_clearance: 2.5,
-            search_probes: 4,
-            lockdown_probes: 10,
             probe_drop_behind: 4.0,
             probe_edge_clearance: 30.0,
             probe_spacing: 50.0,
@@ -178,15 +191,30 @@ impl Default for GuardConfig {
     }
 }
 
+/// What comes in at one alert stage (Patrol, Search or Lockdown).
+#[derive(Reflect, Debug, Clone)]
+pub struct GuardStageConfig {
+    /// Most squads in the arena at once.
+    pub squads: usize,
+    /// Ships in a squad, drawn for each squad.
+    pub squad_size: RangeInclusive<usize>,
+    /// Share of a ship's weapon damage a squad's shots deal ([`GuardShip::firepower`]).
+    pub firepower: f32,
+    /// Most GuardProbes in the arena at once.
+    pub probes: usize,
+}
+
 /// A ship of the Guards. Never on the roster or in the results, never respawns.
-#[derive(
-    Component, Reflect, Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize,
-)]
+#[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[require(Ship)]
 pub struct GuardShip {
     /// What it does in its squad, for everyone to see (the client shows the flanker).
     pub role: GuardRole,
+    /// Share of a ship's weapon damage its shots deal: [`GuardStageConfig::firepower`] of
+    /// the stage its squad came in at, kept for its life. Replicated, so shots are
+    /// predicted with it.
+    pub firepower: f32,
 }
 
 /// A GuardShip's part in its squad's task.
@@ -306,10 +334,13 @@ fn bring_in_squads(
     spatial: SpatialQuery,
     squads: Query<(), With<GuardSquad>>,
 ) {
-    let Some(alert) = running.and_then(|running| running.guard_alert(&config, tick.0)) else {
+    let Some(stage) = running
+        .and_then(|running| running.guard_alert(&config, tick.0))
+        .and_then(|alert| alert.stage(&config))
+    else {
         return;
     };
-    if squads.iter().count() >= alert.squad_cap(&config) || tick.0 < arrivals.next_tick {
+    if squads.iter().count() >= stage.squads || tick.0 < arrivals.next_tick {
         return;
     }
     arrivals.next_tick = tick.0 + config.arrival_interval_ticks as u64;
@@ -319,6 +350,7 @@ fn bring_in_squads(
         &mut commands,
         &mut rng,
         &config,
+        stage,
         &ship_config,
         &arena,
         &spatial,
@@ -327,19 +359,21 @@ fn bring_in_squads(
     );
 }
 
-/// Warps a squad in at a random spot on the arena edge, line abreast, heading inwards.
+/// Warps a squad of `stage` in at a random spot on the arena edge, line abreast, heading
+/// inwards.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_squad(
     commands: &mut Commands,
     rng: &mut SimRng,
     config: &GuardConfig,
+    stage: &GuardStageConfig,
     ship_config: &ShipConfig,
     arena: &ArenaConfig,
     spatial: &SpatialQuery,
     tick: u64,
     number: u32,
 ) -> Entity {
-    let size = rng.random_range(config.min_squad_size.max(1)..=config.max_squad_size.max(1));
+    let size = rng.random_range(stage.squad_size.clone()).max(1);
     // The first spot where every ship comes out clear of rocks, or else the last one tried.
     let probe = Collider::circle(3.0);
     let filter = SpatialQueryFilter::default();
@@ -367,6 +401,7 @@ pub fn spawn_squad(
         commands,
         rng,
         config,
+        stage,
         ship_config,
         &slots,
         inward,
@@ -375,12 +410,14 @@ pub fn spawn_squad(
     )
 }
 
-/// Warps a squad in with its ships at `slots`, the first the leader, heading `inward`.
+/// Warps a squad of `stage` in with its ships at `slots`, the first the leader, heading
+/// `inward`.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_squad_at(
     commands: &mut Commands,
     rng: &mut SimRng,
     config: &GuardConfig,
+    stage: &GuardStageConfig,
     ship_config: &ShipConfig,
     slots: &[Vec2],
     inward: Dir2,
@@ -392,7 +429,7 @@ pub fn spawn_squad_at(
         .iter()
         .enumerate()
         .map(|(index, &slot)| {
-            let ship = spawn_guard_ship(commands, rng, config, ship_config, slot, inward);
+            let ship = spawn_guard_ship(commands, rng, config, stage, ship_config, slot, inward);
             commands
                 .entity(ship)
                 .insert(Name::new(format!("Guard {number}-{}", index + 1)));
@@ -418,11 +455,12 @@ pub fn spawn_squad_at(
         .id()
 }
 
-/// One GuardShip at `position`, facing and moving `inward`, with what it drops.
+/// One GuardShip of `stage` at `position`, facing and moving `inward`, with what it drops.
 pub fn spawn_guard_ship(
     commands: &mut Commands,
     rng: &mut SimRng,
     config: &GuardConfig,
+    stage: &GuardStageConfig,
     ship_config: &ShipConfig,
     position: Vec2,
     inward: Dir2,
@@ -440,7 +478,10 @@ pub fn spawn_guard_ship(
     }
     commands.entity(ship).insert((
         Name::new("Guard"),
-        GuardShip::default(),
+        GuardShip {
+            role: GuardRole::Formation,
+            firepower: stage.firepower,
+        },
         GuardPilot::new(position),
         Health::new(ship_config.max_health * config.toughness),
         Shield::new(ship_config.max_shield * config.toughness),

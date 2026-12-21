@@ -325,7 +325,10 @@ pub(crate) fn think_squads(
             if let Ok((mut pilot, mut guard, ..)) = guards.get_mut(member.entity) {
                 pilot.order = order;
                 pilot.aim_error = rng.random_range(-ai_config.aim_error..=ai_config.aim_error);
-                guard.set_if_neq(GuardShip { role: order.role() });
+                guard.set_if_neq(GuardShip {
+                    role: order.role(),
+                    ..*guard
+                });
             }
         }
     }

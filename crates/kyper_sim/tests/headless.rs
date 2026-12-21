@@ -5142,6 +5142,105 @@ fn soak(guards: GuardSchedule) {
     println!("loose crystals: {}", loose_units(&mut app));
 }
 
+/// How the Guards' alert stages change extraction: for each stage (and without Guards),
+/// over a few seeds, 4 AI ships play 40 s while the Guards build up, then get a hold full
+/// of crystals, which sends them to evacuate, and play 60 s more. Prints how many crystals
+/// were banked and how many ships got out. Run with `--ignored --nocapture`, in release.
+#[test]
+#[ignore]
+fn soak_extraction_under_guards() {
+    let stages = [
+        GuardSchedule::Absent,
+        GuardSchedule::Fixed(GuardAlert::Patrol),
+        GuardSchedule::Fixed(GuardAlert::Search),
+        GuardSchedule::Fixed(GuardAlert::Lockdown),
+    ];
+    let seeds = [0x6b_7970_6572, 1, 2, 3];
+    for schedule in stages {
+        let (mut loaded, mut banked, mut out, mut lost, mut shot_down) = (0, 0, 0, 0, 0);
+        let mut ticks_spent = Duration::ZERO;
+        let mut played = 0u32;
+        for seed in seeds {
+            let mut app = match_app(MatchSettings {
+                ai_count: 4,
+                duration: Duration::from_secs(181),
+                seed: Some(seed),
+                ..default()
+            });
+            app.world_mut().resource_mut::<GuardConfig>().schedule = schedule;
+            let started = std::time::Instant::now();
+            let mut fates: std::collections::HashMap<Entity, Option<u32>> = Default::default();
+            // Each transport's last state and position, to tell shot down from warped out.
+            let mut transports_seen: std::collections::HashMap<Entity, (TransportState, Vec2)> =
+                Default::default();
+            let radius = app
+                .world()
+                .resource::<kyper_sim::arena::ArenaConfig>()
+                .radius;
+            for tick in 0..64 * 100 {
+                if tick == 64 * 40 {
+                    let hold_config = app.world().resource::<HoldConfig>().clone();
+                    let mut q = app
+                        .world_mut()
+                        .query_filtered::<&mut Hold, (With<AiPilot>, Without<ShipInactive>)>();
+                    for mut hold in q.iter_mut(app.world_mut()) {
+                        let room = hold.room_for_crystals(&hold_config);
+                        loaded += hold.add_crystals(common(room), &hold_config).units();
+                    }
+                }
+                app.update();
+                if match_state(&app) != MatchState::Running {
+                    break;
+                }
+                played += 1;
+                let mut q = app
+                    .world_mut()
+                    .query_filtered::<(Entity, &ShipInactive), With<AiPilot>>();
+                for (ship, inactive) in q.iter(app.world()) {
+                    fates.entry(ship).or_insert(match inactive {
+                        ShipInactive::Extracted { banked, .. } => Some(banked.units()),
+                        ShipInactive::Destroyed { .. } | ShipInactive::Aboard => None,
+                    });
+                    if let ShipInactive::Extracted { banked, .. } = inactive {
+                        fates.insert(ship, Some(banked.units()));
+                    }
+                }
+                let mut q = app
+                    .world_mut()
+                    .query::<(Entity, &Transport, &avian2d::prelude::Position)>();
+                let now: std::collections::HashMap<Entity, (TransportState, Vec2)> = q
+                    .iter(app.world())
+                    .map(|(entity, transport, position)| (entity, (transport.state, position.0)))
+                    .collect();
+                shot_down += transports_seen
+                    .iter()
+                    .filter(|(entity, (state, position))| {
+                        !now.contains_key(entity)
+                            && state.is_materialised()
+                            && position.length() < radius - 2.0
+                    })
+                    .count();
+                transports_seen = now;
+            }
+            ticks_spent += started.elapsed();
+            for fate in fates.values() {
+                match fate {
+                    Some(units) => {
+                        banked += units;
+                        out += 1;
+                    }
+                    None => lost += 1,
+                }
+            }
+        }
+        println!(
+            "{schedule:?}: {banked} of {loaded} crystals banked, {out} ships out, {lost} lost; \
+             {shot_down} transports shot down; {:?}/tick",
+            ticks_spent / played.max(1)
+        );
+    }
+}
+
 // --- Impacts ---------------------------------------------------------------------------
 
 /// `Damage` messages from impacts, collected right after the physics step.

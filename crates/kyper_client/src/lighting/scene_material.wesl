@@ -3,6 +3,7 @@
 // `scene_material.rs`).
 import bevy_pbr::render::{
     mesh_functions,
+    mesh_view_bindings as view_bindings,
     forward_io::{VertexOutput, FragmentOutput},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, main_pass_post_lighting_processing},
@@ -43,6 +44,28 @@ const ROCK_FINE_SCALE: f32 = 2.7;
 /// Faint light from straight above on rocks only, so tops turned away from the low star
 /// still show their shape (ships in star shadow stay dark).
 const ROCK_SKY_LIGHT: vec3<f32> = vec3(0.055, 0.062, 0.08);
+/// Faint light on rocks from the side away from the star, low over the plane, so the side
+/// the star doesn't reach shows its swells and facets instead of one flat grey. How much a
+/// face gets depends on where it faces, unlike the sky light, which is nearly the same all
+/// over a rock's top.
+const ROCK_FILL_LIGHT: vec3<f32> = vec3(0.07, 0.075, 0.095);
+/// How high (z of the unit direction) the fill light comes from.
+const ROCK_FILL_HEIGHT: f32 = 0.35;
+
+/// The rocks' sky and fill light on a face with `normal`.
+fn rock_sky_light(normal: vec3<f32>) -> vec3<f32> {
+    var light = ROCK_SKY_LIGHT * (0.5 + 0.5 * normal.z);
+    if view_bindings::lights.n_directional_lights > 0u {
+        let to_star = view_bindings::lights.directional_lights[0].direction_to_light.xy;
+        let away = vec3(
+            -normalize(to_star) * sqrt(1.0 - ROCK_FILL_HEIGHT * ROCK_FILL_HEIGHT),
+            ROCK_FILL_HEIGHT,
+        );
+        // Wrapped a little, so the fill fades out softly past the faces turned from it.
+        light += ROCK_FILL_LIGHT * max((dot(normal, away) + 0.2) / 1.2, 0.0);
+    }
+    return light;
+}
 
 /// A rock's surface at `source` (source-space position, m): its shading normal tilted by
 /// the grain, and how its colour varies (pits and cracks darker, broad patches a little
@@ -101,7 +124,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let rock = rock_surface(vec3(in.uv, in.uv_b.x), pbr_input.N, in.instance_index);
             pbr_input.N = rock.normal;
             pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * rock.tint, pbr_input.material.base_color.a);
-            sky = ROCK_SKY_LIGHT * (0.5 + 0.5 * rock.normal.z);
+            sky = rock_sky_light(rock.normal);
         }
     }
     var out: FragmentOutput;

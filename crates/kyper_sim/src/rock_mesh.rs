@@ -220,6 +220,7 @@ fn procedural_rock(seed: u64, radius: f32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
         Facet::cap(&mut rng, radius, half_height),
         Facet::cap(&mut rng, radius, half_height),
     ];
+    let blend = FACET_BLEND * half_height;
     // An icosahedron's edge spans about 1.1 radians, split into `subdivisions + 1`.
     let subdivisions =
         ((1.1 * radius / ROCK_EDGE_LENGTH).ceil() as usize).clamp(4, ROCK_MAX_SUBDIVISIONS + 1) - 1;
@@ -246,7 +247,11 @@ fn procedural_rock(seed: u64, radius: f32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
             };
             let swollen = latitude * half_height * (1.0 + 0.35 * lumpiness * lump);
             let cap = &facets[usize::from(direction.z < 0.0)];
-            let faceted = cap.height_at(xy).min(swollen);
+            let faceted = smooth_min(
+                cap.height_at(xy, radius, half_height, blend),
+                swollen,
+                blend,
+            );
             let height =
                 (swollen + (faceted - swollen) * lumpiness).max(latitude * half_height * 0.45);
             xy.extend(height.copysign(direction.z))
@@ -278,8 +283,16 @@ fn procedural_rock(seed: u64, radius: f32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
 /// Salts a rock's seed for its facets, so they don't follow its outline's random numbers.
 const FACET_SEED: u64 = 0x5eed_fac7;
 
-/// Flat faces cut into a rock's top or bottom, like the cleavage faces of a broken stone:
-/// planes whose heights the cap may not rise above.
+/// How far (as a share of the half height) facets round off into each other and into the
+/// cap: their meeting edges are broad bends rather than creases.
+const FACET_BLEND: f32 = 0.35;
+/// How much a facet bows out, as a share of the half height at the rock's radius: enough
+/// that its shading varies across it (a dead flat face in shadow reads as flat shading),
+/// too little to throw shadows of its own.
+const FACET_BOW: f32 = 0.25;
+
+/// Faces cut into a rock's top or bottom, like the cleavage faces of a broken stone:
+/// gently bowed planes whose heights the cap may not rise above.
 struct Facet {
     planes: Vec<FacetPlane>,
 }
@@ -320,12 +333,16 @@ impl Facet {
         Self { planes }
     }
 
-    /// The highest the cap may rise over `xy`.
-    fn height_at(&self, xy: Vec2) -> f32 {
+    /// The highest the cap may rise over `xy`, the planes blended into each other over
+    /// about `blend`.
+    fn height_at(&self, xy: Vec2, radius: f32, half_height: f32, blend: f32) -> f32 {
+        let bow = FACET_BOW * half_height * xy.length_squared() / (radius * radius);
         self.planes
             .iter()
-            .map(|plane| plane.level - plane.slope.dot(xy))
-            .fold(f32::INFINITY, f32::min)
+            .map(|plane| plane.level - plane.slope.dot(xy) - bow)
+            .fold(f32::INFINITY, |lowest, height| {
+                smooth_min(lowest, height, blend)
+            })
     }
 }
 
@@ -365,6 +382,16 @@ fn outline_reach(outline: &[Vec2], heading: Dir2) -> f32 {
         })
         .min_by(f32::total_cmp)
         .unwrap_or(0.0)
+}
+
+/// The lower of `a` and `b`, rounded off where they are within `blend` of each other (the
+/// polynomial smooth minimum); never above either.
+fn smooth_min(a: f32, b: f32, blend: f32) -> f32 {
+    if blend <= 0.0 || !a.is_finite() || !b.is_finite() {
+        return a.min(b);
+    }
+    let overlap = (blend - (a - b).abs()).max(0.0) / blend;
+    a.min(b) - overlap * overlap * blend * 0.25
 }
 
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {

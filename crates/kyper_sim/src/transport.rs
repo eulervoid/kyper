@@ -1,8 +1,8 @@
 //! Evac transports: how ships bank their cargo and end a run.
 //!
-//! Holding the beacon button calls a transport to where the ship is. Each ship can have
-//! one transport coming for it at a time. It warps in from hyperspace along a lane from the
-//! arena edge, which everyone sees for a while beforehand: if debris blocks the lane by then,
+//! Holding the beacon button inside an extraction zone ([`crate::extraction_zone`]) calls a
+//! transport to where the ship is. Each ship can have one transport coming for it at a time.
+//! It warps in from hyperspace along a lane from the arena edge, which everyone sees for a while beforehand: if debris blocks the lane by then,
 //! the warp aborts and the caller has to wait before calling again. Otherwise the transport
 //! knocks aside what is left in the lane, hurts the ships there, and waits at the beacon.
 //! What happens then depends on the match's [`DeathRule`]:
@@ -41,6 +41,7 @@ use crate::beam::TractorBeam;
 use crate::canister::Canister;
 use crate::canister_mount::CanisterMounts;
 use crate::crystal::{CrystalConfig, Crystals, Spill, spawn_crystal_pickups};
+use crate::extraction_zone::{ExtractionZone, zone_at};
 use crate::health::{Damage, Destroyed, Health, HitZone, HitZoneDestroyed, HitZones, Shield};
 use crate::hold::Hold;
 use crate::input::ShipInput;
@@ -699,16 +700,18 @@ pub(crate) fn charge_beacons(
         (With<Ship>, Without<ShipInactive>),
     >,
     transports: Query<&Transport>,
+    zones: Query<&ExtractionZone>,
 ) {
     // One transport per ship: while one is coming for a ship, or during the cooldown after
-    // a blocked lane, its beacon doesn't charge.
+    // a blocked lane, its beacon doesn't charge. Nor does it outside an extraction zone:
+    // leaving one while holding the button starts over.
     let callers: Vec<Entity> = transports
         .iter()
         .filter(|transport| transport.holds_off_caller(*tick))
         .map(|transport| transport.caller)
         .collect();
     for (ship, input, position, mut charge, mut exposure) in &mut ships {
-        if !input.beacon || callers.contains(&ship) {
+        if !input.beacon || callers.contains(&ship) || zone_at(&zones, position.0).is_none() {
             charge.set_if_neq(BeaconCharge::default());
             continue;
         }

@@ -20,6 +20,7 @@ use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidFieldConfig, AsteroidShape};
 use crate::beam::{BeamInput, TractorBeam};
 use crate::concealment::Optics;
+use crate::extraction_zone::ExtractionZone;
 use crate::health::{Destroyed, Health};
 use crate::light::{Exposure, LightConfig, Observable, Sight};
 use crate::match_loop::MatchState;
@@ -188,6 +189,7 @@ pub(crate) fn scatter_grapplers(
     field: Res<AsteroidFieldConfig>,
     asteroids: Query<(&Position, &AsteroidShape)>,
     footprint: Res<MegastructureFootprint>,
+    zones: Query<&ExtractionZone>,
     taken: Query<&Position, Or<(With<Mine>, With<Seeker>, With<Derelict>)>>,
     ships: Query<&Position, With<Ship>>,
 ) {
@@ -200,6 +202,7 @@ pub(crate) fn scatter_grapplers(
         &field,
         &asteroids,
         &footprint,
+        &zones,
         Harm::Harmful { ships: &ships },
         &taken,
         config.count,

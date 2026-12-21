@@ -27,6 +27,7 @@ use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::TractorBeam;
 use crate::crystal::CrystalKind;
+use crate::extraction_zone::ExtractionZone;
 use crate::fitting::{Core, Engine, Fitting, Jets, Module};
 use crate::geometry::polygon_area;
 use crate::hold::{Hold, Thing};
@@ -666,6 +667,7 @@ pub(crate) fn scatter_derelicts(
     field: Res<AsteroidFieldConfig>,
     asteroids: Query<(&Position, &AsteroidShape)>,
     footprint: Res<MegastructureFootprint>,
+    zones: Query<&ExtractionZone>,
     hazards: Query<&Position, Or<(With<Mine>, With<Seeker>)>>,
 ) {
     let mut taken: Vec<Vec2> = hazards.iter().map(|position| position.0).collect();
@@ -680,6 +682,7 @@ pub(crate) fn scatter_derelicts(
             &field,
             &asteroids,
             &footprint,
+            &zones,
             Harm::Harmless,
             &taken,
             count,

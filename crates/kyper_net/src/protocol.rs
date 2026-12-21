@@ -344,6 +344,9 @@ impl Plugin for ProtocolPlugin {
         // Placed by the server when a match starts and never changes; each side builds the
         // mesh, slices and static body from its slabs.
         app.component::<MegastructureSegment>().replicate();
+        // Placed by the server when a match starts and never changes; clients check calls
+        // against them (`charge_beacons` is predicted) and draw them.
+        app.component::<ExtractionZone>().replicate();
         // Shots are pre-spawned: each client spawns the shots it predicts, and the server's
         // copy takes over the one with the same hash (see `shots`). A shot never changes after it
         // is fired; avian's components move it.

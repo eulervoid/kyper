@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
+use crate::extraction_zone::ExtractionZone;
 use crate::match_loop::MatchState;
 use crate::megastructure::MegastructureFootprint;
 use crate::mine::{Harm, hazard_spots};
@@ -310,6 +311,7 @@ pub(crate) fn place_fog(
     field: Res<AsteroidFieldConfig>,
     asteroids: Query<(&Position, &AsteroidShape)>,
     footprint: Res<MegastructureFootprint>,
+    zones: Query<&ExtractionZone>,
 ) {
     let count = rng.random_range(config.min_clouds..=config.max_clouds.max(config.min_clouds));
     if count == 0 {
@@ -344,6 +346,7 @@ pub(crate) fn place_fog(
         &field,
         &asteroids,
         &footprint,
+        &zones,
         Harm::Harmless,
         &centers,
         count - centers.len(),

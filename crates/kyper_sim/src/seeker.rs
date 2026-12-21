@@ -22,6 +22,7 @@ use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidFieldConfig, AsteroidShape};
 use crate::concealment::Optics;
 use crate::explosion::{Blast, spawn_explosion};
+use crate::extraction_zone::ExtractionZone;
 use crate::health::{Destroyed, Health};
 use crate::light::{Exposure, LightConfig, Sight};
 use crate::match_loop::MatchState;
@@ -171,6 +172,7 @@ pub(crate) fn scatter_seekers(
     field: Res<AsteroidFieldConfig>,
     asteroids: Query<(&Position, &AsteroidShape)>,
     footprint: Res<MegastructureFootprint>,
+    zones: Query<&ExtractionZone>,
     mines: Query<&Position, With<Mine>>,
 ) {
     let mines: Vec<Vec2> = mines.iter().map(|position| position.0).collect();
@@ -180,6 +182,7 @@ pub(crate) fn scatter_seekers(
         &field,
         &asteroids,
         &footprint,
+        &zones,
         Harm::Harmful { ships: &[] },
         &mines,
         config.count,

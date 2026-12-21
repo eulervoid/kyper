@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::explosion::{Blast, spawn_explosion};
+use crate::extraction_zone::{ExtractionZone, clear_of_zones};
 use crate::health::{Destroyed, Health};
 use crate::hold::Hold;
 use crate::input::{PreviousShipInput, ShipInput};
@@ -167,6 +168,7 @@ pub(crate) fn scatter_mines(
     field: Res<AsteroidFieldConfig>,
     asteroids: Query<(&Position, &AsteroidShape)>,
     footprint: Res<MegastructureFootprint>,
+    zones: Query<&ExtractionZone>,
 ) {
     let spots = hazard_spots(
         &mut rng,
@@ -174,6 +176,7 @@ pub(crate) fn scatter_mines(
         &field,
         &asteroids,
         &footprint,
+        &zones,
         Harm::Harmful { ships: &[] },
         &[],
         config.count,
@@ -194,7 +197,7 @@ pub(crate) enum Harm<'a> {
 }
 
 /// Up to `count` random spots in the field for bodies of `radius`, clear of rocks, of the
-/// ships' spawns (by `harm`), of `taken` and of each other by `spacing`.
+/// extraction zones, of the ships' spawns (by `harm`), of `taken` and of each other by `spacing`.
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn hazard_spots(
     rng: &mut SimRng,
@@ -202,6 +205,7 @@ pub(crate) fn hazard_spots(
     field: &AsteroidFieldConfig,
     asteroids: &Query<(&Position, &AsteroidShape)>,
     footprint: &MegastructureFootprint,
+    zones: &Query<&ExtractionZone>,
     harm: Harm,
     taken: &[Vec2],
     count: usize,
@@ -246,6 +250,7 @@ pub(crate) fn hazard_spots(
         if spot.length() > centre_clearance + radius
             && clear_of_rocks
             && footprint.is_clear(spot, radius + 1.5)
+            && clear_of_zones(zones, spot, radius + 1.5)
             && clear_of_hazards
             && clear_of_ships
         {

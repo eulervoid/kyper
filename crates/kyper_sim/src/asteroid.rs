@@ -11,6 +11,7 @@ use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
 use crate::crystal::{
     CrystalConfig, CrystalDeposit, CrystalKind, choose_deposit_rocks, kept_after_break, whole_units,
 };
+use crate::extraction_zone::{ExtractionZone, clear_of_zones};
 use crate::geometry::{
     clip_half_plane, convex_hull, nearest_surface, polygon_area, polygon_centroid, polygon_width,
 };
@@ -488,6 +489,7 @@ pub(crate) fn spawn_asteroid_field(
     arena: Res<ArenaConfig>,
     crystal_config: Res<CrystalConfig>,
     footprint: Res<MegastructureFootprint>,
+    zones: Query<&ExtractionZone>,
 ) {
     let model_ids: Vec<AsteroidModelId> = models.ids().collect();
     let mut placed: Vec<(Vec2, f32)> = Vec::new();
@@ -503,7 +505,10 @@ pub(crate) fn spawn_asteroid_field(
             * rng.random_range(0.0..1.0f32).sqrt()
             * (arena.radius - radius - 5.0);
 
-        if pos.length() < field.spawn_clearance + radius || !footprint.is_clear(pos, radius + 2.0) {
+        if pos.length() < field.spawn_clearance + radius
+            || !footprint.is_clear(pos, radius + 2.0)
+            || !clear_of_zones(&zones, pos, radius + 2.0)
+        {
             continue;
         }
         if placed

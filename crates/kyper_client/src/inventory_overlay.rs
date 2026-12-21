@@ -848,6 +848,8 @@ enum RowMark {
     Plain,
     /// Throwing it out makes room for the wanted thing.
     MakesRoom,
+    /// The nearby thing the player makes room for.
+    Wanted,
     /// The hold has no room for it.
     NoRoom,
 }
@@ -876,6 +878,7 @@ fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay) -> RowLook {
             Some(wanted) if listing.room_making_throw(row, &wanted).is_some() => RowMark::MakesRoom,
             Some(_) | None => RowMark::Plain,
         },
+        RowKey::Nearby(nearby) if open.making_room_for == Some(nearby) => RowMark::Wanted,
         RowKey::Nearby(NearbyRow::Canister { .. }) => RowMark::Plain,
         RowKey::Nearby(_) if listing.fits(row) => RowMark::Plain,
         RowKey::Nearby(_) => RowMark::NoRoom,
@@ -1177,9 +1180,9 @@ fn spawn_look(commands: &mut Commands, font: &UiFont, look: &PanelLook) -> Entit
                 row_gap: px(6),
                 padding: UiRect::all(px(8)),
                 border: UiRect::all(px(1)),
-                // At most half the view, so the view stays visible; the columns stack
-                // when they don't fit side by side.
-                max_width: percent(50),
+                // Short of the view's middle, where its ship is, so the view stays
+                // visible; the columns stack when they don't fit side by side.
+                max_width: percent(45),
                 ..default()
             },
             BackgroundColor(PANEL_BACKGROUND),
@@ -1257,16 +1260,16 @@ fn column(commands: &mut Commands, font: &UiFont, lines: &[Line], top: &[Entity]
 fn spawn_row(commands: &mut Commands, font: &UiFont, row: &RowLook) -> Entity {
     let dim = match row.mark {
         RowMark::NoRoom => NO_ROOM_DIM,
-        RowMark::Plain | RowMark::MakesRoom => 1.0,
+        RowMark::Plain | RowMark::MakesRoom | RowMark::Wanted => 1.0,
     };
-    let (ink, accent, background) = if row.focused {
-        (INK, INK, PAPER)
-    } else {
-        (
+    let (ink, accent, background) = match (row.focused, row.mark) {
+        (true, _) => (INK, INK, PAPER),
+        (false, RowMark::MakesRoom | RowMark::Wanted) => (TAN, row.accent, Color::NONE),
+        (false, RowMark::Plain | RowMark::NoRoom) => (
             PAPER.with_alpha(dim),
             row.accent.with_alpha(dim),
             Color::NONE,
-        )
+        ),
     };
     let quiet = if row.focused {
         INK.with_alpha(0.7)
@@ -1275,7 +1278,7 @@ fn spawn_row(commands: &mut Commands, font: &UiFont, row: &RowLook) -> Entity {
     };
     // Marked rows carry a bar on their left edge.
     let marker = match row.mark {
-        RowMark::MakesRoom => TAN,
+        RowMark::MakesRoom | RowMark::Wanted => TAN,
         RowMark::Plain | RowMark::NoRoom => Color::NONE,
     };
     let cell = |width: f32| Node {

@@ -319,6 +319,8 @@ fn independent_axes(stick: Vec2) -> Vec2 {
 #[derive(Component, Debug, Clone, Default)]
 pub struct HeldInput {
     pub presses: Vec<HeldPress>,
+    /// Where the turret aims (world direction), instead of keeping the ship's heading.
+    pub aim: Option<Vec2>,
     /// When (s, `Time::elapsed_secs`) the presses' times count from.
     pub since_secs: f32,
 }
@@ -772,13 +774,15 @@ impl ActionQueries<'_, '_> {
 
 /// Mocks every action of a controller with [`HeldInput`]: its held buttons pressed, the
 /// rest idle. The buttons wait for the gate to pass, as a player's would have to be
-/// released first.
+/// released first. A mock skips the action's conditions, so a toggle fires only on the
+/// first frame of its press, as its `Press` condition would have it.
 fn hold_buttons(
     mut commands: Commands,
     time: Res<Time>,
     controllers: Query<(&Actions<PlayerController>, &HeldInput, &ShipInputGate)>,
     action_values: Query<&ActionValue>,
     actions: ActionQueries,
+    mut held_toggles: Local<bevy::ecs::entity::EntityHashSet>,
 ) {
     for (ctrl_actions, held, gate) in &controllers {
         let secs = time.elapsed_secs() - held.since_secs;
@@ -786,10 +790,18 @@ fn hold_buttons(
             let Ok(value) = action_values.get(action) else {
                 continue;
             };
-            let pressed = *gate == ShipInputGate::Passing
+            let held_now = *gate == ShipInputGate::Passing
                 && held.presses.iter().any(|press| {
                     press.is_held(secs) && actions.is_held_button(press.button, action)
                 });
+            let pressed = if actions.toggle_inventory.contains(action) {
+                held_now && held_toggles.insert(action)
+            } else {
+                held_now
+            };
+            if !held_now {
+                held_toggles.remove(&action);
+            }
             let mock = if pressed {
                 ActionMock::new(TriggerState::Fired, 1.0, MockSpan::Manual)
             } else {
@@ -848,7 +860,7 @@ fn write_ship_input(
             &mut SpentOnMenu,
             &mut ShipInputGate,
         ),
-        Has<HeldInput>,
+        Option<&HeldInput>,
     )>,
     time: Res<Time>,
     actions: ActionQueries,
@@ -912,7 +924,7 @@ fn write_ship_input(
         // The mouse cursor, in the window, and whether it is on the open overlay: there it
         // neither aims nor fires, its clicks act on the rows.
         let cursor = match *device {
-            InputDevice::KeyboardMouse if !held_input => window
+            InputDevice::KeyboardMouse if held_input.is_none() => window
                 .as_deref()
                 .and_then(|window| window.cursor_position()),
             InputDevice::KeyboardMouse | InputDevice::Gamepad(_) => None,
@@ -930,6 +942,7 @@ fn write_ship_input(
         // a slice of the item menu while it is open.
         let stick = read(ctrl_actions, &actions.aim_stick);
         let pointer = match *device {
+            _ if held_input.is_some() => held_input.and_then(|held| held.aim),
             InputDevice::Gamepad(_) => {
                 Some(stick).filter(|stick| stick.length() > STICK_AIM_THRESHOLD)
             }

@@ -4,14 +4,14 @@
 //! hold is slow to get going and to turn.
 //!
 //! The fitted weapon is part of the ship, not the hold. Swapping it for a carried one
-//! ([`Hold::swap_weapon`]) puts it into the hold in the other's place; every weapon weighs
-//! the same, so a swap never overfills the hold. Modules in the hold are gear, not fitted:
+//! ([`Hold::swap_weapon`]) puts it into the hold at the back of the spares; every weapon
+//! weighs the same, so a swap never overfills the hold. Modules in the hold are gear, not fitted:
 //! the ship is built from its [`Fitting`](crate::fitting::Fitting) alone.
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::crystal::Crystals;
+use crate::crystal::{CrystalKind, Crystals};
 use crate::fitting::{Bow, Core, Engine, Jets, Module};
 use crate::item::ItemKind;
 use crate::loadout::Gear;
@@ -345,24 +345,28 @@ impl Hold {
         had
     }
 
-    /// Swaps the `fitted` weapon for the next spare one, which it returns; `fitted` goes to
-    /// the back of the line. Nothing if it carries no spare weapon.
-    pub fn swap_weapon(&mut self, fitted: WeaponKind) -> Option<WeaponKind> {
-        if self.weapons.is_empty() {
-            return None;
+    /// Takes one `thing` out if there is any; returns whether it did.
+    pub fn remove(&mut self, thing: Thing) -> bool {
+        match thing {
+            Thing::Item(kind) => self.remove_item(kind),
+            Thing::Weapon(kind) => remove_first(&mut self.weapons, kind),
+            Thing::Module(module) => remove_first(&mut self.modules, module),
         }
-        let next = self.weapons.remove(0);
-        self.weapons.push(fitted);
-        Some(next)
     }
 
-    /// Swaps the fitted weapon for the spare `kind`, if it carries one; returns whether it
-    /// did. For the AI, which picks a weapon rather than cycling through them.
-    pub fn swap_weapon_for(&mut self, fitted: &mut WeaponKind, kind: WeaponKind) -> bool {
-        let Some(index) = self.weapons.iter().position(|&spare| spare == kind) else {
+    /// Gives out up to `units` crystals of `kind`; returns them.
+    pub fn take_crystals_of(&mut self, kind: CrystalKind, units: u32) -> Crystals {
+        self.crystals.take_of(kind, units)
+    }
+
+    /// Swaps the `fitted` weapon for the spare `kind`, if it carries one; returns whether it
+    /// did. `fitted` goes to the back of the spares, so fitting the first spare over and
+    /// over cycles through them all.
+    pub fn swap_weapon(&mut self, fitted: &mut WeaponKind, kind: WeaponKind) -> bool {
+        if !remove_first(&mut self.weapons, kind) {
             return false;
-        };
-        self.weapons[index] = std::mem::replace(fitted, kind);
+        }
+        self.weapons.push(std::mem::replace(fitted, kind));
         true
     }
 
@@ -385,10 +389,18 @@ impl Hold {
     }
 }
 
+/// Removes the first `value` from `list`; returns whether there was one.
+fn remove_first<T: PartialEq>(list: &mut Vec<T>, value: T) -> bool {
+    let Some(index) = list.iter().position(|entry| *entry == value) else {
+        return false;
+    };
+    list.remove(index);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crystal::CrystalKind;
 
     #[test]
     fn everything_shares_the_weight() {
@@ -419,24 +431,51 @@ mod tests {
     fn swapping_cycles_the_spare_weapons() {
         let config = HoldConfig::default();
         let mut hold = Hold::with_capacity(10_000);
-        assert_eq!(hold.swap_weapon(WeaponKind::MiningLaser), None, "no spare");
+        let mut fitted = WeaponKind::MiningLaser;
+        assert!(
+            !hold.swap_weapon(&mut fitted, WeaponKind::Cannon),
+            "no spare"
+        );
         hold.add(Thing::Weapon(WeaponKind::Cannon), &config);
         hold.add(Thing::Weapon(WeaponKind::GrenadeLauncher), &config);
         let load = hold.load_grams(&config);
-        assert_eq!(
-            hold.swap_weapon(WeaponKind::MiningLaser),
-            Some(WeaponKind::Cannon)
-        );
+        assert!(hold.swap_weapon(&mut fitted, WeaponKind::Cannon));
+        assert_eq!(fitted, WeaponKind::Cannon);
         assert_eq!(
             hold.weapons(),
             [WeaponKind::GrenadeLauncher, WeaponKind::MiningLaser]
         );
         assert_eq!(hold.load_grams(&config), load, "a swap weighs the same");
+        assert!(hold.swap_weapon(&mut fitted, WeaponKind::GrenadeLauncher));
+        assert_eq!(
+            hold.weapons(),
+            [WeaponKind::MiningLaser, WeaponKind::Cannon]
+        );
+        assert!(!hold.swap_weapon(&mut fitted, WeaponKind::ChargeCannon));
+    }
 
-        let mut fitted = WeaponKind::Cannon;
-        assert!(hold.swap_weapon_for(&mut fitted, WeaponKind::MiningLaser));
-        assert_eq!(fitted, WeaponKind::MiningLaser);
-        assert!(!hold.swap_weapon_for(&mut fitted, WeaponKind::ChargeCannon));
+    #[test]
+    fn things_and_crystals_come_out_by_kind() {
+        let config = HoldConfig::default();
+        let mut hold = Hold::with_capacity(10_000);
+        hold.add(Thing::Item(ItemKind::Flare), &config);
+        hold.add(Thing::Module(Module::CargoPod), &config);
+        hold.add_crystals(Crystals::of(CrystalKind::Common, 12), &config);
+        hold.add_crystals(Crystals::of(CrystalKind::Exotic, 3), &config);
+        assert!(hold.remove(Thing::Module(Module::CargoPod)));
+        assert!(!hold.remove(Thing::Module(Module::CargoPod)), "only one");
+        assert!(!hold.remove(Thing::Weapon(WeaponKind::Cannon)));
+        assert!(hold.remove(Thing::Item(ItemKind::Flare)));
+        assert_eq!(
+            hold.take_crystals_of(CrystalKind::Common, 10),
+            Crystals::of(CrystalKind::Common, 10)
+        );
+        assert_eq!(
+            hold.take_crystals_of(CrystalKind::Common, 10),
+            Crystals::of(CrystalKind::Common, 2),
+            "what is left"
+        );
+        assert_eq!(hold.crystals(), Crystals::of(CrystalKind::Exotic, 3));
     }
 
     #[test]

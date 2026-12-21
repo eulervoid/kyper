@@ -195,7 +195,7 @@ fn update_spot_markers(
                         Visibility::Hidden
                     });
                 }
-                Some(SpotState::Spent) | None => {
+                Some(SpotState::Open) | None => {
                     *visibility = Visibility::Inherited;
                     commands
                         .entity(child)
@@ -339,9 +339,7 @@ fn update_prompt(
 /// changes a little after the (predicted) hatch opens.
 #[derive(Component)]
 struct SalvageWatch {
-    /// The hatch the beam worked on last frame.
-    working: Option<(Entity, usize)>,
-    /// The hatch it opened last, while what the hold gains counts as coming out of it.
+    /// The hatch it took from last, while what the hold gains counts as coming out of it.
     opened: Option<OpenedHatch>,
     hold: HoldCount,
 }
@@ -406,41 +404,30 @@ struct ReeledLoot {
     started_secs: f32,
 }
 
-/// Spots the hatches ships open and sends what their holds gain from them along the beam.
+/// Spots the hatches ships take from and sends what their holds gain from them along the
+/// beam.
 fn watch_salvage(
     time: Res<Time>,
     assets: Res<SalvageAssets>,
-    mut ships: Query<(Entity, &Salvage, &Hold, Option<&mut SalvageWatch>)>,
-    derelicts: Query<&Derelict>,
+    mut ships: Query<(Entity, &ShipInput, &Hold, Option<&mut SalvageWatch>)>,
     mut commands: Commands,
 ) {
     let now = time.elapsed_secs();
-    for (ship, salvage, hold, watch) in &mut ships {
+    for (ship, input, hold, watch) in &mut ships {
         let hold = HoldCount::of(hold);
         let Some(mut watch) = watch else {
-            commands.entity(ship).insert(SalvageWatch {
-                working: salvage.hatch(),
-                opened: None,
-                hold,
-            });
+            commands
+                .entity(ship)
+                .insert(SalvageWatch { opened: None, hold });
             continue;
         };
-        let spent = |(body, spot): (Entity, usize)| {
-            derelicts.get(body).is_ok_and(|derelict| {
-                derelict
-                    .spots
-                    .get(spot)
-                    .is_some_and(|s| s.state == SpotState::Spent)
-            })
-        };
-        if let Some((body, spot)) = watch.working.filter(|&hatch| spent(hatch)) {
+        if let Some(InventoryAction::TakeFromHatch { derelict, spot }) = input.inventory {
             watch.opened = Some(OpenedHatch {
-                body,
+                body: derelict,
                 spot,
                 until_secs: now + LOOT_WINDOW_SECS,
             });
         }
-        watch.working = salvage.hatch();
         if let Some(opened) = watch.opened.filter(|opened| now < opened.until_secs) {
             for pickup in hold.gained_since(&watch.hold) {
                 let material = match pickup {

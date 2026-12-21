@@ -32,7 +32,7 @@ use crate::drill::{Drill, DrillConfig};
 use crate::guards::{GuardScout, GuardShip, firepower};
 use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig};
-use crate::input::{CanisterTransfer, ShipInput, Steering};
+use crate::input::{InventoryAction, ShipInput, Steering};
 use crate::item::{ItemConfig, ItemKind, ItemUse};
 use crate::light::{LightConfig, Sight};
 use crate::loadout::{Gear, Loadout};
@@ -925,8 +925,7 @@ fn fly_to_goals(
             None => seek(here, velocity, target, speed, arrival_radius),
         };
         let mut next = ShipInput::default();
-        // Fight with the best weapon aboard, mine with the laser: press the swap button
-        // every other tick until the one wanted is fitted.
+        // Fight with the best weapon aboard: equip it once (a press acts once).
         let wanted_weapon = match pilot.goal {
             AiGoal::ShootSeeker { .. }
             | AiGoal::ShootScout { .. }
@@ -944,8 +943,9 @@ fn fly_to_goals(
             | AiGoal::Salvage { .. }
             | AiGoal::Wander { .. } => None,
         };
-        next.swap_weapon = wanted_weapon.is_some_and(|wanted| wanted != weapons.fitted())
-            && tick.0.is_multiple_of(2);
+        next.inventory = wanted_weapon
+            .filter(|&wanted| wanted != weapons.fitted())
+            .map(InventoryAction::Equip);
         // World-space thrust: AI pilots fly twin-stick (`Steering::Absolute`).
         let mut thrust = Vec2::ZERO;
 
@@ -1118,11 +1118,11 @@ fn fly_to_goals(
                         config.fire_tolerance,
                         beam_config.range * 0.5,
                     );
-                    next.canister = if holding {
-                        CanisterTransfer::Fill
-                    } else {
-                        CanisterTransfer::None
-                    };
+                    next.inventory = hold
+                        .crystals()
+                        .best_kind()
+                        .filter(|_| holding)
+                        .map(|kind| InventoryAction::FillCanister { canister, kind });
                     next.brake = holding;
                 }
             }

@@ -2463,17 +2463,17 @@ fn draw_beams<const VIEW: usize>(
                     .ok()
                     .and_then(|input| canister_transfer(input, beam));
                 let (filling, emptying) = match (transfer, canisters.get(target), hold) {
-                    (Some((_, transfer)), Ok(canister), Some((hold, _))) => match transfer {
+                    (Some((_, transfer, kind)), Ok(canister), Some((hold, _))) => match transfer {
                         CanisterTransfer::Fill => (
-                            !hold.crystals().is_empty() && canister.has_room(&canister_config),
+                            hold.crystals().units_of(kind) > 0
+                                && canister.has_room(&canister_config),
                             false,
                         ),
                         CanisterTransfer::Empty => (
                             false,
-                            !canister.crystals.is_empty()
+                            canister.crystals.units_of(kind) > 0
                                 && hold.room_for_crystals(&hold_config) > 0,
                         ),
-                        CanisterTransfer::None => (false, false),
                     },
                     _ => (false, false),
                 };

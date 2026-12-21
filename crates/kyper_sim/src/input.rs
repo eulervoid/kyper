@@ -4,7 +4,10 @@ use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
 use crate::SimSet;
+use crate::crystal::CrystalKind;
+use crate::hold::Thing;
 use crate::item::ItemKind;
+use crate::weapon::WeaponKind;
 
 /// Per-tick control state of a ship. Written by the local device, an AI, or (later)
 /// the network; read by the simulation. Everything is in world space, except a
@@ -18,6 +21,7 @@ use crate::item::ItemKind;
 /// the same steps, so every side simulates exactly what the network carries.
 #[derive(Component, Reflect, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
+#[component(map_entities)]
 #[serde(into = "WireShipInput", from = "WireShipInput")]
 pub struct ShipInput {
     /// Thrust and turning.
@@ -31,16 +35,14 @@ pub struct ShipInput {
     pub brake: bool,
     /// Hold to drill the vein the turret points at (`crate::drill`).
     pub drill: bool,
-    /// Move crystals between the hold and the canister the beam holds, while held.
-    pub canister: CanisterTransfer,
     /// Ship lights on. Lights let you see into shadows but make you visible.
     pub lights: bool,
     /// Hold to call the evac transport.
     pub beacon: bool,
-    /// Press to use an item from the inventory.
+    /// Press to use an item from the hold.
     pub use_item: Option<ItemKind>,
-    /// Press to swap the fitted weapon for the next one in the hold.
-    pub swap_weapon: bool,
+    /// Take, drop, equip or move something (`docs/PLAN.md` §6.9, [`crate::inventory`]).
+    pub inventory: Option<InventoryAction>,
 }
 
 /// How the pilot steers the hull (`docs/PLAN.md` §11.6).
@@ -117,26 +119,82 @@ impl Steering {
     }
 }
 
-/// Which way crystals move between a ship's hold and the canister its beam holds.
-#[derive(Reflect, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CanisterTransfer {
-    #[default]
-    None,
-    /// From the hold into the canister.
-    Fill,
-    /// From the canister into the hold.
-    Empty,
+/// Something a ship does with its hold (`docs/PLAN.md` §6.9). It names what it acts on, a
+/// pickup, a derelict or a canister, by its entity, which the netcode maps between server
+/// and client like any other. Most act once, on the tick they are pressed (see
+/// [`ShipInput::pressed_inventory`]); moving crystals to or from a canister goes on while
+/// held.
+#[derive(Reflect, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InventoryAction {
+    /// Take a loose item, weapon or module pickup within reach (or the one the beam holds)
+    /// into the hold, if it fits.
+    Take(Entity),
+    /// Take what the open hatch `spot` of the derelict the beam holds keeps, as much as
+    /// fits.
+    TakeFromHatch { derelict: Entity, spot: usize },
+    /// Throw a thing out of the back as a pickup.
+    Drop(Thing),
+    /// Throw crystals of `kind` out of the back in a canister.
+    DropCrystals {
+        kind: CrystalKind,
+        portion: CrystalPortion,
+    },
+    /// Fit the spare weapon `kind` from the hold; the fitted one goes into the hold.
+    Equip(WeaponKind),
+    /// While held: move crystals of `kind` from the hold into the canister the beam holds.
+    FillCanister { canister: Entity, kind: CrystalKind },
+    /// While held: move crystals of `kind` from the canister the beam holds into the hold.
+    EmptyCanister { canister: Entity, kind: CrystalKind },
 }
 
-/// Inputs contain no entities (needed by the netcode input plugin).
+/// How many crystals of a kind a [`InventoryAction::DropCrystals`] throws out.
+#[derive(Reflect, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CrystalPortion {
+    /// `InventoryConfig::crystal_batch_units`, or what is left of the kind.
+    Batch,
+    /// All of the kind, in as many canisters as it takes.
+    All,
+}
+
+impl MapEntities for InventoryAction {
+    fn map_entities<M: EntityMapper>(&mut self, mapper: &mut M) {
+        match self {
+            InventoryAction::Take(entity)
+            | InventoryAction::TakeFromHatch {
+                derelict: entity, ..
+            }
+            | InventoryAction::FillCanister {
+                canister: entity, ..
+            }
+            | InventoryAction::EmptyCanister {
+                canister: entity, ..
+            } => *entity = mapper.get_mapped(*entity),
+            InventoryAction::Drop(_)
+            | InventoryAction::DropCrystals { .. }
+            | InventoryAction::Equip(_) => {}
+        }
+    }
+}
+
 impl MapEntities for ShipInput {
-    fn map_entities<M: EntityMapper>(&mut self, _mapper: &mut M) {}
+    fn map_entities<M: EntityMapper>(&mut self, mapper: &mut M) {
+        if let Some(action) = &mut self.inventory {
+            action.map_entities(mapper);
+        }
+    }
 }
 
 /// Input from the previous tick, for edge detection (`just pressed`).
 #[derive(Component, Reflect, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
+#[component(map_entities)]
 pub struct PreviousShipInput(pub ShipInput);
+
+impl MapEntities for PreviousShipInput {
+    fn map_entities<M: EntityMapper>(&mut self, mapper: &mut M) {
+        self.0.map_entities(mapper);
+    }
+}
 
 impl ShipInput {
     /// Clamp values into their valid ranges and round them to the steps the network carries.
@@ -152,6 +210,12 @@ impl ShipInput {
         };
         WireShipInput::encode(self).into()
     }
+
+    /// The inventory action newly pressed this tick: one that differs from the last tick's.
+    pub fn pressed_inventory(&self, previous: &PreviousShipInput) -> Option<InventoryAction> {
+        self.inventory
+            .filter(|action| previous.0.inventory != Some(*action))
+    }
 }
 
 /// Steps per unit of the analog values (thrust, turn, reel) on the wire: one signed byte each.
@@ -160,7 +224,7 @@ const ANALOG_STEPS: f32 = 127.0;
 const AIM_STEPS: f32 = 65536.0;
 
 /// How [`ShipInput`] goes over the network: analog values in steps, the aim as an angle,
-/// the buttons as bits. About 10 bytes (12 at most) instead of 32.
+/// the buttons as bits. About 10 bytes (12 at most, and an inventory action) instead of 32.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct WireShipInput {
     steering: WireSteering,
@@ -168,8 +232,8 @@ struct WireShipInput {
     aim: Option<u16>,
     reel: i8,
     buttons: u8,
-    canister: CanisterTransfer,
     use_item: Option<ItemKind>,
+    inventory: Option<InventoryAction>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -194,7 +258,6 @@ const BRAKE: u8 = 1 << 2;
 const DRILL: u8 = 1 << 3;
 const LIGHTS: u8 = 1 << 4;
 const BEACON: u8 = 1 << 5;
-const SWAP_WEAPON: u8 = 1 << 7;
 
 impl WireShipInput {
     /// Rounds an input that is already in range (sanitized but for the rounding).
@@ -226,10 +289,9 @@ impl WireShipInput {
                 | button(input.brake, BRAKE)
                 | button(input.drill, DRILL)
                 | button(input.lights, LIGHTS)
-                | button(input.beacon, BEACON)
-                | button(input.swap_weapon, SWAP_WEAPON),
-            canister: input.canister,
+                | button(input.beacon, BEACON),
             use_item: input.use_item,
+            inventory: input.inventory,
         }
     }
 }
@@ -294,9 +356,8 @@ impl From<WireShipInput> for ShipInput {
             drill: held(DRILL),
             lights: held(LIGHTS),
             beacon: held(BEACON),
-            swap_weapon: held(SWAP_WEAPON),
-            canister: wire.canister,
             use_item: wire.use_item,
+            inventory: wire.inventory,
         }
     }
 }
@@ -359,9 +420,8 @@ mod tests {
                 drill: i % 11 == 0,
                 lights: i % 13 == 0,
                 beacon: i % 17 == 0,
-                swap_weapon: i % 23 == 0,
-                canister: CanisterTransfer::None,
                 use_item: None,
+                inventory: None,
             }
         })
     }
@@ -385,6 +445,38 @@ mod tests {
             assert!(bytes.len() <= 12, "{} bytes", bytes.len());
             let received: ShipInput = postcard::from_bytes(&bytes).unwrap();
             assert_eq!(received, input.sanitized(), "{input:?}");
+        }
+    }
+
+    /// An inventory action names entities; they arrive as sent.
+    #[test]
+    fn the_wire_carries_inventory_actions() {
+        let entity = Entity::from_raw_u32(4711).unwrap();
+        for action in [
+            InventoryAction::Take(entity),
+            InventoryAction::TakeFromHatch {
+                derelict: entity,
+                spot: 3,
+            },
+            InventoryAction::Drop(Thing::Weapon(WeaponKind::ChargeCannon)),
+            InventoryAction::DropCrystals {
+                kind: CrystalKind::Rare,
+                portion: CrystalPortion::All,
+            },
+            InventoryAction::Equip(WeaponKind::MiningLaser),
+            InventoryAction::FillCanister {
+                canister: entity,
+                kind: CrystalKind::Exotic,
+            },
+        ] {
+            let input = ShipInput {
+                inventory: Some(action),
+                ..default()
+            };
+            let bytes = postcard::to_allocvec(&input).unwrap();
+            assert!(bytes.len() <= 24, "{} bytes", bytes.len());
+            let received: ShipInput = postcard::from_bytes(&bytes).unwrap();
+            assert_eq!(received.inventory, Some(action));
         }
     }
 }

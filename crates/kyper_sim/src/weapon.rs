@@ -1,8 +1,9 @@
 //! Ship weapons and projectiles.
 //!
 //! A ship has one fitted weapon ([`Weapons`]), the trigger fires it, and it carries spare
-//! ones in its hold ([`Hold`]): the swap button fits the next spare and puts the fitted
-//! one into the hold ([`swap_weapons`]). Every weapon is loot: found as a pickup
+//! ones in its hold ([`Hold`]): equipping a spare ([`InventoryAction::Equip`]) fits it and
+//! puts the fitted one into the hold ([`equip_weapons`]); the gun can't fire for a moment
+//! while it is swapped. Every weapon is loot: found as a pickup
 //! ([`crate::pickup::Pickup::Weapon`]), dropped by a destroyed ship, extracted with it.
 //!
 //! - The **mining laser** is a continuous beam while the trigger is held: it eats through
@@ -40,8 +41,8 @@ use crate::explosion::{Blast, spawn_explosion};
 use crate::guards::{GuardShip, firepower};
 use crate::health::{Damage, Shield};
 use crate::hold::Hold;
-use crate::input::PreviousShipInput;
-use crate::input::ShipInput;
+use crate::input::{InventoryAction, PreviousShipInput, ShipInput};
+use crate::inventory::InventoryConfig;
 use crate::loadout::Loadout;
 use crate::match_loop::MatchState;
 use crate::pickup::Pickup;
@@ -458,6 +459,17 @@ pub struct GrenadeLauncher {
 #[reflect(Component)]
 pub struct Weapons {
     fitted: Weapon,
+    readiness: WeaponReadiness,
+}
+
+/// Whether the fitted weapon can fire, or is still being swapped in.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WeaponReadiness {
+    Ready,
+    /// Just equipped: it can't fire before `ready_tick`.
+    Equipping {
+        ready_tick: u64,
+    },
 }
 
 /// The free loadout's weapon.
@@ -471,7 +483,16 @@ impl Weapons {
     pub fn new(kind: WeaponKind) -> Self {
         Self {
             fitted: Weapon::new(kind),
+            readiness: WeaponReadiness::Ready,
         }
+    }
+
+    pub fn readiness(&self) -> WeaponReadiness {
+        self.readiness
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.readiness == WeaponReadiness::Ready
     }
 
     /// The weapon the trigger fires.
@@ -487,33 +508,48 @@ impl Weapons {
         self.fitted.kind()
     }
 
-    /// Fits a `kind`, fresh, in place of what was fitted.
+    /// Fits a `kind`, fresh and ready, in place of what was fitted.
     pub fn fit(&mut self, kind: WeaponKind) {
-        self.fitted = Weapon::new(kind);
+        *self = Self::new(kind);
     }
 
-    /// Whether the mining laser's beam is on: it is the fitted weapon and `input` holds the
-    /// trigger. For a ship that is in play.
+    /// Whether the mining laser's beam is on: it is the fitted weapon, ready, and `input`
+    /// holds the trigger. For a ship that is in play.
     pub fn fires_mining_laser(&self, input: &ShipInput) -> bool {
-        input.fire && matches!(self.fitted, Weapon::MiningLaser(_))
+        input.fire && self.is_ready() && matches!(self.fitted, Weapon::MiningLaser(_))
     }
 }
 
-/// Pressing the swap button fits the next spare weapon from the hold, which takes the
-/// fitted one in its place. A weapon swapped in starts fresh (cold, uncharged, loaded).
-pub(crate) fn swap_weapons(
+/// Equipping a spare weapon from the hold fits it, and the fitted one goes into the hold
+/// in its place. The weapon swapped in starts fresh (cold, uncharged, loaded), but can't
+/// fire for `InventoryConfig::equip_ticks`. Predicted like firing.
+pub(crate) fn equip_weapons(
+    tick: Res<SimTick>,
+    config: Res<InventoryConfig>,
     mut ships: Query<
         (&ShipInput, &PreviousShipInput, &mut Hold, &mut Weapons),
         (With<Ship>, Without<ShipInactive>),
     >,
 ) {
     for (input, previous, mut hold, mut weapons) in &mut ships {
-        if !input.swap_weapon || previous.0.swap_weapon || hold.weapons().is_empty() {
+        if let WeaponReadiness::Equipping { ready_tick } = weapons.readiness
+            && tick.0 >= ready_tick
+        {
+            weapons.readiness = WeaponReadiness::Ready;
+        }
+        let Some(InventoryAction::Equip(kind)) = input.pressed_inventory(previous) else {
+            continue;
+        };
+        let mut fitted = weapons.fitted();
+        if kind == fitted || !hold.swap_weapon(&mut fitted, kind) {
             continue;
         }
-        if let Some(next) = hold.swap_weapon(weapons.fitted()) {
-            weapons.fit(next);
-        }
+        *weapons = Weapons {
+            fitted: Weapon::new(kind),
+            readiness: WeaponReadiness::Equipping {
+                ready_tick: tick.0 + config.equip_ticks as u64,
+            },
+        };
     }
 }
 
@@ -658,7 +694,7 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<GrenadeLauncherConfig>()
         .add_systems(
             FixedUpdate,
-            (swap_weapons, fire_weapons)
+            (equip_weapons, fire_weapons)
                 .chain()
                 .in_set(SimSet::Control)
                 .after(crate::ship::turn_turrets),
@@ -695,24 +731,20 @@ pub(crate) fn fire_weapons(
     >,
 ) {
     for (entity, input, turret, mut weapons, mut forces, guard) in &mut ships {
+        // A weapon being swapped in doesn't fire, but cools and settles as if let go.
+        let trigger = input.fire && weapons.is_ready();
         // Only touch `Weapons` when something changes, so it isn't re-sent every tick.
         let mut weapon = *weapons.active();
         let shot = match &mut weapon {
             // Its beam acts in `fire_mining_lasers`.
             Weapon::MiningLaser(_) => None,
-            Weapon::Cannon(cannon) => {
-                fire_cannon(cannon, input.fire, *tick, &configs.cannon, entity)
-            }
+            Weapon::Cannon(cannon) => fire_cannon(cannon, trigger, *tick, &configs.cannon, entity),
             Weapon::ChargeCannon(cannon) => {
-                fire_charge_cannon(cannon, input.fire, *tick, &configs.charge_cannon, entity)
+                fire_charge_cannon(cannon, trigger, *tick, &configs.charge_cannon, entity)
             }
-            Weapon::GrenadeLauncher(launcher) => fire_grenade_launcher(
-                launcher,
-                input.fire,
-                *tick,
-                &configs.grenade_launcher,
-                entity,
-            ),
+            Weapon::GrenadeLauncher(launcher) => {
+                fire_grenade_launcher(launcher, trigger, *tick, &configs.grenade_launcher, entity)
+            }
         };
         if weapon != *weapons.active() {
             *weapons.active_mut() = weapon;

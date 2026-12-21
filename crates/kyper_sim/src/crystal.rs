@@ -135,6 +135,14 @@ impl Crystals {
         }
     }
 
+    /// Takes out up to `units` of `kind`; returns them.
+    pub fn take_of(&mut self, kind: CrystalKind, units: u32) -> Crystals {
+        let count = self.units_mut(kind);
+        let taken = units.min(*count);
+        *count -= taken;
+        Crystals::of(kind, taken)
+    }
+
     /// Takes out up to `units`, the most valuable first; returns them.
     pub fn take(&mut self, units: u32) -> Crystals {
         let mut taken = Crystals::NONE;

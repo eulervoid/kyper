@@ -34,6 +34,7 @@ pub mod health;
 pub mod hold;
 pub mod impact;
 pub mod input;
+pub mod inventory;
 pub mod item;
 pub mod light;
 pub mod loadout;
@@ -68,7 +69,7 @@ pub mod prelude {
     pub use crate::asteroid::{Asteroid, AsteroidShape, AsteroidSource, Cut};
     pub use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
     pub use crate::beam::{BeamConfig, ThrownBy, TractorBeam};
-    pub use crate::canister::{Canister, CanisterConfig};
+    pub use crate::canister::{Canister, CanisterConfig, CanisterTransfer};
     pub use crate::concealment::{ConcealmentConfig, Cover, Optics, Surroundings};
     pub use crate::crystal::{CrystalConfig, CrystalDeposit, CrystalKind, Crystals};
     pub use crate::decoy::{Decoy, DecoyConfig};
@@ -87,7 +88,8 @@ pub mod prelude {
     pub use crate::health::{Health, HitZone, HitZones, Shield, ShieldBroken};
     pub use crate::hold::{Hold, HoldConfig, Thing};
     pub use crate::impact::ImpactConfig;
-    pub use crate::input::{CanisterTransfer, PointHeading, ShipInput, Steering};
+    pub use crate::input::{CrystalPortion, InventoryAction, PointHeading, ShipInput, Steering};
+    pub use crate::inventory::InventoryConfig;
     pub use crate::item::{ItemConfig, ItemKind, ItemUse};
     pub use crate::light::{
         ConeLamp, Contact, ContactKind, Exposure, Glimpse, Lamp, LightConfig, LightSource,
@@ -127,7 +129,7 @@ pub mod prelude {
         Cannon, CannonConfig, Charge, ChargeCannon, ChargeCannonConfig, GrenadeLauncher,
         GrenadeLauncherConfig, Heat, HitSurface, MiningLaser, MiningLaserBeam, MiningLaserConfig,
         Payload, Projectile, ProjectileHit, ProjectileKind, ShotEnded, Weapon, WeaponConfigs,
-        WeaponKind, Weapons,
+        WeaponKind, WeaponReadiness, Weapons,
     };
 }
 
@@ -276,6 +278,7 @@ impl Plugin for SimPlugin {
             .add_plugins((
                 item::plugin,
                 hold::plugin,
+                inventory::plugin,
                 pickup::plugin,
                 salvage::plugin,
                 weld::plugin,

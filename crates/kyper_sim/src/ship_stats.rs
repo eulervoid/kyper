@@ -212,6 +212,34 @@ pub struct JetMount {
     pub width: f32,
 }
 
+/// Where a canister clamps onto the hull (`docs/PLAN.md` §6.4): on a flank of a cargo pod, or
+/// of a frame without an engine there. The canister hangs lengthwise beside the module.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq)]
+pub struct CanisterMount {
+    /// Ship-local point on the module's flank, level with its centre; its `x` is negative
+    /// on the left flank, positive on the right.
+    pub flank: Vec2,
+}
+
+impl CanisterMount {
+    /// Ship-local centre of a canister of `half_size` on it.
+    pub fn canister_centre(&self, half_size: Vec2) -> Vec2 {
+        self.flank + Vec2::X * self.flank.x.signum() * half_size.x
+    }
+
+    /// Ship-local area a canister of `half_size` on it takes, reaching `inset` (m) into the
+    /// hull, where hits on the flank land.
+    pub fn area(&self, half_size: Vec2, inset: f32) -> Rect {
+        let centre = self.canister_centre(half_size);
+        let outer = centre + Vec2::new(self.flank.x.signum() * half_size.x, half_size.y);
+        let inner = Vec2::new(
+            self.flank.x - self.flank.x.signum() * inset,
+            centre.y - half_size.y,
+        );
+        Rect::from_corners(inner, outer)
+    }
+}
+
 /// Thrust in one direction: the force (N), and the torque (N·m, counter-clockwise) it
 /// turns the ship with, from where the nozzles sit relative to the centre of mass.
 #[derive(Reflect, Debug, Default, Clone, Copy, PartialEq)]
@@ -245,6 +273,8 @@ pub struct ShipStats {
     pub turn_torque: f32,
     /// What its hold takes (g, `HoldConfig`).
     pub hold_capacity_grams: u32,
+    /// Front to back, the left one first on each module.
+    pub canister_mounts: Vec<CanisterMount>,
 }
 
 impl ShipStats {
@@ -255,7 +285,7 @@ impl ShipStats {
     /// The stats of a spine that may not be a valid [`Fitting`] yet: what the base station
     /// shows while a ship is being fitted.
     pub fn of_spine(spine: &Spine, config: &ModuleConfig) -> Self {
-        let modules = lay_out(spine, config);
+        let (modules, canister_mounts) = lay_out(spine, config);
         let mount_on = |module: Module, jets: Jets| {
             let host = modules
                 .iter()
@@ -298,6 +328,7 @@ impl ShipStats {
             strafe: DirectionalThrust::default(),
             turn_torque: 0.0,
             hold_capacity_grams: 0,
+            canister_mounts,
         };
         for &(centre, size, spec) in &parts {
             // From the centre of mass to where the module's nozzles push.
@@ -383,9 +414,10 @@ impl ShipStats {
 }
 
 /// Where each module of `spine` sits: along `Y` with the core's centre at the origin, flank
-/// engines beside their frames, the stern's engine behind it.
-fn lay_out(spine: &Spine, config: &ModuleConfig) -> Vec<PlacedModule> {
+/// engines beside their frames, the stern's engine behind it; and its canister mounts.
+fn lay_out(spine: &Spine, config: &ModuleConfig) -> (Vec<PlacedModule>, Vec<CanisterMount>) {
     let mut modules = Vec::new();
+    let mut mounts = Vec::new();
     let mut place = |module: Module, centre: Vec2| {
         let size = config.spec(module).size;
         modules.push(PlacedModule {
@@ -408,7 +440,7 @@ fn lay_out(spine: &Spine, config: &ModuleConfig) -> Vec<PlacedModule> {
     let bow = Module::Bow(spine.bow);
     place(bow, Vec2::new(0.0, front + config.spec(bow).size.y / 2.0));
     for &(segment, y) in fore.iter().rev() {
-        place_segment(&mut place, config, segment, y);
+        place_segment(&mut place, &mut mounts, config, segment, y);
     }
     place(core, Vec2::ZERO);
 
@@ -416,7 +448,13 @@ fn lay_out(spine: &Spine, config: &ModuleConfig) -> Vec<PlacedModule> {
     let mut back = -core_length / 2.0;
     for segment in &spine.aft {
         let length = config.spec(segment.module()).size.y;
-        place_segment(&mut place, config, segment, back - length / 2.0);
+        place_segment(
+            &mut place,
+            &mut mounts,
+            config,
+            segment,
+            back - length / 2.0,
+        );
         back -= length;
     }
     let stern_y = back - config.stern.size.y / 2.0;
@@ -426,28 +464,37 @@ fn lay_out(spine: &Spine, config: &ModuleConfig) -> Vec<PlacedModule> {
         let length = config.spec(Module::Engine(engine)).size.y;
         place(Module::Engine(engine), Vec2::new(0.0, back - length / 2.0));
     }
-    modules
+    (modules, mounts)
 }
 
-/// A segment centred at `y`, with the engines on its flanks.
+/// A segment centred at `y`, with the engines on its flanks. A cargo pod carries a canister
+/// mount on each flank, a frame on each flank without an engine.
 fn place_segment(
     place: &mut impl FnMut(Module, Vec2),
+    mounts: &mut Vec<CanisterMount>,
     config: &ModuleConfig,
     segment: &Segment,
     y: f32,
 ) {
     let module = segment.module();
     place(module, Vec2::new(0.0, y));
-    if let Segment::Frame { left, right } = *segment {
-        let flank = config.spec(module).size.x / 2.0;
-        for (engine, side) in [(left, -1.0), (right, 1.0)] {
-            if let Some(engine) = engine {
+    let flank = config.spec(module).size.x / 2.0;
+    let flanks = match *segment {
+        Segment::Frame { left, right } => [left, right],
+        Segment::CargoPod => [None, None],
+    };
+    for (engine, side) in flanks.into_iter().zip([-1.0, 1.0]) {
+        match engine {
+            Some(engine) => {
                 let width = config.spec(Module::Engine(engine)).size.x;
                 place(
                     Module::Engine(engine),
                     Vec2::new(side * (flank + width / 2.0), y),
                 );
             }
+            None => mounts.push(CanisterMount {
+                flank: Vec2::new(side * flank, y),
+            }),
         }
     }
 }
@@ -654,6 +701,24 @@ mod tests {
             "{}",
             vectored.forward.torque
         );
+    }
+
+    /// The free fitting's cargo pod carries a canister on each flank; the light fitting has
+    /// none, and an engine on a frame's flank takes that flank's mount.
+    #[test]
+    fn cargo_pods_and_bare_frame_flanks_carry_canister_mounts() {
+        let [light, medium, heavy] = StockFitting::ALL.map(stats);
+        assert_eq!(light.canister_mounts.len(), 0);
+        assert_eq!(medium.canister_mounts.len(), 2);
+        // Two pods, and the bare frame aft; the fore frame's flanks have engines.
+        assert_eq!(heavy.canister_mounts.len(), 6);
+        let [left, right] = [medium.canister_mounts[0], medium.canister_mounts[1]];
+        assert!(left.flank.x < 0.0 && right.flank.x > 0.0);
+        let half_size = Vec2::new(0.45, 0.7);
+        let canister = right.canister_centre(half_size);
+        assert!((canister.x - (0.75 + 0.45)).abs() < 1e-4, "{canister}");
+        // A hit on the pod's flank lands in the mount's area.
+        assert!(right.area(half_size, 0.1).contains(right.flank));
     }
 
     /// The fusion core is the heaviest: on its own it makes a ship slower still.

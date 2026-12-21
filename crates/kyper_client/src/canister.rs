@@ -7,7 +7,7 @@
 //! a canister in a rock's shadow stays hidden.
 
 use bevy::prelude::*;
-use kyper_sim::canister::canister_transfer;
+use kyper_sim::canister::canister_action;
 use kyper_sim::prelude::*;
 
 use crate::GameState;
@@ -110,7 +110,11 @@ fn update_prompt(
                         labels.label(device, INVENTORY_KEY, INVENTORY_BUTTON)
                     });
                     match (
-                        canister_transfer(input, beam).map(|(_, transfer, _)| transfer),
+                        canister_action(input)
+                            .filter(|(carried, ..)| {
+                                Some(*carried) == beam.target().map(CarriedCanister::Towed)
+                            })
+                            .map(|(_, transfer, _)| transfer),
                         can_fill,
                         can_empty,
                     ) {

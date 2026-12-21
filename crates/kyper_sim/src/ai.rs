@@ -38,7 +38,7 @@ use crate::fitting::Fitting;
 use crate::guards::{GuardScout, GuardShip, firepower};
 use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig};
-use crate::input::{InventoryAction, ShipInput, Steering};
+use crate::input::{CarriedCanister, InventoryAction, ShipInput, Steering};
 use crate::inventory::{InventoryConfig, within_reach};
 use crate::item::{ItemConfig, ItemKind, ItemUse};
 use crate::light::{LightConfig, Sight};
@@ -1207,11 +1207,12 @@ fn fly_to_goals(
                         config.fire_tolerance,
                         beam_config.range * 0.5,
                     );
-                    next.inventory = hold
-                        .crystals()
-                        .best_kind()
-                        .filter(|_| holding)
-                        .map(|kind| InventoryAction::FillCanister { canister, kind });
+                    next.inventory = hold.crystals().best_kind().filter(|_| holding).map(|kind| {
+                        InventoryAction::FillCanister {
+                            canister: CarriedCanister::Towed(canister),
+                            kind,
+                        }
+                    });
                     next.brake = holding;
                 }
             }

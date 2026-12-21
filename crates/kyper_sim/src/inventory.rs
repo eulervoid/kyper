@@ -8,9 +8,11 @@
 //! - **Salvage:** an open hatch keeps what it holds ([`HatchContents`]); while the beam holds
 //!   the derelict, a ship takes from it what it wants, and the rest stays for anyone.
 //! - **Throwing out the back:** an item, weapon or module goes out as a pickup, crystals by
-//!   kind in canisters, with the ship's velocity and a push backwards.
+//!   kind in canisters, a canister on a mount as it is, with the ship's velocity and a push
+//!   backwards.
 //! - Equipping a spare weapon is [`crate::weapon::equip_weapons`]; moving crystals between
-//!   the hold and a canister the beam holds is [`crate::canister::transfer_canisters`].
+//!   the hold and a canister the beam holds or on a mount is
+//!   [`crate::canister::transfer_canisters`].
 //!
 //! Every instance changes the hold; only the authoritative one spawns and despawns the
 //! things that come and go (clients see those as the server replicates them).
@@ -20,6 +22,7 @@ use bevy::{ecs::entity::EntityHashSet, prelude::*};
 
 use crate::beam::TractorBeam;
 use crate::canister::{CanisterConfig, canister_loads, spawn_thrown_canister};
+use crate::canister_mount::{CanisterMounts, spawn_released_canister};
 use crate::crystal::Crystals;
 use crate::hold::{Hold, HoldConfig};
 use crate::input::{CrystalPortion, InventoryAction, PreviousShipInput, ShipInput};
@@ -203,7 +206,8 @@ pub(crate) fn take_from_hatches(
 
 /// A press of [`InventoryAction::Drop`] throws the thing out of the back as a pickup, and
 /// [`InventoryAction::DropCrystals`] throws crystals of a kind out in canisters (a batch, or
-/// all of them), with the ship's velocity and `throw_speed` backwards.
+/// all of them), and [`InventoryAction::DropCanister`] releases a canister off its mount,
+/// with the ship's velocity and `throw_speed` backwards.
 pub(crate) fn throw_out_things(
     mut commands: Commands,
     role: Res<SimRole>,
@@ -219,11 +223,12 @@ pub(crate) fn throw_out_things(
             &LinearVelocity,
             &ShipStats,
             &mut Hold,
+            &mut CanisterMounts,
         ),
         (With<Ship>, Without<ShipInactive>),
     >,
 ) {
-    for (input, previous, position, rotation, velocity, stats, mut hold) in &mut ships {
+    for (input, previous, position, rotation, velocity, stats, mut hold, mut mounts) in &mut ships {
         let backwards = *rotation * Vec2::NEG_Y;
         let throw_velocity = velocity.0 + backwards * config.throw_speed;
         match input.pressed_inventory(previous) {
@@ -265,6 +270,23 @@ pub(crate) fn throw_out_things(
                         throw_velocity,
                     );
                 }
+            }
+            Some(InventoryAction::DropCanister { mount }) => {
+                let Some(canister) = mounts.release(mount) else {
+                    continue;
+                };
+                if !role.is_authoritative() {
+                    continue;
+                }
+                let reach = stats.hull_reach() + canister_config.half_size.length();
+                spawn_released_canister(
+                    &mut commands,
+                    &canister_config,
+                    canister,
+                    position.0 + backwards * reach,
+                    Rot2::from(*rotation),
+                    throw_velocity,
+                );
             }
             Some(
                 InventoryAction::Take(_)

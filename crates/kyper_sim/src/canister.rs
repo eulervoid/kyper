@@ -3,8 +3,9 @@
 //! Some float loose in the arena from the start, empty, and mining rigs push out full
 //! ones ([`crate::rig`]). Ships throw crystals out of the back in them, and a destroyed
 //! ship's crystals come out in them ([`crate::inventory`]). Anyone can tow one with the
-//! tractor beam. While the beam holds a canister, the ship moves crystals of a kind from
-//! its hold into it and back ([`InventoryAction::FillCanister`],
+//! tractor beam, or carry it on a mount on its hull ([`crate::canister_mount`]). While the
+//! beam holds a canister, or it is on a mount, the ship moves crystals of a kind from its
+//! hold into it and back ([`InventoryAction::FillCanister`],
 //! [`InventoryAction::EmptyCanister`]). A transport collects canisters that come close
 //! ([`crate::transport`]), whoever filled them; shooting one open spills its contents.
 
@@ -19,10 +20,11 @@ use rand::RngExt;
 use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::TractorBeam;
+use crate::canister_mount::CanisterMounts;
 use crate::crystal::{CrystalConfig, CrystalKind, Crystals, Spill, spawn_crystal_pickups};
 use crate::health::{Destroyed, Health};
 use crate::hold::{Hold, HoldConfig};
-use crate::input::{InventoryAction, ShipInput};
+use crate::input::{CarriedCanister, InventoryAction, ShipInput};
 use crate::match_loop::MatchState;
 use crate::megastructure::MegastructureFootprint;
 use crate::mine::{Harm, Mine, hazard_spots};
@@ -45,6 +47,12 @@ pub struct CanisterConfig {
     pub half_size: Vec2,
     pub density: f32,
     pub max_health: f32,
+    /// Mass (kg) an empty canister on a mount adds to the ship; its crystals weigh like a
+    /// hold's load (`HoldConfig`). Far lighter than a loose one's body, which is sized to
+    /// be towed and shoved.
+    pub mounted_kilograms: f32,
+    /// Speed (m/s), on top of the ship's, at which a hit knocks a canister off its mount.
+    pub knock_speed: f32,
 }
 
 impl Default for CanisterConfig {
@@ -56,6 +64,8 @@ impl Default for CanisterConfig {
             half_size: Vec2::new(0.45, 0.7),
             density: 2.0,
             max_health: 40.0,
+            mounted_kilograms: 0.15,
+            knock_speed: 2.0,
         }
     }
 }
@@ -87,27 +97,40 @@ pub enum CanisterTransfer {
     Empty,
 }
 
-/// The canister a ship moves crystals to or from (see [`transfer_canisters`]), which way and
-/// of which kind, while the action is held and the beam holds that canister. Holding the
-/// beam alone moves nothing, so towing a canister off never empties the hold by accident.
-pub fn canister_transfer(
+/// The canister an input asks to move crystals to or from, which way and of which kind,
+/// whether or not the ship carries it (see [`canister_transfer`]).
+pub fn canister_action(
     input: &ShipInput,
-    beam: &TractorBeam,
-) -> Option<(Entity, CanisterTransfer, CrystalKind)> {
-    let (canister, transfer, kind) = match input.inventory? {
+) -> Option<(CarriedCanister, CanisterTransfer, CrystalKind)> {
+    match input.inventory? {
         InventoryAction::FillCanister { canister, kind } => {
-            (canister, CanisterTransfer::Fill, kind)
+            Some((canister, CanisterTransfer::Fill, kind))
         }
         InventoryAction::EmptyCanister { canister, kind } => {
-            (canister, CanisterTransfer::Empty, kind)
+            Some((canister, CanisterTransfer::Empty, kind))
         }
         InventoryAction::Take(_)
         | InventoryAction::TakeFromHatch { .. }
         | InventoryAction::Drop(_)
         | InventoryAction::DropCrystals { .. }
-        | InventoryAction::Equip(_) => return None,
-    };
-    (beam.target() == Some(canister)).then_some((canister, transfer, kind))
+        | InventoryAction::DropCanister { .. }
+        | InventoryAction::Equip(_) => None,
+    }
+}
+
+/// The canister a ship moves crystals to or from (see [`transfer_canisters`]), which way and
+/// of which kind, while the action is held and the ship carries the canister: its beam
+/// holds it, or it is on a mount. Holding the beam alone moves nothing, so towing a
+/// canister off never empties the hold by accident.
+pub fn canister_transfer(
+    input: &ShipInput,
+    beam: &TractorBeam,
+    mounts: &CanisterMounts,
+) -> Option<(CarriedCanister, CanisterTransfer, CrystalKind)> {
+    canister_action(input).filter(|(canister, ..)| match *canister {
+        CarriedCanister::Towed(entity) => beam.target() == Some(entity),
+        CarriedCanister::Mounted(mount) => mounts.get(mount).is_some(),
+    })
 }
 
 /// `crystals` packed into canisters: full ones, the most valuable first, and the rest in
@@ -219,42 +242,54 @@ pub(crate) fn scatter_canisters(
     }
 }
 
-/// Crystals of a kind move between the hold of a ship and the canister on its beam (see
-/// [`canister_transfer`]), one every `fill_ticks`: filling, until the hold has none of the
-/// kind left or the canister is full; emptying, until the canister has none of the kind
-/// left or the hold is full. A filled
-/// canister makes the ship lighter (`weigh_holds`) and keeps the crystals safe if it dies,
+/// Crystals of a kind move between the hold of a ship and the canister on its beam or a
+/// mount (see [`canister_transfer`]), one every `fill_ticks`: filling, until the hold has
+/// none of the kind left or the canister is full; emptying, until the canister has none of
+/// the kind left or the hold is full. A filled canister makes the ship lighter (`weigh_holds`) and keeps the crystals safe if it dies,
 /// unless someone takes the canister; emptying takes back a buffer, or loots a rival's
 /// canister without shooting it open.
 pub(crate) fn transfer_canisters(
     tick: Res<SimTick>,
     config: Res<CanisterConfig>,
     hold_config: Res<HoldConfig>,
-    mut ships: Query<(&ShipInput, &TractorBeam, &mut Hold), (With<Ship>, Without<ShipInactive>)>,
+    mut ships: Query<
+        (&ShipInput, &TractorBeam, &mut Hold, &mut CanisterMounts),
+        (With<Ship>, Without<ShipInactive>),
+    >,
     mut canisters: Query<&mut Canister>,
 ) {
     if !tick.0.is_multiple_of(config.fill_ticks.max(1) as u64) {
         return;
     }
-    for (input, beam, mut hold) in &mut ships {
-        let Some((target, transfer, kind)) = canister_transfer(input, beam) else {
+    for (input, beam, mut hold, mut mounts) in &mut ships {
+        let Some((carried, transfer, kind)) = canister_transfer(input, beam, &mounts) else {
             continue;
         };
-        let Ok(mut canister) = canisters.get_mut(target) else {
+        // Marked changed only when a unit moves.
+        let crystals = match carried {
+            CarriedCanister::Towed(entity) => canisters
+                .get_mut(entity)
+                .ok()
+                .map(|canister| canister.map_unchanged(|canister| &mut canister.crystals)),
+            CarriedCanister::Mounted(mount) => mounts
+                .reborrow()
+                .filter_map_unchanged(|mounts| mounts.get_mut(mount))
+                .map(|canister| canister.map_unchanged(|canister| &mut canister.crystals)),
+        };
+        let Some(mut crystals) = crystals else {
             continue;
         };
         match transfer {
-            CanisterTransfer::Fill if canister.has_room(&config) => {
+            CanisterTransfer::Fill if crystals.units() < config.capacity => {
                 let unit = hold.take_crystals_of(kind, 1);
                 if !unit.is_empty() {
-                    canister.crystals.add(unit);
+                    crystals.add(unit);
                 }
             }
             CanisterTransfer::Empty
-                if hold.room_for_crystals(&hold_config) > 0
-                    && canister.crystals.units_of(kind) > 0 =>
+                if hold.room_for_crystals(&hold_config) > 0 && crystals.units_of(kind) > 0 =>
             {
-                let unit = canister.crystals.take_of(kind, 1);
+                let unit = crystals.take_of(kind, 1);
                 hold.add_crystals(unit, &hold_config);
             }
             CanisterTransfer::Fill | CanisterTransfer::Empty => {}

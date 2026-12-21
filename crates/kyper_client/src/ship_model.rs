@@ -346,7 +346,7 @@ fn gimbal(off_axis: f32, thrust: f32) -> f32 {
 
 /// A convex `outline` (counter-clockwise, round the origin) raised to `height`: its top
 /// and its sides, which is all a top-down view sees.
-fn prism(outline: &[Vec2], height: f32) -> Mesh {
+pub(crate) fn prism(outline: &[Vec2], height: f32) -> Mesh {
     let mut positions = Vec::new();
     let mut normals = Vec::new();
     let mut indices = Vec::new();

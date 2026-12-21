@@ -6,6 +6,7 @@ use crate::beam::{BeamConfig, TractorBeam};
 use crate::crystal::Crystals;
 use crate::drill::{ClampPose, Drill, DrillConfig, approach_thrust};
 use crate::fitting::Fitting;
+use crate::guards::GuardShip;
 use crate::health::{Destroyed, Health, Shield};
 use crate::hold::{Hold, HoldConfig};
 use crate::input::{PointHeading, PreviousShipInput, ShipInput, Steering};
@@ -545,25 +546,38 @@ pub(crate) fn turn_turrets(
     }
 }
 
-fn destroy_ships(
+pub(crate) fn destroy_ships(
     mut commands: Commands,
     mut destroyed: MessageReader<Destroyed>,
     tick: Res<SimTick>,
     config: Res<ShipConfig>,
     settings: Res<MatchSettings>,
-    mut ships: Query<(&Position, &mut LinearVelocity, &mut AngularVelocity), With<Ship>>,
+    mut ships: Query<
+        (
+            &Position,
+            &mut LinearVelocity,
+            &mut AngularVelocity,
+            Has<GuardShip>,
+        ),
+        With<Ship>,
+    >,
 ) {
     for event in destroyed.read() {
-        let Ok((position, mut lin, mut ang)) = ships.get_mut(event.entity) else {
+        let Ok((position, mut lin, mut ang, guard)) = ships.get_mut(event.entity) else {
             continue;
         };
         lin.0 = Vec2::ZERO;
         ang.0 = 0.0;
+        // The Guards send new ships instead (PLAN §9.4).
+        let respawn_tick = match guard {
+            true => None,
+            false => config.respawn_tick(tick.0, settings.death_rule),
+        };
         commands
             .entity(event.entity)
             .insert(ShipInactive::Destroyed {
                 at: position.0,
-                respawn_tick: config.respawn_tick(tick.0, settings.death_rule),
+                respawn_tick,
             });
     }
 }

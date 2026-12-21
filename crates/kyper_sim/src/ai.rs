@@ -29,6 +29,7 @@ use crate::beam::{BeamConfig, TractorBeam};
 use crate::canister::{Canister, CanisterConfig};
 use crate::crystal::CrystalDeposit;
 use crate::drill::{Drill, DrillConfig};
+use crate::guards::GuardShip;
 use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig};
 use crate::input::{CanisterTransfer, ShipInput, Steering};
@@ -109,6 +110,9 @@ pub struct AiConfig {
     /// as long as the pilot would take to break the enemy's (both at their weapons'
     /// sustained rates, the pilot's shield charges counted in).
     pub flee_odds: f32,
+    /// A full hold makes a pilot careful: it raises the odds it takes to fight by this
+    /// share (`flee_odds × (1 + cargo_caution × fill)`).
+    pub cargo_caution: f32,
     /// How long (ticks) a fleeing pilot keeps hiding once it no longer sees the enemy.
     pub flee_ticks: u32,
     /// A fleeing pilot hides behind a rock at least `cover_radius` (m) across, within
@@ -172,6 +176,8 @@ impl Default for AiConfig {
             blast_margin: 2.5,
             // Even odds are worth a fight; worse are not.
             flee_odds: 1.0,
+            // A full hold needs twice the odds.
+            cargo_caution: 1.0,
             flee_ticks: 6 * TICK_HZ as u32,
             hide_range: 70.0,
             cover_radius: 3.0,
@@ -399,7 +405,10 @@ pub(crate) fn choose_goals(
         ),
         Without<ShipInactive>,
     >,
-    ships: Query<(&Position, &Weapons, &Shield, &Health), (With<Ship>, Without<ShipInactive>)>,
+    ships: Query<
+        (&Position, &Weapons, &Shield, &Health, Has<GuardShip>),
+        (With<Ship>, Without<ShipInactive>),
+    >,
     transports: Query<(Entity, &Transport, &Position, &Rotation, &Shield, &Health)>,
     canisters: Query<(Entity, &Canister, &Position)>,
     pickups: Query<(Entity, &Position, &Pickup)>,
@@ -604,26 +613,49 @@ pub(crate) fn choose_goals(
         )
         .filter(|(_, distance)| *distance <= config.salvage_range && !enemy_in_sight);
 
-        // Flee an enemy that would win the fight, and keep fleeing while it is in sight.
+        // Flee an enemy that would win the fight, and keep fleeing while it is in sight. The
+        // Guards fight together, so the ones in sight count as one enemy. The fuller the
+        // hold, the more there is to lose: the better the odds it takes to fight.
         let outmatched = |enemy: Entity| {
-            let Ok((_, enemy_weapons, enemy_shield, enemy_health)) = ships.get(enemy) else {
+            let Ok((.., guard)) = ships.get(enemy) else {
                 return false;
+            };
+            let enemies: Vec<_> = if guard {
+                sight
+                    .visible
+                    .iter()
+                    .filter_map(|&e| ships.get(e).ok())
+                    .filter(|(.., guard)| *guard)
+                    .collect()
+            } else {
+                ships.get(enemy).into_iter().collect()
             };
             let shield_charges = hold.count(ItemKind::ShieldCharge) as f32
                 * item_config.shield_charge_amount.min(shield.max);
-            let survive_secs = time_to_break(
-                &weapon_configs,
-                enemy_weapons.fitted(),
-                shield.charge + shield_charges,
-                health.current,
-            );
-            let win_secs = time_to_break(
-                &weapon_configs,
-                weapon,
-                enemy_shield.charge,
-                enemy_health.current,
-            );
-            survive_secs < win_secs * config.flee_odds
+            let enemy_rate = |surface| {
+                enemies
+                    .iter()
+                    .map(|(_, enemy_weapons, ..)| {
+                        weapon_configs.sustained_damage_rate(enemy_weapons.fitted(), surface)
+                    })
+                    .sum::<f32>()
+                    .max(1e-3)
+            };
+            let survive_secs = (shield.charge + shield_charges).max(0.0)
+                / enemy_rate(HitSurface::Shield)
+                + health.current.max(0.0) / enemy_rate(HitSurface::Hull);
+            let win_secs: f32 = enemies
+                .iter()
+                .map(|(_, _, enemy_shield, enemy_health, _)| {
+                    time_to_break(
+                        &weapon_configs,
+                        weapon,
+                        enemy_shield.charge,
+                        enemy_health.current,
+                    )
+                })
+                .sum();
+            survive_secs < win_secs * config.flee_odds * (1.0 + config.cargo_caution * fill)
         };
         let fleeing = matches!(pilot.goal, AiGoal::Flee { .. });
         let flee = match enemy {
@@ -754,7 +786,12 @@ fn combat_weapon(weapons: &Weapons, hold: &Hold, configs: &WeaponConfigs) -> Wea
 }
 
 /// How long (s) `weapon` takes to break `shield` and then `hull` at its sustained rate.
-fn time_to_break(configs: &WeaponConfigs, weapon: WeaponKind, shield: f32, hull: f32) -> f32 {
+pub(crate) fn time_to_break(
+    configs: &WeaponConfigs,
+    weapon: WeaponKind,
+    shield: f32,
+    hull: f32,
+) -> f32 {
     let rate = |surface| configs.sustained_damage_rate(weapon, surface).max(1e-3);
     shield.max(0.0) / rate(HitSurface::Shield) + hull.max(0.0) / rate(HitSurface::Hull)
 }
@@ -1187,24 +1224,9 @@ fn fly_to_goals(
         if drill_busy && drill.rock() != mining {
             next.drill = !input.drill;
         }
-        if let Ok(direction) = Dir2::new(velocity.0) {
-            let look_ahead = 5.0 + velocity.length() * 1.2;
-            let filter = SpatialQueryFilter::from_excluded_entities([ship]);
-            if let Some(hit) =
-                spatial.cast_ray_predicate(here, direction, look_ahead, true, &filter, &|e| {
-                    obstacles.contains(e) && Some(e) != mining
-                })
-            {
-                let urgency = 1.0 - hit.distance / look_ahead;
-                let side = if direction.perp().dot(hit.normal) >= 0.0 {
-                    1.0
-                } else {
-                    -1.0
-                };
-                thrust = (thrust + direction.perp() * side * urgency * 1.5 + hit.normal * urgency)
-                    .clamp_length_max(1.0);
-            }
-        }
+        thrust = steer_around_rocks(&spatial, ship, here, velocity.0, thrust, |e| {
+            obstacles.contains(e) && Some(e) != mining
+        });
 
         // Keep clear of the mines in sight.
         let keep_out = mine_config.trigger_radius + config.mine_margin;
@@ -1240,7 +1262,7 @@ fn beam_onto(
 /// Use a shield charge as soon as the shield breaks, and a repair kit once the hull is
 /// low; fleeing from a threat in sight, drop smoke, or else a mine. Runs after
 /// `fly_to_goals`, which releases the button every tick.
-fn use_items(
+pub(crate) fn use_items(
     config: Res<AiConfig>,
     mut pilots: Query<
         (
@@ -1282,9 +1304,44 @@ fn use_items(
     }
 }
 
+/// `thrust` adjusted to steer a ship at `here` round the first rock (`is_rock`) ahead on
+/// its course: sideways, harder the closer it is.
+pub(crate) fn steer_around_rocks(
+    spatial: &SpatialQuery,
+    ship: Entity,
+    here: Vec2,
+    velocity: Vec2,
+    thrust: Vec2,
+    is_rock: impl Fn(Entity) -> bool,
+) -> Vec2 {
+    let Ok(direction) = Dir2::new(velocity) else {
+        return thrust;
+    };
+    let look_ahead = 5.0 + velocity.length() * 1.2;
+    let filter = SpatialQueryFilter::from_excluded_entities([ship]);
+    let Some(hit) =
+        spatial.cast_ray_predicate(here, direction, look_ahead, true, &filter, &is_rock)
+    else {
+        return thrust;
+    };
+    let urgency = 1.0 - hit.distance / look_ahead;
+    let side = if direction.perp().dot(hit.normal) >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    (thrust + direction.perp() * side * urgency * 1.5 + hit.normal * urgency).clamp_length_max(1.0)
+}
+
 /// `thrust` adjusted to keep a ship at `here` out of the `keep_out` radius around a mine:
 /// straight away from it once inside, sideways if the course leads too close.
-fn avoid_mine(here: Vec2, velocity: Vec2, thrust: Vec2, mine: Vec2, keep_out: f32) -> Vec2 {
+pub(crate) fn avoid_mine(
+    here: Vec2,
+    velocity: Vec2,
+    thrust: Vec2,
+    mine: Vec2,
+    keep_out: f32,
+) -> Vec2 {
     let from_mine = here - mine;
     if from_mine.length() < keep_out {
         return from_mine.normalize_or(Vec2::X);
@@ -1309,7 +1366,13 @@ fn avoid_mine(here: Vec2, velocity: Vec2, thrust: Vec2, mine: Vec2, keep_out: f3
 
 /// Thrust (length <= 1) towards `target`, aiming for `speed` and slowing down within
 /// `arrival_radius`.
-fn seek(here: Vec2, velocity: Vec2, target: Vec2, speed: f32, arrival_radius: f32) -> Vec2 {
+pub(crate) fn seek(
+    here: Vec2,
+    velocity: Vec2,
+    target: Vec2,
+    speed: f32,
+    arrival_radius: f32,
+) -> Vec2 {
     let offset = target - here;
     let distance = offset.length();
     let desired_speed = if arrival_radius > 0.0 {

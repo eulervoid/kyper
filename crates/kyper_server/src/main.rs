@@ -118,6 +118,7 @@ fn main() {
         network: IrohNetwork::Internet,
     })
     .insert_resource(settings)
+    .insert_resource(guard_config())
     .add_systems(Startup, move |mut commands: Commands| {
         kyper_net::server::start_server(
             &mut commands,
@@ -128,6 +129,21 @@ fn main() {
     })
     .add_observer(print_invite)
     .run();
+}
+
+/// `KYPER_GUARD_ALERT=lockdown` (any stage, `clock` or `off`) fixes how the Guards come in,
+/// like in a local match (see the client's `debug` module).
+fn guard_config() -> GuardConfig {
+    let mut config = GuardConfig::default();
+    if let Ok(value) = std::env::var("KYPER_GUARD_ALERT") {
+        match GuardSchedule::parse(&value) {
+            Some(schedule) => config.schedule = schedule,
+            None => warn!(
+                "KYPER_GUARD_ALERT: no schedule {value:?} (off, clock, unaware, patrol, search, lockdown)"
+            ),
+        }
+    }
+    config
 }
 
 /// `invite <code>` on stdout, for players and for scripts that start a client to join

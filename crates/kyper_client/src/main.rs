@@ -16,6 +16,7 @@ mod explosion;
 mod fog;
 mod gamepad_mappings;
 mod glimpse;
+mod guards;
 mod gun;
 mod hit;
 mod hud;
@@ -103,7 +104,7 @@ fn main() {
             hud::plugin,
             item_menu::plugin,
             glimpse::plugin,
-            tracking::plugin,
+            (tracking::plugin, guards::plugin),
         ))
         .add_plugins((
             ui::plugin,

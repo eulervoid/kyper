@@ -29,6 +29,7 @@ pub mod flare;
 pub mod fog;
 pub mod geometry;
 pub mod grappler;
+pub mod guards;
 pub mod health;
 pub mod hold;
 pub mod impact;
@@ -77,6 +78,11 @@ pub mod prelude {
     pub use crate::flare::{Flare, FlareConfig};
     pub use crate::fog::{FogBlob, FogCloud, FogConfig, FogKind};
     pub use crate::grappler::{Grappler, GrapplerConfig};
+    pub use crate::guards::{
+        AttackRole, GuardAlert, GuardArrival, GuardConfig, GuardContact, GuardIntel, GuardOrder,
+        GuardPilot, GuardRole, GuardSchedule, GuardShip, GuardSquad, IntelSource, NextGuardAlert,
+        SquadTask, spawn_guard_ship, spawn_squad_at,
+    };
     pub use crate::health::{Health, HitZone, HitZones, Shield, ShieldBroken};
     pub use crate::hold::{Hold, HoldConfig, Thing};
     pub use crate::impact::ImpactConfig;
@@ -262,7 +268,7 @@ impl Plugin for SimPlugin {
                     explosion::plugin,
                 ),
                 (light::plugin, concealment::plugin, slice::plugin),
-                ai::plugin,
+                (ai::plugin, guards::plugin),
                 arena::plugin,
                 match_loop::plugin,
             ))

@@ -5071,6 +5071,11 @@ fn soak(guards: GuardSchedule) {
     let mut probes_dropped = std::collections::HashSet::new();
     // Ticks a ship was known to the Guards, by how they last learned of it.
     let mut intel: std::collections::HashMap<&'static str, u32> = Default::default();
+    let mut scouts = std::collections::HashMap::new();
+    let mut scouts_in = 0;
+    let mut scouts_lost = 0;
+    let mut signals_done = 0;
+    let mut signals_stopped = 0;
     for _ in 0..ticks {
         app.update();
         if match_state(&app) != MatchState::Running {
@@ -5118,6 +5123,30 @@ fn soak(guards: GuardSchedule) {
             };
             *intel.entry(source).or_default() += 1;
         }
+        // Each scout's state last tick: one gone is shot down (they only leave that way),
+        // one that went from signalling to shadowing finished its signal.
+        let mut q = app.world_mut().query::<(Entity, &GuardScout)>();
+        let now: std::collections::HashMap<Entity, GuardScout> =
+            q.iter(app.world()).map(|(e, scout)| (e, *scout)).collect();
+        for (scout, before) in &scouts {
+            match (before, now.get(scout)) {
+                (_, None) => scouts_lost += 1,
+                (GuardScout::Signalling { .. }, Some(GuardScout::Shadowing { .. })) => {
+                    signals_done += 1
+                }
+                _ => {}
+            }
+            if matches!(before, GuardScout::Signalling { .. })
+                && !matches!(
+                    now.get(scout),
+                    Some(GuardScout::Signalling { .. } | GuardScout::Shadowing { .. })
+                )
+            {
+                signals_stopped += 1;
+            }
+        }
+        scouts_in += now.keys().filter(|e| !scouts.contains_key(e)).count();
+        scouts = now;
     }
     let elapsed = started.elapsed();
     println!(
@@ -5134,6 +5163,10 @@ fn soak(guards: GuardSchedule) {
         "guard probes: {} dropped, {} left; intel ticks: {intel:?}",
         probes_dropped.len(),
         guard_probes(&mut app).len()
+    );
+    println!(
+        "scouts: {scouts_in} came in, {scouts_lost} shot down; \
+         {signals_done} signals finished, {signals_stopped} stopped"
     );
     // Ended early (every AI ship out): what it left.
     if let Some(results) = app.world().get_resource::<MatchResults>() {

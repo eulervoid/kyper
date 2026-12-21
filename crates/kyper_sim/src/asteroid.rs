@@ -507,7 +507,7 @@ pub(crate) fn spawn_asteroid_field(
 
         if pos.length() < field.spawn_clearance + radius
             || !footprint.is_clear(pos, radius + 2.0)
-            || !clear_of_zones(&zones, pos, radius + 2.0)
+            || !clear_of_zones(zones.iter(), pos, radius + 2.0)
         {
             continue;
         }

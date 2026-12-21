@@ -206,7 +206,7 @@ pub(super) fn bring_in_scouts(
     for _ in 0..ARRIVAL_TRIES {
         let outward = Vec2::from_angle(rng.random_range(0.0..TAU));
         let candidate = outward * (arena.radius - config.edge_inset);
-        if !clear_of_zones(&zones, candidate, ZONE_CLEARANCE) {
+        if !clear_of_zones(zones.iter(), candidate, ZONE_CLEARANCE) {
             continue;
         }
         inward = -outward;

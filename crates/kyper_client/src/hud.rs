@@ -1343,7 +1343,7 @@ fn update_hud(
             SignalIcon::Hidden
         };
 
-        let in_zone = zone_at(&zones, position.0).is_some();
+        let in_zone = zone_at(zones.iter(), position.0).is_some();
         let nearest_zone = zones.iter().min_by(|a, b| {
             let distance = |zone: &ExtractionZone| zone.centre.distance(position.0);
             distance(a).total_cmp(&distance(b))

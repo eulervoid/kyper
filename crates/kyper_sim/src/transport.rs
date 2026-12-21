@@ -711,7 +711,7 @@ pub(crate) fn charge_beacons(
         .map(|transport| transport.caller)
         .collect();
     for (ship, input, position, mut charge, mut exposure) in &mut ships {
-        if !input.beacon || callers.contains(&ship) || zone_at(&zones, position.0).is_none() {
+        if !input.beacon || callers.contains(&ship) || zone_at(zones.iter(), position.0).is_none() {
             charge.set_if_neq(BeaconCharge::default());
             continue;
         }

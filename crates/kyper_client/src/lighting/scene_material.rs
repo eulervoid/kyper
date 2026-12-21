@@ -1,7 +1,8 @@
 //! One material for everything drawn in the world (PLAN §7.4): Bevy's `StandardMaterial`,
 //! lit by Bevy's lights and shadow maps, extended with the game's rules: the lamps blocked by
 //! the cross-sections in the plane and as faint as their owners are drawn, every light dimmed
-//! by the fog clouds it crosses (`scene_lighting.wesl`), fog of war, glimpse fading and rock surface detail.
+//! by the fog clouds it crosses (`scene_lighting.wesl`), fog of war, glimpse fading, rock surface detail,
+//! the haze below the plane and overhangs cut away above what the view draws (`plane_depth.wesl`).
 
 use bevy::{
     asset::{embedded_asset, embedded_path},
@@ -26,6 +27,7 @@ pub type SceneMaterial = ExtendedMaterial<StandardMaterial, SceneExtension>;
 pub(super) fn plugin(app: &mut App) {
     embedded_asset!(app, "scene_material.wesl");
     embedded_asset!(app, "scene_prepass.wesl");
+    embedded_asset!(app, "plane_depth.wesl");
     app.add_plugins(MaterialPlugin::<SceneMaterial>::default())
         .add_systems(PostUpdate, update_scene_materials);
 }
@@ -44,11 +46,13 @@ pub fn scene_material(
                 glimpse: GlimpseLooks::default().shader_params(),
                 sight_fog: sight_fog.shader_value(),
                 surface: SceneSurface::Plain.shader_value(),
+                cutaway: Cutaway::Never.shader_value(),
             },
             rock_texture: None,
             slice_lamps: scene_buffers.slice_lamps.clone(),
             slice_rows: scene_buffers.slice_rows.clone(),
             fog_clouds: scene_buffers.fog_clouds.clone(),
+            cutaway: scene_buffers.cutaway.clone(),
         },
     }
 }
@@ -62,6 +66,24 @@ pub fn rock_scene_material(
     let mut material = scene_material(scene_buffers, base, SightFog::Unfogged);
     material.extension.params.surface = SceneSurface::Rock.shader_value();
     material.extension.rock_texture = Some(rock_texture.0.clone());
+    material
+}
+
+/// `base` with the megastructure's plating (`SceneSurface::Plating`): a line where it
+/// crosses the plane.
+pub fn plating_scene_material(
+    scene_buffers: &SceneBuffers,
+    base: StandardMaterial,
+) -> SceneMaterial {
+    let mut material = scene_material(scene_buffers, base, SightFog::Unfogged);
+    material.extension.params.surface = SceneSurface::Plating.shader_value();
+    material
+}
+
+/// `material` for an overhang: cut away around what the view draws in the plane under it
+/// (`Cutaway::AroundDrawn`).
+pub fn overhang(mut material: SceneMaterial) -> SceneMaterial {
+    material.extension.params.cutaway = Cutaway::AroundDrawn.shader_value();
     material
 }
 
@@ -96,6 +118,27 @@ impl SightFog {
     }
 }
 
+/// Whether a thing is cut away where it would hide what the view draws in the plane under
+/// it (`lighting::cutaway`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cutaway {
+    /// Most things: they lie in the plane or below it, or block it anyway.
+    Never,
+    /// Overhangs: their pixels above the plane are dithered away in a circle around each
+    /// point the view draws, where the view ray through them meets the plane.
+    AroundDrawn,
+}
+
+impl Cutaway {
+    /// Must match the constants in `plane_depth.wesl`.
+    fn shader_value(self) -> u32 {
+        match self {
+            Cutaway::Never => 0,
+            Cutaway::AroundDrawn => 1,
+        }
+    }
+}
+
 /// What a surface is like, finer than its mesh.
 #[derive(Clone, Copy)]
 enum SceneSurface {
@@ -106,6 +149,9 @@ enum SceneSurface {
     /// `asteroid_mesh`), and a faint sky light from above, so tops turned away from the
     /// low star still show their shape. Meshes without both UVs are drawn plain.
     Rock,
+    /// The megastructure's plating: a thin lit line where it crosses the plane (its
+    /// waterline), outlining the cross-section that blocks ships.
+    Plating,
 }
 
 impl SceneSurface {
@@ -114,6 +160,7 @@ impl SceneSurface {
         match self {
             SceneSurface::Plain => 0,
             SceneSurface::Rock => 1,
+            SceneSurface::Plating => 2,
         }
     }
 }
@@ -134,18 +181,22 @@ pub struct SceneExtension {
     slice_rows: Handle<ShaderBuffer>,
     #[storage(122, read_only)]
     fog_clouds: Handle<ShaderBuffer>,
+    /// `SceneBuffers::cutaway`: what each view draws in the plane.
+    #[storage(123, read_only)]
+    cutaway: Handle<ShaderBuffer>,
 }
 
 /// Must match `SceneParams` in `scene_material.wesl`.
 #[derive(ShaderType, Clone)]
 struct SceneParams {
-    /// `GlimpseLooks::shader_params`: how faintly glimpsed things are drawn. First, as
-    /// `scene_prepass.wesl` reads only this.
+    /// `GlimpseLooks::shader_params`: how faintly glimpsed things are drawn.
     glimpse: Vec4,
     /// `SightFog` as the shader reads it.
     sight_fog: u32,
     /// `SceneSurface` as the shader reads it.
     surface: u32,
+    /// `Cutaway` as the shader reads it. `scene_prepass.wesl` reads it too.
+    cutaway: u32,
 }
 
 impl MaterialExtension for SceneExtension {

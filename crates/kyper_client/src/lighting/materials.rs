@@ -24,7 +24,7 @@ pub(super) fn plugin(app: &mut App) {
 }
 
 /// Shader modules other shaders import (`visibility.wesl`, `slice_visibility.wesl`,
-/// `scene_lighting.wesl`, `media.wesl`, `fog_shade.wesl`), kept loaded: Bevy only loads the
+/// `scene_lighting.wesl`, `media.wesl`, `fog_shade.wesl`, `plane_depth.wesl`), kept loaded: Bevy only loads the
 /// imports of embedded shaders that something holds.
 #[derive(Resource)]
 struct SharedShaders(#[allow(dead_code)] Vec<Handle<Shader>>);
@@ -38,6 +38,7 @@ impl FromWorld for SharedShaders {
             load(embedded_path!("slice_visibility.wesl")),
             load(embedded_path!("scene_lighting.wesl")),
             load(embedded_path!("media.wesl")),
+            load(embedded_path!("plane_depth.wesl")),
             load(embedded_path!("fog_shade.wesl")),
         ])
     }

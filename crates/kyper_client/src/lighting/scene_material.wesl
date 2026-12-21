@@ -12,12 +12,14 @@ import super::media::fogged;
 import super::visibility::{view_index, drawn_clarity, glimpsed, dithered_out};
 import super::slice_visibility::in_sight;
 import super::scene_lighting::apply_scene_lighting;
+import super::plane_depth::{cut_away, depth_hazed, waterline};
 
-/// `SceneParams` in `scene_material.rs`. `scene_prepass.wesl` reads only the first.
+/// `SceneParams` in `scene_material.rs`. `scene_prepass.wesl` reads it too.
 struct SceneParams {
     glimpse: vec4<f32>,
     sight_fog: u32,
     surface: u32,
+    cutaway: u32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> params: SceneParams;
@@ -30,6 +32,7 @@ const SIGHT_FOG_FOGGED: u32 = 0u;
 
 /// `SceneSurface` in `scene_material.rs`.
 const SURFACE_ROCK: u32 = 1u;
+const SURFACE_PLATING: u32 = 2u;
 /// The rock texture repeats every this many metres of source space.
 const ROCK_PERIOD: f32 = 8.0;
 /// How far the rock texture's grain tilts the normal, at its period and at the finer
@@ -80,6 +83,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     if dithered_out(params.glimpse, clarity, in.position.xy) {
         discard;
     }
+    // Overhangs: cut away above what the view draws, like the prepass does.
+    if cut_away(params.cutaway, view, in.world_position.xyz, in.position.xy) {
+        discard;
+    }
 
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     pbr_input.material.base_color = alpha_discard(
@@ -106,6 +113,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     } else {
         out.color = pbr_input.material.base_color;
     }
+    if params.surface == SURFACE_PLATING {
+        out.color += vec4(waterline(in.world_position.z), 0.0);
+    }
+    // Below the plane: hazed with depth, out of play.
+    out.color = vec4(depth_hazed(out.color.rgb, in.world_position.z), out.color.a);
     // Things in the plane fog like the ground they are on; solid bodies are always visible.
     if params.sight_fog == SIGHT_FOG_FOGGED {
         let seen = in_sight(view, in.world_position.xy);

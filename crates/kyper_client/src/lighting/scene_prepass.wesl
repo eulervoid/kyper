@@ -1,7 +1,7 @@
 // Prepass of `SceneMaterial` (depth, normals and motion vectors for SSAO and TAA): Bevy's
 // standard prepass for our materials (no normal maps), dropping the pixels
-// `scene_material.wesl` drops on glimpsed things, so what lies behind them is not hidden
-// by depth they don't draw.
+// `scene_material.wesl` drops on glimpsed things and cut-away overhangs, so what lies
+// behind them is not hidden by depth they don't draw.
 import bevy_pbr::{
     prepass::io as prepass_io,
     render::{
@@ -13,17 +13,25 @@ import bevy_pbr::{
     },
 };
 import super::visibility::{view_index, drawn_clarity, dithered_out};
+import super::plane_depth::cut_away;
 
-/// The start of `SceneParams` in `scene_material.wesl`.
+/// `SceneParams` in `scene_material.wesl`.
 struct ScenePrepassParams {
     glimpse: vec4<f32>,
+    sight_fog: u32,
+    surface: u32,
+    cutaway: u32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> params: ScenePrepassParams;
 
 fn drop_glimpsed(in: prepass_io::VertexOutput) {
-    let clarity = drawn_clarity(in.instance_index, i32(view_index()));
+    let view = view_index();
+    let clarity = drawn_clarity(in.instance_index, i32(view));
     if dithered_out(params.glimpse, clarity, in.position.xy) {
+        discard;
+    }
+    if cut_away(params.cutaway, view, in.world_position.xyz, in.position.xy) {
         discard;
     }
 }

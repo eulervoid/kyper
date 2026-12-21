@@ -57,6 +57,8 @@
 //! `KYPER_GUARD_ALERT=lockdown` holds the Guards' alert at that stage all match long, from
 //! the start (`unaware`, `patrol`, `search`, `lockdown`; `off` keeps them away, `clock` is
 //! the normal rise), to look at squads without waiting (local matches and `KYPER_HOST`).
+//! `KYPER_GUARD_PROBE_AT=<x>,<y>` drops a GuardProbe there (m) once the match started, to
+//! look at one without waiting for a squad to drop it (local matches only).
 //! `KYPER_NOTICES=1` keeps the longest notices showing in every view's notice area, and
 //! the longest salvage and canister prompts in its prompt slot, to check that nothing in
 //! the HUD draws over anything else.
@@ -232,6 +234,7 @@ pub fn plugin(app: &mut App) {
         (
             move_ships_once.run_if(|| std::env::var_os("KYPER_SHIP_AT").is_some()),
             set_rig_once.run_if(|| std::env::var_os("KYPER_RIG").is_some()),
+            drop_guard_probe_once.run_if(|| std::env::var_os("KYPER_GUARD_PROBE_AT").is_some()),
         )
             .chain()
             .run_if(in_state(GameState::Match))
@@ -783,6 +786,29 @@ fn move_ships_once(
         }
     }
     info!("KYPER_SHIP_AT: local ships moved to {spot}");
+}
+
+/// `KYPER_GUARD_PROBE_AT`, see the module docs.
+fn drop_guard_probe_once(
+    mut commands: Commands,
+    mut dropped: Local<bool>,
+    tick: Res<SimTick>,
+    config: Res<GuardConfig>,
+) {
+    if *dropped {
+        return;
+    }
+    *dropped = true;
+    let value = std::env::var("KYPER_GUARD_PROBE_AT").unwrap_or_default();
+    let spot = value
+        .split_once(',')
+        .and_then(|(x, y)| Some(Vec2::new(x.trim().parse().ok()?, y.trim().parse().ok()?)));
+    let Some(spot) = spot else {
+        warn!("KYPER_GUARD_PROBE_AT: {value:?} is no position, give x,y");
+        return;
+    };
+    spawn_guard_probe(&mut commands, &config, spot, tick.0);
+    info!("KYPER_GUARD_PROBE_AT: a GuardProbe dropped at {spot}");
 }
 
 /// `KYPER_RIG`, see the module docs.

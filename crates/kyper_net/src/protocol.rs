@@ -6,7 +6,7 @@ use avian2d::prelude::*;
 use bevy::prelude::*;
 use kyper_profile::Profile;
 use kyper_sim::drill::Drill;
-use kyper_sim::guards::{GuardArrival, GuardShip};
+use kyper_sim::guards::{GuardArrival, GuardProbe, GuardShip};
 use kyper_sim::rig::MiningRig;
 
 use crate::contacts::ServerContacts;
@@ -348,6 +348,9 @@ impl Plugin for ProtocolPlugin {
         // The role changes only by the server's squad orders; clients just show it.
         app.component::<GuardShip>().replicate();
         app.component::<GuardArrival>().replicate();
+        // Dropped and scanned by the server only; clients just show it (the body is
+        // predicted like a rock's).
+        app.component::<GuardProbe>().replicate();
         app.component::<ProjectileHit>().replicate();
         register_physics_state(app);
     }

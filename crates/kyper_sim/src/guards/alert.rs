@@ -68,6 +68,15 @@ impl GuardAlert {
         }
     }
 
+    /// Most GuardProbes in the arena at once.
+    pub fn probe_cap(self, config: &GuardConfig) -> usize {
+        match self {
+            GuardAlert::Unaware | GuardAlert::Patrol => 0,
+            GuardAlert::Search => config.search_probes,
+            GuardAlert::Lockdown => config.lockdown_probes,
+        }
+    }
+
     /// Upper-case name for the HUD and logs.
     pub fn label(self) -> &'static str {
         match self {
@@ -220,5 +229,10 @@ mod tests {
         assert_eq!(GuardSchedule::parse("off"), Some(GuardSchedule::Absent));
         assert_eq!(GuardSchedule::parse("soon"), None);
         assert_eq!(GuardAlert::squad_cap(GuardAlert::Unaware, &config), 0);
+        assert_eq!(
+            GuardAlert::Patrol.probe_cap(&config),
+            0,
+            "probes from Search on"
+        );
     }
 }

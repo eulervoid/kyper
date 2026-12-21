@@ -1768,7 +1768,7 @@ fn aim_sentries(
 /// render layer: gizmos ignore `Visibility` and the layers `apply_sight` sets, so each
 /// view checks `LocalSight` itself and draws only on its own layer.
 #[derive(Default, Reflect, GizmoConfigGroup)]
-struct SightGizmos<const VIEW: usize>;
+pub(crate) struct SightGizmos<const VIEW: usize>;
 
 fn configure_sight_gizmos(mut store: ResMut<GizmoConfigStore>) {
     fn configure<const VIEW: usize>(store: &mut GizmoConfigStore) {

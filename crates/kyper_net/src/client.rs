@@ -7,6 +7,7 @@ use bevy::prelude::*;
 use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_physics};
 use kyper_sim::canister::canister_physics;
 use kyper_sim::grappler::grappler_physics;
+use kyper_sim::guards::guard_probe_body;
 use kyper_sim::mine::mine_physics;
 use kyper_sim::pickup::pickup_physics;
 use kyper_sim::prelude::*;
@@ -54,6 +55,7 @@ impl Plugin for NetClientPlugin {
         .add_observer(mine_blueprint)
         .add_observer(seeker_blueprint)
         .add_observer(probe_blueprint)
+        .add_observer(guard_probe_blueprint)
         .add_observer(flare_blueprint)
         .add_observer(decoy_blueprint)
         .add_observer(sentry_blueprint)
@@ -334,6 +336,19 @@ fn probe_blueprint(
         commands
             .entity(trigger.entity)
             .insert(probe_physics(&config));
+    }
+}
+
+fn guard_probe_blueprint(
+    trigger: On<Add<GuardProbe>>,
+    without_body: Query<(), Without<RigidBody>>,
+    config: Res<GuardConfig>,
+    mut commands: Commands,
+) {
+    if without_body.contains(trigger.entity) {
+        commands
+            .entity(trigger.entity)
+            .insert(guard_probe_body(&config));
     }
 }
 

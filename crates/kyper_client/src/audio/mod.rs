@@ -65,7 +65,11 @@ pub fn plugin(app: &mut App) {
                 play_mine_arming,
                 play_scavenger_spotting,
                 play_track_chirps,
-                (play_guard_flankers, play_guard_arrivals),
+                (
+                    play_guard_flankers,
+                    play_guard_arrivals,
+                    play_guard_probe_finds,
+                ),
                 mute_while_paused,
             ),
         )
@@ -955,6 +959,22 @@ fn play_guard_arrivals(
                 Playing::new(seed).speed(0.5 + wobble(seed)),
             );
         }
+    }
+}
+
+/// A GuardProbe that found the player's ship: the scavenger's chirp, deep, at the probe,
+/// until the Guards have sounds of their own.
+fn play_guard_probe_finds(
+    mut found: MessageReader<crate::guards::GuardProbeFoundShip>,
+    mut sounds: OneShots,
+) {
+    for find in found.read() {
+        let seed = find.ship.to_bits();
+        sounds.play(
+            SoundFile::ScavengerSpots,
+            find.probe_position,
+            Playing::new(seed).speed(0.55 + wobble(seed)),
+        );
     }
 }
 

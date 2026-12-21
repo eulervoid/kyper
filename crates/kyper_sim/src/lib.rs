@@ -80,8 +80,8 @@ pub mod prelude {
     pub use crate::grappler::{Grappler, GrapplerConfig};
     pub use crate::guards::{
         AttackRole, GuardAlert, GuardArrival, GuardConfig, GuardContact, GuardIntel, GuardOrder,
-        GuardPilot, GuardRole, GuardSchedule, GuardShip, GuardSquad, IntelSource, NextGuardAlert,
-        SquadTask, spawn_guard_ship, spawn_squad_at,
+        GuardPilot, GuardProbe, GuardRole, GuardSchedule, GuardShip, GuardSquad, IntelSource,
+        NextGuardAlert, SquadTask, spawn_guard_probe, spawn_guard_ship, spawn_squad_at,
     };
     pub use crate::health::{Health, HitZone, HitZones, Shield, ShieldBroken};
     pub use crate::hold::{Hold, HoldConfig, Thing};

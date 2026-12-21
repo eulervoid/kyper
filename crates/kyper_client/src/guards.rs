@@ -5,19 +5,30 @@
 //!   ([`GUARD_ACCENT`]) along its spine. The accent shows the ship's part in its squad: dim
 //!   in formation, steady in a fight, and the flanker's blinks bright as it breaks off
 //!   (`audio` plays a signal with it), so a player sees "one is going round".
+//! - **GuardProbes:** a squat dark hexagonal buoy with three vanes, an accent ring and a
+//!   cold white light, in the same style. Each scan sends a ring out to where it reaches,
+//!   and a faint ring marks that reach for as long as the view sees the probe. When it
+//!   finds a ship, the ring and the accent flash; when it finds the view's own ship, a
+//!   notice says so and `audio` plays a deep chirp ([`GuardProbeFoundShip`]).
 //! - **HUD:** the match bar shows the alert stage and when the next one starts; a stage
 //!   change and every squad warping in are notices ([`HudNotice`]), and `render` points an
 //!   arrow at the view's edge to where the squad came in for as long as the notice shows.
 //!   Kept apart from `hud` so its layout can be restyled freely.
 
+use std::f32::consts::{FRAC_PI_2, TAU};
+
+use avian2d::prelude::*;
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use kyper_sim::guards::GUARD_ARRIVAL_TICKS;
+use kyper_sim::slice::CrossSection;
 use kyper_sim::{TICK_HZ, prelude::*};
 
 use crate::GameState;
 use crate::camera::PlayerView;
 use crate::hud::{HudNotice, MatchBar, QUIET, column_rule};
 use crate::lighting::{Finish, SceneBuffers, SceneMaterial, SightFog, scene_material};
+use crate::render::{BEAM_Z, LocalSight, SightGizmos};
 use crate::ship_model::{ShipModelPart, prism};
 use crate::ui::{self, UiFont};
 
@@ -34,9 +45,25 @@ const ACCENT_FLANKER: [f32; 2] = [2.0, 14.0];
 const FLANKER_BLINK_HZ: f32 = 3.0;
 const RUNNING_LIGHT_BRIGHTNESS: f32 = 6.0;
 
+/// A GuardProbe's accent: dim while it only scans, bright for a moment when it finds a
+/// ship.
+const PROBE_ACCENT_SCANNING: f32 = 2.0;
+const PROBE_ACCENT_FOUND: f32 = 16.0;
+/// How long (s) a probe's find shows: the flash, and the brighter ring.
+const PROBE_FOUND_SECS: f32 = 0.6;
+/// How long (s) the ring of a scan takes to reach the scan's range, and how bright it
+/// starts; the faint ring that marks the range.
+const PROBE_PULSE_SECS: f32 = 1.0;
+const PROBE_PULSE_ALPHA: f32 = 0.35;
+const PROBE_RANGE_ALPHA: f32 = 0.07;
+/// A ship found again within this long (s) of its last find isn't news.
+const PROBE_FIND_NEWS_SECS: f32 = 4.0;
+
 pub fn plugin(app: &mut App) {
     app.init_resource::<GuardModelAssets>()
+        .add_message::<GuardProbeFoundShip>()
         .add_observer(add_alert_cell)
+        .add_observer(add_guard_probe_model)
         .add_systems(
             Update,
             (
@@ -44,6 +71,9 @@ pub fn plugin(app: &mut App) {
                 show_alert,
                 notice_alert_changes,
                 notice_arrivals,
+                (notice_probe_finds, show_probe_finds),
+                draw_probe_scans::<0>,
+                draw_probe_scans::<1>,
             )
                 .run_if(in_state(GameState::Match)),
         );
@@ -221,6 +251,220 @@ fn show_guard_roles(
             && let Some(mut material) = materials.get_mut(&accent.0)
         {
             material.base.emissive = emissive;
+        }
+    }
+}
+
+/// A GuardProbe's own accent material, which [`show_probe_finds`] flashes.
+#[derive(Component)]
+struct GuardProbeAccent(Handle<SceneMaterial>);
+
+/// A GuardProbe as children of `add.entity`: a squat dark hexagonal buoy with a raised
+/// cap, three vanes, an accent ring and a cold white light on top.
+fn add_guard_probe_model(
+    add: On<Add<GuardProbe>>,
+    config: Res<GuardConfig>,
+    assets: Res<GuardModelAssets>,
+    mut materials: ResMut<Assets<SceneMaterial>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut commands: Commands,
+) {
+    let radius = config.probe_radius;
+    let upright = Quat::from_rotation_x(FRAC_PI_2);
+    let accent = materials
+        .get(&assets.accent)
+        .cloned()
+        .map(|mut material| {
+            material.base.emissive = GUARD_ACCENT.to_linear() * PROBE_ACCENT_SCANNING;
+            materials.add(material)
+        })
+        .unwrap_or_else(|| assets.accent.clone());
+    let body = meshes.add(
+        Cylinder::new(radius, radius * 0.7)
+            .mesh()
+            .resolution(6)
+            .build()
+            .rotated_by(upright),
+    );
+    let cap = meshes.add(
+        Cylinder::new(radius * 0.55, radius * 1.3)
+            .mesh()
+            .resolution(6)
+            .build()
+            .rotated_by(upright),
+    );
+    let ring = meshes.add(Torus::new(radius * 0.72, radius * 0.86).mesh().build());
+    let vane = meshes.add(Cuboid::new(radius * 0.9, radius * 0.14, radius * 0.18));
+    let light = meshes.add(Cuboid::from_length(LIGHT_SIZE * 1.4));
+    let mut entity = commands.entity(add.entity);
+    entity.insert((Visibility::default(), GuardProbeAccent(accent.clone())));
+    entity.with_child((
+        Mesh3d(body),
+        MeshMaterial3d(assets.hull.clone()),
+        Transform::default(),
+    ));
+    entity.with_child((
+        Mesh3d(cap),
+        MeshMaterial3d(assets.spine.clone()),
+        Transform::default(),
+    ));
+    entity.with_child((
+        Mesh3d(ring),
+        MeshMaterial3d(accent),
+        Transform::from_xyz(0.0, 0.0, radius * 0.36).with_rotation(upright),
+    ));
+    for index in 0..3 {
+        let angle = index as f32 * TAU / 3.0 + FRAC_PI_2;
+        let out = Vec2::from_angle(angle) * radius * 1.2;
+        entity.with_child((
+            Mesh3d(vane.clone()),
+            MeshMaterial3d(assets.hull.clone()),
+            Transform::from_translation(out.extend(0.0))
+                .with_rotation(Quat::from_rotation_z(angle)),
+        ));
+    }
+    entity.with_child((
+        Mesh3d(light),
+        MeshMaterial3d(assets.running_light.clone()),
+        Transform::from_xyz(0.0, 0.0, radius * 0.7),
+    ));
+}
+
+/// Seconds since `probe` last found a ship, if it has.
+fn secs_since_find(probe: &GuardProbe, tick: u64) -> Option<f32> {
+    probe
+        .found_tick
+        .map(|found| tick.saturating_sub(found) as f32 / TICK_HZ as f32)
+}
+
+/// A probe's accent flashes when its scan finds a ship.
+fn show_probe_finds(
+    tick: Res<SimTick>,
+    probes: Query<(&GuardProbe, &GuardProbeAccent)>,
+    mut materials: ResMut<Assets<SceneMaterial>>,
+) {
+    for (probe, accent) in &probes {
+        let brightness = match secs_since_find(probe, tick.0) {
+            Some(secs) if secs < PROBE_FOUND_SECS => {
+                let fade = 1.0 - secs / PROBE_FOUND_SECS;
+                PROBE_ACCENT_SCANNING + (PROBE_ACCENT_FOUND - PROBE_ACCENT_SCANNING) * fade
+            }
+            Some(_) | None => PROBE_ACCENT_SCANNING,
+        };
+        let emissive = GUARD_ACCENT.to_linear() * brightness;
+        if let Some(material) = materials.get(&accent.0)
+            && material.base.emissive != emissive
+            && let Some(mut material) = materials.get_mut(&accent.0)
+        {
+            material.base.emissive = emissive;
+        }
+    }
+}
+
+/// Each scan of a probe the view sees sends a ring out to where it reaches, brighter when
+/// it finds a ship, and a faint ring marks that reach.
+fn draw_probe_scans<const VIEW: usize>(
+    mut gizmos: Gizmos<SightGizmos<VIEW>>,
+    sight: LocalSight,
+    tick: Res<SimTick>,
+    config: Res<GuardConfig>,
+    views: Query<&PlayerView>,
+    probes: Query<(Entity, &GuardProbe, &Transform)>,
+) {
+    let Some(view) = views.iter().find(|view| view.index == VIEW) else {
+        return;
+    };
+    let interval = config.probe_scan_interval_ticks.max(1) as u64;
+    for (entity, probe, transform) in &probes {
+        let clarity = sight.clarity(view, entity);
+        if clarity <= 0.0 {
+            continue;
+        }
+        let centre = Isometry3d::from_translation(transform.translation.truncate().extend(BEAM_Z));
+        gizmos
+            .circle(
+                centre,
+                config.probe_scan_range,
+                GUARD_ACCENT.with_alpha(PROBE_RANGE_ALPHA * clarity),
+            )
+            .resolution(96);
+        let since_scan = tick.0.saturating_sub(probe.dropped_tick) % interval;
+        let along = since_scan as f32 / TICK_HZ as f32 / PROBE_PULSE_SECS;
+        if along >= 1.0 {
+            continue;
+        }
+        // Eases out, fading as it goes.
+        let reach = 1.0 - (1.0 - along) * (1.0 - along);
+        let found = secs_since_find(probe, tick.0).is_some_and(|secs| secs < PROBE_PULSE_SECS);
+        let strength = if found { 2.5 } else { 1.0 };
+        gizmos
+            .circle(
+                centre,
+                (config.probe_scan_range * reach).max(config.probe_radius),
+                GUARD_ACCENT.with_alpha(PROBE_PULSE_ALPHA * strength * (1.0 - along) * clarity),
+            )
+            .resolution(96);
+    }
+}
+
+/// A probe's scan found a view's own ship: anew, not again within
+/// [`PROBE_FIND_NEWS_SECS`]. `audio` plays a deep chirp at the probe.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct GuardProbeFoundShip {
+    pub ship: Entity,
+    pub probe_position: Vec2,
+}
+
+/// When a probe finds a ship, the views whose ship it could have found (within its range,
+/// no rock in between, the same test as the sim's) are told.
+#[allow(clippy::too_many_arguments)]
+fn notice_probe_finds(
+    tick: Res<SimTick>,
+    config: Res<GuardConfig>,
+    spatial: SpatialQuery,
+    sections: Query<(), With<CrossSection>>,
+    probes: Query<(Entity, &GuardProbe, &Position), Changed<GuardProbe>>,
+    views: Query<&PlayerView>,
+    ships: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
+    mut last_found: Local<HashMap<Entity, u64>>,
+    mut found: MessageWriter<GuardProbeFoundShip>,
+    mut notices: MessageWriter<HudNotice>,
+) {
+    let news_ticks = (PROBE_FIND_NEWS_SECS * TICK_HZ as f32) as u64;
+    for (probe, guard_probe, here) in &probes {
+        // Only a fresh find: not an old one seen on joining.
+        if !secs_since_find(guard_probe, tick.0).is_some_and(|secs| secs < PROBE_FOUND_SECS) {
+            continue;
+        }
+        let Some(found_tick) = guard_probe.found_tick else {
+            continue;
+        };
+        for view in &views {
+            let Ok(ship) = ships.get(view.ship) else {
+                continue;
+            };
+            if ship.0.distance(here.0) > config.probe_scan_range {
+                continue;
+            }
+            let filter = SpatialQueryFilter::from_excluded_entities([probe, view.ship]);
+            if kyper_sim::light::blocked_by_cross_section(
+                &spatial, &sections, here.0, ship.0, &filter,
+            ) {
+                continue;
+            }
+            let before = last_found.insert(view.ship, found_tick);
+            if before.is_some_and(|before| found_tick.saturating_sub(before) < news_ticks) {
+                continue;
+            }
+            found.write(GuardProbeFoundShip {
+                ship: view.ship,
+                probe_position: here.0,
+            });
+            notices.write(HudNotice {
+                ship: view.ship,
+                text: "GUARD PROBE FOUND YOU".to_string(),
+                color: GUARD_ACCENT,
+            });
         }
     }
 }

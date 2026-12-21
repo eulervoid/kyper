@@ -32,11 +32,13 @@ use crate::{SimSet, SimTick, TICK_HZ, is_authoritative};
 mod alert;
 mod intel;
 mod pilot;
+mod probe;
 mod squad;
 
 pub use alert::{GuardAlert, GuardSchedule, NextGuardAlert};
 pub use intel::{GuardContact, GuardIntel, IntelSource};
 pub use pilot::{AttackRole, GuardOrder, GuardPilot};
+pub use probe::{GuardProbe, guard_probe_body, spawn_guard_probe};
 pub use squad::{GuardSquad, SquadTask};
 
 /// Tuning of the Guards. Starting values, to tune in play.
@@ -102,6 +104,24 @@ pub struct GuardConfig {
     pub intel_memory_ticks: u32,
     /// Hold fire while a fellow Guard is this close (m) to the line of fire.
     pub friendly_fire_clearance: f32,
+    /// Most GuardProbes in the arena at once, by stage (none before Search).
+    pub search_probes: usize,
+    pub lockdown_probes: usize,
+    /// A roaming squad drops a probe this far (m) behind its leader, at least this far
+    /// inside the arena edge and from every other probe.
+    pub probe_drop_behind: f32,
+    pub probe_edge_clearance: f32,
+    pub probe_spacing: f32,
+    /// How far (m) a probe finds ships, if no rock is in between, and how often (ticks).
+    pub probe_scan_range: f32,
+    pub probe_scan_interval_ticks: u32,
+    pub probe_radius: f32,
+    pub probe_density: f32,
+    /// How quickly (1/s) a probe left drifting, or let go by a beam, comes to a stop.
+    pub probe_damping: f32,
+    pub probe_health: f32,
+    /// Radius (m) of its glow, which keeps it seen from afar.
+    pub probe_glow_radius: f32,
 }
 
 impl Default for GuardConfig {
@@ -141,6 +161,19 @@ impl Default for GuardConfig {
             regroup_ticks: 4 * TICK_HZ as u32,
             intel_memory_ticks: 20 * TICK_HZ as u32,
             friendly_fire_clearance: 2.5,
+            search_probes: 4,
+            lockdown_probes: 10,
+            probe_drop_behind: 4.0,
+            probe_edge_clearance: 30.0,
+            probe_spacing: 50.0,
+            probe_scan_range: 30.0,
+            probe_scan_interval_ticks: 3 * TICK_HZ as u32 / 2,
+            probe_radius: 0.55,
+            probe_density: 4.0,
+            probe_damping: 1.5,
+            // Two cannon hits.
+            probe_health: 15.0,
+            probe_glow_radius: 2.5,
         }
     }
 }
@@ -215,6 +248,7 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<GuardWreck>()
         .register_type::<GuardPilot>()
         .register_type::<GuardSquad>()
+        .register_type::<GuardProbe>()
         .init_resource::<GuardConfig>()
         .init_resource::<GuardArrivals>()
         .init_resource::<GuardIntel>()
@@ -224,7 +258,9 @@ pub(crate) fn plugin(app: &mut App) {
             (
                 bring_in_squads,
                 squad::gather_intel,
+                probe::scan_guard_probes,
                 squad::think_squads,
+                probe::drop_probes,
                 pilot::fly_guards,
             )
                 .chain()
@@ -235,7 +271,7 @@ pub(crate) fn plugin(app: &mut App) {
         )
         .add_systems(
             FixedUpdate,
-            wreck_guards
+            (wreck_guards, probe::retire_guard_probes)
                 .in_set(SimSet::Destruction)
                 .after(crate::ship::destroy_ships)
                 .run_if(is_authoritative),

@@ -8096,8 +8096,8 @@ fn the_free_loadout_drops_nothing() {
     assert_eq!(dropped, []);
 }
 
-/// An AI ship that starts with a found weapon carries the laser to mine with, and a kill
-/// drops the found weapon.
+/// An AI ship that starts with a found weapon carries the laser to mine with, still has
+/// room to mine into, and a kill drops the found weapon.
 #[test]
 fn an_ai_ship_can_start_with_a_found_weapon_and_drops_it() {
     let mut app = App::new();
@@ -8132,6 +8132,11 @@ fn an_ai_ship_can_start_with_a_found_weapon_and_drops_it() {
         app.world().get::<Loadout>(ship).unwrap().weapon,
         WeaponKind::ChargeCannon
     );
+    // The spare goes into the hold the fitting sized, not one without room.
+    let hold_config = app.world().resource::<HoldConfig>().clone();
+    let hold = app.world().get::<Hold>(ship).unwrap();
+    assert!(hold.room_for_crystals(&hold_config) > 0);
+    assert!(hold.fill(&hold_config) < app.world().resource::<AiConfig>().evacuate_fill);
 
     destroy_ship(&mut app, ship);
     let dropped: Vec<WeaponKind> = app

@@ -4218,6 +4218,26 @@ fn ai_fights_an_even_enemy() {
     assert!(matches!(goal, AiGoal::Engage { .. }), "{goal:?}");
 }
 
+/// Of two enemies in sight, an AI engages the one it breaks soonest, the farther one whose
+/// shield is gone, so it finishes the enemy it has worn down.
+#[test]
+fn ai_engages_the_weakest_enemy() {
+    let mut app = empty_app();
+    let pilot = spawn_test_ai(&mut app, Vec2::ZERO);
+    spawn_test_ship(&mut app, Vec2::new(-4.0, 12.0));
+    let weak = spawn_test_ship(&mut app, Vec2::new(4.0, 18.0));
+    app.update();
+    app.world_mut().get_mut::<Shield>(weak).unwrap().charge = 0.0;
+    for _ in 0..64 {
+        app.update();
+    }
+    let goal = app.world().get::<AiPilot>(pilot).unwrap().goal;
+    assert!(
+        matches!(goal, AiGoal::Engage { enemy, .. } if enemy == weak),
+        "{goal:?}"
+    );
+}
+
 /// An AI fighting with the mining laser burns its target continuously instead of in bursts
 /// like its guns.
 #[test]

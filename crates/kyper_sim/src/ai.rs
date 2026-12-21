@@ -438,13 +438,26 @@ pub(crate) fn choose_goals(
             |&e| matches!(seekers.get(e), Ok(Seeker::Hunting { target, .. }) if *target == ship),
         );
         let enemy_in_sight = sight.visible.iter().any(|&e| ships.contains(e));
-        let enemy = nearest(
-            &mut sight
-                .visible
-                .iter()
-                .filter_map(|&e| ships.get(e).ok().map(|(p, ..)| (e, p.0))),
-        )
-        .filter(|(_, distance)| *distance <= config.engage_range);
+        let weapon = combat_weapon(weapons, hold, &weapon_configs);
+        // Of the enemies in reach, the weakest: the one our weapon breaks soonest, so a
+        // pilot finishes the one whose shield it broke rather than turning to the next.
+        // Between equals, the nearest.
+        let enemy = sight
+            .visible
+            .iter()
+            .filter_map(|&e| {
+                let (p, _, enemy_shield, enemy_health, _) = ships.get(e).ok()?;
+                let break_secs = time_to_break(
+                    &weapon_configs,
+                    weapon,
+                    enemy_shield.charge,
+                    enemy_health.current,
+                );
+                Some((e, p.0.distance(here), break_secs))
+            })
+            .filter(|(_, distance, _)| *distance <= config.engage_range)
+            .min_by(|a, b| a.2.total_cmp(&b.2).then(a.1.total_cmp(&b.1)))
+            .map(|(e, distance, _)| (e, distance));
         // Look for the enemy we fought where we lost it, otherwise where we heard something
         // we can't see since we last thought, then keep at it for a while.
         let heard = noises
@@ -532,7 +545,6 @@ pub(crate) fn choose_goals(
             });
         // A rival's transport with a load, which we can shoot down before it leaves the arena:
         // get there, then break its shield and hull at our best weapon's sustained rate.
-        let weapon = combat_weapon(weapons, hold, &weapon_configs);
         let damage_rate = |surface| {
             (weapon_configs.sustained_damage_rate(weapon, surface) * config.raid_hit_fraction)
                 .max(1e-3)

@@ -884,6 +884,7 @@ fn write_ship_input(
         Option<&mut ActionState<ShipInput>>,
         &GlobalTransform,
         &Hold,
+        &CanisterMounts,
         &Weapons,
         &TractorBeam,
     )>,
@@ -909,7 +910,8 @@ fn write_ship_input(
         held_input,
     ) in &mut controllers
     {
-        let Ok((mut input, network_input, ship_tf, hold, weapons, beam)) = ships.get_mut(ship.0)
+        let Ok((mut input, network_input, ship_tf, hold, mounts, weapons, beam)) =
+            ships.get_mut(ship.0)
         else {
             continue;
         };
@@ -1016,7 +1018,7 @@ fn write_ship_input(
                     CursorOver::View => None,
                 },
             };
-            let listing = world.listing(ship_position, beam, hold);
+            let listing = world.listing(ship_position, beam, hold, mounts);
             overlay.step(&controls, now, &listing)
         } else {
             *overlay = InventoryOverlay::Closed;
@@ -1190,9 +1192,15 @@ impl InventoryWorld<'_, '_> {
         )
     }
 
-    /// What the overlay lists for a ship: its hold, and the things within its reach (the
-    /// nearest first) and what its beam holds.
-    pub fn listing(&self, ship_position: Vec2, beam: &TractorBeam, hold: &Hold) -> Listing {
+    /// What the overlay lists for a ship: its hold and the canisters on its mounts, and the
+    /// things within its reach (the nearest first) and what its beam holds.
+    pub fn listing(
+        &self,
+        ship_position: Vec2,
+        beam: &TractorBeam,
+        hold: &Hold,
+        mounts: &CanisterMounts,
+    ) -> Listing {
         let mut pickups: Vec<(Entity, Thing, f32)> = self
             .pickups
             .iter()
@@ -1216,15 +1224,14 @@ impl InventoryWorld<'_, '_> {
                 let (body, contents) = self.derelicts.get(target).ok()?;
                 Some((target, body, contents))
             }),
-            canister: target.and_then(|target| {
-                let canister = self.canisters.get(target).ok()?;
-                Some((target, canister, self.canister_config.capacity))
-            }),
+            canister: target.and_then(|target| Some((target, self.canisters.get(target).ok()?))),
         };
         Listing::new(
             hold,
             &self.hold_config,
             self.config.crystal_batch_units,
+            self.canister_config.capacity,
+            mounts,
             pickups
                 .into_iter()
                 .map(|(entity, thing, _)| (entity, thing)),

@@ -217,4 +217,20 @@ mod tests {
             ["CROSS", "CIRCLE", "SQUARE", "TRIANGLE"]
         );
     }
+
+    #[test]
+    fn playstation_face_buttons_show_their_shapes() {
+        assert_eq!(
+            ButtonLayout::PlayStation.cap(GamepadButton::South),
+            ButtonCap::Shape(FaceShape::Cross)
+        );
+        assert_eq!(
+            ButtonLayout::PlayStation.cap(GamepadButton::RightTrigger),
+            ButtonCap::Letters("R1")
+        );
+        assert_eq!(
+            ButtonLayout::Xbox.cap(GamepadButton::South),
+            ButtonCap::Letters("A")
+        );
+    }
 }

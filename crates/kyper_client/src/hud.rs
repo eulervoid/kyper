@@ -64,6 +64,7 @@ const GAUGE_GAP: f32 = 2.0;
 const BAR_WIDTH: f32 = 40.0;
 const HOLD_GAUGE_WIDTH: f32 = 72.0;
 const METER_WIDTH: f32 = 56.0;
+const EVAC_TEXT_WIDTH: f32 = 110.0;
 const SHIELD_COLOR: Color = Color::srgb(0.45, 0.8, 1.0);
 const SHIELD_FLASH_SECS: f32 = 0.6;
 /// Hull fraction below which the hull lights up.
@@ -710,8 +711,10 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
             .spawn((
                 HudField::Evac,
                 font.text("", ui::TEXT, QUIET),
+                // Most fit; the longest widen the strip a little.
+                TextLayout::linebreak(LineBreak::NoWrap),
                 Node {
-                    min_width: px(96),
+                    min_width: px(EVAC_TEXT_WIDTH),
                     ..default()
                 },
             ))
@@ -1125,14 +1128,14 @@ fn update_keycaps(
         let Some(ship) = viewed_ship(&views, camera) else {
             continue;
         };
-        let Some((device, _)) = controllers
+        let (key, button) = keycap.binding();
+        // A ship without a controller (the quickstart's AI-flown one) shows the keys.
+        let cap = controllers
             .iter()
             .find(|(_, controlled)| controlled.0 == ship)
-        else {
-            continue;
-        };
-        let (key, button) = keycap.binding();
-        let cap = labels.cap(*device, key, button);
+            .map_or(ButtonCap::Letters(key), |(device, _)| {
+                labels.cap(*device, key, button)
+            });
         for &child in children {
             if let Ok((mut text, mut node)) = letters.get_mut(child) {
                 let (content, display) = match cap {
@@ -1357,7 +1360,7 @@ fn update_hud(
                         EvacIcon::ring(load as f32 / capacity.max(1) as f32),
                         format!(
                             "{} {load:02}/{capacity:02} T-{:.0}S",
-                            if tethered { "LOADING" } else { "TETHER IT" },
+                            if tethered { "LOADING" } else { "TETHER" },
                             secs(departs_tick)
                         ),
                     ),
@@ -1375,8 +1378,8 @@ fn update_hud(
                     } if tick.0 < loads_until_tick => (
                         EvacIcon::ring(load as f32 / capacity.max(1) as f32),
                         format!(
-                            "{} {load:02}/{capacity:02} LEAVING T-{:.0}S",
-                            if tethered { "LOADING" } else { "TETHER IT" },
+                            "{} {load:02}/{capacity:02} T-{:.0}S",
+                            if tethered { "LOADING" } else { "TETHER" },
                             secs(loads_until_tick)
                         ),
                     ),
@@ -1387,7 +1390,7 @@ fn update_hud(
                     TransportState::Hauling {
                         course: Course::Holding,
                         ..
-                    } => (EvacIcon::ring(1.0), format!("HAULING +{load} / HOLDING")),
+                    } => (EvacIcon::ring(1.0), format!("HAULING +{load} HOLDING")),
                     TransportState::LeavingEmpty { .. } => {
                         (EvacIcon::ring(0.0), "MISSED".to_string())
                     }

@@ -70,13 +70,6 @@ impl HitZones {
             zone.health.current > 0.0 && zone.area.inflate(HIT_ZONE_MARGIN).contains(local)
         })
     }
-
-    /// Whether any zone has taken damage.
-    pub fn is_damaged(&self) -> bool {
-        self.0
-            .iter()
-            .any(|zone| zone.health.current < zone.health.max)
-    }
 }
 
 /// Request to damage an entity. `point`/`direction` are world space and describe the hit,

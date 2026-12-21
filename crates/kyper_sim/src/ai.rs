@@ -544,6 +544,8 @@ pub(crate) fn choose_goals(
                     let Some(time_left) = transport_config.time_left_under_fire(
                         transport.state,
                         transport_position.0,
+                        shield,
+                        damage_rate(HitSurface::Shield),
                         &arena,
                         tick.0,
                     ) else {

@@ -9,7 +9,7 @@
 //! - **Permadeath:** the caller docks and flies out aboard with its cargo, ending its run.
 //! - **Respawn:** the caller tethers the transport with its tractor beam, and its crystals
 //!   move across while the beam holds. The transport leaves once it is full enough, after a
-//!   while, or as soon as it is hit, and the caller stays in the arena.
+//!   while, or once fire has worn its shield down to half, and the caller stays in the arena.
 //!
 //! Either way, a transport collects loose canisters that come within a few metres of its
 //! hull while it waits or loads: it draws them in and stows their crystals, for its
@@ -78,8 +78,12 @@ pub struct TransportConfig {
     /// How long (ticks) a transport waits at the beacon for its caller to dock (permadeath).
     pub wait_ticks: u32,
     /// How long (ticks) a transport waits at the beacon to be loaded over the tether
-    /// (respawn), unless it fills up or is hit first.
+    /// (respawn), unless it fills up or flees fire first.
     pub loading_ticks: u32,
+    /// A loading transport under fire keeps loading while its shield holds more than this
+    /// share of its charge, so a stray shot doesn't end an extraction, and flees once it is
+    /// down to it.
+    pub flee_shield_fraction: f32,
     /// Where the cargo containers are, in the transport's frame: two a row along the flanks,
     /// in fill order (front to back, left then right). Shots land on the hull's outline, so
     /// each reaches out to it. The model's containers (`tools/cad/kyper_cad/transport.py`)
@@ -91,8 +95,8 @@ pub struct TransportConfig {
     /// Damage that shoots a container open.
     pub container_health: f32,
     /// How long (ticks) a transport that leaves on time still takes crystals over the
-    /// tether as it flies off, until it is full. One that is hit, or loses its caller,
-    /// flees at once.
+    /// tether as it flies off, until it is full. One that flees fire, or loses its caller,
+    /// takes no more.
     pub loading_grace_ticks: u32,
     /// One unit moves across a tether every this many ticks.
     pub transfer_ticks: u32,
@@ -140,6 +144,7 @@ impl Default for TransportConfig {
             abort_cooldown_ticks: 64 * 6,
             wait_ticks: 64 * 10,
             loading_ticks: 64 * 45,
+            flee_shield_fraction: 0.5,
             containers: container_areas(half_size),
             container_capacity: 34,
             container_health: 30.0,
@@ -397,15 +402,18 @@ impl TransportConfig {
         position + rotation * local.clamp(-self.half_size, self.half_size)
     }
 
-    /// How long (s) a transport in `state` at `position` stays in the arena from `tick` on,
-    /// if it comes under fire then: until it leaves the beacon (at once for a loading one,
-    /// which any hit scares off), plus its flight straight out to the edge. One at the
-    /// beacon speeds up from a standstill; one already leaving is taken to be at full speed.
-    /// `None` while it is in hyperspace.
+    /// How long (s) a transport in `state` at `position` with `shield` stays in the arena
+    /// from `tick` on, if it comes under fire then, at `shield_damage_rate` (per second):
+    /// until it leaves the beacon (a loading one once the fire has worn its shield down to
+    /// [`flee_shield_fraction`](Self::flee_shield_fraction)), plus its flight straight out to
+    /// the edge. One at the beacon speeds up from a standstill; one already leaving is taken
+    /// to be at full speed. `None` while it is in hyperspace.
     pub fn time_left_under_fire(
         &self,
         state: TransportState,
         position: Vec2,
+        shield: &Shield,
+        shield_damage_rate: f32,
         arena: &ArenaConfig,
         tick: u64,
     ) -> Option<f32> {
@@ -417,7 +425,10 @@ impl TransportConfig {
             TransportState::Waiting { departs_tick } => {
                 departs_tick.saturating_sub(tick) as f32 / crate::TICK_HZ as f32 + speeding_up
             }
-            TransportState::Loading { .. } => speeding_up,
+            TransportState::Loading { .. } => {
+                let to_flee = (shield.charge - shield.max * self.flee_shield_fraction).max(0.0);
+                to_flee / shield_damage_rate.max(1e-3) + speeding_up
+            }
             TransportState::Departing { .. }
             | TransportState::Hauling { .. }
             | TransportState::LeavingEmpty { .. } => 0.0,
@@ -852,8 +863,6 @@ pub(crate) fn fly_transports(
             &Rotation,
             &mut LinearVelocity,
             &mut AngularVelocity,
-            &Health,
-            &HitZones,
             &Shield,
         ),
         Without<Ship>,
@@ -871,17 +880,8 @@ pub(crate) fn fly_transports(
 ) {
     let dt = time.delta_secs().max(1e-6);
     let replan = tick.0.is_multiple_of(config.replan_ticks.max(1) as u64);
-    for (
-        entity,
-        mut transport,
-        position,
-        rotation,
-        mut velocity,
-        mut spin,
-        health,
-        containers,
-        shield,
-    ) in &mut transports
+    for (entity, mut transport, position, rotation, mut velocity, mut spin, shield) in
+        &mut transports
     {
         let caller_active = ships
             .get(transport.caller)
@@ -911,13 +911,12 @@ pub(crate) fn fly_transports(
             }
             TransportState::Loading { departs_tick } => {
                 velocity.0 = Vec2::ZERO;
-                // Any hit, on the shield, the hull or a container, scares it off with what it
-                // has, and so does losing its caller. Leaving on time, it keeps taking crystals
-                // for a while as it goes.
-                let hit = shield.charge < shield.max
-                    || health.current < health.max
-                    || containers.is_damaged();
-                let flees = !caller_active || hit;
+                // Fire that wears its shield down to half scares it off with what it has
+                // (every hit lands on the shield first, so a damaged hull or container means
+                // it is long down), and so does losing its caller. Leaving on time, it keeps
+                // taking crystals for a while as it goes.
+                let under_heavy_fire = shield.fraction() <= config.flee_shield_fraction;
+                let flees = !caller_active || under_heavy_fire;
                 let full = transport.is_full(config.container_capacity);
                 let leaves = flees || full || tick.0 >= departs_tick;
                 let loads_until_tick = if flees || full {

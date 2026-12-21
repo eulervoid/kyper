@@ -1234,7 +1234,7 @@ fn update_hud(
         Option<&ShipInactive>,
     )>,
     observers: Query<&Sight, Without<ShipInactive>>,
-    transports: Query<(Entity, &Transport)>,
+    transports: Query<(Entity, &Transport, Option<&Shield>)>,
     mut fields: Query<(
         &HudField,
         &mut Text,
@@ -1261,9 +1261,9 @@ fn update_hud(
         let (hold, drill, haul, charge, beam, inactive) = ships.get(local).ok()?;
         // Ours, unless it is leaving empty or its cooldown is over: then we can call another
         // one. One that is coming for us goes before one hauling our last load away.
-        let (own_transport_entity, own_transport) = transports
+        let (own_transport_entity, own_transport, own_transport_shield) = transports
             .iter()
-            .filter(|(_, transport)| {
+            .filter(|(_, transport, _)| {
                 transport.caller == local
                     && match transport.state {
                         TransportState::Aborted { .. } => transport.holds_off_caller(*tick),
@@ -1275,12 +1275,14 @@ fn update_hud(
                         TransportState::LeavingEmpty { .. } => false,
                     }
             })
-            .min_by_key(|(_, transport)| !transport.is_coming_for_caller())
-            .unzip();
+            .min_by_key(|(_, transport, _)| !transport.is_coming_for_caller())
+            .map_or((None, None, None), |(entity, transport, shield)| {
+                (Some(entity), Some(transport), shield)
+            });
         let tethered = matches!(*beam, TractorBeam::Attached { target, .. } if Some(target) == own_transport_entity);
         let enemy_transports = transports
             .iter()
-            .filter(|(_, transport)| transport.caller != local)
+            .filter(|(_, transport, _)| transport.caller != local)
             .count();
 
         let ship_state = match inactive {
@@ -1356,9 +1358,13 @@ fn update_hud(
                     TransportState::Loading { departs_tick } => (
                         EvacIcon::ring(load as f32 / capacity.max(1) as f32),
                         format!(
-                            "{} {load:03}/{capacity:03} T-{:.0}S",
+                            "{} {load:03}/{capacity:03} {}",
                             if tethered { "LOADING" } else { "TETHER" },
-                            secs(departs_tick)
+                            // Under fire, how much shield it has left: it flees at half.
+                            match own_transport_shield.filter(|shield| shield.charge < shield.max) {
+                                Some(shield) => format!("SHIELD {:.0}%", shield.fraction() * 100.0),
+                                None => format!("T-{:.0}S", secs(departs_tick)),
+                            }
                         ),
                     ),
                     TransportState::Departing {

@@ -4675,9 +4675,10 @@ fn a_transport_leaving_on_time_keeps_loading_for_a_while() {
     );
 }
 
-/// A hit scares a loading transport off with what it has; shot down, it spills it.
+/// A loading transport keeps loading under light fire and leaves with what it has once its
+/// shield is down to half; shot down, it spills it.
 #[test]
-fn a_hit_sends_a_loading_transport_off_and_shooting_it_down_spills_the_load() {
+fn a_loading_transport_flees_below_half_shield_and_shooting_it_down_spills_the_load() {
     let mut app = small_arena_app();
     let beacon = Vec2::new(10.0, 0.0);
     let ship = spawn_test_ship(&mut app, beacon + Vec2::Y * 14.0);
@@ -4687,17 +4688,36 @@ fn a_hit_sends_a_loading_transport_off_and_shooting_it_down_spills_the_load() {
     let transport = spawn_test_transport_in(&mut app, ship, beacon, loading);
     stow(&mut app, transport, 12);
     app.update();
-    // A shield hit is enough.
-    hit(&mut app, transport, 10.0);
+    let state = |app: &App| app.world().get::<Transport>(transport).unwrap().state;
+    let config = app.world().resource::<TransportConfig>().clone();
+    let flee_charge = config.max_shield * config.flee_shield_fraction;
+
+    // Light fire: it keeps loading until just above half.
+    hit(&mut app, transport, config.max_shield - flee_charge - 1.0);
     for _ in 0..3 {
         app.update();
     }
-    assert_eq!(
-        health(&app, transport),
-        app.world().resource::<TransportConfig>().max_health
+    assert!(
+        matches!(state(&app), TransportState::Loading { .. }),
+        "{:?}",
+        state(&app)
     );
-    let state = app.world().get::<Transport>(transport).unwrap().state;
-    assert!(matches!(state, TransportState::Hauling { .. }), "{state:?}");
+
+    // Down to half: it leaves with what it has.
+    hit(&mut app, transport, 1.0);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(health(&app, transport), config.max_health);
+    assert!(
+        matches!(
+            state(&app),
+            TransportState::Hauling { loads_until_tick, .. }
+                if loads_until_tick <= app.world().resource::<SimTick>().0
+        ),
+        "{:?}",
+        state(&app)
+    );
     assert_eq!(load(&app, transport), 12);
 
     // Through the shield, then the hull.

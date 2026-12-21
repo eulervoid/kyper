@@ -15,6 +15,7 @@ use crate::megastructure::MegastructureSegment;
 use crate::mine::{Mine, MineConfig};
 use crate::seeker::Seeker;
 use crate::ship::{ShipInactive, Turret};
+use crate::transport::Transport;
 use crate::weapon::{WeaponConfigs, WeaponKind, Weapons};
 use crate::{SimTick, TICK_HZ};
 
@@ -52,7 +53,7 @@ pub enum GuardOrder {
         offset: Vec2,
         heading: Dir2,
     },
-    /// Fight `target` in `role`, opening fire from `fire_from_tick`.
+    /// Fight `target` (a ship or a transport) in `role`, opening fire from `fire_from_tick`.
     Attack {
         target: Entity,
         role: AttackRole,
@@ -98,6 +99,7 @@ pub(crate) fn fly_guards(
     guards: Query<(Entity, &Position), (With<GuardShip>, Without<ShipInactive>)>,
     seekers: Query<&Seeker>,
     mines: Query<&Position, With<Mine>>,
+    transports: Query<(), With<Transport>>,
     obstacles: Query<(), Or<(With<Asteroid>, With<MegastructureSegment>)>>,
 ) {
     for (ship, pilot, mut input, position, turret, velocity, sight, weapons) in &mut pilots {
@@ -223,9 +225,11 @@ pub(crate) fn fly_guards(
                             | WeaponKind::ChargeCannon
                             | WeaponKind::GrenadeLauncher => in_burst,
                         };
-                        // Only at a target it sees itself, like everyone.
+                        // Only at a target it sees itself, like everyone; transports are
+                        // always visible.
+                        let sees = sight.visible.contains(&target) || transports.contains(target);
                         next.fire = trigger
-                            && sight.visible.contains(&target)
+                            && sees
                             && barrel.angle_to(next.aim).abs() < ai_config.fire_tolerance
                             && aim.length() < range
                             && clear_line(next.aim, aim.length());

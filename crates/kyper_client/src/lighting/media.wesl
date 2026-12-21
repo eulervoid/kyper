@@ -44,6 +44,13 @@ fn media_light(
     return star_color * star_reach + media_lamp_light(lamp_gain * lamps) + ambient;
 }
 
+/// The share of the light that reaches a point inside a medium past an optical depth
+/// `depth` of it: what crosses unscattered, plus a wider, weaker lobe that stands in for the
+/// light bouncing around inside, so the medium's far side and core are dark but not black.
+fn media_self_shadow(depth: f32) -> f32 {
+    return (exp(-depth) + 0.5 * exp(-0.3 * depth)) / 1.5;
+}
+
 // The media grid's layout (`media_grid.rs`; a test checks they match).
 const MEDIA_GRID_SIZE: f32 = 160.0;
 const MEDIA_GRID_BOTTOM: f32 = -2.0;

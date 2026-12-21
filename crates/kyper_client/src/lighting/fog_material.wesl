@@ -10,10 +10,10 @@ import bevy_pbr::{
     },
     prepass::utils::prepass_depth,
 };
-import super::media::{fogged, media_light, media_grid_light};
+import super::media::{fogged, media_light, media_grid_light, media_self_shadow};
 import super::visibility::view_index;
 import super::slice_visibility::in_sight;
-import super::fog_shade::{star_fog_depth, fog_transmittance_of};
+import super::fog_shade::{star_fog_depth, FOG_ABSORPTION};
 
 struct FogParams {
     // xy = centre, z = radius, w = density.
@@ -72,10 +72,17 @@ const TINT_STRENGTH: f32 = 0.09;
 /// Lattice cells of the noise texture's billows along each side (the first octave of
 /// `NOISE_CHANNELS[0]` in `fog_material.rs`).
 const NOISE_CELLS: f32 = 8.0;
-/// How far (m) towards the star a sample looks for billows that shade it, and how dark
-/// a billow in the way makes it: the side of a billow away from the star is darker.
-const SELF_SHADOW_REACH: f32 = 1.6;
-const SELF_SHADOW: f32 = 5.0;
+/// The light march towards the star: this many samples, this far (m) apart, read the fog
+/// between each view sample and the star, so a billow's side towards the star is lit and
+/// the fog behind it lies in its shadow.
+const LIGHT_STEPS: i32 = 2;
+const LIGHT_STEP_LENGTH: f32 = 1.5;
+/// How much darker the fog shades itself than its extinction alone would: the march is
+/// short and the cloud thin, so its billows would barely shade each other.
+const SELF_SHADOW: f32 = 6.0;
+/// The share of the ambient light that reaches the bottom of the fog: the deeper below its
+/// billowing top, the less of it, so folds and the cloud's underside are darker.
+const AMBIENT_DEPTH_FLOOR: f32 = 0.35;
 
 /// `KNEE` in `saturate_density` (`kyper_sim::fog`).
 const DENSITY_KNEE: f32 = 0.5;
@@ -108,8 +115,6 @@ fn noise_coordinates(point: vec3<f32>, time: f32) -> vec3<f32> {
 struct FogNoise {
     /// Billows and wisps (0..1), from the noise at three scales, folded by the push.
     billows: f32,
-    /// Its coarsest scale alone, to compare with `coarse_at` towards the star.
-    coarse: f32,
     /// Large clumps and thin stretches of the cloud (0..1).
     clumps: f32,
     /// The push, to fold the billows near this point the same way.
@@ -127,13 +132,27 @@ fn fog_noise(point: vec3<f32>, time: f32) -> FogNoise {
     let coarse = textureSampleLevel(noise_texture, noise_sampler, base + warp + churn, 0.0).r;
     let fine = textureSampleLevel(noise_texture, noise_sampler, base * 2.37 + warp * 1.6 + vec3(0.31, 0.57, 0.13) - churn * 2.0, 0.0).r;
     let detail = textureSampleLevel(noise_texture, noise_sampler, base * 5.3 + warp * 2.0 + vec3(0.83, 0.11, 0.62) + churn * 3.0, 0.0).r;
-    return FogNoise(coarse * 0.58 + fine * 0.28 + detail * 0.14, coarse, large.g, warp);
+    return FogNoise(coarse * 0.5 + fine * 0.3 + detail * 0.2, large.g, warp);
 }
 
-/// The coarsest billows at `point`, folded by `warp` (from `fog_noise` nearby).
-fn coarse_at(point: vec3<f32>, time: f32, warp: vec3<f32>) -> f32 {
+/// The fog's density at `point` near a sample with the cloud shape `shape` and the noise
+/// `near`, cheaper: its billows at the coarsest scale only, and folded, clumped and shaped
+/// as at the sample (the shape changes little over a few metres).
+fn coarse_density_at(point: vec3<f32>, time: f32, shape: f32, near: FogNoise) -> f32 {
     let churn = vec3(0.0, 0.0, time * CHURN / NOISE_CELLS);
-    return textureSampleLevel(noise_texture, noise_sampler, noise_coordinates(point, time) + warp + churn, 0.0).r;
+    let billows = textureSampleLevel(noise_texture, noise_sampler, noise_coordinates(point, time) + near.warp + churn, 0.0).r;
+    return fog_density(point, shape, FogNoise(billows, near.clumps, near.warp)).density;
+}
+
+/// The light march: the fog's optical depth from `point` towards the star, over a few
+/// metres, so billows shade each other (the cloud as a whole shades it in `star_fog_depth`).
+fn self_shadow_depth(point: vec3<f32>, towards_star: vec3<f32>, time: f32, shape: f32, noise: FogNoise) -> f32 {
+    var depth = 0.0;
+    for (var i = 0; i < LIGHT_STEPS; i++) {
+        let along = (f32(i) + 0.5) * LIGHT_STEP_LENGTH;
+        depth += coarse_density_at(point + towards_star * along, time, shape, noise);
+    }
+    return depth * LIGHT_STEP_LENGTH * EXTINCTION * SELF_SHADOW;
 }
 
 /// How thick the cloud is at large scale: its shape, thicker in clumps and thinner
@@ -142,12 +161,20 @@ fn clumped_shape(shape: f32, noise: FogNoise) -> f32 {
     return shape * (0.5 + 1.0 * smoothstep(0.25, 0.75, noise.clumps));
 }
 
-/// The fog's density (0..1) at a world point: the cloud's clumped shape, eroded by the
+struct FogDensity {
+    /// The fog's density (0..1.5).
+    density: f32,
+    /// How high the point lies under the cloud's billowing top (0 at the bottom, 1 at the
+    /// top): the light from all around reaches the top.
+    height: f32,
+}
+
+/// The fog's density at a world point: the cloud's clumped shape, eroded by the
 /// noise (thin parts break up into wisps, the core stays thick but billows), with a
 /// billowing top that is highest over the cloud's core. Every edge is a gentle ramp: the
 /// erosion fades in over a wide band of the noise, and the top always thins out to nothing
 /// below the slab's top.
-fn fog_density(point: vec3<f32>, shape: f32, noise: FogNoise) -> f32 {
+fn fog_density(point: vec3<f32>, shape: f32, noise: FogNoise) -> FogDensity {
     let clumped = clumped_shape(shape, noise);
     // Thin stretches erode more, but not as much as their thinness alone would make them:
     // a thin cloud would be all holes.
@@ -155,9 +182,10 @@ fn fog_density(point: vec3<f32>, shape: f32, noise: FogNoise) -> f32 {
     let eroded = smoothstep(threshold - EROSION_SOFTNESS, threshold + EROSION_SOFTNESS, noise.billows) * clumped;
     // Inside, the billows are denser than the gaps between them.
     let billowed = eroded * (0.35 + 1.3 * smoothstep(0.3, 0.75, noise.billows));
-    let top = params.bottom + (params.top - params.bottom) * (0.4 + 0.6 * min(clumped, 1.0)) * (0.75 + 0.25 * noise.billows);
+    let top = params.bottom + (params.top - params.bottom) * (0.4 + 0.6 * min(clumped, 1.0)) * (0.55 + 0.45 * noise.billows);
     let height = (point.z - params.bottom) / max(top - params.bottom, 1e-3);
-    return min(billowed, 1.5) * (1.0 - smoothstep(0.2, 1.0, height)) * smoothstep(-0.05, 0.15, height);
+    let density = min(billowed, 1.5) * (1.0 - smoothstep(0.55, 1.0, height)) * smoothstep(-0.05, 0.15, height);
+    return FogDensity(density, saturate(height));
 }
 
 /// The fog's faint colour at a world point, relative to grey (about 1 in luminance): a
@@ -186,9 +214,11 @@ fn star_unshadowed(point: vec3<f32>, towards_star: vec3<f32>, frag_coord: vec2<f
 }
 
 /// Interleaved gradient noise: a per-pixel offset for the march, so its steps don't show
-/// as bands.
+/// as bands. It shifts every frame (by the golden ratio, so frames in a row differ most),
+/// and TAA averages the offsets into a smooth march, also where a rock cuts it short.
 fn pixel_jitter(frag_coord: vec2<f32>) -> f32 {
-    return fract(52.9829189 * fract(dot(frag_coord, vec2(0.06711056, 0.00583715))));
+    let pattern = fract(52.9829189 * fract(dot(frag_coord, vec2(0.06711056, 0.00583715))));
+    return fract(pattern + 0.618034 * f32(globals.frame_count % 64u));
 }
 
 @fragment
@@ -240,21 +270,25 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
             continue;
         }
         let noise = fog_noise(point, time);
-        let density = fog_density(point, shape, noise);
+        let sample = fog_density(point, shape, noise);
+        let density = sample.density;
         if density <= 0.0 {
             continue;
         }
         let here = media_grid_light(media_grid, media_grid_sampler, view, point);
-        // The star where the rocks and the fog between here and it let it through.
+        // The star where the rocks and the fog between here and it let it through: the
+        // clouds as a whole (their side towards the star is lit) and the billows close by
+        // (their far side is darker). Like smoke, light that bounces around inside the fog
+        // reaches deeper than the light that crosses it unscattered, so the far side of a
+        // cloud is dark but not black.
         var star_reach = 0.0;
         if has_star {
             let star_depth = mix(star_depth_at.x, star_depth_at.y, saturate((t - step_length) / march_length));
-            star_reach = star_unshadowed(point, towards_star, mesh.position.xy) * fog_transmittance_of(star_depth);
-            // Billows between here and the star shade it: their far side is darker.
-            let towards_billow = coarse_at(point + towards_star * SELF_SHADOW_REACH, time, noise.warp);
-            star_reach *= exp(-SELF_SHADOW * max(towards_billow - noise.coarse, 0.0) * min(clumped_shape(shape, noise), 1.0));
+            let depth = FOG_ABSORPTION * star_depth + self_shadow_depth(point, towards_star, time, shape, noise);
+            star_reach = star_unshadowed(point, towards_star, mesh.position.xy) * media_self_shadow(depth);
         }
-        let lit = media_light(params.star_color, star_reach, here.rgb, LAMP_GAIN, AMBIENT_GAIN * params.ambient_color);
+        let ambient = AMBIENT_GAIN * mix(AMBIENT_DEPTH_FLOOR, 1.0, sample.height) * params.ambient_color;
+        let lit = media_light(params.star_color, star_reach, here.rgb, LAMP_GAIN, ambient);
         let coverage = 1.0 - exp(-density * EXTINCTION * step_length);
         light += transmittance * coverage * lit;
         transmittance *= 1.0 - coverage;

@@ -21,6 +21,8 @@
 //! it lost sight of them, or where its probes track them): a contact blip, fading like the
 //! phosphor of a radar screen.
 
+mod callouts;
+
 use avian2d::prelude::{Position, SpatialQueryFilter};
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
@@ -107,7 +109,8 @@ struct NoticeShown {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_message::<HudNotice>()
+    app.add_plugins(callouts::plugin)
+        .add_message::<HudNotice>()
         .add_systems(
             OnEnter(GameState::Match),
             spawn_huds.after(crate::start_match),

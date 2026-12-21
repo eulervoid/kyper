@@ -39,6 +39,7 @@ use serde::{Deserialize, Serialize};
 use crate::arena::ArenaConfig;
 use crate::beam::TractorBeam;
 use crate::canister::Canister;
+use crate::canister_mount::CanisterMounts;
 use crate::crystal::{CrystalConfig, Crystals, Spill, spawn_crystal_pickups};
 use crate::health::{Damage, Destroyed, Health, HitZone, HitZoneDestroyed, HitZones, Shield};
 use crate::hold::Hold;
@@ -1175,13 +1176,17 @@ pub(crate) fn materialise_transports(
     }
 }
 
-/// The caller docks with its waiting transport by flying close: its cargo and whatever it
-/// tows go aboard, joining the canisters it collected, and the transport departs.
+/// The caller docks with its waiting transport by flying close: its cargo, the canisters on
+/// its mounts and whatever it tows go aboard, joining the canisters it collected, and the
+/// transport departs.
 pub(crate) fn dock_callers(
     mut commands: Commands,
     config: Res<TransportConfig>,
     mut transports: Query<(&mut Transport, &Position, &Rotation)>,
-    mut ships: Query<(&Position, &mut Hold, &TractorBeam), (With<Ship>, Without<ShipInactive>)>,
+    mut ships: Query<
+        (&Position, &mut Hold, &mut CanisterMounts, &TractorBeam),
+        (With<Ship>, Without<ShipInactive>),
+    >,
     canisters: Query<&Canister>,
     pickups: Query<&Pickup>,
 ) {
@@ -1189,15 +1194,18 @@ pub(crate) fn dock_callers(
         let TransportState::Waiting { .. } = transport.state else {
             continue;
         };
-        let Ok((caller_position, mut hold, beam)) = ships.get_mut(transport.caller) else {
+        let Ok((caller_position, mut hold, mut mounts, beam)) = ships.get_mut(transport.caller)
+        else {
             continue;
         };
         if config.distance_to_hull(position.0, *rotation, caller_position.0) > config.docking_range
         {
             continue;
         }
-        let carried = hold.crystals();
-        let mut load = carried;
+        let mut load = hold.crystals();
+        for (_, canister) in mounts.release_all() {
+            load.add(canister.crystals);
+        }
         if let TractorBeam::Attached { target, .. } = *beam {
             let towed = loot_crystals(target, &canisters, &pickups);
             if !towed.is_empty() {

@@ -19,6 +19,7 @@ pub mod asteroid;
 pub mod asteroid_model;
 pub mod beam;
 pub mod canister;
+pub mod canister_mount;
 pub mod concealment;
 pub mod crystal;
 pub mod decoy;
@@ -71,6 +72,7 @@ pub mod prelude {
     pub use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
     pub use crate::beam::{BeamConfig, ThrownBy, TractorBeam};
     pub use crate::canister::{Canister, CanisterConfig, CanisterTransfer};
+    pub use crate::canister_mount::{CanisterMounts, MountedCanister};
     pub use crate::concealment::{ConcealmentConfig, Cover, Optics, Surroundings};
     pub use crate::crystal::{CrystalConfig, CrystalDeposit, CrystalKind, Crystals};
     pub use crate::decoy::{Decoy, DecoyConfig};
@@ -89,7 +91,9 @@ pub mod prelude {
     pub use crate::health::{Health, HitZone, HitZones, Shield, ShieldBroken};
     pub use crate::hold::{Hold, HoldConfig, Thing};
     pub use crate::impact::ImpactConfig;
-    pub use crate::input::{CrystalPortion, InventoryAction, PointHeading, ShipInput, Steering};
+    pub use crate::input::{
+        CarriedCanister, CrystalPortion, InventoryAction, PointHeading, ShipInput, Steering,
+    };
     pub use crate::inventory::InventoryConfig;
     pub use crate::item::{ItemConfig, ItemKind, ItemUse};
     pub use crate::light::{
@@ -119,7 +123,7 @@ pub mod prelude {
     pub use crate::seeker::{Seeker, SeekerConfig};
     pub use crate::sentry::{Sentry, SentryConfig, SentryMode, SentryMount};
     pub use crate::ship::{Brake, Propulsion, Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
-    pub use crate::ship_stats::{ModuleConfig, PlacedModule, ShipStats};
+    pub use crate::ship_stats::{CanisterMount, ModuleConfig, PlacedModule, ShipStats};
     pub use crate::slice::{CrossSection, ShadowCaster, StarFootprint};
     pub use crate::smoke::{Smoke, SmokeConfig};
     pub use crate::tally::{Killer, Tally};
@@ -261,7 +265,12 @@ impl Plugin for SimPlugin {
                 beam::plugin,
                 asteroid::plugin,
                 crystal::plugin,
-                (canister::plugin, drill::plugin, rig::plugin),
+                (
+                    canister::plugin,
+                    canister_mount::plugin,
+                    drill::plugin,
+                    rig::plugin,
+                ),
                 transport::plugin,
                 // Hazards.
                 (

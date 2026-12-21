@@ -24,6 +24,7 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
+use crate::canister::MountedCanisterModel;
 use crate::lighting::{
     Finish, SEARCHLIGHT_COLOR, SceneBuffers, SceneMaterial, SightFog, scene_material,
 };
@@ -213,9 +214,9 @@ impl CanisterSignal {
         CanisterSignal::Holding(CrystalKind::Exotic),
     ];
 
-    pub fn of(canister: &Canister) -> Self {
-        canister
-            .crystals
+    /// Of a canister holding `crystals`.
+    pub fn of(crystals: Crystals) -> Self {
+        crystals
             .best_kind()
             .map_or(CanisterSignal::Empty, CanisterSignal::Holding)
     }
@@ -740,12 +741,13 @@ fn blink_lamps(time: Res<Time>, models: Res<Models>, mut materials: ResMut<Asset
 }
 
 /// Grows each fill strip with the share of the whole that its pod holds: of a ship's
-/// hold or a canister, or how full its transport's container is.
+/// hold or a canister (loose or on a mount), or how full its transport's container is.
 fn fill_strips(
     mut fills: Query<(&CargoFill, &ChildOf, &mut Transform, &mut Visibility)>,
     ships: Query<&Hold>,
     transports: Query<&Transport>,
     canisters: Query<&Canister>,
+    mounted_canisters: Query<&MountedCanisterModel>,
     rigs: Query<&MiningRig>,
     hold_config: Res<HoldConfig>,
     transport_config: Res<TransportConfig>,
@@ -763,8 +765,16 @@ fn fill_strips(
                 .get(fill.index)
                 .map_or(0, |container| container.crystals().units());
             units as f32 / transport_config.container_capacity.max(1) as f32
-        } else if let Ok(canister) = canisters.get(parent.parent()) {
-            pod_share(canister.crystals.units() as f32 / canister_config.capacity.max(1) as f32)
+        } else if let Ok(crystals) = canisters
+            .get(parent.parent())
+            .map(|canister| canister.crystals)
+            .or_else(|_| {
+                mounted_canisters
+                    .get(parent.parent())
+                    .map(|model| model.crystals)
+            })
+        {
+            pod_share(crystals.units() as f32 / canister_config.capacity.max(1) as f32)
         } else if let Ok(rig) = rigs.get(parent.parent()) {
             pod_share(rig.store.units() as f32 / rig_config.canister_units.max(1) as f32)
         } else {

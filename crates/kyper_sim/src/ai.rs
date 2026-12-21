@@ -32,13 +32,14 @@ use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidFieldConfig, AsteroidShape};
 use crate::beam::{BeamConfig, TractorBeam};
 use crate::canister::{Canister, CanisterConfig};
+use crate::canister_mount::CanisterMounts;
 use crate::crystal::CrystalDeposit;
 use crate::drill::{Drill, DrillConfig};
 use crate::fitting::Fitting;
 use crate::guards::{GuardScout, GuardShip, firepower};
 use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig};
-use crate::input::{InventoryAction, ShipInput, Steering};
+use crate::input::{CarriedCanister, InventoryAction, ShipInput, Steering};
 use crate::inventory::{InventoryConfig, within_reach};
 use crate::item::{ItemConfig, ItemKind, ItemUse};
 use crate::light::{LightConfig, Sight};
@@ -260,9 +261,10 @@ pub enum AiGoal {
     Evacuate {
         transport: Entity,
     },
-    /// Fill a loose canister from the hold, while no transport can be called.
+    /// Fill a canister from the hold, while no transport can be called: one on a mount, or a
+    /// loose one, which it reels onto a free mount.
     Stash {
-        canister: Entity,
+        canister: CarriedCanister,
     },
     /// Shoot down a rival's transport for its load.
     Raid {
@@ -415,7 +417,7 @@ pub(crate) fn choose_goals(
             Entity,
             &mut AiPilot,
             &Position,
-            &Hold,
+            (&Hold, &CanisterMounts),
             &Weapons,
             &Sight,
             &Shield,
@@ -435,7 +437,9 @@ pub(crate) fn choose_goals(
     (seekers, scouts): (Query<&Seeker>, Query<&GuardScout>),
     derelicts: Query<(Entity, &Derelict, &HatchContents, &Position)>,
 ) {
-    for (ship, mut pilot, position, hold, weapons, sight, shield, health, fitting) in &mut pilots {
+    for (ship, mut pilot, position, (hold, mounts), weapons, sight, shield, health, fitting) in
+        &mut pilots
+    {
         let sense = LootSense {
             hold,
             weapons,
@@ -541,15 +545,27 @@ pub(crate) fn choose_goals(
             None => Some(AiGoal::CallTransport),
         };
         let loose = || canisters.iter();
-        // No transport to be had: put the hold somewhere safer than the ship.
-        let stash = nearest(
-            &mut loose()
-                .filter(|(_, canister, _)| canister.has_room(&canister_config))
-                .map(|(e, _, p)| (e, p.0)),
-        )
-        .filter(|(_, distance)| {
-            evacuation.is_none() && !hold.crystals().is_empty() && *distance <= config.collect_range
-        });
+        // No transport to be had: put the hold somewhere safer than the ship, a canister on a
+        // mount first (no trip), else the nearest loose one (reeled onto a free mount once
+        // beamed, `fly_to_goals`).
+        let mounted_with_room = mounts
+            .mounted()
+            .find(|(_, canister)| canister.crystals.units() < canister_config.capacity)
+            .map(|(mount, _)| (CarriedCanister::Mounted(mount), 0.0));
+        let stash = mounted_with_room
+            .or_else(|| {
+                nearest(
+                    &mut loose()
+                        .filter(|(_, canister, _)| canister.has_room(&canister_config))
+                        .map(|(e, _, p)| (e, p.0)),
+                )
+                .map(|(canister, distance)| (CarriedCanister::Towed(canister), distance))
+            })
+            .filter(|(_, distance)| {
+                evacuation.is_none()
+                    && !hold.crystals().is_empty()
+                    && *distance <= config.collect_range
+            });
         // Canisters near our transport, ours or anyone's, are as good as banked once towed there.
         let bank = transports
             .iter()
@@ -922,7 +938,7 @@ fn fly_to_goals(
             &LinearVelocity,
             &Sight,
             &Weapons,
-            &Hold,
+            (&Hold, &CanisterMounts),
             &TractorBeam,
             &Drill,
         ),
@@ -941,8 +957,19 @@ fn fly_to_goals(
     (mines, pickups): (Query<&Position, With<Mine>>, Query<&Pickup>),
     obstacles: Query<(), Or<(With<Asteroid>, With<MegastructureSegment>)>>,
 ) {
-    for (ship, pilot, mut input, position, turret, velocity, sight, weapons, hold, beam, drill) in
-        &mut pilots
+    for (
+        ship,
+        pilot,
+        mut input,
+        position,
+        turret,
+        velocity,
+        sight,
+        weapons,
+        (hold, mounts),
+        beam,
+        drill,
+    ) in &mut pilots
     {
         let here = position.0;
         let barrel = turret.direction();
@@ -1193,9 +1220,25 @@ fn fly_to_goals(
                     }
                 }
             }
-            AiGoal::Stash { canister } => {
+            AiGoal::Stash {
+                canister: CarriedCanister::Mounted(mount),
+            } => {
+                // Fill it where it hangs, holding still.
+                next.brake = true;
+                next.inventory =
+                    hold.crystals()
+                        .best_kind()
+                        .map(|kind| InventoryAction::FillCanister {
+                            canister: CarriedCanister::Mounted(mount),
+                            kind,
+                        });
+            }
+            AiGoal::Stash {
+                canister: CarriedCanister::Towed(canister),
+            } => {
                 if let Ok((target, _)) = bodies.get(canister) {
-                    // Hold still near it, beam it and fill it.
+                    // Hold still near it, beam it and fill it, reeling it onto a free mount
+                    // meanwhile (where it fills on).
                     thrust = steer(velocity.0, target.0, config.cruise_speed * 0.6, 6.0);
                     next.aim = target.0 - here;
                     let holding = beam.target() == Some(canister);
@@ -1207,11 +1250,15 @@ fn fly_to_goals(
                         config.fire_tolerance,
                         beam_config.range * 0.5,
                     );
-                    next.inventory = hold
-                        .crystals()
-                        .best_kind()
-                        .filter(|_| holding)
-                        .map(|kind| InventoryAction::FillCanister { canister, kind });
+                    next.inventory = hold.crystals().best_kind().filter(|_| holding).map(|kind| {
+                        InventoryAction::FillCanister {
+                            canister: CarriedCanister::Towed(canister),
+                            kind,
+                        }
+                    });
+                    if holding && mounts.has_free_mount() {
+                        next.reel = 1.0;
+                    }
                     next.brake = holding;
                 }
             }

@@ -2493,11 +2493,11 @@ fn filling_and_emptying_a_held_canister_moves_crystals_both_ways() {
         ..default()
     };
     let fill = Some(InventoryAction::FillCanister {
-        canister,
+        canister: CarriedCanister::Towed(canister),
         kind: CrystalKind::Common,
     });
     let empty = Some(InventoryAction::EmptyCanister {
-        canister,
+        canister: CarriedCanister::Towed(canister),
         kind: CrystalKind::Common,
     });
     app.world_mut().entity_mut(ship).insert(hold(None));
@@ -2597,10 +2597,29 @@ fn the_transfer_buttons_need_a_canister_on_the_beam() {
         .set_crystals(common(20));
     // The beam on a rock, then on nothing.
     let kind = CrystalKind::Common;
+    let towed = CarriedCanister::Towed(canister);
     for (beam, inventory) in [
-        (true, InventoryAction::FillCanister { canister, kind }),
-        (false, InventoryAction::EmptyCanister { canister, kind }),
-        (false, InventoryAction::FillCanister { canister, kind }),
+        (
+            true,
+            InventoryAction::FillCanister {
+                canister: towed,
+                kind,
+            },
+        ),
+        (
+            false,
+            InventoryAction::EmptyCanister {
+                canister: towed,
+                kind,
+            },
+        ),
+        (
+            false,
+            InventoryAction::FillCanister {
+                canister: towed,
+                kind,
+            },
+        ),
     ] {
         app.world_mut().entity_mut(ship).insert(ShipInput {
             beam,
@@ -4492,10 +4511,44 @@ fn respawn_ai_calls_a_transport_and_loads_it_over_the_tether() {
     assert_eq!(app.world().get::<Hold>(ai).unwrap().crystals().units(), 0);
 }
 
-/// With a heavy hold and no transport to be had (the beacon cooling down), a pilot empties
-/// its hold into a loose canister.
+/// A pilot with room in a canister on its mount stashes its hold there, rather than going
+/// for a loose one.
 #[test]
-fn ai_stashes_a_heavy_hold_in_a_canister_while_it_cannot_call() {
+fn ai_stashes_in_a_mounted_canister_first() {
+    let mut app = small_arena_app();
+    let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
+    spawn_test_transport_in(
+        &mut app,
+        ai,
+        Vec2::new(-20.0, 0.0),
+        TransportState::Aborted {
+            retry_tick: u64::MAX,
+        },
+    );
+    let loose = spawn_loose_canister(&mut app, Vec2::new(10.0, -12.0), 0);
+    app.update();
+    mount_canister(&mut app, ai, 0, 0);
+    let heavy = heavy_load(&app, ai);
+    app.world_mut()
+        .get_mut::<Hold>(ai)
+        .unwrap()
+        .set_crystals(common(heavy));
+    let fill_ticks = app.world().resource::<CanisterConfig>().fill_ticks;
+    for _ in 0..64 + fill_ticks * 20 {
+        app.update();
+    }
+    let units = mounts(&app, ai).get(0).unwrap().crystals.units();
+    assert!(units >= 10, "{units} units on the mount");
+    assert_eq!(
+        app.world().get::<Canister>(loose).unwrap().crystals.units(),
+        0
+    );
+}
+
+/// With a heavy hold and no transport to be had (the beacon cooling down), a pilot empties
+/// its hold into a loose canister, which it reels onto a mount.
+#[test]
+fn ai_stashes_a_heavy_hold_in_a_canister_and_mounts_it_while_it_cannot_call() {
     let mut app = small_arena_app();
     let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
     spawn_test_transport_in(
@@ -4517,15 +4570,15 @@ fn ai_stashes_a_heavy_hold_in_a_canister_while_it_cannot_call() {
     run_until(&mut app, 64 * 20, |app| {
         app.world().get::<Hold>(ai).unwrap().crystals().units() == heavy - capacity
     });
-    assert_eq!(
-        app.world()
-            .get::<Canister>(canister)
-            .unwrap()
-            .crystals
-            .units(),
-        capacity,
-        "filled to the brim"
+    assert!(
+        app.world().get_entity(canister).is_err(),
+        "reeled onto a mount"
     );
+    let on: Vec<u32> = mounts(&app, ai)
+        .mounted()
+        .map(|(_, canister)| canister.crystals.units())
+        .collect();
+    assert_eq!(on, [capacity], "filled to the brim");
     assert_eq!(
         app.world().get::<Hold>(ai).unwrap().crystals().units(),
         heavy - capacity
@@ -9460,7 +9513,7 @@ fn canister_transfers_move_one_kind() {
         beam: true,
         aim: Vec2::Y,
         inventory: Some(InventoryAction::FillCanister {
-            canister,
+            canister: CarriedCanister::Towed(canister),
             kind: CrystalKind::Rare,
         }),
         ..default()
@@ -9577,4 +9630,296 @@ fn ai_throws_out_commons_for_a_better_find() {
     let held = app.world().get::<Hold>(ai).unwrap().crystals().units();
     assert!(thrown > 0, "commons went out in a canister");
     assert_eq!(held + thrown, capacity, "no more than needed: {thrown}");
+}
+
+// --- Canister mounts ------------------------------------------------------------------
+
+fn mounts(app: &App, ship: Entity) -> CanisterMounts {
+    app.world().get::<CanisterMounts>(ship).unwrap().clone()
+}
+
+/// Puts a canister of `units` common crystals with full health on `ship`'s `mount`.
+fn mount_canister(app: &mut App, ship: Entity, mount: usize, units: u32) {
+    let max_health = app.world().resource::<CanisterConfig>().max_health;
+    let mounted = app
+        .world_mut()
+        .get_mut::<CanisterMounts>(ship)
+        .unwrap()
+        .mount(
+            mount,
+            MountedCanister {
+                crystals: common(units),
+                health: Health::new(max_health),
+            },
+        );
+    assert!(mounted);
+}
+
+/// Reeled all the way in, a canister clamps onto the nearest free mount and the beam lets
+/// go; with no mount free, it stays on the beam.
+#[test]
+fn reeling_a_canister_in_mounts_it_until_the_mounts_are_full() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let canister = spawn_loose_canister(&mut app, Vec2::new(8.0, 0.0), 12);
+    app.update();
+    assert_eq!(
+        mounts(&app, ship).slots().len(),
+        2,
+        "the free fitting has 2"
+    );
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        beam: true,
+        aim: Vec2::X,
+        reel: 1.0,
+        brake: true,
+        ..default()
+    });
+    run_until(&mut app, 64 * 4, |app| {
+        app.world().get_entity(canister).is_err()
+    });
+    assert!(app.world().get_entity(canister).is_err(), "it went on");
+    let on = mounts(&app, ship);
+    // The right flank's, nearest to where it came from.
+    assert_eq!(on.slots()[0], None);
+    assert_eq!(on.get(1).unwrap().crystals, common(12));
+    assert!(!matches!(
+        app.world().get::<TractorBeam>(ship).unwrap(),
+        TractorBeam::Attached { .. }
+    ));
+    assert_eq!(
+        app.world().get::<Hold>(ship).unwrap().crystals().units(),
+        0,
+        "not in the hold"
+    );
+
+    // Both mounts taken: the next one stays on the beam.
+    mount_canister(&mut app, ship, 0, 0);
+    let third = spawn_loose_canister(&mut app, Vec2::new(-8.0, 0.0), 3);
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(ShipInput::default());
+    app.update();
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        beam: true,
+        aim: Vec2::NEG_X,
+        reel: 1.0,
+        brake: true,
+        ..default()
+    });
+    for _ in 0..64 * 3 {
+        app.update();
+    }
+    assert!(app.world().get_entity(third).is_ok());
+    assert_eq!(
+        app.world().get::<TractorBeam>(ship).unwrap().target(),
+        Some(third)
+    );
+}
+
+/// Mounted canisters take no room in the hold, but weigh on the ship: a full pair makes it
+/// much heavier and slower to turn.
+#[test]
+fn a_full_pair_of_mounted_canisters_flies_heavier() {
+    use avian2d::prelude::{AngularInertia, Mass};
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    let empty = app.world().get::<Mass>(ship).unwrap().0;
+    let empty_inertia = app.world().get::<AngularInertia>(ship).unwrap().0;
+    let capacity = app.world().resource::<CanisterConfig>().capacity;
+    mount_canister(&mut app, ship, 0, capacity);
+    mount_canister(&mut app, ship, 1, capacity);
+    app.update();
+    let full = app.world().get::<Mass>(ship).unwrap().0;
+    let full_inertia = app.world().get::<AngularInertia>(ship).unwrap().0;
+    assert!(full > 1.7 * empty, "{full} vs {empty}");
+    assert!(full_inertia > 1.7 * empty_inertia);
+    assert_eq!(
+        app.world()
+            .get::<Hold>(ship)
+            .unwrap()
+            .free_grams(&HoldConfig::default()),
+        app.world().get::<Hold>(ship).unwrap().capacity_grams()
+    );
+}
+
+/// Filling and emptying a mounted canister needs no beam; throwing it out releases it out
+/// of the back, with what it holds.
+#[test]
+fn a_mounted_canister_fills_empties_and_goes_out_of_the_back() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    mount_canister(&mut app, ship, 0, 0);
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(common(20));
+    let fill_ticks = app.world().resource::<CanisterConfig>().fill_ticks;
+    let transfer = |canister: InventoryAction| ShipInput {
+        inventory: Some(canister),
+        ..default()
+    };
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(transfer(InventoryAction::FillCanister {
+            canister: CarriedCanister::Mounted(0),
+            kind: CrystalKind::Common,
+        }));
+    for _ in 0..fill_ticks * 10 {
+        app.update();
+    }
+    let units = mounts(&app, ship).get(0).unwrap().crystals.units();
+    assert!((9..=11).contains(&units), "about ten units in: {units}");
+    assert_eq!(
+        app.world().get::<Hold>(ship).unwrap().crystals().units() + units,
+        20
+    );
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(transfer(InventoryAction::EmptyCanister {
+            canister: CarriedCanister::Mounted(0),
+            kind: CrystalKind::Common,
+        }));
+    for _ in 0..fill_ticks * 4 {
+        app.update();
+    }
+    assert!(mounts(&app, ship).get(0).unwrap().crystals.units() < units);
+    // An empty mount moves nothing.
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(transfer(InventoryAction::FillCanister {
+            canister: CarriedCanister::Mounted(1),
+            kind: CrystalKind::Common,
+        }));
+    let before = app.world().get::<Hold>(ship).unwrap().crystals();
+    for _ in 0..fill_ticks * 4 {
+        app.update();
+    }
+    assert_eq!(app.world().get::<Hold>(ship).unwrap().crystals(), before);
+
+    let on_mount = mounts(&app, ship).get(0).unwrap().crystals;
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(ShipInput::default());
+    app.update();
+    press(
+        &mut app,
+        ship,
+        transfer(InventoryAction::DropCanister { mount: 0 }),
+    );
+    app.update();
+    assert_eq!(mounts(&app, ship).get(0), None);
+    let out = canisters(&mut app);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].1.crystals, on_mount);
+    assert!(pos(&app, out[0].0).y < -1.0, "out of the back");
+}
+
+/// A world-space point on the flank `ship`'s `mount` hangs on.
+fn mount_flank(app: &App, ship: Entity, mount: usize) -> Vec2 {
+    let stats = app.world().get::<ShipStats>(ship).unwrap();
+    let transform = app.world().get::<Transform>(ship).unwrap();
+    transform
+        .transform_point(stats.canister_mounts[mount].flank.extend(0.0))
+        .truncate()
+}
+
+/// A hit on the flank a canister hangs on knocks it loose, anybody's, and spares the
+/// shield; one that breaks it spills its crystals.
+#[test]
+fn a_hit_knocks_a_mounted_canister_loose_or_spills_it() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    mount_canister(&mut app, ship, 0, 10);
+    mount_canister(&mut app, ship, 1, 20);
+    let full_shield = shield(&app, ship);
+    let max_health = app.world().resource::<CanisterConfig>().max_health;
+    let flank = mount_flank(&app, ship, 1);
+    app.world_mut().write_message(kyper_sim::health::Damage {
+        target: ship,
+        amount: 10.0,
+        point: flank,
+        direction: Vec2::X,
+        source: None,
+    });
+    app.update();
+    app.update();
+    assert_eq!(shield(&app, ship), full_shield, "the canister took it");
+    assert_eq!(mounts(&app, ship).get(1), None);
+    assert!(mounts(&app, ship).get(0).is_some(), "the other stays on");
+    let loose = canisters(&mut app);
+    assert_eq!(loose.len(), 1);
+    assert_eq!(loose[0].1.crystals, common(20));
+    assert_eq!(
+        app.world().get::<Health>(loose[0].0).unwrap().current,
+        max_health - 10.0
+    );
+
+    // Broken, it spills.
+    let flank = mount_flank(&app, ship, 0);
+    app.world_mut().write_message(kyper_sim::health::Damage {
+        target: ship,
+        amount: max_health,
+        point: flank,
+        direction: Vec2::NEG_X,
+        source: None,
+    });
+    app.update();
+    app.update();
+    assert_eq!(mounts(&app, ship).get(0), None);
+    assert_eq!(canisters(&mut app).len(), 1);
+    // Loose, or already drawn into the ship's hold beside them.
+    let hold_units = app.world().get::<Hold>(ship).unwrap().crystals().units();
+    assert_eq!(loose_units(&mut app) + hold_units, 10);
+    assert_eq!(shield(&app, ship), full_shield);
+}
+
+/// A destroyed ship's canisters come off loose, with what they hold.
+#[test]
+fn a_destroyed_ships_canisters_come_off_loose() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    mount_canister(&mut app, ship, 0, 10);
+    mount_canister(&mut app, ship, 1, 0);
+    destroy_ship(&mut app, ship);
+    assert!(mounts(&app, ship).mounted().next().is_none());
+    let mut loads: Vec<u32> = canisters(&mut app)
+        .iter()
+        .map(|(_, canister)| canister.crystals.units())
+        .collect();
+    loads.sort();
+    assert_eq!(loads, [0, 10]);
+}
+
+/// Docking takes the mounted canisters aboard with the hold.
+#[test]
+fn docking_takes_mounted_canisters_aboard() {
+    let mut app = small_arena_app();
+    let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -12.0));
+    let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
+    app.update();
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(common(7));
+    mount_canister(&mut app, ship, 0, 30);
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        steering: Steering::Absolute {
+            thrust: Vec2::Y * 0.5,
+        },
+        ..default()
+    });
+    run_until(&mut app, 64 * 5, |app| {
+        app.world().get::<ShipInactive>(ship).is_some()
+    });
+    assert_eq!(
+        app.world().get::<ShipInactive>(ship),
+        Some(&ShipInactive::Aboard)
+    );
+    assert_eq!(load(&app, transport), 37);
+    assert!(mounts(&app, ship).mounted().next().is_none());
 }

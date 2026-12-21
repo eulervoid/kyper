@@ -3,6 +3,8 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::beam::{BeamConfig, TractorBeam};
+use crate::canister::CanisterConfig;
+use crate::canister_mount::CanisterMounts;
 use crate::crystal::Crystals;
 use crate::drill::{ClampPose, Drill, DrillConfig, approach_thrust};
 use crate::fitting::Fitting;
@@ -39,6 +41,7 @@ use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
     Weapons,
     TractorBeam,
     Hold,
+    CanisterMounts,
     ItemUse,
     Salvage,
     Loadout,
@@ -290,12 +293,13 @@ fn build_ship(
     trigger: On<Insert<Fitting>>,
     config: Res<ShipConfig>,
     modules: Res<ModuleConfig>,
-    mut ships: Query<(&Fitting, &mut Hold), With<Ship>>,
+    mut ships: Query<(&Fitting, &mut Hold, &mut CanisterMounts), With<Ship>>,
     mut commands: Commands,
 ) {
-    if let Ok((fitting, mut hold)) = ships.get_mut(trigger.entity) {
+    if let Ok((fitting, mut hold, mut mounts)) = ships.get_mut(trigger.entity) {
         let stats = ShipStats::new(fitting, &modules);
         hold.set_capacity(stats.hold_capacity_grams);
+        mounts.set_count(stats.canister_mounts.len());
         commands
             .entity(trigger.entity)
             .insert(ship_physics(stats, &config, &modules));
@@ -306,15 +310,16 @@ fn build_ship(
 pub(crate) fn rebuild_ships(
     config: Res<ShipConfig>,
     modules: Res<ModuleConfig>,
-    mut ships: Query<(Entity, &Fitting, &mut Hold), With<Ship>>,
+    mut ships: Query<(Entity, &Fitting, &mut Hold, &mut CanisterMounts), With<Ship>>,
     mut commands: Commands,
 ) {
     if modules.is_added() {
         return;
     }
-    for (ship, fitting, mut hold) in &mut ships {
+    for (ship, fitting, mut hold, mut mounts) in &mut ships {
         let stats = ShipStats::new(fitting, &modules);
         hold.set_capacity(stats.hold_capacity_grams);
+        mounts.set_count(stats.canister_mounts.len());
         commands
             .entity(ship)
             .insert(ship_physics(stats, &config, &modules));
@@ -334,17 +339,31 @@ fn apply_damping_config(
     }
 }
 
-/// A ship weighs its modules plus its hold's load, spread over the ship like its modules.
-/// Set every tick from the hold, so a rollback that restores the hold restores the mass
-/// with it.
+/// A ship weighs its modules plus its hold's load, spread over the ship like its modules,
+/// plus the canisters on its mounts, where they hang. Set every tick from the hold and the
+/// mounts, so a rollback that restores them restores the mass with them.
 pub(crate) fn weigh_holds(
     config: Res<HoldConfig>,
-    mut ships: Query<(&ShipStats, &Hold, &mut Mass, &mut AngularInertia), With<Ship>>,
+    canister_config: Res<CanisterConfig>,
+    mut ships: Query<
+        (
+            &ShipStats,
+            &Hold,
+            &CanisterMounts,
+            &mut Mass,
+            &mut AngularInertia,
+        ),
+        With<Ship>,
+    >,
 ) {
-    for (stats, hold, mut mass, mut inertia) in &mut ships {
+    for (stats, hold, mounts, mut mass, mut inertia) in &mut ships {
         let loaded = stats.mass + hold.load_grams(&config) as f32 * config.load_kilograms_per_gram;
-        mass.set_if_neq(Mass(loaded));
-        inertia.set_if_neq(AngularInertia(stats.angular_inertia * loaded / stats.mass));
+        let (mounted_mass, mounted_inertia) =
+            mounts.mass_and_inertia(stats, &canister_config, &config);
+        mass.set_if_neq(Mass(loaded + mounted_mass));
+        inertia.set_if_neq(AngularInertia(
+            stats.angular_inertia * loaded / stats.mass + mounted_inertia,
+        ));
     }
 }
 
@@ -366,6 +385,7 @@ pub(crate) fn fly_ships(
             &ShipInput,
             &TractorBeam,
             &Mass,
+            &AngularInertia,
             &mut Propulsion,
             &mut Brake,
             &Drill,
@@ -378,12 +398,15 @@ pub(crate) fn fly_ships(
 ) {
     let dt = time.delta_secs().max(1e-6);
 
-    for (stats, input, beam, mass, mut propulsion, mut brake, drill, mut forces) in &mut ships {
+    for (stats, input, beam, mass, inertia, mut propulsion, mut brake, drill, mut forces) in
+        &mut ships
+    {
         let heading = forces.rotation() * Vec2::Y;
         // Thrust in world space, as a share of the ship's forward thrust, and the torque
         // it turns the ship with where its nozzles sit off the centre of mass.
         let full_thrust = stats.forward.force.max(1e-6);
-        let inertia = stats.angular_inertia * mass.0 / stats.mass.max(1e-6);
+        // With what it carries (`weigh_holds`).
+        let inertia = inertia.0;
         let max_accel = stats.turn_torque / inertia.max(1e-6);
         let max_turn_rate = config.top_turn_rate(max_accel);
         let turn_towards = |direction: Vec2| match direction.try_normalize() {
@@ -607,6 +630,7 @@ pub(crate) fn respawn_ships(
         &mut Turret,
         &mut LinearVelocity,
         &mut AngularVelocity,
+        &mut CanisterMounts,
         &Fitting,
         &Loadout,
     )>,
@@ -619,6 +643,7 @@ pub(crate) fn respawn_ships(
         mut turret,
         mut lin,
         mut ang,
+        mut mounts,
         fitting,
         loadout,
     ) in &mut ships
@@ -643,6 +668,8 @@ pub(crate) fn respawn_ships(
         health.current = health.max;
         shield.charge = shield.max;
         *turret = Turret::default();
+        // A run ends with the mounts emptied (destroyed or docked); this only makes sure.
+        mounts.release_all();
         // Position/Rotation are written via commands: SpatialQuery already reads them.
         commands.entity(entity).remove::<ShipInactive>().insert((
             Position(spawn),

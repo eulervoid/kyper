@@ -22,7 +22,7 @@ use kyper_net::contacts::KnownContacts;
 use kyper_sim::{
     TICK_HZ,
     arena::{ArenaConfig, GridCell},
-    canister::canister_transfer,
+    canister::canister_action,
     fitting::Module,
     prelude::*,
 };
@@ -2579,7 +2579,8 @@ fn draw_beams<const VIEW: usize>(
                 let transfer = inputs
                     .get(holder)
                     .ok()
-                    .and_then(|input| canister_transfer(input, beam));
+                    .and_then(canister_action)
+                    .filter(|(carried, ..)| *carried == CarriedCanister::Towed(target));
                 let (filling, emptying) = match (transfer, canisters.get(target), hold) {
                     (Some((_, transfer, kind)), Ok(canister), Some((hold, _))) => match transfer {
                         CanisterTransfer::Fill => (

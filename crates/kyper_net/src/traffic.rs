@@ -61,6 +61,7 @@ pub fn plugin(app: &mut App) {
                     count::<Exposure>,
                     count::<CrystalDeposit>,
                     count::<Hold>,
+                    count::<CanisterMounts>,
                     count::<ItemUse>,
                     count::<Drill>,
                     count::<Canister>,

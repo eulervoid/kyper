@@ -3,6 +3,9 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::SimSet;
+use crate::canister::CanisterConfig;
+use crate::canister_mount::{CanisterKnockedLoose, CanisterMounts};
+use crate::ship_stats::ShipStats;
 
 #[derive(Component, Reflect, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
@@ -120,25 +123,48 @@ pub(crate) fn plugin(app: &mut App) {
         .add_systems(FixedUpdate, apply_damage.in_set(SimSet::Damage));
 }
 
-/// The single place damage lands: on the shield while it has charge, otherwise on the hit
-/// zone it strikes, if any, otherwise on the hull.
+/// The single place damage lands: on a canister on a mount it strikes, which hangs outside
+/// the shield; on the shield while it has charge, otherwise on the hit zone it strikes, if
+/// any, otherwise on the hull.
+#[allow(clippy::type_complexity)]
 fn apply_damage(
+    canister_config: Res<CanisterConfig>,
     mut damage: MessageReader<Damage>,
     mut health: Query<(
         &mut Health,
         Option<&mut Shield>,
         Option<(&mut HitZones, &Position, &Rotation)>,
+        Option<(&mut CanisterMounts, &ShipStats, &Position, &Rotation)>,
     )>,
     mut shield_broken: MessageWriter<ShieldBroken>,
     mut zone_destroyed: MessageWriter<HitZoneDestroyed>,
+    mut knocked_loose: MessageWriter<CanisterKnockedLoose>,
     mut destroyed: MessageWriter<Destroyed>,
 ) {
     for hit in damage.read() {
-        let Ok((mut hp, shield, zones)) = health.get_mut(hit.target) else {
+        let Ok((mut hp, shield, zones, mounts)) = health.get_mut(hit.target) else {
             continue;
         };
         if hp.current <= 0.0 {
             continue; // already destroyed this tick
+        }
+        if let Some((mut mounts, stats, position, rotation)) = mounts {
+            let local = rotation.inverse() * (hit.point - position.0);
+            if let Some(mount) = mounts.struck(stats, &canister_config, local)
+                && let Some(mut canister) = mounts.release(mount)
+            {
+                canister.health.current = (canister.health.current - hit.amount).max(0.0);
+                let centre =
+                    stats.canister_mounts[mount].canister_centre(canister_config.half_size);
+                knocked_loose.write(CanisterKnockedLoose {
+                    ship: hit.target,
+                    mount,
+                    canister,
+                    position: position.0 + *rotation * centre,
+                    direction: hit.direction,
+                });
+                continue;
+            }
         }
         if let Some(mut shield) = shield.filter(|shield| !shield.is_broken()) {
             shield.charge -= hit.amount;

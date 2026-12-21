@@ -302,6 +302,7 @@ impl Plugin for ProtocolPlugin {
         // The vein and its reserve, which drills and rigs draw down unit by unit.
         app.component::<CrystalDeposit>().replicate().predict();
         app.component::<Hold>().replicate().predict();
+        app.component::<CanisterMounts>().replicate().predict();
         app.component::<ItemUse>().replicate().predict();
         // Anchoring and retracting are predicted; units are drilled by the server.
         app.component::<Drill>().replicate().predict();

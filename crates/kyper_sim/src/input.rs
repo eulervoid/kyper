@@ -141,10 +141,26 @@ pub enum InventoryAction {
     },
     /// Fit the spare weapon `kind` from the hold; the fitted one goes into the hold.
     Equip(WeaponKind),
-    /// While held: move crystals of `kind` from the hold into the canister the beam holds.
-    FillCanister { canister: Entity, kind: CrystalKind },
-    /// While held: move crystals of `kind` from the canister the beam holds into the hold.
-    EmptyCanister { canister: Entity, kind: CrystalKind },
+    /// While held: move crystals of `kind` from the hold into the canister.
+    FillCanister {
+        canister: CarriedCanister,
+        kind: CrystalKind,
+    },
+    /// While held: move crystals of `kind` from the canister into the hold.
+    EmptyCanister {
+        canister: CarriedCanister,
+        kind: CrystalKind,
+    },
+    /// Release the canister on mount `mount` (`ShipStats::canister_mounts`) out of the back.
+    DropCanister { mount: usize },
+}
+
+/// A canister a ship fills or empties: the one its beam holds, or one on its hull.
+#[derive(Reflect, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CarriedCanister {
+    Towed(Entity),
+    /// On this mount (`ShipStats::canister_mounts`).
+    Mounted(usize),
 }
 
 /// How many crystals of a kind a [`InventoryAction::DropCrystals`] throws out.
@@ -164,13 +180,24 @@ impl MapEntities for InventoryAction {
                 derelict: entity, ..
             }
             | InventoryAction::FillCanister {
-                canister: entity, ..
+                canister: CarriedCanister::Towed(entity),
+                ..
             }
             | InventoryAction::EmptyCanister {
-                canister: entity, ..
+                canister: CarriedCanister::Towed(entity),
+                ..
             } => *entity = mapper.get_mapped(*entity),
-            InventoryAction::Drop(_)
+            InventoryAction::FillCanister {
+                canister: CarriedCanister::Mounted(_),
+                ..
+            }
+            | InventoryAction::EmptyCanister {
+                canister: CarriedCanister::Mounted(_),
+                ..
+            }
+            | InventoryAction::Drop(_)
             | InventoryAction::DropCrystals { .. }
+            | InventoryAction::DropCanister { .. }
             | InventoryAction::Equip(_) => {}
         }
     }
@@ -465,9 +492,14 @@ mod tests {
             },
             InventoryAction::Equip(WeaponKind::MiningLaser),
             InventoryAction::FillCanister {
-                canister: entity,
+                canister: CarriedCanister::Towed(entity),
                 kind: CrystalKind::Exotic,
             },
+            InventoryAction::EmptyCanister {
+                canister: CarriedCanister::Mounted(1),
+                kind: CrystalKind::Common,
+            },
+            InventoryAction::DropCanister { mount: 5 },
         ] {
             let input = ShipInput {
                 inventory: Some(action),

@@ -1,0 +1,675 @@
+//! Callouts on the loose things near each view's ship, like those of a technical drawing:
+//! a dot on the thing, a hairline leader at a fixed angle up to an elbow, and a shelf
+//! with what it is above (its icon and name, in its colour) and its weight below, or
+//! `NO ROOM` and dimmed when the hold can't take it (PLAN §3.4). Item, weapon and module
+//! pickups get one, and canisters (their units); loose crystals don't, there are too many.
+//!
+//! Only what the view draws gets one (PLAN §7.3): a pickup is drawn wherever its ship has
+//! a line of sight to it (it is fogged out of sight, like the rest of the plane), a
+//! canister as clearly as its [`DrawnClarity`](crate::glimpse::DrawnClarity) says. Callouts fade in and out with
+//! distance, and only the nearest few show.
+//!
+//! The label goes to the side of the thing away from the ship, so it never covers it;
+//! labels on the same side stack outwards from the ship instead of overlapping, their
+//! leaders keeping their angle and growing longer.
+
+use avian2d::prelude::{SpatialQuery, SpatialQueryFilter};
+use bevy::prelude::*;
+use kyper_sim::light::blocked_by_cross_section;
+use kyper_sim::prelude::*;
+
+use super::{HIGHLIGHT, QUIET};
+use crate::GameState;
+use crate::camera::PlayerView;
+use crate::icons::{Icon, IconNode, accent_color};
+use crate::render::{CRYSTAL_COLOR, LocalSight, crystal_color};
+use crate::ui::{self, UiFont};
+
+/// Things within this distance (m) of the view's ship are called out, fully within
+/// [`FULL_RANGE`], fading out towards this.
+const RANGE: f32 = 15.0;
+const FULL_RANGE: f32 = 11.0;
+/// At most this many callouts per view, the nearest.
+const MAX_CALLOUTS: usize = 6;
+/// A callout fades in or out over this time (s) when the thing comes into or drops out
+/// of sight.
+const FADE_SECS: f32 = 0.2;
+/// How bright a callout is while the hold has no room for the thing.
+const NO_ROOM_DIM: f32 = 0.45;
+/// The leader and the shelf are hairlines a little fainter than the text.
+const LINE_ALPHA: f32 = 0.7;
+
+/// The leader rises at this angle from the horizontal, at least [`LEADER_RISE`] (px).
+const LEADER_ANGLE: f32 = std::f32::consts::FRAC_PI_3;
+const LEADER_RISE: f32 = 22.0;
+const DOT_SIZE: f32 = 3.0;
+/// The label above the shelf (the name and the icon) and below it (the weight).
+const NAME_HEIGHT: f32 = 16.0;
+const DETAIL_HEIGHT: f32 = 12.0;
+/// Labels on the same side stack this far (px) apart.
+const ROW_PITCH: f32 = NAME_HEIGHT + DETAIL_HEIGHT + 4.0;
+/// A label moves to the other side of its thing only once the thing is this far (px)
+/// past the ship on screen, so it doesn't flip back and forth across the ship's line.
+const SIDE_HYSTERESIS: f32 = 10.0;
+
+pub(super) fn plugin(app: &mut App) {
+    // After the camera has followed its ship, so the callouts stay put on the world as it
+    // moves.
+    app.add_systems(
+        PostUpdate,
+        update_callouts
+            .after(crate::camera::follow_target)
+            .before(bevy::ui::UiSystems::Layout)
+            .run_if(in_state(GameState::Match)),
+    );
+}
+
+/// Which side of its thing a label sits on, on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Left,
+    Right,
+}
+
+/// Whether a label sits above or below its thing, on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rise {
+    Up,
+    Down,
+}
+
+/// Whether the view's hold has room for the thing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Room {
+    Fits,
+    NoRoom,
+}
+
+/// What a callout says about its thing.
+struct Description {
+    icon: Option<Icon>,
+    color: Color,
+    name: &'static str,
+    detail: String,
+    room: Room,
+}
+
+/// A view's callout on `target`, for the view its `UiTargetCamera` targets. The root sits
+/// on the thing; its parts are placed relative to it.
+#[derive(Component)]
+struct Callout {
+    target: Entity,
+    side: Side,
+    rise: Rise,
+    /// How strongly it shows (0..1), eased.
+    shown: f32,
+    dot: Entity,
+    leader: Entity,
+    label: Entity,
+    /// The name's row, whose bottom border is the shelf, and the weight's row below.
+    shelf: Entity,
+    detail_row: Entity,
+    name: Entity,
+    detail: Entity,
+    icon: Option<Entity>,
+}
+
+/// The parts of a [`Callout`], placed and coloured by [`update_callouts`].
+#[derive(Component)]
+struct CalloutPart;
+fn kilograms(grams: u32) -> String {
+    format!("{:.2} KG", grams as f32 / 1000.0)
+}
+
+/// What the callout on a pickup says, `None` for crystals (they get none).
+fn describe_pickup(pickup: &Pickup, hold: &Hold, config: &HoldConfig) -> Option<Description> {
+    let (thing, name) = match *pickup {
+        Pickup::Crystals { .. } => return None,
+        Pickup::Item(kind) => (Thing::Item(kind), ui::item_name(kind)),
+        Pickup::Weapon(kind) => (Thing::Weapon(kind), ui::weapon_name(kind)),
+        Pickup::Module(module) => (Thing::Module(module), ui::module_name(module)),
+    };
+    let weight = kilograms(config.grams(thing));
+    let (detail, room) = if pickup.fits(hold, config) {
+        (weight, Room::Fits)
+    } else {
+        (format!("{weight}  NO ROOM"), Room::NoRoom)
+    };
+    Some(Description {
+        icon: Some(Icon::Thing(thing)),
+        color: accent_color(thing),
+        name,
+        detail,
+        room,
+    })
+}
+
+fn describe_canister(canister: &Canister, config: &CanisterConfig) -> Description {
+    let color = canister
+        .crystals
+        .best_kind()
+        .map_or(CRYSTAL_COLOR, crystal_color);
+    Description {
+        icon: None,
+        color,
+        name: "CANISTER",
+        detail: format!("{} / {} UNITS", canister.crystals.units(), config.capacity),
+        room: Room::Fits,
+    }
+}
+
+/// How strongly a thing `distance` (m) from the ship is called out, by distance alone.
+fn distance_fade(distance: f32) -> f32 {
+    ((RANGE - distance) / (RANGE - FULL_RANGE)).clamp(0.0, 1.0)
+}
+
+/// The side of the thing at `offset` (px, from the ship on screen) its label takes, given
+/// the side it took so far.
+fn side_for(offset: f32, current: Option<Side>) -> Side {
+    match current {
+        Some(Side::Right) if offset > -SIDE_HYSTERESIS => Side::Right,
+        Some(Side::Left) if offset < SIDE_HYSTERESIS => Side::Left,
+        _ if offset >= 0.0 => Side::Right,
+        _ => Side::Left,
+    }
+}
+
+/// Likewise above or below; screen Y runs down.
+fn rise_for(offset: f32, current: Option<Rise>) -> Rise {
+    match current {
+        Some(Rise::Up) if offset < SIDE_HYSTERESIS => Rise::Up,
+        Some(Rise::Down) if offset > -SIDE_HYSTERESIS => Rise::Down,
+        _ if offset <= 0.0 => Rise::Up,
+        _ => Rise::Down,
+    }
+}
+
+/// The screen heights (px) of the shelves of the labels on one side and rise whose things
+/// sit at `points` (px), in that order. Each lies at least [`LEADER_RISE`] beyond its
+/// thing, and [`ROW_PITCH`] beyond the one before it, so labels don't overlap.
+///
+/// The leaders are parallel, so the one that runs farthest out takes the shelf nearest its
+/// thing, the next one the next shelf, and so on: a leader then never crosses another's
+/// label, which lies outwards of its elbow.
+fn stack_shelves(points: &[Vec2], side: Side, rise: Rise) -> Vec<f32> {
+    let (outwards, upwards) = match (side, rise) {
+        (Side::Left, Rise::Up) => (-1.0, -1.0),
+        (Side::Left, Rise::Down) => (-1.0, 1.0),
+        (Side::Right, Rise::Up) => (1.0, -1.0),
+        (Side::Right, Rise::Down) => (1.0, 1.0),
+    };
+    // Where each leader, extended, crosses the screen's top edge, outwards positive.
+    let reach =
+        |point: Vec2| outwards * (point.x - point.y * outwards * upwards / LEADER_ANGLE.tan());
+    let mut order: Vec<usize> = (0..points.len()).collect();
+    order.sort_by(|&a, &b| reach(points[b]).total_cmp(&reach(points[a])));
+    let mut shelves = vec![0.0; points.len()];
+    let mut previous: Option<f32> = None;
+    for index in order {
+        let own = points[index].y + upwards * LEADER_RISE;
+        let shelf = match (rise, previous) {
+            (_, None) => own,
+            (Rise::Up, Some(previous)) => own.min(previous - ROW_PITCH),
+            (Rise::Down, Some(previous)) => own.max(previous + ROW_PITCH),
+        };
+        shelves[index] = shelf;
+        previous = Some(shelf);
+    }
+    shelves
+}
+
+/// A callout placed this frame: where its thing is on screen, and its parts to lay out.
+struct Placed {
+    screen: Vec2,
+    side: Side,
+    rise: Rise,
+    leader: Entity,
+    label: Entity,
+    rows: [Entity; 2],
+}
+
+/// Keeps a callout per view on the nearest loose things its ship draws, and lays them out.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn update_callouts(
+    mut commands: Commands,
+    time: Res<Time>,
+    font: Res<UiFont>,
+    hold_config: Res<HoldConfig>,
+    canister_config: Res<CanisterConfig>,
+    spatial: SpatialQuery,
+    sections: Query<(), With<CrossSection>>,
+    sight: LocalSight,
+    views: Query<(Entity, &PlayerView, &Camera, &GlobalTransform)>,
+    ships: Query<(&GlobalTransform, &Hold), Without<ShipInactive>>,
+    pickups: Query<(Entity, &Pickup, &GlobalTransform)>,
+    canisters: Query<(Entity, &Canister, &GlobalTransform)>,
+    mut callouts: Query<(Entity, &mut Callout, &UiTargetCamera, &mut Node)>,
+    mut parts: Query<
+        (
+            &mut Node,
+            &mut BackgroundColor,
+            &mut BorderColor,
+            &mut UiTransform,
+        ),
+        (With<CalloutPart>, Without<Callout>),
+    >,
+    mut texts: Query<(&mut Text, &mut TextColor)>,
+    mut icons: Query<&mut ImageNode>,
+) {
+    let fade_step = time.delta_secs() / FADE_SECS;
+    let thing_at = |entity: Entity| {
+        pickups
+            .get(entity)
+            .map(|(.., transform)| transform.translation())
+            .or_else(|_| {
+                canisters
+                    .get(entity)
+                    .map(|(.., transform)| transform.translation())
+            })
+            .ok()
+    };
+    for (camera_entity, view, camera, camera_transform) in &views {
+        let Ok((ship_transform, hold)) = ships.get(view.ship) else {
+            // Out of play, the ship picks nothing up.
+            for (callout_entity, _, target, _) in &callouts {
+                if target.entity() == camera_entity {
+                    commands.entity(callout_entity).despawn();
+                }
+            }
+            continue;
+        };
+        let ship = ship_transform.translation().truncate();
+        let Some(viewport) = camera.logical_viewport_rect() else {
+            continue;
+        };
+        let project = |point: Vec3| {
+            camera
+                .world_to_viewport(camera_transform, point)
+                .ok()
+                .map(|screen| screen - viewport.min)
+        };
+        let Some(ship_screen) = project(ship_transform.translation()) else {
+            continue;
+        };
+
+        let describe = |entity: Entity| {
+            pickups
+                .get(entity)
+                .ok()
+                .and_then(|(_, pickup, _)| describe_pickup(pickup, hold, &hold_config))
+                .or_else(|| {
+                    let (_, canister, _) = canisters.get(entity).ok()?;
+                    Some(describe_canister(canister, &canister_config))
+                })
+        };
+
+        // What the view draws near its ship (crystals aside), and how strongly to call it
+        // out.
+        let mut wanted: Vec<(Entity, f32, f32)> = pickups
+            .iter()
+            .filter_map(|(entity, pickup, transform)| {
+                let point = transform.translation().truncate();
+                let distance = point.distance(ship);
+                if distance >= RANGE {
+                    return None;
+                }
+                if matches!(pickup, Pickup::Crystals { .. }) {
+                    return None;
+                }
+                let filter = SpatialQueryFilter::default();
+                let in_sight = !blocked_by_cross_section(&spatial, &sections, ship, point, &filter);
+                in_sight.then(|| (entity, distance, distance_fade(distance)))
+            })
+            .chain(canisters.iter().filter_map(|(entity, _, transform)| {
+                let distance = transform.translation().truncate().distance(ship);
+                let clarity = sight.clarity(view, entity);
+                (distance < RANGE && clarity > 0.0)
+                    .then(|| (entity, distance, distance_fade(distance) * clarity))
+            }))
+            .collect();
+        wanted.sort_by(|a, b| a.1.total_cmp(&b.1));
+        wanted.truncate(MAX_CALLOUTS);
+
+        // Ease the callouts there are, and drop those that faded out or lost their thing.
+        let mut placed: Vec<Placed> = Vec::new();
+        for (callout_entity, mut callout, target, mut node) in &mut callouts {
+            if target.entity() != camera_entity {
+                continue;
+            }
+            let Some(thing) = thing_at(callout.target) else {
+                commands.entity(callout_entity).despawn();
+                continue;
+            };
+            let strength = wanted
+                .iter()
+                .position(|(entity, ..)| *entity == callout.target)
+                .map(|index| wanted.swap_remove(index).2);
+            callout.shown += (strength.unwrap_or(0.0) - callout.shown).clamp(-fade_step, fade_step);
+            if callout.shown <= 0.0 && strength.is_none() {
+                commands.entity(callout_entity).despawn();
+                continue;
+            }
+            // Hidden outside its own view, so it can't show in the other half of a split
+            // screen.
+            let in_view =
+                |screen: &Vec2| Rect::from_corners(Vec2::ZERO, viewport.size()).contains(*screen);
+            let Some(screen) = project(thing).filter(in_view) else {
+                node.display = Display::None;
+                continue;
+            };
+            node.display = Display::Flex;
+            node.left = px(screen.x);
+            node.top = px(screen.y);
+            let offset = screen - ship_screen;
+            callout.side = side_for(offset.x, Some(callout.side));
+            callout.rise = rise_for(offset.y, Some(callout.rise));
+            placed.push(Placed {
+                screen,
+                side: callout.side,
+                rise: callout.rise,
+                leader: callout.leader,
+                label: callout.label,
+                rows: [callout.shelf, callout.detail_row],
+            });
+            if let Some(description) = describe(callout.target) {
+                colour(&callout, &description, &mut parts, &mut texts, &mut icons);
+            }
+        }
+
+        // New ones, faded out, shown from the next frame on.
+        for (target, ..) in wanted {
+            let (Some(screen), Some(description)) =
+                (thing_at(target).and_then(project), describe(target))
+            else {
+                continue;
+            };
+            let offset = screen - ship_screen;
+            spawn_callout(
+                &mut commands,
+                &font,
+                camera_entity,
+                target,
+                (side_for(offset.x, None), rise_for(offset.y, None)),
+                &description,
+            );
+        }
+
+        lay_out(&placed, &mut parts);
+    }
+}
+
+/// Colours a callout's parts for its thing, as strongly as it shows.
+fn colour(
+    callout: &Callout,
+    description: &Description,
+    parts: &mut Query<
+        (
+            &mut Node,
+            &mut BackgroundColor,
+            &mut BorderColor,
+            &mut UiTransform,
+        ),
+        (With<CalloutPart>, Without<Callout>),
+    >,
+    texts: &mut Query<(&mut Text, &mut TextColor)>,
+    icons: &mut Query<&mut ImageNode>,
+) {
+    let ink = callout.shown
+        * match description.room {
+            Room::Fits => 1.0,
+            Room::NoRoom => NO_ROOM_DIM,
+        };
+    let accent = |alpha: f32| description.color.with_alpha(alpha * ink);
+    if let Ok((_, mut fill, ..)) = parts.get_mut(callout.dot) {
+        fill.set_if_neq(BackgroundColor(accent(1.0)));
+    }
+    if let Ok((_, mut fill, ..)) = parts.get_mut(callout.leader) {
+        fill.set_if_neq(BackgroundColor(accent(LINE_ALPHA)));
+    }
+    if let Ok((_, _, mut border, _)) = parts.get_mut(callout.shelf) {
+        border.set_if_neq(BorderColor::all(accent(LINE_ALPHA)));
+    }
+    if let Ok((_, mut color)) = texts.get_mut(callout.name) {
+        color.set_if_neq(TextColor(HIGHLIGHT.with_alpha(ink)));
+    }
+    if let Ok((mut text, mut color)) = texts.get_mut(callout.detail) {
+        if text.0 != description.detail {
+            text.0.clone_from(&description.detail);
+        }
+        color.set_if_neq(TextColor(QUIET.with_alpha(QUIET.alpha() * ink)));
+    }
+    if let Some(icon) = callout.icon
+        && let Ok(mut image) = icons.get_mut(icon)
+        && image.color != accent(1.0)
+    {
+        image.color = accent(1.0);
+    }
+}
+
+/// Places the leaders and labels of a view's callouts: per side and rise, stacked
+/// outwards from the ship.
+fn lay_out(
+    placed: &[Placed],
+    parts: &mut Query<
+        (
+            &mut Node,
+            &mut BackgroundColor,
+            &mut BorderColor,
+            &mut UiTransform,
+        ),
+        (With<CalloutPart>, Without<Callout>),
+    >,
+) {
+    for side in [Side::Left, Side::Right] {
+        for rise in [Rise::Up, Rise::Down] {
+            let group: Vec<&Placed> = placed
+                .iter()
+                .filter(|callout| callout.side == side && callout.rise == rise)
+                .collect();
+            let points: Vec<Vec2> = group.iter().map(|callout| callout.screen).collect();
+            let shelves = stack_shelves(&points, side, rise);
+            for (callout, shelf) in group.into_iter().zip(shelves) {
+                // Relative to the thing.
+                let rise_px = shelf - callout.screen.y;
+                let run = rise_px.abs() / LEADER_ANGLE.tan();
+                let elbow = Vec2::new(
+                    match side {
+                        Side::Left => -run,
+                        Side::Right => run,
+                    },
+                    rise_px,
+                );
+                if let Ok((mut node, _, _, mut transform)) = parts.get_mut(callout.leader) {
+                    let length = elbow.length();
+                    let middle = elbow * 0.5;
+                    node.left = px(middle.x - length * 0.5);
+                    node.top = px(middle.y - 0.5);
+                    node.width = px(length);
+                    transform.set_if_neq(UiTransform {
+                        rotation: Rot2::radians(elbow.to_angle()),
+                        ..UiTransform::IDENTITY
+                    });
+                }
+                if let Ok((mut node, ..)) = parts.get_mut(callout.label) {
+                    node.top = px(elbow.y - NAME_HEIGHT);
+                    (node.left, node.right) = match side {
+                        Side::Right => (px(elbow.x), Val::Auto),
+                        Side::Left => (Val::Auto, px(-elbow.x)),
+                    };
+                }
+                // The text keeps to the elbow's end of the shelf.
+                for row in callout.rows {
+                    if let Ok((mut node, ..)) = parts.get_mut(row) {
+                        node.justify_content = match side {
+                            Side::Right => JustifyContent::FlexStart,
+                            Side::Left => JustifyContent::FlexEnd,
+                        };
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn spawn_callout(
+    commands: &mut Commands,
+    font: &UiFont,
+    camera: Entity,
+    target: Entity,
+    (side, rise): (Side, Rise),
+    description: &Description,
+) {
+    let part = || {
+        (
+            CalloutPart,
+            BackgroundColor(Color::NONE),
+            BorderColor::all(Color::NONE),
+            UiTransform::IDENTITY,
+        )
+    };
+    let text = |content: &str| {
+        (
+            font.text(content.to_string(), ui::TEXT, Color::NONE),
+            TextLayout::no_wrap(),
+        )
+    };
+    let dot = commands
+        .spawn((
+            part(),
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(-DOT_SIZE * 0.5),
+                top: px(-DOT_SIZE * 0.5),
+                width: px(DOT_SIZE),
+                height: px(DOT_SIZE),
+                ..default()
+            },
+        ))
+        .id();
+    let leader = commands
+        .spawn((
+            part(),
+            Node {
+                position_type: PositionType::Absolute,
+                height: px(1),
+                ..default()
+            },
+        ))
+        .id();
+    let icon = description.icon.map(|icon| {
+        commands
+            .spawn((
+                IconNode::bundle(icon),
+                ImageNode::default().with_color(Color::NONE),
+            ))
+            .id()
+    });
+    let name = commands.spawn(text(description.name)).id();
+    let shelf = commands
+        .spawn((
+            part(),
+            Node {
+                height: px(NAME_HEIGHT),
+                align_items: AlignItems::Center,
+                column_gap: px(4),
+                padding: UiRect::horizontal(px(2)),
+                border: UiRect::bottom(px(1)),
+                ..default()
+            },
+        ))
+        .add_children(&icon.into_iter().chain([name]).collect::<Vec<_>>())
+        .id();
+    let detail = commands.spawn(text(&description.detail)).id();
+    let detail_row = commands
+        .spawn((
+            part(),
+            Node {
+                height: px(DETAIL_HEIGHT),
+                padding: UiRect::horizontal(px(2)),
+                ..default()
+            },
+        ))
+        .add_child(detail)
+        .id();
+    let label = commands
+        .spawn((
+            part(),
+            Node {
+                position_type: PositionType::Absolute,
+                flex_direction: FlexDirection::Column,
+                ..default()
+            },
+        ))
+        .add_children(&[shelf, detail_row])
+        .id();
+    commands
+        .spawn((
+            Name::new("Callout"),
+            Callout {
+                target,
+                side,
+                rise,
+                shown: 0.0,
+                dot,
+                leader,
+                label,
+                shelf,
+                detail_row,
+                name,
+                detail,
+                icon,
+            },
+            DespawnOnExit(GameState::Match),
+            UiTargetCamera(camera),
+            Node {
+                position_type: PositionType::Absolute,
+                width: px(0),
+                height: px(0),
+                display: Display::None,
+                ..default()
+            },
+        ))
+        .add_children(&[dot, leader, label]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_keep_their_side_until_well_past_the_ship() {
+        assert_eq!(side_for(3.0, None), Side::Right);
+        assert_eq!(side_for(-3.0, Some(Side::Right)), Side::Right);
+        assert_eq!(
+            side_for(-SIDE_HYSTERESIS - 1.0, Some(Side::Right)),
+            Side::Left
+        );
+        assert_eq!(rise_for(-3.0, None), Rise::Up);
+        assert_eq!(rise_for(3.0, Some(Rise::Up)), Rise::Up);
+        assert_eq!(rise_for(SIDE_HYSTERESIS + 1.0, Some(Rise::Up)), Rise::Down);
+    }
+
+    #[test]
+    fn stacked_labels_dont_overlap_or_cross_leaders() {
+        // Things side by side above the ship, labels up and to the left: the leftmost
+        // takes the lowest shelf, so the others' leaders pass inwards of its label.
+        let points = [
+            Vec2::new(100.0, 100.0),
+            Vec2::new(80.0, 100.0),
+            Vec2::new(90.0, 100.0),
+        ];
+        let shelves = stack_shelves(&points, Side::Left, Rise::Up);
+        assert_eq!(shelves[1], 100.0 - LEADER_RISE);
+        assert_eq!(shelves[2], shelves[1] - ROW_PITCH);
+        assert_eq!(shelves[0], shelves[2] - ROW_PITCH);
+        // A thing far above the others keeps its own shelf.
+        let points = [Vec2::new(100.0, 300.0), Vec2::new(100.0, 100.0)];
+        let shelves = stack_shelves(&points, Side::Right, Rise::Up);
+        assert_eq!(shelves[1], 100.0 - LEADER_RISE);
+        // Below, labels go down.
+        let points = [Vec2::new(100.0, 300.0), Vec2::new(110.0, 300.0)];
+        let shelves = stack_shelves(&points, Side::Right, Rise::Down);
+        assert_eq!(shelves[1], 300.0 + LEADER_RISE);
+        assert_eq!(shelves[0], shelves[1] + ROW_PITCH);
+    }
+}

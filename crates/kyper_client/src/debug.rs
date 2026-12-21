@@ -3,8 +3,8 @@
 //! (see `render`), F5: the sim's light and sight tests and the rocks' star footprints (to
 //! check the rendered lighting, star shadows and sight shadows against them;
 //! `KYPER_LIGHT_TEST=1` starts with it on, for screenshots),
-//! F6: drop one of each item, the found weapons and one of each module next to the first local
-//! player's ship.
+//! F6: drop one of each item, the found weapons, one of each module and a half-full canister
+//! next to the first local player's ship (`KYPER_DROP=1` drops them once as the match starts, for screenshots).
 //!
 //! `KYPER_SCREENSHOT=<file.png>` saves a screenshot after a few seconds and exits
 //! (to check visuals without a window). `KYPER_SCREENSHOT_SECS` sets the delay. The game
@@ -96,6 +96,7 @@ use bevy::{
 };
 use bevy_egui::{EguiGlobalSettings, EguiPlugin, PrimaryEguiContext};
 use bevy_inspector_egui::quick::WorldInspectorPlugin;
+use kyper_sim::canister::canister_bundle;
 use kyper_sim::crystal::VeinSpot;
 use kyper_sim::rig::spawn_rig;
 use kyper_sim::{pickup::pickup_physics, prelude::*};
@@ -864,20 +865,25 @@ fn hold_buttons(
     }
 }
 
-/// Items, weapons and modules come from salvage; F6 drops them right away for testing.
+/// Items, weapons and modules come from salvage; F6 drops them right away for testing (and a
+/// canister, `KYPER_DROP` once as the match starts).
 fn drop_items(
     keys: Res<ButtonInput<KeyCode>>,
     config: Res<PickupConfig>,
+    canister_config: Res<CanisterConfig>,
     local_ships: Res<LocalShips>,
     ships: Query<&Position, Without<ShipInactive>>,
     mut commands: Commands,
+    mut dropped_by_env: Local<bool>,
 ) {
     let Some(Ok(ship)) = local_ships.0.first().map(|&ship| ships.get(ship)) else {
         return;
     };
-    if !keys.just_pressed(KeyCode::F6) {
+    let by_env = !*dropped_by_env && std::env::var_os("KYPER_DROP").is_some();
+    if !keys.just_pressed(KeyCode::F6) && !by_env {
         return;
     }
+    *dropped_by_env = true;
     let drops = [
         (Pickup::Item(ItemKind::ShieldCharge), Vec2::new(-1.5, 3.0)),
         (Pickup::Item(ItemKind::RepairKit), Vec2::new(1.5, 3.0)),
@@ -914,6 +920,16 @@ fn drop_items(
             Transform::from_translation(position.extend(0.0)),
         ));
     }
+    // And a canister, half full.
+    let canister = Canister {
+        crystals: Crystals::of(CrystalKind::Rare, canister_config.capacity / 2),
+    };
+    commands.spawn(canister_bundle(
+        &canister_config,
+        canister,
+        ship.0 + Vec2::new(-5.0, 1.0),
+        Rot2::IDENTITY,
+    ));
 }
 
 fn toggle_physics_gizmos(keys: Res<ButtonInput<KeyCode>>, mut store: ResMut<GizmoConfigStore>) {

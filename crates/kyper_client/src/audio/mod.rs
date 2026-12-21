@@ -65,6 +65,7 @@ pub fn plugin(app: &mut App) {
                 play_mine_arming,
                 play_scavenger_spotting,
                 play_track_chirps,
+                (play_guard_flankers, play_guard_arrivals),
                 mute_while_paused,
             ),
         )
@@ -909,6 +910,51 @@ fn play_mine_arming(
             );
         }
         heard.0 = armed;
+    }
+}
+
+/// The role the client last heard a GuardShip in, so a flanker signals once as it breaks
+/// off.
+#[derive(Component)]
+struct HeardRole(GuardRole);
+
+/// A GuardShip breaking off to flank signals it: the mine's beep, lower, until the Guards
+/// have sounds of their own.
+fn play_guard_flankers(
+    mut guards: Query<(Entity, &GuardShip, &Position, Option<&mut HeardRole>), Changed<GuardShip>>,
+    mut sounds: OneShots,
+) {
+    for (entity, guard, position, heard) in &mut guards {
+        let Some(mut heard) = heard else {
+            sounds.commands.entity(entity).insert(HeardRole(guard.role));
+            continue;
+        };
+        if guard.role == GuardRole::Flanker && heard.0 != GuardRole::Flanker {
+            let seed = entity.to_bits();
+            sounds.play(
+                SoundFile::MineArmed,
+                position.0,
+                Playing::new(seed).speed(0.62 + wobble(seed)),
+            );
+        }
+        heard.0 = guard.role;
+    }
+}
+
+/// A Guard squad warping in: the shield's arc, slow and deep, where each ship comes out.
+fn play_guard_arrivals(
+    arrivals: Query<(Entity, &GuardArrival), Added<GuardArrival>>,
+    mut sounds: OneShots,
+) {
+    for (entity, arrival) in &arrivals {
+        for (index, ship) in arrival.ships.iter().enumerate() {
+            let seed = entity.to_bits() + index as u64;
+            sounds.play(
+                SoundFile::ShieldBreak,
+                *ship,
+                Playing::new(seed).speed(0.5 + wobble(seed)),
+            );
+        }
     }
 }
 

@@ -88,6 +88,7 @@ pub fn plugin(app: &mut App) {
                 show_sim_explosions,
                 show_chip_dust,
                 show_warp_outs,
+                show_guard_arrivals,
                 show_container_breaches,
                 fade_flashes,
                 expire_effects,
@@ -504,6 +505,72 @@ fn show_warp_outs(
         ));
     }
 }
+
+/// A Guard squad warping in: a cold white flash where each ship comes out, smaller than a
+/// transport's, and a short streak on the way in. Everyone sees it, like a warp-out.
+fn show_guard_arrivals(
+    arrivals: Query<(Entity, &GuardArrival), Without<Shown>>,
+    assets: Res<ExplosionAssets>,
+    grid: Res<MediaGrid>,
+    scene_buffers: Res<SceneBuffers>,
+    mut materials: ResMut<Assets<GlowMaterial>>,
+    mut commands: Commands,
+) {
+    let color = crate::guards::GUARD_LIGHT.to_linear() * 6.0;
+    for (entity, arrival) in &arrivals {
+        commands.entity(entity).insert(Shown);
+        let material = materials.add(GlowMaterial::new(
+            &grid,
+            &scene_buffers,
+            color.into(),
+            Color::BLACK,
+            Color::BLACK,
+        ));
+        let rotation = Quat::from_rotation_z(Vec2::Y.angle_to(*arrival.inward));
+        for ship in &arrival.ships {
+            let at = ship.extend(EXPLOSION_Z);
+            commands.spawn((
+                Name::new("Guard warp flash"),
+                Fading {
+                    material: material.clone(),
+                    color,
+                    lit_color: LinearRgba::BLACK,
+                    age: 0.0,
+                    duration: WARP_SECS,
+                    kind: FadingKind::Flash {
+                        radius: GUARD_WARP_FLASH_RADIUS,
+                    },
+                },
+                Mesh3d(assets.disc.clone()),
+                MeshMaterial3d(material.clone()),
+                Transform::from_translation(at)
+                    .with_scale(Vec3::splat(GUARD_WARP_FLASH_RADIUS * 0.3)),
+            ));
+            commands.spawn((
+                Name::new("Guard warp streak"),
+                Fading {
+                    material: material.clone(),
+                    color,
+                    lit_color: LinearRgba::BLACK,
+                    age: 0.0,
+                    duration: WARP_SECS,
+                    kind: FadingKind::Streak {
+                        length: GUARD_WARP_STREAK_LENGTH,
+                    },
+                },
+                Mesh3d(assets.streak.clone()),
+                MeshMaterial3d(material.clone()),
+                // Behind the ship: the streak it leaves coming out of the warp.
+                Transform::from_translation(at)
+                    .with_rotation(rotation * Quat::from_rotation_z(std::f32::consts::PI))
+                    .with_scale(Vec3::new(WARP_STREAK_WIDTH * 0.4, 0.0, 1.0)),
+            ));
+        }
+    }
+}
+
+const GUARD_WARP_FLASH_RADIUS: f32 = 3.5;
+const GUARD_WARP_STREAK_LENGTH: f32 = 18.0;
 
 /// Blast radius of the small explosion where a container is shot open.
 const BREACH_BLAST_RADIUS: f32 = 1.3;

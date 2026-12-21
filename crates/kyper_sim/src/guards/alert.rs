@@ -98,6 +98,18 @@ pub enum GuardSchedule {
     Fixed(GuardAlert),
 }
 
+impl GuardSchedule {
+    /// `absent` (or `off`), `clock`, or a stage name for that stage all match long
+    /// (`KYPER_GUARD_ALERT`).
+    pub fn parse(name: &str) -> Option<GuardSchedule> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "absent" | "off" => Some(GuardSchedule::Absent),
+            "clock" => Some(GuardSchedule::Clock),
+            stage => GuardAlert::parse(stage).map(GuardSchedule::Fixed),
+        }
+    }
+}
+
 /// When the next stage starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NextGuardAlert {
@@ -201,6 +213,12 @@ mod tests {
         );
         assert_eq!(running.next_guard_alert(&config, 100), None);
         assert_eq!(GuardAlert::parse("lockdown"), Some(GuardAlert::Lockdown));
+        assert_eq!(
+            GuardSchedule::parse("Lockdown"),
+            Some(GuardSchedule::Fixed(GuardAlert::Lockdown))
+        );
+        assert_eq!(GuardSchedule::parse("off"), Some(GuardSchedule::Absent));
+        assert_eq!(GuardSchedule::parse("soon"), None);
         assert_eq!(GuardAlert::squad_cap(GuardAlert::Unaware, &config), 0);
     }
 }

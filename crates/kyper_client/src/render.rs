@@ -77,6 +77,7 @@ use crate::{
     LocalShip, LocalShips,
     camera::PlayerView,
     glimpse::DrawnClarity,
+    guards::{GuardModelAssets, insert_guard_model},
     gun::Barrel,
     lighting::{
         Finish, GlowMaterial, LightPool, MediaGrid, RockTexture, SceneBuffers, SceneMaterial,
@@ -186,6 +187,8 @@ pub fn plugin(app: &mut App) {
                 draw_own_decoys::<1>,
                 draw_track_pointers::<0>,
                 draw_track_pointers::<1>,
+                draw_guard_arrival_pointers::<0>,
+                draw_guard_arrival_pointers::<1>,
             ),
         )
         .add_systems(Update, flicker_flares);
@@ -211,6 +214,8 @@ struct SolidMaterials {
     nest_store: Handle<SceneMaterial>,
     local_ship: ShipMaterials,
     other_ship: ShipMaterials,
+    /// A GuardShip's turret: dark, the barrel in the Guards' accent.
+    guard_ship: ShipMaterials,
 }
 
 pub(crate) const LOCAL_SHIP_COLOR: Color = Color::srgb(0.3, 0.8, 1.0);
@@ -221,6 +226,16 @@ struct ShipMaterials {
     /// The models' team paint (see `models`): the hull's livery and the turret's barrel.
     hull_paint: Handle<SceneMaterial>,
     turret_paint: Handle<SceneMaterial>,
+}
+
+impl SolidMaterials {
+    fn of_ship(&self, is_local: bool, is_guard: bool) -> &ShipMaterials {
+        match (is_guard, is_local) {
+            (true, _) => &self.guard_ship,
+            (false, true) => &self.local_ship,
+            (false, false) => &self.other_ship,
+        }
+    }
 }
 
 impl FromWorld for SolidMaterials {
@@ -401,6 +416,23 @@ impl FromWorld for SolidMaterials {
             ),
             local_ship: ship(world, LOCAL_SHIP_COLOR),
             other_ship: ship(world, OTHER_SHIP_COLOR),
+            guard_ship: ShipMaterials {
+                color: crate::guards::GUARD_LIGHT,
+                hull_paint: lit(
+                    world,
+                    Finish::PAINT,
+                    Color::srgb(0.035, 0.038, 0.045),
+                    LinearRgba::BLACK,
+                    SightFog::Fogged,
+                ),
+                turret_paint: lit(
+                    world,
+                    Finish::HULL,
+                    Color::srgb(0.1, 0.1, 0.12),
+                    crate::guards::GUARD_ACCENT.to_linear() * 0.4,
+                    SightFog::Fogged,
+                ),
+            },
         }
     }
 }
@@ -2316,6 +2348,34 @@ fn draw_track_pointers<const VIEW: usize>(
     }
 }
 
+/// Towards where a Guard squad warped in, while the notice shows: a bold arrow at the
+/// view's edge in the Guards' accent (`crate::guards`). In view, the flash says it.
+fn draw_guard_arrival_pointers<const VIEW: usize>(
+    mut gizmos: Gizmos<PointerGizmos<VIEW>>,
+    views: Query<(&PlayerView, &Camera, &GlobalTransform)>,
+    active_ships: Query<(), (With<Ship>, Without<ShipInactive>)>,
+    arrivals: Query<&Transform, With<GuardArrival>>,
+) {
+    let Some((view, camera, camera_transform)) = views.iter().find(|(view, ..)| view.index == VIEW)
+    else {
+        return;
+    };
+    if !active_ships.contains(view.ship) {
+        return;
+    }
+    let Some(pointers) = EdgePointers::new(camera, camera_transform) else {
+        return;
+    };
+    for transform in &arrivals {
+        pointers.draw(
+            &mut gizmos,
+            transform.translation.truncate(),
+            crate::guards::GUARD_ACCENT,
+            PointerWeight::Bold,
+        );
+    }
+}
+
 /// Beams of the ships, grapplers and scavengers the view's player sees; an attached one only
 /// if they see its target too, so it doesn't give away where something hidden is. Targets
 /// that are always visible (rocks, derelicts, transports: not `Observable`) never hide it.
@@ -2618,36 +2678,49 @@ pub struct TurretModel(pub WeaponKind);
 #[allow(clippy::too_many_arguments)]
 fn add_ship_visuals(
     ships: Query<
-        (Entity, &ShipStats, Has<LocalShip>, Option<&Weapons>),
+        (
+            Entity,
+            &ShipStats,
+            Has<LocalShip>,
+            Option<&Weapons>,
+            Has<GuardShip>,
+        ),
         (With<Ship>, Without<Thrusters>),
     >,
     modules: Res<ModuleConfig>,
     materials: Res<SolidMaterials>,
     mut scene_materials: ResMut<Assets<SceneMaterial>>,
     models: Res<Models>,
-    ship_models: Res<ShipModelAssets>,
+    (ship_models, guard_models): (Res<ShipModelAssets>, Res<GuardModelAssets>),
     mut meshes: ResMut<Assets<Mesh>>,
     mut commands: Commands,
 ) {
-    for (ship, stats, is_local, weapons) in &ships {
-        let materials = if is_local {
-            &materials.local_ship
-        } else {
-            &materials.other_ship
-        };
+    for (ship, stats, is_local, weapons, is_guard) in &ships {
+        let materials = materials.of_ship(is_local, is_guard);
         let mut hull = commands.entity(ship);
         hull.insert(Thrusters {
             layout: thruster_layout(stats, &modules),
             color: materials.color,
         });
-        insert_ship_model(
-            &mut hull,
-            stats,
-            &modules,
-            &ship_models,
-            Some(&materials.hull_paint),
-            &mut meshes,
-        );
+        if is_guard {
+            insert_guard_model(
+                &mut hull,
+                stats,
+                &modules,
+                &guard_models,
+                &mut scene_materials,
+                &mut meshes,
+            );
+        } else {
+            insert_ship_model(
+                &mut hull,
+                stats,
+                &modules,
+                &ship_models,
+                Some(&materials.hull_paint),
+                &mut meshes,
+            );
+        }
         // The barrel glows with the gun's heat, so each ship paints it with its own copy.
         let Some(turret_paint) = scene_materials.get(&materials.turret_paint).cloned() else {
             continue;
@@ -2673,28 +2746,37 @@ fn rebuild_ship_models(
             Has<LocalShip>,
             &Children,
             &mut Thrusters,
+            Has<GuardShip>,
         ),
         (With<Ship>, Changed<ShipStats>),
     >,
     parts: Query<(), With<ShipModelPart>>,
     modules: Res<ModuleConfig>,
     materials: Res<SolidMaterials>,
-    ship_models: Res<ShipModelAssets>,
+    mut scene_materials: ResMut<Assets<SceneMaterial>>,
+    (ship_models, guard_models): (Res<ShipModelAssets>, Res<GuardModelAssets>),
     mut meshes: ResMut<Assets<Mesh>>,
     mut commands: Commands,
 ) {
-    for (ship, stats, is_local, children, mut thrusters) in &mut ships {
-        let materials = if is_local {
-            &materials.local_ship
-        } else {
-            &materials.other_ship
-        };
+    for (ship, stats, is_local, children, mut thrusters, is_guard) in &mut ships {
+        let materials = materials.of_ship(is_local, is_guard);
         for &child in children {
             if parts.contains(child) {
                 commands.entity(child).despawn();
             }
         }
         thrusters.layout = thruster_layout(stats, &modules);
+        if is_guard {
+            insert_guard_model(
+                &mut commands.entity(ship),
+                stats,
+                &modules,
+                &guard_models,
+                &mut scene_materials,
+                &mut meshes,
+            );
+            continue;
+        }
         insert_ship_model(
             &mut commands.entity(ship),
             stats,

@@ -54,6 +54,9 @@
 //! drilling mining rig on the vein nearest the first local ship, once, to look at one (local
 //! matches only; screenshot runs can't aim one). `KYPER_CAMERA_HEIGHT=<m>` sets the
 //! follow camera's height (70 m with one view), to look at things closer up.
+//! `KYPER_GUARD_ALERT=lockdown` holds the Guards' alert at that stage all match long, from
+//! the start (`unaware`, `patrol`, `search`, `lockdown`; `off` keeps them away, `clock` is
+//! the normal rise), to look at squads without waiting (local matches and `KYPER_HOST`).
 //! `KYPER_NOTICES=1` keeps the longest notices showing in every view's notice area, and
 //! the longest salvage and canister prompts in its prompt slot, to check that nothing in
 //! the HUD draws over anything else.
@@ -117,6 +120,20 @@ mod tuning_panel;
 
 pub fn plugin(app: &mut App) {
     select_audio_device(app);
+    if let Ok(value) = std::env::var("KYPER_GUARD_ALERT") {
+        match GuardSchedule::parse(&value) {
+            Some(schedule) => {
+                info!("KYPER_GUARD_ALERT: the Guards come in by {schedule:?}");
+                app.insert_resource(GuardConfig {
+                    schedule,
+                    ..default()
+                });
+            }
+            None => warn!(
+                "KYPER_GUARD_ALERT: no schedule {value:?} (off, clock, unaware, patrol, search, lockdown)"
+            ),
+        }
+    }
     if std::env::var_os("KYPER_RENDER_STATS").is_some() {
         app.add_plugins((
             bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(),

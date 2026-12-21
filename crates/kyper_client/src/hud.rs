@@ -48,7 +48,7 @@ use crate::ui::{self, UiFont};
 /// Highlighted text.
 const HIGHLIGHT: Color = ui::PAPER;
 /// Ordinary values.
-const QUIET: Color = Color::srgba(0.933, 0.933, 0.933, 0.5);
+pub(crate) const QUIET: Color = Color::srgba(0.933, 0.933, 0.933, 0.5);
 /// Labels and hairlines: the specimen's olive-grey line colour.
 const LINE: Color = Color::srgba(0.56, 0.56, 0.5, 0.6);
 /// The empty part of a gauge.
@@ -164,6 +164,10 @@ enum StateIcon {
     Signal,
     Evac,
 }
+
+/// The match bar's panel, which others add their cells to (`crate::guards`).
+#[derive(Component)]
+pub struct MatchBar;
 
 /// The match bar's cell for the ship's state, shown while it is out of play.
 #[derive(Component)]
@@ -323,7 +327,7 @@ fn panel(commands: &mut Commands, cells: &[Entity]) -> Entity {
     panel
 }
 
-fn column_rule() -> impl Bundle {
+pub(crate) fn column_rule() -> impl Bundle {
     (
         Node {
             width: px(1),
@@ -482,7 +486,7 @@ fn spawn_match_bar(commands: &mut Commands, font: &UiFont, camera: Entity) {
         .add_children(&[state_rule, state_text])
         .id();
     let bar = panel(commands, &[clock, signal]);
-    commands.entity(bar).add_child(state);
+    commands.entity(bar).insert(MatchBar).add_child(state);
     let notices = commands
         .spawn((
             HudNotices,

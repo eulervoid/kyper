@@ -37,6 +37,7 @@
   - Repeatable screenshots (to compare before and after): `KYPER_SEED=<n>` fixes the world, `KYPER_NO_AI=1` leaves out the AI ships, `KYPER_SHIP_AT=<x>,<y>` puts the local ships somewhere else (e.g. by a fog cloud; the client logs where they lie); screenshot runs ignore the mouse and keyboard, and `KYPER_HOLD=fire,beam` holds buttons instead (e.g. to check weapon visuals; all names in `crates/kyper_client/src/debug.rs`)
   - Networked play: `./target/debug/kyper_server` prints `invite <code>` (`--help` for the settings); `KYPER_JOIN=<code>` joins it and `KYPER_READY=1` readies up, so the match starts unattended. `KYPER_HOST=1` instead starts `kyper_server` from the client (the lobby's Host button) and joins it; a second client can join the code it prints. Give each client its own `KYPER_PROFILE_DIR`
   - Netcode spike: `./target/debug/kyper_net report 20 50` (see its `main.rs` for the other modes)
+- Other agents share this machine: end only processes you started, by PID (or your harness's stop tool), never with `pkill -f`/`killall` on a pattern, which also kills other agents' builds and wait loops
 
 ## Commits
 - Write a short one-line subject; add a body only when the why is not obvious from the diff

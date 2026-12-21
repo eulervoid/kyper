@@ -8,6 +8,7 @@ use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_physics};
 use kyper_sim::canister::canister_physics;
 use kyper_sim::grappler::grappler_physics;
 use kyper_sim::guards::guard_probe_body;
+use kyper_sim::guards::guard_scout_physics;
 use kyper_sim::mine::mine_physics;
 use kyper_sim::pickup::pickup_physics;
 use kyper_sim::prelude::*;
@@ -60,6 +61,7 @@ impl Plugin for NetClientPlugin {
         .add_observer(decoy_blueprint)
         .add_observer(sentry_blueprint)
         .add_observer(grappler_blueprint)
+        .add_observer(guard_scout_blueprint)
         .add_observer(scavenger_blueprint)
         .add_observer(nest_blueprint)
         .add_observer(derelict_blueprint);
@@ -401,6 +403,19 @@ fn grappler_blueprint(
         commands
             .entity(trigger.entity)
             .insert(grappler_physics(&config));
+    }
+}
+
+fn guard_scout_blueprint(
+    trigger: On<Add<GuardScout>>,
+    without_body: Query<(), Without<RigidBody>>,
+    config: Res<GuardConfig>,
+    mut commands: Commands,
+) {
+    if without_body.contains(trigger.entity) {
+        commands
+            .entity(trigger.entity)
+            .insert(guard_scout_physics(&config.scout));
     }
 }
 

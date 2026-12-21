@@ -127,6 +127,7 @@ struct Noise {
     sentry: Option<&'static Sentry>,
     drill: Option<&'static Drill>,
     rig: Option<&'static MiningRig>,
+    scout: Option<&'static GuardScout>,
     explosion: Has<Explosion>,
     inactive: Has<ShipInactive>,
 }
@@ -165,6 +166,10 @@ impl NoiseItem<'_, '_> {
                 .rig
                 .is_some_and(|rig| matches!(rig.state, RigState::Drilling { .. })))
         .then_some(NoiseKind::Drill.hearing_range());
+        let signal = self
+            .scout
+            .and_then(GuardScout::signalling)
+            .map(|_| NoiseKind::GuardSignal.hearing_range());
         let explosion = self
             .explosion
             .then_some(NoiseKind::Explosion.hearing_range());
@@ -175,6 +180,7 @@ impl NoiseItem<'_, '_> {
             ship_shots,
             sentry_shots,
             drilling,
+            signal,
             explosion,
         ]
         .into_iter()

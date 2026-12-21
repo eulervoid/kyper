@@ -26,10 +26,9 @@ use crate::health::{Destroyed, Health};
 use crate::light::{Exposure, LightConfig, Sight};
 use crate::match_loop::MatchState;
 use crate::megastructure::MegastructureFootprint;
-use crate::mine::{Harm, Mine, hazard_spots};
+use crate::mine::{Harm, Mine, Prey, hazard_spots};
 use crate::noise::Noises;
 use crate::rng::SimRng;
-use crate::ship::{Ship, ShipInactive};
 use crate::{SimSet, SimTick, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -203,7 +202,7 @@ fn choose_targets(
     light_config: Res<LightConfig>,
     noises: Res<Noises>,
     mut seekers: Query<(Entity, &mut Seeker, &Position, &Sight)>,
-    ships: Query<(&Position, &Exposure), (With<Ship>, Without<ShipInactive>)>,
+    ships: Query<(&Position, &Exposure), Prey>,
 ) {
     for (entity, mut seeker, position, sight) in &mut seekers {
         let fuel = match *seeker {
@@ -309,7 +308,7 @@ pub(crate) fn detonate_seekers(
     collisions: Collisions,
     mut destroyed: MessageReader<Destroyed>,
     seekers: Query<(Entity, &Seeker, &Position)>,
-    obstacles: Query<(), Or<(With<Asteroid>, (With<Ship>, Without<ShipInactive>))>>,
+    obstacles: Query<(), Or<(With<Asteroid>, Prey)>>,
 ) {
     let shot: Vec<Entity> = destroyed.read().map(|event| event.entity).collect();
     for (entity, seeker, position) in &seekers {

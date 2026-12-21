@@ -21,6 +21,8 @@ pub enum IntelSource {
     Sighted { by: Entity },
     /// A GuardProbe's scan found it.
     Probed { by: Entity },
+    /// A scout saw it and finished signalling, or shadows it.
+    Scouted { by: Entity },
     /// A GuardShip heard a noise it made, where it made it.
     Heard { by: Entity },
 }
@@ -52,7 +54,9 @@ impl GuardIntel {
         {
             Some(known) => {
                 let sighted = |contact: &GuardContact| match contact.source {
-                    IntelSource::Sighted { .. } | IntelSource::Probed { .. } => 1,
+                    IntelSource::Sighted { .. }
+                    | IntelSource::Probed { .. }
+                    | IntelSource::Scouted { .. } => 1,
                     IntelSource::Heard { .. } => 0,
                 };
                 if (report.tick, sighted(&report)) >= (known.tick, sighted(known)) {

@@ -11,7 +11,7 @@
 //! Arrivals, intel, squad orders and target choice are authoritative; the ships' bodies and
 //! shots are predicted like any ship's.
 
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 use std::ops::RangeInclusive;
 
 use avian2d::prelude::*;
@@ -34,12 +34,14 @@ mod alert;
 mod intel;
 mod pilot;
 mod probe;
+mod scout;
 mod squad;
 
 pub use alert::{GuardAlert, GuardSchedule, NextGuardAlert};
 pub use intel::{GuardContact, GuardIntel, IntelSource};
 pub use pilot::{AttackRole, GuardOrder, GuardPilot};
 pub use probe::{GuardProbe, guard_probe_body, spawn_guard_probe};
+pub use scout::{GuardScout, GuardScoutConfig, guard_scout_bundle, guard_scout_physics};
 pub use squad::{GuardSquad, SquadTask};
 
 /// Share of a ship's weapon damage `guard`'s shots deal: its firepower if it is a GuardShip,
@@ -64,6 +66,7 @@ pub struct GuardConfig {
     pub patrol: GuardStageConfig,
     pub search: GuardStageConfig,
     pub lockdown: GuardStageConfig,
+    pub scout: GuardScoutConfig,
     /// Least time (ticks) between two squads coming in, and from the loss of a squad to
     /// its replacement.
     pub arrival_interval_ticks: u32,
@@ -138,19 +141,23 @@ impl Default for GuardConfig {
                 squad_size: 2..=2,
                 firepower: 0.5,
                 probes: 0,
+                scouts: 2,
             },
             search: GuardStageConfig {
                 squads: 2,
                 squad_size: 2..=3,
                 firepower: 0.75,
                 probes: 4,
+                scouts: 4,
             },
             lockdown: GuardStageConfig {
                 squads: 3,
                 squad_size: 3..=4,
                 firepower: 1.0,
                 probes: 10,
+                scouts: 6,
             },
+            scout: GuardScoutConfig::default(),
             arrival_interval_ticks: 15 * TICK_HZ as u32,
             edge_inset: 8.0,
             warp_in_speed: 6.0,
@@ -202,6 +209,8 @@ pub struct GuardStageConfig {
     pub firepower: f32,
     /// Most GuardProbes in the arena at once.
     pub probes: usize,
+    /// Most scouts in the arena at once.
+    pub scouts: usize,
 }
 
 /// A ship of the Guards. Never on the roster or in the results, never respawns.
@@ -258,6 +267,8 @@ pub struct GuardArrivals {
     pub next_tick: u64,
     /// Squads that came in so far this match, to name them.
     pub squads: u32,
+    /// When the next scout may come in.
+    pub next_scout_tick: u64,
 }
 
 /// A destroyed GuardShip, cleared at `clear_tick`.
@@ -277,14 +288,17 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<GuardPilot>()
         .register_type::<GuardSquad>()
         .register_type::<GuardProbe>()
+        .register_type::<GuardScout>()
         .init_resource::<GuardConfig>()
         .init_resource::<GuardArrivals>()
         .init_resource::<GuardIntel>()
+        .add_observer(scout::set_optics)
         .add_systems(OnEnter(MatchState::Running), reset_guards)
         .add_systems(
             FixedUpdate,
             (
                 bring_in_squads,
+                scout::bring_in_scouts,
                 squad::gather_intel,
                 probe::scan_guard_probes,
                 squad::think_squads,
@@ -299,7 +313,21 @@ pub(crate) fn plugin(app: &mut App) {
         )
         .add_systems(
             FixedUpdate,
-            (wreck_guards, probe::retire_guard_probes)
+            (
+                scout::think_scouts.run_if(is_authoritative),
+                scout::steer_scouts,
+            )
+                .chain()
+                .in_set(SimSet::Hazards)
+                .after(crate::grappler::steer_grapplers),
+        )
+        .add_systems(
+            FixedUpdate,
+            (
+                wreck_guards,
+                probe::retire_guard_probes,
+                scout::destroy_scouts,
+            )
                 .in_set(SimSet::Destruction)
                 .after(crate::ship::destroy_ships)
                 .run_if(is_authoritative),
@@ -502,6 +530,22 @@ pub(crate) fn formation_slot(index: usize, config: &GuardConfig) -> Vec2 {
     let pair = index.div_ceil(2) as f32;
     let side = if index % 2 == 1 { 1.0 } else { -1.0 };
     Vec2::new(side, 0.8) * pair * config.formation_spacing
+}
+
+/// The next waypoint of a sweep from `from`: a leg of `leg` within 60° of straight at
+/// the middle (`fallback` at the middle itself), kept inside the arena.
+pub(crate) fn roam_waypoint(
+    from: Vec2,
+    fallback: Vec2,
+    leg: f32,
+    arena: &ArenaConfig,
+    rng: &mut SimRng,
+) -> Vec2 {
+    let inward = (-from)
+        .try_normalize()
+        .unwrap_or_else(|| fallback.try_normalize().unwrap_or(Vec2::Y));
+    let heading = Rot2::radians(rng.random_range(-PI / 3.0..PI / 3.0)) * inward;
+    (from + heading * leg).clamp_length_max(arena.radius * 0.85)
 }
 
 /// A destroyed GuardShip stays a wreck for a moment (its explosion plays), then is cleared.

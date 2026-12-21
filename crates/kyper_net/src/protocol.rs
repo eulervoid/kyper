@@ -351,6 +351,8 @@ impl Plugin for ProtocolPlugin {
         // Dropped and scanned by the server only; clients just show it (the body is
         // predicted like a rock's).
         app.component::<GuardProbe>().replicate();
+        // What a scout does is chosen by the server; its flight is predicted.
+        app.component::<GuardScout>().replicate().predict();
         app.component::<ProjectileHit>().replicate();
         register_physics_state(app);
     }

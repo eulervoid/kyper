@@ -67,6 +67,7 @@ pub fn plugin(app: &mut App) {
                     count::<Mine>,
                     count::<Seeker>,
                     count::<Grappler>,
+                    count::<GuardScout>,
                     count::<Scavenger>,
                 ),
                 (
@@ -182,7 +183,7 @@ fn short_type_name<C>() -> &'static str {
 }
 
 fn entity_kind(entity: EntityRef) -> &'static str {
-    let kinds: [(&'static str, bool); 17] = [
+    let kinds: [(&'static str, bool); 18] = [
         ("ship", entity.contains::<Ship>()),
         ("asteroid", entity.contains::<Asteroid>()),
         ("pickup", entity.contains::<Pickup>()),
@@ -193,6 +194,7 @@ fn entity_kind(entity: EntityRef) -> &'static str {
         ("seeker", entity.contains::<Seeker>()),
         ("sentry", entity.contains::<Sentry>()),
         ("grappler", entity.contains::<Grappler>()),
+        ("guard scout", entity.contains::<GuardScout>()),
         ("scavenger", entity.contains::<Scavenger>()),
         ("nest", entity.contains::<Nest>()),
         ("derelict", entity.contains::<Derelict>()),

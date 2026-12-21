@@ -40,6 +40,8 @@ pub enum NoiseKind {
     Shot,
     ShieldBreak,
     Explosion,
+    /// A Guard scout signalling a ship it sees (PLAN §9.4).
+    GuardSignal,
 }
 
 impl NoiseKind {
@@ -53,6 +55,8 @@ impl NoiseKind {
             NoiseKind::Shot => 60.0,
             NoiseKind::ShieldBreak => 50.0,
             NoiseKind::Explosion => 120.0,
+            // As far as a scout sees, so the ship it signals about hears it.
+            NoiseKind::GuardSignal => 60.0,
         }
     }
 }

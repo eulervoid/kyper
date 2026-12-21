@@ -27,9 +27,9 @@ use crate::crystal::CrystalDeposit;
 use crate::health::{Destroyed, Health};
 use crate::light::{LightConfig, LightSource, Observable, Sight};
 use crate::match_loop::MatchState;
+use crate::mine::Prey;
 use crate::noise::Noises;
 use crate::rng::SimRng;
-use crate::ship::{Ship, ShipInactive};
 use crate::weapon::{CannonConfig, spawn_projectile};
 use crate::weld::{Weld, WeldJoint, Welded};
 use crate::{SimSet, SimTick, is_authoritative};
@@ -323,7 +323,7 @@ fn choose_targets(
     light_config: Res<LightConfig>,
     noises: Res<Noises>,
     mut sentries: Query<(Entity, &mut Sentry, &Position, &Rotation, &Sight)>,
-    ships: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
+    ships: Query<&Position, Prey>,
 ) {
     for (entity, mut sentry, position, rotation, sight) in &mut sentries {
         let Sentry::Active { mount, aim, mode } = *sentry else {
@@ -394,7 +394,7 @@ fn aim_and_fire(
     config: Res<SentryConfig>,
     weapon: Res<CannonConfig>,
     mut sentries: Query<(Entity, &mut Sentry, &Position, &Rotation, &LinearVelocity)>,
-    targets: Query<(&Position, &LinearVelocity), (With<Ship>, Without<ShipInactive>)>,
+    targets: Query<(&Position, &LinearVelocity), Prey>,
 ) {
     let dt = time.delta_secs();
     for (entity, mut sentry, position, rotation, velocity) in &mut sentries {

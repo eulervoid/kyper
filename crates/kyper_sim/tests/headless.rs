@@ -4958,7 +4958,7 @@ fn ai_gets_on_with_other_things_after_a_blocked_lane_and_calls_again() {
 }
 
 /// Full field, AI only, three simulated minutes. Run with `--ignored --nocapture` to see
-/// what the AI got up to and how long a tick takes.
+/// what the AI got up to and how long a tick takes; `KYPER_SEED=<n>` plays another world.
 #[test]
 #[ignore]
 fn soak_ai_match() {
@@ -4975,10 +4975,14 @@ fn soak_ai_match_without_guards() {
 /// 4 AI ships for the 3 simulated minutes of a match just longer than that, so the
 /// Guards' alert runs its whole course; prints what they did.
 fn soak(guards: GuardSchedule) {
+    let seed = std::env::var("KYPER_SEED")
+        .ok()
+        .and_then(|seed| seed.parse().ok())
+        .unwrap_or(0x6b_7970_6572);
     let mut app = match_app(MatchSettings {
         ai_count: 4,
         duration: Duration::from_secs(181),
-        seed: Some(0x6b_7970_6572),
+        seed: Some(seed),
         ..default()
     });
     app.world_mut().resource_mut::<GuardConfig>().schedule = guards;

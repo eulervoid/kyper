@@ -5065,10 +5065,10 @@ fn shield_lost_to_rock(radius: f32, speed: f32) -> f32 {
 fn heavier_bodies_hit_harder() {
     let config = ImpactConfig::default();
     let (small, big) = (
-        shield_lost_to_rock(1.0, 10.0),
-        shield_lost_to_rock(2.0, 10.0),
+        shield_lost_to_rock(1.0, 14.0),
+        shield_lost_to_rock(2.0, 14.0),
     );
-    assert!(small > 0.0, "a small rock at 10 m/s hurts");
+    assert!(small > 0.0, "a small rock at 14 m/s hurts");
     let mut app = empty_app();
     let small_rock = spawn_test_asteroid(&mut app, Vec2::ZERO, 1.0);
     let big_rock = spawn_test_asteroid(&mut app, Vec2::new(10.0, 0.0), 2.0);
@@ -5079,7 +5079,7 @@ fn heavier_bodies_hit_harder() {
         "ratio {} should be about {expected}",
         big / small
     );
-    assert!(small <= config.damage(10.0, mass(&app, small_rock)) + 1e-3);
+    assert!(small <= config.damage(14.0, mass(&app, small_rock)) + 1e-3);
 }
 
 /// Flying into a still rock hurts exactly as much as being hit by it at the same speed.
@@ -5087,15 +5087,15 @@ fn heavier_bodies_hit_harder() {
 fn flying_into_a_rock_equals_being_hit_by_it() {
     let shield_after = |ship_moves: bool| {
         let mut app = empty_app();
-        // Without drag, so the ship flying in still closes at the full 10 m/s.
+        // Without drag, so the ship flying in still closes at the full 14 m/s.
         app.world_mut().resource_mut::<ShipConfig>().linear_damping = 0.0;
         let ship = spawn_test_ship(&mut app, Vec2::ZERO);
         let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 6.0), 2.0);
         app.update();
         if ship_moves {
-            set_velocity(&mut app, ship, Vec2::new(0.0, 10.0));
+            set_velocity(&mut app, ship, Vec2::new(0.0, 14.0));
         } else {
-            set_velocity(&mut app, rock, Vec2::new(0.0, -10.0));
+            set_velocity(&mut app, rock, Vec2::new(0.0, -14.0));
         }
         for _ in 0..96 {
             app.update();
@@ -5114,9 +5114,9 @@ fn flying_into_a_rock_equals_being_hit_by_it() {
 #[test]
 fn slow_contact_and_the_drifting_field_are_harmless() {
     assert_eq!(
-        shield_lost_to_rock(4.0, 5.0),
+        shield_lost_to_rock(4.0, 9.0),
         0.0,
-        "5 m/s is below the threshold"
+        "9 m/s is below the threshold"
     );
 
     let mut app = headless_app();

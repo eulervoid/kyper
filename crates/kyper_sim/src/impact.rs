@@ -60,14 +60,14 @@ impl BowImpact {
 impl Default for ImpactConfig {
     fn default() -> Self {
         Self {
-            threshold: 6.0,
-            damage: 16.0,
+            threshold: 10.0,
+            damage: 22.0,
             reference_mass: 40.0,
             max_mass_factor: 4.0,
             head_on: 0.5,
-            // Ramming a still medium ship at 20 m/s deals it about 120 (more than a full
+            // Ramming a still medium ship at 20 m/s deals it about 110 (more than a full
             // shield, which the breaking hit can't carry over to the hull) and costs the
-            // rammer about 15.
+            // rammer about 14.
             ram_bow: BowImpact {
                 taken: 0.25,
                 dealt: 2.0,

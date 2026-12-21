@@ -234,6 +234,16 @@ struct SpentOnMenu {
     swap_weapon: bool,
 }
 
+/// Whether the inventory overlay holds the ship's tractor beam on. Open with the beam on
+/// something, the overlay locks it: the beam button can be let go, so the mouse is free for
+/// the overlay, and the beam lets go when the overlay closes (or it snaps).
+#[derive(Component, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BeamLock {
+    #[default]
+    Free,
+    Locked,
+}
+
 /// State of a controller's light switch. Starts on, so new players can see.
 #[derive(Component, Clone, Copy)]
 pub struct LightSwitch {
@@ -703,6 +713,7 @@ pub fn spawn_local_controller(
             ItemMenu::default(),
             ReadyItem::default(),
             SpentOnMenu::default(),
+            BeamLock::default(),
             ShipInputGate::AwaitingRelease,
         ))
         .id()
@@ -858,6 +869,7 @@ fn write_ship_input(
             &mut ItemMenu,
             &mut ReadyItem,
             &mut SpentOnMenu,
+            &mut BeamLock,
             &mut ShipInputGate,
         ),
         Option<&HeldInput>,
@@ -891,6 +903,7 @@ fn write_ship_input(
             mut menu,
             mut ready,
             mut spent,
+            mut beam_lock,
             mut gate,
         ),
         held_input,
@@ -905,6 +918,7 @@ fn write_ship_input(
             ShipInputGate::Blocked => {
                 *menu = ItemMenu::Closed;
                 *overlay = InventoryOverlay::Closed;
+                *beam_lock = BeamLock::Free;
                 let blocked = ShipInput {
                     lights: lights.on,
                     ..default()
@@ -1009,6 +1023,11 @@ fn write_ship_input(
             OverlayCommand::None
         };
         let overlay_open = overlay_was_open || overlay.is_open();
+        *beam_lock = match (overlay.is_open(), beam) {
+            (true, TractorBeam::Attached { .. }) => BeamLock::Locked,
+            (true, TractorBeam::Idle | TractorBeam::Searching { .. } | TractorBeam::Broken)
+            | (false, _) => BeamLock::Free,
+        };
 
         let reel_pressed =
             pressed(ctrl_actions, &actions.reel_in) || pressed(ctrl_actions, &actions.reel_out);
@@ -1115,7 +1134,7 @@ fn write_ship_input(
                 steering,
                 aim,
                 fire: fire_pressed && !spent.fire,
-                beam: beam_pressed && !spent.beam,
+                beam: *beam_lock == BeamLock::Locked || (beam_pressed && !spent.beam),
                 reel,
                 brake: pressed(ctrl_actions, &actions.brake),
                 drill: drill_pressed && !spent.drill,
@@ -1575,6 +1594,28 @@ mod tests {
         set_trigger(&mut app, gamepad, GamepadButton::South, 0.0);
         set_trigger(&mut app, gamepad, GamepadButton::South, 1.0);
         assert!(input(&app, ship).drill, "closed, South drills again");
+    }
+
+    /// Opened with the beam on something, the overlay keeps it on after the trigger is let
+    /// go, until it closes.
+    #[test]
+    fn the_open_overlay_locks_an_attached_beam() {
+        let (mut app, ship) = app_with_player(connect_gamepad);
+        let gamepad = only_gamepad(&mut app);
+        set_trigger(&mut app, gamepad, GamepadButton::LeftTrigger2, 1.0);
+        let target = app.world_mut().spawn_empty().id();
+        *app.world_mut().get_mut::<TractorBeam>(ship).unwrap() = TractorBeam::Attached {
+            target,
+            local_anchor: Vec2::ZERO,
+            length: 5.0,
+            tension: 0.0,
+        };
+        set_trigger(&mut app, gamepad, INVENTORY_BUTTON, 1.0);
+        set_trigger(&mut app, gamepad, INVENTORY_BUTTON, 0.0);
+        set_trigger(&mut app, gamepad, GamepadButton::LeftTrigger2, 0.0);
+        assert!(input(&app, ship).beam, "locked while the overlay is open");
+        set_trigger(&mut app, gamepad, INVENTORY_BUTTON, 1.0);
+        assert!(!input(&app, ship).beam, "closed, the beam lets go");
     }
 
     /// The 8BitDo Pro 2 sometimes comes to rest a little above zero after a release.

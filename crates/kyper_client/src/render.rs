@@ -79,6 +79,7 @@ use crate::{
     glimpse::DrawnClarity,
     guards::{GuardModelAssets, insert_guard_model},
     gun::Barrel,
+    input::{BeamLock, ControlledShip},
     lighting::{
         Finish, GlowMaterial, LightPool, MediaGrid, RockTexture, SceneBuffers, SceneMaterial,
         SightFog, additive_glow, rock_scene_material, scene_material,
@@ -2396,11 +2397,17 @@ fn draw_beams<const VIEW: usize>(
     canisters: Query<&Canister>,
     canister_config: Res<CanisterConfig>,
     tick: Res<SimTick>,
+    locks: Query<(&ControlledShip, &BeamLock)>,
 ) {
     let Some(view) = views.iter().find(|view| view.index == VIEW) else {
         return;
     };
     let secs = time.elapsed_secs();
+    let locked = |holder: Entity| {
+        locks
+            .iter()
+            .any(|(ship, lock)| ship.0 == holder && *lock == BeamLock::Locked)
+    };
     for (holder, beam, holder_tf) in &holders {
         // A beam fades with its holder (and with what it holds, if that can hide).
         let mut fade = sight.clarity(view, holder);
@@ -2442,8 +2449,13 @@ fn draw_beams<const VIEW: usize>(
                 let anchor = target_tf
                     .transform_point(local_anchor.extend(0.0))
                     .truncate();
-                // Slack: dim cyan. Taut: bright, shifting to hot white-red near the limit.
-                let slack = Color::srgba(0.3, 0.8, 1.0, 0.35);
+                // Slack: dim cyan, or amber while the inventory overlay locks it. Taut:
+                // bright, shifting to hot white-red near the limit.
+                let slack = if locked(holder) {
+                    LOCKED_BEAM_COLOR
+                } else {
+                    Color::srgba(0.3, 0.8, 1.0, 0.35)
+                };
                 let taut = Color::srgb(1.0, 0.5, 0.4);
                 let color = slack.mix(&taut, tension.clamp(0.0, 1.0));
                 let color = color.with_alpha(color.alpha() * fade);
@@ -2506,6 +2518,9 @@ fn draw_beams<const VIEW: usize>(
         }
     }
 }
+
+/// A slack beam the inventory overlay locks on (`crate::input::BeamLock`).
+const LOCKED_BEAM_COLOR: Color = Color::srgba(1.0, 0.72, 0.3, 0.55);
 
 /// An attached tractor beam lights what it passes: this many pools spread along it, slack
 /// cyan to taut red like the beam.

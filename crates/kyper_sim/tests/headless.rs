@@ -1696,59 +1696,127 @@ fn drilling_setup(kind: CrystalKind, reserve: u32) -> (App, Entity, Entity) {
     (app, ship, rock)
 }
 
-/// Holding the drill button with the turret on a vein anchors the ship to the rock: it
-/// can't fly, and once the drill bit in, units of the vein's kind go into the hold.
-#[test]
-fn drilling_anchors_the_ship_and_fills_the_hold() {
-    let (mut app, ship, rock) = drilling_setup(CrystalKind::Rare, 100);
-    let config = app.world().resource::<DrillConfig>().clone();
+/// Holds the beam on the rock above `ship` until it latches on, presses drill with it, then
+/// lets go of both, flying `steering` meanwhile (which the approach ignores).
+fn beam_and_press_drill(app: &mut App, ship: Entity, steering: Steering) {
+    let held = |drill: bool| ShipInput {
+        aim: Vec2::Y,
+        beam: true,
+        drill,
+        ..default()
+    };
+    app.world_mut().entity_mut(ship).insert(held(false));
+    run_until(app, 64, |app| {
+        app.world()
+            .get::<TractorBeam>(ship)
+            .unwrap()
+            .target()
+            .is_some()
+    });
+    app.world_mut().entity_mut(ship).insert(held(true));
+    app.update();
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        aim: Vec2::Y,
+        steering,
+        ..default()
+    });
+}
+
+/// A fresh press of the drill button, released the tick after.
+fn press_drill(app: &mut App, ship: Entity) {
     app.world_mut().entity_mut(ship).insert(ShipInput {
         aim: Vec2::Y,
         drill: true,
-        // Trying to fly off: anchored, it goes nowhere.
-        steering: Steering::Absolute {
-            thrust: Vec2::NEG_X,
-        },
         ..default()
     });
     app.update();
-    assert!(drill(&app, ship).is_anchored(), "{:?}", drill(&app, ship));
-    let anchored_at = pos(&app, ship);
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        aim: Vec2::Y,
+        ..default()
+    });
+}
+
+/// Runs until the approach clamps the ship on (a few seconds at most).
+fn approach_until_clamped(app: &mut App, ship: Entity) {
+    run_until(app, 64 * 8, |app| drill(app, ship).is_anchored());
+    assert!(
+        matches!(drill(app, ship), Drill::Drilling { .. }),
+        "the approach should clamp on: {:?}",
+        drill(app, ship)
+    );
+}
+
+/// With the beam on a vein, a press of drill flies the ship in, nose to the rock, whatever
+/// its pilot thrusts; there it clamps on, can't fly, and once the bit bit in, units of the
+/// vein's kind go into the hold.
+#[test]
+fn drilling_approaches_the_vein_clamps_on_and_fills_the_hold() {
+    let (mut app, ship, rock) = drilling_setup(CrystalKind::Rare, 100);
+    let config = app.world().resource::<DrillConfig>().clone();
+    // Off to the side and turned away, so it has to fly and turn.
+    app.world_mut().entity_mut(ship).insert((
+        avian2d::prelude::Position(Vec2::new(1.0, -6.0)),
+        avian2d::prelude::Rotation::degrees(70.0),
+    ));
+    app.update();
+    // Trying to fly off: the approach takes no notice.
+    beam_and_press_drill(
+        &mut app,
+        ship,
+        Steering::Absolute {
+            thrust: Vec2::NEG_X,
+        },
+    );
+    assert!(
+        matches!(drill(&app, ship), Drill::Approaching { rock: target, .. } if target == rock),
+        "{:?}",
+        drill(&app, ship)
+    );
+    approach_until_clamped(&mut app, ship);
+    let to_rock = (pos(&app, rock) - pos(&app, ship)).normalize();
+    assert!(
+        heading(&app, ship).dot(to_rock) > 0.8,
+        "nose to the rock: heading {}, rock {to_rock}",
+        heading(&app, ship)
+    );
+    let clamped_at = pos(&app, ship);
     let units = 3;
-    for _ in 0..config.spin_up_ticks + units * config.unit_ticks {
+    for _ in 0..config.clamp_ticks + config.spin_up_ticks + units * config.unit_ticks {
         app.update();
     }
     let hold = app.world().get::<Hold>(ship).unwrap().crystals();
     assert_eq!(hold, Crystals::of(CrystalKind::Rare, units));
     assert_eq!(reserve(&app, rock), 100 - units);
     assert!(
-        pos(&app, ship).distance(anchored_at) < 0.1,
-        "anchored: {} from {anchored_at}",
+        pos(&app, ship).distance(clamped_at) < 0.1,
+        "clamped: {} from {clamped_at}",
         pos(&app, ship)
     );
 }
 
-/// Letting go of the button pulls the drill out, which takes a moment, then the ship is
-/// free.
+/// A full hold stops the drill by itself; it pulls out and the ship is free.
 #[test]
-fn letting_go_of_the_drill_frees_the_ship_after_a_moment() {
+fn a_full_hold_stops_the_drill_and_frees_the_ship() {
     let (mut app, ship, _) = drilling_setup(CrystalKind::Common, 100);
     let config = app.world().resource::<DrillConfig>().clone();
-    app.world_mut().entity_mut(ship).insert(ShipInput {
-        aim: Vec2::Y,
-        drill: true,
-        ..default()
-    });
-    for _ in 0..8 {
-        app.update();
-    }
-    app.world_mut().entity_mut(ship).insert(ShipInput {
-        aim: Vec2::Y,
-        ..default()
-    });
-    app.update();
-    assert!(matches!(drill(&app, ship), Drill::Retracting { .. }));
-    for _ in 0..config.retract_ticks {
+    let capacity = crystal_capacity(&app, ship);
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(common(capacity - 2));
+    beam_and_press_drill(&mut app, ship, Steering::default());
+    approach_until_clamped(&mut app, ship);
+    run_until(
+        &mut app,
+        config.clamp_ticks + config.spin_up_ticks + 3 * config.unit_ticks,
+        |app| matches!(drill(app, ship), Drill::Releasing { .. }),
+    );
+    assert!(matches!(drill(&app, ship), Drill::Releasing { .. }));
+    assert_eq!(
+        app.world().get::<Hold>(ship).unwrap().crystals(),
+        common(capacity)
+    );
+    for _ in 0..config.release_ticks {
         app.update();
     }
     assert_eq!(drill(&app, ship), Drill::Idle);
@@ -1756,45 +1824,87 @@ fn letting_go_of_the_drill_frees_the_ship_after_a_moment() {
     assert_eq!(weld_joints(&mut app), 0, "a free ship has no joint");
 }
 
-/// The drill needs a vein where the turret points, and room in the hold.
+/// A press while the ship approaches aborts it at once: the pilot flies again.
 #[test]
-fn the_drill_bites_only_into_a_vein_with_room_in_the_hold() {
-    let press = |app: &mut App, ship: Entity, aim: Vec2| {
-        // Turn the turret first.
-        app.world_mut()
-            .entity_mut(ship)
-            .insert(ShipInput { aim, ..default() });
-        for _ in 0..64 {
-            app.update();
-        }
-        app.world_mut().entity_mut(ship).insert(ShipInput {
-            aim,
-            drill: true,
-            ..default()
-        });
-        app.update();
-        app.update();
-        let anchored = drill(app, ship).is_anchored();
-        app.world_mut()
-            .entity_mut(ship)
-            .insert(ShipInput { aim, ..default() });
-        for _ in 0..64 {
-            app.update();
-        }
-        anchored
-    };
+fn a_press_aborts_the_approach_at_once() {
     let (mut app, ship, _) = drilling_setup(CrystalKind::Common, 100);
-    assert!(!press(&mut app, ship, Vec2::NEG_Y), "into empty space");
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(avian2d::prelude::Position(Vec2::new(0.0, -8.0)));
+    app.update();
+    beam_and_press_drill(&mut app, ship, Steering::default());
+    for _ in 0..8 {
+        app.update();
+    }
+    assert!(matches!(drill(&app, ship), Drill::Approaching { .. }));
+    press_drill(&mut app, ship);
+    assert_eq!(drill(&app, ship), Drill::Idle);
+    // Its own thrust flies it again.
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        steering: Steering::Absolute {
+            thrust: Vec2::NEG_Y,
+        },
+        ..default()
+    });
+    let from = pos(&app, ship);
+    for _ in 0..32 {
+        app.update();
+    }
+    assert!(
+        pos(&app, ship).y < from.y - 0.5,
+        "flies off: {}",
+        pos(&app, ship)
+    );
+}
+
+/// A press while clamped pulls the bit and arms back, which takes a moment, then the ship
+/// is free.
+#[test]
+fn a_press_while_clamped_releases_the_ship_after_a_moment() {
+    let (mut app, ship, _) = drilling_setup(CrystalKind::Common, 100);
+    let config = app.world().resource::<DrillConfig>().clone();
+    beam_and_press_drill(&mut app, ship, Steering::default());
+    approach_until_clamped(&mut app, ship);
+    for _ in 0..8 {
+        app.update();
+    }
+    press_drill(&mut app, ship);
+    assert!(matches!(drill(&app, ship), Drill::Releasing { .. }));
+    // Another press doesn't cut it short.
+    app.update();
+    press_drill(&mut app, ship);
+    for _ in 0..config.release_ticks - 4 {
+        app.update();
+    }
+    assert!(drill(&app, ship).is_anchored(), "still pulling out");
+    for _ in 0..4 {
+        app.update();
+    }
+    assert_eq!(drill(&app, ship), Drill::Idle);
+    app.update();
+    assert_eq!(weld_joints(&mut app), 0, "a free ship has no joint");
+}
+
+/// The drill needs the beam on a rock by its vein, and room in the hold.
+#[test]
+fn the_drill_needs_the_beam_on_a_vein_and_room_in_the_hold() {
+    let (mut app, ship, _) = drilling_setup(CrystalKind::Common, 100);
+    press_drill(&mut app, ship);
+    assert_eq!(drill(&app, ship), Drill::Idle, "without the beam");
+
     let (mut bare, ship, rock) = drilling_setup(CrystalKind::Common, 100);
     bare.world_mut().entity_mut(rock).remove::<CrystalDeposit>();
-    assert!(!press(&mut bare, ship, Vec2::Y), "into bare rock");
+    beam_and_press_drill(&mut bare, ship, Steering::default());
+    assert_eq!(drill(&bare, ship), Drill::Idle, "on bare rock");
+
     let (mut full, ship, _) = drilling_setup(CrystalKind::Common, 100);
     let capacity = crystal_capacity(&full, ship);
     full.world_mut()
         .get_mut::<Hold>(ship)
         .unwrap()
         .set_crystals(common(capacity));
-    assert!(!press(&mut full, ship, Vec2::Y), "with a full hold");
+    beam_and_press_drill(&mut full, ship, Steering::default());
+    assert_eq!(drill(&full, ship), Drill::Idle, "with a full hold");
 }
 
 /// The drill stops when the vein runs dry, and pulls out.
@@ -1802,12 +1912,9 @@ fn the_drill_bites_only_into_a_vein_with_room_in_the_hold() {
 fn the_drill_stops_when_the_vein_runs_dry() {
     let (mut app, ship, rock) = drilling_setup(CrystalKind::Exotic, 2);
     let config = app.world().resource::<DrillConfig>().clone();
-    app.world_mut().entity_mut(ship).insert(ShipInput {
-        aim: Vec2::Y,
-        drill: true,
-        ..default()
-    });
-    for _ in 0..config.spin_up_ticks + 4 * config.unit_ticks {
+    beam_and_press_drill(&mut app, ship, Steering::default());
+    approach_until_clamped(&mut app, ship);
+    for _ in 0..config.clamp_ticks + config.spin_up_ticks + 4 * config.unit_ticks {
         app.update();
     }
     assert_eq!(reserve(&app, rock), 0);
@@ -4006,7 +4113,7 @@ fn spawn_test_ai(app: &mut App, position: Vec2) -> Entity {
     ship
 }
 
-/// An AI flies to a vein, anchors and drills it.
+/// An AI flies to a vein, beams it, presses drill and drills it.
 #[test]
 fn ai_drills_a_vein() {
     let mut app = empty_app();

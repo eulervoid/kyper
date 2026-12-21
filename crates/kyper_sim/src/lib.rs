@@ -71,7 +71,7 @@ pub mod prelude {
     pub use crate::concealment::{ConcealmentConfig, Cover, Optics, Surroundings};
     pub use crate::crystal::{CrystalConfig, CrystalDeposit, CrystalKind, Crystals};
     pub use crate::decoy::{Decoy, DecoyConfig};
-    pub use crate::drill::{Drill, DrillConfig, DrillRefusal, drill_spot};
+    pub use crate::drill::{Drill, DrillConfig, DrillRefusal, DrillRocks, DrillStage, drill_spot};
     pub use crate::explosion::{Blast, Explosion};
     pub use crate::fitting::{Fitting, Module, StockFitting};
     pub use crate::flare::{Flare, FlareConfig};

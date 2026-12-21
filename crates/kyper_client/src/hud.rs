@@ -937,8 +937,8 @@ struct HudText {
     seen: bool,
     inactive: bool,
     hold_full: bool,
-    /// Anchored to a rock: can't move, and exposed.
-    anchored: bool,
+    /// The drill flies the ship in or holds it on its rock: its pilot can't fly it.
+    drill_busy: bool,
     evac_color: Color,
 }
 
@@ -1151,13 +1151,13 @@ fn update_hud(
                 hold.crystals().credits(),
                 hold.fill(&hold_config) * 100.0
             ),
-            drill: match drill {
-                Drill::Idle => format!("[{drill_button}]"),
-                Drill::Drilling { .. } if drill.bites(tick.0, &drill_config) => {
-                    "DRILLING".to_string()
-                }
-                Drill::Drilling { .. } => "BITING".to_string(),
-                Drill::Retracting { .. } => "RETRACT".to_string(),
+            drill: match drill.stage(tick.0, &drill_config) {
+                DrillStage::Idle => format!("[{drill_button}]"),
+                DrillStage::Approaching => "APPROACH".to_string(),
+                DrillStage::Clamping => "CLAMPING".to_string(),
+                DrillStage::Biting => "BITING".to_string(),
+                DrillStage::Drilling => "DRILLING".to_string(),
+                DrillStage::Releasing => "RELEASE".to_string(),
             },
             banked: format!("{:03} CR", haul.crystals.credits()),
             signature,
@@ -1165,7 +1165,7 @@ fn update_hud(
             seen,
             inactive: inactive.is_some(),
             hold_full: hold.room_for_crystals(&hold_config) == 0,
-            anchored: drill.is_anchored(),
+            drill_busy: *drill != Drill::Idle,
             evac_color: evac_highlight,
         })
     };
@@ -1201,7 +1201,7 @@ fn update_hud(
             HudField::Clock => (QUIET, Color::NONE),
             HudField::State => (highlight_if(hud.inactive), Color::NONE),
             HudField::Hold => (highlight_if(hud.hold_full), Color::NONE),
-            HudField::Drill => (highlight_if(hud.anchored), Color::NONE),
+            HudField::Drill => (highlight_if(hud.drill_busy), Color::NONE),
             HudField::Banked => (QUIET, Color::NONE),
             HudField::Evac => (hud.evac_color, Color::NONE),
         };

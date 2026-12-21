@@ -1189,6 +1189,17 @@ mod tests {
                 );
             }
         }
+        // The rig: floodlights, its hopper's rim, a full row of running lamps; the beacon
+        // on its own model.
+        let found = lamps(Model::RigBase);
+        assert!(
+            found.contains(&Lamp::Lens) && found.contains(&Lamp::Hopper),
+            "RigBase: {found:?}"
+        );
+        for index in 0..RIG_CHASE_LAMPS {
+            assert!(found.contains(&Lamp::Chase(index)), "RigBase: {found:?}");
+        }
+        assert_eq!(lamps(Model::RigBeacon), vec![Lamp::Beacon]);
         // The canister: signal lamps and one window, filling from its foot.
         assert_eq!(lamps(Model::Canister), vec![Lamp::Signal]);
         let fills = load(Model::Canister).cargo_fills;

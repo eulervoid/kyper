@@ -3,16 +3,18 @@
 //! the scene. The density is the sim's cloud shape times drifting 3D noise (looks only). Each
 //! sample is shaded like every medium (`media.wesl`): lit by the star where its shadow map
 //! says it reaches, so a rock's shadow cuts through the cloud at the right height, dimmed by
-//! the fog between it and the star (`fog_shade.wesl`, less of it higher up), plus the
-//! lamps' light from the media grid (already dimmed by the fog it crossed) and some ambient
-//! light; and it is fogged in sight shadow.
+//! the fog between it and the star (the clouds as a whole from `fog_shade.wesl`, less of
+//! them higher up, and the billows close by from a short light march), plus the lamps'
+//! light from the media grid (already dimmed by the fog it crossed) and some ambient light,
+//! less of it deep below the billowing top; and it is fogged in sight shadow.
 //!
 //! The march stops at whatever opaque thing the ray hits first (from the depth prepass), so
 //! ships and rocks inside a cloud are covered by the fog in front of them only.
 //!
 //! The noise is baked once into a small tiling 3D texture (`FogNoise`), four noises in its
-//! four channels, and read four times per sample: computing value noise in the shader
-//! (three octaves, 24 hashes a sample) made the fog cost about 2.5 times as much on the GPU.
+//! four channels, and read six times per sample (two of them for the light march):
+//! computing value noise in the shader (three octaves, 24 hashes a sample) made the fog
+//! cost about 2.5 times as much on the GPU.
 //!
 //! The fog has a faint colour that drifts through space: a cloud can shift from one hue to
 //! another across its extent, and clouds in different places differ (`fog_tint`).

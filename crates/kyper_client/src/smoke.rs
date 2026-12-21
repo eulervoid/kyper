@@ -377,7 +377,7 @@ impl RenderModifier for SixWaySmokeModifier {
     let along = dot(offset, star_flat);
     let chord = max(-along + sqrt(max(along * along - dot(offset, offset) + extent * extent, 0.0)), 0.0);
     let cloud_depth = {cloud_extinction:.3} * chord / extent * thickness;
-    let cloud_light = (exp(-cloud_depth) + 0.5 * exp(-0.3 * cloud_depth)) / 1.5;
+    let cloud_light = media_self_shadow(cloud_depth);
     let core = clamp(1.0 - length(offset) / extent, 0.0, 1.0);
 
     // Lamps (ship lights, sentry searchlights, blast flashes). The grid only says how much of
@@ -404,7 +404,7 @@ impl RenderModifier for SixWaySmokeModifier {
     let source_along = dot(offset, towards_source_flat);
     let source_chord = max(-source_along + sqrt(max(source_along * source_along - dot(offset, offset) + extent * extent, 0.0)), 0.0);
     let source_depth = {cloud_extinction:.3} * source_chord / extent * thickness * directed;
-    let source_cloud_light = (exp(-source_depth) + 0.5 * exp(-0.3 * source_depth)) / 1.5;
+    let source_cloud_light = media_self_shadow(source_depth);
 
     // The media's shading, with the star, the lamps and the ambient light each shaded by the
     // puffs and the cloud as a whole.

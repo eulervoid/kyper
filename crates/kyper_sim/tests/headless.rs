@@ -4610,6 +4610,7 @@ fn respawn_ai_calls_a_transport_and_loads_it_over_the_tether() {
     app.world_mut()
         .resource_mut::<TransportConfig>()
         .loading_ticks = 64 * 15;
+    spawn_test_zone(&mut app, Vec2::new(10.0, 0.0));
     let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
     app.update();
     let heavy = heavy_load(&app, ai);
@@ -5208,6 +5209,11 @@ fn cannon_fire_on_the_flank_breaks_a_container_open() {
 fn permadeath_ai_calls_a_transport_and_docks() {
     let mut app = small_arena_app();
     app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
+    // Out of the zone: it flies there first.
+    app.world_mut().spawn(ExtractionZone {
+        centre: Vec2::new(-12.0, 0.0),
+        radius: 15.0,
+    });
     let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
     app.update();
     let heavy = heavy_load(&app, ai);
@@ -5227,10 +5233,37 @@ fn permadeath_ai_calls_a_transport_and_docks() {
     ));
 }
 
+/// With a full hold, an AI heads for the nearest zone, unless a rival's transport has been
+/// called there: then the far one.
+#[test]
+fn ai_calls_from_the_nearest_zone_without_rivals() {
+    let mut app = empty_app();
+    let near = spawn_test_zone(&mut app, Vec2::new(50.0, 0.0));
+    let far = spawn_test_zone(&mut app, Vec2::new(-90.0, 0.0));
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    app.update();
+    let heavy = heavy_load(&app, ai);
+    app.world_mut()
+        .get_mut::<Hold>(ai)
+        .unwrap()
+        .set_crystals(common(heavy));
+    let goal = |app: &mut App| {
+        run_until(app, 64, |_| false);
+        app.world().get::<AiPilot>(ai).unwrap().goal
+    };
+    assert_eq!(goal(&mut app), AiGoal::CallTransport { zone: near });
+    assert!(pos(&app, ai).x > 1.0, "it flies towards the zone");
+
+    let rival = spawn_test_ship(&mut app, Vec2::new(100.0, 100.0));
+    spawn_test_transport(&mut app, rival, Vec2::new(50.0, 5.0));
+    assert_eq!(goal(&mut app), AiGoal::CallTransport { zone: far });
+}
+
 #[test]
 fn ai_gets_on_with_other_things_after_a_blocked_lane_and_calls_again() {
     use kyper_sim::transport::transport_bundle;
     let mut app = small_arena_app();
+    spawn_test_zone(&mut app, Vec2::new(10.0, 0.0));
     let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
     app.update();
     let heavy = heavy_load(&app, ai);
@@ -5255,7 +5288,7 @@ fn ai_gets_on_with_other_things_after_a_blocked_lane_and_calls_again() {
     run_until(&mut app, config.abort_cooldown_ticks - 1, |_| false);
     let goal = app.world().get::<AiPilot>(ai).unwrap().goal;
     assert!(
-        !matches!(goal, AiGoal::CallTransport | AiGoal::Evacuate { .. }),
+        !matches!(goal, AiGoal::CallTransport { .. } | AiGoal::Evacuate { .. }),
         "no point in holding the beacon during the cooldown: {goal:?}"
     );
     run_until(&mut app, config.beacon_hold_ticks * 4, |app| {
@@ -5334,7 +5367,7 @@ fn soak(guards: GuardSchedule) {
                 AiGoal::Flee { .. } => "flee",
                 AiGoal::Engage { .. } => "engage",
                 AiGoal::Search { .. } => "search",
-                AiGoal::CallTransport => "call transport",
+                AiGoal::CallTransport { .. } => "call transport",
                 AiGoal::Evacuate { .. } => "evacuate",
                 AiGoal::Stash { .. } => "stash",
                 AiGoal::Raid { .. } => "raid",

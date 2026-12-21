@@ -29,7 +29,7 @@ bevy_egui.workspace = true
 bevy-inspector-egui.workspace = true
 gltf = "1.4"
 noise = "0.9"
-# Draws the HUD's icons (`hud/icons.rs`).
+# Draws the icons (`icons.rs`).
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 bevy_hanabi = { version = "0.20", default-features = false, features = ["3d"] }
 

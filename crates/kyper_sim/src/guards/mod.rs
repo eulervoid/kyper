@@ -495,16 +495,21 @@ pub fn spawn_guard_ship(
     inward: Dir2,
 ) -> Entity {
     let ship = spawn_ship(commands, ship_config, position);
-    let mut hold = Hold::default();
-    hold.set_crystals(Crystals::of(CrystalKind::Common, config.drop_crystals));
+    let crystals = Crystals::of(CrystalKind::Common, config.drop_crystals);
+    let mut gear = Gear::default();
     if rng.random_bool(config.drop_item_chance.clamp(0.0, 1.0) as f64)
         && let Some(&item) = config.drop_items.choose(&mut **rng)
     {
-        hold.put_gear(&Gear {
-            items: vec![item],
-            ..default()
-        });
+        gear.items.push(item);
     }
+    // Into the hold the fitting sized (`build_ship`), not a fresh one without room.
+    commands
+        .entity(ship)
+        .entry::<Hold>()
+        .and_modify(move |mut hold| {
+            hold.set_crystals(crystals);
+            hold.put_gear(&gear);
+        });
     commands.entity(ship).insert((
         Name::new("Guard"),
         GuardShip {
@@ -514,7 +519,6 @@ pub fn spawn_guard_ship(
         GuardPilot::new(position),
         Health::new(ship_config.max_health * config.toughness),
         Shield::new(ship_config.max_shield * config.toughness),
-        hold,
         Rotation::radians(Vec2::Y.angle_to(*inward)),
         LinearVelocity(*inward * config.warp_in_speed),
     ));

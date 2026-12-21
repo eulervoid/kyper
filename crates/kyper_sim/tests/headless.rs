@@ -8829,6 +8829,18 @@ fn guards_shoot_a_transport_within_reach_until_it_flees() {
     assert!(shield(&app, transport) <= flee_charge);
 }
 
+/// A GuardShip keeps the hold its fitting sized, with its drop in it.
+#[test]
+fn a_guard_ship_hold_has_room() {
+    let mut app = empty_app();
+    let guard = spawn_test_squad(&mut app, GuardAlert::Lockdown, &[Vec2::ZERO], Vec2::Y)[0];
+    let drop_crystals = app.world().resource::<GuardConfig>().drop_crystals;
+    let hold = app.world().get::<Hold>(guard).unwrap();
+    assert!(hold.capacity_grams() > 0);
+    assert!(hold.fill(app.world().resource::<HoldConfig>()) < 1.0);
+    assert_eq!(hold.crystals().units(), drop_crystals);
+}
+
 /// Hazards treat a GuardShip like any ship: a mine arms for it, a seeker hunts it.
 #[test]
 fn hazards_treat_guard_ships_like_ships() {

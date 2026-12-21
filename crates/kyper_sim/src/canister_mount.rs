@@ -169,8 +169,12 @@ pub(crate) fn plugin(app: &mut App) {
         .add_systems(
             FixedUpdate,
             (
+                // After the other spills and drops, in a fixed order: they draw on the same
+                // `SimRng`.
                 (release_knocked_canisters, drop_canisters_of_destroyed_ships)
+                    .chain()
                     .in_set(SimSet::Destruction)
+                    .after(crate::pickup::drop_loot_of_destroyed_ships)
                     .before(crate::ship::destroy_ships)
                     .run_if(is_authoritative),
                 // After the beams reeled; before canisters are filled, emptied or banked.

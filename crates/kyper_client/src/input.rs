@@ -1439,6 +1439,7 @@ mod tests {
                 ShipInput::default(),
                 GlobalTransform::default(),
                 Hold::with_capacity(4800),
+                CanisterMounts::default(),
                 Weapons::default(),
                 TractorBeam::Idle,
             ))

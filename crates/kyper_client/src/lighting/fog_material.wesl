@@ -10,9 +10,9 @@ import bevy_pbr::{
     },
     prepass::utils::prepass_depth,
 };
-import super::media::{fogged, media_light, media_grid_light, media_self_shadow};
+import super::media::{media_light, media_grid_light, media_self_shadow};
 import super::visibility::view_index;
-import super::slice_visibility::in_sight;
+import super::slice_visibility::{in_sight, out_of_sight};
 import super::fog_shade::{star_fog_depth, FOG_ABSORPTION};
 
 struct FogParams {
@@ -305,6 +305,6 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     light *= ALBEDO * fog_tint(middle.xy, time);
     // Fog of war: like everything in the plane, the fog looks darker and greyer where the
     // view's ship can't see.
-    light = mix(fogged(light), light, in_sight(view, middle.xy));
+    light = mix(out_of_sight(light), light, in_sight(view, middle.xy));
     return vec4(light, 1.0 - transmittance);
 }

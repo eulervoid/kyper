@@ -91,10 +91,8 @@ struct GlowParams {
     star_color: LinearRgba,
     /// Multiplies the lamps' light where it reaches.
     lamp_color: LinearRgba,
-    /// In sight shadow, a faint hatching in this colour.
-    fog_hatch_color: LinearRgba,
-    /// In sight shadow, how much of what lies behind is hidden (0..1).
-    fog_cover: f32,
+    /// 1 on the ground the fog of war is drawn on (`OcclusionLooks`), 0 elsewhere.
+    ground: u32,
     /// `GlimpseLooks::shader_params`: how faintly glimpsed things are drawn.
     glimpse: Vec4,
 }
@@ -112,8 +110,7 @@ impl GlowMaterial {
                 unlit_color: unlit_color.to_linear(),
                 star_color: star_color.to_linear(),
                 lamp_color: lamp_color.to_linear(),
-                fog_hatch_color: LinearRgba::NONE,
-                fog_cover: 0.0,
+                ground: 0,
                 glimpse: GlimpseLooks::default().shader_params(),
             },
             slice_lamps: scene_buffers.slice_lamps.clone(),
@@ -123,12 +120,11 @@ impl GlowMaterial {
         }
     }
 
-    /// The ground the sight shadows are drawn on (the dust): in them, it hides part of what
-    /// lies behind (the stars) and shows a faint hatching, so they read as fog, not as
-    /// darkness. Every glow material dims and desaturates there.
-    pub fn with_fog(mut self, hatch_color: Color, cover: f32) -> Self {
-        self.params.fog_hatch_color = hatch_color.to_linear();
-        self.params.fog_cover = cover;
+    /// The ground the fog of war is drawn on (the dust): out of sight, it hides part of
+    /// what lies behind (the stars) and shows the `OcclusionLooks`' style, so it reads as
+    /// not knowing, not as darkness. Every glow material dims and desaturates there.
+    pub fn as_ground(mut self) -> Self {
+        self.params.ground = 1;
         self
     }
 

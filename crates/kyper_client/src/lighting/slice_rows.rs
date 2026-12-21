@@ -60,6 +60,7 @@ pub(super) fn plugin(app: &mut App) {
     if app.get_sub_app(RenderApp).is_some() {
         app.add_plugins((
             ExtractResourcePlugin::<SliceFrame>::default(),
+            ExtractResourcePlugin::<super::OcclusionLooks>::default(),
             ExtractComponentPlugin::<PlaneLamp>::default(),
         ));
         super::slice_rows_pipeline::build(app);
@@ -216,6 +217,24 @@ pub(super) struct GpuSliceLamps {
     pub(super) view_count: u32,
     pub(super) views: [GpuSliceView; MAX_VIEWS],
     pub(super) lamps: [GpuLampSlice; MAX_LAMPS],
+    pub(super) occlusion: GpuOcclusionLooks,
+}
+
+/// `OcclusionLooks` for the shaders. Must match `OcclusionLooks` in
+/// `slice_visibility.wesl`.
+#[derive(ShaderType, Clone, Copy, Debug)]
+pub(super) struct GpuOcclusionLooks {
+    /// rgb the veil's colour, a the cover.
+    pub(super) veil: LinearRgba,
+    /// rgb the edge's colour, a its width (px).
+    pub(super) edge: LinearRgba,
+    /// rgb the hatching's and dots' colour, a their spacing (m).
+    pub(super) pattern: LinearRgba,
+    /// rgb the tint of things out of sight, a the dots' radius (px).
+    pub(super) tint: LinearRgba,
+    pub(super) style: u32,
+    pub(super) saturation: f32,
+    pub(super) brightness: f32,
 }
 
 /// Must match `SectionPart` in `slice_rows.wesl`.

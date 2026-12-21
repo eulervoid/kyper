@@ -23,11 +23,27 @@ struct LampSlice {
     softening: f32,
 }
 
+/// `GpuOcclusionLooks` in `slice_rows.rs`: how things out of sight look (`OcclusionLooks`).
+struct OcclusionLooks {
+    /// rgb the veil's colour, a the cover.
+    veil: vec4<f32>,
+    /// rgb the edge's colour, a its width (px).
+    edge: vec4<f32>,
+    /// rgb the hatching's and dots' colour, a their spacing (m).
+    pattern: vec4<f32>,
+    /// rgb the tint of things out of sight, a the dots' radius (px).
+    tint: vec4<f32>,
+    style: u32,
+    saturation: f32,
+    brightness: f32,
+}
+
 /// `GpuSliceLamps` in `slice_rows.rs`.
 struct SliceLamps {
     view_count: u32,
     views: array<SliceView, 2>,
     lamps: array<LampSlice, 256>,
+    occlusion: OcclusionLooks,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(120) var<storage, read> slice_lamps: SliceLamps;
@@ -98,6 +114,18 @@ fn clear_along(first: u32, directions: u32, offset: vec2<f32>, own: u32) -> f32 
         }
     }
     return 1.0 - mix(select(0.0, 1.0, blocks_a), select(0.0, 1.0, blocks_b), blend);
+}
+
+/// How things out of sight look (F2).
+fn occlusion_looks() -> OcclusionLooks {
+    return slice_lamps.occlusion;
+}
+
+/// How `color` looks on a thing out of sight: greyer, darker and tinted, by the looks.
+fn out_of_sight(color: vec3<f32>) -> vec3<f32> {
+    let looks = slice_lamps.occlusion;
+    let grey = vec3(dot(color, vec3(0.2126, 0.7152, 0.0722)));
+    return mix(grey, color, looks.saturation) * looks.brightness * looks.tint.rgb;
 }
 
 /// Whether the view's ship sees `point` (1) or not (0): no cross-section lies between them

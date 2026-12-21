@@ -19,11 +19,11 @@ use bevy::{
     },
 };
 
-use super::SceneBuffers;
 use super::slice_rows::{
     ExtractedSliceLamp, GpuLampSlice, GpuSectionPart, GpuSliceLamps, GpuSliceView, LAMP_DIRECTIONS,
     MAX_LAMPS, NO_ROW, SIGHT_DIRECTIONS, SIGHT_RANGE, SliceFrame, lamp_row, sight_row,
 };
+use super::{OcclusionLooks, SceneBuffers};
 use crate::camera::MAX_VIEWS;
 
 const WORKGROUP_SIZE: u32 = 64;
@@ -109,6 +109,7 @@ fn init_slice_rows_pipeline(
 #[allow(clippy::too_many_arguments)]
 fn write_slice_rows_buffers(
     frame: Res<SliceFrame>,
+    occlusion: Res<OcclusionLooks>,
     scene_buffers: Res<SceneBuffers>,
     lamps: Query<(Entity, &ExtractedSliceLamp)>,
     lights: Res<GlobalClusterableObjectMeta>,
@@ -124,6 +125,7 @@ fn write_slice_rows_buffers(
         view_count: frame.views.len() as u32,
         views: [GpuSliceView::default(); MAX_VIEWS],
         lamps: [GpuLampSlice::NONE; MAX_LAMPS],
+        occlusion: occlusion.gpu(),
     };
     let part_count = frame.parts.len() as u32;
     let mut jobs = Vec::new();

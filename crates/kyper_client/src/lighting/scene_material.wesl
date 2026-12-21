@@ -9,9 +9,8 @@ import bevy_pbr::render::{
     pbr_functions::{alpha_discard, main_pass_post_lighting_processing},
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
 };
-import super::media::fogged;
 import super::visibility::{view_index, drawn_clarity, glimpsed, dithered_out};
-import super::slice_visibility::in_sight;
+import super::slice_visibility::{in_sight, out_of_sight};
 import super::scene_lighting::apply_scene_lighting;
 import super::plane_depth::{cut_away, depth_hazed, waterline};
 
@@ -144,7 +143,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Things in the plane fog like the ground they are on; solid bodies are always visible.
     if params.sight_fog == SIGHT_FOG_FOGGED {
         let seen = in_sight(view, in.world_position.xy);
-        out.color = vec4(mix(fogged(out.color.rgb), out.color.rgb, seen), out.color.a);
+        out.color = vec4(mix(out_of_sight(out.color.rgb), out.color.rgb, seen), out.color.a);
     }
     out.color = vec4(glimpsed(params.glimpse, out.color.rgb, clarity), out.color.a);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);

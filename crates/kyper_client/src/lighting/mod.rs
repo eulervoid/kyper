@@ -28,6 +28,7 @@ mod lamps;
 mod materials;
 mod media_grid;
 mod noise_texture;
+mod occlusion;
 mod rock_texture;
 mod scene_looks;
 mod scene_material;
@@ -40,6 +41,7 @@ pub use lamps::LampLooks;
 pub use materials::GlowMaterial;
 pub(crate) use media_grid::MediaFrame;
 pub use media_grid::MediaGrid;
+pub use occlusion::OcclusionLooks;
 pub use rock_texture::RockTexture;
 pub use scene_looks::SceneLooks;
 pub use scene_material::{
@@ -124,6 +126,7 @@ pub fn plugin(app: &mut App) {
             lamps::plugin,
             slice_rows::plugin,
             media_grid::plugin,
+            occlusion::plugin,
         ));
     if app.get_sub_app(RenderApp).is_some() {
         app.add_plugins(ExtractResourcePlugin::<SceneBuffers>::default());

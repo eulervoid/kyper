@@ -81,8 +81,8 @@ use crate::{
     gun::Barrel,
     input::{BeamLock, ControlledShip},
     lighting::{
-        Finish, GlowMaterial, LightPool, MediaGrid, RockTexture, SceneBuffers, SceneMaterial,
-        SightFog, additive_glow, rock_scene_material, scene_material,
+        Finish, GlowMaterial, LightPool, MediaGrid, OcclusionLooks, RockTexture, SceneBuffers,
+        SceneMaterial, SightFog, additive_glow, rock_scene_material, scene_material,
     },
     models::{Model, ModelLamp, Models, SENTRY_HEAD_SEAT, SHIP_TURRET_SEAT},
     ship_model::{ShipModelAssets, ShipModelPart, insert_ship_model, module_mesh, thruster_layout},
@@ -128,6 +128,7 @@ pub fn plugin(app: &mut App) {
         .add_observer(add_nest_visuals)
         .add_observer(add_transport_visuals)
         .add_observer(add_beam_lights)
+        .add_systems(Update, apply_starlit_dust)
         .add_systems(
             Startup,
             (
@@ -444,8 +445,8 @@ const DUST_STARLIT: Color = Color::srgb(0.055, 0.05, 0.044);
 
 /// Faint, additive dust sheet just below the plane. It glows softly where light sources
 /// (ship lights, searchlights, flashes) reach it, and faintly in the star's light, so the
-/// star's shadows show in open space; the stars shine through, dimmed and hatched in sight
-/// shadow.
+/// star's shadows show in open space; out of the view's sight it shows the fog of war
+/// (`OcclusionLooks`), hiding part of the stars behind.
 fn spawn_dust(
     mut commands: Commands,
     arena: Res<ArenaConfig>,
@@ -466,11 +467,32 @@ fn spawn_dust(
                     DUST_STARLIT,
                     Color::srgb(0.057, 0.063, 0.074),
                 )
-                .with_fog(Color::srgb(0.02, 0.022, 0.026), 0.5),
+                .as_ground(),
             ),
         ),
         Transform::from_xyz(0.0, 0.0, DUST_Z),
+        DustSheet,
     ));
+}
+
+/// The dust sheet, which the fog of war is drawn on.
+#[derive(Component)]
+struct DustSheet;
+
+/// Keep the dust sheet's starlit haze on `OcclusionLooks::starlit_dust` (F2).
+fn apply_starlit_dust(
+    looks: Res<OcclusionLooks>,
+    sheets: Query<&MeshMaterial3d<GlowMaterial>, With<DustSheet>>,
+    mut materials: ResMut<Assets<GlowMaterial>>,
+) {
+    if !looks.is_changed() {
+        return;
+    }
+    for handle in &sheets {
+        if let Some(mut material) = materials.get_mut(&handle.0) {
+            material.set_star_color(DUST_STARLIT.to_linear() * looks.starlit_dust);
+        }
+    }
 }
 
 /// Small deterministic random numbers in `0..1` for decoration, which needs no seeded

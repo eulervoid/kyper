@@ -168,7 +168,7 @@ impl Default for GuardConfig {
             probe_spacing: 50.0,
             probe_scan_range: 30.0,
             probe_scan_interval_ticks: 3 * TICK_HZ as u32 / 2,
-            probe_radius: 0.45,
+            probe_radius: 0.55,
             probe_density: 4.0,
             probe_damping: 1.5,
             // Two cannon hits.

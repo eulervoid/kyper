@@ -5028,6 +5028,9 @@ fn soak(guards: GuardSchedule) {
     let mut goals: std::collections::HashMap<&'static str, u32> = Default::default();
     let mut guards_in = std::collections::HashSet::new();
     let mut guards_lost = std::collections::HashSet::new();
+    let mut probes_dropped = std::collections::HashSet::new();
+    // Ticks a ship was known to the Guards, by how they last learned of it.
+    let mut intel: std::collections::HashMap<&'static str, u32> = Default::default();
     for _ in 0..ticks {
         app.update();
         if match_state(&app) != MatchState::Running {
@@ -5063,6 +5066,16 @@ fn soak(guards: GuardSchedule) {
                 guards_lost.insert(guard);
             }
         }
+        let mut q = app.world_mut().query_filtered::<Entity, With<GuardProbe>>();
+        probes_dropped.extend(q.iter(app.world()));
+        for contact in app.world().resource::<GuardIntel>().contacts() {
+            let source = match contact.source {
+                IntelSource::Sighted { .. } => "sighted",
+                IntelSource::Heard { .. } => "heard",
+                IntelSource::Probed { .. } => "probed",
+            };
+            *intel.entry(source).or_default() += 1;
+        }
     }
     let elapsed = started.elapsed();
     println!(
@@ -5074,6 +5087,11 @@ fn soak(guards: GuardSchedule) {
         "guards: {} came in, {} destroyed",
         guards_in.len(),
         guards_lost.len()
+    );
+    println!(
+        "guard probes: {} dropped, {} left; intel ticks: {intel:?}",
+        probes_dropped.len(),
+        guard_probes(&mut app).len()
     );
     // Ended early (every AI ship out): what it left.
     if let Some(results) = app.world().get_resource::<MatchResults>() {

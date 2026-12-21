@@ -4511,10 +4511,44 @@ fn respawn_ai_calls_a_transport_and_loads_it_over_the_tether() {
     assert_eq!(app.world().get::<Hold>(ai).unwrap().crystals().units(), 0);
 }
 
-/// With a heavy hold and no transport to be had (the beacon cooling down), a pilot empties
-/// its hold into a loose canister.
+/// A pilot with room in a canister on its mount stashes its hold there, rather than going
+/// for a loose one.
 #[test]
-fn ai_stashes_a_heavy_hold_in_a_canister_while_it_cannot_call() {
+fn ai_stashes_in_a_mounted_canister_first() {
+    let mut app = small_arena_app();
+    let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
+    spawn_test_transport_in(
+        &mut app,
+        ai,
+        Vec2::new(-20.0, 0.0),
+        TransportState::Aborted {
+            retry_tick: u64::MAX,
+        },
+    );
+    let loose = spawn_loose_canister(&mut app, Vec2::new(10.0, -12.0), 0);
+    app.update();
+    mount_canister(&mut app, ai, 0, 0);
+    let heavy = heavy_load(&app, ai);
+    app.world_mut()
+        .get_mut::<Hold>(ai)
+        .unwrap()
+        .set_crystals(common(heavy));
+    let fill_ticks = app.world().resource::<CanisterConfig>().fill_ticks;
+    for _ in 0..64 + fill_ticks * 20 {
+        app.update();
+    }
+    let units = mounts(&app, ai).get(0).unwrap().crystals.units();
+    assert!(units >= 10, "{units} units on the mount");
+    assert_eq!(
+        app.world().get::<Canister>(loose).unwrap().crystals.units(),
+        0
+    );
+}
+
+/// With a heavy hold and no transport to be had (the beacon cooling down), a pilot empties
+/// its hold into a loose canister, which it reels onto a mount.
+#[test]
+fn ai_stashes_a_heavy_hold_in_a_canister_and_mounts_it_while_it_cannot_call() {
     let mut app = small_arena_app();
     let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
     spawn_test_transport_in(
@@ -4536,15 +4570,15 @@ fn ai_stashes_a_heavy_hold_in_a_canister_while_it_cannot_call() {
     run_until(&mut app, 64 * 20, |app| {
         app.world().get::<Hold>(ai).unwrap().crystals().units() == heavy - capacity
     });
-    assert_eq!(
-        app.world()
-            .get::<Canister>(canister)
-            .unwrap()
-            .crystals
-            .units(),
-        capacity,
-        "filled to the brim"
+    assert!(
+        app.world().get_entity(canister).is_err(),
+        "reeled onto a mount"
     );
+    let on: Vec<u32> = mounts(&app, ai)
+        .mounted()
+        .map(|(_, canister)| canister.crystals.units())
+        .collect();
+    assert_eq!(on, [capacity], "filled to the brim");
     assert_eq!(
         app.world().get::<Hold>(ai).unwrap().crystals().units(),
         heavy - capacity

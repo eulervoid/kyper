@@ -312,7 +312,7 @@ fn choose_loot(
 /// Moves drones on by last tick's beam state, then sets their beam input and thrust. Runs
 /// on every role, because the `Scavenger` state is predicted.
 #[expect(clippy::type_complexity)]
-fn steer_scavengers(
+pub(crate) fn steer_scavengers(
     tick: Res<SimTick>,
     config: Res<ScavengerConfig>,
     spatial: SpatialQuery,

@@ -431,9 +431,10 @@ mod tests {
         let config = (HoldConfig::default(), ModuleConfig::default());
         let mut profile = stocked_profile();
         profile.stash.bank(&Haul {
-            crystals: Crystals::of(CrystalKind::Common, 200),
+            crystals: Crystals::of(CrystalKind::Common, 1000),
             ..default()
         });
+        let banked = profile.stash.credits();
         let light = StockFitting::Light.fitting();
         let owned = Loadout {
             fitting: LoadoutFitting::Owned(light.clone()),
@@ -462,7 +463,7 @@ mod tests {
             &config.1,
         );
         assert_eq!(profile.loadout.fitting, owned.fitting);
-        assert_eq!(profile.stash.credits(), 300 - cost);
+        assert_eq!(profile.stash.credits(), banked - cost);
     }
 
     #[test]

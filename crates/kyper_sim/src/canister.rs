@@ -49,7 +49,7 @@ impl Default for CanisterConfig {
     fn default() -> Self {
         Self {
             loose_per_ship: 2,
-            capacity: 40,
+            capacity: 80,
             fill_ticks: 4,
             half_size: Vec2::new(0.45, 0.7),
             density: 2.0,

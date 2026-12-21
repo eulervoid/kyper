@@ -141,7 +141,7 @@ impl Default for TransportConfig {
             wait_ticks: 64 * 10,
             loading_ticks: 64 * 45,
             containers: container_areas(half_size),
-            container_capacity: 10,
+            container_capacity: 34,
             container_health: 30.0,
             loading_grace_ticks: 64 * 3,
             transfer_ticks: 4,

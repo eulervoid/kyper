@@ -362,12 +362,15 @@ pub(crate) fn spawn_ai_ships(
         if weapon != Loadout::FREE_WEAPON {
             carried.weapons.push(Loadout::FREE_WEAPON);
         }
-        let mut hold = Hold::default();
-        hold.put_gear(&carried);
+        // Into the hold the fitting sized (`build_ship`), not a new one without room.
+        let gear = carried.clone();
+        commands
+            .entity(ship)
+            .entry::<Hold>()
+            .and_modify(move |mut hold| hold.put_gear(&gear));
         commands.entity(ship).insert((
             Name::new(format!("AI {number}")),
             Weapons::new(weapon),
-            hold,
             Loadout {
                 weapon,
                 carried,

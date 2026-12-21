@@ -2489,17 +2489,17 @@ fn filling_and_emptying_a_held_canister_moves_crystals_both_ways() {
     );
 
     // Emptying moves them back, until the hold is full.
+    let hold_capacity = crystal_capacity(&app, ship);
     app.world_mut()
         .get_mut::<Hold>(ship)
         .unwrap()
-        .set_crystals(common(55));
+        .set_crystals(common(hold_capacity - 5));
     app.world_mut()
         .entity_mut(ship)
         .insert(hold(CanisterTransfer::Empty));
     for _ in 0..fill_ticks * 10 {
         app.update();
     }
-    let hold_capacity = crystal_capacity(&app, ship);
     assert_eq!(
         app.world().get::<Hold>(ship).unwrap().crystals().units(),
         hold_capacity
@@ -2510,7 +2510,7 @@ fn filling_and_emptying_a_held_canister_moves_crystals_both_ways() {
             .unwrap()
             .crystals
             .units(),
-        capacity - (hold_capacity - 55)
+        capacity - 5
     );
 }
 
@@ -2850,8 +2850,11 @@ fn a_full_canister_fills_a_loading_transport_and_it_leaves() {
         departs_tick: u64::MAX,
     };
     let transport = spawn_test_transport_in(&mut app, ship, Vec2::ZERO, state);
-    stow(&mut app, transport, 30);
-    spawn_loose_canister(&mut app, Vec2::new(4.0, 0.0), 40);
+    let capacity = app.world().resource::<TransportConfig>().capacity();
+    let canister_units = app.world().resource::<CanisterConfig>().capacity;
+    // 10 short of full, so the canister fills it and overflows.
+    stow(&mut app, transport, capacity - 10);
+    spawn_loose_canister(&mut app, Vec2::new(4.0, 0.0), canister_units);
     app.update();
     run_until(&mut app, 64 * 4, |app| {
         app.world()
@@ -2864,7 +2867,11 @@ fn a_full_canister_fills_a_loading_transport_and_it_leaves() {
         "{:?}",
         transport.state
     );
-    assert_eq!(transport.load().units(), 70, "a canister goes aboard whole");
+    assert_eq!(
+        transport.load().units(),
+        capacity - 10 + canister_units,
+        "a canister goes aboard whole"
+    );
 }
 
 /// Any transport takes any canister: one towed to a rival's waiting transport is banked
@@ -4108,6 +4115,11 @@ fn a_drone_probe_flies_round_a_rock_and_holds_at_its_goal() {
 
 // --- AI --------------------------------------------------------------------------------
 
+/// Crystals that make a pilot's hold heavy enough to evacuate (`AiConfig::evacuate_fill`).
+fn heavy_load(app: &App, ai: Entity) -> u32 {
+    crystal_capacity(app, ai) * 2 / 3
+}
+
 fn spawn_test_ai(app: &mut App, position: Vec2) -> Entity {
     let config = app.world().resource::<ShipConfig>().clone();
     let ship = {
@@ -4374,14 +4386,15 @@ fn respawn_ai_calls_a_transport_and_loads_it_over_the_tether() {
         .loading_ticks = 64 * 15;
     let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
     app.update();
+    let heavy = heavy_load(&app, ai);
     app.world_mut()
         .get_mut::<Hold>(ai)
         .unwrap()
-        .set_crystals(common(50));
+        .set_crystals(common(heavy));
     run_until(&mut app, 64 * 50, |app| {
         app.world().get::<Haul>(ai).unwrap().crystals.units() > 0
     });
-    assert_eq!(app.world().get::<Haul>(ai).unwrap().crystals.units(), 50);
+    assert_eq!(app.world().get::<Haul>(ai).unwrap().crystals.units(), heavy);
     assert!(
         app.world().get::<ShipInactive>(ai).is_none(),
         "the ship stays in the arena"
@@ -4405,14 +4418,15 @@ fn ai_stashes_a_heavy_hold_in_a_canister_while_it_cannot_call() {
     );
     let canister = spawn_loose_canister(&mut app, Vec2::new(10.0, -12.0), 0);
     app.update();
+    let heavy = heavy_load(&app, ai);
     app.world_mut()
         .get_mut::<Hold>(ai)
         .unwrap()
-        .set_crystals(common(50));
-    run_until(&mut app, 64 * 20, |app| {
-        app.world().get::<Hold>(ai).unwrap().crystals().units() == 10
-    });
+        .set_crystals(common(heavy));
     let capacity = app.world().resource::<CanisterConfig>().capacity;
+    run_until(&mut app, 64 * 20, |app| {
+        app.world().get::<Hold>(ai).unwrap().crystals().units() == heavy - capacity
+    });
     assert_eq!(
         app.world()
             .get::<Canister>(canister)
@@ -4422,7 +4436,10 @@ fn ai_stashes_a_heavy_hold_in_a_canister_while_it_cannot_call() {
         capacity,
         "filled to the brim"
     );
-    assert_eq!(app.world().get::<Hold>(ai).unwrap().crystals().units(), 10);
+    assert_eq!(
+        app.world().get::<Hold>(ai).unwrap().crystals().units(),
+        heavy - capacity
+    );
 }
 
 /// A pilot tows a loose canister near its loading transport there, whoever filled it.
@@ -4546,7 +4563,7 @@ fn a_tethered_transport_is_loaded_and_leaves_when_full() {
         brake: true,
         ..default()
     });
-    run_until(&mut app, 64 * 10, |app| {
+    run_until(&mut app, 64 * 20, |app| {
         !matches!(state(app), Some(TransportState::Loading { .. }))
     });
     assert!(
@@ -4742,24 +4759,27 @@ fn containers_fill_in_order() {
             departs_tick: u64::MAX,
         },
     );
+    let per_container = app.world().resource::<TransportConfig>().container_capacity;
     app.world_mut()
         .get_mut::<Hold>(ship)
         .unwrap()
-        .set_crystals(common(13));
+        .set_crystals(common(per_container + 3));
     app.world_mut().entity_mut(ship).insert(ShipInput {
         aim: Vec2::NEG_Y,
         beam: true,
         brake: true,
         ..default()
     });
-    run_until(&mut app, 64 * 5, |app| load(app, transport) == 13);
+    run_until(&mut app, 64 * 5, |app| {
+        load(app, transport) == per_container + 3
+    });
     let intact = |units| Container::Intact {
         crystals: common(units),
     };
     assert_eq!(
         containers(&app, transport),
         [
-            intact(10),
+            intact(per_container),
             intact(3),
             intact(0),
             intact(0),
@@ -4781,7 +4801,10 @@ fn a_shot_container_spills_its_share_and_the_rest_is_banked() {
         loads_until_tick: 0,
     };
     let transport = spawn_test_transport_in(&mut app, ship, beacon, state);
-    stow(&mut app, transport, 25);
+    // Two and a half containers' worth.
+    let per_container = app.world().resource::<TransportConfig>().container_capacity;
+    let half = per_container / 2;
+    stow(&mut app, transport, per_container * 2 + half);
     break_shield(&mut app, transport);
     app.update();
 
@@ -4796,10 +4819,10 @@ fn a_shot_container_spills_its_share_and_the_rest_is_banked() {
     assert_eq!(containers(&app, transport)[0], Container::Breached);
     assert_eq!(
         loose_units(&mut app),
-        10,
+        per_container,
         "the front left container's share"
     );
-    assert_eq!(load(&app, transport), 15);
+    assert_eq!(load(&app, transport), per_container + half);
     let mut pickups = app.world_mut().query_filtered::<&Transform, With<Pickup>>();
     let pickups: Vec<Vec2> = pickups
         .iter(app.world())
@@ -4821,7 +4844,7 @@ fn a_shot_container_spills_its_share_and_the_rest_is_banked() {
     assert!(app.world().get_entity(transport).is_err(), "it warps out");
     assert_eq!(
         app.world().get::<Haul>(ship).unwrap().crystals.units(),
-        15,
+        per_container + half,
         "what is left aboard is banked"
     );
 }
@@ -4840,19 +4863,30 @@ fn shooting_down_a_transport_spills_only_what_is_left() {
             departs_tick: u64::MAX,
         },
     );
-    stow(&mut app, transport, 25);
+    // Two and a half containers' worth.
+    let per_container = app.world().resource::<TransportConfig>().container_capacity;
+    let half = per_container / 2;
+    stow(&mut app, transport, per_container * 2 + half);
     break_shield(&mut app, transport);
     app.update();
     hit_container(&mut app, transport, 1);
     hit_container(&mut app, transport, 2);
     app.update();
-    assert_eq!(loose_units(&mut app), 15, "two containers' shares");
-    assert_eq!(load(&app, transport), 10);
+    assert_eq!(
+        loose_units(&mut app),
+        per_container + half,
+        "two containers' shares"
+    );
+    assert_eq!(load(&app, transport), per_container);
 
     hit(&mut app, transport, 1e6);
     app.update();
     assert!(app.world().get_entity(transport).is_err());
-    assert_eq!(loose_units(&mut app), 25, "the rest spills, once");
+    assert_eq!(
+        loose_units(&mut app),
+        per_container * 2 + half,
+        "the rest spills, once"
+    );
 }
 
 /// With the shield down, a cannon shot along the flank strikes the container there, not the
@@ -4896,10 +4930,11 @@ fn permadeath_ai_calls_a_transport_and_docks() {
     app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
     let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
     app.update();
+    let heavy = heavy_load(&app, ai);
     app.world_mut()
         .get_mut::<Hold>(ai)
         .unwrap()
-        .set_crystals(common(50));
+        .set_crystals(common(heavy));
     run_until(&mut app, 64 * 40, |app| {
         matches!(
             app.world().get::<ShipInactive>(ai),
@@ -4908,7 +4943,7 @@ fn permadeath_ai_calls_a_transport_and_docks() {
     });
     assert!(matches!(
         app.world().get::<ShipInactive>(ai),
-        Some(ShipInactive::Extracted { banked, .. }) if banked.units() == 50
+        Some(ShipInactive::Extracted { banked, .. }) if banked.units() == heavy
     ));
 }
 
@@ -4918,10 +4953,11 @@ fn ai_gets_on_with_other_things_after_a_blocked_lane_and_calls_again() {
     let mut app = small_arena_app();
     let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
     app.update();
+    let heavy = heavy_load(&app, ai);
     app.world_mut()
         .get_mut::<Hold>(ai)
         .unwrap()
-        .set_crystals(common(50));
+        .set_crystals(common(heavy));
     let config = app.world().resource::<TransportConfig>().clone();
     let retry_tick = tick(&app) + config.abort_cooldown_ticks as u64;
     let state = TransportState::Aborted { retry_tick };
@@ -4958,7 +4994,7 @@ fn ai_gets_on_with_other_things_after_a_blocked_lane_and_calls_again() {
 }
 
 /// Full field, AI only, three simulated minutes. Run with `--ignored --nocapture` to see
-/// what the AI got up to and how long a tick takes.
+/// what the AI got up to and how long a tick takes; `KYPER_SEED=<n>` plays another world.
 #[test]
 #[ignore]
 fn soak_ai_match() {
@@ -4975,10 +5011,14 @@ fn soak_ai_match_without_guards() {
 /// 4 AI ships for the 3 simulated minutes of a match just longer than that, so the
 /// Guards' alert runs its whole course; prints what they did.
 fn soak(guards: GuardSchedule) {
+    let seed = std::env::var("KYPER_SEED")
+        .ok()
+        .and_then(|seed| seed.parse().ok())
+        .unwrap_or(0x6b_7970_6572);
     let mut app = match_app(MatchSettings {
         ai_count: 4,
         duration: Duration::from_secs(181),
-        seed: Some(0x6b_7970_6572),
+        seed: Some(seed),
         ..default()
     });
     app.world_mut().resource_mut::<GuardConfig>().schedule = guards;

@@ -76,7 +76,7 @@ pub struct ModuleConfig {
 
 impl Default for ModuleConfig {
     /// Tuned so the medium stock fitting flies like the original ship: 2.4 kg, 60 N
-    /// forwards, 30 backwards, 24 sideways, a hold of 1920 g (60 crystals).
+    /// forwards, 30 backwards, 24 sideways, a hold of 4800 g (150 crystals).
     fn default() -> Self {
         Self {
             basic_bow: ModuleSpec {
@@ -93,7 +93,7 @@ impl Default for ModuleConfig {
             },
             basic_core: ModuleSpec {
                 gyro_torque: 100.0,
-                hold_grams: 960,
+                hold_grams: 3200,
                 ..ModuleSpec::structure(Vec2::new(1.3, 1.0), 0.8)
             },
             // A bigger reactor: twice the basic core's mass for 1.6 times its power, so
@@ -101,19 +101,19 @@ impl Default for ModuleConfig {
             // make up for its weight.
             large_core: ModuleSpec {
                 gyro_torque: 120.0,
-                hold_grams: 960,
+                hold_grams: 3200,
                 ..ModuleSpec::structure(Vec2::new(1.6, 1.3), 1.6)
             },
             // The most power (24), for the heaviest core yet: worth it only on a ship
             // whose engines and jets use it.
             fusion_core: ModuleSpec {
                 gyro_torque: 150.0,
-                hold_grams: 960,
+                hold_grams: 3200,
                 ..ModuleSpec::structure(Vec2::new(1.8, 1.5), 2.4)
             },
             frame: ModuleSpec::structure(Vec2::new(0.9, 0.8), 0.5),
             cargo_pod: ModuleSpec {
-                hold_grams: 960,
+                hold_grams: 1600,
                 ..ModuleSpec::structure(Vec2::new(1.5, 0.8), 0.5)
             },
             stern: ModuleSpec::structure(Vec2::new(1.1, 0.5), 0.32),
@@ -468,7 +468,7 @@ mod tests {
         assert_eq!(medium.forward.force, 60.0);
         assert_eq!(medium.reverse.force, 30.0);
         assert_eq!(medium.strafe.force, 24.0);
-        assert_eq!(medium.hold_capacity_grams, 1920);
+        assert_eq!(medium.hold_capacity_grams, 4800);
         // Symmetric: thrusting forwards or backwards doesn't turn it.
         assert!(medium.forward.torque.abs() < 1e-4);
         assert!(medium.reverse.torque.abs() < 1e-4);

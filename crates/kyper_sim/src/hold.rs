@@ -28,7 +28,10 @@ pub(crate) fn plugin(app: &mut App) {
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
 pub struct HoldConfig {
-    /// A crystal unit: a full medium hold (60 units) makes the ship about 80% heavier.
+    /// How much mass (kg) a gram of load adds to the ship: the weights are what fills a
+    /// hold, this is what the ship feels of them. A full medium hold (4.8 kg) adds 1.92 kg,
+    /// so the ship is about 80% heavier: a big load is felt, but the ship stays flyable.
+    pub load_kilograms_per_gram: f32,
     pub crystal_grams: u32,
     pub shield_charge_grams: u32,
     pub repair_kit_grams: u32,
@@ -66,6 +69,7 @@ pub struct HoldConfig {
 impl Default for HoldConfig {
     fn default() -> Self {
         Self {
+            load_kilograms_per_gram: 0.0004,
             crystal_grams: 32,
             shield_charge_grams: 128,
             repair_kit_grams: 128,

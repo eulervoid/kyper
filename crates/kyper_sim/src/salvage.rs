@@ -102,8 +102,8 @@ impl Default for SalvageConfig {
                 vectored_jets: 0.005,
                 cargo_pod: 0.05,
                 nothing: 0.01,
-                min_crystals: 3,
-                max_crystals: 8,
+                min_crystals: 6,
+                max_crystals: 16,
             },
             satellite_loot: LootTable {
                 shield_charge: 0.3,

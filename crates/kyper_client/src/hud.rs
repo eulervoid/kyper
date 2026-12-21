@@ -1356,7 +1356,7 @@ fn update_hud(
                     TransportState::Loading { departs_tick } => (
                         EvacIcon::ring(load as f32 / capacity.max(1) as f32),
                         format!(
-                            "{} {load:02}/{capacity:02} T-{:.0}S",
+                            "{} {load:03}/{capacity:03} T-{:.0}S",
                             if tethered { "LOADING" } else { "TETHER" },
                             secs(departs_tick)
                         ),
@@ -1375,7 +1375,7 @@ fn update_hud(
                     } if tick.0 < loads_until_tick => (
                         EvacIcon::ring(load as f32 / capacity.max(1) as f32),
                         format!(
-                            "{} {load:02}/{capacity:02} T-{:.0}S",
+                            "{} {load:03}/{capacity:03} T-{:.0}S",
                             if tethered { "LOADING" } else { "TETHER" },
                             secs(loads_until_tick)
                         ),
@@ -1416,7 +1416,7 @@ fn update_hud(
         Some(HudState {
             clock: clock.clone(),
             ship_state,
-            hold: format!("{crystals:02}/{:02}", crystals + room),
+            hold: format!("{crystals:03}/{:03}", crystals + room),
             hold_full: room == 0,
             banked: format!("{:03} CR", haul.crystals.credits()),
             signal,

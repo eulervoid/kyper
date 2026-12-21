@@ -73,7 +73,7 @@ impl Default for ScavengerConfig {
             nest_count: 2,
             nest_radius: 1.6,
             nest_max_health: 150.0,
-            nest_start_units: 10,
+            nest_start_units: 20,
             drones_per_nest: 3,
             radius: 0.5,
             density: 3.0,

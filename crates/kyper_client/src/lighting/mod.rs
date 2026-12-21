@@ -55,6 +55,9 @@ pub const SEARCHLIGHT_COLOR: LinearRgba = LinearRgba::rgb(2.6, 0.7, 0.5);
 /// The colour of a burning flare (`kyper_sim::flare`): a warm white, a little warmer than a
 /// ship's light, as bright to the eye.
 const FLARE_LIGHT_COLOR: LinearRgba = LinearRgba::rgb(1.35, 1.15, 0.8);
+/// The colour of a drilling mining rig's work lights (`kyper_sim::rig`): a sodium amber, so a
+/// rig at work reads from afar as an operation, apart from ships and flares.
+pub const RIG_LIGHT_COLOR: LinearRgba = LinearRgba::rgb(1.6, 1.05, 0.5);
 /// The star's light: the sun's colour and brightness (`star`), and what the media take where
 /// it reaches. (Glow materials pick their own glow per material.)
 pub const STAR_COLOR: Vec3 = Vec3::new(1.9, 1.8, 1.65);

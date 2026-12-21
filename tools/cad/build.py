@@ -126,6 +126,7 @@ GAME_MODELS = {
     "canister": canister.canister,
     "rig_base": rig.base,
     "rig_bit": rig.bit,
+    "rig_beacon": rig.beacon,
     "clamp_upper_arm": clamp.upper_arm,
     "clamp_forearm": clamp.forearm,
     "ram_bow": bow.ram_bow,

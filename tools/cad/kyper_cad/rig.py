@@ -1,57 +1,178 @@
 """The mining rig (PLAN §6.4): a drill welded onto an asteroid's vein.
 
-Its collider is a 1.2 × 1.0 m rectangle (`RigConfig::half_size`) with +Y pointing away from
-the rock. The base stands on the rock on clamp legs: a squat motor housing with hazard
-stripes, a hopper window over the store, the port at its side (+X) it pushes full
-canisters out of, and a signal lamp the client blinks while it drills. The bit is its own
-model, an auger along -Y that the client spins and plunges into the rock from `BIT_SEAT`;
-ships drilling show it too, smaller.
+Its collider is a 2.4 × 2.0 m rectangle (`RigConfig::half_size`) with +Y pointing away from
+the rock. A deck stands on the rock on braced legs, with a derrick tower over the bit's
+guide, a big motor housing behind it, a hopper over the store whose rim glows in the vein's
+colour (`lamp.hopper`) around a fill strip (`cargo.0`) that grows with the store, the port
+at its side (+X) it pushes full canisters out of, floodlights (`lamp.lens`) on the rock
+round the bit, and two rows of running lamps (`lamp.chase.<n>`, lit in turn from the back
+towards the rock) along its sides. The client lights it all while it drills.
+
+The beacon is its own model, which the client turns on top of the derrick at
+`BEACON_SEAT`: an amber lamp half shrouded, so from above it reads as turning. The bit is
+its own model too, an auger along -Y that the client spins and plunges into the rock from
+`BIT_SEAT` (scaled up, `RIG_BIT_SCALE`); ships drilling show it too, smaller.
 """
 
-from build123d import Axis, Box, Compound, Cone, Cylinder, Pos, Rot, chamfer
+from build123d import Align, Axis, Box, Compound, Cone, Cylinder, Pos, Rot, chamfer
 
 from . import style
-from .common import MIN_Z, beacon, paint, rod, rounded_box
+from .common import MIN_Z, paint, rod, rounded_box
 
-BASE_BOTTOM, BASE_TOP = -260, 170
+DECK_BOTTOM, DECK_TOP = -200, 60
 # Where the bit leaves the guide, on the rock side (the client's `RIG_BIT_SEAT`).
-BIT_SEAT = -430
+BIT_SEAT = -900
 BIT_LENGTH = 900
 BIT_RADIUS = 120
+# The derrick stands over the guide, its crown at this height.
+DERRICK_Y = -480
+CROWN_TOP = 1150
+# Where the beacon turns, on the crown (the client's `RIG_BEACON_SEAT`).
+BEACON_SEAT = (0, DERRICK_Y, CROWN_TOP)
+# Running lamps per row, lit in turn (the client's `RIG_CHASE_LAMPS`).
+CHASE_LAMPS = len(style.CHASE)
 
 
 def base():
     pieces = []
-    # The motor housing, set back from the rock.
-    housing = Pos(0, 70, BASE_BOTTOM) * rounded_box(820, 700, BASE_TOP - BASE_BOTTOM, 90, top_chamfer=50)
-    pieces.append(paint(housing, style.PANEL, "housing"))
-    # Hazard stripes across its rock side.
-    for i in range(-3, 4):
-        stripe = Pos(i * 100, -200, BASE_TOP - 4) * Rot(0, 0, 35) * Box(42, 150, 10, align=MIN_Z)
+    # The deck everything stands on.
+    deck = Pos(0, 50, DECK_BOTTOM) * rounded_box(2000, 1500, DECK_TOP - DECK_BOTTOM, 110, top_chamfer=40)
+    pieces.append(paint(deck, style.PANEL, "deck"))
+    # Hazard stripes along its rock edge.
+    for i in range(-8, 9):
+        stripe = Pos(i * 110, -610, DECK_TOP - 4) * Rot(0, 0, 35) * Box(46, 170, 10, align=MIN_Z)
         pieces.append(paint(stripe, style.PEACH if i % 2 else style.DARK, "hazard"))
-    # The hopper window over the store, in the crystals' glow.
-    pieces.append(paint(Pos(-120, 150, BASE_TOP - 10) * Box(300, 260, 24, align=MIN_Z), style.GLASS, "hopper"))
-    pieces.append(paint(Pos(-120, 150, BASE_TOP + 10) * Box(240, 200, 8, align=MIN_Z), style.CARGO[0], "cargo_fill_0"))
-    # The motor drum on top, driving the bit's guide.
-    pieces.append(paint(Pos(170, 120, BASE_TOP) * Cylinder(150, 70, align=MIN_Z), style.HULL, "motor"))
-    for angle in range(0, 360, 45):
-        fin = Pos(170, 120, BASE_TOP + 70) * Rot(0, 0, angle) * Pos(110, 0, 0) * Box(70, 22, 30, align=MIN_Z)
-        pieces.append(paint(fin, style.DARK, "motor_fin"))
+    pieces += _motor()
+    pieces += _hopper()
+    pieces += _derrick()
+    pieces += _legs()
+    pieces += _floodlights()
+    pieces += _running_lamps()
     # The guide tube the bit runs in, down to the rock.
-    pieces.append(paint(rod((0, -250, 0), (0, BIT_SEAT, 0), 170), style.DARK, "guide"))
-    pieces.append(paint(rod((0, BIT_SEAT + 30, 0), (0, BIT_SEAT, 0), 200), style.HULL, "guide_collar"))
-    # Clamp legs biting into the rock at the corners.
-    for x in (-500, 500):
-        leg = rod((x * 0.75, -150, -60), (x, -480, -60), 45)
-        pieces.append(paint(leg, style.HULL, "leg"))
-        foot = Pos(x, -470, -170) * Box(140, 70, 220, align=MIN_Z)
-        pieces.append(paint(chamfer(foot.edges().filter_by(Axis.Z), 18), style.DARK, "foot"))
+    pieces.append(paint(rod((0, -300, 0), (0, BIT_SEAT, 0), 230), style.DARK, "guide"))
+    pieces.append(paint(rod((0, BIT_SEAT + 50, 0), (0, BIT_SEAT, 0), 280), style.HULL, "guide_collar"))
     # The canister port on the right, where full canisters come out.
-    pieces.append(paint(Pos(470, 80, -150) * Box(120, 420, 300, align=MIN_Z), style.HULL, "port"))
-    pieces.append(paint(Pos(535, 80, -110) * Box(20, 320, 220, align=MIN_Z), style.DARK, "port_hatch"))
-    # Signal lamp, blinking while it drills.
-    pieces += beacon((-280, -110, BASE_TOP), style.SIGNAL, 55)
+    pieces.append(paint(Pos(1090, 200, -220) * Box(180, 700, 440, align=MIN_Z), style.HULL, "port"))
+    pieces.append(paint(Pos(1185, 200, -170) * Box(20, 560, 340, align=MIN_Z), style.DARK, "port_hatch"))
     return Compound(children=pieces, label="rig_base")
+
+
+def _motor():
+    """The motor housing at the back left, with its drum and the drive shaft to the derrick."""
+    pieces = []
+    housing = Pos(-430, 430, DECK_TOP) * rounded_box(900, 700, 360, 90, top_chamfer=60)
+    pieces.append(paint(housing, style.HULL, "housing"))
+    top = DECK_TOP + 360
+    for x in (-760, -100):
+        vent = Pos(x, 430, top - 6) * Box(90, 480, 16, align=MIN_Z)
+        pieces.append(paint(vent, style.DARK, "vent"))
+    drum = Pos(-430, 430, top) * Cylinder(250, 140, align=MIN_Z)
+    pieces.append(paint(drum, style.PANEL, "motor"))
+    for angle in range(0, 360, 30):
+        fin = Pos(-430, 430, top + 140) * Rot(0, 0, angle) * Pos(190, 0, 0) * Box(110, 30, 40, align=MIN_Z)
+        pieces.append(paint(fin, style.DARK, "motor_fin"))
+    pieces.append(paint(rod((-430, 120, 260), (0, DERRICK_Y + 150, 260), 70), style.DARK, "drive_shaft"))
+    return pieces
+
+
+def _hopper():
+    """The hopper at the back right: a window over the store, its rim glowing."""
+    pieces = []
+    x, y = 450, 430
+    hopper = Pos(x, y, DECK_TOP) * rounded_box(700, 700, 240, 60, top_chamfer=50)
+    pieces.append(paint(hopper, style.PANEL, "hopper"))
+    top = DECK_TOP + 240
+    pieces.append(paint(Pos(x, y, top - 10) * Box(560, 560, 24, align=MIN_Z), style.HOPPER, "hopper_rim"))
+    pieces.append(paint(Pos(x, y, top) * Box(480, 480, 24, align=MIN_Z), style.GLASS, "hopper_window"))
+    pieces.append(paint(Pos(x, y, top + 20) * Box(160, 420, 8, align=MIN_Z), style.CARGO[0], "cargo_fill_0"))
+    return pieces
+
+
+def _derrick():
+    """A lattice tower over the guide, tapering to its crown."""
+    pieces = []
+    base_half, crown_half = 380, 150
+    corners = [(sx, sy) for sx in (-1, 1) for sy in (-1, 1)]
+    for sx, sy in corners:
+        bottom = (sx * base_half, DERRICK_Y + sy * base_half, DECK_TOP)
+        top = (sx * crown_half, DERRICK_Y + sy * crown_half, CROWN_TOP - 120)
+        pieces.append(paint(rod(bottom, top, 38), style.HULL, "derrick_post"))
+    # Cross bracing on each face, in two bays.
+    levels = [DECK_TOP, 500, CROWN_TOP - 120]
+
+    def at(sx, sy, z):
+        share = (z - DECK_TOP) / (CROWN_TOP - 120 - DECK_TOP)
+        half = base_half + (crown_half - base_half) * share
+        return (sx * half, DERRICK_Y + sy * half, z)
+
+    faces = [((-1, -1), (1, -1)), ((1, -1), (1, 1)), ((1, 1), (-1, 1)), ((-1, 1), (-1, -1))]
+    for low, high in zip(levels, levels[1:]):
+        for a, b in faces:
+            pieces.append(paint(rod(at(*a, low), at(*b, high), 18), style.DARK, "derrick_brace"))
+            pieces.append(paint(rod(at(*a, high), at(*b, high), 22), style.HULL, "derrick_ring"))
+    crown = Pos(0, DERRICK_Y, CROWN_TOP - 140) * Box(420, 420, 140, align=MIN_Z)
+    pieces.append(paint(chamfer(crown.edges().filter_by(Axis.Z), 40), style.PANEL, "crown"))
+    # The drive head down the middle, over the guide.
+    pieces.append(paint(Pos(0, DERRICK_Y, DECK_TOP) * Cylinder(150, 260, align=MIN_Z), style.DARK, "drive_head"))
+    return pieces
+
+
+def _legs():
+    """Clamp legs biting into the rock, each braced back to the deck."""
+    pieces = []
+    for sx in (-1, 1):
+        for x in (sx * 640, sx * 1020):
+            foot_y = -990
+            pieces.append(paint(rod((x * 0.92, -560, -120), (x, foot_y + 40, -120), 55), style.HULL, "leg"))
+            pieces.append(paint(rod((x * 0.92, -200, -160), (x, foot_y + 60, -140), 30), style.DARK, "leg_brace"))
+            foot = Pos(x, foot_y + 50, -260) * Box(180, 100, 260, align=MIN_Z)
+            pieces.append(paint(chamfer(foot.edges().filter_by(Axis.Z), 22), style.DARK, "foot"))
+    return pieces
+
+
+def _floodlights():
+    """Work lights on the rock round the bit: two on posts at the deck's front corners,
+    two on the derrick."""
+    pieces = []
+    for x, y, z, post_from in [
+        (-800, -720, 340, DECK_TOP),
+        (800, -720, 340, DECK_TOP),
+        (-260, DERRICK_Y - 300, 780, None),
+        (260, DERRICK_Y - 300, 780, None),
+    ]:
+        if post_from is not None:
+            pieces.append(paint(rod((x, y + 60, post_from), (x, y + 60, z), 30), style.DARK, "flood_post"))
+        head = Pos(x, y, z) * Rot(-25, 0, 0) * Box(260, 120, 150)
+        pieces.append(paint(head, style.DARK, "flood_head"))
+        lens = Pos(x, y, z) * Rot(-25, 0, 0) * Pos(0, -62, 0) * Box(220, 12, 110)
+        pieces.append(paint(lens, style.LENS, "flood_lens"))
+    return pieces
+
+
+def _running_lamps():
+    """Two rows along the deck's sides, numbered from the back, so they chase to the rock."""
+    pieces = []
+    for x in (-880, 880):
+        for index, material in enumerate(style.CHASE):
+            y = 720 - index * 240
+            pieces.append(paint(Pos(x, y, DECK_TOP) * Cylinder(48, 20, align=MIN_Z), style.DARK, "chase_base"))
+            pieces.append(paint(Pos(x, y, DECK_TOP + 20) * Cylinder(36, 30, align=MIN_Z), material, "chase_lamp"))
+    return pieces
+
+
+def beacon():
+    """Turns about Z, its origin on the crown: an amber lamp, its back half (-X) behind a
+    dark reflector, so from above a bright half sweeps round."""
+    radius = 150
+    pieces = [
+        paint(Cylinder(radius * 1.25, 50, align=MIN_Z), style.DARK, "beacon_base"),
+        paint(Pos(0, 0, 50) * Cylinder(radius, 170, align=MIN_Z), style.BEACON, "beacon_lamp"),
+    ]
+    # A half shell with a lid, round the lamp's back.
+    back = Pos(-radius - 40, 0, 0) * Box(radius + 40, 2 * radius + 80, 400, align=(Align.MIN, Align.CENTER, Align.MIN))
+    shell = Pos(0, 0, 50) * Cylinder(radius + 25, 200, align=MIN_Z) - Pos(0, 0, 40) * Cylinder(radius + 5, 182, align=MIN_Z)
+    pieces.append(paint(shell & back, style.DARK, "beacon_shroud"))
+    return Compound(children=pieces, label="rig_beacon")
 
 
 def bit():

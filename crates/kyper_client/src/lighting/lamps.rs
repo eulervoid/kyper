@@ -1,5 +1,5 @@
 //! The game's lamps as Bevy lights (PLAN §7.4). A sim `LightSource` (ship lights, flares, sentry
-//! searchlights) shines as a `PointLight` (its pool) and a `SpotLight` (its cone); a
+//! searchlights, mining rigs' work lights) shines as a `PointLight` (its pool) and a `SpotLight` (its cone); a
 //! client `LightPool` (flashes, engines, projectiles, the laser's spot, shield bursts) as a
 //! `PointLight`. Both are children of what gives them off, so they take its render layers
 //! (only the views that draw it get its light) and its `MeshTag` (each view scales the
@@ -18,7 +18,8 @@ use bevy::{prelude::*, transform::TransformSystems};
 use kyper_sim::prelude::*;
 
 use super::{
-    FLARE_LIGHT_COLOR, LightPool, SEARCHLIGHT_COLOR, SHIP_LIGHT_COLOR, slice_rows::PlaneLamp,
+    FLARE_LIGHT_COLOR, LightPool, RIG_LIGHT_COLOR, SEARCHLIGHT_COLOR, SHIP_LIGHT_COLOR,
+    slice_rows::PlaneLamp,
 };
 use crate::camera::FollowCamera;
 
@@ -88,6 +89,7 @@ fn shine_sim_lights(
         Option<&SimLightLamps>,
         Has<Sentry>,
         Has<Flare>,
+        Has<MiningRig>,
     )>,
     switched_off: Query<(Entity, &SimLightLamps), Without<LightSource>>,
     mut pools: Query<(&mut PointLight, &mut PlaneLamp), Without<SpotLight>>,
@@ -98,7 +100,7 @@ fn shine_sim_lights(
         commands.entity(lamps.cone).despawn();
         commands.entity(owner).remove::<SimLightLamps>();
     }
-    for (owner, source, owner_transform, lamps, sentry, flare) in &sources {
+    for (owner, source, owner_transform, lamps, sentry, flare, rig) in &sources {
         let lamps = match lamps {
             Some(lamps) => lamps,
             None => {
@@ -123,10 +125,11 @@ fn shine_sim_lights(
                 continue;
             }
         };
-        let color = Color::LinearRgba(match (sentry, flare) {
-            (true, _) => SEARCHLIGHT_COLOR,
-            (false, true) => FLARE_LIGHT_COLOR,
-            (false, false) => SHIP_LIGHT_COLOR,
+        let color = Color::LinearRgba(match (sentry, flare, rig) {
+            (true, _, _) => SEARCHLIGHT_COLOR,
+            (false, true, _) => FLARE_LIGHT_COLOR,
+            (false, false, true) => RIG_LIGHT_COLOR,
+            (false, false, false) => SHIP_LIGHT_COLOR,
         });
         let to_local = owner_transform.rotation().inverse();
         if let (Ok((mut light, mut lamp)), Some(pool)) = (pools.get_mut(lamps.pool), source.pool())

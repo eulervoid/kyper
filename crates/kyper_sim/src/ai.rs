@@ -12,7 +12,8 @@
 //! derelict with the beam, mine a rock, wander. Once its
 //! beam is on a derelict, a pilot keeps salvaging until it is empty or an enemy shows up.
 //!
-//! Whatever the goal, pilots steer around rocks and clear of the mines they see, use a
+//! Whatever the goal, pilots steer around rocks, through the megastructure's openings
+//! (PLAN §6.8) and clear of the mines they see, use a
 //! shield charge as soon as the shield breaks and a repair kit once the hull is low, and,
 //! fleeing from an enemy in sight, drop smoke or a mine behind them.
 
@@ -35,7 +36,7 @@ use crate::item::{ItemConfig, ItemKind, ItemUse};
 use crate::light::{LightConfig, Sight};
 use crate::loadout::{Gear, Loadout};
 use crate::match_loop::MatchSettings;
-use crate::megastructure::MegastructureFootprint;
+use crate::megastructure::{MegastructureFootprint, MegastructureOpenings, MegastructureSegment};
 use crate::mine::{Mine, MineConfig};
 use crate::noise::Noises;
 use crate::pickup::Pickup;
@@ -94,6 +95,9 @@ pub struct AiConfig {
     pub raid_hit_fraction: f32,
     /// Distance (m) to keep from a mine beyond its trigger radius.
     pub mine_margin: f32,
+    /// Distance (m) to keep off the megastructure's cross-sections while flying through
+    /// its openings.
+    pub megastructure_clearance: f32,
     /// Relative odds of the weapon each AI ship starts a match with, so killing one can
     /// pay off with a found weapon (a destroyed ship drops no free cannon). One that starts
     /// with a found weapon carries the cannon as a spare, to fall back on.
@@ -155,6 +159,8 @@ impl Default for AiConfig {
             raid_standoff: 15.0,
             raid_hit_fraction: 0.8,
             mine_margin: 2.5,
+            // The hull reaches 1.4 m out from the centre; the openings are at least 18 m wide.
+            megastructure_clearance: 4.0,
             // The hull reaches 1.4 m out from the centre.
             // Half fly a found weapon, about as rare as in wreck hatches.
             starting_weapons: vec![
@@ -373,11 +379,12 @@ pub(crate) fn choose_goals(
     arena: Res<ArenaConfig>,
     mut rng: ResMut<SimRng>,
     hold_config: Res<HoldConfig>,
-    (canister_config, transport_config, weapon_configs, item_config): (
+    (canister_config, transport_config, weapon_configs, item_config, footprint): (
         Res<CanisterConfig>,
         Res<TransportConfig>,
         WeaponConfigs,
         Res<ItemConfig>,
+        Res<MegastructureFootprint>,
     ),
     mut pilots: Query<
         (
@@ -714,10 +721,18 @@ pub(crate) fn choose_goals(
             match pilot.goal {
                 // Keep wandering towards the same point until close.
                 AiGoal::Wander { point } if point.distance(here) > 10.0 => AiGoal::Wander { point },
-                _ => AiGoal::Wander {
-                    point: Vec2::from_angle(rng.random_range(0.0..TAU))
-                        * rng.random_range(0.0..arena.radius * 0.8),
-                },
+                // Somewhere it can get to: not in the megastructure.
+                _ => {
+                    let mut point = Vec2::ZERO;
+                    for _ in 0..8 {
+                        point = Vec2::from_angle(rng.random_range(0.0..TAU))
+                            * rng.random_range(0.0..arena.radius * 0.8);
+                        if footprint.is_clear(point, config.megastructure_clearance) {
+                            break;
+                        }
+                    }
+                    AiGoal::Wander { point }
+                }
             }
         };
     }
@@ -772,9 +787,9 @@ fn fly_to_goals(
     weapon_configs: WeaponConfigs,
     transport_config: Res<TransportConfig>,
     mine_config: Res<MineConfig>,
-    beam_config: Res<BeamConfig>,
-    drill_config: Res<DrillConfig>,
+    (beam_config, drill_config): (Res<BeamConfig>, Res<DrillConfig>),
     modules: Res<ModuleConfig>,
+    (arena, openings): (Res<ArenaConfig>, Res<MegastructureOpenings>),
     spatial: SpatialQuery,
     mut pilots: Query<
         (
@@ -797,7 +812,7 @@ fn fly_to_goals(
     asteroids: Query<(&Position, &Rotation, &CrystalDeposit)>,
     derelicts: Query<(&Derelict, &Position, &Rotation, &LinearVelocity)>,
     mines: Query<&Position, With<Mine>>,
-    rocks: Query<(), With<Asteroid>>,
+    obstacles: Query<(), Or<(With<Asteroid>, With<MegastructureSegment>)>>,
 ) {
     for (ship, pilot, mut input, position, turret, velocity, sight, weapons, hold, beam, drill) in
         &mut pilots
@@ -816,6 +831,13 @@ fn fly_to_goals(
             WeaponKind::MiningLaser | WeaponKind::Cannon | WeaponKind::ChargeCannon => 0.0,
         };
         let in_range = |distance: f32| distance > min_fire_distance && distance < range;
+        // Seek `target`, by way of an opening if the megastructure is in the way.
+        let steer = |velocity: Vec2, target: Vec2, speed: f32, arrival_radius: f32| match openings
+            .waypoint(here, target, config.megastructure_clearance, arena.radius)
+        {
+            Some(waypoint) => seek(here, velocity, waypoint, speed, 0.0),
+            None => seek(here, velocity, target, speed, arrival_radius),
+        };
         let mut next = ShipInput::default();
         // Fight with the best weapon aboard, mine with the laser: press the swap button
         // every other tick until the one wanted is fitted.
@@ -853,7 +875,7 @@ fn fly_to_goals(
                         && in_range(next.aim.length());
                     // Backing away buys time to shoot it before it gets close.
                     let away = here - offset.normalize_or(Vec2::X) * config.engage_range;
-                    thrust = seek(here, velocity.0, away, config.cruise_speed, 0.0);
+                    thrust = steer(velocity.0, away, config.cruise_speed, 0.0);
                 }
             }
             AiGoal::Flee {
@@ -861,7 +883,7 @@ fn fly_to_goals(
             } => {
                 // Lights off, full speed to cover; fire back only at a threat that is close
                 // and in sight, so as not to show where we are.
-                thrust = seek(here, velocity.0, hide_at, config.cruise_speed, 3.0);
+                thrust = steer(velocity.0, hide_at, config.cruise_speed, 3.0);
                 next.aim = thrust;
                 let close_threat = sight
                     .visible
@@ -882,7 +904,7 @@ fn fly_to_goals(
                 }
             }
             AiGoal::Search { point, .. } => {
-                thrust = seek(here, velocity.0, point, config.search_speed, 6.0);
+                thrust = steer(velocity.0, point, config.search_speed, 6.0);
                 let offset = point - here;
                 let sweep = tick.0 as f32 / TICK_HZ as f32 * config.search_sweep_rate;
                 next.aim = if offset.length() > 6.0 {
@@ -893,12 +915,12 @@ fn fly_to_goals(
                 next.lights = true;
             }
             AiGoal::Wander { point } => {
-                thrust = seek(here, velocity.0, point, config.cruise_speed * 0.6, 8.0);
+                thrust = steer(velocity.0, point, config.cruise_speed * 0.6, 8.0);
                 next.aim = thrust;
             }
             AiGoal::Collect { pickup } => {
                 if let Ok((target, _)) = bodies.get(pickup) {
-                    thrust = seek(here, velocity.0, target.0, config.cruise_speed * 0.6, 4.0);
+                    thrust = steer(velocity.0, target.0, config.cruise_speed * 0.6, 4.0);
                     next.aim = target.0 - here;
                 }
             }
@@ -915,13 +937,7 @@ fn fly_to_goals(
                         + outward
                             * (derelict.kind.bounding_radius(&modules) + config.salvage_standoff);
                     let relative_velocity = velocity.0 - body_velocity.0;
-                    thrust = seek(
-                        here,
-                        relative_velocity,
-                        station,
-                        config.cruise_speed * 0.6,
-                        6.0,
-                    );
+                    thrust = steer(relative_velocity, station, config.cruise_speed * 0.6, 6.0);
                     next.aim = hatch - here;
                     // Let go of anything else the beam caught (a rock in the way), then fire again.
                     next.beam = match *beam {
@@ -964,7 +980,7 @@ fn fly_to_goals(
                         | TransportState::Departing { .. }
                         | TransportState::LeavingEmpty { .. } => transport.beacon,
                     };
-                    thrust = seek(here, velocity.0, meeting_point, config.cruise_speed, 6.0);
+                    thrust = steer(velocity.0, meeting_point, config.cruise_speed, 6.0);
                     next.aim = thrust;
                     if transport.state.takes_cargo(tick.0) {
                         next.aim = transport_position.0 - here;
@@ -984,7 +1000,7 @@ fn fly_to_goals(
             AiGoal::Stash { canister } => {
                 if let Ok((target, _)) = bodies.get(canister) {
                     // Hold still near it, beam it and fill it.
-                    thrust = seek(here, velocity.0, target.0, config.cruise_speed * 0.6, 6.0);
+                    thrust = steer(velocity.0, target.0, config.cruise_speed * 0.6, 6.0);
                     next.aim = target.0 - here;
                     let holding = beam.target() == Some(canister);
                     next.beam = beam_onto(
@@ -1020,11 +1036,11 @@ fn fly_to_goals(
                         );
                         let outward = (here - hull).normalize_or(Vec2::X);
                         let station = hull + outward * config.bank_standoff;
-                        thrust = seek(here, velocity.0, station, config.cruise_speed * 0.5, 6.0);
+                        thrust = steer(velocity.0, station, config.cruise_speed * 0.5, 6.0);
                         next.beam = true;
                         next.reel = 1.0;
                     } else {
-                        thrust = seek(here, velocity.0, target.0, config.cruise_speed * 0.6, 6.0);
+                        thrust = steer(velocity.0, target.0, config.cruise_speed * 0.6, 6.0);
                         next.beam = beam_onto(
                             beam,
                             canister,
@@ -1050,7 +1066,7 @@ fn fly_to_goals(
                     next.fire =
                         weapon_configs.sustained_trigger(weapons.active(), on_target, tick.0);
                     let station = target.0 - offset.normalize_or(Vec2::X) * config.raid_standoff;
-                    thrust = seek(here, -relative_velocity, station, config.cruise_speed, 6.0);
+                    thrust = steer(-relative_velocity, station, config.cruise_speed, 6.0);
                 }
             }
             AiGoal::Mine { asteroid } => {
@@ -1071,8 +1087,7 @@ fn fly_to_goals(
                             Drill::Idle => {
                                 let outward = (vein - rock.0).normalize_or(Vec2::X);
                                 let station = vein + outward * config.mining_standoff;
-                                thrust =
-                                    seek(here, velocity.0, station, config.cruise_speed * 0.6, 6.0);
+                                thrust = steer(velocity.0, station, config.cruise_speed * 0.6, 6.0);
                                 let held_by_vein = match *beam {
                                     TractorBeam::Attached {
                                         target,
@@ -1142,12 +1157,12 @@ fn fly_to_goals(
                     };
                     let preferred = (config.engage_range * 0.6).min(reach);
                     let station = target.0 - offset.normalize_or(Vec2::X) * preferred;
-                    thrust = seek(here, velocity.0, station, config.cruise_speed, 6.0);
+                    thrust = steer(velocity.0, station, config.cruise_speed, 6.0);
                 }
             }
         }
 
-        // Steer around rocks in the way (except the one being mined).
+        // Steer around rocks (except the one being mined) and the megastructure in the way.
         let mining = match pilot.goal {
             AiGoal::Mine { asteroid } => Some(asteroid),
             AiGoal::Idle
@@ -1177,7 +1192,7 @@ fn fly_to_goals(
             let filter = SpatialQueryFilter::from_excluded_entities([ship]);
             if let Some(hit) =
                 spatial.cast_ray_predicate(here, direction, look_ahead, true, &filter, &|e| {
-                    rocks.contains(e) && Some(e) != mining
+                    obstacles.contains(e) && Some(e) != mining
                 })
             {
                 let urgency = 1.0 - hit.distance / look_ahead;

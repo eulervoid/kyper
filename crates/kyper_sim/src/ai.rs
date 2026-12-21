@@ -2,7 +2,7 @@
 //! about enemy ships that are in their [`Sight`] (PLAN §7.3).
 //!
 //! Each pilot re-evaluates its goal every few ticks, by priority: shoot down a seeker
-//! hunting it, flee a visible enemy it expects to lose against (no shield left, a much
+//! hunting it, then a Guard scout signalling about it (PLAN §9.4), flee a visible enemy it expects to lose against (no shield left, a much
 //! weaker gun) and hide behind a rock, fight a visible enemy, search where it lost the enemy it fought or where it
 //! heard something it can't see (PLAN §7.5), evacuate with a full-ish hold (call a
 //! transport, then dock with it, or in respawn matches tether it and load it), or, while
@@ -29,7 +29,7 @@ use crate::beam::{BeamConfig, TractorBeam};
 use crate::canister::{Canister, CanisterConfig};
 use crate::crystal::CrystalDeposit;
 use crate::drill::{Drill, DrillConfig};
-use crate::guards::{GuardShip, firepower};
+use crate::guards::{GuardScout, GuardShip, firepower};
 use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig};
 use crate::input::{CanisterTransfer, ShipInput, Steering};
@@ -218,6 +218,12 @@ pub enum AiGoal {
     /// Shoot down a seeker that hunts us while backing away from it.
     ShootSeeker {
         seeker: Entity,
+    },
+    /// Shoot down a Guard scout signalling about us before the Guards learn where we are,
+    /// opening fire at `fire_from_tick` (the pilot's reaction time).
+    ShootScout {
+        scout: Entity,
+        fire_from_tick: u64,
     },
     /// Get away from `threat`, an enemy it expects to lose against: hide at `hide_at`,
     /// behind a rock from where it last saw the threat, and keep out of sight until
@@ -416,7 +422,7 @@ pub(crate) fn choose_goals(
     canisters: Query<(Entity, &Canister, &Position)>,
     pickups: Query<(Entity, &Position, &Pickup)>,
     asteroids: Query<(Entity, &Position, &CrystalDeposit, Option<&AsteroidShape>), With<Asteroid>>,
-    seekers: Query<&Seeker>,
+    (seekers, scouts): (Query<&Seeker>, Query<&GuardScout>),
     derelicts: Query<(Entity, &Derelict, &Position)>,
 ) {
     for (ship, mut pilot, position, hold, weapons, sight, shield, health) in &mut pilots {
@@ -437,6 +443,12 @@ pub(crate) fn choose_goals(
         let seeker = sight.visible.iter().copied().find(
             |&e| matches!(seekers.get(e), Ok(Seeker::Hunting { target, .. }) if *target == ship),
         );
+        // A scout shows itself with its pulse while it signals.
+        let scout = sight.visible.iter().copied().find(|&e| {
+            scouts
+                .get(e)
+                .is_ok_and(|scout| scout.signalling() == Some(ship))
+        });
         let enemy_in_sight = sight.visible.iter().any(|&e| ships.contains(e));
         let weapon = combat_weapon(weapons, hold, &weapon_configs);
         // Of the enemies in reach, the weakest: the one our weapon breaks soonest, so a
@@ -482,6 +494,7 @@ pub(crate) fn choose_goals(
             AiGoal::Search { until_tick, .. } if tick.0 < until_tick => heard.or(Some(pilot.goal)),
             AiGoal::Idle
             | AiGoal::ShootSeeker { .. }
+            | AiGoal::ShootScout { .. }
             | AiGoal::Flee { .. }
             | AiGoal::Search { .. }
             | AiGoal::CallTransport
@@ -609,6 +622,7 @@ pub(crate) fn choose_goals(
             }
             AiGoal::Idle
             | AiGoal::ShootSeeker { .. }
+            | AiGoal::ShootScout { .. }
             | AiGoal::Flee { .. }
             | AiGoal::Engage { .. }
             | AiGoal::Search { .. }
@@ -697,6 +711,7 @@ pub(crate) fn choose_goals(
                 AiGoal::Flee { until_tick, .. } if tick.0 < until_tick => Some(pilot.goal),
                 AiGoal::Idle
                 | AiGoal::ShootSeeker { .. }
+                | AiGoal::ShootScout { .. }
                 | AiGoal::Flee { .. }
                 | AiGoal::Engage { .. }
                 | AiGoal::Search { .. }
@@ -714,6 +729,21 @@ pub(crate) fn choose_goals(
 
         pilot.goal = if let Some(seeker) = seeker {
             AiGoal::ShootSeeker { seeker }
+        } else if let Some(scout) = scout {
+            let fire_from_tick = if let AiGoal::ShootScout {
+                scout: shooting,
+                fire_from_tick,
+            } = pilot.goal
+                && shooting == scout
+            {
+                fire_from_tick
+            } else {
+                tick.0 + config.reaction_ticks as u64
+            };
+            AiGoal::ShootScout {
+                scout,
+                fire_from_tick,
+            }
         } else if let Some(flee) = flee {
             flee
         } else if let Some((enemy, _)) = enemy {
@@ -724,6 +754,7 @@ pub(crate) fn choose_goals(
                 } if engaged == enemy => fire_from_tick,
                 AiGoal::Idle
                 | AiGoal::ShootSeeker { .. }
+                | AiGoal::ShootScout { .. }
                 | AiGoal::Flee { .. }
                 | AiGoal::Engage { .. }
                 | AiGoal::Search { .. }
@@ -898,6 +929,7 @@ fn fly_to_goals(
         // every other tick until the one wanted is fitted.
         let wanted_weapon = match pilot.goal {
             AiGoal::ShootSeeker { .. }
+            | AiGoal::ShootScout { .. }
             | AiGoal::Flee { .. }
             | AiGoal::Engage { .. }
             | AiGoal::Raid { .. } => Some(combat_weapon(weapons, hold, &weapon_configs)),
@@ -931,6 +963,26 @@ fn fly_to_goals(
                     // Backing away buys time to shoot it before it gets close.
                     let away = here - offset.normalize_or(Vec2::X) * config.engage_range;
                     thrust = steer(velocity.0, away, config.cruise_speed, 0.0);
+                }
+            }
+            AiGoal::ShootScout {
+                scout,
+                fire_from_tick,
+            } => {
+                if let Ok((target, target_velocity)) = bodies.get(scout) {
+                    // Perfect aim, like at a seeker, after the reaction time: a pilot gets
+                    // about half a second to kill it before its signal is done. Close in
+                    // while it is out of range.
+                    let offset = target.0 - here;
+                    let relative_velocity =
+                        target_velocity.map_or(Vec2::ZERO, |v| v.0) - velocity.0;
+                    next.aim = offset + relative_velocity * flight_time(offset.length());
+                    next.fire = tick.0 >= fire_from_tick
+                        && barrel.angle_to(next.aim).abs() < config.fire_tolerance
+                        && in_range(next.aim.length());
+                    if !in_range(offset.length() * 1.5) {
+                        thrust = steer(velocity.0, target.0, config.cruise_speed, 0.0);
+                    }
                 }
             }
             AiGoal::Flee {
@@ -1222,6 +1274,7 @@ fn fly_to_goals(
             AiGoal::Mine { asteroid } => Some(asteroid),
             AiGoal::Idle
             | AiGoal::ShootSeeker { .. }
+            | AiGoal::ShootScout { .. }
             | AiGoal::Flee { .. }
             | AiGoal::Engage { .. }
             | AiGoal::Search { .. }

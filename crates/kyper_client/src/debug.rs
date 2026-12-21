@@ -59,6 +59,9 @@
 //! the normal rise), to look at squads without waiting (local matches and `KYPER_HOST`).
 //! `KYPER_GUARD_PROBE_AT=<x>,<y>` drops a GuardProbe there (m) once the match started, to
 //! look at one without waiting for a squad to drop it (local matches only).
+//! `KYPER_GUARD_SCOUT=<dx>,<dy>[,<secs>]` puts a Guard scout that far (m) from the first
+//! local ship, once, `secs` (default 0) into the match, to look at its signal (local
+//! matches only; with `KYPER_SCREENSHOT_SECS` a little later, as the signal lasts 1.5 s).
 //! `KYPER_NOTICES=1` keeps the longest notices showing in every view's notice area, and
 //! the longest salvage and canister prompts in its prompt slot, to check that nothing in
 //! the HUD draws over anything else.
@@ -235,6 +238,7 @@ pub fn plugin(app: &mut App) {
             move_ships_once.run_if(|| std::env::var_os("KYPER_SHIP_AT").is_some()),
             set_rig_once.run_if(|| std::env::var_os("KYPER_RIG").is_some()),
             drop_guard_probe_once.run_if(|| std::env::var_os("KYPER_GUARD_PROBE_AT").is_some()),
+            spawn_scout_once.run_if(|| std::env::var_os("KYPER_GUARD_SCOUT").is_some()),
         )
             .chain()
             .run_if(in_state(GameState::Match))
@@ -809,6 +813,50 @@ fn drop_guard_probe_once(
     };
     spawn_guard_probe(&mut commands, &config, spot, tick.0);
     info!("KYPER_GUARD_PROBE_AT: a GuardProbe dropped at {spot}");
+}
+
+/// `KYPER_GUARD_SCOUT`, see the module docs.
+fn spawn_scout_once(
+    mut commands: Commands,
+    mut spawned: Local<bool>,
+    tick: Res<SimTick>,
+    running: Option<Res<RunningMatch>>,
+    config: Res<GuardConfig>,
+    local_ships: Res<LocalShips>,
+    ships: Query<&Position, With<Ship>>,
+) {
+    let (Some(running), Some(&ship)) = (running, local_ships.0.first()) else {
+        return;
+    };
+    if *spawned {
+        return;
+    }
+    let value = std::env::var("KYPER_GUARD_SCOUT").unwrap_or_default();
+    let numbers: Vec<f32> = value
+        .split(',')
+        .filter_map(|number| number.trim().parse().ok())
+        .collect();
+    let (offset, secs) = match numbers[..] {
+        [dx, dy] => (Vec2::new(dx, dy), 0.0),
+        [dx, dy, secs] => (Vec2::new(dx, dy), secs),
+        _ => {
+            warn!("KYPER_GUARD_SCOUT: {value:?} is no dx,dy[,secs]");
+            *spawned = true;
+            return;
+        }
+    };
+    let into = tick.0.saturating_sub(running.start_tick) as f64 / kyper_sim::TICK_HZ;
+    let Ok(ship_position) = ships.get(ship) else {
+        return;
+    };
+    if into < secs as f64 {
+        return;
+    }
+    *spawned = true;
+    let at = ship_position.0 + offset;
+    let towards = Dir2::new(-offset).unwrap_or(Dir2::Y);
+    commands.spawn(guard_scout_bundle(&config, at, towards, at));
+    info!("KYPER_GUARD_SCOUT: a scout at {at}");
 }
 
 /// `KYPER_RIG`, see the module docs.

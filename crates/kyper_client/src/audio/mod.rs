@@ -69,6 +69,7 @@ pub fn plugin(app: &mut App) {
                     play_guard_flankers,
                     play_guard_arrivals,
                     play_guard_probe_finds,
+                    play_scout_signals,
                 ),
                 mute_while_paused,
             ),
@@ -975,6 +976,49 @@ fn play_guard_probe_finds(
             find.probe_position,
             Playing::new(seed).speed(0.55 + wobble(seed)),
         );
+    }
+}
+
+/// The pulse of a scout's signal the client last beeped: the tick its signal is done, and
+/// how many pulses were left, so a rollback replaying the same pulse plays nothing new.
+#[derive(Component)]
+struct HeardPulse(Option<(u64, u64)>);
+
+/// A signalling scout beeps with every pulse, higher as the signal nears its end: the
+/// mine's beep, quick and high, until the Guards have sounds of their own.
+fn play_scout_signals(
+    tick: Res<SimTick>,
+    config: Res<GuardConfig>,
+    mut scouts: Query<(Entity, &GuardScout, &Position, Option<&mut HeardPulse>)>,
+    mut sounds: OneShots,
+) {
+    for (entity, scout, position, heard) in &mut scouts {
+        let pulse = match *scout {
+            GuardScout::Signalling { done_tick, .. } => {
+                let left = done_tick.saturating_sub(tick.0);
+                Some((done_tick, left.div_ceil(crate::guards::SIGNAL_PULSE_TICKS)))
+            }
+            GuardScout::Roaming { .. }
+            | GuardScout::Investigating { .. }
+            | GuardScout::Shadowing { .. } => None,
+        };
+        let Some(mut heard) = heard else {
+            sounds.commands.entity(entity).insert(HeardPulse(pulse));
+            continue;
+        };
+        if let Some((done_tick, _)) = pulse
+            && heard.0 != pulse
+        {
+            let left = done_tick.saturating_sub(tick.0) as f64;
+            let done = 1.0 - left / config.scout.signal_ticks.max(1) as f64;
+            let seed = entity.to_bits();
+            sounds.play(
+                SoundFile::MineArmed,
+                position.0,
+                Playing::new(seed).speed(1.25 + 0.5 * done + wobble(seed)),
+            );
+        }
+        heard.0 = pulse;
     }
 }
 

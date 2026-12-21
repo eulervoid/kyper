@@ -10,6 +10,10 @@
 //!   and a faint ring marks that reach for as long as the view sees the probe. When it
 //!   finds a ship, the ring and the accent flash; when it finds the view's own ship, a
 //!   notice says so and `audio` plays a deep chirp ([`GuardProbeFoundShip`]).
+//! - **Scouts:** a small dark kite in the same paint, with a cold white tail light and an
+//!   accent lens. While a scout signals, the lens flashes, a ring of the accent spreads
+//!   from it and it lights its surroundings with every pulse (`audio` beeps with them,
+//!   rising as the signal nears its end), and the player it signals about gets a notice.
 //! - **HUD:** the match bar shows the alert stage and when the next one starts; a stage
 //!   change and every squad warping in are notices ([`HudNotice`]), and `render` points an
 //!   arrow at the view's edge to where the squad came in for as long as the notice shows.
@@ -27,7 +31,7 @@ use kyper_sim::{TICK_HZ, prelude::*};
 use crate::GameState;
 use crate::camera::PlayerView;
 use crate::hud::{HudNotice, MatchBar, QUIET, column_rule};
-use crate::lighting::{Finish, SceneBuffers, SceneMaterial, SightFog, scene_material};
+use crate::lighting::{Finish, LightPool, SceneBuffers, SceneMaterial, SightFog, scene_material};
 use crate::render::{BEAM_Z, LocalSight, SightGizmos};
 use crate::ship_model::{ShipModelPart, prism};
 use crate::ui::{self, UiFont};
@@ -58,16 +62,33 @@ const PROBE_PULSE_ALPHA: f32 = 0.35;
 const PROBE_RANGE_ALPHA: f32 = 0.07;
 /// A ship found again within this long (s) of its last find isn't news.
 const PROBE_FIND_NEWS_SECS: f32 = 4.0;
+/// How long (ticks) one pulse of a scout's signal lasts.
+pub const SIGNAL_PULSE_TICKS: u64 = 16;
+/// How brightly a scout's lens glows: roaming, shadowing a ship, and at a pulse's flash.
+const SCOUT_LENS_ROAMING: f32 = 1.5;
+const SCOUT_LENS_SHADOWING: f32 = 4.0;
+const SCOUT_LENS_FLASH: f32 = 24.0;
+/// How far (m) a pulse's ring spreads.
+const SIGNAL_RING_RADIUS: f32 = 5.0;
+/// The light a pulse casts round the scout, at its flash.
+const SIGNAL_LIGHT: LightPool = LightPool {
+    radius: 7.0,
+    brightness: 0.9,
+    color: LinearRgba::rgb(0.8, 0.7, 1.9),
+};
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<GuardModelAssets>()
         .add_message::<GuardProbeFoundShip>()
         .add_observer(add_alert_cell)
         .add_observer(add_guard_probe_model)
+        .add_observer(add_scout_visuals)
         .add_systems(
             Update,
             (
                 show_guard_roles,
+                (turn_scouts, show_scout_signals),
+                notice_scout_signals,
                 show_alert,
                 notice_alert_changes,
                 notice_arrivals,
@@ -606,5 +627,226 @@ mod tests {
         assert_eq!(compass(Vec2::new(1.0, 1.0)), "NE");
         assert_eq!(compass(Vec2::NEG_X), "W");
         assert_eq!(compass(Vec2::new(-1.0, -1.0)), "SW");
+    }
+}
+
+/// Where a scout's pulse is (0 at its flash, towards 1 as it fades), while it signals.
+pub fn signal_pulse(scout: &GuardScout, tick: u64) -> Option<f32> {
+    match *scout {
+        GuardScout::Signalling { done_tick, .. } => {
+            let left = done_tick.saturating_sub(tick);
+            let into = (SIGNAL_PULSE_TICKS - left % SIGNAL_PULSE_TICKS) % SIGNAL_PULSE_TICKS;
+            Some(into as f32 / SIGNAL_PULSE_TICKS as f32)
+        }
+        GuardScout::Roaming { .. }
+        | GuardScout::Investigating { .. }
+        | GuardScout::Shadowing { .. } => None,
+    }
+}
+
+/// The parts of a scout's model that show what it does.
+#[derive(Component)]
+struct ScoutModel {
+    /// Turns the hull to where the scout flies (its body doesn't steer by turning).
+    frame: Entity,
+    /// The lens and the ring share it, so a pulse flashes and fades on both.
+    signal: Handle<SceneMaterial>,
+    ring: Entity,
+    light: Entity,
+}
+
+/// A small dark kite in the GuardShips' paint, with a tail light and an accent lens; the
+/// ring and the light of its pulses are hidden until it signals. All of it stays hidden
+/// with the scout itself.
+fn add_scout_visuals(
+    add: On<Add<GuardScout>>,
+    config: Res<GuardConfig>,
+    assets: Res<GuardModelAssets>,
+    mut materials: ResMut<Assets<SceneMaterial>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut commands: Commands,
+) {
+    // Drawn a little larger than its body, so it reads at the follow camera's height.
+    let size = config.scout.radius * 2.0;
+    let kite = [
+        Vec2::new(0.0, 1.0),
+        Vec2::new(-0.62, -0.2),
+        Vec2::new(0.0, -0.6),
+        Vec2::new(0.62, -0.2),
+    ]
+    .map(|corner| corner * size);
+    let signal = materials
+        .get(&assets.accent)
+        .cloned()
+        .map(|material| materials.add(material))
+        .unwrap_or_else(|| assets.accent.clone());
+    let hull = meshes.add(prism(&kite, HULL_HEIGHT));
+    let lens = meshes.add(Sphere::new(size * 0.22).mesh().ico(1).unwrap());
+    let light = meshes.add(Cuboid::from_length(LIGHT_SIZE));
+    let ring = meshes.add(Torus::new(0.96, 1.0));
+
+    let ring = commands
+        .spawn((
+            Mesh3d(ring),
+            MeshMaterial3d(signal.clone()),
+            Transform::from_rotation(Quat::from_rotation_x(FRAC_PI_2)),
+            Visibility::Hidden,
+        ))
+        .id();
+    let pulse_light = commands
+        .spawn((
+            LightPool {
+                brightness: 0.0,
+                ..SIGNAL_LIGHT
+            },
+            Transform::from_xyz(0.0, 0.0, 0.5),
+        ))
+        .id();
+    let frame = commands
+        .spawn((Transform::default(), Visibility::default()))
+        .with_children(|frame| {
+            frame.spawn((
+                Mesh3d(hull),
+                MeshMaterial3d(assets.hull.clone()),
+                Transform::default(),
+            ));
+            frame.spawn((
+                Mesh3d(lens),
+                MeshMaterial3d(signal.clone()),
+                Transform::from_xyz(0.0, size * 0.25, HULL_HEIGHT + size * 0.1),
+            ));
+            frame.spawn((
+                Mesh3d(light),
+                MeshMaterial3d(assets.running_light.clone()),
+                Transform::from_xyz(0.0, -size * 0.55, HULL_HEIGHT),
+            ));
+        })
+        .id();
+    commands
+        .entity(add.entity)
+        .insert((
+            Visibility::default(),
+            ScoutModel {
+                frame,
+                signal,
+                ring,
+                light: pulse_light,
+            },
+        ))
+        .add_children(&[frame, ring, pulse_light]);
+}
+
+/// A scout's hull turns to where it flies.
+fn turn_scouts(
+    time: Res<Time>,
+    scouts: Query<(&ScoutModel, &Transform, &LinearVelocity), With<GuardScout>>,
+    mut frames: Query<&mut Transform, Without<GuardScout>>,
+) {
+    let ease = 1.0 - (-8.0 * time.delta_secs()).exp();
+    for (model, transform, velocity) in &scouts {
+        if velocity.0.length() < 0.5 {
+            continue;
+        }
+        let Ok(mut frame) = frames.get_mut(model.frame) else {
+            continue;
+        };
+        let heading = Quat::from_rotation_z(Vec2::Y.angle_to(velocity.0));
+        let wanted = transform.rotation.inverse() * heading;
+        frame.rotation = frame.rotation.slerp(wanted, ease);
+    }
+}
+
+/// A signalling scout pulses: the lens flashes, a ring spreads and fades, and it lights
+/// its surroundings; otherwise the lens glows dim, brighter while it shadows a ship.
+fn show_scout_signals(
+    tick: Res<SimTick>,
+    scouts: Query<(&GuardScout, &ScoutModel)>,
+    mut rings: Query<(&mut Transform, &mut Visibility), Without<LightPool>>,
+    mut lights: Query<&mut LightPool>,
+    mut materials: ResMut<Assets<SceneMaterial>>,
+) {
+    for (scout, model) in &scouts {
+        let pulse = signal_pulse(scout, tick.0);
+        let (lens, light) = match (pulse, scout) {
+            (Some(pulse), _) => {
+                let fade = (1.0 - pulse).powi(2);
+                (
+                    SCOUT_LENS_SHADOWING + (SCOUT_LENS_FLASH - SCOUT_LENS_SHADOWING) * fade,
+                    SIGNAL_LIGHT.brightness * fade,
+                )
+            }
+            (None, GuardScout::Shadowing { .. }) => (SCOUT_LENS_SHADOWING, 0.0),
+            (None, GuardScout::Roaming { .. } | GuardScout::Investigating { .. }) => {
+                (SCOUT_LENS_ROAMING, 0.0)
+            }
+            (None, GuardScout::Signalling { .. }) => (SCOUT_LENS_ROAMING, 0.0),
+        };
+        let emissive = GUARD_ACCENT.to_linear() * lens;
+        if let Some(material) = materials.get(&model.signal)
+            && material.base.emissive != emissive
+            && let Some(mut material) = materials.get_mut(&model.signal)
+        {
+            material.base.emissive = emissive;
+        }
+        if let Ok((mut transform, mut visibility)) = rings.get_mut(model.ring) {
+            visibility.set_if_neq(match pulse {
+                Some(_) => Visibility::Inherited,
+                None => Visibility::Hidden,
+            });
+            let radius = 0.5 + (SIGNAL_RING_RADIUS - 0.5) * pulse.unwrap_or(0.0).sqrt();
+            transform.scale = Vec3::new(radius, 1.0, radius);
+        }
+        if let Ok(mut pool) = lights.get_mut(model.light)
+            && pool.brightness != light
+        {
+            pool.brightness = light;
+        }
+    }
+}
+
+/// When the client last noticed a scout signal: the tick its signal is done, so a rollback
+/// replaying the same signal doesn't notice it again.
+#[derive(Component)]
+struct NoticedSignal(Option<u64>);
+
+/// The player a scout starts signalling about is told (also when the scout first shows up
+/// mid-signal), and told again if the signal finished and the Guards know where they are.
+fn notice_scout_signals(
+    mut commands: Commands,
+    mut scouts: Query<(Entity, &GuardScout, Option<&mut NoticedSignal>), Changed<GuardScout>>,
+    views: Query<&PlayerView>,
+    mut notices: MessageWriter<HudNotice>,
+) {
+    for (entity, scout, noticed) in &mut scouts {
+        let before = noticed.as_ref().and_then(|noticed| noticed.0);
+        let (notice, after) = match *scout {
+            GuardScout::Signalling { target, done_tick } => (
+                (before != Some(done_tick)).then_some((target, "GUARD SCOUT SIGNALLING")),
+                Some(done_tick),
+            ),
+            GuardScout::Shadowing { target } => (
+                before
+                    .is_some()
+                    .then_some((target, "GUARD SCOUT REPORTED YOU")),
+                None,
+            ),
+            GuardScout::Roaming { .. } | GuardScout::Investigating { .. } => (None, None),
+        };
+        match noticed {
+            Some(mut noticed) => noticed.0 = after,
+            None => {
+                commands.entity(entity).insert(NoticedSignal(after));
+            }
+        }
+        let Some((target, text)) = notice else {
+            continue;
+        };
+        for view in views.iter().filter(|view| view.ship == target) {
+            notices.write(HudNotice {
+                ship: view.ship,
+                text: text.to_string(),
+                color: GUARD_ACCENT,
+            });
+        }
     }
 }

@@ -14,7 +14,7 @@ use rand::RngExt;
 
 use super::intel::{GuardContact, GuardIntel, IntelSource};
 use super::pilot::{AttackRole, GuardOrder, GuardPilot};
-use super::{GuardArrivals, GuardConfig, GuardRole, GuardShip, formation_slot};
+use super::{GuardArrivals, GuardConfig, GuardRole, GuardShip, formation_slot, roam_waypoint};
 use crate::SimTick;
 use crate::ai::AiConfig;
 use crate::arena::ArenaConfig;
@@ -357,13 +357,8 @@ fn roam(
         | SquadTask::Search { .. }
         | SquadTask::Regroup { .. } => {
             // Near the middle, the way in is any way: sweep across it.
-            let inward = (-leader)
-                .try_normalize()
-                .unwrap_or_else(|| (leader - squad.entry).try_normalize().unwrap_or(Vec2::Y));
-            let heading = Rot2::radians(rng.random_range(-PI / 3.0..PI / 3.0)) * inward;
             SquadTask::Roam {
-                waypoint: (leader + heading * config.roam_leg)
-                    .clamp_length_max(arena.radius * 0.85),
+                waypoint: roam_waypoint(leader, leader - squad.entry, config.roam_leg, arena, rng),
             }
         }
     }

@@ -255,13 +255,20 @@ pub(crate) fn hazard_spots(
     placed
 }
 
-/// Idle mines arm when an active ship comes close. Runs on network clients too (the state
+/// What hazards that hunt ships go for: active ships, and the Guards' scouts, which are
+/// as much a ship to a mine or a sentry (PLAN §9.4).
+pub(crate) type Prey = (
+    Or<(With<Ship>, With<crate::guards::GuardScout>)>,
+    Without<ShipInactive>,
+);
+
+/// Idle mines arm when an active ship or a Guard scout comes close. Runs on network clients too (the state
 /// is predicted), but only the authoritative instance detonates.
 fn arm_mines(
     tick: Res<SimTick>,
     config: Res<MineConfig>,
     mut mines: Query<(&mut Mine, &Position)>,
-    ships: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
+    ships: Query<&Position, Prey>,
 ) {
     for (mut mine, position) in &mut mines {
         match *mine {

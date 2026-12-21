@@ -24,20 +24,20 @@ use serde::{Deserialize, Serialize};
 /// costs nothing and is never stashed, so there is nothing to buy.
 pub fn price(thing: Thing) -> Option<u64> {
     match thing {
-        Thing::Item(ItemKind::ShieldCharge) => Some(20),
-        Thing::Item(ItemKind::RepairKit) => Some(30),
-        Thing::Item(ItemKind::BasicProbe) => Some(10),
-        Thing::Item(ItemKind::DroneProbe) => Some(45),
-        Thing::Item(ItemKind::Rocket) => Some(30),
-        Thing::Item(ItemKind::Mine) => Some(25),
-        Thing::Item(ItemKind::Flare) => Some(15),
-        Thing::Item(ItemKind::Smoke) => Some(20),
-        Thing::Item(ItemKind::Decoy) => Some(25),
-        Thing::Item(ItemKind::MiningRig) => Some(120),
-        Thing::Weapon(WeaponKind::MiningLaser) => Some(60),
+        Thing::Item(ItemKind::ShieldCharge) => Some(50),
+        Thing::Item(ItemKind::RepairKit) => Some(75),
+        Thing::Item(ItemKind::BasicProbe) => Some(25),
+        Thing::Item(ItemKind::DroneProbe) => Some(110),
+        Thing::Item(ItemKind::Rocket) => Some(75),
+        Thing::Item(ItemKind::Mine) => Some(60),
+        Thing::Item(ItemKind::Flare) => Some(35),
+        Thing::Item(ItemKind::Smoke) => Some(50),
+        Thing::Item(ItemKind::Decoy) => Some(60),
+        Thing::Item(ItemKind::MiningRig) => Some(300),
+        Thing::Weapon(WeaponKind::MiningLaser) => Some(150),
         Thing::Weapon(WeaponKind::Cannon) => None,
-        Thing::Weapon(WeaponKind::GrenadeLauncher) => Some(90),
-        Thing::Weapon(WeaponKind::ChargeCannon) => Some(120),
+        Thing::Weapon(WeaponKind::GrenadeLauncher) => Some(225),
+        Thing::Weapon(WeaponKind::ChargeCannon) => Some(300),
         Thing::Module(module) => Some(module_price(module)),
     }
 }
@@ -52,21 +52,21 @@ pub fn sell_price(thing: Thing) -> Option<u64> {
 /// §11.3).
 pub fn module_price(module: Module) -> u64 {
     match module {
-        Module::Bow(Bow::Basic) => 20,
-        Module::Bow(Bow::Ram) => 80,
-        Module::Core(Core::Basic) => 60,
-        Module::Core(Core::Large) => 200,
-        Module::Core(Core::Fusion) => 450,
-        Module::Frame => 20,
-        Module::CargoPod => 30,
-        Module::Stern => 20,
-        Module::Engine(Engine::Small) => 30,
-        Module::Engine(Engine::Large) => 50,
+        Module::Bow(Bow::Basic) => 50,
+        Module::Bow(Bow::Ram) => 200,
+        Module::Core(Core::Basic) => 150,
+        Module::Core(Core::Large) => 500,
+        Module::Core(Core::Fusion) => 1125,
+        Module::Frame => 50,
+        Module::CargoPod => 75,
+        Module::Stern => 50,
+        Module::Engine(Engine::Small) => 75,
+        Module::Engine(Engine::Large) => 125,
         // Premium: the gimbal turns a slow ship round.
-        Module::Engine(Engine::Vectored) => 300,
-        Module::Jets(Jets::Basic) => 10,
-        Module::Jets(Jets::Strong) => 120,
-        Module::Jets(Jets::Vectored) => 250,
+        Module::Engine(Engine::Vectored) => 750,
+        Module::Jets(Jets::Basic) => 25,
+        Module::Jets(Jets::Strong) => 300,
+        Module::Jets(Jets::Vectored) => 625,
     }
 }
 

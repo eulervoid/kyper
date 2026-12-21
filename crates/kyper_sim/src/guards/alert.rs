@@ -6,7 +6,7 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::GuardConfig;
+use super::{GuardConfig, GuardStageConfig};
 use crate::match_loop::RunningMatch;
 
 /// How alert the Guards are: the later in the match, the more of them come in.
@@ -58,22 +58,13 @@ impl GuardAlert {
             .unwrap_or(GuardAlert::Unaware)
     }
 
-    /// Most squads in the arena at once.
-    pub fn squad_cap(self, config: &GuardConfig) -> usize {
+    /// What comes in at this stage; nothing while Unaware.
+    pub fn stage(self, config: &GuardConfig) -> Option<&GuardStageConfig> {
         match self {
-            GuardAlert::Unaware => 0,
-            GuardAlert::Patrol => config.patrol_squads,
-            GuardAlert::Search => config.search_squads,
-            GuardAlert::Lockdown => config.lockdown_squads,
-        }
-    }
-
-    /// Most GuardProbes in the arena at once.
-    pub fn probe_cap(self, config: &GuardConfig) -> usize {
-        match self {
-            GuardAlert::Unaware | GuardAlert::Patrol => 0,
-            GuardAlert::Search => config.search_probes,
-            GuardAlert::Lockdown => config.lockdown_probes,
+            GuardAlert::Unaware => None,
+            GuardAlert::Patrol => Some(&config.patrol),
+            GuardAlert::Search => Some(&config.search),
+            GuardAlert::Lockdown => Some(&config.lockdown),
         }
     }
 
@@ -228,9 +219,9 @@ mod tests {
         );
         assert_eq!(GuardSchedule::parse("off"), Some(GuardSchedule::Absent));
         assert_eq!(GuardSchedule::parse("soon"), None);
-        assert_eq!(GuardAlert::squad_cap(GuardAlert::Unaware, &config), 0);
+        assert!(GuardAlert::Unaware.stage(&config).is_none());
         assert_eq!(
-            GuardAlert::Patrol.probe_cap(&config),
+            GuardAlert::Patrol.stage(&config).unwrap().probes,
             0,
             "probes from Search on"
         );

@@ -37,6 +37,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::asteroid::Asteroid;
 use crate::explosion::{Blast, spawn_explosion};
+use crate::guards::{GuardShip, firepower};
 use crate::health::{Damage, Shield};
 use crate::hold::Hold;
 use crate::input::PreviousShipInput;
@@ -540,6 +541,22 @@ pub enum Payload {
     Blast(Blast),
 }
 
+impl Payload {
+    /// The same payload dealing `factor` of its damage.
+    pub fn with_damage_scaled(self, factor: f32) -> Self {
+        match self {
+            Payload::Impact { damage, impulse } => Payload::Impact {
+                damage: damage * factor,
+                impulse,
+            },
+            Payload::Blast(blast) => Payload::Blast(Blast {
+                damage: blast.damage * factor,
+                ..blast
+            }),
+        }
+    }
+}
+
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum ProjectileKind {
     /// The cannon's (and sentries') bolt.
@@ -666,11 +683,18 @@ pub(crate) fn fire_weapons(
     tick: Res<SimTick>,
     configs: WeaponConfigs,
     mut ships: Query<
-        (Entity, &ShipInput, &Turret, &mut Weapons, Forces),
+        (
+            Entity,
+            &ShipInput,
+            &Turret,
+            &mut Weapons,
+            Forces,
+            Option<&GuardShip>,
+        ),
         (With<Ship>, Without<ShipInactive>),
     >,
 ) {
-    for (entity, input, turret, mut weapons, mut forces) in &mut ships {
+    for (entity, input, turret, mut weapons, mut forces, guard) in &mut ships {
         // Only touch `Weapons` when something changes, so it isn't re-sent every tick.
         let mut weapon = *weapons.active();
         let shot = match &mut weapon {
@@ -693,7 +717,8 @@ pub(crate) fn fire_weapons(
         if weapon != *weapons.active() {
             *weapons.active_mut() = weapon;
         }
-        let Some(shot) = shot else { continue };
+        let Some(mut shot) = shot else { continue };
+        shot.projectile.payload = shot.projectile.payload.with_damage_scaled(firepower(guard));
 
         // The gun sits on the turret; the recoil pushes the whole body (through its centre,
         // so it doesn't spin the hull).
@@ -973,14 +998,21 @@ fn fire_mining_lasers(
     spatial: SpatialQuery,
     config: Res<MiningLaserConfig>,
     ships: Query<
-        (Entity, &ShipInput, &Turret, &Weapons, &Position),
+        (
+            Entity,
+            &ShipInput,
+            &Turret,
+            &Weapons,
+            &Position,
+            Option<&GuardShip>,
+        ),
         (With<Ship>, Without<ShipInactive>),
     >,
     pickups: Query<(), With<Pickup>>,
     surfaces: Query<(Option<&Shield>, Has<Asteroid>)>,
     mut damage: MessageWriter<Damage>,
 ) {
-    for (ship, input, turret, weapons, position) in &ships {
+    for (ship, input, turret, weapons, position, guard) in &ships {
         if !weapons.fires_mining_laser(input) {
             continue;
         }
@@ -996,7 +1028,9 @@ fn fire_mining_lasers(
         let surface = hit_surface(&surfaces, target);
         damage.write(Damage {
             target,
-            amount: config.damage_per_second(surface) * config.strength(beam.length)
+            amount: config.damage_per_second(surface)
+                * config.strength(beam.length)
+                * firepower(guard)
                 / crate::TICK_HZ as f32,
             point: beam.end(),
             direction: *beam.direction,

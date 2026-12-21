@@ -8244,9 +8244,11 @@ fn count<T: Component>(app: &mut App) -> usize {
     app.world_mut().query::<&T>().iter(app.world()).count()
 }
 
-/// A squad with its ships at `slots` (the first the leader), heading `inward`; its ships.
-fn spawn_test_squad(app: &mut App, slots: &[Vec2], inward: Vec2) -> Vec<Entity> {
+/// A squad of `alert` with its ships at `slots` (the first the leader), heading `inward`;
+/// its ships.
+fn spawn_test_squad(app: &mut App, alert: GuardAlert, slots: &[Vec2], inward: Vec2) -> Vec<Entity> {
     let config = app.world().resource::<GuardConfig>().clone();
+    let stage = alert.stage(&config).unwrap().clone();
     let ship_config = app.world().resource::<ShipConfig>().clone();
     let now = tick(app);
     let squad = app
@@ -8257,6 +8259,7 @@ fn spawn_test_squad(app: &mut App, slots: &[Vec2], inward: Vec2) -> Vec<Entity> 
                 &mut commands,
                 &mut rng,
                 &config,
+                &stage,
                 &ship_config,
                 slots,
                 Dir2::new(inward).unwrap(),
@@ -8296,11 +8299,7 @@ fn guards_arrive_at_the_edge_once_patrol_starts() {
     }
     run_until(&mut app, 8, |app| !guard_ships(app).is_empty());
     let guards = guard_ships(&mut app);
-    assert!(
-        (2..=4).contains(&guards.len()),
-        "a squad of 2 to 4: {}",
-        guards.len()
-    );
+    assert_eq!(guards.len(), 2, "a Patrol squad is a pair");
     assert_eq!(count::<GuardSquad>(&mut app), 1);
     assert_eq!(count::<GuardArrival>(&mut app), 1);
     let radius = app
@@ -8353,6 +8352,50 @@ fn lockdown_brings_in_squads_up_to_its_cap() {
         app.update();
     }
     assert_eq!(count::<GuardSquad>(&mut app), 3);
+    let sizes: Vec<usize> = app
+        .world_mut()
+        .query::<&GuardSquad>()
+        .iter(app.world())
+        .map(|squad| squad.members.len())
+        .collect();
+    assert!(
+        sizes.iter().all(|size| (3..=4).contains(size)),
+        "Lockdown squads of 3 or 4: {sizes:?}"
+    );
+}
+
+/// A Patrol squad's shots deal less than a cannon's damage, a Lockdown squad's the full.
+#[test]
+fn guard_shots_are_weaker_early() {
+    let bolt_damage = |alert: GuardAlert| -> f32 {
+        let mut app = empty_app();
+        spawn_test_ship(&mut app, Vec2::ZERO);
+        let guards = spawn_test_squad(
+            &mut app,
+            alert,
+            &[Vec2::new(0.0, 25.0), Vec2::new(8.0, 25.0)],
+            Vec2::NEG_Y,
+        );
+        let mut shots = app.world_mut().query::<&Projectile>();
+        for _ in 0..64 * 4 {
+            app.update();
+            if let Some(shot) = shots
+                .iter(app.world())
+                .find(|shot| guards.contains(&shot.shooter))
+            {
+                let Payload::Impact { damage, .. } = shot.payload else {
+                    panic!("a cannon bolt: {:?}", shot.payload);
+                };
+                return damage;
+            }
+        }
+        panic!("the {alert:?} squad never fired");
+    };
+    let cannon = CannonConfig::default().damage;
+    let patrol = GuardConfig::default().patrol.firepower;
+    assert!(patrol < 1.0);
+    assert_eq!(bolt_damage(GuardAlert::Patrol), cannon * patrol);
+    assert_eq!(bolt_damage(GuardAlert::Lockdown), cannon);
 }
 
 /// A squad that sees a ship splits into an anchor, a flanker about 90° round the target
@@ -8363,6 +8406,7 @@ fn squad_engages_with_anchor_flanker_and_cutter() {
     let target = spawn_test_ship(&mut app, Vec2::ZERO);
     let guards = spawn_test_squad(
         &mut app,
+        GuardAlert::Lockdown,
         &[
             Vec2::new(0.0, 30.0),
             Vec2::new(8.0, 30.0),
@@ -8420,6 +8464,7 @@ fn guards_shoot_a_transport_within_reach_until_it_flees() {
     stow(&mut app, transport, 12);
     let guards = spawn_test_squad(
         &mut app,
+        GuardAlert::Lockdown,
         &[Vec2::new(0.0, 35.0), Vec2::new(8.0, 35.0)],
         Vec2::NEG_Y,
     );
@@ -8455,7 +8500,7 @@ fn guards_shoot_a_transport_within_reach_until_it_flees() {
 #[test]
 fn hazards_treat_guard_ships_like_ships() {
     let mut app = empty_app();
-    let guard = spawn_test_squad(&mut app, &[Vec2::ZERO], Vec2::Y)[0];
+    let guard = spawn_test_squad(&mut app, GuardAlert::Lockdown, &[Vec2::ZERO], Vec2::Y)[0];
     let mine = spawn_test_mine(&mut app, Vec2::new(2.0, 0.0));
     let seeker = spawn_test_seeker(&mut app, Vec2::new(-25.0, 0.0));
     for _ in 0..3 {
@@ -8478,10 +8523,10 @@ fn ai_goal(app: &App, ai: Entity) -> AiGoal {
 /// better odds to fight.
 #[test]
 fn ai_ships_fight_or_flee_guards_by_the_odds_and_their_cargo() {
-    let engages = |guards: &[Vec2], shield_lost: f32, full_hold: bool| -> AiGoal {
+    let engages = |alert: GuardAlert, guards: &[Vec2], shield_lost: f32, full_hold: bool| {
         let mut app = empty_app();
         let ai = spawn_test_ai(&mut app, Vec2::ZERO);
-        spawn_test_squad(&mut app, guards, Vec2::NEG_Y);
+        spawn_test_squad(&mut app, alert, guards, Vec2::NEG_Y);
         app.update();
         if shield_lost > 0.0 {
             hit(&mut app, ai, shield_lost);
@@ -8497,19 +8542,37 @@ fn ai_ships_fight_or_flee_guards_by_the_odds_and_their_cargo() {
         }
         ai_goal(&app, ai)
     };
+    use GuardAlert::{Lockdown, Patrol};
     let one = [Vec2::new(0.0, 20.0)];
     let two = [Vec2::new(0.0, 20.0), Vec2::new(6.0, 20.0)];
-    assert!(matches!(engages(&one, 0.0, false), AiGoal::Engage { .. }));
-    assert!(matches!(engages(&two, 0.0, false), AiGoal::Flee { .. }));
-    assert!(matches!(engages(&one, 50.0, false), AiGoal::Engage { .. }));
-    assert!(matches!(engages(&one, 50.0, true), AiGoal::Flee { .. }));
+    assert!(matches!(
+        engages(Lockdown, &one, 0.0, false),
+        AiGoal::Engage { .. }
+    ));
+    assert!(matches!(
+        engages(Lockdown, &two, 0.0, false),
+        AiGoal::Flee { .. }
+    ));
+    assert!(matches!(
+        engages(Lockdown, &one, 50.0, false),
+        AiGoal::Engage { .. }
+    ));
+    assert!(matches!(
+        engages(Lockdown, &one, 50.0, true),
+        AiGoal::Flee { .. }
+    ));
+    // A Patrol Guard's weaker guns count: worth fighting even with a full hold.
+    assert!(matches!(
+        engages(Patrol, &one, 50.0, true),
+        AiGoal::Engage { .. }
+    ));
 }
 
 /// A destroyed GuardShip drops a few crystals, never comes back and is cleared.
 #[test]
 fn destroyed_guard_ship_drops_a_little_and_is_cleared() {
     let mut app = empty_app();
-    let guard = spawn_test_squad(&mut app, &[Vec2::ZERO], Vec2::Y)[0];
+    let guard = spawn_test_squad(&mut app, GuardAlert::Lockdown, &[Vec2::ZERO], Vec2::Y)[0];
     app.update();
     // The first hit breaks the shield, the second the hull.
     for _ in 0..2 {
@@ -8597,7 +8660,12 @@ fn a_squad_hunts_what_a_guard_probe_found() {
     let (mut app, a, b) = visibility_scene();
     teleport(&mut app, a, Vec2::new(4.0, 80.0));
     spawn_test_guard_probe(&mut app, Vec2::new(-10.0, 0.0));
-    spawn_test_squad(&mut app, &[Vec2::new(-150.0, 0.0)], Vec2::X);
+    spawn_test_squad(
+        &mut app,
+        GuardAlert::Search,
+        &[Vec2::new(-150.0, 0.0)],
+        Vec2::X,
+    );
     run_until(&mut app, 128, |app| {
         app.world_mut()
             .query::<&GuardSquad>()
@@ -8625,7 +8693,7 @@ fn roaming_squads_drop_probes_up_to_the_cap() {
     }
     let config = app.world().resource::<GuardConfig>().clone();
     run_until(&mut app, 64 * 20, |app| {
-        guard_probes(app).len() >= config.search_probes
+        guard_probes(app).len() >= config.search.probes
     });
     for _ in 0..64 * 2 {
         app.update();
@@ -8633,7 +8701,7 @@ fn roaming_squads_drop_probes_up_to_the_cap() {
     let probes = guard_probes(&mut app);
     assert_eq!(
         probes.len(),
-        config.search_probes,
+        config.search.probes,
         "up to the cap: {probes:?}"
     );
     let radius = app

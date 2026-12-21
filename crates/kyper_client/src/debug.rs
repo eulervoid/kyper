@@ -786,7 +786,6 @@ fn set_rig_once(
     if *set {
         return;
     }
-    *set = true;
     // The vein point nearest the ship, in its rock's frame.
     let nearest = rocks
         .iter()
@@ -803,10 +802,11 @@ fn set_rig_once(
             };
             distance(a).total_cmp(&distance(b))
         });
+    // The rocks may come a frame after the ships.
     let Some((rock, shape, pose, point)) = nearest else {
-        warn!("KYPER_RIG: no vein to set a rig on");
         return;
     };
+    *set = true;
     let Some((surface, outward)) = kyper_sim::geometry::nearest_surface(&shape.vertices, point)
     else {
         return;

@@ -152,10 +152,13 @@ impl Model {
             brightness,
         };
         match (self, lamp) {
-            (_, Lamp::Glow | Lamp::Lens | Lamp::Beacon | Lamp::Hopper) => Blink::Steady,
+            // A rig's lamps glare, so a drilling rig is seen from afar.
+            (Model::RigBase, Lamp::Lens | Lamp::Hopper) => Blink::Bright(8.0),
+            (_, Lamp::Glow | Lamp::Lens | Lamp::Hopper) => Blink::Steady,
+            (_, Lamp::Beacon) => Blink::Bright(12.0),
             (_, Lamp::Chase(index)) => {
                 let step = RIG_CHASE_SECS / RIG_CHASE_LAMPS as f32;
-                flash(RIG_CHASE_SECS, step * 1.5, step * index as f32, 6.0)
+                flash(RIG_CHASE_SECS, step * 1.5, step * index as f32, 14.0)
             }
             (_, Lamp::Signal) | (Model::Canister, Lamp::NavRed | Lamp::NavGreen) => {
                 CanisterSignal::Empty.blink()
@@ -332,6 +335,9 @@ enum Lamp {
 #[derive(Clone, Copy, Debug)]
 enum Blink {
     Steady,
+    /// Always on, at this many times the lamp colour: brighter than steady lamps, to be seen
+    /// from afar.
+    Bright(f32),
     /// On for `duration` every `period` seconds, starting `phase` seconds in, at
     /// `brightness` times the lamp colour; barely glowing in between.
     Flash {
@@ -351,6 +357,7 @@ impl Blink {
     fn brightness(self, seconds: f32) -> f32 {
         match self {
             Blink::Steady => STEADY_BRIGHTNESS,
+            Blink::Bright(brightness) => brightness,
             Blink::Flash {
                 period,
                 duration,

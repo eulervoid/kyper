@@ -62,23 +62,23 @@ const DUST_SECS: f32 = 0.3;
 /// How fast (rad/s) a drilling rig's beacon turns.
 const BEACON_SPIN: f32 = 4.5;
 /// How far (m) out from the beacon its light falls, on the side it faces.
-const BEACON_LIGHT_REACH: f32 = 1.6;
+const BEACON_LIGHT_REACH: f32 = 3.0;
 const BEACON_LIGHT: LightPool = LightPool {
-    radius: 5.0,
-    brightness: 1.2,
+    radius: 9.0,
+    brightness: 3.0,
     color: LinearRgba::rgb(2.0, 0.95, 0.2),
 };
 /// Floodlights on the rock round the bit, this far (m) past the bit's seat.
 const FLOOD_LIGHT_REACH: f32 = 0.4;
 const FLOOD_LIGHT: LightPool = LightPool {
-    radius: 3.5,
-    brightness: 1.5,
+    radius: 6.0,
+    brightness: 3.0,
     color: LinearRgba::rgb(1.4, 1.3, 1.1),
 };
 /// The hopper's glow, at the hopper (m, in the rig's frame); coloured by its vein.
 const HOPPER_LIGHT_AT: Vec2 = Vec2::new(0.45, 0.43);
-const HOPPER_LIGHT_RADIUS: f32 = 2.5;
-const HOPPER_LIGHT_BRIGHTNESS: f32 = 0.8;
+const HOPPER_LIGHT_RADIUS: f32 = 3.5;
+const HOPPER_LIGHT_BRIGHTNESS: f32 = 1.5;
 
 /// A press of the drill button that starts nothing says why in the HUD, by the sim's own
 /// rule ([`drill_spot`]). A press that aborts a drill says nothing.

@@ -19,6 +19,9 @@ struct MediaGridView {
     layer_step: f32,
     /// Height layers (the sight layer follows them).
     heights: u32,
+    /// Side (texels) of the blocks lit as one: 1, or 2 in eco mode (`GraphicsMode`). The
+    /// origin lies on a block corner. The sight layer stays per texel.
+    block: u32,
 }
 
 /// `GpuMediaLamp` in `media_grid.rs`: a Bevy point or spot light of ours.
@@ -163,9 +166,9 @@ fn gather_tile_lamps(workgroup: vec3<u32>, local_index: u32) -> u32 {
     }
     workgroupBarrier();
     if workgroup.z < grid.heights {
-        let corner = vec2<f32>(grid.origin_texel + vec2<i32>(workgroup.xy * TILE_TEXELS));
+        let corner = vec2<f32>(grid.origin_texel + vec2<i32>(workgroup.xy * TILE_TEXELS * grid.block));
         let tile_min = vec3(corner * grid.texel_size, grid.bottom + f32(workgroup.z) * grid.layer_step);
-        let tile_max = tile_min + vec3(vec2(f32(TILE_TEXELS) * grid.texel_size), 0.0);
+        let tile_max = tile_min + vec3(vec2(f32(TILE_TEXELS * grid.block) * grid.texel_size), 0.0);
         for (var i = local_index; i < grid.lamp_count; i += TILE_TEXELS * TILE_TEXELS) {
             let lamp = lamps[i];
             let offset = lamp.position - clamp(lamp.position, tile_min, tile_max);
@@ -192,17 +195,38 @@ fn fill_media_grid(
     if any(vec2<i32>(id.xy) >= size) || id.z > grid.heights {
         return;
     }
-    let texel = vec2<i32>(id.xy);
-    let world_texel = grid.origin_texel + texel;
-    let point_xy = (vec2<f32>(world_texel) + 0.5) * grid.texel_size;
-    // Addressed toroidally by world texel, so readers sample by world XY alone.
-    let stored = (world_texel % size + size) % size;
+    let block = i32(grid.block);
+    let first_texel = vec2<i32>(id.xy) * block;
+    let first_world_texel = grid.origin_texel + first_texel;
     let layer = grid.first_layer + id.z;
     if id.z == grid.heights {
-        textureStore(media_out, stored, layer, vec4(in_sight(grid.view_index, point_xy), 0.0, 0.0, 0.0));
+        for (var y = 0; y < block; y++) {
+            for (var x = 0; x < block; x++) {
+                let world_texel = first_world_texel + vec2(x, y);
+                let point_xy = (vec2<f32>(world_texel) + 0.5) * grid.texel_size;
+                let sight = vec4(in_sight(grid.view_index, point_xy), 0.0, 0.0, 0.0);
+                store_texel(first_texel + vec2(x, y), world_texel, size, layer, sight);
+            }
+        }
         return;
     }
+    let point_xy = (vec2<f32>(first_world_texel) + 0.5 * f32(block)) * grid.texel_size;
     let point = vec3(point_xy, grid.bottom + f32(id.z) * grid.layer_step);
     let star_reach = star_unshadowed(point) * star_through_fog(point, star.direction_to_light);
-    textureStore(media_out, stored, layer, vec4(lamps_light(point, tile_lamp_total), star_reach));
+    let light = vec4(lamps_light(point, tile_lamp_total), star_reach);
+    for (var y = 0; y < block; y++) {
+        for (var x = 0; x < block; x++) {
+            store_texel(first_texel + vec2(x, y), first_world_texel + vec2(x, y), size, layer, light);
+        }
+    }
+}
+
+/// Stores `value` at the grid's `texel` (from its origin), if it lies in the grid.
+/// Addressed toroidally by world texel, so readers sample by world XY alone.
+fn store_texel(texel: vec2<i32>, world_texel: vec2<i32>, size: vec2<i32>, layer: u32, value: vec4<f32>) {
+    if any(texel >= size) {
+        return;
+    }
+    let stored = (world_texel % size + size) % size;
+    textureStore(media_out, stored, layer, value);
 }

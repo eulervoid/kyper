@@ -24,6 +24,7 @@ use lightyear::prelude::{Connected, LocalId};
 
 use crate::button_labels::ButtonLabels;
 use crate::child_server::{self, ChildServer};
+use crate::graphics::GraphicsMode;
 use crate::input::SteeringScheme;
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
 use crate::ui::{self, DIM, DefaultFocus, GAP, PAPER, Step, StepArrow, TAN, TEXT, TITLE, UiFont};
@@ -64,6 +65,8 @@ enum Setting {
     Seed,
     /// How the local players steer.
     Steering,
+    /// This game's graphics: full, or eco for weaker devices.
+    Graphics,
 }
 
 /// What the settings set: the match's and the local players' choices.
@@ -71,6 +74,7 @@ struct SettingTargets<'a> {
     roster: &'a mut Roster,
     settings: &'a mut MatchSettings,
     steering: &'a mut SteeringScheme,
+    graphics: &'a mut GraphicsMode,
 }
 
 impl Setting {
@@ -81,6 +85,7 @@ impl Setting {
             Setting::DeathRule => "DEATH",
             Setting::Seed => "SEED",
             Setting::Steering => "STEERING",
+            Setting::Graphics => "GRAPHICS",
         }
     }
 
@@ -89,6 +94,7 @@ impl Setting {
         ship_count: usize,
         settings: &MatchSettings,
         steering: SteeringScheme,
+        graphics: GraphicsMode,
     ) -> String {
         match self {
             Setting::Ships => ship_count.to_string(),
@@ -106,6 +112,7 @@ impl Setting {
                 SteeringScheme::Relative => "ROTATE".into(),
                 SteeringScheme::Point => "POINT".into(),
             },
+            Setting::Graphics => graphics.label().into(),
         }
     }
 
@@ -114,6 +121,7 @@ impl Setting {
             roster,
             settings,
             steering,
+            graphics,
         } = targets;
         match self {
             Setting::Ships => {
@@ -145,6 +153,7 @@ impl Setting {
                 let next = index.unwrap_or(0) as i32 + by;
                 *steering = schemes[next.rem_euclid(schemes.len() as i32) as usize];
             }
+            Setting::Graphics => *graphics = graphics.toggled(),
         }
     }
 }
@@ -268,6 +277,7 @@ fn spawn_lobby_body(panel: &mut ChildSpawnerCommands, font: &UiFont) {
                     Setting::DeathRule,
                     Setting::Seed,
                     Setting::Steering,
+                    Setting::Graphics,
                 ] {
                     spawn_setting_row(column, font, setting);
                 }
@@ -474,6 +484,7 @@ fn step_setting(
     mut roster: ResMut<Roster>,
     mut settings: ResMut<MatchSettings>,
     mut steering: ResMut<SteeringScheme>,
+    mut graphics: ResMut<GraphicsMode>,
 ) {
     if let net::Session::Join { .. } = *session {
         return;
@@ -485,6 +496,7 @@ fn step_setting(
                 roster: &mut roster,
                 settings: &mut settings,
                 steering: &mut steering,
+                graphics: &mut graphics,
             },
         );
     }
@@ -734,6 +746,7 @@ fn show_settings(
     session: Res<net::Session>,
     server_rosters: Query<&ServerRoster>,
     steering: Res<SteeringScheme>,
+    graphics: Res<GraphicsMode>,
     mut values: Query<(&SettingValue, &mut Text)>,
     mut arrows: Query<&mut Visibility, With<StepArrow>>,
 ) {
@@ -748,7 +761,7 @@ fn show_settings(
         ),
     };
     for (value, mut text) in &mut values {
-        let shown = value.0.value(ship_count, &settings, *steering);
+        let shown = value.0.value(ship_count, &settings, *steering, *graphics);
         if text.0 != shown {
             text.0 = shown;
         }

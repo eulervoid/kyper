@@ -16,6 +16,7 @@ mod explosion;
 mod fog;
 mod gamepad_mappings;
 mod glimpse;
+mod graphics;
 mod guards;
 mod gun;
 mod hit;
@@ -93,7 +94,7 @@ fn main() {
         .add_plugins((
             gamepad_mappings::plugin,
             input::plugin,
-            camera::plugin,
+            (camera::plugin, graphics::plugin),
             lighting::plugin,
             render::plugin,
             thruster::plugin,

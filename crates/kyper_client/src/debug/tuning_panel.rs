@@ -12,6 +12,7 @@ use kyper_sim::{asteroid::AsteroidFieldConfig, prelude::*};
 
 use crate::camera::RetroLooks;
 use crate::glimpse::GlimpseLooks;
+use crate::graphics::GraphicsMode;
 use crate::lighting::{LampLooks, OcclusionLooks, SceneLooks, StarLooks};
 
 pub(super) fn plugin(app: &mut App) {
@@ -40,6 +41,7 @@ fn show(world: &mut World) {
         .vscroll(true)
         .show(egui_context.get_mut(), |ui| {
             ui.heading("Look");
+            section::<GraphicsMode>(world, ui, true);
             section::<SceneLooks>(world, ui, true);
             section::<StarLooks>(world, ui, true);
             section::<LampLooks>(world, ui, true);

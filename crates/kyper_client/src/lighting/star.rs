@@ -10,6 +10,7 @@ use kyper_sim::prelude::*;
 use kyper_sim::slice::ShadowCaster;
 
 use super::STAR_COLOR;
+use crate::graphics::GraphicsMode;
 
 pub(super) fn plugin(app: &mut App) {
     app.register_type::<StarLooks>()
@@ -69,10 +70,12 @@ fn follow_star(
     tick: Res<SimTick>,
     config: Res<LightConfig>,
     looks: Res<StarLooks>,
+    mode: Res<GraphicsMode>,
     mut stars: Query<(&mut Transform, &mut DirectionalLight)>,
 ) {
     let towards_star = config.star_vector(*tick);
-    let soft_shadow_size = (looks.soft_shadow_size > 0.0).then_some(looks.soft_shadow_size);
+    let soft_shadow_size =
+        (mode.soft_shadows() && looks.soft_shadow_size > 0.0).then_some(looks.soft_shadow_size);
     for (mut transform, mut light) in &mut stars {
         let rotation = Transform::default()
             .looking_to(-towards_star, Vec3::Z)

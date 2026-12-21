@@ -60,6 +60,7 @@ use super::fog_material::FOG_TOP;
 use super::slice_rows::{ExtractedSliceLamp, GpuSliceLamps};
 use super::{SceneBuffers, slice_rows::MAX_LAMPS};
 use crate::camera::{FollowCamera, MAX_VIEWS};
+use crate::graphics::GraphicsMode;
 
 /// Texels along each side of a view's grid.
 const GRID_TEXELS: u32 = 640;
@@ -163,6 +164,8 @@ pub(crate) struct MediaFrame {
     /// One per view, in the order of the cameras (and of the grid's layers).
     views: Vec<MediaFrameView>,
     fog_clouds: GpuFogClouds,
+    /// How coarsely the grid is lit (`GraphicsMode::media_block`).
+    mode: GraphicsMode,
 }
 
 #[derive(Clone, Debug)]
@@ -256,8 +259,10 @@ impl GpuFogClouds {
 fn update_media_frame(
     cameras: Query<(Entity, &Camera, &GlobalTransform, Option<&RenderLayers>), With<FollowCamera>>,
     clouds: Query<&FogCloud>,
+    mode: Res<GraphicsMode>,
     mut frame: ResMut<MediaFrame>,
 ) {
+    let block = mode.media_block() as i32;
     let mut cameras: Vec<_> = cameras
         .iter()
         .filter(|(_, camera, ..)| camera.is_active)
@@ -270,14 +275,17 @@ fn update_media_frame(
             let center_texel = (transform.translation().truncate() / GRID_TEXEL_SIZE)
                 .floor()
                 .as_ivec2();
+            // On a block corner, so the blocks stay put in the world as the camera moves.
+            let origin_texel = center_texel - IVec2::splat(GRID_TEXELS as i32 / 2);
             MediaFrameView {
                 camera: *entity,
-                origin_texel: center_texel - IVec2::splat(GRID_TEXELS as i32 / 2),
+                origin_texel: origin_texel.div_euclid(IVec2::splat(block)) * block,
                 layers: layers.cloned().unwrap_or_default(),
             }
         })
         .collect();
     frame.fog_clouds = GpuFogClouds::new(clouds);
+    frame.mode = *mode;
 }
 
 /// Must match `MediaGridView` in `media_grid.wesl`.
@@ -291,6 +299,7 @@ struct GpuMediaGridView {
     bottom: f32,
     layer_step: f32,
     heights: u32,
+    block: u32,
 }
 
 /// Must match `MediaLamp` in `media_grid.wesl`.
@@ -456,6 +465,7 @@ fn write_media_buffers(
             bottom: GRID_BOTTOM,
             layer_step: GRID_LAYER_STEP,
             heights: GRID_HEIGHTS,
+            block: frame.mode.media_block(),
         });
         buffers.views[index].write_buffer(&render_device, &render_queue);
         buffers.lamps[index].set(view_lamps);
@@ -547,6 +557,7 @@ fn prepare_media_grid_bind_groups(
 /// Fill the view's part of the grid, now that its star shadow map is drawn.
 fn fill_media_grid(
     view: ViewQuery<&MediaGridBindGroup>,
+    frame: Res<MediaFrame>,
     pipeline: Res<MediaGridPipeline>,
     pipeline_cache: Res<PipelineCache>,
     mut ctx: RenderContext,
@@ -563,7 +574,7 @@ fn fill_media_grid(
         });
     pass.set_pipeline(compute_pipeline);
     pass.set_bind_group(0, &bind_group.bind_group, &[bind_group.lights_offset]);
-    let groups = GRID_TEXELS.div_ceil(WORKGROUP_SIZE);
+    let groups = GRID_TEXELS.div_ceil(WORKGROUP_SIZE * frame.mode.media_block());
     pass.dispatch_workgroups(groups, groups, GRID_LAYERS_PER_VIEW);
 }
 

@@ -22,6 +22,7 @@ use super::{
     slice_rows::PlaneLamp,
 };
 use crate::camera::FollowCamera;
+use crate::graphics::GraphicsMode;
 
 pub(super) fn plugin(app: &mut App) {
     app.register_type::<LampLooks>()
@@ -235,6 +236,7 @@ fn shine_light_pools(
 /// bright and near a camera.
 fn budget_shadow_maps(
     looks: Res<LampLooks>,
+    mode: Res<GraphicsMode>,
     cameras: Query<&GlobalTransform, With<FollowCamera>>,
     mut cones: Query<(Entity, &GlobalTransform, &mut SpotLight), With<SimCone>>,
 ) {
@@ -254,7 +256,7 @@ fn budget_shadow_maps(
         })
         .collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-    ranked.truncate(looks.shadowed_spotlights);
+    ranked.truncate(mode.shadowed_spotlights(looks.shadowed_spotlights));
     for (entity, _, mut light) in &mut cones {
         let shadowed = ranked.iter().any(|(chosen, _)| *chosen == entity);
         if light.shadow_maps_enabled != shadowed {

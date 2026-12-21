@@ -51,6 +51,11 @@ pub enum Model {
     RigBase,
     /// Spins and plunges from `RIG_BIT_SEAT`, along -Y; ships that drill show it too.
     RigBit,
+    /// A drilling ship's clamp arm, in two parts that each lie along +Y from their joint:
+    /// the upper arm from the shoulder to the elbow (`CLAMP_UPPER_ARM_LENGTH`), the
+    /// forearm from the elbow to where its claw grips (`CLAMP_FOREARM_LENGTH`).
+    ClampUpperArm,
+    ClampForearm,
 }
 
 /// Where `tools/cad/kyper_cad/player.py` mounts the turret (`TURRET_SEAT`), in metres.
@@ -61,9 +66,13 @@ pub const SENTRY_HEAD_SEAT: f32 = 0.17;
 /// long the bit is (`BIT_LENGTH`), in metres.
 pub const RIG_BIT_SEAT: f32 = -0.43;
 pub const RIG_BIT_LENGTH: f32 = 0.9;
+/// How long `tools/cad/kyper_cad/clamp.py` makes the parts of a clamp arm (`UPPER_LENGTH`,
+/// `FOREARM_LENGTH`), in metres.
+pub const CLAMP_UPPER_ARM_LENGTH: f32 = 0.52;
+pub const CLAMP_FOREARM_LENGTH: f32 = 0.46;
 
 impl Model {
-    const ALL: [Model; 12] = [
+    const ALL: [Model; 14] = [
         Model::MiningLaserTurret,
         Model::CannonTurret,
         Model::ChargeCannonTurret,
@@ -76,6 +85,8 @@ impl Model {
         Model::Canister,
         Model::RigBase,
         Model::RigBit,
+        Model::ClampUpperArm,
+        Model::ClampForearm,
     ];
 
     fn file_name(self) -> &'static str {
@@ -92,6 +103,8 @@ impl Model {
             Model::Canister => "canister.glb",
             Model::RigBase => "rig_base.glb",
             Model::RigBit => "rig_bit.glb",
+            Model::ClampUpperArm => "clamp_upper_arm.glb",
+            Model::ClampForearm => "clamp_forearm.glb",
         }
     }
 
@@ -109,7 +122,9 @@ impl Model {
             | Model::Transport
             | Model::Canister
             | Model::RigBase
-            | Model::RigBit => SightFog::Fogged,
+            | Model::RigBit
+            | Model::ClampUpperArm
+            | Model::ClampForearm => SightFog::Fogged,
         }
     }
 
@@ -149,9 +164,10 @@ impl Model {
             (Model::Transport, Lamp::NavGreen) => flash(1.2, 0.18, 0.6, 6.0),
             (Model::Wreck, Lamp::NavRed | Lamp::NavGreen) => flash(2.4, 0.5, 0.0, 5.0),
             (Model::Satellite, Lamp::NavRed | Lamp::NavGreen) => flash(1.7, 0.12, 0.3, 3.0),
-            (Model::RigBase | Model::RigBit, Lamp::NavRed | Lamp::NavGreen) => {
-                flash(1.0, 0.2, 0.0, 5.0)
-            }
+            (
+                Model::RigBase | Model::RigBit | Model::ClampUpperArm | Model::ClampForearm,
+                Lamp::NavRed | Lamp::NavGreen,
+            ) => flash(1.0, 0.2, 0.0, 5.0),
         }
     }
 }

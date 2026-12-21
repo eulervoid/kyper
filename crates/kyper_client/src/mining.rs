@@ -1,13 +1,15 @@
 //! Mining on the client (`docs/PLAN.md` §6.2, §6.4): the drill a ship pushes into a vein,
 //! mining rigs, and why a press of the drill button or a rig did nothing.
 //!
-//! A drilling ship shows the rig's bit (`Model::RigBit`), smaller, on a boom out along its
-//! turret into the rock: it runs out while the drill bites in, spins while it drills and
-//! pulls back as it retracts. A rig's bit plunges in and out of its guide while it drills.
+//! A ship flying in to drill reaches its clamp arms (`Model::ClampUpperArm`,
+//! `Model::ClampForearm`) out a little; clamped on, they unfold from its flanks and grip the
+//! rock, then the rig's bit (`Model::RigBit`), smaller, runs out of its nose on a boom into
+//! the rock and spins while it drills. Released, the bit pulls back, then the arms fold. A
+//! rig's bit plunges in and out of its guide while it drills.
 //! Both throw rock dust where they bite. Presentation only: the sim's `Drill` and
 //! `MiningRig` say what happens.
 
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 use avian2d::prelude::{Position, SpatialQuery};
 use bevy::{app::Propagate, camera::visibility::RenderLayers, prelude::*};
@@ -19,7 +21,9 @@ use crate::hit::{HitAssets, ROCK_HIT_Z, spawn_chip_burst};
 use crate::hud::HudNotice;
 use crate::input::{DrillPressed, ItemUsed};
 use crate::lighting::{SceneBuffers, SceneMaterial, SightFog, scene_material};
-use crate::models::{Model, Models, RIG_BIT_LENGTH, RIG_BIT_SEAT};
+use crate::models::{
+    CLAMP_FOREARM_LENGTH, CLAMP_UPPER_ARM_LENGTH, Model, Models, RIG_BIT_LENGTH, RIG_BIT_SEAT,
+};
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, create_boom_assets)
@@ -29,7 +33,7 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 (explain_refused_drills, explain_refused_rigs).run_if(in_state(GameState::Match)),
-                (run_ship_drill_bits, run_rig_bits),
+                (run_ship_drills, run_rig_bits),
             ),
         );
 }
@@ -217,19 +221,39 @@ fn run_rig_bits(
     }
 }
 
-/// A ship's drill: its boom and bit, a child of the ship, hidden while the drill is idle.
+/// How a ship's drill is drawn now: its arms and bit, eased towards where the sim's
+/// [`Drill`] has them ([`drill_pose`]), so an abort mid-way pulls back from where they
+/// are.
 #[derive(Component, Default)]
-struct ShipDrillBit {
-    /// How far out (m) the tip is past the hull now, eased towards where it should be.
-    extension: f32,
-    /// Which way it points, in the ship's frame: at the bite while anchored, and on
-    /// that way while it pulls back in.
-    direction: Vec2,
+struct ShipDrillLook {
+    /// How far the clamp arms are unfolded: 0 folded along the hull, 1 gripping the rock.
+    arms: f32,
+    /// How far the bit is out: 0 in the nose, 1 bitten into the rock.
+    bit: f32,
     next_dust_secs: f32,
 }
 
+/// A ship's bit, a child of the ship.
+#[derive(Component)]
+struct ShipDrillBit;
+
+/// The boom a ship's bit runs out on, a child of the ship.
 #[derive(Component)]
 struct ShipDrillBoom;
+
+/// A part of one of a ship's two clamp arms, a child of the ship.
+#[derive(Component, Clone, Copy)]
+struct ClampArmPart {
+    /// `1` for the arm on the right (`+X`), `-1` for the left.
+    side: f32,
+    segment: ArmSegment,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArmSegment {
+    UpperArm,
+    Forearm,
+}
 
 fn add_ship_drill_visuals(
     add: On<Add<Drill>>,
@@ -237,12 +261,10 @@ fn add_ship_drill_visuals(
     boom: Res<BoomAssets>,
     mut commands: Commands,
 ) {
-    commands.entity(add.entity).with_children(|parent| {
-        let mut bit = parent.spawn((
-            ShipDrillBit::default(),
-            Transform::default(),
-            Visibility::Hidden,
-        ));
+    let mut ship = commands.entity(add.entity);
+    ship.insert(ShipDrillLook::default());
+    ship.with_children(|parent| {
+        let mut bit = parent.spawn((ShipDrillBit, Transform::default(), Visibility::Hidden));
         models.insert_visuals(Model::RigBit, &mut bit, None);
         parent.spawn((
             ShipDrillBoom,
@@ -251,101 +273,184 @@ fn add_ship_drill_visuals(
             Transform::default(),
             Visibility::Hidden,
         ));
+        for side in [-1.0, 1.0] {
+            for (segment, model) in [
+                (ArmSegment::UpperArm, Model::ClampUpperArm),
+                (ArmSegment::Forearm, Model::ClampForearm),
+            ] {
+                let mut part = parent.spawn((
+                    ClampArmPart { side, segment },
+                    Transform::default(),
+                    Visibility::Hidden,
+                ));
+                models.insert_visuals(model, &mut part, None);
+            }
+        }
     });
 }
 
-/// Runs each ship's bit out to where its drill bites the rock while it bites in, spins it
-/// while it drills and throws dust, and pulls it back as it retracts.
+/// How far the arms are unfolded and the bit is out (each `0..=1`) for the sim's `drill`
+/// at `tick`: the arms reach out a little while the ship flies in, unfold and grip, then
+/// the bit runs in; releasing, the bit pulls out first, then the arms fold.
+fn drill_pose(drill: &Drill, tick: u64, config: &DrillConfig) -> (f32, f32) {
+    let share = |ticks: u64, of: u32| (ticks as f32 / of.max(1) as f32).clamp(0.0, 1.0);
+    match *drill {
+        Drill::Idle => (0.0, 0.0),
+        Drill::Approaching { .. } => (0.2, 0.0),
+        Drill::Drilling { since_tick, .. } => {
+            let clamped = tick.saturating_sub(since_tick);
+            let arms = share(clamped, config.clamp_ticks);
+            let bit = share(
+                clamped.saturating_sub(config.clamp_ticks as u64),
+                config.spin_up_ticks,
+            );
+            (arms, bit)
+        }
+        Drill::Releasing { until_tick, .. } => {
+            let left = share(until_tick.saturating_sub(tick), config.release_ticks);
+            ((2.0 * left).min(1.0), (2.0 * left - 1.0).max(0.0))
+        }
+    }
+}
+
+/// How high (m) a ship's clamp arms swing: on top of the bow (0.2 m tall), so they show.
+const CLAMP_ARM_Z: f32 = 0.17;
+/// How far (m) out from its shoulder, and past the rock's face, a clamp arm grips.
+const CLAMP_GRIP: Vec2 = Vec2::new(0.2, 0.04);
+
+/// Where a ship's clamp arm on `side` has its shoulder, in the ship's frame: on the bow's
+/// tapering flank, a little behind the nose.
+fn shoulder(stats: &ShipStats, side: f32) -> Vec2 {
+    let nose = stats.bounds().max.y;
+    let half_width = stats.bow().map_or(0.3, |(_, bow)| bow.size.x * 0.3);
+    Vec2::new(side * half_width, nose - 0.3)
+}
+
+/// The angles (rad, counter-clockwise from `+Y`, in the ship's frame) of a clamp arm's
+/// upper arm, and of its forearm relative to the upper arm, with the claw at `grip`: the
+/// elbow bends outwards, away from the bit.
+fn reach_for(shoulder: Vec2, grip: Vec2, side: f32) -> (f32, f32) {
+    let (upper, fore) = (CLAMP_UPPER_ARM_LENGTH, CLAMP_FOREARM_LENGTH);
+    let to_grip = grip - shoulder;
+    let distance = to_grip
+        .length()
+        .clamp((upper - fore).abs() + 0.01, upper + fore - 0.01);
+    let at_shoulder =
+        ((upper * upper + distance * distance - fore * fore) / (2.0 * upper * distance)).acos();
+    let upper_angle = Vec2::Y.angle_to(to_grip) - side * at_shoulder;
+    let elbow = shoulder + Vec2::from_angle(upper_angle).rotate(Vec2::Y) * upper;
+    let fore_angle = Vec2::Y.angle_to(grip - elbow);
+    let relative = Rot2::radians(fore_angle - upper_angle).as_radians();
+    (upper_angle, relative)
+}
+
+/// Unfolds each ship's clamp arms to grip the rock, runs its bit out of the nose into the
+/// rock, spins it while it drills and throws dust; pulls both back as it releases.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn run_ship_drill_bits(
+fn run_ship_drills(
     time: Res<Time>,
     tick: Res<SimTick>,
     config: Res<DrillConfig>,
     hit_assets: Res<HitAssets>,
-    ships: Query<(
+    mut ships: Query<(
         Entity,
         &Drill,
         &ShipStats,
+        &mut ShipDrillLook,
         &GlobalTransform,
         Option<&Propagate<RenderLayers>>,
     )>,
-    rocks: Query<&GlobalTransform, With<Asteroid>>,
-    mut bits: Query<
-        (&mut ShipDrillBit, &ChildOf, &mut Transform, &mut Visibility),
-        Without<ShipDrillBoom>,
-    >,
-    mut booms: Query<(&ChildOf, &mut Transform, &mut Visibility), With<ShipDrillBoom>>,
+    mut parts: ParamSet<(
+        Query<(&ChildOf, &mut Transform, &mut Visibility), With<ShipDrillBit>>,
+        Query<(&ChildOf, &mut Transform, &mut Visibility), With<ShipDrillBoom>>,
+        Query<(&ChildOf, &ClampArmPart, &mut Transform, &mut Visibility)>,
+    )>,
     mut commands: Commands,
 ) {
     let now = time.elapsed_secs();
-    let delta = time.delta_secs();
-    for (mut bit, child_of, mut transform, mut visibility) in &mut bits {
-        let Ok((ship, drill, stats, ship_transform, layers)) = ships.get(child_of.parent()) else {
-            continue;
-        };
-        let hull = stats.hull_reach();
-        let here = ship_transform.translation().truncate();
-        // Where the drill bites, past the hull.
-        let bite = drill.bite().and_then(|(rock, bite)| {
-            let rock = rocks.get(rock).ok()?;
-            Some(rock.transform_point(bite.extend(0.0)).truncate())
-        });
-        if let Some(bite) = bite {
-            let world = (bite - here).normalize_or(Vec2::Y);
-            bit.direction = (ship_transform.rotation().inverse() * world.extend(0.0)).truncate();
-        }
-        let surface = bite.map_or(0.0, |bite| (bite.distance(here) - hull).max(0.0));
-        let wanted = match drill {
-            Drill::Idle | Drill::Approaching { .. } => 0.0,
-            Drill::Drilling { since_tick, .. } => {
-                let biting = (tick.0.saturating_sub(*since_tick) as f32
-                    / config.spin_up_ticks.max(1) as f32)
-                    .min(1.0);
-                (surface + BITE_DEPTH) * biting
+    let ease = 1.0 - (-12.0 * time.delta_secs()).exp();
+    for (ship, drill, stats, mut look, ship_transform, layers) in &mut ships {
+        let (arms, bit) = drill_pose(drill, tick.0, &config);
+        look.arms += (arms - look.arms) * ease;
+        look.bit += (bit - look.bit) * ease;
+        let shown = |amount: f32| {
+            if amount > 0.01 {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
             }
-            Drill::Releasing { .. } => 0.0,
         };
-        bit.extension += (wanted - bit.extension) * (1.0 - (-6.0 * delta).exp());
-        let shown = drill.is_anchored() || bit.extension > 0.05;
-        visibility.set_if_neq(if shown {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
-        // In the ship's frame, the bit's -Y along its direction.
-        let local = bit.direction;
+        let nose = stats.bounds().max.y;
+        // The rock's face, square ahead of the nose once clamped.
+        let surface = nose + config.clamp_gap;
+
+        // The bit and its boom, straight out of the nose.
         let bit_length = RIG_BIT_LENGTH * SHIP_BIT_SCALE;
-        let tip = hull + bit.extension;
-        let base = (tip - bit_length).max(hull * 0.5);
+        let tip = nose + (config.clamp_gap + BITE_DEPTH) * look.bit;
+        let base = tip - bit_length;
         let spinning = drill.bites(tick.0, &config);
         let spin = if spinning { now * BIT_SPIN } else { 0.0 };
-        *transform = Transform::from_translation((local * base).extend(0.0))
-            .with_rotation(
-                Quat::from_rotation_z(Vec2::NEG_Y.angle_to(local)) * Quat::from_rotation_y(spin),
-            )
-            .with_scale(Vec3::splat(SHIP_BIT_SCALE));
-        for (boom_child_of, mut boom_transform, mut boom_visibility) in &mut booms {
-            if boom_child_of.parent() != child_of.parent() {
+        for (child_of, mut transform, mut visibility) in &mut parts.p0() {
+            if child_of.parent() != ship {
                 continue;
             }
-            boom_visibility.set_if_neq(*visibility);
-            let from = hull * 0.5;
-            *boom_transform = Transform::from_translation((local * from).extend(0.0))
-                .with_rotation(Quat::from_rotation_z(Vec2::Y.angle_to(local)))
-                .with_scale(Vec3::new(1.0, (base - from).max(0.01), 1.0));
+            visibility.set_if_neq(shown(look.bit));
+            *transform = Transform::from_xyz(0.0, base, 0.0)
+                // The bit lies along -Y: turned round, out of the nose.
+                .with_rotation(Quat::from_rotation_z(PI) * Quat::from_rotation_y(spin))
+                .with_scale(Vec3::splat(SHIP_BIT_SCALE));
         }
+        for (child_of, mut transform, mut visibility) in &mut parts.p1() {
+            if child_of.parent() != ship {
+                continue;
+            }
+            visibility.set_if_neq(shown(look.bit));
+            let from = nose * 0.5;
+            *transform = Transform::from_xyz(0.0, from, 0.0).with_scale(Vec3::new(
+                1.0,
+                (base - from).max(0.01),
+                1.0,
+            ));
+        }
+
+        // The arms: from folded back along the flanks, out round to the rock's face.
+        for (child_of, part, mut transform, mut visibility) in &mut parts.p2() {
+            if child_of.parent() != ship {
+                continue;
+            }
+            visibility.set_if_neq(shown(look.arms));
+            let side = part.side;
+            let shoulder = shoulder(stats, side);
+            let grip = Vec2::new(shoulder.x + side * CLAMP_GRIP.x, surface + CLAMP_GRIP.y);
+            let (grip_upper, grip_relative) = reach_for(shoulder, grip, side);
+            // Folded: the upper arm back along the flank, the forearm forward along it.
+            let (folded_upper, folded_relative) = (-side * (PI - 0.12), side * 2.8);
+            let upper = folded_upper.lerp(grip_upper, look.arms);
+            let relative = folded_relative.lerp(grip_relative, look.arms);
+            *transform = match part.segment {
+                ArmSegment::UpperArm => Transform::from_translation(shoulder.extend(CLAMP_ARM_Z))
+                    .with_rotation(Quat::from_rotation_z(upper)),
+                ArmSegment::Forearm => {
+                    let elbow =
+                        shoulder + Vec2::from_angle(upper).rotate(Vec2::Y) * CLAMP_UPPER_ARM_LENGTH;
+                    Transform::from_translation(elbow.extend(CLAMP_ARM_Z))
+                        .with_rotation(Quat::from_rotation_z(upper + relative))
+                }
+            };
+        }
+
         if spinning
-            && now >= bit.next_dust_secs
+            && now >= look.next_dust_secs
             && let Some(Propagate(layers)) = layers
         {
-            bit.next_dust_secs = now + DUST_SECS;
-            let world = (ship_transform.rotation() * local.extend(0.0)).truncate();
-            let bite = here + world * (hull + surface);
+            look.next_dust_secs = now + DUST_SECS;
+            let forward = (ship_transform.rotation() * Vec3::Y).truncate();
+            let bite = ship_transform.translation().truncate() + forward * surface;
             spawn_chip_burst(
                 &mut commands,
                 &hit_assets,
                 bite.extend(ROCK_HIT_Z),
-                -world,
+                -forward,
                 1.0,
                 (now * 1000.0) as u32 ^ ship.to_bits() as u32,
                 layers.clone(),

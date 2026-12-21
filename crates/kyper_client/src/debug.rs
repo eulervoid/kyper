@@ -34,7 +34,9 @@
 //! AI slots empty. In `KYPER_SCREENSHOT` runs the local ships ignore their devices, mouse
 //! cursor included, so the ship keeps its spawn heading. `KYPER_HOLD=fire,beam` holds
 //! buttons for them instead (in any run: the devices are then ignored too), through the
-//! normal input path, to check weapon visuals. Buttons: `fire`, `beam`, `reel_in`,
+//! normal input path, to check weapon visuals. `<button>@<secs>` holds it from that long
+//! after the match started, `<button>@<from>-<until>` between those times, a press (e.g.
+//! `beam,drill@1.5-1.6` presses drill once the beam holds). Buttons: `fire`, `beam`, `reel_in`,
 //! `reel_out`, `brake`, `drill`, `beacon`, `fill_canister`, `empty_canister`,
 //! `item` (held long enough, it opens the item menu), `swap_weapon`.
 //! `KYPER_ITEMS=probe,probe,rocket` fills a quickstart's local holds with those items
@@ -100,7 +102,7 @@ use lightyear::prelude::{LocalId, MessageSender};
 use crate::base_station::ServerProfile;
 use crate::camera::{CompositeCamera, FollowCamera, PlayerView};
 use crate::hud::{HudNotice, HudPrompts};
-use crate::input::{ControlledShip, HeldButton, HeldInput, PlayerController};
+use crate::input::{ControlledShip, HeldInput, HeldPress, PlayerController};
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster};
 use crate::{GameState, LocalShips, net};
 
@@ -771,14 +773,18 @@ fn fix_match_settings(mut settings: ResMut<MatchSettings>) {
 
 /// Hands the local ships to `KYPER_HOLD`, or to no input in screenshot runs (see the module
 /// docs).
-fn hold_buttons(mut commands: Commands, controllers: Query<Entity, With<PlayerController>>) {
-    let held = match std::env::var("KYPER_HOLD") {
+fn hold_buttons(
+    mut commands: Commands,
+    time: Res<Time>,
+    controllers: Query<Entity, With<PlayerController>>,
+) {
+    let presses = match std::env::var("KYPER_HOLD") {
         Ok(names) => names
             .split(',')
             .map(str::trim)
             .filter(|name| !name.is_empty())
             .filter_map(|name| {
-                name.parse::<HeldButton>()
+                name.parse::<HeldPress>()
                     .inspect_err(|error| warn!("KYPER_HOLD: {error}"))
                     .ok()
             })
@@ -787,7 +793,10 @@ fn hold_buttons(mut commands: Commands, controllers: Query<Entity, With<PlayerCo
         Err(_) => return,
     };
     for controller in &controllers {
-        commands.entity(controller).insert(HeldInput(held.clone()));
+        commands.entity(controller).insert(HeldInput {
+            presses: presses.clone(),
+            since_secs: time.elapsed_secs(),
+        });
     }
 }
 

@@ -247,7 +247,50 @@ fn independent_axes(stick: Vec2) -> Vec2 {
 /// its ship gets these buttons held and nothing else. They go through the actions (as BEI
 /// mocks), so the ship sees them as a player's.
 #[derive(Component, Debug, Clone, Default)]
-pub struct HeldInput(pub Vec<HeldButton>);
+pub struct HeldInput {
+    pub presses: Vec<HeldPress>,
+    /// When (s, `Time::elapsed_secs`) the presses' times count from.
+    pub since_secs: f32,
+}
+
+/// A button [`HeldInput`] holds, from `from_secs` after it starts until `until_secs` (or
+/// for good).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeldPress {
+    pub button: HeldButton,
+    pub from_secs: f32,
+    pub until_secs: Option<f32>,
+}
+
+impl HeldPress {
+    fn is_held(&self, secs: f32) -> bool {
+        secs >= self.from_secs && self.until_secs.is_none_or(|until| secs < until)
+    }
+}
+
+/// `<button>`, held for good; `<button>@<from>`, held from `<from>` seconds on; or
+/// `<button>@<from>-<until>`, held between them (a press).
+impl std::str::FromStr for HeldPress {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let secs = |text: &str| {
+            text.parse::<f32>()
+                .map_err(|_| format!("{text:?} is no number of seconds"))
+        };
+        let (name, window) = text.split_once('@').unwrap_or((text, ""));
+        let (from_secs, until_secs) = match window.split_once('-') {
+            _ if window.is_empty() => (0.0, None),
+            Some((from, until)) => (secs(from)?, Some(secs(until)?)),
+            None => (secs(window)?, None),
+        };
+        Ok(Self {
+            button: name.parse()?,
+            from_secs,
+            until_secs,
+        })
+    }
+}
 
 /// A button action that can be held for [`HeldInput`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -477,7 +520,7 @@ pub fn spawn_local_controller(
                 ]
                 --
                 Action::<Drill>::new()
-                ControlName("DRILL (HOLD)")
+                ControlName("DRILL / ABORT")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::KeyF)
@@ -617,20 +660,21 @@ impl ActionQueries<'_, '_> {
 /// released first.
 fn hold_buttons(
     mut commands: Commands,
+    time: Res<Time>,
     controllers: Query<(&Actions<PlayerController>, &HeldInput, &ShipInputGate)>,
     action_values: Query<&ActionValue>,
     actions: ActionQueries,
 ) {
     for (ctrl_actions, held, gate) in &controllers {
+        let secs = time.elapsed_secs() - held.since_secs;
         for action in ctrl_actions.iter() {
             let Ok(value) = action_values.get(action) else {
                 continue;
             };
             let pressed = *gate == ShipInputGate::Passing
-                && held
-                    .0
-                    .iter()
-                    .any(|&button| actions.is_held_button(button, action));
+                && held.presses.iter().any(|press| {
+                    press.is_held(secs) && actions.is_held_button(press.button, action)
+                });
             let mock = if pressed {
                 ActionMock::new(TriggerState::Fired, 1.0, MockSpan::Manual)
             } else {

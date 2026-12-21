@@ -9413,3 +9413,63 @@ fn a_client_predicts_inventory_actions_in_the_hold() {
     );
     assert_eq!(active_weapon(&app, ship), WeaponKind::MiningLaser);
 }
+
+/// An AI pilot takes what it can use and leaves gear it can't (a module: it keeps no
+/// stash).
+#[test]
+fn ai_takes_what_it_can_use_and_leaves_the_rest() {
+    let mut app = empty_app();
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    let pod = spawn_test_pickup(
+        &mut app,
+        Vec2::new(5.0, 0.0),
+        Pickup::Module(Module::CargoPod),
+    );
+    let kit = spawn_test_pickup(
+        &mut app,
+        Vec2::new(-12.0, 0.0),
+        Pickup::Item(ItemKind::RepairKit),
+    );
+    run_until(&mut app, 64 * 10, |app| {
+        item_count(app, ai, ItemKind::RepairKit) > 0
+    });
+    assert_eq!(item_count(&app, ai, ItemKind::RepairKit), 1);
+    assert!(app.world().get_entity(kit).is_err());
+    assert!(app.world().get_entity(pod).is_ok(), "the pod stays");
+    assert!(app.world().get::<Hold>(ai).unwrap().modules().is_empty());
+}
+
+/// A pilot with a full hold throws out common crystals, in a canister, to make room for a
+/// found weapon worth more.
+#[test]
+fn ai_throws_out_commons_for_a_better_find() {
+    let mut app = empty_app();
+    // Not off to bank the full hold: here it only collects.
+    app.insert_resource(AiConfig {
+        evacuate_fill: 2.0,
+        ..default()
+    });
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    app.update();
+    let capacity = crystal_capacity(&app, ai);
+    app.world_mut()
+        .get_mut::<Hold>(ai)
+        .unwrap()
+        .set_crystals(common(capacity));
+    let laser = spawn_test_pickup(
+        &mut app,
+        Vec2::new(8.0, 0.0),
+        Pickup::Weapon(WeaponKind::MiningLaser),
+    );
+    run_until(&mut app, 64 * 10, |app| {
+        app.world().get_entity(laser).is_err()
+    });
+    assert!(spare_weapons(&app, ai).contains(&WeaponKind::MiningLaser));
+    let thrown: u32 = canisters(&mut app)
+        .iter()
+        .map(|(_, canister)| canister.crystals.units_of(CrystalKind::Common))
+        .sum();
+    let held = app.world().get::<Hold>(ai).unwrap().crystals().units();
+    assert!(thrown > 0, "commons went out in a canister");
+    assert_eq!(held + thrown, capacity, "no more than needed: {thrown}");
+}

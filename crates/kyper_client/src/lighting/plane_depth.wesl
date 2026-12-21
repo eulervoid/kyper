@@ -26,8 +26,8 @@ const CUTAWAY_EDGE: f32 = 2.0;
 
 /// Below the plane, the haze takes `1 − exp(−depth / HAZE_DEPTH)` of a surface's colour
 /// (63 % at this depth, m), and greys what is left by `HAZE_GREY` of that.
-const HAZE_DEPTH: f32 = 8.0;
-const HAZE_GREY: f32 = 0.7;
+const HAZE_DEPTH: f32 = 6.0;
+const HAZE_GREY: f32 = 0.8;
 /// The haze: dark and cold, a little above the black of space, so the shapes below still
 /// show against it.
 const HAZE_COLOR: vec3<f32> = vec3(0.0035, 0.0045, 0.008);

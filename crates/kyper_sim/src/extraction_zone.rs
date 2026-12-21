@@ -14,7 +14,7 @@ use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
-use crate::arena::ArenaConfig;
+use crate::arena::{ArenaConfig, GridCell};
 use crate::match_loop::{MatchState, RunningMatch};
 use crate::megastructure::MegastructureFootprint;
 
@@ -56,6 +56,11 @@ impl ExtractionZone {
         point.distance(self.centre) <= self.radius
     }
 
+    /// The grid cell it is named by.
+    pub fn cell(&self) -> GridCell {
+        GridCell::at(self.centre)
+    }
+
     /// Whether a circle at `point` of `radius` keeps out of the zone.
     pub fn is_clear(&self, point: Vec2, radius: f32) -> bool {
         point.distance(self.centre) > self.radius + radius
@@ -94,11 +99,9 @@ pub(crate) fn place_extraction_zones(
     arena: Res<ArenaConfig>,
     footprint: Res<MegastructureFootprint>,
 ) {
-    for (index, zone) in lay_out_zones(running.seed, &config, &arena, &footprint)
-        .into_iter()
-        .enumerate()
-    {
-        commands.spawn((Name::new(format!("Extraction zone {}", index + 1)), zone));
+    for zone in lay_out_zones(running.seed, &config, &arena, &footprint) {
+        info!("extraction zone {} at {}", zone.cell(), zone.centre);
+        commands.spawn((Name::new(format!("Extraction zone {}", zone.cell())), zone));
     }
 }
 

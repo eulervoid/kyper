@@ -784,6 +784,8 @@ fn stats_listing(
             "HOLD",
             format!("{:.2} KG", stats.hold_capacity_grams as f32 / 1000.0),
         ),
+        // Canister mounts: on the cargo pods' flanks and the frames' without an engine.
+        ("CANISTERS", stats.canister_mounts.len().to_string()),
         (
             "POWER",
             format!("{} / {}", spine.power_draw(), spine.core.power_budget()),

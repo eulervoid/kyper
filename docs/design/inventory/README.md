@@ -16,3 +16,7 @@ match (`KYPER_QUICKSTART=1 KYPER_SEED=7 KYPER_NO_AI=1`, quantised to 256 colours
   NEARBY, under the pickups in reach.
 - `split.png`: split-screen (`KYPER_QUICKSTART_PLAYERS=2`): the left view's overlay on its
   left edge, the columns stacked to keep clear of the ship.
+- `mounted.png`: `KYPER_DROP`'s canister reeled onto the hull (`KYPER_SEED=3 KYPER_AIM=-1,0.2
+  KYPER_HOLD=beam@0.5-3,reel_in@0.5-3,inventory@4-4.1 KYPER_CAMERA_HEIGHT=20`,
+  `KYPER_SCREENSHOT_SECS=5`): it hangs on the cargo pod's left flank, its fill strip showing,
+  and is a HOLD row under `ON THE HULL`.

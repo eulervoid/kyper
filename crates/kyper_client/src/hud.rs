@@ -28,7 +28,7 @@ use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 use bevy::ui::UiSystems;
 use kyper_net::contacts::{KnownContacts, ServerContact};
-use kyper_sim::{TICK_HZ, prelude::*};
+use kyper_sim::{TICK_HZ, arena::GridCell, prelude::*};
 
 use crate::GameState;
 use crate::button_labels::{ButtonCap, ButtonLabels};
@@ -149,6 +149,8 @@ pub fn plugin(app: &mut App) {
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 enum HudField {
     Clock,
+    /// The coordinate grid's cell the ship is in (`GridCell`).
+    GridCell,
     /// Why the ship is out of play, and until when.
     ShipState,
     /// Crystal units in the hold, of how many it takes.
@@ -423,10 +425,11 @@ fn icon(commands: &mut Commands, icon: Icon, color: Color) -> Entity {
         .id()
 }
 
-/// Top centre: the clock, the signal and, while the ship is out of play, its state; the
+/// Top centre: the clock, the ship's grid cell, the signal and, while the ship is out of play, its state; the
 /// notices hang under it.
 fn spawn_match_bar(commands: &mut Commands, font: &UiFont, camera: Entity) {
     let clock = text_value(commands, font, HudField::Clock);
+    let grid_cell = text_value(commands, font, HudField::GridCell);
     let eye = commands
         .spawn((
             StateIcon::Signal,
@@ -485,7 +488,7 @@ fn spawn_match_bar(commands: &mut Commands, font: &UiFont, camera: Entity) {
         ))
         .add_children(&[state_rule, state_text])
         .id();
-    let bar = panel(commands, &[clock, signal]);
+    let bar = panel(commands, &[clock, grid_cell, signal]);
     commands.entity(bar).insert(MatchBar).add_child(state);
     let notices = commands
         .spawn((
@@ -1213,6 +1216,7 @@ fn flash_shield_bar(
 /// What a view's HUD shows about its ship, beyond the gauges.
 struct HudState {
     clock: String,
+    grid_cell: String,
     /// While the ship is out of play: why, and until when.
     ship_state: Option<String>,
     hold: String,
@@ -1238,6 +1242,7 @@ fn update_hud(
     drill_config: Res<DrillConfig>,
     views: Query<(Entity, &PlayerView)>,
     ships: Query<(
+        &Position,
         &Hold,
         &Drill,
         &Haul,
@@ -1270,7 +1275,7 @@ fn update_hud(
         |running| ui::clock(secs(running.end_tick)),
     );
     let hud_state = |local: Entity| -> Option<HudState> {
-        let (hold, drill, haul, charge, beam, inactive) = ships.get(local).ok()?;
+        let (position, hold, drill, haul, charge, beam, inactive) = ships.get(local).ok()?;
         // Ours, unless it is leaving empty or its cooldown is over: then we can call another
         // one. One that is coming for us goes before one hauling our last load away.
         let (own_transport_entity, own_transport, own_transport_shield) = transports
@@ -1433,6 +1438,7 @@ fn update_hud(
         let room = hold.room_for_crystals(&hold_config);
         Some(HudState {
             clock: clock.clone(),
+            grid_cell: GridCell::at(position.0).to_string(),
             ship_state,
             hold: format!("{crystals:03}/{:03}", crystals + room),
             hold_full: room == 0,
@@ -1463,6 +1469,7 @@ fn update_hud(
         };
         let (content, ink) = match field {
             HudField::Clock => (hud.clock.as_str(), QUIET),
+            HudField::GridCell => (hud.grid_cell.as_str(), QUIET),
             HudField::ShipState => (hud.ship_state.as_deref().unwrap_or_default(), HIGHLIGHT),
             HudField::Hold => (hud.hold.as_str(), highlight_if(hud.hold_full)),
             HudField::Banked => (hud.banked.as_str(), QUIET),

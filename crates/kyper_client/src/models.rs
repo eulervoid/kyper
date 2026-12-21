@@ -765,7 +765,7 @@ fn fill_strips(
                 .get(fill.index)
                 .map_or(0, |container| container.crystals().units());
             units as f32 / transport_config.container_capacity.max(1) as f32
-        } else if let Some(crystals) = canisters
+        } else if let Ok(crystals) = canisters
             .get(parent.parent())
             .map(|canister| canister.crystals)
             .or_else(|_| {
@@ -773,7 +773,6 @@ fn fill_strips(
                     .get(parent.parent())
                     .map(|model| model.crystals)
             })
-            .ok()
         {
             pod_share(crystals.units() as f32 / canister_config.capacity.max(1) as f32)
         } else if let Ok(rig) = rigs.get(parent.parent()) {

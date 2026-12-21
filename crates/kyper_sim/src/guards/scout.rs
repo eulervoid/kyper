@@ -5,8 +5,10 @@
 //! for [`GuardScoutConfig::signal_ticks`]: a pulse that exposes it and makes a noise
 //! ([`NoiseKind::GuardSignal`]). Only a finished signal enters the sighting into
 //! [`GuardIntel`]; shooting the scout or breaking its line of sight before then stops it,
-//! and nobody learns of the ship. After reporting, it shadows the ship at
-//! [`GuardScoutConfig::shadow_range`] and keeps reporting while it sees it.
+//! and nobody learns of the ship. It holds still relative to the ship while it signals, so
+//! it doesn't lose it by moving. After reporting, it shadows the ship, closing in to
+//! [`GuardScoutConfig::shadow_range`] but never backing off, and keeps reporting while it
+//! sees it.
 //!
 //! What a scout does next is chosen by the authoritative instance; its flight is predicted
 //! like a grappler's.
@@ -58,7 +60,8 @@ pub struct GuardScoutConfig {
     pub roam_leg: f32,
     /// How fast (1/s) it slows down near where it is going: wanted speed per metre left.
     pub braking_rate: f32,
-    /// How far (m) from a ship it signals about or shadows it keeps.
+    /// How far (m) from a ship it shadows it closes in to; it holds still while it
+    /// signals, and never backs off from a ship it only sees closer.
     pub shadow_range: f32,
     /// How long (ticks) it signals before the sighting reaches the Guards.
     pub signal_ticks: u32,
@@ -371,17 +374,22 @@ pub(super) fn steer_scouts(
             GuardScout::Investigating { point, .. } => {
                 towards(point, scout_config.investigate_speed)
             }
-            GuardScout::Signalling { target, .. } | GuardScout::Shadowing { target } => {
-                match ships.get(target) {
-                    // Keep its distance on the side it is on, moving with the ship.
-                    Ok((ship_position, ship_velocity)) => {
-                        let from_ship = (here - ship_position.0).normalize_or(Vec2::Y);
-                        let station = ship_position.0 + from_ship * scout_config.shadow_range;
-                        ship_velocity.0 + towards(station, scout_config.shadow_speed)
-                    }
-                    Err(_) => Vec2::ZERO,
+            GuardScout::Signalling { target, .. } => match ships.get(target) {
+                // Hold still relative to the ship: moving could lose it before the end.
+                Ok((_, ship_velocity)) => ship_velocity.0,
+                Err(_) => Vec2::ZERO,
+            },
+            GuardScout::Shadowing { target } => match ships.get(target) {
+                // Close in to its distance, on the side it is on, moving with the ship;
+                // never back off from a ship it only sees up close (in shadow, in fog).
+                Ok((ship_position, ship_velocity)) => {
+                    let offset = here - ship_position.0;
+                    let distance = offset.length().min(scout_config.shadow_range);
+                    let station = ship_position.0 + offset.normalize_or(Vec2::Y) * distance;
+                    ship_velocity.0 + towards(station, scout_config.shadow_speed)
                 }
-            }
+                Err(_) => Vec2::ZERO,
+            },
         };
         if scout.signalling().is_some() {
             // The pulse gives it away.

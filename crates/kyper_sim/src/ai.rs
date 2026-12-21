@@ -219,9 +219,11 @@ pub enum AiGoal {
     ShootSeeker {
         seeker: Entity,
     },
-    /// Shoot down a Guard scout signalling about us before the Guards learn where we are.
+    /// Shoot down a Guard scout signalling about us before the Guards learn where we are,
+    /// opening fire at `fire_from_tick` (the pilot's reaction time).
     ShootScout {
         scout: Entity,
+        fire_from_tick: u64,
     },
     /// Get away from `threat`, an enemy it expects to lose against: hide at `hide_at`,
     /// behind a rock from where it last saw the threat, and keep out of sight until
@@ -728,7 +730,20 @@ pub(crate) fn choose_goals(
         pilot.goal = if let Some(seeker) = seeker {
             AiGoal::ShootSeeker { seeker }
         } else if let Some(scout) = scout {
-            AiGoal::ShootScout { scout }
+            let fire_from_tick = if let AiGoal::ShootScout {
+                scout: shooting,
+                fire_from_tick,
+            } = pilot.goal
+                && shooting == scout
+            {
+                fire_from_tick
+            } else {
+                tick.0 + config.reaction_ticks as u64
+            };
+            AiGoal::ShootScout {
+                scout,
+                fire_from_tick,
+            }
         } else if let Some(flee) = flee {
             flee
         } else if let Some((enemy, _)) = enemy {
@@ -950,15 +965,20 @@ fn fly_to_goals(
                     thrust = steer(velocity.0, away, config.cruise_speed, 0.0);
                 }
             }
-            AiGoal::ShootScout { scout } => {
+            AiGoal::ShootScout {
+                scout,
+                fire_from_tick,
+            } => {
                 if let Ok((target, target_velocity)) = bodies.get(scout) {
-                    // Perfect aim and no reaction time, like a seeker: it must die before
-                    // its signal is done. Close in while it is out of range.
+                    // Perfect aim, like at a seeker, after the reaction time: a pilot gets
+                    // about half a second to kill it before its signal is done. Close in
+                    // while it is out of range.
                     let offset = target.0 - here;
                     let relative_velocity =
                         target_velocity.map_or(Vec2::ZERO, |v| v.0) - velocity.0;
                     next.aim = offset + relative_velocity * flight_time(offset.length());
-                    next.fire = barrel.angle_to(next.aim).abs() < config.fire_tolerance
+                    next.fire = tick.0 >= fire_from_tick
+                        && barrel.angle_to(next.aim).abs() < config.fire_tolerance
                         && in_range(next.aim.length());
                     if !in_range(offset.length() * 1.5) {
                         thrust = steer(velocity.0, target.0, config.cruise_speed, 0.0);

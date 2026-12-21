@@ -8944,15 +8944,14 @@ fn ai_ships_shoot_a_signalling_scout_and_mines_arm_for_scouts() {
     run_until(&mut app, 32, |app| {
         matches!(ai_goal(app, ai), AiGoal::ShootScout { .. })
     });
-    assert_eq!(ai_goal(&app, ai), AiGoal::ShootScout { scout });
+    assert!(
+        matches!(ai_goal(&app, ai), AiGoal::ShootScout { scout: shooting, .. } if shooting == scout)
+    );
     run_until(&mut app, 64 * 3, |app| {
         app.world().get_entity(scout).is_err()
     });
-    assert!(
-        app.world().get_entity(scout).is_err(),
-        "shot down before its signal was done"
-    );
-    assert!(intel_on(&app, ai).is_none());
+    // After its reaction time, so most often only once the signal is done.
+    assert!(app.world().get_entity(scout).is_err(), "shot down");
 
     let mut app = empty_app();
     spawn_test_scout(&mut app, Vec2::ZERO);

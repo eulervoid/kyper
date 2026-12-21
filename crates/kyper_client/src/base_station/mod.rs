@@ -43,17 +43,16 @@ use lightyear::prelude::client::Client;
 use lightyear::prelude::{LocalId, MessageReceiver, MessageSender};
 
 use crate::button_labels::ButtonLabels;
+use crate::icons::{Icon, IconNode, accent_color};
 use crate::lobby::{own_seat, server_match_status};
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
 use crate::ui::{self, DIM, DefaultFocus, GAP, INK, PAPER, RULE, Step, TAN, TEXT, TITLE, UiFont};
 use crate::{GameState, net};
-use catalog::ThingIcons;
 use configurator::{SpineDrafts, spawn_configurator, spawn_preview};
 
 pub fn plugin(app: &mut App) {
     app.add_plugins(configurator::plugin)
         .init_resource::<LocalProfiles>()
-        .init_resource::<ThingIcons>()
         .init_resource::<Tab>()
         .init_resource::<DetailsView>()
         .add_observer(switch_tab)
@@ -74,6 +73,7 @@ pub fn plugin(app: &mut App) {
                 show_tab_buttons,
                 show_controls_hint,
                 (show_profiles, show_details).after(show_tab),
+                tint_row_icons,
                 show_ready_button,
                 show_launch_button,
                 show_server_status,
@@ -392,10 +392,10 @@ struct ServerStatus;
 /// A player's column: the gear and the ship on the loadout tab, two lists on the trader's.
 const COLUMN_WIDTH: f32 = 600.0;
 const GEAR_COLUMN_WIDTH: f32 = 285.0;
-/// Icons a UI pixel per icon pixel in the lists, within the rows' 22 px font, and four
-/// times that in the details.
-const ICON_SIZE: f32 = catalog::ICON_PIXELS as f32;
-const DETAILS_ICON_SIZE: f32 = (catalog::ICON_PIXELS * 4) as f32;
+/// Icons a little larger than the HUD's in the lists, to sit with the rows' text, and four
+/// times the HUD's in the details.
+const ICON_SIZE: f32 = 16.0;
+const DETAILS_ICON_SIZE: f32 = 56.0;
 /// A number cell of a list row: a count or a price.
 const CELL_WIDTH: f32 = 36.0;
 const ARROW_WIDTH: f32 = 11.0;
@@ -571,7 +571,7 @@ fn spawn_details_panel(panel: &mut ChildSpawnerCommands, font: &UiFont) {
         .with_children(|details| {
             details.spawn((
                 DetailsIcon,
-                ImageNode::default(),
+                IconNode(Icon::NoItem),
                 Node {
                     width: px(DETAILS_ICON_SIZE),
                     height: px(DETAILS_ICON_SIZE),
@@ -606,7 +606,6 @@ fn show_tab(
     mut commands: Commands,
     tab: Res<Tab>,
     font: Res<UiFont>,
-    icons: Res<ThingIcons>,
     bodies: Query<(Entity, Ref<TabBody>)>,
     parents: Query<&ChildOf>,
     items: Query<(), With<ui::MenuItem>>,
@@ -627,8 +626,8 @@ fn show_tab(
         commands.entity(entity).with_children(|column| {
             spawn_player_line(column, &font, &body);
             let first_row = match *tab {
-                Tab::Loadout => spawn_loadout_tab(column, &font, &icons, &body),
-                Tab::Trader => spawn_trader_tab(column, &font, &icons, body.player),
+                Tab::Loadout => spawn_loadout_tab(column, &font, &body),
+                Tab::Trader => spawn_trader_tab(column, &font, body.player),
             };
             first_rows.push((body.player, first_row));
         });
@@ -661,12 +660,7 @@ fn spawn_player_line(column: &mut ChildSpawnerCommands, font: &UiFont, body: &Ta
 }
 
 /// The gear the ship takes in beside the ship's fitting. Returns the first row.
-fn spawn_loadout_tab(
-    column: &mut ChildSpawnerCommands,
-    font: &UiFont,
-    icons: &ThingIcons,
-    body: &TabBody,
-) -> Entity {
+fn spawn_loadout_tab(column: &mut ChildSpawnerCommands, font: &UiFont, body: &TabBody) -> Entity {
     let player = body.player;
     let mut first_row = Entity::PLACEHOLDER;
     column
@@ -685,7 +679,7 @@ fn spawn_loadout_tab(
                 })
                 .with_children(|gear| {
                     gear.spawn(font.label("Weapon"));
-                    first_row = spawn_weapon_row(gear, font, icons, player);
+                    first_row = spawn_weapon_row(gear, font, player);
                     spawn_list_header(gear, font, "Hold", &["", "TAKE", "", "STASH"]);
                     gear.spawn(list()).with_children(|list| {
                         let parts = ItemKind::ALL
@@ -693,7 +687,7 @@ fn spawn_loadout_tab(
                             .into_iter()
                             .chain(WeaponKind::ALL.map(LoadoutPart::SpareWeapon));
                         for part in parts {
-                            spawn_hold_row(list, font, icons, player, part);
+                            spawn_hold_row(list, font, player, part);
                         }
                     });
                     gear.spawn((HoldText(player), font.text("", TEXT, DIM)));
@@ -712,12 +706,7 @@ fn spawn_loadout_tab(
 
 /// Gear and modules, each with what selling one pays, how many the stash holds and what
 /// buying one costs. Returns the first row.
-fn spawn_trader_tab(
-    column: &mut ChildSpawnerCommands,
-    font: &UiFont,
-    icons: &ThingIcons,
-    player: usize,
-) -> Entity {
+fn spawn_trader_tab(column: &mut ChildSpawnerCommands, font: &UiFont, player: usize) -> Entity {
     let gear: Vec<Thing> = catalog::all_things()
         .filter(|thing| matches!(thing, Thing::Item(_) | Thing::Weapon(_)))
         .filter(|&thing| price(thing).is_some())
@@ -744,7 +733,7 @@ fn spawn_trader_tab(
                         spawn_list_header(side, font, caption, &cells);
                         side.spawn(list()).with_children(|list| {
                             for thing in things {
-                                rows.push(spawn_trader_row(list, font, icons, player, thing));
+                                rows.push(spawn_trader_row(list, font, player, thing));
                             }
                         });
                     });
@@ -814,9 +803,10 @@ fn stepper_row() -> impl Bundle {
     )
 }
 
-fn icon(handle: Handle<Image>) -> impl Bundle {
+/// `thing`'s icon in a row, tinted by [`tint_row_icons`].
+fn icon(thing: Thing) -> impl Bundle {
     (
-        ImageNode::new(handle),
+        IconNode(Icon::Thing(thing)),
         Node {
             width: px(ICON_SIZE),
             height: px(ICON_SIZE),
@@ -824,6 +814,27 @@ fn icon(handle: Handle<Image>) -> impl Bundle {
             ..default()
         },
     )
+}
+
+/// Tints each row's icon in its thing's accent colour, or in the text's ink on the
+/// focused row, whose fill would wash the accent out.
+fn tint_row_icons(
+    focus: Res<InputFocus>,
+    rows: Query<(Entity, &Children), With<ui::MenuItem>>,
+    mut icons: Query<(&IconNode, &mut ImageNode), Without<DetailsIcon>>,
+) {
+    for (row, children) in &rows {
+        let focused = focus.get() == Some(row);
+        for child in children {
+            let Ok((&IconNode(Icon::Thing(thing)), mut image)) = icons.get_mut(*child) else {
+                continue;
+            };
+            let color = if focused { INK } else { accent_color(thing) };
+            if image.color != color {
+                image.color = color;
+            }
+        }
+    }
 }
 
 fn row_name(font: &UiFont, name: &str) -> impl Bundle {
@@ -867,12 +878,7 @@ fn spawn_arrow(row: &mut ChildSpawnerCommands, font: &UiFont, by: i32) {
 
 /// The fitted weapon: its icon, and its name between arrows that step through the weapons
 /// the stash holds.
-fn spawn_weapon_row(
-    gear: &mut ChildSpawnerCommands,
-    font: &UiFont,
-    icons: &ThingIcons,
-    player: usize,
-) -> Entity {
+fn spawn_weapon_row(gear: &mut ChildSpawnerCommands, font: &UiFont, player: usize) -> Entity {
     let part = LoadoutPart::Weapon;
     let mut row = gear.spawn((stepper_row(), LoadoutRow { player, part }));
     row.observe(ui::step_on_activate)
@@ -880,7 +886,7 @@ fn spawn_weapon_row(
         .with_children(|row| {
             row.spawn((
                 FittedWeaponIcon(player),
-                icon(icons.get(Thing::Weapon(Loadout::FREE_WEAPON))),
+                icon(Thing::Weapon(Loadout::FREE_WEAPON)),
             ));
             spawn_arrow(row, font, -1);
             row.spawn((
@@ -901,7 +907,6 @@ fn spawn_weapon_row(
 fn spawn_hold_row(
     list: &mut ChildSpawnerCommands,
     font: &UiFont,
-    icons: &ThingIcons,
     player: usize,
     part: LoadoutPart,
 ) {
@@ -914,7 +919,7 @@ fn spawn_hold_row(
         .observe(ui::step_on_activate)
         .observe(step_loadout)
         .with_children(|row| {
-            row.spawn(icon(icons.get(thing)));
+            row.spawn(icon(thing));
             row.spawn(row_name(font, &name));
             spawn_arrow(row, font, -1);
             row.spawn(cell(font, LoadoutValue { player, part }));
@@ -928,7 +933,6 @@ fn spawn_hold_row(
 fn spawn_trader_row(
     list: &mut ChildSpawnerCommands,
     font: &UiFont,
-    icons: &ThingIcons,
     player: usize,
     thing: Thing,
 ) -> Entity {
@@ -950,7 +954,7 @@ fn spawn_trader_row(
     row.observe(ui::step_on_activate)
         .observe(trade)
         .with_children(|row| {
-            row.spawn(icon(icons.get(thing)));
+            row.spawn(icon(thing));
             row.spawn(row_name(font, catalog::name(thing)));
             row.spawn(price_cell(sell_price(thing)));
             spawn_arrow(row, font, -1);
@@ -1158,7 +1162,6 @@ fn show_profiles(
     server_profiles: Query<&ServerProfile>,
     hold_config: Res<HoldConfig>,
     modules: Res<ModuleConfig>,
-    icons: Res<ThingIcons>,
     mut texts: Query<(
         &mut Text,
         Option<&CreditsText>,
@@ -1166,7 +1169,7 @@ fn show_profiles(
         Option<&StashCount>,
         Option<&HoldText>,
     )>,
-    mut weapon_icons: Query<(&FittedWeaponIcon, &mut ImageNode)>,
+    mut weapon_icons: Query<(&FittedWeaponIcon, &mut IconNode)>,
 ) {
     let shown = shown_profiles(*session, &profiles, &server_profiles);
     for (mut text, credits, value, stash_count, hold) in &mut texts {
@@ -1197,12 +1200,9 @@ fn show_profiles(
             text.0 = shown_text;
         }
     }
-    for (FittedWeaponIcon(player), mut image) in &mut weapon_icons {
+    for (FittedWeaponIcon(player), mut icon) in &mut weapon_icons {
         if let Some(profile) = shown.get(*player) {
-            let handle = icons.get(Thing::Weapon(profile.loadout.weapon));
-            if image.image != handle {
-                image.image = handle;
-            }
+            icon.set_if_neq(IconNode(Icon::Thing(Thing::Weapon(profile.loadout.weapon))));
         }
     }
 }
@@ -1238,12 +1238,11 @@ fn show_details(
     server_profiles: Query<&ServerProfile>,
     roster: Res<Roster>,
     labels: ButtonLabels,
-    icons: Res<ThingIcons>,
     hold_config: Res<HoldConfig>,
     loadout_rows: Query<&LoadoutRow>,
     trader_rows: Query<&TraderRow>,
     mut panels: Query<&mut Node, With<DetailsPanel>>,
-    mut details_icons: Query<&mut ImageNode, With<DetailsIcon>>,
+    mut details_icons: Query<(&mut IconNode, &mut ImageNode), With<DetailsIcon>>,
     mut lines: Query<(&DetailsText, &mut Text)>,
 ) {
     let display = match *view {
@@ -1268,14 +1267,14 @@ fn show_details(
             trader_rows.get(focused).ok().map(|row| row.thing)
         }
     });
-    for mut image in &mut details_icons {
-        let (handle, color) = match thing {
-            Some(thing) => (icons.get(thing), Color::WHITE),
-            None => (Handle::default(), Color::NONE),
+    for (mut icon, mut image) in &mut details_icons {
+        let color = match thing {
+            Some(thing) => {
+                icon.set_if_neq(IconNode(Icon::Thing(thing)));
+                accent_color(thing)
+            }
+            None => Color::NONE,
         };
-        if image.image != handle {
-            image.image = handle;
-        }
         if image.color != color {
             image.color = color;
         }

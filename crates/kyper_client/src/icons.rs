@@ -1,23 +1,36 @@
-//! The HUD's icons: line drawings like the parts of a technical drawing (hairline outlines,
-//! dashed construction lines, hatched surfaces), drawn with tiny-skia at the scale of the
-//! view they show on, so they stay smooth at any window scale. The pixel font stays for
-//! the numbers; the icons are vector.
+//! The game's icons: line drawings like the parts of a technical drawing (hairline
+//! outlines, dashed construction lines, hatched surfaces), drawn with tiny-skia at the size
+//! they show at, so they stay sharp at any window scale and any size. The pixel font stays
+//! for the numbers; the icons are vector. The HUD and the base station share them: every
+//! [`Thing`] (item, weapon, module) has one icon, wherever it shows.
 //!
 //! Icons are drawn white and tinted by their [`ImageNode`]'s colour, so a state's colour
-//! (quiet, highlighted, an item's) is a tint, not a separate image. An icon is drawn once
-//! per state and scale ([`IconImages`]).
+//! (quiet, highlighted, a thing's [`accent_color`]) is a tint, not a separate image. An
+//! icon is drawn once per size on screen ([`IconImages`]).
 
 use std::f32::consts::{PI, TAU};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::ui::UiSystems;
+use kyper_sim::fitting::{Bow, Core, Engine, Jets, Module};
 use kyper_sim::prelude::*;
 use tiny_skia::{
     FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, StrokeDash, Transform,
 };
 
 use crate::button_labels::FaceShape;
+use crate::hud::item_color;
+use crate::render::{
+    CANNON_COLOR, CHARGE_CANNON_COLOR, GRENADE_LAUNCHER_COLOR, LOCAL_SHIP_COLOR, MINING_LASER_COLOR,
+};
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<IconImages>()
+        // After layout, so each icon is drawn at the size it shows at.
+        .add_systems(PostUpdate, draw_icons.after(UiSystems::Layout));
+}
 
 /// How many steps a ring gauge (the evac's) moves in; each is an image of its own.
 pub const RING_STEPS: u8 = 32;
@@ -27,8 +40,8 @@ pub const RING_STEPS: u8 = 32;
 pub enum Icon {
     Shield,
     Hull,
-    Weapon(WeaponKind),
-    Item(ItemKind),
+    /// An item, weapon or module.
+    Thing(Thing),
     /// No item is ready: an empty slot.
     NoItem,
     Drill(DrillStage),
@@ -72,11 +85,12 @@ impl EvacIcon {
 }
 
 impl Icon {
-    /// Size (logical px).
+    /// Size (logical px) on the HUD, and the units it is drawn in: shown larger, it is
+    /// drawn larger.
     pub fn size(self) -> Vec2 {
         match self {
             Icon::Shield | Icon::Hull | Icon::Banked => Vec2::splat(12.0),
-            Icon::Weapon(_) | Icon::Item(_) | Icon::NoItem => Vec2::splat(14.0),
+            Icon::Thing(_) | Icon::NoItem => Vec2::splat(14.0),
             Icon::Drill(_) => Vec2::splat(18.0),
             Icon::Signal(_) => Vec2::new(20.0, 12.0),
             Icon::Evac(_) => Vec2::splat(20.0),
@@ -88,8 +102,9 @@ impl Icon {
         match self {
             Icon::Shield => shield(sketch),
             Icon::Hull => hull(sketch),
-            Icon::Weapon(kind) => weapon(sketch, kind),
-            Icon::Item(kind) => item(sketch, kind),
+            Icon::Thing(Thing::Item(kind)) => item(sketch, kind),
+            Icon::Thing(Thing::Weapon(kind)) => weapon(sketch, kind),
+            Icon::Thing(Thing::Module(module)) => module_icon(sketch, module),
             Icon::NoItem => {
                 sketch.dash = Some(2.0);
                 sketch.ink = 0.6;
@@ -125,42 +140,53 @@ impl IconNode {
     }
 }
 
-/// The images drawn so far, by icon and scale (in hundredths).
+/// The images drawn so far, by icon and size on screen (physical px).
 #[derive(Resource, Default)]
-pub struct IconImages(Vec<(Icon, u32, Handle<Image>)>);
+pub struct IconImages(Vec<(Icon, UVec2, Handle<Image>)>);
 
-/// Gives each icon node the image of its icon at its view's scale, drawing it the first
-/// time.
-pub fn draw_icons(
+/// Gives each icon node the image of its icon at the size it shows at, drawing it the
+/// first time.
+fn draw_icons(
     mut images: ResMut<Assets<Image>>,
     mut drawn: ResMut<IconImages>,
     mut icons: Query<(&IconNode, &ComputedNode, &mut ImageNode)>,
 ) {
     for (&IconNode(icon), computed, mut image_node) in &mut icons {
-        let scale = 1.0 / computed.inverse_scale_factor.max(f32::EPSILON);
-        let scale_key = (scale * 100.0).round() as u32;
-        let handle =
-            match drawn.0.iter().find(|(drawn_icon, drawn_scale, _)| {
-                *drawn_icon == icon && *drawn_scale == scale_key
-            }) {
-                Some((.., handle)) => handle.clone(),
-                None => {
-                    let handle = images.add(rasterize(icon, scale_key as f32 / 100.0));
-                    drawn.0.push((icon, scale_key, handle.clone()));
-                    handle
-                }
-            };
+        let size = computed.size().round().as_uvec2();
+        if size.min_element() == 0 {
+            continue;
+        }
+        let handle = match drawn
+            .0
+            .iter()
+            .find(|(drawn_icon, drawn_size, _)| *drawn_icon == icon && *drawn_size == size)
+        {
+            Some((.., handle)) => handle.clone(),
+            None => {
+                let ui_scale = 1.0 / computed.inverse_scale_factor.max(f32::EPSILON);
+                let handle = images.add(rasterize(icon, size, ui_scale));
+                drawn.0.push((icon, size, handle.clone()));
+                handle
+            }
+        };
         if image_node.image != handle {
             image_node.image = handle;
         }
     }
 }
 
-fn rasterize(icon: Icon, scale: f32) -> Image {
-    let size = (icon.size() * scale).round().max(Vec2::ONE);
+/// `icon` drawn `size` physical px large, on a screen of `ui_scale` physical px per
+/// logical px.
+///
+/// Lines are a logical px wide at the icon's own size and thicken slower than the icon
+/// grows, so a large icon stays a fine drawing rather than a magnified one.
+fn rasterize(icon: Icon, size: UVec2, ui_scale: f32) -> Image {
+    let scale = size.x as f32 / icon.size().x;
+    let magnification = (scale / ui_scale).max(1.0);
     let mut sketch = Sketch {
-        pixmap: Pixmap::new(size.x as u32, size.y as u32).expect("an icon is never empty"),
+        pixmap: Pixmap::new(size.x, size.y).expect("an icon is never empty"),
         scale,
+        line_scale: ui_scale * magnification.sqrt() / scale,
         ink: 1.0,
         width: 1.0,
         dash: None,
@@ -178,8 +204,8 @@ fn rasterize(icon: Icon, scale: f32) -> Image {
         .collect();
     Image::new(
         Extent3d {
-            width: size.x as u32,
-            height: size.y as u32,
+            width: size.x,
+            height: size.y,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
@@ -189,11 +215,13 @@ fn rasterize(icon: Icon, scale: f32) -> Image {
     )
 }
 
-/// A pen on an icon's pixmap, in logical px from its top left corner. Draws white at
-/// `ink` opacity, `width` px wide, dashed when `dash` (dash and gap length) is set.
+/// A pen on an icon's pixmap, in the icon's units ([`Icon::size`]) from its top left
+/// corner, `scale` physical px each. Draws white at `ink` opacity, `width` wide (times
+/// `line_scale`, see [`rasterize`]), dashed when `dash` (dash and gap length) is set.
 struct Sketch {
     pixmap: Pixmap,
     scale: f32,
+    line_scale: f32,
     ink: f32,
     width: f32,
     dash: Option<f32>,
@@ -216,7 +244,7 @@ impl Sketch {
             return;
         };
         let stroke = Stroke {
-            width: self.width,
+            width: self.width * self.line_scale,
             line_cap: LineCap::Butt,
             line_join: LineJoin::Miter,
             dash: self
@@ -465,6 +493,225 @@ fn item(sketch: &mut Sketch, kind: ItemKind) {
     }
 }
 
+/// A module from above, nose up, as it sits in a ship: engines and their flames point
+/// down, out of the back.
+fn module_icon(sketch: &mut Sketch, module: Module) {
+    match module {
+        Module::Bow(Bow::Basic) => {
+            sketch.polygon(&[
+                (7.0, 0.5),
+                (10.5, 8.0),
+                (10.5, 12.5),
+                (3.5, 12.5),
+                (3.5, 8.0),
+            ]);
+            jet_nozzles(sketch, 9.5, 1.5);
+            sketch.ink = 0.5;
+            sketch.dash = Some(1.0);
+            sketch.line((7.0, 3.0), (7.0, 12.5));
+        }
+        Module::Bow(Bow::Ram) => {
+            sketch.polygon(&[(1.0, 1.0), (13.0, 1.0), (13.0, 4.0), (1.0, 4.0)]);
+            sketch.polygon(&[(3.0, 4.0), (11.0, 4.0), (11.0, 12.5), (3.0, 12.5)]);
+            // The plate's hatching, as a section is drawn.
+            sketch.ink = 0.55;
+            for x in [2.0, 5.0, 8.0, 11.0] {
+                sketch.line((x, 4.0), (x + 2.0, 1.0));
+            }
+        }
+        Module::Core(core) => {
+            let center = (7.0, 7.0);
+            let half = match core {
+                Core::Basic => 4.0,
+                Core::Large | Core::Fusion => 6.0,
+            };
+            sketch.polygon(&[
+                (7.0 - half, 7.0 - half),
+                (7.0 + half, 7.0 - half),
+                (7.0 + half, 7.0 + half),
+                (7.0 - half, 7.0 + half),
+            ]);
+            match core {
+                Core::Basic => sketch.circle(center, 2.0),
+                Core::Large | Core::Fusion => {
+                    sketch.circle(center, 4.0);
+                    sketch.ink = 0.55;
+                    sketch.circle(center, 2.2);
+                }
+            }
+            // The fusion core's field coils round its ring.
+            if core == Core::Fusion {
+                sketch.ink = 1.0;
+                for coil in 0..8 {
+                    let angle = coil as f32 * TAU / 8.0;
+                    sketch.line(on_circle(center, 4.0, angle), on_circle(center, 5.6, angle));
+                }
+            }
+            sketch.ink = 1.0;
+            sketch.fill_circle(center, 1.0);
+        }
+        Module::Frame => {
+            sketch.polygon(&[(3.5, 1.0), (10.5, 1.0), (10.5, 13.0), (3.5, 13.0)]);
+            sketch.ink = 0.5;
+            sketch.line((3.5, 1.0), (10.5, 13.0));
+            sketch.line((10.5, 1.0), (3.5, 13.0));
+            sketch.ink = 1.0;
+            // An engine on each flank, its nozzle out of the back.
+            for (inner, outer) in [(3.5, 0.5), (10.5, 13.5)] {
+                sketch.polyline(&[(inner, 5.0), (outer, 5.0), (outer, 9.0), (inner, 9.0)]);
+                sketch.fill_circle(((inner + outer) / 2.0, 7.0), 0.7);
+            }
+        }
+        Module::CargoPod => {
+            sketch.polygon(&[(2.0, 1.0), (12.0, 1.0), (12.0, 13.0), (2.0, 13.0)]);
+            sketch.line((2.0, 3.5), (12.0, 3.5));
+            // A crate in the hold.
+            sketch.ink = 0.6;
+            sketch.polygon(&[(4.5, 6.0), (9.5, 6.0), (9.5, 11.0), (4.5, 11.0)]);
+            sketch.line((4.5, 6.0), (9.5, 11.0));
+            sketch.line((9.5, 6.0), (4.5, 11.0));
+        }
+        Module::Stern => {
+            sketch.polygon(&[(2.0, 1.0), (12.0, 1.0), (10.0, 8.5), (4.0, 8.5)]);
+            jet_nozzles(sketch, 4.0, 1.8);
+            nozzle(sketch, 7.0, 8.5, 2.0, 3.0);
+            flame(sketch, &[7.0], 12.0);
+        }
+        Module::Engine(engine) => {
+            let (half, length) = match engine {
+                Engine::Small | Engine::Vectored => (2.0, 4.0),
+                Engine::Large => (3.5, 5.0),
+            };
+            let mount = 5.0 - length / 2.0;
+            sketch.polygon(&[
+                (7.0 - half, mount),
+                (7.0 + half, mount),
+                (7.0 + half, 5.0),
+                (7.0 - half, 5.0),
+            ]);
+            nozzle(sketch, 7.0, 5.0, half, length);
+            let exit = 5.0 + length;
+            match engine {
+                Engine::Small => flame(sketch, &[7.0], exit + 1.0),
+                Engine::Large => flame(sketch, &[5.0, 7.0, 9.0], exit + 1.0),
+                // The nozzle swivels on its gimbal: a hinge and its swing.
+                Engine::Vectored => {
+                    flame(sketch, &[7.0], exit + 1.0);
+                    sketch.fill_circle((7.0, 5.0), 0.8);
+                    sketch.ink = 0.8;
+                    sketch.arc((7.0, 5.0), 7.5, 0.78 * PI, 1.22 * PI);
+                    arrow_head(sketch, on_circle((7.0, 5.0), 7.5, 0.78 * PI), 0.28 * PI);
+                    arrow_head(sketch, on_circle((7.0, 5.0), 7.5, 1.22 * PI), 1.72 * PI);
+                    sketch.ink = 1.0;
+                }
+            }
+        }
+        Module::Jets(jets) => {
+            sketch.polygon(&[(6.0, 1.0), (8.0, 1.0), (8.0, 13.0), (6.0, 13.0)]);
+            let reach = match jets {
+                Jets::Basic | Jets::Vectored => 2.5,
+                Jets::Strong => 4.0,
+            };
+            for side in [-1.0, 1.0] {
+                let root = 7.0 + side;
+                let mouth = 7.0 + side * (1.0 + reach);
+                let flare = reach / 2.5;
+                sketch.polygon(&[
+                    (root, 6.0),
+                    (mouth, 7.0 - flare),
+                    (mouth, 7.0 + flare),
+                    (root, 8.0),
+                ]);
+                sketch.ink = 0.6;
+                sketch.dash = Some(1.0);
+                let puffs: &[f32] = match jets {
+                    Jets::Basic | Jets::Vectored => &[7.0],
+                    Jets::Strong => &[6.0, 8.0],
+                };
+                for &y in puffs {
+                    sketch.line((mouth + side * 0.5, y), (side.mul_add(7.0, 7.0), y));
+                }
+                sketch.dash = None;
+                // On gimbals: they push forwards and backwards too.
+                if jets == Jets::Vectored {
+                    sketch.ink = 0.7;
+                    let x = 7.0 + side * 4.0;
+                    sketch.line((x, 4.5), (x, 1.5));
+                    sketch.line((x, 9.5), (x, 12.5));
+                    arrow_head(sketch, (x, 1.5), 0.0);
+                    arrow_head(sketch, (x, 12.5), PI);
+                }
+                sketch.ink = 1.0;
+            }
+        }
+    }
+}
+
+/// A rocket nozzle's bell from above, out of the back from (`x`, `throat`): `half` wide at
+/// the throat, flaring over `length`.
+fn nozzle(sketch: &mut Sketch, x: f32, throat: f32, half: f32, length: f32) {
+    let mouth = half + length * 0.3;
+    sketch.polygon(&[
+        (x - half, throat),
+        (x + half, throat),
+        (x + mouth, throat + length),
+        (x - mouth, throat + length),
+    ]);
+}
+
+/// Flames out of the back, dashed, from `top` to the icon's bottom edge.
+fn flame(sketch: &mut Sketch, columns: &[f32], top: f32) {
+    sketch.ink = 0.6;
+    sketch.dash = Some(1.0);
+    for &x in columns {
+        sketch.line((x, top), (x, 14.0));
+    }
+    sketch.dash = None;
+    sketch.ink = 1.0;
+}
+
+/// A pair of small manoeuvring jets on a hull's flanks at `y`, sticking out `reach` from
+/// the 3.5–10.5 hull.
+fn jet_nozzles(sketch: &mut Sketch, y: f32, reach: f32) {
+    for (edge, side) in [(3.5, -1.0), (10.5, 1.0)] {
+        let mouth = edge + side * reach;
+        sketch.polygon(&[
+            (edge, y - 0.7),
+            (mouth, y - 1.2),
+            (mouth, y + 1.2),
+            (edge, y + 0.7),
+        ]);
+    }
+}
+
+/// An open arrow head at `tip`, pointing `angle` (radians, clockwise from the top).
+fn arrow_head(sketch: &mut Sketch, tip: Point, angle: f32) {
+    let back = |turn: f32| on_circle(tip, 1.5, angle + PI + turn);
+    sketch.polyline(&[back(-0.6), tip, back(0.6)]);
+}
+
+/// The colour `thing`'s icon is tinted in, its point picked out: an item or weapon in the
+/// colour it's drawn in on the field, a module in the livery, its glow or its flame.
+pub fn accent_color(thing: Thing) -> Color {
+    match thing {
+        Thing::Item(kind) => item_color(kind),
+        Thing::Weapon(WeaponKind::MiningLaser) => MINING_LASER_COLOR,
+        Thing::Weapon(WeaponKind::Cannon) => CANNON_COLOR,
+        Thing::Weapon(WeaponKind::ChargeCannon) => CHARGE_CANNON_COLOR,
+        Thing::Weapon(WeaponKind::GrenadeLauncher) => GRENADE_LAUNCHER_COLOR,
+        Thing::Module(Module::Core(_)) => CORE_GLOW_COLOR,
+        Thing::Module(Module::Engine(_) | Module::Jets(_)) => FLAME_COLOR,
+        Thing::Module(Module::Bow(_) | Module::Frame | Module::CargoPod | Module::Stern) => {
+            LOCAL_SHIP_COLOR
+        }
+    }
+}
+
+/// The flames of engines, jets and rockets.
+const FLAME_COLOR: Color = Color::srgb(1.0, 0.6, 0.25);
+/// The glow of a ship's core.
+const CORE_GLOW_COLOR: Color = Color::srgb(0.4, 1.0, 0.8);
+
 /// The drill from the side: the ship's bow at the bottom, nose up, the rock along the top
 /// (a hatched line, as a surface is drawn), and the clamp arms (hinged, with a claw) and
 /// the bit between.
@@ -678,11 +925,21 @@ mod tests {
     fn every_icon() -> Vec<Vec<Icon>> {
         vec![
             vec![Icon::Shield, Icon::Hull, Icon::Banked],
-            WeaponKind::ALL.map(Icon::Weapon).to_vec(),
+            WeaponKind::ALL
+                .map(|kind| Icon::Thing(Thing::Weapon(kind)))
+                .to_vec(),
             ItemKind::ALL
-                .map(Icon::Item)
+                .map(|kind| Icon::Thing(Thing::Item(kind)))
                 .into_iter()
                 .chain([Icon::NoItem])
+                .collect(),
+            Module::ALL[..7]
+                .iter()
+                .map(|&module| Icon::Thing(Thing::Module(module)))
+                .collect(),
+            Module::ALL[7..]
+                .iter()
+                .map(|&module| Icon::Thing(Thing::Module(module)))
                 .collect(),
             [
                 DrillStage::Idle,
@@ -724,7 +981,7 @@ mod tests {
     #[test]
     fn every_icon_draws_something() {
         for icon in every_icon().into_iter().flatten() {
-            let image = rasterize(icon, 2.0);
+            let image = rasterize(icon, (icon.size() * 2.0).as_uvec2(), 2.0);
             let data = image.data.expect("drawn on the CPU");
             assert!(
                 data.chunks(4).any(|pixel| pixel[3] > 0),
@@ -749,7 +1006,7 @@ mod tests {
         let mut sheet = vec![0u8; (width * height * 4) as usize];
         for (row, icons) in rows.iter().enumerate() {
             for (column, &icon) in icons.iter().enumerate() {
-                let image = rasterize(icon, SCALE);
+                let image = rasterize(icon, (icon.size() * SCALE).as_uvec2(), SCALE);
                 let size = image.size();
                 let data = image.data.expect("drawn on the CPU");
                 for y in 0..size.y {

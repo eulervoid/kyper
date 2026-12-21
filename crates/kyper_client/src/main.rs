@@ -19,6 +19,7 @@ mod glimpse;
 mod gun;
 mod hit;
 mod hud;
+mod icons;
 mod input;
 mod item_menu;
 mod laser;
@@ -83,7 +84,7 @@ fn main() {
         .insert_resource(AsteroidModels::load_dir(&asset_root.join("asteroids")))
         // The sim, on lightyear's timeline.
         .add_plugins((net::plugin, child_server::plugin))
-        .add_plugins(dualsense::plugin)
+        .add_plugins((dualsense::plugin, icons::plugin))
         .init_state::<GameState>()
         .init_resource::<LocalShips>()
         .init_resource::<LocalPilots>()

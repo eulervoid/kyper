@@ -21,8 +21,6 @@
 //! it lost sight of them, or where its probes track them): a contact blip, fading like the
 //! phosphor of a radar screen.
 
-mod icons;
-
 use avian2d::prelude::{Position, SpatialQueryFilter};
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
@@ -30,10 +28,10 @@ use bevy::ui::UiSystems;
 use kyper_net::contacts::{KnownContacts, ServerContact};
 use kyper_sim::{TICK_HZ, prelude::*};
 
-use self::icons::{EvacIcon, Icon, IconImages, IconNode, SignalIcon};
 use crate::GameState;
 use crate::button_labels::{ButtonCap, ButtonLabels};
 use crate::camera::PlayerView;
+use crate::icons::{EvacIcon, Icon, IconNode, SignalIcon};
 use crate::input::ControlledShip;
 use crate::item_menu::{ReadyItem, ready_item};
 use crate::render::{
@@ -110,7 +108,6 @@ struct NoticeShown {
 
 pub fn plugin(app: &mut App) {
     app.add_message::<HudNotice>()
-        .init_resource::<IconImages>()
         .add_systems(
             OnEnter(GameState::Match),
             spawn_huds.after(crate::start_match),
@@ -133,13 +130,6 @@ pub fn plugin(app: &mut App) {
                 update_concealment_meter,
                 flash_shield_bar,
             )
-                .run_if(in_state(GameState::Match)),
-        )
-        // After layout, so each icon is drawn at its view's scale.
-        .add_systems(
-            PostUpdate,
-            icons::draw_icons
-                .after(UiSystems::Layout)
                 .run_if(in_state(GameState::Match)),
         )
         // After the camera has followed its ship, so the blips stay put on the world as it moves.
@@ -588,7 +578,7 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
         let weapon_icon = commands
             .spawn((
                 WeaponIcon,
-                IconNode::bundle(Icon::Weapon(WeaponKind::Cannon)),
+                IconNode::bundle(Icon::Thing(Thing::Weapon(WeaponKind::Cannon))),
                 ImageNode::default().with_color(QUIET),
             ))
             .id();
@@ -928,7 +918,7 @@ fn update_weapon(
         let Some(Ok(ship)) = viewed_ship(&views, camera).map(|ship| ships.get(ship)) else {
             continue;
         };
-        icon.set_if_neq(IconNode(Icon::Weapon(ship.0.active().kind())));
+        icon.set_if_neq(IconNode(Icon::Thing(Thing::Weapon(ship.0.active().kind()))));
         let (color, ..) = shown(ship);
         if image.color != color {
             image.color = color;
@@ -1052,7 +1042,7 @@ fn update_items(
     };
     for (mut icon, mut image, camera) in &mut icons {
         let (shown, color) = match ready(camera) {
-            Some((kind, _)) => (Icon::Item(kind), item_color(kind)),
+            Some((kind, _)) => (Icon::Thing(Thing::Item(kind)), item_color(kind)),
             None => (Icon::NoItem, QUIET),
         };
         icon.set_if_neq(IconNode(shown));

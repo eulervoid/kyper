@@ -28,7 +28,7 @@ use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 use bevy::ui::UiSystems;
 use kyper_net::contacts::{KnownContacts, ServerContact};
-use kyper_sim::{TICK_HZ, arena::GridCell, prelude::*};
+use kyper_sim::{TICK_HZ, arena::GridCell, extraction_zone::zone_at, prelude::*};
 
 use crate::GameState;
 use crate::button_labels::{ButtonCap, ButtonLabels};
@@ -1252,6 +1252,7 @@ fn update_hud(
     )>,
     observers: Query<&Sight, Without<ShipInactive>>,
     transports: Query<(Entity, &Transport, Option<&Shield>)>,
+    zones: Query<&ExtractionZone>,
     mut fields: Query<(
         &HudField,
         &mut Text,
@@ -1342,6 +1343,11 @@ fn update_hud(
             SignalIcon::Hidden
         };
 
+        let in_zone = zone_at(zones.iter(), position.0).is_some();
+        let nearest_zone = zones.iter().min_by(|a, b| {
+            let distance = |zone: &ExtractionZone| zone.centre.distance(position.0);
+            distance(a).total_cmp(&distance(b))
+        });
         let (load, capacity) = own_transport.map_or((0, 0), |transport| {
             (transport.load().units(), config.capacity())
         });
@@ -1425,6 +1431,15 @@ fn update_hud(
                     HIGHLIGHT,
                 )
             }
+            // The beacon does nothing here: say where the nearest zone is.
+            None if !in_zone => (
+                EvacIcon::Blocked,
+                nearest_zone.map_or_else(
+                    || "NO ZONE".to_string(),
+                    |zone| format!("NO ZONE / {}", zone.cell()),
+                ),
+                QUIET,
+            ),
             // Enemy transports are worth intercepting; the edge arrows point to them.
             None if enemy_transports > 0 => (
                 EvacIcon::ring(0.0),
@@ -1433,7 +1448,7 @@ fn update_hud(
             ),
             None => (EvacIcon::ring(0.0), String::new(), QUIET),
         };
-        let beacon_ready = own_transport.is_none() && charge.held_ticks == 0;
+        let beacon_ready = own_transport.is_none() && charge.held_ticks == 0 && in_zone;
         let crystals = hold.crystals().units();
         let room = hold.room_for_crystals(&hold_config);
         Some(HudState {

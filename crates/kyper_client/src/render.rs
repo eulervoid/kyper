@@ -131,6 +131,7 @@ pub fn plugin(app: &mut App) {
         .add_observer(add_scavenger_visuals)
         .add_observer(add_nest_visuals)
         .add_observer(add_transport_visuals)
+        .add_observer(add_extraction_zone_visuals)
         .add_observer(add_beam_lights)
         .add_systems(Update, apply_starlit_dust)
         .add_systems(
@@ -195,6 +196,8 @@ pub fn plugin(app: &mut App) {
                 draw_track_pointers::<1>,
                 draw_guard_arrival_pointers::<0>,
                 draw_guard_arrival_pointers::<1>,
+                draw_zone_pointers::<0>,
+                draw_zone_pointers::<1>,
             ),
         )
         .add_systems(Update, flicker_flares);
@@ -677,20 +680,28 @@ fn label_pixels(font: &ab_glyph::FontRef, text: &str) -> Vec<(u32, u32)> {
 
 /// A mesh of rectangles in the plane, facing up.
 fn flat_mesh(rects: &[Rect]) -> Mesh {
-    let positions: Vec<[f32; 3]> = rects
-        .iter()
-        .flat_map(|rect| {
-            [
-                [rect.min.x, rect.min.y, 0.0],
-                [rect.max.x, rect.min.y, 0.0],
-                [rect.max.x, rect.max.y, 0.0],
-                [rect.min.x, rect.max.y, 0.0],
-            ]
-        })
+    quads_mesh(rects.iter().map(|rect| rect_corners(*rect)))
+}
+
+/// A rectangle's corners, counter-clockwise from its minimum.
+fn rect_corners(rect: Rect) -> [Vec2; 4] {
+    [
+        rect.min,
+        Vec2::new(rect.max.x, rect.min.y),
+        rect.max,
+        Vec2::new(rect.min.x, rect.max.y),
+    ]
+}
+
+/// A mesh of quads in the plane (corners counter-clockwise), facing up.
+fn quads_mesh(quads: impl IntoIterator<Item = [Vec2; 4]>) -> Mesh {
+    let positions: Vec<[f32; 3]> = quads
+        .into_iter()
+        .flat_map(|quad| quad.map(|corner| [corner.x, corner.y, 0.0]))
         .collect();
-    let indices = (0..rects.len() as u32)
-        .flat_map(|rect| {
-            let base = rect * 4;
+    let indices = (0..positions.len() as u32 / 4)
+        .flat_map(|quad| {
+            let base = quad * 4;
             [base, base + 1, base + 2, base, base + 2, base + 3]
         })
         .collect();
@@ -702,6 +713,64 @@ fn flat_mesh(rects: &[Rect]) -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
     .with_inserted_indices(Indices::U32(indices))
+}
+
+/// An extraction zone's rim: this many dashes round it, this wide (m) either side of it.
+const ZONE_RIM_DASHES: u32 = 48;
+const ZONE_RIM_HALF_WIDTH: f32 = 0.15;
+/// Its name, written in its middle in the HUD's font: a pixel of it, in metres.
+const ZONE_LABEL_PIXEL: f32 = 0.5;
+/// Like the evac colour, but quiet: it is always there.
+const ZONE_COLOR: Color = Color::srgb(0.16, 0.085, 0.022);
+
+/// An extraction zone, drawn on the plane like the grid, from the start: a dashed rim in a
+/// quiet evac colour, and its name (its grid cell's) in its middle.
+fn add_extraction_zone_visuals(
+    add: On<Add<ExtractionZone>>,
+    zones: Query<&ExtractionZone>,
+    grid: Res<MediaGrid>,
+    scene_buffers: Res<SceneBuffers>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<GlowMaterial>>,
+) {
+    let Ok(zone) = zones.get(add.entity) else {
+        return;
+    };
+    let step = std::f32::consts::TAU / ZONE_RIM_DASHES as f32;
+    let (inner, outer) = (
+        zone.radius - ZONE_RIM_HALF_WIDTH,
+        zone.radius + ZONE_RIM_HALF_WIDTH,
+    );
+    let dashes = (0..ZONE_RIM_DASHES).map(|index| {
+        let from = Vec2::from_angle(index as f32 * step);
+        let to = Vec2::from_angle((index as f32 + 0.5) * step);
+        [from * inner, from * outer, to * outer, to * inner]
+    });
+    let pixels = label_pixels(&grid_label_font(), &zone.cell().to_string());
+    let size = pixels
+        .iter()
+        .fold(UVec2::ZERO, |size, &(column, row)| {
+            size.max(UVec2::new(column + 1, row + 1))
+        })
+        .as_vec2()
+        * ZONE_LABEL_PIXEL;
+    let top_left = Vec2::new(-size.x, size.y) * 0.5;
+    let label = pixels.into_iter().map(|(column, row)| {
+        let min = top_left + Vec2::new(column as f32, -(row as f32 + 1.0)) * ZONE_LABEL_PIXEL;
+        rect_corners(Rect::from_corners(min, min + ZONE_LABEL_PIXEL))
+    });
+    commands.entity(add.entity).insert((
+        Mesh3d(meshes.add(quads_mesh(dashes.chain(label)))),
+        MeshMaterial3d(materials.add(GlowMaterial::new(
+            &grid,
+            &scene_buffers,
+            ZONE_COLOR,
+            ZONE_COLOR,
+            ZONE_COLOR,
+        ))),
+        Transform::from_translation(zone.centre.extend(GRID_Z)),
+    ));
 }
 
 /// Faint coloured noise far behind everything: a hint of nebula.
@@ -2480,6 +2549,30 @@ fn draw_guard_arrival_pointers<const VIEW: usize>(
             crate::guards::GUARD_ACCENT,
             PointerWeight::Bold,
         );
+    }
+}
+
+/// Towards each extraction zone out of view: a hairline arrow at the view's edge in the
+/// zones' colour, brightened so it reads against space.
+fn draw_zone_pointers<const VIEW: usize>(
+    mut gizmos: Gizmos<PointerGizmos<VIEW>>,
+    views: Query<(&PlayerView, &Camera, &GlobalTransform)>,
+    active_ships: Query<(), (With<Ship>, Without<ShipInactive>)>,
+    zones: Query<&ExtractionZone>,
+) {
+    let Some((view, camera, camera_transform)) = views.iter().find(|(view, ..)| view.index == VIEW)
+    else {
+        return;
+    };
+    if !active_ships.contains(view.ship) {
+        return;
+    }
+    let Some(pointers) = EdgePointers::new(camera, camera_transform) else {
+        return;
+    };
+    let color = Color::from(ZONE_COLOR.to_linear() * 4.0);
+    for zone in &zones {
+        pointers.draw(&mut gizmos, zone.centre, color, PointerWeight::Hairline);
     }
 }
 

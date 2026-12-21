@@ -20,6 +20,7 @@ use crate::beam::{BeamInput, TractorBeam};
 use crate::canister::Canister;
 use crate::crystal::{CrystalConfig, Spill, spawn_crystal_pickups};
 use crate::crystal::{CrystalKind, Crystals};
+use crate::extraction_zone::ExtractionZone;
 use crate::grappler::Grappler;
 use crate::health::{Destroyed, Health};
 use crate::light::{Exposure, Observable};
@@ -229,6 +230,7 @@ pub(crate) fn place_nests(
     field: Res<AsteroidFieldConfig>,
     asteroids: Query<(&Position, &AsteroidShape)>,
     footprint: Res<MegastructureFootprint>,
+    zones: Query<&ExtractionZone>,
     taken: Query<&Position, Or<(With<Mine>, With<Seeker>, With<Grappler>, With<Derelict>)>>,
 ) {
     let taken: Vec<Vec2> = taken.iter().map(|position| position.0).collect();
@@ -238,6 +240,7 @@ pub(crate) fn place_nests(
         &field,
         &asteroids,
         &footprint,
+        &zones,
         Harm::Harmless,
         &taken,
         config.nest_count,

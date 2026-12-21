@@ -21,11 +21,12 @@ use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
 use super::intel::{GuardContact, GuardIntel, IntelSource};
-use super::{GuardArrivals, GuardConfig, GuardShip, roam_waypoint};
+use super::{ARRIVAL_TRIES, GuardArrivals, GuardConfig, GuardShip, ZONE_CLEARANCE, roam_waypoint};
 use crate::ai::{AiConfig, avoid_mine, steer_around_rocks};
 use crate::arena::ArenaConfig;
 use crate::asteroid::Asteroid;
 use crate::concealment::Optics;
+use crate::extraction_zone::{ExtractionZone, clear_of_zones};
 use crate::health::{Destroyed, Health};
 use crate::light::{Exposure, LightConfig, Observable, Sight};
 use crate::match_loop::{MatchState, RunningMatch};
@@ -187,6 +188,7 @@ pub(super) fn bring_in_scouts(
     mut arrivals: ResMut<GuardArrivals>,
     spatial: SpatialQuery,
     scouts: Query<(), With<GuardScout>>,
+    zones: Query<&ExtractionZone>,
 ) {
     let Some(alert) = running.and_then(|running| running.guard_alert(&config, tick.0)) else {
         return;
@@ -196,15 +198,19 @@ pub(super) fn bring_in_scouts(
         return;
     }
     arrivals.next_scout_tick = tick.0 + config.scout.arrival_interval_ticks as u64;
-    // The first spot clear of rocks, or else the last one tried.
+    // The first spot clear of rocks, or else the last one tried; never in an extraction zone.
     let probe = Collider::circle(2.0);
     let filter = SpatialQueryFilter::default();
     let mut position = Vec2::ZERO;
     let mut inward = Vec2::Y;
-    for _ in 0..16 {
+    for _ in 0..ARRIVAL_TRIES {
         let outward = Vec2::from_angle(rng.random_range(0.0..TAU));
+        let candidate = outward * (arena.radius - config.edge_inset);
+        if !clear_of_zones(zones.iter(), candidate, ZONE_CLEARANCE) {
+            continue;
+        }
         inward = -outward;
-        position = outward * (arena.radius - config.edge_inset);
+        position = candidate;
         if spatial
             .shape_intersections(&probe, position, 0.0, &filter)
             .is_empty()

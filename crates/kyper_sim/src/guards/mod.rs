@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::arena::ArenaConfig;
 use crate::crystal::{CrystalKind, Crystals};
+use crate::extraction_zone::{ExtractionZone, clear_of_zones};
 use crate::health::{Destroyed, Health, Shield};
 use crate::hold::Hold;
 use crate::item::ItemKind;
@@ -348,6 +349,13 @@ fn reset_guards(mut arrivals: ResMut<GuardArrivals>, mut intel: ResMut<GuardInte
     intel.clear();
 }
 
+/// How many random spots on the edge a Guard arrival tries before it takes one next to a
+/// rock.
+pub(super) const ARRIVAL_TRIES: usize = 32;
+
+/// How far (m) from an extraction zone Guards warp in, at the least.
+pub(super) const ZONE_CLEARANCE: f32 = 10.0;
+
 /// A new squad warps in at the edge while the alert's cap allows, one at a time, at least
 /// [`GuardConfig::arrival_interval_ticks`] apart.
 #[allow(clippy::too_many_arguments)]
@@ -362,6 +370,7 @@ fn bring_in_squads(
     mut arrivals: ResMut<GuardArrivals>,
     spatial: SpatialQuery,
     squads: Query<(), With<GuardSquad>>,
+    zones: Query<&ExtractionZone>,
 ) {
     let Some(stage) = running
         .and_then(|running| running.guard_alert(&config, tick.0))
@@ -383,13 +392,14 @@ fn bring_in_squads(
         &ship_config,
         &arena,
         &spatial,
+        &zones,
         tick.0,
         number,
     );
 }
 
-/// Warps a squad of `stage` in at a random spot on the arena edge, line abreast, heading
-/// inwards.
+/// Warps a squad of `stage` in at a random spot on the arena edge, outside the extraction
+/// zones, line abreast, heading inwards.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_squad(
     commands: &mut Commands,
@@ -399,11 +409,13 @@ pub fn spawn_squad(
     ship_config: &ShipConfig,
     arena: &ArenaConfig,
     spatial: &SpatialQuery,
+    zones: &Query<&ExtractionZone>,
     tick: u64,
     number: u32,
 ) -> Entity {
     let size = rng.random_range(stage.squad_size.clone()).max(1);
-    // The first spot where every ship comes out clear of rocks, or else the last one tried.
+    // The first spot where every ship comes out clear of rocks, or else the last one tried;
+    // never in an extraction zone.
     let probe = Collider::circle(3.0);
     let filter = SpatialQueryFilter::default();
     let line_abreast = |centre: Vec2, inward: Vec2| -> Vec<Vec2> {
@@ -413,10 +425,17 @@ pub fn spawn_squad(
     };
     let mut slots = Vec::new();
     let mut inward = Vec2::Y;
-    for _ in 0..16 {
+    for _ in 0..ARRIVAL_TRIES {
         let outward = Vec2::from_angle(rng.random_range(0.0..TAU));
+        let candidate = line_abreast(outward * (arena.radius - config.edge_inset), -outward);
+        if !candidate
+            .iter()
+            .all(|&slot| clear_of_zones(zones, slot, ZONE_CLEARANCE))
+        {
+            continue;
+        }
         inward = -outward;
-        slots = line_abreast(outward * (arena.radius - config.edge_inset), inward);
+        slots = candidate;
         if slots.iter().all(|&slot| {
             spatial
                 .shape_intersections(&probe, slot, 0.0, &filter)

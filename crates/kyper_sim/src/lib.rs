@@ -25,6 +25,7 @@ pub mod crystal;
 pub mod decoy;
 pub mod drill;
 pub mod explosion;
+pub mod extraction_zone;
 pub mod fitting;
 pub mod flare;
 pub mod fog;
@@ -78,6 +79,7 @@ pub mod prelude {
     pub use crate::decoy::{Decoy, DecoyConfig};
     pub use crate::drill::{Drill, DrillConfig, DrillRefusal, DrillRocks, DrillStage, drill_spot};
     pub use crate::explosion::{Blast, Explosion};
+    pub use crate::extraction_zone::{ExtractionZone, ExtractionZoneConfig};
     pub use crate::fitting::{Fitting, Module, StockFitting};
     pub use crate::flare::{Flare, FlareConfig};
     pub use crate::fog::{FogBlob, FogCloud, FogConfig, FogKind};
@@ -271,7 +273,7 @@ impl Plugin for SimPlugin {
                     drill::plugin,
                     rig::plugin,
                 ),
-                transport::plugin,
+                (transport::plugin, extraction_zone::plugin),
                 // Hazards.
                 (
                     mine::plugin,

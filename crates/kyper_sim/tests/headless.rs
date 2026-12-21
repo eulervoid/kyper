@@ -380,6 +380,78 @@ fn no_mine_seeker_or_grappler_starts_near_a_spawn() {
     }
 }
 
+/// A match starts with its extraction zones at the edge, clear of the megastructure, and
+/// nothing placed in them.
+#[test]
+fn extraction_zones_start_clear() {
+    use avian2d::prelude::Position;
+    for seed in 1..=4 {
+        let mut app = match_app(MatchSettings {
+            ai_count: 0,
+            seed: Some(seed),
+            ..default()
+        });
+        app.insert_resource(MegastructureConfig {
+            layout: MegastructureLayout::WreckedSpar,
+        });
+        app.update();
+        let config = app.world().resource::<ExtractionZoneConfig>().clone();
+        let zones: Vec<ExtractionZone> = app
+            .world_mut()
+            .query::<&ExtractionZone>()
+            .iter(app.world())
+            .copied()
+            .collect();
+        assert_eq!(zones.len(), config.count, "seed {seed}");
+        let footprint = app
+            .world()
+            .resource::<kyper_sim::megastructure::MegastructureFootprint>();
+        for zone in &zones {
+            assert!(footprint.is_clear(zone.centre, zone.radius), "seed {seed}");
+        }
+        let rocks: Vec<(Vec2, f32)> = app
+            .world_mut()
+            .query::<(&Position, &AsteroidShape)>()
+            .iter(app.world())
+            .map(|(position, shape)| {
+                let radius = shape
+                    .vertices
+                    .iter()
+                    .map(|v| v.length())
+                    .fold(0.0, f32::max);
+                (position.0, radius)
+            })
+            .collect();
+        assert!(!rocks.is_empty());
+        for (rock, radius) in rocks {
+            assert!(
+                zones.iter().all(|zone| zone.is_clear(rock, radius)),
+                "seed {seed}: a rock at {rock}"
+            );
+        }
+        let placed: Vec<Vec2> = app
+            .world_mut()
+            .query_filtered::<&Position, Or<(
+                With<Mine>,
+                With<Seeker>,
+                With<Grappler>,
+                With<Derelict>,
+                With<Nest>,
+                With<Canister>,
+            )>>()
+            .iter(app.world())
+            .map(|position| position.0)
+            .collect();
+        assert!(placed.len() > 20);
+        for at in placed {
+            assert!(
+                zones.iter().all(|zone| !zone.contains(at)),
+                "seed {seed}: something placed at {at}"
+            );
+        }
+    }
+}
+
 /// AI ships don't keep a permadeath match going once the players are out.
 #[test]
 fn permadeath_ends_the_match_once_the_players_are_out_even_with_ai_flying() {
@@ -429,6 +501,7 @@ fn empty_app() -> App {
             With<Scavenger>,
             With<Canister>,
             With<FogCloud>,
+            With<ExtractionZone>,
         )>>()
         .iter(app.world())
         .collect();
@@ -2700,9 +2773,19 @@ fn spawn_test_transport_in(
         .id()
 }
 
-/// Holds `ship`'s beacon until its transport is called, and returns the transport, its lane
-/// and its warp tick.
+/// An extraction zone of the default radius at `centre`.
+fn spawn_test_zone(app: &mut App, centre: Vec2) -> Entity {
+    let radius = app.world().resource::<ExtractionZoneConfig>().radius;
+    app.world_mut()
+        .spawn(ExtractionZone { centre, radius })
+        .id()
+}
+
+/// Holds `ship`'s beacon, in an extraction zone round it, until its transport is called, and
+/// returns the transport, its lane and its warp tick.
 fn call_transport(app: &mut App, ship: Entity) -> (Entity, Lane, u64) {
+    let at = pos(app, ship);
+    spawn_test_zone(app, at);
     let hold = app.world().resource::<TransportConfig>().beacon_hold_ticks;
     app.world_mut().entity_mut(ship).insert(ShipInput {
         beacon: true,
@@ -2771,6 +2854,7 @@ fn run_until(app: &mut App, max_ticks: u32, mut done: impl FnMut(&mut App) -> bo
 #[test]
 fn holding_the_beacon_calls_one_transport_per_ship() {
     let mut app = small_arena_app();
+    spawn_test_zone(&mut app, Vec2::ZERO);
     let a = spawn_test_ship(&mut app, Vec2::new(-5.0, 0.0));
     let b = spawn_test_ship(&mut app, Vec2::new(5.0, 0.0));
     let hold = app.world().resource::<TransportConfig>().beacon_hold_ticks;
@@ -2817,6 +2901,39 @@ fn holding_the_beacon_calls_one_transport_per_ship() {
         app.update();
     }
     assert_eq!(transports(&mut app).len(), 2, "one transport per ship");
+}
+
+#[test]
+fn the_beacon_only_charges_inside_an_extraction_zone() {
+    let mut app = empty_app();
+    let radius = app.world().resource::<ExtractionZoneConfig>().radius;
+    spawn_test_zone(&mut app, Vec2::ZERO);
+    let ship = spawn_test_ship(&mut app, Vec2::new(radius + 5.0, 0.0));
+    let hold = app.world().resource::<TransportConfig>().beacon_hold_ticks;
+    let charge = |app: &App| app.world().get::<BeaconCharge>(ship).unwrap().held_ticks;
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        beacon: true,
+        ..default()
+    });
+    for _ in 0..hold * 2 {
+        app.update();
+    }
+    assert!(transports(&mut app).is_empty(), "no call outside a zone");
+    assert_eq!(charge(&app), 0);
+
+    // Inside, it charges; leaving the zone while holding starts over.
+    teleport(&mut app, ship, Vec2::new(radius - 5.0, 0.0));
+    for _ in 0..hold / 2 {
+        app.update();
+    }
+    assert!(charge(&app) > 0);
+    teleport(&mut app, ship, Vec2::new(radius + 5.0, 0.0));
+    app.update();
+    assert_eq!(charge(&app), 0, "leaving the zone drops the charge");
+
+    teleport(&mut app, ship, Vec2::new(radius - 5.0, 0.0));
+    run_until(&mut app, hold * 2, |app| !transports(app).is_empty());
+    assert_eq!(transports(&mut app).len(), 1, "inside a zone it calls");
 }
 
 #[test]
@@ -4493,6 +4610,7 @@ fn respawn_ai_calls_a_transport_and_loads_it_over_the_tether() {
     app.world_mut()
         .resource_mut::<TransportConfig>()
         .loading_ticks = 64 * 15;
+    spawn_test_zone(&mut app, Vec2::new(10.0, 0.0));
     let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
     app.update();
     let heavy = heavy_load(&app, ai);
@@ -5091,6 +5209,11 @@ fn cannon_fire_on_the_flank_breaks_a_container_open() {
 fn permadeath_ai_calls_a_transport_and_docks() {
     let mut app = small_arena_app();
     app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
+    // Out of the zone: it flies there first.
+    app.world_mut().spawn(ExtractionZone {
+        centre: Vec2::new(-12.0, 0.0),
+        radius: 15.0,
+    });
     let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
     app.update();
     let heavy = heavy_load(&app, ai);
@@ -5110,10 +5233,37 @@ fn permadeath_ai_calls_a_transport_and_docks() {
     ));
 }
 
+/// With a full hold, an AI heads for the nearest zone, unless a rival's transport has been
+/// called there: then the far one.
+#[test]
+fn ai_calls_from_the_nearest_zone_without_rivals() {
+    let mut app = empty_app();
+    let near = spawn_test_zone(&mut app, Vec2::new(50.0, 0.0));
+    let far = spawn_test_zone(&mut app, Vec2::new(-90.0, 0.0));
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    app.update();
+    let heavy = heavy_load(&app, ai);
+    app.world_mut()
+        .get_mut::<Hold>(ai)
+        .unwrap()
+        .set_crystals(common(heavy));
+    let goal = |app: &mut App| {
+        run_until(app, 64, |_| false);
+        app.world().get::<AiPilot>(ai).unwrap().goal
+    };
+    assert_eq!(goal(&mut app), AiGoal::CallTransport { zone: near });
+    assert!(pos(&app, ai).x > 1.0, "it flies towards the zone");
+
+    let rival = spawn_test_ship(&mut app, Vec2::new(100.0, 100.0));
+    spawn_test_transport(&mut app, rival, Vec2::new(50.0, 5.0));
+    assert_eq!(goal(&mut app), AiGoal::CallTransport { zone: far });
+}
+
 #[test]
 fn ai_gets_on_with_other_things_after_a_blocked_lane_and_calls_again() {
     use kyper_sim::transport::transport_bundle;
     let mut app = small_arena_app();
+    spawn_test_zone(&mut app, Vec2::new(10.0, 0.0));
     let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
     app.update();
     let heavy = heavy_load(&app, ai);
@@ -5138,7 +5288,7 @@ fn ai_gets_on_with_other_things_after_a_blocked_lane_and_calls_again() {
     run_until(&mut app, config.abort_cooldown_ticks - 1, |_| false);
     let goal = app.world().get::<AiPilot>(ai).unwrap().goal;
     assert!(
-        !matches!(goal, AiGoal::CallTransport | AiGoal::Evacuate { .. }),
+        !matches!(goal, AiGoal::CallTransport { .. } | AiGoal::Evacuate { .. }),
         "no point in holding the beacon during the cooldown: {goal:?}"
     );
     run_until(&mut app, config.beacon_hold_ticks * 4, |app| {
@@ -5217,7 +5367,7 @@ fn soak(guards: GuardSchedule) {
                 AiGoal::Flee { .. } => "flee",
                 AiGoal::Engage { .. } => "engage",
                 AiGoal::Search { .. } => "search",
-                AiGoal::CallTransport => "call transport",
+                AiGoal::CallTransport { .. } => "call transport",
                 AiGoal::Evacuate { .. } => "evacuate",
                 AiGoal::Stash { .. } => "stash",
                 AiGoal::Raid { .. } => "raid",
@@ -8610,6 +8760,47 @@ fn spawn_test_squad(app: &mut App, alert: GuardAlert, slots: &[Vec2], inward: Ve
 
 fn role(app: &App, guard: Entity) -> GuardRole {
     app.world().get::<GuardShip>(guard).unwrap().role
+}
+
+/// Squads and scouts never warp in inside an extraction zone: here six wide ones that cover
+/// much of the edge.
+#[test]
+fn guards_arrive_outside_the_extraction_zones() {
+    for seed in 1..=3 {
+        let mut app = guard_match_app(GuardSchedule::Fixed(GuardAlert::Lockdown), 60);
+        app.world_mut().resource_mut::<MatchSettings>().seed = Some(seed);
+        app.world_mut().resource_mut::<ExtractionZoneConfig>().count = 0;
+        app.update();
+        let zones: Vec<ExtractionZone> = (0..6)
+            .map(|index| ExtractionZone {
+                centre: Vec2::from_angle(index as f32 * std::f32::consts::TAU / 6.0) * 190.0,
+                radius: 40.0,
+            })
+            .collect();
+        for &zone in &zones {
+            app.world_mut().spawn(zone);
+        }
+        // Where each Guard is when it first shows up.
+        let mut arrivals: std::collections::HashMap<Entity, Vec2> = Default::default();
+        for _ in 0..64 * 30 {
+            app.update();
+            let mut q = app.world_mut().query_filtered::<
+                (Entity, &avian2d::prelude::Position),
+                Or<(With<GuardShip>, With<GuardScout>)>,
+            >();
+            for (guard, at) in q.iter(app.world()) {
+                arrivals.entry(guard).or_insert(at.0);
+            }
+        }
+        for at in arrivals.values() {
+            assert!(
+                zones.iter().all(|zone| zone.is_clear(*at, 2.0)),
+                "seed {seed}: a Guard came in at {at}"
+            );
+        }
+        let seen = arrivals.len();
+        assert!(seen >= 3, "seed {seed}: Guards came in ({seen})");
+    }
 }
 
 /// Nobody comes before the Patrol stage; then a squad warps in at the edge, heading

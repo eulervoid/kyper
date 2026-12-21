@@ -4,7 +4,8 @@
 //! Each pilot re-evaluates its goal every few ticks, by priority: shoot down a seeker
 //! hunting it, then a Guard scout signalling about it (PLAN §9.4), flee a visible enemy it expects to lose against (no shield left, a much
 //! weaker gun) and hide behind a rock, fight a visible enemy, search where it lost the enemy it fought or where it
-//! heard something it can't see (PLAN §7.5), evacuate with a full-ish hold (call a
+//! heard something it can't see (PLAN §7.5), evacuate with a full-ish hold (fly to an
+//! extraction zone, the nearest by route unless enemies or rival transports are there, call a
 //! transport, then dock with it, or in respawn matches tether it and load it), or, while
 //! no transport can be called, stash the hold in a loose canister; raid a rival transport
 //! with a load that it can shoot down before it gets away, then collect the spill; tow
@@ -35,6 +36,7 @@ use crate::canister::{Canister, CanisterConfig};
 use crate::canister_mount::CanisterMounts;
 use crate::crystal::CrystalDeposit;
 use crate::drill::{Drill, DrillConfig};
+use crate::extraction_zone::ExtractionZone;
 use crate::fitting::Fitting;
 use crate::guards::{GuardScout, GuardShip, firepower};
 use crate::health::{Health, Shield};
@@ -80,6 +82,15 @@ pub struct AiConfig {
     pub burst_pause_ticks: u32,
     /// Call a transport and evacuate once the hold is this full (0..1).
     pub evacuate_fill: f32,
+    /// Choosing an extraction zone to call from, a pilot weighs each zone's route (m) plus
+    /// this (m) for each enemy it sees within `zone_danger_range` (m) of the zone and each
+    /// rival transport called there.
+    pub zone_danger_cost: f32,
+    pub zone_danger_range: f32,
+    /// A pilot keeps to the zone it is heading for unless another is this much (m) better.
+    pub zone_stickiness: f32,
+    /// Once this far (m) inside its zone's rim, a pilot stops and holds the beacon.
+    pub zone_inset: f32,
     pub collect_range: f32,
     pub mine_range: f32,
     /// Distance (m) off the vein to head for while beaming it, before the drill flies the
@@ -164,6 +175,11 @@ impl Default for AiConfig {
             burst_ticks: 16,
             burst_pause_ticks: 48,
             evacuate_fill: 0.6,
+            // Worth flying about half the arena round to avoid a fight.
+            zone_danger_cost: 150.0,
+            zone_danger_range: 60.0,
+            zone_stickiness: 30.0,
+            zone_inset: 6.0,
             collect_range: 40.0,
             mine_range: 90.0,
             mining_standoff: 6.0,
@@ -255,8 +271,11 @@ pub enum AiGoal {
         point: Vec2,
         until_tick: u64,
     },
-    /// Hold the beacon until a transport is on its way.
-    CallTransport,
+    /// Fly into the extraction zone `zone`, then hold the beacon until a transport is on its
+    /// way.
+    CallTransport {
+        zone: Entity,
+    },
     /// Meet our transport at its beacon.
     Evacuate {
         transport: Entity,
@@ -435,7 +454,11 @@ pub(crate) fn choose_goals(
     pickups: Query<(Entity, &Position, &Pickup)>,
     asteroids: Query<(Entity, &Position, &CrystalDeposit, Option<&AsteroidShape>), With<Asteroid>>,
     (seekers, scouts): (Query<&Seeker>, Query<&GuardScout>),
-    derelicts: Query<(Entity, &Derelict, &HatchContents, &Position)>,
+    (derelicts, zones, openings): (
+        Query<(Entity, &Derelict, &HatchContents, &Position)>,
+        Query<(Entity, &ExtractionZone)>,
+        Res<MegastructureOpenings>,
+    ),
 ) {
     for (ship, mut pilot, position, (hold, mounts), weapons, sight, shield, health, fitting) in
         &mut pilots
@@ -517,7 +540,7 @@ pub(crate) fn choose_goals(
             | AiGoal::ShootScout { .. }
             | AiGoal::Flee { .. }
             | AiGoal::Search { .. }
-            | AiGoal::CallTransport
+            | AiGoal::CallTransport { .. }
             | AiGoal::Evacuate { .. }
             | AiGoal::Stash { .. }
             | AiGoal::Raid { .. }
@@ -542,7 +565,52 @@ pub(crate) fn choose_goals(
                 Some(AiGoal::Evacuate { transport })
             }
             Some(_) => None,
-            None => Some(AiGoal::CallTransport),
+            None => {
+                // The zone with the shortest route (round the megastructure if it is in the
+                // way), counting the enemies in sight near it and the rival transports
+                // called there as a detour each.
+                let heading_for = match pilot.goal {
+                    AiGoal::CallTransport { zone } => Some(zone),
+                    _ => None,
+                };
+                zones
+                    .iter()
+                    .map(|(entity, zone)| {
+                        let route = match openings.waypoint(
+                            here,
+                            zone.centre,
+                            config.megastructure_clearance,
+                            arena.radius,
+                        ) {
+                            Some(waypoint) => {
+                                here.distance(waypoint) + waypoint.distance(zone.centre)
+                            }
+                            None => here.distance(zone.centre),
+                        };
+                        let enemies = sight
+                            .visible
+                            .iter()
+                            .filter_map(|&e| ships.get(e).ok())
+                            .filter(|(p, ..)| p.0.distance(zone.centre) <= config.zone_danger_range)
+                            .count();
+                        let rivals = transports
+                            .iter()
+                            .filter(|(_, transport, ..)| {
+                                transport.caller != ship && zone.contains(transport.beacon)
+                            })
+                            .count();
+                        let stay = if heading_for == Some(entity) {
+                            config.zone_stickiness
+                        } else {
+                            0.0
+                        };
+                        let cost =
+                            route + (enemies + rivals) as f32 * config.zone_danger_cost - stay;
+                        (entity, cost)
+                    })
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(zone, _)| AiGoal::CallTransport { zone })
+            }
         };
         let loose = || canisters.iter();
         // No transport to be had: put the hold somewhere safer than the ship, a canister on a
@@ -669,7 +737,7 @@ pub(crate) fn choose_goals(
             | AiGoal::Flee { .. }
             | AiGoal::Engage { .. }
             | AiGoal::Search { .. }
-            | AiGoal::CallTransport
+            | AiGoal::CallTransport { .. }
             | AiGoal::Evacuate { .. }
             | AiGoal::Stash { .. }
             | AiGoal::Raid { .. }
@@ -761,7 +829,7 @@ pub(crate) fn choose_goals(
                 | AiGoal::Flee { .. }
                 | AiGoal::Engage { .. }
                 | AiGoal::Search { .. }
-                | AiGoal::CallTransport
+                | AiGoal::CallTransport { .. }
                 | AiGoal::Evacuate { .. }
                 | AiGoal::Stash { .. }
                 | AiGoal::Raid { .. }
@@ -804,7 +872,7 @@ pub(crate) fn choose_goals(
                 | AiGoal::Flee { .. }
                 | AiGoal::Engage { .. }
                 | AiGoal::Search { .. }
-                | AiGoal::CallTransport
+                | AiGoal::CallTransport { .. }
                 | AiGoal::Evacuate { .. }
                 | AiGoal::Stash { .. }
                 | AiGoal::Raid { .. }
@@ -954,7 +1022,11 @@ fn fly_to_goals(
         &Rotation,
         &LinearVelocity,
     )>,
-    (mines, pickups): (Query<&Position, With<Mine>>, Query<&Pickup>),
+    (mines, pickups, zones): (
+        Query<&Position, With<Mine>>,
+        Query<&Pickup>,
+        Query<&ExtractionZone>,
+    ),
     obstacles: Query<(), Or<(With<Asteroid>, With<MegastructureSegment>)>>,
 ) {
     for (
@@ -1019,7 +1091,7 @@ fn fly_to_goals(
             AiGoal::Mine { .. }
             | AiGoal::Idle
             | AiGoal::Search { .. }
-            | AiGoal::CallTransport
+            | AiGoal::CallTransport { .. }
             | AiGoal::Evacuate { .. }
             | AiGoal::Stash { .. }
             | AiGoal::Bank { .. }
@@ -1172,9 +1244,20 @@ fn fly_to_goals(
                     }
                 }
             }
-            AiGoal::CallTransport => {
-                next.beacon = true;
-                next.brake = true;
+            AiGoal::CallTransport { zone } => {
+                if let Ok(zone) = zones.get(zone) {
+                    // Into the zone the shortest way, then stop and call.
+                    if here.distance(zone.centre) <= zone.radius - config.zone_inset {
+                        next.beacon = true;
+                        next.brake = true;
+                    } else {
+                        let inside = zone.centre
+                            + (here - zone.centre)
+                                .clamp_length_max(zone.radius - config.zone_inset * 2.0);
+                        thrust = steer(velocity.0, inside, config.cruise_speed, 4.0);
+                        next.aim = thrust;
+                    }
+                }
             }
             AiGoal::Evacuate { transport: entity } => {
                 if let Ok((transport, transport_position, _)) = transports.get(entity) {
@@ -1414,7 +1497,7 @@ fn fly_to_goals(
             | AiGoal::Flee { .. }
             | AiGoal::Engage { .. }
             | AiGoal::Search { .. }
-            | AiGoal::CallTransport
+            | AiGoal::CallTransport { .. }
             | AiGoal::Evacuate { .. }
             | AiGoal::Stash { .. }
             | AiGoal::Raid { .. }

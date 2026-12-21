@@ -73,7 +73,8 @@ pub enum EvacIcon {
     /// An arrow lifting off a pad, in a ring lit `steps` of [`RING_STEPS`] round from the
     /// top.
     Ring { steps: u8 },
-    /// The lane was blocked: the arrow struck through.
+    /// No call can go out (the lane was blocked, or the ship is outside every extraction
+    /// zone): the arrow struck through.
     Blocked,
 }
 

@@ -69,6 +69,7 @@ impl Plugin for NetServerPlugin {
         .add_observer(replicate_explosion)
         .add_observer(replicate_fog_cloud)
         .add_observer(replicate_megastructure)
+        .add_observer(replicate_extraction_zone)
         .add_observer(replicate_warp_out)
         .add_observer(replicate_guard_arrival)
         .add_observer(replicate_projectile_hit);
@@ -251,6 +252,13 @@ fn replicate_fog_cloud(trigger: On<Add<FogCloud>>, mut commands: Commands) {
 
 /// The megastructure is placed by the server, static and always visible.
 fn replicate_megastructure(trigger: On<Add<MegastructureSegment>>, mut commands: Commands) {
+    commands
+        .entity(trigger.entity)
+        .insert(Replicate::to_clients(NetworkTarget::All));
+}
+
+/// The extraction zones are placed by the server, static and always visible.
+fn replicate_extraction_zone(trigger: On<Add<ExtractionZone>>, mut commands: Commands) {
     commands
         .entity(trigger.entity)
         .insert(Replicate::to_clients(NetworkTarget::All));

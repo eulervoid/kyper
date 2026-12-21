@@ -22,6 +22,7 @@ use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::TractorBeam;
 use crate::canister_mount::CanisterMounts;
 use crate::crystal::{CrystalConfig, CrystalKind, Crystals, Spill, spawn_crystal_pickups};
+use crate::extraction_zone::ExtractionZone;
 use crate::health::{Destroyed, Health};
 use crate::hold::{Hold, HoldConfig};
 use crate::input::{CarriedCanister, InventoryAction, ShipInput};
@@ -216,6 +217,7 @@ pub(crate) fn scatter_canisters(
     field: Res<AsteroidFieldConfig>,
     asteroids: Query<(&Position, &AsteroidShape)>,
     footprint: Res<MegastructureFootprint>,
+    zones: Query<&ExtractionZone>,
     taken: Query<&Position, Or<(With<Mine>, With<Seeker>, With<Derelict>)>>,
     ships: Query<(), With<Ship>>,
 ) {
@@ -227,6 +229,7 @@ pub(crate) fn scatter_canisters(
         &field,
         &asteroids,
         &footprint,
+        &zones,
         Harm::Harmless,
         &taken,
         count,

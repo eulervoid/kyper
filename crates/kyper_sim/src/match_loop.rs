@@ -151,6 +151,9 @@ pub(crate) fn plugin(app: &mut App) {
                 begin_match.run_if(is_authoritative),
                 // First, on an RNG of its own: everything else keeps clear of it.
                 crate::megastructure::place_megastructure.run_if(is_authoritative),
+                // On an RNG of its own too, clear of the megastructure; everything else keeps
+                // clear of them.
+                crate::extraction_zone::place_extraction_zones.run_if(is_authoritative),
                 crate::asteroid::spawn_asteroid_field.run_if(is_authoritative),
                 // After the asteroid field, which the mines keep clear of.
                 crate::mine::scatter_mines.run_if(is_authoritative),

@@ -22,6 +22,7 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
+mod cutaway;
 mod fog_material;
 mod lamps;
 mod materials;
@@ -42,7 +43,8 @@ pub use media_grid::MediaGrid;
 pub use rock_texture::RockTexture;
 pub use scene_looks::SceneLooks;
 pub use scene_material::{
-    SceneMaterial, SightFog, additive_glow, rock_scene_material, scene_material,
+    SceneMaterial, SightFog, additive_glow, overhang, plating_scene_material, rock_scene_material,
+    scene_material,
 };
 pub use star::StarLooks;
 
@@ -115,6 +117,7 @@ pub fn plugin(app: &mut App) {
         .add_plugins((
             materials::plugin,
             scene_material::plugin,
+            cutaway::plugin,
             scene_looks::plugin,
             fog_material::plugin,
             star::plugin,
@@ -130,13 +133,15 @@ pub fn plugin(app: &mut App) {
 /// The storage buffers every material that draws things in the world binds, and the media
 /// grid's pass: at 120, per Bevy light and per view, where its slice row lies
 /// (`slice_rows::GpuSliceLamps`); at 121 the rows themselves; at 122 the fog clouds' blobs
-/// (`fog_shade.wesl`).
+/// (`fog_shade.wesl`). Scene materials also bind, at 123, what each view draws in the plane,
+/// to cut overhangs away above it (`cutaway`, `plane_depth.wesl`).
 #[derive(Resource, Clone, ExtractResource)]
 #[extract_app(RenderApp)]
 pub struct SceneBuffers {
     pub slice_lamps: Handle<ShaderBuffer>,
     pub slice_rows: Handle<ShaderBuffer>,
     pub fog_clouds: Handle<ShaderBuffer>,
+    pub cutaway: Handle<ShaderBuffer>,
 }
 
 impl FromWorld for SceneBuffers {
@@ -153,6 +158,7 @@ impl FromWorld for SceneBuffers {
             slice_lamps: buffer(slice_rows::GpuSliceLamps::min_size().get()),
             slice_rows: buffer(rows),
             fog_clouds: buffer(media_grid::GpuFogClouds::min_size().get()),
+            cutaway: buffer(cutaway::GpuCutawayPoints::min_size().get()),
         }
     }
 }

@@ -5099,7 +5099,10 @@ fn soak(guards: GuardSchedule) {
             break;
         }
         played += 1;
-        let mut q = app.world_mut().query::<&AiPilot>();
+        // Only ships still in play: a destroyed or extracted pilot keeps its last goal.
+        let mut q = app
+            .world_mut()
+            .query_filtered::<&AiPilot, Without<ShipInactive>>();
         for pilot in q.iter(app.world()) {
             let name = match pilot.goal {
                 AiGoal::Idle => "idle",

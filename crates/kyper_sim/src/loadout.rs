@@ -221,8 +221,8 @@ pub(crate) fn plugin(app: &mut App) {
 }
 
 /// New ships take in their loadout from [`MatchSettings::loadouts`], by name, and are
-/// built from its fitting; ships not listed (AI) fly the free loadout, with the fitting
-/// they were spawned with (owned, if it isn't the free one).
+/// built from its fitting; ships not listed keep the loadout they were spawned with (AI
+/// ships roll theirs, `ai::spawn_ai_ships`), and own a fitting other than the free one.
 fn outfit_ships(
     settings: Res<MatchSettings>,
     mut ships: Query<

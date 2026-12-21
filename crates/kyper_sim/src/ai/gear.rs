@@ -1,0 +1,165 @@
+//! What an AI ship starts a match with (`docs/PLAN.md` §8, §11.4): a weapon and a fitting
+//! of its own modules, rolled at random, most of it common and a little rare. It is owned,
+//! so a kill drops it (§3.3), and better gear makes a pilot bolder.
+
+use bevy::prelude::*;
+use rand::seq::IndexedRandom;
+
+use crate::fitting::{Bow, Core, Engine, Fitting, Jets, Module, Spine, StockFitting};
+use crate::loadout::Loadout;
+use crate::rng::SimRng;
+use crate::weapon::WeaponKind;
+
+/// Relative odds of each part of an AI ship's starting gear. The weights of a list don't
+/// need to add up to 1.
+#[derive(Reflect, Debug, Clone)]
+pub struct StartingGearOdds {
+    /// The fitted weapon. One with a found weapon carries the cannon as a spare, to fall
+    /// back on.
+    pub weapons: Vec<(f32, WeaponKind)>,
+    /// The shape of the fitting, which the rolls below upgrade.
+    pub shapes: Vec<(f32, StockFitting)>,
+    pub bows: Vec<(f32, Bow)>,
+    /// The jets on both mounts, the bow's and the stern's.
+    pub jets: Vec<(f32, Jets)>,
+    pub cores: Vec<(f32, Core)>,
+    pub stern_engines: Vec<(f32, Engine)>,
+}
+
+impl Default for StartingGearOdds {
+    fn default() -> Self {
+        Self {
+            // Half fly a found weapon, about as rare as in wreck hatches.
+            weapons: vec![
+                (0.50, Loadout::FREE_WEAPON),
+                (0.20, WeaponKind::MiningLaser),
+                (0.18, WeaponKind::ChargeCannon),
+                (0.12, WeaponKind::GrenadeLauncher),
+            ],
+            shapes: vec![
+                (0.6, StockFitting::Medium),
+                (0.2, StockFitting::Light),
+                (0.2, StockFitting::Heavy),
+            ],
+            bows: vec![(0.85, Bow::Basic), (0.15, Bow::Ram)],
+            jets: vec![
+                (0.8, Jets::Basic),
+                (0.15, Jets::Strong),
+                (0.05, Jets::Vectored),
+            ],
+            cores: vec![
+                (0.85, Core::Basic),
+                (0.12, Core::Large),
+                (0.03, Core::Fusion),
+            ],
+            stern_engines: vec![(0.9, Engine::Large), (0.1, Engine::Vectored)],
+        }
+    }
+}
+
+/// Rolls for a fitting the core can't power before settling for the plain shape.
+const FITTING_ROLLS: usize = 16;
+
+impl StartingGearOdds {
+    pub fn roll_weapon(&self, rng: &mut SimRng) -> WeaponKind {
+        pick(&self.weapons, rng).unwrap_or(Loadout::FREE_WEAPON)
+    }
+
+    /// A shape with each of its modules rolled, rolled again while the core can't power it;
+    /// the plain shape if none of the rolls flies.
+    pub fn roll_fitting(&self, rng: &mut SimRng) -> Fitting {
+        let shape = pick(&self.shapes, rng).unwrap_or_default().fitting();
+        (0..FITTING_ROLLS)
+            .find_map(|_| {
+                let mut spine = shape.spine().clone();
+                spine.bow = pick(&self.bows, rng).unwrap_or(spine.bow);
+                let jets = pick(&self.jets, rng).unwrap_or(spine.bow_jets);
+                spine.bow_jets = jets;
+                spine.stern.jets = jets;
+                spine.core = pick(&self.cores, rng).unwrap_or(spine.core);
+                spine.stern.engine = pick(&self.stern_engines, rng).or(spine.stern.engine);
+                Fitting::new(spine).ok()
+            })
+            .unwrap_or(shape)
+    }
+}
+
+/// One of `odds` by weight; `None` if all weights are zero (or the list is empty).
+fn pick<T: Copy>(odds: &[(f32, T)], rng: &mut SimRng) -> Option<T> {
+    odds.choose_weighted(&mut **rng, |&(weight, _)| weight.max(0.0))
+        .ok()
+        .map(|&(_, value)| value)
+}
+
+/// How much better than the free fitting's a fitting's modules are: 1 for each uncommon
+/// module (ram bow, strong jets, large core), 2 for each rare one (vectored engine or jets,
+/// fusion core). The weapon isn't in it: the fight-or-flee estimate counts it at its rate.
+pub(crate) fn gear_grade(spine: &Spine) -> u32 {
+    spine.modules().into_iter().map(module_grade).sum()
+}
+
+fn module_grade(module: Module) -> u32 {
+    match module {
+        Module::Bow(Bow::Basic)
+        | Module::Core(Core::Basic)
+        | Module::Jets(Jets::Basic)
+        | Module::Engine(Engine::Small | Engine::Large)
+        | Module::Frame
+        | Module::CargoPod
+        | Module::Stern => 0,
+        Module::Bow(Bow::Ram) | Module::Core(Core::Large) | Module::Jets(Jets::Strong) => 1,
+        Module::Core(Core::Fusion)
+        | Module::Engine(Engine::Vectored)
+        | Module::Jets(Jets::Vectored) => 2,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every roll flies, most fly common modules and a few rare ones.
+    #[test]
+    fn most_rolled_fittings_are_common_and_a_few_rare() {
+        let odds = StartingGearOdds::default();
+        let mut rng = SimRng::from_seed(7);
+        let grades: Vec<u32> = (0..1000)
+            .map(|_| gear_grade(odds.roll_fitting(&mut rng).spine()))
+            .collect();
+        let plain = grades.iter().filter(|&&grade| grade == 0).count();
+        let rare = grades.iter().filter(|&&grade| grade >= 3).count();
+        assert!(plain > 400, "{plain} of 1000 plain");
+        assert!((20..200).contains(&rare), "{rare} of 1000 rare");
+    }
+
+    #[test]
+    fn a_fitting_the_core_cannot_power_is_rolled_again() {
+        // The heavy shape with vectored jets and engine draws 4 + 6 + 6 = 16 power.
+        let odds = StartingGearOdds {
+            shapes: vec![(1.0, StockFitting::Heavy)],
+            jets: vec![(1.0, Jets::Vectored)],
+            cores: vec![(0.5, Core::Basic), (0.5, Core::Large)],
+            stern_engines: vec![(1.0, Engine::Vectored)],
+            ..default()
+        };
+        let mut rng = SimRng::from_seed(1);
+        for _ in 0..50 {
+            assert_eq!(odds.roll_fitting(&mut rng).spine().core, Core::Large);
+        }
+        // No core powers it: the plain shape.
+        let odds = StartingGearOdds {
+            cores: vec![(1.0, Core::Basic)],
+            ..odds
+        };
+        assert_eq!(odds.roll_fitting(&mut rng), StockFitting::Heavy.fitting());
+    }
+
+    #[test]
+    fn the_free_fitting_has_no_grade() {
+        assert_eq!(gear_grade(Fitting::default().spine()), 0);
+        let mut spine = Fitting::default().spine().clone();
+        spine.bow = Bow::Ram;
+        spine.stern.engine = Some(Engine::Vectored);
+        assert_eq!(gear_grade(&spine), 3);
+    }
+}

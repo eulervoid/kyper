@@ -19,13 +19,14 @@
 //! shield charge as soon as the shield breaks and a repair kit once the hull is low, and,
 //! fleeing from an enemy in sight, drop smoke or a mine behind them.
 
+mod gear;
 mod loot;
 
 use std::f32::consts::TAU;
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
-use rand::{RngExt, seq::IndexedRandom};
+use rand::RngExt;
 
 use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidFieldConfig, AsteroidShape};
@@ -33,6 +34,7 @@ use crate::beam::{BeamConfig, TractorBeam};
 use crate::canister::{Canister, CanisterConfig};
 use crate::crystal::CrystalDeposit;
 use crate::drill::{Drill, DrillConfig};
+use crate::fitting::Fitting;
 use crate::guards::{GuardScout, GuardShip, firepower};
 use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig};
@@ -40,7 +42,7 @@ use crate::input::{InventoryAction, ShipInput, Steering};
 use crate::inventory::{InventoryConfig, within_reach};
 use crate::item::{ItemConfig, ItemKind, ItemUse};
 use crate::light::{LightConfig, Sight};
-use crate::loadout::{Gear, Loadout};
+use crate::loadout::{Gear, Loadout, LoadoutFitting};
 use crate::match_loop::MatchSettings;
 use crate::megastructure::{MegastructureFootprint, MegastructureOpenings, MegastructureSegment};
 use crate::mine::{Mine, MineConfig};
@@ -54,6 +56,8 @@ use crate::ship_stats::ModuleConfig;
 use crate::transport::{Transport, TransportConfig, TransportState};
 use crate::weapon::{HitSurface, WeaponConfigs, WeaponKind, Weapons};
 use crate::{SimSet, SimTick, TICK_HZ, is_authoritative};
+pub use gear::StartingGearOdds;
+use gear::gear_grade;
 use loot::{LootSense, Room};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -105,10 +109,10 @@ pub struct AiConfig {
     /// Distance (m) to keep off the megastructure's cross-sections while flying through
     /// its openings.
     pub megastructure_clearance: f32,
-    /// Relative odds of the weapon each AI ship starts a match with, so killing one can
-    /// pay off with a found weapon (a destroyed ship drops no free cannon). One that starts
-    /// with a found weapon carries the cannon as a spare, to fall back on.
-    pub starting_weapons: Vec<(f32, WeaponKind)>,
+    /// Relative odds of the weapon and the fitting each AI ship starts a match with. Both
+    /// are its own, so killing one pays off with them (a destroyed ship drops no free
+    /// loadout).
+    pub starting_gear: StartingGearOdds,
     /// Hold a grenade launcher's fire while the target is closer than its blast radius
     /// plus this (m), out of its own blast.
     pub blast_margin: f32,
@@ -119,6 +123,10 @@ pub struct AiConfig {
     /// A full hold makes a pilot careful: it raises the odds it takes to fight by this
     /// share (`flee_odds × (1 + cargo_caution × fill)`).
     pub cargo_caution: f32,
+    /// Better gear makes a pilot bold: each grade of its fitting's modules above the free
+    /// fitting's (`gear::gear_grade`) lowers the odds it takes to fight by this share
+    /// (`odds / (1 + gear_boldness × grade)`).
+    pub gear_boldness: f32,
     /// How long (ticks) a fleeing pilot keeps hiding once it no longer sees the enemy.
     pub flee_ticks: u32,
     /// A fleeing pilot hides behind a rock at least `cover_radius` (m) across, within
@@ -171,19 +179,14 @@ impl Default for AiConfig {
             mine_margin: 2.5,
             // The hull reaches 1.4 m out from the centre; the openings are at least 18 m wide.
             megastructure_clearance: 4.0,
-            // The hull reaches 1.4 m out from the centre.
-            // Half fly a found weapon, about as rare as in wreck hatches.
-            starting_weapons: vec![
-                (0.50, Loadout::FREE_WEAPON),
-                (0.20, WeaponKind::MiningLaser),
-                (0.18, WeaponKind::ChargeCannon),
-                (0.12, WeaponKind::GrenadeLauncher),
-            ],
+            starting_gear: StartingGearOdds::default(),
             blast_margin: 2.5,
             // Even odds are worth a fight; worse are not.
             flee_odds: 1.0,
             // A full hold needs twice the odds.
             cargo_caution: 1.0,
+            // A ram bow and strong jets (grade 3) take a fight at about 0.7 odds.
+            gear_boldness: 0.15,
             flee_ticks: 6 * TICK_HZ as u32,
             hide_range: 70.0,
             cover_radius: 3.0,
@@ -308,7 +311,7 @@ pub fn spawn_ai_ship(commands: &mut Commands, config: &ShipConfig, position: Vec
 }
 
 /// Spawn `MatchSettings::ai_count` ships spread over the arena, clear of rocks and other ships,
-/// each fitted with a weapon from `AiConfig::starting_weapons`.
+/// each with a weapon and a fitting of its own from `AiConfig::starting_gear`.
 pub(crate) fn spawn_ai_ships(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
@@ -365,16 +368,15 @@ pub(crate) fn spawn_ai_ships(
         }
         taken.push(spot);
         let ship = spawn_ai_ship(&mut commands, &ship_config, spot);
-        let weapon = config
-            .starting_weapons
-            .choose_weighted(&mut **rng, |&(weight, _)| weight.max(0.0))
-            .map_or(Loadout::FREE_WEAPON, |&(_, kind)| kind);
+        let weapon = config.starting_gear.roll_weapon(&mut rng);
+        let fitting = config.starting_gear.roll_fitting(&mut rng);
         // One with a found weapon carries the cannon as a spare, to fall back on.
         let mut carried = Gear::default();
         if weapon != Loadout::FREE_WEAPON {
             carried.weapons.push(Loadout::FREE_WEAPON);
         }
-        // Into the hold the fitting sized (`build_ship`), not a new one without room.
+        // Built first (`build_ship`), so the gear goes into the hold the fitting sized.
+        commands.entity(ship).insert(fitting.clone());
         let gear = carried.clone();
         commands
             .entity(ship)
@@ -384,9 +386,9 @@ pub(crate) fn spawn_ai_ships(
             Name::new(format!("AI {number}")),
             Weapons::new(weapon),
             Loadout {
+                fitting: LoadoutFitting::Owned(fitting),
                 weapon,
                 carried,
-                ..default()
             },
         ));
     }
@@ -418,6 +420,7 @@ pub(crate) fn choose_goals(
             &Sight,
             &Shield,
             &Health,
+            &Fitting,
         ),
         Without<ShipInactive>,
     >,
@@ -432,7 +435,7 @@ pub(crate) fn choose_goals(
     (seekers, scouts): (Query<&Seeker>, Query<&GuardScout>),
     derelicts: Query<(Entity, &Derelict, &HatchContents, &Position)>,
 ) {
-    for (ship, mut pilot, position, hold, weapons, sight, shield, health) in &mut pilots {
+    for (ship, mut pilot, position, hold, weapons, sight, shield, health, fitting) in &mut pilots {
         let sense = LootSense {
             hold,
             weapons,
@@ -670,7 +673,10 @@ pub(crate) fn choose_goals(
 
         // Flee an enemy that would win the fight, and keep fleeing while it is in sight. The
         // Guards fight together, so the ones in sight count as one enemy. The fuller the
-        // hold, the more there is to lose: the better the odds it takes to fight.
+        // hold, the more there is to lose: the better the odds it takes to fight. Better
+        // gear makes a pilot bolder: the worse the odds it takes.
+        let odds = config.flee_odds * (1.0 + config.cargo_caution * fill)
+            / (1.0 + config.gear_boldness * gear_grade(fitting.spine()) as f32);
         let outmatched = |enemy: Entity| {
             let Ok((.., guard)) = ships.get(enemy) else {
                 return false;
@@ -711,7 +717,7 @@ pub(crate) fn choose_goals(
                     )
                 })
                 .sum();
-            survive_secs < win_secs * config.flee_odds * (1.0 + config.cargo_caution * fill)
+            survive_secs < win_secs * odds
         };
         let fleeing = matches!(pilot.goal, AiGoal::Flee { .. });
         let flee = match enemy {

@@ -8285,10 +8285,10 @@ fn the_free_loadout_drops_nothing() {
     assert_eq!(dropped, []);
 }
 
-/// An AI ship that starts with a found weapon carries the laser to mine with, still has
-/// room to mine into, and a kill drops the found weapon.
+/// An AI ship that starts with a found weapon carries the cannon to fall back on, still has
+/// room to mine into, and a kill drops the found weapon and its own modules.
 #[test]
-fn an_ai_ship_can_start_with_a_found_weapon_and_drops_it() {
+fn an_ai_ship_starts_with_gear_of_its_own_and_drops_it() {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, TransformPlugin, SimPlugin::default()))
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
@@ -8302,7 +8302,12 @@ fn an_ai_ship_can_start_with_a_found_weapon_and_drops_it() {
             ..default()
         })
         .insert_resource(AiConfig {
-            starting_weapons: vec![(1.0, WeaponKind::ChargeCannon)],
+            starting_gear: StartingGearOdds {
+                weapons: vec![(1.0, WeaponKind::ChargeCannon)],
+                shapes: vec![(1.0, StockFitting::Light)],
+                bows: vec![(1.0, Bow::Ram)],
+                ..default()
+            },
             ..default()
         });
     app.finish();
@@ -8317,10 +8322,12 @@ fn an_ai_ship_can_start_with_a_found_weapon_and_drops_it() {
         .unwrap();
     assert_eq!(active_weapon(&app, ship), WeaponKind::ChargeCannon);
     assert_eq!(spare_weapons(&app, ship), [Loadout::FREE_WEAPON]);
-    assert_eq!(
-        app.world().get::<Loadout>(ship).unwrap().weapon,
-        WeaponKind::ChargeCannon
-    );
+    let loadout = app.world().get::<Loadout>(ship).unwrap().clone();
+    assert_eq!(loadout.weapon, WeaponKind::ChargeCannon);
+    let fitting = app.world().get::<Fitting>(ship).unwrap().clone();
+    assert_eq!(fitting.spine().bow, Bow::Ram);
+    assert_eq!(fitting.spine().segment_count(), 0, "the light shape");
+    assert_eq!(loadout.fitting, LoadoutFitting::Owned(fitting.clone()));
     // The spare goes into the hold the fitting sized, not one without room.
     let hold_config = app.world().resource::<HoldConfig>().clone();
     let hold = app.world().get::<Hold>(ship).unwrap();
@@ -8328,16 +8335,21 @@ fn an_ai_ship_can_start_with_a_found_weapon_and_drops_it() {
     assert!(hold.fill(&hold_config) < app.world().resource::<AiConfig>().evacuate_fill);
 
     destroy_ship(&mut app, ship);
-    let dropped: Vec<WeaponKind> = app
-        .world_mut()
-        .query::<&Pickup>()
-        .iter(app.world())
-        .filter_map(|pickup| match pickup {
-            Pickup::Weapon(kind) => Some(*kind),
-            Pickup::Crystals { .. } | Pickup::Item(_) | Pickup::Module(_) => None,
-        })
-        .collect();
-    assert_eq!(dropped, [WeaponKind::ChargeCannon]);
+    let mut dropped_weapons = Vec::new();
+    let mut dropped_modules = Vec::new();
+    for pickup in app.world_mut().query::<&Pickup>().iter(app.world()) {
+        match pickup {
+            Pickup::Weapon(kind) => dropped_weapons.push(*kind),
+            Pickup::Module(module) => dropped_modules.push(*module),
+            Pickup::Crystals { .. } | Pickup::Item(_) => {}
+        }
+    }
+    assert_eq!(dropped_weapons, [WeaponKind::ChargeCannon]);
+    let mut own_modules = fitting.spine().modules();
+    own_modules.sort();
+    dropped_modules.sort();
+    assert_eq!(dropped_modules, own_modules);
+    assert!(dropped_modules.contains(&Module::Bow(Bow::Ram)));
 }
 
 /// A ship named `P1` that takes in [`test_loadout`] and found a cargo pod.

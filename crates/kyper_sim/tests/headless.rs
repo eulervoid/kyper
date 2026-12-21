@@ -5202,16 +5202,30 @@ fn soak(guards: GuardSchedule) {
     let mut banked = 0;
     for (hold, haul, health, inactive) in q.iter(app.world()) {
         banked += haul.crystals.units();
+        let gear = hold.gear();
         println!(
-            "crystals {} banked {} health {:.0} inactive {:?}",
+            "crystals {} banked {} health {:.0} inactive {:?} items {} spare weapons {:?}",
             hold.crystals().units(),
             haul.crystals.units(),
             health.current,
-            inactive
+            inactive,
+            gear.items.len(),
+            gear.weapons
         );
     }
     println!("banked in all: {banked}");
     println!("loose crystals: {}", loose_units(&mut app));
+    let loose_gear = app
+        .world_mut()
+        .query::<&Pickup>()
+        .iter(app.world())
+        .filter(|pickup| !matches!(pickup, Pickup::Crystals { .. }))
+        .count();
+    let canister_units: u32 = canisters(&mut app)
+        .iter()
+        .map(|(_, canister)| canister.crystals.units())
+        .sum();
+    println!("loose gear: {loose_gear}, units in canisters: {canister_units}");
 }
 
 /// How the Guards' alert stages change extraction: for each stage (and without Guards),

@@ -2,8 +2,9 @@
 //!
 //! A squad thinks every few ticks, by priority: pull back together after losing a ship;
 //! fight a ship one of its members sees (one at a time, with an anchor, a flanker and
-//! cutters); search apart where it lost the ship it fought; go for the freshest contact in
-//! [`GuardIntel`]; otherwise sweep inwards from the edge, line abreast.
+//! cutters); shoot down a transport within reach, the same way; search apart where it lost
+//! the ship it fought; go for the freshest contact in [`GuardIntel`]; otherwise sweep
+//! inwards from the edge, line abreast.
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
@@ -23,6 +24,7 @@ use crate::match_loop::MatchState;
 use crate::noise::Noises;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive};
+use crate::transport::{Transport, TransportState};
 
 /// A squad of GuardShips: who is in it and what it is up to. Authoritative only.
 #[derive(Component, Reflect, Debug, Clone)]
@@ -68,6 +70,8 @@ pub enum SquadTask {
     Hunt { contact: GuardContact },
     /// Fight `target`, which a member sees.
     Engage { target: Entity },
+    /// Shoot down `transport`, which is within reach: it is always visible.
+    Raid { transport: Entity },
     /// Lost `target`: search apart around `around`, where it could have gone (`heading`),
     /// until `until_tick`.
     Search {
@@ -149,6 +153,7 @@ pub(crate) fn think_squads(
     mut squads: Query<(Entity, &mut GuardSquad)>,
     mut guards: Query<(&mut GuardPilot, &mut GuardShip, &Position, &Sight), Without<ShipInactive>>,
     ships: Query<&Position, (With<Ship>, Without<GuardShip>, Without<ShipInactive>)>,
+    transports: Query<(Entity, &Transport, &Position), Without<Ship>>,
     rocks: Query<(&Position, &AsteroidShape), With<Asteroid>>,
 ) {
     for (squad_entity, mut squad) in &mut squads {
@@ -199,6 +204,34 @@ pub(crate) fn think_squads(
             })
             .min_by(|a, b| a.1.distance(centroid).total_cmp(&b.1.distance(centroid)))
             .map(|&(ship, _)| ship);
+        // A transport within reach of a member that would get away with someone's haul: the
+        // one it raids already, else the nearest.
+        let raidable: Vec<(Entity, Vec2)> = transports
+            .iter()
+            .filter(|(_, transport, position)| {
+                carries_extraction(transport.state)
+                    && members
+                        .iter()
+                        .any(|member| member.position.distance(position.0) <= config.engage_range)
+            })
+            .map(|(entity, _, position)| (entity, position.0))
+            .collect();
+        let raid = match squad.task {
+            SquadTask::Raid { transport }
+                if raidable.iter().any(|&(raided, _)| raided == transport) =>
+            {
+                Some(transport)
+            }
+            SquadTask::Roam { .. }
+            | SquadTask::Hunt { .. }
+            | SquadTask::Engage { .. }
+            | SquadTask::Raid { .. }
+            | SquadTask::Search { .. }
+            | SquadTask::Regroup { .. } => raidable
+                .iter()
+                .min_by(|a, b| a.1.distance(centroid).total_cmp(&b.1.distance(centroid)))
+                .map(|&(transport, _)| transport),
+        };
         let fresh_contact = intel
             .freshest()
             .filter(|contact| {
@@ -232,17 +265,20 @@ pub(crate) fn think_squads(
             match squad.task {
                 SquadTask::Regroup { until_tick, .. } if tick.0 < until_tick => squad.task,
                 SquadTask::Engage { target } if sees(target) => squad.task,
-                task => match (in_reach, task) {
-                    (Some(target), _) => SquadTask::Engage { target },
+                task => match (in_reach, raid, task) {
+                    (Some(target), ..) => SquadTask::Engage { target },
+                    (None, Some(transport), _) => SquadTask::Raid { transport },
                     // Lost, not destroyed or gone: look for it.
-                    (None, SquadTask::Engage { target }) if ships.contains(target) => {
+                    (None, None, SquadTask::Engage { target }) if ships.contains(target) => {
                         let last_seen = intel
                             .contact(target)
                             .map_or(centroid, |contact| contact.position);
                         searching_for(target, last_seen)
                     }
-                    (None, SquadTask::Search { until_tick, .. }) if tick.0 < until_tick => task,
-                    (None, SquadTask::Hunt { contact }) if ships.contains(contact.ship) => {
+                    (None, None, SquadTask::Search { until_tick, .. }) if tick.0 < until_tick => {
+                        task
+                    }
+                    (None, None, SquadTask::Hunt { contact }) if ships.contains(contact.ship) => {
                         let point =
                             contact.position + contact.velocity * light_config.contact_lead_secs;
                         let fresher = fresh_contact.filter(|fresh| fresh.tick > contact.tick);
@@ -255,7 +291,7 @@ pub(crate) fn think_squads(
                             task
                         }
                     }
-                    (None, _) => match fresh_contact {
+                    (None, None, _) => match fresh_contact {
                         Some(contact) => SquadTask::Hunt { contact },
                         None => roam(&squad, task, members[0].position, &config, &arena, &mut rng),
                     },
@@ -282,6 +318,7 @@ pub(crate) fn think_squads(
             &light_config,
             &spatial,
             &ships,
+            &transports,
             &rocks,
         );
         for (member, order) in members.iter().zip(orders) {
@@ -313,6 +350,7 @@ fn roam(
         SquadTask::Roam { .. }
         | SquadTask::Hunt { .. }
         | SquadTask::Engage { .. }
+        | SquadTask::Raid { .. }
         | SquadTask::Search { .. }
         | SquadTask::Regroup { .. } => {
             // Near the middle, the way in is any way: sweep across it.
@@ -340,6 +378,7 @@ fn orders_for(
     light_config: &LightConfig,
     spatial: &SpatialQuery,
     ships: &Query<&Position, (With<Ship>, Without<GuardShip>, Without<ShipInactive>)>,
+    transports: &Query<(Entity, &Transport, &Position), Without<Ship>>,
     rocks: &Query<(&Position, &AsteroidShape), With<Asteroid>>,
 ) -> Vec<GuardOrder> {
     let leader = &members[0];
@@ -395,11 +434,12 @@ fn orders_for(
             let Ok(target_position) = ships.get(target).map(|position| position.0) else {
                 return members.iter().map(|member| member.order).collect();
             };
+            let escape = ship_escape(target_position, centroid, config, ai_config, rocks);
             attack_orders(
                 target,
                 target_position,
+                escape,
                 members,
-                centroid,
                 tick,
                 config,
                 ai_config,
@@ -407,17 +447,61 @@ fn orders_for(
                 rocks,
             )
         }
+        SquadTask::Raid { transport } => {
+            let Ok((_, _, position)) = transports.get(transport) else {
+                return members.iter().map(|member| member.order).collect();
+            };
+            // It leaves straight away from the arena centre: the cutters wait there.
+            let escape = Dir2::new(position.0).unwrap_or(Dir2::Y);
+            attack_orders(
+                transport, position.0, escape, members, tick, config, ai_config, spatial, rocks,
+            )
+        }
     }
 }
 
-/// Roles against `target`: the anchor, the flanker and the cutters keep their parts while
-/// they live; new parts go to the nearest free ship, anchor first.
+/// Whether a transport in `state` would take someone's haul (or someone) out of the arena:
+/// what the Guards shoot down. Not one in hyperspace, nor one leaving empty.
+fn carries_extraction(state: TransportState) -> bool {
+    match state {
+        TransportState::Waiting { .. }
+        | TransportState::Loading { .. }
+        | TransportState::Departing { .. }
+        | TransportState::Hauling { .. } => true,
+        TransportState::WarpingIn { .. }
+        | TransportState::Aborted { .. }
+        | TransportState::LeavingEmpty { .. } => false,
+    }
+}
+
+/// A ship's way out of a fight at `target`: towards the nearest cover, otherwise away from
+/// the squad at `centroid`.
+fn ship_escape(
+    target: Vec2,
+    centroid: Vec2,
+    config: &GuardConfig,
+    ai_config: &AiConfig,
+    rocks: &Query<(&Position, &AsteroidShape), With<Asteroid>>,
+) -> Dir2 {
+    let cover = rocks
+        .iter()
+        .filter(|(_, shape)| bounding_radius(shape) >= ai_config.cover_radius)
+        .map(|(position, _)| position.0)
+        .filter(|rock| rock.distance(target) <= config.cover_range)
+        .min_by(|a, b| a.distance(target).total_cmp(&b.distance(target)));
+    let escape = cover.map(|rock| rock - target).unwrap_or(target - centroid);
+    Dir2::new(escape).unwrap_or(Dir2::Y)
+}
+
+/// Roles against `target`: the anchor, the flanker and the cutters (on its way out,
+/// `escape`) keep their parts while they live; new parts go to the nearest free ship,
+/// anchor first.
 #[allow(clippy::too_many_arguments)]
 fn attack_orders(
     target: Entity,
     target_position: Vec2,
+    escape: Dir2,
     members: &[Member],
-    centroid: Vec2,
     tick: u64,
     config: &GuardConfig,
     ai_config: &AiConfig,
@@ -480,20 +564,6 @@ fn attack_orders(
             });
         }
     }
-    // The way out: towards the nearest cover, otherwise away from the squad.
-    let cover = rocks
-        .iter()
-        .filter(|(_, shape)| bounding_radius(shape) >= ai_config.cover_radius)
-        .map(|(position, _)| position.0)
-        .filter(|rock| rock.distance(target_position) <= config.cover_range)
-        .min_by(|a, b| {
-            a.distance(target_position)
-                .total_cmp(&b.distance(target_position))
-        });
-    let escape = cover
-        .map(|rock| rock - target_position)
-        .unwrap_or(target_position - centroid);
-    let escape = Dir2::new(escape).unwrap_or(Dir2::Y);
     let fans = [0.0, 0.6, -0.6];
     for (number, &cutter) in cutters.iter().enumerate() {
         roles[cutter] = Some(AttackRole::Cutter {

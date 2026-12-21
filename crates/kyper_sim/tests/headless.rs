@@ -4675,9 +4675,10 @@ fn a_transport_leaving_on_time_keeps_loading_for_a_while() {
     );
 }
 
-/// A hit scares a loading transport off with what it has; shot down, it spills it.
+/// A loading transport keeps loading under light fire and leaves with what it has once its
+/// shield is down to half; shot down, it spills it.
 #[test]
-fn a_hit_sends_a_loading_transport_off_and_shooting_it_down_spills_the_load() {
+fn a_loading_transport_flees_below_half_shield_and_shooting_it_down_spills_the_load() {
     let mut app = small_arena_app();
     let beacon = Vec2::new(10.0, 0.0);
     let ship = spawn_test_ship(&mut app, beacon + Vec2::Y * 14.0);
@@ -4687,17 +4688,36 @@ fn a_hit_sends_a_loading_transport_off_and_shooting_it_down_spills_the_load() {
     let transport = spawn_test_transport_in(&mut app, ship, beacon, loading);
     stow(&mut app, transport, 12);
     app.update();
-    // A shield hit is enough.
-    hit(&mut app, transport, 10.0);
+    let state = |app: &App| app.world().get::<Transport>(transport).unwrap().state;
+    let config = app.world().resource::<TransportConfig>().clone();
+    let flee_charge = config.max_shield * config.flee_shield_fraction;
+
+    // Light fire: it keeps loading until just above half.
+    hit(&mut app, transport, config.max_shield - flee_charge - 1.0);
     for _ in 0..3 {
         app.update();
     }
-    assert_eq!(
-        health(&app, transport),
-        app.world().resource::<TransportConfig>().max_health
+    assert!(
+        matches!(state(&app), TransportState::Loading { .. }),
+        "{:?}",
+        state(&app)
     );
-    let state = app.world().get::<Transport>(transport).unwrap().state;
-    assert!(matches!(state, TransportState::Hauling { .. }), "{state:?}");
+
+    // Down to half: it leaves with what it has.
+    hit(&mut app, transport, 1.0);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(health(&app, transport), config.max_health);
+    assert!(
+        matches!(
+            state(&app),
+            TransportState::Hauling { loads_until_tick, .. }
+                if loads_until_tick <= app.world().resource::<SimTick>().0
+        ),
+        "{:?}",
+        state(&app)
+    );
     assert_eq!(load(&app, transport), 12);
 
     // Through the shield, then the hull.
@@ -5120,6 +5140,143 @@ fn soak(guards: GuardSchedule) {
     }
     println!("banked in all: {banked}");
     println!("loose crystals: {}", loose_units(&mut app));
+}
+
+/// How the Guards' alert stages change extraction: for each stage (and without Guards),
+/// over a few seeds, 4 AI ships play 40 s while the Guards build up, then get a hold full
+/// of crystals, which sends them to evacuate, and play 60 s more. Prints how many crystals
+/// were banked and how many ships got out. Run with `--ignored --nocapture`, in release.
+#[test]
+#[ignore]
+fn soak_extraction_under_guards() {
+    let stages = [
+        GuardSchedule::Absent,
+        GuardSchedule::Fixed(GuardAlert::Patrol),
+        GuardSchedule::Fixed(GuardAlert::Search),
+        GuardSchedule::Fixed(GuardAlert::Lockdown),
+    ];
+    let seeds = [0x6b_7970_6572, 1, 2, 3];
+    for schedule in stages {
+        let (mut loaded, mut banked, mut out, mut lost, mut shot_down) = (0, 0, 0, 0, 0);
+        let mut ticks_spent = Duration::ZERO;
+        let mut played = 0u32;
+        let mut deaths: std::collections::BTreeMap<(&'static str, bool), u32> = Default::default();
+        for seed in seeds {
+            let mut app = match_app(MatchSettings {
+                ai_count: 4,
+                duration: Duration::from_secs(181),
+                seed: Some(seed),
+                ..default()
+            });
+            app.world_mut().resource_mut::<GuardConfig>().schedule = schedule;
+            log_ai_deaths(&mut app);
+            let started = std::time::Instant::now();
+            let mut fates: std::collections::HashMap<Entity, Option<u32>> = Default::default();
+            // Each transport's last state and position, to tell shot down from warped out.
+            let mut transports_seen: std::collections::HashMap<Entity, (TransportState, Vec2)> =
+                Default::default();
+            let radius = app
+                .world()
+                .resource::<kyper_sim::arena::ArenaConfig>()
+                .radius;
+            for tick in 0..64 * 100 {
+                if tick == 64 * 40 {
+                    let hold_config = app.world().resource::<HoldConfig>().clone();
+                    let mut q = app
+                        .world_mut()
+                        .query_filtered::<&mut Hold, (With<AiPilot>, Without<ShipInactive>)>();
+                    for mut hold in q.iter_mut(app.world_mut()) {
+                        let room = hold.room_for_crystals(&hold_config);
+                        loaded += hold.add_crystals(common(room), &hold_config).units();
+                    }
+                }
+                app.update();
+                if match_state(&app) != MatchState::Running {
+                    break;
+                }
+                played += 1;
+                let mut q = app
+                    .world_mut()
+                    .query_filtered::<(Entity, &ShipInactive), With<AiPilot>>();
+                for (ship, inactive) in q.iter(app.world()) {
+                    fates.entry(ship).or_insert(match inactive {
+                        ShipInactive::Extracted { banked, .. } => Some(banked.units()),
+                        ShipInactive::Destroyed { .. } | ShipInactive::Aboard => None,
+                    });
+                    if let ShipInactive::Extracted { banked, .. } = inactive {
+                        fates.insert(ship, Some(banked.units()));
+                    }
+                }
+                let mut q = app
+                    .world_mut()
+                    .query::<(Entity, &Transport, &avian2d::prelude::Position)>();
+                let now: std::collections::HashMap<Entity, (TransportState, Vec2)> = q
+                    .iter(app.world())
+                    .map(|(entity, transport, position)| (entity, (transport.state, position.0)))
+                    .collect();
+                shot_down += transports_seen
+                    .iter()
+                    .filter(|(entity, (state, position))| {
+                        !now.contains_key(entity)
+                            && state.is_materialised()
+                            && position.length() < radius - 2.0
+                    })
+                    .count();
+                transports_seen = now;
+            }
+            ticks_spent += started.elapsed();
+            for &death in &app.world().resource::<AiDeathLog>().0 {
+                *deaths.entry(death).or_default() += 1;
+            }
+            for fate in fates.values() {
+                match fate {
+                    Some(units) => {
+                        banked += units;
+                        out += 1;
+                    }
+                    None => lost += 1,
+                }
+            }
+        }
+        println!(
+            "{schedule:?}: {banked} of {loaded} crystals banked, {out} ships out, {lost} lost; \
+             {shot_down} transports shot down; {:?}/tick",
+            ticks_spent / played.max(1)
+        );
+        println!("  AI ships destroyed (by, transport out): {deaths:?}");
+    }
+}
+
+/// Who destroyed each AI ship (a Guard, another AI ship, or something else: hazards,
+/// impacts, the warp-in), and whether its transport was out then.
+#[derive(Resource, Default)]
+struct AiDeathLog(Vec<(&'static str, bool)>);
+
+fn log_ai_deaths(app: &mut App) {
+    app.init_resource::<AiDeathLog>().add_systems(
+        FixedPostUpdate,
+        |mut destroyed: MessageReader<kyper_sim::health::Destroyed>,
+         ai: Query<(), With<AiPilot>>,
+         guards: Query<(), With<GuardShip>>,
+         projectiles: Query<&Projectile>,
+         transports: Query<&Transport>,
+         mut log: ResMut<AiDeathLog>| {
+            for event in destroyed.read().filter(|event| ai.contains(event.entity)) {
+                let shooter = event
+                    .source
+                    .map(|source| projectiles.get(source).map_or(source, |p| p.shooter));
+                let by = match shooter {
+                    Some(shooter) if guards.contains(shooter) => "guard",
+                    Some(shooter) if ai.contains(shooter) => "ai",
+                    _ => "other",
+                };
+                let transport_out = transports
+                    .iter()
+                    .any(|transport| transport.caller == event.entity);
+                log.0.push((by, transport_out));
+            }
+        },
+    );
 }
 
 // --- Impacts ---------------------------------------------------------------------------
@@ -8247,6 +8404,51 @@ fn squad_engages_with_anchor_flanker_and_cutter() {
         "the flanker goes round the target, about 90° from the anchor: {angle}"
     );
     assert!(shield(&app, target) < 100.0, "they open fire");
+}
+
+/// A squad that comes within reach of a loading transport shoots at it, though they don't
+/// see its caller: it keeps loading under the first hits and flees once its shield is down
+/// to half.
+#[test]
+fn guards_shoot_a_transport_within_reach_until_it_flees() {
+    let mut app = empty_app();
+    let caller = spawn_test_ship(&mut app, Vec2::new(150.0, 0.0));
+    let loading = TransportState::Loading {
+        departs_tick: u64::MAX,
+    };
+    let transport = spawn_test_transport_in(&mut app, caller, Vec2::ZERO, loading);
+    stow(&mut app, transport, 12);
+    let guards = spawn_test_squad(
+        &mut app,
+        &[Vec2::new(0.0, 35.0), Vec2::new(8.0, 35.0)],
+        Vec2::NEG_Y,
+    );
+    let state = |app: &App| app.world().get::<Transport>(transport).unwrap().state;
+    run_until(&mut app, 64 * 8, |app| {
+        shield(app, transport) < app.world().resource::<TransportConfig>().max_shield
+    });
+    assert!(
+        guards
+            .iter()
+            .any(|&guard| role(&app, guard) == GuardRole::Anchor),
+        "they attack it"
+    );
+    assert!(
+        matches!(state(&app), TransportState::Loading { .. }),
+        "the first hits don't send it off: {:?}",
+        state(&app)
+    );
+    run_until(&mut app, 64 * 20, |app| {
+        !matches!(state(app), TransportState::Loading { .. })
+    });
+    assert!(
+        matches!(state(&app), TransportState::Hauling { .. }),
+        "{:?}",
+        state(&app)
+    );
+    let config = app.world().resource::<TransportConfig>();
+    let flee_charge = config.max_shield * config.flee_shield_fraction;
+    assert!(shield(&app, transport) <= flee_charge);
 }
 
 /// Hazards treat a GuardShip like any ship: a mine arms for it, a seeker hunts it.

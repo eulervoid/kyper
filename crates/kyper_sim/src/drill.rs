@@ -73,7 +73,7 @@ impl Default for DrillConfig {
             approach_ticks: 64 * 12,
             clamp_ticks: 32,
             spin_up_ticks: 64,
-            unit_ticks: 40,
+            unit_ticks: 24,
             release_ticks: 48,
             strength: WeldStrength {
                 break_force: 400.0,

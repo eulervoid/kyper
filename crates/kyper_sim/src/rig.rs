@@ -58,8 +58,8 @@ impl Default for RigConfig {
         Self {
             reach: 12.0,
             vein_reach: 1.5,
-            unit_ticks: 128,
-            canister_units: 10,
+            unit_ticks: 64,
+            canister_units: 20,
             half_size: Vec2::new(1.2, 1.0),
             density: 3.0,
             max_health: 160.0,

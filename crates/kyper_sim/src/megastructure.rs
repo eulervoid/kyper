@@ -19,6 +19,7 @@
 //! their slabs; each side builds the mesh and its slices from them.
 
 use std::f32::consts::PI;
+use std::ops::Range;
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
@@ -34,6 +35,7 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<MegastructureConfig>()
         .init_resource::<MegastructureConfig>()
         .init_resource::<MegastructureFootprint>()
+        .init_resource::<MegastructureOpenings>()
         .add_observer(build_segment);
 }
 
@@ -205,6 +207,163 @@ impl MegastructureFootprint {
     }
 }
 
+/// Where the spar blocks the plane along its line, and so where it opens: the gaps between
+/// its segments, the sunk ones and the arches. AI pilots steer through the openings to get
+/// to the other side. Only the authoritative instance fills it.
+#[derive(Resource, Debug, Default, Clone)]
+pub struct MegastructureOpenings {
+    /// A point on the spar's line, and the line's direction.
+    origin: Vec2,
+    direction: Vec2,
+    /// How far the cross-sections reach from the line on either side.
+    half_width: f32,
+    /// Stretches along the line (from `origin`) where the cross-sections block the plane:
+    /// sorted, apart from each other. Past the first and the last it is open.
+    blocked: Vec<Range<f32>>,
+}
+
+impl MegastructureOpenings {
+    /// Of the segments `placed` along a straight line.
+    fn of(placed: &[PlacedSegment]) -> Self {
+        let (Some(first), Some(last)) = (placed.first(), placed.last()) else {
+            return Self::default();
+        };
+        let origin = first.position;
+        let direction = (last.position - first.position).normalize_or(Vec2::X);
+        let mut openings = Self {
+            origin,
+            direction,
+            ..default()
+        };
+        let mut stretches: Vec<Range<f32>> = placed
+            .iter()
+            .flat_map(PlacedSegment::world_section)
+            .map(|part| {
+                let mut stretch = f32::INFINITY..f32::NEG_INFINITY;
+                for &point in &part {
+                    let (along, across) = openings.line_coordinates(point);
+                    stretch = stretch.start.min(along)..stretch.end.max(along);
+                    openings.half_width = openings.half_width.max(across.abs());
+                }
+                stretch
+            })
+            .collect();
+        stretches.sort_by(|a, b| a.start.total_cmp(&b.start));
+        for stretch in stretches {
+            match openings.blocked.last_mut() {
+                Some(last) if stretch.start <= last.end => last.end = last.end.max(stretch.end),
+                Some(_) | None => openings.blocked.push(stretch),
+            }
+        }
+        openings
+    }
+
+    /// How far `point` lies along the line from `origin`, and how far across it (positive
+    /// to the left).
+    fn line_coordinates(&self, point: Vec2) -> (f32, f32) {
+        let offset = point - self.origin;
+        (offset.dot(self.direction), self.direction.perp_dot(offset))
+    }
+
+    fn point(&self, along: f32, across: f32) -> Vec2 {
+        self.origin + self.direction * along + self.direction.perp() * across
+    }
+
+    /// Where a ship at `from` heads first on its way to `to`, if the spar is in the way:
+    /// in front of the opening that makes the shortest way, keeping `clearance` off the
+    /// cross-sections and within `arena_radius` of the centre, then through it to behind
+    /// it. `None` while the straight course is clear of the spar.
+    pub fn waypoint(
+        &self,
+        from: Vec2,
+        to: Vec2,
+        clearance: f32,
+        arena_radius: f32,
+    ) -> Option<Vec2> {
+        // Leeway (m) for where a ship gets to.
+        const SLACK: f32 = 0.5;
+        if self.blocked.is_empty() {
+            return None;
+        }
+        let (from_along, from_across) = self.line_coordinates(from);
+        let (to_along, to_across) = self.line_coordinates(to);
+        let reach = self.half_width + clearance;
+        // Where the course runs within `reach` of the line, along it.
+        let across_range = from_across.min(to_across)..from_across.max(to_across);
+        if across_range.start > reach || across_range.end < -reach {
+            return None;
+        }
+        let along_at = |across: f32| {
+            let share = if (to_across - from_across).abs() < 1e-6 {
+                0.0
+            } else {
+                ((across - from_across) / (to_across - from_across)).clamp(0.0, 1.0)
+            };
+            from_along + (to_along - from_along) * share
+        };
+        let (start, end) = (along_at(-reach), along_at(reach));
+        // A little less than the clearance, which the openings are narrowed by, so a
+        // course from where a ship passes them counts as clear.
+        let margin = clearance - SLACK;
+        let crossing = start.min(end) - margin..start.max(end) + margin;
+        if !self
+            .blocked
+            .iter()
+            .any(|blocked| blocked.start < crossing.end && crossing.start < blocked.end)
+        {
+            return None;
+        }
+        // Both on one side: only step out of the band, straight off the line.
+        if from_across.signum() == to_across.signum() {
+            return (from_across.abs() < reach)
+                .then(|| self.point(from_along, from_across.signum() * (reach + SLACK)));
+        }
+        // The openings, narrowed by the clearance, within the arena.
+        let (centre_along, centre_across) = self.line_coordinates(Vec2::ZERO);
+        let chord = (arena_radius.powi(2) - centre_across.powi(2))
+            .max(0.0)
+            .sqrt()
+            - clearance;
+        let ends = std::iter::once(f32::NEG_INFINITY)
+            .chain(
+                self.blocked
+                    .iter()
+                    .flat_map(|blocked| [blocked.start, blocked.end]),
+            )
+            .chain(std::iter::once(f32::INFINITY))
+            .collect::<Vec<_>>();
+        let (opening, along) = ends
+            .chunks(2)
+            .map(|pair| {
+                (pair[0] + clearance).max(centre_along - chord)
+                    ..(pair[1] - clearance).min(centre_along + chord)
+            })
+            .filter(|opening| opening.start <= opening.end)
+            .map(|opening| {
+                // The shortest way through it passes where the course crosses the line,
+                // or else the opening's nearest end.
+                let along = along_at(0.0).clamp(opening.start, opening.end);
+                (opening, along)
+            })
+            .min_by(|(_, a), (_, b)| {
+                let length = |along: f32| {
+                    let pass = self.point(along, 0.0);
+                    from.distance(pass) + pass.distance(to)
+                };
+                length(*a).total_cmp(&length(*b))
+            })?;
+        let side = to_across.signum();
+        // In front of it or in it already (with some slack, as it gets there): through.
+        let within = from_across.abs() <= reach + SLACK
+            && (opening.start - SLACK..=opening.end + SLACK).contains(&from_along);
+        Some(if within {
+            self.point(along, side * reach)
+        } else {
+            self.point(along, -side * reach)
+        })
+    }
+}
+
 /// Distance from `point` to a counter-clockwise convex polygon (0 inside).
 fn distance_to_convex(part: &[Vec2], point: Vec2) -> f32 {
     let edges = || (0..part.len()).map(|index| (part[index], part[(index + 1) % part.len()]));
@@ -372,12 +531,14 @@ pub(crate) fn place_megastructure(
     match config.layout {
         MegastructureLayout::Absent => {
             commands.insert_resource(MegastructureFootprint::default());
+            commands.insert_resource(MegastructureOpenings::default());
             return;
         }
         MegastructureLayout::WreckedSpar => {}
     }
     let placed = lay_out_spar(running.seed);
     let footprint = MegastructureFootprint::of(&placed);
+    let openings = MegastructureOpenings::of(&placed);
     for PlacedSegment {
         segment,
         position,
@@ -394,6 +555,7 @@ pub(crate) fn place_megastructure(
         ));
     }
     commands.insert_resource(footprint);
+    commands.insert_resource(openings);
 }
 
 /// The spar's segments for a match `seed`, on an RNG of their own, so the rest of the world
@@ -782,6 +944,82 @@ mod tests {
         assert!(!footprint.is_clear(Vec2::new(5.0, 5.0), 1.0));
         assert!(!footprint.is_clear(Vec2::new(12.0, 5.0), 3.0));
         assert!(footprint.is_clear(Vec2::new(12.0, 5.0), 1.0));
+    }
+
+    /// A spar along x through the origin, 10 m wide, open from -10 to 10 m.
+    fn one_opening() -> MegastructureOpenings {
+        MegastructureOpenings {
+            origin: Vec2::ZERO,
+            direction: Vec2::X,
+            half_width: 5.0,
+            blocked: vec![-100.0..-10.0, 10.0..100.0],
+        }
+    }
+
+    #[test]
+    fn a_ship_goes_round_by_the_opening_in_front_of_it_then_through() {
+        let openings = one_opening();
+        let waypoint = |from, to| openings.waypoint(from, to, 4.0, 500.0);
+        // In front of the opening's nearer edge, then through to behind it.
+        let entry = waypoint(Vec2::new(50.0, 30.0), Vec2::new(50.0, -30.0));
+        assert_eq!(entry, Some(Vec2::new(6.0, 9.0)));
+        let exit = waypoint(Vec2::new(6.0, 9.0), Vec2::new(50.0, -30.0));
+        assert_eq!(exit, Some(Vec2::new(6.0, -9.0)));
+        // Straight through the opening, along the spar, or past its end: no detour.
+        assert_eq!(waypoint(Vec2::new(0.0, 30.0), Vec2::new(2.0, -30.0)), None);
+        assert_eq!(
+            waypoint(Vec2::new(50.0, 30.0), Vec2::new(-50.0, 30.0)),
+            None
+        );
+        assert_eq!(
+            waypoint(Vec2::new(150.0, 30.0), Vec2::new(150.0, -30.0)),
+            None
+        );
+        // Without a spar, never.
+        let none = MegastructureOpenings::default();
+        assert_eq!(
+            none.waypoint(Vec2::new(50.0, 30.0), Vec2::new(50.0, -30.0), 4.0, 500.0),
+            None
+        );
+    }
+
+    #[test]
+    fn following_the_waypoints_crosses_the_spar_without_touching_it() {
+        const ARENA_RADIUS: f32 = 225.0;
+        const SHIP_RADIUS: f32 = 1.4;
+        for seed in SEEDS.take(40) {
+            let placed = lay_out_spar(seed);
+            let openings = MegastructureOpenings::of(&placed);
+            let (centre, _) = openings.line_coordinates(Vec2::ZERO);
+            let sections: Vec<Vec<Vec2>> = placed
+                .iter()
+                .flat_map(PlacedSegment::world_section)
+                .collect();
+            for (from_along, to_along) in
+                [(-120.0, 40.0), (-30.0, -30.0), (0.0, 90.0), (140.0, -60.0)]
+            {
+                for side in [1.0, -1.0] {
+                    let from = openings.point(centre + from_along, side * 50.0);
+                    let to = openings.point(centre + to_along, -side * 50.0);
+                    let mut here = from;
+                    for _ in 0..2000 {
+                        let target = openings.waypoint(here, to, 4.0, ARENA_RADIUS).unwrap_or(to);
+                        here += (target - here).clamp_length_max(0.5);
+                        for part in &sections {
+                            assert!(
+                                distance_to_convex(part, here) > SHIP_RADIUS,
+                                "seed {seed}: from {from:.0} to {to:.0} touches the spar at {here:.0}"
+                            );
+                        }
+                        assert!(here.length() < ARENA_RADIUS, "seed {seed}: left the arena");
+                    }
+                    assert!(
+                        here.distance(to) < 0.1,
+                        "seed {seed}: stuck at {here:.0} on the way to {to:.0}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

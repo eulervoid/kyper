@@ -14,11 +14,13 @@ pub struct GuardContact {
     pub source: IntelSource,
 }
 
-/// How the Guards came to know of a ship. Scouts and probes (later) report here too.
+/// How the Guards came to know of a ship. Scouts (later) report here too.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntelSource {
     /// A GuardShip saw it.
     Sighted { by: Entity },
+    /// A GuardProbe's scan found it.
+    Probed { by: Entity },
     /// A GuardShip heard a noise it made, where it made it.
     Heard { by: Entity },
 }
@@ -40,8 +42,8 @@ impl GuardIntel {
         self.contacts.iter().find(|contact| contact.ship == ship)
     }
 
-    /// Records `report` unless a newer one of the ship is known; a sighting wins over a
-    /// noise of the same tick.
+    /// Records `report` unless a newer one of the ship is known; a sighting or a probe's
+    /// find wins over a noise of the same tick.
     pub fn report(&mut self, report: GuardContact) {
         match self
             .contacts
@@ -50,7 +52,7 @@ impl GuardIntel {
         {
             Some(known) => {
                 let sighted = |contact: &GuardContact| match contact.source {
-                    IntelSource::Sighted { .. } => 1,
+                    IntelSource::Sighted { .. } | IntelSource::Probed { .. } => 1,
                     IntelSource::Heard { .. } => 0,
                 };
                 if (report.tick, sighted(&report)) >= (known.tick, sighted(known)) {

@@ -56,6 +56,7 @@ impl Plugin for NetServerPlugin {
         .add_observer(replicate_predicted::<Mine>)
         .add_observer(replicate_predicted::<Seeker>)
         .add_observer(replicate_predicted::<Probe>)
+        .add_observer(replicate_predicted::<GuardProbe>)
         .add_observer(replicate_predicted::<Flare>)
         .add_observer(replicate_predicted::<Decoy>)
         .add_observer(replicate_predicted::<Sentry>)

@@ -12,6 +12,8 @@
 //! window (the composite camera, which shows the views and the menus) renders into an
 //! offscreen image of the primary `Window`'s size (1280×720). Capturing a window
 //! wouldn't work anyway: macOS hands out no frame for an occluded one.
+//! `KYPER_SCREENSHOT_SCALE=2` renders it at twice the pixels, like a Retina display (to
+//! check the UI's fine lines).
 //!
 //! `KYPER_QUICKSTART=1` skips the lobby once: the keyboard & mouse joins and the match
 //! starts. `KYPER_QUICKSTART=<secs>` also sets the match length. With
@@ -924,6 +926,13 @@ fn toggle_physics_gizmos(keys: Res<ButtonInput<KeyCode>>, mut store: ResMut<Gizm
 /// `KYPER_SCREENSHOT` is set: the game runs without an OS window (`main`).
 pub fn screenshot_requested() -> bool {
     std::env::var_os("KYPER_SCREENSHOT").is_some()
+}
+
+/// `KYPER_SCREENSHOT_SCALE`, see the module docs: the screenshot's scale factor.
+pub fn screenshot_scale() -> Option<f32> {
+    std::env::var("KYPER_SCREENSHOT_SCALE")
+        .ok()
+        .and_then(|scale| scale.parse().ok())
 }
 
 /// Set by `KYPER_SCREENSHOT`: where and when to save a screenshot of the cameras' views.

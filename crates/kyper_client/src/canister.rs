@@ -14,7 +14,7 @@ use crate::GameState;
 use crate::button_labels::ButtonLabels;
 use crate::camera::PlayerView;
 use crate::hud::HudPrompts;
-use crate::input::ControlledShip;
+use crate::input::{ControlledShip, INVENTORY_BUTTON, INVENTORY_KEY};
 use crate::lighting::SceneMaterial;
 use crate::models::{CanisterSignal, Model, ModelLamp, Models};
 use crate::render::CRYSTAL_COLOR;
@@ -74,9 +74,9 @@ fn spawn_prompts(
     }
 }
 
-/// While the view's ship's beam holds a canister: how full it is, and which buttons fill
-/// it from the hold or empty it into the hold (with the buttons of the view's player),
-/// "filling" or "emptying" while crystals move, or where to take it.
+/// While the view's ship's beam holds a canister: how full it is, and the button that opens
+/// the inventory overlay to fill it from the hold or empty it into the hold (the view's
+/// player's own), "filling" or "emptying" while crystals move, or where to take it.
 fn update_prompt(
     config: Res<CanisterConfig>,
     hold_config: Res<HoldConfig>,
@@ -90,41 +90,41 @@ fn update_prompt(
     for (mut text, camera) in &mut prompts {
         let view = camera.get().and_then(|camera| views.get(camera).ok());
         let ship = view.and_then(|view| ships.get(view.ship).ok());
-        let content = match ship
-            .and_then(|ship| Some((ship, canisters.get(ship.2.target()?).ok()?)))
-        {
-            None => String::new(),
-            Some(((entity, input, beam, hold), canister)) => {
-                let level = format!(
-                    "CANISTER {:02}/{:02}",
-                    canister.crystals.units(),
-                    config.capacity
-                );
-                let can_fill = !hold.crystals().is_empty() && canister.has_room(&config);
-                let can_empty =
-                    !canister.crystals.is_empty() && hold.room_for_crystals(&hold_config) > 0;
-                let device = controllers
-                    .iter()
-                    .find(|(_, controlled)| controlled.0 == entity)
-                    .map(|(device, _)| *device);
-                let button =
-                    |key, button| device.map_or(key, |device| labels.label(device, key, button));
-                let fill = format!("{} FILL", button("1", GamepadButton::DPadRight));
-                let empty = format!("{} EMPTY", button("2", GamepadButton::DPadLeft));
-                match (
-                    canister_transfer(input, beam).map(|(_, transfer, _)| transfer),
-                    can_fill,
-                    can_empty,
-                ) {
-                    (Some(CanisterTransfer::Fill), true, _) => format!("{level} / FILLING"),
-                    (Some(CanisterTransfer::Empty), _, true) => format!("{level} / EMPTYING"),
-                    (_, true, true) => format!("{level} / HOLD {fill} / {empty}"),
-                    (_, true, false) => format!("{level} / HOLD {fill}"),
-                    (_, false, true) => format!("{level} / HOLD {empty} / TOW IT TO A TRANSPORT"),
-                    (_, false, false) => format!("{level} / TOW IT TO A TRANSPORT"),
+        let content =
+            match ship.and_then(|ship| Some((ship, canisters.get(ship.2.target()?).ok()?))) {
+                None => String::new(),
+                Some(((entity, input, beam, hold), canister)) => {
+                    let level = format!(
+                        "CANISTER {:02}/{:02}",
+                        canister.crystals.units(),
+                        config.capacity
+                    );
+                    let can_fill = !hold.crystals().is_empty() && canister.has_room(&config);
+                    let can_empty =
+                        !canister.crystals.is_empty() && hold.room_for_crystals(&hold_config) > 0;
+                    let device = controllers
+                        .iter()
+                        .find(|(_, controlled)| controlled.0 == entity)
+                        .map(|(device, _)| *device);
+                    let inventory = device.map_or(INVENTORY_KEY, |device| {
+                        labels.label(device, INVENTORY_KEY, INVENTORY_BUTTON)
+                    });
+                    match (
+                        canister_transfer(input, beam).map(|(_, transfer, _)| transfer),
+                        can_fill,
+                        can_empty,
+                    ) {
+                        (Some(CanisterTransfer::Fill), true, _) => format!("{level} / FILLING"),
+                        (Some(CanisterTransfer::Empty), _, true) => format!("{level} / EMPTYING"),
+                        (_, true, true) => format!("{level} / {inventory} TO FILL OR EMPTY"),
+                        (_, true, false) => format!("{level} / {inventory} TO FILL"),
+                        (_, false, true) => {
+                            format!("{level} / {inventory} TO EMPTY / TOW IT TO A TRANSPORT")
+                        }
+                        (_, false, false) => format!("{level} / TOW IT TO A TRANSPORT"),
+                    }
                 }
-            }
-        };
+            };
         if text.0 != content {
             text.0 = content;
         }

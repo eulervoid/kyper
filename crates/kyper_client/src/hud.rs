@@ -50,9 +50,9 @@ const HIGHLIGHT: Color = ui::PAPER;
 /// Ordinary values.
 pub(crate) const QUIET: Color = Color::srgba(0.933, 0.933, 0.933, 0.5);
 /// Labels and hairlines: the specimen's olive-grey line colour.
-const LINE: Color = Color::srgba(0.56, 0.56, 0.5, 0.6);
+pub(crate) const LINE: Color = Color::srgba(0.56, 0.56, 0.5, 0.6);
 /// The empty part of a gauge.
-const TRACK: Color = Color::srgba(0.56, 0.56, 0.5, 0.15);
+pub(crate) const TRACK: Color = Color::srgba(0.56, 0.56, 0.5, 0.15);
 pub(crate) const PANEL_BACKGROUND: Color = Color::srgba(0.02, 0.02, 0.02, 0.55);
 const MARK_LENGTH: f32 = 6.0;
 /// The shield's segments and the hull's cells.
@@ -70,8 +70,8 @@ const SHIELD_FLASH_SECS: f32 = 0.6;
 /// Hull fraction below which the hull lights up.
 const LOW_HULL: f32 = 0.35;
 /// Space (logical px) on each side of a column rule, and between an icon and its value.
-const COLUMN_GAP: f32 = 8.0;
-const ICON_GAP: f32 = 4.0;
+pub(crate) const COLUMN_GAP: f32 = 8.0;
+pub(crate) const ICON_GAP: f32 = 4.0;
 /// Distance (logical px) of the panels from the view's top and bottom edges.
 const EDGE_INSET: f32 = 14.0;
 /// Distance (logical px) of the evac pointers from the view's top and bottom edges: clear
@@ -752,7 +752,7 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
 }
 
 /// L-shaped marks just outside each corner, like the crop marks on a drawing sheet.
-fn registration_marks() -> [Node; 4] {
+pub(crate) fn registration_marks() -> [Node; 4] {
     corner_marks(MARK_LENGTH, px(-MARK_LENGTH * 0.5 - 1.0))
 }
 
@@ -873,6 +873,7 @@ fn update_weapon(
     config: Res<CannonConfig>,
     charge_config: Res<ChargeCannonConfig>,
     launcher_config: Res<GrenadeLauncherConfig>,
+    inventory_config: Res<InventoryConfig>,
     views: Query<&PlayerView>,
     ships: Query<(&Weapons, &ShipInput, &Hold)>,
     mut icons: Query<(&mut IconNode, &mut ImageNode, &ComputedUiTargetCamera), With<WeaponIcon>>,
@@ -880,46 +881,57 @@ fn update_weapon(
     mut fills: Query<(&mut Node, &mut BackgroundColor, &ComputedUiTargetCamera), With<WeaponFill>>,
 ) {
     // What the strip shows for a weapon: the icon's colour, and the bar and its colour.
-    let shown = |(weapons, input, _): (&Weapons, &ShipInput, &Hold)| match *weapons.active() {
-        // The bar is full while the beam is on.
-        Weapon::MiningLaser(_) => {
-            let on = if weapons.fires_mining_laser(input) {
-                1.0
-            } else {
-                0.0
-            };
-            (MINING_LASER_COLOR, on, MINING_LASER_COLOR)
+    let shown = |(weapons, input, _): (&Weapons, &ShipInput, &Hold)| match (
+        weapons.readiness(),
+        weapons.active(),
+    ) {
+        // Just equipped: dim, the bar filling until it can fire (PLAN §4).
+        (WeaponReadiness::Equipping { ready_tick }, _) => {
+            let left = ready_tick.saturating_sub(tick.0) as f32
+                / inventory_config.equip_ticks.max(1) as f32;
+            (LINE, (1.0 - left).clamp(0.0, 1.0), LINE)
         }
-        Weapon::Cannon(Cannon {
-            heat: Heat::Firing(level),
-            ..
-        }) => (QUIET, level, QUIET),
-        // The bar drains over the lock.
-        Weapon::Cannon(Cannon {
-            heat: Heat::Overheated { until_tick },
-            ..
-        }) => {
-            let left =
-                until_tick.saturating_sub(tick.0) as f32 / config.overheat_ticks.max(1) as f32;
-            (HIGHLIGHT, left.clamp(0.0, 1.0), HIGHLIGHT)
-        }
-        Weapon::ChargeCannon(ChargeCannon { charge, .. }) => {
-            let level = match charge {
-                Charge::Idle => 0.0,
-                Charge::Charging { since_tick } => charge_config.charge(since_tick, tick.0),
-            };
-            (CHARGE_CANNON_COLOR, level, CHARGE_CANNON_COLOR)
-        }
-        // The bar drains while the next shell loads, like an overheated cannon's lock.
-        Weapon::GrenadeLauncher(GrenadeLauncher { next_fire_tick }) => {
-            let left = next_fire_tick.saturating_sub(tick.0) as f32
-                / launcher_config.cooldown_ticks.max(1) as f32;
-            (
-                GRENADE_LAUNCHER_COLOR,
-                left.clamp(0.0, 1.0),
-                GRENADE_LAUNCHER_COLOR,
-            )
-        }
+        (WeaponReadiness::Ready, active) => match *active {
+            // The bar is full while the beam is on.
+            Weapon::MiningLaser(_) => {
+                let on = if weapons.fires_mining_laser(input) {
+                    1.0
+                } else {
+                    0.0
+                };
+                (MINING_LASER_COLOR, on, MINING_LASER_COLOR)
+            }
+            Weapon::Cannon(Cannon {
+                heat: Heat::Firing(level),
+                ..
+            }) => (QUIET, level, QUIET),
+            // The bar drains over the lock.
+            Weapon::Cannon(Cannon {
+                heat: Heat::Overheated { until_tick },
+                ..
+            }) => {
+                let left =
+                    until_tick.saturating_sub(tick.0) as f32 / config.overheat_ticks.max(1) as f32;
+                (HIGHLIGHT, left.clamp(0.0, 1.0), HIGHLIGHT)
+            }
+            Weapon::ChargeCannon(ChargeCannon { charge, .. }) => {
+                let level = match charge {
+                    Charge::Idle => 0.0,
+                    Charge::Charging { since_tick } => charge_config.charge(since_tick, tick.0),
+                };
+                (CHARGE_CANNON_COLOR, level, CHARGE_CANNON_COLOR)
+            }
+            // The bar drains while the next shell loads, like an overheated cannon's lock.
+            Weapon::GrenadeLauncher(GrenadeLauncher { next_fire_tick }) => {
+                let left = next_fire_tick.saturating_sub(tick.0) as f32
+                    / launcher_config.cooldown_ticks.max(1) as f32;
+                (
+                    GRENADE_LAUNCHER_COLOR,
+                    left.clamp(0.0, 1.0),
+                    GRENADE_LAUNCHER_COLOR,
+                )
+            }
+        },
     };
     for (mut icon, mut image, camera) in &mut icons {
         let Some(Ok(ship)) = viewed_ship(&views, camera).map(|ship| ships.get(ship)) else {

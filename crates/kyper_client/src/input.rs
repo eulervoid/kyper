@@ -18,11 +18,15 @@ use bevy_enhanced_input::prelude::*;
 // The ship's hold, not the input condition.
 use kyper_sim::hold::Hold;
 use kyper_sim::prelude::*;
+use kyper_sim::salvage::HatchContents;
 use lightyear::prelude::PredictionSystems;
 use lightyear::prelude::input::native::ActionState;
 
 use crate::button_labels::{ButtonLabels, ButtonLayout};
 use crate::camera::ViewArea;
+use crate::inventory_overlay::{
+    Beamed, CursorOver, InventoryOverlay, Listing, OverlayCommand, OverlayControls, OverlayNodes,
+};
 use crate::item_menu::{ItemMenu, MenuControls, ReadyItem};
 use crate::roster::InputDevice;
 
@@ -87,18 +91,6 @@ struct Drill;
 #[action_output(f32)]
 struct Beacon;
 
-/// Hold to move crystals from the hold into the canister the beam holds, the most valuable
-/// kind first. A stand-in until the inventory overlay moves them by kind.
-#[derive(InputAction)]
-#[action_output(f32)]
-struct FillCanister;
-
-/// Hold to move crystals from the canister the beam holds into the hold, the most valuable
-/// kind first.
-#[derive(InputAction)]
-#[action_output(f32)]
-struct EmptyCanister;
-
 /// The item button: a tap uses the ready item, a hold opens the item menu
 /// ([`crate::item_menu`]).
 #[derive(InputAction)]
@@ -119,6 +111,36 @@ struct SwapWeapon;
 #[derive(InputAction)]
 #[action_output(f32)]
 struct Take;
+
+/// Opens and closes the inventory overlay ([`crate::inventory_overlay`]).
+#[derive(InputAction)]
+#[action_output(f32)]
+struct ToggleInventory;
+
+/// Moves the overlay's focus: up and down a column, left to HOLD, right to NEARBY.
+#[derive(InputAction)]
+#[action_output(Vec2)]
+struct InventoryMove;
+
+/// The overlay's South: takes, uses, equips, swaps; held, moves crystals to or from a
+/// canister.
+#[derive(InputAction)]
+#[action_output(f32)]
+struct InventoryConfirm;
+
+/// The overlay's West: throws the focused hold row out of the back.
+#[derive(InputAction)]
+#[action_output(f32)]
+struct InventoryThrow;
+
+/// The overlay's East: back out of making room, or close.
+#[derive(InputAction)]
+#[action_output(f32)]
+struct InventoryBack;
+
+/// The inventory button, for prompts.
+pub const INVENTORY_KEY: &str = "I";
+pub const INVENTORY_BUTTON: GamepadButton = GamepadButton::Select;
 
 /// The take button, for prompts: T, or the left bumper, which is free while flying.
 pub const TAKE_KEY: &str = "T";
@@ -150,7 +172,8 @@ pub enum ShipInputGate {
 }
 
 /// The inventory action a controller's ship presses (taking, equipping), held in its input
-/// until `until_secs` (elapsed).
+/// until `until_secs` (elapsed), and the one it presses next, if any (a swap throws out,
+/// then takes).
 #[derive(Component, Default, Clone, Copy)]
 enum InventoryPress {
     #[default]
@@ -158,7 +181,31 @@ enum InventoryPress {
     Pressing {
         action: InventoryAction,
         until_secs: f32,
+        then: Option<InventoryAction>,
     },
+}
+
+impl InventoryPress {
+    /// The action held in the ship's input at `now_secs`, going on to the next one when
+    /// the first is done.
+    fn current(&mut self, now_secs: f32) -> Option<InventoryAction> {
+        match *self {
+            InventoryPress::Pressing {
+                action, until_secs, ..
+            } if now_secs < until_secs => Some(action),
+            InventoryPress::Pressing {
+                then: Some(next), ..
+            } => {
+                *self = InventoryPress::Pressing {
+                    action: next,
+                    until_secs: now_secs + SHORT_PRESS_SECS,
+                    then: None,
+                };
+                Some(next)
+            }
+            InventoryPress::Pressing { then: None, .. } | InventoryPress::Idle => None,
+        }
+    }
 }
 
 /// The item a controller's ship is using, held in its input until `until_secs` (elapsed),
@@ -173,12 +220,18 @@ enum ItemPress {
     },
 }
 
-/// Buttons that used the item menu while it was open (South, the left click): they stay off
-/// for the ship until released, so closing the menu doesn't drill or fire.
+/// Buttons that the item menu or the inventory overlay took while open (South, the left
+/// click, the d-pad and the other face buttons): they stay off for the ship until
+/// released, so closing either doesn't drill, fire or call the evac.
 #[derive(Component, Default, Clone, Copy)]
 struct SpentOnMenu {
     drill: bool,
     fire: bool,
+    beam: bool,
+    beacon: bool,
+    reel: bool,
+    hold_heading: bool,
+    swap_weapon: bool,
 }
 
 /// State of a controller's light switch. Starts on, so new players can see.
@@ -266,6 +319,8 @@ fn independent_axes(stick: Vec2) -> Vec2 {
 #[derive(Component, Debug, Clone, Default)]
 pub struct HeldInput {
     pub presses: Vec<HeldPress>,
+    /// Where the turret aims (world direction), instead of keeping the ship's heading.
+    pub aim: Option<Vec2>,
     /// When (s, `Time::elapsed_secs`) the presses' times count from.
     pub since_secs: f32,
 }
@@ -319,11 +374,12 @@ pub enum HeldButton {
     Brake,
     Drill,
     Beacon,
-    FillCanister,
-    EmptyCanister,
     ItemButton,
     SwapWeapon,
     Take,
+    Inventory,
+    InventoryConfirm,
+    InventoryThrow,
 }
 
 impl std::str::FromStr for HeldButton {
@@ -338,11 +394,12 @@ impl std::str::FromStr for HeldButton {
             "brake" => Self::Brake,
             "drill" => Self::Drill,
             "beacon" => Self::Beacon,
-            "fill_canister" => Self::FillCanister,
-            "empty_canister" => Self::EmptyCanister,
             "item" => Self::ItemButton,
             "swap_weapon" => Self::SwapWeapon,
             "take" => Self::Take,
+            "inventory" => Self::Inventory,
+            "inventory_confirm" => Self::InventoryConfirm,
+            "inventory_throw" => Self::InventoryThrow,
             _ => return Err(format!("no button named {name:?}")),
         })
     }
@@ -556,24 +613,6 @@ pub fn spawn_local_controller(
                     Binding(GamepadButton::West)
                 ]
                 --
-                Action::<FillCanister>::new()
-                ControlName("FILL CANISTER (HOLD)")
-                ~Down::new(BUTTON_ACTUATION)
-                Bindings [
-                    Binding(KeyCode::Digit1)
-                    --
-                    Binding(GamepadButton::DPadRight)
-                ]
-                --
-                Action::<EmptyCanister>::new()
-                ControlName("EMPTY CANISTER (HOLD)")
-                ~Down::new(BUTTON_ACTUATION)
-                Bindings [
-                    Binding(KeyCode::Digit2)
-                    --
-                    Binding(GamepadButton::DPadLeft)
-                ]
-                --
                 Action::<ItemButton>::new()
                 ControlName("USE ITEM (TAP) / ITEM MENU (HOLD)")
                 ~Down::new(BUTTON_ACTUATION)
@@ -609,6 +648,47 @@ pub fn spawn_local_controller(
                     --
                     Binding(GamepadButton::RightThumb)
                 ]
+                --
+                Action::<ToggleInventory>::new()
+                ControlName("INVENTORY (OPEN / CLOSE)")
+                ~Press::new(BUTTON_ACTUATION)
+                Bindings [
+                    Binding(KeyCode::KeyI)
+                    --
+                    Binding(INVENTORY_BUTTON)
+                ]
+                --
+                Action::<InventoryMove>::new()
+                ControlName("INVENTORY: MOVE")
+                ~Press::new(BUTTON_ACTUATION)
+                Bindings [
+                    {preset::cardinal::arrows()}
+                    --
+                    {preset::cardinal::dpad()}
+                ]
+                --
+                Action::<InventoryConfirm>::new()
+                ControlName("INVENTORY: TAKE / USE / EQUIP / SWAP")
+                ~Down::new(BUTTON_ACTUATION)
+                Bindings [
+                    Binding(KeyCode::Enter)
+                    --
+                    Binding(GamepadButton::South)
+                ]
+                --
+                Action::<InventoryThrow>::new()
+                ControlName("INVENTORY: THROW OUT")
+                ~Down::new(BUTTON_ACTUATION)
+                Bindings [
+                    Binding(KeyCode::Backspace)
+                    --
+                    Binding(GamepadButton::West)
+                ]
+                --
+                Action::<InventoryBack>::new()
+                ControlName("INVENTORY: BACK / CLOSE")
+                ~Press::new(BUTTON_ACTUATION)
+                Bindings [ Binding(GamepadButton::East) ]
             ]
         })
         .insert((
@@ -618,6 +698,7 @@ pub fn spawn_local_controller(
             ControllerCamera(camera),
             LightSwitch::default(),
             InventoryPress::default(),
+            InventoryOverlay::default(),
             ItemPress::default(),
             ItemMenu::default(),
             ReadyItem::default(),
@@ -641,12 +722,16 @@ struct ActionQueries<'w, 's> {
     brake: Query<'w, 's, &'static TriggerState, With<Action<Brake>>>,
     drill: Query<'w, 's, &'static TriggerState, With<Action<Drill>>>,
     beacon: Query<'w, 's, &'static TriggerState, With<Action<Beacon>>>,
-    fill_canister: Query<'w, 's, &'static TriggerState, With<Action<FillCanister>>>,
-    empty_canister: Query<'w, 's, &'static TriggerState, With<Action<EmptyCanister>>>,
     item_button: Query<'w, 's, &'static TriggerState, With<Action<ItemButton>>>,
     toggle_lights: Query<'w, 's, &'static TriggerState, With<Action<ToggleLights>>>,
     swap_weapon: Query<'w, 's, &'static TriggerState, With<Action<SwapWeapon>>>,
     take: Query<'w, 's, &'static TriggerState, With<Action<Take>>>,
+    toggle_inventory: Query<'w, 's, &'static TriggerState, With<Action<ToggleInventory>>>,
+    inventory_move: Query<'w, 's, &'static Action<InventoryMove>>,
+    inventory_move_state: Query<'w, 's, &'static TriggerState, With<Action<InventoryMove>>>,
+    inventory_confirm: Query<'w, 's, &'static TriggerState, With<Action<InventoryConfirm>>>,
+    inventory_throw: Query<'w, 's, &'static TriggerState, With<Action<InventoryThrow>>>,
+    inventory_back: Query<'w, 's, &'static TriggerState, With<Action<InventoryBack>>>,
 }
 
 impl ActionQueries<'_, '_> {
@@ -660,11 +745,12 @@ impl ActionQueries<'_, '_> {
             HeldButton::Brake => self.brake.contains(action),
             HeldButton::Drill => self.drill.contains(action),
             HeldButton::Beacon => self.beacon.contains(action),
-            HeldButton::FillCanister => self.fill_canister.contains(action),
-            HeldButton::EmptyCanister => self.empty_canister.contains(action),
             HeldButton::ItemButton => self.item_button.contains(action),
             HeldButton::SwapWeapon => self.swap_weapon.contains(action),
             HeldButton::Take => self.take.contains(action),
+            HeldButton::Inventory => self.toggle_inventory.contains(action),
+            HeldButton::InventoryConfirm => self.inventory_confirm.contains(action),
+            HeldButton::InventoryThrow => self.inventory_throw.contains(action),
         }
     }
 
@@ -677,24 +763,26 @@ impl ActionQueries<'_, '_> {
             || pressed(actions, &self.brake)
             || pressed(actions, &self.drill)
             || pressed(actions, &self.beacon)
-            || pressed(actions, &self.fill_canister)
-            || pressed(actions, &self.empty_canister)
             || pressed(actions, &self.item_button)
             || pressed(actions, &self.toggle_lights)
             || pressed(actions, &self.swap_weapon)
             || pressed(actions, &self.take)
+            || pressed(actions, &self.inventory_confirm)
+            || pressed(actions, &self.inventory_throw)
     }
 }
 
 /// Mocks every action of a controller with [`HeldInput`]: its held buttons pressed, the
 /// rest idle. The buttons wait for the gate to pass, as a player's would have to be
-/// released first.
+/// released first. A mock skips the action's conditions, so a toggle fires only on the
+/// first frame of its press, as its `Press` condition would have it.
 fn hold_buttons(
     mut commands: Commands,
     time: Res<Time>,
     controllers: Query<(&Actions<PlayerController>, &HeldInput, &ShipInputGate)>,
     action_values: Query<&ActionValue>,
     actions: ActionQueries,
+    mut held_toggles: Local<bevy::ecs::entity::EntityHashSet>,
 ) {
     for (ctrl_actions, held, gate) in &controllers {
         let secs = time.elapsed_secs() - held.since_secs;
@@ -702,10 +790,18 @@ fn hold_buttons(
             let Ok(value) = action_values.get(action) else {
                 continue;
             };
-            let pressed = *gate == ShipInputGate::Passing
+            let held_now = *gate == ShipInputGate::Passing
                 && held.presses.iter().any(|press| {
                     press.is_held(secs) && actions.is_held_button(press.button, action)
                 });
+            let pressed = if actions.toggle_inventory.contains(action) {
+                held_now && held_toggles.insert(action)
+            } else {
+                held_now
+            };
+            if !held_now {
+                held_toggles.remove(&action);
+            }
             let mock = if pressed {
                 ActionMock::new(TriggerState::Fired, 1.0, MockSpan::Manual)
             } else {
@@ -757,13 +853,14 @@ fn write_ship_input(
         (
             &mut LightSwitch,
             &mut InventoryPress,
+            &mut InventoryOverlay,
             &mut ItemPress,
             &mut ItemMenu,
             &mut ReadyItem,
             &mut SpentOnMenu,
             &mut ShipInputGate,
         ),
-        Has<HeldInput>,
+        Option<&HeldInput>,
     )>,
     time: Res<Time>,
     actions: ActionQueries,
@@ -779,13 +876,23 @@ fn write_ship_input(
         &TractorBeam,
     )>,
     world: InventoryWorld,
+    overlay_nodes: OverlayNodes,
     mut drill_held: Local<bevy::ecs::entity::EntityHashSet>,
     mut drill_presses: MessageWriter<DrillPressed>,
     mut item_uses: MessageWriter<ItemUsed>,
 ) {
     for (
         (ctrl_actions, ship, camera, device),
-        (mut lights, mut inventory_press, mut item_press, mut menu, mut ready, mut spent, mut gate),
+        (
+            mut lights,
+            mut inventory_press,
+            mut overlay,
+            mut item_press,
+            mut menu,
+            mut ready,
+            mut spent,
+            mut gate,
+        ),
         held_input,
     ) in &mut controllers
     {
@@ -797,6 +904,7 @@ fn write_ship_input(
             ShipInputGate::Passing => true,
             ShipInputGate::Blocked => {
                 *menu = ItemMenu::Closed;
+                *overlay = InventoryOverlay::Closed;
                 let blocked = ShipInput {
                     lights: lights.on,
                     ..default()
@@ -811,20 +919,37 @@ fn write_ship_input(
             }
         };
         let now = time.elapsed_secs();
+        let ship_position = ship_tf.translation().truncate();
+
+        // The mouse cursor, in the window, and whether it is on the open overlay: there it
+        // neither aims nor fires, its clicks act on the rows.
+        let cursor = match *device {
+            InputDevice::KeyboardMouse if held_input.is_none() => window
+                .as_deref()
+                .and_then(|window| window.cursor_position()),
+            InputDevice::KeyboardMouse | InputDevice::Gamepad(_) => None,
+        };
+        let cursor_over = cursor
+            .and_then(|cursor| {
+                let (.., area) = cameras.get(camera.0).ok()?;
+                Some(overlay_nodes.cursor_over(camera.0, cursor - area.0.min))
+            })
+            .filter(|_| overlay.is_open())
+            .unwrap_or(CursorOver::View);
+        let on_overlay = matches!(cursor_over, CursorOver::Overlay(_));
 
         // Where the right stick, or the cursor from the ship, points: the turret's aim, or
         // a slice of the item menu while it is open.
         let stick = read(ctrl_actions, &actions.aim_stick);
         let pointer = match *device {
+            _ if held_input.is_some() => held_input.and_then(|held| held.aim),
             InputDevice::Gamepad(_) => {
                 Some(stick).filter(|stick| stick.length() > STICK_AIM_THRESHOLD)
             }
-            InputDevice::KeyboardMouse if held_input => None,
-            InputDevice::KeyboardMouse => window
-                .as_deref()
-                .and_then(|w| w.cursor_position())
+            InputDevice::KeyboardMouse if on_overlay => None,
+            InputDevice::KeyboardMouse => cursor
                 .and_then(|cursor| cursor_on_plane(&cameras, camera.0, cursor))
-                .map(|p| p - ship_tf.translation().truncate()),
+                .map(|p| p - ship_position),
         };
 
         // While the menu is open, South and a right stick click (a left click on the
@@ -832,9 +957,11 @@ fn write_ship_input(
         let menu_was_open = menu.is_open();
         let drill_pressed = pressed(ctrl_actions, &actions.drill);
         let fire_pressed = pressed(ctrl_actions, &actions.fire);
+        let beam_pressed = pressed(ctrl_actions, &actions.beam);
         let lights_pressed = pressed(ctrl_actions, &actions.toggle_lights);
         let cursor_fire = *device == InputDevice::KeyboardMouse && fire_pressed;
-        let used_now = if buttons {
+        let cursor_beam = *device == InputDevice::KeyboardMouse && beam_pressed;
+        let menu_used = if buttons {
             let controls = MenuControls {
                 item_button: pressed(ctrl_actions, &actions.item_button),
                 pointer: match *device {
@@ -843,7 +970,7 @@ fn write_ship_input(
                         pointer.filter(|offset| offset.length() > CURSOR_POINTER_MIN)
                     }
                 },
-                use_button: drill_pressed || lights_pressed || cursor_fire,
+                use_button: drill_pressed || lights_pressed || (cursor_fire && !on_overlay),
             };
             menu.step(controls, now, hold, &mut ready)
         } else {
@@ -851,9 +978,59 @@ fn write_ship_input(
             None
         };
         let menu_open = menu_was_open || menu.is_open();
-        spent.drill = drill_pressed && (spent.drill || menu_open);
-        spent.fire = cursor_fire && (spent.fire || menu_open);
-        if let Some(kind) = used_now {
+
+        // The inventory overlay takes the d-pad and the face buttons while open (South only
+        // while the item menu isn't), and the clicks on it.
+        let overlay_was_open = overlay.is_open();
+        let overlay_command = if buttons {
+            let moved = pressed(ctrl_actions, &actions.inventory_move_state);
+            let movement = read(ctrl_actions, &actions.inventory_move);
+            let controls = OverlayControls {
+                toggle: pressed(ctrl_actions, &actions.toggle_inventory),
+                back: pressed(ctrl_actions, &actions.inventory_back),
+                up: moved && movement.y > BUTTON_ACTUATION,
+                down: moved && movement.y < -BUTTON_ACTUATION,
+                left: moved && movement.x < -BUTTON_ACTUATION,
+                right: moved && movement.x > BUTTON_ACTUATION,
+                confirm: !menu_open
+                    && (pressed(ctrl_actions, &actions.inventory_confirm)
+                        || (on_overlay && cursor_fire)),
+                throw: pressed(ctrl_actions, &actions.inventory_throw)
+                    || (on_overlay && cursor_beam),
+                pointed: match cursor_over {
+                    CursorOver::Overlay(row) => row,
+                    CursorOver::View => None,
+                },
+            };
+            let listing = world.listing(ship_position, beam, hold);
+            overlay.step(&controls, now, &listing)
+        } else {
+            *overlay = InventoryOverlay::Closed;
+            OverlayCommand::None
+        };
+        let overlay_open = overlay_was_open || overlay.is_open();
+
+        let reel_pressed =
+            pressed(ctrl_actions, &actions.reel_in) || pressed(ctrl_actions, &actions.reel_out);
+        let beacon_pressed = pressed(ctrl_actions, &actions.beacon);
+        let hold_heading_pressed = pressed(ctrl_actions, &actions.hold_heading);
+        let swap_pressed = pressed(ctrl_actions, &actions.swap_weapon);
+        spent.drill = drill_pressed && (spent.drill || menu_open || overlay_open);
+        spent.fire = cursor_fire && (spent.fire || menu_open || on_overlay);
+        spent.beam = cursor_beam && (spent.beam || on_overlay);
+        spent.beacon = beacon_pressed && (spent.beacon || overlay_open);
+        spent.reel = reel_pressed && (spent.reel || overlay_open);
+        spent.hold_heading = hold_heading_pressed && (spent.hold_heading || overlay_open);
+        spent.swap_weapon = swap_pressed && (spent.swap_weapon || overlay_open);
+
+        let overlay_used = match overlay_command {
+            OverlayCommand::UseItem(kind) => Some(kind),
+            OverlayCommand::None
+            | OverlayCommand::Press(_)
+            | OverlayCommand::PressInTurn(..)
+            | OverlayCommand::Hold(_) => None,
+        };
+        if let Some(kind) = menu_used.or(overlay_used) {
             item_uses.write(ItemUsed { ship: ship.0, kind });
             *item_press = ItemPress::Pressing {
                 kind,
@@ -868,32 +1045,39 @@ fn write_ship_input(
         if buttons && lights_pressed && !menu_open {
             lights.on = !lights.on;
         }
-        // Taking the pickup the callout offers, or equipping the next spare weapon: a press.
-        let ship_position = ship_tf.translation().truncate();
-        let press = if !buttons {
-            None
-        } else if pressed(ctrl_actions, &actions.take) {
-            world
-                .takeable(ship_position, beam, hold)
-                .map(InventoryAction::Take)
-        } else if pressed(ctrl_actions, &actions.swap_weapon) {
-            hold.weapons()
-                .first()
-                .filter(|&&spare| spare != weapons.fitted())
-                .map(|&spare| InventoryAction::Equip(spare))
-        } else {
-            None
+        // Taking the pickup the callout offers, equipping the next spare weapon, or what
+        // the overlay does: a press, or two in turn.
+        let press = match overlay_command {
+            _ if !buttons => None,
+            OverlayCommand::Press(action) => Some((action, None)),
+            OverlayCommand::PressInTurn(action, then) => Some((action, Some(then))),
+            OverlayCommand::None | OverlayCommand::Hold(_) | OverlayCommand::UseItem(_) => {
+                if pressed(ctrl_actions, &actions.take) {
+                    world
+                        .takeable(ship_position, beam, hold)
+                        .map(|pickup| (InventoryAction::Take(pickup), None))
+                } else if swap_pressed && !spent.swap_weapon {
+                    hold.weapons()
+                        .first()
+                        .filter(|&&spare| spare != weapons.fitted())
+                        .map(|&spare| (InventoryAction::Equip(spare), None))
+                } else {
+                    None
+                }
+            }
         };
-        if let Some(action) = press
+        if let Some((action, then)) = press
             && !matches!(*inventory_press, InventoryPress::Pressing { action: held, .. } if held == action)
         {
             *inventory_press = InventoryPress::Pressing {
                 action,
                 until_secs: now + SHORT_PRESS_SECS,
+                then,
             };
         }
 
-        // Pointing nowhere (the stick let go), or the menu open: the turret keeps its aim.
+        // Pointing nowhere (the stick let go, or the cursor on the overlay), or the menu
+        // open: the turret keeps its aim.
         let aim = if menu_open {
             Vec2::ZERO
         } else {
@@ -902,48 +1086,41 @@ fn write_ship_input(
 
         let strafe = pressed(ctrl_actions, &actions.strafe_right) as i32 as f32
             - pressed(ctrl_actions, &actions.strafe_left) as i32 as f32;
-        let heading = if pressed(ctrl_actions, &actions.hold_heading) {
+        let heading = if hold_heading_pressed && !spent.hold_heading {
             PointHeading::Hold
         } else {
             PointHeading::FollowThrust
         };
         let steering = scheme.steering(read(ctrl_actions, &actions.thrust), strafe, heading);
 
-        let reel = pressed(ctrl_actions, &actions.reel_in) as i32 as f32
-            - pressed(ctrl_actions, &actions.reel_out) as i32 as f32;
-
-        // Moving crystals to or from the canister the beam holds, the most valuable kind
-        // first, while held; both held: filling wins. A press goes first.
-        let towed = beam
-            .target()
-            .and_then(|target| Some((target, world.canisters.get(target).ok()?)));
-        let transfer = towed.and_then(|(canister, contents)| {
-            if pressed(ctrl_actions, &actions.fill_canister) {
-                let kind = hold.crystals().best_kind()?;
-                Some(InventoryAction::FillCanister { canister, kind })
-            } else if pressed(ctrl_actions, &actions.empty_canister) {
-                let kind = contents.crystals.best_kind()?;
-                Some(InventoryAction::EmptyCanister { canister, kind })
-            } else {
-                None
-            }
-        });
-        let inventory = match *inventory_press {
-            InventoryPress::Pressing { action, until_secs } if now < until_secs => Some(action),
-            InventoryPress::Pressing { .. } | InventoryPress::Idle => transfer,
+        let reel = if spent.reel {
+            0.0
+        } else {
+            pressed(ctrl_actions, &actions.reel_in) as i32 as f32
+                - pressed(ctrl_actions, &actions.reel_out) as i32 as f32
         };
+
+        // A press goes first; moving crystals to or from a canister goes on while held.
+        let held_action = match overlay_command {
+            OverlayCommand::Hold(action) => Some(action),
+            OverlayCommand::None
+            | OverlayCommand::Press(_)
+            | OverlayCommand::PressInTurn(..)
+            | OverlayCommand::UseItem(_) => None,
+        };
+        let inventory = inventory_press.current(now).or(held_action);
 
         let new_input = if buttons {
             ShipInput {
                 steering,
                 aim,
                 fire: fire_pressed && !spent.fire,
-                beam: pressed(ctrl_actions, &actions.beam),
+                beam: beam_pressed && !spent.beam,
                 reel,
                 brake: pressed(ctrl_actions, &actions.brake),
                 drill: drill_pressed && !spent.drill,
                 lights: lights.on,
-                beacon: pressed(ctrl_actions, &actions.beacon),
+                beacon: beacon_pressed && !spent.beacon,
                 use_item,
                 inventory,
             }
@@ -967,12 +1144,15 @@ fn write_ship_input(
     }
 }
 
-/// What the inventory buttons act on: the pickups and canisters around the ship.
+/// What the inventory buttons and the overlay act on: the pickups, derelicts and canisters
+/// around the ship.
 #[derive(SystemParam)]
 pub struct InventoryWorld<'w, 's> {
     config: Res<'w, InventoryConfig>,
     hold_config: Res<'w, HoldConfig>,
+    canister_config: Res<'w, CanisterConfig>,
     pickups: Query<'w, 's, (Entity, &'static Pickup, &'static GlobalTransform)>,
+    derelicts: Query<'w, 's, (&'static Derelict, &'static HatchContents)>,
     canisters: Query<'w, 's, &'static Canister>,
 }
 
@@ -988,6 +1168,48 @@ impl InventoryWorld<'_, '_> {
             self.pickups.iter().map(|(entity, pickup, transform)| {
                 (entity, pickup, transform.translation().truncate())
             }),
+        )
+    }
+
+    /// What the overlay lists for a ship: its hold, and the things within its reach (the
+    /// nearest first) and what its beam holds.
+    pub fn listing(&self, ship_position: Vec2, beam: &TractorBeam, hold: &Hold) -> Listing {
+        let mut pickups: Vec<(Entity, Thing, f32)> = self
+            .pickups
+            .iter()
+            .filter_map(|(entity, pickup, transform)| {
+                let position = transform.translation().truncate();
+                let thing = pickup.thing()?;
+                kyper_sim::inventory::within_reach(
+                    &self.config,
+                    ship_position,
+                    beam,
+                    entity,
+                    position,
+                )
+                .then(|| (entity, thing, position.distance(ship_position)))
+            })
+            .collect();
+        pickups.sort_by(|a, b| a.2.total_cmp(&b.2));
+        let target = beam.target();
+        let beamed = Beamed {
+            derelict: target.and_then(|target| {
+                let (body, contents) = self.derelicts.get(target).ok()?;
+                Some((target, body, contents))
+            }),
+            canister: target.and_then(|target| {
+                let canister = self.canisters.get(target).ok()?;
+                Some((target, canister, self.canister_config.capacity))
+            }),
+        };
+        Listing::new(
+            hold,
+            &self.hold_config,
+            self.config.crystal_batch_units,
+            pickups
+                .into_iter()
+                .map(|(entity, thing, _)| (entity, thing)),
+            beamed,
         )
     }
 }
@@ -1181,7 +1403,8 @@ mod tests {
             plugin,
         ))
         .init_resource::<InventoryConfig>()
-        .init_resource::<HoldConfig>();
+        .init_resource::<HoldConfig>()
+        .init_resource::<CanisterConfig>();
         app.finish();
         let device = device(&mut app);
         let world = app.world_mut();
@@ -1312,6 +1535,48 @@ mod tests {
         assert_eq!(input(&app, ship).inventory, None, "a press, not a hold");
     }
 
+    /// The overlay's button opens it; then South takes the focused pickup instead of
+    /// drilling and the d-pad moves the focus instead of reeling, until the button closes
+    /// it and South is released.
+    #[test]
+    fn the_open_overlay_takes_the_d_pad_and_south() {
+        let (mut app, ship) = app_with_player(connect_gamepad);
+        let gamepad = only_gamepad(&mut app);
+        let at = |x: f32| GlobalTransform::from_translation(Vec3::new(x, 0.0, 0.0));
+        let near = app
+            .world_mut()
+            .spawn((Pickup::Item(ItemKind::Flare), at(1.0)))
+            .id();
+        let next = app
+            .world_mut()
+            .spawn((Pickup::Item(ItemKind::Smoke), at(2.0)))
+            .id();
+        set_trigger(&mut app, gamepad, INVENTORY_BUTTON, 1.0);
+        set_trigger(&mut app, gamepad, INVENTORY_BUTTON, 0.0);
+        set_trigger(&mut app, gamepad, GamepadButton::DPadDown, 1.0);
+        assert_eq!(input(&app, ship).reel, 0.0, "the d-pad moves the focus");
+        set_trigger(&mut app, gamepad, GamepadButton::DPadDown, 0.0);
+        set_trigger(&mut app, gamepad, GamepadButton::South, 1.0);
+        assert!(!input(&app, ship).drill);
+        assert_eq!(
+            input(&app, ship).inventory,
+            Some(InventoryAction::Take(next)),
+            "not the nearest: the focused one"
+        );
+        assert_ne!(
+            input(&app, ship).inventory,
+            Some(InventoryAction::Take(near))
+        );
+        set_trigger(&mut app, gamepad, INVENTORY_BUTTON, 1.0);
+        assert!(
+            !input(&app, ship).drill,
+            "South still held from the overlay"
+        );
+        set_trigger(&mut app, gamepad, GamepadButton::South, 0.0);
+        set_trigger(&mut app, gamepad, GamepadButton::South, 1.0);
+        assert!(input(&app, ship).drill, "closed, South drills again");
+    }
+
     /// The 8BitDo Pro 2 sometimes comes to rest a little above zero after a release.
     #[test]
     fn trigger_resting_above_zero_stops_fire_and_beam() {
@@ -1365,9 +1630,10 @@ mod tests {
                 .world_mut()
                 .run_system_once(move |controls: ShipControls| controls.rows(device))
                 .unwrap();
-            // Strafing has no gamepad buttons yet (PLAN §11.6).
+            // Strafing has no gamepad buttons yet (PLAN §11.6); the overlay's back is East's
+            // (on the keyboard, the right arrow or I).
             let unbound = match device {
-                InputDevice::KeyboardMouse => 0,
+                InputDevice::KeyboardMouse => 1,
                 InputDevice::Gamepad(_) => 2,
             };
             assert_eq!(

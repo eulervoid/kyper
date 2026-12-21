@@ -39,8 +39,11 @@
 //! normal input path, to check weapon visuals. `<button>@<secs>` holds it from that long
 //! after the match started, `<button>@<from>-<until>` between those times, a press (e.g.
 //! `beam,drill@1.5-1.6` presses drill once the beam holds). Buttons: `fire`, `beam`, `reel_in`,
-//! `reel_out`, `brake`, `drill`, `beacon`, `fill_canister`, `empty_canister`,
-//! `item` (held long enough, it opens the item menu), `swap_weapon`.
+//! `reel_out`, `brake`, `drill`, `beacon`, `item` (held long enough, it opens the item
+//! menu), `swap_weapon`, `take`, `inventory` (a press opens the inventory overlay, e.g.
+//! `inventory@1-1.1`), `inventory_confirm`, `inventory_throw`. `KYPER_AIM=<x>,<y>` aims
+//! the turret that way meanwhile (a world direction, `0,1` up), so the beam can catch
+//! something beside the ship (e.g. `KYPER_DROP`'s canister, at `-1,0.2`).
 //! `KYPER_ITEMS=probe,probe,rocket` fills a quickstart's local holds with those items
 //! (`shield_charge`, `repair_kit`, `probe`, `drone_probe`, `rocket`, `mine`, `flare`, `smoke`,
 //! `decoy`, `mining_rig`).
@@ -50,7 +53,7 @@
 //! clouds lie. `KYPER_DRIFTER=<x>,<y>,<vx>,<vy>` adds an unpiloted ship there that flies at
 //! that velocity (m/s) for the whole match, to watch a ship cross shadows, fog and the
 //! glimpse band in a screenshot sequence (local matches only). Screenshot runs log where the
-//! biggest rocks and the veins lie, to put the ship next to one. `KYPER_RIG=1` then sets a
+//! biggest rocks, the derelicts and the veins lie, to put the ship next to one. `KYPER_RIG=1` then sets a
 //! drilling mining rig on the vein nearest the first local ship, once, to look at one (local
 //! matches only; screenshot runs can't aim one). `KYPER_CAMERA_HEIGHT=<m>` sets the
 //! follow camera's height (70 m with one view), to look at things closer up.
@@ -682,11 +685,12 @@ pub fn screenshot_frame_interval() -> std::time::Duration {
     }
 }
 
-/// Where the biggest rocks and the veins lie, for `KYPER_SHIP_AT` (see the module docs).
+/// Where the biggest rocks, the derelicts and the veins lie, for `KYPER_SHIP_AT` (see the module docs).
 fn log_big_rocks(
     mut logged: Local<bool>,
     rocks: Query<(&AsteroidShape, &Position)>,
     veins: Query<(&CrystalDeposit, &Position, &Rotation)>,
+    derelicts: Query<(&Derelict, &Position)>,
 ) {
     if *logged || rocks.is_empty() {
         return;
@@ -702,6 +706,9 @@ fn log_big_rocks(
             shape.height,
             shape.source
         );
+    }
+    for (derelict, position) in &derelicts {
+        info!("{:?} at {}", derelict.kind, position.0);
     }
     for (deposit, position, rotation) in &veins {
         let Some(&middle) = deposit.vein.get(deposit.vein.len() / 2) else {
@@ -948,9 +955,19 @@ fn hold_buttons(
         Err(_) if std::env::var_os("KYPER_SCREENSHOT").is_some() => Vec::new(),
         Err(_) => return,
     };
+    let aim = std::env::var("KYPER_AIM").ok().and_then(|value| {
+        let direction = value.split_once(',').and_then(|(x, y)| {
+            Vec2::new(x.trim().parse().ok()?, y.trim().parse().ok()?).try_normalize()
+        });
+        if direction.is_none() {
+            warn!("KYPER_AIM: {value:?} is no direction, give x,y");
+        }
+        direction
+    });
     for controller in &controllers {
         commands.entity(controller).insert(HeldInput {
             presses: presses.clone(),
+            aim,
             since_secs: time.elapsed_secs(),
         });
     }

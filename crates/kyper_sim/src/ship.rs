@@ -340,7 +340,7 @@ pub(crate) fn weigh_holds(
     mut ships: Query<(&ShipStats, &Hold, &mut Mass, &mut AngularInertia), With<Ship>>,
 ) {
     for (stats, hold, mut mass, mut inertia) in &mut ships {
-        let loaded = stats.mass + hold.load_grams(&config) as f32 / 1000.0;
+        let loaded = stats.mass + hold.load_grams(&config) as f32 * config.load_kilograms_per_gram;
         mass.set_if_neq(Mass(loaded));
         inertia.set_if_neq(AngularInertia(stats.angular_inertia * loaded / stats.mass));
     }

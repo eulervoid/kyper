@@ -1179,7 +1179,9 @@ mod tests {
             bevy::scene::ScenePlugin,
             InputPlugin,
             plugin,
-        ));
+        ))
+        .init_resource::<InventoryConfig>()
+        .init_resource::<HoldConfig>();
         app.finish();
         let device = device(&mut app);
         let world = app.world_mut();
@@ -1187,7 +1189,9 @@ mod tests {
             .spawn((
                 ShipInput::default(),
                 GlobalTransform::default(),
-                Hold::default(),
+                Hold::with_capacity(4800),
+                Weapons::default(),
+                TractorBeam::Idle,
             ))
             .id();
         let camera = world.spawn_empty().id();
@@ -1279,6 +1283,33 @@ mod tests {
         set_trigger(&mut app, gamepad, GamepadButton::South, 0.0);
         set_trigger(&mut app, gamepad, GamepadButton::South, 1.0);
         assert!(input(&app, ship).drill, "a fresh press drills again");
+    }
+
+    /// LB takes the nearest pickup in reach that fits, for a moment; a press, not a hold.
+    #[test]
+    fn the_take_button_takes_the_nearest_takeable_pickup() {
+        let (mut app, ship) = app_with_player(connect_gamepad);
+        let gamepad = only_gamepad(&mut app);
+        let at = |x: f32| GlobalTransform::from_translation(Vec3::new(x, 0.0, 0.0));
+        let near = app
+            .world_mut()
+            .spawn((Pickup::Item(ItemKind::Flare), at(2.0)))
+            .id();
+        app.world_mut()
+            .spawn((Pickup::Item(ItemKind::Smoke), at(3.0)));
+        app.world_mut()
+            .spawn((Pickup::Weapon(WeaponKind::MiningLaser), at(30.0)));
+        set_trigger(&mut app, gamepad, TAKE_BUTTON, 1.0);
+        assert_eq!(
+            input(&app, ship).inventory,
+            Some(InventoryAction::Take(near))
+        );
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(100),
+        ));
+        app.update();
+        app.update();
+        assert_eq!(input(&app, ship).inventory, None, "a press, not a hold");
     }
 
     /// The 8BitDo Pro 2 sometimes comes to rest a little above zero after a release.

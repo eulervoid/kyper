@@ -234,14 +234,15 @@ pub(crate) fn think_squads(
                 SquadTask::Engage { target } if sees(target) => squad.task,
                 task => match (in_reach, task) {
                     (Some(target), _) => SquadTask::Engage { target },
-                    (None, SquadTask::Engage { target }) => {
+                    // Lost, not destroyed or gone: look for it.
+                    (None, SquadTask::Engage { target }) if ships.contains(target) => {
                         let last_seen = intel
                             .contact(target)
                             .map_or(centroid, |contact| contact.position);
                         searching_for(target, last_seen)
                     }
                     (None, SquadTask::Search { until_tick, .. }) if tick.0 < until_tick => task,
-                    (None, SquadTask::Hunt { contact }) => {
+                    (None, SquadTask::Hunt { contact }) if ships.contains(contact.ship) => {
                         let point =
                             contact.position + contact.velocity * light_config.contact_lead_secs;
                         let fresher = fresh_contact.filter(|fresh| fresh.tick > contact.tick);

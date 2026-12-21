@@ -4962,17 +4962,38 @@ fn ai_gets_on_with_other_things_after_a_blocked_lane_and_calls_again() {
 #[test]
 #[ignore]
 fn soak_ai_match() {
+    soak(GuardSchedule::Clock);
+}
+
+/// The same soak without the Guards, to compare.
+#[test]
+#[ignore]
+fn soak_ai_match_without_guards() {
+    soak(GuardSchedule::Absent);
+}
+
+/// 4 AI ships for the 3 simulated minutes of a match just longer than that, so the
+/// Guards' alert runs its whole course; prints what they did.
+fn soak(guards: GuardSchedule) {
     let mut app = match_app(MatchSettings {
         ai_count: 4,
-        duration: Duration::from_secs(600),
+        duration: Duration::from_secs(181),
         seed: Some(0x6b_7970_6572),
         ..default()
     });
+    app.world_mut().resource_mut::<GuardConfig>().schedule = guards;
     let started = std::time::Instant::now();
     let ticks = 64 * 180;
+    let mut played = 0;
     let mut goals: std::collections::HashMap<&'static str, u32> = Default::default();
+    let mut guards_in = std::collections::HashSet::new();
+    let mut guards_lost = std::collections::HashSet::new();
     for _ in 0..ticks {
         app.update();
+        if match_state(&app) != MatchState::Running {
+            break;
+        }
+        played += 1;
         let mut q = app.world_mut().query::<&AiPilot>();
         for pilot in q.iter(app.world()) {
             let name = match pilot.goal {
@@ -4993,14 +5014,44 @@ fn soak_ai_match() {
             };
             *goals.entry(name).or_default() += 1;
         }
+        let mut q = app
+            .world_mut()
+            .query_filtered::<(Entity, Has<ShipInactive>), With<GuardShip>>();
+        for (guard, wrecked) in q.iter(app.world()) {
+            guards_in.insert(guard);
+            if wrecked {
+                guards_lost.insert(guard);
+            }
+        }
     }
     let elapsed = started.elapsed();
-    println!("{ticks} ticks in {elapsed:?} ({:?}/tick)", elapsed / ticks);
+    println!(
+        "{played} ticks in {elapsed:?} ({:?}/tick)",
+        elapsed / played.max(1)
+    );
     println!("goal ticks: {goals:?}");
+    println!(
+        "guards: {} came in, {} destroyed",
+        guards_in.len(),
+        guards_lost.len()
+    );
+    // Ended early (every AI ship out): what it left.
+    if let Some(results) = app.world().get_resource::<MatchResults>() {
+        for ship in &results.ships {
+            println!(
+                "{} banked {} {:?}",
+                ship.name,
+                ship.haul.crystals.units(),
+                ship.fate
+            );
+        }
+    }
     let mut q = app
         .world_mut()
-        .query::<(&Hold, &Haul, &Health, Option<&ShipInactive>)>();
+        .query_filtered::<(&Hold, &Haul, &Health, Option<&ShipInactive>), With<AiPilot>>();
+    let mut banked = 0;
     for (hold, haul, health, inactive) in q.iter(app.world()) {
+        banked += haul.crystals.units();
         println!(
             "crystals {} banked {} health {:.0} inactive {:?}",
             hold.crystals().units(),
@@ -5009,6 +5060,7 @@ fn soak_ai_match() {
             inactive
         );
     }
+    println!("banked in all: {banked}");
     println!("loose crystals: {}", loose_units(&mut app));
 }
 

@@ -85,6 +85,37 @@ impl ButtonLayout {
     }
 }
 
+/// What a keycap shows for a button: its letters, or the shape a PlayStation controller
+/// prints on a face button (its name is too long for a keycap).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonCap {
+    Letters(&'static str),
+    Shape(FaceShape),
+}
+
+/// The shapes on a PlayStation controller's face buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FaceShape {
+    Cross,
+    Circle,
+    Square,
+    Triangle,
+}
+
+impl ButtonLayout {
+    /// What a keycap shows for `button` on this layout.
+    pub fn cap(self, button: GamepadButton) -> ButtonCap {
+        let shape = match (self, button) {
+            (ButtonLayout::PlayStation, GamepadButton::South) => Some(FaceShape::Cross),
+            (ButtonLayout::PlayStation, GamepadButton::East) => Some(FaceShape::Circle),
+            (ButtonLayout::PlayStation, GamepadButton::West) => Some(FaceShape::Square),
+            (ButtonLayout::PlayStation, GamepadButton::North) => Some(FaceShape::Triangle),
+            (ButtonLayout::PlayStation | ButtonLayout::Xbox | ButtonLayout::Nintendo, _) => None,
+        };
+        shape.map_or(ButtonCap::Letters(self.label(button)), ButtonCap::Shape)
+    }
+}
+
 /// Names buttons for the connected controllers.
 #[derive(SystemParam)]
 pub struct ButtonLabels<'w, 's> {
@@ -103,6 +134,15 @@ impl ButtonLabels<'_, '_> {
         match device {
             InputDevice::KeyboardMouse => key,
             InputDevice::Gamepad(gamepad) => self.layout(gamepad).label(button),
+        }
+    }
+
+    /// What a keycap shows for an action bound to `key` on the keyboard and `button` on a
+    /// gamepad, for the player on `device`.
+    pub fn cap(&self, device: InputDevice, key: &'static str, button: GamepadButton) -> ButtonCap {
+        match device {
+            InputDevice::KeyboardMouse => ButtonCap::Letters(key),
+            InputDevice::Gamepad(gamepad) => self.layout(gamepad).cap(button),
         }
     }
 
@@ -175,6 +215,22 @@ mod tests {
         assert_eq!(
             labels(ButtonLayout::PlayStation),
             ["CROSS", "CIRCLE", "SQUARE", "TRIANGLE"]
+        );
+    }
+
+    #[test]
+    fn playstation_face_buttons_show_their_shapes() {
+        assert_eq!(
+            ButtonLayout::PlayStation.cap(GamepadButton::South),
+            ButtonCap::Shape(FaceShape::Cross)
+        );
+        assert_eq!(
+            ButtonLayout::PlayStation.cap(GamepadButton::RightTrigger),
+            ButtonCap::Letters("R1")
+        );
+        assert_eq!(
+            ButtonLayout::Xbox.cap(GamepadButton::South),
+            ButtonCap::Letters("A")
         );
     }
 }

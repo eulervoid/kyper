@@ -2125,8 +2125,8 @@ fn draw_charge_lines<const VIEW: usize>(
     }
 }
 
-/// Evac pointer size and its distance from the view's edges (logical px). The bottom
-/// inset clears the HUD strip, which is taller in a split view.
+/// Evac pointer size and its distance from the view's edges (logical px). At the top and
+/// the bottom, they keep clear of the HUD's panels.
 const POINTER_SHAFT: f32 = 22.0;
 /// Each head line runs back this far along and across the shaft: a 90° head.
 const POINTER_HEAD_LENGTH: f32 = 9.0;
@@ -2153,14 +2153,13 @@ struct EdgePointers<'a> {
 }
 
 impl<'a> EdgePointers<'a> {
-    fn new(camera: &'a Camera, camera_transform: &'a GlobalTransform, split: bool) -> Option<Self> {
+    fn new(camera: &'a Camera, camera_transform: &'a GlobalTransform) -> Option<Self> {
         let rect = camera.logical_viewport_rect()?;
-        let bottom_inset = crate::hud::HudLayout::for_split(split).pointer_bottom_inset();
         Some(Self {
             camera,
             camera_transform,
-            min: rect.min + POINTER_EDGE_INSET,
-            max: rect.max - Vec2::new(POINTER_EDGE_INSET, bottom_inset),
+            min: rect.min + Vec2::new(POINTER_EDGE_INSET, crate::hud::POINTER_TOP_INSET),
+            max: rect.max - Vec2::new(POINTER_EDGE_INSET, crate::hud::POINTER_BOTTOM_INSET),
             center: rect.center(),
         })
     }
@@ -2246,7 +2245,6 @@ fn draw_evac_pointers<const VIEW: usize>(
     active_ships: Query<(), (With<Ship>, Without<ShipInactive>)>,
     transports: Query<(&Transport, &Transform)>,
 ) {
-    let split = views.iter().count() > 1;
     let Some((view, camera, camera_transform)) = views.iter().find(|(view, ..)| view.index == VIEW)
     else {
         return;
@@ -2254,7 +2252,7 @@ fn draw_evac_pointers<const VIEW: usize>(
     if !active_ships.contains(view.ship) {
         return;
     }
-    let Some(pointers) = EdgePointers::new(camera, camera_transform, split) else {
+    let Some(pointers) = EdgePointers::new(camera, camera_transform) else {
         return;
     };
     let view_centre = pointers.view_centre();
@@ -2292,7 +2290,6 @@ fn draw_track_pointers<const VIEW: usize>(
     active_ships: Query<(), (With<Ship>, Without<ShipInactive>)>,
     known_contacts: KnownContacts,
 ) {
-    let split = views.iter().count() > 1;
     let Some((view, camera, camera_transform)) = views.iter().find(|(view, ..)| view.index == VIEW)
     else {
         return;
@@ -2300,7 +2297,7 @@ fn draw_track_pointers<const VIEW: usize>(
     if !active_ships.contains(view.ship) {
         return;
     }
-    let Some(pointers) = EdgePointers::new(camera, camera_transform, split) else {
+    let Some(pointers) = EdgePointers::new(camera, camera_transform) else {
         return;
     };
     let color = crate::tracking::TRACK_COLOR;

@@ -48,10 +48,17 @@ fn main() {
     gamepad_mappings::install();
     let asset_root = asset_root();
 
+    let mut resolution = bevy::window::WindowResolution::default();
+    if let Some(scale) = debug::screenshot_scale() {
+        let logical = resolution.size();
+        resolution.set_physical_resolution((logical.x * scale) as u32, (logical.y * scale) as u32);
+        resolution.set_scale_factor_override(Some(scale));
+    }
     let default_plugins = DefaultPlugins
         .set(WindowPlugin {
             primary_window: Some(Window {
                 title: "Kyper".into(),
+                resolution,
                 ..default()
             }),
             ..default()

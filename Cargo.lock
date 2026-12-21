@@ -5753,6 +5753,7 @@ dependencies = [
  "kyper_sim",
  "lightyear",
  "noise",
+ "tiny-skia",
  "uuid",
 ]
 

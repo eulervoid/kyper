@@ -14,10 +14,12 @@ use bevy::prelude::*;
 use crate::ai::AiPilot;
 use serde::{Deserialize, Serialize};
 
+use crate::crystal::Crystals;
 use crate::guards::{GuardConfig, GuardSchedule, GuardShip};
 use crate::loadout::{Haul, Loadout};
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive};
+use crate::tally::{Killer, Tally};
 use crate::{SimRole, SimSet, SimTick, TICK_HZ, is_authoritative};
 
 /// Whether a match is being played. The sim's gameplay only runs while `Running`.
@@ -120,14 +122,19 @@ pub struct ShipResult {
     pub name: String,
     pub haul: Haul,
     pub fate: ShipFate,
+    /// Other ships it destroyed ([`Tally::kills`]).
+    pub kills: u32,
+    /// Crystals it drilled, banked or not ([`Tally::drilled`]).
+    pub drilled: Crystals,
 }
 
 /// Where a ship was when the match ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ShipFate {
     /// Left on a transport.
     Extracted,
-    Destroyed,
+    /// `by` is `None` if it was its own doing or the arena's (a rock, a mine).
+    Destroyed { by: Option<Killer> },
     /// Still in the arena (flying or aboard a transport) when the time ran out.
     Stranded,
 }
@@ -219,6 +226,7 @@ fn end_match(
             &Name,
             &mut Haul,
             &mut Loadout,
+            &Tally,
             Option<&ShipInactive>,
             Has<AiPilot>,
         ),
@@ -236,7 +244,7 @@ fn end_match(
         && ships
             .iter()
             .filter(|(.., ai)| only_ai || !ai)
-            .all(|(_, _, _, inactive, _)| inactive.is_some_and(ShipInactive::is_out_for_good));
+            .all(|(_, _, _, _, inactive, _)| inactive.is_some_and(ShipInactive::is_out_for_good));
     if everyone_out {
         let linger_ticks = (OUT_LINGER_SECS * TICK_HZ).round() as u64;
         let end_tick = running.end_tick.min(tick.0 + linger_ticks);
@@ -249,10 +257,12 @@ fn end_match(
     }
     let mut ship_results: Vec<ShipResult> = ships
         .iter_mut()
-        .map(|(name, mut haul, mut loadout, inactive, _)| {
+        .map(|(name, mut haul, mut loadout, tally, inactive, _)| {
             let fate = match inactive {
                 Some(ShipInactive::Extracted { .. }) => ShipFate::Extracted,
-                Some(ShipInactive::Destroyed { .. }) => ShipFate::Destroyed,
+                Some(ShipInactive::Destroyed { .. }) => ShipFate::Destroyed {
+                    by: tally.destroyed_by.clone(),
+                },
                 Some(ShipInactive::Aboard) | None => ShipFate::Stranded,
             };
             // A stranded ship loses the loadout of its run, like a destroyed one.
@@ -263,6 +273,8 @@ fn end_match(
                 name: name.to_string(),
                 haul: haul.clone(),
                 fate,
+                kills: tally.kills,
+                drilled: tally.drilled,
             }
         })
         .collect();

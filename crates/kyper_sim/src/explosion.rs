@@ -63,22 +63,37 @@ pub(crate) fn plugin(app: &mut App) {
 
 /// Spawn an explosion. It takes effect in the same tick, if spawned before `Destruction`
 /// ends, otherwise in the next.
-pub fn spawn_explosion(commands: &mut Commands, tick: SimTick, blast: Blast, at: Vec2) -> Entity {
+/// `set_off_by` is whose shot it is (a grenade's), to credit its damage to; `None` for
+/// a hazard's (a mine's, a seeker's).
+pub fn spawn_explosion(
+    commands: &mut Commands,
+    tick: SimTick,
+    blast: Blast,
+    at: Vec2,
+    set_off_by: Option<Entity>,
+) -> Entity {
     let until_tick = tick.0 + EXPLOSION_TICKS;
-    commands
-        .spawn((
-            Name::new("Explosion"),
-            Explosion { blast, until_tick },
-            // Lit by its own flash for as long as it lasts.
-            Exposure { until_tick },
-            Position(at),
-            Transform::from_translation(at.extend(0.0)),
-        ))
-        .id()
+    let mut explosion = commands.spawn((
+        Name::new("Explosion"),
+        Explosion { blast, until_tick },
+        // Lit by its own flash for as long as it lasts.
+        Exposure { until_tick },
+        Position(at),
+        Transform::from_translation(at.extend(0.0)),
+    ));
+    if let Some(shooter) = set_off_by {
+        explosion.insert(SetOffBy(shooter));
+    }
+    explosion.id()
 }
 
+/// Whose shot an explosion is: its damage is credited to them. Only the authority, which
+/// applies explosions, needs it, so it doesn't replicate.
+#[derive(Component, Debug, Clone, Copy)]
+pub(crate) struct SetOffBy(Entity);
+
 pub(crate) fn apply_explosions(
-    explosions: Query<(Entity, &Explosion, &Position), Added<Explosion>>,
+    explosions: Query<(Entity, &Explosion, &Position, Option<&SetOffBy>), Added<Explosion>>,
     spatial: SpatialQuery,
     sections: Query<(), With<CrossSection>>,
     mut bodies: Query<(
@@ -91,7 +106,8 @@ pub(crate) fn apply_explosions(
     )>,
     mut damage: MessageWriter<Damage>,
 ) {
-    for (explosion, Explosion { blast, .. }, centre) in &explosions {
+    for (explosion, Explosion { blast, .. }, centre, set_off_by) in &explosions {
+        let source = set_off_by.map_or(explosion, |SetOffBy(shooter)| *shooter);
         let centre = centre.0;
         let reach = Collider::circle(blast.radius);
         let caught =
@@ -132,7 +148,7 @@ pub(crate) fn apply_explosions(
                     amount: blast.damage * falloff,
                     point: nearest,
                     direction,
-                    source: Some(explosion),
+                    source: Some(source),
                 });
             }
         }

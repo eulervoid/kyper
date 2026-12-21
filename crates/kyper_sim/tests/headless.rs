@@ -263,7 +263,60 @@ fn permadeath_ends_the_match_once_every_ship_is_out() {
         results
             .ships
             .iter()
-            .all(|ship| ship.fate == ShipFate::Destroyed)
+            .all(|ship| matches!(ship.fate, ShipFate::Destroyed { .. }))
+    );
+}
+
+/// A ship destroyed by another's hits counts as that ship's kill, and the results name
+/// who destroyed it.
+#[test]
+fn the_results_credit_a_kill_to_the_ship_that_made_it() {
+    let mut app = match_app(MatchSettings {
+        ai_count: 0,
+        death_rule: DeathRule::Permadeath,
+        seed: Some(1),
+        ..default()
+    });
+    app.update();
+    let config = app.world().resource::<ShipConfig>().clone();
+    let [hunter, prey] = [
+        ("Hunter", Vec2::new(-5.0, 0.0)),
+        ("Prey", Vec2::new(5.0, 0.0)),
+    ]
+    .map(|(name, position)| {
+        let mut commands = app.world_mut().commands();
+        let ship = spawn_ship(&mut commands, &config, position);
+        commands.entity(ship).insert(Name::new(name));
+        ship
+    });
+    app.world_mut().flush();
+    app.update();
+
+    for _ in 0..2 {
+        app.world_mut().write_message(kyper_sim::health::Damage {
+            target: prey,
+            amount: 1000.0,
+            point: Vec2::ZERO,
+            direction: Vec2::X,
+            source: Some(hunter),
+        });
+    }
+    for _ in 0..3 {
+        app.update();
+    }
+    destroy_ship(&mut app, hunter);
+    linger_after_the_last_player(&mut app);
+
+    let results = app.world().resource::<MatchResults>();
+    let result = |name: &str| results.ships.iter().find(|ship| ship.name == name).unwrap();
+    assert_eq!(result("Hunter").kills, 1);
+    assert_eq!(result("Hunter").fate, ShipFate::Destroyed { by: None });
+    assert_eq!(result("Prey").kills, 0);
+    assert_eq!(
+        result("Prey").fate,
+        ShipFate::Destroyed {
+            by: Some(Killer::Ship("Hunter".into()))
+        }
     );
 }
 

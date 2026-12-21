@@ -56,6 +56,7 @@ pub mod ship;
 pub mod ship_stats;
 pub mod slice;
 pub mod smoke;
+pub mod tally;
 pub mod transport;
 pub mod weapon;
 pub mod weld;
@@ -121,6 +122,7 @@ pub mod prelude {
     pub use crate::ship_stats::{ModuleConfig, PlacedModule, ShipStats};
     pub use crate::slice::{CrossSection, ShadowCaster, StarFootprint};
     pub use crate::smoke::{Smoke, SmokeConfig};
+    pub use crate::tally::{Killer, Tally};
     pub use crate::transport::{
         BeaconCharge, CONTAINERS, Container, Course, Lane, Transport, TransportConfig,
         TransportState, WarpOut,
@@ -287,6 +289,7 @@ impl Plugin for SimPlugin {
                 rocket::plugin,
                 (flare::plugin, decoy::plugin, smoke::plugin),
                 loadout::plugin,
+                tally::plugin,
                 fog::plugin,
                 megastructure::plugin,
             ));

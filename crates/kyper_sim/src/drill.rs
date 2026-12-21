@@ -25,6 +25,7 @@ use crate::input::{PreviousShipInput, ShipInput};
 use crate::light::{Exposure, LightConfig};
 use crate::ship::{Ship, ShipInactive};
 use crate::ship_stats::ShipStats;
+use crate::tally::Tally;
 use crate::weld::{Weld, WeldJoint, WeldStrength, Welded, weld_holds};
 use crate::{SimRole, SimSet, SimTick};
 
@@ -408,6 +409,7 @@ fn run_drills(
             &LinearVelocity,
             &ShipStats,
             &mut Hold,
+            &mut Tally,
             &mut Exposure,
             Option<&WeldJoint>,
             Has<ShipInactive>,
@@ -415,8 +417,18 @@ fn run_drills(
         With<Ship>,
     >,
 ) {
-    for (mut drill, position, rotation, velocity, stats, mut hold, mut exposure, joint, inactive) in
-        &mut ships
+    for (
+        mut drill,
+        position,
+        rotation,
+        velocity,
+        stats,
+        mut hold,
+        mut tally,
+        mut exposure,
+        joint,
+        inactive,
+    ) in &mut ships
     {
         if inactive {
             drill.set_if_neq(Drill::Idle);
@@ -508,7 +520,13 @@ fn run_drills(
                         .is_multiple_of(config.unit_ticks.max(1) as u64);
                 let ran_out = unit_due
                     && role.is_authoritative()
-                    && !drill_unit(&mut hold, &hold_config, &mut deposits, weld.asteroid);
+                    && !drill_unit(
+                        &mut hold,
+                        &mut tally,
+                        &hold_config,
+                        &mut deposits,
+                        weld.asteroid,
+                    );
                 if !held {
                     Drill::Idle
                 } else if ran_out {
@@ -535,6 +553,7 @@ fn run_drills(
 /// (there was a unit and room for it).
 fn drill_unit(
     hold: &mut Hold,
+    tally: &mut Tally,
     hold_config: &HoldConfig,
     deposits: &mut Query<&mut CrystalDeposit>,
     rock: Entity,
@@ -546,6 +565,6 @@ fn drill_unit(
         return false;
     }
     let unit = deposit.extract(1);
-    hold.add_crystals(unit, hold_config);
+    tally.drilled.add(hold.add_crystals(unit, hold_config));
     deposit.reserve > 0 && hold.room_for_crystals(hold_config) > 0
 }

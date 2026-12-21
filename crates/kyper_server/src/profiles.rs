@@ -496,6 +496,8 @@ mod tests {
                     lost: Gear::default(),
                 },
                 fate: ShipFate::Extracted,
+                kills: 0,
+                drilled: Crystals::NONE,
             }],
         };
         settle(&taken, Some(&results), &mut profiles);

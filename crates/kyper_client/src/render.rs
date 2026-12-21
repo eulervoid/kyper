@@ -467,7 +467,7 @@ fn spawn_dust(
                     DUST_STARLIT,
                     Color::srgb(0.057, 0.063, 0.074),
                 )
-                .as_ground(),
+                .into_ground(),
             ),
         ),
         Transform::from_xyz(0.0, 0.0, DUST_Z),

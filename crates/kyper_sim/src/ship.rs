@@ -17,6 +17,7 @@ use crate::match_loop::{DeathRule, MatchSettings, MatchState};
 use crate::rng::SimRng;
 use crate::salvage::Salvage;
 use crate::ship_stats::{ModuleConfig, ShipStats};
+use crate::tally::Tally;
 use crate::transport::BeaconCharge;
 use crate::weapon::Weapons;
 use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
@@ -42,6 +43,7 @@ use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
     Salvage,
     Loadout,
     Haul,
+    Tally,
     BeaconCharge,
     Drill,
     Observable,

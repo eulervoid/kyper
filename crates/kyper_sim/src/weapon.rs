@@ -910,7 +910,13 @@ pub(crate) fn projectile_hits(
             if let Payload::Blast(blast) = projectile.payload
                 && role.is_authoritative()
             {
-                spawn_explosion(&mut commands, *tick, blast, position.0);
+                spawn_explosion(
+                    &mut commands,
+                    *tick,
+                    blast,
+                    position.0,
+                    Some(projectile.shooter),
+                );
             }
             continue;
         }
@@ -946,7 +952,13 @@ pub(crate) fn projectile_hits(
             Payload::Blast(blast) => {
                 if role.is_authoritative() {
                     let centre = point - *direction * SHELL_BLAST_STANDOFF;
-                    spawn_explosion(&mut commands, *tick, blast, centre);
+                    spawn_explosion(
+                        &mut commands,
+                        *tick,
+                        blast,
+                        centre,
+                        Some(projectile.shooter),
+                    );
                 }
             }
         }

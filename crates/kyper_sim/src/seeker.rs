@@ -328,7 +328,7 @@ pub(crate) fn detonate_seekers(
         };
         if hit || shot.contains(&entity) {
             commands.entity(entity).despawn();
-            spawn_explosion(&mut commands, *tick, config.blast, position.0);
+            spawn_explosion(&mut commands, *tick, config.blast, position.0, None);
         }
     }
 }

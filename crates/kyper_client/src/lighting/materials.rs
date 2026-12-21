@@ -123,7 +123,7 @@ impl GlowMaterial {
     /// The ground the fog of war is drawn on (the dust): out of sight, it hides part of
     /// what lies behind (the stars) and shows the `OcclusionLooks`' style, so it reads as
     /// not knowing, not as darkness. Every glow material dims and desaturates there.
-    pub fn as_ground(mut self) -> Self {
+    pub fn into_ground(mut self) -> Self {
         self.params.ground = 1;
         self
     }

@@ -8464,6 +8464,7 @@ fn guards_shoot_a_transport_within_reach_until_it_flees() {
     stow(&mut app, transport, 12);
     let guards = spawn_test_squad(
         &mut app,
+        GuardAlert::Lockdown,
         &[Vec2::new(0.0, 35.0), Vec2::new(8.0, 35.0)],
         Vec2::NEG_Y,
     );

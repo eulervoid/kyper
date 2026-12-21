@@ -366,6 +366,22 @@ A huge wrecked spar lies across the middle of the arena (`kyper_sim::megastructu
 - **AI ships** steer through its openings (`MegastructureOpenings`: where the cross-sections block the spar's line, and so where it is open): when the straight way to where a pilot is headed crosses the spar where it blocks, the pilot heads for a point in front of the opening that makes the shortest way, 4 m clear of the cross-sections, and then through it; past the openings it steers off the cross-sections as off rocks, and it doesn't wander to points in the footprint.
 - `MegastructureConfig::layout` (F2, the next match): `WreckedSpar` or `Absent`. The headless tests run without it.
 
+### 6.9 Inventory (planned)
+Choosing what to take and what to leave, during the raid, like an extraction shooter. Before the raid the base station's loadout already chooses (§11.8); this is the raid itself. Permadeath is the main mode, so a run is one trip and what you carry out is the whole result.
+
+- **Weight stays the rule** (§6.3): the hold takes what its weight allows, and a heavy hold flies worse. No grid: a grid would be a second capacity rule next to weight, and slow to drive with a gamepad while flying.
+- **Taking is deliberate:** items, weapons and modules no longer go into the hold on contact. A pickup within reach (about 4 m, or reeled in with the beam) shows **[button] TAKE** on its callout label (§7.4, callouts); one press takes it, if it fits. Loose crystals stay as they are (drawn in and collected on contact, §6.2): with drilling and mining rigs they are rare in open space. Crystals in bulk travel in **canisters** (§6.4).
+- **Throwing out the back:** anything in the hold can be dropped behind the ship as a pickup, with the ship's velocity and a small push backwards. Crystals go out by kind, 10 units a press (all of a kind while held), into a canister thrown out the back. When a ship is destroyed, its crystals come out in canisters too, not as a cloud of single crystals.
+- **The inventory overlay** (client, `kyper_client`): a button opens and closes it; it never pauses (matches are networked) and having it open doesn't expose the ship. It sits on the outer side of the view (in split-screen each view's on its own edge), so the view stays visible. While it is open the sticks and triggers still fly, aim, fire and beam; the d-pad and face buttons belong to the overlay (move, take, drop, use, equip).
+  - **Two columns:** **HOLD** (what the ship carries, grouped: crystals by kind, items, weapons, modules; each row with its icon, name, count and weight, and the hold's weight bar on top) and **NEARBY** (the pickups within reach, the open hatches of the derelict the beam holds, and a canister the ship tows, with its crystals).
+  - **Swapping is one step:** focus a nearby thing that doesn't fit and the hold rows that would make room for it are marked; pick one and a single press throws it out the back and takes the new one.
+  - **Canisters:** moving crystals between the hold and a towed canister in the two columns replaces the separate Fill action (§6.4).
+  - Items are used from it too; using one exposes the ship as today (§3.4).
+- **Salvage** (§6.7): an opened hatch no longer empties into the hold. Its contents stay in it, listed in NEARBY while the ship's beam holds the derelict, and the ship takes what it wants; the rest stays for anyone.
+- **Weapons:** "equip" on a spare weapon in the hold swaps it with the fitted one, taking about 1 s during which the gun can't fire. Modules found as loot are only cargo until extracted (§11.4).
+- **Sim:** taking, dropping, equipping and moving crystals are actions in `ShipInput` (naming the pickup, hatch or canister the way shots name what they hit, §2.3), so they are predicted and authoritative like everything else; what goes where is the sim's, the overlay only sends actions.
+- **AI ships** (§8): take what fits, by value; drop common crystals or the least valuable gear for something better; leave gear they can't use.
+
 ## 7. Light, Shadow & Visibility
 
 Visibility is **gameplay logic computed in the simulation**, not just a rendering effect.

@@ -9134,3 +9134,282 @@ fn lockdown_brings_in_scouts_up_to_its_cap() {
         assert!(pos(&app, scout).length() > radius - config.edge_inset - 4.0);
     }
 }
+
+// --- Inventory ---------------------------------------------------------------------------
+
+/// A pickup out of reach can't be taken, unless the beam holds it.
+#[test]
+fn taking_needs_reach_or_the_beam() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let reach = app.world().resource::<InventoryConfig>().take_radius;
+    let flare = spawn_test_pickup(
+        &mut app,
+        Vec2::new(0.0, reach + 3.0),
+        Pickup::Item(ItemKind::Flare),
+    );
+    app.update();
+    press_inventory(&mut app, ship, InventoryAction::Take(flare));
+    assert_eq!(item_count(&app, ship, ItemKind::Flare), 0, "out of reach");
+
+    hold_beam(&mut app, ship, Vec2::Y, true);
+    run_until(&mut app, 32, |app| {
+        app.world().get::<TractorBeam>(ship).unwrap().target() == Some(flare)
+    });
+    press_inventory(&mut app, ship, InventoryAction::Take(flare));
+    assert_eq!(
+        item_count(&app, ship, ItemKind::Flare),
+        1,
+        "the beam holds it"
+    );
+    assert!(app.world().get_entity(flare).is_err());
+}
+
+/// Throwing a thing out of the back: it leaves the hold and floats off behind the ship,
+/// with its velocity and a push backwards.
+#[test]
+fn a_dropped_thing_goes_out_of_the_back() {
+    use avian2d::prelude::{LinearVelocity, Rotation};
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    give_items(&mut app, ship, ItemKind::Decoy, 1);
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .add(Thing::Module(Module::CargoPod), &HoldConfig::default());
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(LinearVelocity(Vec2::new(2.0, 0.0)));
+    app.update();
+    let behind = *app.world().get::<Rotation>(ship).unwrap() * Vec2::NEG_Y;
+
+    press_inventory(
+        &mut app,
+        ship,
+        InventoryAction::Drop(Thing::Item(ItemKind::Decoy)),
+    );
+    assert_eq!(item_count(&app, ship, ItemKind::Decoy), 0);
+    let ship_position = pos(&app, ship);
+    let ship_velocity = app.world().get::<LinearVelocity>(ship).unwrap().0;
+    let (position, velocity) = app
+        .world_mut()
+        .query::<(&Pickup, &Transform, &LinearVelocity)>()
+        .iter(app.world())
+        .find(|(pickup, ..)| **pickup == Pickup::Item(ItemKind::Decoy))
+        .map(|(_, transform, velocity)| (transform.translation.truncate(), velocity.0))
+        .expect("the decoy floats loose");
+    assert!(
+        (position - ship_position).dot(behind) > 1.0,
+        "behind the ship: {position} from {ship_position}"
+    );
+    assert!(
+        (velocity - ship_velocity).dot(behind) > 0.5,
+        "pushed backwards: {velocity} at {ship_velocity}"
+    );
+
+    press_inventory(
+        &mut app,
+        ship,
+        InventoryAction::Drop(Thing::Module(Module::CargoPod)),
+    );
+    assert!(app.world().get::<Hold>(ship).unwrap().modules().is_empty());
+    assert_eq!(
+        app.world_mut()
+            .query::<&Pickup>()
+            .iter(app.world())
+            .filter(|pickup| **pickup == Pickup::Module(Module::CargoPod))
+            .count(),
+        1
+    );
+    // Nothing of it in the hold: nothing goes out.
+    press_inventory(
+        &mut app,
+        ship,
+        InventoryAction::Drop(Thing::Item(ItemKind::Decoy)),
+    );
+    assert_eq!(loose_items(&mut app, ItemKind::Decoy), 1);
+}
+
+/// Crystals go out of the back by kind, in canisters: a batch, or all of the kind in as many
+/// as it takes.
+#[test]
+fn crystals_go_out_of_the_back_in_canisters() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship_of(&mut app, StockFitting::Heavy.fitting(), Vec2::ZERO);
+    app.update();
+    let mut crystals = common(30);
+    crystals.add(Crystals::of(CrystalKind::Rare, 100));
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(crystals);
+    let batch = app
+        .world()
+        .resource::<InventoryConfig>()
+        .crystal_batch_units;
+    let capacity = app.world().resource::<CanisterConfig>().capacity;
+
+    press_inventory(
+        &mut app,
+        ship,
+        InventoryAction::DropCrystals {
+            kind: CrystalKind::Common,
+            portion: CrystalPortion::Batch,
+        },
+    );
+    let loads: Vec<Crystals> = canisters(&mut app)
+        .into_iter()
+        .map(|(_, canister)| canister.crystals)
+        .collect();
+    assert_eq!(loads, [common(batch)]);
+
+    press_inventory(
+        &mut app,
+        ship,
+        InventoryAction::DropCrystals {
+            kind: CrystalKind::Rare,
+            portion: CrystalPortion::All,
+        },
+    );
+    let mut rare: Vec<u32> = canisters(&mut app)
+        .into_iter()
+        .map(|(_, canister)| canister.crystals.units_of(CrystalKind::Rare))
+        .filter(|&units| units > 0)
+        .collect();
+    rare.sort();
+    assert_eq!(rare, [100 - capacity, capacity]);
+    assert_eq!(
+        app.world().get::<Hold>(ship).unwrap().crystals(),
+        common(30 - batch)
+    );
+    assert_eq!(loose_units(&mut app), 0);
+}
+
+/// Equipping a spare weapon swaps it with the fitted one at once, but the gun can't fire
+/// for `equip_ticks`.
+#[test]
+fn an_equipped_weapon_fires_only_after_a_moment() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    app.world_mut()
+        .get_mut::<Weapons>(ship)
+        .unwrap()
+        .fit(WeaponKind::GrenadeLauncher);
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .add(Thing::Weapon(WeaponKind::Cannon), &HoldConfig::default());
+    let equip_ticks = app.world().resource::<InventoryConfig>().equip_ticks;
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        fire: true,
+        aim: Vec2::Y,
+        inventory: Some(InventoryAction::Equip(WeaponKind::Cannon)),
+        ..default()
+    });
+    let shots = |app: &mut App| {
+        app.world_mut()
+            .query::<&Projectile>()
+            .iter(app.world())
+            .count()
+    };
+    let pressed = tick(&app) + 1;
+    let first_shot = (0..equip_ticks + 32).find_map(|_| {
+        app.update();
+        (shots(&mut app) > 0).then(|| tick(&app))
+    });
+    assert_eq!(active_weapon(&app, ship), WeaponKind::Cannon);
+    assert_eq!(spare_weapons(&app, ship), [WeaponKind::GrenadeLauncher]);
+    let first_shot = first_shot.expect("the cannon fires once ready");
+    assert!(
+        first_shot >= pressed + equip_ticks as u64,
+        "no shot while equipping: pressed at {pressed}, fired at {first_shot}"
+    );
+    assert!(first_shot <= pressed + equip_ticks as u64 + 2);
+    assert!(app.world().get::<Weapons>(ship).unwrap().is_ready());
+}
+
+/// Moving crystals to a canister goes by kind: the others stay in the hold.
+#[test]
+fn canister_transfers_move_one_kind() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let canister = spawn_loose_canister(&mut app, Vec2::new(0.0, 5.0), 0);
+    app.update();
+    let mut crystals = common(20);
+    crystals.add(Crystals::of(CrystalKind::Rare, 5));
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(crystals);
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        beam: true,
+        aim: Vec2::Y,
+        ..default()
+    });
+    run_until(&mut app, 64, |app| {
+        app.world().get::<TractorBeam>(ship).unwrap().target() == Some(canister)
+    });
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        beam: true,
+        aim: Vec2::Y,
+        inventory: Some(InventoryAction::FillCanister {
+            canister,
+            kind: CrystalKind::Rare,
+        }),
+        ..default()
+    });
+    let fill_ticks = app.world().resource::<CanisterConfig>().fill_ticks;
+    for _ in 0..fill_ticks * 12 {
+        app.update();
+    }
+    assert_eq!(
+        app.world().get::<Canister>(canister).unwrap().crystals,
+        Crystals::of(CrystalKind::Rare, 5)
+    );
+    assert_eq!(
+        app.world().get::<Hold>(ship).unwrap().crystals(),
+        common(20)
+    );
+}
+
+/// A network client predicts what its inventory actions do to the hold, but leaves
+/// spawning and despawning to the server.
+#[test]
+fn a_client_predicts_inventory_actions_in_the_hold() {
+    let mut app = client_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let flare = spawn_test_pickup(&mut app, Vec2::new(1.5, 0.0), Pickup::Item(ItemKind::Flare));
+    app.update();
+    app.world_mut().get_mut::<Hold>(ship).unwrap().add(
+        Thing::Weapon(WeaponKind::MiningLaser),
+        &HoldConfig::default(),
+    );
+
+    press_inventory(&mut app, ship, InventoryAction::Take(flare));
+    assert_eq!(item_count(&app, ship, ItemKind::Flare), 1, "predicted");
+    assert!(
+        app.world().get_entity(flare).is_ok(),
+        "the server despawns it"
+    );
+
+    press_inventory(
+        &mut app,
+        ship,
+        InventoryAction::Drop(Thing::Item(ItemKind::Flare)),
+    );
+    assert_eq!(item_count(&app, ship, ItemKind::Flare), 0, "predicted");
+    assert_eq!(
+        loose_items(&mut app, ItemKind::Flare),
+        1,
+        "only the old one"
+    );
+
+    press_inventory(
+        &mut app,
+        ship,
+        InventoryAction::Equip(WeaponKind::MiningLaser),
+    );
+    assert_eq!(active_weapon(&app, ship), WeaponKind::MiningLaser);
+}

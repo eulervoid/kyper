@@ -44,6 +44,8 @@ pub enum Icon {
     Thing(Thing),
     /// No item is ready: an empty slot.
     NoItem,
+    /// Crystals of any kind: a cut gem, tinted in the kind's colour.
+    Crystal,
     Drill(DrillStage),
     Signal(SignalIcon),
     Banked,
@@ -90,7 +92,7 @@ impl Icon {
     pub fn size(self) -> Vec2 {
         match self {
             Icon::Shield | Icon::Hull | Icon::Banked => Vec2::splat(12.0),
-            Icon::Thing(_) | Icon::NoItem => Vec2::splat(14.0),
+            Icon::Thing(_) | Icon::NoItem | Icon::Crystal => Vec2::splat(14.0),
             Icon::Drill(_) => Vec2::splat(18.0),
             Icon::Signal(_) => Vec2::new(20.0, 12.0),
             Icon::Evac(_) => Vec2::splat(20.0),
@@ -110,6 +112,7 @@ impl Icon {
                 sketch.ink = 0.6;
                 sketch.polygon(&[(2.5, 2.5), (11.5, 2.5), (11.5, 11.5), (2.5, 11.5)]);
             }
+            Icon::Crystal => crystal(sketch),
             Icon::Drill(stage) => drill(sketch, stage),
             Icon::Signal(signal) => eye(sketch, signal),
             Icon::Banked => banked(sketch),
@@ -868,6 +871,27 @@ fn eye(sketch: &mut Sketch, signal: SignalIcon) {
     }
 }
 
+/// A cut gem: its crown and pavilion, with the facets' edges fainter.
+fn crystal(sketch: &mut Sketch) {
+    let (left, right, girdle, top, tip) = (1.5, 12.5, 5.0, 2.0, 12.5);
+    sketch.polygon(&[
+        (left, girdle),
+        (4.0, top),
+        (10.0, top),
+        (right, girdle),
+        (7.0, tip),
+    ]);
+    sketch.ink = 0.6;
+    sketch.line((left, girdle), (right, girdle));
+    sketch.polyline(&[
+        (4.0, top),
+        (5.5, girdle),
+        (7.0, tip),
+        (8.5, girdle),
+        (10.0, top),
+    ]);
+}
+
 /// Banked: an arrow down into a tray.
 fn banked(sketch: &mut Sketch) {
     sketch.polyline(&[(1.0, 6.5), (1.0, 11.5), (11.0, 11.5), (11.0, 6.5)]);
@@ -924,7 +948,7 @@ mod tests {
     /// Every icon in every state, in rows by subject.
     fn every_icon() -> Vec<Vec<Icon>> {
         vec![
-            vec![Icon::Shield, Icon::Hull, Icon::Banked],
+            vec![Icon::Shield, Icon::Hull, Icon::Banked, Icon::Crystal],
             WeaponKind::ALL
                 .map(|kind| Icon::Thing(Thing::Weapon(kind)))
                 .to_vec(),

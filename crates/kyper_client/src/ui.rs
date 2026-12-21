@@ -552,6 +552,24 @@ pub fn module_name(module: Module) -> &'static str {
     }
 }
 
+/// What a thing is called in menus.
+pub fn thing_name(thing: Thing) -> &'static str {
+    match thing {
+        Thing::Item(kind) => item_name(kind),
+        Thing::Weapon(kind) => weapon_name(kind),
+        Thing::Module(module) => module_name(module),
+    }
+}
+
+/// What crystals of a kind are called in menus.
+pub fn crystal_name(kind: CrystalKind) -> &'static str {
+    match kind {
+        CrystalKind::Common => "COMMON CRYSTALS",
+        CrystalKind::Rare => "RARE CRYSTALS",
+        CrystalKind::Exotic => "EXOTIC CRYSTALS",
+    }
+}
+
 /// What a device is called in menus.
 pub fn device_name(device: InputDevice) -> &'static str {
     match device {

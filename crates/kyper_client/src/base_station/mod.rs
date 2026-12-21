@@ -913,7 +913,7 @@ fn spawn_hold_row(
     let thing = part.thing(&Loadout::default());
     let name = match part {
         LoadoutPart::SpareWeapon(kind) => format!("+{}", ui::weapon_name(kind)),
-        LoadoutPart::Weapon | LoadoutPart::Item(_) => catalog::name(thing).to_string(),
+        LoadoutPart::Weapon | LoadoutPart::Item(_) => ui::thing_name(thing).to_string(),
     };
     list.spawn((stepper_row(), LoadoutRow { player, part }))
         .observe(ui::step_on_activate)
@@ -955,7 +955,7 @@ fn spawn_trader_row(
         .observe(trade)
         .with_children(|row| {
             row.spawn(icon(thing));
-            row.spawn(row_name(font, catalog::name(thing)));
+            row.spawn(row_name(font, ui::thing_name(thing)));
             row.spawn(price_cell(sell_price(thing)));
             spawn_arrow(row, font, -1);
             row.spawn(cell(font, StashCount { player, thing }));
@@ -1294,7 +1294,7 @@ fn show_details(
             (None, DetailsText::Name) => String::new(),
             (None, DetailsText::Description) => "MOVE TO A ROW TO SEE WHAT IT IS.".to_string(),
             (None, DetailsText::Usage | DetailsText::Facts) => String::new(),
-            (Some(thing), DetailsText::Name) => catalog::name(thing).to_string(),
+            (Some(thing), DetailsText::Name) => ui::thing_name(thing).to_string(),
             (Some(thing), DetailsText::Description) => catalog::description(thing).to_string(),
             (Some(thing), DetailsText::Usage) => catalog::usage(thing, &buttons),
             (Some(thing), DetailsText::Facts) => {

@@ -39,8 +39,9 @@
 //! normal input path, to check weapon visuals. `<button>@<secs>` holds it from that long
 //! after the match started, `<button>@<from>-<until>` between those times, a press (e.g.
 //! `beam,drill@1.5-1.6` presses drill once the beam holds). Buttons: `fire`, `beam`, `reel_in`,
-//! `reel_out`, `brake`, `drill`, `beacon`, `fill_canister`, `empty_canister`,
-//! `item` (held long enough, it opens the item menu), `swap_weapon`.
+//! `reel_out`, `brake`, `drill`, `beacon`, `item` (held long enough, it opens the item
+//! menu), `swap_weapon`, `take`, `inventory` (a press opens the inventory overlay, e.g.
+//! `inventory@1-1.1`), `inventory_confirm`, `inventory_throw`.
 //! `KYPER_ITEMS=probe,probe,rocket` fills a quickstart's local holds with those items
 //! (`shield_charge`, `repair_kit`, `probe`, `drone_probe`, `rocket`, `mine`, `flare`, `smoke`,
 //! `decoy`, `mining_rig`).

@@ -5,8 +5,6 @@
 use kyper_sim::fitting::{Bow, Core, Engine, Jets, Module};
 use kyper_sim::prelude::*;
 
-use crate::ui;
-
 /// Everything the base station lists, in its order: items, weapons, modules.
 pub(super) fn all_things() -> impl Iterator<Item = Thing> {
     ItemKind::ALL
@@ -14,15 +12,6 @@ pub(super) fn all_things() -> impl Iterator<Item = Thing> {
         .map(Thing::Item)
         .chain(WeaponKind::ALL.map(Thing::Weapon))
         .chain(Module::ALL.map(Thing::Module))
-}
-
-/// What a thing is called in menus.
-pub(super) fn name(thing: Thing) -> &'static str {
-    match thing {
-        Thing::Item(kind) => ui::item_name(kind),
-        Thing::Weapon(kind) => ui::weapon_name(kind),
-        Thing::Module(module) => ui::module_name(module),
-    }
 }
 
 /// What a thing does.

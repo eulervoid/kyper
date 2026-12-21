@@ -50,9 +50,9 @@ const HIGHLIGHT: Color = ui::PAPER;
 /// Ordinary values.
 pub(crate) const QUIET: Color = Color::srgba(0.933, 0.933, 0.933, 0.5);
 /// Labels and hairlines: the specimen's olive-grey line colour.
-const LINE: Color = Color::srgba(0.56, 0.56, 0.5, 0.6);
+pub(crate) const LINE: Color = Color::srgba(0.56, 0.56, 0.5, 0.6);
 /// The empty part of a gauge.
-const TRACK: Color = Color::srgba(0.56, 0.56, 0.5, 0.15);
+pub(crate) const TRACK: Color = Color::srgba(0.56, 0.56, 0.5, 0.15);
 pub(crate) const PANEL_BACKGROUND: Color = Color::srgba(0.02, 0.02, 0.02, 0.55);
 const MARK_LENGTH: f32 = 6.0;
 /// The shield's segments and the hull's cells.
@@ -70,8 +70,8 @@ const SHIELD_FLASH_SECS: f32 = 0.6;
 /// Hull fraction below which the hull lights up.
 const LOW_HULL: f32 = 0.35;
 /// Space (logical px) on each side of a column rule, and between an icon and its value.
-const COLUMN_GAP: f32 = 8.0;
-const ICON_GAP: f32 = 4.0;
+pub(crate) const COLUMN_GAP: f32 = 8.0;
+pub(crate) const ICON_GAP: f32 = 4.0;
 /// Distance (logical px) of the panels from the view's top and bottom edges.
 const EDGE_INSET: f32 = 14.0;
 /// Distance (logical px) of the evac pointers from the view's top and bottom edges: clear
@@ -752,7 +752,7 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
 }
 
 /// L-shaped marks just outside each corner, like the crop marks on a drawing sheet.
-fn registration_marks() -> [Node; 4] {
+pub(crate) fn registration_marks() -> [Node; 4] {
     corner_marks(MARK_LENGTH, px(-MARK_LENGTH * 0.5 - 1.0))
 }
 

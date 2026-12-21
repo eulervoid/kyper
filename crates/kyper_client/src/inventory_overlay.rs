@@ -1,0 +1,1539 @@
+//! The inventory overlay (`docs/PLAN.md` §6.9): what to take and what to leave, during the
+//! raid. A button opens it on the outer side of its view (each view its own in
+//! split-screen), and it never pauses or exposes the ship. While it is open the sticks and
+//! triggers still fly, aim, fire and beam; the d-pad and face buttons belong to it.
+//!
+//! - **Two columns:** HOLD, what the ship carries by kind (crystals, items, weapons,
+//!   modules), under the hold's weight bar; and NEARBY, the pickups within reach, the open
+//!   hatches of the derelict the beam holds, and the crystals of the canister it holds.
+//! - **Swapping is one step:** focusing a nearby thing that doesn't fit marks the hold rows
+//!   whose throwing out would make room; a press on one throws it out of the back and takes
+//!   the new one (two actions on consecutive ticks, `crate::input`).
+//! - **Crystals** go out 10 a press, all of the kind while held; South held moves them into
+//!   or out of a towed canister.
+//!
+//! It only sends [`InventoryAction`]s (and item uses): the sim decides. The overlay's state
+//! is the controller's ([`InventoryOverlay`]), stepped by `crate::input::write_ship_input`;
+//! [`Listing`] is what both columns list, built from the world every frame.
+
+use bevy::{ecs::system::SystemParam, prelude::*};
+use kyper_sim::prelude::*;
+use kyper_sim::salvage::{HatchContents, Loot};
+
+use crate::GameState;
+use crate::button_labels::ButtonLabels;
+use crate::camera::PlayerView;
+use crate::hud::{self, PANEL_BACKGROUND, QUIET};
+use crate::icons::{Icon, IconNode, accent_color};
+use crate::input::{ControlledShip, INVENTORY_KEY, InventoryWorld};
+use crate::render::crystal_color;
+use crate::roster::InputDevice;
+use crate::ui::{self, INK, PAPER, TAN, UiFont};
+
+/// How long (s) the throw button must be held on a crystal row to throw out all of the
+/// kind; a press throws out a batch.
+pub const THROW_ALL_SECS: f32 = 0.5;
+
+/// Width (logical px) of a column, and the height of a row.
+const COLUMN_WIDTH: f32 = 200.0;
+const ROW_HEIGHT: f32 = 18.0;
+/// Distance (logical px) of the overlay from the view's side edge.
+const SIDE_INSET: f32 = 14.0;
+/// How bright a nearby row is while the hold has no room for it.
+const NO_ROOM_DIM: f32 = 0.45;
+
+/// A row of the HOLD column: what the ship carries of one kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldRow {
+    Crystals(CrystalKind),
+    Thing(Thing),
+}
+
+/// A row of the NEARBY column, by where its contents are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NearbyRow {
+    /// A loose item, weapon or module within reach.
+    Pickup(Entity),
+    /// An open hatch of the derelict the beam holds.
+    Hatch { derelict: Entity, spot: usize },
+    /// The crystals of one kind in the canister the beam holds.
+    Canister { canister: Entity, kind: CrystalKind },
+}
+
+/// Which column a row is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Column {
+    Hold,
+    Nearby,
+}
+
+/// A row of either column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowKey {
+    Hold(HoldRow),
+    Nearby(NearbyRow),
+}
+
+impl RowKey {
+    pub fn column(self) -> Column {
+        match self {
+            RowKey::Hold(_) => Column::Hold,
+            RowKey::Nearby(_) => Column::Nearby,
+        }
+    }
+}
+
+/// What a row holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Contents {
+    Crystals { kind: CrystalKind, units: u32 },
+    Things { thing: Thing, count: u32 },
+}
+
+/// A listed row: where it is, what it holds and what one of it weighs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Row {
+    pub key: RowKey,
+    pub contents: Contents,
+    pub unit_grams: u32,
+}
+
+impl Row {
+    fn grams(&self) -> u32 {
+        match self.contents {
+            Contents::Crystals { units, .. } => units * self.unit_grams,
+            Contents::Things { count, .. } => count * self.unit_grams,
+        }
+    }
+}
+
+/// The canister the beam holds, for the NEARBY column's heading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TowedCanister {
+    pub entity: Entity,
+    pub units: u32,
+    pub capacity: u32,
+}
+
+/// What both columns list for a ship, and what the hold has room for.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Listing {
+    pub hold: Vec<Row>,
+    pub nearby: Vec<Row>,
+    pub free_grams: u32,
+    pub capacity_grams: u32,
+    /// Crystal units a press of the throw button throws out.
+    pub batch_units: u32,
+    /// What the derelict the beam holds is, if it has open hatches with something in them.
+    pub derelict: Option<&'static str>,
+    pub canister: Option<TowedCanister>,
+}
+
+/// What [`Listing::new`] lists in the NEARBY column besides the pickups.
+pub struct Beamed<'a> {
+    pub derelict: Option<(Entity, &'a Derelict, &'a HatchContents)>,
+    pub canister: Option<(Entity, &'a Canister, u32)>,
+}
+
+impl Listing {
+    /// The rows for a ship with `hold`, `pickups` within its reach (nearest first) and what
+    /// its beam holds.
+    pub fn new(
+        hold: &Hold,
+        hold_config: &HoldConfig,
+        batch_units: u32,
+        pickups: impl IntoIterator<Item = (Entity, Thing)>,
+        beamed: Beamed,
+    ) -> Self {
+        let crystal_row = |key: RowKey, kind: CrystalKind, units: u32| Row {
+            key,
+            contents: Contents::Crystals { kind, units },
+            unit_grams: hold_config.crystal_grams,
+        };
+        let thing_row = |key: RowKey, thing: Thing, count: u32| Row {
+            key,
+            contents: Contents::Things { thing, count },
+            unit_grams: hold_config.grams(thing),
+        };
+
+        let mut rows = Vec::new();
+        for kind in CrystalKind::BY_WORTH {
+            let units = hold.crystals().units_of(kind);
+            if units > 0 {
+                rows.push(crystal_row(
+                    RowKey::Hold(HoldRow::Crystals(kind)),
+                    kind,
+                    units,
+                ));
+            }
+        }
+        let gear = hold.gear();
+        let things = gear
+            .items
+            .iter()
+            .map(|&kind| Thing::Item(kind))
+            .chain(gear.weapons.iter().map(|&kind| Thing::Weapon(kind)))
+            .chain(gear.modules.iter().map(|&module| Thing::Module(module)));
+        for thing in things {
+            match rows.iter_mut().find(|row: &&mut Row| {
+                matches!(row.contents, Contents::Things { thing: listed, .. } if listed == thing)
+            }) {
+                Some(Row {
+                    contents: Contents::Things { count, .. },
+                    ..
+                }) => *count += 1,
+                _ => rows.push(thing_row(RowKey::Hold(HoldRow::Thing(thing)), thing, 1)),
+            }
+        }
+        let hold_rows = rows;
+
+        let mut nearby: Vec<Row> = pickups
+            .into_iter()
+            .map(|(pickup, thing)| thing_row(RowKey::Nearby(NearbyRow::Pickup(pickup)), thing, 1))
+            .collect();
+        let mut derelict_name = None;
+        if let Some((derelict, body, contents)) = beamed.derelict {
+            for (spot, hatch) in body.spots.iter().enumerate() {
+                if hatch.state != SpotState::Open {
+                    continue;
+                }
+                let key = RowKey::Nearby(NearbyRow::Hatch { derelict, spot });
+                let row = match contents.of(spot) {
+                    Loot::Nothing => continue,
+                    Loot::Crystals { kind, units } => crystal_row(key, kind, units),
+                    loot @ (Loot::Item(_) | Loot::Weapon(_) | Loot::Module(_)) => {
+                        let Some(thing) = loot.thing() else { continue };
+                        thing_row(key, thing, 1)
+                    }
+                };
+                nearby.push(row);
+                derelict_name = Some(derelict_name_of(&body.kind));
+            }
+        }
+        let canister = beamed.canister.map(|(entity, canister, capacity)| {
+            for kind in CrystalKind::BY_WORTH {
+                let units = canister.crystals.units_of(kind);
+                if units > 0 {
+                    nearby.push(crystal_row(
+                        RowKey::Nearby(NearbyRow::Canister {
+                            canister: entity,
+                            kind,
+                        }),
+                        kind,
+                        units,
+                    ));
+                }
+            }
+            TowedCanister {
+                entity,
+                units: canister.crystals.units(),
+                capacity,
+            }
+        });
+
+        Self {
+            hold: hold_rows,
+            nearby,
+            free_grams: hold.free_grams(hold_config),
+            capacity_grams: hold.capacity_grams(),
+            batch_units,
+            derelict: derelict_name,
+            canister,
+        }
+    }
+
+    pub fn rows(&self, column: Column) -> &[Row] {
+        match column {
+            Column::Hold => &self.hold,
+            Column::Nearby => &self.nearby,
+        }
+    }
+
+    pub fn row(&self, key: RowKey) -> Option<&Row> {
+        self.rows(key.column()).iter().find(|row| row.key == key)
+    }
+
+    /// Whether the hold has room for (some of) a nearby row's contents.
+    pub fn fits(&self, row: &Row) -> bool {
+        self.free_grams >= row.unit_grams
+    }
+
+    /// A nearby row whose thing the hold has no room for: the row to make room for.
+    pub fn wanted(&self, key: RowKey) -> Option<Row> {
+        let row = self.row(key).filter(|_| key.column() == Column::Nearby)?;
+        match row.contents {
+            Contents::Things { .. } if !self.fits(row) => Some(*row),
+            Contents::Things { .. } | Contents::Crystals { .. } => None,
+        }
+    }
+
+    /// What throwing out of hold row `row` makes room for the thing of nearby row
+    /// `wanted`, or `None` if it doesn't: the thing, or a batch of the crystals, or all of
+    /// them if a batch isn't enough.
+    pub fn room_making_throw(&self, row: &Row, wanted: &Row) -> Option<InventoryAction> {
+        let needed = wanted.unit_grams;
+        let Contents::Things { thing: wanted, .. } = wanted.contents else {
+            return None;
+        };
+        let frees = |grams: u32| self.free_grams + grams >= needed;
+        match row.contents {
+            Contents::Things { thing, .. } if thing == wanted => None,
+            Contents::Things { thing, .. } => {
+                frees(row.unit_grams).then_some(InventoryAction::Drop(thing))
+            }
+            Contents::Crystals { kind, units } => {
+                let portion = if frees(units.min(self.batch_units) * row.unit_grams) {
+                    CrystalPortion::Batch
+                } else if frees(units * row.unit_grams) {
+                    CrystalPortion::All
+                } else {
+                    return None;
+                };
+                Some(InventoryAction::DropCrystals { kind, portion })
+            }
+        }
+    }
+}
+
+fn derelict_name_of(kind: &DerelictKind) -> &'static str {
+    match kind {
+        DerelictKind::Wreck => "WRECK",
+        DerelictKind::Satellite => "SATELLITE",
+        DerelictKind::Ship(_) => "DERELICT SHIP",
+    }
+}
+
+/// A controller's inventory overlay.
+#[derive(Component, Debug, Default, Clone, Copy, PartialEq)]
+pub enum InventoryOverlay {
+    #[default]
+    Closed,
+    Open(OpenOverlay),
+}
+
+/// Where an open overlay's focus is, and what its buttons were doing last frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OpenOverlay {
+    pub column: Column,
+    /// The focused row, kept by key so it stays on its contents as rows come and go;
+    /// `index` is where it was, for the neighbour to take over when it goes.
+    pub focus: Option<RowKey>,
+    index: usize,
+    /// A nearby thing the hold has no room for, while the player picks what to throw out
+    /// for it in the HOLD column.
+    pub making_room_for: Option<NearbyRow>,
+    /// The row the mouse cursor was on last frame: the cursor takes the focus when it
+    /// moves onto another one, not while it rests.
+    pointed: Option<RowKey>,
+    confirm_held: bool,
+    throw: ThrowButton,
+}
+
+/// The throw button, for a crystal row's press (a batch) and hold (all of the kind).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ThrowButton {
+    Up,
+    Down { since_secs: f32, all_thrown: bool },
+}
+
+/// What the player does with the overlay this frame: presses (this frame only) and held
+/// buttons.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OverlayControls {
+    pub toggle: bool,
+    /// East: back out of making room, or close.
+    pub back: bool,
+    pub up: bool,
+    pub down: bool,
+    pub left: bool,
+    pub right: bool,
+    /// Held: South (or Enter, or a left click on a row).
+    pub confirm: bool,
+    /// Held: West (or Backspace, or a right click on a row).
+    pub throw: bool,
+    /// The row under the mouse cursor, which takes the focus.
+    pub pointed: Option<RowKey>,
+}
+
+/// What the overlay has the ship do this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverlayCommand {
+    None,
+    /// Press an action once.
+    Press(InventoryAction),
+    /// Press an action, then the next: throwing something out to take something else.
+    PressInTurn(InventoryAction, InventoryAction),
+    /// Hold an action while the button is held: moving crystals to or from a canister.
+    Hold(InventoryAction),
+    UseItem(ItemKind),
+}
+
+/// What South does on a row, for the prompt and for [`InventoryOverlay::step`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmAction {
+    Take,
+    /// Pick what to throw out to make room for it.
+    MakeRoom,
+    /// Throw the focused hold row out for the thing the player makes room for.
+    Swap(Thing),
+    Use,
+    Equip,
+    /// Move the kind from the towed canister into the hold (held).
+    ToHold,
+    /// Move the kind from the hold into the towed canister (held).
+    IntoCanister,
+}
+
+impl InventoryOverlay {
+    pub fn is_open(&self) -> bool {
+        match self {
+            InventoryOverlay::Open(_) => true,
+            InventoryOverlay::Closed => false,
+        }
+    }
+
+    /// Opens on the NEARBY column if there is anything in reach, else on the HOLD column.
+    fn open(listing: &Listing) -> Self {
+        let column = if listing.nearby.is_empty() {
+            Column::Hold
+        } else {
+            Column::Nearby
+        };
+        InventoryOverlay::Open(OpenOverlay {
+            column,
+            focus: listing.rows(column).first().map(|row| row.key),
+            index: 0,
+            making_room_for: None,
+            pointed: None,
+            confirm_held: true,
+            throw: ThrowButton::Up,
+        })
+    }
+
+    /// Steps the overlay at `now_secs` (elapsed) and returns what the ship does.
+    pub fn step(
+        &mut self,
+        controls: &OverlayControls,
+        now_secs: f32,
+        listing: &Listing,
+    ) -> OverlayCommand {
+        let open = match self {
+            InventoryOverlay::Closed => {
+                if controls.toggle {
+                    *self = InventoryOverlay::open(listing);
+                }
+                return OverlayCommand::None;
+            }
+            InventoryOverlay::Open(open) => open,
+        };
+        if controls.toggle || (controls.back && open.making_room_for.is_none()) {
+            *self = InventoryOverlay::Closed;
+            return OverlayCommand::None;
+        }
+        open.keep_focus(listing);
+        if controls.back {
+            open.stop_making_room(listing);
+        }
+        // A click acts on the row under the cursor, wherever the focus went meanwhile.
+        let clicked = (controls.confirm && !open.confirm_held)
+            || (controls.throw && open.throw == ThrowButton::Up);
+        let newly_pointed = controls
+            .pointed
+            .filter(|&row| clicked || open.pointed != Some(row));
+        open.pointed = controls.pointed;
+        if let Some(pointed) = newly_pointed
+            && listing.row(pointed).is_some()
+        {
+            if pointed.column() == Column::Nearby {
+                open.making_room_for = None;
+            }
+            open.column = pointed.column();
+            open.focus = Some(pointed);
+            open.keep_focus(listing);
+        }
+        if controls.up {
+            open.move_to(listing, open.index.saturating_sub(1));
+        }
+        if controls.down {
+            open.move_to(listing, open.index + 1);
+        }
+        if controls.left && open.column == Column::Nearby {
+            open.go_to_hold(listing);
+        }
+        if controls.right && open.column == Column::Hold {
+            open.stop_making_room(listing);
+            if open.column == Column::Hold {
+                open.column = Column::Nearby;
+                open.index = 0;
+                open.focus = listing.nearby.first().map(|row| row.key);
+            }
+        }
+
+        let confirm_pressed = controls.confirm && !open.confirm_held;
+        open.confirm_held = controls.confirm;
+        let throw_pressed = match (open.throw, controls.throw) {
+            (ThrowButton::Up, true) => {
+                open.throw = ThrowButton::Down {
+                    since_secs: now_secs,
+                    all_thrown: false,
+                };
+                true
+            }
+            (ThrowButton::Down { .. }, false) => {
+                open.throw = ThrowButton::Up;
+                false
+            }
+            (ThrowButton::Up, false) | (ThrowButton::Down { .. }, true) => false,
+        };
+
+        let Some(row) = open.focus.and_then(|key| listing.row(key)).copied() else {
+            return OverlayCommand::None;
+        };
+        if controls.throw {
+            return open.throw_command(row, throw_pressed, now_secs);
+        }
+        let Some(action) = open.confirm_action(listing, &row) else {
+            return OverlayCommand::None;
+        };
+        if !controls.confirm {
+            return OverlayCommand::None;
+        }
+        match (action, row.key, row.contents) {
+            (ConfirmAction::ToHold, RowKey::Nearby(NearbyRow::Canister { canister, kind }), _) => {
+                OverlayCommand::Hold(InventoryAction::EmptyCanister { canister, kind })
+            }
+            (ConfirmAction::IntoCanister, _, Contents::Crystals { kind, .. }) => {
+                match listing.canister {
+                    Some(canister) => OverlayCommand::Hold(InventoryAction::FillCanister {
+                        canister: canister.entity,
+                        kind,
+                    }),
+                    None => OverlayCommand::None,
+                }
+            }
+            _ if !confirm_pressed => OverlayCommand::None,
+            (ConfirmAction::Take, RowKey::Nearby(nearby), _) => {
+                take_action(nearby).map_or(OverlayCommand::None, OverlayCommand::Press)
+            }
+            (ConfirmAction::MakeRoom, _, _) => {
+                open.go_to_hold(listing);
+                OverlayCommand::None
+            }
+            (ConfirmAction::Swap(_), _, _) => {
+                let (Some(throw), Some(take)) = (
+                    open.wanted(listing)
+                        .and_then(|wanted| listing.room_making_throw(&row, &wanted)),
+                    open.making_room_for.and_then(take_action),
+                ) else {
+                    return OverlayCommand::None;
+                };
+                open.making_room_for = None;
+                OverlayCommand::PressInTurn(throw, take)
+            }
+            (
+                ConfirmAction::Use,
+                _,
+                Contents::Things {
+                    thing: Thing::Item(kind),
+                    ..
+                },
+            ) => OverlayCommand::UseItem(kind),
+            (
+                ConfirmAction::Equip,
+                _,
+                Contents::Things {
+                    thing: Thing::Weapon(kind),
+                    ..
+                },
+            ) => OverlayCommand::Press(InventoryAction::Equip(kind)),
+            _ => OverlayCommand::None,
+        }
+    }
+}
+
+/// The action that takes what a nearby row holds; `None` for a canister's crystals, which
+/// move while held.
+fn take_action(row: NearbyRow) -> Option<InventoryAction> {
+    match row {
+        NearbyRow::Pickup(pickup) => Some(InventoryAction::Take(pickup)),
+        NearbyRow::Hatch { derelict, spot } => {
+            Some(InventoryAction::TakeFromHatch { derelict, spot })
+        }
+        NearbyRow::Canister { .. } => None,
+    }
+}
+
+impl OpenOverlay {
+    /// Puts the focus back on its row, or on the row now where it was.
+    fn keep_focus(&mut self, listing: &Listing) {
+        let rows = listing.rows(self.column);
+        match self
+            .focus
+            .and_then(|key| rows.iter().position(|row| row.key == key))
+        {
+            Some(index) => self.index = index,
+            None => self.move_to(listing, self.index),
+        }
+        if self
+            .making_room_for
+            .is_some_and(|wanted| listing.wanted(RowKey::Nearby(wanted)).is_none())
+        {
+            self.making_room_for = None;
+        }
+    }
+
+    fn move_to(&mut self, listing: &Listing, index: usize) {
+        let rows = listing.rows(self.column);
+        self.index = index.min(rows.len().saturating_sub(1));
+        self.focus = rows.get(self.index).map(|row| row.key);
+    }
+
+    /// To the HOLD column; from a nearby thing the hold has no room for, to make room for
+    /// it, on the first row that would.
+    fn go_to_hold(&mut self, listing: &Listing) {
+        let wanted = self.focus.and_then(|key| match key {
+            RowKey::Nearby(nearby) => listing.wanted(key).map(|row| (nearby, row)),
+            RowKey::Hold(_) => None,
+        });
+        self.column = Column::Hold;
+        self.making_room_for = wanted.map(|(nearby, _)| nearby);
+        let first_marked = wanted.and_then(|(_, wanted)| {
+            listing
+                .hold
+                .iter()
+                .position(|row| listing.room_making_throw(row, &wanted).is_some())
+        });
+        self.move_to(listing, first_marked.unwrap_or(0));
+    }
+
+    /// Back to the nearby thing the player was making room for.
+    fn stop_making_room(&mut self, listing: &Listing) {
+        let Some(wanted) = self.making_room_for.take() else {
+            return;
+        };
+        self.column = Column::Nearby;
+        self.focus = Some(RowKey::Nearby(wanted));
+        self.keep_focus(listing);
+    }
+
+    /// The thing the HOLD column marks rows for: the one the player makes room for, or the
+    /// focused nearby thing if the hold has no room for it.
+    pub fn wanted(&self, listing: &Listing) -> Option<Row> {
+        match self.column {
+            Column::Hold => self
+                .making_room_for
+                .and_then(|nearby| listing.wanted(RowKey::Nearby(nearby))),
+            Column::Nearby => self.focus.and_then(|key| listing.wanted(key)),
+        }
+    }
+
+    /// What South does on `row`, if anything.
+    pub fn confirm_action(&self, listing: &Listing, row: &Row) -> Option<ConfirmAction> {
+        match (row.key, row.contents) {
+            (RowKey::Nearby(NearbyRow::Canister { .. }), _) => {
+                (listing.free_grams >= row.unit_grams).then_some(ConfirmAction::ToHold)
+            }
+            (RowKey::Nearby(_), _) if listing.fits(row) => Some(ConfirmAction::Take),
+            (RowKey::Nearby(_), Contents::Things { .. }) => Some(ConfirmAction::MakeRoom),
+            (RowKey::Nearby(_), Contents::Crystals { .. }) => None,
+            (RowKey::Hold(_), _) if self.making_room_for.is_some() => {
+                let wanted = self.wanted(listing)?;
+                let Contents::Things { thing, .. } = wanted.contents else {
+                    return None;
+                };
+                listing
+                    .room_making_throw(row, &wanted)
+                    .map(|_| ConfirmAction::Swap(thing))
+            }
+            (RowKey::Hold(_), Contents::Crystals { .. }) => listing
+                .canister
+                .filter(|canister| canister.units < canister.capacity)
+                .map(|_| ConfirmAction::IntoCanister),
+            (RowKey::Hold(_), Contents::Things { thing, .. }) => match thing {
+                Thing::Item(_) => Some(ConfirmAction::Use),
+                Thing::Weapon(_) => Some(ConfirmAction::Equip),
+                Thing::Module(_) => None,
+            },
+        }
+    }
+
+    /// What the throw button does on `row`: throws a hold row's thing out on a press, its
+    /// crystals 10 a press and all of the kind once held long enough.
+    fn throw_command(&mut self, row: Row, pressed: bool, now_secs: f32) -> OverlayCommand {
+        let (
+            RowKey::Hold(_),
+            ThrowButton::Down {
+                since_secs,
+                all_thrown,
+            },
+        ) = (row.key, self.throw)
+        else {
+            return OverlayCommand::None;
+        };
+        match row.contents {
+            Contents::Things { thing, .. } if pressed => {
+                OverlayCommand::Press(InventoryAction::Drop(thing))
+            }
+            Contents::Things { .. } => OverlayCommand::None,
+            Contents::Crystals { kind, .. } => {
+                if !all_thrown && now_secs - since_secs >= THROW_ALL_SECS {
+                    self.throw = ThrowButton::Down {
+                        since_secs,
+                        all_thrown: true,
+                    };
+                    OverlayCommand::Press(InventoryAction::DropCrystals {
+                        kind,
+                        portion: CrystalPortion::All,
+                    })
+                } else if pressed {
+                    OverlayCommand::Press(InventoryAction::DropCrystals {
+                        kind,
+                        portion: CrystalPortion::Batch,
+                    })
+                } else {
+                    OverlayCommand::None
+                }
+            }
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(
+        OnEnter(GameState::Match),
+        spawn_panels.after(hud::spawn_huds),
+    )
+    .add_systems(Update, update_panels.run_if(in_state(GameState::Match)));
+}
+
+/// A view's overlay panel, at the outer side of the view; its content is rebuilt when what
+/// it shows changes.
+#[derive(Component, Default)]
+struct OverlayPanel {
+    shown: Option<PanelLook>,
+}
+
+/// On a row's node: the row, so the mouse can point at it (`crate::input`).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct OverlayRowNode(pub RowKey);
+
+/// On a panel's frame: the mouse over it neither aims nor fires.
+#[derive(Component)]
+struct OverlayFrame;
+
+/// Where the mouse cursor is, for a view's overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorOver {
+    /// On the view, off the overlay (or no overlay is shown).
+    View,
+    /// On the overlay, and on this row, if any.
+    Overlay(Option<RowKey>),
+}
+
+/// The overlays' frames and rows on screen, to find what the cursor is on.
+#[derive(SystemParam)]
+pub struct OverlayNodes<'w, 's> {
+    frames: Query<
+        'w,
+        's,
+        (
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+            &'static ComputedUiTargetCamera,
+        ),
+        With<OverlayFrame>,
+    >,
+    rows: Query<
+        'w,
+        's,
+        (
+            &'static OverlayRowNode,
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+            &'static ComputedUiTargetCamera,
+        ),
+    >,
+}
+
+impl OverlayNodes<'_, '_> {
+    /// What the cursor at `point` (logical px from the view's top left corner) is on in
+    /// the view of `camera`.
+    pub fn cursor_over(&self, camera: Entity, point: Vec2) -> CursorOver {
+        let on = |node: &ComputedNode, transform: &UiGlobalTransform| {
+            node.contains_point(*transform, point / node.inverse_scale_factor())
+        };
+        let in_view = |target: &ComputedUiTargetCamera| target.get() == Some(camera);
+        if !self
+            .frames
+            .iter()
+            .any(|(node, transform, target)| in_view(target) && on(node, transform))
+        {
+            return CursorOver::View;
+        }
+        CursorOver::Overlay(
+            self.rows
+                .iter()
+                .find(|(_, node, transform, target)| in_view(target) && on(node, transform))
+                .map(|(row, ..)| row.0),
+        )
+    }
+}
+
+/// Which edge of its view a panel sits at.
+fn outer_side(view: &PlayerView, views: usize) -> JustifyContent {
+    if view.index == 0 && views > 1 {
+        JustifyContent::FlexStart
+    } else {
+        JustifyContent::FlexEnd
+    }
+}
+
+fn spawn_panels(mut commands: Commands, views: Query<(Entity, &PlayerView)>) {
+    let count = views.iter().len();
+    for (camera, view) in &views {
+        // Full height, so the panel can centre itself vertically at its edge.
+        commands.spawn((
+            Name::new("Inventory overlay"),
+            DespawnOnExit(GameState::Match),
+            UiTargetCamera(camera),
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(SIDE_INSET),
+                right: px(SIDE_INSET),
+                top: px(0),
+                bottom: px(0),
+                justify_content: outer_side(view, count),
+                align_items: AlignItems::Center,
+                display: Display::None,
+                ..default()
+            },
+            OverlayPanel::default(),
+        ));
+    }
+}
+
+/// Everything a panel shows, to rebuild it only when it changes.
+#[derive(Debug, Clone, PartialEq)]
+struct PanelLook {
+    weight: String,
+    /// The hold gauge's runs: colour and fraction of the capacity.
+    runs: Vec<(Color, f32)>,
+    hold: Vec<Line>,
+    nearby: Vec<Line>,
+    hints: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Line {
+    Heading(String),
+    Note(&'static str),
+    Row(RowLook),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct RowLook {
+    key: RowKey,
+    icon: Icon,
+    accent: Color,
+    name: &'static str,
+    count: String,
+    weight: String,
+    focused: bool,
+    mark: RowMark,
+}
+
+/// How a row stands out besides the focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowMark {
+    Plain,
+    /// Throwing it out makes room for the wanted thing.
+    MakesRoom,
+    /// The hold has no room for it.
+    NoRoom,
+}
+
+fn kilograms(grams: u32) -> String {
+    format!("{:.2}", grams as f32 / 1000.0)
+}
+
+fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay) -> RowLook {
+    let (icon, accent, name, count) = match row.contents {
+        Contents::Crystals { kind, units } => (
+            Icon::Crystal,
+            crystal_color(kind),
+            ui::crystal_name(kind),
+            units,
+        ),
+        Contents::Things { thing, count } => (
+            Icon::Thing(thing),
+            accent_color(thing),
+            ui::thing_name(thing),
+            count,
+        ),
+    };
+    let mark = match row.key {
+        RowKey::Hold(_) => match open.wanted(listing) {
+            Some(wanted) if listing.room_making_throw(row, &wanted).is_some() => RowMark::MakesRoom,
+            Some(_) | None => RowMark::Plain,
+        },
+        RowKey::Nearby(NearbyRow::Canister { .. }) => RowMark::Plain,
+        RowKey::Nearby(_) if listing.fits(row) => RowMark::Plain,
+        RowKey::Nearby(_) => RowMark::NoRoom,
+    };
+    RowLook {
+        key: row.key,
+        icon,
+        accent,
+        name,
+        count: count.to_string(),
+        weight: kilograms(row.grams()),
+        focused: open.focus == Some(row.key),
+        mark,
+    }
+}
+
+/// The buttons the hints name, for the player's device.
+pub struct HintButtons {
+    pub confirm: &'static str,
+    pub throw: &'static str,
+    pub back: &'static str,
+    pub close: &'static str,
+}
+
+impl HintButtons {
+    pub fn new(device: InputDevice, labels: &ButtonLabels) -> Self {
+        match device {
+            InputDevice::KeyboardMouse => Self {
+                confirm: "CLICK",
+                throw: "RIGHT CLICK",
+                back: "RIGHT",
+                close: INVENTORY_KEY,
+            },
+            InputDevice::Gamepad(_) => {
+                let label = |button| labels.label(device, "", button);
+                Self {
+                    confirm: label(GamepadButton::South),
+                    throw: label(GamepadButton::West),
+                    back: label(GamepadButton::East),
+                    close: label(GamepadButton::East),
+                }
+            }
+        }
+    }
+}
+
+/// The button hints for the focused row.
+fn hints(listing: &Listing, open: &OpenOverlay, buttons: &HintButtons) -> String {
+    let (confirm, throw) = (buttons.confirm, buttons.throw);
+    let mut hints = Vec::new();
+    if let Some(row) = open.focus.and_then(|key| listing.row(key)) {
+        if let Some(action) = open.confirm_action(listing, row) {
+            let what = match action {
+                ConfirmAction::Take => "TAKE".to_string(),
+                ConfirmAction::MakeRoom => "MAKE ROOM".to_string(),
+                ConfirmAction::Swap(thing) => format!("SWAP FOR {}", ui::thing_name(thing)),
+                ConfirmAction::Use => "USE".to_string(),
+                ConfirmAction::Equip => "EQUIP".to_string(),
+                ConfirmAction::ToHold => "TAKE IN (HOLD)".to_string(),
+                ConfirmAction::IntoCanister => "FILL CANISTER (HOLD)".to_string(),
+            };
+            hints.push(format!("[{confirm}] {what}"));
+        }
+        match (row.key, row.contents) {
+            (RowKey::Hold(_), Contents::Crystals { .. }) => hints.push(format!(
+                "[{throw}] THROW OUT {} (HOLD: ALL)",
+                listing.batch_units
+            )),
+            (RowKey::Hold(_), Contents::Things { .. }) => {
+                hints.push(format!("[{throw}] THROW OUT"))
+            }
+            (RowKey::Nearby(_), _) => {}
+        }
+    }
+    hints.push(match open.making_room_for {
+        Some(_) => format!("[{}] BACK", buttons.back),
+        None => format!("[{}] CLOSE", buttons.close),
+    });
+    hints.join("   ")
+}
+
+fn panel_look(
+    listing: &Listing,
+    open: &OpenOverlay,
+    hold: &Hold,
+    hold_config: &HoldConfig,
+    buttons: &HintButtons,
+) -> PanelLook {
+    let capacity = listing.capacity_grams.max(1) as f32;
+    let mut runs: Vec<(Color, f32)> = CrystalKind::BY_WORTH
+        .into_iter()
+        .map(|kind| {
+            let grams = hold.crystals().units_of(kind) * hold_config.crystal_grams;
+            (crystal_color(kind), grams as f32 / capacity)
+        })
+        .collect();
+    runs.push((
+        QUIET,
+        hold_config.gear_grams(&hold.gear()) as f32 / capacity,
+    ));
+
+    let mut hold_lines = Vec::new();
+    let mut group = None;
+    for row in &listing.hold {
+        let heading = match row.contents {
+            Contents::Crystals { .. } => "CRYSTALS",
+            Contents::Things {
+                thing: Thing::Item(_),
+                ..
+            } => "ITEMS",
+            Contents::Things {
+                thing: Thing::Weapon(_),
+                ..
+            } => "SPARE WEAPONS",
+            Contents::Things {
+                thing: Thing::Module(_),
+                ..
+            } => "MODULES",
+        };
+        if group != Some(heading) {
+            group = Some(heading);
+            hold_lines.push(Line::Heading(heading.to_string()));
+        }
+        hold_lines.push(Line::Row(row_look(row, listing, open)));
+    }
+    if listing.hold.is_empty() {
+        hold_lines.push(Line::Note("EMPTY"));
+    }
+
+    let mut nearby_lines = Vec::new();
+    let mut group = None;
+    for row in &listing.nearby {
+        let heading = match row.key {
+            RowKey::Nearby(NearbyRow::Pickup(_)) | RowKey::Hold(_) => "IN REACH".to_string(),
+            RowKey::Nearby(NearbyRow::Hatch { .. }) => {
+                format!("{} HATCHES", listing.derelict.unwrap_or("DERELICT"))
+            }
+            RowKey::Nearby(NearbyRow::Canister { .. }) => canister_heading(listing),
+        };
+        if group.as_ref() != Some(&heading) {
+            nearby_lines.push(Line::Heading(heading.clone()));
+            group = Some(heading);
+        }
+        nearby_lines.push(Line::Row(row_look(row, listing, open)));
+    }
+    // A towed empty canister still shows, to fill.
+    if listing.canister.is_some()
+        && !listing
+            .nearby
+            .iter()
+            .any(|row| matches!(row.key, RowKey::Nearby(NearbyRow::Canister { .. })))
+    {
+        nearby_lines.push(Line::Heading(canister_heading(listing)));
+        nearby_lines.push(Line::Note("EMPTY"));
+    }
+    if nearby_lines.is_empty() {
+        nearby_lines.push(Line::Note("NOTHING IN REACH"));
+    }
+
+    PanelLook {
+        weight: format!(
+            "{} / {} KG",
+            kilograms(listing.capacity_grams - listing.free_grams.min(listing.capacity_grams)),
+            kilograms(listing.capacity_grams)
+        ),
+        runs,
+        hold: hold_lines,
+        nearby: nearby_lines,
+        hints: hints(listing, open, buttons),
+    }
+}
+
+fn canister_heading(listing: &Listing) -> String {
+    match listing.canister {
+        Some(canister) => format!("CANISTER {:02}/{:02}", canister.units, canister.capacity),
+        None => "CANISTER".to_string(),
+    }
+}
+
+/// Shows each view's overlay while its player has it open, rebuilt when what it shows
+/// changes.
+#[allow(clippy::too_many_arguments)]
+fn update_panels(
+    mut commands: Commands,
+    font: Res<UiFont>,
+    hold_config: Res<HoldConfig>,
+    labels: ButtonLabels,
+    world: InventoryWorld,
+    views: Query<&PlayerView>,
+    controllers: Query<(&InputDevice, &ControlledShip, &InventoryOverlay)>,
+    ships: Query<(&GlobalTransform, &TractorBeam, &Hold), Without<ShipInactive>>,
+    mut panels: Query<(Entity, &mut OverlayPanel, &mut Node, &UiTargetCamera)>,
+) {
+    for (panel_entity, mut panel, mut node, camera) in &mut panels {
+        let shown = views.get(camera.entity()).ok().and_then(|view| {
+            let (device, _, overlay) = controllers
+                .iter()
+                .find(|(_, controlled, _)| controlled.0 == view.ship)?;
+            let InventoryOverlay::Open(open) = overlay else {
+                return None;
+            };
+            let (transform, beam, hold) = ships.get(view.ship).ok()?;
+            let listing = world.listing(transform.translation().truncate(), beam, hold);
+            let buttons = HintButtons::new(*device, &labels);
+            Some(panel_look(&listing, open, hold, &hold_config, &buttons))
+        });
+        let display = if shown.is_some() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+        if shown != panel.shown {
+            commands.entity(panel_entity).despawn_related::<Children>();
+            if let Some(look) = &shown {
+                let content = spawn_look(&mut commands, &font, look);
+                commands.entity(panel_entity).add_child(content);
+            }
+            panel.shown = shown;
+        }
+    }
+}
+
+/// The framed panel: both columns side by side (stacked if the view is too narrow), the
+/// hints under them.
+fn spawn_look(commands: &mut Commands, font: &UiFont, look: &PanelLook) -> Entity {
+    let text = |content: &str, color: Color| {
+        (
+            font.text(content.to_string(), ui::TEXT, color),
+            TextLayout::no_wrap(),
+        )
+    };
+
+    let gauge_runs: Vec<Entity> = look
+        .runs
+        .iter()
+        .map(|&(color, fraction)| {
+            commands
+                .spawn((
+                    Node {
+                        height: percent(100),
+                        width: percent(fraction.clamp(0.0, 1.0) * 100.0),
+                        ..default()
+                    },
+                    BackgroundColor(color),
+                ))
+                .id()
+        })
+        .collect();
+    let gauge = commands
+        .spawn((
+            Node {
+                width: percent(100),
+                height: px(4),
+                margin: UiRect::bottom(px(4)),
+                ..default()
+            },
+            BackgroundColor(hud::TRACK),
+        ))
+        .add_children(&gauge_runs)
+        .id();
+    let hold_title = title_row(commands, &text, "HOLD", Some(&look.weight));
+    let hold = column(commands, font, &look.hold, &[hold_title, gauge]);
+    let nearby_title = title_row(commands, &text, "NEARBY", None);
+    let nearby = column(commands, font, &look.nearby, &[nearby_title]);
+    let columns = commands
+        .spawn(Node {
+            flex_wrap: FlexWrap::Wrap,
+            column_gap: px(hud::COLUMN_GAP * 2.0),
+            row_gap: px(8),
+            ..default()
+        })
+        .add_children(&[hold, nearby])
+        .id();
+    let hints = commands
+        .spawn((
+            font.text(look.hints.clone(), ui::TEXT, QUIET),
+            Node {
+                max_width: px(COLUMN_WIDTH * 2.0 + hud::COLUMN_GAP * 2.0),
+                ..default()
+            },
+        ))
+        .id();
+    let rule = commands
+        .spawn((
+            Node {
+                height: px(1),
+                ..default()
+            },
+            BackgroundColor(hud::LINE),
+        ))
+        .id();
+    let panel = commands
+        .spawn((
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(6),
+                padding: UiRect::all(px(8)),
+                border: UiRect::all(px(1)),
+                // At most half the view, so the view stays visible; the columns stack
+                // when they don't fit side by side.
+                max_width: percent(50),
+                ..default()
+            },
+            BackgroundColor(PANEL_BACKGROUND),
+            BorderColor::all(hud::LINE),
+            OverlayFrame,
+        ))
+        .add_children(&[columns, rule, hints])
+        .id();
+    for mark in hud::registration_marks() {
+        let mark = commands.spawn((mark, BorderColor::all(QUIET))).id();
+        commands.entity(panel).add_child(mark);
+    }
+    panel
+}
+
+fn title_row<B: Bundle>(
+    commands: &mut Commands,
+    text: &impl Fn(&str, Color) -> B,
+    title: &str,
+    detail: Option<&str>,
+) -> Entity {
+    let title = commands.spawn(text(title, PAPER)).id();
+    let row = commands
+        .spawn(Node {
+            justify_content: JustifyContent::SpaceBetween,
+            margin: UiRect::bottom(px(2)),
+            ..default()
+        })
+        .add_child(title)
+        .id();
+    if let Some(detail) = detail {
+        let detail = commands.spawn(text(detail, QUIET)).id();
+        commands.entity(row).add_child(detail);
+    }
+    row
+}
+
+fn column(commands: &mut Commands, font: &UiFont, lines: &[Line], top: &[Entity]) -> Entity {
+    let column = commands
+        .spawn(Node {
+            width: px(COLUMN_WIDTH),
+            flex_direction: FlexDirection::Column,
+            ..default()
+        })
+        .add_children(top)
+        .id();
+    for line in lines {
+        let entity = match line {
+            Line::Heading(heading) => commands
+                .spawn((
+                    font.text(heading.clone(), ui::TEXT, hud::LINE),
+                    TextLayout::no_wrap(),
+                    Node {
+                        margin: UiRect::top(px(4)),
+                        ..default()
+                    },
+                ))
+                .id(),
+            Line::Note(note) => commands
+                .spawn((
+                    font.text(*note, ui::TEXT, QUIET.with_alpha(0.3)),
+                    Node {
+                        margin: UiRect::top(px(4)),
+                        ..default()
+                    },
+                ))
+                .id(),
+            Line::Row(row) => spawn_row(commands, font, row),
+        };
+        commands.entity(column).add_child(entity);
+    }
+    column
+}
+
+fn spawn_row(commands: &mut Commands, font: &UiFont, row: &RowLook) -> Entity {
+    let dim = match row.mark {
+        RowMark::NoRoom => NO_ROOM_DIM,
+        RowMark::Plain | RowMark::MakesRoom => 1.0,
+    };
+    let (ink, accent, background) = if row.focused {
+        (INK, INK, PAPER)
+    } else {
+        (
+            PAPER.with_alpha(dim),
+            row.accent.with_alpha(dim),
+            Color::NONE,
+        )
+    };
+    let quiet = if row.focused {
+        INK.with_alpha(0.7)
+    } else {
+        QUIET.with_alpha(QUIET.alpha() * dim)
+    };
+    // Marked rows carry a bar on their left edge.
+    let marker = match row.mark {
+        RowMark::MakesRoom => TAN,
+        RowMark::Plain | RowMark::NoRoom => Color::NONE,
+    };
+    let cell = |width: f32| Node {
+        min_width: px(width),
+        justify_content: JustifyContent::FlexEnd,
+        flex_shrink: 0.0,
+        ..default()
+    };
+    let icon = commands
+        .spawn((
+            IconNode::bundle(row.icon),
+            ImageNode::default().with_color(accent),
+        ))
+        .id();
+    let name = commands
+        .spawn((
+            font.text(row.name, ui::TEXT, ink),
+            TextLayout::no_wrap(),
+            Node {
+                flex_grow: 1.0,
+                overflow: Overflow::clip_x(),
+                ..default()
+            },
+        ))
+        .id();
+    let count = commands
+        .spawn((
+            cell(22.0),
+            children![font.text(row.count.clone(), ui::TEXT, quiet)],
+        ))
+        .id();
+    let weight = commands
+        .spawn((
+            cell(34.0),
+            children![font.text(row.weight.clone(), ui::TEXT, quiet)],
+        ))
+        .id();
+    commands
+        .spawn((
+            OverlayRowNode(row.key),
+            Node {
+                height: px(ROW_HEIGHT),
+                align_items: AlignItems::Center,
+                column_gap: px(hud::ICON_GAP),
+                padding: UiRect::new(px(4), px(3), px(0), px(0)),
+                border: UiRect::left(px(2)),
+                ..default()
+            },
+            BackgroundColor(background),
+            BorderColor::all(marker),
+        ))
+        .add_children(&[icon, name, count, weight])
+        .id()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BATCH: u32 = 10;
+
+    fn hold_with(capacity: u32, crystals: Crystals, things: &[Thing]) -> Hold {
+        let mut hold = Hold::with_capacity(capacity);
+        hold.set_crystals(crystals);
+        let mut gear = Gear::default();
+        for &thing in things {
+            gear.push(thing);
+        }
+        hold.put_gear(&gear);
+        hold
+    }
+
+    fn listing(hold: &Hold, pickups: &[(Entity, Thing)]) -> Listing {
+        Listing::new(
+            hold,
+            &HoldConfig::default(),
+            BATCH,
+            pickups.iter().copied(),
+            Beamed {
+                derelict: None,
+                canister: None,
+            },
+        )
+    }
+
+    fn entity(index: u32) -> Entity {
+        Entity::from_raw_u32(index).unwrap()
+    }
+
+    fn controls() -> OverlayControls {
+        OverlayControls::default()
+    }
+
+    /// The HOLD column lists crystals by kind, the most valuable first, then items,
+    /// weapons and modules, one row per kind with its count.
+    #[test]
+    fn the_hold_is_listed_by_kind() {
+        let rocket = Thing::Item(ItemKind::Rocket);
+        let laser = Thing::Weapon(WeaponKind::MiningLaser);
+        let mut crystals = Crystals::of(CrystalKind::Common, 5);
+        crystals.add(Crystals::of(CrystalKind::Exotic, 2));
+        let hold = hold_with(4800, crystals, &[laser, rocket, rocket]);
+        let listing = listing(&hold, &[]);
+        let contents: Vec<Contents> = listing.hold.iter().map(|row| row.contents).collect();
+        assert_eq!(
+            contents,
+            [
+                Contents::Crystals {
+                    kind: CrystalKind::Exotic,
+                    units: 2
+                },
+                Contents::Crystals {
+                    kind: CrystalKind::Common,
+                    units: 5
+                },
+                Contents::Things {
+                    thing: rocket,
+                    count: 2
+                },
+                Contents::Things {
+                    thing: laser,
+                    count: 1
+                },
+            ]
+        );
+    }
+
+    /// A thing that doesn't fit marks the rows whose throwing out makes room for it, and a
+    /// press on one throws it out and takes the thing.
+    #[test]
+    fn swapping_throws_out_and_takes_in_one_press() {
+        let config = HoldConfig::default();
+        let laser = Thing::Weapon(WeaponKind::MiningLaser);
+        let flare = Thing::Item(ItemKind::Flare);
+        let rig = Thing::Item(ItemKind::MiningRig);
+        // Room for nothing more than a flare: a weapon needs a batch of crystals or the rig
+        // out, a flare isn't enough.
+        let load = config.grams(rig) + config.grams(flare) + 20 * config.crystal_grams;
+        let hold = hold_with(
+            load + config.grams(flare),
+            Crystals::of(CrystalKind::Common, 20),
+            &[rig, flare],
+        );
+        let pickup = entity(7);
+        let listing = listing(&hold, &[(pickup, laser)]);
+        let wanted = listing
+            .wanted(RowKey::Nearby(NearbyRow::Pickup(pickup)))
+            .expect("no room for the laser");
+        let throws: Vec<Option<InventoryAction>> = listing
+            .hold
+            .iter()
+            .map(|row| listing.room_making_throw(row, &wanted))
+            .collect();
+        assert_eq!(
+            throws,
+            [
+                Some(InventoryAction::DropCrystals {
+                    kind: CrystalKind::Common,
+                    portion: CrystalPortion::Batch
+                }),
+                None,
+                Some(InventoryAction::Drop(rig)),
+            ]
+        );
+
+        let mut overlay = InventoryOverlay::open(&listing);
+        let now = 0.0;
+        // Opens on the pickup; South jumps to the first row that makes room.
+        overlay.step(&controls(), now, &listing);
+        let confirm = OverlayControls {
+            confirm: true,
+            ..controls()
+        };
+        assert_eq!(overlay.step(&confirm, now, &listing), OverlayCommand::None);
+        let InventoryOverlay::Open(open) = overlay else {
+            panic!("open");
+        };
+        assert_eq!(open.making_room_for, Some(NearbyRow::Pickup(pickup)));
+        assert_eq!(
+            open.focus,
+            Some(RowKey::Hold(HoldRow::Crystals(CrystalKind::Common)))
+        );
+        overlay.step(&controls(), now, &listing);
+        let down = OverlayControls {
+            down: true,
+            ..controls()
+        };
+        overlay.step(&down, now, &listing);
+        assert_eq!(
+            overlay.step(&confirm, now, &listing),
+            OverlayCommand::None,
+            "throwing out the flare doesn't make room"
+        );
+        overlay.step(&controls(), now, &listing);
+        overlay.step(&down, now, &listing);
+        assert_eq!(
+            overlay.step(&confirm, now, &listing),
+            OverlayCommand::PressInTurn(InventoryAction::Drop(rig), InventoryAction::Take(pickup))
+        );
+    }
+
+    /// The throw button throws a batch of crystals on a press, and all of the kind once held.
+    #[test]
+    fn crystals_go_out_a_batch_a_press_and_all_while_held() {
+        let hold = hold_with(4800, Crystals::of(CrystalKind::Rare, 40), &[]);
+        let listing = listing(&hold, &[]);
+        let mut overlay = InventoryOverlay::open(&listing);
+        let throw = OverlayControls {
+            throw: true,
+            ..controls()
+        };
+        let drop = |portion| {
+            OverlayCommand::Press(InventoryAction::DropCrystals {
+                kind: CrystalKind::Rare,
+                portion,
+            })
+        };
+        assert_eq!(
+            overlay.step(&throw, 0.0, &listing),
+            drop(CrystalPortion::Batch)
+        );
+        assert_eq!(overlay.step(&throw, 0.2, &listing), OverlayCommand::None);
+        assert_eq!(
+            overlay.step(&throw, THROW_ALL_SECS, &listing),
+            drop(CrystalPortion::All)
+        );
+        assert_eq!(overlay.step(&throw, 1.0, &listing), OverlayCommand::None);
+    }
+
+    /// South on a hold row uses an item and equips a weapon; the focus stays on its row
+    /// when the rows above it go.
+    #[test]
+    fn south_uses_and_equips_and_the_focus_follows_its_row() {
+        let rocket = Thing::Item(ItemKind::Rocket);
+        let laser = Thing::Weapon(WeaponKind::MiningLaser);
+        let hold = hold_with(4800, Crystals::of(CrystalKind::Common, 3), &[rocket, laser]);
+        let full = listing(&hold, &[]);
+        let mut overlay = InventoryOverlay::open(&full);
+        let down = OverlayControls {
+            down: true,
+            ..controls()
+        };
+        let confirm = OverlayControls {
+            confirm: true,
+            ..controls()
+        };
+        overlay.step(&controls(), 0.0, &full);
+        overlay.step(&down, 0.0, &full);
+        assert_eq!(
+            overlay.step(&confirm, 0.0, &full),
+            OverlayCommand::UseItem(ItemKind::Rocket)
+        );
+        overlay.step(&controls(), 0.0, &full);
+        overlay.step(&down, 0.0, &full);
+        let no_crystals = listing(&hold_with(4800, Crystals::NONE, &[rocket, laser]), &[]);
+        assert_eq!(
+            overlay.step(&confirm, 0.0, &no_crystals),
+            OverlayCommand::Press(InventoryAction::Equip(WeaponKind::MiningLaser))
+        );
+    }
+}

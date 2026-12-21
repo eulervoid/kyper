@@ -22,6 +22,7 @@ mod hit;
 mod hud;
 mod icons;
 mod input;
+mod inventory_overlay;
 mod item_menu;
 mod laser;
 mod lighting;
@@ -102,7 +103,7 @@ fn main() {
             shield::plugin,
             debug::plugin,
             hud::plugin,
-            item_menu::plugin,
+            (item_menu::plugin, inventory_overlay::plugin),
             glimpse::plugin,
             (tracking::plugin, guards::plugin),
         ))

@@ -8269,6 +8269,51 @@ fn squad_engages_with_anchor_flanker_and_cutter() {
     assert!(shield(&app, target) < 100.0, "they open fire");
 }
 
+/// A squad that comes within reach of a loading transport shoots at it, though they don't
+/// see its caller: it keeps loading under the first hits and flees once its shield is down
+/// to half.
+#[test]
+fn guards_shoot_a_transport_within_reach_until_it_flees() {
+    let mut app = empty_app();
+    let caller = spawn_test_ship(&mut app, Vec2::new(150.0, 0.0));
+    let loading = TransportState::Loading {
+        departs_tick: u64::MAX,
+    };
+    let transport = spawn_test_transport_in(&mut app, caller, Vec2::ZERO, loading);
+    stow(&mut app, transport, 12);
+    let guards = spawn_test_squad(
+        &mut app,
+        &[Vec2::new(0.0, 35.0), Vec2::new(8.0, 35.0)],
+        Vec2::NEG_Y,
+    );
+    let state = |app: &App| app.world().get::<Transport>(transport).unwrap().state;
+    run_until(&mut app, 64 * 8, |app| {
+        shield(app, transport) < app.world().resource::<TransportConfig>().max_shield
+    });
+    assert!(
+        guards
+            .iter()
+            .any(|&guard| role(&app, guard) == GuardRole::Anchor),
+        "they attack it"
+    );
+    assert!(
+        matches!(state(&app), TransportState::Loading { .. }),
+        "the first hits don't send it off: {:?}",
+        state(&app)
+    );
+    run_until(&mut app, 64 * 20, |app| {
+        !matches!(state(app), TransportState::Loading { .. })
+    });
+    assert!(
+        matches!(state(&app), TransportState::Hauling { .. }),
+        "{:?}",
+        state(&app)
+    );
+    let config = app.world().resource::<TransportConfig>();
+    let flee_charge = config.max_shield * config.flee_shield_fraction;
+    assert!(shield(&app, transport) <= flee_charge);
+}
+
 /// Hazards treat a GuardShip like any ship: a mine arms for it, a seeker hunts it.
 #[test]
 fn hazards_treat_guard_ships_like_ships() {

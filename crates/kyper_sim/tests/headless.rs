@@ -8746,13 +8746,18 @@ fn ai_goal(app: &App, ai: Entity) -> AiGoal {
     app.world().get::<AiPilot>(ai).unwrap().goal
 }
 
-/// AI ships fight a Guard they can beat, flee two together, and with a full hold need
-/// better odds to fight.
+/// AI ships fight a Guard they can beat, flee two together, with a full hold need better
+/// odds to fight, and with better gear take worse ones.
 #[test]
 fn ai_ships_fight_or_flee_guards_by_the_odds_and_their_cargo() {
-    let engages = |alert: GuardAlert, guards: &[Vec2], shield_lost: f32, full_hold: bool| {
+    let engages_in = |fitting: Fitting,
+                      alert: GuardAlert,
+                      guards: &[Vec2],
+                      shield_lost: f32,
+                      full_hold: bool| {
         let mut app = empty_app();
         let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+        app.world_mut().entity_mut(ai).insert(fitting);
         spawn_test_squad(&mut app, alert, guards, Vec2::NEG_Y);
         app.update();
         if shield_lost > 0.0 {
@@ -8768,6 +8773,9 @@ fn ai_ships_fight_or_flee_guards_by_the_odds_and_their_cargo() {
             app.update();
         }
         ai_goal(&app, ai)
+    };
+    let engages = |alert, guards: &[Vec2], shield_lost, full_hold| {
+        engages_in(Fitting::default(), alert, guards, shield_lost, full_hold)
     };
     use GuardAlert::{Lockdown, Patrol};
     let one = [Vec2::new(0.0, 20.0)];
@@ -8787,6 +8795,21 @@ fn ai_ships_fight_or_flee_guards_by_the_odds_and_their_cargo() {
     assert!(matches!(
         engages(Lockdown, &one, 50.0, true),
         AiGoal::Flee { .. }
+    ));
+    // Rare gear (grade 8) makes a pilot bold enough to fight it anyway.
+    let rare = Fitting::new(Spine {
+        bow_jets: Jets::Vectored,
+        core: Core::Fusion,
+        stern: Stern {
+            engine: Some(Engine::Vectored),
+            jets: Jets::Vectored,
+        },
+        ..Fitting::default().spine().clone()
+    })
+    .unwrap();
+    assert!(matches!(
+        engages_in(rare, Lockdown, &one, 50.0, true),
+        AiGoal::Engage { .. }
     ));
     // A Patrol Guard's weaker guns count: worth fighting even with a full hold.
     assert!(matches!(

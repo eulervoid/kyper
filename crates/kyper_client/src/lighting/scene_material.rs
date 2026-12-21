@@ -27,7 +27,6 @@ pub type SceneMaterial = ExtendedMaterial<StandardMaterial, SceneExtension>;
 pub(super) fn plugin(app: &mut App) {
     embedded_asset!(app, "scene_material.wesl");
     embedded_asset!(app, "scene_prepass.wesl");
-    embedded_asset!(app, "plane_depth.wesl");
     app.add_plugins(MaterialPlugin::<SceneMaterial>::default())
         .add_systems(PostUpdate, update_scene_materials);
 }

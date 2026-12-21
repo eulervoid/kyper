@@ -17,6 +17,8 @@ pub(super) fn plugin(app: &mut App) {
     embedded_asset!(app, "visibility.wesl");
     embedded_asset!(app, "slice_visibility.wesl");
     embedded_asset!(app, "scene_lighting.wesl");
+    // Registered here, before `SharedShaders` loads it below.
+    embedded_asset!(app, "plane_depth.wesl");
     embedded_asset!(app, "glow_material.wesl");
     app.add_plugins(MaterialPlugin::<GlowMaterial>::default())
         .init_resource::<SharedShaders>()

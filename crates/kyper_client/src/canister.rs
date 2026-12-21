@@ -109,10 +109,10 @@ fn update_prompt(
                     .map(|(device, _)| *device);
                 let button =
                     |key, button| device.map_or(key, |device| labels.label(device, key, button));
-                let fill = format!("{} FILL", button("3", GamepadButton::DPadUp));
-                let empty = format!("{} EMPTY", button("4", GamepadButton::DPadDown));
+                let fill = format!("{} FILL", button("1", GamepadButton::DPadRight));
+                let empty = format!("{} EMPTY", button("2", GamepadButton::DPadLeft));
                 match (
-                    canister_transfer(input, beam).map(|(_, transfer)| transfer),
+                    canister_transfer(input, beam).map(|(_, transfer, _)| transfer),
                     can_fill,
                     can_empty,
                 ) {

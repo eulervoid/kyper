@@ -2356,18 +2356,31 @@ fn a_crystal_on_the_beam_is_not_drawn_in() {
     assert_eq!(app.world().get::<Hold>(ship).unwrap().crystals().units(), 0);
 }
 
+/// A destroyed ship's crystals come out in canisters, as many as they fill (the most
+/// valuable first), not as a cloud of single crystals.
 #[test]
-fn ship_death_drops_cargo() {
+fn ship_death_drops_cargo_in_canisters() {
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     app.update();
+    let mut crystals = common(100);
+    crystals.add(Crystals::of(CrystalKind::Rare, 30));
     app.world_mut()
         .get_mut::<Hold>(ship)
         .unwrap()
-        .set_crystals(common(12));
+        .set_crystals(crystals);
     destroy_ship(&mut app, ship);
     assert_eq!(app.world().get::<Hold>(ship).unwrap().crystals().units(), 0);
-    assert_eq!(loose_units(&mut app), 12);
+    assert_eq!(loose_units(&mut app), 0, "no single crystals");
+    let capacity = app.world().resource::<CanisterConfig>().capacity;
+    let mut loads: Vec<Crystals> = canisters(&mut app)
+        .into_iter()
+        .map(|(_, canister)| canister.crystals)
+        .collect();
+    loads.sort_by_key(|load| std::cmp::Reverse(load.units()));
+    let mut first = Crystals::of(CrystalKind::Rare, 30);
+    first.add(common(capacity - 30));
+    assert_eq!(loads, [first, common(130 - capacity)]);
 }
 
 fn canisters(app: &mut App) -> Vec<(Entity, Canister)> {
@@ -2406,8 +2419,9 @@ fn spawn_loose_canister(app: &mut App, position: Vec2, units: u32) -> Entity {
         .id()
 }
 
-/// With a canister on the beam, holding fill moves crystals from the hold into it, which
-/// lightens the ship, and holding empty moves them back; the beam alone moves nothing.
+/// With a canister on the beam, holding fill moves crystals of a kind from the hold into
+/// it, which lightens the ship, and holding empty moves them back; the beam alone moves
+/// nothing.
 #[test]
 fn filling_and_emptying_a_held_canister_moves_crystals_both_ways() {
     use avian2d::prelude::Mass;
@@ -2419,15 +2433,21 @@ fn filling_and_emptying_a_held_canister_moves_crystals_both_ways() {
         .get_mut::<Hold>(ship)
         .unwrap()
         .set_crystals(common(30));
-    let hold = |transfer| ShipInput {
+    let hold = |inventory| ShipInput {
         beam: true,
         aim: Vec2::Y,
-        canister: transfer,
+        inventory,
         ..default()
     };
-    app.world_mut()
-        .entity_mut(ship)
-        .insert(hold(CanisterTransfer::None));
+    let fill = Some(InventoryAction::FillCanister {
+        canister,
+        kind: CrystalKind::Common,
+    });
+    let empty = Some(InventoryAction::EmptyCanister {
+        canister,
+        kind: CrystalKind::Common,
+    });
+    app.world_mut().entity_mut(ship).insert(hold(None));
     run_until(&mut app, 64, |app| {
         app.world().get::<TractorBeam>(ship).unwrap().target() == Some(canister)
     });
@@ -2445,9 +2465,7 @@ fn filling_and_emptying_a_held_canister_moves_crystals_both_ways() {
     );
     let loaded_mass = app.world().get::<Mass>(ship).unwrap().0;
 
-    app.world_mut()
-        .entity_mut(ship)
-        .insert(hold(CanisterTransfer::Fill));
+    app.world_mut().entity_mut(ship).insert(hold(fill));
     let fill_ticks = app.world().resource::<CanisterConfig>().fill_ticks;
     for _ in 0..fill_ticks * 10 {
         app.update();
@@ -2494,9 +2512,7 @@ fn filling_and_emptying_a_held_canister_moves_crystals_both_ways() {
         .get_mut::<Hold>(ship)
         .unwrap()
         .set_crystals(common(hold_capacity - 5));
-    app.world_mut()
-        .entity_mut(ship)
-        .insert(hold(CanisterTransfer::Empty));
+    app.world_mut().entity_mut(ship).insert(hold(empty));
     for _ in 0..fill_ticks * 10 {
         app.update();
     }
@@ -2527,15 +2543,16 @@ fn the_transfer_buttons_need_a_canister_on_the_beam() {
         .unwrap()
         .set_crystals(common(20));
     // The beam on a rock, then on nothing.
-    for (beam, transfer) in [
-        (true, CanisterTransfer::Fill),
-        (false, CanisterTransfer::Empty),
-        (false, CanisterTransfer::Fill),
+    let kind = CrystalKind::Common;
+    for (beam, inventory) in [
+        (true, InventoryAction::FillCanister { canister, kind }),
+        (false, InventoryAction::EmptyCanister { canister, kind }),
+        (false, InventoryAction::FillCanister { canister, kind }),
     ] {
         app.world_mut().entity_mut(ship).insert(ShipInput {
             beam,
             aim: Vec2::Y,
-            canister: transfer,
+            inventory: Some(inventory),
             ..default()
         });
         for _ in 0..64 {
@@ -5185,16 +5202,30 @@ fn soak(guards: GuardSchedule) {
     let mut banked = 0;
     for (hold, haul, health, inactive) in q.iter(app.world()) {
         banked += haul.crystals.units();
+        let gear = hold.gear();
         println!(
-            "crystals {} banked {} health {:.0} inactive {:?}",
+            "crystals {} banked {} health {:.0} inactive {:?} items {} spare weapons {:?}",
             hold.crystals().units(),
             haul.crystals.units(),
             health.current,
-            inactive
+            inactive,
+            gear.items.len(),
+            gear.weapons
         );
     }
     println!("banked in all: {banked}");
     println!("loose crystals: {}", loose_units(&mut app));
+    let loose_gear = app
+        .world_mut()
+        .query::<&Pickup>()
+        .iter(app.world())
+        .filter(|pickup| !matches!(pickup, Pickup::Crystals { .. }))
+        .count();
+    let canister_units: u32 = canisters(&mut app)
+        .iter()
+        .map(|(_, canister)| canister.crystals.units())
+        .sum();
+    println!("loose gear: {loose_gear}, units in canisters: {canister_units}");
 }
 
 /// How the Guards' alert stages change extraction: for each stage (and without Guards),
@@ -6404,8 +6435,9 @@ fn using_an_item_that_cannot_help_costs_nothing() {
     }
 }
 
+/// Items don't go into the hold on contact: a press takes one, and only if it fits.
 #[test]
-fn a_full_hold_leaves_the_pickup() {
+fn taking_is_deliberate_and_needs_room() {
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     app.update();
@@ -6419,8 +6451,17 @@ fn a_full_hold_leaves_the_pickup() {
         .set_crystals(common(capacity - item_units));
     let pickups = [ItemKind::ShieldCharge, ItemKind::RepairKit]
         .map(|kind| spawn_test_pickup(&mut app, Vec2::new(1.0, 0.0), Pickup::Item(kind)));
-    for _ in 0..3 {
+    for _ in 0..32 {
         app.update();
+    }
+    assert!(
+        pickups
+            .iter()
+            .all(|&pickup| app.world().get_entity(pickup).is_ok()),
+        "touching the ship takes nothing"
+    );
+    for pickup in pickups {
+        press_inventory(&mut app, ship, InventoryAction::Take(pickup));
     }
     let left = pickups
         .iter()
@@ -6471,7 +6512,25 @@ fn spare_weapons(app: &App, ship: Entity) -> Vec<WeaponKind> {
     app.world().get::<Hold>(ship).unwrap().weapons().to_vec()
 }
 
-/// A found charge cannon goes into the hold, the swap button fits it, and a destroyed ship
+/// Presses the inventory `action` once, holding the rest of the ship's input: held for a
+/// few ticks, then let go.
+fn press_inventory(app: &mut App, ship: Entity, action: InventoryAction) {
+    let held = *app.world().get::<ShipInput>(ship).unwrap();
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        inventory: Some(action),
+        ..held
+    });
+    for _ in 0..3 {
+        app.update();
+    }
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        inventory: None,
+        ..held
+    });
+    app.update();
+}
+
+/// A found charge cannon is taken into the hold, equipping fits it, and a destroyed ship
 /// drops it for the next ship to take.
 #[test]
 fn a_found_weapon_goes_into_the_hold_swaps_in_and_drops_on_death() {
@@ -6485,19 +6544,14 @@ fn a_found_weapon_goes_into_the_hold_swaps_in_and_drops_on_death() {
         Vec2::new(1.0, 0.0),
         Pickup::Weapon(WeaponKind::ChargeCannon),
     );
-    for _ in 0..3 {
-        app.update();
-    }
-    assert!(
-        app.world().get_entity(pickup).is_err(),
-        "the ship picks it up"
-    );
+    press_inventory(&mut app, ship, InventoryAction::Take(pickup));
+    assert!(app.world().get_entity(pickup).is_err(), "the ship takes it");
     assert_eq!(active_weapon(&app, ship), Loadout::FREE_WEAPON);
     assert_eq!(spare_weapons(&app, ship), [WeaponKind::ChargeCannon]);
 
     // A press swaps once, however long it is held.
     app.world_mut().entity_mut(ship).insert(ShipInput {
-        swap_weapon: true,
+        inventory: Some(InventoryAction::Equip(WeaponKind::ChargeCannon)),
         ..default()
     });
     for _ in 0..4 {
@@ -6534,9 +6588,8 @@ fn a_found_weapon_goes_into_the_hold_swaps_in_and_drops_on_death() {
     app.world_mut()
         .entity_mut(rival)
         .insert(avian2d::prelude::Position(at));
-    for _ in 0..3 {
-        app.update();
-    }
+    app.update();
+    press_inventory(&mut app, rival, InventoryAction::Take(cannon));
     assert!(spare_weapons(&app, rival).contains(&WeaponKind::ChargeCannon));
 }
 
@@ -6558,17 +6611,13 @@ fn weapons_and_items_take_room_in_the_hold() {
         Vec2::new(1.0, 0.0),
         Pickup::Weapon(WeaponKind::Cannon),
     );
-    for _ in 0..3 {
-        app.update();
-    }
+    press_inventory(&mut app, ship, InventoryAction::Take(pickup));
     assert!(app.world().get_entity(pickup).is_ok(), "no room for it");
     app.world_mut()
         .get_mut::<Hold>(ship)
         .unwrap()
         .take_crystals(1);
-    for _ in 0..3 {
-        app.update();
-    }
+    press_inventory(&mut app, ship, InventoryAction::Take(pickup));
     assert!(app.world().get_entity(pickup).is_err(), "just fits");
     assert_eq!(
         app.world()
@@ -7186,7 +7235,7 @@ fn spent_spots(app: &App, derelict: Entity) -> usize {
     derelict
         .spots
         .iter()
-        .filter(|spot| spot.state == SpotState::Spent)
+        .filter(|spot| spot.state == SpotState::Open)
         .count()
 }
 
@@ -7227,8 +7276,17 @@ fn match_start_places_wrecks_and_satellites() {
     );
 }
 
+fn hatch_contents(app: &App, derelict: Entity, spot: usize) -> kyper_sim::salvage::Loot {
+    app.world()
+        .get::<kyper_sim::salvage::HatchContents>(derelict)
+        .unwrap()
+        .of(spot)
+}
+
+/// A beam on a satellite opens its hatch, which keeps what it holds until the ship takes
+/// it.
 #[test]
-fn a_beam_on_a_satellite_empties_it_into_the_hold() {
+fn a_beam_on_a_satellite_opens_it_and_the_ship_takes_its_loot() {
     use kyper_sim::salvage::Loot;
     let mut app = empty_app();
     let satellite = spawn_test_derelict(
@@ -7239,6 +7297,11 @@ fn a_beam_on_a_satellite_empties_it_into_the_hold() {
     );
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     app.update();
+    assert_eq!(
+        hatch_contents(&app, satellite, 0),
+        Loot::Nothing,
+        "a sealed hatch shows nothing"
+    );
     hold_beam(&mut app, ship, Vec2::Y, true);
     app.update();
     app.update();
@@ -7253,14 +7316,16 @@ fn a_beam_on_a_satellite_empties_it_into_the_hold() {
 
     let ticks = app.world().resource::<SalvageConfig>().satellite_ticks;
     run_until(&mut app, ticks + 8, |app| {
-        spot_state(app, satellite) == SpotState::Spent
+        spot_state(app, satellite) == SpotState::Open
     });
-    assert_eq!(spot_state(&app, satellite), SpotState::Spent);
-    app.update();
+    assert_eq!(spot_state(&app, satellite), SpotState::Open);
+    for _ in 0..8 {
+        app.update();
+    }
+    assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 0, "it stays");
     assert_eq!(
-        item_count(&app, ship, ItemKind::RepairKit),
-        1,
-        "the kit goes straight into the hold"
+        hatch_contents(&app, satellite, 0),
+        Loot::Item(ItemKind::RepairKit)
     );
     assert_eq!(
         loose_items(&mut app, ItemKind::RepairKit),
@@ -7270,7 +7335,53 @@ fn a_beam_on_a_satellite_empties_it_into_the_hold() {
     assert_eq!(
         salvage_state(&app, ship),
         Salvage::Idle,
-        "an empty derelict leaves the beam idle"
+        "an opened derelict leaves the beam idle"
+    );
+
+    press_inventory(
+        &mut app,
+        ship,
+        InventoryAction::TakeFromHatch {
+            derelict: satellite,
+            spot: 0,
+        },
+    );
+    assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 1);
+    assert_eq!(hatch_contents(&app, satellite, 0), Loot::Nothing);
+}
+
+/// Taking from a hatch needs the beam on its derelict.
+#[test]
+fn taking_from_a_hatch_needs_the_beam_on_it() {
+    use kyper_sim::salvage::Loot;
+    let mut app = empty_app();
+    let satellite = spawn_test_derelict(
+        &mut app,
+        DerelictKind::Satellite,
+        Vec2::new(0.0, 12.0),
+        Loot::Item(ItemKind::Flare),
+    );
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    hold_beam(&mut app, ship, Vec2::Y, true);
+    let ticks = app.world().resource::<SalvageConfig>().satellite_ticks;
+    run_until(&mut app, ticks + 8, |app| {
+        spot_state(app, satellite) == SpotState::Open
+    });
+    hold_beam(&mut app, ship, Vec2::Y, false);
+    app.update();
+    press_inventory(
+        &mut app,
+        ship,
+        InventoryAction::TakeFromHatch {
+            derelict: satellite,
+            spot: 0,
+        },
+    );
+    assert_eq!(item_count(&app, ship, ItemKind::Flare), 0);
+    assert_eq!(
+        hatch_contents(&app, satellite, 0),
+        Loot::Item(ItemKind::Flare)
     );
 }
 
@@ -7306,8 +7417,15 @@ fn a_beam_on_a_wreck_opens_its_hatches_one_by_one_nearest_first() {
     app.update();
     assert_eq!(
         app.world().get::<Hold>(ship).unwrap().crystals().units(),
-        5,
-        "the crystals go into the hold"
+        0,
+        "the crystals stay in the hatch"
+    );
+    assert_eq!(
+        hatch_contents(&app, wreck, first),
+        Loot::Crystals {
+            kind: CrystalKind::Common,
+            units: 5
+        }
     );
     assert!(
         matches!(salvage_state(&app, ship), Salvage::Working { spot, .. } if spot != first),
@@ -7359,35 +7477,60 @@ fn releasing_the_beam_resets_the_hatch_in_progress() {
     assert_eq!(spent_spots(&app, wreck), 0);
 }
 
+/// What a ship has no room for stays in the hatch, for anyone whose beam holds the
+/// derelict; crystals go in as far as they fit, and the rest stays.
 #[test]
-fn salvage_that_does_not_fit_the_hold_spills() {
+fn a_hatch_keeps_what_does_not_fit_for_anyone() {
     use kyper_sim::salvage::Loot;
     let mut app = empty_app();
     let satellite = spawn_test_derelict(
         &mut app,
         DerelictKind::Satellite,
         Vec2::new(0.0, 12.0),
-        Loot::Item(ItemKind::RepairKit),
+        Loot::Nothing,
     );
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let rival = spawn_test_ship(&mut app, Vec2::new(0.0, 24.0));
     let capacity = crystal_capacity(&app, ship);
     app.world_mut()
         .get_mut::<Hold>(ship)
         .unwrap()
-        .set_crystals(common(capacity));
+        .set_crystals(common(capacity - 4));
     app.update();
     hold_beam(&mut app, ship, Vec2::Y, true);
     let ticks = app.world().resource::<SalvageConfig>().satellite_ticks;
     run_until(&mut app, ticks + 8, |app| {
-        spot_state(app, satellite) == SpotState::Spent
+        spot_state(app, satellite) == SpotState::Open
     });
-    app.update();
-    assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 0);
-    assert_eq!(
-        loose_items(&mut app, ItemKind::RepairKit),
-        1,
-        "the kit spills at the hatch"
-    );
+    // A hatch of crystals: as many as fit go in.
+    let rare = |units| Loot::Crystals {
+        kind: CrystalKind::Rare,
+        units,
+    };
+    app.world_mut()
+        .get_mut::<kyper_sim::salvage::HatchContents>(satellite)
+        .unwrap()
+        .0[0] = rare(10);
+    let take = InventoryAction::TakeFromHatch {
+        derelict: satellite,
+        spot: 0,
+    };
+    press_inventory(&mut app, ship, take);
+    let hold = app.world().get::<Hold>(ship).unwrap().crystals();
+    assert_eq!(hold.units_of(CrystalKind::Rare), 4, "as many as fit");
+    assert_eq!(hatch_contents(&app, satellite, 0), rare(6));
+    assert_eq!(loose_units(&mut app), 0, "nothing spills");
+
+    // The rest is anyone's: a rival beams the satellite from the other side and takes it.
+    hold_beam(&mut app, ship, Vec2::Y, false);
+    hold_beam(&mut app, rival, Vec2::NEG_Y, true);
+    run_until(&mut app, 64, |app| {
+        app.world().get::<TractorBeam>(rival).unwrap().target() == Some(satellite)
+    });
+    press_inventory(&mut app, rival, take);
+    let hold = app.world().get::<Hold>(rival).unwrap().crystals();
+    assert_eq!(hold.units_of(CrystalKind::Rare), 6);
+    assert_eq!(hatch_contents(&app, satellite, 0), Loot::Nothing);
 }
 
 /// A player who leaves mid-match leaves their ship behind as a derelict, drifting on, with
@@ -7445,7 +7588,7 @@ fn an_abandoned_ship_becomes_a_derelict_holding_what_it_carried() {
     assert_eq!(velocity.0, Vec2::new(1.5, 0.0), "it drifts on");
 }
 
-/// A module behind a hatch goes into the hold as gear, by its weight; it isn't fitted.
+/// A module taken from a hatch goes into the hold as gear, by its weight; it isn't fitted.
 #[test]
 fn a_salvaged_module_is_carried_not_fitted() {
     use kyper_sim::salvage::Loot;
@@ -7461,9 +7604,17 @@ fn a_salvaged_module_is_carried_not_fitted() {
     hold_beam(&mut app, ship, Vec2::Y, true);
     let ticks = app.world().resource::<SalvageConfig>().satellite_ticks;
     run_until(&mut app, ticks + 8, |app| {
-        spot_state(app, satellite) == SpotState::Spent
+        spot_state(app, satellite) == SpotState::Open
     });
     app.update();
+    press_inventory(
+        &mut app,
+        ship,
+        InventoryAction::TakeFromHatch {
+            derelict: satellite,
+            spot: 0,
+        },
+    );
     let hold_config = app.world().resource::<HoldConfig>().clone();
     let hold = app.world().get::<Hold>(ship).unwrap();
     assert_eq!(hold.modules(), [Module::Engine(Engine::Large)]);
@@ -7693,7 +7844,7 @@ fn ai_salvages_a_nearby_satellite() {
     });
     assert_eq!(
         spot_state(&app, satellite),
-        SpotState::Spent,
+        SpotState::Open,
         "the pilot should salvage the hatch"
     );
     assert_eq!(
@@ -8243,14 +8394,15 @@ fn a_destroyed_ship_drops_the_modules_it_found_for_others() {
         panic!("one pod dropped: {pods:?}")
     };
 
-    // A rival flies over it and carries it.
+    // A rival flies over it and takes it.
     let rival = spawn_test_ship(&mut app, Vec2::new(30.0, 0.0));
+    app.update();
     let at = pos(&app, pod);
     app.world_mut()
         .entity_mut(rival)
         .insert(avian2d::prelude::Position(at));
     app.update();
-    app.update();
+    press_inventory(&mut app, rival, InventoryAction::Take(pod));
     assert!(app.world().get_entity(pod).is_err());
     assert!(
         app.world()
@@ -8628,7 +8780,8 @@ fn ai_ships_fight_or_flee_guards_by_the_odds_and_their_cargo() {
     ));
 }
 
-/// A destroyed GuardShip drops a few crystals, never comes back and is cleared.
+/// A destroyed GuardShip drops a few crystals (in a canister, like any ship), never comes
+/// back and is cleared.
 #[test]
 fn destroyed_guard_ship_drops_a_little_and_is_cleared() {
     let mut app = empty_app();
@@ -8647,7 +8800,11 @@ fn destroyed_guard_ship_drops_a_little_and_is_cleared() {
         })
     ));
     let drops = app.world().resource::<GuardConfig>().drop_crystals;
-    assert_eq!(loose_units(&mut app), drops);
+    let dropped: u32 = canisters(&mut app)
+        .iter()
+        .map(|(_, canister)| canister.crystals.units())
+        .sum();
+    assert_eq!(dropped, drops);
     let wreck_ticks = app.world().resource::<GuardConfig>().wreck_ticks;
     for _ in 0..wreck_ticks + 2 {
         app.update();
@@ -8990,4 +9147,343 @@ fn lockdown_brings_in_scouts_up_to_its_cap() {
     for scout in scouts {
         assert!(pos(&app, scout).length() > radius - config.edge_inset - 4.0);
     }
+}
+
+// --- Inventory ---------------------------------------------------------------------------
+
+/// A pickup out of reach can't be taken, unless the beam holds it.
+#[test]
+fn taking_needs_reach_or_the_beam() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let reach = app.world().resource::<InventoryConfig>().take_radius;
+    let flare = spawn_test_pickup(
+        &mut app,
+        Vec2::new(0.0, reach + 3.0),
+        Pickup::Item(ItemKind::Flare),
+    );
+    app.update();
+    press_inventory(&mut app, ship, InventoryAction::Take(flare));
+    assert_eq!(item_count(&app, ship, ItemKind::Flare), 0, "out of reach");
+
+    hold_beam(&mut app, ship, Vec2::Y, true);
+    run_until(&mut app, 32, |app| {
+        app.world().get::<TractorBeam>(ship).unwrap().target() == Some(flare)
+    });
+    press_inventory(&mut app, ship, InventoryAction::Take(flare));
+    assert_eq!(
+        item_count(&app, ship, ItemKind::Flare),
+        1,
+        "the beam holds it"
+    );
+    assert!(app.world().get_entity(flare).is_err());
+}
+
+/// Throwing a thing out of the back: it leaves the hold and floats off behind the ship,
+/// with its velocity and a push backwards.
+#[test]
+fn a_dropped_thing_goes_out_of_the_back() {
+    use avian2d::prelude::{LinearVelocity, Rotation};
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    give_items(&mut app, ship, ItemKind::Decoy, 1);
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .add(Thing::Module(Module::CargoPod), &HoldConfig::default());
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(LinearVelocity(Vec2::new(2.0, 0.0)));
+    app.update();
+    let behind = *app.world().get::<Rotation>(ship).unwrap() * Vec2::NEG_Y;
+
+    press_inventory(
+        &mut app,
+        ship,
+        InventoryAction::Drop(Thing::Item(ItemKind::Decoy)),
+    );
+    assert_eq!(item_count(&app, ship, ItemKind::Decoy), 0);
+    let ship_position = pos(&app, ship);
+    let ship_velocity = app.world().get::<LinearVelocity>(ship).unwrap().0;
+    let (position, velocity) = app
+        .world_mut()
+        .query::<(&Pickup, &Transform, &LinearVelocity)>()
+        .iter(app.world())
+        .find(|(pickup, ..)| **pickup == Pickup::Item(ItemKind::Decoy))
+        .map(|(_, transform, velocity)| (transform.translation.truncate(), velocity.0))
+        .expect("the decoy floats loose");
+    assert!(
+        (position - ship_position).dot(behind) > 1.0,
+        "behind the ship: {position} from {ship_position}"
+    );
+    assert!(
+        (velocity - ship_velocity).dot(behind) > 0.5,
+        "pushed backwards: {velocity} at {ship_velocity}"
+    );
+
+    press_inventory(
+        &mut app,
+        ship,
+        InventoryAction::Drop(Thing::Module(Module::CargoPod)),
+    );
+    assert!(app.world().get::<Hold>(ship).unwrap().modules().is_empty());
+    assert_eq!(
+        app.world_mut()
+            .query::<&Pickup>()
+            .iter(app.world())
+            .filter(|pickup| **pickup == Pickup::Module(Module::CargoPod))
+            .count(),
+        1
+    );
+    // Nothing of it in the hold: nothing goes out.
+    press_inventory(
+        &mut app,
+        ship,
+        InventoryAction::Drop(Thing::Item(ItemKind::Decoy)),
+    );
+    assert_eq!(loose_items(&mut app, ItemKind::Decoy), 1);
+}
+
+/// Crystals go out of the back by kind, in canisters: a batch, or all of the kind in as many
+/// as it takes.
+#[test]
+fn crystals_go_out_of_the_back_in_canisters() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship_of(&mut app, StockFitting::Heavy.fitting(), Vec2::ZERO);
+    app.update();
+    let mut crystals = common(30);
+    crystals.add(Crystals::of(CrystalKind::Rare, 100));
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(crystals);
+    let batch = app
+        .world()
+        .resource::<InventoryConfig>()
+        .crystal_batch_units;
+    let capacity = app.world().resource::<CanisterConfig>().capacity;
+
+    press_inventory(
+        &mut app,
+        ship,
+        InventoryAction::DropCrystals {
+            kind: CrystalKind::Common,
+            portion: CrystalPortion::Batch,
+        },
+    );
+    let loads: Vec<Crystals> = canisters(&mut app)
+        .into_iter()
+        .map(|(_, canister)| canister.crystals)
+        .collect();
+    assert_eq!(loads, [common(batch)]);
+
+    press_inventory(
+        &mut app,
+        ship,
+        InventoryAction::DropCrystals {
+            kind: CrystalKind::Rare,
+            portion: CrystalPortion::All,
+        },
+    );
+    let mut rare: Vec<u32> = canisters(&mut app)
+        .into_iter()
+        .map(|(_, canister)| canister.crystals.units_of(CrystalKind::Rare))
+        .filter(|&units| units > 0)
+        .collect();
+    rare.sort();
+    assert_eq!(rare, [100 - capacity, capacity]);
+    assert_eq!(
+        app.world().get::<Hold>(ship).unwrap().crystals(),
+        common(30 - batch)
+    );
+    assert_eq!(loose_units(&mut app), 0);
+}
+
+/// Equipping a spare weapon swaps it with the fitted one at once, but the gun can't fire
+/// for `equip_ticks`.
+#[test]
+fn an_equipped_weapon_fires_only_after_a_moment() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    app.world_mut()
+        .get_mut::<Weapons>(ship)
+        .unwrap()
+        .fit(WeaponKind::GrenadeLauncher);
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .add(Thing::Weapon(WeaponKind::Cannon), &HoldConfig::default());
+    let equip_ticks = app.world().resource::<InventoryConfig>().equip_ticks;
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        fire: true,
+        aim: Vec2::Y,
+        inventory: Some(InventoryAction::Equip(WeaponKind::Cannon)),
+        ..default()
+    });
+    let shots = |app: &mut App| {
+        app.world_mut()
+            .query::<&Projectile>()
+            .iter(app.world())
+            .count()
+    };
+    let pressed = tick(&app) + 1;
+    let first_shot = (0..equip_ticks + 32).find_map(|_| {
+        app.update();
+        (shots(&mut app) > 0).then(|| tick(&app))
+    });
+    assert_eq!(active_weapon(&app, ship), WeaponKind::Cannon);
+    assert_eq!(spare_weapons(&app, ship), [WeaponKind::GrenadeLauncher]);
+    let first_shot = first_shot.expect("the cannon fires once ready");
+    assert!(
+        first_shot >= pressed + equip_ticks as u64,
+        "no shot while equipping: pressed at {pressed}, fired at {first_shot}"
+    );
+    assert!(first_shot <= pressed + equip_ticks as u64 + 2);
+    assert!(app.world().get::<Weapons>(ship).unwrap().is_ready());
+}
+
+/// Moving crystals to a canister goes by kind: the others stay in the hold.
+#[test]
+fn canister_transfers_move_one_kind() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let canister = spawn_loose_canister(&mut app, Vec2::new(0.0, 5.0), 0);
+    app.update();
+    let mut crystals = common(20);
+    crystals.add(Crystals::of(CrystalKind::Rare, 5));
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(crystals);
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        beam: true,
+        aim: Vec2::Y,
+        ..default()
+    });
+    run_until(&mut app, 64, |app| {
+        app.world().get::<TractorBeam>(ship).unwrap().target() == Some(canister)
+    });
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        beam: true,
+        aim: Vec2::Y,
+        inventory: Some(InventoryAction::FillCanister {
+            canister,
+            kind: CrystalKind::Rare,
+        }),
+        ..default()
+    });
+    let fill_ticks = app.world().resource::<CanisterConfig>().fill_ticks;
+    for _ in 0..fill_ticks * 12 {
+        app.update();
+    }
+    assert_eq!(
+        app.world().get::<Canister>(canister).unwrap().crystals,
+        Crystals::of(CrystalKind::Rare, 5)
+    );
+    assert_eq!(
+        app.world().get::<Hold>(ship).unwrap().crystals(),
+        common(20)
+    );
+}
+
+/// A network client predicts what its inventory actions do to the hold, but leaves
+/// spawning and despawning to the server.
+#[test]
+fn a_client_predicts_inventory_actions_in_the_hold() {
+    let mut app = client_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let flare = spawn_test_pickup(&mut app, Vec2::new(1.5, 0.0), Pickup::Item(ItemKind::Flare));
+    app.update();
+    app.world_mut().get_mut::<Hold>(ship).unwrap().add(
+        Thing::Weapon(WeaponKind::MiningLaser),
+        &HoldConfig::default(),
+    );
+
+    press_inventory(&mut app, ship, InventoryAction::Take(flare));
+    assert_eq!(item_count(&app, ship, ItemKind::Flare), 1, "predicted");
+    assert!(
+        app.world().get_entity(flare).is_ok(),
+        "the server despawns it"
+    );
+
+    press_inventory(
+        &mut app,
+        ship,
+        InventoryAction::Drop(Thing::Item(ItemKind::Flare)),
+    );
+    assert_eq!(item_count(&app, ship, ItemKind::Flare), 0, "predicted");
+    assert_eq!(
+        loose_items(&mut app, ItemKind::Flare),
+        1,
+        "only the old one"
+    );
+
+    press_inventory(
+        &mut app,
+        ship,
+        InventoryAction::Equip(WeaponKind::MiningLaser),
+    );
+    assert_eq!(active_weapon(&app, ship), WeaponKind::MiningLaser);
+}
+
+/// An AI pilot takes what it can use and leaves gear it can't (a module: it keeps no
+/// stash).
+#[test]
+fn ai_takes_what_it_can_use_and_leaves_the_rest() {
+    let mut app = empty_app();
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    let pod = spawn_test_pickup(
+        &mut app,
+        Vec2::new(5.0, 0.0),
+        Pickup::Module(Module::CargoPod),
+    );
+    let kit = spawn_test_pickup(
+        &mut app,
+        Vec2::new(-12.0, 0.0),
+        Pickup::Item(ItemKind::RepairKit),
+    );
+    run_until(&mut app, 64 * 10, |app| {
+        item_count(app, ai, ItemKind::RepairKit) > 0
+    });
+    assert_eq!(item_count(&app, ai, ItemKind::RepairKit), 1);
+    assert!(app.world().get_entity(kit).is_err());
+    assert!(app.world().get_entity(pod).is_ok(), "the pod stays");
+    assert!(app.world().get::<Hold>(ai).unwrap().modules().is_empty());
+}
+
+/// A pilot with a full hold throws out common crystals, in a canister, to make room for a
+/// found weapon worth more.
+#[test]
+fn ai_throws_out_commons_for_a_better_find() {
+    let mut app = empty_app();
+    // Not off to bank the full hold: here it only collects.
+    app.insert_resource(AiConfig {
+        evacuate_fill: 2.0,
+        ..default()
+    });
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    app.update();
+    let capacity = crystal_capacity(&app, ai);
+    app.world_mut()
+        .get_mut::<Hold>(ai)
+        .unwrap()
+        .set_crystals(common(capacity));
+    let laser = spawn_test_pickup(
+        &mut app,
+        Vec2::new(8.0, 0.0),
+        Pickup::Weapon(WeaponKind::MiningLaser),
+    );
+    run_until(&mut app, 64 * 10, |app| {
+        app.world().get_entity(laser).is_err()
+    });
+    assert!(spare_weapons(&app, ai).contains(&WeaponKind::MiningLaser));
+    let thrown: u32 = canisters(&mut app)
+        .iter()
+        .map(|(_, canister)| canister.crystals.units_of(CrystalKind::Common))
+        .sum();
+    let held = app.world().get::<Hold>(ai).unwrap().crystals().units();
+    assert!(thrown > 0, "commons went out in a canister");
+    assert_eq!(held + thrown, capacity, "no more than needed: {thrown}");
 }

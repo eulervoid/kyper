@@ -8,6 +8,7 @@ use kyper_profile::Profile;
 use kyper_sim::drill::Drill;
 use kyper_sim::guards::{GuardArrival, GuardProbe, GuardShip};
 use kyper_sim::rig::MiningRig;
+use kyper_sim::salvage::HatchContents;
 
 use crate::contacts::ServerContacts;
 use kyper_sim::transport::{Course, Transport, TransportState, WarpOut};
@@ -329,8 +330,10 @@ impl Plugin for ProtocolPlugin {
             .predict()
             .with_rollback_condition(sentry_should_rollback);
         // Spots spent by a predicted salvage are predicted too. The loot behind them
-        // (`DerelictLoot`) stays on the server.
+        // (`DerelictLoot`) stays on the server. What open spots hold is public, and only the
+        // server takes it out (clients predict the holds it goes into).
         app.component::<Derelict>().replicate().predict();
+        app.component::<HatchContents>().replicate();
         app.component::<Salvage>().replicate().predict();
         // Spawned and applied by the server only; clients just show it.
         app.component::<Explosion>().replicate();

@@ -3,6 +3,8 @@
 //! with what it is above (its icon and name, in its colour) and its weight below, or
 //! `NO ROOM` and dimmed when the hold can't take it (PLAN §3.4). Item, weapon and module
 //! pickups get one, and canisters (their units); loose crystals don't, there are too many.
+//! The one the take button would take (PLAN §6.9) says so after its weight:
+//! `[LB] TAKE`, with the view's player's own button.
 //!
 //! Only what the view draws gets one (PLAN §7.3): a pickup is drawn wherever its ship has
 //! a line of sight to it (it is fogged out of sight, like the rest of the plane), a
@@ -14,15 +16,18 @@
 //! leaders keeping their angle and growing longer.
 
 use avian2d::prelude::{SpatialQuery, SpatialQueryFilter};
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 use kyper_sim::light::blocked_by_cross_section;
 use kyper_sim::prelude::*;
 
 use super::{HIGHLIGHT, QUIET};
 use crate::GameState;
+use crate::button_labels::ButtonLabels;
 use crate::camera::PlayerView;
 use crate::icons::{Icon, IconNode, accent_color};
+use crate::input::{ControlledShip, InventoryWorld, TAKE_BUTTON, TAKE_KEY};
 use crate::render::{CRYSTAL_COLOR, LocalSight, crystal_color};
+use crate::roster::InputDevice;
 use crate::ui::{self, UiFont};
 
 /// Things within this distance (m) of the view's ship are called out, fully within
@@ -121,8 +126,14 @@ fn kilograms(grams: u32) -> String {
     format!("{:.2} KG", grams as f32 / 1000.0)
 }
 
-/// What the callout on a pickup says, `None` for crystals (they get none).
-fn describe_pickup(pickup: &Pickup, hold: &Hold, config: &HoldConfig) -> Option<Description> {
+/// What the callout on a pickup says, `None` for crystals (they get none). `take` is the
+/// take button's label, on the pickup the button would take.
+fn describe_pickup(
+    pickup: &Pickup,
+    hold: &Hold,
+    config: &HoldConfig,
+    take: Option<&str>,
+) -> Option<Description> {
     let (thing, name) = match *pickup {
         Pickup::Crystals { .. } => return None,
         Pickup::Item(kind) => (Thing::Item(kind), ui::item_name(kind)),
@@ -130,7 +141,9 @@ fn describe_pickup(pickup: &Pickup, hold: &Hold, config: &HoldConfig) -> Option<
         Pickup::Module(module) => (Thing::Module(module), ui::module_name(module)),
     };
     let weight = kilograms(config.grams(thing));
-    let (detail, room) = if pickup.fits(hold, config) {
+    let (detail, room) = if let Some(button) = take {
+        (format!("{weight}  [{button}] TAKE"), Room::Fits)
+    } else if pickup.fits(hold, config) {
         (weight, Room::Fits)
     } else {
         (format!("{weight}  NO ROOM"), Room::NoRoom)
@@ -228,19 +241,47 @@ struct Placed {
     rows: [Entity; 2],
 }
 
+/// What it takes to say which pickup a view's player can take, and with which button.
+#[derive(SystemParam)]
+struct TakePrompt<'w, 's> {
+    hold_config: Res<'w, HoldConfig>,
+    inventory: InventoryWorld<'w, 's>,
+    controllers: Query<'w, 's, (&'static InputDevice, &'static ControlledShip)>,
+    labels: ButtonLabels<'w, 's>,
+}
+
+impl TakePrompt<'_, '_> {
+    /// The pickup the take button of `ship`'s player would take, and the button's label.
+    /// Nothing for a ship no local player flies.
+    fn offer(
+        &self,
+        ship: Entity,
+        position: Vec2,
+        beam: &TractorBeam,
+        hold: &Hold,
+    ) -> Option<(Entity, &'static str)> {
+        let (device, _) = self
+            .controllers
+            .iter()
+            .find(|(_, controlled)| controlled.0 == ship)?;
+        let pickup = self.inventory.takeable(position, beam, hold)?;
+        Some((pickup, self.labels.label(*device, TAKE_KEY, TAKE_BUTTON)))
+    }
+}
+
 /// Keeps a callout per view on the nearest loose things its ship draws, and lays them out.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_callouts(
     mut commands: Commands,
     time: Res<Time>,
     font: Res<UiFont>,
-    hold_config: Res<HoldConfig>,
+    take_prompt: TakePrompt,
     canister_config: Res<CanisterConfig>,
     spatial: SpatialQuery,
     sections: Query<(), With<CrossSection>>,
     sight: LocalSight,
     views: Query<(Entity, &PlayerView, &Camera, &GlobalTransform)>,
-    ships: Query<(&GlobalTransform, &Hold), Without<ShipInactive>>,
+    ships: Query<(&GlobalTransform, &Hold, &TractorBeam), Without<ShipInactive>>,
     pickups: Query<(Entity, &Pickup, &GlobalTransform)>,
     canisters: Query<(Entity, &Canister, &GlobalTransform)>,
     mut callouts: Query<(Entity, &mut Callout, &UiTargetCamera, &mut Node)>,
@@ -269,7 +310,7 @@ fn update_callouts(
             .ok()
     };
     for (camera_entity, view, camera, camera_transform) in &views {
-        let Ok((ship_transform, hold)) = ships.get(view.ship) else {
+        let Ok((ship_transform, hold, beam)) = ships.get(view.ship) else {
             // Out of play, the ship picks nothing up.
             for (callout_entity, _, target, _) in &callouts {
                 if target.entity() == camera_entity {
@@ -292,11 +333,17 @@ fn update_callouts(
             continue;
         };
 
+        let offer = take_prompt.offer(view.ship, ship, beam, hold);
         let describe = |entity: Entity| {
+            let take = offer
+                .filter(|(pickup, _)| *pickup == entity)
+                .map(|(_, button)| button);
             pickups
                 .get(entity)
                 .ok()
-                .and_then(|(_, pickup, _)| describe_pickup(pickup, hold, &hold_config))
+                .and_then(|(_, pickup, _)| {
+                    describe_pickup(pickup, hold, &take_prompt.hold_config, take)
+                })
                 .or_else(|| {
                     let (_, canister, _) = canisters.get(entity).ok()?;
                     Some(describe_canister(canister, &canister_config))

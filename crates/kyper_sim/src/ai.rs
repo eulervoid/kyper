@@ -10,12 +10,16 @@
 //! with a load that it can shoot down before it gets away, then collect the spill; tow
 //! canisters near its transport to it (its own or a rival's), collect nearby pickups, salvage a nearby
 //! derelict with the beam, mine a rock, wander. Once its
-//! beam is on a derelict, a pilot keeps salvaging until it is empty or an enemy shows up.
+//! beam is on a derelict, a pilot keeps salvaging until it is empty (or holds nothing it
+//! wants) or an enemy shows up. It takes only what it can use, by value, and throws out
+//! common crystals or lesser gear to make room for something better ([`loot`]).
 //!
 //! Whatever the goal, pilots steer around rocks, through the megastructure's openings
 //! (PLAN §6.8) and clear of the mines they see, use a
 //! shield charge as soon as the shield breaks and a repair kit once the hull is low, and,
 //! fleeing from an enemy in sight, drop smoke or a mine behind them.
+
+mod loot;
 
 use std::f32::consts::TAU;
 
@@ -32,7 +36,8 @@ use crate::drill::{Drill, DrillConfig};
 use crate::guards::{GuardScout, GuardShip, firepower};
 use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig};
-use crate::input::{CanisterTransfer, ShipInput, Steering};
+use crate::input::{InventoryAction, ShipInput, Steering};
+use crate::inventory::{InventoryConfig, within_reach};
 use crate::item::{ItemConfig, ItemKind, ItemUse};
 use crate::light::{LightConfig, Sight};
 use crate::loadout::{Gear, Loadout};
@@ -42,13 +47,14 @@ use crate::mine::{Mine, MineConfig};
 use crate::noise::Noises;
 use crate::pickup::Pickup;
 use crate::rng::SimRng;
-use crate::salvage::Derelict;
+use crate::salvage::{Derelict, HatchContents, SpotState};
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipConfig, ShipInactive, Turret, nearest_distance, spawn_ship};
 use crate::ship_stats::ModuleConfig;
 use crate::transport::{Transport, TransportConfig, TransportState};
 use crate::weapon::{HitSurface, WeaponConfigs, WeaponKind, Weapons};
 use crate::{SimSet, SimTick, TICK_HZ, is_authoritative};
+use loot::{LootSense, Room};
 
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
@@ -394,12 +400,13 @@ pub(crate) fn choose_goals(
     arena: Res<ArenaConfig>,
     mut rng: ResMut<SimRng>,
     hold_config: Res<HoldConfig>,
-    (canister_config, transport_config, weapon_configs, item_config, footprint): (
+    (canister_config, transport_config, weapon_configs, item_config, footprint, inventory_config): (
         Res<CanisterConfig>,
         Res<TransportConfig>,
         WeaponConfigs,
         Res<ItemConfig>,
         Res<MegastructureFootprint>,
+        Res<InventoryConfig>,
     ),
     mut pilots: Query<
         (
@@ -423,9 +430,15 @@ pub(crate) fn choose_goals(
     pickups: Query<(Entity, &Position, &Pickup)>,
     asteroids: Query<(Entity, &Position, &CrystalDeposit, Option<&AsteroidShape>), With<Asteroid>>,
     (seekers, scouts): (Query<&Seeker>, Query<&GuardScout>),
-    derelicts: Query<(Entity, &Derelict, &Position)>,
+    derelicts: Query<(Entity, &Derelict, &HatchContents, &Position)>,
 ) {
     for (ship, mut pilot, position, hold, weapons, sight, shield, health) in &mut pilots {
+        let sense = LootSense {
+            hold,
+            weapons,
+            hold_config: &hold_config,
+            inventory_config: &inventory_config,
+        };
         if tick.0 < pilot.next_think_tick {
             continue;
         }
@@ -588,10 +601,14 @@ pub(crate) fn choose_goals(
                 .map(|(transport, _, transport_position, ..)| (transport, transport_position.0)),
         )
         .filter(|(_, distance)| *distance <= config.raid_range && has_room_for_crystals);
+        // Crystals while there is room, and whatever it wants and can make room for.
         let pickup = nearest(
             &mut pickups
                 .iter()
-                .filter(|(.., pickup)| pickup.fits(hold, &hold_config))
+                .filter(|(.., pickup)| match pickup.thing() {
+                    None => pickup.fits(hold, &hold_config),
+                    Some(thing) => sense.room_for(thing) != Room::None,
+                })
                 .map(|(e, p, _)| (e, p.0)),
         )
         .filter(|(_, distance)| *distance <= config.collect_range);
@@ -610,14 +627,21 @@ pub(crate) fn choose_goals(
                 cost(a).total_cmp(&cost(b))
             })
             .map(|(rock, distance, _)| (rock, distance));
-        let has_sealed_spots = |body| {
-            derelicts
-                .get(body)
-                .is_ok_and(|(_, derelict, _)| derelict.has_sealed_spots())
+        // A derelict with hatches still to open, or open ones holding something it wants.
+        let worth_salvaging = |derelict: &Derelict, contents: &HatchContents| {
+            derelict.has_sealed_spots()
+                || contents
+                    .0
+                    .iter()
+                    .any(|&loot| sense.room_for_loot(loot) != Room::None)
         };
         // Once the beam is on, keep at it until the derelict is empty.
         let salvaging = match pilot.goal {
-            AiGoal::Salvage { body } if has_sealed_spots(body) && !enemy_in_sight => {
+            AiGoal::Salvage { body }
+                if derelicts.get(body).is_ok_and(|(_, derelict, contents, _)| {
+                    worth_salvaging(derelict, contents)
+                }) && !enemy_in_sight =>
+            {
                 Some(AiGoal::Salvage { body })
             }
             AiGoal::Idle
@@ -639,8 +663,8 @@ pub(crate) fn choose_goals(
         let salvage = nearest(
             &mut derelicts
                 .iter()
-                .filter(|(_, derelict, _)| derelict.has_sealed_spots())
-                .map(|(body, _, p)| (body, p.0)),
+                .filter(|(_, derelict, contents, _)| worth_salvaging(derelict, contents))
+                .map(|(body, _, _, p)| (body, p.0)),
         )
         .filter(|(_, distance)| *distance <= config.salvage_range && !enemy_in_sight);
 
@@ -873,7 +897,12 @@ fn fly_to_goals(
     weapon_configs: WeaponConfigs,
     transport_config: Res<TransportConfig>,
     mine_config: Res<MineConfig>,
-    (beam_config, drill_config): (Res<BeamConfig>, Res<DrillConfig>),
+    (beam_config, drill_config, hold_config, inventory_config): (
+        Res<BeamConfig>,
+        Res<DrillConfig>,
+        Res<HoldConfig>,
+        Res<InventoryConfig>,
+    ),
     modules: Res<ModuleConfig>,
     (arena, openings): (Res<ArenaConfig>, Res<MegastructureOpenings>),
     spatial: SpatialQuery,
@@ -896,8 +925,14 @@ fn fly_to_goals(
     bodies: Query<(&Position, Option<&LinearVelocity>)>,
     transports: Query<(&Transport, &Position, &Rotation)>,
     asteroids: Query<(&Position, &Rotation, &CrystalDeposit)>,
-    derelicts: Query<(&Derelict, &Position, &Rotation, &LinearVelocity)>,
-    mines: Query<&Position, With<Mine>>,
+    derelicts: Query<(
+        &Derelict,
+        &HatchContents,
+        &Position,
+        &Rotation,
+        &LinearVelocity,
+    )>,
+    (mines, pickups): (Query<&Position, With<Mine>>, Query<&Pickup>),
     obstacles: Query<(), Or<(With<Asteroid>, With<MegastructureSegment>)>>,
 ) {
     for (ship, pilot, mut input, position, turret, velocity, sight, weapons, hold, beam, drill) in
@@ -906,6 +941,22 @@ fn fly_to_goals(
         let here = position.0;
         let barrel = turret.direction();
         let weapon = weapons.active().kind();
+        let sense = LootSense {
+            hold,
+            weapons,
+            hold_config: &hold_config,
+            inventory_config: &inventory_config,
+        };
+        // How the pilot gets what it wants into the hold: take it, or first throw out what
+        // makes room. A press acts once, so it lets go every other tick to press again.
+        let press_for = |room: Room, take: InventoryAction| {
+            let press = match room {
+                Room::Fits => Some(take),
+                Room::Drop(action) => Some(action),
+                Room::None => None,
+            };
+            press.filter(|_| tick.0.is_multiple_of(2))
+        };
         // Each shot is led by its own flight time (the slow shell most, the beam not at all).
         let flight_time = |distance| weapon_configs.flight_time(weapon, distance);
         let range = weapon_configs.range(weapon);
@@ -925,8 +976,7 @@ fn fly_to_goals(
             None => seek(here, velocity, target, speed, arrival_radius),
         };
         let mut next = ShipInput::default();
-        // Fight with the best weapon aboard, mine with the laser: press the swap button
-        // every other tick until the one wanted is fitted.
+        // Fight with the best weapon aboard: equip it once (a press acts once).
         let wanted_weapon = match pilot.goal {
             AiGoal::ShootSeeker { .. }
             | AiGoal::ShootScout { .. }
@@ -944,8 +994,9 @@ fn fly_to_goals(
             | AiGoal::Salvage { .. }
             | AiGoal::Wander { .. } => None,
         };
-        next.swap_weapon = wanted_weapon.is_some_and(|wanted| wanted != weapons.fitted())
-            && tick.0.is_multiple_of(2);
+        next.inventory = wanted_weapon
+            .filter(|&wanted| wanted != weapons.fitted())
+            .map(InventoryAction::Equip);
         // World-space thrust: AI pilots fly twin-stick (`Steering::Absolute`).
         let mut thrust = Vec2::ZERO;
 
@@ -1029,12 +1080,32 @@ fn fly_to_goals(
                 if let Ok((target, _)) = bodies.get(pickup) {
                     thrust = steer(velocity.0, target.0, config.cruise_speed * 0.6, 4.0);
                     next.aim = target.0 - here;
+                    // Crystals come in on contact; the rest it takes once within reach.
+                    if let Some(thing) = pickups.get(pickup).ok().and_then(Pickup::thing)
+                        && within_reach(&inventory_config, here, beam, pickup, target.0)
+                    {
+                        next.inventory =
+                            press_for(sense.room_for(thing), InventoryAction::Take(pickup));
+                    }
                 }
             }
             AiGoal::Salvage { body } => {
-                if let Ok((derelict, body_position, rotation, body_velocity)) = derelicts.get(body)
-                    && let Some(spot) =
-                        derelict.nearest_sealed_spot(here, body_position, rotation, |_| false)
+                // The open hatches holding something it wants, each with its press.
+                let wanted: Vec<(usize, Room)> = derelicts
+                    .get(body)
+                    .map(|(derelict, contents, ..)| {
+                        (0..derelict.spots.len())
+                            .filter(|&spot| derelict.spots[spot].state == SpotState::Open)
+                            .map(|spot| (spot, sense.room_for_loot(contents.of(spot))))
+                            .filter(|(_, room)| *room != Room::None)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if let Ok((derelict, _, body_position, rotation, body_velocity)) =
+                    derelicts.get(body)
+                    && let Some(spot) = derelict
+                        .nearest_sealed_spot(here, body_position, rotation, |_| false)
+                        .or(wanted.first().map(|(spot, _)| *spot))
                 {
                     // Keep a standoff from the drifting hull on our side and beam the hatch
                     // nearest to us.
@@ -1054,6 +1125,18 @@ fn fly_to_goals(
                             hatch.distance(here) < beam_config.range * 0.9
                         }
                     };
+                    // With the beam on it, take what it wants from the open hatches.
+                    if beam.target() == Some(body)
+                        && let Some(&(spot, room)) = wanted.first()
+                    {
+                        next.inventory = press_for(
+                            room,
+                            InventoryAction::TakeFromHatch {
+                                derelict: body,
+                                spot,
+                            },
+                        );
+                    }
                 }
             }
             AiGoal::CallTransport => {
@@ -1118,11 +1201,11 @@ fn fly_to_goals(
                         config.fire_tolerance,
                         beam_config.range * 0.5,
                     );
-                    next.canister = if holding {
-                        CanisterTransfer::Fill
-                    } else {
-                        CanisterTransfer::None
-                    };
+                    next.inventory = hold
+                        .crystals()
+                        .best_kind()
+                        .filter(|_| holding)
+                        .map(|kind| InventoryAction::FillCanister { canister, kind });
                     next.brake = holding;
                 }
             }

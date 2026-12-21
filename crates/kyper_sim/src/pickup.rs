@@ -1,7 +1,8 @@
-//! Loose things floating in space that ships collect into their [`Hold`] by flying close
-//! (or reeling them in with the tractor beam; crystals they also draw in from a few metres
-//! away), as far as its capacity by weight takes them. A destroyed ship drops everything
-//! it carries and its fitted weapon as pickups.
+//! Loose things floating in space. Ships collect crystals into their [`Hold`] by flying
+//! close (or reeling them in with the tractor beam; they also draw them in from a few metres
+//! away), as far as its capacity by weight takes them. Items, weapons and modules they take
+//! deliberately ([`crate::inventory`]). A destroyed ship drops its gear and its fitted
+//! weapon as pickups, and its crystals in canisters.
 
 use std::f32::consts::TAU;
 
@@ -11,7 +12,8 @@ use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
 use crate::beam::TractorBeam;
-use crate::crystal::{CrystalConfig, CrystalKind, Crystals, Spill, spawn_crystal_pickups};
+use crate::canister::{CanisterConfig, canister_loads, spawn_thrown_canister};
+use crate::crystal::{CrystalKind, Crystals};
 use crate::fitting::Module;
 use crate::health::Destroyed;
 use crate::hold::{Hold, HoldConfig, Thing};
@@ -39,8 +41,7 @@ pub struct PickupConfig {
     pub pull_acceleration: f32,
     pub radius: f32,
     pub density: f32,
-    /// Speed (m/s) at which items and weapons fly off a destroyed ship or out of a
-    /// salvaged hatch whose contents don't fit the hold.
+    /// Speed (m/s) at which items, weapons, modules and canisters fly off a destroyed ship.
     pub drop_speed: f32,
 }
 
@@ -74,7 +75,27 @@ pub enum Pickup {
     Module(Module),
 }
 
+impl From<Thing> for Pickup {
+    fn from(thing: Thing) -> Self {
+        match thing {
+            Thing::Item(kind) => Pickup::Item(kind),
+            Thing::Weapon(kind) => Pickup::Weapon(kind),
+            Thing::Module(module) => Pickup::Module(module),
+        }
+    }
+}
+
 impl Pickup {
+    /// The thing it is, unless it is crystals.
+    pub fn thing(&self) -> Option<Thing> {
+        match *self {
+            Pickup::Crystals { .. } => None,
+            Pickup::Item(kind) => Some(Thing::Item(kind)),
+            Pickup::Weapon(kind) => Some(Thing::Weapon(kind)),
+            Pickup::Module(module) => Some(Thing::Module(module)),
+        }
+    }
+
     /// Whether a ship with this hold can take (some of) it.
     pub fn fits(&self, hold: &Hold, config: &HoldConfig) -> bool {
         match *self {
@@ -82,24 +103,6 @@ impl Pickup {
             Pickup::Item(kind) => hold.fits(Thing::Item(kind), config),
             Pickup::Weapon(kind) => hold.fits(Thing::Weapon(kind), config),
             Pickup::Module(module) => hold.fits(Thing::Module(module), config),
-        }
-    }
-
-    /// Puts as much of it into the hold as fits; returns whether all of it went in.
-    pub(crate) fn stow(&mut self, hold: &mut Hold, config: &HoldConfig) -> bool {
-        match *self {
-            Pickup::Crystals {
-                kind,
-                ref mut units,
-            } => {
-                *units -= hold
-                    .add_crystals(Crystals::of(kind, *units), config)
-                    .units();
-                *units == 0
-            }
-            Pickup::Item(kind) => hold.add(Thing::Item(kind), config),
-            Pickup::Weapon(kind) => hold.add(Thing::Weapon(kind), config),
-            Pickup::Module(module) => hold.add(Thing::Module(module), config),
         }
     }
 }
@@ -145,28 +148,19 @@ pub fn pickup_physics(config: &PickupConfig) -> impl Bundle + use<> {
     )
 }
 
-/// An item, weapon or module flying off from `origin`, which moves at `velocity`. It heads roughly
-/// along `direction`, or anywhere if that is `Vec2::ZERO`.
-pub(crate) fn spawn_thing_pickup(
+/// A pickup at `position`, moving at `velocity`.
+pub(crate) fn spawn_pickup(
     commands: &mut Commands,
-    rng: &mut SimRng,
     config: &PickupConfig,
-    thing: Thing,
-    origin: Vec2,
+    pickup: Pickup,
+    position: Vec2,
     velocity: Vec2,
-    direction: Vec2,
 ) {
-    let heading = if direction == Vec2::ZERO {
-        Vec2::from_angle(rng.random_range(0.0..TAU))
-    } else {
-        Vec2::from_angle(rng.random_range(-0.6..0.6)).rotate(direction.normalize())
-    };
-    let position = origin + heading * rng.random_range(0.0..0.4);
-    let speed = config.drop_speed * rng.random_range(0.5..1.0);
-    let (name, pickup) = match thing {
-        Thing::Item(kind) => ("Item", Pickup::Item(kind)),
-        Thing::Weapon(kind) => ("Weapon", Pickup::Weapon(kind)),
-        Thing::Module(module) => ("Module", Pickup::Module(module)),
+    let name = match pickup {
+        Pickup::Crystals { .. } => "Crystal",
+        Pickup::Item(_) => "Item",
+        Pickup::Weapon(_) => "Weapon",
+        Pickup::Module(_) => "Module",
     };
     commands.spawn((
         Name::new(name),
@@ -175,18 +169,19 @@ pub(crate) fn spawn_thing_pickup(
         Position(position),
         Rotation::IDENTITY,
         Transform::from_translation(position.extend(0.0)),
-        LinearVelocity(velocity + heading * speed),
+        LinearVelocity(velocity),
     ));
 }
 
 /// A destroyed ship spills its hold, its fitted weapon and its own modules, but none of the
 /// free loadout's parts: no modules for the free fitting and no [`Loadout::FREE_WEAPON`], fitted
-/// or spare, which anyone has for nothing.
+/// or spare, which anyone has for nothing. Its crystals come out in canisters, as many as
+/// they fill, not as a cloud of single crystals.
 pub(crate) fn drop_loot_of_destroyed_ships(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     config: Res<PickupConfig>,
-    crystal_config: Res<CrystalConfig>,
+    canister_config: Res<CanisterConfig>,
     mut destroyed: MessageReader<Destroyed>,
     mut ships: Query<
         (
@@ -205,34 +200,36 @@ pub(crate) fn drop_loot_of_destroyed_ships(
             continue;
         };
         let (crystals, mut gear) = hold.take_all();
-        spawn_crystal_pickups(
-            &mut commands,
-            &mut rng,
-            &config,
-            &crystal_config,
-            Spill {
-                crystals,
-                origin: position.0,
-                velocity: velocity.0,
-                direction: Vec2::ZERO,
-            },
-        );
         // It comes back (in a respawn match) with the free loadout's weapon.
         gear.push(Thing::Weapon(weapons.fitted()));
         weapons.fit(Loadout::FREE_WEAPON);
         gear.weapons
             .retain(|&weapon| weapon != Loadout::FREE_WEAPON);
         gear.modules.extend(loadout.fitting.modules());
-        for thing in gear.things() {
-            spawn_thing_pickup(
+        // Each flies off its own way, a little out from the wreck.
+        let fly_off = |rng: &mut SimRng, reach: f32| {
+            let heading = Vec2::from_angle(rng.random_range(0.0..TAU));
+            let speed = config.drop_speed * rng.random_range(0.5..1.0);
+            (
+                position.0 + heading * reach * rng.random_range(0.5..1.0),
+                velocity.0 + heading * speed,
+            )
+        };
+        for load in canister_loads(crystals, &canister_config) {
+            let (spot, motion) = fly_off(&mut rng, canister_config.half_size.length());
+            let rotation = Rot2::radians(rng.random_range(0.0..TAU));
+            spawn_thrown_canister(
                 &mut commands,
-                &mut rng,
-                &config,
-                thing,
-                position.0,
-                velocity.0,
-                Vec2::ZERO,
+                &canister_config,
+                load,
+                spot,
+                rotation,
+                motion,
             );
+        }
+        for thing in gear.things() {
+            let (spot, motion) = fly_off(&mut rng, 0.4);
+            spawn_pickup(&mut commands, &config, Pickup::from(thing), spot, motion);
         }
     }
 }
@@ -286,8 +283,9 @@ pub(crate) fn pull_crystals(
     }
 }
 
-/// Ships pick up what comes close, as far as their hold takes it. Whatever doesn't fit
-/// stays where it is.
+/// Ships collect the crystals that come close, as far as their hold takes them. Whatever
+/// doesn't fit stays where it is. Items, weapons and modules are taken deliberately
+/// ([`crate::inventory`]).
 pub(crate) fn collect_pickups(
     mut commands: Commands,
     config: Res<PickupConfig>,
@@ -296,13 +294,17 @@ pub(crate) fn collect_pickups(
     mut pickups: Query<(Entity, &mut Pickup, &Position)>,
 ) {
     for (entity, mut pickup, position) in &mut pickups {
+        let Pickup::Crystals { kind, units } = &mut *pickup else {
+            continue;
+        };
         for (mut hold, ship_position) in &mut ships {
-            if !pickup.fits(&hold, &hold_config)
-                || position.distance(ship_position.0) > config.collect_radius
-            {
+            if position.distance(ship_position.0) > config.collect_radius {
                 continue;
             }
-            if pickup.stow(&mut hold, &hold_config) {
+            *units -= hold
+                .add_crystals(Crystals::of(*kind, *units), &hold_config)
+                .units();
+            if *units == 0 {
                 commands.entity(entity).despawn();
                 break;
             }

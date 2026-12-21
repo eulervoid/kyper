@@ -87,12 +87,14 @@ struct Drill;
 #[action_output(f32)]
 struct Beacon;
 
-/// Hold to move crystals from the hold into the canister the beam holds.
+/// Hold to move crystals from the hold into the canister the beam holds, the most valuable
+/// kind first. A stand-in until the inventory overlay moves them by kind.
 #[derive(InputAction)]
 #[action_output(f32)]
 struct FillCanister;
 
-/// Hold to move crystals from the canister the beam holds into the hold.
+/// Hold to move crystals from the canister the beam holds into the hold, the most valuable
+/// kind first.
 #[derive(InputAction)]
 #[action_output(f32)]
 struct EmptyCanister;
@@ -108,13 +110,22 @@ struct ItemButton;
 #[action_output(f32)]
 struct ToggleLights;
 
-/// Swaps the fitted weapon for the next one in the hold (the sim acts on the press).
+/// Equips the next spare weapon in the hold (the sim acts on the press).
 #[derive(InputAction)]
 #[action_output(f32)]
 struct SwapWeapon;
 
-/// How long (s) a weapon swap or an item's use stays pressed in the ship's input: a tap
-/// fires for a single frame, which may fall between two sim ticks.
+/// Takes the nearest pickup the ship can take (the one whose callout says TAKE).
+#[derive(InputAction)]
+#[action_output(f32)]
+struct Take;
+
+/// The take button, for prompts: T, or the left bumper, which is free while flying.
+pub const TAKE_KEY: &str = "T";
+pub const TAKE_BUTTON: GamepadButton = GamepadButton::LeftTrigger;
+
+/// How long (s) an inventory action or an item's use stays pressed in the ship's input: a
+/// tap fires for a single frame, which may fall between two sim ticks.
 const SHORT_PRESS_SECS: f32 = 0.05;
 
 /// What the controls page calls an action. Every ship action has one, so the page lists
@@ -138,14 +149,20 @@ pub enum ShipInputGate {
     AwaitingRelease,
 }
 
-/// Until when (s, elapsed) a controller's ship holds the weapon swap button.
+/// The inventory action a controller's ship presses (taking, equipping), held in its input
+/// until `until_secs` (elapsed).
 #[derive(Component, Default, Clone, Copy)]
-struct SwapPress {
-    until_secs: f32,
+enum InventoryPress {
+    #[default]
+    Idle,
+    Pressing {
+        action: InventoryAction,
+        until_secs: f32,
+    },
 }
 
 /// The item a controller's ship is using, held in its input until `until_secs` (elapsed),
-/// like [`SwapPress`].
+/// like [`InventoryPress`].
 #[derive(Component, Default, Clone, Copy)]
 enum ItemPress {
     #[default]
@@ -306,6 +323,7 @@ pub enum HeldButton {
     EmptyCanister,
     ItemButton,
     SwapWeapon,
+    Take,
 }
 
 impl std::str::FromStr for HeldButton {
@@ -324,6 +342,7 @@ impl std::str::FromStr for HeldButton {
             "empty_canister" => Self::EmptyCanister,
             "item" => Self::ItemButton,
             "swap_weapon" => Self::SwapWeapon,
+            "take" => Self::Take,
             _ => return Err(format!("no button named {name:?}")),
         })
     }
@@ -573,6 +592,15 @@ pub fn spawn_local_controller(
                     Binding(GamepadButton::North)
                 ]
                 --
+                Action::<Take>::new()
+                ControlName("TAKE")
+                ~Down::new(BUTTON_ACTUATION)
+                Bindings [
+                    Binding(KeyCode::KeyT)
+                    --
+                    Binding(TAKE_BUTTON)
+                ]
+                --
                 Action::<ToggleLights>::new()
                 ControlName("LIGHTS")
                 ~Press::new(BUTTON_ACTUATION)
@@ -589,7 +617,7 @@ pub fn spawn_local_controller(
             ControlledShip(ship),
             ControllerCamera(camera),
             LightSwitch::default(),
-            SwapPress::default(),
+            InventoryPress::default(),
             ItemPress::default(),
             ItemMenu::default(),
             ReadyItem::default(),
@@ -618,6 +646,7 @@ struct ActionQueries<'w, 's> {
     item_button: Query<'w, 's, &'static TriggerState, With<Action<ItemButton>>>,
     toggle_lights: Query<'w, 's, &'static TriggerState, With<Action<ToggleLights>>>,
     swap_weapon: Query<'w, 's, &'static TriggerState, With<Action<SwapWeapon>>>,
+    take: Query<'w, 's, &'static TriggerState, With<Action<Take>>>,
 }
 
 impl ActionQueries<'_, '_> {
@@ -635,6 +664,7 @@ impl ActionQueries<'_, '_> {
             HeldButton::EmptyCanister => self.empty_canister.contains(action),
             HeldButton::ItemButton => self.item_button.contains(action),
             HeldButton::SwapWeapon => self.swap_weapon.contains(action),
+            HeldButton::Take => self.take.contains(action),
         }
     }
 
@@ -652,6 +682,7 @@ impl ActionQueries<'_, '_> {
             || pressed(actions, &self.item_button)
             || pressed(actions, &self.toggle_lights)
             || pressed(actions, &self.swap_weapon)
+            || pressed(actions, &self.take)
     }
 }
 
@@ -725,7 +756,7 @@ fn write_ship_input(
         ),
         (
             &mut LightSwitch,
-            &mut SwapPress,
+            &mut InventoryPress,
             &mut ItemPress,
             &mut ItemMenu,
             &mut ReadyItem,
@@ -744,18 +775,22 @@ fn write_ship_input(
         Option<&mut ActionState<ShipInput>>,
         &GlobalTransform,
         &Hold,
+        &Weapons,
+        &TractorBeam,
     )>,
+    world: InventoryWorld,
     mut drill_held: Local<bevy::ecs::entity::EntityHashSet>,
     mut drill_presses: MessageWriter<DrillPressed>,
     mut item_uses: MessageWriter<ItemUsed>,
 ) {
     for (
         (ctrl_actions, ship, camera, device),
-        (mut lights, mut swap, mut item_press, mut menu, mut ready, mut spent, mut gate),
+        (mut lights, mut inventory_press, mut item_press, mut menu, mut ready, mut spent, mut gate),
         held_input,
     ) in &mut controllers
     {
-        let Ok((mut input, network_input, ship_tf, hold)) = ships.get_mut(ship.0) else {
+        let Ok((mut input, network_input, ship_tf, hold, weapons, beam)) = ships.get_mut(ship.0)
+        else {
             continue;
         };
         let buttons = match *gate {
@@ -833,8 +868,29 @@ fn write_ship_input(
         if buttons && lights_pressed && !menu_open {
             lights.on = !lights.on;
         }
-        if buttons && pressed(ctrl_actions, &actions.swap_weapon) {
-            swap.until_secs = now + SHORT_PRESS_SECS;
+        // Taking the pickup the callout offers, or equipping the next spare weapon: a press.
+        let ship_position = ship_tf.translation().truncate();
+        let press = if !buttons {
+            None
+        } else if pressed(ctrl_actions, &actions.take) {
+            world
+                .takeable(ship_position, beam, hold)
+                .map(InventoryAction::Take)
+        } else if pressed(ctrl_actions, &actions.swap_weapon) {
+            hold.weapons()
+                .first()
+                .filter(|&&spare| spare != weapons.fitted())
+                .map(|&spare| InventoryAction::Equip(spare))
+        } else {
+            None
+        };
+        if let Some(action) = press
+            && !matches!(*inventory_press, InventoryPress::Pressing { action: held, .. } if held == action)
+        {
+            *inventory_press = InventoryPress::Pressing {
+                action,
+                until_secs: now + SHORT_PRESS_SECS,
+            };
         }
 
         // Pointing nowhere (the stick let go), or the menu open: the turret keeps its aim.
@@ -856,13 +912,25 @@ fn write_ship_input(
         let reel = pressed(ctrl_actions, &actions.reel_in) as i32 as f32
             - pressed(ctrl_actions, &actions.reel_out) as i32 as f32;
 
-        // Both held: filling wins.
-        let canister = if pressed(ctrl_actions, &actions.fill_canister) {
-            CanisterTransfer::Fill
-        } else if pressed(ctrl_actions, &actions.empty_canister) {
-            CanisterTransfer::Empty
-        } else {
-            CanisterTransfer::None
+        // Moving crystals to or from the canister the beam holds, the most valuable kind
+        // first, while held; both held: filling wins. A press goes first.
+        let towed = beam
+            .target()
+            .and_then(|target| Some((target, world.canisters.get(target).ok()?)));
+        let transfer = towed.and_then(|(canister, contents)| {
+            if pressed(ctrl_actions, &actions.fill_canister) {
+                let kind = hold.crystals().best_kind()?;
+                Some(InventoryAction::FillCanister { canister, kind })
+            } else if pressed(ctrl_actions, &actions.empty_canister) {
+                let kind = contents.crystals.best_kind()?;
+                Some(InventoryAction::EmptyCanister { canister, kind })
+            } else {
+                None
+            }
+        });
+        let inventory = match *inventory_press {
+            InventoryPress::Pressing { action, until_secs } if now < until_secs => Some(action),
+            InventoryPress::Pressing { .. } | InventoryPress::Idle => transfer,
         };
 
         let new_input = if buttons {
@@ -874,11 +942,10 @@ fn write_ship_input(
                 reel,
                 brake: pressed(ctrl_actions, &actions.brake),
                 drill: drill_pressed && !spent.drill,
-                canister,
                 lights: lights.on,
                 beacon: pressed(ctrl_actions, &actions.beacon),
                 use_item,
-                swap_weapon: now < swap.until_secs,
+                inventory,
             }
         } else {
             ShipInput {
@@ -897,6 +964,31 @@ fn write_ship_input(
             drill_held.remove(&ship.0);
         }
         apply_ship_input(&mut input, network_input, new_input);
+    }
+}
+
+/// What the inventory buttons act on: the pickups and canisters around the ship.
+#[derive(SystemParam)]
+pub struct InventoryWorld<'w, 's> {
+    config: Res<'w, InventoryConfig>,
+    hold_config: Res<'w, HoldConfig>,
+    pickups: Query<'w, 's, (Entity, &'static Pickup, &'static GlobalTransform)>,
+    canisters: Query<'w, 's, &'static Canister>,
+}
+
+impl InventoryWorld<'_, '_> {
+    /// The pickup the take button takes: the nearest the ship can take now.
+    pub fn takeable(&self, ship_position: Vec2, beam: &TractorBeam, hold: &Hold) -> Option<Entity> {
+        kyper_sim::inventory::nearest_takeable(
+            &self.config,
+            &self.hold_config,
+            ship_position,
+            beam,
+            hold,
+            self.pickups.iter().map(|(entity, pickup, transform)| {
+                (entity, pickup, transform.translation().truncate())
+            }),
+        )
     }
 }
 
@@ -1087,7 +1179,9 @@ mod tests {
             bevy::scene::ScenePlugin,
             InputPlugin,
             plugin,
-        ));
+        ))
+        .init_resource::<InventoryConfig>()
+        .init_resource::<HoldConfig>();
         app.finish();
         let device = device(&mut app);
         let world = app.world_mut();
@@ -1095,7 +1189,9 @@ mod tests {
             .spawn((
                 ShipInput::default(),
                 GlobalTransform::default(),
-                Hold::default(),
+                Hold::with_capacity(4800),
+                Weapons::default(),
+                TractorBeam::Idle,
             ))
             .id();
         let camera = world.spawn_empty().id();
@@ -1187,6 +1283,33 @@ mod tests {
         set_trigger(&mut app, gamepad, GamepadButton::South, 0.0);
         set_trigger(&mut app, gamepad, GamepadButton::South, 1.0);
         assert!(input(&app, ship).drill, "a fresh press drills again");
+    }
+
+    /// LB takes the nearest pickup in reach that fits, for a moment; a press, not a hold.
+    #[test]
+    fn the_take_button_takes_the_nearest_takeable_pickup() {
+        let (mut app, ship) = app_with_player(connect_gamepad);
+        let gamepad = only_gamepad(&mut app);
+        let at = |x: f32| GlobalTransform::from_translation(Vec3::new(x, 0.0, 0.0));
+        let near = app
+            .world_mut()
+            .spawn((Pickup::Item(ItemKind::Flare), at(2.0)))
+            .id();
+        app.world_mut()
+            .spawn((Pickup::Item(ItemKind::Smoke), at(3.0)));
+        app.world_mut()
+            .spawn((Pickup::Weapon(WeaponKind::MiningLaser), at(30.0)));
+        set_trigger(&mut app, gamepad, TAKE_BUTTON, 1.0);
+        assert_eq!(
+            input(&app, ship).inventory,
+            Some(InventoryAction::Take(near))
+        );
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(100),
+        ));
+        app.update();
+        app.update();
+        assert_eq!(input(&app, ship).inventory, None, "a press, not a hold");
     }
 
     /// The 8BitDo Pro 2 sometimes comes to rest a little above zero after a release.

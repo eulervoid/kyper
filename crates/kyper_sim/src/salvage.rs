@@ -1,6 +1,7 @@
 //! Derelicts: old shipwrecks and satellites drifting through the arena, and the ships of
 //! players who left mid-match, looted with the tractor beam: while a ship's beam holds one,
-//! its hatches ([`SalvageSpot`]) open one by one into the ship's hold.
+//! its hatches ([`SalvageSpot`]) open one by one, and what they hold ([`HatchContents`])
+//! is there for the taking ([`crate::inventory`]).
 //!
 //! - A wreck is large and very heavy (a ship can only just tow it) and has 3–4 hatches; a
 //!   satellite is small, easy to tow (into a shadow, say) and has one.
@@ -12,8 +13,8 @@
 //!   authoritative instance has, so clients can't peek into a sealed hatch.
 //! - Salvaging ([`Salvage`]) takes a moment per hatch, during which the ship is exposed. The
 //!   beam's range and line of sight are the only limits, so a ship can tow a derelict
-//!   while it empties. On completion the hatch's contents go into the ship's hold; what
-//!   doesn't fit drifts out as ordinary pickups anyone can grab.
+//!   while it empties. An open hatch keeps its contents: whoever's beam holds the derelict
+//!   takes what they want, and the rest stays for anyone.
 
 use std::f32::consts::TAU;
 
@@ -25,17 +26,17 @@ use serde::{Deserialize, Serialize};
 use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::TractorBeam;
-use crate::crystal::{CrystalConfig, CrystalKind, Crystals, Spill, spawn_crystal_pickups};
+use crate::crystal::CrystalKind;
 use crate::fitting::{Core, Engine, Fitting, Jets, Module};
 use crate::geometry::polygon_area;
-use crate::hold::{Hold, HoldConfig, Thing};
+use crate::hold::{Hold, Thing};
 use crate::item::ItemKind;
 use crate::light::{Exposure, LightConfig};
 use crate::loadout::Loadout;
 use crate::match_loop::MatchState;
 use crate::megastructure::MegastructureFootprint;
 use crate::mine::{Harm, Mine, hazard_spots};
-use crate::pickup::{Pickup, PickupConfig, spawn_thing_pickup};
+use crate::pickup::Pickup;
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipInactive};
@@ -227,7 +228,7 @@ impl LootTable {
 }
 
 /// What a hatch holds.
-#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Loot {
     Nothing,
     Item(ItemKind),
@@ -245,6 +246,16 @@ impl Loot {
             Loot::Weapon(kind) => Some(Pickup::Weapon(kind)),
             Loot::Module(module) => Some(Pickup::Module(module)),
             Loot::Crystals { kind, units } => Some(Pickup::Crystals { kind, units }),
+        }
+    }
+
+    /// The thing it is, unless it is crystals or nothing.
+    pub fn thing(self) -> Option<Thing> {
+        match self {
+            Loot::Nothing | Loot::Crystals { .. } => None,
+            Loot::Item(kind) => Some(Thing::Item(kind)),
+            Loot::Weapon(kind) => Some(Thing::Weapon(kind)),
+            Loot::Module(module) => Some(Thing::Module(module)),
         }
     }
 }
@@ -389,15 +400,31 @@ pub struct SalvageSpot {
 pub enum SpotState {
     /// Still closed; its contents are unknown to players.
     Sealed,
-    /// Looted.
-    Spent,
+    /// Opened: what it still holds is in [`HatchContents`].
+    Open,
 }
 
-/// The rolled contents of a derelict's spots, by index into [`Derelict::spots`]. Only the
-/// authoritative instance has this (it isn't replicated), so the loot stays hidden.
+/// The rolled contents of a derelict's sealed spots, by index into [`Derelict::spots`].
+/// Only the authoritative instance has this (it isn't replicated), so the loot stays
+/// hidden; opening a spot moves its loot into [`HatchContents`].
 #[derive(Component, Reflect, Debug, Clone, PartialEq)]
 #[reflect(Component)]
 pub struct DerelictLoot(pub Vec<Loot>);
+
+/// What a derelict's open spots still hold, by index into [`Derelict::spots`]
+/// ([`Loot::Nothing`] for sealed ones and emptied ones). Replicated: an open hatch's
+/// contents are there for anyone to see and take. Only the authoritative instance changes
+/// it.
+#[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[reflect(Component)]
+pub struct HatchContents(pub Vec<Loot>);
+
+impl HatchContents {
+    /// What the open spot `spot` holds; [`Loot::Nothing`] if anything else.
+    pub fn of(&self, spot: usize) -> Loot {
+        self.0.get(spot).copied().unwrap_or(Loot::Nothing)
+    }
+}
 
 /// Whether a ship's beam is salvaging a derelict, and which hatch.
 #[derive(Component, Reflect, Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -433,25 +460,25 @@ impl MapEntities for Salvage {
     }
 }
 
-/// A ship finished salvaging a spot. The authoritative instance fills its hold.
+/// A ship finished salvaging a spot. The authoritative instance shows what it holds.
 #[derive(Message, Debug, Clone, Copy)]
 pub(crate) struct Salvaged {
     pub body: Entity,
     pub spot: usize,
-    pub ship: Entity,
 }
 
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<SalvageConfig>()
         .register_type::<Derelict>()
         .register_type::<DerelictLoot>()
+        .register_type::<HatchContents>()
         .register_type::<Salvage>()
         .init_resource::<SalvageConfig>()
         .add_message::<Salvaged>()
         .add_observer(abandon_ship.run_if(is_authoritative))
         .add_systems(
             FixedUpdate,
-            (salvage, collect_salvaged_loot.run_if(is_authoritative))
+            (salvage, reveal_hatch_contents.run_if(is_authoritative))
                 .chain()
                 .in_set(SimSet::Beams)
                 .after(crate::beam::mark_thrown),
@@ -514,10 +541,12 @@ fn derelict_bundle_with_loot(
         DerelictKind::Ship(_) => "DerelictShip",
     };
     let physics = derelict_physics(&kind, config, modules);
+    let contents = HatchContents(vec![Loot::Nothing; loot.len()]);
     (
         Name::new(name),
         Derelict { kind, spots },
         DerelictLoot(loot),
+        contents,
         physics,
         Position(position),
         Rotation::radians(rotation),
@@ -672,22 +701,13 @@ pub(crate) fn scatter_derelicts(
 /// Hatches being worked by a beam salvages one after the other, nearest to the anchor first.
 /// Releasing the beam, a snap or a blocked line of sight stops it, and the hatch in progress
 /// starts over. A hatch another ship is working on is left to it. Runs on network clients
-/// too (the state is predicted); only the authoritative instance fills holds and spills.
+/// too (the state is predicted); only the authoritative instance reveals what a hatch holds.
 pub(crate) fn salvage(
     tick: Res<SimTick>,
     config: Res<SalvageConfig>,
     light: Res<LightConfig>,
     mut salvaged: MessageWriter<Salvaged>,
-    mut ships: Query<
-        (
-            Entity,
-            &TractorBeam,
-            &mut Salvage,
-            &mut Exposure,
-            Has<ShipInactive>,
-        ),
-        With<Ship>,
-    >,
+    mut ships: Query<(&TractorBeam, &mut Salvage, &mut Exposure, Has<ShipInactive>), With<Ship>>,
     mut derelicts: Query<(&mut Derelict, &Position, &Rotation)>,
 ) {
     // Hatches being worked, so a second beam on the same derelict goes for another one.
@@ -695,7 +715,7 @@ pub(crate) fn salvage(
         .iter()
         .filter_map(|(.., salvage, _, _)| salvage.hatch())
         .collect();
-    for (ship, beam, mut salvage, mut exposure, inactive) in &mut ships {
+    for (beam, mut salvage, mut exposure, inactive) in &mut ships {
         let attached = match *beam {
             TractorBeam::Attached {
                 target,
@@ -730,8 +750,8 @@ pub(crate) fn salvage(
                     .is_some_and(|s| s.state == SpotState::Sealed) =>
             {
                 if tick.0 >= done_tick {
-                    derelict.spots[spot].state = SpotState::Spent;
-                    salvaged.write(Salvaged { body, spot, ship });
+                    derelict.spots[spot].state = SpotState::Open;
+                    salvaged.write(Salvaged { body, spot });
                     Salvage::Idle
                 } else {
                     *salvage
@@ -764,85 +784,22 @@ pub(crate) fn salvage(
     }
 }
 
-/// World position and velocity of a derelict's spot.
-fn spot_motion(
-    derelict: &Derelict,
-    spot: usize,
-    position: &Position,
-    rotation: &Rotation,
-    velocity: &LinearVelocity,
-    spin: &AngularVelocity,
-) -> (Vec2, Vec2) {
-    let lever = *rotation * derelict.spots[spot].offset;
-    (position.0 + lever, velocity.0 + lever.perp() * spin.0)
-}
-
-/// An opened spot's contents go into the hold of the ship that opened it. What doesn't fit
-/// drifts out towards the ship as pickups anyone can grab.
-pub(crate) fn collect_salvaged_loot(
-    mut commands: Commands,
-    mut rng: ResMut<SimRng>,
-    pickup_config: Res<PickupConfig>,
-    crystal_config: Res<CrystalConfig>,
-    hold_config: Res<HoldConfig>,
+/// An opened spot's loot comes out of hiding: it moves into [`HatchContents`], where it
+/// stays until someone takes it.
+pub(crate) fn reveal_hatch_contents(
     mut salvaged: MessageReader<Salvaged>,
-    derelicts: Query<(
-        &Derelict,
-        &DerelictLoot,
-        &Position,
-        &Rotation,
-        &LinearVelocity,
-        &AngularVelocity,
-    )>,
-    mut ships: Query<(&Position, &mut Hold), With<Ship>>,
+    mut derelicts: Query<(&mut DerelictLoot, &mut HatchContents)>,
 ) {
     for event in salvaged.read() {
-        let Ok((derelict, loot, position, rotation, velocity, spin)) = derelicts.get(event.body)
-        else {
+        let Ok((mut loot, mut contents)) = derelicts.get_mut(event.body) else {
             continue;
         };
-        let Some(mut contents) = loot.0.get(event.spot).and_then(|loot| loot.pickup()) else {
+        let Some(sealed) = loot.0.get_mut(event.spot) else {
             continue;
         };
-        let Ok((ship_position, mut hold)) = ships.get_mut(event.ship) else {
-            continue;
-        };
-        if contents.stow(&mut hold, &hold_config) {
-            continue;
+        let revealed = std::mem::replace(sealed, Loot::Nothing);
+        if let Some(open) = contents.0.get_mut(event.spot) {
+            *open = revealed;
         }
-        let (origin, velocity) =
-            spot_motion(derelict, event.spot, position, rotation, velocity, spin);
-        let towards_ship = (ship_position.0 - origin).normalize_or_zero();
-        // Start a little out of the hull, so the pickups don't spawn inside it.
-        let origin = origin + towards_ship * 0.5;
-        let thing = match contents {
-            Pickup::Item(kind) => Thing::Item(kind),
-            Pickup::Weapon(kind) => Thing::Weapon(kind),
-            Pickup::Module(module) => Thing::Module(module),
-            Pickup::Crystals { kind, units } => {
-                spawn_crystal_pickups(
-                    &mut commands,
-                    &mut rng,
-                    &pickup_config,
-                    &crystal_config,
-                    Spill {
-                        crystals: Crystals::of(kind, units),
-                        origin,
-                        velocity,
-                        direction: towards_ship,
-                    },
-                );
-                continue;
-            }
-        };
-        spawn_thing_pickup(
-            &mut commands,
-            &mut rng,
-            &pickup_config,
-            thing,
-            origin,
-            velocity,
-            towards_ship,
-        );
     }
 }

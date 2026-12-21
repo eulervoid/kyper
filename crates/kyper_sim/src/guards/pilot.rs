@@ -1,5 +1,5 @@
 //! Guard pilots fly their squad's orders through [`ShipInput`], like AI pilots: they steer
-//! around rocks and clear of the mines they see, shoot down seekers hunting them, and in a
+//! around rocks and the megastructure and clear of the mines they see, shoot down seekers hunting them, and in a
 //! fight take a reaction time before opening fire, fire in bursts and misjudge the aim
 //! ([`AiConfig`]'s handicaps). They hold fire while a fellow Guard is near the line of fire.
 
@@ -11,6 +11,7 @@ use crate::ai::{AiConfig, avoid_mine, seek, steer_around_rocks};
 use crate::asteroid::Asteroid;
 use crate::input::{ShipInput, Steering};
 use crate::light::Sight;
+use crate::megastructure::MegastructureSegment;
 use crate::mine::{Mine, MineConfig};
 use crate::seeker::Seeker;
 use crate::ship::{ShipInactive, Turret};
@@ -97,7 +98,7 @@ pub(crate) fn fly_guards(
     guards: Query<(Entity, &Position), (With<GuardShip>, Without<ShipInactive>)>,
     seekers: Query<&Seeker>,
     mines: Query<&Position, With<Mine>>,
-    rocks: Query<(), With<Asteroid>>,
+    obstacles: Query<(), Or<(With<Asteroid>, With<MegastructureSegment>)>>,
 ) {
     for (ship, pilot, mut input, position, turret, velocity, sight, weapons) in &mut pilots {
         let here = position.0;
@@ -234,7 +235,7 @@ pub(crate) fn fly_guards(
         }
 
         thrust = steer_around_rocks(&spatial, ship, here, velocity.0, thrust, |e| {
-            rocks.contains(e)
+            obstacles.contains(e)
         });
         let keep_out = mine_config.trigger_radius + ai_config.mine_margin;
         for mine in sight.visible.iter().filter_map(|&e| mines.get(e).ok()) {

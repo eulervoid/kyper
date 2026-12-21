@@ -20,7 +20,11 @@ use bevy::{
 };
 use kyper_net::contacts::KnownContacts;
 use kyper_sim::{
-    TICK_HZ, arena::ArenaConfig, canister::canister_transfer, fitting::Module, prelude::*,
+    TICK_HZ,
+    arena::{ArenaConfig, GridCell},
+    canister::canister_transfer,
+    fitting::Module,
+    prelude::*,
 };
 
 /// Crystal teal: crystals in general, the common kind, holds, mining rigs.
@@ -559,65 +563,145 @@ fn spawn_dust_motes(
     ));
 }
 
-const GRID_SPACING: f32 = 10.0;
+/// The grid's lines, a little either side of each cell's edge.
+const GRID_LINE_HALF_WIDTH: f32 = 0.06;
+/// A pixel of the HUD's font, written on the plane, in metres.
+const GRID_LABEL_PIXEL: f32 = 0.25;
+/// From a cell's corner to its label.
+const GRID_LABEL_INSET: f32 = 1.5;
 
-/// Very faint grid over the arena so motion is readable. An additive mesh, a little
-/// brighter where lit; it never occludes the dust or stars. It covers the whole arena, so
-/// every view sees it.
+/// Very faint coordinate grid over the arena (`GridCell`), so motion is readable and
+/// places can be named: its lines and, in each cell's north-west corner, the cell's name
+/// in the HUD's font. Additive meshes, a little brighter where lit; they never occlude the
+/// dust or stars. They cover the whole arena, so every view sees them.
 fn spawn_grid(
     mut commands: Commands,
-    arena: Res<ArenaConfig>,
     grid: Res<MediaGrid>,
     scene_buffers: Res<SceneBuffers>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<GlowMaterial>>,
 ) {
-    let cells = ((arena.radius + 60.0) / GRID_SPACING).ceil() as i32 * 2;
-    let half = cells as f32 * GRID_SPACING * 0.5;
-    let width = 0.06;
-    let mut positions: Vec<[f32; 3]> = Vec::new();
-    let mut indices: Vec<u32> = Vec::new();
-    let mut quad = |min: Vec2, max: Vec2| {
-        let base = positions.len() as u32;
-        positions.extend([
-            [min.x, min.y, 0.0],
-            [max.x, min.y, 0.0],
-            [max.x, max.y, 0.0],
-            [min.x, max.y, 0.0],
-        ]);
-        indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-    };
-    for i in 0..=cells {
-        let offset = -half + i as f32 * GRID_SPACING;
-        quad(
-            Vec2::new(offset - width, -half),
-            Vec2::new(offset + width, half),
+    let edges =
+        (0..=GridCell::COUNT).map(|index| index as f32 * GridCell::SIZE - GridCell::HALF_EXTENT);
+    let extent = GridCell::HALF_EXTENT + GRID_LINE_HALF_WIDTH;
+    let lines = edges.flat_map(|edge| {
+        [
+            Rect::new(
+                edge - GRID_LINE_HALF_WIDTH,
+                -extent,
+                edge + GRID_LINE_HALF_WIDTH,
+                extent,
+            ),
+            Rect::new(
+                -extent,
+                edge - GRID_LINE_HALF_WIDTH,
+                extent,
+                edge + GRID_LINE_HALF_WIDTH,
+            ),
+        ]
+    });
+    let font = grid_label_font();
+    let labels = GridCell::all().flat_map(|cell| {
+        let top_left = Vec2::new(
+            cell.min().x + GRID_LABEL_INSET,
+            cell.max().y - GRID_LABEL_INSET,
         );
-        quad(
-            Vec2::new(-half, offset - width),
-            Vec2::new(half, offset + width),
-        );
+        label_pixels(&font, &cell.to_string())
+            .into_iter()
+            .map(move |(column, row)| {
+                let min =
+                    top_left + Vec2::new(column as f32, -(row as f32 + 1.0)) * GRID_LABEL_PIXEL;
+                Rect::from_corners(min, min + GRID_LABEL_PIXEL)
+            })
+    });
+    let line_color = Color::srgb(0.012, 0.016, 0.024);
+    // Twice as bright, so they read at a glance.
+    let label_color = Color::srgb(0.024, 0.032, 0.048);
+    for (name, rects, color) in [
+        ("Grid lines", lines.collect::<Vec<_>>(), line_color),
+        ("Grid labels", labels.collect(), label_color),
+    ] {
+        commands.spawn((
+            Name::new(name),
+            Mesh3d(meshes.add(flat_mesh(&rects))),
+            MeshMaterial3d(materials.add(GlowMaterial::new(
+                &grid,
+                &scene_buffers,
+                color,
+                color,
+                color,
+            ))),
+            Transform::from_xyz(0.0, 0.0, GRID_Z),
+        ));
     }
+}
+
+/// Departure Mono, the HUD's font (`ui::UiFont`), for the grid's labels: they are drawn
+/// pixel by pixel into the grid's mesh, so they need its glyphs before its asset loads.
+fn grid_label_font() -> ab_glyph::FontRef<'static> {
+    ab_glyph::FontRef::try_from_slice(include_bytes!("../assets/fonts/DepartureMono-Regular.otf"))
+        .expect("the bundled font parses")
+}
+
+/// The pixels `text` covers at the font's native size (`ui::TEXT`), as (column, row) from
+/// the top left of what it covers.
+fn label_pixels(font: &ab_glyph::FontRef, text: &str) -> Vec<(u32, u32)> {
+    use ab_glyph::{Font, ScaleFont};
+    let scaled = font.as_scaled(crate::ui::TEXT);
+    let mut pixels = Vec::new();
+    let mut pen_x = 0.0;
+    for character in text.chars() {
+        let mut glyph = scaled.scaled_glyph(character);
+        glyph.position = ab_glyph::point(pen_x, scaled.ascent());
+        pen_x += scaled.h_advance(glyph.id);
+        let Some(outlined) = font.outline_glyph(glyph) else {
+            continue;
+        };
+        let bounds = outlined.px_bounds();
+        outlined.draw(|x, y, coverage| {
+            if coverage > 0.5 {
+                pixels.push((
+                    bounds.min.x as i32 + x as i32,
+                    bounds.min.y as i32 + y as i32,
+                ));
+            }
+        });
+    }
+    let left = pixels.iter().map(|&(x, _)| x).min().unwrap_or_default();
+    let top = pixels.iter().map(|&(_, y)| y).min().unwrap_or_default();
+    pixels
+        .into_iter()
+        .map(|(x, y)| ((x - left) as u32, (y - top) as u32))
+        .collect()
+}
+
+/// A mesh of rectangles in the plane, facing up.
+fn flat_mesh(rects: &[Rect]) -> Mesh {
+    let positions: Vec<[f32; 3]> = rects
+        .iter()
+        .flat_map(|rect| {
+            [
+                [rect.min.x, rect.min.y, 0.0],
+                [rect.max.x, rect.min.y, 0.0],
+                [rect.max.x, rect.max.y, 0.0],
+                [rect.min.x, rect.max.y, 0.0],
+            ]
+        })
+        .collect();
+    let indices = (0..rects.len() as u32)
+        .flat_map(|rect| {
+            let base = rect * 4;
+            [base, base + 1, base + 2, base, base + 2, base + 3]
+        })
+        .collect();
     let normals = vec![[0.0, 0.0, 1.0]; positions.len()];
-    let mesh = Mesh::new(
+    Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-    .with_inserted_indices(Indices::U32(indices));
-    commands.spawn((
-        Name::new("Grid"),
-        Mesh3d(meshes.add(mesh)),
-        MeshMaterial3d(materials.add(GlowMaterial::new(
-            &grid,
-            &scene_buffers,
-            Color::srgb(0.012, 0.016, 0.024),
-            Color::srgb(0.012, 0.016, 0.024),
-            Color::srgb(0.012, 0.016, 0.024),
-        ))),
-        Transform::from_xyz(0.0, 0.0, GRID_Z),
-    ));
+    .with_inserted_indices(Indices::U32(indices))
 }
 
 /// Faint coloured noise far behind everything: a hint of nebula.
@@ -2960,6 +3044,19 @@ pub(crate) fn extruded_polygon(outline: &[Vec2], height: f32) -> Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grid_labels_are_pixel_exact() {
+        let pixels: Vec<_> = label_pixels(&grid_label_font(), "E5");
+        // A pixel font at its native size covers whole pixels, each once; its capitals
+        // and digits are 7 pixels high.
+        let height = pixels.iter().map(|&(_, y)| y).max().unwrap() + 1;
+        let mut unique = pixels.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), pixels.len());
+        assert_eq!(height, 7);
+    }
 
     /// Two local players' views, as split-screen has them, and a rival ship.
     struct SplitScreen {

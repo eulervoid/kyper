@@ -27,6 +27,11 @@ fn match_app(settings: MatchSettings) -> App {
         // The scenes the tests build need the arena's middle clear.
         .insert_resource(MegastructureConfig {
             layout: MegastructureLayout::Absent,
+        })
+        // And no Guards coming in, unless a test wants them.
+        .insert_resource(GuardConfig {
+            schedule: GuardSchedule::Absent,
+            ..default()
         });
     app.finish();
     app.cleanup();
@@ -7944,5 +7949,276 @@ fn the_results_carry_each_ships_haul_and_a_stranded_ship_loses_its_loadout() {
             lost: test_loadout().gear(),
             ..default()
         }
+    );
+}
+
+// --- Guards ----------------------------------------------------------------------------
+
+/// A match without AI whose Guards come in by `schedule`.
+fn guard_match_app(schedule: GuardSchedule, secs: u64) -> App {
+    let mut app = match_app(MatchSettings {
+        ai_count: 0,
+        duration: Duration::from_secs(secs),
+        seed: Some(0x6b_7970_6572),
+        ..default()
+    });
+    app.world_mut().resource_mut::<GuardConfig>().schedule = schedule;
+    app
+}
+
+fn guard_ships(app: &mut App) -> Vec<Entity> {
+    app.world_mut()
+        .query_filtered::<Entity, With<GuardShip>>()
+        .iter(app.world())
+        .collect()
+}
+
+fn count<T: Component>(app: &mut App) -> usize {
+    app.world_mut().query::<&T>().iter(app.world()).count()
+}
+
+/// A squad with its ships at `slots` (the first the leader), heading `inward`; its ships.
+fn spawn_test_squad(app: &mut App, slots: &[Vec2], inward: Vec2) -> Vec<Entity> {
+    let config = app.world().resource::<GuardConfig>().clone();
+    let ship_config = app.world().resource::<ShipConfig>().clone();
+    let now = tick(app);
+    let squad = app
+        .world_mut()
+        .resource_scope(|world, mut rng: Mut<SimRng>| {
+            let mut commands = world.commands();
+            spawn_squad_at(
+                &mut commands,
+                &mut rng,
+                &config,
+                &ship_config,
+                slots,
+                Dir2::new(inward).unwrap(),
+                now,
+                1,
+            )
+        });
+    app.world_mut().flush();
+    app.world()
+        .get::<GuardSquad>(squad)
+        .unwrap()
+        .members
+        .clone()
+}
+
+fn role(app: &App, guard: Entity) -> GuardRole {
+    app.world().get::<GuardShip>(guard).unwrap().role
+}
+
+/// Nobody comes before the Patrol stage; then a squad warps in at the edge, heading
+/// inwards, and the Guards stay out of the results.
+#[test]
+fn guards_arrive_at_the_edge_once_patrol_starts() {
+    let mut app = guard_match_app(GuardSchedule::Clock, 8);
+    app.update();
+    let config = app.world().resource::<GuardConfig>().clone();
+    let running = *app.world().resource::<RunningMatch>();
+    assert_eq!(
+        running.guard_alert(&config, tick(&app)),
+        Some(GuardAlert::Unaware)
+    );
+    let patrol = running.next_guard_alert(&config, tick(&app)).unwrap();
+    assert_eq!(patrol.stage, GuardAlert::Patrol);
+    while tick(&app) + 1 < patrol.tick {
+        app.update();
+        assert!(guard_ships(&mut app).is_empty(), "no Guards before Patrol");
+    }
+    run_until(&mut app, 8, |app| !guard_ships(app).is_empty());
+    let guards = guard_ships(&mut app);
+    assert!(
+        (2..=4).contains(&guards.len()),
+        "a squad of 2 to 4: {}",
+        guards.len()
+    );
+    assert_eq!(count::<GuardSquad>(&mut app), 1);
+    assert_eq!(count::<GuardArrival>(&mut app), 1);
+    let radius = app
+        .world()
+        .resource::<kyper_sim::arena::ArenaConfig>()
+        .radius;
+    for &guard in &guards {
+        let at = pos(&app, guard);
+        assert!(
+            at.length() > radius - config.edge_inset - 2.0,
+            "they come in at the edge: {at}"
+        );
+        let velocity = app
+            .world()
+            .get::<avian2d::prelude::LinearVelocity>(guard)
+            .unwrap()
+            .0;
+        assert!(
+            velocity.normalize().dot(-at.normalize()) > 0.9,
+            "heading inwards: {velocity} at {at}"
+        );
+        assert!(app.world().get::<AiPilot>(guard).is_none());
+    }
+    // Halfway through, still the one squad: Patrol allows no more.
+    for _ in 0..64 {
+        app.update();
+    }
+    assert_eq!(count::<GuardSquad>(&mut app), 1);
+
+    run_until(&mut app, 64 * 8, |app| match_state(app) == MatchState::Idle);
+    let results = app.world().resource::<MatchResults>();
+    assert!(
+        results
+            .ships
+            .iter()
+            .all(|ship| !ship.name.starts_with("Guard")),
+        "the Guards are no players: {:?}",
+        results.ships
+    );
+}
+
+/// In Lockdown, squads keep coming until three are in, and no more.
+#[test]
+fn lockdown_brings_in_squads_up_to_its_cap() {
+    let mut app = guard_match_app(GuardSchedule::Fixed(GuardAlert::Lockdown), 60);
+    app.world_mut()
+        .resource_mut::<GuardConfig>()
+        .arrival_interval_ticks = 2;
+    for _ in 0..16 {
+        app.update();
+    }
+    assert_eq!(count::<GuardSquad>(&mut app), 3);
+}
+
+/// A squad that sees a ship splits into an anchor, a flanker about 90° round the target
+/// from it, and a cutter, and opens fire after its reaction time.
+#[test]
+fn squad_engages_with_anchor_flanker_and_cutter() {
+    let mut app = empty_app();
+    let target = spawn_test_ship(&mut app, Vec2::ZERO);
+    let guards = spawn_test_squad(
+        &mut app,
+        &[
+            Vec2::new(0.0, 30.0),
+            Vec2::new(8.0, 30.0),
+            Vec2::new(-8.0, 30.0),
+        ],
+        Vec2::NEG_Y,
+    );
+    run_until(&mut app, 64, |app| {
+        guards
+            .iter()
+            .all(|&guard| role(app, guard) != GuardRole::Formation)
+    });
+    let with_role = |app: &App, wanted: GuardRole| -> Vec<Entity> {
+        guards
+            .iter()
+            .copied()
+            .filter(|&guard| role(app, guard) == wanted)
+            .collect()
+    };
+    let (anchors, flankers, cutters) = (
+        with_role(&app, GuardRole::Anchor),
+        with_role(&app, GuardRole::Flanker),
+        with_role(&app, GuardRole::Cutter),
+    );
+    assert_eq!(
+        (anchors.len(), flankers.len(), cutters.len()),
+        (1, 1, 1),
+        "one of each role"
+    );
+    for _ in 0..64 * 4 {
+        app.update();
+    }
+    let target_at = pos(&app, target);
+    let angle = (pos(&app, anchors[0]) - target_at)
+        .angle_to(pos(&app, flankers[0]) - target_at)
+        .abs();
+    assert!(
+        (0.9..2.2).contains(&angle),
+        "the flanker goes round the target, about 90° from the anchor: {angle}"
+    );
+    assert!(shield(&app, target) < 100.0, "they open fire");
+}
+
+/// Hazards treat a GuardShip like any ship: a mine arms for it, a seeker hunts it.
+#[test]
+fn hazards_treat_guard_ships_like_ships() {
+    let mut app = empty_app();
+    let guard = spawn_test_squad(&mut app, &[Vec2::ZERO], Vec2::Y)[0];
+    let mine = spawn_test_mine(&mut app, Vec2::new(2.0, 0.0));
+    let seeker = spawn_test_seeker(&mut app, Vec2::new(-25.0, 0.0));
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(matches!(
+        app.world().get::<Mine>(mine),
+        Some(Mine::Armed { .. })
+    ));
+    assert!(
+        matches!(app.world().get::<Seeker>(seeker), Some(Seeker::Hunting { target, .. }) if *target == guard)
+    );
+}
+
+fn ai_goal(app: &App, ai: Entity) -> AiGoal {
+    app.world().get::<AiPilot>(ai).unwrap().goal
+}
+
+/// AI ships fight a Guard they can beat, flee two together, and with a full hold need
+/// better odds to fight.
+#[test]
+fn ai_ships_fight_or_flee_guards_by_the_odds_and_their_cargo() {
+    let engages = |guards: &[Vec2], shield_lost: f32, full_hold: bool| -> AiGoal {
+        let mut app = empty_app();
+        let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+        spawn_test_squad(&mut app, guards, Vec2::NEG_Y);
+        app.update();
+        if shield_lost > 0.0 {
+            hit(&mut app, ai, shield_lost);
+        }
+        if full_hold {
+            let config = app.world().resource::<HoldConfig>().clone();
+            let mut hold = app.world_mut().get_mut::<Hold>(ai).unwrap();
+            let room = hold.room_for_crystals(&config);
+            hold.add_crystals(Crystals::of(CrystalKind::Common, room), &config);
+        }
+        for _ in 0..20 {
+            app.update();
+        }
+        ai_goal(&app, ai)
+    };
+    let one = [Vec2::new(0.0, 20.0)];
+    let two = [Vec2::new(0.0, 20.0), Vec2::new(6.0, 20.0)];
+    assert!(matches!(engages(&one, 0.0, false), AiGoal::Engage { .. }));
+    assert!(matches!(engages(&two, 0.0, false), AiGoal::Flee { .. }));
+    assert!(matches!(engages(&one, 50.0, false), AiGoal::Engage { .. }));
+    assert!(matches!(engages(&one, 50.0, true), AiGoal::Flee { .. }));
+}
+
+/// A destroyed GuardShip drops a few crystals, never comes back and is cleared.
+#[test]
+fn destroyed_guard_ship_drops_a_little_and_is_cleared() {
+    let mut app = empty_app();
+    let guard = spawn_test_squad(&mut app, &[Vec2::ZERO], Vec2::Y)[0];
+    app.update();
+    // The first hit breaks the shield, the second the hull.
+    for _ in 0..2 {
+        hit(&mut app, guard, 1000.0);
+        app.update();
+    }
+    assert!(matches!(
+        app.world().get::<ShipInactive>(guard),
+        Some(ShipInactive::Destroyed {
+            respawn_tick: None,
+            ..
+        })
+    ));
+    let drops = app.world().resource::<GuardConfig>().drop_crystals;
+    assert_eq!(loose_units(&mut app), drops);
+    let wreck_ticks = app.world().resource::<GuardConfig>().wreck_ticks;
+    for _ in 0..wreck_ticks + 2 {
+        app.update();
+    }
+    assert!(
+        app.world().get_entity(guard).is_err(),
+        "the wreck is cleared"
     );
 }

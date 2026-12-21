@@ -14,6 +14,7 @@ use bevy::prelude::*;
 use crate::ai::AiPilot;
 use serde::{Deserialize, Serialize};
 
+use crate::guards::{GuardConfig, GuardSchedule, GuardShip};
 use crate::loadout::{Haul, Loadout};
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive};
@@ -89,6 +90,12 @@ pub enum DeathRule {
 pub struct RunningMatch {
     /// The seed the world was built from (resolved from `MatchSettings::seed`).
     pub seed: u64,
+    /// When it started, and how long it was set to last (ticks): the Guards' alert follows
+    /// this clock, not `end_tick`, which an early end brings forward.
+    pub start_tick: u64,
+    pub length_ticks: u64,
+    /// How the Guards come in (PLAN §9.4), from [`GuardConfig::schedule`].
+    pub guards: GuardSchedule,
     /// When it ends: when its time is up, or brought forward to a moment after the last
     /// player is out ([`OUT_LINGER_SECS`]).
     pub end_tick: u64,
@@ -177,6 +184,7 @@ pub(crate) fn plugin(app: &mut App) {
 fn begin_match(
     mut commands: Commands,
     settings: Res<MatchSettings>,
+    guard_config: Res<GuardConfig>,
     role: Res<SimRole>,
     mut tick: ResMut<SimTick>,
 ) {
@@ -190,6 +198,9 @@ fn begin_match(
     commands.insert_resource(RunningMatch {
         seed,
         end_tick: tick.0.saturating_add(duration_ticks),
+        start_tick: tick.0,
+        length_ticks: duration_ticks,
+        guards: guard_config.schedule,
     });
     commands.remove_resource::<MatchResults>();
 }
@@ -197,7 +208,7 @@ fn begin_match(
 /// End the match once the time is up, or early when no player can play on (with
 /// permadeath, once every player's ship is destroyed or extracted): then
 /// [`OUT_LINGER_SECS`] later. AI ships don't keep a match going, unless there are only AI
-/// ships.
+/// ships. The Guards are no players: they neither keep it going nor show in the results.
 fn end_match(
     mut commands: Commands,
     tick: Res<SimTick>,
@@ -211,7 +222,7 @@ fn end_match(
             Option<&ShipInactive>,
             Has<AiPilot>,
         ),
-        With<Ship>,
+        (With<Ship>, Without<GuardShip>),
     >,
     mut next_state: ResMut<NextState<MatchState>>,
 ) {

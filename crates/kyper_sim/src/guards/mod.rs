@@ -1,0 +1,469 @@
+//! The Guards (PLAN §9.4): the imperium's ships, a faction of their own that comes in from
+//! the arena edge as the match goes on ([`GuardAlert`]) and hunts every ship, players and
+//! AI alike.
+//!
+//! A [`GuardShip`] is a [`Ship`] with a Guard pilot ([`GuardPilot`]) that writes its
+//! [`ShipInput`](crate::input::ShipInput), so it flies, fights, sees and is seen by the
+//! same rules as everyone, and hazards treat it like any ship. The marker keeps it off the
+//! roster, the results, the evac and the meta loop. GuardShips come in squads
+//! ([`GuardSquad`]) of 2–4 that share what they find in [`GuardIntel`].
+//!
+//! Arrivals, intel, squad orders and target choice are authoritative; the ships' bodies and
+//! shots are predicted like any ship's.
+
+use std::f32::consts::TAU;
+
+use avian2d::prelude::*;
+use bevy::prelude::*;
+use rand::{RngExt, seq::IndexedRandom};
+use serde::{Deserialize, Serialize};
+
+use crate::arena::ArenaConfig;
+use crate::crystal::{CrystalKind, Crystals};
+use crate::health::{Destroyed, Health, Shield};
+use crate::hold::Hold;
+use crate::item::ItemKind;
+use crate::loadout::Gear;
+use crate::match_loop::{MatchState, RunningMatch};
+use crate::rng::SimRng;
+use crate::ship::{Ship, ShipConfig, ShipInactive, spawn_ship};
+use crate::{SimSet, SimTick, TICK_HZ, is_authoritative};
+
+mod alert;
+mod intel;
+mod pilot;
+mod squad;
+
+pub use alert::{GuardAlert, GuardSchedule, NextGuardAlert};
+pub use intel::{GuardContact, GuardIntel, IntelSource};
+pub use pilot::{AttackRole, GuardOrder, GuardPilot};
+pub use squad::{GuardSquad, SquadTask};
+
+/// Tuning of the Guards. Starting values, to tune in play.
+#[derive(Resource, Reflect, Debug, Clone)]
+#[reflect(Resource)]
+pub struct GuardConfig {
+    /// Whether and how they come in. Copied into [`RunningMatch::guards`] when a match
+    /// starts, so it holds for the whole match and clients follow the host's.
+    pub schedule: GuardSchedule,
+    /// Shares of the match length (0..1) at which the alert stages start.
+    pub patrol_from: f32,
+    pub search_from: f32,
+    pub lockdown_from: f32,
+    /// Most squads in the arena at once, by stage.
+    pub patrol_squads: usize,
+    pub search_squads: usize,
+    pub lockdown_squads: usize,
+    /// Ships in a squad, drawn for each squad.
+    pub min_squad_size: usize,
+    pub max_squad_size: usize,
+    /// Least time (ticks) between two squads coming in, and from the loss of a squad to
+    /// its replacement.
+    pub arrival_interval_ticks: u32,
+    /// How far (m) inside the arena edge they warp in.
+    pub edge_inset: f32,
+    /// Speed (m/s) they come out of the warp with, inwards.
+    pub warp_in_speed: f32,
+    /// A GuardShip's shield and hull, as a share of a ship's.
+    pub toughness: f32,
+    /// What a destroyed GuardShip drops: a few common crystals, and now and then an item.
+    pub drop_crystals: u32,
+    pub drop_item_chance: f32,
+    pub drop_items: Vec<ItemKind>,
+    /// A destroyed GuardShip's wreck is cleared after this long (ticks), once its
+    /// explosion has played.
+    pub wreck_ticks: u32,
+    pub think_interval_ticks: u32,
+    /// A squad engages a ship one of its members sees this close (m).
+    pub engage_range: f32,
+    /// Spacing (m) between the ships of a formation.
+    pub formation_spacing: f32,
+    /// Speeds (m/s): sweeping without intel, going for a contact, searching, fighting.
+    pub roam_speed: f32,
+    pub hunt_speed: f32,
+    pub search_speed: f32,
+    pub attack_speed: f32,
+    /// How far (m) a roaming squad sweeps before it picks the next heading inwards.
+    pub roam_leg: f32,
+    /// Distances (m) from the target: the anchor's, the flanker's and the cutters'.
+    pub anchor_range: f32,
+    pub flank_range: f32,
+    pub cutter_range: f32,
+    /// Rocks within this (m) of the target, at least `AiConfig::cover_radius` across, are
+    /// where it could run: the cutters hold the way there.
+    pub cover_range: f32,
+    /// How long (ticks) a squad searches for a ship it lost, and how far apart (m) its
+    /// ships search.
+    pub search_ticks: u32,
+    pub search_spread: f32,
+    /// How long (ticks) a squad that lost a ship pulls back together.
+    pub regroup_ticks: u32,
+    /// How long (ticks) the Guards remember a ship they no longer see or hear.
+    pub intel_memory_ticks: u32,
+    /// Hold fire while a fellow Guard is this close (m) to the line of fire.
+    pub friendly_fire_clearance: f32,
+}
+
+impl Default for GuardConfig {
+    fn default() -> Self {
+        Self {
+            schedule: GuardSchedule::Clock,
+            patrol_from: 0.25,
+            search_from: 0.55,
+            lockdown_from: 0.85,
+            patrol_squads: 1,
+            search_squads: 2,
+            lockdown_squads: 3,
+            min_squad_size: 2,
+            max_squad_size: 4,
+            arrival_interval_ticks: 15 * TICK_HZ as u32,
+            edge_inset: 8.0,
+            warp_in_speed: 6.0,
+            toughness: 0.5,
+            drop_crystals: 3,
+            drop_item_chance: 0.25,
+            drop_items: vec![ItemKind::RepairKit, ItemKind::ShieldCharge, ItemKind::Smoke],
+            wreck_ticks: 3 * TICK_HZ as u32,
+            think_interval_ticks: 16,
+            engage_range: 40.0,
+            formation_spacing: 9.0,
+            roam_speed: 8.0,
+            hunt_speed: 12.0,
+            search_speed: 8.0,
+            attack_speed: 14.0,
+            roam_leg: 70.0,
+            anchor_range: 20.0,
+            flank_range: 16.0,
+            cutter_range: 18.0,
+            cover_range: 30.0,
+            search_ticks: 6 * TICK_HZ as u32,
+            search_spread: 14.0,
+            regroup_ticks: 4 * TICK_HZ as u32,
+            intel_memory_ticks: 20 * TICK_HZ as u32,
+            friendly_fire_clearance: 2.5,
+        }
+    }
+}
+
+/// A ship of the Guards. Never on the roster or in the results, never respawns.
+#[derive(
+    Component, Reflect, Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[reflect(Component)]
+#[require(Ship)]
+pub struct GuardShip {
+    /// What it does in its squad, for everyone to see (the client shows the flanker).
+    pub role: GuardRole,
+}
+
+/// A GuardShip's part in its squad's task.
+#[derive(Reflect, Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GuardRole {
+    /// Flying in formation: coming in, sweeping, going for a contact, regrouping.
+    #[default]
+    Formation,
+    /// Attacks the target head on and pins it down.
+    Anchor,
+    /// Goes round the target, about 90° from the anchor, where it sees it.
+    Flanker,
+    /// Holds the target's way out.
+    Cutter,
+    /// Searching for a ship the squad lost.
+    Searching,
+}
+
+/// Where a squad warped in at the arena edge: the flash, and for a while a notice and an
+/// arrow for every player. Short-lived, like a [`WarpOut`](crate::transport::WarpOut).
+#[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[reflect(Component)]
+#[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
+pub struct GuardArrival {
+    /// The way in, away from the edge.
+    pub inward: Dir2,
+    /// Where each ship came out of the warp.
+    pub ships: Vec<Vec2>,
+    /// When they came in, and when this is despawned.
+    pub tick: u64,
+    pub until_tick: u64,
+}
+
+/// How long (ticks) a [`GuardArrival`] stays around: as long as the notice shows.
+pub const GUARD_ARRIVAL_TICKS: u64 = 6 * TICK_HZ as u64;
+
+/// When the next squad may come in. Reset when a match starts.
+#[derive(Resource, Reflect, Debug, Default, Clone)]
+#[reflect(Resource)]
+pub struct GuardArrivals {
+    pub next_tick: u64,
+    /// Squads that came in so far this match, to name them.
+    pub squads: u32,
+}
+
+/// A destroyed GuardShip, cleared at `clear_tick`.
+#[derive(Component, Reflect, Debug, Clone, Copy, PartialEq)]
+#[reflect(Component)]
+pub struct GuardWreck {
+    pub clear_tick: u64,
+}
+
+pub(crate) fn plugin(app: &mut App) {
+    app.register_type::<GuardConfig>()
+        .register_type::<GuardShip>()
+        .register_type::<GuardArrival>()
+        .register_type::<GuardArrivals>()
+        .register_type::<GuardIntel>()
+        .register_type::<GuardWreck>()
+        .register_type::<GuardPilot>()
+        .register_type::<GuardSquad>()
+        .init_resource::<GuardConfig>()
+        .init_resource::<GuardArrivals>()
+        .init_resource::<GuardIntel>()
+        .add_systems(OnEnter(MatchState::Running), reset_guards)
+        .add_systems(
+            FixedUpdate,
+            (
+                bring_in_squads,
+                squad::gather_intel,
+                squad::think_squads,
+                pilot::fly_guards,
+            )
+                .chain()
+                .in_set(SimSet::Input)
+                .after(crate::ai::use_items)
+                .before(crate::input::sanitize_inputs)
+                .run_if(is_authoritative),
+        )
+        .add_systems(
+            FixedUpdate,
+            wreck_guards
+                .in_set(SimSet::Destruction)
+                .after(crate::ship::destroy_ships)
+                .run_if(is_authoritative),
+        )
+        .add_systems(
+            FixedUpdate,
+            (clear_guard_wrecks, expire_arrivals)
+                .chain()
+                .in_set(SimSet::Gameplay)
+                .before(crate::light::update_sight)
+                .run_if(is_authoritative),
+        );
+}
+
+fn reset_guards(mut arrivals: ResMut<GuardArrivals>, mut intel: ResMut<GuardIntel>) {
+    *arrivals = GuardArrivals::default();
+    intel.clear();
+}
+
+/// A new squad warps in at the edge while the alert's cap allows, one at a time, at least
+/// [`GuardConfig::arrival_interval_ticks`] apart.
+#[allow(clippy::too_many_arguments)]
+fn bring_in_squads(
+    mut commands: Commands,
+    tick: Res<SimTick>,
+    running: Option<Res<RunningMatch>>,
+    config: Res<GuardConfig>,
+    ship_config: Res<ShipConfig>,
+    arena: Res<ArenaConfig>,
+    mut rng: ResMut<SimRng>,
+    mut arrivals: ResMut<GuardArrivals>,
+    spatial: SpatialQuery,
+    squads: Query<(), With<GuardSquad>>,
+) {
+    let Some(alert) = running.and_then(|running| running.guard_alert(&config, tick.0)) else {
+        return;
+    };
+    if squads.iter().count() >= alert.squad_cap(&config) || tick.0 < arrivals.next_tick {
+        return;
+    }
+    arrivals.next_tick = tick.0 + config.arrival_interval_ticks as u64;
+    arrivals.squads += 1;
+    let number = arrivals.squads;
+    spawn_squad(
+        &mut commands,
+        &mut rng,
+        &config,
+        &ship_config,
+        &arena,
+        &spatial,
+        tick.0,
+        number,
+    );
+}
+
+/// Warps a squad in at a random spot on the arena edge, line abreast, heading inwards.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_squad(
+    commands: &mut Commands,
+    rng: &mut SimRng,
+    config: &GuardConfig,
+    ship_config: &ShipConfig,
+    arena: &ArenaConfig,
+    spatial: &SpatialQuery,
+    tick: u64,
+    number: u32,
+) -> Entity {
+    let size = rng.random_range(config.min_squad_size.max(1)..=config.max_squad_size.max(1));
+    // The first spot where every ship comes out clear of rocks, or else the last one tried.
+    let probe = Collider::circle(3.0);
+    let filter = SpatialQueryFilter::default();
+    let line_abreast = |centre: Vec2, inward: Vec2| -> Vec<Vec2> {
+        (0..size)
+            .map(|index| centre - inward.perp() * formation_slot(index, config).x)
+            .collect()
+    };
+    let mut slots = Vec::new();
+    let mut inward = Vec2::Y;
+    for _ in 0..16 {
+        let outward = Vec2::from_angle(rng.random_range(0.0..TAU));
+        inward = -outward;
+        slots = line_abreast(outward * (arena.radius - config.edge_inset), inward);
+        if slots.iter().all(|&slot| {
+            spatial
+                .shape_intersections(&probe, slot, 0.0, &filter)
+                .is_empty()
+        }) {
+            break;
+        }
+    }
+    let inward = Dir2::new(inward).unwrap_or(Dir2::Y);
+    spawn_squad_at(
+        commands,
+        rng,
+        config,
+        ship_config,
+        &slots,
+        inward,
+        tick,
+        number,
+    )
+}
+
+/// Warps a squad in with its ships at `slots`, the first the leader, heading `inward`.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_squad_at(
+    commands: &mut Commands,
+    rng: &mut SimRng,
+    config: &GuardConfig,
+    ship_config: &ShipConfig,
+    slots: &[Vec2],
+    inward: Dir2,
+    tick: u64,
+    number: u32,
+) -> Entity {
+    let centre = slots.iter().copied().sum::<Vec2>() / slots.len().max(1) as f32;
+    let members: Vec<Entity> = slots
+        .iter()
+        .enumerate()
+        .map(|(index, &slot)| {
+            let ship = spawn_guard_ship(commands, rng, config, ship_config, slot, inward);
+            commands
+                .entity(ship)
+                .insert(Name::new(format!("Guard {number}-{}", index + 1)));
+            ship
+        })
+        .collect();
+    commands.spawn((
+        Name::new(format!("Guard arrival {number}")),
+        GuardArrival {
+            inward,
+            ships: slots.to_vec(),
+            tick,
+            until_tick: tick + GUARD_ARRIVAL_TICKS,
+        },
+        Position(centre),
+        Transform::from_translation(centre.extend(0.0)),
+    ));
+    commands
+        .spawn((
+            Name::new(format!("Guard squad {number}")),
+            GuardSquad::new(members, centre, *inward, config, tick),
+        ))
+        .id()
+}
+
+/// One GuardShip at `position`, facing and moving `inward`, with what it drops.
+pub fn spawn_guard_ship(
+    commands: &mut Commands,
+    rng: &mut SimRng,
+    config: &GuardConfig,
+    ship_config: &ShipConfig,
+    position: Vec2,
+    inward: Dir2,
+) -> Entity {
+    let ship = spawn_ship(commands, ship_config, position);
+    let mut hold = Hold::default();
+    hold.set_crystals(Crystals::of(CrystalKind::Common, config.drop_crystals));
+    if rng.random_bool(config.drop_item_chance.clamp(0.0, 1.0) as f64)
+        && let Some(&item) = config.drop_items.choose(&mut **rng)
+    {
+        hold.put_gear(&Gear {
+            items: vec![item],
+            ..default()
+        });
+    }
+    commands.entity(ship).insert((
+        Name::new("Guard"),
+        GuardShip::default(),
+        GuardPilot::new(position),
+        Health::new(ship_config.max_health * config.toughness),
+        Shield::new(ship_config.max_shield * config.toughness),
+        hold,
+        Rotation::radians(Vec2::Y.angle_to(*inward)),
+        LinearVelocity(*inward * config.warp_in_speed),
+    ));
+    ship
+}
+
+/// Where ship `index` of a wedge flies, as (across, behind) its leader in metres: the
+/// leader first, then alternately right and left, further out and back each pair. Line
+/// abreast keeps only the first.
+pub(crate) fn formation_slot(index: usize, config: &GuardConfig) -> Vec2 {
+    if index == 0 {
+        return Vec2::ZERO;
+    }
+    let pair = index.div_ceil(2) as f32;
+    let side = if index % 2 == 1 { 1.0 } else { -1.0 };
+    Vec2::new(side, 0.8) * pair * config.formation_spacing
+}
+
+/// A destroyed GuardShip stays a wreck for a moment (its explosion plays), then is cleared.
+fn wreck_guards(
+    mut commands: Commands,
+    tick: Res<SimTick>,
+    config: Res<GuardConfig>,
+    mut destroyed: MessageReader<Destroyed>,
+    guards: Query<(), With<GuardShip>>,
+) {
+    for event in destroyed.read() {
+        if guards.contains(event.entity) {
+            commands.entity(event.entity).insert(GuardWreck {
+                clear_tick: tick.0 + config.wreck_ticks as u64,
+            });
+        }
+    }
+}
+
+fn clear_guard_wrecks(
+    mut commands: Commands,
+    tick: Res<SimTick>,
+    wrecks: Query<(Entity, &GuardWreck), With<ShipInactive>>,
+) {
+    for (entity, wreck) in &wrecks {
+        if tick.0 >= wreck.clear_tick {
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
+fn expire_arrivals(
+    mut commands: Commands,
+    tick: Res<SimTick>,
+    arrivals: Query<(Entity, &GuardArrival)>,
+) {
+    for (entity, arrival) in &arrivals {
+        if tick.0 >= arrival.until_tick {
+            commands.entity(entity).despawn();
+        }
+    }
+}

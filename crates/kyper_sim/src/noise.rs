@@ -92,11 +92,24 @@ impl Noises {
         sight: &Sight,
         ticks: std::ops::Range<u64>,
     ) -> Option<&Noise> {
+        self.heard_where(listener, position, sight, ticks, |_| true)
+    }
+
+    /// Like [`Noises::heard`], of the noises whose source `listens_to` accepts.
+    pub fn heard_where(
+        &self,
+        listener: Entity,
+        position: Vec2,
+        sight: &Sight,
+        ticks: std::ops::Range<u64>,
+        listens_to: impl Fn(Entity) -> bool,
+    ) -> Option<&Noise> {
         self.0
             .iter()
             .filter(|noise| {
                 ticks.contains(&noise.tick)
                     && noise.source != listener
+                    && listens_to(noise.source)
                     && noise.position.distance(position) <= noise.hearing_range
                     && !sight.visible.contains(&noise.source)
             })

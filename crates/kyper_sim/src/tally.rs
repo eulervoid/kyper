@@ -39,6 +39,7 @@ pub(crate) fn plugin(app: &mut App) {
         count_kills
             .in_set(SimSet::Destruction)
             // While the destroyed transports and their callers are still what they were.
+            .before(crate::transport::breach_containers)
             .before(crate::transport::shoot_down_transports)
             .before(crate::ship::destroy_ships)
             .run_if(is_authoritative),

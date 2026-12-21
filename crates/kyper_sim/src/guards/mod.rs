@@ -319,7 +319,8 @@ pub(crate) fn plugin(app: &mut App) {
             )
                 .chain()
                 .in_set(SimSet::Hazards)
-                .after(crate::grappler::steer_grapplers),
+                .after(crate::grappler::steer_grapplers)
+                .after(crate::scavenger::steer_scavengers),
         )
         .add_systems(
             FixedUpdate,

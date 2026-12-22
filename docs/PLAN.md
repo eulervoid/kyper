@@ -593,7 +593,7 @@ A ship can launch a **probe** along its aim: a small body that scans its surroun
   - **Dodging**, whatever its goal: full thrust across the course of a shell or rocket whose blast would catch it within a second. It notices one only after 0.25–0.75 s (drawn each time it thinks), and only while it sees who fired it, like a player. Bolts and charged shots are too fast to dodge.
   - **Beating it** (2026-12-22, `ai_duels` and `ai_hit_chances` in `headless.rs`, ignored; against `StationaryFighter`, a test-only marker for how pilots fought before): with the same aim handicaps, a shield charge each and 48 duels of 60 s at most, it won 22, lost 10 and left 16 undecided with cannons; 15, 0 and 33 with charge cannons; 29, 18 and 1 with grenade launchers; 23, 0 and 25 with lasers. A still shooter that aims straight at it lands 47 % of its cannon damage (99 % on a stationary one), 85 % of its full charges (100 %) and 15 % of its shell damage (95 %). One that leads perfectly lands 98 %, 98 % and 34 %: a player who leads their shots still beats it. Taking cover makes no measurable difference in duels, and is rare in matches.
 - Steering is seek with arrival plus raycast avoidance of rocks. On top of that, bots keep out of the trigger radius of the mines they see, plus a 2.5 m margin (`AiConfig::mine_margin`): they steer sideways when their course passes too close and thrust straight away when inside.
-- **Starting gear** (`AiConfig::starting_gear`, `StartingGearOdds` in `ai/gear.rs`, rolled from the match seed at spawn, not by skill): a weapon and a fitting of their own, so killing one pays off (a destroyed ship drops its fitted weapon and own modules, §3.3), and players can pick their fights by what they see of it (the fitting's modules and the gun's barrels show on the model). The fitting is a stock shape (medium 60%, light 20%, heavy 20%) with its modules rolled: a ram bow 15%; strong jets 15% or vectored 5% (both mounts alike); a large core 12% or fusion 3%; a vectored stern engine 10%; a roll the core can't power is rolled again. So about half fly plain modules and about one in eight something rare (grade 3 or more). A respawned AI ship flies the free loadout, like a player.
+- **Starting gear** (`AiConfig::starting_gear`, `StartingGearOdds` in `ai/gear.rs`, rolled from the match seed at spawn, not by skill): a weapon and a fitting of their own, and for one in four a mining rig in the hold (`mining_rig_chance`), so killing one pays off (a destroyed ship drops its fitted weapon, own modules and hold, §3.3), and players can pick their fights by what they see of it (the fitting's modules and the gun's barrels show on the model). The fitting is a stock shape (medium 60%, light 20%, heavy 20%) with its modules rolled: a ram bow 15%; strong jets 15% or vectored 5% (both mounts alike); a large core 12% or fusion 3%; a vectored stern engine 10%; a roll the core can't power is rolled again. So about half fly plain modules and about one in eight something rare (grade 3 or more). A respawned AI ship flies the free loadout, like a player.
 - Weapons (§4): half start a match with a found weapon (`StartingGearOdds::weapons`: mining laser 20%, charge cannon 18%, grenade launcher 12%) and carry the cannon as a spare, so a kill can pay off with a weapon; the rest fly the free cannon. They fight with the best weapon aboard (equipping it, §4). They lead every shot by its own weapon's speed. With a grenade launcher they hold fire (at enemies, seekers and crystals alike) while the target is within its blast radius plus `blast_margin` (2.5 m), out of their own blast.
 - **Loot** (§6.9, `ai/loot.rs`, `LootSense`): a pilot takes what it can use, by its worth (about its base-station price: shield charge 50, repair kit 75, mine 60, smoke 50, mining laser 150, grenade launcher 225, charge cannon 300, the free cannon 20, basic probe 25, drone probe 110, rocket 75, EMP rocket 90, EMP mine 75, flare 35, decoy 60, mining rig 300), and leaves what it can't: modules (it keeps no stash) and weapons it already has aboard. For something that doesn't fit it throws out, in turn, gear it can't use, common crystals a batch at a time, then its gear from the least valuable up, but only while what goes out is worth less than the find; rare and exotic crystals stay. A press acts once, so it lets go every other tick to press again.
 - **Items** (§3.4, `ai/items.rs`): pilots use them by the same rules and input as players, so launching and using them exposes them too. They launch or drop one at a time, 2 s apart (`launch_pause_ticks`), and in a fight or fleeing only after their reaction time.
@@ -605,35 +605,39 @@ A ship can launch a **probe** along its aim: a small body that scans its surroun
   - *Decoy*: once a solid body stands between it and the enemy it fled from, back or sideways off its own course, whichever way is clear for longest (at least 25 m).
   - *Flare*: to the spot it searches, if that is dark, the way is clear and the flare comes to hang within its light's radius of it; closer in, the headlight does.
   - *Probe*: to where it lost the enemy it fought, or with a full hold to the zone it heads for, if a ship could hide there from it. A basic probe needs a clear way there, a drone probe the spot within its scan range of where it holds. One at a time, and none while pings still track somebody.
-  - *Mining rig*: the last two jobs of goal 7. Pilots start without one and wrecks hold none (§6.7), so for now they only get one off a destroyed ship.
+  - *Mining rig*: the last two jobs of goal 7. One in four starts with one (starting gear, above); wrecks hold none (§6.7), so otherwise they only get one off a destroyed ship.
 - The lobby roster fills the match's ships (4 by default) with AI for every slot no local player took, so one player faces 3 AI ships (`MatchSettings::ai_count`).
-- **Scorecard** (`ai_scorecard` in `kyper_sim/tests/headless.rs`): `cargo test --release --workspace ai_scorecard -- --ignored --nocapture` plays seeds 1–16 (`KYPER_SCORECARD_SEEDS=<n>` for another count) as real matches: 4 AI ships, the default 5 minutes, the megastructure and the Guards on the clock, as many at once as the machine has cores (about 50 s on 14 cores). It prints one table: the mean, spread (sd) and range over the seeds of the credits banked per pilot, the pilots' fates (out, destroyed by the Guards, by rivals or by the arena, which is hazards, rocks, the warp and own blasts, stranded at time-out; they add up to 100 %), the rivals and Guards the AI destroyed, the match length and the share of pilot-ticks on each goal. `KYPER_SCORECARD_DETAIL=1` adds each seed's numbers. Same seeds play the same match every run, so the table moves only when the AI (or the world it plays in) does; a single match diverges too much from the next to judge a change by, so judge by the table: with 16 seeds, the mean moves by chance about sd / 4 (±14 credits, ±6 % out). Baseline (2026-12-22, once pilots moved in a fight; "before" is the mean when they fought from a fixed distance, with jobs by pay and every item used):
+- **Scorecard** (`ai_scorecard` in `kyper_sim/tests/headless.rs`): `cargo test --release --workspace ai_scorecard -- --ignored --nocapture` plays seeds 1–16 (`KYPER_SCORECARD_SEEDS=<n>` for another count) as real matches: 4 AI ships, the default 5 minutes, the megastructure and the Guards on the clock, as many at once as the machine has cores (about 50 s on 14 cores). It prints one table: the mean, spread (sd) and range over the seeds of the credits banked per pilot, the pilots' fates (out, destroyed by the Guards, by rivals or by the arena, which is hazards, rocks, the warp and own blasts, stranded at time-out; they add up to 100 %), the rivals and Guards the AI destroyed, the rigs it set, the match length and the share of pilot-ticks on each goal. `KYPER_SCORECARD_DETAIL=1` adds each seed's numbers. Same seeds play the same match every run, so the table moves only when the AI (or the world it plays in) does; a single match diverges too much from the next to judge a change by, so judge by the table: with 16 seeds, the mean moves by chance about sd / 4 (±14 credits, ±6 % out). Baseline (2026-12-22, once one AI ship in four started with a mining rig; "before" is the mean without starting rigs):
 
   | | before | mean | sd | min | max |
   |---|---:|---:|---:|---:|---:|
-  | credits banked per pilot | 75.3 | 66.6 | 56.3 | 0.0 | 212.8 |
-  | pilots out | 35.9 % | 35.9 % | 24.1 % | 0.0 % | 100.0 % |
-  | destroyed by the Guards | 7.8 % | 6.2 % | 11.2 % | 0.0 % | 25.0 % |
-  | destroyed by rivals | 10.9 % | 15.6 % | 15.5 % | 0.0 % | 50.0 % |
-  | destroyed by the arena | 45.3 % | 42.2 % | 23.7 % | 0.0 % | 100.0 % |
+  | credits banked per pilot | 66.6 | 39.6 | 30.3 | 0.0 | 98.0 |
+  | pilots out | 35.9 % | 26.6 % | 14.3 % | 0.0 % | 50.0 % |
+  | destroyed by the Guards | 6.2 % | 12.5 % | 15.8 % | 0.0 % | 50.0 % |
+  | destroyed by rivals | 15.6 % | 15.6 % | 15.5 % | 0.0 % | 50.0 % |
+  | destroyed by the arena | 42.2 % | 45.3 % | 20.9 % | 0.0 % | 75.0 % |
   | stranded at time-out | 0.0 % | 0.0 % | 0.0 % | 0.0 % | 0.0 % |
-  | rivals destroyed by AI | 0.4 | 0.6 | 0.6 | 0.0 | 2.0 |
-  | Guards destroyed by AI | 0.6 | 0.8 | 1.3 | 0.0 | 4.0 |
-  | match length (s) | 156.4 | 154.0 | 60.5 | 68.0 | 292.0 |
-  | time on mine | 51.2 % | 50.7 % | 17.3 % | 8.7 % | 79.7 % |
-  | time on search | 9.2 % | 14.7 % | 16.5 % | 0.0 % | 70.8 % |
-  | time on salvage | 9.7 % | 8.5 % | 8.9 % | 0.8 % | 38.2 % |
-  | time on flee | 10.4 % | 6.4 % | 6.8 % | 0.0 % | 27.5 % |
-  | time on call transport | 8.0 % | 6.1 % | 3.3 % | 2.0 % | 15.2 % |
-  | time on engage | 3.0 % | 4.9 % | 5.9 % | 0.0 % | 24.9 % |
-  | time on evacuate | 4.4 % | 4.7 % | 3.6 % | 0.0 % | 13.1 % |
-  | time on wander | 1.6 % | 2.3 % | 3.4 % | 0.0 % | 13.8 % |
-  | time on shoot scout | 0.8 % | 0.6 % | 0.9 % | 0.0 % | 3.0 % |
-  | time on shoot seeker | 0.5 % | 0.6 % | 0.7 % | 0.0 % | 2.4 % |
-  | time on collect | 1.1 % | 0.4 % | 0.9 % | 0.0 % | 2.8 % |
-  | time on take cover | – | 0.0 % | 0.0 % | 0.0 % | 0.1 % |
+  | rivals destroyed by AI | 0.6 | 0.6 | 0.6 | 0.0 | 2.0 |
+  | Guards destroyed by AI | 0.8 | 0.2 | 0.6 | 0.0 | 2.0 |
+  | rigs set by AI | 0.0 | 0.8 | 0.8 | 0.0 | 3.0 |
+  | match length (s) | 154.0 | 120.8 | 44.0 | 68.0 | 208.0 |
+  | time on mine | 50.7 % | 46.7 % | 13.6 % | 21.0 % | 68.9 % |
+  | time on search | 14.7 % | 11.9 % | 8.6 % | 0.0 % | 34.1 % |
+  | time on salvage | 8.5 % | 10.6 % | 8.5 % | 2.3 % | 38.1 % |
+  | time on flee | 6.4 % | 7.5 % | 6.8 % | 0.0 % | 21.6 % |
+  | time on call transport | 6.1 % | 6.7 % | 6.1 % | 0.0 % | 25.8 % |
+  | time on engage | 4.9 % | 4.5 % | 5.1 % | 0.0 % | 17.0 % |
+  | time on evacuate | 4.7 % | 4.2 % | 3.1 % | 0.0 % | 11.5 % |
+  | time on set rig | – | 2.8 % | 3.3 % | 0.0 % | 10.9 % |
+  | time on tend rig | – | 1.8 % | 2.9 % | 0.0 % | 10.9 % |
+  | time on wander | 2.3 % | 1.6 % | 1.9 % | 0.0 % | 6.2 % |
+  | time on collect | 0.4 % | 0.7 % | 0.9 % | 0.0 % | 2.8 % |
+  | time on shoot seeker | 0.6 % | 0.5 % | 0.5 % | 0.0 % | 1.4 % |
+  | time on shoot scout | 0.6 % | 0.4 % | 0.5 % | 0.0 % | 1.5 % |
+  | time on take cover | 0.0 % | 0.1 % | 0.2 % | 0.0 % | 0.8 % |
+  | time on stash | – | 0.0 % | 0.1 % | 0.0 % | 0.5 % |
 
-  No goal not listed took any time (idle: the first tick only; no rig was set, since pilots start without one). Neither using the items nor moving in fights clearly changes how pilots fare over a match: every difference is within chance, as fights take only a tenth of their time. About four in ten are still destroyed by the arena: hazards and rocks are where pilots lose most.
+  No goal not listed took any time (idle: the first tick only). Starting rigs get used, but don't clearly change how pilots fare. The 16 seeds show fewer credits, so both were also played on 64: 65.8 credits per pilot before and 55.6 after (the difference is −10 ± 10, one standard error), 35.9 % and 30.5 % out (−5 ± 4 %), 0.7 rigs set per match. So a rig doesn't pay off for pilots so far, and may cost them a little. Using the other items and moving in fights made no clear difference either, as fights take only a tenth of their time. About four in ten are still destroyed by the arena: hazards and rocks are where pilots lose most.
 - `soak_ai_match` (ignored, release; `KYPER_SEED=<n>`) plays one seed without the megastructure for 3 minutes and prints what the Guards did besides: squads in and lost, probes and what the Guards' intel came from, scouts and their signals; `soak_ai_match_without_guards` plays it without them.
 - `soak_extraction_under_guards` (ignored, release) measures extraction under each alert stage held from the start (`GuardSchedule::Fixed`) and without Guards: on 4 seeds, 4 AI ships play 40 s while the Guards build up, then get a full hold and evacuate, 60 s more. It prints the crystals banked of those loaded, the ships out and lost, transports shot down, and who destroyed each AI ship and whether its transport was out. 2026-12-21, crystals banked of those loaded: without Guards 739 of 1561 (47 %), 6 ships out of 16, 5 lost; Patrol 513 of 1053 (49 %), 4 out, 11 lost; Search 379 of 1437 (26 %), 3 out, 12 lost; Lockdown 264 of 1437 (18 %), 2 out, 13 lost; 0.9–1.9 ms per tick, rising with the Guards in the arena. Transports shot down: 0–1 of 16 extractions per stage. Guards destroyed 6, 5 and 7 AI ships at Patrol, Search and Lockdown, only one of them with its transport out: the Guards cut banking by catching ships before they evacuate (fleeing with a full hold), not by shooting transports. Earlier runs, before the AI's hold was fixed (patched locally), showed the same pattern.
 - Not yet: intercepting other transports, stealing canisters away from rivals' transports, using the beam other than to salvage, tether its transport and tow canisters, using the lights other than to search.

@@ -1,11 +1,14 @@
-//! What an AI ship starts a match with (`docs/PLAN.md` §8, §11.4): a weapon and a fitting
-//! of its own modules, rolled at random, most of it common and a little rare. It is owned,
-//! so a kill drops it (§3.3), and better gear makes a pilot bolder.
+//! What an AI ship starts a match with (`docs/PLAN.md` §8, §11.4): a weapon, a fitting of
+//! its own modules and now and then a mining rig, rolled at random, most of it common and a
+//! little rare. It is owned, so a kill drops it (§3.3), and better modules make a pilot
+//! bolder.
 
 use bevy::prelude::*;
+use rand::RngExt;
 use rand::seq::IndexedRandom;
 
 use crate::fitting::{Bow, Core, Engine, Fitting, Jets, Module, Spine, StockFitting};
+use crate::item::ItemKind;
 use crate::loadout::Loadout;
 use crate::rng::SimRng;
 use crate::weapon::WeaponKind;
@@ -24,6 +27,8 @@ pub struct StartingGearOdds {
     pub jets: Vec<(f32, Jets)>,
     pub cores: Vec<(f32, Core)>,
     pub stern_engines: Vec<(f32, Engine)>,
+    /// The chance (0–1) that it carries a mining rig in its hold.
+    pub mining_rig_chance: f64,
 }
 
 impl Default for StartingGearOdds {
@@ -53,6 +58,8 @@ impl Default for StartingGearOdds {
                 (0.03, Core::Fusion),
             ],
             stern_engines: vec![(0.9, Engine::Large), (0.1, Engine::Vectored)],
+            // One ship in a match of four, on average.
+            mining_rig_chance: 0.25,
         }
     }
 }
@@ -81,6 +88,15 @@ impl StartingGearOdds {
                 Fitting::new(spine).ok()
             })
             .unwrap_or(shape)
+    }
+
+    /// The items it carries in its hold.
+    pub fn roll_items(&self, rng: &mut SimRng) -> Vec<ItemKind> {
+        if rng.random_bool(self.mining_rig_chance.clamp(0.0, 1.0)) {
+            vec![ItemKind::MiningRig]
+        } else {
+            Vec::new()
+        }
     }
 }
 

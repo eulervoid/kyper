@@ -257,7 +257,8 @@ pub fn spawn_ai_ship(commands: &mut Commands, config: &ShipConfig, position: Vec
 }
 
 /// Spawn `MatchSettings::ai_count` ships spread over the arena, clear of rocks and other ships,
-/// each with a weapon and a fitting of its own from `AiConfig::starting_gear`.
+/// each with a weapon, a fitting and perhaps a mining rig of its own from
+/// `AiConfig::starting_gear`.
 pub(crate) fn spawn_ai_ships(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
@@ -317,7 +318,10 @@ pub(crate) fn spawn_ai_ships(
         let weapon = config.starting_gear.roll_weapon(&mut rng);
         let fitting = config.starting_gear.roll_fitting(&mut rng);
         // One with a found weapon carries the cannon as a spare, to fall back on.
-        let mut carried = Gear::default();
+        let mut carried = Gear {
+            items: config.starting_gear.roll_items(&mut rng),
+            ..default()
+        };
         if weapon != Loadout::FREE_WEAPON {
             carried.weapons.push(Loadout::FREE_WEAPON);
         }

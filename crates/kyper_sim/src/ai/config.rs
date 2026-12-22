@@ -50,6 +50,9 @@ pub struct AiConfig {
     /// rival transport called there.
     pub zone_danger_cost: f32,
     pub zone_danger_range: f32,
+    /// Each metre of the route to a zone in the reach of an enemy or a sentry it knows of
+    /// weighs as much as this many more.
+    pub route_danger_cost: f32,
     /// A pilot keeps to the zone it is heading for unless another is this much (m) better.
     pub zone_stickiness: f32,
     /// Once this far (m) inside its zone's rim, a pilot stops and holds the beacon.
@@ -81,6 +84,24 @@ pub struct AiConfig {
     pub raid_hit_fraction: f32,
     /// Distance (m) to keep from a mine beyond its trigger radius.
     pub mine_margin: f32,
+    /// Room (m) to leave between the hull and a rock at cruise speed. Slower, less will do.
+    pub rock_margin: f32,
+    /// A pilot that has not got away from a spot for this long (ticks) though it wants to
+    /// tries another way, sideways off its course for `detour_ticks`.
+    pub stuck_ticks: u32,
+    pub detour_ticks: u32,
+    /// A pilot that has not got nearer to its goal for this long (ticks), nor to work on
+    /// it, gives it up and leaves it alone for `given_up_ticks`.
+    pub give_up_ticks: u32,
+    pub given_up_ticks: u32,
+    /// Shoot a grappler that comes for the pilot from this close (m).
+    pub grappler_range: f32,
+    /// How long (s) a pilot expects to be busy at a rock or a wreck: a sentry whose rock
+    /// turns it that way within this counts as covering the spot.
+    pub errand_secs: f32,
+    /// How long (ticks) a pilot remembers a sentry it no longer sees. Its rock drifts and
+    /// turns, so where it aims gets less certain.
+    pub sentry_memory_ticks: u32,
     /// Distance (m) to keep off the megastructure's cross-sections while flying through
     /// its openings.
     pub megastructure_clearance: f32,
@@ -210,6 +231,7 @@ impl Default for AiConfig {
             // Worth flying about half the arena round to avoid a fight.
             zone_danger_cost: 150.0,
             zone_danger_range: 60.0,
+            route_danger_cost: 1.0,
             zone_stickiness: 30.0,
             zone_inset: 6.0,
             collect_range: 40.0,
@@ -226,6 +248,14 @@ impl Default for AiConfig {
             raid_standoff: 15.0,
             raid_hit_fraction: 0.8,
             mine_margin: 2.5,
+            rock_margin: 1.5,
+            stuck_ticks: 2 * TICK_HZ as u32,
+            detour_ticks: TICK_HZ as u32,
+            give_up_ticks: 20 * TICK_HZ as u32,
+            given_up_ticks: 45 * TICK_HZ as u32,
+            grappler_range: 35.0,
+            errand_secs: 20.0,
+            sentry_memory_ticks: 40 * TICK_HZ as u32,
             // The hull reaches 1.4 m out from the centre; the openings are at least 18 m wide.
             megastructure_clearance: 4.0,
             starting_gear: StartingGearOdds::default(),

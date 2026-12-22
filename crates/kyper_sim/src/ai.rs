@@ -1,14 +1,14 @@
-//! AI pilots. They drive ships through [`ShipInput`] like players do, and only know
-//! about enemy ships that are in their [`Sight`] (PLAN §7.3).
+//! AI pilots. They drive ships through [`ShipInput`] like players do, and only know about
+//! enemy ships that are in their [`Sight`] (PLAN §7.3).
 //!
 //! Each pilot re-evaluates its goal every few ticks. Emergencies come first, by priority:
-//! shoot down a seeker hunting it, then a Guard scout signalling about it (PLAN §9.4), flee a
-//! visible enemy it expects to lose against and hide behind a rock, fight a visible enemy, taking
-//! cover to restore a broken shield.
+//! shoot down a seeker hunting it, then a Guard scout signalling about it (PLAN §9.4), then a
+//! grappler that holds it or comes for it, flee a visible enemy it expects to lose against and
+//! hide behind a rock, fight a visible enemy, taking cover to restore a broken shield.
 //! Then it gets out in time: with a full-ish hold, or while an extraction still fits before
 //! the match ends (with precious cargo, before the Lockdown), it flies to an extraction zone,
 //! calls a transport and docks with it, or in respawn matches tethers it and loads it. Then it
-//! searches where it lost the enemy it fought or where it heard something it can't see (PLAN
+//! shoots a scavenger that carries off crystals, or searches where it lost the enemy it fought or where it heard something it can't see (PLAN
 //! §7.5). While no transport can be called, it stashes a full-ish hold in a canister.
 //!
 //! With nothing urgent it does the job that pays best for the time it takes, the risk from
@@ -21,15 +21,18 @@
 //! before they evacuate.
 //!
 //! Whatever the goal, pilots steer around rocks, through the megastructure's openings
-//! (PLAN §6.8) and clear of the mines they see, and recharge a broken shield and repair the
+//! (PLAN §6.8), clear of the mines they see and out of the reach of the sentries they know
+//! of, where they take no job either. One that gets nowhere tries another way, then gives the
+//! job up for a while. They recharge a broken shield and repair the
 //! hull, out of sight if it can wait. The other items serve the goal: rockets in a fight,
 //! mines, smoke and decoys to get away, flares and probes to look for an enemy (`items`).
 //!
 //! By topic: `config` tunes them, `goals` chooses each pilot's goal (`goals::extraction`
 //! when to leave, `goals::jobs` what pays best), `flying` turns it
-//! into input, `combat` moves it in a fight, `items` uses what the hold
-//! carries, `steering` keeps them off rocks and
-//! mines; `loot` judges what to take, `gear` rolls what they start with.
+//! into input, `combat` moves it in a fight, `items` uses what the hold carries, `steering`
+//! keeps them off rocks, mines and sentries' reach, `sentries` is what they remember of those,
+//! `progress` notices when they are stuck, `routes` tells how long and dangerous a way is;
+//! `loot` judges what to take, `gear` rolls what they start with.
 
 mod combat;
 mod config;
@@ -38,6 +41,9 @@ mod gear;
 mod goals;
 mod items;
 mod loot;
+mod progress;
+mod routes;
+mod sentries;
 mod steering;
 
 use std::f32::consts::TAU;
@@ -65,7 +71,9 @@ use flying::fly_to_goals;
 pub use gear::StartingGearOdds;
 pub(crate) use goals::choose_goals;
 pub(crate) use items::use_items;
-pub(crate) use steering::{avoid_mine, seek, steer_around_rocks};
+use progress::{GivenUp, Progress};
+use sentries::KnownSentry;
+pub(crate) use steering::{Airspace, Craft, FlightCourse};
 
 #[derive(Component, Reflect, Debug, Clone)]
 #[reflect(Component)]
@@ -83,6 +91,12 @@ pub struct AiPilot {
     /// How long (ticks) it takes to notice a shell, a rocket or a charging gun, within
     /// `AiConfig`'s dodge reaction range.
     pub dodge_reaction_ticks: u32,
+    /// How it is getting on with its goal.
+    progress: Progress,
+    /// What it gave up on and leaves alone for now.
+    given_up: Vec<GivenUp>,
+    /// The sentries it has seen lately.
+    sentries: Vec<KnownSentry>,
 }
 
 /// What a pilot remembers of a mining rig it set.
@@ -104,6 +118,9 @@ impl Default for AiPilot {
             rig: None,
             weave: Weave::default(),
             dodge_reaction_ticks: 0,
+            progress: Progress::new(Vec2::ZERO, 0),
+            given_up: Vec::new(),
+            sentries: Vec::new(),
         }
     }
 }
@@ -119,6 +136,12 @@ pub enum AiGoal {
     /// opening fire at `fire_from_tick` (the pilot's reaction time).
     ShootScout {
         scout: Entity,
+        fire_from_tick: u64,
+    },
+    /// Shoot down a grappler that comes for us or holds us, or a scavenger that carries off
+    /// crystals, opening fire at `fire_from_tick` (the pilot's reaction time).
+    ShootDrone {
+        drone: Entity,
         fire_from_tick: u64,
     },
     /// Get away from `threat`, for `reason`: hide at `hide_at`, behind a rock from where it
@@ -214,6 +237,7 @@ impl AiGoal {
         match self {
             AiGoal::ShootSeeker { .. }
             | AiGoal::ShootScout { .. }
+            | AiGoal::ShootDrone { .. }
             | AiGoal::Flee { .. }
             | AiGoal::Engage { .. }
             | AiGoal::TakeCover { .. }
@@ -231,6 +255,42 @@ impl AiGoal {
             | AiGoal::Mine { .. }
             | AiGoal::Wander { .. } => false,
         }
+    }
+
+    /// What the pilot does this for, if it can leave it alone and do something else
+    /// instead: what it may give up on.
+    fn errand(self) -> Option<Entity> {
+        match self {
+            AiGoal::Stash {
+                canister: CarriedCanister::Towed(canister),
+            }
+            | AiGoal::Bank { canister, .. } => Some(canister),
+            AiGoal::Collect { pickup } => Some(pickup),
+            AiGoal::Salvage { body } => Some(body),
+            AiGoal::Mine { asteroid } => Some(asteroid),
+            AiGoal::SetRig { rock } | AiGoal::TendRig { rock, .. } => Some(rock),
+            AiGoal::CallTransport { zone } => Some(zone),
+            AiGoal::Idle
+            | AiGoal::ShootSeeker { .. }
+            | AiGoal::ShootScout { .. }
+            | AiGoal::ShootDrone { .. }
+            | AiGoal::Flee { .. }
+            | AiGoal::Engage { .. }
+            | AiGoal::TakeCover { .. }
+            | AiGoal::Search { .. }
+            | AiGoal::Evacuate { .. }
+            | AiGoal::Stash {
+                canister: CarriedCanister::Mounted(_),
+            }
+            | AiGoal::Raid { .. }
+            | AiGoal::Wander { .. } => None,
+        }
+    }
+
+    /// Whether `other` is the same thing to do, though its details may have changed.
+    fn same_as(self, other: AiGoal) -> bool {
+        std::mem::discriminant(&self) == std::mem::discriminant(&other)
+            && self.errand() == other.errand()
     }
 }
 

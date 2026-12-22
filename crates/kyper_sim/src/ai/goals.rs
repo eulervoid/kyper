@@ -16,9 +16,12 @@ use bevy::prelude::*;
 use rand::RngExt;
 
 use super::combat::{StationaryFighter, is_charging};
+use super::flying::safe_vein_point;
 use super::gear::gear_grade;
 use super::loot::LootSense;
-use super::{AiConfig, AiGoal, AiPilot, FleeReason, OwnRig};
+use super::routes::RouteMap;
+use super::sentries::{KnownSentry, SentryQuery, remember_sentries};
+use super::{AiConfig, AiGoal, AiPilot, FleeReason, GivenUp, OwnRig, Progress};
 use crate::SimTick;
 use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidShape};
@@ -29,6 +32,7 @@ use crate::decoy::Decoy;
 use crate::drill::{Drill, DrillConfig};
 use crate::extraction_zone::ExtractionZone;
 use crate::fitting::Fitting;
+use crate::grappler::Grappler;
 use crate::guards::{GuardConfig, GuardScout, GuardShip, firepower};
 use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig};
@@ -36,13 +40,15 @@ use crate::inventory::InventoryConfig;
 use crate::item::{ItemConfig, ItemKind, ItemUse};
 use crate::light::{ContactKind, LightConfig, Sight};
 use crate::match_loop::{MatchSettings, RunningMatch};
-use crate::megastructure::{MegastructureFootprint, MegastructureOpenings};
+use crate::megastructure::MegastructureFootprint;
 use crate::noise::Noises;
 use crate::pickup::Pickup;
 use crate::rig::{MiningRig, RigConfig};
 use crate::rng::SimRng;
 use crate::salvage::{Derelict, HatchContents, Salvage, SalvageConfig};
+use crate::scavenger::{Scavenger, ScavengerTask};
 use crate::seeker::Seeker;
+use crate::sentry::SentryConfig;
 use crate::ship::{Ship, ShipInactive};
 use crate::ship_stats::ModuleConfig;
 use crate::transport::{Transport, TransportConfig};
@@ -66,7 +72,7 @@ pub(crate) struct GoalWorld<'w, 's> {
     weapon_configs: WeaponConfigs<'w>,
     item_config: Res<'w, ItemConfig>,
     footprint: Res<'w, MegastructureFootprint>,
-    openings: Res<'w, MegastructureOpenings>,
+    routes: RouteMap<'w>,
     inventory_config: Res<'w, InventoryConfig>,
     crystal_config: Res<'w, CrystalConfig>,
     drill_config: Res<'w, DrillConfig>,
@@ -99,11 +105,25 @@ pub(crate) struct GoalWorld<'w, 's> {
     canisters: Query<'w, 's, (Entity, &'static Canister, &'static Position)>,
     pickups: Query<'w, 's, (Entity, &'static Position, &'static Pickup)>,
     /// The rocks that hold crystals.
-    asteroids: Query<'w, 's, (Entity, &'static Position, &'static CrystalDeposit), With<Asteroid>>,
+    asteroids: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static Position,
+            &'static CrystalDeposit,
+            &'static Rotation,
+        ),
+        With<Asteroid>,
+    >,
     /// Every rock, to hide behind.
     rocks: Query<'w, 's, (&'static Position, &'static AsteroidShape), With<Asteroid>>,
     seekers: Query<'w, 's, &'static Seeker>,
     scouts: Query<'w, 's, &'static GuardScout>,
+    grapplers: Query<'w, 's, (&'static Grappler, &'static Position)>,
+    scavengers: Query<'w, 's, (&'static Scavenger, &'static Position)>,
+    sentry_config: Res<'w, SentryConfig>,
+    sentries: SentryQuery<'w, 's>,
     derelicts: Query<
         'w,
         's,
@@ -117,26 +137,6 @@ pub(crate) struct GoalWorld<'w, 's> {
     zones: Query<'w, 's, (Entity, &'static ExtractionZone)>,
     rigs: Query<'w, 's, &'static MiningRig>,
     decoys: Query<'w, 's, &'static Decoy>,
-}
-
-impl GoalWorld<'_, '_> {
-    /// Where a pilot at `from` heads first to get to `to`, if the megastructure is in the way.
-    fn waypoint(&self, from: Vec2, to: Vec2) -> Option<Vec2> {
-        self.openings.waypoint(
-            from,
-            to,
-            self.config.megastructure_clearance,
-            self.arena.radius,
-        )
-    }
-
-    /// How far (m) it is from `from` to `to`, round the megastructure if it is in the way.
-    fn route_length(&self, from: Vec2, to: Vec2) -> f32 {
-        match self.waypoint(from, to) {
-            Some(waypoint) => from.distance(waypoint) + waypoint.distance(to),
-            None => from.distance(to),
-        }
-    }
 }
 
 /// A pilot about to choose: its ship, its goal so far, and what it makes of what it sees.
@@ -171,6 +171,53 @@ struct Situation<'a> {
     enemy: Option<Entity>,
     /// The mining rig it set.
     rig: Option<OwnRig>,
+    /// What it gave up on for now.
+    given_up: &'a [GivenUp],
+    /// The sentries it knows of.
+    sentries: &'a [KnownSentry],
+}
+
+impl Situation<'_> {
+    /// Whether a sentry the pilot knows of covers `spot`, or will while the pilot is there.
+    fn is_covered(&self, world: &GoalWorld, spot: Vec2) -> bool {
+        self.sentries.iter().any(|sentry| {
+            sentry.reaches(
+                &world.sentry_config,
+                *world.tick,
+                spot,
+                world.config.errand_secs,
+            )
+        })
+    }
+
+    /// Whether the vein of `rock` can be drilled out of the sentries' reach.
+    fn has_safe_vein(&self, world: &GoalWorld, rock: Entity) -> bool {
+        world
+            .asteroids
+            .get(rock)
+            .is_ok_and(|(_, position, deposit, rotation)| {
+                safe_vein_point(
+                    deposit,
+                    Isometry2d::new(position.0, Rot2::from(*rotation)),
+                    self.here,
+                    self.sentries,
+                    &world.config,
+                    &world.sentry_config,
+                    *world.tick,
+                )
+                .is_some()
+            })
+    }
+
+    fn enemy_in_sight(&self, world: &GoalWorld) -> bool {
+        self.sight.visible.iter().any(|&e| world.ships.contains(e))
+    }
+
+    fn gave_up_on(&self, target: Entity) -> bool {
+        self.given_up
+            .iter()
+            .any(|given_up| given_up.target == target)
+    }
 }
 
 pub(crate) fn choose_goals(
@@ -213,6 +260,14 @@ pub(crate) fn choose_goals(
             config.shortest_dodge_reaction_ticks..=config.longest_dodge_reaction_ticks,
         );
         let here = position.0;
+        pilot.given_up.retain(|given_up| tick < given_up.until_tick);
+        remember_sentries(
+            &mut pilot.sentries,
+            sight,
+            &world.sentries,
+            *world.tick,
+            config.sentry_memory_ticks,
+        );
         let weapon = combat_weapon(weapons, hold, &world.weapon_configs);
         pilot.rig = pilot
             .rig
@@ -245,15 +300,24 @@ pub(crate) fn choose_goals(
             enemies: known_enemies(sight, &world),
             enemy: target_enemy(here, sight, weapon, &world),
             rig: pilot.rig,
+            given_up: &pilot.given_up,
+            sentries: &pilot.sentries,
         };
         let way_out = extraction::way_out(&situation, &world);
         let spare_secs = extraction::spare_secs(&situation, &world, way_out);
+        let under_charge = situation.enemy.is_some_and(|enemy| {
+            world.ships.get(enemy).is_ok_and(|(_, weapons, ..)| {
+                is_charging(weapons.active(), *world.tick, pilot.dodge_reaction_ticks)
+            })
+        });
         let goal = shoot_seeker(&situation, &world)
             .or_else(|| shoot_scout(&situation, &world))
+            .or_else(|| shoot_grappler(&situation, &world))
             .or_else(|| flee(&situation, &world))
             .or_else(|| take_cover(&situation, &world))
             .or_else(|| engage(&situation, &world))
             .or_else(|| extraction::leave(&situation, &world, way_out, spare_secs))
+            .or_else(|| shoot_scavenger(&situation, &world))
             .or_else(|| search(&situation, &world))
             .or_else(|| extraction::stash(&situation, &world, way_out))
             .or_else(|| jobs::best_job(&situation, &world, spare_secs))
@@ -265,12 +329,10 @@ pub(crate) fn choose_goals(
                 .next_launch_tick
                 .max(tick + config.reaction_ticks as u64);
         }
+        if !goal.same_as(pilot.goal) {
+            pilot.progress = Progress::new(here, tick);
+        }
         pilot.goal = goal;
-        let under_charge = situation.enemy.is_some_and(|enemy| {
-            world.ships.get(enemy).is_ok_and(|(_, weapons, ..)| {
-                is_charging(weapons.active(), *world.tick, pilot.dodge_reaction_ticks)
-            })
-        });
         pilot
             .weave
             .advance(*world.tick, under_charge, config, &mut rng);
@@ -371,6 +433,81 @@ fn shoot_scout(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
     Some(AiGoal::ShootScout {
         scout,
         fire_from_tick,
+    })
+}
+
+/// When to open fire on `drone`: the reaction time after it first went for it.
+fn drone_fire_from_tick(situation: &Situation, world: &GoalWorld, drone: Entity) -> u64 {
+    if let AiGoal::ShootDrone {
+        drone: shooting,
+        fire_from_tick,
+    } = situation.goal
+        && shooting == drone
+    {
+        fire_from_tick
+    } else {
+        world.tick.0 + world.config.reaction_ticks as u64
+    }
+}
+
+/// A grappler that holds the ship, or, with no enemy in sight, one that comes for it: it
+/// closes in faster than a ship gets away, but two or three hits do for it.
+fn shoot_grappler(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
+    let ship = situation.ship;
+    let threat = |entity: Entity| {
+        let (grappler, position) = world.grapplers.get(entity).ok()?;
+        match *grappler {
+            Grappler::Reeling { target } if target == ship => Some(-1.0),
+            Grappler::Approaching { target }
+                if target == ship && !situation.enemy_in_sight(world) =>
+            {
+                Some(position.0.distance(situation.here))
+                    .filter(|&distance| distance <= world.config.grappler_range)
+            }
+            Grappler::Drifting
+            | Grappler::Searching { .. }
+            | Grappler::Approaching { .. }
+            | Grappler::Reeling { .. }
+            | Grappler::Retreating { .. } => None,
+        }
+    };
+    let (drone, _) = situation
+        .sight
+        .visible
+        .iter()
+        .filter_map(|&entity| Some((entity, threat(entity)?)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))?;
+    Some(AiGoal::ShootDrone {
+        drone,
+        fire_from_tick: drone_fire_from_tick(situation, world, drone),
+    })
+}
+
+/// A scavenger in sight that tows crystals away, while there is room for them and the hold
+/// isn't full enough to leave: shot down, it drops them. It is soon home, so this comes before
+/// looking into a noise, which is often its beam's.
+fn shoot_scavenger(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
+    if situation.enemy_in_sight(world) || situation.fill >= world.config.evacuate_fill {
+        return None;
+    }
+    let (drone, _) = nearest(
+        situation.here,
+        situation.sight.visible.iter().filter_map(|&entity| {
+            let (scavenger, position) = world.scavengers.get(entity).ok()?;
+            let ScavengerTask::Towing { loot } = scavenger.task else {
+                return None;
+            };
+            let worth_having = world.pickups.get(loot).is_ok_and(|(.., pickup)| {
+                pickup.thing().is_none() && pickup.fits(situation.hold, &world.hold_config)
+            });
+            (worth_having && !situation.is_covered(world, position.0))
+                .then_some((entity, position.0))
+        }),
+    )
+    .filter(|(_, distance)| *distance <= world.config.collect_range)?;
+    Some(AiGoal::ShootDrone {
+        drone,
+        fire_from_tick: drone_fire_from_tick(situation, world, drone),
     })
 }
 

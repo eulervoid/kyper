@@ -6,6 +6,7 @@ use bevy::prelude::*;
 use rand::RngExt;
 
 use super::AiConfig;
+use super::steering::FlightCourse;
 use crate::SimTick;
 use crate::explosion::Burst;
 use crate::health::Shield;
@@ -203,23 +204,26 @@ pub(super) fn strafe_direction(
         .find(is_clear)
 }
 
-/// Thrust (length <= 1) to stay `distance` (m) from an enemy `offset` away while strafing
+/// The course to stay `distance` (m) from an enemy `offset` away while strafing
 /// along `strafe`, keeping pace with it.
 pub(super) fn circle(
     offset: Vec2,
-    velocity: Vec2,
     enemy_velocity: Vec2,
     distance: f32,
     strafe: Option<Vec2>,
     config: &AiConfig,
-) -> Vec2 {
+) -> FlightCourse {
     // Full speed until this close (m) to where it wants to be.
     const ARRIVAL: f32 = 6.0;
     let closing = ((offset.length() - distance) / ARRIVAL).clamp(-1.0, 1.0) * config.cruise_speed;
     let wanted = enemy_velocity
         + offset.normalize_or(Vec2::X) * closing
         + strafe.unwrap_or(Vec2::ZERO) * config.strafe_speed;
-    ((wanted.clamp_length_max(config.fight_speed) - velocity) * 0.25).clamp_length_max(1.0)
+    FlightCourse {
+        velocity: wanted.clamp_length_max(config.fight_speed),
+        // It turns round again about as soon, so what lies farther ahead isn't in the way.
+        arrives_in: 1.0,
+    }
 }
 
 /// `thrust` (world space) with the hull's nose turned `towards` the enemy, where the ship is
@@ -233,7 +237,7 @@ pub(super) fn face(towards: Vec2, thrust: Vec2, rotation: Rotation) -> Steering 
     }
 }
 
-/// Full thrust out of the blast of `projectile`, a shell or rocket at `position`, if it is
+/// The way (unit vector) out of the blast of `projectile`, a shell or rocket at `position`, if it is
 /// about to pass or go off near a ship at `here`: across its course, to the side the ship is
 /// on. `None` before the pilot has had `reaction_ticks` to notice it. Bolts are too fast.
 pub(super) fn dodge(

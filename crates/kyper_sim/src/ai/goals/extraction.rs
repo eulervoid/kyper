@@ -8,6 +8,7 @@ use super::jobs::work_begun;
 use super::{GoalWorld, Situation, nearest};
 use crate::TICK_HZ;
 use crate::ai::AiGoal;
+use crate::ai::routes::{KnownDangers, Route};
 use crate::guards::{GuardAlert, GuardSchedule};
 use crate::input::CarriedCanister;
 use crate::match_loop::DeathRule;
@@ -51,7 +52,7 @@ pub(super) fn way_out(situation: &Situation, world: &GoalWorld) -> WayOut {
     }
 }
 
-/// The zone with the shortest route, counting the enemies known near it and the rival
+/// The zone with the shortest and least dangerous route, counting the enemies known near it and the rival
 /// transports called there as a detour each; of those it can't get out by in time, the
 /// quickest.
 fn best_zone(situation: &Situation, world: &GoalWorld) -> WayOut {
@@ -61,12 +62,20 @@ fn best_zone(situation: &Situation, world: &GoalWorld) -> WayOut {
     } else {
         None
     };
+    let dangers = KnownDangers {
+        sentries: situation.sentries,
+        enemies: &situation.enemies,
+    };
     let match_secs = secs_until(world, world.running.end_tick);
     world
         .zones
         .iter()
+        .filter(|(entity, _)| !situation.gave_up_on(*entity))
         .map(|(entity, zone)| {
-            let route = world.route_length(situation.here, zone.centre());
+            let Route {
+                length: route,
+                danger,
+            } = world.routes.route(situation.here, zone.centre(), dangers);
             let enemies = situation
                 .enemies
                 .iter()
@@ -84,7 +93,8 @@ fn best_zone(situation: &Situation, world: &GoalWorld) -> WayOut {
             } else {
                 0.0
             };
-            let detour = (enemies + rivals) as f32 * config.zone_danger_cost;
+            let detour = (enemies + rivals) as f32 * config.zone_danger_cost
+                + danger * config.route_danger_cost;
             let secs = extraction_secs(world, route, zone.centre());
             // Too late for a detour: only the time counts.
             let late = secs > match_secs;
@@ -206,7 +216,11 @@ pub(super) fn stash(situation: &Situation, world: &GoalWorld, way_out: WayOut) -
                 world
                     .canisters
                     .iter()
-                    .filter(|(_, canister, _)| canister.has_room(canister_config))
+                    .filter(|(entity, canister, position)| {
+                        canister.has_room(canister_config)
+                            && !situation.gave_up_on(*entity)
+                            && !situation.is_covered(world, position.0)
+                    })
                     .map(|(e, _, p)| (e, p.0)),
             )
             .map(|(canister, distance)| (CarriedCanister::Towed(canister), distance))

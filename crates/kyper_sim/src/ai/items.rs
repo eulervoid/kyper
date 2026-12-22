@@ -330,6 +330,7 @@ impl Carrier<'_> {
             | AiGoal::Idle
             | AiGoal::ShootSeeker { .. }
             | AiGoal::ShootScout { .. }
+            | AiGoal::ShootDrone { .. }
             | AiGoal::Evacuate { .. }
             | AiGoal::Stash { .. }
             | AiGoal::TendRig { .. }

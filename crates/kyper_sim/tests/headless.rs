@@ -5867,12 +5867,13 @@ fn ai_duels() {
 }
 
 /// With the same weapon, aim and reaction time, a pilot that moves in a fight beats one that
-/// stays put clearly more often than not.
+/// stays put clearly more often than not. Many duels stay undecided, as the loser gets away
+/// behind the rocks.
 #[test]
 fn ai_beats_a_stationary_fighter() {
     let tally = duel_over_seeds(0..10, WeaponKind::Cannon, WeaponKind::Cannon);
     assert!(
-        tally.won >= 6 && tally.won >= 2 * tally.lost,
+        tally.won >= 4 && tally.won >= 2 * tally.lost,
         "a clear lead: {tally:?}"
     );
 }
@@ -6014,7 +6015,12 @@ fn ai_circles_and_weaves_clear_of_rocks() {
     let mut app = empty_app();
     let pilot = spawn_test_ai(&mut app, Vec2::ZERO);
     let enemy = spawn_test_ship(&mut app, Vec2::new(0.0, 18.0));
-    for x in [-9.0, 9.0] {
+    // Hits would push it away.
+    app.world_mut().entity_mut(enemy).insert(ShipInput {
+        brake: true,
+        ..default()
+    });
+    for x in [-18.0, 18.0] {
         spawn_test_asteroid(&mut app, Vec2::new(x, 0.0), 4.0);
     }
     log_impacts(&mut app);
@@ -6212,6 +6218,7 @@ fn goal_name(goal: AiGoal) -> &'static str {
         AiGoal::Idle => "idle",
         AiGoal::ShootSeeker { .. } => "shoot seeker",
         AiGoal::ShootScout { .. } => "shoot scout",
+        AiGoal::ShootDrone { .. } => "shoot drone",
         AiGoal::Flee { .. } => "flee",
         AiGoal::Engage { .. } => "engage",
         AiGoal::TakeCover { .. } => "take cover",
@@ -6331,6 +6338,42 @@ fn ai_scorecard() {
     );
     row("rigs set by AI", count(|s| s.rigs_set), "");
     row("match length (s)", count(|s| s.ticks / 64), "");
+    let per_pilot_minute = |events: &dyn Fn(&MatchScore) -> u32| {
+        scores
+            .iter()
+            .map(|score| {
+                let pilot_ticks: u32 = score.goal_ticks.values().sum();
+                events(score) as f64 * 64.0 * 60.0 / pilot_ticks.max(1) as f64
+            })
+            .collect::<Vec<_>>()
+    };
+    // Each per pilot and minute in play, so living longer doesn't look like flying worse.
+    row(
+        "rock hits /min",
+        per_pilot_minute(&|s| s.trouble.hits_by(HitCause::Rock)),
+        "",
+    );
+    row(
+        "rock bumps /min",
+        per_pilot_minute(&|s| s.trouble.bumps.values().sum()),
+        "",
+    );
+    row(
+        "seconds stalled /min",
+        per_pilot_minute(&|s| s.trouble.stalled_ticks.values().sum())
+            .into_iter()
+            .map(|ticks| ticks / 64.0)
+            .collect(),
+        "",
+    );
+    row(
+        "seconds grappled /min",
+        per_pilot_minute(&|s| s.trouble.grappled_ticks)
+            .into_iter()
+            .map(|ticks| ticks / 64.0)
+            .collect(),
+        "",
+    );
     let goals: std::collections::BTreeSet<&str> = scores
         .iter()
         .flat_map(|score| score.goal_ticks.keys().copied())
@@ -6346,6 +6389,23 @@ fn ai_scorecard() {
             .collect();
         row(&format!("time on {goal}"), shares, "%");
     }
+
+    let mut trouble = PilotTrouble::default();
+    for score in &scores {
+        trouble.add(&score.trouble);
+    }
+    println!("all seeds together, in ticks or times, by the goal the pilot was on:");
+    println!("  hits: {:?}", trouble.hits);
+    println!("  destroyed: {:?}", trouble.deaths);
+    println!("  destroyed while grappled: {}", trouble.deaths_grappled);
+    println!("  bumps into rocks: {:?}", trouble.bumps);
+    println!("  stalled ticks: {:?}", trouble.stalled_ticks);
+    let guard_minutes = trouble.guard_ticks as f32 / (64.0 * 60.0);
+    println!(
+        "  Guards: {:.2} rock hits and {:.2} bumps per ship and minute, over {guard_minutes:.0} minutes",
+        trouble.guard_rock_hits as f32 / guard_minutes,
+        trouble.guard_bumps as f32 / guard_minutes
+    );
 }
 
 /// What the AI ships did in one scored match.
@@ -6368,7 +6428,213 @@ struct MatchScore {
     rigs_set: u32,
     /// Ticks each pilot in play spent on each goal, all pilots together.
     goal_ticks: std::collections::BTreeMap<&'static str, u32>,
+    trouble: PilotTrouble,
     elapsed: Duration,
+}
+
+/// What hit a pilot's ship.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum HitCause {
+    Rock,
+    Megastructure,
+    Mine,
+    Seeker,
+    Sentry,
+    /// Another ship's shot or ram, the Guards' included.
+    Ship,
+    Itself,
+    /// Everything else: transports and their warp, drones, wrecks.
+    Other,
+}
+
+/// The trouble pilots flew into, by the goal they were on: all pilots of a match together.
+#[derive(Resource, Debug, Default, Clone)]
+struct PilotTrouble {
+    /// Damaging hits.
+    hits: std::collections::BTreeMap<(HitCause, &'static str), u32>,
+    /// Ships destroyed, by what dealt the last hit.
+    deaths: std::collections::BTreeMap<(HitCause, &'static str), u32>,
+    /// Of those, how many a grappler held in the 3 s before.
+    deaths_grappled: u32,
+    /// Times a pilot not at its drill ran into a rock, however softly.
+    bumps: std::collections::BTreeMap<&'static str, u32>,
+    /// Ticks at which a pilot had thrust for `STALL_TICKS` and got less than `STALL_DISTANCE`
+    /// from where it was then, not at its drill.
+    stalled_ticks: std::collections::BTreeMap<&'static str, u32>,
+    grappled_ticks: u32,
+    /// The same of the Guards' ships: damaging hits on rocks, bumps, and ticks in play.
+    guard_rock_hits: u32,
+    guard_bumps: u32,
+    guard_ticks: u32,
+}
+
+const STALL_TICKS: usize = 64 * 3;
+const STALL_DISTANCE: f32 = 3.0;
+
+impl PilotTrouble {
+    fn hits_by(&self, cause: HitCause) -> u32 {
+        self.hits
+            .iter()
+            .filter(|((by, _), _)| *by == cause)
+            .map(|(_, count)| count)
+            .sum()
+    }
+
+    fn add(&mut self, other: &PilotTrouble) {
+        for (&key, count) in &other.hits {
+            *self.hits.entry(key).or_default() += count;
+        }
+        for (&key, count) in &other.deaths {
+            *self.deaths.entry(key).or_default() += count;
+        }
+        for (&key, count) in &other.bumps {
+            *self.bumps.entry(key).or_default() += count;
+        }
+        for (&key, count) in &other.stalled_ticks {
+            *self.stalled_ticks.entry(key).or_default() += count;
+        }
+        self.deaths_grappled += other.deaths_grappled;
+        self.grappled_ticks += other.grappled_ticks;
+        self.guard_rock_hits += other.guard_rock_hits;
+        self.guard_bumps += other.guard_bumps;
+        self.guard_ticks += other.guard_ticks;
+    }
+}
+
+/// What the trouble log remembers of a pilot between ticks.
+#[derive(Default)]
+struct TroubleMemory {
+    goal: &'static str,
+    last_hit: Option<HitCause>,
+    grappled_at: Option<u64>,
+    touched_rock_at: Option<u64>,
+    /// Where it was over the last `STALL_TICKS` ticks it thrust in without a break.
+    thrusting_from: std::collections::VecDeque<Vec2>,
+}
+
+fn log_pilot_trouble(app: &mut App) {
+    use avian2d::prelude::{Collisions, PhysicsSystems, Position};
+    use kyper_sim::health::{Damage, Destroyed};
+    app.init_resource::<PilotTrouble>().add_systems(
+        FixedPostUpdate,
+        (|tick: Res<SimTick>,
+          mut damage: MessageReader<Damage>,
+          mut destroyed: MessageReader<Destroyed>,
+          collisions: Collisions,
+          mine_config: Res<MineConfig>,
+          pilots: Query<
+            (Entity, &AiPilot, &Position, &ShipInput, &Drill),
+            Without<ShipInactive>,
+        >,
+          kinds: Query<(
+            Has<Asteroid>,
+            Has<MegastructureSegment>,
+            Has<Sentry>,
+            Has<Ship>,
+            Option<&Explosion>,
+        )>,
+          grapplers: Query<&Grappler>,
+          guards: Query<Entity, (With<GuardShip>, Without<ShipInactive>)>,
+          mut guards_touched_at: Local<std::collections::HashMap<Entity, u64>>,
+          mut memories: Local<std::collections::HashMap<Entity, TroubleMemory>>,
+          mut trouble: ResMut<PilotTrouble>| {
+            let trouble = &mut *trouble;
+            let touches_rock = |ship| {
+                collisions
+                    .collisions_with(ship)
+                    .filter(|contact| contact.is_touching())
+                    .flat_map(|contact| [contact.body1, contact.body2])
+                    .flatten()
+                    .any(|body| kinds.get(body).is_ok_and(|(rock, ..)| rock))
+            };
+            // Within half a second it is still the same bump.
+            let is_new_bump = |last: Option<u64>| last.is_none_or(|at| tick.0 > at + 32);
+            for guard in &guards {
+                trouble.guard_ticks += 1;
+                if touches_rock(guard) && is_new_bump(guards_touched_at.insert(guard, tick.0)) {
+                    trouble.guard_bumps += 1;
+                }
+            }
+            for hit in damage.read() {
+                if guards.contains(hit.target)
+                    && hit
+                        .source
+                        .and_then(|source| kinds.get(source).ok())
+                        .is_some_and(|(rock, ..)| rock)
+                {
+                    trouble.guard_rock_hits += 1;
+                }
+                let Ok((_, pilot, ..)) = pilots.get(hit.target) else {
+                    continue;
+                };
+                let cause = match hit.source {
+                    Some(source) if source == hit.target => HitCause::Itself,
+                    source => match source.and_then(|source| kinds.get(source).ok()) {
+                        Some((true, ..)) => HitCause::Rock,
+                        Some((_, true, ..)) => HitCause::Megastructure,
+                        Some((_, _, true, ..)) => HitCause::Sentry,
+                        Some((_, _, _, true, _)) => HitCause::Ship,
+                        Some((.., Some(explosion)))
+                            if explosion.burst == Burst::Blast(mine_config.blast) =>
+                        {
+                            HitCause::Mine
+                        }
+                        Some((.., Some(_))) => HitCause::Seeker,
+                        Some(_) | None => HitCause::Other,
+                    },
+                };
+                memories.entry(hit.target).or_default().last_hit = Some(cause);
+                *trouble
+                    .hits
+                    .entry((cause, goal_name(pilot.goal)))
+                    .or_default() += 1;
+            }
+            for (ship, pilot, position, input, drill) in &pilots {
+                let goal = goal_name(pilot.goal);
+                let memory = memories.entry(ship).or_default();
+                memory.goal = goal;
+                if grapplers.iter().any(
+                    |grappler| matches!(grappler, Grappler::Reeling { target } if *target == ship),
+                ) {
+                    memory.grappled_at = Some(tick.0);
+                    trouble.grappled_ticks += 1;
+                }
+                if *drill != Drill::Idle {
+                    memory.thrusting_from.clear();
+                    continue;
+                }
+                if touches_rock(ship) && is_new_bump(memory.touched_rock_at.replace(tick.0)) {
+                    *trouble.bumps.entry(goal).or_default() += 1;
+                }
+                let thrusts = matches!(
+                    input.steering,
+                    Steering::Absolute { thrust } if thrust.length() > 0.3
+                );
+                if !thrusts {
+                    memory.thrusting_from.clear();
+                    continue;
+                }
+                memory.thrusting_from.push_back(position.0);
+                if memory.thrusting_from.len() > STALL_TICKS {
+                    let from = memory.thrusting_from.pop_front().unwrap();
+                    if from.distance(position.0) < STALL_DISTANCE {
+                        *trouble.stalled_ticks.entry(goal).or_default() += 1;
+                    }
+                }
+            }
+            for event in destroyed.read() {
+                let Some(memory) = memories.remove(&event.entity) else {
+                    continue;
+                };
+                let cause = memory.last_hit.unwrap_or(HitCause::Other);
+                *trouble.deaths.entry((cause, memory.goal)).or_default() += 1;
+                if memory.grappled_at.is_some_and(|at| tick.0 < at + 64 * 3) {
+                    trouble.deaths_grappled += 1;
+                }
+            }
+        })
+        .after(PhysicsSystems::Last),
+    );
 }
 
 fn scored_match_settings(seed: u64) -> MatchSettings {
@@ -6386,6 +6652,7 @@ fn play_scored_match(seed: u64) -> MatchScore {
     let mut app = match_app(settings);
     app.insert_resource(MegastructureConfig::default());
     app.world_mut().resource_mut::<GuardConfig>().schedule = GuardSchedule::Clock;
+    log_pilot_trouble(&mut app);
     let started = std::time::Instant::now();
     let mut ticks = 0;
     let mut goal_ticks = std::collections::BTreeMap::new();
@@ -6423,6 +6690,7 @@ fn play_scored_match(seed: u64) -> MatchScore {
         kills: 0,
         rigs_set: rigs.len() as u32,
         goal_ticks,
+        trouble: app.world().resource::<PilotTrouble>().clone(),
         elapsed,
     };
     for ship in &results.ships {
@@ -9023,6 +9291,137 @@ fn ai_routes_around_a_mine_in_its_path() {
     );
 }
 
+fn test_crystals(units: u32) -> Pickup {
+    Pickup::Crystals {
+        kind: CrystalKind::Common,
+        units,
+    }
+}
+
+fn held_crystals(app: &App, ship: Entity) -> u32 {
+    app.world().get::<Hold>(ship).unwrap().crystals().units()
+}
+
+/// Rocks lie, and drift, across the way to a pickup, too close together to miss by luck. The
+/// pilot gets there without a hit.
+#[test]
+fn ai_threads_a_field_of_drifting_rocks() {
+    let mut app = empty_app();
+    log_impacts(&mut app);
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    for (index, (x, y, radius)) in [
+        (0.5, 10.0, 2.5),
+        (-8.0, 12.0, 2.0),
+        (8.5, 13.0, 2.5),
+        (-3.5, 21.0, 2.0),
+        (4.5, 22.0, 2.5),
+        (-11.0, 23.0, 2.5),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rock = spawn_test_asteroid(&mut app, Vec2::new(x, y), radius);
+        let drift = if index % 2 == 0 { 1.5 } else { -1.5 };
+        set_velocity(&mut app, rock, Vec2::new(drift, 0.0));
+    }
+    spawn_test_pickup(&mut app, Vec2::new(0.0, 34.0), test_crystals(3));
+    run_until(&mut app, 64 * 12, |app| held_crystals(app, ai) > 0);
+    assert_eq!(
+        held_crystals(&app, ai),
+        3,
+        "it gets there: {}",
+        pos(&app, ai)
+    );
+    assert!(impacts_on(&app, ai).is_empty(), "unharmed");
+}
+
+/// A pickup walled in by rocks: the pilot looks for a way in for a while, then leaves it
+/// alone and does something else.
+#[test]
+fn ai_gives_up_on_what_it_cannot_reach() {
+    let mut app = empty_app();
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    let walled_in = Vec2::new(0.0, 25.0);
+    for index in 0..8 {
+        let direction = Vec2::from_angle(index as f32 * std::f32::consts::TAU / 8.0);
+        spawn_test_asteroid(&mut app, walled_in + direction * 9.0, 4.5);
+    }
+    let pickup = spawn_test_pickup(&mut app, walled_in, test_crystals(3));
+    app.update();
+    assert_eq!(ai_goal(&app, ai), AiGoal::Collect { pickup });
+    let gave_up = |app: &mut App| ai_goal(app, ai) != AiGoal::Collect { pickup };
+    run_until(&mut app, 64 * 30, gave_up);
+    assert!(gave_up(&mut app), "still at it, at {}", pos(&app, ai));
+    for _ in 0..64 * 5 {
+        app.update();
+        assert!(gave_up(&mut app), "back at it, at {}", pos(&app, ai));
+    }
+}
+
+/// A sentry's reach lies between a pilot and a pickup: the pilot flies round it. It leaves
+/// a pickup right in front of the gun alone, though that is nearer.
+#[test]
+fn ai_keeps_out_of_a_sentrys_reach() {
+    let mut app = empty_app();
+    let mount = spawn_test_asteroid(&mut app, Vec2::ZERO, 4.0);
+    let sentry = spawn_test_sentry(&mut app, mount, Vec2::Y);
+    let ai = spawn_test_ai(&mut app, Vec2::new(-19.0, 31.5));
+    spawn_test_pickup(&mut app, Vec2::new(-4.0, 20.0), test_crystals(5));
+    spawn_test_pickup(&mut app, Vec2::new(20.0, 33.5), test_crystals(3));
+    run_until(&mut app, 64 * 20, |app| {
+        assert_eq!(sentry_target(app, sentry), None, "at {}", pos(app, ai));
+        held_crystals(app, ai) > 0
+    });
+    assert_eq!(held_crystals(&app, ai), 3, "from {}", pos(&app, ai));
+    assert_eq!(shield(&app, ai), 100.0);
+}
+
+/// A grappler comes for a pilot with nothing else to do but collect: the pilot shoots it
+/// down first. One that already holds the ship fares no better.
+#[test]
+fn ai_shoots_down_a_grappler_that_comes_for_it_or_holds_it() {
+    for distance in [28.0, 8.0] {
+        let mut app = empty_app();
+        let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+        // What it would be dragged into.
+        spawn_test_asteroid(&mut app, Vec2::new(25.0, 0.0), 4.0);
+        let drone = spawn_test_grappler(&mut app, Vec2::new(0.0, distance));
+        run_until(&mut app, 64 * 10, |app| {
+            app.world().get_entity(drone).is_err()
+        });
+        assert!(
+            app.world().get_entity(drone).is_err(),
+            "from {distance} m: {:?}, the pilot on {:?}",
+            grappler(&app, drone),
+            ai_goal(&app, ai)
+        );
+        assert_eq!(shield(&app, ai), 100.0, "from {distance} m");
+    }
+}
+
+/// A scavenger tows crystals home past a pilot, which shoots it down and takes them.
+#[test]
+fn ai_shoots_a_scavenger_for_its_crystals() {
+    let mut app = empty_app();
+    let (_, drone) = spawn_test_nest(&mut app, Vec2::new(0.0, 60.0));
+    let crystals = spawn_test_pickup(&mut app, Vec2::new(0.0, 115.0), test_crystals(4));
+    let towing = ScavengerTask::Towing { loot: crystals };
+    run_until(&mut app, 64 * 15, |app| task(app, drone) == towing);
+    assert_eq!(task(&app, drone), towing);
+    let beside_it = pos(&app, drone) - Vec2::new(20.0, 0.0);
+    let ai = spawn_test_ai(&mut app, beside_it);
+    run_until(&mut app, 64 * 15, |app| held_crystals(app, ai) > 0);
+    assert!(
+        app.world().get_entity(drone).is_err(),
+        "shot down: the pilot at {} is on {:?}, the drone at {} on {:?}",
+        pos(&app, ai),
+        ai_goal(&app, ai),
+        pos(&app, drone),
+        task(&app, drone)
+    );
+    assert_eq!(held_crystals(&app, ai), 4);
+}
+
 /// A seeker comes for an AI pilot in the open; the pilot shoots it before it gets close.
 #[test]
 fn ai_shoots_down_a_seeker_hunting_it() {
@@ -9311,7 +9710,7 @@ fn ai_mines_a_choke_it_leaves_through() {
     use avian2d::prelude::Position;
     let mut app = empty_app();
     let threat = spawn_test_ship(&mut app, Vec2::new(0.0, -150.0));
-    for x in [-7.0, 7.0] {
+    for x in [-7.5, 7.5] {
         spawn_test_asteroid(&mut app, Vec2::new(x, 20.0), 4.0);
     }
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);

@@ -22,16 +22,13 @@ use serde::{Deserialize, Serialize};
 
 use super::intel::{GuardContact, GuardIntel, IntelSource};
 use super::{ARRIVAL_TRIES, GuardArrivals, GuardConfig, GuardShip, ZONE_CLEARANCE, roam_waypoint};
-use crate::ai::{AiConfig, avoid_mine, steer_around_rocks};
+use crate::ai::{Airspace, Craft, FlightCourse};
 use crate::arena::ArenaConfig;
-use crate::asteroid::Asteroid;
 use crate::concealment::Optics;
 use crate::extraction_zone::{ExtractionZone, clear_of_zones};
 use crate::health::{Destroyed, Health};
 use crate::light::{Exposure, LightConfig, Observable, Sight};
 use crate::match_loop::{MatchState, RunningMatch};
-use crate::megastructure::MegastructureSegment;
-use crate::mine::{Mine, MineConfig};
 use crate::noise::{NoiseKind, Noises};
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive};
@@ -350,11 +347,8 @@ pub(super) fn think_scouts(
 pub(super) fn steer_scouts(
     tick: Res<SimTick>,
     config: Res<GuardConfig>,
-    ai_config: Res<AiConfig>,
-    mine_config: Res<MineConfig>,
-    spatial: SpatialQuery,
+    airspace: Airspace,
     mut scouts: Query<(
-        Entity,
         &GuardScout,
         &mut Exposure,
         &Position,
@@ -363,11 +357,9 @@ pub(super) fn steer_scouts(
         Forces,
     )>,
     ships: Query<(&Position, &LinearVelocity), (With<Ship>, Without<GuardScout>)>,
-    mines: Query<&Position, (With<Mine>, Without<GuardScout>)>,
-    obstacles: Query<(), Or<(With<Asteroid>, With<MegastructureSegment>)>>,
 ) {
     let scout_config = &config.scout;
-    for (entity, scout, mut exposure, position, sight, mass, mut forces) in &mut scouts {
+    for (scout, mut exposure, position, sight, mass, mut forces) in &mut scouts {
         let here = position.0;
         let velocity = forces.linear_velocity();
         // Towards `point`, slowing down to hover there.
@@ -403,16 +395,19 @@ pub(super) fn steer_scouts(
         }
 
         let force_cap = scout_config.thrust_force.max(1e-3);
-        let mut thrust = ((wanted - velocity) * scout_config.steering_rate * mass.value()
-            / force_cap)
-            .clamp_length_max(1.0);
-        thrust = steer_around_rocks(&spatial, entity, here, velocity, thrust, |e| {
-            obstacles.contains(e)
-        });
-        let keep_out = mine_config.trigger_radius + ai_config.mine_margin;
-        for mine in sight.visible.iter().filter_map(|&e| mines.get(e).ok()) {
-            thrust = avoid_mine(here, velocity, thrust, mine.0, keep_out);
-        }
+        let craft = Craft {
+            here,
+            velocity,
+            acceleration: force_cap / mass.value(),
+            radius: scout_config.radius,
+            sight,
+            sentries: &[],
+        };
+        let course = FlightCourse {
+            velocity: wanted,
+            arrives_in: f32::INFINITY,
+        };
+        let thrust = airspace.steer(&craft, course);
         forces.apply_force(thrust * force_cap);
     }
 }

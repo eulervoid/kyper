@@ -7,14 +7,12 @@ use avian2d::prelude::*;
 use bevy::prelude::*;
 
 use super::{GuardConfig, GuardShip};
-use crate::ai::{AiConfig, avoid_mine, seek, steer_around_rocks};
-use crate::asteroid::Asteroid;
+use crate::ai::{AiConfig, Airspace, Craft, FlightCourse};
 use crate::input::{ShipInput, Steering};
 use crate::light::Sight;
-use crate::megastructure::MegastructureSegment;
-use crate::mine::{Mine, MineConfig};
 use crate::seeker::Seeker;
 use crate::ship::{ShipInactive, Turret};
+use crate::ship_stats::ShipStats;
 use crate::transport::Transport;
 use crate::weapon::{WeaponConfigs, WeaponKind, Weapons};
 use crate::{SimTick, TICK_HZ};
@@ -80,8 +78,7 @@ pub(crate) fn fly_guards(
     config: Res<GuardConfig>,
     ai_config: Res<AiConfig>,
     weapon_configs: WeaponConfigs,
-    mine_config: Res<MineConfig>,
-    spatial: SpatialQuery,
+    airspace: Airspace,
     mut pilots: Query<
         (
             Entity,
@@ -92,17 +89,18 @@ pub(crate) fn fly_guards(
             &LinearVelocity,
             &Sight,
             &Weapons,
+            (&ShipStats, &Mass),
         ),
         (With<GuardShip>, Without<ShipInactive>),
     >,
     bodies: Query<(&Position, Option<&LinearVelocity>)>,
     guards: Query<(Entity, &Position), (With<GuardShip>, Without<ShipInactive>)>,
     seekers: Query<&Seeker>,
-    mines: Query<&Position, With<Mine>>,
     transports: Query<(), With<Transport>>,
-    obstacles: Query<(), Or<(With<Asteroid>, With<MegastructureSegment>)>>,
 ) {
-    for (ship, pilot, mut input, position, turret, velocity, sight, weapons) in &mut pilots {
+    for (ship, pilot, mut input, position, turret, velocity, sight, weapons, (stats, mass)) in
+        &mut pilots
+    {
         let here = position.0;
         let barrel = turret.direction();
         let weapon = weapons.active().kind();
@@ -134,7 +132,7 @@ pub(crate) fn fly_guards(
             })
         };
         let mut next = ShipInput::default();
-        let mut thrust = Vec2::ZERO;
+        let mut course = FlightCourse::STOP;
 
         // A seeker shows itself while it hunts: shoot it first, with no handicaps.
         let hunting_seeker = sight.visible.iter().copied().find(
@@ -146,11 +144,11 @@ pub(crate) fn fly_guards(
                 && next.aim.length() < range
                 && clear_line(next.aim, next.aim.length());
             let away = here + (here - seeker_position).normalize_or(Vec2::X) * config.engage_range;
-            thrust = seek(here, velocity.0, away, config.attack_speed, 0.0);
+            course = FlightCourse::towards(here, away, config.attack_speed, 0.0);
         } else {
             match pilot.order {
                 GuardOrder::Lead { point, speed } => {
-                    thrust = seek(here, velocity.0, point, speed, 8.0);
+                    course = FlightCourse::towards(here, point, speed, 8.0);
                     next.aim = point - here;
                 }
                 GuardOrder::Follow {
@@ -161,18 +159,13 @@ pub(crate) fn fly_guards(
                     if let Some((leader_position, leader_velocity)) = body(leader) {
                         let slot =
                             leader_position + heading.perp() * -offset.x - *heading * offset.y;
-                        thrust = seek(
-                            here,
-                            velocity.0 - leader_velocity,
-                            slot,
-                            config.attack_speed,
-                            4.0,
-                        );
+                        course = FlightCourse::towards(here, slot, config.attack_speed, 4.0)
+                            .moving_with(leader_velocity);
                         next.aim = *heading;
                     }
                 }
                 GuardOrder::Search { point } => {
-                    thrust = seek(here, velocity.0, point, config.search_speed, 6.0);
+                    course = FlightCourse::towards(here, point, config.search_speed, 6.0);
                     let offset = point - here;
                     let sweep = tick.0 as f32 / TICK_HZ as f32 * ai_config.search_sweep_rate;
                     next.aim = if offset.length() > 6.0 {
@@ -205,13 +198,8 @@ pub(crate) fn fly_guards(
                                 target_position + *escape * config.cutter_range
                             }
                         };
-                        thrust = seek(
-                            here,
-                            velocity.0 - target_velocity,
-                            station,
-                            config.attack_speed,
-                            6.0,
-                        );
+                        course = FlightCourse::towards(here, station, config.attack_speed, 6.0)
+                            .moving_with(target_velocity);
                         let aim = intercept(target_position, target_velocity);
                         next.aim = Rot2::radians(pilot.aim_error) * aim;
                         let burst_cycle =
@@ -238,13 +226,15 @@ pub(crate) fn fly_guards(
             }
         }
 
-        thrust = steer_around_rocks(&spatial, ship, here, velocity.0, thrust, |e| {
-            obstacles.contains(e)
-        });
-        let keep_out = mine_config.trigger_radius + ai_config.mine_margin;
-        for mine in sight.visible.iter().filter_map(|&e| mines.get(e).ok()) {
-            thrust = avoid_mine(here, velocity.0, thrust, mine.0, keep_out);
-        }
+        let craft = Craft {
+            here,
+            velocity: velocity.0,
+            acceleration: stats.forward.force / mass.0.max(1e-3),
+            radius: stats.hull_reach(),
+            sight,
+            sentries: &[],
+        };
+        let thrust = airspace.steer(&craft, course);
         next.steering = Steering::Absolute { thrust };
         input.set_if_neq(next);
     }

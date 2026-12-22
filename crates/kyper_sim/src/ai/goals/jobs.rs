@@ -53,6 +53,7 @@ pub(super) fn best_job(
         .filter(|job| job.secs <= spare_secs)
         .chain(rigs::settings(situation, world, spare_secs))
         .chain(veins(situation, world, spare_secs))
+        .filter(|job| is_open(job, situation, world))
         .map(|job| {
             let stickiness = if job.goal == situation.goal {
                 world.config.job_stickiness
@@ -66,6 +67,37 @@ pub(super) fn best_job(
         .map(|(goal, _)| goal)
 }
 
+/// Whether the pilot can take a job: it hasn't just given up on it, and no sentry it knows of
+/// covers the place where it would hold still for it.
+fn is_open(job: &Job, situation: &Situation, world: &GoalWorld) -> bool {
+    let gave_up = job
+        .goal
+        .errand()
+        .is_some_and(|target| situation.gave_up_on(target));
+    let covered = match job.goal {
+        AiGoal::Mine { asteroid: rock } | AiGoal::SetRig { rock } => {
+            !situation.has_safe_vein(world, rock)
+        }
+        AiGoal::Collect { .. } | AiGoal::Salvage { .. } | AiGoal::TendRig { .. } => {
+            situation.is_covered(world, job.site)
+        }
+        AiGoal::Raid { .. } | AiGoal::Bank { .. } => false,
+        AiGoal::Idle
+        | AiGoal::ShootSeeker { .. }
+        | AiGoal::ShootScout { .. }
+        | AiGoal::ShootDrone { .. }
+        | AiGoal::Flee { .. }
+        | AiGoal::Engage { .. }
+        | AiGoal::TakeCover { .. }
+        | AiGoal::Search { .. }
+        | AiGoal::CallTransport { .. }
+        | AiGoal::Evacuate { .. }
+        | AiGoal::Stash { .. }
+        | AiGoal::Wander { .. } => false,
+    };
+    !gave_up && !covered
+}
+
 /// Whether the pilot has its drill clamped on or a hatch half open for its goal: leaving
 /// now would waste that.
 pub(super) fn work_begun(situation: &Situation) -> bool {
@@ -77,6 +109,7 @@ pub(super) fn work_begun(situation: &Situation) -> bool {
         AiGoal::Idle
         | AiGoal::ShootSeeker { .. }
         | AiGoal::ShootScout { .. }
+        | AiGoal::ShootDrone { .. }
         | AiGoal::Flee { .. }
         | AiGoal::Engage { .. }
         | AiGoal::TakeCover { .. }
@@ -104,7 +137,7 @@ fn opening_hatch(situation: &Situation, body: Entity) -> bool {
 /// certain right next to one, none `danger_range` away.
 fn risk(situation: &Situation, world: &GoalWorld, site: Vec2) -> f32 {
     let here = situation.here;
-    let via = world.waypoint(here, site).unwrap_or(here);
+    let via = world.routes.waypoint(here, site).unwrap_or(here);
     situation
         .enemies
         .iter()
@@ -131,7 +164,7 @@ pub(super) fn approach_secs(
     site: Vec2,
     standoff: f32,
 ) -> f32 {
-    let route = (world.route_length(situation.here, site) - standoff).max(0.0);
+    let route = (world.routes.length(situation.here, site) - standoff).max(0.0);
     route / (world.config.cruise_speed * 0.6)
 }
 
@@ -314,12 +347,12 @@ fn veins(situation: &Situation, world: &GoalWorld, spare_secs: f32) -> impl Iter
     world
         .asteroids
         .iter()
-        .filter(|(rock, position, deposit)| {
+        .filter(|(rock, position, deposit, ..)| {
             deposit.reserve > 0
                 && situation.rig.is_none_or(|rig| rig.rock != *rock)
                 && position.0.distance(situation.here) <= config.mine_range
         })
-        .filter_map(move |(rock, position, deposit)| {
+        .filter_map(move |(rock, position, deposit, ..)| {
             let setup = if clamped == Some(rock) {
                 0.0
             } else {

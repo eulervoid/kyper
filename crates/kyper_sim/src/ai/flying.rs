@@ -12,7 +12,9 @@ use super::combat::{
 };
 use super::goals::combat_weapon;
 use super::loot::{LootSense, Room};
-use super::steering::{avoid_mine, seek, steer_around_rocks};
+use super::progress::{GivenUp, Outcome, Progress};
+use super::sentries::KnownSentry;
+use super::steering::{Airspace, Craft, FlightCourse};
 use super::{AiConfig, AiGoal, AiPilot};
 use crate::arena::ArenaConfig;
 use crate::asteroid::Asteroid;
@@ -22,18 +24,19 @@ use crate::canister_mount::CanisterMounts;
 use crate::crystal::CrystalDeposit;
 use crate::drill::{Drill, DrillConfig};
 use crate::extraction_zone::ExtractionZone;
+use crate::grappler::Grappler;
 use crate::health::Shield;
 use crate::hold::{Hold, HoldConfig};
 use crate::input::{CarriedCanister, InventoryAction, ShipInput, Steering};
 use crate::inventory::{InventoryConfig, within_reach};
 use crate::light::Sight;
 use crate::megastructure::{MegastructureOpenings, MegastructureSegment};
-use crate::mine::{Mine, MineConfig};
 use crate::pickup::Pickup;
 use crate::rocket::RocketConfig;
 use crate::salvage::{Derelict, HatchContents, SpotState};
+use crate::sentry::SentryConfig;
 use crate::ship::{Ship, ShipInactive, Turret};
-use crate::ship_stats::ModuleConfig;
+use crate::ship_stats::{ModuleConfig, ShipStats};
 use crate::transport::{Transport, TransportConfig, TransportState};
 use crate::weapon::{Projectile, WeaponConfigs, WeaponKind, Weapons};
 use crate::{SimTick, TICK_HZ};
@@ -45,8 +48,8 @@ pub(super) struct FlightWorld<'w, 's> {
     config: Res<'w, AiConfig>,
     weapon_configs: WeaponConfigs<'w>,
     transport_config: Res<'w, TransportConfig>,
-    mine_config: Res<'w, MineConfig>,
     rocket_config: Res<'w, RocketConfig>,
+    sentry_config: Res<'w, SentryConfig>,
     beam_config: Res<'w, BeamConfig>,
     drill_config: Res<'w, DrillConfig>,
     hold_config: Res<'w, HoldConfig>,
@@ -54,7 +57,9 @@ pub(super) struct FlightWorld<'w, 's> {
     modules: Res<'w, ModuleConfig>,
     arena: Res<'w, ArenaConfig>,
     openings: Res<'w, MegastructureOpenings>,
+    airspace: Airspace<'w, 's>,
     spatial: SpatialQuery<'w, 's>,
+    obstacles: Query<'w, 's, (), Or<(With<Asteroid>, With<MegastructureSegment>)>>,
     bodies: Query<'w, 's, (&'static Position, Option<&'static LinearVelocity>)>,
     ships: Query<'w, 's, (&'static Shield, &'static Weapons), With<Ship>>,
     projectiles: Query<
@@ -87,11 +92,22 @@ pub(super) struct FlightWorld<'w, 's> {
             &'static LinearVelocity,
         ),
     >,
-    mines: Query<'w, 's, &'static Position, With<Mine>>,
     pickups: Query<'w, 's, &'static Pickup>,
     canisters: Query<'w, 's, &'static Canister>,
     zones: Query<'w, 's, &'static ExtractionZone>,
-    obstacles: Query<'w, 's, (), Or<(With<Asteroid>, With<MegastructureSegment>)>>,
+    grapplers: Query<'w, 's, &'static Grappler>,
+    rocks: Query<'w, 's, &'static Position, With<Asteroid>>,
+}
+
+impl FlightWorld<'_, '_> {
+    /// Where the target of an errand is.
+    fn destination(&self, target: Entity) -> Option<Vec2> {
+        self.zones
+            .get(target)
+            .map(ExtractionZone::centre)
+            .or_else(|_| self.bodies.get(target).map(|(position, _)| position.0))
+            .ok()
+    }
 }
 
 /// A pilot at the controls this tick: its ship and what its weapon can do.
@@ -153,17 +169,18 @@ impl Cockpit<'_> {
         target: Vec2,
         speed: f32,
         arrival_radius: f32,
-    ) -> Vec2 {
+    ) -> FlightCourse {
         let config = &world.config;
-        match world.openings.waypoint(
+        let course = match world.openings.waypoint(
             self.here,
             target,
             config.megastructure_clearance,
             world.arena.radius,
         ) {
-            Some(waypoint) => seek(self.here, velocity, waypoint, speed, 0.0),
-            None => seek(self.here, velocity, target, speed, arrival_radius),
-        }
+            Some(waypoint) => FlightCourse::towards(self.here, waypoint, speed, 0.0),
+            None => FlightCourse::towards(self.here, target, speed, arrival_radius),
+        };
+        course.moving_with(self.velocity - velocity)
     }
 
     /// How the pilot gets what it wants into the hold: take it, or first throw out what
@@ -187,8 +204,7 @@ pub(super) fn fly_to_goals(
     world: FlightWorld,
     mut pilots: Query<
         (
-            Entity,
-            &AiPilot,
+            &mut AiPilot,
             &mut ShipInput,
             (&Position, &Rotation),
             &Turret,
@@ -198,6 +214,7 @@ pub(super) fn fly_to_goals(
             (&Hold, &CanisterMounts),
             &TractorBeam,
             &Drill,
+            (&ShipStats, &Mass),
             Has<StationaryFighter>,
         ),
         Without<ShipInactive>,
@@ -205,8 +222,7 @@ pub(super) fn fly_to_goals(
 ) {
     let config = &world.config;
     for (
-        ship,
-        pilot,
+        mut pilot,
         mut input,
         (position, rotation),
         turret,
@@ -216,6 +232,7 @@ pub(super) fn fly_to_goals(
         (hold, mounts),
         beam,
         drill,
+        (stats, mass),
         stationary,
     ) in &mut pilots
     {
@@ -252,22 +269,28 @@ pub(super) fn fly_to_goals(
         };
         let mut next = ShipInput {
             // Fight with the best weapon aboard: equip it once (a press acts once).
-            inventory: pilot
-                .goal
-                .fights()
-                .then(|| combat_weapon(weapons, hold, &world.weapon_configs))
-                .filter(|&wanted| wanted != weapons.fitted())
-                .map(InventoryAction::Equip),
+            inventory: match pilot.goal {
+                AiGoal::ShootDrone { .. } => Some(drone_weapon(weapons, hold)),
+                goal => goal
+                    .fights()
+                    .then(|| combat_weapon(weapons, hold, &world.weapon_configs)),
+            }
+            .filter(|&wanted| wanted != weapons.fitted())
+            .map(InventoryAction::Equip),
             ..default()
         };
-        // World-space thrust: AI pilots fly twin-stick (`Steering::Absolute`).
-        let thrust = match pilot.goal {
-            AiGoal::Idle => Vec2::ZERO,
+        let goal = pilot.goal;
+        let mut course = match goal {
+            AiGoal::Idle => FlightCourse::STOP,
             AiGoal::ShootSeeker { seeker } => shoot_seeker(&cockpit, &world, &mut next, seeker),
             AiGoal::ShootScout {
                 scout,
                 fire_from_tick,
             } => shoot_scout(&cockpit, &world, &mut next, scout, fire_from_tick),
+            AiGoal::ShootDrone {
+                drone,
+                fire_from_tick,
+            } => shoot_drone(&cockpit, &world, &mut next, drone, fire_from_tick),
             AiGoal::Flee {
                 threat, hide_at, ..
             } => flee(&cockpit, &world, &mut next, threat, hide_at),
@@ -285,7 +308,7 @@ pub(super) fn fly_to_goals(
             AiGoal::CallTransport { zone } => call_transport(&cockpit, &world, &mut next, zone),
             AiGoal::Evacuate { transport } => evacuate(&cockpit, &world, &mut next, transport),
             AiGoal::Stash { canister } => stash(&cockpit, &world, &mut next, canister),
-            AiGoal::SetRig { rock } => set_rig(&cockpit, &world, &mut next, rock),
+            AiGoal::SetRig { rock } => set_rig(&cockpit, &world, &mut next, rock, &pilot.sentries),
             AiGoal::TendRig { rock, canister } => {
                 tend_rig(&cockpit, &world, &mut next, rock, canister)
             }
@@ -296,12 +319,78 @@ pub(super) fn fly_to_goals(
             } => bank(&cockpit, &world, &mut next, canister, transport),
             AiGoal::Collect { pickup } => collect(&cockpit, &world, &mut next, pickup),
             AiGoal::Salvage { body } => salvage(&cockpit, &world, &mut next, body),
-            AiGoal::Mine { asteroid } => mine(&cockpit, &world, &mut next, asteroid),
+            AiGoal::Mine { asteroid } => {
+                mine(&cockpit, &world, &mut next, asteroid, &pilot.sentries)
+            }
             AiGoal::Wander { point } => wander(&cockpit, &world, &mut next, point),
         };
 
-        // Get out of the blast of a shell or rocket coming at it. It sees a shot while it
-        // sees who fired it, like a player.
+        // A drill busy on a rock the pilot no longer mines is aborted: a fresh press.
+        let drill_busy = match *drill {
+            Drill::Approaching { .. } | Drill::Drilling { .. } => true,
+            Drill::Idle | Drill::Releasing { .. } => false,
+        };
+        let mining = if let AiGoal::Mine { asteroid } | AiGoal::SetRig { rock: asteroid } = goal {
+            Some(asteroid)
+        } else {
+            None
+        };
+        if drill_busy && drill.rock() != mining {
+            next.drill = !input.drill;
+        }
+
+        let here = cockpit.here;
+        // Weaving in a fight, it may well stay around one spot.
+        let at_work = drill_busy
+            || next.beacon
+            || matches!(goal, AiGoal::Engage { .. })
+            || goal
+                .errand()
+                .is_some_and(|target| beam.target() == Some(target))
+            || matches!(goal, AiGoal::TendRig { canister: Some(canister), .. }
+                if beam.target() == Some(canister));
+        if at_work {
+            pilot.progress = Progress::new(here, world.tick.0);
+        } else {
+            let remaining = goal
+                .errand()
+                .and_then(|target| world.destination(target))
+                .map(|destination| destination.distance(here));
+            match pilot.progress.update(
+                config,
+                world.tick.0,
+                here,
+                remaining,
+                course.velocity.length(),
+            ) {
+                Outcome::FlyOn { turn } => {
+                    course.velocity = Rot2::radians(turn) * course.velocity;
+                }
+                Outcome::GiveUp => {
+                    pilot.progress = Progress::new(here, world.tick.0);
+                    match goal.errand() {
+                        // Think again right away, about something else.
+                        Some(target) => {
+                            pilot.given_up.push(GivenUp {
+                                target,
+                                until_tick: world.tick.0 + config.given_up_ticks as u64,
+                            });
+                            pilot.next_think_tick = 0;
+                        }
+                        None => {
+                            // Wander somewhere else.
+                            if let AiGoal::Wander { .. } = goal {
+                                pilot.goal = AiGoal::Idle;
+                                pilot.next_think_tick = 0;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Get out of the blast of a shell or rocket coming at it, whatever its goal. It sees a
+        // shot while it sees who fired it, like a player.
         let incoming = world
             .projectiles
             .iter()
@@ -311,7 +400,7 @@ pub(super) fn fly_to_goals(
                     projectile,
                     shot_position.0,
                     shot_velocity.0,
-                    cockpit.here,
+                    here,
                     velocity.0,
                     *world.tick,
                     pilot.dodge_reaction_ticks,
@@ -319,51 +408,40 @@ pub(super) fn fly_to_goals(
                     &world.rocket_config,
                 )
             });
-        // Circling an enemy, it keeps its nose on it.
-        let facing = if let AiGoal::Engage { enemy, .. } = pilot.goal
+        if let Some(way) = incoming {
+            course = FlightCourse {
+                velocity: velocity.0 + way * config.cruise_speed,
+                arrives_in: f32::INFINITY,
+            };
+        }
+        // Circling an enemy, it keeps its nose on it, also round a rock.
+        let facing = if let AiGoal::Engage { enemy, .. } = goal
             && !stationary
             && incoming.is_none()
         {
             let enemy = world.bodies.get(enemy).ok();
-            enemy.map(|(enemy_position, _)| enemy_position.0 - cockpit.here)
+            enemy.map(|(enemy_position, _)| enemy_position.0 - here)
         } else {
             None
         };
-        let wanted = incoming.unwrap_or(thrust);
 
-        // Steer around rocks (except the one being mined or getting a rig) and the megastructure in the way.
-        let mining =
-            if let AiGoal::Mine { asteroid } | AiGoal::SetRig { rock: asteroid } = pilot.goal {
-                Some(asteroid)
-            } else {
-                None
+        // The drill flies the ship itself.
+        next.steering = if drill_busy || next.brake && course == FlightCourse::STOP {
+            Steering::Absolute { thrust: Vec2::ZERO }
+        } else {
+            let craft = Craft {
+                here,
+                velocity: velocity.0,
+                acceleration: stats.forward.force / mass.0.max(1e-3),
+                radius: stats.hull_reach(),
+                sight,
+                sentries: &pilot.sentries,
             };
-        // A drill busy on a rock the pilot no longer mines is aborted: a fresh press.
-        let drill_busy = match *drill {
-            Drill::Approaching { .. } | Drill::Drilling { .. } => true,
-            Drill::Idle | Drill::Releasing { .. } => false,
-        };
-        if drill_busy && drill.rock() != mining {
-            next.drill = !input.drill;
-        }
-        let here = cockpit.here;
-        let mut thrust = steer_around_rocks(&world.spatial, ship, here, velocity.0, wanted, |e| {
-            world.obstacles.contains(e) && Some(e) != mining
-        });
-
-        // Keep clear of the mines in sight.
-        let keep_out = world.mine_config.trigger_radius + config.mine_margin;
-        for mine in sight
-            .visible
-            .iter()
-            .filter_map(|&e| world.mines.get(e).ok())
-        {
-            thrust = avoid_mine(here, velocity.0, thrust, mine.0, keep_out);
-        }
-
-        next.steering = match facing {
-            Some(enemy_offset) if thrust == wanted => face(enemy_offset, thrust, *rotation),
-            Some(_) | None => Steering::Absolute { thrust },
+            let thrust = world.airspace.steer(&craft, course);
+            match facing {
+                Some(enemy_offset) => face(enemy_offset, thrust, *rotation),
+                None => Steering::Absolute { thrust },
+            }
         };
         input.set_if_neq(next);
     }
@@ -376,10 +454,10 @@ fn shoot_seeker(
     world: &FlightWorld,
     next: &mut ShipInput,
     seeker: Entity,
-) -> Vec2 {
+) -> FlightCourse {
     let config = &world.config;
     let Ok((target, target_velocity)) = world.bodies.get(seeker) else {
-        return Vec2::ZERO;
+        return FlightCourse::STOP;
     };
     next.aim = cockpit.intercept(world, target.0, target_velocity.map_or(Vec2::ZERO, |v| v.0));
     next.fire =
@@ -397,10 +475,10 @@ fn shoot_scout(
     next: &mut ShipInput,
     scout: Entity,
     fire_from_tick: u64,
-) -> Vec2 {
+) -> FlightCourse {
     let config = &world.config;
     let Ok((target, target_velocity)) = world.bodies.get(scout) else {
-        return Vec2::ZERO;
+        return FlightCourse::STOP;
     };
     next.aim = cockpit.intercept(world, target.0, target_velocity.map_or(Vec2::ZERO, |v| v.0));
     next.fire = world.tick.0 >= fire_from_tick
@@ -408,9 +486,67 @@ fn shoot_scout(
         && cockpit.in_range(next.aim.length());
     let offset = target.0 - cockpit.here;
     if cockpit.in_range(offset.length() * 1.5) {
-        Vec2::ZERO
+        FlightCourse::STOP
     } else {
         cockpit.steer(world, cockpit.velocity, target.0, config.cruise_speed, 0.0)
+    }
+}
+
+/// The weapon for a small thing close by: the fitted one, unless that is a grenade launcher,
+/// whose own blast would hit the ship, and there is another aboard.
+fn drone_weapon(weapons: &Weapons, hold: &Hold) -> WeaponKind {
+    std::iter::once(weapons.fitted())
+        .chain(hold.weapons().iter().copied())
+        .find(|kind| match kind {
+            WeaponKind::MiningLaser | WeaponKind::Cannon | WeaponKind::ChargeCannon => true,
+            WeaponKind::GrenadeLauncher => false,
+        })
+        .unwrap_or(weapons.fitted())
+}
+
+/// Perfect aim after the reaction time, like at a scout. Backs away from a grappler, and once
+/// it holds the ship, pulls away from the rock it drags it to; closes in on a scavenger.
+fn shoot_drone(
+    cockpit: &Cockpit,
+    world: &FlightWorld,
+    next: &mut ShipInput,
+    drone: Entity,
+    fire_from_tick: u64,
+) -> FlightCourse {
+    let config = &world.config;
+    let here = cockpit.here;
+    let Ok((target, target_velocity)) = world.bodies.get(drone) else {
+        return FlightCourse::STOP;
+    };
+    next.aim = cockpit.intercept(world, target.0, target_velocity.map_or(Vec2::ZERO, |v| v.0));
+    let on_target =
+        cockpit.on_target(next.aim, config.fire_tolerance) && cockpit.in_range(next.aim.length());
+    next.fire = world.tick.0 >= fire_from_tick
+        && world.weapon_configs.sustained_trigger(
+            cockpit.weapons.active(),
+            on_target,
+            world.tick.0,
+        );
+    let away_from = |point: Vec2| {
+        let away = here + (here - point).normalize_or(Vec2::X) * config.engage_range;
+        cockpit.steer(world, cockpit.velocity, away, config.cruise_speed, 0.0)
+    };
+    match world.grapplers.get(drone) {
+        Ok(Grappler::Reeling { .. }) => {
+            let rock = world.rocks.iter().map(|rock| rock.0).min_by(|a, b| {
+                a.distance_squared(here)
+                    .total_cmp(&b.distance_squared(here))
+            });
+            away_from(rock.unwrap_or(target.0))
+        }
+        Ok(
+            Grappler::Drifting
+            | Grappler::Approaching { .. }
+            | Grappler::Searching { .. }
+            | Grappler::Retreating { .. },
+        ) => away_from(target.0),
+        Err(_) if cockpit.in_range(target.0.distance(here) * 1.5) => FlightCourse::STOP,
+        Err(_) => cockpit.steer(world, cockpit.velocity, target.0, config.cruise_speed, 0.0),
     }
 }
 
@@ -422,10 +558,10 @@ fn flee(
     next: &mut ShipInput,
     threat: Entity,
     hide_at: Vec2,
-) -> Vec2 {
+) -> FlightCourse {
     let config = &world.config;
-    let thrust = cockpit.steer(world, cockpit.velocity, hide_at, config.cruise_speed, 3.0);
-    next.aim = thrust;
+    let course = cockpit.steer(world, cockpit.velocity, hide_at, config.cruise_speed, 3.0);
+    next.aim = course.velocity;
     let close_threat = cockpit
         .sight
         .visible
@@ -445,7 +581,7 @@ fn flee(
             world.tick.0,
         );
     }
-    thrust
+    course
 }
 
 /// Circle and weave at the distance the matchup asks for, keeping pace with the enemy, and
@@ -456,12 +592,12 @@ fn engage(
     next: &mut ShipInput,
     enemy: Entity,
     fire_from_tick: u64,
-) -> Vec2 {
+) -> FlightCourse {
     let config = &world.config;
     let (Ok((target, target_velocity)), Ok((shield, weapons))) =
         (world.bodies.get(enemy), world.ships.get(enemy))
     else {
-        return Vec2::ZERO;
+        return FlightCourse::STOP;
     };
     let target_velocity = target_velocity.map_or(Vec2::ZERO, |v| v.0);
     shoot(
@@ -484,13 +620,7 @@ fn engage(
         config.megastructure_clearance,
         world.arena.radius,
     ) {
-        return seek(
-            cockpit.here,
-            cockpit.velocity,
-            opening,
-            config.cruise_speed,
-            0.0,
-        );
+        return FlightCourse::towards(cockpit.here, opening, config.cruise_speed, 0.0);
     }
     let distance = preferred_distance(
         cockpit.weapon,
@@ -511,14 +641,7 @@ fn engage(
         |e| world.obstacles.contains(e),
         config,
     );
-    circle(
-        offset,
-        cockpit.velocity,
-        target_velocity,
-        distance,
-        strafe,
-        config,
-    )
+    circle(offset, target_velocity, distance, strafe, config)
 }
 
 /// Full speed behind the rock, shooting at the enemy while it is in sight.
@@ -529,10 +652,10 @@ fn take_cover(
     enemy: Entity,
     fire_from_tick: u64,
     hide_at: Vec2,
-) -> Vec2 {
+) -> FlightCourse {
     let config = &world.config;
-    let thrust = cockpit.steer(world, cockpit.velocity, hide_at, config.cruise_speed, 3.0);
-    next.aim = thrust;
+    let course = cockpit.steer(world, cockpit.velocity, hide_at, config.cruise_speed, 3.0);
+    next.aim = course.velocity;
     if cockpit.sight.visible.contains(&enemy)
         && let Ok((target, target_velocity)) = world.bodies.get(enemy)
     {
@@ -546,7 +669,7 @@ fn take_cover(
             fire_from_tick,
         );
     }
-    thrust
+    course
 }
 
 /// Lead an enemy at `target`, misjudging it, and fire in bursts after the reaction time; the
@@ -579,9 +702,14 @@ fn shoot(
 
 /// Slowly, lights on, sweeping the headlight across the course on the way and all around
 /// once there.
-fn search(cockpit: &Cockpit, world: &FlightWorld, next: &mut ShipInput, point: Vec2) -> Vec2 {
+fn search(
+    cockpit: &Cockpit,
+    world: &FlightWorld,
+    next: &mut ShipInput,
+    point: Vec2,
+) -> FlightCourse {
     let config = &world.config;
-    let thrust = cockpit.steer(world, cockpit.velocity, point, config.search_speed, 6.0);
+    let course = cockpit.steer(world, cockpit.velocity, point, config.search_speed, 6.0);
     let offset = point - cockpit.here;
     let sweep = world.tick.0 as f32 / TICK_HZ as f32 * config.search_sweep_rate;
     next.aim = if offset.length() > 6.0 {
@@ -590,7 +718,7 @@ fn search(cockpit: &Cockpit, world: &FlightWorld, next: &mut ShipInput, point: V
         Vec2::from_angle(sweep)
     };
     next.lights = true;
-    thrust
+    course
 }
 
 /// Into the zone the shortest way, then stop and call.
@@ -599,31 +727,36 @@ fn call_transport(
     world: &FlightWorld,
     next: &mut ShipInput,
     zone: Entity,
-) -> Vec2 {
+) -> FlightCourse {
     let config = &world.config;
     let Ok(zone) = world.zones.get(zone) else {
-        return Vec2::ZERO;
+        return FlightCourse::STOP;
     };
     let area = zone.area();
     if area.inflate(-config.zone_inset).contains(cockpit.here) {
         next.beacon = true;
         next.brake = true;
-        return Vec2::ZERO;
+        return FlightCourse::STOP;
     }
     let inner = area.inflate(-config.zone_inset * 2.0);
     let inside = cockpit.here.clamp(inner.min, inner.max);
-    let thrust = cockpit.steer(world, cockpit.velocity, inside, config.cruise_speed, 4.0);
-    next.aim = thrust;
-    thrust
+    let course = cockpit.steer(world, cockpit.velocity, inside, config.cruise_speed, 4.0);
+    next.aim = course.velocity;
+    course
 }
 
 /// Meet our transport: wait beside its lane at the beacon, then hold the beam on it while
 /// the hold empties.
-fn evacuate(cockpit: &Cockpit, world: &FlightWorld, next: &mut ShipInput, entity: Entity) -> Vec2 {
+fn evacuate(
+    cockpit: &Cockpit,
+    world: &FlightWorld,
+    next: &mut ShipInput,
+    entity: Entity,
+) -> FlightCourse {
     let (config, transport_config) = (&world.config, &world.transport_config);
     let here = cockpit.here;
     let Ok((transport, transport_position, _)) = world.transports.get(entity) else {
-        return Vec2::ZERO;
+        return FlightCourse::STOP;
     };
     // The warp hurts ships in the lane, so wait beside it at the beacon, close enough to dock
     // once the transport is there.
@@ -650,14 +783,14 @@ fn evacuate(cockpit: &Cockpit, world: &FlightWorld, next: &mut ShipInput, entity
         | TransportState::Departing { .. }
         | TransportState::LeavingEmpty { .. } => transport.beacon,
     };
-    let thrust = cockpit.steer(
+    let course = cockpit.steer(
         world,
         cockpit.velocity,
         meeting_point,
         config.cruise_speed,
         6.0,
     );
-    next.aim = thrust;
+    next.aim = course.velocity;
     if transport.state.takes_cargo(world.tick.0) {
         next.aim = transport_position.0 - here;
         // Let go of a snapped beam, or one that caught something else on the way, to fire
@@ -671,7 +804,7 @@ fn evacuate(cockpit: &Cockpit, world: &FlightWorld, next: &mut ShipInput, entity
             }
         };
     }
-    thrust
+    course
 }
 
 /// Fill a canister from the hold, the most valuable kind first.
@@ -680,7 +813,7 @@ fn stash(
     world: &FlightWorld,
     next: &mut ShipInput,
     canister: CarriedCanister,
-) -> Vec2 {
+) -> FlightCourse {
     let config = &world.config;
     let best_kind = cockpit.hold.crystals().best_kind();
     match canister {
@@ -691,15 +824,15 @@ fn stash(
                 canister: CarriedCanister::Mounted(mount),
                 kind,
             });
-            Vec2::ZERO
+            FlightCourse::STOP
         }
         CarriedCanister::Towed(canister) => {
             let Ok((target, _)) = world.bodies.get(canister) else {
-                return Vec2::ZERO;
+                return FlightCourse::STOP;
             };
             // Hold still near it, beam it and fill it, reeling it onto a free mount
             // meanwhile (where it fills on).
-            let thrust = cockpit.steer(
+            let course = cockpit.steer(
                 world,
                 cockpit.velocity,
                 target.0,
@@ -727,17 +860,23 @@ fn stash(
                 next.reel = 1.0;
             }
             next.brake = holding;
-            thrust
+            course
         }
     }
 }
 
 /// To within the rig's reach of the vein, turret on it, the beam off: it would tear the rig
 /// off. `items` sets the rig.
-fn set_rig(cockpit: &Cockpit, world: &FlightWorld, next: &mut ShipInput, rock: Entity) -> Vec2 {
+fn set_rig(
+    cockpit: &Cockpit,
+    world: &FlightWorld,
+    next: &mut ShipInput,
+    rock: Entity,
+    sentries: &[KnownSentry],
+) -> FlightCourse {
     let config = &world.config;
-    let Some((vein, outward)) = nearest_vein(cockpit.here, world, rock) else {
-        return Vec2::ZERO;
+    let Some((vein, outward)) = nearest_vein(cockpit.here, world, rock, sentries) else {
+        return FlightCourse::STOP;
     };
     next.aim = vein - cockpit.here;
     let station = vein + outward * config.mining_standoff;
@@ -753,19 +892,19 @@ fn tend_rig(
     next: &mut ShipInput,
     rock: Entity,
     canister: Option<Entity>,
-) -> Vec2 {
+) -> FlightCourse {
     let config = &world.config;
     let speed = config.cruise_speed * 0.6;
     let Some((canister, target)) =
         canister.and_then(|canister| Some((canister, world.bodies.get(canister).ok()?.0.0)))
     else {
-        let Some((vein, outward)) = nearest_vein(cockpit.here, world, rock) else {
-            return Vec2::ZERO;
+        let Some((vein, outward)) = nearest_vein(cockpit.here, world, rock, &[]) else {
+            return FlightCourse::STOP;
         };
         let station = vein + outward * config.mining_standoff * 2.0;
-        let thrust = cockpit.steer(world, cockpit.velocity, station, config.cruise_speed, 6.0);
+        let course = cockpit.steer(world, cockpit.velocity, station, config.cruise_speed, 6.0);
         next.aim = vein - cockpit.here;
-        return thrust;
+        return course;
     };
     next.aim = target - cockpit.here;
     next.beam = beam_onto(
@@ -796,10 +935,15 @@ fn tend_rig(
 }
 
 /// Keep pace at a standoff on our side, lead it and keep up a steady fire.
-fn raid(cockpit: &Cockpit, world: &FlightWorld, next: &mut ShipInput, transport: Entity) -> Vec2 {
+fn raid(
+    cockpit: &Cockpit,
+    world: &FlightWorld,
+    next: &mut ShipInput,
+    transport: Entity,
+) -> FlightCourse {
     let config = &world.config;
     let Ok((target, target_velocity)) = world.bodies.get(transport) else {
-        return Vec2::ZERO;
+        return FlightCourse::STOP;
     };
     let target_velocity = target_velocity.map_or(Vec2::ZERO, |v| v.0);
     let intercept = cockpit.intercept(world, target.0, target_velocity);
@@ -825,12 +969,12 @@ fn bank(
     next: &mut ShipInput,
     canister: Entity,
     transport: Entity,
-) -> Vec2 {
+) -> FlightCourse {
     let config = &world.config;
     let (Ok((target, _)), Ok((_, transport_position, rotation))) =
         (world.bodies.get(canister), world.transports.get(transport))
     else {
-        return Vec2::ZERO;
+        return FlightCourse::STOP;
     };
     next.aim = target.0 - cockpit.here;
     if cockpit.beam.target() == Some(canister) {
@@ -870,12 +1014,17 @@ fn bank(
 }
 
 /// Crystals come in on contact; the rest it takes once within reach.
-fn collect(cockpit: &Cockpit, world: &FlightWorld, next: &mut ShipInput, pickup: Entity) -> Vec2 {
+fn collect(
+    cockpit: &Cockpit,
+    world: &FlightWorld,
+    next: &mut ShipInput,
+    pickup: Entity,
+) -> FlightCourse {
     let config = &world.config;
     let Ok((target, _)) = world.bodies.get(pickup) else {
-        return Vec2::ZERO;
+        return FlightCourse::STOP;
     };
-    let thrust = cockpit.steer(
+    let course = cockpit.steer(
         world,
         cockpit.velocity,
         target.0,
@@ -898,18 +1047,23 @@ fn collect(cockpit: &Cockpit, world: &FlightWorld, next: &mut ShipInput, pickup:
             InventoryAction::Take(pickup),
         );
     }
-    thrust
+    course
 }
 
 /// Keep a standoff from the drifting hull on our side and beam the hatch nearest to us; with
 /// the beam on it, take what it wants from the open hatches.
-fn salvage(cockpit: &Cockpit, world: &FlightWorld, next: &mut ShipInput, body: Entity) -> Vec2 {
+fn salvage(
+    cockpit: &Cockpit,
+    world: &FlightWorld,
+    next: &mut ShipInput,
+    body: Entity,
+) -> FlightCourse {
     let config = &world.config;
     let here = cockpit.here;
     let Ok((derelict, contents, body_position, rotation, body_velocity)) =
         world.derelicts.get(body)
     else {
-        return Vec2::ZERO;
+        return FlightCourse::STOP;
     };
     // The open hatches holding something it wants, each with its press.
     let wanted: Vec<(usize, Room)> = (0..derelict.spots.len())
@@ -921,14 +1075,14 @@ fn salvage(cockpit: &Cockpit, world: &FlightWorld, next: &mut ShipInput, body: E
         .nearest_sealed_spot(here, body_position, rotation)
         .or(wanted.first().map(|(spot, _)| *spot))
     else {
-        return Vec2::ZERO;
+        return FlightCourse::STOP;
     };
     let hatch = derelict.spot_position(spot, body_position, rotation);
     let outward = (here - body_position.0).normalize_or(Vec2::X);
     let station = body_position.0
         + outward * (derelict.kind.bounding_radius(&world.modules) + config.salvage_standoff);
     let relative_velocity = cockpit.velocity - body_velocity.0;
-    let thrust = cockpit.steer(
+    let course = cockpit.steer(
         world,
         relative_velocity,
         station,
@@ -956,26 +1110,34 @@ fn salvage(cockpit: &Cockpit, world: &FlightWorld, next: &mut ShipInput, body: E
             },
         );
     }
-    thrust
+    course
 }
 
 /// Head for the vein, beam it and press Drill; once the drill is on its way or clamped on,
 /// it flies the ship.
-fn mine(cockpit: &Cockpit, world: &FlightWorld, next: &mut ShipInput, asteroid: Entity) -> Vec2 {
+fn mine(
+    cockpit: &Cockpit,
+    world: &FlightWorld,
+    next: &mut ShipInput,
+    asteroid: Entity,
+    sentries: &[KnownSentry],
+) -> FlightCourse {
     let config = &world.config;
     let here = cockpit.here;
     let (Ok((.., deposit)), Some((vein, outward))) = (
         world.asteroids.get(asteroid),
-        nearest_vein(here, world, asteroid),
+        nearest_vein(here, world, asteroid, sentries),
     ) else {
-        return Vec2::ZERO;
+        return FlightCourse::STOP;
     };
     next.aim = vein - here;
     match *cockpit.drill {
-        Drill::Approaching { .. } | Drill::Drilling { .. } | Drill::Releasing { .. } => Vec2::ZERO,
+        Drill::Approaching { .. } | Drill::Drilling { .. } | Drill::Releasing { .. } => {
+            FlightCourse::STOP
+        }
         Drill::Idle => {
             let station = vein + outward * config.mining_standoff;
-            let thrust = cockpit.steer(
+            let course = cockpit.steer(
                 world,
                 cockpit.velocity,
                 station,
@@ -1010,32 +1172,76 @@ fn mine(cockpit: &Cockpit, world: &FlightWorld, next: &mut ShipInput, asteroid: 
             };
             // A fresh press: the drill starts on a press.
             next.drill = held_by_vein && !cockpit.drill_held;
-            thrust
+            course
         }
     }
 }
 
-/// The point of `rock`'s vein nearest to `here`, and the way out from the rock there.
-fn nearest_vein(here: Vec2, world: &FlightWorld, rock: Entity) -> Option<(Vec2, Vec2)> {
+/// The point of `rock`'s vein nearest to `here` that none of `sentries` covers, and the way
+/// out from the rock there.
+fn nearest_vein(
+    here: Vec2,
+    world: &FlightWorld,
+    rock: Entity,
+    sentries: &[KnownSentry],
+) -> Option<(Vec2, Vec2)> {
     let (position, rotation, deposit) = world.asteroids.get(rock).ok()?;
-    let vein = deposit
-        .vein
-        .iter()
-        .map(|point| position.0 + *rotation * *point)
-        .min_by(|a, b| a.distance(here).total_cmp(&b.distance(here)))?;
+    let vein = safe_vein_point(
+        deposit,
+        Isometry2d::new(position.0, Rot2::from(*rotation)),
+        here,
+        sentries,
+        &world.config,
+        &world.sentry_config,
+        *world.tick,
+    )?;
     Some((vein, (vein - position.0).normalize_or(Vec2::X)))
 }
 
-fn wander(cockpit: &Cockpit, world: &FlightWorld, next: &mut ShipInput, point: Vec2) -> Vec2 {
-    let thrust = cockpit.steer(
+fn wander(
+    cockpit: &Cockpit,
+    world: &FlightWorld,
+    next: &mut ShipInput,
+    point: Vec2,
+) -> FlightCourse {
+    let course = cockpit.steer(
         world,
         cockpit.velocity,
         point,
         world.config.cruise_speed * 0.6,
         8.0,
     );
-    next.aim = thrust;
-    thrust
+    next.aim = course.velocity;
+    course
+}
+
+/// Off the vein, on its side of the rock.
+fn mining_station(rock: Vec2, vein: Vec2, config: &AiConfig) -> Vec2 {
+    vein + (vein - rock).normalize_or(Vec2::X) * config.mining_standoff
+}
+
+/// The point of a rock's vein nearest to `here` that no sentry the pilot knows of covers
+/// while it drills there.
+pub(super) fn safe_vein_point(
+    deposit: &CrystalDeposit,
+    rock: Isometry2d,
+    here: Vec2,
+    sentries: &[KnownSentry],
+    config: &AiConfig,
+    sentry_config: &SentryConfig,
+    tick: SimTick,
+) -> Option<Vec2> {
+    deposit
+        .vein
+        .iter()
+        .map(|&point| rock * point)
+        .filter(|&vein| {
+            let station = mining_station(rock.translation, vein, config);
+            !sentries
+                .iter()
+                .any(|sentry| sentry.reaches(sentry_config, tick, station, config.errand_secs))
+        })
+        .min_by(|a, b| a.distance(here).total_cmp(&b.distance(here)))
 }
 
 /// Whether to hold the beam to get it onto `target`, `aim` away: keep it while it holds the

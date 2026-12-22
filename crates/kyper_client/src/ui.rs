@@ -19,10 +19,11 @@ use bevy::{
         InputFocus, directional_navigation::DirectionalNavigationPlugin, tab_navigation::TabIndex,
     },
     math::CompassOctant,
+    picking::hover::Hovered,
     prelude::*,
     text::FontSmoothing,
     ui::{
-        InteractionDisabled,
+        InteractionDisabled, Pressed,
         auto_directional_navigation::{AutoDirectionalNavigation, AutoDirectionalNavigator},
     },
     ui_widgets::{Activate, Button, TextInput},
@@ -44,6 +45,9 @@ pub const PANEL: Color = Color::srgba(0.165, 0.165, 0.165, 0.92);
 /// Labels and secondary text: the specimen's olive grey.
 pub const DIM: Color = Color::srgb(0.56, 0.56, 0.5);
 pub const RULE: Color = Color::srgba(0.933, 0.933, 0.933, 0.28);
+/// What a disabled [`RowButton`] says, on a panel and on the focused row.
+const PAPER_FADED: Color = Color::srgba(0.933, 0.933, 0.933, 0.3);
+const INK_FADED: Color = Color::srgba(0.165, 0.165, 0.165, 0.4);
 /// Focus.
 pub const SAGE: Color = Color::srgb(0.725, 0.784, 0.722);
 /// The main action, and the local players.
@@ -74,6 +78,7 @@ pub fn plugin(app: &mut App) {
                 focus_default_item,
                 settle_unfocused_steppers,
                 highlight_menu_items,
+                highlight_row_buttons,
             )
                 .chain(),
         );
@@ -216,8 +221,7 @@ pub struct DefaultFocus;
 /// A menu item whose value left/right change (it receives [`Step`]).
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stepper {
-    /// Left/right step it straight away, and activating it steps forward: rows with nothing
-    /// beside them to move the focus to.
+    /// Left/right step it straight away: rows with nothing beside them to move the focus to.
     Direct,
     /// A row with others beside it (the match's rules), left alone: left/right move the
     /// focus like on any item, so the focus can cross columns. Activating it starts
@@ -336,6 +340,12 @@ pub fn menu_button(font: &UiFont, caption: &str) -> impl Bundle {
         children![font.text(caption.to_uppercase(), TEXT, PAPER)],
     )
 }
+
+/// A small button within a [`MenuItem`] row, for the mouse: the focus lands on the row, which
+/// has keys and gamepad buttons of its own for it.
+#[derive(Component, Default)]
+#[require(Button, Hovered)]
+pub struct RowButton;
 
 /// Menu input of one local player.
 #[derive(Component, Default, Clone)]
@@ -602,6 +612,54 @@ fn highlight_menu_items(
             (true, false, true) => (TAN, TAN, INK),
             (true, false, false) => (SAGE, SAGE, INK),
             (false, false, _) => (Color::NONE, PAPER, PAPER),
+        };
+        background.set_if_neq(BackgroundColor(fill));
+        border.set_if_neq(BorderColor::all(line));
+        for child in children {
+            if let Ok(mut color) = texts.get_mut(*child) {
+                color.set_if_neq(TextColor(text));
+            }
+        }
+    }
+}
+
+/// Row buttons are framed; they fill under the mouse, and in tan while pressed. Disabled ones
+/// lose their frame and fade. On the focused row all of it is in ink, against its sage.
+fn highlight_row_buttons(
+    focus: Res<InputFocus>,
+    mut buttons: Query<
+        (
+            &ChildOf,
+            &Children,
+            &Hovered,
+            Has<Pressed>,
+            Has<InteractionDisabled>,
+            &mut BackgroundColor,
+            &mut BorderColor,
+        ),
+        With<RowButton>,
+    >,
+    mut texts: Query<&mut TextColor>,
+) {
+    for (row, children, hovered, pressed, disabled, mut background, mut border) in &mut buttons {
+        let on_focused_row = focus.get() == Some(row.parent());
+        let (line, text, inverse) = match on_focused_row {
+            true => (INK, INK, SAGE),
+            false => (RULE, PAPER, INK),
+        };
+        let (fill, line, text) = if disabled {
+            let faded = if on_focused_row {
+                INK_FADED
+            } else {
+                PAPER_FADED
+            };
+            (Color::NONE, Color::NONE, faded)
+        } else if pressed {
+            (TAN, TAN, INK)
+        } else if hovered.get() {
+            (text, text, inverse)
+        } else {
+            (Color::NONE, line, text)
         };
         background.set_if_neq(BackgroundColor(fill));
         border.set_if_neq(BorderColor::all(line));

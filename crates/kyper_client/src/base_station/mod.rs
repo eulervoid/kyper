@@ -8,7 +8,8 @@
 //! - **Match** ([`match_tab`]): who plays, hosting and joining, the match's rules.
 //! - **Settings** (`preferences`): steering, graphics and the controls.
 //!
-//! Fitting or packing something the stash lacks buys it, so there is no separate shop.
+//! There is no separate shop: fitting something the stash lacks buys it, and the hold tab's
+//! rows have buttons to buy and sell.
 //!
 //! A local player joins by pressing a button on their device ([`join_and_leave`]). With two,
 //! the panel shows one player's ship and hold at a time ([`ShownPlayer`]). Each has their own
@@ -266,6 +267,7 @@ enum KeyHint {
     SellSpare,
     /// Take one more of the focused thing into the hold, or one less.
     Take,
+    BuyOne,
     SellOne,
 }
 
@@ -311,7 +313,7 @@ const ICON_SIZE: f32 = 16.0;
 const DETAILS_ICON_SIZE: f32 = 56.0;
 /// A number cell of a list row: a count or a price.
 const CELL_WIDTH: f32 = 44.0;
-const ARROW_WIDTH: f32 = 11.0;
+const ARROW_WIDTH: f32 = 17.0;
 
 fn spawn_base_station(
     mut commands: Commands,
@@ -897,9 +899,11 @@ fn show_key_hints(
                     label("ENTER", GamepadButton::South)
                 ),
                 KeyHint::SellSpare => format!("{sell}: SELL A SPARE"),
-                KeyHint::Take => {
-                    "RIGHT: TAKE ONE, BUYING IT IF YOU HAVE NONE LEFT   LEFT: PUT ONE BACK".into()
-                }
+                KeyHint::Take => "LEFT: PUT ONE BACK   RIGHT: TAKE ONE FROM THE STASH".into(),
+                KeyHint::BuyOne => format!(
+                    "{}: BUY ONE INTO THE STASH",
+                    label("ENTER", GamepadButton::South)
+                ),
                 KeyHint::SellOne => format!("{sell}: SELL ONE"),
             })
             .collect();

@@ -212,6 +212,7 @@ pub(super) fn fly_to_goals(
                 weapons,
                 hold_config: &world.hold_config,
                 inventory_config: &world.inventory_config,
+                gear_worth: config.gear_worth,
             },
             weapon,
             range: world.weapon_configs.range(weapon),

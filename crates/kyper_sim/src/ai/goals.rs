@@ -1,6 +1,11 @@
 //! How a pilot chooses its goal (PLAN §8): every `AiConfig::think_interval_ticks` it
-//! takes the first of these it has a candidate for, by priority. Each candidate has its own
-//! function, which says what it wants and whether it can have it.
+//! takes the first of these it has a candidate for: the emergencies (seeker, scout, flee,
+//! fight), getting out in time ([`extraction`]), searching for an enemy, then whichever job
+//! pays best ([`jobs`]). Each has its own function, which says what it wants and whether it
+//! can have it.
+
+mod extraction;
+mod jobs;
 
 use std::f32::consts::TAU;
 
@@ -10,30 +15,32 @@ use bevy::prelude::*;
 use rand::RngExt;
 
 use super::gear::gear_grade;
-use super::loot::{LootSense, Room};
+use super::loot::LootSense;
 use super::{AiConfig, AiGoal, AiPilot};
 use crate::SimTick;
 use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidShape};
 use crate::canister::{Canister, CanisterConfig};
 use crate::canister_mount::CanisterMounts;
-use crate::crystal::CrystalDeposit;
+use crate::crystal::{CrystalConfig, CrystalDeposit};
+use crate::drill::{Drill, DrillConfig};
 use crate::extraction_zone::ExtractionZone;
 use crate::fitting::Fitting;
-use crate::guards::{GuardScout, GuardShip, firepower};
+use crate::guards::{GuardConfig, GuardScout, GuardShip, firepower};
 use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig};
-use crate::input::CarriedCanister;
 use crate::inventory::InventoryConfig;
 use crate::item::{ItemConfig, ItemKind};
 use crate::light::{LightConfig, Sight};
+use crate::match_loop::{MatchSettings, RunningMatch};
 use crate::megastructure::{MegastructureFootprint, MegastructureOpenings};
 use crate::noise::Noises;
 use crate::pickup::Pickup;
 use crate::rng::SimRng;
-use crate::salvage::{Derelict, HatchContents};
+use crate::salvage::{Derelict, HatchContents, Salvage, SalvageConfig};
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipInactive};
+use crate::ship_stats::ModuleConfig;
 use crate::transport::{Transport, TransportConfig};
 use crate::weapon::{HitSurface, WeaponConfigs, WeaponKind, Weapons};
 
@@ -41,6 +48,9 @@ use crate::weapon::{HitSurface, WeaponConfigs, WeaponKind, Weapons};
 #[derive(SystemParam)]
 pub(crate) struct GoalWorld<'w, 's> {
     tick: Res<'w, SimTick>,
+    running: Res<'w, RunningMatch>,
+    settings: Res<'w, MatchSettings>,
+    guard_config: Res<'w, GuardConfig>,
     config: Res<'w, AiConfig>,
     light_config: Res<'w, LightConfig>,
     noises: Res<'w, Noises>,
@@ -53,6 +63,10 @@ pub(crate) struct GoalWorld<'w, 's> {
     footprint: Res<'w, MegastructureFootprint>,
     openings: Res<'w, MegastructureOpenings>,
     inventory_config: Res<'w, InventoryConfig>,
+    crystal_config: Res<'w, CrystalConfig>,
+    drill_config: Res<'w, DrillConfig>,
+    salvage_config: Res<'w, SalvageConfig>,
+    modules: Res<'w, ModuleConfig>,
     ships: Query<
         'w,
         's,
@@ -105,6 +119,26 @@ pub(crate) struct GoalWorld<'w, 's> {
     zones: Query<'w, 's, (Entity, &'static ExtractionZone)>,
 }
 
+impl GoalWorld<'_, '_> {
+    /// Where a pilot at `from` heads first to get to `to`, if the megastructure is in the way.
+    fn waypoint(&self, from: Vec2, to: Vec2) -> Option<Vec2> {
+        self.openings.waypoint(
+            from,
+            to,
+            self.config.megastructure_clearance,
+            self.arena.radius,
+        )
+    }
+
+    /// How far (m) it is from `from` to `to`, round the megastructure if it is in the way.
+    fn route_length(&self, from: Vec2, to: Vec2) -> f32 {
+        match self.waypoint(from, to) {
+            Some(waypoint) => from.distance(waypoint) + waypoint.distance(to),
+            None => from.distance(to),
+        }
+    }
+}
+
 /// A pilot about to choose: its ship, its goal so far, and what it makes of what it sees.
 struct Situation<'a> {
     ship: Entity,
@@ -122,8 +156,14 @@ struct Situation<'a> {
     weapon: WeaponKind,
     /// How full its hold is (0..1).
     fill: f32,
-    has_room_for_crystals: bool,
-    enemy_in_sight: bool,
+    /// How many more crystals it can take.
+    crystal_room: u32,
+    /// Credits of the crystals it carries, in the hold and on its mounts.
+    cargo_credits: f32,
+    drill: &'a Drill,
+    salvage: &'a Salvage,
+    /// Where the enemies are that it sees or remembers.
+    enemies: Vec<Vec2>,
     /// The enemy it would fight ([`target_enemy`]).
     enemy: Option<Entity>,
 }
@@ -136,7 +176,7 @@ pub(crate) fn choose_goals(
             Entity,
             &mut AiPilot,
             &Position,
-            (&Hold, &CanisterMounts),
+            (&Hold, &CanisterMounts, &Drill, &Salvage),
             &Weapons,
             &Sight,
             &Shield,
@@ -147,8 +187,17 @@ pub(crate) fn choose_goals(
     >,
 ) {
     let (tick, config) = (world.tick.0, &world.config);
-    for (ship, mut pilot, position, (hold, mounts), weapons, sight, shield, health, fitting) in
-        &mut pilots
+    for (
+        ship,
+        mut pilot,
+        position,
+        (hold, mounts, drill, salvage),
+        weapons,
+        sight,
+        shield,
+        health,
+        fitting,
+    ) in &mut pilots
     {
         if tick < pilot.next_think_tick {
             continue;
@@ -172,27 +221,28 @@ pub(crate) fn choose_goals(
                 weapons,
                 hold_config: &world.hold_config,
                 inventory_config: &world.inventory_config,
+                gear_worth: config.gear_worth,
             },
             weapon,
             fill: hold.fill(&world.hold_config),
-            has_room_for_crystals: hold.room_for_crystals(&world.hold_config) > 0,
-            enemy_in_sight: sight.visible.iter().any(|&e| world.ships.contains(e)),
+            crystal_room: hold.room_for_crystals(&world.hold_config),
+            cargo_credits: cargo_credits(hold, mounts),
+            drill,
+            salvage,
+            enemies: known_enemies(sight, &world),
             enemy: target_enemy(here, sight, weapon, &world),
         };
-        let evacuation = evacuation(&situation, &world);
+        let way_out = extraction::way_out(&situation, &world);
+        let spare_secs = extraction::spare_secs(&situation, &world, way_out);
         pilot.goal = shoot_seeker(&situation, &world)
             .or_else(|| shoot_scout(&situation, &world))
             .or_else(|| flee(&situation, &world))
             .or_else(|| engage(&situation, &world))
-            .or_else(|| keep_salvaging(&situation, &world))
+            .or_else(|| extraction::leave(&situation, &world, way_out, spare_secs))
             .or_else(|| search(&situation, &world))
-            .or_else(|| evacuation.filter(|_| ready_to_evacuate(&situation, &world)))
-            .or_else(|| stash(&situation, &world, evacuation.is_none()))
-            .or_else(|| raid(&situation, &world))
-            .or_else(|| bank(&situation, &world))
-            .or_else(|| collect(&situation, &world))
-            .or_else(|| salvage(&situation, &world))
-            .or_else(|| mine(&situation, &world))
+            .or_else(|| extraction::stash(&situation, &world, way_out))
+            .or_else(|| jobs::best_job(&situation, &world, spare_secs))
+            .or_else(|| extraction::leave_with_precious_cargo(&situation, &world, way_out))
             .unwrap_or_else(|| wander(&situation, &world, &mut rng));
     }
 }
@@ -202,6 +252,29 @@ fn nearest(here: Vec2, candidates: impl Iterator<Item = (Entity, Vec2)>) -> Opti
     candidates
         .map(|(entity, p)| (entity, p.distance(here)))
         .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// Credits of the crystals in `hold` and in the canisters on `mounts`.
+fn cargo_credits(hold: &Hold, mounts: &CanisterMounts) -> f32 {
+    let mounted: u32 = mounts
+        .mounted()
+        .map(|(_, canister)| canister.crystals.credits())
+        .sum();
+    (hold.crystals().credits() + mounted) as f32
+}
+
+/// Where the ships in sight are, and where it expects those it lost sight of.
+fn known_enemies(sight: &Sight, world: &GoalWorld) -> Vec<Vec2> {
+    let seen = sight
+        .visible
+        .iter()
+        .filter_map(|&e| world.ships.get(e).ok())
+        .map(|(position, ..)| position.0);
+    let remembered = sight
+        .contacts
+        .iter()
+        .map(|contact| contact.search_point(&world.light_config));
+    seen.chain(remembered).collect()
 }
 
 /// Of the enemies in reach, the weakest: the one our weapon breaks soonest, so a pilot
@@ -380,32 +453,8 @@ fn engage(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
     })
 }
 
-/// A derelict with hatches still to open, or open ones holding something it wants.
-fn worth_salvaging(sense: &LootSense, derelict: &Derelict, contents: &HatchContents) -> bool {
-    derelict.has_sealed_spots()
-        || contents
-            .0
-            .iter()
-            .flatten()
-            .any(|&loot| sense.room_for_loot(loot) != Room::None)
-}
-
-/// Once the beam is on a derelict, keep at it until it is empty, while no enemy is in sight.
-fn keep_salvaging(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
-    let AiGoal::Salvage { body } = situation.goal else {
-        return None;
-    };
-    let worth_it = world
-        .derelicts
-        .get(body)
-        .is_ok_and(|(_, derelict, contents, _)| {
-            worth_salvaging(&situation.sense, derelict, contents)
-        });
-    (worth_it && !situation.enemy_in_sight).then_some(situation.goal)
-}
-
 /// Look for the enemy we fought where we lost it, otherwise where we heard something we
-/// can't see since we last thought, then keep at it for a while.
+/// can't see since we last thought (unless work is under way), then keep at it for a while.
 fn search(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
     let (tick, config) = (world.tick.0, &world.config);
     let until_tick = tick + config.search_ticks as u64;
@@ -417,6 +466,7 @@ fn search(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
             situation.sight,
             tick.saturating_sub(config.think_interval_ticks as u64)..tick,
         )
+        .filter(|_| !jobs::work_begun(situation))
         .map(|noise| AiGoal::Search {
             point: noise.position,
             until_tick,
@@ -437,243 +487,6 @@ fn search(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
         return heard.or(Some(situation.goal));
     }
     heard
-}
-
-/// One transport per ship: meet ours if it is coming (or still takes cargo as it leaves),
-/// otherwise call one. After a blocked lane, `None` until the beacon can be used again.
-fn evacuation(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
-    let tick = *world.tick;
-    let ours = world.transports.iter().find(|(_, transport, ..)| {
-        transport.caller == situation.ship
-            && (transport.holds_off_caller(tick) || transport.state.takes_cargo(tick.0))
-    });
-    match ours {
-        Some((transport, ours, ..))
-            if ours.is_coming_for_caller() || ours.state.takes_cargo(tick.0) =>
-        {
-            Some(AiGoal::Evacuate { transport })
-        }
-        Some(_) => None,
-        None => call_transport(situation, world),
-    }
-}
-
-/// The zone with the shortest route (round the megastructure if it is in the way),
-/// counting the enemies in sight near it and the rival transports called there as a detour
-/// each.
-fn call_transport(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
-    let (here, config) = (situation.here, &world.config);
-    let heading_for = if let AiGoal::CallTransport { zone } = situation.goal {
-        Some(zone)
-    } else {
-        None
-    };
-    world
-        .zones
-        .iter()
-        .map(|(entity, zone)| {
-            let route = match world.openings.waypoint(
-                here,
-                zone.centre(),
-                config.megastructure_clearance,
-                world.arena.radius,
-            ) {
-                Some(waypoint) => here.distance(waypoint) + waypoint.distance(zone.centre()),
-                None => here.distance(zone.centre()),
-            };
-            let enemies = situation
-                .sight
-                .visible
-                .iter()
-                .filter_map(|&e| world.ships.get(e).ok())
-                .filter(|(p, ..)| p.0.distance(zone.centre()) <= config.zone_danger_range)
-                .count();
-            let rivals = world
-                .transports
-                .iter()
-                .filter(|(_, transport, ..)| {
-                    transport.caller != situation.ship && zone.contains(transport.beacon)
-                })
-                .count();
-            let stay = if heading_for == Some(entity) {
-                config.zone_stickiness
-            } else {
-                0.0
-            };
-            let cost = route + (enemies + rivals) as f32 * config.zone_danger_cost - stay;
-            (entity, cost)
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(zone, _)| AiGoal::CallTransport { zone })
-}
-
-/// Whether to evacuate: with the hold full enough, or, once at it, until it is empty,
-/// though it drops below the fill.
-fn ready_to_evacuate(situation: &Situation, world: &GoalWorld) -> bool {
-    let evacuating =
-        matches!(situation.goal, AiGoal::Evacuate { .. }) && !situation.hold.crystals().is_empty();
-    situation.fill >= world.config.evacuate_fill || evacuating
-}
-
-/// No transport to be had (`no_transport`): put the hold somewhere safer than the ship, a
-/// canister on a mount first (no trip), else the nearest loose one (reeled onto a free mount
-/// once beamed, `flying::stash`). With the hold full enough, or, once at it, until the hold
-/// is empty.
-fn stash(situation: &Situation, world: &GoalWorld, no_transport: bool) -> Option<AiGoal> {
-    let config = &world.config;
-    let canister_config = &world.canister_config;
-    let mounted_with_room = situation
-        .mounts
-        .mounted()
-        .find(|(_, canister)| canister.crystals.units() < canister_config.capacity)
-        .map(|(mount, _)| (CarriedCanister::Mounted(mount), 0.0));
-    mounted_with_room
-        .or_else(|| {
-            nearest(
-                situation.here,
-                world
-                    .canisters
-                    .iter()
-                    .filter(|(_, canister, _)| canister.has_room(canister_config))
-                    .map(|(e, _, p)| (e, p.0)),
-            )
-            .map(|(canister, distance)| (CarriedCanister::Towed(canister), distance))
-        })
-        .filter(|(_, distance)| {
-            no_transport
-                && !situation.hold.crystals().is_empty()
-                && *distance <= config.collect_range
-        })
-        .filter(|_| {
-            situation.fill >= config.evacuate_fill || matches!(situation.goal, AiGoal::Stash { .. })
-        })
-        .map(|(canister, _)| AiGoal::Stash { canister })
-}
-
-/// A rival's transport with a load, which we can shoot down before it leaves the arena:
-/// get there, then break its shield and hull at our best weapon's sustained rate.
-fn raid(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
-    let (here, config) = (situation.here, &world.config);
-    let damage_rate = |surface| {
-        (world
-            .weapon_configs
-            .sustained_damage_rate(situation.weapon, surface)
-            * config.raid_hit_fraction)
-            .max(1e-3)
-    };
-    nearest(
-        here,
-        world
-            .transports
-            .iter()
-            .filter(|(_, transport, transport_position, _, shield, health)| {
-                let Some(time_left) = world.transport_config.time_left_under_fire(
-                    transport.state,
-                    transport_position.0,
-                    shield,
-                    damage_rate(HitSurface::Shield),
-                    &world.arena,
-                    world.tick.0,
-                ) else {
-                    return false;
-                };
-                let approach = (transport_position.0.distance(here) - config.raid_standoff)
-                    .max(0.0)
-                    / config.cruise_speed;
-                let shooting = shield.charge.max(0.0) / damage_rate(HitSurface::Shield)
-                    + health.current / damage_rate(HitSurface::Hull);
-                transport.caller != situation.ship
-                    && !transport.load().is_empty()
-                    && approach + shooting <= time_left
-            })
-            .map(|(transport, _, transport_position, ..)| (transport, transport_position.0)),
-    )
-    .filter(|(_, distance)| *distance <= config.raid_range && situation.has_room_for_crystals)
-    .map(|(transport, _)| AiGoal::Raid { transport })
-}
-
-/// Canisters near our transport, ours or anyone's, are as good as banked once towed there.
-fn bank(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
-    let (transport, _, transport_position, rotation, ..) =
-        world.transports.iter().find(|(_, transport, ..)| {
-            transport.caller == situation.ship && transport.state.collects_canisters(world.tick.0)
-        })?;
-    world
-        .canisters
-        .iter()
-        .filter(|(_, canister, _)| !canister.crystals.is_empty())
-        .map(|(e, _, p)| {
-            (
-                e,
-                world
-                    .transport_config
-                    .distance_to_hull(transport_position.0, *rotation, p.0),
-            )
-        })
-        .filter(|(_, distance)| *distance <= world.config.bank_range)
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(canister, _)| AiGoal::Bank {
-            canister,
-            transport,
-        })
-}
-
-/// Crystals while there is room, and whatever it wants and can make room for.
-fn collect(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
-    nearest(
-        situation.here,
-        world
-            .pickups
-            .iter()
-            .filter(|(.., pickup)| match pickup.thing() {
-                None => pickup.fits(situation.hold, &world.hold_config),
-                Some(thing) => situation.sense.room_for(thing) != Room::None,
-            })
-            .map(|(e, p, _)| (e, p.0)),
-    )
-    .filter(|(_, distance)| *distance <= world.config.collect_range)
-    .map(|(pickup, _)| AiGoal::Collect { pickup })
-}
-
-/// The nearest derelict worth salvaging, while no enemy is in sight.
-fn salvage(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
-    nearest(
-        situation.here,
-        world
-            .derelicts
-            .iter()
-            .filter(|(_, derelict, contents, _)| {
-                worth_salvaging(&situation.sense, derelict, contents)
-            })
-            .map(|(body, _, _, p)| (body, p.0)),
-    )
-    .filter(|(_, distance)| *distance <= world.config.salvage_range && !situation.enemy_in_sight)
-    .map(|(body, _)| AiGoal::Salvage { body })
-}
-
-/// The best vein in reach: worth going further for a rarer kind.
-fn mine(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
-    world
-        .asteroids
-        .iter()
-        .filter(|(_, _, deposit, _)| deposit.reserve > 0)
-        .map(|(rock, position, deposit, _)| {
-            (
-                rock,
-                position.0.distance(situation.here),
-                deposit.kind.credits(),
-            )
-        })
-        .filter(|(_, distance, _)| {
-            *distance <= world.config.mine_range && situation.has_room_for_crystals
-        })
-        .min_by(|a, b| {
-            let cost = |(_, distance, credits): &(Entity, f32, u32)| {
-                distance / (1.0 + *credits as f32 * 0.25)
-            };
-            cost(a).total_cmp(&cost(b))
-        })
-        .map(|(asteroid, ..)| AiGoal::Mine { asteroid })
 }
 
 /// Keep wandering towards the same point until close, then pick another somewhere it can

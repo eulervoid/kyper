@@ -7,7 +7,7 @@ use crate::hold::{Hold, HoldConfig, Thing};
 use crate::input::{CrystalPortion, InventoryAction};
 use crate::inventory::InventoryConfig;
 use crate::item::ItemKind;
-use crate::salvage::Loot;
+use crate::salvage::{Loot, LootTable};
 use crate::weapon::{WeaponKind, Weapons};
 
 /// What a thing is worth to a pilot (credits, about its base-station price), `None` for what
@@ -53,6 +53,8 @@ pub(super) struct LootSense<'a> {
     pub weapons: &'a Weapons,
     pub hold_config: &'a HoldConfig,
     pub inventory_config: &'a InventoryConfig,
+    /// [`AiConfig::gear_worth`](super::AiConfig).
+    pub gear_worth: f32,
 }
 
 impl LootSense<'_> {
@@ -149,6 +151,42 @@ impl LootSense<'_> {
                 .map_or(Room::None, |thing| self.room_for(thing)),
         }
     }
+
+    /// What taking `thing` counts for (credits, `gear_worth` of its worth): nothing if the
+    /// pilot wouldn't take it.
+    pub fn gain_of(&self, thing: Thing) -> f32 {
+        match self.room_for(thing) {
+            Room::Fits | Room::Drop(_) => {
+                self.wanted_worth(thing).unwrap_or(0) as f32 * self.gear_worth
+            }
+            Room::None => 0.0,
+        }
+    }
+
+    /// What taking `loot` brings the pilot (credits): of crystals, as many as fit.
+    pub fn gain_from(&self, loot: Loot) -> f32 {
+        match loot {
+            Loot::Nothing => 0.0,
+            Loot::Crystals { kind, units } => {
+                let units = units.min(self.hold.room_for_crystals(self.hold_config));
+                (units * kind.credits()) as f32
+            }
+            Loot::Item(_) | Loot::Weapon(_) | Loot::Module(_) => {
+                loot.thing().map_or(0.0, |thing| self.gain_of(thing))
+            }
+        }
+    }
+
+    /// What a hatch rolled from `table` brings the pilot on average (credits).
+    pub fn expected_gain(&self, table: &LootTable) -> f32 {
+        let odds = table.odds((table.min_crystals + table.max_crystals) / 2);
+        let total: f32 = odds.iter().map(|(weight, _)| weight.max(0.0)).sum();
+        let gain: f32 = odds
+            .iter()
+            .map(|&(weight, loot)| weight.max(0.0) * self.gain_from(loot))
+            .sum();
+        gain / total.max(1e-6)
+    }
 }
 
 #[cfg(test)]
@@ -168,6 +206,7 @@ mod tests {
             weapons,
             hold_config,
             inventory_config,
+            gear_worth: 1.0,
         }
     }
 

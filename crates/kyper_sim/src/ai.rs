@@ -1,26 +1,28 @@
 //! AI pilots. They drive ships through [`ShipInput`] like players do, and only know
 //! about enemy ships that are in their [`Sight`] (PLAN §7.3).
 //!
-//! Each pilot re-evaluates its goal every few ticks, by priority: shoot down a seeker
-//! hunting it, then a Guard scout signalling about it (PLAN §9.4), flee a visible enemy it expects to lose against (no shield left, a much
-//! weaker gun) and hide behind a rock, fight a visible enemy, search where it lost the enemy it fought or where it
-//! heard something it can't see (PLAN §7.5), evacuate with a full-ish hold (fly to an
-//! extraction zone, the nearest by route unless enemies or rival transports are there, call a
-//! transport, then dock with it, or in respawn matches tether it and load it), or, while
-//! no transport can be called, stash the hold in a loose canister; raid a rival transport
-//! with a load that it can shoot down before it gets away, then collect the spill; tow
-//! canisters near its transport to it (its own or a rival's), collect nearby pickups, salvage a nearby
-//! derelict with the beam, mine a rock, wander. Once its
-//! beam is on a derelict, a pilot keeps salvaging until it is empty (or holds nothing it
-//! wants) or an enemy shows up. It takes only what it can use, by value, and throws out
-//! common crystals or lesser gear to make room for something better ([`loot`]).
+//! Each pilot re-evaluates its goal every few ticks. Emergencies come first, by priority:
+//! shoot down a seeker hunting it, then a Guard scout signalling about it (PLAN §9.4), flee a
+//! visible enemy it expects to lose against and hide behind a rock, fight a visible enemy.
+//! Then it gets out in time: with a full-ish hold, or while an extraction still fits before
+//! the match ends (with precious cargo, before the Lockdown), it flies to an extraction zone,
+//! calls a transport and docks with it, or in respawn matches tethers it and loads it. Then it
+//! searches where it lost the enemy it fought or where it heard something it can't see (PLAN
+//! §7.5). While no transport can be called, it stashes a full-ish hold in a canister.
+//!
+//! With nothing urgent it does the job that pays best for the time it takes, the risk from
+//! enemies it knows of counted in: raid a rival's transport, tow canisters near its transport
+//! to it, collect pickups, salvage a derelict or mine a vein. Otherwise it wanders. It takes
+//! only what it can use, by value, and throws out common crystals or lesser gear to make room
+//! for something better ([`loot`]).
 //!
 //! Whatever the goal, pilots steer around rocks, through the megastructure's openings
 //! (PLAN §6.8) and clear of the mines they see, use a
 //! shield charge as soon as the shield breaks and a repair kit once the hull is low, and,
 //! fleeing from an enemy in sight, drop smoke or a mine behind them.
 //!
-//! By topic: `config` tunes them, `goals` chooses each pilot's goal, `flying` turns it
+//! By topic: `config` tunes them, `goals` chooses each pilot's goal (`goals::extraction`
+//! when to leave, `goals::jobs` what pays best), `flying` turns it
 //! into input, `items` uses what the hold carries, `steering` keeps them off rocks and
 //! mines; `loot` judges what to take, `gear` rolls what they start with.
 

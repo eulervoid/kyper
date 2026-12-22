@@ -4532,7 +4532,10 @@ fn ai_flees_an_enemy_it_would_lose_against_and_hides_behind_a_rock() {
         );
     };
     assert_eq!(threat, enemy);
-    assert!(hide_at.y > rock.y + 5.0, "behind the rock: {hide_at}");
+    assert!(
+        hide_at.y > rock.y + 4.0 && hide_at.distance(rock) < 12.0,
+        "behind the rock: {hide_at}"
+    );
     let position = app
         .world()
         .get::<avian2d::prelude::Position>(pilot)
@@ -5755,6 +5758,455 @@ fn soak(guards: GuardSchedule) {
     println!("loose gear: {loose_gear}, units in canisters: {canister_units}");
 }
 
+fn is_out(app: &App, ship: Entity) -> bool {
+    app.world().get::<ShipInactive>(ship).is_some()
+}
+
+/// A field for a fight: a few rocks between and around two ships 24 m apart, laid out by
+/// `seed`, which also seeds the pilots' choices.
+fn duel_app(seed: u64) -> App {
+    use rand::{RngExt, SeedableRng};
+    let mut app = empty_app();
+    app.insert_resource(SimRng::from_seed(seed));
+    // Many duels run at once, each on one thread.
+    for (_, schedule) in app.world_mut().resource_mut::<Schedules>().iter_mut() {
+        schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+    }
+    let mut layout = rand::rngs::StdRng::seed_from_u64(seed);
+    let mut rocks: Vec<Vec2> = Vec::new();
+    while rocks.len() < 8 {
+        let spot = Vec2::from_angle(layout.random_range(0.0..std::f32::consts::TAU))
+            * layout.random_range(8.0..60.0);
+        let clear = rocks.iter().all(|rock| rock.distance(spot) > 14.0)
+            && [-12.0, 12.0]
+                .iter()
+                .all(|&x| spot.distance(Vec2::new(x, 0.0)) > 9.0);
+        if clear {
+            spawn_test_asteroid(&mut app, spot, layout.random_range(3.0..5.0));
+            rocks.push(spot);
+        }
+    }
+    app
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct DuelTally {
+    won: u32,
+    lost: u32,
+    undecided: u32,
+}
+
+/// Duels between a pilot with `weapon` and a [`StationaryFighter`] with `enemy_weapon`, a
+/// shield charge each, from both sides on each of `seeds`, 60 s at most. Won and lost by
+/// the first.
+fn duel_over_seeds(
+    seeds: std::ops::Range<u64>,
+    weapon: WeaponKind,
+    enemy_weapon: WeaponKind,
+) -> DuelTally {
+    let duels: Vec<(u64, f32)> = seeds
+        .flat_map(|seed| [(seed, -12.0), (seed, 12.0)])
+        .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let tally = std::sync::Mutex::new(DuelTally::default());
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    std::thread::scope(|scope| {
+        for _ in 0..threads.min(duels.len()) {
+            scope.spawn(|| {
+                while let Some(&(seed, x)) =
+                    duels.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    let mut app = duel_app(seed);
+                    // The left one goes first in every system, so they swap that too.
+                    let left = spawn_test_ai(&mut app, Vec2::new(-12.0, 0.0));
+                    let right = spawn_test_ai(&mut app, Vec2::new(12.0, 0.0));
+                    let (pilot, enemy) = if x < 0.0 {
+                        (left, right)
+                    } else {
+                        (right, left)
+                    };
+                    app.world_mut().entity_mut(enemy).insert(StationaryFighter);
+                    fit_weapon(&mut app, pilot, weapon);
+                    fit_weapon(&mut app, enemy, enemy_weapon);
+                    app.update();
+                    give_items(&mut app, pilot, ItemKind::ShieldCharge, 1);
+                    give_items(&mut app, enemy, ItemKind::ShieldCharge, 1);
+                    run_until(&mut app, 64 * 60, |app| {
+                        is_out(app, pilot) || is_out(app, enemy)
+                    });
+                    let mut tally = tally.lock().unwrap();
+                    match (is_out(&app, pilot), is_out(&app, enemy)) {
+                        (false, true) => tally.won += 1,
+                        (true, false) => tally.lost += 1,
+                        (true, true) | (false, false) => tally.undecided += 1,
+                    }
+                }
+            });
+        }
+    });
+    tally.into_inner().unwrap()
+}
+
+/// How pilots do against the stationary ones they used to be, for pairs of weapons that take
+/// each other on (a laser flees a gun). Run with `--ignored --nocapture`.
+#[test]
+#[ignore]
+fn ai_duels() {
+    use WeaponKind::{Cannon, ChargeCannon, GrenadeLauncher, MiningLaser};
+    for (weapon, enemy_weapon) in [
+        (Cannon, Cannon),
+        (ChargeCannon, ChargeCannon),
+        (GrenadeLauncher, GrenadeLauncher),
+        (Cannon, GrenadeLauncher),
+        (GrenadeLauncher, Cannon),
+        (MiningLaser, MiningLaser),
+    ] {
+        let tally = duel_over_seeds(0..24, weapon, enemy_weapon);
+        println!("{weapon:?} against a stationary {enemy_weapon:?}: {tally:?}");
+    }
+}
+
+/// With the same weapon, aim and reaction time, a pilot that moves in a fight beats one that
+/// stays put clearly more often than not.
+#[test]
+fn ai_beats_a_stationary_fighter() {
+    let tally = duel_over_seeds(0..10, WeaponKind::Cannon, WeaponKind::Cannon);
+    assert!(
+        tally.won >= 6 && tally.won >= 2 * tally.lost,
+        "a clear lead: {tally:?}"
+    );
+}
+
+/// How a test shooter aims at a moving ship.
+#[derive(Debug, Clone, Copy)]
+enum ShooterAim {
+    /// Right at it.
+    Straight,
+    /// Where it will be if it flies on as it does.
+    Led,
+}
+
+/// The share of its damage a still shooter with `weapon` lands on a pilot fighting it, over
+/// 20 s on each of 6 seeds, never misjudging. Neither wears down.
+fn damage_share_landed(weapon: WeaponKind, aim: ShooterAim, stationary: bool) -> f32 {
+    use avian2d::prelude::{LinearVelocity, Position};
+    let seeds: Vec<u64> = (0..6).collect();
+    let shares: Vec<f32> = std::thread::scope(|scope| {
+        let runs: Vec<_> = seeds
+            .iter()
+            .map(|&seed| {
+                scope.spawn(move || {
+                    let mut app = duel_app(seed);
+                    // It stands its ground against any weapon.
+                    app.world_mut().resource_mut::<AiConfig>().flee_odds = 0.0;
+                    let shooter = spawn_test_ship(&mut app, Vec2::new(-12.0, 0.0));
+                    let pilot = spawn_test_ai(&mut app, Vec2::new(12.0, 0.0));
+                    fit_weapon(&mut app, shooter, weapon);
+                    if stationary {
+                        app.world_mut().entity_mut(pilot).insert(StationaryFighter);
+                    }
+                    let muzzle_speed = match weapon {
+                        WeaponKind::MiningLaser => f32::INFINITY,
+                        WeaponKind::Cannon => app.world().resource::<CannonConfig>().muzzle_speed,
+                        WeaponKind::ChargeCannon => {
+                            app.world().resource::<ChargeCannonConfig>().muzzle_speed
+                        }
+                        WeaponKind::GrenadeLauncher => {
+                            app.world().resource::<GrenadeLauncherConfig>().muzzle_speed
+                        }
+                    };
+                    // Slow enough not to overheat, or long enough for a full charge.
+                    let (period, held) = match weapon {
+                        WeaponKind::MiningLaser => (1, 1),
+                        WeaponKind::Cannon => (32, 1),
+                        WeaponKind::ChargeCannon => (132, 98),
+                        WeaponKind::GrenadeLauncher => (100, 1),
+                    };
+                    let mut fired = std::collections::HashMap::new();
+                    let mut landed = 0.0;
+                    for tick in 0..64 * 20 {
+                        let (here, velocity) = (
+                            app.world().get::<Position>(shooter).unwrap().0,
+                            app.world().get::<LinearVelocity>(shooter).unwrap().0,
+                        );
+                        let (target, target_velocity) = (
+                            app.world().get::<Position>(pilot).unwrap().0,
+                            app.world().get::<LinearVelocity>(pilot).unwrap().0,
+                        );
+                        let offset = target - here;
+                        let lead = match aim {
+                            ShooterAim::Straight => Vec2::ZERO,
+                            ShooterAim::Led => {
+                                (target_velocity - velocity) * (offset.length() / muzzle_speed)
+                            }
+                        };
+                        app.world_mut().entity_mut(shooter).insert(ShipInput {
+                            aim: offset + lead,
+                            fire: tick % period < held,
+                            brake: true,
+                            ..default()
+                        });
+                        app.update();
+                        for ship in [shooter, pilot] {
+                            let mut shield = app.world_mut().get_mut::<Shield>(ship).unwrap();
+                            if ship == pilot {
+                                landed += shield.max - shield.charge;
+                            }
+                            shield.charge = shield.max;
+                        }
+                        let mut shots = app.world_mut().query::<&Projectile>();
+                        for shot in shots.iter(app.world()).filter(|p| p.shooter == shooter) {
+                            fired.insert(
+                                shot.fired_tick,
+                                match shot.payload {
+                                    Payload::Impact { damage, .. } => damage,
+                                    Payload::Burst(Burst::Blast(blast)) => blast.damage,
+                                    Payload::Burst(Burst::Emp(_)) => 0.0,
+                                },
+                            );
+                        }
+                    }
+                    landed / fired.values().sum::<f32>()
+                })
+            })
+            .collect();
+        runs.into_iter().map(|run| run.join().unwrap()).collect()
+    });
+    shares.iter().sum::<f32>() / shares.len() as f32
+}
+
+/// How much harder pilots are to hit than the stationary ones they used to be. Run with
+/// `--ignored --nocapture`.
+#[test]
+#[ignore]
+fn ai_hit_chances() {
+    use WeaponKind::{Cannon, ChargeCannon, GrenadeLauncher};
+    for weapon in [Cannon, ChargeCannon, GrenadeLauncher] {
+        for aim in [ShooterAim::Straight, ShooterAim::Led] {
+            println!(
+                "{weapon:?} aimed {aim:?}: {:.0} % of its damage lands on a moving pilot, {:.0} % on a stationary one",
+                100.0 * damage_share_landed(weapon, aim, false),
+                100.0 * damage_share_landed(weapon, aim, true),
+            );
+        }
+    }
+}
+
+/// A pilot in a fight is harder to hit than one that stays put, but not out of a player's
+/// reach: shots aimed right at it hit now and then, well led ones often.
+#[test]
+fn ai_in_a_fight_is_harder_to_hit_but_not_untouchable() {
+    let straight = damage_share_landed(WeaponKind::Cannon, ShooterAim::Straight, false);
+    let stationary = damage_share_landed(WeaponKind::Cannon, ShooterAim::Straight, true);
+    let led = damage_share_landed(WeaponKind::Cannon, ShooterAim::Led, false);
+    assert!(
+        (0.2..stationary * 0.75).contains(&straight) && led > 0.5,
+        "{straight} of the damage aimed straight and {led} of the led damage lands on a moving \
+         pilot, {stationary} aimed straight on a stationary one"
+    );
+}
+
+/// The pilot circles its enemy both ways, turning round at irregular times, at about its
+/// medium distance, and never hits the rocks beside it.
+#[test]
+fn ai_circles_and_weaves_clear_of_rocks() {
+    use avian2d::prelude::{LinearVelocity, Position};
+    let mut app = empty_app();
+    let pilot = spawn_test_ai(&mut app, Vec2::ZERO);
+    let enemy = spawn_test_ship(&mut app, Vec2::new(0.0, 18.0));
+    for x in [-9.0, 9.0] {
+        spawn_test_asteroid(&mut app, Vec2::new(x, 0.0), 4.0);
+    }
+    log_impacts(&mut app);
+    let mut turns = Vec::new();
+    let mut way = 0.0;
+    let mut distances = Vec::new();
+    for tick in 0..64 * 15 {
+        app.update();
+        app.world_mut().get_mut::<Shield>(enemy).unwrap().charge = 100.0;
+        let offset = app.world().get::<Position>(enemy).unwrap().0
+            - app.world().get::<Position>(pilot).unwrap().0;
+        let velocity = app.world().get::<LinearVelocity>(pilot).unwrap().0
+            - app.world().get::<LinearVelocity>(enemy).unwrap().0;
+        distances.push(offset.length());
+        let sideways = velocity.dot(offset.normalize().perp());
+        if sideways.abs() > 2.0 && sideways.signum() != way {
+            way = sideways.signum();
+            turns.push(tick);
+        }
+    }
+    assert!(turns.len() >= 6, "turns round again and again: {turns:?}");
+    let between: std::collections::BTreeSet<i32> = turns
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]) / 8)
+        .collect();
+    assert!(between.len() >= 3, "at irregular times: {turns:?}");
+    let mean = distances.iter().sum::<f32>() / distances.len() as f32;
+    assert!((14.0..22.0).contains(&mean), "at a medium distance: {mean}");
+    assert!(impacts_on(&app, pilot).is_empty(), "never into a rock");
+}
+
+/// The mean distance a pilot with `weapon` keeps from an enemy with `enemy_weapon`, whose
+/// shield stays at `enemy_shield`.
+fn distance_kept(weapon: WeaponKind, enemy_weapon: WeaponKind, enemy_shield: f32) -> f32 {
+    let mut app = empty_app();
+    let pilot = spawn_test_ai(&mut app, Vec2::ZERO);
+    let enemy = spawn_test_ship(&mut app, Vec2::new(0.0, 20.0));
+    fit_weapon(&mut app, pilot, weapon);
+    fit_weapon(&mut app, enemy, enemy_weapon);
+    // Hits would push it away, as if it ran.
+    app.world_mut().entity_mut(enemy).insert(ShipInput {
+        brake: true,
+        ..default()
+    });
+    let mut total = 0.0;
+    for tick in 0..64 * 10 {
+        app.update();
+        app.world_mut().get_mut::<Shield>(enemy).unwrap().charge = enemy_shield;
+        let mut health = app.world_mut().get_mut::<Health>(enemy).unwrap();
+        health.current = health.max;
+        if tick >= 64 * 5 {
+            total += pos(&app, pilot).distance(pos(&app, enemy));
+        }
+    }
+    total / (64.0 * 5.0)
+}
+
+/// How far a pilot stays from its enemy depends on both weapons, and on whether the enemy can
+/// answer.
+#[test]
+fn ai_keeps_its_distance_by_matchup() {
+    use WeaponKind::{Cannon, MiningLaser};
+    let even = distance_kept(Cannon, Cannon, 100.0);
+    let with_laser = distance_kept(MiningLaser, MiningLaser, 100.0);
+    let against_laser = distance_kept(Cannon, MiningLaser, 100.0);
+    let pressing = distance_kept(Cannon, Cannon, 0.0);
+    assert!(with_laser < 12.0, "the laser closes in: {with_laser}");
+    assert!(
+        against_laser > even + 1.5,
+        "out of a laser's strong range: {against_laser} against {even}"
+    );
+    assert!(
+        pressing < even - 4.0,
+        "presses a broken shield: {pressing} against {even}"
+    );
+}
+
+/// With its shield broken in a fight and charges to use, a pilot slips behind a rock beside
+/// it, uses them there and comes back for the enemy.
+#[test]
+fn ai_restores_its_shield_behind_a_rock_and_comes_back() {
+    let mut app = empty_app();
+    let pilot = spawn_test_ai(&mut app, Vec2::ZERO);
+    for x in [-9.0, 9.0] {
+        spawn_test_asteroid(&mut app, Vec2::new(x, -4.0), 4.0);
+    }
+    let enemy = spawn_test_ship(&mut app, Vec2::new(0.0, 18.0));
+    app.update();
+    give_items(&mut app, pilot, ItemKind::ShieldCharge, 2);
+    let hold_enemy = |app: &mut App| {
+        app.world_mut().get_mut::<Shield>(enemy).unwrap().charge = 40.0;
+    };
+    let goal = |app: &App| app.world().get::<AiPilot>(pilot).unwrap().goal;
+    run_until(&mut app, 64, |app| {
+        hold_enemy(app);
+        matches!(goal(app), AiGoal::Engage { .. })
+    });
+    app.world_mut().get_mut::<Shield>(pilot).unwrap().charge = 0.0;
+    run_until(&mut app, 32, |app| {
+        hold_enemy(app);
+        matches!(goal(app), AiGoal::TakeCover { .. })
+    });
+    assert!(
+        matches!(goal(&app), AiGoal::TakeCover { .. }),
+        "takes cover: {:?}",
+        goal(&app)
+    );
+    let mut hidden = false;
+    run_until(&mut app, 64 * 5, |app| {
+        hold_enemy(app);
+        hidden |= !app
+            .world()
+            .get::<Sight>(enemy)
+            .unwrap()
+            .visible
+            .contains(&pilot);
+        !matches!(goal(app), AiGoal::TakeCover { .. })
+    });
+    assert!(hidden, "out of the enemy's sight");
+    assert_eq!(item_count(&app, pilot, ItemKind::ShieldCharge), 0);
+    assert!(shield(&app, pilot) > 90.0, "{}", shield(&app, pilot));
+    run_until(&mut app, 64 * 5, |app| {
+        hold_enemy(app);
+        matches!(goal(app), AiGoal::Engage { .. })
+    });
+    assert!(
+        matches!(goal(&app), AiGoal::Engage { .. }),
+        "comes back: {:?}",
+        goal(&app)
+    );
+}
+
+/// A fleeing pilot turns round once the enemy it fled is the weaker one.
+#[test]
+fn ai_stops_fleeing_once_the_odds_have_turned() {
+    let mut app = empty_app();
+    let pilot = spawn_test_ai(&mut app, Vec2::ZERO);
+    let enemy = spawn_test_ship(&mut app, Vec2::new(0.0, 15.0));
+    app.update();
+    app.world_mut().get_mut::<Shield>(pilot).unwrap().charge = 30.0;
+    let goal = |app: &App| app.world().get::<AiPilot>(pilot).unwrap().goal;
+    run_until(&mut app, 32, |app| matches!(goal(app), AiGoal::Flee { .. }));
+    assert!(
+        matches!(goal(&app), AiGoal::Flee { .. }),
+        "{:?}",
+        goal(&app)
+    );
+    app.world_mut().get_mut::<Shield>(enemy).unwrap().charge = 0.0;
+    run_until(&mut app, 32, |app| {
+        matches!(goal(app), AiGoal::Engage { .. })
+    });
+    assert!(
+        matches!(goal(&app), AiGoal::Engage { .. }),
+        "{:?}",
+        goal(&app)
+    );
+}
+
+/// A pilot with a full hold breaks off a fight that leads nowhere; one with an empty hold
+/// fights on.
+#[test]
+fn ai_breaks_off_a_fight_that_drags_on_with_a_full_hold() {
+    for loaded in [true, false] {
+        let mut app = empty_app();
+        app.world_mut().resource_mut::<AiConfig>().stalemate_ticks = 64 * 3;
+        let pilot = spawn_test_ai(&mut app, Vec2::ZERO);
+        let enemy = spawn_test_ship(&mut app, Vec2::new(0.0, 18.0));
+        app.update();
+        if loaded {
+            let load = heavy_load(&app, pilot);
+            let config = app.world().resource::<HoldConfig>().clone();
+            app.world_mut()
+                .get_mut::<Hold>(pilot)
+                .unwrap()
+                .add_crystals(common(load), &config);
+        }
+        let mut broke_off = false;
+        for _ in 0..64 * 6 {
+            app.world_mut().get_mut::<Shield>(enemy).unwrap().charge = 20.0;
+            app.update();
+            broke_off |= matches!(
+                app.world().get::<AiPilot>(pilot).unwrap().goal,
+                AiGoal::Flee {
+                    reason: FleeReason::Stalemate,
+                    ..
+                }
+            );
+        }
+        assert_eq!(broke_off, loaded);
+    }
+}
+
 fn goal_name(goal: AiGoal) -> &'static str {
     match goal {
         AiGoal::Idle => "idle",
@@ -5762,6 +6214,7 @@ fn goal_name(goal: AiGoal) -> &'static str {
         AiGoal::ShootScout { .. } => "shoot scout",
         AiGoal::Flee { .. } => "flee",
         AiGoal::Engage { .. } => "engage",
+        AiGoal::TakeCover { .. } => "take cover",
         AiGoal::Search { .. } => "search",
         AiGoal::CallTransport { .. } => "call transport",
         AiGoal::Evacuate { .. } => "evacuate",
@@ -8715,6 +9168,7 @@ fn ai_fires_no_rocket_at_a_rock_in_the_way() {
     // The pilot holds still, or it would find a clear line.
     for _ in 0..64 * 3 {
         teleport(&mut app, ai, Vec2::ZERO);
+        set_velocity(&mut app, ai, Vec2::ZERO);
         // Its cannon must not push the enemy off or wear it down until it isn't worth a rocket.
         teleport(&mut app, enemy, Vec2::new(0.0, 24.0));
         set_velocity(&mut app, enemy, Vec2::ZERO);
@@ -8845,6 +9299,7 @@ fn ai_mines_a_choke_it_leaves_through() {
         &mut app,
         ai,
         AiGoal::Flee {
+            reason: FleeReason::Outmatched,
             threat,
             hide_at: Vec2::new(0.0, 60.0),
             until_tick: u64::MAX,
@@ -8883,6 +9338,7 @@ fn ai_sends_a_decoy_off_its_course_when_breaking_contact() {
             &mut app,
             ai,
             AiGoal::Flee {
+                reason: FleeReason::Outmatched,
                 threat,
                 hide_at: Vec2::new(0.0, 60.0),
                 until_tick: u64::MAX,

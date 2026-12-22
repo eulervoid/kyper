@@ -8,6 +8,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use super::goals::rigs::ticks_to_first_visit;
+use super::goals::tops_up;
 use super::{AiConfig, AiGoal, AiPilot, OwnRig};
 use crate::concealment::{Optics, Surroundings};
 use crate::crystal::{CrystalConfig, CrystalDeposit, VeinRocks};
@@ -17,7 +18,7 @@ use crate::flare::{Flare, FlareConfig};
 use crate::health::{Health, Shield};
 use crate::hold::Hold;
 use crate::input::ShipInput;
-use crate::item::{ItemKind, ItemUse};
+use crate::item::{ItemConfig, ItemKind, ItemUse};
 use crate::light::{ContactKind, LightConfig, Sight};
 use crate::mine::{Mine, MineConfig, Prey};
 use crate::probe::{Probe, ProbeConfig};
@@ -36,6 +37,7 @@ const COURSE_CLEARANCE: f32 = 0.5;
 pub(crate) struct ItemWorld<'w, 's> {
     tick: Res<'w, SimTick>,
     config: Res<'w, AiConfig>,
+    item_config: Res<'w, ItemConfig>,
     light_config: Res<'w, LightConfig>,
     rocket_config: Res<'w, RocketConfig>,
     mine_config: Res<'w, MineConfig>,
@@ -250,17 +252,21 @@ impl Carrier<'_> {
     /// A shield charge for a broken shield, a repair kit for a low hull. Using one exposes
     /// the ship for a moment, so it waits until no enemy it knows of could see it. It can't
     /// wait with the hull nearly gone; nor can the shield in a fight, where the pilot is
-    /// seen anyway.
+    /// seen anyway. In cover it uses every charge the shield has room for.
     fn repair(&self, world: &ItemWorld, goal: AiGoal) -> Option<ItemKind> {
         let config = &world.config;
         let hull = self.health.fraction();
-        let recharge = self.shield.is_broken() && self.has(ItemKind::ShieldCharge);
+        let in_cover = matches!(goal, AiGoal::TakeCover { .. });
+        let room = self.shield.is_broken()
+            || in_cover && tops_up(self.shield, world.item_config.shield_charge_amount);
+        let recharge = room && self.has(ItemKind::ShieldCharge);
         let repair = hull < config.repair_below && self.has(ItemKind::RepairKit);
         if !recharge && !repair {
             return None;
         }
         let at_once = hull < config.repair_at_once_below || self.unwatched(world);
-        let in_fight = matches!(goal, AiGoal::Engage { .. })
+        let in_fight = in_cover
+            || matches!(goal, AiGoal::Engage { .. })
             || self
                 .watchers(world)
                 .any(|enemy| enemy.distance(self.here) < config.cornered_range);
@@ -320,6 +326,7 @@ impl Carrier<'_> {
             }
             AiGoal::SetRig { rock } => self.rig(world, rock),
             AiGoal::Engage { .. }
+            | AiGoal::TakeCover { .. }
             | AiGoal::Idle
             | AiGoal::ShootSeeker { .. }
             | AiGoal::ShootScout { .. }

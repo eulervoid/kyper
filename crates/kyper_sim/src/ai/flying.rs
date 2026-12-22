@@ -6,6 +6,10 @@ use avian2d::prelude::*;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
+use super::combat::{
+    StationaryFighter, Weave, circle, dodge, face, medium_distance, preferred_distance,
+    strafe_direction,
+};
 use super::goals::combat_weapon;
 use super::loot::{LootSense, Room};
 use super::steering::{avoid_mine, seek, steer_around_rocks};
@@ -18,6 +22,7 @@ use crate::canister_mount::CanisterMounts;
 use crate::crystal::CrystalDeposit;
 use crate::drill::{Drill, DrillConfig};
 use crate::extraction_zone::ExtractionZone;
+use crate::health::Shield;
 use crate::hold::{Hold, HoldConfig};
 use crate::input::{CarriedCanister, InventoryAction, ShipInput, Steering};
 use crate::inventory::{InventoryConfig, within_reach};
@@ -25,11 +30,12 @@ use crate::light::Sight;
 use crate::megastructure::{MegastructureOpenings, MegastructureSegment};
 use crate::mine::{Mine, MineConfig};
 use crate::pickup::Pickup;
+use crate::rocket::RocketConfig;
 use crate::salvage::{Derelict, HatchContents, SpotState};
-use crate::ship::{ShipInactive, Turret};
+use crate::ship::{Ship, ShipInactive, Turret};
 use crate::ship_stats::ModuleConfig;
 use crate::transport::{Transport, TransportConfig, TransportState};
-use crate::weapon::{WeaponConfigs, WeaponKind, Weapons};
+use crate::weapon::{Projectile, WeaponConfigs, WeaponKind, Weapons};
 use crate::{SimTick, TICK_HZ};
 
 /// What flying knows of the world, besides the pilots' own ships.
@@ -40,6 +46,7 @@ pub(super) struct FlightWorld<'w, 's> {
     weapon_configs: WeaponConfigs<'w>,
     transport_config: Res<'w, TransportConfig>,
     mine_config: Res<'w, MineConfig>,
+    rocket_config: Res<'w, RocketConfig>,
     beam_config: Res<'w, BeamConfig>,
     drill_config: Res<'w, DrillConfig>,
     hold_config: Res<'w, HoldConfig>,
@@ -49,6 +56,16 @@ pub(super) struct FlightWorld<'w, 's> {
     openings: Res<'w, MegastructureOpenings>,
     spatial: SpatialQuery<'w, 's>,
     bodies: Query<'w, 's, (&'static Position, Option<&'static LinearVelocity>)>,
+    ships: Query<'w, 's, (&'static Shield, &'static Weapons), With<Ship>>,
+    projectiles: Query<
+        'w,
+        's,
+        (
+            &'static Projectile,
+            &'static Position,
+            &'static LinearVelocity,
+        ),
+    >,
     transports: Query<'w, 's, (&'static Transport, &'static Position, &'static Rotation)>,
     asteroids: Query<
         'w,
@@ -81,6 +98,10 @@ pub(super) struct FlightWorld<'w, 's> {
 struct Cockpit<'a> {
     /// Its misjudgement of the intercept point (rad).
     aim_error: f32,
+    /// Which way it circles its enemy.
+    weave: Weave,
+    /// Fights like a [`StationaryFighter`].
+    stationary: bool,
     here: Vec2,
     velocity: Vec2,
     /// Where the turret points.
@@ -169,7 +190,7 @@ pub(super) fn fly_to_goals(
             Entity,
             &AiPilot,
             &mut ShipInput,
-            &Position,
+            (&Position, &Rotation),
             &Turret,
             &LinearVelocity,
             &Sight,
@@ -177,6 +198,7 @@ pub(super) fn fly_to_goals(
             (&Hold, &CanisterMounts),
             &TractorBeam,
             &Drill,
+            Has<StationaryFighter>,
         ),
         Without<ShipInactive>,
     >,
@@ -186,7 +208,7 @@ pub(super) fn fly_to_goals(
         ship,
         pilot,
         mut input,
-        position,
+        (position, rotation),
         turret,
         velocity,
         sight,
@@ -194,11 +216,14 @@ pub(super) fn fly_to_goals(
         (hold, mounts),
         beam,
         drill,
+        stationary,
     ) in &mut pilots
     {
         let weapon = weapons.active().kind();
         let cockpit = Cockpit {
             aim_error: pilot.aim_error,
+            weave: pilot.weave,
+            stationary,
             here: position.0,
             velocity: velocity.0,
             barrel: turret.direction(),
@@ -250,6 +275,12 @@ pub(super) fn fly_to_goals(
                 enemy,
                 fire_from_tick,
             } => engage(&cockpit, &world, &mut next, enemy, fire_from_tick),
+            AiGoal::TakeCover {
+                enemy,
+                fire_from_tick,
+                hide_at,
+                ..
+            } => take_cover(&cockpit, &world, &mut next, enemy, fire_from_tick, hide_at),
             AiGoal::Search { point, .. } => search(&cockpit, &world, &mut next, point),
             AiGoal::CallTransport { zone } => call_transport(&cockpit, &world, &mut next, zone),
             AiGoal::Evacuate { transport } => evacuate(&cockpit, &world, &mut next, transport),
@@ -269,6 +300,37 @@ pub(super) fn fly_to_goals(
             AiGoal::Wander { point } => wander(&cockpit, &world, &mut next, point),
         };
 
+        // Get out of the blast of a shell or rocket coming at it. It sees a shot while it
+        // sees who fired it, like a player.
+        let incoming = world
+            .projectiles
+            .iter()
+            .filter(|(projectile, ..)| !stationary && sight.visible.contains(&projectile.shooter))
+            .find_map(|(projectile, shot_position, shot_velocity)| {
+                dodge(
+                    projectile,
+                    shot_position.0,
+                    shot_velocity.0,
+                    cockpit.here,
+                    velocity.0,
+                    *world.tick,
+                    pilot.dodge_reaction_ticks,
+                    config,
+                    &world.rocket_config,
+                )
+            });
+        // Circling an enemy, it keeps its nose on it.
+        let facing = if let AiGoal::Engage { enemy, .. } = pilot.goal
+            && !stationary
+            && incoming.is_none()
+        {
+            let enemy = world.bodies.get(enemy).ok();
+            enemy.map(|(enemy_position, _)| enemy_position.0 - cockpit.here)
+        } else {
+            None
+        };
+        let wanted = incoming.unwrap_or(thrust);
+
         // Steer around rocks (except the one being mined or getting a rig) and the megastructure in the way.
         let mining =
             if let AiGoal::Mine { asteroid } | AiGoal::SetRig { rock: asteroid } = pilot.goal {
@@ -285,7 +347,7 @@ pub(super) fn fly_to_goals(
             next.drill = !input.drill;
         }
         let here = cockpit.here;
-        let mut thrust = steer_around_rocks(&world.spatial, ship, here, velocity.0, thrust, |e| {
+        let mut thrust = steer_around_rocks(&world.spatial, ship, here, velocity.0, wanted, |e| {
             world.obstacles.contains(e) && Some(e) != mining
         });
 
@@ -299,7 +361,10 @@ pub(super) fn fly_to_goals(
             thrust = avoid_mine(here, velocity.0, thrust, mine.0, keep_out);
         }
 
-        next.steering = Steering::Absolute { thrust };
+        next.steering = match facing {
+            Some(enemy_offset) if thrust == wanted => face(enemy_offset, thrust, *rotation),
+            Some(_) | None => Steering::Absolute { thrust },
+        };
         input.set_if_neq(next);
     }
 }
@@ -383,8 +448,8 @@ fn flee(
     thrust
 }
 
-/// Keep a medium distance, within reach: close in if far, back off if close. Fire in bursts
-/// after the reaction time; the laser burns for as long as it is on target.
+/// Circle and weave at the distance the matchup asks for, keeping pace with the enemy, and
+/// shoot.
 fn engage(
     cockpit: &Cockpit,
     world: &FlightWorld,
@@ -393,10 +458,109 @@ fn engage(
     fire_from_tick: u64,
 ) -> Vec2 {
     let config = &world.config;
-    let Ok((target, target_velocity)) = world.bodies.get(enemy) else {
+    let (Ok((target, target_velocity)), Ok((shield, weapons))) =
+        (world.bodies.get(enemy), world.ships.get(enemy))
+    else {
         return Vec2::ZERO;
     };
-    let intercept = cockpit.intercept(world, target.0, target_velocity.map_or(Vec2::ZERO, |v| v.0));
+    let target_velocity = target_velocity.map_or(Vec2::ZERO, |v| v.0);
+    shoot(
+        cockpit,
+        world,
+        next,
+        target.0,
+        target_velocity,
+        fire_from_tick,
+    );
+    let offset = target.0 - cockpit.here;
+    if cockpit.stationary {
+        let distance = medium_distance(cockpit.weapon, &world.weapon_configs, config);
+        let station = target.0 - offset.normalize_or(Vec2::X) * distance;
+        return cockpit.steer(world, cockpit.velocity, station, config.cruise_speed, 6.0);
+    }
+    if let Some(opening) = world.openings.waypoint(
+        cockpit.here,
+        target.0,
+        config.megastructure_clearance,
+        world.arena.radius,
+    ) {
+        return seek(
+            cockpit.here,
+            cockpit.velocity,
+            opening,
+            config.cruise_speed,
+            0.0,
+        );
+    }
+    let distance = preferred_distance(
+        cockpit.weapon,
+        cockpit.min_fire_distance,
+        target_velocity.dot(offset.normalize_or(Vec2::X)) > config.cruise_speed * 0.5,
+        shield,
+        weapons,
+        *world.tick,
+        &world.weapon_configs,
+        config,
+    );
+    let strafe = strafe_direction(
+        cockpit.weave,
+        cockpit.here,
+        offset,
+        world.arena.radius,
+        &world.spatial,
+        |e| world.obstacles.contains(e),
+        config,
+    );
+    circle(
+        offset,
+        cockpit.velocity,
+        target_velocity,
+        distance,
+        strafe,
+        config,
+    )
+}
+
+/// Full speed behind the rock, shooting at the enemy while it is in sight.
+fn take_cover(
+    cockpit: &Cockpit,
+    world: &FlightWorld,
+    next: &mut ShipInput,
+    enemy: Entity,
+    fire_from_tick: u64,
+    hide_at: Vec2,
+) -> Vec2 {
+    let config = &world.config;
+    let thrust = cockpit.steer(world, cockpit.velocity, hide_at, config.cruise_speed, 3.0);
+    next.aim = thrust;
+    if cockpit.sight.visible.contains(&enemy)
+        && let Ok((target, target_velocity)) = world.bodies.get(enemy)
+    {
+        let target_velocity = target_velocity.map_or(Vec2::ZERO, |v| v.0);
+        shoot(
+            cockpit,
+            world,
+            next,
+            target.0,
+            target_velocity,
+            fire_from_tick,
+        );
+    }
+    thrust
+}
+
+/// Lead an enemy at `target`, misjudging it, and fire in bursts after the reaction time; the
+/// laser burns for as long as it is on target.
+fn shoot(
+    cockpit: &Cockpit,
+    world: &FlightWorld,
+    next: &mut ShipInput,
+    target: Vec2,
+    target_velocity: Vec2,
+    fire_from_tick: u64,
+) {
+    let config = &world.config;
+    let intercept = cockpit.intercept(world, target, target_velocity);
     next.aim = Rot2::radians(cockpit.aim_error) * intercept;
     let burst_cycle = (config.burst_ticks + config.burst_pause_ticks).max(1) as u64;
     let in_burst = world
@@ -411,17 +575,6 @@ fn engage(
     next.fire = trigger
         && cockpit.on_target(next.aim, config.fire_tolerance)
         && cockpit.in_range(intercept.length());
-    // The laser only hits hard up close.
-    let reach = match cockpit.weapon {
-        WeaponKind::MiningLaser => world.weapon_configs.mining_laser.full_strength_range,
-        WeaponKind::Cannon | WeaponKind::ChargeCannon | WeaponKind::GrenadeLauncher => {
-            cockpit.range * 0.75
-        }
-    };
-    let preferred = (config.engage_range * 0.6).min(reach);
-    let offset = target.0 - cockpit.here;
-    let station = target.0 - offset.normalize_or(Vec2::X) * preferred;
-    cockpit.steer(world, cockpit.velocity, station, config.cruise_speed, 6.0)
 }
 
 /// Slowly, lights on, sweeping the headlight across the course on the way and all around

@@ -79,6 +79,7 @@ pub(super) fn work_begun(situation: &Situation) -> bool {
         | AiGoal::ShootScout { .. }
         | AiGoal::Flee { .. }
         | AiGoal::Engage { .. }
+        | AiGoal::TakeCover { .. }
         | AiGoal::Search { .. }
         | AiGoal::CallTransport { .. }
         | AiGoal::Evacuate { .. }
@@ -313,12 +314,12 @@ fn veins(situation: &Situation, world: &GoalWorld, spare_secs: f32) -> impl Iter
     world
         .asteroids
         .iter()
-        .filter(|(rock, position, deposit, _)| {
+        .filter(|(rock, position, deposit)| {
             deposit.reserve > 0
                 && situation.rig.is_none_or(|rig| rig.rock != *rock)
                 && position.0.distance(situation.here) <= config.mine_range
         })
-        .filter_map(move |(rock, position, deposit, _)| {
+        .filter_map(move |(rock, position, deposit)| {
             let setup = if clamped == Some(rock) {
                 0.0
             } else {

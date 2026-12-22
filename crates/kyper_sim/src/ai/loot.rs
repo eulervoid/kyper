@@ -53,6 +53,8 @@ pub(super) struct LootSense<'a> {
     pub weapons: &'a Weapons,
     pub hold_config: &'a HoldConfig,
     pub inventory_config: &'a InventoryConfig,
+    /// [`AiConfig::gear_worth`](super::AiConfig).
+    pub gear_worth: f32,
 }
 
 impl LootSense<'_> {
@@ -150,10 +152,13 @@ impl LootSense<'_> {
         }
     }
 
-    /// What taking `thing` brings the pilot (credits): nothing if it wouldn't take it.
+    /// What taking `thing` counts for (credits, `gear_worth` of its worth): nothing if the
+    /// pilot wouldn't take it.
     pub fn gain_of(&self, thing: Thing) -> f32 {
         match self.room_for(thing) {
-            Room::Fits | Room::Drop(_) => self.wanted_worth(thing).unwrap_or(0) as f32,
+            Room::Fits | Room::Drop(_) => {
+                self.wanted_worth(thing).unwrap_or(0) as f32 * self.gear_worth
+            }
             Room::None => 0.0,
         }
     }
@@ -201,6 +206,7 @@ mod tests {
             weapons,
             hold_config,
             inventory_config,
+            gear_worth: 1.0,
         }
     }
 

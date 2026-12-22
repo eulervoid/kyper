@@ -32,6 +32,9 @@ pub struct AiConfig {
     pub travel_speed: f32,
     /// How long (s) a pilot reckons docking takes, once its transport is there.
     pub docking_secs: f32,
+    /// Share of its price that gear counts for against crystals when a pilot weighs its jobs:
+    /// it helps to stay alive and fight, but only crystals are banked.
+    pub gear_worth: f32,
     /// The job a pilot is at counts this many times what it pays: it turns only to one that
     /// pays clearly better.
     pub job_stickiness: f32,
@@ -139,6 +142,7 @@ impl Default for AiConfig {
             precious_cargo: 40.0,
             travel_speed: 10.0,
             docking_secs: 3.0,
+            gear_worth: 0.5,
             job_stickiness: 1.5,
             danger_range: 50.0,
             drill_setup_secs: 5.0,

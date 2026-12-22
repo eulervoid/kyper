@@ -221,6 +221,7 @@ pub(crate) fn choose_goals(
                 weapons,
                 hold_config: &world.hold_config,
                 inventory_config: &world.inventory_config,
+                gear_worth: config.gear_worth,
             },
             weapon,
             fill: hold.fill(&world.hold_config),

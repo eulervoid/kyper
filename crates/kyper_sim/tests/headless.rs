@@ -5436,6 +5436,161 @@ fn ai_gets_on_with_other_things_after_a_blocked_lane_and_calls_again() {
     );
 }
 
+/// Sets the match to end `secs` from now.
+fn end_match_in(app: &mut App, secs: u64) {
+    let end_tick = tick(app) + secs * 64;
+    app.world_mut().resource_mut::<RunningMatch>().end_tick = end_tick;
+}
+
+fn load_crystals(app: &mut App, ship: Entity, units: u32) {
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(common(units));
+}
+
+/// A pilot whose hold is half full, less than it would leave with otherwise, works on while
+/// there is time, then gets out before the match ends.
+#[test]
+fn ai_leaves_with_a_half_full_hold_before_time_out() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
+    spawn_test_zone(&mut app, Vec2::new(150.0, 0.0));
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
+    app.update();
+    set_vein(&mut app, rock, CrystalKind::Common, 40);
+    let half = crystal_capacity(&app, ai) / 2;
+    load_crystals(&mut app, ai, half);
+    end_match_in(&mut app, 65);
+
+    run_until(&mut app, 32, |_| false);
+    assert_eq!(ai_goal(&app, ai), AiGoal::Mine { asteroid: rock });
+    let extracted = |app: &App| {
+        matches!(
+            app.world().get::<ShipInactive>(ai),
+            Some(ShipInactive::Extracted { banked, .. }) if banked.units() >= half
+        )
+    };
+    run_until(&mut app, 64 * 64, |app| extracted(app));
+    assert!(extracted(&app), "goal: {:?}", ai_goal(&app, ai));
+}
+
+/// Shortly before the Lockdown, a pilot with cargo worth it leaves; one with next to nothing
+/// goes on drilling.
+#[test]
+fn ai_leaves_before_the_lockdown_unless_its_hold_is_nearly_empty() {
+    for (units, leaves) in [(70, true), (5, false)] {
+        let mut app = empty_app();
+        spawn_test_zone(&mut app, Vec2::new(150.0, 0.0));
+        let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+        let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
+        app.update();
+        set_vein(&mut app, rock, CrystalKind::Common, 40);
+        load_crystals(&mut app, ai, units);
+        // 20 s before the Lockdown, with minutes left after it.
+        let now = tick(&app);
+        let lockdown_from = app.world().resource::<GuardConfig>().lockdown_from;
+        let mut running = app.world_mut().resource_mut::<RunningMatch>();
+        running.guards = GuardSchedule::Clock;
+        running.start_tick = now;
+        running.length_ticks = ((64 * 20) as f32 / lockdown_from) as u64;
+        running.end_tick = now + 64 * 200;
+        run_until(&mut app, 32, |_| false);
+        let goal = ai_goal(&app, ai);
+        assert_eq!(
+            matches!(goal, AiGoal::CallTransport { .. }),
+            leaves,
+            "{units} units: {goal:?}"
+        );
+    }
+}
+
+/// The goal of a pilot at the origin between a wreck to one side and a vein of `kind` to
+/// the other, so far away.
+fn wreck_or_vein(wreck: f32, kind: CrystalKind, vein: f32) -> (AiGoal, Entity, Entity) {
+    let mut app = empty_app();
+    let wreck = spawn_test_derelict(
+        &mut app,
+        DerelictKind::Wreck,
+        Vec2::new(-wreck, 0.0),
+        kyper_sim::salvage::Loot::Nothing,
+    );
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(vein, 0.0), 3.0);
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    app.update();
+    set_vein(&mut app, rock, kind, 40);
+    run_until(&mut app, 32, |_| false);
+    (ai_goal(&app, ai), wreck, rock)
+}
+
+/// A pilot goes for what pays best for the time it takes. It doesn't know the wreck is
+/// empty.
+#[test]
+fn ai_weighs_a_wreck_against_a_vein() {
+    let (goal, wreck, _) = wreck_or_vein(20.0, CrystalKind::Common, 80.0);
+    assert_eq!(goal, AiGoal::Salvage { body: wreck }, "a far, poor vein");
+    // Already poor in credits per second, a common vein loses to a wreck even close by; an
+    // exotic one doesn't.
+    let (goal, _, rock) = wreck_or_vein(39.0, CrystalKind::Exotic, 12.0);
+    assert_eq!(goal, AiGoal::Mine { asteroid: rock }, "a close, rich vein");
+}
+
+/// A pilot leaves loot next to an enemy it remembers, and takes the same loot otherwise.
+#[test]
+fn ai_skips_loot_next_to_a_known_enemy() {
+    use kyper_sim::light::Contact;
+    for enemy_known in [false, true] {
+        let mut app = empty_app();
+        let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+        let loot = Vec2::new(35.0, 0.0);
+        let pickup = spawn_test_pickup(&mut app, loot, Pickup::Item(ItemKind::RepairKit));
+        // Out of sight by now; the pilot goes by where it last saw it.
+        let enemy = spawn_test_ship(&mut app, Vec2::new(-150.0, -150.0));
+        app.update();
+        load_crystals(&mut app, ai, 30);
+        if enemy_known {
+            let contact = Contact {
+                ship: enemy,
+                position: loot + Vec2::X * 8.0,
+                velocity: Vec2::ZERO,
+                tick: tick(&app),
+                kind: ContactKind::LostSight,
+            };
+            app.world_mut()
+                .get_mut::<Sight>(ai)
+                .unwrap()
+                .remember(contact);
+        }
+        run_until(&mut app, 32, |_| false);
+        assert_eq!(
+            ai_goal(&app, ai) == AiGoal::Collect { pickup },
+            !enemy_known,
+            "enemy known: {enemy_known}, goal: {:?}",
+            ai_goal(&app, ai)
+        );
+    }
+}
+
+/// Between two equally good veins, a pilot picks one and stays with it.
+#[test]
+fn ai_does_not_dither_between_equal_goals() {
+    let mut app = empty_app();
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    let rocks = [-25.0, 25.0].map(|x| spawn_test_asteroid(&mut app, Vec2::new(x, 0.0), 3.0));
+    app.update();
+    for rock in rocks {
+        set_vein(&mut app, rock, CrystalKind::Common, 40);
+    }
+    run_until(&mut app, 32, |_| false);
+    let chosen = ai_goal(&app, ai);
+    assert!(matches!(chosen, AiGoal::Mine { .. }), "{chosen:?}");
+    for _ in 0..64 * 12 {
+        app.update();
+        assert_eq!(ai_goal(&app, ai), chosen);
+    }
+}
+
 /// Full field, AI only, three simulated minutes. Run with `--ignored --nocapture` to see
 /// what the AI got up to and how long a tick takes; `KYPER_SEED=<n>` plays another world.
 #[test]

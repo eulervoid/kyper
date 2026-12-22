@@ -6331,6 +6331,42 @@ fn ai_scorecard() {
     );
     row("rigs set by AI", count(|s| s.rigs_set), "");
     row("match length (s)", count(|s| s.ticks / 64), "");
+    let per_pilot_minute = |events: &dyn Fn(&MatchScore) -> u32| {
+        scores
+            .iter()
+            .map(|score| {
+                let pilot_ticks: u32 = score.goal_ticks.values().sum();
+                events(score) as f64 * 64.0 * 60.0 / pilot_ticks.max(1) as f64
+            })
+            .collect::<Vec<_>>()
+    };
+    // Each per pilot and minute in play, so living longer doesn't look like flying worse.
+    row(
+        "rock hits /min",
+        per_pilot_minute(&|s| s.trouble.hits_by(HitCause::Rock)),
+        "",
+    );
+    row(
+        "rock bumps /min",
+        per_pilot_minute(&|s| s.trouble.bumps.values().sum()),
+        "",
+    );
+    row(
+        "seconds stalled /min",
+        per_pilot_minute(&|s| s.trouble.stalled_ticks.values().sum())
+            .into_iter()
+            .map(|ticks| ticks / 64.0)
+            .collect(),
+        "",
+    );
+    row(
+        "seconds grappled /min",
+        per_pilot_minute(&|s| s.trouble.grappled_ticks)
+            .into_iter()
+            .map(|ticks| ticks / 64.0)
+            .collect(),
+        "",
+    );
     let goals: std::collections::BTreeSet<&str> = scores
         .iter()
         .flat_map(|score| score.goal_ticks.keys().copied())
@@ -6346,6 +6382,17 @@ fn ai_scorecard() {
             .collect();
         row(&format!("time on {goal}"), shares, "%");
     }
+
+    let mut trouble = PilotTrouble::default();
+    for score in &scores {
+        trouble.add(&score.trouble);
+    }
+    println!("all seeds together, in ticks or times, by the goal the pilot was on:");
+    println!("  hits: {:?}", trouble.hits);
+    println!("  destroyed: {:?}", trouble.deaths);
+    println!("  destroyed while grappled: {}", trouble.deaths_grappled);
+    println!("  bumps into rocks: {:?}", trouble.bumps);
+    println!("  stalled ticks: {:?}", trouble.stalled_ticks);
 }
 
 /// What the AI ships did in one scored match.
@@ -6368,7 +6415,190 @@ struct MatchScore {
     rigs_set: u32,
     /// Ticks each pilot in play spent on each goal, all pilots together.
     goal_ticks: std::collections::BTreeMap<&'static str, u32>,
+    trouble: PilotTrouble,
     elapsed: Duration,
+}
+
+/// What hit a pilot's ship.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum HitCause {
+    Rock,
+    Megastructure,
+    Mine,
+    Seeker,
+    Sentry,
+    /// Another ship's shot or ram, the Guards' included.
+    Ship,
+    Itself,
+    /// Everything else: transports and their warp, drones, wrecks.
+    Other,
+}
+
+/// The trouble pilots flew into, by the goal they were on: all pilots of a match together.
+#[derive(Resource, Debug, Default, Clone)]
+struct PilotTrouble {
+    /// Damaging hits.
+    hits: std::collections::BTreeMap<(HitCause, &'static str), u32>,
+    /// Ships destroyed, by what dealt the last hit.
+    deaths: std::collections::BTreeMap<(HitCause, &'static str), u32>,
+    /// Of those, how many a grappler held in the 3 s before.
+    deaths_grappled: u32,
+    /// Times a pilot not at its drill ran into a rock, however softly.
+    bumps: std::collections::BTreeMap<&'static str, u32>,
+    /// Ticks at which a pilot had thrust for `STALL_TICKS` and got less than `STALL_DISTANCE`
+    /// from where it was then, not at its drill.
+    stalled_ticks: std::collections::BTreeMap<&'static str, u32>,
+    grappled_ticks: u32,
+}
+
+const STALL_TICKS: usize = 64 * 3;
+const STALL_DISTANCE: f32 = 3.0;
+
+impl PilotTrouble {
+    fn hits_by(&self, cause: HitCause) -> u32 {
+        self.hits
+            .iter()
+            .filter(|((by, _), _)| *by == cause)
+            .map(|(_, count)| count)
+            .sum()
+    }
+
+    fn add(&mut self, other: &PilotTrouble) {
+        for (&key, count) in &other.hits {
+            *self.hits.entry(key).or_default() += count;
+        }
+        for (&key, count) in &other.deaths {
+            *self.deaths.entry(key).or_default() += count;
+        }
+        for (&key, count) in &other.bumps {
+            *self.bumps.entry(key).or_default() += count;
+        }
+        for (&key, count) in &other.stalled_ticks {
+            *self.stalled_ticks.entry(key).or_default() += count;
+        }
+        self.deaths_grappled += other.deaths_grappled;
+        self.grappled_ticks += other.grappled_ticks;
+    }
+}
+
+/// What the trouble log remembers of a pilot between ticks.
+#[derive(Default)]
+struct TroubleMemory {
+    goal: &'static str,
+    last_hit: Option<HitCause>,
+    grappled_at: Option<u64>,
+    touched_rock_at: Option<u64>,
+    /// Where it was over the last `STALL_TICKS` ticks it thrust in without a break.
+    thrusting_from: std::collections::VecDeque<Vec2>,
+}
+
+fn log_pilot_trouble(app: &mut App) {
+    use avian2d::prelude::{Collisions, PhysicsSystems, Position};
+    use kyper_sim::health::{Damage, Destroyed};
+    app.init_resource::<PilotTrouble>().add_systems(
+        FixedPostUpdate,
+        (|tick: Res<SimTick>,
+          mut damage: MessageReader<Damage>,
+          mut destroyed: MessageReader<Destroyed>,
+          collisions: Collisions,
+          mine_config: Res<MineConfig>,
+          pilots: Query<
+            (Entity, &AiPilot, &Position, &ShipInput, &Drill),
+            Without<ShipInactive>,
+        >,
+          kinds: Query<(
+            Has<Asteroid>,
+            Has<MegastructureSegment>,
+            Has<Sentry>,
+            Has<Ship>,
+            Option<&Explosion>,
+        )>,
+          grapplers: Query<&Grappler>,
+          mut memories: Local<std::collections::HashMap<Entity, TroubleMemory>>,
+          mut trouble: ResMut<PilotTrouble>| {
+            let trouble = &mut *trouble;
+            for hit in damage.read() {
+                let Ok((_, pilot, ..)) = pilots.get(hit.target) else {
+                    continue;
+                };
+                let cause = match hit.source {
+                    Some(source) if source == hit.target => HitCause::Itself,
+                    source => match source.and_then(|source| kinds.get(source).ok()) {
+                        Some((true, ..)) => HitCause::Rock,
+                        Some((_, true, ..)) => HitCause::Megastructure,
+                        Some((_, _, true, ..)) => HitCause::Sentry,
+                        Some((_, _, _, true, _)) => HitCause::Ship,
+                        Some((.., Some(explosion)))
+                            if explosion.burst == Burst::Blast(mine_config.blast) =>
+                        {
+                            HitCause::Mine
+                        }
+                        Some((.., Some(_))) => HitCause::Seeker,
+                        Some(_) | None => HitCause::Other,
+                    },
+                };
+                memories.entry(hit.target).or_default().last_hit = Some(cause);
+                *trouble
+                    .hits
+                    .entry((cause, goal_name(pilot.goal)))
+                    .or_default() += 1;
+            }
+            for (ship, pilot, position, input, drill) in &pilots {
+                let goal = goal_name(pilot.goal);
+                let memory = memories.entry(ship).or_default();
+                memory.goal = goal;
+                if grapplers.iter().any(
+                    |grappler| matches!(grappler, Grappler::Reeling { target } if *target == ship),
+                ) {
+                    memory.grappled_at = Some(tick.0);
+                    trouble.grappled_ticks += 1;
+                }
+                if *drill != Drill::Idle {
+                    memory.thrusting_from.clear();
+                    continue;
+                }
+                let touches_rock = collisions
+                    .collisions_with(ship)
+                    .filter(|contact| contact.is_touching())
+                    .flat_map(|contact| [contact.body1, contact.body2])
+                    .flatten()
+                    .any(|body| kinds.get(body).is_ok_and(|(rock, ..)| rock));
+                if touches_rock {
+                    // Within half a second it is still the same bump.
+                    if memory.touched_rock_at.is_none_or(|at| tick.0 > at + 32) {
+                        *trouble.bumps.entry(goal).or_default() += 1;
+                    }
+                    memory.touched_rock_at = Some(tick.0);
+                }
+                let thrusts = matches!(
+                    input.steering,
+                    Steering::Absolute { thrust } if thrust.length() > 0.3
+                );
+                if !thrusts {
+                    memory.thrusting_from.clear();
+                    continue;
+                }
+                memory.thrusting_from.push_back(position.0);
+                if memory.thrusting_from.len() > STALL_TICKS {
+                    let from = memory.thrusting_from.pop_front().unwrap();
+                    if from.distance(position.0) < STALL_DISTANCE {
+                        *trouble.stalled_ticks.entry(goal).or_default() += 1;
+                    }
+                }
+            }
+            for event in destroyed.read() {
+                let Some(memory) = memories.remove(&event.entity) else {
+                    continue;
+                };
+                let cause = memory.last_hit.unwrap_or(HitCause::Other);
+                *trouble.deaths.entry((cause, memory.goal)).or_default() += 1;
+                if memory.grappled_at.is_some_and(|at| tick.0 < at + 64 * 3) {
+                    trouble.deaths_grappled += 1;
+                }
+            }
+        })
+        .after(PhysicsSystems::Last),
+    );
 }
 
 fn scored_match_settings(seed: u64) -> MatchSettings {
@@ -6386,6 +6616,7 @@ fn play_scored_match(seed: u64) -> MatchScore {
     let mut app = match_app(settings);
     app.insert_resource(MegastructureConfig::default());
     app.world_mut().resource_mut::<GuardConfig>().schedule = GuardSchedule::Clock;
+    log_pilot_trouble(&mut app);
     let started = std::time::Instant::now();
     let mut ticks = 0;
     let mut goal_ticks = std::collections::BTreeMap::new();
@@ -6423,6 +6654,7 @@ fn play_scored_match(seed: u64) -> MatchScore {
         kills: 0,
         rigs_set: rigs.len() as u32,
         goal_ticks,
+        trouble: app.world().resource::<PilotTrouble>().clone(),
         elapsed,
     };
     for ship in &results.ships {

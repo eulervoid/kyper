@@ -1,0 +1,162 @@
+//! What tunes the AI pilots: ranges, handicaps, odds (PLAN §8).
+
+use bevy::prelude::*;
+
+use super::gear::StartingGearOdds;
+use crate::TICK_HZ;
+
+#[derive(Resource, Reflect, Debug, Clone)]
+#[reflect(Resource)]
+pub struct AiConfig {
+    pub think_interval_ticks: u32,
+    /// Enemies closer than this are engaged.
+    pub engage_range: f32,
+    /// Fire when the barrel is within this angle (rad) of where the pilot aims.
+    pub fire_tolerance: f32,
+    /// Largest angle (rad) by which a pilot misjudges the intercept point. Re-rolled each
+    /// time it thinks, so it hits some volleys and misses others.
+    pub aim_error: f32,
+    /// How long (ticks) a pilot takes to open fire on an enemy it just spotted.
+    pub reaction_ticks: u32,
+    /// In a fight, pilots fire their guns in bursts of `burst_ticks`, then pause for
+    /// `burst_pause_ticks`. The mining laser burns for as long as it is on target.
+    pub burst_ticks: u32,
+    pub burst_pause_ticks: u32,
+    /// Call a transport and evacuate once the hold is this full (0..1).
+    pub evacuate_fill: f32,
+    /// Choosing an extraction zone to call from, a pilot weighs each zone's route (m) plus
+    /// this (m) for each enemy it sees within `zone_danger_range` (m) of the zone and each
+    /// rival transport called there.
+    pub zone_danger_cost: f32,
+    pub zone_danger_range: f32,
+    /// A pilot keeps to the zone it is heading for unless another is this much (m) better.
+    pub zone_stickiness: f32,
+    /// Once this far (m) inside its zone's rim, a pilot stops and holds the beacon.
+    pub zone_inset: f32,
+    pub collect_range: f32,
+    pub mine_range: f32,
+    /// Distance (m) off the vein to head for while beaming it, before the drill flies the
+    /// ship in.
+    pub mining_standoff: f32,
+    /// Salvage derelicts with sealed hatches this close (m) while no enemy is in sight.
+    pub salvage_range: f32,
+    /// Distance (m) to keep off a derelict's hull (its bounding radius) while beaming it.
+    pub salvage_standoff: f32,
+    /// Distance (m) from a loading transport's centre to hold while tethered to it.
+    pub tether_standoff: f32,
+    /// Loose canisters this close (m) to its transport, while it collects them, a pilot
+    /// tows there.
+    pub bank_range: f32,
+    /// Distance (m) off the transport's hull to tow a canister to: the canister trails
+    /// behind, within the transport's pull.
+    pub bank_standoff: f32,
+    /// Rival transports with a load this close (m) are raided, if the pilot can shoot them
+    /// down before they leave the arena.
+    pub raid_range: f32,
+    /// Distance (m) from a raided transport's centre to hold while shooting it.
+    pub raid_standoff: f32,
+    /// Share of its shots a raiding pilot counts on landing, when it reckons whether it can
+    /// shoot a transport down in time.
+    pub raid_hit_fraction: f32,
+    /// Distance (m) to keep from a mine beyond its trigger radius.
+    pub mine_margin: f32,
+    /// Distance (m) to keep off the megastructure's cross-sections while flying through
+    /// its openings.
+    pub megastructure_clearance: f32,
+    /// Relative odds of the weapon and the fitting each AI ship starts a match with. Both
+    /// are its own, so killing one pays off with them (a destroyed ship drops no free
+    /// loadout).
+    pub starting_gear: StartingGearOdds,
+    /// Hold a grenade launcher's fire while the target is closer than its blast radius
+    /// plus this (m), out of its own blast.
+    pub blast_margin: f32,
+    /// Flee an enemy that would break the pilot's shield and hull in less than this times
+    /// as long as the pilot would take to break the enemy's (both at their weapons'
+    /// sustained rates, the pilot's shield charges counted in).
+    pub flee_odds: f32,
+    /// A full hold makes a pilot careful: it raises the odds it takes to fight by this
+    /// share (`flee_odds × (1 + cargo_caution × fill)`).
+    pub cargo_caution: f32,
+    /// Better gear makes a pilot bold: each grade of its fitting's modules above the free
+    /// fitting's (`gear::gear_grade`) lowers the odds it takes to fight by this share
+    /// (`odds / (1 + gear_boldness × grade)`).
+    pub gear_boldness: f32,
+    /// How long (ticks) a fleeing pilot keeps hiding once it no longer sees the enemy.
+    pub flee_ticks: u32,
+    /// A fleeing pilot hides behind a rock at least `cover_radius` (m) across, within
+    /// `hide_range` (m), this far (m) beyond the rock's far side from the enemy.
+    pub hide_range: f32,
+    pub cover_radius: f32,
+    pub hide_standoff: f32,
+    /// A fleeing pilot fires back at an enemy closer than this (m).
+    pub cornered_range: f32,
+    /// Use a repair kit once the hull is below this fraction.
+    pub repair_below: f32,
+    /// Cruise speed (m/s).
+    pub cruise_speed: f32,
+    /// How long (ticks) a pilot searches for an enemy it lost before it gives up.
+    pub search_ticks: u32,
+    /// Speed (m/s) while searching: slower than cruising, so a searching ship reads as
+    /// one.
+    pub search_speed: f32,
+    /// On the way to where it lost the enemy, a searching pilot sweeps its headlight this
+    /// far (rad) either side of its course; once there, it turns it all around.
+    pub search_sweep_angle: f32,
+    /// How fast (rad/s) the headlight sweep goes.
+    pub search_sweep_rate: f32,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            think_interval_ticks: 16,
+            engage_range: 30.0,
+            fire_tolerance: 0.08,
+            aim_error: 0.2,
+            reaction_ticks: 64,
+            burst_ticks: 16,
+            burst_pause_ticks: 48,
+            evacuate_fill: 0.6,
+            // Worth flying about half the arena round to avoid a fight.
+            zone_danger_cost: 150.0,
+            zone_danger_range: 60.0,
+            zone_stickiness: 30.0,
+            zone_inset: 6.0,
+            collect_range: 40.0,
+            mine_range: 90.0,
+            mining_standoff: 6.0,
+            salvage_range: 40.0,
+            salvage_standoff: 6.0,
+            // Clear of the hull (7 m to the nose), well within beam range.
+            tether_standoff: 11.0,
+            bank_range: 40.0,
+            bank_standoff: 3.0,
+            raid_range: 80.0,
+            // Off the hull (7 m to the nose) and out of a grenade's blast.
+            raid_standoff: 15.0,
+            raid_hit_fraction: 0.8,
+            mine_margin: 2.5,
+            // The hull reaches 1.4 m out from the centre; the openings are at least 18 m wide.
+            megastructure_clearance: 4.0,
+            starting_gear: StartingGearOdds::default(),
+            blast_margin: 2.5,
+            // Even odds are worth a fight; worse are not.
+            flee_odds: 1.0,
+            // A full hold needs twice the odds.
+            cargo_caution: 1.0,
+            // A ram bow and strong jets (grade 3) take a fight at about 0.7 odds.
+            gear_boldness: 0.15,
+            flee_ticks: 6 * TICK_HZ as u32,
+            hide_range: 70.0,
+            cover_radius: 3.0,
+            hide_standoff: 4.0,
+            cornered_range: 12.0,
+            repair_below: 0.7,
+            cruise_speed: 14.0,
+            search_ticks: 4 * TICK_HZ as u32,
+            search_speed: 7.0,
+            search_sweep_angle: 0.7,
+            search_sweep_rate: 2.0,
+        }
+    }
+}

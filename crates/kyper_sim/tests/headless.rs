@@ -2386,6 +2386,8 @@ fn a_hit_on_a_small_rock_crumbles_it() {
 /// that is just removed leaves none.
 #[test]
 fn a_tiny_rock_shot_to_nothing_leaves_dust_once() {
+    use avian2d::prelude::Position;
+
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     let removed = spawn_test_asteroid(&mut app, Vec2::new(30.0, 0.0), 0.7);

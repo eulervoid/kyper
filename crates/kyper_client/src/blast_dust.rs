@@ -31,7 +31,7 @@ const MOTE_ALBEDO: Vec3 = Vec3::new(0.36, 0.3, 0.24);
 /// The haze's densest part covers this much: a veil, not a wall.
 const HAZE_OPACITY: f32 = 0.1;
 /// The cloud of a crumbled rock: small, so it can be denser. Its noise is finer to match.
-const CLOUD_OPACITY: f32 = 0.3;
+const CLOUD_OPACITY: f32 = 0.2;
 const CLOUD_NOISE_SCALE: f32 = 1.4;
 /// Bits of rock: paler than dust, with one facet darker than the other.
 const SHARD_ALBEDO: Vec3 = Vec3::new(0.5, 0.45, 0.39);

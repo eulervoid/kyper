@@ -204,9 +204,9 @@ fn rock_dust_effect(part: RockDustPart) -> EffectAsset {
     let reach = writer.lit(0.7) + radius.clone() * writer.lit(0.6);
     let (speed, drag, size) = match part {
         RockDustPart::Shards => (
-            reach * (writer.lit(1.2) + random() * writer.lit(4.5)),
+            reach * (writer.lit(1.5) + random() * writer.lit(6.0)),
             1.8,
-            writer.lit(0.1) + random() * random() * writer.lit(0.2),
+            writer.lit(0.14) + random() * random() * writer.lit(0.26),
         ),
         RockDustPart::Motes => (
             reach * (writer.lit(0.3) + random() * random() * writer.lit(4.0)),
@@ -232,17 +232,17 @@ fn rock_dust_effect(part: RockDustPart) -> EffectAsset {
         (random() * writer.lit(std::f32::consts::TAU)).expr(),
     );
     let angle = writer.attr(Attribute::F32_0);
-    let thrown = angle.clone().cos().vec2(angle.clone().sin()) + shot * writer.lit(SHOT_LEAN);
     // The speed is random too, so it is kept as well: F32_3.
     let init_speed = SetAttributeModifier::new(Attribute::F32_3, speed.expr());
-    let velocity = motion + thrown * writer.attr(Attribute::F32_3);
+    // Per axis: hanabi writes `(a + b).x()` out without the brackets.
+    let along = |direction: WriterExpr, shot: WriterExpr, motion: WriterExpr| {
+        motion + (direction + shot * writer.lit(SHOT_LEAN)) * writer.attr(Attribute::F32_3)
+    };
+    let velocity_x = along(angle.clone().cos(), shot.clone().x(), motion.clone().x());
+    let velocity_y = along(angle.clone().sin(), shot.y(), motion.y());
     let init_velocity = SetAttributeModifier::new(
         Attribute::VELOCITY,
-        velocity
-            .clone()
-            .x()
-            .vec3(velocity.y(), writer.lit(0.0))
-            .expr(),
+        velocity_x.vec3(velocity_y, writer.lit(0.0)).expr(),
     );
     let (lifetime_min, lifetime_max) = part.lifetime();
     let init_lifetime = SetAttributeModifier::new(

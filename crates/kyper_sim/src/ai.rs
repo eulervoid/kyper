@@ -16,10 +16,13 @@
 //! only what it can use, by value, and throws out common crystals or lesser gear to make room
 //! for something better ([`loot`]).
 //!
+//! With a mining rig aboard, they set it on a rich vein and come back for its canisters
+//! before they evacuate.
+//!
 //! Whatever the goal, pilots steer around rocks, through the megastructure's openings
-//! (PLAN §6.8) and clear of the mines they see, use a
-//! shield charge as soon as the shield breaks and a repair kit once the hull is low, and,
-//! fleeing from an enemy in sight, drop smoke or a mine behind them.
+//! (PLAN §6.8) and clear of the mines they see, and recharge a broken shield and repair the
+//! hull, out of sight if it can wait. The other items serve the goal: rockets in a fight,
+//! mines, smoke and decoys to get away, flares and probes to look for an enemy (`items`).
 //!
 //! By topic: `config` tunes them, `goals` chooses each pilot's goal (`goals::extraction`
 //! when to leave, `goals::jobs` what pays best), `flying` turns it
@@ -67,6 +70,19 @@ pub struct AiPilot {
     pub next_think_tick: u64,
     /// Current misjudgement of the intercept point (rad), within `AiConfig::aim_error`.
     pub aim_error: f32,
+    /// It launches or drops no item before this tick.
+    pub next_launch_tick: u64,
+    /// The mining rig it set and means to come back to.
+    pub rig: Option<OwnRig>,
+}
+
+/// What a pilot remembers of a mining rig it set.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq)]
+pub struct OwnRig {
+    /// The rock it stands on.
+    pub rock: Entity,
+    /// From when on a visit pays: enough canisters are out by then.
+    pub visit_from_tick: u64,
 }
 
 impl Default for AiPilot {
@@ -75,6 +91,8 @@ impl Default for AiPilot {
             goal: AiGoal::Idle,
             next_think_tick: 0,
             aim_error: 0.0,
+            next_launch_tick: 0,
+            rig: None,
         }
     }
 }
@@ -126,6 +144,16 @@ pub enum AiGoal {
     Stash {
         canister: CarriedCanister,
     },
+    /// Get within reach of the rich vein of `rock` and set the mining rig it carries there.
+    SetRig {
+        rock: Entity,
+    },
+    /// Come back to the mining rig it set on `rock` for its canisters: beam `canister` once
+    /// it sees one, and reel it onto a free mount or empty it into the hold.
+    TendRig {
+        rock: Entity,
+        canister: Option<Entity>,
+    },
     /// Shoot down a rival's transport for its load.
     Raid {
         transport: Entity,
@@ -164,6 +192,8 @@ impl AiGoal {
             | AiGoal::CallTransport { .. }
             | AiGoal::Evacuate { .. }
             | AiGoal::Stash { .. }
+            | AiGoal::SetRig { .. }
+            | AiGoal::TendRig { .. }
             | AiGoal::Bank { .. }
             | AiGoal::Collect { .. }
             | AiGoal::Salvage { .. }

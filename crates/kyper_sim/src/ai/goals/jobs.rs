@@ -1,5 +1,5 @@
 //! What a pilot does while nothing is urgent: of the jobs in reach (raiding, banking
-//! canisters, collecting, salvaging, mining) the one that pays best, in expected credits per
+//! canisters, collecting, salvaging, mining, setting and tending a rig) the one that pays best, in expected credits per
 //! second, travel and the risk of losing it all to an enemy included.
 //!
 //! A pilot judges by what a player could know: what a sealed hatch holds and how much is
@@ -7,7 +7,7 @@
 
 use bevy::prelude::*;
 
-use super::{GoalWorld, Situation};
+use super::{GoalWorld, Situation, rigs};
 use crate::TICK_HZ;
 use crate::ai::AiGoal;
 use crate::canister::Canister;
@@ -17,13 +17,13 @@ use crate::salvage::{Derelict, HatchContents, Loot, Salvage, SpotState};
 use crate::weapon::HitSurface;
 
 /// Something to earn credits with.
-struct Job {
-    goal: AiGoal,
+pub(super) struct Job {
+    pub goal: AiGoal,
     /// Where it takes the pilot.
-    site: Vec2,
-    credits: f32,
+    pub site: Vec2,
+    pub credits: f32,
     /// How long it takes (s), the way there included.
-    secs: f32,
+    pub secs: f32,
 }
 
 impl Job {
@@ -49,7 +49,9 @@ pub(super) fn best_job(
         .chain(bank(situation, world))
         .chain(collections(situation, world))
         .chain(salvages(situation, world))
+        .chain(rigs::visit(situation, world))
         .filter(|job| job.secs <= spare_secs)
+        .chain(rigs::settings(situation, world, spare_secs))
         .chain(veins(situation, world, spare_secs))
         .map(|job| {
             let stickiness = if job.goal == situation.goal {
@@ -81,6 +83,8 @@ pub(super) fn work_begun(situation: &Situation) -> bool {
         | AiGoal::CallTransport { .. }
         | AiGoal::Evacuate { .. }
         | AiGoal::Stash { .. }
+        | AiGoal::SetRig { .. }
+        | AiGoal::TendRig { .. }
         | AiGoal::Raid { .. }
         | AiGoal::Bank { .. }
         | AiGoal::Collect { .. }
@@ -120,7 +124,12 @@ fn distance_to_leg(point: Vec2, from: Vec2, to: Vec2) -> f32 {
 
 /// How long (s) the pilot takes to get within `standoff` (m) of `site`, at the speed it
 /// approaches its jobs with (`flying`).
-fn approach_secs(situation: &Situation, world: &GoalWorld, site: Vec2, standoff: f32) -> f32 {
+pub(super) fn approach_secs(
+    situation: &Situation,
+    world: &GoalWorld,
+    site: Vec2,
+    standoff: f32,
+) -> f32 {
     let route = (world.route_length(situation.here, site) - standoff).max(0.0);
     route / (world.config.cruise_speed * 0.6)
 }
@@ -292,7 +301,8 @@ fn hatches(
 }
 
 /// Veins to drill until the hold is full, the vein dry (as much as one of its kind holds on
-/// average) or the pilot has to leave, in `spare_secs`.
+/// average) or the pilot has to leave, in `spare_secs`. The one its own rig drills it leaves to
+/// the rig.
 fn veins(situation: &Situation, world: &GoalWorld, spare_secs: f32) -> impl Iterator<Item = Job> {
     let (config, drill_config) = (&world.config, &world.drill_config);
     let clamped = match *situation.drill {
@@ -303,8 +313,10 @@ fn veins(situation: &Situation, world: &GoalWorld, spare_secs: f32) -> impl Iter
     world
         .asteroids
         .iter()
-        .filter(|(_, position, deposit, _)| {
-            deposit.reserve > 0 && position.0.distance(situation.here) <= config.mine_range
+        .filter(|(rock, position, deposit, _)| {
+            deposit.reserve > 0
+                && situation.rig.is_none_or(|rig| rig.rock != *rock)
+                && position.0.distance(situation.here) <= config.mine_range
         })
         .filter_map(move |(rock, position, deposit, _)| {
             let setup = if clamped == Some(rock) {
@@ -313,8 +325,7 @@ fn veins(situation: &Situation, world: &GoalWorld, spare_secs: f32) -> impl Iter
                 approach_secs(situation, world, position.0, config.mining_standoff)
                     + config.drill_setup_secs
             };
-            let reserve = world.crystal_config.reserve(deposit.kind);
-            let units = ((reserve.start() + reserve.end()) as f32 / 2.0)
+            let units = (rigs::expected_reserve(&world.crystal_config, deposit.kind) as f32)
                 .min(situation.crystal_room as f32)
                 .min((spare_secs - setup) / unit_secs);
             (units >= 1.0).then(|| Job {

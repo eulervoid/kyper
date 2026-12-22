@@ -95,8 +95,8 @@ pub struct AiConfig {
     /// as long as the pilot would take to break the enemy's (both at their weapons'
     /// sustained rates, the pilot's shield charges counted in).
     pub flee_odds: f32,
-    /// A full hold makes a pilot careful: it raises the odds it takes to fight by this
-    /// share (`flee_odds × (1 + cargo_caution × fill)`).
+    /// A hold full of crystals makes a pilot careful: it raises the odds it takes to fight
+    /// by this share (`flee_odds × (1 + cargo_caution × share of the hold they fill)`).
     pub cargo_caution: f32,
     /// Better gear makes a pilot bold: each grade of its fitting's modules above the free
     /// fitting's (`gear::gear_grade`) lowers the odds it takes to fight by this share
@@ -111,8 +111,38 @@ pub struct AiConfig {
     pub hide_standoff: f32,
     /// A fleeing pilot fires back at an enemy closer than this (m).
     pub cornered_range: f32,
-    /// Use a repair kit once the hull is below this fraction.
+    /// Use a repair kit once the hull is below this fraction, out of the enemies' sight.
     pub repair_below: f32,
+    /// Below this fraction of the hull, a pilot repairs and recharges whoever is watching.
+    pub repair_at_once_below: f32,
+    /// How long (ticks) a pilot waits after launching or dropping an item before the next,
+    /// so it sees what the first one did.
+    pub launch_pause_ticks: u32,
+    /// Farthest (m) a pilot fires a rocket at something.
+    pub rocket_range: f32,
+    /// A rocket is wasted on a target whose shield and hull together take less than this
+    /// share of its blast.
+    pub rocket_min_effect: f32,
+    /// How fast (m/s) an enemy must be flying away from the pilot to count as escaping, or
+    /// towards it to count as chasing it.
+    pub chase_speed: f32,
+    /// A gap (m) between solid bodies this narrow is a choke: a mine in it catches whoever
+    /// follows through it (a mine's trigger radius covers most of it).
+    pub choke_width: f32,
+    /// How far (m) from the mines it sees a pilot drops the next.
+    pub mine_spacing: f32,
+    /// How far (m) a decoy must have a clear way ahead to be worth launching.
+    pub decoy_clear_range: f32,
+    /// A spot lit less than this (0..1) is dark enough for a flare.
+    pub flare_below_light: f32,
+    /// Come back to a rig once it has pushed out this many canisters (or its vein is dry).
+    pub rig_canisters_per_visit: u32,
+    /// How close (m) to its rock a pilot looks for a rig's canisters, and how far from the
+    /// rock they drift.
+    pub rig_visit_radius: f32,
+    /// How long (s) a pilot reckons a visit to its rig takes once there: beam the canisters
+    /// and reel them in.
+    pub rig_visit_secs: f32,
     /// Cruise speed (m/s).
     pub cruise_speed: f32,
     /// How long (ticks) a pilot searches for an enemy it lost before it gives up.
@@ -142,7 +172,8 @@ impl Default for AiConfig {
             precious_cargo: 40.0,
             travel_speed: 10.0,
             docking_secs: 3.0,
-            gear_worth: 0.5,
+            // An average wreck hatch counts for about 48 credits.
+            gear_worth: 0.45,
             job_stickiness: 1.5,
             danger_range: 50.0,
             drill_setup_secs: 5.0,
@@ -182,6 +213,19 @@ impl Default for AiConfig {
             hide_standoff: 4.0,
             cornered_range: 12.0,
             repair_below: 0.7,
+            repair_at_once_below: 0.35,
+            launch_pause_ticks: 2 * TICK_HZ as u32,
+            // A little beyond where fights take place (`engage_range`).
+            rocket_range: 40.0,
+            rocket_min_effect: 0.5,
+            chase_speed: 4.0,
+            choke_width: 10.0,
+            mine_spacing: 10.0,
+            decoy_clear_range: 25.0,
+            flare_below_light: 0.5,
+            rig_canisters_per_visit: 2,
+            rig_visit_radius: 40.0,
+            rig_visit_secs: 10.0,
             cruise_speed: 14.0,
             search_ticks: 4 * TICK_HZ as u32,
             search_speed: 7.0,

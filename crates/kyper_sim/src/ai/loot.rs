@@ -11,23 +11,21 @@ use crate::salvage::{Loot, LootTable};
 use crate::weapon::{WeaponKind, Weapons};
 
 /// What a thing is worth to a pilot (credits, about its base-station price), `None` for what
-/// it can't use: modules (it keeps no stash) and the items it never uses.
+/// it can't use: modules (it keeps no stash).
 fn worth(thing: Thing) -> Option<u32> {
     match thing {
         Thing::Item(ItemKind::ShieldCharge) => Some(50),
         Thing::Item(ItemKind::RepairKit) => Some(75),
         Thing::Item(ItemKind::Mine) => Some(60),
         Thing::Item(ItemKind::Smoke) => Some(50),
-        Thing::Item(
-            ItemKind::BasicProbe
-            | ItemKind::DroneProbe
-            | ItemKind::Rocket
-            | ItemKind::EmpRocket
-            | ItemKind::EmpMine
-            | ItemKind::Flare
-            | ItemKind::Decoy
-            | ItemKind::MiningRig,
-        ) => None,
+        Thing::Item(ItemKind::BasicProbe) => Some(25),
+        Thing::Item(ItemKind::DroneProbe) => Some(110),
+        Thing::Item(ItemKind::Rocket) => Some(75),
+        Thing::Item(ItemKind::EmpRocket) => Some(90),
+        Thing::Item(ItemKind::EmpMine) => Some(75),
+        Thing::Item(ItemKind::Flare) => Some(35),
+        Thing::Item(ItemKind::Decoy) => Some(60),
+        Thing::Item(ItemKind::MiningRig) => Some(300),
         // The free cannon is little loss, but something to fall back on.
         Thing::Weapon(WeaponKind::Cannon) => Some(20),
         Thing::Weapon(WeaponKind::MiningLaser) => Some(150),
@@ -193,7 +191,7 @@ impl LootSense<'_> {
 mod tests {
     use super::*;
     use crate::crystal::Crystals;
-    use crate::fitting::Module;
+    use crate::fitting::{Jets, Module};
 
     fn sense_of<'a>(
         hold: &'a Hold,
@@ -217,12 +215,13 @@ mod tests {
         let weapons = Weapons::new(WeaponKind::ChargeCannon);
         let sense = sense_of(&hold, &weapons, &config, &inventory);
         assert_eq!(sense.room_for(Thing::Module(Module::CargoPod)), Room::None);
-        assert_eq!(sense.room_for(Thing::Item(ItemKind::Flare)), Room::None);
         assert_eq!(
             sense.room_for(Thing::Weapon(WeaponKind::ChargeCannon)),
             Room::None
         );
-        assert_eq!(sense.room_for(Thing::Item(ItemKind::RepairKit)), Room::Fits);
+        for kind in ItemKind::ALL {
+            assert_eq!(sense.room_for(Thing::Item(kind)), Room::Fits, "{kind:?}");
+        }
     }
 
     /// A full hold makes room for something better: gear it can't use first, then commons,
@@ -231,14 +230,15 @@ mod tests {
     fn a_full_pilot_throws_out_what_is_worth_less() {
         let (config, inventory) = (HoldConfig::default(), InventoryConfig::default());
         let weapons = Weapons::default();
-        let mut hold = Hold::with_capacity(config.weapon_grams + config.flare_grams);
-        hold.add(Thing::Item(ItemKind::Flare), &config);
+        let jets = Thing::Module(Module::Jets(Jets::Basic));
+        let mut hold = Hold::with_capacity(config.weapon_grams + config.grams(jets));
+        hold.add(jets, &config);
         hold.add_crystals(Crystals::of(CrystalKind::Common, 100), &config);
         let sense = sense_of(&hold, &weapons, &config, &inventory);
         assert_eq!(
             sense.room_for(Thing::Weapon(WeaponKind::MiningLaser)),
-            Room::Drop(InventoryAction::Drop(Thing::Item(ItemKind::Flare))),
-            "the flare first"
+            Room::Drop(InventoryAction::Drop(jets)),
+            "the jets it can't use first"
         );
 
         let mut hold = Hold::with_capacity(config.weapon_grams);

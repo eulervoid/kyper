@@ -59,6 +59,23 @@ impl Default for RocketConfig {
     }
 }
 
+impl RocketConfig {
+    /// How long (s) a rocket takes to fly `distance` (m), launched from a ship that flies
+    /// along its course at `carried_speed` (m/s).
+    pub fn flight_time(&self, distance: f32, carried_speed: f32) -> f32 {
+        let start_speed = self.launch_speed + carried_speed.max(0.0);
+        let speeding_up_secs = ((self.top_speed - start_speed) / self.acceleration).max(0.0);
+        let speeding_up_distance =
+            (start_speed + 0.5 * self.acceleration * speeding_up_secs) * speeding_up_secs;
+        if distance <= speeding_up_distance {
+            let speed_at_target = (start_speed.powi(2) + 2.0 * self.acceleration * distance).sqrt();
+            (speed_at_target - start_speed) / self.acceleration
+        } else {
+            speeding_up_secs + (distance - speeding_up_distance) / self.top_speed.max(start_speed)
+        }
+    }
+}
+
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<RocketConfig>()
         .init_resource::<RocketConfig>()

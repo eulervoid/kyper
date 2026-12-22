@@ -308,9 +308,14 @@ pub fn profile_path(index: usize) -> Option<PathBuf> {
     Some(data_dir()?.join(format!("profile-{}.ron", index + 1)))
 }
 
-/// The file of this game's identity, the iroh key it joins servers with, in [`data_dir`].
-pub fn identity_key_path() -> Option<PathBuf> {
-    Some(data_dir()?.join("identity.key"))
+/// The file of an identity, an iroh key the game joins servers with, in [`data_dir`]: `copy`
+/// 0 is the player's; the others are for more copies of the game running at once.
+pub fn identity_key_path(copy: usize) -> Option<PathBuf> {
+    let name = match copy {
+        0 => "identity.key".to_string(),
+        _ => format!("identity-{}.key", copy + 1),
+    };
+    Some(data_dir()?.join(name))
 }
 
 /// The key file of the `kyper_server` the lobby's Host starts, in [`data_dir`], so its

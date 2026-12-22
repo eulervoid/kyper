@@ -10,19 +10,21 @@
 //! that joined shows them in the lobby, follows the server into the match, to the results
 //! and back to the lobby.
 
+use std::time::Duration;
+
 use avian2d::prelude::RigidBody;
 use bevy::prelude::*;
 use kyper_net::client::ServerLinkEnd;
-use kyper_net::iroh::{IrohNetwork, IrohTransportPlugin, SecretKey, load_or_create_secret_key};
+use kyper_net::iroh::{IrohNetwork, IrohTransportPlugin};
 use kyper_net::protocol::ServerMatch;
+use kyper_net::shared::{ServerUnlinkReason, TurnedAway};
 use kyper_net::{ClientTransport, NetClientPlugin, NetServerPlugin, NetSharedPlugin};
-use kyper_profile::identity_key_path;
 use kyper_sim::prelude::*;
 use lightyear::prelude::client::Client;
 use lightyear::prelude::*;
 
 use crate::child_server::ChildServer;
-use crate::{GameState, LocalShip};
+use crate::{GameState, LocalShip, identity};
 
 pub fn plugin(app: &mut App) {
     app.add_plugins((
@@ -79,7 +81,7 @@ pub enum SessionNotice {
     None,
     NotAnInviteCode,
     ServerUnreachable,
-    Kicked,
+    TurnedAway(TurnedAway),
     ServerStopped,
     ServerLost,
     /// Host: there is no `kyper_server` next to the game's executable.
@@ -104,27 +106,21 @@ pub fn join(commands: &mut Commands, code: &str) -> Result {
     let transport = ClientTransport::Iroh {
         host,
         network: IrohNetwork::Internet,
-        secret_key: identity_key(),
+        secret_key: identity::secret_key(),
     };
-    let client = kyper_net::client::connect(commands, transport, None)?;
+    let client = kyper_net::client::connect(commands, transport, latency_from_env())?;
     commands.insert_resource(SimRole::Client);
     commands.insert_resource(Session::Join { client });
     Ok(())
 }
 
-/// The key this game joins servers with, the same every run: servers know the player by it.
-/// A one-off key if it can't be kept.
-fn identity_key() -> SecretKey {
-    let Some(path) = identity_key_path() else {
-        warn!("no place for the identity key: joining as a new player");
-        return SecretKey::generate();
-    };
-    load_or_create_secret_key(&path).unwrap_or_else(|error| {
-        warn!(
-            "identity key {}: {error}; joining as a new player",
-            path.display()
-        );
-        SecretKey::generate()
+/// `KYPER_LATENCY=<ms>` delays what the server sends by that much, to try the netcode as over
+/// a slower connection.
+fn latency_from_env() -> Option<LinkConditionerConfig> {
+    let latency = std::env::var("KYPER_LATENCY").ok()?.parse().ok()?;
+    Some(LinkConditionerConfig {
+        incoming_latency: Duration::from_millis(latency),
+        ..default()
     })
 }
 
@@ -153,7 +149,7 @@ fn mark_server_reached(
 /// is stopped too.
 fn end_lost_session(
     mut session: ResMut<Session>,
-    clients: Query<(&Disconnected, Has<ServerReached>)>,
+    clients: Query<(&Unlinked, Has<ServerReached>)>,
     mut notice: ResMut<SessionNotice>,
     mut next_state: ResMut<NextState<GameState>>,
     mut next_match: ResMut<NextState<MatchState>>,
@@ -162,17 +158,23 @@ fn end_lost_session(
     let Session::Join { client } = *session else {
         return;
     };
-    let Ok((disconnected, reached)) = clients.get(client) else {
+    // Not lightyear's `Disconnected`: it only learns why once the client had connected, and a
+    // server can turn a player away before that.
+    let Ok((unlinked, reached)) = clients.get(client) else {
         return;
     };
-    let Some(end) = ServerLinkEnd::of(&disconnected.reason) else {
+    let Some(end) = ServerLinkEnd::of(&unlinked.reason) else {
         return;
     };
-    info!("left the server: {}", disconnected.reason);
+    info!("left the server: {}", unlinked.reason);
     *notice = match (reached, end) {
-        (false, _) => SessionNotice::ServerUnreachable,
-        (true, ServerLinkEnd::Kicked) => SessionNotice::Kicked,
-        (true, ServerLinkEnd::ServerStopped) => SessionNotice::ServerStopped,
+        (_, ServerLinkEnd::Closed(ServerUnlinkReason::TurnedAway(why))) => {
+            SessionNotice::TurnedAway(why)
+        }
+        (_, ServerLinkEnd::Closed(ServerUnlinkReason::ServerStopped)) => {
+            SessionNotice::ServerStopped
+        }
+        (false, ServerLinkEnd::Lost) => SessionNotice::ServerUnreachable,
         (true, ServerLinkEnd::Lost) => SessionNotice::ServerLost,
     };
     *session = Session::Local;

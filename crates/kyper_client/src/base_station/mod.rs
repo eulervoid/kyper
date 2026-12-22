@@ -1411,13 +1411,17 @@ fn enable(commands: &mut Commands, button: Entity, disabled: bool, enabled: bool
 }
 
 fn show_server_status(
+    session: Res<net::Session>,
     server_matches: Query<&ServerMatch>,
+    server_rosters: Query<&ServerRoster>,
+    local_ids: Query<&LocalId>,
     mut status: Query<&mut Text, With<ServerStatus>>,
 ) {
     let (Ok(server_match), Ok(mut status)) = (server_matches.single(), status.single_mut()) else {
         return;
     };
-    let shown = server_match_status(server_match);
+    let own_seat = own_seat(*session, &server_rosters, &local_ids);
+    let shown = server_match_status(server_match, &server_rosters, own_seat);
     if status.0 != shown {
         status.0 = shown;
     }

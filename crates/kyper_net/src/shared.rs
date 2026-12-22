@@ -55,17 +55,41 @@ pub enum ClientTransport {
 }
 
 /// Why the server closed a player's link. It travels as the connection's close reason, so the
-/// player can tell being kicked from the server stopping.
+/// player can tell being turned away from the server stopping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServerUnlinkReason {
-    Kicked,
+    TurnedAway(TurnedAway),
     ServerStopped,
 }
 
+/// Why the server didn't let a player in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnedAway {
+    /// Their account is already playing on it.
+    AlreadyPlaying,
+    /// Every seat is taken.
+    ServerFull,
+}
+
 impl ServerUnlinkReason {
-    pub(crate) fn text(self) -> &'static str {
+    const ALL: [Self; 3] = [
+        Self::TurnedAway(TurnedAway::AlreadyPlaying),
+        Self::TurnedAway(TurnedAway::ServerFull),
+        Self::ServerStopped,
+    ];
+
+    /// The reason a peer's close text stands for. The transport puts words of its own before
+    /// ours ("User requested: ...").
+    pub(crate) fn from_close_text(text: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|reason| text.ends_with(reason.text()))
+    }
+
+    fn text(self) -> &'static str {
         match self {
-            Self::Kicked => "kicked by the server",
+            Self::TurnedAway(TurnedAway::AlreadyPlaying) => "already playing on this server",
+            Self::TurnedAway(TurnedAway::ServerFull) => "the server is full",
             Self::ServerStopped => "the server stopped",
         }
     }

@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use bevy::prelude::*;
 use kyper_net::protocol::{Readiness, ServerRoster, ServerRosterSlot, SetReadiness};
-use kyper_net::server::{MatchCountdown, kick, player_ship};
+use kyper_net::server::{MatchCountdown, player_ship, turn_away};
+use kyper_net::shared::TurnedAway;
 use kyper_sim::prelude::*;
 use lightyear::prelude::server::ClientOf;
 use lightyear::prelude::*;
@@ -154,11 +155,11 @@ fn seat_player(
         info!("{:?} took a seat", remote.0);
     } else {
         info!("no seat left for {:?}", remote.0);
-        kick(&mut commands, trigger.entity);
+        turn_away(&mut commands, trigger.entity, TurnedAway::ServerFull);
     }
 }
 
-/// A player left (or was kicked): their seat is free, and a countdown starts over, even if
+/// A player left: their seat is free, and a countdown starts over, even if
 /// everyone left is ready. A ship of theirs in a running match becomes a derelict
 /// (`NetServerPlugin`).
 fn unseat_player(trigger: On<Remove<Connected>>, mut seats: ResMut<Seats>, mut commands: Commands) {

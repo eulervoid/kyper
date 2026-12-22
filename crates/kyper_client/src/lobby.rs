@@ -21,6 +21,7 @@ use bevy::{
     ui_widgets::{Activate, TextInput},
 };
 use kyper_net::protocol::{Readiness, ServerMatch, ServerRoster, ServerRosterSlot};
+use kyper_net::shared::TurnedAway;
 use kyper_sim::prelude::*;
 use lightyear::prelude::{Connected, LocalId};
 
@@ -447,6 +448,8 @@ fn show_session(
     child: Option<Res<ChildServer>>,
     clients: Query<(), With<Connected>>,
     server_matches: Query<&ServerMatch>,
+    server_rosters: Query<&ServerRoster>,
+    local_ids: Query<&LocalId>,
     mut status: Single<&mut Text, With<SessionStatus>>,
     buttons: Query<
         (
@@ -471,7 +474,10 @@ fn show_session(
             net::SessionNotice::None => "HOST A SERVER, OR PASTE ITS CODE AND JOIN",
             net::SessionNotice::NotAnInviteCode => "NOT AN INVITE CODE",
             net::SessionNotice::ServerUnreachable => "COULDN'T REACH THE SERVER",
-            net::SessionNotice::Kicked => "THE SERVER REMOVED YOU FROM THE GAME",
+            net::SessionNotice::TurnedAway(TurnedAway::AlreadyPlaying) => {
+                "YOU ARE ALREADY PLAYING ON THIS SERVER"
+            }
+            net::SessionNotice::TurnedAway(TurnedAway::ServerFull) => "THE SERVER IS FULL",
             net::SessionNotice::ServerStopped => "THE SERVER STOPPED",
             net::SessionNotice::ServerLost => "LOST THE CONNECTION TO THE SERVER",
             net::SessionNotice::ServerMissing => "NO KYPER_SERVER NEXT TO THE GAME TO HOST WITH",
@@ -481,7 +487,10 @@ fn show_session(
         (net::Session::Join { client }, _) => {
             let joined = match (clients.contains(client), server_matches.single()) {
                 (false, _) | (true, Err(_)) => "JOINING...".to_string(),
-                (true, Ok(server_match)) => server_match_status(server_match),
+                (true, Ok(server_match)) => {
+                    let own_seat = own_seat(*session, &server_rosters, &local_ids);
+                    server_match_status(server_match, &server_rosters, own_seat)
+                }
             };
             match invite {
                 Some(invite) => {
@@ -509,10 +518,37 @@ fn show_session(
     }
 }
 
-/// Where the server's match is, for a player who joined it.
-pub(crate) fn server_match_status(server_match: &ServerMatch) -> String {
+/// Where the server's match is, for a player who joined it and has `own_seat`.
+pub(crate) fn server_match_status(
+    server_match: &ServerMatch,
+    server_rosters: &Query<&ServerRoster>,
+    own_seat: Option<(usize, Readiness)>,
+) -> String {
     match server_match {
-        ServerMatch::Idle => "JOINED: THE MATCH STARTS ONCE EVERYONE IS READY".to_string(),
+        ServerMatch::Idle => {
+            let own_index = own_seat.map(|(index, _)| index);
+            let waiting_for = server_rosters
+                .iter()
+                .flat_map(|server_roster| server_roster.0.iter().enumerate())
+                .filter_map(|(index, slot)| match slot {
+                    ServerRosterSlot::Remote {
+                        readiness: Readiness::NotReady,
+                        ..
+                    } if Some(index) == own_index => Some("YOU".to_string()),
+                    ServerRosterSlot::Remote {
+                        readiness: Readiness::NotReady,
+                        ..
+                    } => Some(player_name(index)),
+                    ServerRosterSlot::Remote {
+                        readiness: Readiness::Ready,
+                        ..
+                    }
+                    | ServerRosterSlot::Ai => None,
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("JOINED: WAITING FOR {waiting_for} TO BE READY")
+        }
         ServerMatch::Countdown { seconds_left } => {
             format!("EVERYONE IS READY: THE MATCH STARTS IN {seconds_left}")
         }
@@ -553,17 +589,24 @@ fn step_setting(
     }
 }
 
-/// To the base station: for a local game or a host once there is a local player, for a
-/// game that joined once it has a seat.
+/// To the base station: for a local game once there is a local player, for a game that
+/// joined once it has a seat.
 fn start_match(
     _: On<Activate>,
     roster: Res<Roster>,
     session: Res<net::Session>,
+    child: Option<Res<ChildServer>>,
     server_rosters: Query<&ServerRoster>,
     local_ids: Query<&LocalId>,
     mut next_state: ResMut<NextState<GameState>>,
 ) {
-    if can_start(&roster, *session, &server_rosters, &local_ids) {
+    if can_start(
+        &roster,
+        *session,
+        child.as_deref(),
+        &server_rosters,
+        &local_ids,
+    ) {
         next_state.set(GameState::BaseStation);
     }
 }
@@ -571,11 +614,13 @@ fn start_match(
 fn can_start(
     roster: &Roster,
     session: net::Session,
+    child: Option<&ChildServer>,
     server_rosters: &Query<&ServerRoster>,
     local_ids: &Query<&LocalId>,
 ) -> bool {
     match session {
-        net::Session::Local => roster.local_count() > 0,
+        // Not while a server to join is starting: that would be a match without the others.
+        net::Session::Local => child.is_none() && roster.local_count() > 0,
         net::Session::Join { .. } => own_seat(session, server_rosters, local_ids).is_some(),
     }
 }
@@ -822,17 +867,37 @@ fn show_settings(
     }
 }
 
-/// Start needs a local player, or a seat on the server once joined.
+/// Start needs a local player, or a seat on the server once joined. It says which of the two
+/// it leads to: a match of this game's own, or the server's.
 fn enable_start(
     mut commands: Commands,
     roster: Res<Roster>,
     session: Res<net::Session>,
+    child: Option<Res<ChildServer>>,
     server_rosters: Query<&ServerRoster>,
     local_ids: Query<&LocalId>,
-    start: Single<(Entity, Has<InteractionDisabled>), With<StartButton>>,
+    start: Single<(Entity, &Children, Has<InteractionDisabled>), With<StartButton>>,
+    mut texts: Query<&mut Text>,
 ) {
-    let (button, disabled) = *start;
-    let can_start = can_start(&roster, *session, &server_rosters, &local_ids);
+    let (button, children, disabled) = *start;
+    let caption = match (*session, &child) {
+        (net::Session::Local, None) => "START LOCAL GAME",
+        (net::Session::Local, Some(_)) | (net::Session::Join { .. }, _) => "GET READY",
+    };
+    for child in children {
+        if let Ok(mut text) = texts.get_mut(*child)
+            && text.0 != caption
+        {
+            text.0 = caption.into();
+        }
+    }
+    let can_start = can_start(
+        &roster,
+        *session,
+        child.as_deref(),
+        &server_rosters,
+        &local_ids,
+    );
     match (can_start, disabled) {
         (true, true) => _ = commands.entity(button).remove::<InteractionDisabled>(),
         (false, false) => _ = commands.entity(button).insert(InteractionDisabled),

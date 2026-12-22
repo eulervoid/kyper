@@ -16,6 +16,7 @@ bevy = { workspace = true, features = ["std", "bevy_log", "bevy_state", "multi_t
 avian2d.workspace = true
 serde.workspace = true
 lightyear = { workspace = true, features = [
+    "frame_interpolation",
     "std",
     "client",
     "server",

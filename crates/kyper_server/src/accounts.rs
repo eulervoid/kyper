@@ -9,7 +9,8 @@
 use bevy::prelude::*;
 use kyper_net::account::AccountId;
 use kyper_net::iroh::RemoteEndpointId;
-use kyper_net::server::kick;
+use kyper_net::server::turn_away;
+use kyper_net::shared::TurnedAway;
 use lightyear::prelude::server::ClientOf;
 use lightyear::prelude::*;
 
@@ -34,7 +35,7 @@ fn resolve_account(
     let account = AccountId::Iroh(endpoint.0);
     if accounts.iter().any(|playing| playing.0 == account) {
         info!("{account} is already playing; turned away");
-        kick(&mut commands, trigger.entity);
+        turn_away(&mut commands, trigger.entity, TurnedAway::AlreadyPlaying);
         return;
     }
     commands.entity(trigger.entity).insert(Account(account));

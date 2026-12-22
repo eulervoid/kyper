@@ -9,6 +9,10 @@
 //! The schedule is replicon's priority, 1 on the sends a body is due and 0 on the others.
 //! Fractional priorities would add up from the last send the client *acknowledged*, so with
 //! a few sends of latency a body would go out in every send until the ack arrives.
+//!
+//! lightyear takes a body missing from an update as unchanged, which would leave a drifting
+//! one standing where it was last sent, and roll the client back on every update. So the
+//! client fills in where the body drifted to ([`carry_drift_forward`]).
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
@@ -33,7 +37,7 @@ pub const DISTURBED_TICKS: u64 = 64;
 /// noise or the difference between Avian's damping per substep and [`damped`], not a push.
 const VELOCITY_EPSILON: f32 = 1e-4;
 
-pub(crate) fn plugin(app: &mut App) {
+pub(crate) fn server_plugin(app: &mut App) {
     app.add_observer(add_drift::<Asteroid>)
         .add_observer(add_drift::<Pickup>)
         .add_observer(add_drift::<Derelict>)
@@ -44,6 +48,16 @@ pub(crate) fn plugin(app: &mut App) {
                 .run_if(resource_changed::<ServerTick>)
                 .before(ServerSystems::Send),
         );
+}
+
+pub(crate) fn client_plugin(app: &mut App) {
+    app.add_systems(
+        PreUpdate,
+        carry_drift_forward
+            .after(ReplicationSystems::Receive)
+            .before(RollbackSystems::Check)
+            .run_if(resource_exists::<PredictionManager>),
+    );
 }
 
 /// A drifting body's velocity at the previous tick, and until when it is disturbed.
@@ -143,8 +157,130 @@ fn schedule_sends(
     }
 }
 
+type ConfirmedDrift<'a> = (
+    &'a mut ConfirmedHistory<Position>,
+    &'a mut ConfirmedHistory<Rotation>,
+    &'a mut ConfirmedHistory<LinearVelocity>,
+    &'a mut ConfirmedHistory<AngularVelocity>,
+    Option<&'a LinearDamping>,
+    Option<&'a AngularDamping>,
+);
+
+/// Client: writes the state of every drifting body the latest update didn't carry into its
+/// confirmed history, as the server has it: the server leaves out only bodies that did
+/// nothing but drift.
+fn carry_drift_forward(
+    checkpoints: Res<ReplicationCheckpointMap>,
+    mut carried_to: Local<Option<Tick>>,
+    mut bodies: Query<ConfirmedDrift, Or<(With<Asteroid>, With<Pickup>, With<Derelict>)>>,
+) {
+    let confirmed = checkpoints.last_confirmed_tick();
+    if *carried_to == confirmed {
+        return;
+    }
+    *carried_to = confirmed;
+    let Some(confirmed) = confirmed else {
+        return;
+    };
+    for (
+        mut positions,
+        mut rotations,
+        mut linear_velocities,
+        mut angular_velocities,
+        linear_damping,
+        angular_damping,
+    ) in &mut bodies
+    {
+        let linear = Damping::of(linear_damping.map_or(0.0, |damping| damping.0));
+        let angular = Damping::of(angular_damping.map_or(0.0, |damping| damping.0));
+        if let (Some((sent, &position)), Some((velocity_sent, &velocity))) = (
+            positions.newest_present(),
+            linear_velocities.newest_present(),
+        ) && confirmed - sent > 0
+        {
+            let at_sent = velocity.0 * linear.remaining(sent - velocity_sent);
+            positions.insert_present(
+                confirmed,
+                Position(position.0 + at_sent * linear.travel_secs(confirmed - sent)),
+            );
+            if confirmed - velocity_sent > 0 {
+                linear_velocities.insert_present(
+                    confirmed,
+                    LinearVelocity(velocity.0 * linear.remaining(confirmed - velocity_sent)),
+                );
+            }
+        }
+        if let (Some((sent, &rotation)), Some((velocity_sent, &velocity))) = (
+            rotations.newest_present(),
+            angular_velocities.newest_present(),
+        ) && confirmed - sent > 0
+        {
+            let at_sent = velocity.0 * angular.remaining(sent - velocity_sent);
+            rotations.insert_present(
+                confirmed,
+                rotation * Rotation::radians(at_sent * angular.travel_secs(confirmed - sent)),
+            );
+            if confirmed - velocity_sent > 0 {
+                angular_velocities.insert_present(
+                    confirmed,
+                    AngularVelocity(velocity.0 * angular.remaining(confirmed - velocity_sent)),
+                );
+            }
+        }
+    }
+}
+
+/// How a drifting body slows down.
+struct Damping {
+    /// What is left of a velocity after one tick.
+    per_tick: f32,
+}
+
+impl Damping {
+    fn of(coefficient: f32) -> Self {
+        Self {
+            per_tick: damped(coefficient),
+        }
+    }
+
+    /// The share of a velocity left after `ticks`.
+    fn remaining(&self, ticks: i32) -> f32 {
+        self.per_tick.powi(ticks)
+    }
+
+    /// How far a body gets in `ticks`, as the seconds its velocity at the start would take.
+    fn travel_secs(&self, ticks: i32) -> f32 {
+        let undamped_ticks = if self.per_tick < 1.0 {
+            self.per_tick * (1.0 - self.remaining(ticks)) / (1.0 - self.per_tick)
+        } else {
+            ticks as f32
+        };
+        undamped_ticks / TICK_HZ as f32
+    }
+}
+
 /// What damping leaves of a velocity after one tick (Avian applies it per substep; this is
 /// the limit, which differs by less than [`VELOCITY_EPSILON`] at our damping).
 fn damped(coefficient: f32) -> f32 {
     (-coefficient / TICK_HZ as f32).exp()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A body that starts at 3 m/s, tick by tick for a second, against the closed form.
+    #[test]
+    fn drift_is_carried_like_ticks_play_out() {
+        for coefficient in [0.0, 0.3] {
+            let damping = Damping::of(coefficient);
+            let (mut position, mut velocity) = (0.0, 3.0);
+            for ticks in 1..=64 {
+                velocity *= damped(coefficient);
+                position += velocity / TICK_HZ as f32;
+                assert!((3.0 * damping.remaining(ticks) - velocity).abs() < 1e-4);
+                assert!((3.0 * damping.travel_secs(ticks) - position).abs() < 1e-3);
+            }
+        }
+    }
 }

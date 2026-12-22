@@ -69,6 +69,10 @@
 //! the longest salvage and canister prompts in its prompt slot, to check that nothing in
 //! the HUD draws over anything else.
 //!
+//! `KYPER_MOTION_REPORT=<secs>` flies the own ship and prints how smoothly everything was drawn
+//! after that long in a match, and `KYPER_LATENCY=<ms>` delays what the server sends (see
+//! `debug/motion_report.rs`).
+//!
 //! To measure frame cost: `KYPER_RENDER_STATS=1` logs the frame time every second, and in
 //! `KYPER_SCREENSHOT` runs renders as fast as it can instead of at 60 Hz, so in a release
 //! build `frame_time` shows what a frame costs. (Bevy's `RenderDiagnosticsPlugin` can't time
@@ -124,6 +128,7 @@ use crate::input::{ControlledShip, HeldInput, HeldPress, PlayerController};
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster};
 use crate::{GameState, LocalShips, net};
 
+mod motion_report;
 mod tuning_panel;
 
 pub fn plugin(app: &mut App) {
@@ -151,6 +156,7 @@ pub fn plugin(app: &mut App) {
     app.add_plugins((
         EguiPlugin::default(),
         WorldInspectorPlugin::new().run_if(input_toggle_active(false, KeyCode::F1)),
+        motion_report::plugin,
         tuning_panel::plugin,
         PhysicsDebugPlugin,
     ))

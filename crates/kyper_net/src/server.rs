@@ -16,7 +16,7 @@ use lightyear_replication::control::ControlledByRemote;
 use crate::contacts::{self, ContactsOwner, ServerContacts};
 use crate::iroh::IrohHost;
 use crate::protocol::{PlayerId, ServerMatch, ServerRoster, ServerSettings};
-use crate::shared::{self, ServerTransport, ServerUnlinkReason};
+use crate::shared::{self, ServerTransport, ServerUnlinkReason, TurnedAway};
 use crate::shots;
 use crate::{drift, interest};
 
@@ -33,7 +33,7 @@ impl Plugin for NetServerPlugin {
             tick_duration: shared::tick_duration(),
         })
         .add_plugins(interest::plugin)
-        .add_plugins(drift::plugin)
+        .add_plugins(drift::server_plugin)
         .add_plugins(contacts::server_plugin)
         .add_visibility_filter::<ContactsOwner>()
         // Replication send rate.
@@ -182,11 +182,12 @@ fn abandon_player_ships(
     }
 }
 
-/// Disconnects the player linked through `client` (their link entity on the server).
-pub fn kick(commands: &mut Commands, client: Entity) {
+/// Doesn't let the player linked through `client` (their link entity on the server) in, and
+/// tells them `why`.
+pub fn turn_away(commands: &mut Commands, client: Entity, why: TurnedAway) {
     commands.trigger(Unlink {
         entity: client,
-        reason: ServerUnlinkReason::Kicked.unlink_reason(),
+        reason: ServerUnlinkReason::TurnedAway(why).unlink_reason(),
     });
 }
 

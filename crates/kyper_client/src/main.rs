@@ -22,6 +22,7 @@ mod gun;
 mod hit;
 mod hud;
 mod icons;
+mod identity;
 mod input;
 mod inventory_overlay;
 mod item_menu;

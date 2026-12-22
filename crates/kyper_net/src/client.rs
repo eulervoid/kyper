@@ -26,6 +26,8 @@ use lightyear::prelude::client::*;
 use lightyear::prelude::input::native::InputMarker;
 use lightyear::prelude::*;
 
+use crate::correction;
+use crate::drift;
 use crate::iroh::IrohClient;
 use crate::protocol::{PlayerId, ServerMatch, ServerSettings};
 use crate::shared::{self, ClientTransport, ServerUnlinkReason};
@@ -45,6 +47,8 @@ impl Plugin for NetClientPlugin {
             tick_duration: shared::tick_duration(),
         })
         .add_plugins(shots::client_plugin)
+        .add_plugins(correction::plugin)
+        .add_plugins(drift::client_plugin)
         .add_systems(Update, (follow_server_match, follow_server_settings))
         .add_observer(leave_server_match)
         .add_observer(on_controlled)
@@ -123,35 +127,28 @@ pub fn disconnect(commands: &mut Commands, client: Entity) {
     });
 }
 
-/// How a connected client's link to the server ended.
+/// How a client's link to the server ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServerLinkEnd {
-    Kicked,
-    /// The server closed the connection: it stopped or quit.
-    ServerStopped,
-    /// The server stopped answering (crashed, or the network failed) or the link broke.
+    /// The server closed it.
+    Closed(ServerUnlinkReason),
+    /// The server didn't answer or stopped answering (crashed, or the network failed), or the
+    /// link broke.
     Lost,
 }
 
 impl ServerLinkEnd {
-    /// How the link ended, or `None` while it hasn't: a client is `Disconnected` (for no
-    /// reason yet) from its spawn until it connects.
-    pub fn of(reason: &DisconnectedReason) -> Option<Self> {
+    /// How the link ended, or `None` if it never started.
+    pub fn of(reason: &UnlinkReason) -> Option<Self> {
         match reason {
-            DisconnectedReason::Unknown | DisconnectedReason::LinkFailed(UnlinkReason::Initial) => {
-                None
-            }
-            DisconnectedReason::LinkFailed(UnlinkReason::ByPeer(text))
-            | DisconnectedReason::ByPeer(Some(text))
-                if text == ServerUnlinkReason::Kicked.text() =>
-            {
-                Some(Self::Kicked)
-            }
-            DisconnectedReason::LinkFailed(UnlinkReason::ByPeer(_))
-            | DisconnectedReason::ByPeer(_) => Some(Self::ServerStopped),
-            DisconnectedReason::LinkFailed(_)
-            | DisconnectedReason::UserRequested(_)
-            | DisconnectedReason::TransportError(_) => Some(Self::Lost),
+            UnlinkReason::Initial => None,
+            // A server that quit gives no reason.
+            UnlinkReason::ByPeer(text) => Some(Self::Closed(
+                ServerUnlinkReason::from_close_text(text)
+                    .unwrap_or(ServerUnlinkReason::ServerStopped),
+            )),
+            UnlinkReason::ServerStopped => Some(Self::Closed(ServerUnlinkReason::ServerStopped)),
+            UnlinkReason::UserRequested(_) | UnlinkReason::TransportError(_) => Some(Self::Lost),
         }
     }
 }
@@ -456,5 +453,29 @@ fn derelict_blueprint(
         commands
             .entity(trigger.entity)
             .insert(derelict_physics(&derelict.kind, &config, &modules));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shared::TurnedAway;
+
+    #[test]
+    fn a_player_learns_why_they_were_turned_away() {
+        for why in [TurnedAway::AlreadyPlaying, TurnedAway::ServerFull] {
+            let reason = ServerUnlinkReason::TurnedAway(why);
+            // As it arrives: `lightyear_aeronet` sends the reason's display text.
+            let received = UnlinkReason::ByPeer(reason.unlink_reason().to_string());
+            assert_eq!(
+                ServerLinkEnd::of(&received),
+                Some(ServerLinkEnd::Closed(reason))
+            );
+        }
+        assert_eq!(
+            ServerLinkEnd::of(&UnlinkReason::ByPeer(String::new())),
+            Some(ServerLinkEnd::Closed(ServerUnlinkReason::ServerStopped))
+        );
+        assert_eq!(ServerLinkEnd::of(&UnlinkReason::Initial), None);
     }
 }

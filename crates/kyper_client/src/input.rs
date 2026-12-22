@@ -457,11 +457,16 @@ pub fn plugin(app: &mut App) {
                     .before(EnhancedInputSystems::Update),
                 // After a rollback, which restores the own ship's `ActionState` to past ticks.
                 write_ship_input
+                    .in_set(WriteShipInput)
                     .after(EnhancedInputSystems::Apply)
                     .after(PredictionSystems::Rollback),
             ),
         );
 }
+
+/// Writes what the local players' devices say into their ships' `ShipInput`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct WriteShipInput;
 
 /// Releases held mouse buttons when the app loses keyboard focus. Bevy does this for keys
 /// but not mouse buttons, so a button released outside the window stays held (and keeps

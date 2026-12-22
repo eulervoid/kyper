@@ -5490,24 +5490,7 @@ fn soak(guards: GuardSchedule) {
             .world_mut()
             .query_filtered::<&AiPilot, Without<ShipInactive>>();
         for pilot in q.iter(app.world()) {
-            let name = match pilot.goal {
-                AiGoal::Idle => "idle",
-                AiGoal::ShootSeeker { .. } => "shoot seeker",
-                AiGoal::ShootScout { .. } => "shoot scout",
-                AiGoal::Flee { .. } => "flee",
-                AiGoal::Engage { .. } => "engage",
-                AiGoal::Search { .. } => "search",
-                AiGoal::CallTransport { .. } => "call transport",
-                AiGoal::Evacuate { .. } => "evacuate",
-                AiGoal::Stash { .. } => "stash",
-                AiGoal::Raid { .. } => "raid",
-                AiGoal::Bank { .. } => "bank",
-                AiGoal::Collect { .. } => "collect",
-                AiGoal::Salvage { .. } => "salvage",
-                AiGoal::Mine { .. } => "mine",
-                AiGoal::Wander { .. } => "wander",
-            };
-            *goals.entry(name).or_default() += 1;
+            *goals.entry(goal_name(pilot.goal)).or_default() += 1;
         }
         let mut q = app
             .world_mut()
@@ -5615,6 +5598,232 @@ fn soak(guards: GuardSchedule) {
         .map(|(_, canister)| canister.crystals.units())
         .sum();
     println!("loose gear: {loose_gear}, units in canisters: {canister_units}");
+}
+
+fn goal_name(goal: AiGoal) -> &'static str {
+    match goal {
+        AiGoal::Idle => "idle",
+        AiGoal::ShootSeeker { .. } => "shoot seeker",
+        AiGoal::ShootScout { .. } => "shoot scout",
+        AiGoal::Flee { .. } => "flee",
+        AiGoal::Engage { .. } => "engage",
+        AiGoal::Search { .. } => "search",
+        AiGoal::CallTransport { .. } => "call transport",
+        AiGoal::Evacuate { .. } => "evacuate",
+        AiGoal::Stash { .. } => "stash",
+        AiGoal::Raid { .. } => "raid",
+        AiGoal::Bank { .. } => "bank",
+        AiGoal::Collect { .. } => "collect",
+        AiGoal::Salvage { .. } => "salvage",
+        AiGoal::Mine { .. } => "mine",
+        AiGoal::Wander { .. } => "wander",
+    }
+}
+
+/// How the AI pilots do, over many seeds, to tell whether a change to them made them
+/// better: a single match diverges too much from the next to judge by. Plays a real match
+/// (4 AI ships, the default length and megastructure, the Guards on the clock) for each of
+/// the seeds 1 to `KYPER_SCORECARD_SEEDS` (16), as many at once as the machine has cores,
+/// and prints the mean, spread and range of each measure over the seeds.
+/// `KYPER_SCORECARD_DETAIL=1` also prints each seed's numbers, to see which seeds a change
+/// moved. Run with `--release -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn ai_scorecard() {
+    let seed_count: u64 = std::env::var("KYPER_SCORECARD_SEEDS")
+        .ok()
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(16);
+    let seeds: Vec<u64> = (1..=seed_count).collect();
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(seeds.len());
+    let started = std::time::Instant::now();
+    let next_seed = std::sync::atomic::AtomicUsize::new(0);
+    let scores = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while let Some(&seed) =
+                    seeds.get(next_seed.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    let score = play_scored_match(seed);
+                    scores.lock().unwrap().push(score);
+                }
+            });
+        }
+    });
+    let mut scores = scores.into_inner().unwrap();
+    scores.sort_by_key(|score| score.seed);
+    let settings = scored_match_settings(0);
+    let ticks: u32 = scores.iter().map(|score| score.ticks).sum();
+    let ticking: Duration = scores.iter().map(|score| score.elapsed).sum();
+    println!(
+        "AI scorecard: seeds 1–{seed_count}, {} AI ships, {} s matches, Guards on the clock; \
+         {:.1} s on {threads} threads, {:?}/tick",
+        settings.ai_count,
+        settings.duration.as_secs(),
+        started.elapsed().as_secs_f32(),
+        ticking / ticks.max(1)
+    );
+    if std::env::var_os("KYPER_SCORECARD_DETAIL").is_some() {
+        for score in &scores {
+            println!("  {score:?}");
+        }
+    }
+
+    println!("{:<28}{:>8}{:>8}{:>8}{:>8}", "", "mean", "sd", "min", "max");
+    let row = |label: &str, values: Vec<f64>, unit: &str| {
+        let count = values.len().max(1) as f64;
+        let mean = values.iter().sum::<f64>() / count;
+        let variance =
+            values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (count - 1.0).max(1.0);
+        let min = values.iter().copied().fold(f64::INFINITY, f64::min);
+        let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let cell = |value: f64| format!("{value:.1}{unit}");
+        println!(
+            "{label:<28}{:>8}{:>8}{:>8}{:>8}",
+            cell(mean),
+            cell(variance.sqrt()),
+            cell(min),
+            cell(max)
+        );
+    };
+    let per_pilot = |count: fn(&MatchScore) -> u32| {
+        scores
+            .iter()
+            .map(|score| count(score) as f64 / score.pilots.max(1) as f64)
+            .collect::<Vec<_>>()
+    };
+    let share = |count: fn(&MatchScore) -> u32| {
+        per_pilot(count)
+            .into_iter()
+            .map(|share| share * 100.0)
+            .collect::<Vec<_>>()
+    };
+    row("credits banked per pilot", per_pilot(|s| s.credits), "");
+    row("pilots out", share(|s| s.out), "%");
+    row("destroyed by the Guards", share(|s| s.by_guards), "%");
+    row("destroyed by rivals", share(|s| s.by_rivals), "%");
+    row("destroyed by the arena", share(|s| s.by_arena), "%");
+    row("stranded at time-out", share(|s| s.stranded), "%");
+    let count = |count: fn(&MatchScore) -> u32| {
+        scores
+            .iter()
+            .map(|score| count(score) as f64)
+            .collect::<Vec<_>>()
+    };
+    row("rivals destroyed by AI", count(|s| s.by_rivals), "");
+    row(
+        "Guards destroyed by AI",
+        count(|s| s.kills - s.by_rivals),
+        "",
+    );
+    row("match length (s)", count(|s| s.ticks / 64), "");
+    let goals: std::collections::BTreeSet<&str> = scores
+        .iter()
+        .flat_map(|score| score.goal_ticks.keys().copied())
+        .collect();
+    for goal in goals {
+        let shares = scores
+            .iter()
+            .map(|score| {
+                let pilot_ticks: u32 = score.goal_ticks.values().sum();
+                let ticks = score.goal_ticks.get(goal).copied().unwrap_or(0);
+                ticks as f64 * 100.0 / pilot_ticks.max(1) as f64
+            })
+            .collect();
+        row(&format!("time on {goal}"), shares, "%");
+    }
+}
+
+/// What the AI ships did in one scored match.
+#[derive(Debug)]
+struct MatchScore {
+    seed: u64,
+    ticks: u32,
+    pilots: u32,
+    /// Credits of the crystals banked, all pilots together.
+    credits: u32,
+    /// The pilots' fates: extracted, destroyed by whom, still in the arena at time-out.
+    out: u32,
+    by_guards: u32,
+    by_rivals: u32,
+    by_arena: u32,
+    stranded: u32,
+    /// Ships the AI ships destroyed: each other and Guards.
+    kills: u32,
+    /// Ticks each pilot in play spent on each goal, all pilots together.
+    goal_ticks: std::collections::BTreeMap<&'static str, u32>,
+    elapsed: Duration,
+}
+
+fn scored_match_settings(seed: u64) -> MatchSettings {
+    MatchSettings {
+        ai_count: 4,
+        seed: Some(seed),
+        ..default()
+    }
+}
+
+fn play_scored_match(seed: u64) -> MatchScore {
+    let settings = scored_match_settings(seed);
+    let most_ticks =
+        (settings.duration.as_secs_f64() + kyper_sim::match_loop::OUT_LINGER_SECS + 1.0) * 64.0;
+    let mut app = match_app(settings);
+    app.insert_resource(MegastructureConfig::default());
+    app.world_mut().resource_mut::<GuardConfig>().schedule = GuardSchedule::Clock;
+    let started = std::time::Instant::now();
+    let mut ticks = 0;
+    let mut goal_ticks = std::collections::BTreeMap::new();
+    for _ in 0..most_ticks as u32 {
+        app.update();
+        if match_state(&app) != MatchState::Running {
+            break;
+        }
+        ticks += 1;
+        let mut q = app
+            .world_mut()
+            .query_filtered::<&AiPilot, Without<ShipInactive>>();
+        for pilot in q.iter(app.world()) {
+            *goal_ticks.entry(goal_name(pilot.goal)).or_default() += 1;
+        }
+    }
+    let elapsed = started.elapsed();
+    let results = app
+        .world()
+        .get_resource::<MatchResults>()
+        .expect("the match ended");
+    let mut score = MatchScore {
+        seed,
+        ticks,
+        pilots: results.ships.len() as u32,
+        credits: 0,
+        out: 0,
+        by_guards: 0,
+        by_rivals: 0,
+        by_arena: 0,
+        stranded: 0,
+        kills: 0,
+        goal_ticks,
+        elapsed,
+    };
+    for ship in &results.ships {
+        score.credits += ship.haul.crystals.credits();
+        score.kills += ship.kills;
+        match &ship.fate {
+            ShipFate::Extracted => score.out += 1,
+            ShipFate::Destroyed {
+                by: Some(Killer::Guards),
+            } => score.by_guards += 1,
+            ShipFate::Destroyed {
+                by: Some(Killer::Ship(_)),
+            } => score.by_rivals += 1,
+            ShipFate::Destroyed { by: None } => score.by_arena += 1,
+            ShipFate::Stranded => score.stranded += 1,
+        }
+    }
+    score
 }
 
 /// How the Guards' alert stages change extraction: for each stage (and without Guards),

@@ -6753,7 +6753,15 @@ fn ai_scorecard() {
         count(|s| s.kills - s.by_rivals),
         "",
     );
-    row("rigs set by AI", count(|s| s.rigs_set), "");
+    row("rigs set by AI", count(|s| s.rigs.len() as u32), "");
+    let rigs = || scores.iter().flat_map(|score| &score.rigs);
+    let per_rig = |label: &str, value: fn(&RigRecord) -> u32| {
+        row(label, rigs().map(|rig| value(rig) as f64).collect(), "");
+    };
+    per_rig("canisters out per rig", |rig| rig.canisters_out);
+    per_rig("  fetched by its pilot", |rig| rig.fetched);
+    per_rig("  fetched by others", |rig| rig.fetched_by_others);
+    per_rig("credits fetched per rig", |rig| rig.credits_fetched);
     row("match length (s)", count(|s| s.ticks / 64), "");
     let per_pilot_minute = |events: &dyn Fn(&MatchScore) -> u32| {
         scores
@@ -6841,8 +6849,8 @@ struct MatchScore {
     stranded: u32,
     /// Ships the AI ships destroyed: each other and Guards.
     kills: u32,
-    /// Mining rigs the AI ships set.
-    rigs_set: u32,
+    /// The mining rigs the AI ships set, and what became of their canisters.
+    rigs: Vec<RigRecord>,
     /// Ticks each pilot in play spent on each goal, all pilots together.
     goal_ticks: std::collections::BTreeMap<&'static str, u32>,
     trouble: PilotTrouble,
@@ -7086,6 +7094,133 @@ fn log_pilot_trouble(app: &mut App) {
         })
         .after(PhysicsSystems::Last),
     );
+
+/// What became of a mining rig an AI ship set.
+#[derive(Debug)]
+struct RigRecord {
+    rig: Entity,
+    pilot: Entity,
+    kind: CrystalKind,
+    set_secs: u32,
+    /// How long (s) the rig stood, and its pilot stayed in play after setting it.
+    rig_secs: u32,
+    pilot_secs: u32,
+    canisters_out: u32,
+    /// Canisters its pilot took onto a mount or emptied, and what they held (credits).
+    fetched: u32,
+    credits_fetched: u32,
+    /// Canisters that went to anyone else: rivals, scavengers, transports.
+    fetched_by_others: u32,
+    /// What its pilot did since, in order, each with how long (s).
+    pilot_goals: Vec<(&'static str, f32)>,
+}
+
+/// Follows the rigs of a scored match and the canisters they push out.
+#[derive(Default)]
+struct RigLog {
+    records: Vec<RigRecord>,
+    seen_canisters: std::collections::HashSet<Entity>,
+    /// Full canisters out of a rig: its record, their crystals (credits) and the ship whose
+    /// beam held them last tick.
+    out: std::collections::HashMap<Entity, (usize, u32, Option<Entity>)>,
+}
+
+impl RigLog {
+    fn update(&mut self, app: &mut App, tick: u32) {
+        let secs = tick / 64;
+        let mut q = app
+            .world_mut()
+            .query::<(Entity, &MiningRig, &avian2d::prelude::Position)>();
+        let rigs: Vec<_> = q
+            .iter(app.world())
+            .filter_map(|(rig, mining, position)| match mining.state {
+                RigState::Drilling { weld, .. } => Some((rig, weld.asteroid, position.0)),
+                RigState::Loose => None,
+            })
+            .collect();
+        let mut q = app
+            .world_mut()
+            .query_filtered::<(Entity, &AiPilot), Without<ShipInactive>>();
+        let pilots: Vec<_> = q
+            .iter(app.world())
+            .map(|(ship, pilot)| (ship, pilot.rig.map(|rig| rig.rock), goal_name(pilot.goal)))
+            .collect();
+        for &(rig, rock, _) in &rigs {
+            if let Some(record) = self.records.iter_mut().find(|record| record.rig == rig) {
+                record.rig_secs = secs - record.set_secs;
+            } else if let Some(&(pilot, ..)) = pilots.iter().find(|(_, own, _)| *own == Some(rock))
+            {
+                self.records.push(RigRecord {
+                    rig,
+                    pilot,
+                    kind: app.world().get::<CrystalDeposit>(rock).unwrap().kind,
+                    set_secs: secs,
+                    rig_secs: 0,
+                    pilot_secs: 0,
+                    canisters_out: 0,
+                    fetched: 0,
+                    credits_fetched: 0,
+                    fetched_by_others: 0,
+                    pilot_goals: Vec::new(),
+                });
+            }
+        }
+        for record in &mut self.records {
+            let Some(&(_, _, goal)) = pilots.iter().find(|(ship, ..)| *ship == record.pilot) else {
+                continue;
+            };
+            record.pilot_secs = secs - record.set_secs;
+            match record.pilot_goals.last_mut() {
+                Some((last, secs)) if *last == goal => *secs += 1.0 / 64.0,
+                Some(_) | None => record.pilot_goals.push((goal, 1.0 / 64.0)),
+            }
+        }
+
+        let mut q = app.world_mut().query::<(Entity, &TractorBeam)>();
+        let beams: Vec<_> = q
+            .iter(app.world())
+            .filter_map(|(holder, beam)| Some((holder, beam.target()?)))
+            .collect();
+        let mut q = app
+            .world_mut()
+            .query::<(Entity, &Canister, &avian2d::prelude::Position)>();
+        let canisters: std::collections::HashMap<_, _> = q
+            .iter(app.world())
+            .map(|(entity, canister, position)| (entity, (canister.crystals.credits(), position.0)))
+            .collect();
+        for (&canister, &(credits, position)) in &canisters {
+            if !self.seen_canisters.insert(canister) || credits == 0 {
+                continue;
+            }
+            let rig = rigs.iter().find(|(.., rig)| rig.distance(position) < 3.0);
+            if let Some(index) =
+                rig.and_then(|&(rig, ..)| self.records.iter().position(|record| record.rig == rig))
+            {
+                self.records[index].canisters_out += 1;
+                self.out.insert(canister, (index, credits, None));
+            }
+        }
+        let records = &mut self.records;
+        self.out.retain(|canister, (index, credits, holder)| {
+            if canisters.get(canister).is_some_and(|(left, _)| *left > 0) {
+                *holder = beams
+                    .iter()
+                    .find(|(_, target)| target == canister)
+                    .map(|(holder, _)| *holder);
+                return true;
+            }
+            let record = &mut records[*index];
+            match *holder {
+                Some(holder) if holder == record.pilot => {
+                    record.fetched += 1;
+                    record.credits_fetched += *credits;
+                }
+                Some(_) => record.fetched_by_others += 1,
+                None => {}
+            }
+            false
+        });
+    }
 }
 
 fn scored_match_settings(seed: u64) -> MatchSettings {
@@ -7107,7 +7242,7 @@ fn play_scored_match(seed: u64) -> MatchScore {
     let started = std::time::Instant::now();
     let mut ticks = 0;
     let mut goal_ticks = std::collections::BTreeMap::new();
-    let mut rigs = std::collections::HashSet::new();
+    let mut rigs = RigLog::default();
     for _ in 0..most_ticks as u32 {
         app.update();
         if match_state(&app) != MatchState::Running {
@@ -7120,8 +7255,7 @@ fn play_scored_match(seed: u64) -> MatchScore {
         for pilot in q.iter(app.world()) {
             *goal_ticks.entry(goal_name(pilot.goal)).or_default() += 1;
         }
-        let mut q = app.world_mut().query_filtered::<Entity, With<MiningRig>>();
-        rigs.extend(q.iter(app.world()));
+        rigs.update(&mut app, ticks);
     }
     let elapsed = started.elapsed();
     let results = app
@@ -7139,7 +7273,7 @@ fn play_scored_match(seed: u64) -> MatchScore {
         by_arena: 0,
         stranded: 0,
         kills: 0,
-        rigs_set: rigs.len() as u32,
+        rigs: rigs.records,
         goal_ticks,
         trouble: app.world().resource::<PilotTrouble>().clone(),
         elapsed,

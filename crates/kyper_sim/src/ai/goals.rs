@@ -6,6 +6,7 @@
 
 mod extraction;
 mod jobs;
+pub(super) mod rigs;
 
 use std::f32::consts::TAU;
 
@@ -16,13 +17,14 @@ use rand::RngExt;
 
 use super::gear::gear_grade;
 use super::loot::LootSense;
-use super::{AiConfig, AiGoal, AiPilot};
+use super::{AiConfig, AiGoal, AiPilot, OwnRig};
 use crate::SimTick;
 use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidShape};
 use crate::canister::{Canister, CanisterConfig};
 use crate::canister_mount::CanisterMounts;
 use crate::crystal::{CrystalConfig, CrystalDeposit};
+use crate::decoy::Decoy;
 use crate::drill::{Drill, DrillConfig};
 use crate::extraction_zone::ExtractionZone;
 use crate::fitting::Fitting;
@@ -31,11 +33,12 @@ use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig};
 use crate::inventory::InventoryConfig;
 use crate::item::{ItemConfig, ItemKind};
-use crate::light::{LightConfig, Sight};
+use crate::light::{ContactKind, LightConfig, Sight};
 use crate::match_loop::{MatchSettings, RunningMatch};
 use crate::megastructure::{MegastructureFootprint, MegastructureOpenings};
 use crate::noise::Noises;
 use crate::pickup::Pickup;
+use crate::rig::{MiningRig, RigConfig};
 use crate::rng::SimRng;
 use crate::salvage::{Derelict, HatchContents, Salvage, SalvageConfig};
 use crate::seeker::Seeker;
@@ -52,6 +55,7 @@ pub(crate) struct GoalWorld<'w, 's> {
     settings: Res<'w, MatchSettings>,
     guard_config: Res<'w, GuardConfig>,
     config: Res<'w, AiConfig>,
+    rig_config: Res<'w, RigConfig>,
     light_config: Res<'w, LightConfig>,
     noises: Res<'w, Noises>,
     arena: Res<'w, ArenaConfig>,
@@ -117,6 +121,8 @@ pub(crate) struct GoalWorld<'w, 's> {
         ),
     >,
     zones: Query<'w, 's, (Entity, &'static ExtractionZone)>,
+    rigs: Query<'w, 's, &'static MiningRig>,
+    decoys: Query<'w, 's, &'static Decoy>,
 }
 
 impl GoalWorld<'_, '_> {
@@ -166,6 +172,8 @@ struct Situation<'a> {
     enemies: Vec<Vec2>,
     /// The enemy it would fight ([`target_enemy`]).
     enemy: Option<Entity>,
+    /// The mining rig it set.
+    rig: Option<OwnRig>,
 }
 
 pub(crate) fn choose_goals(
@@ -206,6 +214,9 @@ pub(crate) fn choose_goals(
         pilot.aim_error = rng.random_range(-config.aim_error..=config.aim_error);
         let here = position.0;
         let weapon = combat_weapon(weapons, hold, &world.weapon_configs);
+        pilot.rig = pilot
+            .rig
+            .and_then(|rig| rigs::look_after(rig, here, sight, &world));
         let situation = Situation {
             ship,
             goal: pilot.goal,
@@ -231,10 +242,11 @@ pub(crate) fn choose_goals(
             salvage,
             enemies: known_enemies(sight, &world),
             enemy: target_enemy(here, sight, weapon, &world),
+            rig: pilot.rig,
         };
         let way_out = extraction::way_out(&situation, &world);
         let spare_secs = extraction::spare_secs(&situation, &world, way_out);
-        pilot.goal = shoot_seeker(&situation, &world)
+        let goal = shoot_seeker(&situation, &world)
             .or_else(|| shoot_scout(&situation, &world))
             .or_else(|| flee(&situation, &world))
             .or_else(|| engage(&situation, &world))
@@ -244,6 +256,13 @@ pub(crate) fn choose_goals(
             .or_else(|| jobs::best_job(&situation, &world, spare_secs))
             .or_else(|| extraction::leave_with_precious_cargo(&situation, &world, way_out))
             .unwrap_or_else(|| wander(&situation, &world, &mut rng));
+        // The reaction time holds for the items it fights and flees with, too.
+        if goal.fights() && !pilot.goal.fights() {
+            pilot.next_launch_tick = pilot
+                .next_launch_tick
+                .max(tick + config.reaction_ticks as u64);
+        }
+        pilot.goal = goal;
     }
 }
 
@@ -381,15 +400,18 @@ fn flee(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
 }
 
 /// Whether `enemy` would win a fight against the pilot. The Guards fight together, so the
-/// ones in sight count as one enemy. The fuller the hold, the more there is to lose: the
-/// better the odds it takes to fight. Better gear makes a pilot bolder: the worse the odds
+/// ones in sight count as one enemy. The more crystals it carries, the more
+/// there is to lose: the better the odds it takes to fight. Rockets and other gear are no
+/// reason to run. Better gear makes a pilot bolder: the worse the odds
 /// it takes.
 fn outmatched(situation: &Situation, world: &GoalWorld, enemy: Entity) -> bool {
     let config = &world.config;
     let Ok((.., guard)) = world.ships.get(enemy) else {
         return false;
     };
-    let odds = config.flee_odds * (1.0 + config.cargo_caution * situation.fill)
+    let crystal_grams = situation.hold.crystals().units() * world.hold_config.crystal_grams;
+    let cargo = (crystal_grams as f32 / situation.hold.capacity_grams().max(1) as f32).min(1.0);
+    let odds = config.flee_odds * (1.0 + config.cargo_caution * cargo)
         / (1.0 + config.gear_boldness * gear_grade(situation.fitting.spine()) as f32);
     let enemies: Vec<_> = if guard.is_some() {
         situation
@@ -453,18 +475,27 @@ fn engage(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
     })
 }
 
-/// Look for the enemy we fought where we lost it, otherwise where we heard something we
-/// can't see since we last thought (unless work is under way), then keep at it for a while.
+/// Look for the enemy we fought where we lost it, or, while looking, where a probe pinged a
+/// ship, otherwise where we heard something we can't see since we last thought (unless work is
+/// under way), then keep at it for a while. Our own decoys and rig are loud too, but nothing
+/// to look for.
 fn search(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
     let (tick, config) = (world.tick.0, &world.config);
     let until_tick = tick + config.search_ticks as u64;
     let heard = world
         .noises
-        .heard(
+        .heard_where(
             situation.ship,
             situation.here,
             situation.sight,
             tick.saturating_sub(config.think_interval_ticks as u64)..tick,
+            |source| {
+                let own_decoy = world
+                    .decoys
+                    .get(source)
+                    .is_ok_and(|decoy| decoy.owner == situation.ship);
+                !own_decoy && !rigs::is_own_rig(situation, world, source)
+            },
         )
         .filter(|_| !jobs::work_begun(situation))
         .map(|noise| AiGoal::Search {
@@ -484,9 +515,27 @@ fn search(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
     if let AiGoal::Search { until_tick, .. } = situation.goal
         && tick < until_tick
     {
-        return heard.or(Some(situation.goal));
+        return tracked(situation, world).or(heard).or(Some(situation.goal));
     }
     heard
+}
+
+/// Search where the nearest ship (or what passes for one) is that its probes track.
+fn tracked(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
+    situation
+        .sight
+        .contacts
+        .iter()
+        .filter(|contact| contact.kind == ContactKind::Tracked)
+        .map(|contact| contact.search_point(&world.light_config))
+        .min_by(|a, b| {
+            a.distance(situation.here)
+                .total_cmp(&b.distance(situation.here))
+        })
+        .map(|point| AiGoal::Search {
+            point,
+            until_tick: world.tick.0 + world.config.search_ticks as u64,
+        })
 }
 
 /// Keep wandering towards the same point until close, then pick another somewhere it can

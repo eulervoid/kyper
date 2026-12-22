@@ -48,6 +48,14 @@ impl Default for FlareConfig {
     }
 }
 
+impl FlareConfig {
+    /// How far (m) a flare coasts before it hangs still, launched from a ship that flies
+    /// along its course at `carried_speed` (m/s).
+    pub fn coasting_distance(&self, carried_speed: f32) -> f32 {
+        (self.launch_speed + carried_speed) / self.damping.max(1e-3)
+    }
+}
+
 /// A burning flare, launched at `launched_tick`.
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]

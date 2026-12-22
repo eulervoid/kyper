@@ -13,6 +13,7 @@ use super::{AiConfig, AiGoal, AiPilot};
 use crate::arena::ArenaConfig;
 use crate::asteroid::Asteroid;
 use crate::beam::{BeamConfig, TractorBeam};
+use crate::canister::Canister;
 use crate::canister_mount::CanisterMounts;
 use crate::crystal::CrystalDeposit;
 use crate::drill::{Drill, DrillConfig};
@@ -71,6 +72,7 @@ pub(super) struct FlightWorld<'w, 's> {
     >,
     mines: Query<'w, 's, &'static Position, With<Mine>>,
     pickups: Query<'w, 's, &'static Pickup>,
+    canisters: Query<'w, 's, &'static Canister>,
     zones: Query<'w, 's, &'static ExtractionZone>,
     obstacles: Query<'w, 's, (), Or<(With<Asteroid>, With<MegastructureSegment>)>>,
 }
@@ -252,6 +254,10 @@ pub(super) fn fly_to_goals(
             AiGoal::CallTransport { zone } => call_transport(&cockpit, &world, &mut next, zone),
             AiGoal::Evacuate { transport } => evacuate(&cockpit, &world, &mut next, transport),
             AiGoal::Stash { canister } => stash(&cockpit, &world, &mut next, canister),
+            AiGoal::SetRig { rock } => set_rig(&cockpit, &world, &mut next, rock),
+            AiGoal::TendRig { rock, canister } => {
+                tend_rig(&cockpit, &world, &mut next, rock, canister)
+            }
             AiGoal::Raid { transport } => raid(&cockpit, &world, &mut next, transport),
             AiGoal::Bank {
                 canister,
@@ -263,12 +269,13 @@ pub(super) fn fly_to_goals(
             AiGoal::Wander { point } => wander(&cockpit, &world, &mut next, point),
         };
 
-        // Steer around rocks (except the one being mined) and the megastructure in the way.
-        let mining = if let AiGoal::Mine { asteroid } = pilot.goal {
-            Some(asteroid)
-        } else {
-            None
-        };
+        // Steer around rocks (except the one being mined or getting a rig) and the megastructure in the way.
+        let mining =
+            if let AiGoal::Mine { asteroid } | AiGoal::SetRig { rock: asteroid } = pilot.goal {
+                Some(asteroid)
+            } else {
+                None
+            };
         // A drill busy on a rock the pilot no longer mines is aborted: a fresh press.
         let drill_busy = match *drill {
             Drill::Approaching { .. } | Drill::Drilling { .. } => true,
@@ -572,6 +579,69 @@ fn stash(
     }
 }
 
+/// To within the rig's reach of the vein, turret on it, the beam off: it would tear the rig
+/// off. `items` sets the rig.
+fn set_rig(cockpit: &Cockpit, world: &FlightWorld, next: &mut ShipInput, rock: Entity) -> Vec2 {
+    let config = &world.config;
+    let Some((vein, outward)) = nearest_vein(cockpit.here, world, rock) else {
+        return Vec2::ZERO;
+    };
+    next.aim = vein - cockpit.here;
+    let station = vein + outward * config.mining_standoff;
+    let speed = config.cruise_speed * 0.6;
+    cockpit.steer(world, cockpit.velocity, station, speed, 6.0)
+}
+
+/// Back to the rig's side of its rock; once it sees a canister there, beam it and reel it onto
+/// a free mount, or empty it into the hold.
+fn tend_rig(
+    cockpit: &Cockpit,
+    world: &FlightWorld,
+    next: &mut ShipInput,
+    rock: Entity,
+    canister: Option<Entity>,
+) -> Vec2 {
+    let config = &world.config;
+    let speed = config.cruise_speed * 0.6;
+    let Some((canister, target)) =
+        canister.and_then(|canister| Some((canister, world.bodies.get(canister).ok()?.0.0)))
+    else {
+        let Some((vein, outward)) = nearest_vein(cockpit.here, world, rock) else {
+            return Vec2::ZERO;
+        };
+        let station = vein + outward * config.mining_standoff * 2.0;
+        let thrust = cockpit.steer(world, cockpit.velocity, station, config.cruise_speed, 6.0);
+        next.aim = vein - cockpit.here;
+        return thrust;
+    };
+    next.aim = target - cockpit.here;
+    next.beam = beam_onto(
+        cockpit.beam,
+        canister,
+        cockpit.barrel,
+        next.aim,
+        config.fire_tolerance,
+        world.beam_config.range * 0.5,
+    );
+    if cockpit.beam.target() == Some(canister) {
+        next.brake = true;
+        if cockpit.mounts.has_free_mount() {
+            next.reel = 1.0;
+        } else {
+            next.inventory = world
+                .canisters
+                .get(canister)
+                .ok()
+                .and_then(|canister| canister.crystals.best_kind())
+                .map(|kind| InventoryAction::EmptyCanister {
+                    canister: CarriedCanister::Towed(canister),
+                    kind,
+                });
+        }
+    }
+    cockpit.steer(world, cockpit.velocity, target, speed, 6.0)
+}
+
 /// Keep pace at a standoff on our side, lead it and keep up a steady fire.
 fn raid(cockpit: &Cockpit, world: &FlightWorld, next: &mut ShipInput, transport: Entity) -> Vec2 {
     let config = &world.config;
@@ -741,22 +811,16 @@ fn salvage(cockpit: &Cockpit, world: &FlightWorld, next: &mut ShipInput, body: E
 fn mine(cockpit: &Cockpit, world: &FlightWorld, next: &mut ShipInput, asteroid: Entity) -> Vec2 {
     let config = &world.config;
     let here = cockpit.here;
-    let Ok((rock, rock_rotation, deposit)) = world.asteroids.get(asteroid) else {
-        return Vec2::ZERO;
-    };
-    let Some(vein) = deposit
-        .vein
-        .iter()
-        .map(|point| rock.0 + *rock_rotation * *point)
-        .min_by(|a, b| a.distance(here).total_cmp(&b.distance(here)))
-    else {
+    let (Ok((.., deposit)), Some((vein, outward))) = (
+        world.asteroids.get(asteroid),
+        nearest_vein(here, world, asteroid),
+    ) else {
         return Vec2::ZERO;
     };
     next.aim = vein - here;
     match *cockpit.drill {
         Drill::Approaching { .. } | Drill::Drilling { .. } | Drill::Releasing { .. } => Vec2::ZERO,
         Drill::Idle => {
-            let outward = (vein - rock.0).normalize_or(Vec2::X);
             let station = vein + outward * config.mining_standoff;
             let thrust = cockpit.steer(
                 world,
@@ -796,6 +860,17 @@ fn mine(cockpit: &Cockpit, world: &FlightWorld, next: &mut ShipInput, asteroid: 
             thrust
         }
     }
+}
+
+/// The point of `rock`'s vein nearest to `here`, and the way out from the rock there.
+fn nearest_vein(here: Vec2, world: &FlightWorld, rock: Entity) -> Option<(Vec2, Vec2)> {
+    let (position, rotation, deposit) = world.asteroids.get(rock).ok()?;
+    let vein = deposit
+        .vein
+        .iter()
+        .map(|point| position.0 + *rotation * *point)
+        .min_by(|a, b| a.distance(here).total_cmp(&b.distance(here)))?;
+    Some((vein, (vein - position.0).normalize_or(Vec2::X)))
 }
 
 fn wander(cockpit: &Cockpit, world: &FlightWorld, next: &mut ShipInput, point: Vec2) -> Vec2 {

@@ -6329,6 +6329,7 @@ fn ai_scorecard() {
         count(|s| s.kills - s.by_rivals),
         "",
     );
+    row("rigs set by AI", count(|s| s.rigs_set), "");
     row("match length (s)", count(|s| s.ticks / 64), "");
     let goals: std::collections::BTreeSet<&str> = scores
         .iter()
@@ -6363,6 +6364,8 @@ struct MatchScore {
     stranded: u32,
     /// Ships the AI ships destroyed: each other and Guards.
     kills: u32,
+    /// Mining rigs the AI ships set.
+    rigs_set: u32,
     /// Ticks each pilot in play spent on each goal, all pilots together.
     goal_ticks: std::collections::BTreeMap<&'static str, u32>,
     elapsed: Duration,
@@ -6386,6 +6389,7 @@ fn play_scored_match(seed: u64) -> MatchScore {
     let started = std::time::Instant::now();
     let mut ticks = 0;
     let mut goal_ticks = std::collections::BTreeMap::new();
+    let mut rigs = std::collections::HashSet::new();
     for _ in 0..most_ticks as u32 {
         app.update();
         if match_state(&app) != MatchState::Running {
@@ -6398,6 +6402,8 @@ fn play_scored_match(seed: u64) -> MatchScore {
         for pilot in q.iter(app.world()) {
             *goal_ticks.entry(goal_name(pilot.goal)).or_default() += 1;
         }
+        let mut q = app.world_mut().query_filtered::<Entity, With<MiningRig>>();
+        rigs.extend(q.iter(app.world()));
     }
     let elapsed = started.elapsed();
     let results = app
@@ -6415,6 +6421,7 @@ fn play_scored_match(seed: u64) -> MatchScore {
         by_arena: 0,
         stranded: 0,
         kills: 0,
+        rigs_set: rigs.len() as u32,
         goal_ticks,
         elapsed,
     };
@@ -9982,7 +9989,8 @@ fn the_free_loadout_drops_nothing() {
 }
 
 /// An AI ship that starts with a found weapon carries the cannon to fall back on, still has
-/// room to mine into, and a kill drops the found weapon and its own modules.
+/// room to mine into with a mining rig aboard, and a kill drops the found weapon, the rig
+/// and its own modules.
 #[test]
 fn an_ai_ship_starts_with_gear_of_its_own_and_drops_it() {
     let mut app = App::new();
@@ -10002,6 +10010,7 @@ fn an_ai_ship_starts_with_gear_of_its_own_and_drops_it() {
                 weapons: vec![(1.0, WeaponKind::ChargeCannon)],
                 shapes: vec![(1.0, StockFitting::Light)],
                 bows: vec![(1.0, Bow::Ram)],
+                mining_rig_chance: 1.0,
                 ..default()
             },
             ..default()
@@ -10024,6 +10033,8 @@ fn an_ai_ship_starts_with_gear_of_its_own_and_drops_it() {
     assert_eq!(fitting.spine().bow, Bow::Ram);
     assert_eq!(fitting.spine().segment_count(), 0, "the light shape");
     assert_eq!(loadout.fitting, LoadoutFitting::Owned(fitting.clone()));
+    assert_eq!(loadout.carried.items, [ItemKind::MiningRig]);
+    assert_eq!(item_count(&app, ship, ItemKind::MiningRig), 1);
     // The spare goes into the hold the fitting sized, not one without room.
     let hold_config = app.world().resource::<HoldConfig>().clone();
     let hold = app.world().get::<Hold>(ship).unwrap();
@@ -10033,14 +10044,17 @@ fn an_ai_ship_starts_with_gear_of_its_own_and_drops_it() {
     destroy_ship(&mut app, ship);
     let mut dropped_weapons = Vec::new();
     let mut dropped_modules = Vec::new();
+    let mut dropped_items = Vec::new();
     for pickup in app.world_mut().query::<&Pickup>().iter(app.world()) {
         match pickup {
             Pickup::Weapon(kind) => dropped_weapons.push(*kind),
             Pickup::Module(module) => dropped_modules.push(*module),
-            Pickup::Crystals { .. } | Pickup::Item(_) => {}
+            Pickup::Item(kind) => dropped_items.push(*kind),
+            Pickup::Crystals { .. } => {}
         }
     }
     assert_eq!(dropped_weapons, [WeaponKind::ChargeCannon]);
+    assert_eq!(dropped_items, [ItemKind::MiningRig]);
     let mut own_modules = fitting.spine().modules();
     own_modules.sort();
     dropped_modules.sort();

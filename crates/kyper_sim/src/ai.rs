@@ -257,7 +257,8 @@ pub fn spawn_ai_ship(commands: &mut Commands, config: &ShipConfig, position: Vec
 }
 
 /// Spawn `MatchSettings::ai_count` ships spread over the arena, clear of rocks and other ships,
-/// each with a weapon, a fitting and perhaps a mining rig of its own from `AiConfig::starting_gear`.
+/// each with a weapon, a fitting and perhaps a mining rig of its own from
+/// `AiConfig::starting_gear`.
 pub(crate) fn spawn_ai_ships(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,

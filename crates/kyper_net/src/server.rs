@@ -76,7 +76,8 @@ impl Plugin for NetServerPlugin {
         .add_observer(replicate_extraction_zone)
         .add_observer(replicate_warp_out)
         .add_observer(replicate_guard_arrival)
-        .add_observer(replicate_projectile_hit);
+        .add_observer(replicate_projectile_hit)
+        .add_observer(replicate_rock_dust);
     }
 }
 
@@ -285,6 +286,13 @@ fn replicate_guard_arrival(trigger: On<Add<GuardArrival>>, mut commands: Command
 
 /// Shots land on the server; clients only show the hit.
 fn replicate_projectile_hit(trigger: On<Add<ProjectileHit>>, mut commands: Commands) {
+    commands
+        .entity(trigger.entity)
+        .insert(Replicate::to_clients(NetworkTarget::All));
+}
+
+/// Rocks break on the server; clients only show the dust. Sent to everyone, as rocks are.
+fn replicate_rock_dust(trigger: On<Add<RockDust>>, mut commands: Commands) {
     commands
         .entity(trigger.entity)
         .insert(Replicate::to_clients(NetworkTarget::All));

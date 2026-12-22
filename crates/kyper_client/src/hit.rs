@@ -14,7 +14,7 @@ use bevy_hanabi::{Gradient, prelude::*};
 use kyper_sim::light::blocked_by_cross_section;
 use kyper_sim::prelude::*;
 
-use crate::blast_dust::{BLAST_DUST_TEXTURE_SLOTS, BlastDustForm, BlastDustModifier};
+use crate::blast_dust::{BLAST_DUST_TEXTURE_SLOTS, BlastDustModifier, DustLook};
 use crate::camera::PlayerView;
 use crate::explosion::{ExpiresAfter, FadingFlash, LIGHT_VIEW_PROPERTY, ReadsMediaGrid};
 use crate::lighting::{LightPool, MediaGrid};
@@ -525,7 +525,7 @@ fn dust_effect(particles: f32) -> EffectAsset {
     // F32_1: the light view, copied every frame, as `BlastDustModifier` reads it.
     let update_light_view = SetAttributeModifier::new(Attribute::F32_1, light_view.expr());
     let shading = BlastDustModifier {
-        form: BlastDustForm::Motes,
+        look: DustLook::Mote,
         light_view: writer.attr(Attribute::F32_1).expr(),
     };
     // a: how much dust there is; rgb is unused.

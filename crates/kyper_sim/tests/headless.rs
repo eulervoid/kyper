@@ -2371,6 +2371,48 @@ fn a_hit_on_a_small_rock_crumbles_it() {
             parent.area()
         );
     }
+
+    let kept: f32 = pieces.iter().map(AsteroidShape::area).sum();
+    let mut dust = app.world_mut().query::<&RockDust>();
+    let dust_area: f32 = dust.iter(app.world()).map(|dust| dust.area).sum();
+    assert!(
+        (kept + dust_area - parent.area()).abs() < 1e-2,
+        "what isn't left of the rock is dust: {kept} + {dust_area} of {}",
+        parent.area()
+    );
+}
+
+/// A rock too small to leave fragments leaves one short-lived `RockDust` for all of it; one
+/// that is just removed leaves none.
+#[test]
+fn a_tiny_rock_shot_to_nothing_leaves_dust_once() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let removed = spawn_test_asteroid(&mut app, Vec2::new(30.0, 0.0), 0.7);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 12.0), 0.7);
+    app.update();
+    let area = app.world().get::<AsteroidShape>(rock).unwrap().area();
+    app.world_mut().despawn(removed);
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        fire: true,
+        ..default()
+    });
+
+    let mut query = app.world_mut().query::<(Entity, &RockDust, &Position)>();
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..120 {
+        app.update();
+        for (entity, dust, position) in query.iter(app.world()) {
+            if seen.insert(entity) {
+                assert!((dust.area - area).abs() < 1e-2);
+                assert!(dust.shot_direction.y > 0.9, "the shot flew up");
+                assert!(position.distance(Vec2::new(0.0, 12.0)) < 0.5);
+            }
+        }
+    }
+    assert!(app.world().get_entity(rock).is_err());
+    assert_eq!(seen.len(), 1, "one rock, one cloud");
+    assert_eq!(query.iter(app.world()).count(), 0, "and it is gone again");
 }
 
 #[test]

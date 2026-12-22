@@ -385,6 +385,7 @@ impl Plugin for ProtocolPlugin {
         // What a scout does is chosen by the server; its flight is predicted.
         app.component::<GuardScout>().replicate().predict();
         app.component::<ProjectileHit>().replicate();
+        app.component::<RockDust>().replicate();
         register_physics_state(app);
     }
 }

@@ -1,0 +1,325 @@
+//! The burst where a small rock is shot to nothing, or where the part of a crumbling rock that
+//! leaves no fragment turns to dust: tiny shards of rock flying off all round, fine motes, and
+//! a soft cloud that spreads and thins out. An explosion's calm little sibling: no fire, no
+//! flash, no sparks beyond those of the hit itself (`crate::hit`). Presentation only.
+//!
+//! Triggered by the replicated `RockDust` the sim leaves where rock turned to dust, not by a
+//! rock's despawn, which also happens as the match ends. Every burst shares the three effect
+//! assets; only the particle counts, the size and the way it is thrown are set per burst, so
+//! many rocks breaking at once cost three entities each and no new assets.
+
+use avian2d::prelude::{Position, SpatialQuery, SpatialQueryFilter};
+use bevy::{camera::visibility::RenderLayers, prelude::*};
+use bevy_hanabi::{Gradient, prelude::*};
+use kyper_sim::light::blocked_by_cross_section;
+use kyper_sim::prelude::*;
+
+use crate::blast_dust::{BLAST_DUST_TEXTURE_SLOTS, BlastDustModifier, DustLook};
+use crate::camera::PlayerView;
+use crate::explosion::{ExpiresAfter, LIGHT_VIEW_PROPERTY, ReadsMediaGrid};
+use crate::lighting::MediaGrid;
+use crate::render::LocalSight;
+
+/// Just over the plane the rock was in, so pieces that survive don't cut through the cloud.
+const ROCK_DUST_Z: f32 = 0.4;
+
+/// Name of the effect property holding the radius (m) of a disc as big as the rock that
+/// turned to dust.
+const RADIUS_PROPERTY: &str = "radius";
+/// Name of the effect property holding how the rock was moving (m/s), which everything
+/// thrown out carries on.
+const MOTION_PROPERTY: &str = "motion";
+/// Name of the effect property holding the way the shot flew (a unit vector), which
+/// everything thrown out leans along.
+const SHOT_DIRECTION_PROPERTY: &str = "shot_direction";
+/// How much of its own speed a particle gets along the shot, on top of flying off all round.
+const SHOT_LEAN: f32 = 0.4;
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<RockDustAssets>()
+        .add_systems(Update, show_rock_dust);
+}
+
+/// The three parts of a burst.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RockDustPart {
+    /// Tiny bits of rock, tumbling.
+    Shards,
+    /// Fine specks between them.
+    Motes,
+    /// A few soft puffs that spread from where the rock was.
+    Cloud,
+}
+
+/// How many particles a part throws out.
+struct ParticleCount {
+    /// However small the rock.
+    base: f32,
+    /// More for every m² of it.
+    per_area: f32,
+    max: u32,
+}
+
+impl ParticleCount {
+    fn of(&self, area: f32) -> f32 {
+        (self.base + self.per_area * area)
+            .round()
+            .min(self.max as f32)
+    }
+}
+
+impl RockDustPart {
+    fn particle_count(self) -> ParticleCount {
+        match self {
+            RockDustPart::Shards => ParticleCount {
+                base: 12.0,
+                per_area: 14.0,
+                max: 56,
+            },
+            RockDustPart::Motes => ParticleCount {
+                base: 24.0,
+                per_area: 36.0,
+                max: 128,
+            },
+            RockDustPart::Cloud => ParticleCount {
+                base: 6.0,
+                per_area: 3.0,
+                max: 16,
+            },
+        }
+    }
+
+    /// The shortest and longest a particle lasts (s).
+    fn lifetime(self) -> (f32, f32) {
+        match self {
+            RockDustPart::Shards => (0.8, 1.8),
+            RockDustPart::Motes => (1.0, 2.6),
+            RockDustPart::Cloud => (1.8, 3.2),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            RockDustPart::Shards => "rock dust shards",
+            RockDustPart::Motes => "rock dust motes",
+            RockDustPart::Cloud => "rock dust cloud",
+        }
+    }
+}
+
+#[derive(Resource)]
+struct RockDustAssets {
+    parts: [(RockDustPart, Handle<EffectAsset>); 3],
+    /// The media grid, which all parts read.
+    light: Vec<Handle<Image>>,
+}
+
+impl FromWorld for RockDustAssets {
+    fn from_world(world: &mut World) -> Self {
+        let light = vec![world.resource::<MediaGrid>().light.clone()];
+        let mut effects = world.resource_mut::<Assets<EffectAsset>>();
+        let parts = [
+            RockDustPart::Cloud,
+            RockDustPart::Motes,
+            RockDustPart::Shards,
+        ]
+        .map(|part| (part, effects.add(rock_dust_effect(part))));
+        Self { parts, light }
+    }
+}
+
+/// Each burst once, as it arrives, in the views whose ship has line of sight to where the
+/// rock was: to its middle or to either side of it, as a surviving piece may hide the
+/// middle.
+fn show_rock_dust(
+    bursts: Query<(Entity, &RockDust, &Position), Added<RockDust>>,
+    sight: LocalSight,
+    ships: Query<&Position>,
+    spatial: SpatialQuery,
+    sections: Query<(), With<CrossSection>>,
+    assets: Res<RockDustAssets>,
+    mut commands: Commands,
+) {
+    for (entity, dust, position) in &bursts {
+        let at = position.0;
+        let radius = (dust.area / std::f32::consts::PI).sqrt();
+        let seeing = sight.layers_where(|view: &PlayerView| {
+            ships.get(view.ship).is_ok_and(|ship| {
+                let side = (at - ship.0).normalize_or_zero().perp() * radius;
+                [Vec2::ZERO, side, -side].into_iter().any(|offset| {
+                    !blocked_by_cross_section(
+                        &spatial,
+                        &sections,
+                        ship.0,
+                        at + offset,
+                        &SpatialQueryFilter::from_excluded_entities([view.ship]),
+                    )
+                })
+            })
+        });
+        if seeing == RenderLayers::none() {
+            continue;
+        }
+        let seed = entity.to_bits() as u32 ^ at.x.to_bits() ^ at.y.to_bits().rotate_left(16);
+        for (index, (part, effect)) in assets.parts.iter().enumerate() {
+            let count = part.particle_count().of(dust.area);
+            commands.spawn((
+                Name::new(part.name()),
+                ParticleEffect {
+                    handle: effect.clone(),
+                    prng_seed: Some(seed.rotate_left(index as u32 * 7)),
+                },
+                // Overrides the asset's count.
+                EffectSpawner::new(&SpawnerSettings::once(count.into())),
+                ReadsMediaGrid,
+                EffectProperties::default().with_properties([
+                    (RADIUS_PROPERTY.to_string(), radius.into()),
+                    (MOTION_PROPERTY.to_string(), dust.velocity.into()),
+                    (
+                        SHOT_DIRECTION_PROPERTY.to_string(),
+                        dust.shot_direction.as_vec2().into(),
+                    ),
+                    (LIGHT_VIEW_PROPERTY.to_string(), 0.0.into()),
+                ]),
+                EffectMaterial {
+                    images: assets.light.clone(),
+                },
+                Transform::from_translation(at.extend(ROCK_DUST_Z)),
+                seeing.clone(),
+                ExpiresAfter(Timer::from_seconds(part.lifetime().1, TimerMode::Once)),
+            ));
+        }
+    }
+}
+
+fn rock_dust_effect(part: RockDustPart) -> EffectAsset {
+    let writer = ExprWriter::new();
+    let radius = writer.prop(writer.add_property(RADIUS_PROPERTY, 0.5.into()));
+    let motion = writer.prop(writer.add_property(MOTION_PROPERTY, Vec2::ZERO.into()));
+    let shot = writer.prop(writer.add_property(SHOT_DIRECTION_PROPERTY, Vec2::Y.into()));
+    let light_view = writer.prop(writer.add_property(LIGHT_VIEW_PROPERTY, 0.0.into()));
+    let random = || writer.rand(ScalarType::Float);
+
+    // Bigger rocks throw everything a little further.
+    let reach = writer.lit(0.7) + radius.clone() * writer.lit(0.6);
+    let (speed, drag, size) = match part {
+        RockDustPart::Shards => (
+            reach * (writer.lit(1.2) + random() * writer.lit(4.5)),
+            1.8,
+            writer.lit(0.1) + random() * random() * writer.lit(0.2),
+        ),
+        RockDustPart::Motes => (
+            reach * (writer.lit(0.3) + random() * random() * writer.lit(4.0)),
+            2.0,
+            writer.lit(0.05) + random() * random() * writer.lit(0.07),
+        ),
+        RockDustPart::Cloud => (
+            reach * (writer.lit(0.1) + random() * writer.lit(1.0)),
+            1.4,
+            writer.lit(0.5) + radius.clone() * (writer.lit(1.2) + random() * writer.lit(0.8)),
+        ),
+    };
+    let init_position = SetPositionSphereModifier {
+        center: writer.lit(Vec3::ZERO).expr(),
+        radius: (radius * writer.lit(0.6)).expr(),
+        dimension: ShapeDimension::Volume,
+    };
+    // All round in the plane, leaning along the shot, on top of the rock's own motion.
+    // `rand` draws anew each time an expression is written out, so the angle is kept in
+    // F32_0, which the shards tumble on from.
+    let init_angle = SetAttributeModifier::new(
+        Attribute::F32_0,
+        (random() * writer.lit(std::f32::consts::TAU)).expr(),
+    );
+    let angle = writer.attr(Attribute::F32_0);
+    let thrown = angle.clone().cos().vec2(angle.clone().sin()) + shot * writer.lit(SHOT_LEAN);
+    // The speed is random too, so it is kept as well: F32_3.
+    let init_speed = SetAttributeModifier::new(Attribute::F32_3, speed.expr());
+    let velocity = motion + thrown * writer.attr(Attribute::F32_3);
+    let init_velocity = SetAttributeModifier::new(
+        Attribute::VELOCITY,
+        velocity
+            .clone()
+            .x()
+            .vec3(velocity.y(), writer.lit(0.0))
+            .expr(),
+    );
+    let (lifetime_min, lifetime_max) = part.lifetime();
+    let init_lifetime = SetAttributeModifier::new(
+        Attribute::LIFETIME,
+        (writer.lit(lifetime_min) + random() * writer.lit(lifetime_max - lifetime_min)).expr(),
+    );
+    // F32_2: size at birth.
+    let init_base_size = SetAttributeModifier::new(Attribute::F32_2, size.expr());
+    let progress = writer.attr(Attribute::AGE) / writer.attr(Attribute::LIFETIME);
+    let growth = match part {
+        RockDustPart::Shards | RockDustPart::Motes => writer.lit(1.0),
+        RockDustPart::Cloud => writer.lit(0.7) + progress.sqrt() * writer.lit(1.1),
+    };
+    let update_size = SetAttributeModifier::new(
+        Attribute::SIZE,
+        (writer.attr(Attribute::F32_2) * growth).expr(),
+    );
+    let update_drag = LinearDragModifier::new(writer.lit(drag).expr());
+    // F32_1: the light view, copied every frame (the views move while the dust hangs).
+    let update_light_view = SetAttributeModifier::new(Attribute::F32_1, light_view.expr());
+    let shading = BlastDustModifier {
+        look: match part {
+            RockDustPart::Shards => DustLook::Shard,
+            RockDustPart::Motes => DustLook::Mote,
+            RockDustPart::Cloud => DustLook::Cloud,
+        },
+        light_view: writer.attr(Attribute::F32_1).expr(),
+    };
+    // Spin up to 8 rad/s either way, derived from the angle rather than stored.
+    let spin = ((angle.clone() * writer.lit(7.31)).fract() - writer.lit(0.5)) * writer.lit(16.0);
+    let rotation = (angle + spin * writer.attr(Attribute::AGE)).expr();
+
+    // a: how much dust there is; rgb is unused.
+    let amount = |share: f32| Vec4::new(0.0, 0.0, 0.0, share);
+    let presence = match part {
+        // Solid until they are gone.
+        RockDustPart::Shards => Gradient::new()
+            .with_key(0.0, amount(1.0))
+            .with_key(0.6, amount(1.0)),
+        RockDustPart::Motes => Gradient::new()
+            .with_key(0.0, amount(1.0))
+            .with_key(0.5, amount(0.7)),
+        RockDustPart::Cloud => Gradient::new()
+            .with_key(0.0, amount(0.6))
+            .with_key(0.08, amount(1.0))
+            .with_key(0.4, amount(0.55)),
+    }
+    .with_key(1.0, amount(0.0));
+
+    let mut module = writer.finish();
+    for (name, dimension) in BLAST_DUST_TEXTURE_SLOTS {
+        module.add_texture_slot(name, dimension);
+    }
+    let orient = OrientModifier::new(OrientMode::ParallelCameraDepthPlane);
+    let orient = match part {
+        RockDustPart::Shards => orient.with_rotation(rotation),
+        // Their shading takes the sprite's axes for the world's.
+        RockDustPart::Motes | RockDustPart::Cloud => orient,
+    };
+    let max_count = part.particle_count().max;
+    EffectAsset::new(
+        max_count,
+        SpawnerSettings::once((max_count as f32).into()),
+        module,
+    )
+    .with_name(part.name())
+    .with_alpha_mode(bevy_hanabi::AlphaMode::Premultiply)
+    .init(init_position)
+    .init(init_angle)
+    .init(init_speed)
+    .init(init_velocity)
+    .init(init_lifetime)
+    .init(init_base_size)
+    .update(update_size)
+    .update(update_drag)
+    .update(update_light_view)
+    .render(ColorOverLifetimeModifier::new(presence))
+    .render(shading)
+    .render(orient)
+}

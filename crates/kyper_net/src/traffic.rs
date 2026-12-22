@@ -81,6 +81,7 @@ pub fn plugin(app: &mut App) {
                     count::<WarpOut>,
                     count::<Projectile>,
                     count::<ProjectileHit>,
+                    count::<RockDust>,
                     count::<HitZones>,
                     count::<Brake>,
                 ),
@@ -184,7 +185,7 @@ fn short_type_name<C>() -> &'static str {
 }
 
 fn entity_kind(entity: EntityRef) -> &'static str {
-    let kinds: [(&'static str, bool); 18] = [
+    let kinds: [(&'static str, bool); 19] = [
         ("ship", entity.contains::<Ship>()),
         ("asteroid", entity.contains::<Asteroid>()),
         ("pickup", entity.contains::<Pickup>()),
@@ -203,6 +204,7 @@ fn entity_kind(entity: EntityRef) -> &'static str {
         ("warp-out", entity.contains::<WarpOut>()),
         ("projectile", entity.contains::<Projectile>()),
         ("projectile-hit", entity.contains::<ProjectileHit>()),
+        ("rock-dust", entity.contains::<RockDust>()),
     ];
     kinds
         .into_iter()

@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use bevy::{prelude::*, time::TimeUpdateStrategy};
+use kyper_sim::arena::GridCell;
 use kyper_sim::fitting::{Bow, Core, Engine, Jets, Segment, Spine, Stern};
 use kyper_sim::prelude::*;
 
@@ -407,7 +408,13 @@ fn extraction_zones_start_clear() {
             .world()
             .resource::<kyper_sim::megastructure::MegastructureFootprint>();
         for zone in &zones {
-            assert!(footprint.is_clear(zone.centre, zone.radius), "seed {seed}");
+            assert!(
+                footprint.is_clear(
+                    zone.centre(),
+                    GridCell::SIZE * std::f32::consts::FRAC_1_SQRT_2
+                ),
+                "seed {seed}"
+            );
         }
         let rocks: Vec<(Vec2, f32)> = app
             .world_mut()
@@ -2773,12 +2780,9 @@ fn spawn_test_transport_in(
         .id()
 }
 
-/// An extraction zone of the default radius at `centre`.
-fn spawn_test_zone(app: &mut App, centre: Vec2) -> Entity {
-    let radius = app.world().resource::<ExtractionZoneConfig>().radius;
-    app.world_mut()
-        .spawn(ExtractionZone { centre, radius })
-        .id()
+/// The extraction zone of the grid cell `point` lies in.
+fn spawn_test_zone(app: &mut App, point: Vec2) -> Entity {
+    app.world_mut().spawn(ExtractionZone::at(point)).id()
 }
 
 /// Holds `ship`'s beacon, in an extraction zone round it, until its transport is called, and
@@ -2906,7 +2910,8 @@ fn holding_the_beacon_calls_one_transport_per_ship() {
 #[test]
 fn the_beacon_only_charges_inside_an_extraction_zone() {
     let mut app = empty_app();
-    let radius = app.world().resource::<ExtractionZoneConfig>().radius;
+    // E5 spans ±25 m round the centre.
+    let radius = GridCell::SIZE * 0.5;
     spawn_test_zone(&mut app, Vec2::ZERO);
     let ship = spawn_test_ship(&mut app, Vec2::new(radius + 5.0, 0.0));
     let hold = app.world().resource::<TransportConfig>().beacon_hold_ticks;
@@ -5209,12 +5214,9 @@ fn cannon_fire_on_the_flank_breaks_a_container_open() {
 fn permadeath_ai_calls_a_transport_and_docks() {
     let mut app = small_arena_app();
     app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
-    // Out of the zone: it flies there first.
-    app.world_mut().spawn(ExtractionZone {
-        centre: Vec2::new(-12.0, 0.0),
-        radius: 15.0,
-    });
-    let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
+    // Out of the zone (E5, ±25 m round the centre): it flies there first.
+    spawn_test_zone(&mut app, Vec2::ZERO);
+    let ai = spawn_test_ai(&mut app, Vec2::new(-28.0, 0.0));
     app.update();
     let heavy = heavy_load(&app, ai);
     app.world_mut()
@@ -8762,8 +8764,7 @@ fn role(app: &App, guard: Entity) -> GuardRole {
     app.world().get::<GuardShip>(guard).unwrap().role
 }
 
-/// Squads and scouts never warp in inside an extraction zone: here six wide ones that cover
-/// much of the edge.
+/// Squads and scouts never warp in inside an extraction zone: here six round the edge.
 #[test]
 fn guards_arrive_outside_the_extraction_zones() {
     for seed in 1..=3 {
@@ -8772,9 +8773,10 @@ fn guards_arrive_outside_the_extraction_zones() {
         app.world_mut().resource_mut::<ExtractionZoneConfig>().count = 0;
         app.update();
         let zones: Vec<ExtractionZone> = (0..6)
-            .map(|index| ExtractionZone {
-                centre: Vec2::from_angle(index as f32 * std::f32::consts::TAU / 6.0) * 190.0,
-                radius: 40.0,
+            .map(|index| {
+                ExtractionZone::at(
+                    Vec2::from_angle(index as f32 * std::f32::consts::TAU / 6.0) * 200.0,
+                )
             })
             .collect();
         for &zone in &zones {

@@ -793,7 +793,7 @@ fn spawn_list_header(
 fn stepper_row() -> impl Bundle {
     (
         ui::MenuItem,
-        ui::Stepper,
+        ui::Stepper::Direct,
         Node {
             padding: UiRect::axes(px(GAP / 2.0), px(1)),
             column_gap: px(GAP / 2.0),

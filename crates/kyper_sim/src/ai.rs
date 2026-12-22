@@ -578,20 +578,22 @@ pub(crate) fn choose_goals(
                     .map(|(entity, zone)| {
                         let route = match openings.waypoint(
                             here,
-                            zone.centre,
+                            zone.centre(),
                             config.megastructure_clearance,
                             arena.radius,
                         ) {
                             Some(waypoint) => {
-                                here.distance(waypoint) + waypoint.distance(zone.centre)
+                                here.distance(waypoint) + waypoint.distance(zone.centre())
                             }
-                            None => here.distance(zone.centre),
+                            None => here.distance(zone.centre()),
                         };
                         let enemies = sight
                             .visible
                             .iter()
                             .filter_map(|&e| ships.get(e).ok())
-                            .filter(|(p, ..)| p.0.distance(zone.centre) <= config.zone_danger_range)
+                            .filter(|(p, ..)| {
+                                p.0.distance(zone.centre()) <= config.zone_danger_range
+                            })
                             .count();
                         let rivals = transports
                             .iter()
@@ -1247,13 +1249,13 @@ fn fly_to_goals(
             AiGoal::CallTransport { zone } => {
                 if let Ok(zone) = zones.get(zone) {
                     // Into the zone the shortest way, then stop and call.
-                    if here.distance(zone.centre) <= zone.radius - config.zone_inset {
+                    let area = zone.area();
+                    if area.inflate(-config.zone_inset).contains(here) {
                         next.beacon = true;
                         next.brake = true;
                     } else {
-                        let inside = zone.centre
-                            + (here - zone.centre)
-                                .clamp_length_max(zone.radius - config.zone_inset * 2.0);
+                        let inner = area.inflate(-config.zone_inset * 2.0);
+                        let inside = here.clamp(inner.min, inner.max);
                         thrust = steer(velocity.0, inside, config.cruise_speed, 4.0);
                         next.aim = thrust;
                     }

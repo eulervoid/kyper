@@ -65,7 +65,7 @@ pub const MODULE_COLOR: Color = Color::srgb(0.85, 0.9, 1.0);
 
 pub const BEAM_Z: f32 = 0.4;
 /// Height of the reference grid, just below the ships.
-const GRID_Z: f32 = -0.3;
+pub(crate) const GRID_Z: f32 = -0.3;
 /// Height of the dust sheet, just below the grid.
 const DUST_Z: f32 = -0.35;
 /// Dust motes float in a slab around the plane, for a little parallax, and around the
@@ -131,7 +131,6 @@ pub fn plugin(app: &mut App) {
         .add_observer(add_scavenger_visuals)
         .add_observer(add_nest_visuals)
         .add_observer(add_transport_visuals)
-        .add_observer(add_extraction_zone_visuals)
         .add_observer(add_beam_lights)
         .add_systems(Update, apply_starlit_dust)
         .add_systems(
@@ -568,14 +567,9 @@ fn spawn_dust_motes(
 
 /// The grid's lines, a little either side of each cell's edge.
 const GRID_LINE_HALF_WIDTH: f32 = 0.06;
-/// A pixel of the HUD's font, written on the plane, in metres.
-const GRID_LABEL_PIXEL: f32 = 0.25;
-/// From a cell's corner to its label.
-const GRID_LABEL_INSET: f32 = 1.5;
 
 /// Very faint coordinate grid over the arena (`GridCell`), so motion is readable and
-/// places can be named: its lines and, in each cell's north-west corner, the cell's name
-/// in the HUD's font. Additive meshes, a little brighter where lit; they never occlude the
+/// places can be named (the cells' names are the HUD's, `hud::plane_labels`). Additive meshes, a little brighter where lit; they never occlude the
 /// dust or stars. They cover the whole arena, so every view sees them.
 fn spawn_grid(
     mut commands: Commands,
@@ -603,79 +597,20 @@ fn spawn_grid(
             ),
         ]
     });
-    let font = grid_label_font();
-    let labels = GridCell::all().flat_map(|cell| {
-        let top_left = Vec2::new(
-            cell.min().x + GRID_LABEL_INSET,
-            cell.max().y - GRID_LABEL_INSET,
-        );
-        label_pixels(&font, &cell.to_string())
-            .into_iter()
-            .map(move |(column, row)| {
-                let min =
-                    top_left + Vec2::new(column as f32, -(row as f32 + 1.0)) * GRID_LABEL_PIXEL;
-                Rect::from_corners(min, min + GRID_LABEL_PIXEL)
-            })
-    });
-    let line_color = Color::srgb(0.012, 0.016, 0.024);
-    // Twice as bright, so they read at a glance.
-    let label_color = Color::srgb(0.024, 0.032, 0.048);
-    for (name, rects, color) in [
-        ("Grid lines", lines.collect::<Vec<_>>(), line_color),
-        ("Grid labels", labels.collect(), label_color),
-    ] {
-        commands.spawn((
-            Name::new(name),
-            Mesh3d(meshes.add(flat_mesh(&rects))),
-            MeshMaterial3d(materials.add(GlowMaterial::new(
-                &grid,
-                &scene_buffers,
-                color,
-                color,
-                color,
-            ))),
-            Transform::from_xyz(0.0, 0.0, GRID_Z),
-        ));
-    }
-}
-
-/// Departure Mono, the HUD's font (`ui::UiFont`), for the grid's labels: they are drawn
-/// pixel by pixel into the grid's mesh, so they need its glyphs before its asset loads.
-fn grid_label_font() -> ab_glyph::FontRef<'static> {
-    ab_glyph::FontRef::try_from_slice(include_bytes!("../assets/fonts/DepartureMono-Regular.otf"))
-        .expect("the bundled font parses")
-}
-
-/// The pixels `text` covers at the font's native size (`ui::TEXT`), as (column, row) from
-/// the top left of what it covers.
-fn label_pixels(font: &ab_glyph::FontRef, text: &str) -> Vec<(u32, u32)> {
-    use ab_glyph::{Font, ScaleFont};
-    let scaled = font.as_scaled(crate::ui::TEXT);
-    let mut pixels = Vec::new();
-    let mut pen_x = 0.0;
-    for character in text.chars() {
-        let mut glyph = scaled.scaled_glyph(character);
-        glyph.position = ab_glyph::point(pen_x, scaled.ascent());
-        pen_x += scaled.h_advance(glyph.id);
-        let Some(outlined) = font.outline_glyph(glyph) else {
-            continue;
-        };
-        let bounds = outlined.px_bounds();
-        outlined.draw(|x, y, coverage| {
-            if coverage > 0.5 {
-                pixels.push((
-                    bounds.min.x as i32 + x as i32,
-                    bounds.min.y as i32 + y as i32,
-                ));
-            }
-        });
-    }
-    let left = pixels.iter().map(|&(x, _)| x).min().unwrap_or_default();
-    let top = pixels.iter().map(|&(_, y)| y).min().unwrap_or_default();
-    pixels
-        .into_iter()
-        .map(|(x, y)| ((x - left) as u32, (y - top) as u32))
-        .collect()
+    let color = Color::srgb(0.012, 0.016, 0.024);
+    let rects: Vec<Rect> = lines.collect();
+    commands.spawn((
+        Name::new("Grid lines"),
+        Mesh3d(meshes.add(flat_mesh(&rects))),
+        MeshMaterial3d(materials.add(GlowMaterial::new(
+            &grid,
+            &scene_buffers,
+            color,
+            color,
+            color,
+        ))),
+        Transform::from_xyz(0.0, 0.0, GRID_Z),
+    ));
 }
 
 /// A mesh of rectangles in the plane, facing up.
@@ -715,63 +650,12 @@ fn quads_mesh(quads: impl IntoIterator<Item = [Vec2; 4]>) -> Mesh {
     .with_inserted_indices(Indices::U32(indices))
 }
 
-/// An extraction zone's rim: this many dashes round it, this wide (m) either side of it.
-const ZONE_RIM_DASHES: u32 = 48;
-const ZONE_RIM_HALF_WIDTH: f32 = 0.15;
-/// Its name, written in its middle in the HUD's font: a pixel of it, in metres.
-const ZONE_LABEL_PIXEL: f32 = 0.5;
+/// An extraction zone's rim: dashes this long (m), with gaps as long, this far (m) inside
+/// its cell's edges, so it reads apart from the grid's lines.
+const ZONE_RIM_DASH: f32 = 1.25;
+const ZONE_RIM_INSET: f32 = 1.5;
 /// Like the evac colour, but quiet: it is always there.
-const ZONE_COLOR: Color = Color::srgb(0.16, 0.085, 0.022);
-
-/// An extraction zone, drawn on the plane like the grid, from the start: a dashed rim in a
-/// quiet evac colour, and its name (its grid cell's) in its middle.
-fn add_extraction_zone_visuals(
-    add: On<Add<ExtractionZone>>,
-    zones: Query<&ExtractionZone>,
-    grid: Res<MediaGrid>,
-    scene_buffers: Res<SceneBuffers>,
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<GlowMaterial>>,
-) {
-    let Ok(zone) = zones.get(add.entity) else {
-        return;
-    };
-    let step = std::f32::consts::TAU / ZONE_RIM_DASHES as f32;
-    let (inner, outer) = (
-        zone.radius - ZONE_RIM_HALF_WIDTH,
-        zone.radius + ZONE_RIM_HALF_WIDTH,
-    );
-    let dashes = (0..ZONE_RIM_DASHES).map(|index| {
-        let from = Vec2::from_angle(index as f32 * step);
-        let to = Vec2::from_angle((index as f32 + 0.5) * step);
-        [from * inner, from * outer, to * outer, to * inner]
-    });
-    let pixels = label_pixels(&grid_label_font(), &zone.cell().to_string());
-    let size = pixels
-        .iter()
-        .fold(UVec2::ZERO, |size, &(column, row)| {
-            size.max(UVec2::new(column + 1, row + 1))
-        })
-        .as_vec2()
-        * ZONE_LABEL_PIXEL;
-    let top_left = Vec2::new(-size.x, size.y) * 0.5;
-    let label = pixels.into_iter().map(|(column, row)| {
-        let min = top_left + Vec2::new(column as f32, -(row as f32 + 1.0)) * ZONE_LABEL_PIXEL;
-        rect_corners(Rect::from_corners(min, min + ZONE_LABEL_PIXEL))
-    });
-    commands.entity(add.entity).insert((
-        Mesh3d(meshes.add(quads_mesh(dashes.chain(label)))),
-        MeshMaterial3d(materials.add(GlowMaterial::new(
-            &grid,
-            &scene_buffers,
-            ZONE_COLOR,
-            ZONE_COLOR,
-            ZONE_COLOR,
-        ))),
-        Transform::from_translation(zone.centre.extend(GRID_Z)),
-    ));
-}
+pub const ZONE_COLOR: Color = Color::srgb(0.16, 0.085, 0.022);
 
 /// Faint coloured noise far behind everything: a hint of nebula.
 fn spawn_nebula(
@@ -2552,8 +2436,10 @@ fn draw_guard_arrival_pointers<const VIEW: usize>(
     }
 }
 
-/// Towards each extraction zone out of view: a hairline arrow at the view's edge in the
-/// zones' colour, brightened so it reads against space.
+/// Each extraction zone: a dashed hairline square just inside its cell's edges on the plane,
+/// and towards each one out of view a hairline arrow at the view's edge, in the zones'
+/// colour, brightened so it reads against space. (Its name is the HUD's,
+/// `hud::plane_labels`.)
 fn draw_zone_pointers<const VIEW: usize>(
     mut gizmos: Gizmos<PointerGizmos<VIEW>>,
     views: Query<(&PlayerView, &Camera, &GlobalTransform)>,
@@ -2572,7 +2458,34 @@ fn draw_zone_pointers<const VIEW: usize>(
     };
     let color = Color::from(ZONE_COLOR.to_linear() * 4.0);
     for zone in &zones {
-        pointers.draw(&mut gizmos, zone.centre, color, PointerWeight::Hairline);
+        pointers.draw(&mut gizmos, zone.centre(), color, PointerWeight::Hairline);
+        draw_zone_rim(&mut gizmos, zone, color);
+    }
+}
+
+/// A zone's dashed square, centred on each side so the corners match.
+fn draw_zone_rim<const VIEW: usize>(
+    gizmos: &mut Gizmos<PointerGizmos<VIEW>>,
+    zone: &ExtractionZone,
+    color: Color,
+) {
+    let area = zone.area().inflate(-ZONE_RIM_INSET);
+    let corners = [
+        area.min,
+        Vec2::new(area.max.x, area.min.y),
+        area.max,
+        Vec2::new(area.min.x, area.max.y),
+    ];
+    let side = area.width();
+    let dashes = (side / (ZONE_RIM_DASH * 2.0)).floor() as u32;
+    let first = (side - (dashes as f32 * 2.0 - 1.0) * ZONE_RIM_DASH) * 0.5;
+    for (index, from) in corners.into_iter().enumerate() {
+        let along = (corners[(index + 1) % corners.len()] - from) / side;
+        for dash in 0..dashes {
+            let start = from + along * (first + dash as f32 * ZONE_RIM_DASH * 2.0);
+            let end = start + along * ZONE_RIM_DASH;
+            gizmos.line(start.extend(GRID_Z), end.extend(GRID_Z), color);
+        }
     }
 }
 
@@ -3138,19 +3051,6 @@ pub(crate) fn extruded_polygon(outline: &[Vec2], height: f32) -> Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn grid_labels_are_pixel_exact() {
-        let pixels: Vec<_> = label_pixels(&grid_label_font(), "E5");
-        // A pixel font at its native size covers whole pixels, each once; its capitals
-        // and digits are 7 pixels high.
-        let height = pixels.iter().map(|&(_, y)| y).max().unwrap() + 1;
-        let mut unique = pixels.clone();
-        unique.sort();
-        unique.dedup();
-        assert_eq!(unique.len(), pixels.len());
-        assert_eq!(height, 7);
-    }
 
     /// Two local players' views, as split-screen has them, and a rival ship.
     struct SplitScreen {

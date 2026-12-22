@@ -1,5 +1,6 @@
 use avian2d::prelude::*;
 use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::SimSet;
 
@@ -49,7 +50,7 @@ pub(crate) fn soft_boundary(arena: Res<ArenaConfig>, mut bodies: Query<(&RigidBo
 /// A cell of the coordinate grid over the arena, so places can be named: 9 × 9 cells of
 /// 50 m, labelled like a chessboard, columns A–I from west (−x) to east and rows 1–9 from
 /// south (−y) to north, so E5 is the centre. The grid spans the default arena's 450 m.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct GridCell {
     /// 0 = A.
     column: u8,
@@ -96,6 +97,17 @@ impl GridCell {
 
     pub fn center(self) -> Vec2 {
         self.min() + Self::SIZE * 0.5
+    }
+
+    /// The four cells sharing a side with it, east, north, west, south; `None` past the
+    /// grid's edge.
+    pub fn neighbours(self) -> [Option<Self>; 4] {
+        let offset = |column: i8, row: i8| {
+            let column = self.column.checked_add_signed(column)?;
+            let row = self.row.checked_add_signed(row)?;
+            (column < Self::COUNT && row < Self::COUNT).then_some(Self { column, row })
+        };
+        [offset(1, 0), offset(0, 1), offset(-1, 0), offset(0, -1)]
     }
 }
 

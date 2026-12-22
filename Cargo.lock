@@ -5737,7 +5737,6 @@ dependencies = [
 name = "kyper_client"
 version = "0.1.0"
 dependencies = [
- "ab_glyph",
  "avian2d",
  "bevy",
  "bevy-inspector-egui",

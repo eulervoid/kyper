@@ -22,6 +22,7 @@
 //! phosphor of a radar screen.
 
 mod callouts;
+mod plane_labels;
 
 use avian2d::prelude::{Position, SpatialQueryFilter};
 use bevy::ecs::entity::EntityHashMap;
@@ -109,7 +110,7 @@ struct NoticeShown {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_plugins(callouts::plugin)
+    app.add_plugins((callouts::plugin, plane_labels::plugin))
         .add_message::<HudNotice>()
         .add_systems(
             OnEnter(GameState::Match),
@@ -1345,7 +1346,7 @@ fn update_hud(
 
         let in_zone = zone_at(zones.iter(), position.0).is_some();
         let nearest_zone = zones.iter().min_by(|a, b| {
-            let distance = |zone: &ExtractionZone| zone.centre.distance(position.0);
+            let distance = |zone: &ExtractionZone| zone.centre().distance(position.0);
             distance(a).total_cmp(&distance(b))
         });
         let (load, capacity) = own_transport.map_or((0, 0), |transport| {

@@ -67,7 +67,15 @@ pub fn plugin(app: &mut App) {
                 .run_if(resource_changed::<Roster>),
         )
         .add_systems(PreUpdate, navigate_menus.after(EnhancedInputSystems::Apply))
-        .add_systems(Update, (focus_default_item, highlight_menu_items).chain());
+        .add_systems(
+            Update,
+            (
+                focus_default_item,
+                settle_unfocused_steppers,
+                highlight_menu_items,
+            )
+                .chain(),
+        );
 }
 
 /// Departure Mono, the game's only typeface.
@@ -172,10 +180,20 @@ pub struct MenuItem;
 #[derive(Component)]
 pub struct DefaultFocus;
 
-/// A menu item whose value left/right change (it receives [`Step`]); activating it
-/// steps forward.
-#[derive(Component)]
-pub struct Stepper;
+/// A menu item whose value left/right change (it receives [`Step`]).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stepper {
+    /// A list row (the base station's): left/right step it straight away, and activating
+    /// it steps forward.
+    Direct,
+    /// A setting row (the lobby's, the configurator's), left alone: left/right move the
+    /// focus like on any item, so the focus can cross columns. Activating it starts
+    /// adjusting it.
+    Settled,
+    /// A setting row being adjusted: left/right step it, until it is activated again or
+    /// the focus moves up or down (or anywhere else).
+    Adjusting,
+}
 
 /// Change a [`Stepper`]'s value by `by` steps.
 #[derive(EntityEvent, Debug, Clone, Copy)]
@@ -219,14 +237,14 @@ pub fn spawn_stepper_row<'a>(
         |caption: &'static str, by: i32| (StepArrow(by), Button, font.text(caption, TEXT, PAPER));
     let mut row = parent.spawn((
         MenuItem,
-        Stepper,
+        Stepper::Settled,
         Node {
             padding: UiRect::axes(px(GAP / 2.0), px(3)),
             align_items: AlignItems::Center,
             ..default()
         },
     ));
-    row.observe(step_on_activate).with_children(|row| {
+    row.observe(adjust_on_activate).with_children(|row| {
         row.spawn(font.text(caption, TEXT, PAPER));
         row.spawn((
             arrow("<", -1),
@@ -370,24 +388,25 @@ pub fn spawn_menu_controller<'a>(
 
 fn navigate_menus(
     mut commands: Commands,
-    controllers: Query<&Actions<MenuController>>,
+    controllers: Query<(&Actions<MenuController>, &InputDevice)>,
     navigate: Query<(&Action<Navigate>, &TriggerState)>,
     confirm: Query<&TriggerState, With<Action<Confirm>>>,
     previous_tab: Query<&TriggerState, With<Action<PreviousTab>>>,
     next_tab: Query<&TriggerState, With<Action<NextTab>>>,
     press_details: Query<&TriggerState, With<Action<PressDetails>>>,
-    steppers: Query<(), With<Stepper>>,
+    mut steppers: Query<&mut Stepper>,
     text_inputs: Query<(), With<TextInput>>,
     mut navigator: AutoDirectionalNavigator,
 ) {
-    // Typing: WASD are letters.
-    if navigator
+    // Typing: WASD and the arrows are the text field's, so the keyboard leaves it by mouse
+    // or Tab; a gamepad moves on.
+    let typing = navigator
         .input_focus()
-        .is_some_and(|focused| text_inputs.contains(focused))
-    {
-        return;
-    }
-    for actions in &controllers {
+        .is_some_and(|focused| text_inputs.contains(focused));
+    for (actions, device) in &controllers {
+        if typing && *device == InputDevice::KeyboardMouse {
+            continue;
+        }
         let direction = actions
             .iter()
             .filter_map(|action| navigate.get(action).ok())
@@ -405,15 +424,19 @@ fn navigate_menus(
 
         if let Some(direction) = direction {
             let octant = CompassOctant::from(direction);
-            match (focus, octant) {
-                (Some(stepper), CompassOctant::East | CompassOctant::West)
-                    if steppers.contains(stepper) =>
+            let sideways = matches!(octant, CompassOctant::East | CompassOctant::West);
+            let stepper =
+                focus.and_then(|focused| Some((focused, steppers.get_mut(focused).ok()?)));
+            match stepper {
+                Some((entity, stepper))
+                    if sideways && matches!(*stepper, Stepper::Direct | Stepper::Adjusting) =>
                 {
                     let by = if octant == CompassOctant::East { 1 } else { -1 };
-                    commands.trigger(Step {
-                        entity: stepper,
-                        by,
-                    });
+                    commands.trigger(Step { entity, by });
+                }
+                Some((_, mut stepper)) if *stepper == Stepper::Adjusting => {
+                    *stepper = Stepper::Settled;
+                    _ = navigator.navigate(octant);
                 }
                 // No neighbour that way: stay put.
                 _ => _ = navigator.navigate(octant),
@@ -443,7 +466,27 @@ fn fired<A: InputAction>(
     })
 }
 
-/// Steppers step forward when activated (clicked, or confirmed on).
+/// A setting row starts or stops being adjusted when activated (clicked, or confirmed on).
+fn adjust_on_activate(activate: On<Activate>, mut steppers: Query<&mut Stepper>) {
+    if let Ok(mut stepper) = steppers.get_mut(activate.entity) {
+        *stepper = match *stepper {
+            Stepper::Settled => Stepper::Adjusting,
+            Stepper::Adjusting => Stepper::Settled,
+            Stepper::Direct => Stepper::Direct,
+        };
+    }
+}
+
+/// A setting row the focus left is left alone again.
+fn settle_unfocused_steppers(focus: Res<InputFocus>, mut steppers: Query<(Entity, &mut Stepper)>) {
+    for (entity, mut stepper) in &mut steppers {
+        if *stepper == Stepper::Adjusting && focus.get() != Some(entity) {
+            *stepper = Stepper::Settled;
+        }
+    }
+}
+
+/// List rows step forward when activated (clicked, or confirmed on).
 pub fn step_on_activate(activate: On<Activate>, mut commands: Commands) {
     commands.trigger(Step {
         entity: activate.entity,
@@ -468,7 +511,8 @@ pub(crate) fn focus_default_item(
     }
 }
 
-/// Focused items are filled sage with dark text; disabled ones are dimmed.
+/// Focused items are filled sage with dark text (tan while a setting is adjusted); disabled
+/// ones are dimmed.
 fn highlight_menu_items(
     focus: Res<InputFocus>,
     mut items: Query<
@@ -478,17 +522,20 @@ fn highlight_menu_items(
             &mut BorderColor,
             &Children,
             Has<InteractionDisabled>,
+            Option<&Stepper>,
         ),
         With<MenuItem>,
     >,
     mut texts: Query<&mut TextColor>,
 ) {
-    for (item, mut background, mut border, children, disabled) in &mut items {
+    for (item, mut background, mut border, children, disabled, stepper) in &mut items {
         let focused = focus.get() == Some(item);
-        let (fill, line, text) = match (focused, disabled) {
-            (_, true) => (Color::NONE, RULE, DIM),
-            (true, false) => (SAGE, SAGE, INK),
-            (false, false) => (Color::NONE, PAPER, PAPER),
+        let adjusting = stepper == Some(&Stepper::Adjusting);
+        let (fill, line, text) = match (focused, disabled, adjusting) {
+            (_, true, _) => (Color::NONE, RULE, DIM),
+            (true, false, true) => (TAN, TAN, INK),
+            (true, false, false) => (SAGE, SAGE, INK),
+            (false, false, _) => (Color::NONE, PAPER, PAPER),
         };
         background.set_if_neq(BackgroundColor(fill));
         border.set_if_neq(BorderColor::all(line));

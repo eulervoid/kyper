@@ -12,10 +12,12 @@ use std::time::Duration;
 use bevy::{
     clipboard::Clipboard,
     input::InputSystems,
+    input_focus::tab_navigation::TabIndex,
     input_focus::{InputFocus, InputFocusSystems},
     prelude::*,
-    text::EditableText,
+    text::{EditableText, TextEdit},
     ui::InteractionDisabled,
+    ui::auto_directional_navigation::AutoDirectionalNavigation,
     ui_widgets::{Activate, TextInput},
 };
 use kyper_net::protocol::{Readiness, ServerMatch, ServerRoster, ServerRosterSlot};
@@ -51,6 +53,7 @@ pub fn plugin(app: &mut App) {
                 show_settings,
                 enable_start,
                 show_session,
+                highlight_code_field,
             )
                 .run_if(in_state(GameState::Lobby)),
         );
@@ -305,6 +308,9 @@ fn spawn_session_rows(panel: &mut ChildSpawnerCommands, font: &UiFont) {
             row.spawn((
                 CodeField,
                 TextInput,
+                // Clicking focuses it, and the gamepad's focus reaches it: South pastes.
+                TabIndex(0),
+                AutoDirectionalNavigation::default(),
                 EditableText::default(),
                 font.at(TEXT),
                 TextColor(PAPER),
@@ -315,7 +321,8 @@ fn spawn_session_rows(panel: &mut ChildSpawnerCommands, font: &UiFont) {
                     ..default()
                 },
                 BorderColor::all(ui::RULE),
-            ));
+            ))
+            .observe(paste_code);
             row.spawn((JoinButton, ui::menu_button(font, "Join")))
                 .observe(join);
         });
@@ -329,8 +336,12 @@ fn spawn_session_rows(panel: &mut ChildSpawnerCommands, font: &UiFont) {
             row.spawn((
                 SessionStatus,
                 font.text("", TEXT, DIM),
+                // Wraps anywhere rather than pushing the buttons out of the panel.
+                TextLayout::linebreak(LineBreak::AnyCharacter),
                 Node {
                     flex_grow: 1.0,
+                    flex_shrink: 1.0,
+                    min_width: px(0),
                     ..default()
                 },
             ));
@@ -377,6 +388,30 @@ fn join(
     };
 }
 
+/// The gamepad's South on the code field pastes the clipboard into it (the keyboard pastes
+/// with its own shortcut).
+fn paste_code(activate: On<Activate>, mut fields: Query<&mut EditableText, With<CodeField>>) {
+    if let Ok(mut field) = fields.get_mut(activate.entity) {
+        field.queue_edit(TextEdit::SelectAll);
+        field.queue_edit(TextEdit::Paste);
+    }
+}
+
+/// The code field's frame shows the focus like a menu item's.
+fn highlight_code_field(
+    focus: Res<InputFocus>,
+    mut fields: Query<(Entity, &mut BorderColor), With<CodeField>>,
+) {
+    for (field, mut border) in &mut fields {
+        let line = if focus.get() == Some(field) {
+            ui::SAGE
+        } else {
+            ui::RULE
+        };
+        border.set_if_neq(BorderColor::all(line));
+    }
+}
+
 fn leave(_: On<Activate>, mut session: ResMut<net::Session>, mut commands: Commands) {
     net::leave(&mut commands, &mut session);
 }
@@ -387,6 +422,20 @@ fn copy_invite(_: On<Activate>, child: Option<Res<ChildServer>>, mut clipboard: 
     {
         warn!("couldn't copy the invite code: {error:?}");
     }
+}
+
+/// An invite code is far too long to show whole (COPY copies it whole): its start and end,
+/// enough to tell two apart.
+fn abbreviated(code: &str) -> String {
+    const START: usize = 8;
+    const END: usize = 4;
+    let characters: Vec<char> = code.chars().collect();
+    if characters.len() <= START + END + 1 {
+        return code.to_string();
+    }
+    let start: String = characters[..START].iter().collect();
+    let end: String = characters[characters.len() - END..].iter().collect();
+    format!("{start}…{end}")
 }
 
 /// Shows what hosting or joining is up to; only a local game can still host or join, and
@@ -435,7 +484,9 @@ fn show_session(
                 (true, Ok(server_match)) => server_match_status(server_match),
             };
             match invite {
-                Some(invite) => format!("{joined}\nINVITE CODE {invite}"),
+                Some(invite) => {
+                    format!("{joined}\nINVITE CODE {}", abbreviated(invite))
+                }
                 None => joined,
             }
         }

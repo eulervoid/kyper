@@ -1,7 +1,11 @@
-//! The hold tab: the items and spare weapons to take in, bought as they are taken if the
-//! stash has none left, beside what is packed so far.
+//! The hold tab: the items and spare weapons to take in from the stash, buy into it and sell
+//! out of it, beside what is packed so far.
 
-use bevy::{prelude::*, ui_widgets::Button};
+use bevy::{
+    prelude::*,
+    ui::{InteractionDisabled, Pressed},
+    ui_widgets::Activate,
+};
 use kyper_net::protocol::ProfileRequest;
 use kyper_profile::{Profile, price, sell_price};
 use kyper_sim::prelude::*;
@@ -9,17 +13,21 @@ use kyper_sim::prelude::*;
 use super::configurator::SpineDrafts;
 use super::profiles::Profiles;
 use super::{
-    ARROW_WIDTH, KeyHint, KeyHints, PageSet, RowThing, ShownPlayer, cell, icon, list, row_name,
-    spawn_list_header, stash_count_text,
+    ARROW_WIDTH, CELL_WIDTH, ICON_SIZE, KeyHint, KeyHints, PageSet, RowThing, ShownPlayer, cell,
+    icon, list, row_name, spawn_list_header, stash_count_text,
 };
 use crate::icons::accent_color;
-use crate::ui::{self, DIM, GAP, PAPER, Step, TEXT, UiFont};
+use crate::ui::{self, DIM, GAP, PAPER, RowButton, Step, TEXT, UiFont};
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_systems(Update, show_hold.in_set(PageSet::Show));
+    app.add_systems(
+        Update,
+        (show_hold, enable_row_buttons).in_set(PageSet::Show),
+    )
+    .add_observer(trade);
 }
 
-/// Right takes one of this thing in, left puts one back.
+/// The row of a thing. Clicking it only focuses it; its buttons and the keys [`Trade`].
 #[derive(Component, Debug, Clone, Copy)]
 struct HoldRow(Thing);
 
@@ -97,28 +105,58 @@ fn carried_count(carried: &Gear, thing: Thing) -> u32 {
     }
 }
 
-/// What taking one more `thing` in changes, buying it if the stash has none left; nothing if
-/// the hold is full or the credits aren't enough.
-fn taking(
-    profile: &Profile,
+/// Moves one `thing` between the hold, the stash and the trader, for the shown player.
+/// Does nothing if [`TradeKind::request`] has nothing to ask for.
+#[derive(Event, Debug, Clone, Copy)]
+struct Trade {
+    kind: TradeKind,
     thing: Thing,
-    hold_config: &HoldConfig,
-    modules: &ModuleConfig,
-) -> Vec<ProfileRequest> {
-    let mut loadout = profile.loadout.clone();
-    loadout.carried.push(thing);
-    // What doesn't fit, or isn't there, would be trimmed.
-    if profile.stash.fit(&loadout, hold_config, modules) == loadout {
-        return vec![ProfileRequest::SetLoadout(loadout)];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TradeKind {
+    /// Out of the hold; it stays in the stash.
+    PutBack,
+    /// Into the hold, from what the stash has left.
+    Take,
+    /// Into the stash.
+    Buy,
+    /// Out of the stash; the hold lets go of it if the stash runs short.
+    Sell,
+}
+
+impl TradeKind {
+    /// The change to `profile` this makes with one `thing`; `None` if it can't.
+    fn request(
+        self,
+        thing: Thing,
+        profile: &Profile,
+        hold_config: &HoldConfig,
+        modules: &ModuleConfig,
+    ) -> Option<ProfileRequest> {
+        match self {
+            TradeKind::PutBack => {
+                let mut loadout = profile.loadout.clone();
+                let put_back = loadout.carried.remove(thing);
+                put_back.then_some(ProfileRequest::SetLoadout(loadout))
+            }
+            TradeKind::Take => {
+                let mut loadout = profile.loadout.clone();
+                loadout.carried.push(thing);
+                // What doesn't fit, or isn't there, would be trimmed.
+                let fits = profile.stash.fit(&loadout, hold_config, modules) == loadout;
+                fits.then_some(ProfileRequest::SetLoadout(loadout))
+            }
+            TradeKind::Buy => {
+                let affordable = price(thing).is_some_and(|price| price <= profile.stash.credits());
+                affordable.then_some(ProfileRequest::Buy(thing))
+            }
+            TradeKind::Sell => {
+                let sells = profile.stash.clone().sell(thing);
+                sells.then_some(ProfileRequest::Sell(thing))
+            }
+        }
     }
-    let mut stash = profile.stash.clone();
-    if stash.buy(thing) && stash.fit(&loadout, hold_config, modules) == loadout {
-        return vec![
-            ProfileRequest::Buy(thing),
-            ProfileRequest::SetLoadout(loadout),
-        ];
-    }
-    Vec::new()
 }
 
 const TABLE_WIDTH: f32 = 610.0;
@@ -145,7 +183,7 @@ pub(super) fn spawn_hold_tab(page: &mut ChildSpawnerCommands, font: &UiFont) {
             }
         });
         table.spawn((
-            KeyHints(vec![KeyHint::Take, KeyHint::SellOne]),
+            KeyHints(vec![KeyHint::Take, KeyHint::BuyOne, KeyHint::SellOne]),
             font.text("", TEXT, DIM),
             Node {
                 margin: UiRect::top(px(GAP / 2.0)),
@@ -164,10 +202,9 @@ pub(super) fn spawn_hold_tab(page: &mut ChildSpawnerCommands, font: &UiFont) {
     ));
 }
 
-/// A thing: `< taken >`, how many the stash holds, its prices and its weight.
+/// A thing: `< taken >`, how many the stash holds, its prices (buttons that buy and sell one)
+/// and its weight.
 fn spawn_row(rows: &mut ChildSpawnerCommands, font: &UiFont, thing: Thing) {
-    let credits =
-        |price: Option<u64>, free: &str| price.map_or(free.into(), |price| price.to_string());
     rows.spawn((
         HoldRow(thing),
         RowThing(thing),
@@ -181,18 +218,28 @@ fn spawn_row(rows: &mut ChildSpawnerCommands, font: &UiFont, thing: Thing) {
             ..default()
         },
     ))
-    .observe(ui::step_on_activate)
-    .observe(step_taken)
-    .observe(sell_one)
+    .observe(trade_on_step)
+    .observe(buy_on_confirm)
+    .observe(sell_on_key)
     .with_children(|row| {
         row.spawn(icon(thing));
         row.spawn(row_name(font, ui::thing_name(thing)));
-        spawn_arrow(row, font, -1);
+        spawn_trade_button(row, font, thing, TradeKind::PutBack, "<");
         row.spawn(cell(font, "", TakenCount(thing)));
-        spawn_arrow(row, font, 1);
+        spawn_trade_button(row, font, thing, TradeKind::Take, ">");
         row.spawn(cell(font, "", StashCount(thing)));
-        row.spawn(cell(font, &credits(price(thing), "FREE"), ()));
-        row.spawn(cell(font, &credits(sell_price(thing), ""), ()));
+        match price(thing) {
+            Some(price) => {
+                spawn_trade_button(row, font, thing, TradeKind::Buy, &price.to_string());
+            }
+            None => _ = row.spawn(cell(font, "FREE", ())),
+        }
+        match sell_price(thing) {
+            Some(price) => {
+                spawn_trade_button(row, font, thing, TradeKind::Sell, &price.to_string());
+            }
+            None => _ = row.spawn(cell(font, "", ())),
+        }
         row.spawn(cell(font, "", Weight(thing)));
     });
 }
@@ -201,57 +248,118 @@ fn spawn_row(rows: &mut ChildSpawnerCommands, font: &UiFont, thing: Thing) {
 #[derive(Component, Debug, Clone, Copy)]
 struct Weight(Thing);
 
-fn spawn_arrow(row: &mut ChildSpawnerCommands, font: &UiFont, by: i32) {
-    let caption = if by < 0 { "<" } else { ">" };
+/// Makes its trade when clicked.
+#[derive(Component, Debug, Clone, Copy)]
+struct TradeButton(Trade);
+
+fn spawn_trade_button(
+    row: &mut ChildSpawnerCommands,
+    font: &UiFont,
+    thing: Thing,
+    kind: TradeKind,
+    caption: &str,
+) {
+    let (width, justify_content) = match kind {
+        TradeKind::PutBack | TradeKind::Take => (ARROW_WIDTH, JustifyContent::Center),
+        TradeKind::Buy | TradeKind::Sell => (CELL_WIDTH, JustifyContent::End),
+    };
     row.spawn((
-        ui::StepArrow(by),
-        Button,
-        font.text(caption, TEXT, PAPER),
-        TextLayout::justify(Justify::Center),
+        RowButton,
+        TradeButton(Trade { kind, thing }),
         Node {
-            width: px(ARROW_WIDTH),
+            width: px(width),
+            height: px(ICON_SIZE),
+            flex_shrink: 0.0,
+            border: UiRect::all(px(1)),
+            padding: UiRect::horizontal(px(3)),
+            justify_content,
+            align_items: AlignItems::Center,
             ..default()
         },
+        children![font.text(caption, TEXT, PAPER)],
     ))
-    .observe(ui::step_from_arrow);
+    .observe(trade_on_click);
 }
 
-fn step_taken(
-    step: On<Step>,
-    rows: Query<&HoldRow>,
+fn trade_on_click(activate: On<Activate>, buttons: Query<&TradeButton>, mut commands: Commands) {
+    if let Ok(&TradeButton(trade)) = buttons.get(activate.entity) {
+        commands.trigger(trade);
+    }
+}
+
+fn trade_on_step(step: On<Step>, rows: Query<&HoldRow>, mut commands: Commands) {
+    if let Ok(&HoldRow(thing)) = rows.get(step.entity) {
+        let kind = match step.by > 0 {
+            true => TradeKind::Take,
+            false => TradeKind::PutBack,
+        };
+        commands.trigger(Trade { kind, thing });
+    }
+}
+
+/// Enter or South on the focused row buys one. A click activates the row too, while it is
+/// [`Pressed`], but only focuses it.
+fn buy_on_confirm(
+    activate: On<Activate>,
+    rows: Query<&HoldRow, Without<Pressed>>,
+    mut commands: Commands,
+) {
+    if let Ok(&HoldRow(thing)) = rows.get(activate.entity) {
+        let kind = TradeKind::Buy;
+        commands.trigger(Trade { kind, thing });
+    }
+}
+
+fn sell_on_key(sell: On<ui::SellOne>, rows: Query<&HoldRow>, mut commands: Commands) {
+    if let Ok(&HoldRow(thing)) = rows.get(sell.entity) {
+        let kind = TradeKind::Sell;
+        commands.trigger(Trade { kind, thing });
+    }
+}
+
+/// The shown player's profile, with the fitting of their draft in case the server hasn't sent
+/// it back yet.
+fn drafted_profile(player: usize, profiles: &Profiles, drafts: &SpineDrafts) -> Option<Profile> {
+    let mut profile = profiles.get(player)?.clone();
+    if let Some(fitting) = drafts.loadout_fitting(player, &profile.stash) {
+        profile.loadout.fitting = fitting;
+    }
+    Some(profile)
+}
+
+fn trade(
+    trade: On<Trade>,
     player: Res<ShownPlayer>,
     mut profiles: Profiles,
     drafts: Res<SpineDrafts>,
 ) {
-    let (Ok(&HoldRow(thing)), Some(profile)) = (rows.get(step.entity), profiles.get(player.0))
-    else {
-        return;
-    };
-    let mut profile = profile.clone();
-    // The draft's fitting, in case the server hasn't sent it back yet.
-    if let Some(fitting) = drafts.loadout_fitting(player.0, &profile.stash) {
-        profile.loadout.fitting = fitting;
-    }
-    let requests = if step.by > 0 {
-        taking(&profile, thing, &profiles.hold_config, &profiles.modules)
-    } else if profile.loadout.carried.remove(thing) {
-        vec![ProfileRequest::SetLoadout(profile.loadout)]
-    } else {
-        Vec::new()
-    };
-    if !requests.is_empty() {
-        profiles.change(player.0, requests);
+    let Trade { kind, thing } = *trade;
+    let request = drafted_profile(player.0, &profiles, &drafts).and_then(|profile| {
+        kind.request(thing, &profile, &profiles.hold_config, &profiles.modules)
+    });
+    if let Some(request) = request {
+        profiles.change(player.0, [request]);
     }
 }
 
-fn sell_one(
-    sell: On<ui::SellOne>,
-    rows: Query<&HoldRow>,
+/// A button is usable while its trade would change something.
+fn enable_row_buttons(
+    mut commands: Commands,
     player: Res<ShownPlayer>,
-    mut profiles: Profiles,
+    profiles: Profiles,
+    drafts: Res<SpineDrafts>,
+    buttons: Query<(Entity, &TradeButton, Has<InteractionDisabled>)>,
 ) {
-    if let Ok(&HoldRow(thing)) = rows.get(sell.entity) {
-        profiles.change(player.0, [ProfileRequest::Sell(thing)]);
+    if buttons.is_empty() {
+        return;
+    }
+    let profile = drafted_profile(player.0, &profiles, &drafts);
+    for (button, &TradeButton(Trade { kind, thing }), disabled) in &buttons {
+        let enabled = profile.as_ref().is_some_and(|profile| {
+            let request = kind.request(thing, profile, &profiles.hold_config, &profiles.modules);
+            request.is_some()
+        });
+        ui::enable(&mut commands, button, disabled, enabled);
     }
 }
 
@@ -397,20 +505,28 @@ fn spread() -> Node {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use bevy::camera::NormalizedRenderTarget;
+    use bevy::picking::backend::HitData;
+    use bevy::picking::pointer::{Location, PointerButton, PointerId};
+    use bevy::ui_widgets::ButtonPlugin;
+
     use super::*;
 
     fn configs() -> (HoldConfig, ModuleConfig) {
         (HoldConfig::default(), ModuleConfig::default())
     }
 
-    fn take(profile: &mut Profile, thing: Thing) -> usize {
+    /// Makes a trade with one `thing`; returns whether there was one to make.
+    fn make(kind: TradeKind, thing: Thing, profile: &mut Profile) -> bool {
         let (hold_config, modules) = configs();
-        let requests = taking(profile, thing, &hold_config, &modules);
-        let count = requests.len();
-        for request in requests {
+        let request = kind.request(thing, profile, &hold_config, &modules);
+        let possible = request.is_some();
+        if let Some(request) = request {
             request.apply(profile, &hold_config, &modules);
         }
-        count
+        possible
     }
 
     fn profile_with(credits: u32, items: Vec<ItemKind>) -> Profile {
@@ -423,37 +539,139 @@ mod tests {
         profile
     }
 
-    #[test]
-    fn taking_buys_only_what_the_stash_lacks() {
-        let kit = Thing::Item(ItemKind::RepairKit);
-        let cost = price(kit).unwrap();
-        let mut profile = profile_with(cost as u32, vec![ItemKind::RepairKit]);
-        let credits = profile.stash.credits();
+    const KIT: Thing = Thing::Item(ItemKind::RepairKit);
 
-        assert_eq!(take(&mut profile, kit), 1, "from the stash");
-        assert_eq!(profile.stash.credits(), credits);
-        while profile.stash.credits() >= cost {
-            assert_eq!(take(&mut profile, kit), 2, "bought");
-        }
-        let taken = profile.loadout.carried.count(ItemKind::RepairKit);
-        assert_eq!(taken, profile.stash.item_count(ItemKind::RepairKit));
-        assert_eq!(take(&mut profile, kit), 0, "out of credits");
+    #[test]
+    fn taking_stops_at_what_the_stash_holds_and_never_buys() {
+        let mut profile = profile_with(1_000, vec![ItemKind::RepairKit; 2]);
+        let stash = profile.stash.clone();
+
+        assert!(make(TradeKind::Take, KIT, &mut profile));
+        assert!(make(TradeKind::Take, KIT, &mut profile));
+        assert!(!make(TradeKind::Take, KIT, &mut profile), "none left");
+        assert_eq!(profile.loadout.carried.count(ItemKind::RepairKit), 2);
+        assert!(make(TradeKind::PutBack, KIT, &mut profile));
+        assert_eq!(profile.loadout.carried.count(ItemKind::RepairKit), 1);
+        assert_eq!(profile.stash, stash);
     }
 
-    /// A full hold takes no more, and nothing is bought for it.
     #[test]
-    fn a_full_hold_buys_nothing() {
-        let kit = Thing::Item(ItemKind::RepairKit);
-        let mut profile = profile_with(1_000_000, Vec::new());
-        while take(&mut profile, kit) > 0 {}
-        let credits = profile.stash.credits();
-        assert!(credits > price(kit).unwrap());
-        assert_eq!(take(&mut profile, kit), 0);
-        assert_eq!(profile.stash.credits(), credits);
+    fn a_full_hold_takes_no_more() {
+        let mut profile = profile_with(0, vec![ItemKind::RepairKit; 1_000]);
+        while make(TradeKind::Take, KIT, &mut profile) {}
 
         let (hold_config, modules) = configs();
         let packed = Packed::new(&profile.loadout, &hold_config, &modules);
+        assert!(profile.stash.item_count(ItemKind::RepairKit) > packed.things[0].count);
         assert!(packed.grams() <= packed.capacity_grams);
-        assert!(packed.capacity_grams - packed.grams() < hold_config.grams(kit));
+        assert!(packed.capacity_grams - packed.grams() < hold_config.grams(KIT));
+    }
+
+    #[test]
+    fn buying_leaves_the_loadout_alone_and_stops_at_the_credits() {
+        let cost = price(KIT).unwrap();
+        let mut profile = profile_with(cost as u32 * 2, Vec::new());
+        let loadout = profile.loadout.clone();
+
+        assert!(make(TradeKind::Buy, KIT, &mut profile));
+        assert!(make(TradeKind::Buy, KIT, &mut profile));
+        assert!(!make(TradeKind::Buy, KIT, &mut profile), "out of credits");
+        assert_eq!(profile.stash.credits(), 0);
+        assert_eq!(profile.stash.item_count(ItemKind::RepairKit), 2);
+        assert_eq!(profile.loadout, loadout);
+    }
+
+    #[test]
+    fn selling_what_is_taken_lowers_it_once_the_stash_runs_short() {
+        let mut profile = profile_with(0, vec![ItemKind::RepairKit; 2]);
+        make(TradeKind::Take, KIT, &mut profile);
+        let taken = |profile: &Profile| profile.loadout.carried.count(ItemKind::RepairKit);
+
+        assert!(make(TradeKind::Sell, KIT, &mut profile));
+        assert_eq!(taken(&profile), 1);
+        assert!(make(TradeKind::Sell, KIT, &mut profile));
+        assert_eq!(taken(&profile), 0);
+        assert!(!make(TradeKind::Sell, KIT, &mut profile), "none left");
+    }
+
+    /// Presses, clicks and releases the mouse on `target`, in the order a real click does.
+    fn click(app: &mut App, target: Entity) {
+        let location = Location {
+            target: NormalizedRenderTarget::None {
+                width: 1,
+                height: 1,
+            },
+            position: Vec2::ZERO,
+        };
+        let pointer = Pointer::new(PointerId::Mouse, location);
+        let hit = HitData::new(Entity::PLACEHOLDER, 0.0, None, None);
+        let world = app.world_mut();
+        world.trigger(PointerPress {
+            entity: target,
+            pointer: pointer.clone(),
+            button: PointerButton::Primary,
+            hit: hit.clone(),
+            count: 1,
+        });
+        world.flush();
+        world.trigger(PointerClick {
+            entity: target,
+            pointer: pointer.clone(),
+            button: PointerButton::Primary,
+            hit: hit.clone(),
+            duration: Duration::ZERO,
+            count: 1,
+        });
+        world.trigger(PointerRelease {
+            entity: target,
+            pointer,
+            button: PointerButton::Primary,
+            hit,
+        });
+        world.flush();
+    }
+
+    /// The row's mouse click and its keys both arrive as [`Activate`].
+    #[test]
+    fn a_click_on_the_row_trades_nothing_and_its_button_and_keys_do() {
+        #[derive(Resource, Default)]
+        struct Traded(Vec<TradeKind>);
+
+        let mut app = App::new();
+        app.add_plugins(ButtonPlugin)
+            .init_resource::<Traded>()
+            .add_observer(|trade: On<Trade>, mut traded: ResMut<Traded>| {
+                traded.0.push(trade.kind);
+            });
+        let row = app
+            .world_mut()
+            .spawn((HoldRow(KIT), ui::MenuItem))
+            .observe(buy_on_confirm)
+            .id();
+        let kind = TradeKind::Sell;
+        let sell_button = app
+            .world_mut()
+            .spawn((
+                RowButton,
+                TradeButton(Trade { kind, thing: KIT }),
+                ChildOf(row),
+            ))
+            .observe(trade_on_click)
+            .id();
+        let traded =
+            |app: &mut App| std::mem::take(&mut app.world_mut().resource_mut::<Traded>().0);
+
+        click(&mut app, row);
+        assert_eq!(traded(&mut app), []);
+        app.world_mut().trigger(Activate { entity: row });
+        app.world_mut().flush();
+        assert_eq!(traded(&mut app), [TradeKind::Buy]);
+        click(&mut app, sell_button);
+        assert_eq!(traded(&mut app), [TradeKind::Sell]);
+        app.world_mut()
+            .entity_mut(sell_button)
+            .insert(InteractionDisabled);
+        click(&mut app, sell_button);
+        assert_eq!(traded(&mut app), []);
     }
 }

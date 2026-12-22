@@ -173,10 +173,9 @@ pub(crate) fn spawn_pickup(
     ));
 }
 
-/// A destroyed ship spills its hold, its fitted weapon and its own modules, but none of the
-/// free loadout's parts: no modules for the free fitting and no [`Loadout::FREE_WEAPON`], fitted
-/// or spare, which anyone has for nothing. Its crystals come out in canisters, as many as
-/// they fill, not as a cloud of single crystals.
+/// A destroyed ship spills its hold, its fitted weapon and its own modules, but neither the
+/// free ship's modules nor its cannon ([`Loadout::strip`]). Its crystals come out in
+/// canisters, as many as they fill, not as a cloud of single crystals.
 pub(crate) fn drop_loot_of_destroyed_ships(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
@@ -199,13 +198,8 @@ pub(crate) fn drop_loot_of_destroyed_ships(
         else {
             continue;
         };
-        let (crystals, mut gear) = hold.take_all();
-        // It comes back (in a respawn match) with the free loadout's weapon.
-        gear.push(Thing::Weapon(weapons.fitted()));
-        weapons.fit(Loadout::FREE_WEAPON);
-        gear.weapons
-            .retain(|&weapon| weapon != Loadout::FREE_WEAPON);
-        gear.modules.extend(loadout.fitting.modules());
+        let crystals = hold.take_crystals(u32::MAX);
+        let gear = loadout.strip(&mut hold, &mut weapons);
         // Each flies off its own way, a little out from the wreck.
         let fly_off = |rng: &mut SimRng, reach: f32| {
             let heading = Vec2::from_angle(rng.random_range(0.0..TAU));

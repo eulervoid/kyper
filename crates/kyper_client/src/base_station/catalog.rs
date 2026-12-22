@@ -46,7 +46,7 @@ pub(super) fn description(thing: Thing) -> &'static str {
             "A STEADY BEAM: EATS THROUGH ROCKS AND KNOCKS CRYSTALS OFF THEM, BUT BARELY SCRATCHES A SHIELD."
         }
         Thing::Weapon(WeaponKind::Cannon) => {
-            "FIRES BOLTS WHILE THE TRIGGER IS HELD; A FEW IN A ROW OVERHEAT IT. EVERY SHIP CAN TAKE ONE FOR FREE."
+            "FIRES BOLTS WHILE THE TRIGGER IS HELD; A FEW IN A ROW OVERHEAT IT. THE FREE SHIP COMES WITH ONE."
         }
         Thing::Weapon(WeaponKind::ChargeCannon) => {
             "CHARGES WHILE THE TRIGGER IS HELD, FIRES WHEN IT IS LET GO: THE LONGER THE CHARGE, THE HARDER THE SHOT."

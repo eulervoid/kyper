@@ -26,8 +26,7 @@ fn worth(thing: Thing) -> Option<u32> {
         Thing::Item(ItemKind::Flare) => Some(35),
         Thing::Item(ItemKind::Decoy) => Some(60),
         Thing::Item(ItemKind::MiningRig) => Some(300),
-        // The free cannon is little loss, but something to fall back on.
-        Thing::Weapon(WeaponKind::Cannon) => Some(20),
+        Thing::Weapon(WeaponKind::Cannon) => Some(100),
         Thing::Weapon(WeaponKind::MiningLaser) => Some(150),
         Thing::Weapon(WeaponKind::GrenadeLauncher) => Some(225),
         Thing::Weapon(WeaponKind::ChargeCannon) => Some(300),

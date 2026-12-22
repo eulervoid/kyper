@@ -2,9 +2,10 @@
 //! never sees a player's stash: [`MatchSettings::loadouts`] says what each ship takes in,
 //! and [`MatchResults`](crate::match_loop::MatchResults) returns each ship's [`Haul`].
 //!
-//! There are no stock items, only the [free loadout](Loadout::default): the free fitting
-//! and a weapon anyone can take in for nothing. Its parts mix with gear from the stash,
-//! and are loot like any other once in the match.
+//! There are no stock items, only the [free loadout](Loadout::default): the free ship, which
+//! comes with a cannon fitted. That one cannon belongs to the ship: it is never stashed,
+//! dropped, banked or lost ([`Loadout::has_free_cannon`]). Every other weapon, cannons
+//! included, is gear out of the stash. The free ship can fit one of those instead.
 //!
 //! A ship's loadout is at risk for one run. Extracting brings it out (with whatever else
 //! the ship carries) into the haul; being destroyed or stranded loses it. A ship that
@@ -35,7 +36,8 @@ pub struct Loadout {
     /// from here.
     #[serde(default)]
     pub fitting: LoadoutFitting,
-    /// The fitted weapon.
+    /// The fitted weapon: gear out of the stash, unless it is the free ship's cannon
+    /// ([`Self::has_free_cannon`]).
     pub weapon: WeaponKind,
     /// Items, spare weapons and spare modules in the hold, within its capacity by weight.
     #[serde(default)]
@@ -72,7 +74,7 @@ impl LoadoutFitting {
     }
 }
 
-/// The free loadout: the free fitting, the [`Loadout::FREE_WEAPON`] and an empty hold.
+/// The free loadout: the free fitting with its [`Loadout::FREE_WEAPON`] and an empty hold.
 impl Default for Loadout {
     fn default() -> Self {
         Self {
@@ -84,16 +86,51 @@ impl Default for Loadout {
 }
 
 impl Loadout {
-    /// The free loadout's weapon: anyone takes one in for nothing.
+    /// The weapon the free ship comes with.
     pub const FREE_WEAPON: WeaponKind = WeaponKind::Cannon;
 
-    /// What of it comes out of the stash, and is lost with it: everything but the free
-    /// loadout's parts.
+    /// Whether the fitted weapon is the one the free ship comes with. A ship of own modules
+    /// has no free weapon: its cannon is gear like any other.
+    pub fn has_free_cannon(&self) -> bool {
+        match self.fitting {
+            LoadoutFitting::Free => self.weapon == Self::FREE_WEAPON,
+            LoadoutFitting::Owned(_) => false,
+        }
+    }
+
+    /// What of it comes out of the stash, and is lost with it: everything but the free ship
+    /// and its cannon.
     pub fn gear(&self) -> Gear {
-        let mut gear = self.carried.clone();
-        gear.modules.splice(0..0, self.fitting.modules());
-        gear.weapons.insert(0, self.weapon);
-        gear.weapons.retain(|&weapon| weapon != Self::FREE_WEAPON);
+        let mut gear = Gear {
+            weapons: vec![self.weapon],
+            modules: self.fitting.modules(),
+            ..default()
+        };
+        self.leave_out_free_cannon(&mut gear);
+        gear.append(self.carried.clone());
+        gear
+    }
+
+    /// Takes the free ship's cannon out of `gear`, the things aboard a ship on this run. The
+    /// weapon may have been swapped into the hold; cannons are all alike, so any one of them
+    /// counts as the free one and the others are the player's.
+    pub(crate) fn leave_out_free_cannon(&self, gear: &mut Gear) {
+        if self.has_free_cannon() {
+            gear.remove(Thing::Weapon(Self::FREE_WEAPON));
+        }
+    }
+
+    /// Strips a ship on this run of all that is worth something but its crystals: its fitted
+    /// weapon, the gear in its hold and its own modules. It is left with the free weapon.
+    pub(crate) fn strip(&self, hold: &mut Hold, weapons: &mut Weapons) -> Gear {
+        let mut gear = Gear {
+            weapons: vec![weapons.fitted()],
+            ..default()
+        };
+        gear.append(hold.take_gear());
+        gear.modules.extend(self.fitting.modules());
+        self.leave_out_free_cannon(&mut gear);
+        weapons.fit(Self::FREE_WEAPON);
         gear
     }
 }
@@ -170,7 +207,7 @@ pub struct Haul {
     /// Crystals banked: carried out on the ship's transports, or hauled off in canisters.
     pub crystals: Crystals,
     /// The fitted weapon, the gear in the hold and the own modules when the ship left on a
-    /// transport.
+    /// transport, without the free ship's cannon.
     pub extracted: Gear,
     /// What each run that ended destroyed or stranded took out of the stash.
     pub lost: Gear,
@@ -186,10 +223,7 @@ impl Haul {
         weapons: &mut Weapons,
         loadout: &mut Loadout,
     ) {
-        self.extracted.weapons.push(weapons.fitted());
-        self.extracted.append(hold.take_gear());
-        self.extracted.modules.extend(loadout.fitting.modules());
-        weapons.fit(Loadout::FREE_WEAPON);
+        self.extracted.append(loadout.strip(hold, weapons));
         *loadout = Loadout::default();
     }
 
@@ -222,7 +256,8 @@ pub(crate) fn plugin(app: &mut App) {
 
 /// New ships take in their loadout from [`MatchSettings::loadouts`], by name, and are
 /// built from its fitting; ships not listed keep the loadout they were spawned with (AI
-/// ships roll theirs, `ai::spawn_ai_ships`), and own a fitting other than the free one.
+/// ships roll theirs, `ai::spawn_ai_ships`), and own a fitting other than the free one, with
+/// the weapon fitted to it.
 fn outfit_ships(
     settings: Res<MatchSettings>,
     mut ships: Query<
@@ -242,6 +277,7 @@ fn outfit_ships(
         let Some(taken_in) = settings.loadouts.get(name.as_str()) else {
             if *fitting != Fitting::default() {
                 loadout.fitting = LoadoutFitting::Owned(fitting.clone());
+                loadout.weapon = weapons.fitted();
             }
             continue;
         };

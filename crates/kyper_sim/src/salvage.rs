@@ -656,7 +656,8 @@ fn abandon_ship(
     if inactive {
         return;
     }
-    // Its hold, its fitted weapon and its own modules stay aboard, for whoever salvages it.
+    // Its hold, its fitted weapon and its own modules stay aboard, for whoever salvages it,
+    // but not the free ship's cannon.
     let crystals: Vec<Loot> = hold
         .crystals()
         .kinds()
@@ -665,6 +666,7 @@ fn abandon_ship(
     let mut gear = hold.gear();
     gear.weapons.insert(0, weapons.fitted());
     gear.modules.extend(loadout.fitting.modules());
+    loadout.leave_out_free_cannon(&mut gear);
     let things = gear.things().map(|thing| match thing {
         Thing::Item(kind) => Loot::Item(kind),
         Thing::Weapon(kind) => Loot::Weapon(kind),

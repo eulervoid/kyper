@@ -41,7 +41,7 @@ use bevy::{
     ui_widgets::{Activate, Button, TextInput},
 };
 use kyper_net::protocol::{LobbyChannel, Readiness, ServerMatch, ServerRoster, SetReadiness};
-use kyper_profile::{Stash, price, sell_price};
+use kyper_profile::{Stash, gear_price, price, sell_price};
 use kyper_sim::prelude::*;
 use lightyear::prelude::{LocalId, MessageSender};
 
@@ -708,11 +708,10 @@ fn cell(font: &UiFont, text: &str, marker: impl Bundle) -> impl Bundle {
     )
 }
 
-/// How many of `thing` the stash holds; the free weapon is always there.
+/// How many of `thing` the stash holds.
 fn stash_count_text(stash: &Stash, thing: Thing) -> String {
     match thing {
         Thing::Item(kind) => stash.item_count(kind).to_string(),
-        Thing::Weapon(Loadout::FREE_WEAPON) => "FREE".to_string(),
         Thing::Weapon(kind) => stash.weapon_count(kind).to_string(),
         Thing::Module(module) => stash.module_count(module).to_string(),
     }
@@ -989,13 +988,13 @@ fn show_details(
             (Some(thing), DetailsText::Description) => catalog::description(thing).to_string(),
             (Some(thing), DetailsText::Usage) => catalog::usage(thing, &buttons),
             (Some(thing), DetailsText::Facts) => {
-                let trade = match (price(thing), sell_price(thing)) {
-                    (Some(buy), Some(sell)) if buy > credits => format!(
+                let (buy, sell) = (price(thing), sell_price(thing));
+                let trade = match buy > credits {
+                    true => format!(
                         "BUYS FOR {buy}, {} MORE THAN YOU HAVE, SELLS FOR {sell}",
                         buy - credits
                     ),
-                    (Some(buy), Some(sell)) => format!("BUYS FOR {buy}, SELLS FOR {sell}"),
-                    (None, _) | (_, None) => "FREE".to_string(),
+                    false => format!("BUYS FOR {buy}, SELLS FOR {sell}"),
                 };
                 let kilograms = profiles.hold_config.grams(thing) as f32 / 1000.0;
                 format!("{trade}   WEIGHS {kilograms:.2} KG")
@@ -1011,7 +1010,7 @@ fn grounded_players(profiles: &Profiles, drafts: &SpineDrafts, players: usize) -
         .filter(|&player| {
             profiles
                 .get(player)
-                .is_none_or(|profile| drafts.loadout_fitting(player, &profile.stash).is_none())
+                .is_none_or(|profile| drafts.loadout(player, profile).is_none())
         })
         .collect()
 }
@@ -1096,9 +1095,9 @@ fn show_launch(
         },
         ui::clock(settings.duration.as_secs_f64())
     );
-    let at_risk: u64 = profiles.get(player.0).map_or(0, |profile| {
-        profile.loadout.gear().things().filter_map(price).sum()
-    });
+    let at_risk = profiles
+        .get(player.0)
+        .map_or(0, |profile| gear_price(&profile.loadout.gear()));
     for (line, mut text) in &mut texts.p1() {
         let shown = match line {
             LaunchText::Match => summary.clone(),

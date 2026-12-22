@@ -72,7 +72,7 @@ impl Packed {
                     thing,
                     count,
                     grams: hold_config.grams(thing) * count,
-                    credits: price(thing).unwrap_or(0) * u64::from(count),
+                    credits: price(thing) * u64::from(count),
                 }
             })
             .filter(|packed| packed.count > 0)
@@ -148,7 +148,7 @@ impl TradeKind {
                 fits.then_some(ProfileRequest::SetLoadout(loadout))
             }
             TradeKind::Buy => {
-                let affordable = price(thing).is_some_and(|price| price <= profile.stash.credits());
+                let affordable = price(thing) <= profile.stash.credits();
                 affordable.then_some(ProfileRequest::Buy(thing))
             }
             TradeKind::Sell => {
@@ -228,17 +228,11 @@ fn spawn_row(rows: &mut ChildSpawnerCommands, font: &UiFont, thing: Thing) {
         row.spawn(cell(font, "", TakenCount(thing)));
         spawn_trade_button(row, font, thing, TradeKind::Take, ">");
         row.spawn(cell(font, "", StashCount(thing)));
-        match price(thing) {
-            Some(price) => {
-                spawn_trade_button(row, font, thing, TradeKind::Buy, &price.to_string());
-            }
-            None => _ = row.spawn(cell(font, "FREE", ())),
-        }
-        match sell_price(thing) {
-            Some(price) => {
-                spawn_trade_button(row, font, thing, TradeKind::Sell, &price.to_string());
-            }
-            None => _ = row.spawn(cell(font, "", ())),
+        for (kind, credits) in [
+            (TradeKind::Buy, price(thing)),
+            (TradeKind::Sell, sell_price(thing)),
+        ] {
+            spawn_trade_button(row, font, thing, kind, &credits.to_string());
         }
         row.spawn(cell(font, "", Weight(thing)));
     });
@@ -317,12 +311,12 @@ fn sell_on_key(sell: On<ui::SellOne>, rows: Query<&HoldRow>, mut commands: Comma
     }
 }
 
-/// The shown player's profile, with the fitting of their draft in case the server hasn't sent
+/// The shown player's profile, with the ship of their draft in case the server hasn't sent
 /// it back yet.
 fn drafted_profile(player: usize, profiles: &Profiles, drafts: &SpineDrafts) -> Option<Profile> {
     let mut profile = profiles.get(player)?.clone();
-    if let Some(fitting) = drafts.loadout_fitting(player, &profile.stash) {
-        profile.loadout.fitting = fitting;
+    if let Some(loadout) = drafts.loadout(player, &profile) {
+        profile.loadout = loadout;
     }
     Some(profile)
 }
@@ -569,7 +563,7 @@ mod tests {
 
     #[test]
     fn buying_leaves_the_loadout_alone_and_stops_at_the_credits() {
-        let cost = price(KIT).unwrap();
+        let cost = price(KIT);
         let mut profile = profile_with(cost as u32 * 2, Vec::new());
         let loadout = profile.loadout.clone();
 

@@ -9,7 +9,6 @@ use rand::seq::IndexedRandom;
 
 use crate::fitting::{Bow, Core, Engine, Fitting, Jets, Module, Spine, StockFitting};
 use crate::item::ItemKind;
-use crate::loadout::Loadout;
 use crate::rng::SimRng;
 use crate::weapon::WeaponKind;
 
@@ -17,7 +16,7 @@ use crate::weapon::WeaponKind;
 /// need to add up to 1.
 #[derive(Reflect, Debug, Clone)]
 pub struct StartingGearOdds {
-    /// The fitted weapon. One with a found weapon carries the cannon as a spare, to fall
+    /// The fitted weapon. One other than the cannon comes with a cannon as a spare, to fall
     /// back on.
     pub weapons: Vec<(f32, WeaponKind)>,
     /// The shape of the fitting, which the rolls below upgrade.
@@ -36,7 +35,7 @@ impl Default for StartingGearOdds {
         Self {
             // Half fly a found weapon, about as rare as in wreck hatches.
             weapons: vec![
-                (0.50, Loadout::FREE_WEAPON),
+                (0.50, WeaponKind::Cannon),
                 (0.20, WeaponKind::MiningLaser),
                 (0.18, WeaponKind::ChargeCannon),
                 (0.12, WeaponKind::GrenadeLauncher),
@@ -69,7 +68,7 @@ const FITTING_ROLLS: usize = 16;
 
 impl StartingGearOdds {
     pub fn roll_weapon(&self, rng: &mut SimRng) -> WeaponKind {
-        pick(&self.weapons, rng).unwrap_or(Loadout::FREE_WEAPON)
+        pick(&self.weapons, rng).unwrap_or(WeaponKind::Cannon)
     }
 
     /// A shape with each of its modules rolled, rolled again while the core can't power it;

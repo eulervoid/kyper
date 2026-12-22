@@ -5,7 +5,7 @@
 //! there. A game that joined goes back to the base station when the server does.
 
 use bevy::{prelude::*, ui::InteractionDisabled, ui_widgets::Activate};
-use kyper_profile::price;
+use kyper_profile::{gear_price, price};
 use kyper_sim::prelude::*;
 
 use crate::base_station::Profiles;
@@ -232,8 +232,7 @@ fn spawn_changes(side: &mut ChildSpawnerCommands, font: &UiFont, ship: &ShipResu
                 spawn_row(rows, font, line.mark(), line.name, Some(line.count), &value);
             }
         });
-        let worth = lost.things().filter_map(price).sum();
-        spawn_sum(side, font, "LOST", worth, LOSS);
+        spawn_sum(side, font, "LOST", gear_price(lost), LOSS);
     }
 }
 
@@ -244,15 +243,11 @@ fn spawn_kept(
     extracted: &Gear,
     taken_in: Option<&Loadout>,
 ) {
-    let extracted = &stashed(extracted);
     if extracted.is_empty() {
         side.spawn(font.label("Still yours"));
         side.spawn(list()).with_children(|rows| {
             let hull = (Icon::Hull, PAPER);
             spawn_row(rows, font, hull, "FREE SHIP", None, "ALWAYS");
-            let weapon = Thing::Weapon(Loadout::FREE_WEAPON);
-            let mark = (Icon::Thing(weapon), accent_color(weapon));
-            spawn_row(rows, font, mark, ui::thing_name(weapon), None, "ALWAYS");
             rows.spawn(font.text("AND ALL YOU LEFT IN THE STASH", TEXT, DIM));
         });
         return;
@@ -267,13 +262,6 @@ fn spawn_kept(
             spawn_row(rows, font, line.mark(), line.name, Some(line.count), note);
         }
     });
-}
-
-/// `extracted` without the free cannons, which the stash never takes.
-fn stashed(extracted: &Gear) -> Gear {
-    let mut stashed = extracted.clone();
-    while stashed.remove(Thing::Weapon(Loadout::FREE_WEAPON)) {}
-    stashed
 }
 
 /// Whether the player had it before the match.
@@ -320,7 +308,7 @@ fn gear_lines(gear: &Gear, taken_in: Option<&Loadout>) -> Vec<GearLine> {
             (Thing::Module(_), Origin::TakenIn) => (None, "SHIP MODULES"),
             _ => (Some(thing), ui::thing_name(thing)),
         };
-        let credits = price(thing).unwrap_or(0);
+        let credits = price(thing);
         match lines
             .iter_mut()
             .find(|line| line.thing == listed && line.origin == origin)
@@ -569,14 +557,6 @@ fn vertical_rule() -> impl Bundle {
 mod tests {
     use super::*;
 
-    /// The free cannon comes back out with the ship, but there is nothing to stash.
-    #[test]
-    fn the_free_cannon_is_not_stashed() {
-        let mut extracted = Gear::default();
-        extracted.push(Thing::Weapon(Loadout::FREE_WEAPON));
-        assert!(stashed(&extracted).is_empty());
-    }
-
     /// What goes beyond the loadout was found; the ship's own modules are one line.
     #[test]
     fn found_gear_is_told_from_what_was_taken_in() {
@@ -604,6 +584,7 @@ mod tests {
                 ("REPAIR KIT", 1, Origin::Found),
                 ("FRAME", 1, Origin::Found),
                 ("REPAIR KIT", 1, Origin::TakenIn),
+                ("CANNON", 1, Origin::TakenIn),
                 ("SHIP MODULES", modules.len() as u32, Origin::TakenIn),
             ]
         );

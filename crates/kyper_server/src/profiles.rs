@@ -280,7 +280,7 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
     use kyper_net::iroh::{EndpointId, RemoteEndpointId, SecretKey};
     use kyper_net::protocol::{Readiness, ServerMatch, ServerRoster, ServerSettings};
-    use kyper_profile::module_price;
+    use kyper_profile::gear_price;
     use kyper_sim::match_loop::{ShipFate, ShipResult};
 
     use super::*;
@@ -367,7 +367,7 @@ mod tests {
         assert_eq!(profile.stash.item_count(ItemKind::RepairKit), 2);
         assert_eq!(
             profile.stash.credits(),
-            100 - kyper_profile::price(Thing::Item(ItemKind::RepairKit)).unwrap()
+            100 - kyper_profile::price(Thing::Item(ItemKind::RepairKit))
         );
 
         let mut broke = Profile::default();
@@ -387,13 +387,13 @@ mod tests {
         }
         assert_eq!(profile.stash.item_count(ItemKind::RepairKit), 0);
         assert_eq!(profile.loadout.carried.count(ItemKind::RepairKit), 0);
-        let sell_price = kyper_profile::sell_price(Thing::Item(ItemKind::RepairKit)).unwrap();
+        let sell_price = kyper_profile::sell_price(Thing::Item(ItemKind::RepairKit));
         assert_eq!(profile.stash.credits(), credits + 2 * sell_price);
     }
 
-    /// A joiner's own fitting: buying its modules, then picking it, in that order.
+    /// A joiner's own ship: buying its modules and its weapon, then picking it, in that order.
     #[test]
-    fn an_own_fitting_is_picked_once_its_modules_are_bought() {
+    fn an_own_ship_is_picked_once_its_modules_and_weapon_are_bought() {
         let config = (HoldConfig::default(), ModuleConfig::default());
         let mut profile = stocked_profile();
         profile.stash.bank(&Haul {
@@ -410,11 +410,31 @@ mod tests {
         assert_eq!(profile.loadout.fitting, LoadoutFitting::Free, "not stashed");
 
         let modules = light.spine().modules();
-        let cost: u64 = modules.iter().map(|&module| module_price(module)).sum();
         ProfileRequest::BuyModules(modules).apply(&mut profile, &config.0, &config.1);
         ProfileRequest::SetLoadout(owned.clone()).apply(&mut profile, &config.0, &config.1);
-        assert_eq!(profile.loadout.fitting, owned.fitting);
-        assert_eq!(profile.stash.credits(), banked - cost);
+        assert_eq!(profile.loadout.fitting, LoadoutFitting::Free, "no weapon");
+
+        let cannon = Thing::Weapon(WeaponKind::Cannon);
+        ProfileRequest::Buy(cannon).apply(&mut profile, &config.0, &config.1);
+        ProfileRequest::SetLoadout(owned.clone()).apply(&mut profile, &config.0, &config.1);
+        assert_eq!(profile.loadout, owned);
+        assert_eq!(profile.stash.credits(), banked - gear_price(&owned.gear()));
+    }
+
+    /// Without credits: the free ship and its cannon, but no cannon to carry or sell.
+    #[test]
+    fn the_free_cannon_cannot_be_carried_or_sold() {
+        let config = (HoldConfig::default(), ModuleConfig::default());
+        let mut profile = Profile::default();
+        let mut with_spare = Loadout::default();
+        with_spare.carried.weapons.push(WeaponKind::Cannon);
+        ProfileRequest::SetLoadout(with_spare).apply(&mut profile, &config.0, &config.1);
+        ProfileRequest::Sell(Thing::Weapon(WeaponKind::Cannon)).apply(
+            &mut profile,
+            &config.0,
+            &config.1,
+        );
+        assert_eq!(profile, Profile::default());
     }
 
     #[test]

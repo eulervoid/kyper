@@ -24,12 +24,14 @@ use crate::beam::TractorBeam;
 use crate::canister::{CanisterConfig, canister_loads, spawn_thrown_canister};
 use crate::canister_mount::{CanisterMounts, spawn_released_canister};
 use crate::crystal::Crystals;
-use crate::hold::{Hold, HoldConfig};
+use crate::hold::{Hold, HoldConfig, Thing};
 use crate::input::{CrystalPortion, InventoryAction, PreviousShipInput, ShipInput};
+use crate::loadout::Loadout;
 use crate::pickup::{Pickup, PickupConfig, spawn_pickup};
 use crate::salvage::{Derelict, HatchContents, Loot, SpotState};
 use crate::ship::{Ship, ShipInactive};
 use crate::ship_stats::ShipStats;
+use crate::weapon::Weapons;
 use crate::{SimRole, SimSet};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -204,7 +206,8 @@ pub(crate) fn take_from_hatches(
 /// A press of [`InventoryAction::Drop`] throws the thing out of the back as a pickup, and
 /// [`InventoryAction::DropCrystals`] throws crystals of a kind out in canisters (a batch, or
 /// all of them), and [`InventoryAction::DropCanister`] releases a canister off its mount,
-/// with the ship's velocity and `throw_speed` backwards.
+/// with the ship's velocity and `throw_speed` backwards. The free ship's cannon, if it is the
+/// only one aboard, breaks up instead: nobody gets credits out of it.
 pub(crate) fn throw_out_things(
     mut commands: Commands,
     role: Res<SimRole>,
@@ -219,18 +222,39 @@ pub(crate) fn throw_out_things(
             &Rotation,
             &LinearVelocity,
             &ShipStats,
+            &Weapons,
+            &Loadout,
             &mut Hold,
             &mut CanisterMounts,
         ),
         (With<Ship>, Without<ShipInactive>),
     >,
 ) {
-    for (input, previous, position, rotation, velocity, stats, mut hold, mut mounts) in &mut ships {
+    for (
+        input,
+        previous,
+        position,
+        rotation,
+        velocity,
+        stats,
+        weapons,
+        loadout,
+        mut hold,
+        mut mounts,
+    ) in &mut ships
+    {
         let backwards = *rotation * Vec2::NEG_Y;
         let throw_velocity = velocity.0 + backwards * config.throw_speed;
         match input.pressed_inventory(previous) {
             Some(InventoryAction::Drop(thing)) => {
                 if !hold.remove(thing) || !role.is_authoritative() {
+                    continue;
+                }
+                let is_free_cannon = loadout.has_free_cannon()
+                    && thing == Thing::Weapon(Loadout::FREE_WEAPON)
+                    && weapons.fitted() != Loadout::FREE_WEAPON
+                    && !hold.weapons().contains(&Loadout::FREE_WEAPON);
+                if is_free_cannon {
                     continue;
                 }
                 let spot = position.0 + backwards * (stats.hull_reach() + pickup_config.radius);

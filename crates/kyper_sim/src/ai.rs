@@ -57,7 +57,7 @@ use crate::mine::Mine;
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipConfig, nearest_distance, spawn_ship};
-use crate::weapon::Weapons;
+use crate::weapon::{WeaponKind, Weapons};
 use crate::{SimSet, is_authoritative};
 pub use combat::{CircleDirection, StationaryFighter, Weave};
 pub use config::AiConfig;
@@ -317,13 +317,13 @@ pub(crate) fn spawn_ai_ships(
         let ship = spawn_ai_ship(&mut commands, &ship_config, spot);
         let weapon = config.starting_gear.roll_weapon(&mut rng);
         let fitting = config.starting_gear.roll_fitting(&mut rng);
-        // One with a found weapon carries the cannon as a spare, to fall back on.
+        // One with another weapon carries a cannon as a spare, to fall back on.
         let mut carried = Gear {
             items: config.starting_gear.roll_items(&mut rng),
             ..default()
         };
-        if weapon != Loadout::FREE_WEAPON {
-            carried.weapons.push(Loadout::FREE_WEAPON);
+        if weapon != WeaponKind::Cannon {
+            carried.weapons.push(WeaponKind::Cannon);
         }
         // Built first (`build_ship`), so the gear goes into the hold the fitting sized.
         commands.entity(ship).insert(fitting.clone());

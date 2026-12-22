@@ -4,7 +4,8 @@
 //! A ship flies the free fitting or one of the player's own modules (`LoadoutFitting`). Each
 //! player fits a [`FittingDraft`]: the free fitting, or a [`Spine`] that may not be a
 //! valid [`Fitting`] while it is being changed (no engine yet, over the power budget), and
-//! whose modules the stash may not hold yet (they can be bought). Whenever it can fly, it
+//! whose modules and weapon the stash may not hold yet (they can be bought). Only the free
+//! ship comes with a weapon, its cannon. Whenever the draft can fly, it
 //! goes into the profile's loadout (by request, once joined), so the profile keeps the
 //! fitting picked last; Launch and Ready wait for every draft to fly.
 //!
@@ -22,7 +23,7 @@ use bevy::{
     ui_widgets::Activate,
 };
 use kyper_net::protocol::ProfileRequest;
-use kyper_profile::{Profile, Stash, module_price, price};
+use kyper_profile::{Profile, Stash, gear_price, price};
 use kyper_sim::fitting::{Bow, Core, Engine, FittingError, Jets, Segment, Spine};
 use kyper_sim::prelude::*;
 use kyper_sim::ship_stats::ModuleConfig;
@@ -59,8 +60,8 @@ pub(super) fn plugin(app: &mut App) {
         );
 }
 
-/// What each player is fitting, by their place among the players. Starts from the loadout's
-/// fitting once the player's profile is there.
+/// What each player is fitting, by their place among the players. Starts from the loadout
+/// once the player's profile is there.
 #[derive(Resource, Default)]
 pub(super) struct SpineDrafts(Vec<FittingDraft>);
 
@@ -69,9 +70,9 @@ impl SpineDrafts {
         self.0.clear();
     }
 
-    /// The draft of `player` as a loadout's fitting, if it can fly from `stash`.
-    pub(super) fn loadout_fitting(&self, player: usize, stash: &Stash) -> Option<LoadoutFitting> {
-        self.0.get(player)?.loadout_fitting(stash).ok()
+    /// The loadout in `profile` with the ship `player` drafted, if that can fly from the stash.
+    pub(super) fn loadout(&self, player: usize, profile: &Profile) -> Option<Loadout> {
+        self.0.get(player)?.loadout(profile).ok()
     }
 }
 
@@ -82,33 +83,33 @@ enum FittingChoice {
     Own,
 }
 
-/// What a player is fitting: their choice, and their own spine, kept while the free fitting is
-/// picked.
+/// What a player is fitting: their choice, their own spine, kept while the free fitting is
+/// picked, and the weapon.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct FittingDraft {
     choice: FittingChoice,
     own: Spine,
+    /// The weapon picked, which the stash may lack ([`Self::weapon`]).
+    picked_weapon: WeaponKind,
 }
 
 /// Why a draft can't fly.
 #[derive(Debug, Clone, PartialEq)]
 enum DraftProblem {
     Invalid(FittingError),
-    /// Modules the stash lacks, one entry each.
-    Missing(Vec<Module>),
+    /// Modules and the weapon the stash lacks.
+    Missing(Gear),
 }
 
 impl FittingDraft {
-    fn of(fitting: &LoadoutFitting) -> Self {
-        match fitting {
-            LoadoutFitting::Free => Self {
-                choice: FittingChoice::Free,
-                own: Fitting::default().spine().clone(),
+    fn of(loadout: &Loadout) -> Self {
+        Self {
+            choice: match loadout.fitting {
+                LoadoutFitting::Free => FittingChoice::Free,
+                LoadoutFitting::Owned(_) => FittingChoice::Own,
             },
-            LoadoutFitting::Owned(fitting) => Self {
-                choice: FittingChoice::Own,
-                own: fitting.spine().clone(),
-            },
+            own: loadout.fitting.fitting().spine().clone(),
+            picked_weapon: loadout.weapon,
         }
     }
 
@@ -120,27 +121,64 @@ impl FittingDraft {
         }
     }
 
-    fn loadout_fitting(&self, stash: &Stash) -> Result<LoadoutFitting, DraftProblem> {
+    /// The weapon it flies with: the one picked, but the free ship falls back on its cannon if
+    /// the stash lacks that, so it always flies.
+    fn weapon(&self, stash: &Stash) -> WeaponKind {
         match self.choice {
-            FittingChoice::Free => Ok(LoadoutFitting::Free),
-            FittingChoice::Own => {
-                let fitting = Fitting::new(self.own.clone()).map_err(DraftProblem::Invalid)?;
-                let missing = stash.missing_modules(&self.own.modules());
-                if missing.is_empty() {
-                    Ok(LoadoutFitting::Owned(fitting))
-                } else {
-                    Err(DraftProblem::Missing(missing))
-                }
+            FittingChoice::Free if stash.weapon_count(self.picked_weapon) == 0 => {
+                Loadout::FREE_WEAPON
             }
+            FittingChoice::Free | FittingChoice::Own => self.picked_weapon,
         }
     }
 
-    /// Own modules to buy before it flies: none while it is free.
-    fn missing(&self, stash: &Stash) -> Vec<Module> {
+    /// Whether `kind` would be the cannon the free ship comes with.
+    fn is_free_cannon(&self, kind: WeaponKind) -> bool {
+        self.choice == FittingChoice::Free && kind == Loadout::FREE_WEAPON
+    }
+
+    /// What it takes out of the stash.
+    fn gear(&self, stash: &Stash) -> Gear {
+        let weapon = self.weapon(stash);
         match self.choice {
-            FittingChoice::Free => Vec::new(),
-            FittingChoice::Own => stash.missing_modules(&self.own.modules()),
+            FittingChoice::Free => Loadout {
+                weapon,
+                ..default()
+            }
+            .gear(),
+            FittingChoice::Own => Gear {
+                weapons: vec![weapon],
+                modules: self.own.modules(),
+                ..default()
+            },
         }
+    }
+
+    /// The ship, whether or not the stash holds what it takes.
+    fn fitting(&self) -> Result<LoadoutFitting, FittingError> {
+        match self.choice {
+            FittingChoice::Free => Ok(LoadoutFitting::Free),
+            FittingChoice::Own => Fitting::new(self.own.clone()).map(LoadoutFitting::Owned),
+        }
+    }
+
+    /// The loadout in `profile` with this ship.
+    fn loadout(&self, profile: &Profile) -> Result<Loadout, DraftProblem> {
+        let fitting = self.fitting().map_err(DraftProblem::Invalid)?;
+        let missing = self.missing(&profile.stash);
+        if !missing.is_empty() {
+            return Err(DraftProblem::Missing(missing));
+        }
+        Ok(Loadout {
+            fitting,
+            weapon: self.weapon(&profile.stash),
+            carried: profile.loadout.carried.clone(),
+        })
+    }
+
+    /// Own modules and the weapon to buy before it flies: none while it is free.
+    fn missing(&self, stash: &Stash) -> Gear {
+        stash.missing(&self.gear(stash))
     }
 }
 
@@ -442,9 +480,9 @@ impl LoadoutOption {
         }
     }
 
-    fn is_fitted(&self, draft: &FittingDraft, loadout: &Loadout) -> bool {
+    fn is_fitted(&self, draft: &FittingDraft, stash: &Stash) -> bool {
         match self {
-            LoadoutOption::Weapon(kind) => *kind == loadout.weapon,
+            LoadoutOption::Weapon(kind) => *kind == draft.weapon(stash),
             LoadoutOption::Spine(option) => option.spine == draft.spine(),
         }
     }
@@ -467,75 +505,83 @@ fn picked(
     draft: &FittingDraft,
     profile: &Profile,
 ) -> Option<(FittingDraft, Vec<ProfileRequest>)> {
-    let Profile { stash, loadout } = profile;
-    let mut requests = Vec::new();
-    match option {
-        LoadoutOption::Weapon(kind) => {
-            if !stash.has_weapon(*kind) {
-                let thing = Thing::Weapon(*kind);
-                price(thing).filter(|&cost| cost <= stash.credits())?;
-                requests.push(ProfileRequest::Buy(thing));
-            }
-            requests.push(ProfileRequest::SetLoadout(Loadout {
-                weapon: *kind,
-                ..loadout.clone()
-            }));
-            Some((draft.clone(), requests))
-        }
-        LoadoutOption::Spine(option) => {
-            // What shows is what changes: a change to the free ship starts an own one from it.
-            let draft = FittingDraft {
-                choice: FittingChoice::Own,
-                own: option.spine.clone(),
-            };
-            let (bought, still_missing): (Vec<Module>, Vec<Module>) = draft
-                .missing(stash)
-                .into_iter()
-                .partition(|&module| Some(module) == option.module);
-            if cost_of(&bought) > stash.credits() {
-                return None;
-            }
-            if !bought.is_empty() {
-                requests.push(ProfileRequest::BuyModules(bought));
-            }
-            if still_missing.is_empty()
-                && let Ok(fitting) = Fitting::new(draft.own.clone())
-            {
-                requests.push(ProfileRequest::SetLoadout(Loadout {
-                    fitting: LoadoutFitting::Owned(fitting),
-                    ..loadout.clone()
-                }));
-            }
-            Some((draft, requests))
-        }
-    }
+    let draft = match option {
+        LoadoutOption::Weapon(kind) => FittingDraft {
+            picked_weapon: *kind,
+            ..draft.clone()
+        },
+        // What shows is what changes: a change to the free ship starts an own one from it.
+        LoadoutOption::Spine(option) => FittingDraft {
+            choice: FittingChoice::Own,
+            own: option.spine.clone(),
+            picked_weapon: draft.weapon(&profile.stash),
+        },
+    };
+    // Not `FittingDraft::missing`: the free ship would fall back on its cannon.
+    let wanted = match option {
+        LoadoutOption::Weapon(kind) if draft.is_free_cannon(*kind) => Gear::default(),
+        LoadoutOption::Weapon(kind) => Gear {
+            weapons: vec![*kind],
+            ..default()
+        },
+        LoadoutOption::Spine(_) => Gear {
+            modules: draft.own.modules(),
+            ..default()
+        },
+    };
+    let mut bought = profile.stash.missing(&wanted);
+    bought
+        .modules
+        .retain(|&module| option.thing() == Some(Thing::Module(module)));
+    let requests = buy_and_fly(&bought, &draft, profile)?;
+    Some((draft, requests))
 }
 
-fn cost_of(modules: &[Module]) -> u64 {
-    modules.iter().map(|&module| module_price(module)).sum()
+/// Buys `bought`, and picks the `draft` for the loadout if it flies then. `None` if the credits
+/// aren't enough.
+fn buy_and_fly(
+    bought: &Gear,
+    draft: &FittingDraft,
+    profile: &Profile,
+) -> Option<Vec<ProfileRequest>> {
+    let mut requests: Vec<ProfileRequest> = bought
+        .weapons
+        .iter()
+        .map(|&kind| ProfileRequest::Buy(Thing::Weapon(kind)))
+        .collect();
+    if !bought.modules.is_empty() {
+        requests.push(ProfileRequest::BuyModules(bought.modules.clone()));
+    }
+    if gear_price(bought) > profile.stash.credits() {
+        return None;
+    }
+    // The requests are taken in order: the loadout sees what was bought.
+    let mut stocked = profile.clone();
+    stocked.stash.put(bought);
+    if let Ok(loadout) = draft.loadout(&stocked) {
+        requests.push(ProfileRequest::SetLoadout(loadout));
+    }
+    Some(requests)
 }
 
 /// How many of `thing` the stash holds beyond what the ship and its hold use.
 fn spares(thing: Thing, draft: &FittingDraft, profile: &Profile) -> u32 {
     let Profile { stash, loadout } = profile;
+    let mut drafted = draft.gear(stash);
+    drafted.append(loadout.carried.clone());
+    let picked = loadout.gear();
     let (owned, used) = match thing {
-        Thing::Item(kind) => (stash.item_count(kind), loadout.carried.count(kind)),
+        Thing::Item(kind) => (stash.item_count(kind), picked.count(kind)),
         Thing::Weapon(kind) => (
             stash.weapon_count(kind),
-            u32::from(loadout.weapon == kind) + loadout.carried.weapon_count(kind),
+            drafted.weapon_count(kind).max(picked.weapon_count(kind)),
         ),
-        Thing::Module(module) => {
-            let count =
-                |modules: &[Module]| modules.iter().filter(|&&used| used == module).count() as u32;
-            let drafted = match draft.choice {
-                FittingChoice::Free => 0,
-                FittingChoice::Own => count(&draft.own.modules()),
-            };
-            (
-                stash.module_count(module),
-                drafted.max(count(&loadout.fitting.modules())),
-            )
-        }
+        Thing::Module(module) => (
+            stash.module_count(module),
+            drafted
+                .module_count(module)
+                .max(picked.module_count(module)),
+        ),
     };
     owned.saturating_sub(used)
 }
@@ -637,12 +683,13 @@ struct SlotLine {
     value: String,
 }
 
-fn slot_lines(draft: &FittingDraft, loadout: &Loadout) -> Vec<SlotLine> {
+fn slot_lines(draft: &FittingDraft, stash: &Stash) -> Vec<SlotLine> {
     let spine = draft.spine();
+    let weapon = draft.weapon(stash);
     let weapon = SlotLine {
         slot: FittedSlot::Weapon,
-        thing: Some(Thing::Weapon(loadout.weapon)),
-        value: ui::weapon_name(loadout.weapon).into(),
+        thing: Some(Thing::Weapon(weapon)),
+        value: ui::weapon_name(weapon).into(),
     };
     let spine_lines = spine_slots(&spine).into_iter().map(|slot| SlotLine {
         slot: FittedSlot::Spine(slot),
@@ -668,7 +715,7 @@ fn option_lines(slot: FittedSlot, draft: &FittingDraft, profile: &Profile) -> Ve
             let count = option.count();
             let Some(thing) = option.thing() else {
                 return OptionLine {
-                    stash: match option.is_fitted(draft, &profile.loadout) {
+                    stash: match option.is_fitted(draft, &profile.stash) {
                         true => "FITTED".into(),
                         false => String::new(),
                     },
@@ -683,11 +730,16 @@ fn option_lines(slot: FittedSlot, draft: &FittingDraft, profile: &Profile) -> Ve
                     1 => name.into(),
                     _ => format!("{name} ×{count}"),
                 },
-                stash: match option.is_fitted(draft, &profile.loadout) {
+                stash: match option.is_fitted(draft, &profile.stash) {
                     true => "FITTED".into(),
                     false => super::stash_count_text(&profile.stash, thing),
                 },
-                buy: price(thing).map_or("FREE".into(), |price| (price * count as u64).to_string()),
+                buy: match option {
+                    LoadoutOption::Weapon(kind) if draft.is_free_cannon(kind) => "FREE".into(),
+                    LoadoutOption::Weapon(_) | LoadoutOption::Spine(_) => {
+                        (price(thing) * count as u64).to_string()
+                    }
+                },
                 option,
             }
         })
@@ -713,7 +765,7 @@ struct SlotRow(FittedSlot);
 #[derive(Component)]
 struct OpenSlotMark(FittedSlot);
 
-/// Buys the modules the player's own fitting lacks.
+/// Buys the modules and the weapon the player's own ship lacks.
 #[derive(Component)]
 struct BuyMissingButton;
 
@@ -791,7 +843,7 @@ pub(super) fn spawn_ship_tab(
             options
                 .spawn((
                     BuyMissingButton,
-                    ui::menu_button(font, "Buy missing modules"),
+                    ui::menu_button(font, "Buy what is missing"),
                 ))
                 .observe(buy_missing);
             options.spawn(font.text("THE FREE SHIP IS ALWAYS THERE.", TEXT, DIM));
@@ -939,10 +991,10 @@ fn spawn_drafting_sheet(parent: &mut ChildSpawnerCommands, preview: Handle<Image
         });
 }
 
-/// Each player's draft starts from their loadout's fitting, once their profile is there.
+/// Each player's draft starts from their loadout, once their profile is there.
 fn start_drafts(profiles: Profiles, mut drafts: ResMut<SpineDrafts>) {
     while let Some(profile) = profiles.get(drafts.0.len()) {
-        drafts.0.push(FittingDraft::of(&profile.loadout.fitting));
+        drafts.0.push(FittingDraft::of(&profile.loadout));
     }
 }
 
@@ -985,7 +1037,7 @@ fn show_ship_lists(
         return;
     };
     for (entity, mut shown) in &mut slot_lists {
-        let lines = slot_lines(draft, &profile.loadout);
+        let lines = slot_lines(draft, &profile.stash);
         if lines == shown.0 {
             continue;
         }
@@ -1124,7 +1176,7 @@ fn link_slot_and_options(
     navigation.clear();
     for (option_row, option) in &options {
         navigation.add_edge(option_row, slot_row, CompassOctant::West);
-        if option.is_fitted(draft, &profile.loadout) {
+        if option.is_fitted(draft, &profile.stash) {
             navigation.add_edge(slot_row, option_row, CompassOctant::East);
         }
     }
@@ -1152,7 +1204,7 @@ fn focus_fitted_option(
     };
     if let Some((option, _)) = options
         .iter()
-        .find(|(_, option)| option.is_fitted(draft, &profile.loadout))
+        .find(|(_, option)| option.is_fitted(draft, &profile.stash))
     {
         focus.set(option, FocusCause::Navigated);
     }
@@ -1173,7 +1225,7 @@ fn pick_option(
     ) else {
         return;
     };
-    if option.is_fitted(draft, &profile.loadout) {
+    if option.is_fitted(draft, &profile.stash) {
         return;
     }
     let Some((new_draft, requests)) = picked(option, draft, profile) else {
@@ -1218,16 +1270,12 @@ fn switch_fitting_choice(
         FittingChoice::Free => FittingChoice::Own,
         FittingChoice::Own => FittingChoice::Free,
     };
-    if let Ok(fitting) = draft.loadout_fitting(&profile.stash) {
-        let loadout = Loadout {
-            fitting,
-            ..profile.loadout.clone()
-        };
+    if let Ok(loadout) = draft.loadout(profile) {
         profiles.change(player.0, [ProfileRequest::SetLoadout(loadout)]);
     }
 }
 
-/// Buys what the player's own fitting lacks, and picks it once it flies.
+/// Buys what the player's own ship lacks, and picks it once it flies.
 fn buy_missing(
     _: On<Activate>,
     player: Res<ShownPlayer>,
@@ -1238,18 +1286,12 @@ fn buy_missing(
         return;
     };
     let missing = draft.missing(&profile.stash);
-    if missing.is_empty() || cost_of(&missing) > profile.stash.credits() {
+    if missing.is_empty() {
         return;
     }
-    let mut requests = vec![ProfileRequest::BuyModules(missing)];
-    // Taken in order: this one sees the modules bought.
-    if let Ok(fitting) = Fitting::new(draft.own.clone()) {
-        requests.push(ProfileRequest::SetLoadout(Loadout {
-            fitting: LoadoutFitting::Owned(fitting),
-            ..profile.loadout.clone()
-        }));
+    if let Some(requests) = buy_and_fly(&missing, draft, profile) {
+        profiles.change(player.0, requests);
     }
-    profiles.change(player.0, requests);
 }
 
 /// The stats, dimensions and problem of the shown player's draft; with an option focused,
@@ -1309,7 +1351,7 @@ fn show_fitting(
         ui::set_text(&mut text, format!("{:.2} × {:.2} M", size.y, size.x));
     }
     for mut text in &mut texts.p2() {
-        let shown = match draft.loadout_fitting(&profile.stash) {
+        let shown = match draft.loadout(profile) {
             Ok(_) => String::new(),
             Err(problem) => problem_text(problem),
         };
@@ -1388,21 +1430,22 @@ fn problem_text(problem: DraftProblem) -> String {
         DraftProblem::Invalid(FittingError::TooLong { segments, max }) => {
             format!("{segments} SEGMENTS, THE CORE ALLOWS {max}")
         }
-        DraftProblem::Missing(missing) => format!("NOT IN THE STASH: {}", module_list(&missing)),
+        DraftProblem::Missing(missing) => format!("NOT IN THE STASH: {}", gear_list(&missing)),
     }
 }
 
-/// `modules` by name, with their counts: `2 × FRAME, LARGE ENGINE`.
-fn module_list(modules: &[Module]) -> String {
-    Module::ALL
+/// The weapons and modules of `gear` by name, with their counts:
+/// `CANNON, 2 × FRAME, LARGE ENGINE`.
+fn gear_list(gear: &Gear) -> String {
+    let weapons = WeaponKind::ALL.map(|kind| (Thing::Weapon(kind), gear.weapon_count(kind)));
+    let modules = Module::ALL.map(|module| (Thing::Module(module), gear.module_count(module)));
+    weapons
         .into_iter()
-        .filter_map(|module| {
-            let count = modules.iter().filter(|&&listed| listed == module).count();
-            match count {
-                0 => None,
-                1 => Some(ui::module_name(module).to_string()),
-                _ => Some(format!("{count} × {}", ui::module_name(module))),
-            }
+        .chain(modules)
+        .filter_map(|(thing, count)| match count {
+            0 => None,
+            1 => Some(ui::thing_name(thing).to_string()),
+            _ => Some(format!("{count} × {}", ui::thing_name(thing))),
         })
         .collect::<Vec<_>>()
         .join(", ")
@@ -1433,9 +1476,9 @@ fn show_fitting_buttons(
         }
     };
     let missing = draft.missing(&profile.stash);
-    let cost = cost_of(&missing);
+    let cost = gear_price(&missing);
     for (button, children, disabled, mut node) in &mut buy {
-        set_caption(children, &format!("BUY MISSING MODULES {cost}"));
+        set_caption(children, &format!("BUY WHAT IS MISSING {cost}"));
         // Out of the way, and of the focus's reach, while there is nothing to buy.
         let display = match missing.is_empty() {
             true => Display::None,
@@ -1728,22 +1771,64 @@ mod tests {
     }
 
     #[test]
-    fn an_own_fitting_flies_once_the_stash_holds_its_modules() {
-        let mut draft = FittingDraft::of(&LoadoutFitting::Free);
-        let stash = Stash::default();
-        assert_eq!(draft.loadout_fitting(&stash), Ok(LoadoutFitting::Free));
+    fn an_own_ship_flies_once_the_stash_holds_its_modules_and_weapon() {
+        let mut draft = FittingDraft::of(&Loadout::default());
+        let mut profile = Profile::default();
+        assert_eq!(draft.loadout(&profile), Ok(Loadout::default()));
 
         draft.choice = FittingChoice::Own;
-        let medium = Fitting::default();
-        let modules = medium.spine().modules();
+        let own_medium = Loadout {
+            fitting: LoadoutFitting::Owned(Fitting::default()),
+            ..default()
+        };
+        let missing = own_medium.gear();
         assert_eq!(
-            draft.loadout_fitting(&stash),
-            Err(DraftProblem::Missing(modules.clone()))
+            draft.loadout(&profile),
+            Err(DraftProblem::Missing(missing.clone()))
         );
-        assert_eq!(draft.missing(&stash), modules);
+        assert_eq!(draft.missing(&profile.stash), missing);
+
+        profile.stash = stash_with(missing.modules);
+        let cannon = Gear {
+            weapons: vec![WeaponKind::Cannon],
+            ..default()
+        };
         assert_eq!(
-            draft.loadout_fitting(&stash_with(modules)),
-            Ok(LoadoutFitting::Owned(medium))
+            draft.loadout(&profile),
+            Err(DraftProblem::Missing(cannon.clone())),
+            "the free ship keeps its cannon"
+        );
+        assert_eq!(buy_and_fly(&cannon, &draft, &profile), None, "no credits");
+        earn(&mut profile, 100);
+        let requests = buy_and_fly(&cannon, &draft, &profile).unwrap();
+        let profile = changed(profile, requests);
+        assert_eq!(profile.loadout, own_medium);
+        assert_eq!(profile.stash.credits(), 0);
+        let cannon = Thing::Weapon(WeaponKind::Cannon);
+        assert_eq!(spares(cannon, &draft, &profile), 0, "it is fitted");
+    }
+
+    /// The free ship always flies: with its cannon if the stash lacks the weapon picked.
+    #[test]
+    fn the_free_ship_falls_back_on_its_cannon() {
+        let mut profile = Profile::default();
+        let mut draft = FittingDraft::of(&Loadout::default());
+        draft.picked_weapon = WeaponKind::ChargeCannon;
+        assert_eq!(draft.loadout(&profile), Ok(Loadout::default()));
+
+        profile.stash.put(&Gear {
+            weapons: vec![WeaponKind::ChargeCannon],
+            ..default()
+        });
+        let loadout = draft.loadout(&profile).unwrap();
+        assert_eq!(loadout.weapon, WeaponKind::ChargeCannon);
+
+        let free_cannon = LoadoutOption::Weapon(WeaponKind::Cannon);
+        let (_, requests) = picked(&free_cannon, &draft, &profile).unwrap();
+        assert_eq!(
+            requests,
+            [ProfileRequest::SetLoadout(Loadout::default())],
+            "nothing to buy"
         );
     }
 
@@ -1752,14 +1837,14 @@ mod tests {
     #[test]
     fn picking_an_option_buys_it() {
         let own = StockFitting::Light.fitting();
-        let mut profile = Profile {
-            stash: stash_with(own.spine().modules()),
-            loadout: Loadout {
-                fitting: LoadoutFitting::Owned(own.clone()),
-                ..default()
-            },
+        let loadout = Loadout {
+            fitting: LoadoutFitting::Owned(own.clone()),
+            ..default()
         };
-        let draft = FittingDraft::of(&profile.loadout.fitting);
+        let mut stash = Stash::default();
+        stash.put(&loadout.gear());
+        let mut profile = Profile { stash, loadout };
+        let draft = FittingDraft::of(&profile.loadout);
         let ram = Module::Bow(Bow::Ram);
         let ram_bow = LoadoutOption::Spine(option(own.spine(), SpineSlot::Bow, Some(ram)));
         assert_eq!(picked(&ram_bow, &draft, &profile), None, "no credits");
@@ -1770,7 +1855,7 @@ mod tests {
         let profile = changed(profile, requests);
         assert_eq!(draft.own.bow, Bow::Ram);
         assert_eq!(profile.loadout.fitting.fitting().spine().bow, Bow::Ram);
-        assert_eq!(profile.stash.credits(), credits - module_price(ram));
+        assert_eq!(profile.stash.credits(), credits - price(Thing::Module(ram)));
         assert_eq!(
             spares(Thing::Module(ram), &draft, &profile),
             0,
@@ -1796,7 +1881,7 @@ mod tests {
     fn changing_the_free_ship_starts_an_own_one() {
         let mut profile = Profile::default();
         earn(&mut profile, 10_000);
-        let draft = FittingDraft::of(&LoadoutFitting::Free);
+        let draft = FittingDraft::of(&Loadout::default());
         let ram = Module::Bow(Bow::Ram);
         let ram_bow = LoadoutOption::Spine(option(&draft.spine(), SpineSlot::Bow, Some(ram)));
         let (draft, requests) = picked(&ram_bow, &draft, &profile).unwrap();
@@ -1804,8 +1889,10 @@ mod tests {
         let profile = changed(profile, requests);
         assert_eq!(profile.loadout.fitting, LoadoutFitting::Free);
         assert!(matches!(
-            draft.loadout_fitting(&profile.stash),
-            Err(DraftProblem::Missing(missing)) if !missing.contains(&ram)
+            draft.loadout(&profile),
+            Err(DraftProblem::Missing(missing))
+                if missing.module_count(ram) == 0
+                    && missing.weapon_count(WeaponKind::Cannon) == 1
         ));
     }
 

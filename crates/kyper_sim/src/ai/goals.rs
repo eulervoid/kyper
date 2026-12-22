@@ -15,9 +15,10 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use rand::RngExt;
 
+use super::combat::{StationaryFighter, is_charging};
 use super::gear::gear_grade;
 use super::loot::LootSense;
-use super::{AiConfig, AiGoal, AiPilot, OwnRig};
+use super::{AiConfig, AiGoal, AiPilot, FleeReason, OwnRig};
 use crate::SimTick;
 use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidShape};
@@ -32,7 +33,7 @@ use crate::guards::{GuardConfig, GuardScout, GuardShip, firepower};
 use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig};
 use crate::inventory::InventoryConfig;
-use crate::item::{ItemConfig, ItemKind};
+use crate::item::{ItemConfig, ItemKind, ItemUse};
 use crate::light::{ContactKind, LightConfig, Sight};
 use crate::match_loop::{MatchSettings, RunningMatch};
 use crate::megastructure::{MegastructureFootprint, MegastructureOpenings};
@@ -97,17 +98,10 @@ pub(crate) struct GoalWorld<'w, 's> {
     >,
     canisters: Query<'w, 's, (Entity, &'static Canister, &'static Position)>,
     pickups: Query<'w, 's, (Entity, &'static Position, &'static Pickup)>,
-    asteroids: Query<
-        'w,
-        's,
-        (
-            Entity,
-            &'static Position,
-            &'static CrystalDeposit,
-            Option<&'static AsteroidShape>,
-        ),
-        With<Asteroid>,
-    >,
+    /// The rocks that hold crystals.
+    asteroids: Query<'w, 's, (Entity, &'static Position, &'static CrystalDeposit), With<Asteroid>>,
+    /// Every rock, to hide behind.
+    rocks: Query<'w, 's, (&'static Position, &'static AsteroidShape), With<Asteroid>>,
     seekers: Query<'w, 's, &'static Seeker>,
     scouts: Query<'w, 's, &'static GuardScout>,
     derelicts: Query<
@@ -156,7 +150,10 @@ struct Situation<'a> {
     sight: &'a Sight,
     shield: &'a Shield,
     health: &'a Health,
+    item_use: &'a ItemUse,
     fitting: &'a Fitting,
+    /// Fights like a [`StationaryFighter`].
+    stationary: bool,
     sense: LootSense<'a>,
     /// The weapon it fights with ([`combat_weapon`]).
     weapon: WeaponKind,
@@ -187,9 +184,9 @@ pub(crate) fn choose_goals(
             (&Hold, &CanisterMounts, &Drill, &Salvage),
             &Weapons,
             &Sight,
-            &Shield,
-            &Health,
+            (&Shield, &Health, &ItemUse),
             &Fitting,
+            Has<StationaryFighter>,
         ),
         Without<ShipInactive>,
     >,
@@ -202,9 +199,9 @@ pub(crate) fn choose_goals(
         (hold, mounts, drill, salvage),
         weapons,
         sight,
-        shield,
-        health,
+        (shield, health, item_use),
         fitting,
+        stationary,
     ) in &mut pilots
     {
         if tick < pilot.next_think_tick {
@@ -212,6 +209,9 @@ pub(crate) fn choose_goals(
         }
         pilot.next_think_tick = tick + config.think_interval_ticks as u64;
         pilot.aim_error = rng.random_range(-config.aim_error..=config.aim_error);
+        pilot.dodge_reaction_ticks = rng.random_range(
+            config.shortest_dodge_reaction_ticks..=config.longest_dodge_reaction_ticks,
+        );
         let here = position.0;
         let weapon = combat_weapon(weapons, hold, &world.weapon_configs);
         pilot.rig = pilot
@@ -226,7 +226,9 @@ pub(crate) fn choose_goals(
             sight,
             shield,
             health,
+            item_use,
             fitting,
+            stationary,
             sense: LootSense {
                 hold,
                 weapons,
@@ -249,6 +251,7 @@ pub(crate) fn choose_goals(
         let goal = shoot_seeker(&situation, &world)
             .or_else(|| shoot_scout(&situation, &world))
             .or_else(|| flee(&situation, &world))
+            .or_else(|| take_cover(&situation, &world))
             .or_else(|| engage(&situation, &world))
             .or_else(|| extraction::leave(&situation, &world, way_out, spare_secs))
             .or_else(|| search(&situation, &world))
@@ -263,6 +266,14 @@ pub(crate) fn choose_goals(
                 .max(tick + config.reaction_ticks as u64);
         }
         pilot.goal = goal;
+        let under_charge = situation.enemy.is_some_and(|enemy| {
+            world.ships.get(enemy).is_ok_and(|(_, weapons, ..)| {
+                is_charging(weapons.active(), *world.tick, pilot.dodge_reaction_ticks)
+            })
+        });
+        pilot
+            .weave
+            .advance(*world.tick, under_charge, config, &mut rng);
     }
 }
 
@@ -363,55 +374,177 @@ fn shoot_scout(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
     })
 }
 
-/// Flee an enemy that would win the fight, and keep fleeing while it is in sight, then for
-/// `flee_ticks` more.
+/// Flee an enemy that would win the fight, until the odds have clearly turned or, once it is
+/// out of sight, for `flee_ticks` more. Also break off a fight that drags on with a hold full
+/// enough to evacuate, for `flee_ticks`.
 fn flee(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
     let (tick, config) = (world.tick.0, &world.config);
-    let fleeing = matches!(situation.goal, AiGoal::Flee { .. });
-    match situation.enemy {
-        Some(threat) if fleeing || outmatched(situation, world, threat) => {
-            let here = situation.here;
-            let threat_position = world.ships.get(threat).map_or(here, |(p, ..)| p.0);
-            let cover = world.asteroids.iter().filter_map(|(_, p, _, shape)| {
-                let radius = shape?
-                    .vertices
-                    .iter()
-                    .map(|v| v.length())
-                    .fold(0.0, f32::max);
-                (radius >= config.cover_radius).then_some((p.0, radius))
-            });
-            Some(AiGoal::Flee {
-                threat,
-                hide_at: hiding_spot(here, threat_position, cover, config, &world.arena),
-                until_tick: tick + config.flee_ticks as u64,
-            })
+    let flee_from = |threat, reason, until_tick| {
+        let threat_position = world
+            .ships
+            .get(threat)
+            .map_or(situation.here, |(p, ..)| p.0);
+        AiGoal::Flee {
+            threat,
+            reason,
+            hide_at: hiding_spot(
+                situation.here,
+                threat_position,
+                cover(world),
+                config,
+                &world.arena,
+            ),
+            until_tick,
         }
-        // Keep hiding for a while once it is out of sight.
-        Some(_) | None => {
-            if let AiGoal::Flee { until_tick, .. } = situation.goal
-                && tick < until_tick
-            {
-                Some(situation.goal)
-            } else {
-                None
+    };
+    let for_a_while = tick + config.flee_ticks as u64;
+    if let AiGoal::Flee {
+        threat,
+        reason,
+        until_tick,
+        ..
+    } = situation.goal
+    {
+        let threat_near = situation.sight.visible.contains(&threat)
+            && world
+                .ships
+                .get(threat)
+                .is_ok_and(|(p, ..)| p.0.distance(situation.here) <= config.engage_range);
+        let chaser = if threat_near {
+            Some(threat)
+        } else {
+            situation.enemy
+        };
+        return match (chaser, reason) {
+            (Some(chaser), FleeReason::Outmatched) => (situation.stationary
+                || outmatched(situation, world, chaser, config.rally_margin))
+            .then(|| flee_from(chaser, reason, for_a_while)),
+            (Some(chaser), FleeReason::Stalemate) => {
+                if outmatched(situation, world, chaser, 1.0) {
+                    Some(flee_from(chaser, FleeReason::Outmatched, for_a_while))
+                } else {
+                    (tick < until_tick).then(|| flee_from(chaser, reason, until_tick))
+                }
             }
-        }
+            // Keep hiding for a while once it is out of sight.
+            (None, _) => (tick < until_tick).then_some(situation.goal),
+        };
     }
+    let enemy = situation.enemy?;
+    if outmatched(situation, world, enemy, 1.0) {
+        return Some(flee_from(enemy, FleeReason::Outmatched, for_a_while));
+    }
+    let drags_on = if let AiGoal::Engage {
+        enemy: engaged,
+        fire_from_tick,
+    } = situation.goal
+    {
+        engaged == enemy && tick >= fire_from_tick + config.stalemate_ticks as u64
+    } else {
+        false
+    };
+    (drags_on && situation.fill >= config.evacuate_fill && !situation.stationary)
+        .then(|| flee_from(enemy, FleeReason::Stalemate, for_a_while))
+}
+
+/// The rocks big enough to hide behind (centre, radius).
+fn cover(world: &GoalWorld) -> impl Iterator<Item = (Vec2, f32)> {
+    world.rocks.iter().filter_map(|(p, shape)| {
+        let radius = shape
+            .vertices
+            .iter()
+            .map(|v| v.length())
+            .fold(0.0, f32::max);
+        (radius >= world.config.cover_radius).then_some((p.0, radius))
+    })
+}
+
+/// In a fight, with the shield broken and a charge to restore it, get behind a near rock.
+/// The charge is used on the way (`items::use_items`), so the shield is back sooner; behind
+/// the rock the pilot uses the others it has room for, then comes back.
+fn take_cover(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
+    let (tick, config) = (world.tick.0, &world.config);
+    if situation.stationary {
+        return None;
+    }
+    let restoring = match situation.item_use {
+        ItemUse::Using { kind, .. } => *kind == ItemKind::ShieldCharge,
+        ItemUse::Idle => false,
+    };
+    let charges = situation.hold.count(ItemKind::ShieldCharge);
+    let spot = |enemy| {
+        let (enemy_position, ..) = world.ships.get(enemy).ok()?;
+        spot_behind_rock(situation.here, enemy_position.0, cover(world), config)
+            .filter(|spot| spot.distance(situation.here) <= config.cover_range)
+    };
+    if let AiGoal::TakeCover {
+        enemy,
+        fire_from_tick,
+        hide_at,
+        until_tick,
+    } = situation.goal
+    {
+        let more_to_use =
+            charges > 0 && tops_up(situation.shield, world.item_config.shield_charge_amount);
+        if tick >= until_tick || !(restoring || more_to_use) {
+            return None;
+        }
+        let sees_enemy = situation.sight.visible.contains(&enemy);
+        return Some(AiGoal::TakeCover {
+            enemy,
+            // Seeing it again takes the reaction time again.
+            fire_from_tick: if sees_enemy {
+                fire_from_tick
+            } else {
+                tick + config.reaction_ticks as u64
+            },
+            hide_at: if sees_enemy {
+                spot(enemy).unwrap_or(hide_at)
+            } else {
+                hide_at
+            },
+            until_tick,
+        });
+    }
+    let AiGoal::Engage {
+        enemy,
+        fire_from_tick,
+    } = situation.goal
+    else {
+        return None;
+    };
+    let needs_cover = situation.enemy == Some(enemy)
+        && situation.shield.is_broken()
+        && (restoring || charges > 0);
+    if !needs_cover {
+        return None;
+    }
+    Some(AiGoal::TakeCover {
+        enemy,
+        fire_from_tick,
+        hide_at: spot(enemy)?,
+        until_tick: tick + config.cover_ticks as u64,
+    })
+}
+
+/// Whether `shield` has room for all a shield charge restores (`amount`).
+pub(super) fn tops_up(shield: &Shield, amount: f32) -> bool {
+    shield.charge + amount <= shield.max
 }
 
 /// Whether `enemy` would win a fight against the pilot. The Guards fight together, so the
 /// ones in sight count as one enemy. The more crystals it carries, the more
 /// there is to lose: the better the odds it takes to fight. Rockets and other gear are no
 /// reason to run. Better gear makes a pilot bolder: the worse the odds
-/// it takes.
-fn outmatched(situation: &Situation, world: &GoalWorld, enemy: Entity) -> bool {
+/// it takes. `margin` asks for that much better odds still.
+fn outmatched(situation: &Situation, world: &GoalWorld, enemy: Entity, margin: f32) -> bool {
     let config = &world.config;
     let Ok((.., guard)) = world.ships.get(enemy) else {
         return false;
     };
     let crystal_grams = situation.hold.crystals().units() * world.hold_config.crystal_grams;
     let cargo = (crystal_grams as f32 / situation.hold.capacity_grams().max(1) as f32).min(1.0);
-    let odds = config.flee_odds * (1.0 + config.cargo_caution * cargo)
+    let odds = margin * config.flee_odds * (1.0 + config.cargo_caution * cargo)
         / (1.0 + config.gear_boldness * gear_grade(situation.fitting.spine()) as f32);
     let enemies: Vec<_> = if guard.is_some() {
         situation
@@ -462,6 +595,11 @@ fn engage(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
     let fire_from_tick = if let AiGoal::Engage {
         enemy: engaged,
         fire_from_tick,
+    }
+    | AiGoal::TakeCover {
+        enemy: engaged,
+        fire_from_tick,
+        ..
     } = situation.goal
         && engaged == enemy
     {
@@ -502,7 +640,7 @@ fn search(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
             point: noise.position,
             until_tick,
         });
-    if let AiGoal::Engage { enemy, .. } = situation.goal {
+    if let AiGoal::Engage { enemy, .. } | AiGoal::TakeCover { enemy, .. } = situation.goal {
         let lost = situation
             .sight
             .contact(enemy)
@@ -597,6 +735,19 @@ fn hiding_spot(
     arena: &ArenaConfig,
 ) -> Vec2 {
     let away = (here - threat).normalize_or(Vec2::X);
+    spot_behind_rock(here, threat, cover, config)
+        .unwrap_or((here + away * config.hide_range).clamp_length_max(arena.radius * 0.9))
+}
+
+/// The nearest spot behind a rock of `cover` (centre, radius), seen from `threat`, that lies
+/// farther from it than a pilot at `here`.
+fn spot_behind_rock(
+    here: Vec2,
+    threat: Vec2,
+    cover: impl Iterator<Item = (Vec2, f32)>,
+    config: &AiConfig,
+) -> Option<Vec2> {
+    let away = (here - threat).normalize_or(Vec2::X);
     let threat_distance = here.distance(threat);
     cover
         .filter(|(rock, _)| rock.distance(here) <= config.hide_range)
@@ -605,5 +756,4 @@ fn hiding_spot(
         })
         .filter(|spot| spot.distance(threat) > threat_distance)
         .min_by(|a, b| a.distance(here).total_cmp(&b.distance(here)))
-        .unwrap_or((here + away * config.hide_range).clamp_length_max(arena.radius * 0.9))
 }

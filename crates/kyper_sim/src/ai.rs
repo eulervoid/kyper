@@ -3,7 +3,8 @@
 //!
 //! Each pilot re-evaluates its goal every few ticks. Emergencies come first, by priority:
 //! shoot down a seeker hunting it, then a Guard scout signalling about it (PLAN §9.4), flee a
-//! visible enemy it expects to lose against and hide behind a rock, fight a visible enemy.
+//! visible enemy it expects to lose against and hide behind a rock, fight a visible enemy, taking
+//! cover to restore a broken shield.
 //! Then it gets out in time: with a full-ish hold, or while an extraction still fits before
 //! the match ends (with precious cargo, before the Lockdown), it flies to an extraction zone,
 //! calls a transport and docks with it, or in respawn matches tethers it and loads it. Then it
@@ -26,9 +27,11 @@
 //!
 //! By topic: `config` tunes them, `goals` chooses each pilot's goal (`goals::extraction`
 //! when to leave, `goals::jobs` what pays best), `flying` turns it
-//! into input, `items` uses what the hold carries, `steering` keeps them off rocks and
+//! into input, `combat` moves it in a fight, `items` uses what the hold
+//! carries, `steering` keeps them off rocks and
 //! mines; `loot` judges what to take, `gear` rolls what they start with.
 
+mod combat;
 mod config;
 mod flying;
 mod gear;
@@ -56,6 +59,7 @@ use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipConfig, nearest_distance, spawn_ship};
 use crate::weapon::Weapons;
 use crate::{SimSet, is_authoritative};
+pub use combat::{CircleDirection, StationaryFighter, Weave};
 pub use config::AiConfig;
 use flying::fly_to_goals;
 pub use gear::StartingGearOdds;
@@ -74,6 +78,11 @@ pub struct AiPilot {
     pub next_launch_tick: u64,
     /// The mining rig it set and means to come back to.
     pub rig: Option<OwnRig>,
+    /// Which way it circles its enemy for now.
+    pub weave: Weave,
+    /// How long (ticks) it takes to notice a shell, a rocket or a charging gun, within
+    /// `AiConfig`'s dodge reaction range.
+    pub dodge_reaction_ticks: u32,
 }
 
 /// What a pilot remembers of a mining rig it set.
@@ -93,6 +102,8 @@ impl Default for AiPilot {
             aim_error: 0.0,
             next_launch_tick: 0,
             rig: None,
+            weave: Weave::default(),
+            dodge_reaction_ticks: 0,
         }
     }
 }
@@ -110,11 +121,12 @@ pub enum AiGoal {
         scout: Entity,
         fire_from_tick: u64,
     },
-    /// Get away from `threat`, an enemy it expects to lose against: hide at `hide_at`,
-    /// behind a rock from where it last saw the threat, and keep out of sight until
-    /// `until_tick`. Fires back only if the threat comes close.
+    /// Get away from `threat`, for `reason`: hide at `hide_at`, behind a rock from where it
+    /// last saw the threat, and keep out of sight until `until_tick`. Fires back only if the
+    /// threat comes close.
     Flee {
         threat: Entity,
+        reason: FleeReason,
         hide_at: Vec2,
         until_tick: u64,
     },
@@ -122,6 +134,15 @@ pub enum AiGoal {
     Engage {
         enemy: Entity,
         fire_from_tick: u64,
+    },
+    /// In a fight with `enemy`, slip behind a rock at `hide_at` while it restores its shield,
+    /// until `until_tick` at the latest, then come back. Fires on while it sees the enemy,
+    /// from `fire_from_tick`.
+    TakeCover {
+        enemy: Entity,
+        fire_from_tick: u64,
+        hide_at: Vec2,
+        until_tick: u64,
     },
     /// Lost sight of the enemy it fought, or heard a noise it can't see the source of: fly
     /// to `point`, where it expects the enemy or heard the noise, with the lights on and
@@ -178,6 +199,15 @@ pub enum AiGoal {
     },
 }
 
+/// Why a pilot runs from an enemy.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FleeReason {
+    /// It expects to lose: until the odds have turned.
+    Outmatched,
+    /// The fight dragged on with a full hold to lose: for a while, then it decides afresh.
+    Stalemate,
+}
+
 impl AiGoal {
     /// Whether the pilot fights for this goal, with the best weapon aboard.
     fn fights(self) -> bool {
@@ -186,6 +216,7 @@ impl AiGoal {
             | AiGoal::ShootScout { .. }
             | AiGoal::Flee { .. }
             | AiGoal::Engage { .. }
+            | AiGoal::TakeCover { .. }
             | AiGoal::Raid { .. } => true,
             AiGoal::Idle
             | AiGoal::Search { .. }

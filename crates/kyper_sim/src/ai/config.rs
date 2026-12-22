@@ -88,6 +88,31 @@ pub struct AiConfig {
     /// are its own, so killing one pays off with them (a destroyed ship drops no free
     /// loadout).
     pub starting_gear: StartingGearOdds,
+    /// In a fight a pilot circles its enemy at this speed (m/s), relative to it, and turns
+    /// round after a random time between `shortest_weave_ticks` and `weave_ticks`, checked
+    /// each time it thinks.
+    pub strafe_speed: f32,
+    pub shortest_weave_ticks: u32,
+    pub weave_ticks: u32,
+    /// Top speed (m/s) in a fight: faster than cruising, to stay on an enemy that runs.
+    pub fight_speed: f32,
+    /// Distance (m) to close in to on an enemy that runs or can't answer: its shield is
+    /// broken, or its gun overheated, being swapped in or still charging. Out of an AI
+    /// ship's `cornered_range`.
+    pub press_range: f32,
+    /// How long (ticks) a pilot takes to notice a shell or rocket coming, or a gun charging:
+    /// drawn anew from this range each time it thinks, so it dodges some and not others.
+    pub shortest_dodge_reaction_ticks: u32,
+    pub longest_dodge_reaction_ticks: u32,
+    /// It dodges a shell or rocket that gets to it within this long (s).
+    pub dodge_secs: f32,
+    /// With its shield broken and a charge to use, a pilot takes cover behind a rock (at
+    /// least `cover_radius` across) if the spot is this close (m), for at most `cover_ticks`.
+    pub cover_range: f32,
+    pub cover_ticks: u32,
+    /// Break off a fight that has gone on this long (ticks) with a hold full enough to
+    /// evacuate.
+    pub stalemate_ticks: u32,
     /// Hold a grenade launcher's fire while the target is closer than its blast radius
     /// plus this (m), out of its own blast.
     pub blast_margin: f32,
@@ -102,7 +127,11 @@ pub struct AiConfig {
     /// fitting's (`gear::gear_grade`) lowers the odds it takes to fight by this share
     /// (`odds / (1 + gear_boldness × grade)`).
     pub gear_boldness: f32,
-    /// How long (ticks) a fleeing pilot keeps hiding once it no longer sees the enemy.
+    /// A fleeing pilot turns to fight once its odds are this much better than what it takes
+    /// a fight at.
+    pub rally_margin: f32,
+    /// How long (ticks) a fleeing pilot keeps hiding once it no longer sees the enemy, and
+    /// how long it keeps away from one it broke off a stalemate with.
     pub flee_ticks: u32,
     /// A fleeing pilot hides behind a rock at least `cover_radius` (m) across, within
     /// `hide_range` (m), this far (m) beyond the rock's far side from the enemy.
@@ -200,6 +229,18 @@ impl Default for AiConfig {
             // The hull reaches 1.4 m out from the centre; the openings are at least 18 m wide.
             megastructure_clearance: 4.0,
             starting_gear: StartingGearOdds::default(),
+            strafe_speed: 10.0,
+            shortest_weave_ticks: 24,
+            weave_ticks: 72,
+            fight_speed: 18.0,
+            press_range: 13.0,
+            shortest_dodge_reaction_ticks: 16,
+            longest_dodge_reaction_ticks: 48,
+            dodge_secs: 1.0,
+            // The spot behind a rock right beside it is some 18 m off.
+            cover_range: 30.0,
+            cover_ticks: 5 * TICK_HZ as u32,
+            stalemate_ticks: 15 * TICK_HZ as u32,
             blast_margin: 2.5,
             // Even odds are worth a fight; worse are not.
             flee_odds: 1.0,
@@ -207,6 +248,7 @@ impl Default for AiConfig {
             cargo_caution: 1.0,
             // A ram bow and strong jets (grade 3) take a fight at about 0.7 odds.
             gear_boldness: 0.15,
+            rally_margin: 1.25,
             flee_ticks: 6 * TICK_HZ as u32,
             hide_range: 70.0,
             cover_radius: 3.0,

@@ -66,7 +66,7 @@ pub(super) fn look_after(
     sight: &Sight,
     world: &GoalWorld,
 ) -> Option<OwnRig> {
-    let (_, rock_position, deposit, _) = world.asteroids.get(rig.rock).ok()?;
+    let (_, rock_position, deposit) = world.asteroids.get(rig.rock).ok()?;
     let there = rock_position.0.distance(here) <= world.config.rig_visit_radius * 0.5;
     if !there
         || world.tick.0 < rig.visit_from_tick
@@ -118,10 +118,10 @@ pub(super) fn settings(
     world
         .asteroids
         .iter()
-        .filter(move |(_, position, deposit, _)| {
+        .filter(move |(_, position, deposit)| {
             ready && deposit.reserve > 0 && position.0.distance(situation.here) <= config.mine_range
         })
-        .filter_map(move |(rock, position, deposit, _)| {
+        .filter_map(move |(rock, position, deposit)| {
             let units = units_per_visit(
                 config,
                 &world.rig_config,
@@ -145,7 +145,7 @@ pub(super) fn settings(
 pub(super) fn visit(situation: &Situation, world: &GoalWorld) -> Option<Job> {
     let config = &world.config;
     let rig = situation.rig?;
-    let (_, rock_position, deposit, _) = world.asteroids.get(rig.rock).ok()?;
+    let (_, rock_position, deposit) = world.asteroids.get(rig.rock).ok()?;
     let overdue_ticks = world.tick.0.checked_sub(rig.visit_from_tick)?;
     let canister_units = world.rig_config.canister_units;
     let more_canisters = (overdue_ticks / canister_ticks(world).max(1)) as u32;

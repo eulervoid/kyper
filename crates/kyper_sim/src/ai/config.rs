@@ -24,6 +24,24 @@ pub struct AiConfig {
     pub burst_pause_ticks: u32,
     /// Call a transport and evacuate once the hold is this full (0..1).
     pub evacuate_fill: f32,
+    /// A pilot leaves early enough to be out this long (s) before the match ends, or, with
+    /// `precious_cargo` (credits) or more aboard, before the Guards' Lockdown.
+    pub leave_margin_secs: f32,
+    pub precious_cargo: f32,
+    /// How fast (m/s) a pilot reckons it gets across the arena, rocks and all.
+    pub travel_speed: f32,
+    /// How long (s) a pilot reckons docking takes, once its transport is there.
+    pub docking_secs: f32,
+    /// The job a pilot is at counts this many times what it pays: it turns only to one that
+    /// pays clearly better.
+    pub job_stickiness: f32,
+    /// An enemy a pilot knows of this close (m) to a job or the way there makes it worth
+    /// less, the closer the enemy the more.
+    pub danger_range: f32,
+    /// How long (s) a pilot reckons it takes to beam a vein and clamp the drill on, once at
+    /// it, and to collect the spill of a transport it shot down.
+    pub drill_setup_secs: f32,
+    pub spill_secs: f32,
     /// Choosing an extraction zone to call from, a pilot weighs each zone's route (m) plus
     /// this (m) for each enemy it sees within `zone_danger_range` (m) of the zone and each
     /// rival transport called there.
@@ -38,7 +56,7 @@ pub struct AiConfig {
     /// Distance (m) off the vein to head for while beaming it, before the drill flies the
     /// ship in.
     pub mining_standoff: f32,
-    /// Salvage derelicts with sealed hatches this close (m) while no enemy is in sight.
+    /// Salvage derelicts this close (m).
     pub salvage_range: f32,
     /// Distance (m) to keep off a derelict's hull (its bounding radius) while beaming it.
     pub salvage_standoff: f32,
@@ -117,6 +135,14 @@ impl Default for AiConfig {
             burst_ticks: 16,
             burst_pause_ticks: 48,
             evacuate_fill: 0.6,
+            leave_margin_secs: 12.0,
+            precious_cargo: 40.0,
+            travel_speed: 10.0,
+            docking_secs: 3.0,
+            job_stickiness: 1.5,
+            danger_range: 50.0,
+            drill_setup_secs: 5.0,
+            spill_secs: 6.0,
             // Worth flying about half the arena round to avoid a fight.
             zone_danger_cost: 150.0,
             zone_danger_range: 60.0,

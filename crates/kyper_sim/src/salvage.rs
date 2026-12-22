@@ -148,6 +148,15 @@ impl SalvageConfig {
             DerelictKind::Ship(_) => self.ship_ticks,
         }
     }
+
+    /// What a sealed hatch of a `kind` may hold, as far as anyone can tell from outside. An
+    /// abandoned ship's cargo isn't rolled; a wreck's is the best guess.
+    pub fn loot_table(&self, kind: &DerelictKind) -> &LootTable {
+        match kind {
+            DerelictKind::Wreck | DerelictKind::Ship(_) => &self.wreck_loot,
+            DerelictKind::Satellite => &self.satellite_loot,
+        }
+    }
 }
 
 /// Relative odds of what a hatch holds. The weights don't need to add up to 1.
@@ -187,7 +196,15 @@ impl LootTable {
     pub fn roll(&self, rng: &mut SimRng) -> Loot {
         // Rolled whether or not the hatch holds crystals, so every loot is a plain value.
         let units = rng.random_range(self.min_crystals..=self.max_crystals.max(self.min_crystals));
-        let odds = [
+        // All weights zero (or broken): an empty hatch.
+        self.odds(units)
+            .choose_weighted(&mut **rng, |&(weight, _)| weight.max(0.0))
+            .map_or(Loot::Nothing, |&(_, loot)| loot)
+    }
+
+    /// Everything a hatch may hold with its weight, crystals coming in `crystal_units`.
+    pub fn odds(&self, crystal_units: u32) -> Vec<(f32, Loot)> {
+        vec![
             (self.shield_charge, Loot::Item(ItemKind::ShieldCharge)),
             (self.basic_probe, Loot::Item(ItemKind::BasicProbe)),
             (self.drone_probe, Loot::Item(ItemKind::DroneProbe)),
@@ -203,7 +220,7 @@ impl LootTable {
                 self.crystals,
                 Loot::Crystals {
                     kind: CrystalKind::Rare,
-                    units,
+                    units: crystal_units,
                 },
             ),
             (self.mining_laser, Loot::Weapon(WeaponKind::MiningLaser)),
@@ -229,10 +246,7 @@ impl LootTable {
             ),
             (self.cargo_pod, Loot::Module(Module::CargoPod)),
             (self.nothing, Loot::Nothing),
-        ];
-        // All weights zero (or broken): an empty hatch.
-        odds.choose_weighted(&mut **rng, |&(weight, _)| weight.max(0.0))
-            .map_or(Loot::Nothing, |&(_, loot)| loot)
+        ]
     }
 }
 

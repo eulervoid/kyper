@@ -7824,7 +7824,7 @@ fn a_found_weapon_goes_into_the_hold_swaps_in_and_drops_on_death() {
         })
         .collect();
     let [(cannon, WeaponKind::ChargeCannon)] = dropped[..] else {
-        panic!("the fitted charge cannon dropped, but not the spare free cannon: {dropped:?}")
+        panic!("the fitted charge cannon drops, but not the free ship's cannon: {dropped:?}")
     };
 
     // The rival flies over it and takes it.
@@ -8036,7 +8036,7 @@ fn a_shell_that_runs_out_explodes_where_it_is() {
 
 /// One wreck hatch in five holds a mining laser, a little fewer a charge cannon, one in
 /// fourteen a grenade launcher, about one in ten a module, one in a hundred a large core;
-/// satellites never hold a weapon or a module, and none holds the free cannon.
+/// satellites never hold a weapon or a module, and none holds a cannon.
 #[test]
 fn wreck_hatches_hold_weapons_and_modules_at_their_odds() {
     use kyper_sim::salvage::Loot;
@@ -8053,7 +8053,7 @@ fn wreck_hatches_hold_weapons_and_modules_at_their_odds() {
             Loot::Weapon(WeaponKind::MiningLaser) => lasers += 1,
             Loot::Weapon(WeaponKind::ChargeCannon) => charge_cannons += 1,
             Loot::Weapon(WeaponKind::GrenadeLauncher) => launchers += 1,
-            Loot::Weapon(WeaponKind::Cannon) => panic!("a hatch never holds the free cannon"),
+            Loot::Weapon(WeaponKind::Cannon) => panic!("a hatch never holds a cannon"),
             Loot::Module(module) => {
                 assert!(
                     matches!(
@@ -8843,6 +8843,21 @@ fn an_abandoned_ship_becomes_a_derelict_holding_what_it_carried() {
             .all(|spot| spot.state == SpotState::Sealed)
     );
     assert_eq!(velocity.0, Vec2::new(1.5, 0.0), "it drifts on");
+}
+
+/// Whoever salvages an abandoned free ship finds the cannon it had found, not its own.
+#[test]
+fn an_abandoned_free_ship_does_not_hold_its_cannon() {
+    use kyper_sim::salvage::{DerelictLoot, Loot};
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    give_spare(&mut app, ship, WeaponKind::Cannon);
+    app.world_mut().trigger(AbandonShip { entity: ship });
+    app.world_mut().flush();
+    let mut loot = app.world_mut().query::<&DerelictLoot>();
+    let loot = &loot.single(app.world()).unwrap().0;
+    assert_eq!(*loot, [Loot::Weapon(WeaponKind::Cannon)]);
 }
 
 /// A module taken from a hatch goes into the hold as gear, by its weight; it isn't fitted.
@@ -9972,25 +9987,110 @@ fn a_destroyed_ship_loses_its_loadout() {
     );
 }
 
+fn pickups(app: &mut App) -> Vec<Pickup> {
+    let mut pickups = app.world_mut().query::<&Pickup>();
+    pickups.iter(app.world()).cloned().collect()
+}
+
+/// Puts a spare `kind` into the ship's hold, as if found.
+fn give_spare(app: &mut App, ship: Entity, kind: WeaponKind) {
+    let config = app.world().resource::<HoldConfig>().clone();
+    let mut hold = app.world_mut().get_mut::<Hold>(ship).unwrap();
+    assert!(hold.add(Thing::Weapon(kind), &config));
+}
+
 /// Anyone has the free loadout for nothing, so it isn't loot: neither the free fitting's
-/// modules nor the free weapon, or kills would mostly drop cannons.
+/// modules nor its cannon drop, or are lost.
 #[test]
 fn the_free_loadout_drops_nothing() {
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     destroy_ship(&mut app, ship);
-    let dropped: Vec<Pickup> = app
-        .world_mut()
-        .query::<&Pickup>()
-        .iter(app.world())
-        .cloned()
-        .collect();
-    assert_eq!(dropped, []);
+    assert_eq!(pickups(&mut app), []);
+    assert_eq!(app.world().get::<Haul>(ship), Some(&Haul::default()));
 }
 
-/// An AI ship that starts with a found weapon carries the cannon to fall back on, still has
-/// room to mine into with a mining rig aboard, and a kill drops the found weapon, the rig
-/// and its own modules.
+/// Of two cannons aboard the free ship one is the ship's own; the found one is real.
+#[test]
+fn a_cannon_found_with_the_free_ship_drops() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    give_spare(&mut app, ship, WeaponKind::Cannon);
+    destroy_ship(&mut app, ship);
+    assert_eq!(pickups(&mut app), [Pickup::Weapon(WeaponKind::Cannon)]);
+    assert!(app.world().get::<Haul>(ship).unwrap().lost.is_empty());
+}
+
+/// What the free ship at (0, -12) banks when it leaves on a transport with `spares`.
+fn weapons_extracted_with(spares: &[WeaponKind]) -> Vec<WeaponKind> {
+    let mut app = small_arena_app();
+    let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -12.0));
+    app.update();
+    for &kind in spares {
+        give_spare(&mut app, ship, kind);
+    }
+    let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        steering: Steering::Absolute {
+            thrust: Vec2::Y * 0.5,
+        },
+        ..default()
+    });
+    run_until(&mut app, 64 * 25, |app| {
+        app.world().get_entity(transport).is_err()
+    });
+    assert!(matches!(
+        app.world().get::<ShipInactive>(ship),
+        Some(ShipInactive::Extracted { .. })
+    ));
+    assert!(is_free(&app, ship));
+    app.world()
+        .get::<Haul>(ship)
+        .unwrap()
+        .extracted
+        .weapons
+        .clone()
+}
+
+#[test]
+fn extracting_banks_found_cannons_but_not_the_free_one() {
+    assert_eq!(weapons_extracted_with(&[]), []);
+    assert_eq!(
+        weapons_extracted_with(&[WeaponKind::Cannon]),
+        [WeaponKind::Cannon]
+    );
+}
+
+/// Thrown out, the free ship's cannon is gone, or a friend could sell it; a found one is a
+/// pickup.
+#[test]
+fn the_free_cannon_cannot_be_handed_on() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    give_spare(&mut app, ship, WeaponKind::ChargeCannon);
+    give_spare(&mut app, ship, WeaponKind::Cannon);
+    press_inventory(
+        &mut app,
+        ship,
+        InventoryAction::Equip(WeaponKind::ChargeCannon),
+    );
+    let throw_out = InventoryAction::Drop(Thing::Weapon(WeaponKind::Cannon));
+    press_inventory(&mut app, ship, throw_out);
+    assert_eq!(pickups(&mut app), [Pickup::Weapon(WeaponKind::Cannon)]);
+    press_inventory(&mut app, ship, throw_out);
+    assert!(spare_weapons(&app, ship).is_empty());
+    assert_eq!(
+        pickups(&mut app).len(),
+        1,
+        "the last one was the ship's own"
+    );
+}
+
+/// An AI ship that starts with another weapon carries a cannon to fall back on, still has
+/// room to mine into with a mining rig aboard, and a kill drops both weapons, the rig and its
+/// own modules.
 #[test]
 fn an_ai_ship_starts_with_gear_of_its_own_and_drops_it() {
     let mut app = App::new();
@@ -10026,7 +10126,7 @@ fn an_ai_ship_starts_with_gear_of_its_own_and_drops_it() {
         .single(app.world())
         .unwrap();
     assert_eq!(active_weapon(&app, ship), WeaponKind::ChargeCannon);
-    assert_eq!(spare_weapons(&app, ship), [Loadout::FREE_WEAPON]);
+    assert_eq!(spare_weapons(&app, ship), [WeaponKind::Cannon]);
     let loadout = app.world().get::<Loadout>(ship).unwrap().clone();
     assert_eq!(loadout.weapon, WeaponKind::ChargeCannon);
     let fitting = app.world().get::<Fitting>(ship).unwrap().clone();
@@ -10053,7 +10153,11 @@ fn an_ai_ship_starts_with_gear_of_its_own_and_drops_it() {
             Pickup::Crystals { .. } => {}
         }
     }
-    assert_eq!(dropped_weapons, [WeaponKind::ChargeCannon]);
+    dropped_weapons.sort();
+    assert_eq!(
+        dropped_weapons,
+        [WeaponKind::Cannon, WeaponKind::ChargeCannon]
+    );
     assert_eq!(dropped_items, [ItemKind::MiningRig]);
     let mut own_modules = fitting.spine().modules();
     own_modules.sort();

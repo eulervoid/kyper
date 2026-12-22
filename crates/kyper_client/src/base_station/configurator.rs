@@ -1771,22 +1771,64 @@ mod tests {
     }
 
     #[test]
-    fn an_own_fitting_flies_once_the_stash_holds_its_modules() {
-        let mut draft = FittingDraft::of(&LoadoutFitting::Free);
-        let stash = Stash::default();
-        assert_eq!(draft.loadout_fitting(&stash), Ok(LoadoutFitting::Free));
+    fn an_own_ship_flies_once_the_stash_holds_its_modules_and_weapon() {
+        let mut draft = FittingDraft::of(&Loadout::default());
+        let mut profile = Profile::default();
+        assert_eq!(draft.loadout(&profile), Ok(Loadout::default()));
 
         draft.choice = FittingChoice::Own;
-        let medium = Fitting::default();
-        let modules = medium.spine().modules();
+        let own_medium = Loadout {
+            fitting: LoadoutFitting::Owned(Fitting::default()),
+            ..default()
+        };
+        let missing = own_medium.gear();
         assert_eq!(
-            draft.loadout_fitting(&stash),
-            Err(DraftProblem::Missing(modules.clone()))
+            draft.loadout(&profile),
+            Err(DraftProblem::Missing(missing.clone()))
         );
-        assert_eq!(draft.missing(&stash), modules);
+        assert_eq!(draft.missing(&profile.stash), missing);
+
+        profile.stash = stash_with(missing.modules);
+        let cannon = Gear {
+            weapons: vec![WeaponKind::Cannon],
+            ..default()
+        };
         assert_eq!(
-            draft.loadout_fitting(&stash_with(modules)),
-            Ok(LoadoutFitting::Owned(medium))
+            draft.loadout(&profile),
+            Err(DraftProblem::Missing(cannon.clone())),
+            "the free ship keeps its cannon"
+        );
+        assert_eq!(buy_and_fly(&cannon, &draft, &profile), None, "no credits");
+        earn(&mut profile, 100);
+        let requests = buy_and_fly(&cannon, &draft, &profile).unwrap();
+        let profile = changed(profile, requests);
+        assert_eq!(profile.loadout, own_medium);
+        assert_eq!(profile.stash.credits(), 0);
+        let cannon = Thing::Weapon(WeaponKind::Cannon);
+        assert_eq!(spares(cannon, &draft, &profile), 0, "it is fitted");
+    }
+
+    /// The free ship always flies: with its cannon if the stash lacks the weapon picked.
+    #[test]
+    fn the_free_ship_falls_back_on_its_cannon() {
+        let mut profile = Profile::default();
+        let mut draft = FittingDraft::of(&Loadout::default());
+        draft.picked_weapon = WeaponKind::ChargeCannon;
+        assert_eq!(draft.loadout(&profile), Ok(Loadout::default()));
+
+        profile.stash.put(&Gear {
+            weapons: vec![WeaponKind::ChargeCannon],
+            ..default()
+        });
+        let loadout = draft.loadout(&profile).unwrap();
+        assert_eq!(loadout.weapon, WeaponKind::ChargeCannon);
+
+        let free_cannon = LoadoutOption::Weapon(WeaponKind::Cannon);
+        let (_, requests) = picked(&free_cannon, &draft, &profile).unwrap();
+        assert_eq!(
+            requests,
+            [ProfileRequest::SetLoadout(Loadout::default())],
+            "nothing to buy"
         );
     }
 
@@ -1795,14 +1837,14 @@ mod tests {
     #[test]
     fn picking_an_option_buys_it() {
         let own = StockFitting::Light.fitting();
-        let mut profile = Profile {
-            stash: stash_with(own.spine().modules()),
-            loadout: Loadout {
-                fitting: LoadoutFitting::Owned(own.clone()),
-                ..default()
-            },
+        let loadout = Loadout {
+            fitting: LoadoutFitting::Owned(own.clone()),
+            ..default()
         };
-        let draft = FittingDraft::of(&profile.loadout.fitting);
+        let mut stash = Stash::default();
+        stash.put(&loadout.gear());
+        let mut profile = Profile { stash, loadout };
+        let draft = FittingDraft::of(&profile.loadout);
         let ram = Module::Bow(Bow::Ram);
         let ram_bow = LoadoutOption::Spine(option(own.spine(), SpineSlot::Bow, Some(ram)));
         assert_eq!(picked(&ram_bow, &draft, &profile), None, "no credits");
@@ -1813,7 +1855,7 @@ mod tests {
         let profile = changed(profile, requests);
         assert_eq!(draft.own.bow, Bow::Ram);
         assert_eq!(profile.loadout.fitting.fitting().spine().bow, Bow::Ram);
-        assert_eq!(profile.stash.credits(), credits - module_price(ram));
+        assert_eq!(profile.stash.credits(), credits - price(Thing::Module(ram)));
         assert_eq!(
             spares(Thing::Module(ram), &draft, &profile),
             0,
@@ -1839,7 +1881,7 @@ mod tests {
     fn changing_the_free_ship_starts_an_own_one() {
         let mut profile = Profile::default();
         earn(&mut profile, 10_000);
-        let draft = FittingDraft::of(&LoadoutFitting::Free);
+        let draft = FittingDraft::of(&Loadout::default());
         let ram = Module::Bow(Bow::Ram);
         let ram_bow = LoadoutOption::Spine(option(&draft.spine(), SpineSlot::Bow, Some(ram)));
         let (draft, requests) = picked(&ram_bow, &draft, &profile).unwrap();
@@ -1847,8 +1889,10 @@ mod tests {
         let profile = changed(profile, requests);
         assert_eq!(profile.loadout.fitting, LoadoutFitting::Free);
         assert!(matches!(
-            draft.loadout_fitting(&profile.stash),
-            Err(DraftProblem::Missing(missing)) if !missing.contains(&ram)
+            draft.loadout(&profile),
+            Err(DraftProblem::Missing(missing))
+                if missing.module_count(ram) == 0
+                    && missing.weapon_count(WeaponKind::Cannon) == 1
         ));
     }
 

@@ -362,16 +362,16 @@ mod tests {
             ]
         );
         let mut stash = Stash::default();
-        assert_eq!(stash.missing_modules(&modules), modules);
+        assert_eq!(stash.missing(&loadout.gear()), loadout.gear());
         assert_eq!(stash.take(&loadout.gear()), Err(NotInStash));
 
         stash.put(&loadout.gear());
-        assert!(stash.missing_modules(&modules).is_empty());
+        assert!(stash.missing(&loadout.gear()).is_empty());
         assert_eq!(stash.take(&loadout.gear()), Ok(()));
         assert_eq!(stash, Stash::default());
         assert!(
             Loadout::default().gear().is_empty(),
-            "the free fitting takes nothing"
+            "the free ship and its cannon take nothing"
         );
     }
 
@@ -384,6 +384,7 @@ mod tests {
         };
         let mut stash = Stash::default();
         stash.put(&Gear {
+            weapons: vec![WeaponKind::Cannon],
             modules: vec![
                 Module::Bow(Bow::Basic),
                 Module::Jets(Jets::Basic),
@@ -402,6 +403,85 @@ mod tests {
             ..Gear::default()
         });
         assert_eq!(stash.fit(&picked, &config.0, &config.1), picked);
+    }
+
+    /// All its modules are there, but only the free ship comes with a cannon.
+    #[test]
+    fn an_own_ship_needs_an_own_weapon() {
+        let (hold, modules) = (HoldConfig::default(), ModuleConfig::default());
+        let picked = Loadout {
+            fitting: owned_light(),
+            ..Loadout::default()
+        };
+        let mut stash = Stash::default();
+        stash.put(&Gear {
+            modules: picked.fitting.modules(),
+            ..Gear::default()
+        });
+        assert_eq!(
+            stash.missing(&picked.gear()),
+            gear(&[], &[WeaponKind::Cannon])
+        );
+        assert_eq!(stash.fit(&picked, &hold, &modules), Loadout::default());
+
+        stash.put(&gear(&[], &[WeaponKind::Cannon]));
+        assert_eq!(stash.fit(&picked, &hold, &modules), picked);
+        stash.take(&picked.gear()).unwrap();
+        assert_eq!(stash, Stash::default(), "the cannon goes along");
+    }
+
+    #[test]
+    fn the_free_ship_fits_a_stashed_weapon_or_its_cannon() {
+        let (hold, modules) = (HoldConfig::default(), ModuleConfig::default());
+        let picked = Loadout {
+            weapon: WeaponKind::GrenadeLauncher,
+            ..Loadout::default()
+        };
+        let mut stash = Stash::default();
+        assert_eq!(stash.fit(&picked, &hold, &modules), Loadout::default());
+        stash.put(&gear(&[], &[WeaponKind::GrenadeLauncher]));
+        assert_eq!(stash.fit(&picked, &hold, &modules), picked);
+        assert_eq!(
+            picked.gear(),
+            gear(&[], &[WeaponKind::GrenadeLauncher]),
+            "at risk"
+        );
+    }
+
+    /// Bought, taken as a spare and sold like any other weapon.
+    #[test]
+    fn a_cannon_beyond_the_free_one_is_gear() {
+        let (hold, modules) = (HoldConfig::default(), ModuleConfig::default());
+        let cannon = Thing::Weapon(WeaponKind::Cannon);
+        let cheapest = WeaponKind::ALL
+            .into_iter()
+            .min_by_key(|&kind| price(Thing::Weapon(kind)));
+        assert_eq!(cheapest, Some(WeaponKind::Cannon));
+
+        let mut profile = Profile::default();
+        profile.loadout.carried.push(cannon);
+        assert_eq!(
+            profile.stash.fit(&profile.loadout, &hold, &modules),
+            Loadout::default(),
+            "no free spares"
+        );
+        assert!(!profile.sell(cannon, &hold, &modules), "nor to sell");
+
+        profile.stash.bank(&Haul {
+            crystals: Crystals::of(CrystalKind::Common, price(cannon) as u32),
+            ..Default::default()
+        });
+        assert!(profile.stash.buy(cannon));
+        assert_eq!(profile.stash.credits(), 0);
+        assert_eq!(
+            profile.stash.fit(&profile.loadout, &hold, &modules),
+            profile.loadout
+        );
+        assert_eq!(profile.loadout.gear(), gear(&[], &[WeaponKind::Cannon]));
+
+        assert!(profile.sell(cannon, &hold, &modules));
+        assert_eq!(profile.stash.credits(), sell_price(cannon));
+        assert_eq!(profile.loadout, Loadout::default());
     }
 
     #[test]
@@ -441,7 +521,7 @@ mod tests {
         });
         assert!(stash.buy_modules(&wanted));
         assert_eq!(stash.credits(), 0);
-        assert!(stash.missing_modules(&wanted).is_empty());
+        assert!(wanted.iter().all(|&module| stash.module_count(module) == 1));
     }
 
     #[test]
@@ -466,20 +546,20 @@ mod tests {
             weapon: WeaponKind::GrenadeLauncher,
             carried: gear(
                 &[ItemKind::RepairKit, ItemKind::RepairKit],
-                &[WeaponKind::GrenadeLauncher, Loadout::FREE_WEAPON],
+                &[WeaponKind::GrenadeLauncher, WeaponKind::ChargeCannon],
             ),
             ..Loadout::default()
         };
         let mut stash = Stash::default();
         stash.put(&gear(
             &[ItemKind::RepairKit],
-            &[WeaponKind::GrenadeLauncher],
+            &[WeaponKind::GrenadeLauncher, WeaponKind::ChargeCannon],
         ));
         let fitted = stash.fit(&picked, &hold, &modules);
         assert_eq!(fitted.weapon, WeaponKind::GrenadeLauncher);
         assert_eq!(
             fitted.carried,
-            gear(&[ItemKind::RepairKit], &[Loadout::FREE_WEAPON]),
+            gear(&[ItemKind::RepairKit], &[WeaponKind::ChargeCannon]),
             "one launcher, and it is fitted"
         );
         assert!(stash.holds(&fitted.gear()));
@@ -495,22 +575,14 @@ mod tests {
             ShipStats::new(&Loadout::default().fitting.fitting(), &modules).hold_capacity_grams;
         let lasers = (capacity / hold.weapon_grams + 2) as usize;
         let picked = Loadout {
-            carried: gear(&[], &vec![Loadout::FREE_WEAPON; lasers]),
+            carried: gear(&[], &vec![WeaponKind::MiningLaser; lasers]),
             ..Loadout::default()
         };
-        let fitted = Stash::default().fit(&picked, &hold, &modules);
+        let mut stash = Stash::default();
+        stash.put(&picked.gear());
+        let fitted = stash.fit(&picked, &hold, &modules);
         assert_eq!(fitted.carried.weapons.len(), lasers - 2);
         assert!(hold.gear_grams(&fitted.carried) <= capacity);
-    }
-
-    #[test]
-    fn the_free_weapon_is_free_and_never_stashed() {
-        let mut stash = Stash::default();
-        assert!(stash.has_weapon(Loadout::FREE_WEAPON));
-        assert!(!stash.has_weapon(WeaponKind::GrenadeLauncher));
-        stash.put(&gear(&[], &[Loadout::FREE_WEAPON]));
-        assert_eq!(stash, Stash::default());
-        assert_eq!(stash.take(&gear(&[], &[Loadout::FREE_WEAPON])), Ok(()));
     }
 
     #[test]
@@ -531,7 +603,7 @@ mod tests {
     fn buying_spends_credits() {
         let shield = Thing::Item(ItemKind::ShieldCharge);
         let laser = Thing::Weapon(WeaponKind::MiningLaser);
-        let cost = price(shield).unwrap() + price(laser).unwrap();
+        let cost = price(shield) + price(laser);
         let mut stash = Stash::default();
         assert!(!stash.buy(shield));
         stash.bank(&Haul {
@@ -543,17 +615,6 @@ mod tests {
         assert_eq!(stash.credits(), 0);
         assert_eq!(stash.item_count(ItemKind::ShieldCharge), 1);
         assert_eq!(stash.weapon_count(WeaponKind::MiningLaser), 1);
-    }
-
-    #[test]
-    fn the_free_weapon_is_not_for_sale() {
-        let mut stash = Stash::default();
-        stash.bank(&Haul {
-            crystals: Crystals::of(CrystalKind::Common, 1000),
-            ..Default::default()
-        });
-        assert!(!stash.buy(Thing::Weapon(Loadout::FREE_WEAPON)));
-        assert_eq!(stash.credits(), 1000);
     }
 
     #[test]
@@ -582,6 +643,32 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A file from when every loadout had a free cannon, fitted or as spares.
+    #[test]
+    fn an_old_profile_keeps_its_stash_and_its_loadout_is_fitted_to_it() {
+        let own_ship = ron::to_string(&owned_light()).unwrap();
+        let text = format!(
+            "(stash: (credits: 7, items: {{RepairKit: 1}}, weapons: {{ChargeCannon: 1}}, \
+             modules: {{Frame: 2}}), \
+             loadout: (fitting: {own_ship}, weapon: Cannon, \
+             carried: (items: [RepairKit], weapons: [Cannon, Cannon], modules: [])))"
+        );
+        let profile: Profile = ron::from_str(&text).unwrap();
+        assert_eq!(profile.stash.credits(), 7);
+        assert_eq!(profile.stash.item_count(ItemKind::RepairKit), 1);
+        assert_eq!(profile.stash.weapon_count(WeaponKind::ChargeCannon), 1);
+        assert_eq!(profile.stash.module_count(Module::Frame), 2);
+
+        let (hold, modules) = (HoldConfig::default(), ModuleConfig::default());
+        assert_eq!(
+            profile.stash.fit(&profile.loadout, &hold, &modules),
+            Loadout {
+                carried: gear(&[ItemKind::RepairKit], &[]),
+                ..Loadout::default()
+            }
+        );
+    }
+
     #[test]
     fn selling_pays_half_the_price_and_the_loadout_lets_go_of_it() {
         let config = (HoldConfig::default(), ModuleConfig::default());
@@ -597,18 +684,13 @@ mod tests {
 
         let charge_cannon = Thing::Weapon(WeaponKind::ChargeCannon);
         assert!(profile.sell(charge_cannon, &config.0, &config.1));
-        assert_eq!(profile.stash.credits(), price(charge_cannon).unwrap() / 2);
+        assert_eq!(profile.stash.credits(), price(charge_cannon) / 2);
         assert_eq!(profile.loadout.weapon, Loadout::FREE_WEAPON);
         assert_eq!(profile.loadout.carried.count(ItemKind::RepairKit), 1);
 
         assert!(
             !profile.sell(charge_cannon, &config.0, &config.1),
             "none left"
-        );
-        let cannon = Thing::Weapon(WeaponKind::Cannon);
-        assert!(
-            !profile.sell(cannon, &config.0, &config.1),
-            "free, never stashed"
         );
     }
 }

@@ -8115,8 +8115,8 @@ fn ai_salvages_a_nearby_satellite() {
     );
 }
 
-/// Systems that touch the same data must run in a fixed order, or the multi-threaded
-/// executor picks one per run and same-seed matches (and server and client) drift apart.
+/// Systems that touch the same data must run in a fixed order, or each app's schedule picks
+/// one and same-seed matches (and server and client) drift apart.
 #[test]
 fn fixed_update_systems_run_in_a_fixed_order() {
     let mut app = App::new();

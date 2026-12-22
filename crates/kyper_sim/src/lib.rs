@@ -9,7 +9,11 @@
 //!   (client menus, later the server) starts it.
 
 use avian2d::prelude::*;
-use bevy::{prelude::*, state::app::StatesPlugin};
+use bevy::{
+    ecs::schedule::{ScheduleLabel, SingleThreadedExecutor},
+    prelude::*,
+    state::app::StatesPlugin,
+};
 
 use crate::match_loop::MatchState;
 
@@ -217,6 +221,23 @@ pub fn is_authoritative(role: Res<SimRole>) -> bool {
     role.is_authoritative()
 }
 
+/// A tick is hundreds of systems that take microseconds each, so handing them to other
+/// threads costs far more than running them, and a client that rolls back runs several ticks
+/// per frame. Avian does the same with its schedules, and still spreads its heavy loops over
+/// the threads.
+fn run_ticks_on_one_thread(app: &mut App) {
+    fn on_one_thread(app: &mut App, schedule: impl ScheduleLabel) {
+        app.edit_schedule(schedule, |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        });
+    }
+    on_one_thread(app, FixedFirst);
+    on_one_thread(app, FixedPreUpdate);
+    on_one_thread(app, FixedUpdate);
+    on_one_thread(app, FixedPostUpdate);
+    on_one_thread(app, FixedLast);
+}
+
 impl Plugin for SimPlugin {
     fn build(&self, app: &mut App) {
         if !app.is_plugin_added::<StatesPlugin>() {
@@ -238,6 +259,7 @@ impl Plugin for SimPlugin {
                 (|mut tick: ResMut<SimTick>| tick.0 += 1).run_if(in_state(MatchState::Running)),
             );
         }
+        run_ticks_on_one_thread(app);
         app.insert_resource(self.role)
             .insert_resource(Gravity(Vec2::ZERO))
             .insert_resource(Time::<Fixed>::from_hz(TICK_HZ))

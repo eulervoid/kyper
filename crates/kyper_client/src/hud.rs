@@ -38,9 +38,9 @@ use crate::icons::{EvacIcon, Icon, IconNode, SignalIcon};
 use crate::input::ControlledShip;
 use crate::item_menu::{ReadyItem, ready_item};
 use crate::render::{
-    CHARGE_CANNON_COLOR, DECOY_COLOR, FLARE_COLOR, GRENADE_LAUNCHER_COLOR, MINE_COLOR,
-    MINING_LASER_COLOR, MINING_RIG_COLOR, PROBE_COLOR, REPAIR_KIT_COLOR, ROCKET_COLOR,
-    SHIELD_CHARGE_COLOR, SMOKE_COLOR, crystal_color, evac_color,
+    CHARGE_CANNON_COLOR, DECOY_COLOR, DROPPED_MINE_COLOR, EMP_COLOR, FLARE_COLOR,
+    GRENADE_LAUNCHER_COLOR, MINING_LASER_COLOR, MINING_RIG_COLOR, PROBE_COLOR, REPAIR_KIT_COLOR,
+    ROCKET_COLOR, SHIELD_CHARGE_COLOR, SMOKE_COLOR, crystal_color, evac_color,
 };
 use crate::roster::InputDevice;
 use crate::shield::ShieldImpact;
@@ -267,6 +267,8 @@ pub(crate) fn item_name(kind: ItemKind) -> &'static str {
         ItemKind::DroneProbe => "DRN",
         ItemKind::Rocket => "RKT",
         ItemKind::Mine => "MNE",
+        ItemKind::EmpRocket => "ERK",
+        ItemKind::EmpMine => "EMN",
         ItemKind::Flare => "FLR",
         ItemKind::Smoke => "SMK",
         ItemKind::Decoy => "DCY",
@@ -280,7 +282,8 @@ pub(crate) fn item_color(kind: ItemKind) -> Color {
         ItemKind::RepairKit => REPAIR_KIT_COLOR,
         ItemKind::BasicProbe | ItemKind::DroneProbe => PROBE_COLOR,
         ItemKind::Rocket => ROCKET_COLOR,
-        ItemKind::Mine => MINE_COLOR,
+        ItemKind::Mine => DROPPED_MINE_COLOR,
+        ItemKind::EmpRocket | ItemKind::EmpMine => EMP_COLOR,
         ItemKind::Flare => FLARE_COLOR,
         ItemKind::Smoke => SMOKE_COLOR,
         ItemKind::Decoy => DECOY_COLOR,
@@ -354,7 +357,45 @@ fn row(commands: &mut Commands, children: &[Entity]) -> Entity {
         .id()
 }
 
-/// A value over a thin bar, `width` wide, whose fill is `fill`.
+/// A tick at each quarter under a gauge, like a graph's axis: children of the gauge. The
+/// middle one is longer.
+fn scale_ticks(commands: &mut Commands) -> [Entity; 5] {
+    [
+        (0.0, 2.0),
+        (25.0, 2.0),
+        (50.0, 3.0),
+        (75.0, 2.0),
+        (100.0, 2.0),
+    ]
+    .map(|(at, length)| {
+        commands
+            .spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: percent(at),
+                    width: px(1),
+                    top: percent(100),
+                    height: px(length),
+                    ..default()
+                },
+                BackgroundColor(LINE),
+            ))
+            .id()
+    })
+}
+
+/// `gauge` over its scale. The ticks are its siblings, as a gauge's own children are its
+/// segments.
+fn scaled(commands: &mut Commands, gauge: Entity) -> Entity {
+    let ticks = scale_ticks(commands);
+    commands
+        .spawn(Node::default())
+        .add_child(gauge)
+        .add_children(&ticks)
+        .id()
+}
+
+/// A value over a thin bar with a scale, `width` wide, whose fill is `fill`.
 fn over_bar(commands: &mut Commands, value: Entity, fill: impl Bundle, width: f32) -> Entity {
     let bar = commands
         .spawn((
@@ -375,6 +416,7 @@ fn over_bar(commands: &mut Commands, value: Entity, fill: impl Bundle, width: f3
             )],
         ))
         .id();
+    let bar = scaled(commands, bar);
     commands
         .spawn(Node {
             flex_direction: FlexDirection::Column,
@@ -561,6 +603,7 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
             .add_children(&shield_segments)
             .id();
         let shield_icon = icon(commands, Icon::Shield, SHIELD_COLOR.with_alpha(0.8));
+        let shield_gauge = scaled(commands, shield_gauge);
         let shield = row(commands, &[shield_icon, shield_gauge]);
         let hull_cells = commands
             .spawn((
@@ -574,7 +617,8 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
             ))
             .id();
         let hull_icon = icon(commands, Icon::Hull, QUIET);
-        let hull = row(commands, &[hull_icon, hull_cells]);
+        let hull_gauge = scaled(commands, hull_cells);
+        let hull = row(commands, &[hull_icon, hull_gauge]);
         commands
             .spawn(Node {
                 flex_direction: FlexDirection::Column,
@@ -651,25 +695,7 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
                     .id()
             })
             .collect();
-        // A tick at each quarter under the gauge, like a scale's.
-        let ticks: Vec<Entity> = [25.0, 50.0, 75.0]
-            .into_iter()
-            .map(|at| {
-                commands
-                    .spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: percent(at),
-                            width: px(1),
-                            top: percent(100),
-                            height: px(2),
-                            ..default()
-                        },
-                        BackgroundColor(LINE),
-                    ))
-                    .id()
-            })
-            .collect();
+        let ticks = scale_ticks(commands);
         let gauge = commands
             .spawn((
                 Node {

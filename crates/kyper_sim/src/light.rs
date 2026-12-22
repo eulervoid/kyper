@@ -296,7 +296,7 @@ fn switch_ship_lights(
 }
 
 /// The flash of a breaking shield gives the ship away.
-fn expose_broken_shields(
+pub(crate) fn expose_broken_shields(
     tick: Res<SimTick>,
     config: Res<LightConfig>,
     mut broken: MessageReader<ShieldBroken>,

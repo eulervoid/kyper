@@ -1,0 +1,163 @@
+//! The font of headlines: screen titles, how a run ended and what it came to. All other text
+//! is Departure Mono ([`UiFont`](crate::ui::UiFont)).
+//!
+//! Two fonts are on trial ([`HeadlineFont`]): switch between them in F2, or start with one by
+//! `KYPER_HEADLINE_FONT=flux|m42`. Flux only has letters, digits and `, - . @`, so
+//! headlines keep to those.
+
+use bevy::{
+    prelude::*,
+    text::{FontSmoothing, FontVariationTag, FontVariations},
+    ui::UiSystems,
+};
+
+#[derive(Resource, Reflect, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[reflect(Resource)]
+pub enum HeadlineFont {
+    /// Flux: thin rounded lines, a variable font drawn at [`FLUX_WIDTH`].
+    #[default]
+    Flux,
+    /// M42 Flight 721: wide, heavy pixel letters.
+    M42,
+}
+
+/// How wide Flux's letters are, from 300 (condensed) to 900 (ultra expanded).
+const FLUX_WIDTH: f32 = 500.0;
+
+impl HeadlineFont {
+    /// `KYPER_HEADLINE_FONT=flux|m42`.
+    fn from_env() -> Option<Self> {
+        match std::env::var("KYPER_HEADLINE_FONT").ok()?.as_str() {
+            "flux" => Some(Self::Flux),
+            "m42" => Some(Self::M42),
+            other => {
+                warn!("KYPER_HEADLINE_FONT={other}: expected flux or m42");
+                None
+            }
+        }
+    }
+
+    /// The font size (px) that draws capitals about as tall in either font. M42 is
+    /// pixel-exact at multiples of 8 px.
+    fn px(self, size: HeadlineSize) -> f32 {
+        match (self, size) {
+            (Self::Flux, HeadlineSize::Header) => 31.8,
+            (Self::Flux, HeadlineSize::Title) => 22.0,
+            (Self::Flux, HeadlineSize::Outcome) => 33.0,
+            (Self::M42, HeadlineSize::Header) => 24.0,
+            (Self::M42, HeadlineSize::Title) => 16.0,
+            (Self::M42, HeadlineSize::Outcome) => 24.0,
+        }
+    }
+
+    /// How far (px) to draw capitals below where the font puts them, so they are centred in
+    /// their line: both fonts leave more room below the capitals than above.
+    fn drop(self, size: HeadlineSize) -> f32 {
+        match (self, size) {
+            (Self::Flux, HeadlineSize::Header) => 2.0,
+            (Self::Flux, HeadlineSize::Title) => 1.0,
+            (Self::Flux, HeadlineSize::Outcome) => 2.0,
+            (Self::M42, HeadlineSize::Header) => 6.0,
+            (Self::M42, HeadlineSize::Title) => 4.0,
+            (Self::M42, HeadlineSize::Outcome) => 6.0,
+        }
+    }
+}
+
+/// Marks a text as a headline of this size, for [`apply_headline_font`].
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadlineSize {
+    /// The base station's title, beside the tab buttons (24 px): Flux's thin capitals are a
+    /// little smaller (22 px), M42's as tall.
+    Header,
+    /// Titles and the amounts of sums.
+    Title,
+    /// How a run ended, the largest text of the game.
+    Outcome,
+}
+
+/// The files of the [`HeadlineFont`]s.
+#[derive(Resource)]
+struct HeadlineFontHandles {
+    flux: Handle<Font>,
+    m42: Handle<Font>,
+}
+
+impl FromWorld for HeadlineFontHandles {
+    fn from_world(world: &mut World) -> Self {
+        let assets = world.resource::<AssetServer>();
+        Self {
+            flux: assets.load("fonts/FluxVF.ttf"),
+            m42: assets.load("fonts/m42.TTF"),
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.register_type::<HeadlineFont>()
+        .insert_resource(HeadlineFont::from_env().unwrap_or_default())
+        .init_resource::<HeadlineFontHandles>()
+        .add_systems(PostUpdate, apply_headline_font.before(UiSystems::Prepare));
+}
+
+pub fn headline(text: impl Into<String>, size: HeadlineSize, color: Color) -> impl Bundle {
+    (Text::new(text), size, TextColor(color))
+}
+
+/// Sets the headlines in the chosen font: new ones, and all of them when it changes.
+fn apply_headline_font(
+    font: Res<HeadlineFont>,
+    handles: Res<HeadlineFontHandles>,
+    mut headlines: Query<(Ref<HeadlineSize>, &mut TextFont, &mut UiTransform)>,
+) {
+    for (size, mut text_font, mut transform) in &mut headlines {
+        if !font.is_changed() && !size.is_added() {
+            continue;
+        }
+        transform.translation = Val2::px(0.0, font.drop(*size));
+        let base = TextFont::from_font_size(font.px(*size));
+        *text_font = match *font {
+            HeadlineFont::Flux => TextFont {
+                font: handles.flux.clone().into(),
+                font_variations: FontVariations::builder()
+                    .set(FontVariationTag::WIDTH, FLUX_WIDTH)
+                    .build(),
+                ..base
+            },
+            HeadlineFont::M42 => TextFont {
+                font: handles.m42.clone().into(),
+                font_smoothing: FontSmoothing::None,
+                ..base
+            },
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switching_the_font_updates_headlines_on_screen() {
+        let mut app = App::new();
+        app.insert_resource(HeadlineFont::Flux)
+            .insert_resource(HeadlineFontHandles {
+                flux: Handle::default(),
+                m42: Handle::default(),
+            })
+            .add_systems(Update, apply_headline_font);
+        let title = app
+            .world_mut()
+            .spawn(headline("PAUSED", HeadlineSize::Title, Color::WHITE))
+            .id();
+        for font in [HeadlineFont::Flux, HeadlineFont::M42, HeadlineFont::Flux] {
+            app.insert_resource(font);
+            app.update();
+            let text_font = app.world().get::<TextFont>(title).unwrap();
+            assert_eq!(
+                text_font.font_size,
+                FontSize::Px(font.px(HeadlineSize::Title))
+            );
+        }
+    }
+}

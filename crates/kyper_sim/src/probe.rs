@@ -224,6 +224,8 @@ pub(crate) fn launch_probes(
             ItemKind::ShieldCharge
             | ItemKind::RepairKit
             | ItemKind::Rocket
+            | ItemKind::EmpRocket
+            | ItemKind::EmpMine
             | ItemKind::Mine
             | ItemKind::Flare
             | ItemKind::Smoke

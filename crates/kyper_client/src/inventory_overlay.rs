@@ -4,8 +4,9 @@
 //! triggers still fly, aim, fire and beam; the d-pad and face buttons belong to it.
 //!
 //! - **Two columns:** HOLD, what the ship carries by kind (crystals, items, weapons,
-//!   modules), under the hold's weight bar; and NEARBY, the pickups within reach, the open
-//!   hatches of the derelict the beam holds, and the crystals of the canister it holds.
+//!   modules), under the hold's weight bar; and NEARBY, the pickups within reach, what the
+//!   derelict the beam holds has inside (placeholders until the beam has searched them, one
+//!   after the other), and the crystals of the canister it holds.
 //! - **Swapping is one step:** focusing a nearby thing that doesn't fit marks the hold rows
 //!   whose throwing out would make room; a press on one throws it out of the back and takes
 //!   the new one (two actions on consecutive ticks, `crate::input`).
@@ -39,6 +40,8 @@ pub const THROW_ALL_SECS: f32 = 0.5;
 /// Width (logical px) of a column, and the height of a row.
 const COLUMN_WIDTH: f32 = 200.0;
 const ROW_HEIGHT: f32 = 18.0;
+/// Length (logical px) of the bar on the row being searched.
+const SEARCH_BAR_WIDTH: f32 = 76.0;
 /// Distance (logical px) of the overlay from the view's side edge.
 const SIDE_INSET: f32 = 14.0;
 /// How bright a nearby row is while the hold has no room for it.
@@ -58,7 +61,7 @@ pub enum HoldRow {
 pub enum NearbyRow {
     /// A loose item, weapon or module within reach.
     Pickup(Entity),
-    /// An open hatch of the derelict the beam holds.
+    /// A hatch of the derelict the beam holds.
     Hatch { derelict: Entity, spot: usize },
     /// The crystals of one kind in the canister the beam holds.
     Canister { canister: Entity, kind: CrystalKind },
@@ -98,11 +101,22 @@ pub enum Contents {
         thing: Thing,
         count: u32,
     },
+    /// Something in a sealed hatch: what it is shows once the beam has searched it.
+    Unsearched(Search),
     /// A canister on a mount, with what it holds.
     Canister {
         crystals: Crystals,
         capacity: u32,
     },
+}
+
+/// How far the search for what a sealed hatch holds is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Search {
+    /// Its turn comes after the ones before it.
+    Waiting,
+    /// The ship's beam is on it; the row's bar shows how far ([`SearchFill`]).
+    Running,
 }
 
 /// A listed row: where it is, what it holds and what one of it weighs.
@@ -118,6 +132,7 @@ impl Row {
         match self.contents {
             Contents::Crystals { units, .. } => units * self.unit_grams,
             Contents::Things { count, .. } => count * self.unit_grams,
+            Contents::Unsearched(_) => 0,
             Contents::Canister { crystals, .. } => crystals.units() * self.unit_grams,
         }
     }
@@ -140,7 +155,7 @@ pub struct Listing {
     pub capacity_grams: u32,
     /// Crystal units a press of the throw button throws out.
     pub batch_units: u32,
-    /// What the derelict the beam holds is, if it has open hatches with something in them.
+    /// What the derelict the beam holds is, if there is or may be something left in it.
     pub derelict: Option<&'static str>,
     pub canister: Option<TowedCanister>,
     /// The canister South on a hold crystal row fills: the towed one, or else the first on
@@ -151,6 +166,8 @@ pub struct Listing {
 /// What [`Listing::new`] lists in the NEARBY column besides the pickups.
 pub struct Beamed<'a> {
     pub derelict: Option<(Entity, &'a Derelict, &'a HatchContents)>,
+    /// What the ship's beam is searching.
+    pub salvage: Salvage,
     pub canister: Option<(Entity, &'a Canister)>,
 }
 
@@ -224,15 +241,23 @@ impl Listing {
             .collect();
         let mut derelict_name = None;
         if let Some((derelict, body, contents)) = beamed.derelict {
-            for (spot, hatch) in body.spots.iter().enumerate() {
-                if hatch.state != SpotState::Open {
-                    continue;
-                }
+            for spot in 0..body.spots.len() {
                 let key = RowKey::Nearby(NearbyRow::Hatch { derelict, spot });
-                let row = match contents.of(spot) {
-                    Loot::Nothing => continue,
-                    Loot::Crystals { kind, units } => crystal_row(key, kind, units),
-                    loot @ (Loot::Item(_) | Loot::Weapon(_) | Loot::Module(_)) => {
+                let row = match contents.revealed(spot) {
+                    None => Row {
+                        key,
+                        contents: Contents::Unsearched(
+                            if beamed.salvage.hatch() == Some((derelict, spot)) {
+                                Search::Running
+                            } else {
+                                Search::Waiting
+                            },
+                        ),
+                        unit_grams: 0,
+                    },
+                    Some(Loot::Nothing) => continue,
+                    Some(Loot::Crystals { kind, units }) => crystal_row(key, kind, units),
+                    Some(loot @ (Loot::Item(_) | Loot::Weapon(_) | Loot::Module(_))) => {
                         let Some(thing) = loot.thing() else { continue };
                         thing_row(key, thing, 1)
                     }
@@ -304,7 +329,10 @@ impl Listing {
         let row = self.row(key).filter(|_| key.column() == Column::Nearby)?;
         match row.contents {
             Contents::Things { .. } if !self.fits(row) => Some(*row),
-            Contents::Things { .. } | Contents::Crystals { .. } | Contents::Canister { .. } => None,
+            Contents::Things { .. }
+            | Contents::Crystals { .. }
+            | Contents::Unsearched(_)
+            | Contents::Canister { .. } => None,
         }
     }
 
@@ -332,8 +360,8 @@ impl Listing {
                 };
                 Some(InventoryAction::DropCrystals { kind, portion })
             }
-            // It isn't in the hold.
-            Contents::Canister { .. } => None,
+            // Not in the hold.
+            Contents::Canister { .. } | Contents::Unsearched(_) => None,
         }
     }
 }
@@ -689,6 +717,7 @@ impl OpenOverlay {
             (RowKey::Nearby(NearbyRow::Canister { .. }), _) => {
                 (listing.free_grams >= row.unit_grams).then_some(ConfirmAction::ToHold)
             }
+            (_, Contents::Unsearched(_)) => None,
             (RowKey::Nearby(_), Contents::Canister { .. }) => None,
             (RowKey::Nearby(_), _) if listing.fits(row) => Some(ConfirmAction::Take),
             (RowKey::Nearby(_), Contents::Things { .. }) => Some(ConfirmAction::MakeRoom),
@@ -733,7 +762,7 @@ impl OpenOverlay {
             Contents::Things { thing, .. } if pressed => {
                 OverlayCommand::Press(InventoryAction::Drop(thing))
             }
-            Contents::Things { .. } => OverlayCommand::None,
+            Contents::Things { .. } | Contents::Unsearched(_) => OverlayCommand::None,
             Contents::Canister { .. } => match row.key {
                 RowKey::Hold(HoldRow::Canister(mount)) if pressed => {
                     OverlayCommand::Press(InventoryAction::DropCanister { mount })
@@ -768,7 +797,12 @@ pub fn plugin(app: &mut App) {
         OnEnter(GameState::Match),
         spawn_panels.after(hud::spawn_huds),
     )
-    .add_systems(Update, update_panels.run_if(in_state(GameState::Match)));
+    .add_systems(
+        Update,
+        (update_panels, fill_search_bars)
+            .chain()
+            .run_if(in_state(GameState::Match)),
+    );
 }
 
 /// A view's overlay panel, at the outer side of the view; its content is rebuilt when what
@@ -901,11 +935,22 @@ struct RowLook {
     icon: Icon,
     accent: Color,
     name: &'static str,
-    count: String,
-    weight: String,
+    tail: RowTail,
     focused: bool,
     mark: RowMark,
 }
+
+/// What a row ends in.
+#[derive(Debug, Clone, PartialEq)]
+enum RowTail {
+    Amount { count: String, weight: String },
+    Search(Search),
+}
+
+/// The bar on the row of the hatch being searched, filled by [`fill_search_bars`]: the
+/// panel isn't rebuilt for it.
+#[derive(Component)]
+struct SearchFill;
 
 /// How a row stands out besides the focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -917,6 +962,8 @@ enum RowMark {
     Wanted,
     /// The hold has no room for it.
     NoRoom,
+    /// Its turn to be searched hasn't come.
+    Unsearched,
 }
 
 fn kilograms(grams: u32) -> String {
@@ -937,6 +984,15 @@ fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay) -> RowLook {
             ui::thing_name(thing),
             count.to_string(),
         ),
+        Contents::Unsearched(search) => (
+            Icon::NoItem,
+            QUIET,
+            match search {
+                Search::Waiting => "???",
+                Search::Running => "SEARCHING",
+            },
+            String::new(),
+        ),
         // Tinted in its most valuable kind's colour.
         Contents::Canister { crystals, capacity } => (
             Icon::Crystal,
@@ -946,6 +1002,7 @@ fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay) -> RowLook {
         ),
     };
     let mark = match row.key {
+        _ if row.contents == Contents::Unsearched(Search::Waiting) => RowMark::Unsearched,
         RowKey::Hold(_) => match open.wanted(listing) {
             Some(wanted) if listing.room_making_throw(row, &wanted).is_some() => RowMark::MakesRoom,
             Some(_) | None => RowMark::Plain,
@@ -960,8 +1017,15 @@ fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay) -> RowLook {
         icon,
         accent,
         name,
-        count,
-        weight: kilograms(row.grams()),
+        tail: match row.contents {
+            Contents::Unsearched(search) => RowTail::Search(search),
+            Contents::Crystals { .. } | Contents::Things { .. } | Contents::Canister { .. } => {
+                RowTail::Amount {
+                    count,
+                    weight: kilograms(row.grams()),
+                }
+            }
+        },
         focused: open.focus == Some(row.key),
         mark,
     }
@@ -1022,6 +1086,7 @@ fn hints(listing: &Listing, open: &OpenOverlay, buttons: &HintButtons) -> String
             (RowKey::Hold(_), Contents::Things { .. }) => {
                 hints.push(format!("[{throw}] THROW OUT"))
             }
+            (_, Contents::Unsearched(_)) => {}
             (RowKey::Hold(_), Contents::Canister { .. }) => {
                 hints.push(format!("[{throw}] RELEASE"))
             }
@@ -1072,6 +1137,8 @@ fn panel_look(
                 thing: Thing::Module(_),
                 ..
             } => "MODULES",
+            // Never in a hold.
+            Contents::Unsearched(_) => continue,
             // Not in the hold, so not in its weight.
             Contents::Canister { .. } => "ON THE HULL",
         };
@@ -1091,7 +1158,7 @@ fn panel_look(
         let heading = match row.key {
             RowKey::Nearby(NearbyRow::Pickup(_)) | RowKey::Hold(_) => "IN REACH".to_string(),
             RowKey::Nearby(NearbyRow::Hatch { .. }) => {
-                format!("{} HATCHES", listing.derelict.unwrap_or("DERELICT"))
+                listing.derelict.unwrap_or("DERELICT").to_string()
             }
             RowKey::Nearby(NearbyRow::Canister { .. }) => canister_heading(listing),
         };
@@ -1146,7 +1213,16 @@ fn update_panels(
     world: InventoryWorld,
     views: Query<&PlayerView>,
     controllers: Query<(&InputDevice, &ControlledShip, &InventoryOverlay)>,
-    ships: Query<(&GlobalTransform, &TractorBeam, &Hold, &CanisterMounts), Without<ShipInactive>>,
+    ships: Query<
+        (
+            &GlobalTransform,
+            &TractorBeam,
+            &Hold,
+            &CanisterMounts,
+            &Salvage,
+        ),
+        Without<ShipInactive>,
+    >,
     mut panels: Query<(Entity, &mut OverlayPanel, &mut Node, &UiTargetCamera)>,
 ) {
     for (panel_entity, mut panel, mut node, camera) in &mut panels {
@@ -1157,8 +1233,14 @@ fn update_panels(
             let InventoryOverlay::Open(open) = overlay else {
                 return None;
             };
-            let (transform, beam, hold, mounts) = ships.get(view.ship).ok()?;
-            let listing = world.listing(transform.translation().truncate(), beam, hold, mounts);
+            let (transform, beam, hold, mounts, salvage) = ships.get(view.ship).ok()?;
+            let listing = world.listing(
+                transform.translation().truncate(),
+                beam,
+                hold,
+                mounts,
+                *salvage,
+            );
             let buttons = HintButtons::new(*device, &labels);
             Some(panel_look(&listing, open, hold, &hold_config, &buttons))
         });
@@ -1177,6 +1259,31 @@ fn update_panels(
                 commands.entity(panel_entity).add_child(content);
             }
             panel.shown = shown;
+        }
+    }
+}
+
+/// Fills the bar of the hatch each view's ship is searching.
+fn fill_search_bars(
+    tick: Res<SimTick>,
+    config: Res<SalvageConfig>,
+    views: Query<&PlayerView>,
+    ships: Query<&Salvage>,
+    derelicts: Query<&Derelict>,
+    mut fills: Query<(&mut Node, &ComputedUiTargetCamera), With<SearchFill>>,
+) {
+    for (mut node, camera) in &mut fills {
+        let progress = camera
+            .get()
+            .and_then(|camera| views.get(camera).ok())
+            .and_then(|view| ships.get(view.ship).ok())
+            .and_then(|salvage| {
+                crate::salvage::search_progress(salvage, *tick, &config, &derelicts)
+            })
+            .unwrap_or(0.0);
+        let width = percent(progress * 100.0);
+        if node.width != width {
+            node.width = width;
         }
     }
 }
@@ -1336,13 +1443,13 @@ fn column(commands: &mut Commands, font: &UiFont, lines: &[Line], top: &[Entity]
 
 fn spawn_row(commands: &mut Commands, font: &UiFont, row: &RowLook) -> Entity {
     let dim = match row.mark {
-        RowMark::NoRoom => NO_ROOM_DIM,
+        RowMark::NoRoom | RowMark::Unsearched => NO_ROOM_DIM,
         RowMark::Plain | RowMark::MakesRoom | RowMark::Wanted => 1.0,
     };
     let (ink, accent, background) = match (row.focused, row.mark) {
         (true, _) => (INK, INK, PAPER),
         (false, RowMark::MakesRoom | RowMark::Wanted) => (TAN, row.accent, Color::NONE),
-        (false, RowMark::Plain | RowMark::NoRoom) => (
+        (false, RowMark::Plain | RowMark::NoRoom | RowMark::Unsearched) => (
             PAPER.with_alpha(dim),
             row.accent.with_alpha(dim),
             Color::NONE,
@@ -1356,7 +1463,7 @@ fn spawn_row(commands: &mut Commands, font: &UiFont, row: &RowLook) -> Entity {
     // Marked rows carry a bar on their left edge.
     let marker = match row.mark {
         RowMark::MakesRoom | RowMark::Wanted => TAN,
-        RowMark::Plain | RowMark::NoRoom => Color::NONE,
+        RowMark::Plain | RowMark::NoRoom | RowMark::Unsearched => Color::NONE,
     };
     let cell = |width: f32| Node {
         min_width: px(width),
@@ -1381,18 +1488,41 @@ fn spawn_row(commands: &mut Commands, font: &UiFont, row: &RowLook) -> Entity {
             },
         ))
         .id();
-    let count = commands
-        .spawn((
-            cell(22.0),
-            children![font.text(row.count.clone(), ui::TEXT, quiet)],
-        ))
-        .id();
-    let weight = commands
-        .spawn((
-            cell(34.0),
-            children![font.text(row.weight.clone(), ui::TEXT, quiet)],
-        ))
-        .id();
+    let tail = match &row.tail {
+        RowTail::Amount { count, weight } => [(22.0, count), (34.0, weight)]
+            .map(|(width, content)| {
+                commands
+                    .spawn((
+                        cell(width),
+                        children![font.text(content.clone(), ui::TEXT, quiet)],
+                    ))
+                    .id()
+            })
+            .to_vec(),
+        RowTail::Search(Search::Waiting) => Vec::new(),
+        RowTail::Search(Search::Running) => vec![
+            commands
+                .spawn((
+                    Node {
+                        width: px(SEARCH_BAR_WIDTH),
+                        height: px(4),
+                        flex_shrink: 0.0,
+                        ..default()
+                    },
+                    BackgroundColor(hud::TRACK),
+                    children![(
+                        SearchFill,
+                        Node {
+                            width: percent(0),
+                            height: percent(100),
+                            ..default()
+                        },
+                        BackgroundColor(ink),
+                    )],
+                ))
+                .id(),
+        ],
+    };
     commands
         .spawn((
             OverlayRowNode(row.key),
@@ -1407,7 +1537,8 @@ fn spawn_row(commands: &mut Commands, font: &UiFont, row: &RowLook) -> Entity {
             BackgroundColor(background),
             BorderColor::all(marker),
         ))
-        .add_children(&[icon, name, count, weight])
+        .add_children(&[icon, name])
+        .add_children(&tail)
         .id()
 }
 
@@ -1439,6 +1570,7 @@ mod tests {
             pickups.iter().copied(),
             Beamed {
                 derelict: None,
+                salvage: Salvage::Idle,
                 canister: None,
             },
         )
@@ -1646,6 +1778,7 @@ mod tests {
             [],
             Beamed {
                 derelict: None,
+                salvage: Salvage::Idle,
                 canister: None,
             },
         );
@@ -1695,6 +1828,84 @@ mod tests {
         assert_eq!(
             overlay.step(&throw, 0.0, &listing),
             OverlayCommand::Press(InventoryAction::DropCanister { mount: 1 })
+        );
+    }
+
+    /// What is in a derelict is listed as placeholders, which keep their rows (and the focus)
+    /// when the search reveals them, and can't be taken before.
+    #[test]
+    fn a_derelicts_things_are_placeholders_until_searched() {
+        let derelict = entity(5);
+        let body = Derelict {
+            kind: DerelictKind::Wreck,
+            spots: vec![
+                kyper_sim::salvage::SalvageSpot {
+                    offset: Vec2::ZERO,
+                    state: SpotState::Sealed,
+                };
+                3
+            ],
+        };
+        let hold = hold_with(4800, Crystals::default(), &[]);
+        let listing = |contents: &HatchContents, spot: usize| {
+            Listing::new(
+                &hold,
+                &HoldConfig::default(),
+                BATCH,
+                CAPACITY,
+                &CanisterMounts::default(),
+                [],
+                Beamed {
+                    derelict: Some((derelict, &body, contents)),
+                    salvage: Salvage::Working {
+                        body: derelict,
+                        spot,
+                        done_tick: 10,
+                    },
+                    canister: None,
+                },
+            )
+        };
+        let rows = |listing: &Listing| -> Vec<Contents> {
+            listing.nearby.iter().map(|row| row.contents).collect()
+        };
+        let sealed = listing(&HatchContents(vec![None; 3]), 0);
+        assert_eq!(
+            rows(&sealed),
+            [Search::Running, Search::Waiting, Search::Waiting].map(Contents::Unsearched)
+        );
+        let mut overlay = InventoryOverlay::open(&sealed);
+        let confirm = OverlayControls {
+            confirm: true,
+            ..controls()
+        };
+        overlay.step(&controls(), 0.0, &sealed);
+        assert_eq!(
+            overlay.step(&confirm, 0.0, &sealed),
+            OverlayCommand::None,
+            "nothing to take yet"
+        );
+
+        let kit = Thing::Item(ItemKind::RepairKit);
+        let first_known = listing(
+            &HatchContents(vec![Some(Loot::Item(ItemKind::RepairKit)), None, None]),
+            1,
+        );
+        assert_eq!(
+            rows(&first_known),
+            [
+                Contents::Things {
+                    thing: kit,
+                    count: 1
+                },
+                Contents::Unsearched(Search::Running),
+                Contents::Unsearched(Search::Waiting),
+            ]
+        );
+        overlay.step(&controls(), 0.0, &first_known);
+        assert_eq!(
+            overlay.step(&confirm, 0.0, &first_known),
+            OverlayCommand::Press(InventoryAction::TakeFromHatch { derelict, spot: 0 })
         );
     }
 }

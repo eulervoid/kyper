@@ -1,17 +1,63 @@
 //! Fog clouds (`kyper_sim::fog`), smoke too: each one is drawn as a box over the cloud,
 //! filled by the fog material's march (`crate::lighting::FogMaterial`). Always visible, in
-//! every view.
+//! every view. In `FogStyle::Sheets` one quad draws all of them instead
+//! (`crate::lighting::FogSheetsMaterial`).
 
 use bevy::prelude::*;
 use kyper_sim::prelude::*;
 
-use crate::lighting::{FOG_BOTTOM, FOG_TOP, FogMaterial, FogNoise, MediaGrid, SceneBuffers};
+use crate::lighting::{
+    FOG_BOTTOM, FOG_TOP, FogMaterial, FogNoise, FogSheetsMaps, FogSheetsMaterial, FogStyle,
+    MediaGrid, SceneBuffers,
+};
 
 pub fn plugin(app: &mut App) {
     // `KYPER_NO_FOG`, to measure what the fog costs (see `crate::debug`).
     if std::env::var_os("KYPER_NO_FOG").is_none() {
         app.add_observer(add_fog_visuals)
-            .add_systems(Update, update_fog_visuals);
+            .add_systems(Startup, spawn_fog_sheets)
+            .add_systems(Update, (update_fog_visuals, show_fog_style));
+    }
+}
+
+/// The quad that draws every cloud's sheets.
+#[derive(Component)]
+struct FogSheetsQuad;
+
+fn spawn_fog_sheets(
+    maps: Res<FogSheetsMaps>,
+    grid: Res<MediaGrid>,
+    scene_buffers: Res<SceneBuffers>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<FogSheetsMaterial>>,
+    mut commands: Commands,
+) {
+    let (quad, transform) = FogSheetsMaterial::quad();
+    commands.spawn((
+        Name::new("Fog sheets"),
+        FogSheetsQuad,
+        Mesh3d(meshes.add(quad)),
+        MeshMaterial3d(materials.add(FogSheetsMaterial::new(&maps, &grid, &scene_buffers))),
+        transform,
+    ));
+}
+
+/// Shows either the clouds' volumes or the sheets.
+#[allow(clippy::type_complexity)]
+fn show_fog_style(
+    style: Res<FogStyle>,
+    mut volumes: Query<&mut Visibility, (With<FogCloud>, Without<FogSheetsQuad>)>,
+    mut sheets: Query<&mut Visibility, With<FogSheetsQuad>>,
+) {
+    let (volume_visibility, sheets_visibility) = match *style {
+        FogStyle::Volume => (Visibility::Inherited, Visibility::Hidden),
+        FogStyle::Sheets => (Visibility::Hidden, Visibility::Inherited),
+    };
+    for mut visibility in &mut volumes {
+        visibility.set_if_neq(volume_visibility);
+    }
+    for mut visibility in &mut sheets {
+        visibility.set_if_neq(sheets_visibility);
     }
 }
 

@@ -15,20 +15,23 @@
 //! `KYPER_SCREENSHOT_SCALE=2` renders it at twice the pixels, like a Retina display (to
 //! check the UI's fine lines).
 //!
-//! `KYPER_QUICKSTART=1` skips the lobby once: the keyboard & mouse joins and the match
+//! `KYPER_QUICKSTART=1` skips the base station once: the keyboard & mouse joins and the match
 //! starts. `KYPER_QUICKSTART=<secs>` also sets the match length. With
 //! `KYPER_QUICKSTART_PLAYERS=2`, a second local player joins without a device, flown by
 //! the AI, so split-screen can be checked with a screenshot. Quickstart matches fly the
-//! free loadout and leave the profiles alone. `KYPER_QUICKSTART=base` opens the base
-//! station instead of starting the match (`KYPER_QUICKSTART=trader` on its trader tab). `KYPER_PROFILE_DIR=<dir>` keeps the profiles
+//! free loadout and leave the profiles alone. `KYPER_QUICKSTART=ship|hold|match|settings`
+//! stays at the base station instead, on that tab. `KYPER_PRESS=e,down,enter` presses those keys
+//! there one after the other, or on the results or the in-match menu, to check in a screenshot
+//! run where the focus goes (`up`, `down`, `left`, `right`, `enter`, `escape` or a letter; `wait`
+//! waits a second). `KYPER_PROFILE_DIR=<dir>` keeps the profiles
 //! and the identity key there instead of the user's data directory.
 //!
 //! `KYPER_SHIP=light|medium|heavy` sets the stock fitting of a local quickstart match's
 //! players (the base station fits the others), `KYPER_BOW=basic|ram` its bow,
 //! `KYPER_CORE=basic|large|fusion` its core, `KYPER_STERN=small|large|vectored` its stern engine
 //! and `KYPER_JETS=basic|strong|vectored` the jets on both its mounts.
-//! `KYPER_STEERING=absolute|relative|point` presets the lobby's STEERING (the local players'
-//! steering scheme).
+//! `KYPER_STEERING=absolute|relative|point` presets STEERING (the local players' steering
+//! scheme).
 //!
 //! For screenshots that come out the same every run (to compare before and after a
 //! change): `KYPER_SEED=<n>` starts every match with that world seed, so the asteroid
@@ -45,15 +48,15 @@
 //! the turret that way meanwhile (a world direction, `0,1` up), so the beam can catch
 //! something beside the ship (e.g. `KYPER_DROP`'s canister, at `-1,0.2`).
 //! `KYPER_ITEMS=probe,probe,rocket` fills a quickstart's local holds with those items
-//! (`shield_charge`, `repair_kit`, `probe`, `drone_probe`, `rocket`, `mine`, `flare`, `smoke`,
-//! `decoy`, `mining_rig`).
+//! (`shield_charge`, `repair_kit`, `probe`, `drone_probe`, `rocket`, `mine`, `emp_rocket`,
+//! `emp_mine`, `flare`, `smoke`, `decoy`, `mining_rig`).
 //!
 //! `KYPER_SHIP_AT=<x>,<y>` puts the local ships there (m) once the match started, to look
 //! at a spot away from the spawn area (local matches only). The client logs where the fog
 //! clouds lie. `KYPER_DRIFTER=<x>,<y>,<vx>,<vy>` adds an unpiloted ship there that flies at
 //! that velocity (m/s) for the whole match, to watch a ship cross shadows, fog and the
 //! glimpse band in a screenshot sequence (local matches only). Screenshot runs log where the
-//! biggest rocks, the derelicts and the veins lie, to put the ship next to one. `KYPER_RIG=1` then sets a
+//! biggest rocks, the derelicts, the mines, the veins and the extraction zones lie, to put the ship next to one. `KYPER_RIG=1` then sets a
 //! drilling mining rig on the vein nearest the first local ship, once, to look at one (local
 //! matches only; screenshot runs can't aim one). `KYPER_CAMERA_HEIGHT=<m>` sets the
 //! follow camera's height (70 m with one view), to look at things closer up.
@@ -80,19 +83,18 @@
 //! counter sample buffers and loses the device.) `KYPER_NO_FOG=1` leaves the fog clouds
 //! undrawn, to compare.
 //!
-//! `KYPER_HOST=1` presses the lobby's Host once: starts `kyper_server` with the lobby's
-//! settings (`KYPER_QUICKSTART=<secs>` sets the match length), joins it with the keyboard &
+//! `KYPER_HOST=1` presses the base station's Host once: starts `kyper_server` with its
+//! rules (`KYPER_QUICKSTART=<secs>` sets the match length), joins it with the keyboard &
 //! mouse and prints `invite <code>`. `KYPER_JOIN=<code>` joins that server with the keyboard &
 //! mouse. With `KYPER_READY=1`, a game that joined a server readies up once seated (once per
 //! run), so the server starts its match without anyone pressing Ready. Two processes with
 //! `KYPER_SCREENSHOT` show a networked match from both sides.
-//! With `KYPER_JOIN` or `KYPER_HOST`, `KYPER_QUICKSTART=base` opens the base station once
-//! seated, and `KYPER_BUY=repair_kit,shield_charge` buys those items on the server once the
+//! With `KYPER_JOIN` or `KYPER_HOST`, `KYPER_BUY=repair_kit,shield_charge` buys those items on the server once the
 //! profile arrived (once per run) and takes them into the loadout.
 //!
 //! `KYPER_TRIGGER_TRACE=1` logs, every frame a gamepad player fires or beams (and the
 //! frame it stops), the analog value and digital state Bevy holds for RT2 and LT2, to
-//! find which layer still says held when fire or the beam hangs. Join from the lobby
+//! find which layer still says held when fire or the beam hangs. Join at the base station
 //! with the gamepad: `KYPER_QUICKSTART` joins with keyboard and mouse.
 //!
 //! `KYPER_AUDIO_DEVICE=<name>` plays the sound on the first output device whose name
@@ -101,7 +103,11 @@
 use avian2d::prelude::*;
 use bevy::{
     camera::{ImageRenderTarget, RenderTarget},
-    input::common_conditions::input_toggle_active,
+    input::{
+        ButtonState,
+        common_conditions::input_toggle_active,
+        keyboard::{Key, KeyboardInput},
+    },
     prelude::*,
     render::{
         render_resource::TextureFormat,
@@ -121,7 +127,7 @@ use kyper_sim::fitting::{Bow, Core, Engine, Jets, Spine, Stern};
 use kyper_sim::is_authoritative;
 use lightyear::prelude::{LocalId, MessageSender};
 
-use crate::base_station::ServerProfile;
+use crate::base_station::{ServerProfile, Tab};
 use crate::camera::{CompositeCamera, FollowCamera, PlayerView};
 use crate::hud::{HudNotice, HudPrompts};
 use crate::input::{ControlledShip, HeldInput, HeldPress, PlayerController};
@@ -191,7 +197,7 @@ pub fn plugin(app: &mut App) {
         screenshot_and_exit.run_if(resource_exists::<ScreenshotRequest>),
     )
     .add_systems(
-        OnEnter(GameState::Lobby),
+        OnEnter(GameState::BaseStation),
         // Quickstart first: hosting takes its match length.
         (quickstart, host_or_join).chain(),
     )
@@ -204,9 +210,7 @@ pub fn plugin(app: &mut App) {
     .add_systems(
         Update,
         (
-            base_station_once_seated
-                .run_if(in_state(GameState::Lobby))
-                .run_if(resource_exists::<BaseStationOnceSeated>),
+            press_menu_keys.run_if(|| std::env::var_os("KYPER_PRESS").is_some()),
             buy_once_joined.run_if(|| std::env::var_os("KYPER_BUY").is_some()),
         ),
     )
@@ -440,7 +444,7 @@ fn ready_once_seated(
     let net::Session::Join { client } = *session else {
         return;
     };
-    if *done || crate::lobby::own_seat(*session, &server_rosters, &local_ids).is_none() {
+    if *done || net::own_seat(*session, &server_rosters, &local_ids).is_none() {
         return;
     }
     if let Ok(mut sender) = senders.get_mut(client) {
@@ -450,20 +454,49 @@ fn ready_once_seated(
     }
 }
 
-/// Set by `KYPER_QUICKSTART=base` with `KYPER_JOIN`: the base station opens once seated.
-#[derive(Resource)]
-struct BaseStationOnceSeated;
-
-fn base_station_once_seated(
-    mut commands: Commands,
-    session: Res<net::Session>,
-    server_rosters: Query<&ServerRoster>,
-    local_ids: Query<&LocalId>,
-    mut next_state: ResMut<NextState<GameState>>,
+/// `KYPER_PRESS`, see the module docs: a key every half second, once the screen is up.
+fn press_menu_keys(
+    time: Res<Time<Real>>,
+    window: Single<Entity, With<PrimaryWindow>>,
+    mut keyboard: MessageWriter<KeyboardInput>,
+    mut pressed: Local<usize>,
 ) {
-    if crate::lobby::own_seat(*session, &server_rosters, &local_ids).is_some() {
-        commands.remove_resource::<BaseStationOnceSeated>();
-        next_state.set(GameState::BaseStation);
+    const FIRST_SECS: f32 = 2.0;
+    const EACH_SECS: f32 = 0.5;
+    let due = ((time.elapsed_secs() - FIRST_SECS) / EACH_SECS).max(0.0) as usize;
+    let value = std::env::var("KYPER_PRESS").unwrap_or_default();
+    // A wait takes the place of two keys.
+    let keys = value.replace("wait", ",");
+    let Some(name) = keys.split(',').nth(*pressed).filter(|_| *pressed < due) else {
+        return;
+    };
+    *pressed += 1;
+    let (key_code, logical_key) = match name {
+        "" => return,
+        "up" => (KeyCode::ArrowUp, Key::ArrowUp),
+        "down" => (KeyCode::ArrowDown, Key::ArrowDown),
+        "left" => (KeyCode::ArrowLeft, Key::ArrowLeft),
+        "right" => (KeyCode::ArrowRight, Key::ArrowRight),
+        "enter" => (KeyCode::Enter, Key::Enter),
+        "escape" => (KeyCode::Escape, Key::Escape),
+        "q" => (KeyCode::KeyQ, Key::Character("q".into())),
+        "e" => (KeyCode::KeyE, Key::Character("e".into())),
+        "p" => (KeyCode::KeyP, Key::Character("p".into())),
+        "x" => (KeyCode::KeyX, Key::Character("x".into())),
+        other => {
+            warn!("KYPER_PRESS: no key {other:?}");
+            return;
+        }
+    };
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        keyboard.write(KeyboardInput {
+            key_code,
+            logical_key: logical_key.clone(),
+            state,
+            text: None,
+            repeat: false,
+            window: *window,
+        });
     }
 }
 
@@ -517,15 +550,11 @@ fn quickstart(
         settings.duration = std::time::Duration::from_secs(secs);
     }
     roster.join(InputDevice::KeyboardMouse);
-    if value == "base" || value == "trader" {
-        if value == "trader" {
-            commands.insert_resource(crate::base_station::Tab::Trader);
-        }
-        if std::env::var_os("KYPER_JOIN").is_some() || hosting_from_env() {
-            commands.insert_resource(BaseStationOnceSeated);
-        } else {
-            next_state.set(GameState::BaseStation);
-        }
+    if let Some(tab) = Tab::ALL
+        .into_iter()
+        .find(|tab| tab.caption().eq_ignore_ascii_case(&value))
+    {
+        commands.insert_resource(tab);
         return;
     }
     if std::env::var("KYPER_QUICKSTART_PLAYERS").is_ok_and(|players| players == "2") {
@@ -560,6 +589,8 @@ fn item_named(name: &str) -> Option<ItemKind> {
         "drone_probe" => Some(ItemKind::DroneProbe),
         "rocket" => Some(ItemKind::Rocket),
         "mine" => Some(ItemKind::Mine),
+        "emp_rocket" => Some(ItemKind::EmpRocket),
+        "emp_mine" => Some(ItemKind::EmpMine),
         "flare" => Some(ItemKind::Flare),
         "smoke" => Some(ItemKind::Smoke),
         "decoy" => Some(ItemKind::Decoy),
@@ -660,7 +691,7 @@ fn fitting_from_env() -> Option<Fitting> {
         .ok()
 }
 
-/// Joins the second quickstart player only now: the lobby drops gamepads that aren't
+/// Joins the second quickstart player only now: the base station drops gamepads that aren't
 /// connected.
 fn join_quickstart_ai_player(mut roster: ResMut<Roster>) {
     roster.join(QUICKSTART_AI_DEVICE);
@@ -671,7 +702,7 @@ fn hand_quickstart_player_to_ai(
     mut commands: Commands,
     controllers: Query<(Entity, &InputDevice, &ControlledShip)>,
 ) {
-    // Once: back in the lobby, the deviceless player is gone.
+    // Once: back at the base station, the deviceless player is gone.
     commands.remove_resource::<QuickstartAiPlayer>();
     for (controller, device, ship) in &controllers {
         if *device == QUICKSTART_AI_DEVICE {
@@ -691,12 +722,13 @@ pub fn screenshot_frame_interval() -> std::time::Duration {
     }
 }
 
-/// Where the biggest rocks, the derelicts and the veins lie, for `KYPER_SHIP_AT` (see the module docs).
+/// Where the biggest rocks, the derelicts, the mines and the veins lie, for `KYPER_SHIP_AT` (see the module docs).
 fn log_big_rocks(
     mut logged: Local<bool>,
     rocks: Query<(&AsteroidShape, &Position)>,
     veins: Query<(&CrystalDeposit, &Position, &Rotation)>,
     derelicts: Query<(&Derelict, &Position)>,
+    mines: Query<&Position, With<Mine>>,
 ) {
     if *logged || rocks.is_empty() {
         return;
@@ -715,6 +747,9 @@ fn log_big_rocks(
     }
     for (derelict, position) in &derelicts {
         info!("{:?} at {}", derelict.kind, position.0);
+    }
+    for position in &mines {
+        info!("mine at {}", position.0);
     }
     for (deposit, position, rotation) in &veins {
         let Some(&middle) = deposit.vein.get(deposit.vein.len() / 2) else {
@@ -1014,6 +1049,8 @@ fn drop_items(
         (Pickup::Item(ItemKind::DroneProbe), Vec2::new(1.5, 7.5)),
         (Pickup::Item(ItemKind::Rocket), Vec2::new(0.0, 9.0)),
         (Pickup::Item(ItemKind::Mine), Vec2::new(-2.25, 10.5)),
+        (Pickup::Item(ItemKind::EmpRocket), Vec2::new(-1.5, 9.0)),
+        (Pickup::Item(ItemKind::EmpMine), Vec2::new(1.5, 9.0)),
         (Pickup::Item(ItemKind::Flare), Vec2::new(-0.75, 10.5)),
         (Pickup::Item(ItemKind::Smoke), Vec2::new(0.75, 10.5)),
         (Pickup::Item(ItemKind::Decoy), Vec2::new(2.25, 10.5)),

@@ -801,7 +801,7 @@ fn play_shot(
             Playing::new(seed).speed(0.55 + wobble(seed)),
         ),
         // The launcher's thump, deeper and louder.
-        ProjectileKind::Rocket => (
+        ProjectileKind::Rocket | ProjectileKind::EmpRocket => (
             SoundFile::LauncherShot,
             Playing::new(seed).level(1.0).speed(0.4 + wobble(seed)),
         ),
@@ -825,11 +825,20 @@ fn play_ship_explosion(
 }
 
 fn play_sim_explosions(
-    explosions: Query<(Entity, &Position), Added<Explosion>>,
+    explosions: Query<(Entity, &Explosion, &Position), Added<Explosion>>,
     mut sounds: OneShots,
 ) {
-    for (explosion, position) in &explosions {
-        sounds.play_explosion(position.0, explosion.to_bits(), 1.0);
+    for (entity, explosion, position) in &explosions {
+        let seed = entity.to_bits();
+        match explosion.burst {
+            Burst::Blast(_) => sounds.play_explosion(position.0, seed, 1.0),
+            // The electric arc of a breaking shield, much deeper and louder.
+            Burst::Emp(_) => sounds.play(
+                SoundFile::ShieldBreak,
+                position.0,
+                Playing::new(seed).level(2.2).speed(0.5 + wobble(seed)),
+            ),
+        }
     }
 }
 

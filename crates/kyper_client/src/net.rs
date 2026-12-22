@@ -1,5 +1,5 @@
 //! Playing with others over the network (PLAN §2.3): join a `kyper_server` by its invite
-//! code. The lobby's Host starts one next to the game and joins it (`child_server`).
+//! code. The base station's Host starts one next to the game and joins it (`child_server`).
 //!
 //! The game always runs the sim on lightyear's server setup: a local match is a server
 //! nobody can join. Local players write `ShipInput` into their ships directly, like the AI.
@@ -7,8 +7,8 @@
 //! predicted world, and the own ship takes its input through lightyear.
 //!
 //! The server publishes its roster, `MatchSettings` and match on the session entity; a game
-//! that joined shows them in the lobby, follows the server into the match, to the results
-//! and back to the lobby.
+//! that joined shows them at the base station, follows the server into the match, to the
+//! results and back to the base station.
 
 use std::time::Duration;
 
@@ -16,7 +16,7 @@ use avian2d::prelude::RigidBody;
 use bevy::prelude::*;
 use kyper_net::client::ServerLinkEnd;
 use kyper_net::iroh::{IrohNetwork, IrohTransportPlugin};
-use kyper_net::protocol::ServerMatch;
+use kyper_net::protocol::{Readiness, ServerMatch, ServerRoster, ServerRosterSlot};
 use kyper_net::shared::{ServerUnlinkReason, TurnedAway};
 use kyper_net::{ClientTransport, NetClientPlugin, NetServerPlugin, NetSharedPlugin};
 use kyper_sim::prelude::*;
@@ -52,7 +52,7 @@ pub fn plugin(app: &mut App) {
                 .run_if(joined)
                 .run_if(in_state(MatchState::Running))
                 .run_if(not(in_state(GameState::Match))),
-            follow_server_to_lobby
+            follow_server_to_base_station
                 .run_if(joined)
                 .run_if(in_state(GameState::Results)),
         ),
@@ -73,8 +73,8 @@ pub enum Session {
     Join { client: Entity },
 }
 
-/// Why the last session didn't start or ended without this game leaving it, shown in the
-/// lobby until the next try.
+/// Why the last session didn't start or ended without this game leaving it, shown at
+/// the base station until the next try.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SessionNotice {
     #[default]
@@ -144,7 +144,7 @@ fn mark_server_reached(
     }
 }
 
-/// The link to the server ended without this game leaving: back to the lobby, local again,
+/// The link to the server ended without this game leaving: back to the base station, local again,
 /// with a notice why. Ends a match or its results on the spot. A server this game started
 /// is stopped too.
 fn end_lost_session(
@@ -182,7 +182,8 @@ fn end_lost_session(
     commands.insert_resource(SimRole::Server);
     commands.remove_resource::<MatchResults>();
     next_match.set(MatchState::Idle);
-    next_state.set(GameState::Lobby);
+    // Already there, the base station only turns local.
+    next_state.set_if_different(GameState::BaseStation);
 }
 
 /// Clients of sessions that ended go once they disconnected.
@@ -222,8 +223,8 @@ fn follow_server_into_match(
     }
 }
 
-/// The server left the results for the lobby.
-fn follow_server_to_lobby(
+/// The server left the results: its players are back at the base station.
+fn follow_server_to_base_station(
     server_matches: Query<&ServerMatch>,
     mut next_state: ResMut<NextState<GameState>>,
 ) {
@@ -233,6 +234,67 @@ fn follow_server_to_lobby(
             ServerMatch::Idle | ServerMatch::Countdown { .. }
         )
     }) {
-        next_state.set(GameState::Lobby);
+        next_state.set(GameState::BaseStation);
+    }
+}
+
+/// This game's player's seat in the server's roster, once joined and seated: its index
+/// (which names their ship) and their readiness.
+pub(crate) fn own_seat(
+    session: Session,
+    server_rosters: &Query<&ServerRoster>,
+    local_ids: &Query<&LocalId>,
+) -> Option<(usize, Readiness)> {
+    let Session::Join { client } = session else {
+        return None;
+    };
+    let own_peer = local_ids.get(client).ok()?.0;
+    server_rosters
+        .iter()
+        .flat_map(|server_roster| server_roster.0.iter().enumerate())
+        .find_map(|(index, slot)| match *slot {
+            ServerRosterSlot::Remote { peer, readiness } if peer == own_peer => {
+                Some((index, readiness))
+            }
+            ServerRosterSlot::Remote { .. } | ServerRosterSlot::Ai => None,
+        })
+}
+
+/// Where the server's match is, for a player who joined it and has `own_seat`.
+pub(crate) fn server_match_status(
+    server_match: &ServerMatch,
+    server_rosters: &Query<&ServerRoster>,
+    own_seat: Option<(usize, Readiness)>,
+) -> String {
+    match server_match {
+        ServerMatch::Idle => {
+            let own_index = own_seat.map(|(index, _)| index);
+            let waiting_for = server_rosters
+                .iter()
+                .flat_map(|server_roster| server_roster.0.iter().enumerate())
+                .filter_map(|(index, slot)| match slot {
+                    ServerRosterSlot::Remote {
+                        readiness: Readiness::NotReady,
+                        ..
+                    } if Some(index) == own_index => Some("YOU".to_string()),
+                    ServerRosterSlot::Remote {
+                        readiness: Readiness::NotReady,
+                        ..
+                    } => Some(player_name(index)),
+                    ServerRosterSlot::Remote {
+                        readiness: Readiness::Ready,
+                        ..
+                    }
+                    | ServerRosterSlot::Ai => None,
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("WAITING FOR {waiting_for} TO BE READY")
+        }
+        ServerMatch::Countdown { seconds_left } => {
+            format!("EVERYONE IS READY: THE MATCH STARTS IN {seconds_left}")
+        }
+        ServerMatch::Running(_) => "A MATCH IS ON: YOU PLAY IN THE NEXT ONE".to_string(),
+        ServerMatch::Over(_) => "THE MATCH IS OVER".to_string(),
     }
 }

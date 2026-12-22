@@ -4,12 +4,14 @@
 //! part along the turret, so a ship drifting sideways doesn't throw it off course. It is a [`Projectile`] like a gun's shot (`ProjectileKind::Rocket`), so it flies,
 //! hits and is predicted the same way; only its speeding up is its own.
 //!
+//! An EMP rocket ([`ItemKind::EmpRocket`]) flies the same and disables ships where it goes off.
+//!
 //! Launching one exposes the ship like firing.
 
 use avian2d::prelude::*;
 use bevy::prelude::*;
 
-use crate::explosion::Blast;
+use crate::explosion::{Blast, Burst, EmpPulse};
 use crate::hold::Hold;
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::item::{ItemKind, pressed_item};
@@ -30,6 +32,8 @@ pub struct RocketConfig {
     /// It explodes when its motor burns out, this many ticks after launch.
     pub lifetime_ticks: u32,
     pub blast: Blast,
+    /// What an EMP rocket does instead.
+    pub emp: EmpPulse,
 }
 
 impl Default for RocketConfig {
@@ -46,6 +50,10 @@ impl Default for RocketConfig {
                 radius: 6.0,
                 damage: 110.0,
                 impulse: 28.0,
+            },
+            emp: EmpPulse {
+                radius: 10.0,
+                disable_ticks: 3 * TICK_HZ as u32,
             },
         }
     }
@@ -94,9 +102,16 @@ pub(crate) fn launch_rockets(
     for (ship, input, previous, position, velocity, turret, stats, mut hold, mut exposure) in
         &mut ships
     {
-        if pressed_item(input, previous) != Some(ItemKind::Rocket)
-            || !hold.remove_item(ItemKind::Rocket)
-        {
+        let (item, kind, burst) = match pressed_item(input, previous) {
+            Some(item @ ItemKind::Rocket) => {
+                (item, ProjectileKind::Rocket, Burst::Blast(config.blast))
+            }
+            Some(item @ ItemKind::EmpRocket) => {
+                (item, ProjectileKind::EmpRocket, Burst::Emp(config.emp))
+            }
+            _ => continue,
+        };
+        if !hold.remove_item(item) {
             continue;
         }
         let direction = turret.direction();
@@ -107,8 +122,8 @@ pub(crate) fn launch_rockets(
             shooter: ship,
             fired_tick: tick.0,
             expires_tick: tick.0 + config.lifetime_ticks as u64,
-            kind: ProjectileKind::Rocket,
-            payload: Payload::Blast(config.blast),
+            kind,
+            payload: Payload::Burst(burst),
         };
         spawn_projectile(
             &mut commands,
@@ -130,9 +145,12 @@ fn accelerate_rockets(
 ) {
     let gain = config.acceleration * time.delta_secs();
     for (projectile, mut velocity) in &mut rockets {
-        let ProjectileKind::Rocket = projectile.kind else {
-            continue;
-        };
+        match projectile.kind {
+            ProjectileKind::Rocket | ProjectileKind::EmpRocket => {}
+            ProjectileKind::Bolt | ProjectileKind::Charged { .. } | ProjectileKind::Shell => {
+                continue;
+            }
+        }
         let speed = velocity.length();
         if speed >= config.top_speed {
             continue;

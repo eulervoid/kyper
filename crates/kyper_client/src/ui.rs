@@ -1,17 +1,18 @@
-//! Look and input of the screens around a match (lobby, base station, results) and of the in-match
+//! Look and input of the screens around a match (base station, results) and of the in-match
 //! menu, shared with the HUD.
 //!
 //! The look follows the Departure Mono specimen (departuremono.com): the pixel font at
-//! multiples of 11 px, fine 1 px rules, tiny uppercase labels beside large values, and
-//! corner marks as on a technical drawing. Its dark boarding pass is the model for the
-//! panels, which sit over the starfield; sage marks the focus, tan the main action.
+//! 11 px, fine 1 px rules, tiny uppercase labels beside large values (in the headline font,
+//! [`crate::headline`]), and corner marks as on a technical drawing. Its dark boarding pass
+//! is the model for the panels, which sit over the starfield; sage marks the focus, tan the
+//! main action.
 //!
 //! Menus have their own input context, [`MenuController`]: one per local player, bound to
 //! that player's device, so only joined devices navigate. `bevy_input_focus` directional
 //! navigation moves the focus between [`MenuItem`]s; Enter/Space (the `bevy_ui_widgets`
 //! button) or the gamepad's South button activates it. Left/right change a [`Stepper`].
-//! The shoulder buttons (Q/E) [`SwitchTab`] on screens with tabs, and the gamepad's North
-//! button (I) [`ToggleDetails`] on screens that describe what is focused.
+//! On the base station the shoulder buttons (Q/E) [`SwitchTab`], North (P) [`SwitchPlayer`]
+//! and West (X) [`SellOne`] of what is focused.
 
 use bevy::{
     input_focus::{
@@ -31,6 +32,7 @@ use kyper_sim::fitting::{Bow, Core, Engine, Jets};
 use kyper_sim::prelude::*;
 
 use crate::GameState;
+use crate::hud;
 use crate::input::gamepad_filter;
 use crate::roster::{InputDevice, Roster};
 
@@ -47,10 +49,9 @@ pub const SAGE: Color = Color::srgb(0.725, 0.784, 0.722);
 /// The main action, and the local players.
 pub const TAN: Color = Color::srgb(0.847, 0.784, 0.706);
 
-/// Font sizes: the font is pixel-exact at multiples of 11 px. Everything is small
-/// except titles.
+/// The font size of all text but headlines ([`crate::headline`]): Departure Mono is
+/// pixel-exact at multiples of 11 px.
 pub const TEXT: f32 = 11.0;
-pub const TITLE: f32 = 22.0;
 /// Spacing unit.
 pub const GAP: f32 = 11.0;
 
@@ -58,12 +59,12 @@ pub fn plugin(app: &mut App) {
     app.add_plugins(DirectionalNavigationPlugin)
         .init_resource::<UiFont>()
         .add_input_context::<MenuController>()
-        .add_systems(OnEnter(GameState::Lobby), spawn_menu_controllers)
+        .add_systems(OnEnter(GameState::BaseStation), spawn_menu_controllers)
         .add_systems(OnEnter(GameState::Results), spawn_menu_controllers)
         .add_systems(
             Update,
             spawn_menu_controllers
-                .run_if(in_state(GameState::Lobby))
+                .run_if(in_state(GameState::BaseStation))
                 .run_if(resource_changed::<Roster>),
         )
         .add_systems(PreUpdate, navigate_menus.after(EnhancedInputSystems::Apply))
@@ -78,7 +79,7 @@ pub fn plugin(app: &mut App) {
         );
 }
 
-/// Departure Mono, the game's only typeface.
+/// Departure Mono, the font of all text but headlines ([`crate::headline`]).
 #[derive(Resource)]
 pub struct UiFont(Handle<Font>);
 
@@ -124,21 +125,10 @@ pub fn screen() -> impl Bundle {
     }
 }
 
-/// A dark panel with a hairline border and `+` marks at its corners.
-pub fn panel(font: &UiFont, width: f32) -> impl Bundle {
-    let mark = |left: bool, top: bool| {
-        (
-            Node {
-                position_type: PositionType::Absolute,
-                left: if left { px(-4) } else { auto() },
-                right: if left { auto() } else { px(-4) },
-                top: if top { px(-6) } else { auto() },
-                bottom: if top { auto() } else { px(-6) },
-                ..default()
-            },
-            font.text("+", TEXT, PAPER),
-        )
-    };
+/// A dark panel with a hairline border and the HUD panels' registration marks.
+pub fn panel(width: f32) -> impl Bundle {
+    let [top_left, top_right, bottom_left, bottom_right] =
+        hud::registration_marks().map(|mark| (mark, BorderColor::all(hud::QUIET)));
     (
         Node {
             width: px(width),
@@ -150,12 +140,7 @@ pub fn panel(font: &UiFont, width: f32) -> impl Bundle {
         },
         BackgroundColor(PANEL),
         BorderColor::all(RULE),
-        children![
-            mark(true, true),
-            mark(false, true),
-            mark(true, false),
-            mark(false, false)
-        ],
+        children![top_left, top_right, bottom_left, bottom_right],
     )
 }
 
@@ -167,6 +152,54 @@ pub fn rule() -> impl Bundle {
             ..default()
         },
         BackgroundColor(RULE),
+    )
+}
+
+/// The hairline scale of a [`scale_bar`], quarters marked.
+const SCALE_LINE: Color = Color::srgba(0.933, 0.933, 0.933, 0.18);
+
+/// A bar as in a scientific graph: `share` (0–1) of its box filled in `color`, over a
+/// baseline with a tick at each quarter. `fill` marks the filled part, for whoever updates
+/// it.
+pub fn scale_bar(node: Node, share: f32, color: Color, fill: impl Bundle) -> impl Bundle {
+    let tick = |at: f32| {
+        (
+            Node {
+                position_type: PositionType::Absolute,
+                left: percent(at),
+                bottom: px(0),
+                width: px(1),
+                height: percent(100),
+                ..default()
+            },
+            BackgroundColor(SCALE_LINE),
+        )
+    };
+    (
+        Node {
+            border: UiRect::bottom(px(1)),
+            ..node
+        },
+        BorderColor::all(SCALE_LINE),
+        children![
+            tick(0.0),
+            tick(25.0),
+            tick(50.0),
+            tick(75.0),
+            tick(100.0),
+            (
+                fill,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(0),
+                    bottom: px(1),
+                    width: percent(share.clamp(0.0, 1.0) * 100.0),
+                    height: px(4),
+                    ..default()
+                },
+                BackgroundColor(color),
+            ),
+        ],
     )
 }
 
@@ -183,10 +216,10 @@ pub struct DefaultFocus;
 /// A menu item whose value left/right change (it receives [`Step`]).
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stepper {
-    /// A list row (the base station's): left/right step it straight away, and activating
-    /// it steps forward.
+    /// Left/right step it straight away, and activating it steps forward: rows with nothing
+    /// beside them to move the focus to.
     Direct,
-    /// A setting row (the lobby's, the configurator's), left alone: left/right move the
+    /// A row with others beside it (the match's rules), left alone: left/right move the
     /// focus like on any item, so the focus can cross columns. Activating it starts
     /// adjusting it.
     Settled,
@@ -208,17 +241,25 @@ pub struct SwitchTab {
     pub by: i32,
 }
 
-/// Show or hide the details of what is focused, on screens that have them.
+/// Show the next local player's ship and hold, on the base station.
 #[derive(Event, Debug, Clone, Copy)]
-pub struct ToggleDetails;
+pub struct SwitchPlayer;
 
-/// The gamepad buttons and keys that [`SwitchTab`] and [`ToggleDetails`].
+/// Sell one of what the focused row `entity` lists.
+#[derive(EntityEvent, Debug, Clone, Copy)]
+pub struct SellOne {
+    pub entity: Entity,
+}
+
+/// The gamepad buttons and keys that [`SwitchTab`], [`SwitchPlayer`] and [`SellOne`].
 pub const PREVIOUS_TAB_BUTTON: GamepadButton = GamepadButton::LeftTrigger;
 pub const PREVIOUS_TAB_KEY: &str = "Q";
 pub const NEXT_TAB_BUTTON: GamepadButton = GamepadButton::RightTrigger;
 pub const NEXT_TAB_KEY: &str = "E";
-pub const DETAILS_BUTTON: GamepadButton = GamepadButton::North;
-pub const DETAILS_KEY: &str = "I";
+pub const SWITCH_PLAYER_BUTTON: GamepadButton = GamepadButton::North;
+pub const SWITCH_PLAYER_KEY: &str = "P";
+pub const SELL_BUTTON: GamepadButton = GamepadButton::West;
+pub const SELL_KEY: &str = "X";
 
 /// Left/right arrow next to a stepper's value, for the mouse: steps its parent row `0`.
 #[derive(Component)]
@@ -320,7 +361,11 @@ struct NextTab;
 
 #[derive(InputAction)]
 #[action_output(bool)]
-struct PressDetails;
+struct NextPlayer;
+
+#[derive(InputAction)]
+#[action_output(bool)]
+struct Sell;
 
 /// One menu controller per local player, on their device. Despawned during the match,
 /// where the ship controllers take over.
@@ -376,10 +421,15 @@ pub fn spawn_menu_controller<'a>(
             ~Press::default()
             Bindings [ Binding(NEXT_TAB_BUTTON) -- Binding(KeyCode::KeyE) ]
             --
-            Action::<PressDetails>::new()
+            Action::<NextPlayer>::new()
             ActionSettings { require_reset: true }
             ~Press::default()
-            Bindings [ Binding(DETAILS_BUTTON) -- Binding(KeyCode::KeyI) ]
+            Bindings [ Binding(SWITCH_PLAYER_BUTTON) -- Binding(KeyCode::KeyP) ]
+            --
+            Action::<Sell>::new()
+            ActionSettings { require_reset: true }
+            ~Press::default()
+            Bindings [ Binding(SELL_BUTTON) -- Binding(KeyCode::KeyX) ]
         ]
     });
     controller.insert((device, gamepad_filter(device)));
@@ -388,23 +438,31 @@ pub fn spawn_menu_controller<'a>(
 
 fn navigate_menus(
     mut commands: Commands,
+    keys: Res<ButtonInput<KeyCode>>,
     controllers: Query<(&Actions<MenuController>, &InputDevice)>,
     navigate: Query<(&Action<Navigate>, &TriggerState)>,
     confirm: Query<&TriggerState, With<Action<Confirm>>>,
     previous_tab: Query<&TriggerState, With<Action<PreviousTab>>>,
     next_tab: Query<&TriggerState, With<Action<NextTab>>>,
-    press_details: Query<&TriggerState, With<Action<PressDetails>>>,
+    next_player: Query<&TriggerState, With<Action<NextPlayer>>>,
+    sell: Query<&TriggerState, With<Action<Sell>>>,
     mut steppers: Query<&mut Stepper>,
     text_inputs: Query<(), With<TextInput>>,
+    disabled: Query<(), With<InteractionDisabled>>,
     mut navigator: AutoDirectionalNavigator,
 ) {
-    // Typing: WASD and the arrows are the text field's, so the keyboard leaves it by mouse
-    // or Tab; a gamepad moves on.
+    // Typing: letters, left and right are the text field's, so the keyboard leaves it up or
+    // down; a gamepad moves on.
     let typing = navigator
         .input_focus()
         .is_some_and(|focused| text_inputs.contains(focused));
     for (actions, device) in &controllers {
         if typing && *device == InputDevice::KeyboardMouse {
+            if keys.just_pressed(KeyCode::ArrowUp) {
+                _ = navigator.navigate(CompassOctant::North);
+            } else if keys.just_pressed(KeyCode::ArrowDown) {
+                _ = navigator.navigate(CompassOctant::South);
+            }
             continue;
         }
         let direction = actions
@@ -419,7 +477,6 @@ fn navigate_menus(
         });
         let tab_by =
             i32::from(fired(actions, &next_tab)) - i32::from(fired(actions, &previous_tab));
-        let details = fired(actions, &press_details);
         let focus = navigator.input_focus();
 
         if let Some(direction) = direction {
@@ -442,14 +499,22 @@ fn navigate_menus(
                 _ => _ = navigator.navigate(octant),
             }
         }
-        if confirmed && let Some(focused) = focus {
+        if confirmed
+            && let Some(focused) = focus
+            && !disabled.contains(focused)
+        {
             commands.trigger(Activate { entity: focused });
         }
         if tab_by != 0 {
             commands.trigger(SwitchTab { by: tab_by });
         }
-        if details {
-            commands.trigger(ToggleDetails);
+        if fired(actions, &next_player) {
+            commands.trigger(SwitchPlayer);
+        }
+        if fired(actions, &sell)
+            && let Some(focused) = focus
+        {
+            commands.trigger(SellOne { entity: focused });
         }
     }
 }
@@ -494,19 +559,20 @@ pub fn step_on_activate(activate: On<Activate>, mut commands: Commands) {
     });
 }
 
-/// Focus the screen's [`DefaultFocus`] item whenever the focus is lost, once a local
-/// player can navigate.
+/// Focus the screen's [`DefaultFocus`] item (or any other while that one is disabled)
+/// whenever the focus is lost, once a local player can navigate.
 pub(crate) fn focus_default_item(
     mut focus: ResMut<InputFocus>,
     items: Query<(), Or<(With<MenuItem>, With<TextInput>)>>,
-    default: Query<Entity, (With<DefaultFocus>, Without<InteractionDisabled>)>,
+    enabled: Query<(Entity, Has<DefaultFocus>), (With<MenuItem>, Without<InteractionDisabled>)>,
     controllers: Query<(), With<MenuController>>,
 ) {
     let focused_item = focus.get().is_some_and(|entity| items.contains(entity));
     if focused_item || controllers.is_empty() {
         return;
     }
-    if let Some(item) = default.iter().next() {
+    let default = enabled.iter().find(|(_, default)| *default);
+    if let Some((item, _)) = default.or_else(|| enabled.iter().next()) {
         focus.set(item, bevy::input_focus::FocusCause::Navigated);
     }
 }
@@ -547,6 +613,23 @@ fn highlight_menu_items(
     }
 }
 
+/// Shows `shown`, reporting a change only if it is one (text is laid out again on each).
+pub fn set_text(text: &mut Mut<Text>, shown: impl Into<String>) {
+    let shown = shown.into();
+    if text.0 != shown {
+        text.0 = shown;
+    }
+}
+
+/// Makes `button` usable or not; `disabled` is whether it is disabled now.
+pub fn enable(commands: &mut Commands, button: Entity, disabled: bool, enabled: bool) {
+    match (enabled, disabled) {
+        (true, true) => _ = commands.entity(button).remove::<InteractionDisabled>(),
+        (false, false) => _ = commands.entity(button).insert(InteractionDisabled),
+        (true, false) | (false, true) => {}
+    }
+}
+
 /// Seconds as `MM:SS`.
 pub fn clock(secs: f64) -> String {
     let secs = secs.max(0.0).ceil() as u64;
@@ -562,6 +645,8 @@ pub fn item_name(kind: ItemKind) -> &'static str {
         ItemKind::DroneProbe => "DRONE PROBE",
         ItemKind::Rocket => "ROCKET",
         ItemKind::Mine => "MINE",
+        ItemKind::EmpRocket => "EMP ROCKET",
+        ItemKind::EmpMine => "EMP MINE",
         ItemKind::Flare => "FLARE",
         ItemKind::Smoke => "SMOKE",
         ItemKind::Decoy => "DECOY",

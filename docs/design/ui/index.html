@@ -1,0 +1,10 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kyper UI redesign</title><link rel="stylesheet" href="src/ui.css"><style>
+body{margin:0;background:#17191a;color:#eee;font:16px/1.5 -apple-system,system-ui,sans-serif}
+.view{max-width:1500px;margin:auto;padding:20px 24px 60px}.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
+.bar h1{font:400 22px Departure,monospace;margin:0 auto 0 0}button{font:16px -apple-system,system-ui,sans-serif;color:#eee;background:#2a2d2e;border:0;padding:9px 16px;cursor:pointer}button.on{background:#eee;color:#111}button:focus-visible{outline:2px solid #b9c8b8;outline-offset:2px}
+.frame{position:relative;width:100%;aspect-ratio:16/9;overflow:hidden;background:#000}.frame:fullscreen{aspect-ratio:auto}
+.flow{display:flex;flex-wrap:wrap;gap:4px;margin:14px 0 20px}.flow button{padding:7px 12px;font-size:14px}.flow span{align-self:center;color:#8f8f80;font-size:14px;margin:0 6px 0 12px}
+.note{display:grid;grid-template-columns:1fr 1fr;gap:32px}.note h2{font-size:16px;margin:0 0 4px;color:#b9c8b8}.note p{margin:0;max-width:65ch}@media(max-width:800px){.note{grid-template-columns:1fr}}
+body.shot{background:#000}.shot .bar,.shot .flow,.shot .note{display:none}.shot .view{max-width:none;padding:0}.shot .frame{width:1920px;height:1080px}
+</style></head><body><div class="view"><div class="bar"><h1>KYPER UI</h1><button id="today">Today's screen</button><button id="full">Fullscreen</button></div><div class="frame" id="frame"></div><div class="flow" id="flow"></div><div class="note" id="note"></div></div>
+<script src="src/common.js"></script><script src="src/screens.js"></script><script src="src/viewer.js"></script></body></html>

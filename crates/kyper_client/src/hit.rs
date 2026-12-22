@@ -162,7 +162,7 @@ fn show_projectile_hits(
             ProjectileKind::Bolt => 1.0,
             ProjectileKind::Charged { charge } => 1.0 + (FULL_CHARGE_STRENGTH - 1.0) * charge,
             // Its explosion is the big show.
-            ProjectileKind::Shell | ProjectileKind::Rocket => 1.0,
+            ProjectileKind::Shell | ProjectileKind::Rocket | ProjectileKind::EmpRocket => 1.0,
         };
         // How far the shield it struck is from full: 0 off a hull or rock.
         let weakness = match (hit.surface, shield) {

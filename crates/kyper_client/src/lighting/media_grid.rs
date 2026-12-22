@@ -56,19 +56,19 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
-use super::fog_material::FOG_TOP;
+use super::fog_material::{FOG_TOP, FogLooks};
 use super::slice_rows::{ExtractedSliceLamp, GpuSliceLamps};
 use super::{SceneBuffers, slice_rows::MAX_LAMPS};
 use crate::camera::{FollowCamera, MAX_VIEWS};
 use crate::graphics::GraphicsMode;
 
 /// Texels along each side of a view's grid.
-const GRID_TEXELS: u32 = 640;
+pub(super) const GRID_TEXELS: u32 = 640;
 /// World size (m) of one texel.
-const GRID_TEXEL_SIZE: f32 = 0.25;
+pub(super) const GRID_TEXEL_SIZE: f32 = 0.25;
 /// World size (m) of a view's grid: a 16:9 view from the follow camera and more (the corner
 /// of a 32:9 view lies about 107 m from its centre, past it, where little is seen).
-const GRID_SIZE: f32 = GRID_TEXELS as f32 * GRID_TEXEL_SIZE;
+pub(super) const GRID_SIZE: f32 = GRID_TEXELS as f32 * GRID_TEXEL_SIZE;
 /// Height (m) of the lowest layer (below the deepest dust motes), and between layers: fine
 /// enough for a cone 1 m up, which lights a slab only a few metres thick. The highest is the
 /// fog's top.
@@ -162,18 +162,18 @@ impl FromWorld for MediaGrid {
 #[extract_app(RenderApp)]
 pub(crate) struct MediaFrame {
     /// One per view, in the order of the cameras (and of the grid's layers).
-    views: Vec<MediaFrameView>,
+    pub(super) views: Vec<MediaFrameView>,
     fog_clouds: GpuFogClouds,
     /// How coarsely the grid is lit (`GraphicsMode::media_block`).
     mode: GraphicsMode,
 }
 
 #[derive(Clone, Debug)]
-struct MediaFrameView {
+pub(super) struct MediaFrameView {
     /// The view's camera, in the main world.
-    camera: Entity,
+    pub camera: Entity,
     /// World texel coordinate of the grid's lower-left texel.
-    origin_texel: IVec2,
+    pub origin_texel: IVec2,
     /// What the view draws: only these lamps light its grid.
     layers: RenderLayers,
 }
@@ -207,6 +207,9 @@ struct GpuFogCloud {
     radius: f32,
     first_blob: u32,
     blob_count: u32,
+    /// `FogLooks`, for the sheets.
+    wispiness: f32,
+    noise_scale: f32,
 }
 
 /// Must match `FogClouds` in `fog_shade.wesl`.
@@ -238,6 +241,7 @@ impl GpuFogClouds {
         for (slot, cloud) in packed.clouds.iter_mut().zip(clouds) {
             let bounds = cloud.bounds();
             let first_blob = blob_count;
+            let looks = FogLooks::of(cloud.kind());
             for blob in cloud.blobs() {
                 packed.blobs[blob_count] = blob.center.extend(blob.radius).extend(blob.density);
                 blob_count += 1;
@@ -247,6 +251,8 @@ impl GpuFogClouds {
                 radius: bounds.half_size().length(),
                 first_blob: first_blob as u32,
                 blob_count: cloud.blobs().len() as u32,
+                wispiness: looks.wispiness,
+                noise_scale: looks.noise_scale,
             };
             packed.cloud_count += 1;
         }

@@ -1,8 +1,8 @@
 //! Draws the megastructure (`kyper_sim::megastructure`): each segment's slabs as
 //! flat-shaded meshes, the same boxes the sim slices, tinted by what each slab is, their
-//! faces cut into panels with dark seams, hazard dashes along the edges of the tops that
-//! cross the plane (the outline that blocks ships), amber navigation lamps on the ribs and
-//! red warning lamps on the arches.
+//! faces cut into panels with dark seams and fitted out in low relief (`fittings.rs`),
+//! hazard stripes along the edges of the tops that cross the plane (the outline that blocks
+//! ships), amber navigation lamps on the ribs and red warning lamps on the arches.
 //!
 //! Below the plane every scene material fades into the haze (`lighting/plane_depth.wesl`),
 //! so the truss and keel read as far away. An arch's span and legs are an overhang: drawn
@@ -10,6 +10,8 @@
 //!
 //! The lamps are unlit glows, not lights: the sim knows nothing of them, so they mustn't
 //! light anything (PLAN §7.4).
+
+mod fittings;
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -56,7 +58,7 @@ fn is_overhang(kind: SlabKind) -> bool {
 const NAVIGATION_LAMP_COLOR: LinearRgba = LinearRgba::rgb(6.0, 2.6, 0.6);
 /// An arch's warning lamps: red, marking what hangs over the plane.
 const WARNING_LAMP_COLOR: LinearRgba = LinearRgba::rgb(7.0, 0.5, 0.35);
-/// Side (m) of a lamp's cube.
+/// Width (m) of a lamp, an octagonal lens.
 const LAMP_SIZE: f32 = 0.45;
 /// Every this many ribs carries a pair of lamps.
 const LAMP_RIB_INTERVAL: usize = 3;
@@ -95,9 +97,13 @@ impl FromWorld for MegastructureMaterials {
         };
         let navigation_lamp = lamp(NAVIGATION_LAMP_COLOR);
         let warning_lamp = overhang(lamp(WARNING_LAMP_COLOR));
-        let lamp_mesh = world
-            .resource_mut::<Assets<Mesh>>()
-            .add(Cuboid::from_length(LAMP_SIZE));
+        let lamp_mesh = world.resource_mut::<Assets<Mesh>>().add(
+            Cylinder::new(LAMP_SIZE / 2.0, LAMP_SIZE * 0.6)
+                .mesh()
+                .resolution(8)
+                .build()
+                .rotated_by(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
+        );
         let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
         Self {
             overhang_plating: materials.add(overhang(plating.clone())),
@@ -183,11 +189,12 @@ fn add_segment_visuals(
 const PANEL_LENGTH: f32 = 4.5;
 const SEAM_WIDTH: f32 = 0.14;
 const SEAM_SHADE: f32 = 0.45;
-/// The hazard dashes along the edges of a top that crosses the plane: the band's width, a
-/// dash's length, its colours (paint and the dark between), and how far above the top
+/// The hazard stripes along the edges of a top that crosses the plane: the band's width, a
+/// stripe's length, how far it slants, its colours (paint and the dark between), and how far above the top
 /// they are drawn so they don't fight with it.
-const HAZARD_BAND: f32 = 0.7;
-const HAZARD_DASH: f32 = 1.3;
+const HAZARD_BAND: f32 = 0.55;
+const HAZARD_DASH: f32 = 0.7;
+const HAZARD_SLANT: f32 = 0.45;
 const HAZARD_PAINT: [f32; 4] = [0.42, 0.27, 0.04, 1.0];
 const HAZARD_DARK: [f32; 4] = [0.035, 0.033, 0.03, 1.0];
 const HAZARD_LIFT: f32 = 0.03;
@@ -228,9 +235,9 @@ impl FlatMesh {
 
 /// The slabs whose kind `include` says, with a flat normal per face and a colour per slab, a
 /// little different from slab to slab, their long faces cut into panels of different shades
-/// with dark seams between them, so the plating reads as panels, and hazard dashes along
-/// the tops that cross the plane. The cuts only split faces, and the dashes lie a hair
-/// above the top: the shape stays the sim's.
+/// with dark seams between them, so the plating reads as panels, their fittings, and hazard
+/// stripes along the tops that cross the plane. The cuts only split faces, the stripes lie a
+/// hair above the top and the fittings are low relief: the shape stays the sim's.
 fn segment_mesh(segment: &MegastructureSegment, include: impl Fn(SlabKind) -> bool) -> Mesh {
     let mut mesh = FlatMesh::default();
     // The slabs that cross the plane: a dash on an edge one of them covers is inside the
@@ -255,6 +262,7 @@ fn segment_mesh(segment: &MegastructureSegment, include: impl Fn(SlabKind) -> bo
             let quad = [a, b, c, d].map(|corner| corners[corner as usize]);
             panelled_face(&mut mesh, quad, color, index);
         }
+        fittings::fit_out(&mut mesh, segment, index, color);
         if crosses_plane(slab) {
             hazard_dashes(&mut mesh, slab, &crossing);
         }
@@ -311,7 +319,7 @@ fn panelled_face(mesh: &mut FlatMesh, quad: [Vec3; 4], color: Vec3, slab_index: 
     }
 }
 
-/// Dashes along the edges of `slab`'s top, in a band just inside them, where no other slab
+/// Slanted stripes along the edges of `slab`'s top, in a band just inside them, where no other slab
 /// in `crossing` covers the plane past the edge.
 fn hazard_dashes(mesh: &mut FlatMesh, slab: &Slab, crossing: &[&Slab]) {
     let corners = slab.corners();
@@ -351,7 +359,8 @@ fn hazard_dashes(mesh: &mut FlatMesh, slab: &Slab, crossing: &[&Slab]) {
             } else {
                 HAZARD_DARK
             };
-            let inner = inward * HAZARD_BAND;
+            // Slanted: into the corner the band leaves out at the far end.
+            let inner = inward * HAZARD_BAND + direction * HAZARD_SLANT;
             mesh.quad(
                 [from, to, to + inner, from + inner].map(|point| point + lift),
                 normal,

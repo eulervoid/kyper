@@ -146,6 +146,16 @@ impl ButtonLabels<'_, '_> {
         }
     }
 
+    /// What the connected gamepads print on `button`, for prompts to whoever presses first:
+    /// `(A) / (CROSS)`.
+    pub fn connected(&self, button: GamepadButton) -> String {
+        self.connected_layouts()
+            .iter()
+            .map(|layout| format!("({})", layout.label(button)))
+            .collect::<Vec<_>>()
+            .join(" / ")
+    }
+
     /// The gamepad's layout; Xbox for one that is not connected (like the quickstart AI's).
     pub fn layout(&self, gamepad: Entity) -> ButtonLayout {
         self.gamepads

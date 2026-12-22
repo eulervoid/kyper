@@ -24,6 +24,7 @@ use kyper_sim::prelude::*;
 
 mod cutaway;
 mod fog_material;
+mod fog_sheets;
 mod lamps;
 mod materials;
 mod media_grid;
@@ -37,6 +38,7 @@ mod slice_rows_pipeline;
 mod star;
 
 pub use fog_material::{FOG_BOTTOM, FOG_TOP, FogMaterial, FogNoise};
+pub use fog_sheets::{FogSheetsMaps, FogSheetsMaterial, FogStyle};
 pub use lamps::LampLooks;
 pub use materials::GlowMaterial;
 pub(crate) use media_grid::MediaFrame;
@@ -48,7 +50,7 @@ pub use scene_material::{
     SceneMaterial, SightFog, additive_glow, overhang, plating_scene_material, rock_scene_material,
     scene_material,
 };
-pub use star::StarLooks;
+pub use star::{ShadowlessLamp, StarLooks};
 
 /// The colour of ship lights: a cool white, the scale the client's lights are coloured on.
 const SHIP_LIGHT_COLOR: LinearRgba = LinearRgba::rgb(1.1, 1.15, 1.25);
@@ -122,6 +124,7 @@ pub fn plugin(app: &mut App) {
             cutaway::plugin,
             scene_looks::plugin,
             fog_material::plugin,
+            fog_sheets::plugin,
             star::plugin,
             lamps::plugin,
             slice_rows::plugin,

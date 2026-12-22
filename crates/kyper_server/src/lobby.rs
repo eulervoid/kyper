@@ -291,6 +291,7 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
     use kyper_net::iroh::{RemoteEndpointId, SecretKey};
     use kyper_net::protocol::{PlayerId, ServerMatch, ServerSettings};
+    use lightyear::prelude::{NetworkTarget, Replicate, ReplicateLike};
 
     use super::*;
     use crate::ServerPlugin;
@@ -378,6 +379,23 @@ mod tests {
             .query_filtered::<(), (With<Ship>, With<PlayerId>)>()
             .iter(world)
             .count()
+    }
+
+    /// The client runs the server's plugins too (a local match), and hangs its visuals on
+    /// the replicated bodies.
+    #[test]
+    fn children_of_replicated_bodies_are_not_replicated() {
+        let mut app = app();
+        let body = app
+            .world_mut()
+            .spawn(Replicate::to_clients(NetworkTarget::All))
+            .id();
+        let child = app.world_mut().spawn(ChildOf(body)).id();
+        app.update();
+        app.update();
+        let child = app.world().entity(child);
+        assert!(!child.contains::<ReplicateLike>());
+        assert!(!child.contains::<Replicate>());
     }
 
     #[test]

@@ -161,33 +161,10 @@ fn receive_profile_requests(
         }
         for request in requests {
             profiles.change(player.0, |profile| {
-                apply(request, profile, &hold_config, &modules)
+                request.apply(profile, &hold_config, &modules)
             });
         }
         send_profile(&mut senders, client, profiles.profile(player.0));
-    }
-}
-
-/// Changes `profile` as `request` asks, within what its stash holds.
-fn apply(
-    request: ProfileRequest,
-    profile: &mut Profile,
-    hold_config: &HoldConfig,
-    modules: &ModuleConfig,
-) {
-    match request {
-        ProfileRequest::SetLoadout(loadout) => {
-            profile.loadout = profile.stash.fit(&loadout, hold_config, modules);
-        }
-        ProfileRequest::Buy(thing) => {
-            profile.stash.buy(thing);
-        }
-        ProfileRequest::Sell(thing) => {
-            profile.sell(thing, hold_config, modules);
-        }
-        ProfileRequest::BuyModules(modules) => {
-            profile.stash.buy_modules(&modules);
-        }
     }
 }
 
@@ -378,17 +355,11 @@ mod tests {
             carried: repair_kits(3),
             ..default()
         };
-        apply(
-            ProfileRequest::SetLoadout(greedy),
-            &mut profile,
-            &config.0,
-            &config.1,
-        );
+        ProfileRequest::SetLoadout(greedy).apply(&mut profile, &config.0, &config.1);
         assert_eq!(profile.loadout.weapon, Loadout::FREE_WEAPON, "not stashed");
         assert_eq!(profile.loadout.carried.count(ItemKind::RepairKit), 1);
 
-        apply(
-            ProfileRequest::Buy(Thing::Item(ItemKind::RepairKit)),
+        ProfileRequest::Buy(Thing::Item(ItemKind::RepairKit)).apply(
             &mut profile,
             &config.0,
             &config.1,
@@ -400,20 +371,15 @@ mod tests {
         );
 
         let mut broke = Profile::default();
-        apply(
-            ProfileRequest::Buy(Thing::Item(ItemKind::RepairKit)),
-            &mut broke,
-            &config.0,
-            &config.1,
-        );
+        ProfileRequest::Buy(Thing::Item(ItemKind::RepairKit))
+            .apply(&mut broke, &config.0, &config.1);
         assert_eq!(broke, Profile::default());
 
         // Selling both kits: the loadout lets go of the one it took, and a third sells for
         // nothing.
         let credits = profile.stash.credits();
         for _ in 0..3 {
-            apply(
-                ProfileRequest::Sell(Thing::Item(ItemKind::RepairKit)),
+            ProfileRequest::Sell(Thing::Item(ItemKind::RepairKit)).apply(
                 &mut profile,
                 &config.0,
                 &config.1,
@@ -440,28 +406,13 @@ mod tests {
             fitting: LoadoutFitting::Owned(light.clone()),
             ..default()
         };
-        apply(
-            ProfileRequest::SetLoadout(owned.clone()),
-            &mut profile,
-            &config.0,
-            &config.1,
-        );
+        ProfileRequest::SetLoadout(owned.clone()).apply(&mut profile, &config.0, &config.1);
         assert_eq!(profile.loadout.fitting, LoadoutFitting::Free, "not stashed");
 
         let modules = light.spine().modules();
         let cost: u64 = modules.iter().map(|&module| module_price(module)).sum();
-        apply(
-            ProfileRequest::BuyModules(modules),
-            &mut profile,
-            &config.0,
-            &config.1,
-        );
-        apply(
-            ProfileRequest::SetLoadout(owned.clone()),
-            &mut profile,
-            &config.0,
-            &config.1,
-        );
+        ProfileRequest::BuyModules(modules).apply(&mut profile, &config.0, &config.1);
+        ProfileRequest::SetLoadout(owned.clone()).apply(&mut profile, &config.0, &config.1);
         assert_eq!(profile.loadout.fitting, owned.fitting);
         assert_eq!(profile.stash.credits(), banked - cost);
     }

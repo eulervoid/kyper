@@ -175,12 +175,9 @@ pub(crate) fn take_from_hatches(
         if body.spots.get(spot).map(|spot| spot.state) != Some(SpotState::Open) {
             continue;
         }
-        let Some(&loot) = contents.0.get(spot) else {
-            continue;
-        };
-        let left = match loot {
+        let left = match contents.of(spot) {
             Loot::Nothing => continue,
-            Loot::Item(_) | Loot::Weapon(_) | Loot::Module(_) => {
+            loot @ (Loot::Item(_) | Loot::Weapon(_) | Loot::Module(_)) => {
                 let Some(thing) = loot.thing() else { continue };
                 if !hold.add(thing, &hold_config) {
                     continue;
@@ -199,7 +196,7 @@ pub(crate) fn take_from_hatches(
             }
         };
         if role.is_authoritative() {
-            contents.0[spot] = left;
+            contents.0[spot] = Some(left);
         }
     }
 }

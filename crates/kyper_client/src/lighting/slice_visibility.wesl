@@ -202,3 +202,23 @@ fn lamp_clear(light_id: u32, origin: vec2<f32>, size: f32, point: vec2<f32>, own
     }
     return clear / f32(PENUMBRA_TAPS);
 }
+
+/// How much of lamp `light_id` at `origin` still reaches `point` past the first
+/// cross-section on the way (0..1), fading out over `reach` (m) behind its edge: the
+/// cross-sections are cut in the plane, and light above it carries on over a body's slope.
+fn lamp_spill(light_id: u32, origin: vec2<f32>, point: vec2<f32>, reach: f32) -> f32 {
+    let row = lamp_row(light_id);
+    if row == NO_ROW {
+        return 1.0;
+    }
+    let offset = point - origin;
+    let distance = length(offset);
+    let position = atan2(offset.y, offset.x) / TAU * f32(LAMP_DIRECTIONS) - 0.5;
+    let below = floor(position);
+    let edges = vec2(
+        row_entry(row, LAMP_DIRECTIONS, i32(below)).x,
+        row_entry(row, LAMP_DIRECTIONS, i32(below) + 1).x,
+    );
+    let spill = 1.0 - smoothstep(vec2(0.0), vec2(max(reach, 1e-3)), distance - edges);
+    return mix(spill.x, spill.y, position - below);
+}

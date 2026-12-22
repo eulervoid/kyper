@@ -8,13 +8,14 @@ The ram bow: a blunt, broad wedge (`RAM_WIDTH` × `RAM_LENGTH`, its nose `RAM_NO
 clad in armour: a thick plate across the nose with its top edge bevelled into a prow, cheek
 plates along the slanted flanks, a raised keel down the middle, and team-paint chevrons on
 the deck pointing forwards. Retros sit in the nose's corners and side jets on the cheeks,
-where the sim's thrust comes from (`thruster_layout` in the client).
+where the sim's thrust comes from (`thruster_layout` in the client). Shock absorbers brace
+the plate against the deck, so it reads as a ram and not as a cargo ramp.
 """
 
 from build123d import Axis, Box, Compound, Cylinder, Polygon, Pos, Rot, chamfer, extrude
 
 from . import style
-from .common import MIN_Z, bolts_at, paint, plan_profile, side_profile
+from .common import MIN_Z, block, bolts_at, cylinder_y, disc, grille, hazard_strip, paint, plan_profile, side_profile, slab
 
 RAM_WIDTH = 1200.0
 RAM_LENGTH = 900.0
@@ -53,7 +54,7 @@ def _nose_plate():
     for z in (40, 100):
         plate -= Pos(0, FRONT, z) * Box(RAM_NOSE + 40, 12, 8)
     bolts = bolts_at([(x, back + 25) for x in range(-330, 331, 110)], 9, 6, RAM_HEIGHT + 45)
-    return [paint(plate, style.PANEL, "ram_plate"), *[paint(bolt, style.DARK, "ram_bolt") for bolt in bolts]]
+    return [paint(plate, style.PLATE, "ram_plate"), *[paint(bolt, style.DARK, "ram_bolt") for bolt in bolts]]
 
 
 def _cheek_plates():
@@ -69,11 +70,10 @@ def _cheek_plates():
             points.reverse()
         cheek = plan_profile(points, 15, RAM_HEIGHT + 40)
         cheek = chamfer(cheek.edges().filter_by(Axis.Z, reverse=True).sort_by(Axis.Z)[-4:], 8)
-        pieces.append(paint(cheek, style.PANEL, "ram_cheek"))
-        # A side jet on each cheek, at the middle, pushing sideways.
-        x = side * (_flank_x(0) + 22)
-        jet = Pos(x, 0, 90) * Rot(0, side * 90, 0) * Cylinder(20, 16, align=MIN_Z)
-        pieces.append(paint(jet, style.DARK, "side_jet"))
+        pieces.append(paint(cheek, style.PLATE, "ram_cheek"))
+        # A sponson at the middle for the side jets, out to the module's flank.
+        sponson = [(side * 480, 150), (side * 596, 100), (side * 596, -100), (side * 480, -150)]
+        pieces.append(paint(slab(sponson, 26, 176, 18), style.HULL, "sponson"))
     return pieces
 
 
@@ -109,6 +109,23 @@ def _retros():
     return pieces
 
 
+def _absorbers():
+    """Two shock absorbers a side between the plate and the deck, and a hazard band along
+    the plate's back edge."""
+    pieces = hazard_strip(0, FRONT - PLATE_DEPTH - 34, RAM_HEIGHT, 700, 40, 14)
+    for x in (-330, -150, 150, 330):
+        pieces.append(cylinder_y(x, 90, FRONT - PLATE_DEPTH, RAM_HEIGHT + 14, 17, style.PLATE, "absorber_rod"))
+        pieces.append(cylinder_y(x, 60, 220, RAM_HEIGHT + 14, 29, style.DARK, "absorber"))
+        pieces.append(cylinder_y(x, 196, 214, RAM_HEIGHT + 14, 34, style.PEACH, "absorber_collar"))
+    # A shuttered slit instead of a canopy, a grille aft of it.
+    pieces.append(block(0, 170, RAM_HEIGHT + 24, 130, 60, 26, style.GLASS, "slit", 8))
+    for side in (-1, 1):
+        pieces += grille(side * 470, -250, RAM_HEIGHT - 2, 110, 260, 7)
+        pieces.append(disc(side * 250, -395, RAM_HEIGHT, 26, 16, style.DARK, "tie_down", 4))
+    pieces.append(block(0, BACK + 18, 14, 840, 36, RAM_HEIGHT - 24, style.DARK, "collar"))
+    return pieces
+
+
 def ram_bow():
-    pieces = [_body(), *_nose_plate(), *_cheek_plates(), _keel(), *_chevrons(), *_retros()]
+    pieces = [_body(), *_nose_plate(), *_cheek_plates(), _keel(), *_chevrons(), *_absorbers(), *_retros()]
     return Compound(children=pieces, label="ram_bow")

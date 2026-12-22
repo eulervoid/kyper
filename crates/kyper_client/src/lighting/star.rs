@@ -89,6 +89,12 @@ fn follow_star(
     }
 }
 
+/// On a mesh that never casts a star shadow, though it is part of a solid body: a lamp on a
+/// hull, whose shadow the low star would stretch over many metres.
+#[derive(Component)]
+#[require(NotShadowCaster)]
+pub struct ShadowlessLamp;
+
 /// Only solid bodies (asteroids, derelicts: what has a sim [`ShadowCaster`]) cast star
 /// shadows, as in the sim: ships, pickups, projectiles, effects, the grid and the dust don't.
 /// A mesh belongs to a body if it or an ancestor is one. Runs after the frame's spawns, so a
@@ -99,6 +105,7 @@ fn cast_only_from_solid_bodies(
     casters: Query<(), With<ShadowCaster>>,
     parents: Query<&ChildOf>,
     children: Query<&Children>,
+    lamps: Query<(), With<ShadowlessLamp>>,
     mut commands: Commands,
 ) {
     for mesh in &new_meshes {
@@ -111,7 +118,9 @@ fn cast_only_from_solid_bodies(
     }
     for body in &new_bodies {
         for entity in std::iter::once(body).chain(children.iter_descendants(body)) {
-            commands.entity(entity).remove::<NotShadowCaster>();
+            if !lamps.contains(entity) {
+                commands.entity(entity).remove::<NotShadowCaster>();
+            }
         }
     }
 }

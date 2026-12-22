@@ -10,7 +10,7 @@
 //! - no shadow maps for the sim's spotlights;
 //! - the media grid lit per 2 × 2 texels (0.5 m) instead of per texel, a quarter of the work.
 //!
-//! Set it in the lobby (GRAPHICS), in F2, or with `KYPER_GRAPHICS=eco`.
+//! Set it at the base station or in the in-match menu (GRAPHICS), in F2, or with `KYPER_GRAPHICS=eco`.
 
 use bevy::{
     anti_alias::{fxaa::Fxaa, taa::TemporalAntiAliasing},

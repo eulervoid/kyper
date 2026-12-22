@@ -1,85 +1,110 @@
-//! The base station, between the lobby and the match (`docs/PLAN.md` §11.8): each local
-//! player sees their stash, puts a loadout together from it and spends credits.
+//! The base station, the first screen and the one around every match (`docs/PLAN.md` §11.8):
+//! the local players fit their ships, pack their holds, set the match up and launch.
 //!
-//! Each local player has their own profile (`kyper_profile`), by their place among the
-//! local players. Launching takes each loadout out of its stash into the match
-//! (`MatchSettings::loadouts`); the match's end banks each ship's haul, or gives the
-//! loadouts back if it was left without results ([`settle_profiles`]).
+//! One panel that never moves: tabs on top, the open tab's page, and below it the details of
+//! what is focused beside what launching does. The tabs:
+//! - **Ship** ([`configurator`]): what is fitted, the options for each slot, how it flies.
+//! - **Hold** ([`hold_tab`]): the items and spare weapons the ship takes in.
+//! - **Match** ([`match_tab`]): who plays, hosting and joining, the match's rules.
+//! - **Settings** (`preferences`): steering, graphics and the controls.
 //!
-//! A game that joined a server shows its player's profile on the server instead
-//! ([`ServerProfile`]): the server owns it, so every change is a request the server checks
-//! (`ProfileRequest`), and the screen shows the profile the server sends back. Launch becomes
-//! Ready: the server takes the loadout into the match once everyone is ready, and settles it.
+//! Fitting or packing something the stash lacks buys it, so there is no separate shop.
 //!
-//! The screen has two tabs, the same for every column:
-//! - **Loadout:** the gear the ship takes in, from the stash, and the ship's fitting along
-//!   its spine ([`configurator`]), which goes into the loadout.
-//! - **Trader:** buying for credits and selling for half that (`kyper_profile::sell_price`),
-//!   every item, weapon and module.
+//! A local player joins by pressing a button on their device ([`join_and_leave`]). With two,
+//! the panel shows one player's ship and hold at a time ([`ShownPlayer`]). Each has their own
+//! profile ([`profiles`]), by their place among the local players. Launching takes each
+//! loadout out of its stash into the match (`MatchSettings::loadouts`); the match's end banks
+//! each ship's haul, or gives the loadouts back if it was left without results
+//! ([`settle_profiles`]).
 //!
-//! Every row shows its thing's icon; the details panel below describes the focused one
-//! ([`catalog`]).
+//! A game that joined a server shows its player's profile there, and Launch becomes Ready: the
+//! server takes the loadout into the match once everyone is ready, and settles it.
 //!
 //! Quickstart runs (`debug`) skip the base station, fly the free loadout and leave the
 //! profiles alone.
 
 mod catalog;
 mod configurator;
-
-use std::path::PathBuf;
+mod hold_tab;
+mod match_tab;
+mod profiles;
 
 use bevy::{
-    input_focus::{FocusCause, InputFocus},
+    input::InputSystems,
+    input_focus::{
+        FocusCause, InputFocus, InputFocusSystems, directional_navigation::DirectionalNavigationMap,
+    },
     prelude::*,
+    text::LineHeight,
     ui::InteractionDisabled,
-    ui_widgets::{Activate, Button},
+    ui_widgets::{Activate, Button, TextInput},
 };
-use kyper_net::protocol::{
-    LobbyChannel, OwnProfile, ProfileRequest, Readiness, ServerMatch, ServerRoster, SetReadiness,
-};
-use kyper_profile::{Profile, Stash, price, profile_path, sell_price};
+use kyper_net::protocol::{LobbyChannel, Readiness, ServerMatch, ServerRoster, SetReadiness};
+use kyper_profile::{Stash, price, sell_price};
 use kyper_sim::prelude::*;
-use lightyear::prelude::client::Client;
-use lightyear::prelude::{LocalId, MessageReceiver, MessageSender};
+use lightyear::prelude::{LocalId, MessageSender};
 
 use crate::button_labels::ButtonLabels;
+use crate::child_server::ChildServer;
+use crate::graphics::GraphicsMode;
+use crate::headline::{HeadlineSize, headline};
 use crate::icons::{Icon, IconNode, accent_color};
-use crate::lobby::{own_seat, server_match_status};
+use crate::input::{SteeringScheme, spawn_listed_controls};
+use crate::net::{own_seat, server_match_status};
+use crate::preferences::{ControlList, Preference, spawn_preference_rows};
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
-use crate::ui::{self, DIM, DefaultFocus, GAP, INK, PAPER, RULE, Step, TAN, TEXT, TITLE, UiFont};
+use crate::ui::{self, DIM, DefaultFocus, GAP, INK, PAPER, RULE, TAN, TEXT, UiFont};
 use crate::{GameState, net};
-use configurator::{SpineDrafts, spawn_configurator, spawn_preview};
+use configurator::{SpineDrafts, spawn_preview, spawn_ship_tab};
+use match_tab::{Connection, MatchRule};
+use profiles::LocalProfiles;
+pub(crate) use profiles::{Profiles, ServerProfile};
 
 pub fn plugin(app: &mut App) {
-    app.add_plugins(configurator::plugin)
+    app.add_plugins((configurator::plugin, hold_tab::plugin, match_tab::plugin))
+        .init_resource::<Roster>()
         .init_resource::<LocalProfiles>()
         .init_resource::<Tab>()
-        .init_resource::<DetailsView>()
+        .init_resource::<ShownPlayer>()
         .add_observer(switch_tab)
-        .add_observer(toggle_details)
+        .add_observer(switch_player)
         .add_systems(
             OnEnter(GameState::BaseStation),
-            (fit_loadouts.run_if(not(net::joined)), spawn_base_station).chain(),
+            (fit_loadouts, spawn_base_station).chain(),
         )
         .add_systems(
-            OnExit(GameState::BaseStation),
-            save_profiles.run_if(not(net::joined)),
+            PreUpdate,
+            join_and_leave
+                .run_if(in_state(GameState::BaseStation))
+                .after(InputSystems)
+                // So the key that joins doesn't also press the focused button.
+                .before(InputFocusSystems::Dispatch),
         )
-        .add_systems(Update, receive_own_profile)
+        .add_systems(Update, profiles::receive_own_profile)
+        .configure_sets(
+            Update,
+            (PageSet::Open, PageSet::Fill, PageSet::Focus, PageSet::Show)
+                .chain()
+                .after(profiles::receive_own_profile)
+                .before(ui::focus_default_item)
+                .run_if(in_state(GameState::BaseStation)),
+        )
         .add_systems(
             Update,
             (
-                show_tab.before(ui::focus_default_item),
-                show_tab_buttons,
-                show_controls_hint,
-                (show_profiles, show_details).after(show_tab),
-                tint_row_icons,
-                show_ready_button,
-                show_launch_button,
-                show_server_status,
-            )
-                .after(receive_own_profile)
-                .run_if(in_state(GameState::BaseStation)),
+                open_page.in_set(PageSet::Open),
+                focus_first_item.in_set(PageSet::Focus),
+                (
+                    show_tab_buttons,
+                    show_players,
+                    show_key_hints,
+                    show_credits,
+                    show_details,
+                    show_launch,
+                    tint_row_icons,
+                )
+                    .in_set(PageSet::Show),
+            ),
         )
         .add_systems(
             OnExit(MatchState::Running),
@@ -87,112 +112,17 @@ pub fn plugin(app: &mut App) {
         );
 }
 
-/// The profiles of the local players, by their place among the local players.
-#[derive(Resource)]
-struct LocalProfiles(Vec<LocalProfile>);
-
-struct LocalProfile {
-    /// Where it is saved; `None` if there is nowhere, or its file didn't load (so it isn't
-    /// overwritten).
-    path: Option<PathBuf>,
-    profile: Profile,
-}
-
-impl Default for LocalProfiles {
-    fn default() -> Self {
-        Self(
-            (0..MAX_LOCAL_PLAYERS)
-                .map(|index| {
-                    let Some(path) = profile_path(index) else {
-                        warn!("no place for profile {}: it won't be kept", index + 1);
-                        return LocalProfile {
-                            path: None,
-                            profile: Profile::default(),
-                        };
-                    };
-                    match Profile::load(&path) {
-                        Ok(profile) => LocalProfile {
-                            path: Some(path),
-                            profile,
-                        },
-                        Err(error) => {
-                            warn!("{}: {error}; playing without it", path.display());
-                            LocalProfile {
-                                path: None,
-                                profile: Profile::default(),
-                            }
-                        }
-                    }
-                })
-                .collect(),
-        )
-    }
-}
-
-impl LocalProfiles {
-    /// The profiles of the local players in `roster`.
-    fn in_play(&self, roster: &Roster) -> Vec<&Profile> {
-        let players = roster.local_devices().count();
-        self.0
-            .iter()
-            .take(players)
-            .map(|local| &local.profile)
-            .collect()
-    }
-}
-
-impl LocalProfile {
-    fn save(&self) {
-        if let Some(path) = &self.path
-            && let Err(error) = self.profile.save(path)
-        {
-            warn!("{}: {error}", path.display());
-        }
-    }
-}
-
-/// The profile of the player of a game that joined a server, on its client entity, as the
-/// server last sent it.
-#[derive(Component, Debug, Clone)]
-pub(crate) struct ServerProfile(pub(crate) Profile);
-
-fn receive_own_profile(
-    mut clients: Query<(Entity, &mut MessageReceiver<OwnProfile>), With<Client>>,
-    mut commands: Commands,
-) {
-    for (client, mut receiver) in &mut clients {
-        if let Some(OwnProfile(profile)) = receiver.receive().last() {
-            commands.entity(client).insert(ServerProfile(profile));
-        }
-    }
-}
-
-/// The profiles the base station shows, by column: the local players', or the profile on the
-/// server of a game that joined one (none until it arrives).
-fn shown_profiles<'a>(
-    session: net::Session,
-    local: &'a LocalProfiles,
-    server_profiles: &'a Query<&ServerProfile>,
-) -> Vec<&'a Profile> {
-    match session {
-        net::Session::Local => local.0.iter().map(|local| &local.profile).collect(),
-        net::Session::Join { client } => server_profiles
-            .get(client)
-            .map(|server_profile| &server_profile.0)
-            .into_iter()
-            .collect(),
-    }
-}
-
-/// Sends a request to change the profile on the server, once joined.
-fn request(
-    senders: &mut Query<&mut MessageSender<ProfileRequest>>,
-    client: Entity,
-    request: ProfileRequest,
-) {
-    if let Ok(mut sender) = senders.get_mut(client) {
-        sender.send::<LobbyChannel>(request);
-    }
+/// How the panel is brought up to date each frame.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum PageSet {
+    /// A new page for another tab, player or session.
+    Open,
+    /// The page's lists get their rows.
+    Fill,
+    /// A new page's first row gets the focus.
+    Focus,
+    /// Everything shows its values, and the details of what is focused.
+    Show,
 }
 
 /// The loadouts local players took out of their stashes into the running match.
@@ -231,7 +161,7 @@ fn settle_profiles(
 }
 
 /// Trims each picked loadout to what the stash still holds (the last match may have lost
-/// it) and its hold takes.
+/// it) and its hold takes. (Once joined, the server does.)
 fn fit_loadouts(
     mut profiles: ResMut<LocalProfiles>,
     hold_config: Res<HoldConfig>,
@@ -243,131 +173,110 @@ fn fit_loadouts(
     }
 }
 
-fn save_profiles(profiles: Res<LocalProfiles>) {
-    for local in &profiles.0 {
-        local.save();
-    }
-}
-
 /// The base station's tabs.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tab {
-    /// The ship, and what it takes in.
+    /// The ship and its weapon.
     #[default]
-    Loadout,
-    /// Buying and selling for the stash.
-    Trader,
+    Ship,
+    /// What the ship takes in besides.
+    Hold,
+    /// Who plays, and by which rules.
+    Match,
+    /// Steering, graphics and the controls.
+    Settings,
 }
 
 impl Tab {
-    const ALL: [Tab; 2] = [Tab::Loadout, Tab::Trader];
+    pub(crate) const ALL: [Tab; 4] = [Tab::Ship, Tab::Hold, Tab::Match, Tab::Settings];
 
-    fn caption(self) -> &'static str {
+    pub(crate) fn caption(self) -> &'static str {
         match self {
-            Tab::Loadout => "LOADOUT",
-            Tab::Trader => "TRADER",
+            Tab::Ship => "SHIP",
+            Tab::Hold => "HOLD",
+            Tab::Match => "MATCH",
+            Tab::Settings => "SETTINGS",
         }
     }
 }
 
-/// Whether the details of the focused row show below the tabs.
+/// The local player whose ship and hold show, by their place among the local players.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
-enum DetailsView {
-    #[default]
-    Shown,
-    Hidden,
+struct ShownPlayer(usize);
+
+/// The part of the panel that belongs to the open tab: respawned when what it is for changes.
+#[derive(Component, Default)]
+struct Page {
+    shown: Option<PageContent>,
 }
 
-/// A part of a loadout, shown as a stepper row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LoadoutPart {
-    /// The fitted weapon.
-    Weapon,
-    /// Items in the hold.
-    Item(ItemKind),
-    /// Spare weapons in the hold.
-    SpareWeapon(WeaponKind),
-}
-
-impl LoadoutPart {
-    /// The thing the part's row shows, in `loadout`.
-    fn thing(self, loadout: &Loadout) -> Thing {
-        match self {
-            LoadoutPart::Weapon => Thing::Weapon(loadout.weapon),
-            LoadoutPart::Item(kind) => Thing::Item(kind),
-            LoadoutPart::SpareWeapon(kind) => Thing::Weapon(kind),
-        }
-    }
-}
-
-/// A column's tab content, for local player `player`: respawned when the tab changes.
-#[derive(Component, Debug, Clone)]
-struct TabBody {
+/// What a page is for.
+#[derive(Debug, Clone, PartialEq)]
+struct PageContent {
+    tab: Tab,
     player: usize,
-    /// The roster slot, which names the ship.
-    roster_slot: usize,
-    device: Option<InputDevice>,
-    /// The ship preview's image, for the loadout tab.
-    preview: Handle<Image>,
+    devices: Vec<InputDevice>,
+    session: net::Session,
+    connection: Connection,
 }
+
+/// The page is new and takes the focus, once its rows are there.
+#[derive(Component)]
+struct AwaitsFocus;
+
+/// The image the ship's preview renders into.
+#[derive(Resource)]
+struct PreviewImage(Handle<Image>);
+
+/// The ship's actions the settings list, while they show.
+#[derive(Component)]
+struct ListedControls;
 
 /// Switches to its tab when clicked.
 #[derive(Component, Debug, Clone, Copy)]
 struct TabButton(Tab);
 
-/// Names the buttons that switch tabs and show details, for the first local player's
-/// device.
+/// Who plays on this machine, the shown player marked; respawned when it changes.
+#[derive(Component, Default)]
+struct PlayerList(Vec<PlayerLine>);
+
+#[derive(Debug, Clone, PartialEq)]
+struct PlayerLine {
+    text: String,
+    shown: bool,
+}
+
+/// Shows the local player at this place when clicked.
 #[derive(Component)]
-struct ControlsHint(Option<InputDevice>);
+struct PlayerButton(usize);
 
-/// A stepper row for local player `player`'s loadout part.
-#[derive(Component, Debug, Clone, Copy)]
-struct LoadoutRow {
-    player: usize,
-    part: LoadoutPart,
-}
-
-/// Shows a loadout part's value.
-#[derive(Component, Debug, Clone, Copy)]
-struct LoadoutValue {
-    player: usize,
-    part: LoadoutPart,
-}
-
-/// The icon of local player `player`'s fitted weapon.
-#[derive(Component, Debug, Clone, Copy)]
-struct FittedWeaponIcon(usize);
-
-/// A trader row: right buys one `thing` for local player `player`'s stash, left sells one.
-#[derive(Component, Debug, Clone, Copy)]
-struct TraderRow {
-    player: usize,
-    thing: Thing,
-}
-
-/// Shows how many of `thing` local player `player`'s stash holds.
-#[derive(Component, Debug, Clone, Copy)]
-struct StashCount {
-    player: usize,
-    thing: Thing,
-}
-
-/// Shows local player `player`'s credits.
-#[derive(Component, Debug, Clone, Copy)]
-struct CreditsText(usize);
-
-/// Shows how much of local player `player`'s hold their loadout takes.
-#[derive(Component, Debug, Clone, Copy)]
-struct HoldText(usize);
-
-/// The details of the focused row, below the tabs.
+/// Shows the shown player's credits.
 #[derive(Component)]
-struct DetailsPanel;
+struct CreditsText;
+
+/// Names buttons on the shown player's device, a line each.
+#[derive(Component)]
+struct KeyHints(Vec<KeyHint>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyHint {
+    SwitchTab,
+    /// Fit the focused option.
+    Pick,
+    SellSpare,
+    /// Take one more of the focused thing into the hold, or one less.
+    Take,
+    SellOne,
+}
+
+/// The thing a row lists, for its details.
+#[derive(Component, Debug, Clone, Copy)]
+struct RowThing(Thing);
 
 #[derive(Component)]
 struct DetailsIcon;
 
-/// A line of the details panel.
+/// A line of the details of what is focused.
 #[derive(Component, Debug, Clone, Copy)]
 enum DetailsText {
     Name,
@@ -377,68 +286,43 @@ enum DetailsText {
     Facts,
 }
 
-/// Asks the server to mark this game's player ready or not, once joined: Launch's place.
-#[derive(Component)]
-struct ReadyButton;
+/// A line beside the details, on what launching does.
+#[derive(Component, Debug, Clone, Copy)]
+enum LaunchText {
+    /// Which match it is.
+    Match,
+    /// What the shown player's ship and hold are worth.
+    AtRisk,
+    /// What the launch waits for.
+    Status,
+}
 
-/// Starts a local game's match.
+/// Starts a local game's match, or asks the server to mark this game's player ready or not.
 #[derive(Component)]
 struct LaunchButton;
 
-/// Where the server's match is, once joined.
-#[derive(Component)]
-struct ServerStatus;
-
-/// A player's column: the gear and the ship on the loadout tab, two lists on the trader's.
-const COLUMN_WIDTH: f32 = 600.0;
-const GEAR_COLUMN_WIDTH: f32 = 285.0;
+const PANEL_WIDTH: f32 = 1100.0;
+const PANEL_HEIGHT: f32 = 600.0;
+const FOOTER_HEIGHT: f32 = 93.0;
+const LAUNCH_WIDTH: f32 = 352.0;
 /// Icons a little larger than the HUD's in the lists, to sit with the rows' text, and four
 /// times the HUD's in the details.
 const ICON_SIZE: f32 = 16.0;
 const DETAILS_ICON_SIZE: f32 = 56.0;
 /// A number cell of a list row: a count or a price.
-const CELL_WIDTH: f32 = 36.0;
+const CELL_WIDTH: f32 = 44.0;
 const ARROW_WIDTH: f32 = 11.0;
 
 fn spawn_base_station(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
+    mut drafts: ResMut<SpineDrafts>,
     font: Res<UiFont>,
-    roster: Res<Roster>,
-    session: Res<net::Session>,
-    server_rosters: Query<&ServerRoster>,
-    local_ids: Query<&LocalId>,
 ) {
+    drafts.clear();
+    let preview = spawn_preview(&mut commands, &mut images);
+    commands.insert_resource(PreviewImage(preview));
     let font = &*font;
-    let local_players = roster
-        .slots()
-        .iter()
-        .enumerate()
-        .filter_map(|(index, slot)| match *slot {
-            RosterSlot::Local { device } => Some((index, Some(device))),
-            RosterSlot::Ai => None,
-        });
-    // Each column's roster slot (which names the ship) and device.
-    let players: Vec<(usize, Option<InputDevice>)> = match *session {
-        net::Session::Local => local_players.collect(),
-        net::Session::Join { .. } => own_seat(*session, &server_rosters, &local_ids)
-            .map(|(seat, _)| (seat, roster.local_devices().next()))
-            .into_iter()
-            .collect(),
-    };
-    let joined = net::joined(session);
-    let width = 32.0 + players.len() as f32 * (COLUMN_WIDTH + GAP * 2.0);
-    let first_device = roster.local_devices().next();
-    let bodies: Vec<TabBody> = players
-        .iter()
-        .enumerate()
-        .map(|(player, &(roster_slot, device))| TabBody {
-            player,
-            roster_slot,
-            device,
-            preview: spawn_preview(&mut commands, &mut images, player),
-        })
-        .collect();
     commands
         .spawn((
             Name::new("Base station"),
@@ -446,300 +330,271 @@ fn spawn_base_station(
             ui::screen(),
         ))
         .with_children(|screen| {
-            screen.spawn(ui::panel(font, width)).with_children(|panel| {
-                panel
-                    .spawn(Node {
-                        column_gap: px(GAP),
-                        align_items: AlignItems::End,
-                        ..default()
-                    })
-                    .with_children(|header| {
-                        header.spawn((
-                            font.text("BASE STATION", TITLE, PAPER),
-                            Node {
-                                margin: UiRect::right(px(GAP)),
-                                ..default()
-                            },
-                        ));
-                        for tab in Tab::ALL {
-                            header
-                                .spawn(tab_button(font, tab))
-                                .observe(switch_to_clicked_tab);
-                        }
-                        header.spawn((
-                            ControlsHint(first_device),
-                            font.text("", TEXT, DIM),
-                            Node {
-                                margin: UiRect::left(auto()),
-                                ..default()
-                            },
-                        ));
-                    });
+            let mut panel = screen.spawn(ui::panel(PANEL_WIDTH));
+            panel
+                .entry::<Node>()
+                .and_modify(|mut node| node.height = px(PANEL_HEIGHT));
+            panel.with_children(|panel| {
+                spawn_header(panel, font);
                 panel.spawn(ui::rule());
-                panel
-                    .spawn(Node {
+                panel.spawn((
+                    Page::default(),
+                    Node {
+                        flex_grow: 1.0,
+                        flex_basis: px(0),
+                        min_height: px(0),
                         column_gap: px(GAP * 2.0),
                         ..default()
-                    })
-                    .with_children(|columns| {
-                        for body in bodies {
-                            if body.player > 0 {
-                                columns.spawn((
-                                    Node {
-                                        width: px(1),
-                                        ..default()
-                                    },
-                                    BackgroundColor(ui::RULE),
-                                ));
-                            }
-                            columns.spawn((
-                                body,
-                                Node {
-                                    width: px(COLUMN_WIDTH),
-                                    flex_direction: FlexDirection::Column,
-                                    row_gap: px(GAP),
-                                    ..default()
-                                },
-                            ));
-                        }
-                    });
+                    },
+                ));
                 panel.spawn(ui::rule());
-                spawn_details_panel(panel, font);
-                if joined {
-                    panel.spawn((ServerStatus, font.text("", TEXT, DIM)));
-                }
                 panel
                     .spawn(Node {
-                        column_gap: px(GAP),
-                        align_items: AlignItems::Center,
+                        height: px(FOOTER_HEIGHT),
+                        flex_shrink: 0.0,
+                        column_gap: px(GAP * 3.0),
                         ..default()
                     })
                     .with_children(|footer| {
-                        footer.spawn((
-                            font.text("WHAT YOU TAKE IN IS LOST IF YOUR SHIP IS.", TEXT, DIM),
-                            Node {
-                                flex_grow: 1.0,
-                                ..default()
-                            },
-                        ));
-                        footer
-                            .spawn(ui::menu_button(font, "Back"))
-                            .observe(back_to_lobby);
-                        if joined {
-                            footer
-                                .spawn((ReadyButton, DefaultFocus, ui::menu_button(font, "Ready")))
-                                .observe(toggle_ready);
-                        } else {
-                            footer
-                                .spawn((
-                                    LaunchButton,
-                                    DefaultFocus,
-                                    ui::menu_button(font, "Launch"),
-                                ))
-                                .observe(launch);
-                        }
+                        spawn_details(footer, font);
+                        spawn_launch(footer, font);
                     });
             });
         });
 }
 
-fn tab_button(font: &UiFont, tab: Tab) -> impl Bundle {
-    (
-        TabButton(tab),
-        Button,
-        Node {
-            padding: UiRect::axes(px(GAP), px(3)),
-            border: UiRect::all(px(1)),
-            ..default()
-        },
-        BorderColor::all(RULE),
-        BackgroundColor(Color::NONE),
-        children![font.text(tab.caption(), TEXT, DIM)],
-    )
-}
+/// How tall the header's buttons are, and the line of its title ([`HeadlineSize::Header`]).
+const HEADER_BUTTON_HEIGHT: f32 = 24.0;
 
-fn spawn_details_panel(panel: &mut ChildSpawnerCommands, font: &UiFont) {
+fn spawn_header(panel: &mut ChildSpawnerCommands, font: &UiFont) {
     panel
-        .spawn((
-            DetailsPanel,
-            Node {
-                column_gap: px(GAP * 1.5),
-                min_height: px(DETAILS_ICON_SIZE),
-                ..default()
-            },
-        ))
-        .with_children(|details| {
-            details.spawn((
-                DetailsIcon,
-                IconNode(Icon::NoItem),
+        .spawn(Node {
+            column_gap: px(GAP),
+            align_items: AlignItems::Center,
+            ..default()
+        })
+        .with_children(|header| {
+            header.spawn((
+                headline("BASE STATION", HeadlineSize::Header, PAPER),
+                // So the row is no taller than the buttons.
+                LineHeight::Px(HEADER_BUTTON_HEIGHT),
                 Node {
-                    width: px(DETAILS_ICON_SIZE),
-                    height: px(DETAILS_ICON_SIZE),
-                    flex_shrink: 0.0,
+                    margin: UiRect::right(px(GAP)),
                     ..default()
                 },
             ));
-            details
-                .spawn(Node {
-                    flex_direction: FlexDirection::Column,
-                    flex_grow: 1.0,
-                    flex_basis: px(0),
-                    row_gap: px(3),
-                    ..default()
-                })
-                .with_children(|lines| {
-                    for (line, color) in [
-                        (DetailsText::Name, TAN),
-                        (DetailsText::Description, PAPER),
-                        (DetailsText::Usage, DIM),
-                        (DetailsText::Facts, DIM),
-                    ] {
-                        lines.spawn((line, font.text("", TEXT, color)));
-                    }
-                });
-        });
-}
-
-/// Respawns each column's content when the tab changes (and when the columns are new). The
-/// focus, if it was in a column or nowhere (the screen opening), moves to the first row.
-fn show_tab(
-    mut commands: Commands,
-    tab: Res<Tab>,
-    font: Res<UiFont>,
-    bodies: Query<(Entity, Ref<TabBody>)>,
-    parents: Query<&ChildOf>,
-    items: Query<(), With<ui::MenuItem>>,
-    mut focus: ResMut<InputFocus>,
-) {
-    if !tab.is_changed() && !bodies.iter().any(|(_, body)| body.is_added()) {
-        return;
-    }
-    let focus_in_columns = focus.get().is_none_or(|focused| {
-        !items.contains(focused)
-            || parents
-                .iter_ancestors(focused)
-                .any(|ancestor| bodies.contains(ancestor))
-    });
-    let mut first_rows = Vec::new();
-    for (entity, body) in &bodies {
-        commands.entity(entity).despawn_related::<Children>();
-        commands.entity(entity).with_children(|column| {
-            spawn_player_line(column, &font, &body);
-            let first_row = match *tab {
-                Tab::Loadout => spawn_loadout_tab(column, &font, &body),
-                Tab::Trader => spawn_trader_tab(column, &font, body.player),
-            };
-            first_rows.push((body.player, first_row));
-        });
-    }
-    if focus_in_columns && let Some((_, row)) = first_rows.iter().min_by_key(|(player, _)| *player)
-    {
-        focus.set(*row, FocusCause::Navigated);
-    }
-}
-
-/// Who the column is, and their credits.
-fn spawn_player_line(column: &mut ChildSpawnerCommands, font: &UiFont, body: &TabBody) {
-    column
-        .spawn(Node {
-            column_gap: px(GAP),
-            ..default()
-        })
-        .with_children(|line| {
-            line.spawn(font.text(player_name(body.roster_slot), TEXT, TAN));
-            line.spawn(font.text(body.device.map_or("JOINED", ui::device_name), TEXT, TAN));
-            line.spawn((
-                font.text("CREDITS", TEXT, DIM),
+            for tab in Tab::ALL {
+                header
+                    .spawn((TabButton(tab), header_button(font, tab.caption())))
+                    .observe(switch_to_clicked_tab);
+            }
+            header.spawn((KeyHints(vec![KeyHint::SwitchTab]), font.text("", TEXT, DIM)));
+            header.spawn((
+                PlayerList::default(),
                 Node {
+                    column_gap: px(GAP / 2.0),
+                    align_items: AlignItems::Center,
                     margin: UiRect::left(auto()),
                     ..default()
                 },
             ));
-            line.spawn((CreditsText(body.player), font.text("", TEXT, PAPER)));
+            header.spawn((CreditsText, font.text("", TEXT, PAPER)));
         });
 }
 
-/// The gear the ship takes in beside the ship's fitting. Returns the first row.
-fn spawn_loadout_tab(column: &mut ChildSpawnerCommands, font: &UiFont, body: &TabBody) -> Entity {
-    let player = body.player;
-    let mut first_row = Entity::PLACEHOLDER;
-    column
-        .spawn(Node {
-            column_gap: px(GAP * 2.0),
+/// A button of the header, for the mouse: other devices have buttons of their own for it.
+fn header_button(font: &UiFont, caption: &str) -> impl Bundle {
+    (
+        Button,
+        Node {
+            height: px(HEADER_BUTTON_HEIGHT),
+            padding: UiRect::horizontal(px(GAP)),
+            border: UiRect::all(px(1)),
+            align_items: AlignItems::Center,
             ..default()
-        })
-        .with_children(|sides| {
-            sides
-                .spawn(Node {
-                    flex_direction: FlexDirection::Column,
-                    flex_basis: px(GEAR_COLUMN_WIDTH),
-                    flex_shrink: 0.0,
-                    row_gap: px(GAP),
-                    ..default()
-                })
-                .with_children(|gear| {
-                    gear.spawn(font.label("Weapon"));
-                    first_row = spawn_weapon_row(gear, font, player);
-                    spawn_list_header(gear, font, "Hold", &["", "TAKE", "", "STASH"]);
-                    gear.spawn(list()).with_children(|list| {
-                        let parts = ItemKind::ALL
-                            .map(LoadoutPart::Item)
-                            .into_iter()
-                            .chain(WeaponKind::ALL.map(LoadoutPart::SpareWeapon));
-                        for part in parts {
-                            spawn_hold_row(list, font, player, part);
-                        }
-                    });
-                    gear.spawn((HoldText(player), font.text("", TEXT, DIM)));
-                });
-            sides
-                .spawn(Node {
-                    flex_direction: FlexDirection::Column,
-                    flex_grow: 1.0,
-                    row_gap: px(GAP),
-                    ..default()
-                })
-                .with_children(|ship| spawn_configurator(ship, font, player, body.preview.clone()));
-        });
-    first_row
+        },
+        BorderColor::all(RULE),
+        BackgroundColor(Color::NONE),
+        children![font.text(caption, TEXT, DIM)],
+    )
 }
 
-/// Gear and modules, each with what selling one pays, how many the stash holds and what
-/// buying one costs. Returns the first row.
-fn spawn_trader_tab(column: &mut ChildSpawnerCommands, font: &UiFont, player: usize) -> Entity {
-    let gear: Vec<Thing> = catalog::all_things()
-        .filter(|thing| matches!(thing, Thing::Item(_) | Thing::Weapon(_)))
-        .filter(|&thing| price(thing).is_some())
-        .collect();
-    let modules: Vec<Thing> = Module::ALL.map(Thing::Module).into();
-    let mut rows = Vec::new();
-    column
+fn spawn_details(footer: &mut ChildSpawnerCommands, font: &UiFont) {
+    footer.spawn((
+        DetailsIcon,
+        IconNode(Icon::NoItem),
+        Node {
+            width: px(DETAILS_ICON_SIZE),
+            height: px(DETAILS_ICON_SIZE),
+            flex_shrink: 0.0,
+            margin: UiRect::right(px(-GAP * 1.5)),
+            ..default()
+        },
+    ));
+    footer
         .spawn(Node {
-            column_gap: px(GAP * 2.0),
+            flex_direction: FlexDirection::Column,
+            flex_grow: 1.0,
+            flex_basis: px(0),
+            row_gap: px(3),
             ..default()
         })
-        .with_children(|sides| {
-            for (caption, things) in [("Gear", gear), ("Modules", modules)] {
-                sides
-                    .spawn(Node {
-                        flex_direction: FlexDirection::Column,
-                        flex_basis: px(0),
-                        flex_grow: 1.0,
-                        row_gap: px(GAP),
-                        ..default()
-                    })
-                    .with_children(|side| {
-                        let cells = ["SELL", "", "STASH", "", "BUY"];
-                        spawn_list_header(side, font, caption, &cells);
-                        side.spawn(list()).with_children(|list| {
-                            for thing in things {
-                                rows.push(spawn_trader_row(list, font, player, thing));
-                            }
-                        });
-                    });
+        .with_children(|lines| {
+            for (line, color) in [
+                (DetailsText::Name, TAN),
+                (DetailsText::Description, PAPER),
+                (DetailsText::Usage, DIM),
+                (DetailsText::Facts, DIM),
+            ] {
+                lines.spawn((line, font.text("", TEXT, color)));
             }
         });
-    rows[0]
+}
+
+fn spawn_launch(footer: &mut ChildSpawnerCommands, font: &UiFont) {
+    footer
+        .spawn(Node {
+            width: px(LAUNCH_WIDTH),
+            flex_shrink: 0.0,
+            flex_direction: FlexDirection::Column,
+            row_gap: px(3),
+            ..default()
+        })
+        .with_children(|launch| {
+            for (caption, line) in [
+                ("MATCH", LaunchText::Match),
+                ("LOST IF YOUR SHIP IS", LaunchText::AtRisk),
+            ] {
+                launch.spawn((
+                    Node {
+                        justify_content: JustifyContent::SpaceBetween,
+                        ..default()
+                    },
+                    children![
+                        font.text(caption, TEXT, DIM),
+                        (line, font.text("", TEXT, PAPER)),
+                    ],
+                ));
+            }
+            launch.spawn((LaunchText::Status, font.text("", TEXT, TAN)));
+            launch
+                .spawn((LaunchButton, DefaultFocus, ui::menu_button(font, "Launch")))
+                .observe(start_match)
+                .observe(toggle_ready)
+                .entry::<Node>()
+                .and_modify(|mut node| node.margin = UiRect::top(auto()));
+        });
+}
+
+/// Respawns the page when what it is for changes. Switching the tab or the player moves the
+/// focus to its first row; when something else took the focused row away, Launch gets it.
+fn open_page(
+    mut commands: Commands,
+    tab: Res<Tab>,
+    mut player: ResMut<ShownPlayer>,
+    roster: Res<Roster>,
+    session: Res<net::Session>,
+    child: Option<Res<ChildServer>>,
+    font: Res<UiFont>,
+    preview: Res<PreviewImage>,
+    page: Single<(Entity, &mut Page)>,
+    listed_controls: Query<Entity, With<ListedControls>>,
+    parents: Query<&ChildOf>,
+    mut drafts: ResMut<SpineDrafts>,
+    mut focus: ResMut<InputFocus>,
+    mut navigation: ResMut<DirectionalNavigationMap>,
+) {
+    let devices: Vec<InputDevice> = roster.local_devices().collect();
+    let last_player = match *session {
+        net::Session::Local => devices.len().saturating_sub(1),
+        net::Session::Join { .. } => 0,
+    };
+    let shown_player = player.0.min(last_player);
+    player.set_if_neq(ShownPlayer(shown_player));
+    let content = PageContent {
+        tab: *tab,
+        player: shown_player,
+        devices,
+        session: *session,
+        connection: Connection::of(*session, child.as_deref()),
+    };
+    let (entity, mut page) = page.into_inner();
+    if page.shown.as_ref() == Some(&content) {
+        return;
+    }
+    if let Some(old) = &page.shown {
+        // Others' profiles: their drafts start over.
+        if (&old.devices, old.session) != (&content.devices, content.session) {
+            drafts.clear();
+        }
+        let switched = (old.tab, old.player) != (content.tab, content.player);
+        let had_focus = focus
+            .get()
+            .is_some_and(|focused| parents.iter_ancestors(focused).any(|up| up == entity));
+        if switched {
+            commands.entity(entity).insert(AwaitsFocus);
+        } else if had_focus {
+            focus.clear();
+        }
+    }
+    commands.entity(entity).despawn_related::<Children>();
+    // The page's own ways through it, by hand where the layout doesn't tell.
+    navigation.clear();
+    for controls in &listed_controls {
+        commands.entity(controls).despawn();
+    }
+    let device = content.devices.get(content.player);
+    let device = device.copied().unwrap_or(InputDevice::KeyboardMouse);
+    if content.tab == Tab::Settings {
+        spawn_listed_controls(&mut commands, device)
+            .insert((ListedControls, DespawnOnExit(GameState::BaseStation)));
+    }
+    commands
+        .entity(entity)
+        .with_children(|page| match content.tab {
+            Tab::Ship => spawn_ship_tab(page, &font, preview.0.clone()),
+            Tab::Hold => hold_tab::spawn_hold_tab(page, &font),
+            Tab::Match => match_tab::spawn_match_tab(page, &font, content.connection),
+            Tab::Settings => {
+                page.spawn(Node {
+                    width: px(300),
+                    row_gap: px(GAP),
+                    ..list()
+                })
+                .with_children(|settings| {
+                    settings.spawn(font.label("Settings"));
+                    settings
+                        .spawn(list())
+                        .with_children(|rows| spawn_preference_rows(rows, &font));
+                });
+                page.spawn(ControlList::bundle(device));
+            }
+        });
+    page.shown = Some(content);
+}
+
+fn focus_first_item(
+    mut commands: Commands,
+    pages: Query<Entity, With<AwaitsFocus>>,
+    children: Query<&Children>,
+    items: Query<
+        (),
+        (
+            Or<(With<ui::MenuItem>, With<TextInput>)>,
+            Without<InteractionDisabled>,
+        ),
+    >,
+    mut focus: ResMut<InputFocus>,
+) {
+    for page in &pages {
+        let first = children
+            .iter_descendants_depth_first(page)
+            .find(|&descendant| items.contains(descendant));
+        if let Some(first) = first {
+            focus.set(first, FocusCause::Navigated);
+            commands.entity(page).remove::<AwaitsFocus>();
+        }
+    }
 }
 
 /// A column of list rows, without gaps.
@@ -750,11 +605,13 @@ fn list() -> Node {
     }
 }
 
-/// A list's caption, then the captions of its rows' cells (an empty one over an arrow).
+/// A list's caption (marked by `marker`), then the captions of its rows' cells (an empty one
+/// over an arrow).
 fn spawn_list_header(
     parent: &mut ChildSpawnerCommands,
     font: &UiFont,
     caption: &str,
+    marker: impl Bundle,
     cells: &[&str],
 ) {
     parent
@@ -765,20 +622,21 @@ fn spawn_list_header(
         })
         .with_children(|header| {
             header.spawn((
+                marker,
                 font.label(caption),
                 Node {
                     flex_grow: 1.0,
                     ..default()
                 },
             ));
-            for cell in cells {
-                let width = if cell.is_empty() {
+            for text in cells {
+                let width = if text.is_empty() {
                     ARROW_WIDTH
                 } else {
                     CELL_WIDTH
                 };
                 header.spawn((
-                    font.text(*cell, TEXT, DIM),
+                    font.text(*text, TEXT, DIM),
                     TextLayout::justify(Justify::Right),
                     Node {
                         width: px(width),
@@ -787,20 +645,6 @@ fn spawn_list_header(
                 ));
             }
         });
-}
-
-/// A list row that left/right step: a [`ui::Stepper`] activated forward.
-fn stepper_row() -> impl Bundle {
-    (
-        ui::MenuItem,
-        ui::Stepper::Direct,
-        Node {
-            padding: UiRect::axes(px(GAP / 2.0), px(1)),
-            column_gap: px(GAP / 2.0),
-            align_items: AlignItems::Center,
-            ..default()
-        },
-    )
 }
 
 /// `thing`'s icon in a row, tinted by [`tint_row_icons`].
@@ -848,121 +692,28 @@ fn row_name(font: &UiFont, name: &str) -> impl Bundle {
     )
 }
 
-/// A number cell; its text is filled in by `marker`'s system.
-fn cell(font: &UiFont, marker: impl Bundle) -> impl Bundle {
+/// A number cell of a row; `marker` marks it for whoever updates it.
+fn cell(font: &UiFont, text: &str, marker: impl Bundle) -> impl Bundle {
     (
         marker,
-        font.text("", TEXT, PAPER),
+        font.text(text, TEXT, PAPER),
         TextLayout::justify(Justify::Right),
         Node {
             width: px(CELL_WIDTH),
+            flex_shrink: 0.0,
             ..default()
         },
     )
 }
 
-fn spawn_arrow(row: &mut ChildSpawnerCommands, font: &UiFont, by: i32) {
-    let caption = if by < 0 { "<" } else { ">" };
-    row.spawn((
-        ui::StepArrow(by),
-        Button,
-        font.text(caption, TEXT, PAPER),
-        TextLayout::justify(Justify::Center),
-        Node {
-            width: px(ARROW_WIDTH),
-            ..default()
-        },
-    ))
-    .observe(ui::step_from_arrow);
-}
-
-/// The fitted weapon: its icon, and its name between arrows that step through the weapons
-/// the stash holds.
-fn spawn_weapon_row(gear: &mut ChildSpawnerCommands, font: &UiFont, player: usize) -> Entity {
-    let part = LoadoutPart::Weapon;
-    let mut row = gear.spawn((stepper_row(), LoadoutRow { player, part }));
-    row.observe(ui::step_on_activate)
-        .observe(step_loadout)
-        .with_children(|row| {
-            row.spawn((
-                FittedWeaponIcon(player),
-                icon(Thing::Weapon(Loadout::FREE_WEAPON)),
-            ));
-            spawn_arrow(row, font, -1);
-            row.spawn((
-                LoadoutValue { player, part },
-                font.text("", TEXT, PAPER),
-                TextLayout::justify(Justify::Center),
-                Node {
-                    flex_grow: 1.0,
-                    ..default()
-                },
-            ));
-            spawn_arrow(row, font, 1);
-        });
-    row.id()
-}
-
-/// An item or spare weapon the hold takes: how many, and how many the stash holds.
-fn spawn_hold_row(
-    list: &mut ChildSpawnerCommands,
-    font: &UiFont,
-    player: usize,
-    part: LoadoutPart,
-) {
-    let thing = part.thing(&Loadout::default());
-    let name = match part {
-        LoadoutPart::SpareWeapon(kind) => format!("+{}", ui::weapon_name(kind)),
-        LoadoutPart::Weapon | LoadoutPart::Item(_) => ui::thing_name(thing).to_string(),
-    };
-    list.spawn((stepper_row(), LoadoutRow { player, part }))
-        .observe(ui::step_on_activate)
-        .observe(step_loadout)
-        .with_children(|row| {
-            row.spawn(icon(thing));
-            row.spawn(row_name(font, &name));
-            spawn_arrow(row, font, -1);
-            row.spawn(cell(font, LoadoutValue { player, part }));
-            spawn_arrow(row, font, 1);
-            row.spawn(cell(font, StashCount { player, thing }));
-        });
-}
-
-/// A thing the trader buys and sells: what selling pays, how many the stash holds, what
-/// buying costs.
-fn spawn_trader_row(
-    list: &mut ChildSpawnerCommands,
-    font: &UiFont,
-    player: usize,
-    thing: Thing,
-) -> Entity {
-    let price_cell = |price: Option<u64>| {
-        (
-            font.text(
-                price.map_or(String::new(), |price| price.to_string()),
-                TEXT,
-                PAPER,
-            ),
-            TextLayout::justify(Justify::Right),
-            Node {
-                width: px(CELL_WIDTH),
-                ..default()
-            },
-        )
-    };
-    let mut row = list.spawn((stepper_row(), TraderRow { player, thing }));
-    row.observe(ui::step_on_activate)
-        .observe(trade)
-        .with_children(|row| {
-            row.spawn(icon(thing));
-            row.spawn(row_name(font, ui::thing_name(thing)));
-            row.spawn(price_cell(sell_price(thing)));
-            spawn_arrow(row, font, -1);
-            row.spawn(cell(font, StashCount { player, thing }));
-            spawn_arrow(row, font, 1);
-            row.spawn(price_cell(price(thing)));
-        });
-    row.id()
+/// How many of `thing` the stash holds; the free weapon is always there.
+fn stash_count_text(stash: &Stash, thing: Thing) -> String {
+    match thing {
+        Thing::Item(kind) => stash.item_count(kind).to_string(),
+        Thing::Weapon(Loadout::FREE_WEAPON) => "FREE".to_string(),
+        Thing::Weapon(kind) => stash.weapon_count(kind).to_string(),
+        Thing::Module(module) => stash.module_count(module).to_string(),
+    }
 }
 
 /// Tabs switch round with the shoulder buttons, on the base station.
@@ -983,18 +734,30 @@ fn switch_to_clicked_tab(activate: On<Activate>, buttons: Query<&TabButton>, mut
     }
 }
 
-fn toggle_details(
-    _: On<ui::ToggleDetails>,
+/// North switches between two local players. Once joined, only the first plays.
+fn switch_player(
+    _: On<ui::SwitchPlayer>,
     state: Res<State<GameState>>,
-    mut view: ResMut<DetailsView>,
+    session: Res<net::Session>,
+    roster: Res<Roster>,
+    mut player: ResMut<ShownPlayer>,
 ) {
-    if *state.get() != GameState::BaseStation {
-        return;
+    if *state.get() == GameState::BaseStation
+        && *session == net::Session::Local
+        && roster.local_count() > 1
+    {
+        player.0 = (player.0 + 1) % roster.local_count();
     }
-    *view = match *view {
-        DetailsView::Shown => DetailsView::Hidden,
-        DetailsView::Hidden => DetailsView::Shown,
-    };
+}
+
+fn show_clicked_player(
+    activate: On<Activate>,
+    buttons: Query<&PlayerButton>,
+    mut player: ResMut<ShownPlayer>,
+) {
+    if let Ok(PlayerButton(clicked)) = buttons.get(activate.entity) {
+        player.set_if_neq(ShownPlayer(*clicked));
+    }
 }
 
 /// The open tab reads dark on paper, the others dim.
@@ -1024,262 +787,182 @@ fn show_tab_buttons(
     }
 }
 
-/// Names the tab and details buttons on the first local player's device.
-fn show_controls_hint(labels: ButtonLabels, mut hints: Query<(&ControlsHint, &mut Text)>) {
-    for (ControlsHint(device), mut text) in &mut hints {
-        let label = |key, button| match device {
-            Some(device) => labels.label(*device, key, button),
-            None => key,
-        };
-        let hint = format!(
-            "{}/{}: TABS   {}: DETAILS",
-            label(ui::PREVIOUS_TAB_KEY, ui::PREVIOUS_TAB_BUTTON),
-            label(ui::NEXT_TAB_KEY, ui::NEXT_TAB_BUTTON),
-            label(ui::DETAILS_KEY, ui::DETAILS_BUTTON),
-        );
-        if text.0 != hint {
-            text.0 = hint;
-        }
-    }
-}
-
-fn step_loadout(
-    step: On<Step>,
-    rows: Query<&LoadoutRow>,
-    hold_config: Res<HoldConfig>,
-    modules: Res<ModuleConfig>,
+/// Who plays here: one player by name, two as buttons that show their ship and hold.
+fn show_players(
+    mut commands: Commands,
+    font: Res<UiFont>,
+    roster: Res<Roster>,
     session: Res<net::Session>,
-    drafts: Res<SpineDrafts>,
-    mut profiles: ResMut<LocalProfiles>,
-    server_profiles: Query<&ServerProfile>,
-    mut senders: Query<&mut MessageSender<ProfileRequest>>,
+    shown_player: Res<ShownPlayer>,
+    server_rosters: Query<&ServerRoster>,
+    local_ids: Query<&LocalId>,
+    labels: ButtonLabels,
+    mut lists: Query<(Entity, &mut PlayerList)>,
 ) {
-    let Ok(row) = rows.get(step.entity) else {
-        return;
+    let line = |(index, slot): (usize, InputDevice)| PlayerLine {
+        text: format!("{} {}", player_name(index), ui::device_name(slot)),
+        shown: index == shown_player.0,
     };
-    match *session {
-        net::Session::Local => {
-            let profile = &mut profiles.0[row.player].profile;
-            profile.loadout = stepped_loadout(profile, row.part, step.by, &hold_config, &modules);
-        }
-        net::Session::Join { client } => {
-            if let Ok(ServerProfile(profile)) = server_profiles.get(client) {
-                let mut loadout =
-                    stepped_loadout(profile, row.part, step.by, &hold_config, &modules);
-                // The draft's fitting, in case the server hasn't sent it back yet.
-                if let Some(fitting) = drafts.loadout_fitting(row.player, &profile.stash) {
-                    loadout.fitting = fitting;
-                }
-                request(&mut senders, client, ProfileRequest::SetLoadout(loadout));
-            }
-        }
-    }
-}
-
-/// `profile`'s loadout with `part` stepped `by`, within what its stash holds and its hold
-/// takes. Adding what doesn't fit leaves it as it is.
-fn stepped_loadout(
-    profile: &Profile,
-    part: LoadoutPart,
-    by: i32,
-    hold_config: &HoldConfig,
-    modules: &ModuleConfig,
-) -> Loadout {
-    let Profile { stash, loadout } = profile;
-    let mut stepped = loadout.clone();
-    let mut step_carried = |thing| {
-        if by > 0 {
-            stepped.carried.push(thing);
-        } else {
-            stepped.carried.remove(thing);
+    let lines: Vec<PlayerLine> = match *session {
+        net::Session::Local => roster.local_devices().enumerate().map(line).collect(),
+        net::Session::Join { .. } => {
+            let seat = own_seat(*session, &server_rosters, &local_ids);
+            let name = seat.map_or("JOINING".into(), |(seat, _)| player_name(seat));
+            vec![PlayerLine {
+                text: match roster.local_devices().next() {
+                    Some(device) => format!("{name} {}", ui::device_name(device)),
+                    None => name,
+                },
+                shown: true,
+            }]
         }
     };
-    match part {
-        LoadoutPart::Weapon => {
-            let choices: Vec<WeaponKind> = WeaponKind::ALL
-                .into_iter()
-                .filter(|&kind| stash.has_weapon(kind))
-                .collect();
-            let index = choices
-                .iter()
-                .position(|&kind| kind == loadout.weapon)
-                .unwrap_or(0) as i32;
-            stepped.weapon = choices[(index + by).rem_euclid(choices.len() as i32) as usize];
-        }
-        LoadoutPart::Item(kind) => step_carried(Thing::Item(kind)),
-        LoadoutPart::SpareWeapon(kind) => step_carried(Thing::Weapon(kind)),
-    }
-    let fitted = stash.fit(&stepped, hold_config, modules);
-    let added = match part {
-        LoadoutPart::Weapon => false,
-        LoadoutPart::Item(_) | LoadoutPart::SpareWeapon(_) => by > 0,
+    let lines = match lines.is_empty() {
+        true => vec![PlayerLine {
+            text: format!(
+                "PRESS ENTER, CLICK OR {} TO PLAY",
+                labels.connected(GamepadButton::South)
+            ),
+            shown: true,
+        }],
+        false => lines,
     };
-    // Adding what doesn't fit would trim something else instead.
-    if added && fitted != stepped {
-        loadout.clone()
-    } else {
-        fitted
-    }
-}
-
-/// Right on a trader row buys one, left sells one.
-fn trade(
-    step: On<Step>,
-    rows: Query<&TraderRow>,
-    session: Res<net::Session>,
-    hold_config: Res<HoldConfig>,
-    modules: Res<ModuleConfig>,
-    mut profiles: ResMut<LocalProfiles>,
-    mut senders: Query<&mut MessageSender<ProfileRequest>>,
-) {
-    let Ok(&TraderRow { player, thing }) = rows.get(step.entity) else {
-        return;
-    };
-    let buying = step.by > 0;
-    match *session {
-        net::Session::Local => {
-            let profile = &mut profiles.0[player].profile;
-            if buying {
-                profile.stash.buy(thing);
-            } else {
-                profile.sell(thing, &hold_config, &modules);
-            }
-        }
-        net::Session::Join { client } => {
-            let request_made = if buying {
-                ProfileRequest::Buy(thing)
-            } else {
-                ProfileRequest::Sell(thing)
-            };
-            request(&mut senders, client, request_made);
-        }
-    }
-}
-
-fn show_profiles(
-    session: Res<net::Session>,
-    profiles: Res<LocalProfiles>,
-    server_profiles: Query<&ServerProfile>,
-    hold_config: Res<HoldConfig>,
-    modules: Res<ModuleConfig>,
-    mut texts: Query<(
-        &mut Text,
-        Option<&CreditsText>,
-        Option<&LoadoutValue>,
-        Option<&StashCount>,
-        Option<&HoldText>,
-    )>,
-    mut weapon_icons: Query<(&FittedWeaponIcon, &mut IconNode)>,
-) {
-    let shown = shown_profiles(*session, &profiles, &server_profiles);
-    for (mut text, credits, value, stash_count, hold) in &mut texts {
-        let player = match (credits, value, stash_count, hold) {
-            (Some(CreditsText(player)), ..) | (_, _, _, Some(HoldText(player))) => *player,
-            (_, Some(value), ..) => value.player,
-            (_, _, Some(count), _) => count.player,
-            (None, None, None, None) => continue,
-        };
-        let Some(profile) = shown.get(player) else {
+    for (entity, mut list) in &mut lists {
+        if list.0 == lines {
             continue;
-        };
-        let (stash, loadout) = (&profile.stash, &profile.loadout);
-        let shown_text = if credits.is_some() {
-            stash.credits().to_string()
-        } else if let Some(value) = value {
-            match value.part {
-                LoadoutPart::Weapon => ui::weapon_name(loadout.weapon).to_string(),
-                LoadoutPart::Item(kind) => loadout.carried.count(kind).to_string(),
-                LoadoutPart::SpareWeapon(kind) => loadout.carried.weapon_count(kind).to_string(),
+        }
+        commands.entity(entity).despawn_related::<Children>();
+        commands.entity(entity).with_children(|list| {
+            if let [only] = &lines[..] {
+                list.spawn(font.text(only.text.clone(), TEXT, TAN));
+                return;
             }
-        } else if let Some(count) = stash_count {
-            stash_count_text(stash, count.thing)
-        } else {
-            hold_listing(loadout, &hold_config, &modules)
-        };
-        if text.0 != shown_text {
-            text.0 = shown_text;
-        }
-    }
-    for (FittedWeaponIcon(player), mut icon) in &mut weapon_icons {
-        if let Some(profile) = shown.get(*player) {
-            icon.set_if_neq(IconNode(Icon::Thing(Thing::Weapon(profile.loadout.weapon))));
-        }
+            // Either player's button for it does.
+            list.spawn(font.text(
+                format!(
+                    "{} / {}",
+                    ui::SWITCH_PLAYER_KEY,
+                    labels.connected(ui::SWITCH_PLAYER_BUTTON)
+                ),
+                TEXT,
+                DIM,
+            ));
+            for (index, line) in lines.iter().enumerate() {
+                let (fill, text) = match line.shown {
+                    true => (TAN, INK),
+                    false => (Color::NONE, DIM),
+                };
+                list.spawn((
+                    PlayerButton(index),
+                    Button,
+                    Node {
+                        padding: UiRect::axes(px(GAP / 2.0), px(3)),
+                        border: UiRect::all(px(1)),
+                        ..default()
+                    },
+                    BorderColor::all(if line.shown { TAN } else { RULE }),
+                    BackgroundColor(fill),
+                    children![font.text(line.text.clone(), TEXT, text)],
+                ))
+                .observe(show_clicked_player);
+            }
+        });
+        list.0 = lines.clone();
     }
 }
 
-/// How many of `thing` the stash holds; the free weapon is always there.
-fn stash_count_text(stash: &Stash, thing: Thing) -> String {
-    match thing {
-        Thing::Item(kind) => stash.item_count(kind).to_string(),
-        Thing::Weapon(Loadout::FREE_WEAPON) => "FREE".to_string(),
-        Thing::Weapon(kind) => stash.weapon_count(kind).to_string(),
-        Thing::Module(module) => stash.module_count(module).to_string(),
+fn show_key_hints(
+    labels: ButtonLabels,
+    roster: Res<Roster>,
+    player: Res<ShownPlayer>,
+    mut hints: Query<(&KeyHints, &mut Text)>,
+) {
+    let device = roster.local_devices().nth(player.0);
+    let label = |key, button| match device {
+        Some(device) => labels.label(device, key, button),
+        None => key,
+    };
+    let sell = label(ui::SELL_KEY, ui::SELL_BUTTON);
+    for (KeyHints(hints), mut text) in &mut hints {
+        let lines: Vec<String> = hints
+            .iter()
+            .map(|hint| match hint {
+                KeyHint::SwitchTab => format!(
+                    "{}/{}",
+                    label(ui::PREVIOUS_TAB_KEY, ui::PREVIOUS_TAB_BUTTON),
+                    label(ui::NEXT_TAB_KEY, ui::NEXT_TAB_BUTTON)
+                ),
+                KeyHint::Pick => format!(
+                    "{}: FIT IT, BUYING WHAT YOU LACK",
+                    label("ENTER", GamepadButton::South)
+                ),
+                KeyHint::SellSpare => format!("{sell}: SELL A SPARE"),
+                KeyHint::Take => {
+                    "RIGHT: TAKE ONE, BUYING IT IF YOU HAVE NONE LEFT   LEFT: PUT ONE BACK".into()
+                }
+                KeyHint::SellOne => format!("{sell}: SELL ONE"),
+            })
+            .collect();
+        ui::set_text(&mut text, lines.join("\n"));
     }
 }
 
-/// How much of its hold `loadout` takes.
-fn hold_listing(loadout: &Loadout, hold_config: &HoldConfig, modules: &ModuleConfig) -> String {
-    let capacity = ShipStats::new(&loadout.fitting.fitting(), modules).hold_capacity_grams;
-    let taken = hold_config.gear_grams(&loadout.carried);
-    let room = capacity.saturating_sub(taken) / hold_config.crystal_grams.max(1);
-    format!(
-        "HOLD {:.2} / {:.2} KG, ROOM FOR {room} CRYSTALS",
-        taken as f32 / 1000.0,
-        capacity as f32 / 1000.0
-    )
+fn show_credits(
+    player: Res<ShownPlayer>,
+    profiles: Profiles,
+    mut credits: Query<&mut Text, With<CreditsText>>,
+) {
+    for mut text in &mut credits {
+        let shown = profiles.get(player.0).map_or(String::new(), |profile| {
+            format!("CREDITS {}", profile.stash.credits())
+        });
+        ui::set_text(&mut text, shown);
+    }
 }
 
-/// The details panel describes the thing on the focused row, while shown.
+/// Describes what is focused: a thing, or what a setting means.
 fn show_details(
-    view: Res<DetailsView>,
     focus: Res<InputFocus>,
-    session: Res<net::Session>,
-    profiles: Res<LocalProfiles>,
-    server_profiles: Query<&ServerProfile>,
+    player: Res<ShownPlayer>,
+    profiles: Profiles,
     roster: Res<Roster>,
     labels: ButtonLabels,
-    hold_config: Res<HoldConfig>,
-    loadout_rows: Query<&LoadoutRow>,
-    trader_rows: Query<&TraderRow>,
-    mut panels: Query<&mut Node, With<DetailsPanel>>,
-    mut details_icons: Query<(&mut IconNode, &mut ImageNode), With<DetailsIcon>>,
+    steering: Res<SteeringScheme>,
+    graphics: Res<GraphicsMode>,
+    things: Query<&RowThing>,
+    preferences: Query<&Preference>,
+    rules: Query<&MatchRule>,
+    mut details_icons: Query<(&mut IconNode, &mut ImageNode, &mut Node), With<DetailsIcon>>,
     mut lines: Query<(&DetailsText, &mut Text)>,
 ) {
-    let display = match *view {
-        DetailsView::Shown => Display::Flex,
-        DetailsView::Hidden => Display::None,
-    };
-    for mut panel in &mut panels {
-        if panel.display != display {
-            panel.display = display;
-        }
-    }
-    if *view == DetailsView::Hidden {
-        return;
-    }
-    let shown = shown_profiles(*session, &profiles, &server_profiles);
     let focused = focus.get();
-    let thing = focused.and_then(|focused| {
-        if let Ok(row) = loadout_rows.get(focused) {
-            let profile = shown.get(row.player)?;
-            Some(row.part.thing(&profile.loadout))
-        } else {
-            trader_rows.get(focused).ok().map(|row| row.thing)
-        }
-    });
-    for (mut icon, mut image) in &mut details_icons {
-        let color = match thing {
+    let thing = focused
+        .and_then(|focused| things.get(focused).ok())
+        .map(|RowThing(thing)| *thing);
+    for (mut icon, mut image, mut node) in &mut details_icons {
+        let display = match thing {
             Some(thing) => {
                 icon.set_if_neq(IconNode(Icon::Thing(thing)));
-                accent_color(thing)
+                let color = accent_color(thing);
+                if image.color != color {
+                    image.color = color;
+                }
+                Display::Flex
             }
-            None => Color::NONE,
+            None => Display::None,
         };
-        if image.color != color {
-            image.color = color;
+        if node.display != display {
+            node.display = display;
         }
     }
-    let device = roster.local_devices().next();
+    let explanation = focused.and_then(|focused| {
+        let preference = preferences.get(focused).ok();
+        let rule = rules.get(focused).ok();
+        preference
+            .map(|preference| preference.explanation(*steering, *graphics))
+            .or_else(|| rule.map(|rule| rule.explanation()))
+    });
+    let device = roster.local_devices().nth(player.0);
     let label = |key, button| match device {
         Some(device) => labels.label(device, key, button),
         None => key,
@@ -1289,31 +972,140 @@ fn show_details(
         fire: label("LEFT CLICK", GamepadButton::RightTrigger2),
         swap_weapon: label("TAB", GamepadButton::North),
     };
+    let credits = profiles
+        .get(player.0)
+        .map_or(0, |profile| profile.stash.credits());
     for (line, mut text) in &mut lines {
-        let shown_text = match (thing, line) {
-            (None, DetailsText::Name) => String::new(),
-            (None, DetailsText::Description) => "MOVE TO A ROW TO SEE WHAT IT IS.".to_string(),
-            (None, DetailsText::Usage | DetailsText::Facts) => String::new(),
+        let shown = match (thing, line) {
+            (None, DetailsText::Description) => explanation
+                .unwrap_or("WHAT YOU TAKE IN IS LOST IF YOUR SHIP IS. LEAVE ON A TRANSPORT TO KEEP IT AND WHAT YOU FOUND.")
+                .to_string(),
+            (None, DetailsText::Name | DetailsText::Usage | DetailsText::Facts) => String::new(),
             (Some(thing), DetailsText::Name) => ui::thing_name(thing).to_string(),
             (Some(thing), DetailsText::Description) => catalog::description(thing).to_string(),
             (Some(thing), DetailsText::Usage) => catalog::usage(thing, &buttons),
             (Some(thing), DetailsText::Facts) => {
                 let trade = match (price(thing), sell_price(thing)) {
+                    (Some(buy), Some(sell)) if buy > credits => format!(
+                        "BUYS FOR {buy}, {} MORE THAN YOU HAVE, SELLS FOR {sell}",
+                        buy - credits
+                    ),
                     (Some(buy), Some(sell)) => format!("BUYS FOR {buy}, SELLS FOR {sell}"),
                     (None, _) | (_, None) => "FREE".to_string(),
                 };
-                let kilograms = hold_config.grams(thing) as f32 / 1000.0;
+                let kilograms = profiles.hold_config.grams(thing) as f32 / 1000.0;
                 format!("{trade}   WEIGHS {kilograms:.2} KG")
             }
         };
-        if text.0 != shown_text {
-            text.0 = shown_text;
-        }
+        ui::set_text(&mut text, shown);
     }
 }
 
-fn back_to_lobby(_: On<Activate>, mut next_state: ResMut<NextState<GameState>>) {
-    next_state.set(GameState::Lobby);
+/// Which local players' ships can't fly yet, by their place among the local players.
+fn grounded_players(profiles: &Profiles, drafts: &SpineDrafts, players: usize) -> Vec<usize> {
+    (0..players)
+        .filter(|&player| {
+            profiles
+                .get(player)
+                .is_none_or(|profile| drafts.loadout_fitting(player, &profile.stash).is_none())
+        })
+        .collect()
+}
+
+/// What launching does and waits for. A local game launches once someone plays and every
+/// ship flies; once joined, the button readies up while the server is in its lobby
+/// (un-readying is always fine).
+fn show_launch(
+    mut commands: Commands,
+    session: Res<net::Session>,
+    child: Option<Res<ChildServer>>,
+    roster: Res<Roster>,
+    settings: Res<MatchSettings>,
+    player: Res<ShownPlayer>,
+    profiles: Profiles,
+    drafts: Res<SpineDrafts>,
+    server_rosters: Query<&ServerRoster>,
+    server_matches: Query<&ServerMatch>,
+    local_ids: Query<&LocalId>,
+    buttons: Query<(Entity, &Children, Has<InteractionDisabled>), With<LaunchButton>>,
+    mut texts: ParamSet<(Query<&mut Text>, Query<(&LaunchText, &mut Text)>)>,
+) {
+    let connection = Connection::of(*session, child.as_deref());
+    let seat = own_seat(*session, &server_rosters, &local_ids);
+    let readiness = seat.map(|(_, readiness)| readiness);
+    let players = match *session {
+        net::Session::Local => roster.local_count(),
+        net::Session::Join { .. } => 1,
+    };
+    let grounded = grounded_players(&profiles, &drafts, players);
+    let server_match = server_matches.single().ok();
+    let (caption, enabled) = match (*session, readiness) {
+        (net::Session::Local, _) => (
+            "LAUNCH",
+            connection == Connection::Local && players > 0 && grounded.is_empty(),
+        ),
+        (net::Session::Join { .. }, readiness) => {
+            let in_lobby = matches!(
+                server_match,
+                Some(ServerMatch::Idle | ServerMatch::Countdown { .. })
+            );
+            match readiness {
+                Some(Readiness::Ready) => ("NOT READY", in_lobby),
+                Some(Readiness::NotReady) => ("READY", in_lobby && grounded.is_empty()),
+                None => ("READY", false),
+            }
+        }
+    };
+    for (button, children, disabled) in &buttons {
+        ui::enable(&mut commands, button, disabled, enabled);
+        for child in children {
+            if let Ok(mut text) = texts.p0().get_mut(*child) {
+                ui::set_text(&mut text, caption);
+            }
+        }
+    }
+
+    let status = match (*session, server_match) {
+        (net::Session::Local, _) if connection == Connection::StartingServer => {
+            "STARTING THE SERVER...".into()
+        }
+        (net::Session::Join { .. }, None) => "JOINING...".into(),
+        _ if players > 0 && !grounded.is_empty() => {
+            let names: Vec<String> = grounded.into_iter().map(player_name).collect();
+            match *session {
+                net::Session::Local => format!("{}: SHIP NOT READY TO FLY", names.join(", ")),
+                net::Session::Join { .. } => "YOUR SHIP IS NOT READY TO FLY".into(),
+            }
+        }
+        (net::Session::Local, _) => String::new(),
+        (net::Session::Join { .. }, Some(server_match)) => {
+            server_match_status(server_match, &server_rosters, seat)
+        }
+    };
+    let ships = match_tab::ship_count(*session, &roster, &server_rosters);
+    let summary = format!(
+        "{}, {ships} SHIPS, {}",
+        match connection {
+            Connection::Local => "LOCAL",
+            Connection::StartingServer | Connection::Hosting => "HOSTING",
+            Connection::Joined => "JOINED",
+        },
+        ui::clock(settings.duration.as_secs_f64())
+    );
+    let at_risk: u64 = profiles.get(player.0).map_or(0, |profile| {
+        profile.loadout.gear().things().filter_map(price).sum()
+    });
+    for (line, mut text) in &mut texts.p1() {
+        let shown = match line {
+            LaunchText::Match => summary.clone(),
+            LaunchText::AtRisk => match at_risk {
+                0 => "NOTHING".into(),
+                _ => format!("{at_risk} CR"),
+            },
+            LaunchText::Status => status.clone(),
+        };
+        ui::set_text(&mut text, shown);
+    }
 }
 
 /// Asks the server to mark this game's player the other way. The server takes the loadout
@@ -1336,113 +1128,23 @@ fn toggle_ready(
     }
 }
 
-/// The Ready button reads what pressing it does, and works while the server is in its
-/// lobby.
-fn show_ready_button(
-    mut commands: Commands,
-    session: Res<net::Session>,
-    server_rosters: Query<&ServerRoster>,
-    local_ids: Query<&LocalId>,
-    server_matches: Query<&ServerMatch>,
-    drafts: Res<SpineDrafts>,
-    server_profiles: Query<&ServerProfile>,
-    ready: Option<Single<(Entity, &Children, Has<InteractionDisabled>), With<ReadyButton>>>,
-    mut texts: Query<&mut Text>,
-) {
-    let Some(ready) = ready else {
-        return;
-    };
-    let (button, children, disabled) = ready.into_inner();
-    let readiness = own_seat(*session, &server_rosters, &local_ids).map(|(_, readiness)| readiness);
-    let in_lobby = server_matches.iter().any(|server_match| {
-        matches!(
-            server_match,
-            ServerMatch::Idle | ServerMatch::Countdown { .. }
-        )
-    });
-    let caption = match readiness {
-        Some(Readiness::Ready) => "NOT READY",
-        Some(Readiness::NotReady) | None => "READY",
-    };
-    for child in children {
-        if let Ok(mut text) = texts.get_mut(*child)
-            && text.0 != caption
-        {
-            text.0 = caption.into();
-        }
-    }
-    // Un-readying is always fine; readying needs a ship that flies.
-    let profile = match *session {
-        net::Session::Join { client } => server_profiles.get(client).ok(),
-        net::Session::Local => None,
-    };
-    let flies = profile.is_some_and(|ServerProfile(profile)| drafts.all_fly(&[profile]));
-    let can_ready = flies || readiness == Some(Readiness::Ready);
-    enable(
-        &mut commands,
-        button,
-        disabled,
-        readiness.is_some() && in_lobby && can_ready,
-    );
-}
-
-/// Launch needs every local player's ship to fly.
-fn show_launch_button(
-    mut commands: Commands,
-    roster: Res<Roster>,
-    profiles: Res<LocalProfiles>,
-    drafts: Res<SpineDrafts>,
-    launch: Option<Single<(Entity, Has<InteractionDisabled>), With<LaunchButton>>>,
-) {
-    let Some(launch) = launch else {
-        return;
-    };
-    let (button, disabled) = *launch;
-    let enabled = drafts.all_fly(&profiles.in_play(&roster));
-    enable(&mut commands, button, disabled, enabled);
-}
-
-fn enable(commands: &mut Commands, button: Entity, disabled: bool, enabled: bool) {
-    match (enabled, disabled) {
-        (true, true) => _ = commands.entity(button).remove::<InteractionDisabled>(),
-        (false, false) => _ = commands.entity(button).insert(InteractionDisabled),
-        (true, false) | (false, true) => {}
-    }
-}
-
-fn show_server_status(
-    session: Res<net::Session>,
-    server_matches: Query<&ServerMatch>,
-    server_rosters: Query<&ServerRoster>,
-    local_ids: Query<&LocalId>,
-    mut status: Query<&mut Text, With<ServerStatus>>,
-) {
-    let (Ok(server_match), Ok(mut status)) = (server_matches.single(), status.single_mut()) else {
-        return;
-    };
-    let own_seat = own_seat(*session, &server_rosters, &local_ids);
-    let shown = server_match_status(server_match, &server_rosters, own_seat);
-    if status.0 != shown {
-        status.0 = shown;
-    }
-}
-
-/// Takes the loadout each local player picked out of their stash and into the match
-/// settings, under their ship's name. Only a local game launches; a game that joined
-/// readies up instead ([`toggle_ready`]).
-fn launch(
+/// Starts a local game's match: takes the loadout each local player picked out of their stash
+/// and into the match settings, under their ship's name. A game that joined readies up instead
+/// ([`toggle_ready`]).
+fn start_match(
     _: On<Activate>,
     mut commands: Commands,
     session: Res<net::Session>,
+    child: Option<Res<ChildServer>>,
     roster: Res<Roster>,
     hold_config: Res<HoldConfig>,
     modules: Res<ModuleConfig>,
-    drafts: Res<SpineDrafts>,
     mut profiles: ResMut<LocalProfiles>,
     mut settings: ResMut<MatchSettings>,
     mut next_state: ResMut<NextState<GameState>>,
 ) {
-    if matches!(*session, net::Session::Join { .. }) || !drafts.all_fly(&profiles.in_play(&roster))
+    // Not while a server to join is starting: that would be a match without the others.
+    if Connection::of(*session, child.as_deref()) != Connection::Local || roster.local_count() == 0
     {
         return;
     }
@@ -1470,4 +1172,108 @@ fn launch(
     }
     commands.insert_resource(TakenLoadouts(taken));
     next_state.set(GameState::Match);
+}
+
+/// The keys and buttons that make a device the first player's, besides a click: all that
+/// menus answer to, so whatever is pressed first works.
+const FIRST_JOIN_KEYS: [KeyCode; 12] = [
+    KeyCode::Enter,
+    KeyCode::Space,
+    KeyCode::ArrowUp,
+    KeyCode::ArrowDown,
+    KeyCode::ArrowLeft,
+    KeyCode::ArrowRight,
+    KeyCode::KeyW,
+    KeyCode::KeyA,
+    KeyCode::KeyS,
+    KeyCode::KeyD,
+    KeyCode::KeyQ,
+    KeyCode::KeyE,
+];
+const FIRST_JOIN_BUTTONS: [GamepadButton; 9] = [
+    GamepadButton::South,
+    GamepadButton::Start,
+    GamepadButton::DPadUp,
+    GamepadButton::DPadDown,
+    GamepadButton::DPadLeft,
+    GamepadButton::DPadRight,
+    GamepadButton::LeftTrigger,
+    GamepadButton::RightTrigger,
+    GamepadButton::East,
+];
+
+/// The first device used is the first player's. A second player joins a local game with Enter,
+/// Space, South or Start on another device, and with two, either leaves with Escape or East.
+/// Disconnected gamepads leave by themselves.
+fn join_and_leave(
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    gamepads: Query<(Entity, &Gamepad)>,
+    session: Res<net::Session>,
+    text_inputs: Query<(), With<TextInput>>,
+    mut roster: ResMut<Roster>,
+    mut focus: ResMut<InputFocus>,
+) {
+    // Read-only first, so the roster only reports a change when there is one.
+    let gone: Vec<InputDevice> = roster
+        .local_devices()
+        .filter(|device| match device {
+            InputDevice::KeyboardMouse => false,
+            InputDevice::Gamepad(entity) => !gamepads.contains(*entity),
+        })
+        .collect();
+    for device in gone {
+        roster.leave(device);
+    }
+
+    if roster.local_count() == 0 {
+        let key = keys.any_just_pressed(FIRST_JOIN_KEYS);
+        let pad = gamepads
+            .iter()
+            .find(|(_, gamepad)| gamepad.any_just_pressed(FIRST_JOIN_BUTTONS));
+        if key || mouse.just_pressed(MouseButton::Left) {
+            roster.join(InputDevice::KeyboardMouse);
+            // The key that joined must not also press the focused button; a click may.
+            if key {
+                focus.clear();
+            }
+        } else if let Some((pad, _)) = pad {
+            roster.join(InputDevice::Gamepad(pad));
+        }
+        return;
+    }
+
+    let typing = focus
+        .get()
+        .is_some_and(|focused| text_inputs.contains(focused));
+    if roster.local_count() < MAX_LOCAL_PLAYERS && *session == net::Session::Local {
+        let key = !typing && keys.any_just_pressed([KeyCode::Enter, KeyCode::Space]);
+        let pads = gamepads.iter().filter(|(_, gamepad)| {
+            gamepad.any_just_pressed([GamepadButton::South, GamepadButton::Start])
+        });
+        let second = key
+            .then_some(InputDevice::KeyboardMouse)
+            .into_iter()
+            .chain(pads.map(|(pad, _)| InputDevice::Gamepad(pad)))
+            .find(|&device| !roster.contains(device));
+        if let Some(device) = second {
+            roster.join(device);
+            if device == InputDevice::KeyboardMouse {
+                focus.clear();
+            }
+        }
+    } else if roster.local_count() > 1 {
+        let key = !typing && keys.just_pressed(KeyCode::Escape);
+        let pads = gamepads
+            .iter()
+            .filter(|(_, gamepad)| gamepad.just_pressed(GamepadButton::East));
+        let leaving = key
+            .then_some(InputDevice::KeyboardMouse)
+            .into_iter()
+            .chain(pads.map(|(pad, _)| InputDevice::Gamepad(pad)))
+            .find(|&device| roster.contains(device));
+        if let Some(device) = leaving {
+            roster.leave(device);
+        }
+    }
 }

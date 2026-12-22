@@ -12,6 +12,7 @@ mod child_server;
 mod crystals;
 mod debug;
 mod dualsense;
+mod emp;
 mod explosion;
 mod fog;
 mod gamepad_mappings;
@@ -19,6 +20,7 @@ mod glimpse;
 mod graphics;
 mod guards;
 mod gun;
+mod headline;
 mod hit;
 mod hud;
 mod icons;
@@ -28,12 +30,12 @@ mod inventory_overlay;
 mod item_menu;
 mod laser;
 mod lighting;
-mod lobby;
 mod match_menu;
 mod megastructure;
 mod mining;
 mod models;
 mod net;
+mod preferences;
 mod ram;
 mod render;
 mod results;
@@ -95,11 +97,11 @@ fn main() {
         .add_plugins((
             gamepad_mappings::plugin,
             input::plugin,
-            (camera::plugin, graphics::plugin),
+            (camera::plugin, graphics::plugin, headline::plugin),
             lighting::plugin,
             render::plugin,
             thruster::plugin,
-            explosion::plugin,
+            (emp::plugin, explosion::plugin),
             fog::plugin,
             crystals::plugin,
             shield::plugin,
@@ -111,8 +113,7 @@ fn main() {
         ))
         .add_plugins((
             ui::plugin,
-            lobby::plugin,
-            base_station::plugin,
+            (base_station::plugin, preferences::plugin),
             match_menu::plugin,
             results::plugin,
             models::plugin,
@@ -152,9 +153,9 @@ pub(crate) fn asset_root() -> std::path::PathBuf {
 /// `Match` starts it, and its end leads to `Results`.
 #[derive(States, Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GameState {
+    /// Before and after every match: the local players join, fit their ships and set the
+    /// match up.
     #[default]
-    Lobby,
-    /// Between the lobby and the match: the local players put their loadouts together.
     BaseStation,
     Match,
     Results,
@@ -266,11 +267,11 @@ fn end_views(mut commands: Commands, views: Query<Entity, With<camera::PlayerVie
     }
 }
 
-/// The match ended: on to its results, or straight back to the lobby if it was left early
+/// The match ended: on to its results, or straight back to the base station if it was left early
 /// (from the menu, here or on the server), which writes none.
 fn leave_match(results: Option<Res<MatchResults>>, mut next_state: ResMut<NextState<GameState>>) {
     next_state.set(match results {
         Some(_) => GameState::Results,
-        None => GameState::Lobby,
+        None => GameState::BaseStation,
     });
 }

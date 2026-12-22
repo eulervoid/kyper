@@ -1,5 +1,5 @@
-//! The lobby's Host, for playtests: starts the `kyper_server` next to the game's executable
-//! as a child process, with the lobby's settings, reads `invite <code>` from its stdout and
+//! The base station's Host, for playtests: starts the `kyper_server` next to the game's executable
+//! as a child process, with the match rules set there, reads `invite <code>` from its stdout and
 //! joins it. Leaving the session or quitting the game stops the server.
 
 use std::io::{BufRead, BufReader, ErrorKind};
@@ -60,7 +60,7 @@ impl Drop for ChildServer {
     }
 }
 
-/// Starts `kyper_server` with the lobby's ships and `settings`; this game joins it once it
+/// Starts `kyper_server` with `settings`' ships and rules; this game joins it once it
 /// gave its invite code. The notice says why it didn't start.
 pub fn host(
     commands: &mut Commands,

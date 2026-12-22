@@ -7,10 +7,10 @@ end caps and orange bands, a window along its top whose fill strip (`cargo.0`) t
 grows from the foot end as it fills, and signal lamps the client blinks by its state.
 """
 
-from build123d import Box, Compound, Pos, Sphere, Torus, scale
+from build123d import Box, Compound, Pos, Rot, Sphere, Torus, scale
 
 from . import style
-from .common import MIN_Z, beacon, paint, rod
+from .common import MIN_Z, beacon, block, cylinder_y, hazard_strip, paint, pipes, rod
 
 RADIUS = 360
 BODY_FRONT, BODY_REAR = 420, -420
@@ -30,12 +30,26 @@ def canister():
     # Ribs round the shell: orange bands at the ends, dark ones between.
     for y, material in ((-400, style.PEACH), (-150, style.DARK), (150, style.DARK), (400, style.PEACH)):
         pieces.append(paint(rod((0, y - 35, 0), (0, y + 35, 0), RADIUS + 25), material, "rib"))
+    # Pale armour panels between the ribs, standing off the shell.
+    for angle in (-58, 58, 122, 238):
+        for y in (-275, 0, 275):
+            panel = Rot(0, angle, 0) * Pos(0, y, RADIUS + 4) * Box(230, 190 if y else 240, 14)
+            pieces.append(paint(panel, style.PLATE, "shell_panel"))
     # Stringers along the flanks, for the beam's grip and a ribbed outline from above.
     for x in (-RADIUS - 20, RADIUS + 20):
         pieces.append(paint(rod((x, BODY_REAR + 40, 0), (x, BODY_FRONT - 40, 0), 40), style.DARK, "stringer"))
     # The window along the top, between the dark ribs, and the fill strip lying in it.
     pieces.append(paint(Pos(0, 0, RADIUS - 30) * Box(150, 600, 60, align=MIN_Z), style.GLASS, "window"))
     pieces.append(paint(Pos(0, 0, RADIUS + 25) * Box(100, 560, 12, align=MIN_Z), style.CARGO[0], "cargo_fill_0"))
+    # The gauge's scale beside the window, and a coupling with its valve and lines.
+    for i in range(11):
+        length = 44 if i % 5 == 0 else 24
+        pieces.append(block(-54 - length / 2, -280 + i * 56, RADIUS + 26, length, 8, 6, style.MARK, "graduation"))
+    pieces.append(block(0, 380, RADIUS + 18, 200, 60, 30, style.DARK, "coupling", 8))
+    pieces += hazard_strip(0, -402, RADIUS + 22, 260, 50, 8)
+    for x in (-120, 120):
+        pieces += pipes([(x, 330, RADIUS - 6), (x, 470, RADIUS - 60), (x * 0.4, 540, 60)], 17)
+    pieces.append(cylinder_y(0, BODY_FRONT + 60, BODY_FRONT + 110, 0, 120, style.PANEL, "neck"))
     # Tow ring at the front, lying flat so it shows from above.
     pieces.append(paint(Pos(0, BODY_FRONT + 90, 0) * Box(80, 180, 80), style.DARK, "ring_mount"))
     pieces.append(paint(Pos(0, RING_Y, 0) * Torus(55, 22), style.PEACH, "tow_ring"))

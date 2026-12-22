@@ -30,6 +30,8 @@ pub fn price(thing: Thing) -> Option<u64> {
         Thing::Item(ItemKind::DroneProbe) => Some(110),
         Thing::Item(ItemKind::Rocket) => Some(75),
         Thing::Item(ItemKind::Mine) => Some(60),
+        Thing::Item(ItemKind::EmpRocket) => Some(90),
+        Thing::Item(ItemKind::EmpMine) => Some(75),
         Thing::Item(ItemKind::Flare) => Some(35),
         Thing::Item(ItemKind::Smoke) => Some(50),
         Thing::Item(ItemKind::Decoy) => Some(60),
@@ -318,13 +320,13 @@ pub fn identity_key_path(copy: usize) -> Option<PathBuf> {
     Some(data_dir()?.join(name))
 }
 
-/// The key file of the `kyper_server` the lobby's Host starts, in [`data_dir`], so its
+/// The key file of the `kyper_server` the base station's Host starts, in [`data_dir`], so its
 /// invite code stays the same between playtests.
 pub fn child_server_key_path() -> Option<PathBuf> {
     Some(data_dir()?.join("child_server.key"))
 }
 
-/// The directory of the players' profiles on the `kyper_server` the lobby's Host starts, in
+/// The directory of the players' profiles on the `kyper_server` the base station's Host starts, in
 /// [`data_dir`].
 pub fn child_server_profile_dir() -> Option<PathBuf> {
     Some(data_dir()?.join("child_server_profiles"))

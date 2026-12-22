@@ -30,6 +30,10 @@ pub enum ItemKind {
     Rocket,
     /// Dropped behind the ship: a proximity mine, live once the ship is clear.
     Mine,
+    /// Fired like a rocket; where it goes off, ships drift with dead controls for a while.
+    EmpRocket,
+    /// Dropped like a mine; goes off like an EMP rocket.
+    EmpMine,
     /// Shot out along the aim; burns bright for a while and lights up what is near it, for
     /// everyone.
     Flare,
@@ -45,13 +49,15 @@ pub enum ItemKind {
 }
 
 impl ItemKind {
-    pub const ALL: [ItemKind; 10] = [
+    pub const ALL: [ItemKind; 12] = [
         ItemKind::ShieldCharge,
         ItemKind::RepairKit,
         ItemKind::BasicProbe,
         ItemKind::DroneProbe,
         ItemKind::Rocket,
+        ItemKind::EmpRocket,
         ItemKind::Mine,
+        ItemKind::EmpMine,
         ItemKind::Flare,
         ItemKind::Smoke,
         ItemKind::Decoy,
@@ -67,6 +73,8 @@ impl ItemKind {
             ItemKind::BasicProbe
             | ItemKind::DroneProbe
             | ItemKind::Rocket
+            | ItemKind::EmpRocket
+            | ItemKind::EmpMine
             | ItemKind::Mine
             | ItemKind::Flare
             | ItemKind::Smoke
@@ -181,6 +189,8 @@ pub(crate) fn use_items(
                             ItemKind::BasicProbe
                             | ItemKind::DroneProbe
                             | ItemKind::Rocket
+                            | ItemKind::EmpRocket
+                            | ItemKind::EmpMine
                             | ItemKind::Mine
                             | ItemKind::Flare
                             | ItemKind::Smoke

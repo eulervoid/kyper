@@ -17,7 +17,7 @@ its own model too, an auger along -Y that the client spins and plunges into the 
 from build123d import Align, Axis, Box, Compound, Cone, Cylinder, Pos, Rot, chamfer
 
 from . import style
-from .common import MIN_Z, paint, rod, rounded_box
+from .common import MIN_Z, block, bolts, cylinder_x, cylinder_y, disc, grille, hazard_strip, paint, pipes, ring, rod, rounded_box, ticks
 
 DECK_BOTTOM, DECK_TOP = -200, 60
 # Where the bit leaves the guide, on the rock side (the client's `RIG_BIT_SEAT`).
@@ -38,10 +38,9 @@ def base():
     # The deck everything stands on.
     deck = Pos(0, 50, DECK_BOTTOM) * rounded_box(2000, 1500, DECK_TOP - DECK_BOTTOM, 110, top_chamfer=40)
     pieces.append(paint(deck, style.PANEL, "deck"))
-    # Hazard stripes along its rock edge.
-    for i in range(-8, 9):
-        stripe = Pos(i * 110, -610, DECK_TOP - 4) * Rot(0, 0, 35) * Box(46, 170, 10, align=MIN_Z)
-        pieces.append(paint(stripe, style.PEACH if i % 2 else style.DARK, "hazard"))
+    # A hazard band along its rock edge.
+    pieces += hazard_strip(0, -632, DECK_TOP, 1820, 70, 26)
+    pieces += _plant()
     pieces += _motor()
     pieces += _hopper()
     pieces += _derrick()
@@ -75,6 +74,33 @@ def _motor():
     return pieces
 
 
+def _plant():
+    """The machinery between the big parts: pumps, a mud tank, lines and walkways."""
+    pieces = []
+    # Gratings either side of the derrick, with a handrail.
+    for side in (-1, 1):
+        pieces += grille(side * 610, -330, DECK_TOP, 300, 420, 12)
+        for y in (-520, -330, -140):
+            pieces.append(paint(rod((side * 780, y, DECK_TOP), (side * 780, y, DECK_TOP + 170), 13), style.HAZARD, "post"))
+        pieces.append(cylinder_y(side * 780, -520, -140, DECK_TOP + 170, 14, style.HAZARD, "handrail"))
+    # Accumulators in a row in front of the hopper, piped to the drive head.
+    for x in (270, 400, 530, 660):
+        pieces.append(disc(x, -10, DECK_TOP, 54, 230, style.PLATE, "accumulator", 18))
+        pieces.append(paint(Pos(x, -10, 0) * ring(60, 40, 26, DECK_TOP + 90), style.TEAL, "accumulator_band"))
+    pieces += pipes([(660, -10, DECK_TOP + 250), (270, -10, DECK_TOP + 250), (110, -400, DECK_TOP + 230)], 24)
+    # Feed from the bit's cuttings to the hopper: a screw conveyor in a tube.
+    pieces.append(cylinder_y(170, -420, 200, 200, 70, style.HULL, "conveyor"))
+    for y in range(-380, 200, 110):
+        pieces.append(cylinder_y(170, y, y + 26, 200, 80, style.DARK, "conveyor_flange"))
+    # Switchgear and a cable tray behind the motor housing.
+    pieces.append(block(-430, 760, DECK_TOP, 560, 90, 150, style.PANEL, "switchgear", 16))
+    for x in range(-650, -200, 90):
+        pieces.append(block(x, 770, DECK_TOP + 148, 50, 40, 14, style.DARK, "breaker"))
+    pieces += pipes([(-180, 760, 120), (60, 760, 120), (60, 560, 120)], 22, style.PEACH)
+    pieces += bolts([(x, y) for x in (-820, 820) for y in (-560, 100, 700)], DECK_TOP, 24, 14, style.PLATE)
+    return pieces
+
+
 def _hopper():
     """The hopper at the back right: a window over the store, its rim glowing."""
     pieces = []
@@ -85,6 +111,10 @@ def _hopper():
     pieces.append(paint(Pos(x, y, top - 10) * Box(560, 560, 24, align=MIN_Z), style.HOPPER, "hopper_rim"))
     pieces.append(paint(Pos(x, y, top) * Box(480, 480, 24, align=MIN_Z), style.GLASS, "hopper_window"))
     pieces.append(paint(Pos(x, y, top + 20) * Box(160, 420, 8, align=MIN_Z), style.CARGO[0], "cargo_fill_0"))
+    pieces += ticks(x + 100, y - 210, y + 210, top + 24, 10, side=1, length=34)
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            pieces.append(block(x + sx * 295, y + sy * 295, top - 6, 90, 90, 44, style.DARK, "hopper_corner", 14))
     return pieces
 
 
@@ -112,6 +142,15 @@ def _derrick():
             pieces.append(paint(rod(at(*a, high), at(*b, high), 22), style.HULL, "derrick_ring"))
     crown = Pos(0, DERRICK_Y, CROWN_TOP - 140) * Box(420, 420, 140, align=MIN_Z)
     pieces.append(paint(chamfer(crown.edges().filter_by(Axis.Z), 40), style.PANEL, "crown"))
+    # A ladder up the back face, and cable from the crown's sheave to the drive head.
+    for k in range(9):
+        z = DECK_TOP + 80 + k * 100
+        half = base_half + (crown_half - base_half) * (z - DECK_TOP) / (CROWN_TOP - 120 - DECK_TOP)
+        pieces.append(cylinder_x(-60, 60, DERRICK_Y + half + 14, z, 10, style.HAZARD, "rung"))
+    for x in (-36, 36):
+        pieces.append(paint(rod((x, DERRICK_Y, 320), (x, DERRICK_Y, CROWN_TOP - 140), 9), style.PLATE, "cable"))
+    pieces += hazard_strip(0, DERRICK_Y + 186, CROWN_TOP, 330, 44, 8)
+    pieces += hazard_strip(0, DERRICK_Y - 186, CROWN_TOP, 330, 44, 8)
     # The drive head down the middle, over the guide.
     pieces.append(paint(Pos(0, DERRICK_Y, DECK_TOP) * Cylinder(150, 260, align=MIN_Z), style.DARK, "drive_head"))
     return pieces

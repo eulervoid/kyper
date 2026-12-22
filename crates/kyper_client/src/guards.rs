@@ -19,7 +19,7 @@
 //!   arrow at the view's edge to where the squad came in for as long as the notice shows.
 //!   Kept apart from `hud` so its layout can be restyled freely.
 
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::f32::consts::FRAC_PI_2;
 
 use avian2d::prelude::*;
 use bevy::platform::collections::HashMap;
@@ -32,8 +32,9 @@ use crate::GameState;
 use crate::camera::PlayerView;
 use crate::hud::{HudNotice, MatchBar, QUIET, column_rule};
 use crate::lighting::{Finish, LightPool, SceneBuffers, SceneMaterial, SightFog, scene_material};
+use crate::models::{Model, Models, load_module_model};
 use crate::render::{BEAM_Z, LocalSight, SightGizmos};
-use crate::ship_model::{ShipModelPart, prism};
+use crate::ship_model::ShipModelPart;
 use crate::ui::{self, UiFont};
 
 /// The Guards' one accent colour: signals, the flanker, the HUD's alert. An ice violet,
@@ -103,14 +104,34 @@ pub fn plugin(app: &mut App) {
 /// Materials the GuardShip models share; each ship has its own accent copy.
 #[derive(Resource)]
 pub struct GuardModelAssets {
+    /// The GuardShips' hull; `None` if it failed to load.
+    ship: Option<GuardShipModel>,
+    /// White and glossy, for the hull's vertex colours: near-black, so the lights and the
+    /// star's sheen draw its shape.
     hull: Handle<SceneMaterial>,
-    spine: Handle<SceneMaterial>,
     running_light: Handle<SceneMaterial>,
     accent: Handle<SceneMaterial>,
 }
 
+/// `tools/cad/kyper_cad/hazards.py`'s `guard_ship`, uploaded.
+struct GuardShipModel {
+    body: Handle<Mesh>,
+    accent: Option<Handle<Mesh>>,
+    running_lights: Option<Handle<Mesh>>,
+}
+
+/// The footprint (m) the GuardShip is built to (`GUARD_HALF_WIDTH`, `GUARD_LENGTH`), centred
+/// on it; placed, it is stretched over the ship's modules.
+const GUARD_SHIP_SIZE: Vec2 = Vec2::new(1.5, 3.3);
+
 impl FromWorld for GuardModelAssets {
     fn from_world(world: &mut World) -> Self {
+        let mut meshes = world.resource_mut::<Assets<Mesh>>();
+        let ship = load_module_model("guard_ship.glb").map(|model| GuardShipModel {
+            body: meshes.add(model.body),
+            accent: model.team_paint.map(|mesh| meshes.add(mesh)),
+            running_lights: model.glow.map(|mesh| meshes.add(mesh)),
+        });
         let scene_buffers = world.resource::<SceneBuffers>().clone();
         let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
         let mut lit = |finish: Finish, base_color: Color, emissive: LinearRgba| {
@@ -122,17 +143,8 @@ impl FromWorld for GuardModelAssets {
             materials.add(scene_material(&scene_buffers, base, SightFog::Fogged))
         };
         Self {
-            // Near-black and glossy, so the lights and the star's sheen draw its shape.
-            hull: lit(
-                Finish::PAINT,
-                Color::srgb(0.07, 0.075, 0.09),
-                LinearRgba::BLACK,
-            ),
-            spine: lit(
-                Finish::HULL,
-                Color::srgb(0.09, 0.095, 0.11),
-                LinearRgba::BLACK,
-            ),
+            ship,
+            hull: lit(Finish::PAINT, Color::WHITE, LinearRgba::BLACK),
             running_light: lit(
                 Finish::PAINT,
                 Color::BLACK,
@@ -151,104 +163,40 @@ impl FromWorld for GuardModelAssets {
 #[derive(Component)]
 struct GuardAccent(Handle<SceneMaterial>);
 
-/// How tall (m) the hull and the spine on it stand.
-const HULL_HEIGHT: f32 = 0.2;
-const SPINE_HEIGHT: f32 = 0.3;
-const LIGHT_SIZE: f32 = 0.09;
-
-/// Puts a GuardShip's model on `entity` as children: an arrowhead hull with swept wings
-/// over the footprint of its modules, a raised spine, running lights at the wingtips and
-/// the tail, and an accent strip along the spine.
+/// Puts a GuardShip's model on `entity` as children: a black interceptor stretched over the
+/// footprint of its modules, with running lights at the wingtips and glowing accent strips.
 pub fn insert_guard_model(
     entity: &mut EntityCommands,
     stats: &ShipStats,
-    modules: &ModuleConfig,
     assets: &GuardModelAssets,
     materials: &mut Assets<SceneMaterial>,
-    meshes: &mut Assets<Mesh>,
 ) {
-    let (min, max) = stats
-        .modules
-        .iter()
-        .flat_map(|placed| placed.outline(modules))
-        .fold(
-            (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)),
-            |(min, max), corner| (min.min(corner), max.max(corner)),
-        );
-    if min.x > max.x {
-        return;
-    }
-    let half_width = (max.x - min.x) / 2.0;
-    let centre_x = (max.x + min.x) / 2.0;
-    let length = max.y - min.y;
-    let at =
-        |across: f32, along: f32| Vec2::new(centre_x + across * half_width, min.y + along * length);
-    // Counter-clockwise, from the nose.
-    let hull = [
-        at(0.0, 1.0),
-        at(-0.42, 0.62),
-        at(-1.0, 0.12),
-        at(-0.86, 0.0),
-        at(-0.32, 0.1),
-        at(0.0, 0.04),
-        at(0.32, 0.1),
-        at(0.86, 0.0),
-        at(1.0, 0.12),
-        at(0.42, 0.62),
-    ];
-    let spine = [
-        at(0.0, 0.86),
-        at(-0.2, 0.5),
-        at(-0.16, 0.14),
-        at(0.16, 0.14),
-        at(0.2, 0.5),
-    ];
     let accent = materials
         .get(&assets.accent)
         .cloned()
         .map(|material| materials.add(material))
         .unwrap_or_else(|| assets.accent.clone());
     entity.insert((Visibility::default(), GuardAccent(accent.clone())));
-    entity.with_child((
-        ShipModelPart,
-        Mesh3d(meshes.add(prism(&hull, HULL_HEIGHT))),
-        MeshMaterial3d(assets.hull.clone()),
-        Transform::default(),
-    ));
-    entity.with_child((
-        ShipModelPart,
-        Mesh3d(meshes.add(prism(&spine, SPINE_HEIGHT))),
-        MeshMaterial3d(assets.spine.clone()),
-        Transform::default(),
-    ));
-    let light = meshes.add(Cuboid::from_length(LIGHT_SIZE));
-    for spot in [at(-0.97, 0.1), at(0.97, 0.1), at(0.0, 0.06)] {
-        entity.with_child((
-            ShipModelPart,
-            Mesh3d(light.clone()),
-            MeshMaterial3d(assets.running_light.clone()),
-            Transform::from_translation(spot.extend(HULL_HEIGHT)),
-        ));
-    }
-    // Along the spine, clear of the turret in the middle; and a mark on each shoulder.
-    let strip = meshes.add(Cuboid::new(0.07, length * 0.16, 0.02));
-    for along in [0.74, 0.24] {
-        entity.with_child((
-            ShipModelPart,
-            Mesh3d(strip.clone()),
-            MeshMaterial3d(accent.clone()),
-            Transform::from_translation(at(0.0, along).extend(SPINE_HEIGHT + 0.01)),
-        ));
-    }
-    let mark = meshes.add(Cuboid::new(0.18, 0.05, 0.02));
-    for side in [-1.0, 1.0] {
-        entity.with_child((
-            ShipModelPart,
-            Mesh3d(mark.clone()),
-            MeshMaterial3d(accent.clone()),
-            Transform::from_translation(at(side * 0.5, 0.5).extend(HULL_HEIGHT + 0.01))
-                .with_rotation(Quat::from_rotation_z(side * -0.9)),
-        ));
+    let Some(ship) = &assets.ship else {
+        return;
+    };
+    let footprint = stats.bounds();
+    let transform = Transform::from_translation(footprint.center().extend(0.0))
+        .with_scale((footprint.size() / GUARD_SHIP_SIZE).extend(1.0));
+    let parts = [
+        (Some(&ship.body), &assets.hull),
+        (ship.accent.as_ref(), &accent),
+        (ship.running_lights.as_ref(), &assets.running_light),
+    ];
+    for (mesh, material) in parts {
+        if let Some(mesh) = mesh {
+            entity.with_child((
+                ShipModelPart,
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material.clone()),
+                transform,
+            ));
+        }
     }
 }
 
@@ -276,22 +224,23 @@ fn show_guard_roles(
     }
 }
 
+/// The side (m) of a scout's tail light.
+const LIGHT_SIZE: f32 = 0.09;
+
 /// A GuardProbe's own accent material, which [`show_probe_finds`] flashes.
 #[derive(Component)]
 struct GuardProbeAccent(Handle<SceneMaterial>);
 
-/// A GuardProbe as children of `add.entity`: a squat dark hexagonal buoy with a raised
-/// cap, three vanes, an accent ring and a cold white light on top.
+/// A GuardProbe as a child of `add.entity`: a dark hexagonal buoy with three vanes, an
+/// accent ring and a cold white light on top.
 fn add_guard_probe_model(
     add: On<Add<GuardProbe>>,
     config: Res<GuardConfig>,
     assets: Res<GuardModelAssets>,
+    models: Res<Models>,
     mut materials: ResMut<Assets<SceneMaterial>>,
-    mut meshes: ResMut<Assets<Mesh>>,
     mut commands: Commands,
 ) {
-    let radius = config.probe_radius;
-    let upright = Quat::from_rotation_x(FRAC_PI_2);
     let accent = materials
         .get(&assets.accent)
         .cloned()
@@ -300,55 +249,12 @@ fn add_guard_probe_model(
             materials.add(material)
         })
         .unwrap_or_else(|| assets.accent.clone());
-    let body = meshes.add(
-        Cylinder::new(radius, radius * 0.7)
-            .mesh()
-            .resolution(6)
-            .build()
-            .rotated_by(upright),
-    );
-    let cap = meshes.add(
-        Cylinder::new(radius * 0.55, radius * 1.3)
-            .mesh()
-            .resolution(6)
-            .build()
-            .rotated_by(upright),
-    );
-    let ring = meshes.add(Torus::new(radius * 0.72, radius * 0.86).mesh().build());
-    let vane = meshes.add(Cuboid::new(radius * 0.9, radius * 0.14, radius * 0.18));
-    let light = meshes.add(Cuboid::from_length(LIGHT_SIZE * 1.4));
     let mut entity = commands.entity(add.entity);
     entity.insert((Visibility::default(), GuardProbeAccent(accent.clone())));
-    entity.with_child((
-        Mesh3d(body),
-        MeshMaterial3d(assets.hull.clone()),
-        Transform::default(),
-    ));
-    entity.with_child((
-        Mesh3d(cap),
-        MeshMaterial3d(assets.spine.clone()),
-        Transform::default(),
-    ));
-    entity.with_child((
-        Mesh3d(ring),
-        MeshMaterial3d(accent),
-        Transform::from_xyz(0.0, 0.0, radius * 0.36).with_rotation(upright),
-    ));
-    for index in 0..3 {
-        let angle = index as f32 * TAU / 3.0 + FRAC_PI_2;
-        let out = Vec2::from_angle(angle) * radius * 1.2;
-        entity.with_child((
-            Mesh3d(vane.clone()),
-            MeshMaterial3d(assets.hull.clone()),
-            Transform::from_translation(out.extend(0.0))
-                .with_rotation(Quat::from_rotation_z(angle)),
-        ));
-    }
-    entity.with_child((
-        Mesh3d(light),
-        MeshMaterial3d(assets.running_light.clone()),
-        Transform::from_xyz(0.0, 0.0, radius * 0.7),
-    ));
+    entity.with_children(|parent| {
+        let mut buoy = parent.spawn(Transform::from_scale(Vec3::splat(config.probe_radius)));
+        models.insert_visuals(Model::GuardProbe, &mut buoy, Some(&accent));
+    });
 }
 
 /// Seconds since `probe` last found a ship, if it has.
@@ -655,33 +561,26 @@ struct ScoutModel {
     light: Entity,
 }
 
-/// A small dark kite in the GuardShips' paint, with a tail light and an accent lens; the
+/// A small dark split kite (`Model::GuardScout`), with a tail light and an accent lens; the
 /// ring and the light of its pulses are hidden until it signals. All of it stays hidden
 /// with the scout itself.
 fn add_scout_visuals(
     add: On<Add<GuardScout>>,
     config: Res<GuardConfig>,
     assets: Res<GuardModelAssets>,
+    models: Res<Models>,
     mut materials: ResMut<Assets<SceneMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut commands: Commands,
 ) {
     // Drawn a little larger than its body, so it reads at the follow camera's height.
     let size = config.scout.radius * 2.0;
-    let kite = [
-        Vec2::new(0.0, 1.0),
-        Vec2::new(-0.62, -0.2),
-        Vec2::new(0.0, -0.6),
-        Vec2::new(0.62, -0.2),
-    ]
-    .map(|corner| corner * size);
     let signal = materials
         .get(&assets.accent)
         .cloned()
         .map(|material| materials.add(material))
         .unwrap_or_else(|| assets.accent.clone());
-    let hull = meshes.add(prism(&kite, HULL_HEIGHT));
-    let lens = meshes.add(Sphere::new(size * 0.22).mesh().ico(1).unwrap());
+    let lens = meshes.add(Sphere::new(size * 0.2).mesh().ico(3).unwrap());
     let light = meshes.add(Cuboid::from_length(LIGHT_SIZE));
     let ring = meshes.add(Torus::new(0.96, 1.0));
 
@@ -705,20 +604,17 @@ fn add_scout_visuals(
     let frame = commands
         .spawn((Transform::default(), Visibility::default()))
         .with_children(|frame| {
-            frame.spawn((
-                Mesh3d(hull),
-                MeshMaterial3d(assets.hull.clone()),
-                Transform::default(),
-            ));
+            let mut hull = frame.spawn(Transform::from_scale(Vec3::splat(size)));
+            models.insert_visuals(Model::GuardScout, &mut hull, None);
             frame.spawn((
                 Mesh3d(lens),
                 MeshMaterial3d(signal.clone()),
-                Transform::from_xyz(0.0, size * 0.25, HULL_HEIGHT + size * 0.1),
+                Transform::from_xyz(0.0, size * 0.25, size * 0.18),
             ));
             frame.spawn((
                 Mesh3d(light),
                 MeshMaterial3d(assets.running_light.clone()),
-                Transform::from_xyz(0.0, -size * 0.55, HULL_HEIGHT),
+                Transform::from_xyz(0.0, -size * 0.55, size * 0.24),
             ));
         })
         .id();

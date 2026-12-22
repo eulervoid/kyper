@@ -134,8 +134,8 @@ pub fn ready_item(chosen: ReadyItem, hold: &Hold) -> Option<ItemKind> {
             }
             ItemKind::ShieldCharge => &[ItemKind::ShieldCharge],
             ItemKind::RepairKit => &[ItemKind::RepairKit],
-            ItemKind::Rocket => &[ItemKind::Rocket],
-            ItemKind::Mine => &[ItemKind::Mine],
+            ItemKind::Rocket | ItemKind::EmpRocket => &[ItemKind::Rocket, ItemKind::EmpRocket],
+            ItemKind::Mine | ItemKind::EmpMine => &[ItemKind::Mine, ItemKind::EmpMine],
             ItemKind::Flare => &[ItemKind::Flare],
             ItemKind::Smoke => &[ItemKind::Smoke],
             ItemKind::Decoy => &[ItemKind::Decoy],
@@ -186,8 +186,8 @@ pub fn plugin(app: &mut App) {
 }
 
 /// Distance (px) of a slice's centre from the ship on screen.
-const SLICE_RADIUS: f32 = 96.0;
-const SLICE_WIDTH: f32 = 84.0;
+const SLICE_RADIUS: f32 = 124.0;
+const SLICE_WIDTH: f32 = 62.0;
 const SLICE_HEIGHT: f32 = 22.0;
 
 /// The menu's overlay in a view: hidden unless its player's menu is open.

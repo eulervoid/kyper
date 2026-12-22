@@ -19,13 +19,16 @@ from build123d import (
     Plane,
     Polygon,
     Pos,
+    RegularPolygon,
     RigidJoint,
     Rot,
     Sphere,
+    Spline,
     Vector,
     chamfer,
     extrude,
     fillet,
+    sweep,
 )
 
 from . import style
@@ -105,6 +108,18 @@ def pipe_run(points, radius):
     return pieces
 
 
+def hose(points, radius, material, ribs=0, rib_material=None):
+    """A limp hose along a curve through `points`, with `ribs` bands round it."""
+    curve = Spline(*[Vector(*point) for point in points])
+    section = Plane(origin=curve @ 0, z_dir=curve % 0) * RegularPolygon(radius, 6)
+    pieces = [paint(sweep(section, path=curve), material, "hose")]
+    for i in range(ribs):
+        at = (i + 0.5) / ribs
+        band = Location(Plane(origin=curve @ at, z_dir=curve % at)) * extrude(RegularPolygon(radius * 1.3, 8), radius * 0.45, both=True)
+        pieces.append(paint(band, rib_material or style.DARK, "hose_band"))
+    return pieces
+
+
 def place(part, origin, outward, along):
     """Move an assembled part so its mount sits at `origin`, growing along `outward`."""
     part.location = socket(origin, outward, along)
@@ -147,3 +162,92 @@ def beacon(position, material, radius=80):
     base = Pos(x, y, z) * Cylinder(radius * 1.4, radius * 0.4, align=MIN_Z)
     dome = Pos(x, y, z + radius * 0.4) * (Sphere(radius) & Box(radius * 2, radius * 2, radius, align=MIN_Z))
     return [paint(base, style.DARK, "beacon_base"), paint(dome, material, "beacon")]
+
+
+# --- Detailing: small additive pieces, so they cost no boolean cuts ----------------------
+
+
+def slab(points, z0, z1, bevel=0.0):
+    """A plan outline (either winding) raised from z0 to z1, its top edges bevelled."""
+    area = sum(ax * by - bx * ay for (ax, ay), (bx, by) in zip(points, points[1:] + points[:1]))
+    body = plan_profile(points if area > 0 else points[::-1], z0, z1)
+    return chamfer(body.faces().sort_by(Axis.Z)[-1].edges(), bevel) if bevel else body
+
+
+def mirrored(points):
+    """The outline mirrored to the other side of the ship (x negated)."""
+    return [(-x, y) for x, y in points]
+
+
+def block(x, y, z, width, length, height, material, label, bevel=0.0):
+    """A box on the deck at height `z`, centred on (x, y)."""
+    box = Pos(x, y, z) * Box(width, length, height, align=MIN_Z)
+    if bevel:
+        box = chamfer(box.faces().sort_by(Axis.Z)[-1].edges(), bevel)
+    return paint(box, material, label)
+
+
+def disc(x, y, z, radius, height, material, label, bevel=0.0):
+    cylinder = Pos(x, y, z) * Cylinder(radius, height, align=MIN_Z)
+    if bevel:
+        cylinder = chamfer(cylinder.faces().sort_by(Axis.Z)[-1].edges(), bevel)
+    return paint(cylinder, material, label)
+
+
+def grille(x, y, z, width, length, slats, along_y=False):
+    """A dark recess with pale slats: a vent or radiator. The slats lie across X, or along
+    Y with `along_y`."""
+    pieces = [block(x, y, z, width, length, 6, style.DARK, "grille")]
+    for i in range(slats):
+        share = (i + 0.5) / slats - 0.5
+        if along_y:
+            pieces.append(block(x + share * width, y, z, width / slats * 0.45, length - 12, 16, style.HULL, "slat"))
+        else:
+            pieces.append(block(x, y + share * length, z, width - 12, length / slats * 0.45, 16, style.HULL, "slat"))
+    return pieces
+
+
+def ticks(x, y0, y1, z, count, side=1, length=26):
+    """A stencilled scale along Y at `x`, every fifth tick longer, as on a drawing's ruler."""
+    pieces = [block(x, (y0 + y1) / 2, z, 5, abs(y1 - y0), 3, style.MARK, "datum")]
+    for i in range(count + 1):
+        reach = length * (1.8 if i % 5 == 0 else 1.0)
+        pieces.append(block(x + side * reach / 2, y0 + (y1 - y0) * i / count, z, reach, 5, 3, style.MARK, "tick"))
+    return pieces
+
+
+def cross(x, y, z, size=60, thickness=6):
+    """A stencilled registration cross."""
+    return [
+        block(x, y, z, size, thickness, 3, style.MARK, "cross"),
+        block(x, y, z, thickness, size, 3, style.MARK, "cross"),
+    ]
+
+
+def hazard_strip(x, y, z, width, length, stripes, along_y=False):
+    """Yellow and dark blocks in turn, along X or, with `along_y`, along Y."""
+    pieces = []
+    for i in range(stripes):
+        share = (i + 0.5) / stripes - 0.5
+        material = style.HAZARD if i % 2 == 0 else style.DARK
+        if along_y:
+            pieces.append(block(x, y + share * length, z, width, length / stripes, 5, material, "hazard"))
+        else:
+            pieces.append(block(x + share * width, y, z, width / stripes, length, 5, material, "hazard"))
+    return pieces
+
+
+def bolts(points, z, radius=9, height=7, material=None):
+    return [paint(bolt, material or style.DARK, "bolt") for bolt in bolts_at(points, radius, height, z)]
+
+
+def cylinder_y(x, y0, y1, z, radius, material, label):
+    return paint(rod((x, y0, z), (x, y1, z), radius), material, label)
+
+
+def cylinder_x(x0, x1, y, z, radius, material, label):
+    return paint(rod((x0, y, z), (x1, y, z), radius), material, label)
+
+
+def pipes(points, radius, material=None):
+    return [paint(piece, material or style.COPPER, "pipe") for piece in pipe_run(points, radius)]

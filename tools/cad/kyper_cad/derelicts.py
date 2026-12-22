@@ -6,200 +6,318 @@ sit exactly at the sim's salvage spots.
 """
 
 import math
+import random
 
-from build123d import (
-    Axis,
-    Box,
-    Compound,
-    Cylinder,
-    Keep,
-    Plane,
-    Polygon,
-    Pos,
-    Rot,
-    Vector,
-    chamfer,
-    extrude,
-    offset,
-    split,
-)
+from build123d import Axis, Box, Compound, Cylinder, Polygon, Pos, Rot, Vector, chamfer, extrude, scale
 
-from . import parts, style
-from .common import MIN_Z, beacon, face_frame, paint, pipe_run, place, ring, rod, rounded_box
+from . import modules, parts, style, turrets
+from .common import MIN_Z, beacon, face_frame, hose, paint, pipe_run, pipes, place, ring, rod, slab
 
 # --- Wreck -----------------------------------------------------------------------------
+#
+# A freighter of the kind that still flies around, made of the same modules (`modules.py`),
+# only bigger. Something blew up in her truss: it broke her back, tore the right engine off
+# and blackened everything round it. What is left has been bleached by the star since.
 
-# From `WRECK_OUTLINE` and `WRECK_HATCHES` (metres there, millimetres here).
-WRECK_OUTLINE = [(0, 5500), (-1600, 3500), (-2000, -1000), (-1600, -5000), (1600, -5000), (2000, -1000), (1600, 3500)]
-WRECK_HATCHES = [(-1750, 1500), (1750, 1500), (-1700, -3000), (1700, -3000)]
-WRECK_HALF_HEIGHT = 1900
-# The hull ends here; the engine bay behind it reaches the outline's rear edge.
-WRECK_HULL_REAR = -4000
-SKIN = 90
+# How much bigger than a player's ship she is.
+WRECK_SCALE = 1.85
+# The modules stand here, on a belly that reaches down to `WRECK_BOTTOM`.
+WRECK_DECK = 1150
+WRECK_BOTTOM = -1900
+# Modules from the nose back: builder, and centre along the spine (their lengths add up).
+WRECK_FRONT = [(modules.basic_bow, 4667), (modules.large_core, 2633), (modules.cargo_pod, 690), (modules.frame, -790)]
+WRECK_REAR = [(modules.frame, -790), (modules.frame, -2270), (modules.stern, -3472), (modules.large_engine, -4470)]
+# The break: the rear hangs on by the left longeron, bent round it.
+WRECK_BREAK_Y = -790
+WRECK_BEND = Pos(-610, WRECK_BREAK_Y, 0) * Rot(0, 0, -7) * Pos(610, -WRECK_BREAK_Y, 0)
+# Where it blew up, and a smaller hit on the left of the bow.
+WRECK_BLAST = (620, -760)
+WRECK_IMPACT = (-520, 4480)
+# Where a splinter of her own truss opened the core's right reactor.
+WRECK_GASH = (1060, 1980)
+# From `WRECK_HATCHES` (metres there): on both sides of the cargo pod, behind the canopy
+# and on the stern, with the deck's height under each.
+WRECK_HATCHES = [((-850, 690), 0, 540), ((850, 690), 0, 540), ((0, 4100), 0, 375), ((-320, -3450), -7, 360)]
+
+WEATHERED = {
+    style.HULL: style.BLEACHED_HULL,
+    style.PLATE: style.BLEACHED_PLATE,
+    style.PANEL: style.BLEACHED_PANEL,
+    style.TEAM: style.BLEACHED_PAINT,
+    style.PEACH: style.BLEACHED_ORANGE,
+    style.HAZARD: style.BLEACHED_YELLOW,
+    style.COPPER: style.BLEACHED_COPPER,
+    style.GLASS: style.BLEACHED_GLASS,
+    # Her reactor and engines are dead.
+    style.GLOW: style.SCORCH,
+}
+# Module pieces she lacks: the pod's gauge makes room for its hatches.
+WRECK_MISSING = {"gauge_body", "gauge_glass", "cargo_fill", "graduation", "tick", "datum"}
 
 
-def _wreck_plan(inset):
-    """The outline inset by `inset`, as a face, cut off at the hull's rear."""
-    outline = Polygon(*WRECK_OUTLINE, align=None)
-    face = offset(outline, amount=-inset) if inset else outline
-    cut = split(extrude(face, 10), bisect_by=Plane(origin=(0, WRECK_HULL_REAR, 0), z_dir=(0, 1, 0)), keep=Keep.TOP)
-    return cut.faces().sort_by(Axis.Z)[0]
+def _enlarged(piece, factor):
+    """`piece` scaled about the module's origin (`scale` keeps a shape's own origin where it is)."""
+    move = piece.location.position * (factor - 1)
+    return Pos(move.X, move.Y, move.Z) * scale(piece, factor)
 
 
-def _wreck_hull():
-    """A hollow hull: outer skin minus an inset core, chamfered into chines."""
-    height = WRECK_HALF_HEIGHT * 2
-    outer = Pos(0, 0, -WRECK_HALF_HEIGHT) * extrude(_wreck_plan(60), height, dir=(0, 0, 1))
-    outer = chamfer(outer.faces().sort_by(Axis.Z)[0].edges(), 300)
-    outer = chamfer(outer.faces().sort_by(Axis.Z)[-1].edges(), 200)
-    inner_half = WRECK_HALF_HEIGHT - SKIN
-    inner = Pos(0, 0, -inner_half) * extrude(_wreck_plan(60 + SKIN), inner_half * 2, dir=(0, 0, 1))
-    inner = chamfer(inner.faces().sort_by(Axis.Z)[0].edges(), 260)
-    inner = chamfer(inner.faces().sort_by(Axis.Z)[-1].edges(), 160)
-    # Leave the rear open: the engine section tore away there.
-    inner = inner + Pos(0, WRECK_HULL_REAR - 100, -inner_half + 300) * Box(2600, 400, inner_half * 2 - 700, align=MIN_Z)
-    hull = outer - inner
-    # Panel lines across the deck.
-    for y in range(-3400, 4200, 900):
-        hull -= Pos(0, y, WRECK_HALF_HEIGHT) * Box(4400, 14, 20)
-    return hull, inner
+def _burst(rng, centre, inner, outer, spikes, z0, z1):
+    """A jagged star round `centre`: what a blast tears out, or where its soot lands."""
+    points = []
+    for i in range(spikes * 2):
+        angle = math.tau * (i + rng.uniform(-0.3, 0.3)) / (spikes * 2)
+        radius = rng.uniform(0.75, 1.2) * (outer if i % 2 else inner)
+        points.append((centre[0] + radius * math.cos(angle), centre[1] + radius * math.sin(angle)))
+    return slab(points, z0, z1)
 
 
-def _breaches():
-    """Jagged holes: irregular clusters of tilted boxes, cut through the skin."""
-    clusters = [
-        # Nose, top left: the impact that killed her.
-        [((-700, 3300, 1700), (900, 1100, 700), (12, 8, 25)), ((-1000, 2700, 1600), (700, 900, 600), (-10, 14, -15)), ((-400, 2600, 1800), (500, 600, 500), (20, -6, 40))],
-        # Right flank, between the hatches.
-        [((1900, -700, 200), (500, 1400, 900), (4, -10, 8)), ((1850, -1500, -300), (500, 900, 700), (-12, 6, -20)), ((1950, 0, 500), (400, 700, 500), (8, 15, 30))],
-        # Deck plates torn off over the middle.
-        [((300, -1200, 1850), (1400, 1100, 300), (3, -4, 10)), ((900, -2100, 1850), (800, 700, 300), (-5, 6, -25))],
+def _solids(shape):
+    return [] if shape is None else [solid for solid in shape.solids() if solid.volume > 500]
+
+
+def _near(box, other):
+    return box.min.X < other.max.X and box.max.X > other.min.X and box.min.Y < other.max.Y and box.max.Y > other.min.Y
+
+
+class _Damage:
+    """What happened to her, applied to every piece: holes, soot, flaked paint, and small
+    parts near the blast flung off."""
+
+    def __init__(self, rng):
+        self.rng = rng
+        top = 3000
+        self.holes = [_burst(rng, WRECK_BLAST, 520, 1050, 9, 250, top), _burst(rng, WRECK_IMPACT, 150, 330, 7, 900, top), _burst(rng, WRECK_GASH, 190, 520, 7, 820, top)]
+        self.scorch = [_burst(rng, WRECK_BLAST, 850, 1500, 11, WRECK_BOTTOM, top), _burst(rng, WRECK_IMPACT, 230, 460, 8, WRECK_BOTTOM, top), _burst(rng, WRECK_GASH, 300, 640, 9, WRECK_BOTTOM, top)]
+        self.soot = [_burst(rng, WRECK_BLAST, 1150, 2350, 13, WRECK_BOTTOM, top), _burst(rng, WRECK_IMPACT, 330, 800, 9, WRECK_BOTTOM, top), _burst(rng, WRECK_GASH, 420, 950, 9, WRECK_BOTTOM, top)]
+        flakes = [(-1100, 3450), (-1000, 1950), (1050, 3300), (900, 1900), (680, 4500), (-640, 4150), (640, 5000), (-650, -2100), (-700, -3500), (100, -3700), (560, 250), (-960, 300)]
+        self.flakes = [_burst(rng, centre, 90, 260, 7, 0, top) for centre in flakes]
+
+    def fling(self, piece):
+        """A small piece near the blast: gone, or knocked away from it."""
+        box = piece.bounding_box()
+        centre = box.center()
+        away = Vector(centre.X - WRECK_BLAST[0], centre.Y - WRECK_BLAST[1], 0)
+        if box.diagonal > 900 or away.length > 1150:
+            return piece
+        if self.rng.random() < 0.6:
+            return None
+        turn = Rot(*[self.rng.uniform(-35, 35) for _ in range(3)])
+        push = away.normalized() * self.rng.uniform(60, 220)
+        return Pos(push.X, push.Y, 40) * Pos(centre.X, centre.Y, centre.Z) * turn * Pos(-centre.X, -centre.Y, -centre.Z) * piece
+
+    def apply(self, piece, material, label):
+        piece = self.fling(piece)
+        if piece is None:
+            return []
+        solids = _solids(piece)
+        for hole in self.holes:
+            solids = self._split(solids, hole)[1]
+        pieces = []
+        layers = [(self.scorch, style.SCORCH), (self.soot, style.SOOT)]
+        if material is style.TEAM:
+            layers.append((self.flakes, style.PRIMER))
+        for stains, stain in layers:
+            for area in stains:
+                stained, solids = self._split(solids, area)
+                pieces += [paint(solid, stain, label) for solid in stained]
+        return pieces + [paint(solid, WEATHERED.get(material, material), label) for solid in solids]
+
+    @staticmethod
+    def _split(solids, area):
+        """`solids` inside and outside `area`."""
+        inside, outside = [], []
+        bounds = area.bounding_box()
+        for solid in solids:
+            if _near(solid.bounding_box(), bounds):
+                inside += _solids(solid & area)
+                outside += _solids(solid - area)
+            else:
+                outside.append(solid)
+        return inside, outside
+
+
+def _material_of(piece):
+    rgb = tuple(piece.color)[:3]
+    return min(style.ALL, key=lambda material: sum((a - b) ** 2 for a, b in zip(tuple(material.color)[:3], rgb)))
+
+
+def _section(built, keep_front):
+    """The modules of one half of the wreck as (shape, material, label), cut off at the break."""
+    pieces = []
+    for build, y in built:
+        for child in build().children:
+            if child.label in WRECK_MISSING:
+                continue
+            shape = Pos(0, y, WRECK_DECK) * _enlarged(child, WRECK_SCALE)
+            if build is modules.frame and y == WRECK_BREAK_Y:
+                # Every beam snapped somewhere else.
+                snapped = WRECK_BREAK_Y + (shape.center().X * 0.2 if keep_front else shape.center().X * -0.1)
+                half = Pos(0, snapped + (2000 if keep_front else -2000), 0) * Box(9000, 4000, 9000)
+                shape = shape & half
+            pieces += [(solid, _material_of(child), child.label) for solid in _solids(shape)]
+    return pieces
+
+
+def _belly(front):
+    """The hull under the modules, down to her keel."""
+    deck = WRECK_DECK + 30
+    if front:
+        outlines = [
+            ([(-330, 5420), (330, 5420), (590, 4850), (860, 3900), (-860, 3900), (-590, 4850)], style.HULL),
+            ([(-1120, 3790), (1120, 3790), (1400, 3480), (1400, 1790), (1120, 1480), (-1120, 1480), (-1400, 1790), (-1400, 3480)], style.PANEL),
+            ([(-1240, 1380), (1240, 1380), (1240, 0), (-1240, 0)], style.HULL),
+            ([(-420, 20), (420, 20), (420, -620), (100, -760), (-420, -680)], style.DARK),
+        ]
+    else:
+        outlines = [
+            ([(-420, -900), (60, -1040), (420, -900), (420, -3000), (-420, -3000)], style.DARK),
+            ([(-760, -3020), (760, -3020), (760, -3560), (560, -3920), (-560, -3920), (-760, -3560)], style.HULL),
+        ]
+    # Narrower towards the keel, with a dark seam between the strakes.
+    levels = [(WRECK_BOTTOM, -900, 0.74, None), (-900, -800, 0.72, style.DARK), (-800, 260, 0.9, None), (260, 340, 0.88, style.DARK), (340, deck, 1.0, None)]
+    pieces = []
+    for outline, material in outlines:
+        middle = sum(y for _, y in outline) / len(outline)
+        for z0, z1, width, seam in levels:
+            strake = [(x * width, middle + (y - middle) * (1 + width) / 2) for x, y in outline]
+            pieces.append((slab(strake, z0, z1, 60 if seam is None else 0), seam or material, "belly"))
+    return pieces
+
+
+def _worn_deck(rng):
+    """The core's deck plates: some gone, with the frames under them bare, some replaced
+    long ago in another tone, and pocks where grit went in."""
+    deck = WRECK_DECK + 206 * WRECK_SCALE
+    pieces = []
+    for x, y, width, length in ((-520, 3560, 330, 260), (-1190, 1830, 260, 330), (250, 1630, 420, 240)):
+        pieces.append((Pos(x, y, deck - 6) * Box(width, length, 12, align=MIN_Z), style.DARK, "lost_plate"))
+        for i in range(3):
+            pieces.append((Pos(x + (i - 1) * width / 3, y, deck) * Box(26, length - 20, 16, align=MIN_Z), style.PANEL, "bare_frame"))
+    for x, y, width, length in ((-330, 1640, 360, 250), (560, 3590, 300, 240), (0, 3290, 500, 130)):
+        pieces.append((Pos(x, y, deck - 6) * Box(width, length, 20, align=MIN_Z), style.PLATE, "patch"))
+    for _ in range(16):
+        x, y = rng.uniform(-1250, 1250), rng.uniform(1700, 3500)
+        size = rng.uniform(16, 42)
+        pieces.append((Pos(x, y, deck - 8) * Cylinder(size, 18, align=MIN_Z), style.SOOT, "pock"))
+    return pieces
+
+
+def _torn_plates(rng):
+    """Skin peeled outwards round both holes, and the ribs that show inside the big one."""
+    pieces = []
+    for (x, y), radius, count, size, base in ((WRECK_BLAST, 1020, 13, 330, WRECK_DECK + 40), (WRECK_IMPACT, 250, 9, 150, WRECK_DECK + 300), (WRECK_GASH, 360, 10, 230, WRECK_DECK + 370)):
+        for i in range(count):
+            angle = 360 * (i + rng.uniform(-0.3, 0.3)) / count
+            px, py = x + radius * math.cos(math.radians(angle)), y + radius * math.sin(math.radians(angle))
+            # Only where there is hull to peel off.
+            if radius > 500 and (px > 1250 or -1500 < py < -100 and abs(px) > 500):
+                continue
+            length = size * rng.uniform(0.7, 1.3)
+            petal = slab([(0, -size * 0.45), (0, size * 0.45), (length * 0.7, size * 0.2), (length, -size * 0.1), (length * 0.6, -size * 0.3)], 0, 22)
+            shape = Pos(px, py, base) * Rot(0, 0, angle + rng.uniform(-15, 15)) * Rot(0, -rng.uniform(25, 65), 0) * petal
+            pieces.append(paint(shape, rng.choice([style.BLEACHED_PLATE, style.SOOT, style.PRIMER]), "torn_plate"))
+    for i, x in enumerate((-330, -60, 210)):
+        rib = rod((x, -120, 700), (x + 160, -900 - i * 90, 860 + i * 60), 44)
+        pieces.append(paint(rib, style.SOOT, "bent_rib"))
+    # The longerons: the left one bent but whole, the right one snapped and splayed out.
+    left = [(-610, -350, 1300), (-650, -790, 1330), (-655, -1250, 1300)]
+    pieces += [paint(piece, style.BLEACHED_HULL, "bent_longeron") for piece in pipe_run(left, 62)]
+    for points in ([(600, 40, 1300), (720, -260, 1360), (980, -420, 1480)], [(420, -1750, 1300), (600, -1420, 1380), (900, -1300, 1520)]):
+        pieces += [paint(piece, style.SOOT, "splayed_longeron") for piece in pipe_run(points, 54)]
+    return pieces
+
+
+def _hoses():
+    """Pipes and hoses the blast blew off: some still span the break, most end in the open."""
+    copper, orange, pale, dark = style.BLEACHED_COPPER, style.BLEACHED_ORANGE, style.BLEACHED_PLATE, style.DARK
+    runs = [
+        # Across the break.
+        ([(-260, -60, 1450), (-420, -520, 1560), (-150, -950, 1500), (-330, -1500, 1450)], 42, orange, 9),
+        ([(-60, -40, 1420), (160, -560, 1300), (-80, -1000, 1380), (-120, -1600, 1420)], 34, dark, 0),
+        # Out of the front half, hanging loose.
+        ([(200, 60, 1450), (420, -380, 1600), (820, -500, 1680), (930, -880, 1620), (700, -1080, 1560)], 50, orange, 11),
+        ([(330, 40, 1420), (680, -160, 1620), (1130, -240, 1660), (1420, -560, 1560), (1360, -900, 1450)], 30, dark, 0),
+        ([(80, 0, 1430), (260, -500, 1650), (560, -640, 1720), (480, -860, 1660)], 26, copper, 0),
+        ([(420, 80, 1430), (900, -60, 1650), (1260, 60, 1700), (1480, -180, 1600)], 36, pale, 7),
+        # Out of the rear half and the stump of the engine that is gone.
+        ([(180, -1700, 1420), (330, -1330, 1600), (760, -1260, 1660), (900, -1560, 1600), (1120, -1500, 1500)], 46, pale, 10),
+        ([(500, -2050, 1400), (860, -1950, 1560), (1010, -2260, 1580), (840, -2540, 1520), (1010, -2760, 1420)], 44, orange, 9),
+        ([(500, -2250, 1400), (780, -2330, 1520), (720, -2660, 1560), (560, -2830, 1500)], 28, dark, 0),
+        ([(480, -2420, 1390), (700, -2200, 1580), (1080, -1980, 1600), (1240, -2160, 1500)], 24, copper, 0),
+        # Out of the hole in the bow, over the cheek.
+        ([(-480, 4460, 1420), (-620, 4620, 1640), (-800, 4500, 1600), (-860, 4260, 1480)], 24, orange, 5),
+        ([(-560, 4440, 1420), (-640, 4240, 1620), (-560, 4040, 1620), (-690, 3900, 1600)], 17, dark, 0),
+        # Out of the gash in the reactor.
+        ([(1000, 2060, 1450), (780, 2240, 1720), (560, 2020, 1700), (640, 1760, 1600)], 34, orange, 7),
+        ([(1080, 1900, 1430), (1250, 1640, 1700), (1130, 1420, 1690), (1290, 1240, 1600)], 26, dark, 0),
     ]
-    cut = None
-    for cluster in clusters:
-        for (x, y, z), (sx, sy, sz), (rx, ry, rz) in cluster:
-            box = Pos(x, y, z) * Rot(rx, ry, rz) * Box(sx, sy, sz)
-            cut = box if cut is None else cut + box
-    return cut
-
-
-def _ribs(inner):
-    """Transverse frames inside the hull, seen through the breaches."""
     pieces = []
-    for y in range(-3700, 4800, 700):
-        slab = Pos(0, y, 0) * Box(5000, 60, WRECK_HALF_HEIGHT * 2)
-        section = inner & slab
-        if section.volume < 1:
-            continue
-        hole = Pos(0, y, -800) * Box(1900, 80, 1600, align=MIN_Z)
-        pieces.append(paint(section - hole, style.PANEL, "rib"))
-    # Stringers along the hull under the deck.
-    for x in (-1200, -400, 400, 1200):
-        pieces.append(paint(Pos(x, 0, WRECK_HALF_HEIGHT - SKIN - 60) * Box(60, 8400, 120), style.DARK, "stringer"))
-    # A deck inside, on the plane the ship flies in.
-    pieces.append(paint(Pos(0, 0, -40) * (inner & Box(5000, 12000, 40)), style.DARK, "inner_deck"))
+    for points, radius, material, ribs in runs:
+        pieces += hose(points, radius, material, ribs)
+        # The torn end: a coupling, and wires splaying out of it.
+        end, before = Vector(*points[-1]), Vector(*points[-2])
+        out = (end - before).normalized()
+        across = Vector(-out.Y, out.X, 0)
+        pieces.append(paint(rod(end - out * radius, end + out * radius * 1.6, radius * 1.45), style.BLEACHED_PANEL, "coupling"))
+        for spread in (-0.7, 0.1, 0.8):
+            tip = end + (out + across * spread).normalized() * radius * 4.5
+            size = max(12, radius * 0.32)
+            wire = face_frame(end, tip - end, across) * Box(size, size, (tip - end).length, align=MIN_Z)
+            pieces.append(paint(wire, copper, "wire"))
+    # Rigid lines along the pod's rear and the rear truss, snapped off short.
+    for points, radius in (
+        ([(-1150, -40, 1330), (-700, -90, 1330), (-560, -330, 1330)], 34),
+        ([(-1100, -110, 1290), (-820, -150, 1290), (-760, -420, 1400)], 26),
+        ([(-260, -2900, 1500), (-300, -1900, 1500), (-120, -1560, 1580)], 30),
+        ([(-60, -2900, 1510), (-90, -2100, 1510), (120, -1880, 1640)], 24),
+    ):
+        pieces += pipes(points, radius, copper)
     return pieces
 
 
-def _hatch(position, outward, along):
-    """A salvage hatch on a flank: frame, door, wheel and a lamp for the client's blink."""
-    frame = face_frame(position, outward, along)
+def _wreck_hatches():
+    """Hatches with a wheel, over what is left to salvage."""
     pieces = []
-    surround = Box(820, 1000, 50, align=MIN_Z) - Box(680, 860, 50, align=MIN_Z)
-    pieces.append(paint(frame * surround, style.PEACH, "hatch_frame"))
-    door = rounded_box(660, 840, 30, 40, top_chamfer=10)
-    pieces.append(paint(frame * door, style.PANEL, "hatch_door"))
-    for x in (-250, 250):
-        pieces.append(paint(frame * (Pos(x, 0, 30) * Box(40, 700, 14, align=MIN_Z)), style.DARK, "hatch_bar"))
-    wheel = Pos(0, 0, 30) * (Cylinder(150, 30, align=MIN_Z) - Cylinder(120, 30, align=MIN_Z))
-    pieces.append(paint(frame * wheel, style.DARK, "hatch_wheel"))
-    for angle in (0, 60, 120):
-        spoke = Pos(0, 0, 40) * Rot(0, 0, angle) * Box(260, 24, 16, align=MIN_Z)
-        pieces.append(paint(frame * spoke, style.DARK, "hatch_spoke"))
-    pieces.append(paint(frame * (Pos(0, 560, 0) * Box(140, 70, 60, align=MIN_Z)), style.GLASS, "hatch_lamp"))
+    for (x, y), angle, height in WRECK_HATCHES:
+        base = Pos(x, y, WRECK_DECK + height - 40) * Rot(0, 0, angle)
+        frame = Box(560, 480, 90, align=MIN_Z) - Pos(0, 0, 60) * Box(470, 390, 40, align=MIN_Z)
+        pieces.append(paint(base * frame, style.BLEACHED_ORANGE, "hatch_frame"))
+        pieces.append(paint(base * Pos(0, 0, 60) * Box(450, 370, 22, align=MIN_Z), style.BLEACHED_PANEL, "hatch_door"))
+        pieces.append(paint(base * ring(110, 84, 26, 82), style.DARK, "hatch_wheel"))
+        for turn in (0, 60, 120):
+            pieces.append(paint(base * Pos(0, 0, 86) * Rot(0, 0, turn) * Box(190, 18, 14, align=MIN_Z), style.DARK, "hatch_spoke"))
+        for side in (-1, 1):
+            pieces.append(paint(base * Pos(side * 180, 245, 20) * Box(90, 40, 80, align=MIN_Z), style.DARK, "hatch_hinge"))
     return pieces
 
 
-def _flank(point):
-    """Outward normal and along-hull direction of the outline edge nearest `point`."""
-    px, py = point
-    best = None
-    for (ax, ay), (bx, by) in zip(WRECK_OUTLINE, WRECK_OUTLINE[1:] + WRECK_OUTLINE[:1]):
-        edge = Vector(bx - ax, by - ay, 0)
-        t = max(0.0, min(1.0, ((px - ax) * edge.X + (py - ay) * edge.Y) / edge.length ** 2))
-        closest = Vector(ax, ay, 0) + edge * t
-        distance = (closest - Vector(px, py, 0)).length
-        if best is None or distance < best[0]:
-            normal = Vector(edge.Y, -edge.X, 0).normalized()  # counter-clockwise outline: right of the edge is outside
-            best = (distance, closest, normal, edge.normalized())
-    _, closest, normal, along = best
-    return closest - normal * 70, normal, along
-
-
-def _engine_bay():
-    """Behind the hull: one engine still hanging on, the other torn off."""
+def _dead_turret():
+    """Her cannon, slewed aside, its barrel bent up."""
+    turret = Compound(children=[paint(_enlarged(child, 1.3), _material_of(child), child.label) for child in turrets.cannon_turret().children])
     pieces = []
-    frame = Pos(0, WRECK_HULL_REAR - 80, 0) * Box(2700, 160, 2400)
-    frame -= Pos(0, WRECK_HULL_REAR - 80, 0) * Box(2300, 200, 2000)
-    pieces.append(paint(frame, style.DARK, "engine_frame"))
-    # The surviving engine, knocked askew.
-    engine = parts.bell_engine(radius=420, length=800)
-    place(engine, (-750, WRECK_HULL_REAR - 100, 150), Vector(0.12, -1, -0.08), Vector(1, 0.1, 0))
-    pieces.append(engine)
-    # The other: a flange, a stump of throat and a torn half bell drifting off.
-    flange = face_frame((750, WRECK_HULL_REAR - 160, 0), Vector(0, -1, 0), Vector(1, 0, 0))
-    pieces.append(paint(flange * rounded_box(900, 900, 60, 30, top_chamfer=10), style.PANEL, "torn_flange"))
-    stump = Cylinder(200, 300, align=MIN_Z) - Pos(0, 0, 300) * Rot(30, 0, 0) * Box(600, 600, 300)
-    pieces.append(paint(flange * (Pos(0, 0, 60) * stump), style.SCORCH, "stump"))
-    # Its bell, knocked loose and jammed sideways in the bay (it stays inside the
-    # collider: what you see is what you hit).
-    loose_bell = parts.bell_engine(radius=380, length=700)
-    place(loose_bell, (450, WRECK_HULL_REAR - 520, -350), Vector(1, -0.15, 0.25), Vector(0, 1, 0.2))
-    pieces.append(loose_bell)
-    # Severed fuel lines hanging out of the bay.
-    for x, droop in ((-300, -400), (100, -650), (450, -300)):
-        line = [(x, WRECK_HULL_REAR + 200, 600), (x, WRECK_HULL_REAR - 300, 500), (x + 120, WRECK_HULL_REAR - 700, 500 + droop)]
-        pieces += [paint(piece, style.PEACH, "severed_line") for piece in pipe_run(line, 40)]
-    return pieces
-
-
-def _wreck_topside():
-    pieces = []
-    # Bridge: a raised block near the nose, half its windows blown out.
-    bridge = Pos(600, 2600, WRECK_HALF_HEIGHT - 100) * rounded_box(1400, 1300, 500, 60, top_chamfer=35)
-    pieces.append(paint(bridge, style.HULL, "bridge"))
-    for i, blown in enumerate((False, True, False, True, True)):
-        pane = Pos(600 - 520 + i * 260, 3260, WRECK_HALF_HEIGHT + 150) * Box(220, 30, 180)
-        pieces.append(paint(pane, style.SCORCH if blown else style.GLASS, "pane"))
-    # A lattice mast bent over the deck.
-    mast = parts.lattice_mast(height=1500, girth=3.5)
-    place(mast, (-900, -2600, WRECK_HALF_HEIGHT), Vector(0.55, 0.25, 1), Vector(0, 1, 0))
-    pieces.append(mast)
-    # Distress beacons, still blinking: on the bridge roof and the stern deck.
-    pieces += beacon((600, 2600, WRECK_HALF_HEIGHT + 400), style.NAV_RED, 200)
-    pieces += beacon((0, -3600, WRECK_HALF_HEIGHT), style.NAV_RED, 180)
-    # Faded stripes and a registration block.
-    for x in (-1300, 1300):
-        pieces.append(paint(Pos(x, -800, WRECK_HALF_HEIGHT) * Box(90, 4800, 6, align=MIN_Z), style.TEAL, "stripe"))
-    for i in range(5):
-        if i != 2:
-            pieces.append(paint(Pos(-700 + i * 160, 600, WRECK_HALF_HEIGHT) * Box(110, 420, 6, align=MIN_Z), style.PEACH, "marking"))
-    # Scorch marks around the breaches and on the deck.
-    for (x, y), size, angle in (((-300, 2900), (1500, 900), 20), ((1100, -1200), (1000, 1400), -10), ((-600, -3300), (900, 700), 35)):
-        pieces.append(paint(Pos(x, y, WRECK_HALF_HEIGHT - 5) * Rot(0, 0, angle) * Box(*size, 8, align=MIN_Z), style.SCORCH, "scorch"))
-    # Radiator stubs on the deck edge, snapped off.
-    for y in (-3500, -3100):
-        pieces.append(paint(Pos(1450, y, WRECK_HALF_HEIGHT) * Rot(0, 25, 0) * Box(60, 260, 500, align=MIN_Z), style.DARK, "snapped_fin"))
+    for child in turret.children:
+        shape = Pos(0, 2633, WRECK_DECK + modules.CORE_TOP * WRECK_SCALE) * Rot(4, 5, 128) * child
+        material = _material_of(child)
+        pieces += [paint(solid, WEATHERED.get(material, material), child.label) for solid in _solids(shape)]
     return pieces
 
 
 def wreck():
-    hull, inner = _wreck_hull()
-    hull -= _breaches()
-    pieces = [paint(hull, style.HULL, "hull"), *_ribs(inner), *_engine_bay(), *_wreck_topside()]
-    for point in WRECK_HATCHES:
-        position, normal, along = _flank(point)
-        pieces += _hatch(position, normal, along)
+    rng = random.Random(11)
+    damage = _Damage(rng)
+    pieces = []
+    for shape, material, label in _section(WRECK_FRONT, True) + _belly(True) + _worn_deck(rng):
+        pieces += damage.apply(shape, material, label)
+    rear = _section(WRECK_REAR, False) + _belly(False)
+    # The left engine still hangs on the rear truss; of the right one its seat is left.
+    for child in modules.small_engine().children:
+        shape = Pos(-1130, -2270, WRECK_DECK) * _enlarged(child, WRECK_SCALE)
+        rear += [(solid, _material_of(child), child.label) for solid in _solids(shape)]
+    for shape, material, label in rear:
+        pieces += damage.apply(WRECK_BEND * shape, material, label)
+    pieces += _torn_plates(rng) + _hoses() + _wreck_hatches() + _dead_turret()
+    # A distress light on the stern, still blinking.
+    pieces += beacon((-880, -3560, WRECK_DECK + 330), style.NAV_RED, 70)
     return Compound(children=pieces, label="wreck")
 
 
@@ -265,6 +383,17 @@ def satellite():
             cell = [inset(p0a, p0b), inset(p1a, p1b), inset(p1b, p1a), inset(p0b, p0a)]
             face = Polygon(*[(c.X, c.Y) for c in cell], align=None)
             pieces.append(paint(Pos(0, 0, deck + 20) * extrude(face, 8, dir=(0, 0, 1)), style.GLASS, "cell"))
+    # Instruments round the hub: star trackers, a bus box, a gold radiator.
+    for angle, material in ((20, style.PANEL), (75, style.PLATE), (160, style.PANEL), (200, style.PLATE), (250, style.PANEL)):
+        turn = Rot(0, 0, angle)
+        pieces.append(paint(turn * Pos(345, 0, deck + 40) * Box(90, 70, 60, align=MIN_Z), material, "instrument"))
+        pieces.append(paint(turn * Pos(392, 0, deck + 70) * Rot(0, 90, 0) * Cylinder(20, 26, align=MIN_Z), style.GLASS, "tracker_lens"))
+    for i in range(24):
+        tick = Rot(0, 0, i * 15) * Pos(360, 0, deck + 40) * Box(26, 8, 5, align=MIN_Z)
+        pieces.append(paint(tick, style.MARK, "graduation"))
+    # Cell busbars, following each hexagon side.
+    for (ax, ay), (bx, by) in sides:
+        pieces.append(paint(rod((ax * 0.66, ay * 0.66, deck + 30), (bx * 0.66, by * 0.66, deck + 30), 9), style.COPPER, "busbar"))
     # Spokes between segments, from the hub to the rim's corners.
     for x, y in corners:
         pieces.append(paint(rod((x * 0.4, y * 0.4, deck + 15), (x * 0.98, y * 0.98, deck + 15), 18), style.DARK, "spoke"))

@@ -1,10 +1,11 @@
 //! Models built in CAD (`tools/cad`, written by its `build.py` into `assets/models`): the
-//! player ship and its turrets (one per weapon), the sentry, the derelicts, the evac
-//! transport and the canister. Module models (the ram bow) are only loaded here, by
-//! [`load_module_model`]: `ship_model.rs` places them.
+//! ships' turrets (one per weapon), the sentry and the other hazards, the derelicts, the
+//! evac transport, the canister, the mining rig and the items. The ships' modules and the
+//! GuardShips' hull are only loaded here, by [`load_module_model`]: `ship_model.rs` and
+//! `guards.rs` place them.
 //!
 //! Each model is merged into one vertex-coloured body mesh, lit like everything else, a
-//! team-paint mesh the caller colours (the ship's player colour), a mesh per lamp that
+//! team-paint mesh the caller colours (the ship's player colour, an item's own), a mesh per lamp that
 //! glows in its material colour, fill strips that glow and grow as what they show fills
 //! (one per cargo pod of a ship's hold, one per transport container, one in a canister's
 //! window), and the torn-open roof of each transport container, shown once it is shot
@@ -60,6 +61,28 @@ pub enum Model {
     /// forearm from the elbow to where its claw grips (`CLAMP_FOREARM_LENGTH`).
     ClampUpperArm,
     ClampForearm,
+    /// The hazards (`tools/cad/kyper_cad/hazards.py`), each round its body's centre. The
+    /// lights that show their state are set into them by `render.rs`.
+    Mine,
+    Seeker,
+    Grappler,
+    Scavenger,
+    Nest,
+    BasicProbe,
+    DroneProbe,
+    Decoy,
+    /// The Guards' small machines, both built 1 m in size (`guards.rs` scales them).
+    GuardScout,
+    GuardProbe,
+    /// The corner marks round every pickup, and the items without a model in the arena
+    /// (`tools/cad/kyper_cad/items.py`).
+    PickupBracket,
+    ShieldCharge,
+    RepairKit,
+    Flare,
+    Smoke,
+    /// In flight too.
+    Rocket,
 }
 
 /// Where `tools/cad/kyper_cad/player.py` mounts the turret (`TURRET_SEAT`), in metres.
@@ -82,7 +105,7 @@ pub const CLAMP_UPPER_ARM_LENGTH: f32 = 0.52;
 pub const CLAMP_FOREARM_LENGTH: f32 = 0.46;
 
 impl Model {
-    const ALL: [Model; 15] = [
+    const ALL: [Model; 31] = [
         Model::MiningLaserTurret,
         Model::CannonTurret,
         Model::ChargeCannonTurret,
@@ -98,6 +121,22 @@ impl Model {
         Model::RigBeacon,
         Model::ClampUpperArm,
         Model::ClampForearm,
+        Model::Mine,
+        Model::Seeker,
+        Model::Grappler,
+        Model::Scavenger,
+        Model::Nest,
+        Model::BasicProbe,
+        Model::DroneProbe,
+        Model::Decoy,
+        Model::GuardScout,
+        Model::GuardProbe,
+        Model::PickupBracket,
+        Model::ShieldCharge,
+        Model::RepairKit,
+        Model::Flare,
+        Model::Smoke,
+        Model::Rocket,
     ];
 
     fn file_name(self) -> &'static str {
@@ -117,6 +156,22 @@ impl Model {
             Model::RigBeacon => "rig_beacon.glb",
             Model::ClampUpperArm => "clamp_upper_arm.glb",
             Model::ClampForearm => "clamp_forearm.glb",
+            Model::Mine => "mine.glb",
+            Model::Seeker => "seeker.glb",
+            Model::Grappler => "grappler.glb",
+            Model::Scavenger => "scavenger.glb",
+            Model::Nest => "nest.glb",
+            Model::BasicProbe => "probe_basic.glb",
+            Model::DroneProbe => "probe_drone.glb",
+            Model::Decoy => "decoy.glb",
+            Model::GuardScout => "guard_scout.glb",
+            Model::GuardProbe => "guard_probe.glb",
+            Model::PickupBracket => "pickup_bracket.glb",
+            Model::ShieldCharge => "item_shield_charge.glb",
+            Model::RepairKit => "item_repair_kit.glb",
+            Model::Flare => "item_flare.glb",
+            Model::Smoke => "item_smoke.glb",
+            Model::Rocket => "item_rocket.glb",
         }
     }
 
@@ -137,7 +192,23 @@ impl Model {
             | Model::RigBit
             | Model::RigBeacon
             | Model::ClampUpperArm
-            | Model::ClampForearm => SightFog::Fogged,
+            | Model::ClampForearm
+            | Model::Mine
+            | Model::Seeker
+            | Model::Grappler
+            | Model::Scavenger
+            | Model::Nest
+            | Model::BasicProbe
+            | Model::DroneProbe
+            | Model::Decoy
+            | Model::GuardScout
+            | Model::GuardProbe
+            | Model::PickupBracket
+            | Model::ShieldCharge
+            | Model::RepairKit
+            | Model::Flare
+            | Model::Smoke
+            | Model::Rocket => SightFog::Fogged,
         }
     }
 
@@ -190,9 +261,26 @@ impl Model {
                 | Model::RigBit
                 | Model::RigBeacon
                 | Model::ClampUpperArm
-                | Model::ClampForearm,
+                | Model::ClampForearm
+                | Model::Mine
+                | Model::Grappler
+                | Model::Scavenger
+                | Model::Nest
+                | Model::BasicProbe
+                | Model::DroneProbe
+                | Model::Decoy
+                | Model::GuardScout
+                | Model::GuardProbe
+                | Model::PickupBracket
+                | Model::ShieldCharge
+                | Model::RepairKit
+                | Model::Flare
+                | Model::Smoke
+                | Model::Rocket,
                 Lamp::NavRed | Lamp::NavGreen,
             ) => flash(1.0, 0.2, 0.0, 5.0),
+            // The seeker's eye: a dull, slow blink, so a drifting one doesn't give itself away.
+            (Model::Seeker, Lamp::NavRed | Lamp::NavGreen) => flash(2.8, 0.25, 0.0, 2.0),
         }
     }
 }
@@ -537,21 +625,30 @@ impl ModelAssets {
     }
 }
 
-/// The meshes of a model that stands in for one module of a ship (`ship_model.rs`).
+/// The meshes of a ship's module (`ship_model.rs`), or of a GuardShip's whole hull
+/// (`guards.rs`), whose owners bring the materials.
 pub(crate) struct ModuleModelMeshes {
     /// Coloured per vertex.
     pub body: Mesh,
     pub team_paint: Option<Mesh>,
+    /// What glows steadily: an engine's throat, a reactor, running lights.
+    pub glow: Option<Mesh>,
+    pub cargo_fill: Option<Mesh>,
 }
 
 /// Loads the module model `file_name` from `assets/models`; `None` (logged) if it fails.
-/// Module models have no lamps or fills.
 pub(crate) fn load_module_model(file_name: &str) -> Option<ModuleModelMeshes> {
     let path = crate::asset_root().join("models").join(file_name);
     match ModelMeshes::load(&path, Vec3::ONE) {
         Ok(meshes) => Some(ModuleModelMeshes {
             body: meshes.body,
             team_paint: meshes.team_paint,
+            glow: meshes
+                .lamps
+                .into_iter()
+                .find(|lamp| matches!(lamp.lamp, Lamp::Glow | Lamp::Lens))
+                .map(|lamp| lamp.mesh),
+            cargo_fill: meshes.cargo_fills.into_iter().next().map(|fill| fill.mesh),
         }),
         Err(error) => {
             error!("loading {}, drawing a placeholder: {error}", path.display());
@@ -1113,6 +1210,25 @@ mod tests {
         assert_inside(Model::Canister, -half_size, half_size);
         let half_size = RigConfig::default().half_size;
         assert_inside(Model::RigBase, -half_size, half_size);
+        // The hazards fill their bodies; what sticks out (aerials, claws, prongs) is small.
+        for (model, radius) in [
+            (Model::Mine, MineConfig::default().radius),
+            (Model::Seeker, SeekerConfig::default().radius),
+            (Model::Grappler, GrapplerConfig::default().radius),
+            (Model::Scavenger, ScavengerConfig::default().radius),
+            (Model::Nest, ScavengerConfig::default().nest_radius),
+            (Model::BasicProbe, ProbeConfig::default().radius),
+            (Model::DroneProbe, ProbeConfig::default().radius),
+            (Model::Decoy, DecoyConfig::default().radius),
+        ] {
+            let (min, max) = bounds(&load(model));
+            let reach = max.xy().max(-min.xy());
+            assert!(
+                reach.cmpgt(Vec2::splat(radius * 0.8)).all()
+                    && reach.cmplt(Vec2::splat(radius * 1.7)).all(),
+                "{model:?} of radius {radius}: {min} {max}"
+            );
+        }
         // Every turret turns on the same mount, and its barrel ends just short of where its
         // shots spawn.
         for (kind, muzzle_offset) in [
@@ -1183,6 +1299,16 @@ mod tests {
                     | Model::CannonTurret
                     | Model::ChargeCannonTurret
                     | Model::GrenadeLauncherTurret
+                    | Model::BasicProbe
+                    | Model::DroneProbe
+                    | Model::Decoy
+                    | Model::GuardProbe
+                    | Model::PickupBracket
+                    | Model::ShieldCharge
+                    | Model::RepairKit
+                    | Model::Flare
+                    | Model::Smoke
+                    | Model::Rocket
             );
             assert_eq!(load(model).team_paint.is_some(), painted, "{model:?}");
         }

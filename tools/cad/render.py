@@ -11,6 +11,7 @@ hidden in those, as in the game until they are shot open, and shown in
 
 import math
 import pathlib
+import re
 import sys
 
 import bpy
@@ -28,13 +29,15 @@ def finish_materials():
         bsdf = material.node_tree.nodes.get("Principled BSDF")
         if not bsdf:
             continue
+        # Blender numbers a second model's materials: `lamp.glow.001`.
+        name = re.sub(r"\.\d{3}$", "", material.name)
         color = bsdf.inputs["Base Color"].default_value
         bsdf.inputs["Metallic"].default_value = 0.0
         bsdf.inputs["Roughness"].default_value = 0.55
-        if material.name in EMISSION:
+        if name in EMISSION:
             bsdf.inputs["Emission Color"].default_value = color
-            bsdf.inputs["Emission Strength"].default_value = EMISSION[material.name]
-        elif material.name == "glass":
+            bsdf.inputs["Emission Strength"].default_value = EMISSION[name]
+        elif name == "glass":
             bsdf.inputs["Roughness"].default_value = 0.08
             bsdf.inputs["Specular IOR Level"].default_value = 0.9
 
@@ -42,8 +45,8 @@ def finish_materials():
 def setup_scene():
     scene = bpy.context.scene
     scene.render.engine = "BLENDER_EEVEE"
-    scene.render.resolution_x = 1280
-    scene.render.resolution_y = 960
+    scene.render.resolution_x = 960
+    scene.render.resolution_y = 720
     world = bpy.data.worlds.new("World")
     world.use_nodes = True
     world.node_tree.nodes["Background"].inputs["Color"].default_value = (0.035, 0.037, 0.045, 1.0)

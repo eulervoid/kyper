@@ -109,6 +109,27 @@ pub enum ProfileRequest {
     BuyModules(Vec<Module>),
 }
 
+impl ProfileRequest {
+    /// Changes `profile` as asked, within what its stash holds: on the server for a player who
+    /// joined it, in the game itself for its local players.
+    pub fn apply(self, profile: &mut Profile, hold_config: &HoldConfig, modules: &ModuleConfig) {
+        match self {
+            ProfileRequest::SetLoadout(loadout) => {
+                profile.loadout = profile.stash.fit(&loadout, hold_config, modules);
+            }
+            ProfileRequest::Buy(thing) => {
+                profile.stash.buy(thing);
+            }
+            ProfileRequest::Sell(thing) => {
+                profile.sell(thing, hold_config, modules);
+            }
+            ProfileRequest::BuyModules(modules) => {
+                profile.stash.buy_modules(&modules);
+            }
+        }
+    }
+}
+
 /// A player's own profile, server to that player only, on [`LobbyChannel`]: once they join,
 /// after each [`ProfileRequest`] and whenever a match takes their loadout or banks their haul.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -278,6 +299,8 @@ impl Plugin for ProtocolPlugin {
             });
         app.component::<Weapons>().replicate().predict();
         app.component::<Brake>().replicate().predict();
+        // Set by the server's EMPs; counted down on every side.
+        app.component::<ShipControls>().replicate().predict();
         app.component::<PreviousShipInput>().replicate().predict();
         app.component::<TractorBeam>()
             .replicate()
@@ -313,6 +336,7 @@ impl Plugin for ProtocolPlugin {
             .predict()
             .with_rollback_condition(|a: &Canister, b: &Canister| a != b);
         app.component::<Mine>().replicate().predict();
+        app.component::<MineKind>().replicate();
         // The target is chosen by the server; steering and fuel are predicted.
         app.component::<Seeker>().replicate().predict();
         // Launched and retired by the server; a drone's flight is predicted.

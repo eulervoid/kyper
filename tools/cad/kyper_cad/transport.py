@@ -11,7 +11,7 @@ import math
 from build123d import Axis, Box, Compound, Cylinder, Keep, Plane, Polygon, Pos, Rot, Sphere, Vector, chamfer, extrude, fillet, split
 
 from . import parts, style
-from .common import MIN_Z, beacon, paint, pipe_run, place, ring, rod, rounded_box, truss
+from .common import MIN_Z, beacon, block, bolts, cross, cylinder_x, cylinder_y, disc, grille, hazard_strip, paint, pipe_run, place, ring, rod, rounded_box, slab, ticks, truss
 
 HALF_WIDTH = 2500
 HALF_LENGTH = 7000
@@ -110,7 +110,14 @@ def _container(index, side, y):
             pieces.append(paint(casting, style.DARK, "casting"))
     # The window across the roof, and the fill strip lying in it, which the client grows
     # from the inboard end as the container fills.
+    for dy in range(-240, 241, 80):
+        pieces.append(paint(Pos(side * (HALF_WIDTH - 6), y + dy, DECK - 620) * Box(24, 34, 900), style.DARK, "corrugation"))
+    for dy in (-425, 425):
+        pieces += hazard_strip(x, y + dy, roof, 640, 44, 10)
     window_length = width - 360
+    for i in range(11):
+        mark = 60 if i % 5 == 0 else 34
+        pieces.append(block(x - window_length / 2 + i * window_length / 10, y + 176 + mark / 2, roof, 12, mark, 8, style.MARK, "graduation"))
     pieces.append(paint(Pos(x, y, roof) * Box(window_length + 40, 300, 20, align=MIN_Z), style.GLASS, "cargo_window"))
     pieces.append(paint(Pos(x, y, roof + 8) * Box(window_length, 220, 16, align=MIN_Z), style.CARGO[index], f"cargo_fill_{index}"))
     pieces.append(paint(_breach(x, y, width, length, roof + 50, side), style.BREACH[index], f"breach_{index}"))
@@ -243,6 +250,51 @@ def _engines():
     return pieces
 
 
+def _plating():
+    """Plates, vents and stencils over the big faces, so the hull reads as tonnes of
+    machinery rather than one casting."""
+    pieces = []
+    for side in (-1, 1):
+        # The hammerhead's roof: raised plates with gaps between them, and vents.
+        plate = [(side * 980, 5480), (side * 1420, 5650), (side * 1420, 6240), (side * 980, 6240)]
+        pieces.append(paint(slab(plate, 1090, 1140, 20), style.PLATE, "bridge_plate"))
+        pieces += grille(side * 1200, 5940, 1140, 300, 420, 7)
+        pieces += bolts([(side * x, y) for x, y in ((1040, 5570), (1370, 5700), (1040, 6190), (1370, 6190))], 1138, 24, 14)
+        pieces += grille(side * 1950, 5960, 1320, 380, 150, 4)
+        # Graduated rulers down the cargo spine, as on a loading gauge.
+        pieces += ticks(side * 470, CARGO_REAR + 100, CARGO_FRONT - 100, DECK, 30, side=side, length=60)
+        # The pad's outer deck: segment plates, tie-downs, bolts.
+        for angle in (12, 78, 102, 168):
+            turn = Pos(0, DOCK_Y, DECK) * Rot(0, 0, angle * side)
+            pieces.append(paint(turn * Pos(1365, 0, 0) * Box(260, 300, 26, align=MIN_Z), style.HULL, "pad_plate"))
+            pieces.append(paint(turn * Pos(1365, 0, 26) * Box(90, 160, 20, align=MIN_Z), style.DARK, "tie_down"))
+        # Tank cradle: pumps and manifolds either side.
+        pieces.append(block(side * 330, -2050, DECK, 260, 420, 180, style.PANEL, "pump_house", 30))
+        pieces += grille(side * 330, -2050, DECK + 180, 180, 300, 6)
+        pieces.append(disc(side * 330, -3250, DECK, 170, 220, style.HULL, "expansion_tank", 40))
+        pieces.append(cylinder_y(side * 1950, TANKS_REAR + 100, TANKS_FRONT - 100, DECK - 60, 70, style.COPPER, "fuel_main"))
+        for y in (-3400, -2650, -1900):
+            pieces.append(cylinder_y(side * 1950, y - 40, y + 40, DECK - 60, 100, style.DARK, "main_flange"))
+        # Engine block: armour strakes and a heat exchanger.
+        strake = [(side * 560, -5900), (side * 1180, -5900), (side * 1180, -5820), (side * 560, -5820)]
+        pieces.append(paint(slab(strake, 900, 960, 14), style.PLATE, "strake"))
+        pieces += grille(side * 1000, -4720, 900, 480, 300, 8)
+        pieces += bolts([(side * 1390, y) for y in range(-5700, -4300, 200)], 900, 26, 16, style.PANEL)
+        # A cable run past the containers.
+        pieces.append(cylinder_y(side * 800, CARGO_REAR, CARGO_FRONT, DECK + 40, 42, style.DARK, "cable_run"))
+    for x in (-1050, 1050):
+        for y in (DOCK_Y - 720, DOCK_Y + 720):
+            pieces += cross(x, y, DECK + 2, 240, 26)
+    pieces += hazard_strip(0, BRIDGE_REAR - 40, DECK, 760, 90, 12)
+    pieces += hazard_strip(0, CARGO_REAR + 40, DECK, 760, 90, 12)
+    # A sensor bar over the command block.
+    pieces.append(cylinder_x(-620, 620, 5620, 1470, 46, style.DARK, "sensor_bar"))
+    for x in (-620, -210, 210, 620):
+        pieces.append(block(x, 5620, 1400, 130, 150, 130, style.PLATE, "sensor_head", 24))
+        pieces.append(block(x, 5700, 1430, 80, 20, 70, style.GLASS, "sensor_lens"))
+    return pieces
+
+
 def transport():
-    pieces = [*_spine(), *_bridge(), *_cargo(), *_dock(), *_tanks(), *_engines()]
+    pieces = [*_spine(), *_bridge(), *_cargo(), *_dock(), *_tanks(), *_engines(), *_plating()]
     return Compound(children=pieces, label="transport")

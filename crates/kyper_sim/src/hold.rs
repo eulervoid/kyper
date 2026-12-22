@@ -39,6 +39,8 @@ pub struct HoldConfig {
     pub drone_probe_grams: u32,
     pub rocket_grams: u32,
     pub mine_grams: u32,
+    pub emp_rocket_grams: u32,
+    pub emp_mine_grams: u32,
     pub flare_grams: u32,
     pub smoke_grams: u32,
     pub decoy_grams: u32,
@@ -77,6 +79,8 @@ impl Default for HoldConfig {
             drone_probe_grams: 160,
             rocket_grams: 256,
             mine_grams: 192,
+            emp_rocket_grams: 256,
+            emp_mine_grams: 192,
             flare_grams: 64,
             smoke_grams: 128,
             decoy_grams: 160,
@@ -109,6 +113,8 @@ impl HoldConfig {
             Thing::Item(ItemKind::DroneProbe) => self.drone_probe_grams,
             Thing::Item(ItemKind::Rocket) => self.rocket_grams,
             Thing::Item(ItemKind::Mine) => self.mine_grams,
+            Thing::Item(ItemKind::EmpRocket) => self.emp_rocket_grams,
+            Thing::Item(ItemKind::EmpMine) => self.emp_mine_grams,
             Thing::Item(ItemKind::Flare) => self.flare_grams,
             Thing::Item(ItemKind::Smoke) => self.smoke_grams,
             Thing::Item(ItemKind::Decoy) => self.decoy_grams,
@@ -169,6 +175,10 @@ pub struct Hold {
     #[serde(default)]
     mines: u32,
     #[serde(default)]
+    emp_rockets: u32,
+    #[serde(default)]
+    emp_mines: u32,
+    #[serde(default)]
     flares: u32,
     #[serde(default)]
     smokes: u32,
@@ -212,6 +222,8 @@ impl Hold {
             ItemKind::DroneProbe => self.drone_probes,
             ItemKind::Rocket => self.rockets,
             ItemKind::Mine => self.mines,
+            ItemKind::EmpRocket => self.emp_rockets,
+            ItemKind::EmpMine => self.emp_mines,
             ItemKind::Flare => self.flares,
             ItemKind::Smoke => self.smokes,
             ItemKind::Decoy => self.decoys,
@@ -227,6 +239,8 @@ impl Hold {
             ItemKind::DroneProbe => &mut self.drone_probes,
             ItemKind::Rocket => &mut self.rockets,
             ItemKind::Mine => &mut self.mines,
+            ItemKind::EmpRocket => &mut self.emp_rockets,
+            ItemKind::EmpMine => &mut self.emp_mines,
             ItemKind::Flare => &mut self.flares,
             ItemKind::Smoke => &mut self.smokes,
             ItemKind::Decoy => &mut self.decoys,

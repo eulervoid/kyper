@@ -5,15 +5,6 @@
 use kyper_sim::fitting::{Bow, Core, Engine, Jets, Module};
 use kyper_sim::prelude::*;
 
-/// Everything the base station lists, in its order: items, weapons, modules.
-pub(super) fn all_things() -> impl Iterator<Item = Thing> {
-    ItemKind::ALL
-        .into_iter()
-        .map(Thing::Item)
-        .chain(WeaponKind::ALL.map(Thing::Weapon))
-        .chain(Module::ALL.map(Thing::Module))
-}
-
 /// What a thing does.
 pub(super) fn description(thing: Thing) -> &'static str {
     match thing {
@@ -35,6 +26,12 @@ pub(super) fn description(thing: Thing) -> &'static str {
         }
         Thing::Item(ItemKind::Mine) => {
             "BLOWS UP ON ANY SHIP THAT COMES CLOSE, YOURS TOO. HARMLESS FOR 2 S AFTER IT IS DROPPED."
+        }
+        Thing::Item(ItemKind::EmpRocket) => {
+            "FLIES LIKE A ROCKET, BUT DOES NO DAMAGE: SHIPS WITHIN 10 M LOSE THEIR CONTROLS AND DRIFT FOR 3 S. YOURS TOO."
+        }
+        Thing::Item(ItemKind::EmpMine) => {
+            "GOES OFF NEAR ANY SHIP, YOURS TOO. NO DAMAGE: SHIPS WITHIN 12 M LOSE THEIR CONTROLS AND DRIFT FOR 3 S."
         }
         Thing::Item(ItemKind::Flare) => {
             "BURNS FOR 10 S AND LIGHTS UP EVERY SHIP NEAR IT, FOR EVERYONE TO SEE."
@@ -116,10 +113,10 @@ pub(super) fn usage(thing: Thing, buttons: &UseButtons) -> String {
         }
         Thing::Item(ItemKind::BasicProbe) => item_use("SHOT ALONG YOUR AIM; DRIFTS ON, SLOWING"),
         Thing::Item(ItemKind::DroneProbe) => item_use("FLIES OUT ALONG YOUR AIM"),
-        Thing::Item(ItemKind::Rocket | ItemKind::Flare | ItemKind::Decoy) => {
+        Thing::Item(ItemKind::Rocket | ItemKind::EmpRocket | ItemKind::Flare | ItemKind::Decoy) => {
             item_use("FIRED ALONG YOUR AIM")
         }
-        Thing::Item(ItemKind::Mine) => item_use("DROPPED BEHIND YOU"),
+        Thing::Item(ItemKind::Mine | ItemKind::EmpMine) => item_use("DROPPED BEHIND YOU"),
         Thing::Item(ItemKind::Smoke) => item_use("DROPPED WHERE YOU ARE"),
         Thing::Item(ItemKind::MiningRig) => {
             item_use("SET ON THE VEIN YOUR AIM POINTS AT, UP TO 12 M OFF")
@@ -128,6 +125,6 @@ pub(super) fn usage(thing: Thing, buttons: &UseButtons) -> String {
             "FIT IT, OR CARRY IT AS A SPARE. {} FIRES THE FITTED WEAPON, {} SWAPS IN THE NEXT SPARE.",
             buttons.fire, buttons.swap_weapon
         ),
-        Thing::Module(_) => "BUILT INTO THE SHIP ON THE LOADOUT TAB. LOST WITH THE SHIP.".into(),
+        Thing::Module(_) => "PART OF THE SHIP, AND LOST WITH IT.".into(),
     }
 }

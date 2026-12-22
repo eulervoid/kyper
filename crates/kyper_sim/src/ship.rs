@@ -37,6 +37,7 @@ use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
     PreviousShipInput,
     Propulsion,
     Brake,
+    ShipControls,
     Turret,
     Weapons,
     TractorBeam,
@@ -54,6 +55,19 @@ use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
     Sight
 )]
 pub struct Ship;
+
+/// Whether a ship answers its pilot.
+#[derive(
+    Component, Reflect, Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[reflect(Component)]
+pub enum ShipControls {
+    #[default]
+    Online,
+    /// Hit by an EMP ([`crate::explosion::EmpPulse`]): the ship drifts and spins on as it
+    /// was, and does nothing its pilot asks, until `until_tick`.
+    Disabled { until_tick: u64 },
+}
 
 /// The ship's turret: the last aim direction, independent of the hull. It snaps to
 /// `ShipInput::aim` and keeps its angle while there is no aim. Gun, beam and headlight
@@ -213,10 +227,17 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<Turret>()
         .register_type::<Propulsion>()
         .register_type::<Brake>()
+        .register_type::<ShipControls>()
         .register_type::<ShipConfig>()
         .register_type::<ModuleConfig>()
         .init_resource::<ShipConfig>()
         .init_resource::<ModuleConfig>()
+        .add_systems(
+            FixedUpdate,
+            cut_disabled_controls
+                .in_set(SimSet::Input)
+                .after(crate::input::sanitize_inputs),
+        )
         .add_systems(
             FixedUpdate,
             (
@@ -367,6 +388,24 @@ pub(crate) fn weigh_holds(
     }
 }
 
+/// Disabled ships get no input: everything the pilot holds is let go, the lights included.
+fn cut_disabled_controls(
+    tick: Res<SimTick>,
+    mut ships: Query<(&mut ShipControls, &mut ShipInput)>,
+) {
+    for (mut controls, mut input) in &mut ships {
+        match *controls {
+            ShipControls::Online => {}
+            ShipControls::Disabled { until_tick } if tick.0 >= until_tick => {
+                *controls = ShipControls::Online;
+            }
+            ShipControls::Disabled { .. } => {
+                input.set_if_neq(ShipInput::default());
+            }
+        }
+    }
+}
+
 /// See [`ShipConfig::towing_boost`].
 const TOWING_BOOST: f32 = 0.75;
 
@@ -389,6 +428,7 @@ pub(crate) fn fly_ships(
             &mut Propulsion,
             &mut Brake,
             &Drill,
+            &ShipControls,
             Forces,
         ),
         (With<Ship>, Without<ShipInactive>),
@@ -398,9 +438,25 @@ pub(crate) fn fly_ships(
 ) {
     let dt = time.delta_secs().max(1e-6);
 
-    for (stats, input, beam, mass, inertia, mut propulsion, mut brake, drill, mut forces) in
-        &mut ships
+    for (
+        stats,
+        input,
+        beam,
+        mass,
+        inertia,
+        mut propulsion,
+        mut brake,
+        drill,
+        controls,
+        mut forces,
+    ) in &mut ships
     {
+        // No engines, no gyros, no brake: it drifts and spins on.
+        if let ShipControls::Disabled { .. } = controls {
+            propulsion.set_if_neq(Propulsion::default());
+            brake.set_if_neq(Brake::Released);
+            continue;
+        }
         let heading = forces.rotation() * Vec2::Y;
         // Thrust in world space, as a share of the ship's forward thrust, and the torque
         // it turns the ship with where its nozzles sit off the centre of mass.
@@ -627,7 +683,7 @@ pub(crate) fn respawn_ships(
         &ShipInactive,
         &mut Health,
         &mut Shield,
-        &mut Turret,
+        (&mut Turret, &mut ShipControls),
         &mut LinearVelocity,
         &mut AngularVelocity,
         &mut CanisterMounts,
@@ -640,7 +696,7 @@ pub(crate) fn respawn_ships(
         inactive,
         mut health,
         mut shield,
-        mut turret,
+        (mut turret, mut controls),
         mut lin,
         mut ang,
         mut mounts,
@@ -668,6 +724,7 @@ pub(crate) fn respawn_ships(
         health.current = health.max;
         shield.charge = shield.max;
         *turret = Turret::default();
+        *controls = ShipControls::default();
         // A run ends with the mounts emptied (destroyed or docked); this only makes sure.
         mounts.release_all();
         // Position/Rotation are written via commands: SpatialQuery already reads them.

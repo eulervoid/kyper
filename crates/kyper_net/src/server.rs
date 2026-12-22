@@ -32,6 +32,10 @@ impl Plugin for NetServerPlugin {
         app.add_plugins(ServerPlugins {
             tick_duration: shared::tick_duration(),
         })
+        // Children of the bodies are their looks, which each side builds for itself.
+        // Lightyear would link every one of them for replication, and panic when one is
+        // despawned in the frame it does.
+        .register_required_components::<Replicate, DisableReplicateHierarchy>()
         .add_plugins(interest::plugin)
         .add_plugins(drift::server_plugin)
         .add_plugins(contacts::server_plugin)

@@ -37,7 +37,7 @@ use bevy::{
 use serde::{Deserialize, Serialize};
 
 use crate::asteroid::Asteroid;
-use crate::explosion::{Blast, spawn_explosion};
+use crate::explosion::{Blast, Burst, spawn_explosion};
 use crate::guards::{GuardShip, firepower};
 use crate::health::{Damage, Shield};
 use crate::hold::Hold;
@@ -46,7 +46,7 @@ use crate::inventory::InventoryConfig;
 use crate::loadout::Loadout;
 use crate::match_loop::MatchState;
 use crate::pickup::Pickup;
-use crate::ship::{Ship, ShipInactive, Turret};
+use crate::ship::{Ship, ShipControls, ShipInactive, Turret};
 use crate::{SimRole, SimSet, SimTick};
 
 /// How long (ticks) a [`ProjectileHit`] stays around: long enough to replicate and be shown.
@@ -85,7 +85,7 @@ impl Default for MiningLaserConfig {
             shield_damage_per_second: 4.0,
             // A bare hull (25) goes in about 1.25 s.
             hull_damage_per_second: 20.0,
-            // The emitter's lens sits 1.6 m out (`tools/cad/kyper_cad/player.py`).
+            // The emitter's lens sits 1.6 m out (`tools/cad/kyper_cad/turrets.py`).
             muzzle_offset: 1.7,
         }
     }
@@ -210,7 +210,7 @@ impl Default for ChargeCannonConfig {
             hit_impulse: 20.0,
             cooldown_ticks: 32,
             lifetime_ticks: 64,
-            // The railgun's rails reach 1.8 m out (`tools/cad/kyper_cad/player.py`).
+            // The railgun's rails reach 1.8 m out (`tools/cad/kyper_cad/turrets.py`).
             muzzle_offset: 1.95,
         }
     }
@@ -249,7 +249,7 @@ impl Default for GrenadeLauncherConfig {
             recoil_impulse: 2.5,
             // About 55 m out (from a still ship).
             lifetime_ticks: 112,
-            // The barrel ends 1.05 m out (`tools/cad/kyper_cad/player.py`).
+            // The barrel ends 1.05 m out (`tools/cad/kyper_cad/turrets.py`).
             muzzle_offset: 1.2,
             // Harder than a mine (7 m, 70) in a smaller radius: a direct hit breaks a
             // full shield.
@@ -573,8 +573,8 @@ pub struct Projectile {
 pub enum Payload {
     /// Damages and pushes (N·s) what it hits; gone when it runs out.
     Impact { damage: f32, impulse: f32 },
-    /// Explodes where it hits and where it runs out.
-    Blast(Blast),
+    /// Goes off where it hits and where it runs out.
+    Burst(Burst),
 }
 
 impl Payload {
@@ -585,10 +585,11 @@ impl Payload {
                 damage: damage * factor,
                 impulse,
             },
-            Payload::Blast(blast) => Payload::Blast(Blast {
+            Payload::Burst(Burst::Blast(blast)) => Payload::Burst(Burst::Blast(Blast {
                 damage: blast.damage * factor,
                 ..blast
-            }),
+            })),
+            Payload::Burst(Burst::Emp(_)) => self,
         }
     }
 }
@@ -603,6 +604,8 @@ pub enum ProjectileKind {
     Shell,
     /// A rocket, an item (`crate::rocket`): speeds up as it flies.
     Rocket,
+    /// A rocket that disables ships instead of hurting them.
+    EmpRocket,
 }
 
 /// What fired a shot: the gun, or an item (a rocket). A ship can do both in the same tick,
@@ -619,7 +622,7 @@ impl ProjectileKind {
             ProjectileKind::Bolt | ProjectileKind::Charged { .. } | ProjectileKind::Shell => {
                 ShotSource::Gun
             }
-            ProjectileKind::Rocket => ShotSource::Item,
+            ProjectileKind::Rocket | ProjectileKind::EmpRocket => ShotSource::Item,
         }
     }
 }
@@ -726,15 +729,22 @@ pub(crate) fn fire_weapons(
             &mut Weapons,
             Forces,
             Option<&GuardShip>,
+            &ShipControls,
         ),
         (With<Ship>, Without<ShipInactive>),
     >,
 ) {
-    for (entity, input, turret, mut weapons, mut forces, guard) in &mut ships {
+    for (entity, input, turret, mut weapons, mut forces, guard, controls) in &mut ships {
         // A weapon being swapped in doesn't fire, but cools and settles as if let go.
         let trigger = input.fire && weapons.is_ready();
         // Only touch `Weapons` when something changes, so it isn't re-sent every tick.
         let mut weapon = *weapons.active();
+        // An EMP lets go of the trigger; the charge fizzles out instead of firing.
+        if let (ShipControls::Disabled { .. }, Weapon::ChargeCannon(cannon)) =
+            (controls, &mut weapon)
+        {
+            cannon.charge = Charge::Idle;
+        }
         let shot = match &mut weapon {
             // Its beam acts in `fire_mining_lasers`.
             Weapon::MiningLaser(_) => None,
@@ -861,7 +871,7 @@ fn fire_grenade_launcher(
             fired_tick: tick.0,
             expires_tick: tick.0 + config.lifetime_ticks as u64,
             kind: ProjectileKind::Shell,
-            payload: Payload::Blast(config.blast),
+            payload: Payload::Burst(Burst::Blast(config.blast)),
         },
         muzzle_speed: config.muzzle_speed,
         recoil: config.recoil_impulse,
@@ -907,13 +917,13 @@ pub(crate) fn projectile_hits(
     for (entity, projectile, position, velocity) in &projectiles {
         if tick.0 >= projectile.expires_tick {
             commands.trigger(ShotEnded { entity });
-            if let Payload::Blast(blast) = projectile.payload
+            if let Payload::Burst(burst) = projectile.payload
                 && role.is_authoritative()
             {
                 spawn_explosion(
                     &mut commands,
                     *tick,
-                    blast,
+                    burst,
                     position.0,
                     Some(projectile.shooter),
                 );
@@ -948,14 +958,14 @@ pub(crate) fn projectile_hits(
                     source: Some(projectile.shooter),
                 });
             }
-            // The blast does the damage, through `apply_explosions`.
-            Payload::Blast(blast) => {
+            // The burst does its work through `explosion::apply_blasts` and `apply_emp_pulses`.
+            Payload::Burst(burst) => {
                 if role.is_authoritative() {
                     let centre = point - *direction * SHELL_BLAST_STANDOFF;
                     spawn_explosion(
                         &mut commands,
                         *tick,
-                        blast,
+                        burst,
                         centre,
                         Some(projectile.shooter),
                     );
@@ -1202,7 +1212,7 @@ mod tests {
         let full = charge_and_release(&config, config.full_charge_ticks as u64);
         let damage = |shot: &Projectile| match shot.payload {
             Payload::Impact { damage, .. } => damage,
-            Payload::Blast(_) => panic!("a charged shot doesn't explode"),
+            Payload::Burst(_) => panic!("a charged shot doesn't explode"),
         };
         let (tap, half, full_damage) = (damage(&tap), damage(&half), damage(&full));
         assert!(

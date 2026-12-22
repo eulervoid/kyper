@@ -50,7 +50,7 @@ pub fn player_name(index: usize) -> String {
     format!("P{}", index + 1)
 }
 
-/// How the next match is played. Built by the lobby; the host sends it to the players who
+/// How the next match is played. Built at the base station; the host sends it to the players who
 /// joined.
 #[derive(Resource, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Resource)]

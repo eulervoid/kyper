@@ -1,12 +1,11 @@
-//! Ship models, built from the modules (`docs/PLAN.md` §11.4): a placeholder box per
-//! module (the bow a wedge) where the sim's [`ShipStats`] lays it out, or its CAD model
-//! where it has one (the ram bow, `tools/cad/kyper_cad/bow.py`); glowing engine cores,
-//! fill strips on the cargo pods, and the thruster layout at the engines, the bow and the
-//! stern.
+//! Ship models, built from the modules (`docs/PLAN.md` §11.4): each module's CAD model
+//! (`tools/cad/kyper_cad/modules.py`) where the sim's [`ShipStats`] lays it out, with its
+//! livery, its glowing parts and the fill strips on the cargo pods; a pair of jet pods on
+//! each jet mount; and the thruster layout at the engines, the bow and the stern.
 
 use bevy::{
     asset::RenderAssetUsages,
-    mesh::{Indices, PrimitiveTopology},
+    mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     prelude::*,
 };
 use kyper_sim::fitting::{Bow, Core, Engine, Jets, Module};
@@ -21,89 +20,167 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<ShipModelAssets>();
 }
 
-/// Materials every ship model shares: lit by the match's lighting, or (the base station's
-/// preview) by Bevy's.
+/// Models and materials every ship shares: lit by the match's lighting, or (the base
+/// station's preview) by Bevy's.
 #[derive(Resource)]
 pub struct ShipModelAssets<M: Material = SceneMaterial> {
+    /// Team paint on a ship without a livery.
     paint: Handle<M>,
     engine_glow: Handle<M>,
+    core_glow: Handle<M>,
     cargo_fill: Handle<M>,
-    /// White, for the CAD models' vertex colours.
+    /// White, for the models' vertex colours.
     model_body: Handle<M>,
-    /// `None` if it failed to load: the placeholder wedge stands in.
-    ram_bow: Option<ModuleModel>,
+    /// In [`Module::ALL`]'s order; `None` where a model failed to load: a plain prism of
+    /// the module's outline stands in.
+    models: [Option<ModuleModel>; Module::ALL.len()],
 }
 
 /// A module's CAD model, uploaded.
 struct ModuleModel {
     body: Handle<Mesh>,
     team_paint: Option<Handle<Mesh>>,
+    glow: Option<Handle<Mesh>>,
+    /// Kept on the CPU: each ship's strips are baked into its own frame, where they grow.
+    cargo_fill: Option<Mesh>,
 }
 
 impl ModuleModel {
-    fn load(file_name: &str, meshes: &mut Assets<Mesh>) -> Option<Self> {
-        let ModuleModelMeshes { body, team_paint } = load_module_model(file_name)?;
+    fn load(module: Module, meshes: &mut Assets<Mesh>) -> Option<Self> {
+        let ModuleModelMeshes {
+            body,
+            team_paint,
+            glow,
+            cargo_fill,
+        } = load_module_model(file_name(module))?;
         Some(Self {
             body: meshes.add(body),
             team_paint: team_paint.map(|mesh| meshes.add(mesh)),
+            glow: glow.map(|mesh| meshes.add(mesh)),
+            cargo_fill,
         })
     }
 }
 
-/// The footprint (m) `tools/cad/kyper_cad/bow.py` builds the ram bow to: the default
-/// `ModuleConfig::ram_bow` size. Placed, it is stretched to the spec's size.
-const RAM_BOW_MODEL_SIZE: Vec2 = Vec2::new(1.2, 0.9);
-const RAM_BOW_FILE: &str = "ram_bow.glb";
+fn file_name(module: Module) -> &'static str {
+    match module {
+        Module::Bow(Bow::Basic) => "bow_basic.glb",
+        Module::Bow(Bow::Ram) => "bow_ram.glb",
+        Module::Core(Core::Basic) => "core_basic.glb",
+        Module::Core(Core::Large) => "core_large.glb",
+        Module::Core(Core::Fusion) => "core_fusion.glb",
+        Module::Frame => "frame.glb",
+        Module::CargoPod => "cargo_pod.glb",
+        Module::Stern => "stern.glb",
+        Module::Engine(Engine::Small) => "engine_small.glb",
+        Module::Engine(Engine::Large) => "engine_large.glb",
+        Module::Engine(Engine::Vectored) => "engine_vectored.glb",
+        Module::Jets(Jets::Basic) => "jets_basic.glb",
+        Module::Jets(Jets::Strong) => "jets_strong.glb",
+        Module::Jets(Jets::Vectored) => "jets_vectored.glb",
+    }
+}
+
+impl<M: Material> ShipModelAssets<M> {
+    /// With materials made by `material` from a base colour and a glow.
+    fn new(
+        world: &mut World,
+        mut material: impl FnMut(&mut Assets<M>, Color, LinearRgba) -> Handle<M>,
+    ) -> Self {
+        let mut meshes = world.resource_mut::<Assets<Mesh>>();
+        let models = Module::ALL.map(|module| ModuleModel::load(module, &mut meshes));
+        let mut materials = world.resource_mut::<Assets<M>>();
+        let mut glowing = |color: Color| {
+            let glow = color.to_linear() * GLOW_BRIGHTNESS;
+            material(&mut materials, Color::BLACK, glow)
+        };
+        let engine_glow = glowing(ENGINE_GLOW_COLOR);
+        let core_glow = glowing(CORE_GLOW_COLOR);
+        let cargo_fill = glowing(CRYSTAL_COLOR);
+        let paint = Color::srgb(0.62, 0.64, 0.68);
+        Self {
+            paint: material(&mut materials, paint, LinearRgba::BLACK),
+            engine_glow,
+            core_glow,
+            cargo_fill,
+            model_body: material(&mut materials, Color::WHITE, LinearRgba::BLACK),
+            models,
+        }
+    }
+
+    fn model(&self, module: Module) -> Option<&ModuleModel> {
+        let index = Module::ALL
+            .iter()
+            .position(|&candidate| candidate == module)
+            .expect("every module is in ALL");
+        self.models[index].as_ref()
+    }
+
+    fn glow(&self, module: Module) -> &Handle<M> {
+        match module {
+            Module::Core(_) => &self.core_glow,
+            Module::Bow(_)
+            | Module::Frame
+            | Module::CargoPod
+            | Module::Stern
+            | Module::Engine(_)
+            | Module::Jets(_) => &self.engine_glow,
+        }
+    }
+
+    /// Puts `module`'s model on `entity` as children at `transform`, its team paint in
+    /// `livery` if there is one. Not its cargo fill: only a ship has a hold to show.
+    fn insert_module(
+        &self,
+        entity: &mut EntityCommands,
+        module: Module,
+        livery: Option<&Handle<M>>,
+        transform: Transform,
+    ) {
+        let Some(model) = self.model(module) else {
+            return;
+        };
+        let mut spawn_part = |mesh: &Handle<Mesh>, material: &Handle<M>| {
+            entity.with_child((
+                ShipModelPart,
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material.clone()),
+                transform,
+            ));
+        };
+        spawn_part(&model.body, &self.model_body);
+        if let Some(team_paint) = &model.team_paint {
+            spawn_part(team_paint, livery.unwrap_or(&self.paint));
+        }
+        if let Some(glow) = &model.glow {
+            spawn_part(glow, self.glow(module));
+        }
+    }
+}
 
 impl FromWorld for ShipModelAssets<StandardMaterial> {
     fn from_world(world: &mut World) -> Self {
-        let ram_bow = ModuleModel::load(RAM_BOW_FILE, &mut world.resource_mut::<Assets<Mesh>>());
-        let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
-        let mut emissive = |emissive: LinearRgba| {
-            materials.add(StandardMaterial {
-                base_color: Color::BLACK,
+        Self::new(world, |materials, base_color, emissive| {
+            materials.add(Finish::HULL.apply(StandardMaterial {
+                base_color,
                 emissive,
                 ..default()
-            })
-        };
-        Self {
-            engine_glow: emissive(
-                Color::srgb(1.0, 0.55, 0.25).to_linear() * ENGINE_GLOW_BRIGHTNESS,
-            ),
-            cargo_fill: emissive(CRYSTAL_COLOR.to_linear() * CARGO_FILL_BRIGHTNESS),
-            paint: materials.add(Finish::HULL.apply(Color::srgb(0.62, 0.64, 0.68).into())),
-            model_body: materials.add(Finish::HULL.apply(Color::WHITE.into())),
-            ram_bow,
-        }
+            }))
+        })
     }
 }
 
 impl FromWorld for ShipModelAssets {
     fn from_world(world: &mut World) -> Self {
         let scene_buffers = world.resource::<SceneBuffers>().clone();
-        let ram_bow = ModuleModel::load(RAM_BOW_FILE, &mut world.resource_mut::<Assets<Mesh>>());
-        let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
-        let mut lit = |base_color: Color, emissive: LinearRgba| {
+        Self::new(world, |materials, base_color, emissive| {
             let base = Finish::HULL.apply(StandardMaterial {
                 base_color,
                 emissive,
                 ..default()
             });
             materials.add(scene_material(&scene_buffers, base, SightFog::Fogged))
-        };
-        Self {
-            paint: lit(Color::srgb(0.62, 0.64, 0.68), LinearRgba::BLACK),
-            engine_glow: lit(
-                Color::BLACK,
-                Color::srgb(1.0, 0.55, 0.25).to_linear() * ENGINE_GLOW_BRIGHTNESS,
-            ),
-            cargo_fill: lit(
-                Color::BLACK,
-                CRYSTAL_COLOR.to_linear() * CARGO_FILL_BRIGHTNESS,
-            ),
-            model_body: lit(Color::WHITE, LinearRgba::BLACK),
-            ram_bow,
-        }
+        })
     }
 }
 
@@ -112,24 +189,17 @@ impl FromWorld for ShipModelAssets {
 #[derive(Component)]
 pub struct ShipModelPart;
 
-const ENGINE_GLOW_BRIGHTNESS: f32 = 2.5;
-const CARGO_FILL_BRIGHTNESS: f32 = 2.5;
+/// How bright engines, reactors and cargo fills glow, in multiples of their colour.
+const GLOW_BRIGHTNESS: f32 = 2.5;
+const ENGINE_GLOW_COLOR: Color = Color::srgb(1.0, 0.55, 0.25);
+/// The glow of a ship's reactor, on its icon too.
+pub(crate) const CORE_GLOW_COLOR: Color = Color::srgb(0.4, 1.0, 0.8);
 
-/// How tall (m) a module's box stands. The core is as tall as the turret's seat
-/// (`models::SHIP_TURRET_SEAT`), which sits on it.
-fn height(module: Module) -> f32 {
-    match module {
-        Module::Core(_) => 0.24,
-        Module::CargoPod => 0.3,
-        Module::Bow(_) | Module::Stern => 0.2,
-        Module::Frame => 0.16,
-        Module::Engine(_) => 0.22,
-        Module::Jets(_) => 0.14,
-    }
-}
+/// How tall (m) the prism stands that stands in for a module whose model is missing.
+const PLACEHOLDER_HEIGHT: f32 = 0.2;
 
-/// Puts the modules' meshes on `entity` as children. The bow and the core wear `livery`
-/// (the player's colour) if there is one.
+/// Puts the modules' models on `entity` as children, their team paint in `livery` (the
+/// player's colour) if there is one.
 pub fn insert_ship_model<M: Material>(
     entity: &mut EntityCommands,
     stats: &ShipStats,
@@ -139,6 +209,7 @@ pub fn insert_ship_model<M: Material>(
     meshes: &mut Assets<Mesh>,
 ) {
     entity.insert_if_new(Visibility::default());
+    let built_sizes = ModuleConfig::default();
     let pods = stats
         .modules
         .iter()
@@ -146,143 +217,115 @@ pub fn insert_ship_model<M: Material>(
         .count();
     let mut pod_index = 0;
     for placed in &stats.modules {
-        let height = height(placed.module);
-        let model = match placed.module {
-            Module::Bow(Bow::Ram) => assets
-                .ram_bow
-                .as_ref()
-                .map(|model| (model, RAM_BOW_MODEL_SIZE)),
-            Module::Bow(Bow::Basic)
+        // The models are built to the default sizes.
+        let scale = placed.size / built_sizes.spec(placed.module).size;
+        let transform =
+            Transform::from_translation(placed.centre.extend(0.0)).with_scale(scale.extend(1.0));
+        let Some(model) = assets.model(placed.module) else {
+            entity.with_child((
+                ShipModelPart,
+                Mesh3d(meshes.add(prism(&placed.outline(modules), PLACEHOLDER_HEIGHT))),
+                MeshMaterial3d(livery.unwrap_or(&assets.paint).clone()),
+                Transform::default(),
+            ));
+            continue;
+        };
+        assets.insert_module(entity, placed.module, livery, transform);
+        if let Some(fill) = &model.cargo_fill {
+            // In ship space: it grows from its left end.
+            let strip = fill.clone().transformed_by(transform);
+            let (min, max) = mesh_bounds(&strip);
+            entity.with_child((
+                ShipModelPart,
+                CargoFill::new(pod_index, pods, min, max),
+                Mesh3d(meshes.add(strip)),
+                MeshMaterial3d(assets.cargo_fill.clone()),
+                Visibility::Hidden,
+            ));
+            pod_index += 1;
+        }
+    }
+    for mount in &stats.jet_mounts {
+        insert_jet_pair(
+            entity,
+            assets,
+            mount.jets,
+            livery,
+            mount.centre,
+            mount.width,
+        );
+    }
+}
+
+/// A jet pod on each flank of a hull `width` (m) wide at `centre`. The model is the right
+/// one; the left one is it turned half round.
+fn insert_jet_pair<M: Material>(
+    entity: &mut EntityCommands,
+    assets: &ShipModelAssets<M>,
+    jets: Jets,
+    livery: Option<&Handle<M>>,
+    centre: Vec2,
+    width: f32,
+) {
+    for (side, turn) in [(1.0, 0.0), (-1.0, std::f32::consts::PI)] {
+        let flank = centre + Vec2::X * side * width / 2.0;
+        let transform = Transform::from_translation(flank.extend(0.0))
+            .with_rotation(Quat::from_rotation_z(turn));
+        assets.insert_module(entity, Module::Jets(jets), livery, transform);
+    }
+}
+
+/// Puts one module's model on `entity`, round its origin, its longer side `length` (m)
+/// long: what a pickup of it shows. Jets come as their pair, back to back.
+pub fn insert_module_pickup(
+    entity: &mut EntityCommands,
+    module: Module,
+    modules: &ModuleConfig,
+    assets: &ShipModelAssets,
+    livery: &Handle<SceneMaterial>,
+    length: f32,
+) {
+    let scale = length / modules.spec(module).size.max_element();
+    entity.insert_if_new(Visibility::default());
+    entity.with_children(|parent| {
+        let mut model = parent.spawn((
+            Transform::from_scale(Vec3::splat(scale)),
+            Visibility::default(),
+        ));
+        match module {
+            Module::Jets(jets) => {
+                insert_jet_pair(&mut model, assets, jets, Some(livery), Vec2::ZERO, 0.0);
+            }
+            Module::Bow(_)
             | Module::Core(_)
             | Module::Frame
             | Module::CargoPod
             | Module::Stern
-            | Module::Engine(_)
-            | Module::Jets(_) => None,
-        };
-        let livery_or_paint = match (placed.module, livery) {
-            (Module::Bow(_) | Module::Core(_), Some(livery)) => livery,
-            _ => &assets.paint,
-        };
-        match model {
-            Some((model, built_size)) => {
-                let transform = Transform::from_translation(placed.centre.extend(0.0))
-                    .with_scale((placed.size / built_size).extend(1.0));
-                entity.with_child((
-                    ShipModelPart,
-                    Mesh3d(model.body.clone()),
-                    MeshMaterial3d(assets.model_body.clone()),
-                    transform,
-                ));
-                if let Some(team_paint) = &model.team_paint {
-                    entity.with_child((
-                        ShipModelPart,
-                        Mesh3d(team_paint.clone()),
-                        MeshMaterial3d(livery_or_paint.clone()),
-                        transform,
-                    ));
-                }
-            }
-            None => {
-                let outline: Vec<Vec2> = placed
-                    .outline(modules)
-                    .into_iter()
-                    .map(|corner| corner - placed.centre)
-                    .collect();
-                entity.with_child((
-                    ShipModelPart,
-                    Mesh3d(meshes.add(prism(&outline, height))),
-                    MeshMaterial3d(livery_or_paint.clone()),
-                    Transform::from_translation(placed.centre.extend(0.0)),
-                ));
+            | Module::Engine(_) => {
+                assets.insert_module(&mut model, module, Some(livery), Transform::default());
             }
         }
-        match placed.module {
-            Module::Engine(_) => {
-                // The core, glowing in the nozzle at its aft end.
-                let size = Vec3::new(placed.size.x * 0.6, 0.06, height * 0.6);
-                let at = placed.centre - Vec2::Y * (placed.size.y / 2.0 + size.y / 2.0);
-                entity.with_child((
-                    ShipModelPart,
-                    Mesh3d(meshes.add(Cuboid::from_size(size))),
-                    MeshMaterial3d(assets.engine_glow.clone()),
-                    Transform::from_translation(at.extend(height / 2.0)),
-                ));
-            }
-            Module::CargoPod => {
-                // A strip across the pod's top, in ship space: it grows from its left end.
-                let half = Vec3::new(placed.size.x * 0.4, placed.size.y * 0.15, 0.01);
-                let centre = placed.centre.extend(height + half.z);
-                let strip = Mesh::from(Cuboid::from_size(half * 2.0)).translated_by(centre);
-                entity.with_child((
-                    ShipModelPart,
-                    CargoFill::new(pod_index, pods, centre - half, centre + half),
-                    Mesh3d(meshes.add(strip)),
-                    MeshMaterial3d(assets.cargo_fill.clone()),
-                    Visibility::Hidden,
-                ));
-                pod_index += 1;
-            }
-            Module::Core(Core::Large | Core::Fusion) => {
-                // Reactor vents glowing along both flanks, clear of the turret on top.
-                let size = Vec3::new(0.12, placed.size.y * 0.7, 0.02);
-                let offset = placed.size.x / 2.0 - size.x;
-                for side in [-1.0, 1.0] {
-                    let at = placed.centre + Vec2::X * side * offset;
-                    entity.with_child((
-                        ShipModelPart,
-                        Mesh3d(meshes.add(Cuboid::from_size(size))),
-                        MeshMaterial3d(assets.engine_glow.clone()),
-                        Transform::from_translation(at.extend(height + size.z / 2.0)),
-                    ));
-                }
-            }
-            Module::Bow(_)
-            | Module::Core(Core::Basic)
-            | Module::Frame
-            | Module::Stern
-            | Module::Jets(_) => {}
-        }
-    }
-    // Strong jets stand out as a pod on each flank of their mount, vectored ones as a
-    // round gimbal; basic ones sit flush.
-    let pod_height = height(Module::Stern);
-    for mount in &stats.jet_mounts {
-        let pod = match mount.jets {
-            Jets::Basic => continue,
-            Jets::Strong => Mesh::from(Cuboid::new(JET_POD.x, JET_POD.y, pod_height)),
-            Jets::Vectored => Cylinder::new(JET_POD.x / 2.0, pod_height)
-                .mesh()
-                .build()
-                .rotated_by(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
-        };
-        let pod = meshes.add(pod);
-        for side in [-1.0, 1.0] {
-            let at = mount.centre + Vec2::X * side * (mount.width + JET_POD.x) / 2.0;
-            entity.with_child((
-                ShipModelPart,
-                Mesh3d(pod.clone()),
-                MeshMaterial3d(assets.paint.clone()),
-                Transform::from_translation(at.extend(pod_height / 2.0)),
-            ));
-        }
-    }
+    });
 }
 
-/// Width and length (m) of a jet pod on its mount's flank (a vectored one is round, as
-/// wide as this).
-const JET_POD: Vec2 = Vec2::new(0.16, 0.3);
-
-/// One module's box (the bow a wedge) on its own, round the origin: a module pickup
-/// (`render.rs`) is a small copy of it.
-pub fn module_mesh(module: Module, modules: &ModuleConfig) -> Mesh {
-    let placed = PlacedModule {
-        module,
-        centre: Vec2::ZERO,
-        size: modules.spec(module).size,
+/// The corners of the box round `mesh`.
+fn mesh_bounds(mesh: &Mesh) -> (Vec3, Vec3) {
+    let Some(VertexAttributeValues::Float32x3(positions)) =
+        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+    else {
+        return (Vec3::ZERO, Vec3::ZERO);
     };
-    prism(&placed.outline(modules), height(module))
+    positions
+        .iter()
+        .map(|&position| Vec3::from(position))
+        .fold((Vec3::MAX, Vec3::MIN), |(min, max), position| {
+            (min.min(position), max.max(position))
+        })
 }
+
+/// How far (m) strong and vectored jets stand out from their mount's flank (`strong_jets`,
+/// `vectored_jets` in `modules.py`); basic ones sit flush.
+const JET_REACH: f32 = 0.16;
 
 /// The nozzles of a ship: a main nozzle at the aft end of each engine (a vectored one
 /// swivels), retros at the bow's nose and side jets on the flanks of the jet mounts, as
@@ -325,7 +368,7 @@ pub fn thruster_layout(stats: &ShipStats, modules: &ModuleConfig) -> Vec<Thruste
         };
         let reach = match mount.jets {
             Jets::Basic => mount.width / 2.0,
-            Jets::Strong | Jets::Vectored => mount.width / 2.0 + JET_POD.x,
+            Jets::Strong | Jets::Vectored => mount.width / 2.0 + JET_REACH,
         };
         let spec = modules.spec(Module::Jets(mount.jets));
         layout.extend([Vec2::NEG_X, Vec2::X].map(|exhaust| Thruster {
@@ -389,29 +432,45 @@ pub(crate) fn prism(outline: &[Vec2], height: f32) -> Mesh {
 mod tests {
     use super::*;
 
-    /// The ram bow's model is built to its module's footprint (armour may stand a little
-    /// proud of it).
+    /// Every module has a model, built to its module's footprint (armour, latches and
+    /// nozzles may stand a little proud of it), low enough for the turret to turn over it,
+    /// with team paint for the player's colour.
     #[test]
-    fn the_ram_bow_model_fits_its_module() {
-        assert_eq!(ModuleConfig::default().ram_bow.size, RAM_BOW_MODEL_SIZE);
-        let model = load_module_model(RAM_BOW_FILE).expect("the ram bow model loads");
-        assert!(model.team_paint.is_some(), "it wears the player's colour");
-        let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) =
-            model.body.attribute(Mesh::ATTRIBUTE_POSITION)
-        else {
-            panic!("no positions");
-        };
-        let (min, max) = positions
-            .iter()
-            .fold((Vec3::MAX, Vec3::MIN), |(min, max), &p| {
-                (min.min(Vec3::from(p)), max.max(Vec3::from(p)))
-            });
-        let half = RAM_BOW_MODEL_SIZE / 2.0 + Vec2::splat(0.03);
-        assert!(
-            min.truncate().cmpge(-half).all() && max.truncate().cmple(half).all(),
-            "{min} {max}"
-        );
-        assert!(min.z > -0.05 && max.z < 0.3, "{min} {max}");
+    fn module_models_fit_their_modules() {
+        let modules = ModuleConfig::default();
+        for module in Module::ALL {
+            let model = load_module_model(file_name(module)).expect("the model loads");
+            let (min, max) = mesh_bounds(&model.body);
+            assert!(min.z > -0.16 && max.z < 0.36, "{module:?}: {min} {max}");
+            let glows = matches!(
+                module,
+                Module::Engine(_) | Module::Jets(_) | Module::Core(Core::Large | Core::Fusion)
+            );
+            assert_eq!(model.glow.is_some(), glows, "{module:?}'s glow");
+            assert_eq!(
+                model.cargo_fill.is_some(),
+                module == Module::CargoPod,
+                "{module:?}'s fill strip"
+            );
+            if let Module::Jets(_) = module {
+                // One pod, from the flank outwards.
+                assert!(min.x > -0.01 && max.x < JET_REACH + 0.03, "{min} {max}");
+                continue;
+            }
+            assert!(model.team_paint.is_some(), "{module:?} wears the livery");
+            let half = modules.spec(module).size / 2.0;
+            let proud = Vec2::splat(0.03);
+            assert!(
+                min.xy().cmpge(-half - proud).all() && max.xy().cmple(half + proud).all(),
+                "{module:?} of {half}: {min} {max}"
+            );
+            assert!(
+                (max.xy() - min.xy())
+                    .cmpge(modules.spec(module).size * 0.9)
+                    .all(),
+                "{module:?} fills its footprint: {min} {max}"
+            );
+        }
     }
 
     /// The side faces point away from the middle.

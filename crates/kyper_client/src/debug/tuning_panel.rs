@@ -13,7 +13,8 @@ use kyper_sim::{asteroid::AsteroidFieldConfig, prelude::*};
 use crate::camera::RetroLooks;
 use crate::glimpse::GlimpseLooks;
 use crate::graphics::GraphicsMode;
-use crate::lighting::{LampLooks, OcclusionLooks, SceneLooks, StarLooks};
+use crate::headline::HeadlineFont;
+use crate::lighting::{FogStyle, LampLooks, OcclusionLooks, SceneLooks, StarLooks};
 
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(
@@ -42,9 +43,11 @@ fn show(world: &mut World) {
         .show(egui_context.get_mut(), |ui| {
             ui.heading("Look");
             section::<GraphicsMode>(world, ui, true);
+            section::<HeadlineFont>(world, ui, true);
             section::<SceneLooks>(world, ui, true);
             section::<StarLooks>(world, ui, true);
             section::<LampLooks>(world, ui, true);
+            section::<FogStyle>(world, ui, true);
             section::<GlimpseLooks>(world, ui, false);
             section::<OcclusionLooks>(world, ui, true);
             section::<RetroLooks>(world, ui, true);

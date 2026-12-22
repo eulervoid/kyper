@@ -257,7 +257,10 @@ fn log_explosion(
     if let Ok((explosion, position)) = explosions.get(trigger.entity) {
         println!(
             "E {} {:.2} {:.2} {}",
-            tick.0, position.x, position.y, explosion.blast.radius
+            tick.0,
+            position.x,
+            position.y,
+            explosion.burst.radius()
         );
     }
 }

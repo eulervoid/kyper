@@ -90,11 +90,8 @@ impl PlayerView {
         VIEW_LAYERS_START + index
     }
 
-    /// The layer of the base station's ship preview of local player `index`, which no view
-    /// renders.
-    pub fn preview_layer(index: usize) -> usize {
-        VIEW_LAYERS_START + MAX_VIEWS + index
-    }
+    /// The layer of the base station's ship preview, which no view renders.
+    pub const PREVIEW_LAYER: usize = VIEW_LAYERS_START + MAX_VIEWS;
 }
 
 pub fn plugin(app: &mut App) {

@@ -82,7 +82,7 @@ pub mod prelude {
     pub use crate::crystal::{CrystalConfig, CrystalDeposit, CrystalKind, Crystals};
     pub use crate::decoy::{Decoy, DecoyConfig};
     pub use crate::drill::{Drill, DrillConfig, DrillRefusal, DrillRocks, DrillStage, drill_spot};
-    pub use crate::explosion::{Blast, Explosion};
+    pub use crate::explosion::{Blast, Burst, EmpPulse, Explosion};
     pub use crate::extraction_zone::{ExtractionZone, ExtractionZoneConfig};
     pub use crate::fitting::{Fitting, Module, StockFitting};
     pub use crate::flare::{Flare, FlareConfig};
@@ -114,7 +114,7 @@ pub mod prelude {
     pub use crate::megastructure::{
         MegastructureConfig, MegastructureLayout, MegastructureSegment, Slab, SlabKind,
     };
-    pub use crate::mine::{Mine, MineConfig};
+    pub use crate::mine::{Mine, MineConfig, MineKind};
     pub use crate::noise::{Noise, NoiseKind, Noises};
     pub use crate::pickup::{Pickup, PickupConfig};
     pub use crate::probe::{Probe, ProbeConfig, ProbeKind};
@@ -128,7 +128,9 @@ pub mod prelude {
     pub use crate::scavenger::{Nest, Scavenger, ScavengerConfig, ScavengerTask};
     pub use crate::seeker::{Seeker, SeekerConfig};
     pub use crate::sentry::{Sentry, SentryConfig, SentryMode, SentryMount};
-    pub use crate::ship::{Brake, Propulsion, Ship, ShipConfig, ShipInactive, Turret, spawn_ship};
+    pub use crate::ship::{
+        Brake, Propulsion, Ship, ShipConfig, ShipControls, ShipInactive, Turret, spawn_ship,
+    };
     pub use crate::ship_stats::{CanisterMount, ModuleConfig, PlacedModule, ShipStats};
     pub use crate::slice::{CrossSection, ShadowCaster, StarFootprint};
     pub use crate::smoke::{Smoke, SmokeConfig};

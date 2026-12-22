@@ -19,6 +19,7 @@
 //! `Breached`), not by sim messages, which can be
 //! emitted again during a rollback.
 
+use crate::emp::pulse_lightning;
 use avian2d::prelude::{Position, Rotation, SpatialQuery, SpatialQueryFilter};
 use bevy::{app::Propagate, camera::visibility::RenderLayers, prelude::*};
 use bevy_hanabi::{Gradient, prelude::*};
@@ -67,6 +68,10 @@ const FLASH_SECS: f32 = 0.6;
 /// Warm, against the cool white of ship lights.
 const FLASH_COLOR: LinearRgba = LinearRgba::rgb(1.75, 0.98, 0.5);
 
+const EMP_PULSE_SECS: f32 = 0.8;
+const EMP_PULSE_COLOR: LinearRgba = LinearRgba::rgb(0.8, 4.5, 6.0);
+const EMP_FLASH_COLOR: LinearRgba = LinearRgba::rgb(0.35, 1.3, 1.7);
+
 /// Dust glows faintly in the dark and brightly where the star or a light reaches it.
 const DEBRIS_COLOR: LinearRgba = LinearRgba::rgb(0.06, 0.055, 0.05);
 const DEBRIS_LIT_COLOR: LinearRgba = LinearRgba::rgb(0.7, 0.64, 0.58);
@@ -112,6 +117,8 @@ struct ExplosionAssets {
     smoke_textures: Vec<Handle<Image>>,
     /// The warp flash.
     disc: Handle<Mesh>,
+    /// The edge of an EMP's pulse.
+    ring: Handle<Mesh>,
     /// Chip debris.
     shard: Handle<Mesh>,
     /// The warp streak.
@@ -147,6 +154,7 @@ impl FromWorld for ExplosionAssets {
             light,
             smoke_textures,
             disc: meshes.add(Circle::new(1.0).mesh().resolution(32)),
+            ring: meshes.add(Annulus::new(0.985, 1.0).mesh().resolution(96)),
             shard: meshes.add(Triangle2d::new(
                 Vec2::new(0.0, 0.4),
                 Vec2::new(-0.1, -0.3),
@@ -256,6 +264,10 @@ fn show_sim_explosions(
     sight: LocalSight,
     assets: Res<ExplosionAssets>,
     star: StarDirection,
+    grid: Res<MediaGrid>,
+    scene_buffers: Res<SceneBuffers>,
+    mut materials: ResMut<Assets<GlowMaterial>>,
+    mut meshes: ResMut<Assets<Mesh>>,
     mut commands: Commands,
 ) {
     for (entity, explosion, position, shown_in) in &mut explosions {
@@ -277,16 +289,82 @@ fn show_sim_explosions(
             }
         }
         let seed = entity.to_bits() as u32;
-        spawn_explosion(
-            &mut commands,
-            &assets,
-            star.towards(),
-            position.0,
-            explosion.blast.radius,
-            seed,
-            unshown,
-        );
+        match explosion.burst {
+            Burst::Blast(blast) => spawn_explosion(
+                &mut commands,
+                &assets,
+                star.towards(),
+                position.0,
+                blast.radius,
+                seed,
+                unshown,
+            ),
+            Burst::Emp(pulse) => {
+                let material = materials.add(GlowMaterial::new(
+                    &grid,
+                    &scene_buffers,
+                    EMP_PULSE_COLOR.into(),
+                    Color::BLACK,
+                    Color::BLACK,
+                ));
+                let lightning = meshes.add(pulse_lightning(seed));
+                spawn_emp_pulse(
+                    &mut commands,
+                    [assets.ring.clone(), lightning],
+                    material,
+                    position.0,
+                    pulse.radius,
+                    unshown,
+                );
+            }
+        }
     }
+}
+
+/// An EMP: a ring that runs out to the pulse's radius, so it shows whom it reaches, with
+/// lightning inside it and a cold flash. No fire, no dust.
+fn spawn_emp_pulse(
+    commands: &mut Commands,
+    meshes: [Handle<Mesh>; 2],
+    material: Handle<GlowMaterial>,
+    at: Vec2,
+    radius: f32,
+    layers: RenderLayers,
+) {
+    let transform = Transform::from_translation(at.extend(EXPLOSION_Z));
+    for mesh in meshes {
+        commands.spawn((
+            Name::new("EMP pulse"),
+            Fading {
+                material: material.clone(),
+                color: EMP_PULSE_COLOR,
+                lit_color: LinearRgba::BLACK,
+                age: 0.0,
+                duration: EMP_PULSE_SECS,
+                kind: FadingKind::Flash { radius },
+            },
+            Mesh3d(mesh),
+            MeshMaterial3d(material.clone()),
+            transform.with_scale(Vec3::splat(radius * 0.3)),
+            layers.clone(),
+        ));
+    }
+    commands.spawn((
+        Name::new("EMP flash"),
+        LightPool {
+            radius: radius * 1.5,
+            brightness: FLASH_BRIGHTNESS,
+            color: EMP_FLASH_COLOR,
+        },
+        FadingFlash {
+            peak: FLASH_BRIGHTNESS,
+            age: 0.0,
+            duration: EMP_PULSE_SECS,
+        },
+        transform,
+        layers,
+        ExpiresAfter(Timer::from_seconds(EMP_PULSE_SECS, TimerMode::Once)),
+    ));
 }
 
 fn spawn_explosion(

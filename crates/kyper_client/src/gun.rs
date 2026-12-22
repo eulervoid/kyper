@@ -86,7 +86,7 @@ const HEAT_LIGHT: LightPool = LightPool {
     color: LinearRgba::rgb(1.6, 0.25, 0.05),
 };
 
-/// Where a turret model's barrel is, in the turret's frame (`tools/cad/kyper_cad/player.py`).
+/// Where a turret model's barrel is, in the turret's frame (`tools/cad/kyper_cad/turrets.py`).
 struct BarrelLayout {
     /// Height of the muzzle flash: just above the barrel's top.
     flash_z: f32,
@@ -263,7 +263,7 @@ fn flash_muzzle(
             (assets.charged.clone(), light, 1.3 + 1.2 * charge)
         }
         // Both blow smoke out of the tube.
-        ProjectileKind::Shell | ProjectileKind::Rocket => {
+        ProjectileKind::Shell | ProjectileKind::Rocket | ProjectileKind::EmpRocket => {
             let direction = (transform.rotation * Vec3::Y).truncate();
             let at = transform.translation.truncate().extend(flash_z);
             let seed = fired.entity.to_bits() as u32;

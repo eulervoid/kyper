@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidFieldConfig, AsteroidShape};
 use crate::concealment::Optics;
-use crate::explosion::{Blast, spawn_explosion};
+use crate::explosion::{Blast, Burst, spawn_explosion};
 use crate::extraction_zone::ExtractionZone;
 use crate::health::{Destroyed, Health};
 use crate::light::{Exposure, LightConfig, Sight};
@@ -331,7 +331,13 @@ pub(crate) fn detonate_seekers(
         };
         if hit || shot.contains(&entity) {
             commands.entity(entity).despawn();
-            spawn_explosion(&mut commands, *tick, config.blast, position.0, None);
+            spawn_explosion(
+                &mut commands,
+                *tick,
+                Burst::Blast(config.blast),
+                position.0,
+                None,
+            );
         }
     }
 }

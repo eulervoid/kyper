@@ -150,10 +150,30 @@ pub const TAKE_BUTTON: GamepadButton = GamepadButton::LeftTrigger;
 /// tap fires for a single frame, which may fall between two sim ticks.
 const SHORT_PRESS_SECS: f32 = 0.05;
 
-/// What the controls page calls an action. Every ship action has one, so the page lists
-/// exactly what is bound.
+/// The groups the controls list in (`preferences`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ControlGroup {
+    #[default]
+    Fly,
+    Fight,
+    Collect,
+    Inventory,
+    Leave,
+}
+
+/// Where the controls list an action, and what they call it. Every ship action has one, so
+/// they list exactly what is bound.
 #[derive(Component, Default, Clone, Copy)]
-pub struct ControlName(pub &'static str);
+pub struct ControlName(pub ControlGroup, pub &'static str);
+
+/// An action as the controls list it: what a player presses for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Control {
+    pub group: ControlGroup,
+    pub name: &'static str,
+    /// Alternatives split by `/`.
+    pub input: String,
+}
 
 /// Marks the aim action: keyboard & mouse players aim with the cursor, which is no
 /// binding, so the controls page names the mouse for them.
@@ -257,7 +277,7 @@ impl Default for LightSwitch {
 }
 
 /// How the local players steer (`docs/PLAN.md` §11.6): what the thrust stick (or WASD)
-/// means. Set in the lobby, or with `KYPER_STEERING=absolute|relative|point`.
+/// means. Set at the base station or in the in-match menu, or with `KYPER_STEERING=absolute|relative|point`.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SteeringScheme {
     /// Twin-stick: push where to go; the hull turns that way.
@@ -522,18 +542,13 @@ fn keep_own_device_bindings(
     }
 }
 
-pub fn spawn_local_controller(
-    commands: &mut Commands,
-    device: InputDevice,
-    ship: Entity,
-    camera: Entity,
-) -> Entity {
-    commands
-        .spawn_scene(bsn! {
+/// The ship's actions on `device`, driving nothing yet.
+fn spawn_ship_actions<'a>(commands: &'a mut Commands, device: InputDevice) -> EntityCommands<'a> {
+    let mut controller = commands.spawn_scene(bsn! {
             PlayerController
             Actions<PlayerController> [
                 Action::<Thrust>::new()
-                ControlName("THRUST / TURN")
+                ControlName(ControlGroup::Fly, "THRUST / TURN")
                 DeadZone
                 Bindings [
                     {preset::cardinal::wasd_keys()}
@@ -542,22 +557,22 @@ pub fn spawn_local_controller(
                 ]
                 --
                 Action::<AimStick>::new()
-                ControlName("AIM")
+                ControlName(ControlGroup::Fight, "AIM")
                 CursorAim
                 Bindings [ {preset::axial::right_stick()} ]
                 --
                 Action::<StrafeLeft>::new()
-                ControlName("STRAFE LEFT")
+                ControlName(ControlGroup::Fly, "STRAFE LEFT")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [ Binding(KeyCode::KeyZ) ]
                 --
                 Action::<StrafeRight>::new()
-                ControlName("STRAFE RIGHT")
+                ControlName(ControlGroup::Fly, "STRAFE RIGHT")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [ Binding(KeyCode::KeyC) ]
                 --
                 Action::<HoldHeading>::new()
-                ControlName("HOLD HEADING")
+                ControlName(ControlGroup::Fly, "HOLD HEADING")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::ShiftLeft)
@@ -566,7 +581,7 @@ pub fn spawn_local_controller(
                 ]
                 --
                 Action::<Fire>::new()
-                ControlName("FIRE")
+                ControlName(ControlGroup::Fight, "FIRE")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(MouseButton::Left)
@@ -575,7 +590,7 @@ pub fn spawn_local_controller(
                 ]
                 --
                 Action::<Beam>::new()
-                ControlName("TRACTOR BEAM / SALVAGE")
+                ControlName(ControlGroup::Collect, "TRACTOR BEAM / SALVAGE")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(MouseButton::Right)
@@ -584,7 +599,7 @@ pub fn spawn_local_controller(
                 ]
                 --
                 Action::<ReelIn>::new()
-                ControlName("REEL IN")
+                ControlName(ControlGroup::Collect, "REEL IN")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::KeyE)
@@ -593,7 +608,7 @@ pub fn spawn_local_controller(
                 ]
                 --
                 Action::<ReelOut>::new()
-                ControlName("REEL OUT")
+                ControlName(ControlGroup::Collect, "REEL OUT")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::KeyQ)
@@ -602,7 +617,7 @@ pub fn spawn_local_controller(
                 ]
                 --
                 Action::<Brake>::new()
-                ControlName("BRAKE")
+                ControlName(ControlGroup::Fly, "BRAKE")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::Space)
@@ -611,7 +626,7 @@ pub fn spawn_local_controller(
                 ]
                 --
                 Action::<Drill>::new()
-                ControlName("DRILL / ABORT")
+                ControlName(ControlGroup::Collect, "DRILL / ABORT")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::KeyF)
@@ -620,7 +635,7 @@ pub fn spawn_local_controller(
                 ]
                 --
                 Action::<Beacon>::new()
-                ControlName("CALL EVAC (HOLD)")
+                ControlName(ControlGroup::Leave, "CALL EVAC (HOLD)")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::KeyX)
@@ -629,7 +644,7 @@ pub fn spawn_local_controller(
                 ]
                 --
                 Action::<ItemButton>::new()
-                ControlName("USE ITEM (TAP) / ITEM MENU (HOLD)")
+                ControlName(ControlGroup::Fight, "USE ITEM (TAP) / ITEM MENU (HOLD)")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::KeyR)
@@ -638,7 +653,7 @@ pub fn spawn_local_controller(
                 ]
                 --
                 Action::<SwapWeapon>::new()
-                ControlName("SWAP WEAPON")
+                ControlName(ControlGroup::Fight, "SWAP WEAPON")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::Tab)
@@ -647,7 +662,7 @@ pub fn spawn_local_controller(
                 ]
                 --
                 Action::<Take>::new()
-                ControlName("TAKE")
+                ControlName(ControlGroup::Collect, "TAKE")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::KeyT)
@@ -656,7 +671,7 @@ pub fn spawn_local_controller(
                 ]
                 --
                 Action::<ToggleLights>::new()
-                ControlName("LIGHTS")
+                ControlName(ControlGroup::Fly, "LIGHTS")
                 ~Press::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::KeyL)
@@ -665,7 +680,7 @@ pub fn spawn_local_controller(
                 ]
                 --
                 Action::<ToggleInventory>::new()
-                ControlName("INVENTORY (OPEN / CLOSE)")
+                ControlName(ControlGroup::Inventory, "OPEN / CLOSE")
                 ~Press::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::KeyI)
@@ -674,7 +689,7 @@ pub fn spawn_local_controller(
                 ]
                 --
                 Action::<InventoryMove>::new()
-                ControlName("INVENTORY: MOVE")
+                ControlName(ControlGroup::Inventory, "MOVE")
                 ~Press::new(BUTTON_ACTUATION)
                 Bindings [
                     {preset::cardinal::arrows()}
@@ -683,7 +698,7 @@ pub fn spawn_local_controller(
                 ]
                 --
                 Action::<InventoryConfirm>::new()
-                ControlName("INVENTORY: TAKE / USE / EQUIP / SWAP")
+                ControlName(ControlGroup::Inventory, "TAKE / USE / EQUIP / SWAP")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::Enter)
@@ -692,7 +707,7 @@ pub fn spawn_local_controller(
                 ]
                 --
                 Action::<InventoryThrow>::new()
-                ControlName("INVENTORY: THROW OUT")
+                ControlName(ControlGroup::Inventory, "THROW OUT")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::Backspace)
@@ -701,14 +716,34 @@ pub fn spawn_local_controller(
                 ]
                 --
                 Action::<InventoryBack>::new()
-                ControlName("INVENTORY: BACK / CLOSE")
+                ControlName(ControlGroup::Inventory, "BACK / CLOSE")
                 ~Press::new(BUTTON_ACTUATION)
                 Bindings [ Binding(GamepadButton::East) ]
             ]
-        })
+    });
+    controller.insert((device, gamepad_filter(device)));
+    controller
+}
+
+/// The ship's actions on `device` for [`ShipControls`] to name while there is no ship (the
+/// base station's settings): they never fire.
+pub fn spawn_listed_controls<'a>(
+    commands: &'a mut Commands,
+    device: InputDevice,
+) -> EntityCommands<'a> {
+    let mut controller = spawn_ship_actions(commands, device);
+    controller.insert(ContextActivity::<PlayerController>::INACTIVE);
+    controller
+}
+
+pub fn spawn_local_controller(
+    commands: &mut Commands,
+    device: InputDevice,
+    ship: Entity,
+    camera: Entity,
+) -> Entity {
+    spawn_ship_actions(commands, device)
         .insert((
-            device,
-            gamepad_filter(device),
             ControlledShip(ship),
             ControllerCamera(camera),
             LightSwitch::default(),
@@ -892,6 +927,7 @@ fn write_ship_input(
         &CanisterMounts,
         &Weapons,
         &TractorBeam,
+        &Salvage,
     )>,
     world: InventoryWorld,
     overlay_nodes: OverlayNodes,
@@ -915,7 +951,7 @@ fn write_ship_input(
         held_input,
     ) in &mut controllers
     {
-        let Ok((mut input, network_input, ship_tf, hold, mounts, weapons, beam)) =
+        let Ok((mut input, network_input, ship_tf, hold, mounts, weapons, beam, salvage)) =
             ships.get_mut(ship.0)
         else {
             continue;
@@ -1023,7 +1059,7 @@ fn write_ship_input(
                     CursorOver::View => None,
                 },
             };
-            let listing = world.listing(ship_position, beam, hold, mounts);
+            let listing = world.listing(ship_position, beam, hold, mounts, *salvage);
             overlay.step(&controls, now, &listing)
         } else {
             *overlay = InventoryOverlay::Closed;
@@ -1205,6 +1241,7 @@ impl InventoryWorld<'_, '_> {
         beam: &TractorBeam,
         hold: &Hold,
         mounts: &CanisterMounts,
+        salvage: Salvage,
     ) -> Listing {
         let mut pickups: Vec<(Entity, Thing, f32)> = self
             .pickups
@@ -1229,6 +1266,7 @@ impl InventoryWorld<'_, '_> {
                 let (body, contents) = self.derelicts.get(target).ok()?;
                 Some((target, body, contents))
             }),
+            salvage,
             canister: target.and_then(|target| Some((target, self.canisters.get(target).ok()?))),
         };
         Listing::new(
@@ -1281,8 +1319,8 @@ pub struct ShipControls<'w, 's> {
 
 impl ShipControls<'_, '_> {
     /// Each action of the ship of the player on `device`, in binding order, with what
-    /// they press for it (alternatives split by `/`).
-    pub fn rows(&self, device: InputDevice) -> Vec<(&'static str, String)> {
+    /// they press for it.
+    pub fn rows(&self, device: InputDevice) -> Vec<Control> {
         let Some((_, actions)) = self
             .controllers
             .iter()
@@ -1313,10 +1351,15 @@ impl ShipControls<'_, '_> {
                         labels.push(label);
                     }
                 }
-                (name.0, join_labels(labels))
+                let ControlName(group, name) = *name;
+                Control {
+                    group,
+                    name,
+                    input: join_labels(labels),
+                }
             })
             // Not on this device (strafing on a gamepad, for now).
-            .filter(|(_, input)| !input.is_empty())
+            .filter(|control| !control.input.is_empty())
             .collect()
     }
 }
@@ -1374,21 +1417,23 @@ pub fn key_label(key: KeyCode) -> String {
     }
 }
 
-/// Alternatives split by `/`, except the WASD keys of a direction, which read as one.
-fn join_labels(labels: Vec<String>) -> String {
-    let wasd = ["W", "A", "S", "D"];
-    if labels.len() >= wasd.len()
-        && wasd
+/// Alternatives split by `/`, except the keys of the four directions, which read as one.
+fn join_labels(mut labels: Vec<String>) -> String {
+    for (keys, name) in [
+        (["W", "A", "S", "D"], "WASD"),
+        (
+            ["ARROWUP", "ARROWLEFT", "ARROWDOWN", "ARROWRIGHT"],
+            "ARROWS",
+        ),
+        (["UP", "LEFT", "DOWN", "RIGHT"], "D-PAD"),
+    ] {
+        if keys
             .iter()
             .all(|key| labels.iter().any(|label| label == key))
-    {
-        let rest = labels
-            .iter()
-            .filter(|label| !wasd.contains(&label.as_str()));
-        return std::iter::once("WASD".to_string())
-            .chain(rest.cloned())
-            .collect::<Vec<_>>()
-            .join(" / ");
+        {
+            labels.retain(|label| !keys.contains(&label.as_str()));
+            labels.insert(0, name.into());
+        }
     }
     labels.join(" / ")
 }
@@ -1447,6 +1492,7 @@ mod tests {
                 CanisterMounts::default(),
                 Weapons::default(),
                 TractorBeam::Idle,
+                Salvage::Idle,
             ))
             .id();
         let camera = world.spawn_empty().id();
@@ -1698,6 +1744,13 @@ mod tests {
         }
     }
 
+    fn input_of<'a>(controls: &'a [Control], name: &str) -> Option<&'a str> {
+        controls
+            .iter()
+            .find(|control| control.name == name)
+            .map(|control| control.input.as_str())
+    }
+
     #[test]
     fn controls_are_named_for_the_device() {
         let (mut app, _) = app_with_player(|_| InputDevice::KeyboardMouse);
@@ -1705,17 +1758,17 @@ mod tests {
             .world_mut()
             .run_system_once(|controls: ShipControls| controls.rows(InputDevice::KeyboardMouse))
             .unwrap();
-        assert!(rows.contains(&("THRUST / TURN", "WASD".to_string())));
-        assert!(rows.contains(&("AIM", "MOUSE".to_string())));
+        assert!(input_of(&rows, "THRUST / TURN") == Some("WASD"));
+        assert!(input_of(&rows, "AIM") == Some("MOUSE"));
         let (mut app, _) = app_with_player(|_| InputDevice::Gamepad(Entity::PLACEHOLDER));
         let pad = InputDevice::Gamepad(Entity::PLACEHOLDER);
         let rows = app
             .world_mut()
             .run_system_once(move |controls: ShipControls| controls.rows(pad))
             .unwrap();
-        assert!(rows.contains(&("BRAKE", "LS".to_string())));
-        assert!(rows.contains(&("HOLD HEADING", "B".to_string())));
-        assert!(rows.contains(&("THRUST / TURN", "LEFT STICK".to_string())));
+        assert!(input_of(&rows, "BRAKE") == Some("LS"));
+        assert!(input_of(&rows, "HOLD HEADING") == Some("B"));
+        assert!(input_of(&rows, "THRUST / TURN") == Some("LEFT STICK"));
     }
 
     /// A button held when the menu closes (or the match starts) stays off until released.

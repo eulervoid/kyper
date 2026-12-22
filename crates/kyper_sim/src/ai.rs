@@ -722,6 +722,7 @@ pub(crate) fn choose_goals(
                 || contents
                     .0
                     .iter()
+                    .flatten()
                     .any(|&loot| sense.room_for_loot(loot) != Room::None)
         };
         // Once the beam is on, keep at it until the derelict is empty.
@@ -1211,7 +1212,7 @@ fn fly_to_goals(
                 if let Ok((derelict, _, body_position, rotation, body_velocity)) =
                     derelicts.get(body)
                     && let Some(spot) = derelict
-                        .nearest_sealed_spot(here, body_position, rotation, |_| false)
+                        .nearest_sealed_spot(here, body_position, rotation)
                         .or(wanted.first().map(|(spot, _)| *spot))
                 {
                     // Keep a standoff from the drifting hull on our side and beam the hatch

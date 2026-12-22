@@ -1,7 +1,7 @@
 // The media grid (see `media_grid.rs`): per view, the light reaching each texel of a grid
 // around its camera, at a few heights, for the media to read. One dispatch per view, after
 // its shadow passes: z = a height layer, the last z the sight layer.
-import super::slice_visibility::{lamp_clarity, lamp_clear, in_sight};
+import super::slice_visibility::{lamp_clarity, lamp_clear, lamp_spill, in_sight};
 import super::fog_shade::{fog_transmittance, star_through_fog};
 
 /// `GpuMediaGridView` in `media_grid.rs`.
@@ -84,6 +84,11 @@ fn distance_attenuation(distance_squared: f32, range: f32) -> f32 {
 /// Within this share of its range, a lamp lights the media as brightly as there.
 const MEDIA_LAMP_NEAR: f32 = 0.1;
 
+/// How far (m, per m above the plane) a lamp's light fades out behind the edge of what
+/// blocks it. Cut off at the edge at every height, it ended in a hard, stepped line in the
+/// fog over a rock's slope.
+const SPILL_PER_HEIGHT: f32 = 2.0;
+
 /// A workgroup's texels side by side: a tile of the grid at one height.
 const TILE_TEXELS: u32 = 8u;
 /// Most lamps a tile takes; past them, the rest leave it dark.
@@ -119,7 +124,10 @@ fn lamps_light(point: vec3<f32>, tile_lamp_total: u32) -> vec3<f32> {
         if brightness < 1e-4 {
             continue;
         }
-        let reach = lamp_clear(lamp.light_id, lamp.position.xy, lamp.radius, point.xy, 0u);
+        var reach = lamp_clear(lamp.light_id, lamp.position.xy, lamp.radius, point.xy, 0u);
+        if point.z > 0.0 && reach < 1.0 {
+            reach = max(reach, lamp_spill(lamp.light_id, lamp.position.xy, point.xy, SPILL_PER_HEIGHT * point.z));
+        }
         if reach <= 0.0 {
             continue;
         }

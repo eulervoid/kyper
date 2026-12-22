@@ -20,11 +20,17 @@ class Material(NamedTuple):
     color: Color
 
 
-HULL = Material("hull", Color("#8c877e"))  # warm grey ceramic
-PANEL = Material("panel", Color("#5c5952"))  # darker warm grey
+HULL = Material("hull", Color("#92969b"))  # cool grey ceramic
+PLATE = Material("plate", Color("#c3c7c8"))  # pale armour and radiator plates
+PANEL = Material("panel", Color("#555b62"))  # gunmetal: machinery and inset panels
 DARK = Material("dark", Color("#202226"))  # graphite: bolts, vents, mechanisms
 TEAL = Material("teal", Color("#2f6e66"))  # accent
-PEACH = Material("peach", Color("#a35f40"))  # accent
+PEACH = Material("peach", Color("#b4602c"))  # accent: safety orange
+COPPER = Material("copper", Color("#8f5a38"))  # coils, busbars and coolant lines
+HAZARD = Material("hazard", Color("#c79c2e"))  # warning stripes
+MARK = Material("mark", Color("#e4e6e2"))  # stencilled lines: datums, ticks, registration crosses
+ALERT = Material("alert", Color("#9c2f28"))  # hostile machinery
+OBSIDIAN = Material("obsidian", Color("#14161b"))  # the Guards' hulls
 GLASS = Material("glass", Color("#0f1d26"))  # cockpit glass and solar cells
 GLOW = Material("lamp.glow", Color("#c8ecff"))  # engine cores
 LENS = Material("lamp.lens", Color("#fff1d0"))  # headlights, searchlights, guide lights
@@ -37,6 +43,19 @@ SCORCH = Material("scorch", Color("#1f1b19"))  # burn marks on derelicts
 FOIL = Material("foil", Color("#86692f"))  # gold insulation foil on satellites
 TEAM = Material("team", Color("#36a6d9"))  # team paint: the client repaints it in the player's colour
 
+# The same materials after decades in the star's light: chalky, their colours washed out.
+BLEACHED_HULL = Material("bleached.hull", Color("#dcd8cc"))
+BLEACHED_PLATE = Material("bleached.plate", Color("#f2efe6"))
+BLEACHED_PANEL = Material("bleached.panel", Color("#a19d94"))
+BLEACHED_PAINT = Material("bleached.paint", Color("#dcbcae"))  # livery that was red once
+BLEACHED_ORANGE = Material("bleached.orange", Color("#d6b897"))
+BLEACHED_YELLOW = Material("bleached.yellow", Color("#ddd3ae"))
+BLEACHED_COPPER = Material("bleached.copper", Color("#6f8a7c"))  # verdigris
+BLEACHED_GLASS = Material("bleached.glass", Color("#48504f"))  # crazed and dull
+PRIMER = Material("primer", Color("#a98b78"))  # where the paint flaked off
+SOOT = Material("soot", Color("#4b4640"))  # blackened, further from a blast than `SCORCH`
+BLEACHED = [BLEACHED_HULL, BLEACHED_PLATE, BLEACHED_PANEL, BLEACHED_PAINT, BLEACHED_ORANGE, BLEACHED_YELLOW, BLEACHED_COPPER, BLEACHED_GLASS, PRIMER, SOOT]
+
 # A mining rig's running lamps, lit in turn in this order; one per lamp along each row.
 CHASE = [Material(f"lamp.chase.{n}", Color(f"#ffd27{n}")) for n in range(6)]
 # The crystal glow in a cargo pod's or container's window, one per pod.
@@ -45,4 +64,4 @@ CARGO = [Material(f"cargo.{n}", Color(f"#66ffc{n}")) for n in range(6)]
 # `CARGO`), hidden until the container is shot open.
 BREACH = [Material(f"breach.{n}", Color(f"#2b201{n}")) for n in range(6)]
 
-ALL = [HULL, PANEL, DARK, TEAL, PEACH, GLASS, GLOW, LENS, NAV_RED, NAV_GREEN, SIGNAL, BEACON, HOPPER, SCORCH, FOIL, TEAM, *CHASE, *CARGO, *BREACH]
+ALL = [HULL, PLATE, PANEL, DARK, TEAL, PEACH, COPPER, HAZARD, MARK, ALERT, OBSIDIAN, GLASS, GLOW, LENS, NAV_RED, NAV_GREEN, SIGNAL, BEACON, HOPPER, SCORCH, FOIL, TEAM, *BLEACHED, *CHASE, *CARGO, *BREACH]

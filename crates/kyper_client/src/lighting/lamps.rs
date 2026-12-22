@@ -67,6 +67,10 @@ fn bevy_intensity(intensity: f32) -> f32 {
     intensity * 4.0 * PI * PI
 }
 
+/// How high (m) over the plane a flare's light shines from, so it falls on the tops of the
+/// rocks around it, which are what the views see. What blocks it stays the plane's.
+const FLARE_LIGHT_HEIGHT: f32 = 5.0;
+
 /// The Bevy lights of a sim `LightSource`, children of its owner.
 #[derive(Component, Debug)]
 struct SimLightLamps {
@@ -79,19 +83,23 @@ struct SimLightLamps {
 struct SimCone;
 
 /// Keep a `PointLight` and a `SpotLight` on everything with a `LightSource`, shaped as its
-/// pool and cone, in its owner's colour.
+/// pool and cone, in its owner's colour. Not on mines: their warning light blinks, so the
+/// client draws it (`render::blink_mines`).
 fn shine_sim_lights(
     mut commands: Commands,
     looks: Res<LampLooks>,
-    sources: Query<(
-        Entity,
-        &LightSource,
-        &GlobalTransform,
-        Option<&SimLightLamps>,
-        Has<Sentry>,
-        Has<Flare>,
-        Has<MiningRig>,
-    )>,
+    sources: Query<
+        (
+            Entity,
+            &LightSource,
+            &GlobalTransform,
+            Option<&SimLightLamps>,
+            Has<Sentry>,
+            Has<Flare>,
+            Has<MiningRig>,
+        ),
+        Without<Mine>,
+    >,
     switched_off: Query<(Entity, &SimLightLamps), Without<LightSource>>,
     mut pools: Query<(&mut PointLight, &mut PlaneLamp), Without<SpotLight>>,
     mut cones: Query<(&mut SpotLight, &mut PlaneLamp, &mut Transform), Without<PointLight>>,
@@ -110,6 +118,7 @@ fn shine_sim_lights(
                         Name::new("Pool light"),
                         PointLight::default(),
                         PlaneLamp::default(),
+                        Transform::from_xyz(0.0, 0.0, if flare { FLARE_LIGHT_HEIGHT } else { 0.0 }),
                         ChildOf(owner),
                     ))
                     .id();

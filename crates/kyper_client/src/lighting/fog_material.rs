@@ -61,7 +61,7 @@ const NOISE_CHANNELS: [&[(usize, f32)]; 4] = [
 /// The fog's noise: smooth value noise in a 3D texture that tiles, four noises in its
 /// channels (`NOISE_CHANNELS`).
 #[derive(Resource)]
-pub struct FogNoise(Handle<Image>);
+pub struct FogNoise(pub(super) Handle<Image>);
 
 impl FromWorld for FogNoise {
     fn from_world(world: &mut World) -> Self {
@@ -123,16 +123,16 @@ struct FogParams {
 }
 
 /// How a kind of cloud looks at its edge.
-struct FogLooks {
+pub(super) struct FogLooks {
     /// How far into the cloud the noise eats (0..1): near 0, only the outermost rim breaks
     /// up; near 1, the thin parts are all wisps.
-    wispiness: f32,
+    pub wispiness: f32,
     /// Size (m) of the noise's billows.
-    noise_scale: f32,
+    pub noise_scale: f32,
 }
 
 impl FogLooks {
-    fn of(kind: FogKind) -> Self {
+    pub fn of(kind: FogKind) -> Self {
         let (wispiness, noise_scale) = match kind {
             FogKind::Heap => (0.75, 7.0),
             FogKind::Bank => (0.65, 9.0),

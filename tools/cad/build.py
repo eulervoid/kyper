@@ -1,12 +1,13 @@
 """Assemble ship configurations from parts, export them as glTF and render previews.
 
-    cd tools/cad && uv run python build.py <out_dir> [--render]
+    cd tools/cad && uv run python build.py <out_dir> [--render] [<game model>...]
 
 Writes `<out_dir>/<config>.glb` per configuration and `<out_dir>/parts/<part>.glb` per
-part. The game's models (player ship and its turrets, sentry, derelicts, transport,
-canister, the mining rig, the clamp arms, the ram bow) go straight to the client's `assets/models/`. With `--render`, Blender renders
+part. The game's models (`GAME_MODELS`: the ships' turrets and modules, the hazards, the
+Guards, the items, sentry, derelicts, transport, canister, mining rig and clamp arms) go
+straight to the client's `assets/models/`. With `--render`, Blender renders
 previews next to the ships and parts, and to `<out_dir>/models/` for the game's models
-(see `render.py`).
+(see `render.py`). Naming game models builds only those. Builds run in parallel.
 """
 
 import json
@@ -14,10 +15,11 @@ import pathlib
 import struct
 import subprocess
 import sys
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
 from build123d import Compound, Cylinder, Pos, export_gltf
 
-from kyper_cad import bow, canister, clamp, derelicts, hull, parts, player, rig, sentry, style, transport
+from kyper_cad import bow, canister, clamp, derelicts, hazards, hull, items, modules, parts, player, rig, sentry, style, transport, turrets
 from kyper_cad.common import MIN_Z
 
 BLENDER = "/Applications/Blender.app/Contents/MacOS/Blender"
@@ -114,10 +116,10 @@ PARTS = {
 # The game's models (`kyper_client/src/models.rs`), not assembled from sockets.
 GAME_MODELS = {
     "ship": player.ship,
-    "mining_laser_turret": player.mining_laser_turret,
-    "cannon_turret": player.cannon_turret,
-    "charge_cannon_turret": player.charge_cannon_turret,
-    "grenade_launcher_turret": player.grenade_launcher_turret,
+    "mining_laser_turret": turrets.mining_laser_turret,
+    "cannon_turret": turrets.cannon_turret,
+    "charge_cannon_turret": turrets.charge_cannon_turret,
+    "grenade_launcher_turret": turrets.grenade_launcher_turret,
     "sentry_base": sentry.base,
     "sentry_head": sentry.head,
     "wreck": derelicts.wreck,
@@ -129,7 +131,38 @@ GAME_MODELS = {
     "rig_beacon": rig.beacon,
     "clamp_upper_arm": clamp.upper_arm,
     "clamp_forearm": clamp.forearm,
-    "ram_bow": bow.ram_bow,
+    "mine": hazards.mine,
+    "seeker": hazards.seeker,
+    "grappler": hazards.grappler,
+    "scavenger": hazards.scavenger,
+    "nest": hazards.nest,
+    "probe_basic": hazards.basic_probe,
+    "probe_drone": hazards.drone_probe,
+    "decoy": hazards.decoy,
+    "guard_ship": hazards.guard_ship,
+    "guard_scout": hazards.guard_scout,
+    "guard_probe": hazards.guard_probe,
+    "pickup_bracket": items.pickup_bracket,
+    "item_shield_charge": items.shield_charge,
+    "item_repair_kit": items.repair_kit,
+    "item_flare": items.flare,
+    "item_smoke": items.smoke,
+    "item_rocket": items.rocket,
+    # The ship's modules.
+    "bow_basic": modules.basic_bow,
+    "bow_ram": bow.ram_bow,
+    "core_basic": modules.basic_core,
+    "core_large": modules.large_core,
+    "core_fusion": modules.fusion_core,
+    "frame": modules.frame,
+    "cargo_pod": modules.cargo_pod,
+    "stern": modules.stern,
+    "engine_small": modules.small_engine,
+    "engine_large": modules.large_engine,
+    "engine_vectored": modules.vectored_engine,
+    "jets_basic": modules.basic_jets,
+    "jets_strong": modules.strong_jets,
+    "jets_vectored": modules.vectored_jets,
 }
 
 
@@ -200,30 +233,65 @@ def name_materials(path):
     path.write_bytes(struct.pack("<4sII", b"glTF", 2, 12 + len(chunk) + len(rest)) + chunk + rest)
 
 
+# Builds and previews at a time: each holds a core, and a preview the GPU.
+BUILD_WORKERS = 6
+RENDER_WORKERS = 3
+
+
+def build_ship(name, out_dir):
+    return export(assemble_ship(name, CONFIGS[name]), out_dir / f"{name}.glb"), out_dir
+
+
+def build_part(name, out_dir):
+    return export(PARTS[name](), out_dir / "parts" / f"{name}.glb"), out_dir / "parts"
+
+
+def build_game_model(name, out_dir):
+    # Seen at gameplay zoom: coarse enough to keep the triangle count down.
+    model = export(GAME_MODELS[name](), MODELS_DIR / f"{name}.glb", linear_deflection=4.0, angular_deflection=0.35)
+    return model, out_dir / "models"
+
+
+def render_previews(preview_dir, models):
+    preview_dir.mkdir(parents=True, exist_ok=True)
+    render = pathlib.Path(__file__).with_name("render.py")
+    subprocess.run(
+        [BLENDER, "-b", "--factory-startup", "--python", str(render), "--", str(preview_dir), *map(str, models)],
+        check=True,
+        capture_output=True,
+    )
+
+
 def main():
-    out_dir = pathlib.Path(sys.argv[1]).resolve()
-    exported = []  # (model, preview dir)
-    for name, config in CONFIGS.items():
-        exported.append((export(assemble_ship(name, config), out_dir / f"{name}.glb"), out_dir))
-        print("built", name)
-    for name, build in PARTS.items():
-        exported.append((export(build(), out_dir / "parts" / f"{name}.glb"), out_dir / "parts"))
-        print("built part", name)
-    for name, build in GAME_MODELS.items():
-        # Seen at gameplay zoom: coarse enough to keep the triangle count down.
-        model = export(build(), MODELS_DIR / f"{name}.glb", linear_deflection=4.0, angular_deflection=0.35)
-        exported.append((model, out_dir / "models"))
-        print("built game model", name)
+    arguments = [argument for argument in sys.argv[1:] if argument != "--render"]
+    out_dir, named = pathlib.Path(arguments[0]).resolve(), arguments[1:]
+    unknown = set(named) - set(GAME_MODELS)
+    if unknown:
+        raise SystemExit(f"no such game model: {', '.join(sorted(unknown))}")
+    jobs = [(build_game_model, name) for name in named or GAME_MODELS]
+    if not named:
+        jobs += [(build_ship, name) for name in CONFIGS] + [(build_part, name) for name in PARTS]
+    exported, failed = {}, []  # exported: preview dir -> models
+    with ProcessPoolExecutor(BUILD_WORKERS) as pool:
+        futures = [(name, pool.submit(build, name, out_dir)) for build, name in jobs]
+        for name, future in futures:
+            try:
+                model, preview_dir = future.result()
+            except Exception as error:
+                failed.append(name)
+                print(f"FAILED {name}: {error!r}", flush=True)
+                continue
+            exported.setdefault(preview_dir, []).append(model)
+            print("built", name, flush=True)
     if "--render" in sys.argv:
-        render = pathlib.Path(__file__).with_name("render.py")
-        for model, preview_dir in exported:
-            preview_dir.mkdir(parents=True, exist_ok=True)
-            subprocess.run(
-                [BLENDER, "-b", "--factory-startup", "--python", str(render), "--", str(preview_dir), str(model)],
-                check=True,
-                capture_output=True,
-            )
-        print("rendered", len(exported), "models")
+        # A few models per Blender, so its start-up isn't paid for each.
+        batches = [(preview_dir, models[start::RENDER_WORKERS]) for preview_dir, models in exported.items() for start in range(RENDER_WORKERS)]
+        with ThreadPoolExecutor(RENDER_WORKERS) as pool:
+            list(pool.map(lambda batch: render_previews(*batch), [batch for batch in batches if batch[1]]))
+        print("rendered", sum(map(len, exported.values())), "models")
+    if failed:
+        raise SystemExit(f"failed: {', '.join(failed)}")
 
 
-main()
+if __name__ == "__main__":
+    main()

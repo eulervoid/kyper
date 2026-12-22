@@ -380,7 +380,7 @@ pub(crate) fn plugin(app: &mut App) {
                 // splits instead.
                 chip_asteroids
                     .in_set(SimSet::Destruction)
-                    .before(crate::explosion::apply_explosions)
+                    .before(crate::explosion::apply_blasts)
                     .run_if(is_authoritative),
                 // Clients see the pieces through replication: a client splitting a rock its
                 // prediction destroyed would keep pieces the server never made.

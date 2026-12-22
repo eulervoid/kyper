@@ -10,6 +10,9 @@ struct FogCloudShade {
     radius: f32,
     first_blob: u32,
     blob_count: u32,
+    /// `FogLooks` in `fog_material.rs`, for the sheets (`fog_sheets.wesl`).
+    wispiness: f32,
+    noise_scale: f32,
 }
 
 /// `GpuFogClouds` in `media_grid.rs`.
@@ -100,4 +103,21 @@ fn fog_transmittance_of(depth: f32) -> f32 {
 /// The share of the star's light the fog lets through to `point` (`star_fog_depth`).
 fn star_through_fog(point: vec3<f32>, towards_star: vec3<f32>) -> f32 {
     return fog_transmittance_of(star_fog_depth(point, towards_star));
+}
+
+/// Heights (m) of the fog sheets (`fog_sheets.wesl`), one per channel of their maps.
+const SHEET_HEIGHTS: vec4<f32> = vec4(-2.2, 0.2, 1.7, 3.0);
+/// Heights (m) the fog has thinned out to nothing at, below the lowest and above the top.
+const SHEETS_BOTTOM: f32 = -4.0;
+const SHEETS_TOP: f32 = 4.0;
+
+/// How much each fog sheet counts at `height`: between two sheets, the fog changes evenly
+/// from one to the other.
+fn sheet_weights(height: f32) -> vec4<f32> {
+    let below = vec4(SHEETS_BOTTOM, SHEET_HEIGHTS.xyz);
+    let above = vec4(SHEET_HEIGHTS.yzw, SHEETS_TOP);
+    return saturate(min(
+        (height - below) / (SHEET_HEIGHTS - below),
+        (above - height) / (above - SHEET_HEIGHTS),
+    ));
 }

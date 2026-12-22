@@ -25,6 +25,7 @@ use crate::hud::item_color;
 use crate::render::{
     CANNON_COLOR, CHARGE_CANNON_COLOR, GRENADE_LAUNCHER_COLOR, LOCAL_SHIP_COLOR, MINING_LASER_COLOR,
 };
+use crate::ship_model::CORE_GLOW_COLOR;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<IconImages>()
@@ -196,6 +197,9 @@ fn rasterize(icon: Icon, size: UVec2, ui_scale: f32) -> Image {
         dash: None,
     };
     icon.draw(&mut sketch);
+    if magnification >= DETAIL_MAGNIFICATION {
+        drafting_marks(&mut sketch, icon.size());
+    }
     // tiny-skia stores premultiplied alpha; the UI blends straight alpha.
     let data = sketch
         .pixmap
@@ -217,6 +221,57 @@ fn rasterize(icon: Icon, size: UVec2, ui_scale: f32) -> Image {
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::RENDER_WORLD,
     )
+}
+
+/// From how many times its own size on an icon shows the drawing's construction: smaller,
+/// the marks would only clutter it.
+const DETAIL_MAGNIFICATION: f32 = 2.5;
+
+/// What a drawing is set out with, faint round a large icon: dash-dotted centre lines, a
+/// graduated scale along the foot and register marks in the top corners.
+fn drafting_marks(sketch: &mut Sketch, size: Vec2) {
+    sketch.width = 0.6;
+    sketch.dash = None;
+    sketch.ink = 0.3;
+    let center = size / 2.0;
+    for (from, to) in [
+        ((center.x, 0.0), (center.x, size.y)),
+        ((0.0, center.y), (size.x, center.y)),
+    ] {
+        centre_line(sketch, from, to);
+    }
+    sketch.ink = 0.5;
+    let foot = size.y - 0.2;
+    sketch.line((0.0, foot), (size.x, foot));
+    let divisions = 20;
+    for division in 0..=divisions {
+        let x = 0.1 + (size.x - 0.2) * division as f32 / divisions as f32;
+        let height = if division % 5 == 0 { 0.9 } else { 0.45 };
+        sketch.line((x, foot), (x, foot - height));
+    }
+    for (x, inwards) in [(0.2, 1.0), (size.x - 0.2, -1.0)] {
+        sketch.polyline(&[(x, 1.4), (x, 0.2), (x + inwards * 1.2, 0.2)]);
+    }
+}
+
+/// A line of long dashes and dots, as an axis of symmetry is drawn.
+fn centre_line(sketch: &mut Sketch, from: Point, to: Point) {
+    const DASH: f32 = 1.6;
+    const DOT: f32 = 0.3;
+    const SPACE: f32 = 0.5;
+    let (from, to) = (Vec2::from(from), Vec2::from(to));
+    let length = from.distance(to);
+    let at = |distance: f32| {
+        let point = from.lerp(to, distance.min(length) / length);
+        (point.x, point.y)
+    };
+    let mut distance = 0.0;
+    while distance < length {
+        sketch.line(at(distance), at(distance + DASH));
+        distance += DASH + SPACE;
+        sketch.line(at(distance), at(distance + DOT));
+        distance += DOT + SPACE;
+    }
 }
 
 /// A pen on an icon's pixmap, in the icon's units ([`Icon::size`]) from its top left
@@ -370,37 +425,78 @@ fn hull(sketch: &mut Sketch) {
     sketch.line((6.0, 2.5), (6.0, 11.0));
 }
 
-/// A turret from above, barrel up: its round base and what it fires through.
+/// A turret from above, barrel up, as its model is built
+/// (`tools/cad/kyper_cad/turrets.py`): its housing and what it fires through.
 fn weapon(sketch: &mut Sketch, kind: WeaponKind) {
-    let base = (7.0, 9.5);
-    sketch.circle(base, 3.5);
     match kind {
+        // An armoured wedge, a slotted jacket and a broad muzzle brake.
         WeaponKind::Cannon => {
-            sketch.polygon(&[(6.0, 0.5), (8.0, 0.5), (8.0, 6.0), (6.0, 6.0)]);
+            sketch.polygon(&[
+                (5.2, 6.8),
+                (8.8, 6.8),
+                (10.8, 9.0),
+                (10.8, 11.5),
+                (9.5, 13.4),
+                (4.5, 13.4),
+                (3.2, 11.5),
+                (3.2, 9.0),
+            ]);
+            sketch.polyline(&[(5.9, 6.8), (5.9, 2.2), (8.1, 2.2), (8.1, 6.8)]);
+            sketch.polygon(&[(4.5, 0.6), (9.5, 0.6), (9.5, 2.2), (4.5, 2.2)]);
+            sketch.ink = 0.55;
+            for y in [3.6, 5.0] {
+                sketch.line((5.9, y), (8.1, y));
+            }
+            sketch.fill_circle((7.0, 10.4), 1.1);
         }
+        // Twin rails with coils down their outsides, capacitors splayed at the back.
         WeaponKind::ChargeCannon => {
-            sketch.line((5.0, 0.5), (5.0, 6.5));
-            sketch.line((9.0, 0.5), (9.0, 6.5));
-            sketch.ink = 0.6;
-            for y in [2.0, 4.0] {
-                sketch.line((5.0, y), (9.0, y));
+            sketch.polygon(&[
+                (5.2, 7.5),
+                (8.8, 7.5),
+                (9.2, 10.0),
+                (8.6, 13.4),
+                (5.4, 13.4),
+                (4.8, 10.0),
+            ]);
+            for side in [-1.0, 1.0] {
+                let x = 7.0 + side * 1.4;
+                sketch.line((x, 0.4), (x, 7.5));
+                for y in [1.8, 3.6, 5.4] {
+                    sketch.line((x, y), (x + side * 2.0, y));
+                }
+                sketch.line((7.0 + side * 2.2, 9.4), (7.0 + side * 5.0, 12.4));
+                sketch.line((7.0 + side * 2.1, 11.2), (7.0 + side * 3.6, 13.4));
+            }
+            sketch.ink = 0.55;
+            sketch.line((7.0, 9.0), (7.0, 12.0));
+        }
+        // A revolver drum behind a fat, short barrel.
+        WeaponKind::GrenadeLauncher => {
+            sketch.polygon(&[(4.6, 1.4), (9.4, 1.4), (9.4, 6.4), (4.6, 6.4)]);
+            sketch.line((3.8, 1.4), (10.2, 1.4));
+            sketch.polygon(&[(3.0, 6.4), (11.0, 6.4), (11.0, 12.4), (3.0, 12.4)]);
+            sketch.line((5.0, 13.6), (9.0, 13.6));
+            sketch.ink = 0.55;
+            for x in [5.7, 8.3] {
+                sketch.line((x, 6.4), (x, 12.4));
+            }
+            sketch.line((4.6, 3.6), (9.4, 3.6));
+        }
+        // A round optics drum, a thin emitter and the wide focusing hoop on its rods.
+        WeaponKind::MiningLaser => {
+            let drum = (7.0, 10.2);
+            sketch.circle(drum, 3.3);
+            sketch.line((7.0, 6.9), (7.0, 2.6));
+            sketch.line((3.8, 1.0), (10.2, 1.0));
+            sketch.polyline(&[(4.4, 1.0), (7.0, 5.0), (9.6, 1.0)]);
+            sketch.ink = 0.55;
+            sketch.circle(drum, 1.7);
+            for x in [2.4, 11.6] {
+                sketch.line((x, 9.0), (x, 13.4));
             }
         }
-        WeaponKind::GrenadeLauncher => {
-            sketch.polygon(&[(4.5, 1.5), (9.5, 1.5), (9.5, 6.0), (4.5, 6.0)]);
-            sketch.ink = 0.6;
-            sketch.line((4.5, 3.0), (9.5, 3.0));
-        }
-        WeaponKind::MiningLaser => {
-            sketch.polygon(&[(6.0, 4.0), (8.0, 4.0), (8.0, 6.0), (6.0, 6.0)]);
-            sketch.ink = 0.7;
-            sketch.dash = Some(1.0);
-            sketch.line((7.0, 0.0), (7.0, 4.0));
-        }
     }
-    sketch.ink = 0.5;
-    sketch.dash = None;
-    sketch.fill_circle(base, 1.0);
 }
 
 fn item(sketch: &mut Sketch, kind: ItemKind) {
@@ -447,6 +543,28 @@ fn item(sketch: &mut Sketch, kind: ItemKind) {
             }
             sketch.fill_circle((7.0, 7.0), 1.2);
         }
+        ItemKind::EmpRocket => {
+            sketch.polyline(&[
+                (3.0, 13.5),
+                (3.0, 4.0),
+                (4.75, 0.5),
+                (6.5, 4.0),
+                (6.5, 13.5),
+            ]);
+            sketch.line((3.0, 10.5), (6.5, 10.5));
+            sketch.polyline(&[(12.0, 2.0), (9.0, 7.0), (12.5, 7.0), (9.5, 12.5)]);
+        }
+        ItemKind::EmpMine => {
+            sketch.circle((7.0, 7.0), 4.2);
+            for spike in 0..4 {
+                let angle = (spike as f32 + 0.5) * TAU / 4.0;
+                sketch.line(
+                    on_circle((7.0, 7.0), 4.2, angle),
+                    on_circle((7.0, 7.0), 6.8, angle),
+                );
+            }
+            sketch.polyline(&[(8.0, 4.0), (5.8, 7.3), (8.3, 7.0), (6.2, 10.2)]);
+        }
         ItemKind::Rocket => {
             sketch.polygon(&[(7.0, 0.5), (9.0, 3.5), (9.0, 10.0), (5.0, 10.0), (5.0, 3.5)]);
             sketch.polyline(&[(5.0, 7.5), (2.5, 11.0), (5.0, 11.0)]);
@@ -456,7 +574,11 @@ fn item(sketch: &mut Sketch, kind: ItemKind) {
             sketch.line((7.0, 11.0), (7.0, 14.0));
         }
         ItemKind::Mine => {
-            sketch.circle((7.0, 7.0), 3.5);
+            let casing: Vec<Point> = (0..8)
+                .map(|corner| on_circle((7.0, 7.0), 3.9, (corner as f32 + 0.5) * TAU / 8.0))
+                .collect();
+            sketch.polygon(&casing);
+            sketch.fill_circle((7.0, 7.0), 1.2);
             for spike in 0..8 {
                 let angle = spike as f32 * TAU / 8.0;
                 sketch.line(
@@ -515,12 +637,16 @@ fn module_icon(sketch: &mut Sketch, module: Module) {
             sketch.line((7.0, 3.0), (7.0, 12.5));
         }
         Module::Bow(Bow::Ram) => {
-            sketch.polygon(&[(1.0, 1.0), (13.0, 1.0), (13.0, 4.0), (1.0, 4.0)]);
-            sketch.polygon(&[(3.0, 4.0), (11.0, 4.0), (11.0, 12.5), (3.0, 12.5)]);
-            // The plate's hatching, as a section is drawn.
+            // A blunt armoured head on shock absorbers.
+            sketch.polygon(&[(3.5, 1.0), (10.5, 1.0), (12.5, 4.5), (1.5, 4.5)]);
+            sketch.polygon(&[(2.5, 7.0), (11.5, 7.0), (11.5, 12.5), (2.5, 12.5)]);
+            for x in [4.5, 9.5] {
+                sketch.line((x, 4.5), (x, 7.0));
+            }
+            // The head's hatching, as a section is drawn.
             sketch.ink = 0.55;
-            for x in [2.0, 5.0, 8.0, 11.0] {
-                sketch.line((x, 4.0), (x + 2.0, 1.0));
+            for x in [3.0, 5.5, 8.0] {
+                sketch.line((x, 4.5), (x + 2.3, 1.0));
             }
         }
         Module::Core(core) => {
@@ -529,11 +655,17 @@ fn module_icon(sketch: &mut Sketch, module: Module) {
                 Core::Basic => 4.0,
                 Core::Large | Core::Fusion => 6.0,
             };
+            // Chamfered, as the armour plates on its corners are.
+            let cut = half * 0.4;
             sketch.polygon(&[
-                (7.0 - half, 7.0 - half),
-                (7.0 + half, 7.0 - half),
-                (7.0 + half, 7.0 + half),
-                (7.0 - half, 7.0 + half),
+                (7.0 - half + cut, 7.0 - half),
+                (7.0 + half - cut, 7.0 - half),
+                (7.0 + half, 7.0 - half + cut),
+                (7.0 + half, 7.0 + half - cut),
+                (7.0 + half - cut, 7.0 + half),
+                (7.0 - half + cut, 7.0 + half),
+                (7.0 - half, 7.0 + half - cut),
+                (7.0 - half, 7.0 - half + cut),
             ]);
             match core {
                 Core::Basic => sketch.circle(center, 2.0),
@@ -567,13 +699,20 @@ fn module_icon(sketch: &mut Sketch, module: Module) {
             }
         }
         Module::CargoPod => {
-            sketch.polygon(&[(2.0, 1.0), (12.0, 1.0), (12.0, 13.0), (2.0, 13.0)]);
-            sketch.line((2.0, 3.5), (12.0, 3.5));
-            // A crate in the hold.
-            sketch.ink = 0.6;
-            sketch.polygon(&[(4.5, 6.0), (9.5, 6.0), (9.5, 11.0), (4.5, 11.0)]);
-            sketch.line((4.5, 6.0), (9.5, 11.0));
-            sketch.line((9.5, 6.0), (4.5, 11.0));
+            // Two banded drums either side of the keel, the fill gauge across them.
+            for x in [0.8, 8.4] {
+                sketch.polygon(&[(x, 3.0), (x + 4.8, 3.0), (x + 4.8, 11.0), (x, 11.0)]);
+            }
+            for y in [3.8, 10.2] {
+                sketch.line((5.6, y), (8.4, y));
+            }
+            sketch.ink = 0.55;
+            for x in [2.4, 4.0, 10.0, 11.6] {
+                sketch.line((x, 3.0), (x, 11.0));
+            }
+            sketch.dash = Some(1.0);
+            sketch.line((0.8, 7.0), (13.2, 7.0));
+            sketch.dash = None;
         }
         Module::Stern => {
             sketch.polygon(&[(2.0, 1.0), (12.0, 1.0), (10.0, 8.5), (4.0, 8.5)]);
@@ -713,8 +852,6 @@ pub fn accent_color(thing: Thing) -> Color {
 
 /// The flames of engines, jets and rockets.
 const FLAME_COLOR: Color = Color::srgb(1.0, 0.6, 0.25);
-/// The glow of a ship's core.
-const CORE_GLOW_COLOR: Color = Color::srgb(0.4, 1.0, 0.8);
 
 /// The drill from the side: the ship's bow at the bottom, nose up, the rock along the top
 /// (a hatched line, as a surface is drawn), and the clamp arms (hinged, with a claw) and

@@ -454,7 +454,7 @@ pub(crate) fn plugin(app: &mut App) {
             // Before `split_asteroids` despawns the broken asteroid.
             spill_broken_deposits
                 .in_set(SimSet::Destruction)
-                .after(crate::explosion::apply_explosions)
+                .after(crate::explosion::apply_blasts)
                 .before(crate::asteroid::split_asteroids)
                 .run_if(is_authoritative),
         );

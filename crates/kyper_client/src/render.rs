@@ -7,9 +7,6 @@
 //! scavengers and nests are drawn only in the views whose player sees or glimpses them, as
 //! faintly as they are glimpsed (`crate::glimpse`).
 
-use std::collections::HashMap;
-use std::f32::consts::FRAC_PI_2;
-
 use bevy::{
     app::{HierarchyPropagatePlugin, Propagate, PropagateSet},
     asset::RenderAssetUsages,
@@ -47,8 +44,13 @@ pub const REPAIR_KIT_COLOR: Color = Color::srgb(1.0, 0.6, 0.25);
 pub const ROCKET_COLOR: Color = Color::srgb(1.0, 0.5, 0.25);
 /// Signal pink: probes, their pickups and their scan rings.
 pub const PROBE_COLOR: Color = Color::srgb(1.0, 0.45, 0.75);
-/// A dropped mine's, red like the mines' lights.
-pub const MINE_COLOR: Color = Color::srgb(1.0, 0.22, 0.3);
+/// The field's mines, their lights.
+const FIELD_MINE_COLOR: Color = Color::srgb(1.0, 0.22, 0.3);
+/// Mines ships carry and drop: their pickups and lights. Blue, as far from the field's red
+/// as the crystals' colours leave room for.
+pub const DROPPED_MINE_COLOR: Color = Color::srgb(0.25, 0.45, 1.0);
+/// Electric cyan: EMP rockets and mines, their pulses and the arcs over the ships they hit.
+pub const EMP_COLOR: Color = Color::srgb(0.3, 0.95, 1.0);
 /// A burning flare is white-hot.
 pub const FLARE_COLOR: Color = Color::srgb(1.0, 0.95, 0.7);
 pub const SMOKE_COLOR: Color = Color::srgb(0.75, 0.78, 0.82);
@@ -83,13 +85,16 @@ use crate::{
     glimpse::DrawnClarity,
     guards::{GuardModelAssets, insert_guard_model},
     gun::Barrel,
+    icons::accent_color,
     input::{BeamLock, ControlledShip},
     lighting::{
         Finish, GlowMaterial, LightPool, MediaGrid, OcclusionLooks, RockTexture, SceneBuffers,
         SceneMaterial, SightFog, additive_glow, rock_scene_material, scene_material,
     },
     models::{Model, ModelLamp, Models, SENTRY_HEAD_SEAT, SHIP_TURRET_SEAT},
-    ship_model::{ShipModelAssets, ShipModelPart, insert_ship_model, module_mesh, thruster_layout},
+    ship_model::{
+        ShipModelAssets, ShipModelPart, insert_module_pickup, insert_ship_model, thruster_layout,
+    },
     thruster::{Thruster, Thrusters},
 };
 
@@ -122,6 +127,7 @@ pub fn plugin(app: &mut App) {
         .add_observer(add_projectile_visuals)
         .add_observer(add_pickup_visuals)
         .add_observer(add_mine_visuals)
+        .add_observer(add_mine_light)
         .add_observer(add_seeker_visuals)
         .add_observer(add_probe_visuals)
         .add_observer(add_flare_visuals)
@@ -163,7 +169,7 @@ pub fn plugin(app: &mut App) {
                 draw_beams::<0>,
                 draw_beams::<1>,
                 light_beams,
-                blink_armed_mines,
+                blink_mines,
                 point_seeker_flames,
                 aim_sentries,
                 fill_nests,
@@ -206,19 +212,16 @@ pub fn plugin(app: &mut App) {
 #[derive(Resource)]
 struct SolidMaterials {
     asteroid: Handle<SceneMaterial>,
-    mine: Handle<SceneMaterial>,
-    mine_light: Handle<SceneMaterial>,
-    seeker: Handle<SceneMaterial>,
+    field_mine: MineMaterials,
+    dropped_mine: MineMaterials,
+    emp_mine: MineMaterials,
+    flare_glow: Handle<SceneMaterial>,
     seeker_flame: Handle<SceneMaterial>,
-    probe: Handle<SceneMaterial>,
     probe_light: Handle<SceneMaterial>,
     flare: Handle<SceneMaterial>,
     decoy_light: Handle<SceneMaterial>,
-    grappler: Handle<SceneMaterial>,
     grappler_lens: Handle<SceneMaterial>,
-    scavenger: Handle<SceneMaterial>,
     scavenger_lens: Handle<SceneMaterial>,
-    nest: Handle<SceneMaterial>,
     nest_store: Handle<SceneMaterial>,
     local_ship: ShipMaterials,
     other_ship: ShipMaterials,
@@ -228,6 +231,12 @@ struct SolidMaterials {
 
 pub(crate) const LOCAL_SHIP_COLOR: Color = Color::srgb(0.3, 0.8, 1.0);
 const OTHER_SHIP_COLOR: Color = Color::srgb(1.0, 0.4, 0.3);
+
+/// What a mine's blinking light is drawn with.
+struct MineMaterials {
+    light: Handle<SceneMaterial>,
+    glow: Handle<SceneMaterial>,
+}
 
 struct ShipMaterials {
     color: Color,
@@ -288,6 +297,22 @@ impl FromWorld for SolidMaterials {
                 ),
             }
         };
+        let mine = |world: &mut World, color: Color| MineMaterials {
+            light: scene(
+                world,
+                StandardMaterial {
+                    base_color: (color.to_linear() * 9.0).into(),
+                    unlit: true,
+                    ..default()
+                },
+                SightFog::Fogged,
+            ),
+            glow: scene(
+                world,
+                additive_glow(color.to_linear() * MINE_GLOW_BRIGHTNESS),
+                SightFog::Fogged,
+            ),
+        };
         let rock_texture = world.resource::<RockTexture>().clone();
         Self {
             asteroid: world
@@ -300,29 +325,13 @@ impl FromWorld for SolidMaterials {
                     }),
                     &rock_texture,
                 )),
-            mine: lit(
+            field_mine: mine(world, FIELD_MINE_COLOR),
+            dropped_mine: mine(world, DROPPED_MINE_COLOR),
+            emp_mine: mine(world, EMP_COLOR),
+            flare_glow: scene(
                 world,
-                Finish::HULL,
-                Color::srgb(0.35, 0.33, 0.32),
-                LinearRgba::BLACK,
-                SightFog::Fogged,
-            ),
-            mine_light: scene(
-                world,
-                StandardMaterial {
-                    base_color: Color::WHITE,
-                    emissive: LinearRgba::rgb(14.0, 1.5, 0.6),
-                    unlit: true,
-                    ..default()
-                },
-                SightFog::Fogged,
-            ),
-            seeker: lit(
-                world,
-                Finish::HULL,
-                Color::srgb(0.45, 0.2, 0.18),
-                LinearRgba::rgb(0.08, 0.0, 0.0),
-                SightFog::Fogged,
+                additive_glow(LinearRgba::from(FLARE_COLOR) * FLARE_GLOW_BRIGHTNESS),
+                SightFog::Unfogged,
             ),
             seeker_flame: scene(
                 world,
@@ -332,13 +341,6 @@ impl FromWorld for SolidMaterials {
                     unlit: true,
                     ..default()
                 },
-                SightFog::Fogged,
-            ),
-            probe: lit(
-                world,
-                Finish::HULL,
-                Color::srgb(0.32, 0.3, 0.33),
-                LinearRgba::BLACK,
                 SightFog::Fogged,
             ),
             probe_light: scene(
@@ -372,13 +374,6 @@ impl FromWorld for SolidMaterials {
                 },
                 SightFog::Fogged,
             ),
-            grappler: lit(
-                world,
-                Finish::HULL,
-                Color::srgb(0.3, 0.36, 0.3),
-                LinearRgba::BLACK,
-                SightFog::Fogged,
-            ),
             grappler_lens: scene(
                 world,
                 StandardMaterial {
@@ -389,13 +384,6 @@ impl FromWorld for SolidMaterials {
                 },
                 SightFog::Fogged,
             ),
-            scavenger: lit(
-                world,
-                Finish::HULL,
-                Color::srgb(0.5, 0.4, 0.22),
-                LinearRgba::BLACK,
-                SightFog::Fogged,
-            ),
             scavenger_lens: scene(
                 world,
                 StandardMaterial {
@@ -404,13 +392,6 @@ impl FromWorld for SolidMaterials {
                     unlit: true,
                     ..default()
                 },
-                SightFog::Fogged,
-            ),
-            nest: lit(
-                world,
-                Finish::STONE,
-                Color::srgb(0.36, 0.3, 0.24),
-                LinearRgba::BLACK,
                 SightFog::Fogged,
             ),
             nest_store: scene(
@@ -916,8 +897,9 @@ struct ProjectileAssets {
     charged: Handle<SceneMaterial>,
     shell_mesh: Handle<Mesh>,
     shell: Handle<SceneMaterial>,
-    rocket_mesh: Handle<Mesh>,
+    exhaust_mesh: Handle<Mesh>,
     rocket: Handle<SceneMaterial>,
+    emp_rocket: Handle<SceneMaterial>,
 }
 
 fn create_projectile_assets(
@@ -952,11 +934,17 @@ fn create_projectile_assets(
             unlit: true,
             ..default()
         }),
-        // A long, thin body with a white-hot tail.
-        rocket_mesh: meshes.add(Capsule3d::new(0.13, 0.7)),
+        // The rocket's white-hot exhaust, behind its body (`Model::Rocket`).
+        exhaust_mesh: meshes.add(Cone::new(0.11, 0.9)),
         rocket: glowing(StandardMaterial {
             base_color: ROCKET_COLOR,
             emissive: LinearRgba::rgb(9.0, 3.6, 1.0),
+            unlit: true,
+            ..default()
+        }),
+        emp_rocket: glowing(StandardMaterial {
+            base_color: EMP_COLOR,
+            emissive: LinearRgba::rgb(1.0, 6.0, 9.0),
             unlit: true,
             ..default()
         }),
@@ -975,6 +963,10 @@ const ROCKET_LIGHT: LightPool = LightPool {
     brightness: 1.8,
     color: LinearRgba::rgb(1.9, 0.9, 0.3),
 };
+const EMP_ROCKET_LIGHT: LightPool = LightPool {
+    color: LinearRgba::rgb(0.3, 1.4, 1.8),
+    ..ROCKET_LIGHT
+};
 /// A shell lights up a wider patch, in its yellow-green, so it is seen coming.
 const SHELL_LIGHT: LightPool = LightPool {
     radius: 4.0,
@@ -985,6 +977,7 @@ const SHELL_LIGHT: LightPool = LightPool {
 fn add_projectile_visuals(
     add: On<Add<Projectile>>,
     assets: Option<Res<ProjectileAssets>>,
+    models: Res<Models>,
     projectiles: Query<(&Projectile, &Transform)>,
     mut commands: Commands,
 ) {
@@ -1007,12 +1000,23 @@ fn add_projectile_visuals(
             )
         }
         ProjectileKind::Shell => (&assets.shell_mesh, assets.shell.clone(), SHELL_LIGHT, 1.0),
-        ProjectileKind::Rocket => (
-            &assets.rocket_mesh,
-            assets.rocket.clone(),
-            ROCKET_LIGHT,
-            1.0,
-        ),
+        ProjectileKind::Rocket | ProjectileKind::EmpRocket => {
+            let (accent, light) = if projectile.kind == ProjectileKind::EmpRocket {
+                (&assets.emp_rocket, EMP_ROCKET_LIGHT)
+            } else {
+                (&assets.rocket, ROCKET_LIGHT)
+            };
+            let mut rocket = commands.entity(add.entity);
+            models.insert_visuals(Model::Rocket, &mut rocket, Some(accent));
+            rocket.insert(light).with_child((
+                Mesh3d(assets.exhaust_mesh.clone()),
+                MeshMaterial3d(accent.clone()),
+                // The cone tapers towards +Y; the exhaust towards the back.
+                Transform::from_xyz(0.0, -0.85, 0.0)
+                    .with_rotation(Quat::from_rotation_z(std::f32::consts::PI)),
+            ));
+            return;
+        }
     };
     commands.entity(add.entity).insert((
         Mesh3d(mesh.clone()),
@@ -1022,225 +1026,163 @@ fn add_projectile_visuals(
     ));
 }
 
-struct PickupLook {
-    mesh: Handle<Mesh>,
-    material: Handle<SceneMaterial>,
-}
-
-/// One look per kind of item and weapon pickup: shield charges are small glowing blue
-/// cells, repair kits small orange boxes, cannons stubby yellow blocks, charge cannons
-/// long violet rods, grenade launchers short, fat yellow-green drums. Modules are small
-/// pale steel copies of their own model (`ship_model::module_mesh`), so a core reads
-/// apart from an engine. Crystal pickups are gems (`crate::crystals`).
+/// What every pickup hangs in (`Model::PickupBracket`) and its accent, both lit in the
+/// colour of its icon. Crystal pickups are gems (`crate::crystals`).
 #[derive(Resource)]
 struct PickupAssets {
-    shield_charge: PickupLook,
-    repair_kit: PickupLook,
-    basic_probe: PickupLook,
-    drone_probe: PickupLook,
-    rocket: PickupLook,
-    mine: PickupLook,
-    flare: PickupLook,
-    smoke: PickupLook,
-    decoy: PickupLook,
-    mining_rig: PickupLook,
-    mining_laser: PickupLook,
-    cannon: PickupLook,
-    charge_cannon: PickupLook,
-    grenade_launcher: PickupLook,
-    modules: HashMap<Module, PickupLook>,
+    accents: Vec<(Thing, Handle<SceneMaterial>)>,
 }
 
-/// A module pickup is its module this much smaller: a core about as long as a cannon.
-const MODULE_PICKUP_SCALE: f32 = 0.6;
+/// How bright a pickup's bracket glows, in multiples of its colour: seen from afar, short
+/// of washing out to white.
+const PICKUP_GLOW: f32 = 2.2;
+/// The longest side (m) of what hangs in a pickup's bracket, and of a module, which hangs in
+/// a bigger one so its parts still read.
+const PICKUP_LENGTH: f32 = 0.7;
+const MODULE_PICKUP_LENGTH: f32 = 1.0;
 
 fn create_pickup_assets(
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<SceneMaterial>>,
     scene_buffers: Res<SceneBuffers>,
-    config: Res<PickupConfig>,
-    module_config: Res<ModuleConfig>,
 ) {
-    let radius = config.radius;
-    let mut glowing = |base_color: Color, emissive: LinearRgba| {
-        let base = StandardMaterial {
-            base_color,
-            emissive,
-            ..default()
-        };
-        materials.add(scene_material(&scene_buffers, base, SightFog::Fogged))
-    };
-    let module_material = glowing(MODULE_COLOR, LinearRgba::rgb(1.6, 1.8, 2.2));
-    commands.insert_resource(PickupAssets {
-        shield_charge: PickupLook {
-            // Axis along Z, so the cell reads as a disc from above.
-            mesh: meshes.add(
-                Cylinder::new(radius, radius * 0.8)
-                    .mesh()
-                    .resolution(8)
-                    .build()
-                    .rotated_by(Quat::from_rotation_x(FRAC_PI_2)),
-            ),
-            material: glowing(SHIELD_CHARGE_COLOR, LinearRgba::rgb(1.0, 2.6, 4.0)),
-        },
-        repair_kit: PickupLook {
-            mesh: meshes.add(Cuboid::from_length(radius * 1.5)),
-            material: glowing(REPAIR_KIT_COLOR, LinearRgba::rgb(4.0, 1.6, 0.4)),
-        },
-        basic_probe: PickupLook {
-            mesh: meshes.add(
-                Sphere::new(radius * 0.6)
-                    .mesh()
-                    .ico(1)
-                    .expect("a small ico sphere"),
-            ),
-            material: glowing(PROBE_COLOR, LinearRgba::rgb(4.0, 1.4, 2.6)),
-        },
-        drone_probe: PickupLook {
-            mesh: meshes.add(
-                Cylinder::new(radius * 0.9, radius * 0.5)
-                    .mesh()
-                    .resolution(6)
-                    .build()
-                    .rotated_by(Quat::from_rotation_x(FRAC_PI_2)),
-            ),
-            material: glowing(PROBE_COLOR, LinearRgba::rgb(4.0, 1.4, 2.6)),
-        },
-        rocket: PickupLook {
-            mesh: meshes.add(Capsule3d::new(radius * 0.35, radius * 2.0)),
-            material: glowing(ROCKET_COLOR, LinearRgba::rgb(4.0, 1.6, 0.5)),
-        },
-        mine: PickupLook {
-            mesh: meshes.add(
-                Sphere::new(radius * 0.7)
-                    .mesh()
-                    .ico(0)
-                    .expect("a small ico sphere"),
-            ),
-            material: glowing(MINE_COLOR, LinearRgba::rgb(4.0, 0.6, 0.8)),
-        },
-        flare: PickupLook {
-            // Axis along Y: a short stick.
-            mesh: meshes.add(
-                Cylinder::new(radius * 0.3, radius * 1.8)
-                    .mesh()
-                    .resolution(6)
-                    .build(),
-            ),
-            material: glowing(FLARE_COLOR, LinearRgba::rgb(4.0, 3.6, 2.4)),
-        },
-        smoke: PickupLook {
-            // Axis along Y: a squat can.
-            mesh: meshes.add(
-                Cylinder::new(radius * 0.6, radius * 1.2)
-                    .mesh()
-                    .resolution(8)
-                    .build(),
-            ),
-            material: glowing(SMOKE_COLOR, LinearRgba::rgb(1.6, 1.7, 1.9)),
-        },
-        decoy: PickupLook {
-            mesh: meshes.add(
-                Cylinder::new(radius * 0.8, radius * 0.4)
-                    .mesh()
-                    .resolution(4)
-                    .build()
-                    .rotated_by(Quat::from_rotation_x(FRAC_PI_2)),
-            ),
-            material: glowing(DECOY_COLOR, LinearRgba::rgb(4.0, 3.0, 0.6)),
-        },
-        mining_rig: PickupLook {
-            mesh: meshes.add(Cuboid::new(radius * 1.4, radius * 1.1, radius * 0.8)),
-            material: glowing(MINING_RIG_COLOR, LinearRgba::rgb(0.8, 2.0, 1.6)),
-        },
-        mining_laser: PickupLook {
-            // Axis along Y: a thin rod, the emitter.
-            mesh: meshes.add(
-                Cylinder::new(radius * 0.4, radius * 2.6)
-                    .mesh()
-                    .resolution(8)
-                    .build(),
-            ),
-            material: glowing(MINING_LASER_COLOR, LinearRgba::rgb(4.0, 0.7, 0.5)),
-        },
-        cannon: PickupLook {
-            mesh: meshes.add(Cuboid::new(radius * 1.0, radius * 2.0, radius * 0.7)),
-            material: glowing(CANNON_COLOR, LinearRgba::rgb(4.0, 2.6, 0.8)),
-        },
-        charge_cannon: PickupLook {
-            mesh: meshes.add(Cuboid::new(radius * 0.8, radius * 3.0, radius * 0.8)),
-            material: glowing(CHARGE_CANNON_COLOR, LinearRgba::rgb(3.0, 1.6, 5.0)),
-        },
-        grenade_launcher: PickupLook {
-            // Axis along Y, so it reads as a short, fat barrel from above.
-            mesh: meshes.add(
-                Cylinder::new(radius * 0.75, radius * 1.6)
-                    .mesh()
-                    .resolution(10)
-                    .build(),
-            ),
-            material: glowing(GRENADE_LAUNCHER_COLOR, LinearRgba::rgb(2.6, 3.4, 0.8)),
-        },
-        modules: Module::ALL
-            .into_iter()
-            .map(|module| {
-                let look = PickupLook {
-                    mesh: meshes.add(
-                        module_mesh(module, &module_config)
-                            .scaled_by(Vec3::splat(MODULE_PICKUP_SCALE)),
-                    ),
-                    material: module_material.clone(),
-                };
-                (module, look)
-            })
-            .collect(),
-    });
+    let things = ItemKind::ALL
+        .into_iter()
+        .map(Thing::Item)
+        .chain(WeaponKind::ALL.map(Thing::Weapon))
+        .chain(Module::ALL.map(Thing::Module));
+    let accents = things
+        .map(|thing| {
+            let color = accent_color(thing);
+            let base = StandardMaterial {
+                base_color: color,
+                emissive: color.to_linear() * PICKUP_GLOW,
+                ..default()
+            };
+            let material = scene_material(&scene_buffers, base, SightFog::Fogged);
+            (thing, materials.add(material))
+        })
+        .collect();
+    commands.insert_resource(PickupAssets { accents });
 }
 
+/// The model that shows an item, and how long (m) its longest side is built.
+fn item_model(kind: ItemKind) -> (Model, f32) {
+    match kind {
+        ItemKind::ShieldCharge => (Model::ShieldCharge, 0.45),
+        ItemKind::RepairKit => (Model::RepairKit, 0.44),
+        ItemKind::BasicProbe => (Model::BasicProbe, 0.75),
+        ItemKind::DroneProbe => (Model::DroneProbe, 0.65),
+        ItemKind::Rocket | ItemKind::EmpRocket => (Model::Rocket, 0.88),
+        ItemKind::Mine | ItemKind::EmpMine => (Model::Mine, 0.7),
+        ItemKind::Flare => (Model::Flare, 0.6),
+        ItemKind::Smoke => (Model::Smoke, 0.5),
+        ItemKind::Decoy => (Model::Decoy, 0.7),
+        ItemKind::MiningRig => (Model::RigBase, 2.4),
+    }
+}
+
+/// How far (m) a weapon's turret model reaches in front of its mount
+/// (`tools/cad/kyper_cad/turrets.py`), and behind it.
+fn turret_reach(kind: WeaponKind) -> f32 {
+    match kind {
+        WeaponKind::MiningLaser => 1.6,
+        WeaponKind::Cannon => 1.29,
+        WeaponKind::ChargeCannon => 1.8,
+        WeaponKind::GrenadeLauncher => 1.05,
+    }
+}
+const TURRET_BACK: f32 = 0.33;
+
+/// A pickup: the thing itself, small, in a bracket glowing in its colour.
 fn add_pickup_visuals(
     add: On<Add<Pickup>>,
     assets: Option<Res<PickupAssets>>,
+    models: Res<Models>,
+    ship_models: Res<ShipModelAssets>,
+    modules: Res<ModuleConfig>,
     pickups: Query<&Pickup>,
     mut commands: Commands,
 ) {
     let (Some(assets), Ok(pickup)) = (assets, pickups.get(add.entity)) else {
         return;
     };
-    let look = match pickup {
+    let thing = match *pickup {
         Pickup::Crystals { .. } => return,
-        Pickup::Item(ItemKind::ShieldCharge) => &assets.shield_charge,
-        Pickup::Item(ItemKind::RepairKit) => &assets.repair_kit,
-        Pickup::Item(ItemKind::BasicProbe) => &assets.basic_probe,
-        Pickup::Item(ItemKind::DroneProbe) => &assets.drone_probe,
-        Pickup::Item(ItemKind::Rocket) => &assets.rocket,
-        Pickup::Item(ItemKind::Mine) => &assets.mine,
-        Pickup::Item(ItemKind::Flare) => &assets.flare,
-        Pickup::Item(ItemKind::Smoke) => &assets.smoke,
-        Pickup::Item(ItemKind::Decoy) => &assets.decoy,
-        Pickup::Item(ItemKind::MiningRig) => &assets.mining_rig,
-        Pickup::Weapon(WeaponKind::Cannon) => &assets.cannon,
-        Pickup::Weapon(WeaponKind::ChargeCannon) => &assets.charge_cannon,
-        Pickup::Weapon(WeaponKind::GrenadeLauncher) => &assets.grenade_launcher,
-        Pickup::Weapon(WeaponKind::MiningLaser) => &assets.mining_laser,
-        Pickup::Module(module) => &assets.modules[module],
+        Pickup::Item(kind) => Thing::Item(kind),
+        Pickup::Weapon(kind) => Thing::Weapon(kind),
+        Pickup::Module(module) => Thing::Module(module),
     };
-    commands.entity(add.entity).insert((
-        Mesh3d(look.mesh.clone()),
-        MeshMaterial3d(look.material.clone()),
-    ));
+    let Some((_, accent)) = assets.accents.iter().find(|(kind, _)| *kind == thing) else {
+        return;
+    };
+    let mut entity = commands.entity(add.entity);
+    entity.insert_if_new(Visibility::default());
+    let (model, transform, bracket_scale) = match thing {
+        Thing::Item(kind) => {
+            let (model, length) = item_model(kind);
+            let transform = Transform::from_scale(Vec3::splat(PICKUP_LENGTH / length));
+            (Some(model), transform, 1.0)
+        }
+        Thing::Weapon(kind) => {
+            let length = turret_reach(kind) + TURRET_BACK;
+            let scale = PICKUP_LENGTH / length;
+            // Its middle, not its mount, in the bracket's.
+            let back = (turret_reach(kind) - TURRET_BACK) / 2.0 * scale;
+            let transform = Transform::from_xyz(0.0, -back, 0.0).with_scale(Vec3::splat(scale));
+            (Some(kind.into()), transform, 1.0)
+        }
+        Thing::Module(module) => {
+            insert_module_pickup(
+                &mut entity,
+                module,
+                &modules,
+                &ship_models,
+                accent,
+                MODULE_PICKUP_LENGTH,
+            );
+            let bracket_scale = MODULE_PICKUP_LENGTH / PICKUP_LENGTH;
+            (None, Transform::default(), bracket_scale)
+        }
+    };
+    entity.with_children(|parent| {
+        let mut bracket = parent.spawn(Transform::from_scale(Vec3::new(
+            bracket_scale,
+            bracket_scale,
+            1.0,
+        )));
+        models.insert_visuals(Model::PickupBracket, &mut bracket, Some(accent));
+        if let Some(model) = model {
+            let mut shown = parent.spawn(transform);
+            models.insert_visuals(model, &mut shown, Some(accent));
+        }
+    });
 }
 
-/// The warning light on top of a mine, lit while it is armed.
+/// The warning light on top of a mine, blinking while the mine is live.
 #[derive(Component)]
-struct MineLight;
+struct MineLight {
+    /// How far through its blink it is (0..1).
+    phase: f32,
+}
 
 /// The light the glowing bits of hazards cast around them, in their glow's colour.
-const MINE_LIGHT: LightPool = LightPool {
-    radius: 3.0,
-    brightness: 0.5,
-    color: LinearRgba::rgb(1.9, 0.25, 0.1),
+const FIELD_MINE_LIGHT: LightPool = LightPool {
+    radius: 8.0,
+    brightness: 2.5,
+    color: LinearRgba::rgb(1.9, 0.2, 0.15),
 };
+const DROPPED_MINE_LIGHT: LightPool = LightPool {
+    color: LinearRgba::rgb(0.2, 0.45, 1.9),
+    ..FIELD_MINE_LIGHT
+};
+const EMP_MINE_LIGHT: LightPool = LightPool {
+    color: LinearRgba::rgb(0.2, 1.5, 1.8),
+    ..FIELD_MINE_LIGHT
+};
+/// How high (m) over a mine its light shines from, so it falls on the tops of the rocks
+/// around it, which are what the views see.
+const MINE_LIGHT_HEIGHT: f32 = 3.5;
 const SEEKER_FLAME_LIGHT: LightPool = LightPool {
     radius: 3.0,
     brightness: 0.5,
@@ -1257,122 +1199,212 @@ const SCAVENGER_LENS_LIGHT: LightPool = LightPool {
     color: LinearRgba::rgb(1.8, 1.0, 0.2),
 };
 
-/// A faceted ball with a warning light on top. Both stay hidden with the mine itself, so
-/// the light never gives away a mine no local player can see.
-fn add_mine_visuals(
-    add: On<Add<Mine>>,
+/// The halo round a blinking mine's light, so it doesn't pass for a star: its radius
+/// (m), and its brightness in the middle.
+const MINE_GLOW_RADIUS: f32 = 2.6;
+const MINE_GLOW_BRIGHTNESS: f32 = 1.2;
+
+/// Rings and segments of a [`glow_disc`].
+const GLOW_RINGS: u32 = 32;
+const GLOW_SEGMENTS: u32 = 48;
+
+/// How bright a glow is at `share` (0..1) of its radius: a bright middle and a long tail
+/// that runs out smoothly at the rim.
+fn glow_falloff(share: f32) -> f32 {
+    let rim = 1.0 - share * share;
+    rim * rim / (1.0 + (share / 0.08).powi(2))
+}
+
+/// A disc in the plane that fades out from its middle by its vertex colours, for a glow
+/// without edges or bands. The rings lie closer together in the middle, where it fades
+/// fastest.
+pub(crate) fn glow_disc(radius: f32) -> Mesh {
+    let mut positions = vec![[0.0, 0.0, 0.0]];
+    let mut colors = vec![[1.0, 1.0, 1.0, 1.0]];
+    let mut indices = Vec::new();
+    for ring in 1..=GLOW_RINGS {
+        let share = (ring as f32 / GLOW_RINGS as f32).powf(1.5);
+        let glow = glow_falloff(share);
+        let first = positions.len() as u32;
+        for segment in 0..GLOW_SEGMENTS {
+            let angle = segment as f32 / GLOW_SEGMENTS as f32 * std::f32::consts::TAU;
+            let point = Vec2::from_angle(angle) * radius * share;
+            positions.push([point.x, point.y, 0.0]);
+            colors.push([glow, glow, glow, 1.0]);
+            let (here, next) = (first + segment, first + (segment + 1) % GLOW_SEGMENTS);
+            if ring == 1 {
+                indices.extend([0, here, next]);
+            } else {
+                let (inner, inner_next) = (here - GLOW_SEGMENTS, next - GLOW_SEGMENTS);
+                indices.extend([inner, here, next, inner, next, inner_next]);
+            }
+        }
+    }
+    let normals = vec![[0.0, 0.0, 1.0]; positions.len()];
+    let uvs = vec![[0.0, 0.0]; positions.len()];
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_indices(Indices::U32(indices))
+}
+
+/// A horned casing (`Model::Mine`).
+fn add_mine_visuals(add: On<Add<Mine>>, models: Res<Models>, mut commands: Commands) {
+    models.insert_visuals(Model::Mine, &mut commands.entity(add.entity), None);
+}
+
+/// A warning light in a mine's iris, in its kind's colour (again if the kind arrives
+/// after the mine). It stays hidden with the mine itself, so it never gives away a mine no
+/// local player can see.
+fn add_mine_light(
+    insert: On<Insert<MineKind>>,
     config: Res<MineConfig>,
     materials: Res<SolidMaterials>,
+    mines: Query<(&MineKind, Option<&Children>)>,
+    lights: Query<(), With<MineLight>>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    let body = meshes.add(Sphere::new(config.radius).mesh().ico(1).unwrap());
-    let light = meshes.add(Sphere::new(config.radius * 0.45).mesh().ico(1).unwrap());
-    commands
-        .entity(add.entity)
-        .insert((Mesh3d(body), MeshMaterial3d(materials.mine.clone())))
-        .with_child((
-            MineLight,
-            Mesh3d(light),
-            MeshMaterial3d(materials.mine_light.clone()),
-            Transform::from_xyz(0.0, 0.0, config.radius * 0.8),
-            Visibility::Hidden,
-            children![MINE_LIGHT],
-        ));
+    let Ok((kind, children)) = mines.get(insert.entity) else {
+        return;
+    };
+    for child in children.into_iter().flatten() {
+        if lights.contains(*child) {
+            commands.entity(*child).despawn();
+        }
+    }
+    let (materials, pool) = match kind {
+        MineKind::Field => (&materials.field_mine, FIELD_MINE_LIGHT),
+        MineKind::Dropped => (&materials.dropped_mine, DROPPED_MINE_LIGHT),
+        MineKind::Emp => (&materials.emp_mine, EMP_MINE_LIGHT),
+    };
+    let light = meshes.add(Sphere::new(config.radius * 0.5).mesh().ico(3).unwrap());
+    let glow = meshes.add(glow_disc(MINE_GLOW_RADIUS));
+    commands.entity(insert.entity).with_child((
+        MineLight {
+            // Each mine out of step with the others.
+            phase: (insert.entity.index_u32() as f32 * 0.618_034).fract(),
+        },
+        Mesh3d(light),
+        MeshMaterial3d(materials.light.clone()),
+        Transform::from_xyz(0.0, 0.0, config.radius * 0.6),
+        Visibility::Hidden,
+        children![
+            (pool, Transform::from_xyz(0.0, 0.0, MINE_LIGHT_HEIGHT)),
+            (
+                Mesh3d(glow),
+                MeshMaterial3d(materials.glow.clone()),
+                // Above the light and the casing.
+                Transform::from_xyz(0.0, 0.0, 0.3),
+            ),
+        ],
+    ));
 }
 
-/// Armed mines blink, faster as they are about to go off.
-fn blink_armed_mines(
-    tick: Res<SimTick>,
-    mines: Query<(&Mine, &Children)>,
-    mut lights: Query<&mut Visibility, With<MineLight>>,
+/// How often (Hz) a live mine blinks with no ship near, with one about to trigger it, and
+/// once it is armed.
+const MINE_BLINK_IDLE: f32 = 0.25;
+const MINE_BLINK_CLOSE: f32 = 5.0;
+const MINE_BLINK_ARMED: f32 = 10.0;
+/// Distance (m) from which on a ship makes a mine blink faster.
+const MINE_BLINK_RANGE: f32 = 30.0;
+/// How long (s) a flash lasts, but at most this share of a blink: far away, a mine winks
+/// shortly and stays dark for seconds.
+const MINE_FLASH_SECS: f32 = 0.2;
+const MINE_FLASH_SHARE: f32 = 0.5;
+
+/// How often (Hz) an idle mine blinks with the nearest ship at `distance`: faster and faster
+/// as it comes closer, up to `trigger_radius`, by the same factor per metre.
+fn mine_blink_rate(distance: f32, trigger_radius: f32) -> f32 {
+    let near = (MINE_BLINK_RANGE - distance) / (MINE_BLINK_RANGE - trigger_radius);
+    MINE_BLINK_IDLE * (MINE_BLINK_CLOSE / MINE_BLINK_IDLE).powf(near.clamp(0.0, 1.0))
+}
+
+/// Live mines blink, the faster the closer a ship is. Only ships a view draws count, so a
+/// mine doesn't tell of a hidden one.
+fn blink_mines(
+    time: Res<Time>,
+    config: Res<MineConfig>,
+    mines: Query<(&Mine, &GlobalTransform, &Children)>,
+    ships: Query<(&GlobalTransform, &DrawnClarity), (With<Ship>, Without<ShipInactive>)>,
+    mut lights: Query<(&mut MineLight, &mut Visibility)>,
 ) {
-    for (mine, children) in &mines {
-        let on = match *mine {
-            Mine::Settling { .. } | Mine::Idle => false,
-            Mine::Armed { detonate_tick } => {
-                let period = if detonate_tick.saturating_sub(tick.0) < 16 {
-                    4
-                } else {
-                    8
-                };
-                tick.0 % period < period / 2
+    for (mine, mine_transform, children) in &mines {
+        let rate = match mine {
+            Mine::Settling { .. } => None,
+            Mine::Idle => {
+                let nearest = ships
+                    .iter()
+                    .filter(|(_, drawn)| drawn.0.iter().any(|&clarity| clarity > 0.0))
+                    .map(|(ship, _)| ship.translation().distance(mine_transform.translation()))
+                    .fold(f32::INFINITY, f32::min);
+                Some(mine_blink_rate(nearest, config.trigger_radius))
             }
+            Mine::Armed { .. } => Some(MINE_BLINK_ARMED),
         };
         for &child in children {
-            if let Ok(mut visibility) = lights.get_mut(child) {
-                visibility.set_if_neq(if on {
-                    Visibility::Inherited
-                } else {
-                    Visibility::Hidden
-                });
-            }
+            let Ok((mut light, mut visibility)) = lights.get_mut(child) else {
+                continue;
+            };
+            // Summed up, as the rate changes: a phase from the time alone would jump.
+            light.phase = (light.phase + rate.unwrap_or(0.0) * time.delta_secs()).fract();
+            let on = rate
+                .is_some_and(|rate| light.phase < (MINE_FLASH_SECS * rate).min(MINE_FLASH_SHARE));
+            visibility.set_if_neq(if on {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
         }
     }
 }
 
-/// A coarse greenish ball inside a claw ring, with a beam emitter glowing on top. All of
-/// it stays hidden with the grappler itself; its beam is drawn like a ship's.
+/// A winch in a claw ring (`Model::Grappler`), its beam emitter glowing on top. All of it
+/// stays hidden with the grappler itself; its beam is drawn like a ship's.
 fn add_grappler_visuals(
     add: On<Add<Grappler>>,
     config: Res<GrapplerConfig>,
     materials: Res<SolidMaterials>,
+    models: Res<Models>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    let body = meshes.add(Sphere::new(config.radius * 0.8).mesh().ico(0).unwrap());
-    let ring = meshes.add(Torus::new(config.radius * 0.8, config.radius));
-    let lens = meshes.add(Sphere::new(config.radius * 0.3).mesh().ico(1).unwrap());
-    commands
-        .entity(add.entity)
-        .insert((Mesh3d(body), MeshMaterial3d(materials.grappler.clone())))
-        .with_children(|parent| {
-            // The torus lies in its XZ plane; turn it into the sim's XY plane.
-            parent.spawn((
-                Mesh3d(ring),
-                MeshMaterial3d(materials.grappler.clone()),
-                Transform::from_rotation(Quat::from_rotation_x(FRAC_PI_2)),
-            ));
-            parent.spawn((
-                Mesh3d(lens),
-                MeshMaterial3d(materials.grappler_lens.clone()),
-                Transform::from_xyz(0.0, 0.0, config.radius * 0.7),
-                children![GRAPPLER_LENS_LIGHT],
-            ));
-        });
+    let lens = meshes.add(Sphere::new(config.radius * 0.26).mesh().ico(3).unwrap());
+    let mut grappler = commands.entity(add.entity);
+    models.insert_visuals(Model::Grappler, &mut grappler, None);
+    grappler.with_child((
+        Mesh3d(lens),
+        MeshMaterial3d(materials.grappler_lens.clone()),
+        Transform::from_xyz(0.0, 0.0, config.radius * 0.5),
+        children![GRAPPLER_LENS_LIGHT],
+    ));
 }
 
-/// A squat amber tug with two towing prongs and a glowing beam emitter in front. All of it
-/// stays hidden with the scavenger itself; its beam is drawn like a ship's.
+/// A salvage tug with two towing prongs (`Model::Scavenger`) and a glowing beam emitter in
+/// front. All of it stays hidden with the scavenger itself; its beam is drawn like a ship's.
 fn add_scavenger_visuals(
     add: On<Add<Scavenger>>,
     config: Res<ScavengerConfig>,
     materials: Res<SolidMaterials>,
+    models: Res<Models>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let radius = config.radius;
-    let body = meshes.add(Cuboid::new(radius * 1.6, radius * 1.3, radius));
-    let prong = meshes.add(Cuboid::new(radius * 0.25, radius * 0.8, radius * 0.5));
-    let lens = meshes.add(Sphere::new(radius * 0.25).mesh().ico(1).unwrap());
-    commands
-        .entity(add.entity)
-        .insert((Mesh3d(body), MeshMaterial3d(materials.scavenger.clone())))
-        .with_children(|parent| {
-            for side in [-1.0, 1.0] {
-                parent.spawn((
-                    Mesh3d(prong.clone()),
-                    MeshMaterial3d(materials.scavenger.clone()),
-                    Transform::from_xyz(side * radius * 0.6, radius * 0.9, 0.0),
-                ));
-            }
-            parent.spawn((
-                Mesh3d(lens),
-                MeshMaterial3d(materials.scavenger_lens.clone()),
-                Transform::from_xyz(0.0, radius * 0.5, radius * 0.5),
-                children![SCAVENGER_LENS_LIGHT],
-            ));
-        });
+    let lens = meshes.add(Sphere::new(radius * 0.25).mesh().ico(3).unwrap());
+    let mut scavenger = commands.entity(add.entity);
+    models.insert_visuals(Model::Scavenger, &mut scavenger, None);
+    scavenger.with_child((
+        Mesh3d(lens),
+        MeshMaterial3d(materials.scavenger_lens.clone()),
+        Transform::from_xyz(0.0, radius * 0.5, radius * 0.42),
+        children![SCAVENGER_LENS_LIGHT],
+    ));
 }
 
 /// The store inside a nest, scaled by how much it holds.
@@ -1382,34 +1414,26 @@ struct NestStore;
 /// Crystals at which a nest's store looks full.
 const NEST_FULL_UNITS: f32 = 60.0;
 
-/// A low hexagonal hive with the crystals it hoards glowing in an opening on top. The
-/// store stays hidden with the nest itself.
+/// A hexagonal hive of scrap plating (`Model::Nest`) with the crystals it hoards glowing in
+/// its pit. The store stays hidden with the nest itself.
 fn add_nest_visuals(
     add: On<Add<Nest>>,
     config: Res<ScavengerConfig>,
     materials: Res<SolidMaterials>,
+    models: Res<Models>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let radius = config.nest_radius;
-    // The cylinder's axis is its Y; stand it up along Z.
-    let hive = meshes.add(
-        Cylinder::new(radius, radius * 0.6)
-            .mesh()
-            .resolution(6)
-            .build()
-            .rotated_by(Quat::from_rotation_x(FRAC_PI_2)),
-    );
     let store = meshes.add(Sphere::new(radius * 0.45).mesh().ico(1).unwrap());
-    commands
-        .entity(add.entity)
-        .insert((Mesh3d(hive), MeshMaterial3d(materials.nest.clone())))
-        .with_child((
-            NestStore,
-            Mesh3d(store),
-            MeshMaterial3d(materials.nest_store.clone()),
-            Transform::from_xyz(0.0, 0.0, radius * 0.3).with_scale(Vec3::ZERO),
-        ));
+    let mut nest = commands.entity(add.entity);
+    models.insert_visuals(Model::Nest, &mut nest, None);
+    nest.with_child((
+        NestStore,
+        Mesh3d(store),
+        MeshMaterial3d(materials.nest_store.clone()),
+        Transform::from_xyz(0.0, 0.0, radius * 0.1).with_scale(Vec3::ZERO),
+    ));
 }
 
 /// The store grows with the crystals in the nest.
@@ -1430,13 +1454,14 @@ fn fill_nests(
     }
 }
 
-/// A probe: a small dark ball (a basic probe) or a hexagonal disc with four thrusters (a
-/// drone), with a pink signal lamp on top.
+/// A probe with a pink signal lamp on top: a belted ball with aerials (a basic probe) or a
+/// hexagonal body between four ducted thrusters (a drone).
 fn add_probe_visuals(
     add: On<Add<Probe>>,
     config: Res<ProbeConfig>,
     probes: Query<&Probe>,
     materials: Res<SolidMaterials>,
+    models: Res<Models>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
@@ -1444,51 +1469,38 @@ fn add_probe_visuals(
         return;
     };
     let radius = config.radius;
-    let lamp = (
-        Mesh3d(meshes.add(Sphere::new(radius * 0.45).mesh().ico(1).unwrap())),
-        MeshMaterial3d(materials.probe_light.clone()),
-        Transform::from_xyz(0.0, 0.0, radius * 0.8),
-    );
     let mut entity = commands.entity(add.entity);
-    match probe.kind {
-        ProbeKind::Basic => {
-            let body = meshes.add(Sphere::new(radius).mesh().ico(1).unwrap());
-            entity.insert((Mesh3d(body), MeshMaterial3d(materials.probe.clone())));
-        }
+    let model = match probe.kind {
+        ProbeKind::Basic => Model::BasicProbe,
         ProbeKind::Drone { .. } => {
-            let disc = radius * 1.3;
-            let body = meshes.add(
-                Cylinder::new(disc, radius * 0.8)
-                    .mesh()
-                    .resolution(6)
-                    .build()
-                    .rotated_by(Quat::from_rotation_x(FRAC_PI_2)),
-            );
             let layout = [Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::NEG_Y]
                 .map(|exhaust| Thruster {
-                    position: exhaust * disc,
+                    position: exhaust * radius * 1.28,
                     exhaust,
                     size: 0.3,
                     gimbal: 0.0,
                 })
                 .to_vec();
-            entity.insert((
-                Mesh3d(body),
-                MeshMaterial3d(materials.probe.clone()),
-                Thrusters {
-                    layout,
-                    color: PROBE_COLOR,
-                },
-            ));
+            entity.insert(Thrusters {
+                layout,
+                color: PROBE_COLOR,
+            });
+            Model::DroneProbe
         }
-    }
-    entity.with_child(lamp);
+    };
+    models.insert_visuals(model, &mut entity, Some(&materials.probe_light));
+    entity.with_child((
+        Mesh3d(meshes.add(Sphere::new(radius * 0.38).mesh().ico(3).unwrap())),
+        MeshMaterial3d(materials.probe_light.clone()),
+        Transform::from_xyz(0.0, 0.0, radius * 0.66),
+    ));
 }
 
-/// A flare's glow: discs (radius in m, brightness) added on top of each other, a soft
-/// halo round its white-hot core, so it reads from afar in open space, where its light
-/// has nothing to fall on. It flickers.
-const FLARE_GLOW: [(f32, f32); 3] = [(0.6, 1.2), (1.5, 0.45), (3.2, 0.15)];
+/// A flare's glow: a soft halo round its white-hot core (radius in m, brightness in its
+/// middle), so it reads from afar in open space, where its light has nothing to fall on.
+/// It flickers.
+const FLARE_GLOW_RADIUS: f32 = 5.0;
+const FLARE_GLOW_BRIGHTNESS: f32 = 2.0;
 
 /// The glow of a burning flare, which flickers.
 #[derive(Component)]
@@ -1500,34 +1512,18 @@ fn add_flare_visuals(
     add: On<Add<Flare>>,
     config: Res<FlareConfig>,
     materials: Res<SolidMaterials>,
-    scene_buffers: Res<SceneBuffers>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut scene_materials: ResMut<Assets<SceneMaterial>>,
 ) {
     let body = meshes.add(Sphere::new(config.radius).mesh().ico(1).unwrap());
-    let glow = commands
-        .spawn((
-            FlareGlow,
-            Transform::default(),
-            Visibility::default(),
-            ChildOf(add.entity),
-        ))
-        .id();
-    for (index, (radius, brightness)) in FLARE_GLOW.into_iter().enumerate() {
-        let color = LinearRgba::from(FLARE_COLOR) * brightness;
-        commands.spawn((
-            Mesh3d(meshes.add(Circle::new(radius))),
-            MeshMaterial3d(scene_materials.add(scene_material(
-                &scene_buffers,
-                additive_glow(color),
-                SightFog::Unfogged,
-            ))),
-            // Stacked a little apart, above the plane, so they don't fight.
-            Transform::from_xyz(0.0, 0.0, 0.3 + index as f32 * 0.01),
-            ChildOf(glow),
-        ));
-    }
+    commands.spawn((
+        FlareGlow,
+        Mesh3d(meshes.add(glow_disc(FLARE_GLOW_RADIUS))),
+        MeshMaterial3d(materials.flare_glow.clone()),
+        // Above the flare's ball.
+        Transform::from_xyz(0.0, 0.0, 0.3),
+        ChildOf(add.entity),
+    ));
     commands
         .entity(add.entity)
         .insert((Mesh3d(body), MeshMaterial3d(materials.flare.clone())));
@@ -1544,32 +1540,23 @@ fn flicker_flares(time: Res<Time>, mut glows: Query<(&ChildOf, &mut Transform), 
     }
 }
 
-/// A decoy: a small dark diamond with an amber lamp on top and one thruster at its tail,
-/// to look busy.
+/// A decoy: a noise maker shaped like a tiny ship (`Model::Decoy`), an amber lamp on top.
 fn add_decoy_visuals(
     add: On<Add<Decoy>>,
     config: Res<DecoyConfig>,
     materials: Res<SolidMaterials>,
+    models: Res<Models>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let radius = config.radius;
-    let body = meshes.add(
-        Cylinder::new(radius * 1.2, radius * 0.7)
-            .mesh()
-            .resolution(4)
-            .build()
-            .rotated_by(Quat::from_rotation_x(FRAC_PI_2)),
-    );
-    let lamp = (
-        Mesh3d(meshes.add(Sphere::new(radius * 0.6).mesh().ico(1).unwrap())),
+    let mut decoy = commands.entity(add.entity);
+    models.insert_visuals(Model::Decoy, &mut decoy, Some(&materials.decoy_light));
+    decoy.with_child((
+        Mesh3d(meshes.add(Sphere::new(radius * 0.32).mesh().ico(3).unwrap())),
         MeshMaterial3d(materials.decoy_light.clone()),
-        Transform::from_xyz(0.0, 0.0, radius * 0.7),
-    );
-    commands
-        .entity(add.entity)
-        .insert((Mesh3d(body), MeshMaterial3d(materials.probe.clone())))
-        .with_child(lamp);
+        Transform::from_xyz(0.0, 0.0, radius * 0.46),
+    ));
 }
 
 /// A marker ring round each of a player's own probes (radius, m), so a small, dark probe
@@ -1682,31 +1669,30 @@ struct SeekerFlame;
 /// Length of a seeker's flame, relative to its radius.
 const SEEKER_FLAME_LENGTH: f32 = 3.0;
 
-/// A faceted reddish ball with a thruster flame. The flame stays hidden with the seeker
-/// itself.
+/// A shelled red drone (`Model::Seeker`) with a thruster flame. The flame stays hidden with
+/// the seeker itself.
 fn add_seeker_visuals(
     add: On<Add<Seeker>>,
     config: Res<SeekerConfig>,
     materials: Res<SolidMaterials>,
+    models: Res<Models>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    let body = meshes.add(Sphere::new(config.radius).mesh().ico(1).unwrap());
     let flame = meshes.add(Cone {
         radius: config.radius * 0.75,
         height: config.radius * SEEKER_FLAME_LENGTH,
     });
-    commands
-        .entity(add.entity)
-        .insert((Mesh3d(body), MeshMaterial3d(materials.seeker.clone())))
-        .with_child((
-            SeekerFlame,
-            Mesh3d(flame),
-            MeshMaterial3d(materials.seeker_flame.clone()),
-            Transform::default(),
-            Visibility::Hidden,
-            children![SEEKER_FLAME_LIGHT],
-        ));
+    let mut seeker = commands.entity(add.entity);
+    models.insert_visuals(Model::Seeker, &mut seeker, None);
+    seeker.with_child((
+        SeekerFlame,
+        Mesh3d(flame),
+        MeshMaterial3d(materials.seeker_flame.clone()),
+        Transform::default(),
+        Visibility::Hidden,
+        children![SEEKER_FLAME_LIGHT],
+    ));
 }
 
 /// While a seeker hunts, its flame points away from the target (where it thrusts) and
@@ -2831,14 +2817,7 @@ fn add_ship_visuals(
             color: materials.color,
         });
         if is_guard {
-            insert_guard_model(
-                &mut hull,
-                stats,
-                &modules,
-                &guard_models,
-                &mut scene_materials,
-                &mut meshes,
-            );
+            insert_guard_model(&mut hull, stats, &guard_models, &mut scene_materials);
         } else {
             insert_ship_model(
                 &mut hull,
@@ -2898,10 +2877,8 @@ fn rebuild_ship_models(
             insert_guard_model(
                 &mut commands.entity(ship),
                 stats,
-                &modules,
                 &guard_models,
                 &mut scene_materials,
-                &mut meshes,
             );
             continue;
         }
@@ -3119,6 +3096,16 @@ mod tests {
             .iter()
             .map(|&index| PlayerView::own_layer(index))
             .collect()
+    }
+
+    #[test]
+    fn mines_blink_faster_as_a_ship_comes_closer() {
+        assert_eq!(mine_blink_rate(f32::INFINITY, 4.0), MINE_BLINK_IDLE);
+        assert!((mine_blink_rate(4.0, 4.0) - MINE_BLINK_CLOSE).abs() < 1e-4);
+        let rates: Vec<f32> = (4..=30)
+            .map(|distance| mine_blink_rate(distance as f32, 4.0))
+            .collect();
+        assert!(rates.is_sorted_by(|closer, further| closer > further));
     }
 
     #[test]

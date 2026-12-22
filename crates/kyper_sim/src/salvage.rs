@@ -68,7 +68,7 @@ impl Default for SalvageConfig {
             wreck_count: 5,
             satellite_count: 10,
             // About 650 kg: towing it at full thrust barely gets it going.
-            wreck_density: 20.0,
+            wreck_density: 25.0,
             // About 3 kg, a little heavier than a ship.
             satellite_density: 1.0,
             // A little slower than when a ship had to hold still at the hatch: the beam
@@ -89,6 +89,8 @@ impl Default for SalvageConfig {
                 drone_probe: 0.02,
                 rocket: 0.04,
                 mine: 0.03,
+                emp_rocket: 0.02,
+                emp_mine: 0.02,
                 flare: 0.03,
                 smoke: 0.03,
                 decoy: 0.01,
@@ -114,6 +116,8 @@ impl Default for SalvageConfig {
                 drone_probe: 0.12,
                 rocket: 0.0,
                 mine: 0.0,
+                emp_rocket: 0.0,
+                emp_mine: 0.0,
                 flare: 0.14,
                 smoke: 0.06,
                 decoy: 0.08,
@@ -154,6 +158,8 @@ pub struct LootTable {
     pub drone_probe: f32,
     pub rocket: f32,
     pub mine: f32,
+    pub emp_rocket: f32,
+    pub emp_mine: f32,
     pub flare: f32,
     pub smoke: f32,
     pub decoy: f32,
@@ -187,6 +193,8 @@ impl LootTable {
             (self.drone_probe, Loot::Item(ItemKind::DroneProbe)),
             (self.rocket, Loot::Item(ItemKind::Rocket)),
             (self.mine, Loot::Item(ItemKind::Mine)),
+            (self.emp_rocket, Loot::Item(ItemKind::EmpRocket)),
+            (self.emp_mine, Loot::Item(ItemKind::EmpMine)),
             (self.flare, Loot::Item(ItemKind::Flare)),
             (self.smoke, Loot::Item(ItemKind::Smoke)),
             (self.decoy, Loot::Item(ItemKind::Decoy)),
@@ -269,22 +277,26 @@ pub enum DerelictKind {
     Ship(Fitting),
 }
 
-/// Hull of a wreck: an old freighter, nose towards `+Y`. Counter-clockwise.
-const WRECK_OUTLINE: [Vec2; 7] = [
-    Vec2::new(0.0, 5.5),
-    Vec2::new(-1.6, 3.5),
-    Vec2::new(-2.0, -1.0),
-    Vec2::new(-1.6, -5.0),
-    Vec2::new(1.6, -5.0),
-    Vec2::new(2.0, -1.0),
-    Vec2::new(1.6, 3.5),
+/// Hull of a wreck: an old freighter with a broken back, nose towards `+Y`.
+/// Counter-clockwise.
+const WRECK_OUTLINE: [Vec2; 10] = [
+    Vec2::new(0.40, 5.50),
+    Vec2::new(-0.40, 5.50),
+    Vec2::new(-1.50, 3.50),
+    Vec2::new(-1.60, -2.40),
+    Vec2::new(-1.36, -3.60),
+    Vec2::new(-0.85, -5.10),
+    Vec2::new(-0.20, -5.10),
+    Vec2::new(1.20, -2.80),
+    Vec2::new(1.62, -0.20),
+    Vec2::new(1.50, 3.50),
 ];
-/// Hatches on the wreck's flanks, just inside the hull.
+/// The wreck's hatches: on both sides of its cargo pod, behind the canopy and on the stern.
 const WRECK_HATCHES: [Vec2; 4] = [
-    Vec2::new(-1.75, 1.5),
-    Vec2::new(1.75, 1.5),
-    Vec2::new(-1.7, -3.0),
-    Vec2::new(1.7, -3.0),
+    Vec2::new(-0.85, 0.69),
+    Vec2::new(0.85, 0.69),
+    Vec2::new(0.00, 4.10),
+    Vec2::new(-0.32, -3.45),
 ];
 const SATELLITE_OUTLINE: [Vec2; 6] = [
     Vec2::new(0.0, 1.0),
@@ -372,16 +384,15 @@ impl Derelict {
             .any(|spot| spot.state == SpotState::Sealed)
     }
 
-    /// The sealed spot closest to `point`, leaving out the `taken` ones.
+    /// The sealed spot closest to `point`.
     pub fn nearest_sealed_spot(
         &self,
         point: Vec2,
         position: &Position,
         rotation: &Rotation,
-        taken: impl Fn(usize) -> bool,
     ) -> Option<usize> {
         (0..self.spots.len())
-            .filter(|&spot| self.spots[spot].state == SpotState::Sealed && !taken(spot))
+            .filter(|&spot| self.spots[spot].state == SpotState::Sealed)
             .min_by(|&a, &b| {
                 let distance = |spot| self.spot_position(spot, position, rotation).distance(point);
                 distance(a).total_cmp(&distance(b))
@@ -412,18 +423,23 @@ pub enum SpotState {
 #[reflect(Component)]
 pub struct DerelictLoot(pub Vec<Loot>);
 
-/// What a derelict's open spots still hold, by index into [`Derelict::spots`]
-/// ([`Loot::Nothing`] for sealed ones and emptied ones). Replicated: an open hatch's
+/// What a derelict's open spots still hold, by index into [`Derelict::spots`]: `None` while
+/// nobody has searched one, [`Loot::Nothing`] once it is empty. Replicated: an open hatch's
 /// contents are there for anyone to see and take. Only the authoritative instance changes
 /// it.
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
-pub struct HatchContents(pub Vec<Loot>);
+pub struct HatchContents(pub Vec<Option<Loot>>);
 
 impl HatchContents {
     /// What the open spot `spot` holds; [`Loot::Nothing`] if anything else.
     pub fn of(&self, spot: usize) -> Loot {
-        self.0.get(spot).copied().unwrap_or(Loot::Nothing)
+        self.revealed(spot).unwrap_or(Loot::Nothing)
+    }
+
+    /// What the spot `spot` holds, or `None` while that isn't known.
+    pub fn revealed(&self, spot: usize) -> Option<Loot> {
+        self.0.get(spot).copied().flatten()
     }
 }
 
@@ -542,7 +558,7 @@ fn derelict_bundle_with_loot(
         DerelictKind::Ship(_) => "DerelictShip",
     };
     let physics = derelict_physics(&kind, config, modules);
-    let contents = HatchContents(vec![Loot::Nothing; loot.len()]);
+    let contents = HatchContents(vec![None; loot.len()]);
     (
         Name::new(name),
         Derelict { kind, spots },
@@ -701,7 +717,8 @@ pub(crate) fn scatter_derelicts(
     }
 }
 
-/// Hatches being worked by a beam salvages one after the other, nearest to the anchor first.
+/// A beam opens a derelict's sealed hatches one after the other, in the order the inventory
+/// lists them.
 /// Releasing the beam, a snap or a blocked line of sight stops it, and the hatch in progress
 /// starts over. A hatch another ship is working on is left to it. Runs on network clients
 /// too (the state is predicted); only the authoritative instance reveals what a hatch holds.
@@ -711,7 +728,7 @@ pub(crate) fn salvage(
     light: Res<LightConfig>,
     mut salvaged: MessageWriter<Salvaged>,
     mut ships: Query<(&TractorBeam, &mut Salvage, &mut Exposure, Has<ShipInactive>), With<Ship>>,
-    mut derelicts: Query<(&mut Derelict, &Position, &Rotation)>,
+    mut derelicts: Query<&mut Derelict>,
 ) {
     // Hatches being worked, so a second beam on the same derelict goes for another one.
     let mut claimed: Vec<(Entity, usize)> = ships
@@ -720,21 +737,14 @@ pub(crate) fn salvage(
         .collect();
     for (beam, mut salvage, mut exposure, inactive) in &mut ships {
         let attached = match *beam {
-            TractorBeam::Attached {
-                target,
-                local_anchor,
-                ..
-            } if !inactive => Some((target, local_anchor)),
+            TractorBeam::Attached { target, .. } if !inactive => Some(target),
             TractorBeam::Idle
             | TractorBeam::Searching { .. }
             | TractorBeam::Attached { .. }
             | TractorBeam::Broken => None,
         };
-        let Some((body, mut derelict, position, rotation, local_anchor)) =
-            attached.and_then(|(target, local_anchor)| {
-                let (derelict, position, rotation) = derelicts.get_mut(target).ok()?;
-                Some((target, derelict, position, rotation, local_anchor))
-            })
+        let Some((body, mut derelict)) =
+            attached.and_then(|target| Some((target, derelicts.get_mut(target).ok()?)))
         else {
             claimed.retain(|&hatch| Some(hatch) != salvage.hatch());
             salvage.set_if_neq(Salvage::Idle);
@@ -764,9 +774,8 @@ pub(crate) fn salvage(
         };
         claimed.retain(|&hatch| Some(hatch) != salvage.hatch());
         if next == Salvage::Idle {
-            let anchor = position.0 + *rotation * local_anchor;
-            let spot = derelict.nearest_sealed_spot(anchor, position, rotation, |spot| {
-                claimed.contains(&(body, spot))
+            let spot = (0..derelict.spots.len()).find(|&spot| {
+                derelict.spots[spot].state == SpotState::Sealed && !claimed.contains(&(body, spot))
             });
             if let Some(spot) = spot {
                 next = Salvage::Working {
@@ -802,7 +811,7 @@ pub(crate) fn reveal_hatch_contents(
         };
         let revealed = std::mem::replace(sealed, Loot::Nothing);
         if let Some(open) = contents.0.get_mut(event.spot) {
-            *open = revealed;
+            *open = Some(revealed);
         }
     }
 }

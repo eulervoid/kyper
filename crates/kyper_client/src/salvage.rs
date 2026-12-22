@@ -1,6 +1,6 @@
-//! Derelicts and salvaging: their models (see `models`), a blinking marker on every sealed
-//! hatch (dark once spent), a progress ring around each hatch a local ship's beam
-//! salvages, what comes out of it travelling along the beam into the ship, and each view's
+//! Derelicts and salvaging: their models (see `models`), a lamp on each that blinks until
+//! it has been searched, a progress ring around the lamp while a local ship's beam searches
+//! it, what comes out of it travelling along the beam into the ship, and each view's
 //! prompt. Derelicts are always visible, like asteroids.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
@@ -13,12 +13,15 @@ use crate::button_labels::ButtonLabels;
 use crate::camera::PlayerView;
 use crate::hud::HudPrompts;
 use crate::input::ControlledShip;
-use crate::lighting::{SceneBuffers, SceneMaterial, SightFog, scene_material};
+use crate::lighting::{
+    SceneBuffers, SceneMaterial, ShadowlessLamp, SightFog, additive_glow, scene_material,
+};
 use crate::models::{Model, Models};
 use crate::render::{
-    BEAM_Z, CANNON_COLOR, CHARGE_CANNON_COLOR, CRYSTAL_COLOR, DECOY_COLOR, FLARE_COLOR,
-    GRENADE_LAUNCHER_COLOR, LocalSight, MINE_COLOR, MINING_LASER_COLOR, MINING_RIG_COLOR,
-    MODULE_COLOR, PROBE_COLOR, REPAIR_KIT_COLOR, ROCKET_COLOR, SHIELD_CHARGE_COLOR, SMOKE_COLOR,
+    BEAM_Z, CANNON_COLOR, CHARGE_CANNON_COLOR, CRYSTAL_COLOR, DECOY_COLOR, DROPPED_MINE_COLOR,
+    EMP_COLOR, FLARE_COLOR, GRENADE_LAUNCHER_COLOR, LocalSight, MINING_LASER_COLOR,
+    MINING_RIG_COLOR, MODULE_COLOR, PROBE_COLOR, REPAIR_KIT_COLOR, ROCKET_COLOR,
+    SHIELD_CHARGE_COLOR, SMOKE_COLOR, glow_disc,
 };
 use crate::roster::InputDevice;
 use crate::ship_model::{ShipModelAssets, insert_ship_model};
@@ -26,7 +29,11 @@ use crate::ui::{self, UiFont};
 use crate::{GameState, LocalShip};
 
 const MARKER_COLOR: Color = Color::srgb(0.5, 1.0, 0.6);
-/// Radius of the progress ring around a hatch being salvaged.
+/// Radius (m) of the halo round a lit lamp.
+const LAMP_HALO_RADIUS: f32 = 1.2;
+/// How often (Hz) a lamp blinks.
+const LAMP_BLINK_HZ: f32 = 1.0;
+/// Radius of the progress ring around the lamp of a derelict being searched.
 const RING_RADIUS: f32 = 0.9;
 /// How long (s) loot takes from the hatch into the ship.
 const REEL_SECS: f32 = 0.6;
@@ -41,7 +48,7 @@ pub fn plugin(app: &mut App) {
             OnEnter(GameState::Match),
             spawn_prompts.after(crate::hud::spawn_huds),
         )
-        .add_systems(Update, update_spot_markers)
+        .add_systems(Update, blink_search_lamps)
         .add_systems(
             Update,
             (
@@ -56,8 +63,11 @@ pub fn plugin(app: &mut App) {
 #[derive(Resource)]
 struct SalvageAssets {
     marker: Handle<Mesh>,
-    sealed: Handle<SceneMaterial>,
-    spent: Handle<SceneMaterial>,
+    /// The lamp's halo while it is lit.
+    halo: Handle<Mesh>,
+    halo_glow: Handle<SceneMaterial>,
+    lit: Handle<SceneMaterial>,
+    unlit: Handle<SceneMaterial>,
     /// Loot on its way into a ship, one glowing material per kind of contents.
     loot: Handle<Mesh>,
     crystals: Handle<SceneMaterial>,
@@ -66,6 +76,7 @@ struct SalvageAssets {
     probe: Handle<SceneMaterial>,
     rocket: Handle<SceneMaterial>,
     mine: Handle<SceneMaterial>,
+    emp: Handle<SceneMaterial>,
     flare: Handle<SceneMaterial>,
     smoke: Handle<SceneMaterial>,
     decoy: Handle<SceneMaterial>,
@@ -81,15 +92,21 @@ impl FromWorld for SalvageAssets {
     fn from_world(world: &mut World) -> Self {
         let scene_buffers = world.resource::<SceneBuffers>().clone();
         let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
-        let spent = materials.add(scene_material(
+        let unlit = materials.add(scene_material(
             &scene_buffers,
             StandardMaterial::from_color(Color::srgb(0.12, 0.12, 0.12)),
             SightFog::Unfogged,
         ));
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
         let marker = meshes.add(Sphere::new(0.18).mesh().ico(1).unwrap());
+        let halo = meshes.add(glow_disc(LAMP_HALO_RADIUS));
         let loot = meshes.add(Sphere::new(0.22).mesh().ico(1).unwrap());
         let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
+        let halo_glow = materials.add(scene_material(
+            &scene_buffers,
+            additive_glow(MARKER_COLOR.to_linear()),
+            SightFog::Unfogged,
+        ));
         let mut glowing = |color: Color, glow: f32| {
             let base = StandardMaterial {
                 base_color: color,
@@ -101,15 +118,18 @@ impl FromWorld for SalvageAssets {
         };
         Self {
             marker,
-            sealed: glowing(MARKER_COLOR, 2.0),
-            spent,
+            halo,
+            halo_glow,
+            lit: glowing(MARKER_COLOR, 2.0),
+            unlit,
             loot,
             crystals: glowing(CRYSTAL_COLOR, 3.0),
             shield_charge: glowing(SHIELD_CHARGE_COLOR, 3.0),
             repair_kit: glowing(REPAIR_KIT_COLOR, 3.0),
             probe: glowing(PROBE_COLOR, 3.0),
             rocket: glowing(ROCKET_COLOR, 3.0),
-            mine: glowing(MINE_COLOR, 3.0),
+            mine: glowing(DROPPED_MINE_COLOR, 3.0),
+            emp: glowing(EMP_COLOR, 3.0),
             flare: glowing(FLARE_COLOR, 3.0),
             smoke: glowing(SMOKE_COLOR, 3.0),
             decoy: glowing(DECOY_COLOR, 3.0),
@@ -123,9 +143,14 @@ impl FromWorld for SalvageAssets {
     }
 }
 
-/// The marker on top of a derelict's hatch, by index into `Derelict::spots`.
+/// The lamp on a derelict that shows whether it has been searched. One for all its hatches,
+/// so it doesn't tell how much is inside.
 #[derive(Component)]
-struct SpotMarker(usize);
+struct SearchLamp;
+
+/// The halo of a lit [`SearchLamp`], a child of it.
+#[derive(Component)]
+struct LampHalo;
 
 fn add_derelict_visuals(
     add: On<Add<Derelict>>,
@@ -158,85 +183,100 @@ fn add_derelict_visuals(
         }
         (None, DerelictKind::Wreck | DerelictKind::Satellite) => {}
     }
-    for (index, spot) in derelict.spots.iter().enumerate() {
-        commands.entity(add.entity).with_child((
-            SpotMarker(index),
-            Mesh3d(assets.marker.clone()),
-            // Starts glowing; `update_spot_markers` darkens it once spent.
-            MeshMaterial3d(assets.sealed.clone()),
-            Transform::from_translation(spot.offset.extend(kind.height() * 0.5 + 0.1)),
-        ));
-    }
+    // At the first place a hatch can be, whether or not this one has it.
+    let Some(&at) = kind.hatches(&modules).first() else {
+        return;
+    };
+    commands.entity(add.entity).with_child((
+        SearchLamp,
+        ShadowlessLamp,
+        Mesh3d(assets.marker.clone()),
+        MeshMaterial3d(assets.unlit.clone()),
+        Transform::from_translation(at.extend(kind.height() * 0.5 + 0.1)),
+        children![(
+            LampHalo,
+            ShadowlessLamp,
+            Mesh3d(assets.halo.clone()),
+            MeshMaterial3d(assets.halo_glow.clone()),
+            Transform::from_xyz(0.0, 0.0, 0.2),
+            Visibility::Hidden,
+        )],
+    ));
 }
 
-/// Sealed hatches blink. Once spent, a marker goes dark for good: it swaps its glowing
-/// material for a dull one.
-fn update_spot_markers(
+/// A derelict's lamp blinks while any of its hatches is sealed and stays dark once all have
+/// been searched. Only its light goes on and off: the lamp itself stays.
+fn blink_search_lamps(
     time: Res<Time>,
     assets: Res<SalvageAssets>,
-    derelicts: Query<(&Derelict, &Children)>,
-    mut markers: Query<(&SpotMarker, &mut Visibility, &MeshMaterial3d<SceneMaterial>)>,
-    mut commands: Commands,
+    derelicts: Query<&Derelict>,
+    mut lamps: Query<(&ChildOf, &Children, &mut MeshMaterial3d<SceneMaterial>), With<SearchLamp>>,
+    mut halos: Query<&mut Visibility, With<LampHalo>>,
 ) {
-    let blink_on = time.elapsed_secs().fract() < 0.5;
-    for (derelict, children) in &derelicts {
+    let blink_on = (time.elapsed_secs() * LAMP_BLINK_HZ).fract() < 0.5;
+    for (parent, children, mut material) in &mut lamps {
+        let lit = blink_on
+            && derelicts
+                .get(parent.0)
+                .is_ok_and(Derelict::has_sealed_spots);
+        let (bulb, halo_visibility) = if lit {
+            (&assets.lit, Visibility::Inherited)
+        } else {
+            (&assets.unlit, Visibility::Hidden)
+        };
+        if material.0 != *bulb {
+            material.0 = bulb.clone();
+        }
         for &child in children {
-            let Ok((SpotMarker(index), mut visibility, material)) = markers.get_mut(child) else {
-                continue;
-            };
-            if material.0 == assets.spent {
-                continue;
-            }
-            match derelict.spots.get(*index).map(|spot| spot.state) {
-                Some(SpotState::Sealed) => {
-                    visibility.set_if_neq(if blink_on {
-                        Visibility::Inherited
-                    } else {
-                        Visibility::Hidden
-                    });
-                }
-                Some(SpotState::Open) | None => {
-                    *visibility = Visibility::Inherited;
-                    commands
-                        .entity(child)
-                        .insert(MeshMaterial3d(assets.spent.clone()));
-                }
+            if let Ok(mut visibility) = halos.get_mut(child) {
+                visibility.set_if_neq(halo_visibility);
             }
         }
     }
 }
 
-/// A ring around each hatch a local ship's beam is salvaging, filling up as it works.
+/// How far (`0..=1`) a ship is with the hatch it searches; `None` if it searches none.
+pub(crate) fn search_progress(
+    salvage: &Salvage,
+    tick: SimTick,
+    config: &SalvageConfig,
+    derelicts: &Query<&Derelict>,
+) -> Option<f32> {
+    let Salvage::Working {
+        body, done_tick, ..
+    } = *salvage
+    else {
+        return None;
+    };
+    let derelict = derelicts.get(body).ok()?;
+    let total = config.salvage_ticks(&derelict.kind).max(1) as f32;
+    Some((1.0 - done_tick.saturating_sub(tick.0) as f32 / total).clamp(0.0, 1.0))
+}
+
+/// A ring around the lamp of each derelict a local ship's beam searches, filling up once
+/// for each thing it finds.
 fn draw_progress_ring(
     tick: Res<SimTick>,
     config: Res<SalvageConfig>,
     ships: Query<&Salvage, With<LocalShip>>,
-    derelicts: Query<(&Derelict, &Children)>,
-    markers: Query<(&SpotMarker, &GlobalTransform)>,
+    derelicts: Query<&Derelict>,
+    lamps: Query<(&ChildOf, &GlobalTransform), With<SearchLamp>>,
     mut gizmos: Gizmos,
 ) {
     for salvage in &ships {
-        let Salvage::Working {
-            body,
-            spot,
-            done_tick,
-        } = *salvage
-        else {
+        let Some((body, _)) = salvage.hatch() else {
             continue;
         };
-        let Ok((derelict, children)) = derelicts.get(body) else {
+        let Some(progress) = search_progress(salvage, *tick, &config, &derelicts) else {
             continue;
         };
-        let Some(center) = children
+        let Some(center) = lamps
             .iter()
-            .filter_map(|child| markers.get(child).ok())
-            .find(|(SpotMarker(index), _)| *index == spot)
+            .find(|(parent, _)| parent.0 == body)
             .map(|(_, transform)| transform.translation())
         else {
             continue;
         };
-        let total = config.salvage_ticks(&derelict.kind).max(1) as f32;
-        let progress = (1.0 - done_tick.saturating_sub(tick.0) as f32 / total).clamp(0.0, 1.0);
         gizmos
             .circle(Isometry3d::from_translation(center), RING_RADIUS, ui::RULE)
             .resolution(48);
@@ -437,6 +477,7 @@ fn watch_salvage(
                     Pickup::Item(ItemKind::BasicProbe | ItemKind::DroneProbe) => &assets.probe,
                     Pickup::Item(ItemKind::Rocket) => &assets.rocket,
                     Pickup::Item(ItemKind::Mine) => &assets.mine,
+                    Pickup::Item(ItemKind::EmpRocket | ItemKind::EmpMine) => &assets.emp,
                     Pickup::Item(ItemKind::Flare) => &assets.flare,
                     Pickup::Item(ItemKind::Smoke) => &assets.smoke,
                     Pickup::Item(ItemKind::Decoy) => &assets.decoy,

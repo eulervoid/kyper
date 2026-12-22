@@ -4200,6 +4200,134 @@ fn a_rocket_flies_along_the_turret_from_a_drifting_ship() {
     }
 }
 
+fn controls(app: &App, ship: Entity) -> ShipControls {
+    *app.world().get::<ShipControls>(ship).unwrap()
+}
+
+/// An EMP rocket takes no shield, but the ship it hits drifts on without answering its
+/// pilot, spinning as it was, until the pulse wears off.
+#[test]
+fn an_emp_rocket_leaves_a_ship_drifting() {
+    use avian2d::prelude::LinearVelocity;
+    let mut app = empty_app();
+    let a = spawn_test_ship(&mut app, Vec2::ZERO);
+    let b = spawn_test_ship(&mut app, Vec2::new(0.0, 40.0));
+    app.update();
+    give_items(&mut app, a, ItemKind::EmpRocket, 1);
+    launch_item(&mut app, a, ItemKind::EmpRocket, Vec2::Y);
+    assert_eq!(item_count(&app, a, ItemKind::EmpRocket), 0);
+    let mut waited = 0;
+    while controls(&app, b) == ShipControls::Online {
+        app.update();
+        waited += 1;
+        assert!(waited < 200, "never hit");
+    }
+    assert_eq!(controls(&app, a), ShipControls::Online, "far enough away");
+    let full = app.world().get::<Shield>(b).unwrap().max;
+    assert_eq!(app.world().get::<Shield>(b).unwrap().charge, full);
+
+    let drift = Vec2::new(6.0, 0.0);
+    app.world_mut().entity_mut(b).insert(LinearVelocity(drift));
+    let pilot_input = ShipInput {
+        steering: Steering::Absolute {
+            thrust: Vec2::NEG_X,
+        },
+        brake: true,
+        fire: true,
+        aim: Vec2::X,
+        ..default()
+    };
+    let disable_ticks = app.world().resource::<RocketConfig>().emp.disable_ticks;
+    for _ in 0..disable_ticks - 10 {
+        app.world_mut().entity_mut(b).insert(pilot_input);
+        app.update();
+    }
+    let velocity = app.world().get::<LinearVelocity>(b).unwrap().0;
+    assert!(
+        velocity.x > 1.0 && velocity.x <= drift.x,
+        "drifts on: {velocity}"
+    );
+    let shots = app
+        .world_mut()
+        .query::<&Projectile>()
+        .iter(app.world())
+        .count();
+    assert_eq!(shots, 0, "its gun is dead too");
+
+    for _ in 0..64 {
+        app.world_mut().entity_mut(b).insert(pilot_input);
+        app.update();
+    }
+    assert_eq!(controls(&app, b), ShipControls::Online);
+    let later = app.world().get::<LinearVelocity>(b).unwrap().0;
+    assert!(
+        later.x < velocity.x - 3.0,
+        "flies again: {velocity} -> {later}"
+    );
+}
+
+/// An EMP mine disables the ships in its radius, wider than an explosive one's, but not one
+/// behind a rock or out of reach.
+#[test]
+fn an_emp_mine_disables_the_ships_in_its_radius_that_no_rock_covers() {
+    let mut app = empty_app();
+    let config = app.world().resource::<MineConfig>().clone();
+    assert!((1.5..=2.0).contains(&(config.emp.radius / config.blast.radius)));
+    let near = spawn_test_ship(&mut app, Vec2::new(0.0, 3.0));
+    let in_reach = spawn_test_ship(&mut app, Vec2::new(0.0, -10.0));
+    let covered = spawn_test_ship(&mut app, Vec2::new(11.0, 0.0));
+    let far = spawn_test_ship(&mut app, Vec2::new(-20.0, 0.0));
+    spawn_test_asteroid(&mut app, Vec2::new(5.5, 0.0), 2.0);
+    app.world_mut().spawn(kyper_sim::mine::mine_bundle(
+        &config,
+        MineKind::Emp,
+        Vec2::ZERO,
+    ));
+    for _ in 0..config.arm_ticks + 10 {
+        app.update();
+    }
+    let disabled = |ship| matches!(controls(&app, ship), ShipControls::Disabled { .. });
+    assert!(disabled(near));
+    assert!(disabled(in_reach), "wider than a blast");
+    assert!(!disabled(covered), "behind the rock");
+    assert!(!disabled(far));
+    let shield = app.world().get::<Shield>(near).unwrap();
+    assert_eq!(shield.charge, shield.max, "no damage");
+}
+
+/// A charging gun hit by an EMP loses its charge instead of firing it.
+#[test]
+fn an_emp_fizzles_a_charging_shot() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(Weapons::new(WeaponKind::ChargeCannon));
+    app.update();
+    let charging = ShipInput {
+        aim: Vec2::Y,
+        fire: true,
+        ..default()
+    };
+    for _ in 0..20 {
+        app.world_mut().entity_mut(ship).insert(charging);
+        app.update();
+    }
+    let until_tick = app.world().resource::<SimTick>().0 + 30;
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(ShipControls::Disabled { until_tick });
+    for _ in 0..10 {
+        app.update();
+    }
+    let shots = app
+        .world_mut()
+        .query::<&Projectile>()
+        .iter(app.world())
+        .count();
+    assert_eq!(shots, 0);
+}
+
 /// A basic probe shot past the rock finds B in its shadow: a ping for A, not sight. The
 /// probe came out of A's hold, and launching it exposed A.
 #[test]
@@ -5968,7 +6096,11 @@ fn hurled_rocks_are_credited_to_the_thrower() {
 fn spawn_test_mine(app: &mut App, position: Vec2) -> Entity {
     let config = app.world().resource::<MineConfig>().clone();
     app.world_mut()
-        .spawn(kyper_sim::mine::mine_bundle(&config, position))
+        .spawn(kyper_sim::mine::mine_bundle(
+            &config,
+            MineKind::Field,
+            position,
+        ))
         .id()
 }
 
@@ -6021,6 +6153,24 @@ fn mine_hits_the_ship_flying_in_and_rocks_give_cover() {
     );
     let rock_now = app.world().get::<Health>(rock).map_or(0.0, |h| h.current);
     assert!(rock_now < rock_health, "the rock should take the hit");
+}
+
+/// In a rock's shadow, a mine is hidden while it settles; once live, its warning light
+/// gives it away.
+#[test]
+fn a_live_mine_shows_in_the_dark() {
+    let (mut app, observer, ship) = visibility_scene();
+    app.world_mut().despawn(ship);
+    let mine = spawn_test_mine(&mut app, Vec2::new(4.0, 0.0));
+    let live_tick = app.world().resource::<SimTick>().0 + 10;
+    app.world_mut()
+        .entity_mut(mine)
+        .insert(Mine::Settling { live_tick });
+    app.update();
+    app.update();
+    assert!(!sees(&app, observer, mine), "it has no light yet");
+    run_until(&mut app, 32, |app| sees(app, observer, mine));
+    assert!(sees(&app, observer, mine), "its light gives it away");
 }
 
 /// A mine takes its full delay to go off, and a fast ship gets clear in time.
@@ -6085,8 +6235,15 @@ fn shot_mine_sets_off_its_neighbour() {
 fn world_spawn_scatters_mines_clear_of_rocks() {
     let mut app = headless_app();
     app.update();
-    let count = app.world_mut().query::<&Mine>().iter(app.world()).count();
-    assert_eq!(count, MineConfig::default().count);
+    let kinds: Vec<MineKind> = app
+        .world_mut()
+        .query_filtered::<&MineKind, With<Mine>>()
+        .iter(app.world())
+        .copied()
+        .collect();
+    assert_eq!(kinds.len(), MineConfig::default().count);
+    // EMP mines only come from ships.
+    assert!(kinds.iter().all(|kind| *kind == MineKind::Field));
 }
 
 fn spawn_test_seeker(app: &mut App, position: Vec2) -> Entity {
@@ -6906,7 +7063,7 @@ fn the_charge_cannon_fires_when_let_go() {
             .iter(app.world())
             .map(|shot| match shot.payload {
                 Payload::Impact { damage, .. } => damage,
-                Payload::Blast(_) => panic!("a charged shot doesn't explode"),
+                Payload::Burst(_) => panic!("a charged shot doesn't explode"),
             })
             .collect::<Vec<_>>()
     };
@@ -7647,7 +7804,7 @@ fn taking_from_a_hatch_needs_the_beam_on_it() {
 }
 
 #[test]
-fn a_beam_on_a_wreck_opens_its_hatches_one_by_one_nearest_first() {
+fn a_beam_on_a_wreck_opens_its_hatches_one_by_one_in_order() {
     use kyper_sim::salvage::Loot;
     let mut app = empty_app();
     let wreck = spawn_test_derelict(&mut app, DerelictKind::Wreck, Vec2::ZERO, Loot::Nothing);
@@ -7659,7 +7816,6 @@ fn a_beam_on_a_wreck_opens_its_hatches_one_by_one_nearest_first() {
             kind: CrystalKind::Common,
             units: 5,
         });
-    // Below the stern: the beam catches it there, nearest the rear hatches.
     let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -15.0));
     app.update();
     hold_beam(&mut app, ship, Vec2::Y, true);
@@ -7668,8 +7824,17 @@ fn a_beam_on_a_wreck_opens_its_hatches_one_by_one_nearest_first() {
     let Salvage::Working { spot: first, .. } = salvage_state(&app, ship) else {
         panic!("the beam starts salvaging");
     };
-    let offset = app.world().get::<Derelict>(wreck).unwrap().spots[first].offset;
-    assert!(offset.y < 0.0, "a rear hatch comes first: {offset:?}");
+    assert_eq!(first, 0);
+    let revealed = |app: &App| -> Vec<bool> {
+        app.world()
+            .get::<kyper_sim::salvage::HatchContents>(wreck)
+            .unwrap()
+            .0
+            .iter()
+            .map(Option::is_some)
+            .collect()
+    };
+    assert!(!revealed(&app).contains(&true), "nothing is known yet");
 
     let hatches = app.world().get::<Derelict>(wreck).unwrap().spots.len();
     let ticks = app.world().resource::<SalvageConfig>().wreck_ticks;
@@ -7680,6 +7845,11 @@ fn a_beam_on_a_wreck_opens_its_hatches_one_by_one_nearest_first() {
         app.world().get::<Hold>(ship).unwrap().crystals().units(),
         0,
         "the crystals stay in the hatch"
+    );
+    assert_eq!(
+        revealed(&app).iter().filter(|known| **known).count(),
+        1,
+        "only the open hatch shows what it holds"
     );
     assert_eq!(
         hatch_contents(&app, wreck, first),
@@ -7771,7 +7941,7 @@ fn a_hatch_keeps_what_does_not_fit_for_anyone() {
     app.world_mut()
         .get_mut::<kyper_sim::salvage::HatchContents>(satellite)
         .unwrap()
-        .0[0] = rare(10);
+        .0[0] = Some(rare(10));
     let take = InventoryAction::TakeFromHatch {
         derelict: satellite,
         spot: 0,
@@ -7927,8 +8097,6 @@ fn two_beams_on_one_wreck_work_different_hatches() {
         })
         .collect();
     app.world_mut().get_mut::<DerelictLoot>(wreck).unwrap().0 = vec![Loot::Nothing; hatches.len()];
-    // One catches the stern on the left, the other the left flank by the rear hatch: the
-    // same hatch is nearest to both.
     let a = spawn_test_ship(&mut app, Vec2::new(-1.4, -15.0));
     let b = spawn_test_ship(&mut app, Vec2::new(-14.0, -3.0));
     app.update();
@@ -7957,10 +8125,8 @@ fn two_beams_on_one_wreck_work_different_hatches() {
     };
     assert_eq!((body_a, body_b), (wreck, wreck));
     assert_ne!(spot_a, spot_b, "a hatch is worked by one beam at a time");
-    assert!(
-        [spot_a, spot_b].contains(&2),
-        "one of them got the rear left hatch, nearest to both"
-    );
+    assert_eq!(spot_a.min(spot_b), 0, "in order");
+    assert_eq!(spot_a.max(spot_b), 1, "in order");
 }
 
 #[test]

@@ -1,12 +1,13 @@
 //! Proximity mines: a hazard that belongs to nobody (PLAN §6.6).
 //!
 //! Scattered through the asteroid field when a match starts, and dropped by ships that
-//! carry one as an item ([`ItemKind::Mine`]): a dropped mine stays inert for a moment, so
+//! carry one as an item ([`ItemKind::Mine`], [`ItemKind::EmpMine`]): a dropped mine stays inert for a moment, so
 //! the ship that dropped it gets clear, then it is anybody's. Any active ship that comes within
 //! `trigger_radius` arms a mine; it goes off `arm_ticks` later, so a fast ship gets
 //! through and a careless one doesn't. Shooting a mine sets it off at once, so mines
 //! chain. Mines are small dynamic bodies, so the tractor beam can tow one into a rival.
-//! They follow the visibility rule like ships: dark unless lit.
+//! They follow the visibility rule like ships, and a live mine's warning light gives it
+//! away in the dark; fog and rocks still hide it.
 
 use std::f32::consts::TAU;
 
@@ -17,12 +18,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::arena::ArenaConfig;
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
-use crate::explosion::{Blast, spawn_explosion};
+use crate::explosion::{Blast, Burst, EmpPulse, spawn_explosion};
 use crate::extraction_zone::{ExtractionZone, clear_of_zones};
 use crate::health::{Destroyed, Health};
 use crate::hold::Hold;
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::item::{ItemKind, pressed_item};
+use crate::light::LightSource;
 use crate::match_loop::MatchState;
 use crate::megastructure::MegastructureFootprint;
 use crate::rng::SimRng;
@@ -43,8 +45,22 @@ pub struct MineConfig {
     pub trigger_radius: f32,
     /// Delay between arming and going off (64 ticks = 1 s).
     pub arm_ticks: u32,
+    /// The radius (m) of the pool a live mine's warning light casts (a [`LightSource`]'s
+    /// `pool_radius`): small, so it lights the mine and little else.
+    pub light_radius: f32,
     pub max_health: f32,
     pub blast: Blast,
+    /// What an EMP mine does instead.
+    pub emp: EmpPulse,
+}
+
+impl MineConfig {
+    fn burst(&self, kind: MineKind) -> Burst {
+        match kind {
+            MineKind::Field | MineKind::Dropped => Burst::Blast(self.blast),
+            MineKind::Emp => Burst::Emp(self.emp),
+        }
+    }
 }
 
 impl Default for MineConfig {
@@ -55,12 +71,17 @@ impl Default for MineConfig {
             radius: 0.35,
             density: 2.0,
             trigger_radius: 4.0,
-            arm_ticks: 38,
+            arm_ticks: 51,
+            light_radius: 1.5,
             max_health: 5.0,
             blast: Blast {
                 radius: 7.0,
                 damage: 70.0,
                 impulse: 25.0,
+            },
+            emp: EmpPulse {
+                radius: 12.0,
+                disable_ticks: 3 * TICK_HZ as u32,
             },
         }
     }
@@ -68,7 +89,7 @@ impl Default for MineConfig {
 
 #[derive(Component, Reflect, Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
-#[require(crate::light::Observable, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
+#[require(MineKind, crate::light::Observable, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub enum Mine {
     /// Just dropped by a ship: inert until `live_tick`, so the ship gets clear.
     Settling { live_tick: u64 },
@@ -79,13 +100,31 @@ pub enum Mine {
     Armed { detonate_tick: u64 },
 }
 
+/// What a mine is. Only what it does when it goes off and how it looks differ: every kind
+/// goes off for any ship.
+#[derive(
+    Component, Reflect, Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[reflect(Component)]
+pub enum MineKind {
+    /// Scattered through the field; explodes.
+    #[default]
+    Field,
+    /// Dropped by a ship; explodes.
+    Dropped,
+    /// Dropped by a ship; disables the ships near it instead of hurting them.
+    Emp,
+}
+
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<MineConfig>()
         .register_type::<Mine>()
+        .register_type::<MineKind>()
         .init_resource::<MineConfig>()
         .add_systems(
             FixedUpdate,
-            arm_mines
+            (arm_mines, light_mines)
+                .chain()
                 .in_set(SimSet::Gameplay)
                 .after(crate::transport::carry_callers),
         )
@@ -113,10 +152,11 @@ pub fn mine_physics(config: &MineConfig) -> impl Bundle + use<> {
     )
 }
 
-pub fn mine_bundle(config: &MineConfig, position: Vec2) -> impl Bundle + use<> {
+pub fn mine_bundle(config: &MineConfig, kind: MineKind, position: Vec2) -> impl Bundle + use<> {
     (
         Name::new("Mine"),
         Mine::Idle,
+        kind,
         mine_physics(config),
         Health::new(config.max_health),
         Position(position),
@@ -143,15 +183,18 @@ pub(crate) fn drop_mines(
     >,
 ) {
     for (input, previous, position, rotation, stats, mut hold) in &mut ships {
-        if pressed_item(input, previous) != Some(ItemKind::Mine)
-            || !hold.remove_item(ItemKind::Mine)
-        {
+        let (item, kind) = match pressed_item(input, previous) {
+            Some(item @ ItemKind::Mine) => (item, MineKind::Dropped),
+            Some(item @ ItemKind::EmpMine) => (item, MineKind::Emp),
+            _ => continue,
+        };
+        if !hold.remove_item(item) {
             continue;
         }
         let behind = *rotation * Vec2::NEG_Y;
         let spot = position.0 + behind * (stats.hull_reach() + config.radius + 0.3);
         commands
-            .spawn(mine_bundle(&config, spot))
+            .spawn(mine_bundle(&config, kind, spot))
             .insert(Mine::Settling {
                 live_tick: tick.0 + config.settle_ticks as u64,
             });
@@ -184,7 +227,7 @@ pub(crate) fn scatter_mines(
         config.blast.radius,
     );
     for spot in spots {
-        commands.spawn(mine_bundle(&config, spot));
+        commands.spawn(mine_bundle(&config, MineKind::Field, spot));
     }
 }
 
@@ -297,23 +340,46 @@ fn arm_mines(
     }
 }
 
+/// Live mines carry their warning light as a [`LightSource`]; settling ones are dark. It
+/// counts as steady: the client's blinking is only looks, so a mine doesn't flicker in and
+/// out of sight.
+fn light_mines(
+    mut commands: Commands,
+    config: Res<MineConfig>,
+    mines: Query<(Entity, &Mine), Without<LightSource>>,
+) {
+    for (entity, mine) in &mines {
+        match mine {
+            Mine::Settling { .. } => {}
+            Mine::Idle | Mine::Armed { .. } => {
+                commands.entity(entity).insert(LightSource {
+                    pool_radius: config.light_radius,
+                    cone_direction: Vec2::Y,
+                    cone_range: 0.0,
+                    cone_half_angle: 0.0,
+                });
+            }
+        }
+    }
+}
+
 /// Armed mines whose delay ran out, and mines that were shot, explode.
 pub(crate) fn detonate_mines(
     mut commands: Commands,
     tick: Res<SimTick>,
     config: Res<MineConfig>,
     mut destroyed: MessageReader<Destroyed>,
-    mines: Query<(Entity, &Mine, &Position)>,
+    mines: Query<(Entity, &Mine, &MineKind, &Position)>,
 ) {
     let shot: Vec<Entity> = destroyed.read().map(|event| event.entity).collect();
-    for (entity, mine, position) in &mines {
+    for (entity, mine, kind, position) in &mines {
         let due = match *mine {
             Mine::Settling { .. } | Mine::Idle => false,
             Mine::Armed { detonate_tick } => tick.0 >= detonate_tick,
         };
         if due || shot.contains(&entity) {
             commands.entity(entity).despawn();
-            spawn_explosion(&mut commands, *tick, config.blast, position.0, None);
+            spawn_explosion(&mut commands, *tick, config.burst(*kind), position.0, None);
         }
     }
 }

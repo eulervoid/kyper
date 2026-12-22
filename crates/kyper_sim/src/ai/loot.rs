@@ -22,6 +22,8 @@ fn worth(thing: Thing) -> Option<u32> {
             ItemKind::BasicProbe
             | ItemKind::DroneProbe
             | ItemKind::Rocket
+            | ItemKind::EmpRocket
+            | ItemKind::EmpMine
             | ItemKind::Flare
             | ItemKind::Decoy
             | ItemKind::MiningRig,

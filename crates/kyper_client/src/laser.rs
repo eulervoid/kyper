@@ -26,8 +26,8 @@ use crate::render::{MINING_LASER_COLOR, TurretModel};
 use crate::shield::{ShieldOutline, onto_shield};
 
 /// Height of the beam in the turret's frame: the emitter's axis
-/// (`tools/cad/kyper_cad/player.py`).
-pub(crate) const LASER_AXIS_Z: f32 = 0.16;
+/// (`tools/cad/kyper_cad/turrets.py`).
+pub(crate) const LASER_AXIS_Z: f32 = 0.188;
 /// The beam's bright core and its wider glow (m).
 const CORE_RADIUS: f32 = 0.035;
 const GLOW_RADIUS: f32 = 0.12;

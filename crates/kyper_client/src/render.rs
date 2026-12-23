@@ -2526,7 +2526,7 @@ fn draw_beams<const VIEW: usize>(
     let locked = |holder: Entity| {
         locks
             .iter()
-            .any(|(ship, lock)| ship.0 == holder && *lock == BeamLock::Locked)
+            .any(|(ship, lock)| ship.0 == holder && lock.is_locked())
     };
     for (holder, beam, clarity, holder_tf) in &holders {
         let fade = clarity.of_view(view);

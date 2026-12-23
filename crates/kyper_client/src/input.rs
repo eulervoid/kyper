@@ -259,21 +259,101 @@ enum ItemPress {
 struct SpentOnMenu {
     drill: bool,
     fire: bool,
-    beam: bool,
     beacon: bool,
     reel: bool,
     hold_heading: bool,
     swap_weapon: bool,
 }
 
+/// The fire or the beam button, and where the press that holds it down began: a mouse press
+/// on the inventory overlay's panel is the panel's until released, wherever the cursor goes,
+/// and one beside it the ship's. So the right click that catches a derelict throws nothing
+/// out when the panel opens under the cursor. A gamepad's presses are always the ship's.
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+enum ButtonPress {
+    #[default]
+    Up,
+    OnShip,
+    OnOverlay,
+}
+
+impl ButtonPress {
+    fn step(&mut self, down: bool, on_overlay: bool) {
+        *self = match (*self, down) {
+            (_, false) => ButtonPress::Up,
+            (ButtonPress::Up, true) if on_overlay => ButtonPress::OnOverlay,
+            (ButtonPress::Up, true) => ButtonPress::OnShip,
+            (held @ (ButtonPress::OnShip | ButtonPress::OnOverlay), true) => held,
+        };
+    }
+}
+
+/// A controller's fire and beam buttons.
+#[derive(Component, Default, Clone, Copy)]
+struct TriggerPresses {
+    fire: ButtonPress,
+    beam: ButtonPress,
+}
+
+/// What the beam of a controller's ship held last frame, to tell when it catches something.
+#[derive(Component, Default, Clone, Copy)]
+struct LastBeamTarget(Option<Entity>);
+
 /// Whether the inventory overlay holds the ship's tractor beam on. Open with the beam on
 /// something, the overlay locks it: the beam button can be let go, so the mouse is free for
-/// the overlay, and the beam lets go when the overlay closes (or it snaps).
+/// the overlay. The next press and release of the button lets go and closes the overlay;
+/// closing it another way lets go too. If the beam snaps the lock ends.
 #[derive(Component, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BeamLock {
     #[default]
     Free,
-    Locked,
+    Locked(LockedBeamButton),
+}
+
+/// What the beam button did since the beam was locked.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LockedBeamButton {
+    /// Held since before: releasing it does nothing.
+    StillHeld,
+    Released,
+    /// Pressed again: releasing it lets go.
+    PressedAgain,
+}
+
+impl BeamLock {
+    pub fn is_locked(self) -> bool {
+        match self {
+            BeamLock::Free => false,
+            BeamLock::Locked(_) => true,
+        }
+    }
+
+    fn locked(button_down: bool) -> Self {
+        BeamLock::Locked(if button_down {
+            LockedBeamButton::StillHeld
+        } else {
+            LockedBeamButton::Released
+        })
+    }
+
+    /// Follows the beam button; returns whether the player lets go of what the locked beam
+    /// holds.
+    fn step(&mut self, button_down: bool) -> bool {
+        let BeamLock::Locked(button) = self else {
+            return false;
+        };
+        match (*button, button_down) {
+            (LockedBeamButton::StillHeld, false) => *button = LockedBeamButton::Released,
+            (LockedBeamButton::Released, true) => *button = LockedBeamButton::PressedAgain,
+            (LockedBeamButton::PressedAgain, false) => {
+                *self = BeamLock::Free;
+                return true;
+            }
+            (LockedBeamButton::StillHeld | LockedBeamButton::PressedAgain, true)
+            | (LockedBeamButton::Released, false) => {}
+        }
+        false
+    }
 }
 
 /// State of a controller's light switch. Starts on, so new players can see.
@@ -813,6 +893,8 @@ pub fn spawn_local_controller(
             ReadyItem::default(),
             SpentOnMenu::default(),
             BeamLock::default(),
+            TriggerPresses::default(),
+            LastBeamTarget::default(),
             ShipInputGate::AwaitingRelease,
         ))
         .id()
@@ -969,6 +1051,8 @@ fn write_ship_input(
             &mut ReadyItem,
             &mut SpentOnMenu,
             &mut BeamLock,
+            &mut TriggerPresses,
+            &mut LastBeamTarget,
             &mut ShipInputGate,
         ),
         Option<&HeldInput>,
@@ -1005,6 +1089,8 @@ fn write_ship_input(
             mut ready,
             mut spent,
             mut beam_lock,
+            mut presses,
+            mut last_beam_target,
             mut gate,
         ),
         held_input,
@@ -1015,12 +1101,16 @@ fn write_ship_input(
         else {
             continue;
         };
+        let beam_target = beam.target();
+        let newly_held = beam_target.filter(|_| beam_target != last_beam_target.0);
+        last_beam_target.0 = beam_target;
         let buttons = match *gate {
             ShipInputGate::Passing => true,
             ShipInputGate::Blocked => {
                 *menu = ItemMenu::Closed;
                 *overlay = InventoryOverlay::Closed;
                 *beam_lock = BeamLock::Free;
+                *presses = TriggerPresses::default();
                 let blocked = ShipInput {
                     lights: lights.on,
                     ..default()
@@ -1076,7 +1166,10 @@ fn write_ship_input(
         let beam_pressed = pressed(ctrl_actions, &actions.beam);
         let lights_pressed = pressed(ctrl_actions, &actions.toggle_lights);
         let cursor_fire = *device == InputDevice::KeyboardMouse && fire_pressed;
-        let cursor_beam = *device == InputDevice::KeyboardMouse && beam_pressed;
+        let beam_was_down = presses.beam == ButtonPress::OnShip;
+        presses.fire.step(fire_pressed, on_overlay);
+        presses.beam.step(beam_pressed, on_overlay);
+        let beam_down = presses.beam == ButtonPress::OnShip;
         let menu_used = if buttons {
             let controls = MenuControls {
                 item_button: pressed(ctrl_actions, &actions.item_button),
@@ -1098,7 +1191,24 @@ fn write_ship_input(
         // The inventory overlay takes the d-pad and the face buttons while open (South only
         // while the item menu isn't), and the clicks on it.
         let overlay_was_open = overlay.is_open();
-        let overlay_command = if buttons {
+        if beam_target.is_none() {
+            // Snapped, or out of sight: only the lock ends. The overlay stays, so that a press
+            // meant for it doesn't drill or call the evac instead.
+            *beam_lock = BeamLock::Free;
+        }
+        let lets_go = beam_lock.step(beam_down);
+        // The player's own beam (not the AI's, `KYPER_QUICKSTART_PLAYERS`), also if the press
+        // was so short that it ended by now.
+        let caught_loot = (beam_down || beam_was_down)
+            && newly_held.is_some_and(|target| world.may_hold_loot(target));
+        let overlay_command = if !buttons || lets_go {
+            *overlay = InventoryOverlay::Closed;
+            OverlayCommand::None
+        } else if caught_loot && !overlay_was_open {
+            let listing = world.listing(ship_position, beam, hold, mounts, *salvage);
+            *overlay = InventoryOverlay::open_on_derelict(&listing);
+            OverlayCommand::None
+        } else {
             let moved = pressed(ctrl_actions, &actions.inventory_move_state);
             let movement = read(ctrl_actions, &actions.inventory_move);
             let controls = OverlayControls {
@@ -1110,9 +1220,9 @@ fn write_ship_input(
                 right: moved && movement.x > BUTTON_ACTUATION,
                 confirm: !menu_open
                     && (pressed(ctrl_actions, &actions.inventory_confirm)
-                        || (on_overlay && cursor_fire)),
+                        || (on_overlay && presses.fire == ButtonPress::OnOverlay)),
                 throw: pressed(ctrl_actions, &actions.inventory_throw)
-                    || (on_overlay && cursor_beam),
+                    || (on_overlay && presses.beam == ButtonPress::OnOverlay),
                 pointed: match cursor_over {
                     CursorOver::Overlay(row) => row,
                     CursorOver::View => None,
@@ -1120,16 +1230,13 @@ fn write_ship_input(
             };
             let listing = world.listing(ship_position, beam, hold, mounts, *salvage);
             overlay.step(&controls, now, &listing)
-        } else {
-            *overlay = InventoryOverlay::Closed;
-            OverlayCommand::None
         };
         let overlay_open = overlay_was_open || overlay.is_open();
-        *beam_lock = match (overlay.is_open(), beam) {
-            (true, TractorBeam::Attached { .. }) => BeamLock::Locked,
-            (true, TractorBeam::Idle | TractorBeam::Searching { .. } | TractorBeam::Broken)
-            | (false, _) => BeamLock::Free,
-        };
+        if !overlay.is_open() {
+            *beam_lock = BeamLock::Free;
+        } else if beam_target.is_some() && !beam_lock.is_locked() {
+            *beam_lock = BeamLock::locked(beam_down);
+        }
 
         let reel_pressed =
             pressed(ctrl_actions, &actions.reel_in) || pressed(ctrl_actions, &actions.reel_out);
@@ -1137,8 +1244,7 @@ fn write_ship_input(
         let hold_heading_pressed = pressed(ctrl_actions, &actions.hold_heading);
         let swap_pressed = pressed(ctrl_actions, &actions.swap_weapon);
         spent.drill = drill_pressed && (spent.drill || menu_open || overlay_open);
-        spent.fire = cursor_fire && (spent.fire || menu_open || on_overlay);
-        spent.beam = cursor_beam && (spent.beam || on_overlay);
+        spent.fire = cursor_fire && (spent.fire || menu_open);
         spent.beacon = beacon_pressed && (spent.beacon || overlay_open);
         spent.reel = reel_pressed && (spent.reel || overlay_open);
         // The overlay takes East, but not Shift.
@@ -1242,8 +1348,8 @@ fn write_ship_input(
             ShipInput {
                 steering,
                 aim,
-                fire: fire_pressed && !spent.fire,
-                beam: *beam_lock == BeamLock::Locked || (beam_pressed && !spent.beam),
+                fire: presses.fire == ButtonPress::OnShip && !spent.fire,
+                beam: beam_lock.is_locked() || beam_down,
                 reel,
                 brake: pressed(ctrl_actions, &actions.brake),
                 drill: drill_pressed && !spent.drill,
@@ -1297,6 +1403,13 @@ impl InventoryWorld<'_, '_> {
                 (entity, pickup, transform.translation().truncate())
             }),
         )
+    }
+
+    /// Whether `body` is a derelict with something left in it, as far as anyone can tell.
+    fn may_hold_loot(&self, body: Entity) -> bool {
+        self.derelicts
+            .get(body)
+            .is_ok_and(|(_, contents)| contents.may_hold_loot())
     }
 
     /// What the overlay lists for a ship: its hold and the canisters on its mounts, and the
@@ -1538,8 +1651,10 @@ mod tests {
     };
 
     use bevy::time::TimeUpdateStrategy;
+    use kyper_sim::salvage::{Loot, SalvageSpot};
 
     use super::*;
+    use crate::inventory_overlay::{NearbyRow, RowKey};
 
     /// An app with a local player of `device` driving a ship; returns the ship.
     fn app_with_player(device: impl FnOnce(&mut App) -> InputDevice) -> (App, Entity) {
@@ -1754,6 +1869,198 @@ mod tests {
         assert!(input(&app, ship).beam, "locked while the overlay is open");
         set_trigger(&mut app, gamepad, INVENTORY_BUTTON, 1.0);
         assert!(!input(&app, ship).beam, "closed, the beam lets go");
+        set_trigger(&mut app, gamepad, INVENTORY_BUTTON, 0.0);
+        set_trigger(&mut app, gamepad, INVENTORY_BUTTON, 1.0);
+        assert!(input(&app, ship).beam, "locked again");
+        set_trigger(&mut app, gamepad, GamepadButton::LeftTrigger2, 1.0);
+        assert!(input(&app, ship).beam);
+        set_trigger(&mut app, gamepad, GamepadButton::LeftTrigger2, 0.0);
+        assert!(!input(&app, ship).beam && !overlay(&mut app).is_open());
+    }
+
+    fn attach_beam(app: &mut App, ship: Entity, target: Entity) {
+        *app.world_mut().get_mut::<TractorBeam>(ship).unwrap() = TractorBeam::Attached {
+            target,
+            local_anchor: Vec2::ZERO,
+            length: 5.0,
+            tension: 0.0,
+        };
+        app.update();
+    }
+
+    fn spawn_satellite(app: &mut App, contents: Option<Loot>) -> Entity {
+        app.world_mut()
+            .spawn((
+                Derelict {
+                    kind: DerelictKind::Satellite,
+                    spots: vec![SalvageSpot {
+                        offset: Vec2::ZERO,
+                        state: match contents {
+                            None => SpotState::Sealed,
+                            Some(_) => SpotState::Open,
+                        },
+                    }],
+                },
+                HatchContents(vec![contents]),
+            ))
+            .id()
+    }
+
+    fn overlay(app: &mut App) -> InventoryOverlay {
+        *app.world_mut()
+            .query::<&InventoryOverlay>()
+            .single(app.world())
+            .unwrap()
+    }
+
+    fn set_right_mouse(app: &mut App, down: bool) {
+        app.world_mut().write_message(MouseButtonInput {
+            button: MouseButton::Right,
+            state: if down {
+                ButtonState::Pressed
+            } else {
+                ButtonState::Released
+            },
+            window: Entity::PLACEHOLDER,
+        });
+        app.update();
+    }
+
+    /// Catching a derelict with something left opens the overlay on it and locks the beam;
+    /// the next press and release closes it and lets go, without firing again.
+    #[track_caller]
+    fn catch_and_let_go(
+        app: &mut App,
+        ship: Entity,
+        contents: Option<Loot>,
+        set_beam: impl Fn(&mut App, bool),
+    ) {
+        // Something nearer to hand, which the focus passes over.
+        app.world_mut()
+            .spawn((Pickup::Item(ItemKind::Flare), GlobalTransform::default()));
+        let derelict = spawn_satellite(app, contents);
+        set_beam(app, true);
+        attach_beam(app, ship, derelict);
+        let InventoryOverlay::Open(open) = overlay(app) else {
+            panic!("the catch opens the overlay");
+        };
+        assert_eq!(
+            open.focus,
+            Some(RowKey::Nearby(NearbyRow::Hatch { derelict, spot: 0 }))
+        );
+        set_beam(app, false);
+        app.update();
+        assert!(input(app, ship).beam && overlay(app).is_open());
+
+        set_beam(app, true);
+        assert!(input(app, ship).beam && overlay(app).is_open());
+        set_beam(app, false);
+        assert!(!input(app, ship).beam && !overlay(app).is_open());
+        // The sim lets go a tick later: the same catch opens nothing again.
+        app.update();
+        assert!(!input(app, ship).beam && !overlay(app).is_open());
+
+        *app.world_mut().get_mut::<TractorBeam>(ship).unwrap() = TractorBeam::Idle;
+        app.update();
+        set_beam(app, true);
+        attach_beam(app, ship, derelict);
+        assert!(overlay(app).is_open(), "a new catch opens it again");
+    }
+
+    #[test]
+    fn a_gamepad_press_catches_a_derelict_and_the_next_lets_go() {
+        let (mut app, ship) = app_with_player(connect_gamepad);
+        let gamepad = only_gamepad(&mut app);
+        catch_and_let_go(&mut app, ship, None, |app, down| {
+            set_trigger(
+                app,
+                gamepad,
+                GamepadButton::LeftTrigger2,
+                down as i32 as f32,
+            );
+        });
+    }
+
+    #[test]
+    fn a_right_click_catches_a_derelict_and_the_next_lets_go() {
+        let (mut app, ship) = app_with_player(|_| InputDevice::KeyboardMouse);
+        let left_open = Some(Loot::Item(ItemKind::RepairKit));
+        catch_and_let_go(&mut app, ship, left_open, set_right_mouse);
+    }
+
+    /// An emptied derelict is towed like a rock: while the button is held, no overlay.
+    #[test]
+    fn an_empty_derelict_is_only_towed() {
+        let (mut app, ship) = app_with_player(|_| InputDevice::KeyboardMouse);
+        let derelict = spawn_satellite(&mut app, Some(Loot::Nothing));
+        set_right_mouse(&mut app, true);
+        attach_beam(&mut app, ship, derelict);
+        assert!(input(&app, ship).beam && !overlay(&mut app).is_open());
+        set_right_mouse(&mut app, false);
+        assert!(!input(&app, ship).beam);
+    }
+
+    /// Closed with its own button, the overlay lets go of the derelict and stays closed.
+    #[test]
+    fn closing_the_overlay_lets_go_of_the_derelict() {
+        let (mut app, ship) = app_with_player(|_| InputDevice::KeyboardMouse);
+        let derelict = spawn_satellite(&mut app, None);
+        set_right_mouse(&mut app, true);
+        attach_beam(&mut app, ship, derelict);
+        set_right_mouse(&mut app, false);
+        set_key(&mut app, KeyCode::KeyI, ButtonState::Pressed);
+        app.update();
+        assert!(!input(&app, ship).beam && !overlay(&mut app).is_open());
+    }
+
+    /// When the beam snaps, the lock ends and the overlay stays; the beam button fires again.
+    #[test]
+    fn a_snapped_beam_ends_the_lock_and_leaves_the_overlay_open() {
+        let (mut app, ship) = app_with_player(|_| InputDevice::KeyboardMouse);
+        let derelict = spawn_satellite(&mut app, None);
+        set_right_mouse(&mut app, true);
+        attach_beam(&mut app, ship, derelict);
+        set_right_mouse(&mut app, false);
+        *app.world_mut().get_mut::<TractorBeam>(ship).unwrap() = TractorBeam::Broken;
+        app.update();
+        assert!(!input(&app, ship).beam && overlay(&mut app).is_open());
+        set_right_mouse(&mut app, true);
+        assert!(input(&app, ship).beam);
+        set_right_mouse(&mut app, false);
+        assert!(!input(&app, ship).beam && overlay(&mut app).is_open());
+    }
+
+    /// Nothing opens behind the in-match menu, nor for that catch once it closes.
+    #[test]
+    fn a_catch_behind_the_menu_opens_no_overlay() {
+        let (mut app, ship) = app_with_player(|_| InputDevice::KeyboardMouse);
+        let derelict = spawn_satellite(&mut app, None);
+        set_right_mouse(&mut app, true);
+        let controller = app
+            .world_mut()
+            .query_filtered::<Entity, With<PlayerController>>()
+            .single(app.world())
+            .unwrap();
+        for gate in [ShipInputGate::Blocked, ShipInputGate::AwaitingRelease] {
+            app.world_mut().entity_mut(controller).insert(gate);
+            attach_beam(&mut app, ship, derelict);
+            assert!(!input(&app, ship).beam && !overlay(&mut app).is_open());
+        }
+        set_right_mouse(&mut app, false);
+        assert!(!overlay(&mut app).is_open());
+    }
+
+    /// A press stays with what it began on, wherever the cursor goes while it is held.
+    #[test]
+    fn a_press_belongs_to_where_it_began() {
+        for (on_overlay, began) in [(false, ButtonPress::OnShip), (true, ButtonPress::OnOverlay)] {
+            let mut press = ButtonPress::Up;
+            press.step(true, on_overlay);
+            press.step(true, !on_overlay);
+            assert_eq!(press, began);
+            press.step(false, on_overlay);
+            assert_eq!(press, ButtonPress::Up);
+        }
     }
 
     /// The 8BitDo Pro 2 sometimes comes to rest a little above zero after a release.

@@ -978,7 +978,7 @@ fn show_longest_prompts(
 ) {
     for slot in &slots {
         for text in [
-            "HOLD LT TO SALVAGE",
+            "LT TO SALVAGE",
             "CANISTER 00/20 / HOLD DOWN EMPTY / TOW IT TO A TRANSPORT",
         ] {
             commands.spawn((

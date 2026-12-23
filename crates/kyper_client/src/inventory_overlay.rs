@@ -1,7 +1,8 @@
 //! The inventory overlay (`docs/PLAN.md` §6.9): what to take and what to leave, during the
 //! raid. A button opens it on the outer side of its view (each view its own in
 //! split-screen), and it never pauses or exposes the ship. While it is open the sticks and
-//! triggers still fly, aim, fire and beam; the d-pad and face buttons belong to it.
+//! triggers still fly, aim, fire and beam; the d-pad and face buttons belong to it. It also
+//! opens by itself when the beam catches a derelict with something left in it.
 //!
 //! - **Two columns:** HOLD, what the ship carries by kind (crystals, items, weapons,
 //!   modules), under the hold's weight bar; and NEARBY, the pickups within reach, what the
@@ -28,7 +29,7 @@ use crate::button_labels::ButtonLabels;
 use crate::camera::PlayerView;
 use crate::hud;
 use crate::icons::{Icon, IconNode, accent_color};
-use crate::input::{ControlledShip, INVENTORY_KEY, InventoryWorld};
+use crate::input::{BeamLock, ControlledShip, INVENTORY_KEY, InventoryWorld};
 use crate::render::crystal_color;
 use crate::roster::InputDevice;
 use crate::ui::{self, UiFont, colors};
@@ -478,6 +479,29 @@ impl InventoryOverlay {
             pointed: None,
             confirm_held: true,
             throw: ThrowButton::Up,
+        })
+    }
+
+    /// Opens on the first hatch of the derelict the beam caught. The player pressed the beam,
+    /// not the overlay's buttons, so one held right now (West calls the evac) throws nothing
+    /// out until it is pressed again.
+    pub fn open_on_derelict(listing: &Listing) -> Self {
+        let first_hatch = listing
+            .nearby
+            .iter()
+            .position(|row| matches!(row.key, RowKey::Nearby(NearbyRow::Hatch { .. })))
+            .unwrap_or(0);
+        InventoryOverlay::Open(OpenOverlay {
+            column: Column::Nearby,
+            focus: listing.nearby.get(first_hatch).map(|row| row.key),
+            index: first_hatch,
+            making_room_for: None,
+            pointed: None,
+            confirm_held: true,
+            throw: ThrowButton::Down {
+                since_secs: 0.0,
+                all_thrown: true,
+            },
         })
     }
 
@@ -1037,6 +1061,8 @@ pub struct HintButtons {
     pub throw: &'static str,
     pub back: &'static str,
     pub close: &'static str,
+    /// Lets go of what the locked beam holds, and closes.
+    pub let_go: &'static str,
 }
 
 impl HintButtons {
@@ -1047,6 +1073,8 @@ impl HintButtons {
                 throw: "RIGHT CLICK",
                 back: "RIGHT",
                 close: INVENTORY_KEY,
+                // On the panel it throws out.
+                let_go: "RIGHT CLICK OUTSIDE",
             },
             InputDevice::Gamepad(_) => {
                 let label = |button| labels.label(device, "", button);
@@ -1055,14 +1083,20 @@ impl HintButtons {
                     throw: label(GamepadButton::West),
                     back: label(GamepadButton::East),
                     close: label(GamepadButton::East),
+                    let_go: label(GamepadButton::LeftTrigger2),
                 }
             }
         }
     }
 }
 
-/// The button hints for the focused row.
-fn hints(listing: &Listing, open: &OpenOverlay, buttons: &HintButtons) -> String {
+/// The button hints for the focused row, and for getting out.
+fn hints(
+    listing: &Listing,
+    open: &OpenOverlay,
+    beam_lock: BeamLock,
+    buttons: &HintButtons,
+) -> String {
     let (confirm, throw) = (buttons.confirm, buttons.throw);
     let mut hints = Vec::new();
     if let Some(row) = open.focus.and_then(|key| listing.row(key)) {
@@ -1097,6 +1131,9 @@ fn hints(listing: &Listing, open: &OpenOverlay, buttons: &HintButtons) -> String
         Some(_) => format!("[{}] BACK", buttons.back),
         None => format!("[{}] CLOSE", buttons.close),
     });
+    if beam_lock.is_locked() {
+        hints.push(format!("[{}] LET GO", buttons.let_go));
+    }
     hints.join("   ")
 }
 
@@ -1105,6 +1142,7 @@ fn panel_look(
     open: &OpenOverlay,
     hold: &Hold,
     hold_config: &HoldConfig,
+    beam_lock: BeamLock,
     buttons: &HintButtons,
 ) -> PanelLook {
     let capacity = listing.capacity_grams.max(1) as f32;
@@ -1191,7 +1229,7 @@ fn panel_look(
         runs,
         hold: hold_lines,
         nearby: nearby_lines,
-        hints: hints(listing, open, buttons),
+        hints: hints(listing, open, beam_lock, buttons),
     }
 }
 
@@ -1212,7 +1250,7 @@ fn update_panels(
     labels: ButtonLabels,
     world: InventoryWorld,
     views: Query<&PlayerView>,
-    controllers: Query<(&InputDevice, &ControlledShip, &InventoryOverlay)>,
+    controllers: Query<(&InputDevice, &ControlledShip, &InventoryOverlay, &BeamLock)>,
     ships: Query<
         (
             &GlobalTransform,
@@ -1227,9 +1265,9 @@ fn update_panels(
 ) {
     for (panel_entity, mut panel, mut node, camera) in &mut panels {
         let shown = views.get(camera.entity()).ok().and_then(|view| {
-            let (device, _, overlay) = controllers
+            let (device, _, overlay, beam_lock) = controllers
                 .iter()
-                .find(|(_, controlled, _)| controlled.0 == view.ship)?;
+                .find(|(_, controlled, ..)| controlled.0 == view.ship)?;
             let InventoryOverlay::Open(open) = overlay else {
                 return None;
             };
@@ -1242,7 +1280,14 @@ fn update_panels(
                 *salvage,
             );
             let buttons = HintButtons::new(*device, &labels);
-            Some(panel_look(&listing, open, hold, &hold_config, &buttons))
+            Some(panel_look(
+                &listing,
+                open,
+                hold,
+                &hold_config,
+                *beam_lock,
+                &buttons,
+            ))
         });
         let display = if shown.is_some() {
             Display::Flex

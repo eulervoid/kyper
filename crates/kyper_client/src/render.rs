@@ -71,14 +71,21 @@ pub const BEAM_Z: f32 = 0.4;
 pub(crate) const GRID_Z: f32 = -0.3;
 /// Height of the dust sheet, just below the grid.
 const DUST_Z: f32 = -0.35;
-/// Dust motes float in a slab around the plane, for a little parallax, and around the
-/// lamps' cones (1 m up, `kyper_sim::ConeLamp`), so beams pass through them.
-const DUST_MOTE_Z: std::ops::Range<f32> = -1.0..2.0;
-/// How bright a mote is in the star's light: faint, so open space stays dark, but the star's
-/// shadows show as darker stretches of space.
-const DUST_MOTE_STARLIT: Color = Color::srgb(0.22, 0.21, 0.2);
-/// Motes per square metre.
-const DUST_MOTE_DENSITY: f32 = 0.12;
+/// Heights of the dust motes' layers: far enough apart for a slight parallax, near enough to
+/// the lamps' cones (1 m up, `kyper_sim::ConeLamp`) that beams light all of them, and within
+/// the media grid (−2 to 4 m), which holds their light.
+const DUST_MOTE_LAYERS: [f32; 3] = [-1.5, 1.0, 3.5];
+/// Motes per square metre, all layers together.
+const DUST_MOTE_DENSITY: f32 = 4.0;
+/// How strongly a mote catches the lamps. Faint and many, they read as dust, not as stars.
+const DUST_MOTE_LIT: LinearRgba = LinearRgba::rgb(0.12, 0.14, 0.18);
+/// Radii (m) of the smallest and the largest motes.
+const DUST_MOTE_RADIUS: std::ops::Range<f32> = 0.015..0.025;
+/// Half the side (m) of a mote's quad: room for the soft dot the shader draws, about a pixel
+/// wide even at 720p (`GlowMaterial::into_specks`).
+const DUST_MOTE_QUAD_HALF: f32 = 0.12;
+/// Side (m) of the square of motes that repeats over the arena.
+const DUST_MOTE_TILE: f32 = 40.0;
 
 use crate::{
     LocalShip, LocalShips,
@@ -89,8 +96,8 @@ use crate::{
     icons::accent_color,
     input::{BeamLock, ControlledShip},
     lighting::{
-        Finish, GlowMaterial, LightPool, MediaGrid, OcclusionLooks, RockTexture, SceneBuffers,
-        SceneMaterial, SightFog, additive_glow, rock_scene_material, scene_material,
+        Finish, GlowMaterial, LightPool, MediaGrid, NebulaMaterial, OcclusionLooks, RockTexture,
+        SceneBuffers, SceneMaterial, SightFog, additive_glow, rock_scene_material, scene_material,
     },
     models::{Model, ModelLamp, Models, SENTRY_HEAD_SEAT, SHIP_TURRET_SEAT},
     ship_model::{
@@ -431,8 +438,9 @@ impl FromWorld for SolidMaterials {
 /// apart from the star's shadows, which stay black.
 const DUST_STARLIT: Color = Color::srgb(0.055, 0.05, 0.044);
 
-/// How many times as strongly the dust sheet takes the lamps' light as a surface: at the end
-/// of a headlight's range it shows about as bright as starlit dust, and closer to the ship
+/// How many times as strongly the dust (sheet and motes alike, so the motes keep standing out
+/// against it) takes the lamps' light as a surface: at the end
+/// of a headlight's range the sheet shows about as bright as starlit dust, and closer to the ship
 /// it drowns out the edges of the star's shadows.
 const DUST_LAMP_GAIN: f32 = 3.0;
 
@@ -501,10 +509,11 @@ fn decoration_random(seed: u32) -> impl FnMut() -> f32 {
     }
 }
 
-/// Tiny dust motes scattered over the arena, the media's specks: dark on their own, they
-/// catch the lamps and faintly the star, so headlight beams and their shadows read as
-/// volumes, and star shadows show in space. One static mesh of small quads, lit from the
-/// media grid (`GlowMaterial`).
+/// Tiny dust motes over the arena, the media's specks: they show only where a lamp, an
+/// engine or a flash lights them, so headlight beams and their shadows read as volumes, and
+/// stream past in them as the ship flies. The star doesn't show them: starlit specks in open
+/// space read as stars. One small mesh, repeated in tiles, so only those in view are drawn;
+/// no light reaches far enough to show the repeat.
 fn spawn_dust_motes(
     mut commands: Commands,
     arena: Res<ArenaConfig>,
@@ -513,44 +522,58 @@ fn spawn_dust_motes(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<GlowMaterial>>,
 ) {
-    let radius = arena.radius + 60.0;
-    let count = (std::f32::consts::PI * radius * radius * DUST_MOTE_DENSITY) as usize;
+    let count = (DUST_MOTE_TILE * DUST_MOTE_TILE * DUST_MOTE_DENSITY) as usize;
     let mut random = decoration_random(0x51f1_5eed);
     let mut positions: Vec<[f32; 3]> = Vec::with_capacity(count * 4);
+    let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(count * 4);
     let mut indices: Vec<u32> = Vec::with_capacity(count * 6);
-    for _ in 0..count {
-        // Uniform over the disc.
-        let center = Vec2::from_angle(random() * std::f32::consts::TAU) * radius * random().sqrt();
-        let z = DUST_MOTE_Z.start + random() * (DUST_MOTE_Z.end - DUST_MOTE_Z.start);
-        // Mostly specks, a few larger flakes.
-        let half = 0.03 + 0.04 * random().powi(3);
+    for z in DUST_MOTE_LAYERS.into_iter().cycle().take(count) {
+        let center = (Vec2::new(random(), random()) - 0.5) * DUST_MOTE_TILE;
+        // Mostly the smallest, a few larger ones.
+        let radius = DUST_MOTE_RADIUS
+            .start
+            .lerp(DUST_MOTE_RADIUS.end, random().powi(3));
         let base = positions.len() as u32;
-        positions.extend(
-            [[-half, -half], [half, -half], [half, half], [-half, half]]
-                .map(|[x, y]| [center.x + x, center.y + y, z]),
-        );
+        let corners = rect_corners(Rect::from_center_half_size(
+            Vec2::ZERO,
+            Vec2::splat(DUST_MOTE_QUAD_HALF),
+        ));
+        positions.extend(corners.map(|corner| (center + corner).extend(z).to_array()));
+        uvs.extend(corners.map(|corner| (corner / radius).to_array()));
         indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
     }
     let normals = vec![[0.0, 0.0, 1.0]; positions.len()];
-    let mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::RENDER_WORLD,
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-    .with_inserted_indices(Indices::U32(indices));
-    commands.spawn((
-        Name::new("Dust motes"),
-        Mesh3d(meshes.add(mesh)),
-        MeshMaterial3d(materials.add(GlowMaterial::new(
+    let mesh = meshes.add(
+        Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+        .with_inserted_indices(Indices::U32(indices)),
+    );
+    let material = materials.add(
+        GlowMaterial::new(
             &grid,
             &scene_buffers,
             Color::BLACK,
-            DUST_MOTE_STARLIT,
-            Color::srgb(1.37, 1.48, 1.65),
-        ))),
-        Transform::default(),
-    ));
+            Color::BLACK,
+            DUST_MOTE_LIT.into(),
+        )
+        .with_lamp_gain(DUST_LAMP_GAIN)
+        .into_specks(),
+    );
+    let tiles = ((arena.radius + 60.0) / DUST_MOTE_TILE).ceil() as i32;
+    for (x, y) in (-tiles..=tiles).flat_map(|x| (-tiles..=tiles).map(move |y| (x, y))) {
+        let center = Vec2::new(x as f32, y as f32) * DUST_MOTE_TILE;
+        commands.spawn((
+            Name::new("Dust motes"),
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material.clone()),
+            Transform::from_translation(center.extend(0.0)),
+        ));
+    }
 }
 
 /// The grid's lines, a little either side of each cell's edge.
@@ -649,7 +672,7 @@ pub const ZONE_COLOR: Color = Color::srgb(0.16, 0.085, 0.022);
 fn spawn_nebula(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<NebulaMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
     use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
@@ -688,12 +711,16 @@ fn spawn_nebula(
     commands.spawn((
         Name::new("Nebula"),
         Mesh3d(meshes.add(Rectangle::new(2400.0, 2400.0))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color_texture: Some(images.add(image)),
-            unlit: true,
-            ..default()
+        MeshMaterial3d(materials.add(NebulaMaterial {
+            base: StandardMaterial {
+                base_color_texture: Some(images.add(image)),
+                unlit: true,
+                ..default()
+            },
+            extension: default(),
         })),
-        Transform::from_xyz(0.0, 0.0, -700.0),
+        // Behind the deepest stars (`STAR_DEPTH`).
+        Transform::from_xyz(0.0, 0.0, -900.0),
     ));
 }
 
@@ -729,8 +756,10 @@ fn value_noise(p: Vec2, seed: u32) -> f32 {
     bottom + (top - bottom) * t.y
 }
 
-/// Depths (m) of the star dots below the plane.
-const STAR_DEPTH: std::ops::Range<f32> = 60.0..460.0;
+/// Depths (m) of the star dots below the plane. From the follow camera, 70 m up, they shift by
+/// 20 % (nearest) to 7.5 % (deepest) of what the plane does: far away, but enough that flying
+/// through dark, open space reads as moving. The camera draws nothing past 1000 m.
+const STAR_DEPTH: std::ops::Range<f32> = 280.0..860.0;
 /// Star dots are dimmed in this many layers by depth, one material per layer and shade.
 const STAR_LAYERS: usize = 6;
 /// Brightness of the deepest layer; the nearest is at full brightness.
@@ -767,10 +796,11 @@ fn spawn_starfield(
     for _ in 0..2500 {
         let depth_share = random();
         let depth = STAR_DEPTH.start + depth_share * (STAR_DEPTH.end - STAR_DEPTH.start);
-        let spread = 250.0 + depth * 0.6;
+        // What a camera anywhere over the arena sees at that depth, on a wide screen.
+        let half_extent = Vec2::splat(240.0) + (depth + 85.0) * Vec2::new(0.8, 0.42);
         let position = Vec3::new(
-            (random() - 0.5) * 2.0 * spread,
-            (random() - 0.5) * 2.0 * spread,
+            (random() - 0.5) * 2.0 * half_extent.x,
+            (random() - 0.5) * 2.0 * half_extent.y,
             -depth,
         );
         // Mostly faint pinpricks about a pixel across from the follow camera, a few

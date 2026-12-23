@@ -17,8 +17,8 @@ struct GlowParams {
     lamp_color: vec4<f32>,
     // How many times as strongly it takes the lamps' light as a surface.
     lamp_gain: f32,
-    // 1 on the ground the fog of war is drawn on (the dust sheet), 0 elsewhere.
-    ground: u32,
+    // `GLOW_*`.
+    kind: u32,
     // x = faint brightness, y = faint saturation, z = opaque clarity (`GlimpseLooks`).
     glimpse: vec4<f32>,
 }
@@ -27,6 +27,14 @@ struct GlowParams {
 // The media grid (`media_grid.rs`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(123) var media_grid: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(124) var media_grid_sampler: sampler;
+
+/// `GlowKind` in `materials.rs`: the ground is what the fog of war is drawn on (the dust
+/// sheet), the specks are the dust motes.
+const GLOW_GROUND: u32 = 1u;
+const GLOW_SPECKS: u32 = 2u;
+
+/// A speck is drawn at least this wide (its radius, in pixels).
+const SPECK_MIN_RADIUS: f32 = 0.7;
 
 /// `OcclusionStyle` in `occlusion.rs`.
 const STYLE_HATCHING: u32 = 0u;
@@ -109,6 +117,14 @@ fn star_reach(point: vec3<f32>, frag_coord: vec2<f32>) -> f32 {
     return reach;
 }
 
+/// How bright a speck is at `offset` from its centre (in its radii), a pixel being
+/// `pixel_radii` wide: a soft dot, as much dimmer as it is drawn wider than the speck is, so
+/// it gives off the same light at any resolution.
+fn speck_brightness(offset: vec2<f32>, pixel_radii: f32) -> f32 {
+    let radius = max(1.0, SPECK_MIN_RADIUS * pixel_radii);
+    return exp(-dot(offset, offset) / (radius * radius)) / (radius * radius);
+}
+
 @fragment
 fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     let view = view_index();
@@ -125,6 +141,10 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
         let starlight = params.star_color.rgb * star_reach(lit_point, mesh.position.xy);
         color += starlight_beside_lamps(starlight, lamp_light);
     }
+    @if(VERTEX_UVS_A)
+    if params.kind == GLOW_SPECKS {
+        color *= speck_brightness(mesh.uv, length(dpdx(mesh.uv)));
+    }
     let fog = 1.0 - in_sight(view, point.xy);
     color = mix(color, out_of_sight(color), fog);
     // The edge line's width in metres along the screen's axes, taken here, where every
@@ -133,7 +153,7 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     let step_x = dpdx(point.xy) * width;
     let step_y = dpdy(point.xy) * width;
     var cover = 0.0;
-    if params.ground != 0u {
+    if params.kind == GLOW_GROUND {
         let ground = occluded_ground(view, point.xy, fog, step_x, step_y);
         color += ground.rgb;
         cover = ground.a;

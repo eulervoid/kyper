@@ -83,6 +83,17 @@ pub struct GlowMaterial {
     media_grid: Handle<Image>,
 }
 
+/// What a glow material draws (`GLOW_*` in `glow_material.wesl`).
+#[derive(Clone, Copy)]
+enum GlowKind {
+    /// Surfaces, as their mesh is.
+    Surface = 0,
+    /// See [`GlowMaterial::into_ground`].
+    Ground = 1,
+    /// See [`GlowMaterial::into_specks`].
+    Specks = 2,
+}
+
 #[derive(ShaderType, Clone)]
 struct GlowParams {
     /// Shown regardless of light.
@@ -94,8 +105,8 @@ struct GlowParams {
     /// How many times as strongly it takes the lamps' light as a surface, before that light
     /// is eased into its brightest (`media_lamp_light`).
     lamp_gain: f32,
-    /// 1 on the ground the fog of war is drawn on (`OcclusionLooks`), 0 elsewhere.
-    ground: u32,
+    /// `GlowKind`.
+    kind: u32,
     /// `GlimpseLooks::shader_params`: how faintly glimpsed things are drawn.
     glimpse: Vec4,
 }
@@ -114,7 +125,7 @@ impl GlowMaterial {
                 star_color: star_color.to_linear(),
                 lamp_color: lamp_color.to_linear(),
                 lamp_gain: 1.0,
-                ground: 0,
+                kind: GlowKind::Surface as u32,
                 glimpse: GlimpseLooks::default().shader_params(),
             },
             slice_lamps: scene_buffers.slice_lamps.clone(),
@@ -135,7 +146,16 @@ impl GlowMaterial {
     /// what lies behind (the stars) and shows the `OcclusionLooks`' style, so it reads as
     /// not knowing, not as darkness. Every glow material dims and desaturates there.
     pub fn into_ground(mut self) -> Self {
-        self.params.ground = 1;
+        self.params.kind = GlowKind::Ground as u32;
+        self
+    }
+
+    /// Specks finer than a pixel (the dust motes): quads whose UVs are the offset from the
+    /// speck's centre in its radii, reaching well past it. Each is drawn as a soft dot at
+    /// least about a pixel wide, and dimmed by as much as that widens it: drawn at its own
+    /// size, it would pop in and out as TAA's jittered samples hit and miss it.
+    pub fn into_specks(mut self) -> Self {
+        self.params.kind = GlowKind::Specks as u32;
         self
     }
 

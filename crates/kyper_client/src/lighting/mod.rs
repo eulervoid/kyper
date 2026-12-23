@@ -41,6 +41,7 @@ mod shield_material;
 mod slice_rows;
 mod slice_rows_pipeline;
 mod star;
+mod warp_material;
 
 pub use fog_material::{FOG_BOTTOM, FOG_TOP, FogMaterial, FogNoise};
 pub use fog_sheets::{FogSheetsMaps, FogSheetsMaterial, FogStyle};
@@ -63,6 +64,7 @@ pub use shield_material::{MAX_EDGES, MAX_STRIKES, ShieldMaterial, ShieldParams};
 pub use slice_rows::LampPlace;
 pub(crate) use slice_rows::{GpuInputs, SliceInputs};
 pub use star::{ShadowlessLamp, StarLooks};
+pub use warp_material::{WarpMaterial, WarpParams};
 
 /// The render passes that prepare what the media are shaded from, between Bevy's prepass and
 /// its main pass.
@@ -156,7 +158,11 @@ pub fn plugin(app: &mut App) {
         .init_resource::<ModelTexture>()
         .add_plugins((
             materials::plugin,
-            (scene_material::plugin, shield_material::plugin),
+            (
+                scene_material::plugin,
+                shield_material::plugin,
+                warp_material::plugin,
+            ),
             preview_material::plugin,
             cutaway::plugin,
             scene_looks::plugin,

@@ -2,6 +2,7 @@ use bevy::{
     app::{HierarchyPropagatePlugin, Propagate},
     camera::{Hdr, ImageRenderTarget, RenderTarget, ShadowLodOrigin, visibility::RenderLayers},
     core_pipeline::{prepass::DepthPrepass, tonemapping::Tonemapping},
+    pbr::ScreenSpaceTransmission,
     prelude::*,
     render::render_resource::TextureFormat,
     transform::TransformSystems,
@@ -197,6 +198,9 @@ pub fn follow_camera(position: Vec2, order: isize) -> impl Bundle {
             Msaa::Off,
             // Fog clouds stop their march at the depth (`crate::lighting::FogMaterial`).
             DepthPrepass,
+            // A warp bends the picture behind it (`crate::lighting::WarpMaterial`). Costs
+            // nothing while there is none.
+            ScreenSpaceTransmission::default(),
             Tonemapping::AgX,
             // Kept on the knobs by `SceneLooks`.
             looks.bloom(),

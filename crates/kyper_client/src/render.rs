@@ -167,13 +167,7 @@ pub fn plugin(app: &mut App) {
                 point_seeker_flames,
                 aim_sentries,
                 fill_nests,
-                (
-                    show_transports,
-                    flash_warp_ins,
-                    draw_transports,
-                    draw_warp_in_flashes,
-                )
-                    .chain(),
+                draw_transports,
                 draw_evac_pointers::<0>,
                 draw_evac_pointers::<1>,
                 draw_aim_tick::<0>,
@@ -1766,128 +1760,8 @@ pub(crate) fn evac_color(own: bool) -> Color {
     if own { EVAC_OWN } else { EVAC_ENEMY }
 }
 
-/// A transport in hyperspace (warping in, or aborted) isn't drawn.
-fn show_transports(mut transports: Query<(&Transport, &mut Visibility), Changed<Transport>>) {
-    for (transport, mut visibility) in &mut transports {
-        visibility.set_if_neq(if transport.state.is_materialised() {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
-    }
-}
-
-/// A transport's warp-in, as far as the client has shown it.
-#[derive(Component)]
-enum WarpInShown {
-    /// Seen warping in along this lane: it flashes once the transport is there.
-    Pending(Lane),
-    /// Flashed. A transport warps in once, so a rollback correction that takes it back to
-    /// warping in and through again shows nothing new.
-    Flashed,
-}
-
-/// The flash along the lane when a transport warps in.
-#[derive(Component)]
-struct WarpInFlash {
-    lane: Lane,
-    started_secs: f32,
-}
-
-const WARP_IN_FLASH_SECS: f32 = 0.6;
-
-/// Starts the warp flash when a replicated transport goes from warping to being there.
-fn flash_warp_ins(
-    mut commands: Commands,
-    time: Res<Time>,
-    transports: Query<(Entity, &Transport, Option<&WarpInShown>), Changed<Transport>>,
-) {
-    for (entity, transport, shown) in &transports {
-        match (transport.state, shown) {
-            (TransportState::WarpingIn { lane, .. }, None | Some(WarpInShown::Pending(_))) => {
-                commands.entity(entity).insert(WarpInShown::Pending(lane));
-            }
-            (
-                TransportState::Waiting { .. } | TransportState::Loading { .. },
-                Some(WarpInShown::Pending(lane)),
-            ) => {
-                commands.entity(entity).insert((
-                    WarpInShown::Flashed,
-                    WarpInFlash {
-                        lane: *lane,
-                        started_secs: time.elapsed_secs(),
-                    },
-                ));
-            }
-            (
-                TransportState::Aborted { .. }
-                | TransportState::Docking { .. }
-                | TransportState::Berthing { .. }
-                | TransportState::Departing { .. }
-                | TransportState::Hauling { .. }
-                | TransportState::LeavingEmpty { .. },
-                Some(WarpInShown::Pending(_)),
-            ) => {
-                commands.entity(entity).remove::<WarpInShown>();
-            }
-            (_, Some(WarpInShown::Flashed))
-            | (
-                TransportState::Waiting { .. }
-                | TransportState::Docking { .. }
-                | TransportState::Berthing { .. }
-                | TransportState::Loading { .. }
-                | TransportState::Aborted { .. }
-                | TransportState::Departing { .. }
-                | TransportState::Hauling { .. }
-                | TransportState::LeavingEmpty { .. },
-                None,
-            ) => {}
-        }
-    }
-}
-
-/// A bright streak down the lane that narrows onto the transport, and a burst around it.
-fn draw_warp_in_flashes(
-    mut commands: Commands,
-    mut gizmos: Gizmos,
-    time: Res<Time>,
-    config: Res<TransportConfig>,
-    local_ships: Res<LocalShips>,
-    flashes: Query<(Entity, &Transport, &WarpInFlash, &Transform)>,
-) {
-    for (entity, transport, flash, transform) in &flashes {
-        let progress = (time.elapsed_secs() - flash.started_secs) / WARP_IN_FLASH_SECS;
-        if progress >= 1.0 {
-            commands.entity(entity).remove::<WarpInFlash>();
-            continue;
-        }
-        let fade = 1.0 - progress;
-        let glow = LinearRgba::from(evac_color(local_ships.0.contains(&transport.caller)))
-            * (1.0 + 8.0 * fade * fade);
-        let lane = flash.lane;
-        let across = lane.direction().perp() * config.lane_width * 0.5 * fade;
-        for offset in [-1.0, -0.5, 0.0, 0.5, 1.0] {
-            let side = across * offset;
-            gizmos.line(
-                (lane.start + side).extend(BEAM_Z),
-                (lane.end + side).extend(BEAM_Z),
-                glow.with_alpha(fade),
-            );
-        }
-        let center = transform.translation.truncate().extend(BEAM_Z);
-        gizmos.rect(
-            Isometry3d::new(center, transform.rotation),
-            config.half_size * 2.0 * (1.0 + progress * 1.5),
-            glow.with_alpha(fade),
-        );
-    }
-}
-
-/// Lines across a warping transport's lane are this far apart (m).
-const LANE_FILL_SPACING: f32 = 1.0;
-
-/// The lane of a transport warping in, filling up from the edge as the countdown runs, and
-/// the beacon pulse at its end; the load bar while it
+/// The outline of the lane of a transport warping in, which `crate::warp` fills up as the
+/// countdown runs, and the beacon pulse at its end; the load bar while it
 /// is loaded over a tether; and a hull bar.
 fn draw_transports(
     mut gizmos: Gizmos,
@@ -1902,7 +1776,7 @@ fn draw_transports(
         let color = evac_color(local_ships.0.contains(&transport.caller));
         let center = transform.translation.truncate();
         match transport.state {
-            TransportState::WarpingIn { lane, warp_tick } => {
+            TransportState::WarpingIn { lane, .. } => {
                 let lane_isometry = Isometry3d::new(
                     lane.centre().extend(BEAM_Z),
                     Quat::from_rotation_z(lane.rotation().as_radians()),
@@ -1912,20 +1786,6 @@ fn draw_transports(
                     Vec2::new(config.lane_width, lane.length()),
                     color.with_alpha(0.7),
                 );
-                let remaining =
-                    warp_tick.saturating_sub(tick.0) as f32 / config.telegraph_ticks.max(1) as f32;
-                let filled = lane.length() * (1.0 - remaining).clamp(0.0, 1.0);
-                let across = lane.direction().perp() * config.lane_width * 0.5;
-                let mut along = 0.0;
-                while along <= filled {
-                    let point = lane.start + lane.direction() * along;
-                    gizmos.line(
-                        (point - across).extend(BEAM_Z),
-                        (point + across).extend(BEAM_Z),
-                        color.with_alpha(0.35),
-                    );
-                    along += LANE_FILL_SPACING;
-                }
                 let beacon = Isometry3d::from_translation(transport.beacon.extend(BEAM_Z));
                 gizmos.circle(beacon, 0.6, color);
                 for i in 0..3 {

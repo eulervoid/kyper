@@ -741,7 +741,10 @@ mod tests {
         let config = TransportConfig::default();
         let half = config.half_size;
         let corners = vec![half, -half, half * Vec2::new(-1.0, 1.0)];
-        for (outline, corners) in [(ship, hull), (ShieldOutline::transport(&config, None), corners)] {
+        for (outline, corners) in [
+            (ship, hull),
+            (ShieldOutline::transport(&config, None), corners),
+        ] {
             for corner in corners {
                 let distance = outline.signed_distance(corner);
                 assert!(

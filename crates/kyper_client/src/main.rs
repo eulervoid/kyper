@@ -63,6 +63,7 @@ mod tracking;
 mod ui;
 mod units;
 mod warm_up;
+mod warp;
 
 use roster::{InputDevice, Roster, RosterSlot};
 
@@ -133,7 +134,7 @@ fn main() -> AppExit {
             ),
             fog::plugin,
             crystals::plugin,
-            (shield::plugin, item_effects::plugin),
+            (shield::plugin, item_effects::plugin, warp::plugin),
             debug::plugin,
             hud::plugin,
             (item_menu::plugin, inventory_overlay::plugin),

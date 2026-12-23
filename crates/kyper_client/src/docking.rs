@@ -26,9 +26,7 @@ use crate::hud::{HudNotice, HudPrompts};
 use crate::input::{ATTACH_BUTTON, ATTACH_KEY, AttachPressed, ControlledShip};
 use crate::lighting::LightPool;
 use crate::mining::{BEACON_LIGHT, angle_at_shoulder};
-use crate::models::{
-    DOCKING_FOREARM_LENGTH, DOCKING_UPPER_ARM_LENGTH, Model, ModelLamp, Models,
-};
+use crate::models::{DOCKING_FOREARM_LENGTH, DOCKING_UPPER_ARM_LENGTH, Model, ModelLamp, Models};
 use crate::render::evac_color;
 use crate::roster::InputDevice;
 use crate::ui::{self, UiFont, colors};
@@ -307,7 +305,11 @@ impl ArmJoints {
         let (from, to, share) = if arms < ARMS_OPEN {
             (folded, polar(open), arms / ARMS_OPEN)
         } else {
-            (polar(open), polar(grip), (arms - ARMS_OPEN) / (1.0 - ARMS_OPEN))
+            (
+                polar(open),
+                polar(grip),
+                (arms - ARMS_OPEN) / (1.0 - ARMS_OPEN),
+            )
         };
         let share = share.smoothstep(0.0, 1.0);
         let (angle, reach) = (from.0.lerp(to.0, share), from.1.lerp(to.1, share));
@@ -388,8 +390,7 @@ fn move_docking_arms(
         for &child in children {
             if let Ok((part, mut transform)) = parts.get_mut(child) {
                 transform.set_if_neq(
-                    ArmJoints::new(part.side, arms.0, stats, place, seated)
-                        .transform(part.segment),
+                    ArmJoints::new(part.side, arms.0, stats, place, seated).transform(part.segment),
                 );
             }
         }
@@ -597,12 +598,9 @@ mod tests {
     use super::*;
 
     fn stock_ships() -> impl Iterator<Item = ShipStats> {
-        StockFitting::ALL.into_iter().map(|stock| {
-            ShipStats::new(
-                &stock.fitting(),
-                &ModuleConfig::default(),
-            )
-        })
+        StockFitting::ALL
+            .into_iter()
+            .map(|stock| ShipStats::new(&stock.fitting(), &ModuleConfig::default()))
     }
 
     /// The arms reach every stock ship where the sim grips it and where it berths, and hold on

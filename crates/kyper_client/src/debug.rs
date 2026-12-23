@@ -7,7 +7,8 @@
 //! next to the first local player's ship (`KYPER_DROP=1` drops them once as the match starts, for screenshots).
 //!
 //! `KYPER_SCREENSHOT=<file.png>` saves a screenshot after a few seconds and exits
-//! (to check visuals without a window). `KYPER_SCREENSHOT_SECS` sets the delay. The game
+//! (to check visuals without a window). `KYPER_SCREENSHOT_SECS` sets the delay;
+//! several (`5,5.1,5.2`) save a series in one run, to `<file>-1.png` and so on. The game
 //! then opens no OS window (`main` leaves out winit), and the camera that would draw to the
 //! window (the composite camera, which shows the views and the menus) renders into an
 //! offscreen image of the primary `Window`'s size (1280×720). Capturing a window
@@ -85,6 +86,8 @@
 //! `KYPER_GUARD_SCOUT=<dx>,<dy>[,<secs>]` puts a Guard scout that far (m) from the first
 //! local ship, once, `secs` (default 0) into the match, to look at its signal (local
 //! matches only; with `KYPER_SCREENSHOT_SECS` a little later, as the signal lasts 1.5 s).
+//! `KYPER_GUARD_SQUAD_AT=<x>,<y>[,<secs>]` warps a patrol of three in there, once, `secs`
+//! (default 0) into the match, to look at the warp (local matches only).
 //! `KYPER_BREAKUPS=grappler,scavenger` keeps breaking up one of each of those in front of the
 //! first local ship, a row for each: the next one along every 0.15 s, so one screenshot shows a
 //! burst at every age (`nest`, `canister`, `mining_rig`, `probe`, `decoy`, `guard_probe`,
@@ -304,6 +307,9 @@ pub fn plugin(app: &mut App) {
             hold_part_damage.run_if(|| std::env::var_os("KYPER_PART_DAMAGE").is_some()),
             hold_shields.run_if(|| std::env::var_os("KYPER_SHIELD").is_some()),
             spawn_scout_once.run_if(|| std::env::var_os("KYPER_GUARD_SCOUT").is_some()),
+            warp_in_squad_once
+                .run_if(|| std::env::var_os("KYPER_GUARD_SQUAD_AT").is_some())
+                .run_if(resource_exists::<SimRng>),
         )
             .chain()
             .run_if(in_state(GameState::Match))
@@ -1187,6 +1193,56 @@ fn spawn_scout_once(
     info!("KYPER_GUARD_SCOUT: a scout at {at}");
 }
 
+/// `KYPER_GUARD_SQUAD_AT`, see the module docs.
+fn warp_in_squad_once(
+    mut commands: Commands,
+    mut spawned: Local<bool>,
+    tick: Res<SimTick>,
+    running: Option<Res<RunningMatch>>,
+    config: Res<GuardConfig>,
+    ship_config: Res<ShipConfig>,
+    arena: Res<kyper_sim::arena::ArenaConfig>,
+    mut rng: ResMut<SimRng>,
+) {
+    let Some(running) = running.filter(|_| !*spawned) else {
+        return;
+    };
+    let value = std::env::var("KYPER_GUARD_SQUAD_AT").unwrap_or_default();
+    let numbers: Vec<f32> = value
+        .split(',')
+        .filter_map(|number| number.trim().parse().ok())
+        .collect();
+    let (place, secs) = match numbers[..] {
+        [x, y] => (Vec2::new(x, y), 0.0),
+        [x, y, secs] => (Vec2::new(x, y), secs),
+        _ => {
+            warn!("KYPER_GUARD_SQUAD_AT: {value:?} is no x,y[,secs]");
+            *spawned = true;
+            return;
+        }
+    };
+    let into = tick.0.saturating_sub(running.start_tick) as f64 / kyper_sim::TICK_HZ;
+    if into < secs as f64 {
+        return;
+    }
+    *spawned = true;
+    let inward = -arena.nearest_edge(place).outward;
+    let slots =
+        [0.0, -1.0, 1.0].map(|side| place + inward.perp() * side * config.formation_spacing);
+    spawn_squad_at(
+        &mut commands,
+        &mut rng,
+        &config,
+        &config.patrol,
+        &ship_config,
+        &slots,
+        inward,
+        tick.0,
+        1,
+    );
+    info!("KYPER_GUARD_SQUAD_AT: a squad warped in at {place}");
+}
+
 /// `KYPER_PART_DAMAGE`, see the module docs.
 fn hold_part_damage(mut ships: Query<&mut PartConditions, With<Ship>>) {
     let value = std::env::var("KYPER_PART_DAMAGE").unwrap_or_default();
@@ -1512,8 +1568,9 @@ pub fn screenshot_size() -> Option<UVec2> {
 /// Set by `KYPER_SCREENSHOT`: where and when to save a screenshot of the cameras' views.
 #[derive(Resource)]
 struct ScreenshotRequest {
-    path: String,
-    delay_secs: f32,
+    path: std::path::PathBuf,
+    /// One per screenshot, in order.
+    delays_secs: Vec<f32>,
     /// The offscreen image the composite camera renders into.
     target: RenderTarget,
 }
@@ -1529,10 +1586,10 @@ fn render_offscreen_for_screenshot(
     let Ok(path) = std::env::var("KYPER_SCREENSHOT") else {
         return;
     };
-    let delay_secs = std::env::var("KYPER_SCREENSHOT_SECS")
+    let delays_secs = std::env::var("KYPER_SCREENSHOT_SECS")
         .ok()
-        .and_then(|secs| secs.parse().ok())
-        .unwrap_or(4.0);
+        .and_then(|delays| delays.split(',').map(|secs| secs.parse().ok()).collect())
+        .unwrap_or_else(|| vec![4.0]);
     let size = window.physical_size();
     let image = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
     // The screenshot must name the exact target the camera renders to (scale factor
@@ -1543,8 +1600,8 @@ fn render_offscreen_for_screenshot(
     });
     commands.entity(*camera).insert(target.clone());
     commands.insert_resource(ScreenshotRequest {
-        path,
-        delay_secs,
+        path: path.into(),
+        delays_secs,
         target,
     });
 }
@@ -1555,33 +1612,57 @@ const SCREENSHOT_TIMEOUT_SECS: f32 = 20.0;
 /// for longer than the timeout, and the image can only arrive in the frames after that.
 const SCREENSHOT_WAIT_PER_FRAME_SECS: f32 = 0.25;
 
+impl ScreenshotRequest {
+    /// Where the screenshot at `index` goes: a series is numbered from 1.
+    fn path_of(&self, index: usize) -> std::path::PathBuf {
+        if self.delays_secs.len() == 1 {
+            return self.path.clone();
+        }
+        let stem = self.path.file_stem().unwrap_or_default().display();
+        let extension = self.path.extension().unwrap_or_default().display();
+        self.path
+            .with_file_name(format!("{stem}-{}.{extension}", index + 1))
+    }
+}
+
+/// Marks a screenshot on its way back from the GPU.
+#[derive(Component)]
+struct PendingScreenshot;
+
 fn screenshot_and_exit(
     mut commands: Commands,
     request: Res<ScreenshotRequest>,
     time: Res<Time<Real>>,
-    // `None` until the screenshot is taken.
-    mut waited_secs: Local<Option<f32>>,
+    pending: Query<(), With<PendingScreenshot>>,
+    mut taken: Local<usize>,
+    mut waited_secs: Local<f32>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    if let Some(waited_secs) = waited_secs.as_mut() {
-        *waited_secs += time.delta_secs().min(SCREENSHOT_WAIT_PER_FRAME_SECS);
-        if *waited_secs > SCREENSHOT_TIMEOUT_SECS {
-            error!(
-                "No screenshot saved to {}: the image did not come back from the GPU",
-                request.path
-            );
-            exit.write(AppExit::error());
+    if let Some(&delay_secs) = request.delays_secs.get(*taken) {
+        if time.elapsed_secs() > delay_secs {
+            commands
+                .spawn((Screenshot(request.target.clone()), PendingScreenshot))
+                .observe(save_to_disk(request.path_of(*taken)))
+                .observe(|captured: On<ScreenshotCaptured>, mut commands: Commands| {
+                    commands
+                        .entity(captured.entity)
+                        .remove::<PendingScreenshot>();
+                });
+            *taken += 1;
         }
-    } else if time.elapsed_secs() > request.delay_secs {
-        *waited_secs = Some(0.0);
-        commands
-            .spawn(Screenshot(request.target.clone()))
-            .observe(save_to_disk(request.path.clone()))
-            .observe(
-                |_: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
-                    exit.write(AppExit::Success);
-                },
-            );
+        return;
+    }
+    if pending.is_empty() {
+        exit.write(AppExit::Success);
+        return;
+    }
+    *waited_secs += time.delta_secs().min(SCREENSHOT_WAIT_PER_FRAME_SECS);
+    if *waited_secs > SCREENSHOT_TIMEOUT_SECS {
+        error!(
+            "No screenshot saved to {}: the image did not come back from the GPU",
+            request.path.display()
+        );
+        exit.write(AppExit::error());
     }
 }
 

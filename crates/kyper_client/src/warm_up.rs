@@ -27,7 +27,7 @@ use crate::base_station::{PREVIEW_ORIGIN, preview_camera};
 use crate::camera::PlayerView;
 use crate::lighting::{
     MediaGrid, ModelTexture, PreviewMaterial, SceneBuffers, SceneMaterial, ShieldMaterial,
-    SightFog, additive_glow, preview_material, scene_material,
+    SightFog, WarpMaterial, additive_glow, preview_material, scene_material,
 };
 use crate::ui::{self, TEXT_SIZE, UiFont, colors};
 use cycloid::Cycloid;
@@ -248,7 +248,7 @@ fn spawn_effects(
 /// One shape for each way [`SceneMaterial`] is drawn: Bevy compiles it anew for each set of
 /// vertex attributes, blending and culling, and for the shadows of the star and the lamps. The
 /// same for the base station's ship drawing. And a shield's bubble, and a fog cloud, which gets its look like any
-/// other.
+/// other. And a warp.
 fn spawn_shapes(
     scene_buffers: Res<SceneBuffers>,
     model_texture: Res<ModelTexture>,
@@ -257,6 +257,7 @@ fn spawn_shapes(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<SceneMaterial>>,
     mut shield_materials: ResMut<Assets<ShieldMaterial>>,
+    mut warp_materials: ResMut<Assets<WarpMaterial>>,
     mut commands: Commands,
 ) {
     let vertices = Rectangle::new(1.0, 1.0).mesh().build();
@@ -318,6 +319,12 @@ fn spawn_shapes(
         NextShape,
         Mesh3d(plain.clone()),
         MeshMaterial3d(shield_materials.add(ShieldMaterial::new(&scene_buffers))),
+        Transform::default(),
+    ));
+    commands.spawn((
+        NextShape,
+        Mesh3d(plain.clone()),
+        MeshMaterial3d(warp_materials.add(WarpMaterial::default())),
         Transform::default(),
     ));
 

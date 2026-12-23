@@ -1,11 +1,12 @@
 //! `KYPER_PIPELINE_REPORT=1`: logs which pipelines compile in which frame and how long the
-//! frame waits for them, to find the freezes they cause.
+//! frame waits for them, to find the freezes they cause; and how long the warm-up and its
+//! longest frame took.
 //!
 //! Metal keeps compiled shaders on disk, per app, so only the first start is slow. For a cold
 //! start, run a copy of the binary from an `.app` bundle with a bundle identifier not used
 //! before.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use bevy::{
     diagnostic::FrameCount,
@@ -18,6 +19,7 @@ use bevy::{
 };
 
 use crate::GameState;
+use crate::warm_up::{ShaderGate, release_shaders};
 
 pub(super) fn plugin(app: &mut App) {
     if std::env::var_os("KYPER_PIPELINE_REPORT").is_none() {
@@ -29,6 +31,8 @@ pub(super) fn plugin(app: &mut App) {
     render_app
         .insert_resource(PipelineReport {
             started: Instant::now(),
+            last_frame: Instant::now(),
+            longest_warm_up_frame: Duration::ZERO,
             frame: 0,
             state: GameState::default(),
             ready: Vec::new(),
@@ -37,6 +41,7 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(
             Render,
             compile_and_report
+                .after(release_shaders)
                 .after(RenderSystems::PrepareBindGroups)
                 .before(RenderSystems::Render),
         );
@@ -47,6 +52,10 @@ struct PipelineReport {
     started: Instant,
     frame: u32,
     state: GameState,
+    last_frame: Instant,
+    /// The longest frame of the warm-up after its first compiling one, which shows the
+    /// loading screen.
+    longest_warm_up_frame: Duration,
     /// Whether each pipeline of the cache was ready when last looked at.
     ready: Vec<bool>,
 }
@@ -56,20 +65,43 @@ fn extract_frame(
     frame: Extract<Res<FrameCount>>,
     state: Extract<Res<State<GameState>>>,
 ) {
+    let frame_time = report.last_frame.elapsed();
+    report.last_frame = Instant::now();
+    match (report.state, *state.get()) {
+        (GameState::WarmUp, GameState::WarmUp) => {
+            if frame.0 > 2 {
+                report.longest_warm_up_frame = report.longest_warm_up_frame.max(frame_time);
+            }
+        }
+        (GameState::WarmUp, _) => info!(
+            "KYPER_PIPELINE_REPORT: {:.2} s, frame {}: warm-up over, its longest frame took {:.0} ms",
+            report.started.elapsed().as_secs_f32(),
+            frame.0,
+            report.longest_warm_up_frame.as_secs_f32() * 1000.0,
+        ),
+        _ => {}
+    }
     report.frame = frame.0;
     report.state = *state.get();
 }
 
-/// Compiles what is queued right before Bevy would, to time it.
+/// Compiles what is queued right before Bevy would, to time it. In the warm-up, most was just
+/// compiled by its [`ShaderGate`], which times it.
 ///
 /// A pipeline whose shader wasn't there is queued again by one call and compiled by the next.
-/// Three calls leave Bevy's own, the fourth, only to queue, so none compiles untimed.
-fn compile_and_report(mut report: ResMut<PipelineReport>, mut cache: ResMut<PipelineCache>) {
+/// Two calls leave Bevy's own, the third, only to queue, so none compiles untimed; and one
+/// whose shader is held back is queued again then, not failed, which bevy_hanabi would log as
+/// an error for every effect in every frame.
+fn compile_and_report(
+    mut report: ResMut<PipelineReport>,
+    mut cache: ResMut<PipelineCache>,
+    gate: Res<ShaderGate>,
+) {
     let start = Instant::now();
-    for _ in 0..3 {
+    for _ in 0..2 {
         cache.process_queue();
     }
-    let waited = start.elapsed();
+    let waited = start.elapsed() + gate.waited();
 
     let mut compiled = BTreeMap::<String, u32>::new();
     for (index, pipeline) in cache.pipelines().enumerate() {

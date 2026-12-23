@@ -200,9 +200,13 @@ fn rasterize(icon: Icon, size: UVec2, ui_scale: f32) -> Image {
     if magnification >= DETAIL_MAGNIFICATION {
         drafting_marks(&mut sketch, icon.size());
     }
+    ui_image(&sketch.pixmap)
+}
+
+/// `pixmap` as an image for an [`ImageNode`].
+pub(crate) fn ui_image(pixmap: &Pixmap) -> Image {
     // tiny-skia stores premultiplied alpha; the UI blends straight alpha.
-    let data = sketch
-        .pixmap
+    let data = pixmap
         .pixels()
         .iter()
         .flat_map(|pixel| {
@@ -212,8 +216,8 @@ fn rasterize(icon: Icon, size: UVec2, ui_scale: f32) -> Image {
         .collect();
     Image::new(
         Extent3d {
-            width: size.x,
-            height: size.y,
+            width: pixmap.width(),
+            height: pixmap.height(),
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,

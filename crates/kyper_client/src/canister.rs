@@ -12,7 +12,7 @@ use kyper_sim::prelude::*;
 
 use crate::GameState;
 use crate::button_labels::ButtonLabels;
-use crate::camera::PlayerView;
+use crate::camera::{PlayerView, ViewUi};
 use crate::hud::HudPrompts;
 use crate::input::{ControlledShip, INVENTORY_BUTTON, INVENTORY_KEY};
 use crate::lighting::SceneMaterial;
@@ -149,10 +149,10 @@ fn update_prompt(
     controllers: Query<(&InputDevice, &ControlledShip)>,
     ships: Query<(Entity, &ShipInput, &TractorBeam, &Hold, &CanisterMounts), Without<ShipInactive>>,
     canisters: Query<&Canister>,
-    mut prompts: Query<(&mut Text, &ComputedUiTargetCamera), With<CanisterPrompt>>,
+    mut prompts: Query<(&mut Text, &ViewUi), With<CanisterPrompt>>,
 ) {
     for (mut text, camera) in &mut prompts {
-        let view = camera.get().and_then(|camera| views.get(camera).ok());
+        let view = views.get(camera.0).ok();
         let ship = view.and_then(|view| ships.get(view.ship).ok());
         let content =
             match ship.and_then(|ship| Some((ship, canisters.get(ship.2.target()?).ok()?))) {

@@ -113,6 +113,8 @@
 //! counter sample buffers and loses the device.) `KYPER_NO_FOG=1` leaves the fog clouds
 //! undrawn, to compare. `KYPER_PIPELINE_REPORT=1` logs which pipelines compile in which
 //! frame and how long it waits for them (see `debug/pipeline_report.rs`).
+//! `KYPER_RENDER_SCALE=100|75|50` draws the views with that share of the screen's pixels per
+//! side (`graphics::RenderScale`).
 //!
 //! `KYPER_HOST=1` presses the base station's Host once: starts `kyper_server` with its
 //! rules (`KYPER_QUICKSTART=<secs>` sets the match length), joins it with the keyboard &

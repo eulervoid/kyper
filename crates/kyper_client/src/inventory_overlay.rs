@@ -28,7 +28,7 @@ use kyper_sim::salvage::{HatchContents, Loot};
 
 use crate::GameState;
 use crate::button_labels::ButtonLabels;
-use crate::camera::PlayerView;
+use crate::camera::{PlayerView, ViewUi};
 use crate::hud;
 use crate::icons::{Icon, IconNode, accent_color};
 use crate::input::{BeamLock, ControlledShip, INVENTORY_KEY, InventoryWorld};
@@ -857,7 +857,7 @@ pub struct OverlayNodes<'w, 's> {
         (
             &'static ComputedNode,
             &'static UiGlobalTransform,
-            &'static ComputedUiTargetCamera,
+            &'static ViewUi,
         ),
         With<OverlayFrame>,
     >,
@@ -868,19 +868,18 @@ pub struct OverlayNodes<'w, 's> {
             &'static OverlayRowNode,
             &'static ComputedNode,
             &'static UiGlobalTransform,
-            &'static ComputedUiTargetCamera,
+            &'static ViewUi,
         ),
     >,
 }
 
 impl OverlayNodes<'_, '_> {
-    /// What the cursor at `point` (logical px from the view's top left corner) is on in
-    /// the view of `camera`.
+    /// What the cursor at `point` (logical px in the window) is on in the view of `camera`.
     pub fn cursor_over(&self, camera: Entity, point: Vec2) -> CursorOver {
         let on = |node: &ComputedNode, transform: &UiGlobalTransform| {
             node.contains_point(*transform, point / node.inverse_scale_factor())
         };
-        let in_view = |target: &ComputedUiTargetCamera| target.get() == Some(camera);
+        let in_view = |target: &ViewUi| target.0 == camera;
         if !self
             .frames
             .iter()
@@ -913,7 +912,7 @@ fn spawn_panels(mut commands: Commands, views: Query<(Entity, &PlayerView)>) {
         commands.spawn((
             Name::new("Inventory overlay"),
             DespawnOnExit(GameState::Match),
-            UiTargetCamera(camera),
+            ViewUi::root(camera),
             Node {
                 position_type: PositionType::Absolute,
                 left: px(SIDE_INSET),
@@ -1261,10 +1260,10 @@ fn update_panels(
         ),
         Without<ShipInactive>,
     >,
-    mut panels: Query<(Entity, &mut OverlayPanel, &mut Node, &UiTargetCamera)>,
+    mut panels: Query<(Entity, &mut OverlayPanel, &mut Node, &ViewUi)>,
 ) {
     for (panel_entity, mut panel, mut node, camera) in &mut panels {
-        let shown = views.get(camera.entity()).ok().and_then(|view| {
+        let shown = views.get(camera.0).ok().and_then(|view| {
             let (device, _, overlay, beam_lock) = controllers
                 .iter()
                 .find(|(_, controlled, ..)| controlled.0 == view.ship)?;
@@ -1316,12 +1315,12 @@ fn fill_search_bars(
     views: Query<&PlayerView>,
     ships: Query<&Salvage>,
     derelicts: Query<&Derelict>,
-    mut fills: Query<(&mut Node, &ComputedUiTargetCamera), With<SearchFill>>,
+    mut fills: Query<(&mut Node, &ViewUi), With<SearchFill>>,
 ) {
     for (mut node, camera) in &mut fills {
-        let progress = camera
-            .get()
-            .and_then(|camera| views.get(camera).ok())
+        let progress = views
+            .get(camera.0)
+            .ok()
             .and_then(|view| ships.get(view.ship).ok())
             .and_then(|salvage| {
                 crate::salvage::search_progress(salvage, *tick, &config, &derelicts)

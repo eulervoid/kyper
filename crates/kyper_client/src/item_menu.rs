@@ -17,7 +17,7 @@ use kyper_sim::prelude::*;
 
 use crate::GameState;
 use crate::button_labels::ButtonLabels;
-use crate::camera::PlayerView;
+use crate::camera::{PlayerView, ViewUi};
 use crate::hud::{item_color, item_name};
 use crate::input::{ControlledShip, PlayerController};
 use crate::roster::InputDevice;
@@ -206,7 +206,7 @@ fn spawn_menus(mut commands: Commands, font: Res<UiFont>, views: Query<Entity, W
             .spawn((
                 Name::new("Item menu"),
                 MenuOverlay,
-                UiTargetCamera(camera),
+                ViewUi::root(camera),
                 DespawnOnExit(GameState::Match),
                 Node {
                     position_type: PositionType::Absolute,
@@ -261,7 +261,7 @@ fn update_menus(
     controllers: Query<(&ControlledShip, &InputDevice, &ItemMenu), With<PlayerController>>,
     ships: Query<(&Hold, &GlobalTransform)>,
     labels: ButtonLabels,
-    mut overlays: Query<(&mut Node, &ComputedUiTargetCamera, &Children), With<MenuOverlay>>,
+    mut overlays: Query<(&mut Node, &ViewUi, &Children), With<MenuOverlay>>,
     mut slices: Query<
         (
             &MenuSlice,
@@ -275,9 +275,7 @@ fn update_menus(
     mut texts: Query<(&mut Text, &mut TextColor)>,
 ) {
     for (mut node, camera, children) in &mut overlays {
-        let Some((view, view_camera, camera_transform)) =
-            camera.get().and_then(|camera| views.get(camera).ok())
-        else {
+        let Some((view, view_camera, camera_transform)) = views.get(camera.0).ok() else {
             continue;
         };
         let open = controllers

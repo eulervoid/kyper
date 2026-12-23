@@ -11,7 +11,7 @@ use kyper_sim::prelude::*;
 use kyper_sim::salvage::HatchContents;
 
 use crate::button_labels::ButtonLabels;
-use crate::camera::PlayerView;
+use crate::camera::{PlayerView, ViewUi};
 use crate::glimpse::BeamClarity;
 use crate::hud::HudPrompts;
 use crate::input::ControlledShip;
@@ -331,10 +331,10 @@ fn update_prompt(
     controllers: Query<(&InputDevice, &ControlledShip)>,
     ships: Query<(Entity, &Position, &Turret, &TractorBeam, &Salvage), Without<ShipInactive>>,
     derelicts: Query<&HatchContents, With<Derelict>>,
-    mut prompts: Query<(&mut Text, &ComputedUiTargetCamera), With<SalvagePrompt>>,
+    mut prompts: Query<(&mut Text, &ViewUi), With<SalvagePrompt>>,
 ) {
     for (mut text, camera) in &mut prompts {
-        let view = camera.get().and_then(|camera| views.get(camera).ok());
+        let view = views.get(camera.0).ok();
         let ship = view.and_then(|view| ships.get(view.ship).ok());
         let content = match ship {
             None => String::new(),

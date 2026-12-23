@@ -11,7 +11,7 @@ use kyper_sim::{
 };
 
 use crate::GameState;
-use crate::camera::PlayerView;
+use crate::camera::{PlayerView, ViewUi};
 use crate::render::{GRID_Z, ZONE_COLOR};
 use crate::ui::{self, UiFont, colors};
 
@@ -43,7 +43,7 @@ enum Named {
     Zone(Entity),
 }
 
-/// A name on the plane, on the UI of the view its `UiTargetCamera` targets.
+/// A name on the plane, on the UI of the view its `ViewUi` targets.
 #[derive(Component)]
 struct PlaneLabel(Named);
 
@@ -55,13 +55,13 @@ fn spawn_plane_labels(
     arena: Res<ArenaConfig>,
     views: Query<Entity, With<PlayerView>>,
     zones: Query<(Entity, &ExtractionZone)>,
-    labels: Query<(&PlaneLabel, &UiTargetCamera)>,
+    labels: Query<(&PlaneLabel, &ViewUi)>,
 ) {
     for camera in &views {
         let has = |named: Named| {
             labels
                 .iter()
-                .any(|(label, target)| target.entity() == camera && label.0 == named)
+                .any(|(label, target)| target.0 == camera && label.0 == named)
         };
         let cells = arena
             .cells(ArenaPart::Whole)
@@ -85,7 +85,7 @@ fn spawn_plane_labels(
                     Name::new("Plane label"),
                     PlaneLabel(named),
                     DespawnOnExit(GameState::Match),
-                    UiTargetCamera(camera),
+                    ViewUi::root(camera),
                     // Under the rest of the HUD.
                     ZIndex(-1),
                     Node {
@@ -110,10 +110,10 @@ fn place_plane_labels(
     mut commands: Commands,
     views: Query<(&Camera, &GlobalTransform), With<PlayerView>>,
     zones: Query<&ExtractionZone>,
-    mut labels: Query<(Entity, &PlaneLabel, &UiTargetCamera, &mut Node)>,
+    mut labels: Query<(Entity, &PlaneLabel, &ViewUi, &mut Node)>,
 ) {
     for (entity, label, target, mut node) in &mut labels {
-        let Ok((camera, camera_transform)) = views.get(target.entity()) else {
+        let Ok((camera, camera_transform)) = views.get(target.0) else {
             commands.entity(entity).despawn();
             continue;
         };

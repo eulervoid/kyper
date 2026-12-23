@@ -1227,10 +1227,7 @@ fn write_ship_input(
             InputDevice::KeyboardMouse | InputDevice::Gamepad(_) => None,
         };
         let cursor_over = cursor
-            .and_then(|cursor| {
-                let (.., area) = cameras.get(camera.0).ok()?;
-                Some(overlay_nodes.cursor_over(camera.0, cursor - area.0.min))
-            })
+            .map(|cursor| overlay_nodes.cursor_over(camera.0, cursor))
             .filter(|_| overlay.is_open())
             .unwrap_or(CursorOver::View);
         let on_overlay = matches!(cursor_over, CursorOver::Overlay(_));

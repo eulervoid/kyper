@@ -23,7 +23,7 @@ use kyper_sim::prelude::*;
 
 use crate::GameState;
 use crate::button_labels::ButtonLabels;
-use crate::camera::PlayerView;
+use crate::camera::{PlayerView, ViewUi};
 use crate::icons::{Icon, IconNode, accent_color};
 use crate::input::{ControlledShip, InventoryWorld, TAKE_BUTTON, TAKE_KEY};
 use crate::render::{CRYSTAL_COLOR, LOOSE_MODULE_COLOR, LocalSight, crystal_color};
@@ -100,7 +100,7 @@ struct Description {
     room: Room,
 }
 
-/// A view's callout on `target`, for the view its `UiTargetCamera` targets. The root sits
+/// A view's callout on `target`, for the view its `ViewUi` targets. The root sits
 /// on the thing; its parts are placed relative to it.
 #[derive(Component)]
 struct Callout {
@@ -275,7 +275,7 @@ fn update_callouts(
     ships: Query<(&GlobalTransform, &Hold, &TractorBeam), Without<ShipInactive>>,
     pickups: Query<(Entity, &Pickup, &PickupState, &GlobalTransform)>,
     canisters: Query<(Entity, &Canister, &GlobalTransform)>,
-    mut callouts: Query<(Entity, &mut Callout, &UiTargetCamera, &mut Node)>,
+    mut callouts: Query<(Entity, &mut Callout, &ViewUi, &mut Node)>,
     mut parts: Query<
         (
             &mut Node,
@@ -304,7 +304,7 @@ fn update_callouts(
         let Ok((ship_transform, hold, beam)) = ships.get(view.ship) else {
             // Out of play, the ship picks nothing up.
             for (callout_entity, _, target, _) in &callouts {
-                if target.entity() == camera_entity {
+                if target.0 == camera_entity {
                     commands.entity(callout_entity).despawn();
                 }
             }
@@ -370,7 +370,7 @@ fn update_callouts(
         // Ease the callouts there are, and drop those that faded out or lost their thing.
         let mut placed: Vec<Placed> = Vec::new();
         for (callout_entity, mut callout, target, mut node) in &mut callouts {
-            if target.entity() != camera_entity {
+            if target.0 != camera_entity {
                 continue;
             }
             let Some(thing) = thing_at(callout.target) else {
@@ -659,7 +659,7 @@ fn spawn_callout(
                 icon,
             },
             DespawnOnExit(GameState::Match),
-            UiTargetCamera(camera),
+            ViewUi::root(camera),
             Node {
                 position_type: PositionType::Absolute,
                 width: px(0),

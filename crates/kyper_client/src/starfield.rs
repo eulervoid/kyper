@@ -26,7 +26,7 @@ const DEPTH: Range<f32> = 280.0..860.0;
 const DEEPEST_BRIGHTNESS: f32 = 0.2;
 /// Brightness of a star's core at the nearest depth, from the many faint stars to the few
 /// brightest. Above 1 it blooms.
-const BRIGHTNESS: Range<f32> = 0.9..9.0;
+const BRIGHTNESS: Range<f32> = 0.75..9.0;
 /// The colours of stars from hot to cool, each with the share of the stars that are hotter.
 /// Real stars' colours are this pale; the reddest are a little stronger, to show at all.
 const COLORS: [(f32, Color); 6] = [

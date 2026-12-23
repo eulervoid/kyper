@@ -81,8 +81,8 @@ use crate::{
     icons::accent_color,
     input::{BeamLock, ControlledShip},
     lighting::{
-        Finish, GlowMaterial, LightPool, MediaGrid, NebulaMaterial, OcclusionLooks, SceneBuffers,
-        SceneMaterial, SightFog, additive_glow, scene_material,
+        Finish, GlowMaterial, LightPool, MediaGrid, ModelTexture, NebulaMaterial, OcclusionLooks,
+        SceneBuffers, SceneMaterial, SightFog, additive_glow, model_scene_material, scene_material,
     },
     models::{Model, ModelLamp, Models, SENTRY_HEAD_SEAT, SHIP_TURRET_SEAT},
     ship_model::{
@@ -255,6 +255,8 @@ impl FromWorld for SolidMaterials {
                 .resource_mut::<Assets<SceneMaterial>>()
                 .add(scene_material(&scene_buffers, base, sight_fog))
         };
+        let model_texture = world.resource::<ModelTexture>().clone();
+        // Paint on the CAD models.
         let lit = |world: &mut World,
                    finish: Finish,
                    color: Color,
@@ -265,7 +267,14 @@ impl FromWorld for SolidMaterials {
                 emissive,
                 ..default()
             });
-            scene(world, base, sight_fog)
+            world
+                .resource_mut::<Assets<SceneMaterial>>()
+                .add(model_scene_material(
+                    &scene_buffers,
+                    base,
+                    &model_texture,
+                    sight_fog,
+                ))
         };
         let ship = |world: &mut World, color: Color| {
             let turret_color = color.mix(&Color::WHITE, 0.45);

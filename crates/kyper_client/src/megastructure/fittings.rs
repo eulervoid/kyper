@@ -9,7 +9,8 @@
 use bevy::prelude::*;
 use kyper_sim::prelude::*;
 
-use super::{FlatMesh, HAZARD_BAND};
+use super::{Coat, FlatMesh, HAZARD_BAND};
+use crate::lighting::Finish;
 
 /// How far (m) a fitting may rise off its face.
 const FITTING_HEIGHT: f32 = 0.4;
@@ -23,11 +24,11 @@ const BAY_LENGTH: f32 = 9.0;
 /// Half the width (m) of the trench down a deck's middle.
 const TRENCH: f32 = 1.4;
 
-const COPPER: Vec3 = Vec3::new(0.24, 0.085, 0.035);
-const STEEL: Vec3 = Vec3::new(0.27, 0.28, 0.30);
-const ORANGE: Vec3 = Vec3::new(0.34, 0.11, 0.025);
-const VOID: Vec3 = Vec3::new(0.012, 0.013, 0.016);
-const STENCIL: Vec3 = Vec3::new(0.42, 0.42, 0.40);
+const COPPER: Coat = Coat::new(Vec3::new(0.24, 0.085, 0.035), Finish::COPPER);
+const STEEL: Coat = Coat::new(Vec3::new(0.27, 0.28, 0.30), Finish::STEEL);
+const ORANGE: Coat = Coat::new(Vec3::new(0.34, 0.11, 0.025), Finish::PAINT);
+const VOID: Coat = Coat::new(Vec3::new(0.012, 0.013, 0.016), Finish::BURNT);
+const STENCIL: Coat = Coat::new(Vec3::new(0.42, 0.42, 0.40), Finish::PAINT);
 
 /// A flat face things are fitted on: `x` and `y` along it (m, from its middle), heights
 /// off it.
@@ -93,32 +94,30 @@ impl<'a> Fitter<'a> {
     }
 
     /// Paint: a convex polygon of four points, counter-clockwise.
-    fn paint(&mut self, points: [Vec2; 4], height: f32, color: Vec3) {
+    fn paint(&mut self, points: [Vec2; 4], height: f32, coat: Coat) {
         let points = points.map(|point| self.face.at(point, height + PAINT_LIFT));
-        self.mesh
-            .quad(points, self.face.normal, color.extend(1.0).to_array());
+        self.mesh.quad(points, self.face.normal, coat);
     }
 
-    fn paint_rect(&mut self, area: Rect, height: f32, color: Vec3) {
-        self.paint(rect_corners(area), height, color);
+    fn paint_rect(&mut self, area: Rect, height: f32, coat: Coat) {
+        self.paint(rect_corners(area), height, coat);
     }
 
-    fn paint_line(&mut self, from: Vec2, to: Vec2, width: f32, height: f32, color: Vec3) {
+    fn paint_line(&mut self, from: Vec2, to: Vec2, width: f32, height: f32, coat: Coat) {
         let across = (to - from).normalize_or_zero().perp() * width / 2.0;
         self.paint(
             [from - across, to - across, to + across, from + across],
             height,
-            color,
+            coat,
         );
     }
 
     /// A solid on the outline `base` (counter-clockwise), its top at `height` drawn in by
     /// `bevel`.
-    fn solid(&mut self, base: &[Vec2], bevel: f32, height: f32, color: Vec3) {
+    fn solid(&mut self, base: &[Vec2], bevel: f32, height: f32, coat: Coat) {
         let height = height.min(FITTING_HEIGHT);
         let middle = base.iter().copied().sum::<Vec2>() / base.len() as f32;
         let count = base.len();
-        let color = color.extend(1.0).to_array();
         // Each corner moves in along both its edges.
         let top: Vec<Vec2> = (0..count)
             .map(|index| {
@@ -143,45 +142,45 @@ impl<'a> Fitter<'a> {
             let normal = (corners[1] - corners[0])
                 .cross(corners[2] - corners[0])
                 .normalize_or_zero();
-            self.mesh.quad(corners, normal, color);
+            self.mesh.quad(corners, normal, coat);
             // The top as a fan round its middle.
             let fan = [middle, top[index], top[next], top[next]];
             self.mesh.quad(
                 fan.map(|point| self.face.at(point, height)),
                 self.face.normal,
-                color,
+                coat,
             );
         }
     }
 
-    fn block(&mut self, area: Rect, bevel: f32, height: f32, color: Vec3) {
-        self.solid(&rect_corners(area), bevel, height, color);
+    fn block(&mut self, area: Rect, bevel: f32, height: f32, coat: Coat) {
+        self.solid(&rect_corners(area), bevel, height, coat);
     }
 
-    fn disc(&mut self, centre: Vec2, radius: f32, bevel: f32, height: f32, color: Vec3) {
-        self.solid(&octagon(centre, radius), bevel, height, color);
+    fn disc(&mut self, centre: Vec2, radius: f32, bevel: f32, height: f32, coat: Coat) {
+        self.solid(&octagon(centre, radius), bevel, height, coat);
     }
 
     /// A beam from `from` to `to`.
-    fn beam(&mut self, from: Vec2, to: Vec2, width: f32, height: f32, color: Vec3) {
+    fn beam(&mut self, from: Vec2, to: Vec2, width: f32, height: f32, coat: Coat) {
         let across = (to - from).normalize_or_zero().perp() * width / 2.0;
         self.solid(
             &[from - across, to - across, to + across, from + across],
             width * 0.2,
             height,
-            color,
+            coat,
         );
     }
 
     /// A pipe along x, with a clamp every few metres.
-    fn pipe(&mut self, from: f32, to: f32, y: f32, radius: f32, color: Vec3) {
+    fn pipe(&mut self, from: f32, to: f32, y: f32, radius: f32, coat: Coat) {
         let half = Vec2::new((to - from) / 2.0, radius);
         let centre = Vec2::new((from + to) / 2.0, y);
         self.block(
             Rect::from_center_half_size(centre, half),
             radius * 0.6,
             radius * 1.5,
-            color,
+            coat,
         );
         let clamps = ((to - from) / 2.8).floor() as usize;
         for clamp in 0..clamps {
@@ -242,28 +241,28 @@ fn octagon(centre: Vec2, radius: f32) -> [Vec2; 8] {
     })
 }
 
-/// Fits out `slab`, the `index`th of `segment`, in shades of its own `color`.
+/// Fits out `slab`, the `index`th of `segment`, in shades of its own `coat`.
 pub(super) fn fit_out(
     mesh: &mut FlatMesh,
     segment: &MegastructureSegment,
     index: usize,
-    color: Vec3,
+    coat: Coat,
 ) {
     let slab = &segment.slabs[index];
     let seed = index as u32 ^ (slab.half_size.x * 1000.0) as u32;
     match slab.kind {
         SlabKind::Girder if slab.half_size.y * 2.0 >= DECK_WIDTH => {
             let ribs = ribs_across(segment, slab);
-            deck(&mut Fitter::new(mesh, Face::top(slab), seed), &ribs, color);
+            deck(&mut Fitter::new(mesh, Face::top(slab), seed), &ribs, coat);
         }
-        SlabKind::Girder => torn_strip(&mut Fitter::new(mesh, Face::top(slab), seed), color),
-        SlabKind::Rib => rib(&mut Fitter::new(mesh, Face::top(slab), seed), color),
+        SlabKind::Girder => torn_strip(&mut Fitter::new(mesh, Face::top(slab), seed), coat),
+        SlabKind::Rib => rib(&mut Fitter::new(mesh, Face::top(slab), seed), coat),
         SlabKind::Shard => {
             for side in [-1.0, 1.0] {
-                shard(&mut Fitter::new(mesh, Face::side(slab, side), seed), color);
+                shard(&mut Fitter::new(mesh, Face::side(slab, side), seed), coat);
             }
         }
-        SlabKind::ArchSpan => arch_span(&mut Fitter::new(mesh, Face::top(slab), seed), color),
+        SlabKind::ArchSpan => arch_span(&mut Fitter::new(mesh, Face::top(slab), seed), coat),
         // Under the girder, and deep in the haze.
         SlabKind::Truss | SlabKind::Keel | SlabKind::ArchLeg => {}
     }
@@ -296,7 +295,7 @@ enum BayFitting {
     Stripped,
 }
 
-fn deck(fitter: &mut Fitter, ribs: &[(f32, f32)], color: Vec3) {
+fn deck(fitter: &mut Fitter, ribs: &[(f32, f32)], coat: Coat) {
     let half = fitter.face.half_size;
     let edge = HAZARD_BAND + 0.45;
     // Between the ribs, and where one was torn off, its scar.
@@ -327,7 +326,7 @@ fn deck(fitter: &mut Fitter, ribs: &[(f32, f32)], color: Vec3) {
         if to - from < 1.5 {
             continue;
         }
-        trench(fitter, from, to, color);
+        trench(fitter, from, to, coat);
         for (side_index, side) in [-1.0f32, 1.0].into_iter().enumerate() {
             let (near, far) = (TRENCH + 0.3, half.y - edge);
             let area = Rect::from_corners(Vec2::new(from, side * near), Vec2::new(to, side * far));
@@ -339,14 +338,14 @@ fn deck(fitter: &mut Fitter, ribs: &[(f32, f32)], color: Vec3) {
                 pick if pick < 0.82 => BayFitting::Tanks,
                 _ => BayFitting::Stripped,
             };
-            bay(fitter, fitting, area, choice, color);
+            bay(fitter, fitting, area, choice, coat);
         }
     }
     rulers(fitter);
 }
 
 /// The trench down the deck's middle: a pipe either side of a cable tray.
-fn trench(fitter: &mut Fitter, from: f32, to: f32, color: Vec3) {
+fn trench(fitter: &mut Fitter, from: f32, to: f32, coat: Coat) {
     let trench = Rect::new(from, -TRENCH, to, TRENCH);
     fitter.paint_rect(trench, 0.0, VOID);
     for side in [-1.0, 1.0] {
@@ -354,25 +353,25 @@ fn trench(fitter: &mut Fitter, from: f32, to: f32, color: Vec3) {
             Vec2::new((from + to) / 2.0, side * TRENCH),
             Vec2::new((to - from) / 2.0, 0.1),
         );
-        fitter.block(lip, 0.04, 0.2, color * 1.3);
+        fitter.block(lip, 0.04, 0.2, coat * 1.3);
     }
     fitter.pipe(from, to, -0.8, 0.22, COPPER);
     fitter.pipe(from, to, 0.8, 0.22, STEEL);
     let tray = Rect::new(from, -0.32, to, 0.32);
-    fitter.block(tray, 0.05, 0.12, color * 0.6);
+    fitter.block(tray, 0.05, 0.12, coat * 0.6);
     let rungs = ((to - from) / 0.6) as usize;
     for rung in 1..rungs {
         let x = from + rung as f32 * 0.6;
-        fitter.paint_rect(Rect::new(x, -0.27, x + 0.12, 0.27), 0.12, color * 1.4);
+        fitter.paint_rect(Rect::new(x, -0.27, x + 0.12, 0.27), 0.12, coat * 1.4);
     }
 }
 
-fn bay(fitter: &mut Fitter, fitting: BayFitting, area: Rect, choice: u32, color: Vec3) {
+fn bay(fitter: &mut Fitter, fitting: BayFitting, area: Rect, choice: u32, coat: Coat) {
     let size = area.size();
     let inner = area.inflate(-0.35);
     match fitting {
         BayFitting::Armour => {
-            fitter.paint_rect(area, 0.0, color * 0.3);
+            fitter.paint_rect(area, 0.0, coat * 0.3);
             // Plates in a grid with gaps, one now and then gone or marked.
             let columns = (size.x / 2.6).round().max(1.0) as u32;
             let rows = (size.y / 2.4).round().max(1.0) as u32;
@@ -383,11 +382,11 @@ fn bay(fitter: &mut Fitter, fitting: BayFitting, area: Rect, choice: u32, color:
                 let plate_area = Rect::from_corners(corner, corner + cell).inflate(-0.07);
                 let pick = fitter.pick(choice + 1 + plate);
                 if pick < 0.1 {
-                    stringers(fitter, plate_area, color);
+                    stringers(fitter, plate_area, coat);
                     continue;
                 }
                 let shade = 1.0 + 0.45 * pick;
-                fitter.block(plate_area, 0.1, 0.14, color * shade);
+                fitter.block(plate_area, 0.1, 0.14, coat * shade);
                 if pick > 0.92 {
                     let mark = plate_area.inflate(-0.35);
                     let stripe = Rect::new(mark.min.x, mark.min.y, mark.max.x, mark.min.y + 0.3);
@@ -400,7 +399,7 @@ fn bay(fitter: &mut Fitter, fitting: BayFitting, area: Rect, choice: u32, color:
             }
         }
         BayFitting::Radiator => {
-            fitter.block(area, 0.12, 0.12, color * 0.55);
+            fitter.block(area, 0.12, 0.12, coat * 0.55);
             let fins = (inner.width() / 0.42) as usize;
             for fin in 0..fins {
                 let x = inner.min.x + (fin as f32 + 0.5) * inner.width() / fins as f32;
@@ -414,12 +413,12 @@ fn bay(fitter: &mut Fitter, fitting: BayFitting, area: Rect, choice: u32, color:
             }
         }
         BayFitting::Hatch => {
-            fitter.block(area, 0.12, 0.1, color * 0.9);
+            fitter.block(area, 0.12, 0.1, coat * 0.9);
             let centre = area.center();
             let radius = inner.half_size().min_element();
             for (reach, height, shade) in [(1.0, 0.24, 1.35), (0.82, 0.26, 0.35), (0.7, 0.34, 1.1)]
             {
-                fitter.disc(centre, radius * reach, 0.08, height, color * shade);
+                fitter.disc(centre, radius * reach, 0.08, height, coat * shade);
             }
             for angle in [0.0, std::f32::consts::FRAC_PI_2] {
                 let arm = Vec2::from_angle(angle + 0.785) * radius * 0.6;
@@ -434,7 +433,7 @@ fn bay(fitter: &mut Fitter, fitting: BayFitting, area: Rect, choice: u32, color:
             );
         }
         BayFitting::Tanks => {
-            fitter.paint_rect(area, 0.0, color * 0.3);
+            fitter.paint_rect(area, 0.0, coat * 0.3);
             let tanks = (size.y / 1.9).round().max(1.0) as usize;
             for tank in 0..tanks {
                 let y = area.min.y + (tank as f32 + 0.5) * size.y / tanks as f32;
@@ -448,7 +447,7 @@ fn bay(fitter: &mut Fitter, fitting: BayFitting, area: Rect, choice: u32, color:
                         band,
                         0.4,
                         0.38,
-                        if share == 0.5 { ORANGE } else { color * 0.4 },
+                        if share == 0.5 { ORANGE } else { coat * 0.4 },
                     );
                 }
             }
@@ -466,7 +465,7 @@ fn bay(fitter: &mut Fitter, fitting: BayFitting, area: Rect, choice: u32, color:
                     Vec2::new(x, area.max.y),
                     0.24,
                     0.16,
-                    color,
+                    coat,
                 );
             }
             for frame in 0..frames {
@@ -500,19 +499,19 @@ fn bay(fitter: &mut Fitter, fitting: BayFitting, area: Rect, choice: u32, color:
                 Vec2::new(left.max.x - tear, left.max.y),
                 Vec2::new(left.min.x, left.max.y),
             ];
-            fitter.solid(&scrap, 0.06, 0.24, color * 1.15);
+            fitter.solid(&scrap, 0.06, 0.24, coat * 1.15);
         }
     }
 }
 
 /// The dark under a missing plate, with the stringers it was fixed to.
-fn stringers(fitter: &mut Fitter, area: Rect, color: Vec3) {
+fn stringers(fitter: &mut Fitter, area: Rect, coat: Coat) {
     fitter.paint_rect(area, 0.0, VOID);
     let count = (area.height() / 0.6).max(1.0) as usize;
     for index in 0..count {
         let y = area.min.y + (index as f32 + 0.5) * area.height() / count as f32;
         let (from, to) = (Vec2::new(area.min.x, y), Vec2::new(area.max.x, y));
-        fitter.beam(from, to, 0.12, 0.08, color * 0.7);
+        fitter.beam(from, to, 0.12, 0.08, coat * 0.7);
     }
 }
 
@@ -532,18 +531,22 @@ fn rulers(fitter: &mut Fitter) {
 }
 
 /// A strip torn off at a break: skin gone, its stringers bare and scorched.
-fn torn_strip(fitter: &mut Fitter, color: Vec3) {
+fn torn_strip(fitter: &mut Fitter, coat: Coat) {
     let area = Rect::from_center_half_size(Vec2::ZERO, fitter.face.half_size)
         .inflate(-(HAZARD_BAND + 0.1));
     if area.is_empty() {
         return;
     }
     fitter.paint_rect(area, 0.0, VOID * 1.5);
-    stringers(fitter, area, color + COPPER * 0.35);
+    let rusty = Coat {
+        color: coat.color + COPPER.color * 0.35,
+        ..coat
+    };
+    stringers(fitter, area, rusty);
 }
 
 /// Lightening holes along a rib, a cap at each end.
-fn rib(fitter: &mut Fitter, color: Vec3) {
+fn rib(fitter: &mut Fitter, coat: Coat) {
     let half = fitter.face.half_size;
     let holes = ((half.y - 1.2) * 2.0 / 1.5) as usize;
     for hole in 0..holes {
@@ -554,25 +557,25 @@ fn rib(fitter: &mut Fitter, color: Vec3) {
     for side in [-1.0, 1.0] {
         let centre = Vec2::new(0.0, side * (half.y - 0.55));
         let cap = Rect::from_center_half_size(centre, Vec2::new(half.x - 0.05, 0.45));
-        fitter.block(cap, 0.1, 0.14, color * 1.5);
+        fitter.block(cap, 0.1, 0.14, coat * 1.5);
     }
 }
 
 /// The stiffeners of a plate torn loose, and its bare edge.
-fn shard(fitter: &mut Fitter, color: Vec3) {
+fn shard(fitter: &mut Fitter, coat: Coat) {
     let area =
         Rect::from_center_half_size(Vec2::ZERO, fitter.face.half_size * Vec2::new(0.94, 0.92));
     let count = (area.width() / 0.9).max(1.0) as usize;
     for index in 0..=count {
         let x = area.min.x + 0.06 + index as f32 * (area.width() - 0.12) / count as f32;
         let (from, to) = (Vec2::new(x, area.min.y), Vec2::new(x, area.max.y));
-        fitter.beam(from, to, 0.12, 0.1, color * 1.4);
+        fitter.beam(from, to, 0.12, 0.1, coat * 1.4);
     }
 }
 
 /// An arch's span as a bridge: solid edges, cross-braced bays between them, a conduit
 /// along the middle, and the bearings where its legs stand.
-fn arch_span(fitter: &mut Fitter, color: Vec3) {
+fn arch_span(fitter: &mut Fitter, coat: Coat) {
     let half = fitter.face.half_size;
     let bearing = 3.0;
     let web = Rect::new(
@@ -587,7 +590,7 @@ fn arch_span(fitter: &mut Fitter, color: Vec3) {
     for bay in 0..=bays {
         let x = (web.min.x + bay as f32 * step).clamp(web.min.x + 0.18, web.max.x - 0.18);
         let (low, high) = (Vec2::new(x, web.min.y), Vec2::new(x, web.max.y));
-        fitter.beam(low, high, 0.36, 0.2, color * 1.2);
+        fitter.beam(low, high, 0.36, 0.2, coat * 1.2);
     }
     for bay in 0..bays {
         let left = web.min.x + bay as f32 * step + 0.3;
@@ -598,17 +601,17 @@ fn arch_span(fitter: &mut Fitter, color: Vec3) {
             Vec2::new(right, high),
             0.26,
             0.14,
-            color,
+            coat,
         );
         fitter.beam(
             Vec2::new(left, high),
             Vec2::new(right, low),
             0.26,
             0.15,
-            color * 0.9,
+            coat * 0.9,
         );
         let middle = Vec2::new((left + right) / 2.0, 0.0);
-        fitter.disc(middle, 0.5, 0.06, 0.2, color * 1.4);
+        fitter.disc(middle, 0.5, 0.06, 0.2, coat * 1.4);
     }
     fitter.pipe(web.min.x, web.max.x, web.max.y + 0.32, 0.16, COPPER);
     let metres = web.max.x as i32;
@@ -621,7 +624,7 @@ fn arch_span(fitter: &mut Fitter, color: Vec3) {
     for side in [-1.0, 1.0] {
         let centre = Vec2::new(side * (half.x - bearing / 2.0), 0.0);
         let pad = Rect::from_center_half_size(centre, Vec2::new(bearing / 2.0 - 0.6, half.y - 1.1));
-        fitter.block(pad, 0.12, 0.2, color * 1.35);
+        fitter.block(pad, 0.12, 0.2, coat * 1.35);
         // Diagonal warning stripes on the bearing.
         let stripes = pad.inflate(-0.3);
         let count = 5;

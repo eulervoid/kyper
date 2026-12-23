@@ -1,4 +1,4 @@
-//! Tiling 3D noise textures baked at startup (the fog's and the rocks'): computing the noise
+//! Tiling 3D noise textures baked at startup (the fog's, the rocks' and the models'): computing the noise
 //! in a shader costs far more than reading it.
 
 use bevy::{
@@ -93,4 +93,59 @@ pub(super) fn tiling_image(texels: usize, data: Vec<u8>) -> Image {
         ..default()
     });
     image
+}
+
+/// [`tiling_image`] with mipmaps, each texel the average of eight, so a surface seen from
+/// afar shows the texture's average instead of shimmering between its texels.
+pub(super) fn mipmapped_tiling_image(texels: usize, mut data: Vec<u8>) -> Image {
+    assert!(texels.is_power_of_two(), "every mip halves the one before");
+    let mut level_start = 0;
+    let mut size = texels;
+    while size > 1 {
+        let half = size / 2;
+        for z in 0..half {
+            for y in 0..half {
+                for x in 0..half {
+                    for channel in 0..4 {
+                        let sum: u32 = (0..8)
+                            .map(|corner| {
+                                let [dx, dy, dz] = [corner & 1, (corner >> 1) & 1, corner >> 2];
+                                let texel = ((2 * z + dz) * size + 2 * y + dy) * size + 2 * x + dx;
+                                data[level_start + texel * 4 + channel] as u32
+                            })
+                            .sum();
+                        data.push(((sum + 4) / 8) as u8);
+                    }
+                }
+            }
+        }
+        level_start += size.pow(3) * 4;
+        size = half;
+    }
+    // `Image::new` checks the size of the data against the first level alone.
+    let mut image = tiling_image(texels, vec![0; texels.pow(3) * 4]);
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = texels.ilog2() + 1;
+    if let ImageSampler::Descriptor(sampler) = &mut image.sampler {
+        sampler.mipmap_filter = ImageFilterMode::Linear;
+    }
+    image
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mipmaps_average_down_to_one_texel() {
+        // Half of the cube is white, half black.
+        let texels: usize = 8;
+        let data = (0..texels.pow(3))
+            .flat_map(|texel| [if texel % 2 == 0 { 200 } else { 100 }; 4])
+            .collect();
+        let image = mipmapped_tiling_image(texels, data);
+        let data = image.data.expect("the texels");
+        assert_eq!(data.len(), (512 + 64 + 8 + 1) * 4);
+        assert_eq!(data[data.len() - 4..], [150; 4]);
+    }
 }

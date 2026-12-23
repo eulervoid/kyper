@@ -27,10 +27,10 @@ class Finish(NamedTuple):
     roughness: float
 
 
-BARE = Finish(0.55, 0.38)  # bare or anodised metal
+BARE = Finish(0.55, 0.42)  # bare or anodised metal
 MECHANISM = Finish(0.4, 0.5)  # dark, oiled metal
 CERAMIC = Finish(0.25, 0.46)  # the hull's skin
-ARMOUR = Finish(0.15, 0.42)  # painted plates
+ARMOUR = Finish(0.15, 0.48)  # painted plates
 PAINT = Finish(0.0, 0.4)  # accents and markings
 LIVERY = Finish(0.0, 0.32)  # glossy team paint
 COPPER_FINISH = Finish(0.6, 0.34)

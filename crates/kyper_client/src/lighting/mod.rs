@@ -28,10 +28,12 @@ mod fog_sheets;
 mod lamps;
 mod materials;
 mod media_grid;
+mod model_texture;
 mod mote_motion;
 mod nebula;
 mod noise_texture;
 mod occlusion;
+mod preview_material;
 mod rock_texture;
 mod scene_looks;
 mod scene_material;
@@ -45,14 +47,16 @@ pub use lamps::LampLooks;
 pub use materials::GlowMaterial;
 pub(crate) use media_grid::MediaFrame;
 pub use media_grid::MediaGrid;
+pub use model_texture::ModelTexture;
 pub use mote_motion::MoteMotionMaterial;
 pub use nebula::NebulaMaterial;
 pub use occlusion::OcclusionLooks;
+pub use preview_material::{PreviewMaterial, preview_material};
 pub use rock_texture::RockTextures;
 pub use scene_looks::SceneLooks;
 pub use scene_material::{
-    RockCrystals, SceneMaterial, SightFog, additive_glow, overhang, plating_scene_material,
-    rock_scene_material, scene_material,
+    RockCrystals, SceneMaterial, SightFog, additive_glow, model_scene_material, overhang,
+    plating_scene_material, rock_scene_material, scene_material,
 };
 pub use slice_rows::LampPlace;
 pub(crate) use slice_rows::{GpuInputs, SliceInputs};
@@ -82,7 +86,8 @@ pub const STAR_COLOR: Vec3 = Vec3::new(1.9, 1.8, 1.65);
 pub const AMBIENT_COLOR: Vec3 = Vec3::new(0.02, 0.022, 0.03);
 
 /// How a surface takes the lamps' and the star's highlights: ships and structures shine
-/// where a lamp catches them, rocks stay matte.
+/// where a lamp catches them, rocks stay matte. The CAD models bring a finish per material
+/// (`tools/cad/kyper_cad/style.py`), which replaces the one of the material they are drawn with.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Finish {
     pub metallic: f32,
@@ -91,10 +96,27 @@ pub struct Finish {
 }
 
 impl Finish {
-    /// Bare hull plating: ships' bodies, turrets, hazards, derelicts.
+    /// Bare hull plating, for what is no CAD model: the megastructure, glowing parts.
     pub const HULL: Self = Self {
         metallic: 0.35,
         perceptual_roughness: 0.42,
+        reflectance: 0.5,
+    };
+    /// Bare metal (`BARE` in `style.py`).
+    pub const STEEL: Self = Self {
+        metallic: 0.55,
+        perceptual_roughness: 0.42,
+        reflectance: 0.5,
+    };
+    pub const COPPER: Self = Self {
+        metallic: 0.6,
+        perceptual_roughness: 0.34,
+        reflectance: 0.5,
+    };
+    /// Soot, and holes too dark to see into.
+    pub const BURNT: Self = Self {
+        metallic: 0.0,
+        perceptual_roughness: 0.92,
         reflectance: 0.5,
     };
     /// Glossy paint over the hull: the team livery.
@@ -103,7 +125,7 @@ impl Finish {
         perceptual_roughness: 0.32,
         reflectance: 0.5,
     };
-    /// Rock: rough, with little sheen.
+    /// Rock: rough, with little sheen; worn and broken stone is smoother (`rock_surface.wesl`).
     pub const STONE: Self = Self {
         metallic: 0.0,
         perceptual_roughness: 0.92,
@@ -129,9 +151,11 @@ pub fn plugin(app: &mut App) {
     embedded_asset!(app, "fog_shade.wesl");
     app.init_resource::<SceneBuffers>()
         .init_resource::<RockTextures>()
+        .init_resource::<ModelTexture>()
         .add_plugins((
             materials::plugin,
             scene_material::plugin,
+            preview_material::plugin,
             cutaway::plugin,
             scene_looks::plugin,
             fog_material::plugin,

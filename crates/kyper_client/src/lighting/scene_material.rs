@@ -1,7 +1,8 @@
 //! One material for everything drawn in the world (PLAN §7.4): Bevy's `StandardMaterial`,
 //! lit by Bevy's lights and shadow maps, extended with the game's rules: the lamps blocked by
 //! the cross-sections in the plane and as faint as their owners are drawn, every light dimmed
-//! by the fog clouds it crosses (`scene_lighting.wesl`), fog of war, glimpse fading, rock surface detail,
+//! by the fog clouds it crosses (`scene_lighting.wesl`), fog of war, glimpse fading, the detail of
+//! rock (`rock_surface.wesl`) and of the CAD models (`model_surface.wesl`),
 //! the haze below the plane and overhangs cut away above what the view draws (`plane_depth.wesl`).
 
 use bevy::{
@@ -16,7 +17,7 @@ use bevy::{
 };
 
 use super::materials::shader;
-use super::{RockTextures, SceneBuffers};
+use super::{ModelTexture, RockTextures, SceneBuffers};
 use crate::glimpse::GlimpseLooks;
 
 /// Everything drawn in the world: ships, hazards, pickups, projectiles, rocks, derelicts
@@ -50,6 +51,7 @@ pub fn scene_material(
             },
             rock_texture: None,
             crystal_texture: None,
+            model_texture: None,
             slice_lamps: scene_buffers.slice_lamps.clone(),
             slice_rows: scene_buffers.slice_rows.clone(),
             fog_clouds: scene_buffers.fog_clouds.clone(),
@@ -94,13 +96,28 @@ pub fn rock_scene_material(
     material
 }
 
-/// `base` with the megastructure's plating (`SceneSurface::Plating`): a line where it
-/// crosses the plane.
+/// `base` with a CAD model's surface (`SceneSurface::Model`), whose vertices bring their own
+/// finish.
+pub fn model_scene_material(
+    scene_buffers: &SceneBuffers,
+    base: StandardMaterial,
+    model_texture: &ModelTexture,
+    sight_fog: SightFog,
+) -> SceneMaterial {
+    let mut material = scene_material(scene_buffers, base, sight_fog);
+    material.extension.params.surface = SceneSurface::Model.shader_value();
+    material.extension.model_texture = Some(model_texture.0.clone());
+    material
+}
+
+/// `base` with the megastructure's plating (`SceneSurface::Plating`): worn like a model, and
+/// a line where it crosses the plane.
 pub fn plating_scene_material(
     scene_buffers: &SceneBuffers,
     base: StandardMaterial,
+    model_texture: &ModelTexture,
 ) -> SceneMaterial {
-    let mut material = scene_material(scene_buffers, base, SightFog::Unfogged);
+    let mut material = model_scene_material(scene_buffers, base, model_texture, SightFog::Unfogged);
     material.extension.params.surface = SceneSurface::Plating.shader_value();
     material
 }
@@ -169,14 +186,17 @@ impl Cutaway {
 enum SceneSurface {
     /// Plain colour.
     Plain,
-    /// Rock (`RockTextures`): detail normals, pits and cracks, a slight colour variation,
-    /// read at the mesh's source-space position (UV 0 = x, y; UV 1 = z, see
-    /// `asteroid_mesh`), and a faint sky light from above, so tops turned away from the
+    /// Rock (`RockTextures`): its kind of stone, detail normals, pits and cracks, read at the
+    /// mesh's source-space position (UV 0 = x, y; UV 1 = z and the kind, see `asteroid_mesh`), and a faint sky light from above, so tops turned away from the
     /// low star still show their shape. Meshes without both UVs are drawn plain.
     Rock,
-    /// The megastructure's plating: a thin lit line where it crosses the plane (its
+    /// The megastructure's plating: worn like the CAD models, with a thin lit line where it crosses the plane (its
     /// waterline), outlining the cross-section that blocks ships.
     Plating,
+    /// A CAD model (`ModelTexture`): brushed metal, worn and scratched paint, read at the
+    /// position in the model's own space. UV 0 = the metallic and the roughness of each
+    /// vertex's material (`models`); meshes without it take the scene material's.
+    Model,
 }
 
 impl SceneSurface {
@@ -186,6 +206,7 @@ impl SceneSurface {
             SceneSurface::Plain => 0,
             SceneSurface::Rock => 1,
             SceneSurface::Plating => 2,
+            SceneSurface::Model => 3,
         }
     }
 }
@@ -201,6 +222,10 @@ pub struct SceneExtension {
     /// `RockTextures::crystals`, read with the same sampler.
     #[texture(106, dimension = "3d")]
     crystal_texture: Option<Handle<Image>>,
+    /// `ModelTexture`, for `SceneSurface::Model` and `SceneSurface::Plating`.
+    #[texture(107, dimension = "3d")]
+    #[sampler(108)]
+    model_texture: Option<Handle<Image>>,
     /// `SceneBuffers`: where each lamp's and each view's row lies, the rows, and the fog
     /// clouds.
     #[storage(120, read_only)]

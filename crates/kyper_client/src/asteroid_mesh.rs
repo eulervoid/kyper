@@ -15,15 +15,19 @@ const CREASE_COSINE: f32 = 0.92;
 
 /// The render mesh of a rock, in its local frame. The rock surface is smooth-shaded except
 /// across creases (`CREASE_COSINE`); cut faces stay flat, so the cut edges read as sharp
-/// breaks. Vertex colours tint the material: white on the surface, lighter on cut faces so
-/// they read as interior rock. UV 0 and UV 1 hold each vertex's source-space position (x, y
-/// and z), moved by an offset of its own per source, for the rock surface's solid texture
-/// (`SceneSurface::Rock`): it sticks to the spinning rock, runs on across cut faces and from
-/// one fragment to the next, and differs from rock to rock.
+/// breaks. Vertex colours tint the material: a little different from source to source, lighter
+/// on cut faces so they read as interior rock. UV 0 and UV 1's x hold each vertex's
+/// source-space position (x, y and z), moved by an offset of its own per source, for the rock
+/// surface's solid texture (`SceneSurface::Rock`): it sticks to the spinning rock, runs on
+/// across cut faces and from one fragment to the next, and differs from rock to rock. UV 1's
+/// y holds the source's [`Stone`] and whether the face is cut (`rock_surface.wesl`).
 pub fn render_mesh(rock: &RockMesh, source: &AsteroidSource) -> Mesh {
     let vertices = rock.vertices();
     let source_vertices = rock.source_vertices();
-    let offset = texture_offset(source);
+    let mut random = source_random(source);
+    let offset = Vec3::new(random(), random(), random()) * 100.0;
+    let stone = Stone::ALL[(random() * Stone::ALL.len() as f32) as usize % Stone::ALL.len()];
+    let surface_tint = rock_tint(&mut random);
     // The cross product's length is twice the area, so sums of these are area-weighted.
     let face_normal =
         |corners: &[Vec3; 3]| (corners[1] - corners[0]).cross(corners[2] - corners[0]);
@@ -56,14 +60,14 @@ pub fn render_mesh(rock: &RockMesh, source: &AsteroidSource) -> Mesh {
     let mut colors: Vec<[f32; 4]> = Vec::with_capacity(vertex_count);
     let mut texture_xy: Vec<[f32; 2]> = Vec::with_capacity(vertex_count);
     let mut texture_z: Vec<[f32; 2]> = Vec::with_capacity(vertex_count);
-    let interior_tint = (INTERIOR_COLOR.to_linear().to_vec3()
-        / SURFACE_COLOR.to_linear().to_vec3())
-    .extend(1.0)
-    .to_array();
+    let interior_tint =
+        surface_tint * INTERIOR_COLOR.to_linear().to_vec3() / SURFACE_COLOR.to_linear().to_vec3();
 
     for (face, (corners, indices, is_cut)) in faces.iter().enumerate() {
         let flat_normal = unit_normals[face];
-        let color = if *is_cut { interior_tint } else { [1.0; 4] };
+        let tint = if *is_cut { interior_tint } else { surface_tint };
+        let color = tint.extend(1.0).to_array();
+        let packed_stone = (stone.shader_value() * 2 + u32::from(*is_cut)) as f32;
         for (corner, index) in corners.iter().zip(indices) {
             let normal = if *is_cut {
                 flat_normal
@@ -82,7 +86,7 @@ pub fn render_mesh(rock: &RockMesh, source: &AsteroidSource) -> Mesh {
             normals.push(normal.to_array());
             colors.push(color);
             texture_xy.push([in_texture.x, in_texture.y]);
-            texture_z.push([in_texture.z, 0.0]);
+            texture_z.push([in_texture.z, packed_stone]);
         }
     }
 
@@ -97,10 +101,56 @@ pub fn render_mesh(rock: &RockMesh, source: &AsteroidSource) -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, texture_z)
 }
 
-/// Where a source's rock lies in the surface texture: an offset of up to 100 m per axis
-/// from its seed or model, so rocks don't all show the same patch.
-fn texture_offset(source: &AsteroidSource) -> Vec3 {
-    let key = match *source {
+/// The kind of stone a rock is of. Only a look, so it depends on nothing but the source: it
+/// must not hint at what is in the rock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stone {
+    /// Grey, with pale grains.
+    Chondrite,
+    /// Dark, with grey dust in its hollows.
+    Carbon,
+    /// Brown, with patches of rust.
+    Rust,
+    /// Bands of tan and brown.
+    Layered,
+    /// Blue-grey, with pale shards set in it.
+    Breccia,
+}
+
+impl Stone {
+    const ALL: [Stone; 5] = [
+        Stone::Chondrite,
+        Stone::Carbon,
+        Stone::Rust,
+        Stone::Layered,
+        Stone::Breccia,
+    ];
+
+    /// Must match the constants in `rock_surface.wesl`.
+    fn shader_value(self) -> u32 {
+        match self {
+            Stone::Chondrite => 0,
+            Stone::Carbon => 1,
+            Stone::Rust => 2,
+            Stone::Layered => 3,
+            Stone::Breccia => 4,
+        }
+    }
+}
+
+/// How a rock's colour differs from others of its kind of stone: lighter or darker by up to
+/// 15 %, and a little warmer or cooler.
+fn rock_tint(random: &mut impl FnMut() -> f32) -> Vec3 {
+    let shade = 0.85 + 0.3 * random();
+    let warmth = (random() - 0.5) * 0.12;
+    Vec3::new(1.0 + warmth, 1.0, 1.0 - warmth) * shade
+}
+
+/// Random numbers in 0..1 from a rock's source, which every fragment of it shares and every
+/// client has: the same look for all of them. (SplitMix64, so that seeds next to each other
+/// differ as much as any.)
+fn source_random(source: &AsteroidSource) -> impl FnMut() -> f32 {
+    let mut state = match *source {
         AsteroidSource::Procedural { seed, .. } => seed,
         AsteroidSource::Model { model, scale } => {
             let mut hasher = std::hash::DefaultHasher::new();
@@ -108,13 +158,20 @@ fn texture_offset(source: &AsteroidSource) -> Vec3 {
             std::hash::Hasher::finish(&hasher)
         }
     };
-    let axis = |shift: u32| ((key >> shift) & 0xffff) as f32 / 65535.0 * 100.0;
-    Vec3::new(axis(0), axis(16), axis(32))
+    move || {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = state;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        mixed ^= mixed >> 31;
+        (mixed >> 40) as f32 / (1u64 << 24) as f32
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::mesh::VertexAttributeValues;
 
     #[test]
     fn bundled_model_renders() {
@@ -132,5 +189,36 @@ mod tests {
                 .any(|&triangle| rock.is_cut_face(triangle)),
             "the cut face is tinted"
         );
+    }
+
+    /// The stone (without the cut flag) and the tints of a rock's mesh.
+    fn look(shape: &AsteroidShape) -> (u32, [f32; 4]) {
+        let rock = RockMesh::new(shape, &AsteroidModels::default(), None).unwrap();
+        let mesh = render_mesh(&rock, &shape.source);
+        let surface = (0..rock.triangles().len())
+            .find(|&face| !rock.is_cut_face(rock.triangles()[face]))
+            .expect("a surface face")
+            * 3;
+        let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_1)
+        else {
+            panic!("UV 1");
+        };
+        let Some(VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("vertex colours");
+        };
+        (uv[surface][1] as u32 / 2, colors[surface])
+    }
+
+    #[test]
+    fn fragments_keep_their_look_and_rocks_differ() {
+        let shape = AsteroidShape::procedural(3, 6.0);
+        let (left, right) = shape.cut(Vec2::ZERO, Vec2::X).unwrap();
+        assert_eq!(look(&left), look(&shape));
+        assert_eq!(look(&right), look(&shape));
+        let stones: std::collections::HashSet<u32> = (0..40)
+            .map(|seed| look(&AsteroidShape::procedural(seed, 3.0)).0)
+            .collect();
+        assert_eq!(stones.len(), Stone::ALL.len(), "every kind turns up");
     }
 }

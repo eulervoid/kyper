@@ -19,6 +19,8 @@ pub(super) fn plugin(app: &mut App) {
     embedded_asset!(app, "scene_lighting.wesl");
     // Registered here, before `SharedShaders` loads it below.
     embedded_asset!(app, "plane_depth.wesl");
+    embedded_asset!(app, "rock_surface.wesl");
+    embedded_asset!(app, "model_surface.wesl");
     embedded_asset!(app, "glow_material.wesl");
     app.add_plugins(MaterialPlugin::<GlowMaterial>::default())
         .init_resource::<SharedShaders>()
@@ -26,7 +28,8 @@ pub(super) fn plugin(app: &mut App) {
 }
 
 /// Shader modules other shaders import (`visibility.wesl`, `slice_visibility.wesl`,
-/// `scene_lighting.wesl`, `media.wesl`, `fog_shade.wesl`, `plane_depth.wesl`), kept loaded: Bevy only loads the
+/// `scene_lighting.wesl`, `media.wesl`, `fog_shade.wesl`, `plane_depth.wesl`,
+/// `rock_surface.wesl`, `model_surface.wesl`), kept loaded: Bevy only loads the
 /// imports of embedded shaders that something holds.
 #[derive(Resource)]
 struct SharedShaders(#[allow(dead_code)] Vec<Handle<Shader>>);
@@ -42,6 +45,8 @@ impl FromWorld for SharedShaders {
             load(embedded_path!("media.wesl")),
             load(embedded_path!("plane_depth.wesl")),
             load(embedded_path!("fog_shade.wesl")),
+            load(embedded_path!("rock_surface.wesl")),
+            load(embedded_path!("model_surface.wesl")),
         ])
     }
 }

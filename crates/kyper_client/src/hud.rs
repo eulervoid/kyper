@@ -10,7 +10,8 @@
 //!   inverted: seen, from the sim's sights) beside a meter of the ship's concealment
 //!   against the observer closest to seeing it, with a mark where that observer's optics
 //!   stop beating it (PLAN §7.3).
-//! - **The strip**, bottom centre, left to right: shield over hull, the gun and its heat,
+//! - **The strip**, bottom centre, left to right: shield over hull (what is left of
+//!   the main parts) and the plan of the ship's parts ([`ship_plan`]), the gun and its heat,
 //!   the ready item, the drill, the hold, the banked credits and the evac.
 //!
 //! Under the match bar is each view's notice area: short news for its player
@@ -23,6 +24,7 @@
 
 mod callouts;
 mod plane_labels;
+mod ship_plan;
 mod take_marks;
 
 use avian2d::prelude::{Position, SpatialQueryFilter};
@@ -101,40 +103,45 @@ struct NoticeShown {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_plugins((callouts::plugin, plane_labels::plugin, take_marks::plugin))
-        .add_message::<HudNotice>()
-        .add_systems(
-            OnEnter(GameState::Match),
-            spawn_huds.after(crate::start_match),
+    app.add_plugins((
+        callouts::plugin,
+        plane_labels::plugin,
+        ship_plan::plugin,
+        take_marks::plugin,
+    ))
+    .add_message::<HudNotice>()
+    .add_systems(
+        OnEnter(GameState::Match),
+        spawn_huds.after(crate::start_match),
+    )
+    .add_systems(
+        Update,
+        (post_notices, expire_notices)
+            .chain()
+            .run_if(in_state(GameState::Match)),
+    )
+    .add_systems(
+        Update,
+        (
+            update_hud,
+            update_gauges,
+            update_weapon,
+            update_items,
+            update_hold,
+            update_keycaps,
+            update_concealment_meter,
+            flash_shield_bar,
         )
-        .add_systems(
-            Update,
-            (post_notices, expire_notices)
-                .chain()
-                .run_if(in_state(GameState::Match)),
-        )
-        .add_systems(
-            Update,
-            (
-                update_hud,
-                update_gauges,
-                update_weapon,
-                update_items,
-                update_hold,
-                update_keycaps,
-                update_concealment_meter,
-                flash_shield_bar,
-            )
-                .run_if(in_state(GameState::Match)),
-        )
-        // After the camera has followed its ship, so the blips stay put on the world as it moves.
-        .add_systems(
-            PostUpdate,
-            update_contact_blips
-                .after(crate::camera::follow_target)
-                .before(UiSystems::Layout)
-                .run_if(in_state(GameState::Match)),
-        );
+            .run_if(in_state(GameState::Match)),
+    )
+    // After the camera has followed its ship, so the blips stay put on the world as it moves.
+    .add_systems(
+        PostUpdate,
+        update_contact_blips
+            .after(crate::camera::follow_target)
+            .before(UiSystems::Layout)
+            .run_if(in_state(GameState::Match)),
+    );
 }
 
 /// The text fields the HUD rewrites every frame.
@@ -292,6 +299,7 @@ pub(crate) fn spawn_huds(
     for camera in &views {
         spawn_match_bar(&mut commands, &font, camera);
         spawn_strip(&mut commands, &font, camera);
+        ship_plan::spawn_target_panel(&mut commands, &font, camera);
     }
 }
 
@@ -617,14 +625,16 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
         let hull_icon = icon(commands, Icon::Hull, colors::HUD_TEXT);
         let hull_gauge = scaled(commands, hull_cells);
         let hull = row(commands, &[hull_icon, hull_gauge]);
-        commands
+        let gauges = commands
             .spawn(Node {
                 flex_direction: FlexDirection::Column,
                 row_gap: px(1),
                 ..default()
             })
             .add_children(&[shield, hull])
-            .id()
+            .id();
+        let plan = ship_plan::spawn_own_plan(commands);
+        row(commands, &[gauges, plan])
     };
 
     let gun = {

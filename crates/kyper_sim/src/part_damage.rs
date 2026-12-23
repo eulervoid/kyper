@@ -75,6 +75,14 @@ impl PartConditions {
         }
     }
 
+    /// Leaves the parts at `shares` of their strength, in order; those without one as they
+    /// are. For tests and debugging.
+    pub fn set_shares(&mut self, shares: &[f32]) {
+        for (condition, share) in self.0.iter_mut().zip(shares) {
+            condition.current = condition.max * share;
+        }
+    }
+
     /// Damages `part`.
     fn damage(&mut self, part: usize, amount: f32) -> PartHit {
         let Some(condition) = self.0.get_mut(part).filter(|part| !part.is_gone()) else {
@@ -180,12 +188,7 @@ pub(crate) fn damage_parts(
 /// What sits at module `index` of `stats`.
 fn struck_module(stats: &ShipStats, config: &ModuleConfig, index: usize) -> Struck {
     let placed = &stats.modules[index];
-    let part = || {
-        stats
-            .breakable_parts
-            .iter()
-            .position(|part| part.module == placed.module && part.centre == placed.centre)
-    };
+    let part = || stats.breakable_part_at(placed.module, placed.centre);
     match config.spec(placed.module).durability {
         Durability::Main { .. } => Struck::Main,
         Durability::Breakable { .. } => part().map_or(Struck::Main, Struck::Breakable),

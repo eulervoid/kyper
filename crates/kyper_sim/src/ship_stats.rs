@@ -626,6 +626,14 @@ impl ShipStats {
         stats
     }
 
+    /// Which of [`Self::breakable_parts`] the `module` centred at `centre` (ship-local) is, if
+    /// it can break; for jets, the centre of the module they sit on.
+    pub fn breakable_part_at(&self, module: Module, centre: Vec2) -> Option<usize> {
+        self.breakable_parts
+            .iter()
+            .position(|part| part.module == module && part.centre == centre)
+    }
+
     /// What the ship's parts give it in the condition they are in. A part `conditions`
     /// doesn't list counts as whole: a client may build the ship before they arrive.
     pub fn output(&self, conditions: &PartConditions, config: &ModuleConfig) -> ShipOutput {

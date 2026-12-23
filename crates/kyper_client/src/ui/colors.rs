@@ -29,6 +29,8 @@ pub const LOSS: Color = rgb(0xe2574a);
 pub const REFUSAL: Color = rgb(0xff9940);
 /// The shield's gauge.
 pub const SHIELD: Color = rgb(0x73ccff);
+/// A damaged part on a ship's plan; the worse, the stronger.
+pub const DAMAGED_PART: Color = rgb(0xffb833);
 /// Laid over the game behind the in-match menu.
 pub const GAME_DIMMER: Color = faded(rgb(0x000000), 0.5);
 
@@ -67,6 +69,10 @@ pub const HUD_DISABLED_TEXT: Color = faded(SECONDARY_TEXT, 0.4);
 pub const HUD_LINE: Color = faded(SECONDARY_TEXT, 0.6);
 /// The empty part of a gauge.
 pub const HUD_TRACK: Color = faded(SECONDARY_TEXT, 0.15);
+/// A part on a ship's plan while it is whole, and the outline of a broken one (its notice
+/// too).
+pub const WHOLE_PART: Color = faded(TEXT, 0.35);
+pub const BROKEN_PART: Color = LOSS;
 pub const SHIELD_ICON: Color = faded(SHIELD, 0.8);
 /// The names of the grid's cells, as faint as its lines.
 pub const CELL_LABEL: Color = faded(SECONDARY_TEXT, 0.22);

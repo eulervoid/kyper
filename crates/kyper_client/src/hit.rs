@@ -126,6 +126,22 @@ const DRILL_MOTES: DustThrow = DustThrow {
     shown_by: 0.05,
 };
 
+/// A puff of smoke off a damaged part of a ship (`crate::part_damage`), left behind as the
+/// ship flies on.
+const DAMAGE_SMOKE: DustThrow = DustThrow {
+    name: "damage smoke",
+    look: DustLook::Cloud,
+    particles: 3.0,
+    start_radius: 0.12,
+    speed: (0.2, 0.9),
+    drag: 1.2,
+    spread: 1.2,
+    size: (0.35, 0.7),
+    growth: 2.4,
+    lifetime: (0.9, 1.7),
+    shown_by: 0.1,
+};
+
 /// The flash lights the world this far (m) for a bolt.
 const FLASH_REACH: f32 = 2.0;
 const FLASH_BRIGHTNESS: f32 = 1.2;
@@ -145,6 +161,7 @@ pub(crate) struct HitAssets {
     chip_sparks: Handle<EffectAsset>,
     chip_dust: DustAsset,
     drill_dust: [DustAsset; 2],
+    damage_smoke: DustAsset,
     /// The media grid, which the dust reads.
     light: Vec<Handle<Image>>,
 }
@@ -178,6 +195,7 @@ impl FromWorld for HitAssets {
             chip_dust: DustAsset::new(&CHIP_DUST, &mut effects),
             drill_dust: [&DRILL_PUFFS, &DRILL_MOTES]
                 .map(|throw| DustAsset::new(throw, &mut effects)),
+            damage_smoke: DustAsset::new(&DAMAGE_SMOKE, &mut effects),
             light,
         }
     }
@@ -496,6 +514,32 @@ pub(crate) fn spawn_muzzle_smoke(
         commands,
         assets,
         &assets.chip_dust,
+        Transform::from_translation(at),
+        properties,
+        seed,
+        layers,
+    );
+}
+
+/// A puff of smoke off a damaged part of a ship, drifting along `direction` (a unit
+/// vector), the more the bigger `strength`.
+pub(crate) fn spawn_damage_smoke(
+    commands: &mut Commands,
+    assets: &HitAssets,
+    at: Vec3,
+    direction: Vec2,
+    strength: f32,
+    seed: u32,
+    layers: RenderLayers,
+) {
+    let properties = EffectProperties::default().with_properties([
+        (DIRECTION_PROPERTY.to_string(), direction.into()),
+        (STRENGTH_PROPERTY.to_string(), strength.into()),
+    ]);
+    spawn_dust(
+        commands,
+        assets,
+        &assets.damage_smoke,
         Transform::from_translation(at),
         properties,
         seed,

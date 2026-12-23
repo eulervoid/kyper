@@ -32,6 +32,8 @@ pub struct ShipModelAssets<M: Material = SceneMaterial> {
     cargo_fill: Handle<M>,
     /// White, for the models' vertex colours.
     model_body: Handle<M>,
+    /// All of a broken part: burnt nearly black, its glow out.
+    pub scorched: Handle<M>,
     /// In [`Module::ALL`]'s order; `None` where a model failed to load: a plain prism of
     /// the module's outline stands in.
     models: [Option<ModuleModel>; Module::ALL.len()],
@@ -113,6 +115,7 @@ impl<M: Material> ShipModelAssets<M> {
             core_glow,
             cargo_fill,
             model_body: material(&mut materials, Color::WHITE, LinearRgba::BLACK),
+            scorched: material(&mut materials, SCORCHED_COLOR, LinearRgba::BLACK),
             models,
             engine_wings,
         }
@@ -139,16 +142,17 @@ impl<M: Material> ShipModelAssets<M> {
     }
 
     /// Puts `module`'s model on `entity` as children at `transform`, its team paint in
-    /// `livery` if there is one. Not its cargo fill: only a ship has a hold to show.
+    /// `livery` if there is one, to be scorched when `part` of the ship breaks. Not its cargo fill: only a ship has a hold to show.
     fn insert_module(
         &self,
         entity: &mut EntityCommands,
         module: Module,
         livery: Option<&Handle<M>>,
         transform: Transform,
+        part: Option<usize>,
     ) {
         if let Some(model) = self.model(module) {
-            self.insert_model(entity, model, self.glow(module), livery, transform);
+            self.insert_model(entity, model, self.glow(module), livery, transform, part);
         }
     }
 
@@ -159,22 +163,31 @@ impl<M: Material> ShipModelAssets<M> {
         glow_material: &Handle<M>,
         livery: Option<&Handle<M>>,
         transform: Transform,
+        part: Option<usize>,
     ) {
-        let mut spawn_part = |mesh: &Handle<Mesh>, material: &Handle<M>| {
-            entity.with_child((
-                ShipModelPart,
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(material.clone()),
-                transform,
-            ));
-        };
-        spawn_part(&model.body, &self.model_body);
-        if let Some(team_paint) = &model.team_paint {
-            spawn_part(team_paint, livery.unwrap_or(&self.paint));
-        }
-        if let Some(glow) = &model.glow {
-            spawn_part(glow, glow_material);
-        }
+        entity.with_children(|parent| {
+            let mut spawn_part = |mesh: &Handle<Mesh>, material: &Handle<M>| {
+                let mut child = parent.spawn((
+                    ShipModelPart,
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(material.clone()),
+                    transform,
+                ));
+                if let Some(part) = part {
+                    child.insert(BreakablePartModel {
+                        part,
+                        whole: material.clone(),
+                    });
+                }
+            };
+            spawn_part(&model.body, &self.model_body);
+            if let Some(team_paint) = &model.team_paint {
+                spawn_part(team_paint, livery.unwrap_or(&self.paint));
+            }
+            if let Some(glow) = &model.glow {
+                spawn_part(glow, glow_material);
+            }
+        });
     }
 }
 
@@ -209,11 +222,22 @@ impl FromWorld for ShipModelAssets {
 #[derive(Component)]
 pub struct ShipModelPart;
 
+/// The piece of a ship's model that shows one of its [`ShipStats::breakable_parts`].
+#[derive(Component)]
+pub struct BreakablePartModel<M: Material = SceneMaterial> {
+    pub part: usize,
+    /// Its material while the part isn't broken.
+    pub whole: Handle<M>,
+}
+
 /// How bright engines, reactors and cargo fills glow, in multiples of their colour.
 const GLOW_BRIGHTNESS: f32 = 2.5;
 const ENGINE_GLOW_COLOR: Color = Color::srgb(1.0, 0.55, 0.25);
 /// The glow of a ship's reactor, on its icon too.
 pub(crate) const CORE_GLOW_COLOR: Color = Color::srgb(0.4, 1.0, 0.8);
+
+/// Over the models' vertex colours.
+const SCORCHED_COLOR: Color = Color::srgb(0.16, 0.14, 0.13);
 
 /// How tall (m) the prism stands that stands in for a module whose model is missing.
 const PLACEHOLDER_HEIGHT: f32 = 0.2;
@@ -250,18 +274,27 @@ pub fn insert_ship_model<M: Material>(
             ));
             continue;
         };
-        assets.insert_module(entity, placed.module, livery, transform);
+        let part = stats.breakable_part_at(placed.module, placed.centre);
+        assets.insert_module(entity, placed.module, livery, transform, part);
         if let Some(fill) = &model.cargo_fill {
             // In ship space: it grows from its left end.
             let strip = fill.clone().transformed_by(transform);
             let (min, max) = mesh_bounds(&strip);
-            entity.with_child((
-                ShipModelPart,
-                CargoFill::new(pod_index, pods, min, max),
-                Mesh3d(meshes.add(strip)),
-                MeshMaterial3d(assets.cargo_fill.clone()),
-                Visibility::Hidden,
-            ));
+            entity.with_children(|parent| {
+                let mut strip = parent.spawn((
+                    ShipModelPart,
+                    CargoFill::new(pod_index, pods, min, max),
+                    Mesh3d(meshes.add(strip)),
+                    MeshMaterial3d(assets.cargo_fill.clone()),
+                    Visibility::Hidden,
+                ));
+                if let Some(part) = part {
+                    strip.insert(BreakablePartModel {
+                        part,
+                        whole: assets.cargo_fill.clone(),
+                    });
+                }
+            });
             pod_index += 1;
         }
     }
@@ -271,7 +304,12 @@ pub fn insert_ship_model<M: Material>(
         if let Some(model) = if span < 0.0 { left } else { right } {
             let transform = Transform::from_translation(wing.root.extend(0.0))
                 .with_scale(Vec3::new(span.abs(), 1.0, 1.0));
-            assets.insert_model(entity, model, &assets.engine_glow, livery, transform);
+            let part = stats
+                .modules
+                .iter()
+                .find(|placed| placed.centre == wing.tip)
+                .and_then(|engine| stats.breakable_part_at(engine.module, engine.centre));
+            assets.insert_model(entity, model, &assets.engine_glow, livery, transform, part);
         }
     }
     for mount in &stats.jet_mounts {
@@ -282,6 +320,7 @@ pub fn insert_ship_model<M: Material>(
             livery,
             mount.centre,
             mount.width,
+            stats.breakable_part_at(Module::Jets(mount.jets), mount.centre),
         );
     }
 }
@@ -295,12 +334,13 @@ fn insert_jet_pair<M: Material>(
     livery: Option<&Handle<M>>,
     centre: Vec2,
     width: f32,
+    part: Option<usize>,
 ) {
     for (side, turn) in [(1.0, 0.0), (-1.0, std::f32::consts::PI)] {
         let flank = centre + Vec2::X * side * width / 2.0;
         let transform = Transform::from_translation(flank.extend(0.0))
             .with_rotation(Quat::from_rotation_z(turn));
-        assets.insert_module(entity, Module::Jets(jets), livery, transform);
+        assets.insert_module(entity, Module::Jets(jets), livery, transform, part);
     }
 }
 
@@ -323,7 +363,15 @@ pub fn insert_module_pickup(
         ));
         match module {
             Module::Jets(jets) => {
-                insert_jet_pair(&mut model, assets, jets, Some(livery), Vec2::ZERO, 0.0);
+                insert_jet_pair(
+                    &mut model,
+                    assets,
+                    jets,
+                    Some(livery),
+                    Vec2::ZERO,
+                    0.0,
+                    None,
+                );
             }
             Module::Bow(_)
             | Module::Core(_)
@@ -331,7 +379,7 @@ pub fn insert_module_pickup(
             | Module::CargoPod
             | Module::Stern
             | Module::Engine(_) => {
-                assets.insert_module(&mut model, module, Some(livery), Transform::default());
+                assets.insert_module(&mut model, module, Some(livery), Transform::default(), None);
             }
         }
     });
@@ -372,15 +420,20 @@ pub fn thruster_layout(stats: &ShipStats, modules: &ModuleConfig) -> Vec<Thruste
                     exhaust: Vec2::NEG_Y,
                     size: spec.main_nozzles.flame(),
                     gimbal: nozzle_swing(spec.lateral_thrust, spec.forward_thrust),
+                    part: stats.breakable_part_at(placed.module, placed.centre),
                 }));
             }
             Module::Bow(_) => {
                 let nose = half.x * spec.nose;
+                // The bow's jets feed them.
+                let [jets, _] = &stats.jet_mounts;
+                let part = stats.breakable_part_at(Module::Jets(jets.jets), jets.centre);
                 layout.extend([-nose, nose].map(|x| Thruster {
                     position: placed.centre + Vec2::new(x, half.y),
                     exhaust: Vec2::Y,
                     size: 0.3,
                     gimbal: 0.0,
+                    part,
                 }));
             }
             Module::Core(_)
@@ -405,6 +458,7 @@ pub fn thruster_layout(stats: &ShipStats, modules: &ModuleConfig) -> Vec<Thruste
             exhaust,
             size,
             gimbal: nozzle_swing(spec.forward_thrust, spec.lateral_thrust),
+            part: stats.breakable_part_at(Module::Jets(mount.jets), mount.centre),
         }));
     }
     layout

@@ -16,7 +16,7 @@ use bevy::{
     prelude::*,
 };
 use kyper_sim::prelude::*;
-use kyper_sim::ship_stats::{FLAME_FLICKER, FLAME_LENGTH, FLAME_WIDTH};
+use kyper_sim::ship_stats::{FLAME_FLICKER, FLAME_LENGTH, FLAME_WIDTH, output_share};
 
 use crate::lighting::{
     LightPool, SceneBuffers, SceneMaterial, SightFog, additive_glow, scene_material,
@@ -55,6 +55,49 @@ pub struct Thruster {
     pub size: f32,
     /// How far (rad) the nozzle swivels to either side: 0 for a fixed one.
     pub gimbal: f32,
+    /// The part of the ship it burns with (an index into [`ShipStats::breakable_parts`]):
+    /// the flame shrinks and sputters as that is damaged.
+    pub part: Option<usize>,
+}
+
+/// How hard a damaged engine's flame coughs, at worst: the share of it that goes missing.
+const SPUTTER: f32 = 0.85;
+
+/// How much of its flame (0..1) a nozzle on a part in this `condition` shows `now` (s): less
+/// the more it is damaged, coughing out more and more often, and none once broken. Nozzles
+/// cough on their own `phase`.
+fn flame_left(condition: &Health, modules: &ModuleConfig, now: f32, phase: f32) -> f32 {
+    let wave = (now * 9.0 + phase).sin() + (now * 23.0 + phase * 2.3).sin();
+    // From never, on a whole part, to most of the time.
+    let coughing = wave > 2.0 - 2.6 * (1.0 - condition.fraction());
+    let cough = if coughing && condition.damage() > 0.0 {
+        1.0 - SPUTTER
+    } else {
+        1.0
+    };
+    output_share(condition, modules) * cough
+}
+
+/// A ship-local `linear` push ([`Propulsion`], a share of the undamaged ship's thrust) as a
+/// share of what the ship's nozzles can still give that way: the ones that work burn fully
+/// when all they have is asked for.
+fn of_thrust_left(linear: Vec2, output: &ShipOutput, whole: &ShipOutput) -> Vec2 {
+    let scaled = |push: f32, now: f32, undamaged: f32| {
+        if now > 0.0 {
+            (push * undamaged / now).clamp(-1.0, 1.0)
+        } else {
+            0.0
+        }
+    };
+    let (now, undamaged) = if linear.y < 0.0 {
+        (output.reverse.force, whole.reverse.force)
+    } else {
+        (output.forward.force, whole.forward.force)
+    };
+    Vec2::new(
+        scaled(linear.x, output.strafe.force, whole.strafe.force),
+        scaled(linear.y, now, undamaged),
+    )
 }
 
 /// The nozzles of a body and the colour of their flames.
@@ -198,7 +241,9 @@ fn add_flames(
 
 fn fire_thrusters(
     time: Res<Time>,
+    modules: Res<ModuleConfig>,
     bodies: Query<(&Thrusters, &Propulsion, &Rotation, Has<ShipInactive>)>,
+    ships: Query<(&PartConditions, &ShipOutput, &ShipStats)>,
     mut flames: Query<(
         &mut Flame,
         &ChildOf,
@@ -217,7 +262,17 @@ fn fire_thrusters(
         let Some(thruster) = thrusters.layout.get(flame.index) else {
             continue;
         };
+        let ship = ships.get(child_of.parent()).ok();
         let linear = rotation.inverse() * propulsion.linear;
+        let linear = ship.map_or(linear, |(_, output, stats)| {
+            of_thrust_left(linear, output, &stats.whole)
+        });
+        // Each flame flickers on its own phase.
+        let phase = flame.index as f32 * 1.7;
+        let flame_left = ship
+            .zip(thruster.part)
+            .and_then(|((conditions, ..), part)| conditions.get(part))
+            .map_or(1.0, |condition| flame_left(condition, &modules, now, phase));
         let target_deflection = if inactive || thruster.gimbal == 0.0 {
             0.0
         } else {
@@ -238,7 +293,7 @@ fn fire_thrusters(
                 linear,
                 propulsion.angular,
                 max_lever(&thrusters.layout),
-            )
+            ) * flame_left
         };
         let rate = if target > flame.level {
             IGNITE_RATE
@@ -256,8 +311,6 @@ fn fire_thrusters(
             continue;
         }
         visibility.set_if_neq(Visibility::Inherited);
-        // Each flame flickers on its own phase.
-        let phase = flame.index as f32 * 1.7;
         let flicker = 1.0
             + FLAME_FLICKER
                 * (0.6 * (now * 47.0 + phase).sin() + 0.4 * (now * 83.0 + phase * 2.3).sin());
@@ -279,6 +332,7 @@ mod tests {
             exhaust: Vec2::NEG_Y,
             size: 1.0,
             gimbal: 0.0,
+            part: None,
         },
         // Retro at the nose.
         Thruster {
@@ -286,6 +340,7 @@ mod tests {
             exhaust: Vec2::Y,
             size: 0.3,
             gimbal: 0.0,
+            part: None,
         },
         // Left side at the back, exhaust to the left: pushes right, turns counter-clockwise.
         Thruster {
@@ -293,6 +348,7 @@ mod tests {
             exhaust: Vec2::NEG_X,
             size: 0.3,
             gimbal: 0.0,
+            part: None,
         },
         // Left side at the front: pushes right, turns clockwise.
         Thruster {
@@ -300,6 +356,7 @@ mod tests {
             exhaust: Vec2::NEG_X,
             size: 0.3,
             gimbal: 0.0,
+            part: None,
         },
     ];
 
@@ -357,5 +414,25 @@ mod tests {
         // Turning counter-clockwise from the back of the ship: it pushes right too.
         assert!(deflection(&vectored, Vec2::ZERO, 1.0) < -0.5);
         assert_eq!(deflection(&LAYOUT[0], Vec2::X, 1.0), -0.0);
+    }
+
+    #[test]
+    fn flames_shrink_with_their_part_and_go_out_with_it() {
+        let modules = ModuleConfig::default();
+        let brightest = |current: f32| {
+            let condition = Health { current, max: 10.0 };
+            (0..200)
+                .map(|step| flame_left(&condition, &modules, step as f32 * 0.02, 0.0))
+                .collect::<Vec<_>>()
+        };
+        assert!(brightest(10.0).iter().all(|&left| left == 1.0));
+        assert!(brightest(0.0).iter().all(|&left| left == 0.0));
+        let failing = brightest(2.0);
+        let (least, most) = failing
+            .iter()
+            .fold((f32::MAX, 0.0_f32), |(least, most), &left| {
+                (least.min(left), most.max(left))
+            });
+        assert!(most < 0.7 && least < most * 0.5, "{least}..{most}");
     }
 }

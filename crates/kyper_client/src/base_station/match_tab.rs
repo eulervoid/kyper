@@ -39,7 +39,7 @@ pub(super) fn plugin(app: &mut App) {
             show_rules,
             show_session,
             highlight_code_field,
-            link_host_and_rules,
+            link_buttons_and_rules,
         )
             .in_set(PageSet::Show),
     )
@@ -421,15 +421,16 @@ fn spawn_rule(
     }
 }
 
-/// Right from Host are the rules, not the code field below, though it reaches further right.
-fn link_host_and_rules(
-    hosts: Query<Entity, Added<HostButton>>,
+/// Right from Host and the second player's button are the rules, not the code field below,
+/// though it reaches further right.
+fn link_buttons_and_rules(
+    buttons: Query<Entity, Or<(Added<HostButton>, Added<SecondPlayerButton>)>>,
     rules: Query<(Entity, &MatchRule)>,
     mut navigation: ResMut<DirectionalNavigationMap>,
 ) {
-    for host in &hosts {
+    for button in &buttons {
         for (row, _) in rules.iter().filter(|(_, rule)| **rule == MatchRule::Ships) {
-            navigation.add_edge(host, row, CompassOctant::East);
+            navigation.add_edge(button, row, CompassOctant::East);
         }
     }
 }

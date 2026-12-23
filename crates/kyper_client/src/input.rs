@@ -1856,6 +1856,7 @@ mod tests {
     use kyper_sim::salvage::{Loot, SalvageSpot};
 
     use super::*;
+    use crate::device_takeover;
     use crate::inventory_overlay::{NearbyRow, RowKey};
 
     /// An app with a local player of `device` driving a ship; returns the ship.
@@ -2767,5 +2768,98 @@ mod tests {
         app.world_mut().write_message(KeyboardFocusLost);
         app.update();
         assert!(!input(&app, ship).fire && !input(&app, ship).beam);
+    }
+
+    /// One player's ship in a running match, whose device can be taken over.
+    fn app_with_takeover() -> (App, Entity, Entity) {
+        let mut app = unfinished_app();
+        app.add_plugins((bevy::state::app::StatesPlugin, device_takeover::plugin))
+            .insert_state(crate::GameState::Match);
+        app.finish();
+        let ship = spawn_player(&mut app, InputDevice::KeyboardMouse);
+        connect_gamepad(&mut app);
+        app.update();
+        let gamepad = only_gamepad(&mut app);
+        (app, ship, gamepad)
+    }
+
+    fn set_left_mouse(app: &mut App, state: ButtonState) {
+        app.world_mut().write_message(MouseButtonInput {
+            button: MouseButton::Left,
+            state,
+            window: Entity::PLACEHOLDER,
+        });
+        app.update();
+    }
+
+    /// Taking over lets go of what the old device held, and the press that takes over doesn't
+    /// fire. The new device steers straight away, with its own scheme.
+    #[test]
+    fn taking_over_in_a_match_leaves_no_button_stuck() {
+        let (mut app, ship, gamepad) = app_with_takeover();
+        set_key(&mut app, KeyCode::KeyW, ButtonState::Pressed);
+        set_left_mouse(&mut app, ButtonState::Pressed);
+        assert!(input(&app, ship).fire);
+
+        set_trigger(&mut app, gamepad, GamepadButton::RightTrigger2, 1.0);
+        assert!(!input(&app, ship).fire);
+        set_left_stick(&mut app, gamepad, Vec2::X);
+        let thrust = Vec2::X;
+        assert_eq!(input(&app, ship).steering, Steering::Absolute { thrust });
+        set_trigger(&mut app, gamepad, GamepadButton::RightTrigger2, 0.0);
+        assert!(!input(&app, ship).fire, "the mouse still held");
+        set_trigger(&mut app, gamepad, GamepadButton::RightTrigger2, 1.0);
+        assert!(input(&app, ship).fire);
+
+        // Back, with W and the mouse held all along: another key of the keyboard's.
+        set_key(&mut app, KeyCode::KeyD, ButtonState::Pressed);
+        assert!(!input(&app, ship).fire, "neither the trigger nor the mouse");
+        let (thrust, turn) = relative(&app, ship);
+        assert!(thrust.y > 0.5 && turn < -0.5, "{thrust} {turn}");
+        set_left_mouse(&mut app, ButtonState::Released);
+        set_left_mouse(&mut app, ButtonState::Pressed);
+        assert!(input(&app, ship).fire);
+    }
+
+    /// The overlay stays open and the beam it locked holds, also if the beam button took over;
+    /// the button that opens the overlay doesn't close it as it takes over.
+    #[test]
+    fn taking_over_keeps_the_overlay_and_its_beam() {
+        for button in [
+            GamepadButton::LeftTrigger2,
+            INVENTORY_BUTTON,
+            GamepadButton::East,
+        ] {
+            let (mut app, ship, gamepad) = app_with_takeover();
+            let derelict = spawn_satellite(&mut app, None);
+            set_right_mouse(&mut app, true);
+            attach_beam(&mut app, ship, derelict);
+            for value in [1.0, 0.0] {
+                set_trigger(&mut app, gamepad, button, value);
+                app.update();
+                assert!(overlay(&mut app).is_open(), "{button:?} {value}");
+                assert!(input(&app, ship).beam, "{button:?} {value}");
+            }
+            set_trigger(&mut app, gamepad, button, 1.0);
+            set_trigger(&mut app, gamepad, button, 0.0);
+            assert!(!overlay(&mut app).is_open(), "{button:?} again");
+        }
+    }
+
+    /// Every key the game is played with can take over.
+    #[test]
+    fn every_bound_key_takes_over() {
+        let mut app = unfinished_app();
+        app.add_input_context::<crate::ui::MenuController>();
+        app.finish();
+        spawn_player(&mut app, InputDevice::KeyboardMouse);
+        let world = app.world_mut();
+        crate::ui::spawn_menu_controller(&mut world.commands(), InputDevice::KeyboardMouse);
+        world.flush();
+        for binding in world.query::<&Binding>().iter(world) {
+            if let Binding::Keyboard { key, .. } = *binding {
+                assert!(device_takeover::TAKEOVER_KEYS.contains(&key), "{key:?}");
+            }
+        }
     }
 }

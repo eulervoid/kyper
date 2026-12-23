@@ -700,20 +700,30 @@ fn destroyed_ship_respawns() {
 }
 
 fn hit(app: &mut App, target: Entity, amount: f32) {
+    hit_at(app, target, amount, Vec2::ZERO);
+}
+
+fn hit_at(app: &mut App, target: Entity, amount: f32, point: Vec2) {
     app.world_mut().write_message(kyper_sim::health::Damage {
         target,
         amount,
-        point: Vec2::ZERO,
+        point,
         direction: Vec2::X,
         area: HitArea::Point,
         source: None,
     });
 }
 
-/// Two overwhelming hits in one tick: the first breaks the shield, the second the hull.
+/// Two overwhelming hits in one tick: the first breaks the shield, the second the hull. They
+/// land in the ship's middle, on its core, so wherever it is, they break no engine or jet.
 fn destroy_ship(app: &mut App, ship: Entity) {
-    hit(app, ship, 1000.0);
-    hit(app, ship, 1000.0);
+    let middle = app
+        .world()
+        .get::<avian2d::prelude::Position>(ship)
+        .unwrap()
+        .0;
+    hit_at(app, ship, 1000.0, middle);
+    hit_at(app, ship, 1000.0, middle);
     for _ in 0..3 {
         app.update();
     }

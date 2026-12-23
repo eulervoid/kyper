@@ -1,16 +1,17 @@
-//! The burst where a small rock is shot to nothing, or where the part of a crumbling rock that
-//! leaves no fragment turns to dust: tiny shards of rock flying off all round, fine motes, and
-//! a soft cloud that spreads and thins out. An explosion's calm little sibling: no fire, no
-//! flash, no sparks beyond those of the hit itself (`crate::hit`). Presentation only.
+//! The burst where a small rock is shot to nothing or crumbles: tiny shards of rock flying off
+//! all round, fine motes, and a soft cloud that spreads and thins out. An explosion's calm
+//! little sibling: no fire, no flash, no sparks beyond those of the hit itself (`crate::hit`).
 //!
-//! Triggered by the replicated `RockDust` the sim leaves where rock turned to dust, not by a
-//! rock's despawn, which also happens as the match ends. Every burst shares the three effect
-//! assets; only the particle counts, the size and the way it is thrown are set per burst, so
-//! many rocks breaking at once cost three entities each and no new assets.
+//! Presentation only: the client works it out from the rock's despawn. While a match runs, a
+//! rock only despawns when it breaks (rocks are always sent to network clients, and only the
+//! server breaks them). Every burst shares the three effect assets; only the particle counts,
+//! the size and the motion are set per burst, so many rocks breaking at once cost three
+//! entities each and no new assets.
 
-use avian2d::prelude::{Position, SpatialQuery, SpatialQueryFilter};
+use avian2d::prelude::{LinearVelocity, Position, Rotation, SpatialQuery, SpatialQueryFilter};
 use bevy::{camera::visibility::RenderLayers, prelude::*};
 use bevy_hanabi::{Gradient, prelude::*};
+use kyper_sim::asteroid::AsteroidFieldConfig;
 use kyper_sim::light::blocked_by_cross_section;
 use kyper_sim::prelude::*;
 
@@ -24,23 +25,51 @@ use crate::render::LocalSight;
 const ROCK_DUST_Z: f32 = 0.4;
 
 /// Name of the effect property holding the radius (m) of a disc as big as the rock that
-/// turned to dust.
+/// crumbled.
 const RADIUS_PROPERTY: &str = "radius";
 /// Name of the effect property holding how the rock was moving (m/s), which everything
 /// thrown out carries on.
 const MOTION_PROPERTY: &str = "motion";
-/// Name of the effect property holding the way the shot flew (a unit vector), which
-/// everything thrown out leans along.
-const SHOT_DIRECTION_PROPERTY: &str = "shot_direction";
-/// How much of its own speed a particle gets along the shot, on top of flying off all round.
-const SHOT_LEAN: f32 = 0.4;
 /// How far (m) past the rock's edge the cloud surely spreads: enough to show from behind a
 /// surviving piece.
 const CLOUD_SPREAD: f32 = 1.0;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<RockDustAssets>()
-        .add_systems(Update, show_rock_dust);
+        .add_message::<CrumbledRock>()
+        .add_observer(note_crumbled_rock)
+        .add_systems(Update, show_rock_dust.run_if(in_state(MatchState::Running)));
+}
+
+/// A small rock that just despawned.
+#[derive(Message)]
+struct CrumbledRock {
+    position: Vec2,
+    /// m/s.
+    velocity: Vec2,
+    /// m².
+    area: f32,
+}
+
+/// Bigger rocks split in two instead. Shown later in the frame, once it is known whether the
+/// match goes on: its end and leaving a server despawn all rocks too.
+fn note_crumbled_rock(
+    trigger: On<Despawn<Asteroid>>,
+    rocks: Query<(&AsteroidShape, &Position, &Rotation, &LinearVelocity)>,
+    config: Res<AsteroidFieldConfig>,
+    mut crumbled: MessageWriter<CrumbledRock>,
+) {
+    let Ok((shape, position, rotation, velocity)) = rocks.get(trigger.entity) else {
+        return;
+    };
+    let area = shape.area();
+    if area < config.crumble_area {
+        crumbled.write(CrumbledRock {
+            position: position.0 + *rotation * shape.centroid(),
+            velocity: velocity.0,
+            area,
+        });
+    }
 }
 
 /// The three parts of a burst.
@@ -131,11 +160,11 @@ impl FromWorld for RockDustAssets {
     }
 }
 
-/// Each burst once, as it arrives, in the views whose ship has line of sight to where the
+/// Each burst once, in the views whose ship has line of sight to where the
 /// rock was: to its middle or to where the cloud spreads on either side, as a surviving piece
 /// right in front may hide the middle.
 fn show_rock_dust(
-    bursts: Query<(Entity, &RockDust), Added<RockDust>>,
+    mut crumbled: MessageReader<CrumbledRock>,
     sight: LocalSight,
     ships: Query<&Position>,
     spatial: SpatialQuery,
@@ -143,9 +172,9 @@ fn show_rock_dust(
     assets: Res<RockDustAssets>,
     mut commands: Commands,
 ) {
-    for (entity, dust) in &bursts {
-        let at = dust.position;
-        let radius = (dust.area / std::f32::consts::PI).sqrt();
+    for rock in crumbled.read() {
+        let at = rock.position;
+        let radius = (rock.area / std::f32::consts::PI).sqrt();
         let seeing = sight.layers_where(|view: &PlayerView| {
             ships.get(view.ship).is_ok_and(|ship| {
                 let side = (at - ship.0).normalize_or_zero().perp() * (radius + CLOUD_SPREAD);
@@ -163,9 +192,9 @@ fn show_rock_dust(
         if seeing == RenderLayers::none() {
             continue;
         }
-        let seed = entity.to_bits() as u32 ^ at.x.to_bits() ^ at.y.to_bits().rotate_left(16);
+        let seed = at.x.to_bits() ^ at.y.to_bits().rotate_left(16);
         for (index, (part, effect)) in assets.parts.iter().enumerate() {
-            let count = part.particle_count().of(dust.area);
+            let count = part.particle_count().of(rock.area);
             commands.spawn((
                 Name::new(part.name()),
                 ParticleEffect {
@@ -177,11 +206,7 @@ fn show_rock_dust(
                 ReadsMediaGrid,
                 EffectProperties::default().with_properties([
                     (RADIUS_PROPERTY.to_string(), radius.into()),
-                    (MOTION_PROPERTY.to_string(), dust.velocity.into()),
-                    (
-                        SHOT_DIRECTION_PROPERTY.to_string(),
-                        dust.shot_direction.as_vec2().into(),
-                    ),
+                    (MOTION_PROPERTY.to_string(), rock.velocity.into()),
                     (LIGHT_VIEW_PROPERTY.to_string(), 0.0.into()),
                 ]),
                 EffectMaterial {
@@ -199,7 +224,6 @@ fn rock_dust_effect(part: RockDustPart) -> EffectAsset {
     let writer = ExprWriter::new();
     let radius = writer.prop(writer.add_property(RADIUS_PROPERTY, 0.5.into()));
     let motion = writer.prop(writer.add_property(MOTION_PROPERTY, Vec2::ZERO.into()));
-    let shot = writer.prop(writer.add_property(SHOT_DIRECTION_PROPERTY, Vec2::Y.into()));
     let light_view = writer.prop(writer.add_property(LIGHT_VIEW_PROPERTY, 0.0.into()));
     let random = || writer.rand(ScalarType::Float);
 
@@ -227,7 +251,7 @@ fn rock_dust_effect(part: RockDustPart) -> EffectAsset {
         radius: (radius * writer.lit(0.6)).expr(),
         dimension: ShapeDimension::Volume,
     };
-    // All round in the plane, leaning along the shot, on top of the rock's own motion.
+    // All round in the plane, on top of the rock's own motion.
     // `rand` draws anew each time an expression is written out, so the angle is kept in
     // F32_0, which the shards tumble on from.
     let init_angle = SetAttributeModifier::new(
@@ -237,12 +261,9 @@ fn rock_dust_effect(part: RockDustPart) -> EffectAsset {
     let angle = writer.attr(Attribute::F32_0);
     // The speed is random too, so it is kept as well: F32_3.
     let init_speed = SetAttributeModifier::new(Attribute::F32_3, speed.expr());
-    // Per axis: hanabi writes `(a + b).x()` out without the brackets.
-    let along = |direction: WriterExpr, shot: WriterExpr, motion: WriterExpr| {
-        motion + (direction + shot * writer.lit(SHOT_LEAN)) * writer.attr(Attribute::F32_3)
-    };
-    let velocity_x = along(angle.clone().cos(), shot.clone().x(), motion.clone().x());
-    let velocity_y = along(angle.clone().sin(), shot.y(), motion.y());
+    let speed = writer.attr(Attribute::F32_3);
+    let velocity_x = motion.clone().x() + angle.clone().cos() * speed.clone();
+    let velocity_y = motion.y() + angle.clone().sin() * speed;
     let init_velocity = SetAttributeModifier::new(
         Attribute::VELOCITY,
         velocity_x.vec3(velocity_y, writer.lit(0.0)).expr(),

@@ -21,7 +21,7 @@ use crate::megastructure::MegastructureFootprint;
 use crate::rng::SimRng;
 use crate::rock_mesh::RockMesh;
 use crate::slice::{CrossSection, ShadowCaster};
-use crate::{SimSet, SimTick, is_authoritative};
+use crate::{SimSet, is_authoritative};
 
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
@@ -229,31 +229,6 @@ impl AsteroidShape {
     }
 }
 
-/// How long (ticks) a [`RockDust`] stays around: long enough to replicate and be shown, also
-/// by a client that stutters.
-pub const ROCK_DUST_TICKS: u64 = 64;
-
-/// Where a breaking asteroid, or the part of it that left no fragment, turned to dust. One
-/// per broken rock at most. Left by the authoritative sim only and short-lived, like a
-/// [`ProjectileHit`](crate::weapon::ProjectileHit), so clients show it once from replicated
-/// state, and never for a rock that is gone for another reason. Nothing in the sim reacts to it.
-#[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[reflect(Component)]
-#[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
-pub struct RockDust {
-    /// The centroid of what turned to dust. Here rather than in a `Position`, which is only
-    /// replicated for rigid bodies.
-    pub position: Vec2,
-    /// How much of the rock turned to dust (m²).
-    pub area: f32,
-    /// How that part of the rock was moving (m/s).
-    pub velocity: Vec2,
-    /// The way the shot that broke the rock flew.
-    pub shot_direction: Dir2,
-    /// Despawned at this tick.
-    pub until_tick: u64,
-}
-
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
 pub struct AsteroidFieldConfig {
@@ -394,7 +369,6 @@ pub(crate) fn plugin(app: &mut App) {
     app.register_type::<Asteroid>()
         .register_type::<AsteroidShape>()
         .register_type::<AsteroidFieldConfig>()
-        .register_type::<RockDust>()
         .init_resource::<AsteroidFieldConfig>()
         .init_resource::<AsteroidModels>()
         .add_observer(build_rock)
@@ -410,8 +384,7 @@ pub(crate) fn plugin(app: &mut App) {
                     .run_if(is_authoritative),
                 // Clients see the pieces through replication: a client splitting a rock its
                 // prediction destroyed would keep pieces the server never made.
-                (expire_rock_dust, split_asteroids)
-                    .chain()
+                split_asteroids
                     .in_set(SimSet::Destruction)
                     .run_if(is_authoritative),
             ),
@@ -689,15 +662,13 @@ pub(crate) fn chip_asteroids(
 /// which fly off as chips or turn to dust. Every piece keeps the parent's motion
 /// (including the velocity from its spin). Of a deposit, the reserve that didn't spill
 /// out is shared between the pieces by area; a piece the vein runs on keeps its share and
-/// the vein on it, the others' shares are lost. The pieces that turn to dust leave one
-/// [`RockDust`] between them.
+/// the vein on it, the others' shares are lost.
 pub(crate) fn split_asteroids(
     mut commands: Commands,
     mut destroyed: MessageReader<Destroyed>,
     mut rng: ResMut<SimRng>,
     config: Res<AsteroidFieldConfig>,
     crystal_config: Res<CrystalConfig>,
-    tick: Res<SimTick>,
     asteroids: Query<
         (
             &AsteroidShape,
@@ -756,13 +727,9 @@ pub(crate) fn split_asteroids(
                 .collect()
         };
 
-        let mut dust_area = 0.0;
-        let mut dust_moment = Vec2::ZERO;
         for (piece, piece_centroid, push) in pieces {
             if !config.is_fragment(&piece) {
-                dust_area += piece.area();
-                dust_moment += piece_centroid * piece.area();
-                continue;
+                continue; // dust
             }
             let piece_deposit = deposit.and_then(|deposit| {
                 let reserve = whole_units(&mut rng, kept_reserve * piece.area() / parent_area);
@@ -782,29 +749,6 @@ pub(crate) fn split_asteroids(
             if let Some(piece_deposit) = piece_deposit {
                 fragment.insert(piece_deposit);
             }
-        }
-
-        if dust_area > 0.0 {
-            let dust_centroid = dust_moment / dust_area;
-            let spin_velocity = ang_vel.0 * (*rotation * (dust_centroid - centroid)).perp();
-            commands.spawn((
-                Name::new("Rock dust"),
-                RockDust {
-                    position: position.0 + *rotation * dust_centroid,
-                    area: dust_area,
-                    velocity: lin_vel.0 + spin_velocity,
-                    shot_direction: Dir2::new(*rotation * local_dir).unwrap_or(Dir2::X),
-                    until_tick: tick.0 + ROCK_DUST_TICKS,
-                },
-            ));
-        }
-    }
-}
-
-fn expire_rock_dust(mut commands: Commands, tick: Res<SimTick>, dust: Query<(Entity, &RockDust)>) {
-    for (entity, dust) in &dust {
-        if tick.0 >= dust.until_tick {
-            commands.entity(entity).despawn();
         }
     }
 }

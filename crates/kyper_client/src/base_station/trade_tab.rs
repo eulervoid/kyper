@@ -20,12 +20,12 @@ use kyper_sim::prelude::*;
 
 use super::loadout_draft::{LoadoutDraft, LoadoutDrafts};
 use super::profiles::Profiles;
-use super::scroll_list::{DOWN_TO_RULE, ListedRows, SCROLLBAR_SPACE, lead, spawn_scroll_list};
 use super::{
     CELL_WIDTH, Header, ICON_SIZE, LaunchButton, PRICE_WIDTH, PageSet, RowThing, ShownPlayer,
     catalog, cell, icon, list, price_cell, row_name, spawn_list_header,
 };
 use crate::key_hints::KeyHint;
+use crate::scroll_list::{DOWN_TO_RULE, ListedRows, SCROLLBAR_SPACE, lead, spawn_scroll_list};
 use crate::ui::{self, GAP, RowButton, TEXT_SIZE, UiFont, colors};
 
 pub(super) fn plugin(app: &mut App) {

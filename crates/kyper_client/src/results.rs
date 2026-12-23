@@ -7,7 +7,7 @@
 
 use std::borrow::Cow;
 
-use bevy::{prelude::*, ui::InteractionDisabled, ui_widgets::Activate};
+use bevy::{math::CompassOctant, prelude::*, ui::InteractionDisabled, ui_widgets::Activate};
 use kyper_profile::{ChangedPart, MatchBalance, sell_price};
 use kyper_sim::prelude::*;
 
@@ -15,7 +15,9 @@ use crate::base_station::Profiles;
 use crate::headline::{HeadlineKind, HeadlineSize, headline};
 use crate::icons::{Icon, IconNode, accent_color};
 use crate::livery;
-use crate::ui::{self, DefaultFocus, GAP, TEXT_SIZE, UiFont, colors};
+use crate::roster::Roster;
+use crate::scroll_list::{SCROLLBAR_SPACE, scroll_by, spawn_scroll_list};
+use crate::ui::{self, DefaultFocus, GAP, Navigated, TEXT_SIZE, UiFont, colors};
 use crate::{GameState, LocalPilots, net};
 
 /// The panel with one report, and with two side by side.
@@ -25,12 +27,51 @@ const SPLIT_PANEL_WIDTH: f32 = 1240.0;
 /// The bars comparing the values the ships gained.
 const VALUE_BAR_WIDTH: f32 = 180.0;
 const ICON_SIZE: f32 = 16.0;
-/// Rows a list has room for; what goes beyond shares the last one.
-const MAX_ROWS: usize = 16;
+const ROW_PADDING: f32 = 1.0;
+const ROW_HEIGHT: f32 = ICON_SIZE + 2.0 * ROW_PADDING;
+/// However much a list holds, so that two reports and eight ships fit 720 px. The last row that
+/// shows of a longer list is cut in half: there is more.
+const LIST_HEIGHT: f32 = 14.5 * ROW_HEIGHT;
+/// How far a press up or down scrolls: an even number of rows keeps the last one cut in half.
+const SCROLL_STEP: f32 = 2.0 * ROW_HEIGHT;
 
 pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(GameState::Results), spawn_results)
-        .add_systems(Update, show_stashes.run_if(in_state(GameState::Results)));
+        .add_systems(Update, show_stashes.run_if(in_state(GameState::Results)))
+        .add_observer(scroll_report);
+}
+
+/// A list of the report of a local player, by their place among the local players.
+#[derive(Component)]
+struct ReportList {
+    player: usize,
+}
+
+/// The button is all there is to focus, so up and down are free to scroll: both lists of the
+/// player who pressed them. The wheel scrolls the one under the cursor.
+fn scroll_report(
+    navigated: On<Navigated>,
+    roster: Res<Roster>,
+    mut lists: Query<(&ReportList, &ComputedNode, &mut ScrollPosition)>,
+) {
+    let distance = match navigated.direction {
+        CompassOctant::North => -SCROLL_STEP,
+        CompassOctant::South => SCROLL_STEP,
+        CompassOctant::NorthEast
+        | CompassOctant::East
+        | CompassOctant::SouthEast
+        | CompassOctant::SouthWest
+        | CompassOctant::West
+        | CompassOctant::NorthWest => return,
+    };
+    let player = roster
+        .local_devices()
+        .position(|device| device == navigated.device);
+    for (list, node, mut position) in &mut lists {
+        if Some(list.player) == player {
+            scroll_by(&mut position, node, distance);
+        }
+    }
 }
 
 /// Shows the credits and the worth of the stash of a local player.
@@ -54,10 +95,14 @@ fn spawn_results(
     let ships = results
         .as_ref()
         .map_or(&[][..], |results| &results.ships[..]);
-    let own_ships: Vec<&ShipResult> = locals
+    let own_ships: Vec<(usize, &ShipResult)> = locals
         .0
         .iter()
-        .filter_map(|name| ships.iter().find(|ship| &ship.name == name))
+        .enumerate()
+        .filter_map(|(player, name)| {
+            let ship = ships.iter().find(|ship| &ship.name == name)?;
+            Some((player, ship))
+        })
         .collect();
     let width = match own_ships.len() {
         0 | 1 => PANEL_WIDTH,
@@ -84,8 +129,8 @@ fn spawn_results(
                         ..default()
                     })
                     .with_children(|reports| {
-                        for (player, ship) in own_ships.iter().enumerate() {
-                            if player > 0 {
+                        for (index, &(player, ship)) in own_ships.iter().enumerate() {
+                            if index > 0 {
                                 reports.spawn(vertical_rule());
                             }
                             let color = settings.ship_colors.get(&ship.name).copied();
@@ -223,7 +268,7 @@ fn spawn_report(
                         .spawn(column(px(0), 1.0, GAP / 2.0))
                         .with_children(|side| {
                             side.spawn(font.label("Expenses"));
-                            spawn_list(side, font, expense_rows(&balance, ship, livery));
+                            spawn_list(side, font, player, &expense_rows(&balance, ship, livery));
                             let sum = -(balance.spent() as i64);
                             spawn_sum(side, font, "SPENT", sum);
                         });
@@ -231,7 +276,7 @@ fn spawn_report(
                         .spawn(column(px(0), 1.0, GAP / 2.0))
                         .with_children(|side| {
                             side.spawn(font.label("Inventory"));
-                            spawn_list(side, font, inventory_rows(&balance, livery));
+                            spawn_list(side, font, player, &inventory_rows(&balance, livery));
                             let sum = balance.earned() as i64;
                             spawn_sum(side, font, "FOUND", sum);
                         });
@@ -366,44 +411,26 @@ fn by_name(gear: &Gear, name_of: impl Fn(Thing) -> Cow<'static, str>) -> Vec<Nam
     all
 }
 
-/// The rows to show as they are, and the ones to share a last row so that there are `max`.
-fn split_overflow(rows: &[ListRow], max: usize) -> (&[ListRow], &[ListRow]) {
-    match rows.len() > max {
-        true => rows.split_at(max - 1),
-        false => (rows, &[]),
-    }
-}
-
-fn spawn_list(side: &mut ChildSpawnerCommands, font: &UiFont, all: Vec<ListRow>) {
-    let (shown, overflow) = split_overflow(&all, MAX_ROWS);
-    side.spawn(column(auto(), 0.0, 0.0)).with_children(|rows| {
-        if all.is_empty() {
-            rows.spawn(font.text("NONE", TEXT_SIZE, colors::SECONDARY_TEXT));
-        }
-        for row in shown {
-            let mark = Some((row.icon, row.color));
-            spawn_row(rows, font, mark, &row.name, row.count, row.value);
-        }
-        if !overflow.is_empty() {
-            let name = format!("{} MORE KINDS", overflow.len());
-            let count = overflow.iter().map(|row| row.count).sum();
-            let value = overflow
-                .iter()
-                .filter_map(|row| row.value)
-                .reduce(|a, b| a + b);
-            spawn_row(rows, font, None, &name, count, value);
-        }
+fn spawn_list(side: &mut ChildSpawnerCommands, font: &UiFont, player: usize, rows: &[ListRow]) {
+    side.spawn(Node {
+        height: px(LIST_HEIGHT),
+        flex_direction: FlexDirection::Column,
+        ..default()
+    })
+    .with_children(|area| {
+        let list = spawn_scroll_list(area, ReportList { player });
+        area.commands_mut().entity(list).with_children(|list| {
+            if rows.is_empty() {
+                list.spawn(font.text("NONE", TEXT_SIZE, colors::SECONDARY_TEXT));
+            }
+            for row in rows {
+                spawn_row(list, font, row);
+            }
+        });
     });
 }
 
-fn spawn_row(
-    rows: &mut ChildSpawnerCommands,
-    font: &UiFont,
-    mark: Option<(Icon, Color)>,
-    name: &str,
-    count: u32,
-    value: Option<i64>,
-) {
+fn spawn_row(rows: &mut ChildSpawnerCommands, font: &UiFont, row: &ListRow) {
     let cell = |text: String, width: f32| {
         (
             font.text(text, TEXT_SIZE, colors::TEXT),
@@ -417,39 +444,41 @@ fn spawn_row(
     rows.spawn(Node {
         column_gap: px(GAP / 2.0),
         align_items: AlignItems::Center,
-        padding: UiRect::vertical(px(1)),
+        padding: UiRect::vertical(px(ROW_PADDING)),
+        flex_shrink: 0.0,
         ..default()
     })
-    .with_children(|row| {
-        let mut icon_cell = row.spawn(Node {
-            width: px(ICON_SIZE),
-            height: px(ICON_SIZE),
-            flex_shrink: 0.0,
-            ..default()
-        });
-        if let Some((icon, color)) = mark {
-            icon_cell.insert((IconNode(icon), ImageNode::default().with_color(color)));
-        }
-        row.spawn((
-            font.text(name, TEXT_SIZE, colors::TEXT),
+    .with_children(|cells| {
+        cells.spawn((
+            IconNode(row.icon),
+            ImageNode::default().with_color(row.color),
+            Node {
+                width: px(ICON_SIZE),
+                height: px(ICON_SIZE),
+                flex_shrink: 0.0,
+                ..default()
+            },
+        ));
+        cells.spawn((
+            font.text(&*row.name, TEXT_SIZE, colors::TEXT),
             Node {
                 flex_grow: 1.0,
                 ..default()
             },
         ));
-        row.spawn(cell(count.to_string(), 33.0));
-        let value = value.map_or(String::new(), signed_credits);
+        cells.spawn(cell(row.count.to_string(), 33.0));
+        let value = row.value.map_or(String::new(), signed_credits);
         // Leaves a GRENADE LAUNCHER its line in a split-screen report.
-        row.spawn(cell(value, 66.0));
+        cells.spawn(cell(value, 66.0));
     });
 }
 
-/// The sum of a list's values.
+/// The sum of a list's values, in line with them.
 fn spawn_sum(side: &mut ChildSpawnerCommands, font: &UiFont, caption: &str, value: i64) {
     side.spawn((
         Node {
             border: UiRect::top(px(1)),
-            padding: UiRect::top(px(GAP / 2.0)),
+            padding: UiRect::new(px(0), px(SCROLLBAR_SPACE), px(GAP / 2.0), px(0)),
             ..apart()
         },
         BorderColor::all(colors::LINE),
@@ -709,6 +738,7 @@ mod tests {
     use kyper_sim::loadout::ExtractedPart;
 
     use super::*;
+    use crate::roster::InputDevice;
 
     fn result(name: &str, taken_in: Gear, extracted: Gear) -> ShipResult {
         ShipResult {
@@ -835,18 +865,43 @@ mod tests {
         );
     }
 
+    /// Up and down scroll the lists of whoever pressed them, as far as those go.
     #[test]
-    fn a_long_list_folds_what_goes_beyond_into_its_last_row() {
-        let row = ListRow {
-            icon: Icon::Hull,
-            color: colors::TEXT,
-            name: "FRAME".into(),
-            count: 1,
-            value: None,
+    fn each_player_scrolls_their_own_lists() {
+        let (first, second) = (
+            InputDevice::KeyboardMouse,
+            InputDevice::Gamepad(Entity::PLACEHOLDER),
+        );
+        let mut app = App::new();
+        let mut roster = Roster::default();
+        roster.add_second(second);
+        app.insert_resource(roster).add_observer(scroll_report);
+        let mut list = |player, rows: f32| {
+            let node = ComputedNode {
+                size: Vec2::new(200.0, LIST_HEIGHT),
+                content_size: Vec2::new(200.0, rows * ROW_HEIGHT),
+                ..default()
+            };
+            let list = (ReportList { player }, node, ScrollPosition::default());
+            app.world_mut().spawn(list).id()
         };
-        let rows = |count| split_overflow(&vec![row.clone(); count], 4).0.len();
-        assert_eq!([0, 3, 4].map(rows), [0, 3, 4]);
-        assert_eq!(rows(5), 3, "and a row for the other two");
+        let (long, short, other) = (list(0, 40.0), list(0, 3.0), list(1, 40.0));
+        let mut press = |device, direction| {
+            app.world_mut().trigger(Navigated { device, direction });
+            [long, short, other].map(|list| app.world().get::<ScrollPosition>(list).unwrap().y)
+        };
+        assert_eq!(press(first, CompassOctant::South), [SCROLL_STEP, 0.0, 0.0]);
+        assert_eq!(press(first, CompassOctant::East), [SCROLL_STEP, 0.0, 0.0]);
+        assert_eq!(
+            press(second, CompassOctant::South),
+            [SCROLL_STEP, 0.0, SCROLL_STEP]
+        );
+        for _ in 0..40 {
+            press(first, CompassOctant::South);
+        }
+        let bottom = 40.0 * ROW_HEIGHT - LIST_HEIGHT;
+        assert_eq!(press(first, CompassOctant::South)[0], bottom);
+        assert_eq!(press(first, CompassOctant::North)[0], bottom - SCROLL_STEP);
     }
 
     #[test]

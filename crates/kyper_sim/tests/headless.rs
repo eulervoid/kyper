@@ -6659,6 +6659,75 @@ fn ai_breaks_off_a_fight_that_drags_on_with_a_full_hold() {
     }
 }
 
+fn temper(app: &mut App, ai: Entity, temperament: Temperament) {
+    app.world_mut().get_mut::<AiPilot>(ai).unwrap().temperament = temperament;
+}
+
+/// Between a rival's loaded transport and a vein, a hunter raids and a prospector mines.
+#[test]
+fn ai_hunter_raids_where_a_prospector_mines() {
+    for temperament in [Temperament::Hunter, Temperament::Prospector] {
+        let mut app = empty_app();
+        let rival = spawn_test_ship(&mut app, Vec2::new(150.0, -150.0));
+        let state = TransportState::Loading {
+            departs_tick: u64::MAX,
+        };
+        let transport = spawn_test_transport_in(&mut app, rival, Vec2::ZERO, state);
+        stow(&mut app, transport, 20);
+        let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, -45.0), 3.0);
+        let ai = spawn_test_ai(&mut app, Vec2::new(0.0, -20.0));
+        fit_weapon(&mut app, ai, WeaponKind::Cannon);
+        temper(&mut app, ai, temperament);
+        app.update();
+        set_vein(&mut app, rock, CrystalKind::Common, 40);
+        run_until(&mut app, 32, |_| false);
+        let expected = match temperament {
+            Temperament::Hunter => AiGoal::Raid { transport },
+            _ => AiGoal::Mine { asteroid: rock },
+        };
+        assert_eq!(ai_goal(&app, ai), expected, "{temperament:?}");
+    }
+}
+
+/// An even fight a hunter takes, and a scavenger runs from.
+#[test]
+fn ai_hunter_fights_where_a_scavenger_flees() {
+    for temperament in [Temperament::Hunter, Temperament::Scavenger] {
+        let mut app = empty_app();
+        let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+        temper(&mut app, ai, temperament);
+        spawn_test_ship(&mut app, Vec2::new(0.0, 20.0));
+        run_until(&mut app, 32, |_| false);
+        let goal = ai_goal(&app, ai);
+        match temperament {
+            Temperament::Hunter => assert!(matches!(goal, AiGoal::Engage { .. }), "{goal:?}"),
+            _ => assert!(matches!(goal, AiGoal::Flee { .. }), "{goal:?}"),
+        }
+    }
+}
+
+/// The same seed gives the same pilots with the same gear, no two alike among four.
+#[test]
+fn ai_temperaments_and_gear_come_from_the_match_seed() {
+    let pilots = |seed| {
+        let mut app = match_app(scored_match_settings(seed));
+        app.update();
+        let mut q = app.world_mut().query::<(&Name, &AiPilot, &Loadout)>();
+        let mut pilots: Vec<_> = q
+            .iter(app.world())
+            .map(|(name, pilot, loadout)| (name.to_string(), pilot.temperament, loadout.clone()))
+            .collect();
+        pilots.sort_by(|a, b| a.0.cmp(&b.0));
+        pilots
+    };
+    let first = pilots(1);
+    assert_eq!(first.len(), 4);
+    assert_eq!(first, pilots(1));
+    let temperaments: std::collections::BTreeSet<_> = first.iter().map(|pilot| pilot.1).collect();
+    assert_eq!(temperaments.len(), 4, "{temperaments:?}");
+    assert_ne!(first, pilots(2));
+}
+
 fn goal_name(goal: AiGoal) -> &'static str {
     match goal {
         AiGoal::Idle => "idle",
@@ -6850,6 +6919,8 @@ fn ai_scorecard() {
         row(&format!("time on {goal}"), shares, "%");
     }
 
+    print_scores_by_temperament(&scores);
+
     let mut trouble = PilotTrouble::default();
     for score in &scores {
         trouble.add(&score.trouble);
@@ -6866,6 +6937,91 @@ fn ai_scorecard() {
         trouble.guard_rock_hits as f32 / guard_minutes,
         trouble.guard_bumps as f32 / guard_minutes
     );
+}
+
+/// One column per temperament, over all pilots of it in all matches. Every match has one of
+/// each, so they are compared under the same conditions.
+fn print_scores_by_temperament(scores: &[MatchScore]) {
+    let mut pilots: std::collections::BTreeMap<Temperament, Vec<&PilotScore>> = Default::default();
+    for pilot in scores.iter().flat_map(|score| &score.by_pilot) {
+        pilots.entry(pilot.temperament).or_default().push(pilot);
+    }
+    let row = |label: &str, cell: &dyn Fn(&[&PilotScore]) -> String| {
+        print!("{label:<28}");
+        for pilots in pilots.values() {
+            print!("{:>14}", cell(pilots));
+        }
+        println!();
+    };
+    println!("by temperament (± one standard error):");
+    row("", &|pilots| format!("{:?}", pilots[0].temperament));
+    row("credits banked", &|pilots| {
+        let count = pilots.len() as f64;
+        let mean = pilots.iter().map(|p| p.credits as f64).sum::<f64>() / count;
+        let squares: f64 = pilots
+            .iter()
+            .map(|p| (p.credits as f64 - mean).powi(2))
+            .sum();
+        let error = (squares / (count - 1.0).max(1.0) / count).sqrt();
+        format!("{mean:.1} ± {error:.1}")
+    });
+    let share = |pilots: &[&PilotScore], counts: &dyn Fn(&ShipFate) -> bool| {
+        let share = pilots.iter().filter(|p| counts(&p.fate)).count() as f64 / pilots.len() as f64;
+        let error = (share * (1.0 - share) / pilots.len() as f64).sqrt();
+        format!("{:.1} ± {:.1}%", share * 100.0, error * 100.0)
+    };
+    row("out", &|pilots| {
+        share(pilots, &|fate| *fate == ShipFate::Extracted)
+    });
+    row("destroyed by the Guards", &|pilots| {
+        share(pilots, &|fate| {
+            matches!(
+                fate,
+                ShipFate::Destroyed {
+                    by: Some(Killer::Guards)
+                }
+            )
+        })
+    });
+    row("destroyed by rivals", &|pilots| {
+        share(pilots, &|fate| {
+            matches!(
+                fate,
+                ShipFate::Destroyed {
+                    by: Some(Killer::Ship(_))
+                }
+            )
+        })
+    });
+    row("ships destroyed", &|pilots| {
+        let kills: u32 = pilots.iter().map(|p| p.kills).sum();
+        format!("{:.2}", kills as f64 / pilots.len() as f64)
+    });
+    row("seconds in play", &|pilots| {
+        let ticks: u32 = pilots.iter().flat_map(|p| p.goal_ticks.values()).sum();
+        format!("{:.0}", ticks as f64 / 64.0 / pilots.len() as f64)
+    });
+    let goals: std::collections::BTreeSet<&str> = scores
+        .iter()
+        .flat_map(|score| score.goal_ticks.keys().copied())
+        .collect();
+    for goal in goals {
+        row(&format!("time on {goal}"), &|pilots| {
+            let all: u32 = pilots.iter().flat_map(|p| p.goal_ticks.values()).sum();
+            let ticks: u32 = pilots.iter().filter_map(|p| p.goal_ticks.get(goal)).sum();
+            format!("{:.1}%", ticks as f64 * 100.0 / all.max(1) as f64)
+        });
+    }
+}
+
+/// How one pilot did in a scored match.
+#[derive(Debug)]
+struct PilotScore {
+    temperament: Temperament,
+    credits: u32,
+    fate: ShipFate,
+    kills: u32,
+    goal_ticks: std::collections::BTreeMap<&'static str, u32>,
 }
 
 /// What the AI ships did in one scored match.
@@ -6888,6 +7044,7 @@ struct MatchScore {
     rigs: Vec<RigRecord>,
     /// Ticks each pilot in play spent on each goal, all pilots together.
     goal_ticks: std::collections::BTreeMap<&'static str, u32>,
+    by_pilot: Vec<PilotScore>,
     trouble: PilotTrouble,
     elapsed: Duration,
 }
@@ -7285,6 +7442,10 @@ fn play_scored_match(seed: u64) -> MatchScore {
     let started = std::time::Instant::now();
     let mut ticks = 0;
     let mut goal_ticks = std::collections::BTreeMap::new();
+    let mut goal_ticks_by_ship: std::collections::HashMap<
+        String,
+        std::collections::BTreeMap<_, u32>,
+    > = Default::default();
     let mut rigs = RigLog::default();
     for _ in 0..most_ticks as u32 {
         app.update();
@@ -7294,13 +7455,21 @@ fn play_scored_match(seed: u64) -> MatchScore {
         ticks += 1;
         let mut q = app
             .world_mut()
-            .query_filtered::<&AiPilot, Without<ShipInactive>>();
-        for pilot in q.iter(app.world()) {
-            *goal_ticks.entry(goal_name(pilot.goal)).or_default() += 1;
+            .query_filtered::<(&Name, &AiPilot), Without<ShipInactive>>();
+        for (name, pilot) in q.iter(app.world()) {
+            let goal = goal_name(pilot.goal);
+            *goal_ticks.entry(goal).or_default() += 1;
+            let by_ship = goal_ticks_by_ship.entry(name.to_string()).or_default();
+            *by_ship.entry(goal).or_default() += 1;
         }
         rigs.update(&mut app, ticks);
     }
     let elapsed = started.elapsed();
+    let mut q = app.world_mut().query::<(&Name, &AiPilot)>();
+    let temperaments: std::collections::HashMap<String, Temperament> = q
+        .iter(app.world())
+        .map(|(name, pilot)| (name.to_string(), pilot.temperament))
+        .collect();
     let results = app
         .world()
         .get_resource::<MatchResults>()
@@ -7318,12 +7487,20 @@ fn play_scored_match(seed: u64) -> MatchScore {
         kills: 0,
         rigs: rigs.records,
         goal_ticks,
+        by_pilot: Vec::new(),
         trouble: app.world().resource::<PilotTrouble>().clone(),
         elapsed,
     };
     for ship in &results.ships {
         score.credits += ship.haul.crystals.credits();
         score.kills += ship.kills;
+        score.by_pilot.push(PilotScore {
+            temperament: temperaments[&ship.name],
+            credits: ship.haul.crystals.credits(),
+            fate: ship.fate.clone(),
+            kills: ship.kills,
+            goal_ticks: goal_ticks_by_ship.remove(&ship.name).unwrap_or_default(),
+        });
         match &ship.fate {
             ShipFate::Extracted => score.out += 1,
             ShipFate::Destroyed {

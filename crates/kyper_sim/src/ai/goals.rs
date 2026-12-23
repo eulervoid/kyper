@@ -2,7 +2,7 @@
 //! takes the first of these it has a candidate for: the emergencies (seeker, scout, flee,
 //! fight), getting out in time ([`extraction`]), searching for an enemy, then whichever job
 //! pays best ([`jobs`]). Each has its own function, which says what it wants and whether it
-//! can have it.
+//! can have it. The pilot's temperament ([`Leanings`]) shifts the weights they go by.
 
 mod ambush;
 mod extraction;
@@ -23,7 +23,7 @@ use super::hiding::{HidingPlaces, Suspicion, update_suspicions};
 use super::loot::LootSense;
 use super::routes::RouteMap;
 use super::sentries::{KnownSentry, SentryQuery, remember_sentries};
-use super::{AiConfig, AiGoal, AiPilot, FleeReason, GivenUp, OwnRig, Progress};
+use super::{AiConfig, AiGoal, AiPilot, FleeReason, GivenUp, Leanings, OwnRig, Progress};
 use crate::SimTick;
 use crate::arena::ArenaConfig;
 use crate::asteroid::Asteroid;
@@ -145,6 +145,8 @@ pub(crate) struct GoalWorld<'w, 's> {
 /// A pilot about to choose: its ship, its goal so far, and what it makes of what it sees.
 struct Situation<'a> {
     ship: Entity,
+    /// How its temperament shifts the weights it decides by.
+    leanings: &'a Leanings,
     /// The goal it chose last time.
     goal: AiGoal,
     here: Vec2,
@@ -162,6 +164,8 @@ struct Situation<'a> {
     weapon: WeaponKind,
     /// How full its hold is (0..1), a mining rig aboard left out.
     fill: f32,
+    /// How full (0..1) it has to be for it to leave.
+    evacuate_fill: f32,
     /// How many more crystals it can take.
     crystal_room: u32,
     /// Credits of the crystals it carries, in the hold and on its mounts.
@@ -276,6 +280,7 @@ pub(crate) fn choose_goals(
             config.shortest_dodge_reaction_ticks..=config.longest_dodge_reaction_ticks,
         );
         let here = position.0;
+        let leanings = config.leanings(pilot.temperament);
         pilot.given_up.retain(|given_up| tick < given_up.until_tick);
         remember_sentries(
             &mut pilot.sentries,
@@ -318,6 +323,7 @@ pub(crate) fn choose_goals(
         }
         let situation = Situation {
             ship,
+            leanings,
             goal: pilot.goal,
             here,
             hold,
@@ -337,12 +343,13 @@ pub(crate) fn choose_goals(
             },
             weapon,
             fill: fill_without_rig(hold, &world.hold_config),
+            evacuate_fill: config.evacuate_fill * leanings.evacuate_fill,
             crystal_room: hold.room_for_crystals(&world.hold_config),
             cargo_credits: cargo_credits(hold, mounts),
             drill,
             salvage,
             enemies,
-            enemy: target_enemy(here, sight, weapon, &world),
+            enemy: target_enemy(here, sight, weapon, leanings, &world),
             rig: pilot.rig,
             given_up: &pilot.given_up,
             sentries: &pilot.sentries,
@@ -442,22 +449,31 @@ fn target_enemy(
     here: Vec2,
     sight: &Sight,
     weapon: WeaponKind,
+    leanings: &Leanings,
     world: &GoalWorld,
 ) -> Option<Entity> {
     sight
         .visible
         .iter()
         .filter_map(|&e| {
-            let (p, _, enemy_shield, enemy_health, _) = world.ships.get(e).ok()?;
+            let (p, _, enemy_shield, enemy_health, guard) = world.ships.get(e).ok()?;
+            let reach = match guard {
+                // Nothing to gain from those.
+                Some(_) => world.config.engage_range,
+                None => world.config.engage_range * leanings.engage_range,
+            };
+            let distance = p.0.distance(here);
+            if distance > reach {
+                return None;
+            }
             let break_secs = time_to_break(
                 &world.weapon_configs,
                 weapon,
                 enemy_shield.charge,
                 enemy_health.current,
             );
-            Some((e, p.0.distance(here), break_secs))
+            Some((e, distance, break_secs))
         })
-        .filter(|(_, distance, _)| *distance <= world.config.engage_range)
         .min_by(|a, b| a.2.total_cmp(&b.2).then(a.1.total_cmp(&b.1)))
         .map(|(e, ..)| e)
 }
@@ -553,7 +569,7 @@ fn shoot_grappler(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
 /// isn't full enough to leave: shot down, it drops them. It is soon home, so this comes before
 /// looking into a noise, which is often its beam's.
 fn shoot_scavenger(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
-    if situation.enemy_in_sight(world) || situation.fill >= world.config.evacuate_fill {
+    if situation.enemy_in_sight(world) || situation.fill >= situation.evacuate_fill {
         return None;
     }
     let (drone, _) = nearest(
@@ -646,11 +662,12 @@ fn flee(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
         fire_from_tick,
     } = situation.goal
     {
-        engaged == enemy && tick >= fire_from_tick + config.stalemate_ticks as u64
+        engaged == enemy
+            && tick >= fire_from_tick + situation.leanings.patient_ticks(config.stalemate_ticks)
     } else {
         false
     };
-    (drags_on && situation.fill >= config.evacuate_fill && !situation.stationary)
+    (drags_on && situation.fill >= situation.evacuate_fill && !situation.stationary)
         .then(|| flee_from(enemy, FleeReason::Stalemate, for_a_while))
 }
 
@@ -776,7 +793,10 @@ fn outmatched(situation: &Situation, world: &GoalWorld, enemy: Entity, margin: f
         return false;
     };
     let cargo = situation.hold.crystal_share(&world.hold_config);
-    let odds = margin * config.flee_odds * (1.0 + config.cargo_caution * cargo)
+    let odds = margin
+        * config.flee_odds
+        * situation.leanings.flee_odds
+        * (1.0 + config.cargo_caution * cargo)
         / (1.0 + config.gear_boldness * gear_grade(situation.fitting.spine()) as f32);
     let enemies: Vec<_> = if guard.is_some() {
         situation
@@ -897,13 +917,13 @@ fn search(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
             lead: noise.position,
             heading: Vec2::ZERO,
             point: noise.position,
-            until_tick: tick + config.noise_search_ticks as u64,
+            until_tick: tick + situation.leanings.patient_ticks(config.noise_search_ticks),
         });
     if let AiGoal::Engage { enemy, .. } | AiGoal::TakeCover { enemy, .. } = situation.goal {
         let lost = situation
             .sight
             .contact(enemy)
-            .map(|contact| search_for(contact, world));
+            .map(|contact| search_for(contact, situation, world));
         return lost.or(heard);
     }
     if let AiGoal::Search {
@@ -943,13 +963,13 @@ fn search(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
 }
 
 /// Look for a ship the pilot lost or a probe tracks, first where it should be by now.
-fn search_for(contact: &Contact, world: &GoalWorld) -> AiGoal {
+fn search_for(contact: &Contact, situation: &Situation, world: &GoalWorld) -> AiGoal {
     let point = contact.search_point(&world.light_config);
     AiGoal::Search {
         lead: point,
         heading: contact.velocity,
         point,
-        until_tick: world.tick.0 + world.config.search_ticks as u64,
+        until_tick: world.tick.0 + situation.leanings.patient_ticks(world.config.search_ticks),
     }
 }
 
@@ -968,7 +988,7 @@ fn tracked(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
             };
             distance(a).total_cmp(&distance(b))
         })
-        .map(|contact| search_for(contact, world))
+        .map(|contact| search_for(contact, situation, world))
 }
 
 /// Keep wandering towards the same point until close, then pick another somewhere it can

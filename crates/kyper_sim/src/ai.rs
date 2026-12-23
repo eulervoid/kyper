@@ -38,7 +38,8 @@
 //! keeps them off rocks, mines and sentries' reach, `hiding` tells where it is dark and who
 //! could see them there, `sentries` is what they remember of those,
 //! `progress` notices when they are stuck, `routes` tells how long and dangerous a way is;
-//! `loot` judges what to take, `gear` rolls what they start with.
+//! `loot` judges what to take, `gear` rolls what they start with, `temperament` makes them
+//! differ.
 
 mod combat;
 mod config;
@@ -52,6 +53,7 @@ mod progress;
 mod routes;
 mod sentries;
 mod steering;
+mod temperament;
 
 use std::f32::consts::TAU;
 
@@ -83,10 +85,13 @@ pub(crate) use items::use_items;
 use progress::{GivenUp, Progress};
 use sentries::KnownSentry;
 pub(crate) use steering::{Airspace, Craft, FlightCourse};
+pub use temperament::{Leanings, Temperament};
 
 #[derive(Component, Reflect, Debug, Clone)]
 #[reflect(Component)]
 pub struct AiPilot {
+    /// What it leans towards, for the whole match.
+    pub temperament: Temperament,
     pub goal: AiGoal,
     pub next_think_tick: u64,
     /// Current misjudgement of the intercept point (rad), within `AiConfig::aim_error`.
@@ -126,6 +131,7 @@ pub struct OwnRig {
 impl Default for AiPilot {
     fn default() -> Self {
         Self {
+            temperament: Temperament::default(),
             goal: AiGoal::Idle,
             next_think_tick: 0,
             aim_error: 0.0,
@@ -359,8 +365,8 @@ pub fn spawn_ai_ship(commands: &mut Commands, config: &ShipConfig, position: Vec
 }
 
 /// Spawn `MatchSettings::ai_count` ships spread over the arena, clear of rocks and other ships,
-/// each with a weapon, a fitting and perhaps a mining rig of its own from
-/// `AiConfig::starting_gear`.
+/// each with a temperament of its own, and a weapon, a fitting and perhaps a mining rig that
+/// suit it, from `AiConfig::starting_gear`.
 pub(crate) fn spawn_ai_ships(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
@@ -389,7 +395,8 @@ pub(crate) fn spawn_ai_ships(
         })
         .collect();
     let mut taken: Vec<Vec2> = ships.iter().map(|p| p.0).collect();
-    for number in 1..=settings.ai_count {
+    let temperaments = config.deal_temperaments(settings.ai_count as usize, &mut rng);
+    for (number, temperament) in (1..).zip(temperaments) {
         // The first spot clear of everything, or else the one farthest from the hazards
         // that is clear of rocks and ships.
         let mut spot = Vec2::ZERO;
@@ -417,11 +424,12 @@ pub(crate) fn spawn_ai_ships(
         }
         taken.push(spot);
         let ship = spawn_ai_ship(&mut commands, &ship_config, spot);
-        let weapon = config.starting_gear.roll_weapon(&mut rng);
-        let fitting = config.starting_gear.roll_fitting(&mut rng);
+        let gear_odds = config.starting_gear.suited_to(temperament);
+        let weapon = gear_odds.roll_weapon(&mut rng);
+        let fitting = gear_odds.roll_fitting(&mut rng);
         // One with another weapon carries a cannon as a spare, to fall back on.
         let mut carried = Gear {
-            items: config.starting_gear.roll_items(&mut rng),
+            items: gear_odds.roll_items(&mut rng),
             ..default()
         };
         if weapon != WeaponKind::Cannon {
@@ -436,6 +444,10 @@ pub(crate) fn spawn_ai_ships(
             .and_modify(move |mut hold| hold.put_gear(&gear));
         commands.entity(ship).insert((
             Name::new(format!("AI {number}")),
+            AiPilot {
+                temperament,
+                ..default()
+            },
             Weapons::new(weapon),
             Loadout {
                 fitting: LoadoutFitting::Owned(fitting),

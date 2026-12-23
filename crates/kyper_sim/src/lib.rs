@@ -73,8 +73,8 @@ pub mod prelude {
     pub use crate::SimSet;
     pub use crate::SimTick;
     pub use crate::ai::{
-        AiConfig, AiGoal, AiPilot, AmbushApproach, CircleDirection, FleeReason, StartingGearOdds,
-        StationaryFighter, Weave, spawn_ai_ship,
+        AiConfig, AiGoal, AiPilot, AmbushApproach, CircleDirection, FleeReason, Leanings,
+        StartingGearOdds, StationaryFighter, Temperament, Weave, spawn_ai_ship,
     };
     pub use crate::asteroid::{Asteroid, AsteroidShape, AsteroidSource, Cut};
     pub use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};

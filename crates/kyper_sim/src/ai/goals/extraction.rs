@@ -165,7 +165,7 @@ pub(super) fn leave(
                     matches!(situation.goal, AiGoal::Salvage { .. }) && work_begun(situation);
                 matches!(situation.goal, AiGoal::CallTransport { .. })
                     || spare_secs <= 0.0
-                    || (situation.fill >= world.config.evacuate_fill && !hatch_open)
+                    || (situation.fill >= situation.evacuate_fill && !hatch_open)
             }
             WayOut::None => false,
         };
@@ -231,7 +231,8 @@ pub(super) fn stash(situation: &Situation, world: &GoalWorld, way_out: WayOut) -
                 && *distance <= config.collect_range
         })
         .filter(|_| {
-            situation.fill >= config.evacuate_fill || matches!(situation.goal, AiGoal::Stash { .. })
+            situation.fill >= situation.evacuate_fill
+                || matches!(situation.goal, AiGoal::Stash { .. })
         })
         .map(|(canister, _)| AiGoal::Stash { canister })
 }

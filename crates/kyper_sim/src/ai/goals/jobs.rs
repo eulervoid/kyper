@@ -9,7 +9,7 @@ use bevy::prelude::*;
 
 use super::{GoalWorld, Situation, rigs};
 use crate::TICK_HZ;
-use crate::ai::AiGoal;
+use crate::ai::{AiGoal, Leanings};
 use crate::canister::Canister;
 use crate::drill::Drill;
 use crate::pickup::Pickup;
@@ -28,12 +28,40 @@ pub(super) struct Job {
 
 impl Job {
     /// Expected credits per second: if an enemy gets the pilot, it earns nothing and loses
-    /// the cargo it has, so the fuller the hold, the more a risk costs.
+    /// the cargo it has, so the fuller the hold, the more a risk costs. The pilot's
+    /// temperament makes some jobs count for more and a risk for less, or the other way round.
     fn pay(&self, situation: &Situation, world: &GoalWorld) -> f32 {
-        let risk = (risk(situation, world, self.site) + self.noise_risk(situation, world)).min(1.0);
+        let leanings = situation.leanings;
+        let risk = (risk(situation, world, self.site) + self.noise_risk(situation, world))
+            * leanings.job_risk;
+        let risk = risk.min(1.0);
         let gain = self.credits * (1.0 - risk) - situation.cargo_credits * risk;
         // Nothing is done in less than a second: a pilot has to aim, brake and turn.
-        gain / self.secs.max(1.0)
+        self.worth(leanings) * gain / self.secs.max(1.0)
+    }
+
+    /// How much more a pilot of these `leanings` makes of the job than of others that pay
+    /// the same.
+    fn worth(&self, leanings: &Leanings) -> f32 {
+        match self.goal {
+            AiGoal::Mine { .. } | AiGoal::SetRig { .. } | AiGoal::TendRig { .. } => leanings.mining,
+            AiGoal::Salvage { .. } | AiGoal::Collect { .. } => leanings.salvaging,
+            AiGoal::Raid { .. } => leanings.raiding,
+            AiGoal::Bank { .. }
+            | AiGoal::Idle
+            | AiGoal::ShootSeeker { .. }
+            | AiGoal::ShootScout { .. }
+            | AiGoal::ShootDrone { .. }
+            | AiGoal::Flee { .. }
+            | AiGoal::Engage { .. }
+            | AiGoal::TakeCover { .. }
+            | AiGoal::Ambush { .. }
+            | AiGoal::Search { .. }
+            | AiGoal::CallTransport { .. }
+            | AiGoal::Evacuate { .. }
+            | AiGoal::Stash { .. }
+            | AiGoal::Wander { .. } => 1.0,
+        }
     }
 
     /// The odds (0..1) that the job's noise draws an enemy the pilot minds. Work already
@@ -106,6 +134,12 @@ pub(super) fn best_job(
         .filter(|(_, pay)| *pay > 0.0)
         .max_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(goal, _)| goal)
+}
+
+/// How far off (m) a pilot goes for jobs that count `worth` times as much to it, if others go
+/// `range` for them: farther for those it likes.
+fn reach(range: f32, worth: f32) -> f32 {
+    range * worth.max(1.0)
 }
 
 /// Whether the pilot can take a job: it hasn't just given up on it, and no sentry it knows of
@@ -234,7 +268,8 @@ fn raids(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item = Job> 
             let load = transport.load();
             if transport.caller == situation.ship
                 || load.is_empty()
-                || position.0.distance(situation.here) > config.raid_range
+                || position.0.distance(situation.here)
+                    > reach(config.raid_range, situation.leanings.raiding)
             {
                 return None;
             }
@@ -298,7 +333,8 @@ fn collections(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item =
         .pickups
         .iter()
         .filter(|(_, position, _)| {
-            position.0.distance(situation.here) <= world.config.collect_range
+            position.0.distance(situation.here)
+                <= reach(world.config.collect_range, situation.leanings.salvaging)
         })
         .filter_map(|(entity, position, pickup)| {
             let credits = match *pickup {
@@ -324,7 +360,10 @@ fn salvages(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item = Jo
     world
         .derelicts
         .iter()
-        .filter(|(.., position)| position.0.distance(situation.here) <= config.salvage_range)
+        .filter(|(.., position)| {
+            position.0.distance(situation.here)
+                <= reach(config.salvage_range, situation.leanings.salvaging)
+        })
         .map(|(body, derelict, contents, position)| {
             let (credits, work) = hatches(situation, world, body, derelict, contents);
             let standoff = derelict.kind.bounding_radius(&world.modules) + config.salvage_standoff;

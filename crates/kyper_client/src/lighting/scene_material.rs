@@ -223,9 +223,10 @@ impl Cutaway {
 enum SceneSurface {
     /// Plain colour.
     Plain,
-    /// Rock (`RockTextures`): its kind of stone, detail normals, pits and cracks, read at the
-    /// mesh's source-space position (UV 0 = x, y; UV 1 = z and the kind, see `asteroid_mesh`), and a faint sky light from above, so tops turned away from the
-    /// low star still show their shape. Meshes without both UVs are drawn plain.
+    /// Rock (`RockTextures`): the structure, relief and finish of its kind of stone, read at the
+    /// mesh's source-space position (UV 0 = x, y; UV 1 = z and the kind, see `asteroid_mesh`),
+    /// and a faint sky light from above, so tops turned away from the low star still show their
+    /// shape. Meshes without both UVs are drawn plain.
     Rock,
     /// The megastructure's plating: worn like the CAD models, with a thin lit line where it crosses the plane (its
     /// waterline), outlining the cross-section that blocks ships.

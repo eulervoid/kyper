@@ -63,7 +63,8 @@ const ROCK_SKY_LIGHT: vec3<f32> = vec3(0.055, 0.062, 0.08);
 /// face gets depends on where it faces, unlike the sky light, which is nearly the same all
 /// over a rock's top.
 const ROCK_FILL_LIGHT: vec3<f32> = vec3(0.07, 0.075, 0.095);
-/// The share of the sky and fill light that wholly metallic stone takes, against dull stone.
+/// The share of the sky and fill light that wholly metallic stone takes, against dull stone:
+/// with no environment map to mirror, metal would turn black away from the lights.
 const METAL_SKY_LIGHT: f32 = 0.8;
 /// How high (z of the unit direction) the fill light comes from.
 const ROCK_FILL_HEIGHT: f32 = 0.35;
@@ -221,8 +222,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
         out.color = apply_scene_lighting(pbr_input, view, own_occluder(in.instance_index));
         // Rocks add their sky light and the glow of their crystals.
-        // Metal takes most of the sky light too, as if it mirrored it: there is no environment
-        // map, so away from the lights it would turn black.
         let sky_albedo = pbr_input.material.base_color.rgb
             * (1.0 - (1.0 - METAL_SKY_LIGHT) * pbr_input.material.metallic);
         out.color += vec4(sky_albedo * sky + crystal_glow, 0.0);

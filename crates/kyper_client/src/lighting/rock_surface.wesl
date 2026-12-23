@@ -45,10 +45,8 @@ struct StoneLook {
     grain: f32,
 }
 
-/// Where the surface is read, and with what.
+/// What the reads at a point of the surface have in common.
 struct StonePoint {
-    /// Source-space position (m).
-    source: vec3<f32>,
     /// The mip level that fits the pixel at scale 1.
     level: f32,
     /// The direction the stone lies in: across its beds.
@@ -94,7 +92,6 @@ fn rock_surface(
     let is_cut = f32(packed % 2u);
     let kind = (packed / 2u) % 8u;
     var point: StonePoint;
-    point.source = source;
     let pixel = max(length(dpdx(source)), length(dpdy(source)));
     point.level = max(log2(max(pixel, 1e-5) * ROCK_TEXELS / ROCK_PERIOD), 0.0);
     point.lie = stone_lie(packed / 16u);
@@ -118,6 +115,7 @@ fn rock_surface(
     look.grain = 1.0;
     switch kind {
         case STONE_CARBON: {
+            // Round pits of all sizes, and grains that glint between them.
             let pits = read(nodule_texture, smp, point, turned + bend, 1.25);
             let small_pits = read(nodule_texture, smp, point, source, 3.4);
             let pit = max(smoothstep(0.0, 0.5, pits.a), 0.8 * smoothstep(0.0, 0.6, small_pits.a));
@@ -133,6 +131,7 @@ fn rock_surface(
             look.grain = 0.45;
         }
         case STONE_CRUST: {
+            // Plates of dark crust, cells of the pattern, over rusty stone.
             let at = source + bend * 0.8;
             let plates = read(cell_texture, smp, point, at, 0.8);
             let slopes = read(cell_slope_texture, smp, point, at, 0.8);
@@ -165,6 +164,8 @@ fn rock_surface(
             look.grain = mix(1.0, 0.6, hard);
         }
         case STONE_BRECCIA: {
+            // Shards from cells of two sizes, always with stone between them: joints would look
+            // like cracks mined dry.
             let big_at = turned + bend * 0.5;
             let big = read(cell_texture, smp, point, big_at, 0.75);
             let big_slopes = read(cell_slope_texture, smp, point, big_at, 0.75);
@@ -185,6 +186,7 @@ fn rock_surface(
             look.grain = mix(1.0, 0.45, shard);
         }
         case STONE_IRON: {
+            // Dull lumps of stone in metal.
             let lumps = read(nodule_texture, smp, point, turned + bend * 2.0, 0.8);
             let small_lumps = read(nodule_texture, smp, point, source + bend * 0.9, 2.1);
             let dull = max(smoothstep(0.45, 0.6, lumps.a), smoothstep(0.4, 0.55, small_lumps.a) * broad);
@@ -207,6 +209,8 @@ fn rock_surface(
             look.grain = mix(0.4, 0.9, dull);
         }
         case STONE_FROSTED: {
+            // Frost fills the hollows to a level, higher on some sides of the rock; little of it
+            // lies on fresh breaks.
             let low = coarse.a * 0.75 + fine.a * 0.25;
             let level = mix(0.44, 0.64, broad);
             let frost = (1.0 - smoothstep(level - 0.05, level + 0.03, low)) * (1.0 - 0.7 * is_cut);
@@ -218,6 +222,7 @@ fn rock_surface(
             look.grain = mix(1.0, 0.25, frost);
         }
         default: {
+            // Chondrite: round nodules of all sizes, standing out.
             let big = read(nodule_texture, smp, point, turned + bend * 1.1, 1.15);
             let small = read(nodule_texture, smp, point, source + bend * 0.4, 2.9);
             let nodule = max(smoothstep(0.1, 0.3, big.a), smoothstep(0.15, 0.4, small.a));

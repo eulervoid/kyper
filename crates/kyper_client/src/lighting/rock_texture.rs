@@ -13,7 +13,7 @@ use super::noise_texture::{mipmapped_tiling_image, random_sequence, tiling_value
 /// Texels along each side of the texture.
 const ROCK_TEXELS: usize = 64;
 /// Lattice cells along each side for the cracks (cells of about 1.6 m at the period the
-/// shader reads it, `ROCK_PERIOD` in `scene_material.wesl`).
+/// shader reads it, `ROCK_PERIOD` in `rock_surface.wesl`).
 const CRACK_CELLS: usize = 5;
 /// Width of a crack (in cells) and how deep it cuts into the grain.
 const CRACK_WIDTH: f32 = 0.04;

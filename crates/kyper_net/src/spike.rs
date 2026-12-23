@@ -875,6 +875,8 @@ fn log_state<const SERVER: bool>(
                 TransportState::WarpingIn { .. } => "warping-in",
                 TransportState::Aborted { .. } => "aborted",
                 TransportState::Waiting { .. } => "waiting",
+                TransportState::Docking { .. } => "docking",
+                TransportState::Berthing { .. } => "berthing",
                 TransportState::Loading { .. } => "loading",
                 TransportState::Departing { .. } => "departing",
                 TransportState::Hauling { .. } => "hauling",

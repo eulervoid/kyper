@@ -14,6 +14,7 @@ mod confirmed;
 mod crystals;
 mod debug;
 mod device_takeover;
+mod docking;
 mod dualsense;
 mod dust_motes;
 mod emp;
@@ -62,6 +63,7 @@ mod tracking;
 mod ui;
 mod units;
 mod warm_up;
+mod warp;
 
 use roster::{InputDevice, Roster, RosterSlot};
 
@@ -132,7 +134,7 @@ fn main() -> AppExit {
             ),
             fog::plugin,
             crystals::plugin,
-            (shield::plugin, item_effects::plugin),
+            (shield::plugin, item_effects::plugin, warp::plugin),
             debug::plugin,
             hud::plugin,
             (item_menu::plugin, inventory_overlay::plugin),
@@ -152,7 +154,7 @@ fn main() -> AppExit {
             ram::plugin,
             gun::plugin,
             laser::plugin,
-            (canister::plugin, mining::plugin),
+            (canister::plugin, mining::plugin, docking::plugin),
             (shot::plugin, megastructure::plugin),
             warm_up::plugin,
         ))

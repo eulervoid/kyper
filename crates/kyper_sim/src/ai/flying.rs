@@ -24,6 +24,7 @@ use crate::canister::Canister;
 use crate::canister_mount::CanisterMounts;
 use crate::clamp::Clamp;
 use crate::crystal::CrystalDeposit;
+use crate::docking::dock_spot;
 use crate::drill::Drill;
 use crate::extraction_zone::ExtractionZone;
 use crate::grappler::Grappler;
@@ -197,8 +198,8 @@ struct Cockpit<'a> {
     mounts: &'a CanisterMounts,
     beam: &'a TractorBeam,
     clamp: &'a Clamp,
-    /// Whether it held Drill last tick: the clamp acts on a fresh press.
-    drill_held: bool,
+    /// Whether it held Attach last tick: clamping and docking act on a fresh press.
+    attach_held: bool,
     /// The mining rig it set.
     rig: Option<OwnRig>,
     sense: LootSense<'a>,
@@ -342,7 +343,7 @@ pub(super) fn fly_to_goals(
             mounts,
             beam,
             clamp,
-            drill_held: input.drill,
+            attach_held: input.attach,
             rig: pilot.rig,
             sense: LootSense {
                 hold,
@@ -441,7 +442,7 @@ pub(super) fn fly_to_goals(
             Clamp::Open | Clamp::Releasing { .. } => false,
         };
         if lets_go {
-            next.drill = !input.drill;
+            next.attach = !input.attach;
         }
 
         // Weaving in a fight, it may well stay around one spot. To mine, only being clamped on
@@ -927,8 +928,8 @@ fn call_transport(
     course
 }
 
-/// Meet our transport: wait beside its lane at the beacon, then hold the beam on it while
-/// the hold empties.
+/// Meet our transport: wait beside its lane at the beacon, then dock with it by its stern, or
+/// hold the beam on it while the hold empties.
 fn evacuate(
     cockpit: &Cockpit,
     world: &FlightWorld,
@@ -937,9 +938,11 @@ fn evacuate(
 ) -> FlightCourse {
     let (config, transport_config) = (&world.config, &world.transport_config);
     let here = cockpit.here;
-    let Ok((transport, transport_position, _)) = world.transports.get(entity) else {
+    let Ok((transport, transport_position, transport_rotation)) = world.transports.get(entity)
+    else {
         return FlightCourse::STOP;
     };
+    let to_world = |local: Vec2| transport_position.0 + *transport_rotation * local;
     // The warp hurts ships in the lane, so wait beside it at the beacon.
     let meeting_point = match transport.state {
         TransportState::WarpingIn { lane, .. } => {
@@ -960,8 +963,23 @@ fn evacuate(
             let away = (here - transport_position.0).normalize_or(Vec2::X);
             transport_position.0 + away * config.tether_standoff
         }
+        // Behind the stern, round the hull rather than into it.
+        TransportState::Waiting { .. } => {
+            let half = transport_config.half_size;
+            let local = transport_rotation.inverse() * (here - transport_position.0);
+            let clear_of_flank = half.x + cockpit.hull_reach + 1.0;
+            to_world(if local.y < -half.y {
+                Vec2::NEG_Y * (half.y + cockpit.hull_reach + config.dock_standoff)
+            } else if local.x.abs() < clear_of_flank - 1.0 && local.y > half.y {
+                Vec2::new(clear_of_flank.copysign(local.x), half.y)
+            } else {
+                Vec2::new(clear_of_flank.copysign(local.x), -half.y - 2.0)
+            })
+        }
+        // The winch does the rest.
+        TransportState::Docking { .. } => return FlightCourse::STOP,
         TransportState::Aborted { .. }
-        | TransportState::Waiting { .. }
+        | TransportState::Berthing { .. }
         | TransportState::Departing { .. }
         | TransportState::LeavingEmpty { .. } => transport.beacon,
     };
@@ -985,6 +1003,23 @@ fn evacuate(
                     && here.distance(meeting_point) < config.tether_standoff
             }
         };
+    } else if let TransportState::Waiting { .. } = transport.state {
+        let stern = to_world(transport_config.winch());
+        next.aim = stern - here;
+        let behind = transport_rotation.inverse() * (here - stern);
+        let spot = dock_spot(transport_config, transport.caller, cockpit.beam, |target| {
+            world.transports.get(target).ok().map(|(found, ..)| found)
+        });
+        next.beam = match *cockpit.beam {
+            TractorBeam::Attached { .. } => spot.is_ok(),
+            TractorBeam::Broken => false,
+            TractorBeam::Idle | TractorBeam::Searching { .. } => {
+                behind.y < 0.0
+                    && here.distance(stern) < config.tether_standoff + cockpit.hull_reach
+                    && cockpit.on_target(next.aim, config.fire_tolerance)
+            }
+        };
+        next.attach = spot.is_ok() && !cockpit.attach_held;
     }
     course
 }
@@ -1302,7 +1337,7 @@ fn salvage(
     course
 }
 
-/// Head for the rock, beam it and press Drill, which flies the ship in, clamps it on and
+/// Head for the rock, beam it and press Attach, which flies the ship in, clamps it on and
 /// drills. If a sentry comes to cover it there, it lets go of the rock.
 fn mine(
     cockpit: &Cockpit,
@@ -1328,7 +1363,7 @@ fn mine(
             let is_covered = sentries
                 .iter()
                 .any(|sentry| sentry.reaches(&world.sentry_config, *world.tick, here, 0.0));
-            next.drill = is_covered && !cockpit.drill_held;
+            next.attach = is_covered && !cockpit.attach_held;
             FlightCourse::STOP
         }
         // Done: it lets go whatever its goal ([`fly_to_goals`]).
@@ -1373,7 +1408,7 @@ fn mine(
                 )
             };
             // A fresh press: the drill starts on a press.
-            next.drill = holds_safely && !cockpit.drill_held;
+            next.attach = holds_safely && !cockpit.attach_held;
             course
         }
     }

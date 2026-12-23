@@ -146,7 +146,7 @@ pub(crate) fn plugin(app: &mut App) {
             FixedUpdate,
             make_noises
                 .in_set(SimSet::Gameplay)
-                .after(crate::transport::carry_callers)
+                .after(crate::docking::carry_callers)
                 .run_if(is_authoritative),
         )
         // Ticks restart with every match.

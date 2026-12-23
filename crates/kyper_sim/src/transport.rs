@@ -6,7 +6,8 @@
 //! the warp aborts and the caller has to wait before calling again. Otherwise the transport
 //! knocks aside what is left in the lane, hurts the ships there, and waits at the beacon.
 //! What happens then depends on the match's [`DeathRule`]:
-//! - **Permadeath:** the caller docks and flies out aboard with its cargo, ending its run.
+//! - **Permadeath:** the caller docks ([`crate::docking`]) and flies out in the transport's
+//!   arms with its cargo, ending its run.
 //! - **Respawn:** the caller tethers the transport with its tractor beam, and its crystals
 //!   move across while the beam holds. The transport leaves once it is full enough, after a
 //!   while, or once fire has worn its shield down to half, and the caller stays in the arena.
@@ -22,11 +23,12 @@
 //! land on them in place of the hull: one shot open spills its share and the transport
 //! flies on with the rest. Shot down, it spills what is left in the others.
 //!
-//! Leaving, it takes the shortest route out (straight across the nearest side of the arena)
+//! At the beacon it already turns towards its way out, as far as nothing is in its way. Leaving,
+//! it takes the shortest route out (straight across the nearest side of the arena)
 //! and steers around rocks and hazards rather than shoving them, waiting for a gap if it must.
 //! At the edge it warps out.
 
-use std::f32::consts::FRAC_PI_4;
+use std::f32::consts::{FRAC_PI_4, TAU};
 
 use avian2d::prelude::*;
 use bevy::{
@@ -38,8 +40,10 @@ use serde::{Deserialize, Serialize};
 use crate::arena::{ArenaConfig, ArenaPart};
 use crate::beam::TractorBeam;
 use crate::canister::Canister;
-use crate::canister_mount::CanisterMounts;
 use crate::crystal::{CrystalConfig, Crystals, Spill, spawn_crystal_pickups};
+use crate::docking::{
+    DockingConfig, DockingStage, carry_callers, cover_ships_in_arms, run_docking,
+};
 use crate::extraction_zone::{ExtractionZone, zone_at};
 use crate::health::{
     Damage, Destroyed, Health, HitArea, HitZone, HitZoneDestroyed, HitZones, Shield,
@@ -55,6 +59,7 @@ use crate::pickup::{Pickup, PickupConfig};
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipConfig, ShipInactive};
+use crate::ship_stats::ShipStats;
 use crate::slice::CrossSection;
 use crate::weapon::Weapons;
 use crate::{SimRole, SimSet, SimTick, is_authoritative};
@@ -117,8 +122,13 @@ pub struct TransportConfig {
     pub max_deviation: f32,
     /// A leaving transport plans its heading again every this many ticks, as rocks drift.
     pub replan_ticks: u32,
-    /// The caller docks by getting this close (m) to a waiting transport's hull.
-    pub docking_range: f32,
+    /// How fast (rad/s) a transport at the beacon turns towards its way out, slowly enough
+    /// to keep a beam on its rear end, and how quickly (rad/s²) it starts and stops.
+    pub waiting_turn_rate: f32,
+    pub waiting_turn_acceleration: f32,
+    /// How far (m) anything has to be from the hull all the way round for it to turn there.
+    pub turning_clearance: f32,
+    pub docking: DockingConfig,
     /// Loose canisters this close (m) to the hull of a transport that collects them are
     /// drawn in, at up to `canister_pull_speed` (m/s, relative to the transport) and
     /// `canister_pull_acceleration` (m/s²): gentle enough that a beam towing one away wins.
@@ -161,7 +171,10 @@ impl Default for TransportConfig {
             clearance: 1.0,
             max_deviation: FRAC_PI_4,
             replan_ticks: 8,
-            docking_range: 3.0,
+            waiting_turn_rate: 0.4,
+            waiting_turn_acceleration: 0.5,
+            turning_clearance: 0.5,
+            docking: DockingConfig::default(),
             canister_pull_range: 6.0,
             canister_pull_speed: 4.0,
             canister_pull_acceleration: 8.0,
@@ -236,11 +249,19 @@ pub enum TransportState {
     WarpingIn { lane: Lane, warp_tick: u64 },
     /// The lane was blocked, so it never came. Its caller can call again from `retry_tick`.
     Aborted { retry_tick: u64 },
-    /// Stationary at the beacon with the bay open for the caller to dock (permadeath).
+    /// At the beacon, waiting for the caller to dock (permadeath).
     Waiting { departs_tick: u64 },
-    /// Stationary at the beacon, taking the caller's crystals over its tether (respawn).
+    /// Taking the caller in, which can still let go: then it waits on. Its time doesn't run
+    /// out meanwhile; past `departs_tick` it leaves as soon as docking is broken off.
+    Docking {
+        departs_tick: u64,
+        stage: DockingStage,
+    },
+    /// The caller is aboard, and the arms pull it into the berth until `until_tick`.
+    Berthing { until_tick: u64 },
+    /// At the beacon, taking the caller's crystals over its tether (respawn).
     Loading { departs_tick: u64 },
-    /// Leaving the arena with the caller and its load aboard.
+    /// Leaving the arena with the caller in its arms and the load aboard.
     Departing { course: Course },
     /// Leaving the arena with the load it was given; the caller stays behind. Until
     /// `loads_until_tick` it still takes crystals over the tether.
@@ -322,8 +343,10 @@ impl Transport {
         match self.state {
             TransportState::WarpingIn { .. }
             | TransportState::Waiting { .. }
+            | TransportState::Docking { .. }
             | TransportState::Loading { .. } => true,
             TransportState::Aborted { .. }
+            | TransportState::Berthing { .. }
             | TransportState::Departing { .. }
             | TransportState::Hauling { .. }
             | TransportState::LeavingEmpty { .. } => false,
@@ -377,10 +400,12 @@ impl Transport {
             TransportState::Aborted { retry_tick } => tick.0 < retry_tick,
             TransportState::WarpingIn { .. }
             | TransportState::Waiting { .. }
+            | TransportState::Docking { .. }
             | TransportState::Loading { .. } => true,
-            // A departing transport has its caller aboard, so that ship can't call anyway. A
-            // hauling one left its caller behind, free to call the next.
-            TransportState::Departing { .. }
+            // Some have their caller aboard, so that ship can't call anyway. A hauling one
+            // left its caller behind, free to call the next.
+            TransportState::Berthing { .. }
+            | TransportState::Departing { .. }
             | TransportState::Hauling { .. }
             | TransportState::LeavingEmpty { .. } => false,
         }
@@ -388,6 +413,12 @@ impl Transport {
 }
 
 impl TransportConfig {
+    /// The next spin (rad/s) of a transport at the beacon that stops turning.
+    fn steadied(&self, spin: f32, dt: f32) -> f32 {
+        let step = self.waiting_turn_acceleration * 2.0 * dt;
+        spin - spin.clamp(-step, step)
+    }
+
     /// Units a transport holds with every container full.
     pub fn capacity(&self) -> u32 {
         self.container_capacity * CONTAINERS as u32
@@ -424,11 +455,15 @@ impl TransportConfig {
         // Reaching full speed from a standstill takes `v / a` and covers `v² / 2a`: half
         // that time is lost against flying at full speed all the way.
         let speeding_up = self.departure_speed / (2.0 * self.departure_accel);
+        let secs_until = |until: u64| until.saturating_sub(tick) as f32 / crate::TICK_HZ as f32;
         let at_beacon = match state {
             TransportState::WarpingIn { .. } | TransportState::Aborted { .. } => return None,
-            TransportState::Waiting { departs_tick } => {
-                departs_tick.saturating_sub(tick) as f32 / crate::TICK_HZ as f32 + speeding_up
+            TransportState::Waiting { departs_tick } => secs_until(departs_tick) + speeding_up,
+            TransportState::Docking { .. } => {
+                let ticks = self.docking.grip_ticks + self.docking.berth_ticks;
+                ticks as f32 / crate::TICK_HZ as f32 + speeding_up
             }
+            TransportState::Berthing { until_tick } => secs_until(until_tick) + speeding_up,
             TransportState::Loading { .. } => {
                 let to_flee = (shield.charge - shield.max * self.flee_shield_fraction).max(0.0);
                 to_flee / shield_damage_rate.max(1e-3) + speeding_up
@@ -450,10 +485,26 @@ impl TransportState {
         match self {
             TransportState::WarpingIn { .. } | TransportState::Aborted { .. } => false,
             TransportState::Waiting { .. }
+            | TransportState::Docking { .. }
+            | TransportState::Berthing { .. }
             | TransportState::Loading { .. }
             | TransportState::Departing { .. }
             | TransportState::Hauling { .. }
             | TransportState::LeavingEmpty { .. } => true,
+        }
+    }
+
+    /// Whether the caller is aboard, in the arms.
+    pub fn carries_caller(self) -> bool {
+        match self {
+            TransportState::Berthing { .. } | TransportState::Departing { .. } => true,
+            TransportState::WarpingIn { .. }
+            | TransportState::Aborted { .. }
+            | TransportState::Waiting { .. }
+            | TransportState::Docking { .. }
+            | TransportState::Loading { .. }
+            | TransportState::Hauling { .. }
+            | TransportState::LeavingEmpty { .. } => false,
         }
     }
 
@@ -478,15 +529,16 @@ impl TransportState {
         }
     }
 
-    /// Whether it collects canisters at `tick`: while it waits or loads at the beacon, and
+    /// Whether it collects canisters at `tick`: while it waits, docks or loads at the beacon, and
     /// while it still takes cargo as it leaves.
     pub fn collects_canisters(self, tick: u64) -> bool {
         match self {
-            TransportState::Waiting { .. } => true,
+            TransportState::Waiting { .. } | TransportState::Docking { .. } => true,
             TransportState::Loading { .. }
             | TransportState::Hauling { .. }
             | TransportState::WarpingIn { .. }
             | TransportState::Aborted { .. }
+            | TransportState::Berthing { .. }
             | TransportState::Departing { .. }
             | TransportState::LeavingEmpty { .. } => self.takes_cargo(tick),
         }
@@ -503,6 +555,8 @@ impl TransportState {
             TransportState::WarpingIn { .. }
             | TransportState::Aborted { .. }
             | TransportState::Waiting { .. }
+            | TransportState::Docking { .. }
+            | TransportState::Berthing { .. }
             | TransportState::Departing { .. }
             | TransportState::LeavingEmpty { .. } => false,
         }
@@ -565,9 +619,9 @@ pub(crate) fn plugin(app: &mut App) {
             (
                 warp_in_transports.run_if(is_authoritative),
                 fly_transports,
+                run_docking,
                 carry_callers,
-                materialise_transports,
-                dock_callers.run_if(is_authoritative),
+                (materialise_transports, cover_ships_in_arms),
                 load_over_tethers.run_if(is_authoritative),
                 // On every instance, like any other force: canisters are predicted.
                 pull_canisters.after(crate::arena::soft_boundary),
@@ -592,7 +646,7 @@ pub(crate) fn plugin(app: &mut App) {
 pub fn transport_physics(config: &TransportConfig) -> impl Bundle + use<> {
     (
         RigidBody::Kinematic,
-        Collider::rectangle(config.half_size.x * 2.0, config.half_size.y * 2.0),
+        config.collider(None),
         SleepingDisabled,
     )
 }
@@ -823,6 +877,8 @@ pub(crate) fn warp_in_transports(
             TransportState::WarpingIn { .. }
             | TransportState::Aborted { .. }
             | TransportState::Waiting { .. }
+            | TransportState::Docking { .. }
+            | TransportState::Berthing { .. }
             | TransportState::Loading { .. }
             | TransportState::Departing { .. }
             | TransportState::Hauling { .. }
@@ -849,6 +905,7 @@ pub(crate) fn fly_transports(
     arena: Res<ArenaConfig>,
     spatial: SpatialQuery,
     obstacles: Query<(), Obstacle>,
+    in_the_way_of_turning: Query<(), InTheWayOfTurning>,
     mut transports: Query<
         (
             Entity,
@@ -872,6 +929,7 @@ pub(crate) fn fly_transports(
         ),
         With<Ship>,
     >,
+    ship_stats: Query<&ShipStats>,
 ) {
     let dt = time.delta_secs().max(1e-6);
     let replan = tick.0.is_multiple_of(config.replan_ticks.max(1) as u64);
@@ -886,8 +944,11 @@ pub(crate) fn fly_transports(
             arena: &arena,
             spatial: &spatial,
             obstacles: &obstacles,
+            in_the_way_of_turning: &in_the_way_of_turning,
             transport: entity,
+            carried: config.area_in_arms(&transport, &ship_stats, *tick),
         };
+        let turning = spin.0;
         spin.0 = 0.0;
         let next = match transport.state {
             // In hyperspace: `warp_in_transports` decides what happens.
@@ -896,16 +957,30 @@ pub(crate) fn fly_transports(
                 None
             }
             // Without its caller, it hauls off the canisters it collected.
-            TransportState::Waiting { .. } if !caller_active => {
+            TransportState::Waiting { .. } | TransportState::Docking { .. } if !caller_active => {
                 Some(TransportState::leaving_with(transport.load(), tick.0))
             }
             TransportState::Waiting { departs_tick } => {
                 velocity.0 = Vec2::ZERO;
+                spin.0 = hull.turn_towards_way_out(position.0, *rotation, turning, dt);
                 (tick.0 >= departs_tick)
                     .then_some(TransportState::leaving_with(transport.load(), tick.0))
             }
+            // It stands still for the ship to line up; with the ship in its arms, it goes on
+            // turning. `docking::run_docking` decides what happens.
+            TransportState::Docking { .. } => {
+                velocity.0 = Vec2::ZERO;
+                spin.0 = config.steadied(turning, dt);
+                None
+            }
+            TransportState::Berthing { .. } => {
+                velocity.0 = Vec2::ZERO;
+                spin.0 = hull.turn_towards_way_out(position.0, *rotation, turning, dt);
+                None
+            }
             TransportState::Loading { departs_tick } => {
                 velocity.0 = Vec2::ZERO;
+                spin.0 = hull.turn_towards_way_out(position.0, *rotation, turning, dt);
                 // Fire that wears its shield down to half scares it off with what it has
                 // (every hit lands on the shield first, so a damaged hull or container means
                 // it is long down), and so does losing its caller. Leaving on time, it keeps
@@ -998,6 +1073,8 @@ pub(crate) fn fly_transports(
             TransportState::WarpingIn { .. }
             | TransportState::Aborted { .. }
             | TransportState::Waiting { .. }
+            | TransportState::Docking { .. }
+            | TransportState::Berthing { .. }
             | TransportState::Loading { .. } => false,
         };
         if warped_out {
@@ -1015,27 +1092,25 @@ pub(crate) fn fly_transports(
     }
 }
 
-/// The caller rides along aboard its departing transport (so its camera follows it out).
-pub(crate) fn carry_callers(
-    transports: Query<(&Transport, &Position), Without<Ship>>,
-    mut ships: Query<&mut Position, With<Ship>>,
-) {
-    for (transport, position) in &transports {
-        if let TransportState::Departing { .. } = transport.state
-            && let Ok(mut caller_position) = ships.get_mut(transport.caller)
-        {
-            caller_position.0 = position.0;
-        }
-    }
-}
+/// What a transport at the beacon doesn't turn into: what it steers around later, but for the
+/// canisters it draws in, and ships, which may be about to dock.
+type InTheWayOfTurning = Or<(
+    With<CrossSection>,
+    With<Mine>,
+    With<Seeker>,
+    (With<Ship>, Without<ShipInactive>),
+)>;
 
-/// A leaving transport's hull, swept along headings to find a clear way out.
+/// A transport's hull, turned and swept along headings to find a clear way out.
 struct Hull<'a, 'w, 's> {
     config: &'a TransportConfig,
     arena: &'a ArenaConfig,
     spatial: &'a SpatialQuery<'w, 's>,
     obstacles: &'a Query<'w, 's, (), Obstacle>,
+    in_the_way_of_turning: &'a Query<'w, 's, (), InTheWayOfTurning>,
     transport: Entity,
+    /// What the ship in its arms takes up, behind it.
+    carried: Option<Rect>,
 }
 
 impl Hull<'_, '_, '_> {
@@ -1066,10 +1141,10 @@ impl Hull<'_, '_, '_> {
             .map_or(distance, |hit| hit.distance)
     }
 
-    /// The obstacles the hull at `position` overlaps, turned to `rotation`.
+    /// The obstacles the hull at `position` overlaps with the ship in its arms, turned to
+    /// `rotation`.
     fn overlapped(&self, position: Vec2, rotation: Rotation) -> Vec<Entity> {
-        let half = self.config.half_size;
-        let shape = Collider::rectangle(half.x * 2.0, half.y * 2.0);
+        let shape = self.config.collider(self.carried);
         let filter = SpatialQueryFilter::from_excluded_entities([self.transport]);
         self.spatial
             .shape_intersections(&shape, position, rotation, &filter)
@@ -1118,6 +1193,74 @@ impl Hull<'_, '_, '_> {
             }
         }
         Course::Holding
+    }
+
+    /// Spin for this tick of a transport at the beacon that turns towards the direct way out,
+    /// after spinning at `spin` (rad/s): the shorter way round, or the longer one if only that
+    /// is clear all the way. With neither clear, it turns the shorter way up to what is in the
+    /// way, so it never shoves anything.
+    fn turn_towards_way_out(&self, position: Vec2, rotation: Rotation, spin: f32, dt: f32) -> f32 {
+        let config = self.config;
+        let facing = rotation * Vec2::Y;
+        let shorter = facing.angle_to(*self.arena.nearest_edge(position).outward);
+        let longer = shorter - TAU.copysign(shorter);
+        let clear_of = self.clear_turn(position, rotation, shorter);
+        let left = if clear_of == shorter || self.clear_turn(position, rotation, longer) != longer {
+            clear_of
+        } else {
+            longer
+        };
+        // Slowing down in time to stop there.
+        let acceleration = config.waiting_turn_acceleration;
+        let fastest = (2.0 * acceleration * left.abs()).sqrt();
+        let wanted = (left / dt)
+            .clamp(-fastest, fastest)
+            .clamp(-config.waiting_turn_rate, config.waiting_turn_rate);
+        spin + (wanted - spin).clamp(-acceleration * 2.0 * dt, acceleration * 2.0 * dt)
+    }
+
+    /// How much of `turn` (rad, counter-clockwise) the hull at `position` can make from
+    /// `rotation` without coming within `turning_clearance` of anything.
+    fn clear_turn(&self, position: Vec2, rotation: Rotation, turn: f32) -> f32 {
+        /// The turn is checked in steps this wide (rad): the hull's width covers the gaps.
+        const STEP: f32 = 0.2;
+        let shape = self
+            .config
+            .inflated_collider(self.carried, self.config.turning_clearance);
+        let filter = SpatialQueryFilter::from_excluded_entities([self.transport]);
+        let is_blocked = |shape: &Collider, rotation: Rotation| {
+            let mut blocked = false;
+            self.spatial.shape_intersections_callback(
+                shape,
+                position,
+                rotation,
+                &filter,
+                |entity| {
+                    blocked = self.in_the_way_of_turning.contains(entity);
+                    !blocked
+                },
+            );
+            blocked
+        };
+        // Mostly nothing is near at all.
+        let reach = self
+            .config
+            .hull_areas(self.carried)
+            .flat_map(|area| [area.min, area.max])
+            .map(Vec2::length)
+            .fold(0.0, f32::max)
+            + self.config.turning_clearance;
+        if !is_blocked(&Collider::circle(reach), rotation) {
+            return turn;
+        }
+        let steps = (turn.abs() / STEP).ceil().max(1.0) as u32;
+        let step = turn / steps as f32;
+        (1..=steps)
+            .find(|&index| {
+                let turned = rotation * Rotation::radians(step * index as f32);
+                is_blocked(&shape, turned)
+            })
+            .map_or(turn, |blocked| step * (blocked - 1) as f32)
     }
 
     /// Velocity and spin for this tick: turn towards the course at `turn_rate`, fly where the
@@ -1181,56 +1324,6 @@ pub(crate) fn materialise_transports(
             }
             (true, false) | (false, true) => {}
         }
-    }
-}
-
-/// The caller docks with its waiting transport by flying close: its cargo, the canisters on
-/// its mounts and whatever it tows go aboard, joining the canisters it collected, and the
-/// transport departs.
-pub(crate) fn dock_callers(
-    mut commands: Commands,
-    config: Res<TransportConfig>,
-    mut transports: Query<(&mut Transport, &Position, &Rotation)>,
-    mut ships: Query<
-        (&Position, &mut Hold, &mut CanisterMounts, &TractorBeam),
-        (With<Ship>, Without<ShipInactive>),
-    >,
-    canisters: Query<&Canister>,
-    pickups: Query<&Pickup>,
-) {
-    for (mut transport, position, rotation) in &mut transports {
-        let TransportState::Waiting { .. } = transport.state else {
-            continue;
-        };
-        let Ok((caller_position, mut hold, mut mounts, beam)) = ships.get_mut(transport.caller)
-        else {
-            continue;
-        };
-        if config.distance_to_hull(position.0, *rotation, caller_position.0) > config.docking_range
-        {
-            continue;
-        }
-        let mut load = hold.crystals();
-        for (_, canister) in mounts.release_all() {
-            load.add(canister.crystals);
-        }
-        if let TractorBeam::Attached { target, .. } = *beam {
-            let towed = loot_crystals(target, &canisters, &pickups);
-            if !towed.is_empty() {
-                load.add(towed);
-                commands.entity(target).despawn();
-            }
-        }
-        // With every container shot open, the caller keeps its crystals (it can't bank
-        // them).
-        let left = transport.stow(load, config.container_capacity);
-        hold.set_crystals(left);
-        transport.state = TransportState::Departing {
-            course: Course::Holding,
-        };
-        commands
-            .entity(transport.caller)
-            .insert(ShipInactive::Aboard);
     }
 }
 
@@ -1460,7 +1553,7 @@ pub(crate) fn shoot_down_transports(
             },
         );
         match transport.state {
-            TransportState::Departing { .. } => {
+            TransportState::Berthing { .. } | TransportState::Departing { .. } => {
                 // The caller goes down with it, and so does everything it carried. It is
                 // gone if its player left the match aboard (`AbandonShip`).
                 if let Ok((mut hold, mut weapons, mut loadout)) = ships.get_mut(transport.caller) {
@@ -1478,6 +1571,7 @@ pub(crate) fn shoot_down_transports(
             TransportState::WarpingIn { .. }
             | TransportState::Aborted { .. }
             | TransportState::Waiting { .. }
+            | TransportState::Docking { .. }
             | TransportState::Loading { .. }
             | TransportState::Hauling { .. }
             | TransportState::LeavingEmpty { .. } => {}

@@ -90,7 +90,7 @@ fn draw_take_marks<const VIEW: usize>(
     inventory: InventoryWorld,
     views: Query<&PlayerView>,
     controllers: Query<(&InputDevice, &ControlledShip)>,
-    ships: Query<(&GlobalTransform, &Hold, &TractorBeam), Without<ShipInactive>>,
+    ships: Query<(&GlobalTransform, &Hold, &TractorBeam, &Clamp), Without<ShipInactive>>,
 ) {
     let player = views
         .iter()
@@ -101,13 +101,13 @@ fn draw_take_marks<const VIEW: usize>(
                 .find(|(_, controlled)| controlled.0 == view.ship)?;
             Some((*device, ships.get(view.ship).ok()?))
         });
-    let Some((device, (ship_transform, hold, beam))) = player else {
+    let Some((device, (ship_transform, hold, beam, clamp))) = player else {
         *marks = TakeMarks::default();
         return;
     };
     let ship = ship_transform.translation().truncate();
     let radius = inventory.take_radius();
-    let button_takes = inventory.take_button_takes(device, ship, beam, hold);
+    let button_takes = inventory.take_button_takes(device, ship, beam, hold, clamp);
 
     let reach_wanted = if button_takes {
         inventory
@@ -133,7 +133,7 @@ fn draw_take_marks<const VIEW: usize>(
         }
     }
 
-    let offer = inventory.take_offer(device, ship, beam, hold);
+    let offer = inventory.take_offer(device, ship, beam, hold, clamp);
     let now = time.elapsed_secs();
     marks.offered = offer.map(|pickup| match marks.offered {
         Some(offered) if offered.pickup == pickup => offered,

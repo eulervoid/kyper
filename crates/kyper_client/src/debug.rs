@@ -7,7 +7,8 @@
 //! next to the first local player's ship (`KYPER_DROP=1` drops them once as the match starts, for screenshots).
 //!
 //! `KYPER_SCREENSHOT=<file.png>` saves a screenshot after a few seconds and exits
-//! (to check visuals without a window). `KYPER_SCREENSHOT_SECS` sets the delay. The game
+//! (to check visuals without a window). `KYPER_SCREENSHOT_SECS` sets the delay;
+//! several (`5,5.1,5.2`) save a series in one run, to `<file>-1.png` and so on. The game
 //! then opens no OS window (`main` leaves out winit), and the camera that would draw to the
 //! window (the composite camera, which shows the views and the menus) renders into an
 //! offscreen image of the primary `Window`'s size (1280×720). Capturing a window
@@ -46,8 +47,8 @@
 //! buttons for them instead (in any run: the devices are then ignored too), through the
 //! normal input path, to check weapon visuals. `<button>@<secs>` holds it from that long
 //! after the match started, `<button>@<from>-<until>` between those times, a press (e.g.
-//! `beam,drill@1.5-1.6` presses drill once the beam holds). Buttons: `fire`, `beam`, `reel_in`,
-//! `reel_out`, `brake`, `drill`, `beacon`, `item` (held long enough, it opens the item
+//! `beam,attach@1.5-1.6` presses the attach button once the beam holds). Buttons: `fire`, `beam`, `reel_in`,
+//! `reel_out`, `brake`, `attach`, `beacon`, `item` (held long enough, it opens the item
 //! menu), `swap_weapon`, `take`, `inventory` (a press opens the inventory overlay, e.g.
 //! `inventory@1-1.1`), `inventory_confirm`, `inventory_throw`. `KYPER_AIM=<x>,<y>` aims
 //! the turret that way meanwhile (a world direction, `0,1` up), so the beam can catch
@@ -85,6 +86,8 @@
 //! `KYPER_GUARD_SCOUT=<dx>,<dy>[,<secs>]` puts a Guard scout that far (m) from the first
 //! local ship, once, `secs` (default 0) into the match, to look at its signal (local
 //! matches only; with `KYPER_SCREENSHOT_SECS` a little later, as the signal lasts 1.5 s).
+//! `KYPER_GUARD_SQUAD_AT=<x>,<y>[,<secs>]` warps a patrol of three in there, once, `secs`
+//! (default 0) into the match, to look at the warp (local matches only).
 //! `KYPER_BREAKUPS=grappler,scavenger` keeps breaking up one of each of those in front of the
 //! first local ship, a row for each: the next one along every 0.15 s, so one screenshot shows a
 //! burst at every age (`nest`, `canister`, `mining_rig`, `probe`, `decoy`, `guard_probe`,
@@ -100,8 +103,10 @@
 //! their HUD (local matches only).
 //! `KYPER_SHIELD=<share>` sets the local ships' shields to that share of their charge once, half a
 //! second into the match, and holds all others there, so held fire keeps hitting (or breaking) the
-//! same shield. `KYPER_TRANSPORT_AT=<x>,<y>` puts a waiting transport there, to look
-//! at shields being hit and recharged (local matches only).
+//! same shield. `KYPER_TRANSPORT_AT=<x>,<y>` puts a transport there that waits for the local
+//! ship, to look at shields being hit and recharged, or to dock (`KYPER_AIM=0,1
+//! KYPER_HOLD=beam,attach@1.5-1.6` from behind it); `KYPER_TRANSPORT_AT=<x>,<y>,<secs>` has it
+//! warp in after that long (local matches only).
 //! `KYPER_NOTICES=1` keeps the longest notices showing in every view's notice area, and
 //! the longest salvage and canister prompts in its prompt slot, to check that nothing in
 //! the HUD draws over anything else.
@@ -296,13 +301,15 @@ pub fn plugin(app: &mut App) {
     .add_systems(
         Update,
         (
-            move_ships_once.run_if(|| std::env::var_os("KYPER_SHIP_AT").is_some()),
             set_rig_once.run_if(|| std::env::var_os("KYPER_RIG").is_some()),
             drop_guard_probe_once.run_if(|| std::env::var_os("KYPER_GUARD_PROBE_AT").is_some()),
             line_up_breakups.run_if(|| std::env::var_os("KYPER_BREAKUPS").is_some()),
             hold_part_damage.run_if(|| std::env::var_os("KYPER_PART_DAMAGE").is_some()),
             hold_shields.run_if(|| std::env::var_os("KYPER_SHIELD").is_some()),
             spawn_scout_once.run_if(|| std::env::var_os("KYPER_GUARD_SCOUT").is_some()),
+            warp_in_squad_once
+                .run_if(|| std::env::var_os("KYPER_GUARD_SQUAD_AT").is_some())
+                .run_if(resource_exists::<SimRng>),
         )
             .chain()
             .run_if(in_state(GameState::Match))
@@ -322,10 +329,15 @@ pub fn plugin(app: &mut App) {
             .run_if(is_authoritative)
             .run_if(|| std::env::var_os("KYPER_DRIFTER").is_some()),
     )
+    // In a tick: between ticks, drawing puts positions back to where the last one left them.
     .add_systems(
-        OnEnter(MatchState::Running),
-        spawn_waiting_transport
-            .after(PlaceWorld)
+        FixedUpdate,
+        move_ships_once.run_if(|| std::env::var_os("KYPER_SHIP_AT").is_some()),
+    )
+    .add_systems(
+        Update,
+        spawn_own_transport
+            .run_if(in_state(MatchState::Running))
             .run_if(is_authoritative)
             .run_if(|| std::env::var_os("KYPER_TRANSPORT_AT").is_some()),
     )
@@ -1181,6 +1193,56 @@ fn spawn_scout_once(
     info!("KYPER_GUARD_SCOUT: a scout at {at}");
 }
 
+/// `KYPER_GUARD_SQUAD_AT`, see the module docs.
+fn warp_in_squad_once(
+    mut commands: Commands,
+    mut spawned: Local<bool>,
+    tick: Res<SimTick>,
+    running: Option<Res<RunningMatch>>,
+    config: Res<GuardConfig>,
+    ship_config: Res<ShipConfig>,
+    arena: Res<kyper_sim::arena::ArenaConfig>,
+    mut rng: ResMut<SimRng>,
+) {
+    let Some(running) = running.filter(|_| !*spawned) else {
+        return;
+    };
+    let value = std::env::var("KYPER_GUARD_SQUAD_AT").unwrap_or_default();
+    let numbers: Vec<f32> = value
+        .split(',')
+        .filter_map(|number| number.trim().parse().ok())
+        .collect();
+    let (place, secs) = match numbers[..] {
+        [x, y] => (Vec2::new(x, y), 0.0),
+        [x, y, secs] => (Vec2::new(x, y), secs),
+        _ => {
+            warn!("KYPER_GUARD_SQUAD_AT: {value:?} is no x,y[,secs]");
+            *spawned = true;
+            return;
+        }
+    };
+    let into = tick.0.saturating_sub(running.start_tick) as f64 / kyper_sim::TICK_HZ;
+    if into < secs as f64 {
+        return;
+    }
+    *spawned = true;
+    let inward = -arena.nearest_edge(place).outward;
+    let slots =
+        [0.0, -1.0, 1.0].map(|side| place + inward.perp() * side * config.formation_spacing);
+    spawn_squad_at(
+        &mut commands,
+        &mut rng,
+        &config,
+        &config.patrol,
+        &ship_config,
+        &slots,
+        inward,
+        tick.0,
+        1,
+    );
+    info!("KYPER_GUARD_SQUAD_AT: a squad warped in at {place}");
+}
+
 /// `KYPER_PART_DAMAGE`, see the module docs.
 fn hold_part_damage(mut ships: Query<&mut PartConditions, With<Ship>>) {
     let value = std::env::var("KYPER_PART_DAMAGE").unwrap_or_default();
@@ -1215,25 +1277,46 @@ fn hold_shields(
 }
 
 /// `KYPER_TRANSPORT_AT`, see the module docs.
-fn spawn_waiting_transport(
+fn spawn_own_transport(
     mut commands: Commands,
+    mut spawned: Local<bool>,
+    tick: Res<SimTick>,
     config: Res<TransportConfig>,
-    ships: Res<ShipConfig>,
+    arena: Res<kyper_sim::arena::ArenaConfig>,
+    local_ships: Res<LocalShips>,
 ) {
+    let Some(&caller) = local_ships.0.first().filter(|_| !*spawned) else {
+        return;
+    };
+    *spawned = true;
     let value = std::env::var("KYPER_TRANSPORT_AT").unwrap_or_default();
-    let place = value
-        .split_once(',')
-        .and_then(|(x, y)| Some(Vec2::new(x.trim().parse().ok()?, y.trim().parse().ok()?)));
-    let Some(place) = place else {
+    let mut numbers = value.split(',').map(|number| number.trim().parse::<f32>());
+    let (Some(Ok(x)), Some(Ok(y))) = (numbers.next(), numbers.next()) else {
         warn!("KYPER_TRANSPORT_AT: {value:?} is no x,y");
         return;
     };
-    let state = TransportState::Waiting {
-        departs_tick: u64::MAX,
+    let place = Vec2::new(x, y);
+    let (facing, state) = match numbers.next() {
+        Some(Ok(warp_secs)) => {
+            let edge = arena.nearest_edge(place);
+            let lane = Lane {
+                start: place + *edge.outward * arena.distance_to_exit(place, edge.outward),
+                end: place - *edge.outward * config.half_size.y,
+            };
+            let warp_tick = tick.0 + (warp_secs * kyper_sim::TICK_HZ as f32) as u64;
+            (
+                lane.direction(),
+                TransportState::WarpingIn { lane, warp_tick },
+            )
+        }
+        Some(Err(_)) | None => (
+            Vec2::Y,
+            TransportState::Waiting {
+                departs_tick: u64::MAX,
+            },
+        ),
     };
-    // It leaves without a caller in play: an unpiloted ship that never comes to dock.
-    let caller = spawn_ship(&mut commands, &ships, place + Vec2::new(0.0, 60.0));
-    commands.spawn(transport_bundle(&config, caller, place, Vec2::Y, state));
+    commands.spawn(transport_bundle(&config, caller, place, facing, state));
 }
 
 /// `KYPER_BREAKUPS`, see the module docs.
@@ -1485,8 +1568,9 @@ pub fn screenshot_size() -> Option<UVec2> {
 /// Set by `KYPER_SCREENSHOT`: where and when to save a screenshot of the cameras' views.
 #[derive(Resource)]
 struct ScreenshotRequest {
-    path: String,
-    delay_secs: f32,
+    path: std::path::PathBuf,
+    /// One per screenshot, in order.
+    delays_secs: Vec<f32>,
     /// The offscreen image the composite camera renders into.
     target: RenderTarget,
 }
@@ -1502,10 +1586,10 @@ fn render_offscreen_for_screenshot(
     let Ok(path) = std::env::var("KYPER_SCREENSHOT") else {
         return;
     };
-    let delay_secs = std::env::var("KYPER_SCREENSHOT_SECS")
+    let delays_secs = std::env::var("KYPER_SCREENSHOT_SECS")
         .ok()
-        .and_then(|secs| secs.parse().ok())
-        .unwrap_or(4.0);
+        .and_then(|delays| delays.split(',').map(|secs| secs.parse().ok()).collect())
+        .unwrap_or_else(|| vec![4.0]);
     let size = window.physical_size();
     let image = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
     // The screenshot must name the exact target the camera renders to (scale factor
@@ -1516,8 +1600,8 @@ fn render_offscreen_for_screenshot(
     });
     commands.entity(*camera).insert(target.clone());
     commands.insert_resource(ScreenshotRequest {
-        path,
-        delay_secs,
+        path: path.into(),
+        delays_secs,
         target,
     });
 }
@@ -1528,33 +1612,57 @@ const SCREENSHOT_TIMEOUT_SECS: f32 = 20.0;
 /// for longer than the timeout, and the image can only arrive in the frames after that.
 const SCREENSHOT_WAIT_PER_FRAME_SECS: f32 = 0.25;
 
+impl ScreenshotRequest {
+    /// Where the screenshot at `index` goes: a series is numbered from 1.
+    fn path_of(&self, index: usize) -> std::path::PathBuf {
+        if self.delays_secs.len() == 1 {
+            return self.path.clone();
+        }
+        let stem = self.path.file_stem().unwrap_or_default().display();
+        let extension = self.path.extension().unwrap_or_default().display();
+        self.path
+            .with_file_name(format!("{stem}-{}.{extension}", index + 1))
+    }
+}
+
+/// Marks a screenshot on its way back from the GPU.
+#[derive(Component)]
+struct PendingScreenshot;
+
 fn screenshot_and_exit(
     mut commands: Commands,
     request: Res<ScreenshotRequest>,
     time: Res<Time<Real>>,
-    // `None` until the screenshot is taken.
-    mut waited_secs: Local<Option<f32>>,
+    pending: Query<(), With<PendingScreenshot>>,
+    mut taken: Local<usize>,
+    mut waited_secs: Local<f32>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    if let Some(waited_secs) = waited_secs.as_mut() {
-        *waited_secs += time.delta_secs().min(SCREENSHOT_WAIT_PER_FRAME_SECS);
-        if *waited_secs > SCREENSHOT_TIMEOUT_SECS {
-            error!(
-                "No screenshot saved to {}: the image did not come back from the GPU",
-                request.path
-            );
-            exit.write(AppExit::error());
+    if let Some(&delay_secs) = request.delays_secs.get(*taken) {
+        if time.elapsed_secs() > delay_secs {
+            commands
+                .spawn((Screenshot(request.target.clone()), PendingScreenshot))
+                .observe(save_to_disk(request.path_of(*taken)))
+                .observe(|captured: On<ScreenshotCaptured>, mut commands: Commands| {
+                    commands
+                        .entity(captured.entity)
+                        .remove::<PendingScreenshot>();
+                });
+            *taken += 1;
         }
-    } else if time.elapsed_secs() > request.delay_secs {
-        *waited_secs = Some(0.0);
-        commands
-            .spawn(Screenshot(request.target.clone()))
-            .observe(save_to_disk(request.path.clone()))
-            .observe(
-                |_: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
-                    exit.write(AppExit::Success);
-                },
-            );
+        return;
+    }
+    if pending.is_empty() {
+        exit.write(AppExit::Success);
+        return;
+    }
+    *waited_secs += time.delta_secs().min(SCREENSHOT_WAIT_PER_FRAME_SECS);
+    if *waited_secs > SCREENSHOT_TIMEOUT_SECS {
+        error!(
+            "No screenshot saved to {}: the image did not come back from the GPU",
+            request.path.display()
+        );
+        exit.write(AppExit::error());
     }
 }
 

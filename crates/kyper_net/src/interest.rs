@@ -8,7 +8,7 @@
 //! beyond their reach (which the client draws faintly), plus a margin, so things are sent a
 //! little before they come into sight: everything within the sensor radius plus [`INTEREST_MARGIN`], and
 //! anything still in sight [`LINGER_TICKS`] ago. Rocks, derelicts, crystals, transports and fog
-//! clouds are always visible and always sent.
+//! clouds are always visible and always sent, and so are ships in the arms of a transport.
 //!
 //! Lights shine past what hides their owner: something whose light falls where one of the
 //! client's ships sees it is sent, so the client can draw that light. It doesn't draw the
@@ -147,13 +147,13 @@ struct Noise {
     scout: Option<&'static GuardScout>,
     explosion: Has<Explosion>,
     breakup: Has<Breakup>,
-    inactive: Has<ShipInactive>,
+    inactive: Option<&'static ShipInactive>,
 }
 
 impl NoiseItem<'_, '_> {
     /// How far the loudest sound it makes right now carries, if it makes any.
     fn hearing_range(&self) -> Option<f32> {
-        if self.inactive {
+        if self.inactive.is_some() {
             return None;
         }
         let engine = self
@@ -256,7 +256,9 @@ fn update_interest(
                 .fold(f32::INFINITY, f32::min);
             let holds_own_ship = beam_target(noise.beam)
                 .is_some_and(|target| ships.iter().any(|&(ship, ..)| ship == target));
-            if distance <= reveal_radius || holds_own_ship {
+            // In the arms of its transport, which everyone sees.
+            let is_aboard = noise.inactive == Some(&ShipInactive::Aboard);
+            if distance <= reveal_radius || holds_own_ship || is_aboard {
                 perceived.entry(entity).or_insert(Perceived::Nearby);
             } else if noise.hearing_range().is_some_and(|range| distance <= range) {
                 perceived.entry(entity).or_insert(Perceived::Audible);

@@ -1,0 +1,1 @@
+Made for Kyper: synthesized by tools/sound/one_shots.py.

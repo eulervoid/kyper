@@ -30,6 +30,7 @@ pub mod collision_assist;
 pub mod concealment;
 pub mod crystal;
 pub mod decoy;
+pub mod docking;
 pub mod drill;
 pub mod explosion;
 pub mod extraction_zone;
@@ -95,6 +96,7 @@ pub mod prelude {
     pub use crate::concealment::{ConcealmentConfig, Cover, Optics, Surroundings};
     pub use crate::crystal::{CrystalConfig, CrystalDeposit, CrystalKind, Crystals};
     pub use crate::decoy::{Decoy, DecoyConfig};
+    pub use crate::docking::{DockRefusal, DockingConfig, DockingStage, dock_spot};
     pub use crate::drill::{AfterRetracting, Drill, DrillConfig};
     pub use crate::explosion::{Blast, Burst, EmpPulse, Explosion};
     pub use crate::extraction_zone::{ExtractionZone, ExtractionZoneConfig};
@@ -313,7 +315,7 @@ impl Plugin for SimPlugin {
                     (clamp::plugin, drill::plugin),
                     rig::plugin,
                 ),
-                (transport::plugin, extraction_zone::plugin),
+                (transport::plugin, docking::plugin, extraction_zone::plugin),
                 // Hazards.
                 (
                     mine::plugin,

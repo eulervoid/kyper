@@ -57,10 +57,13 @@ fn count_kills(
     for event in destroyed.read() {
         let victim = match transports.get(event.entity) {
             Ok(transport) => match transport.state {
-                TransportState::Departing { .. } => transport.caller,
+                TransportState::Berthing { .. } | TransportState::Departing { .. } => {
+                    transport.caller
+                }
                 TransportState::WarpingIn { .. }
                 | TransportState::Aborted { .. }
                 | TransportState::Waiting { .. }
+                | TransportState::Docking { .. }
                 | TransportState::Loading { .. }
                 | TransportState::Hauling { .. }
                 | TransportState::LeavingEmpty { .. } => continue,

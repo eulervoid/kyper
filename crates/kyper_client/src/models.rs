@@ -63,6 +63,10 @@ pub enum Model {
     /// forearm from the elbow to where its claw grips (`CLAMP_FOREARM_LENGTH`).
     ClampUpperArm,
     ClampForearm,
+    /// A transport's docking arm, in the same two parts (`DOCKING_UPPER_ARM_LENGTH`,
+    /// `DOCKING_FOREARM_LENGTH`).
+    DockingUpperArm,
+    DockingForearm,
     /// The hazards (`tools/cad/kyper_cad/hazards.py`), each round its body's centre. The
     /// lights that show their state are set into them by `render.rs`.
     Mine,
@@ -106,8 +110,12 @@ const RIG_CHASE_SECS: f32 = 0.9;
 pub const CLAMP_UPPER_ARM_LENGTH: f32 = 1.15;
 pub const CLAMP_FOREARM_LENGTH: f32 = 1.05;
 
+/// How long the parts of a docking arm are, joint to joint (`transport.py`), in metres.
+pub const DOCKING_UPPER_ARM_LENGTH: f32 = 2.0;
+pub const DOCKING_FOREARM_LENGTH: f32 = 1.9;
+
 impl Model {
-    const ALL: [Model; 31] = [
+    const ALL: [Model; 33] = [
         Model::MiningLaserTurret,
         Model::CannonTurret,
         Model::ChargeCannonTurret,
@@ -123,6 +131,8 @@ impl Model {
         Model::RigBeacon,
         Model::ClampUpperArm,
         Model::ClampForearm,
+        Model::DockingUpperArm,
+        Model::DockingForearm,
         Model::Mine,
         Model::Seeker,
         Model::Grappler,
@@ -158,6 +168,8 @@ impl Model {
             Model::RigBeacon => "rig_beacon.glb",
             Model::ClampUpperArm => "clamp_upper_arm.glb",
             Model::ClampForearm => "clamp_forearm.glb",
+            Model::DockingUpperArm => "docking_upper_arm.glb",
+            Model::DockingForearm => "docking_forearm.glb",
             Model::Mine => "mine.glb",
             Model::Seeker => "seeker.glb",
             Model::Grappler => "grappler.glb",
@@ -195,6 +207,8 @@ impl Model {
             | Model::RigBeacon
             | Model::ClampUpperArm
             | Model::ClampForearm
+            | Model::DockingUpperArm
+            | Model::DockingForearm
             | Model::Mine
             | Model::Seeker
             | Model::Grappler
@@ -264,6 +278,8 @@ impl Model {
                 | Model::RigBeacon
                 | Model::ClampUpperArm
                 | Model::ClampForearm
+                | Model::DockingUpperArm
+                | Model::DockingForearm
                 | Model::Mine
                 | Model::Grappler
                 | Model::Scavenger
@@ -474,6 +490,12 @@ impl ModelLamp {
     /// Whether this is a rig's hopper rim.
     pub fn is_hopper(&self) -> bool {
         self.0 == Lamp::Hopper
+    }
+
+    /// Whether this is one of a transport's lamps that lead into its berth and mark its
+    /// rear end.
+    pub fn is_docking_light(&self) -> bool {
+        matches!(self.0, Lamp::Chase(_) | Lamp::Beacon)
     }
 }
 

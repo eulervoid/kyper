@@ -11,11 +11,11 @@
 //!   (`crate::blast_dust`),
 //! - a flash (a `LightPool`), so rocks around the blast light up and cast shadows.
 //!
-//! A chip throws dust and sparks like a shot hit, only more (`crate::hit`); its debris and
-//! warp-outs are simple meshes whose glow material fades out (`Fading`).
+//! A chip throws dust and sparks like a shot hit, only more (`crate::hit`); its debris is
+//! simple meshes whose glow material fades out (`Fading`).
 //!
-//! Triggered by replicated state (`ShipInactive::Destroyed` being added, `Explosion` and
-//! `WarpOut` entities, an `AsteroidShape` gaining a cut, a transport `Container` turning
+//! Triggered by replicated state (`ShipInactive::Destroyed` being added, `Explosion`
+//! entities, an `AsteroidShape` gaining a cut, a transport `Container` turning
 //! `Breached`), not by sim messages, which can be
 //! emitted again during a rollback.
 
@@ -76,12 +76,6 @@ const EMP_FLASH_COLOR: LinearRgba = LinearRgba::rgb(0.35, 1.3, 1.7);
 const DEBRIS_COLOR: LinearRgba = LinearRgba::rgb(0.06, 0.055, 0.05);
 const DEBRIS_LIT_COLOR: LinearRgba = LinearRgba::rgb(0.7, 0.64, 0.58);
 const DEBRIS_SECS: f32 = 0.9;
-const WARP_SECS: f32 = 0.5;
-const WARP_FLASH_RADIUS: f32 = 7.0;
-const WARP_COLOR: LinearRgba = LinearRgba::rgb(3.0, 4.5, 8.0);
-/// The streak shoots this far (m) on from the edge, the way the transport flew.
-const WARP_STREAK_LENGTH: f32 = 45.0;
-const WARP_STREAK_WIDTH: f32 = 4.0;
 
 pub fn plugin(app: &mut App) {
     app.add_plugins(HanabiPlugin)
@@ -92,8 +86,6 @@ pub fn plugin(app: &mut App) {
             (
                 show_sim_explosions,
                 show_chip_dust,
-                show_warp_outs,
-                show_guard_arrivals,
                 show_container_breaches,
                 fade_flashes,
                 expire_effects,
@@ -105,7 +97,7 @@ pub fn plugin(app: &mut App) {
 }
 
 #[derive(Resource)]
-struct ExplosionAssets {
+pub(crate) struct ExplosionAssets {
     fire: Handle<EffectAsset>,
     sparks: Handle<EffectAsset>,
     dust_motes: Handle<EffectAsset>,
@@ -115,14 +107,10 @@ struct ExplosionAssets {
     /// What the fireball's smoke is drawn with: its six-way lightmaps and the media grid, in
     /// `SMOKE_TEXTURE_SLOTS` order.
     smoke_textures: Vec<Handle<Image>>,
-    /// The warp flash.
-    disc: Handle<Mesh>,
     /// The edge of an EMP's pulse.
     ring: Handle<Mesh>,
     /// Chip debris.
     shard: Handle<Mesh>,
-    /// The warp streak.
-    streak: Handle<Mesh>,
 }
 
 impl FromWorld for ExplosionAssets {
@@ -153,18 +141,11 @@ impl FromWorld for ExplosionAssets {
             dust_haze,
             light,
             smoke_textures,
-            disc: meshes.add(Circle::new(1.0).mesh().resolution(32)),
             ring: meshes.add(Annulus::new(0.985, 1.0).mesh().resolution(96)),
             shard: meshes.add(Triangle2d::new(
                 Vec2::new(0.0, 0.4),
                 Vec2::new(-0.1, -0.3),
                 Vec2::new(0.1, -0.3),
-            )),
-            // Unit length from its base, which sits at the origin; tapering to a point.
-            streak: meshes.add(Triangle2d::new(
-                Vec2::new(-0.5, 0.0),
-                Vec2::new(0.5, 0.0),
-                Vec2::new(0.0, 1.0),
             )),
         }
     }
@@ -204,15 +185,7 @@ enum FadingKind {
         radius: f32,
     },
     Shards,
-    /// Shoots out to `length` while it narrows.
-    Streak {
-        length: f32,
-    },
 }
-
-/// Marks a `WarpOut` whose effect has been shown.
-#[derive(Component)]
-struct Shown;
 
 /// The render layers of the views the effect of a sim `Explosion` or `Breakup` has been shown
 /// in.
@@ -432,6 +405,35 @@ fn spawn_explosion(
         layers.clone(),
         ExpiresAfter(Timer::from_seconds(SPARK_LIFETIME_MAX, TimerMode::Once)),
     ));
+    spawn_blast_dust(commands, assets, at, blast_radius, seed, layers.clone());
+    commands.spawn((
+        Name::new("Explosion flash"),
+        LightPool {
+            radius: blast_radius * FLASH_REACH,
+            brightness: FLASH_BRIGHTNESS,
+            color: FLASH_COLOR,
+        },
+        FadingFlash {
+            peak: FLASH_BRIGHTNESS,
+            age: 0.0,
+            duration: FLASH_SECS,
+        },
+        transform,
+        // A view only gets the flashes its player sees.
+        layers,
+        ExpiresAfter(Timer::from_seconds(FLASH_SECS, TimerMode::Once)),
+    ));
+}
+
+/// The dust a blast of `blast_radius` (m) at `at` throws out, without the blast.
+pub(crate) fn spawn_blast_dust(
+    commands: &mut Commands,
+    assets: &ExplosionAssets,
+    at: Vec2,
+    blast_radius: f32,
+    seed: u32,
+    layers: RenderLayers,
+) {
     for (name, effect, seed, depth) in [
         (
             "Explosion dust motes",
@@ -453,11 +455,14 @@ fn spawn_explosion(
                 prng_seed: Some(seed),
             },
             ReadsMediaGrid,
-            properties().with_properties([(LIGHT_VIEW_PROPERTY.to_string(), 0.0.into())]),
+            EffectProperties::default().with_properties([
+                (RADIUS_PROPERTY.to_string(), blast_radius.into()),
+                (LIGHT_VIEW_PROPERTY.to_string(), 0.0.into()),
+            ]),
             EffectMaterial {
                 images: assets.light.clone(),
             },
-            transform.with_translation(at.extend(EXPLOSION_Z + depth)),
+            Transform::from_translation(at.extend(EXPLOSION_Z + depth)),
             layers.clone(),
             ExpiresAfter(Timer::from_seconds(
                 BLAST_DUST_LIFETIME_MAX,
@@ -465,23 +470,6 @@ fn spawn_explosion(
             )),
         ));
     }
-    commands.spawn((
-        Name::new("Explosion flash"),
-        LightPool {
-            radius: blast_radius * FLASH_REACH,
-            brightness: FLASH_BRIGHTNESS,
-            color: FLASH_COLOR,
-        },
-        FadingFlash {
-            peak: FLASH_BRIGHTNESS,
-            age: 0.0,
-            duration: FLASH_SECS,
-        },
-        transform,
-        // A view only gets the flashes its player sees.
-        layers,
-        ExpiresAfter(Timer::from_seconds(FLASH_SECS, TimerMode::Once)),
-    ));
 }
 
 /// A particle effect shaded by the media grid, which needs to know which view's grid to read.
@@ -543,130 +531,6 @@ fn expire_effects(
         }
     }
 }
-
-/// A transport warping out: a blue-white flash at the edge and a streak shooting on the way
-/// it flew. Transports are always visible, so everyone sees it.
-fn show_warp_outs(
-    warps: Query<(Entity, &WarpOut, &Position), Without<Shown>>,
-    assets: Res<ExplosionAssets>,
-    grid: Res<MediaGrid>,
-    scene_buffers: Res<SceneBuffers>,
-    mut materials: ResMut<Assets<GlowMaterial>>,
-    mut commands: Commands,
-) {
-    for (entity, warp, position) in &warps {
-        commands.entity(entity).insert(Shown);
-        let material = materials.add(GlowMaterial::new(
-            &grid,
-            &scene_buffers,
-            WARP_COLOR.into(),
-            Color::BLACK,
-            Color::BLACK,
-        ));
-        let at = position.0.extend(EXPLOSION_Z);
-        commands.spawn((
-            Name::new("Warp flash"),
-            Fading {
-                material: material.clone(),
-                color: WARP_COLOR,
-                lit_color: LinearRgba::BLACK,
-                age: 0.0,
-                duration: WARP_SECS,
-                kind: FadingKind::Flash {
-                    radius: WARP_FLASH_RADIUS,
-                },
-            },
-            Mesh3d(assets.disc.clone()),
-            MeshMaterial3d(material.clone()),
-            Transform::from_translation(at).with_scale(Vec3::splat(WARP_FLASH_RADIUS * 0.3)),
-        ));
-        let rotation = Quat::from_rotation_z(Vec2::Y.angle_to(*warp.direction));
-        commands.spawn((
-            Name::new("Warp streak"),
-            Fading {
-                material: material.clone(),
-                color: WARP_COLOR,
-                lit_color: LinearRgba::BLACK,
-                age: 0.0,
-                duration: WARP_SECS,
-                kind: FadingKind::Streak {
-                    length: WARP_STREAK_LENGTH,
-                },
-            },
-            Mesh3d(assets.streak.clone()),
-            MeshMaterial3d(material),
-            Transform::from_translation(at)
-                .with_rotation(rotation)
-                .with_scale(Vec3::new(WARP_STREAK_WIDTH, 0.0, 1.0)),
-        ));
-    }
-}
-
-/// A Guard squad warping in: a cold white flash where each ship comes out, smaller than a
-/// transport's, and a short streak on the way in. Everyone sees it, like a warp-out.
-fn show_guard_arrivals(
-    arrivals: Query<(Entity, &GuardArrival), Without<Shown>>,
-    assets: Res<ExplosionAssets>,
-    grid: Res<MediaGrid>,
-    scene_buffers: Res<SceneBuffers>,
-    mut materials: ResMut<Assets<GlowMaterial>>,
-    mut commands: Commands,
-) {
-    let color = crate::guards::GUARD_LIGHT.to_linear() * 6.0;
-    for (entity, arrival) in &arrivals {
-        commands.entity(entity).insert(Shown);
-        let material = materials.add(GlowMaterial::new(
-            &grid,
-            &scene_buffers,
-            color.into(),
-            Color::BLACK,
-            Color::BLACK,
-        ));
-        let rotation = Quat::from_rotation_z(Vec2::Y.angle_to(*arrival.inward));
-        for ship in &arrival.ships {
-            let at = ship.extend(EXPLOSION_Z);
-            commands.spawn((
-                Name::new("Guard warp flash"),
-                Fading {
-                    material: material.clone(),
-                    color,
-                    lit_color: LinearRgba::BLACK,
-                    age: 0.0,
-                    duration: WARP_SECS,
-                    kind: FadingKind::Flash {
-                        radius: GUARD_WARP_FLASH_RADIUS,
-                    },
-                },
-                Mesh3d(assets.disc.clone()),
-                MeshMaterial3d(material.clone()),
-                Transform::from_translation(at)
-                    .with_scale(Vec3::splat(GUARD_WARP_FLASH_RADIUS * 0.3)),
-            ));
-            commands.spawn((
-                Name::new("Guard warp streak"),
-                Fading {
-                    material: material.clone(),
-                    color,
-                    lit_color: LinearRgba::BLACK,
-                    age: 0.0,
-                    duration: WARP_SECS,
-                    kind: FadingKind::Streak {
-                        length: GUARD_WARP_STREAK_LENGTH,
-                    },
-                },
-                Mesh3d(assets.streak.clone()),
-                MeshMaterial3d(material.clone()),
-                // Behind the ship: the streak it leaves coming out of the warp.
-                Transform::from_translation(at)
-                    .with_rotation(rotation * Quat::from_rotation_z(std::f32::consts::PI))
-                    .with_scale(Vec3::new(WARP_STREAK_WIDTH * 0.4, 0.0, 1.0)),
-            ));
-        }
-    }
-}
-
-const GUARD_WARP_FLASH_RADIUS: f32 = 3.5;
-const GUARD_WARP_STREAK_LENGTH: f32 = 18.0;
 
 /// Blast radius of the small explosion where a container is shot open.
 const BREACH_BLAST_RADIUS: f32 = 1.3;
@@ -962,13 +826,6 @@ fn fade_meshes(
                 (1.0 - progress).powi(2)
             }
             FadingKind::Shards => 1.0 - progress,
-            FadingKind::Streak { length } => {
-                // Shoots out at once and narrows to a line.
-                let growth = 1.0 - (1.0 - progress).powi(4);
-                transform.scale =
-                    Vec3::new(WARP_STREAK_WIDTH * (1.0 - progress), length * growth, 1.0);
-                1.0 - progress
-            }
         };
         if let Some(mut material) = materials.get_mut(&fading.material) {
             material.set_unlit_color(fading.color * brightness);

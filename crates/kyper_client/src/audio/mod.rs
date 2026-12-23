@@ -45,11 +45,13 @@ use lightyear::prelude::ConfirmedHistory;
 use crate::{
     GameState, LocalShip,
     confirmed::confirmed_state,
+    docking::{DockingStep, DockingStepped},
     hit::{DamageLayer, ShotLanded, UnseenBoltDamage, detect_landed_shots},
     ram::RamHit,
     rock_dust::CrumbledRock,
     shield::ShieldImpact,
     shot::ShotFired,
+    warp::{LAST_STRETCH_SECS, SpaceGathers, SpaceTorn, WarpTraveller},
 };
 use thruster::ThrusterNode;
 
@@ -89,10 +91,10 @@ pub fn plugin(app: &mut App) {
                 play_track_chirps,
                 (
                     play_guard_flankers,
-                    play_guard_arrivals,
                     play_guard_probe_finds,
                     play_scout_signals,
                 ),
+                (play_gathering_space, play_torn_space, play_docking_steps),
                 mute_while_paused,
             ),
         )
@@ -255,10 +257,19 @@ enum SoundFile {
     MineArmed,
     /// A scavenger spotting loot and setting off for it.
     ScavengerSpots,
+    /// Space gathering for a transport's warp, for [`LAST_STRETCH_SECS`].
+    SpaceGathering,
+    SpaceTearing,
+    /// A transport's docking arms unfolding, reaching or folding.
+    DockingArms,
+    /// Gas blown off as the docking arms unlock, grip and seat a ship.
+    DockingGas,
+    /// Docking claws or a berth's clamps closing on a hull.
+    DockingClamps,
 }
 
 impl SoundFile {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 21] = [
         Self::Shot,
         Self::ChargedShot,
         Self::LauncherShot,
@@ -275,6 +286,11 @@ impl SoundFile {
         Self::Breakup,
         Self::MineArmed,
         Self::ScavengerSpots,
+        Self::SpaceGathering,
+        Self::SpaceTearing,
+        Self::DockingArms,
+        Self::DockingGas,
+        Self::DockingClamps,
     ];
 
     /// The files' path in `assets/sounds`, before the variation's number, and how many
@@ -289,13 +305,20 @@ impl SoundFile {
             Self::HullImpact => ("sonniss/hull_impact", 5),
             Self::ShieldHit => ("sonniss/shield_hit", 1),
             Self::ShieldBreak => ("sonniss/shield_break", 1),
-            // Ram hits play the metal impacts slow and loud, break-ups in between.
-            Self::HullHit | Self::RamHit | Self::Breakup => ("kenney/impactMetal", 5),
+            // Ram hits and clamps play the metal impacts slow and loud, break-ups in between.
+            Self::HullHit | Self::RamHit | Self::Breakup | Self::DockingClamps => {
+                ("kenney/impactMetal", 5)
+            }
             // Single hits cut from one recording of rocks landing; a bump plays them slower.
             Self::RockHit | Self::RockBump | Self::RockImpact => ("sonniss/rock_hit", 7),
             Self::Explosion => ("sonniss/explosion", 1),
             Self::MineArmed => ("sonniss/mine_armed", 1),
             Self::ScavengerSpots => ("sonniss/scavenger_spots", 1),
+            // `tools/sound/one_shots.py` makes these.
+            Self::SpaceGathering => ("kyper/warp_gather", 1),
+            Self::SpaceTearing => ("kyper/warp_tear", 1),
+            Self::DockingArms => ("kyper/arms_move", 1),
+            Self::DockingGas => ("kyper/gas_hiss", 1),
         }
     }
 
@@ -370,6 +393,27 @@ impl SoundFile {
             Self::ScavengerSpots => Mix {
                 volume: 0.3,
                 hearing_range: 35.0,
+            },
+            Self::SpaceGathering => Mix {
+                volume: 0.5,
+                hearing_range: 80.0,
+            },
+            // As far as an explosion.
+            Self::SpaceTearing => Mix {
+                volume: 0.8,
+                hearing_range: NoiseKind::Explosion.hearing_range(),
+            },
+            Self::DockingArms => Mix {
+                volume: 0.18,
+                hearing_range: 40.0,
+            },
+            Self::DockingGas => Mix {
+                volume: 0.35,
+                hearing_range: 40.0,
+            },
+            Self::DockingClamps => Mix {
+                volume: 0.9,
+                hearing_range: 50.0,
             },
         }
     }
@@ -1087,19 +1131,74 @@ fn play_guard_flankers(
     }
 }
 
-/// A Guard squad warping in: the shield's arc, slow and deep, where each ship comes out.
-fn play_guard_arrivals(
-    arrivals: Query<(Entity, &GuardArrival), Added<GuardArrival>>,
+/// Space gathering for a transport's warp. The sound ends as the warp comes, so for one that
+/// comes sooner (a transport leaving) it runs faster.
+fn play_gathering_space(mut gathers: MessageReader<SpaceGathers>, mut sounds: OneShots) {
+    for gather in gathers.read() {
+        let speed = LAST_STRETCH_SECS / gather.secs_left.max(1.0);
+        sounds.play(
+            SoundFile::SpaceGathering,
+            gather.at,
+            Playing::new(0).speed(speed as f64),
+        );
+    }
+}
+
+/// Space tearing open: deep for a transport, higher and quieter for each Guard.
+fn play_torn_space(mut torn: MessageReader<SpaceTorn>, mut sounds: OneShots) {
+    for (index, tear) in torn.read().enumerate() {
+        let seed = index as u64 * 5;
+        let (level, speed) = match tear.traveller {
+            WarpTraveller::ArrivingTransport => (1.0, 0.85),
+            WarpTraveller::LeavingTransport => (1.0, 0.95),
+            WarpTraveller::Guard => (0.4, 1.5),
+        };
+        sounds.play(
+            SoundFile::SpaceTearing,
+            tear.at,
+            Playing::new(seed).level(level).speed(speed + wobble(seed)),
+        );
+    }
+}
+
+/// Each step of docking at the transport's rear: arms and gas as they unfold, arms as they
+/// reach, a clang as the claws grip and a deeper one as the ship sits in its berth.
+fn play_docking_steps(
+    mut stepped: MessageReader<DockingStepped>,
+    config: Res<TransportConfig>,
+    transports: Query<&Transform, With<Transport>>,
     mut sounds: OneShots,
 ) {
-    for (entity, arrival) in &arrivals {
-        for (index, ship) in arrival.ships.iter().enumerate() {
-            let seed = entity.to_bits() + index as u64;
-            sounds.play(
-                SoundFile::ShieldBreak,
-                *ship,
-                Playing::new(seed).speed(0.5 + wobble(seed)),
-            );
+    for step in stepped.read() {
+        let Ok(transform) = transports.get(step.transport) else {
+            continue;
+        };
+        let rear = Vec3::NEG_Y * config.half_size.y;
+        let at = transform.transform_point(rear).truncate();
+        let seed = step.transport.to_bits();
+        let mut play = |file, speed| sounds.play(file, at, Playing::new(seed).speed(speed));
+        match step.to {
+            DockingStep::ReelingIn => {
+                play(SoundFile::DockingArms, 0.8);
+                play(SoundFile::DockingGas, 1.2);
+            }
+            DockingStep::Gripping => play(SoundFile::DockingArms, 1.0),
+            DockingStep::Gripped => {
+                play(SoundFile::DockingClamps, 0.6);
+                play(SoundFile::DockingGas, 1.0);
+                play(SoundFile::DockingArms, 0.6);
+            }
+            DockingStep::Seated => {
+                play(SoundFile::DockingClamps, 0.4);
+                play(SoundFile::DockingGas, 0.75);
+            }
+            DockingStep::Apart => match step.from {
+                DockingStep::ReelingIn | DockingStep::Gripping => {
+                    play(SoundFile::DockingArms, 1.1);
+                    play(SoundFile::DockingGas, 1.2);
+                }
+                DockingStep::Apart | DockingStep::Gripped | DockingStep::Seated => {}
+            },
         }
     }
 }

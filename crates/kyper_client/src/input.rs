@@ -17,6 +17,7 @@ use bevy::{
 };
 use bevy_enhanced_input::prelude::*;
 // The ship's hold, not the input condition.
+use kyper_sim::clamp::Clamp;
 use kyper_sim::hold::Hold;
 use kyper_sim::inventory::{can_take, nearest_takeable, within_reach};
 use kyper_sim::light::blocked_by_cross_section;
@@ -86,9 +87,11 @@ struct ReelOut;
 #[action_output(f32)]
 struct Brake;
 
+/// Docks or clamps on to drill, with what the beam holds, and lets go again. On the keyboard
+/// it shares its key with [`Take`] ([`TakeButton`]).
 #[derive(InputAction)]
 #[action_output(f32)]
-struct Drill;
+struct Attach;
 
 /// Hold to call the evac transport.
 #[derive(InputAction)]
@@ -112,7 +115,7 @@ struct ToggleLights;
 struct SwapWeapon;
 
 /// Takes the nearest pickup the ship can take (the one whose callout says TAKE). On the
-/// keyboard it shares its key with [`ReelIn`] ([`TakeButton`]).
+/// keyboard it shares its key with [`Attach`] ([`TakeButton`]).
 #[derive(InputAction)]
 #[action_output(f32)]
 struct Take;
@@ -151,8 +154,13 @@ pub const INVENTORY_BUTTON: GamepadButton = GamepadButton::Select;
 pub const HOLD_HEADING_KEY_LABEL: &str = "SHIFT";
 pub const HOLD_HEADING_BUTTON: GamepadButton = GamepadButton::East;
 
-/// The take button, for prompts: E, which also reels in ([`TakeButton`]), or the left
-/// bumper, which is free while flying.
+/// The attach button, for prompts: on the keyboard E, the key for all that a ship does with
+/// what is in front of it.
+pub const ATTACH_KEY: &str = "E";
+pub const ATTACH_BUTTON: GamepadButton = GamepadButton::South;
+
+/// The take button, for prompts: E too ([`TakeButton`]), or the left bumper, which is free
+/// while flying.
 pub const TAKE_KEY: &str = "E";
 pub const TAKE_BUTTON: GamepadButton = GamepadButton::LeftTrigger;
 
@@ -248,7 +256,8 @@ impl InventoryPress {
 }
 
 /// What the take button does until it is let go, settled as it goes down: one press takes
-/// one pickup. On the keyboard the same key reels in, unless the press took something.
+/// one pickup. On the keyboard the same key docks, drills and lets go, unless the press took
+/// something: which of the two it does is up to [`InventoryWorld::take_offer`].
 #[derive(Component, Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum TakeButton {
     #[default]
@@ -274,7 +283,7 @@ enum ItemPress {
 /// released, so closing either doesn't drill, fire or call the evac.
 #[derive(Component, Default, Clone, Copy)]
 struct SpentOnMenu {
-    drill: bool,
+    attach: bool,
     fire: bool,
     beacon: bool,
     reel: bool,
@@ -555,7 +564,7 @@ pub enum HeldButton {
     ReelIn,
     ReelOut,
     Brake,
-    Drill,
+    Attach,
     Beacon,
     ItemButton,
     SwapWeapon,
@@ -575,7 +584,7 @@ impl std::str::FromStr for HeldButton {
             "reel_in" => Self::ReelIn,
             "reel_out" => Self::ReelOut,
             "brake" => Self::Brake,
-            "drill" => Self::Drill,
+            "attach" => Self::Attach,
             "beacon" => Self::Beacon,
             "item" => Self::ItemButton,
             "swap_weapon" => Self::SwapWeapon,
@@ -600,10 +609,10 @@ const BUTTON_ACTUATION: f32 = 0.5;
 /// Stick deflection above which the right stick takes over aiming.
 const STICK_AIM_THRESHOLD: f32 = 0.3;
 
-/// A player pressed drill for `ship` (a fresh press that reaches the ship, not one the
+/// A player pressed the attach button for `ship` (a fresh press that reaches the ship, not one the
 /// item menu took).
 #[derive(Message, Debug, Clone, Copy)]
-pub struct DrillPressed {
+pub struct AttachPressed {
     pub ship: Entity,
 }
 
@@ -616,7 +625,7 @@ pub struct ItemUsed {
 
 pub fn plugin(app: &mut App) {
     app.add_plugins(EnhancedInputPlugin)
-        .add_message::<DrillPressed>()
+        .add_message::<AttachPressed>()
         .add_message::<ItemUsed>()
         .add_input_context::<PlayerController>()
         .insert_resource(SteeringByDevice::from_env().unwrap_or_default())
@@ -762,7 +771,7 @@ fn ship_actions() -> impl Scene {
                 ControlName(ControlGroup::Collect, "REEL IN")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
-                    Binding(KeyCode::KeyE)
+                    Binding(KeyCode::KeyQ)
                     --
                     Binding(GamepadButton::DPadUp)
                 ]
@@ -771,7 +780,7 @@ fn ship_actions() -> impl Scene {
                 ControlName(ControlGroup::Collect, "REEL OUT")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
-                    Binding(KeyCode::KeyQ)
+                    Binding(KeyCode::KeyF)
                     --
                     Binding(GamepadButton::DPadDown)
                 ]
@@ -785,13 +794,13 @@ fn ship_actions() -> impl Scene {
                     Binding(GamepadButton::LeftThumb)
                 ]
                 --
-                Action::<Drill>::new()
-                ControlName(ControlGroup::Collect, "DRILL / ABORT")
+                Action::<Attach>::new()
+                ControlName(ControlGroup::Collect, "DOCK / DRILL / LET GO")
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
-                    Binding(KeyCode::KeyF)
+                    Binding(KeyCode::KeyE)
                     --
-                    Binding(GamepadButton::South)
+                    Binding(ATTACH_BUTTON)
                 ]
                 --
                 Action::<Beacon>::new()
@@ -998,7 +1007,7 @@ struct ActionQueries<'w, 's> {
     reel_in: Query<'w, 's, &'static TriggerState, With<Action<ReelIn>>>,
     reel_out: Query<'w, 's, &'static TriggerState, With<Action<ReelOut>>>,
     brake: Query<'w, 's, &'static TriggerState, With<Action<Brake>>>,
-    drill: Query<'w, 's, &'static TriggerState, With<Action<Drill>>>,
+    attach: Query<'w, 's, &'static TriggerState, With<Action<Attach>>>,
     beacon: Query<'w, 's, &'static TriggerState, With<Action<Beacon>>>,
     item_button: Query<'w, 's, &'static TriggerState, With<Action<ItemButton>>>,
     toggle_lights: Query<'w, 's, &'static TriggerState, With<Action<ToggleLights>>>,
@@ -1021,7 +1030,7 @@ impl ActionQueries<'_, '_> {
             HeldButton::ReelIn => self.reel_in.contains(action),
             HeldButton::ReelOut => self.reel_out.contains(action),
             HeldButton::Brake => self.brake.contains(action),
-            HeldButton::Drill => self.drill.contains(action),
+            HeldButton::Attach => self.attach.contains(action),
             HeldButton::Beacon => self.beacon.contains(action),
             HeldButton::ItemButton => self.item_button.contains(action),
             HeldButton::SwapWeapon => self.swap_weapon.contains(action),
@@ -1039,7 +1048,7 @@ impl ActionQueries<'_, '_> {
             || pressed(actions, &self.reel_in)
             || pressed(actions, &self.reel_out)
             || pressed(actions, &self.brake)
-            || pressed(actions, &self.drill)
+            || pressed(actions, &self.attach)
             || pressed(actions, &self.beacon)
             || pressed(actions, &self.item_button)
             || pressed(actions, &self.toggle_lights)
@@ -1160,12 +1169,13 @@ fn write_ship_input(
         &CanisterMounts,
         &Weapons,
         &TractorBeam,
+        &Clamp,
         &Salvage,
     )>,
     world: InventoryWorld,
     overlay_nodes: OverlayNodes,
-    mut drill_held: Local<bevy::ecs::entity::EntityHashSet>,
-    mut drill_presses: MessageWriter<DrillPressed>,
+    mut attach_held: Local<bevy::ecs::entity::EntityHashSet>,
+    mut attach_presses: MessageWriter<AttachPressed>,
     mut item_uses: MessageWriter<ItemUsed>,
 ) {
     for (
@@ -1187,7 +1197,7 @@ fn write_ship_input(
         held_input,
     ) in &mut controllers
     {
-        let Ok((mut input, network_input, ship_tf, hold, mounts, weapons, beam, salvage)) =
+        let Ok((mut input, network_input, ship_tf, hold, mounts, weapons, beam, clamp, salvage)) =
             ships.get_mut(ship.0)
         else {
             continue;
@@ -1249,7 +1259,7 @@ fn write_ship_input(
         // While the menu is open, South and a right stick click (a left click on the
         // keyboard) use the highlighted item instead of drilling, toggling lights or firing.
         let menu_was_open = menu.is_open();
-        let drill_pressed = pressed(ctrl_actions, &actions.drill);
+        let attach_pressed = pressed(ctrl_actions, &actions.attach);
         let fire_pressed = pressed(ctrl_actions, &actions.fire);
         let beam_pressed = pressed(ctrl_actions, &actions.beam);
         let lights_pressed = pressed(ctrl_actions, &actions.toggle_lights);
@@ -1267,7 +1277,7 @@ fn write_ship_input(
                         pointer.filter(|offset| offset.length() > CURSOR_POINTER_MIN)
                     }
                 },
-                use_button: drill_pressed || lights_pressed || (cursor_fire && !on_overlay),
+                use_button: attach_pressed || lights_pressed || (cursor_fire && !on_overlay),
             };
             menu.step(controls, now, hold, &mut ready)
         } else {
@@ -1333,7 +1343,7 @@ fn write_ship_input(
         let beacon_pressed = pressed(ctrl_actions, &actions.beacon);
         let hold_heading_pressed = pressed(ctrl_actions, &actions.hold_heading);
         let swap_pressed = pressed(ctrl_actions, &actions.swap_weapon);
-        spent.drill = drill_pressed && (spent.drill || menu_open || overlay_open);
+        spent.attach = attach_pressed && (spent.attach || menu_open || overlay_open);
         spent.fire = cursor_fire && (spent.fire || menu_open);
         spent.beacon = beacon_pressed && (spent.beacon || overlay_open);
         spent.reel = reel_pressed && (spent.reel || overlay_open);
@@ -1368,6 +1378,9 @@ fn write_ship_input(
         let take_pressed = pressed(ctrl_actions, &actions.take);
         if !take_pressed {
             *take_button = TakeButton::Up;
+        } else if menu_open && *device == InputDevice::KeyboardMouse {
+            // E uses the highlighted item.
+            *take_button = TakeButton::FoundNothing;
         }
         // Taking the pickup the callout offers, equipping the next spare weapon, or what
         // the overlay does: a press, or two in turn.
@@ -1377,7 +1390,7 @@ fn write_ship_input(
             OverlayCommand::PressInTurn(action, then) => Some((action, Some(then))),
             OverlayCommand::None | OverlayCommand::Hold(_) | OverlayCommand::UseItem(_) => {
                 if take_pressed && *take_button == TakeButton::Up {
-                    let offer = world.take_offer(*device, ship_position, beam, hold);
+                    let offer = world.take_offer(*device, ship_position, beam, hold, clamp);
                     *take_button = match offer {
                         Some(_) => TakeButton::Took,
                         None => TakeButton::FoundNothing,
@@ -1428,12 +1441,11 @@ fn write_ship_input(
             heading,
         );
 
+        let key_took = *device == InputDevice::KeyboardMouse && *take_button == TakeButton::Took;
         let reel = if spent.reel {
             0.0
         } else {
-            let key_took =
-                *device == InputDevice::KeyboardMouse && *take_button == TakeButton::Took;
-            (pressed(ctrl_actions, &actions.reel_in) && !key_took) as i32 as f32
+            pressed(ctrl_actions, &actions.reel_in) as i32 as f32
                 - pressed(ctrl_actions, &actions.reel_out) as i32 as f32
         };
 
@@ -1455,7 +1467,7 @@ fn write_ship_input(
                 beam: beam_lock.is_locked() || beam_down,
                 reel,
                 brake: pressed(ctrl_actions, &actions.brake),
-                drill: drill_pressed && !spent.drill,
+                attach: attach_pressed && !spent.attach && !key_took,
                 lights: lights.on,
                 beacon: beacon_pressed && !spent.beacon,
                 use_item,
@@ -1471,12 +1483,12 @@ fn write_ship_input(
             }
         }
         .sanitized();
-        if new_input.drill {
-            if drill_held.insert(ship.0) {
-                drill_presses.write(DrillPressed { ship: ship.0 });
+        if new_input.attach {
+            if attach_held.insert(ship.0) {
+                attach_presses.write(AttachPressed { ship: ship.0 });
             }
         } else {
-            drill_held.remove(&ship.0);
+            attach_held.remove(&ship.0);
         }
         apply_ship_input(&mut input, network_input, new_input);
     }
@@ -1503,6 +1515,8 @@ pub struct InventoryWorld<'w, 's> {
     canisters: Query<'w, 's, &'static Canister>,
     spatial: SpatialQuery<'w, 's>,
     sections: Query<'w, 's, (), With<CrossSection>>,
+    rocks: Query<'w, 's, (), With<Asteroid>>,
+    transports: Query<'w, 's, &'static Transport>,
 }
 
 impl InventoryWorld<'_, '_> {
@@ -1570,23 +1584,47 @@ impl InventoryWorld<'_, '_> {
         })
     }
 
-    /// Whether a press of the take button on `device` can take pickups. On the keyboard it
-    /// is also Reel in, which goes first while the beam holds anything that can't be taken. A
-    /// beam already taking a pickup in doesn't reel, so the button takes others meanwhile.
+    /// Whether a press of the take button on `device` can take pickups. On the keyboard the
+    /// same key docks, drills and lets go, and does the first of these that applies:
+    /// 1. takes what the beam holds, if it can be taken;
+    /// 2. lets go of the rock or the transport the ship is on, or on its way to;
+    /// 3. clamps onto the rock or docks with the transport the beam holds;
+    /// 4. takes the nearest pickup in reach;
+    /// 5. says what it takes to drill or dock.
     pub fn take_button_takes(
         &self,
         device: InputDevice,
         ship_position: Vec2,
         beam: &TractorBeam,
         hold: &Hold,
+        clamp: &Clamp,
     ) -> bool {
-        let towed = beam.target().filter(|_| beam.taking_in().is_none());
-        match (device, towed) {
-            (InputDevice::Gamepad(_), _) | (InputDevice::KeyboardMouse, None) => true,
-            (InputDevice::KeyboardMouse, Some(target)) => self
-                .takeable(ship_position, beam, hold)
-                .any(|(entity, ..)| entity == target),
+        match device {
+            InputDevice::Gamepad(_) => true,
+            InputDevice::KeyboardMouse => {
+                let holds_takeable = beam.target().is_some_and(|target| {
+                    self.takeable(ship_position, beam, hold)
+                        .any(|(entity, ..)| entity == target)
+                });
+                holds_takeable
+                    || (*clamp == Clamp::Open
+                        && !beam
+                            .target()
+                            .is_some_and(|target| self.can_attach_to(target)))
+            }
         }
+    }
+
+    /// Whether the attach button is about `body` while the beam holds it: a rock, or a
+    /// transport that takes its caller in.
+    fn can_attach_to(&self, body: Entity) -> bool {
+        self.rocks.contains(body)
+            || self.transports.get(body).is_ok_and(|transport| {
+                matches!(
+                    transport.state,
+                    TransportState::Waiting { .. } | TransportState::Docking { .. }
+                )
+            })
     }
 
     /// The pickup the next press of the take button on `device` takes, if any: the nearest
@@ -1597,8 +1635,9 @@ impl InventoryWorld<'_, '_> {
         ship_position: Vec2,
         beam: &TractorBeam,
         hold: &Hold,
+        clamp: &Clamp,
     ) -> Option<Entity> {
-        if !self.take_button_takes(device, ship_position, beam, hold) {
+        if !self.take_button_takes(device, ship_position, beam, hold, clamp) {
             return None;
         }
         nearest_takeable(
@@ -1893,6 +1932,7 @@ mod tests {
                 CanisterMounts::default(),
                 Weapons::default(),
                 TractorBeam::Idle,
+                Clamp::Open,
                 Salvage::Idle,
             ))
             .id();
@@ -1978,13 +2018,13 @@ mod tests {
         app.update();
         set_trigger(&mut app, gamepad, GamepadButton::South, 1.0);
         assert_eq!(input(&app, ship).use_item, Some(ItemKind::Rocket));
-        assert!(!input(&app, ship).drill);
+        assert!(!input(&app, ship).attach);
         set_trigger(&mut app, gamepad, GamepadButton::RightTrigger, 0.0);
         app.update();
-        assert!(!input(&app, ship).drill, "South still held from the menu");
+        assert!(!input(&app, ship).attach, "South still held from the menu");
         set_trigger(&mut app, gamepad, GamepadButton::South, 0.0);
         set_trigger(&mut app, gamepad, GamepadButton::South, 1.0);
-        assert!(input(&app, ship).drill, "a fresh press drills again");
+        assert!(input(&app, ship).attach, "a fresh press drills again");
     }
 
     /// LB takes the nearest pickup in reach that fits, for a moment; a press, not a hold.
@@ -2030,19 +2070,30 @@ mod tests {
     }
 
     #[test]
-    fn e_reels_in_with_nothing_to_take() {
+    fn e_attaches_with_nothing_to_take() {
         let (mut app, ship) = app_with_keyboard_player();
         spawn_pickup(&mut app, ItemKind::Flare, 30.0);
         set_key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
-        assert_eq!(input(&app, ship).reel, 1.0);
+        assert!(input(&app, ship).attach);
         assert_eq!(input(&app, ship).inventory, None);
         spawn_pickup(&mut app, ItemKind::Smoke, 2.0);
         app.update();
-        assert_eq!(input(&app, ship).reel, 1.0, "the press goes on reeling");
+        assert!(input(&app, ship).attach, "the press goes on");
         assert_eq!(input(&app, ship).inventory, None);
     }
 
-    /// A press of E takes one pickup; held, it neither reels in nor takes the next one.
+    #[test]
+    fn q_reels_in_and_f_reels_out() {
+        let (mut app, ship) = app_with_keyboard_player();
+        for (key, reel) in [(KeyCode::KeyQ, 1.0), (KeyCode::KeyF, -1.0)] {
+            set_key(&mut app, key, ButtonState::Pressed);
+            assert_eq!(input(&app, ship).reel, reel);
+            assert!(!input(&app, ship).attach);
+            set_key(&mut app, key, ButtonState::Released);
+        }
+    }
+
+    /// A press of E takes one pickup; held, it neither attaches nor takes the next one.
     #[test]
     fn e_held_after_a_take_does_nothing_more() {
         let (mut app, ship) = app_with_keyboard_player();
@@ -2051,16 +2102,16 @@ mod tests {
         set_key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
         let take = |pickup| Some(InventoryAction::Take(pickup));
         assert_eq!(input(&app, ship).inventory, take(near));
-        assert_eq!(input(&app, ship).reel, 0.0);
+        assert!(!input(&app, ship).attach);
         app.world_mut().despawn(near);
-        let rock = app.world_mut().spawn_empty().id();
+        let rock = app.world_mut().spawn(Asteroid).id();
         for beam_target in [None, Some(rock)] {
             if let Some(target) = beam_target {
                 attach_beam(&mut app, ship, target);
             }
             app.update();
             assert_eq!(input(&app, ship).inventory, None);
-            assert_eq!(input(&app, ship).reel, 0.0);
+            assert!(!input(&app, ship).attach);
         }
         *app.world_mut().get_mut::<TractorBeam>(ship).unwrap() = TractorBeam::Idle;
         set_key(&mut app, KeyCode::KeyE, ButtonState::Released);
@@ -2084,20 +2135,61 @@ mod tests {
         }
     }
 
-    /// Towing a rock, E reels in though a pickup is in reach; a pickup on the beam is taken
-    /// however long the rope, unless the hold has no room for it.
+    /// With a rock, or a transport to dock with, on the beam, E attaches though a pickup is in
+    /// reach. So it does to let go of a rock.
     #[test]
-    fn e_reels_in_what_the_beam_tows_unless_it_can_be_taken() {
+    fn e_attaches_to_what_the_beam_holds_before_it_takes_what_is_near() {
         let (mut app, ship) = app_with_keyboard_player();
-        let rock = app.world_mut().spawn_empty().id();
-        let near = spawn_pickup(&mut app, ItemKind::Flare, 2.0);
-        attach_beam(&mut app, ship, rock);
-        set_key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
-        assert_eq!(input(&app, ship).reel, 1.0);
-        assert_eq!(input(&app, ship).inventory, None);
-        set_key(&mut app, KeyCode::KeyE, ButtonState::Released);
+        spawn_pickup(&mut app, ItemKind::Flare, 2.0);
+        let rock = app.world_mut().spawn(Asteroid).id();
+        let transport = |state| Transport {
+            caller: ship,
+            beacon: Vec2::ZERO,
+            state,
+            containers: [Container::EMPTY; CONTAINERS],
+        };
+        let waiting = app
+            .world_mut()
+            .spawn(transport(TransportState::Waiting { departs_tick: 9 }))
+            .id();
+        let press_attaches = |app: &mut App| {
+            set_key(app, KeyCode::KeyE, ButtonState::Pressed);
+            let pressed = input(app, ship);
+            assert_ne!(
+                pressed.attach,
+                pressed.inventory.is_some(),
+                "one or the other"
+            );
+            set_key(app, KeyCode::KeyE, ButtonState::Released);
+            pressed.attach
+        };
+        for target in [rock, waiting] {
+            attach_beam(&mut app, ship, target);
+            assert!(press_attaches(&mut app));
+        }
+        let loading = app
+            .world_mut()
+            .spawn(transport(TransportState::Loading { departs_tick: 9 }))
+            .id();
+        let anything_else = app.world_mut().spawn_empty().id();
+        for target in [loading, anything_else] {
+            attach_beam(&mut app, ship, target);
+            assert!(!press_attaches(&mut app));
+        }
+        *app.world_mut().get_mut::<Clamp>(ship).unwrap() = Clamp::Approaching {
+            rock,
+            spot: Vec2::ZERO,
+            normal: Vec2::X,
+            until_tick: 9,
+        };
+        assert!(press_attaches(&mut app), "it lets go");
+    }
 
-        app.world_mut().despawn(near);
+    /// A pickup on the beam is taken however long the rope, unless the hold has no room for
+    /// it.
+    #[test]
+    fn e_takes_what_the_beam_holds_first() {
+        let (mut app, ship) = app_with_keyboard_player();
         let towed = spawn_pickup(&mut app, ItemKind::Smoke, 10.0);
         attach_beam(&mut app, ship, towed);
         set_key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
@@ -2105,7 +2197,7 @@ mod tests {
             input(&app, ship).inventory,
             Some(InventoryAction::Take(towed))
         );
-        assert_eq!(input(&app, ship).reel, 0.0);
+        assert!(!input(&app, ship).attach);
         set_key(&mut app, KeyCode::KeyE, ButtonState::Released);
 
         app.world_mut()
@@ -2113,10 +2205,10 @@ mod tests {
             .insert(Hold::with_capacity(0));
         set_key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
         assert_eq!(input(&app, ship).inventory, None);
-        assert_eq!(input(&app, ship).reel, 1.0);
+        assert!(input(&app, ship).attach);
     }
 
-    /// While the beam takes a pickup in, E neither takes it again nor reels, but takes another
+    /// While the beam takes a pickup in, E doesn't take it again, but takes another
     /// in reach.
     #[test]
     fn e_takes_another_while_the_beam_takes_one_in() {
@@ -2212,7 +2304,7 @@ mod tests {
         assert_eq!(input(&app, ship).reel, 0.0, "the d-pad moves the focus");
         set_trigger(&mut app, gamepad, GamepadButton::DPadDown, 0.0);
         set_trigger(&mut app, gamepad, GamepadButton::South, 1.0);
-        assert!(!input(&app, ship).drill);
+        assert!(!input(&app, ship).attach);
         assert_eq!(
             input(&app, ship).inventory,
             Some(InventoryAction::Take(next)),
@@ -2224,12 +2316,12 @@ mod tests {
         );
         set_trigger(&mut app, gamepad, INVENTORY_BUTTON, 1.0);
         assert!(
-            !input(&app, ship).drill,
+            !input(&app, ship).attach,
             "South still held from the overlay"
         );
         set_trigger(&mut app, gamepad, GamepadButton::South, 0.0);
         set_trigger(&mut app, gamepad, GamepadButton::South, 1.0);
-        assert!(input(&app, ship).drill, "closed, South drills again");
+        assert!(input(&app, ship).attach, "closed, South drills again");
     }
 
     /// Opened with the beam on something, the overlay keeps it on after the trigger is let

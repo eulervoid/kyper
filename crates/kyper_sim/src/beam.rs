@@ -18,7 +18,8 @@
 //!
 //! A ship taking a pickup on its beam into the hold pulls it in instead of roping it
 //! ([`BeamPull::TakeIn`], driven by [`crate::inventory`]); from the press on, that needs
-//! neither the beam button nor the take button.
+//! neither the beam button nor the take button. So does one docking with its transport, which
+//! reels it in ([`BeamPull::Dock`], [`crate::docking`]).
 
 use std::f32::consts::TAU;
 
@@ -32,6 +33,7 @@ use bevy::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::canister::Canister;
 use crate::clamp::Clamp;
 use crate::health::Health;
 use crate::input::ShipInput;
@@ -135,6 +137,19 @@ pub enum BeamPull {
     /// (`crate::inventory::take_pickups`), whether the beam stays on or not. The beam breaks
     /// if it isn't there by `until_tick`.
     TakeIn { until_tick: u64 },
+    /// The transport it holds reels the ship in to dock (`crate::docking`), whether the beam
+    /// stays on or not, until docking is over ([`TractorBeam::let_out`]).
+    Dock,
+}
+
+impl BeamPull {
+    /// Whether the beam stays on without the button.
+    fn holds_by_itself(self) -> bool {
+        match self {
+            BeamPull::Rope { .. } => false,
+            BeamPull::TakeIn { .. } | BeamPull::Dock => true,
+        }
+    }
 }
 
 /// Who moved a body last, until `until_tick`: the holder of the beam that towed it (a ship or
@@ -180,12 +195,38 @@ impl TractorBeam {
                 ..
             } => Some(target),
             TractorBeam::Attached {
-                pull: BeamPull::Rope { .. },
+                pull: BeamPull::Rope { .. } | BeamPull::Dock,
                 ..
             }
             | TractorBeam::Idle
             | TractorBeam::Searching { .. }
             | TractorBeam::Broken => None,
+        }
+    }
+
+    /// The transport that reels its ship in to dock, if any.
+    pub fn docks_with(&self) -> Option<Entity> {
+        match *self {
+            TractorBeam::Attached {
+                target,
+                pull: BeamPull::Dock,
+                ..
+            } => Some(target),
+            TractorBeam::Attached {
+                pull: BeamPull::Rope { .. } | BeamPull::TakeIn { .. },
+                ..
+            }
+            | TractorBeam::Idle
+            | TractorBeam::Searching { .. }
+            | TractorBeam::Broken => None,
+        }
+    }
+
+    /// Docking is over: the beam is a rope again, `distance` (m) long, which holds on as long
+    /// as the button is down.
+    pub(crate) fn let_out(&mut self, distance: f32) {
+        if let TractorBeam::Attached { pull, .. } = self {
+            *pull = BeamPull::Rope { length: distance };
         }
     }
 
@@ -259,6 +300,9 @@ fn drive_ship_beams(
 /// Taking a pickup in goes on without the input, until the ship dies, something gets in the
 /// way or it takes too long; the pickup then drops to the reel speed, so it doesn't shoot on.
 /// Any other beam's rope on that pickup breaks, or it would hold it back.
+///
+/// Docking goes on without the input too, until something gets in the way: not a canister, as
+/// the transport draws those in past the ship.
 pub(crate) fn update_beam_state(
     config: Res<BeamConfig>,
     time: Res<Time>,
@@ -274,6 +318,7 @@ pub(crate) fn update_beam_state(
     bodies: Query<(&RigidBody, &Position, &Rotation, Has<Transport>)>,
     health: Query<&Health>,
     pickup_states: Query<&PickupState>,
+    canisters: Query<(), With<Canister>>,
     mut velocities: Query<&mut LinearVelocity>,
 ) {
     let dt = time.delta_secs();
@@ -292,9 +337,14 @@ pub(crate) fn update_beam_state(
         .collect();
     for (holder, input, mut beam, holder_pos, inactive) in &mut holders {
         let taking_in = beam.taking_in();
+        let docks = beam.docks_with().is_some();
+        let holds_by_itself = matches!(
+            *beam,
+            TractorBeam::Attached { pull, .. } if pull.holds_by_itself()
+        );
         let (aim, reel) = match *input {
             BeamInput::On { direction, reel } => (direction, reel),
-            BeamInput::Off if taking_in.is_some() && !inactive => (Vec2::ZERO, 0.0),
+            BeamInput::Off if holds_by_itself && !inactive => (Vec2::ZERO, 0.0),
             BeamInput::Off => {
                 beam.set_if_neq(TractorBeam::Idle);
                 if let Some(pickup) = taking_in {
@@ -358,7 +408,7 @@ pub(crate) fn update_beam_state(
                                 (distance - 0.05).max(0.0),
                                 true,
                                 &filter,
-                                &intact,
+                                &|entity| intact(entity) && !(docks && canisters.contains(entity)),
                             )
                         });
                         let next_pull = match pull {
@@ -371,6 +421,9 @@ pub(crate) fn update_beam_state(
                                         length: reeled.clamp(config.min_length, config.range),
                                     }
                                 })
+                            }
+                            BeamPull::Dock => {
+                                (distance <= config.range + config.break_stretch).then_some(pull)
                             }
                             BeamPull::TakeIn { until_tick } => {
                                 (tick.0 < until_tick).then_some(pull)
@@ -409,7 +462,7 @@ pub(crate) fn slow_down_beside(
 }
 
 /// Rope force between holder and anchor.
-fn apply_beam_forces(
+pub(crate) fn apply_beam_forces(
     config: Res<BeamConfig>,
     mut holders: Query<(Entity, &mut TractorBeam, Has<Ship>)>,
     mut bodies: Query<(Forces, &ComputedMass)>,
@@ -432,6 +485,8 @@ fn apply_beam_forces(
                 *tension = 0.0;
                 continue;
             }
+            // `docking::reel_in_ships` pulls, harder and more precisely than a rope.
+            BeamPull::Dock => continue,
         };
         let Ok(
             [

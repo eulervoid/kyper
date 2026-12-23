@@ -4,7 +4,8 @@
 //! GuardShips' hull are only loaded here, by [`load_module_model`]: `ship_model.rs` and
 //! `guards.rs` place them.
 //!
-//! Each model is merged into one vertex-coloured body mesh, lit like everything else, a
+//! Each model is merged into one body mesh, whose vertices carry the colour and the finish
+//! (metallic, roughness) of their material, lit like everything else, a
 //! team-paint mesh the caller colours (the ship's player colour, an item's own), a mesh per lamp that
 //! glows in its material colour, fill strips that glow and grow as what they show fills
 //! (one per cargo pod of a ship's hold, one per transport container, one in a canister's
@@ -27,7 +28,8 @@ use kyper_sim::prelude::*;
 
 use crate::canister::MountedCanisterModel;
 use crate::lighting::{
-    Finish, SEARCHLIGHT_COLOR, SceneBuffers, SceneMaterial, SightFog, scene_material,
+    ModelTexture, SEARCHLIGHT_COLOR, SceneBuffers, SceneMaterial, SightFog, model_scene_material,
+    scene_material,
 };
 use crate::render::crystal_color;
 
@@ -628,7 +630,7 @@ impl ModelAssets {
 /// The meshes of a ship's module (`ship_model.rs`), or of a GuardShip's whole hull
 /// (`guards.rs`), whose owners bring the materials.
 pub(crate) struct ModuleModelMeshes {
-    /// Coloured per vertex.
+    /// Coloured per vertex, with a finish per vertex (`SceneSurface::Model`).
     pub body: Mesh,
     pub team_paint: Option<Mesh>,
     /// What glows steadily: an engine's throat, a reactor, running lights.
@@ -718,6 +720,7 @@ impl Models {
 impl FromWorld for Models {
     fn from_world(world: &mut World) -> Self {
         let scene_buffers = world.resource::<SceneBuffers>().clone();
+        let model_texture = world.resource::<ModelTexture>().clone();
         let dir = crate::asset_root().join("models");
         Self(Model::ALL.map(|model| {
             let path = dir.join(model.file_name());
@@ -751,10 +754,11 @@ impl FromWorld for Models {
                 .map(|fill| (fill.color, fill.shape, mesh_assets.add(fill.mesh)))
                 .collect();
             let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
-            // White: the models are coloured per vertex.
-            let body_material = materials.add(scene_material(
+            // White: the models bring their colours and finishes per vertex.
+            let body_material = materials.add(model_scene_material(
                 &scene_buffers,
-                Finish::HULL.apply(StandardMaterial::from_color(Color::WHITE)),
+                StandardMaterial::from_color(Color::WHITE),
+                &model_texture,
                 sight_fog,
             ));
             let mut glowing = |emissive: LinearRgba| {
@@ -910,13 +914,14 @@ fn show_container_breaches(
 
 /// A model's meshes before upload, in the game's frame: Z up, metres.
 struct ModelMeshes {
-    /// Everything painted in its own colour, coloured per vertex.
+    /// Everything painted in its own colour, with a colour and a finish per vertex.
     body: Mesh,
+    /// With a finish per vertex; the caller colours it.
     team_paint: Option<Mesh>,
     lamps: Vec<LampMesh>,
     /// In fill order.
     cargo_fills: Vec<CargoFillMesh>,
-    /// In the containers' order; coloured per vertex, like the body.
+    /// In the containers' order; coloured and finished per vertex, like the body.
     breaches: Vec<Mesh>,
 }
 
@@ -940,11 +945,23 @@ struct MeshBuilder {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     colors: Vec<[f32; 4]>,
+    /// The metallic and the perceptual roughness of each vertex's material.
+    finishes: Vec<[f32; 2]>,
     indices: Vec<u32>,
 }
 
+/// What a built mesh's vertices carry of their materials' looks.
+#[derive(Clone, Copy)]
+enum VertexLook {
+    /// Nothing: it glows in one colour.
+    Glow,
+    /// Their finish: the caller picks the colour.
+    Finish,
+    ColorAndFinish,
+}
+
 impl MeshBuilder {
-    fn build(self, with_colors: bool) -> Mesh {
+    fn build(self, look: VertexLook) -> Mesh {
         let mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
@@ -952,10 +969,12 @@ impl MeshBuilder {
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
         .with_inserted_indices(Indices::U32(self.indices));
-        if with_colors {
-            mesh.with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
-        } else {
-            mesh
+        match look {
+            VertexLook::Glow => mesh,
+            VertexLook::Finish => mesh.with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.finishes),
+            VertexLook::ColorAndFinish => mesh
+                .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
+                .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.finishes),
         }
     }
 }
@@ -998,8 +1017,9 @@ impl ModelMeshes {
                     continue;
                 };
                 let material = primitive.material();
-                let [red, green, blue, alpha] =
-                    material.pbr_metallic_roughness().base_color_factor();
+                let pbr = material.pbr_metallic_roughness();
+                let [red, green, blue, alpha] = pbr.base_color_factor();
+                let finish = [pbr.metallic_factor(), pbr.roughness_factor()];
                 let color = LinearRgba::new(red, green, blue, alpha);
                 let builder = match Surface::of(material.name()) {
                     Surface::Paint => &mut body,
@@ -1047,6 +1067,9 @@ impl ModelMeshes {
                     color.to_f32_array(),
                     vertex_count as usize,
                 ));
+                builder
+                    .finishes
+                    .extend(std::iter::repeat_n(finish, vertex_count as usize));
                 let indices: Vec<u32> = match reader.read_indices() {
                     Some(indices) => indices.into_u32().collect(),
                     None => (0..vertex_count).collect(),
@@ -1077,7 +1100,7 @@ impl ModelMeshes {
                 CargoFillMesh {
                     color,
                     shape: FillShape::of(min, max),
-                    mesh: builder.build(false),
+                    mesh: builder.build(VertexLook::Glow),
                 }
             })
             .collect();
@@ -1085,16 +1108,16 @@ impl ModelMeshes {
         Ok(Self {
             breaches: breaches
                 .into_iter()
-                .map(|(_, builder)| builder.build(true))
+                .map(|(_, builder)| builder.build(VertexLook::ColorAndFinish))
                 .collect(),
-            body: body.build(true),
-            team_paint: team_paint.map(|builder| builder.build(false)),
+            body: body.build(VertexLook::ColorAndFinish),
+            team_paint: team_paint.map(|builder| builder.build(VertexLook::Finish)),
             lamps: lamps
                 .into_iter()
                 .map(|(lamp, color, builder)| LampMesh {
                     lamp,
                     color,
-                    mesh: builder.build(false),
+                    mesh: builder.build(VertexLook::Glow),
                 })
                 .collect(),
             cargo_fills,

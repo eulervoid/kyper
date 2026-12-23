@@ -12,7 +12,10 @@ use kyper_sim::fitting::{Bow, Core, Engine, Jets, Module};
 use kyper_sim::prelude::*;
 use kyper_sim::ship_stats::nozzle_swing;
 
-use crate::lighting::{Finish, SceneBuffers, SceneMaterial, SightFog, scene_material};
+use crate::lighting::{
+    Finish, ModelTexture, PreviewMaterial, SceneBuffers, SceneMaterial, SightFog,
+    model_scene_material, preview_material,
+};
 use crate::models::{CargoFill, ModuleModelMeshes, load_module_model};
 use crate::render::CRYSTAL_COLOR;
 use crate::thruster::Thruster;
@@ -30,7 +33,7 @@ pub struct ShipModelAssets<M: Material = SceneMaterial> {
     engine_glow: Handle<M>,
     core_glow: Handle<M>,
     cargo_fill: Handle<M>,
-    /// White, for the models' vertex colours.
+    /// White, for the models' vertex colours; their vertices bring their finishes too.
     model_body: Handle<M>,
     /// All of a broken part: burnt nearly black, its glow out.
     pub scorched: Handle<M>,
@@ -191,14 +194,16 @@ impl<M: Material> ShipModelAssets<M> {
     }
 }
 
-impl FromWorld for ShipModelAssets<StandardMaterial> {
+impl FromWorld for ShipModelAssets<PreviewMaterial> {
     fn from_world(world: &mut World) -> Self {
+        let model_texture = world.resource::<ModelTexture>().clone();
         Self::new(world, |materials, base_color, emissive| {
-            materials.add(Finish::HULL.apply(StandardMaterial {
+            let base = Finish::HULL.apply(StandardMaterial {
                 base_color,
                 emissive,
                 ..default()
-            }))
+            });
+            materials.add(preview_material(base, &model_texture))
         })
     }
 }
@@ -206,13 +211,19 @@ impl FromWorld for ShipModelAssets<StandardMaterial> {
 impl FromWorld for ShipModelAssets {
     fn from_world(world: &mut World) -> Self {
         let scene_buffers = world.resource::<SceneBuffers>().clone();
+        let model_texture = world.resource::<ModelTexture>().clone();
         Self::new(world, |materials, base_color, emissive| {
             let base = Finish::HULL.apply(StandardMaterial {
                 base_color,
                 emissive,
                 ..default()
             });
-            materials.add(scene_material(&scene_buffers, base, SightFog::Fogged))
+            materials.add(model_scene_material(
+                &scene_buffers,
+                base,
+                &model_texture,
+                SightFog::Fogged,
+            ))
         })
     }
 }

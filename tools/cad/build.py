@@ -1,6 +1,7 @@
 """Assemble ship configurations from parts, export them as glTF and render previews.
 
     cd tools/cad && uv run python build.py <out_dir> [--render] [<game model>...]
+    cd tools/cad && uv run python build.py --finishes
 
 Writes `<out_dir>/<config>.glb` per configuration and `<out_dir>/parts/<part>.glb` per
 part. The game's models (`GAME_MODELS`: the ships' turrets and modules, the hazards, the
@@ -8,6 +9,7 @@ Guards, the items, sentry, derelicts, transport, canister, mining rig and clamp 
 straight to the client's `assets/models/`. With `--render`, Blender renders
 previews next to the ships and parts, and to `<out_dir>/models/` for the game's models
 (see `render.py`). Naming game models builds only those. Builds run in parallel.
+`--finishes` builds nothing: it writes the finishes in `style.py` into the exported models.
 """
 
 import json
@@ -205,13 +207,13 @@ def export(shape, path, linear_deflection=0.15, angular_deflection=0.15):
     path.parent.mkdir(parents=True, exist_ok=True)
     if not export_gltf(shape, str(path), binary=True, linear_deflection=linear_deflection, angular_deflection=angular_deflection):
         raise RuntimeError(f"export failed: {path}")
-    name_materials(path)
+    finish_materials(path)
     return path
 
 
-def name_materials(path):
-    """Rename each glTF material after its `style` material. The exporter only knows the
-    colours (it names materials `mat_<n>`); it writes them in linear RGB, as OCCT keeps them."""
+def finish_materials(path):
+    """Give each glTF material the name and the finish of its `style` material. The exporter only
+    knows the colours (it names materials `mat_<n>`); it writes them in linear RGB, as OCCT keeps them."""
     data = path.read_bytes()
     magic, version, _ = struct.unpack_from("<4sII", data)
     json_length, json_type = struct.unpack_from("<I4s", data, 12)
@@ -225,10 +227,13 @@ def name_materials(path):
 
     for gltf_material in document.get("materials", []):
         color = gltf_material["pbrMetallicRoughness"]["baseColorFactor"][:3]
-        found = [material for material in style.ALL if all(abs(a - b) < 1e-5 for a, b in zip(color, linear(material)))]
+        # By name if it already has one of ours (`--finishes`).
+        found = [material for material in style.ALL if material.name == gltf_material["name"]]
+        found = found or [material for material in style.ALL if all(abs(a - b) < 1e-5 for a, b in zip(color, linear(material)))]
         if len(found) != 1:
             raise RuntimeError(f"{path}: {gltf_material['name']} {color} is not exactly one style material: {found}")
         gltf_material["name"] = found[0].name
+        gltf_material["pbrMetallicRoughness"].update(metallicFactor=found[0].finish.metallic, roughnessFactor=found[0].finish.roughness)
 
     encoded = json.dumps(document, separators=(",", ":")).encode()
     encoded += b" " * (-len(encoded) % 4)
@@ -266,6 +271,10 @@ def render_previews(preview_dir, models):
 
 
 def main():
+    if sys.argv[1:] == ["--finishes"]:
+        for path in sorted(MODELS_DIR.glob("*.glb")):
+            finish_materials(path)
+        return
     arguments = [argument for argument in sys.argv[1:] if argument != "--render"]
     out_dir, named = pathlib.Path(arguments[0]).resolve(), arguments[1:]
     unknown = set(named) - set(GAME_MODELS)

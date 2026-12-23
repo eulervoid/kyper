@@ -22,7 +22,8 @@ use kyper_sim::megastructure::BOX_TRIANGLES;
 use kyper_sim::prelude::*;
 
 use crate::lighting::{
-    Finish, SceneBuffers, SceneMaterial, SightFog, overhang, plating_scene_material, scene_material,
+    Finish, ModelTexture, SceneBuffers, SceneMaterial, SightFog, overhang, plating_scene_material,
+    scene_material,
 };
 
 pub fn plugin(app: &mut App) {
@@ -78,10 +79,11 @@ impl FromWorld for MegastructureMaterials {
         let plating = plating_scene_material(
             &scene_buffers,
             Finish::HULL.apply(StandardMaterial {
-                // The vertex colours tint it.
+                // The vertices bring their colours and finishes ([`Coat`]).
                 base_color: Color::WHITE,
                 ..default()
             }),
+            world.resource::<ModelTexture>(),
         );
         let lamp = |color: LinearRgba| {
             scene_material(
@@ -195,27 +197,56 @@ const SEAM_SHADE: f32 = 0.45;
 const HAZARD_BAND: f32 = 0.55;
 const HAZARD_DASH: f32 = 0.7;
 const HAZARD_SLANT: f32 = 0.45;
-const HAZARD_PAINT: [f32; 4] = [0.42, 0.27, 0.04, 1.0];
-const HAZARD_DARK: [f32; 4] = [0.035, 0.033, 0.03, 1.0];
+const HAZARD_PAINT: Coat = Coat::new(Vec3::new(0.42, 0.27, 0.04), Finish::PAINT);
+const HAZARD_DARK: Coat = Coat::new(Vec3::new(0.035, 0.033, 0.03), Finish::PAINT);
 const HAZARD_LIFT: f32 = 0.03;
 
-/// A flat-shaded mesh being built: one normal per face, a colour per vertex.
+/// What a face is coated with: its colour (linear) and how it takes the light. Times a number,
+/// it is that much lighter.
+#[derive(Clone, Copy)]
+struct Coat {
+    color: Vec3,
+    finish: Finish,
+}
+
+impl Coat {
+    const fn new(color: Vec3, finish: Finish) -> Self {
+        Self { color, finish }
+    }
+}
+
+impl std::ops::Mul<f32> for Coat {
+    type Output = Self;
+
+    fn mul(self, shade: f32) -> Self {
+        Self {
+            color: self.color * shade,
+            ..self
+        }
+    }
+}
+
+/// A flat-shaded mesh being built: one normal per face, a colour and a finish per vertex.
 #[derive(Default)]
 struct FlatMesh {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     colors: Vec<[f32; 4]>,
+    /// Metallic and perceptual roughness (`SceneSurface::Model`).
+    finishes: Vec<[f32; 2]>,
     indices: Vec<u32>,
 }
 
 impl FlatMesh {
     /// A quad, counter-clockwise seen from where `normal` points.
-    fn quad(&mut self, points: [Vec3; 4], normal: Vec3, color: [f32; 4]) {
+    fn quad(&mut self, points: [Vec3; 4], normal: Vec3, coat: Coat) {
         let base = self.positions.len() as u32;
         for point in points {
             self.positions.push(point.to_array());
             self.normals.push(normal.to_array());
-            self.colors.push(color);
+            self.colors.push(coat.color.extend(1.0).to_array());
+            self.finishes
+                .push([coat.finish.metallic, coat.finish.perceptual_roughness]);
         }
         self.indices
             .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -229,6 +260,7 @@ impl FlatMesh {
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.finishes)
         .with_inserted_indices(Indices::U32(self.indices))
     }
 }
@@ -254,15 +286,15 @@ fn segment_mesh(segment: &MegastructureSegment, include: impl Fn(SlabKind) -> bo
         let corners = slab.corners();
         // A fixed shade per slab: 0.85..1.15.
         let shade = 0.85 + 0.3 * ((index as f32 * 0.618_034).fract());
-        let color = slab_color(slab.kind) * shade;
+        let coat = Coat::new(slab_color(slab.kind) * shade, Finish::HULL);
         // `BOX_TRIANGLES` comes in pairs, one face (a, b, c), (a, c, d) each.
         for face in BOX_TRIANGLES.chunks(2) {
             let [a, b, c] = face[0];
             let d = face[1][2];
             let quad = [a, b, c, d].map(|corner| corners[corner as usize]);
-            panelled_face(&mut mesh, quad, color, index);
+            panelled_face(&mut mesh, quad, coat, index);
         }
-        fittings::fit_out(&mut mesh, segment, index, color);
+        fittings::fit_out(&mut mesh, segment, index, coat);
         if crosses_plane(slab) {
             hazard_dashes(&mut mesh, slab, &crossing);
         }
@@ -276,9 +308,9 @@ fn crosses_plane(slab: &Slab) -> bool {
 }
 
 /// A face `quad` (counter-clockwise from outside) cut across its longer pair of edges into
-/// panels of slightly different shades of `color`, with a dark seam at the start of each
+/// panels of slightly different shades of `coat`, with a dark seam at the start of each
 /// but the first.
-fn panelled_face(mesh: &mut FlatMesh, quad: [Vec3; 4], color: Vec3, slab_index: usize) {
+fn panelled_face(mesh: &mut FlatMesh, quad: [Vec3; 4], coat: Coat, slab_index: usize) {
     let normal = (quad[1] - quad[0])
         .cross(quad[2] - quad[0])
         .normalize_or_zero();
@@ -308,13 +340,13 @@ fn panelled_face(mesh: &mut FlatMesh, quad: [Vec3; 4], color: Vec3, slab_index: 
         );
         let panel_shade =
             0.88 + 0.24 * ((panel as f32 * 0.754_877 + slab_index as f32 * 0.31).fract());
-        let panel_color = (color * panel_shade).extend(1.0).to_array();
+        let panel_coat = coat * panel_shade;
         if panel > 0 {
-            let seam_color = (color * SEAM_SHADE).extend(1.0).to_array();
-            mesh.quad(strip(from, from + seam), normal, seam_color);
-            mesh.quad(strip(from + seam, to), normal, panel_color);
+            let seam_coat = coat * SEAM_SHADE;
+            mesh.quad(strip(from, from + seam), normal, seam_coat);
+            mesh.quad(strip(from + seam, to), normal, panel_coat);
         } else {
-            mesh.quad(strip(from, to), normal, panel_color);
+            mesh.quad(strip(from, to), normal, panel_coat);
         }
     }
 }
@@ -354,7 +386,7 @@ fn hazard_dashes(mesh: &mut FlatMesh, slab: &Slab, crossing: &[&Slab]) {
             if covered {
                 continue;
             }
-            let color = if index % 2 == 0 {
+            let coat = if index % 2 == 0 {
                 HAZARD_PAINT
             } else {
                 HAZARD_DARK
@@ -364,7 +396,7 @@ fn hazard_dashes(mesh: &mut FlatMesh, slab: &Slab, crossing: &[&Slab]) {
             mesh.quad(
                 [from, to, to + inner, from + inner].map(|point| point + lift),
                 normal,
-                color,
+                coat,
             );
         }
     }

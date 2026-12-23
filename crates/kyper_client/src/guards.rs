@@ -31,7 +31,9 @@ use kyper_sim::{TICK_HZ, prelude::*};
 use crate::GameState;
 use crate::camera::PlayerView;
 use crate::hud::{HudNotice, MatchBar, column_rule};
-use crate::lighting::{Finish, LightPool, SceneBuffers, SceneMaterial, SightFog, scene_material};
+use crate::lighting::{
+    Finish, LightPool, ModelTexture, SceneBuffers, SceneMaterial, SightFog, model_scene_material,
+};
 use crate::models::{Model, Models, load_module_model};
 use crate::render::{BEAM_Z, LocalSight, SightGizmos};
 use crate::ship_model::ShipModelPart;
@@ -106,8 +108,8 @@ pub fn plugin(app: &mut App) {
 pub struct GuardModelAssets {
     /// The GuardShips' hull; `None` if it failed to load.
     ship: Option<GuardShipModel>,
-    /// White and glossy, for the hull's vertex colours: near-black, so the lights and the
-    /// star's sheen draw its shape.
+    /// White, for the hull's vertex colours and finishes: near-black and glossy, so the lights
+    /// and the star's sheen draw its shape.
     hull: Handle<SceneMaterial>,
     running_light: Handle<SceneMaterial>,
     accent: Handle<SceneMaterial>,
@@ -133,6 +135,7 @@ impl FromWorld for GuardModelAssets {
             running_lights: model.glow.map(|mesh| meshes.add(mesh)),
         });
         let scene_buffers = world.resource::<SceneBuffers>().clone();
+        let model_texture = world.resource::<ModelTexture>().clone();
         let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
         let mut lit = |finish: Finish, base_color: Color, emissive: LinearRgba| {
             let base = finish.apply(StandardMaterial {
@@ -140,7 +143,12 @@ impl FromWorld for GuardModelAssets {
                 emissive,
                 ..default()
             });
-            materials.add(scene_material(&scene_buffers, base, SightFog::Fogged))
+            materials.add(model_scene_material(
+                &scene_buffers,
+                base,
+                &model_texture,
+                SightFog::Fogged,
+            ))
         };
         Self {
             ship,

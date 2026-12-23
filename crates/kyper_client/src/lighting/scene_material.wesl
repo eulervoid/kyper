@@ -13,6 +13,8 @@ import super::visibility::{view_index, drawn_clarity, glimpsed, dithered_out};
 import super::slice_visibility::{in_sight, out_of_sight};
 import super::scene_lighting::apply_scene_lighting;
 import super::plane_depth::{cut_away, depth_hazed, waterline};
+import super::rock_surface::{rock_surface, ROCK_PERIOD};
+import super::model_surface::model_surface;
 
 /// `SceneParams` in `scene_material.rs`. `scene_prepass.wesl` reads the start of it too.
 struct SceneParams {
@@ -30,6 +32,9 @@ struct SceneParams {
 // `RockTextures::crystals`: r = distance to the edge of a cell, g = how thickly crystals grow,
 // b = a random value per cell.
 @group(constants::MATERIAL_BIND_GROUP) @binding(106) var crystal_texture: texture_3d<f32>;
+// `ModelTexture`.
+@group(constants::MATERIAL_BIND_GROUP) @binding(107) var model_texture: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(108) var model_sampler: sampler;
 
 /// `SightFog` in `scene_material.rs`.
 const SIGHT_FOG_FOGGED: u32 = 0u;
@@ -37,13 +42,8 @@ const SIGHT_FOG_FOGGED: u32 = 0u;
 /// `SceneSurface` in `scene_material.rs`.
 const SURFACE_ROCK: u32 = 1u;
 const SURFACE_PLATING: u32 = 2u;
-/// The rock texture repeats every this many metres of source space.
-const ROCK_PERIOD: f32 = 8.0;
-/// How far the rock texture's grain tilts the normal, at its period and at the finer
-/// scale it is read at again (`ROCK_FINE_SCALE` times smaller).
-const ROCK_GRAIN: f32 = 0.35;
-const ROCK_FINE_GRAIN: f32 = 0.2;
-const ROCK_FINE_SCALE: f32 = 2.7;
+/// The CAD models (`model_surface.wesl`).
+const SURFACE_MODEL: u32 = 3u;
 /// Faint light from straight above on rocks only, so tops turned away from the low star
 /// still show their shape (ships in star shadow stay dark).
 const ROCK_SKY_LIGHT: vec3<f32> = vec3(0.055, 0.062, 0.08);
@@ -68,31 +68,6 @@ fn rock_sky_light(normal: vec3<f32>) -> vec3<f32> {
         light += ROCK_FILL_LIGHT * max((dot(normal, away) + 0.2) / 1.2, 0.0);
     }
     return light;
-}
-
-/// A rock's surface at `source` (source-space position, m): its shading normal tilted by
-/// the grain, and how its colour varies (pits and cracks darker, broad patches a little
-/// warmer or cooler).
-struct RockSurface {
-    normal: vec3<f32>,
-    tint: vec3<f32>,
-}
-
-fn rock_surface(source: vec3<f32>, normal: vec3<f32>, instance_index: u32) -> RockSurface {
-    let coarse = textureSample(rock_texture, rock_sampler, source / ROCK_PERIOD);
-    let fine = textureSample(rock_texture, rock_sampler, source * ROCK_FINE_SCALE / ROCK_PERIOD + 0.37);
-    let broad = textureSample(rock_texture, rock_sampler, source / (ROCK_PERIOD * 5.0) + 0.61).a;
-    let gradient = (coarse.rgb * 2.0 - 1.0) * ROCK_GRAIN + (fine.rgb * 2.0 - 1.0) * ROCK_FINE_GRAIN;
-    // Source space turns with the rock (its squash is left out: the grain is a look).
-    let world_gradient = (mesh_functions::get_world_from_local(instance_index) * vec4(gradient, 0.0)).xyz;
-    let along_surface = world_gradient - dot(world_gradient, normal) * normal;
-    var surface: RockSurface;
-    surface.normal = normalize(normal - along_surface);
-    let height = coarse.a * 0.65 + fine.a * 0.35;
-    let pits = mix(0.35, 1.0, smoothstep(0.12, 0.5, height));
-    let warmth = smoothstep(0.3, 0.7, broad);
-    surface.tint = pits * mix(vec3(0.9, 0.92, 0.96), vec3(1.07, 1.02, 0.96), warmth);
-    return surface;
 }
 
 /// Crystals fill the cracks between the rock's cells, the wider (share of a cell) the thicker
@@ -171,10 +146,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     @if(VERTEX_UVS_A && VERTEX_UVS_B)
     {
         if params.surface == SURFACE_ROCK {
-            let rock = rock_surface(vec3(in.uv, in.uv_b.x), pbr_input.N, in.instance_index);
-            pbr_input.N = rock.normal;
-            pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * rock.tint, pbr_input.material.base_color.a);
-            sky = rock_sky_light(rock.normal);
+            pbr_input = rock_surface(
+                pbr_input,
+                vec3(in.uv, in.uv_b.x),
+                u32(round(in.uv_b.y)),
+                in.instance_index,
+                rock_texture,
+                crystal_texture,
+                rock_sampler,
+            );
+            sky = rock_sky_light(pbr_input.N);
             if params.crystals.a > 0.0 {
                 let crystals = crystal_surface(vec3(in.uv, in.uv_b.x));
                 pbr_input.material.base_color = vec4(
@@ -184,6 +165,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
                 crystal_glow = params.crystals.rgb * crystals.glow;
             }
         }
+    }
+    if params.surface == SURFACE_MODEL || params.surface == SURFACE_PLATING {
+        @if(VERTEX_UVS_A)
+        {
+            // A model's vertices carry the finish of their material (`models.rs`).
+            pbr_input.material.metallic = in.uv.x;
+            pbr_input.material.perceptual_roughness = in.uv.y;
+        }
+        let in_model = mesh_functions::get_local_from_world(in.instance_index) * in.world_position;
+        pbr_input = model_surface(pbr_input, in_model.xyz, in.instance_index, model_texture, model_sampler);
     }
     var out: FragmentOutput;
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {

@@ -35,6 +35,7 @@ use super::{
 };
 use crate::GameState;
 use crate::camera::PlayerView;
+use crate::lighting::{ModelTexture, PreviewMaterial, preview_material};
 use crate::render::LOCAL_SHIP_COLOR;
 use crate::ship_model::{ShipModelAssets, insert_ship_model};
 use crate::ui::{self, GAP, TEXT_SIZE, UiFont, colors};
@@ -1553,19 +1554,22 @@ const PREVIEW_VIEW_HEIGHT: f32 = 11.0;
 /// them out of every other view anyway.
 const PREVIEW_ORIGIN: Vec3 = Vec3::new(-10_000.0, 0.0, 0.0);
 
-/// The preview's materials, lit by Bevy's lights instead of the match's lighting.
+/// The preview's materials, lit by Bevy's lights instead of the match's lighting, with the
+/// same finishes on the models.
 #[derive(Resource)]
 struct PreviewMaterials {
-    model: ShipModelAssets<StandardMaterial>,
-    livery: Handle<StandardMaterial>,
+    model: ShipModelAssets<PreviewMaterial>,
+    livery: Handle<PreviewMaterial>,
 }
 
 impl FromWorld for PreviewMaterials {
     fn from_world(world: &mut World) -> Self {
-        let model = ShipModelAssets::<StandardMaterial>::from_world(world);
-        let livery = world
-            .resource_mut::<Assets<StandardMaterial>>()
-            .add(LOCAL_SHIP_COLOR);
+        let model = ShipModelAssets::<PreviewMaterial>::from_world(world);
+        let livery = preview_material(
+            StandardMaterial::from_color(LOCAL_SHIP_COLOR),
+            world.resource::<ModelTexture>(),
+        );
+        let livery = world.resource_mut::<Assets<PreviewMaterial>>().add(livery);
         Self { model, livery }
     }
 }

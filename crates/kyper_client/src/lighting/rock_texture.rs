@@ -1,14 +1,14 @@
 //! The rock surface's detail, finer than the rock meshes (`asteroid_mesh`): a solid texture
 //! in the rock's source space, so it sticks to a spinning rock, runs on across the faces a
 //! chip cuts, and continues from one fragment to the next. Scene materials with
-//! `SceneSurface::Rock` read it for detail normals, darker pits and cracks, a slight
-//! colour variation and the crystals in the rock (`scene_material.wesl`). Detail normals throw no
+//! `SceneSurface::Rock` read it for detail normals, darker pits and cracks, the patches,
+//! layers and roughness of the kind of stone (`rock_surface.wesl`) and the crystals in the rock. Detail normals throw no
 //! shadows, so at the low star they add grain without the dark blotches bumps in the mesh
 //! would.
 
 use bevy::prelude::*;
 
-use super::noise_texture::{random_sequence, tiling_image, tiling_value_noise};
+use super::noise_texture::{mipmapped_tiling_image, random_sequence, tiling_value_noise};
 
 /// Texels along each side of the texture.
 const ROCK_TEXELS: usize = 64;
@@ -121,8 +121,8 @@ fn bake_rock_textures() -> (Image, Image) {
         })
         .collect();
     (
-        tiling_image(ROCK_TEXELS, data),
-        tiling_image(ROCK_TEXELS, crystals),
+        mipmapped_tiling_image(ROCK_TEXELS, data),
+        mipmapped_tiling_image(ROCK_TEXELS, crystals),
     )
 }
 

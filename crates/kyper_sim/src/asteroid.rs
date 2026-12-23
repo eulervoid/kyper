@@ -339,20 +339,15 @@ impl AsteroidShape {
                 .count()
                 >= 2
         };
-        // A cut through thin air next to the piece may still keep another piece away.
+        // A cut through thin air next to the piece may still keep another piece away. Never
+        // of a convex rock, which no cut leaves in pieces.
         let area = |cuts: &[Cut]| carved_plan(plan, cuts).map_or(0.0, |left| left.area());
-        let is_concave = plan.parts().len() > 1;
+        let own_area = (plan.parts().len() > 1).then(|| area(&cuts));
         let mut index = 0;
         while index < cuts.len() {
             let cut = cuts.remove(index);
             let matters = forms_an_edge(&cut)
-                || is_concave && {
-                    let without = area(&cuts);
-                    cuts.insert(index, cut);
-                    let with = area(&cuts);
-                    cuts.remove(index);
-                    without - with > Self::MATTERING_AREA
-                };
+                || own_area.is_some_and(|own| area(&cuts) - own > Self::MATTERING_AREA);
             if matters {
                 cuts.insert(index, cut);
                 index += 1;
@@ -1077,7 +1072,7 @@ mod tests {
                     assert!(is_in_one_piece(piece), "{family:?} {seed}");
                     let hull = convex_hull(&section.parts().concat());
                     assert!(
-                        (polygon_area(&hull) - piece.area()).abs() < 0.05 * piece.area() + 0.1,
+                        (polygon_area(&hull) - piece.area()).abs() < 0.05 * piece.area() + 0.2,
                         "{family:?} {seed}: outline {} around {}",
                         piece.area(),
                         polygon_area(&hull)

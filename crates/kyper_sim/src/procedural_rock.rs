@@ -470,11 +470,17 @@ pub(crate) fn procedural_rock(
             let inwards = width * dent;
             let offset = to_outline * inwards;
             let swollen = latitude * half_height * (1.0 + style.lumps * lumpiness * lump);
+            // Never below the top of the side band: a facet that dipped lower would leave a rim
+            // standing around the rock. Hardly rising, so it stays in the shadow of the rest.
+            let least = latitude.min(ROCK_SIDE_BAND) + 0.1 * (latitude - ROCK_SIDE_BAND).max(0.0);
             let cap = &caps[usize::from(direction.z < 0.0)];
             let bow = FACET_BOW * half_height * inwards * inwards;
             let faceted = smooth_min(cap.height_at(offset, blend) - bow, swollen, blend);
-            let height =
-                (swollen + (faceted - swollen) * lumpiness).max(latitude * half_height * 0.45);
+            let height = -smooth_min(
+                -(swollen + (faceted - swollen) * lumpiness),
+                -least * half_height,
+                0.2 * lumpiness * half_height,
+            );
             (plan.heart + offset).extend((height * plan.height_share(offset)).copysign(direction.z))
         })
         .collect();

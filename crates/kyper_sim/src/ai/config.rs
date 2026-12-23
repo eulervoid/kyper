@@ -19,7 +19,8 @@ pub struct AiConfig {
     /// How long (ticks) a pilot takes to open fire on an enemy it just spotted.
     pub reaction_ticks: u32,
     /// In a fight, pilots fire their guns in bursts of `burst_ticks`, then pause for
-    /// `burst_pause_ticks`. The mining laser burns for as long as it is on target.
+    /// `burst_pause_ticks`. The charge cannon charges fully for every shot instead, and the
+    /// mining laser burns for as long as it is on target.
     pub burst_ticks: u32,
     pub burst_pause_ticks: u32,
     /// Call a transport and evacuate once the hold is this full (0..1).

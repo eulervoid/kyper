@@ -94,6 +94,33 @@ pub(super) fn is_charging(weapon: &Weapon, tick: SimTick, after_ticks: u32) -> b
     }
 }
 
+/// Whether to hold the trigger of `weapon` in a fight at `tick`, from `fire_from_tick` on, once
+/// the pilot has reacted. Guns fire in bursts; the charge cannon charges fully for every shot,
+/// which is pause enough; the laser burns for as long as it is `on_target`.
+pub(crate) fn fight_trigger(
+    weapon: &Weapon,
+    on_target: bool,
+    fire_from_tick: u64,
+    tick: SimTick,
+    configs: &WeaponConfigs,
+    config: &AiConfig,
+) -> bool {
+    let since = tick.0.checked_sub(fire_from_tick);
+    match weapon {
+        Weapon::MiningLaser(_) => on_target,
+        Weapon::ChargeCannon(_) => {
+            let reacted = since.is_some();
+            // It keeps a charge begun at another enemy: letting go would waste it.
+            (reacted || is_charging(weapon, tick, 0))
+                && configs.sustained_trigger(weapon, reacted && on_target, tick.0)
+        }
+        Weapon::Cannon(_) | Weapon::GrenadeLauncher(_) => {
+            let burst_cycle = (config.burst_ticks + config.burst_pause_ticks).max(1) as u64;
+            on_target && since.is_some_and(|since| since % burst_cycle < config.burst_ticks as u64)
+        }
+    }
+}
+
 /// Whether an enemy can't answer for a moment, so it pays to close in: its shield is broken,
 /// its gun overheated or being swapped in, or its charge cannon far from full. A grenade
 /// launcher reloads faster than a pilot gets there and back.

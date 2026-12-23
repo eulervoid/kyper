@@ -65,6 +65,7 @@ use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipConfig, nearest_distance, spawn_ship};
 use crate::weapon::{WeaponKind, Weapons};
 use crate::{SimSet, is_authoritative};
+pub(crate) use combat::fight_trigger;
 pub use combat::{CircleDirection, StationaryFighter, Weave};
 pub use config::AiConfig;
 use flying::fly_to_goals;

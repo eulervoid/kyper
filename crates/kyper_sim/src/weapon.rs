@@ -221,6 +221,11 @@ impl ChargeCannonConfig {
     pub fn charge(&self, since_tick: u64, tick: u64) -> f32 {
         (tick.saturating_sub(since_tick) as f32 / self.full_charge_ticks.max(1) as f32).min(1.0)
     }
+
+    /// Damage of a shot fired at `charge` (`0..=1`).
+    pub fn damage(&self, charge: f32) -> f32 {
+        self.min_damage + (self.max_damage - self.min_damage) * charge
+    }
 }
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -342,17 +347,30 @@ impl WeaponConfigs<'_> {
     /// it is `on_target`: the cannon short of overheating, the charge cannon until fully
     /// charged.
     pub fn sustained_trigger(&self, weapon: &Weapon, on_target: bool, tick: u64) -> bool {
+        self.destroying_trigger(weapon, f32::INFINITY, on_target, tick)
+    }
+
+    /// Like [`WeaponConfigs::sustained_trigger`], at an unshielded target with `health` left:
+    /// the charge cannon charges no longer than it takes to destroy it with one shot.
+    pub fn destroying_trigger(
+        &self,
+        weapon: &Weapon,
+        health: f32,
+        on_target: bool,
+        tick: u64,
+    ) -> bool {
         match weapon {
             Weapon::MiningLaser(_) => on_target,
             Weapon::Cannon(cannon) => match cannon.heat {
                 Heat::Firing(level) => on_target && level + self.cannon.heat_per_shot < 1.0,
                 Heat::Overheated { .. } => false,
             },
-            // Charge whenever it can, and let go once full and on target.
+            // Charge whenever it can, and let go once charged enough and on target.
             Weapon::ChargeCannon(charge_cannon) => match charge_cannon.charge {
                 Charge::Idle => true,
                 Charge::Charging { since_tick } => {
-                    !on_target || self.charge_cannon.charge(since_tick, tick) < 1.0
+                    let charge = self.charge_cannon.charge(since_tick, tick);
+                    !on_target || charge < 1.0 && self.charge_cannon.damage(charge) < health
                 }
             },
             Weapon::GrenadeLauncher(_) => on_target,
@@ -841,8 +859,7 @@ fn fire_charge_cannon(
                     expires_tick: tick.0 + config.lifetime_ticks as u64,
                     kind: ProjectileKind::Charged { charge },
                     payload: Payload::Impact {
-                        damage: config.min_damage
-                            + (config.max_damage - config.min_damage) * charge,
+                        damage: config.damage(charge),
                         impulse: config.hit_impulse * charge,
                     },
                 },

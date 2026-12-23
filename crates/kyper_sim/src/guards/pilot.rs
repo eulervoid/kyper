@@ -7,14 +7,14 @@ use avian2d::prelude::*;
 use bevy::prelude::*;
 
 use super::{GuardConfig, GuardShip};
-use crate::ai::{AiConfig, Airspace, Craft, FlightCourse};
+use crate::ai::{AiConfig, Airspace, Craft, FlightCourse, fight_trigger};
 use crate::input::{ShipInput, Steering};
 use crate::light::Sight;
 use crate::seeker::Seeker;
 use crate::ship::{ShipInactive, Turret};
 use crate::ship_stats::ShipStats;
 use crate::transport::Transport;
-use crate::weapon::{WeaponConfigs, WeaponKind, Weapons};
+use crate::weapon::{WeaponConfigs, Weapons};
 use crate::{SimTick, TICK_HZ};
 
 /// The Guard flying a [`GuardShip`]: its squad's latest order. Authoritative only.
@@ -202,25 +202,21 @@ pub(crate) fn fly_guards(
                             .moving_with(target_velocity);
                         let aim = intercept(target_position, target_velocity);
                         next.aim = Rot2::radians(pilot.aim_error) * aim;
-                        let burst_cycle =
-                            (ai_config.burst_ticks + ai_config.burst_pause_ticks).max(1) as u64;
-                        let in_burst = tick.0.checked_sub(fire_from_tick).is_some_and(|since| {
-                            since % burst_cycle < ai_config.burst_ticks as u64
-                        });
-                        let trigger = match weapon {
-                            WeaponKind::MiningLaser => tick.0 >= fire_from_tick,
-                            WeaponKind::Cannon
-                            | WeaponKind::ChargeCannon
-                            | WeaponKind::GrenadeLauncher => in_burst,
-                        };
                         // Only at a target it sees itself, like everyone; transports are
                         // always visible.
                         let sees = sight.visible.contains(&target) || transports.contains(target);
-                        next.fire = trigger
-                            && sees
+                        let on_target = sees
                             && barrel.angle_to(next.aim).abs() < ai_config.fire_tolerance
                             && aim.length() < range
                             && clear_line(next.aim, aim.length());
+                        next.fire = fight_trigger(
+                            weapons.active(),
+                            on_target,
+                            fire_from_tick,
+                            *tick,
+                            &weapon_configs,
+                            &ai_config,
+                        );
                     }
                 }
             }

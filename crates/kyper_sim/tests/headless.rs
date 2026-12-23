@@ -5895,6 +5895,8 @@ fn ai_duels() {
     for (weapon, enemy_weapon) in [
         (Cannon, Cannon),
         (ChargeCannon, ChargeCannon),
+        (ChargeCannon, Cannon),
+        (Cannon, ChargeCannon),
         (GrenadeLauncher, GrenadeLauncher),
         (Cannon, GrenadeLauncher),
         (GrenadeLauncher, Cannon),
@@ -6029,6 +6031,75 @@ fn ai_hit_chances() {
                 100.0 * damage_share_landed(weapon, aim, true),
             );
         }
+    }
+}
+
+/// The damage per second a pilot with `weapon` fires in a fight and lands on a ship that
+/// strafes back and forth, over 30 s on each of 6 seeds. Neither wears down.
+fn damage_rates_in_a_fight(weapon: WeaponKind) -> (f32, f32) {
+    const SECS: u32 = 30;
+    let seeds: Vec<u64> = (0..6).collect();
+    let totals: Vec<(f32, f32)> = std::thread::scope(|scope| {
+        let runs: Vec<_> = seeds
+            .iter()
+            .map(|&seed| {
+                scope.spawn(move || {
+                    let mut app = duel_app(seed);
+                    // It stands its ground against any weapon.
+                    app.world_mut().resource_mut::<AiConfig>().flee_odds = 0.0;
+                    let pilot = spawn_test_ai(&mut app, Vec2::new(-12.0, 0.0));
+                    let target = spawn_test_ship(&mut app, Vec2::new(12.0, 0.0));
+                    fit_weapon(&mut app, pilot, weapon);
+                    let mut fired = std::collections::HashMap::new();
+                    let mut landed = 0.0;
+                    for tick in 0..64 * SECS {
+                        let way = if tick / 64 % 2 == 0 { 1.0 } else { -1.0 };
+                        app.world_mut().entity_mut(target).insert(ShipInput {
+                            steering: Steering::Absolute {
+                                thrust: Vec2::Y * way,
+                            },
+                            ..default()
+                        });
+                        app.update();
+                        for ship in [pilot, target] {
+                            let mut shield = app.world_mut().get_mut::<Shield>(ship).unwrap();
+                            if ship == target {
+                                landed += shield.max - shield.charge;
+                            }
+                            shield.charge = shield.max;
+                        }
+                        let mut shots = app.world_mut().query::<&Projectile>();
+                        for shot in shots.iter(app.world()).filter(|p| p.shooter == pilot) {
+                            let damage = match shot.payload {
+                                Payload::Impact { damage, .. } => damage,
+                                Payload::Burst(Burst::Blast(blast)) => blast.damage,
+                                Payload::Burst(Burst::Emp(_)) => 0.0,
+                            };
+                            fired.insert(shot.fired_tick, damage);
+                        }
+                    }
+                    (fired.values().sum::<f32>(), landed)
+                })
+            })
+            .collect();
+        runs.into_iter().map(|run| run.join().unwrap()).collect()
+    });
+    let secs = (SECS as usize * totals.len()) as f32;
+    let (fired, landed) = totals
+        .iter()
+        .fold((0.0, 0.0), |sum, run| (sum.0 + run.0, sum.1 + run.1));
+    (fired / secs, landed / secs)
+}
+
+/// What pilots fire and land in a fight, against the sustained rate they reckon with when
+/// they weigh one. Run with `--ignored --nocapture`.
+#[test]
+#[ignore]
+fn ai_damage_rates() {
+    use WeaponKind::{Cannon, ChargeCannon, GrenadeLauncher};
+    for weapon in [Cannon, ChargeCannon, GrenadeLauncher] {
+        let (fired, landed) = damage_rates_in_a_fight(weapon);
+        println!("{weapon:?}: fires {fired:.1} damage a second, lands {landed:.1}");
     }
 }
 
@@ -9464,24 +9535,64 @@ fn ai_shoots_a_scavenger_for_its_crystals() {
 /// A seeker comes for an AI pilot in the open; the pilot shoots it before it gets close.
 #[test]
 fn ai_shoots_down_a_seeker_hunting_it() {
+    for weapon in [WeaponKind::Cannon, WeaponKind::ChargeCannon] {
+        let mut app = empty_app();
+        let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+        fit_weapon(&mut app, ai, weapon);
+        let seeker = spawn_test_seeker(&mut app, Vec2::new(0.0, 25.0));
+        run_until(&mut app, 64 * 5, |app| {
+            app.world().get_entity(seeker).is_err()
+        });
+        assert!(
+            app.world().get_entity(seeker).is_err(),
+            "the seeker should be gone ({weapon:?})"
+        );
+        for _ in 0..4 {
+            app.update();
+        }
+        assert!(
+            shield(&app, ai) >= 90.0,
+            "the seeker should go off out of reach of the {weapon:?}: {}",
+            shield(&app, ai)
+        );
+    }
+}
+
+/// In a fight, a pilot charges its charge cannon fully for every shot, after its reaction
+/// time.
+#[test]
+fn ai_charges_fully_for_every_shot_in_a_fight() {
     let mut app = empty_app();
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
-    let seeker = spawn_test_seeker(&mut app, Vec2::new(0.0, 25.0));
-    run_until(&mut app, 64 * 5, |app| {
-        app.world().get_entity(seeker).is_err()
-    });
-    assert!(
-        app.world().get_entity(seeker).is_err(),
-        "the seeker should be gone"
-    );
-    for _ in 0..4 {
+    let enemy = spawn_test_ship(&mut app, Vec2::new(0.0, 20.0));
+    fit_weapon(&mut app, ai, WeaponKind::ChargeCannon);
+    let mut charges = std::collections::BTreeMap::new();
+    for _ in 0..64 * 12 {
         app.update();
+        // Neither wears down.
+        for ship in [ai, enemy] {
+            let mut shield = app.world_mut().get_mut::<Shield>(ship).unwrap();
+            shield.charge = shield.max;
+        }
+        let mut shots = app.world_mut().query::<&Projectile>();
+        for shot in shots.iter(app.world()).filter(|shot| shot.shooter == ai) {
+            let ProjectileKind::Charged { charge } = shot.kind else {
+                panic!("a charge cannon fires charged shots, not {:?}", shot.kind);
+            };
+            charges.insert(shot.fired_tick, charge);
+        }
     }
     assert!(
-        shield(&app, ai) >= 90.0,
-        "the seeker should go off out of reach: {}",
-        shield(&app, ai)
+        charges.len() >= 4 && charges.values().all(|&charge| charge == 1.0),
+        "fired at tick, charge: {charges:?}"
     );
+    let first = *charges.keys().next().unwrap();
+    let earliest = app.world().resource::<AiConfig>().reaction_ticks
+        + app
+            .world()
+            .resource::<ChargeCannonConfig>()
+            .full_charge_ticks;
+    assert!(first >= earliest as u64, "it reacts first: {first}");
 }
 
 #[test]
@@ -11438,20 +11549,26 @@ fn a_scout_flies_to_a_noise() {
 /// scout like for a ship.
 #[test]
 fn ai_ships_shoot_a_signalling_scout_and_mines_arm_for_scouts() {
-    let mut app = empty_app();
-    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
-    let scout = spawn_test_scout(&mut app, Vec2::new(0.0, 25.0));
-    run_until(&mut app, 32, |app| {
-        matches!(ai_goal(app, ai), AiGoal::ShootScout { .. })
-    });
-    assert!(
-        matches!(ai_goal(&app, ai), AiGoal::ShootScout { scout: shooting, .. } if shooting == scout)
-    );
-    run_until(&mut app, 64 * 3, |app| {
-        app.world().get_entity(scout).is_err()
-    });
-    // After its reaction time, so most often only once the signal is done.
-    assert!(app.world().get_entity(scout).is_err(), "shot down");
+    for weapon in [WeaponKind::Cannon, WeaponKind::ChargeCannon] {
+        let mut app = empty_app();
+        let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+        fit_weapon(&mut app, ai, weapon);
+        let scout = spawn_test_scout(&mut app, Vec2::new(0.0, 25.0));
+        run_until(&mut app, 32, |app| {
+            matches!(ai_goal(app, ai), AiGoal::ShootScout { .. })
+        });
+        assert!(
+            matches!(ai_goal(&app, ai), AiGoal::ShootScout { scout: shooting, .. } if shooting == scout)
+        );
+        run_until(&mut app, 64 * 3, |app| {
+            app.world().get_entity(scout).is_err()
+        });
+        // After its reaction time, so most often only once the signal is done.
+        assert!(
+            app.world().get_entity(scout).is_err(),
+            "shot down with the {weapon:?}"
+        );
+    }
 
     let mut app = empty_app();
     spawn_test_scout(&mut app, Vec2::ZERO);

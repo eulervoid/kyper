@@ -7,8 +7,8 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use super::combat::{
-    StationaryFighter, Weave, circle, dodge, face, medium_distance, preferred_distance,
-    strafe_direction,
+    StationaryFighter, Weave, circle, dodge, face, fight_trigger, medium_distance,
+    preferred_distance, strafe_direction,
 };
 use super::goals::combat_weapon;
 use super::loot::{LootSense, Room};
@@ -25,7 +25,7 @@ use crate::crystal::CrystalDeposit;
 use crate::drill::{Drill, DrillConfig};
 use crate::extraction_zone::ExtractionZone;
 use crate::grappler::Grappler;
-use crate::health::Shield;
+use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig};
 use crate::input::{CarriedCanister, InventoryAction, ShipInput, Steering};
 use crate::inventory::{InventoryConfig, within_reach};
@@ -62,6 +62,7 @@ pub(super) struct FlightWorld<'w, 's> {
     obstacles: Query<'w, 's, (), Or<(With<Asteroid>, With<MegastructureSegment>)>>,
     bodies: Query<'w, 's, (&'static Position, Option<&'static LinearVelocity>)>,
     ships: Query<'w, 's, (&'static Shield, &'static Weapons), With<Ship>>,
+    healths: Query<'w, 's, &'static Health>,
     projectiles: Query<
         'w,
         's,
@@ -158,6 +159,20 @@ impl Cockpit<'_> {
 
     fn on_target(&self, aim: Vec2, tolerance: f32) -> bool {
         self.barrel.angle_to(aim).abs() < tolerance
+    }
+
+    /// Whether to hold the trigger to shoot down `target`, small and unshielded, aiming at
+    /// `aim`.
+    fn shoots_down(&self, world: &FlightWorld, target: Entity, aim: Vec2) -> bool {
+        let health = world.healths.get(target).map_or(0.0, |h| h.current);
+        let on_target =
+            self.on_target(aim, world.config.fire_tolerance) && self.in_range(aim.length());
+        world.weapon_configs.destroying_trigger(
+            self.weapons.active(),
+            health,
+            on_target,
+            world.tick.0,
+        )
     }
 
     /// Seek `target`, by way of an opening if the megastructure is in the way. `velocity`
@@ -460,8 +475,7 @@ fn shoot_seeker(
         return FlightCourse::STOP;
     };
     next.aim = cockpit.intercept(world, target.0, target_velocity.map_or(Vec2::ZERO, |v| v.0));
-    next.fire =
-        cockpit.on_target(next.aim, config.fire_tolerance) && cockpit.in_range(next.aim.length());
+    next.fire = cockpit.shoots_down(world, seeker, next.aim);
     let offset = target.0 - cockpit.here;
     let away = cockpit.here - offset.normalize_or(Vec2::X) * config.engage_range;
     cockpit.steer(world, cockpit.velocity, away, config.cruise_speed, 0.0)
@@ -481,9 +495,7 @@ fn shoot_scout(
         return FlightCourse::STOP;
     };
     next.aim = cockpit.intercept(world, target.0, target_velocity.map_or(Vec2::ZERO, |v| v.0));
-    next.fire = world.tick.0 >= fire_from_tick
-        && cockpit.on_target(next.aim, config.fire_tolerance)
-        && cockpit.in_range(next.aim.length());
+    next.fire = world.tick.0 >= fire_from_tick && cockpit.shoots_down(world, scout, next.aim);
     let offset = target.0 - cockpit.here;
     if cockpit.in_range(offset.length() * 1.5) {
         FlightCourse::STOP
@@ -672,8 +684,8 @@ fn take_cover(
     course
 }
 
-/// Lead an enemy at `target`, misjudging it, and fire in bursts after the reaction time; the
-/// laser burns for as long as it is on target.
+/// Lead an enemy at `target`, misjudging it, and fire after the reaction time as
+/// [`fight_trigger`] says.
 fn shoot(
     cockpit: &Cockpit,
     world: &FlightWorld,
@@ -685,19 +697,16 @@ fn shoot(
     let config = &world.config;
     let intercept = cockpit.intercept(world, target, target_velocity);
     next.aim = Rot2::radians(cockpit.aim_error) * intercept;
-    let burst_cycle = (config.burst_ticks + config.burst_pause_ticks).max(1) as u64;
-    let in_burst = world
-        .tick
-        .0
-        .checked_sub(fire_from_tick)
-        .is_some_and(|since| since % burst_cycle < config.burst_ticks as u64);
-    let trigger = match cockpit.weapon {
-        WeaponKind::MiningLaser => true,
-        WeaponKind::Cannon | WeaponKind::ChargeCannon | WeaponKind::GrenadeLauncher => in_burst,
-    };
-    next.fire = trigger
-        && cockpit.on_target(next.aim, config.fire_tolerance)
-        && cockpit.in_range(intercept.length());
+    let on_target =
+        cockpit.on_target(next.aim, config.fire_tolerance) && cockpit.in_range(intercept.length());
+    next.fire = fight_trigger(
+        cockpit.weapons.active(),
+        on_target,
+        fire_from_tick,
+        *world.tick,
+        &world.weapon_configs,
+        config,
+    );
 }
 
 /// Slowly, lights on, sweeping the headlight across the course on the way and all around

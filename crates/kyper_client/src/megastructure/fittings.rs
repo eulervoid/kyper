@@ -2,7 +2,7 @@
 //! it shape, in shades of the slab's own coat, so it shows through light and shadow.
 //!
 //! It has an order. The large shapes are the bays between the ribs and the trench along the
-//! deck. Each bay holds one or two fields, and each field one [`Fitting`]: about half are
+//! deck. Each bay holds one or two fields, and each field one [`Fitting`]: about a third are
 //! calm, a few big armour plates at different heights, the others hold one group of
 //! something. Small things come in a cluster, beside calm plates. Up to three fields per
 //! segment are points of interest, which glow or carry paint.
@@ -1414,7 +1414,8 @@ mod tests {
         }
     }
 
-    /// Every deck large enough has a point of interest, also beside an arch's span.
+    /// A deck large enough has a point of interest, unless an arch's span leaves no room; no
+    /// segment has more than the most.
     #[test]
     fn segments_have_points_of_interest() {
         for size in 3..12 {

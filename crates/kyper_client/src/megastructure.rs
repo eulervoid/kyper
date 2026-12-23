@@ -1,16 +1,16 @@
 //! Draws the megastructure (`kyper_sim::megastructure`): each segment's slabs as
-//! flat-shaded meshes, the same boxes the sim slices, tinted by what each slab is: large,
-//! quiet plates with few seams, and on them a few points of interest per segment
-//! (`fittings.rs`), hazard stripes along the edges of the tops that cross the plane (the
-//! outline that blocks ships), amber navigation lamps on the ribs and red warning lamps on
-//! the arches.
+//! flat-shaded meshes, the same boxes the sim slices, tinted by what each slab is: rich in
+//! shape, with relief cut into their faces (`fittings.rs`), under a quiet surface of few,
+//! close shades. On top of that hazard stripes along the edges of the tops that cross the
+//! plane (the outline that blocks ships), amber navigation lamps on the ribs and red warning
+//! lamps on the arches.
 //!
 //! Below the plane every scene material fades into the haze (`lighting/plane_depth.wesl`),
 //! so the truss and keel read as far away. An arch's span and legs are an overhang: drawn
 //! apart, cut away around what the view draws under them.
 //!
-//! The lamps, lit windows and embers are unlit glows, not lights: the sim knows nothing of them, so they mustn't
-//! light anything (PLAN §7.4).
+//! The lamps, lit windows and embers are unlit glows, not lights: the sim knows nothing of
+//! them, so they mustn't light anything (PLAN §7.4).
 
 mod fittings;
 mod relief;

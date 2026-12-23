@@ -393,7 +393,7 @@ pub struct AsteroidFieldConfig {
     pub count: usize,
     pub min_radius: f32,
     pub max_radius: f32,
-    /// Density (kg/m²). Ships use ~2, so even small rocks are heavier than a ship.
+    /// Density (kg/m²). Ships use ~125, so even small rocks are heavier than a ship.
     pub density: f32,
     pub max_initial_speed: f32,
     pub max_initial_spin: f32,
@@ -508,7 +508,7 @@ impl Default for AsteroidFieldConfig {
             count: 135,
             min_radius: 0.6,
             max_radius: 12.0,
-            density: 3.0,
+            density: 750.0,
             max_initial_speed: 1.5,
             max_initial_spin: 0.3,
             spawn_clearance: 15.0,

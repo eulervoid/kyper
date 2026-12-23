@@ -27,14 +27,12 @@ pub(crate) fn plugin(app: &mut App) {
 }
 
 /// What things weigh in a hold (g). A ship's capacity is in the same unit
-/// (`ShipStats::hold_capacity_grams`).
+/// (`ShipOutput::hold_capacity_grams`). The load adds to the ship's mass: a full medium hold
+/// (480 kg) makes the ship about 80% heavier, so a big load is felt, but the ship stays
+/// flyable.
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
 pub struct HoldConfig {
-    /// How much mass (kg) a gram of load adds to the ship: the weights are what fills a
-    /// hold, this is what the ship feels of them. A full medium hold (4.8 kg) adds 1.92 kg,
-    /// so the ship is about 80% heavier: a big load is felt, but the ship stays flyable.
-    pub load_kilograms_per_gram: f32,
     pub crystal_grams: u32,
     pub shield_charge_grams: u32,
     pub repair_kit_grams: u32,
@@ -52,9 +50,9 @@ pub struct HoldConfig {
     /// Any weapon, about ten crystals' worth. All weigh the same, so swapping the fitted
     /// weapon for a carried one never changes the load.
     pub weapon_grams: u32,
-    /// Modules carried as gear, roughly as heavy as the modules are (`ModuleConfig`): a
-    /// frame about ten crystals' worth, an engine's machinery and the core more than
-    /// their size alone.
+    /// Modules carried as gear: about ten crystals' worth for a frame, more for an engine's
+    /// machinery and the core. These say how much room a module takes up, and are well below
+    /// what it weighs fitted to a ship (`ModuleSpec::mass`), so a hold takes a few of them.
     pub basic_bow_grams: u32,
     pub ram_bow_grams: u32,
     pub basic_core_grams: u32,
@@ -75,38 +73,42 @@ pub struct HoldConfig {
 impl Default for HoldConfig {
     fn default() -> Self {
         Self {
-            load_kilograms_per_gram: 0.0004,
-            crystal_grams: 32,
-            shield_charge_grams: 128,
-            repair_kit_grams: 128,
-            basic_probe_grams: 64,
-            drone_probe_grams: 160,
-            rocket_grams: 256,
-            mine_grams: 192,
-            emp_rocket_grams: 256,
-            emp_mine_grams: 192,
-            flare_grams: 64,
-            smoke_grams: 128,
-            decoy_grams: 160,
-            mining_rig_grams: 640,
-            weapon_grams: 320,
-            basic_bow_grams: 256,
-            ram_bow_grams: 640,
-            basic_core_grams: 512,
-            large_core_grams: 1024,
-            fusion_core_grams: 1536,
-            frame_grams: 320,
-            cargo_pod_grams: 320,
-            stern_grams: 256,
-            small_engine_grams: 192,
-            large_engine_grams: 384,
-            double_engine_grams: 640,
-            vectored_engine_grams: 512,
-            basic_jets_grams: 64,
-            strong_jets_grams: 128,
-            vectored_jets_grams: 192,
+            crystal_grams: 3_200,
+            shield_charge_grams: 12_800,
+            repair_kit_grams: 12_800,
+            basic_probe_grams: 6_400,
+            drone_probe_grams: 16_000,
+            rocket_grams: 25_600,
+            mine_grams: 19_200,
+            emp_rocket_grams: 25_600,
+            emp_mine_grams: 19_200,
+            flare_grams: 6_400,
+            smoke_grams: 12_800,
+            decoy_grams: 16_000,
+            mining_rig_grams: 64_000,
+            weapon_grams: 32_000,
+            basic_bow_grams: 25_600,
+            ram_bow_grams: 64_000,
+            basic_core_grams: 51_200,
+            large_core_grams: 102_400,
+            fusion_core_grams: 153_600,
+            frame_grams: 32_000,
+            cargo_pod_grams: 32_000,
+            stern_grams: 25_600,
+            small_engine_grams: 19_200,
+            large_engine_grams: 38_400,
+            double_engine_grams: 64_000,
+            vectored_engine_grams: 51_200,
+            basic_jets_grams: 6_400,
+            strong_jets_grams: 12_800,
+            vectored_jets_grams: 19_200,
         }
     }
+}
+
+/// `grams` in the unit of the ship's mass.
+pub fn kilograms(grams: u32) -> f32 {
+    grams as f32 / 1000.0
 }
 
 impl HoldConfig {
@@ -507,7 +509,7 @@ mod tests {
     #[test]
     fn swapping_cycles_the_spare_weapons() {
         let config = HoldConfig::default();
-        let mut hold = Hold::with_capacity(10_000);
+        let mut hold = Hold::with_capacity(1_000_000);
         let mut fitted = WeaponKind::MiningLaser;
         assert!(
             !hold.swap_weapon(&mut fitted, WeaponKind::Cannon),
@@ -534,7 +536,7 @@ mod tests {
     #[test]
     fn things_and_crystals_come_out_by_kind() {
         let config = HoldConfig::default();
-        let mut hold = Hold::with_capacity(10_000);
+        let mut hold = Hold::with_capacity(1_000_000);
         hold.add(Thing::Item(ItemKind::Flare), &config);
         hold.add(Thing::Module(Module::CargoPod), &config);
         hold.add_crystals(Crystals::of(CrystalKind::Common, 12), &config);

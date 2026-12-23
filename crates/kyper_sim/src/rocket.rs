@@ -49,7 +49,7 @@ impl Default for RocketConfig {
             blast: Blast {
                 radius: 6.0,
                 damage: 110.0,
-                impulse: 28.0,
+                impulse: 7000.0,
             },
             emp: EmpPulse {
                 radius: 10.0,

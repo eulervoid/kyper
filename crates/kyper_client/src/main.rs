@@ -57,6 +57,7 @@ mod starfield;
 mod thruster;
 mod tracking;
 mod ui;
+mod units;
 
 use roster::{InputDevice, Roster, RosterSlot};
 

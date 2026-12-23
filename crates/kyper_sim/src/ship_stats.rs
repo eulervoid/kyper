@@ -165,129 +165,133 @@ pub struct ModuleConfig {
 }
 
 impl Default for ModuleConfig {
-    /// Tuned so the medium stock fitting flies like the original ship: 2.4 kg, 60 N
-    /// forwards, 30 backwards, 24 sideways, a hold of 4800 g (150 crystals). Its main parts
+    /// Tuned so the medium stock fitting flies like the original ship: 600 kg, 15 kN
+    /// forwards, 7.5 kN backwards, 6 kN sideways, a hold of 480 kg (150 crystals). Its main parts
     /// take 40 damage, four cannon hits; an engine or jets break sooner.
     fn default() -> Self {
         Self {
             basic_bow: ModuleSpec {
                 nose: 0.4,
-                reverse_thrust: 10.0,
-                ..ModuleSpec::structure(Vec2::new(1.0, 0.9), 0.32, Durability::Main { ship: 8.0 })
+                reverse_thrust: 2500.0,
+                ..ModuleSpec::structure(Vec2::new(1.0, 0.9), 80.0, Durability::Main { ship: 8.0 })
             },
             // Armour plate: a blunt, broad nose to ram with, heavy enough to cost the
             // medium fitting a fifth of its acceleration.
             ram_bow: ModuleSpec {
                 nose: 0.7,
-                reverse_thrust: 10.0,
-                ..ModuleSpec::structure(Vec2::new(1.2, 0.9), 0.92, Durability::Main { ship: 14.0 })
+                reverse_thrust: 2500.0,
+                ..ModuleSpec::structure(Vec2::new(1.2, 0.9), 230.0, Durability::Main { ship: 14.0 })
             },
             basic_core: ModuleSpec {
-                gyro_torque: 100.0,
-                hold_grams: 3200,
-                ..ModuleSpec::structure(Vec2::new(1.3, 1.0), 0.8, Durability::Main { ship: 20.0 })
+                gyro_torque: 25_000.0,
+                hold_grams: 320_000,
+                ..ModuleSpec::structure(Vec2::new(1.3, 1.0), 200.0, Durability::Main { ship: 20.0 })
             },
             // A bigger reactor: twice the basic core's mass for twice its power, so it only
             // pays with the vectored modules to use it. Stronger gyros, not enough to
             // make up for its weight.
             large_core: ModuleSpec {
-                gyro_torque: 120.0,
-                hold_grams: 3200,
-                ..ModuleSpec::structure(Vec2::new(1.6, 1.3), 1.6, Durability::Main { ship: 24.0 })
+                gyro_torque: 30_000.0,
+                hold_grams: 320_000,
+                ..ModuleSpec::structure(Vec2::new(1.6, 1.3), 400.0, Durability::Main { ship: 24.0 })
             },
             // The most power (24), for the heaviest core yet: worth it only on a ship
             // whose vectored engines and jets use it.
             fusion_core: ModuleSpec {
-                gyro_torque: 150.0,
-                hold_grams: 3200,
-                ..ModuleSpec::structure(Vec2::new(1.8, 1.5), 2.4, Durability::Main { ship: 28.0 })
+                gyro_torque: 37_500.0,
+                hold_grams: 320_000,
+                ..ModuleSpec::structure(Vec2::new(1.8, 1.5), 600.0, Durability::Main { ship: 28.0 })
             },
-            frame: ModuleSpec::structure(Vec2::new(0.9, 0.8), 0.5, Durability::Main { ship: 6.0 }),
+            frame: ModuleSpec::structure(
+                Vec2::new(0.9, 0.8),
+                125.0,
+                Durability::Main { ship: 6.0 },
+            ),
             cargo_pod: ModuleSpec {
-                hold_grams: 1600,
+                hold_grams: 160_000,
                 ..ModuleSpec::structure(
                     Vec2::new(1.5, 0.8),
-                    0.5,
+                    125.0,
                     Durability::MainBreakable {
                         ship: 6.0,
                         part: 20.0,
                     },
                 )
             },
-            stern: ModuleSpec::structure(Vec2::new(1.1, 0.5), 0.32, Durability::Main { ship: 6.0 }),
+            stern: ModuleSpec::structure(Vec2::new(1.1, 0.5), 80.0, Durability::Main { ship: 6.0 }),
             small_engine: ModuleSpec {
-                forward_thrust: 20.0,
-                reverse_thrust: 8.0,
+                forward_thrust: 5000.0,
+                reverse_thrust: 2000.0,
                 main_nozzles: MainNozzles::Single { flame: 0.6 },
                 ..ModuleSpec::structure(
                     Vec2::new(0.35, 0.5),
-                    0.15,
+                    37.5,
                     Durability::Breakable { part: 15.0 },
                 )
             },
             large_engine: ModuleSpec {
-                forward_thrust: 60.0,
-                reverse_thrust: 20.0,
+                forward_thrust: 15_000.0,
+                reverse_thrust: 5000.0,
                 main_nozzles: MainNozzles::Single { flame: 1.0 },
                 ..ModuleSpec::structure(
                     Vec2::new(0.6, 0.6),
-                    0.3,
+                    75.0,
                     Durability::Breakable { part: 25.0 },
                 )
             },
             // Half as much thrust again as the large engine on one connector. It pays
             // in price, weight (so slower turns) and width.
             double_engine: ModuleSpec {
-                forward_thrust: 90.0,
-                reverse_thrust: 30.0,
+                forward_thrust: 22_500.0,
+                reverse_thrust: 7500.0,
                 main_nozzles: MainNozzles::Double {
                     flame: 0.8,
                     offset: 0.21,
                 },
                 ..ModuleSpec::structure(
                     Vec2::new(0.9, 0.65),
-                    0.5,
+                    125.0,
                     Durability::Breakable { part: 35.0 },
                 )
             },
             // A large engine on a gimbal: its nozzle swings about 40°, so it pushes
             // sideways with `sin 40° ×` its thrust. The gimbal makes it longer and heavier.
             vectored_engine: ModuleSpec {
-                forward_thrust: 60.0,
-                reverse_thrust: 20.0,
-                lateral_thrust: 38.0,
+                forward_thrust: 15_000.0,
+                reverse_thrust: 5000.0,
+                lateral_thrust: 9500.0,
                 main_nozzles: MainNozzles::Single { flame: 1.0 },
                 ..ModuleSpec::structure(
                     Vec2::new(0.6, 0.75),
-                    0.4,
+                    100.0,
                     Durability::Breakable { part: 25.0 },
                 )
             },
             basic_jets: ModuleSpec {
-                lateral_thrust: 12.0,
+                lateral_thrust: 3000.0,
                 ..ModuleSpec::structure(
                     Vec2::new(0.3, 0.25),
-                    0.08,
+                    20.0,
                     Durability::Breakable { part: 12.0 },
                 )
             },
             strong_jets: ModuleSpec {
-                lateral_thrust: 30.0,
+                lateral_thrust: 7500.0,
                 ..ModuleSpec::structure(
                     Vec2::new(0.4, 0.3),
-                    0.15,
+                    37.5,
                     Durability::Breakable { part: 16.0 },
                 )
             },
             // Jets on gimbals, swinging about 45°: as strong sideways as strong jets
             // nearly, and they add `sin 45° ×` their thrust forwards and backwards.
             vectored_jets: ModuleSpec {
-                forward_thrust: 18.0,
-                reverse_thrust: 18.0,
-                lateral_thrust: 26.0,
+                forward_thrust: 4500.0,
+                reverse_thrust: 4500.0,
+                lateral_thrust: 6500.0,
                 ..ModuleSpec::structure(
                     Vec2::new(0.4, 0.35),
-                    0.2,
+                    50.0,
                     Durability::Breakable { part: 16.0 },
                 )
             },
@@ -894,14 +898,14 @@ mod tests {
     #[test]
     fn the_medium_stock_fitting_flies_like_the_original_ship() {
         let medium = stats(StockFitting::Medium);
-        assert!((medium.mass - 2.4).abs() < 1e-4, "{}", medium.mass);
-        assert_eq!(medium.whole.forward.force, 60.0);
-        assert_eq!(medium.whole.reverse.force, 30.0);
-        assert_eq!(medium.whole.strafe.force, 24.0);
-        assert_eq!(medium.whole.hold_capacity_grams, 4800);
+        assert!((medium.mass - 600.0).abs() < 1e-2, "{}", medium.mass);
+        assert_eq!(medium.whole.forward.force, 15_000.0);
+        assert_eq!(medium.whole.reverse.force, 7500.0);
+        assert_eq!(medium.whole.strafe.force, 6000.0);
+        assert_eq!(medium.whole.hold_capacity_grams, 480_000);
         // Symmetric: thrusting forwards or backwards doesn't turn it.
-        assert!(medium.whole.forward.torque.abs() < 1e-4);
-        assert!(medium.whole.reverse.torque.abs() < 1e-4);
+        assert!(medium.whole.forward.torque.abs() < 1e-2);
+        assert!(medium.whole.reverse.torque.abs() < 1e-2);
     }
 
     #[test]
@@ -956,7 +960,7 @@ mod tests {
                 panic!("a wing on each flank: {:?}", stats.engine_wings);
             };
             assert_eq!(right.tip * Vec2::new(-1.0, 1.0), left.tip);
-            assert!(stats.whole.forward.torque.abs() < 1e-3);
+            assert!(stats.whole.forward.torque.abs() < 0.25);
             assert!((stats.bounds().max.x - right.tip.x) > 0.1);
             right.tip.x
         };
@@ -985,10 +989,10 @@ mod tests {
             },
         };
         let stats = ShipStats::new(&Fitting::new(spine).unwrap(), &ModuleConfig::default());
-        assert_eq!(stats.whole.forward.force, 80.0);
+        assert_eq!(stats.whole.forward.force, 20_000.0);
         // Pushing forwards on the right flank turns the nose left (counter-clockwise)...
         assert!(
-            stats.whole.forward.torque > 1.0,
+            stats.whole.forward.torque > 250.0,
             "{}",
             stats.whole.forward.torque
         );
@@ -1006,7 +1010,7 @@ mod tests {
         let config = ModuleConfig::default();
         let [basic, ram] = [basic, ram].map(|spine| ShipStats::of_spine(&spine, &config));
         assert!(
-            ram.mass > basic.mass + 0.5,
+            ram.mass > basic.mass + 125.0,
             "{} vs {}",
             ram.mass,
             basic.mass
@@ -1040,7 +1044,7 @@ mod tests {
         let config = ModuleConfig::default();
         let [basic, large] = [basic, large].map(|spine| ShipStats::of_spine(&spine, &config));
         assert!(
-            large.mass > basic.mass + 0.5,
+            large.mass > basic.mass + 125.0,
             "{} vs {}",
             large.mass,
             basic.mass
@@ -1166,7 +1170,7 @@ mod tests {
         };
         let config = ModuleConfig::default();
         let [large, fusion] = [large, fusion].map(|spine| ShipStats::of_spine(&spine, &config));
-        assert!(fusion.mass > large.mass + 0.5);
+        assert!(fusion.mass > large.mass + 125.0);
         assert!(fusion.acceleration() < large.acceleration());
     }
 

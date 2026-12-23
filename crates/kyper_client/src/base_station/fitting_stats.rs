@@ -7,6 +7,7 @@ use kyper_sim::prelude::*;
 
 use super::{PageSet, loadout_draft::LoadoutDraft, loadout_tab::LoadoutView};
 use crate::ui::{self, TEXT_SIZE, UiFont, colors};
+use crate::units;
 
 /// The value of the `line`th of the [`fitting_stats`], now or with the change shown.
 #[derive(Component, Debug, Clone, Copy)]
@@ -206,7 +207,7 @@ fn fitting_stats(
     let bow = impact.bow_impact(spine.bow);
     let turn_rate = ship_config.top_turn_rate(output.turn_torque / stats.angular_inertia);
     let turn_rate = turn_rate.to_degrees();
-    let hold = output.hold_capacity_grams as f32 / 1000.0;
+    let hold = kilograms(output.hold_capacity_grams);
     let canisters = stats.canister_mounts.len();
     let (draw, budget) = (spine.power_draw(), spine.core.power_budget());
     let stat = |value, share| FittingStat {
@@ -215,18 +216,22 @@ fn fitting_stats(
         applies: true,
     };
     [
-        stat(format!("{:.1} KG", stats.mass), stats.mass / 10.0),
-        stat(format!("{acceleration:.0} M/S²"), acceleration / 80.0),
+        stat(units::mass(stats.mass), stats.mass / 2500.0),
+        stat(units::acceleration(acceleration), acceleration / 80.0),
         stat(format!("{turn_rate:.0} °/S"), turn_rate / 480.0),
         stat(
-            format!("{:.0}/{:.0} N", output.forward.force, output.reverse.force),
-            output.forward.force / 300.0,
+            format!(
+                "{}/{}",
+                units::force_number(output.forward.force),
+                units::force(output.reverse.force)
+            ),
+            output.forward.force / 75_000.0,
         ),
         stat(
-            format!("{:.0} N", output.strafe.force),
-            output.strafe.force / 200.0,
+            units::force(output.strafe.force),
+            output.strafe.force / 50_000.0,
         ),
-        stat(format!("{hold:.2} KG"), hold / 20.0),
+        stat(units::mass(hold), hold / 2000.0),
         stat(canisters.to_string(), canisters as f32 / 10.0),
         FittingStat {
             applies: draw > 0,
@@ -273,7 +278,7 @@ mod tests {
         assert_eq!(power.value, "6 / 18");
         spine.stern.engine = None;
         // The jets push a little, enough to limp home on.
-        assert_eq!(stat(&spine, "ACCELERATION").value, "2 M/S²");
+        assert_eq!(stat(&spine, "ACCELERATION").value, "4.8 M/S²");
     }
 
     /// The stock fittings' bars end within their scales.

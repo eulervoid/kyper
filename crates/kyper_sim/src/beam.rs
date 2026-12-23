@@ -73,8 +73,8 @@ impl Default for BeamConfig {
             reel_speed: 10.0,
             frequency: 1.5,
             damping_ratio: 0.8,
-            ship_max_force: 400.0,
-            drone_max_force: 150.0,
+            ship_max_force: 100_000.0,
+            drone_max_force: 37_500.0,
             break_stretch: 8.0,
             throw_credit_ticks: 64 * 3,
         }

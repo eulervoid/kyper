@@ -36,6 +36,7 @@ use crate::livery;
 use crate::render::crystal_color;
 use crate::roster::InputDevice;
 use crate::ui::{self, UiFont, colors};
+use crate::units;
 
 /// How long (s) the throw button must be held on a crystal row to throw out all of the
 /// kind; a press throws out a batch.
@@ -984,10 +985,6 @@ enum RowMark {
     Unsearched,
 }
 
-fn kilograms(grams: u32) -> String {
-    format!("{:.2}", grams as f32 / 1000.0)
-}
-
 fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay, livery: Color) -> RowLook {
     let (icon, accent, name, count) = match row.contents {
         Contents::Things { thing, count } => (
@@ -1034,7 +1031,7 @@ fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay, livery: Color) -> 
             Contents::Unsearched(search) => RowTail::Search(search),
             Contents::Things { .. } | Contents::Canister { .. } => RowTail::Amount {
                 count,
-                weight: kilograms(row.grams()),
+                weight: units::mass_number(kilograms(row.grams())),
             },
         },
         focused: open.focus == Some(row.key),
@@ -1222,9 +1219,11 @@ fn panel_look(
 
     PanelLook {
         weight: format!(
-            "{} / {} KG",
-            kilograms(listing.capacity_grams - listing.free_grams.min(listing.capacity_grams)),
-            kilograms(listing.capacity_grams)
+            "{} / {}",
+            units::mass_number(kilograms(
+                listing.capacity_grams.saturating_sub(listing.free_grams)
+            )),
+            units::mass(kilograms(listing.capacity_grams))
         ),
         runs,
         hold: hold_lines,
@@ -1647,7 +1646,7 @@ mod tests {
         let laser = Thing::Weapon(WeaponKind::MiningLaser);
         let mut crystals = Crystals::of(CrystalKind::Common, 5);
         crystals.add(Crystals::of(CrystalKind::Exotic, 2));
-        let hold = hold_with(4800, crystals, &[laser, rocket, rocket]);
+        let hold = hold_with(480_000, crystals, &[laser, rocket, rocket]);
         let listing = listing(&hold, &[]);
         let contents: Vec<Contents> = listing.hold.iter().map(|row| row.contents).collect();
         assert_eq!(
@@ -1773,7 +1772,7 @@ mod tests {
     /// The throw button throws a batch of crystals on a press, and all of the kind once held.
     #[test]
     fn crystals_go_out_a_batch_a_press_and_all_while_held() {
-        let hold = hold_with(4800, Crystals::of(CrystalKind::Rare, 40), &[]);
+        let hold = hold_with(480_000, Crystals::of(CrystalKind::Rare, 40), &[]);
         let listing = listing(&hold, &[]);
         let mut overlay = InventoryOverlay::open(&listing);
         let throw = OverlayControls {
@@ -1798,7 +1797,11 @@ mod tests {
     fn south_uses_and_equips_and_the_focus_follows_its_row() {
         let rocket = Thing::Item(ItemKind::Rocket);
         let laser = Thing::Weapon(WeaponKind::MiningLaser);
-        let hold = hold_with(4800, Crystals::of(CrystalKind::Common, 3), &[rocket, laser]);
+        let hold = hold_with(
+            480_000,
+            Crystals::of(CrystalKind::Common, 3),
+            &[rocket, laser],
+        );
         let full = listing(&hold, &[]);
         let mut overlay = InventoryOverlay::open(&full);
         let down = OverlayControls {
@@ -1817,7 +1820,7 @@ mod tests {
         );
         overlay.step(&controls(), 0.0, &full);
         overlay.step(&down, 0.0, &full);
-        let no_crystals = listing(&hold_with(4800, Crystals::NONE, &[rocket, laser]), &[]);
+        let no_crystals = listing(&hold_with(480_000, Crystals::NONE, &[rocket, laser]), &[]);
         assert_eq!(
             overlay.step(&confirm, 0.0, &no_crystals),
             OverlayCommand::Press(InventoryAction::Equip(WeaponKind::MiningLaser))
@@ -1829,7 +1832,7 @@ mod tests {
     /// throw button releases it.
     #[test]
     fn mounted_canisters_fill_empty_and_go_out_from_the_hold_column() {
-        let hold = hold_with(4800, Crystals::of(CrystalKind::Common, 10), &[]);
+        let hold = hold_with(480_000, Crystals::of(CrystalKind::Common, 10), &[]);
         let mut mounts = CanisterMounts::default();
         mounts.set_count(2);
         let mut crystals = Crystals::of(CrystalKind::Common, 4);
@@ -1918,7 +1921,7 @@ mod tests {
                 3
             ],
         };
-        let hold = hold_with(4800, Crystals::default(), &[]);
+        let hold = hold_with(480_000, Crystals::default(), &[]);
         let listing = |contents: &HatchContents, spot: usize| {
             Listing::new(
                 &hold,

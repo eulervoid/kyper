@@ -1892,7 +1892,7 @@ mod tests {
             .spawn((
                 ShipInput::default(),
                 GlobalTransform::default(),
-                Hold::with_capacity(4800),
+                Hold::with_capacity(480_000),
                 CanisterMounts::default(),
                 Weapons::default(),
                 TractorBeam::Idle,

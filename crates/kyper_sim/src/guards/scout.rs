@@ -72,10 +72,10 @@ impl Default for GuardScoutConfig {
     fn default() -> Self {
         Self {
             radius: 0.5,
-            density: 2.5,
+            density: 625.0,
             max_health: 25.0,
             sight_range: 60.0,
-            thrust_force: 45.0,
+            thrust_force: 11_250.0,
             steering_rate: 4.0,
             roam_speed: 11.0,
             investigate_speed: 16.0,

@@ -327,7 +327,7 @@ mod tests {
             payload: Payload::Burst(Burst::Blast(Blast {
                 radius: 4.5,
                 damage: 75.0,
-                impulse: 18.0,
+                impulse: 4500.0,
             })),
         }
     }
@@ -363,7 +363,7 @@ mod tests {
             kind: ProjectileKind::Bolt,
             payload: Payload::Impact {
                 damage: 10.0,
-                impulse: 4.0,
+                impulse: 1000.0,
             },
             ..shell()
         };

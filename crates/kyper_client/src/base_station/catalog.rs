@@ -3,9 +3,13 @@
 //! ([`things_by_kind_and_price`]). Their icons are the HUD's
 //! (`crate::icons`).
 
+use std::borrow::Cow;
+
 use kyper_profile::price;
 use kyper_sim::fitting::{Bow, Core, Engine, Jets, Module};
 use kyper_sim::prelude::*;
+
+use crate::units;
 
 /// What a thing is for: things of a kind are listed together, in this order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -67,9 +71,13 @@ pub(super) fn things_with_damaged(damaged: impl IntoIterator<Item = DamagedPart>
 }
 
 /// What a thing does.
-pub(super) fn description(thing: Thing) -> &'static str {
-    match thing {
-        Thing::DamagedPart(_) => description(thing.whole()),
+pub(super) fn description(
+    thing: Thing,
+    rockets: &RocketConfig,
+    mines: &MineConfig,
+) -> Cow<'static, str> {
+    let text = match thing {
+        Thing::DamagedPart(_) => return description(thing.whole(), rockets, mines),
         Thing::Crystal(CrystalKind::Common) => "MINED FROM ROCKS THAT GLOW TEAL.",
         Thing::Crystal(CrystalKind::Rare) => {
             "MINED FROM ROCKS THAT GLOW AMBER, AWAY FROM THE CENTRE."
@@ -97,10 +105,18 @@ pub(super) fn description(thing: Thing) -> &'static str {
             "BLOWS UP ON ANY SHIP THAT COMES CLOSE, YOURS TOO. HARMLESS FOR 2 S AFTER IT IS DROPPED."
         }
         Thing::Item(ItemKind::EmpRocket) => {
-            "FLIES LIKE A ROCKET, BUT DOES NO DAMAGE: SHIPS WITHIN 10 M LOSE THEIR CONTROLS AND DRIFT FOR 3 S. YOURS TOO."
+            return format!(
+                "FLIES LIKE A ROCKET, BUT DOES NO DAMAGE: SHIPS WITHIN {} LOSE THEIR CONTROLS AND DRIFT FOR 3 S. YOURS TOO.",
+                units::length(rockets.emp.radius)
+            )
+            .into();
         }
         Thing::Item(ItemKind::EmpMine) => {
-            "GOES OFF NEAR ANY SHIP, YOURS TOO. NO DAMAGE: SHIPS WITHIN 12 M LOSE THEIR CONTROLS AND DRIFT FOR 3 S."
+            return format!(
+                "GOES OFF NEAR ANY SHIP, YOURS TOO. NO DAMAGE: SHIPS WITHIN {} LOSE THEIR CONTROLS AND DRIFT FOR 3 S.",
+                units::length(mines.emp.radius)
+            )
+            .into();
         }
         Thing::Item(ItemKind::Flare) => {
             "BURNS FOR 10 S AND LIGHTS UP EVERY SHIP NEAR IT, FOR EVERYONE TO SEE."
@@ -164,7 +180,8 @@ pub(super) fn description(thing: Thing) -> &'static str {
         Thing::Module(Module::Jets(Jets::Vectored)) => {
             "JETS ON GIMBALS: THEY PUSH FORWARDS AND BACKWARDS TOO, NOT JUST SIDEWAYS."
         }
-    }
+    };
+    text.into()
 }
 
 /// The buttons that use things, named for a player's device.
@@ -185,14 +202,17 @@ fn module_effects(module: Module, modules: &ModuleConfig, impact: &ImpactConfig)
         (spec.lateral_thrust, "SIDEWAYS"),
     ] {
         if newtons > 0.0 {
-            effects.push(format!("{newtons:.0} N {direction}"));
+            effects.push(format!("{} {direction}", units::force(newtons)));
         }
     }
     if spec.gyro_torque > 0.0 {
-        effects.push(format!("{:.0} N·M TO TURN", spec.gyro_torque));
+        effects.push(format!("{} TO TURN", units::torque(spec.gyro_torque)));
     }
     if spec.hold_grams > 0 {
-        effects.push(format!("{:.2} KG OF HOLD", spec.hold_grams as f32 / 1000.0));
+        effects.push(format!(
+            "{} OF HOLD",
+            units::mass(kilograms(spec.hold_grams))
+        ));
     }
     match module {
         Module::Bow(bow) => {
@@ -217,6 +237,7 @@ pub(super) fn usage(
     buttons: &UseButtons,
     modules: &ModuleConfig,
     impact: &ImpactConfig,
+    rigs: &RigConfig,
 ) -> String {
     let item = buttons.item;
     let item_use = |how: &str| {
@@ -236,9 +257,10 @@ pub(super) fn usage(
         }
         Thing::Item(ItemKind::Mine | ItemKind::EmpMine) => item_use("DROPPED BEHIND YOU"),
         Thing::Item(ItemKind::Smoke) => item_use("DROPPED WHERE YOU ARE"),
-        Thing::Item(ItemKind::MiningRig) => {
-            item_use("SET ON THE ROCK YOUR AIM POINTS AT, UP TO 12 M OFF")
-        }
+        Thing::Item(ItemKind::MiningRig) => item_use(&format!(
+            "SET ON THE ROCK YOUR AIM POINTS AT, UP TO {} OFF",
+            units::length(rigs.reach)
+        )),
         Thing::Weapon(_) => format!(
             "FIT IT, OR CARRY IT AS A SPARE. {} FIRES THE FITTED WEAPON, {} SWAPS IN THE NEXT SPARE.",
             buttons.fire, buttons.swap_weapon
@@ -285,9 +307,9 @@ mod tests {
         };
         assert_eq!(
             effects(Module::Engine(Engine::Vectored)),
-            "60 N AHEAD, 20 N BACK, 38 N SIDEWAYS, DRAWS 6 POWER"
+            "30 KN AHEAD, 10 KN BACK, 19 KN SIDEWAYS, DRAWS 6 POWER"
         );
-        assert_eq!(effects(Module::CargoPod), "1.60 KG OF HOLD");
+        assert_eq!(effects(Module::CargoPod), "160 KG OF HOLD");
         assert_eq!(effects(Module::Frame), "");
     }
 

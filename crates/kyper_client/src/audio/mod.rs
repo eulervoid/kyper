@@ -1258,7 +1258,7 @@ fn play_container_breaches(
 const QUIETEST_BUMP: f32 = 1.5;
 const LOUDEST_BUMP: f32 = 12.0;
 /// Mass (kg) of the lighter body from which a bump sounds in full: a pebble only ticks.
-const HEAVY_BUMP_MASS: f32 = 200.0;
+const HEAVY_BUMP_MASS: f32 = 50_000.0;
 /// Bumps quieter than this (of the mix) aren't played, so chips rattling about don't take
 /// voices for sounds no one hears.
 const QUIETEST_BUMP_LEVEL: f32 = 0.05;

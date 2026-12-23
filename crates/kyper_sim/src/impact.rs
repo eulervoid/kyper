@@ -62,7 +62,7 @@ impl Default for ImpactConfig {
         Self {
             threshold: 10.0,
             damage: 22.0,
-            reference_mass: 40.0,
+            reference_mass: 10_000.0,
             max_mass_factor: 4.0,
             head_on: 0.5,
             // Ramming a still medium ship at 20 m/s deals it about 110 (more than a full

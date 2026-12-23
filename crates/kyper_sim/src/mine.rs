@@ -66,7 +66,7 @@ impl Default for MineConfig {
             count: 24,
             settle_ticks: 2 * TICK_HZ as u32,
             radius: 0.35,
-            density: 2.0,
+            density: 500.0,
             trigger_radius: 4.0,
             arm_ticks: 51,
             light_radius: 1.5,
@@ -74,7 +74,7 @@ impl Default for MineConfig {
             blast: Blast {
                 radius: 7.0,
                 damage: 70.0,
-                impulse: 25.0,
+                impulse: 6250.0,
             },
             emp: EmpPulse {
                 radius: 12.0,

@@ -68,10 +68,10 @@ impl Default for SalvageConfig {
         Self {
             wreck_count: 5,
             satellite_count: 10,
-            // About 650 kg: towing it at full thrust barely gets it going.
-            wreck_density: 25.0,
-            // About 2.5 kg, a little heavier than a ship: most of its area is thin panels.
-            satellite_density: 0.37,
+            // About 170 t: towing it at full thrust barely gets it going.
+            wreck_density: 6250.0,
+            // About 630 kg, a little heavier than a ship: most of its area is thin panels.
+            satellite_density: 92.5,
             // A little slower than when a ship had to hold still at the hatch: the beam
             // salvages from afar and on the move.
             wreck_ticks: 192,

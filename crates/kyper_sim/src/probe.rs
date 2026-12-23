@@ -70,7 +70,7 @@ impl Default for ProbeConfig {
     fn default() -> Self {
         Self {
             radius: 0.25,
-            density: 2.0,
+            density: 500.0,
             max_health: 5.0,
             scan_range: 40.0,
             scan_interval_ticks: TICK_HZ as u32 / 2,
@@ -81,7 +81,7 @@ impl Default for ProbeConfig {
             drone_launch_speed: 8.0,
             drone_range: 60.0,
             drone_cruise_speed: 12.0,
-            drone_thrust_force: 8.0,
+            drone_thrust_force: 2000.0,
             drone_steering_rate: 3.0,
             drone_arrival_radius: 2.0,
             drone_lookahead_secs: 0.8,

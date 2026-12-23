@@ -109,7 +109,7 @@ pub mod prelude {
         spawn_guard_probe, spawn_guard_ship, spawn_squad_at,
     };
     pub use crate::health::{Health, HitArea, HitZone, HitZones, Shield, ShieldBroken};
-    pub use crate::hold::{Hold, HoldConfig, Thing};
+    pub use crate::hold::{Hold, HoldConfig, Thing, kilograms};
     pub use crate::impact::ImpactConfig;
     pub use crate::input::{CarriedCanister, InventoryAction, PointHeading, ShipInput, Steering};
     pub use crate::inventory::InventoryConfig;

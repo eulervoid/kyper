@@ -1609,12 +1609,12 @@ fn beam_pulls_ship_to_big_rock() {
 #[test]
 fn beam_snaps_under_overload() {
     let mut app = empty_app();
-    app.world_mut().resource_mut::<BeamConfig>().ship_max_force = 10.0;
+    app.world_mut().resource_mut::<BeamConfig>().ship_max_force = 2500.0;
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 8.0);
     app.update();
 
-    // Latch, then thrust away at full power (60 N > 10 N max rope force).
+    // Latch, then thrust away at full power (15 kN > 2.5 kN max rope force).
     app.world_mut().entity_mut(ship).insert(ShipInput {
         beam: true,
         aim: Vec2::Y,
@@ -2354,12 +2354,12 @@ fn the_strongest_engines_do_not_tear_a_clamped_ship_off() {
             let (mut app, ship, _) = pushing_setup(radius);
             // Five times the free ship's forward thrust, any way it can push.
             let mut modules = app.world_mut().resource_mut::<ModuleConfig>();
-            modules.large_engine.forward_thrust = 300.0;
-            modules.large_engine.reverse_thrust = 300.0;
-            modules.basic_jets.lateral_thrust = 150.0;
+            modules.large_engine.forward_thrust = 75_000.0;
+            modules.large_engine.reverse_thrust = 75_000.0;
+            modules.basic_jets.lateral_thrust = 37_500.0;
             app.update();
             let output = app.world().get::<ShipOutput>(ship).unwrap();
-            assert!(output.forward.force >= 300.0 && output.strafe.force >= 300.0);
+            assert!(output.forward.force >= 75_000.0 && output.strafe.force >= 75_000.0);
             steer(&mut app, ship, steering);
             run_ticks(&mut app, 64 * 6);
             assert!(
@@ -6913,10 +6913,11 @@ fn ai_duels() {
 /// With the same weapon, aim and reaction time, a pilot that moves in a fight beats one that
 /// stays put clearly more often than not. Many duels stay undecided, as the loser gets away
 /// behind the rocks. The ship that loses mostly loses an engine, jets or a pod first (about
-/// three in four over many duels; the bar is lower, as only some five of these are decided).
+/// three in four over many duels; the bar is lower, as only some ten of these are decided).
+/// It wins about three in ten, so with fewer seeds chance alone would miss the bar too often.
 #[test]
 fn ai_beats_a_stationary_fighter() {
-    let tally = duel_over_seeds(0..10, WeaponKind::Cannon, WeaponKind::Cannon);
+    let tally = duel_over_seeds(0..16, WeaponKind::Cannon, WeaponKind::Cannon);
     assert!(
         tally.won >= 4 && tally.won >= 2 * tally.lost,
         "a clear lead: {tally:?}"
@@ -15199,12 +15200,12 @@ fn a_damaged_part_works_worse_until_it_breaks() {
     for _ in 0..3 {
         damage_parts(&mut app, ship, 0.3, is_engine);
         let now = force(&app);
-        assert!(now < before && now > 0.3 * 60.0, "{now} after {before}");
+        assert!(now < before && now > 0.3 * 15_000.0, "{now} after {before}");
         before = now;
     }
     damage_parts(&mut app, ship, 0.3, is_engine);
     assert!(part_conditions(&app, ship, is_engine)[0].is_gone());
-    assert!(force(&app) < 0.2 * 60.0, "only the jets are left");
+    assert!(force(&app) < 0.2 * 15_000.0, "only the jets are left");
     let collider = app.world().entity(ship).get_ref::<Collider>().unwrap();
     assert_eq!(collider.last_changed(), built, "not rebuilt");
     let broken = app

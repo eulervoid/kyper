@@ -78,7 +78,7 @@ impl Default for ScavengerConfig {
             nest_start_units: 20,
             drones_per_nest: 3,
             radius: 0.5,
-            density: 3.0,
+            density: 750.0,
             max_health: 20.0,
             forage_range: 60.0,
             wait_range: 5.0,
@@ -87,7 +87,7 @@ impl Default for ScavengerConfig {
             tow_speed: 7.0,
             deliver_range: 4.5,
             braking_rate: 1.5,
-            thrust_force: 80.0,
+            thrust_force: 20_000.0,
             steering_rate: 6.0,
         }
     }

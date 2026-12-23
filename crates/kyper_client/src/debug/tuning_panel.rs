@@ -57,8 +57,9 @@ fn show(world: &mut World) {
             ui.separator();
             ui.heading("Gameplay");
             ui.label("On a client of a server, this tunes only the local prediction.");
-            ui.label("A client flies with the server's collision assist switch.");
+            ui.label("A client flies with the server's collision and turn assist switches.");
             section::<CollisionAssistConfig>(world, ui, true);
+            section::<TurnAssistConfig>(world, ui, true);
             section::<ShipConfig>(world, ui, false);
             section::<ModuleConfig>(world, ui, false);
             section::<CannonConfig>(world, ui, false);

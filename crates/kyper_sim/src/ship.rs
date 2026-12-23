@@ -26,6 +26,10 @@ use crate::salvage::Salvage;
 use crate::ship_stats::{ModuleConfig, ShipStats};
 use crate::tally::Tally;
 use crate::transport::BeaconCharge;
+use crate::turn_assist::{
+    EnginePush, HullTurn, TurnAssist, TurnAssistConfig, TurnController, TurningShip, check_turn,
+    switch_turn_assist,
+};
 use crate::weapon::Weapons;
 use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
 
@@ -44,6 +48,8 @@ use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
     Brake,
     ShipControls,
     CollisionAssist,
+    TurnAssist,
+    HullTurn,
     Turret,
     Weapons,
     TractorBeam,
@@ -238,9 +244,13 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<ShipConfig>()
         .register_type::<CollisionAssist>()
         .register_type::<CollisionAssistConfig>()
+        .register_type::<TurnAssist>()
+        .register_type::<TurnAssistConfig>()
+        .register_type::<HullTurn>()
         .register_type::<ModuleConfig>()
         .init_resource::<ShipConfig>()
         .init_resource::<CollisionAssistConfig>()
+        .init_resource::<TurnAssistConfig>()
         .init_resource::<ModuleConfig>()
         .add_systems(
             FixedUpdate,
@@ -254,7 +264,7 @@ pub(crate) fn plugin(app: &mut App) {
                 apply_damping_config,
                 rebuild_ships.run_if(resource_changed::<ModuleConfig>),
                 weigh_holds,
-                switch_collision_assist.run_if(is_authoritative),
+                (switch_collision_assist, switch_turn_assist).run_if(is_authoritative),
                 fly_ships,
                 turn_turrets,
             )
@@ -429,6 +439,7 @@ pub(crate) fn fly_ships(
     beam_config: Res<BeamConfig>,
     drill_config: Res<DrillConfig>,
     assist_config: Res<CollisionAssistConfig>,
+    turn_assist_config: Res<TurnAssistConfig>,
     obstacles: Obstacles,
     time: Res<Time>,
     mut ships: Query<
@@ -442,7 +453,7 @@ pub(crate) fn fly_ships(
             &mut Brake,
             &Drill,
             &ShipControls,
-            (&CollisionAssist, &Collider),
+            (&CollisionAssist, &TurnAssist, &mut HullTurn, &Collider),
             Forces,
         ),
         (With<Ship>, Without<ShipInactive>),
@@ -462,13 +473,14 @@ pub(crate) fn fly_ships(
         mut brake,
         drill,
         controls,
-        (assist, collider),
+        (assist, turn_assist, mut hull_turn, collider),
         mut forces,
     ) in &mut ships
     {
         // No engines, no gyros, no brake: it drifts and spins on.
         if let ShipControls::Disabled { .. } = controls {
             propulsion.set_if_neq(Propulsion::default());
+            hull_turn.set_if_neq(HullTurn::Free);
             brake.set_if_neq(Brake::Released);
             continue;
         }
@@ -480,14 +492,15 @@ pub(crate) fn fly_ships(
         let inertia = inertia.0;
         let max_accel = stats.turn_torque / inertia.max(1e-6);
         let max_turn_rate = config.top_turn_rate(max_accel);
+        let turn_controller = TurnController {
+            turn_gain: config.turn_gain,
+            heading_gain: config.heading_gain,
+            max_acceleration: max_accel,
+            max_rate: max_turn_rate,
+        };
         let turn_towards = |direction: Vec2| match direction.try_normalize() {
             // `try_normalize` also rejects tiny (denormal) inputs, which make `angle_to` NaN.
-            Some(direction) => {
-                let error = heading.angle_to(direction);
-                // No faster than it can still stop at the direction.
-                let stopping_rate = (2.0 * max_accel * error.abs()).sqrt();
-                (config.heading_gain * error).clamp(-stopping_rate, stopping_rate)
-            }
+            Some(direction) => turn_controller.rate_towards(heading.angle_to(direction)),
             // No direction: keep the heading, just settle the spin.
             None => 0.0,
         };
@@ -528,13 +541,14 @@ pub(crate) fn fly_ships(
             ),
             Drill::Drilling { .. } | Drill::Releasing { .. } => {
                 *propulsion = Propulsion::default();
+                hull_turn.set_if_neq(HullTurn::Free);
                 continue;
             }
         };
         let input = approach.as_ref().unwrap_or(input);
         // Thrust in the hull's frame, pushed by the engines that point that way: the main
         // engine forwards, the retros backwards, the side jets sideways.
-        let hull_thrust = |local: Vec2| {
+        let hull_thrust = |local: Vec2, rotation: Rot2| {
             let along = if local.y < 0.0 {
                 stats.reverse
             } else {
@@ -542,14 +556,15 @@ pub(crate) fn fly_ships(
             };
             let force = Vec2::new(local.x * stats.strafe.force, local.y * along.force);
             let torque = local.x * stats.strafe.torque + local.y.abs() * along.torque;
-            (forces.rotation() * force / full_thrust, torque)
+            (rotation * force / full_thrust, torque)
         };
-        let (thrust, thrust_torque) = match input.steering {
+        let engine_thrust = |rotation: Rot2| match input.steering {
             // The engines push wherever the stick says while the hull turns that way.
             Steering::Absolute { thrust } => (thrust, thrust.length() * stats.forward.torque),
-            Steering::Relative { thrust, .. } => hull_thrust(thrust),
-            Steering::Point { thrust, .. } => hull_thrust(forces.rotation().inverse() * thrust),
+            Steering::Relative { thrust, .. } => hull_thrust(thrust, rotation),
+            Steering::Point { thrust, .. } => hull_thrust(rotation.inverse() * thrust, rotation),
         };
+        let (thrust, thrust_torque) = engine_thrust(forces.rotation());
         if thrust != Vec2::ZERO {
             forces.apply_force(thrust * full_thrust);
         }
@@ -575,27 +590,58 @@ pub(crate) fn fly_ships(
             boost_accel = boost / mass.0.max(1e-6);
         }
 
-        // Turn the hull: its spin follows a target turn rate, as fast as the ship's turning
-        // torque allows for its inertia (with what it carries), so a long ship turns slowly.
+        let full_accel = full_thrust / mass.0.max(1e-6);
         let omega = forces.angular_velocity();
-        let target_rate = match input.steering {
+        // Turning towards the thrust by itself, the hull waits while an obstacle is in the
+        // way. Like for the collision assist, what the beam holds is none.
+        let follow_thrust = |thrust: Vec2| {
+            let (TurnAssist::On, Ok(direction)) = (turn_assist, Dir2::new(thrust)) else {
+                return (turn_towards(thrust), HullTurn::Free);
+            };
+            let ship = TurningShip {
+                collider,
+                position: forces.position(),
+                rotation: forces.rotation(),
+                velocity: forces.linear_velocity(),
+                spin: omega,
+                center_of_mass: stats.center_of_mass,
+                hull_reach: stats.hull_reach(),
+                controller: turn_controller,
+                direction,
+                hull_turn: *hull_turn,
+                stopping_gap: match assist {
+                    CollisionAssist::On => assist_config.gap,
+                    CollisionAssist::Off => 0.0,
+                },
+            };
+            let engines = |rotation: Rot2| {
+                let (thrust, torque) = engine_thrust(rotation);
+                EnginePush {
+                    acceleration: thrust * full_accel,
+                    spin_acceleration: torque / inertia.max(1e-6),
+                }
+            };
+            let ignored = beam.target();
+            match check_turn(&turn_assist_config, &obstacles, &ship, engines, ignored, dt) {
+                HullTurn::Free => (turn_towards(thrust), HullTurn::Free),
+                HullTurn::Blocked => (0.0, HullTurn::Blocked),
+            }
+        };
+        let (target_rate, turn_outcome) = match input.steering {
             Steering::Absolute { thrust }
             | Steering::Point {
                 thrust,
                 heading: PointHeading::FollowThrust,
-            } => turn_towards(thrust),
+            } => follow_thrust(thrust),
             Steering::Point {
                 heading: PointHeading::Hold,
                 ..
-            } => 0.0,
-            Steering::Relative { turn, .. } => turn * max_turn_rate,
-        }
-        .clamp(-max_turn_rate, max_turn_rate);
-        // Off-centre thrust turns the ship too; the gyros and jets make up the difference,
-        // as far as they can.
+            } => (0.0, HullTurn::Free),
+            Steering::Relative { turn, .. } => (turn * max_turn_rate, HullTurn::Free),
+        };
+        hull_turn.set_if_neq(turn_outcome);
         let thrust_accel = thrust_torque / inertia.max(1e-6);
-        let turning =
-            (config.turn_gain * (target_rate - omega) - thrust_accel).clamp(-max_accel, max_accel);
+        let turning = turn_controller.acceleration(target_rate, omega, thrust_accel);
         forces.apply_angular_acceleration(thrust_accel + turning);
 
         // Brake: decelerate against the world frame without overshooting zero. Holding
@@ -632,7 +678,6 @@ pub(crate) fn fly_ships(
         // closer than it allows.
         let assisted = match (assist, drill) {
             (CollisionAssist::On, Drill::Idle) => {
-                let full_accel = full_thrust / mass.0.max(1e-6);
                 let ship = AssistedShip {
                     collider,
                     position: forces.position(),
@@ -642,7 +687,7 @@ pub(crate) fn fly_ships(
                     full_brake,
                 };
                 assisted_acceleration(&assist_config, &obstacles, &ship, beam.target(), dt)
-                    .map(|acceleration| (acceleration, ship.acceleration, full_accel))
+                    .map(|acceleration| (acceleration, ship.acceleration))
             }
             (CollisionAssist::Off, _)
             | (
@@ -650,7 +695,7 @@ pub(crate) fn fly_ships(
                 Drill::Approaching { .. } | Drill::Drilling { .. } | Drill::Releasing { .. },
             ) => None,
         };
-        if let Some((acceleration, asked, full_accel)) = assisted {
+        if let Some((acceleration, asked)) = assisted {
             forces.apply_linear_acceleration(acceleration - asked);
             linear = acceleration / full_accel.max(1e-6);
         }

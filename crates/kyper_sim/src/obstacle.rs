@@ -37,6 +37,21 @@ impl Obstacle<'_> {
             .project_point(self.position, self.rotation, point, false);
         self.velocity + self.spin * (surface - self.position).perp()
     }
+
+    /// Where it is in `seconds`, as it drifts and spins now.
+    pub fn pose_in(&self, seconds: f32) -> (Vec2, Rotation) {
+        (
+            self.position + self.velocity * seconds,
+            self.rotation * Rotation::radians(self.spin * seconds),
+        )
+    }
+
+    /// A box round where it is now and in `seconds`, and all between as it drifts.
+    pub fn aabb_during(&self, seconds: f32) -> ColliderAabb {
+        let (position, rotation) = self.pose_in(seconds);
+        self.collider
+            .swept_aabb(self.position, self.rotation, position, rotation, 0.0)
+    }
 }
 
 /// Finds the obstacles near a place.

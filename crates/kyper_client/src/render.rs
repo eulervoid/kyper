@@ -2044,19 +2044,25 @@ fn draw_aim_tick<const VIEW: usize>(
 const HEADING_TICK_MIN_ANGLE: f32 = 0.1;
 const HEADING_TICK_LENGTH: f32 = 1.0;
 const HEADING_TICK_ALPHA: f32 = 0.6;
+/// While the turn assist holds the turn back, the tick is broken: this share of it is left
+/// out in the middle.
+const HEADING_TICK_BLOCKED_GAP: f32 = 0.5;
 
 /// Where the view's own ship is turning to with [`Steering::Point`]: a slow hull shows
 /// it took the stick before it gets there.
 fn draw_heading_tick<const VIEW: usize>(
     mut gizmos: Gizmos<PointerGizmos<VIEW>>,
     views: Query<&PlayerView>,
-    ships: Query<(&ShipInput, &Transform, Has<LocalShip>), (With<Ship>, Without<ShipInactive>)>,
+    ships: Query<
+        (&ShipInput, &HullTurn, &Transform, Has<LocalShip>),
+        (With<Ship>, Without<ShipInactive>),
+    >,
     materials: Res<SolidMaterials>,
 ) {
     let Some(view) = views.iter().find(|view| view.index == VIEW) else {
         return;
     };
-    let Ok((input, transform, is_local)) = ships.get(view.ship) else {
+    let Ok((input, hull_turn, transform, is_local)) = ships.get(view.ship) else {
         return;
     };
     let target = match input.steering {
@@ -2085,11 +2091,17 @@ fn draw_heading_tick<const VIEW: usize>(
     };
     let center = transform.translation.truncate() + target * AIM_TICK_DISTANCE;
     let across = target.perp() * HEADING_TICK_LENGTH / 2.0;
-    gizmos.line(
-        (center - across).extend(BEAM_Z),
-        (center + across).extend(BEAM_Z),
-        color.with_alpha(HEADING_TICK_ALPHA),
-    );
+    let gap = match hull_turn {
+        HullTurn::Free => 0.0,
+        HullTurn::Blocked => HEADING_TICK_BLOCKED_GAP,
+    };
+    for side in [-across, across] {
+        gizmos.line(
+            (center + side * gap).extend(BEAM_Z),
+            (center + side).extend(BEAM_Z),
+            color.with_alpha(HEADING_TICK_ALPHA),
+        );
+    }
 }
 
 /// How far (m) the charge line reaches from the muzzle, and how faint it is when the

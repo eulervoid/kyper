@@ -20,7 +20,6 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use kyper_sim::light::blocked_by_cross_section;
 use kyper_sim::prelude::*;
 
-use super::{HIGHLIGHT, QUIET};
 use crate::GameState;
 use crate::button_labels::ButtonLabels;
 use crate::camera::PlayerView;
@@ -28,7 +27,7 @@ use crate::icons::{Icon, IconNode, accent_color};
 use crate::input::{ControlledShip, InventoryWorld, TAKE_BUTTON, TAKE_KEY};
 use crate::render::{CRYSTAL_COLOR, LocalSight, crystal_color};
 use crate::roster::InputDevice;
-use crate::ui::{self, UiFont};
+use crate::ui::{self, UiFont, colors};
 
 /// Things within this distance (m) of the view's ship are called out, fully within
 /// [`FULL_RANGE`], fading out towards this.
@@ -477,13 +476,15 @@ fn colour(
         border.set_if_neq(BorderColor::all(accent(LINE_ALPHA)));
     }
     if let Ok((_, mut color)) = texts.get_mut(callout.name) {
-        color.set_if_neq(TextColor(HIGHLIGHT.with_alpha(ink)));
+        color.set_if_neq(TextColor(colors::HUD_HIGHLIGHT.with_alpha(ink)));
     }
     if let Ok((mut text, mut color)) = texts.get_mut(callout.detail) {
         if text.0 != description.detail {
             text.0.clone_from(&description.detail);
         }
-        color.set_if_neq(TextColor(QUIET.with_alpha(QUIET.alpha() * ink)));
+        color.set_if_neq(TextColor(
+            colors::HUD_TEXT.with_alpha(colors::HUD_TEXT.alpha() * ink),
+        ));
     }
     if let Some(icon) = callout.icon
         && let Ok(mut image) = icons.get_mut(icon)
@@ -576,7 +577,7 @@ fn spawn_callout(
     };
     let text = |content: &str| {
         (
-            font.text(content.to_string(), ui::TEXT, Color::NONE),
+            font.text(content.to_string(), ui::TEXT_SIZE, Color::NONE),
             TextLayout::no_wrap(),
         )
     };

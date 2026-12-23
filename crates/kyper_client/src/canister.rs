@@ -131,7 +131,7 @@ fn spawn_prompts(
     for slot in &slots {
         commands.spawn((
             CanisterPrompt,
-            font.text("", ui::TEXT, CRYSTAL_COLOR),
+            font.text("", ui::TEXT_SIZE, CRYSTAL_COLOR),
             ChildOf(slot),
         ));
     }

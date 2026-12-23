@@ -30,12 +30,12 @@ use kyper_sim::{TICK_HZ, prelude::*};
 
 use crate::GameState;
 use crate::camera::PlayerView;
-use crate::hud::{HudNotice, MatchBar, QUIET, column_rule};
+use crate::hud::{HudNotice, MatchBar, column_rule};
 use crate::lighting::{Finish, LightPool, SceneBuffers, SceneMaterial, SightFog, scene_material};
 use crate::models::{Model, Models, load_module_model};
 use crate::render::{BEAM_Z, LocalSight, SightGizmos};
 use crate::ship_model::ShipModelPart;
-use crate::ui::{self, UiFont};
+use crate::ui::{self, UiFont, colors};
 
 /// The Guards' one accent colour: signals, the flanker, the HUD's alert. An ice violet,
 /// apart from the players' cyan and red-orange and the shield's blue.
@@ -403,7 +403,7 @@ struct AlertCell;
 fn add_alert_cell(trigger: On<Add<MatchBar>>, font: Res<UiFont>, mut commands: Commands) {
     let rule = commands.spawn(column_rule()).id();
     let text = commands
-        .spawn((AlertCell, font.text("", ui::TEXT, QUIET)))
+        .spawn((AlertCell, font.text("", ui::TEXT_SIZE, colors::HUD_TEXT)))
         .id();
     commands.entity(trigger.entity).add_children(&[rule, text]);
 }
@@ -418,7 +418,7 @@ fn show_alert(
         return;
     };
     let (text, color) = match running.guard_alert(&config, tick.0) {
-        None => ("GUARDS OFF".to_string(), QUIET),
+        None => ("GUARDS OFF".to_string(), colors::HUD_TEXT),
         Some(stage) => {
             let text = match running.next_guard_alert(&config, tick.0) {
                 Some(next) => {
@@ -428,7 +428,7 @@ fn show_alert(
                 None => stage.label().to_string(),
             };
             let color = match stage {
-                GuardAlert::Unaware | GuardAlert::Patrol => QUIET,
+                GuardAlert::Unaware | GuardAlert::Patrol => colors::HUD_TEXT,
                 GuardAlert::Search | GuardAlert::Lockdown => GUARD_ACCENT,
             };
             (text, color)

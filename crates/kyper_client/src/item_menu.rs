@@ -18,10 +18,10 @@ use kyper_sim::prelude::*;
 use crate::GameState;
 use crate::button_labels::ButtonLabels;
 use crate::camera::PlayerView;
-use crate::hud::{PANEL_BACKGROUND, item_color, item_name};
+use crate::hud::{item_color, item_name};
 use crate::input::{ControlledShip, PlayerController};
 use crate::roster::InputDevice;
-use crate::ui::{self, UiFont};
+use crate::ui::{self, UiFont, colors};
 
 /// How long (s) the item button must be held to open the menu; a shorter press is a tap.
 pub const MENU_HOLD_SECS: f32 = 0.2;
@@ -236,7 +236,7 @@ fn spawn_menus(mut commands: Commands, font: Res<UiFont>, views: Query<Entity, W
                 },
                 BorderColor::all(Color::NONE),
                 BackgroundColor(Color::NONE),
-                children![font.text("", ui::TEXT, ui::DIM)],
+                children![font.text("", ui::TEXT_SIZE, colors::SECONDARY_TEXT)],
             ));
         }
         commands.spawn((
@@ -250,7 +250,7 @@ fn spawn_menus(mut commands: Commands, font: Res<UiFont>, views: Query<Entity, W
                 justify_content: JustifyContent::Center,
                 ..default()
             },
-            children![font.text("", ui::TEXT, ui::DIM)],
+            children![font.text("", ui::TEXT_SIZE, colors::SECONDARY_TEXT)],
         ));
     }
 }
@@ -308,9 +308,9 @@ fn update_menus(
                 let count = hold.count(*kind);
                 let color = item_color(*kind);
                 let (ink, fill, edge) = match (count, highlighted == Some(*kind)) {
-                    (0, _) => (ui::DIM.with_alpha(0.4), Color::NONE, Color::NONE),
-                    (_, true) => (PANEL_BACKGROUND.with_alpha(1.0), color, color),
-                    (_, false) => (color, PANEL_BACKGROUND, color.with_alpha(0.5)),
+                    (0, _) => (colors::HUD_DISABLED_TEXT, Color::NONE, Color::NONE),
+                    (_, true) => (colors::HUD_TEXT_ON_HIGHLIGHT, color, color),
+                    (_, false) => (color, colors::HUD_BACKGROUND, color.with_alpha(0.5)),
                 };
                 background.set_if_neq(BackgroundColor(fill));
                 border.set_if_neq(BorderColor::all(edge));

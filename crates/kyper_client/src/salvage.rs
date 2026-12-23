@@ -25,7 +25,7 @@ use crate::render::{
 };
 use crate::roster::InputDevice;
 use crate::ship_model::{ShipModelAssets, insert_ship_model};
-use crate::ui::{self, UiFont};
+use crate::ui::{self, UiFont, colors};
 use crate::{GameState, LocalShip};
 
 const MARKER_COLOR: Color = Color::srgb(0.5, 1.0, 0.6);
@@ -278,7 +278,11 @@ fn draw_progress_ring(
             continue;
         };
         gizmos
-            .circle(Isometry3d::from_translation(center), RING_RADIUS, ui::RULE)
+            .circle(
+                Isometry3d::from_translation(center),
+                RING_RADIUS,
+                colors::LINE,
+            )
             .resolution(48);
         // Grows clockwise from the top. `arc_3d` lies in the XZ plane and sweeps
         // counter-clockwise from +X: tilt it into the screen plane and start it so it ends
@@ -308,7 +312,7 @@ fn spawn_prompts(
     for slot in &slots {
         commands.spawn((
             SalvagePrompt,
-            font.text("", ui::TEXT, MARKER_COLOR),
+            font.text("", ui::TEXT_SIZE, MARKER_COLOR),
             ChildOf(slot),
         ));
     }

@@ -148,7 +148,11 @@ mod tests {
             .add_systems(Update, apply_headline_font);
         let title = app
             .world_mut()
-            .spawn(headline("PAUSED", HeadlineSize::Title, Color::WHITE))
+            .spawn(headline(
+                "PAUSED",
+                HeadlineSize::Title,
+                crate::ui::colors::TEXT,
+            ))
             .id();
         for font in [HeadlineFont::Flux, HeadlineFont::M42, HeadlineFont::Flux] {
             app.insert_resource(font);

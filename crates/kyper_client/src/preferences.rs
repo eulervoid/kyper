@@ -11,7 +11,7 @@ use crate::input::{
 };
 use crate::match_menu::{MENU_BUTTON, MENU_KEY_LABEL};
 use crate::roster::InputDevice;
-use crate::ui::{self, GAP, PAPER, Step, TAN, TEXT, UiFont};
+use crate::ui::{self, GAP, Step, TEXT_SIZE, UiFont, colors};
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Update, (show_preferences, fill_control_lists));
@@ -263,8 +263,8 @@ fn spawn_control_group<'a>(
                         ..default()
                     },
                     children![
-                        font.text(control.name, TEXT, PAPER),
-                        font.text(control.input.clone(), TEXT, TAN),
+                        font.text(control.name, TEXT_SIZE, colors::TEXT),
+                        font.text(control.input.clone(), TEXT_SIZE, colors::EMPHASIS),
                     ],
                 ));
             }

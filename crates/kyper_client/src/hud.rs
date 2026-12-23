@@ -44,17 +44,8 @@ use crate::render::{
 };
 use crate::roster::InputDevice;
 use crate::shield::ShieldImpact;
-use crate::ui::{self, UiFont};
+use crate::ui::{self, UiFont, colors};
 
-/// Highlighted text.
-const HIGHLIGHT: Color = ui::PAPER;
-/// Ordinary values.
-pub(crate) const QUIET: Color = Color::srgba(0.933, 0.933, 0.933, 0.5);
-/// Labels and hairlines: the specimen's olive-grey line colour.
-pub(crate) const LINE: Color = Color::srgba(0.56, 0.56, 0.5, 0.6);
-/// The empty part of a gauge.
-pub(crate) const TRACK: Color = Color::srgba(0.56, 0.56, 0.5, 0.15);
-pub(crate) const PANEL_BACKGROUND: Color = Color::srgba(0.02, 0.02, 0.02, 0.55);
 const MARK_LENGTH: f32 = 6.0;
 /// The shield's segments and the hull's cells.
 const SHIP_GAUGE_WIDTH: f32 = 70.0;
@@ -66,7 +57,6 @@ const BAR_WIDTH: f32 = 40.0;
 const HOLD_GAUGE_WIDTH: f32 = 72.0;
 const METER_WIDTH: f32 = 56.0;
 const EVAC_TEXT_WIDTH: f32 = 110.0;
-const SHIELD_COLOR: Color = Color::srgb(0.45, 0.8, 1.0);
 const SHIELD_FLASH_SECS: f32 = 0.6;
 /// Hull fraction below which the hull lights up.
 const LOW_HULL: f32 = 0.35;
@@ -315,12 +305,14 @@ fn panel(commands: &mut Commands, cells: &[Entity]) -> Entity {
                 border: UiRect::all(px(1)),
                 ..default()
             },
-            BackgroundColor(PANEL_BACKGROUND),
-            BorderColor::all(LINE),
+            BackgroundColor(colors::HUD_BACKGROUND),
+            BorderColor::all(colors::HUD_LINE),
         ))
         .id();
     for mark in registration_marks() {
-        let mark = commands.spawn((mark, BorderColor::all(QUIET))).id();
+        let mark = commands
+            .spawn((mark, BorderColor::all(colors::CORNER_MARK)))
+            .id();
         commands.entity(panel).add_child(mark);
     }
     for (index, &cell) in cells.iter().enumerate() {
@@ -340,7 +332,7 @@ pub(crate) fn column_rule() -> impl Bundle {
             align_self: AlignSelf::Stretch,
             ..default()
         },
-        BackgroundColor(LINE),
+        BackgroundColor(colors::HUD_LINE),
     )
 }
 
@@ -378,7 +370,7 @@ fn scale_ticks(commands: &mut Commands) -> [Entity; 5] {
                     height: px(length),
                     ..default()
                 },
-                BackgroundColor(LINE),
+                BackgroundColor(colors::HUD_LINE),
             ))
             .id()
     })
@@ -404,7 +396,7 @@ fn over_bar(commands: &mut Commands, value: Entity, fill: impl Bundle, width: f3
                 height: px(2),
                 ..default()
             },
-            BackgroundColor(TRACK),
+            BackgroundColor(colors::HUD_TRACK),
             children![(
                 fill,
                 Node {
@@ -412,7 +404,7 @@ fn over_bar(commands: &mut Commands, value: Entity, fill: impl Bundle, width: f3
                     width: percent(0),
                     ..default()
                 },
-                BackgroundColor(QUIET)
+                BackgroundColor(colors::HUD_TEXT)
             )],
         ))
         .id();
@@ -428,7 +420,9 @@ fn over_bar(commands: &mut Commands, value: Entity, fill: impl Bundle, width: f3
 }
 
 fn text_value(commands: &mut Commands, font: &UiFont, field: HudField) -> Entity {
-    commands.spawn((font.text("", ui::TEXT, QUIET), field)).id()
+    commands
+        .spawn((font.text("", ui::TEXT_SIZE, colors::HUD_TEXT), field))
+        .id()
 }
 
 /// A keycap showing the button for `keycap`: letters, or a PlayStation face button's shape.
@@ -446,13 +440,16 @@ fn keycap(commands: &mut Commands, font: &UiFont, keycap: Keycap) -> Entity {
                 flex_shrink: 0.0,
                 ..default()
             },
-            BorderColor::all(LINE),
+            BorderColor::all(colors::HUD_LINE),
             children![
-                (KeycapLetters, font.text("", ui::TEXT, QUIET)),
+                (
+                    KeycapLetters,
+                    font.text("", ui::TEXT_SIZE, colors::HUD_TEXT)
+                ),
                 (
                     KeycapShape,
                     IconNode::bundle(Icon::FaceButton(crate::button_labels::FaceShape::Cross)),
-                    ImageNode::default().with_color(QUIET),
+                    ImageNode::default().with_color(colors::HUD_TEXT),
                 ),
             ],
         ))
@@ -477,7 +474,7 @@ fn spawn_match_bar(commands: &mut Commands, font: &UiFont, camera: Entity) {
         .spawn((
             StateIcon::Signal,
             IconNode::bundle(Icon::Signal(SignalIcon::Hidden)),
-            ImageNode::default().with_color(QUIET),
+            ImageNode::default().with_color(colors::HUD_TEXT),
             BackgroundColor(Color::NONE),
         ))
         .id();
@@ -488,7 +485,7 @@ fn spawn_match_bar(commands: &mut Commands, font: &UiFont, camera: Entity) {
                 height: px(3),
                 ..default()
             },
-            BackgroundColor(TRACK),
+            BackgroundColor(colors::HUD_TRACK),
             children![
                 (
                     ConcealmentFill,
@@ -497,7 +494,7 @@ fn spawn_match_bar(commands: &mut Commands, font: &UiFont, camera: Entity) {
                         width: percent(0),
                         ..default()
                     },
-                    BackgroundColor(QUIET)
+                    BackgroundColor(colors::HUD_TEXT)
                 ),
                 (
                     ThreatMark,
@@ -508,7 +505,7 @@ fn spawn_match_bar(commands: &mut Commands, font: &UiFont, camera: Entity) {
                         bottom: px(-3),
                         ..default()
                     },
-                    BackgroundColor(HIGHLIGHT),
+                    BackgroundColor(colors::HUD_HIGHLIGHT),
                     Visibility::Hidden,
                 ),
             ],
@@ -576,7 +573,7 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
                             flex_grow: 1.0,
                             ..default()
                         },
-                        BackgroundColor(TRACK),
+                        BackgroundColor(colors::HUD_TRACK),
                         children![(
                             ShieldFill(index),
                             Node {
@@ -584,7 +581,7 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
                                 width: percent(0),
                                 ..default()
                             },
-                            BackgroundColor(SHIELD_COLOR),
+                            BackgroundColor(colors::SHIELD),
                         )],
                     ))
                     .id()
@@ -602,7 +599,7 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
             ))
             .add_children(&shield_segments)
             .id();
-        let shield_icon = icon(commands, Icon::Shield, SHIELD_COLOR.with_alpha(0.8));
+        let shield_icon = icon(commands, Icon::Shield, colors::SHIELD_ICON);
         let shield_gauge = scaled(commands, shield_gauge);
         let shield = row(commands, &[shield_icon, shield_gauge]);
         let hull_cells = commands
@@ -616,7 +613,7 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
                 },
             ))
             .id();
-        let hull_icon = icon(commands, Icon::Hull, QUIET);
+        let hull_icon = icon(commands, Icon::Hull, colors::HUD_TEXT);
         let hull_gauge = scaled(commands, hull_cells);
         let hull = row(commands, &[hull_icon, hull_gauge]);
         commands
@@ -634,11 +631,11 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
             .spawn((
                 WeaponIcon,
                 IconNode::bundle(Icon::Thing(Thing::Weapon(WeaponKind::Cannon))),
-                ImageNode::default().with_color(QUIET),
+                ImageNode::default().with_color(colors::HUD_TEXT),
             ))
             .id();
         let spares = commands
-            .spawn((WeaponSpares, font.text("", ui::TEXT, QUIET)))
+            .spawn((WeaponSpares, font.text("", ui::TEXT_SIZE, colors::HUD_TEXT)))
             .id();
         let top = row(commands, &[weapon_icon, spares]);
         over_bar(commands, top, WeaponFill, BAR_WIDTH)
@@ -649,11 +646,11 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
             .spawn((
                 ItemIcon,
                 IconNode::bundle(Icon::NoItem),
-                ImageNode::default().with_color(QUIET),
+                ImageNode::default().with_color(colors::HUD_TEXT),
             ))
             .id();
         let count = commands
-            .spawn((ItemCount, font.text("", ui::TEXT, QUIET)))
+            .spawn((ItemCount, font.text("", ui::TEXT_SIZE, colors::HUD_TEXT)))
             .id();
         let key = keycap(commands, font, Keycap::UseItem);
         let top = row(commands, &[item_icon, count, key]);
@@ -665,7 +662,7 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
             .spawn((
                 StateIcon::Drill,
                 IconNode::bundle(Icon::Drill(DrillStage::Idle)),
-                ImageNode::default().with_color(QUIET),
+                ImageNode::default().with_color(colors::HUD_TEXT),
             ))
             .id();
         let key = keycap(commands, font, Keycap::Drill);
@@ -680,7 +677,7 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
             .map(|run| {
                 let color = match run {
                     HoldRun::Crystals(kind) => crystal_color(kind),
-                    HoldRun::Gear => QUIET,
+                    HoldRun::Gear => colors::HUD_TEXT,
                 };
                 commands
                     .spawn((
@@ -703,7 +700,7 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
                     height: px(SHIP_GAUGE_HEIGHT),
                     ..default()
                 },
-                BackgroundColor(TRACK),
+                BackgroundColor(colors::HUD_TRACK),
             ))
             .add_children(&runs)
             .add_children(&ticks)
@@ -720,7 +717,7 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
     };
 
     let banked = {
-        let banked_icon = icon(commands, Icon::Banked, QUIET);
+        let banked_icon = icon(commands, Icon::Banked, colors::HUD_TEXT);
         let credits = text_value(commands, font, HudField::Banked);
         row(commands, &[banked_icon, credits])
     };
@@ -730,14 +727,14 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
             .spawn((
                 StateIcon::Evac,
                 IconNode::bundle(Icon::Evac(EvacIcon::ring(0.0))),
-                ImageNode::default().with_color(QUIET),
+                ImageNode::default().with_color(colors::HUD_TEXT),
             ))
             .id();
         let key = keycap(commands, font, Keycap::Beacon);
         let text = commands
             .spawn((
                 HudField::Evac,
-                font.text("", ui::TEXT, QUIET),
+                font.text("", ui::TEXT_SIZE, colors::HUD_TEXT),
                 // Most fit; the longest widen the strip a little.
                 TextLayout::linebreak(LineBreak::NoWrap),
                 Node {
@@ -880,7 +877,7 @@ fn update_gauges(
                             flex_grow: 1.0,
                             ..default()
                         },
-                        BackgroundColor(TRACK),
+                        BackgroundColor(colors::HUD_TRACK),
                     ));
                 }
             });
@@ -888,10 +885,18 @@ fn update_gauges(
         }
         let lit = (health.current.max(0.0) / weapon.damage).ceil() as usize;
         let low_hull = inactive.is_none() && health.fraction() < LOW_HULL;
-        let lit_color = if low_hull { HIGHLIGHT } else { QUIET };
+        let lit_color = if low_hull {
+            colors::HUD_HIGHLIGHT
+        } else {
+            colors::HUD_TEXT
+        };
         for (index, &cell) in cells.into_iter().flatten().enumerate() {
             if let Ok(mut color) = cell_colors.get_mut(cell) {
-                let color_now = if index < lit { lit_color } else { TRACK };
+                let color_now = if index < lit {
+                    lit_color
+                } else {
+                    colors::HUD_TRACK
+                };
                 color.set_if_neq(BackgroundColor(color_now));
             }
         }
@@ -919,7 +924,11 @@ fn update_weapon(
         (WeaponReadiness::Equipping { ready_tick }, _) => {
             let left = ready_tick.saturating_sub(tick.0) as f32
                 / inventory_config.equip_ticks.max(1) as f32;
-            (LINE, (1.0 - left).clamp(0.0, 1.0), LINE)
+            (
+                colors::HUD_LINE,
+                (1.0 - left).clamp(0.0, 1.0),
+                colors::HUD_LINE,
+            )
         }
         (WeaponReadiness::Ready, active) => match *active {
             // The bar is full while the beam is on.
@@ -934,7 +943,7 @@ fn update_weapon(
             Weapon::Cannon(Cannon {
                 heat: Heat::Firing(level),
                 ..
-            }) => (QUIET, level, QUIET),
+            }) => (colors::HUD_TEXT, level, colors::HUD_TEXT),
             // The bar drains over the lock.
             Weapon::Cannon(Cannon {
                 heat: Heat::Overheated { until_tick },
@@ -942,7 +951,11 @@ fn update_weapon(
             }) => {
                 let left =
                     until_tick.saturating_sub(tick.0) as f32 / config.overheat_ticks.max(1) as f32;
-                (HIGHLIGHT, left.clamp(0.0, 1.0), HIGHLIGHT)
+                (
+                    colors::HUD_HIGHLIGHT,
+                    left.clamp(0.0, 1.0),
+                    colors::HUD_HIGHLIGHT,
+                )
             }
             Weapon::ChargeCannon(ChargeCannon { charge, .. }) => {
                 let level = match charge {
@@ -1092,7 +1105,7 @@ fn update_items(
     for (mut icon, mut image, camera) in &mut icons {
         let (shown, color) = match ready(camera) {
             Some((kind, _)) => (Icon::Thing(Thing::Item(kind)), item_color(kind)),
-            None => (Icon::NoItem, QUIET),
+            None => (Icon::NoItem, colors::HUD_TEXT),
         };
         icon.set_if_neq(IconNode(shown));
         if image.color != color {
@@ -1102,7 +1115,7 @@ fn update_items(
     for (mut text, mut color, camera) in &mut counts {
         let (content, ink) = match ready(camera) {
             Some((kind, count)) => (count.to_string(), item_color(kind)),
-            None => (String::new(), QUIET),
+            None => (String::new(), colors::HUD_TEXT),
         };
         if text.0 != content {
             text.0 = content;
@@ -1231,7 +1244,7 @@ fn flash_shield_bar(
         } else {
             0.0
         };
-        let color = BackgroundColor(TRACK.mix(&HIGHLIGHT, strength));
+        let color = BackgroundColor(colors::HUD_TRACK.mix(&colors::HUD_HIGHLIGHT, strength));
         for &segment in children {
             if let Ok(mut segment_color) = segments.get_mut(segment) {
                 segment_color.set_if_neq(color);
@@ -1244,8 +1257,8 @@ fn flash_shield_bar(
 struct HudState {
     clock: String,
     grid_cell: String,
-    /// While the ship is out of play: why, and until when.
-    ship_state: Option<String>,
+    /// While the ship is out of play: why and until when, and the colour that says it.
+    ship_state: Option<(String, Color)>,
     hold: String,
     hold_full: bool,
     banked: String,
@@ -1334,26 +1347,35 @@ fn update_hud(
             Some(ShipInactive::Destroyed {
                 respawn_tick: Some(respawn_tick),
                 ..
-            }) => Some(format!("DESTROYED T-{:.1}S", secs(*respawn_tick))),
+            }) => Some((
+                format!("DESTROYED T-{:.1}S", secs(*respawn_tick)),
+                colors::LOSS,
+            )),
             Some(ShipInactive::Destroyed {
                 respawn_tick: None, ..
-            }) => Some("DESTROYED / OUT".to_string()),
+            }) => Some(("DESTROYED / OUT".to_string(), colors::LOSS)),
             Some(ShipInactive::Aboard) => {
                 let load = own_transport.map_or(0, |transport| transport.load().units());
-                Some(format!("ABOARD / {load:03}"))
+                Some((format!("ABOARD / {load:03}"), colors::HUD_HIGHLIGHT))
             }
             Some(ShipInactive::Extracted {
                 banked,
                 respawn_tick: Some(respawn_tick),
-            }) => Some(format!(
-                "EXTRACTED +{} CR T-{:.1}S",
-                banked.credits(),
-                secs(*respawn_tick)
+            }) => Some((
+                format!(
+                    "EXTRACTED +{} CR T-{:.1}S",
+                    banked.credits(),
+                    secs(*respawn_tick)
+                ),
+                colors::SUCCESS,
             )),
             Some(ShipInactive::Extracted {
                 banked,
                 respawn_tick: None,
-            }) => Some(format!("EXTRACTED +{} CR / OUT", banked.credits())),
+            }) => Some((
+                format!("EXTRACTED +{} CR / OUT", banked.credits()),
+                colors::SUCCESS,
+            )),
             None => None,
         };
         // From the sim's sights, not the lighting: hidden means no other ship sees us.
@@ -1455,7 +1477,7 @@ fn update_hud(
                 (
                     EvacIcon::ring(held),
                     format!("{:.0}%", held * 100.0),
-                    HIGHLIGHT,
+                    colors::HUD_HIGHLIGHT,
                 )
             }
             // The beacon does nothing here: say where the nearest zone is.
@@ -1465,15 +1487,15 @@ fn update_hud(
                     || "NO ZONE".to_string(),
                     |zone| format!("NO ZONE / {}", zone.cell()),
                 ),
-                QUIET,
+                colors::HUD_TEXT,
             ),
             // Enemy transports are worth intercepting; the edge arrows point to them.
             None if enemy_transports > 0 => (
                 EvacIcon::ring(0.0),
                 format!("{enemy_transports} ENEMY"),
-                QUIET,
+                colors::HUD_TEXT,
             ),
-            None => (EvacIcon::ring(0.0), String::new(), QUIET),
+            None => (EvacIcon::ring(0.0), String::new(), colors::HUD_TEXT),
         };
         let beacon_ready = own_transport.is_none() && charge.held_ticks == 0 && in_zone;
         let crystals = hold.crystals().units();
@@ -1504,17 +1526,26 @@ fn update_hud(
             .map(|(_, hud)| hud)
     };
 
-    let highlight_if = |important: bool| if important { HIGHLIGHT } else { QUIET };
+    let highlight_if = |important: bool| {
+        if important {
+            colors::HUD_HIGHLIGHT
+        } else {
+            colors::HUD_TEXT
+        }
+    };
     for (field, mut text, mut color, camera) in &mut fields {
         let Some(hud) = state_of(camera) else {
             continue;
         };
         let (content, ink) = match field {
-            HudField::Clock => (hud.clock.as_str(), QUIET),
-            HudField::GridCell => (hud.grid_cell.as_str(), QUIET),
-            HudField::ShipState => (hud.ship_state.as_deref().unwrap_or_default(), HIGHLIGHT),
+            HudField::Clock => (hud.clock.as_str(), colors::HUD_TEXT),
+            HudField::GridCell => (hud.grid_cell.as_str(), colors::HUD_TEXT),
+            HudField::ShipState => match &hud.ship_state {
+                Some((text, color)) => (text.as_str(), *color),
+                None => ("", colors::HUD_TEXT),
+            },
             HudField::Hold => (hud.hold.as_str(), highlight_if(hud.hold_full)),
-            HudField::Banked => (hud.banked.as_str(), QUIET),
+            HudField::Banked => (hud.banked.as_str(), colors::HUD_TEXT),
             HudField::Evac => (hud.evac.as_str(), hud.evac_color),
         };
         if text.0 != content {
@@ -1536,9 +1567,9 @@ fn update_hud(
             StateIcon::Signal => (
                 Icon::Signal(hud.signal),
                 match hud.signal {
-                    SignalIcon::Seen => PANEL_BACKGROUND.with_alpha(1.0),
-                    SignalIcon::Glimpsed => HIGHLIGHT,
-                    SignalIcon::Hidden | SignalIcon::Out => QUIET,
+                    SignalIcon::Seen => colors::HUD_TEXT_ON_HIGHLIGHT,
+                    SignalIcon::Glimpsed => colors::HUD_HIGHLIGHT,
+                    SignalIcon::Hidden | SignalIcon::Out => colors::HUD_TEXT,
                 },
             ),
             StateIcon::Evac => (Icon::Evac(hud.evac_icon), hud.evac_color),
@@ -1549,7 +1580,7 @@ fn update_hud(
         }
         if let (StateIcon::Signal, Some(mut background)) = (state_icon, background) {
             let fill = match hud.signal {
-                SignalIcon::Seen => HIGHLIGHT,
+                SignalIcon::Seen => colors::HUD_HIGHLIGHT,
                 SignalIcon::Hidden | SignalIcon::Glimpsed | SignalIcon::Out => Color::NONE,
             };
             background.set_if_neq(BackgroundColor(fill));
@@ -1686,7 +1717,8 @@ fn update_contact_blips(
                     + 0.5
                         * (time.elapsed_secs() * PHOSPHOR_FLICKER_HZ * std::f32::consts::TAU)
                             .sin());
-        let color = HIGHLIGHT.with_alpha(phosphor_brightness(age_secs, memory_secs) * flicker);
+        let color =
+            colors::HUD_HIGHLIGHT.with_alpha(phosphor_brightness(age_secs, memory_secs) * flicker);
         // Projected, so the tick points the way the ship moved on screen.
         let heading = (contact.velocity.length() >= BLIP_MIN_SPEED)
             .then(|| project(contact.position + contact.velocity.normalize()))
@@ -1795,9 +1827,9 @@ fn post_notices(
                         border: UiRect::all(px(1)),
                         ..default()
                     },
-                    BackgroundColor(PANEL_BACKGROUND),
+                    BackgroundColor(colors::HUD_BACKGROUND),
                     BorderColor::all(notice.color),
-                    children![font.text(notice.text.clone(), ui::TEXT, notice.color)],
+                    children![font.text(notice.text.clone(), ui::TEXT_SIZE, notice.color)],
                 ))
                 .id();
             commands.entity(area).add_child(notice);

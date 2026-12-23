@@ -37,7 +37,7 @@ use crate::GameState;
 use crate::camera::PlayerView;
 use crate::render::LOCAL_SHIP_COLOR;
 use crate::ship_model::{ShipModelAssets, insert_ship_model};
-use crate::ui::{self, DIM, GAP, PAPER, SAGE, TAN, TEXT, UiFont};
+use crate::ui::{self, GAP, TEXT_SIZE, UiFont, colors};
 
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<SpineDrafts>()
@@ -837,11 +837,11 @@ pub(super) fn spawn_ship_tab(
             options.spawn((OptionList::default(), list()));
             options.spawn((
                 KeyHints(vec![KeyHint::Pick, KeyHint::SellSpare]),
-                font.text("", TEXT, DIM),
+                font.text("", TEXT_SIZE, colors::SECONDARY_TEXT),
             ));
             options.spawn((
                 FittingProblem,
-                font.text("", TEXT, TAN),
+                font.text("", TEXT_SIZE, colors::EMPHASIS),
                 Node {
                     margin: UiRect::top(auto()),
                     ..default()
@@ -853,7 +853,11 @@ pub(super) fn spawn_ship_tab(
                     ui::menu_button(font, "Buy what is missing"),
                 ))
                 .observe(buy_missing);
-            options.spawn(font.text("THE FREE SHIP IS ALWAYS THERE.", TEXT, DIM));
+            options.spawn(font.text(
+                "THE FREE SHIP IS ALWAYS THERE.",
+                TEXT_SIZE,
+                colors::SECONDARY_TEXT,
+            ));
             options
                 .spawn((FittingChoiceButton, ui::menu_button(font, "Use free ship")))
                 .observe(switch_fitting_choice);
@@ -866,7 +870,10 @@ pub(super) fn spawn_ship_tab(
             })
             .with_children(|heading| {
                 heading.spawn(font.label("Ship"));
-                heading.spawn((FittingDimensions, font.text("", TEXT, DIM)));
+                heading.spawn((
+                    FittingDimensions,
+                    font.text("", TEXT_SIZE, colors::SECONDARY_TEXT),
+                ));
             });
             spawn_drafting_sheet(ship, preview);
         });
@@ -906,14 +913,20 @@ fn spawn_stat(stats: &mut ChildSpawnerCommands, font: &UiFont, line: usize) {
         .with_children(|stat| {
             stat.spawn(Node::default()).with_children(|text| {
                 text.spawn((
-                    font.text(STAT_CAPTIONS[line], TEXT, DIM),
+                    font.text(STAT_CAPTIONS[line], TEXT_SIZE, colors::SECONDARY_TEXT),
                     Node {
                         margin: UiRect::right(auto()),
                         ..default()
                     },
                 ));
-                for (ship, color) in [(StatShip::Now, PAPER), (StatShip::WithOption, TAN)] {
-                    text.spawn((FittingStatValue { line, ship }, font.text("", TEXT, color)));
+                for (ship, color) in [
+                    (StatShip::Now, colors::TEXT),
+                    (StatShip::WithOption, colors::EMPHASIS),
+                ] {
+                    text.spawn((
+                        FittingStatValue { line, ship },
+                        font.text("", TEXT_SIZE, color),
+                    ));
                 }
             });
             stat.spawn(ui::scale_bar(
@@ -922,7 +935,7 @@ fn spawn_stat(stats: &mut ChildSpawnerCommands, font: &UiFont, line: usize) {
                     ..default()
                 },
                 0.0,
-                SAGE,
+                colors::BAR,
                 FittingStatBar {
                     line,
                     ship: StatShip::Now,
@@ -939,7 +952,7 @@ fn spawn_stat(stats: &mut ChildSpawnerCommands, font: &UiFont, line: usize) {
                     height: px(4),
                     ..default()
                 },
-                BackgroundColor(TAN),
+                BackgroundColor(colors::EMPHASIS),
             ));
         });
 }
@@ -947,8 +960,6 @@ fn spawn_stat(stats: &mut ChildSpawnerCommands, font: &UiFont, line: usize) {
 /// The preview on drafting paper: a line every metre, the ship's centre line, and corner
 /// marks.
 fn spawn_drafting_sheet(parent: &mut ChildSpawnerCommands, preview: Handle<Image>) {
-    const GRID: Color = Color::srgba(0.725, 0.784, 0.722, 0.1);
-    const CENTRE_LINE: Color = Color::srgba(0.725, 0.784, 0.722, 0.4);
     let metre = PREVIEW_SIZE.y / PREVIEW_VIEW_HEIGHT;
     let line = |left: f32, top: f32, width: f32, height: f32, color: Color| {
         (
@@ -975,22 +986,34 @@ fn spawn_drafting_sheet(parent: &mut ChildSpawnerCommands, preview: Handle<Image
             let columns = (PREVIEW_SIZE.x / 2.0 / metre).floor() as i32;
             for column in -columns..=columns {
                 let left = PREVIEW_SIZE.x / 2.0 + column as f32 * metre;
-                sheet.spawn(line(left, 0.0, 1.0, PREVIEW_SIZE.y, GRID));
+                sheet.spawn(line(left, 0.0, 1.0, PREVIEW_SIZE.y, colors::DRAWING_GRID));
             }
             for row in 0..=PREVIEW_VIEW_HEIGHT.round() as usize {
-                sheet.spawn(line(0.0, row as f32 * metre, PREVIEW_SIZE.x, 1.0, GRID));
+                sheet.spawn(line(
+                    0.0,
+                    row as f32 * metre,
+                    PREVIEW_SIZE.x,
+                    1.0,
+                    colors::DRAWING_GRID,
+                ));
             }
             // Dash-dotted, as an axis of symmetry is drawn.
             let axis = (PREVIEW_SIZE.x / 2.0).floor();
             let mut top = 0.0;
             while top < PREVIEW_SIZE.y {
-                sheet.spawn(line(axis, top, 1.0, 9.0, CENTRE_LINE));
-                sheet.spawn(line(axis, top + 12.0, 1.0, 2.0, CENTRE_LINE));
+                sheet.spawn(line(axis, top, 1.0, 9.0, colors::DRAWING_CENTRE_LINE));
+                sheet.spawn(line(
+                    axis,
+                    top + 12.0,
+                    1.0,
+                    2.0,
+                    colors::DRAWING_CENTRE_LINE,
+                ));
                 top += 17.0;
             }
             for left in [0.0, PREVIEW_SIZE.x - 5.0] {
                 for top in [0.0, PREVIEW_SIZE.y] {
-                    sheet.spawn(line(left, top, 6.0, 1.0, CENTRE_LINE));
+                    sheet.spawn(line(left, top, 6.0, 1.0, colors::DRAWING_CENTRE_LINE));
                 }
             }
             sheet.spawn((
@@ -1114,7 +1137,7 @@ fn spawn_slot_row(parent: &mut ChildSpawnerCommands, font: &UiFont, line: &SlotL
     row.with_children(|row| {
         spawn_row_icon(row, line.thing);
         row.spawn((
-            font.text(slot_caption(line.slot), TEXT, PAPER),
+            font.text(slot_caption(line.slot), TEXT_SIZE, colors::TEXT),
             Node {
                 width: px(SLOT_CAPTION_WIDTH),
                 flex_shrink: 0.0,
@@ -1125,7 +1148,7 @@ fn spawn_slot_row(parent: &mut ChildSpawnerCommands, font: &UiFont, line: &SlotL
         row.spawn((
             OpenSlotMark(line.slot),
             Visibility::Hidden,
-            font.text(">", TEXT, PAPER),
+            font.text(">", TEXT_SIZE, colors::TEXT),
         ));
     });
     row.id()

@@ -26,12 +26,12 @@ use kyper_sim::salvage::{HatchContents, Loot};
 use crate::GameState;
 use crate::button_labels::ButtonLabels;
 use crate::camera::PlayerView;
-use crate::hud::{self, PANEL_BACKGROUND, QUIET};
+use crate::hud;
 use crate::icons::{Icon, IconNode, accent_color};
 use crate::input::{ControlledShip, INVENTORY_KEY, InventoryWorld};
 use crate::render::crystal_color;
 use crate::roster::InputDevice;
-use crate::ui::{self, INK, PAPER, TAN, UiFont};
+use crate::ui::{self, UiFont, colors};
 
 /// How long (s) the throw button must be held on a crystal row to throw out all of the
 /// kind; a press throws out a batch.
@@ -986,7 +986,7 @@ fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay) -> RowLook {
         ),
         Contents::Unsearched(search) => (
             Icon::NoItem,
-            QUIET,
+            colors::HUD_TEXT,
             match search {
                 Search::Waiting => "???",
                 Search::Running => "SEARCHING",
@@ -996,7 +996,7 @@ fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay) -> RowLook {
         // Tinted in its most valuable kind's colour.
         Contents::Canister { crystals, capacity } => (
             Icon::Crystal,
-            crystals.best_kind().map_or(QUIET, crystal_color),
+            crystals.best_kind().map_or(colors::HUD_TEXT, crystal_color),
             "CANISTER",
             format!("{:02}/{:02}", crystals.units(), capacity),
         ),
@@ -1116,7 +1116,7 @@ fn panel_look(
         })
         .collect();
     runs.push((
-        QUIET,
+        colors::HUD_TEXT,
         hold_config.gear_grams(&hold.gear()) as f32 / capacity,
     ));
 
@@ -1293,7 +1293,7 @@ fn fill_search_bars(
 fn spawn_look(commands: &mut Commands, font: &UiFont, look: &PanelLook) -> Entity {
     let text = |content: &str, color: Color| {
         (
-            font.text(content.to_string(), ui::TEXT, color),
+            font.text(content.to_string(), ui::TEXT_SIZE, color),
             TextLayout::no_wrap(),
         )
     };
@@ -1322,7 +1322,7 @@ fn spawn_look(commands: &mut Commands, font: &UiFont, look: &PanelLook) -> Entit
                 margin: UiRect::bottom(px(4)),
                 ..default()
             },
-            BackgroundColor(hud::TRACK),
+            BackgroundColor(colors::HUD_TRACK),
         ))
         .add_children(&gauge_runs)
         .id();
@@ -1341,7 +1341,7 @@ fn spawn_look(commands: &mut Commands, font: &UiFont, look: &PanelLook) -> Entit
         .id();
     let hints = commands
         .spawn((
-            font.text(look.hints.clone(), ui::TEXT, QUIET),
+            font.text(look.hints.clone(), ui::TEXT_SIZE, colors::HUD_TEXT),
             Node {
                 max_width: px(COLUMN_WIDTH * 2.0 + hud::COLUMN_GAP * 2.0),
                 ..default()
@@ -1354,7 +1354,7 @@ fn spawn_look(commands: &mut Commands, font: &UiFont, look: &PanelLook) -> Entit
                 height: px(1),
                 ..default()
             },
-            BackgroundColor(hud::LINE),
+            BackgroundColor(colors::HUD_LINE),
         ))
         .id();
     let panel = commands
@@ -1369,14 +1369,16 @@ fn spawn_look(commands: &mut Commands, font: &UiFont, look: &PanelLook) -> Entit
                 max_width: percent(45),
                 ..default()
             },
-            BackgroundColor(PANEL_BACKGROUND),
-            BorderColor::all(hud::LINE),
+            BackgroundColor(colors::HUD_BACKGROUND),
+            BorderColor::all(colors::HUD_LINE),
             OverlayFrame,
         ))
         .add_children(&[columns, rule, hints])
         .id();
     for mark in hud::registration_marks() {
-        let mark = commands.spawn((mark, BorderColor::all(QUIET))).id();
+        let mark = commands
+            .spawn((mark, BorderColor::all(colors::CORNER_MARK)))
+            .id();
         commands.entity(panel).add_child(mark);
     }
     panel
@@ -1388,7 +1390,7 @@ fn title_row<B: Bundle>(
     title: &str,
     detail: Option<&str>,
 ) -> Entity {
-    let title = commands.spawn(text(title, PAPER)).id();
+    let title = commands.spawn(text(title, colors::TEXT)).id();
     let row = commands
         .spawn(Node {
             justify_content: JustifyContent::SpaceBetween,
@@ -1398,7 +1400,7 @@ fn title_row<B: Bundle>(
         .add_child(title)
         .id();
     if let Some(detail) = detail {
-        let detail = commands.spawn(text(detail, QUIET)).id();
+        let detail = commands.spawn(text(detail, colors::HUD_TEXT)).id();
         commands.entity(row).add_child(detail);
     }
     row
@@ -1417,7 +1419,7 @@ fn column(commands: &mut Commands, font: &UiFont, lines: &[Line], top: &[Entity]
         let entity = match line {
             Line::Heading(heading) => commands
                 .spawn((
-                    font.text(heading.clone(), ui::TEXT, hud::LINE),
+                    font.text(heading.clone(), ui::TEXT_SIZE, colors::HUD_LINE),
                     TextLayout::no_wrap(),
                     Node {
                         margin: UiRect::top(px(4)),
@@ -1427,7 +1429,7 @@ fn column(commands: &mut Commands, font: &UiFont, lines: &[Line], top: &[Entity]
                 .id(),
             Line::Note(note) => commands
                 .spawn((
-                    font.text(*note, ui::TEXT, QUIET.with_alpha(0.3)),
+                    font.text(*note, ui::TEXT_SIZE, colors::HUD_NOTE),
                     Node {
                         margin: UiRect::top(px(4)),
                         ..default()
@@ -1447,22 +1449,28 @@ fn spawn_row(commands: &mut Commands, font: &UiFont, row: &RowLook) -> Entity {
         RowMark::Plain | RowMark::MakesRoom | RowMark::Wanted => 1.0,
     };
     let (ink, accent, background) = match (row.focused, row.mark) {
-        (true, _) => (INK, INK, PAPER),
-        (false, RowMark::MakesRoom | RowMark::Wanted) => (TAN, row.accent, Color::NONE),
+        (true, _) => (
+            colors::TEXT_ON_HIGHLIGHT,
+            colors::TEXT_ON_HIGHLIGHT,
+            colors::HUD_HIGHLIGHT,
+        ),
+        (false, RowMark::MakesRoom | RowMark::Wanted) => {
+            (colors::EMPHASIS, row.accent, Color::NONE)
+        }
         (false, RowMark::Plain | RowMark::NoRoom | RowMark::Unsearched) => (
-            PAPER.with_alpha(dim),
+            colors::TEXT.with_alpha(dim),
             row.accent.with_alpha(dim),
             Color::NONE,
         ),
     };
     let quiet = if row.focused {
-        INK.with_alpha(0.7)
+        colors::SECONDARY_TEXT_ON_HIGHLIGHT
     } else {
-        QUIET.with_alpha(QUIET.alpha() * dim)
+        colors::HUD_TEXT.with_alpha(colors::HUD_TEXT.alpha() * dim)
     };
     // Marked rows carry a bar on their left edge.
     let marker = match row.mark {
-        RowMark::MakesRoom | RowMark::Wanted => TAN,
+        RowMark::MakesRoom | RowMark::Wanted => colors::EMPHASIS,
         RowMark::Plain | RowMark::NoRoom | RowMark::Unsearched => Color::NONE,
     };
     let cell = |width: f32| Node {
@@ -1479,7 +1487,7 @@ fn spawn_row(commands: &mut Commands, font: &UiFont, row: &RowLook) -> Entity {
         .id();
     let name = commands
         .spawn((
-            font.text(row.name, ui::TEXT, ink),
+            font.text(row.name, ui::TEXT_SIZE, ink),
             TextLayout::no_wrap(),
             Node {
                 flex_grow: 1.0,
@@ -1494,7 +1502,7 @@ fn spawn_row(commands: &mut Commands, font: &UiFont, row: &RowLook) -> Entity {
                 commands
                     .spawn((
                         cell(width),
-                        children![font.text(content.clone(), ui::TEXT, quiet)],
+                        children![font.text(content.clone(), ui::TEXT_SIZE, quiet)],
                     ))
                     .id()
             })
@@ -1509,7 +1517,7 @@ fn spawn_row(commands: &mut Commands, font: &UiFont, row: &RowLook) -> Entity {
                         flex_shrink: 0.0,
                         ..default()
                     },
-                    BackgroundColor(hud::TRACK),
+                    BackgroundColor(colors::HUD_TRACK),
                     children![(
                         SearchFill,
                         Node {

@@ -17,7 +17,7 @@ use super::{
     ShownPlayer, cell, icon, list, price_cell, row_name, spawn_list_header, stash_count_text,
 };
 use crate::icons::accent_color;
-use crate::ui::{self, DIM, GAP, PAPER, RowButton, Step, TEXT, UiFont};
+use crate::ui::{self, GAP, RowButton, Step, TEXT_SIZE, UiFont, colors};
 
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(
@@ -192,7 +192,7 @@ pub(super) fn spawn_hold_tab(page: &mut ChildSpawnerCommands, font: &UiFont) {
         });
         table.spawn((
             KeyHints(vec![KeyHint::Take, KeyHint::BuyOne, KeyHint::SellOne]),
-            font.text("", TEXT, DIM),
+            font.text("", TEXT_SIZE, colors::SECONDARY_TEXT),
             Node {
                 margin: UiRect::top(px(GAP / 2.0)),
                 ..default()
@@ -278,7 +278,7 @@ fn spawn_trade_button(
             align_items: AlignItems::Center,
             ..default()
         },
-        children![font.text(caption, TEXT, PAPER)],
+        children![font.text(caption, TEXT_SIZE, colors::TEXT)],
     ))
     .observe(trade_on_click);
 }
@@ -414,8 +414,8 @@ fn spawn_packed(column: &mut ChildSpawnerCommands, font: &UiFont, packed: &Packe
                     kilograms(packed.grams()),
                     kilograms(packed.capacity_grams)
                 ),
-                TEXT,
-                PAPER
+                TEXT_SIZE,
+                colors::TEXT
             ),
         ],
     ));
@@ -427,7 +427,7 @@ fn spawn_packed(column: &mut ChildSpawnerCommands, font: &UiFont, packed: &Packe
                 border: UiRect::bottom(px(1)),
                 ..default()
             },
-            BorderColor::all(ui::RULE),
+            BorderColor::all(colors::LINE),
         ))
         .with_children(|gauge| {
             for PackedThing { thing, grams, .. } in &packed.things {
@@ -439,13 +439,13 @@ fn spawn_packed(column: &mut ChildSpawnerCommands, font: &UiFont, packed: &Packe
                         ..default()
                     },
                     BackgroundColor(accent_color(*thing)),
-                    BorderColor::all(ui::INK),
+                    BorderColor::all(colors::MENU_BACKGROUND),
                 ));
             }
         });
     column.spawn(list()).with_children(|rows| {
         if packed.things.is_empty() {
-            rows.spawn(font.text("NOTHING YET", TEXT, DIM));
+            rows.spawn(font.text("NOTHING YET", TEXT_SIZE, colors::SECONDARY_TEXT));
         }
         for PackedThing {
             thing,
@@ -491,7 +491,10 @@ fn spawn_packed(column: &mut ChildSpawnerCommands, font: &UiFont, packed: &Packe
         ] {
             sums.spawn((
                 spread(),
-                children![font.text(caption, TEXT, DIM), font.text(value, TEXT, PAPER),],
+                children![
+                    font.text(caption, TEXT_SIZE, colors::SECONDARY_TEXT),
+                    font.text(value, TEXT_SIZE, colors::TEXT),
+                ],
             ));
         }
     });

@@ -30,6 +30,7 @@ use crate::models::{
     RIG_BIT_LENGTH, RIG_BIT_SEAT,
 };
 use crate::render::crystal_color;
+use crate::ui::colors;
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, create_boom_assets)
@@ -44,8 +45,6 @@ pub fn plugin(app: &mut App) {
         );
 }
 
-/// Orange, like other refusals in the notice area.
-const REFUSAL_COLOR: Color = Color::srgb(1.0, 0.6, 0.25);
 /// How fast bits spin (rad/s).
 const BIT_SPIN: f32 = 18.0;
 /// A ship's bit, as a share of the model's.
@@ -109,7 +108,7 @@ fn explain_refused_drills(
         notices.write(HudNotice {
             ship: press.ship,
             text,
-            color: REFUSAL_COLOR,
+            color: colors::REFUSAL,
         });
     }
 }
@@ -145,7 +144,7 @@ fn explain_refused_rigs(
         notices.write(HudNotice {
             ship: used.ship,
             text,
-            color: REFUSAL_COLOR,
+            color: colors::REFUSAL,
         });
     }
 }

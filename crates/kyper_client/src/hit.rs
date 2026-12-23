@@ -65,8 +65,10 @@ struct DustThrow {
     /// big they are at the end.
     size: (f32, f32),
     growth: f32,
-    /// The shortest and the longest they last (s).
+    /// The shortest and the longest they last (s), and the share of it by which they have
+    /// faded in.
     lifetime: (f32, f32),
+    shown_by: f32,
 }
 
 /// The few motes a shot knocks off a rock or a hull.
@@ -81,6 +83,7 @@ const HIT_DUST: DustThrow = DustThrow {
     size: (0.04, 0.1),
     growth: 1.0,
     lifetime: (0.6, 1.4),
+    shown_by: 0.05,
 };
 /// Where a chip comes off a rock (`crate::explosion`): more than a shot knocks off.
 const CHIP_DUST: DustThrow = DustThrow {
@@ -101,6 +104,9 @@ const DRILL_PUFFS: DustThrow = DustThrow {
     size: (0.8, 1.5),
     growth: 2.2,
     lifetime: (1.8, 3.2),
+    // Once they are off the bit, so they don't pale the arms and the bit where the
+    // headlight shines on them.
+    shown_by: 0.25,
 };
 const DRILL_MOTES: DustThrow = DustThrow {
     name: "drill dust motes",
@@ -113,6 +119,7 @@ const DRILL_MOTES: DustThrow = DustThrow {
     size: (0.06, 0.18),
     growth: 1.0,
     lifetime: (1.0, 2.6),
+    shown_by: 0.05,
 };
 
 /// The flash lights the world this far (m) for a bolt.
@@ -656,7 +663,7 @@ fn dust_effect(throw: &DustThrow) -> EffectAsset {
     let amount = |share: f32| Vec4::new(0.0, 0.0, 0.0, share);
     let presence = Gradient::new()
         .with_key(0.0, amount(0.0))
-        .with_key(0.05, amount(1.0))
+        .with_key(throw.shown_by, amount(1.0))
         .with_key(0.5, amount(0.6))
         .with_key(1.0, amount(0.0));
 

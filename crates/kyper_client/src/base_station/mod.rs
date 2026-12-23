@@ -35,14 +35,16 @@ mod ship_drawing;
 mod trade_tab;
 
 use bevy::{
+    ecs::system::SystemParam,
     input::InputSystems,
     input_focus::{
         FocusCause, InputFocus, InputFocusSystems, directional_navigation::DirectionalNavigationMap,
     },
+    math::CompassOctant,
     prelude::*,
     text::LineHeight,
-    ui::InteractionDisabled,
-    ui_widgets::{Activate, Button, TextInput},
+    ui::{InteractionDisabled, UiGlobalTransform},
+    ui_widgets::{Activate, TextInput},
 };
 use kyper_net::protocol::{LobbyChannel, Readiness, ServerMatch, ServerRoster, SetReadiness};
 use kyper_profile::{gear_price, price, repair_cost, sell_price};
@@ -55,12 +57,13 @@ use crate::graphics::GraphicsMode;
 use crate::headline::{HeadlineSize, headline};
 use crate::icons::{Icon, IconNode, accent_color};
 use crate::input::{SteeringByDevice, spawn_listed_controls};
+use crate::key_hints::{KeyHint, hint_line};
 use crate::net::{own_seat, server_match_status};
 use crate::preferences::{ControlList, Preference, spawn_preference_rows};
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
 use crate::ui::{self, DefaultFocus, GAP, TEXT_SIZE, UiFont, colors};
 use crate::{GameState, net};
-use loadout_draft::{CRYSTALS_PER_STEP, DraftProblem, LoadoutDrafts};
+use loadout_draft::{DraftProblem, LoadoutDrafts};
 use loadout_tab::Picked;
 use match_tab::{Connection, MatchRule};
 use profiles::LocalProfiles;
@@ -95,7 +98,13 @@ pub fn plugin(app: &mut App) {
     .add_systems(Update, profiles::receive_own_profile)
     .configure_sets(
         Update,
-        (PageSet::Open, PageSet::Fill, PageSet::Focus, PageSet::Show)
+        (
+            PageSet::Open,
+            PageSet::Fill,
+            PageSet::Focus,
+            PageSet::Link,
+            PageSet::Show,
+        )
             .chain()
             .after(profiles::receive_own_profile)
             .before(ui::focus_default_item)
@@ -107,7 +116,8 @@ pub fn plugin(app: &mut App) {
             open_page.in_set(PageSet::Open),
             focus_first_item.in_set(PageSet::Focus),
             (
-                show_tab_buttons,
+                show_header_buttons,
+                link_header,
                 show_players,
                 show_key_hints,
                 show_credits,
@@ -133,6 +143,8 @@ enum PageSet {
     Fill,
     /// A new page's first row gets the focus.
     Focus,
+    /// The page leads the focus through its lists; [`link_header`] adds the header after it.
+    Link,
     /// Everything shows its values, and the details of what is focused.
     Show,
 }
@@ -245,15 +257,9 @@ struct ListedControls;
 #[derive(Component, Debug, Clone, Copy)]
 struct TabButton(Tab);
 
-/// Who plays on this machine, the shown player marked; respawned when it changes.
+/// Who plays on this machine, a name each; respawned when it changes.
 #[derive(Component, Default)]
-struct PlayerList(Vec<PlayerLine>);
-
-#[derive(Debug, Clone, PartialEq)]
-struct PlayerLine {
-    text: String,
-    shown: bool,
-}
+struct PlayerList(Vec<String>);
 
 /// Shows the local player at this place when clicked.
 #[derive(Component)]
@@ -267,50 +273,9 @@ struct CreditsText;
 #[derive(Component)]
 struct StashWorthText;
 
-/// Names buttons on the shown player's device, a line each.
+/// The line that names the buttons for what has the focus.
 #[derive(Component)]
-struct KeyHints(Vec<KeyHint>);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeyHint {
-    SwitchTab,
-    /// Fit this thing, picked before or after its slot.
-    Fit(Thing),
-    /// Pick a thing of the stash for the ship.
-    PickForShip,
-    /// And fly the own ship instead of the free one.
-    PickForOwnShip,
-    PickSlot,
-    /// Whose part can be repaired there.
-    PickDamagedSlot,
-    /// Repair the part in the picked slot.
-    Repair,
-    /// Repair the focused part of the stash.
-    QuickRepair,
-    /// Take one more of the focused thing into the hold.
-    TakeIn,
-    /// Take some crystals into the hold.
-    TakeInCrystals,
-    /// The same with the button for quick moves, while the other one picks.
-    QuickTakeIn,
-    /// Put the focused thing back into the stash.
-    PutBack,
-    /// Put some crystals back into the stash.
-    PutBackCrystals,
-    QuickPutBack,
-    /// Leave what was picked, by moving away from it.
-    LetGoLeft,
-    LetGoRight,
-    OpenTrade,
-    BuyOne,
-    SellOne,
-    /// Sell all the stash can spare of the focused thing.
-    SellAll,
-    /// From the trade tab's stash to what is for sale.
-    ToGoods,
-    /// And back.
-    ToStash,
-}
+struct KeyHintLine;
 
 /// The thing a row lists, for its details.
 #[derive(Component, Debug, Clone, Copy)]
@@ -352,8 +317,13 @@ enum LaunchText {
 struct LaunchButton;
 
 const PANEL_WIDTH: f32 = 1122.0;
-const PANEL_HEIGHT: f32 = 600.0;
-const FOOTER_HEIGHT: f32 = 93.0;
+/// So that the last row that shows of a longer list is cut in half, which says that there is more.
+const PANEL_HEIGHT: f32 = 613.0;
+/// Room for the details' longest texts, six lines.
+const DETAILS_HEIGHT: f32 = 93.0;
+/// Kept free while there are no hints, and never pushed by the details above.
+const KEY_HINTS_HEIGHT: f32 = 14.0;
+const FOOTER_HEIGHT: f32 = DETAILS_HEIGHT + GAP / 2.0 + KEY_HINTS_HEIGHT;
 const LAUNCH_WIDTH: f32 = 352.0;
 /// Icons a little larger than the HUD's in the lists, to sit with the rows' text, and four
 /// times the HUD's in the details.
@@ -407,7 +377,32 @@ fn spawn_base_station(
                         ..default()
                     })
                     .with_children(|footer| {
-                        spawn_details(footer, font);
+                        footer
+                            .spawn(Node {
+                                flex_grow: 1.0,
+                                flex_basis: px(0),
+                                row_gap: px(GAP / 2.0),
+                                ..list()
+                            })
+                            .with_children(|left| {
+                                left.spawn(Node {
+                                    height: px(DETAILS_HEIGHT),
+                                    flex_shrink: 0.0,
+                                    column_gap: px(GAP * 1.5),
+                                    ..default()
+                                })
+                                .with_children(|details| spawn_details(details, font));
+                                left.spawn((
+                                    KeyHintLine,
+                                    font.text("", TEXT_SIZE, colors::EMPHASIS),
+                                    TextLayout::no_wrap(),
+                                    Node {
+                                        height: px(KEY_HINTS_HEIGHT),
+                                        flex_shrink: 0.0,
+                                        ..default()
+                                    },
+                                ));
+                            });
                         spawn_launch(footer, font);
                     });
             });
@@ -446,10 +441,6 @@ fn spawn_header(panel: &mut ChildSpawnerCommands, font: &UiFont) {
                     }
                 });
             header.spawn((
-                KeyHints(vec![KeyHint::SwitchTab]),
-                font.text("", TEXT_SIZE, colors::SECONDARY_TEXT),
-            ));
-            header.spawn((
                 PlayerList::default(),
                 Node {
                     column_gap: px(GAP / 2.0),
@@ -461,10 +452,10 @@ fn spawn_header(panel: &mut ChildSpawnerCommands, font: &UiFont) {
         });
 }
 
-/// A button of the header, for the mouse: other devices have buttons of their own for it.
+/// A button of the header: one of the ways to what it opens, besides shortcuts.
 fn header_button(font: &UiFont, caption: &str) -> impl Bundle {
     (
-        Button,
+        ui::HeaderItem,
         Node {
             height: px(HEADER_BUTTON_HEIGHT),
             padding: UiRect::horizontal(px(GAP)),
@@ -486,7 +477,6 @@ fn spawn_details(footer: &mut ChildSpawnerCommands, font: &UiFont) {
             width: px(DETAILS_ICON_SIZE),
             height: px(DETAILS_ICON_SIZE),
             flex_shrink: 0.0,
-            margin: UiRect::right(px(-GAP * 1.5)),
             ..default()
         },
     ));
@@ -836,26 +826,37 @@ fn show_clicked_player(
     }
 }
 
-/// The open tab is filled, with dark text; the others step back.
-fn show_tab_buttons(
+/// The open tab and the shown player are filled, with dark text, and so is what has the focus;
+/// the others step back.
+fn show_header_buttons(
+    focus: Res<InputFocus>,
     tab: Res<Tab>,
-    mut buttons: Query<(
-        &TabButton,
-        &Children,
-        &mut BackgroundColor,
-        &mut BorderColor,
-    )>,
+    player: Res<ShownPlayer>,
+    mut buttons: Query<
+        (
+            Entity,
+            AnyOf<(&TabButton, &PlayerButton)>,
+            &Children,
+            &mut BackgroundColor,
+            &mut BorderColor,
+        ),
+        With<ui::HeaderItem>,
+    >,
     mut texts: Query<&mut TextColor>,
 ) {
-    for (TabButton(button_tab), children, mut background, mut border) in &mut buttons {
-        let (fill, line, text) = if *button_tab == *tab {
-            (
-                colors::OPEN_TAB,
-                colors::OPEN_TAB,
-                colors::TEXT_ON_HIGHLIGHT,
-            )
+    for (entity, (tab_button, player_button), children, mut background, mut border) in &mut buttons
+    {
+        let open_tab = tab_button.filter(|button| button.0 == *tab);
+        let shown_player = player_button.filter(|button| button.0 == player.0);
+        let fill = if focus.get() == Some(entity) {
+            Some(colors::FOCUS)
         } else {
-            (Color::NONE, colors::LINE, colors::SECONDARY_TEXT)
+            let open_tab = open_tab.map(|_| colors::OPEN_TAB);
+            open_tab.or(shown_player.map(|_| colors::EMPHASIS))
+        };
+        let (fill, line, text) = match fill {
+            Some(fill) => (fill, fill, colors::TEXT_ON_HIGHLIGHT),
+            None => (Color::NONE, colors::LINE, colors::SECONDARY_TEXT),
         };
         background.set_if_neq(BackgroundColor(fill));
         border.set_if_neq(BorderColor::all(line));
@@ -867,44 +868,109 @@ fn show_tab_buttons(
     }
 }
 
+/// The header's buttons, which the focus reaches by moving up from the page.
+#[derive(SystemParam)]
+struct Header<'w, 's> {
+    tab: Res<'w, Tab>,
+    tabs: Query<'w, 's, (Entity, &'static TabButton)>,
+    players: Query<'w, 's, (Entity, &'static PlayerButton)>,
+}
+
+impl Header<'_, '_> {
+    fn open_tab(&self) -> Option<Entity> {
+        let mut tabs = self.tabs.iter();
+        tabs.find_map(|(entity, button)| (button.0 == *self.tab).then_some(entity))
+    }
+
+    /// Left to right.
+    fn items(&self) -> Vec<Entity> {
+        let tabs = Tab::ALL.into_iter().filter_map(|tab| {
+            let mut buttons = self.tabs.iter();
+            buttons.find_map(|(entity, button)| (button.0 == tab).then_some(entity))
+        });
+        let mut players: Vec<(Entity, usize)> = self
+            .players
+            .iter()
+            .map(|(entity, button)| (entity, button.0))
+            .collect();
+        players.sort_by_key(|&(_, index)| index);
+        tabs.chain(players.into_iter().map(|(entity, _)| entity))
+            .collect()
+    }
+}
+
+/// Leads the focus along the header, and between the open tab and the page. The tabs with lists
+/// do the latter themselves; on the others it is the top of each column that leads up.
+fn link_header(
+    header: Header,
+    page: Single<&Children, With<Page>>,
+    children: Query<&Children>,
+    items: Query<&UiGlobalTransform, Or<(With<ui::MenuItem>, With<TextInput>)>>,
+    mut navigation: ResMut<DirectionalNavigationMap>,
+) {
+    let header_items = header.items();
+    for pair in header_items.windows(2) {
+        navigation.add_symmetrical_edge(pair[0], pair[1], CompassOctant::East);
+    }
+    let Some(open_tab) = header.open_tab() else {
+        return;
+    };
+    match *header.tab {
+        Tab::Loadout | Tab::Trade => return,
+        Tab::Match | Tab::Settings => {}
+    }
+    let mut first = None;
+    for column in page.iter() {
+        let in_column: Vec<(Entity, f32)> = children
+            .iter_descendants_depth_first(column)
+            .filter_map(|item| Some((item, items.get(item).ok()?.translation.y)))
+            .collect();
+        let top = in_column
+            .iter()
+            .map(|&(_, y)| y)
+            .fold(f32::INFINITY, f32::min);
+        for (item, _) in in_column.into_iter().filter(|&(_, y)| y < top + 1.0) {
+            navigation.add_edge(item, open_tab, CompassOctant::North);
+            first = first.or(Some(item));
+        }
+    }
+    if let Some(first) = first {
+        for item in header_items {
+            navigation.add_edge(item, first, CompassOctant::South);
+        }
+    }
+}
+
 /// Who plays here: one player by name, two as buttons that show their things.
 fn show_players(
     mut commands: Commands,
     font: Res<UiFont>,
     roster: Res<Roster>,
     session: Res<net::Session>,
-    shown_player: Res<ShownPlayer>,
     server_rosters: Query<&ServerRoster>,
     local_ids: Query<&LocalId>,
     labels: ButtonLabels,
     mut lists: Query<(Entity, &mut PlayerList)>,
 ) {
-    let line = |(index, slot): (usize, InputDevice)| PlayerLine {
-        text: format!("{} {}", player_name(index), ui::device_name(slot)),
-        shown: index == shown_player.0,
+    let line = |(index, device): (usize, InputDevice)| {
+        format!("{} {}", player_name(index), ui::device_name(device))
     };
-    let lines: Vec<PlayerLine> = match *session {
+    let lines: Vec<String> = match *session {
         net::Session::Local => roster.local_devices().enumerate().map(line).collect(),
         net::Session::Join { .. } => {
             let seat = own_seat(*session, &server_rosters, &local_ids);
             let name = seat.map_or("JOINING".into(), |(seat, _)| player_name(seat));
-            vec![PlayerLine {
-                text: match roster.local_devices().next() {
-                    Some(device) => format!("{name} {}", ui::device_name(device)),
-                    None => name,
-                },
-                shown: true,
+            vec![match roster.local_devices().next() {
+                Some(device) => format!("{name} {}", ui::device_name(device)),
+                None => name,
             }]
         }
     };
     let lines = match lines.is_empty() {
-        true => vec![PlayerLine {
-            text: format!(
-                "PRESS ENTER, CLICK OR {} TO PLAY",
-                labels.connected(GamepadButton::South)
-            ),
-            shown: true,
-        }],
+        true => vec![format!(
+            "PRESS ENTER, CLICK OR {} TO PLAY",
+            labels.connected(GamepadButton::South)
+        )],
         false => lines,
     };
     for (entity, mut list) in &mut lists {
@@ -914,100 +980,67 @@ fn show_players(
         commands.entity(entity).despawn_related::<Children>();
         commands.entity(entity).with_children(|list| {
             if let [only] = &lines[..] {
-                list.spawn(font.text(only.text.clone(), TEXT_SIZE, colors::EMPHASIS));
+                list.spawn(font.text(only.clone(), TEXT_SIZE, colors::EMPHASIS));
                 return;
             }
-            // Either player's button for it does.
-            list.spawn(font.text(
-                format!(
-                    "{} / {}",
-                    ui::SWITCH_PLAYER_KEY,
-                    labels.connected(ui::SWITCH_PLAYER_BUTTON)
-                ),
-                TEXT_SIZE,
-                colors::SECONDARY_TEXT,
-            ));
             for (index, line) in lines.iter().enumerate() {
-                let (fill, text) = match line.shown {
-                    true => (colors::EMPHASIS, colors::TEXT_ON_HIGHLIGHT),
-                    false => (Color::NONE, colors::SECONDARY_TEXT),
-                };
-                list.spawn((
-                    PlayerButton(index),
-                    Button,
-                    Node {
-                        padding: UiRect::axes(px(GAP / 2.0), px(3)),
-                        border: UiRect::all(px(1)),
-                        ..default()
-                    },
-                    BorderColor::all(if line.shown {
-                        colors::EMPHASIS
-                    } else {
-                        colors::LINE
-                    }),
-                    BackgroundColor(fill),
-                    children![font.text(line.text.clone(), TEXT_SIZE, text)],
-                ))
-                .observe(show_clicked_player);
+                list.spawn((PlayerButton(index), header_button(&font, line)))
+                    .observe(show_clicked_player);
             }
         });
         list.0 = lines.clone();
     }
 }
 
+/// Names what the buttons do with what has the focus, for the shown player's device. Buttons
+/// with a caption say it themselves.
 fn show_key_hints(
+    focus: Res<InputFocus>,
+    tab: Res<Tab>,
     labels: ButtonLabels,
     roster: Res<Roster>,
     player: Res<ShownPlayer>,
-    mut hints: Query<(&KeyHints, &mut Text)>,
+    loadout: loadout_tab::LoadoutView,
+    (trades, tabs, players): (
+        Query<&trade_tab::Trade>,
+        Query<&TabButton>,
+        Query<&PlayerButton>,
+    ),
+    (steppers, code_fields): (Query<&ui::Stepper>, Query<(), With<match_tab::CodeField>>),
+    mut line: Single<&mut Text, With<KeyHintLine>>,
 ) {
     let device = roster.local_devices().nth(player.0);
-    let label = |key, button| match device {
-        Some(device) => labels.label(device, key, button),
-        None => key,
+    let device = device.unwrap_or(InputDevice::KeyboardMouse);
+    let hints_for = |focused: Entity| {
+        if let Ok(trade) = trades.get(focused) {
+            let profile = loadout.profiles.get(player.0).zip(loadout.draft());
+            profile.map_or(Vec::new(), |(profile, draft)| trade.hints(profile, &draft))
+        } else if let Ok(stepper) = steppers.get(focused) {
+            vec![stepper.hint()]
+        } else if let Ok(TabButton(focused_tab)) = tabs.get(focused) {
+            let opens = focused_tab != &*tab;
+            opens
+                .then_some(KeyHint::Confirm("OPEN"))
+                .into_iter()
+                .collect()
+        } else if let Ok(PlayerButton(focused_player)) = players.get(focused) {
+            let shows = *focused_player != player.0;
+            shows
+                .then_some(KeyHint::Confirm("SHOW"))
+                .into_iter()
+                .collect()
+        } else if code_fields.contains(focused) {
+            // The keyboard pastes with its own shortcut.
+            match device {
+                InputDevice::KeyboardMouse => Vec::new(),
+                InputDevice::Gamepad(_) => vec![KeyHint::Confirm("PASTE")],
+            }
+        } else {
+            loadout.hints()
+        }
     };
-    let confirm = label("ENTER", GamepadButton::South);
-    let quick_move = label(ui::QUICK_MOVE_KEY, ui::QUICK_MOVE_BUTTON);
-    for (KeyHints(hints), mut text) in &mut hints {
-        let lines: Vec<String> = hints
-            .iter()
-            .map(|hint| match hint {
-                KeyHint::SwitchTab => format!(
-                    "{}/{}",
-                    label(ui::PREVIOUS_TAB_KEY, ui::PREVIOUS_TAB_BUTTON),
-                    label(ui::NEXT_TAB_KEY, ui::NEXT_TAB_BUTTON)
-                ),
-                KeyHint::Fit(thing) => {
-                    format!("{confirm}: FIT THE {}", ui::thing_name(*thing))
-                }
-                KeyHint::PickForShip => format!("{confirm}: PICK IT FOR THE SHIP"),
-                KeyHint::PickForOwnShip => format!("{confirm}: PICK IT FOR YOUR OWN SHIP"),
-                KeyHint::PickSlot => format!("{confirm}: SHOW WHAT FITS HERE"),
-                KeyHint::PickDamagedSlot => format!("{confirm}: REPAIR IT, OR SHOW WHAT FITS HERE"),
-                KeyHint::Repair => format!("{confirm}: REPAIR IT"),
-                KeyHint::QuickRepair => format!("{quick_move}: REPAIR IT"),
-                KeyHint::TakeIn => format!("{confirm}: TAKE ONE INTO THE HOLD"),
-                KeyHint::QuickTakeIn => format!("{quick_move}: TAKE ONE INTO THE HOLD"),
-                KeyHint::TakeInCrystals => {
-                    format!("{confirm}: TAKE {CRYSTALS_PER_STEP} INTO THE HOLD")
-                }
-                KeyHint::PutBackCrystals => {
-                    format!("{confirm}: PUT {CRYSTALS_PER_STEP} BACK INTO THE STASH")
-                }
-                KeyHint::PutBack => format!("{confirm}: PUT IT BACK INTO THE STASH"),
-                KeyHint::QuickPutBack => format!("{quick_move}: PUT IT BACK INTO THE STASH"),
-                KeyHint::LetGoLeft => "LEFT: BACK TO THE STASH".into(),
-                KeyHint::LetGoRight => "RIGHT: BACK TO THE SHIP".into(),
-                KeyHint::OpenTrade => format!("{confirm}: GO TO THE TRADE TAB"),
-                KeyHint::BuyOne => format!("{confirm}: BUY ONE INTO THE STASH"),
-                KeyHint::SellOne => format!("{confirm}: SELL ONE"),
-                KeyHint::SellAll => format!("{quick_move}: SELL ALL OF THEM"),
-                KeyHint::ToGoods => "RIGHT: TO WHAT IS FOR SALE".into(),
-                KeyHint::ToStash => "LEFT: TO YOUR STASH".into(),
-            })
-            .collect();
-        ui::set_text(&mut text, lines.join("\n"));
-    }
+    let hints = focus.get().map_or(Vec::new(), hints_for);
+    ui::set_text(&mut line, hint_line(hints, device, &labels));
 }
 
 fn show_credits(

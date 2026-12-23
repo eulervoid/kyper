@@ -20,11 +20,12 @@ use kyper_sim::prelude::*;
 
 use super::loadout_draft::{LoadoutDraft, LoadoutDrafts};
 use super::profiles::Profiles;
-use super::scroll_list::{ListedRows, SCROLLBAR_WIDTH, lead, spawn_scroll_list};
+use super::scroll_list::{DOWN_TO_RULE, ListedRows, SCROLLBAR_SPACE, lead, spawn_scroll_list};
 use super::{
-    CELL_WIDTH, ICON_SIZE, KeyHint, KeyHints, LaunchButton, PRICE_WIDTH, PageSet, RowThing,
-    ShownPlayer, catalog, cell, icon, list, price_cell, row_name, spawn_list_header,
+    CELL_WIDTH, Header, ICON_SIZE, LaunchButton, PRICE_WIDTH, PageSet, RowThing, ShownPlayer,
+    catalog, cell, icon, list, price_cell, row_name, spawn_list_header,
 };
+use crate::key_hints::KeyHint;
 use crate::ui::{self, GAP, RowButton, TEXT_SIZE, UiFont, colors};
 
 pub(super) fn plugin(app: &mut App) {
@@ -32,7 +33,8 @@ pub(super) fn plugin(app: &mut App) {
         Update,
         (
             fill_stash_list.in_set(PageSet::Fill),
-            (show_stash, enable_trade_buttons, link_lists).in_set(PageSet::Show),
+            link_lists.in_set(PageSet::Link),
+            (show_stash, enable_trade_buttons).in_set(PageSet::Show),
         ),
     )
     .add_observer(trade)
@@ -41,7 +43,7 @@ pub(super) fn plugin(app: &mut App) {
 
 /// Which way a thing goes: each list of the tab does one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TradeKind {
+pub(super) enum TradeKind {
     /// Out of the stash, for its `sell_price`.
     Sell,
     /// Into the stash, for its `price`.
@@ -68,7 +70,7 @@ impl TradeKind {
 /// Trades one `thing` for the shown player, if they can ([`Trade::requests`]). On a row, what its
 /// button and Enter or South on it do.
 #[derive(Component, Event, Debug, Clone, Copy, PartialEq, Eq)]
-struct Trade {
+pub(super) struct Trade {
     kind: TradeKind,
     thing: Thing,
 }
@@ -82,6 +84,17 @@ impl Trade {
             TradeKind::Sell => sell_requests(thing, 1, profile, draft),
             TradeKind::Buy if price(thing) > profile.stash.credits() => Vec::new(),
             TradeKind::Buy => vec![ProfileRequest::Buy(thing)],
+        }
+    }
+
+    /// What the buttons do on its row; nothing if it can't be made.
+    pub(super) fn hints(self, profile: &Profile, draft: &LoadoutDraft) -> Vec<KeyHint> {
+        if self.requests(profile, draft).is_empty() {
+            return Vec::new();
+        }
+        match self.kind {
+            TradeKind::Sell => vec![KeyHint::Confirm("SELL"), KeyHint::QuickMove("SELL ALL")],
+            TradeKind::Buy => vec![KeyHint::Confirm("BUY")],
         }
     }
 }
@@ -129,9 +142,10 @@ struct StashThings(Option<Vec<Thing>>);
 #[derive(Component, Debug, Clone, Copy)]
 struct SpareCount(Thing);
 
-/// Says how much of the stash the loadout takes, which the list leaves out.
+/// The caption of the list of the stash, which also says how much the loadout takes: the list
+/// leaves that out.
 #[derive(Component)]
-struct LoadoutNote;
+struct StashCaption;
 
 const BUTTON_WIDTH: f32 = 44.0;
 
@@ -140,47 +154,47 @@ pub(super) fn spawn_trade_tab(page: &mut ChildSpawnerCommands, font: &UiFont) {
         page,
         font,
         TradeKind::Sell,
-        "Your stash",
         &[
             ("COUNT", CELL_WIDTH),
             ("PRICE", PRICE_WIDTH),
             ("", BUTTON_WIDTH),
             ("", BUTTON_WIDTH),
         ],
-        vec![KeyHint::SellOne, KeyHint::SellAll, KeyHint::ToGoods],
     );
     spawn_list_column(
         page,
         font,
         TradeKind::Buy,
-        "For sale",
         &[("PRICE", PRICE_WIDTH), ("", BUTTON_WIDTH)],
-        vec![KeyHint::BuyOne, KeyHint::ToStash],
     );
 }
 
-/// A list under its caption, with its scrollbar and key hints.
+/// A list under its caption, with its scrollbar.
 fn spawn_list_column(
     page: &mut ChildSpawnerCommands,
     font: &UiFont,
     kind: TradeKind,
-    caption: &str,
     cells: &[(&str, f32)],
-    hints: Vec<KeyHint>,
 ) {
     page.spawn(Node {
         flex_grow: 1.0,
         flex_basis: px(0),
         row_gap: px(GAP / 2.0),
+        margin: DOWN_TO_RULE,
         ..list()
     })
     .with_children(|column| {
         column
             .spawn(Node {
-                padding: UiRect::right(px(SCROLLBAR_WIDTH + GAP / 2.0)),
+                padding: UiRect::right(px(SCROLLBAR_SPACE)),
                 ..list()
             })
-            .with_children(|header| spawn_list_header(header, font, caption, (), cells));
+            .with_children(|header| match kind {
+                TradeKind::Sell => {
+                    spawn_list_header(header, font, "Your stash", StashCaption, cells);
+                }
+                TradeKind::Buy => spawn_list_header(header, font, "For sale", (), cells),
+            });
         let rows = spawn_scroll_list(column, TradeList(kind));
         let mut rows = column.commands_mut().entity(rows);
         match kind {
@@ -194,16 +208,6 @@ fn spawn_list_column(
                 });
             }
         }
-        if kind == TradeKind::Sell {
-            column.spawn((
-                LoadoutNote,
-                font.text("", TEXT_SIZE, colors::SECONDARY_TEXT),
-            ));
-        }
-        column.spawn((
-            KeyHints(hints),
-            font.text("", TEXT_SIZE, colors::SECONDARY_TEXT),
-        ));
     });
 }
 
@@ -409,8 +413,8 @@ fn show_stash(
     player: Res<ShownPlayer>,
     profiles: Profiles,
     drafts: Res<LoadoutDrafts>,
-    mut counts: Query<(&SpareCount, &mut Text), Without<LoadoutNote>>,
-    mut notes: Query<&mut Text, With<LoadoutNote>>,
+    mut counts: Query<(&SpareCount, &mut Text), Without<StashCaption>>,
+    mut captions: Query<&mut Text, With<StashCaption>>,
 ) {
     let (Some(profile), Some(draft)) = (profiles.get(player.0), drafts.get(player.0, &profiles))
     else {
@@ -422,11 +426,10 @@ fn show_stash(
             draft.spare_count(&profile.stash, *thing).to_string(),
         );
     }
-    for mut text in &mut notes {
+    for mut text in &mut captions {
         let shown = match draft.gear().entries().map(|(_, count)| count).sum::<u32>() {
-            0 => String::new(),
-            1 => "1 MORE THING IS IN YOUR LOADOUT, NOT FOR SALE.".into(),
-            count => format!("{count} MORE THINGS ARE IN YOUR LOADOUT, NOT FOR SALE."),
+            0 => "░ YOUR STASH".into(),
+            count => format!("░ YOUR STASH, {count} MORE IN YOUR LOADOUT"),
         };
         ui::set_text(&mut text, shown);
     }
@@ -458,12 +461,14 @@ fn enable_trade_buttons(
 }
 
 /// Leads the focus through the lists: left and right go to the visible row of the other list at
-/// the same height, up from Launch to the row the focus was on last.
+/// the same height, up from the first row to the open tab, up from Launch and down from the
+/// tabs to the row the focus was on last.
 fn link_lists(
     focus: Res<InputFocus>,
     lists: Query<(Entity, &TradeList)>,
     rows: ListedRows,
     trades: Query<(), With<Trade>>,
+    header: Header,
     launch: Single<Entity, With<LaunchButton>>,
     mut last_focused: Local<Option<Entity>>,
     mut navigation: ResMut<DirectionalNavigationMap>,
@@ -484,13 +489,18 @@ fn link_lists(
         (stash, goods, CompassOctant::East),
         (goods, stash, CompassOctant::West),
     ] {
-        rows.link(list, launch, &mut navigation);
+        rows.link(list, header.open_tab(), launch, &mut navigation);
         for row in rows.of(list) {
             navigation.block_edge(row, inwards.opposite());
             lead(&mut navigation, row, inwards, rows.beside(other, row));
         }
     }
-    for direction in [CompassOctant::East, CompassOctant::West] {
+    // South too: rows scrolled out of view lie below it.
+    for direction in [
+        CompassOctant::East,
+        CompassOctant::South,
+        CompassOctant::West,
+    ] {
         navigation.block_edge(launch, direction);
     }
     let first_visible = || {
@@ -498,8 +508,10 @@ fn link_lists(
         visible.next().map(|(row, _)| row)
     };
     let back = last_focused.filter(|&row| trades.contains(row));
-    if let Some(row) = back.or_else(first_visible) {
-        navigation.add_edge(launch, row, CompassOctant::North);
+    let back = back.or_else(first_visible);
+    lead(&mut navigation, launch, CompassOctant::North, back);
+    for item in header.items() {
+        lead(&mut navigation, item, CompassOctant::South, back);
     }
 }
 
@@ -599,6 +611,21 @@ mod tests {
         assert_eq!(profile.stash.credits(), sell_price(ENGINE));
         assert_eq!(profile.loadout, Loadout::default());
         assert_eq!(profile.stash.count(bow), 1);
+    }
+
+    /// Each list names its own buttons, and only while they do something.
+    #[test]
+    fn hints_name_what_the_focused_row_trades() {
+        let profile = profile_with(price(KIT), &[LAUNCHER]);
+        let draft = LoadoutDraft::of(&profile.loadout);
+        let hints = |kind, thing| (Trade { kind, thing }).hints(&profile, &draft);
+        assert_eq!(
+            hints(TradeKind::Sell, LAUNCHER),
+            [KeyHint::Confirm("SELL"), KeyHint::QuickMove("SELL ALL")]
+        );
+        assert_eq!(hints(TradeKind::Sell, KIT), [], "sold out");
+        assert_eq!(hints(TradeKind::Buy, KIT), [KeyHint::Confirm("BUY")]);
+        assert_eq!(hints(TradeKind::Buy, LAUNCHER), [], "too expensive");
     }
 
     #[test]

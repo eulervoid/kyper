@@ -27,7 +27,17 @@ pub(super) fn plugin(app: &mut App) {
         );
 }
 
-pub(super) const SCROLLBAR_WIDTH: f32 = 5.0;
+/// How wide the scrollbar is drawn, and how wide the area is that takes the mouse.
+const SCROLLBAR_WIDTH: f32 = 2.0;
+const SCROLLBAR_GRAB_WIDTH: f32 = 8.0;
+const SCROLLBAR_GAP: f32 = 3.0;
+/// The room a list's scrollbar takes beside its rows.
+pub(super) const SCROLLBAR_SPACE: f32 = SCROLLBAR_GAP + SCROLLBAR_GRAB_WIDTH;
+/// The margin of a column whose list reaches down to the rule under the page.
+pub(super) const DOWN_TO_RULE: UiRect = UiRect {
+    bottom: Val::Px(-GAP),
+    ..UiRect::ZERO
+};
 
 /// The parent of rows that scroll.
 #[derive(Component)]
@@ -42,7 +52,7 @@ pub(super) fn spawn_scroll_list(column: &mut ChildSpawnerCommands, marker: impl 
             flex_grow: 1.0,
             flex_basis: px(0),
             min_height: px(0),
-            column_gap: px(GAP / 2.0),
+            column_gap: px(SCROLLBAR_GAP),
             ..default()
         })
         .with_children(|area| {
@@ -63,11 +73,18 @@ pub(super) fn spawn_scroll_list(column: &mut ChildSpawnerCommands, marker: impl 
             area.spawn((
                 Scrollbar::new(rows, ControlOrientation::Vertical, GAP),
                 Node {
-                    width: px(SCROLLBAR_WIDTH),
+                    width: px(SCROLLBAR_GRAB_WIDTH),
                     flex_shrink: 0.0,
                     ..default()
                 },
-                children![(ScrollbarThumb::default(), BackgroundColor(colors::LINE))],
+                // The thumb fills the whole area; only its right edge is drawn.
+                children![(
+                    ScrollbarThumb {
+                        border: UiRect::right(px(SCROLLBAR_WIDTH)),
+                        ..default()
+                    },
+                    BorderColor::all(colors::SCROLLBAR),
+                )],
             ));
         });
     rows
@@ -163,10 +180,11 @@ impl ListedRows<'_, '_> {
             .map(|(row, _)| row)
     }
 
-    /// Links the rows of `list` up and down, the last one to `below`.
+    /// Links the rows of `list` up and down, the first one to `above` and the last one to `below`.
     pub(super) fn link(
         &self,
         list: Entity,
+        above: Option<Entity>,
         below: Entity,
         navigation: &mut DirectionalNavigationMap,
     ) {
@@ -175,7 +193,7 @@ impl ListedRows<'_, '_> {
             navigation.add_symmetrical_edge(pair[0], pair[1], CompassOctant::South);
         }
         if let (Some(&first), Some(&last)) = (rows.first(), rows.last()) {
-            navigation.block_edge(first, CompassOctant::North);
+            lead(navigation, first, CompassOctant::North, above);
             navigation.add_edge(last, below, CompassOctant::South);
         }
     }

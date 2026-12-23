@@ -439,7 +439,7 @@ pub enum ConfirmAction {
     /// Pick what to throw out to make room for it.
     MakeRoom,
     /// Throw the focused hold row out for the thing the player makes room for.
-    Swap(Thing),
+    Swap,
     Use,
     Equip,
     /// Move crystals from a canister, towed or on a mount, into the hold (held).
@@ -624,7 +624,7 @@ impl InventoryOverlay {
                 open.go_to_hold(listing);
                 OverlayCommand::None
             }
-            (ConfirmAction::Swap(_), _, _) => {
+            (ConfirmAction::Swap, _, _) => {
                 let (Some(throw), Some(take)) = (
                     open.wanted(listing)
                         .and_then(|wanted| listing.room_making_throw(&row, &wanted)),
@@ -746,12 +746,9 @@ impl OpenOverlay {
             }
             (RowKey::Hold(_), _) if self.making_room_for.is_some() => {
                 let wanted = self.wanted(listing)?;
-                let Contents::Things { thing, .. } = wanted.contents else {
-                    return None;
-                };
                 listing
                     .room_making_throw(row, &wanted)
-                    .map(|_| ConfirmAction::Swap(thing))
+                    .map(|_| ConfirmAction::Swap)
             }
             (RowKey::Hold(_), Contents::Canister { crystals, .. }) => (!crystals.is_empty()
                 && listing.free_grams >= row.unit_grams)
@@ -1048,7 +1045,8 @@ fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay) -> RowLook {
 pub struct HintButtons {
     pub confirm: &'static str,
     pub throw: &'static str,
-    pub back: &'static str,
+    /// Stops making room; `None` if only moving the focus away does.
+    pub back: Option<&'static str>,
     pub close: &'static str,
     /// Lets go of what the locked beam holds, and closes.
     pub let_go: &'static str,
@@ -1060,7 +1058,7 @@ impl HintButtons {
             InputDevice::KeyboardMouse => Self {
                 confirm: "CLICK",
                 throw: "RIGHT CLICK",
-                back: "RIGHT",
+                back: None,
                 close: INVENTORY_KEY,
                 // On the panel it throws out.
                 let_go: "RIGHT CLICK OUTSIDE",
@@ -1070,7 +1068,7 @@ impl HintButtons {
                 Self {
                     confirm: label(GamepadButton::South),
                     throw: label(GamepadButton::West),
-                    back: label(GamepadButton::East),
+                    back: Some(label(GamepadButton::East)),
                     close: label(GamepadButton::East),
                     let_go: label(GamepadButton::LeftTrigger2),
                 }
@@ -1091,13 +1089,13 @@ fn hints(
     if let Some(row) = open.focus.and_then(|key| listing.row(key)) {
         if let Some(action) = open.confirm_action(listing, row) {
             let what = match action {
-                ConfirmAction::Take => "TAKE".to_string(),
-                ConfirmAction::MakeRoom => "MAKE ROOM".to_string(),
-                ConfirmAction::Swap(thing) => format!("SWAP FOR {}", ui::thing_name(thing)),
-                ConfirmAction::Use => "USE".to_string(),
-                ConfirmAction::Equip => "EQUIP".to_string(),
-                ConfirmAction::ToHold => "TAKE IN (HOLD)".to_string(),
-                ConfirmAction::IntoCanister => "FILL CANISTER (HOLD)".to_string(),
+                ConfirmAction::Take => "TAKE",
+                ConfirmAction::MakeRoom => "MAKE ROOM",
+                ConfirmAction::Swap => "SWAP",
+                ConfirmAction::Use => "USE",
+                ConfirmAction::Equip => "EQUIP",
+                ConfirmAction::ToHold => "TAKE IN (HOLD)",
+                ConfirmAction::IntoCanister => "FILL CANISTER (HOLD)",
             };
             hints.push(format!("[{confirm}] {what}"));
         }
@@ -1122,10 +1120,12 @@ fn hints(
             (RowKey::Nearby(_), _) => {}
         }
     }
-    hints.push(match open.making_room_for {
-        Some(_) => format!("[{}] BACK", buttons.back),
-        None => format!("[{}] CLOSE", buttons.close),
-    });
+    hints.push(
+        match buttons.back.filter(|_| open.making_room_for.is_some()) {
+            Some(back) => format!("[{back}] BACK"),
+            None => format!("[{}] CLOSE", buttons.close),
+        },
+    );
     if beam_lock.is_locked() {
         hints.push(format!("[{}] LET GO", buttons.let_go));
     }
@@ -1724,6 +1724,23 @@ mod tests {
             panic!("open");
         };
         assert_eq!(open.making_room_for, Some(NearbyRow::Pickup(pickup)));
+        // Only the gamepad has a button that goes back; a keyboard moves the focus.
+        for (back, expected) in [
+            (
+                Some("B"),
+                "[A] SWAP   [X] THROW OUT 10 (HOLD: ALL)   [B] BACK",
+            ),
+            (None, "[A] SWAP   [X] THROW OUT 10 (HOLD: ALL)   [I] CLOSE"),
+        ] {
+            let buttons = HintButtons {
+                confirm: "A",
+                throw: "X",
+                back,
+                close: "I",
+                let_go: "LT",
+            };
+            assert_eq!(hints(&listing, &open, BeamLock::Free, &buttons), expected);
+        }
         assert_eq!(
             open.focus,
             Some(RowKey::Hold(HoldRow::Thing(Thing::Crystal(

@@ -206,6 +206,12 @@ pub struct MenuItem;
 #[derive(Component)]
 pub struct OwnHighlight;
 
+/// A button above a screen's page, like its tabs. The screen leads the focus there by hand:
+/// automatic navigation would find it from anywhere, and a lost focus never goes there.
+#[derive(Component, Default)]
+#[require(Button, TabIndex(0))]
+pub struct HeaderItem;
+
 /// Where the focus goes when nothing is focused, e.g. when a screen opens.
 #[derive(Component)]
 pub struct DefaultFocus;
@@ -250,11 +256,8 @@ pub struct QuickMove {
 
 /// The gamepad buttons and keys that [`SwitchTab`], [`SwitchPlayer`] and [`QuickMove`].
 pub const PREVIOUS_TAB_BUTTON: GamepadButton = GamepadButton::LeftTrigger;
-pub const PREVIOUS_TAB_KEY: &str = "Q";
 pub const NEXT_TAB_BUTTON: GamepadButton = GamepadButton::RightTrigger;
-pub const NEXT_TAB_KEY: &str = "E";
 pub const SWITCH_PLAYER_BUTTON: GamepadButton = GamepadButton::North;
-pub const SWITCH_PLAYER_KEY: &str = "P";
 pub const QUICK_MOVE_BUTTON: GamepadButton = GamepadButton::West;
 pub const QUICK_MOVE_KEY: &str = "X";
 
@@ -571,7 +574,7 @@ pub fn step_on_activate(activate: On<Activate>, mut commands: Commands) {
 /// whenever the focus is lost, once a local player can navigate.
 pub(crate) fn focus_default_item(
     mut focus: ResMut<InputFocus>,
-    items: Query<(), Or<(With<MenuItem>, With<TextInput>)>>,
+    items: Query<(), Or<(With<MenuItem>, With<HeaderItem>, With<TextInput>)>>,
     enabled: Query<(Entity, Has<DefaultFocus>), (With<MenuItem>, Without<InteractionDisabled>)>,
     controllers: Query<(), With<MenuController>>,
 ) {

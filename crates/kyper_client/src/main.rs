@@ -31,6 +31,7 @@ mod identity;
 mod input;
 mod inventory_overlay;
 mod item_menu;
+mod key_hints;
 mod laser;
 mod lighting;
 mod match_menu;

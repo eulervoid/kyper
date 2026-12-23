@@ -66,17 +66,12 @@ use super::{MediaSystems, SceneBuffers, slice_rows::MAX_LAMPS};
 use crate::camera::{FollowCamera, MAX_VIEWS, seen_from};
 use crate::graphics::GraphicsMode;
 
-/// Texels along x and y of a view's grid.
+/// Texels along x and y of a view's grid: 220 × 104 m, all that a view ever sees (`widest_view`),
+/// as past it the grid repeats. In split-screen a particle may read the other view's grid
+/// (`MediaFrame::view_nearest`), so there is some more room above and below.
 const GRID_TEXELS: UVec2 = UVec2::new(880, 416);
 /// World size (m) of one texel.
 pub(super) const GRID_TEXEL_SIZE: f32 = 0.25;
-/// World size (m) of a view's grid, 220 × 104 m: all that a view ever sees (`widest_view`),
-/// as past it the grid repeats. In split-screen a particle may read the other view's grid
-/// (`MediaFrame::view_nearest`), so there is some more room above and below.
-const GRID_SIZE: Vec2 = Vec2::new(
-    GRID_TEXELS.x as f32 * GRID_TEXEL_SIZE,
-    GRID_TEXELS.y as f32 * GRID_TEXEL_SIZE,
-);
 /// Height (m) of the lowest layer (below the deepest dust motes), and between layers: fine
 /// enough for a cone 1 m up, which lights a slab only a few metres thick. The highest is the
 /// fog's top.
@@ -678,6 +673,12 @@ mod tests {
     use super::*;
     use crate::camera::{PlayerView, widest_view};
     use crate::lighting::slice_rows::LampShows;
+
+    /// World size (m) of a view's grid.
+    const GRID_SIZE: Vec2 = Vec2::new(
+        GRID_TEXELS.x as f32 * GRID_TEXEL_SIZE,
+        GRID_TEXELS.y as f32 * GRID_TEXEL_SIZE,
+    );
 
     #[test]
     fn fog_clouds_pack_their_blobs_in_order() {

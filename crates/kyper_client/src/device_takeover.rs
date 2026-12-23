@@ -151,7 +151,7 @@ fn leave_disconnected_gamepads(
 ) {
     let keep = match (roster.local_players(), state.get()) {
         (LocalPlayers::Two { .. }, GameState::Match | GameState::Results) => true,
-        (LocalPlayers::Two { .. }, GameState::BaseStation)
+        (LocalPlayers::Two { .. }, GameState::WarmUp | GameState::BaseStation)
         | (LocalPlayers::One(_) | LocalPlayers::AddingSecond { .. }, _) => false,
     };
     if keep {
@@ -245,7 +245,7 @@ mod tests {
             EnhancedInputPlugin,
         ))
         .init_asset::<Font>()
-        .init_state::<GameState>()
+        .insert_state(GameState::BaseStation)
         .add_plugins((plugin, ui::plugin));
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         app.finish();

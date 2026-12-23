@@ -111,7 +111,8 @@
 //! build `frame_time` shows what a frame costs. (Bevy's `RenderDiagnosticsPlugin` can't time
 //! passes on Metal, which has no timestamps inside encoders, and uncapped it runs out of
 //! counter sample buffers and loses the device.) `KYPER_NO_FOG=1` leaves the fog clouds
-//! undrawn, to compare.
+//! undrawn, to compare. `KYPER_PIPELINE_REPORT=1` logs which pipelines compile in which
+//! frame and how long it waits for them (see `debug/pipeline_report.rs`).
 //!
 //! `KYPER_HOST=1` presses the base station's Host once: starts `kyper_server` with its
 //! rules (`KYPER_QUICKSTART=<secs>` sets the match length), joins it with the keyboard &
@@ -171,6 +172,7 @@ use crate::ui::{self, UiFont, colors};
 use crate::{GameState, LocalShips, net};
 
 mod motion_report;
+mod pipeline_report;
 mod tuning_panel;
 
 pub fn plugin(app: &mut App) {
@@ -201,6 +203,7 @@ pub fn plugin(app: &mut App) {
         EguiPlugin::default(),
         WorldInspectorPlugin::new().run_if(input_toggle_active(false, KeyCode::F1)),
         motion_report::plugin,
+        pipeline_report::plugin,
         tuning_panel::plugin,
         PhysicsDebugPlugin,
     ))
@@ -384,7 +387,7 @@ fn rematch(
             info!("KYPER_REMATCH: match {}", *matches);
             next_state.set(GameState::Match);
         }
-        GameState::Match => {}
+        GameState::WarmUp | GameState::Match => {}
     }
 }
 

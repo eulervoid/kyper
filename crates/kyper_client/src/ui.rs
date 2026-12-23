@@ -86,6 +86,10 @@ impl FromWorld for UiFont {
 }
 
 impl UiFont {
+    pub fn is_loading(&self, asset_server: &AssetServer) -> bool {
+        asset_server.load_state(&self.0).is_loading()
+    }
+
     /// Crisp pixels: sizes should be multiples of [`TEXT_SIZE`].
     pub fn at(&self, size: f32) -> TextFont {
         TextFont {

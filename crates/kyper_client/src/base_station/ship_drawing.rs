@@ -651,7 +651,7 @@ pub(super) struct PreviewCamera;
 
 /// Where the ship is built: far from the arena, though its render layer keeps it out of
 /// every other view anyway.
-const PREVIEW_ORIGIN: Vec3 = Vec3::new(-10_000.0, 0.0, 0.0);
+pub(crate) const PREVIEW_ORIGIN: Vec3 = Vec3::new(-10_000.0, 0.0, 0.0);
 
 /// The preview's materials, lit by Bevy's lights instead of the match's lighting, with the
 /// same finishes on the models.
@@ -678,6 +678,30 @@ impl FromWorld for PreviewMaterials {
     }
 }
 
+/// The camera that draws what is on the preview's layer at [`PREVIEW_ORIGIN`] into `image`.
+pub(crate) fn preview_camera(image: Handle<Image>) -> impl Bundle {
+    (
+        Name::new("Ship drawing camera"),
+        PreviewCamera,
+        Camera3d::default(),
+        Camera {
+            // Before the screen's camera, which shows the image in the UI.
+            order: -1,
+            clear_color: ClearColorConfig::Custom(Color::NONE),
+            ..default()
+        },
+        RenderTarget::Image(ImageRenderTarget {
+            handle: image,
+            scale_factor: 1.0,
+        }),
+        // Its scale follows the ship ([`draw_ship`]).
+        Projection::Orthographic(OrthographicProjection::default_3d()),
+        // Straight down, bow up.
+        Transform::from_translation(PREVIEW_ORIGIN + Vec3::Z * 10.0),
+        RenderLayers::layer(PlayerView::PREVIEW_LAYER),
+    )
+}
+
 /// A camera, a light and a model root for the shown player's ship, on a render layer of its
 /// own, until the base station closes.
 pub(super) fn spawn_preview(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
@@ -690,24 +714,7 @@ pub(super) fn spawn_preview(mut commands: Commands, mut images: ResMut<Assets<Im
     ));
     let layer = RenderLayers::layer(PlayerView::PREVIEW_LAYER);
     commands.spawn((
-        Name::new("Ship drawing camera"),
-        PreviewCamera,
-        Camera3d::default(),
-        Camera {
-            // Before the screen's camera, which shows the image in the UI.
-            order: -1,
-            clear_color: ClearColorConfig::Custom(Color::NONE),
-            ..default()
-        },
-        RenderTarget::Image(ImageRenderTarget {
-            handle: image.clone(),
-            scale_factor: 1.0,
-        }),
-        // Its scale follows the ship ([`draw_ship`]).
-        Projection::Orthographic(OrthographicProjection::default_3d()),
-        // Straight down, bow up.
-        Transform::from_translation(PREVIEW_ORIGIN + Vec3::Z * 10.0),
-        layer.clone(),
+        preview_camera(image.clone()),
         DespawnOnExit(GameState::BaseStation),
     ));
     commands.spawn((

@@ -61,7 +61,7 @@ mod units;
 
 use roster::{InputDevice, Roster, RosterSlot};
 
-fn main() {
+fn main() -> AppExit {
     gamepad_mappings::install();
     let asset_root = asset_root();
 
@@ -157,7 +157,7 @@ fn main() {
             OnExit(MatchState::Running),
             leave_match.run_if(in_state(GameState::Match)),
         )
-        .run();
+        .run()
 }
 
 /// The client's asset folder: `assets` next to the executable (or in `BEVY_ASSET_ROOT`),

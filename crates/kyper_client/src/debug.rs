@@ -11,7 +11,8 @@
 //! then opens no OS window (`main` leaves out winit), and the camera that would draw to the
 //! window (the composite camera, which shows the views and the menus) renders into an
 //! offscreen image of the primary `Window`'s size (1280×720). Capturing a window
-//! wouldn't work anyway: macOS hands out no frame for an occluded one.
+//! wouldn't work anyway: macOS hands out no frame for an occluded one. If the image never
+//! comes back from the GPU, the client logs an error and exits with a failure code.
 //! `KYPER_SCREENSHOT_SCALE=2` renders it at twice the pixels, like a Retina display (to
 //! check the UI's fine lines), and `KYPER_SCREENSHOT_SIZE=2560x720` in a window of that
 //! size, e.g. a very wide one.
@@ -1457,16 +1458,31 @@ fn render_offscreen_for_screenshot(
     });
 }
 
+/// How long to wait for the image to come back from the GPU before giving up on it.
+const SCREENSHOT_TIMEOUT_SECS: f32 = 20.0;
+/// The most a single frame adds to that wait. On a busy machine the whole client can stall
+/// for longer than the timeout, and the image can only arrive in the frames after that.
+const SCREENSHOT_WAIT_PER_FRAME_SECS: f32 = 0.25;
+
 fn screenshot_and_exit(
     mut commands: Commands,
     request: Res<ScreenshotRequest>,
     time: Res<Time<Real>>,
-    mut taken: Local<bool>,
+    // `None` until the screenshot is taken.
+    mut waited_secs: Local<Option<f32>>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    let elapsed = time.elapsed_secs();
-    if !*taken && elapsed > request.delay_secs {
-        *taken = true;
+    if let Some(waited_secs) = waited_secs.as_mut() {
+        *waited_secs += time.delta_secs().min(SCREENSHOT_WAIT_PER_FRAME_SECS);
+        if *waited_secs > SCREENSHOT_TIMEOUT_SECS {
+            error!(
+                "No screenshot saved to {}: the image did not come back from the GPU",
+                request.path
+            );
+            exit.write(AppExit::error());
+        }
+    } else if time.elapsed_secs() > request.delay_secs {
+        *waited_secs = Some(0.0);
         commands
             .spawn(Screenshot(request.target.clone()))
             .observe(save_to_disk(request.path.clone()))
@@ -1475,10 +1491,6 @@ fn screenshot_and_exit(
                     exit.write(AppExit::Success);
                 },
             );
-    }
-    // Fallback; normally the app exits once the screenshot is saved.
-    if elapsed > request.delay_secs + 20.0 {
-        exit.write(AppExit::Success);
     }
 }
 

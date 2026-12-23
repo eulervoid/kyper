@@ -22,19 +22,25 @@
 
 use std::borrow::Cow;
 
-use bevy::{ecs::system::SystemParam, prelude::*};
+use bevy::{
+    ecs::system::SystemParam,
+    prelude::*,
+    ui::{CalculatedClip, UiSystems},
+    ui_widgets::ScrollIntoView,
+};
 use kyper_sim::prelude::*;
 use kyper_sim::salvage::{HatchContents, Loot};
 
 use crate::GameState;
 use crate::button_labels::ButtonLabels;
-use crate::camera::{PlayerView, ViewUi};
+use crate::camera::{PlayerView, ViewArea, ViewUi};
 use crate::hud;
 use crate::icons::{Icon, IconNode, accent_color};
 use crate::input::{BeamLock, ControlledShip, INVENTORY_KEY, InventoryWorld};
 use crate::livery;
 use crate::render::crystal_color;
 use crate::roster::InputDevice;
+use crate::scroll_list::{SCROLLBAR_SPACE, spawn_scroll_list};
 use crate::ui::{self, UiFont, colors};
 use crate::units;
 
@@ -42,9 +48,16 @@ use crate::units;
 /// kind; a press throws out a batch.
 pub const THROW_ALL_SECS: f32 = 0.5;
 
-/// Width (logical px) of a column, and the height of a row.
-const COLUMN_WIDTH: f32 = 200.0;
+/// Width (logical px) of a column's rows, beside which its scrollbar has room, and the height of
+/// a row.
+const LIST_WIDTH: f32 = 200.0;
+const COLUMN_WIDTH: f32 = LIST_WIDTH + SCROLLBAR_SPACE;
 const ROW_HEIGHT: f32 = 18.0;
+const COLUMNS_GAP: f32 = hud::COLUMN_GAP * 2.0;
+const PANEL_PADDING: f32 = 8.0;
+/// At most this share (%) of its view's width: short of the view's middle, where its ship is, so
+/// the view stays visible.
+const MAX_WIDTH_PERCENT: f32 = 45.0;
 /// Length (logical px) of the bar on the row being searched.
 const SEARCH_BAR_WIDTH: f32 = 76.0;
 /// Distance (logical px) of the overlay from the view's side edge.
@@ -821,15 +834,94 @@ pub fn plugin(app: &mut App) {
         (update_panels, fill_search_bars)
             .chain()
             .run_if(in_state(GameState::Match)),
+    )
+    .add_systems(
+        PostUpdate,
+        scroll_to_focused_row
+            .after(UiSystems::Layout)
+            .run_if(in_state(GameState::Match)),
     );
 }
 
-/// A view's overlay panel, at the outer side of the view; its content is rebuilt when what
-/// it shows changes.
-#[derive(Component, Default)]
+/// A view's overlay panel, at the outer side of the view. Its frame and lists stay, so a list
+/// keeps its place; what they hold is rebuilt when it changes.
+#[derive(Component)]
 struct OverlayPanel {
+    parts: PanelParts,
     shown: Option<PanelLook>,
+    /// The focused row and its place in its column, which the list last followed.
+    followed: Option<(RowKey, usize)>,
+    /// The row to scroll to once it is laid out.
+    scroll_to: Option<RowKey>,
 }
+
+/// The nodes of a panel that change.
+#[derive(Debug, Clone, Copy)]
+struct PanelParts {
+    columns: Entity,
+    hold_column: Entity,
+    nearby_column: Entity,
+    weight: Entity,
+    gauge: Entity,
+    hold: Entity,
+    nearby: Entity,
+    hints: Entity,
+    /// Over the panel, to keep the mouse off it.
+    mouse_guard: Entity,
+}
+
+/// How a panel's columns lie. Each has a fixed height, whatever they hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ColumnLayout {
+    SideBySide,
+    /// In a view too narrow for that.
+    Stacked,
+}
+
+impl ColumnLayout {
+    fn in_view(view_width: f32) -> Self {
+        let borders = 2.0;
+        let needed = COLUMN_WIDTH * 2.0 + COLUMNS_GAP + PANEL_PADDING * 2.0 + borders;
+        match view_width * MAX_WIDTH_PERCENT / 100.0 >= needed {
+            true => ColumnLayout::SideBySide,
+            false => ColumnLayout::Stacked,
+        }
+    }
+
+    fn direction(self) -> FlexDirection {
+        match self {
+            ColumnLayout::SideBySide => FlexDirection::Row,
+            ColumnLayout::Stacked => FlexDirection::Column,
+        }
+    }
+
+    fn column_height(self) -> f32 {
+        match self {
+            ColumnLayout::SideBySide => 290.0,
+            ColumnLayout::Stacked => 218.0,
+        }
+    }
+
+    fn width(self) -> f32 {
+        match self {
+            ColumnLayout::SideBySide => COLUMN_WIDTH * 2.0 + COLUMNS_GAP,
+            ColumnLayout::Stacked => COLUMN_WIDTH,
+        }
+    }
+
+    /// Room for the longest hints.
+    fn hint_lines(self) -> f32 {
+        match self {
+            ColumnLayout::SideBySide => 2.0,
+            ColumnLayout::Stacked => 5.0,
+        }
+    }
+}
+
+/// On each child of a panel's list with a row in it: that row, maybe under its heading, which
+/// scrolls into view with it.
+#[derive(Component)]
+struct ListEntry(RowKey);
 
 /// On a row's node: the row, so the mouse can point at it (`crate::input`).
 #[derive(Component, Debug, Clone, Copy)]
@@ -868,6 +960,7 @@ pub struct OverlayNodes<'w, 's> {
             &'static OverlayRowNode,
             &'static ComputedNode,
             &'static UiGlobalTransform,
+            &'static CalculatedClip,
             &'static ViewUi,
         ),
     >,
@@ -887,10 +980,16 @@ impl OverlayNodes<'_, '_> {
         {
             return CursorOver::View;
         }
+        // Rows scrolled out of view lie behind the rest of the panel.
+        let shows = |node: &ComputedNode, clip: &CalculatedClip| {
+            clip.contains_point(point / node.inverse_scale_factor())
+        };
         CursorOver::Overlay(
             self.rows
                 .iter()
-                .find(|(_, node, transform, target)| in_view(target) && on(node, transform))
+                .find(|(_, node, transform, clip, target)| {
+                    in_view(target) && on(node, transform) && shows(node, clip)
+                })
                 .map(|(row, ..)| row.0),
         )
     }
@@ -905,11 +1004,12 @@ fn outer_side(view: &PlayerView, views: usize) -> JustifyContent {
     }
 }
 
-fn spawn_panels(mut commands: Commands, views: Query<(Entity, &PlayerView)>) {
+fn spawn_panels(mut commands: Commands, font: Res<UiFont>, views: Query<(Entity, &PlayerView)>) {
     let count = views.iter().len();
     for (camera, view) in &views {
+        let (frame, parts) = spawn_frame(&mut commands, &font);
         // Full height, so the panel can centre itself vertically at its edge.
-        commands.spawn((
+        let mut panel = commands.spawn((
             Name::new("Inventory overlay"),
             DespawnOnExit(GameState::Match),
             ViewUi::root(camera),
@@ -924,14 +1024,23 @@ fn spawn_panels(mut commands: Commands, views: Query<(Entity, &PlayerView)>) {
                 display: Display::None,
                 ..default()
             },
-            OverlayPanel::default(),
+            OverlayPanel {
+                parts,
+                shown: None,
+                followed: None,
+                scroll_to: None,
+            },
         ));
+        panel.add_child(frame);
     }
 }
 
 /// Everything a panel shows, to rebuild it only when it changes.
 #[derive(Debug, Clone, PartialEq)]
 struct PanelLook {
+    layout: ColumnLayout,
+    /// Whether its player has the mouse, which scrolls the lists.
+    takes_mouse: bool,
     weight: String,
     /// The hold gauge's runs: colour and fraction of the capacity.
     runs: Vec<(Color, f32)>,
@@ -1129,7 +1238,10 @@ fn hints(
     hints.join("   ")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn panel_look(
+    layout: ColumnLayout,
+    takes_mouse: bool,
     listing: &Listing,
     open: &OpenOverlay,
     hold: &Hold,
@@ -1217,6 +1329,8 @@ fn panel_look(
     }
 
     PanelLook {
+        layout,
+        takes_mouse,
         weight: format!(
             "{} / {}",
             units::mass_number(kilograms(
@@ -1247,7 +1361,7 @@ fn update_panels(
     hold_config: Res<HoldConfig>,
     labels: ButtonLabels,
     world: InventoryWorld,
-    views: Query<&PlayerView>,
+    views: Query<(&PlayerView, &ViewArea)>,
     controllers: Query<(&InputDevice, &ControlledShip, &InventoryOverlay, &BeamLock)>,
     ships: Query<
         (
@@ -1260,10 +1374,11 @@ fn update_panels(
         ),
         Without<ShipInactive>,
     >,
-    mut panels: Query<(Entity, &mut OverlayPanel, &mut Node, &ViewUi)>,
+    mut panels: Query<(&mut OverlayPanel, &mut Node, &ViewUi)>,
 ) {
-    for (panel_entity, mut panel, mut node, camera) in &mut panels {
-        let shown = views.get(camera.0).ok().and_then(|view| {
+    for (mut panel, mut node, camera) in &mut panels {
+        let mut focus = None;
+        let shown = views.get(camera.0).ok().and_then(|(view, area)| {
             let (device, _, overlay, beam_lock) = controllers
                 .iter()
                 .find(|(_, controlled, ..)| controlled.0 == view.ship)?;
@@ -1278,8 +1393,16 @@ fn update_panels(
                 mounts,
                 *salvage,
             );
+            focus = open.focus.map(|row| FocusedRow {
+                row,
+                index: open.index,
+                // The cursor put it there, so it shows, and scrolling would move it away.
+                under_cursor: open.pointed == Some(row),
+            });
             let buttons = HintButtons::new(*device, &labels);
             Some(panel_look(
+                ColumnLayout::in_view(area.0.width()),
+                *device == InputDevice::KeyboardMouse,
                 &listing,
                 open,
                 hold,
@@ -1298,12 +1421,56 @@ fn update_panels(
             node.display = display;
         }
         if shown != panel.shown {
-            commands.entity(panel_entity).despawn_related::<Children>();
             if let Some(look) = &shown {
-                let content = spawn_look(&mut commands, &font, look);
-                commands.entity(panel_entity).add_child(content);
+                show_look(
+                    &mut commands,
+                    &font,
+                    &panel.parts,
+                    panel.shown.as_ref(),
+                    look,
+                );
             }
             panel.shown = shown;
+        }
+        let place = focus.as_ref().map(|focus| (focus.row, focus.index));
+        if place != panel.followed {
+            panel.followed = place;
+            panel.scroll_to = focus
+                .filter(|focus| !focus.under_cursor)
+                .map(|focus| focus.row);
+        }
+    }
+}
+
+struct FocusedRow {
+    row: RowKey,
+    /// Its place in its column.
+    index: usize,
+    under_cursor: bool,
+}
+
+/// Keeps the focused row in view as the focus moves, or the row moves in its list; the wheel may
+/// scroll it out again.
+fn scroll_to_focused_row(
+    mut panels: Query<&mut OverlayPanel>,
+    lists: Query<&Children>,
+    entries: Query<&ListEntry>,
+    mut commands: Commands,
+) {
+    for mut panel in &mut panels {
+        if panel.scroll_to.is_none() {
+            continue;
+        }
+        let row = panel.scroll_to.take();
+        let lists = [panel.parts.hold, panel.parts.nearby].map(|list| lists.get(list));
+        let entry = lists
+            .into_iter()
+            .flatten()
+            .flatten()
+            .copied()
+            .find(|&entry| entries.get(entry).is_ok_and(|entry| Some(entry.0) == row));
+        if let Some(entity) = entry {
+            commands.trigger(ScrollIntoView { entity });
         }
     }
 }
@@ -1333,65 +1500,65 @@ fn fill_search_bars(
     }
 }
 
-/// The framed panel: both columns side by side (stacked if the view is too narrow), the
-/// hints under them.
-fn spawn_look(commands: &mut Commands, font: &UiFont, look: &PanelLook) -> Entity {
-    let text = |content: &str, color: Color| {
+/// The framed panel, with nothing in it yet: both columns, the hints under them.
+fn spawn_frame(commands: &mut Commands, font: &UiFont) -> (Entity, PanelParts) {
+    let text = |content: &'static str, color: Color| {
         (
-            font.text(content.to_string(), ui::TEXT_SIZE, color),
+            font.text(content, ui::TEXT_SIZE, color),
             TextLayout::no_wrap(),
         )
     };
+    let column = || Node {
+        width: px(COLUMN_WIDTH),
+        flex_direction: FlexDirection::Column,
+        ..default()
+    };
+    let title = || Node {
+        justify_content: JustifyContent::SpaceBetween,
+        margin: UiRect::new(px(0), px(SCROLLBAR_SPACE), px(0), px(2)),
+        ..default()
+    };
 
-    let gauge_runs: Vec<Entity> = look
-        .runs
-        .iter()
-        .map(|&(color, fraction)| {
-            commands
-                .spawn((
-                    Node {
-                        height: percent(100),
-                        width: percent(fraction.clamp(0.0, 1.0) * 100.0),
-                        ..default()
-                    },
-                    BackgroundColor(color),
-                ))
-                .id()
-        })
-        .collect();
+    let weight = commands.spawn(text("", colors::HUD_TEXT)).id();
     let gauge = commands
         .spawn((
             Node {
-                width: percent(100),
+                width: px(LIST_WIDTH),
                 height: px(4),
                 margin: UiRect::bottom(px(4)),
+                flex_shrink: 0.0,
                 ..default()
             },
             BackgroundColor(colors::HUD_TRACK),
         ))
-        .add_children(&gauge_runs)
         .id();
-    let hold_title = title_row(commands, &text, "HOLD", Some(&look.weight));
-    let hold = column(commands, font, &look.hold, &[hold_title, gauge]);
-    let nearby_title = title_row(commands, &text, "NEARBY", None);
-    let nearby = column(commands, font, &look.nearby, &[nearby_title]);
+    let hold_title = commands
+        .spawn((title(), children![text("HOLD", colors::TEXT)]))
+        .add_child(weight)
+        .id();
+    let nearby_title = commands
+        .spawn((title(), children![text("NEARBY", colors::TEXT)]))
+        .id();
+    let hold_column = commands
+        .spawn(column())
+        .add_children(&[hold_title, gauge])
+        .id();
+    let nearby_column = commands.spawn(column()).add_child(nearby_title).id();
+    let mut spawn_list = |column: Entity| {
+        let mut list = Entity::PLACEHOLDER;
+        commands
+            .entity(column)
+            .with_children(|column| list = spawn_scroll_list(column, ()));
+        list
+    };
+    let (hold, nearby) = (spawn_list(hold_column), spawn_list(nearby_column));
     let columns = commands
         .spawn(Node {
-            flex_wrap: FlexWrap::Wrap,
-            column_gap: px(hud::COLUMN_GAP * 2.0),
+            column_gap: px(COLUMNS_GAP),
             row_gap: px(8),
             ..default()
         })
-        .add_children(&[hold, nearby])
-        .id();
-    let hints = commands
-        .spawn((
-            font.text(look.hints.clone(), ui::TEXT_SIZE, colors::HUD_TEXT),
-            Node {
-                max_width: px(COLUMN_WIDTH * 2.0 + hud::COLUMN_GAP * 2.0),
-                ..default()
-            },
-        ))
+        .add_children(&[hold_column, nearby_column])
         .id();
     let rule = commands
         .spawn((
@@ -1402,16 +1569,19 @@ fn spawn_look(commands: &mut Commands, font: &UiFont, look: &PanelLook) -> Entit
             BackgroundColor(colors::HUD_LINE),
         ))
         .id();
-    let panel = commands
+    let hints = commands
+        .spawn((
+            font.text("", ui::TEXT_SIZE, colors::HUD_TEXT),
+            Node::default(),
+        ))
+        .id();
+    let frame = commands
         .spawn((
             Node {
                 flex_direction: FlexDirection::Column,
                 row_gap: px(6),
-                padding: UiRect::all(px(8)),
+                padding: UiRect::all(px(PANEL_PADDING)),
                 border: UiRect::all(px(1)),
-                // Short of the view's middle, where its ship is, so the view stays
-                // visible; the columns stack when they don't fit side by side.
-                max_width: percent(45),
                 ..default()
             },
             BackgroundColor(colors::HUD_BACKGROUND),
@@ -1424,68 +1594,155 @@ fn spawn_look(commands: &mut Commands, font: &UiFont, look: &PanelLook) -> Entit
         let mark = commands
             .spawn((mark, BorderColor::all(colors::CORNER_MARK)))
             .id();
-        commands.entity(panel).add_child(mark);
+        commands.entity(frame).add_child(mark);
     }
-    panel
+    let mouse_guard = commands
+        .spawn(Node {
+            position_type: PositionType::Absolute,
+            width: percent(100),
+            height: percent(100),
+            ..default()
+        })
+        .id();
+    commands.entity(frame).add_child(mouse_guard);
+    let parts = PanelParts {
+        columns,
+        hold_column,
+        nearby_column,
+        weight,
+        gauge,
+        hold,
+        nearby,
+        hints,
+        mouse_guard,
+    };
+    (frame, parts)
 }
 
-fn title_row<B: Bundle>(
+/// Brings the panel from `shown` (`None` when it opens) to `look`.
+fn show_look(
     commands: &mut Commands,
-    text: &impl Fn(&str, Color) -> B,
-    title: &str,
-    detail: Option<&str>,
-) -> Entity {
-    let title = commands.spawn(text(title, colors::TEXT)).id();
-    let row = commands
-        .spawn(Node {
-            justify_content: JustifyContent::SpaceBetween,
-            margin: UiRect::bottom(px(2)),
-            ..default()
-        })
-        .add_child(title)
-        .id();
-    if let Some(detail) = detail {
-        let detail = commands.spawn(text(detail, colors::HUD_TEXT)).id();
-        commands.entity(row).add_child(detail);
+    font: &UiFont,
+    parts: &PanelParts,
+    shown: Option<&PanelLook>,
+    look: &PanelLook,
+) {
+    if shown.is_none() {
+        for list in [parts.hold, parts.nearby] {
+            commands.entity(list).insert(ScrollPosition::default());
+        }
     }
-    row
-}
-
-fn column(commands: &mut Commands, font: &UiFont, lines: &[Line], top: &[Entity]) -> Entity {
-    let column = commands
-        .spawn(Node {
-            width: px(COLUMN_WIDTH),
-            flex_direction: FlexDirection::Column,
-            ..default()
-        })
-        .add_children(top)
-        .id();
-    for line in lines {
-        let entity = match line {
-            Line::Heading(heading) => commands
-                .spawn((
-                    font.text(heading.clone(), ui::TEXT_SIZE, colors::HUD_LINE),
-                    TextLayout::no_wrap(),
+    if shown.is_none_or(|shown| shown.layout != look.layout) {
+        let layout = look.layout;
+        let mut change = |part: Entity, change: fn(&mut Node, ColumnLayout)| {
+            commands
+                .entity(part)
+                .entry::<Node>()
+                .and_modify(move |mut node| change(&mut node, layout));
+        };
+        change(parts.columns, |node, layout| {
+            node.flex_direction = layout.direction();
+        });
+        for column in [parts.hold_column, parts.nearby_column] {
+            change(column, |node, layout| {
+                node.height = px(layout.column_height());
+            });
+        }
+        change(parts.hints, |node, layout| {
+            node.width = px(layout.width());
+            // Bevy's default line height is 1.2 times the font size.
+            node.height = px(layout.hint_lines() * ui::TEXT_SIZE * 1.2);
+        });
+    }
+    if shown.is_none_or(|shown| shown.takes_mouse != look.takes_mouse) {
+        commands
+            .entity(parts.mouse_guard)
+            .insert(match look.takes_mouse {
+                true => Pickable::IGNORE,
+                false => Pickable::default(),
+            });
+    }
+    if shown.is_none_or(|shown| shown.weight != look.weight) {
+        commands
+            .entity(parts.weight)
+            .insert(Text::new(look.weight.clone()));
+    }
+    if shown.is_none_or(|shown| shown.hints != look.hints) {
+        commands
+            .entity(parts.hints)
+            .insert(Text::new(look.hints.clone()));
+    }
+    if shown.is_none_or(|shown| shown.runs != look.runs) {
+        let mut gauge = commands.entity(parts.gauge);
+        gauge.despawn_related::<Children>();
+        gauge.with_children(|gauge| {
+            for &(color, fraction) in &look.runs {
+                gauge.spawn((
                     Node {
-                        margin: UiRect::top(px(4)),
+                        height: percent(100),
+                        width: percent(fraction.clamp(0.0, 1.0) * 100.0),
                         ..default()
                     },
-                ))
-                .id(),
+                    BackgroundColor(color),
+                ));
+            }
+        });
+    }
+    if shown.is_none_or(|shown| shown.hold != look.hold) {
+        fill_list(commands, font, parts.hold, &look.hold);
+    }
+    if shown.is_none_or(|shown| shown.nearby != look.nearby) {
+        fill_list(commands, font, parts.nearby, &look.nearby);
+    }
+}
+
+fn fill_list(commands: &mut Commands, font: &UiFont, list: Entity, lines: &[Line]) {
+    commands.entity(list).despawn_related::<Children>();
+    let mut heading = None;
+    for line in lines {
+        let entity = match line {
+            Line::Heading(text) => {
+                let text = commands
+                    .spawn((
+                        font.text(text.clone(), ui::TEXT_SIZE, colors::HUD_LINE),
+                        TextLayout::no_wrap(),
+                        Node {
+                            margin: UiRect::top(px(4)),
+                            ..default()
+                        },
+                    ))
+                    .id();
+                heading = Some(text);
+                continue;
+            }
             Line::Note(note) => commands
                 .spawn((
                     font.text(*note, ui::TEXT_SIZE, colors::HUD_NOTE),
                     Node {
                         margin: UiRect::top(px(4)),
+                        flex_shrink: 0.0,
                         ..default()
                     },
                 ))
                 .id(),
             Line::Row(row) => spawn_row(commands, font, row),
         };
-        commands.entity(column).add_child(entity);
+        let entry = match heading.take() {
+            Some(heading) => commands
+                .spawn(Node {
+                    flex_direction: FlexDirection::Column,
+                    flex_shrink: 0.0,
+                    ..default()
+                })
+                .add_children(&[heading, entity])
+                .id(),
+            None => entity,
+        };
+        if let Line::Row(row) = line {
+            commands.entity(entry).insert(ListEntry(row.key));
+        }
+        commands.entity(list).add_child(entry);
     }
-    column
 }
 
 fn spawn_row(commands: &mut Commands, font: &UiFont, row: &RowLook) -> Entity {
@@ -1581,6 +1838,7 @@ fn spawn_row(commands: &mut Commands, font: &UiFont, row: &RowLook) -> Entity {
             OverlayRowNode(row.key),
             Node {
                 height: px(ROW_HEIGHT),
+                flex_shrink: 0.0,
                 align_items: AlignItems::Center,
                 column_gap: px(hud::ICON_GAP),
                 padding: UiRect::new(px(4), px(3), px(0), px(0)),

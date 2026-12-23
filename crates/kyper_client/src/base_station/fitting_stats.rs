@@ -164,15 +164,16 @@ struct FittingStat {
     applies: bool,
 }
 
-const STAT_LINES: usize = 9;
+const STAT_LINES: usize = 10;
 
 /// What each of the [`fitting_stats`] is.
 const STAT_CAPTIONS: [&str; STAT_LINES] = [
     "MASS",
     "ACCELERATION",
     "TURN RATE",
-    // Ahead, back and sideways; the bar shows ahead.
+    // Ahead and back; the bar shows ahead.
     "THRUST",
+    "SIDE THRUST",
     "HOLD",
     // Canister mounts: on the cargo pods' flanks and the frames' without an engine.
     "CANISTERS",
@@ -209,11 +210,12 @@ fn fitting_stats(
         ),
         stat(format!("{turn_rate:.0} °/S"), turn_rate / 480.0),
         stat(
-            format!(
-                "{:.0}/{:.0}/{:.0} N",
-                stats.forward.force, stats.reverse.force, stats.strafe.force
-            ),
+            format!("{:.0}/{:.0} N", stats.forward.force, stats.reverse.force),
             stats.forward.force / 300.0,
+        ),
+        stat(
+            format!("{:.0} N", stats.strafe.force),
+            stats.strafe.force / 200.0,
         ),
         stat(format!("{hold:.2} KG"), hold / 20.0),
         stat(canisters.to_string(), canisters as f32 / 10.0),

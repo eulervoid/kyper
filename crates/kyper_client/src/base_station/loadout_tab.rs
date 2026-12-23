@@ -51,6 +51,7 @@ pub(super) fn plugin(app: &mut App) {
                     show_captions,
                     show_slots,
                     show_hints.before(show_key_hints),
+                    enable_ship_button,
                     enable_take_buttons,
                     link_columns,
                 )
@@ -300,7 +301,11 @@ pub(super) fn spawn_loadout_tab(page: &mut ChildSpawnerCommands, font: &UiFont) 
             },
         ));
         stats
-            .spawn((ShipButton, ui::menu_button(font, "Switch ship")))
+            .spawn((
+                ShipButton,
+                ui::menu_button(font, "Switch ship"),
+                InteractionDisabled,
+            ))
             .observe(switch_ship);
     });
 }
@@ -953,6 +958,18 @@ fn move_on_click(
 fn switch_ship(_: On<Activate>, mut editor: LoadoutEditor) {
     if let Some(draft) = editor.draft() {
         editor.set(draft.switched());
+    }
+}
+
+/// While joining a server there is no ship to switch from yet. A button that worked would also
+/// draw the focus, as the only one, away from READY.
+fn enable_ship_button(
+    mut commands: Commands,
+    view: LoadoutView,
+    buttons: Query<(Entity, Has<InteractionDisabled>), With<ShipButton>>,
+) {
+    for (button, disabled) in &buttons {
+        ui::enable(&mut commands, button, disabled, view.draft().is_some());
     }
 }
 

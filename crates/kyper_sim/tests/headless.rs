@@ -10191,6 +10191,8 @@ fn ai_lights_a_dark_spot_it_searches_with_a_flare() {
             &mut app,
             ai,
             AiGoal::Search {
+                lead: point,
+                heading: Vec2::ZERO,
                 point,
                 until_tick: u64::MAX,
             },

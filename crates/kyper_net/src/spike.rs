@@ -191,13 +191,17 @@ pub fn client_app(app: &mut App, client: SpikeClient, latency_ms: u64, transport
     }
 }
 
-/// The spike plays one endless match on a fixed world, the same on server and clients.
+/// The spike plays one endless match on a fixed world, the same on server and clients, with
+/// `SPIKE_AI` AI ships (none by default), which only the server spawns.
 struct SpikeMatchPlugin;
 
 impl Plugin for SpikeMatchPlugin {
     fn build(&self, app: &mut App) {
+        let ai_count = std::env::var("SPIKE_AI").map_or(0, |count| {
+            count.parse().expect("SPIKE_AI is a number of AI ships")
+        });
         app.insert_resource(MatchSettings {
-            ai_count: 0,
+            ai_count,
             duration: Duration::MAX,
             seed: Some(PROTOCOL_ID),
             ..default()

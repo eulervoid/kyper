@@ -13,6 +13,7 @@
 //! client on the relays (in `report`: client 1), to measure the fallback when NAT traversal fails.
 //! `report` runs its children with `RUST_LOG=warn`, or with `SPIKE_LOG` if set.
 //! With `SPIKE_DUMP=<dir>`, `report` also writes each child's output to `<dir>/<server|C1|C2>.txt`.
+//! `SPIKE_AI=<n>` puts n AI ships into the match (none by default).
 
 use std::time::Duration;
 

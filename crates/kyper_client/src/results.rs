@@ -21,6 +21,9 @@ const SPLIT_PANEL_WIDTH: f32 = 1140.0;
 /// The bars comparing the values the ships gained.
 const VALUE_BAR_WIDTH: f32 = 180.0;
 const ICON_SIZE: f32 = 16.0;
+/// The value gained, as large as the headline beside it, but in the text's font (pixel-exact
+/// at multiples of its size): the 1 of the headlines' Flux looks like a 7.
+const VALUE_SIZE: f32 = 3.0 * TEXT_SIZE;
 /// Rows a list has room for; what goes beyond shares the last one.
 const MAX_ROWS: usize = 16;
 
@@ -157,9 +160,9 @@ fn spawn_report(
                         apart(),
                         children![
                             headline(outcome, HeadlineSize::Outcome, outcome_color),
-                            headline(
+                            font.text(
                                 format!("{} CR", value_gained.unsigned_abs()),
-                                HeadlineSize::Outcome,
+                                VALUE_SIZE,
                                 value_color,
                             ),
                         ],
@@ -313,7 +316,7 @@ fn by_name(gear: &Gear, name_of: fn(Thing) -> &'static str) -> Vec<NamedThings> 
     all
 }
 
-/// The first rows, at most `max` with one for all that go beyond, as they come.
+/// The rows to show as they are, and the ones to share a last row so that there are `max`.
 fn split_overflow(rows: &[ListRow], max: usize) -> (&[ListRow], &[ListRow]) {
     match rows.len() > max {
         true => rows.split_at(max - 1),
@@ -386,7 +389,8 @@ fn spawn_row(
         ));
         row.spawn(cell(count.to_string(), 33.0));
         let value = value.map_or(String::new(), signed_credits);
-        row.spawn(cell(value, 72.0));
+        // Leaves a GRENADE LAUNCHER its line in a split-screen report.
+        row.spawn(cell(value, 66.0));
     });
 }
 

@@ -171,7 +171,7 @@ pub(super) fn fetch_before_leaving(
         AiGoal::CallTransport { .. } | AiGoal::Evacuate { .. }
     );
     let rig = situation.rig?;
-    if leaving || situation.fill < config.evacuate_fill || !situation.enemies.is_empty() {
+    if leaving || situation.fill < situation.evacuate_fill || !situation.enemies.is_empty() {
         return None;
     }
     let due_secs = rig.visit_from_tick.saturating_sub(world.tick.0) as f32 / TICK_HZ as f32;

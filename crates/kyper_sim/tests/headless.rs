@@ -7001,6 +7001,11 @@ fn print_scores_by_temperament(scores: &[MatchScore]) {
         let ticks: u32 = pilots.iter().flat_map(|p| p.goal_ticks.values()).sum();
         format!("{:.0}", ticks as f64 / 64.0 / pilots.len() as f64)
     });
+    row("in the dark under way", &|pilots| {
+        let dark: u32 = pilots.iter().map(|p| p.looks.0).sum();
+        let all: u32 = pilots.iter().map(|p| p.looks.1).sum();
+        format!("{:.1}%", dark as f64 * 100.0 / all.max(1) as f64)
+    });
     let goals: std::collections::BTreeSet<&str> = scores
         .iter()
         .flat_map(|score| score.goal_ticks.keys().copied())
@@ -7022,6 +7027,8 @@ struct PilotScore {
     fate: ShipFate,
     kills: u32,
     goal_ticks: std::collections::BTreeMap<&'static str, u32>,
+    /// Of the times it was looked at while not at its drill: in the dark, and all.
+    looks: (u32, u32),
 }
 
 /// What the AI ships did in one scored match.
@@ -7425,6 +7432,29 @@ fn scored_match_settings(seed: u64) -> MatchSettings {
     }
 }
 
+/// The pilots in play that aren't at their drill, and whether each is in the dark.
+fn pilots_under_way(app: &mut App) -> Vec<(String, bool)> {
+    use avian2d::prelude::{Position, SpatialQueryFilter};
+    use bevy::ecs::system::RunSystemOnce;
+    use kyper_sim::concealment::Surroundings;
+    app.world_mut()
+        .run_system_once(
+            |surroundings: Surroundings,
+             pilots: Query<(&Name, &Position, &Drill), (With<AiPilot>, Without<ShipInactive>)>| {
+                pilots
+                    .iter()
+                    .filter(|(.., drill)| **drill == Drill::Idle)
+                    .map(|(name, position, _)| {
+                        let light =
+                            surroundings.light_at(position.0, &SpatialQueryFilter::default());
+                        (name.to_string(), light < 0.5)
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .unwrap()
+}
+
 fn play_scored_match(seed: u64) -> MatchScore {
     let settings = scored_match_settings(seed);
     let most_ticks =
@@ -7442,10 +7472,11 @@ fn play_scored_match(seed: u64) -> MatchScore {
     let started = std::time::Instant::now();
     let mut ticks = 0;
     let mut goal_ticks = std::collections::BTreeMap::new();
-    let mut goal_ticks_by_ship: std::collections::HashMap<
+    let mut goal_ticks_by_pilot: std::collections::HashMap<
         String,
-        std::collections::BTreeMap<_, u32>,
+        (Temperament, std::collections::BTreeMap<_, u32>),
     > = Default::default();
+    let mut looks_by_pilot: std::collections::HashMap<String, (u32, u32)> = Default::default();
     let mut rigs = RigLog::default();
     for _ in 0..most_ticks as u32 {
         app.update();
@@ -7459,17 +7490,21 @@ fn play_scored_match(seed: u64) -> MatchScore {
         for (name, pilot) in q.iter(app.world()) {
             let goal = goal_name(pilot.goal);
             *goal_ticks.entry(goal).or_default() += 1;
-            let by_ship = goal_ticks_by_ship.entry(name.to_string()).or_default();
-            *by_ship.entry(goal).or_default() += 1;
+            let (_, ticks) = goal_ticks_by_pilot
+                .entry(name.to_string())
+                .or_insert_with(|| (pilot.temperament, Default::default()));
+            *ticks.entry(goal).or_default() += 1;
         }
         rigs.update(&mut app, ticks);
+        if ticks % 32 == 0 {
+            for (name, dark) in pilots_under_way(&mut app) {
+                let (dark_looks, looks) = looks_by_pilot.entry(name).or_insert((0, 0));
+                *looks += 1;
+                *dark_looks += u32::from(dark);
+            }
+        }
     }
     let elapsed = started.elapsed();
-    let mut q = app.world_mut().query::<(&Name, &AiPilot)>();
-    let temperaments: std::collections::HashMap<String, Temperament> = q
-        .iter(app.world())
-        .map(|(name, pilot)| (name.to_string(), pilot.temperament))
-        .collect();
     let results = app
         .world()
         .get_resource::<MatchResults>()
@@ -7494,12 +7529,16 @@ fn play_scored_match(seed: u64) -> MatchScore {
     for ship in &results.ships {
         score.credits += ship.haul.crystals.credits();
         score.kills += ship.kills;
+        let (temperament, goal_ticks) = goal_ticks_by_pilot
+            .remove(&ship.name)
+            .expect("every pilot was in play");
         score.by_pilot.push(PilotScore {
-            temperament: temperaments[&ship.name],
+            temperament,
             credits: ship.haul.crystals.credits(),
             fate: ship.fate.clone(),
             kills: ship.kills,
-            goal_ticks: goal_ticks_by_ship.remove(&ship.name).unwrap_or_default(),
+            goal_ticks,
+            looks: looks_by_pilot.remove(&ship.name).unwrap_or_default(),
         });
         match &ship.fate {
             ShipFate::Extracted => score.out += 1,

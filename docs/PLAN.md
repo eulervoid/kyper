@@ -664,6 +664,24 @@ A ship can launch a **probe** along its aim: a small body that scans its surroun
 
   A few more pilots get out (+5 ± 4 %, one standard error) and bank more (+6 ± 7 credits), but both are within chance; against the pilots before they timed the charge cannon, on the same seeds, it was +11 ± 4 % and +17 ± 7 credits. *Destroyed on the way out* counts a pilot from when it goes to call its transport, a fight or a flight on the way there included. Using the dark didn't move it. Nearly all who are lost are still destroyed by other ships while they flee (137 of 167, before 164 of 187). Ambushes are rare (0.1 % of the time): a pilot is seldom dark and quiet just when a rival comes by. Ticks take no longer than before.
 
+  By temperament (2026-12-23, seeds 1–16, so 16 pilots of each; ± one standard error):
+
+  | | Prospector | Scavenger | Hunter | Ghost |
+  |---|---:|---:|---:|---:|
+  | credits banked | 100 ± 28 | 56 ± 13 | 48 ± 13 | 56 ± 23 |
+  | out | 69 ± 12 % | 69 ± 12 % | 56 ± 12 % | 56 ± 12 % |
+  | destroyed by the Guards | 13 ± 8 % | 13 ± 8 % | 19 ± 10 % | 38 ± 12 % |
+  | destroyed by rivals | 13 ± 8 % | 19 ± 10 % | 25 ± 11 % | 6 ± 6 % |
+  | ships destroyed | 0.38 | 0.56 | 0.31 | 0.50 |
+  | in the dark, when not drilling | 7.6 % | 4.3 % | 6.4 % | 7.5 % |
+  | time on mine | 36.1 % | 25.4 % | 40.7 % | 36.9 % |
+  | time on set and tend rig | 13.2 % | 1.4 % | 0.9 % | 1.8 % |
+  | time on salvage | 7.7 % | 31.8 % | 7.9 % | 5.3 % |
+  | time on engage | 3.6 % | 6.4 % | 9.6 % | 7.7 % |
+  | time on search | 5.3 % | 7.9 % | 13.7 % | 12.7 % |
+
+  All four get out more often than not. The prospector banks most, but its lead is within chance. All pilots together: 64.9 credits (sd 39), 62.5 % out, within chance of the baseline. Scavengers, prospectors (by their rigs) and hunters (by fighting and searching) can be told apart by what they do; the ghost hardly: it is in the dark no more than others, and raising its `light_cost` factor from 2.5 to 5 and its `ambush_range` factor from 1.6 to 2 didn't change that. Nobody raids, hunters included: by permadeath rules a transport is out of the arena before a pilot could shoot it down.
+
   Full charges in fights, and timely shots at seekers and scouts, moved the scorecard within chance (2026-12-23, seeds 1–48, before pilots used the dark; before → after): credits 54.4 → 65.1 (sd 48), out 42.7 % → 50.0 %, destroyed by the Guards 25.5 % → 24.0 %, by rivals 28.6 % → 23.4 %, by the arena 3.1 % → 2.6 %. Seekers hit pilots shooting at them 3 times instead of 17.
 
   Rigs pay since they drill faster and get more out of a vein (§6.2, §6.4). Measured with a rig in every ship (`KYPER_SCORECARD_RIG_CHANCE=1`), as one in four hides it in the noise, against the same seeds without rigs, ± one standard error (2026-12-23, seeds 1–16): 74.0 and 49.5 credits per pilot, +25 ± 16, which chance alone could still make; as many get out (51.6 % and 53.1 %, −2 ± 7 %). What a rig yields is clearer: of 4.1 canisters it pushes out its pilot fetches 1.3, worth 48 credits, and others 0.8; they set 1.0 rigs per match. Before, a rig drilled a unit every 64 ticks into canisters of 20 and got no more out of a vein than a ship: its pilot fetched 0.4 of 3.3 canisters, and rigs changed what pilots banked by +2 ± 6 credits (64 seeds). That was since pilots keep the best vein for their own drill, set the rig only with room for it, fetch its canisters before they leave and leave the rig out of how full the hold is; before that, rigs cost them 24 ± 9 credits (32 seeds).

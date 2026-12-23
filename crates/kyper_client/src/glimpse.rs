@@ -9,7 +9,11 @@
 //! which `render::apply_sight` propagates to its children. The scene and glow materials read
 //! it (`lighting/visibility.wesl`): a ship's hull, turret, lamps and flames fade with it, and
 //! so do its lights and light pools (`lamp_clarity`, for surfaces and the media grid).
+//!
+//! Tractor beams don't hide with their holder: each view draws those its ship has in view, by
+//! their own [`BeamClarity`].
 
+use avian2d::prelude::{Position, Rotation};
 use bevy::{mesh::MeshTag, prelude::*};
 use kyper_sim::prelude::*;
 
@@ -22,7 +26,14 @@ pub fn plugin(app: &mut App) {
     app.register_type::<GlimpseLooks>()
         .init_resource::<GlimpseLooks>()
         .add_observer(start_faded)
-        .add_systems(Update, ease_drawn_clarity);
+        .add_observer(add_beam_clarity)
+        .add_systems(
+            Update,
+            (
+                ease_drawn_clarity,
+                ease_beam_clarity.run_if(any_with_component::<BeamClarity>),
+            ),
+        );
 }
 
 /// How faintly glimpsed things are drawn (F2).
@@ -155,6 +166,77 @@ pub(crate) fn ease_drawn_clarity(
             };
         }
         drawn.set_if_neq(DrawnClarity(next));
+    }
+}
+
+/// How clearly each view draws a holder's tractor beam, by [`PlayerView::index`]: fully once
+/// its ship has any part of the beam in view (`Surroundings::beam_shows`), whether or not it
+/// sees the holder or the target.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub(crate) enum BeamClarity {
+    /// There is no beam. One fired from here shows at once.
+    Off,
+    /// Eases towards 1 while the beam is in view and 0 while it isn't, so a beam at the edge
+    /// of view doesn't flicker.
+    On([f32; MAX_VIEWS]),
+}
+
+impl BeamClarity {
+    pub(crate) fn of_view(&self, view: &PlayerView) -> f32 {
+        match self {
+            BeamClarity::Off => 0.0,
+            BeamClarity::On(clarity) => clarity.get(view.index).copied().unwrap_or(0.0),
+        }
+    }
+}
+
+/// A holder may arrive with its beam on, once the server finds that beam in view: it fades in.
+fn add_beam_clarity(add: On<Add<TractorBeam>>, mut commands: Commands) {
+    commands
+        .entity(add.entity)
+        .insert(BeamClarity::On([0.0; MAX_VIEWS]));
+}
+
+/// Eases each view's clarity of every tractor beam. A view's own beam and everything while
+/// revealed (F4) are drawn fully.
+pub(crate) fn ease_beam_clarity(
+    time: Res<Time>,
+    looks: Res<GlimpseLooks>,
+    reveal: Res<RevealAll>,
+    config: Res<BeamConfig>,
+    surroundings: Surroundings,
+    views: Query<&PlayerView>,
+    eyes: Query<(&Position, &Optics)>,
+    bodies: Query<(&Position, &Rotation)>,
+    mut holders: Query<(Entity, &TractorBeam, &Position, &mut BeamClarity)>,
+) {
+    for (holder, beam, from, mut clarity) in &mut holders {
+        let Some(to) = beam.end(from.0, config.range, &bodies) else {
+            clarity.set_if_neq(BeamClarity::Off);
+            continue;
+        };
+        let mut next = [0.0; MAX_VIEWS];
+        for view in &views {
+            let Some(slot) = next.get_mut(view.index) else {
+                continue;
+            };
+            let in_view = reveal.0
+                || view.ship == holder
+                || eyes.get(view.ship).is_ok_and(|(eye, optics)| {
+                    surroundings.beam_shows(from.0, to, eye.0, optics.range)
+                });
+            let target = if in_view { 1.0 } else { 0.0 };
+            *slot = match *clarity {
+                BeamClarity::Off => target,
+                BeamClarity::On(drawn) => eased(
+                    drawn[view.index],
+                    target,
+                    time.delta_secs(),
+                    looks.ease_secs,
+                ),
+            };
+        }
+        clarity.set_if_neq(BeamClarity::On(next));
     }
 }
 
@@ -337,5 +419,38 @@ mod tests {
 
         let out_of_shadow = scene.fly(target, shadowed, lit, 0.3);
         assert_no_jumps(&out_of_shadow, "out of the shadow");
+    }
+
+    /// A rival behind the rock fires its beam: past the rock, where the observer has part of
+    /// it in view, then along the rock's far side, where it hasn't.
+    #[test]
+    fn a_beam_in_view_is_drawn_without_its_hidden_holder() {
+        let mut scene = glimpse_scene();
+        let (observer, rival) = (scene.observer, scene.target);
+        let view = PlayerView {
+            index: 0,
+            ship: observer,
+        };
+        // The rock (4 m) is at (10, 0).
+        scene.place(observer, Vec2::new(-15.0, 0.0));
+        scene.place(rival, Vec2::new(20.0, 0.0));
+        let mut fire = |aim: Option<Vec2>| {
+            scene.app.world_mut().entity_mut(rival).insert(ShipInput {
+                aim: aim.unwrap_or(Vec2::X),
+                beam: aim.is_some(),
+                ..default()
+            });
+            // Time for the turret to turn and the clarity to ease.
+            for _ in 0..150 {
+                assert_eq!(scene.frame(), 0.0, "the rival stays hidden");
+            }
+            let world = scene.app.world();
+            world.get::<BeamClarity>(rival).unwrap().of_view(&view)
+        };
+        assert_eq!(fire(None), 0.0, "no beam");
+        assert_eq!(fire(Some(Vec2::Y)), 1.0, "partly in view");
+        assert_eq!(fire(Some(Vec2::X)), 0.0, "wholly behind the rock");
+        assert_eq!(fire(Some(Vec2::Y)), 1.0);
+        assert_eq!(fire(None), 0.0, "let go");
     }
 }

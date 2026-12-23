@@ -136,18 +136,28 @@ impl TractorBeam {
         }
     }
 
-    /// Anchor point in world space, if attached and the target still exists.
-    pub fn anchor_world(&self, targets: &Query<(&Position, &Rotation)>) -> Option<Vec2> {
-        let TractorBeam::Attached {
-            target,
-            local_anchor,
-            ..
-        } = *self
-        else {
-            return None;
-        };
-        let (pos, rot) = targets.get(target).ok()?;
-        Some(pos.0 + *rot * local_anchor)
+    /// Where the beam of a holder at `holder` ends: at its anchor, or at the end of its
+    /// `range` (m) while it searches. `None` while there is no beam, or its target is gone.
+    pub fn end(
+        &self,
+        holder: Vec2,
+        range: f32,
+        targets: &Query<(&Position, &Rotation)>,
+    ) -> Option<Vec2> {
+        match *self {
+            TractorBeam::Searching { direction } => {
+                Some(holder + direction.normalize_or_zero() * range)
+            }
+            TractorBeam::Attached {
+                target,
+                local_anchor,
+                ..
+            } => {
+                let (position, rotation) = targets.get(target).ok()?;
+                Some(position.0 + *rotation * local_anchor)
+            }
+            TractorBeam::Idle | TractorBeam::Broken => None,
+        }
     }
 }
 

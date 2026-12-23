@@ -21,7 +21,7 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
 from build123d import Compound, Cylinder, Pos, export_gltf
 
-from kyper_cad import bow, canister, clamp, derelicts, hazards, hull, items, modules, parts, player, rig, sentry, style, transport, turrets
+from kyper_cad import bow, canister, clamp, derelicts, hazards, hull, items, modules, parts, rig, sentry, style, transport, turrets
 from kyper_cad.common import MIN_Z
 
 BLENDER = "/Applications/Blender.app/Contents/MacOS/Blender"
@@ -117,7 +117,6 @@ PARTS = {
 
 # The game's models (`kyper_client/src/models.rs`), not assembled from sockets.
 GAME_MODELS = {
-    "ship": player.ship,
     "mining_laser_turret": turrets.mining_laser_turret,
     "cannon_turret": turrets.cannon_turret,
     "charge_cannon_turret": turrets.charge_cannon_turret,

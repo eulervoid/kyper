@@ -43,7 +43,7 @@ from .common import (
     ticks,
 )
 
-# The turret turns on the core at this height (`player.TURRET_SEAT`).
+# The turret turns on the core at this height (the client's `SHIP_TURRET_SEAT`).
 CORE_TOP = 240
 # The turret's base, and what it sweeps with its housing: decks keep clear of this radius.
 TURRET_RING = 300

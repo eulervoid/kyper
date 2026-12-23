@@ -87,7 +87,7 @@ pub enum Model {
     Rocket,
 }
 
-/// Where `tools/cad/kyper_cad/player.py` mounts the turret (`TURRET_SEAT`), in metres.
+/// Where `tools/cad/kyper_cad/modules.py` mounts the turret (`CORE_TOP`), in metres.
 pub const SHIP_TURRET_SEAT: f32 = 0.24;
 /// Where `tools/cad/kyper_cad/sentry.py` mounts the head (`HEAD_SEAT`), in metres.
 pub const SENTRY_HEAD_SEAT: f32 = 0.17;

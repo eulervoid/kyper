@@ -19,6 +19,7 @@ use bevy::{
     app::Propagate,
     asset::embedded_asset,
     camera::visibility::RenderLayers,
+    ecs::system::SystemParam,
     mesh::MeshTag,
     prelude::*,
     render::{
@@ -275,6 +276,44 @@ pub(super) struct SliceFrame {
     pub(super) parts: Vec<GpuSectionPart>,
     /// Their vertices, in world space, counter-clockwise.
     pub(super) vertices: Vec<Vec2>,
+}
+
+/// How much there is for the shaders to loop over: the lamps for the rows and the media
+/// grid, the parts for each row's directions. Read by the GPU watchdog (`crate::gpu_watchdog`).
+#[derive(SystemParam)]
+pub(crate) struct GpuInputs<'w, 's> {
+    lamps: Query<'w, 's, &'static GlobalTransform, With<PlaneLamp>>,
+    frame: Res<'w, SliceFrame>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SliceInputs {
+    lamps: usize,
+    /// Lamps whose place is no finite number.
+    broken_lamps: usize,
+    parts: usize,
+    vertices: usize,
+    broken_vertices: usize,
+}
+
+impl GpuInputs<'_, '_> {
+    pub(crate) fn count(&self) -> SliceInputs {
+        let lamps = self.lamps.iter();
+        SliceInputs {
+            lamps: lamps.len(),
+            broken_lamps: lamps
+                .filter(|transform| !transform.translation().is_finite())
+                .count(),
+            parts: self.frame.parts.len(),
+            vertices: self.frame.vertices.len(),
+            broken_vertices: self
+                .frame
+                .vertices
+                .iter()
+                .filter(|vertex| !vertex.is_finite())
+                .count(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

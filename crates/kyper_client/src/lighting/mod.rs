@@ -50,7 +50,13 @@ pub use scene_material::{
     SceneMaterial, SightFog, additive_glow, overhang, plating_scene_material, rock_scene_material,
     scene_material,
 };
+pub(crate) use slice_rows::{GpuInputs, SliceInputs};
 pub use star::{ShadowlessLamp, StarLooks};
+
+/// The render passes that prepare what the media are shaded from, between Bevy's prepass and
+/// its main pass.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct MediaSystems;
 
 /// The colour of ship lights: a cool white, the scale the client's lights are coloured on.
 const SHIP_LIGHT_COLOR: LinearRgba = LinearRgba::rgb(1.1, 1.15, 1.25);

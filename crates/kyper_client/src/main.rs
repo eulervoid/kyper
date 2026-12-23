@@ -17,6 +17,7 @@ mod explosion;
 mod fog;
 mod gamepad_mappings;
 mod glimpse;
+mod gpu_watchdog;
 mod graphics;
 mod guards;
 mod gun;
@@ -98,7 +99,12 @@ fn main() {
         .add_plugins((
             gamepad_mappings::plugin,
             input::plugin,
-            (camera::plugin, graphics::plugin, headline::plugin),
+            (
+                camera::plugin,
+                graphics::plugin,
+                gpu_watchdog::plugin,
+                headline::plugin,
+            ),
             lighting::plugin,
             render::plugin,
             thruster::plugin,

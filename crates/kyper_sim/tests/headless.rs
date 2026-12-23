@@ -6190,7 +6190,7 @@ fn ai_goes_home_crippled() {
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
     let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
     app.update();
-    set_vein(&mut app, rock, CrystalKind::Common, 40);
+    set_deposit(&mut app, rock, CrystalKind::Common, 40);
     let some = crystal_capacity(&app, ai) / 5;
     load_crystals(&mut app, ai, some);
     run_until(&mut app, 32, |_| false);

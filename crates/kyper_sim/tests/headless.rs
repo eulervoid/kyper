@@ -5895,6 +5895,8 @@ fn ai_duels() {
     for (weapon, enemy_weapon) in [
         (Cannon, Cannon),
         (ChargeCannon, ChargeCannon),
+        (ChargeCannon, Cannon),
+        (Cannon, ChargeCannon),
         (GrenadeLauncher, GrenadeLauncher),
         (Cannon, GrenadeLauncher),
         (GrenadeLauncher, Cannon),
@@ -6029,6 +6031,75 @@ fn ai_hit_chances() {
                 100.0 * damage_share_landed(weapon, aim, true),
             );
         }
+    }
+}
+
+/// The damage per second a pilot with `weapon` fires in a fight and lands on a ship that
+/// strafes back and forth, over 30 s on each of 6 seeds. Neither wears down.
+fn damage_rates_in_a_fight(weapon: WeaponKind) -> (f32, f32) {
+    const SECS: u32 = 30;
+    let seeds: Vec<u64> = (0..6).collect();
+    let totals: Vec<(f32, f32)> = std::thread::scope(|scope| {
+        let runs: Vec<_> = seeds
+            .iter()
+            .map(|&seed| {
+                scope.spawn(move || {
+                    let mut app = duel_app(seed);
+                    // It stands its ground against any weapon.
+                    app.world_mut().resource_mut::<AiConfig>().flee_odds = 0.0;
+                    let pilot = spawn_test_ai(&mut app, Vec2::new(-12.0, 0.0));
+                    let target = spawn_test_ship(&mut app, Vec2::new(12.0, 0.0));
+                    fit_weapon(&mut app, pilot, weapon);
+                    let mut fired = std::collections::HashMap::new();
+                    let mut landed = 0.0;
+                    for tick in 0..64 * SECS {
+                        let way = if tick / 64 % 2 == 0 { 1.0 } else { -1.0 };
+                        app.world_mut().entity_mut(target).insert(ShipInput {
+                            steering: Steering::Absolute {
+                                thrust: Vec2::Y * way,
+                            },
+                            ..default()
+                        });
+                        app.update();
+                        for ship in [pilot, target] {
+                            let mut shield = app.world_mut().get_mut::<Shield>(ship).unwrap();
+                            if ship == target {
+                                landed += shield.max - shield.charge;
+                            }
+                            shield.charge = shield.max;
+                        }
+                        let mut shots = app.world_mut().query::<&Projectile>();
+                        for shot in shots.iter(app.world()).filter(|p| p.shooter == pilot) {
+                            let damage = match shot.payload {
+                                Payload::Impact { damage, .. } => damage,
+                                Payload::Burst(Burst::Blast(blast)) => blast.damage,
+                                Payload::Burst(Burst::Emp(_)) => 0.0,
+                            };
+                            fired.insert(shot.fired_tick, damage);
+                        }
+                    }
+                    (fired.values().sum::<f32>(), landed)
+                })
+            })
+            .collect();
+        runs.into_iter().map(|run| run.join().unwrap()).collect()
+    });
+    let secs = (SECS as usize * totals.len()) as f32;
+    let (fired, landed) = totals
+        .iter()
+        .fold((0.0, 0.0), |sum, run| (sum.0 + run.0, sum.1 + run.1));
+    (fired / secs, landed / secs)
+}
+
+/// What pilots fire and land in a fight, against the sustained rate they reckon with when
+/// they weigh one. Run with `--ignored --nocapture`.
+#[test]
+#[ignore]
+fn ai_damage_rates() {
+    use WeaponKind::{Cannon, ChargeCannon, GrenadeLauncher};
+    for weapon in [Cannon, ChargeCannon, GrenadeLauncher] {
+        let (fired, landed) = damage_rates_in_a_fight(weapon);
+        println!("{weapon:?}: fires {fired:.1} damage a second, lands {landed:.1}");
     }
 }
 

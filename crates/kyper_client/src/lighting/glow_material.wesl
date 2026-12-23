@@ -6,7 +6,7 @@ import bevy_pbr::render::{
     mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
     shadows::fetch_directional_shadow,
 };
-import super::media::{media_lamp_light, media_grid_light, starlight_beside_lamps};
+import super::media::{drawn_over, media_lamp_light, media_grid_light, starlight_beside_lamps};
 import super::visibility::{view_index, drawn_clarity, glimpse_opacity, glimpsed};
 import super::slice_visibility::{in_sight, occlusion_looks, out_of_sight};
 import super::fog_shade::star_through_fog;
@@ -127,9 +127,17 @@ fn speck_brightness(offset: vec2<f32>, pixel_radii: f32) -> f32 {
 
 @fragment
 fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
+    let camera = view.world_position;
     let view = view_index();
-    let point = mesh.world_position.xyz;
-    // Below the plane (the dust sheet, the grid, the lowest motes), the plane's light, which
+    var point = mesh.world_position.xyz;
+    if params.kind == GLOW_SPECKS {
+        // The motes float further from the plane than the media grid and the lamps' cones
+        // reach. They take the light and the sight of the plane where they are drawn over
+        // it, so they show in a beam, and in the shadows in it, exactly where the dust sheet
+        // does, however far their layer is from it, and stay dark over rocks.
+        point = drawn_over(camera, point, 0.0);
+    }
+    // Below the plane (the dust sheet, the grid), the plane's light, which
     // the sim lights things by: the lamps' cones, 1 m up, would reach under it only further
     // out, so the dust would show less of what is lit; and the low star would shift a rock's
     // shadow by 8 times the depth, off a small rock and past the sim's footprint.

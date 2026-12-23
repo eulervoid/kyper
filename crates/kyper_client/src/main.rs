@@ -13,6 +13,7 @@ mod child_server;
 mod crystals;
 mod debug;
 mod dualsense;
+mod dust_motes;
 mod emp;
 mod explosion;
 mod fog;
@@ -107,7 +108,7 @@ fn main() {
                 headline::plugin,
             ),
             lighting::plugin,
-            render::plugin,
+            (render::plugin, dust_motes::plugin),
             thruster::plugin,
             (
                 emp::plugin,

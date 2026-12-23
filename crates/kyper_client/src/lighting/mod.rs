@@ -28,6 +28,7 @@ mod fog_sheets;
 mod lamps;
 mod materials;
 mod media_grid;
+mod mote_motion;
 mod nebula;
 mod noise_texture;
 mod occlusion;
@@ -44,6 +45,7 @@ pub use lamps::LampLooks;
 pub use materials::GlowMaterial;
 pub(crate) use media_grid::MediaFrame;
 pub use media_grid::MediaGrid;
+pub use mote_motion::MoteMotionMaterial;
 pub use nebula::NebulaMaterial;
 pub use occlusion::OcclusionLooks;
 pub use rock_texture::RockTextures;
@@ -138,6 +140,7 @@ pub fn plugin(app: &mut App) {
             lamps::plugin,
             slice_rows::plugin,
             media_grid::plugin,
+            mote_motion::plugin,
             nebula::plugin,
             occlusion::plugin,
         ));

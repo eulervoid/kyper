@@ -90,3 +90,9 @@ fn media_grid_in_sight(grid: texture_2d_array<f32>, grid_sampler: sampler, view:
     let layer = view * MEDIA_GRID_LAYERS_PER_VIEW + MEDIA_GRID_HEIGHTS;
     return textureSampleLevel(grid, grid_sampler, point / MEDIA_GRID_SIZE, layer, 0.0).r;
 }
+
+/// The point at `height` on the ray from `camera` through `point`: there, `point` is drawn
+/// at the same spot of the screen.
+fn drawn_over(camera: vec3<f32>, point: vec3<f32>, height: f32) -> vec3<f32> {
+    return camera + (point - camera) * (camera.z - height) / (camera.z - point.z);
+}

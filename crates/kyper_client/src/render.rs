@@ -1,5 +1,5 @@
 //! Minimal visuals: extruded polygons for ships and asteroids, a starfield far below,
-//! a faint dust sheet and dust motes that show the light and the asteroids' shadows, and a faint
+//! a faint dust sheet that shows the light and the asteroids' shadows, and a faint
 //! grid so motion is readable.
 //!
 //! Lighting traces the simulation's light model (`crate::lighting`), so the shadows drawn
@@ -71,21 +71,6 @@ pub const BEAM_Z: f32 = 0.4;
 pub(crate) const GRID_Z: f32 = -0.3;
 /// Height of the dust sheet, just below the grid.
 const DUST_Z: f32 = -0.35;
-/// Heights of the dust motes' layers: far enough apart for a slight parallax, near enough to
-/// the lamps' cones (1 m up, `kyper_sim::ConeLamp`) that beams light all of them, and within
-/// the media grid (−2 to 4 m), which holds their light.
-const DUST_MOTE_LAYERS: [f32; 3] = [-1.5, 1.0, 3.5];
-/// Motes per square metre, all layers together.
-const DUST_MOTE_DENSITY: f32 = 4.0;
-/// How strongly a mote catches the lamps. Faint and many, they read as dust, not as stars.
-const DUST_MOTE_LIT: LinearRgba = LinearRgba::rgb(0.12, 0.14, 0.18);
-/// Radii (m) of the smallest and the largest motes.
-const DUST_MOTE_RADIUS: std::ops::Range<f32> = 0.015..0.025;
-/// Half the side (m) of a mote's quad: room for the soft dot the shader draws, about a pixel
-/// wide even at 720p (`GlowMaterial::into_specks`).
-const DUST_MOTE_QUAD_HALF: f32 = 0.12;
-/// Side (m) of the square of motes that repeats over the arena.
-const DUST_MOTE_TILE: f32 = 40.0;
 
 use crate::{
     LocalShip, LocalShips,
@@ -152,7 +137,6 @@ pub fn plugin(app: &mut App) {
             Startup,
             (
                 spawn_dust,
-                spawn_dust_motes,
                 spawn_starfield,
                 spawn_nebula,
                 spawn_grid,
@@ -430,7 +414,7 @@ const DUST_STARLIT: Color = Color::srgb(0.055, 0.05, 0.044);
 /// against it) takes the lamps' light as a surface: at the end
 /// of a headlight's range the sheet shows about as bright as starlit dust, and closer to the ship
 /// it drowns out the edges of the star's shadows.
-const DUST_LAMP_GAIN: f32 = 3.0;
+pub(crate) const DUST_LAMP_GAIN: f32 = 3.0;
 
 /// Faint, additive dust sheet just below the plane. It glows softly where light sources
 /// (ship lights, searchlights, flashes) reach it, and faintly in the star's light, so the
@@ -487,80 +471,13 @@ fn apply_starlit_dust(
 
 /// Small deterministic random numbers in `0..1` for decoration, which needs no seeded
 /// sim RNG.
-fn decoration_random(seed: u32) -> impl FnMut() -> f32 {
+pub(crate) fn decoration_random(seed: u32) -> impl FnMut() -> f32 {
     let mut state = seed;
     move || {
         state ^= state << 13;
         state ^= state >> 17;
         state ^= state << 5;
         state as f32 / u32::MAX as f32
-    }
-}
-
-/// Tiny dust motes over the arena, the media's specks: they show only where a lamp, an
-/// engine or a flash lights them, so headlight beams and their shadows read as volumes, and
-/// stream past in them as the ship flies. The star doesn't show them: starlit specks in open
-/// space read as stars. One small mesh, repeated in tiles, so only those in view are drawn;
-/// no light reaches far enough to show the repeat.
-fn spawn_dust_motes(
-    mut commands: Commands,
-    arena: Res<ArenaConfig>,
-    grid: Res<MediaGrid>,
-    scene_buffers: Res<SceneBuffers>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<GlowMaterial>>,
-) {
-    let count = (DUST_MOTE_TILE * DUST_MOTE_TILE * DUST_MOTE_DENSITY) as usize;
-    let mut random = decoration_random(0x51f1_5eed);
-    let mut positions: Vec<[f32; 3]> = Vec::with_capacity(count * 4);
-    let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(count * 4);
-    let mut indices: Vec<u32> = Vec::with_capacity(count * 6);
-    for z in DUST_MOTE_LAYERS.into_iter().cycle().take(count) {
-        let center = (Vec2::new(random(), random()) - 0.5) * DUST_MOTE_TILE;
-        // Mostly the smallest, a few larger ones.
-        let radius = DUST_MOTE_RADIUS
-            .start
-            .lerp(DUST_MOTE_RADIUS.end, random().powi(3));
-        let base = positions.len() as u32;
-        let corners = rect_corners(Rect::from_center_half_size(
-            Vec2::ZERO,
-            Vec2::splat(DUST_MOTE_QUAD_HALF),
-        ));
-        positions.extend(corners.map(|corner| (center + corner).extend(z).to_array()));
-        uvs.extend(corners.map(|corner| (corner / radius).to_array()));
-        indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-    }
-    let normals = vec![[0.0, 0.0, 1.0]; positions.len()];
-    let mesh = meshes.add(
-        Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::RENDER_WORLD,
-        )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
-        .with_inserted_indices(Indices::U32(indices)),
-    );
-    let material = materials.add(
-        GlowMaterial::new(
-            &grid,
-            &scene_buffers,
-            Color::BLACK,
-            Color::BLACK,
-            DUST_MOTE_LIT.into(),
-        )
-        .with_lamp_gain(DUST_LAMP_GAIN)
-        .into_specks(),
-    );
-    let tiles = ((arena.radius + 60.0) / DUST_MOTE_TILE).ceil() as i32;
-    for (x, y) in (-tiles..=tiles).flat_map(|x| (-tiles..=tiles).map(move |y| (x, y))) {
-        let center = Vec2::new(x as f32, y as f32) * DUST_MOTE_TILE;
-        commands.spawn((
-            Name::new("Dust motes"),
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(material.clone()),
-            Transform::from_translation(center.extend(0.0)),
-        ));
     }
 }
 
@@ -618,7 +535,7 @@ fn flat_mesh(rects: &[Rect]) -> Mesh {
 }
 
 /// A rectangle's corners, counter-clockwise from its minimum.
-fn rect_corners(rect: Rect) -> [Vec2; 4] {
+pub(crate) fn rect_corners(rect: Rect) -> [Vec2; 4] {
     [
         rect.min,
         Vec2::new(rect.max.x, rect.min.y),

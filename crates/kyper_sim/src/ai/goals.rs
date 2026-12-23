@@ -4,6 +4,7 @@
 //! pays best ([`jobs`]). Each has its own function, which says what it wants and whether it
 //! can have it.
 
+mod ambush;
 mod extraction;
 mod jobs;
 pub(super) mod rigs;
@@ -18,13 +19,14 @@ use rand::RngExt;
 use super::combat::{StationaryFighter, is_charging};
 use super::flying::safe_vein_point;
 use super::gear::gear_grade;
+use super::hiding::{HidingPlaces, Suspicion, update_suspicions};
 use super::loot::LootSense;
 use super::routes::RouteMap;
 use super::sentries::{KnownSentry, SentryQuery, remember_sentries};
 use super::{AiConfig, AiGoal, AiPilot, FleeReason, GivenUp, OwnRig, Progress};
 use crate::SimTick;
 use crate::arena::ArenaConfig;
-use crate::asteroid::{Asteroid, AsteroidShape};
+use crate::asteroid::Asteroid;
 use crate::canister::{Canister, CanisterConfig};
 use crate::canister_mount::CanisterMounts;
 use crate::crystal::{CrystalConfig, CrystalDeposit};
@@ -38,10 +40,10 @@ use crate::health::{Health, Shield};
 use crate::hold::{Hold, HoldConfig};
 use crate::inventory::InventoryConfig;
 use crate::item::{ItemConfig, ItemKind, ItemUse};
-use crate::light::{ContactKind, LightConfig, Sight};
+use crate::light::{Contact, ContactKind, Exposure, LightConfig, Sight};
 use crate::match_loop::{MatchSettings, RunningMatch};
 use crate::megastructure::MegastructureFootprint;
-use crate::noise::Noises;
+use crate::noise::{Noise, Noises};
 use crate::pickup::Pickup;
 use crate::rig::{MiningRig, RigConfig};
 use crate::rng::SimRng;
@@ -72,12 +74,15 @@ pub(crate) struct GoalWorld<'w, 's> {
     weapon_configs: WeaponConfigs<'w>,
     item_config: Res<'w, ItemConfig>,
     footprint: Res<'w, MegastructureFootprint>,
+    hiding: HidingPlaces<'w, 's>,
     routes: RouteMap<'w>,
     inventory_config: Res<'w, InventoryConfig>,
     crystal_config: Res<'w, CrystalConfig>,
     drill_config: Res<'w, DrillConfig>,
     salvage_config: Res<'w, SalvageConfig>,
     modules: Res<'w, ModuleConfig>,
+    /// Of the ships in sight, how they move and whether they are drilling, as anyone sees.
+    ship_moves: Query<'w, 's, (&'static LinearVelocity, &'static Drill), With<Ship>>,
     ships: Query<
         'w,
         's,
@@ -116,8 +121,6 @@ pub(crate) struct GoalWorld<'w, 's> {
         ),
         With<Asteroid>,
     >,
-    /// Every rock, to hide behind.
-    rocks: Query<'w, 's, (&'static Position, &'static AsteroidShape), With<Asteroid>>,
     seekers: Query<'w, 's, &'static Seeker>,
     scouts: Query<'w, 's, &'static GuardScout>,
     grapplers: Query<'w, 's, (&'static Grappler, &'static Position)>,
@@ -175,6 +178,14 @@ struct Situation<'a> {
     given_up: &'a [GivenUp],
     /// The sentries it knows of.
     sentries: &'a [KnownSentry],
+    /// The enemies it saw, lost or heard lately.
+    suspicions: &'a [Suspicion],
+    /// Whether it just did something that exposes it.
+    exposed: bool,
+    /// The nearest noise since it last thought that is worth looking into.
+    heard: Option<Noise>,
+    /// Where it has looked already in the search it is on.
+    searched: &'a [Vec2],
 }
 
 impl Situation<'_> {
@@ -209,6 +220,11 @@ impl Situation<'_> {
             })
     }
 
+    /// Whether an enemy at `watcher` can't see the pilot, as far as it can tell.
+    fn is_hidden_from(&self, world: &GoalWorld, watcher: Vec2) -> bool {
+        !world.hiding.could_see(watcher, self.here, self.exposed)
+    }
+
     fn enemy_in_sight(&self, world: &GoalWorld) -> bool {
         self.sight.visible.iter().any(|&e| world.ships.contains(e))
     }
@@ -231,7 +247,7 @@ pub(crate) fn choose_goals(
             (&Hold, &CanisterMounts, &Drill, &Salvage),
             &Weapons,
             &Sight,
-            (&Shield, &Health, &ItemUse),
+            (&Shield, &Health, &ItemUse, &Exposure),
             &Fitting,
             Has<StationaryFighter>,
         ),
@@ -246,7 +262,7 @@ pub(crate) fn choose_goals(
         (hold, mounts, drill, salvage),
         weapons,
         sight,
-        (shield, health, item_use),
+        (shield, health, item_use, exposure),
         fitting,
         stationary,
     ) in &mut pilots
@@ -272,6 +288,34 @@ pub(crate) fn choose_goals(
         pilot.rig = pilot
             .rig
             .and_then(|rig| rigs::look_after(rig, here, sight, &world));
+        let heard = noise_heard(ship, here, sight, pilot.rig, &world);
+        let enemies = known_enemies(sight, &world);
+        update_suspicions(
+            &mut pilot.suspicions,
+            enemies
+                .iter()
+                .copied()
+                .chain(heard.map(|noise| noise.position)),
+            *world.tick,
+            config,
+        );
+        // It waited for that one long enough.
+        if let AiGoal::Ambush {
+            prey, until_tick, ..
+        } = pilot.goal
+            && tick >= until_tick
+        {
+            pilot.given_up.push(GivenUp {
+                target: prey,
+                until_tick: tick + config.given_up_ticks as u64,
+            });
+        }
+        if let AiGoal::Search { point, .. } = pilot.goal
+            && has_looked_at(here, point, &world)
+            && !pilot.searched.contains(&point)
+        {
+            pilot.searched.push(point);
+        }
         let situation = Situation {
             ship,
             goal: pilot.goal,
@@ -297,11 +341,15 @@ pub(crate) fn choose_goals(
             cargo_credits: cargo_credits(hold, mounts),
             drill,
             salvage,
-            enemies: known_enemies(sight, &world),
+            enemies,
             enemy: target_enemy(here, sight, weapon, &world),
             rig: pilot.rig,
             given_up: &pilot.given_up,
             sentries: &pilot.sentries,
+            suspicions: &pilot.suspicions,
+            exposed: tick < exposure.until_tick,
+            heard,
+            searched: &pilot.searched,
         };
         let way_out = extraction::way_out(&situation, &world);
         let spare_secs = extraction::spare_secs(&situation, &world, way_out);
@@ -315,6 +363,7 @@ pub(crate) fn choose_goals(
             .or_else(|| shoot_grappler(&situation, &world))
             .or_else(|| flee(&situation, &world))
             .or_else(|| take_cover(&situation, &world))
+            .or_else(|| ambush::ambush(&situation, &world, spare_secs))
             .or_else(|| engage(&situation, &world))
             .or_else(|| extraction::leave(&situation, &world, way_out, spare_secs))
             .or_else(|| shoot_scavenger(&situation, &world))
@@ -328,6 +377,13 @@ pub(crate) fn choose_goals(
             pilot.next_launch_tick = pilot
                 .next_launch_tick
                 .max(tick + config.reaction_ticks as u64);
+        }
+        let same_search = match (goal, pilot.goal) {
+            (AiGoal::Search { lead, .. }, AiGoal::Search { lead: before, .. }) => lead == before,
+            _ => false,
+        };
+        if !same_search {
+            pilot.searched.clear();
         }
         if !goal.same_as(pilot.goal) {
             pilot.progress = Progress::new(here, tick);
@@ -521,16 +577,19 @@ fn flee(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
             .ships
             .get(threat)
             .map_or(situation.here, |(p, ..)| p.0);
+        // Where it can't be seen, it holds still rather than run on.
+        let hide_at = if !situation.stationary
+            && situation.here.distance(threat_position) > config.cornered_range
+            && situation.is_hidden_from(world, threat_position)
+        {
+            situation.here
+        } else {
+            hiding_spot(situation.here, threat_position, world)
+        };
         AiGoal::Flee {
             threat,
             reason,
-            hide_at: hiding_spot(
-                situation.here,
-                threat_position,
-                cover(world),
-                config,
-                &world.arena,
-            ),
+            hide_at,
             until_tick,
         }
     };
@@ -538,8 +597,8 @@ fn flee(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
     if let AiGoal::Flee {
         threat,
         reason,
+        hide_at,
         until_tick,
-        ..
     } = situation.goal
     {
         let threat_near = situation.sight.visible.contains(&threat)
@@ -564,7 +623,8 @@ fn flee(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
                 }
             }
             // Keep hiding for a while once it is out of sight.
-            (None, _) => (tick < until_tick).then_some(situation.goal),
+            (None, _) if situation.stationary => (tick < until_tick).then_some(situation.goal),
+            (None, _) => hide(situation, world, threat, reason, hide_at, until_tick),
         };
     }
     let enemy = situation.enemy?;
@@ -584,15 +644,36 @@ fn flee(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
         .then(|| flee_from(enemy, FleeReason::Stalemate, for_a_while))
 }
 
-/// The rocks big enough to hide behind (centre, radius).
-fn cover(world: &GoalWorld) -> impl Iterator<Item = (Vec2, f32)> {
-    world.rocks.iter().filter_map(|(p, shape)| {
-        let radius = shape
-            .vertices
-            .iter()
-            .map(|v| v.length())
-            .fold(0.0, f32::max);
-        (radius >= world.config.cover_radius).then_some((p.0, radius))
+/// Out of its sight, flee on until `until_tick`, or hold still once in the dark where no
+/// enemy it minds could see it, and then for longer while one is close: a ship that moves off
+/// under the nose of its hunter is found.
+fn hide(
+    situation: &Situation,
+    world: &GoalWorld,
+    threat: Entity,
+    reason: FleeReason,
+    hide_at: Vec2,
+    until_tick: u64,
+) -> Option<AiGoal> {
+    let (tick, config, here) = (world.tick.0, &world.config, situation.here);
+    let hidden = world.hiding.is_dark(here)
+        && world
+            .hiding
+            .is_hidden_from_all(situation.suspicions, here, situation.exposed);
+    let hunted = situation
+        .suspicions
+        .iter()
+        .any(|suspicion| suspicion.position.distance(here) <= config.hunted_range);
+    let hide_until = if hidden && hunted {
+        until_tick + config.hold_still_ticks as u64
+    } else {
+        until_tick
+    };
+    (tick < hide_until).then_some(AiGoal::Flee {
+        threat,
+        reason,
+        hide_at: if hidden { here } else { hide_at },
+        until_tick,
     })
 }
 
@@ -611,8 +692,13 @@ fn take_cover(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
     let charges = situation.hold.count(ItemKind::ShieldCharge);
     let spot = |enemy| {
         let (enemy_position, ..) = world.ships.get(enemy).ok()?;
-        spot_behind_rock(situation.here, enemy_position.0, cover(world), config)
-            .filter(|spot| spot.distance(situation.here) <= config.cover_range)
+        spot_behind_rock(
+            situation.here,
+            enemy_position.0,
+            world.hiding.cover(),
+            config,
+        )
+        .filter(|spot| spot.distance(situation.here) <= config.cover_range)
     };
     if let AiGoal::TakeCover {
         enemy,
@@ -679,8 +765,7 @@ fn outmatched(situation: &Situation, world: &GoalWorld, enemy: Entity, margin: f
     let Ok((.., guard)) = world.ships.get(enemy) else {
         return false;
     };
-    let crystal_grams = situation.hold.crystals().units() * world.hold_config.crystal_grams;
-    let cargo = (crystal_grams as f32 / situation.hold.capacity_grams().max(1) as f32).min(1.0);
+    let cargo = situation.hold.crystal_share(&world.hold_config);
     let odds = margin * config.flee_odds * (1.0 + config.cargo_caution * cargo)
         / (1.0 + config.gear_boldness * gear_grade(situation.fitting.spine()) as f32);
     let enemies: Vec<_> = if guard.is_some() {
@@ -741,6 +826,15 @@ fn engage(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
         && engaged == enemy
     {
         fire_from_tick
+    } else if let AiGoal::Ambush {
+        prey,
+        fire_from_tick,
+        ..
+    } = situation.goal
+        && prey == enemy
+    {
+        // It had time to aim: a full burst right away.
+        fire_from_tick.max(world.tick.0)
     } else {
         world.tick.0 + world.config.reaction_ticks as u64
     };
@@ -750,49 +844,103 @@ fn engage(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
     })
 }
 
+/// The nearest noise since the pilot last thought whose source it can't see. Its own decoys
+/// and rig are loud too, but nothing to look for.
+fn noise_heard(
+    ship: Entity,
+    here: Vec2,
+    sight: &Sight,
+    rig: Option<OwnRig>,
+    world: &GoalWorld,
+) -> Option<Noise> {
+    let tick = world.tick.0;
+    let since = tick.saturating_sub(world.config.think_interval_ticks as u64);
+    world
+        .noises
+        .heard_where(ship, here, sight, since..tick, |source| {
+            let own_decoy = world
+                .decoys
+                .get(source)
+                .is_ok_and(|decoy| decoy.owner == ship);
+            !own_decoy && !rigs::is_own_rig(rig, world, source)
+        })
+        .copied()
+}
+
+/// Whether a searching pilot at `here` has had its light on `point`, or got there.
+fn has_looked_at(here: Vec2, point: Vec2, world: &GoalWorld) -> bool {
+    /// Its headlight shows a ship this far (m) away as in daylight.
+    const LIT_UP: f32 = 15.0;
+    let distance = point.distance(here);
+    distance <= 5.0 || distance <= LIT_UP && !world.hiding.blocked(here, point)
+}
+
 /// Look for the enemy we fought where we lost it, or, while looking, where a probe pinged a
 /// ship, otherwise where we heard something we can't see since we last thought (unless work is
-/// under way), then keep at it for a while. Our own decoys and rig are loud too, but nothing
-/// to look for.
+/// under way), then in the hiding places around, until time or places run out.
 fn search(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
     let (tick, config) = (world.tick.0, &world.config);
-    let until_tick = tick + config.search_ticks as u64;
-    let heard = world
-        .noises
-        .heard_where(
-            situation.ship,
-            situation.here,
-            situation.sight,
-            tick.saturating_sub(config.think_interval_ticks as u64)..tick,
-            |source| {
-                let own_decoy = world
-                    .decoys
-                    .get(source)
-                    .is_ok_and(|decoy| decoy.owner == situation.ship);
-                !own_decoy && !rigs::is_own_rig(situation, world, source)
-            },
-        )
+    let heard = situation
+        .heard
         .filter(|_| !jobs::work_begun(situation))
         .map(|noise| AiGoal::Search {
+            lead: noise.position,
+            heading: Vec2::ZERO,
             point: noise.position,
-            until_tick,
+            until_tick: tick + config.noise_search_ticks as u64,
         });
     if let AiGoal::Engage { enemy, .. } | AiGoal::TakeCover { enemy, .. } = situation.goal {
         let lost = situation
             .sight
             .contact(enemy)
-            .map(|contact| AiGoal::Search {
-                point: contact.search_point(&world.light_config),
-                until_tick,
-            });
+            .map(|contact| search_for(contact, world));
         return lost.or(heard);
     }
-    if let AiGoal::Search { until_tick, .. } = situation.goal
+    if let AiGoal::Search {
+        lead,
+        heading,
+        point,
+        until_tick,
+    } = situation.goal
         && tick < until_tick
     {
-        return tracked(situation, world).or(heard).or(Some(situation.goal));
+        let look_on = || {
+            if !situation.searched.contains(&point) {
+                return situation.goal;
+            }
+            let next = world.hiding.next_place_to_search(
+                situation.here,
+                lead,
+                heading,
+                situation.searched,
+            );
+            AiGoal::Search {
+                lead,
+                heading,
+                point: next.unwrap_or(point),
+                until_tick: match next {
+                    Some(_) => until_tick,
+                    // Nowhere left: a last look round.
+                    None => until_tick.min(tick + config.last_look_ticks as u64),
+                },
+            }
+        };
+        return tracked(situation, world)
+            .or(heard)
+            .or_else(|| Some(look_on()));
     }
     heard
+}
+
+/// Look for a ship the pilot lost or a probe tracks, first where it should be by now.
+fn search_for(contact: &Contact, world: &GoalWorld) -> AiGoal {
+    let point = contact.search_point(&world.light_config);
+    AiGoal::Search {
+        lead: point,
+        heading: contact.velocity,
+        point,
+        until_tick: world.tick.0 + world.config.search_ticks as u64,
+    }
 }
 
 /// Search where the nearest ship (or what passes for one) is that its probes track.
@@ -802,15 +950,15 @@ fn tracked(situation: &Situation, world: &GoalWorld) -> Option<AiGoal> {
         .contacts
         .iter()
         .filter(|contact| contact.kind == ContactKind::Tracked)
-        .map(|contact| contact.search_point(&world.light_config))
         .min_by(|a, b| {
-            a.distance(situation.here)
-                .total_cmp(&b.distance(situation.here))
+            let distance = |contact: &Contact| {
+                contact
+                    .search_point(&world.light_config)
+                    .distance(situation.here)
+            };
+            distance(a).total_cmp(&distance(b))
         })
-        .map(|point| AiGoal::Search {
-            point,
-            until_tick: world.tick.0 + world.config.search_ticks as u64,
-        })
+        .map(|contact| search_for(contact, world))
 }
 
 /// Keep wandering towards the same point until close, then pick another somewhere it can
@@ -861,19 +1009,33 @@ pub(crate) fn time_to_break(
     shield.max(0.0) / rate(HitSurface::Shield) + hull.max(0.0) / rate(HitSurface::Hull)
 }
 
-/// Where a pilot at `here` hides from an enemy at `threat`: the nearest spot behind a rock
-/// of `cover` (centre, radius) that lies farther from the threat than the pilot, otherwise
-/// straight away from it.
-fn hiding_spot(
-    here: Vec2,
-    threat: Vec2,
-    cover: impl Iterator<Item = (Vec2, f32)>,
-    config: &AiConfig,
-    arena: &ArenaConfig,
-) -> Vec2 {
-    let away = (here - threat).normalize_or(Vec2::X);
-    spot_behind_rock(here, threat, cover, config)
-        .unwrap_or((here + away * config.hide_range).clamp_length_max(arena.radius * 0.9))
+/// Where a pilot at `here` hides from an enemy at `threat`: the nearest spot out of its
+/// sight that lies farther from the threat than the pilot, behind a rock, a dark one even if it
+/// is a little farther; otherwise straight away from it.
+fn hiding_spot(here: Vec2, threat: Vec2, world: &GoalWorld) -> Vec2 {
+    /// How much farther (m) it goes for a dark spot.
+    const FOR_THE_DARK: f32 = 15.0;
+    let config = &world.config;
+    let distance = |spot: &Vec2| spot.distance(here);
+    let behind_rock = spot_behind_rock(here, threat, world.hiding.cover(), config);
+    let dark = world
+        .hiding
+        .dark_spots(here, config.hide_range)
+        .into_iter()
+        .filter(|spot| {
+            spot.distance(threat) > here.distance(threat) && world.hiding.blocked(threat, *spot)
+        })
+        .min_by(|a, b| distance(a).total_cmp(&distance(b)));
+    let nearest = match (dark, behind_rock) {
+        (Some(dark), Some(behind)) if distance(&dark) > distance(&behind) + FOR_THE_DARK => {
+            Some(behind)
+        }
+        (dark, behind) => dark.or(behind),
+    };
+    nearest.unwrap_or_else(|| {
+        let away = (here - threat).normalize_or(Vec2::X);
+        (here + away * config.hide_range).clamp_length_max(world.arena.radius * 0.9)
+    })
 }
 
 /// The nearest spot behind a rock of `cover` (centre, radius), seen from `threat`, that lies

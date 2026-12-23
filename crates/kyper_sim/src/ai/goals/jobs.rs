@@ -30,10 +30,51 @@ impl Job {
     /// Expected credits per second: if an enemy gets the pilot, it earns nothing and loses
     /// the cargo it has, so the fuller the hold, the more a risk costs.
     fn pay(&self, situation: &Situation, world: &GoalWorld) -> f32 {
-        let risk = risk(situation, world, self.site);
+        let risk = (risk(situation, world, self.site) + self.noise_risk(situation, world)).min(1.0);
         let gain = self.credits * (1.0 - risk) - situation.cargo_credits * risk;
         // Nothing is done in less than a second: a pilot has to aim, brake and turn.
         gain / self.secs.max(1.0)
+    }
+
+    /// The odds (0..1) that the job's noise draws an enemy the pilot minds. Work already
+    /// begun has been heard.
+    fn noise_risk(&self, situation: &Situation, world: &GoalWorld) -> f32 {
+        if !self.is_loud() || self.goal == situation.goal && work_begun(situation) {
+            return 0.0;
+        }
+        let config = &world.config;
+        let nearest = situation
+            .suspicions
+            .iter()
+            .map(|suspicion| suspicion.position.distance(self.site))
+            .fold(f32::INFINITY, f32::min);
+        config.loud_job_risk * (1.0 - nearest / config.loud_job_range).max(0.0)
+    }
+
+    /// Whether it takes the beam, the drill or the gun, which give the pilot away.
+    fn is_loud(&self) -> bool {
+        match self.goal {
+            AiGoal::Raid { .. }
+            | AiGoal::Bank { .. }
+            | AiGoal::Salvage { .. }
+            | AiGoal::Mine { .. }
+            | AiGoal::SetRig { .. }
+            | AiGoal::TendRig { .. } => true,
+            AiGoal::Collect { .. }
+            | AiGoal::Idle
+            | AiGoal::ShootSeeker { .. }
+            | AiGoal::ShootScout { .. }
+            | AiGoal::ShootDrone { .. }
+            | AiGoal::Flee { .. }
+            | AiGoal::Engage { .. }
+            | AiGoal::TakeCover { .. }
+            | AiGoal::Ambush { .. }
+            | AiGoal::Search { .. }
+            | AiGoal::CallTransport { .. }
+            | AiGoal::Evacuate { .. }
+            | AiGoal::Stash { .. }
+            | AiGoal::Wander { .. } => false,
+        }
     }
 }
 
@@ -89,6 +130,7 @@ fn is_open(job: &Job, situation: &Situation, world: &GoalWorld) -> bool {
         | AiGoal::Flee { .. }
         | AiGoal::Engage { .. }
         | AiGoal::TakeCover { .. }
+        | AiGoal::Ambush { .. }
         | AiGoal::Search { .. }
         | AiGoal::CallTransport { .. }
         | AiGoal::Evacuate { .. }
@@ -113,6 +155,7 @@ pub(super) fn work_begun(situation: &Situation) -> bool {
         | AiGoal::Flee { .. }
         | AiGoal::Engage { .. }
         | AiGoal::TakeCover { .. }
+        | AiGoal::Ambush { .. }
         | AiGoal::Search { .. }
         | AiGoal::CallTransport { .. }
         | AiGoal::Evacuate { .. }

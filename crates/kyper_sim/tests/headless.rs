@@ -4551,6 +4551,8 @@ fn ai_attacks_visible_enemies() {
 #[test]
 fn ai_flees_an_enemy_it_would_lose_against_and_hides_behind_a_rock() {
     let mut app = empty_app();
+    // The star behind the enemy: no shadow on the way to hold still in.
+    app.world_mut().resource_mut::<LightConfig>().star_azimuth = -std::f32::consts::FRAC_PI_2;
     let pilot = spawn_test_ai(&mut app, Vec2::ZERO);
     let rock = Vec2::new(0.0, 20.0);
     spawn_test_asteroid(&mut app, rock, 5.0);
@@ -4729,6 +4731,305 @@ fn ai_searches_where_it_lost_an_enemy_and_finds_it() {
         "should find it again: {:?}",
         goal(&mut app)
     );
+}
+
+/// Star towards +X: with a rock's long shadow beside its way, a pilot flies through it, though
+/// that is a little longer. One that doesn't mind the light flies straight on.
+#[test]
+fn ai_takes_the_dark_way_when_it_is_hardly_longer() {
+    use avian2d::prelude::SpatialQueryFilter;
+    use bevy::ecs::system::RunSystemOnce;
+    use kyper_sim::concealment::Surroundings;
+    let ticks_in_shadow = |light_cost: f32| {
+        let mut app = empty_app();
+        app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
+        app.world_mut().resource_mut::<AiConfig>().light_cost = light_cost;
+        // Low enough that the rock's shadow lies all along the way, some metres beside it.
+        app.world_mut().resource_mut::<LightConfig>().star_elevation = 0.04;
+        spawn_test_asteroid(&mut app, Vec2::new(0.0, 6.0), 8.0);
+        let ai = spawn_test_ai(&mut app, Vec2::new(-12.0, 0.0));
+        app.world_mut().get_mut::<AiPilot>(ai).unwrap().goal = AiGoal::Wander {
+            point: Vec2::new(-70.0, 0.0),
+        };
+        let mut in_shadow = 0;
+        for _ in 0..64 * 8 {
+            app.update();
+            let here = pos(&app, ai);
+            let light = app
+                .world_mut()
+                .run_system_once(move |surroundings: Surroundings| {
+                    surroundings.light_at(here, &SpatialQueryFilter::default())
+                })
+                .unwrap();
+            if light < 0.5 {
+                in_shadow += 1;
+            }
+        }
+        assert!(pos(&app, ai).x < -40.0, "gets on: {}", pos(&app, ai));
+        in_shadow
+    };
+    // Right behind the rock, at the start.
+    let straight_on = ticks_in_shadow(0.0);
+    assert!(straight_on < 16, "{straight_on} ticks in the shadow");
+    let in_shadow = ticks_in_shadow(AiConfig::default().light_cost);
+    assert!(in_shadow > 64, "{in_shadow} ticks in the shadow");
+}
+
+/// Lets the shadows fall before a pilot spawned next looks around.
+fn settle(app: &mut App) {
+    app.update();
+    app.update();
+}
+
+/// An AI pilot that waits until it sees before it makes up its mind.
+fn spawn_waiting_ai(app: &mut App, position: Vec2) -> Entity {
+    let pilot = spawn_test_ai(app, position);
+    let tick = app.world().resource::<SimTick>().0;
+    app.world_mut()
+        .get_mut::<AiPilot>(pilot)
+        .unwrap()
+        .next_think_tick = tick + 4;
+    pilot
+}
+
+/// Star towards +X: a pilot in the shadow of the rock at (10, 0), and a rival in the light
+/// that comes its way.
+fn ambush_scene() -> (App, Entity, Entity) {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
+    app.world_mut().resource_mut::<AiConfig>().aim_error = 0.0;
+    spawn_test_asteroid(&mut app, Vec2::new(10.0, 0.0), 4.0);
+    settle(&mut app);
+    let pilot = spawn_waiting_ai(&mut app, Vec2::new(3.0, 0.0));
+    let rival = spawn_test_ship(&mut app, Vec2::new(3.0, 27.0));
+    (app, pilot, rival)
+}
+
+/// A pilot in the dark waits, quiet and without lights, for a rival that can't see it, and
+/// opens fire as soon as it is close enough, before the rival knows of it.
+#[test]
+fn ai_ambushes_a_rival_that_cannot_see_it() {
+    use avian2d::prelude::LinearVelocity;
+    let (mut app, pilot, rival) = ambush_scene();
+    let goal = |app: &App| app.world().get::<AiPilot>(pilot).unwrap().goal;
+    for _ in 0..64 * 2 {
+        app.update();
+        let input = app.world().get::<ShipInput>(pilot).unwrap();
+        assert!(!input.fire && !input.lights, "dark and quiet: {input:?}");
+        assert!(!sees(&app, rival, pilot), "unseen");
+    }
+    assert!(
+        matches!(goal(&app), AiGoal::Ambush { prey, .. } if prey == rival),
+        "{:?}",
+        goal(&app)
+    );
+
+    app.world_mut().get_mut::<LinearVelocity>(rival).unwrap().0 = Vec2::new(0.0, -8.0);
+    let mut seen_before_firing = false;
+    run_until(&mut app, 64 * 3, |app| {
+        let fires = app.world().get::<ShipInput>(pilot).unwrap().fire;
+        seen_before_firing |= !fires && sees(app, rival, pilot);
+        fires
+    });
+    assert!(
+        app.world().get::<ShipInput>(pilot).unwrap().fire && !seen_before_firing,
+        "fires first: {:?}, seen before: {seen_before_firing}, rival at {}",
+        goal(&app),
+        pos(&app, rival)
+    );
+}
+
+/// A pilot in a long shadow closes in on a rival that has its lights on at the other end, and
+/// fires before the rival sees it.
+#[test]
+fn ai_closes_in_on_a_rival_through_the_dark() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
+    app.world_mut().resource_mut::<LightConfig>().star_elevation = 0.04;
+    app.world_mut().resource_mut::<AiConfig>().aim_error = 0.0;
+    spawn_test_asteroid(&mut app, Vec2::new(0.0, 6.0), 8.0);
+    settle(&mut app);
+    let rival = spawn_test_ship(&mut app, Vec2::new(-12.0, 7.0));
+    app.world_mut().entity_mut(rival).insert(ShipInput {
+        aim: Vec2::X,
+        lights: true,
+        ..default()
+    });
+    let pilot = spawn_waiting_ai(&mut app, Vec2::new(-46.0, 7.0));
+    let mut closed_in = false;
+    let mut seen_before_firing = false;
+    run_until(&mut app, 64 * 10, |app| {
+        closed_in |= matches!(
+            app.world().get::<AiPilot>(pilot).unwrap().goal,
+            AiGoal::Ambush {
+                approach: AmbushApproach::CloseIn,
+                ..
+            }
+        );
+        let fires = app.world().get::<ShipInput>(pilot).unwrap().fire;
+        seen_before_firing |= !fires && sees(app, rival, pilot);
+        fires
+    });
+    assert!(closed_in && !seen_before_firing);
+    assert!(app.world().get::<ShipInput>(pilot).unwrap().fire, "fires");
+    let distance = pos(&app, pilot).distance(pos(&app, rival));
+    assert!(distance < 20.0, "from close by: {distance} m");
+}
+
+/// Of two veins as good as each other, a pilot drills the one away from where it heard
+/// somebody.
+#[test]
+fn ai_drills_away_from_an_enemy_it_heard() {
+    for side in [1.0, -1.0] {
+        let mut app = empty_app();
+        app.world_mut()
+            .resource_mut::<AiConfig>()
+            .noise_search_ticks = 0;
+        let rocks = [25.0, -25.0].map(|y| spawn_test_asteroid(&mut app, Vec2::new(0.0, y), 3.0));
+        settle(&mut app);
+        for rock in rocks {
+            set_vein(&mut app, rock, CrystalKind::Common, 40);
+        }
+        let pilot = spawn_waiting_ai(&mut app, Vec2::ZERO);
+        let stranger = app.world_mut().spawn_empty().id();
+        let tick = *app.world().resource::<SimTick>();
+        app.world_mut().resource_mut::<Noises>().make(
+            NoiseKind::Shot,
+            stranger,
+            Vec2::new(0.0, side * 40.0),
+            tick,
+        );
+        for _ in 0..64 {
+            app.update();
+        }
+        let goal = app.world().get::<AiPilot>(pilot).unwrap().goal;
+        let away = if side > 0.0 { rocks[1] } else { rocks[0] };
+        assert!(
+            matches!(goal, AiGoal::Mine { asteroid } if asteroid == away),
+            "{goal:?}, rocks {rocks:?}, noise at y {}",
+            side * 40.0
+        );
+    }
+}
+
+/// A ship that can't be perceived makes no difference to what a pilot does.
+#[test]
+fn ai_does_not_react_to_a_ship_it_cannot_perceive() {
+    let flight = |with_hidden_ship: bool| {
+        let mut app = empty_app();
+        app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
+        spawn_test_asteroid(&mut app, Vec2::new(10.0, 0.0), 4.0);
+        settle(&mut app);
+        let pilot = spawn_test_ai(&mut app, Vec2::new(4.0, 22.0));
+        app.world_mut().get_mut::<AiPilot>(pilot).unwrap().goal = AiGoal::Wander {
+            point: Vec2::new(-60.0, 24.0),
+        };
+        if with_hidden_ship {
+            spawn_test_ship(&mut app, Vec2::new(3.0, 0.0));
+        }
+        (0..64 * 4)
+            .map(|_| {
+                app.update();
+                pos(&app, pilot)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(flight(true) == flight(false), "flies the same way");
+}
+
+/// A pilot in the dark that would lose the fight holds still while its enemy, which can't
+/// see it, is about, instead of running through the light.
+#[test]
+fn ai_holds_still_in_the_dark_when_hunted() {
+    let (mut app, pilot, hunter) = ambush_scene();
+    app.update();
+    app.world_mut().get_mut::<Shield>(pilot).unwrap().charge = 0.0;
+    for _ in 0..64 * 5 {
+        app.update();
+        assert!(!sees(&app, hunter, pilot), "unseen");
+    }
+    let goal = app.world().get::<AiPilot>(pilot).unwrap().goal;
+    assert!(matches!(goal, AiGoal::Flee { .. }), "{goal:?}");
+    let moved = pos(&app, pilot).distance(Vec2::new(3.0, 0.0));
+    assert!(moved < 3.0, "{moved} m");
+}
+
+/// Star towards +X: a pilot that lost an enemy in one rock's shadow, and doesn't find it
+/// there, looks behind the rocks nearby, then gives up.
+#[test]
+fn ai_searches_the_hiding_places_around_and_gives_up() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
+    for rock in [Vec2::new(10.0, 0.0), Vec2::new(14.0, -20.0)] {
+        spawn_test_asteroid(&mut app, rock, 4.0);
+    }
+    let ai = spawn_test_ai(&mut app, Vec2::new(4.0, 18.0));
+    let enemy = spawn_test_ship(&mut app, Vec2::new(4.0, -8.0));
+    let goal = |app: &App| app.world().get::<AiPilot>(ai).unwrap().goal;
+    run_until(&mut app, 64, |app| {
+        matches!(goal(app), AiGoal::Engage { .. })
+    });
+    teleport(&mut app, enemy, Vec2::new(4.0, 0.0));
+    run_until(&mut app, 32, |app| {
+        matches!(goal(app), AiGoal::Search { .. })
+    });
+    // Gone for good, unseen.
+    teleport(&mut app, enemy, Vec2::new(-250.0, -100.0));
+    let mut places: Vec<Vec2> = Vec::new();
+    let mut searched_ticks = 0;
+    while let AiGoal::Search { point, .. } = goal(&app) {
+        if places.last() != Some(&point) {
+            places.push(point);
+        }
+        searched_ticks += 1;
+        assert!(searched_ticks < 64 * 15, "gives up");
+        app.update();
+    }
+    assert!(places.len() >= 2, "several places: {places:?}");
+}
+
+/// A repair kit exposes a ship, so a pilot that just heard somebody near waits with it.
+#[test]
+fn ai_does_not_give_itself_away_with_an_enemy_about() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
+    app.world_mut()
+        .resource_mut::<AiConfig>()
+        .noise_search_ticks = 0;
+    for x in [10.0, 40.0] {
+        spawn_test_asteroid(&mut app, Vec2::new(x, 0.0), 4.0);
+    }
+    let pilot = spawn_test_ai(&mut app, Vec2::new(4.0, 0.0));
+    app.world_mut().get_mut::<AiPilot>(pilot).unwrap().goal = AiGoal::Wander {
+        point: Vec2::new(-60.0, 0.0),
+    };
+    let shooter = spawn_test_ship(&mut app, Vec2::new(-24.0, 0.0));
+    app.world_mut().entity_mut(shooter).insert(ShipInput {
+        aim: Vec2::NEG_X,
+        fire: true,
+        ..default()
+    });
+    app.update();
+    app.world_mut()
+        .entity_mut(shooter)
+        .insert(ShipInput::default());
+    // Until it has thought about what it heard.
+    for _ in 0..20 {
+        app.update();
+    }
+    give_items(&mut app, pilot, ItemKind::RepairKit, 1);
+    let max = app.world().get::<Health>(pilot).unwrap().max;
+    app.world_mut().get_mut::<Health>(pilot).unwrap().current = max * 0.6;
+    // Gone, but the pilot can't know.
+    teleport(&mut app, shooter, Vec2::new(-250.0, -100.0));
+    let kits = |app: &App| item_count(app, pilot, ItemKind::RepairKit);
+    let suspicion_ticks = app.world().resource::<AiConfig>().suspicion_ticks;
+    for _ in 0..64 {
+        app.update();
+    }
+    assert_eq!(kits(&app), 1, "keeps it while somebody may be watching");
+    run_until(&mut app, suspicion_ticks + 64 * 3, |app| kits(app) == 0);
+    assert_eq!(kits(&app), 0, "uses it after a while");
 }
 
 /// Star towards +X: a rock at (10, 0) shades a ship at (4, 0) and hides it from an AI pilot
@@ -6332,6 +6633,7 @@ fn goal_name(goal: AiGoal) -> &'static str {
         AiGoal::Flee { .. } => "flee",
         AiGoal::Engage { .. } => "engage",
         AiGoal::TakeCover { .. } => "take cover",
+        AiGoal::Ambush { .. } => "ambush",
         AiGoal::Search { .. } => "search",
         AiGoal::CallTransport { .. } => "call transport",
         AiGoal::Evacuate { .. } => "evacuate",
@@ -6434,6 +6736,11 @@ fn ai_scorecard() {
     row("destroyed by rivals", share(|s| s.by_rivals), "%");
     row("destroyed by the arena", share(|s| s.by_arena), "%");
     row("stranded at time-out", share(|s| s.stranded), "%");
+    row(
+        "destroyed on the way out",
+        share(|s| s.trouble.deaths_on_way_out),
+        "%",
+    );
     let count = |count: fn(&MatchScore) -> u32| {
         scores
             .iter()
@@ -6566,6 +6873,8 @@ struct PilotTrouble {
     deaths: std::collections::BTreeMap<(HitCause, &'static str), u32>,
     /// Of those, how many a grappler held in the 3 s before.
     deaths_grappled: u32,
+    /// And how many were on their way to a transport ([`heads_out`]).
+    deaths_on_way_out: u32,
     /// Times a pilot not at its drill ran into a rock, however softly.
     bumps: std::collections::BTreeMap<&'static str, u32>,
     /// Ticks at which a pilot had thrust for `STALL_TICKS` and got less than `STALL_DISTANCE`
@@ -6604,6 +6913,7 @@ impl PilotTrouble {
             *self.stalled_ticks.entry(key).or_default() += count;
         }
         self.deaths_grappled += other.deaths_grappled;
+        self.deaths_on_way_out += other.deaths_on_way_out;
         self.grappled_ticks += other.grappled_ticks;
         self.guard_rock_hits += other.guard_rock_hits;
         self.guard_bumps += other.guard_bumps;
@@ -6615,11 +6925,38 @@ impl PilotTrouble {
 #[derive(Default)]
 struct TroubleMemory {
     goal: &'static str,
+    on_way_out: bool,
     last_hit: Option<HitCause>,
     grappled_at: Option<u64>,
     touched_rock_at: Option<u64>,
     /// Where it was over the last `STALL_TICKS` ticks it thrust in without a break.
     thrusting_from: std::collections::VecDeque<Vec2>,
+}
+
+/// Whether a pilot with `goal` is on its way out of the arena, `before` if it was so far: a
+/// fight or a flight on the way there is part of it, a job isn't.
+fn heads_out(goal: AiGoal, before: bool) -> bool {
+    match goal {
+        AiGoal::CallTransport { .. } | AiGoal::Evacuate { .. } => true,
+        AiGoal::ShootSeeker { .. }
+        | AiGoal::ShootScout { .. }
+        | AiGoal::ShootDrone { .. }
+        | AiGoal::Flee { .. }
+        | AiGoal::Engage { .. }
+        | AiGoal::TakeCover { .. }
+        | AiGoal::Ambush { .. }
+        | AiGoal::Search { .. } => before,
+        AiGoal::Idle
+        | AiGoal::Stash { .. }
+        | AiGoal::SetRig { .. }
+        | AiGoal::TendRig { .. }
+        | AiGoal::Raid { .. }
+        | AiGoal::Bank { .. }
+        | AiGoal::Collect { .. }
+        | AiGoal::Salvage { .. }
+        | AiGoal::Mine { .. }
+        | AiGoal::Wander { .. } => false,
+    }
 }
 
 fn log_pilot_trouble(app: &mut App) {
@@ -6703,6 +7040,7 @@ fn log_pilot_trouble(app: &mut App) {
                 let goal = goal_name(pilot.goal);
                 let memory = memories.entry(ship).or_default();
                 memory.goal = goal;
+                memory.on_way_out = heads_out(pilot.goal, memory.on_way_out);
                 if grapplers.iter().any(
                     |grappler| matches!(grappler, Grappler::Reeling { target } if *target == ship),
                 ) {
@@ -6740,6 +7078,9 @@ fn log_pilot_trouble(app: &mut App) {
                 *trouble.deaths.entry((cause, memory.goal)).or_default() += 1;
                 if memory.grappled_at.is_some_and(|at| tick.0 < at + 64 * 3) {
                     trouble.deaths_grappled += 1;
+                }
+                if memory.on_way_out {
+                    trouble.deaths_on_way_out += 1;
                 }
             }
         })
@@ -9960,6 +10301,8 @@ fn ai_lights_a_dark_spot_it_searches_with_a_flare() {
             &mut app,
             ai,
             AiGoal::Search {
+                lead: point,
+                heading: Vec2::ZERO,
                 point,
                 until_tick: u64::MAX,
             },
@@ -10113,12 +10456,10 @@ fn ai_repairs_out_of_sight_if_it_can_wait() {
         assert_eq!(item_use(&app, ai), ItemUse::Idle, "watched");
     }
     teleport(&mut app, enemy, Vec2::new(0.0, 180.0));
-    app.world_mut()
-        .get_mut::<Sight>(ai)
-        .unwrap()
-        .contacts
-        .clear();
-    assert!(uses_item(&mut app, ai, ItemKind::RepairKit, 64 * 3));
+    // Once it no longer minds the enemy it lost.
+    let suspicion_ticks = app.world().resource::<AiConfig>().suspicion_ticks;
+    let patience = suspicion_ticks + 64 * 3;
+    assert!(uses_item(&mut app, ai, ItemKind::RepairKit, patience));
 
     let (mut app, ai, _) = scene(0.2);
     assert!(uses_item(&mut app, ai, ItemKind::RepairKit, 64 * 2));

@@ -196,8 +196,14 @@ pub struct AiConfig {
     pub rig_visit_secs: f32,
     /// Cruise speed (m/s).
     pub cruise_speed: f32,
-    /// How long (ticks) a pilot searches for an enemy it lost before it gives up.
+    /// How long (ticks) a pilot searches for an enemy it lost before it gives up, if it
+    /// doesn't run out of places to look sooner, and for the source of a noise.
     pub search_ticks: u32,
+    pub noise_search_ticks: u32,
+    /// It looks in the hiding places this close (m) to where it lost the enemy, or heard it.
+    pub search_radius: f32,
+    /// With nowhere left to look it has one last look round, this long (ticks).
+    pub last_look_ticks: u32,
     /// Speed (m/s) while searching: slower than cruising, so a searching ship reads as
     /// one.
     pub search_speed: f32,
@@ -206,6 +212,34 @@ pub struct AiConfig {
     pub search_sweep_angle: f32,
     /// How fast (rad/s) the headlight sweep goes.
     pub search_sweep_rate: f32,
+    /// How long (ticks) a pilot minds an enemy it saw, lost or heard.
+    pub suspicion_ticks: u32,
+    /// With such an enemy this close (m), it flies with at most `quiet_thrust` (0..1), below
+    /// what exposes a ship (`LightConfig::exposure_thrust`).
+    pub suspicion_range: f32,
+    pub quiet_thrust: f32,
+    /// On its way somewhere, a pilot counts a lit metre as this many more metres, and with a
+    /// hold full of crystals as `light_cost_full_hold` more on top, so it takes a detour
+    /// through the dark.
+    pub light_cost: f32,
+    pub light_cost_full_hold: f32,
+    /// A job that makes noise is worth less near an enemy the pilot minds: `loud_job_risk`
+    /// (0..1) more risk right next to it, none this far (m) away.
+    pub loud_job_range: f32,
+    pub loud_job_risk: f32,
+    /// A pilot goes after a rival that can't see it from this close (m), and after one with
+    /// something to gain (at a drill, by its transport) from `rich_prey_range`.
+    pub ambush_range: f32,
+    pub rich_prey_range: f32,
+    /// To go out of its way for an ambush it asks for this many times better odds than for a
+    /// fight that came to it.
+    pub ambush_margin: f32,
+    /// How long (ticks) it stalks or waits for a rival before it leaves it alone.
+    pub ambush_ticks: u32,
+    /// How much longer (ticks) than `flee_ticks` a fleeing pilot holds still in the dark
+    /// while its hunter is within `hunted_range` (m), as far as it knows.
+    pub hold_still_ticks: u32,
+    pub hunted_range: f32,
 }
 
 impl Default for AiConfig {
@@ -300,10 +334,30 @@ impl Default for AiConfig {
             rig_visit_radius: 40.0,
             rig_visit_secs: 10.0,
             cruise_speed: 14.0,
-            search_ticks: 4 * TICK_HZ as u32,
+            // Three or four places.
+            search_ticks: 12 * TICK_HZ as u32,
+            noise_search_ticks: 4 * TICK_HZ as u32,
+            search_radius: 35.0,
+            last_look_ticks: 3 * TICK_HZ as u32 / 2,
             search_speed: 7.0,
             search_sweep_angle: 0.7,
             search_sweep_rate: 2.0,
+            suspicion_ticks: 12 * TICK_HZ as u32,
+            // As far as a ship in plain view is seen.
+            suspicion_range: 100.0,
+            quiet_thrust: 0.7,
+            // At most a third farther if all of it is dark, two thirds with a full hold.
+            light_cost: 0.35,
+            light_cost_full_hold: 0.35,
+            // As far as a drill is heard.
+            loud_job_range: 55.0,
+            loud_job_risk: 0.5,
+            ambush_range: 45.0,
+            rich_prey_range: 80.0,
+            ambush_margin: 1.2,
+            ambush_ticks: 10 * TICK_HZ as u32,
+            hold_still_ticks: 10 * TICK_HZ as u32,
+            hunted_range: 40.0,
         }
     }
 }

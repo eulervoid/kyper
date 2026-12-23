@@ -4,7 +4,8 @@
 //! Each pilot re-evaluates its goal every few ticks. Emergencies come first, by priority:
 //! shoot down a seeker hunting it, then a Guard scout signalling about it (PLAN §9.4), then a
 //! grappler that holds it or comes for it, flee a visible enemy it expects to lose against and
-//! hide behind a rock, fight a visible enemy, taking cover to restore a broken shield.
+//! hide behind a rock (or hold still in the dark where it can't see them), ambush a rival that
+//! can't see them, fight a visible enemy, taking cover to restore a broken shield.
 //! Then it gets out in time: with a full-ish hold, or while an extraction still fits before
 //! the match ends (with precious cargo, before the Lockdown), it flies to an extraction zone,
 //! calls a transport and docks with it, or in respawn matches tethers it and loads it. Then it
@@ -20,6 +21,10 @@
 //! With a mining rig aboard, they set it on a rich vein and come back for its canisters
 //! before they evacuate.
 //!
+//! On the way they keep to the dark where it costs little, and with an enemy about they fly
+//! quietly and think twice about work that makes noise. Who can see them they judge by what a
+//! player could know (`hiding`).
+//!
 //! Whatever the goal, pilots steer around rocks, through the megastructure's openings
 //! (PLAN §6.8), clear of the mines they see and out of the reach of the sentries they know
 //! of, where they take no job either. One that gets nowhere tries another way, then gives the
@@ -30,7 +35,8 @@
 //! By topic: `config` tunes them, `goals` chooses each pilot's goal (`goals::extraction`
 //! when to leave, `goals::jobs` what pays best), `flying` turns it
 //! into input, `combat` moves it in a fight, `items` uses what the hold carries, `steering`
-//! keeps them off rocks, mines and sentries' reach, `sentries` is what they remember of those,
+//! keeps them off rocks, mines and sentries' reach, `hiding` tells where it is dark and who
+//! could see them there, `sentries` is what they remember of those,
 //! `progress` notices when they are stuck, `routes` tells how long and dangerous a way is;
 //! `loot` judges what to take, `gear` rolls what they start with.
 
@@ -39,6 +45,7 @@ mod config;
 mod flying;
 mod gear;
 mod goals;
+mod hiding;
 mod items;
 mod loot;
 mod progress;
@@ -71,6 +78,7 @@ pub use config::AiConfig;
 use flying::fly_to_goals;
 pub use gear::StartingGearOdds;
 pub(crate) use goals::choose_goals;
+use hiding::{QuietWay, Suspicion};
 pub(crate) use items::use_items;
 use progress::{GivenUp, Progress};
 use sentries::KnownSentry;
@@ -98,6 +106,12 @@ pub struct AiPilot {
     given_up: Vec<GivenUp>,
     /// The sentries it has seen lately.
     sentries: Vec<KnownSentry>,
+    /// The enemies it saw, lost or heard lately.
+    suspicions: Vec<Suspicion>,
+    /// The way it takes through the dark.
+    quiet_way: Option<QuietWay>,
+    /// Where it has looked already in the search it is on.
+    searched: Vec<Vec2>,
 }
 
 /// What a pilot remembers of a mining rig it set.
@@ -122,6 +136,9 @@ impl Default for AiPilot {
             progress: Progress::new(Vec2::ZERO, 0),
             given_up: Vec::new(),
             sentries: Vec::new(),
+            suspicions: Vec::new(),
+            quiet_way: None,
+            searched: Vec::new(),
         }
     }
 }
@@ -168,10 +185,23 @@ pub enum AiGoal {
         hide_at: Vec2,
         until_tick: u64,
     },
-    /// Lost sight of the enemy it fought, or heard a noise it can't see the source of: fly
-    /// to `point`, where it expects the enemy or heard the noise, with the lights on and
-    /// the headlight sweeping, until `until_tick`.
+    /// Unseen by `prey`, as far as it can tell: get close to it in the dark, or wait for it,
+    /// and open fire first, from `fire_from_tick` (the pilot's reaction time). Leaves it
+    /// alone after `until_tick`.
+    Ambush {
+        prey: Entity,
+        approach: AmbushApproach,
+        fire_from_tick: u64,
+        until_tick: u64,
+    },
+    /// Lost sight of the enemy it fought, or heard a noise it can't see the source of: look
+    /// for it from place to place, `point` next, with the lights on and the headlight
+    /// sweeping, until `until_tick`: first where it expects the enemy or heard the noise
+    /// (`lead`), then in the hiding places around, those along `heading` (the velocity it
+    /// had) first.
     Search {
+        lead: Vec2,
+        heading: Vec2,
         point: Vec2,
         until_tick: u64,
     },
@@ -223,6 +253,15 @@ pub enum AiGoal {
     },
 }
 
+/// How a pilot gets its prey within range unseen.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmbushApproach {
+    /// There is a dark way there.
+    CloseIn,
+    /// Hold still in the dark until the prey comes.
+    LieInWait,
+}
+
 /// Why a pilot runs from an enemy.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FleeReason {
@@ -242,6 +281,7 @@ impl AiGoal {
             | AiGoal::Flee { .. }
             | AiGoal::Engage { .. }
             | AiGoal::TakeCover { .. }
+            | AiGoal::Ambush { .. }
             | AiGoal::Raid { .. } => true,
             AiGoal::Idle
             | AiGoal::Search { .. }
@@ -278,6 +318,7 @@ impl AiGoal {
             | AiGoal::Flee { .. }
             | AiGoal::Engage { .. }
             | AiGoal::TakeCover { .. }
+            | AiGoal::Ambush { .. }
             | AiGoal::Search { .. }
             | AiGoal::Evacuate { .. }
             | AiGoal::Stash {

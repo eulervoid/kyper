@@ -11,11 +11,12 @@ use super::combat::{
     preferred_distance, strafe_direction,
 };
 use super::goals::combat_weapon;
+use super::hiding::HidingPlaces;
 use super::loot::{LootSense, Room};
 use super::progress::{GivenUp, Outcome, Progress};
 use super::sentries::KnownSentry;
 use super::steering::{Airspace, Craft, FlightCourse};
-use super::{AiConfig, AiGoal, AiPilot};
+use super::{AiConfig, AiGoal, AiPilot, AmbushApproach};
 use crate::arena::ArenaConfig;
 use crate::asteroid::Asteroid;
 use crate::beam::{BeamConfig, TractorBeam};
@@ -58,6 +59,7 @@ pub(super) struct FlightWorld<'w, 's> {
     arena: Res<'w, ArenaConfig>,
     openings: Res<'w, MegastructureOpenings>,
     airspace: Airspace<'w, 's>,
+    hiding: HidingPlaces<'w, 's>,
     spatial: SpatialQuery<'w, 's>,
     obstacles: Query<'w, 's, (), Or<(With<Asteroid>, With<MegastructureSegment>)>>,
     bodies: Query<'w, 's, (&'static Position, Option<&'static LinearVelocity>)>,
@@ -109,6 +111,70 @@ impl FlightWorld<'_, '_> {
             .or_else(|_| self.bodies.get(target).map(|(position, _)| position.0))
             .ok()
     }
+
+    /// Where a pilot at `here` flies to for `goal`, if it may take a detour through the dark
+    /// on the way.
+    fn quiet_destination(&self, here: Vec2, goal: AiGoal) -> Option<Vec2> {
+        match goal {
+            AiGoal::CallTransport { zone } => {
+                let inner = self
+                    .zones
+                    .get(zone)
+                    .ok()?
+                    .area()
+                    .inflate(-self.config.zone_inset * 2.0);
+                Some(here.clamp(inner.min, inner.max))
+            }
+            AiGoal::SetRig { .. }
+            | AiGoal::TendRig { .. }
+            | AiGoal::Collect { .. }
+            | AiGoal::Salvage { .. }
+            | AiGoal::Mine { .. } => goal.errand().and_then(|target| self.destination(target)),
+            AiGoal::Wander { point } => Some(point),
+            // In a hurry, close by, or not to be hidden anyway.
+            AiGoal::Idle
+            | AiGoal::ShootSeeker { .. }
+            | AiGoal::ShootScout { .. }
+            | AiGoal::ShootDrone { .. }
+            | AiGoal::Flee { .. }
+            | AiGoal::Engage { .. }
+            | AiGoal::TakeCover { .. }
+            | AiGoal::Ambush { .. }
+            | AiGoal::Search { .. }
+            | AiGoal::Evacuate { .. }
+            | AiGoal::Stash { .. }
+            | AiGoal::Raid { .. }
+            | AiGoal::Bank { .. } => None,
+        }
+    }
+
+    /// Whether a pilot with `goal` keeps its thrust below what gives it away, with an enemy
+    /// about that may not have noticed it.
+    fn flies_quietly(&self, goal: AiGoal, sight: &Sight) -> bool {
+        match goal {
+            // Once out of its sight.
+            AiGoal::Flee { threat, .. } => !sight.visible.contains(&threat),
+            AiGoal::ShootSeeker { .. }
+            | AiGoal::ShootScout { .. }
+            | AiGoal::ShootDrone { .. }
+            | AiGoal::Engage { .. }
+            | AiGoal::TakeCover { .. }
+            | AiGoal::Raid { .. } => false,
+            AiGoal::Idle
+            | AiGoal::Ambush { .. }
+            | AiGoal::Search { .. }
+            | AiGoal::CallTransport { .. }
+            | AiGoal::Evacuate { .. }
+            | AiGoal::Stash { .. }
+            | AiGoal::SetRig { .. }
+            | AiGoal::TendRig { .. }
+            | AiGoal::Bank { .. }
+            | AiGoal::Collect { .. }
+            | AiGoal::Salvage { .. }
+            | AiGoal::Mine { .. }
+            | AiGoal::Wander { .. } => true,
+        }
+    }
 }
 
 /// A pilot at the controls this tick: its ship and what its weapon can do.
@@ -124,6 +190,8 @@ struct Cockpit<'a> {
     /// Where the turret points.
     barrel: Vec2,
     sight: &'a Sight,
+    /// The place in the dark it goes by on its way.
+    via: Option<Vec2>,
     weapons: &'a Weapons,
     hold: &'a Hold,
     mounts: &'a CanisterMounts,
@@ -175,8 +243,8 @@ impl Cockpit<'_> {
         )
     }
 
-    /// Seek `target`, by way of an opening if the megastructure is in the way. `velocity`
-    /// is the ship's, relative to whatever it keeps pace with.
+    /// Seek `target`, by way of an opening if the megastructure is in the way, and of the dark
+    /// place it picked. `velocity` is the ship's, relative to whatever it keeps pace with.
     fn steer(
         &self,
         world: &FlightWorld,
@@ -186,12 +254,15 @@ impl Cockpit<'_> {
         arrival_radius: f32,
     ) -> FlightCourse {
         let config = &world.config;
-        let course = match world.openings.waypoint(
-            self.here,
-            target,
-            config.megastructure_clearance,
-            world.arena.radius,
-        ) {
+        let waypoint = self.via.or_else(|| {
+            world.openings.waypoint(
+                self.here,
+                target,
+                config.megastructure_clearance,
+                world.arena.radius,
+            )
+        });
+        let course = match waypoint {
             Some(waypoint) => FlightCourse::towards(self.here, waypoint, speed, 0.0),
             None => FlightCourse::towards(self.here, target, speed, arrival_radius),
         };
@@ -252,14 +323,17 @@ pub(super) fn fly_to_goals(
     ) in &mut pilots
     {
         let weapon = weapons.active().kind();
+        let here = position.0;
+        plan_quiet_way(&mut pilot, here, hold, &world);
         let cockpit = Cockpit {
             aim_error: pilot.aim_error,
             weave: pilot.weave,
             stationary,
-            here: position.0,
+            here,
             velocity: velocity.0,
             barrel: turret.direction(),
             sight,
+            via: pilot.quiet_way.and_then(|way| way.via),
             weapons,
             hold,
             mounts,
@@ -319,6 +393,9 @@ pub(super) fn fly_to_goals(
                 hide_at,
                 ..
             } => take_cover(&cockpit, &world, &mut next, enemy, fire_from_tick, hide_at),
+            AiGoal::Ambush { prey, approach, .. } => {
+                ambush(&cockpit, &world, &mut next, prey, approach)
+            }
             AiGoal::Search { point, .. } => search(&cockpit, &world, &mut next, point),
             AiGoal::CallTransport { zone } => call_transport(&cockpit, &world, &mut next, zone),
             AiGoal::Evacuate { transport } => evacuate(&cockpit, &world, &mut next, transport),
@@ -354,7 +431,6 @@ pub(super) fn fly_to_goals(
             next.drill = !input.drill;
         }
 
-        let here = cockpit.here;
         // Weaving in a fight, it may well stay around one spot.
         let at_work = drill_busy
             || next.beacon
@@ -444,21 +520,99 @@ pub(super) fn fly_to_goals(
         next.steering = if drill_busy || next.brake && course == FlightCourse::STOP {
             Steering::Absolute { thrust: Vec2::ZERO }
         } else {
+            let enemy_about = pilot
+                .suspicions
+                .iter()
+                .any(|suspicion| suspicion.position.distance(here) <= config.suspicion_range);
+            let thrust_limit =
+                if enemy_about && incoming.is_none() && world.flies_quietly(goal, sight) {
+                    config.quiet_thrust
+                } else {
+                    1.0
+                };
             let craft = Craft {
                 here,
                 velocity: velocity.0,
-                acceleration: stats.forward.force / mass.0.max(1e-3),
+                acceleration: thrust_limit * stats.forward.force / mass.0.max(1e-3),
                 radius: stats.hull_reach(),
                 sight,
                 sentries: &pilot.sentries,
             };
-            let thrust = world.airspace.steer(&craft, course);
+            let thrust = world
+                .airspace
+                .steer(&craft, course)
+                .clamp_length_max(thrust_limit);
             match facing {
                 Some(enemy_offset) => face(enemy_offset, thrust, *rotation),
                 None => Steering::Absolute { thrust },
             }
         };
         input.set_if_neq(next);
+    }
+}
+
+/// Picks the way through the dark to where the pilot is going, afresh every now and then.
+fn plan_quiet_way(pilot: &mut AiPilot, here: Vec2, hold: &Hold, world: &FlightWorld) {
+    /// Nearer than this (m), a detour isn't worth it.
+    const NEAR: f32 = 25.0;
+    let config = &world.config;
+    let destination = world
+        .quiet_destination(here, pilot.goal)
+        .map(|destination| {
+            world
+                .openings
+                .waypoint(
+                    here,
+                    destination,
+                    config.megastructure_clearance,
+                    world.arena.radius,
+                )
+                .unwrap_or(destination)
+        })
+        .filter(|destination| destination.distance(here) > NEAR);
+    let Some(destination) = destination else {
+        pilot.quiet_way = None;
+        return;
+    };
+    if pilot
+        .quiet_way
+        .is_some_and(|way| way.holds(here, destination, *world.tick))
+    {
+        return;
+    }
+    let cargo = hold.crystal_share(&world.hold_config);
+    let light_cost = config.light_cost + config.light_cost_full_hold * cargo;
+    let way = world.hiding.quiet_way(
+        here,
+        destination,
+        &pilot.suspicions,
+        light_cost,
+        pilot.quiet_way,
+    );
+    pilot.quiet_way = Some(way);
+}
+
+/// Dark and quiet, the turret on the prey, so the first shot goes where it should.
+fn ambush(
+    cockpit: &Cockpit,
+    world: &FlightWorld,
+    next: &mut ShipInput,
+    prey: Entity,
+    approach: AmbushApproach,
+) -> FlightCourse {
+    let Ok((target, target_velocity)) = world.bodies.get(prey) else {
+        return FlightCourse::STOP;
+    };
+    next.aim = cockpit.intercept(world, target.0, target_velocity.map_or(Vec2::ZERO, |v| v.0));
+    match approach {
+        AmbushApproach::CloseIn => cockpit.steer(
+            world,
+            cockpit.velocity,
+            target.0,
+            world.config.cruise_speed * 0.6,
+            0.0,
+        ),
+        AmbushApproach::LieInWait => FlightCourse::STOP,
     }
 }
 

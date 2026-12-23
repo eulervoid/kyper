@@ -9,6 +9,7 @@ use bevy::prelude::*;
 
 use super::goals::rigs::ticks_to_first_visit;
 use super::goals::tops_up;
+use super::hiding::{HidingPlaces, Suspicion};
 use super::{AiConfig, AiGoal, AiPilot, OwnRig};
 use crate::concealment::{Optics, Surroundings};
 use crate::crystal::{CrystalConfig, CrystalDeposit, VeinRocks};
@@ -47,6 +48,7 @@ pub(crate) struct ItemWorld<'w, 's> {
     rig_config: Res<'w, RigConfig>,
     crystal_config: Res<'w, CrystalConfig>,
     surroundings: Surroundings<'w, 's>,
+    hiding: HidingPlaces<'w, 's>,
     spatial: SpatialQuery<'w, 's>,
     /// What blocks a course and is always in view: rocks, derelicts, the megastructure,
     /// transports.
@@ -157,6 +159,8 @@ struct Carrier<'a> {
     health: &'a Health,
     sight: &'a Sight,
     optics: &'a Optics,
+    /// The enemies it saw, lost or heard lately.
+    suspicions: &'a [Suspicion],
     /// Its misjudgement of where to aim (rad), for rockets as for its gun.
     aim_error: f32,
 }
@@ -200,6 +204,7 @@ pub(crate) fn use_items(
             health,
             sight,
             optics,
+            suspicions: &pilot.suspicions,
             aim_error: pilot.aim_error,
         };
         let repair = match item_use {
@@ -288,15 +293,13 @@ impl Carrier<'_> {
             .map(|position| position.0)
     }
 
-    /// Whether no enemy it knows of could see it: none in sight, and cover between it and
-    /// those it lost.
+    /// Whether no enemy it knows of could see it while it exposes itself: none in sight, and
+    /// cover or a long way between it and those it lost or heard.
     fn unwatched(&self, world: &ItemWorld) -> bool {
         self.watchers(world).next().is_none()
-            && self
-                .sight
-                .contacts
-                .iter()
-                .all(|contact| world.covered(contact.position, self.here))
+            && world
+                .hiding
+                .is_hidden_from_all(self.suspicions, self.here, true)
     }
 
     /// What it launches or drops for `goal`, if that would do something now.
@@ -314,7 +317,11 @@ impl Carrier<'_> {
             AiGoal::Search { point, .. } => self
                 .probe_for_lost_enemy(world, point)
                 .or_else(|| self.flare(world, point)),
-            AiGoal::CallTransport { zone } => self.probe_zone(world, zone),
+            // Launching one exposes it.
+            AiGoal::CallTransport { zone } => self
+                .unwatched(world)
+                .then(|| self.probe_zone(world, zone))
+                .flatten(),
             AiGoal::Raid { transport } => {
                 let loaded = world
                     .transports
@@ -327,6 +334,7 @@ impl Carrier<'_> {
             AiGoal::SetRig { rock } => self.rig(world, rock),
             AiGoal::Engage { .. }
             | AiGoal::TakeCover { .. }
+            | AiGoal::Ambush { .. }
             | AiGoal::Idle
             | AiGoal::ShootSeeker { .. }
             | AiGoal::ShootScout { .. }

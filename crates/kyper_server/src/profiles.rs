@@ -464,13 +464,13 @@ mod tests {
             // P2 left mid-match: their ship is gone.
             ships: vec![ShipResult {
                 name: "P1".into(),
+                taken_in: repair_kits(1),
                 haul: Haul {
                     extracted: Gear {
                         crystals: Crystals::of(CrystalKind::Common, 7),
                         ..repair_kits(2)
                     },
                     extracted_parts: Vec::new(),
-                    lost: Gear::default(),
                 },
                 fate: ShipFate::Extracted,
                 kills: 0,
@@ -602,8 +602,11 @@ mod tests {
             "saved"
         );
 
-        // Stranded at the end: the kit is lost.
+        // Stranded at the end: the kit is lost. The results, which go to the players, say so.
         update_until(&mut app, "the results", |app| !running(app));
+        let results = app.world().resource::<MatchResults>();
+        assert_eq!(results.ships[0].taken_in, repair_kits(1));
+        assert!(results.ships[0].haul.extracted.is_empty());
         assert_eq!(stashed_kits(&mut app, 1), 0);
         assert!(!app.world().contains_resource::<TakenLoadouts>());
         std::fs::remove_dir_all(dir).unwrap();

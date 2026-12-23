@@ -1441,7 +1441,7 @@ pub(crate) fn shoot_down_transports(
     settings: Res<MatchSettings>,
     mut destroyed: MessageReader<Destroyed>,
     transports: Query<(&Transport, &Position, &LinearVelocity)>,
-    mut ships: Query<(&mut Haul, &mut Hold, &mut Weapons, &mut Loadout), With<Ship>>,
+    mut ships: Query<(&mut Hold, &mut Weapons, &mut Loadout), With<Ship>>,
 ) {
     for event in destroyed.read() {
         let Ok((transport, position, velocity)) = transports.get(event.entity) else {
@@ -1463,10 +1463,8 @@ pub(crate) fn shoot_down_transports(
             TransportState::Departing { .. } => {
                 // The caller goes down with it, and so does everything it carried. It is
                 // gone if its player left the match aboard (`AbandonShip`).
-                if let Ok((mut haul, mut hold, mut weapons, mut loadout)) =
-                    ships.get_mut(transport.caller)
-                {
-                    haul.lose(&mut loadout);
+                if let Ok((mut hold, mut weapons, mut loadout)) = ships.get_mut(transport.caller) {
+                    *loadout = Loadout::default();
                     hold.take_all();
                     weapons.fit(Loadout::FREE_WEAPON);
                 }

@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::crystal::Crystals;
 use crate::guards::{GuardConfig, GuardSchedule, GuardShip};
-use crate::loadout::{Haul, Loadout};
+use crate::loadout::{Gear, Haul, Loadout, TakenIn};
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive};
 use crate::tally::{Killer, Tally};
@@ -112,7 +112,8 @@ pub const OUT_LINGER_SECS: f64 = 2.5;
 #[derive(Resource, Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MatchResults {
     pub seed: u64,
-    /// Every ship, the most valuable crystals brought out first.
+    /// Every ship, by name. The sim knows no prices, so whoever shows them ranks them
+    /// (`kyper_profile::MatchBalance`).
     pub ships: Vec<ShipResult>,
 }
 
@@ -120,6 +121,8 @@ pub struct MatchResults {
 pub struct ShipResult {
     /// The ship's `Name`, unique in its match.
     pub name: String,
+    /// What it took in, once for the whole match ([`TakenIn`]).
+    pub taken_in: Gear,
     pub haul: Haul,
     pub fate: ShipFate,
     /// Other ships it destroyed ([`Tally::kills`]).
@@ -224,11 +227,11 @@ fn end_match(
     tick: Res<SimTick>,
     mut running: ResMut<RunningMatch>,
     results: Option<Res<MatchResults>>,
-    mut ships: Query<
+    ships: Query<
         (
             &Name,
-            &mut Haul,
-            &mut Loadout,
+            &TakenIn,
+            &Haul,
             &Tally,
             Option<&ShipInactive>,
             Has<AiPilot>,
@@ -259,8 +262,8 @@ fn end_match(
         return;
     }
     let mut ship_results: Vec<ShipResult> = ships
-        .iter_mut()
-        .map(|(name, mut haul, mut loadout, tally, inactive, _)| {
+        .iter()
+        .map(|(name, taken_in, haul, tally, inactive, _)| {
             let fate = match inactive {
                 Some(ShipInactive::Extracted { .. }) => ShipFate::Extracted,
                 Some(ShipInactive::Destroyed { .. }) => ShipFate::Destroyed {
@@ -268,12 +271,9 @@ fn end_match(
                 },
                 Some(ShipInactive::Aboard) | None => ShipFate::Stranded,
             };
-            // A stranded ship loses the loadout of its run, like a destroyed one.
-            if fate == ShipFate::Stranded {
-                haul.lose(&mut loadout);
-            }
             ShipResult {
                 name: name.to_string(),
+                taken_in: taken_in.0.clone(),
                 haul: haul.clone(),
                 fate,
                 kills: tally.kills,
@@ -281,12 +281,7 @@ fn end_match(
             }
         })
         .collect();
-    let crystals_worth = |ship: &ShipResult| ship.haul.extracted.crystals.credits();
-    ship_results.sort_by(|a, b| {
-        crystals_worth(b)
-            .cmp(&crystals_worth(a))
-            .then_with(|| a.name.cmp(&b.name))
-    });
+    ship_results.sort_by(|a, b| a.name.cmp(&b.name));
     commands.insert_resource(MatchResults {
         seed: running.seed,
         ships: ship_results,

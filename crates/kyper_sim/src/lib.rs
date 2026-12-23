@@ -116,7 +116,7 @@ pub mod prelude {
         ConeLamp, Contact, ContactKind, Exposure, Glimpse, Lamp, LightConfig, LightSource,
         Observable, Sight, Track,
     };
-    pub use crate::loadout::{Gear, Haul, Loadout, LoadoutFitting};
+    pub use crate::loadout::{Gear, Haul, Loadout, LoadoutFitting, TakenIn};
     pub use crate::match_loop::{
         DeathRule, MAX_SHIPS, MatchResults, MatchSettings, MatchState, PLAYER_SPAWNS, RunningMatch,
         ShipFate, ShipResult, player_name,

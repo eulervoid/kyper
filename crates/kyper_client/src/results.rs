@@ -1,11 +1,12 @@
-//! The report after a match, one for each local player: how their run ended and what it did
-//! to their stash, then how every ship did.
+//! The report after a match, one for each local player: how their run ended, the value it
+//! gained (or lost), its expenses and what it brought out, then every ship by value gained.
 //!
-//! The profiles are settled by now (`base_station`), so what shows as back in the stash is
-//! there. A game that joined goes back to the base station when the server does.
+//! All of it comes from the match's results ([`MatchBalance`]), so it is the same for a game
+//! that joined a server. The profiles are settled by now (`base_station`), so what was brought
+//! out is in the stash. A game that joined goes back to the base station when the server does.
 
 use bevy::{prelude::*, ui::InteractionDisabled, ui_widgets::Activate};
-use kyper_profile::{gear_price, price};
+use kyper_profile::{MatchBalance, gear_worth, sell_price};
 use kyper_sim::prelude::*;
 
 use crate::base_station::Profiles;
@@ -17,24 +18,33 @@ use crate::{GameState, LocalPilots, net};
 /// The panel with one report, and with two side by side.
 const PANEL_WIDTH: f32 = 800.0;
 const SPLIT_PANEL_WIDTH: f32 = 1140.0;
-/// The bars comparing the ships' hauls.
-const HAUL_BAR_WIDTH: f32 = 180.0;
+/// The bars comparing the values the ships gained.
+const VALUE_BAR_WIDTH: f32 = 180.0;
 const ICON_SIZE: f32 = 16.0;
+/// The value gained, as large as the headline beside it, but in the text's font (pixel-exact
+/// at multiples of its size): the 1 of the headlines' Flux looks like a 7.
+const VALUE_SIZE: f32 = 3.0 * TEXT_SIZE;
+/// Rows a list has room for; what goes beyond shares the last one.
+const MAX_ROWS: usize = 16;
 
 pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(GameState::Results), spawn_results)
-        .add_systems(Update, show_credits.run_if(in_state(GameState::Results)));
+        .add_systems(Update, show_stashes.run_if(in_state(GameState::Results)));
 }
 
-/// Shows the credits of a local player, by their place among them.
+/// Shows the credits and the worth of the stash of a local player.
 #[derive(Component)]
-struct CreditsText(usize);
+struct StashText {
+    /// Their place among the local players.
+    player: usize,
+    /// How much the match changed the stash's worth ([`MatchBalance::value_gained`]).
+    value_gained: i64,
+}
 
 fn spawn_results(
     mut commands: Commands,
     font: Res<UiFont>,
     results: Option<Res<MatchResults>>,
-    settings: Res<MatchSettings>,
     locals: Res<LocalPilots>,
     session: Res<net::Session>,
 ) {
@@ -76,9 +86,7 @@ fn spawn_results(
                             if player > 0 {
                                 reports.spawn(vertical_rule());
                             }
-                            // What a server's players took in isn't known here.
-                            let taken_in = settings.loadouts.get(&ship.name);
-                            spawn_report(reports, font, player, ship, taken_in);
+                            spawn_report(reports, font, player, ship);
                         }
                     });
                 panel.spawn(ui::rule());
@@ -122,60 +130,76 @@ fn back_to_base_station(
     }
 }
 
-/// One local player's run: how it ended, what it brought or cost, and what they have back.
+/// One local player's run: how it ended and what it gained, its expenses, what it brought out.
 fn spawn_report(
     reports: &mut ChildSpawnerCommands,
     font: &UiFont,
     player: usize,
     ship: &ShipResult,
-    taken_in: Option<&Loadout>,
 ) {
-    let (outcome, consequence, color) = fate_lines(&ship.fate);
+    let (outcome, consequence, outcome_color) = fate_lines(&ship.fate);
+    let balance = MatchBalance::of(ship);
+    let value_gained = balance.value_gained();
+    let (value_caption, value_color) = match value_gained {
+        ..0 => ("VALUE LOST", colors::LOSS),
+        0 => ("VALUE GAINED", colors::TEXT),
+        1.. => ("VALUE GAINED", colors::SUCCESS),
+    };
+    let kills = match ship.kills {
+        1 => "1 KILL".to_string(),
+        kills => format!("{kills} KILLS"),
+    };
+    let deeds = format!("{kills}, DRILLED {} CR", ship.drilled.credits());
     reports
         .spawn(column(px(0), 1.0, GAP))
         .with_children(|report| {
             report
-                .spawn(Node {
-                    justify_content: JustifyContent::SpaceBetween,
-                    ..default()
-                })
+                .spawn(column(auto(), 0.0, 3.0))
                 .with_children(|heading| {
                     heading.spawn((
-                        column(auto(), 0.0, 0.0),
+                        apart(),
                         children![
-                            headline(outcome, HeadlineSize::Outcome, color),
-                            font.text(consequence, TEXT_SIZE, colors::SECONDARY_TEXT),
+                            headline(outcome, HeadlineSize::Outcome, outcome_color),
+                            font.text(
+                                format!("{} CR", value_gained.unsigned_abs()),
+                                VALUE_SIZE,
+                                value_color,
+                            ),
                         ],
                     ));
-                    heading
-                        .spawn(Node {
-                            align_items: AlignItems::End,
-                            flex_shrink: 0.0,
-                            ..column(auto(), 0.0, 3.0)
-                        })
-                        .with_children(|credits| {
-                            credits.spawn(font.text(
-                                ship.name.to_uppercase(),
-                                TEXT_SIZE,
-                                colors::LOCAL_PLAYER,
-                            ));
-                            credits.spawn((
-                                CreditsText(player),
+                    heading.spawn((
+                        apart(),
+                        children![
+                            font.text(consequence, TEXT_SIZE, colors::SECONDARY_TEXT),
+                            font.text(value_caption, TEXT_SIZE, value_color),
+                        ],
+                    ));
+                    heading.spawn((
+                        apart(),
+                        children![
+                            (
+                                Node {
+                                    column_gap: px(GAP),
+                                    ..default()
+                                },
+                                children![
+                                    font.text(
+                                        ship.name.to_uppercase(),
+                                        TEXT_SIZE,
+                                        colors::LOCAL_PLAYER,
+                                    ),
+                                    font.text(deeds, TEXT_SIZE, colors::SECONDARY_TEXT),
+                                ],
+                            ),
+                            (
+                                StashText {
+                                    player,
+                                    value_gained,
+                                },
                                 font.text("", TEXT_SIZE, colors::TEXT),
-                            ));
-                            credits.spawn(font.text(
-                                format!(
-                                    "{}, DRILLED {} CR",
-                                    match ship.kills {
-                                        1 => "1 KILL".to_string(),
-                                        kills => format!("{kills} KILLS"),
-                                    },
-                                    ship.drilled.credits()
-                                ),
-                                TEXT_SIZE,
-                                colors::SECONDARY_TEXT,
-                            ));
-                        });
+                            ),
+                        ],
+                    ));
                 });
             report.spawn(ui::rule());
             report
@@ -186,170 +210,149 @@ fn spawn_report(
                 .with_children(|sides| {
                     sides
                         .spawn(column(px(0), 1.0, GAP / 2.0))
-                        .with_children(|side| spawn_changes(side, font, ship));
+                        .with_children(|side| {
+                            side.spawn(font.label("Expenses"));
+                            spawn_list(side, font, expense_rows(&balance));
+                            let sum = -(gear_worth(&balance.expenses) as i64);
+                            spawn_sum(side, font, "SPENT", sum);
+                        });
                     sides
                         .spawn(column(px(0), 1.0, GAP / 2.0))
                         .with_children(|side| {
-                            // The crystals are on the other side.
-                            let kept = Gear {
-                                crystals: Crystals::NONE,
-                                ..ship.haul.extracted.clone()
-                            };
-                            spawn_kept(side, font, &kept, taken_in);
+                            side.spawn(font.label("Inventory"));
+                            spawn_list(side, font, inventory_rows(&balance));
+                            let sum = gear_worth(&balance.found) as i64;
+                            spawn_sum(side, font, "FOUND", sum);
                         });
                 });
         });
 }
 
-/// What the run did to the player's wealth: the crystals it brought, and what it lost.
-fn spawn_changes(side: &mut ChildSpawnerCommands, font: &UiFont, ship: &ShipResult) {
-    let Haul {
-        extracted, lost, ..
-    } = &ship.haul;
-    let crystals = extracted.crystals;
-    if !crystals.is_empty() || lost.is_empty() {
-        side.spawn(font.label("Crystals for your stash"));
-        side.spawn(list()).with_children(|rows| {
-            if crystals.is_empty() {
-                rows.spawn(font.text("NONE", TEXT_SIZE, colors::SECONDARY_TEXT));
-            }
-            for (kind, units) in crystals.kinds() {
-                let thing = Thing::Crystal(kind);
-                let mark = (Icon::Thing(thing), accent_color(thing));
-                let value = format!("{} CR", units * kind.credits());
-                spawn_row(rows, font, mark, ui::thing_name(thing), Some(units), &value);
-            }
-        });
-        spawn_sum(
-            side,
-            font,
-            "WORTH",
-            u64::from(crystals.credits()),
-            colors::TEXT,
-        );
-    }
-    if !lost.is_empty() {
-        side.spawn(font.label("Lost"));
-        side.spawn(list()).with_children(|rows| {
-            for line in gear_lines(lost, None) {
-                let value = format!("{} CR", line.credits);
-                spawn_row(rows, font, line.mark(), line.name, Some(line.count), &value);
-            }
-        });
-        spawn_sum(side, font, "LOST", gear_price(lost), colors::LOSS);
-    }
-}
-
-/// What the run brought back to the stash, or, if nothing, what the player always has.
-fn spawn_kept(
-    side: &mut ChildSpawnerCommands,
-    font: &UiFont,
-    extracted: &Gear,
-    taken_in: Option<&Loadout>,
-) {
-    if extracted.is_empty() {
-        side.spawn(font.label("Still yours"));
-        side.spawn(list()).with_children(|rows| {
-            let hull = (Icon::Hull, colors::TEXT);
-            spawn_row(rows, font, hull, "FREE SHIP", None, "ALWAYS");
-            rows.spawn(font.text(
-                "AND ALL YOU LEFT IN THE STASH",
-                TEXT_SIZE,
-                colors::SECONDARY_TEXT,
-            ));
-        });
-        return;
-    }
-    side.spawn(font.label("Back in your stash"));
-    side.spawn(list()).with_children(|rows| {
-        for line in gear_lines(extracted, taken_in) {
-            let note = match line.origin {
-                Origin::Found => "FOUND",
-                Origin::TakenIn => "",
-            };
-            spawn_row(rows, font, line.mark(), line.name, Some(line.count), note);
-        }
-    });
-}
-
-/// Whether the player had it before the match.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Origin {
-    Found,
-    TakenIn,
-}
-
-/// Like things of a report, on one line.
+/// What a row of a list shows. An expense needn't be a thing.
 #[derive(Debug, Clone, PartialEq)]
-struct GearLine {
-    /// `None` for the ship's own modules, which show as one.
-    thing: Option<Thing>,
+struct ListRow {
+    icon: Icon,
+    color: Color,
     name: &'static str,
     count: u32,
-    credits: u64,
-    origin: Origin,
+    /// What it adds to the value gained, or takes off it; `None` for what was only brought
+    /// back.
+    value: Option<i64>,
 }
 
-impl GearLine {
-    fn mark(&self) -> (Icon, Color) {
-        match self.thing {
-            Some(thing) => (Icon::Thing(thing), accent_color(thing)),
-            None => (Icon::Hull, colors::TEXT),
+fn expense_rows(balance: &MatchBalance) -> Vec<ListRow> {
+    by_name(&balance.expenses, taken_in_name)
+        .into_iter()
+        .map(|named| named.row(Some(-(named.worth as i64))))
+        .collect()
+}
+
+/// What was found, then what was brought back.
+fn inventory_rows(balance: &MatchBalance) -> Vec<ListRow> {
+    let found = by_name(&balance.found, ui::thing_name)
+        .into_iter()
+        .map(|named| named.row(Some(named.worth as i64)));
+    let kept = by_name(&balance.kept, taken_in_name)
+        .into_iter()
+        .map(|named| named.row(None));
+    found.chain(kept).collect()
+}
+
+/// The things of some gear that share a name.
+struct NamedThings {
+    /// One of them.
+    thing: Thing,
+    name: &'static str,
+    count: u32,
+    worth: u64,
+}
+
+impl NamedThings {
+    fn row(&self, value: Option<i64>) -> ListRow {
+        let (icon, color) = match self.name {
+            SHIP_MODULES => (Icon::Hull, colors::TEXT),
+            _ => (Icon::Thing(self.thing), accent_color(self.thing)),
+        };
+        ListRow {
+            icon,
+            color,
+            name: self.name,
+            count: self.count,
+            value,
         }
     }
 }
 
-/// `gear` by kind, what was found first. With `taken_in`, what goes beyond it was found; the
-/// modules of the ship are one line.
-fn gear_lines(gear: &Gear, taken_in: Option<&Loadout>) -> Vec<GearLine> {
-    let mut left_of_taken_in = taken_in.map(Loadout::gear);
-    let mut lines: Vec<GearLine> = Vec::new();
-    let origins = gear.entries().flat_map(|(thing, count)| {
-        let taken_in = left_of_taken_in
-            .as_mut()
-            .map_or(count, |left| left.take(thing, count));
-        [
-            (thing, taken_in, Origin::TakenIn),
-            (thing, count - taken_in, Origin::Found),
-        ]
-    });
-    for (thing, count, origin) in origins.filter(|&(_, count, _)| count > 0) {
-        let (listed, name) = match (thing, origin) {
-            (Thing::Module(_), Origin::TakenIn) => (None, "SHIP MODULES"),
-            _ => (Some(thing), ui::thing_name(thing)),
-        };
-        let credits = price(thing) * u64::from(count);
-        match lines
-            .iter_mut()
-            .find(|line| line.thing == listed && line.origin == origin)
-        {
-            Some(line) => {
-                line.count += count;
-                line.credits += credits;
+const SHIP_MODULES: &str = "SHIP MODULES";
+
+/// The modules a player takes in are those of their ship, which show as one.
+fn taken_in_name(thing: Thing) -> &'static str {
+    match thing {
+        Thing::Module(_) => SHIP_MODULES,
+        Thing::Item(_) | Thing::Weapon(_) | Thing::Crystal(_) => ui::thing_name(thing),
+    }
+}
+
+/// `gear` by name, what is worth most first.
+fn by_name(gear: &Gear, name_of: fn(Thing) -> &'static str) -> Vec<NamedThings> {
+    let mut all: Vec<NamedThings> = Vec::new();
+    for (thing, count) in gear.entries() {
+        let name = name_of(thing);
+        let worth = sell_price(thing) * u64::from(count);
+        match all.iter_mut().find(|named| named.name == name) {
+            Some(named) => {
+                named.count += count;
+                named.worth += worth;
             }
-            None => lines.push(GearLine {
-                thing: listed,
+            None => all.push(NamedThings {
+                thing,
                 name,
                 count,
-                credits,
-                origin,
+                worth,
             }),
         }
     }
-    lines.sort_by_key(|line| match line.origin {
-        Origin::Found => 0,
-        Origin::TakenIn => 1,
+    all.sort_by_key(|named| std::cmp::Reverse(named.worth));
+    all
+}
+
+/// The rows to show as they are, and the ones to share a last row so that there are `max`.
+fn split_overflow(rows: &[ListRow], max: usize) -> (&[ListRow], &[ListRow]) {
+    match rows.len() > max {
+        true => rows.split_at(max - 1),
+        false => (rows, &[]),
+    }
+}
+
+fn spawn_list(side: &mut ChildSpawnerCommands, font: &UiFont, all: Vec<ListRow>) {
+    let (shown, overflow) = split_overflow(&all, MAX_ROWS);
+    side.spawn(column(auto(), 0.0, 0.0)).with_children(|rows| {
+        if all.is_empty() {
+            rows.spawn(font.text("NONE", TEXT_SIZE, colors::SECONDARY_TEXT));
+        }
+        for row in shown {
+            let mark = Some((row.icon, row.color));
+            spawn_row(rows, font, mark, row.name, row.count, row.value);
+        }
+        if !overflow.is_empty() {
+            let name = format!("{} MORE KINDS", overflow.len());
+            let count = overflow.iter().map(|row| row.count).sum();
+            let value = overflow
+                .iter()
+                .filter_map(|row| row.value)
+                .reduce(|a, b| a + b);
+            spawn_row(rows, font, None, &name, count, value);
+        }
     });
-    lines
 }
 
 fn spawn_row(
     rows: &mut ChildSpawnerCommands,
     font: &UiFont,
-    (icon, color): (Icon, Color),
+    mark: Option<(Icon, Color)>,
     name: &str,
-    count: Option<u32>,
-    value: &str,
+    count: u32,
+    value: Option<i64>,
 ) {
     let cell = |text: String, width: f32| {
         (
@@ -361,81 +364,102 @@ fn spawn_row(
             },
         )
     };
-    rows.spawn((
-        Node {
-            column_gap: px(GAP / 2.0),
-            align_items: AlignItems::Center,
-            padding: UiRect::vertical(px(1)),
+    rows.spawn(Node {
+        column_gap: px(GAP / 2.0),
+        align_items: AlignItems::Center,
+        padding: UiRect::vertical(px(1)),
+        ..default()
+    })
+    .with_children(|row| {
+        let mut icon_cell = row.spawn(Node {
+            width: px(ICON_SIZE),
+            height: px(ICON_SIZE),
+            flex_shrink: 0.0,
             ..default()
-        },
-        children![
-            (
-                IconNode(icon),
-                ImageNode::default().with_color(color),
-                Node {
-                    width: px(ICON_SIZE),
-                    height: px(ICON_SIZE),
-                    flex_shrink: 0.0,
-                    ..default()
-                },
-            ),
-            (
-                font.text(name, TEXT_SIZE, colors::TEXT),
-                Node {
-                    flex_grow: 1.0,
-                    ..default()
-                },
-            ),
-            cell(count.map_or(String::new(), |count| count.to_string()), 33.0),
-            cell(value.to_string(), 66.0),
-        ],
-    ));
+        });
+        if let Some((icon, color)) = mark {
+            icon_cell.insert((IconNode(icon), ImageNode::default().with_color(color)));
+        }
+        row.spawn((
+            font.text(name, TEXT_SIZE, colors::TEXT),
+            Node {
+                flex_grow: 1.0,
+                ..default()
+            },
+        ));
+        row.spawn(cell(count.to_string(), 33.0));
+        let value = value.map_or(String::new(), signed_credits);
+        // Leaves a GRENADE LAUNCHER its line in a split-screen report.
+        row.spawn(cell(value, 66.0));
+    });
 }
 
-fn spawn_sum(
-    side: &mut ChildSpawnerCommands,
-    font: &UiFont,
-    caption: &str,
-    credits: u64,
-    color: Color,
-) {
+/// The sum of a list's values.
+fn spawn_sum(side: &mut ChildSpawnerCommands, font: &UiFont, caption: &str, value: i64) {
     side.spawn((
         Node {
-            justify_content: JustifyContent::SpaceBetween,
-            align_items: AlignItems::Center,
             border: UiRect::top(px(1)),
             padding: UiRect::top(px(GAP / 2.0)),
-            ..default()
+            ..apart()
         },
         BorderColor::all(colors::LINE),
         children![
             font.text(caption, TEXT_SIZE, colors::TEXT),
-            headline(format!("{credits} CR"), HeadlineSize::Title, color),
+            font.text(signed_credits(value), TEXT_SIZE, colors::TEXT),
         ],
     ));
 }
 
-/// The credits now; the server may send the settled profile a moment after the results.
-fn show_credits(profiles: Profiles, mut texts: Query<(&CreditsText, &mut Text)>) {
-    for (&CreditsText(player), mut text) in &mut texts {
-        if let Some(profile) = profiles.get(player) {
-            ui::set_text(&mut text, format!("CREDITS {}", profile.stash.credits()));
+/// `+40 CR`, `-75 CR`, `0 CR`.
+fn signed_credits(value: i64) -> String {
+    match value {
+        0 => "0 CR".into(),
+        _ => format!("{value:+} CR"),
+    }
+}
+
+/// The credits, which no match changes, and the stash's worth now; the server may send the
+/// settled profile a moment after the results.
+fn show_stashes(profiles: Profiles, mut texts: Query<(&StashText, &mut Text)>) {
+    for (stash_text, mut text) in &mut texts {
+        if let Some(profile) = profiles.get(stash_text.player) {
+            let stash = &profile.stash;
+            let change = match stash_text.value_gained {
+                0 => "0".to_string(),
+                value => format!("{value:+}"),
+            };
+            let shown = format!(
+                "CREDITS {}   STASH {} ({change})",
+                stash.credits(),
+                stash.worth(),
+            );
+            ui::set_text(&mut text, shown);
         }
     }
 }
 
-/// Every ship by place, the local players' marked, with a bar of its haul against the best.
+/// The ships with the values they gained, the highest first.
+fn ranked(ships: &[ShipResult]) -> Vec<(&ShipResult, i64)> {
+    let mut ranked: Vec<(&ShipResult, i64)> = ships
+        .iter()
+        .map(|ship| (ship, MatchBalance::of(ship).value_gained()))
+        .collect();
+    ranked.sort_by_key(|&(_, value)| std::cmp::Reverse(value));
+    ranked
+}
+
+/// Every ship by the value it gained, the local players' marked, with a bar of that value.
 fn spawn_all_ships(
     panel: &mut ChildSpawnerCommands,
     font: &UiFont,
     ships: &[ShipResult],
     locals: &[String],
 ) {
-    let credits = |ship: &ShipResult| ship.haul.extracted.crystals.credits();
-    let best_haul = ships.iter().map(credits).max().unwrap_or(0);
-    panel.spawn(font.label("All ships"));
+    let ranked = ranked(ships);
+    let scale = ValueScale::over(ranked.iter().map(|&(_, value)| value));
+    panel.spawn(font.label("All ships by value gained"));
     panel.spawn(column(auto(), 0.0, 2.0)).with_children(|rows| {
-        for (index, ship) in ships.iter().enumerate() {
+        for (index, &(ship, value)) in ranked.iter().enumerate() {
             let (color, bar) = match locals.contains(&ship.name) {
                 true => (colors::LOCAL_PLAYER, colors::BAR),
                 false => (colors::TEXT, colors::SECONDARY_TEXT),
@@ -464,24 +488,77 @@ fn spawn_all_ships(
                             ..default()
                         }
                     ),
-                    ui::scale_bar(
-                        Node {
-                            width: px(HAUL_BAR_WIDTH),
-                            height: px(8),
-                            ..default()
-                        },
-                        credits(ship) as f32 / best_haul.max(1) as f32,
-                        bar,
-                        (),
-                    ),
+                    value_bar(&scale, value, bar),
                     (
-                        cell(format!("{} CR", credits(ship)), 72.0),
+                        cell(signed_credits(value), 72.0),
                         TextLayout::justify(Justify::Right),
                     ),
                 ],
             ));
         }
     });
+}
+
+/// The scale the ships' bars share, from the biggest loss (or 0) to the biggest gain (or 0).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ValueScale {
+    lowest: i64,
+    highest: i64,
+}
+
+impl ValueScale {
+    fn over(values: impl Iterator<Item = i64> + Clone) -> Self {
+        Self {
+            lowest: values.clone().fold(0, i64::min),
+            highest: values.fold(0, i64::max),
+        }
+    }
+
+    /// Where `value` is on it, from 0 to 1.
+    fn share(&self, value: i64) -> f32 {
+        let length = (self.highest - self.lowest).max(1);
+        (value - self.lowest) as f32 / length as f32
+    }
+}
+
+/// A bar from the scale's zero line to `value`: to the right for a gain, to the left for a
+/// loss.
+fn value_bar(scale: &ValueScale, value: i64, color: Color) -> impl Bundle {
+    let zero = scale.share(0);
+    let end = scale.share(value);
+    (
+        Node {
+            width: px(VALUE_BAR_WIDTH),
+            height: px(8),
+            border: UiRect::bottom(px(1)),
+            ..default()
+        },
+        BorderColor::all(colors::BAR_SCALE),
+        children![
+            (
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: percent(zero.min(end) * 100.0),
+                    bottom: px(1),
+                    width: percent((end - zero).abs() * 100.0),
+                    height: px(4),
+                    ..default()
+                },
+                BackgroundColor(color),
+            ),
+            (
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: percent(zero * 100.0),
+                    bottom: px(0),
+                    width: px(1),
+                    height: percent(100),
+                    ..default()
+                },
+                BackgroundColor(colors::CORNER_MARK),
+            ),
+        ],
+    )
 }
 
 /// The fate's headline, what it meant, and its colour.
@@ -524,8 +601,13 @@ fn fate_name(fate: &ShipFate) -> String {
     }
 }
 
-fn list() -> Node {
-    column(auto(), 0.0, 0.0)
+/// Its two children at either end of the line.
+fn apart() -> Node {
+    Node {
+        justify_content: JustifyContent::SpaceBetween,
+        align_items: AlignItems::Center,
+        ..default()
+    }
 }
 
 /// Its children stacked, `gap` apart.
@@ -555,36 +637,117 @@ fn vertical_rule() -> impl Bundle {
 mod tests {
     use super::*;
 
-    /// What goes beyond the loadout was found; the ship's own modules are one line.
+    fn result(name: &str, taken_in: Gear, extracted: Gear) -> ShipResult {
+        ShipResult {
+            name: name.into(),
+            taken_in,
+            haul: Haul {
+                extracted,
+                ..default()
+            },
+            fate: ShipFate::Extracted,
+            kills: 0,
+            drilled: Crystals::NONE,
+        }
+    }
+
+    fn crystals(units: u32) -> Gear {
+        Gear {
+            crystals: Crystals::of(CrystalKind::Common, units),
+            ..default()
+        }
+    }
+
+    fn shown(rows: Vec<ListRow>) -> Vec<(&'static str, u32, Option<i64>)> {
+        rows.into_iter()
+            .map(|row| (row.name, row.count, row.value))
+            .collect()
+    }
+
+    /// Found things come first and with their value; the ship's own modules are one row.
     #[test]
-    fn found_gear_is_told_from_what_was_taken_in() {
+    fn the_lists_tell_found_things_from_brought_back_ones_and_expenses() {
         let fitting = StockFitting::Light.fitting();
-        let modules = fitting.spine().modules();
-        let taken_in = Loadout {
+        let modules = fitting.spine().modules().len() as u32;
+        let loadout = Loadout {
             fitting: LoadoutFitting::Owned(fitting),
             carried: Gear {
-                items: vec![ItemKind::RepairKit],
-                ..default()
+                items: vec![ItemKind::RepairKit, ItemKind::Rocket, ItemKind::Rocket],
+                ..crystals(10)
             },
             ..default()
         };
-        let mut extracted = taken_in.gear();
+        let mut extracted = loadout.gear();
+        extracted.take(Thing::Item(ItemKind::Rocket), 2);
         extracted.push(Thing::Item(ItemKind::RepairKit));
         extracted.push(Thing::Module(Module::Frame));
+        extracted.append(crystals(15));
 
-        let lines: Vec<_> = gear_lines(&extracted, Some(&taken_in))
-            .into_iter()
-            .map(|line| (line.name, line.count, line.origin))
-            .collect();
+        let balance = MatchBalance::of(&result("P1", loadout.gear(), extracted));
+        let worth = |thing| sell_price(thing) as i64;
         assert_eq!(
-            lines,
+            shown(inventory_rows(&balance)),
             [
-                ("REPAIR KIT", 1, Origin::Found),
-                ("FRAME", 1, Origin::Found),
-                ("REPAIR KIT", 1, Origin::TakenIn),
-                ("CANNON", 1, Origin::TakenIn),
-                ("SHIP MODULES", modules.len() as u32, Origin::TakenIn),
+                (
+                    "REPAIR KIT",
+                    1,
+                    Some(worth(Thing::Item(ItemKind::RepairKit)))
+                ),
+                ("FRAME", 1, Some(worth(Thing::Module(Module::Frame)))),
+                (ui::crystal_name(CrystalKind::Common), 15, Some(15)),
+                ("SHIP MODULES", modules, None),
+                ("CANNON", 1, None),
+                ("REPAIR KIT", 1, None),
+                (ui::crystal_name(CrystalKind::Common), 10, None),
             ]
         );
+        let rockets = 2 * worth(Thing::Item(ItemKind::Rocket));
+        assert_eq!(
+            shown(expense_rows(&balance)),
+            [(ui::item_name(ItemKind::Rocket), 2, Some(-rockets))]
+        );
+    }
+
+    #[test]
+    fn a_long_list_folds_what_goes_beyond_into_its_last_row() {
+        let row = ListRow {
+            icon: Icon::Hull,
+            color: colors::TEXT,
+            name: "FRAME",
+            count: 1,
+            value: None,
+        };
+        let rows = |count| split_overflow(&vec![row.clone(); count], 4).0.len();
+        assert_eq!([0, 3, 4].map(rows), [0, 3, 4]);
+        assert_eq!(rows(5), 3, "and a row for the other two");
+    }
+
+    #[test]
+    fn ships_rank_by_value_gained_and_losses_come_last() {
+        let ships = [
+            result("AI 1", crystals(50), Gear::default()),
+            result("AI 2", crystals(90), crystals(100)),
+            result("P1", Gear::default(), crystals(30)),
+            result("P2", Gear::default(), Gear::default()),
+        ];
+        let ranked: Vec<(&str, i64)> = ranked(&ships)
+            .into_iter()
+            .map(|(ship, value)| (ship.name.as_str(), value))
+            .collect();
+        assert_eq!(ranked, [("P1", 30), ("AI 2", 10), ("P2", 0), ("AI 1", -50)]);
+    }
+
+    #[test]
+    fn the_bars_share_a_scale_that_has_zero_on_it() {
+        let scale = ValueScale::over([-50, 0, 150].into_iter());
+        assert_eq!(
+            [-50, 0, 150].map(|value| scale.share(value)),
+            [0.0, 0.25, 1.0]
+        );
+        let gains = ValueScale::over([10, 20].into_iter());
+        assert_eq!(gains.share(0), 0.0);
+        let losses = ValueScale::over([-10, -20].into_iter());
+        assert_eq!(losses.share(0), 1.0);
+        assert_eq!(ValueScale::over([0].into_iter()).share(0), 0.0);
     }
 }

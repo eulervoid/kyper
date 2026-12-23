@@ -50,8 +50,10 @@ pub fn scene_material(
                 cutaway: Cutaway::Never.shader_value(),
                 crystals: CrystalParams::new(RockCrystals::None, &CrystalLooks::default()),
             },
-            rock_texture: None,
-            crystal_texture: None,
+            rock_grain: None,
+            rock_cells: None,
+            rock_cell_slopes: None,
+            rock_nodules: None,
             model_texture: None,
             slice_lamps: scene_buffers.slice_lamps.clone(),
             slice_rows: scene_buffers.slice_rows.clone(),
@@ -124,8 +126,10 @@ pub fn rock_scene_material(
     let mut material = scene_material(scene_buffers, base, SightFog::Unfogged);
     material.extension.params.surface = SceneSurface::Rock.shader_value();
     material.extension.params.crystals = CrystalParams::new(crystals, &CrystalLooks::default());
-    material.extension.rock_texture = Some(rock_textures.detail.clone());
-    material.extension.crystal_texture = Some(rock_textures.crystals.clone());
+    material.extension.rock_grain = Some(rock_textures.grain.clone());
+    material.extension.rock_cells = Some(rock_textures.cells.clone());
+    material.extension.rock_cell_slopes = Some(rock_textures.cell_slopes.clone());
+    material.extension.rock_nodules = Some(rock_textures.nodules.clone());
     material
 }
 
@@ -219,9 +223,10 @@ impl Cutaway {
 enum SceneSurface {
     /// Plain colour.
     Plain,
-    /// Rock (`RockTextures`): its kind of stone, detail normals, pits and cracks, read at the
-    /// mesh's source-space position (UV 0 = x, y; UV 1 = z and the kind, see `asteroid_mesh`), and a faint sky light from above, so tops turned away from the
-    /// low star still show their shape. Meshes without both UVs are drawn plain.
+    /// Rock (`RockTextures`): the structure, relief and finish of its kind of stone, read at the
+    /// mesh's source-space position (UV 0 = x, y; UV 1 = z and the kind, see `asteroid_mesh`),
+    /// and a faint sky light from above, so tops turned away from the low star still show their
+    /// shape. Meshes without both UVs are drawn plain.
     Rock,
     /// The megastructure's plating: worn like the CAD models, with a thin lit line where it crosses the plane (its
     /// waterline), outlining the cross-section that blocks ships.
@@ -248,13 +253,16 @@ impl SceneSurface {
 pub struct SceneExtension {
     #[uniform(100)]
     params: SceneParams,
-    /// `RockTextures::detail`, for `SceneSurface::Rock`.
+    /// `RockTextures`, for `SceneSurface::Rock`, all read with the same sampler.
     #[texture(104, dimension = "3d")]
     #[sampler(105)]
-    rock_texture: Option<Handle<Image>>,
-    /// `RockTextures::crystals`, read with the same sampler.
+    rock_grain: Option<Handle<Image>>,
     #[texture(106, dimension = "3d")]
-    crystal_texture: Option<Handle<Image>>,
+    rock_cells: Option<Handle<Image>>,
+    #[texture(109, dimension = "3d")]
+    rock_cell_slopes: Option<Handle<Image>>,
+    #[texture(110, dimension = "3d")]
+    rock_nodules: Option<Handle<Image>>,
     /// `ModelTexture`, for `SceneSurface::Model` and `SceneSurface::Plating`.
     #[texture(107, dimension = "3d")]
     #[sampler(108)]

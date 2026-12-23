@@ -1,5 +1,5 @@
-//! Who plays the next local match: up to two local players, each on their own device, and
-//! AI ships filling the remaining slots.
+//! Who plays the next local match: one local player, or two sharing the screen, and AI ships
+//! filling the remaining slots.
 
 use bevy::prelude::*;
 use kyper_sim::prelude::MAX_SHIPS;
@@ -15,6 +15,21 @@ pub enum InputDevice {
     Gamepad(Entity),
 }
 
+/// The players on this machine and their devices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalPlayers {
+    /// One player, on whichever device they used last (`device_takeover`).
+    One(InputDevice),
+    /// Still one player, who asked for a second: the next other device used is the second
+    /// player's.
+    AddingSecond { first: InputDevice },
+    /// Split-screen: each player keeps their own device.
+    Two {
+        first: InputDevice,
+        second: InputDevice,
+    },
+}
+
 /// One ship in the next match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RosterSlot {
@@ -22,89 +37,132 @@ pub enum RosterSlot {
     Ai,
 }
 
-/// The ships of the next match: players first, in the order they joined, then AI. Kept
-/// between matches.
-#[derive(Resource, Debug, Clone, PartialEq, Eq)]
+/// The ships of the next match: the local players first, then AI. Kept between matches.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Roster {
-    slots: Vec<RosterSlot>,
+    local_players: LocalPlayers,
+    ai_count: usize,
 }
 
 impl Default for Roster {
     fn default() -> Self {
         Self {
-            slots: vec![RosterSlot::Ai; 4],
+            local_players: LocalPlayers::One(InputDevice::KeyboardMouse),
+            ai_count: 3,
         }
     }
 }
 
 impl Roster {
-    pub fn slots(&self) -> &[RosterSlot] {
-        &self.slots
+    pub fn local_players(&self) -> LocalPlayers {
+        self.local_players
     }
 
-    pub fn local_devices(&self) -> impl Iterator<Item = InputDevice> + '_ {
-        self.slots.iter().filter_map(|slot| match *slot {
-            RosterSlot::Local { device } => Some(device),
-            RosterSlot::Ai => None,
-        })
+    pub fn slots(&self) -> impl Iterator<Item = RosterSlot> {
+        self.local_devices()
+            .map(|device| RosterSlot::Local { device })
+            .chain(std::iter::repeat_n(RosterSlot::Ai, self.ai_count))
+    }
+
+    pub fn local_devices(&self) -> impl Iterator<Item = InputDevice> + use<> {
+        let (first, second) = match self.local_players {
+            LocalPlayers::One(first) | LocalPlayers::AddingSecond { first } => (first, None),
+            LocalPlayers::Two { first, second } => (first, Some(second)),
+        };
+        std::iter::once(first).chain(second)
+    }
+
+    /// The first local player's device: the one who plays when this game joined a server.
+    pub fn first_device(&self) -> InputDevice {
+        match self.local_players {
+            LocalPlayers::One(first)
+            | LocalPlayers::AddingSecond { first }
+            | LocalPlayers::Two { first, .. } => first,
+        }
     }
 
     pub fn local_count(&self) -> usize {
         self.local_devices().count()
     }
 
-    pub fn player_count(&self) -> usize {
-        self.slots.len() - self.ai_count()
-    }
-
     pub fn ai_count(&self) -> usize {
-        self.slots
-            .iter()
-            .filter(|slot| **slot == RosterSlot::Ai)
-            .count()
-    }
-
-    pub fn contains(&self, device: InputDevice) -> bool {
-        self.local_devices().any(|local| local == device)
-    }
-
-    /// Adds a local player in place of an AI ship. Returns whether the device joined.
-    pub fn join(&mut self, device: InputDevice) -> bool {
-        if self.contains(device) || self.local_count() >= MAX_LOCAL_PLAYERS {
-            return false;
-        }
-        self.slots
-            .insert(self.player_count(), RosterSlot::Local { device });
-        // AI ships come last; without one to replace, the match grows by a ship.
-        if self.ai_count() > 0 {
-            self.slots.pop();
-        }
-        true
-    }
-
-    /// Hands the device's ship back to the AI. Returns whether the device was in.
-    pub fn leave(&mut self, device: InputDevice) -> bool {
-        let Some(index) = self
-            .slots
-            .iter()
-            .position(|slot| *slot == RosterSlot::Local { device })
-        else {
-            return false;
-        };
-        self.slots.remove(index);
-        self.slots.push(RosterSlot::Ai);
-        true
+        self.ai_count
     }
 
     pub fn ship_count(&self) -> usize {
-        self.slots.len()
+        self.local_count() + self.ai_count
     }
 
     /// Adds or removes AI ships to reach `count` ships, as far as the players and
     /// [`MAX_SHIPS`] allow.
     pub fn set_ship_count(&mut self, count: usize) {
-        let count = count.clamp(self.player_count().max(1), MAX_SHIPS);
-        self.slots.resize(count, RosterSlot::Ai);
+        self.ai_count = count.min(MAX_SHIPS).saturating_sub(self.local_count());
+    }
+
+    /// A player who is alone goes on with `device`. With two, each keeps their own.
+    pub fn take_over(&mut self, device: InputDevice) {
+        if let LocalPlayers::One(current) = &mut self.local_players {
+            *current = device;
+        }
+    }
+
+    /// The next other device used is a second player's.
+    pub fn start_adding_second(&mut self) {
+        if let LocalPlayers::One(first) = self.local_players {
+            self.local_players = LocalPlayers::AddingSecond { first };
+        }
+    }
+
+    /// Adds a second local player in place of an AI ship, unless there is one or `device` is
+    /// the first player's.
+    pub fn add_second(&mut self, device: InputDevice) {
+        let first = match self.local_players {
+            LocalPlayers::One(first) | LocalPlayers::AddingSecond { first } => first,
+            LocalPlayers::Two { .. } => return,
+        };
+        if first != device {
+            self.local_players = LocalPlayers::Two {
+                first,
+                second: device,
+            };
+            // Without an AI ship to replace, the match grows by a ship.
+            self.ai_count = self.ai_count.saturating_sub(1);
+        }
+    }
+
+    /// The first player goes on alone; the AI gets the second one's ship. While a second
+    /// player is only being added, stops that.
+    pub fn remove_second(&mut self) {
+        match self.local_players {
+            LocalPlayers::One(_) => {}
+            LocalPlayers::AddingSecond { first } => self.local_players = LocalPlayers::One(first),
+            LocalPlayers::Two { first, .. } => self.leave_one(first),
+        }
+    }
+
+    /// `device` is gone. A player who is alone goes on with keyboard and mouse; of two, only
+    /// the other one stays.
+    pub fn lose_device(&mut self, device: InputDevice) {
+        match &mut self.local_players {
+            LocalPlayers::One(first) | LocalPlayers::AddingSecond { first } => {
+                if *first == device {
+                    *first = InputDevice::KeyboardMouse;
+                }
+            }
+            &mut LocalPlayers::Two { first, second } => {
+                if first == device {
+                    self.leave_one(second);
+                } else if second == device {
+                    self.leave_one(first);
+                }
+            }
+        }
+    }
+
+    /// Of two players, only the one on `device` stays.
+    fn leave_one(&mut self, device: InputDevice) {
+        self.local_players = LocalPlayers::One(device);
+        self.ai_count += 1;
     }
 }
 
@@ -112,55 +170,70 @@ impl Roster {
 mod tests {
     use super::*;
 
+    const KEYBOARD: InputDevice = InputDevice::KeyboardMouse;
     const PAD: InputDevice = InputDevice::Gamepad(Entity::PLACEHOLDER);
 
-    #[test]
-    fn joining_replaces_ai_and_keeps_the_ship_count() {
+    fn split_screen() -> Roster {
         let mut roster = Roster::default();
-        assert!(roster.join(InputDevice::KeyboardMouse));
-        assert!(
-            !roster.join(InputDevice::KeyboardMouse),
-            "a device joins once"
+        roster.add_second(PAD);
+        roster
+    }
+
+    #[test]
+    fn a_second_player_replaces_an_ai_ship_and_hands_it_back() {
+        let mut roster = split_screen();
+        assert_eq!((roster.ship_count(), roster.ai_count()), (4, 2));
+        assert_eq!(
+            roster.slots().nth(1),
+            Some(RosterSlot::Local { device: PAD })
         );
-        assert!(roster.join(PAD));
-        assert_eq!(roster.ship_count(), 4);
-        assert_eq!(roster.ai_count(), 2);
-        assert_eq!(roster.slots()[1], RosterSlot::Local { device: PAD });
+        roster.remove_second();
+        assert_eq!(roster, Roster::default());
     }
 
     #[test]
-    fn at_most_two_local_players() {
+    fn a_device_plays_once() {
         let mut roster = Roster::default();
-        roster.join(InputDevice::KeyboardMouse);
-        roster.join(PAD);
-        assert!(!roster.join(InputDevice::Gamepad(Entity::from_raw_u32(7).unwrap())));
+        roster.start_adding_second();
+        roster.add_second(KEYBOARD);
+        assert_eq!(
+            roster.local_players(),
+            LocalPlayers::AddingSecond { first: KEYBOARD }
+        );
     }
 
     #[test]
-    fn locals_join_even_without_ai_to_replace() {
+    fn a_second_player_joins_even_without_ai_to_replace() {
         let mut roster = Roster::default();
         roster.set_ship_count(1);
-        roster.join(InputDevice::KeyboardMouse);
-        roster.join(PAD);
-        assert_eq!(roster.ship_count(), 2);
-        assert_eq!(roster.ai_count(), 0);
+        roster.add_second(PAD);
+        assert_eq!((roster.ship_count(), roster.ai_count()), (2, 0));
     }
 
     #[test]
-    fn leaving_hands_the_ship_to_the_ai() {
+    fn only_a_player_who_is_alone_changes_device() {
         let mut roster = Roster::default();
-        roster.join(InputDevice::KeyboardMouse);
-        roster.join(PAD);
-        assert!(roster.leave(InputDevice::KeyboardMouse));
-        assert_eq!(roster.slots()[0], RosterSlot::Local { device: PAD });
-        assert_eq!(roster.ai_count(), 3);
+        roster.take_over(PAD);
+        assert_eq!(roster.local_players(), LocalPlayers::One(PAD));
+        let mut roster = split_screen();
+        roster.take_over(InputDevice::Gamepad(Entity::from_raw_u32(7).unwrap()));
+        assert_eq!(roster, split_screen());
+    }
+
+    #[test]
+    fn who_loses_their_gamepad_goes_on_alone_with_the_keyboard() {
+        let mut roster = Roster::default();
+        roster.take_over(PAD);
+        roster.lose_device(PAD);
+        assert_eq!(roster, Roster::default());
+        let mut roster = split_screen();
+        roster.lose_device(PAD);
+        assert_eq!(roster, Roster::default());
     }
 
     #[test]
     fn ship_count_never_drops_below_the_local_players() {
-        let mut roster = Roster::default();
-        roster.join(InputDevice::KeyboardMouse);
-        roster.join(PAD);
+        let mut roster = split_screen();
         roster.set_ship_count(0);
         assert_eq!(roster.ship_count(), 2);
         roster.set_ship_count(99);

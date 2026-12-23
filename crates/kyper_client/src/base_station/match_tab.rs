@@ -1,4 +1,4 @@
-//! The match tab: who plays, hosting and joining a `kyper_server` by its invite code, and the
+//! The match tab: who plays, adding a second player on this machine, hosting and joining a `kyper_server` by its invite code, and the
 //! rules of the next match. A game that joined shows the server's roster and rules, and can't
 //! change them.
 
@@ -20,12 +20,13 @@ use kyper_net::shared::TurnedAway;
 use kyper_sim::prelude::*;
 use lightyear::prelude::LocalId;
 
-use super::{PageSet, list};
+use super::{Description, PageSet, Tab, list};
 use crate::button_labels::ButtonLabels;
 use crate::child_server::{self, ChildServer};
-use crate::net;
-use crate::roster::{MAX_LOCAL_PLAYERS, Roster, RosterSlot};
+use crate::device_takeover::{CANCEL_BUTTON, CANCEL_KEY_LABEL};
+use crate::roster::{InputDevice, LocalPlayers, Roster, RosterSlot};
 use crate::ui::{self, GAP, Step, TEXT_SIZE, UiFont, colors};
+use crate::{GameState, net};
 
 const MAX_DURATION_MINUTES: u64 = 20;
 
@@ -34,14 +35,21 @@ pub(super) fn plugin(app: &mut App) {
         Update,
         (
             show_roster,
-            show_roster_hint,
+            show_second_player,
             show_rules,
             show_session,
             highlight_code_field,
-            link_host_and_rules,
+            link_buttons_and_rules,
         )
             .in_set(PageSet::Show),
-    );
+    )
+    .add_systems(
+        Update,
+        keep_one_player_elsewhere
+            .before(PageSet::Open)
+            .run_if(in_state(GameState::BaseStation)),
+    )
+    .add_systems(OnExit(GameState::BaseStation), stop_adding_second_player);
 }
 
 /// How this game plays with others.
@@ -169,9 +177,13 @@ struct RuleValue(MatchRule);
 #[derive(Component, Default)]
 struct RosterList(Vec<RosterRow>);
 
-/// How a second player joins on this machine, or leaves.
+/// Adds a second player on this machine, stops waiting for their device, or removes them.
 #[derive(Component)]
-struct RosterHint;
+struct SecondPlayerButton;
+
+/// What the [`SecondPlayerButton`] does, or waits for.
+#[derive(Component)]
+struct SecondPlayerHint;
 
 #[derive(Component)]
 struct HostButton;
@@ -196,7 +208,7 @@ pub(super) fn spawn_match_tab(
     page.spawn(half()).with_children(|left| {
         left.spawn(font.label("Ships"));
         left.spawn((RosterList::default(), list()));
-        left.spawn((RosterHint, font.text("", TEXT_SIZE, colors::SECONDARY_TEXT)));
+        spawn_second_player(left, font, connection);
         left.spawn((
             font.label("Play with others"),
             Node {
@@ -238,6 +250,70 @@ fn button_row() -> Node {
         column_gap: px(GAP),
         align_items: AlignItems::Center,
         ..default()
+    }
+}
+
+/// A server takes one player from each machine, so only a local game offers a second one.
+fn spawn_second_player(parent: &mut ChildSpawnerCommands, font: &UiFont, connection: Connection) {
+    match connection {
+        Connection::Local => {
+            parent.spawn(button_row()).with_children(|row| {
+                row.spawn((
+                    SecondPlayerButton,
+                    Description {
+                        name: "SPLIT-SCREEN",
+                        text: "TWO PLAYERS ON THIS SCREEN, EACH WITH A DEVICE, A STASH AND A SHIP OF THEIR OWN.",
+                    },
+                    ui::menu_button(font, ""),
+                ))
+                .observe(change_second_player);
+                row.spawn((
+                    SecondPlayerHint,
+                    font.text("", TEXT_SIZE, colors::SECONDARY_TEXT),
+                ));
+            });
+        }
+        Connection::StartingServer => {}
+        Connection::Hosting | Connection::Joined => {
+            parent.spawn(font.text(
+                "THE AI FLIES EMPTY SEATS.",
+                TEXT_SIZE,
+                colors::SECONDARY_TEXT,
+            ));
+        }
+    }
+}
+
+fn change_second_player(_: On<Activate>, mut roster: ResMut<Roster>) {
+    match roster.local_players() {
+        LocalPlayers::One(_) => roster.start_adding_second(),
+        LocalPlayers::AddingSecond { .. } | LocalPlayers::Two { .. } => roster.remove_second(),
+    }
+}
+
+/// The wait for the second player's device ends when the match tab closes, and with a server
+/// only the first player plays.
+fn keep_one_player_elsewhere(
+    tab: Res<Tab>,
+    session: Res<net::Session>,
+    child: Option<Res<ChildServer>>,
+    mut roster: ResMut<Roster>,
+) {
+    let local = Connection::of(*session, child.as_deref()) == Connection::Local;
+    let keep = match roster.local_players() {
+        LocalPlayers::One(_) => true,
+        LocalPlayers::AddingSecond { .. } => local && *tab == Tab::Match,
+        LocalPlayers::Two { .. } => local,
+    };
+    if !keep {
+        roster.remove_second();
+    }
+}
+
+fn stop_adding_second_player(mut roster: ResMut<Roster>) {
+    match roster.local_players() {
+        LocalPlayers::AddingSecond { .. } => roster.remove_second(),
+        LocalPlayers::One(_) | LocalPlayers::Two { .. } => {}
     }
 }
 
@@ -345,15 +421,16 @@ fn spawn_rule(
     }
 }
 
-/// Right from Host are the rules, not the code field below, though it reaches further right.
-fn link_host_and_rules(
-    hosts: Query<Entity, Added<HostButton>>,
+/// Right from Host and the second player's button are the rules, not the code field below,
+/// though it reaches further right.
+fn link_buttons_and_rules(
+    buttons: Query<Entity, Or<(Added<HostButton>, Added<SecondPlayerButton>)>>,
     rules: Query<(Entity, &MatchRule)>,
     mut navigation: ResMut<DirectionalNavigationMap>,
 ) {
-    for host in &hosts {
+    for button in &buttons {
         for (row, _) in rules.iter().filter(|(_, rule)| **rule == MatchRule::Ships) {
-            navigation.add_edge(host, row, CompassOctant::East);
+            navigation.add_edge(button, row, CompassOctant::East);
         }
     }
 }
@@ -537,9 +614,8 @@ fn show_roster(
     let rows: Vec<RosterRow> = match *session {
         net::Session::Local => roster
             .slots()
-            .iter()
             .enumerate()
-            .map(|(index, slot)| match *slot {
+            .map(|(index, slot)| match slot {
                 RosterSlot::Local { device } => {
                     RosterRow::player(index, ui::device_name(device), colors::LOCAL_PLAYER)
                 }
@@ -606,23 +682,46 @@ fn readiness_name(readiness: Readiness) -> &'static str {
     }
 }
 
-/// Names the gamepad buttons by the letters of every connected gamepad, since any of them can
-/// join.
-fn show_roster_hint(
+fn show_second_player(
     roster: Res<Roster>,
-    session: Res<net::Session>,
     labels: ButtonLabels,
-    mut hints: Query<&mut Text, With<RosterHint>>,
+    buttons: Query<&Children, With<SecondPlayerButton>>,
+    mut hints: Query<(&mut Text, &mut TextColor), With<SecondPlayerHint>>,
+    mut captions: Query<&mut Text, Without<SecondPlayerHint>>,
 ) {
-    let shown = match *session {
-        net::Session::Join { .. } => "THE AI FLIES EMPTY SEATS.".to_string(),
-        net::Session::Local if roster.local_count() < MAX_LOCAL_PLAYERS => format!(
-            "ENTER OR {} ON ANOTHER DEVICE: SECOND PLAYER ON THIS SCREEN",
-            labels.connected(GamepadButton::South)
+    let (caption, hint, color) = match roster.local_players() {
+        LocalPlayers::One(_) => (
+            "ADD SECOND PLAYER",
+            "PLAY IN SPLIT-SCREEN".to_string(),
+            colors::SECONDARY_TEXT,
         ),
-        net::Session::Local => format!("ESC OR {}: LEAVE", labels.connected(GamepadButton::East)),
+        LocalPlayers::AddingSecond { first } => {
+            let device = match first {
+                InputDevice::KeyboardMouse => "A BUTTON ON P2'S GAMEPAD",
+                InputDevice::Gamepad(_) => "A KEY, OR A BUTTON ON P2'S GAMEPAD",
+            };
+            let cancel = labels.label(first, CANCEL_KEY_LABEL, CANCEL_BUTTON);
+            (
+                "CANCEL",
+                format!("PRESS {device} ({cancel}: CANCEL)"),
+                colors::EMPHASIS,
+            )
+        }
+        LocalPlayers::Two { .. } => (
+            "REMOVE SECOND PLAYER",
+            "ON A SERVER ONLY P1 PLAYS".to_string(),
+            colors::SECONDARY_TEXT,
+        ),
     };
-    for mut hint in &mut hints {
-        ui::set_text(&mut hint, shown.clone());
+    for children in &buttons {
+        for &child in children {
+            if let Ok(mut text) = captions.get_mut(child) {
+                ui::set_text(&mut text, caption);
+            }
+        }
+    }
+    for (mut text, mut text_color) in &mut hints {
+        ui::set_text(&mut text, hint.clone());
+        text_color.set_if_neq(TextColor(color));
     }
 }

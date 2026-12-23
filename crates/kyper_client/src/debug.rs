@@ -15,8 +15,8 @@
 //! `KYPER_SCREENSHOT_SCALE=2` renders it at twice the pixels, like a Retina display (to
 //! check the UI's fine lines).
 //!
-//! `KYPER_QUICKSTART=1` skips the base station once: the keyboard & mouse joins and the match
-//! starts. `KYPER_QUICKSTART=<secs>` also sets the match length. With
+//! `KYPER_QUICKSTART=1` skips the base station once: the match starts, with keyboard & mouse until
+//! another device takes over. `KYPER_QUICKSTART=<secs>` also sets the match length. With
 //! `KYPER_QUICKSTART_PLAYERS=2`, a second local player joins without a device, flown by
 //! the AI, so split-screen can be checked with a screenshot. Quickstart matches fly the
 //! free loadout and leave the profiles alone. `KYPER_QUICKSTART=loadout|trade|match|settings`
@@ -556,7 +556,7 @@ struct QuickstartAiPlayer;
 /// `KYPER_HOST` and `KYPER_JOIN`, see the module docs.
 fn host_or_join(
     mut commands: Commands,
-    mut roster: ResMut<Roster>,
+    roster: Res<Roster>,
     settings: Res<MatchSettings>,
     mut notice: ResMut<net::SessionNotice>,
     mut done: Local<bool>,
@@ -565,12 +565,10 @@ fn host_or_join(
         return Ok(());
     }
     if hosting_from_env() {
-        roster.join(InputDevice::KeyboardMouse);
         if let Err(failed) = crate::child_server::host(&mut commands, &roster, &settings) {
             *notice = failed;
         }
     } else if let Ok(code) = std::env::var("KYPER_JOIN") {
-        roster.join(InputDevice::KeyboardMouse);
         net::join(&mut commands, &code)?;
     }
     Ok(())
@@ -690,7 +688,6 @@ fn buy_once_joined(
 
 fn quickstart(
     mut commands: Commands,
-    mut roster: ResMut<Roster>,
     mut settings: ResMut<MatchSettings>,
     mut next_state: ResMut<NextState<GameState>>,
     mut done: Local<bool>,
@@ -706,7 +703,6 @@ fn quickstart(
     {
         settings.duration = std::time::Duration::from_secs(secs);
     }
-    roster.join(InputDevice::KeyboardMouse);
     if let Some(tab) = Tab::ALL
         .into_iter()
         .find(|tab| tab.caption().eq_ignore_ascii_case(&value))
@@ -885,7 +881,7 @@ fn fitting_from_env() -> Option<Fitting> {
 /// Joins the second quickstart player only now: the base station drops gamepads that aren't
 /// connected.
 fn join_quickstart_ai_player(mut roster: ResMut<Roster>) {
-    roster.join(QUICKSTART_AI_DEVICE);
+    roster.add_second(QUICKSTART_AI_DEVICE);
 }
 
 /// Swaps the quickstart's deviceless player's controller for an AI pilot.

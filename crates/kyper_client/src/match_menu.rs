@@ -12,15 +12,20 @@
 //! sim (timer and deadlines are ticks), physics, effects and sound. A networked match
 //! can't pause: the menu only overlays it ([`MenuMode`]).
 
-use bevy::{input_focus::InputFocus, prelude::*, ui_widgets::Activate};
+use bevy::{
+    input_focus::{FocusCause, InputFocus},
+    prelude::*,
+    ui_widgets::Activate,
+};
 use kyper_sim::prelude::*;
 
 use crate::button_labels::ButtonLabels;
+use crate::device_takeover::DeviceTakeover;
 use crate::headline::{HeadlineSize, headline};
 use crate::input::{PlayerController, ShipInputGate};
 use crate::key_hints::{KeyHint, hint_line};
 use crate::preferences::{ControlList, spawn_preference_rows};
-use crate::roster::{InputDevice, Roster};
+use crate::roster::{InputDevice, LocalPlayers, Roster};
 use crate::ui::{self, DefaultFocus, GAP, Stepper, TEXT_SIZE, UiFont, colors};
 use crate::{GameState, net};
 
@@ -41,7 +46,19 @@ pub fn plugin(app: &mut App) {
                 .run_if(in_state(GameState::Match))
                 .run_if(in_state(MatchState::Running)),
         )
-        .add_systems(Update, show_menu.run_if(state_changed::<MatchMenu>))
+        .add_systems(
+            PreUpdate,
+            follow_takeover
+                .run_if(resource_changed::<Roster>)
+                .run_if(resource_exists::<State<MatchMenu>>)
+                .after(DeviceTakeover),
+        )
+        .add_systems(
+            Update,
+            (show_menu.run_if(state_changed::<MatchMenu>), restore_focus)
+                .chain()
+                .before(ui::focus_default_item),
+        )
         .add_systems(
             Update,
             show_key_hints.run_if(resource_exists::<State<MatchMenu>>),
@@ -113,6 +130,23 @@ fn open_from_env(session: Res<net::Session>, mut next_menu: ResMut<NextState<Mat
     }
 }
 
+/// A player who is alone goes on in the menu with the device they took over with.
+fn follow_takeover(
+    roster: Res<Roster>,
+    menu: Res<State<MatchMenu>>,
+    mut next_menu: ResMut<NextState<MatchMenu>>,
+) {
+    if let MatchMenu::Open { opener, mode } = *menu.get()
+        && let LocalPlayers::One(device) = roster.local_players()
+        && device != opener
+    {
+        next_menu.set(MatchMenu::Open {
+            opener: device,
+            mode,
+        });
+    }
+}
+
 /// Start / Escape and East from the local players' devices.
 fn toggle_menu(
     keys: Res<ButtonInput<KeyCode>>,
@@ -153,6 +187,11 @@ struct MenuScreen;
 #[derive(Component)]
 struct KeyHintLine;
 
+/// The place among the menu's items that had the focus before the menu was put up anew for
+/// another device.
+#[derive(Component)]
+struct FocusedBefore(usize);
+
 /// Puts the menu up or takes it down, and gates the ships' input.
 fn show_menu(
     mut commands: Commands,
@@ -161,7 +200,16 @@ fn show_menu(
     roster: Res<Roster>,
     screens: Query<Entity, With<MenuScreen>>,
     mut gates: Query<&mut ShipInputGate>,
+    focus: Res<InputFocus>,
+    children: Query<&Children>,
+    items: Query<(), With<ui::MenuItem>>,
 ) {
+    let focused_before = screens.iter().find_map(|screen| {
+        children
+            .iter_descendants_depth_first(screen)
+            .filter(|&descendant| items.contains(descendant))
+            .position(|item| focus.get() == Some(item))
+    });
     for screen in &screens {
         commands.entity(screen).despawn();
     }
@@ -197,8 +245,12 @@ fn show_menu(
             "THE MATCH GOES ON. LEAVE IT AND YOU LOSE YOUR SHIP AND WHAT IT CARRIES.",
         ),
     };
-    commands
-        .spawn((
+    let mut screen = commands.spawn_empty();
+    if let Some(place) = focused_before {
+        screen.insert(FocusedBefore(place));
+    }
+    screen
+        .insert((
             Name::new("Match menu"),
             MenuScreen,
             DespawnOnExit(MatchState::Running),
@@ -283,6 +335,25 @@ fn show_key_hints(
     let shown = hint_line(hints.chain([KeyHint::Back("CONTINUE")]), opener, &labels);
     for mut line in &mut lines {
         ui::set_text(&mut line, shown.clone());
+    }
+}
+
+fn restore_focus(
+    mut commands: Commands,
+    screens: Query<(Entity, &FocusedBefore)>,
+    children: Query<&Children>,
+    items: Query<(), With<ui::MenuItem>>,
+    mut focus: ResMut<InputFocus>,
+) {
+    for (screen, &FocusedBefore(place)) in &screens {
+        let item = children
+            .iter_descendants_depth_first(screen)
+            .filter(|&descendant| items.contains(descendant))
+            .nth(place);
+        if let Some(item) = item {
+            focus.set(item, FocusCause::Navigated);
+        }
+        commands.entity(screen).remove::<FocusedBefore>();
     }
 }
 

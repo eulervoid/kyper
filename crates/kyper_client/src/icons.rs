@@ -107,7 +107,9 @@ impl Icon {
             Icon::Hull => hull(sketch),
             Icon::Thing(Thing::Item(kind)) => item(sketch, kind),
             Icon::Thing(Thing::Weapon(kind)) => weapon(sketch, kind),
-            Icon::Thing(Thing::Module(module)) => module_icon(sketch, module),
+            Icon::Thing(Thing::Module(module) | Thing::DamagedPart(DamagedPart { module, .. })) => {
+                module_icon(sketch, module)
+            }
             Icon::Thing(Thing::Crystal(_)) => crystal(sketch),
             Icon::NoItem => {
                 sketch.dash = Some(2.0);
@@ -857,6 +859,7 @@ pub fn accent_color(thing: Thing) -> Color {
         Thing::Module(Module::Bow(_) | Module::Frame | Module::CargoPod | Module::Stern) => {
             LOCAL_SHIP_COLOR
         }
+        Thing::DamagedPart(_) => accent_color(thing.whole()),
         Thing::Crystal(kind) => crystal_color(kind),
     }
 }

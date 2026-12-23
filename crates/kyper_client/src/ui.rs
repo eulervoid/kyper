@@ -13,6 +13,8 @@
 //! On the base station the shoulder buttons (Q/E) [`SwitchTab`], North (P) [`SwitchPlayer`]
 //! and West (X) [`QuickMove`]s what is focused.
 
+use std::borrow::Cow;
+
 use bevy::{
     input_focus::{
         InputFocus, directional_navigation::DirectionalNavigationPlugin, tab_navigation::TabIndex,
@@ -753,13 +755,16 @@ pub fn module_name(module: Module) -> &'static str {
     }
 }
 
-/// What a thing is called in menus.
-pub fn thing_name(thing: Thing) -> &'static str {
+/// What a thing is called in menus: a damaged part with what is left of it, `LARGE ENGINE 60%`.
+pub fn thing_name(thing: Thing) -> Cow<'static, str> {
     match thing {
-        Thing::Item(kind) => item_name(kind),
-        Thing::Weapon(kind) => weapon_name(kind),
-        Thing::Module(module) => module_name(module),
-        Thing::Crystal(kind) => crystal_name(kind),
+        Thing::Item(kind) => item_name(kind).into(),
+        Thing::Weapon(kind) => weapon_name(kind).into(),
+        Thing::Module(module) => module_name(module).into(),
+        Thing::DamagedPart(DamagedPart { module, condition }) => {
+            format!("{} {}%", module_name(module), condition.percent()).into()
+        }
+        Thing::Crystal(kind) => crystal_name(kind).into(),
     }
 }
 

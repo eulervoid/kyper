@@ -721,7 +721,7 @@ fn quickstart(
             let mut loadout = Loadout {
                 fitting: fitting
                     .clone()
-                    .map_or(LoadoutFitting::Free, LoadoutFitting::Owned),
+                    .map_or(LoadoutFitting::Free, LoadoutFitting::whole),
                 ..default()
             };
             loadout.carried.items = items.clone();

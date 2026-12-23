@@ -45,7 +45,7 @@ use bevy::{
     ui_widgets::{Activate, Button, TextInput},
 };
 use kyper_net::protocol::{LobbyChannel, Readiness, ServerMatch, ServerRoster, SetReadiness};
-use kyper_profile::{gear_price, price, sell_price};
+use kyper_profile::{gear_price, price, repair_cost, sell_price};
 use kyper_sim::prelude::*;
 use lightyear::prelude::{LocalId, MessageSender};
 
@@ -82,7 +82,7 @@ pub fn plugin(app: &mut App) {
     .add_observer(switch_player)
     .add_systems(
         OnEnter(GameState::BaseStation),
-        (fit_loadouts, spawn_base_station).chain(),
+        (refit_loadouts, spawn_base_station).chain(),
     )
     .add_systems(
         PreUpdate,
@@ -155,6 +155,8 @@ fn settle_profiles(
     mut commands: Commands,
     taken: Res<TakenLoadouts>,
     results: Option<Res<MatchResults>>,
+    hold_config: Res<HoldConfig>,
+    modules: Res<ModuleConfig>,
     mut profiles: ResMut<LocalProfiles>,
 ) {
     for taken in &taken.0 {
@@ -162,7 +164,7 @@ fn settle_profiles(
         match &results {
             Some(results) => {
                 if let Some(ship) = results.ships.iter().find(|ship| ship.name == taken.ship) {
-                    local.profile.stash.bank(&ship.haul);
+                    local.profile.settle(ship, &hold_config, &modules);
                 }
             }
             None => local.profile.stash.put(&taken.loadout.gear()),
@@ -172,16 +174,15 @@ fn settle_profiles(
     commands.remove_resource::<TakenLoadouts>();
 }
 
-/// Trims each picked loadout to what the stash still holds (the last match may have lost
-/// it) and its hold takes. (Once joined, the server does.)
-fn fit_loadouts(
+/// Trims each picked loadout to what the stash still holds (`Profile::refit`), whatever became of
+/// the last match. (Once joined, the server does.)
+fn refit_loadouts(
     mut profiles: ResMut<LocalProfiles>,
     hold_config: Res<HoldConfig>,
     modules: Res<ModuleConfig>,
 ) {
     for local in &mut profiles.0 {
-        let profile = &mut local.profile;
-        profile.loadout = profile.stash.fit(&profile.loadout, &hold_config, &modules);
+        local.profile.refit(&hold_config, &modules);
     }
 }
 
@@ -280,6 +281,12 @@ enum KeyHint {
     /// And fly the own ship instead of the free one.
     PickForOwnShip,
     PickSlot,
+    /// Whose part can be repaired there.
+    PickDamagedSlot,
+    /// Repair the part in the picked slot.
+    Repair,
+    /// Repair the focused part of the stash.
+    QuickRepair,
     /// Take one more of the focused thing into the hold.
     TakeIn,
     /// Take some crystals into the hold.
@@ -976,6 +983,9 @@ fn show_key_hints(
                 KeyHint::PickForShip => format!("{confirm}: PICK IT FOR THE SHIP"),
                 KeyHint::PickForOwnShip => format!("{confirm}: PICK IT FOR YOUR OWN SHIP"),
                 KeyHint::PickSlot => format!("{confirm}: SHOW WHAT FITS HERE"),
+                KeyHint::PickDamagedSlot => format!("{confirm}: REPAIR IT, OR SHOW WHAT FITS HERE"),
+                KeyHint::Repair => format!("{confirm}: REPAIR IT"),
+                KeyHint::QuickRepair => format!("{quick_move}: REPAIR IT"),
                 KeyHint::TakeIn => format!("{confirm}: TAKE ONE INTO THE HOLD"),
                 KeyHint::QuickTakeIn => format!("{quick_move}: TAKE ONE INTO THE HOLD"),
                 KeyHint::TakeInCrystals => {
@@ -1088,6 +1098,15 @@ fn show_details(
             (Some(thing), DetailsText::Name) => ui::thing_name(thing).to_string(),
             (Some(thing), DetailsText::Description) => catalog::description(thing).to_string(),
             (Some(thing), DetailsText::Usage) => catalog::usage(thing, &buttons, &profiles.modules, &impact),
+            (Some(Thing::DamagedPart(part)), DetailsText::Facts) => {
+                let (cost, sell) = (repair_cost(part), sell_price(Thing::DamagedPart(part)));
+                let short = match cost > credits {
+                    true => format!(", {} CR MORE THAN YOU HAVE", cost - credits),
+                    false => String::new(),
+                };
+                let whole = sell_price(Thing::Module(part.module));
+                format!("REPAIRED FOR {cost} CR{short}   SELLS FOR {sell} CR, WHOLE FOR {whole} CR")
+            }
             (Some(thing), DetailsText::Facts) => {
                 let (buy, sell) = (price(thing), sell_price(thing));
                 let trade = match buy > credits {
@@ -1103,6 +1122,28 @@ fn show_details(
             }
         };
         ui::set_text(&mut text, shown);
+    }
+}
+
+/// Says which of the local players would fly a ship with damaged parts, if any.
+fn damage_warning(profiles: &Profiles, drafts: &LoadoutDrafts, players: usize) -> Option<String> {
+    let damaged: Vec<(usize, usize)> = (0..players)
+        .filter_map(|player| {
+            let parts = drafts.get(player, profiles)?.damaged_parts().len();
+            (parts > 0).then_some((player, parts))
+        })
+        .collect();
+    match damaged[..] {
+        [] => None,
+        [(_, 1)] if players == 1 => Some("YOUR SHIP HAS A DAMAGED PART".into()),
+        [(_, parts)] if players == 1 => Some(format!("YOUR SHIP HAS {parts} DAMAGED PARTS")),
+        _ => {
+            let names: Vec<String> = damaged
+                .iter()
+                .map(|&(player, _)| player_name(player))
+                .collect();
+            Some(format!("{}: SHIP HAS DAMAGED PARTS", names.join(", ")))
+        }
     }
 }
 
@@ -1207,9 +1248,12 @@ fn show_launch(
                 net::Session::Join { .. } => format!("YOUR {reason}"),
             }
         }
-        (net::Session::Local, _) => String::new(),
+        (net::Session::Local, _) => damage_warning(&profiles, &drafts, players).unwrap_or_default(),
         (net::Session::Join { .. }, Some(server_match)) => {
-            server_match_status(server_match, &server_rosters, seat)
+            // Once ready, the player waits for the others.
+            let undecided = readiness == Some(Readiness::NotReady);
+            let warning = damage_warning(&profiles, &drafts, players).filter(|_| undecided);
+            warning.unwrap_or_else(|| server_match_status(server_match, &server_rosters, seat))
         }
     };
     let ships = match_tab::ship_count(*session, &roster, &server_rosters);
@@ -1287,11 +1331,7 @@ fn start_match(
     settings.loadouts.clear();
     let mut taken = Vec::new();
     for ((index, local), ship) in profiles.0.iter_mut().enumerate().zip(local_ships) {
-        let stash = &mut local.profile.stash;
-        let loadout = stash.fit(&local.profile.loadout, &hold_config, &modules);
-        stash
-            .take(&loadout.gear())
-            .expect("a fitted loadout is in the stash");
+        let loadout = local.profile.take_loadout(&hold_config, &modules);
         local.save();
         settings.loadouts.insert(ship.clone(), loadout.clone());
         taken.push(TakenLoadout {

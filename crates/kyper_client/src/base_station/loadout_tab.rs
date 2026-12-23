@@ -6,6 +6,9 @@
 //! pick a thing in the stash, and the slots that take it light up ([`Picked`]). The focus goes
 //! along to the other side, and back once the thing is fitted; moving it anywhere else lets go
 //! of what was picked. Items go straight into the hold, and weapons either way.
+//!
+//! Damaged parts are repaired here, for credits: with the slot picked if they are on the ship, from
+//! their row if they are in the stash, or all at once ([`RepairAllButton`]).
 
 use bevy::{
     ecs::system::SystemParam,
@@ -15,10 +18,13 @@ use bevy::{
     ui::{InteractionDisabled, Pressed},
     ui_widgets::Activate,
 };
+use kyper_profile::repair_cost;
 use kyper_sim::prelude::*;
 
 use super::fitting_stats::spawn_fitting_stats;
-use super::loadout_draft::{LoadoutDraft, LoadoutDrafts, ShipChoice, ShipSlot};
+use super::loadout_draft::{
+    LoadoutDraft, LoadoutDrafts, ShipChoice, ShipSlot, all_damaged_parts, repair_costs,
+};
 use super::profiles::Profiles;
 use super::scroll_list::{ListedRows, lead, spawn_scroll_list};
 use super::ship_drawing::{
@@ -53,6 +59,7 @@ pub(super) fn plugin(app: &mut App) {
                     show_hints.before(show_key_hints),
                     enable_ship_button,
                     enable_take_buttons,
+                    show_repair_buttons,
                     link_columns,
                 )
                     .in_set(PageSet::Show),
@@ -78,6 +85,8 @@ pub(super) enum Picked {
 enum StashRow {
     /// One of these is taken.
     Thing(Thing),
+    /// Repairs the part in the picked slot.
+    Repair(DamagedPart),
     /// Leaves the picked slot empty.
     Nothing,
     /// Leads to the TRADE tab, while the stash has nothing.
@@ -94,6 +103,14 @@ struct HoldRow {
 /// Switches between the free ship and the player's own.
 #[derive(Component)]
 struct ShipButton;
+
+/// Repairs all damaged parts, on the ship and in the stash. Gone while there are none.
+#[derive(Component)]
+struct RepairAllButton;
+
+/// Repairs its row's part, of the stash.
+#[derive(Component)]
+struct RepairButton(DamagedPart);
 
 /// Puts one of its row's things into the hold (in the stash), or back (in the hold).
 #[derive(Component)]
@@ -204,7 +221,10 @@ impl LoadoutView<'_, '_> {
         match (*self.picked, self.focused_row()) {
             (Picked::Thing(thing), _) => Some(thing),
             (Picked::Nothing, Some(StashRow::Thing(thing))) => Some(thing),
-            (Picked::Nothing, Some(StashRow::Nothing | StashRow::Trade) | None)
+            (
+                Picked::Nothing,
+                Some(StashRow::Repair(_) | StashRow::Nothing | StashRow::Trade) | None,
+            )
             | (Picked::Slot(_), _) => None,
         }
     }
@@ -214,18 +234,23 @@ impl LoadoutView<'_, '_> {
     pub(super) fn changed_draft(&self, draft: &LoadoutDraft) -> Option<LoadoutDraft> {
         let (slot, thing) = match (*self.picked, self.focused_row()) {
             (Picked::Slot(slot), Some(StashRow::Thing(thing))) => (slot, thing),
+            (Picked::Slot(slot), Some(StashRow::Repair(_))) => return Some(draft.repaired(slot)),
             (Picked::Slot(slot), Some(StashRow::Nothing)) => return Some(draft.emptied(slot).0),
             (Picked::Thing(thing), None) => (self.focused_slot()?, thing),
             (Picked::Nothing | Picked::Thing(_), Some(StashRow::Thing(thing))) => {
                 (draft.best_slot(thing)?, thing)
             }
-            (_, Some(StashRow::Nothing | StashRow::Trade) | None) => return None,
+            (_, Some(StashRow::Repair(_) | StashRow::Nothing | StashRow::Trade) | None) => {
+                return None;
+            }
         };
         Some(draft.fitted(slot, thing)?.0)
     }
 }
 
-const STASH_WIDTH: f32 = 216.0;
+const STASH_WIDTH: f32 = 238.0;
+/// A price in a button.
+const REPAIR_WIDTH: f32 = 47.0;
 const HOLD_WIDTH: f32 = 246.0;
 const WEIGHT_WIDTH: f32 = 35.0;
 /// Room for three hints, so the lists keep their height.
@@ -300,6 +325,13 @@ pub(super) fn spawn_loadout_tab(page: &mut ChildSpawnerCommands, font: &UiFont) 
                 ..default()
             },
         ));
+        stats
+            .spawn((
+                RepairAllButton,
+                ui::menu_button(font, "Repair all"),
+                InteractionDisabled,
+            ))
+            .observe(repair_all);
         stats
             .spawn((
                 ShipButton,
@@ -417,7 +449,7 @@ fn move_focus(
         FocusTarget::FirstInStash => stash.iter().copied().find(|&entity| {
             matches!(
                 stash_rows.get(entity),
-                Ok(StashRow::Thing(_) | StashRow::Nothing)
+                Ok(StashRow::Thing(_) | StashRow::Repair(_) | StashRow::Nothing)
             )
         }),
         FocusTarget::Hold { row, index } => hold
@@ -439,9 +471,10 @@ fn move_focus(
 fn stash_content(
     draft: &LoadoutDraft,
     picked: Picked,
+    damaged: impl IntoIterator<Item = DamagedPart>,
     spare: impl Fn(Thing) -> u32,
 ) -> StashContent {
-    let things = catalog::things_by_kind_and_price()
+    let things = catalog::things_with_damaged(damaged)
         .into_iter()
         .map(|thing| (StashRow::Thing(thing), spare(thing)))
         .filter(|&(_, count)| count > 0);
@@ -449,14 +482,16 @@ fn stash_content(
         Picked::Slot(slot) => {
             let fitting = things.filter(|&(row, _)| match row {
                 StashRow::Thing(thing) => draft.takes(slot, thing),
-                StashRow::Nothing | StashRow::Trade => false,
+                StashRow::Repair(_) | StashRow::Nothing | StashRow::Trade => false,
             });
             let nothing = draft.can_empty(slot).then_some((StashRow::Nothing, 0));
-            let mut rows: Vec<_> = fitting.collect();
-            let message = rows
+            let fitting: Vec<_> = fitting.collect();
+            let message = fitting
                 .is_empty()
                 .then_some("NOTHING ELSE HERE FITS. THE TRADE TAB SELLS MORE.");
-            rows.extend(nothing);
+            let repair = draft.damaged_part_in(slot);
+            let repair = repair.map(|part| (StashRow::Repair(part), 0));
+            let rows = repair.into_iter().chain(fitting).chain(nothing).collect();
             StashContent { rows, message }
         }
         Picked::Nothing | Picked::Thing(_) => {
@@ -492,7 +527,7 @@ fn fill_stash(
         let taken = gear.count_of(thing);
         profile.stash.count(thing).saturating_sub(taken)
     };
-    let content = stash_content(&draft, *view.picked, spare);
+    let content = stash_content(&draft, *view.picked, profile.stash.damaged_parts(), spare);
     if shown.0.as_ref() == Some(&content) {
         return;
     }
@@ -538,11 +573,28 @@ fn spawn_stash_row(parent: &mut ChildSpawnerCommands, font: &UiFont, row: StashR
         StashRow::Thing(thing) => {
             entity.insert(RowThing(thing)).with_children(|cells| {
                 cells.spawn(icon(thing));
-                cells.spawn(row_name(font, ui::thing_name(thing)));
-                cells.spawn(count_cell(font, count));
+                cells.spawn(row_name(font, &ui::thing_name(thing)));
+                match thing {
+                    // Its button needs the room, and few are damaged alike.
+                    Thing::DamagedPart(_) if count == 1 => {}
+                    Thing::DamagedPart(_) => {
+                        _ = cells.spawn(font.text(format!("×{count}"), TEXT_SIZE, colors::TEXT));
+                    }
+                    Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) => {
+                        _ = cells.spawn(count_cell(font, count))
+                    }
+                }
                 match thing {
                     Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_) => {
                         spawn_move_button(cells, font, ">");
+                    }
+                    Thing::DamagedPart(part) => {
+                        cells
+                            .spawn((
+                                RepairButton(part),
+                                row_button(font, &repair_price(part), REPAIR_WIDTH),
+                            ))
+                            .observe(repair_on_click);
                     }
                     // They only go on the ship.
                     Thing::Module(_) => {
@@ -554,6 +606,12 @@ fn spawn_stash_row(parent: &mut ChildSpawnerCommands, font: &UiFont, row: StashR
                     }
                 }
             });
+        }
+        StashRow::Repair(part) => {
+            let name = format!("REPAIR IT FOR {}", repair_price(part));
+            entity
+                .insert(RowThing(Thing::DamagedPart(part)))
+                .with_child(row_name(font, &name));
         }
         StashRow::Nothing => {
             entity
@@ -587,12 +645,20 @@ fn count_cell(font: &UiFont, count: u32) -> impl Bundle {
     )
 }
 
+fn repair_price(part: DamagedPart) -> String {
+    format!("{} CR", repair_cost(part))
+}
+
 fn spawn_move_button(row: &mut ChildSpawnerCommands, font: &UiFont, caption: &str) {
-    row.spawn((
+    row.spawn((MoveButton, row_button(font, caption, ARROW_WIDTH)))
+        .observe(move_on_click);
+}
+
+fn row_button(font: &UiFont, caption: &str, width: f32) -> impl Bundle {
+    (
         RowButton,
-        MoveButton,
         Node {
-            width: px(ARROW_WIDTH),
+            width: px(width),
             height: px(ICON_SIZE),
             flex_shrink: 0.0,
             border: UiRect::all(px(1)),
@@ -601,8 +667,7 @@ fn spawn_move_button(row: &mut ChildSpawnerCommands, font: &UiFont, caption: &st
             ..default()
         },
         children![font.text(caption, TEXT_SIZE, colors::TEXT)],
-    ))
-    .observe(move_on_click);
+    )
 }
 
 fn hold_content(
@@ -624,18 +689,18 @@ fn hold_content(
             grams: hold_config.grams(thing) * count,
         }
     };
-    let things = catalog::things_by_kind_and_price();
+    let things = catalog::things_with_damaged(draft.carried.damaged_parts.iter().copied());
     let lines = [true, false]
         .into_iter()
         .flat_map(|fits| things.iter().map(move |&thing| (thing, fits)))
         .map(|(thing, fits)| line(thing, fits))
         .filter(|line| line.count > 0);
     let taken = hold_config.gear_grams(&draft.carried);
+    let capacity_grams = draft.hold_capacity_grams(modules);
     HoldContent {
         lines: lines.collect(),
-        capacity_grams: stats.whole.hold_capacity_grams,
-        room_for_crystals: stats.whole.hold_capacity_grams.saturating_sub(taken)
-            / hold_config.crystal_grams.max(1),
+        capacity_grams,
+        room_for_crystals: capacity_grams.saturating_sub(taken) / hold_config.crystal_grams.max(1),
         canisters: stats.canister_mounts.len(),
     }
 }
@@ -702,7 +767,7 @@ fn spawn_hold_rows(parent: &mut ChildSpawnerCommands, font: &UiFont, lines: &[Ho
             .with_children(|cells| {
                 spawn_move_button(cells, font, "<");
                 cells.spawn(icon(thing));
-                cells.spawn(row_name(font, ui::thing_name(thing)));
+                cells.spawn(row_name(font, &ui::thing_name(thing)));
                 cells.spawn(count_cell(font, line.count));
                 cells.spawn(cell(font, &kilograms(line.grams), WEIGHT_WIDTH));
             });
@@ -811,6 +876,38 @@ impl LoadoutEditor<'_, '_> {
         Some(slot)
     }
 
+    /// Repairs the part in `slot`.
+    fn repair_slot(&mut self, slot: ShipSlot) {
+        if let Some(draft) = self.draft()
+            && let Some(part) = draft.damaged_part_in(slot)
+        {
+            self.repair(vec![part], draft.repaired(slot));
+        }
+    }
+
+    /// Repairs a `part` the stash has to spare.
+    fn repair_spare(&mut self, part: DamagedPart) {
+        if let Some(draft) = self.draft() {
+            self.repair(vec![part], draft);
+        }
+    }
+
+    fn repair_all(&mut self) {
+        let stash = self.profiles.get(self.player.0);
+        let parts = stash.map(|profile| all_damaged_parts(&profile.stash));
+        if let Some((draft, parts)) = self.draft().zip(parts) {
+            let slots = draft.slots().into_iter();
+            let repaired = slots.fold(draft, |draft, slot| draft.repaired(slot));
+            self.repair(parts, repaired);
+        }
+    }
+
+    fn repair(&mut self, parts: Vec<DamagedPart>, repaired: LoadoutDraft) {
+        let player = self.player.0;
+        self.drafts
+            .repair(player, parts, repaired, &mut self.profiles);
+    }
+
     /// Which row of the whole stash `row` is.
     fn stash_index(&self, row: StashRow) -> usize {
         let content = self
@@ -818,7 +915,12 @@ impl LoadoutEditor<'_, '_> {
             .zip(self.profiles.get(self.player.0))
             .map(|(draft, profile)| {
                 let spare = |thing| draft.spare_count(&profile.stash, thing);
-                stash_content(&draft, Picked::Nothing, spare)
+                stash_content(
+                    &draft,
+                    Picked::Nothing,
+                    profile.stash.damaged_parts(),
+                    spare,
+                )
             });
         let index = content.and_then(|content| {
             let mut rows = content.rows.iter();
@@ -848,10 +950,15 @@ impl LoadoutEditor<'_, '_> {
     fn confirm_row(&mut self, row: StashRow, clicked: bool) {
         match (*self.picked, row) {
             (_, StashRow::Trade) => *self.tab = Tab::Trade,
+            (Picked::Slot(slot), StashRow::Repair(_)) => {
+                self.repair_slot(slot);
+                *self.picked = Picked::Nothing;
+                self.plan.0 = Some(FocusTarget::Slot(slot));
+            }
             (Picked::Slot(slot), row) => {
                 let slot = match row {
                     StashRow::Thing(thing) => self.fit(slot, thing),
-                    StashRow::Nothing | StashRow::Trade => self.empty(slot),
+                    StashRow::Repair(_) | StashRow::Nothing | StashRow::Trade => self.empty(slot),
                 };
                 if let Some(slot) = slot {
                     *self.picked = Picked::Nothing;
@@ -862,9 +969,11 @@ impl LoadoutEditor<'_, '_> {
                 // A click only focuses it: its button takes it in.
                 Thing::Crystal(_) | Thing::Item(_) if clicked => {}
                 Thing::Crystal(_) | Thing::Item(_) => self.take_in(thing),
-                Thing::Weapon(_) | Thing::Module(_) => self.pick_thing(thing, clicked),
+                Thing::Weapon(_) | Thing::Module(_) | Thing::DamagedPart(_) => {
+                    self.pick_thing(thing, clicked)
+                }
             },
-            (Picked::Nothing | Picked::Thing(_), StashRow::Nothing) => {}
+            (Picked::Nothing | Picked::Thing(_), StashRow::Repair(_) | StashRow::Nothing) => {}
         }
     }
 
@@ -874,7 +983,7 @@ impl LoadoutEditor<'_, '_> {
         let Some(mut draft) = self.draft() else {
             return;
         };
-        if draft.ship == ShipChoice::Free && matches!(thing, Thing::Module(_)) {
+        if draft.ship == ShipChoice::Free && thing.as_module().is_some() {
             self.set(draft.switched());
             let Some(own) = self.draft() else {
                 return;
@@ -933,7 +1042,8 @@ fn act_on_confirm(
     }
 }
 
-/// X or West: between the stash and the hold, or off the ship.
+/// X or West: between the stash and the hold, or off the ship. A damaged part doesn't go into
+/// the hold; it is repaired.
 fn act_on_quick_move(
     quick_move: On<QuickMove>,
     stash_rows: Query<&StashRow>,
@@ -942,7 +1052,12 @@ fn act_on_quick_move(
     mut editor: LoadoutEditor,
 ) {
     if let Ok(&StashRow::Thing(thing)) = stash_rows.get(quick_move.entity) {
-        editor.take_in(thing);
+        match thing {
+            Thing::DamagedPart(part) => editor.repair_spare(part),
+            Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) | Thing::Crystal(_) => {
+                editor.take_in(thing);
+            }
+        }
     } else if let Ok(row) = hold_rows.get(quick_move.entity) {
         editor.put_back(row.thing);
     } else if let Ok(node) = slots.get(quick_move.entity)
@@ -966,6 +1081,67 @@ fn move_on_click(
         editor.take_in(thing);
     } else if let Ok(row) = hold_rows.get(row.parent()) {
         editor.put_back(row.thing);
+    }
+}
+
+fn repair_on_click(
+    activate: On<Activate>,
+    buttons: Query<&RepairButton>,
+    mut editor: LoadoutEditor,
+) {
+    if let Ok(&RepairButton(part)) = buttons.get(activate.entity) {
+        editor.repair_spare(part);
+    }
+}
+
+fn repair_all(_: On<Activate>, mut editor: LoadoutEditor) {
+    editor.repair_all();
+}
+
+/// The buttons that repair say what it costs, and work while the credits last.
+fn show_repair_buttons(
+    mut commands: Commands,
+    view: LoadoutView,
+    row_buttons: Query<(Entity, &RepairButton, Has<InteractionDisabled>)>,
+    mut all_buttons: Query<
+        (Entity, &Children, &mut Node, Has<InteractionDisabled>),
+        With<RepairAllButton>,
+    >,
+    mut texts: Query<&mut Text>,
+) {
+    let Some(profile) = view.profiles.get(view.player.0) else {
+        return;
+    };
+    let credits = profile.stash.credits();
+    for (button, &RepairButton(part), disabled) in &row_buttons {
+        ui::enable(
+            &mut commands,
+            button,
+            disabled,
+            repair_cost(part) <= credits,
+        );
+    }
+    let damaged = all_damaged_parts(&profile.stash);
+    let cost = repair_costs(&damaged);
+    for (button, children, mut node, disabled) in &mut all_buttons {
+        let display = match damaged.is_empty() {
+            true => Display::None,
+            false => Display::Flex,
+        };
+        if node.display != display {
+            node.display = display;
+        }
+        let enabled = !damaged.is_empty() && cost <= credits;
+        ui::enable(&mut commands, button, disabled, enabled);
+        for child in children {
+            if let Ok(mut text) = texts.get_mut(*child) {
+                let parts = match damaged.len() {
+                    1 => "1 PART".into(),
+                    count => format!("ALL {count}"),
+                };
+                ui::set_text(&mut text, format!("REPAIR {parts}: {cost} CR"));
+            }
+        }
     }
 }
 
@@ -1088,6 +1264,9 @@ fn show_hints(
         (Picked::Slot(_), Some(StashRow::Thing(thing)), _) => {
             vec![KeyHint::Fit(thing), KeyHint::LetGoRight]
         }
+        (Picked::Slot(_), Some(StashRow::Repair(_)), _) => {
+            vec![KeyHint::Repair, KeyHint::LetGoRight]
+        }
         (Picked::Slot(_), Some(StashRow::Nothing), _) => {
             vec![KeyHint::PutBack, KeyHint::LetGoRight]
         }
@@ -1096,19 +1275,29 @@ fn show_hints(
             Thing::Item(_) => vec![KeyHint::TakeIn],
             Thing::Weapon(_) if draft.best_slot(thing).is_none() => vec![KeyHint::QuickTakeIn],
             Thing::Weapon(_) => vec![KeyHint::PickForShip, KeyHint::QuickTakeIn],
+            Thing::DamagedPart(_) if draft.ship == ShipChoice::Free => {
+                vec![KeyHint::PickForOwnShip, KeyHint::QuickRepair]
+            }
+            Thing::DamagedPart(_) => vec![KeyHint::PickForShip, KeyHint::QuickRepair],
             Thing::Module(_) if draft.ship == ShipChoice::Free => vec![KeyHint::PickForOwnShip],
             Thing::Module(_) => vec![KeyHint::PickForShip],
         },
         (Picked::Thing(thing), None, Some(_)) => vec![KeyHint::Fit(thing), KeyHint::LetGoLeft],
         (_, None, Some(slot)) => {
             let quick = draft.can_empty(slot).then_some(KeyHint::QuickPutBack);
-            [KeyHint::PickSlot].into_iter().chain(quick).collect()
+            let pick = match draft.damaged_part_in(slot) {
+                Some(_) => KeyHint::PickDamagedSlot,
+                None => KeyHint::PickSlot,
+            };
+            [pick].into_iter().chain(quick).collect()
         }
-        (_, Some(StashRow::Nothing) | None, _) => {
+        (_, Some(StashRow::Repair(_) | StashRow::Nothing) | None, _) => {
             let on_hold = view.focus.get().and_then(|row| hold_rows.get(row).ok());
             match on_hold.map(|row| row.thing) {
                 Some(Thing::Crystal(_)) => vec![KeyHint::PutBackCrystals],
-                Some(Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_)) => {
+                Some(
+                    Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) | Thing::DamagedPart(_),
+                ) => {
                     vec![KeyHint::PutBack]
                 }
                 None => Vec::new(),
@@ -1130,6 +1319,7 @@ fn link_columns(
     hold: Query<Entity, With<HoldList>>,
     slots: Query<(Entity, &SlotNode)>,
     ship_button: Query<Entity, With<ShipButton>>,
+    repair_button: Query<Entity, (With<RepairAllButton>, Without<InteractionDisabled>)>,
     launch: Single<Entity, With<LaunchButton>>,
     items: Query<(), With<ui::MenuItem>>,
     mut last_focused: Local<Option<Entity>>,
@@ -1213,13 +1403,23 @@ fn link_columns(
             lead(&mut navigation, slot, direction, to);
         }
     }
-    for (direction, to) in [
-        (CompassOctant::North, None),
-        (east, None),
-        (CompassOctant::South, Some(launch)),
-        (west, slot_beside(ship_button, false)),
+    // It is above the one that switches ships, while there is something to repair.
+    let repair_button = repair_button.single().ok();
+    for (button, above, below) in [
+        (Some(ship_button), repair_button, launch),
+        (repair_button, None, ship_button),
     ] {
-        lead(&mut navigation, ship_button, direction, to);
+        let Some(button) = button else {
+            continue;
+        };
+        for (direction, to) in [
+            (CompassOctant::North, above),
+            (east, None),
+            (CompassOctant::South, Some(below)),
+            (west, slot_beside(button, false)),
+        ] {
+            lead(&mut navigation, button, direction, to);
+        }
     }
     let back = last_focused
         .filter(|&item| items.contains(item))
@@ -1245,7 +1445,7 @@ mod tests {
 
     fn listed(draft: &LoadoutDraft, picked: Picked, spare: &[Thing]) -> StashContent {
         let count = |thing: Thing| spare.iter().filter(|&&own| own == thing).count() as u32;
-        stash_content(draft, picked, count)
+        stash_content(draft, picked, [], count)
     }
 
     #[test]
@@ -1447,5 +1647,105 @@ mod tests {
         assert_eq!(bench.loadout().weapon, WeaponKind::GrenadeLauncher);
         bench.quick_move(turret);
         assert_eq!(bench.loadout(), &Loadout::default());
+    }
+
+    fn worn_engine() -> DamagedPart {
+        DamagedPart {
+            module: Module::Engine(Engine::Large),
+            condition: ConditionPercent::new(60),
+        }
+    }
+    fn worn() -> Thing {
+        Thing::DamagedPart(worn_engine())
+    }
+
+    impl Bench {
+        /// With `things` in the stash, on the own ship with a worn engine.
+        fn with_worn_engine(things: &[Thing], credits: u32) -> Self {
+            let mut stashed = vec![worn()];
+            stashed.extend(things);
+            let mut bench = Self::new(&stashed);
+            let mut profiles = bench.app.world_mut().resource_mut::<LocalProfiles>();
+            let profile = &mut profiles.0[0].profile;
+            let mut crystals = Gear::default();
+            crystals.add(Thing::Crystal(CrystalKind::Common), credits);
+            profile.stash.put(&crystals);
+            profile.sell(Thing::Crystal(CrystalKind::Common), u32::MAX);
+            let (row, slot) = (bench.row(worn()), bench.slot(ShipSlot::SternEngine));
+            bench.confirm(row);
+            bench.confirm(slot);
+            assert_eq!(bench.draft().thing_in(ShipSlot::SternEngine), Some(worn()));
+            bench
+        }
+
+        fn stash(&self) -> &kyper_profile::Stash {
+            &self.app.world().resource::<LocalProfiles>().0[0]
+                .profile
+                .stash
+        }
+    }
+
+    #[test]
+    fn a_picked_damaged_part_offers_its_repair_first() {
+        let slot = ShipSlot::SternEngine;
+        let (fitted, _) = bare_draft().fitted(slot, worn()).unwrap();
+        let content = listed(&fitted, Picked::Slot(slot), &[ENGINE]);
+        let rows: Vec<StashRow> = content.rows.iter().map(|&(row, _)| row).collect();
+        assert_eq!(
+            rows,
+            [
+                StashRow::Repair(worn_engine()),
+                StashRow::Thing(ENGINE),
+                StashRow::Nothing
+            ]
+        );
+    }
+
+    /// On the ship by its slot, in the stash by its row, or all of them.
+    #[test]
+    fn damaged_parts_are_repaired_one_by_one_or_all_at_once() {
+        let cost = repair_cost(worn_engine());
+        let enough = 10 * cost as u32;
+        let left = |repairs: u64| u64::from(enough) - repairs * cost;
+
+        let mut bench = Bench::with_worn_engine(&[], enough);
+        let slot = bench.slot(ShipSlot::SternEngine);
+        let repair = (StashRow::Repair(worn_engine()), ui::MenuItem);
+        let repair = bench.app.world_mut().spawn(repair).id();
+        bench.confirm(slot);
+        bench.confirm(repair);
+        assert_eq!(bench.draft().thing_in(ShipSlot::SternEngine), Some(ENGINE));
+        assert_eq!(bench.stash().count(worn()), 0);
+        assert_eq!(bench.stash().credits(), left(1));
+
+        // The spare one, not the one on the ship.
+        let mut bench = Bench::with_worn_engine(&[worn()], enough);
+        let row = bench.row(worn());
+        bench.quick_move(row);
+        assert_eq!(bench.draft().thing_in(ShipSlot::SternEngine), Some(worn()));
+        assert_eq!(
+            (bench.stash().count(worn()), bench.stash().count(ENGINE)),
+            (1, 1)
+        );
+        assert_eq!(bench.stash().credits(), left(1));
+
+        let mut bench = Bench::with_worn_engine(&[worn()], enough);
+        let mut button = bench.app.world_mut().spawn(RepairAllButton);
+        let button = button.observe(repair_all).id();
+        bench.confirm(button);
+        assert_eq!(bench.draft().thing_in(ShipSlot::SternEngine), Some(ENGINE));
+        assert_eq!(
+            (bench.stash().count(worn()), bench.stash().count(ENGINE)),
+            (0, 2)
+        );
+        assert_eq!(bench.stash().credits(), left(2));
+
+        // Not some of them for what the credits pay.
+        let mut bench = Bench::with_worn_engine(&[worn()], cost as u32);
+        let mut button = bench.app.world_mut().spawn(RepairAllButton);
+        let button = button.observe(repair_all).id();
+        bench.confirm(button);
+        assert_eq!(bench.stash().count(worn()), 2);
+        assert_eq!(bench.stash().credits(), cost);
     }
 }

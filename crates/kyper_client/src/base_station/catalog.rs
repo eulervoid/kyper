@@ -32,6 +32,7 @@ impl ThingKind {
             Thing::Module(Module::Frame | Module::CargoPod | Module::Stern) => ThingKind::Hull,
             Thing::Module(Module::Engine(_)) => ThingKind::Engine,
             Thing::Module(Module::Jets(_)) => ThingKind::Jets,
+            Thing::DamagedPart(_) => ThingKind::of(thing.whole()),
         }
     }
 }
@@ -51,9 +52,24 @@ pub(super) fn things_by_kind_and_price() -> Vec<Thing> {
     things
 }
 
+/// Those with `damaged` parts, each after the whole one of its kind, the best first.
+pub(super) fn things_with_damaged(damaged: impl IntoIterator<Item = DamagedPart>) -> Vec<Thing> {
+    let mut damaged: Vec<DamagedPart> = damaged.into_iter().collect();
+    damaged.sort_by_key(|part| std::cmp::Reverse(part.condition));
+    let after = |thing: Thing| {
+        let same = damaged.iter().copied().map(Thing::DamagedPart);
+        same.filter(move |damaged| damaged.whole() == thing)
+    };
+    things_by_kind_and_price()
+        .into_iter()
+        .flat_map(|thing| [thing].into_iter().chain(after(thing)).collect::<Vec<_>>())
+        .collect()
+}
+
 /// What a thing does.
 pub(super) fn description(thing: Thing) -> &'static str {
     match thing {
+        Thing::DamagedPart(_) => description(thing.whole()),
         Thing::Crystal(CrystalKind::Common) => "MINED FROM ROCKS THAT GLOW TEAL.",
         Thing::Crystal(CrystalKind::Rare) => {
             "MINED FROM ROCKS THAT GLOW AMBER, AWAY FROM THE CENTRE."
@@ -227,6 +243,10 @@ pub(super) fn usage(
             "FIT IT, OR CARRY IT AS A SPARE. {} FIRES THE FITTED WEAPON, {} SWAPS IN THE NEXT SPARE.",
             buttons.fire, buttons.swap_weapon
         ),
+        Thing::DamagedPart(part) => format!(
+            "{}% LEFT: IT DOES LESS AND BREAKS SOONER UNTIL IT IS REPAIRED. LOST WITH THE SHIP.",
+            part.condition.percent()
+        ),
         Thing::Module(module) => {
             let effects = module_effects(module, modules, impact);
             let lost = "LOST WITH THE SHIP.";
@@ -269,5 +289,19 @@ mod tests {
         );
         assert_eq!(effects(Module::CargoPod), "1.60 KG OF HOLD");
         assert_eq!(effects(Module::Frame), "");
+    }
+
+    #[test]
+    fn damaged_parts_are_listed_after_whole_ones_like_them() {
+        let worn = |percent| DamagedPart {
+            module: Module::CargoPod,
+            condition: ConditionPercent::new(percent),
+        };
+        let things = things_with_damaged([worn(20), worn(70)]);
+        let pod = Thing::Module(Module::CargoPod);
+        let at = things.iter().position(|&thing| thing == pod).unwrap();
+        let after = [worn(70), worn(20)].map(Thing::DamagedPart);
+        assert_eq!(things[at + 1..][..2], after);
+        assert_eq!(things.len(), things_by_kind_and_price().len() + 2);
     }
 }

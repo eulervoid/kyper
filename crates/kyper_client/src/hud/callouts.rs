@@ -16,6 +16,8 @@
 //! labels on the same side stack outwards from the ship instead of overlapping, their
 //! leaders keeping their angle and growing longer.
 
+use std::borrow::Cow;
+
 use bevy::{ecs::system::SystemParam, prelude::*};
 use kyper_sim::prelude::*;
 
@@ -92,7 +94,7 @@ enum Room {
 struct Description {
     icon: Option<Icon>,
     color: Color,
-    name: &'static str,
+    name: Cow<'static, str>,
     detail: String,
     room: Room,
 }
@@ -132,12 +134,8 @@ fn describe_pickup(
     config: &HoldConfig,
     take: Option<&str>,
 ) -> Option<Description> {
-    let (thing, name) = match *pickup {
-        Pickup::Crystals { .. } => return None,
-        Pickup::Item(kind) => (Thing::Item(kind), ui::item_name(kind)),
-        Pickup::Weapon(kind) => (Thing::Weapon(kind), ui::weapon_name(kind)),
-        Pickup::Module(module) => (Thing::Module(module), ui::module_name(module)),
-    };
+    let thing = pickup.thing()?;
+    let name = ui::thing_name(thing);
     let weight = kilograms(config.grams(thing));
     let (detail, room) = if let Some(button) = take {
         (format!("{weight}  [{button}] TAKE"), Room::Fits)
@@ -163,7 +161,7 @@ fn describe_canister(canister: &Canister, config: &CanisterConfig) -> Descriptio
     Description {
         icon: None,
         color,
-        name: "CANISTER",
+        name: "CANISTER".into(),
         detail: format!("{} / {} UNITS", canister.crystals.units(), config.capacity),
         room: Room::Fits,
     }
@@ -608,7 +606,7 @@ fn spawn_callout(
             ))
             .id()
     });
-    let name = commands.spawn(text(description.name)).id();
+    let name = commands.spawn(text(&description.name)).id();
     let shelf = commands
         .spawn((
             part(),

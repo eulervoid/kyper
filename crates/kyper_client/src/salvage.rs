@@ -432,7 +432,21 @@ impl HoldCount {
             .into_iter()
             .filter(|&module| self.0.module_count(module) > before.0.module_count(module))
             .map(Pickup::Module);
-        crystals.chain(items).chain(weapons).chain(modules)
+        let mut damaged = self.0.damaged_parts.clone();
+        damaged.sort();
+        damaged.dedup();
+        let damaged = damaged
+            .into_iter()
+            .filter(|&part| {
+                let count = |gear: &Gear| gear.count_of(Thing::DamagedPart(part));
+                count(&self.0) > count(&before.0)
+            })
+            .map(Pickup::DamagedPart);
+        crystals
+            .chain(items)
+            .chain(weapons)
+            .chain(modules)
+            .chain(damaged)
     }
 }
 
@@ -487,7 +501,7 @@ fn watch_salvage(
                     Pickup::Weapon(WeaponKind::Cannon) => &assets.cannon,
                     Pickup::Weapon(WeaponKind::ChargeCannon) => &assets.charge_cannon,
                     Pickup::Weapon(WeaponKind::GrenadeLauncher) => &assets.grenade_launcher,
-                    Pickup::Module(_) => &assets.module,
+                    Pickup::Module(_) | Pickup::DamagedPart(_) => &assets.module,
                 };
                 commands.spawn((
                     Name::new("Reeled loot"),

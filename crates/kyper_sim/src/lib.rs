@@ -67,6 +67,7 @@ pub mod slice;
 pub mod smoke;
 pub mod tally;
 pub mod transport;
+pub mod turn_assist;
 pub mod weapon;
 pub mod weld;
 
@@ -147,6 +148,7 @@ pub mod prelude {
         BeaconCharge, CONTAINERS, Container, Course, Lane, Transport, TransportConfig,
         TransportState, WarpOut,
     };
+    pub use crate::turn_assist::{HullTurn, TurnAssist, TurnAssistConfig};
     pub use crate::weapon::{
         Cannon, CannonConfig, Charge, ChargeCannon, ChargeCannonConfig, GrenadeLauncher,
         GrenadeLauncherConfig, Heat, HitSurface, MiningLaser, MiningLaserBeam, MiningLaserConfig,

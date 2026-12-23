@@ -85,6 +85,8 @@
 //! `KYPER_COLLISION_ASSIST=on|off` sets whether players' ships brake by themselves before
 //! obstacles (local matches and `KYPER_HOST`, also `kyper_server`; on a joined server, its
 //! setting counts). The tuning panel switches it during a local match.
+//! `KYPER_TURN_ASSIST=on|off` does the same for whether the hull waits with its turn towards
+//! the thrust (TWIN-STICK and POINT) while an obstacle is in the way.
 //! `KYPER_NOTICES=1` keeps the longest notices showing in every view's notice area, and
 //! the longest salvage and canister prompts in its prompt slot, to check that nothing in
 //! the HUD draws over anything else.
@@ -176,6 +178,7 @@ pub fn plugin(app: &mut App) {
         }
     }
     app.insert_resource(CollisionAssistConfig::from_env());
+    app.insert_resource(TurnAssistConfig::from_env());
     if std::env::var_os("KYPER_RENDER_STATS").is_some() {
         app.add_plugins((
             bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(),

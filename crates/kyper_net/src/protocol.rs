@@ -269,8 +269,9 @@ impl Plugin for ProtocolPlugin {
         app.component::<Ship>().replicate();
         // Fixed for a ship's life; each side builds the stats and physics from it.
         app.component::<Fitting>().replicate();
-        // The server's switch, for players' ships: every side brakes the same ones.
+        // The server's switches, for players' ships: every side assists the same ones.
         app.component::<CollisionAssist>().replicate();
+        app.component::<TurnAssist>().replicate();
         app.component::<Asteroid>().replicate();
         app.component::<AsteroidShape>().replicate();
 
@@ -301,6 +302,7 @@ impl Plugin for ProtocolPlugin {
             });
         app.component::<Weapons>().replicate().predict();
         app.component::<Brake>().replicate().predict();
+        app.component::<HullTurn>().replicate().predict();
         // Set by the server's EMPs; counted down on every side.
         app.component::<ShipControls>().replicate().predict();
         app.component::<PreviousShipInput>().replicate().predict();
@@ -707,15 +709,24 @@ mod tests {
         }
         assert!(bodies > marked_spots.len() + 1, "the match has no bodies");
 
-        // The server's collision assist switch counts, also one flipped during the match.
-        for assist in [CollisionAssist::On, CollisionAssist::Off] {
+        // The server's assist switches count, also ones flipped during the match.
+        for (assist, turn_assist) in [
+            (CollisionAssist::On, TurnAssist::Off),
+            (CollisionAssist::Off, TurnAssist::On),
+        ] {
             server
                 .world_mut()
                 .resource_mut::<CollisionAssistConfig>()
                 .player_ships = assist;
+            server
+                .world_mut()
+                .resource_mut::<TurnAssistConfig>()
+                .player_ships = turn_assist;
             update_until(&mut server, &mut client, "the switch", |_, client| {
-                on_client(client, ship)
-                    .is_some_and(|copy| client.get::<CollisionAssist>(copy) == Some(&assist))
+                on_client(client, ship).is_some_and(|copy| {
+                    client.get::<CollisionAssist>(copy) == Some(&assist)
+                        && client.get::<TurnAssist>(copy) == Some(&turn_assist)
+                })
             });
         }
     }

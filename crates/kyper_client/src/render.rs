@@ -7,6 +7,7 @@
 //! scavengers and nests are drawn only in the views whose player sees or glimpses them, as
 //! faintly as they are glimpsed (`crate::glimpse`).
 
+use avian2d::prelude::Position;
 use bevy::{
     app::{HierarchyPropagatePlugin, Propagate, PropagateSet},
     asset::RenderAssetUsages,
@@ -2400,7 +2401,7 @@ fn draw_guard_arrival_pointers<const VIEW: usize>(
     mut gizmos: Gizmos<PointerGizmos<VIEW>>,
     views: Query<(&PlayerView, &Camera, &GlobalTransform)>,
     active_ships: Query<(), (With<Ship>, Without<ShipInactive>)>,
-    arrivals: Query<&Transform, With<GuardArrival>>,
+    arrivals: Query<&Position, With<GuardArrival>>,
 ) {
     let Some((view, camera, camera_transform)) = views.iter().find(|(view, ..)| view.index == VIEW)
     else {
@@ -2412,10 +2413,10 @@ fn draw_guard_arrival_pointers<const VIEW: usize>(
     let Some(pointers) = EdgePointers::new(camera, camera_transform) else {
         return;
     };
-    for transform in &arrivals {
+    for position in &arrivals {
         pointers.draw(
             &mut gizmos,
-            transform.translation.truncate(),
+            position.0,
             crate::guards::GUARD_ACCENT,
             PointerWeight::Bold,
         );

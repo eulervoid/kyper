@@ -15199,12 +15199,12 @@ fn a_damaged_part_works_worse_until_it_breaks() {
     for _ in 0..3 {
         damage_parts(&mut app, ship, 0.3, is_engine);
         let now = force(&app);
-        assert!(now < before && now > 0.3 * 60.0, "{now} after {before}");
+        assert!(now < before && now > 0.3 * 15_000.0, "{now} after {before}");
         before = now;
     }
     damage_parts(&mut app, ship, 0.3, is_engine);
     assert!(part_conditions(&app, ship, is_engine)[0].is_gone());
-    assert!(force(&app) < 0.2 * 60.0, "only the jets are left");
+    assert!(force(&app) < 0.2 * 15_000.0, "only the jets are left");
     let collider = app.world().entity(ship).get_ref::<Collider>().unwrap();
     assert_eq!(collider.last_changed(), built, "not rebuilt");
     let broken = app

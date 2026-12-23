@@ -3,7 +3,7 @@
 //! lengths because speeds, ranges, the camera and the arena are tuned to them
 //! (`docs/PLAN.md` §2.1).
 
-/// How many metres players read for one in the sim: a ship 3.3 m long there reads as 6.5 m,
+/// How many metres players read for one in the sim: the free ship, 3.8 m long there, reads as 7.6 m,
 /// which suits its weight.
 const LENGTH_SCALE: f32 = 2.0;
 

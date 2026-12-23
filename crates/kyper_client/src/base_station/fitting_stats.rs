@@ -278,7 +278,7 @@ mod tests {
         assert_eq!(power.value, "6 / 18");
         spine.stern.engine = None;
         // The jets push a little, enough to limp home on.
-        assert_eq!(stat(&spine, "ACCELERATION").value, "2 M/S²");
+        assert_eq!(stat(&spine, "ACCELERATION").value, "4.8 M/S²");
     }
 
     /// The stock fittings' bars end within their scales.

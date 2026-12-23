@@ -8,12 +8,16 @@
 //! [`DraftProblem`]s say what is left to do. Whenever a draft can fly, it becomes the profile's
 //! loadout ([`LoadoutDrafts::set`]), so the profile keeps the last one that did; Launch and
 //! Ready wait for every draft to fly.
+//!
+//! A slot remembers the condition of its part. Once the stash has none like it any more (it broke
+//! in the match, or was repaired) a whole one takes its place if there is one, as in
+//! `Stash::fit`, and otherwise the slot is empty.
 
 use std::collections::BTreeMap;
 
 use bevy::prelude::*;
 use kyper_net::protocol::ProfileRequest;
-use kyper_profile::Stash;
+use kyper_profile::{Stash, repair_cost};
 use kyper_sim::fitting::{Bow, Core, Engine, FittingError, Jets, Segment, Spine, Stern};
 use kyper_sim::prelude::*;
 
@@ -35,10 +39,7 @@ impl LoadoutDrafts {
         let profile = profiles.get(player)?;
         Some(match self.0.get(&player) {
             Some(changed) => changed.held_by(&profile.stash),
-            None => {
-                let (hold_config, modules) = (&profiles.hold_config, &profiles.modules);
-                LoadoutDraft::of(&profile.stash.fit(&profile.loadout, hold_config, modules))
-            }
+            None => LoadoutDraft::of(&profile.loadout).held_by(&profile.stash),
         })
     }
 
@@ -55,6 +56,46 @@ impl LoadoutDrafts {
             profiles.change(player, [ProfileRequest::SetLoadout(loadout)]);
         }
     }
+
+    /// Repairs `parts` of the stash of `player`, whose draft is `repaired` then; does nothing
+    /// if the credits don't pay for all of them.
+    pub(super) fn repair(
+        &mut self,
+        player: usize,
+        parts: Vec<DamagedPart>,
+        repaired: LoadoutDraft,
+        profiles: &mut Profiles,
+    ) {
+        let credits = profiles
+            .get(player)
+            .map_or(0, |profile| profile.stash.credits());
+        if parts.is_empty() || credits < repair_costs(&parts) {
+            return;
+        }
+        let loadout = repaired.loadout(&profiles.hold_config, &profiles.modules);
+        let set_loadout = loadout.ok().map(ProfileRequest::SetLoadout);
+        // As it is, not only what the stash holds by now: once joined, the server has yet to
+        // repair them.
+        self.0.insert(player, repaired);
+        let repairs = parts.into_iter().map(ProfileRequest::Repair);
+        profiles.change(player, repairs.chain(set_loadout));
+    }
+}
+
+/// What repairing all of `parts` costs.
+pub(super) fn repair_costs(parts: &[DamagedPart]) -> u64 {
+    parts.iter().copied().map(repair_cost).sum()
+}
+
+/// All damaged parts of `stash`, those the loadout takes included.
+pub(super) fn all_damaged_parts(stash: &Stash) -> Vec<DamagedPart> {
+    stash
+        .damaged_parts()
+        .flat_map(|part| {
+            let count = stash.count(Thing::DamagedPart(part));
+            std::iter::repeat_n(part, count as usize)
+        })
+        .collect()
 }
 
 /// Which ship a player flies.
@@ -80,15 +121,51 @@ pub(super) struct LoadoutDraft {
 struct OwnShip {
     weapon: Option<WeaponKind>,
     bow: Option<Bow>,
-    bow_jets: Option<Jets>,
+    bow_jets: Option<DraftPart<Jets>>,
     /// Between the bow and the core, front to back.
-    fore: Vec<Segment>,
+    fore: Vec<DraftSegment>,
     core: Option<Core>,
     /// Between the core and the stern, front to back.
-    aft: Vec<Segment>,
+    aft: Vec<DraftSegment>,
     has_stern: bool,
-    stern_engine: Option<Engine>,
-    stern_jets: Option<Jets>,
+    stern_engine: Option<DraftPart<Engine>>,
+    stern_jets: Option<DraftPart<Jets>>,
+}
+
+/// An engine or a pair of jets, and its condition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DraftPart<Kind> {
+    kind: Kind,
+    condition: ConditionPercent,
+}
+
+/// A [`Segment`] with the condition of its parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DraftSegment {
+    Frame {
+        left: Option<DraftPart<Engine>>,
+        right: Option<DraftPart<Engine>>,
+    },
+    CargoPod(ConditionPercent),
+}
+
+impl DraftSegment {
+    fn segment(self) -> Segment {
+        match self {
+            DraftSegment::Frame { left, right } => Segment::Frame {
+                left: left.map(|engine| engine.kind),
+                right: right.map(|engine| engine.kind),
+            },
+            DraftSegment::CargoPod(_) => Segment::CargoPod,
+        }
+    }
+
+    fn thing(self) -> Thing {
+        match self {
+            DraftSegment::Frame { .. } => Thing::Module(Module::Frame),
+            DraftSegment::CargoPod(condition) => Thing::of_module(Module::CargoPod, condition),
+        }
+    }
 }
 
 /// Between the bow and the core, or between the core and the stern.
@@ -195,62 +272,120 @@ impl Section {
 }
 
 impl OwnShip {
-    fn of(spine: &Spine, weapon: WeaponKind) -> Self {
+    fn of(fitting: &LoadoutFitting, weapon: WeaponKind) -> Self {
+        let conditions = fitting.conditions();
+        // In the order of `Spine::breakable_modules`.
+        let mut next_part = 0;
+        let mut next_condition = || {
+            next_part += 1;
+            conditions.get(next_part - 1)
+        };
+        let fitting = fitting.fitting();
+        let spine = fitting.spine();
+        let engine = |engine: Option<Engine>, next: &mut dyn FnMut() -> ConditionPercent| {
+            engine.map(|kind| DraftPart {
+                kind,
+                condition: next(),
+            })
+        };
+        let [fore, aft] = [&spine.fore, &spine.aft].map(|segments| {
+            segments
+                .iter()
+                .map(|segment| match *segment {
+                    Segment::Frame { left, right } => DraftSegment::Frame {
+                        left: engine(left, &mut next_condition),
+                        right: engine(right, &mut next_condition),
+                    },
+                    Segment::CargoPod => DraftSegment::CargoPod(next_condition()),
+                })
+                .collect()
+        });
+        let stern_engine = engine(spine.stern.engine, &mut next_condition);
+        let [bow_jets, stern_jets] = [spine.bow_jets, spine.stern.jets].map(|kind| DraftPart {
+            kind,
+            condition: next_condition(),
+        });
         Self {
             weapon: Some(weapon),
             bow: Some(spine.bow),
-            bow_jets: Some(spine.bow_jets),
-            fore: spine.fore.clone(),
+            bow_jets: Some(bow_jets),
+            fore,
             core: Some(spine.core),
-            aft: spine.aft.clone(),
+            aft,
             has_stern: true,
-            stern_engine: spine.stern.engine,
-            stern_jets: Some(spine.stern.jets),
+            stern_engine,
+            stern_jets: Some(stern_jets),
         }
     }
 
     /// The ship with basic parts in the empty slots, but no engine it lacks: what is drawn
     /// and what its stats are of. The ship itself if none is empty.
     fn spine(&self) -> Spine {
+        let segments = |segments: &[DraftSegment]| {
+            let segments = segments.iter().copied();
+            segments.map(DraftSegment::segment).collect()
+        };
+        let jets = |jets: Option<DraftPart<Jets>>| jets.map(|jets| jets.kind).unwrap_or_default();
         Spine {
             bow: self.bow.unwrap_or_default(),
-            bow_jets: self.bow_jets.unwrap_or_default(),
-            fore: self.fore.clone(),
+            bow_jets: jets(self.bow_jets),
+            fore: segments(&self.fore),
             core: self.core.unwrap_or_default(),
-            aft: self.aft.clone(),
+            aft: segments(&self.aft),
             stern: Stern {
-                engine: self.stern_engine,
-                jets: self.stern_jets.unwrap_or_default(),
+                engine: self.stern_engine.map(|engine| engine.kind),
+                jets: jets(self.stern_jets),
             },
         }
     }
 
-    fn segments(&self, section: Section) -> &Vec<Segment> {
+    /// The conditions of the parts of [`Self::spine`].
+    fn conditions(&self) -> FittedConditions {
+        let whole = ConditionPercent::WHOLE;
+        let segments = self.fore.iter().chain(&self.aft);
+        let segments = segments.flat_map(|segment| match *segment {
+            DraftSegment::Frame { left, right } => {
+                [left, right].map(|engine| engine.map(|engine| engine.condition))
+            }
+            DraftSegment::CargoPod(condition) => [Some(condition), None],
+        });
+        let engine = self.stern_engine.map(|engine| engine.condition);
+        let jets = [self.bow_jets, self.stern_jets]
+            .map(|jets| Some(jets.map_or(whole, |jets| jets.condition)));
+        FittedConditions::new(segments.chain([engine]).chain(jets).flatten())
+    }
+
+    fn segments(&self, section: Section) -> &Vec<DraftSegment> {
         match section {
             Section::Fore => &self.fore,
             Section::Aft => &self.aft,
         }
     }
 
-    fn segments_mut(&mut self, section: Section) -> &mut Vec<Segment> {
+    fn segments_mut(&mut self, section: Section) -> &mut Vec<DraftSegment> {
         match section {
             Section::Fore => &mut self.fore,
             Section::Aft => &mut self.aft,
         }
     }
 
-    fn flank_engine(&self, segment: SegmentSlot, flank: Flank) -> Option<Engine> {
+    fn flank_engine(&self, segment: SegmentSlot, flank: Flank) -> Option<DraftPart<Engine>> {
         match self.segments(segment.section).get(segment.index)? {
-            Segment::Frame { left, right } => match flank {
+            DraftSegment::Frame { left, right } => match flank {
                 Flank::Left => *left,
                 Flank::Right => *right,
             },
-            Segment::CargoPod => None,
+            DraftSegment::CargoPod(_) => None,
         }
     }
 
-    fn set_flank_engine(&mut self, segment: SegmentSlot, flank: Flank, engine: Option<Engine>) {
-        if let Some(Segment::Frame { left, right }) =
+    fn set_flank_engine(
+        &mut self,
+        segment: SegmentSlot,
+        flank: Flank,
+        engine: Option<DraftPart<Engine>>,
+    ) {
+        if let Some(DraftSegment::Frame { left, right }) =
             self.segments_mut(segment.section).get_mut(segment.index)
         {
             match flank {
@@ -269,8 +404,8 @@ impl OwnShip {
                 .flat_map(move |(index, segment)| {
                     let slot = SegmentSlot { section, index };
                     let flanks = match segment {
-                        Segment::Frame { .. } => [Flank::Left, Flank::Right].map(Some),
-                        Segment::CargoPod => [None; 2],
+                        DraftSegment::Frame { .. } => [Flank::Left, Flank::Right].map(Some),
+                        DraftSegment::CargoPod(_) => [None; 2],
                     };
                     let engines = flanks.into_iter().flatten();
                     [ShipSlot::Segment(slot)]
@@ -292,69 +427,85 @@ impl OwnShip {
     }
 
     fn thing_in(&self, slot: ShipSlot) -> Option<Thing> {
-        let module = match slot {
-            ShipSlot::Weapon => return self.weapon.map(Thing::Weapon),
-            ShipSlot::Bow => self.bow.map(Module::Bow),
-            ShipSlot::BowJets => self.bow_jets.map(Module::Jets),
-            ShipSlot::Segment(SegmentSlot { section, index }) => {
-                self.segments(section).get(index).map(Segment::module)
-            }
-            ShipSlot::FlankEngine(segment, flank) => {
-                self.flank_engine(segment, flank).map(Module::Engine)
-            }
-            ShipSlot::NewSegment(_) => None,
-            ShipSlot::Core => self.core.map(Module::Core),
-            ShipSlot::Stern => self.has_stern.then_some(Module::Stern),
-            ShipSlot::SternEngine => self.stern_engine.map(Module::Engine),
-            ShipSlot::SternJets => self.stern_jets.map(Module::Jets),
+        let engine = |engine: DraftPart<Engine>| {
+            Thing::of_module(Module::Engine(engine.kind), engine.condition)
         };
-        module.map(Thing::Module)
+        let jets =
+            |jets: DraftPart<Jets>| Thing::of_module(Module::Jets(jets.kind), jets.condition);
+        match slot {
+            ShipSlot::Weapon => self.weapon.map(Thing::Weapon),
+            ShipSlot::Bow => self.bow.map(|bow| Thing::Module(Module::Bow(bow))),
+            ShipSlot::BowJets => self.bow_jets.map(jets),
+            ShipSlot::Segment(SegmentSlot { section, index }) => {
+                let segment = self.segments(section).get(index).copied();
+                segment.map(DraftSegment::thing)
+            }
+            ShipSlot::FlankEngine(segment, flank) => self.flank_engine(segment, flank).map(engine),
+            ShipSlot::NewSegment(_) => None,
+            ShipSlot::Core => self.core.map(|core| Thing::Module(Module::Core(core))),
+            ShipSlot::Stern => self.has_stern.then_some(Thing::Module(Module::Stern)),
+            ShipSlot::SternEngine => self.stern_engine.map(engine),
+            ShipSlot::SternJets => self.stern_jets.map(jets),
+        }
     }
 
     /// Puts `thing` into `slot`, instead of what is there. Returns the slot it is in then (a
     /// new segment gets one of its own), or `None` if it doesn't fit there.
     fn fit(&mut self, slot: ShipSlot, thing: Thing) -> Option<ShipSlot> {
-        match (slot, thing) {
-            (ShipSlot::Weapon, Thing::Weapon(kind)) => self.weapon = Some(kind),
-            (ShipSlot::Bow, Thing::Module(Module::Bow(bow))) => self.bow = Some(bow),
-            (ShipSlot::BowJets, Thing::Module(Module::Jets(jets))) => self.bow_jets = Some(jets),
-            (ShipSlot::SternJets, Thing::Module(Module::Jets(jets))) => {
-                self.stern_jets = Some(jets);
+        let (module, condition) = match (slot, thing) {
+            (ShipSlot::Weapon, Thing::Weapon(kind)) => {
+                self.weapon = Some(kind);
+                return Some(slot);
             }
-            (ShipSlot::Core, Thing::Module(Module::Core(core))) => self.core = Some(core),
-            (ShipSlot::Stern, Thing::Module(Module::Stern)) => self.has_stern = true,
-            (ShipSlot::SternEngine, Thing::Module(Module::Engine(engine))) => {
-                self.stern_engine = Some(engine);
+            (_, thing) => thing.as_module()?,
+        };
+        match (slot, module) {
+            (ShipSlot::Bow, Module::Bow(bow)) => self.bow = Some(bow),
+            (ShipSlot::BowJets, Module::Jets(kind)) => {
+                self.bow_jets = Some(DraftPart { kind, condition });
             }
-            (ShipSlot::FlankEngine(segment, flank), Thing::Module(Module::Engine(engine))) => {
-                self.set_flank_engine(segment, flank, Some(engine));
+            (ShipSlot::SternJets, Module::Jets(kind)) => {
+                self.stern_jets = Some(DraftPart { kind, condition });
             }
-            (ShipSlot::Segment(SegmentSlot { section, index }), Thing::Module(module)) => {
-                let new = new_segment(module)?;
+            (ShipSlot::Core, Module::Core(core)) => self.core = Some(core),
+            (ShipSlot::Stern, Module::Stern) => self.has_stern = true,
+            (ShipSlot::SternEngine, Module::Engine(kind)) => {
+                self.stern_engine = Some(DraftPart { kind, condition });
+            }
+            (ShipSlot::FlankEngine(segment, flank), Module::Engine(kind)) => {
+                self.set_flank_engine(segment, flank, Some(DraftPart { kind, condition }));
+            }
+            (ShipSlot::Segment(SegmentSlot { section, index }), module) => {
+                let new = new_segment(module, condition)?;
                 let old = self.segments_mut(section).get_mut(index)?;
-                // The same kind keeps the engines on its flanks.
-                if old.module() != module {
-                    *old = new;
+                match (&old, new) {
+                    // A frame for a frame keeps the engines on its flanks.
+                    (DraftSegment::Frame { .. }, DraftSegment::Frame { .. }) => {}
+                    (DraftSegment::Frame { .. } | DraftSegment::CargoPod(_), new) => *old = new,
                 }
             }
-            (ShipSlot::NewSegment(section), Thing::Module(module)) => {
+            (ShipSlot::NewSegment(section), module) => {
                 let index = section.new_index(self);
                 self.segments_mut(section)
-                    .insert(index, new_segment(module)?);
+                    .insert(index, new_segment(module, condition)?);
                 return Some(ShipSlot::Segment(SegmentSlot { section, index }));
             }
             (
                 ShipSlot::Weapon
                 | ShipSlot::Bow
                 | ShipSlot::BowJets
-                | ShipSlot::Segment(_)
                 | ShipSlot::FlankEngine(..)
-                | ShipSlot::NewSegment(_)
                 | ShipSlot::Core
                 | ShipSlot::Stern
                 | ShipSlot::SternEngine
                 | ShipSlot::SternJets,
-                Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_),
+                Module::Bow(_)
+                | Module::Core(_)
+                | Module::Frame
+                | Module::CargoPod
+                | Module::Stern
+                | Module::Engine(_)
+                | Module::Jets(_),
             ) => return None,
         }
         Some(slot)
@@ -386,42 +537,64 @@ impl OwnShip {
         slot
     }
 
-    /// Empties the slots whose thing `keep` turns down.
+    /// Empties the slots whose thing `keep` turns down, but has a whole part in place of a
+    /// damaged one if it keeps that.
     fn retain(&mut self, mut keep: impl FnMut(Thing) -> bool) {
-        let mut module = |module: Module| keep(Thing::Module(module));
-        self.bow = self.bow.filter(|&bow| module(Module::Bow(bow)));
-        self.bow_jets = self.bow_jets.filter(|&jets| module(Module::Jets(jets)));
-        for segments in [&mut self.fore, &mut self.aft] {
-            segments.retain_mut(|segment| {
-                if !module(segment.module()) {
-                    return false;
-                }
-                match segment {
-                    Segment::Frame { left, right } => {
-                        for engine in [left, right] {
-                            *engine = engine.filter(|&engine| module(Module::Engine(engine)));
-                        }
-                    }
-                    Segment::CargoPod => {}
-                }
-                true
+        self.bow = self
+            .bow
+            .filter(|&bow| keep(Thing::Module(Module::Bow(bow))));
+        let mut kept_condition = |module: Module, condition: ConditionPercent| {
+            [condition, ConditionPercent::WHOLE]
+                .into_iter()
+                .find(|&condition| keep(Thing::of_module(module, condition)))
+        };
+        fn keep_part<Kind: Copy>(
+            part: &mut Option<DraftPart<Kind>>,
+            module: impl Fn(Kind) -> Module,
+            mut kept_condition: impl FnMut(Module, ConditionPercent) -> Option<ConditionPercent>,
+        ) {
+            *part = part.and_then(|DraftPart { kind, condition }| {
+                let condition = kept_condition(module(kind), condition)?;
+                Some(DraftPart { kind, condition })
             });
         }
-        self.core = self.core.filter(|&core| module(Module::Core(core)));
-        self.has_stern = self.has_stern && module(Module::Stern);
-        self.stern_jets = self.stern_jets.filter(|&jets| module(Module::Jets(jets)));
-        self.stern_engine = self
-            .stern_engine
-            .filter(|&engine| module(Module::Engine(engine)));
+        keep_part(&mut self.bow_jets, Module::Jets, &mut kept_condition);
+        for segments in [&mut self.fore, &mut self.aft] {
+            segments.retain_mut(|segment| match segment {
+                DraftSegment::Frame { left, right } => {
+                    if kept_condition(Module::Frame, ConditionPercent::WHOLE).is_none() {
+                        return false;
+                    }
+                    for engine in [left, right] {
+                        keep_part(engine, Module::Engine, &mut kept_condition);
+                    }
+                    true
+                }
+                DraftSegment::CargoPod(condition) => {
+                    let kept = kept_condition(Module::CargoPod, *condition);
+                    *condition = kept.unwrap_or(*condition);
+                    kept.is_some()
+                }
+            });
+        }
+        keep_part(&mut self.stern_jets, Module::Jets, &mut kept_condition);
+        keep_part(&mut self.stern_engine, Module::Engine, &mut kept_condition);
+        self.core = self
+            .core
+            .filter(|&core| keep(Thing::Module(Module::Core(core))));
+        self.has_stern = self.has_stern && keep(Thing::Module(Module::Stern));
         self.weapon = self.weapon.filter(|&kind| keep(Thing::Weapon(kind)));
     }
 }
 
 /// A segment of this kind with nothing on its flanks, if `module` is one.
-fn new_segment(module: Module) -> Option<Segment> {
+fn new_segment(module: Module, condition: ConditionPercent) -> Option<DraftSegment> {
     match module {
-        Module::Frame => Some(Segment::frame(None)),
-        Module::CargoPod => Some(Segment::CargoPod),
+        Module::Frame => Some(DraftSegment::Frame {
+            left: None,
+            right: None,
+        }),
+        Module::CargoPod => Some(DraftSegment::CargoPod(condition)),
         Module::Bow(_) | Module::Core(_) | Module::Stern | Module::Engine(_) | Module::Jets(_) => {
             None
         }
@@ -435,18 +608,18 @@ pub(super) const CRYSTALS_PER_STEP: u32 = 10;
 fn step_count(thing: Thing) -> u32 {
     match thing {
         Thing::Crystal(_) => CRYSTALS_PER_STEP,
-        Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) => 1,
+        Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) | Thing::DamagedPart(_) => 1,
     }
 }
 
 impl LoadoutDraft {
     pub(super) fn of(loadout: &Loadout) -> Self {
         // On the free ship, an own one to switch to starts out in its shape.
-        let own_ship = OwnShip::of(loadout.fitting.fitting().spine(), loadout.weapon);
+        let own_ship = OwnShip::of(&loadout.fitting, loadout.weapon);
         Self {
             ship: match loadout.fitting {
                 LoadoutFitting::Free => ShipChoice::Free,
-                LoadoutFitting::Owned(_) => ShipChoice::Own,
+                LoadoutFitting::Owned(..) => ShipChoice::Own,
             },
             free_ship_weapon: (loadout.fitting == LoadoutFitting::Free
                 && !loadout.has_free_cannon())
@@ -515,6 +688,37 @@ impl LoadoutDraft {
         }
     }
 
+    /// The condition of the parts of [`Self::spine`].
+    pub(super) fn conditions(&self) -> FittedConditions {
+        match self.ship {
+            ShipChoice::Free => FittedConditions::default(),
+            ShipChoice::Own => self.own_ship.conditions(),
+        }
+    }
+
+    /// The damaged part in `slot`.
+    pub(super) fn damaged_part_in(&self, slot: ShipSlot) -> Option<DamagedPart> {
+        match self.thing_in(slot)? {
+            Thing::DamagedPart(part) => Some(part),
+            Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) | Thing::Crystal(_) => None,
+        }
+    }
+
+    /// The damaged parts on the ship.
+    pub(super) fn damaged_parts(&self) -> Vec<DamagedPart> {
+        let slots = self.slots().into_iter();
+        slots
+            .filter_map(|slot| self.damaged_part_in(slot))
+            .collect()
+    }
+
+    /// The draft with the part in `slot` repaired.
+    pub(super) fn repaired(&self, slot: ShipSlot) -> Self {
+        self.damaged_part_in(slot)
+            .and_then(|part| self.fitted(slot, Thing::Module(part.module)))
+            .map_or_else(|| self.clone(), |(draft, _)| draft)
+    }
+
     /// Whether [`Self::spine`] has basic parts the ship lacks.
     pub(super) fn has_stand_ins(&self) -> bool {
         self.empty_slots().any(|slot| match slot {
@@ -572,7 +776,14 @@ impl LoadoutDraft {
                     draft.free_ship_weapon = Some(kind);
                     slot
                 }
-                (_, Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_)) => {
+                (
+                    _,
+                    Thing::Crystal(_)
+                    | Thing::Item(_)
+                    | Thing::Weapon(_)
+                    | Thing::Module(_)
+                    | Thing::DamagedPart(_),
+                ) => {
                     return None;
                 }
             },
@@ -633,10 +844,15 @@ impl LoadoutDraft {
             .saturating_sub(self.gear().count_of(thing))
     }
 
+    /// What the ship's parts give it in the condition they are in.
+    pub(super) fn output(&self, modules: &ModuleConfig) -> ShipOutput {
+        let stats = ShipStats::of_spine(&self.spine(), modules);
+        let conditions = PartConditions::of_fitted(&stats, &self.conditions());
+        stats.output(&conditions, modules)
+    }
+
     pub(super) fn hold_capacity_grams(&self, modules: &ModuleConfig) -> u32 {
-        ShipStats::of_spine(&self.spine(), modules)
-            .whole
-            .hold_capacity_grams
+        self.output(modules).hold_capacity_grams
     }
 
     /// The draft with a step more of `thing` in the hold ([`step_count`]), as far as `stash`
@@ -651,7 +867,7 @@ impl LoadoutDraft {
     ) -> Option<Self> {
         match thing {
             Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_) => {}
-            Thing::Module(_) => return None,
+            Thing::Module(_) | Thing::DamagedPart(_) => return None,
         }
         let free_grams = self
             .hold_capacity_grams(modules)
@@ -725,7 +941,8 @@ impl LoadoutDraft {
             .collect();
         let fitting = match self.ship {
             ShipChoice::Free => Ok(LoadoutFitting::Free),
-            ShipChoice::Own => Fitting::new(self.spine()).map(LoadoutFitting::Owned),
+            ShipChoice::Own => Fitting::new(self.spine())
+                .map(|fitting| LoadoutFitting::Owned(fitting, self.conditions())),
         };
         let has_core = !problems.contains(&DraftProblem::Empty(ShipSlot::Core));
         match fitting {
@@ -783,7 +1000,7 @@ pub(super) mod tests {
 
     fn owned(stock: StockFitting) -> Loadout {
         Loadout {
-            fitting: LoadoutFitting::Owned(stock.fitting()),
+            fitting: LoadoutFitting::whole(stock.fitting()),
             ..default()
         }
     }
@@ -1077,5 +1294,65 @@ pub(super) mod tests {
             loadout(&coreless),
             Err(vec![DraftProblem::Empty(ShipSlot::Core)])
         );
+    }
+
+    /// The light ship with its engine at 60 %, and a stash that holds just that.
+    fn worn_draft() -> (LoadoutDraft, Stash) {
+        let loadout = Loadout {
+            fitting: LoadoutFitting::Owned(
+                StockFitting::Light.fitting(),
+                FittedConditions::new([ConditionPercent::new(60)]),
+            ),
+            ..default()
+        };
+        let mut stash = Stash::default();
+        stash.put(&loadout.gear());
+        (LoadoutDraft::of(&loadout), stash)
+    }
+
+    fn worn_engine() -> DamagedPart {
+        DamagedPart {
+            module: Module::Engine(Engine::Large),
+            condition: ConditionPercent::new(60),
+        }
+    }
+
+    #[test]
+    fn a_damaged_part_flies_as_it_is_or_repaired() {
+        let (draft, stash) = worn_draft();
+        assert_eq!(draft.held_by(&stash), draft);
+        assert_eq!(draft.damaged_parts(), [worn_engine()]);
+        let picked = loadout(&draft).unwrap();
+        assert_eq!(picked.gear().damaged_parts, [worn_engine()]);
+        assert_eq!(LoadoutDraft::of(&picked), draft);
+
+        let whole = own_draft(StockFitting::Light).0;
+        assert_eq!(draft.repaired(ShipSlot::SternEngine), whole);
+        assert_eq!(draft.repaired(ShipSlot::Bow), draft, "nothing to repair");
+        let (_, modules) = configs();
+        let forward = |draft: &LoadoutDraft| draft.output(&modules).forward.force;
+        assert!(forward(&draft) < forward(&whole));
+    }
+
+    /// A whole part fills the slot of a damaged or broken one, but a damaged one is never put on
+    /// unasked.
+    #[test]
+    fn a_slot_takes_a_whole_spare_but_no_damaged_one() {
+        let (worn, _) = worn_draft();
+        let (whole, mut stash) = own_draft(StockFitting::Light);
+        assert_eq!(worn.held_by(&stash), whole);
+
+        assert_eq!(stash.take(&stash_gear(&[LARGE])), Ok(()));
+        stash.put(&stash_gear(&[Thing::DamagedPart(worn_engine())]));
+        let held = whole.held_by(&stash);
+        assert_eq!(held.thing_in(ShipSlot::SternEngine), None);
+        assert_eq!(
+            held.spare_count(&stash, Thing::DamagedPart(worn_engine())),
+            1
+        );
+        let empty = DraftProblem::Empty(ShipSlot::SternEngine);
+        assert_eq!(loadout(&held), Err(vec![empty]));
+        let damaged = Thing::DamagedPart(worn_engine());
+        assert_eq!(put(&held, ShipSlot::SternEngine, damaged), worn);
     }
 }

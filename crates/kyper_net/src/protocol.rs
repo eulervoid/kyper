@@ -104,6 +104,9 @@ pub enum ProfileRequest {
     /// Sell up to `count` of a thing from the stash for half its price each
     /// (`kyper_profile::sell_price`), as far as it holds more of them than the loadout takes.
     Sell { thing: Thing, count: u32 },
+    /// Make one damaged part of the stash whole for its cost (`kyper_profile::repair_cost`), if
+    /// the credits are enough.
+    Repair(DamagedPart),
 }
 
 impl ProfileRequest {
@@ -119,6 +122,9 @@ impl ProfileRequest {
             }
             ProfileRequest::Sell { thing, count } => {
                 profile.sell(thing, count);
+            }
+            ProfileRequest::Repair(part) => {
+                profile.stash.repair(part);
             }
         }
     }

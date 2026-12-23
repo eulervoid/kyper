@@ -1804,7 +1804,7 @@ fn loose_units(app: &mut App) -> u32 {
     q.iter(app.world())
         .map(|pickup| match pickup {
             Pickup::Crystals { units, .. } => *units,
-            Pickup::Item(_) | Pickup::Weapon(_) | Pickup::Module(_) => 0,
+            Pickup::Item(_) | Pickup::Weapon(_) | Pickup::Module(_) | Pickup::DamagedPart(_) => 0,
         })
         .sum()
 }
@@ -9676,7 +9676,10 @@ fn ship_death_drops_items() {
         .iter(app.world())
         .filter_map(|pickup| match pickup {
             Pickup::Item(kind) => Some(*kind),
-            Pickup::Crystals { .. } | Pickup::Weapon(_) | Pickup::Module(_) => None,
+            Pickup::Crystals { .. }
+            | Pickup::Weapon(_)
+            | Pickup::Module(_)
+            | Pickup::DamagedPart(_) => None,
         })
         .collect();
     dropped.sort_by_key(|kind| *kind as u8);
@@ -9762,7 +9765,10 @@ fn a_found_weapon_goes_into_the_hold_swaps_in_and_drops_on_death() {
         .iter(app.world())
         .filter_map(|(entity, pickup)| match pickup {
             Pickup::Weapon(kind) => Some((entity, *kind)),
-            Pickup::Crystals { .. } | Pickup::Item(_) | Pickup::Module(_) => None,
+            Pickup::Crystals { .. }
+            | Pickup::Item(_)
+            | Pickup::Module(_)
+            | Pickup::DamagedPart(_) => None,
         })
         .collect();
     let [(cannon, WeaponKind::ChargeCannon)] = dropped[..] else {
@@ -10012,6 +10018,7 @@ fn wreck_hatches_hold_weapons_and_modules_at_their_odds() {
                     large_cores += 1;
                 }
             }
+            Loot::DamagedPart(_) => panic!("wrecks hold whole modules"),
             Loot::Nothing | Loot::Item(_) | Loot::Crystals { .. } => {}
         }
     }
@@ -12037,7 +12044,7 @@ fn client_leaves_despawns_to_the_server() {
 /// The light stock fitting of own modules, a grenade launcher and a shield charge.
 fn test_loadout() -> Loadout {
     Loadout {
-        fitting: LoadoutFitting::Owned(StockFitting::Light.fitting()),
+        fitting: LoadoutFitting::whole(StockFitting::Light.fitting()),
         weapon: WeaponKind::GrenadeLauncher,
         carried: Gear {
             items: vec![ItemKind::ShieldCharge],
@@ -12358,7 +12365,7 @@ fn an_ai_ship_starts_with_gear_of_its_own_and_drops_it() {
     let fitting = app.world().get::<Fitting>(ship).unwrap().clone();
     assert_eq!(fitting.spine().bow, Bow::Ram);
     assert_eq!(fitting.spine().segment_count(), 0, "the light shape");
-    assert_eq!(loadout.fitting, LoadoutFitting::Owned(fitting.clone()));
+    assert_eq!(loadout.fitting, LoadoutFitting::whole(fitting.clone()));
     assert_eq!(loadout.carried.items, [ItemKind::MiningRig]);
     assert_eq!(item_count(&app, ship, ItemKind::MiningRig), 1);
     assert_eq!(taken_in(&app, ship), loadout.gear());
@@ -12377,6 +12384,7 @@ fn an_ai_ship_starts_with_gear_of_its_own_and_drops_it() {
             Pickup::Weapon(kind) => dropped_weapons.push(*kind),
             Pickup::Module(module) => dropped_modules.push(*module),
             Pickup::Item(kind) => dropped_items.push(*kind),
+            Pickup::DamagedPart(part) => panic!("{part:?} of an unhurt ship"),
             Pickup::Crystals { .. } => {}
         }
     }
@@ -15024,10 +15032,18 @@ fn a_repair_kit_mends_damaged_parts_but_no_broken_one() {
     assert!(part_conditions(&app, ship, is_engine)[0].is_gone());
 }
 
-/// The haul lists the condition of an own ship's parts, for what repairs will cost. The
+/// A `share` (%) of a part.
+fn damaged_part(module: Module, percent: u8) -> DamagedPart {
+    DamagedPart {
+        module,
+        condition: ConditionPercent::new(percent),
+    }
+}
+
+/// Damaged parts come out damaged, broken ones not at all, and the haul tells which is which. The
 /// free ship's aren't the player's.
 #[test]
-fn an_extracted_own_ship_lists_the_condition_of_its_parts() {
+fn an_extracted_own_ship_brings_out_what_is_left_of_its_parts() {
     for own in [true, false] {
         let mut app = small_arena_app();
         let at = Vec2::new(0.0, -12.0);
@@ -15038,6 +15054,7 @@ fn an_extracted_own_ship_lists_the_condition_of_its_parts() {
         };
         app.update();
         damage_parts(&mut app, ship, 0.5, is_jets);
+        damage_parts(&mut app, ship, 1.0, is_engine);
         let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
         app.world_mut().entity_mut(ship).insert(ShipInput {
             steering: Steering::Absolute {
@@ -15045,21 +15062,125 @@ fn an_extracted_own_ship_lists_the_condition_of_its_parts() {
             },
             ..default()
         });
-        run_until(&mut app, 64 * 25, |app| {
+        run_until(&mut app, 64 * 60, |app| {
             app.world().get_entity(transport).is_err()
         });
         let haul = app.world().get::<Haul>(ship).unwrap();
-        let conditions: Vec<(Module, f32)> = haul
+        let parts: Vec<(Module, Option<u8>)> = haul
             .extracted_parts
             .iter()
-            .map(|part| (part.module, part.condition.fraction()))
+            .map(|part| (part.module, part.condition.map(ConditionPercent::percent)))
             .collect();
-        let jets = (Module::Jets(Jets::Basic), 0.5);
-        let expected = if own {
-            vec![(Module::Engine(Engine::Large), 1.0), jets, jets]
+        let jets = Module::Jets(Jets::Basic);
+        if own {
+            let engine = Module::Engine(Engine::Large);
+            assert_eq!(parts, [(engine, None), (jets, Some(50)), (jets, Some(50))]);
+            assert_eq!(haul.extracted.damaged_parts, [damaged_part(jets, 50); 2]);
+            let mut whole = haul.extracted.modules.clone();
+            whole.sort();
+            let hull = [
+                Module::Bow(Bow::Basic),
+                Module::Core(Core::Basic),
+                Module::Stern,
+            ];
+            assert_eq!(whole, hull);
         } else {
-            vec![]
+            assert_eq!(parts, []);
+            assert!(haul.extracted.damaged_parts.is_empty());
+        }
+    }
+}
+
+/// An unrepaired part starts the match as it is; the loadout says so and nothing else does. A free
+/// ship is whole.
+#[test]
+fn a_ship_starts_with_the_damage_its_loadout_has() {
+    let mut app = empty_app();
+    let percents = [60, 100, 25].map(ConditionPercent::new);
+    // The fitting ships are spawned with, too: it is built anew all the same.
+    let loadout = Loadout {
+        fitting: LoadoutFitting::Owned(
+            StockFitting::Medium.fitting(),
+            FittedConditions::new(percents),
+        ),
+        ..default()
+    };
+    app.world_mut()
+        .resource_mut::<MatchSettings>()
+        .loadouts
+        .insert("P1".into(), loadout.clone());
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.world_mut().entity_mut(ship).insert(Name::new("P1"));
+    let free = spawn_test_ship(&mut app, Vec2::new(10.0, 0.0));
+    app.update();
+    app.update();
+
+    let left = |ship| -> Vec<u8> {
+        let conditions = part_conditions(&app, ship, |_| true);
+        let percents = conditions.iter().map(ConditionPercent::of);
+        percents.map(|percent| percent.unwrap().percent()).collect()
+    };
+    // The pod, the engine, the bow's jets, and the stern's beyond the list.
+    assert_eq!(left(ship), [60, 100, 25, 100]);
+    assert_eq!(left(free), [100; 4]);
+    let capacity = |ship| app.world().get::<Hold>(ship).unwrap().capacity_grams();
+    let modules = app.world().resource::<ModuleConfig>();
+    assert!(capacity(ship) < capacity(free), "a damaged pod holds less");
+    assert_eq!(capacity(ship), loadout.fitting.hold_capacity_grams(modules));
+    let taken_in = taken_in(&app, ship);
+    let pod = damaged_part(Module::CargoPod, 60);
+    let jets = damaged_part(Module::Jets(Jets::Basic), 25);
+    assert_eq!(taken_in.count_of(Thing::DamagedPart(pod)), 1);
+    assert_eq!(taken_in.count_of(Thing::DamagedPart(jets)), 1);
+}
+
+/// Loot off a ship is in the condition the fight left it in, whether it was destroyed or abandoned.
+#[test]
+fn what_a_ship_leaves_behind_is_as_damaged_as_it_was() {
+    use kyper_sim::salvage::{AbandonShip, DerelictLoot};
+    let jets = damaged_part(Module::Jets(Jets::Basic), 50);
+    for destroyed in [true, false] {
+        let mut app = empty_app();
+        let ship = spawn_outfitted_ship(&mut app, Vec2::ZERO);
+        damage_parts(&mut app, ship, 0.5, is_jets);
+        damage_parts(&mut app, ship, 1.0, is_engine);
+        let world = app.world_mut();
+        let loose: Vec<Thing> = if destroyed {
+            world.get_mut::<Health>(ship).unwrap().current = 0.5;
+            world.write_message(kyper_sim::health::Damage {
+                target: ship,
+                amount: 1.0,
+                // On the nose, which has no part that can break.
+                point: Vec2::Y * 3.0,
+                direction: Vec2::NEG_Y,
+                area: HitArea::Point,
+                source: None,
+            });
+            for _ in 0..3 {
+                app.update();
+            }
+            let mut pickups = app.world_mut().query::<&Pickup>();
+            pickups
+                .iter(app.world())
+                .filter_map(Pickup::thing)
+                .collect()
+        } else {
+            world.trigger(AbandonShip { entity: ship });
+            app.update();
+            let mut derelicts = app.world_mut().query::<&DerelictLoot>();
+            let loot = derelicts.single(app.world()).unwrap();
+            loot.0.iter().filter_map(|loot| loot.thing()).collect()
         };
-        assert_eq!(conditions, expected);
+        let count = |thing| loose.iter().filter(|&&dropped| dropped == thing).count();
+        assert_eq!(count(Thing::DamagedPart(jets)), 2, "{loose:?}");
+        assert_eq!(count(Thing::Module(jets.module)), 0);
+        assert!(
+            loose
+                .iter()
+                .filter_map(|thing| thing.as_module())
+                .all(|(module, _)| !is_engine(module)),
+            "the broken engine is gone"
+        );
+        assert_eq!(count(Thing::Module(Module::Stern)), 1);
     }
 }

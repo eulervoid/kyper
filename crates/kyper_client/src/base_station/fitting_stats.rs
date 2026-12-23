@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use kyper_sim::fitting::Spine;
 use kyper_sim::prelude::*;
 
-use super::{PageSet, loadout_tab::LoadoutView};
+use super::{PageSet, loadout_draft::LoadoutDraft, loadout_tab::LoadoutView};
 use crate::ui::{self, TEXT_SIZE, UiFont, colors};
 
 /// The value of the `line`th of the [`fitting_stats`], now or with the change shown.
@@ -59,10 +59,17 @@ fn show_fitting_stats(
     let Some(draft) = view.draft() else {
         return;
     };
-    let stats_of =
-        |spine: &Spine| fitting_stats(spine, &view.profiles.modules, &ship_config, &impact);
-    let now = stats_of(&draft.spine());
-    let with_change = stats_of(&view.changed_draft(&draft).unwrap_or(draft).spine());
+    let stats_of = |draft: &LoadoutDraft| {
+        fitting_stats(
+            &draft.spine(),
+            &draft.conditions(),
+            &view.profiles.modules,
+            &ship_config,
+            &impact,
+        )
+    };
+    let now = stats_of(&draft);
+    let with_change = stats_of(&view.changed_draft(&draft).unwrap_or(draft));
     for (&FittingStatLine(line), mut node) in &mut lines {
         let display = match now[line].applies || with_change[line].applies {
             true => Display::Flex,
@@ -184,17 +191,22 @@ const STAT_CAPTIONS: [&str; STAT_LINES] = [
     "BOW DEALS",
 ];
 
-/// What a ship built from `spine` comes out to, by the [`STAT_CAPTIONS`].
+/// What a ship built from `spine` comes out to with its parts in these `conditions`, by the
+/// [`STAT_CAPTIONS`].
 fn fitting_stats(
     spine: &Spine,
+    conditions: &FittedConditions,
     modules: &ModuleConfig,
     ship_config: &ShipConfig,
     impact: &ImpactConfig,
 ) -> [FittingStat; STAT_LINES] {
     let stats = ShipStats::of_spine(spine, modules);
+    let output = stats.output(&PartConditions::of_fitted(&stats, conditions), modules);
+    let acceleration = output.forward.force / stats.mass;
     let bow = impact.bow_impact(spine.bow);
-    let turn_rate = stats.top_turn_rate(ship_config).to_degrees();
-    let hold = stats.whole.hold_capacity_grams as f32 / 1000.0;
+    let turn_rate = ship_config.top_turn_rate(output.turn_torque / stats.angular_inertia);
+    let turn_rate = turn_rate.to_degrees();
+    let hold = output.hold_capacity_grams as f32 / 1000.0;
     let canisters = stats.canister_mounts.len();
     let (draw, budget) = (spine.power_draw(), spine.core.power_budget());
     let stat = |value, share| FittingStat {
@@ -204,21 +216,15 @@ fn fitting_stats(
     };
     [
         stat(format!("{:.1} KG", stats.mass), stats.mass / 10.0),
-        stat(
-            format!("{:.0} M/S²", stats.acceleration()),
-            stats.acceleration() / 80.0,
-        ),
+        stat(format!("{acceleration:.0} M/S²"), acceleration / 80.0),
         stat(format!("{turn_rate:.0} °/S"), turn_rate / 480.0),
         stat(
-            format!(
-                "{:.0}/{:.0} N",
-                stats.whole.forward.force, stats.whole.reverse.force
-            ),
-            stats.whole.forward.force / 300.0,
+            format!("{:.0}/{:.0} N", output.forward.force, output.reverse.force),
+            output.forward.force / 300.0,
         ),
         stat(
-            format!("{:.0} N", stats.whole.strafe.force),
-            stats.whole.strafe.force / 200.0,
+            format!("{:.0} N", output.strafe.force),
+            output.strafe.force / 200.0,
         ),
         stat(format!("{hold:.2} KG"), hold / 20.0),
         stat(canisters.to_string(), canisters as f32 / 10.0),
@@ -244,6 +250,7 @@ mod tests {
             .unwrap();
         fitting_stats(
             spine,
+            &FittedConditions::default(),
             &ModuleConfig::default(),
             &ShipConfig::default(),
             &ImpactConfig::default(),

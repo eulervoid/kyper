@@ -340,9 +340,10 @@ fn collections(situation: &Situation, world: &GoalWorld) -> impl Iterator<Item =
                 Pickup::Crystals { kind, units } => {
                     situation.sense.gain_from(Loot::Crystals { kind, units })
                 }
-                Pickup::Item(_) | Pickup::Weapon(_) | Pickup::Module(_) => {
-                    situation.sense.gain_of(pickup.thing()?)
-                }
+                Pickup::Item(_)
+                | Pickup::Weapon(_)
+                | Pickup::Module(_)
+                | Pickup::DamagedPart(_) => situation.sense.gain_of(pickup.thing()?),
             };
             (credits > 0.0).then(|| Job {
                 goal: AiGoal::Collect { pickup: entity },

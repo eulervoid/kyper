@@ -37,6 +37,7 @@ use crate::loadout::Loadout;
 use crate::match_loop::MatchState;
 use crate::megastructure::MegastructureFootprint;
 use crate::mine::{Harm, Mine, hazard_spots};
+use crate::part_damage::{DamagedPart, PartConditions};
 use crate::pickup::Pickup;
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
@@ -180,7 +181,7 @@ pub struct LootTable {
     pub charge_cannon: f32,
     pub grenade_launcher: f32,
     /// Modules (`docs/PLAN.md` §11.4), until crafting makes them: a ship carries them out to
-    /// the stash.
+    /// the stash. They are cargo, never fitted to the wreck, so they are whole.
     pub large_engine: f32,
     pub large_core: f32,
     pub fusion_core: f32,
@@ -263,8 +264,14 @@ pub enum Loot {
     Nothing,
     Item(ItemKind),
     Weapon(WeaponKind),
+    /// A whole one, which is all that is rolled ([`LootTable`]).
     Module(Module),
-    Crystals { kind: CrystalKind, units: u32 },
+    /// Out of a derelict ship.
+    DamagedPart(DamagedPart),
+    Crystals {
+        kind: CrystalKind,
+        units: u32,
+    },
 }
 
 impl Loot {
@@ -275,6 +282,7 @@ impl Loot {
             Loot::Item(kind) => Some(Pickup::Item(kind)),
             Loot::Weapon(kind) => Some(Pickup::Weapon(kind)),
             Loot::Module(module) => Some(Pickup::Module(module)),
+            Loot::DamagedPart(part) => Some(Pickup::DamagedPart(part)),
             Loot::Crystals { kind, units } => Some(Pickup::Crystals { kind, units }),
         }
     }
@@ -286,6 +294,7 @@ impl Loot {
             Loot::Item(kind) => Some(Thing::Item(kind)),
             Loot::Weapon(kind) => Some(Thing::Weapon(kind)),
             Loot::Module(module) => Some(Thing::Module(module)),
+            Loot::DamagedPart(part) => Some(Thing::DamagedPart(part)),
         }
     }
 }
@@ -651,7 +660,7 @@ fn abandon_ship(
             &AngularVelocity,
             &Hold,
             &Weapons,
-            &Loadout,
+            (&Loadout, &PartConditions),
             Has<ShipInactive>,
         ),
         With<Ship>,
@@ -659,8 +668,17 @@ fn abandon_ship(
     mut commands: Commands,
 ) {
     let ship = trigger.entity;
-    let Ok((fitting, position, rotation, velocity, spin, hold, weapons, loadout, inactive)) =
-        ships.get(ship)
+    let Ok((
+        fitting,
+        position,
+        rotation,
+        velocity,
+        spin,
+        hold,
+        weapons,
+        (loadout, conditions),
+        inactive,
+    )) = ships.get(ship)
     else {
         return;
     };
@@ -672,7 +690,7 @@ fn abandon_ship(
     // but not the free ship's cannon.
     let mut gear = hold.gear();
     gear.weapons.insert(0, weapons.fitted());
-    gear.modules.extend(loadout.fitting.modules());
+    gear.append(loadout.fitting.gear_left(conditions));
     loadout.leave_out_free_cannon(&mut gear);
     let loot: Vec<Loot> = gear
         .entries()
@@ -680,6 +698,7 @@ fn abandon_ship(
             Thing::Item(kind) => Loot::Item(kind),
             Thing::Weapon(kind) => Loot::Weapon(kind),
             Thing::Module(module) => Loot::Module(module),
+            Thing::DamagedPart(part) => Loot::DamagedPart(part),
             Thing::Crystal(kind) => Loot::Crystals { kind, units: count },
         })
         .collect();

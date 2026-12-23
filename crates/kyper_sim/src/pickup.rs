@@ -20,6 +20,7 @@ use crate::hold::{Hold, HoldConfig, Thing};
 use crate::item::ItemKind;
 use crate::loadout::Loadout;
 use crate::match_loop::MatchState;
+use crate::part_damage::{DamagedPart, PartConditions};
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive};
 use crate::weapon::{WeaponKind, Weapons};
@@ -72,7 +73,9 @@ pub enum Pickup {
     },
     Item(ItemKind),
     Weapon(WeaponKind),
+    /// A whole one.
     Module(Module),
+    DamagedPart(DamagedPart),
 }
 
 /// Whether a pickup is still there for anyone. The authoritative instance despawns a stowed
@@ -94,6 +97,7 @@ impl From<Thing> for Pickup {
             Thing::Item(kind) => Pickup::Item(kind),
             Thing::Weapon(kind) => Pickup::Weapon(kind),
             Thing::Module(module) => Pickup::Module(module),
+            Thing::DamagedPart(part) => Pickup::DamagedPart(part),
             Thing::Crystal(kind) => Pickup::Crystals { kind, units: 1 },
         }
     }
@@ -108,6 +112,7 @@ impl Pickup {
             Pickup::Item(kind) => Some(Thing::Item(kind)),
             Pickup::Weapon(kind) => Some(Thing::Weapon(kind)),
             Pickup::Module(module) => Some(Thing::Module(module)),
+            Pickup::DamagedPart(part) => Some(Thing::DamagedPart(part)),
         }
     }
 
@@ -118,6 +123,7 @@ impl Pickup {
             Pickup::Item(kind) => hold.fits(Thing::Item(kind), config),
             Pickup::Weapon(kind) => hold.fits(Thing::Weapon(kind), config),
             Pickup::Module(module) => hold.fits(Thing::Module(module), config),
+            Pickup::DamagedPart(part) => hold.fits(Thing::DamagedPart(part), config),
         }
     }
 }
@@ -177,6 +183,7 @@ pub(crate) fn spawn_pickup(
         Pickup::Item(_) => "Item",
         Pickup::Weapon(_) => "Weapon",
         Pickup::Module(_) => "Module",
+        Pickup::DamagedPart(_) => "Damaged part",
     };
     commands.spawn((
         Name::new(name),
@@ -190,7 +197,9 @@ pub(crate) fn spawn_pickup(
 }
 
 /// A destroyed ship spills its hold, its fitted weapon and its own modules, but neither the
-/// free ship's modules nor its cannon ([`Loadout::strip`]). Its crystals come out in
+/// free ship's modules nor its cannon ([`Loadout::strip`]). The modules are in the condition the
+/// fight left them in, and broken ones are gone: whole ones would be worth more than what was
+/// destroyed, and a friend picking them up would repair a ship for nothing. Its crystals come out in
 /// canisters, as many as they fill, not as a cloud of single crystals.
 pub(crate) fn drop_loot_of_destroyed_ships(
     mut commands: Commands,
@@ -203,6 +212,7 @@ pub(crate) fn drop_loot_of_destroyed_ships(
             &mut Hold,
             &mut Weapons,
             &Loadout,
+            &PartConditions,
             &Position,
             &LinearVelocity,
         ),
@@ -210,11 +220,12 @@ pub(crate) fn drop_loot_of_destroyed_ships(
     >,
 ) {
     for event in destroyed.read() {
-        let Ok((mut hold, mut weapons, loadout, position, velocity)) = ships.get_mut(event.entity)
+        let Ok((mut hold, mut weapons, loadout, conditions, position, velocity)) =
+            ships.get_mut(event.entity)
         else {
             continue;
         };
-        let mut gear = loadout.strip(&mut hold, &mut weapons);
+        let mut gear = loadout.strip(&mut hold, &mut weapons, conditions);
         // Each flies off its own way, a little out from the wreck.
         let fly_off = |rng: &mut SimRng, reach: f32| {
             let heading = Vec2::from_angle(rng.random_range(0.0..TAU));
@@ -263,7 +274,11 @@ pub(crate) fn pull_crystals(
     for (entity, pickup, mut forces) in &mut pickups {
         match pickup {
             Pickup::Crystals { units, .. } if *units > 0 => {}
-            Pickup::Crystals { .. } | Pickup::Item(_) | Pickup::Weapon(_) | Pickup::Module(_) => {
+            Pickup::Crystals { .. }
+            | Pickup::Item(_)
+            | Pickup::Weapon(_)
+            | Pickup::Module(_)
+            | Pickup::DamagedPart(_) => {
                 continue;
             }
         }

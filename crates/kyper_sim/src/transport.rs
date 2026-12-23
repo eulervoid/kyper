@@ -56,7 +56,6 @@ use crate::pickup::{Pickup, PickupConfig};
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipConfig, ShipInactive};
-use crate::ship_stats::ShipStats;
 use crate::slice::CrossSection;
 use crate::weapon::Weapons;
 use crate::{SimRole, SimSet, SimTick, is_authoritative};
@@ -883,7 +882,7 @@ pub(crate) fn fly_transports(
             &mut Hold,
             &mut Weapons,
             &mut Loadout,
-            (&ShipStats, &PartConditions),
+            &PartConditions,
         ),
         With<Ship>,
     >,
@@ -988,10 +987,10 @@ pub(crate) fn fly_transports(
         let load = transport.load();
         let warped_out = match transport.state {
             TransportState::Departing { .. } => {
-                if let Ok((_, mut haul, mut hold, mut weapons, mut loadout, (stats, parts))) =
+                if let Ok((_, mut haul, mut hold, mut weapons, mut loadout, parts)) =
                     ships.get_mut(transport.caller)
                 {
-                    haul.extract(load, &mut hold, &mut weapons, &mut loadout, stats, parts);
+                    haul.extract(load, &mut hold, &mut weapons, &mut loadout, parts);
                     commands
                         .entity(transport.caller)
                         .insert(ShipInactive::Extracted {
@@ -1498,6 +1497,7 @@ pub(crate) fn loot_crystals(
     }
     match pickups.get(entity).cloned() {
         Ok(Pickup::Crystals { kind, units }) => Crystals::of(kind, units),
-        Ok(Pickup::Item(_) | Pickup::Weapon(_) | Pickup::Module(_)) | Err(_) => Crystals::NONE,
+        Ok(Pickup::Item(_) | Pickup::Weapon(_) | Pickup::Module(_) | Pickup::DamagedPart(_))
+        | Err(_) => Crystals::NONE,
     }
 }

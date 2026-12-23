@@ -2,6 +2,8 @@
 //! right. Crystals, items, weapons and modules are all alike here: the same rows, in the same
 //! order ([`catalog::things_by_kind_and_price`]), traded one at a time, or sold all at once.
 //!
+//! Damaged parts sell for less, by what is left of them; whole ones only are for sale.
+//!
 //! Buying only fills the stash, and what the loadout takes, the player's draft of it included,
 //! is not for sale, so trading never changes the ship or the hold.
 
@@ -225,7 +227,7 @@ fn spawn_row(rows: &mut ChildSpawnerCommands, font: &UiFont, trade: Trade) -> En
     .observe(trade_on_confirm)
     .with_children(|row| {
         row.spawn(icon(thing));
-        row.spawn(row_name(font, ui::thing_name(thing)));
+        row.spawn(row_name(font, &ui::thing_name(thing)));
         match kind {
             TradeKind::Sell => _ = row.spawn((SpareCount(thing), cell(font, "", CELL_WIDTH))),
             TradeKind::Buy => {}
@@ -389,7 +391,15 @@ fn fill_stash_list(
 /// What the stash can spare. The `focused` thing stays when the last one is sold, until the
 /// focus moves on: one press too many would otherwise sell the thing that takes its place.
 fn stash_things(stash: &Stash, draft: &LoadoutDraft, focused: Option<Thing>) -> Vec<Thing> {
-    catalog::things_by_kind_and_price()
+    let last_one = focused.and_then(|thing| match thing {
+        Thing::DamagedPart(part) if stash.count(thing) == 0 => Some(part),
+        Thing::DamagedPart(_)
+        | Thing::Item(_)
+        | Thing::Weapon(_)
+        | Thing::Module(_)
+        | Thing::Crystal(_) => None,
+    });
+    catalog::things_with_damaged(stash.damaged_parts().chain(last_one))
         .into_iter()
         .filter(|&thing| draft.spare_count(stash, thing) > 0 || focused == Some(thing))
         .collect()
@@ -558,7 +568,7 @@ mod tests {
     #[test]
     fn the_ship_being_flown_is_not_for_sale() {
         let loadout = Loadout {
-            fitting: LoadoutFitting::Owned(StockFitting::Light.fitting()),
+            fitting: LoadoutFitting::whole(StockFitting::Light.fitting()),
             ..default()
         };
         let gear = loadout.gear();
@@ -576,7 +586,7 @@ mod tests {
     #[test]
     fn what_came_off_the_ship_sells() {
         let loadout = Loadout {
-            fitting: LoadoutFitting::Owned(StockFitting::Light.fitting()),
+            fitting: LoadoutFitting::whole(StockFitting::Light.fitting()),
             ..default()
         };
         let things: Vec<Thing> = loadout.gear().entries().map(|(thing, _)| thing).collect();
@@ -675,5 +685,23 @@ mod tests {
             app.world_mut().flush();
             assert_eq!(sold(&mut app), expected);
         }
+    }
+
+    /// Traders take damaged parts for less, but have none.
+    #[test]
+    fn damaged_parts_are_only_sold() {
+        let worn = Thing::DamagedPart(DamagedPart {
+            module: Module::Engine(Engine::Large),
+            condition: ConditionPercent::new(60),
+        });
+        let mut profile = profile_with(10_000, &[worn, ENGINE]);
+        let before = profile.clone();
+        make(TradeKind::Buy, worn, &mut profile);
+        assert_eq!(profile, before);
+        assert!(make(TradeKind::Sell, worn, &mut profile));
+        assert_eq!(profile.stash.count(worn), 0);
+        assert_eq!(profile.stash.count(ENGINE), 1);
+        assert_eq!(profile.stash.credits(), 10_000 + sell_price(worn));
+        assert!(sell_price(worn) < sell_price(ENGINE));
     }
 }

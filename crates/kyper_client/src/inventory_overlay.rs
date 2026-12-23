@@ -20,6 +20,8 @@
 //! is the controller's ([`InventoryOverlay`]), stepped by `crate::input::write_ship_input`;
 //! [`Listing`] is what both columns list, built from the world every frame.
 
+use std::borrow::Cow;
+
 use bevy::{ecs::system::SystemParam, prelude::*};
 use kyper_sim::prelude::*;
 use kyper_sim::salvage::{HatchContents, Loot};
@@ -236,7 +238,12 @@ impl Listing {
                     Some(Loot::Crystals { kind, units }) => {
                         thing_row(key, Thing::Crystal(kind), units)
                     }
-                    Some(loot @ (Loot::Item(_) | Loot::Weapon(_) | Loot::Module(_))) => {
+                    Some(
+                        loot @ (Loot::Item(_)
+                        | Loot::Weapon(_)
+                        | Loot::Module(_)
+                        | Loot::DamagedPart(_)),
+                    ) => {
                         let Some(thing) = loot.thing() else { continue };
                         thing_row(key, thing, 1)
                     }
@@ -306,7 +313,7 @@ impl Listing {
         let row = self.row(key).filter(|_| key.column() == Column::Nearby)?;
         match row.contents {
             Contents::Things {
-                thing: Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_),
+                thing: Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) | Thing::DamagedPart(_),
                 ..
             } if !self.fits(row) => Some(*row),
             Contents::Things { .. } | Contents::Unsearched(_) | Contents::Canister { .. } => None,
@@ -317,7 +324,7 @@ impl Listing {
     fn throw_count(&self, thing: Thing) -> u32 {
         match thing {
             Thing::Crystal(_) => self.batch_units,
-            Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) => 1,
+            Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) | Thing::DamagedPart(_) => 1,
         }
     }
 
@@ -336,7 +343,10 @@ impl Listing {
                 let press = self.throw_count(thing);
                 let most = match thing {
                     Thing::Crystal(_) => held,
-                    Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) => press,
+                    Thing::Item(_)
+                    | Thing::Weapon(_)
+                    | Thing::Module(_)
+                    | Thing::DamagedPart(_) => press,
                 };
                 [press, most]
                     .into_iter()
@@ -749,7 +759,7 @@ impl OpenOverlay {
             (RowKey::Hold(_), Contents::Things { thing, .. }) => match thing {
                 Thing::Item(_) => Some(ConfirmAction::Use),
                 Thing::Weapon(_) => Some(ConfirmAction::Equip),
-                Thing::Module(_) => None,
+                Thing::Module(_) | Thing::DamagedPart(_) => None,
                 Thing::Crystal(_) => listing.fill_target.map(|_| ConfirmAction::IntoCanister),
             },
         }
@@ -944,7 +954,7 @@ struct RowLook {
     key: RowKey,
     icon: Icon,
     accent: Color,
-    name: &'static str,
+    name: Cow<'static, str>,
     tail: RowTail,
     focused: bool,
     mark: RowMark,
@@ -994,14 +1004,15 @@ fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay) -> RowLook {
             match search {
                 Search::Waiting => "???",
                 Search::Running => "SEARCHING",
-            },
+            }
+            .into(),
             String::new(),
         ),
         // Tinted in its most valuable kind's colour.
         Contents::Canister { crystals, capacity } => (
             Icon::Thing(Thing::Crystal(crystals.best_kind().unwrap_or_default())),
             crystals.best_kind().map_or(colors::HUD_TEXT, crystal_color),
-            "CANISTER",
+            "CANISTER".into(),
             format!("{:02}/{:02}", crystals.units(), capacity),
         ),
     };
@@ -1159,7 +1170,7 @@ fn panel_look(
                 ..
             } => "SPARE WEAPONS",
             Contents::Things {
-                thing: Thing::Module(_),
+                thing: Thing::Module(_) | Thing::DamagedPart(_),
                 ..
             } => "MODULES",
             // Never in a hold.
@@ -1519,7 +1530,7 @@ fn spawn_row(commands: &mut Commands, font: &UiFont, row: &RowLook) -> Entity {
         .id();
     let name = commands
         .spawn((
-            font.text(row.name, ui::TEXT_SIZE, ink),
+            font.text(row.name.clone(), ui::TEXT_SIZE, ink),
             TextLayout::no_wrap(),
             Node {
                 flex_grow: 1.0,

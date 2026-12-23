@@ -31,7 +31,7 @@ fn worth(thing: Thing) -> Option<u32> {
         Thing::Weapon(WeaponKind::GrenadeLauncher) => Some(225),
         Thing::Weapon(WeaponKind::ChargeCannon) => Some(300),
         Thing::Crystal(kind) => Some(kind.credits()),
-        Thing::Module(_) => None,
+        Thing::Module(_) | Thing::DamagedPart(_) => None,
     }
 }
 
@@ -63,7 +63,7 @@ impl LootSense<'_> {
             Thing::Weapon(kind) => {
                 self.weapons.fitted() == kind || self.hold.weapons().contains(&kind)
             }
-            Thing::Item(_) | Thing::Module(_) | Thing::Crystal(_) => false,
+            Thing::Item(_) | Thing::Module(_) | Thing::DamagedPart(_) | Thing::Crystal(_) => false,
         };
         worth(thing).filter(|_| !aboard)
     }
@@ -145,7 +145,7 @@ impl LootSense<'_> {
                 Room::Fits
             }
             Loot::Crystals { .. } => Room::None,
-            Loot::Item(_) | Loot::Weapon(_) | Loot::Module(_) => loot
+            Loot::Item(_) | Loot::Weapon(_) | Loot::Module(_) | Loot::DamagedPart(_) => loot
                 .thing()
                 .map_or(Room::None, |thing| self.room_for(thing)),
         }
@@ -170,7 +170,7 @@ impl LootSense<'_> {
                 let units = units.min(self.hold.room_for_crystals(self.hold_config));
                 (units * kind.credits()) as f32
             }
-            Loot::Item(_) | Loot::Weapon(_) | Loot::Module(_) => {
+            Loot::Item(_) | Loot::Weapon(_) | Loot::Module(_) | Loot::DamagedPart(_) => {
                 loot.thing().map_or(0.0, |thing| self.gain_of(thing))
             }
         }

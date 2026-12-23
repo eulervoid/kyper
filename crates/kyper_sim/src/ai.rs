@@ -453,7 +453,7 @@ pub(crate) fn spawn_ai_ships(
             },
             Weapons::new(weapon),
             Loadout {
-                fitting: LoadoutFitting::Owned(fitting),
+                fitting: LoadoutFitting::whole(fitting),
                 weapon,
                 carried,
             },

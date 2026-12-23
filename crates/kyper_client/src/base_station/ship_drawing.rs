@@ -71,7 +71,7 @@ impl ShipDrawing {
     pub(super) fn new(draft: &LoadoutDraft, modules: &ModuleConfig) -> Self {
         let spine = draft.spine();
         let mut layout = ShipModelLayout::from(&ShipStats::of_spine(&spine, modules));
-        // Nothing breaks at the base station.
+        // Broken parts don't come home, and damaged ones are labelled.
         layout.breakable_parts.clear();
         let draft_slots = draft.slots();
         let gap = |section| match draft_slots.contains(&ShipSlot::NewSegment(section)) {
@@ -519,6 +519,19 @@ fn spawn_slot(
         (ShipSlot::NewSegment(_), None) => {
             node.spawn((font.text("+", TEXT_SIZE, colors::TEXT), Pickable::IGNORE));
         }
+        (_, Some(Thing::DamagedPart(part))) => {
+            node.spawn((
+                font.text(
+                    format!("{}%", part.condition.percent()),
+                    TEXT_SIZE,
+                    colors::DAMAGED_PART,
+                ),
+                TextLayout::no_wrap(),
+                // Legible on the part's model.
+                BackgroundColor(colors::MENU_BACKGROUND),
+                Pickable::IGNORE,
+            ));
+        }
         _ => {}
     });
 }
@@ -718,7 +731,7 @@ mod tests {
 
     fn own(spine: Spine) -> LoadoutDraft {
         LoadoutDraft::of(&Loadout {
-            fitting: LoadoutFitting::Owned(Fitting::new(spine).unwrap()),
+            fitting: LoadoutFitting::whole(Fitting::new(spine).unwrap()),
             ..default()
         })
     }
@@ -778,6 +791,7 @@ mod tests {
                 let module = match drawn.thing {
                     Some(Thing::Module(Module::Jets(_))) => continue,
                     Some(Thing::Module(module)) => module,
+                    Some(Thing::DamagedPart(part)) => part.module,
                     Some(Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_)) | None => continue,
                 };
                 let on_it = |placed: &&PlacedModule| {

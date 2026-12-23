@@ -17,6 +17,7 @@ use crate::crystal::{CrystalKind, Crystals};
 use crate::fitting::{Bow, Core, Engine, Jets, Module};
 use crate::item::ItemKind;
 use crate::loadout::{Gear, take_first};
+use crate::part_damage::{ConditionPercent, DamagedPart};
 use crate::weapon::WeaponKind;
 
 pub(crate) fn plugin(app: &mut App) {
@@ -124,7 +125,9 @@ impl HoldConfig {
             Thing::Item(ItemKind::Decoy) => self.decoy_grams,
             Thing::Item(ItemKind::MiningRig) => self.mining_rig_grams,
             Thing::Weapon(_) => self.weapon_grams,
-            Thing::Module(module) => self.module_grams(module),
+            Thing::Module(module) | Thing::DamagedPart(DamagedPart { module, .. }) => {
+                self.module_grams(module)
+            }
             Thing::Crystal(_) => self.crystal_grams,
         }
     }
@@ -163,8 +166,35 @@ impl HoldConfig {
 pub enum Thing {
     Item(ItemKind),
     Weapon(WeaponKind),
+    /// A whole one.
     Module(Module),
+    DamagedPart(DamagedPart),
     Crystal(CrystalKind),
+}
+
+impl Thing {
+    /// `module` in this condition.
+    pub fn of_module(module: Module, condition: ConditionPercent) -> Self {
+        match condition.is_whole() {
+            true => Thing::Module(module),
+            false => Thing::DamagedPart(DamagedPart { module, condition }),
+        }
+    }
+
+    /// The same thing undamaged.
+    pub fn whole(self) -> Self {
+        self.as_module()
+            .map_or(self, |(module, _)| Thing::Module(module))
+    }
+
+    /// Which module it is, and in what condition.
+    pub fn as_module(self) -> Option<(Module, ConditionPercent)> {
+        match self {
+            Thing::Module(module) => Some((module, ConditionPercent::WHOLE)),
+            Thing::DamagedPart(DamagedPart { module, condition }) => Some((module, condition)),
+            Thing::Item(_) | Thing::Weapon(_) | Thing::Crystal(_) => None,
+        }
+    }
 }
 
 /// Everything a ship carries, within a capacity by weight.
@@ -201,6 +231,8 @@ pub struct Hold {
     /// Found modules, carried out to the stash.
     #[serde(default)]
     modules: Vec<Module>,
+    #[serde(default)]
+    damaged_parts: Vec<DamagedPart>,
 }
 
 impl Hold {
@@ -263,9 +295,14 @@ impl Hold {
         &self.weapons
     }
 
-    /// The modules it carries, in the order it took them in.
+    /// The whole modules it carries, in the order it took them in.
     pub fn modules(&self) -> &[Module] {
         &self.modules
+    }
+
+    /// The damaged ones it carries.
+    pub fn damaged_parts(&self) -> &[DamagedPart] {
+        &self.damaged_parts
     }
 
     /// Everything in it.
@@ -277,6 +314,7 @@ impl Hold {
                 .collect(),
             weapons: self.weapons.clone(),
             modules: self.modules.clone(),
+            damaged_parts: self.damaged_parts.clone(),
             crystals: self.crystals,
         }
     }
@@ -349,6 +387,7 @@ impl Hold {
             Thing::Item(kind) => *self.count_mut(kind) += count,
             Thing::Weapon(kind) => self.weapons.extend(repeat_n(kind, entries)),
             Thing::Module(module) => self.modules.extend(repeat_n(module, entries)),
+            Thing::DamagedPart(part) => self.damaged_parts.extend(repeat_n(part, entries)),
             Thing::Crystal(kind) => self.crystals.add(Crystals::of(kind, count)),
         }
     }
@@ -389,6 +428,7 @@ impl Hold {
             }
             Thing::Weapon(kind) => take_first(&mut self.weapons, &kind, count),
             Thing::Module(module) => take_first(&mut self.modules, &module, count),
+            Thing::DamagedPart(part) => take_first(&mut self.damaged_parts, &part, count),
             Thing::Crystal(kind) => self.crystals.take_of(kind, count).units(),
         }
     }

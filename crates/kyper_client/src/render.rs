@@ -1059,7 +1059,8 @@ fn add_pickup_visuals(
     let (Some(assets), Ok(pickup)) = (assets, pickups.get(add.entity)) else {
         return;
     };
-    let Some(thing) = pickup.thing() else {
+    // A damaged part looks like a whole one; its callout tells.
+    let Some(thing) = pickup.thing().map(Thing::whole) else {
         return;
     };
     let Some((_, accent)) = assets.accents.iter().find(|(kind, _)| *kind == thing) else {
@@ -1093,7 +1094,7 @@ fn add_pickup_visuals(
             let bracket_scale = MODULE_PICKUP_LENGTH / PICKUP_LENGTH;
             (None, Transform::default(), bracket_scale)
         }
-        Thing::Crystal(_) => return,
+        Thing::DamagedPart(_) | Thing::Crystal(_) => return,
     };
     entity.with_children(|parent| {
         let mut bracket = parent.spawn(Transform::from_scale(Vec3::new(

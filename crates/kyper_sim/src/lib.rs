@@ -126,7 +126,7 @@ pub mod prelude {
     };
     pub use crate::mine::{Mine, MineConfig, MineKind};
     pub use crate::noise::{Noise, NoiseKind, Noises};
-    pub use crate::part_damage::PartConditions;
+    pub use crate::part_damage::{ConditionPercent, DamagedPart, FittedConditions, PartConditions};
     pub use crate::pickup::{Pickup, PickupConfig, PickupState};
     pub use crate::probe::{Probe, ProbeConfig, ProbeKind};
     pub use crate::rig::{MiningRig, RigConfig, RigRefusal, RigRocks, RigSpot, RigState, rig_spot};

@@ -138,7 +138,6 @@ pub fn plugin(app: &mut App) {
             Startup,
             (
                 spawn_dust,
-                spawn_starfield,
                 spawn_nebula,
                 spawn_grid,
                 create_projectile_assets,
@@ -634,7 +633,7 @@ fn spawn_nebula(
             },
             extension: default(),
         })),
-        // Behind the deepest stars (`STAR_DEPTH`).
+        // Behind the deepest stars (`starfield::DEPTH`).
         Transform::from_xyz(0.0, 0.0, -900.0),
     ));
 }
@@ -669,70 +668,6 @@ fn value_noise(p: Vec2, seed: u32) -> f32 {
     let bottom = hash(x, y) + (hash(x + 1, y) - hash(x, y)) * t.x;
     let top = hash(x, y + 1) + (hash(x + 1, y + 1) - hash(x, y + 1)) * t.x;
     bottom + (top - bottom) * t.y
-}
-
-/// Depths (m) of the star dots below the plane. From the follow camera, 70 m up, they shift by
-/// 20 % (nearest) to 7.5 % (deepest) of what the plane does: far away, but enough that flying
-/// through dark, open space reads as moving. The camera draws nothing past 1000 m.
-const STAR_DEPTH: std::ops::Range<f32> = 280.0..860.0;
-/// Star dots are dimmed in this many layers by depth, one material per layer and shade.
-const STAR_LAYERS: usize = 6;
-/// Brightness of the deepest layer; the nearest is at full brightness.
-const DEEPEST_STAR_BRIGHTNESS: f32 = 0.2;
-
-/// Distant stars far below the playfield; they parallax gently as the camera moves, and
-/// the deeper they are, the dimmer.
-fn spawn_starfield(
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    let mesh = meshes.add(Sphere::new(1.0).mesh().ico(0).unwrap());
-    let shades = [
-        LinearRgba::from(Color::srgb(0.75, 0.8, 1.0)),
-        LinearRgba::from(Color::srgb(1.0, 0.92, 0.8)),
-        LinearRgba::from(Color::srgb(0.9, 0.9, 0.95)),
-    ];
-    // Per layer, nearest first: each shade, falling off geometrically with depth.
-    let layers: Vec<[Handle<StandardMaterial>; 3]> = (0..STAR_LAYERS)
-        .map(|layer| {
-            let depth_share = layer as f32 / (STAR_LAYERS - 1) as f32;
-            let brightness = DEEPEST_STAR_BRIGHTNESS.powf(depth_share);
-            shades.map(|shade| {
-                materials.add(StandardMaterial {
-                    base_color: (shade * brightness).with_alpha(1.0).into(),
-                    unlit: true,
-                    ..default()
-                })
-            })
-        })
-        .collect();
-    let mut random = decoration_random(0x9e37_79b9);
-    for _ in 0..2500 {
-        let depth_share = random();
-        let depth = STAR_DEPTH.start + depth_share * (STAR_DEPTH.end - STAR_DEPTH.start);
-        // What a camera anywhere over the arena sees at that depth, on a wide screen.
-        let half_extent = Vec2::splat(240.0) + (depth + 85.0) * Vec2::new(0.8, 0.42);
-        let position = Vec3::new(
-            (random() - 0.5) * 2.0 * half_extent.x,
-            (random() - 0.5) * 2.0 * half_extent.y,
-            -depth,
-        );
-        // Mostly faint pinpricks about a pixel across from the follow camera, a few
-        // brighter ones. Smaller dots would only be hit now and then by TAA's jittered
-        // samples, which averages them away.
-        let size = (depth + 70.0) * 0.0006 * (1.0 + 2.5 * random().powi(6));
-        commands.spawn((
-            Name::new("Star dot"),
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(
-                layers[((depth_share * STAR_LAYERS as f32) as usize).min(STAR_LAYERS - 1)]
-                    [(random() * 3.0) as usize % 3]
-                    .clone(),
-            ),
-            Transform::from_translation(position).with_scale(Vec3::splat(size)),
-        ));
-    }
 }
 
 /// Debug: draw everything regardless of what the local ship can see (F4).

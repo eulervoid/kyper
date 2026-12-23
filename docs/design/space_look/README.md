@@ -1,7 +1,7 @@
 # The space look: dust motes and stars
 
-The motes and stars of PLAN §7.4 (`kyper_client/src/dust_motes.rs`, and `spawn_starfield` in
-`kyper_client/src/render.rs`), in a quickstart match (`KYPER_QUICKSTART=1 KYPER_SEED=6 KYPER_NO_AI=1
+The motes and stars of PLAN §7.4 (`kyper_client/src/dust_motes.rs`, and
+`kyper_client/src/starfield.rs`), in a quickstart match (`KYPER_QUICKSTART=1 KYPER_SEED=6 KYPER_NO_AI=1
 KYPER_SHIP_AT=0,0`, quantised to 256 colours).
 
 - `before.png`, `after.png`: the old and the new look at 720p.
@@ -19,3 +19,8 @@ the left, after on the right:
 - `sparse-motes-flight.png`: after only, in flight, contrast doubled. The motes keep their
   brightness because TAA knows their motion (`MoteMotionMaterial`); without it, those 12 m off
   the plane turned into dark specks.
+
+Stars with a soft core, a halo and a colour each, instead of flat discs:
+
+- `star-halos.png`: before on the left, after on the right, magnified; from the top 720p,
+  1440p (also Retina scale), Eco at 720p, and one view of a split screen at 720p.

@@ -1,5 +1,6 @@
 ## General
 - We are still in rapid development mode, so you don't need to worry about braking changes
+- When running kyper in the background for testing or taking screenshots, use the blackhole audio device, so that sound does not get send to the real audio out
 
 ## Design
 - Check design decisions against the game and its rules in `docs/PLAN.md`: the concept in §1, the look (art direction) in §7.4

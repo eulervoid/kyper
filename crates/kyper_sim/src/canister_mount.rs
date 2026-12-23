@@ -24,6 +24,7 @@ use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
 use crate::beam::{BeamConfig, TractorBeam};
+use crate::breakup::{Breakable, spawn_breakup};
 use crate::canister::{Canister, CanisterConfig, canister_bundle};
 use crate::crystal::{CrystalConfig, Crystals, Spill, spawn_crystal_pickups};
 use crate::health::{Destroyed, Health};
@@ -33,7 +34,7 @@ use crate::pickup::PickupConfig;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive};
 use crate::ship_stats::ShipStats;
-use crate::{SimRole, SimSet, is_authoritative};
+use crate::{SimRole, SimSet, SimTick, is_authoritative};
 
 /// Hits this far (m) inside the hull's flank still land on the canister hanging there: a
 /// shot's hit point lies on the collider's outline.
@@ -272,6 +273,7 @@ pub(crate) fn spawn_released_canister(
 /// the hit broke spills its crystals there.
 pub(crate) fn release_knocked_canisters(
     mut commands: Commands,
+    tick: Res<SimTick>,
     mut rng: ResMut<SimRng>,
     config: Res<CanisterConfig>,
     pickup_config: Res<PickupConfig>,
@@ -296,6 +298,14 @@ pub(crate) fn release_knocked_canisters(
                 velocity,
             );
         } else {
+            spawn_breakup(
+                &mut commands,
+                *tick,
+                Breakable::Canister,
+                event.position,
+                velocity,
+                4.0 * config.half_size.element_product(),
+            );
             spawn_crystal_pickups(
                 &mut commands,
                 &mut rng,

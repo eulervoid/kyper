@@ -17,6 +17,7 @@ use super::squad::{GuardSquad, SquadTask};
 use super::{GuardConfig, GuardShip};
 use crate::SimTick;
 use crate::arena::ArenaConfig;
+use crate::breakup::Breakable;
 use crate::health::{Destroyed, Health};
 use crate::light::{LightSource, Observable};
 use crate::match_loop::{MatchState, RunningMatch};
@@ -27,7 +28,7 @@ use crate::slice::CrossSection;
 /// was dropped.
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
-#[require(Observable, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
+#[require(Observable, Breakable = Breakable::GuardProbe, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct GuardProbe {
     pub dropped_tick: u64,
     /// The last scan that found a ship, so players see it flash.

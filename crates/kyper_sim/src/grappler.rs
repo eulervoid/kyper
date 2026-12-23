@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidFieldConfig, AsteroidShape};
 use crate::beam::{BeamInput, TractorBeam};
+use crate::breakup::Breakable;
 use crate::concealment::Optics;
 use crate::extraction_zone::ExtractionZone;
 use crate::health::{Destroyed, Health};
@@ -100,7 +101,7 @@ impl Default for GrapplerConfig {
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[component(map_entities)]
-#[require(TractorBeam, Sight, Exposure, Observable, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
+#[require(TractorBeam, Sight, Exposure, Observable, Breakable = Breakable::Grappler, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub enum Grappler {
     /// Looking for a ship.
     Drifting,

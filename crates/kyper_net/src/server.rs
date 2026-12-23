@@ -71,6 +71,7 @@ impl Plugin for NetServerPlugin {
         .add_observer(replicate_predicted::<Derelict>)
         .add_observer(shots::replicate_shot.run_if(is_authoritative))
         .add_observer(replicate_explosion)
+        .add_observer(replicate_breakup)
         .add_observer(replicate_fog_cloud)
         .add_observer(replicate_megastructure)
         .add_observer(replicate_extraction_zone)
@@ -242,6 +243,13 @@ fn replicate_predicted<C: Component>(trigger: On<Add<C>>, mut commands: Commands
 
 /// Explosions are applied by the server; clients only show them.
 fn replicate_explosion(trigger: On<Add<Explosion>>, mut commands: Commands) {
+    commands
+        .entity(trigger.entity)
+        .insert(Replicate::to_clients(NetworkTarget::All));
+}
+
+/// Things break up on the server; clients only show it.
+fn replicate_breakup(trigger: On<Add<Breakup>>, mut commands: Commands) {
     commands
         .entity(trigger.entity)
         .insert(Replicate::to_clients(NetworkTarget::All));

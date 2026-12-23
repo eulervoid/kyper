@@ -26,15 +26,13 @@ const HAZE_PARTICLES: f32 = 16.0;
 const HAZE_LIFETIME_MIN: f32 = 5.0;
 /// Mineral dust: a little lighter and warmer than the soot. Motes are darker than the haze
 /// per area, but each is a solid speck.
-const HAZE_ALBEDO: Vec3 = Vec3::new(0.38, 0.35, 0.31);
-const MOTE_ALBEDO: Vec3 = Vec3::new(0.36, 0.3, 0.24);
+pub const HAZE_ALBEDO: Vec3 = Vec3::new(0.38, 0.35, 0.31);
+pub const MOTE_ALBEDO: Vec3 = Vec3::new(0.36, 0.3, 0.24);
 /// The haze's densest part covers this much: a veil, not a wall.
 const HAZE_OPACITY: f32 = 0.1;
-/// The cloud of a crumbled rock: small, so it can be denser. Its noise is finer to match.
+/// The cloud where something small broke: small, so it can be denser. Its noise is finer to match.
 const CLOUD_OPACITY: f32 = 0.2;
 const CLOUD_NOISE_SCALE: f32 = 1.4;
-/// Bits of rock: paler than dust, with one facet darker than the other.
-const SHARD_ALBEDO: Vec3 = Vec3::new(0.5, 0.45, 0.39);
 /// How far behind the explosion's other parts the haze sits, and how far in front the motes
 /// fly (m), so the haze draws behind the smoke and the motes over it.
 pub const HAZE_DEPTH: f32 = -0.4;
@@ -117,9 +115,13 @@ pub fn blast_dust_effect(
         light_view: writer.attr(Attribute::F32_1).expr(),
     };
 
-    // a: how much dust there is; rgb is unused. Motes show as soon as the blast throws them
+    // rgb: the dust's albedo; a: how much of it there is. Motes show as soon as the blast throws them
     // out; the haze fades in as the smoke clears, so it doesn't cover the fireball.
-    let amount = |share: f32| Vec4::new(0.0, 0.0, 0.0, share);
+    let albedo = match form {
+        BlastDustForm::Motes => MOTE_ALBEDO,
+        BlastDustForm::Haze => HAZE_ALBEDO,
+    };
+    let amount = |share: f32| albedo.extend(share);
     let presence = match form {
         BlastDustForm::Motes => Gradient::new()
             .with_key(0.0, amount(0.0))
@@ -165,11 +167,12 @@ pub enum DustLook {
     Haze,
     /// Like the haze, but small and denser.
     Cloud,
-    /// A solid sliver of rock.
+    /// A solid sliver of what broke, with one facet darker than the other.
     Shard,
 }
 
-/// Shades dust by the media grid where it hangs.
+/// Shades dust by the media grid where it hangs. The particle's colour is the dust's albedo
+/// (rgb) and how much of it there is (a).
 #[derive(Debug, Clone, Copy, PartialEq, Reflect)]
 pub struct BlastDustModifier {
     pub look: DustLook,
@@ -223,17 +226,14 @@ impl RenderModifier for BlastDustModifier {
         };
         let (albedo, density) = match self.look {
             DustLook::Mote => (
-                vec3(MOTE_ALBEDO),
+                "color.rgb",
                 "1.0 - smoothstep(0.15, 0.5, length(sprite))".to_string(),
             ),
-            DustLook::Haze => (vec3(HAZE_ALBEDO), veil(HAZE_OPACITY, 0.45)),
-            DustLook::Cloud => (vec3(HAZE_ALBEDO), veil(CLOUD_OPACITY, CLOUD_NOISE_SCALE)),
+            DustLook::Haze => ("color.rgb", veil(HAZE_OPACITY, 0.45)),
+            DustLook::Cloud => ("color.rgb", veil(CLOUD_OPACITY, CLOUD_NOISE_SCALE)),
             // A lopsided triangle, with a ridge down its middle.
             DustLook::Shard => (
-                format!(
-                    "{} * select(0.55, 1.0, sprite.x + 0.2 * sprite.y > 0.0)",
-                    vec3(SHARD_ALBEDO)
-                ),
+                "color.rgb * select(0.55, 1.0, sprite.x + 0.2 * sprite.y > 0.0)",
                 "smoothstep(0.0, 0.08, min(sprite.y + 0.4, min(\
                  0.42 - sprite.y - 2.4 * sprite.x, 0.42 - sprite.y + 3.2 * sprite.x)))"
                     .to_string(),

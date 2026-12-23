@@ -127,7 +127,7 @@ pub(crate) fn plugin(app: &mut App) {
 /// the shield; on the shield while it has charge, otherwise on the hit zone it strikes, if
 /// any, otherwise on the hull.
 #[allow(clippy::type_complexity)]
-fn apply_damage(
+pub(crate) fn apply_damage(
     canister_config: Res<CanisterConfig>,
     mut damage: MessageReader<Damage>,
     mut health: Query<(

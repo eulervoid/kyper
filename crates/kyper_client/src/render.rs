@@ -1225,12 +1225,12 @@ const SEEKER_FLAME_LIGHT: LightPool = LightPool {
     brightness: 0.5,
     color: LinearRgba::rgb(1.8, 0.6, 0.12),
 };
-const GRAPPLER_LENS_LIGHT: LightPool = LightPool {
+pub(crate) const GRAPPLER_LENS_LIGHT: LightPool = LightPool {
     radius: 3.0,
     brightness: 0.35,
     color: LinearRgba::rgb(0.4, 1.4, 1.8),
 };
-const SCAVENGER_LENS_LIGHT: LightPool = LightPool {
+pub(crate) const SCAVENGER_LENS_LIGHT: LightPool = LightPool {
     radius: 3.0,
     brightness: 0.35,
     color: LinearRgba::rgb(1.8, 1.0, 0.2),

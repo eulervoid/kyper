@@ -11,6 +11,7 @@ use avian2d::prelude::*;
 use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
+use crate::breakup::Breakable;
 use crate::health::{Destroyed, Health};
 use crate::hold::Hold;
 use crate::input::{PreviousShipInput, ShipInput};
@@ -50,7 +51,7 @@ impl Default for DecoyConfig {
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 #[component(map_entities)]
-#[require(Observable, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
+#[require(Observable, Breakable = Breakable::Decoy, DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 pub struct Decoy {
     /// The ship that launched it: its own probes don't ping it.
     pub owner: Entity,

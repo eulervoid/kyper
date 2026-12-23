@@ -14,9 +14,9 @@ use bevy_hanabi::{Gradient, prelude::*};
 use kyper_sim::light::blocked_by_cross_section;
 use kyper_sim::prelude::*;
 
-use crate::blast_dust::{BLAST_DUST_TEXTURE_SLOTS, BlastDustModifier, DustLook};
+use crate::blast_dust::{BLAST_DUST_TEXTURE_SLOTS, BlastDustModifier, DustLook, MOTE_ALBEDO};
 use crate::camera::PlayerView;
-use crate::explosion::{ExpiresAfter, FadingFlash, LIGHT_VIEW_PROPERTY, ReadsMediaGrid};
+use crate::explosion::{ExpiresAfter, FadingFlash, LIGHT_VIEW_PROPERTY, ReadsMediaGrid, xorshift};
 use crate::lighting::{LightPool, MediaGrid};
 use crate::render::LocalSight;
 use crate::shield::{ShieldOutline, onto_shield};
@@ -32,6 +32,10 @@ const DIRECTION_PROPERTY: &str = "direction";
 /// Name of the effect property scaling how far they fly: 1 for a bolt, more for a charged
 /// shot.
 const STRENGTH_PROPERTY: &str = "strength";
+/// Name of the sparks' property holding a motion (m/s) they carry on: that of what broke.
+const MOTION_PROPERTY: &str = "motion";
+/// Bursts of hull sparks that together fly off all round something breaking.
+const SPARK_RING_BURSTS: u32 = 3;
 /// How much more a fully charged shot throws than a bolt.
 const FULL_CHARGE_STRENGTH: f32 = 2.5;
 /// A nearly empty shield throws this many more spark bursts than a full one, this much
@@ -499,6 +503,41 @@ pub(crate) fn spawn_muzzle_smoke(
     );
 }
 
+/// Hull sparks thrown off all round `at`, where something built breaks up, on top of its
+/// `motion` (m/s).
+pub(crate) fn spawn_spark_ring(
+    commands: &mut Commands,
+    assets: &HitAssets,
+    at: Vec3,
+    motion: Vec2,
+    strength: f32,
+    seed: u32,
+    layers: RenderLayers,
+) {
+    let turned = xorshift(seed)() * std::f32::consts::TAU;
+    for burst in 0..SPARK_RING_BURSTS {
+        let angle = turned + burst as f32 / SPARK_RING_BURSTS as f32 * std::f32::consts::TAU;
+        commands.spawn((
+            Name::new("Break-up sparks"),
+            ParticleEffect {
+                handle: assets.hull_sparks.clone(),
+                prng_seed: Some(seed.rotate_left(burst * 5 + 3)),
+            },
+            EffectProperties::default().with_properties([
+                (
+                    DIRECTION_PROPERTY.to_string(),
+                    Vec2::from_angle(angle).into(),
+                ),
+                (STRENGTH_PROPERTY.to_string(), strength.into()),
+                (MOTION_PROPERTY.to_string(), motion.into()),
+            ]),
+            Transform::from_translation(at),
+            layers.clone(),
+            ExpiresAfter(Timer::from_seconds(SPARK_LIFETIME_MAX, TimerMode::Once)),
+        ));
+    }
+}
+
 fn spawn_dust(
     commands: &mut Commands,
     assets: &HitAssets,
@@ -543,6 +582,7 @@ fn spark_effect(surface: HitSurface, particles: Option<f32>) -> EffectAsset {
     let writer = ExprWriter::new();
     let direction = writer.prop(writer.add_property(DIRECTION_PROPERTY, Vec2::Y.into()));
     let strength = writer.prop(writer.add_property(STRENGTH_PROPERTY, 1.0.into()));
+    let motion = writer.prop(writer.add_property(MOTION_PROPERTY, Vec2::ZERO.into()));
     let random = || writer.rand(ScalarType::Float);
 
     let (count, spread, hot, cooling) = match surface {
@@ -574,7 +614,9 @@ fn spark_effect(surface: HitSurface, particles: Option<f32>) -> EffectAsset {
     let speed = strength * (writer.lit(2.0) + random() * random() * writer.lit(9.0));
     let init_velocity = SetAttributeModifier::new(
         Attribute::VELOCITY,
-        thrown_out(&writer, direction, spread, speed).expr(),
+        (thrown_out(&writer, direction, spread, speed)
+            + motion.clone().x().vec3(motion.y(), writer.lit(0.0)))
+        .expr(),
     );
     let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
     let init_lifetime = SetAttributeModifier::new(
@@ -659,8 +701,8 @@ fn dust_effect(throw: &DustThrow) -> EffectAsset {
         look: throw.look,
         light_view: writer.attr(Attribute::F32_1).expr(),
     };
-    // a: how much dust there is; rgb is unused.
-    let amount = |share: f32| Vec4::new(0.0, 0.0, 0.0, share);
+    // rgb: the dust's albedo; a: how much of it there is.
+    let amount = |share: f32| MOTE_ALBEDO.extend(share);
     let presence = Gradient::new()
         .with_key(0.0, amount(0.0))
         .with_key(throw.shown_by, amount(1.0))

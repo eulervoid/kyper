@@ -34,6 +34,7 @@ use bevy::ecs::query::QueryData;
 use bevy::prelude::*;
 use bevy_replicon::server::visibility::client_visibility::ClientVisibility;
 use kyper_sim::beam::TractorBeam;
+use kyper_sim::breakup::BREAKUP_HEARING_RANGE;
 use kyper_sim::prelude::*;
 use lightyear::prelude::input::native::NativeStateSequence;
 use lightyear::prelude::server::input::InputRebroadcaster;
@@ -140,6 +141,7 @@ struct Noise {
     rig: Option<&'static MiningRig>,
     scout: Option<&'static GuardScout>,
     explosion: Has<Explosion>,
+    breakup: Has<Breakup>,
     inactive: Has<ShipInactive>,
 }
 
@@ -184,6 +186,7 @@ impl NoiseItem<'_, '_> {
         let explosion = self
             .explosion
             .then_some(NoiseKind::Explosion.hearing_range());
+        let breakup = self.breakup.then_some(BREAKUP_HEARING_RANGE);
         [
             engine,
             beam,
@@ -193,6 +196,7 @@ impl NoiseItem<'_, '_> {
             drilling,
             signal,
             explosion,
+            breakup,
         ]
         .into_iter()
         .flatten()

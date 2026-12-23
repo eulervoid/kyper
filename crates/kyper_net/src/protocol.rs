@@ -362,6 +362,7 @@ impl Plugin for ProtocolPlugin {
         app.component::<Salvage>().replicate().predict();
         // Spawned and applied by the server only; clients just show it.
         app.component::<Explosion>().replicate();
+        app.component::<Breakup>().replicate();
         // Placed by the server when a match starts and never changes, or dropped as smoke,
         // which thickens and thins out.
         app.component::<FogCloud>().replicate();
@@ -483,6 +484,7 @@ fn lerp_angular_velocity(start: AngularVelocity, end: AngularVelocity, t: f32) -
 type SentWithPosition = Or<(
     With<RigidBody>,
     With<Explosion>,
+    With<Breakup>,
     With<WarpOut>,
     With<GuardArrival>,
     With<ProjectileHit>,
@@ -621,7 +623,7 @@ mod tests {
         world.flush();
         world.entity_mut(ship).insert(player_ship(link, peer));
 
-        // Near the ship, or an explosion wouldn't be sent.
+        // Near the ship, or the explosion and the break-up wouldn't be sent.
         let spot = Position(Vec2::new(12.5, -7.25));
         let until_tick = u64::MAX;
         let explosion = Explosion {
@@ -630,6 +632,12 @@ mod tests {
                 damage: 0.0,
                 impulse: 0.0,
             }),
+            until_tick,
+        };
+        let breakup = Breakup {
+            of: Breakable::Grappler,
+            velocity: Vec2::X,
+            radius: 0.45,
             until_tick,
         };
         let warp_out = WarpOut {
@@ -651,6 +659,7 @@ mod tests {
         };
         let marked_spots = [
             ("Explosion", world.spawn((explosion, spot)).id()),
+            ("Breakup", world.spawn((breakup, spot)).id()),
             ("WarpOut", world.spawn((warp_out, spot)).id()),
             ("GuardArrival", world.spawn((guard_arrival, spot)).id()),
             ("ProjectileHit", world.spawn((projectile_hit, spot)).id()),

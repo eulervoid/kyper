@@ -5,6 +5,7 @@ mod asteroid_mesh;
 mod audio;
 mod base_station;
 mod blast_dust;
+mod breakup;
 mod button_labels;
 mod camera;
 mod canister;
@@ -108,7 +109,12 @@ fn main() {
             lighting::plugin,
             render::plugin,
             thruster::plugin,
-            (emp::plugin, explosion::plugin, rock_dust::plugin),
+            (
+                emp::plugin,
+                explosion::plugin,
+                breakup::plugin,
+                rock_dust::plugin,
+            ),
             fog::plugin,
             crystals::plugin,
             shield::plugin,

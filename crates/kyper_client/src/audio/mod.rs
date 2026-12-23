@@ -35,9 +35,15 @@ use bevy_seedling::{
     },
     prelude::*,
 };
-use kyper_sim::{health::Health, impact::PreStepVelocity, prelude::*, seeker::Seeker};
+use kyper_sim::{
+    breakup::BREAKUP_HEARING_RANGE, health::Health, impact::PreStepVelocity, prelude::*,
+    seeker::Seeker,
+};
 
-use crate::{GameState, LocalShip, ram::RamHit, shield::ShieldImpact, shot::ShotFired};
+use crate::{
+    GameState, LocalShip, ram::RamHit, rock_dust::CrumbledRock, shield::ShieldImpact,
+    shot::ShotFired,
+};
 use thruster::ThrusterNode;
 
 /// Sounds closer than this (m) play at full volume.
@@ -62,6 +68,14 @@ pub fn plugin(app: &mut App) {
                 play_health_hits,
                 play_container_breaches,
                 play_sim_explosions,
+                (
+                    play_breakups,
+                    // As the dust is shown: not for the rocks that go with the match or the
+                    // ships.
+                    play_crumbling_rocks
+                        .run_if(in_state(MatchState::Running))
+                        .run_if(any_with_component::<LocalShip>),
+                ),
                 play_mine_arming,
                 play_scavenger_spotting,
                 play_track_chirps,
@@ -222,6 +236,8 @@ enum SoundFile {
     /// A ram bow connecting: a deep clang of armour.
     RamHit,
     Explosion,
+    /// Something small and built breaking up.
+    Breakup,
     /// A mine noticing a ship and arming.
     MineArmed,
     /// A scavenger spotting loot and setting off for it.
@@ -229,7 +245,7 @@ enum SoundFile {
 }
 
 impl SoundFile {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Shot,
         Self::ChargedShot,
         Self::LauncherShot,
@@ -240,6 +256,7 @@ impl SoundFile {
         Self::RockBump,
         Self::RamHit,
         Self::Explosion,
+        Self::Breakup,
         Self::MineArmed,
         Self::ScavengerSpots,
     ];
@@ -254,8 +271,8 @@ impl SoundFile {
             Self::LauncherShot => ("sonniss/rock_hit", 7),
             Self::ShieldHit => ("sonniss/shield_hit", 1),
             Self::ShieldBreak => ("sonniss/shield_break", 1),
-            // Ram hits play the metal impacts slow and loud.
-            Self::HullHit | Self::RamHit => ("kenney/impactMetal", 5),
+            // Ram hits play the metal impacts slow and loud, break-ups in between.
+            Self::HullHit | Self::RamHit | Self::Breakup => ("kenney/impactMetal", 5),
             // Single hits cut from one recording of rocks landing; a bump plays them slower.
             Self::RockHit | Self::RockBump => ("sonniss/rock_hit", 7),
             Self::Explosion => ("sonniss/explosion", 1),
@@ -309,6 +326,10 @@ impl SoundFile {
             Self::Explosion => Mix {
                 volume: 0.7,
                 hearing_range: NoiseKind::Explosion.hearing_range(),
+            },
+            Self::Breakup => Mix {
+                volume: 0.8,
+                hearing_range: BREAKUP_HEARING_RANGE,
             },
             Self::MineArmed => Mix {
                 volume: 0.3,
@@ -839,6 +860,57 @@ fn play_sim_explosions(
                 Playing::new(seed).level(2.2).speed(0.5 + wobble(seed)),
             ),
         }
+    }
+}
+
+/// Something built breaking up: the clang of its hull, lower the bigger it is, and the crackle
+/// of its electronics going out if it had any. Heard whether or not the spot is in sight.
+fn play_breakups(
+    breakups: Query<(Entity, &Breakup, &Position), Added<Breakup>>,
+    mut sounds: OneShots,
+) {
+    for (entity, breakup, position) in &breakups {
+        let seed = entity.to_bits();
+        let (level, speed, crackle_speed) = match breakup.of {
+            Breakable::Grappler | Breakable::Scavenger => (0.8, 0.8, Some(1.5)),
+            Breakable::GuardScout | Breakable::GuardProbe => (0.8, 0.75, Some(1.3)),
+            Breakable::Probe | Breakable::Decoy => (0.5, 1.2, Some(2.0)),
+            Breakable::MiningRig => (0.9, 0.65, Some(1.3)),
+            Breakable::Canister => (0.8, 0.7, None),
+            Breakable::Nest => (1.0, 0.5, None),
+        };
+        sounds.play(
+            SoundFile::Breakup,
+            position.0,
+            Playing::new(seed).level(level).speed(speed + wobble(seed)),
+        );
+        if let Some(crackle_speed) = crackle_speed {
+            sounds.play(
+                SoundFile::ShieldBreak,
+                position.0,
+                Playing::new(seed)
+                    .level(0.35 * level)
+                    .speed(crackle_speed + wobble(seed)),
+            );
+        }
+    }
+}
+
+/// Area (m²) of a rock that crumbles at full level.
+const LOUDEST_CRUMBLE_AREA: f32 = 3.0;
+
+/// A small rock crumbling: the thud of rocks landing, lower the bigger it is.
+fn play_crumbling_rocks(mut crumbled: MessageReader<CrumbledRock>, mut sounds: OneShots) {
+    for rock in crumbled.read() {
+        let size = (rock.area / LOUDEST_CRUMBLE_AREA).sqrt().clamp(0.3, 1.0);
+        let seed = rock.position.x.to_bits() as u64 ^ (rock.position.y.to_bits() as u64) << 16;
+        sounds.play(
+            SoundFile::RockBump,
+            rock.position,
+            Playing::new(seed)
+                .level(size)
+                .speed(1.2 - 0.4 * size as f64 + wobble(seed)),
+        );
     }
 }
 

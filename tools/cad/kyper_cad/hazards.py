@@ -10,18 +10,15 @@ the client: a machine's accent, the Guards' glowing strips.
 
 import math
 
-from build123d import Box, Compound, Cone, Cylinder, Pos, Rot, Sphere, Torus
+from build123d import Box, Compound, Cone, Cylinder, Pos, Rot, Sphere
 
 from . import style
 from .common import (
     MIN_Z,
     block,
-    cylinder_x,
     cylinder_y,
     disc,
-    grille,
     hazard_strip,
-    mirrored,
     paint,
     pipes,
     ring,
@@ -271,7 +268,6 @@ def guard_ship():
     pieces.append(paint(slab(spine, 190, 262, 24), style.DARK, "brow"))
     tail = [at(0.12, 0.3), at(0.16, 0.1), at(0.06, 0.05), at(-0.06, 0.05), at(-0.16, 0.1), at(-0.12, 0.3)]
     pieces.append(paint(slab(tail, 190, 270, 24), style.DARK, "tail_spine"))
-    slit = [at(0, 0.83), at(0.09, 0.71), at(0.05, 0.69), at(0, 0.76), at(-0.05, 0.69), at(-0.09, 0.71)]
     x, y = at(0, 0.18)
     pieces.append(block(x, y, 262, 56, GUARD_LENGTH * 0.13, 18, style.TEAM, "tail_strip"))
     for side in (-1, 1):

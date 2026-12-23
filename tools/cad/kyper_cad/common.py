@@ -1,26 +1,22 @@
-"""Helpers shared by hulls and parts.
+"""Helpers shared by the models.
 
 Conventions (millimetres; exported as metres):
 
 - Ship space: +Y forward, +Z up, z = 0 is the plane the ship flies in.
-- A part is built standing on its mount at the origin and grows along +Z. Its `mount`
-  joint is the identity at the origin.
-- A hull socket is a joint whose +Z points out of the hull. Its +X runs along the hull
-  (forward on top and sides; ship-right on the rear), so a part's +X lies along the hull.
+- A part (`parts.py`) is built standing on its mount at the origin and grows along +Z.
+  `place` puts it on a model.
 """
 
 from build123d import (
     Align,
     Axis,
     Box,
-    Compound,
     Cylinder,
     Location,
     Plane,
     Polygon,
     Pos,
     RegularPolygon,
-    RigidJoint,
     Rot,
     Sphere,
     Spline,
@@ -40,20 +36,6 @@ def paint(shape, material, label):
     shape.color = material.color
     shape.label = label
     return shape
-
-
-def assemble(label, pieces, sockets=None):
-    """A part: coloured pieces plus a `mount` joint at the origin and optional sockets."""
-    part = Compound(children=pieces, label=label)
-    RigidJoint("mount", part, Location())
-    for name, location in (sockets or {}).items():
-        RigidJoint(name, part, location)
-    return part
-
-
-def socket(origin, outward, along):
-    """A socket location at `origin` with +Z `outward` and +X `along` the hull."""
-    return Location(Plane(origin=origin, x_dir=along, z_dir=outward))
 
 
 def side_profile(points_yz, half_width, x=0.0):
@@ -121,8 +103,8 @@ def hose(points, radius, material, ribs=0, rib_material=None):
 
 
 def place(part, origin, outward, along):
-    """Move an assembled part so its mount sits at `origin`, growing along `outward`."""
-    part.location = socket(origin, outward, along)
+    """Move a part so its mount sits at `origin`, growing along `outward`, its +X along `along`."""
+    part.location = face_frame(origin, outward, along)
     return part
 
 

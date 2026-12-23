@@ -20,7 +20,7 @@ its middle (`kyper_client/src/gun.rs`).
 
 import math
 
-from build123d import Axis, Box, Compound, Cylinder, Pos, Rot, chamfer
+from build123d import Axis, Box, Compound, Pos, Rot, chamfer
 
 from . import style
 from .common import (

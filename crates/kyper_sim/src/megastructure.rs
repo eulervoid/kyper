@@ -27,6 +27,7 @@ use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
+use crate::arena::ArenaConfig;
 use crate::match_loop::{MatchState, RunningMatch};
 use crate::slice::{CrossSection, ShadowCaster};
 
@@ -271,14 +272,13 @@ impl MegastructureOpenings {
 
     /// Where a ship at `from` heads first on its way to `to`, if the spar is in the way:
     /// in front of the opening that makes the shortest way, keeping `clearance` off the
-    /// cross-sections and within `arena_radius` of the centre, then through it to behind
-    /// it. `None` while the straight course is clear of the spar.
+    /// cross-sections and inside the arena, then through it to behind it. `None` while the straight course is clear of the spar.
     pub fn waypoint(
         &self,
         from: Vec2,
         to: Vec2,
         clearance: f32,
-        arena_radius: f32,
+        arena: &ArenaConfig,
     ) -> Option<Vec2> {
         // Leeway (m) for where a ship gets to.
         const SLACK: f32 = 0.5;
@@ -318,12 +318,16 @@ impl MegastructureOpenings {
             return (from_across.abs() < reach)
                 .then(|| self.point(from_along, from_across.signum() * (reach + SLACK)));
         }
+        // Where along the line a ship can pass it, in front and behind still in the arena.
+        let direction = Dir2::new(self.direction).unwrap_or(Dir2::X);
+        let inside =
+            |across: f32| arena.stretches_inside(self.point(0.0, across), direction, clearance);
+        let (right, left) = (inside(-reach), inside(reach));
+        let passable: Vec<Range<f32>> = right
+            .iter()
+            .flat_map(|right| left.iter().map(|left| intersection(right, left)))
+            .collect();
         // The openings, narrowed by the clearance, within the arena.
-        let (centre_along, centre_across) = self.line_coordinates(Vec2::ZERO);
-        let chord = (arena_radius.powi(2) - centre_across.powi(2))
-            .max(0.0)
-            .sqrt()
-            - clearance;
         let ends = std::iter::once(f32::NEG_INFINITY)
             .chain(
                 self.blocked
@@ -334,9 +338,11 @@ impl MegastructureOpenings {
             .collect::<Vec<_>>();
         let (opening, along) = ends
             .chunks(2)
-            .map(|pair| {
-                (pair[0] + clearance).max(centre_along - chord)
-                    ..(pair[1] - clearance).min(centre_along + chord)
+            .map(|pair| pair[0] + clearance..pair[1] - clearance)
+            .flat_map(|opening| {
+                passable
+                    .iter()
+                    .map(move |passable| intersection(&opening, passable))
             })
             .filter(|opening| opening.start <= opening.end)
             .map(|opening| {
@@ -364,6 +370,11 @@ impl MegastructureOpenings {
     }
 }
 
+/// What two ranges share; its end lies before its start if that is nothing.
+fn intersection(a: &Range<f32>, b: &Range<f32>) -> Range<f32> {
+    a.start.max(b.start)..a.end.min(b.end)
+}
+
 /// Distance from `point` to a counter-clockwise convex polygon (0 inside).
 fn distance_to_convex(part: &[Vec2], point: Vec2) -> f32 {
     let edges = || (0..part.len()).map(|index| (part[index], part[(index + 1) % part.len()]));
@@ -386,9 +397,10 @@ mod layout {
 
     use super::Opening;
 
-    /// The spar runs this far along its line on either side of its middle, past the
-    /// arena's edge, so it never seems to end.
-    pub const HALF_LENGTH: f32 = 300.0;
+    /// The spar runs on this far past the arena's edge at either end, so it never seems to
+    /// end: a view at the edge sees about 215 m along the plane at the depth of its deep
+    /// end, on the widest window.
+    pub const PAST_EDGE: f32 = 220.0;
     /// Its line passes this far from the arena's centre, clear of the spawns.
     pub const OFFSET: Range<f32> = 32.0..44.0;
     /// Height of the ridge's top above the plane, where the spar is whole.
@@ -398,11 +410,13 @@ mod layout {
     /// nothing has its top close to the plane.
     pub const MIN_RIDGE: f32 = 3.6;
     pub const MIN_SUNK: f32 = 5.5;
-    /// One end lies this deep and rises to the plane over `RISE`.
+    /// Past the edge one end lies this deep, and rises to the plane over the last `RISE`
+    /// before the edge.
     pub const DEEP_END: f32 = -45.0;
     pub const RISE: f32 = 90.0;
-    /// Past this far along, the far end has broken off and sinks this much per metre.
-    pub const BREAK: f32 = 135.0;
+    /// From this far before the edge on, the far end has broken off and sinks this much per
+    /// metre.
+    pub const BREAK_BEFORE_EDGE: f32 = 90.0;
     pub const SINK_PER_METRE: f32 = 0.05;
     pub const SEGMENT_LENGTH: Range<f32> = 36.0..56.0;
     /// Gaps between segments: most `GAP` wide, `WIDE_GAP_SHARE` of them `WIDE_GAP`.
@@ -466,14 +480,14 @@ enum GirderShape {
 }
 
 /// The ridge's height along the spar (`along` from its middle), before a segment's own
-/// sag.
-fn ridge_height(along: f32) -> f32 {
+/// sag. `in_arena` is where along it the arena lies.
+fn ridge_height(along: f32, in_arena: &Range<f32>) -> f32 {
     use layout::*;
-    let start = -HALF_LENGTH;
-    let risen = ((along - start) / RISE).clamp(0.0, 1.0);
+    let risen = ((along - in_arena.start) / RISE + 1.0).clamp(0.0, 1.0);
     let rise = risen * risen * (3.0 - 2.0 * risen);
     let whole = DEEP_END + (RIDGE - DEEP_END) * rise;
-    whole - (along - BREAK).max(0.0) * SINK_PER_METRE
+    let broken = along - (in_arena.end - BREAK_BEFORE_EDGE);
+    whole - broken.max(0.0) * SINK_PER_METRE
 }
 
 /// A segment where the layout puts it.
@@ -526,6 +540,7 @@ impl PlacedSegment {
 pub(crate) fn place_megastructure(
     running: Res<RunningMatch>,
     config: Res<MegastructureConfig>,
+    arena: Res<ArenaConfig>,
     mut commands: Commands,
 ) {
     match config.layout {
@@ -536,7 +551,7 @@ pub(crate) fn place_megastructure(
         }
         MegastructureLayout::WreckedSpar => {}
     }
-    let placed = lay_out_spar(running.seed);
+    let placed = lay_out_spar(running.seed, &arena);
     let footprint = MegastructureFootprint::of(&placed);
     let openings = MegastructureOpenings::of(&placed);
     for PlacedSegment {
@@ -560,16 +575,21 @@ pub(crate) fn place_megastructure(
 
 /// The spar's segments for a match `seed`, on an RNG of their own, so the rest of the world
 /// comes out as without it.
-fn lay_out_spar(seed: u64) -> Vec<PlacedSegment> {
+fn lay_out_spar(seed: u64, arena: &ArenaConfig) -> Vec<PlacedSegment> {
     use layout::*;
     let mut rng = ChaCha8Rng::seed_from_u64(seed ^ 0x5ba5_7ac0_de5e_ed01);
     let direction = Vec2::from_angle(rng.random_range(0.0..PI));
     let side = if rng.random_bool(0.5) { 1.0 } else { -1.0 };
     let middle = direction.perp() * side * rng.random_range(OFFSET);
+    let exit = |direction: Vec2| {
+        let direction = Dir2::new(direction).expect("a unit vector");
+        arena.distance_to_exit(middle, direction)
+    };
+    let in_arena = -exit(-direction)..exit(direction);
     // Where the segments lie along the spar, and how much each sags.
     let mut spans = Vec::new();
-    let mut along = -HALF_LENGTH;
-    while along < HALF_LENGTH {
+    let mut along = in_arena.start - PAST_EDGE;
+    while along < in_arena.end + PAST_EDGE {
         let span = along..along + rng.random_range(SEGMENT_LENGTH);
         let gap = if rng.random_bool(WIDE_GAP_SHARE) {
             WIDE_GAP
@@ -580,7 +600,7 @@ fn lay_out_spar(seed: u64) -> Vec<PlacedSegment> {
         spans.push((span, rng.random_range(0.0..0.6)));
     }
     let ends = |span: &std::ops::Range<f32>, sag: f32| {
-        [ridge_height(span.start) - sag, ridge_height(span.end) - sag]
+        [span.start, span.end].map(|along| ridge_height(along, &in_arena) - sag)
     };
     // The openings go inside the run of segments that cross the plane, with a whole one
     // at either end of it, so ships fly over a sunk one, not past the spar's end.
@@ -902,6 +922,7 @@ fn truss(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::arena::ArenaPart;
 
     fn slab(center: Vec3, half_size: Vec3) -> Slab {
         Slab {
@@ -958,8 +979,8 @@ mod tests {
 
     #[test]
     fn a_ship_goes_round_by_the_opening_in_front_of_it_then_through() {
-        let openings = one_opening();
-        let waypoint = |from, to| openings.waypoint(from, to, 4.0, 500.0);
+        let (openings, arena) = (one_opening(), ArenaConfig::default());
+        let waypoint = |from, to| openings.waypoint(from, to, 4.0, &arena);
         // In front of the opening's nearer edge, then through to behind it.
         let entry = waypoint(Vec2::new(50.0, 30.0), Vec2::new(50.0, -30.0));
         assert_eq!(entry, Some(Vec2::new(6.0, 9.0)));
@@ -978,17 +999,17 @@ mod tests {
         // Without a spar, never.
         let none = MegastructureOpenings::default();
         assert_eq!(
-            none.waypoint(Vec2::new(50.0, 30.0), Vec2::new(50.0, -30.0), 4.0, 500.0),
+            none.waypoint(Vec2::new(50.0, 30.0), Vec2::new(50.0, -30.0), 4.0, &arena),
             None
         );
     }
 
     #[test]
     fn following_the_waypoints_crosses_the_spar_without_touching_it() {
-        const ARENA_RADIUS: f32 = 225.0;
         const SHIP_RADIUS: f32 = 1.4;
+        let arena = ArenaConfig::default();
         for seed in SEEDS.take(40) {
-            let placed = lay_out_spar(seed);
+            let placed = lay_out_spar(seed, &arena);
             let openings = MegastructureOpenings::of(&placed);
             let (centre, _) = openings.line_coordinates(Vec2::ZERO);
             let sections: Vec<Vec<Vec2>> = placed
@@ -1003,7 +1024,7 @@ mod tests {
                     let to = openings.point(centre + to_along, -side * 50.0);
                     let mut here = from;
                     for _ in 0..2000 {
-                        let target = openings.waypoint(here, to, 4.0, ARENA_RADIUS).unwrap_or(to);
+                        let target = openings.waypoint(here, to, 4.0, &arena).unwrap_or(to);
                         here += (target - here).clamp_length_max(0.5);
                         for part in &sections {
                             assert!(
@@ -1011,7 +1032,10 @@ mod tests {
                                 "seed {seed}: from {from:.0} to {to:.0} touches the spar at {here:.0}"
                             );
                         }
-                        assert!(here.length() < ARENA_RADIUS, "seed {seed}: left the arena");
+                        assert!(
+                            arena.is_inside(ArenaPart::Whole, here, 0.0),
+                            "seed {seed}: left the arena at {here:.0}"
+                        );
                     }
                     assert!(
                         here.distance(to) < 0.1,
@@ -1023,10 +1047,29 @@ mod tests {
     }
 
     #[test]
-    fn the_spar_crosses_the_plane_and_sinks_at_its_ends() {
-        assert!(ridge_height(0.0) > 3.0);
-        assert!(ridge_height(-layout::HALF_LENGTH) < -30.0);
-        assert!(ridge_height(layout::HALF_LENGTH) < 0.0);
+    fn the_spar_crosses_the_plane_and_sinks_past_the_edge() {
+        let in_arena = -300.0..260.0;
+        assert!(ridge_height(0.0, &in_arena) > 3.0);
+        assert!(ridge_height(in_arena.start, &in_arena) > 3.0);
+        assert!(ridge_height(in_arena.start - layout::RISE, &in_arena) < -30.0);
+        assert!(ridge_height(in_arena.end, &in_arena) < 0.0);
+    }
+
+    /// Whichever way it lies, along the diagonal too.
+    #[test]
+    fn the_spar_runs_well_past_the_edge_at_both_ends() {
+        let arena = ArenaConfig::default();
+        for seed in SEEDS {
+            let placed = lay_out_spar(seed, &arena);
+            for end in [placed.first(), placed.last()] {
+                let past_edge = -arena.distance_to_edge(ArenaPart::Whole, end.unwrap().position);
+                // At a slant, less of its way leads straight off the edge.
+                assert!(
+                    past_edge > layout::PAST_EDGE * 0.6,
+                    "seed {seed}: ends {past_edge:.0} m past the edge"
+                );
+            }
+        }
     }
 
     const SEEDS: std::ops::Range<u64> = 0..200;
@@ -1034,7 +1077,7 @@ mod tests {
     #[test]
     fn nothing_has_its_top_close_to_the_plane() {
         for seed in SEEDS {
-            for placed in lay_out_spar(seed) {
+            for placed in lay_out_spar(seed, &ArenaConfig::default()) {
                 for slab in &placed.segment.slabs {
                     let top = slab
                         .corners()
@@ -1054,7 +1097,7 @@ mod tests {
     #[test]
     fn gaps_at_the_plane_are_wide() {
         for seed in SEEDS {
-            let placed = lay_out_spar(seed);
+            let placed = lay_out_spar(seed, &ArenaConfig::default());
             for pair in placed.windows(2) {
                 let (first, second) = (pair[0].world_section(), pair[1].world_section());
                 for part in &first {
@@ -1074,7 +1117,7 @@ mod tests {
     #[test]
     fn every_spar_has_an_arch_and_sunk_stretches() {
         for seed in SEEDS {
-            let placed = lay_out_spar(seed);
+            let placed = lay_out_spar(seed, &ArenaConfig::default());
             let arches = placed
                 .iter()
                 .filter(|placed| {
@@ -1106,7 +1149,7 @@ mod tests {
     fn an_arch_spans_its_opening_without_blocking_it_and_shades_the_plane() {
         let mut found = 0;
         for seed in SEEDS {
-            for placed in lay_out_spar(seed) {
+            for placed in lay_out_spar(seed, &ArenaConfig::default()) {
                 let segment = &placed.segment;
                 let Some(span) = segment
                     .slabs
@@ -1150,7 +1193,7 @@ mod tests {
     #[test]
     fn the_footprint_covers_every_cross_section_and_arch() {
         for seed in SEEDS.take(4) {
-            let placed = lay_out_spar(seed);
+            let placed = lay_out_spar(seed, &ArenaConfig::default());
             let footprint = MegastructureFootprint::of(&placed);
             for span in placed.iter().flat_map(PlacedSegment::world_overhangs) {
                 let centre = span.iter().copied().sum::<Vec2>() / span.len() as f32;

@@ -34,7 +34,11 @@ use crate::turn_assist::{
 };
 use crate::weapon::Weapons;
 use crate::weld::Welded;
-use crate::{SimRole, SimSet, SimTick, arena::ArenaConfig, is_authoritative};
+use crate::{
+    SimRole, SimSet, SimTick,
+    arena::{ArenaConfig, ArenaPart},
+    is_authoritative,
+};
 
 /// A player- or AI-controlled ship. Local forward is `+Y`.
 ///
@@ -1039,7 +1043,7 @@ pub(crate) fn respawn_ships(
         let spawn = find_free_spot(
             &mut rng,
             &spatial,
-            arena.radius * 0.8,
+            &arena,
             4.0,
             &hazards,
             field.hazard_clearance,
@@ -1065,26 +1069,23 @@ pub(crate) fn respawn_ships(
     }
 }
 
-/// Random point within `radius` of the origin with no collider within `clearance` and no
+/// Random point in the asteroid field with no collider within `clearance` and no
 /// hazard within `hazard_clearance`. If none turns up, the free point farthest from the
 /// hazards.
 pub fn find_free_spot(
     rng: &mut SimRng,
     spatial: &SpatialQuery,
-    radius: f32,
+    arena: &ArenaConfig,
     clearance: f32,
     hazards: &[Vec2],
     hazard_clearance: f32,
 ) -> Vec2 {
-    use rand::RngExt;
     let probe = Collider::circle(clearance);
     let filter = SpatialQueryFilter::default();
     let mut best: Option<(Vec2, f32)> = None;
     let mut candidate = Vec2::ZERO;
     for _ in 0..32 {
-        candidate = Vec2::from_angle(rng.random_range(0.0..std::f32::consts::TAU))
-            * rng.random_range(0.0..1.0f32).sqrt()
-            * radius;
+        candidate = arena.random_point(ArenaPart::Field, clearance, rng);
         if !spatial
             .shape_intersections(&probe, candidate, 0.0, &filter)
             .is_empty()

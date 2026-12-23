@@ -16,7 +16,7 @@ use avian2d::prelude::*;
 use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
-use crate::arena::ArenaConfig;
+use crate::arena::{ArenaConfig, ArenaPart};
 use crate::asteroid::{Asteroid, AsteroidFieldConfig, AsteroidShape};
 use crate::beam::{BeamInput, TractorBeam};
 use crate::breakup::Breakable;
@@ -200,6 +200,7 @@ pub(crate) fn scatter_grapplers(
     let spots = hazard_spots(
         &mut rng,
         &arena,
+        ArenaPart::Field,
         &field,
         &asteroids,
         &footprint,

@@ -20,7 +20,7 @@ use bevy::{
 use kyper_net::contacts::KnownContacts;
 use kyper_sim::{
     TICK_HZ,
-    arena::{ArenaConfig, GridCell},
+    arena::{ArenaConfig, ArenaPart},
     canister::canister_action,
     fitting::Module,
     prelude::*,
@@ -510,32 +510,33 @@ const GRID_LINE_HALF_WIDTH: f32 = 0.06;
 /// dust or stars. They cover the whole arena, so every view sees them.
 fn spawn_grid(
     mut commands: Commands,
+    arena: Res<ArenaConfig>,
     grid: Res<MediaGrid>,
     scene_buffers: Res<SceneBuffers>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<GlowMaterial>>,
 ) {
-    let edges =
-        (0..=GridCell::COUNT).map(|index| index as f32 * GridCell::SIZE - GridCell::HALF_EXTENT);
-    let extent = GridCell::HALF_EXTENT + GRID_LINE_HALF_WIDTH;
-    let lines = edges.flat_map(|edge| {
+    // Between two cells once: each cell's west and south sides, and what is left of the edge.
+    let cell_sides = arena.cells(ArenaPart::Whole).flat_map(|cell| {
+        let Rect { min, max } = cell.area();
         [
-            Rect::new(
-                edge - GRID_LINE_HALF_WIDTH,
-                -extent,
-                edge + GRID_LINE_HALF_WIDTH,
-                extent,
-            ),
-            Rect::new(
-                -extent,
-                edge - GRID_LINE_HALF_WIDTH,
-                extent,
-                edge + GRID_LINE_HALF_WIDTH,
-            ),
+            (min, Vec2::new(max.x, min.y)),
+            (min, Vec2::new(min.x, max.y)),
         ]
     });
+    let edge = arena
+        .edge()
+        .into_iter()
+        .filter(|side| side.outward == Dir2::X || side.outward == Dir2::Y)
+        .map(|side| (side.from, side.to));
+    let rects: Vec<Rect> = cell_sides
+        .chain(edge)
+        .map(|(from, to)| {
+            let across = (to - from).normalize().perp() * GRID_LINE_HALF_WIDTH;
+            Rect::from_corners(from - across, to + across)
+        })
+        .collect();
     let color = Color::srgb(0.012, 0.016, 0.024);
-    let rects: Vec<Rect> = lines.collect();
     commands.spawn((
         Name::new("Grid lines"),
         Mesh3d(meshes.add(flat_mesh(&rects))),
@@ -2891,14 +2892,15 @@ fn add_asteroid_visuals(
     ));
 }
 
+/// The arena's edge, a red line.
 fn draw_reference(mut gizmos: Gizmos, arena: Res<ArenaConfig>) {
-    gizmos
-        .circle(
-            Isometry3d::IDENTITY,
-            arena.radius,
+    for side in arena.edge() {
+        gizmos.line(
+            side.from.extend(0.0),
+            side.to.extend(0.0),
             Color::srgba(1.0, 0.3, 0.2, 0.6),
-        )
-        .resolution(256);
+        );
+    }
 }
 
 /// Prism from a convex counter-clockwise polygon, centred on z = 0. Top and sides only

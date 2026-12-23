@@ -8,6 +8,7 @@ use rand::RngExt;
 use super::AiConfig;
 use super::steering::FlightCourse;
 use crate::SimTick;
+use crate::arena::{ArenaConfig, ArenaPart};
 use crate::explosion::Burst;
 use crate::health::Shield;
 use crate::input::Steering;
@@ -199,7 +200,7 @@ pub(super) fn strafe_direction(
     weave: Weave,
     here: Vec2,
     offset: Vec2,
-    arena_radius: f32,
+    arena: &ArenaConfig,
     spatial: &SpatialQuery,
     is_obstacle: impl Fn(Entity) -> bool,
     config: &AiConfig,
@@ -212,7 +213,7 @@ pub(super) fn strafe_direction(
         };
         // As far as it strafes in a second.
         let look_ahead = config.strafe_speed;
-        (here + *way * look_ahead).length() < arena_radius
+        arena.is_inside(ArenaPart::Whole, here + *way * look_ahead, 0.0)
             && spatial
                 .cast_shape_predicate(
                     &hull,

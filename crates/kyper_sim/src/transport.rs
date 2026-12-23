@@ -22,21 +22,20 @@
 //! land on them in place of the hull: one shot open spills its share and the transport
 //! flies on with the rest. Shot down, it spills what is left in the others.
 //!
-//! Leaving, it takes the shortest route out (straight away from the arena centre) and
-//! steers around rocks and hazards rather than shoving them, waiting for a gap if it must.
+//! Leaving, it takes the shortest route out (straight across the nearest side of
+//! the arena) and steers around rocks and hazards rather than shoving them, waiting for a gap if it must.
 //! At the edge it warps out.
 
-use std::f32::consts::{FRAC_PI_4, TAU};
+use std::f32::consts::FRAC_PI_4;
 
 use avian2d::prelude::*;
 use bevy::{
     ecs::{entity::MapEntities, system::SystemParam},
     prelude::*,
 };
-use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
-use crate::arena::ArenaConfig;
+use crate::arena::{ArenaConfig, ArenaPart};
 use crate::beam::TractorBeam;
 use crate::canister::Canister;
 use crate::canister_mount::CanisterMounts;
@@ -272,13 +271,13 @@ pub struct Lane {
 }
 
 impl Lane {
-    /// The lane through `beacon` that comes in from the arena edge along `outward` (unit).
-    fn towards(beacon: Vec2, outward: Vec2, arena_radius: f32, config: &TransportConfig) -> Self {
+    /// The lane through `beacon` that comes in from the arena edge along `outward`.
+    fn towards(beacon: Vec2, outward: Dir2, arena: &ArenaConfig, config: &TransportConfig) -> Self {
         // Where the ray from the beacon along `outward` leaves the arena; at least a
         // transport length out for beacons on or beyond the edge.
-        let along = beacon.dot(outward);
-        let discriminant = along * along - (beacon.length_squared() - arena_radius * arena_radius);
-        let reach = (discriminant.max(0.0).sqrt() - along).max(config.half_size.y * 2.0);
+        let reach = arena
+            .distance_to_exit(beacon, outward)
+            .max(config.half_size.y * 2.0);
         Self {
             start: beacon + outward * reach,
             end: beacon - outward * config.half_size.y,
@@ -438,7 +437,8 @@ impl TransportConfig {
             | TransportState::Hauling { .. }
             | TransportState::LeavingEmpty { .. } => 0.0,
         };
-        let flight = (arena.radius - position.length()).max(0.0) / self.departure_speed;
+        let to_edge = arena.distance_to_edge(ArenaPart::Whole, position).max(0.0);
+        let flight = to_edge / self.departure_speed;
         Some(at_beacon + flight)
     }
 }
@@ -660,27 +660,14 @@ impl LaneDebris<'_, '_> {
     }
 
     /// The candidate lane to `beacon` with the least debris on it.
-    fn choose_lane(
-        &self,
-        config: &TransportConfig,
-        arena: &ArenaConfig,
-        rng: &mut SimRng,
-        beacon: Vec2,
-    ) -> Lane {
-        // Straight out from the arena centre through the beacon, which leaves the arena at
-        // the edge point nearest the beacon.
-        let outward = if beacon.length() < 1.0 {
-            Vec2::from_angle(rng.random_range(0.0..TAU))
-        } else {
-            beacon.normalize()
-        };
-        let straight = Lane::towards(beacon, outward, arena.radius, config);
+    fn choose_lane(&self, config: &TransportConfig, arena: &ArenaConfig, beacon: Vec2) -> Lane {
+        // Straight across the nearest side.
+        let outward = arena.nearest_edge(beacon).outward;
+        let straight = Lane::towards(beacon, outward, arena, config);
         config
             .lane_angles
             .iter()
-            .map(|&angle| {
-                Lane::towards(beacon, Rot2::radians(angle) * outward, arena.radius, config)
-            })
+            .map(|&angle| Lane::towards(beacon, Rot2::radians(angle) * outward, arena, config))
             .map(|lane| (lane, self.area(&lane, config.lane_width)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map_or(straight, |(lane, _)| lane)
@@ -746,12 +733,11 @@ pub(crate) fn call_transports(
     tick: Res<SimTick>,
     config: Res<TransportConfig>,
     arena: Res<ArenaConfig>,
-    mut rng: ResMut<SimRng>,
     mut called: MessageReader<BeaconCalled>,
     debris: LaneDebris,
 ) {
     for &BeaconCalled { caller, beacon } in called.read() {
-        let lane = debris.choose_lane(&config, &arena, &mut rng, beacon);
+        let lane = debris.choose_lane(&config, &arena, beacon);
         let state = TransportState::WarpingIn {
             lane,
             warp_tick: tick.0 + config.telegraph_ticks as u64,
@@ -979,7 +965,8 @@ pub(crate) fn fly_transports(
             });
         }
         // Leaving transports warp out at the arena edge.
-        let at_edge = position.length() >= arena.radius && position.dot(velocity.0) > 0.0;
+        let at_edge = !arena.is_inside(ArenaPart::Whole, position.0, 0.0)
+            && arena.nearest_edge(position.0).outward.dot(velocity.0) > 0.0;
         if !at_edge || !role.is_authoritative() {
             continue;
         }
@@ -1079,21 +1066,12 @@ impl Hull<'_, '_, '_> {
             .map_or(distance, |hit| hit.distance)
     }
 
-    /// Distance from `position` along `heading` to the arena edge (0 outside).
-    fn distance_to_edge(&self, position: Vec2, heading: Dir2) -> f32 {
-        // Solve |position + t·heading| = radius for the positive root.
-        let along = position.dot(*heading);
-        let discriminant =
-            along * along - position.length_squared() + self.arena.radius * self.arena.radius;
-        (-along + discriminant.max(0.0).sqrt()).max(0.0)
-    }
-
     /// The heading closest to the direct way out whose path is clear for the lookahead (or
     /// to the edge, if that is nearer). Between equally close ones, the one nearer the
     /// current facing, so the transport doesn't swap sides.
     fn plan_course(&self, position: Vec2, rotation: Rotation) -> Course {
         let facing = Dir2::new(rotation * Vec2::Y).unwrap_or(Dir2::Y);
-        let direct = Dir2::new(position).unwrap_or(facing);
+        let direct = self.arena.nearest_edge(position).outward;
         let step = self.config.max_deviation / HEADING_SAMPLES_PER_SIDE as f32;
         let turned_towards_facing = if direct.perp_dot(*facing) >= 0.0 {
             1.0
@@ -1111,7 +1089,7 @@ impl Hull<'_, '_, '_> {
             let needed = self
                 .config
                 .lookahead
-                .min(self.distance_to_edge(position, heading));
+                .min(self.arena.distance_to_exit(position, heading));
             if self.free_distance(position, heading, needed, self.config.clearance) >= needed {
                 return Course::Heading(heading);
             }

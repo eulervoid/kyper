@@ -9,14 +9,11 @@
 //! They follow the visibility rule like ships, and a live mine's warning light gives it
 //! away in the dark; fog and rocks still hide it.
 
-use std::f32::consts::TAU;
-
 use avian2d::prelude::*;
 use bevy::prelude::*;
-use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
-use crate::arena::ArenaConfig;
+use crate::arena::{ArenaConfig, ArenaPart};
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::explosion::{Blast, Burst, EmpPulse, spawn_explosion};
 use crate::extraction_zone::{ExtractionZone, clear_of_zones};
@@ -216,6 +213,7 @@ pub(crate) fn scatter_mines(
     let spots = hazard_spots(
         &mut rng,
         &arena,
+        ArenaPart::Field,
         &field,
         &asteroids,
         &footprint,
@@ -239,12 +237,13 @@ pub(crate) enum Harm<'a> {
     Harmful { ships: &'a [Vec2] },
 }
 
-/// Up to `count` random spots in the field for bodies of `radius`, clear of rocks, of the
+/// Up to `count` random spots in `part` of the arena for bodies of `radius`, clear of rocks, of the
 /// extraction zones, of the ships' spawns (by `harm`), of `taken` and of each other by `spacing`.
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn hazard_spots(
     rng: &mut SimRng,
     arena: &ArenaConfig,
+    part: ArenaPart,
     field: &AsteroidFieldConfig,
     asteroids: &Query<(&Position, &AsteroidShape)>,
     footprint: &MegastructureFootprint,
@@ -268,9 +267,7 @@ pub(crate) fn hazard_spots(
     let mut attempts = 0;
     while placed.len() < count && attempts < count * 50 {
         attempts += 1;
-        let spot = Vec2::from_angle(rng.random_range(0.0..TAU))
-            * rng.random_range(0.0..1.0f32).sqrt()
-            * (arena.radius - radius - 5.0);
+        let spot = arena.random_point(part, radius + 5.0, rng);
         let clear_of_rocks = rocks
             .iter()
             .all(|&(rock, rock_radius)| rock.distance(spot) > rock_radius + radius + 1.5);

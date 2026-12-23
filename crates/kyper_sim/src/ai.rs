@@ -57,13 +57,10 @@ mod sentries;
 mod steering;
 mod temperament;
 
-use std::f32::consts::TAU;
-
 use avian2d::prelude::*;
 use bevy::prelude::*;
-use rand::RngExt;
 
-use crate::arena::ArenaConfig;
+use crate::arena::{ArenaConfig, ArenaPart};
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::hold::Hold;
 use crate::input::CarriedCanister;
@@ -370,7 +367,7 @@ pub fn spawn_ai_ship(commands: &mut Commands, config: &ShipConfig, position: Vec
     ship
 }
 
-/// Spawn `MatchSettings::ai_count` ships spread over the arena, clear of rocks and other ships,
+/// Spawn `MatchSettings::ai_count` ships spread over the asteroid field, clear of rocks and other ships,
 /// each with a temperament of its own, and a weapon, a fitting and perhaps a mining rig that
 /// suit it, from `AiConfig::starting_gear`.
 pub(crate) fn spawn_ai_ships(
@@ -386,6 +383,8 @@ pub(crate) fn spawn_ai_ships(
     ships: Query<&Position, With<Ship>>,
     hazards: Query<&Position, Or<(With<Mine>, With<Seeker>)>>,
 ) {
+    /// How far (m) from the origin, where the players spawn.
+    const FROM_PLAYERS: f32 = 80.0;
     let hazards: Vec<Vec2> = hazards.iter().map(|position| position.0).collect();
     let rocks: Vec<(Vec2, f32)> = asteroids
         .iter()
@@ -399,12 +398,12 @@ pub(crate) fn spawn_ai_ships(
         let mut spot = Vec2::ZERO;
         let mut best: Option<(Vec2, f32)> = None;
         for _ in 0..64 {
-            spot = Vec2::from_angle(rng.random_range(0.0..TAU))
-                * rng.random_range(arena.radius * 0.35..arena.radius * 0.8);
+            spot = arena.random_point(ArenaPart::Field, 5.0, &mut rng);
             let clear_of_rocks = rocks.iter().all(|(p, r)| p.distance(spot) > r + 4.0)
                 && footprint.is_clear(spot, 6.0);
             let clear_of_ships = taken.iter().all(|p| p.distance(spot) > 40.0);
-            if !clear_of_rocks || !clear_of_ships {
+            let clear_of_players = spot.length() > FROM_PLAYERS;
+            if !clear_of_rocks || !clear_of_ships || !clear_of_players {
                 continue;
             }
             let hazard_distance = nearest_distance(spot, &hazards);

@@ -1,5 +1,5 @@
 //! Extraction zones (PLAN §6.5): the only places a transport can be called from. A few
-//! cells of the coordinate grid (`GridCell`) on the arena's rim, fewer than the ships, so
+//! cells of the coordinate grid (`GridCell`) along the arena's edge, fewer than the ships, so
 //! they get contested; a zone is its cell, named by it.
 //!
 //! The authoritative instance places them from the match seed, on an RNG of their own (so
@@ -24,17 +24,11 @@ use crate::megastructure::MegastructureFootprint;
 pub struct ExtractionZoneConfig {
     /// Zones per match.
     pub count: usize,
-    /// The least share of a cell inside the arena for it to be a zone: the rim's cells
-    /// that are mostly in play.
-    pub least_inside: f32,
 }
 
 impl Default for ExtractionZoneConfig {
     fn default() -> Self {
-        Self {
-            count: 4,
-            least_inside: 0.7,
-        }
+        Self { count: 4 }
     }
 }
 
@@ -57,7 +51,7 @@ impl ExtractionZone {
     }
 
     pub fn area(&self) -> Rect {
-        Rect::from_corners(self.cell.min(), self.cell.max())
+        self.cell.area()
     }
 
     pub fn centre(&self) -> Vec2 {
@@ -113,40 +107,24 @@ pub(crate) fn place_extraction_zones(
     footprint: Res<MegastructureFootprint>,
 ) {
     for zone in lay_out_zones(running.seed, &config, &arena, &footprint) {
-        info!("extraction zone {} at {}", zone.cell(), zone.centre());
-        commands.spawn((Name::new(format!("Extraction zone {}", zone.cell())), zone));
+        let name = arena.cell_name(zone.cell());
+        info!("extraction zone {name} at {}", zone.centre());
+        commands.spawn((Name::new(format!("Extraction zone {name}")), zone));
     }
 }
 
-/// The share of `cell` inside the arena, sampled on a 16 × 16 lattice.
-fn share_inside(cell: GridCell, arena: &ArenaConfig) -> f32 {
-    const SAMPLES: u32 = 16;
-    let inside = (0..SAMPLES * SAMPLES)
-        .filter(|index| {
-            let at = Vec2::new((index % SAMPLES) as f32, (index / SAMPLES) as f32) + 0.5;
-            let point = cell.min() + at / SAMPLES as f32 * GridCell::SIZE;
-            point.length() <= arena.radius
-        })
-        .count();
-    inside as f32 / (SAMPLES * SAMPLES) as f32
-}
-
-/// The rim's cells, anticlockwise from the east: mostly inside the arena
-/// (`least_inside`), with a neighbour that is mostly outside it (or off the grid).
-fn rim_cells(config: &ExtractionZoneConfig, arena: &ArenaConfig) -> Vec<GridCell> {
-    let mostly_outside =
-        |cell: Option<GridCell>| cell.is_none_or(|cell| share_inside(cell, arena) < 0.5);
-    let mut rim: Vec<GridCell> = GridCell::all()
-        .filter(|&cell| {
-            share_inside(cell, arena) >= config.least_inside
-                && cell.neighbours().into_iter().any(mostly_outside)
-        })
-        .collect();
-    rim.sort_by(|a, b| {
-        let angle = |cell: &GridCell| cell.center().to_angle().rem_euclid(std::f32::consts::TAU);
-        angle(a).total_cmp(&angle(b))
-    });
-    rim
+/// The cells along the arena's edge a zone can lie in, in the order the edge runs: those
+/// with one side on it. Corner cells, with two, are left out: they are a fair way further
+/// from everything, have two ways in fewer, so whoever holds one is hard to get at, and
+/// with as many rim cells between them as between zones, every zone of a match would lie
+/// in a corner at once.
+fn rim_cells(arena: &ArenaConfig) -> Vec<GridCell> {
+    let edge = arena.edge();
+    let sides_of = |cell: GridCell| edge.iter().filter(|side| side.cell == cell).count();
+    edge.iter()
+        .map(|side| side.cell)
+        .filter(|&cell| sides_of(cell) == 1)
+        .collect()
 }
 
 /// The zones for a match `seed`: `count` of the rim's cells, evenly spaced among them from a
@@ -158,7 +136,7 @@ fn lay_out_zones(
     arena: &ArenaConfig,
     footprint: &MegastructureFootprint,
 ) -> Vec<ExtractionZone> {
-    let rim = rim_cells(config, arena);
+    let rim = rim_cells(arena);
     if config.count == 0 || rim.is_empty() {
         return Vec::new();
     }
@@ -187,17 +165,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_rim_is_the_cells_mostly_inside_at_the_edge() {
-        let rim = rim_cells(&ExtractionZoneConfig::default(), &ArenaConfig::default());
-        let names: Vec<String> = rim.iter().map(ToString::to_string).collect();
-        for edge in ["I5", "E9", "A5", "E1"] {
-            assert!(names.contains(&edge.to_string()), "{edge} in {names:?}");
+    fn the_rim_is_the_cells_along_the_edge_but_the_corners() {
+        for (columns, rows) in [(10, 10), (6, 10)] {
+            let arena = ArenaConfig {
+                columns,
+                rows,
+                ..default()
+            };
+            let rim = rim_cells(&arena);
+            assert_eq!(rim.len(), 2 * (columns + rows - 4) as usize);
+            for pair in rim.windows(2) {
+                // Next to each other, or either side of a corner.
+                let apart = pair[0].center().distance(pair[1].center());
+                assert!(apart < 1.5 * GridCell::SIZE, "{apart}");
+            }
+            let names: Vec<String> = rim.iter().map(|&cell| arena.cell_name(cell)).collect();
+            for corner in [Vec2::ONE, Vec2::NEG_ONE, Vec2::new(-1.0, 1.0)] {
+                let corner = arena.cell_name(arena.nearest_cell(corner * 1e4));
+                assert!(!names.contains(&corner), "{corner} in {names:?}");
+            }
+            assert!(!names.contains(&"C5".to_string()));
         }
-        for inner in ["E5", "D4", "A1", "I9"] {
-            assert!(
-                !names.contains(&inner.to_string()),
-                "{inner} not in {names:?}"
-            );
+    }
+
+    /// The rim's cells divide evenly among the zones, so each side gets one.
+    #[test]
+    fn every_side_of_the_square_has_a_zone() {
+        let (config, arena) = (ExtractionZoneConfig::default(), ArenaConfig::default());
+        for seed in 0..32 {
+            let zones = lay_out_zones(seed, &config, &arena, &MegastructureFootprint::default());
+            for outward in [Dir2::X, Dir2::Y, Dir2::NEG_X, Dir2::NEG_Y] {
+                let on_side = zones
+                    .iter()
+                    .filter(|zone| arena.nearest_edge(zone.centre()).outward == outward)
+                    .count();
+                assert_eq!(on_side, 1, "seed {seed}: {outward:?}");
+            }
         }
     }
 
@@ -205,16 +208,16 @@ mod tests {
     fn zones_are_rim_cells_spread_round_it() {
         let config = ExtractionZoneConfig::default();
         let arena = ArenaConfig::default();
-        let rim = rim_cells(&config, &arena);
+        let rim = rim_cells(&arena);
         for seed in 0..32 {
             let zones = lay_out_zones(seed, &config, &arena, &MegastructureFootprint::default());
             assert_eq!(zones.len(), config.count);
             for (index, zone) in zones.iter().enumerate() {
-                assert!(rim.contains(&zone.cell), "seed {seed}: {}", zone.cell);
+                assert!(rim.contains(&zone.cell), "seed {seed}: {:?}", zone.cell);
                 for other in &zones[index + 1..] {
                     assert!(
                         zone.centre().distance(other.centre()) >= 2.0 * GridCell::SIZE,
-                        "seed {seed}: {} and {} too close",
+                        "seed {seed}: {:?} and {:?} too close",
                         zone.cell,
                         other.cell
                     );
@@ -228,23 +231,23 @@ mod tests {
         let config = ExtractionZoneConfig::default();
         let arena = ArenaConfig::default();
         let footprint = MegastructureFootprint::default();
-        let names = |seed| {
+        let cells = |seed| {
             lay_out_zones(seed, &config, &arena, &footprint)
                 .iter()
-                .map(|zone| zone.cell.to_string())
+                .map(|zone| zone.cell)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(names(7), names(7));
-        assert!((1..8).any(|seed| names(seed) != names(0)));
+        assert_eq!(cells(7), cells(7));
+        assert!((1..8).any(|seed| cells(seed) != cells(0)));
     }
 
     #[test]
     fn a_zone_is_its_cell() {
-        let zone = ExtractionZone::at(Vec2::new(0.0, 200.0));
-        assert_eq!(zone.cell.to_string(), "E9");
-        assert!(zone.contains(Vec2::new(24.0, 176.0)));
-        assert!(!zone.contains(Vec2::new(26.0, 200.0)));
-        assert!(zone.is_clear(Vec2::new(30.0, 200.0), 4.0));
-        assert!(!zone.is_clear(Vec2::new(30.0, 200.0), 6.0));
+        let zone = ExtractionZone::at(Vec2::new(10.0, 220.0));
+        assert_eq!(ArenaConfig::default().cell_name(zone.cell), "F10");
+        assert!(zone.contains(Vec2::new(49.0, 201.0)));
+        assert!(!zone.contains(Vec2::new(51.0, 220.0)));
+        assert!(zone.is_clear(Vec2::new(55.0, 220.0), 4.0));
+        assert!(!zone.is_clear(Vec2::new(55.0, 220.0), 6.0));
     }
 }

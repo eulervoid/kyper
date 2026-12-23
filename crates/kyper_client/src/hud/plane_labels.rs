@@ -5,7 +5,10 @@
 //! shows.
 
 use bevy::prelude::*;
-use kyper_sim::{arena::GridCell, prelude::*};
+use kyper_sim::{
+    arena::{ArenaConfig, ArenaPart, GridCell},
+    prelude::*,
+};
 
 use crate::GameState;
 use crate::camera::PlayerView;
@@ -49,6 +52,7 @@ struct PlaneLabel(Named);
 fn spawn_plane_labels(
     mut commands: Commands,
     font: Res<UiFont>,
+    arena: Res<ArenaConfig>,
     views: Query<Entity, With<PlayerView>>,
     zones: Query<(Entity, &ExtractionZone)>,
     labels: Query<(&PlaneLabel, &UiTargetCamera)>,
@@ -59,7 +63,9 @@ fn spawn_plane_labels(
                 .iter()
                 .any(|(label, target)| target.entity() == camera && label.0 == named)
         };
-        let cells = GridCell::all().map(|cell| (Named::Cell(cell), cell));
+        let cells = arena
+            .cells(ArenaPart::Whole)
+            .map(|cell| (Named::Cell(cell), cell));
         let zones = zones
             .iter()
             .map(|(entity, zone)| (Named::Zone(entity), zone.cell()));
@@ -91,7 +97,7 @@ fn spawn_plane_labels(
                     },
                 ))
                 .with_child((
-                    font.text(cell.to_string(), ui::TEXT_SIZE, color),
+                    font.text(arena.cell_name(cell), ui::TEXT_SIZE, color),
                     TextLayout::no_wrap(),
                 ));
         }

@@ -17,7 +17,7 @@ use std::f32::consts::TAU;
 
 use rand::RngExt;
 
-use crate::arena::ArenaConfig;
+use crate::arena::{ArenaConfig, ArenaPart};
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::TractorBeam;
 use crate::breakup::Breakable;
@@ -206,7 +206,7 @@ pub fn canister_bundle(
     )
 }
 
-/// Empty canisters at random spots in the field, `loose_per_ship` for every ship there is
+/// Empty canisters at random spots in the arena, the open ring too, `loose_per_ship` for every ship there is
 /// by now, clear of the hazards and derelicts. Authoritative; runs when a match starts,
 /// after the ships.
 pub(crate) fn scatter_canisters(
@@ -226,6 +226,7 @@ pub(crate) fn scatter_canisters(
     let spots = hazard_spots(
         &mut rng,
         &arena,
+        ArenaPart::Whole,
         &field,
         &asteroids,
         &footprint,

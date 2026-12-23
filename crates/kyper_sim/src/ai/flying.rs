@@ -261,7 +261,7 @@ impl Cockpit<'_> {
                 self.here,
                 target,
                 config.megastructure_clearance,
-                world.arena.radius,
+                &world.arena,
             )
         });
         let course = match waypoint {
@@ -583,7 +583,7 @@ fn plan_quiet_way(pilot: &mut AiPilot, here: Vec2, hold: &Hold, world: &FlightWo
                     here,
                     destination,
                     config.megastructure_clearance,
-                    world.arena.radius,
+                    &world.arena,
                 )
                 .unwrap_or(destination)
         })
@@ -803,7 +803,7 @@ fn engage(
         cockpit.here,
         target.0,
         config.megastructure_clearance,
-        world.arena.radius,
+        &world.arena,
     ) {
         return FlightCourse::towards(cockpit.here, opening, config.cruise_speed, 0.0);
     }
@@ -821,7 +821,7 @@ fn engage(
         cockpit.weave,
         cockpit.here,
         offset,
-        world.arena.radius,
+        &world.arena,
         &world.spatial,
         |e| world.obstacles.contains(e),
         config,

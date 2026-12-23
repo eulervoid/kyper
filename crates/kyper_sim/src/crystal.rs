@@ -19,6 +19,7 @@ use bevy::prelude::*;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
+use crate::arena::{ArenaConfig, ArenaPart};
 use crate::asteroid::Asteroid;
 use crate::health::Destroyed;
 use crate::pickup::{Pickup, PickupConfig, pickup_physics};
@@ -169,10 +170,10 @@ pub struct CrystalConfig {
     pub common_deposits: usize,
     pub rare_deposits: usize,
     pub exotic_deposits: usize,
-    /// Only rocks at least this far out (share of the arena radius) hold rare and exotic
+    /// Only rocks within this far (m) of the asteroid field's edge hold rare and exotic
     /// crystals.
-    pub rare_min_distance: f32,
-    pub exotic_min_distance: f32,
+    pub rare_max_depth: f32,
+    pub exotic_max_depth: f32,
     /// Rocks smaller than this radius (m) hold no deposit: they break too easily.
     pub min_deposit_radius: f32,
     /// Units in a deposit of each kind, both inclusive: the rarer, the fewer, but each worth
@@ -198,8 +199,9 @@ impl Default for CrystalConfig {
             common_deposits: 6,
             rare_deposits: 3,
             exotic_deposits: 2,
-            rare_min_distance: 0.35,
-            exotic_min_distance: 0.6,
+            // 88 % and 64 % of the default field's area.
+            rare_max_depth: 130.0,
+            exotic_max_depth: 80.0,
             min_deposit_radius: 4.0,
             common_reserve: 160..=280,
             rare_reserve: 72..=120,
@@ -222,12 +224,12 @@ impl CrystalConfig {
         }
     }
 
-    /// How far out (share of the arena radius) a rock must be to hold `kind`.
-    pub fn min_distance(&self, kind: CrystalKind) -> f32 {
+    /// How far (m) from the asteroid field's edge a rock may lie at most to hold `kind`.
+    pub fn max_depth(&self, kind: CrystalKind) -> f32 {
         match kind {
-            CrystalKind::Common => 0.0,
-            CrystalKind::Rare => self.rare_min_distance,
-            CrystalKind::Exotic => self.exotic_min_distance,
+            CrystalKind::Common => f32::INFINITY,
+            CrystalKind::Rare => self.rare_max_depth,
+            CrystalKind::Exotic => self.exotic_max_depth,
         }
     }
 
@@ -289,17 +291,17 @@ pub(crate) fn whole_units(rng: &mut SimRng, amount: f32) -> u32 {
 pub(crate) fn choose_deposit_rocks(
     rng: &mut SimRng,
     rocks: &[(Vec2, f32)],
-    arena_radius: f32,
+    arena: &ArenaConfig,
     config: &CrystalConfig,
 ) -> Vec<(usize, CrystalKind)> {
     let mut chosen: Vec<(usize, CrystalKind)> = Vec::new();
     for kind in CrystalKind::BY_WORTH {
-        let min_distance = config.min_distance(kind) * arena_radius;
+        let max_depth = config.max_depth(kind);
         let mut candidates: Vec<usize> = (0..rocks.len())
             .filter(|&index| {
                 let (position, radius) = rocks[index];
                 radius >= config.min_deposit_radius
-                    && position.length() >= min_distance
+                    && arena.distance_to_edge(ArenaPart::Field, position) <= max_depth
                     && chosen.iter().all(|(taken, _)| *taken != index)
             })
             .collect();
@@ -443,24 +445,25 @@ mod tests {
     /// Rare and exotic deposits lie far enough out, and every rock holds one kind at most.
     #[test]
     fn rarer_deposits_lie_further_out() {
-        let config = CrystalConfig::default();
+        let (config, arena) = (CrystalConfig::default(), ArenaConfig::default());
         let mut rng = SimRng::from_seed(5);
         let rocks: Vec<(Vec2, f32)> = (0..60)
             .map(|index| {
                 let angle = index as f32 * 0.7;
                 (
-                    Vec2::from_angle(angle) * (10.0 + index as f32 * 3.5),
+                    Vec2::from_angle(angle) * (10.0 + index as f32 * 3.0),
                     4.0 + (index % 5) as f32,
                 )
             })
             .collect();
-        let chosen = choose_deposit_rocks(&mut rng, &rocks, 225.0, &config);
+        let chosen = choose_deposit_rocks(&mut rng, &rocks, &arena, &config);
         assert_eq!(
             chosen.len(),
             config.common_deposits + config.rare_deposits + config.exotic_deposits
         );
         for (index, kind) in &chosen {
-            assert!(rocks[*index].0.length() >= config.min_distance(*kind) * 225.0);
+            let depth = arena.distance_to_edge(ArenaPart::Field, rocks[*index].0);
+            assert!(depth <= config.max_depth(*kind));
             assert_eq!(chosen.iter().filter(|(other, _)| other == index).count(), 1);
         }
     }

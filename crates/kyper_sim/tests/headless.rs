@@ -10610,6 +10610,24 @@ fn ai_flies_round_the_rock_to_set_its_rig() {
     assert_eq!(own_rig_rock(&app, ai), Some(for_rig));
 }
 
+/// The same to mine it: it doesn't push against the near side of a big rock.
+#[test]
+fn ai_flies_round_the_rock_to_mine_it() {
+    let mut app = empty_app();
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 23.0), 8.0);
+    app.update();
+    set_vein(&mut app, rock, CrystalKind::Common, 40);
+    turn_round(&mut app, rock);
+    run_until(&mut app, 64 * 10, |app| drill(app, ai).rock() == Some(rock));
+    assert_eq!(
+        drill(&app, ai).rock(),
+        Some(rock),
+        "{:?}",
+        ai_goal(&app, ai)
+    );
+}
+
 #[test]
 fn ai_keeps_its_rig_while_watched() {
     let (mut app, ai, _) = rig_scene();

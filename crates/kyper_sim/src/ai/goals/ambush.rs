@@ -6,6 +6,7 @@ use bevy::prelude::*;
 use super::{GoalWorld, Situation, outmatched};
 use crate::ai::combat::medium_distance;
 use crate::ai::{AiGoal, AmbushApproach};
+use crate::drill::Drill;
 
 /// Stalk the most promising rival in sight, until the pilot is close enough to strike
 /// ([`super::engage`] takes over), thinks it is noticed, or has waited long enough.
@@ -97,7 +98,7 @@ fn is_rich(prey: Entity, position: Vec2, world: &GoalWorld) -> bool {
     let drilling = world
         .ship_moves
         .get(prey)
-        .is_ok_and(|(_, drill)| drill.is_anchored());
+        .is_ok_and(|(_, clamp)| matches!(clamp.drill(), Drill::Drilling { .. }));
     drilling
         || world.transports.iter().any(|(_, transport, at, ..)| {
             transport.caller == prey && at.0.distance(position) <= BY_TRANSPORT

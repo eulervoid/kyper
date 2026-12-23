@@ -22,10 +22,12 @@ use avian2d::prelude::*;
 use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
+use crate::clamp::Clamp;
 use crate::health::Health;
 use crate::input::ShipInput;
 use crate::ship::{Ship, ShipInactive, Turret};
 use crate::transport::Transport;
+use crate::weld::Welded;
 use crate::{SimSet, SimTick};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -68,6 +70,17 @@ impl Default for BeamConfig {
     }
 }
 
+impl BeamConfig {
+    /// The most (N) the beam of a ship, or else a drone, pulls with.
+    fn max_force(&self, is_ship: bool) -> f32 {
+        if is_ship {
+            self.ship_max_force
+        } else {
+            self.drone_max_force
+        }
+    }
+}
+
 /// What the holder wants from its beam this tick. Derived every tick before the beam
 /// updates (ships from their input, drones from their behaviour), so it is not networked.
 #[derive(Component, Reflect, Debug, Default, Clone, Copy, PartialEq)]
@@ -103,9 +116,10 @@ pub enum TractorBeam {
     Broken,
 }
 
-/// The beam holder (a ship or a grappler) that towed a body, until `until_tick`: while
-/// towed and for a few seconds after release, the body's impacts are credited to that
-/// holder. Not networked: every instance derives it from the (replicated) beam.
+/// Who moved a body last, until `until_tick`: the holder of the beam that towed it (a ship or
+/// a grappler), or the ship clamped onto it, which pushes it. Meanwhile and for a few seconds
+/// after release, the body's impacts are credited to that holder. Not networked: every
+/// instance derives it from the (replicated) beam and clamp.
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct ThrownBy {
     pub holder: Entity,
@@ -313,11 +327,7 @@ fn apply_beam_forces(
 ) {
     let omega = TAU * config.frequency;
     for (holder, mut beam, is_ship) in &mut holders {
-        let max_force = if is_ship {
-            config.ship_max_force
-        } else {
-            config.drone_max_force
-        };
+        let max_force = config.max_force(is_ship);
         let TractorBeam::Attached {
             target,
             local_anchor,
@@ -368,11 +378,35 @@ fn apply_beam_forces(
     }
 }
 
-/// Towed bodies remember their holder; the record expires `throw_credit_ticks` after release.
+/// How hard (N) beams pulled `body` in the last tick, all together. The pull of the beam it
+/// holds itself isn't among them.
+pub(crate) fn pull_on(
+    body: Entity,
+    holders: &Query<(&TractorBeam, Has<Ship>)>,
+    config: &BeamConfig,
+) -> f32 {
+    holders
+        .iter()
+        .filter_map(|(beam, is_ship)| match *beam {
+            TractorBeam::Attached {
+                target, tension, ..
+            } if target == body => Some(tension * config.max_force(is_ship)),
+            TractorBeam::Attached { .. }
+            | TractorBeam::Idle
+            | TractorBeam::Searching { .. }
+            | TractorBeam::Broken => None,
+        })
+        .sum()
+}
+
+/// Bodies towed, or with a ship clamped on, remember their holder; the record expires
+/// `throw_credit_ticks` after release. Of the two, the beam counts: its holder is the one a
+/// towed rock may run into.
 pub(crate) fn mark_thrown(
     mut commands: Commands,
     tick: Res<SimTick>,
     config: Res<BeamConfig>,
+    clamps: Query<(Entity, &Clamp)>,
     holders: Query<(Entity, &TractorBeam)>,
     thrown: Query<(Entity, &ThrownBy)>,
 ) {
@@ -381,12 +415,17 @@ pub(crate) fn mark_thrown(
             commands.entity(entity).remove::<ThrownBy>();
         }
     }
-    for (holder, beam) in &holders {
-        if let TractorBeam::Attached { target, .. } = *beam {
-            let until_tick = tick.0 + config.throw_credit_ticks as u64;
-            commands
-                .entity(target)
-                .try_insert(ThrownBy { holder, until_tick });
-        }
+    let until_tick = tick.0 + config.throw_credit_ticks as u64;
+    let pushed = clamps
+        .iter()
+        .filter_map(|(ship, clamp)| Some((ship, clamp.weld()?.asteroid)));
+    let towed = holders.iter().filter_map(|(holder, beam)| match *beam {
+        TractorBeam::Attached { target, .. } => Some((holder, target)),
+        TractorBeam::Idle | TractorBeam::Searching { .. } | TractorBeam::Broken => None,
+    });
+    for (holder, target) in pushed.chain(towed) {
+        commands
+            .entity(target)
+            .try_insert(ThrownBy { holder, until_tick });
     }
 }

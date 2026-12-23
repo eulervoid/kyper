@@ -499,7 +499,7 @@ struct LoopSource {
     weapons: Option<&'static Weapons>,
     input: Option<&'static ShipInput>,
     seeker: Option<&'static Seeker>,
-    drill: Option<&'static Drill>,
+    clamp: Option<&'static Clamp>,
     rig: Option<&'static MiningRig>,
     inactive: Has<ShipInactive>,
 }
@@ -525,8 +525,8 @@ impl LoopSourceItem<'_, '_> {
                 })
             }
             LoopSound::Sampled(SampledLoop::SeekerWhine) => self.seeker.map(seeker_intensity),
-            LoopSound::Sampled(SampledLoop::Drill) => match (self.drill, self.rig) {
-                (Some(drill), _) => Some(drill_intensity(drill)),
+            LoopSound::Sampled(SampledLoop::Drill) => match (self.clamp, self.rig) {
+                (Some(clamp), _) => Some(drill_intensity(clamp.drill())),
                 (None, Some(rig)) => Some(rig_intensity(rig)),
                 (None, None) => None,
             },
@@ -582,15 +582,15 @@ fn seeker_intensity(seeker: &Seeker) -> Intensity {
     }
 }
 
-fn drill_intensity(drill: &Drill) -> Intensity {
+fn drill_intensity(drill: Drill) -> Intensity {
     match drill {
-        Drill::Idle | Drill::Approaching { .. } => Intensity::SILENT,
+        Drill::Idle => Intensity::SILENT,
         Drill::Drilling { .. } => Intensity {
             level: 1.0,
             speed: 1.0,
         },
         // Spinning down.
-        Drill::Releasing { .. } => Intensity {
+        Drill::Retracting { .. } => Intensity {
             level: 0.6,
             speed: 0.75,
         },

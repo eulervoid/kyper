@@ -25,6 +25,7 @@ pub mod beam;
 pub mod breakup;
 pub mod canister;
 pub mod canister_mount;
+pub mod clamp;
 pub mod collision_assist;
 pub mod concealment;
 pub mod crystal;
@@ -86,11 +87,12 @@ pub mod prelude {
     pub use crate::breakup::{Breakable, Breakup};
     pub use crate::canister::{Canister, CanisterConfig, CanisterTransfer};
     pub use crate::canister_mount::{CanisterMounts, MountedCanister};
+    pub use crate::clamp::{Clamp, ClampConfig, ClampRocks, ClampStage, clamp_spot};
     pub use crate::collision_assist::{CollisionAssist, CollisionAssistConfig};
     pub use crate::concealment::{ConcealmentConfig, Cover, Optics, Surroundings};
     pub use crate::crystal::{CrystalConfig, CrystalDeposit, CrystalKind, Crystals};
     pub use crate::decoy::{Decoy, DecoyConfig};
-    pub use crate::drill::{Drill, DrillConfig, DrillRefusal, DrillRocks, DrillStage, drill_spot};
+    pub use crate::drill::{AfterRetracting, Drill, DrillConfig};
     pub use crate::explosion::{Blast, Burst, EmpPulse, Explosion};
     pub use crate::extraction_zone::{ExtractionZone, ExtractionZoneConfig};
     pub use crate::fitting::{Fitting, Module, StockFitting};
@@ -304,7 +306,7 @@ impl Plugin for SimPlugin {
                 (
                     canister::plugin,
                     canister_mount::plugin,
-                    drill::plugin,
+                    (clamp::plugin, drill::plugin),
                     rig::plugin,
                 ),
                 (transport::plugin, extraction_zone::plugin),

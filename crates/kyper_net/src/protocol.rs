@@ -5,7 +5,7 @@ use std::f32::consts::TAU;
 use avian2d::prelude::*;
 use bevy::prelude::*;
 use kyper_profile::Profile;
-use kyper_sim::drill::Drill;
+use kyper_sim::clamp::Clamp;
 use kyper_sim::guards::{GuardArrival, GuardProbe, GuardShip};
 use kyper_sim::rig::MiningRig;
 use kyper_sim::salvage::HatchContents;
@@ -331,8 +331,8 @@ impl Plugin for ProtocolPlugin {
         app.component::<Hold>().replicate().predict();
         app.component::<CanisterMounts>().replicate().predict();
         app.component::<ItemUse>().replicate().predict();
-        // Anchoring and retracting are predicted; units are drilled by the server.
-        app.component::<Drill>().replicate().predict();
+        // Clamping on, pushing and letting go are predicted; units are drilled by the server.
+        app.component::<Clamp>().replicate().predict();
         // Set and stored by the server; clients see it drill and tear loose.
         app.component::<MiningRig>().replicate().predict();
         app.component::<Canister>()

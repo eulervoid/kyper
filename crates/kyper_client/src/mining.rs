@@ -39,7 +39,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                (explain_refused_drills, explain_refused_rigs).run_if(in_state(GameState::Match)),
+                (explain_refused_clamps, explain_refused_rigs).run_if(in_state(GameState::Match)),
                 (run_ship_drills, run_rig_bits, run_rig_lights),
             ),
         );
@@ -80,34 +80,27 @@ const HOPPER_LIGHT_AT: Vec2 = Vec2::new(0.45, 0.43);
 const HOPPER_LIGHT_RADIUS: f32 = 3.5;
 const HOPPER_LIGHT_BRIGHTNESS: f32 = 1.5;
 
-/// Why neither drill nor rig works on a bare rock, or one mined dry.
+/// Why a rig can't be set on a bare rock, or one mined dry.
 const NO_CRYSTALS: &str = "NO CRYSTALS LEFT IN THIS ROCK: FIND ONE THAT GLOWS";
 
 /// A press of the drill button that starts nothing says why in the HUD, by the sim's own
-/// rule ([`drill_spot`]). A press that aborts a drill says nothing.
-fn explain_refused_drills(
+/// rule ([`clamp_spot`]). A press that lets go of a rock says nothing.
+fn explain_refused_clamps(
     mut presses: MessageReader<DrillPressed>,
     mut notices: MessageWriter<HudNotice>,
-    hold_config: Res<HoldConfig>,
-    rocks: DrillRocks,
-    ships: Query<(&TractorBeam, &Hold, &Drill), Without<ShipInactive>>,
+    rocks: ClampRocks,
+    ships: Query<(&TractorBeam, &Clamp), Without<ShipInactive>>,
 ) {
     for press in presses.read() {
-        let Ok((beam, hold, drill)) = ships.get(press.ship) else {
+        let Ok((beam, clamp)) = ships.get(press.ship) else {
             continue;
         };
-        if *drill != Drill::Idle {
+        if *clamp != Clamp::Open || clamp_spot(&rocks, beam).is_some() {
             continue;
         }
-        let text = match drill_spot(&hold_config, &rocks, beam, hold) {
-            Ok(_) => continue,
-            Err(DrillRefusal::NoRockHeld) => "BEAM A ROCK WITH CRYSTALS, THEN DRILL".to_string(),
-            Err(DrillRefusal::NoCrystals) => NO_CRYSTALS.to_string(),
-            Err(DrillRefusal::HoldFull) => "HOLD FULL".to_string(),
-        };
         notices.write(HudNotice {
             ship: press.ship,
-            text,
+            text: "BEAM A ROCK, THEN DRILL".to_string(),
             color: colors::REFUSAL,
         });
     }
@@ -381,7 +374,7 @@ fn run_rig_bits(
 }
 
 /// How a ship's drill is drawn now: its arms and bit, on their way to where the sim's
-/// [`Drill`] has them ([`drill_pose`]), so an abort mid-way pulls back from where they
+/// [`Clamp`] has them ([`clamp_pose`]), so letting go mid-way pulls back from where they
 /// are.
 #[derive(Component, Default)]
 struct ShipDrillLook {
@@ -416,7 +409,7 @@ enum ArmSegment {
 }
 
 fn add_ship_drill_visuals(
-    add: On<Add<Drill>>,
+    add: On<Add<Clamp>>,
     models: Res<Models>,
     boom: Res<BoomAssets>,
     mut commands: Commands,
@@ -453,32 +446,43 @@ fn add_ship_drill_visuals(
 const ARMS_OPEN: f32 = 0.5;
 /// How fast (1/s) the arms move along their way: slowly while they unfold or fold back, so
 /// the eye can follow, and quickly between open and gripping, to keep up with the sim's
-/// `clamp_ticks` and `release_ticks`.
+/// `grip_ticks` and `release_ticks`.
 const ARMS_FOLD_RATE: f32 = 0.7;
 const ARMS_GRIP_RATE: f32 = 2.5;
 
 /// Where the arms are along their way ([`ShipDrillLook::arms`]) and how far the bit is out
-/// (`0..=1`) for the sim's `drill` at `tick`: the arms open wide while the ship flies in and
-/// close on the rock, then the bit runs in; releasing, the bit pulls out first, then the
-/// arms let go. They fold once the ship is free.
-fn drill_pose(drill: &Drill, tick: u64, config: &DrillConfig) -> (f32, f32) {
+/// (`0..=1`) for the sim's `clamp` at `tick`: the arms open wide while the ship flies in and
+/// close on the rock, then the bit runs in, if there is something to drill. The bit pulls out
+/// before the arms let go. They fold once the ship is free.
+fn clamp_pose(
+    clamp: &Clamp,
+    tick: u64,
+    config: &ClampConfig,
+    drill_config: &DrillConfig,
+) -> (f32, f32) {
     let share = |ticks: u64, of: u32| (ticks as f32 / of.max(1) as f32).clamp(0.0, 1.0);
+    let left = |until_tick: u64, of: u32| share(until_tick.saturating_sub(tick), of);
     let gripping = |share: f32| ARMS_OPEN.lerp(1.0, share);
-    match *drill {
-        Drill::Idle => (0.0, 0.0),
-        Drill::Approaching { .. } => (ARMS_OPEN, 0.0),
-        Drill::Drilling { since_tick, .. } => {
-            let clamped = tick.saturating_sub(since_tick);
-            let arms = gripping(share(clamped, config.clamp_ticks));
-            let bit = share(
-                clamped.saturating_sub(config.clamp_ticks as u64),
-                config.spin_up_ticks,
-            );
-            (arms, bit)
+    match *clamp {
+        Clamp::Open => (0.0, 0.0),
+        Clamp::Approaching { .. } => (ARMS_OPEN, 0.0),
+        Clamp::Gripping { until_tick, .. } => {
+            (gripping(1.0 - left(until_tick, config.grip_ticks)), 0.0)
         }
-        Drill::Releasing { until_tick, .. } => {
-            let left = share(until_tick.saturating_sub(tick), config.release_ticks);
-            (gripping((2.0 * left).min(1.0)), (2.0 * left - 1.0).max(0.0))
+        Clamp::Clamped { drill, .. } => {
+            let bit = match drill {
+                Drill::Idle => 0.0,
+                Drill::Drilling { since_tick } => {
+                    share(tick.saturating_sub(since_tick), drill_config.spin_up_ticks)
+                }
+                Drill::Retracting { until_tick, .. } => {
+                    left(until_tick, drill_config.retract_ticks)
+                }
+            };
+            (1.0, bit)
+        }
+        Clamp::Releasing { until_tick, .. } => {
+            (gripping(left(until_tick, config.release_ticks)), 0.0)
         }
     }
 }
@@ -609,11 +613,12 @@ fn reach_for(shoulder: Vec2, grip: Vec2, side: f32) -> ArmAngles {
 fn run_ship_drills(
     time: Res<Time>,
     tick: Res<SimTick>,
-    config: Res<DrillConfig>,
+    config: Res<ClampConfig>,
+    drill_config: Res<DrillConfig>,
     hit_assets: Res<HitAssets>,
     mut ships: Query<(
         Entity,
-        &Drill,
+        &Clamp,
         &ShipStats,
         &mut ShipDrillLook,
         &GlobalTransform,
@@ -629,8 +634,8 @@ fn run_ship_drills(
 ) {
     let now = time.elapsed_secs();
     let ease = 1.0 - (-12.0 * time.delta_secs()).exp();
-    for (ship, drill, stats, mut look, ship_transform, layers) in &mut ships {
-        let (arms, bit) = drill_pose(drill, tick.0, &config);
+    for (ship, clamp, stats, mut look, ship_transform, layers) in &mut ships {
+        let (arms, bit) = clamp_pose(clamp, tick.0, &config, &drill_config);
         let arms_rate = if look.arms > ARMS_OPEN {
             ARMS_GRIP_RATE
         } else {
@@ -647,13 +652,13 @@ fn run_ship_drills(
         };
         let nose = stats.bounds().max.y;
         // The rock's face, square ahead of the nose once clamped.
-        let surface = nose + config.clamp_gap;
+        let surface = nose + config.gap;
 
         // The bit and its boom, straight out of the nose.
         let bit_length = RIG_BIT_LENGTH * SHIP_BIT_SCALE;
-        let tip = nose + (config.clamp_gap + BITE_DEPTH) * look.bit;
+        let tip = nose + (config.gap + BITE_DEPTH) * look.bit;
         let base = tip - bit_length;
-        let spinning = drill.bites(tick.0, &config);
+        let spinning = clamp.drill().bites(tick.0, &drill_config);
         let spin = if spinning { now * BIT_SPIN } else { 0.0 };
         for (child_of, mut transform, mut visibility) in &mut parts.p0() {
             if child_of.parent() != ship {
@@ -679,7 +684,7 @@ fn run_ship_drills(
         }
 
         // The arms: out from under the hull, wide open, then closing on the rock's face.
-        let rock = drill
+        let rock = clamp
             .weld()
             .and_then(|weld| Some((rocks.get(weld.asteroid).ok()?.vertices.as_slice(), weld)));
         for (child_of, part, mut transform, mut visibility) in &mut parts.p2() {

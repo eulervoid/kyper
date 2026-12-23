@@ -1,4 +1,4 @@
-//! Welds: a body (a drilling ship, a mining rig, a sentry) fixed onto an asteroid with a
+//! Welds: a body (a clamped ship, a mining rig, a sentry) fixed onto an asteroid with a
 //! `FixedJoint`.
 //!
 //! The [`Weld`] is part of the body's state, so it replicates with it. The joint entity
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::SimSet;
 use crate::asteroid::{Asteroid, AsteroidShape};
-use crate::drill::Drill;
+use crate::clamp::Clamp;
 use crate::geometry::nearest_surface;
 use crate::rig::MiningRig;
 use crate::sentry::Sentry;
@@ -90,7 +90,7 @@ pub(crate) fn plugin(app: &mut App) {
     app.add_systems(
         FixedUpdate,
         (
-            sync_weld_joints::<Drill>,
+            sync_weld_joints::<Clamp>,
             sync_weld_joints::<MiningRig>,
             sync_weld_joints::<Sentry>,
         )
@@ -131,22 +131,29 @@ pub struct WeldStrength {
     pub break_ticks: u32,
 }
 
-/// Whether a weld still holds this tick: not pulled harder than `strength` for too long
-/// (`strain_ticks` counts the ticks in a row it was), and the rock still there under the
-/// body, which stands `half_height` from its centre to its bottom.
+/// How hard (N) a weld's joint was pulled in the last physics step, whatever pulled it.
+pub(crate) fn joint_load(joint: Option<&WeldJoint>, joints: &Query<&JointForces>) -> f32 {
+    joint
+        .and_then(|joint| joints.get(joint.joint()).ok())
+        .map_or(0.0, |forces| forces.force().length())
+}
+
+/// Whether a weld under a `pull` (N) still holds this tick: not pulled harder than `strength`
+/// for too long (`strain_ticks` counts the ticks in a row it was), and the rock still there
+/// under the body, which stands `half_height` from its centre to its bottom.
 pub(crate) fn weld_holds(
     weld: &Weld,
     strain_ticks: &mut u32,
     strength: WeldStrength,
     half_height: f32,
-    joint: Option<&WeldJoint>,
-    joints: &Query<&JointForces>,
+    pull: f32,
     rocks: &Query<&AsteroidShape, With<Asteroid>>,
 ) -> bool {
-    let strained = joint
-        .and_then(|joint| joints.get(joint.joint()).ok())
-        .is_some_and(|forces| forces.force().length() > strength.break_force);
-    *strain_ticks = if strained { *strain_ticks + 1 } else { 0 };
+    *strain_ticks = if pull > strength.break_force {
+        *strain_ticks + 1
+    } else {
+        0
+    };
     let held = rocks
         .get(weld.asteroid)
         .is_ok_and(|shape| weld.is_held_by(&shape.vertices, half_height));

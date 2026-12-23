@@ -662,7 +662,7 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
         let drill_icon = commands
             .spawn((
                 StateIcon::Drill,
-                IconNode::bundle(Icon::Drill(DrillStage::Idle)),
+                IconNode::bundle(Icon::Clamp(ClampStage::Open)),
                 ImageNode::default().with_color(colors::HUD_TEXT),
             ))
             .id();
@@ -1264,7 +1264,7 @@ struct HudState {
     hold_full: bool,
     banked: String,
     signal: SignalIcon,
-    drill: DrillStage,
+    clamp: ClampStage,
     evac_icon: EvacIcon,
     /// Empty while the beacon is ready: its keycap shows instead.
     evac: String,
@@ -1285,7 +1285,7 @@ fn update_hud(
     ships: Query<(
         &Position,
         &Hold,
-        &Drill,
+        &Clamp,
         &Haul,
         &BeaconCharge,
         &TractorBeam,
@@ -1317,7 +1317,7 @@ fn update_hud(
         |running| ui::clock(secs(running.end_tick)),
     );
     let hud_state = |local: Entity| -> Option<HudState> {
-        let (position, hold, drill, haul, charge, beam, inactive) = ships.get(local).ok()?;
+        let (position, hold, clamp, haul, charge, beam, inactive) = ships.get(local).ok()?;
         // Ours, unless it is leaving empty or its cooldown is over: then we can call another
         // one. One that is coming for us goes before one hauling our last load away.
         let (own_transport_entity, own_transport, own_transport_shield) = transports
@@ -1509,7 +1509,7 @@ fn update_hud(
             hold_full: room == 0,
             banked: format!("{:03} CR", haul.crystals.credits()),
             signal,
-            drill: drill.stage(tick.0, &drill_config),
+            clamp: clamp.stage(tick.0, &drill_config),
             evac_icon,
             evac,
             evac_color: evac_highlight,
@@ -1559,10 +1559,10 @@ fn update_hud(
             continue;
         };
         let (shown, color) = match state_icon {
-            // Highlighted whenever the drill holds the controls.
+            // Highlighted whenever the ship isn't free.
             StateIcon::Drill => (
-                Icon::Drill(hud.drill),
-                highlight_if(hud.drill != DrillStage::Idle),
+                Icon::Clamp(hud.clamp),
+                highlight_if(hud.clamp != ClampStage::Open),
             ),
             // Being seen is the one thing worth shouting about: inverted.
             StateIcon::Signal => (
@@ -1597,14 +1597,15 @@ fn update_hud(
         };
         set_display(&mut node, display);
     }
-    // The drill's and the beacon's keycaps show while a press would start them.
+    // The drill's keycap shows while the ship waits for its press, to clamp on or, done
+    // drilling, to let go; the beacon's while a press would start it.
     for (keycap, mut node, camera) in &mut keycaps {
         let Some(hud) = state_of(camera) else {
             continue;
         };
         let shown = match keycap {
             Keycap::UseItem => true,
-            Keycap::Drill => hud.drill == DrillStage::Idle,
+            Keycap::Drill => matches!(hud.clamp, ClampStage::Open | ClampStage::Clamped),
             Keycap::Beacon => hud.beacon_ready,
         };
         set_display(&mut node, if shown { Display::Flex } else { Display::None });

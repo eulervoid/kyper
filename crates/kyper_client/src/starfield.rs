@@ -14,10 +14,13 @@ use bevy::{
     },
     shader::ShaderRef,
 };
+use kyper_sim::arena::ArenaConfig;
 
+use crate::camera::farthest_seen;
 use crate::render::{decoration_random, rect_corners};
 
-const STAR_COUNT: usize = 2500;
+/// Over all that can ever be in view (`farthest_seen`); a view shows only a small part.
+const STAR_COUNT: usize = 7500;
 /// Depths (m) of the stars below the plane. From the follow camera, 70 m up, they shift by
 /// 20 % (nearest) to 7.5 % (deepest) of what the plane does: far away, but enough that flying
 /// through dark, open space reads as moving. The camera draws nothing past 1000 m.
@@ -46,12 +49,13 @@ pub fn plugin(app: &mut App) {
 
 fn spawn_starfield(
     mut commands: Commands,
+    arena: Res<ArenaConfig>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StarfieldMaterial>>,
 ) {
     commands.spawn((
         Name::new("Starfield"),
-        Mesh3d(meshes.add(starfield_mesh())),
+        Mesh3d(meshes.add(starfield_mesh(&arena))),
         MeshMaterial3d(materials.add(StarfieldMaterial {})),
     ));
 }
@@ -59,7 +63,7 @@ fn spawn_starfield(
 /// A quad per star, all four corners at the star itself: the shader spreads them by their
 /// UVs, as the size depends on the view's resolution. The vertex colour is the light of the
 /// star's core, its alpha how much of a halo it has (0..1).
-fn starfield_mesh() -> Mesh {
+fn starfield_mesh(arena: &ArenaConfig) -> Mesh {
     let mut random = decoration_random(0x9e37_79b9);
     let mut positions: Vec<[f32; 3]> = Vec::with_capacity(STAR_COUNT * 4);
     let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(STAR_COUNT * 4);
@@ -69,8 +73,7 @@ fn starfield_mesh() -> Mesh {
     for _ in 0..STAR_COUNT {
         let depth_share = random();
         let depth = DEPTH.start.lerp(DEPTH.end, depth_share);
-        // What a camera anywhere over the arena sees at that depth, on a wide screen.
-        let half_extent = Vec2::splat(240.0) + (depth + 85.0) * Vec2::new(0.8, 0.42);
+        let half_extent = farthest_seen(arena, -depth);
         let position = Vec3::new(
             (random() - 0.5) * 2.0 * half_extent.x,
             (random() - 0.5) * 2.0 * half_extent.y,

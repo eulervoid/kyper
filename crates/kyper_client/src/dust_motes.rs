@@ -11,6 +11,7 @@ use bevy::{
 use bevy_inspector_egui::prelude::*;
 use kyper_sim::arena::ArenaConfig;
 
+use crate::camera::farthest_seen;
 use crate::lighting::{GlowMaterial, MediaGrid, MoteMotionMaterial, SceneBuffers};
 use crate::render::{DUST_LAMP_GAIN, decoration_random, rect_corners};
 
@@ -122,8 +123,13 @@ fn spawn_dust_motes(
         .into_specks(),
     );
     let motion = motion_materials.add(MoteMotionMaterial::new(&grid, &scene_buffers));
-    let tiles = ((arena.radius + 60.0) / TILE).ceil() as i32;
-    for (x, y) in (-tiles..=tiles).flat_map(|x| (-tiles..=tiles).map(move |y| (x, y))) {
+    // A view sees most of the deepest layer.
+    let deepest = looks.layers.into_iter().fold(0.0, f32::min);
+    // Tiles on each side of the one in the centre, which covers half a tile itself.
+    let tiles = (farthest_seen(&arena, deepest) / TILE - 0.5)
+        .ceil()
+        .as_ivec2();
+    for (x, y) in (-tiles.x..=tiles.x).flat_map(|x| (-tiles.y..=tiles.y).map(move |y| (x, y))) {
         let center = Vec2::new(x as f32, y as f32) * TILE;
         commands.spawn((
             Name::new("Dust motes"),

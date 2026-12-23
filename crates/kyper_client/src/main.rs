@@ -65,6 +65,9 @@ fn main() {
     let asset_root = asset_root();
 
     let mut resolution = bevy::window::WindowResolution::default();
+    if let Some(size) = debug::screenshot_size() {
+        resolution = size.into();
+    }
     if let Some(scale) = debug::screenshot_scale() {
         let logical = resolution.size();
         resolution.set_physical_resolution((logical.x * scale) as u32, (logical.y * scale) as u32);

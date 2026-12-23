@@ -4,6 +4,7 @@
 //! (`crate::lighting::FogSheetsMaterial`).
 
 use bevy::prelude::*;
+use kyper_sim::arena::ArenaConfig;
 use kyper_sim::prelude::*;
 
 use crate::lighting::{
@@ -25,6 +26,7 @@ pub fn plugin(app: &mut App) {
 struct FogSheetsQuad;
 
 fn spawn_fog_sheets(
+    arena: Res<ArenaConfig>,
     maps: Res<FogSheetsMaps>,
     grid: Res<MediaGrid>,
     scene_buffers: Res<SceneBuffers>,
@@ -32,7 +34,7 @@ fn spawn_fog_sheets(
     mut materials: ResMut<Assets<FogSheetsMaterial>>,
     mut commands: Commands,
 ) {
-    let (quad, transform) = FogSheetsMaterial::quad();
+    let (quad, transform) = FogSheetsMaterial::quad(&arena);
     commands.spawn((
         Name::new("Fog sheets"),
         FogSheetsQuad,

@@ -9,6 +9,7 @@ use bevy::{
     transform::TransformSystems,
     window::PrimaryWindow,
 };
+use kyper_sim::arena::ArenaConfig;
 
 use crate::lighting::SceneLooks;
 pub use retro::RetroLooks;
@@ -23,6 +24,14 @@ pub const MAX_VIEWS: usize = MAX_LOCAL_PLAYERS;
 /// the camera rises to show more around the ship.
 const SINGLE_VIEW_HEIGHT: f32 = 70.0;
 const SPLIT_VIEW_HEIGHT: f32 = 85.0;
+/// A view's vertical field of view (degrees).
+const FIELD_OF_VIEW: f32 = 45.0;
+/// The widest window (width / height) that never shows where the backdrop ends: 32:9.
+const WIDEST_WINDOW: f32 = 32.0 / 9.0;
+/// How far (m) past the arena's edge a ship, and so its camera, can get. The boundary is soft
+/// (`kyper_sim::arena`): the fastest fitting (about 100 m/s²), at full thrust straight across
+/// the whole arena, turns back only after about 250 m, the medium one after about 105 m.
+const FARTHEST_OVERSHOOT: f32 = 300.0;
 /// Black seam between split views (physical px).
 const SPLIT_SEAM: u32 = 2;
 /// Render layers `VIEW_LAYERS_START + index` are seen by one view only (per-view gizmos).
@@ -107,6 +116,19 @@ pub fn plugin(app: &mut App) {
         );
 }
 
+/// How far (m) from the arena's centre, along x and y, any view ever sees at `height` (m) over
+/// the plane: what is laid out over the arena as a backdrop reaches this far, so that its end
+/// is never in view.
+pub fn farthest_seen(arena: &ArenaConfig, height: f32) -> Vec2 {
+    let view = |camera_height: f32, aspect_ratio: f32| {
+        let half_height = (camera_height - height) * (FIELD_OF_VIEW.to_radians() / 2.0).tan();
+        Vec2::new(half_height * aspect_ratio, half_height)
+    };
+    let single = view(SINGLE_VIEW_HEIGHT, WIDEST_WINDOW);
+    let split = view(SPLIT_VIEW_HEIGHT, WIDEST_WINDOW / MAX_VIEWS as f32);
+    Vec2::splat(arena.radius + FARTHEST_OVERSHOOT) + single.max(split)
+}
+
 /// A camera looking straight down from above `position`, rendering in `order` into an
 /// image of its own, which the composite camera shows (`lay_out_views`). Lit by Bevy's 3D
 /// pipeline (PLAN §7.4): HDR with an AgX tone curve and bloom, SSAO, and TAA, which also
@@ -134,7 +156,7 @@ pub fn follow_camera(position: Vec2, order: isize) -> impl Bundle {
             ShadowLodOrigin,
         ),
         Projection::Perspective(PerspectiveProjection {
-            fov: 45f32.to_radians(),
+            fov: FIELD_OF_VIEW.to_radians(),
             ..default()
         }),
         // Identity rotation looks down -Z with +Y up: a straight top-down view.

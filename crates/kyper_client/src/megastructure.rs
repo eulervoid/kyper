@@ -1,26 +1,31 @@
 //! Draws the megastructure (`kyper_sim::megastructure`): each segment's slabs as
-//! flat-shaded meshes, the same boxes the sim slices, tinted by what each slab is: large,
-//! quiet plates with few seams, and on them a few points of interest per segment
-//! (`fittings.rs`), hazard stripes along the edges of the tops that cross the plane (the
-//! outline that blocks ships), amber navigation lamps on the ribs and red warning lamps on
-//! the arches.
+//! flat-shaded meshes, the same boxes the sim slices, tinted by what each slab is: rich in
+//! shape, with relief cut into their faces (`fittings.rs`), under a quiet surface of few,
+//! close shades. On top of that hazard stripes along the edges of the tops that cross the
+//! plane (the outline that blocks ships), amber navigation lamps on the ribs and red warning
+//! lamps on the arches.
 //!
 //! Below the plane every scene material fades into the haze (`lighting/plane_depth.wesl`),
 //! so the truss and keel read as far away. An arch's span and legs are an overhang: drawn
 //! apart, cut away around what the view draws under them.
 //!
-//! The lamps, lit windows and embers are unlit glows, not lights: the sim knows nothing of them, so they mustn't
-//! light anything (PLAN §7.4).
+//! The lamps, lit windows and embers are unlit glows, not lights: the sim knows nothing of
+//! them, so they mustn't light anything (PLAN §7.4).
 
 mod fittings;
+mod relief;
 
 use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
-use kyper_sim::megastructure::BOX_TRIANGLES;
 use kyper_sim::prelude::*;
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+
+use fittings::{DeckPlans, Relief, SegmentGlows};
+use relief::{Face, SlabSide, rect_corners};
 
 use crate::lighting::{
     Finish, SceneBuffers, SceneMaterial, SightFog, overhang, plating_scene_material, scene_material,
@@ -154,14 +159,13 @@ fn add_segment_visuals(
     let Ok(segment) = segments.get(insert.entity) else {
         return;
     };
-    let mut mesh = segment_mesh(segment, |kind| !is_overhang(kind));
-    let glows = fittings::points_of_interest(&mut mesh, segment, |index| {
-        slab_coat(index, segment.slabs[index].kind)
-    });
-    let mesh = meshes.add(mesh.into_mesh());
-    let overhangs = segment.slabs.iter().any(|slab| is_overhang(slab.kind));
-    let overhang_mesh =
-        overhangs.then(|| meshes.add(segment_mesh(segment, is_overhang).into_mesh()));
+    let SegmentMeshes {
+        body,
+        overhang,
+        glows,
+    } = segment_meshes(segment);
+    let mesh = meshes.add(body.into_mesh());
+    let overhang_mesh = (!overhang.positions.is_empty()).then(|| meshes.add(overhang.into_mesh()));
     let navigation_lamps: Vec<Vec3> = segment
         .slabs
         .iter()
@@ -287,21 +291,20 @@ struct FlatMesh {
 impl FlatMesh {
     /// A quad, counter-clockwise seen from where `normal` points.
     fn quad(&mut self, points: [Vec3; 4], normal: Vec3, coat: Coat) {
-        let base = self.positions.len() as u32;
-        for point in points {
-            self.vertex(point, normal, coat);
-        }
-        self.indices
-            .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        self.polygon(&points.map(|point| (point, coat)), normal);
     }
 
-    /// A triangle, counter-clockwise like a quad, blending between its corners' coats.
-    fn triangle(&mut self, corners: [(Vec3, Coat); 3], normal: Vec3) {
+    /// A flat convex polygon, counter-clockwise like a quad, each corner with a coat of its
+    /// own, blending between them.
+    fn polygon(&mut self, corners: &[(Vec3, Coat)], normal: Vec3) {
         let base = self.positions.len() as u32;
-        for (point, coat) in corners {
+        for &(point, coat) in corners {
             self.vertex(point, normal, coat);
         }
-        self.indices.extend([base, base + 1, base + 2]);
+        for corner in 2..corners.len() as u32 {
+            self.indices
+                .extend([base, base + corner - 1, base + corner]);
+        }
     }
 
     fn vertex(&mut self, point: Vec3, normal: Vec3, coat: Coat) {
@@ -310,6 +313,15 @@ impl FlatMesh {
         self.colors.push(coat.color.extend(1.0).to_array());
         self.finishes
             .push([coat.finish.metallic, coat.finish.perceptual_roughness]);
+    }
+
+    /// The corners of its triangles.
+    #[cfg(test)]
+    fn triangles(&self) -> impl Iterator<Item = [Vec3; 3]> {
+        let (triangles, _) = self.indices.as_chunks::<3>();
+        triangles
+            .iter()
+            .map(|triangle| triangle.map(|index| Vec3::from(self.positions[index as usize])))
     }
 
     fn into_mesh(self) -> Mesh {
@@ -332,12 +344,26 @@ fn slab_coat(index: usize, kind: SlabKind) -> Coat {
     Coat::new(slab_color(kind) * shade, Finish::HULL)
 }
 
-/// The slabs whose kind `include` says, with a flat normal per face, their long faces cut
-/// into large panels with dark seams between them, their fittings, and hazard stripes along
-/// the tops that cross the plane. The cuts only split faces, the stripes lie a
-/// hair above the top and the fittings are low relief: the shape stays the sim's.
-fn segment_mesh(segment: &MegastructureSegment, include: impl Fn(SlabKind) -> bool) -> FlatMesh {
-    let mut mesh = FlatMesh::default();
+/// A segment's meshes, by the materials that draw them.
+#[derive(Default)]
+struct SegmentMeshes {
+    body: FlatMesh,
+    /// What hangs over the plane, drawn cut away.
+    overhang: FlatMesh,
+    glows: SegmentGlows,
+}
+
+/// The slabs with a flat normal per face: their relief (`fittings.rs`) or else large panels
+/// with dark seams between them, and hazard stripes along the tops that cross the plane. The
+/// shape stays the sim's: relief goes into a face or rises a little off it, the stripes lie a
+/// hair above the top. It follows from the segment alone, so every client sees the same.
+fn segment_meshes(segment: &MegastructureSegment) -> SegmentMeshes {
+    let mut meshes = SegmentMeshes::default();
+    let seed = segment.slabs.iter().fold(0u64, |seed, slab| {
+        seed.rotate_left(5) ^ u64::from(slab.half_size.x.to_bits())
+    });
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let plans = DeckPlans::of(segment, &mut rng);
     // The slabs that cross the plane: a dash on an edge one of them covers is inside the
     // cross-section, not on its outline.
     let crossing: Vec<&Slab> = segment
@@ -346,24 +372,36 @@ fn segment_mesh(segment: &MegastructureSegment, include: impl Fn(SlabKind) -> bo
         .filter(|slab| crosses_plane(slab))
         .collect();
     for (index, slab) in segment.slabs.iter().enumerate() {
-        if !include(slab.kind) {
-            continue;
-        }
-        let corners = slab.corners();
+        let mesh = if is_overhang(slab.kind) {
+            &mut meshes.overhang
+        } else {
+            &mut meshes.body
+        };
         let coat = slab_coat(index, slab.kind);
-        // `BOX_TRIANGLES` comes in pairs, one face (a, b, c), (a, c, d) each.
-        for face in BOX_TRIANGLES.chunks(2) {
-            let [a, b, c] = face[0];
-            let d = face[1][2];
-            let quad = [a, b, c, d].map(|corner| corners[corner as usize]);
-            panelled_face(&mut mesh, quad, coat, index);
+        for side in SlabSide::ALL {
+            match Relief::of(slab, side) {
+                Some(relief) => fittings::build(
+                    relief,
+                    mesh,
+                    &mut meshes.glows,
+                    segment,
+                    (index, side),
+                    &plans,
+                    coat,
+                    &mut rng,
+                ),
+                None => {
+                    let face = Face::of(slab, side);
+                    let quad = rect_corners(face.area()).map(|corner| face.at(corner, 0.0));
+                    panelled_face(mesh, quad, coat, index);
+                }
+            }
         }
-        fittings::fit_out(&mut mesh, slab, coat);
         if crosses_plane(slab) {
-            hazard_dashes(&mut mesh, slab, &crossing);
+            hazard_dashes(mesh, slab, &crossing);
         }
     }
-    mesh
+    meshes
 }
 
 fn crosses_plane(slab: &Slab) -> bool {

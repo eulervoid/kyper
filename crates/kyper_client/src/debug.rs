@@ -87,6 +87,10 @@
 //! setting counts). The tuning panel switches it during a local match.
 //! `KYPER_TURN_ASSIST=on|off` does the same for whether the hull waits with its turn towards
 //! the thrust (TWIN-STICK and POINT) while an obstacle is in the way.
+//! `KYPER_PART_DAMAGE=0.3,1,0,0.6` sets every ship's parts that can break to those shares of
+//! their strength for the whole match (`0` is broken; parts in the order of
+//! `ShipStats::breakable_parts`, the ones left out stay whole), to look at damaged ships and
+//! their HUD (local matches only).
 //! `KYPER_NOTICES=1` keeps the longest notices showing in every view's notice area, and
 //! the longest salvage and canister prompts in its prompt slot, to check that nothing in
 //! the HUD draws over anything else.
@@ -278,6 +282,7 @@ pub fn plugin(app: &mut App) {
             set_rig_once.run_if(|| std::env::var_os("KYPER_RIG").is_some()),
             drop_guard_probe_once.run_if(|| std::env::var_os("KYPER_GUARD_PROBE_AT").is_some()),
             line_up_breakups.run_if(|| std::env::var_os("KYPER_BREAKUPS").is_some()),
+            hold_part_damage.run_if(|| std::env::var_os("KYPER_PART_DAMAGE").is_some()),
             spawn_scout_once.run_if(|| std::env::var_os("KYPER_GUARD_SCOUT").is_some()),
         )
             .chain()
@@ -1085,6 +1090,18 @@ fn spawn_scout_once(
     let towards = Dir2::new(-offset).unwrap_or(Dir2::Y);
     commands.spawn(guard_scout_bundle(&config, at, towards, at));
     info!("KYPER_GUARD_SCOUT: a scout at {at}");
+}
+
+/// `KYPER_PART_DAMAGE`, see the module docs.
+fn hold_part_damage(mut ships: Query<&mut PartConditions, With<Ship>>) {
+    let value = std::env::var("KYPER_PART_DAMAGE").unwrap_or_default();
+    let shares: Vec<f32> = value
+        .split(',')
+        .filter_map(|share| share.trim().parse().ok())
+        .collect();
+    for mut conditions in &mut ships {
+        conditions.set_shares(&shares);
+    }
 }
 
 /// `KYPER_BREAKUPS`, see the module docs.

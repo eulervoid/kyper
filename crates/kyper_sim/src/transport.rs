@@ -42,17 +42,21 @@ use crate::canister::Canister;
 use crate::canister_mount::CanisterMounts;
 use crate::crystal::{CrystalConfig, Crystals, Spill, spawn_crystal_pickups};
 use crate::extraction_zone::{ExtractionZone, zone_at};
-use crate::health::{Damage, Destroyed, Health, HitZone, HitZoneDestroyed, HitZones, Shield};
+use crate::health::{
+    Damage, Destroyed, Health, HitArea, HitZone, HitZoneDestroyed, HitZones, Shield,
+};
 use crate::hold::Hold;
 use crate::input::ShipInput;
 use crate::light::Exposure;
 use crate::loadout::{Haul, Loadout};
 use crate::match_loop::{DeathRule, MatchSettings, MatchState};
 use crate::mine::Mine;
+use crate::part_damage::PartConditions;
 use crate::pickup::{Pickup, PickupConfig};
 use crate::rng::SimRng;
 use crate::seeker::Seeker;
 use crate::ship::{Ship, ShipConfig, ShipInactive};
+use crate::ship_stats::ShipStats;
 use crate::slice::CrossSection;
 use crate::weapon::Weapons;
 use crate::{SimRole, SimSet, SimTick, is_authoritative};
@@ -814,6 +818,7 @@ pub(crate) fn warp_in_transports(
                             amount: config.warp_in_damage,
                             point: position.0,
                             direction: aside,
+                            area: HitArea::Point,
                             source: Some(entity),
                         });
                     }
@@ -878,6 +883,7 @@ pub(crate) fn fly_transports(
             &mut Hold,
             &mut Weapons,
             &mut Loadout,
+            (&ShipStats, &PartConditions),
         ),
         With<Ship>,
     >,
@@ -982,11 +988,11 @@ pub(crate) fn fly_transports(
         let load = transport.load();
         let warped_out = match transport.state {
             TransportState::Departing { .. } => {
-                if let Ok((_, mut haul, mut hold, mut weapons, mut loadout)) =
+                if let Ok((_, mut haul, mut hold, mut weapons, mut loadout, (stats, parts))) =
                     ships.get_mut(transport.caller)
                 {
                     haul.crystals.add(load);
-                    haul.extract(&mut hold, &mut weapons, &mut loadout);
+                    haul.extract(&mut hold, &mut weapons, &mut loadout, stats, parts);
                     commands
                         .entity(transport.caller)
                         .insert(ShipInactive::Extracted {

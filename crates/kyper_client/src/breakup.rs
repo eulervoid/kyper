@@ -114,6 +114,7 @@ fn breakup_look(of: Breakable) -> BreakupLook {
         Breakable::Decoy => wreckage(0.4, 0.9, lamp(DECOY_COLOR)),
         Breakable::Canister => wreckage(0.8, 1.5, None),
         Breakable::MiningRig => wreckage(1.4, 1.6, Some(crate::mining::BEACON_LIGHT.color)),
+        Breakable::ShipPart => wreckage(1.0, 1.2, None),
         // Its hoard glows in the crystals' colour.
         Breakable::Nest => wreckage(2.1, 2.0, lamp(CRYSTAL_COLOR)),
     }

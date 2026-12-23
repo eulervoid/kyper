@@ -19,9 +19,10 @@ use avian2d::prelude::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::health::Destroyed;
+use crate::health::{Destroyed, PartBroken};
 use crate::light::{Exposure, Observable};
 use crate::match_loop::MatchState;
+use crate::ship_stats::ShipStats;
 use crate::{SimSet, SimTick, is_authoritative};
 
 /// How long (ticks) a [`Breakup`] stays around: long enough to replicate and be shown.
@@ -39,6 +40,8 @@ pub enum Breakable {
     Scavenger,
     Nest,
     Canister,
+    /// An engine, a pair of jets or a cargo pod of a ship that flies on without it.
+    ShipPart,
     MiningRig,
     Probe,
     Decoy,
@@ -70,6 +73,9 @@ pub(crate) fn plugin(app: &mut App) {
                 break_up_destroyed
                     .in_set(SimSet::Damage)
                     .after(crate::health::apply_damage),
+                break_up_ship_parts
+                    .in_set(SimSet::Damage)
+                    .after(crate::health::apply_damage),
                 expire_breakups.in_set(SimSet::Destruction),
             )
                 .run_if(is_authoritative),
@@ -90,6 +96,29 @@ fn break_up_destroyed(
         let area = collider.mass(1.0);
         let velocity = velocity.map_or(Vec2::ZERO, |velocity| velocity.0);
         spawn_breakup(&mut commands, *tick, of, position.0, velocity, area);
+    }
+}
+
+/// A part of a ship breaks where it sits; it stays on the ship, dead.
+fn break_up_ship_parts(
+    mut commands: Commands,
+    tick: Res<SimTick>,
+    mut broken: MessageReader<PartBroken>,
+    ships: Query<(&ShipStats, &Position, &Rotation, &LinearVelocity)>,
+) {
+    for event in broken.read() {
+        let Ok((stats, position, rotation, velocity)) = ships.get(event.ship) else {
+            continue;
+        };
+        let part = &stats.breakable_parts[event.part];
+        spawn_breakup(
+            &mut commands,
+            *tick,
+            Breakable::ShipPart,
+            position.0 + *rotation * part.centre,
+            velocity.0,
+            part.size.element_product(),
+        );
     }
 }
 

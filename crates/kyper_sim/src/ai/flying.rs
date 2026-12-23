@@ -39,7 +39,7 @@ use crate::rocket::RocketConfig;
 use crate::salvage::{Derelict, HatchContents, SpotState};
 use crate::sentry::SentryConfig;
 use crate::ship::{Ship, ShipInactive, Turret};
-use crate::ship_stats::{ModuleConfig, ShipStats};
+use crate::ship_stats::{ModuleConfig, ShipOutput, ShipStats};
 use crate::transport::{Transport, TransportConfig, TransportState};
 use crate::weapon::{Projectile, WeaponConfigs, WeaponKind, Weapons};
 use crate::{SimTick, TICK_HZ};
@@ -185,6 +185,8 @@ struct Cockpit<'a> {
     stationary: bool,
     here: Vec2,
     velocity: Vec2,
+    /// How far (m) its hull reaches from `here`.
+    hull_reach: f32,
     /// Where the turret points.
     barrel: Vec2,
     sight: &'a Sight,
@@ -300,7 +302,7 @@ pub(super) fn fly_to_goals(
             (&Hold, &CanisterMounts),
             &TractorBeam,
             &Clamp,
-            (&ShipStats, &Mass),
+            (&ShipStats, &ShipOutput, &Mass),
             Has<StationaryFighter>,
         ),
         Without<ShipInactive>,
@@ -318,7 +320,7 @@ pub(super) fn fly_to_goals(
         (hold, mounts),
         beam,
         clamp,
-        (stats, mass),
+        (stats, output, mass),
         stationary,
     ) in &mut pilots
     {
@@ -330,6 +332,7 @@ pub(super) fn fly_to_goals(
             weave: pilot.weave,
             stationary,
             here,
+            hull_reach: stats.hull_reach(),
             velocity: velocity.0,
             barrel: turret.direction(),
             sight,
@@ -548,7 +551,7 @@ pub(super) fn fly_to_goals(
             let craft = Craft {
                 here,
                 velocity: velocity.0,
-                acceleration: thrust_limit * stats.forward.force / mass.0.max(1e-3),
+                acceleration: thrust_limit * output.forward.force / mass.0.max(1e-3),
                 radius: stats.hull_reach(),
                 sight,
                 sentries: &pilot.sentries,
@@ -937,8 +940,7 @@ fn evacuate(
     let Ok((transport, transport_position, _)) = world.transports.get(entity) else {
         return FlightCourse::STOP;
     };
-    // The warp hurts ships in the lane, so wait beside it at the beacon, close enough to dock
-    // once the transport is there.
+    // The warp hurts ships in the lane, so wait beside it at the beacon.
     let meeting_point = match transport.state {
         TransportState::WarpingIn { lane, .. } => {
             let approach = lane.direction();
@@ -947,8 +949,9 @@ fn evacuate(
             } else {
                 -1.0
             };
-            let clearance =
-                transport_config.lane_width * 0.5 + transport_config.docking_range * 0.6;
+            // Whichever way the ship points; a ship without a shield doesn't survive the warp.
+            const MARGIN: f32 = 0.5;
+            let clearance = transport_config.lane_width * 0.5 + cockpit.hull_reach + MARGIN;
             transport.beacon + approach.perp() * side * clearance
         }
         // Hold off the hull and keep the beam on it while the hold empties, and follow it a

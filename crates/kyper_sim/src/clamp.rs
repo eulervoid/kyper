@@ -293,7 +293,7 @@ pub(crate) fn plugin(app: &mut App) {
 
 /// A press of the drill button: starts an approach to the rock the beam holds, aborts one at
 /// once, and lets go of the rock a ship is clamped to, the bit first.
-fn press_clamps(
+pub(crate) fn press_clamps(
     tick: Res<SimTick>,
     config: Res<ClampConfig>,
     drill_config: Res<DrillConfig>,

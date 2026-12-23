@@ -5,8 +5,12 @@ use serde::{Deserialize, Serialize};
 use crate::SimSet;
 use crate::canister::CanisterConfig;
 use crate::canister_mount::{CanisterKnockedLoose, CanisterMounts};
-use crate::ship_stats::ShipStats;
+use crate::part_damage::{PartConditions, ShipHit, damage_parts};
+use crate::ship_stats::{ModuleConfig, ShipStats};
 
+/// How much damage something takes before it is destroyed. A ship's is what its main parts
+/// take in all ([`ShipStats::main_strength`]); its engines, jets and cargo pods also have a
+/// condition each ([`PartConditions`]).
 #[derive(Component, Reflect, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub struct Health {
@@ -22,11 +26,20 @@ impl Health {
     pub fn fraction(&self) -> f32 {
         (self.current / self.max).clamp(0.0, 1.0)
     }
+
+    /// Whether nothing is left of it: destroyed, broken.
+    pub fn is_gone(&self) -> bool {
+        self.current <= 0.0
+    }
+
+    /// How much is missing.
+    pub fn damage(&self) -> f32 {
+        (self.max - self.current).max(0.0)
+    }
 }
 
-/// A shield over a fragile hull ([`Health`]), on ships and transports. Takes every hit
-/// while it has charge; the hit that empties it deals no hull damage. Never recharges on
-/// its own.
+/// A shield over what is fragile, a ship's parts or a transport's hull. Takes every hit while
+/// it has charge; the hit that empties it goes no further. Never recharges on its own.
 #[derive(Component, Reflect, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub struct Shield {
@@ -83,7 +96,17 @@ pub struct Damage {
     pub amount: f32,
     pub point: Vec2,
     pub direction: Vec2,
+    pub area: HitArea,
     pub source: Option<Entity>,
+}
+
+/// How much of a ship a hit lands on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HitArea {
+    /// The part at its point: a shot, a rock.
+    Point,
+    /// Every part in reach shares the hit: a blast round `centre` (world space).
+    Blast { centre: Vec2, radius: f32 },
 }
 
 /// Sent once when an entity's health reaches zero.
@@ -106,6 +129,14 @@ pub struct HitZoneDestroyed {
     pub source: Option<Entity>,
 }
 
+/// Sent once when a hit breaks a part of a ship.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct PartBroken {
+    pub ship: Entity,
+    /// Its index in [`ShipStats::breakable_parts`].
+    pub part: usize,
+}
+
 /// Sent when a hit empties a shield.
 #[derive(Message, Clone, Copy, Debug)]
 pub struct ShieldBroken {
@@ -118,37 +149,47 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<HitZones>()
         .add_message::<Damage>()
         .add_message::<HitZoneDestroyed>()
+        .add_message::<PartBroken>()
         .add_message::<ShieldBroken>()
         .add_message::<Destroyed>()
         .add_systems(FixedUpdate, apply_damage.in_set(SimSet::Damage));
 }
 
 /// The single place damage lands: on a canister on a mount it strikes, which hangs outside
-/// the shield; on the shield while it has charge, otherwise on the hit zone it strikes, if
-/// any, otherwise on the hull.
-#[allow(clippy::type_complexity)]
+/// the shield; on the shield while it has charge, otherwise on a ship's parts
+/// ([`damage_parts`]), or on the hit zone it strikes, if any, otherwise on the hull.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn apply_damage(
+    modules: Res<ModuleConfig>,
     canister_config: Res<CanisterConfig>,
     mut damage: MessageReader<Damage>,
     mut health: Query<(
         &mut Health,
         Option<&mut Shield>,
         Option<(&mut HitZones, &Position, &Rotation)>,
-        Option<(&mut CanisterMounts, &ShipStats, &Position, &Rotation)>,
+        Option<(
+            &mut CanisterMounts,
+            &mut PartConditions,
+            &ShipStats,
+            &Position,
+            &Rotation,
+        )>,
     )>,
     mut shield_broken: MessageWriter<ShieldBroken>,
     mut zone_destroyed: MessageWriter<HitZoneDestroyed>,
+    mut part_broken: MessageWriter<PartBroken>,
     mut knocked_loose: MessageWriter<CanisterKnockedLoose>,
     mut destroyed: MessageWriter<Destroyed>,
 ) {
     for hit in damage.read() {
-        let Ok((mut hp, shield, zones, mounts)) = health.get_mut(hit.target) else {
+        let Ok((mut hp, shield, zones, ship)) = health.get_mut(hit.target) else {
             continue;
         };
         if hp.current <= 0.0 {
             continue; // already destroyed this tick
         }
-        if let Some((mut mounts, stats, position, rotation)) = mounts {
+        let mut ship = ship;
+        if let Some((mounts, _, stats, position, rotation)) = &mut ship {
             let local = rotation.inverse() * (hit.point - position.0);
             if let Some(mount) = mounts.struck(stats, &canister_config, local)
                 && let Some(mut canister) = mounts.release(mount)
@@ -192,7 +233,17 @@ pub(crate) fn apply_damage(
             }
             continue;
         }
-        hp.current -= hit.amount;
+        if let Some((_, mut conditions, stats, position, rotation)) = ship {
+            let hit = ShipHit::new(hit, position, rotation);
+            for part in damage_parts(&hit, stats, &modules, &mut conditions, &mut hp) {
+                part_broken.write(PartBroken {
+                    ship: hit.ship,
+                    part,
+                });
+            }
+        } else {
+            hp.current -= hit.amount;
+        }
         if hp.current <= 0.0 {
             destroyed.write(Destroyed {
                 entity: hit.target,

@@ -13,7 +13,7 @@ use crate::input::{ShipInput, Steering};
 use crate::light::Sight;
 use crate::seeker::Seeker;
 use crate::ship::{ShipInactive, Turret};
-use crate::ship_stats::ShipStats;
+use crate::ship_stats::{ShipOutput, ShipStats};
 use crate::transport::Transport;
 use crate::weapon::{WeaponConfigs, Weapons};
 use crate::{SimTick, TICK_HZ};
@@ -90,7 +90,7 @@ pub(crate) fn fly_guards(
             &LinearVelocity,
             &Sight,
             &Weapons,
-            (&ShipStats, &Mass),
+            (&ShipStats, &ShipOutput, &Mass),
         ),
         Without<ShipInactive>,
     >,
@@ -108,7 +108,7 @@ pub(crate) fn fly_guards(
         velocity,
         sight,
         weapons,
-        (stats, mass),
+        (stats, output, mass),
     ) in &mut pilots
     {
         let here = position.0;
@@ -245,7 +245,7 @@ pub(crate) fn fly_guards(
         let craft = Craft {
             here,
             velocity: velocity.0,
-            acceleration: stats.forward.force / mass.0.max(1e-3),
+            acceleration: output.forward.force / mass.0.max(1e-3),
             radius: stats.hull_reach(),
             sight,
             sentries: &[],

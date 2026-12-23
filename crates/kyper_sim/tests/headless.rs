@@ -299,6 +299,7 @@ fn the_results_credit_a_kill_to_the_ship_that_made_it() {
             amount: 1000.0,
             point: Vec2::ZERO,
             direction: Vec2::X,
+            area: HitArea::Point,
             source: Some(hunter),
         });
     }
@@ -650,10 +651,7 @@ fn destroyed_ship_respawns() {
         app.world().get::<ShipInactive>(ship).is_none(),
         "ship should respawn"
     );
-    assert_eq!(
-        app.world().get::<Health>(ship).unwrap().current,
-        config.max_health
-    );
+    assert_eq!(health(&app, ship), main_strength(&app, ship));
     assert_eq!(shield(&app, ship), config.max_shield);
 }
 
@@ -663,6 +661,7 @@ fn hit(app: &mut App, target: Entity, amount: f32) {
         amount,
         point: Vec2::ZERO,
         direction: Vec2::X,
+        area: HitArea::Point,
         source: None,
     });
 }
@@ -674,6 +673,11 @@ fn destroy_ship(app: &mut App, ship: Entity) {
     for _ in 0..3 {
         app.update();
     }
+}
+
+/// How much damage `ship`'s main parts take in all.
+fn main_strength(app: &App, ship: Entity) -> f32 {
+    app.world().get::<ShipStats>(ship).unwrap().main_strength
 }
 
 fn shield(app: &App, ship: Entity) -> f32 {
@@ -1505,8 +1509,8 @@ fn shots_drain_the_shield_before_the_hull() {
     assert!(charge > 0.0, "a second of fire shouldn't break it yet");
     assert_eq!(
         health(&app, target),
-        config.max_health,
-        "the hull is behind the shield"
+        main_strength(&app, target),
+        "the parts are behind the shield"
     );
 }
 
@@ -1614,7 +1618,12 @@ fn the_mining_laser_burns_rock_fast_and_shields_slowly() {
         "shield: {worn} of about {expected}"
     );
     app.world_mut().get_mut::<Shield>(target).unwrap().charge = 0.0;
-    let hull = |app: &App| app.world().get::<Health>(target).unwrap().current;
+    // What the main parts and the part it burns have left.
+    let hull = |app: &App| {
+        let absorbing = part_conditions(app, target, |module| module != Module::CargoPod);
+        let left: f32 = absorbing.iter().map(|part| part.current).sum();
+        app.world().get::<Health>(target).unwrap().current + left
+    };
     let before = hull(&app);
     for _ in 0..16 {
         app.update();
@@ -1711,7 +1720,7 @@ fn breaking_the_shield_is_a_warning_then_the_hull_goes_fast() {
     assert_eq!(shield(&app, ship), 0.0, "the shield breaks");
     assert_eq!(
         health(&app, ship),
-        config.max_health,
+        main_strength(&app, ship),
         "the breaking hit doesn't carry over"
     );
     let tick = app.world().resource::<SimTick>().0;
@@ -1720,20 +1729,20 @@ fn breaking_the_shield_is_a_warning_then_the_hull_goes_fast() {
         "the break exposes the ship"
     );
 
-    for _ in 0..2 {
+    for _ in 0..3 {
         hit(&mut app, ship, gun_damage);
         app.update();
     }
     assert!(
         app.world().get::<ShipInactive>(ship).is_none(),
-        "two hits on the bare hull aren't fatal"
+        "three hits on the bare core aren't fatal"
     );
     hit(&mut app, ship, gun_damage);
     app.update();
     app.update();
     assert!(
         app.world().get::<ShipInactive>(ship).is_some(),
-        "the third hit is"
+        "the fourth hit is"
     );
 }
 
@@ -1768,8 +1777,8 @@ fn ramming_a_rock_hurts_but_touching_does_not() {
     );
     assert_eq!(
         health(&app, ship),
-        ShipConfig::default().max_health,
-        "the hull is behind the shield"
+        main_strength(&app, ship),
+        "the parts are behind the shield"
     );
 }
 
@@ -2141,7 +2150,13 @@ fn a_clamped_ship_pushes_its_rock_where_the_stick_points() {
                 "torn off a {radius} m rock: {:?}",
                 clamp(&app, ship)
             );
-            let force = app.world().get::<ShipStats>(ship).unwrap().forward.force;
+            let force = app
+                .world()
+                .get::<ShipStats>(ship)
+                .unwrap()
+                .whole
+                .forward
+                .force;
             let expected = thrust * force * secs as f32 / (mass(&app, ship) + mass(&app, rock));
             let gained = common_velocity(&app, ship, rock) - before;
             assert!(
@@ -2175,10 +2190,14 @@ fn the_strongest_engines_do_not_tear_a_clamped_ship_off() {
             },
         ] {
             let (mut app, ship, _) = pushing_setup(radius);
-            let mut stats = app.world_mut().get_mut::<ShipStats>(ship).unwrap();
-            stats.forward.force = 300.0;
-            stats.reverse.force = 300.0;
-            stats.strafe.force = 300.0;
+            // Five times the free ship's forward thrust, any way it can push.
+            let mut modules = app.world_mut().resource_mut::<ModuleConfig>();
+            modules.large_engine.forward_thrust = 300.0;
+            modules.large_engine.reverse_thrust = 300.0;
+            modules.basic_jets.lateral_thrust = 150.0;
+            app.update();
+            let output = app.world().get::<ShipOutput>(ship).unwrap();
+            assert!(output.forward.force >= 300.0 && output.strafe.force >= 300.0);
             steer(&mut app, ship, steering);
             run_ticks(&mut app, 64 * 6);
             assert!(
@@ -2510,6 +2529,7 @@ fn breaking_an_asteroid_spills_a_share_of_its_reserve() {
         amount: 1000.0,
         point: Vec2::new(0.0, 8.0),
         direction: Vec2::Y,
+        area: HitArea::Point,
         source: None,
     });
     for _ in 0..3 {
@@ -2549,6 +2569,7 @@ fn shooting_a_rock_gets_little_out_of_it() {
             amount: 5.0,
             point: Vec2::new(0.0, 6.0),
             direction: Vec2::Y,
+            area: HitArea::Point,
             source: None,
         });
         app.update();
@@ -5828,6 +5849,7 @@ fn hit_container(app: &mut App, transport: Entity, index: usize) {
         amount: 1e4,
         point: position + rotation * Vec2::new(outboard_x, area.center().y),
         direction: rotation * Vec2::new(-outboard_x.signum(), 0.0),
+        area: HitArea::Point,
         source: None,
     });
 }
@@ -6158,6 +6180,39 @@ fn ai_leaves_with_a_half_full_hold_before_time_out() {
     assert!(extracted(&app), "goal: {:?}", ai_goal(&app, ai));
 }
 
+/// With its engine shot off, a pilot takes what it has home while its jets still get it there,
+/// instead of filling its hold.
+#[test]
+fn ai_goes_home_crippled() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
+    spawn_test_zone(&mut app, Vec2::new(60.0, 0.0));
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
+    app.update();
+    set_deposit(&mut app, rock, CrystalKind::Common, 40);
+    let some = crystal_capacity(&app, ai) / 5;
+    load_crystals(&mut app, ai, some);
+    run_until(&mut app, 32, |_| false);
+    assert_eq!(ai_goal(&app, ai), AiGoal::Mine { asteroid: rock });
+
+    damage_parts(&mut app, ai, 1.0, is_engine);
+    run_until(&mut app, 32, |_| false);
+    assert!(
+        matches!(ai_goal(&app, ai), AiGoal::CallTransport { .. }),
+        "goal: {:?}",
+        ai_goal(&app, ai)
+    );
+    let extracted = |app: &App| {
+        matches!(
+            app.world().get::<ShipInactive>(ai),
+            Some(ShipInactive::Extracted { .. })
+        )
+    };
+    run_until(&mut app, 64 * 90, |app| extracted(app));
+    assert!(extracted(&app), "goal: {:?}", ai_goal(&app, ai));
+}
+
 /// Shortly before the Lockdown, a pilot with cargo worth it leaves; one with next to nothing
 /// goes on drilling.
 #[test]
@@ -6473,6 +6528,8 @@ struct DuelTally {
     won: u32,
     lost: u32,
     undecided: u32,
+    /// Of those won and lost, how many destroyed a ship that had lost a part before.
+    broke_first: u32,
 }
 
 /// Duels between a pilot with `weapon` and a [`StationaryFighter`] with `enemy_weapon`, a
@@ -6513,7 +6570,14 @@ fn duel_over_seeds(
                     run_until(&mut app, 64 * 60, |app| {
                         is_out(app, pilot) || is_out(app, enemy)
                     });
+                    let broke_first = [pilot, enemy].into_iter().any(|ship| {
+                        is_out(&app, ship)
+                            && part_conditions(&app, ship, |_| true)
+                                .iter()
+                                .any(Health::is_gone)
+                    });
                     let mut tally = tally.lock().unwrap();
+                    tally.broke_first += u32::from(broke_first);
                     match (is_out(&app, pilot), is_out(&app, enemy)) {
                         (false, true) => tally.won += 1,
                         (true, false) => tally.lost += 1,
@@ -6549,13 +6613,17 @@ fn ai_duels() {
 
 /// With the same weapon, aim and reaction time, a pilot that moves in a fight beats one that
 /// stays put clearly more often than not. Many duels stay undecided, as the loser gets away
-/// behind the rocks.
+/// behind the rocks. The ship that loses mostly loses an engine, jets or a pod first.
 #[test]
 fn ai_beats_a_stationary_fighter() {
     let tally = duel_over_seeds(0..10, WeaponKind::Cannon, WeaponKind::Cannon);
     assert!(
         tally.won >= 4 && tally.won >= 2 * tally.lost,
         "a clear lead: {tally:?}"
+    );
+    assert!(
+        4 * tally.broke_first >= 3 * (tally.won + tally.lost),
+        "a part breaks before the ship does: {tally:?}"
     );
 }
 
@@ -8292,13 +8360,15 @@ fn a_ram_at_cruise_speed_breaks_a_shield_and_kills_without_one() {
     let still_ship = |app: &mut App| spawn_test_ship(app, Vec2::new(0.0, 6.0));
     let ram = ram_test(Bow::Ram, Vec2::new(0.0, 20.0), still_ship);
     let config = ShipConfig::default();
+    let medium_strength =
+        ShipStats::new(&Fitting::default(), &ModuleConfig::default()).main_strength;
     assert!(
         ram.target_damage > config.max_shield,
         "a ram breaks a full shield: {}",
         ram.target_damage
     );
     assert!(
-        ram.target_damage > config.max_health,
+        ram.target_damage > medium_strength,
         "a ram kills a ship with its shield down: {}",
         ram.target_damage
     );
@@ -9267,7 +9337,7 @@ fn shield_charge_refills_a_broken_shield_after_a_second() {
 }
 
 #[test]
-fn repair_kit_restores_the_hull() {
+fn repair_kit_mends_the_main_parts() {
     let mut app = empty_app();
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     app.update();
@@ -9276,7 +9346,7 @@ fn repair_kit_restores_the_hull() {
     app.update();
     hit(&mut app, ship, 20.0);
     app.update();
-    let max = app.world().resource::<ShipConfig>().max_health;
+    let max = main_strength(&app, ship);
     assert_eq!(health(&app, ship), max - 20.0);
 
     press_use(&mut app, ship, ItemKind::RepairKit);
@@ -9284,7 +9354,7 @@ fn repair_kit_restores_the_hull() {
         app.update();
     }
     assert_eq!(health(&app, ship), max);
-    assert_eq!(shield(&app, ship), 0.0, "a kit repairs the hull only");
+    assert_eq!(shield(&app, ship), 0.0, "a kit mends the parts only");
     assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 0);
 }
 
@@ -10898,6 +10968,25 @@ fn ai_uses_a_repair_kit_when_the_hull_is_low() {
     assert_eq!(item_count(&app, ai, ItemKind::RepairKit), 0);
 }
 
+/// A failing engine is worth a kit though the main parts are whole; a broken one isn't, as no
+/// kit brings it back.
+#[test]
+fn ai_repairs_a_failing_engine_but_not_a_broken_one() {
+    for (share, kits_left) in [(0.7, 0), (1.0, 1)] {
+        let mut app = empty_app();
+        let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+        give_items(&mut app, ai, ItemKind::RepairKit, 1);
+        app.update();
+        damage_parts(&mut app, ai, share, is_engine);
+        app.world_mut().get_mut::<Shield>(ai).unwrap().charge = 100.0;
+        for _ in 0..use_ticks(&app) + 32 {
+            app.update();
+        }
+        let left = item_count(&app, ai, ItemKind::RepairKit);
+        assert_eq!(left, kits_left, "engine damaged by {share}");
+    }
+}
+
 #[test]
 fn ai_salvages_a_nearby_satellite() {
     use kyper_sim::salvage::Loot;
@@ -11788,11 +11877,18 @@ fn an_extracted_ship_brings_its_loadout_out_and_comes_back_free() {
         app.world().get::<ShipInactive>(ship),
         Some(ShipInactive::Extracted { banked, .. }) if banked.units() == 7
     ));
+    let haul_parts = app
+        .world()
+        .get::<Haul>(ship)
+        .unwrap()
+        .extracted_parts
+        .clone();
     assert_eq!(
         app.world().get::<Haul>(ship),
         Some(&Haul {
             crystals: common(7),
             extracted: test_loadout().gear(),
+            extracted_parts: haul_parts,
             lost: Gear::default(),
         })
     );
@@ -13526,6 +13622,7 @@ fn a_hit_knocks_a_mounted_canister_loose_or_spills_it() {
         amount: 10.0,
         point: flank,
         direction: Vec2::X,
+        area: HitArea::Point,
         source: None,
     });
     app.update();
@@ -13548,6 +13645,7 @@ fn a_hit_knocks_a_mounted_canister_loose_or_spills_it() {
         amount: max_health,
         point: flank,
         direction: Vec2::NEG_X,
+        area: HitArea::Point,
         source: None,
     });
     app.update();
@@ -14223,4 +14321,416 @@ fn the_turn_assist_is_for_players_hulls_that_turn_by_themselves() {
     assert!(!blocked(Steering::Relative { thrust, turn: 1.0 }, false));
     let heading = PointHeading::Hold;
     assert!(!blocked(Steering::Point { thrust, heading }, false));
+}
+
+// --- Ship parts ------------------------------------------------------------------------
+
+fn part_conditions(app: &App, ship: Entity, wanted: impl Fn(Module) -> bool) -> Vec<Health> {
+    let stats = app.world().get::<ShipStats>(ship).unwrap();
+    let conditions = app.world().get::<PartConditions>(ship).unwrap();
+    stats
+        .breakable_parts
+        .iter()
+        .zip(conditions.iter())
+        .filter(|(part, _)| wanted(part.module))
+        .map(|(_, &condition)| condition)
+        .collect()
+}
+
+/// Hits each part of `ship` that `wanted` picks, past its shield, with `share` of what
+/// breaks it.
+fn damage_parts(app: &mut App, ship: Entity, share: f32, wanted: impl Fn(Module) -> bool) {
+    use avian2d::prelude::{Position, Rotation};
+    app.world_mut().get_mut::<Shield>(ship).unwrap().charge = 0.0;
+    let position = app.world().get::<Position>(ship).unwrap().0;
+    let rotation = *app.world().get::<Rotation>(ship).unwrap();
+    let parts = app.world().get::<ShipStats>(ship).unwrap();
+    for part in parts.breakable_parts.clone() {
+        if !wanted(part.module) {
+            continue;
+        }
+        app.world_mut().write_message(kyper_sim::health::Damage {
+            target: ship,
+            amount: part.strength * share,
+            point: position + rotation * part.centre,
+            direction: Vec2::ZERO,
+            area: HitArea::Point,
+            source: None,
+        });
+    }
+    app.update();
+    app.update();
+}
+
+fn is_engine(module: Module) -> bool {
+    matches!(module, Module::Engine(_))
+}
+
+fn is_jets(module: Module) -> bool {
+    matches!(module, Module::Jets(_))
+}
+
+const STEER_NORTH: [Steering; 3] = [
+    Steering::Absolute { thrust: Vec2::Y },
+    Steering::Relative {
+        thrust: Vec2::Y,
+        turn: 0.0,
+    },
+    Steering::Point {
+        thrust: Vec2::Y,
+        heading: PointHeading::FollowThrust,
+    },
+];
+
+/// How far a ship whose `broken` parts are gone flies ahead in 2 s, steered by `steering`.
+fn flown(steering: Steering, broken: fn(Module) -> bool) -> f32 {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    damage_parts(&mut app, ship, 1.0, broken);
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        steering,
+        ..default()
+    });
+    for _ in 0..128 {
+        app.update();
+    }
+    pos(&app, ship).y
+}
+
+/// With whatever still works, in every steering: at full speed on the main engine alone,
+/// very slowly on the jets alone, not at all without either.
+#[test]
+fn a_ship_flies_on_what_is_left_of_its_thrusters() {
+    for steering in STEER_NORTH {
+        let whole = flown(steering, |_| false);
+        let engine_only = flown(steering, is_jets);
+        let jets_only = flown(steering, is_engine);
+        let neither = flown(steering, |module| is_engine(module) || is_jets(module));
+        assert!(whole > 30.0, "{steering:?}: {whole}");
+        assert_near(engine_only, whole, &format!("{steering:?}: engine only"));
+        assert!(
+            jets_only > 0.05 * whole && jets_only < 0.25 * whole,
+            "{steering:?}: jets only {jets_only} of {whole}"
+        );
+        assert!(neither.abs() < 0.01, "{steering:?}: neither {neither}");
+    }
+}
+
+/// The gyros in the core go on turning a ship without any thruster, and it still shoots.
+/// It can't brake.
+#[test]
+fn a_drifting_ship_still_turns_and_shoots() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    damage_parts(&mut app, ship, 1.0, |module| {
+        is_engine(module) || is_jets(module)
+    });
+    set_velocity(&mut app, ship, Vec2::X * 5.0);
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        steering: Steering::Absolute { thrust: Vec2::X },
+        aim: Vec2::Y,
+        fire: true,
+        ..default()
+    });
+    let mut shots = 0;
+    for _ in 0..64 {
+        app.update();
+        shots = shots.max(
+            app.world_mut()
+                .query::<&Projectile>()
+                .iter(app.world())
+                .count(),
+        );
+    }
+    assert!(heading(&app, ship).angle_to(Vec2::X).abs() < 0.1);
+    assert!(shots > 0);
+    let x = pos(&app, ship).x;
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        brake: true,
+        ..default()
+    });
+    for _ in 0..64 {
+        app.update();
+    }
+    assert!(pos(&app, ship).x - x > 4.0, "it drifts on");
+}
+
+/// The collision assist brakes with what is left: a ship on its jets alone still stops before
+/// a rock, one without any thruster drifts into it.
+#[test]
+fn the_assist_brakes_with_what_is_left_of_the_thrusters() {
+    let closest_with = |broken: fn(Module) -> bool| {
+        let (mut app, ship, slab) = ship_before_slab(StockFitting::Medium.fitting(), 12.0);
+        damage_parts(&mut app, ship, 1.0, broken);
+        set_velocity(&mut app, ship, Vec2::Y * 5.0);
+        closest_gap(&mut app, ship, slab, 64 * 8)
+    };
+    let jets_only = closest_with(is_engine);
+    assert!((0.4..0.6).contains(&jets_only), "jets only: {jets_only}");
+    let neither = closest_with(|module| is_engine(module) || is_jets(module));
+    assert!(neither < 0.1, "neither: {neither}");
+}
+
+/// The turn assist reckons with what is left, too: on its jets alone, a long ship moves off a
+/// rock before it turns, slowly as it goes.
+#[test]
+fn a_crippled_long_ship_leaves_a_rock_without_touching_it() {
+    for (mode, steering) in SELF_TURNING {
+        let (mut app, ship, slab) = long_ship_beside_slab(0.3);
+        damage_parts(&mut app, ship, 1.0, is_engine);
+        steer(&mut app, ship, steering(Vec2::NEG_Y));
+        let flight = fly_past(&mut app, ship, slab, 64 * 12);
+        assert!(flight.closest > 0.1, "{mode}: {flight:?}");
+        assert!(
+            heading(&app, ship).angle_to(Vec2::NEG_Y).abs() < 0.2,
+            "{mode}: turned"
+        );
+    }
+}
+
+/// With the engine on one flank gone, the other doesn't spin the ship round.
+#[test]
+fn a_lopsided_ship_keeps_its_course() {
+    let vectored = Some(Engine::Vectored);
+    let spine = Spine {
+        bow: Bow::Basic,
+        bow_jets: Jets::Basic,
+        fore: vec![Segment::frame(vectored)],
+        core: Core::Large,
+        aft: vec![Segment::CargoPod],
+        stern: Stern {
+            engine: None,
+            jets: Jets::Basic,
+        },
+    };
+    let mut app = empty_app();
+    let ship = spawn_test_ship_of(&mut app, Fitting::new(spine).unwrap(), Vec2::ZERO);
+    app.update();
+    let right = app
+        .world()
+        .get::<ShipStats>(ship)
+        .unwrap()
+        .breakable_parts
+        .iter()
+        .find(|part| is_engine(part.module) && part.centre.x > 0.0)
+        .unwrap()
+        .centre;
+    app.world_mut().get_mut::<Shield>(ship).unwrap().charge = 0.0;
+    app.world_mut().write_message(kyper_sim::health::Damage {
+        target: ship,
+        amount: 25.0,
+        point: right,
+        direction: Vec2::ZERO,
+        area: HitArea::Point,
+        source: None,
+    });
+    for steering in STEER_NORTH {
+        app.world_mut().entity_mut(ship).insert(ShipInput {
+            steering,
+            ..default()
+        });
+        let from = pos(&app, ship);
+        for _ in 0..96 {
+            app.update();
+        }
+        let way = pos(&app, ship) - from;
+        assert!(
+            way.y > 3.0 && way.x.abs() < 0.5 * way.y,
+            "{steering:?} {way}"
+        );
+        assert!(
+            heading(&app, ship).angle_to(Vec2::Y).abs() < 0.3,
+            "{steering:?}: {}",
+            heading(&app, ship)
+        );
+    }
+}
+
+/// A part gives less the more it is damaged, and nothing once broken. The ship's body stays
+/// as it is.
+#[test]
+fn a_damaged_part_works_worse_until_it_breaks() {
+    use avian2d::prelude::Collider;
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    let built = app
+        .world()
+        .entity(ship)
+        .get_ref::<Collider>()
+        .unwrap()
+        .last_changed();
+    let force = |app: &App| app.world().get::<ShipOutput>(ship).unwrap().forward.force;
+    let mut before = force(&app);
+    for _ in 0..3 {
+        damage_parts(&mut app, ship, 0.3, is_engine);
+        let now = force(&app);
+        assert!(now < before && now > 0.3 * 60.0, "{now} after {before}");
+        before = now;
+    }
+    damage_parts(&mut app, ship, 0.3, is_engine);
+    assert!(part_conditions(&app, ship, is_engine)[0].is_gone());
+    assert!(force(&app) < 0.2 * 60.0, "only the jets are left");
+    let collider = app.world().entity(ship).get_ref::<Collider>().unwrap();
+    assert_eq!(collider.last_changed(), built, "not rebuilt");
+    let broken = app
+        .world_mut()
+        .query::<&Breakup>()
+        .iter(app.world())
+        .count();
+    assert_eq!(broken, 1, "one part broke, once");
+}
+
+/// The drill flies a crippled ship in too, on its jets or on its engine alone.
+#[test]
+fn a_crippled_ship_still_clamps_onto_a_vein() {
+    for (what, broken) in [
+        ("jets only", is_engine as fn(Module) -> bool),
+        ("engine only", is_jets),
+    ] {
+        for offset in [0.0, 1.0] {
+            let (mut app, ship, _) = drilling_setup(CrystalKind::Common, 40);
+            app.world_mut()
+                .entity_mut(ship)
+                .insert(avian2d::prelude::Position(Vec2::new(offset, 0.0)));
+            damage_parts(&mut app, ship, 1.0, broken);
+            beam_and_press_drill(&mut app, ship, Steering::default());
+            run_until(&mut app, 64 * 12, |app| clamp(app, ship).is_welded());
+            assert!(
+                clamp(&app, ship).is_welded(),
+                "{what}, {offset} m off: {:?} at {}",
+                clamp(&app, ship),
+                pos(&app, ship)
+            );
+        }
+    }
+}
+
+/// Clamped on, a ship pushes its rock with what is left of its engines, and one without any
+/// thruster can't stop it.
+#[test]
+fn a_crippled_clamped_ship_pushes_its_rock_with_what_is_left() {
+    let gained_with = |broken: fn(Module) -> bool| {
+        let (mut app, ship, rock) = pushing_setup(3.0);
+        damage_parts(&mut app, ship, 1.0, broken);
+        let before = common_velocity(&app, ship, rock);
+        steer(&mut app, ship, Steering::Absolute { thrust: Vec2::Y });
+        run_ticks(&mut app, 64 * 4);
+        assert!(clamp(&app, ship).is_welded());
+        (common_velocity(&app, ship, rock) - before).y
+    };
+    let whole = gained_with(|_| false);
+    let jets_only = gained_with(is_engine);
+    let neither = gained_with(|module| is_engine(module) || is_jets(module));
+    assert!(
+        jets_only > 0.02 * whole && jets_only < 0.3 * whole,
+        "jets only {jets_only} of {whole}"
+    );
+    assert!(neither.abs() < 0.05, "neither: {neither}");
+
+    let (mut app, ship, rock) = pushing_setup(3.0);
+    damage_parts(&mut app, ship, 1.0, |module| {
+        is_engine(module) || is_jets(module)
+    });
+    for body in [ship, rock] {
+        set_velocity(&mut app, body, Vec2::X * 3.0);
+    }
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        brake: true,
+        ..default()
+    });
+    run_ticks(&mut app, 64 * 3);
+    let speed = common_velocity(&app, ship, rock).length();
+    assert!(speed > 2.5, "it drifts on: {speed}");
+}
+
+/// What no longer fits a hold whose pod breaks spills out, the least valuable crystals
+/// first; none of it is lost.
+#[test]
+fn a_broken_cargo_pod_spills_its_share_of_the_hold() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    let mut crystals = common(140);
+    crystals.add(Crystals::of(CrystalKind::Exotic, 10));
+    app.world_mut()
+        .get_mut::<Hold>(ship)
+        .unwrap()
+        .set_crystals(crystals);
+    app.update();
+    assert_eq!(loose_units(&mut app), 0);
+    damage_parts(&mut app, ship, 1.0, |module| module == Module::CargoPod);
+    assert_eq!(crystal_capacity(&app, ship), 100, "the core's hold is left");
+    let left = app.world().get::<Hold>(ship).unwrap().crystals();
+    assert_eq!(left.units(), 100);
+    assert_eq!(left.units_of(CrystalKind::Exotic), 10);
+    assert_eq!(loose_units(&mut app), 50);
+}
+
+/// One kit takes a limited amount of damage off, shared among what is damaged; what broke
+/// stays broken.
+#[test]
+fn a_repair_kit_mends_damaged_parts_but_no_broken_one() {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.update();
+    give_items(&mut app, ship, ItemKind::RepairKit, 2);
+    damage_parts(&mut app, ship, 1.0, is_engine);
+    press_use(&mut app, ship, ItemKind::RepairKit);
+    assert_eq!(item_use(&app, ship), ItemUse::Idle, "nothing it can mend");
+
+    damage_parts(&mut app, ship, 0.5, is_jets);
+    press_use(&mut app, ship, ItemKind::RepairKit);
+    for _ in 0..use_ticks(&app) {
+        app.update();
+    }
+    assert_eq!(item_count(&app, ship, ItemKind::RepairKit), 1);
+    assert!(
+        part_conditions(&app, ship, is_jets)
+            .iter()
+            .all(|jets| jets.damage() < 1e-3)
+    );
+    assert!(part_conditions(&app, ship, is_engine)[0].is_gone());
+}
+
+/// The haul lists the condition of an own ship's parts, for what repairs will cost. The
+/// free ship's aren't the player's.
+#[test]
+fn an_extracted_own_ship_lists_the_condition_of_its_parts() {
+    for own in [true, false] {
+        let mut app = small_arena_app();
+        let at = Vec2::new(0.0, -12.0);
+        let ship = if own {
+            spawn_outfitted_ship(&mut app, at)
+        } else {
+            spawn_test_ship(&mut app, at)
+        };
+        app.update();
+        damage_parts(&mut app, ship, 0.5, is_jets);
+        let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
+        app.world_mut().entity_mut(ship).insert(ShipInput {
+            steering: Steering::Absolute {
+                thrust: Vec2::Y * 0.5,
+            },
+            ..default()
+        });
+        run_until(&mut app, 64 * 25, |app| {
+            app.world().get_entity(transport).is_err()
+        });
+        let haul = app.world().get::<Haul>(ship).unwrap();
+        let conditions: Vec<(Module, f32)> = haul
+            .extracted_parts
+            .iter()
+            .map(|part| (part.module, part.condition.fraction()))
+            .collect();
+        let jets = (Module::Jets(Jets::Basic), 0.5);
+        let expected = if own {
+            vec![(Module::Engine(Engine::Large), 1.0), jets, jets]
+        } else {
+            vec![]
+        };
+        assert_eq!(conditions, expected);
+    }
 }

@@ -15,7 +15,7 @@ use bevy::{ecs::query::QueryData, prelude::*};
 use crate::SimTick;
 use crate::beam::ThrownBy;
 use crate::fitting::Bow;
-use crate::health::{Damage, Health};
+use crate::health::{Damage, Health, HitArea};
 use crate::pickup::Pickup;
 use crate::ship_stats::ShipStats;
 
@@ -66,7 +66,7 @@ impl Default for ImpactConfig {
             max_mass_factor: 4.0,
             head_on: 0.5,
             // Ramming a still medium ship at 20 m/s deals it about 110 (more than a full
-            // shield, which the breaking hit can't carry over to the hull) and costs the
+            // shield, which the breaking hit can't carry over to the parts) and costs the
             // rammer about 14.
             ram_bow: BowImpact {
                 taken: 0.25,
@@ -241,6 +241,7 @@ fn impact_damage(
                 amount: config.damage(closing_speed, other.mass()) * taken.taken * dealt.dealt,
                 point: contact.point,
                 direction,
+                area: HitArea::Point,
                 source: Some(other.credited(*tick)),
             });
         }

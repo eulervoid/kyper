@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use crate::asteroid::Asteroid;
 use crate::explosion::{Blast, Burst, spawn_explosion};
 use crate::guards::{GuardShip, firepower};
-use crate::health::{Damage, Shield};
+use crate::health::{Damage, HitArea, Shield};
 use crate::hold::Hold;
 use crate::input::{InventoryAction, PreviousShipInput, ShipInput};
 use crate::inventory::InventoryConfig;
@@ -83,7 +83,7 @@ impl Default for MiningLaserConfig {
             rock_damage_per_second: 40.0,
             // A full shield (100) takes 25 s.
             shield_damage_per_second: 4.0,
-            // A bare hull (25) goes in about 1.25 s.
+            // A medium ship's main parts (40) go in about 2 s.
             hull_damage_per_second: 20.0,
             // The emitter's lens sits 1.6 m out (`tools/cad/kyper_cad/turrets.py`).
             muzzle_offset: 1.7,
@@ -972,6 +972,7 @@ pub(crate) fn projectile_hits(
                     amount,
                     point,
                     direction: *direction,
+                    area: HitArea::Point,
                     source: Some(projectile.shooter),
                 });
             }
@@ -1105,6 +1106,7 @@ fn fire_mining_lasers(
                 / crate::TICK_HZ as f32,
             point: beam.end(),
             direction: *beam.direction,
+            area: HitArea::Point,
             source: Some(ship),
         });
     }

@@ -877,6 +877,7 @@ fn play_breakups(
             Breakable::Probe | Breakable::Decoy => (0.5, 1.2, Some(2.0)),
             Breakable::MiningRig => (0.9, 0.65, Some(1.3)),
             Breakable::Canister => (0.8, 0.7, None),
+            Breakable::ShipPart => (1.0, 0.75, Some(1.1)),
             Breakable::Nest => (1.0, 0.5, None),
         };
         sounds.play(
@@ -1163,27 +1164,29 @@ struct HeardHealth(f32);
 const LOUDEST_HIT: f32 = 30.0;
 
 /// A rock chipped by a shot or a knock, or a hull (a ship's, a sentry's, a transport's or
-/// one of its containers) taking damage: from the replicated health, like the shield's
-/// sounds.
+/// one of its containers) taking damage, also only a part of it: from the replicated
+/// health, like the shield's sounds.
 fn play_health_hits(
     mut hit: Query<
         (
             Entity,
             &Health,
             Option<&HitZones>,
+            Option<&PartConditions>,
             &Position,
             Option<&mut HeardHealth>,
             Has<Asteroid>,
         ),
-        Or<(Changed<Health>, Changed<HitZones>)>,
+        Or<(Changed<Health>, Changed<HitZones>, Changed<PartConditions>)>,
     >,
     mut sounds: OneShots,
 ) {
-    for (entity, health, zones, position, heard, is_rock) in &mut hit {
+    for (entity, health, zones, parts, position, heard, is_rock) in &mut hit {
         let current = health.current
             + zones.map_or(0.0, |zones| {
                 zones.0.iter().map(|zone| zone.health.current).sum()
-            });
+            })
+            + parts.map_or(0.0, |parts| parts.iter().map(|part| part.current).sum());
         let Some(mut heard) = heard else {
             sounds.commands.entity(entity).insert(HeardHealth(current));
             continue;

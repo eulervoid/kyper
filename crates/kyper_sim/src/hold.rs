@@ -393,6 +393,26 @@ impl Hold {
         true
     }
 
+    /// Gives out what no longer fits its capacity: the least valuable crystals first, then
+    /// gear, the last it lists first.
+    pub(crate) fn take_overflow(&mut self, config: &HoldConfig) -> (Crystals, Gear) {
+        let mut crystals = Crystals::NONE;
+        let excess = |hold: &Self| hold.load_grams(config).saturating_sub(hold.capacity_grams);
+        for kind in CrystalKind::BY_WORTH.into_iter().rev() {
+            let units = excess(self).div_ceil(config.crystal_grams.max(1));
+            crystals.add(self.take_crystals_of(kind, units));
+        }
+        let mut gear = Gear::default();
+        while excess(self) > 0 {
+            let Some(thing) = self.gear().things().last() else {
+                break;
+            };
+            self.remove(thing);
+            gear.push(thing);
+        }
+        (crystals, gear)
+    }
+
     /// Empties it, returning its crystals and everything else.
     pub fn take_all(&mut self) -> (Crystals, Gear) {
         let crystals = std::mem::take(&mut self.crystals);

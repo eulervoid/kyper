@@ -71,6 +71,19 @@ pub fn polygon_distance(outline: &[Vec2], point: Vec2) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
+/// Distance from `point` to the convex, counter-clockwise polygon `outline`: 0 inside.
+pub fn convex_distance(outline: &[Vec2], point: Vec2) -> f32 {
+    let inside = (0..outline.len()).all(|i| {
+        let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
+        (b - a).perp_dot(point - a) >= 0.0
+    });
+    if inside {
+        0.0
+    } else {
+        polygon_distance(outline, point)
+    }
+}
+
 /// Clip a convex polygon to the half-plane `(p - point) · normal >= 0`.
 /// The result is convex and counter-clockwise (or has fewer than 3 points if empty).
 pub fn clip_half_plane(poly: &[Vec2], point: Vec2, normal: Vec2) -> Vec<Vec2> {

@@ -148,13 +148,18 @@ pub struct AiConfig {
     /// Hold a grenade launcher's fire while the target is closer than its blast radius
     /// plus this (m), out of its own blast.
     pub blast_margin: f32,
-    /// Flee an enemy that would break the pilot's shield and hull in less than this times
+    /// Flee an enemy that would break the pilot's shield and main parts in less than this times
     /// as long as the pilot would take to break the enemy's (both at their weapons'
     /// sustained rates, the pilot's shield charges counted in).
     pub flee_odds: f32,
     /// A hold full of crystals makes a pilot careful: it raises the odds it takes to fight
     /// by this share (`flee_odds × (1 + cargo_caution × share of the hold they fill)`).
     pub cargo_caution: f32,
+    /// Lost thrust makes a pilot careful too, as it can't get away later: it raises the odds
+    /// it takes to fight by this share (`flee_odds × (1 + crippled_caution × thrust lost)`).
+    pub crippled_caution: f32,
+    /// A pilot with less than this share of its thrust left and no repair kit goes home.
+    pub leave_crippled_below: f32,
     /// Better gear makes a pilot bold: each grade of its fitting's modules above the free
     /// fitting's (`gear::gear_grade`) lowers the odds it takes to fight by this share
     /// (`odds / (1 + gear_boldness × grade)`).
@@ -172,9 +177,11 @@ pub struct AiConfig {
     pub hide_standoff: f32,
     /// A fleeing pilot fires back at an enemy closer than this (m).
     pub cornered_range: f32,
-    /// Use a repair kit once the hull is below this fraction, out of the enemies' sight.
+    /// Use a repair kit once the main parts are below this fraction, out of the enemies' sight.
     pub repair_below: f32,
-    /// Below this fraction of the hull, a pilot repairs and recharges whoever is watching.
+    /// Or once an engine, jets or a cargo pod that isn't broken yet is below this one.
+    pub repair_part_below: f32,
+    /// Below this fraction of the main parts, a pilot repairs and recharges whoever is watching.
     pub repair_at_once_below: f32,
     /// How long (ticks) a pilot waits after launching or dropping an item before the next,
     /// so it sees what the first one did.
@@ -362,6 +369,8 @@ impl Default for AiConfig {
             flee_odds: 1.0,
             // A full hold needs twice the odds.
             cargo_caution: 1.0,
+            crippled_caution: 1.0,
+            leave_crippled_below: 0.5,
             // A ram bow and strong jets (grade 3) take a fight at about 0.7 odds.
             gear_boldness: 0.15,
             rally_margin: 1.25,
@@ -371,6 +380,7 @@ impl Default for AiConfig {
             hide_standoff: 4.0,
             cornered_range: 12.0,
             repair_below: 0.7,
+            repair_part_below: 0.5,
             repair_at_once_below: 0.35,
             launch_pause_ticks: 2 * TICK_HZ as u32,
             // A little beyond where fights take place (`engage_range`).

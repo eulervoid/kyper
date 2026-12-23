@@ -1421,6 +1421,7 @@ fn add_probe_visuals(
                     exhaust,
                     size: 0.3,
                     gimbal: 0.0,
+                    part: None,
                 })
                 .to_vec();
             entity.insert(Thrusters {

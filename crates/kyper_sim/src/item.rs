@@ -11,6 +11,7 @@ use crate::health::{Health, Shield};
 use crate::hold::Hold;
 use crate::input::{PreviousShipInput, ShipInput};
 use crate::light::{Exposure, LightConfig};
+use crate::part_damage::{PartConditions, mend_parts};
 use crate::ship::{Ship, ShipInactive};
 use crate::{SimSet, SimTick};
 
@@ -20,7 +21,8 @@ use crate::{SimSet, SimTick};
 pub enum ItemKind {
     /// Restores part of the shield, also a broken one.
     ShieldCharge,
-    /// Restores the full hull.
+    /// Mends the ship's main parts and its damaged engines, jets and cargo pods by a limited
+    /// amount, but nothing that is broken.
     RepairKit,
     /// Shot out along the aim; drifts on and scans what it passes.
     BasicProbe,
@@ -66,10 +68,10 @@ impl ItemKind {
 
     /// Whether using this item (not a launched one: those don't take a use) would change
     /// anything.
-    pub fn helps(self, shield: &Shield, health: &Health) -> bool {
+    pub fn helps(self, shield: &Shield, main: &Health, parts: &PartConditions) -> bool {
         match self {
             ItemKind::ShieldCharge => shield.charge < shield.max,
-            ItemKind::RepairKit => health.current < health.max,
+            ItemKind::RepairKit => main.damage() > 0.0 || parts.mendable().next().is_some(),
             ItemKind::BasicProbe
             | ItemKind::DroneProbe
             | ItemKind::Rocket
@@ -97,6 +99,8 @@ pub(crate) fn pressed_item(input: &ShipInput, previous: &PreviousShipInput) -> O
 pub struct ItemConfig {
     /// Shield a shield charge restores.
     pub shield_charge_amount: f32,
+    /// Damage a repair kit takes off the ship, shared among what is damaged.
+    pub repair_kit_amount: f32,
     /// How long (ticks) using an item takes.
     pub use_ticks: u32,
 }
@@ -105,6 +109,7 @@ impl Default for ItemConfig {
     fn default() -> Self {
         Self {
             shield_charge_amount: 50.0,
+            repair_kit_amount: 40.0,
             use_ticks: 64,
         }
     }
@@ -145,15 +150,23 @@ pub(crate) fn use_items(
             &mut ItemUse,
             &mut Hold,
             &mut Shield,
-            &mut Health,
+            (&mut Health, &mut PartConditions),
             &mut Exposure,
             Has<ShipInactive>,
         ),
         With<Ship>,
     >,
 ) {
-    for (input, previous, mut item_use, mut hold, mut shield, mut health, mut exposure, inactive) in
-        &mut ships
+    for (
+        input,
+        previous,
+        mut item_use,
+        mut hold,
+        mut shield,
+        (mut health, mut parts),
+        mut exposure,
+        inactive,
+    ) in &mut ships
     {
         if inactive {
             item_use.set_if_neq(ItemUse::Idle);
@@ -167,7 +180,7 @@ pub(crate) fn use_items(
                 else {
                     continue;
                 };
-                if hold.count(kind) == 0 || !kind.helps(&shield, &health) {
+                if hold.count(kind) == 0 || !kind.helps(&shield, &health, &parts) {
                     continue;
                 }
                 *item_use = ItemUse::Using {
@@ -184,7 +197,9 @@ pub(crate) fn use_items(
                                 shield.charge =
                                     (shield.charge + config.shield_charge_amount).min(shield.max);
                             }
-                            ItemKind::RepairKit => health.current = health.max,
+                            ItemKind::RepairKit => {
+                                mend_parts(config.repair_kit_amount, &mut health, &mut parts);
+                            }
                             // Never used: `helps` keeps them out.
                             ItemKind::BasicProbe
                             | ItemKind::DroneProbe

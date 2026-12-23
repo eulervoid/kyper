@@ -38,6 +38,7 @@ mod megastructure;
 mod mining;
 mod models;
 mod net;
+mod part_damage;
 mod preferences;
 mod ram;
 mod render;
@@ -114,6 +115,7 @@ fn main() {
                 emp::plugin,
                 explosion::plugin,
                 breakup::plugin,
+                part_damage::plugin,
                 rock_dust::plugin,
             ),
             fog::plugin,

@@ -11,6 +11,7 @@ use crate::ai::AiGoal;
 use crate::ai::routes::{KnownDangers, Route};
 use crate::guards::{GuardAlert, GuardSchedule};
 use crate::input::CarriedCanister;
+use crate::item::ItemKind;
 use crate::match_loop::DeathRule;
 
 /// How a pilot gets out from here.
@@ -95,7 +96,7 @@ fn best_zone(situation: &Situation, world: &GoalWorld) -> WayOut {
             };
             let detour = (enemies + rivals) as f32 * config.zone_danger_cost
                 + danger * config.route_danger_cost;
-            let secs = extraction_secs(world, route, zone.centre());
+            let secs = extraction_secs(situation, world, route, zone.centre());
             // Too late for a detour: only the time counts.
             let late = secs > match_secs;
             let cost = if late { route } else { route + detour } - stay;
@@ -107,15 +108,17 @@ fn best_zone(situation: &Situation, world: &GoalWorld) -> WayOut {
 
 /// How long (s) an extraction takes by a zone at `centre`, `route` (m) away: fly there, hold
 /// the beacon, wait for the warp-in, dock, and fly out aboard to the arena edge, where the
-/// cargo is banked.
-fn extraction_secs(world: &GoalWorld, route: f32, centre: Vec2) -> f32 {
+/// cargo is banked. With less thrust left, the way there takes longer.
+fn extraction_secs(situation: &Situation, world: &GoalWorld, route: f32, centre: Vec2) -> f32 {
     let (config, transport) = (&world.config, &world.transport_config);
     let ticks = transport.beacon_hold_ticks + transport.telegraph_ticks;
     let to_edge = (world.arena.radius - centre.length()).max(0.0);
     let flight_out = to_edge / transport.departure_speed
         // Lost speeding up from a standstill.
         + transport.departure_speed / (2.0 * transport.departure_accel);
-    route / config.travel_speed + ticks as f32 / TICK_HZ as f32 + config.docking_secs + flight_out
+    // From a standstill, the time for a distance goes with the root of the thrust.
+    let travel_speed = config.travel_speed * situation.forward_left.sqrt().max(0.2);
+    route / travel_speed + ticks as f32 / TICK_HZ as f32 + config.docking_secs + flight_out
 }
 
 fn secs_until(world: &GoalWorld, tick: u64) -> f32 {
@@ -149,7 +152,15 @@ fn secs_to_lockdown(world: &GoalWorld) -> Option<f32> {
     }
 }
 
-/// Leave with the hold full enough (once a hatch half open is done) or when time is up
+/// Whether the ship has lost so much thrust that it had better go home while it still can,
+/// with no repair kit to help it. Without any thrust there is no going home.
+fn is_crippled(situation: &Situation, world: &GoalWorld) -> bool {
+    situation.thrust_left < world.config.leave_crippled_below
+        && situation.forward_left > 0.0
+        && situation.hold.count(ItemKind::RepairKit) == 0
+}
+
+/// Leave with the hold full enough, or the ship crippled (once a hatch half open is done) or when time is up
 /// (`spare_secs`), and once on the way out, stay at it.
 pub(super) fn leave(
     situation: &Situation,
@@ -165,6 +176,7 @@ pub(super) fn leave(
                     matches!(situation.goal, AiGoal::Salvage { .. }) && work_begun(situation);
                 matches!(situation.goal, AiGoal::CallTransport { .. })
                     || spare_secs <= 0.0
+                    || (is_crippled(situation, world) && !hatch_open)
                     || (situation.fill >= situation.evacuate_fill && !hatch_open)
             }
             WayOut::None => false,

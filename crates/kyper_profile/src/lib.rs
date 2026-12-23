@@ -168,7 +168,9 @@ impl Stash {
             .into_iter()
             .find(|ship| left.take(&ship.gear()).is_ok())
             .unwrap_or_default();
-        let mut free_grams = ShipStats::new(&fitted.fitting.fitting(), modules).hold_capacity_grams;
+        let mut free_grams = ShipStats::new(&fitted.fitting.fitting(), modules)
+            .whole
+            .hold_capacity_grams;
         for thing in loadout.carried.things() {
             let grams = hold.grams(thing);
             if grams <= free_grams && left.take_thing(thing).is_ok() {
@@ -525,6 +527,7 @@ mod tests {
                 modules: vec![Module::Frame, Module::Frame],
                 ..Gear::default()
             },
+            extracted_parts: Vec::new(),
             lost: Gear {
                 modules: vec![Module::CargoPod],
                 ..Gear::default()
@@ -603,8 +606,9 @@ mod tests {
     #[test]
     fn a_loadout_fits_to_its_hold() {
         let (hold, modules) = (HoldConfig::default(), ModuleConfig::default());
-        let capacity =
-            ShipStats::new(&Loadout::default().fitting.fitting(), &modules).hold_capacity_grams;
+        let capacity = ShipStats::new(&Loadout::default().fitting.fitting(), &modules)
+            .whole
+            .hold_capacity_grams;
         let lasers = (capacity / hold.weapon_grams + 2) as usize;
         let picked = Loadout {
             carried: gear(&[], &vec![WeaponKind::MiningLaser; lasers]),
@@ -623,6 +627,7 @@ mod tests {
         stash.bank(&Haul {
             crystals: Crystals::of(CrystalKind::Common, 40),
             extracted: gear(&[ItemKind::ShieldCharge], &[WeaponKind::GrenadeLauncher]),
+            extracted_parts: Vec::new(),
             lost: gear(&[ItemKind::RepairKit], &[]),
         });
         assert_eq!(stash.credits(), 40);
@@ -663,6 +668,7 @@ mod tests {
         profile.stash.bank(&Haul {
             crystals: Crystals::of(CrystalKind::Common, 12),
             extracted: gear(&[ItemKind::RepairKit], &[WeaponKind::ChargeCannon]),
+            extracted_parts: Vec::new(),
             lost: Gear::default(),
         });
         profile.loadout = Loadout {

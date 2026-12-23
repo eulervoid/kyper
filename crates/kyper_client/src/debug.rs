@@ -46,8 +46,8 @@
 //! buttons for them instead (in any run: the devices are then ignored too), through the
 //! normal input path, to check weapon visuals. `<button>@<secs>` holds it from that long
 //! after the match started, `<button>@<from>-<until>` between those times, a press (e.g.
-//! `beam,drill@1.5-1.6` presses drill once the beam holds). Buttons: `fire`, `beam`, `reel_in`,
-//! `reel_out`, `brake`, `drill`, `beacon`, `item` (held long enough, it opens the item
+//! `beam,attach@1.5-1.6` presses the attach button once the beam holds). Buttons: `fire`, `beam`, `reel_in`,
+//! `reel_out`, `brake`, `attach`, `beacon`, `item` (held long enough, it opens the item
 //! menu), `swap_weapon`, `take`, `inventory` (a press opens the inventory overlay, e.g.
 //! `inventory@1-1.1`), `inventory_confirm`, `inventory_throw`. `KYPER_AIM=<x>,<y>` aims
 //! the turret that way meanwhile (a world direction, `0,1` up), so the beam can catch

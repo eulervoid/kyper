@@ -123,7 +123,7 @@ pub(crate) fn plugin(app: &mut App) {
             (arm_mines, light_mines)
                 .chain()
                 .in_set(SimSet::Gameplay)
-                .after(crate::transport::carry_callers),
+                .after(crate::docking::carry_callers),
         )
         .add_systems(
             FixedUpdate,

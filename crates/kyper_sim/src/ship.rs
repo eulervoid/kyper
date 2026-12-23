@@ -139,7 +139,7 @@ pub enum Brake {
 pub enum ShipInactive {
     /// `respawn_tick` is `None` with permadeath: out until the next match.
     Destroyed { at: Vec2, respawn_tick: Option<u64> },
-    /// Docked with its transport, which is on its way out of the arena. The run ends
+    /// In the arms of its transport, which is on its way out of the arena. The run ends
     /// with [`ShipInactive::Extracted`] once it leaves, or [`ShipInactive::Destroyed`] if
     /// it is shot down first.
     Aboard,
@@ -588,6 +588,13 @@ pub(crate) fn fly_ships(
     {
         // No engines, no gyros, no brake: it drifts and spins on.
         if let ShipControls::Disabled { .. } = controls {
+            propulsion.set_if_neq(Propulsion::default());
+            hull_turn.set_if_neq(HullTurn::Free);
+            brake.set_if_neq(Brake::Released);
+            continue;
+        }
+        // Its transport reels it in (`crate::docking`): the engines rest.
+        if beam.docks_with().is_some() {
             propulsion.set_if_neq(Propulsion::default());
             hull_turn.set_if_neq(HullTurn::Free);
             brake.set_if_neq(Brake::Released);

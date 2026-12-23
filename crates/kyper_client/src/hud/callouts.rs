@@ -252,12 +252,15 @@ impl TakePrompt<'_, '_> {
         position: Vec2,
         beam: &TractorBeam,
         hold: &Hold,
+        clamp: &Clamp,
     ) -> Option<(Entity, &'static str)> {
         let (device, _) = self
             .controllers
             .iter()
             .find(|(_, controlled)| controlled.0 == ship)?;
-        let pickup = self.inventory.take_offer(*device, position, beam, hold)?;
+        let pickup = self
+            .inventory
+            .take_offer(*device, position, beam, hold, clamp)?;
         Some((pickup, self.labels.label(*device, TAKE_KEY, TAKE_BUTTON)))
     }
 }
@@ -272,7 +275,7 @@ fn update_callouts(
     canister_config: Res<CanisterConfig>,
     sight: LocalSight,
     views: Query<(Entity, &PlayerView, &Camera, &GlobalTransform)>,
-    ships: Query<(&GlobalTransform, &Hold, &TractorBeam), Without<ShipInactive>>,
+    ships: Query<(&GlobalTransform, &Hold, &TractorBeam, &Clamp), Without<ShipInactive>>,
     pickups: Query<(Entity, &Pickup, &PickupState, &GlobalTransform)>,
     canisters: Query<(Entity, &Canister, &GlobalTransform)>,
     mut callouts: Query<(Entity, &mut Callout, &ViewUi, &mut Node)>,
@@ -301,7 +304,7 @@ fn update_callouts(
             .ok()
     };
     for (camera_entity, view, camera, camera_transform) in &views {
-        let Ok((ship_transform, hold, beam)) = ships.get(view.ship) else {
+        let Ok((ship_transform, hold, beam, clamp)) = ships.get(view.ship) else {
             // Out of play, the ship picks nothing up.
             for (callout_entity, _, target, _) in &callouts {
                 if target.0 == camera_entity {
@@ -324,7 +327,7 @@ fn update_callouts(
             continue;
         };
 
-        let offer = take_prompt.offer(view.ship, ship, beam, hold);
+        let offer = take_prompt.offer(view.ship, ship, beam, hold, clamp);
         let describe = |entity: Entity| {
             let take = offer
                 .filter(|(pickup, _)| *pickup == entity)

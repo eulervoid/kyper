@@ -1812,6 +1812,8 @@ fn flash_warp_ins(
             }
             (
                 TransportState::Aborted { .. }
+                | TransportState::Docking { .. }
+                | TransportState::Berthing { .. }
                 | TransportState::Departing { .. }
                 | TransportState::Hauling { .. }
                 | TransportState::LeavingEmpty { .. },
@@ -1822,6 +1824,8 @@ fn flash_warp_ins(
             (_, Some(WarpInShown::Flashed))
             | (
                 TransportState::Waiting { .. }
+                | TransportState::Docking { .. }
+                | TransportState::Berthing { .. }
                 | TransportState::Loading { .. }
                 | TransportState::Aborted { .. }
                 | TransportState::Departing { .. }
@@ -1874,7 +1878,7 @@ fn draw_warp_in_flashes(
 const LANE_FILL_SPACING: f32 = 1.0;
 
 /// The lane of a transport warping in, filling up from the edge as the countdown runs, and
-/// the beacon pulse at its end; the docking ring while it waits, or the load bar while it
+/// the beacon pulse at its end; the load bar while it
 /// is loaded over a tether; and a hull bar.
 fn draw_transports(
     mut gizmos: Gizmos,
@@ -1920,20 +1924,11 @@ fn draw_transports(
                     gizmos
                         .circle(
                             beacon,
-                            1.0 + phase * (config.half_size.y + config.docking_range),
+                            1.0 + phase * (config.half_size.y + 3.0),
                             color.with_alpha(0.5 * (1.0 - phase)),
                         )
                         .resolution(64);
                 }
-            }
-            TransportState::Waiting { .. } => {
-                let pulse = 0.5 + 0.3 * (time.elapsed_secs() * 4.0).sin();
-                let range = Vec2::splat(config.docking_range * 2.0);
-                gizmos.rect(
-                    Isometry3d::new(center.extend(BEAM_Z), transform.rotation),
-                    config.half_size * 2.0 + range,
-                    color.with_alpha(pulse),
-                );
             }
             // A load bar beside the hull, filling towards the level at which it leaves,
             // while it takes cargo. Its shield shows only in how it takes hits
@@ -1957,6 +1952,9 @@ fn draw_transports(
                 );
             }
             TransportState::Aborted { .. }
+            | TransportState::Waiting { .. }
+            | TransportState::Docking { .. }
+            | TransportState::Berthing { .. }
             | TransportState::Loading { .. }
             | TransportState::Departing { .. }
             | TransportState::Hauling { .. }
@@ -2259,6 +2257,8 @@ fn draw_evac_pointers<const VIEW: usize>(
             }
             TransportState::Aborted { .. } => continue,
             TransportState::Waiting { .. }
+            | TransportState::Docking { .. }
+            | TransportState::Berthing { .. }
             | TransportState::Loading { .. }
             | TransportState::Departing { .. }
             | TransportState::Hauling { .. }

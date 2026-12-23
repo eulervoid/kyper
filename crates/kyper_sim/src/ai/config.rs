@@ -32,7 +32,8 @@ pub struct AiConfig {
     pub precious_cargo: f32,
     /// How fast (m/s) a pilot reckons it gets across the arena, rocks and all.
     pub travel_speed: f32,
-    /// How long (s) a pilot reckons docking takes, once its transport is there.
+    /// How long (s) a pilot reckons it takes from its transport's arrival to its departure:
+    /// beaming the stern, being reeled in and gripped.
     pub docking_secs: f32,
     /// Share of its price that gear counts for against crystals when a pilot weighs its jobs:
     /// it helps to stay alive and fight, but only crystals are banked.
@@ -70,6 +71,9 @@ pub struct AiConfig {
     pub salvage_standoff: f32,
     /// Distance (m) from a loading transport's centre to hold while tethered to it.
     pub tether_standoff: f32,
+    /// Distance (m) from its nose to the stern of a waiting transport to hold while beaming it
+    /// to dock.
+    pub dock_standoff: f32,
     /// Loose canisters this close (m) to its transport, while it collects them, a pilot
     /// tows there.
     pub bank_range: f32,
@@ -274,7 +278,7 @@ impl Default for AiConfig {
             leave_margin_secs: 12.0,
             precious_cargo: 40.0,
             travel_speed: 10.0,
-            docking_secs: 3.0,
+            docking_secs: 7.0,
             // An average wreck hatch counts for about 48 credits.
             gear_worth: 0.45,
             job_stickiness: 1.5,
@@ -294,6 +298,7 @@ impl Default for AiConfig {
             salvage_standoff: 6.0,
             // Clear of the hull (7 m to the nose), well within beam range.
             tether_standoff: 11.0,
+            dock_standoff: 5.0,
             bank_range: 40.0,
             bank_standoff: 3.0,
             raid_range: 80.0,

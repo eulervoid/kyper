@@ -342,7 +342,7 @@ pub(crate) fn plugin(app: &mut App) {
             FixedUpdate,
             soft_boundary
                 .in_set(SimSet::Gameplay)
-                .after(crate::transport::carry_callers),
+                .after(crate::docking::carry_callers),
         );
 }
 

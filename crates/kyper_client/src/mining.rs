@@ -1,5 +1,5 @@
 //! Mining on the client (`docs/PLAN.md` §6.2, §6.4): the drill a ship pushes into a rock,
-//! mining rigs, and why a press of the drill button or a rig did nothing.
+//! mining rigs, and why a press of the attach button or a rig did nothing.
 //!
 //! A ship flying in to drill swings its clamp arms (`Model::ClampUpperArm`,
 //! `Model::ClampForearm`) out from under its hull and holds them wide open; clamped on, they
@@ -21,9 +21,10 @@ use kyper_sim::prelude::*;
 use kyper_sim::weld::{Weld, Welded};
 
 use crate::GameState;
+use crate::docking::refusal_text;
 use crate::hit::{HitAssets, spawn_drill_dust};
 use crate::hud::HudNotice;
-use crate::input::{DrillPressed, ItemUsed};
+use crate::input::{AttachPressed, ItemUsed};
 use crate::lighting::{LightPool, SceneBuffers, SceneMaterial, SightFog, scene_material};
 use crate::models::{
     CLAMP_FOREARM_LENGTH, CLAMP_UPPER_ARM_LENGTH, Model, ModelLamp, Models, RIG_BEACON_SEAT,
@@ -40,7 +41,8 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                (explain_refused_clamps, explain_refused_rigs).run_if(in_state(GameState::Match)),
+                (explain_refused_attaching, explain_refused_rigs)
+                    .run_if(in_state(GameState::Match)),
                 (run_ship_drills, run_rig_bits, run_rig_lights),
             ),
         );
@@ -84,26 +86,45 @@ const HOPPER_LIGHT_BRIGHTNESS: f32 = 1.5;
 /// Why a rig can't be set on a bare rock, or one mined dry.
 const NO_CRYSTALS: &str = "NO CRYSTALS LEFT IN THIS ROCK: FIND ONE THAT GLOWS";
 
-/// A press of the drill button that starts nothing says why in the HUD, by the sim's own
-/// rule ([`clamp_spot`]). A press that lets go of a rock says nothing.
-fn explain_refused_clamps(
-    mut presses: MessageReader<DrillPressed>,
+/// A press of the attach button that starts nothing says why in the HUD, by the sim's own
+/// rules ([`dock_spot`], [`clamp_spot`]). A press that lets go says nothing.
+fn explain_refused_attaching(
+    mut presses: MessageReader<AttachPressed>,
     mut notices: MessageWriter<HudNotice>,
     config: Res<ClampConfig>,
+    transport_config: Res<TransportConfig>,
     rocks: ClampRocks,
+    transports: Query<&Transport>,
     ships: Query<(&TractorBeam, &Clamp, &ShipStats, &ShipOutput), Without<ShipInactive>>,
 ) {
     for press in presses.read() {
         let Ok((beam, clamp, stats, output)) = ships.get(press.ship) else {
             continue;
         };
-        if *clamp != Clamp::Open {
+        if *clamp != Clamp::Open || beam.docks_with().is_some() {
             continue;
         }
+        let dock_refusal = match dock_spot(&transport_config, press.ship, beam, |target| {
+            transports.get(target).ok()
+        }) {
+            Ok(_) => continue,
+            Err(refusal) => refusal_text(refusal),
+        };
+        let own_transport_waits = || {
+            transports.iter().any(|transport| {
+                transport.caller == press.ship
+                    && matches!(transport.state, TransportState::Waiting { .. })
+            })
+        };
         let text = match clamp_spot(&config, &rocks, beam, stats, output) {
             Ok(_) => continue,
+            Err(_) if let Some(text) = dock_refusal => text,
+            // The prompt already says how to dock.
+            Err(_) if own_transport_waits() => "NO TRANSPORT ON THE BEAM",
             Err(ClampRefusal::JetsBroken) => "JETS BROKEN: CAN'T CLAMP ONTO ROCKS",
-            Err(ClampRefusal::NoRockOnBeam) => "BEAM A ROCK, THEN DRILL",
+            Err(ClampRefusal::NoRockOnBeam) => {
+                "BEAM A ROCK TO DRILL IT, OR GO CLOSER TO TAKE THINGS"
+            }
         };
         notices.write(HudNotice {
             ship: press.ship,

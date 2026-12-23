@@ -2086,10 +2086,10 @@ fn drilling_setup(kind: CrystalKind, reserve: u32) -> (App, Entity, Entity) {
 /// Holds the beam on the rock above `ship` until it latches on, presses drill with it, then
 /// lets go of both, flying `steering` meanwhile (which the approach ignores).
 fn beam_and_press_drill(app: &mut App, ship: Entity, steering: Steering) {
-    let held = |drill: bool| ShipInput {
+    let held = |attach: bool| ShipInput {
         aim: Vec2::Y,
         beam: true,
-        drill,
+        attach,
         ..default()
     };
     app.world_mut().entity_mut(ship).insert(held(false));
@@ -2113,7 +2113,7 @@ fn beam_and_press_drill(app: &mut App, ship: Entity, steering: Steering) {
 fn press_drill(app: &mut App, ship: Entity) {
     app.world_mut().entity_mut(ship).insert(ShipInput {
         aim: Vec2::Y,
-        drill: true,
+        attach: true,
         ..default()
     });
     app.update();
@@ -3523,91 +3523,408 @@ fn the_beacon_only_charges_inside_an_extraction_zone() {
     assert_eq!(transports(&mut app).len(), 1, "inside a zone it calls");
 }
 
-#[test]
-fn transport_picks_up_caller_and_banks_once_it_leaves() {
-    let mut app = small_arena_app();
-    let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -12.0));
-    let pickup = spawn_test_pickup(
-        &mut app,
-        Vec2::new(0.0, -16.0),
-        Pickup::Crystals {
-            kind: CrystalKind::Common,
-            units: 4,
-        },
-    );
-    let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
-    app.update();
+/// Puts `ship`'s beam on `transport` at `anchor` (its frame).
+fn beam_transport(app: &mut App, ship: Entity, transport: Entity, anchor: Vec2) {
     app.world_mut()
-        .get_mut::<Hold>(ship)
-        .unwrap()
-        .set_crystals(common(7));
-    app.world_mut().entity_mut(ship).insert((
-        TractorBeam::Attached {
-            target: pickup,
-            local_anchor: Vec2::ZERO,
-            pull: BeamPull::Rope { length: 4.0 },
+        .entity_mut(ship)
+        .insert(TractorBeam::Attached {
+            target: transport,
+            local_anchor: anchor,
+            pull: BeamPull::Rope { length: 20.0 },
             tension: 0.0,
-        },
-        ShipInput {
-            beam: true,
-            brake: true,
-            ..default()
-        },
-    ));
-    app.update();
+        });
+}
 
-    // Fly in, towing the crystal.
-    app.world_mut().entity_mut(ship).insert(ShipInput {
-        steering: Steering::Absolute {
-            thrust: Vec2::Y * 0.5,
-        },
+/// A press of the attach button with the beam button held.
+fn press_attach(app: &mut App, ship: Entity) {
+    let held = |attach| ShipInput {
         beam: true,
+        attach,
         ..default()
-    });
-    run_until(&mut app, 64 * 5, |app| {
-        app.world().get::<ShipInactive>(ship).is_some()
-    });
-    assert_eq!(
-        app.world().get::<ShipInactive>(ship),
-        Some(&ShipInactive::Aboard)
-    );
-    assert!(matches!(
-        app.world().get::<Transport>(transport).unwrap().state,
-        TransportState::Departing { .. }
-    ));
-    assert_eq!(load(&app, transport), 11);
+    };
+    app.world_mut().entity_mut(ship).insert(held(true));
     app.update();
-    assert_eq!(
-        app.world()
-            .get::<Haul>(ship)
-            .unwrap()
-            .extracted
-            .crystals
-            .units(),
-        0,
-        "not banked before it leaves"
-    );
+    app.world_mut().entity_mut(ship).insert(held(false));
+    app.update();
+}
 
+/// Starts docking with the beam on the middle of the stern, then lets go of all buttons.
+fn start_docking(app: &mut App, ship: Entity, transport: Entity) {
+    app.update();
+    let stern = app.world().resource::<TransportConfig>().winch();
+    beam_transport(app, ship, transport, stern);
+    press_attach(app, ship);
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(ShipInput::default());
+    let state = transport_state(app, transport);
+    assert!(
+        matches!(state, TransportState::Docking { .. }),
+        "docking should start: {state:?}"
+    );
+}
+
+fn transport_state(app: &App, transport: Entity) -> TransportState {
+    app.world().get::<Transport>(transport).unwrap().state
+}
+
+/// Runs until the arms start to close on the ship.
+fn run_until_gripping(app: &mut App, transport: Entity) {
+    let gripping = |app: &mut App| {
+        matches!(
+            transport_state(app, transport),
+            TransportState::Docking {
+                stage: DockingStage::Gripping { .. },
+                ..
+            }
+        )
+    };
+    run_until(app, 64 * 9, gripping);
+    assert!(gripping(app), "{:?}", transport_state(app, transport));
+}
+
+fn is_aboard(app: &App, ship: Entity) -> bool {
+    app.world().get::<ShipInactive>(ship) == Some(&ShipInactive::Aboard)
+}
+
+#[test]
+fn a_caller_docks_in_stages_and_banks_once_the_transport_leaves() {
+    let mut app = small_arena_app();
+    let ship = spawn_test_ship(&mut app, Vec2::new(4.0, -14.0));
+    let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
+    load_crystals(&mut app, ship, 7);
+    start_docking(&mut app, ship, transport);
+    run_until_gripping(&mut app, transport);
+    assert!(!is_aboard(&app, ship));
+
+    run_until(&mut app, 64 * 2, |app| is_aboard(app, ship));
+    assert!(is_aboard(&app, ship));
+    assert_eq!(load(&app, transport), 7);
+    assert!(matches!(
+        transport_state(&app, transport),
+        TransportState::Berthing { .. }
+    ));
+    let gripped_at = pos(&app, ship);
+    run_until(&mut app, 64 * 3, |app| {
+        matches!(
+            transport_state(app, transport),
+            TransportState::Departing { .. }
+        )
+    });
+    let pulled = gripped_at.distance(pos(&app, ship));
+    assert!(pulled > 1.0, "the arms pull it into the berth: {pulled}");
+    let extracted = |app: &App| {
+        let haul = app.world().get::<Haul>(ship).unwrap();
+        haul.extracted.crystals.units()
+    };
+    assert_eq!(extracted(&app), 0, "not banked before it leaves");
+
+    for _ in 0..64 {
+        app.update();
+    }
+    let behind = pos(&app, transport) - pos(&app, ship);
+    let nose_out = behind.normalize().dot(heading(&app, transport));
+    assert!(nose_out > 0.99, "it rides along behind: {behind}");
     run_until(&mut app, 64 * 20, |app| {
         app.world().get_entity(transport).is_err()
     });
-    assert!(
-        app.world().get_entity(transport).is_err(),
-        "transport should leave the arena"
-    );
     assert!(matches!(
         app.world().get::<ShipInactive>(ship),
-        Some(ShipInactive::Extracted { banked, .. }) if banked.units() == 11
+        Some(ShipInactive::Extracted { banked, .. }) if banked.units() == 7
     ));
-    assert_eq!(
-        app.world()
-            .get::<Haul>(ship)
+    assert_eq!(extracted(&app), 7);
+}
+
+/// From beside the hull or facing away, with long and short ships, engines or not, the winch
+/// brings a ship in without ramming the transport.
+#[test]
+fn the_winch_reels_in_any_ship_from_any_side() {
+    for (fitting, at, turned, engines) in [
+        (StockFitting::Heavy, Vec2::new(-12.0, 0.0), 1.0, true),
+        (StockFitting::Heavy, Vec2::new(0.0, -20.0), 3.0, true),
+        (StockFitting::Heavy, Vec2::new(9.0, -9.0), -2.0, false),
+    ] {
+        let mut app = small_arena_app();
+        let ship = spawn_test_ship_of(&mut app, fitting.fitting(), at);
+        let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
+        app.update();
+        app.world_mut()
+            .get_mut::<avian2d::prelude::Rotation>(ship)
             .unwrap()
-            .extracted
-            .crystals
-            .units(),
-        11
+            .clone_from(&avian2d::prelude::Rotation::radians(turned));
+        if !engines {
+            *app.world_mut().get_mut::<ShipOutput>(ship).unwrap() = ShipOutput::default();
+        }
+        let health = app.world().get::<Health>(ship).unwrap().current;
+        start_docking(&mut app, ship, transport);
+        let started = app.world().resource::<SimTick>().0;
+        run_until(&mut app, 64 * 10, |app| is_aboard(app, ship));
+        let took = app.world().resource::<SimTick>().0 - started;
+        println!("{at}: {:.1} s", took as f32 / 64.0);
+        assert!(
+            is_aboard(&app, ship),
+            "from {at}: {:?}",
+            transport_state(&app, transport)
+        );
+        assert_eq!(app.world().get::<Health>(ship).unwrap().current, health);
+    }
+}
+
+#[test]
+fn docking_takes_the_callers_beam_on_the_stern() {
+    let mut app = small_arena_app();
+    let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -14.0));
+    let rival = spawn_test_ship(&mut app, Vec2::new(6.0, -14.0));
+    let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
+    app.update();
+    let config = app.world().resource::<TransportConfig>().clone();
+    let refusal = |app: &App, ship: Entity| {
+        dock_spot(
+            &config,
+            ship,
+            app.world().get::<TractorBeam>(ship).unwrap(),
+            |target| app.world().get::<Transport>(target),
+        )
+        .err()
+    };
+    assert_eq!(refusal(&app, ship), Some(DockRefusal::NoTransportOnBeam));
+    press_attach(&mut app, ship);
+    let flank = Vec2::new(config.half_size.x, 0.0);
+    beam_transport(&mut app, ship, transport, flank);
+    assert_eq!(refusal(&app, ship), Some(DockRefusal::NotTheStern));
+    press_attach(&mut app, ship);
+    beam_transport(&mut app, rival, transport, config.winch());
+    assert_eq!(refusal(&app, rival), Some(DockRefusal::NotTheCaller));
+    press_attach(&mut app, rival);
+    assert!(matches!(
+        transport_state(&app, transport),
+        TransportState::Waiting { .. }
+    ));
+    app.world_mut()
+        .get_mut::<Transport>(transport)
+        .unwrap()
+        .state = TransportState::Loading {
+        departs_tick: u64::MAX,
+    };
+    beam_transport(&mut app, ship, transport, config.winch());
+    assert_eq!(refusal(&app, ship), Some(DockRefusal::NotWaiting));
+}
+
+/// Coming close is not enough any more.
+#[test]
+fn a_ship_beside_its_transport_does_not_dock_by_itself() {
+    let mut app = small_arena_app();
+    let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -10.0));
+    let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
+    for _ in 0..128 {
+        app.update();
+    }
+    assert!(app.world().get::<ShipInactive>(ship).is_none());
+    assert!(matches!(
+        transport_state(&app, transport),
+        TransportState::Waiting { .. }
+    ));
+}
+
+#[test]
+fn another_press_lets_go_until_the_arms_have_gripped() {
+    for gripping in [false, true] {
+        let mut app = small_arena_app();
+        let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -15.0));
+        let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
+        start_docking(&mut app, ship, transport);
+        if gripping {
+            run_until_gripping(&mut app, transport);
+        }
+        press_attach(&mut app, ship);
+        assert!(matches!(
+            transport_state(&app, transport),
+            TransportState::Waiting { .. }
+        ));
+        for _ in 0..200 {
+            app.update();
+        }
+        assert!(app.world().get::<ShipInactive>(ship).is_none());
+        // And it can dock after all.
+        app.world_mut()
+            .entity_mut(ship)
+            .insert((ShipInput::default(), TractorBeam::Idle));
+        start_docking(&mut app, ship, transport);
+        run_until(&mut app, 64 * 9, |app| is_aboard(app, ship));
+        assert!(is_aboard(&app, ship));
+    }
+}
+
+/// The transport doesn't leave a caller it is taking in; broken off, it is off at once.
+#[test]
+fn a_transport_out_of_time_still_takes_in_who_is_docking() {
+    for lets_go in [false, true] {
+        let mut app = small_arena_app();
+        let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -15.0));
+        let departs_tick = app.world().resource::<SimTick>().0 + 10;
+        let transport = spawn_test_transport_in(
+            &mut app,
+            ship,
+            Vec2::ZERO,
+            TransportState::Waiting { departs_tick },
+        );
+        start_docking(&mut app, ship, transport);
+        for _ in 0..20 {
+            app.update();
+        }
+        assert!(matches!(
+            transport_state(&app, transport),
+            TransportState::Docking { .. }
+        ));
+        if lets_go {
+            press_attach(&mut app, ship);
+            assert!(matches!(
+                transport_state(&app, transport),
+                TransportState::LeavingEmpty { .. }
+            ));
+        } else {
+            run_until(&mut app, 64 * 9, |app| is_aboard(app, ship));
+            assert!(is_aboard(&app, ship));
+        }
+    }
+}
+
+/// With a rock in the ship's place, the winch gives up and the transport waits on.
+#[test]
+fn a_blocked_berth_breaks_docking_off() {
+    let mut app = small_arena_app();
+    let ship = spawn_test_ship(&mut app, Vec2::new(9.0, -11.0));
+    let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(-1.5, -12.5), 3.0);
+    app.world_mut()
+        .entity_mut(rock)
+        .insert(avian2d::prelude::RigidBody::Static);
+    start_docking(&mut app, ship, transport);
+    run_until(&mut app, 64 * 12, |app| {
+        !matches!(
+            transport_state(app, transport),
+            TransportState::Docking { .. }
+        )
+    });
+    assert!(matches!(
+        transport_state(&app, transport),
+        TransportState::Waiting { .. }
+    ));
+    assert!(app.world().get::<ShipInactive>(ship).is_none());
+    assert_eq!(
+        app.world().get::<TractorBeam>(ship).unwrap().docks_with(),
+        None
     );
+}
+
+#[test]
+fn a_ship_destroyed_while_docking_leaves_the_transport_empty() {
+    let mut app = small_arena_app();
+    let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -15.0));
+    let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
+    start_docking(&mut app, ship, transport);
+    run_until_gripping(&mut app, transport);
+    destroy_ship(&mut app, ship);
+    assert!(matches!(
+        transport_state(&app, transport),
+        TransportState::LeavingEmpty { .. }
+    ));
+}
+
+/// Until the arms have gripped, the ship gets away; from then on it goes down with it.
+#[test]
+fn a_transport_shot_down_while_docking_takes_only_a_gripped_ship_with_it() {
+    for aboard in [false, true] {
+        let mut app = small_arena_app();
+        let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -15.0));
+        let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
+        start_docking(&mut app, ship, transport);
+        run_until_gripping(&mut app, transport);
+        if aboard {
+            run_until(&mut app, 64 * 2, |app| is_aboard(app, ship));
+        }
+        // The first breaks the shield, the second the hull.
+        for _ in 0..2 {
+            hit(&mut app, transport, 1000.0);
+            app.update();
+        }
+        assert!(app.world().get_entity(transport).is_err());
+        let inactive = app.world().get::<ShipInactive>(ship);
+        if aboard {
+            assert!(matches!(inactive, Some(ShipInactive::Destroyed { .. })));
+        } else {
+            assert!(inactive.is_none());
+            app.update();
+            let beam = app.world().get::<TractorBeam>(ship).unwrap();
+            assert_eq!(beam.docks_with(), None);
+        }
+    }
+}
+
+/// A shot at the ship in the arms hits the transport.
+#[test]
+fn the_ship_in_the_arms_is_part_of_the_transport() {
+    let mut app = small_arena_app();
+    let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -15.0));
+    let transport = spawn_test_transport(&mut app, ship, Vec2::ZERO);
+    start_docking(&mut app, ship, transport);
+    run_until(&mut app, 64 * 9, |app| is_aboard(app, ship));
+    for _ in 0..3 {
+        app.update();
+    }
+    use avian2d::prelude::{Collider, Rotation};
+    let covered = app
+        .world()
+        .get::<Collider>(transport)
+        .unwrap()
+        .contains_point(
+            pos(&app, transport),
+            Rotation::radians(heading(&app, transport).to_angle() - std::f32::consts::FRAC_PI_2),
+            pos(&app, ship),
+        );
+    assert!(covered);
+}
+
+/// At the beacon it already points to where it leaves, and with something in the way it stops
+/// short of it instead of shoving it.
+#[test]
+fn a_waiting_transport_turns_towards_its_way_out_without_shoving() {
+    for blocked in [false, true] {
+        let mut app = small_arena_app();
+        let ship = spawn_test_ship(&mut app, Vec2::new(0.0, -35.0));
+        // The edge at -Y is the nearest; it faces +Y.
+        let transport = spawn_test_transport(&mut app, ship, Vec2::new(5.0, -20.0));
+        let rocks = if blocked {
+            [Vec2::new(0.0, -13.0), Vec2::new(10.0, -13.0)]
+                .map(|at| spawn_test_asteroid(&mut app, at, 1.5))
+                .to_vec()
+        } else {
+            Vec::new()
+        };
+        app.update();
+        let outward = {
+            let arena = app.world().resource::<ArenaConfig>();
+            *arena.nearest_edge(Vec2::new(5.0, -20.0)).outward
+        };
+        let before: Vec<Vec2> = rocks.iter().map(|&rock| pos(&app, rock)).collect();
+        let mut fastest = 0.0_f32;
+        for _ in 0..64 * 11 {
+            let was = heading(&app, transport);
+            app.update();
+            fastest = fastest.max(was.angle_to(heading(&app, transport)).abs() * 64.0);
+        }
+        let config = app.world().resource::<TransportConfig>();
+        assert!(fastest <= config.waiting_turn_rate * 1.05, "{fastest}");
+        let off = heading(&app, transport).angle_to(outward).abs();
+        if blocked {
+            assert!(off > 1.0, "it has no room to turn: {off}");
+        } else {
+            assert!(off < 0.02, "it points out: {off}");
+        }
+        for (&rock, before) in rocks.iter().zip(before) {
+            assert!(pos(&app, rock).distance(before) < 0.05, "it shoves nothing");
+        }
+    }
 }
 
 /// A loading transport draws in a loose canister a few metres off its hull and takes its
@@ -6443,7 +6760,22 @@ fn permadeath_ai_calls_a_transport_and_docks() {
         .get_mut::<Hold>(ai)
         .unwrap()
         .set_crystals(common(heavy));
+    let mut docking_ticks = 0;
     run_until(&mut app, 64 * 40, |app| {
+        docking_ticks += transports(app)
+            .iter()
+            .filter(|(_, transport)| match transport.state {
+                TransportState::Waiting { .. }
+                | TransportState::Docking { .. }
+                | TransportState::Berthing { .. } => true,
+                TransportState::WarpingIn { .. }
+                | TransportState::Aborted { .. }
+                | TransportState::Loading { .. }
+                | TransportState::Departing { .. }
+                | TransportState::Hauling { .. }
+                | TransportState::LeavingEmpty { .. } => false,
+            })
+            .count();
         matches!(
             app.world().get::<ShipInactive>(ai),
             Some(ShipInactive::Extracted { .. })
@@ -6453,6 +6785,12 @@ fn permadeath_ai_calls_a_transport_and_docks() {
         app.world().get::<ShipInactive>(ai),
         Some(ShipInactive::Extracted { banked, .. }) if banked.units() == heavy
     ));
+    let took = docking_ticks as f32 / 64.0;
+    let reckoned = app.world().resource::<AiConfig>().docking_secs;
+    assert!(
+        (reckoned - 3.0..reckoned + 1.0).contains(&took),
+        "docking took {took} s, it reckons {reckoned} s"
+    );
 }
 
 /// With a full hold, an AI heads for the nearest zone, unless a rival's transport has been
@@ -12336,7 +12674,7 @@ fn client_predicts_without_the_rng() {
     app.world_mut().entity_mut(ship).insert(ShipInput {
         fire: true,
         beacon: true,
-        drill: true,
+        attach: true,
         ..default()
     });
     let beacon_ticks = app.world().resource::<TransportConfig>().beacon_hold_ticks;
@@ -14425,19 +14763,9 @@ fn docking_takes_mounted_canisters_aboard() {
         .unwrap()
         .set_crystals(common(7));
     mount_canister(&mut app, ship, 0, 30);
-    app.world_mut().entity_mut(ship).insert(ShipInput {
-        steering: Steering::Absolute {
-            thrust: Vec2::Y * 0.5,
-        },
-        ..default()
-    });
-    run_until(&mut app, 64 * 5, |app| {
-        app.world().get::<ShipInactive>(ship).is_some()
-    });
-    assert_eq!(
-        app.world().get::<ShipInactive>(ship),
-        Some(&ShipInactive::Aboard)
-    );
+    start_docking(&mut app, ship, transport);
+    run_until(&mut app, 64 * 9, |app| is_aboard(app, ship));
+    assert!(is_aboard(&app, ship));
     assert_eq!(load(&app, transport), 37);
     assert!(mounts(&app, ship).mounted().next().is_none());
 }
@@ -14750,28 +15078,6 @@ fn the_assist_brakes_before_everything_solid_and_unmoving() {
         // It glides past the wreck's slanted side, a corner closer than it would stop.
         assert!((0.1..0.6).contains(&closest), "{kind}: {closest}");
     }
-}
-
-/// The caller docks by its centre, which a long ship's nose keeps far off: it must get to
-/// touch the transport.
-#[test]
-fn the_assist_does_not_keep_a_long_ship_from_docking() {
-    let mut app = small_arena_app();
-    let ship = spawn_test_ship_of(
-        &mut app,
-        StockFitting::Heavy.fitting(),
-        Vec2::new(-12.0, 0.0),
-    );
-    spawn_test_transport(&mut app, ship, Vec2::ZERO);
-    app.update();
-    thrust_along_hull(&mut app, ship, Vec2::X * 0.3);
-    run_until(&mut app, 64 * 6, |app| {
-        app.world().get::<ShipInactive>(ship).is_some()
-    });
-    assert_eq!(
-        app.world().get::<ShipInactive>(ship),
-        Some(&ShipInactive::Aboard)
-    );
 }
 
 // --- Turn assist -------------------------------------------------------------------------

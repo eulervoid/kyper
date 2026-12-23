@@ -33,8 +33,9 @@ pub struct ShipInput {
     /// Reel the tractor beam: `+1` in, `-1` out.
     pub reel: f32,
     pub brake: bool,
-    /// A press drills the rock the beam holds (`crate::drill`).
-    pub drill: bool,
+    /// A press attaches the ship to what its beam holds, or lets go: it clamps onto a rock and
+    /// drills it (`crate::clamp`), or docks with its transport (`crate::docking`).
+    pub attach: bool,
     /// Ship lights on. Lights let you see into shadows but make you visible.
     pub lights: bool,
     /// Hold to call the evac transport.
@@ -268,7 +269,7 @@ enum WireSteering {
 const FIRE: u8 = 1;
 const BEAM: u8 = 1 << 1;
 const BRAKE: u8 = 1 << 2;
-const DRILL: u8 = 1 << 3;
+const ATTACH: u8 = 1 << 3;
 const LIGHTS: u8 = 1 << 4;
 const BEACON: u8 = 1 << 5;
 
@@ -300,7 +301,7 @@ impl WireShipInput {
             buttons: button(input.fire, FIRE)
                 | button(input.beam, BEAM)
                 | button(input.brake, BRAKE)
-                | button(input.drill, DRILL)
+                | button(input.attach, ATTACH)
                 | button(input.lights, LIGHTS)
                 | button(input.beacon, BEACON),
             use_item: input.use_item,
@@ -366,7 +367,7 @@ impl From<WireShipInput> for ShipInput {
             beam: held(BEAM),
             reel: analog(wire.reel),
             brake: held(BRAKE),
-            drill: held(DRILL),
+            attach: held(ATTACH),
             lights: held(LIGHTS),
             beacon: held(BEACON),
             use_item: wire.use_item,
@@ -430,7 +431,7 @@ mod tests {
                 beam: i % 3 == 0,
                 reel: (f * 0.21).sin() * 1.2,
                 brake: i % 5 == 0,
-                drill: i % 11 == 0,
+                attach: i % 11 == 0,
                 lights: i % 13 == 0,
                 beacon: i % 17 == 0,
                 use_item: None,

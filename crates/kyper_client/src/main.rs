@@ -14,6 +14,7 @@ mod confirmed;
 mod crystals;
 mod debug;
 mod device_takeover;
+mod docking;
 mod dualsense;
 mod dust_motes;
 mod emp;
@@ -152,7 +153,7 @@ fn main() -> AppExit {
             ram::plugin,
             gun::plugin,
             laser::plugin,
-            (canister::plugin, mining::plugin),
+            (canister::plugin, mining::plugin, docking::plugin),
             (shot::plugin, megastructure::plugin),
             warm_up::plugin,
         ))

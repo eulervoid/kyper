@@ -1,7 +1,7 @@
 //! Clamping onto rocks (`docs/PLAN.md` §6.2): a ship holds on to a rock with its clamp arms,
 //! to drill it ([`crate::drill`]) or to push it around.
 //!
-//! With the tractor beam on any rock, a press of the drill button starts an approach
+//! With the tractor beam on any rock, a press of the attach button starts an approach
 //! ([`clamp_spot`]): the ship flies itself, slowly, to just off the spot the beam holds, nose
 //! to the rock ([`approach_thrust`], through `fly_ships`), while the player's thrust does
 //! nothing. There its clamp arms grip the rock, which welds the ship on ([`crate::weld`]).
@@ -215,7 +215,7 @@ pub struct ClampSpot {
     pub normal: Vec2,
 }
 
-/// Why a press of the drill button starts no approach.
+/// Why a press of the attach button starts no approach.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClampRefusal {
     /// Without its jets the ship can't push itself sideways onto a spot.
@@ -227,7 +227,7 @@ pub enum ClampRefusal {
 /// The rocks a ship can clamp onto: all of them.
 pub type ClampRocks<'w, 's> = Query<'w, 's, &'static CrossSection, With<Asteroid>>;
 
-/// Where a ship would clamp on if it pressed the drill button now: on the rock the beam
+/// Where a ship would clamp on if it pressed the attach button now: on the rock the beam
 /// holds, where it holds it, or on the nearest shoulder of a bay it doesn't fit into.
 /// Otherwise why it can't.
 pub fn clamp_spot(
@@ -351,7 +351,7 @@ pub(crate) fn plugin(app: &mut App) {
         );
 }
 
-/// A press of the drill button: starts an approach to the rock the beam holds, aborts one at
+/// A press of the attach button: starts an approach to the rock the beam holds, aborts one at
 /// once, and lets go of the rock a ship is clamped to, the bit first.
 pub(crate) fn press_clamps(
     tick: Res<SimTick>,
@@ -371,7 +371,7 @@ pub(crate) fn press_clamps(
     >,
 ) {
     for (mut clamp, input, previous, beam, stats, output) in &mut ships {
-        if !input.drill || previous.0.drill {
+        if !input.attach || previous.0.attach {
             continue;
         }
         let release = |weld| Clamp::Releasing {

@@ -166,8 +166,10 @@ fn beam_should_rollback(confirmed: &TractorBeam, predicted: &TractorBeam) -> boo
                     (l1 - l2).abs() > 0.05
                 }
                 (BeamPull::TakeIn { .. }, BeamPull::TakeIn { .. }) => p1 != p2,
-                (BeamPull::Rope { .. }, BeamPull::TakeIn { .. })
-                | (BeamPull::TakeIn { .. }, BeamPull::Rope { .. }) => true,
+                (BeamPull::Dock, BeamPull::Dock) => false,
+                (BeamPull::Rope { .. }, BeamPull::TakeIn { .. } | BeamPull::Dock)
+                | (BeamPull::TakeIn { .. }, BeamPull::Rope { .. } | BeamPull::Dock)
+                | (BeamPull::Dock, BeamPull::Rope { .. } | BeamPull::TakeIn { .. }) => true,
             };
             t1 != t2 || pull_differs || a1.distance(*a2) > 0.05
         }
@@ -221,6 +223,8 @@ fn transport_should_rollback(confirmed: &Transport, predicted: &Transport) -> bo
         state @ (TransportState::WarpingIn { .. }
         | TransportState::Aborted { .. }
         | TransportState::Waiting { .. }
+        | TransportState::Docking { .. }
+        | TransportState::Berthing { .. }
         | TransportState::Loading { .. }) => (state, None),
     };
     let ((confirmed_state, confirmed_course), (predicted_state, predicted_course)) =

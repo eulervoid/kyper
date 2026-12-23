@@ -39,7 +39,7 @@ use crate::GameState;
 use crate::button_labels::{ButtonCap, ButtonLabels};
 use crate::camera::{PlayerView, ViewUi};
 use crate::icons::{EvacIcon, Icon, IconNode, SignalIcon};
-use crate::input::ControlledShip;
+use crate::input::{ATTACH_BUTTON, ATTACH_KEY, ControlledShip, InventoryWorld};
 use crate::item_menu::{ReadyItem, ready_item};
 use crate::render::{
     CHARGE_CANNON_COLOR, DECOY_COLOR, DROPPED_MINE_COLOR, EMP_COLOR, FLARE_COLOR,
@@ -179,7 +179,7 @@ struct ShipStateCell;
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
 enum Keycap {
     UseItem,
-    Drill,
+    Attach,
     Beacon,
 }
 
@@ -188,7 +188,7 @@ impl Keycap {
     fn binding(self) -> (&'static str, GamepadButton) {
         match self {
             Keycap::UseItem => ("R", GamepadButton::RightTrigger),
-            Keycap::Drill => ("F", GamepadButton::South),
+            Keycap::Attach => (ATTACH_KEY, ATTACH_BUTTON),
             Keycap::Beacon => ("X", GamepadButton::West),
         }
     }
@@ -677,7 +677,7 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
                 ImageNode::default().with_color(colors::HUD_TEXT),
             ))
             .id();
-        let key = keycap(commands, font, Keycap::Drill);
+        let key = keycap(commands, font, Keycap::Attach);
         row(commands, &[drill_icon, key])
     };
 
@@ -1273,6 +1273,8 @@ struct HudState {
     banked: String,
     signal: SignalIcon,
     clamp: ClampStage,
+    /// Whether the attach button's next press takes a pickup instead.
+    key_takes: bool,
     evac_icon: EvacIcon,
     /// Empty while the beacon is ready: its keycap shows instead.
     evac: String,
@@ -1302,6 +1304,7 @@ fn update_hud(
     )>,
     observers: Query<&Sight, Without<ShipInactive>>,
     transports: Query<(Entity, &Transport, Option<&Shield>)>,
+    (inventory, controllers): (InventoryWorld, Query<(&InputDevice, &ControlledShip)>),
     zones: Query<&ExtractionZone>,
     mut fields: Query<(&HudField, &mut Text, &mut TextColor, &ViewUi)>,
     mut state_icons: Query<(
@@ -1332,6 +1335,8 @@ fn update_hud(
                         TransportState::Aborted { .. } => transport.holds_off_caller(*tick),
                         TransportState::WarpingIn { .. }
                         | TransportState::Waiting { .. }
+                        | TransportState::Docking { .. }
+                        | TransportState::Berthing { .. }
                         | TransportState::Loading { .. }
                         | TransportState::Departing { .. }
                         | TransportState::Hauling { .. } => true,
@@ -1432,6 +1437,9 @@ fn update_hud(
                             load => format!("WAITING +{load} T-{:.0}S", secs(departs_tick)),
                         },
                     ),
+                    TransportState::Docking { .. } | TransportState::Berthing { .. } => {
+                        (EvacIcon::ring(1.0), "DOCKING".to_string())
+                    }
                     TransportState::Loading { departs_tick } => (
                         EvacIcon::ring(load as f32 / capacity.max(1) as f32),
                         format!(
@@ -1503,6 +1511,15 @@ fn update_hud(
             None => (EvacIcon::ring(0.0), String::new(), colors::HUD_TEXT),
         };
         let beacon_ready = own_transport.is_none() && charge.held_ticks == 0 && in_zone;
+        let key_takes = controllers
+            .iter()
+            .find(|(_, controlled)| controlled.0 == local)
+            .is_some_and(|(device, _)| {
+                *device == InputDevice::KeyboardMouse
+                    && inventory
+                        .take_offer(*device, position.0, beam, hold, clamp)
+                        .is_some()
+            });
         let crystals = hold.crystals().units();
         let room = hold.room_for_crystals(&hold_config);
         Some(HudState {
@@ -1514,6 +1531,7 @@ fn update_hud(
             banked: format!("WORTH {} CR", haul.extracted.crystals.credits()),
             signal,
             clamp: clamp.stage(tick.0, &drill_config),
+            key_takes,
             evac_icon,
             evac,
             evac_color: evac_highlight,
@@ -1601,15 +1619,17 @@ fn update_hud(
         };
         set_display(&mut node, display);
     }
-    // The drill's keycap shows while the ship waits for its press, to clamp on or, done
-    // drilling, to let go; the beacon's while a press would start it.
+    // The attach button's keycap shows while the ship waits for its press, to clamp on or,
+    // done drilling, to let go, unless the press would take something; the beacon's while a press would start it.
     for (keycap, mut node, camera) in &mut keycaps {
         let Some(hud) = state_of(camera) else {
             continue;
         };
         let shown = match keycap {
             Keycap::UseItem => true,
-            Keycap::Drill => matches!(hud.clamp, ClampStage::Open | ClampStage::Clamped),
+            Keycap::Attach => {
+                matches!(hud.clamp, ClampStage::Open | ClampStage::Clamped) && !hud.key_takes
+            }
             Keycap::Beacon => hud.beacon_ready,
         };
         set_display(&mut node, if shown { Display::Flex } else { Display::None });

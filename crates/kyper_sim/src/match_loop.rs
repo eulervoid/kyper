@@ -222,7 +222,7 @@ pub(crate) fn plugin(app: &mut App) {
             // After docking, so it counts what was banked this tick.
             end_match
                 .in_set(SimSet::Gameplay)
-                .after(crate::transport::dock_callers)
+                .after(crate::docking::carry_callers)
                 .run_if(is_authoritative),
         );
 }

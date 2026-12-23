@@ -717,7 +717,173 @@ fn spawn_callout(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use bevy::camera::{CameraProjection, RenderTargetInfo};
+    use bevy::time::TimeUpdateStrategy;
+
     use super::*;
+    use crate::glimpse::DrawnClarity;
+    use crate::render::RevealAll;
+
+    /// An app with one view, 100 m wide, on a ship at the origin; returns the ship.
+    fn app_with_view() -> (App, Entity) {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Font>()
+            .init_resource::<UiFont>()
+            .init_resource::<InventoryConfig>()
+            .init_resource::<HoldConfig>()
+            .init_resource::<CanisterConfig>()
+            .init_resource::<RevealAll>()
+            .init_resource::<avian2d::collider_tree::ColliderTrees>()
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                50,
+            )))
+            .add_systems(Update, update_callouts);
+        let ship = spawn_ship(&mut app);
+        let mut camera = Camera::default();
+        camera.computed.clip_from_view = OrthographicProjection {
+            area: Rect::from_center_size(Vec2::ZERO, Vec2::splat(100.0)),
+            ..OrthographicProjection::default_3d()
+        }
+        .get_clip_from_view();
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size: UVec2::splat(1000),
+            scale_factor: 1.0,
+        });
+        app.world_mut().spawn((
+            PlayerView { index: 0, ship },
+            camera,
+            GlobalTransform::from_xyz(0.0, 0.0, 50.0),
+        ));
+        (app, ship)
+    }
+
+    fn spawn_ship(app: &mut App) -> Entity {
+        app.world_mut()
+            .spawn((
+                GlobalTransform::default(),
+                Hold::with_capacity(480_000),
+                TractorBeam::Idle,
+                Clamp::Open,
+            ))
+            .id()
+    }
+
+    fn spawn_pickup(app: &mut App, pickup: Pickup, distance: f32) -> Entity {
+        app.world_mut()
+            .spawn((
+                pickup,
+                PickupState::Loose,
+                GlobalTransform::from_xyz(distance, 0.0, 0.0),
+            ))
+            .id()
+    }
+
+    fn hold_on_beam(app: &mut App, ship: Entity, target: Entity, pull: BeamPull) {
+        app.world_mut()
+            .entity_mut(ship)
+            .insert(TractorBeam::Attached {
+                target,
+                local_anchor: Vec2::ZERO,
+                pull,
+                tension: 0.0,
+            });
+    }
+
+    /// Runs well past the time a callout takes to fade.
+    fn settle(app: &mut App) {
+        for _ in 0..10 {
+            app.update();
+        }
+    }
+
+    /// How strongly the callout on `target` shows, if it has one.
+    fn shown(app: &mut App, target: Entity) -> Option<f32> {
+        app.world_mut()
+            .query::<&Callout>()
+            .iter(app.world())
+            .find(|callout| callout.target == target)
+            .map(|callout| callout.shown)
+    }
+
+    const ROPE: BeamPull = BeamPull::Rope { length: 25.0 };
+
+    #[test]
+    fn the_thing_on_the_own_beam_is_called_out_at_any_distance() {
+        let (mut app, ship) = app_with_view();
+        let rocket = || Pickup::Item(ItemKind::Rocket);
+        let near: Vec<Entity> = (0..MAX_CALLOUTS)
+            .map(|index| spawn_pickup(&mut app, rocket(), 2.0 + index as f32))
+            .collect();
+        let far = spawn_pickup(&mut app, rocket(), 25.0);
+        settle(&mut app);
+        assert_eq!(shown(&mut app, far), None);
+        assert_eq!(shown(&mut app, near[MAX_CALLOUTS - 1]), Some(1.0));
+
+        // Another ship's beam doesn't count.
+        let other_ship = spawn_ship(&mut app);
+        hold_on_beam(&mut app, other_ship, far, ROPE);
+        settle(&mut app);
+        assert_eq!(shown(&mut app, far), None);
+
+        // Caught, it fades in and takes the place of the farthest of the near ones.
+        hold_on_beam(&mut app, ship, far, ROPE);
+        app.update();
+        app.update();
+        let fading_in = shown(&mut app, far).unwrap();
+        assert!(fading_in > 0.0 && fading_in < 1.0, "{fading_in}");
+        settle(&mut app);
+        assert_eq!(shown(&mut app, far), Some(1.0));
+        assert_eq!(shown(&mut app, near[0]), Some(1.0));
+        assert_eq!(shown(&mut app, near[MAX_CALLOUTS - 1]), None);
+
+        hold_on_beam(&mut app, ship, far, BeamPull::TakeIn { until_tick: 100 });
+        settle(&mut app);
+        assert_eq!(shown(&mut app, far), Some(1.0));
+
+        // Let go, it fades out.
+        app.world_mut().entity_mut(ship).insert(TractorBeam::Idle);
+        app.update();
+        let fading_out = shown(&mut app, far).unwrap();
+        assert!(fading_out > 0.0 && fading_out < 1.0, "{fading_out}");
+        settle(&mut app);
+        assert_eq!(shown(&mut app, far), None);
+        assert_eq!(shown(&mut app, near[MAX_CALLOUTS - 1]), Some(1.0));
+    }
+
+    #[test]
+    fn on_the_beam_only_what_the_view_draws_is_called_out() {
+        let (mut app, ship) = app_with_view();
+        let canister = app
+            .world_mut()
+            .spawn((
+                Canister {
+                    crystals: Crystals::of(CrystalKind::Rare, 10),
+                },
+                DrawnClarity([0.0; crate::camera::MAX_VIEWS]),
+                GlobalTransform::from_xyz(25.0, 0.0, 0.0),
+            ))
+            .id();
+        hold_on_beam(&mut app, ship, canister, ROPE);
+        settle(&mut app);
+        assert_eq!(shown(&mut app, canister), None);
+        app.world_mut()
+            .entity_mut(canister)
+            .insert(DrawnClarity([1.0; crate::camera::MAX_VIEWS]));
+        settle(&mut app);
+        assert_eq!(shown(&mut app, canister), Some(1.0));
+
+        let crystals = Pickup::Crystals {
+            kind: CrystalKind::Rare,
+            units: 5,
+        };
+        let crystals = spawn_pickup(&mut app, crystals, 25.0);
+        hold_on_beam(&mut app, ship, crystals, ROPE);
+        settle(&mut app);
+        assert_eq!(shown(&mut app, crystals), None);
+    }
 
     #[test]
     fn labels_keep_their_side_until_well_past_the_ship() {

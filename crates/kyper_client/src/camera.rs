@@ -102,8 +102,8 @@ pub struct FollowCamera {
     pub smoothing: f32,
 }
 
-/// A local player's view of the match, on the camera that follows their ship. The HUD,
-/// evac pointers and salvage prompt of the view target its camera, and the lighting
+/// A local player's view of the match, on the camera that follows their ship. The view's HUD
+/// and prompts show over it ([`ViewUi`]), its evac pointers are drawn in it, and the lighting
 /// fills a media grid around each.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct PlayerView {

@@ -10,12 +10,10 @@ use kyper_sim::{arena::GridCell, prelude::*};
 use crate::GameState;
 use crate::camera::PlayerView;
 use crate::render::{GRID_Z, ZONE_COLOR};
-use crate::ui::{self, UiFont};
+use crate::ui::{self, UiFont, colors};
 
 /// From a cell's north-west corner to its name (logical px), right and down.
 const CELL_LABEL_INSET: Vec2 = Vec2::new(4.0, 3.0);
-/// The cells' names, as faint as the grid's lines are.
-const CELL_LABEL_COLOR: Color = Color::srgba(0.56, 0.56, 0.5, 0.22);
 /// How far (logical px) past the view's edges a name may sit and still show, so names
 /// don't pop in at the edge.
 const VIEW_MARGIN: f32 = 40.0;
@@ -70,7 +68,7 @@ fn spawn_plane_labels(
                 continue;
             }
             let (color, justify) = match named {
-                Named::Cell(_) => (CELL_LABEL_COLOR, JustifyContent::Start),
+                Named::Cell(_) => (colors::CELL_LABEL, JustifyContent::Start),
                 Named::Zone(_) => (
                     Color::from(ZONE_COLOR.to_linear() * 4.0),
                     JustifyContent::Center,
@@ -93,7 +91,7 @@ fn spawn_plane_labels(
                     },
                 ))
                 .with_child((
-                    font.text(cell.to_string(), ui::TEXT, color),
+                    font.text(cell.to_string(), ui::TEXT_SIZE, color),
                     TextLayout::no_wrap(),
                 ));
         }
@@ -121,7 +119,7 @@ fn place_plane_labels(
                     continue;
                 };
                 // Centred on its middle: half the font's line height up.
-                (zone.centre(), Vec2::new(0.0, -ui::TEXT * 0.5))
+                (zone.centre(), Vec2::new(0.0, -ui::TEXT_SIZE * 0.5))
             }
         };
         let screen = camera.logical_viewport_rect().and_then(|viewport| {

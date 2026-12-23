@@ -20,7 +20,7 @@ use crate::headline::{HeadlineSize, headline};
 use crate::input::{PlayerController, ShipInputGate};
 use crate::preferences::{ControlList, spawn_preference_rows};
 use crate::roster::{InputDevice, Roster};
-use crate::ui::{self, DIM, DefaultFocus, GAP, PAPER, TAN, TEXT, UiFont};
+use crate::ui::{self, DefaultFocus, GAP, TEXT_SIZE, UiFont, colors};
 use crate::{GameState, net};
 
 /// Opens and closes the menu.
@@ -207,7 +207,7 @@ fn show_menu(
             DespawnOnExit(MatchState::Running),
             ui::screen(),
             // Dims the game.
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.5)),
+            BackgroundColor(colors::GAME_DIMMER),
         ))
         .with_children(|screen| {
             screen.spawn(ui::panel(MENU_WIDTH)).with_children(|panel| {
@@ -218,8 +218,12 @@ fn show_menu(
                         ..default()
                     },
                     children![
-                        headline(title, HeadlineSize::Title, PAPER),
-                        font.text(format!("P{player} {}", ui::device_name(opener)), TEXT, TAN),
+                        headline(title, HeadlineSize::Title, colors::TEXT),
+                        font.text(
+                            format!("P{player} {}", ui::device_name(opener)),
+                            TEXT_SIZE,
+                            colors::LOCAL_PLAYER
+                        ),
                     ],
                 ));
                 panel.spawn(ui::rule());
@@ -243,7 +247,7 @@ fn show_menu(
                             actions
                                 .spawn(ui::menu_button(font, "Exit to base station"))
                                 .observe(exit_match);
-                            actions.spawn(font.text(exit_note, TEXT, DIM));
+                            actions.spawn(font.text(exit_note, TEXT_SIZE, colors::SECONDARY_TEXT));
                             actions.spawn((
                                 font.label("Settings"),
                                 Node {
@@ -261,7 +265,11 @@ fn show_menu(
                         body.spawn(ControlList::bundle(opener));
                     });
                 panel.spawn(ui::rule());
-                panel.spawn(font.text(format!("{close}: CONTINUE"), TEXT, DIM));
+                panel.spawn(font.text(
+                    format!("{close}: CONTINUE"),
+                    TEXT_SIZE,
+                    colors::SECONDARY_TEXT,
+                ));
             });
         });
 }

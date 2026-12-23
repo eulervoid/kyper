@@ -12,11 +12,8 @@ use crate::base_station::Profiles;
 use crate::headline::{HeadlineSize, headline};
 use crate::icons::{Icon, IconNode, accent_color};
 use crate::render::crystal_color;
-use crate::ui::{self, DIM, DefaultFocus, GAP, PAPER, RULE, SAGE, TAN, TEXT, UiFont};
+use crate::ui::{self, DefaultFocus, GAP, TEXT_SIZE, UiFont, colors};
 use crate::{GameState, LocalPilots, net};
-
-/// A run that ended without extracting.
-const LOSS: Color = Color::srgb(0.87, 0.52, 0.46);
 
 /// The panel with one report, and with two side by side.
 const PANEL_WIDTH: f32 = 800.0;
@@ -67,7 +64,11 @@ fn spawn_results(
         .with_children(|screen| {
             screen.spawn(ui::panel(width)).with_children(|panel| {
                 if results.is_none() {
-                    panel.spawn(font.text("THE MATCH ENDED WITHOUT RESULTS", TEXT, DIM));
+                    panel.spawn(font.text(
+                        "THE MATCH ENDED WITHOUT RESULTS",
+                        TEXT_SIZE,
+                        colors::SECONDARY_TEXT,
+                    ));
                 }
                 panel
                     .spawn(Node {
@@ -103,7 +104,7 @@ fn spawn_results(
                                 format!("{seed}   THE SERVER TAKES EVERYONE BACK")
                             }
                         };
-                        footer.spawn(font.text(note, TEXT, DIM));
+                        footer.spawn(font.text(note, TEXT_SIZE, colors::SECONDARY_TEXT));
                         let mut button =
                             footer.spawn((DefaultFocus, ui::menu_button(font, "Base station")));
                         if let net::Session::Join { .. } = *session {
@@ -148,7 +149,7 @@ fn spawn_report(
                         column(auto(), 0.0, 0.0),
                         children![
                             headline(outcome, HeadlineSize::Outcome, color),
-                            font.text(consequence, TEXT, DIM),
+                            font.text(consequence, TEXT_SIZE, colors::SECONDARY_TEXT),
                         ],
                     ));
                     heading
@@ -158,10 +159,14 @@ fn spawn_report(
                             ..column(auto(), 0.0, 3.0)
                         })
                         .with_children(|credits| {
-                            credits.spawn(font.text(ship.name.to_uppercase(), TEXT, TAN));
+                            credits.spawn(font.text(
+                                ship.name.to_uppercase(),
+                                TEXT_SIZE,
+                                colors::LOCAL_PLAYER,
+                            ));
                             credits.spawn((
                                 CreditsText { player, earned },
-                                font.text("", TEXT, PAPER),
+                                font.text("", TEXT_SIZE, colors::TEXT),
                             ));
                             credits.spawn(font.text(
                                 format!(
@@ -172,8 +177,8 @@ fn spawn_report(
                                     },
                                     ship.drilled.credits()
                                 ),
-                                TEXT,
-                                DIM,
+                                TEXT_SIZE,
+                                colors::SECONDARY_TEXT,
                             ));
                         });
                 });
@@ -203,7 +208,7 @@ fn spawn_changes(side: &mut ChildSpawnerCommands, font: &UiFont, ship: &ShipResu
         side.spawn(font.label("Crystals sold"));
         side.spawn(list()).with_children(|rows| {
             if crystals.is_empty() {
-                rows.spawn(font.text("NONE", TEXT, DIM));
+                rows.spawn(font.text("NONE", TEXT_SIZE, colors::SECONDARY_TEXT));
             }
             for kind in CrystalKind::BY_WORTH {
                 let units = crystals.units_of(kind);
@@ -222,7 +227,13 @@ fn spawn_changes(side: &mut ChildSpawnerCommands, font: &UiFont, ship: &ShipResu
                 }
             }
         });
-        spawn_sum(side, font, "EARNED", u64::from(crystals.credits()), PAPER);
+        spawn_sum(
+            side,
+            font,
+            "EARNED",
+            u64::from(crystals.credits()),
+            colors::TEXT,
+        );
     }
     if !lost.is_empty() {
         side.spawn(font.label("Lost"));
@@ -232,7 +243,7 @@ fn spawn_changes(side: &mut ChildSpawnerCommands, font: &UiFont, ship: &ShipResu
                 spawn_row(rows, font, line.mark(), line.name, Some(line.count), &value);
             }
         });
-        spawn_sum(side, font, "LOST", gear_price(lost), LOSS);
+        spawn_sum(side, font, "LOST", gear_price(lost), colors::LOSS);
     }
 }
 
@@ -246,9 +257,13 @@ fn spawn_kept(
     if extracted.is_empty() {
         side.spawn(font.label("Still yours"));
         side.spawn(list()).with_children(|rows| {
-            let hull = (Icon::Hull, PAPER);
+            let hull = (Icon::Hull, colors::TEXT);
             spawn_row(rows, font, hull, "FREE SHIP", None, "ALWAYS");
-            rows.spawn(font.text("AND ALL YOU LEFT IN THE STASH", TEXT, DIM));
+            rows.spawn(font.text(
+                "AND ALL YOU LEFT IN THE STASH",
+                TEXT_SIZE,
+                colors::SECONDARY_TEXT,
+            ));
         });
         return;
     }
@@ -286,7 +301,7 @@ impl GearLine {
     fn mark(&self) -> (Icon, Color) {
         match self.thing {
             Some(thing) => (Icon::Thing(thing), accent_color(thing)),
-            None => (Icon::Hull, PAPER),
+            None => (Icon::Hull, colors::TEXT),
         }
     }
 }
@@ -343,7 +358,7 @@ fn spawn_row(
 ) {
     let cell = |text: String, width: f32| {
         (
-            font.text(text, TEXT, PAPER),
+            font.text(text, TEXT_SIZE, colors::TEXT),
             TextLayout::justify(Justify::Right),
             Node {
                 width: px(width),
@@ -370,7 +385,7 @@ fn spawn_row(
                 },
             ),
             (
-                font.text(name, TEXT, PAPER),
+                font.text(name, TEXT_SIZE, colors::TEXT),
                 Node {
                     flex_grow: 1.0,
                     ..default()
@@ -397,9 +412,9 @@ fn spawn_sum(
             padding: UiRect::top(px(GAP / 2.0)),
             ..default()
         },
-        BorderColor::all(RULE),
+        BorderColor::all(colors::LINE),
         children![
-            font.text(caption, TEXT, PAPER),
+            font.text(caption, TEXT_SIZE, colors::TEXT),
             headline(format!("{credits} CR"), HeadlineSize::Title, color),
         ],
     ));
@@ -439,12 +454,12 @@ fn spawn_all_ships(
     panel.spawn(column(auto(), 0.0, 2.0)).with_children(|rows| {
         for (index, ship) in ships.iter().enumerate() {
             let (color, bar) = match locals.contains(&ship.name) {
-                true => (TAN, SAGE),
-                false => (PAPER, DIM),
+                true => (colors::LOCAL_PLAYER, colors::BAR),
+                false => (colors::TEXT, colors::SECONDARY_TEXT),
             };
             let cell = |text: String, width: f32| {
                 (
-                    font.text(text, TEXT, color),
+                    font.text(text, TEXT_SIZE, color),
                     Node {
                         width: px(width),
                         ..default()
@@ -460,7 +475,7 @@ fn spawn_all_ships(
                     cell(format!("{:02}", index + 1), 33.0),
                     cell(ship.name.to_uppercase(), 110.0),
                     (
-                        font.text(fate_name(&ship.fate), TEXT, color),
+                        font.text(fate_name(&ship.fate), TEXT_SIZE, color),
                         Node {
                             flex_grow: 1.0,
                             ..default()
@@ -492,7 +507,7 @@ fn fate_lines(fate: &ShipFate) -> (&'static str, String, Color) {
         ShipFate::Extracted => (
             "EXTRACTED",
             "LEFT ON A TRANSPORT WITH THE HAUL".into(),
-            SAGE,
+            colors::SUCCESS,
         ),
         ShipFate::Destroyed { by } => (
             "DESTROYED",
@@ -501,12 +516,12 @@ fn fate_lines(fate: &ShipFate) -> (&'static str, String, Color) {
                 Some(Killer::Guards) => "SHOT DOWN BY THE GUARDS".into(),
                 None => "NOBODY SHOT IT DOWN".into(),
             },
-            LOSS,
+            colors::LOSS,
         ),
         ShipFate::Stranded => (
             "STRANDED",
             "STILL IN THE ARENA WHEN THE TIME RAN OUT".into(),
-            LOSS,
+            colors::LOSS,
         ),
     }
 }
@@ -549,7 +564,7 @@ fn vertical_rule() -> impl Bundle {
             align_self: AlignSelf::Stretch,
             ..default()
         },
-        BackgroundColor(RULE),
+        BackgroundColor(colors::LINE),
     )
 }
 

@@ -150,6 +150,7 @@ use crate::camera::{CompositeCamera, FollowCamera, PlayerView};
 use crate::hud::{HudNotice, HudPrompts};
 use crate::input::{ControlledShip, HeldInput, HeldPress, PlayerController};
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster};
+use crate::ui::{self, UiFont, colors};
 use crate::{GameState, LocalShips, net};
 
 mod motion_report;
@@ -958,7 +959,7 @@ fn post_longest_notices(
             notices.write(HudNotice {
                 ship: view.ship,
                 text: text.to_string(),
-                color: Color::srgb(1.0, 0.6, 0.25),
+                color: colors::REFUSAL,
             });
         }
     }
@@ -968,7 +969,7 @@ fn post_longest_notices(
 /// one at a time).
 fn show_longest_prompts(
     mut commands: Commands,
-    font: Res<crate::ui::UiFont>,
+    font: Res<UiFont>,
     slots: Query<Entity, With<HudPrompts>>,
 ) {
     for slot in &slots {
@@ -977,7 +978,7 @@ fn show_longest_prompts(
             "CANISTER 00/20 / HOLD DOWN EMPTY / TOW IT TO A TRANSPORT",
         ] {
             commands.spawn((
-                font.text(text, crate::ui::TEXT, Color::WHITE),
+                font.text(text, ui::TEXT_SIZE, colors::HUD_HIGHLIGHT),
                 ChildOf(slot),
             ));
         }

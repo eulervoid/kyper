@@ -25,7 +25,7 @@ use crate::button_labels::ButtonLabels;
 use crate::child_server::{self, ChildServer};
 use crate::net;
 use crate::roster::{MAX_LOCAL_PLAYERS, Roster, RosterSlot};
-use crate::ui::{self, DIM, GAP, PAPER, Step, TAN, TEXT, UiFont};
+use crate::ui::{self, GAP, Step, TEXT_SIZE, UiFont, colors};
 
 const MAX_DURATION_MINUTES: u64 = 20;
 
@@ -196,7 +196,7 @@ pub(super) fn spawn_match_tab(
     page.spawn(half()).with_children(|left| {
         left.spawn(font.label("Ships"));
         left.spawn((RosterList::default(), list()));
-        left.spawn((RosterHint, font.text("", TEXT, DIM)));
+        left.spawn((RosterHint, font.text("", TEXT_SIZE, colors::SECONDARY_TEXT)));
         left.spawn((
             font.label("Play with others"),
             Node {
@@ -220,7 +220,7 @@ pub(super) fn spawn_match_tab(
             }
             Connection::Joined => "THE HOST SETS THEM.",
         };
-        right.spawn(font.text(note, TEXT, DIM));
+        right.spawn(font.text(note, TEXT_SIZE, colors::SECONDARY_TEXT));
     });
 }
 
@@ -248,7 +248,11 @@ fn spawn_connection(parent: &mut ChildSpawnerCommands, font: &UiFont, connection
             parent.spawn(button_row()).with_children(|row| {
                 row.spawn((HostButton, ui::menu_button(font, "Host")))
                     .observe(host);
-                row.spawn(font.text("START A SERVER WITH THESE RULES AND GET A CODE", TEXT, DIM));
+                row.spawn(font.text(
+                    "START A SERVER WITH THESE RULES AND GET A CODE",
+                    TEXT_SIZE,
+                    colors::SECONDARY_TEXT,
+                ));
             });
             parent.spawn(button_row()).with_children(|row| {
                 row.spawn((
@@ -258,30 +262,34 @@ fn spawn_connection(parent: &mut ChildSpawnerCommands, font: &UiFont, connection
                     TabIndex(0),
                     AutoDirectionalNavigation::default(),
                     EditableText::default(),
-                    font.at(TEXT),
-                    TextColor(PAPER),
+                    font.at(TEXT_SIZE),
+                    TextColor(colors::TEXT),
                     Node {
                         flex_grow: 1.0,
                         padding: UiRect::axes(px(GAP / 2.0), px(4)),
                         border: UiRect::all(px(1)),
                         ..default()
                     },
-                    BorderColor::all(ui::RULE),
+                    BorderColor::all(colors::LINE),
                 ))
                 .observe(paste_code);
                 row.spawn(ui::menu_button(font, "Join")).observe(join);
             });
-            parent.spawn(font.text("OR PASTE A CODE YOU WERE GIVEN AND JOIN.", TEXT, DIM));
-            parent.spawn((NoticeText, font.text("", TEXT, TAN)));
+            parent.spawn(font.text(
+                "OR PASTE A CODE YOU WERE GIVEN AND JOIN.",
+                TEXT_SIZE,
+                colors::SECONDARY_TEXT,
+            ));
+            parent.spawn((NoticeText, font.text("", TEXT_SIZE, colors::EMPHASIS)));
         }
         Connection::StartingServer => {
-            parent.spawn(font.text("STARTING THE SERVER...", TEXT, PAPER));
+            parent.spawn(font.text("STARTING THE SERVER...", TEXT_SIZE, colors::TEXT));
             parent.spawn(button_row()).with_children(|row| {
                 row.spawn(ui::menu_button(font, "Cancel")).observe(leave);
             });
         }
         Connection::Hosting => {
-            parent.spawn((InviteText, font.text("", TEXT, PAPER)));
+            parent.spawn((InviteText, font.text("", TEXT_SIZE, colors::TEXT)));
             parent.spawn(button_row()).with_children(|row| {
                 row.spawn(ui::menu_button(font, "Copy code"))
                     .observe(copy_invite);
@@ -290,8 +298,8 @@ fn spawn_connection(parent: &mut ChildSpawnerCommands, font: &UiFont, connection
             });
             parent.spawn(font.text(
                 "SEND THE CODE TO YOUR FRIENDS. THE MATCH STARTS ONCE ALL ARE READY.",
-                TEXT,
-                DIM,
+                TEXT_SIZE,
+                colors::SECONDARY_TEXT,
             ));
         }
         Connection::Joined => {
@@ -299,7 +307,11 @@ fn spawn_connection(parent: &mut ChildSpawnerCommands, font: &UiFont, connection
                 row.spawn(ui::menu_button(font, "Leave the server"))
                     .observe(leave);
             });
-            parent.spawn(font.text("THE MATCH STARTS ONCE ALL ARE READY.", TEXT, DIM));
+            parent.spawn(font.text(
+                "THE MATCH STARTS ONCE ALL ARE READY.",
+                TEXT_SIZE,
+                colors::SECONDARY_TEXT,
+            ));
         }
     }
 }
@@ -325,8 +337,8 @@ fn spawn_rule(
                     ..default()
                 },
                 children![
-                    font.text(rule.caption(), TEXT, DIM),
-                    (RuleValue(rule), font.text("", TEXT, PAPER)),
+                    font.text(rule.caption(), TEXT_SIZE, colors::SECONDARY_TEXT),
+                    (RuleValue(rule), font.text("", TEXT_SIZE, colors::TEXT)),
                 ],
             ));
         }
@@ -422,9 +434,9 @@ fn highlight_code_field(
 ) {
     for (field, mut border) in &mut fields {
         let line = if focus.get() == Some(field) {
-            ui::SAGE
+            colors::FOCUS
         } else {
-            ui::RULE
+            colors::LINE
         };
         border.set_if_neq(BorderColor::all(line));
     }
@@ -507,7 +519,7 @@ impl RosterRow {
         Self {
             name: "AI".into(),
             detail: "AUTOPILOT",
-            color: DIM,
+            color: colors::SECONDARY_TEXT,
         }
     }
 }
@@ -529,7 +541,7 @@ fn show_roster(
             .enumerate()
             .map(|(index, slot)| match *slot {
                 RosterSlot::Local { device } => {
-                    RosterRow::player(index, ui::device_name(device), TAN)
+                    RosterRow::player(index, ui::device_name(device), colors::LOCAL_PLAYER)
                 }
                 RosterSlot::Ai => RosterRow::ai(),
             })
@@ -541,7 +553,11 @@ fn show_roster(
                 .flat_map(|server_roster| server_roster.0.iter().enumerate())
                 .map(|(index, slot)| match *slot {
                     ServerRosterSlot::Remote { peer, readiness } => {
-                        let color = if Some(peer) == own_peer { TAN } else { PAPER };
+                        let color = if Some(peer) == own_peer {
+                            colors::LOCAL_PLAYER
+                        } else {
+                            colors::TEXT
+                        };
                         RosterRow::player(index, readiness_name(readiness), color)
                     }
                     ServerRosterSlot::Ai => RosterRow::ai(),
@@ -563,15 +579,19 @@ fn show_roster(
                     ..default()
                 })
                 .with_children(|line| {
-                    line.spawn(font.text(format!("{:02}", index + 1), TEXT, DIM));
+                    line.spawn(font.text(
+                        format!("{:02}", index + 1),
+                        TEXT_SIZE,
+                        colors::SECONDARY_TEXT,
+                    ));
                     line.spawn((
-                        font.text(row.name.clone(), TEXT, row.color),
+                        font.text(row.name.clone(), TEXT_SIZE, row.color),
                         Node {
                             width: px(22),
                             ..default()
                         },
                     ));
-                    line.spawn(font.text(row.detail, TEXT, row.color));
+                    line.spawn(font.text(row.detail, TEXT_SIZE, row.color));
                 });
             }
         });

@@ -1,0 +1,90 @@
+//! All colours of the menus and the HUD, named by what they are for. Change one here and
+//! everything that belongs to it follows.
+//!
+//! The colours of things in the world (items, crystals, weapons, ships) are not here: the UI
+//! shows them as they are drawn on the field (`crate::render`, `crate::icons::accent_color`).
+
+use bevy::prelude::*;
+
+// The colours.
+
+/// Text, and what the HUD highlights.
+pub const TEXT: Color = rgb(0xeeeeee);
+/// Labels, hints and other text that steps back.
+pub const SECONDARY_TEXT: Color = rgb(0x8f8f80);
+/// The menus' panels, a little see-through.
+pub const MENU_BACKGROUND: Color = faded(rgb(0x1a1a1a), 0.92);
+/// The HUD's panels, over the game.
+pub const HUD_BACKGROUND: Color = faded(rgb(0x050505), 0.55);
+/// What has the focus: Enter or South acts on it.
+pub const FOCUS: Color = rgb(0xb9c8b8);
+/// What stands out from the text around it: a setting being adjusted, a pressed button,
+/// what a choice would change, news.
+pub const EMPHASIS: Color = rgb(0xd8c8b4);
+/// A run that ended well: EXTRACTED.
+pub const SUCCESS: Color = rgb(0x74cc80);
+/// A run that ended badly, and what it cost: DESTROYED, STRANDED, LOST.
+pub const LOSS: Color = rgb(0xe2574a);
+/// Notices that say why something can't be done.
+pub const REFUSAL: Color = rgb(0xff9940);
+/// The shield's gauge.
+pub const SHIELD: Color = rgb(0x73ccff);
+/// Laid over the game behind the in-match menu.
+pub const GAME_DIMMER: Color = faded(rgb(0x000000), 0.5);
+
+// Derived from them. A variant can also get a colour of its own.
+
+/// The local players' names.
+pub const LOCAL_PLAYER: Color = EMPHASIS;
+/// On a fill of [`FOCUS`], [`EMPHASIS`] or [`OPEN_TAB`].
+pub const TEXT_ON_HIGHLIGHT: Color = faded(MENU_BACKGROUND, 1.0);
+pub const SECONDARY_TEXT_ON_HIGHLIGHT: Color = faded(TEXT_ON_HIGHLIGHT, 0.7);
+pub const DISABLED_TEXT: Color = faded(TEXT, 0.3);
+pub const DISABLED_TEXT_ON_HIGHLIGHT: Color = faded(TEXT_ON_HIGHLIGHT, 0.65);
+pub const OPEN_TAB: Color = TEXT;
+/// Rules and frames.
+pub const LINE: Color = faded(TEXT, 0.28);
+/// The marks at the corners of all panels.
+pub const CORNER_MARK: Color = faded(TEXT, 0.5);
+/// The filled part of the menus' bars, and the scale it stands on.
+pub const BAR: Color = FOCUS;
+pub const BAR_SCALE: Color = faded(TEXT, 0.18);
+/// The sheet the ship is drawn on: a line every metre, and its centre line.
+pub const DRAWING_GRID: Color = faded(TEXT, 0.08);
+pub const DRAWING_CENTRE_LINE: Color = faded(TEXT, 0.33);
+
+/// The HUD's ordinary values and icons.
+pub const HUD_TEXT: Color = faded(TEXT, 0.5);
+/// What needs the player's attention.
+pub const HUD_HIGHLIGHT: Color = TEXT;
+/// On a fill of [`HUD_HIGHLIGHT`] or of an item's colour.
+pub const HUD_TEXT_ON_HIGHLIGHT: Color = faded(HUD_BACKGROUND, 1.0);
+/// What says that there is nothing.
+pub const HUD_NOTE: Color = faded(TEXT, 0.3);
+/// Items the hold has none of.
+pub const HUD_DISABLED_TEXT: Color = faded(SECONDARY_TEXT, 0.4);
+/// Rules, frames and headings.
+pub const HUD_LINE: Color = faded(SECONDARY_TEXT, 0.6);
+/// The empty part of a gauge.
+pub const HUD_TRACK: Color = faded(SECONDARY_TEXT, 0.15);
+pub const SHIELD_ICON: Color = faded(SHIELD, 0.8);
+/// The names of the grid's cells, as faint as its lines.
+pub const CELL_LABEL: Color = faded(SECONDARY_TEXT, 0.22);
+
+/// `0xrrggbb`, as colour pickers write it.
+const fn rgb(hex: u32) -> Color {
+    let [_, red, green, blue] = hex.to_be_bytes();
+    Color::srgb(
+        red as f32 / 255.0,
+        green as f32 / 255.0,
+        blue as f32 / 255.0,
+    )
+}
+
+/// `color` at this opacity (0–1).
+const fn faded(color: Color, opacity: f32) -> Color {
+    let Color::Srgba(srgba) = color else {
+        panic!("the colours here are sRGB");
+    };
+    Color::srgba(srgba.red, srgba.green, srgba.blue, opacity)
+}

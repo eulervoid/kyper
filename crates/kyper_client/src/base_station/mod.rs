@@ -54,7 +54,7 @@ use crate::input::{SteeringByDevice, spawn_listed_controls};
 use crate::net::{own_seat, server_match_status};
 use crate::preferences::{ControlList, Preference, spawn_preference_rows};
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
-use crate::ui::{self, DIM, DefaultFocus, GAP, INK, PAPER, RULE, TAN, TEXT, UiFont};
+use crate::ui::{self, DefaultFocus, GAP, TEXT_SIZE, UiFont, colors};
 use crate::{GameState, net};
 use configurator::{SpineDrafts, spawn_preview, spawn_ship_tab};
 use match_tab::{Connection, MatchRule};
@@ -379,7 +379,7 @@ fn spawn_header(panel: &mut ChildSpawnerCommands, font: &UiFont) {
         })
         .with_children(|header| {
             header.spawn((
-                headline("BASE STATION", HeadlineSize::Header, PAPER),
+                headline("BASE STATION", HeadlineSize::Header, colors::TEXT),
                 // So the row is no taller than the buttons.
                 LineHeight::Px(HEADER_BUTTON_HEIGHT),
                 Node {
@@ -392,7 +392,10 @@ fn spawn_header(panel: &mut ChildSpawnerCommands, font: &UiFont) {
                     .spawn((TabButton(tab), header_button(font, tab.caption())))
                     .observe(switch_to_clicked_tab);
             }
-            header.spawn((KeyHints(vec![KeyHint::SwitchTab]), font.text("", TEXT, DIM)));
+            header.spawn((
+                KeyHints(vec![KeyHint::SwitchTab]),
+                font.text("", TEXT_SIZE, colors::SECONDARY_TEXT),
+            ));
             header.spawn((
                 PlayerList::default(),
                 Node {
@@ -402,7 +405,7 @@ fn spawn_header(panel: &mut ChildSpawnerCommands, font: &UiFont) {
                     ..default()
                 },
             ));
-            header.spawn((CreditsText, font.text("", TEXT, PAPER)));
+            header.spawn((CreditsText, font.text("", TEXT_SIZE, colors::TEXT)));
         });
 }
 
@@ -417,9 +420,9 @@ fn header_button(font: &UiFont, caption: &str) -> impl Bundle {
             align_items: AlignItems::Center,
             ..default()
         },
-        BorderColor::all(RULE),
+        BorderColor::all(colors::LINE),
         BackgroundColor(Color::NONE),
-        children![font.text(caption, TEXT, DIM)],
+        children![font.text(caption, TEXT_SIZE, colors::SECONDARY_TEXT)],
     )
 }
 
@@ -445,12 +448,12 @@ fn spawn_details(footer: &mut ChildSpawnerCommands, font: &UiFont) {
         })
         .with_children(|lines| {
             for (line, color) in [
-                (DetailsText::Name, TAN),
-                (DetailsText::Description, PAPER),
-                (DetailsText::Usage, DIM),
-                (DetailsText::Facts, DIM),
+                (DetailsText::Name, colors::EMPHASIS),
+                (DetailsText::Description, colors::TEXT),
+                (DetailsText::Usage, colors::SECONDARY_TEXT),
+                (DetailsText::Facts, colors::SECONDARY_TEXT),
             ] {
-                lines.spawn((line, font.text("", TEXT, color)));
+                lines.spawn((line, font.text("", TEXT_SIZE, color)));
             }
         });
 }
@@ -475,12 +478,15 @@ fn spawn_launch(footer: &mut ChildSpawnerCommands, font: &UiFont) {
                         ..default()
                     },
                     children![
-                        font.text(caption, TEXT, DIM),
-                        (line, font.text("", TEXT, PAPER)),
+                        font.text(caption, TEXT_SIZE, colors::SECONDARY_TEXT),
+                        (line, font.text("", TEXT_SIZE, colors::TEXT)),
                     ],
                 ));
             }
-            launch.spawn((LaunchText::Status, font.text("", TEXT, TAN)));
+            launch.spawn((
+                LaunchText::Status,
+                font.text("", TEXT_SIZE, colors::EMPHASIS),
+            ));
             launch
                 .spawn((LaunchButton, DefaultFocus, ui::menu_button(font, "Launch")))
                 .observe(start_match)
@@ -635,7 +641,7 @@ fn spawn_list_header(
             ));
             for &(text, width) in cells {
                 header.spawn((
-                    font.text(text, TEXT, DIM),
+                    font.text(text, TEXT_SIZE, colors::SECONDARY_TEXT),
                     TextLayout::justify(Justify::Right),
                     Node {
                         width: px(width),
@@ -672,7 +678,11 @@ fn tint_row_icons(
             let Ok((&IconNode(Icon::Thing(thing)), mut image)) = icons.get_mut(*child) else {
                 continue;
             };
-            let color = if focused { INK } else { accent_color(thing) };
+            let color = if focused {
+                colors::TEXT_ON_HIGHLIGHT
+            } else {
+                accent_color(thing)
+            };
             if image.color != color {
                 image.color = color;
             }
@@ -682,7 +692,7 @@ fn tint_row_icons(
 
 fn row_name(font: &UiFont, name: &str) -> impl Bundle {
     (
-        font.text(name, TEXT, PAPER),
+        font.text(name, TEXT_SIZE, colors::TEXT),
         TextLayout::no_wrap(),
         Node {
             flex_grow: 1.0,
@@ -695,7 +705,7 @@ fn row_name(font: &UiFont, name: &str) -> impl Bundle {
 fn cell(font: &UiFont, text: &str, marker: impl Bundle) -> impl Bundle {
     (
         marker,
-        font.text(text, TEXT, PAPER),
+        font.text(text, TEXT_SIZE, colors::TEXT),
         TextLayout::justify(Justify::Right),
         Node {
             width: px(CELL_WIDTH),
@@ -708,7 +718,7 @@ fn cell(font: &UiFont, text: &str, marker: impl Bundle) -> impl Bundle {
 /// A price in a row, with its unit.
 fn price_cell(font: &UiFont, text: &str) -> impl Bundle {
     (
-        font.text(text, TEXT, PAPER),
+        font.text(text, TEXT_SIZE, colors::TEXT),
         TextLayout::justify(Justify::Right),
         Node {
             width: px(PRICE_WIDTH),
@@ -771,7 +781,7 @@ fn show_clicked_player(
     }
 }
 
-/// The open tab reads dark on paper, the others dim.
+/// The open tab is filled, with dark text; the others step back.
 fn show_tab_buttons(
     tab: Res<Tab>,
     mut buttons: Query<(
@@ -784,9 +794,13 @@ fn show_tab_buttons(
 ) {
     for (TabButton(button_tab), children, mut background, mut border) in &mut buttons {
         let (fill, line, text) = if *button_tab == *tab {
-            (PAPER, PAPER, INK)
+            (
+                colors::OPEN_TAB,
+                colors::OPEN_TAB,
+                colors::TEXT_ON_HIGHLIGHT,
+            )
         } else {
-            (Color::NONE, RULE, DIM)
+            (Color::NONE, colors::LINE, colors::SECONDARY_TEXT)
         };
         background.set_if_neq(BackgroundColor(fill));
         border.set_if_neq(BorderColor::all(line));
@@ -845,7 +859,7 @@ fn show_players(
         commands.entity(entity).despawn_related::<Children>();
         commands.entity(entity).with_children(|list| {
             if let [only] = &lines[..] {
-                list.spawn(font.text(only.text.clone(), TEXT, TAN));
+                list.spawn(font.text(only.text.clone(), TEXT_SIZE, colors::EMPHASIS));
                 return;
             }
             // Either player's button for it does.
@@ -855,13 +869,13 @@ fn show_players(
                     ui::SWITCH_PLAYER_KEY,
                     labels.connected(ui::SWITCH_PLAYER_BUTTON)
                 ),
-                TEXT,
-                DIM,
+                TEXT_SIZE,
+                colors::SECONDARY_TEXT,
             ));
             for (index, line) in lines.iter().enumerate() {
                 let (fill, text) = match line.shown {
-                    true => (TAN, INK),
-                    false => (Color::NONE, DIM),
+                    true => (colors::EMPHASIS, colors::TEXT_ON_HIGHLIGHT),
+                    false => (Color::NONE, colors::SECONDARY_TEXT),
                 };
                 list.spawn((
                     PlayerButton(index),
@@ -871,9 +885,13 @@ fn show_players(
                         border: UiRect::all(px(1)),
                         ..default()
                     },
-                    BorderColor::all(if line.shown { TAN } else { RULE }),
+                    BorderColor::all(if line.shown {
+                        colors::EMPHASIS
+                    } else {
+                        colors::LINE
+                    }),
                     BackgroundColor(fill),
-                    children![font.text(line.text.clone(), TEXT, text)],
+                    children![font.text(line.text.clone(), TEXT_SIZE, text)],
                 ))
                 .observe(show_clicked_player);
             }

@@ -4,8 +4,7 @@
 //! The look follows the Departure Mono specimen (departuremono.com): the pixel font at
 //! 11 px, fine 1 px rules, tiny uppercase labels beside large values (in the headline font,
 //! [`crate::headline`]), and corner marks as on a technical drawing. Its dark boarding pass
-//! is the model for the panels, which sit over the starfield; sage marks the focus, tan the
-//! main action.
+//! is the model for the panels, which sit over the starfield. All colours are in [`colors`].
 //!
 //! Menus have their own input context, [`MenuController`]: one per local player, bound to
 //! that player's device, so only joined devices navigate. `bevy_input_focus` directional
@@ -32,30 +31,16 @@ use bevy_enhanced_input::prelude::*;
 use kyper_sim::fitting::{Bow, Core, Engine, Jets};
 use kyper_sim::prelude::*;
 
+pub mod colors;
+
 use crate::GameState;
 use crate::hud;
 use crate::input::gamepad_filter;
 use crate::roster::{InputDevice, Roster};
 
-/// Text and fine lines.
-pub const PAPER: Color = Color::srgb(0.933, 0.933, 0.933);
-/// Panels; dark text on highlights.
-pub const INK: Color = Color::srgb(0.165, 0.165, 0.165);
-pub const PANEL: Color = Color::srgba(0.165, 0.165, 0.165, 0.92);
-/// Labels and secondary text: the specimen's olive grey.
-pub const DIM: Color = Color::srgb(0.56, 0.56, 0.5);
-pub const RULE: Color = Color::srgba(0.933, 0.933, 0.933, 0.28);
-/// What a disabled [`RowButton`] says, on a panel and on the focused row.
-const PAPER_FADED: Color = Color::srgba(0.933, 0.933, 0.933, 0.3);
-const INK_FADED: Color = Color::srgba(0.165, 0.165, 0.165, 0.4);
-/// Focus.
-pub const SAGE: Color = Color::srgb(0.725, 0.784, 0.722);
-/// The main action, and the local players.
-pub const TAN: Color = Color::srgb(0.847, 0.784, 0.706);
-
 /// The font size of all text but headlines ([`crate::headline`]): Departure Mono is
 /// pixel-exact at multiples of 11 px.
-pub const TEXT: f32 = 11.0;
+pub const TEXT_SIZE: f32 = 11.0;
 /// Spacing unit.
 pub const GAP: f32 = 11.0;
 
@@ -99,7 +84,7 @@ impl FromWorld for UiFont {
 }
 
 impl UiFont {
-    /// Crisp pixels: sizes should be multiples of [`TEXT`].
+    /// Crisp pixels: sizes should be multiples of [`TEXT_SIZE`].
     pub fn at(&self, size: f32) -> TextFont {
         TextFont {
             font: self.0.clone().into(),
@@ -115,7 +100,11 @@ impl UiFont {
 
     /// A small uppercase caption, marked like the specimen's notes.
     pub fn label(&self, text: &str) -> impl Bundle {
-        self.text(format!("░ {}", text.to_uppercase()), TEXT, DIM)
+        self.text(
+            format!("░ {}", text.to_uppercase()),
+            TEXT_SIZE,
+            colors::SECONDARY_TEXT,
+        )
     }
 }
 
@@ -133,7 +122,7 @@ pub fn screen() -> impl Bundle {
 /// A dark panel with a hairline border and the HUD panels' registration marks.
 pub fn panel(width: f32) -> impl Bundle {
     let [top_left, top_right, bottom_left, bottom_right] =
-        hud::registration_marks().map(|mark| (mark, BorderColor::all(hud::QUIET)));
+        hud::registration_marks().map(|mark| (mark, BorderColor::all(colors::CORNER_MARK)));
     (
         Node {
             width: px(width),
@@ -143,8 +132,8 @@ pub fn panel(width: f32) -> impl Bundle {
             border: UiRect::all(px(1)),
             ..default()
         },
-        BackgroundColor(PANEL),
-        BorderColor::all(RULE),
+        BackgroundColor(colors::MENU_BACKGROUND),
+        BorderColor::all(colors::LINE),
         children![top_left, top_right, bottom_left, bottom_right],
     )
 }
@@ -156,12 +145,9 @@ pub fn rule() -> impl Bundle {
             height: px(1),
             ..default()
         },
-        BackgroundColor(RULE),
+        BackgroundColor(colors::LINE),
     )
 }
-
-/// The hairline scale of a [`scale_bar`], quarters marked.
-const SCALE_LINE: Color = Color::srgba(0.933, 0.933, 0.933, 0.18);
 
 /// A bar as in a scientific graph: `share` (0–1) of its box filled in `color`, over a
 /// baseline with a tick at each quarter. `fill` marks the filled part, for whoever updates
@@ -177,7 +163,7 @@ pub fn scale_bar(node: Node, share: f32, color: Color, fill: impl Bundle) -> imp
                 height: percent(100),
                 ..default()
             },
-            BackgroundColor(SCALE_LINE),
+            BackgroundColor(colors::BAR_SCALE),
         )
     };
     (
@@ -185,7 +171,7 @@ pub fn scale_bar(node: Node, share: f32, color: Color, fill: impl Bundle) -> imp
             border: UiRect::bottom(px(1)),
             ..node
         },
-        BorderColor::all(SCALE_LINE),
+        BorderColor::all(colors::BAR_SCALE),
         children![
             tick(0.0),
             tick(25.0),
@@ -278,8 +264,13 @@ pub fn spawn_stepper_row<'a>(
     value: impl Bundle,
     value_width: f32,
 ) -> EntityCommands<'a> {
-    let arrow =
-        |caption: &'static str, by: i32| (StepArrow(by), Button, font.text(caption, TEXT, PAPER));
+    let arrow = |caption: &'static str, by: i32| {
+        (
+            StepArrow(by),
+            Button,
+            font.text(caption, TEXT_SIZE, colors::TEXT),
+        )
+    };
     let mut row = parent.spawn((
         MenuItem,
         Stepper::Settled,
@@ -290,7 +281,7 @@ pub fn spawn_stepper_row<'a>(
         },
     ));
     row.observe(adjust_on_activate).with_children(|row| {
-        row.spawn(font.text(caption, TEXT, PAPER));
+        row.spawn(font.text(caption, TEXT_SIZE, colors::TEXT));
         row.spawn((
             arrow("<", -1),
             Node {
@@ -301,7 +292,7 @@ pub fn spawn_stepper_row<'a>(
         .observe(step_from_arrow);
         row.spawn((
             value,
-            font.text("", TEXT, PAPER),
+            font.text("", TEXT_SIZE, colors::TEXT),
             TextLayout::justify(Justify::Center),
             Node {
                 width: px(value_width),
@@ -336,8 +327,8 @@ pub fn menu_button(font: &UiFont, caption: &str) -> impl Bundle {
             justify_content: JustifyContent::Center,
             ..default()
         },
-        BorderColor::all(PAPER),
-        children![font.text(caption.to_uppercase(), TEXT, PAPER)],
+        BorderColor::all(colors::TEXT),
+        children![font.text(caption.to_uppercase(), TEXT_SIZE, colors::TEXT)],
     )
 }
 
@@ -587,7 +578,8 @@ pub(crate) fn focus_default_item(
     }
 }
 
-/// Focused items are filled sage with dark text (tan while a setting is adjusted); disabled
+/// Focused items are filled with dark text ([`colors::FOCUS`], or [`colors::EMPHASIS`] while a
+/// setting is adjusted); disabled
 /// ones are dimmed.
 fn highlight_menu_items(
     focus: Res<InputFocus>,
@@ -608,10 +600,14 @@ fn highlight_menu_items(
         let focused = focus.get() == Some(item);
         let adjusting = stepper == Some(&Stepper::Adjusting);
         let (fill, line, text) = match (focused, disabled, adjusting) {
-            (_, true, _) => (Color::NONE, RULE, DIM),
-            (true, false, true) => (TAN, TAN, INK),
-            (true, false, false) => (SAGE, SAGE, INK),
-            (false, false, _) => (Color::NONE, PAPER, PAPER),
+            (_, true, _) => (Color::NONE, colors::LINE, colors::SECONDARY_TEXT),
+            (true, false, true) => (
+                colors::EMPHASIS,
+                colors::EMPHASIS,
+                colors::TEXT_ON_HIGHLIGHT,
+            ),
+            (true, false, false) => (colors::FOCUS, colors::FOCUS, colors::TEXT_ON_HIGHLIGHT),
+            (false, false, _) => (Color::NONE, colors::TEXT, colors::TEXT),
         };
         background.set_if_neq(BackgroundColor(fill));
         border.set_if_neq(BorderColor::all(line));
@@ -623,8 +619,9 @@ fn highlight_menu_items(
     }
 }
 
-/// Row buttons are framed; they fill under the mouse, and in tan while pressed. Disabled ones
-/// lose their frame and fade. On the focused row all of it is in ink, against its sage.
+/// Row buttons are framed; they fill under the mouse, and with [`colors::EMPHASIS`] while
+/// pressed. Disabled ones lose their frame and fade. On the focused row all of it is dark,
+/// like its text.
 fn highlight_row_buttons(
     focus: Res<InputFocus>,
     mut buttons: Query<
@@ -644,18 +641,26 @@ fn highlight_row_buttons(
     for (row, children, hovered, pressed, disabled, mut background, mut border) in &mut buttons {
         let on_focused_row = focus.get() == Some(row.parent());
         let (line, text, inverse) = match on_focused_row {
-            true => (INK, INK, SAGE),
-            false => (RULE, PAPER, INK),
+            true => (
+                colors::TEXT_ON_HIGHLIGHT,
+                colors::TEXT_ON_HIGHLIGHT,
+                colors::FOCUS,
+            ),
+            false => (colors::LINE, colors::TEXT, colors::TEXT_ON_HIGHLIGHT),
         };
         let (fill, line, text) = if disabled {
             let faded = if on_focused_row {
-                INK_FADED
+                colors::DISABLED_TEXT_ON_HIGHLIGHT
             } else {
-                PAPER_FADED
+                colors::DISABLED_TEXT
             };
             (Color::NONE, Color::NONE, faded)
         } else if pressed {
-            (TAN, TAN, INK)
+            (
+                colors::EMPHASIS,
+                colors::EMPHASIS,
+                colors::TEXT_ON_HIGHLIGHT,
+            )
         } else if hovered.get() {
             (text, text, inverse)
         } else {

@@ -5,7 +5,10 @@ use bevy::prelude::*;
 
 use crate::button_labels::ButtonLabels;
 use crate::graphics::GraphicsMode;
-use crate::input::{Control, ControlGroup, ShipControls, SteeringScheme};
+use crate::input::{
+    Control, ControlGroup, HOLD_HEADING_BUTTON, HOLD_HEADING_KEY_LABEL, ShipControls,
+    SteeringByDevice, SteeringScheme,
+};
 use crate::match_menu::{MENU_BUTTON, MENU_KEY_LABEL};
 use crate::roster::InputDevice;
 use crate::ui::{self, GAP, PAPER, Step, TAN, TEXT, UiFont};
@@ -17,8 +20,10 @@ pub fn plugin(app: &mut App) {
 /// A choice of this machine's players, whatever match they play, shown as a stepper row.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preference {
-    /// How the local players steer.
-    Steering,
+    /// How the player on keyboard and mouse steers.
+    KeyboardSteering,
+    /// How the players on gamepads steer.
+    GamepadSteering,
     /// Full graphics, or eco for weaker devices.
     Graphics,
 }
@@ -28,48 +33,85 @@ pub enum Preference {
 struct PreferenceValue(Preference);
 
 impl Preference {
-    const ALL: [Preference; 2] = [Preference::Steering, Preference::Graphics];
+    const ALL: [Preference; 3] = [
+        Preference::KeyboardSteering,
+        Preference::GamepadSteering,
+        Preference::Graphics,
+    ];
 
     fn caption(self) -> &'static str {
         match self {
-            Preference::Steering => "STEERING",
+            Preference::KeyboardSteering => "KEYBOARD STEERING",
+            Preference::GamepadSteering => "GAMEPAD STEERING",
             Preference::Graphics => "GRAPHICS",
         }
     }
 
-    fn value(self, steering: SteeringScheme, graphics: GraphicsMode) -> &'static str {
+    fn value(self, steering: SteeringByDevice, graphics: GraphicsMode) -> &'static str {
         match self {
-            Preference::Steering => match steering {
-                SteeringScheme::Absolute => "TWIN-STICK",
-                SteeringScheme::Relative => "ROTATE",
-                SteeringScheme::Point => "POINT",
-            },
+            Preference::KeyboardSteering => scheme_name(steering.keyboard_mouse),
+            Preference::GamepadSteering => scheme_name(steering.gamepad),
             Preference::Graphics => graphics.label(),
         }
     }
 
     /// What the value picked now means.
-    pub fn explanation(self, steering: SteeringScheme, graphics: GraphicsMode) -> &'static str {
+    pub fn explanation(
+        self,
+        steering: SteeringByDevice,
+        graphics: GraphicsMode,
+        labels: &ButtonLabels,
+    ) -> String {
         match self {
-            Preference::Steering => match steering {
-                SteeringScheme::Absolute => {
-                    "TWIN-STICK: THE SHIP THRUSTS THE WAY YOU PUSH, WHEREVER IT POINTS."
-                }
-                SteeringScheme::Relative => {
-                    "ROTATE: LEFT AND RIGHT TURN THE SHIP, UP THRUSTS THE WAY IT POINTS."
-                }
-                SteeringScheme::Point => {
-                    "POINT: THE SHIP TURNS THE WAY YOU PUSH AND BURNS ITS ENGINES."
-                }
-            },
+            Preference::KeyboardSteering => {
+                scheme_explanation(steering.keyboard_mouse, HOLD_HEADING_KEY_LABEL)
+            }
+            Preference::GamepadSteering => {
+                scheme_explanation(steering.gamepad, &labels.connected(HOLD_HEADING_BUTTON))
+            }
             Preference::Graphics => match graphics {
                 GraphicsMode::Full => "FULL: EVERYTHING IS DRAWN.",
                 GraphicsMode::Eco => {
                     "ECO, FOR WEAKER DEVICES: HARDER SHADOWS AND COARSER FOG. YOU SEE AS MUCH AS WITH FULL."
                 }
-            },
+            }
+            .into(),
         }
     }
+}
+
+fn scheme_name(scheme: SteeringScheme) -> &'static str {
+    match scheme {
+        SteeringScheme::Absolute => "TWIN-STICK",
+        SteeringScheme::Relative => "ROTATE",
+        SteeringScheme::Point => "POINT",
+    }
+}
+
+/// What a scheme means, for a player who holds the heading with `hold_heading`.
+fn scheme_explanation(scheme: SteeringScheme, hold_heading: &str) -> String {
+    match scheme {
+        SteeringScheme::Absolute => {
+            "TWIN-STICK: THE SHIP THRUSTS THE WAY YOU PUSH, WHEREVER IT POINTS.".into()
+        }
+        SteeringScheme::Relative => format!(
+            "ROTATE: LEFT AND RIGHT TURN THE SHIP, UP THRUSTS THE WAY IT POINTS. HOLD {hold_heading} TO STRAFE INSTEAD OF TURNING."
+        ),
+        SteeringScheme::Point => format!(
+            "POINT: THE SHIP TURNS THE WAY YOU PUSH AND BURNS ITS ENGINES. HOLD {hold_heading} TO STRAFE INSTEAD OF TURNING."
+        ),
+    }
+}
+
+fn next_scheme(scheme: SteeringScheme, by: i32) -> SteeringScheme {
+    let schemes = [
+        SteeringScheme::Relative,
+        SteeringScheme::Point,
+        SteeringScheme::Absolute,
+    ];
+    let index = schemes.iter().position(|other| *other == scheme);
+    let next = index.unwrap_or(0) as i32 + by;
+    schemes[next.rem_euclid(schemes.len() as i32) as usize]
 }
 
 pub fn spawn_preference_rows(parent: &mut ChildSpawnerCommands, font: &UiFont) {
@@ -91,19 +133,15 @@ pub fn spawn_preference_rows(parent: &mut ChildSpawnerCommands, font: &UiFont) {
 fn step_preference(
     step: On<Step>,
     rows: Query<&Preference>,
-    mut steering: ResMut<SteeringScheme>,
+    mut steering: ResMut<SteeringByDevice>,
     mut graphics: ResMut<GraphicsMode>,
 ) {
     match rows.get(step.entity) {
-        Ok(Preference::Steering) => {
-            let schemes = [
-                SteeringScheme::Relative,
-                SteeringScheme::Point,
-                SteeringScheme::Absolute,
-            ];
-            let index = schemes.iter().position(|scheme| *scheme == *steering);
-            let next = index.unwrap_or(0) as i32 + step.by;
-            *steering = schemes[next.rem_euclid(schemes.len() as i32) as usize];
+        Ok(Preference::KeyboardSteering) => {
+            steering.keyboard_mouse = next_scheme(steering.keyboard_mouse, step.by);
+        }
+        Ok(Preference::GamepadSteering) => {
+            steering.gamepad = next_scheme(steering.gamepad, step.by);
         }
         Ok(Preference::Graphics) => *graphics = graphics.toggled(),
         Err(_) => {}
@@ -111,7 +149,7 @@ fn step_preference(
 }
 
 fn show_preferences(
-    steering: Res<SteeringScheme>,
+    steering: Res<SteeringByDevice>,
     graphics: Res<GraphicsMode>,
     mut values: Query<(&PreferenceValue, &mut Text)>,
 ) {
@@ -121,7 +159,8 @@ fn show_preferences(
 }
 
 /// The controls of the ship of the player on this device, listed once their actions are
-/// there: in a match the ship's, elsewhere `input::spawn_listed_controls`.
+/// there: in a match the ship's, elsewhere `input::spawn_listed_controls`. Listed anew when
+/// the steering changes, as not every scheme uses every control.
 #[derive(Component)]
 pub struct ControlList(pub InputDevice);
 
@@ -165,9 +204,13 @@ fn fill_control_lists(
     font: Res<UiFont>,
     controls: ShipControls,
     labels: ButtonLabels,
-    lists: Query<(Entity, &ControlList), Without<Children>>,
+    steering: Res<SteeringByDevice>,
+    lists: Query<(Entity, &ControlList, Has<Children>)>,
 ) {
-    for (list, &ControlList(device)) in &lists {
+    for (list, &ControlList(device), listed) in &lists {
+        if listed && !steering.is_changed() {
+            continue;
+        }
         let mut controls = controls.rows(device);
         if controls.is_empty() {
             continue;
@@ -177,7 +220,9 @@ fn fill_control_lists(
             name: "MENU",
             input: labels.label(device, MENU_KEY_LABEL, MENU_BUTTON).into(),
         });
-        commands.entity(list).with_children(|list| {
+        let mut list = commands.entity(list);
+        list.despawn_related::<Children>();
+        list.with_children(|list| {
             for groups in CONTROL_COLUMNS {
                 list.spawn(Node {
                     flex_direction: FlexDirection::Column,
@@ -224,4 +269,55 @@ fn spawn_control_group<'a>(
                 ));
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use super::*;
+
+    /// Stepping one device's row changes its scheme and leaves the other's alone.
+    #[test]
+    fn steering_rows_step_their_own_device() {
+        let mut world = World::new();
+        world.init_resource::<SteeringByDevice>();
+        world.init_resource::<GraphicsMode>();
+        world.add_observer(step_preference);
+        let mut expected = SteeringByDevice::default();
+        let row = world.spawn(Preference::GamepadSteering).id();
+        world.trigger(Step { entity: row, by: 1 });
+        expected.gamepad = SteeringScheme::Relative;
+        assert_eq!(*world.resource::<SteeringByDevice>(), expected);
+        let row = world.spawn(Preference::KeyboardSteering).id();
+        world.trigger(Step { entity: row, by: 1 });
+        expected.keyboard_mouse = SteeringScheme::Point;
+        assert_eq!(*world.resource::<SteeringByDevice>(), expected);
+    }
+
+    /// The explanations name the hold heading button of their device, where it does
+    /// something.
+    #[test]
+    fn explanations_say_what_holding_the_heading_does() {
+        let mut world = World::new();
+        let explain = |world: &mut World, preference: Preference, scheme| {
+            let steering = SteeringByDevice {
+                keyboard_mouse: scheme,
+                gamepad: scheme,
+            };
+            world
+                .run_system_once(move |labels: ButtonLabels| {
+                    preference.explanation(steering, GraphicsMode::Full, &labels)
+                })
+                .unwrap()
+        };
+        for (preference, hold) in [
+            (Preference::KeyboardSteering, "HOLD SHIFT"),
+            (Preference::GamepadSteering, "HOLD (B)"),
+        ] {
+            assert!(explain(&mut world, preference, SteeringScheme::Relative).contains(hold));
+            assert!(explain(&mut world, preference, SteeringScheme::Point).contains(hold));
+            assert!(!explain(&mut world, preference, SteeringScheme::Absolute).contains("HOLD"));
+        }
+    }
 }

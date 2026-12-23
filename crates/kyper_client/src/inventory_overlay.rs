@@ -49,12 +49,15 @@ use crate::units;
 pub const THROW_ALL_SECS: f32 = 0.5;
 
 /// Width (logical px) of a column's rows, beside which its scrollbar has room, and the height of
-/// a row.
+/// a row or a heading.
 const LIST_WIDTH: f32 = 200.0;
 const COLUMN_WIDTH: f32 = LIST_WIDTH + SCROLLBAR_SPACE;
 const ROW_HEIGHT: f32 = 18.0;
 const COLUMNS_GAP: f32 = hud::COLUMN_GAP * 2.0;
 const PANEL_PADDING: f32 = 8.0;
+/// Height of the hold's weight bar, and the gap under it.
+const GAUGE_HEIGHT: f32 = 4.0;
+const GAUGE_GAP: f32 = 4.0;
 /// At most this share (%) of its view's width: short of the view's middle, where its ship is, so
 /// the view stays visible.
 const MAX_WIDTH_PERCENT: f32 = 45.0;
@@ -859,8 +862,8 @@ struct OverlayPanel {
 #[derive(Debug, Clone, Copy)]
 struct PanelParts {
     columns: Entity,
-    hold_column: Entity,
-    nearby_column: Entity,
+    /// Around the lists, to give them their height.
+    list_areas: [Entity; 2],
     weight: Entity,
     gauge: Entity,
     hold: Entity,
@@ -870,7 +873,7 @@ struct PanelParts {
     mouse_guard: Entity,
 }
 
-/// How a panel's columns lie. Each has a fixed height, whatever they hold.
+/// How a panel's columns lie. The panel's size only depends on this, not on what it holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ColumnLayout {
     SideBySide,
@@ -895,11 +898,13 @@ impl ColumnLayout {
         }
     }
 
-    fn column_height(self) -> f32 {
-        match self {
-            ColumnLayout::SideBySide => 290.0,
-            ColumnLayout::Stacked => 218.0,
-        }
+    /// The last row that shows of a longer list is cut in half: there is more.
+    fn list_height(self) -> f32 {
+        let rows = match self {
+            ColumnLayout::SideBySide => 14.5,
+            ColumnLayout::Stacked => 10.5,
+        };
+        rows * ROW_HEIGHT
     }
 
     fn width(self) -> f32 {
@@ -1524,9 +1529,8 @@ fn spawn_frame(commands: &mut Commands, font: &UiFont) -> (Entity, PanelParts) {
         .spawn((
             Node {
                 width: px(LIST_WIDTH),
-                height: px(4),
-                margin: UiRect::bottom(px(4)),
-                flex_shrink: 0.0,
+                height: px(GAUGE_HEIGHT),
+                margin: UiRect::bottom(px(GAUGE_GAP)),
                 ..default()
             },
             BackgroundColor(colors::HUD_TRACK),
@@ -1539,19 +1543,31 @@ fn spawn_frame(commands: &mut Commands, font: &UiFont) -> (Entity, PanelParts) {
     let nearby_title = commands
         .spawn((title(), children![text("NEARBY", colors::TEXT)]))
         .id();
+    // So that both lists start at the same height.
+    let gauge_space = commands
+        .spawn(Node {
+            height: px(GAUGE_HEIGHT + GAUGE_GAP),
+            ..default()
+        })
+        .id();
     let hold_column = commands
         .spawn(column())
         .add_children(&[hold_title, gauge])
         .id();
-    let nearby_column = commands.spawn(column()).add_child(nearby_title).id();
-    let mut spawn_list = |column: Entity| {
+    let nearby_column = commands
+        .spawn(column())
+        .add_children(&[nearby_title, gauge_space])
+        .id();
+    let mut spawn_list = |parent: Entity| {
+        let area = commands.spawn((column(), ChildOf(parent))).id();
         let mut list = Entity::PLACEHOLDER;
         commands
-            .entity(column)
-            .with_children(|column| list = spawn_scroll_list(column, ()));
-        list
+            .entity(area)
+            .with_children(|area| list = spawn_scroll_list(area, ()));
+        (area, list)
     };
-    let (hold, nearby) = (spawn_list(hold_column), spawn_list(nearby_column));
+    let (hold_area, hold) = spawn_list(hold_column);
+    let (nearby_area, nearby) = spawn_list(nearby_column);
     let columns = commands
         .spawn(Node {
             column_gap: px(COLUMNS_GAP),
@@ -1607,8 +1623,7 @@ fn spawn_frame(commands: &mut Commands, font: &UiFont) -> (Entity, PanelParts) {
     commands.entity(frame).add_child(mouse_guard);
     let parts = PanelParts {
         columns,
-        hold_column,
-        nearby_column,
+        list_areas: [hold_area, nearby_area],
         weight,
         gauge,
         hold,
@@ -1643,9 +1658,9 @@ fn show_look(
         change(parts.columns, |node, layout| {
             node.flex_direction = layout.direction();
         });
-        for column in [parts.hold_column, parts.nearby_column] {
-            change(column, |node, layout| {
-                node.height = px(layout.column_height());
+        for area in parts.list_areas {
+            change(area, |node, layout| {
+                node.height = px(layout.list_height());
             });
         }
         change(parts.hints, |node, layout| {
@@ -1702,17 +1717,16 @@ fn fill_list(commands: &mut Commands, font: &UiFont, list: Entity, lines: &[Line
     for line in lines {
         let entity = match line {
             Line::Heading(text) => {
-                let text = commands
-                    .spawn((
-                        font.text(text.clone(), ui::TEXT_SIZE, colors::HUD_LINE),
-                        TextLayout::no_wrap(),
-                        Node {
-                            margin: UiRect::top(px(4)),
-                            ..default()
-                        },
-                    ))
-                    .id();
-                heading = Some(text);
+                let text = (
+                    font.text(text.clone(), ui::TEXT_SIZE, colors::HUD_LINE),
+                    TextLayout::no_wrap(),
+                );
+                let node = Node {
+                    height: px(ROW_HEIGHT),
+                    align_items: AlignItems::FlexEnd,
+                    ..default()
+                };
+                heading = Some(commands.spawn((node, children![text])).id());
                 continue;
             }
             Line::Note(note) => commands
@@ -2239,5 +2253,60 @@ mod tests {
             overlay.step(&confirm, 0.0, &first_known),
             OverlayCommand::Press(InventoryAction::TakeFromHatch { derelict, spot: 0 })
         );
+    }
+
+    /// A row scrolled out of its list lies behind the title or the hints, where a click isn't
+    /// meant for it.
+    #[test]
+    fn the_cursor_finds_no_row_that_is_scrolled_out_of_view() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut world = World::new();
+        let camera = world.spawn_empty().id();
+        let node = |size: Vec2, center: Vec2| {
+            let node = ComputedNode {
+                size,
+                ..ComputedNode::DEFAULT
+            };
+            let transform = UiGlobalTransform::from_translation(center);
+            (node, transform, ViewUi(camera))
+        };
+        world.spawn((
+            OverlayFrame,
+            node(Vec2::new(200.0, 300.0), Vec2::new(100.0, 150.0)),
+        ));
+        // The list shows from 100 to 200 px.
+        let clip = CalculatedClip::default().with_rect(
+            Rect::from_center_size(Vec2::ZERO, Vec2::new(200.0, 100.0)),
+            &UiGlobalTransform::from_xy(100.0, 150.0),
+        );
+        let key = |index| RowKey::Nearby(NearbyRow::Pickup(entity(index)));
+        for (index, center) in [(1, 90.0), (2, 110.0)] {
+            world.spawn((
+                OverlayRowNode(key(index)),
+                node(Vec2::new(200.0, 18.0), Vec2::new(100.0, center)),
+                clip.clone(),
+            ));
+        }
+        let mut cursor_over = |y: f32| {
+            let system = move |nodes: OverlayNodes| nodes.cursor_over(camera, Vec2::new(50.0, y));
+            world.run_system_once(system).unwrap()
+        };
+        assert_eq!(cursor_over(110.0), CursorOver::Overlay(Some(key(2))));
+        assert_eq!(cursor_over(90.0), CursorOver::Overlay(None), "scrolled out");
+        assert_eq!(cursor_over(400.0), CursorOver::View);
+    }
+
+    #[test]
+    fn the_columns_stack_in_half_a_window() {
+        assert_eq!(ColumnLayout::in_view(1280.0), ColumnLayout::SideBySide);
+        assert_eq!(ColumnLayout::in_view(640.0), ColumnLayout::Stacked);
+        for (view, layout) in [
+            (1280.0, ColumnLayout::SideBySide),
+            (640.0, ColumnLayout::Stacked),
+        ] {
+            let width = layout.width() + 2.0 * PANEL_PADDING + 2.0;
+            assert!(width <= view * MAX_WIDTH_PERCENT / 100.0);
+        }
     }
 }

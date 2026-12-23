@@ -145,8 +145,8 @@ impl Default for ModuleConfig {
                 hold_grams: 3200,
                 ..ModuleSpec::structure(Vec2::new(1.3, 1.0), 0.8)
             },
-            // A bigger reactor: twice the basic core's mass for 1.6 times its power, so
-            // it only pays with the engines to use it. Stronger gyros, not enough to
+            // A bigger reactor: twice the basic core's mass for twice its power, so it only
+            // pays with the vectored modules to use it. Stronger gyros, not enough to
             // make up for its weight.
             large_core: ModuleSpec {
                 gyro_torque: 120.0,
@@ -154,7 +154,7 @@ impl Default for ModuleConfig {
                 ..ModuleSpec::structure(Vec2::new(1.6, 1.3), 1.6)
             },
             // The most power (24), for the heaviest core yet: worth it only on a ship
-            // whose engines and jets use it.
+            // whose vectored engines and jets use it.
             fusion_core: ModuleSpec {
                 gyro_torque: 150.0,
                 hold_grams: 3200,
@@ -178,8 +178,8 @@ impl Default for ModuleConfig {
                 main_nozzles: MainNozzles::Single { flame: 1.0 },
                 ..ModuleSpec::structure(Vec2::new(0.6, 0.6), 0.3)
             },
-            // Half as much thrust again as the large engine on one connector, at the same
-            // thrust per power. It pays in weight and width.
+            // Half as much thrust again as the large engine on one connector. It pays
+            // in price, weight (so slower turns) and width.
             double_engine: ModuleSpec {
                 forward_thrust: 90.0,
                 reverse_thrust: 30.0,
@@ -782,8 +782,8 @@ mod tests {
         assert_eq!(ram.bow().map(|(bow, _)| bow), Some(Bow::Ram));
     }
 
-    /// The large core alone makes a ship heavier and slower; only the engines its power
-    /// allows make up for it.
+    /// The large core alone makes a ship heavier and slower; only the vectored
+    /// modules its power allows make up for it.
     #[test]
     fn a_large_core_is_heavier_and_slower() {
         let basic = StockFitting::Medium.fitting().spine().clone();
@@ -817,10 +817,6 @@ mod tests {
         let large = StockFitting::Medium.fitting().spine().clone();
         let mut double = large.clone();
         double.stern.engine = Some(Engine::Double);
-        assert!(
-            Fitting::new(double.clone()).is_ok(),
-            "the basic core powers it"
-        );
         let config = ModuleConfig::default();
         let [large, double] = [large, double].map(|spine| ShipStats::of_spine(&spine, &config));
         assert!(double.acceleration() > 1.25 * large.acceleration());

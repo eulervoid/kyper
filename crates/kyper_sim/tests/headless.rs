@@ -6434,6 +6434,11 @@ fn ai_scorecard() {
     row("destroyed by rivals", share(|s| s.by_rivals), "%");
     row("destroyed by the arena", share(|s| s.by_arena), "%");
     row("stranded at time-out", share(|s| s.stranded), "%");
+    row(
+        "destroyed on the way out",
+        share(|s| s.trouble.deaths_on_way_out),
+        "%",
+    );
     let count = |count: fn(&MatchScore) -> u32| {
         scores
             .iter()
@@ -6566,6 +6571,8 @@ struct PilotTrouble {
     deaths: std::collections::BTreeMap<(HitCause, &'static str), u32>,
     /// Of those, how many a grappler held in the 3 s before.
     deaths_grappled: u32,
+    /// And how many were on their way to a transport ([`heads_out`]).
+    deaths_on_way_out: u32,
     /// Times a pilot not at its drill ran into a rock, however softly.
     bumps: std::collections::BTreeMap<&'static str, u32>,
     /// Ticks at which a pilot had thrust for `STALL_TICKS` and got less than `STALL_DISTANCE`
@@ -6604,6 +6611,7 @@ impl PilotTrouble {
             *self.stalled_ticks.entry(key).or_default() += count;
         }
         self.deaths_grappled += other.deaths_grappled;
+        self.deaths_on_way_out += other.deaths_on_way_out;
         self.grappled_ticks += other.grappled_ticks;
         self.guard_rock_hits += other.guard_rock_hits;
         self.guard_bumps += other.guard_bumps;
@@ -6615,11 +6623,37 @@ impl PilotTrouble {
 #[derive(Default)]
 struct TroubleMemory {
     goal: &'static str,
+    on_way_out: bool,
     last_hit: Option<HitCause>,
     grappled_at: Option<u64>,
     touched_rock_at: Option<u64>,
     /// Where it was over the last `STALL_TICKS` ticks it thrust in without a break.
     thrusting_from: std::collections::VecDeque<Vec2>,
+}
+
+/// Whether a pilot with `goal` is on its way out of the arena, `before` if it was so far: a
+/// fight or a flight on the way there is part of it, a job isn't.
+fn heads_out(goal: AiGoal, before: bool) -> bool {
+    match goal {
+        AiGoal::CallTransport { .. } | AiGoal::Evacuate { .. } => true,
+        AiGoal::ShootSeeker { .. }
+        | AiGoal::ShootScout { .. }
+        | AiGoal::ShootDrone { .. }
+        | AiGoal::Flee { .. }
+        | AiGoal::Engage { .. }
+        | AiGoal::TakeCover { .. }
+        | AiGoal::Search { .. } => before,
+        AiGoal::Idle
+        | AiGoal::Stash { .. }
+        | AiGoal::SetRig { .. }
+        | AiGoal::TendRig { .. }
+        | AiGoal::Raid { .. }
+        | AiGoal::Bank { .. }
+        | AiGoal::Collect { .. }
+        | AiGoal::Salvage { .. }
+        | AiGoal::Mine { .. }
+        | AiGoal::Wander { .. } => false,
+    }
 }
 
 fn log_pilot_trouble(app: &mut App) {
@@ -6703,6 +6737,7 @@ fn log_pilot_trouble(app: &mut App) {
                 let goal = goal_name(pilot.goal);
                 let memory = memories.entry(ship).or_default();
                 memory.goal = goal;
+                memory.on_way_out = heads_out(pilot.goal, memory.on_way_out);
                 if grapplers.iter().any(
                     |grappler| matches!(grappler, Grappler::Reeling { target } if *target == ship),
                 ) {
@@ -6740,6 +6775,9 @@ fn log_pilot_trouble(app: &mut App) {
                 *trouble.deaths.entry((cause, memory.goal)).or_default() += 1;
                 if memory.grappled_at.is_some_and(|at| tick.0 < at + 64 * 3) {
                     trouble.deaths_grappled += 1;
+                }
+                if memory.on_way_out {
+                    trouble.deaths_on_way_out += 1;
                 }
             }
         })

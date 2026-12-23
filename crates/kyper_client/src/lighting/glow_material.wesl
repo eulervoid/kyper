@@ -6,7 +6,7 @@ import bevy_pbr::render::{
     mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
     shadows::fetch_directional_shadow,
 };
-import super::media::{media_lamp_light, media_grid_light};
+import super::media::{media_lamp_light, media_grid_light, starlight_beside_lamps};
 import super::visibility::{view_index, drawn_clarity, glimpse_opacity, glimpsed};
 import super::slice_visibility::{in_sight, occlusion_looks, out_of_sight};
 import super::fog_shade::star_through_fog;
@@ -15,6 +15,8 @@ struct GlowParams {
     unlit_color: vec4<f32>,
     star_color: vec4<f32>,
     lamp_color: vec4<f32>,
+    // How many times as strongly it takes the lamps' light as a surface.
+    lamp_gain: f32,
     // 1 on the ground the fog of war is drawn on (the dust sheet), 0 elsewhere.
     ground: u32,
     // x = faint brightness, y = faint saturation, z = opaque clarity (`GlimpseLooks`).
@@ -117,9 +119,11 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     // shadow by 8 times the depth, off a small rock and past the sim's footprint.
     let lit_point = vec3(point.xy, max(point.z, 0.0));
     let lamps = media_grid_light(media_grid, media_grid_sampler, view, lit_point).rgb;
-    var color = params.unlit_color.rgb + params.lamp_color.rgb * media_lamp_light(lamps);
+    let lamp_light = params.lamp_color.rgb * media_lamp_light(params.lamp_gain * lamps);
+    var color = params.unlit_color.rgb + lamp_light;
     if any(params.star_color.rgb > vec3(0.0)) {
-        color += params.star_color.rgb * star_reach(lit_point, mesh.position.xy);
+        let starlight = params.star_color.rgb * star_reach(lit_point, mesh.position.xy);
+        color += starlight_beside_lamps(starlight, lamp_light);
     }
     let fog = 1.0 - in_sight(view, point.xy);
     color = mix(color, out_of_sight(color), fog);

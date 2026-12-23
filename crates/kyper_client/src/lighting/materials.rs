@@ -91,6 +91,9 @@ struct GlowParams {
     star_color: LinearRgba,
     /// Multiplies the lamps' light where it reaches.
     lamp_color: LinearRgba,
+    /// How many times as strongly it takes the lamps' light as a surface, before that light
+    /// is eased into its brightest (`media_lamp_light`).
+    lamp_gain: f32,
     /// 1 on the ground the fog of war is drawn on (`OcclusionLooks`), 0 elsewhere.
     ground: u32,
     /// `GlimpseLooks::shader_params`: how faintly glimpsed things are drawn.
@@ -110,6 +113,7 @@ impl GlowMaterial {
                 unlit_color: unlit_color.to_linear(),
                 star_color: star_color.to_linear(),
                 lamp_color: lamp_color.to_linear(),
+                lamp_gain: 1.0,
                 ground: 0,
                 glimpse: GlimpseLooks::default().shader_params(),
             },
@@ -118,6 +122,13 @@ impl GlowMaterial {
             fog_clouds: scene_buffers.fog_clouds.clone(),
             media_grid: grid.light.clone(),
         }
+    }
+
+    /// Take the lamps' light `lamp_gain` times as strongly as a surface: brighter where they
+    /// are weak, but hardly brighter close to them.
+    pub fn with_lamp_gain(mut self, lamp_gain: f32) -> Self {
+        self.params.lamp_gain = lamp_gain;
+        self
     }
 
     /// The ground the fog of war is drawn on (the dust): out of sight, it hides part of

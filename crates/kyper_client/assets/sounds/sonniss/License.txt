@@ -9,3 +9,7 @@ rock_hit_000..006      Mechanical Wave - Rock, Brick and Dirt - Part 02: Multipl
 scavenger_spots_000    CK_Sensors-13
 shield_break_000       BluezoneCorp - High Voltage (GDC 2024): Bluezone_BC0299_electricity_surge_discharge_electrical_arc_crackling_002_01, mono, cut to 1.6 s with a fade
 shield_hit_000         BluezoneCorp - Futuristic User Interface (GDC 2024): Bluezone_BC0303_futuristic_user_interface_transition_006, mono, the silent tail cut
+
+Mixed from recordings of this folder and of Kenney's Sci-Fi Sounds (CC0, see ../kenney/License.txt):
+hull_impact_000..004   impactMetal_000..004 slowed down, over rock_hit_000..004 slowed down and muffled
+shield_impact_000..004 forceField_000..004 cut to 0.45 s, a snatch of shield_break_000 each, and the attack of impactMetal_000..004

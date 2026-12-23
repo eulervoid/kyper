@@ -1,59 +1,67 @@
-//! Shield effects, on ships and transports alike: where a shot strikes the shield, the part
-//! of its outline it hit lights up briefly; other hits (rock bumps, blasts) shimmer faintly
-//! all around; a burst when it breaks. Presentation only.
+//! Shields, on ships and transports alike: a glossy blue bubble that follows the hull and
+//! shows only while something happens to it. Presentation only.
+//!
+//! A shot lights the bubble up where it strikes; other hits (rock bumps, blasts) make all of
+//! it shimmer; a break tears it apart. A shield charge in use fills it from stern to bow, and
+//! it flashes when the charge arrives.
 //!
 //! The remaining charge shows in how the shield takes a hit, not in a bar: a strong shield
-//! answers with a small, bright, crisp flare, a weak one with a longer, dimmer, flickering
-//! arc and more sparks (`crate::hit`), and a nearly empty one crackles now and then between
-//! hits. A transport's shield is a rounded box hugging its long hull; its break is bigger.
+//! answers with a small, bright, crisp flare, a weak one with a wider, dimmer, flickering and
+//! patchy one and more sparks (`crate::hit`), and a nearly empty one crackles now and then
+//! between hits.
 //!
-//! Triggered by the replicated `Shield` state and the `ProjectileHit`s the authoritative
-//! sim leaves, not by the sim's `ShieldBroken` message, which can be emitted again during a
-//! rollback. A network client follows the server's confirmed charge, not its predicted one:
-//! a rollback correction can lower the predicted charge again for a hit already shown. The
-//! strikes come from the server too, so the ring, the sound and the strike stay together.
-//! The charge last shown is kept per shielded entity.
-
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+//! The strikes come from [`ShotLanded`]; [`ShieldImpact`] tells of everything else that
+//! takes charge, once, from the replicated `Shield`, not from the sim's `ShieldBroken`
+//! message, which can be emitted again during a rollback. A network client follows the
+//! server's confirmed charge, not its predicted one: a rollback correction can lower the
+//! predicted charge again for a hit already shown.
 
 use avian2d::prelude::Position;
-use bevy::{asset::RenderAssetUsages, diagnostic::FrameCount, mesh::PrimitiveTopology, prelude::*};
-use kyper_sim::prelude::*;
+use bevy::{diagnostic::FrameCount, prelude::*};
+use kyper_sim::{geometry::convex_hull, prelude::*};
 use lightyear::prelude::ConfirmedHistory;
 
-use crate::explosion::{ExpiresAfter, FadingFlash, xorshift};
-use crate::hit::{HitAssets, spawn_shield_sparks};
+use crate::confirmed::confirmed_state;
+use crate::explosion::xorshift;
+use crate::hit::{
+    DamageLayer, HitAssets, ShotLanded, UnseenBoltDamage, detect_landed_shots, spawn_shield_sparks,
+};
+use crate::item_effects::{ItemTookEffect, UseGlow, detect_item_effects};
 use crate::laser::LaserTargets;
 use crate::lighting::{
-    LightPool, SceneBuffers, SceneMaterial, SightFog, additive_glow, scene_material,
+    LightPool, MAX_EDGES, MAX_STRIKES, SceneBuffers, ShieldMaterial, ShieldParams,
 };
 
-const SHIMMER_SECS: f32 = 0.25;
 /// A drop in charge smaller than this, on a shield a mining laser burns, is the laser's
 /// wear: a few ticks' worth, as an update from the server can bring several at once. A hit
 /// by anything else is bigger.
 const LASER_WEAR_PER_UPDATE: f32 = 2.0;
-const SHIMMER_COLOR: LinearRgba = LinearRgba::rgb(0.25, 0.65, 1.0);
-/// Thickness (m) of the band a shimmer or burst lights up all around.
-const RING_WIDTH: f32 = 0.22;
-const STRIKE_COLOR: LinearRgba = LinearRgba::rgb(1.2, 3.2, 5.0);
-/// A strike on a full shield and on a nearly empty one: half its length along the outline
-/// (m), its thickness in the middle (m), its brightness, how long it shows (s) and how much
-/// it flickers (0: steady, 1: flickers out entirely). In between, it blends.
+/// The whole bubble shimmering after a bump or blast, and flashing as a charge arrives.
+const SHIMMER: Film = Film {
+    brightness: 0.8,
+    secs: 0.35,
+};
+const RECHARGED: Film = Film {
+    brightness: 2.6,
+    secs: 0.7,
+};
+/// A strike on a full shield and on a nearly empty one. In between, it blends.
 const STRIKE_FULL: StrikeLook = StrikeLook {
-    half_length: 0.9,
-    width: 0.26,
-    brightness: 1.0,
-    secs: 0.2,
+    reach: 0.75,
+    brightness: 4.0,
+    film: 0.45,
+    secs: 0.35,
     flicker: 0.0,
 };
 const STRIKE_EMPTY: StrikeLook = StrikeLook {
-    half_length: 2.4,
-    width: 0.42,
-    brightness: 0.45,
-    secs: 0.45,
+    reach: 1.6,
+    brightness: 2.2,
+    film: 0.4,
+    secs: 0.55,
     flicker: 0.8,
 };
+/// How far a strike has spread by its end, of its reach: it starts at half.
+const STRIKE_SPREAD: f32 = 1.5;
 /// How often (Hz) a flickering strike or crackle changes brightness.
 const FLICKER_HZ: f32 = 28.0;
 /// Below this share of its charge a shield crackles between hits, more often the emptier
@@ -61,138 +69,147 @@ const FLICKER_HZ: f32 = 28.0;
 const CRACKLE_BELOW: f32 = 0.35;
 const CRACKLE_RATE: f32 = 4.0;
 const CRACKLE_LOOK: StrikeLook = StrikeLook {
-    half_length: 0.7,
-    width: 0.18,
-    brightness: 0.4,
-    secs: 0.12,
+    reach: 0.6,
+    brightness: 2.0,
+    film: 0.12,
+    secs: 0.14,
     flicker: 1.0,
 };
-const BURST_COLOR: LinearRgba = LinearRgba::rgb(2.0, 5.0, 8.0);
-/// A ship's burst grows to 2.5 times the shield's size over half a second; a transport's,
-/// round a far bigger outline, grows less but is brighter, lasts longer, throws sparks all
-/// round and flashes its light around.
-const SHIP_BURST: Burst = Burst {
-    growth: 2.5,
+const SHIP_BURST: BurstLook = BurstLook {
+    growth: 2.2,
     secs: 0.5,
-    brightness: 1.0,
     sparks: 0,
-    flash: 0.0,
 };
-const TRANSPORT_BURST: Burst = Burst {
-    growth: 1.6,
+/// A transport's break is bigger, lasts longer and throws sparks all round.
+const TRANSPORT_BURST: BurstLook = BurstLook {
+    growth: 3.5,
     secs: 0.9,
-    brightness: 1.8,
     sparks: 14,
-    flash: 3.0,
 };
-const BURST_FLASH_REACH: f32 = 14.0;
+/// The light the bubble casts at a film brightness of 1; a break's is that of
+/// `BURST_LIGHT`. It reaches this far (m) past the outline.
+const GLOW_COLOR: LinearRgba = LinearRgba::rgb(0.4, 1.1, 2.2);
+const FILM_LIGHT: f32 = 0.5;
+const BURST_LIGHT: f32 = 2.5;
+const LIGHT_REACH: f32 = 5.0;
 
 pub fn plugin(app: &mut App) {
     app.add_message::<ShieldImpact>().add_systems(
         Update,
         (
+            outline_shields,
             detect_shield_impacts,
-            show_shield_impacts,
             show_shield_strikes,
+            show_shield_impacts,
+            show_recharged_shields,
             crackle_weak_shields,
-            fade_shield_effects,
+            draw_shields,
         )
-            .chain(),
+            .chain()
+            .after(detect_landed_shots)
+            .after(detect_item_effects),
     );
 }
 
-/// A visible change of a shield, derived from its replicated state.
-#[derive(Message, Clone, Copy, Debug)]
+/// Something other than a shot ([`ShotLanded`]) taking charge from a shield, or anything
+/// breaking it.
+#[derive(Message, Clone, Copy, Debug, PartialEq)]
 pub enum ShieldImpact {
-    Hit { entity: Entity },
-    Break { entity: Entity },
+    /// A bump or a blast.
+    Knock {
+        entity: Entity,
+    },
+    Break {
+        entity: Entity,
+    },
 }
 
 /// The shield charge the client last showed for a ship or transport.
 #[derive(Component)]
 struct ShownCharge(f32);
 
-/// The outline a shield's effects are drawn on, in the shielded entity's local space: the
-/// points `radius` out from a rectangle with half size `core` round `centre`, at height
-/// `z`. Round a short ship that is a circle; round a long ship or a transport's long hull,
-/// a rounded box hugging it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The shape of a shield, on the shielded entity and in its local space: the convex hull of
+/// its body, some way out and with its corners smoothed.
+#[derive(Component, Clone, Debug, PartialEq)]
 pub(crate) struct ShieldOutline {
-    centre: Vec2,
-    core: Vec2,
-    radius: f32,
+    /// The hull's edges: the outward normal, and the edge's distance (m) from the origin
+    /// along it. At most [`MAX_EDGES`].
+    edges: Vec<(Vec2, f32)>,
+    /// The hull's extent.
+    bounds: Rect,
+    /// How far (m) out it stands.
+    margin: f32,
+    /// How softly (m) its corners bend.
+    smoothing: f32,
+    /// Height (m) it is drawn at. It covers the body even where that is higher.
     z: f32,
 }
 
-/// One stretch of a [`ShieldOutline`], walked anticlockwise.
-enum Piece {
-    Side {
-        start: Vec2,
-        end: Vec2,
-    },
-    /// A quarter circle round `centre`, from `start_angle` (rad).
-    Corner {
-        centre: Vec2,
-        start_angle: f32,
-    },
-}
-
 impl ShieldOutline {
-    /// Round a ship 1.8 m out from its centre. Above the hull and turret.
-    #[cfg(test)]
-    pub(crate) const SHIP: Self = Self {
-        centre: Vec2::ZERO,
-        core: Vec2::ZERO,
-        radius: 1.8,
-        z: 0.5,
-    };
-    /// How far (m) a ship's shield stands off its modules' sides, and off its bow and
-    /// stern.
-    const SHIP_SIDE_MARGIN: f32 = 0.6;
-    const SHIP_END_MARGIN: f32 = 0.4;
-    const SHIP_Z: f32 = 0.5;
+    const SHIP_MARGIN: f32 = 0.5;
+    const TRANSPORT_MARGIN: f32 = 0.9;
 
-    /// Round a ship's modules: as wide as the widest, stretched along the spine.
-    pub(crate) fn ship(stats: &ShipStats) -> Self {
-        let bounds = stats.bounds();
-        let half = bounds.half_size();
-        let radius = half.x + Self::SHIP_SIDE_MARGIN;
-        let reach = half.y + Self::SHIP_END_MARGIN;
+    fn ship(stats: &ShipStats, modules: &ModuleConfig) -> Self {
+        Self::around(&stats.outline(modules), Self::SHIP_MARGIN, 0.14, 0.5)
+    }
+
+    fn transport(config: &TransportConfig) -> Self {
+        let half = config.half_size;
+        let corners = [
+            half,
+            -half,
+            half * Vec2::new(1.0, -1.0),
+            half * Vec2::new(-1.0, 1.0),
+        ];
+        Self::around(&corners, Self::TRANSPORT_MARGIN, 0.55, 0.5)
+    }
+
+    fn around(body: &[Vec2], margin: f32, smoothing: f32, z: f32) -> Self {
+        let corners = convex_hull(body);
+        let next = corners.iter().cycle().skip(1);
+        let mut sides: Vec<(Vec2, Vec2)> = corners.iter().copied().zip(next.copied()).collect();
+        // Without its shortest edges the shape only gets a little bigger.
+        sides.sort_by(|a, b| b.0.distance(b.1).total_cmp(&a.0.distance(a.1)));
+        sides.truncate(MAX_EDGES);
         Self {
-            centre: bounds.center(),
-            core: Vec2::new(0.0, (reach - radius).max(0.0)),
-            radius,
-            z: Self::SHIP_Z,
-        }
-    }
-    /// Corner radius (m) of a transport's shield, and how far (m) it stands off the hull's
-    /// sides and ends.
-    const TRANSPORT_CORNER: f32 = 2.0;
-    const TRANSPORT_MARGIN: f32 = 0.8;
-
-    pub(crate) fn transport(config: &TransportConfig) -> Self {
-        let extent = config.half_size + Vec2::splat(Self::TRANSPORT_MARGIN);
-        Self {
-            centre: Vec2::ZERO,
-            core: (extent - Vec2::splat(Self::TRANSPORT_CORNER)).max(Vec2::ZERO),
-            radius: Self::TRANSPORT_CORNER,
-            z: 1.2,
-        }
-    }
-
-    /// The outline of a ship's shield, by its modules; without them, a transport's (the
-    /// only other shielded body).
-    pub(crate) fn of(ship: Option<&ShipStats>, transports: &TransportConfig) -> Self {
-        match ship {
-            Some(stats) => Self::ship(stats),
-            None => Self::transport(transports),
+            edges: sides
+                .into_iter()
+                .map(|(start, end)| {
+                    let normal = -(end - start).normalize_or_zero().perp();
+                    (normal, normal.dot(start))
+                })
+                .collect(),
+            bounds: Rect::from_corners(
+                corners
+                    .iter()
+                    .copied()
+                    .reduce(Vec2::min)
+                    .unwrap_or_default(),
+                corners
+                    .iter()
+                    .copied()
+                    .reduce(Vec2::max)
+                    .unwrap_or_default(),
+            ),
+            margin,
+            smoothing,
+            z,
         }
     }
 
-    /// Negative inside, positive outside: the distance (m) from the outline.
+    /// Negative inside, positive outside: about the distance (m) from the outline. The
+    /// distances from the edges run into one another by a smooth maximum, which rounds the
+    /// corners. `outline` in `shield_material.wesl` is the same.
     fn signed_distance(&self, point: Vec2) -> f32 {
-        let beyond = (point - self.centre).abs() - self.core;
-        beyond.max(Vec2::ZERO).length() + beyond.max_element().min(0.0) - self.radius
+        let distances = || {
+            let beyond = |&(normal, offset): &(Vec2, f32)| normal.dot(point) - offset;
+            self.edges.iter().map(beyond)
+        };
+        let nearest = distances().fold(f32::NEG_INFINITY, f32::max);
+        let sum: f32 = distances()
+            .map(|distance| ((distance - nearest) / self.smoothing).exp())
+            .sum();
+        nearest + self.smoothing * sum.ln() - self.margin
     }
 
     /// Where a shot that reached `point` (local) flying along `direction` (local, unit)
@@ -202,10 +219,7 @@ impl ShieldOutline {
             return point;
         }
         // The outline is convex: going back along the shot, it is crossed exactly once.
-        let (mut inside, mut outside) = (
-            0.0,
-            2.0 * (self.centre.length() + self.core.length() + self.radius),
-        );
+        let (mut inside, mut outside) = (0.0, self.bounds.size().length() + 2.0 * self.margin);
         for _ in 0..24 {
             let middle = (inside + outside) * 0.5;
             if self.signed_distance(point - direction * middle) < 0.0 {
@@ -217,185 +231,41 @@ impl ShieldOutline {
         point - direction * outside
     }
 
-    fn pieces(&self) -> [Piece; 8] {
-        let Vec2 { x, y } = self.core;
-        let r = self.radius;
-        let pieces = [
-            Piece::Side {
-                start: Vec2::new(x + r, -y),
-                end: Vec2::new(x + r, y),
-            },
-            Piece::Corner {
-                centre: Vec2::new(x, y),
-                start_angle: 0.0,
-            },
-            Piece::Side {
-                start: Vec2::new(x, y + r),
-                end: Vec2::new(-x, y + r),
-            },
-            Piece::Corner {
-                centre: Vec2::new(-x, y),
-                start_angle: FRAC_PI_2,
-            },
-            Piece::Side {
-                start: Vec2::new(-x - r, y),
-                end: Vec2::new(-x - r, -y),
-            },
-            Piece::Corner {
-                centre: Vec2::new(-x, -y),
-                start_angle: PI,
-            },
-            Piece::Side {
-                start: Vec2::new(-x, -y - r),
-                end: Vec2::new(x, -y - r),
-            },
-            Piece::Corner {
-                centre: Vec2::new(x, -y),
-                start_angle: 3.0 * FRAC_PI_2,
-            },
-        ];
-        pieces.map(|piece| piece.moved(self.centre))
+    /// The point of the outline at `angle` (rad), seen from its middle.
+    fn at_angle(&self, angle: f32) -> Vec2 {
+        self.entry(self.bounds.center(), -Vec2::from_angle(angle))
     }
 
-    fn perimeter(&self) -> f32 {
-        4.0 * (self.core.x + self.core.y) + TAU * self.radius
+    /// A panel over the outline and `growth` (m) around it, its UVs the local position.
+    fn panel(&self, growth: f32) -> Mesh {
+        let area = self.bounds.inflate(self.margin + growth);
+        let mut mesh = Rectangle::from_size(area.size())
+            .mesh()
+            .build()
+            .translated_by(area.center().extend(0.0));
+        let positions = mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .and_then(|positions| positions.as_float3())
+            .expect("a rectangle has positions");
+        let uvs: Vec<[f32; 2]> = positions.iter().map(|&[x, y, _]| [x, y]).collect();
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+        mesh
     }
 
-    /// The point `along` metres round the outline, and the outward normal there.
-    fn at(&self, along: f32) -> (Vec2, Vec2) {
-        let mut along = along.rem_euclid(self.perimeter());
-        let pieces = self.pieces();
-        for piece in &pieces {
-            let length = piece.length(self.radius);
-            if length > 0.0 && along <= length {
-                return piece.at(along, self.radius);
-            }
-            along -= length;
+    /// How far (m) its middle lies in from the rim.
+    fn depth(&self) -> f32 {
+        -self.signed_distance(self.bounds.center())
+    }
+
+    fn write_to(&self, params: &mut ShieldParams) {
+        params.edges = [Vec4::ZERO; MAX_EDGES];
+        for (packed, &(normal, offset)) in params.edges.iter_mut().zip(&self.edges) {
+            *packed = normal.extend(offset).extend(0.0);
         }
-        pieces[0].at(0.0, self.radius)
-    }
-
-    /// How far round the outline (m) its point closest to `point` (local) is.
-    fn along(&self, point: Vec2) -> f32 {
-        let mut offset = 0.0;
-        let mut closest = (f32::INFINITY, 0.0);
-        for piece in self.pieces() {
-            let (along, distance) = piece.closest(point, self.radius);
-            if distance < closest.0 {
-                closest = (distance, offset + along);
-            }
-            offset += piece.length(self.radius);
-        }
-        closest.1
-    }
-
-    /// A band along the outline, `half_length` (m) either side of `middle` (m round it),
-    /// reaching `width` (m) in from it: tapering to nothing at both ends if `taper`.
-    fn band_mesh(&self, middle: f32, half_length: f32, width: f32, taper: bool) -> Mesh {
-        let segments = ((half_length * 2.0 / 0.12).ceil() as usize).clamp(8, 512);
-        let mut positions = Vec::with_capacity((segments + 1) * 2);
-        for step in 0..=segments {
-            let along = step as f32 / segments as f32 * 2.0 - 1.0;
-            let (point, normal) = self.at(middle + along * half_length);
-            let thickness = if taper {
-                width * (along * FRAC_PI_2).cos()
-            } else {
-                width
-            };
-            positions.push((point - normal * thickness).extend(0.0).to_array());
-            positions.push(point.extend(0.0).to_array());
-        }
-        let indices = (0..segments as u32)
-            .flat_map(|segment| {
-                let (inner, outer, next_inner, next_outer) = (
-                    segment * 2,
-                    segment * 2 + 1,
-                    segment * 2 + 2,
-                    segment * 2 + 3,
-                );
-                [inner, outer, next_outer, inner, next_outer, next_inner]
-            })
-            .collect();
-        let count = positions.len();
-        Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::default(),
-        )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; count])
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; count])
-        .with_inserted_indices(bevy::mesh::Indices::U32(indices))
-    }
-
-    /// The whole outline, as a thin band.
-    fn ring_mesh(&self) -> Mesh {
-        self.band_mesh(0.0, self.perimeter() * 0.5, RING_WIDTH, false)
-    }
-}
-
-impl Piece {
-    fn moved(self, offset: Vec2) -> Self {
-        match self {
-            Piece::Side { start, end } => Piece::Side {
-                start: start + offset,
-                end: end + offset,
-            },
-            Piece::Corner {
-                centre,
-                start_angle,
-            } => Piece::Corner {
-                centre: centre + offset,
-                start_angle,
-            },
-        }
-    }
-
-    fn length(&self, radius: f32) -> f32 {
-        match *self {
-            Piece::Side { start, end } => start.distance(end),
-            Piece::Corner { .. } => radius * FRAC_PI_2,
-        }
-    }
-
-    /// The point `along` metres into the piece, and the outward normal there.
-    fn at(&self, along: f32, radius: f32) -> (Vec2, Vec2) {
-        match *self {
-            Piece::Side { start, end } => {
-                let direction = (end - start).normalize_or_zero();
-                (start + direction * along, -direction.perp())
-            }
-            Piece::Corner {
-                centre,
-                start_angle,
-            } => {
-                let normal = Vec2::from_angle(start_angle + along / radius);
-                (centre + normal * radius, normal)
-            }
-        }
-    }
-
-    /// How far into the piece (m) its point closest to `point` is, and how far off that is.
-    fn closest(&self, point: Vec2, radius: f32) -> (f32, f32) {
-        match *self {
-            Piece::Side { start, end } => {
-                let direction = (end - start).normalize_or_zero();
-                let along = (point - start)
-                    .dot(direction)
-                    .clamp(0.0, start.distance(end));
-                (along, point.distance(start + direction * along))
-            }
-            Piece::Corner {
-                centre,
-                start_angle,
-            } => {
-                let turned = ((point - centre).to_angle() - start_angle + PI).rem_euclid(TAU) - PI;
-                let angle = turned.clamp(0.0, FRAC_PI_2);
-                (
-                    angle * radius,
-                    point.distance(centre + Vec2::from_angle(start_angle + angle) * radius),
-                )
-            }
-        }
+        params.edge_count = self.edges.len() as u32;
+        params.margin = self.margin;
+        params.smoothing = self.smoothing;
+        params.depth = self.depth();
     }
 }
 
@@ -417,10 +287,13 @@ pub(crate) fn onto_shield(
 /// How a strike on the shield shows, by the charge left: see `STRIKE_FULL`.
 #[derive(Clone, Copy, Debug)]
 struct StrikeLook {
-    half_length: f32,
-    width: f32,
+    /// How far (m) it lights the film.
+    reach: f32,
     brightness: f32,
+    /// How bright the rest of the bubble gets.
+    film: f32,
     secs: f32,
+    /// 0: steady, 1: flickers out entirely.
     flicker: f32,
 }
 
@@ -428,43 +301,175 @@ impl StrikeLook {
     /// For a shield left with `charge` (share of its maximum).
     fn for_charge(charge: f32) -> Self {
         let weakness = 1.0 - charge.clamp(0.0, 1.0);
-        let blend = |full: f32, empty: f32| full + (empty - full) * weakness;
+        let blend = |full: f32, empty: f32| full.lerp(empty, weakness);
         Self {
-            half_length: blend(STRIKE_FULL.half_length, STRIKE_EMPTY.half_length),
-            width: blend(STRIKE_FULL.width, STRIKE_EMPTY.width),
+            reach: blend(STRIKE_FULL.reach, STRIKE_EMPTY.reach),
             brightness: blend(STRIKE_FULL.brightness, STRIKE_EMPTY.brightness),
+            film: blend(STRIKE_FULL.film, STRIKE_EMPTY.film),
             secs: blend(STRIKE_FULL.secs, STRIKE_EMPTY.secs),
             flicker: blend(STRIKE_FULL.flicker, STRIKE_EMPTY.flicker),
         }
     }
 }
 
-/// How a shield's break shows: see `SHIP_BURST`.
-struct Burst {
-    growth: f32,
-    secs: f32,
+/// How the whole bubble lights up.
+#[derive(Clone, Copy)]
+struct Film {
     brightness: f32,
-    /// Spark bursts thrown out all round the outline.
-    sparks: u32,
-    /// Brightness of the flash's light (0: none).
-    flash: f32,
+    secs: f32,
 }
 
-/// A band on a shield that fades out (and, for a burst, grows) over `duration`, flickering
-/// by `flicker`. A child of the shielded entity, so it follows it and is hidden with it.
-#[derive(Component)]
-struct ShieldEffect {
-    material: Handle<SceneMaterial>,
-    color: LinearRgba,
-    age: f32,
-    duration: f32,
+/// How a shield's break shows.
+struct BurstLook {
+    /// How far (m) the shreds fly.
     growth: f32,
-    flicker: f32,
+    secs: f32,
+    /// Spark bursts thrown out all round the outline.
+    sparks: u32,
+}
+
+impl BurstLook {
+    fn of(is_ship: bool) -> Self {
+        if is_ship { SHIP_BURST } else { TRANSPORT_BURST }
+    }
+}
+
+/// Something that lights a bubble up and fades.
+struct Fading<T> {
+    look: T,
+    age: f32,
+    secs: f32,
+}
+
+impl<T> Fading<T> {
+    fn new(look: T, secs: f32) -> Self {
+        Self {
+            look,
+            age: 0.0,
+            secs,
+        }
+    }
+
+    /// Ages it by `delta` (s); whether it still shows.
+    fn advance(&mut self, delta: f32) -> bool {
+        self.age += delta;
+        self.age < self.secs
+    }
+
+    fn progress(&self) -> f32 {
+        (self.age / self.secs).min(1.0)
+    }
+
+    /// Falls from 1 to 0, quickly at first.
+    fn left(&self) -> f32 {
+        (1.0 - self.progress()).powi(2)
+    }
+}
+
+struct Strike {
+    /// Where, in the body's frame.
+    at: Vec2,
+    look: StrikeLook,
     seed: u32,
 }
 
-/// From the confirmed `Shield` where it is predicted (on a network client), otherwise from
-/// the `Shield` itself.
+impl Fading<Strike> {
+    /// Its brightness now, of what it started with.
+    fn level(&self) -> f32 {
+        let step = (self.age * FLICKER_HZ) as u32;
+        let random = xorshift(self.look.seed ^ step.wrapping_mul(0x2545_F491) | 1)();
+        self.left() * (1.0 - self.look.look.flicker * random)
+    }
+}
+
+/// What a shield's bubble shows right now, on the shielded entity.
+#[derive(Component)]
+struct ShieldBubble {
+    /// The panel it is drawn on: a child, so it follows the body and is drawn only in the
+    /// views whose player sees it (`render::apply_sight`): a bubble never reveals a ship
+    /// (PLAN §7.4).
+    panel: Entity,
+    strikes: Vec<Fading<Strike>>,
+    films: Vec<Fading<Film>>,
+    burst: Option<Fading<BurstLook>>,
+    recharge: UseGlow,
+}
+
+impl ShieldBubble {
+    fn strike(&mut self, at: Vec2, look: StrikeLook, seed: u32) {
+        if self.strikes.len() == MAX_STRIKES {
+            self.strikes.remove(0);
+        }
+        self.strikes
+            .push(Fading::new(Strike { at, look, seed }, look.secs));
+    }
+
+    fn light_up(&mut self, film: Film) {
+        self.films.push(Fading::new(film, film.secs));
+    }
+}
+
+/// Gives every shield its outline and bubble, and a ship that is refitted a new outline.
+fn outline_shields(
+    shielded: Query<
+        (Entity, Option<&ShipStats>, Option<&ShieldBubble>),
+        (With<Shield>, Or<(Added<Shield>, Changed<ShipStats>)>),
+    >,
+    modules: Res<ModuleConfig>,
+    transports: Res<TransportConfig>,
+    scene_buffers: Res<SceneBuffers>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<ShieldMaterial>>,
+    mut commands: Commands,
+) {
+    for (entity, ship, bubble) in &shielded {
+        let outline = match ship {
+            Some(stats) => ShieldOutline::ship(stats, &modules),
+            // The only other shielded body.
+            None => ShieldOutline::transport(&transports),
+        };
+        let growth = BurstLook::of(ship.is_some()).growth;
+        let mut material = ShieldMaterial::new(&scene_buffers);
+        outline.write_to(&mut material.params);
+        let drawn = (
+            Mesh3d(meshes.add(outline.panel(growth))),
+            MeshMaterial3d(materials.add(material)),
+            Transform::from_xyz(0.0, 0.0, outline.z),
+            LightPool {
+                radius: outline.bounds.half_size().max_element() + LIGHT_REACH,
+                brightness: 0.0,
+                color: GLOW_COLOR,
+            },
+        );
+        match bubble {
+            Some(bubble) => {
+                commands.entity(bubble.panel).insert(drawn);
+                commands.entity(entity).insert(outline);
+            }
+            None => {
+                let panel = commands
+                    .spawn((
+                        Name::new("Shield bubble"),
+                        drawn,
+                        Visibility::Hidden,
+                        ChildOf(entity),
+                    ))
+                    .id();
+                commands.entity(entity).insert((
+                    outline,
+                    ShieldBubble {
+                        panel,
+                        strikes: Vec::new(),
+                        films: Vec::new(),
+                        burst: None,
+                        recharge: UseGlow::default(),
+                    },
+                ));
+            }
+        }
+    }
+}
+
 fn detect_shield_impacts(
     mut shielded: Query<
         (
@@ -476,387 +481,338 @@ fn detect_shield_impacts(
         Or<(Changed<Shield>, Changed<ConfirmedHistory<Shield>>)>,
     >,
     lasers: Res<LaserTargets>,
+    time: Res<Time>,
+    mut bolts: ResMut<UnseenBoltDamage>,
     mut impacts: MessageWriter<ShieldImpact>,
     mut commands: Commands,
 ) {
     for (entity, shield, confirmed, shown) in &mut shielded {
-        let shield = match confirmed {
-            Some(confirmed) => match confirmed.newest_present() {
-                Some((_, confirmed)) => confirmed,
-                None => continue,
-            },
-            None => shield,
+        let Some(shield) = confirmed_state(shield, confirmed) else {
+            continue;
         };
         let Some(mut shown) = shown else {
             commands.entity(entity).insert(ShownCharge(shield.charge));
             continue;
         };
+        let lost = shown.0 - shield.charge;
+        shown.0 = shield.charge;
+        if lost <= 0.0 {
+            continue;
+        }
         // A mining laser's steady wear isn't a hit (`crate::laser` shows it), unless it
         // breaks the shield.
-        let worn_by_laser =
-            lasers.contains(entity) && shown.0 - shield.charge < LASER_WEAR_PER_UPDATE;
-        if shield.charge < shown.0 {
-            if shield.is_broken() {
-                impacts.write(ShieldImpact::Break { entity });
-            } else if !worn_by_laser {
-                impacts.write(ShieldImpact::Hit { entity });
-            }
+        let worn_by_laser = lasers.contains(entity) && lost < LASER_WEAR_PER_UPDATE;
+        if shield.is_broken() {
+            bolts.explains_loss(entity, DamageLayer::Shield, time.elapsed_secs());
+            impacts.write(ShieldImpact::Break { entity });
+        } else if !worn_by_laser
+            && !bolts.explains_loss(entity, DamageLayer::Shield, time.elapsed_secs())
+        {
+            impacts.write(ShieldImpact::Knock { entity });
         }
-        shown.0 = shield.charge;
     }
 }
 
-/// A child of the shielded entity, so it is drawn only in the views whose player sees it
-/// (`render::apply_sight`): a shimmer never reveals a ship (PLAN §7.4).
-/// A hit by a shot is shown where it struck (`show_shield_strikes`), so only other hits
-/// shimmer all around.
-#[allow(clippy::too_many_arguments)]
+fn show_shield_strikes(
+    mut landed: MessageReader<ShotLanded>,
+    mut shielded: Query<(
+        &Position,
+        &Transform,
+        &Shield,
+        &ShieldOutline,
+        &mut ShieldBubble,
+    )>,
+) {
+    for shot in landed.read() {
+        if shot.surface != HitSurface::Shield {
+            continue;
+        }
+        let Ok((center, transform, shield, outline, mut bubble)) = shielded.get_mut(shot.target)
+        else {
+            continue;
+        };
+        let local = transform.rotation.inverse() * (shot.at - center.0).extend(0.0);
+        let mut look = StrikeLook::for_charge(shield.fraction());
+        // Wider on a big shield, or it would be lost on it.
+        look.reach *= outline.depth().max(1.0).sqrt();
+        bubble.strike(local.truncate(), look, shot.seed);
+        bubble.light_up(Film {
+            brightness: look.film,
+            secs: look.secs,
+        });
+    }
+}
+
 fn show_shield_impacts(
     mut impacts: MessageReader<ShieldImpact>,
-    strikes: Query<&ProjectileHit>,
-    shielded: Query<(&Transform, Option<&ShipStats>)>,
-    config: Res<TransportConfig>,
+    mut shielded: Query<(
+        &Transform,
+        &ShieldOutline,
+        &mut ShieldBubble,
+        Has<ShipStats>,
+    )>,
     hit_assets: Res<HitAssets>,
-    scene_buffers: Res<SceneBuffers>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<SceneMaterial>>,
     mut commands: Commands,
 ) {
     for impact in impacts.read() {
-        let (ShieldImpact::Hit { entity } | ShieldImpact::Break { entity }) = *impact;
-        let Ok((transform, ship)) = shielded.get(entity) else {
+        let (ShieldImpact::Knock { entity } | ShieldImpact::Break { entity }) = *impact;
+        let Ok((transform, outline, mut bubble, is_ship)) = shielded.get_mut(entity) else {
             continue;
         };
-        let outline = ShieldOutline::of(ship, &config);
-        let ring = meshes.add(outline.ring_mesh());
-        let seed = entity.to_bits() as u32;
-        match *impact {
-            ShieldImpact::Hit { .. } => {
-                let struck = strikes
-                    .iter()
-                    .any(|hit| hit.target == entity && hit.surface == HitSurface::Shield);
-                if struck {
-                    continue;
-                }
-                let effect = ShieldEffect::new(
-                    &mut materials,
-                    &scene_buffers,
-                    SHIMMER_COLOR,
-                    SHIMMER_SECS,
-                    1.0,
-                    0.0,
-                    seed,
-                );
-                effect.spawn(&mut commands, entity, ring, outline);
-            }
+        match impact {
+            ShieldImpact::Knock { .. } => bubble.light_up(SHIMMER),
             ShieldImpact::Break { .. } => {
-                let burst = match ship {
-                    Some(_) => SHIP_BURST,
-                    None => TRANSPORT_BURST,
-                };
-                let color = BURST_COLOR * burst.brightness;
-                let effect = ShieldEffect::new(
-                    &mut materials,
-                    &scene_buffers,
-                    color,
-                    burst.secs,
-                    burst.growth,
-                    0.0,
-                    seed,
-                );
-                effect.spawn(&mut commands, entity, ring, outline);
-                let perimeter = outline.perimeter();
-                for spark in 0..burst.sparks {
-                    let (point, normal) =
-                        outline.at(perimeter * spark as f32 / burst.sparks as f32);
-                    let outward = (transform.rotation * normal.extend(0.0)).truncate();
+                let look = BurstLook::of(is_ship);
+                for spark in 0..look.sparks {
+                    let angle = std::f32::consts::TAU * spark as f32 / look.sparks as f32;
+                    let outward = transform.rotation * Vec2::from_angle(angle).extend(0.0);
                     let sparks = spawn_shield_sparks(
                         &mut commands,
                         &hit_assets,
-                        point.extend(outline.z),
-                        outward,
+                        outline.at_angle(angle).extend(outline.z),
+                        outward.truncate(),
                         2.0,
-                        seed ^ spark,
+                        entity.to_bits() as u32 ^ spark,
                     );
                     commands.entity(entity).add_child(sparks);
                 }
-                if burst.flash > 0.0 {
-                    let flash = commands
-                        .spawn((
-                            Name::new("Shield break flash"),
-                            LightPool {
-                                radius: BURST_FLASH_REACH,
-                                brightness: burst.flash,
-                                color: BURST_COLOR * 0.4,
-                            },
-                            FadingFlash {
-                                peak: burst.flash,
-                                age: 0.0,
-                                duration: burst.secs,
-                            },
-                            Transform::from_xyz(0.0, 0.0, outline.z),
-                            ExpiresAfter(Timer::from_seconds(burst.secs, TimerMode::Once)),
-                        ))
-                        .id();
-                    commands.entity(entity).add_child(flash);
-                }
+                let secs = look.secs;
+                bubble.burst = Some(Fading::new(look, secs));
             }
         }
     }
 }
 
-/// The part of the outline a shot struck lights up, turned with the ship or transport,
-/// looking as strong as the charge left (`StrikeLook`).
-#[allow(clippy::too_many_arguments)]
-fn show_shield_strikes(
-    strikes: Query<(Entity, &ProjectileHit, &Position), Added<ProjectileHit>>,
-    shielded: Query<(&Position, &Transform, &Shield, Option<&ShipStats>)>,
-    config: Res<TransportConfig>,
-    scene_buffers: Res<SceneBuffers>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<SceneMaterial>>,
-    mut commands: Commands,
+fn show_recharged_shields(
+    mut effects: MessageReader<ItemTookEffect>,
+    mut bubbles: Query<&mut ShieldBubble>,
 ) {
-    for (hit_entity, hit, position) in &strikes {
-        if hit.surface != HitSurface::Shield {
-            continue;
+    for effect in effects.read() {
+        if effect.kind == ItemKind::ShieldCharge
+            && let Ok(mut bubble) = bubbles.get_mut(effect.ship)
+        {
+            bubble.light_up(RECHARGED);
         }
-        let Ok((center, transform, shield, ship)) = shielded.get(hit.target) else {
-            continue;
-        };
-        let outline = ShieldOutline::of(ship, &config);
-        let struck = onto_shield(
-            position.0,
-            hit.direction,
-            center.0,
-            transform.rotation,
-            &outline,
-        ) - center.0;
-        let local = (transform.rotation.inverse() * struck.extend(0.0)).truncate();
-        let look = StrikeLook::for_charge(shield.fraction());
-        let mesh =
-            meshes.add(outline.band_mesh(outline.along(local), look.half_length, look.width, true));
-        let seed = hit_entity.to_bits() as u32;
-        let effect = ShieldEffect::new(
-            &mut materials,
-            &scene_buffers,
-            STRIKE_COLOR * look.brightness,
-            look.secs,
-            1.0,
-            look.flicker,
-            seed,
-        );
-        effect.spawn(&mut commands, hit.target, mesh, outline);
     }
 }
 
-/// A nearly empty shield crackles between hits: short flickering arcs at random places on
+/// A nearly empty shield crackles between hits: short flickering flares at random places on
 /// its outline, more often the emptier it is.
-#[allow(clippy::too_many_arguments)]
 fn crackle_weak_shields(
     time: Res<Time>,
     frame: Res<FrameCount>,
-    shielded: Query<(Entity, &Shield, Option<&ShipStats>)>,
-    config: Res<TransportConfig>,
-    scene_buffers: Res<SceneBuffers>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<SceneMaterial>>,
-    mut commands: Commands,
+    mut shielded: Query<(Entity, &Shield, &ShieldOutline, &mut ShieldBubble)>,
 ) {
-    for (entity, shield, ship) in &shielded {
+    for (entity, shield, outline, mut bubble) in &mut shielded {
         if shield.is_broken() || shield.fraction() >= CRACKLE_BELOW {
             continue;
         }
         let seed =
             (entity.to_bits() as u32).wrapping_mul(0x9E37_79B9) ^ frame.0.wrapping_mul(0x85EB_CA6B);
-        let mut random = xorshift(seed);
+        let mut random = xorshift(seed | 1);
         let rate = CRACKLE_RATE * (1.0 - shield.fraction() / CRACKLE_BELOW);
         if random() >= rate * time.delta_secs() {
             continue;
         }
-        let outline = ShieldOutline::of(ship, &config);
-        let look = CRACKLE_LOOK;
-        let mesh = meshes.add(outline.band_mesh(
-            random() * outline.perimeter(),
-            look.half_length,
-            look.width,
-            true,
-        ));
-        let effect = ShieldEffect::new(
-            &mut materials,
-            &scene_buffers,
-            STRIKE_COLOR * look.brightness,
-            look.secs,
-            1.0,
-            look.flicker,
-            seed,
-        );
-        effect.spawn(&mut commands, entity, mesh, outline);
+        let at = outline.at_angle(random() * std::f32::consts::TAU);
+        bubble.strike(at, CRACKLE_LOOK, seed);
+        bubble.light_up(Film {
+            brightness: CRACKLE_LOOK.film,
+            secs: CRACKLE_LOOK.secs,
+        });
     }
 }
 
-impl ShieldEffect {
-    fn new(
-        materials: &mut Assets<SceneMaterial>,
-        scene_buffers: &SceneBuffers,
-        color: LinearRgba,
-        duration: f32,
-        growth: f32,
-        flicker: f32,
-        seed: u32,
-    ) -> Self {
-        let material = materials.add(scene_material(
-            scene_buffers,
-            additive_glow(color),
-            SightFog::Fogged,
-        ));
-        Self {
-            material,
-            color,
-            age: 0.0,
-            duration,
-            growth,
-            flicker,
-            seed,
-        }
-    }
-
-    /// As a child of `shielded`, showing `mesh` (in its local space) at the outline's height.
-    fn spawn(
-        self,
-        commands: &mut Commands,
-        shielded: Entity,
-        mesh: Handle<Mesh>,
-        outline: ShieldOutline,
-    ) {
-        let material = self.material.clone();
-        let effect = commands
-            .spawn((
-                Name::new("Shield effect"),
-                self,
-                Mesh3d(mesh),
-                MeshMaterial3d(material),
-                Transform::from_xyz(0.0, 0.0, outline.z),
-            ))
-            .id();
-        commands.entity(shielded).add_child(effect);
-    }
-}
-
-fn fade_shield_effects(
+/// Ages what each bubble shows and draws it; a bubble with nothing to show is hidden.
+fn draw_shields(
     time: Res<Time>,
-    mut effects: Query<(Entity, &mut ShieldEffect, &mut Transform)>,
-    mut materials: ResMut<Assets<SceneMaterial>>,
-    mut commands: Commands,
+    tick: Res<SimTick>,
+    config: Res<ItemConfig>,
+    mut shielded: Query<(&mut ShieldBubble, &ShieldOutline, &Shield, Option<&ItemUse>)>,
+    mut panels: Query<(
+        &MeshMaterial3d<ShieldMaterial>,
+        &mut Visibility,
+        &mut LightPool,
+    )>,
+    mut materials: ResMut<Assets<ShieldMaterial>>,
 ) {
-    for (entity, mut effect, mut transform) in &mut effects {
-        effect.age += time.delta_secs();
-        let progress = effect.age / effect.duration;
-        if progress >= 1.0 {
-            commands.entity(entity).despawn();
+    let delta = time.delta_secs();
+    for (mut bubble, outline, shield, item_use) in &mut shielded {
+        let bubble = &mut *bubble;
+        bubble.strikes.retain_mut(|strike| strike.advance(delta));
+        bubble.films.retain_mut(|film| film.advance(delta));
+        bubble.burst.take_if(|burst| !burst.advance(delta));
+        bubble
+            .recharge
+            .follow(item_use, ItemKind::ShieldCharge, &tick, &config, delta);
+
+        let Ok((material, mut visibility, mut light)) = panels.get_mut(bubble.panel) else {
+            continue;
+        };
+        let idle = bubble.strikes.is_empty()
+            && bubble.films.is_empty()
+            && bubble.burst.is_none()
+            && !bubble.recharge.shows();
+        if idle {
+            visibility.set_if_neq(Visibility::Hidden);
+            if light.brightness != 0.0 {
+                light.brightness = 0.0;
+            }
             continue;
         }
-        let expansion = 1.0 - (1.0 - progress).powi(3);
-        let scale = 1.0 + (effect.growth - 1.0) * expansion;
-        transform.scale = Vec3::new(scale, scale, 1.0);
-        let flicker_step = (effect.age * FLICKER_HZ) as u32;
-        let flicker =
-            1.0 - effect.flicker * xorshift(effect.seed ^ flicker_step.wrapping_mul(0x2545_F491))();
-        if let Some(mut material) = materials.get_mut(&effect.material) {
-            material.base.base_color = (effect.color * (1.0 - progress).powi(2) * flicker).into();
+        visibility.set_if_neq(Visibility::Inherited);
+        let Some(mut material) = materials.get_mut(&material.0) else {
+            continue;
+        };
+        let params = &mut material.params;
+        params.strikes = [Vec4::ZERO; MAX_STRIKES];
+        for (packed, strike) in params.strikes.iter_mut().zip(&bubble.strikes) {
+            let Strike { at, look, .. } = strike.look;
+            let reach = look.reach * 0.5.lerp(STRIKE_SPREAD, strike.progress().sqrt());
+            *packed = Vec4::new(at.x, at.y, look.brightness * strike.level(), reach);
         }
+        params.strike_count = bubble.strikes.len() as u32;
+        // The brightest counts, so rapid fire doesn't pile up to a glare.
+        let film = |film: &Fading<Film>| film.look.brightness * film.left();
+        params.film = bubble.films.iter().map(film).fold(0.0, f32::max);
+        params.weakness = 1.0 - shield.fraction();
+        (params.burst_growth, params.burst) = match &bubble.burst {
+            Some(burst) => {
+                let flown = 1.0 - (1.0 - burst.progress()).powi(3);
+                (burst.look.growth * flown, burst.left())
+            }
+            None => (0.0, 0.0),
+        };
+        params.recharge = bubble.recharge.level;
+        let length = outline.bounds.inflate(outline.margin);
+        params.recharge_front = length.min.y.lerp(length.max.y, bubble.recharge.progress);
+        params.seconds = time.elapsed_secs_wrapped();
+        light.brightness =
+            FILM_LIGHT * params.film.max(params.recharge) + BURST_LIGHT * params.burst;
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use lightyear::prelude::Tick;
+
     use super::*;
 
-    const SHIP_RADIUS: f32 = ShieldOutline::SHIP.radius;
-
-    #[test]
-    fn a_shield_hit_shows_where_the_shot_crossed_the_ring() {
-        let outline = ShieldOutline::SHIP;
-        // Shot flying +Y, hitting the hull 1 m below the centre.
-        let at = onto_shield(
-            Vec2::new(0.0, -1.0),
-            Dir2::Y,
-            Vec2::ZERO,
-            Quat::IDENTITY,
-            &outline,
-        );
-        assert!((at - Vec2::new(0.0, -SHIP_RADIUS)).length() < 1e-4, "{at}");
-        // Off-centre: still on the ring, on the near side.
-        let at = onto_shield(
-            Vec2::new(1.0, -1.0),
-            Dir2::Y,
-            Vec2::ZERO,
-            Quat::IDENTITY,
-            &outline,
-        );
-        assert!(
-            (at.length() - SHIP_RADIUS).abs() < 1e-4 && at.y < -1.0,
-            "{at}"
-        );
+    fn ship_outline() -> (ShieldOutline, Vec<Vec2>) {
+        let modules = ModuleConfig::default();
+        let stats = ShipStats::new(&StockFitting::Heavy.fitting(), &modules);
+        (
+            ShieldOutline::ship(&stats, &modules),
+            stats.outline(&modules),
+        )
     }
 
     #[test]
-    fn a_transport_shield_hugs_its_hull_and_takes_shots_on_it() {
+    fn a_shield_follows_the_hull_closely_with_all_of_it_inside() {
+        let (ship, hull) = ship_outline();
         let config = TransportConfig::default();
-        let outline = ShieldOutline::transport(&config);
-        // Every hull corner is inside, and the outline stays close to the hull.
-        for corner in [
-            Vec2::ONE,
-            Vec2::NEG_ONE,
-            Vec2::X - Vec2::Y,
-            Vec2::Y - Vec2::X,
-        ] {
-            let distance = outline.signed_distance(corner * config.half_size);
-            assert!(
-                distance < 0.0 && distance > -1.0,
-                "corner {corner}: {distance}"
-            );
+        let half = config.half_size;
+        let corners = vec![half, -half, half * Vec2::new(-1.0, 1.0)];
+        for (outline, corners) in [(ship, hull), (ShieldOutline::transport(&config), corners)] {
+            for corner in corners {
+                let distance = outline.signed_distance(corner);
+                assert!(
+                    distance < -0.1 && distance > -1.3,
+                    "corner {corner}: {distance}"
+                );
+            }
         }
-        // A shot from the side, on a transport turned a quarter: it lands off the hull's
-        // flank, which now faces -Y.
-        let rotation = Quat::from_rotation_z(FRAC_PI_2);
-        let position = Vec2::new(10.0, 5.0);
-        let at = onto_shield(
-            position + Vec2::new(0.0, -config.half_size.x),
-            Dir2::Y,
-            position,
-            rotation,
-            &outline,
-        );
-        let expected = position - Vec2::Y * (config.half_size.x + ShieldOutline::TRANSPORT_MARGIN);
-        assert!(at.distance(expected) < 1e-3, "{at} vs {expected}");
     }
 
     #[test]
-    fn walking_the_outline_and_finding_a_point_on_it_agree() {
-        let outline = ShieldOutline::transport(&TransportConfig::default());
-        let perimeter = outline.perimeter();
-        for step in 0..40 {
-            let along = perimeter * step as f32 / 40.0;
-            let (point, normal) = outline.at(along);
-            assert!(
-                outline.signed_distance(point).abs() < 1e-3,
-                "on the outline at {along}"
-            );
-            assert!(
-                outline.signed_distance(point + normal * 0.1) > 0.0,
-                "the normal points out at {along}"
-            );
-            let found = outline.along(point);
-            let gap = (found - along).abs().min(perimeter - (found - along).abs());
-            assert!(gap < 1e-3, "{along} found at {found}");
-        }
+    fn a_shield_hit_shows_where_the_shot_crossed_the_outline() {
+        let (outline, _) = ship_outline();
+        // From the side, on a ship turned a quarter: its flank faces -Y.
+        let rotation = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let position = Vec2::new(10.0, 5.0);
+        let at = onto_shield(position, Dir2::Y, position, rotation, &outline);
+        let local = (rotation.inverse() * (at - position).extend(0.0)).truncate();
+        assert!(outline.signed_distance(local).abs() < 1e-3, "{local}");
+        assert!((at.x - position.x).abs() < 1e-3 && at.y < position.y - 0.5);
     }
 
     #[test]
     fn a_weak_shield_strikes_bigger_dimmer_and_flickering() {
         let (strong, weak) = (StrikeLook::for_charge(1.0), StrikeLook::for_charge(0.1));
-        assert!(weak.half_length > strong.half_length && weak.brightness < strong.brightness);
+        assert!(weak.reach > strong.reach && weak.brightness < strong.brightness);
         assert!(strong.flicker == 0.0 && weak.flicker > 0.5);
+    }
+
+    fn detector() -> App {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<LaserTargets>()
+            .init_resource::<UnseenBoltDamage>()
+            .add_message::<ShotLanded>()
+            .add_message::<ShieldImpact>()
+            .add_systems(Update, (detect_landed_shots, detect_shield_impacts).chain());
+        app
+    }
+
+    fn impacts(app: &mut App) -> Vec<ShieldImpact> {
+        app.update();
+        app.world_mut()
+            .resource_mut::<Messages<ShieldImpact>>()
+            .drain()
+            .collect()
+    }
+
+    #[test]
+    fn a_bolts_loss_is_left_to_the_shot_and_a_bumps_is_a_knock() {
+        let mut app = detector();
+        let ship = app.world_mut().spawn(Shield::new(100.0)).id();
+        impacts(&mut app);
+        let lose = |app: &mut App, amount: f32| {
+            app.world_mut().get_mut::<Shield>(ship).unwrap().charge -= amount;
+        };
+
+        app.world_mut().spawn((
+            ProjectileHit {
+                target: ship,
+                surface: HitSurface::Shield,
+                direction: Dir2::Y,
+                kind: ProjectileKind::Bolt,
+                until_tick: 16,
+            },
+            Position::default(),
+        ));
+        lose(&mut app, 10.0);
+        assert_eq!(impacts(&mut app), []);
+
+        // Though the bolt's `ProjectileHit` is still there.
+        lose(&mut app, 10.0);
+        assert_eq!(impacts(&mut app), [ShieldImpact::Knock { entity: ship }]);
+        lose(&mut app, 80.0);
+        assert_eq!(impacts(&mut app), [ShieldImpact::Break { entity: ship }]);
+    }
+
+    #[test]
+    fn only_the_confirmed_charge_counts_where_it_is_predicted() {
+        let mut app = detector();
+        let mut confirmed = ConfirmedHistory::<Shield>::default();
+        confirmed.insert_present(Tick(1), Shield::new(100.0));
+        let ship = app.world_mut().spawn((Shield::new(100.0), confirmed)).id();
+        impacts(&mut app);
+
+        // Predicted, taken back by a rollback and predicted again.
+        for charge in [60.0, 100.0, 60.0] {
+            app.world_mut().get_mut::<Shield>(ship).unwrap().charge = charge;
+            assert_eq!(impacts(&mut app), []);
+        }
+        let hit = Shield {
+            charge: 60.0,
+            max: 100.0,
+        };
+        app.world_mut()
+            .get_mut::<ConfirmedHistory<Shield>>(ship)
+            .unwrap()
+            .insert_present(Tick(2), hit);
+        assert_eq!(impacts(&mut app), [ShieldImpact::Knock { entity: ship }]);
+        assert_eq!(impacts(&mut app), []);
     }
 }

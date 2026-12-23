@@ -10,6 +10,7 @@ mod button_labels;
 mod camera;
 mod canister;
 mod child_server;
+mod confirmed;
 mod crystals;
 mod debug;
 mod device_takeover;
@@ -31,6 +32,7 @@ mod icons;
 mod identity;
 mod input;
 mod inventory_overlay;
+mod item_effects;
 mod item_menu;
 mod key_hints;
 mod laser;
@@ -129,7 +131,7 @@ fn main() -> AppExit {
             ),
             fog::plugin,
             crystals::plugin,
-            shield::plugin,
+            (shield::plugin, item_effects::plugin),
             debug::plugin,
             hud::plugin,
             (item_menu::plugin, inventory_overlay::plugin),

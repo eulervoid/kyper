@@ -40,8 +40,15 @@ use kyper_sim::{
     seeker::Seeker,
 };
 
+use lightyear::prelude::ConfirmedHistory;
+
 use crate::{
-    GameState, LocalShip, ram::RamHit, rock_dust::CrumbledRock, shield::ShieldImpact,
+    GameState, LocalShip,
+    confirmed::confirmed_state,
+    hit::{DamageLayer, ShotLanded, UnseenBoltDamage, detect_landed_shots},
+    ram::RamHit,
+    rock_dust::CrumbledRock,
+    shield::ShieldImpact,
     shot::ShotFired,
 };
 use thruster::ThrusterNode;
@@ -63,9 +70,10 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 (start_and_stop_loops, drive_loops).chain(),
+                play_landed_shots,
                 play_shield_impacts,
                 play_ram_hits,
-                play_health_hits,
+                play_health_hits.after(detect_landed_shots),
                 play_container_breaches,
                 play_sim_explosions,
                 (
@@ -225,11 +233,16 @@ enum SoundFile {
     ChargedShot,
     /// A grenade launcher's shell leaving the barrel.
     LauncherShot,
+    /// A cannon's bolt landing on a shield, a hull and rock.
+    ShieldImpact,
+    HullImpact,
+    RockImpact,
+    /// A bump or a blast on a shield.
     ShieldHit,
     ShieldBreak,
-    /// A hit on a ship's hull, or on anything else with health that isn't rock.
+    /// Anything but a bolt hitting a ship's hull, or anything else with health that isn't rock.
     HullHit,
-    /// A shot or a hard knock chipping an asteroid.
+    /// A hard knock or a blast chipping an asteroid.
     RockHit,
     /// An asteroid knocking into something.
     RockBump,
@@ -245,10 +258,13 @@ enum SoundFile {
 }
 
 impl SoundFile {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 16] = [
         Self::Shot,
         Self::ChargedShot,
         Self::LauncherShot,
+        Self::ShieldImpact,
+        Self::HullImpact,
+        Self::RockImpact,
         Self::ShieldHit,
         Self::ShieldBreak,
         Self::HullHit,
@@ -269,12 +285,14 @@ impl SoundFile {
             Self::ChargedShot => ("kenney/laserLarge", 5),
             // A placeholder: the rock hits, played slow, make a muffled thump.
             Self::LauncherShot => ("sonniss/rock_hit", 7),
+            Self::ShieldImpact => ("sonniss/shield_impact", 5),
+            Self::HullImpact => ("sonniss/hull_impact", 5),
             Self::ShieldHit => ("sonniss/shield_hit", 1),
             Self::ShieldBreak => ("sonniss/shield_break", 1),
             // Ram hits play the metal impacts slow and loud, break-ups in between.
             Self::HullHit | Self::RamHit | Self::Breakup => ("kenney/impactMetal", 5),
             // Single hits cut from one recording of rocks landing; a bump plays them slower.
-            Self::RockHit | Self::RockBump => ("sonniss/rock_hit", 7),
+            Self::RockHit | Self::RockBump | Self::RockImpact => ("sonniss/rock_hit", 7),
             Self::Explosion => ("sonniss/explosion", 1),
             Self::MineArmed => ("sonniss/mine_armed", 1),
             Self::ScavengerSpots => ("sonniss/scavenger_spots", 1),
@@ -296,6 +314,20 @@ impl SoundFile {
             },
             Self::LauncherShot => Mix {
                 volume: 0.9,
+                hearing_range: NoiseKind::Shot.hearing_range(),
+            },
+            // At the source all three about as loud as a shot or a little louder, so that the
+            // shooter hears them land at a distance; the recordings of rocks are quiet.
+            Self::ShieldImpact => Mix {
+                volume: 0.7,
+                hearing_range: NoiseKind::Shot.hearing_range(),
+            },
+            Self::HullImpact => Mix {
+                volume: 0.8,
+                hearing_range: NoiseKind::Shot.hearing_range(),
+            },
+            Self::RockImpact => Mix {
+                volume: 1.6,
                 hearing_range: NoiseKind::Shot.hearing_range(),
             },
             // Hits come in bursts: a burst sits a little under one of shots or hull hits.
@@ -915,6 +947,33 @@ fn play_crumbling_rocks(mut crumbled: MessageReader<CrumbledRock>, mut sounds: O
     }
 }
 
+/// A cannon's bolt landing, where it hit: a crackling zap on a shield, a clang with a thump
+/// behind it on a hull, stone cracking on rock; louder and deeper the more the shot was
+/// charged. Shells and rockets are heard by their blast.
+fn play_landed_shots(mut landed: MessageReader<ShotLanded>, mut sounds: OneShots) {
+    for shot in landed.read() {
+        let charge = match shot.kind {
+            ProjectileKind::Bolt => 0.0,
+            ProjectileKind::Charged { charge } => charge,
+            ProjectileKind::Shell | ProjectileKind::Rocket | ProjectileKind::EmpRocket => continue,
+        };
+        let file = match shot.surface {
+            HitSurface::Shield => SoundFile::ShieldImpact,
+            HitSurface::Hull => SoundFile::HullImpact,
+            HitSurface::Rock => SoundFile::RockImpact,
+        };
+        // Bolts of a burst land with similar seeds: spread them over the variations.
+        let seed = (u64::from(shot.seed).wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 32;
+        sounds.play(
+            file,
+            shot.at,
+            Playing::new(seed)
+                .level(0.8 + 0.6 * charge)
+                .speed(0.95 - 0.25 * f64::from(charge) + wobble(seed)),
+        );
+    }
+}
+
 /// How much louder a transport's shield breaks than a ship's.
 const TRANSPORT_SHIELD_BREAK_LEVEL: f32 = 2.0;
 
@@ -924,14 +983,14 @@ fn play_shield_impacts(
     mut sounds: OneShots,
 ) {
     for &impact in impacts.read() {
-        let (ShieldImpact::Hit { entity } | ShieldImpact::Break { entity }) = impact;
+        let (ShieldImpact::Knock { entity } | ShieldImpact::Break { entity }) = impact;
         let Ok((position, is_transport)) = shielded.get(entity) else {
             continue;
         };
         let (file, speed, level) = match impact {
             // A short electronic sweep; the break, an electric arc crackling out: a
             // transport's, deeper and louder.
-            ShieldImpact::Hit { .. } => (SoundFile::ShieldHit, 1.0, 1.0),
+            ShieldImpact::Knock { .. } => (SoundFile::ShieldHit, 1.0, 1.0),
             ShieldImpact::Break { .. } if is_transport => {
                 (SoundFile::ShieldBreak, 0.7, TRANSPORT_SHIELD_BREAK_LEVEL)
             }
@@ -1163,25 +1222,39 @@ struct HeardHealth(f32);
 /// Damage that loses this much health or more plays at full level.
 const LOUDEST_HIT: f32 = 30.0;
 
-/// A rock chipped by a shot or a knock, or a hull (a ship's, a sentry's, a transport's or
+/// A rock chipped by a knock or a blast, or a hull (a ship's, a sentry's, a transport's or
 /// one of its containers) taking damage, also only a part of it: from the replicated
-/// health, like the shield's sounds.
+/// health, like the shield's sounds. Not by a bolt, which [`play_landed_shots`] plays.
 fn play_health_hits(
     mut hit: Query<
         (
             Entity,
-            &Health,
-            Option<&HitZones>,
-            Option<&PartConditions>,
+            (&Health, Option<&ConfirmedHistory<Health>>),
+            Option<(&HitZones, Option<&ConfirmedHistory<HitZones>>)>,
+            Option<(&PartConditions, Option<&ConfirmedHistory<PartConditions>>)>,
             &Position,
             Option<&mut HeardHealth>,
             Has<Asteroid>,
         ),
-        Or<(Changed<Health>, Changed<HitZones>, Changed<PartConditions>)>,
+        Or<(
+            Changed<Health>,
+            Changed<HitZones>,
+            Changed<PartConditions>,
+            Changed<ConfirmedHistory<Health>>,
+            Changed<ConfirmedHistory<HitZones>>,
+            Changed<ConfirmedHistory<PartConditions>>,
+        )>,
     >,
+    time: Res<Time>,
+    mut bolts: ResMut<UnseenBoltDamage>,
     mut sounds: OneShots,
 ) {
     for (entity, health, zones, parts, position, heard, is_rock) in &mut hit {
+        let Some(health) = confirmed_state(health.0, health.1) else {
+            continue;
+        };
+        let zones = zones.and_then(|(zones, confirmed)| confirmed_state(zones, confirmed));
+        let parts = parts.and_then(|(parts, confirmed)| confirmed_state(parts, confirmed));
         let current = health.current
             + zones.map_or(0.0, |zones| {
                 zones.0.iter().map(|zone| zone.health.current).sum()
@@ -1193,7 +1266,7 @@ fn play_health_hits(
         };
         let lost = heard.0 - current;
         heard.0 = current;
-        if lost <= 0.0 {
+        if lost <= 0.0 || bolts.explains_loss(entity, DamageLayer::Body, time.elapsed_secs()) {
             continue;
         }
         let file = if is_rock {

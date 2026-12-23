@@ -55,6 +55,8 @@ pub struct DrillConfig {
     /// A unit goes into the hold every this many ticks, the first this long after the
     /// spin-up.
     pub unit_ticks: u32,
+    /// Share of the reserve it uses up that ends up in the hold.
+    pub efficiency: f32,
     /// How long (ticks) the bit and arms take to pull back, still clamped.
     pub release_ticks: u32,
     /// What pull tears the ship off its rock: a beam can, a hit can't.
@@ -75,6 +77,7 @@ impl Default for DrillConfig {
             clamp_ticks: 32,
             spin_up_ticks: 64,
             unit_ticks: 24,
+            efficiency: 0.5,
             release_ticks: 48,
             strength: WeldStrength {
                 break_force: 400.0,
@@ -526,6 +529,7 @@ fn run_drills(
                         &hold_config,
                         &mut deposits,
                         weld.asteroid,
+                        config.efficiency,
                     );
                 if !held {
                     Drill::Idle
@@ -549,7 +553,7 @@ fn run_drills(
     }
 }
 
-/// Moves a unit from the rock's deposit into the hold; returns whether drilling can go on
+/// Mines a unit of the rock's deposit into the hold at `efficiency`; returns whether drilling can go on
 /// (there was a unit and room for it).
 fn drill_unit(
     hold: &mut Hold,
@@ -557,6 +561,7 @@ fn drill_unit(
     hold_config: &HoldConfig,
     deposits: &mut Query<&mut CrystalDeposit>,
     rock: Entity,
+    efficiency: f32,
 ) -> bool {
     let Ok(mut deposit) = deposits.get_mut(rock) else {
         return false;
@@ -564,7 +569,7 @@ fn drill_unit(
     if deposit.reserve == 0 || hold.room_for_crystals(hold_config) == 0 {
         return false;
     }
-    let unit = deposit.extract(1);
+    let unit = deposit.mine_unit(efficiency);
     tally.drilled.add(hold.add_crystals(unit, hold_config));
     deposit.reserve > 0 && hold.room_for_crystals(hold_config) > 0
 }

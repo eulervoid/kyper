@@ -4,7 +4,8 @@
 //! welded onto the rock there ([`crate::weld`]) and drills a unit every `unit_ticks` into
 //! its store. Each time the store holds a canister's worth, and once more when the vein
 //! runs dry, it pushes the store out as a full canister ([`crate::canister`]), loose
-//! beside it, for whoever comes for it. The ship that set it stays free to fly, so a rig is
+//! beside it, for whoever comes for it. It drills faster than a ship and gets more out of
+//! the vein ([`RigConfig::efficiency`]). The ship that set it stays free to fly, so a rig is
 //! an operation to guard: it is loud ([`crate::noise`]), it can be shot, and a beam that
 //! pulls it hard enough tears it off, after which it drills nothing. While it drills, its
 //! work lights are a [`LightSource`]: it lights itself and whoever comes near it for every
@@ -41,6 +42,8 @@ pub struct RigConfig {
     pub vein_reach: f32,
     /// A unit goes into the store every this many ticks.
     pub unit_ticks: u32,
+    /// Share of the reserve it uses up that ends up in its store.
+    pub efficiency: f32,
     /// Units it pushes out in each canister.
     pub canister_units: u32,
     pub half_size: Vec2,
@@ -58,8 +61,9 @@ impl Default for RigConfig {
         Self {
             reach: 12.0,
             vein_reach: 1.5,
-            unit_ticks: 64,
-            canister_units: 20,
+            unit_ticks: 16,
+            efficiency: 0.8,
+            canister_units: 40,
             half_size: Vec2::new(1.2, 1.0),
             density: 3.0,
             max_health: 160.0,
@@ -290,7 +294,7 @@ fn release_rigs(
     }
 }
 
-/// Every `unit_ticks` a drilling rig takes a unit from its vein into its store. A full
+/// Every `unit_ticks` a drilling rig mines a unit of its vein into its store. A full
 /// store, or the last of a dry vein, goes out as a canister beside the rig.
 fn run_rigs(
     mut commands: Commands,
@@ -310,7 +314,7 @@ fn run_rigs(
         let Ok(mut deposit) = deposits.get_mut(weld.asteroid) else {
             continue;
         };
-        let unit = deposit.extract(1);
+        let unit = deposit.mine_unit(config.efficiency);
         rig.store.add(unit);
         let full = rig.store.units() >= config.canister_units;
         let dry = deposit.reserve == 0 && !rig.store.is_empty();

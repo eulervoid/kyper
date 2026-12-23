@@ -6689,6 +6689,37 @@ fn ai_hunter_raids_where_a_prospector_mines() {
     }
 }
 
+/// Between a vein in the starlight and one like it a little farther off in a shadow, a
+/// ghost takes the dark one, a prospector the near one.
+#[test]
+fn ai_ghost_mines_in_the_dark_where_a_prospector_mines_in_the_light() {
+    for temperament in [Temperament::Ghost, Temperament::Prospector] {
+        let mut app = empty_app();
+        app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
+        let lit = spawn_test_asteroid(&mut app, Vec2::new(0.0, 25.0), 3.0);
+        let dark = spawn_test_asteroid(&mut app, Vec2::new(0.0, -30.0), 3.0);
+        // Between the star and where a pilot drills the dark one, on the vein's side.
+        spawn_test_asteroid(&mut app, Vec2::new(14.0, -38.0), 8.0);
+        app.update();
+        for rock in [lit, dark] {
+            set_vein(&mut app, rock, CrystalKind::Common, 40);
+        }
+        settle(&mut app);
+        let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+        temper(&mut app, ai, temperament);
+        run_until(&mut app, 32, |_| false);
+        let asteroid = match temperament {
+            Temperament::Ghost => dark,
+            _ => lit,
+        };
+        assert_eq!(
+            ai_goal(&app, ai),
+            AiGoal::Mine { asteroid },
+            "{temperament:?}"
+        );
+    }
+}
+
 /// An even fight a hunter takes, and a scavenger runs from.
 #[test]
 fn ai_hunter_fights_where_a_scavenger_flees() {
@@ -7001,11 +7032,17 @@ fn print_scores_by_temperament(scores: &[MatchScore]) {
         let ticks: u32 = pilots.iter().flat_map(|p| p.goal_ticks.values()).sum();
         format!("{:.0}", ticks as f64 / 64.0 / pilots.len() as f64)
     });
-    row("in the dark under way", &|pilots| {
-        let dark: u32 = pilots.iter().map(|p| p.looks.0).sum();
-        let all: u32 = pilots.iter().map(|p| p.looks.1).sum();
-        format!("{:.1}%", dark as f64 * 100.0 / all.max(1) as f64)
-    });
+    for (label, at_drill) in [("hidden under way", false), ("hidden at the drill", true)] {
+        row(label, &|pilots| {
+            let looks = pilots
+                .iter()
+                .flat_map(|pilot| &pilot.looks)
+                .filter(|look| look.at_drill == at_drill);
+            let all = looks.clone().count();
+            let hidden = looks.filter(|look| look.hidden).count();
+            format!("{:.1}%", hidden as f64 * 100.0 / all.max(1) as f64)
+        });
+    }
     let goals: std::collections::BTreeSet<&str> = scores
         .iter()
         .flat_map(|score| score.goal_ticks.keys().copied())
@@ -7027,8 +7064,16 @@ struct PilotScore {
     fate: ShipFate,
     kills: u32,
     goal_ticks: std::collections::BTreeMap<&'static str, u32>,
-    /// Of the times it was looked at while not at its drill: in the dark, and all.
-    looks: (u32, u32),
+    /// Twice a second.
+    looks: Vec<PilotLook>,
+}
+
+/// What a look at a pilot in play shows.
+#[derive(Debug, Clone, Copy)]
+struct PilotLook {
+    at_drill: bool,
+    /// Whether it is where pilots reckon a quiet ship is hidden: in a shadow or thick fog.
+    hidden: bool,
 }
 
 /// What the AI ships did in one scored match.
@@ -7432,8 +7477,9 @@ fn scored_match_settings(seed: u64) -> MatchSettings {
     }
 }
 
-/// The pilots in play that aren't at their drill, and whether each is in the dark.
-fn pilots_under_way(app: &mut App) -> Vec<(String, bool)> {
+fn look_at_pilots(app: &mut App) -> Vec<(String, PilotLook)> {
+    /// As `DARK` in `ai/hiding.rs`.
+    const HIDDEN: f32 = 0.7;
     use avian2d::prelude::{Position, SpatialQueryFilter};
     use bevy::ecs::system::RunSystemOnce;
     use kyper_sim::concealment::Surroundings;
@@ -7443,11 +7489,14 @@ fn pilots_under_way(app: &mut App) -> Vec<(String, bool)> {
              pilots: Query<(&Name, &Position, &Drill), (With<AiPilot>, Without<ShipInactive>)>| {
                 pilots
                     .iter()
-                    .filter(|(.., drill)| **drill == Drill::Idle)
-                    .map(|(name, position, _)| {
-                        let light =
-                            surroundings.light_at(position.0, &SpatialQueryFilter::default());
-                        (name.to_string(), light < 0.5)
+                    .map(|(name, position, drill)| {
+                        let cover =
+                            surroundings.cover(position.0, false, &SpatialQueryFilter::default());
+                        let look = PilotLook {
+                            at_drill: *drill != Drill::Idle,
+                            hidden: surroundings.config.concealment(&cover, 0.0) >= HIDDEN,
+                        };
+                        (name.to_string(), look)
                     })
                     .collect::<Vec<_>>()
             },
@@ -7476,7 +7525,7 @@ fn play_scored_match(seed: u64) -> MatchScore {
         String,
         (Temperament, std::collections::BTreeMap<_, u32>),
     > = Default::default();
-    let mut looks_by_pilot: std::collections::HashMap<String, (u32, u32)> = Default::default();
+    let mut looks_by_pilot: std::collections::HashMap<String, Vec<PilotLook>> = Default::default();
     let mut rigs = RigLog::default();
     for _ in 0..most_ticks as u32 {
         app.update();
@@ -7497,10 +7546,8 @@ fn play_scored_match(seed: u64) -> MatchScore {
         }
         rigs.update(&mut app, ticks);
         if ticks % 32 == 0 {
-            for (name, dark) in pilots_under_way(&mut app) {
-                let (dark_looks, looks) = looks_by_pilot.entry(name).or_insert((0, 0));
-                *looks += 1;
-                *dark_looks += u32::from(dark);
+            for (name, look) in look_at_pilots(&mut app) {
+                looks_by_pilot.entry(name).or_default().push(look);
             }
         }
     }

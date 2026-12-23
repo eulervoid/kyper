@@ -340,6 +340,7 @@ impl Default for AiConfig {
                 raiding: 0.6,
                 job_risk: 1.3,
                 patience: 1.6,
+                dark_sites: 3.0,
                 light_cost: 5.0,
                 ambush_range: 2.0,
                 ..Leanings::NONE

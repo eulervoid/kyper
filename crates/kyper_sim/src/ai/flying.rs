@@ -1380,7 +1380,7 @@ fn wander(
 }
 
 /// Off the vein, on its side of the rock.
-fn mining_station(rock: Vec2, vein: Vec2, config: &AiConfig) -> Vec2 {
+pub(super) fn mining_station(rock: Vec2, vein: Vec2, config: &AiConfig) -> Vec2 {
     vein + (vein - rock).normalize_or(Vec2::X) * config.mining_standoff
 }
 

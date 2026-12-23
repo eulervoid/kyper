@@ -17,7 +17,7 @@ use bevy::prelude::*;
 use rand::RngExt;
 
 use super::combat::{StationaryFighter, is_charging};
-use super::flying::{mining_station, safe_vein_point};
+use super::flying::safe_vein_point;
 use super::gear::gear_grade;
 use super::hiding::{HidingPlaces, Suspicion, update_suspicions};
 use super::loot::LootSense;
@@ -207,22 +207,21 @@ impl Situation<'_> {
 
     /// Whether the vein of `rock` can be drilled out of the sentries' reach.
     fn has_safe_vein(&self, world: &GoalWorld, rock: Entity) -> bool {
-        self.mining_spot(world, rock).is_some()
-    }
-
-    /// Where it would hold still to drill `rock`, out of reach of the sentries it knows of.
-    fn mining_spot(&self, world: &GoalWorld, rock: Entity) -> Option<Vec2> {
-        let (_, position, deposit, rotation) = world.asteroids.get(rock).ok()?;
-        let vein = safe_vein_point(
-            deposit,
-            Isometry2d::new(position.0, Rot2::from(*rotation)),
-            self.here,
-            self.sentries,
-            &world.config,
-            &world.sentry_config,
-            *world.tick,
-        )?;
-        Some(mining_station(position.0, vein, &world.config))
+        world
+            .asteroids
+            .get(rock)
+            .is_ok_and(|(_, position, deposit, rotation)| {
+                safe_vein_point(
+                    deposit,
+                    Isometry2d::new(position.0, Rot2::from(*rotation)),
+                    self.here,
+                    self.sentries,
+                    &world.config,
+                    &world.sentry_config,
+                    *world.tick,
+                )
+                .is_some()
+            })
     }
 
     /// Whether an enemy at `watcher` can't see the pilot, as far as it can tell.

@@ -6689,37 +6689,6 @@ fn ai_hunter_raids_where_a_prospector_mines() {
     }
 }
 
-/// Between a vein in the starlight and one like it a little farther off in a shadow, a
-/// ghost takes the dark one, a prospector the near one.
-#[test]
-fn ai_ghost_mines_in_the_dark_where_a_prospector_mines_in_the_light() {
-    for temperament in [Temperament::Ghost, Temperament::Prospector] {
-        let mut app = empty_app();
-        app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
-        let lit = spawn_test_asteroid(&mut app, Vec2::new(0.0, 25.0), 3.0);
-        let dark = spawn_test_asteroid(&mut app, Vec2::new(0.0, -30.0), 3.0);
-        // Between the star and where a pilot drills the dark one, on the vein's side.
-        spawn_test_asteroid(&mut app, Vec2::new(14.0, -38.0), 8.0);
-        app.update();
-        for rock in [lit, dark] {
-            set_vein(&mut app, rock, CrystalKind::Common, 40);
-        }
-        settle(&mut app);
-        let ai = spawn_test_ai(&mut app, Vec2::ZERO);
-        temper(&mut app, ai, temperament);
-        run_until(&mut app, 32, |_| false);
-        let asteroid = match temperament {
-            Temperament::Ghost => dark,
-            _ => lit,
-        };
-        assert_eq!(
-            ai_goal(&app, ai),
-            AiGoal::Mine { asteroid },
-            "{temperament:?}"
-        );
-    }
-}
-
 /// An even fight a hunter takes, and a scavenger runs from.
 #[test]
 fn ai_hunter_fights_where_a_scavenger_flees() {

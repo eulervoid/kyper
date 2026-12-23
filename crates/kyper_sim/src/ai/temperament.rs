@@ -42,8 +42,6 @@ pub struct Leanings {
     pub evacuate_fill: f32,
     /// How long it searches, stalks a rival and goes on with a fight that leads nowhere.
     pub patience: f32,
-    /// What a job in the dark pays, whatever it is; one in half light, half of that lead.
-    pub dark_sites: f32,
     /// `light_cost`: above 1 it makes longer detours through the dark.
     pub light_cost: f32,
     /// `ambush_range` and `rich_prey_range`.
@@ -60,7 +58,6 @@ impl Leanings {
         engage_range: 1.0,
         evacuate_fill: 1.0,
         patience: 1.0,
-        dark_sites: 1.0,
         light_cost: 1.0,
         ambush_range: 1.0,
     };

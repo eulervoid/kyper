@@ -37,40 +37,7 @@ impl Job {
         let risk = risk.min(1.0);
         let gain = self.credits * (1.0 - risk) - situation.cargo_credits * risk;
         // Nothing is done in less than a second: a pilot has to aim, brake and turn.
-        self.worth(leanings) * self.worth_of_dark(situation, world) * gain / self.secs.max(1.0)
-    }
-
-    /// How much more the pilot makes of the job for how dark it is where it does it.
-    fn worth_of_dark(&self, situation: &Situation, world: &GoalWorld) -> f32 {
-        let dark_sites = situation.leanings.dark_sites;
-        // Most pilots don't care, and looking at the light takes time.
-        if dark_sites == 1.0 {
-            return 1.0;
-        }
-        let spot = match self.goal {
-            AiGoal::Mine { asteroid: rock } | AiGoal::SetRig { rock } => {
-                situation.mining_spot(world, rock).unwrap_or(self.site)
-            }
-            AiGoal::Bank { .. }
-            | AiGoal::Raid { .. }
-            | AiGoal::Salvage { .. }
-            | AiGoal::Collect { .. }
-            | AiGoal::TendRig { .. }
-            | AiGoal::Idle
-            | AiGoal::ShootSeeker { .. }
-            | AiGoal::ShootScout { .. }
-            | AiGoal::ShootDrone { .. }
-            | AiGoal::Flee { .. }
-            | AiGoal::Engage { .. }
-            | AiGoal::TakeCover { .. }
-            | AiGoal::Ambush { .. }
-            | AiGoal::Search { .. }
-            | AiGoal::CallTransport { .. }
-            | AiGoal::Evacuate { .. }
-            | AiGoal::Stash { .. }
-            | AiGoal::Wander { .. } => self.site,
-        };
-        1.0 + (dark_sites - 1.0) * world.hiding.concealment_at(spot)
+        self.worth(leanings) * gain / self.secs.max(1.0)
     }
 
     /// How much more a pilot of these `leanings` makes of the job than of others that pay

@@ -610,7 +610,7 @@ A ship can launch a **probe** along its aim: a small body that scans its surroun
   - *Prospector*: veins and rigs pay more for it, wrecks and raids less. It leaves with less aboard, runs from an even fight and soon stops searching.
   - *Scavenger*: wrecks and pickups pay more, and it goes for them from farther off. It keeps farther from known enemies, runs from an even fight and soon stops searching.
   - *Hunter*: raids pay more, and it goes for them from farther off. It picks fights with rivals from farther off, takes worse odds, minds an enemy near a job less, and searches and fights on for longer.
-  - *Ghost*: makes more of jobs in the dark, in a shadow or in fog, whatever they are (`dark_sites`), takes longer detours through the dark, ambushes from farther off, waits and searches for longer, and keeps farther from known enemies.
+  - *Ghost*: takes longer detours through the dark, ambushes from farther off, waits and searches for longer, and keeps farther from known enemies.
 - **Starting gear** (`AiConfig::starting_gear`, `StartingGearOdds` in `ai/gear.rs`, rolled from the match seed at spawn, not by skill, but to suit the temperament): a weapon and a fitting of their own, and for one in four a mining rig in the hold (`mining_rig_chance`), so killing one pays off (a destroyed ship drops its weapons, own modules and hold, §3.3), and players can pick their fights by what they see of it (the fitting's modules and the gun's barrels show on the model). The fitting is a stock shape (medium 60%, light 20%, heavy 20%) with its modules rolled: a ram bow 15%; strong jets 15% or vectored 5% (both mounts alike); a large core 12% or fusion 3%; a vectored stern engine 10%; a roll the core can't power is rolled again. So about half fly plain modules and about one in eight something rare (grade 3 or more). Those are the odds before the temperament shifts them (`StartingGearOdds::suited_to`): a prospector more often has the mining laser, the heavy shape with its cargo pods and a mining rig; a hunter a charge cannon or grenade launcher, a ram bow and strong jets; a scavenger a light or quick ship; a ghost a charge cannon on a light ship. A respawned AI ship flies the free loadout, like a player.
 - Weapons (§4): about half start a match with another weapon than the cannon (`StartingGearOdds::weapons`, by temperament; over all four, mining laser 19%, charge cannon 23%, grenade launcher 11%) and carry a cannon as a spare; the rest have the cannon fitted. All of it is their own, so every kill drops a cannon (it sells for 50; the modules of even the plainest light fitting sell for about 210) and half of them a better weapon. They fight with the best weapon aboard (equipping it, §4). They lead every shot by its own weapon's speed. With a grenade launcher they hold fire (at enemies, seekers and crystals alike) while the target is within its blast radius plus `blast_margin` (2.5 m), out of their own blast.
 - **Loot** (§6.9, `ai/loot.rs`, `LootSense`): a pilot takes what it can use, by its worth (about its base-station price: shield charge 50, repair kit 75, mine 60, smoke 50, mining laser 150, grenade launcher 225, charge cannon 300, cannon 100, basic probe 25, drone probe 110, rocket 75, EMP rocket 90, EMP mine 75, flare 35, decoy 60, mining rig 300), and leaves what it can't: modules (it keeps no stash) and weapons it already has aboard. For something that doesn't fit it throws out, in turn, gear it can't use, common crystals a batch at a time, then its gear from the least valuable up, but only while what goes out is worth less than the find; rare and exotic crystals stay. A press acts once, so it lets go every other tick to press again.
@@ -668,19 +668,20 @@ A ship can launch a **probe** along its aim: a small body that scans its surroun
 
   | | Prospector | Scavenger | Hunter | Ghost |
   |---|---:|---:|---:|---:|
-  | credits banked | 100 ± 28 | 56 ± 13 | 48 ± 13 | 56 ± 23 |
-  | out | 69 ± 12 % | 69 ± 12 % | 56 ± 12 % | 56 ± 12 % |
-  | destroyed by the Guards | 13 ± 8 % | 13 ± 8 % | 19 ± 10 % | 38 ± 12 % |
-  | destroyed by rivals | 13 ± 8 % | 19 ± 10 % | 25 ± 11 % | 6 ± 6 % |
-  | ships destroyed | 0.38 | 0.56 | 0.31 | 0.50 |
-  | in the dark, when not drilling | 7.6 % | 4.3 % | 6.4 % | 7.5 % |
-  | time on mine | 36.1 % | 25.4 % | 40.7 % | 36.9 % |
-  | time on set and tend rig | 13.2 % | 1.4 % | 0.9 % | 1.8 % |
-  | time on salvage | 7.7 % | 31.8 % | 7.9 % | 5.3 % |
-  | time on engage | 3.6 % | 6.4 % | 9.6 % | 7.7 % |
-  | time on search | 5.3 % | 7.9 % | 13.7 % | 12.7 % |
+  | credits banked | 95 ± 23 | 73 ± 20 | 80 ± 27 | 68 ± 30 |
+  | out | 81 ± 10 % | 63 ± 12 % | 56 ± 12 % | 50 ± 13 % |
+  | destroyed by the Guards | 0 % | 38 ± 12 % | 31 ± 12 % | 19 ± 10 % |
+  | destroyed by rivals | 19 ± 10 % | 0 % | 13 ± 8 % | 31 ± 12 % |
+  | ships destroyed | 0.12 | 0.75 | 0.50 | 0.38 |
+  | hidden under way | 6.9 % | 5.4 % | 5.1 % | 9.3 % |
+  | hidden at the drill | 37.3 % | 29.5 % | 15.9 % | 28.3 % |
+  | time on mine | 52.7 % | 30.1 % | 51.7 % | 41.0 % |
+  | time on set and tend rig | 2.5 % | 0.0 % | 0.0 % | 0.0 % |
+  | time on salvage | 9.2 % | 28.7 % | 7.8 % | 5.0 % |
+  | time on engage | 0.9 % | 8.3 % | 8.3 % | 7.9 % |
+  | time on search | 3.6 % | 5.3 % | 8.4 % | 7.2 % |
 
-  All four get out more often than not. The prospector banks most, but its lead is within chance. All pilots together: 64.9 credits (sd 39), 62.5 % out, within chance of the baseline. Scavengers, prospectors (by their rigs) and hunters (by fighting and searching) can be told apart by what they do; the ghost hardly: it is in the dark no more than others, and raising its `light_cost` factor from 2.5 to 5 and its `ambush_range` factor from 1.6 to 2 didn't change that. Nobody raids, hunters included: by permadeath rules a transport is out of the arena before a pilot could shoot it down.
+  *Hidden* is where pilots reckon a quiet ship is: in a shadow or thick fog. All four get out at least half the time. The prospector banks most and gets out most often, but with 16 pilots each that isn't clear of chance. All pilots together: 79.1 credits (sd 48), 62.5 % out, within chance of the baseline. Shares of time move by several points from one run to another with slightly other weights; what held in all of them: scavengers spend about 30 % on salvage, others at most 10 %; prospectors hardly fight (1–4 %, hunters 8–10 %) and search half as much as hunters. Hunters stand out only against prospectors: scavengers and ghosts get into about as many fights. The ghost can't be told apart. Making jobs in the dark count up to three times as much for it changed nothing beyond chance (hidden at the drill 28 → 36 %, while the prospector, left as it was, went 37 → 26 %; hidden under way 9 → 11 %), nor did higher `light_cost` and `ambush_range`. Nobody raids, hunters included: by permadeath rules a transport is out of the arena before a pilot could shoot it down.
 
   Full charges in fights, and timely shots at seekers and scouts, moved the scorecard within chance (2026-12-23, seeds 1–48, before pilots used the dark; before → after): credits 54.4 → 65.1 (sd 48), out 42.7 % → 50.0 %, destroyed by the Guards 25.5 % → 24.0 %, by rivals 28.6 % → 23.4 %, by the arena 3.1 % → 2.6 %. Seekers hit pilots shooting at them 3 times instead of 17.
 

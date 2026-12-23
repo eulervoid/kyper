@@ -10,8 +10,11 @@
 //! Only what the view draws gets one (PLAN §7.3): a pickup is drawn wherever its ship has
 //! a line of sight to it (it is fogged out of sight, like the rest of the plane), a
 //! canister as clearly as its [`DrawnClarity`](crate::glimpse::DrawnClarity) says. Callouts fade in and out with
-//! distance, and only the nearest few show. One that would lie under the open inventory
-//! overlay fades out: the overlay is see-through, and lists what is in reach itself.
+//! distance, and only the nearest few show. The thing on the ship's own tractor beam counts
+//! as at the ship, so it has its callout at full strength wherever it is: the beam reaches
+//! much further than callouts do, and shows this way what it caught. One that would lie
+//! under the open inventory overlay fades out: the overlay is see-through, and lists what is
+//! in reach itself.
 //!
 //! The label goes to the side of the thing away from the ship, so it never covers it;
 //! labels on the same side stack outwards from the ship instead of overlapping, their
@@ -34,7 +37,7 @@ use crate::ui::{self, UiFont, colors};
 use crate::units;
 
 /// Things within this distance (m) of the view's ship are called out, fully within
-/// [`FULL_RANGE`], fading out towards this.
+/// [`FULL_RANGE`], fading out towards this. The thing on its beam is at any distance.
 const RANGE: f32 = 15.0;
 const FULL_RANGE: f32 = 11.0;
 /// At most this many callouts per view, the nearest.
@@ -273,7 +276,8 @@ impl TakePrompt<'_, '_> {
     }
 }
 
-/// Keeps a callout per view on the nearest loose things its ship draws, and lays them out.
+/// Keeps a callout per view on the nearest loose things its ship draws and the one on its
+/// beam, and lays them out.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_callouts(
     mut commands: Commands,
@@ -354,13 +358,23 @@ fn update_callouts(
                 })
         };
 
-        // What the view draws near its ship (crystals aside), and how strongly to call it
-        // out.
+        // What the ship's beam holds counts as at the ship: called out in full however far
+        // it is, and first among the nearest.
+        let held = beam.target();
+        let callout_distance = |entity: Entity, point: Vec2| {
+            if held == Some(entity) {
+                0.0
+            } else {
+                point.distance(ship)
+            }
+        };
+        // What the view draws near its ship or on its beam (crystals aside), and how strongly
+        // to call it out.
         let mut wanted: Vec<(Entity, f32, f32)> = pickups
             .iter()
             .filter_map(|(entity, pickup, state, transform)| {
                 let point = transform.translation().truncate();
-                let distance = point.distance(ship);
+                let distance = callout_distance(entity, point);
                 if distance >= RANGE {
                     return None;
                 }
@@ -371,7 +385,7 @@ fn update_callouts(
                 in_sight.then(|| (entity, distance, distance_fade(distance)))
             })
             .chain(canisters.iter().filter_map(|(entity, _, transform)| {
-                let distance = transform.translation().truncate().distance(ship);
+                let distance = callout_distance(entity, transform.translation().truncate());
                 let clarity = sight.clarity(view, entity);
                 (distance < RANGE && clarity > 0.0)
                     .then(|| (entity, distance, distance_fade(distance) * clarity))

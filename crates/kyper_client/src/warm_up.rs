@@ -1,107 +1,107 @@
-//! Before the base station: compiles the shaders a match draws with, behind a notice.
+//! Before the base station: compiles the shaders a match draws with, behind a loading screen.
 //!
 //! Metal keeps compiled shaders on disk, but the first start after an install or a change to a
 //! shader has none, and compiling them all takes many seconds. Bevy 0.20 compiles on macOS
 //! while the frame waits (bevyengine/bevy#26151), so a pipeline first needed in a match
 //! freezes it: up to 1.5 s when something first explodes. And a pipeline only compiles once a
 //! camera sees something drawn with it. So one of everything is drawn here, under the
-//! notice: every particle effect, a shape for each way of drawing the materials that the
-//! menus don't show, and a fog cloud.
+//! loading screen: every particle effect, a shape for each way of drawing the materials that
+//! the menus don't show, and a fog cloud.
+//!
+//! The loading screen comes first and keeps moving, as `shader_gate` lets only a few
+//! pipelines compile per frame. The shapes share a shader, which the gate can't split, so
+//! they show one after the other.
 //!
 //! `KYPER_PIPELINE_REPORT=1` lists what still compiles in a match (`debug/pipeline_report.rs`).
 //! A new kind of mesh or material that shows up there needs a shape in [`spawn_shapes`].
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicU32, Ordering},
-};
-
 use bevy::{
-    camera::visibility::RenderLayers,
-    light::NotShadowCaster,
-    prelude::*,
-    render::{
-        Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
-        render_resource::{CachedPipelineState, PipelineCache, TextureFormat},
-    },
+    camera::visibility::RenderLayers, light::NotShadowCaster, prelude::*,
+    render::render_resource::TextureFormat,
 };
 use bevy_hanabi::{EffectAsset, EffectMaterial, EffectProperties, ParticleEffect, SlotDimension};
 use kyper_sim::prelude::{FogBlob, FogCloud, FogKind};
 
 use crate::GameState;
 use crate::base_station::{PREVIEW_ORIGIN, preview_camera};
-use crate::camera::{FollowCamera, PlayerView};
+use crate::camera::PlayerView;
 use crate::lighting::{
     MediaGrid, ModelTexture, PreviewMaterial, SceneBuffers, SceneMaterial, SightFog, additive_glow,
     preview_material, scene_material,
 };
 use crate::ui::{self, TEXT_SIZE, UiFont, colors};
+use cycloid::Cycloid;
+use shader_gate::CompileProgress;
+pub(crate) use shader_gate::{ShaderGate, release_shaders};
 
-/// Frames that show only the notice, so that it is on screen before the match's pipelines
-/// compile. Bevy's own compile in the second frame, before anything can reach the window, so
-/// a first start still begins with an empty one.
-const NOTICE_FRAMES: u32 = 3;
+mod cycloid;
+mod shader_gate;
+
+/// Frames that show only the loading screen, so that it is in the window before the rest
+/// compiles.
+const LOADING_SCREEN_FRAMES: u32 = 3;
+/// After this many frames the rest compiles even if the loading screen's own pipelines never
+/// got ready, so the game starts whatever happens.
+const LOADING_SCREEN_TIMEOUT_FRAMES: u32 = 120;
 /// Everything is compiled once no pipeline was for this many frames: some only turn out to be
 /// needed a few frames after what they draw appeared.
 const QUIET_FRAMES: u32 = 10;
+/// With a cold cache, the next shape shows once no pipeline compiled for this many frames, so
+/// that no frame compiles for two: the renderer runs a frame behind. A warm start doesn't
+/// wait, as it would notice.
+const FRAMES_PER_COLD_SHAPE: u32 = 2;
+/// About how many pipelines each shape needs, for the progress before it shows.
+const PIPELINES_PER_SHAPE: u32 = 2;
+/// Width (px) of the progress bar.
+const BAR_WIDTH: f32 = 440.0;
 
 pub fn plugin(app: &mut App) {
-    let quiet_frames = QuietFrames::default();
-    app.insert_resource(quiet_frames.clone())
-        .insert_resource(WarmUp::ShowingNotice { frames: 0 })
-        .add_systems(OnEnter(GameState::WarmUp), spawn_notice)
+    app.add_plugins(shader_gate::plugin)
+        .insert_resource(WarmUp::ShowingLoadingScreen { frames: 0 })
+        .add_systems(OnEnter(GameState::WarmUp), spawn_loading_screen)
         .add_systems(
             Update,
-            (advance, draw_line_strip).run_if(in_state(GameState::WarmUp)),
+            (
+                advance,
+                show_progress,
+                cycloid::draw_cycloid,
+                draw_line_strip,
+            )
+                .run_if(in_state(GameState::WarmUp)),
         )
         // After `lighting::star` made everything new a `NotShadowCaster`.
         .add_systems(Last, cast_shadows.run_if(in_state(GameState::WarmUp)));
-    if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
-        render_app
-            .insert_resource(quiet_frames)
-            .init_resource::<InWarmUp>()
-            .add_systems(ExtractSchedule, extract_state)
-            .add_systems(
-                Render,
-                count_quiet_frames
-                    .in_set(RenderSystems::Cleanup)
-                    .run_if(|in_warm_up: Res<InWarmUp>| in_warm_up.0),
-            );
-    }
 }
 
-#[derive(Resource)]
+#[derive(Resource, Clone, Copy)]
 enum WarmUp {
-    /// The world isn't drawn yet, so the notice shows at once.
-    ShowingNotice {
+    /// Only what the loading screen needs compiles, so that it shows at once.
+    ShowingLoadingScreen {
         frames: u32,
     },
     Compiling,
 }
 
-/// How many frames in a row compiled no pipeline; shared with the render world.
-#[derive(Resource, Clone, Default)]
-struct QuietFrames(Arc<AtomicU32>);
-
-/// Render world: whether the game is in [`GameState::WarmUp`].
-#[derive(Resource, Default)]
-struct InWarmUp(bool);
-
-/// A shape that is there to be drawn once.
-#[derive(Component)]
+/// A thing that is there to be drawn once.
+#[derive(Component, Default)]
 #[require(DespawnOnExit<GameState> = DespawnOnExit(GameState::WarmUp))]
 struct WarmUpShape;
 
-fn spawn_notice(
-    font: Res<UiFont>,
-    mut cameras: Query<&mut Camera, With<FollowCamera>>,
-    mut commands: Commands,
-) {
-    for mut camera in &mut cameras {
-        camera.is_active = false;
-    }
+/// A [`WarmUpShape`] still hidden: they show one after the other ([`advance`]).
+#[derive(Component)]
+#[require(WarmUpShape, Visibility::Hidden)]
+struct NextShape;
+
+/// The filled part of the progress bar.
+#[derive(Component)]
+struct ProgressFill;
+
+#[derive(Component)]
+struct ProgressText;
+
+fn spawn_loading_screen(font: Res<UiFont>, mut commands: Commands) {
     commands.spawn((
-        Name::new("Warm-up notice"),
+        Name::new("Loading screen"),
         DespawnOnExit(GameState::WarmUp),
         ui::screen(),
         BackgroundColor(Color::BLACK),
@@ -114,12 +114,33 @@ fn spawn_notice(
                 ..default()
             },
             children![
+                (
+                    Cycloid::default(),
+                    Node {
+                        width: px(cycloid::SIZE),
+                        height: px(cycloid::SIZE),
+                        margin: UiRect::bottom(px(ui::GAP * 2.0)),
+                        ..default()
+                    },
+                ),
                 font.text("PREPARING SHADERS", TEXT_SIZE * 2.0, colors::TEXT),
                 font.text(
                     "THE FIRST START TAKES A WHILE.",
                     TEXT_SIZE,
                     colors::SECONDARY_TEXT
                 ),
+                ui::scale_bar(
+                    Node {
+                        width: px(BAR_WIDTH),
+                        height: px(ui::GAP),
+                        margin: UiRect::top(px(ui::GAP)),
+                        ..default()
+                    },
+                    0.0,
+                    colors::BAR,
+                    ProgressFill,
+                ),
+                (ProgressText, font.text("0 %", TEXT_SIZE, colors::TEXT)),
             ],
         )],
     ));
@@ -127,35 +148,68 @@ fn spawn_notice(
 
 fn advance(
     mut warm_up: ResMut<WarmUp>,
-    quiet_frames: Res<QuietFrames>,
+    progress: Res<CompileProgress>,
     font: Res<UiFont>,
     asset_server: Res<AssetServer>,
-    mut cameras: Query<&mut Camera, With<FollowCamera>>,
+    hidden_shapes: Query<Entity, With<NextShape>>,
     mut next_state: ResMut<NextState<GameState>>,
     mut commands: Commands,
 ) {
     match &mut *warm_up {
-        WarmUp::ShowingNotice { frames } => {
+        WarmUp::ShowingLoadingScreen { frames } => {
             if font.is_loading(&asset_server) {
                 return;
             }
             *frames += 1;
-            if *frames <= NOTICE_FRAMES {
+            let shows = progress.ready() > 0 && progress.quiet_frames() >= LOADING_SCREEN_FRAMES;
+            if !shows && *frames < LOADING_SCREEN_TIMEOUT_FRAMES {
                 return;
-            }
-            for mut camera in &mut cameras {
-                camera.is_active = true;
             }
             commands.run_system_cached(spawn_effects);
             commands.run_system_cached(spawn_shapes);
-            quiet_frames.0.store(0, Ordering::Relaxed);
+            progress.restart_quiet_frames();
             *warm_up = WarmUp::Compiling;
         }
         WarmUp::Compiling => {
-            if quiet_frames.0.load(Ordering::Relaxed) >= QUIET_FRAMES {
+            // Once the gate is through, so that no shapes pile up behind their shader.
+            if progress.is_waiting() {
+                return;
+            }
+            if progress.is_cold() && progress.quiet_frames() < FRAMES_PER_COLD_SHAPE {
+                return;
+            }
+            if let Some(shape) = hidden_shapes.iter().next() {
+                commands
+                    .entity(shape)
+                    .remove::<NextShape>()
+                    .insert(Visibility::Inherited);
+                progress.restart_quiet_frames();
+            } else if progress.quiet_frames() >= QUIET_FRAMES {
                 next_state.set(GameState::BaseStation);
             }
         }
+    }
+}
+
+/// Never runs backwards, though more pipelines turn out to be needed on the way.
+fn show_progress(
+    warm_up: Res<WarmUp>,
+    progress: Res<CompileProgress>,
+    hidden_shapes: Query<(), With<NextShape>>,
+    mut fill: Single<&mut Node, With<ProgressFill>>,
+    mut text: Single<&mut Text, With<ProgressText>>,
+    mut shown_percent: Local<u32>,
+) {
+    // Before that, most of what is needed isn't known.
+    if let WarmUp::ShowingLoadingScreen { .. } = *warm_up {
+        return;
+    }
+    let needed = progress.known() + hidden_shapes.count() as u32 * PIPELINES_PER_SHAPE;
+    let done_percent = progress.ready() * 100 / needed.max(1);
+    if done_percent > *shown_percent {
+        *shown_percent = done_percent;
+        fill.width = percent(done_percent as f32);
+        text.0 = format!("{done_percent} %");
     }
 }
 
@@ -251,7 +305,7 @@ fn spawn_shapes(
         (&plain, &two_sided_glow),
     ] {
         commands.spawn((
-            WarmUpShape,
+            NextShape,
             Mesh3d(mesh.clone()),
             MeshMaterial3d(material.clone()),
             Transform::default(),
@@ -271,7 +325,7 @@ fn spawn_shapes(
     ));
     for mesh in [&bare, &plain, &model] {
         commands.spawn((
-            WarmUpShape,
+            NextShape,
             Mesh3d(mesh.clone()),
             MeshMaterial3d(preview.clone()),
             Transform::from_translation(PREVIEW_ORIGIN),
@@ -309,31 +363,4 @@ fn cast_shadows(
 /// Gizmo lines that are joined up have a pipeline of their own.
 fn draw_line_strip(mut gizmos: Gizmos) {
     gizmos.linestrip([Vec3::ZERO, Vec3::X, Vec3::Y], Color::WHITE);
-}
-
-fn extract_state(mut in_warm_up: ResMut<InWarmUp>, state: Extract<Res<State<GameState>>>) {
-    in_warm_up.0 = *state.get() == GameState::WarmUp;
-}
-
-/// A pipeline that failed counts as done, so a broken shader doesn't hold up the game.
-fn count_quiet_frames(
-    cache: Res<PipelineCache>,
-    quiet_frames: Res<QuietFrames>,
-    mut ready_before: Local<usize>,
-) {
-    let mut ready = 0;
-    let mut compiling = false;
-    for pipeline in cache.pipelines() {
-        match pipeline.state {
-            CachedPipelineState::Ok(_) => ready += 1,
-            CachedPipelineState::Creating(_) => compiling = true,
-            CachedPipelineState::Queued | CachedPipelineState::Err(_) => {}
-        }
-    }
-    if compiling || ready != *ready_before {
-        quiet_frames.0.store(0, Ordering::Relaxed);
-    } else {
-        quiet_frames.0.fetch_add(1, Ordering::Relaxed);
-    }
-    *ready_before = ready;
 }

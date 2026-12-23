@@ -44,6 +44,7 @@
   - Repeatable screenshots (to compare before and after): `KYPER_SEED=<n>` fixes the world, `KYPER_NO_AI=1` leaves out the AI ships, `KYPER_SHIP_AT=<x>,<y>` puts the local ships somewhere else (e.g. by a fog cloud; the client logs where they lie); screenshot runs ignore the mouse and keyboard, and `KYPER_HOLD=fire,beam` holds buttons instead (e.g. to check weapon visuals; all names in `crates/kyper_client/src/debug.rs`)
   - Networked play: `./target/debug/kyper_server` prints `invite <code>` (`--help` for the settings); `KYPER_JOIN=<code>` joins it and `KYPER_READY=1` readies up, so the match starts unattended. `KYPER_HOST=1` instead starts `kyper_server` from the client (the Host button of the base station's MATCH tab) and joins it; a second client can join the code it prints. Give each client its own `KYPER_PROFILE_DIR`
   - Smoothness of what is drawn: `KYPER_MOTION_REPORT=7` flies the own ship and prints jitter, frame work and rollbacks after 7 s of a match, to compare a local match with a networked one; `KYPER_LATENCY=<ms>` delays what the server sends
+  - Freezes from shaders compiling: `KYPER_PIPELINE_REPORT=1` logs which pipelines compile in which frame; none should in a match (`crates/kyper_client/src/warm_up.rs`)
   - Netcode spike: `./target/debug/kyper_net report 20 50` (see its `main.rs` for the other modes)
 - Other agents share this machine: end only processes you started, by PID (or your harness's stop tool), never with `pkill -f`/`killall` on a pattern, which also kills other agents' builds and wait loops
 

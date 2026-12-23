@@ -58,6 +58,7 @@ mod thruster;
 mod tracking;
 mod ui;
 mod units;
+mod warm_up;
 
 use roster::{InputDevice, Roster, RosterSlot};
 
@@ -150,6 +151,7 @@ fn main() -> AppExit {
             laser::plugin,
             (canister::plugin, mining::plugin),
             (shot::plugin, megastructure::plugin),
+            warm_up::plugin,
         ))
         .add_systems(OnEnter(GameState::Match), start_match)
         .add_systems(OnExit(GameState::Match), end_views)
@@ -177,8 +179,10 @@ pub(crate) fn asset_root() -> std::path::PathBuf {
 /// `Match` starts it, and its end leads to `Results`.
 #[derive(States, Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GameState {
-    /// Before and after every match: the local players fit their ships and set the match up.
+    /// Once, at the start: the shaders compile (`warm_up`).
     #[default]
+    WarmUp,
+    /// Before and after every match: the local players fit their ships and set the match up.
     BaseStation,
     Match,
     Results,

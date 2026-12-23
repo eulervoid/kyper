@@ -67,6 +67,7 @@ use loadout_tab::Picked;
 use match_tab::{Connection, MatchRule};
 use profiles::LocalProfiles;
 pub(crate) use profiles::{Profiles, ServerProfile};
+pub(crate) use ship_drawing::{PREVIEW_ORIGIN, preview_camera};
 
 pub fn plugin(app: &mut App) {
     app.add_plugins((

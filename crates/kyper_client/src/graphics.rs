@@ -8,7 +8,9 @@
 //! - the star without PCSS (its 4096² shadow map stays: smaller ones stair-step the low star's
 //!   long shadow edges, and on an M3 Max the size costs nothing measurable);
 //! - no shadow maps for the sim's spotlights;
-//! - the media grid lit per 2 × 2 texels (0.5 m) instead of per texel, a quarter of the work.
+//! - the media grid lit per 2 × 2 texels (0.5 m) instead of per texel, a quarter of the work;
+//! - the fog clouds marched in 14 steps instead of 8, the one thing it does more of: without
+//!   TAA, fewer show as grain (`STEPS` in `lighting/fog_material.wesl`).
 //!
 //! Set it at the base station or in the in-match menu (GRAPHICS), in F2, or with `KYPER_GRAPHICS=eco`.
 

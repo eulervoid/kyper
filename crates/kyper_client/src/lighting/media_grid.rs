@@ -20,6 +20,10 @@
 //! per pixel: at the star's 7° a layer apart shifts a shadow by about 4 m, so the grid's star
 //! is only good enough for the soft particles. All of them shade with `media.wesl`.
 //!
+//! Only the part of a view's grid that the view shows is lit (`MediaFrame::lit_workgroups`): the
+//! grid has to hold a 32:9 view, and most show much less. The rest keeps what an earlier frame
+//! wrote there, so nothing may read it.
+//!
 //! The fog clouds' blobs are written here too, for every material that dims light by the
 //! fog (`SceneBuffers::fog_clouds`).
 //!
@@ -27,7 +31,7 @@
 
 use bevy::{
     asset::{RenderAssetUsages, embedded_asset, load_embedded_asset},
-    camera::visibility::RenderLayers,
+    camera::{CameraUpdateSystems, visibility::RenderLayers},
     core_pipeline::schedule::{Core3d, Core3dSystems},
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     pbr::{
@@ -59,21 +63,15 @@ use kyper_sim::prelude::*;
 use super::fog_material::{FOG_TOP, FogLooks};
 use super::slice_rows::{ExtractedSliceLamp, GpuSliceLamps};
 use super::{MediaSystems, SceneBuffers, slice_rows::MAX_LAMPS};
-use crate::camera::{FollowCamera, MAX_VIEWS};
+use crate::camera::{FollowCamera, MAX_VIEWS, seen_from};
 use crate::graphics::GraphicsMode;
 
-/// Texels along x and y of a view's grid.
+/// Texels along x and y of a view's grid: 220 × 104 m, all that a view ever sees (`widest_view`),
+/// as past it the grid repeats. In split-screen a particle may read the other view's grid
+/// (`MediaFrame::view_nearest`), so there is some more room above and below.
 const GRID_TEXELS: UVec2 = UVec2::new(880, 416);
 /// World size (m) of one texel.
 pub(super) const GRID_TEXEL_SIZE: f32 = 0.25;
-/// World size (m) of a view's grid, 220 × 104 m: all that a view ever sees (`widest_view`),
-/// as past it the grid repeats. In split-screen a particle may read the other view's grid
-/// (`MediaFrame::view_nearest`) a few metres from its effect's origin, so there is some more
-/// room above and below.
-const GRID_SIZE: Vec2 = Vec2::new(
-    GRID_TEXELS.x as f32 * GRID_TEXEL_SIZE,
-    GRID_TEXELS.y as f32 * GRID_TEXEL_SIZE,
-);
 /// Height (m) of the lowest layer (below the deepest dust motes), and between layers: fine
 /// enough for a cone 1 m up, which lights a slab only a few metres thick. The highest is the
 /// fog's top.
@@ -83,6 +81,17 @@ const GRID_LAYER_STEP: f32 = 0.5;
 const GRID_HEIGHTS: u32 = 13;
 /// Layers per view in the grid texture: the heights, then the sight layer.
 const GRID_LAYERS_PER_VIEW: u32 = GRID_HEIGHTS + 1;
+/// The lowest (m) a medium that reads the grid is drawn: the haze of the biggest blast (7 m)
+/// sinks this far, thrown out all round. (Below its lowest layer the grid gives that layer's
+/// light.) Only a few of the blast's motes, specks, get deeper.
+const LOWEST_READ: f32 = -12.0;
+/// How far (m) past what a view shows its grid is lit: the texels filtering blends in, the
+/// smoke's steps to either side (`SOURCE_GRADIENT_STEP`), and a frame's flight of the
+/// camera, as the motes' motion prepass reads the grid before it is filled.
+const LIT_MARGIN: f32 = 2.0;
+/// How far (m) from its effect's origin a particle that reads the grid gets: the fastest
+/// motes of the biggest blast.
+const EFFECT_REACH: f32 = 30.0;
 /// The fog clouds the media and surfaces are shaded by: a match's few, and room for ships'
 /// smoke. Must match `fog_shade.wesl`.
 const MAX_FOG_CLOUDS: usize = 16;
@@ -96,7 +105,9 @@ pub(super) fn plugin(app: &mut App) {
         .init_resource::<MediaFrame>()
         .add_systems(
             PostUpdate,
-            update_media_frame.after(TransformSystems::Propagate),
+            update_media_frame
+                .after(TransformSystems::Propagate)
+                .after(CameraUpdateSystems),
         );
     if app.get_sub_app(RenderApp).is_none() {
         return;
@@ -180,13 +191,16 @@ pub(super) struct MediaFrameView {
     pub camera: Entity,
     /// World texel coordinate of the middle of the grid (and of the fog sheets' maps).
     center_texel: IVec2,
+    /// The part of the world (m, along x and y) the view shows, down to [`LOWEST_READ`],
+    /// with [`LIT_MARGIN`] around it.
+    shown: Rect,
     /// What the view draws: only these lamps light its grid.
     layers: RenderLayers,
 }
 
 impl MediaFrame {
-    /// The view whose grid `point` lies deepest in: the one to read the light at `point`
-    /// from, whichever view draws it.
+    /// The view that shows `point` nearest its middle: the one whose grid to read the light at
+    /// `point` from, whichever view draws it.
     pub(crate) fn view_nearest(&self, point: Vec2) -> u32 {
         self.views
             .iter()
@@ -197,6 +211,40 @@ impl MediaFrame {
             })
             .map_or(0, |(index, _)| index as u32)
     }
+
+    /// The workgroups of view `index`'s grid to light, counted from the grid's origin: those that
+    /// cover what the view shows, and what other views show close by. An effect outside both
+    /// views reads one grid, but its particles may show in the other view: up to
+    /// [`EFFECT_REACH`] from its origin, which is no further than that from the view
+    /// whose grid it reads.
+    fn lit_workgroups(&self, index: usize) -> URect {
+        let view = &self.views[index];
+        let near = view.shown.inflate(2.0 * EFFECT_REACH);
+        let lit = self
+            .views
+            .iter()
+            .map(|other| other.shown.intersect(near))
+            .filter(|shown_near| !shown_near.is_empty())
+            .fold(view.shown, |lit, shown_near| lit.union(shown_near));
+
+        let origin = view.origin_texel(GRID_TEXELS);
+        let first_texel = (lit.min / GRID_TEXEL_SIZE).floor().as_ivec2() - origin;
+        let end_texel = (lit.max / GRID_TEXEL_SIZE).ceil().as_ivec2() - origin;
+        // What lies past the grid on one side is read from its other side, as it repeats: then
+        // all of it is lit along that axis.
+        let fits = first_texel.cmpge(IVec2::ZERO) & end_texel.cmple(GRID_TEXELS.as_ivec2());
+        let first_texel = IVec2::select(fits, first_texel, IVec2::ZERO).as_uvec2();
+        let end_texel = IVec2::select(fits, end_texel, GRID_TEXELS.as_ivec2()).as_uvec2();
+
+        let group_texels = WORKGROUP_SIZE * self.mode.media_block();
+        URect {
+            min: first_texel / group_texels,
+            max: UVec2::new(
+                end_texel.x.div_ceil(group_texels),
+                end_texel.y.div_ceil(group_texels),
+            ),
+        }
+    }
 }
 
 impl MediaFrameView {
@@ -205,10 +253,10 @@ impl MediaFrameView {
         self.center_texel - texels.as_ivec2() / 2
     }
 
-    /// How far `point` is from the grid's centre: 0 there, 1 at the grid's edge.
+    /// How far `point` is from the middle of what the view shows: 0 there, 1 at its edge.
     fn share_from_center(&self, point: Vec2) -> f32 {
-        let offset = point - self.center_texel.as_vec2() * GRID_TEXEL_SIZE;
-        (offset.abs() / (0.5 * GRID_SIZE)).max_element()
+        let offset = point - self.shown.center();
+        (offset.abs() / self.shown.half_size()).max_element()
     }
 }
 
@@ -272,10 +320,25 @@ impl GpuFogClouds {
     }
 }
 
+/// What a camera at `position` with `projection` shows, as in [`MediaFrameView::shown`].
+fn shown_by(projection: &PerspectiveProjection, position: Vec3) -> Rect {
+    let seen = seen_from(projection, position.z - LOWEST_READ);
+    Rect::from_center_half_size(position.truncate(), seen + LIT_MARGIN)
+}
+
 /// Follow the cameras and the fog clouds. Uses the interpolated transforms, so the
 /// light stays on what gives it off.
 fn update_media_frame(
-    cameras: Query<(Entity, &Camera, &GlobalTransform, Option<&RenderLayers>), With<FollowCamera>>,
+    cameras: Query<
+        (
+            Entity,
+            &Camera,
+            &Projection,
+            &GlobalTransform,
+            Option<&RenderLayers>,
+        ),
+        With<FollowCamera>,
+    >,
     clouds: Query<&FogCloud>,
     mode: Res<GraphicsMode>,
     mut frame: ResMut<MediaFrame>,
@@ -289,17 +352,22 @@ fn update_media_frame(
     cameras.truncate(MAX_VIEWS);
     frame.views = cameras
         .iter()
-        .map(|(entity, _, transform, layers)| {
+        .filter_map(|(entity, _, projection, transform, layers)| {
+            // Every view's camera has a perspective (`follow_camera`).
+            let Projection::Perspective(projection) = projection else {
+                return None;
+            };
             let center_texel = (transform.translation().truncate() / GRID_TEXEL_SIZE)
                 .floor()
                 .as_ivec2();
-            MediaFrameView {
+            Some(MediaFrameView {
                 camera: *entity,
                 // On a block corner, and so is the origin (half the grid is whole blocks), so
                 // the blocks stay put in the world as the camera moves.
                 center_texel: center_texel.div_euclid(IVec2::splat(block)) * block,
+                shown: shown_by(projection, transform.translation()),
                 layers: layers.cloned().unwrap_or_default(),
-            }
+            })
         })
         .collect();
     frame.fog_clouds = GpuFogClouds::new(clouds);
@@ -318,6 +386,7 @@ struct GpuMediaGridView {
     layer_step: f32,
     heights: u32,
     block: u32,
+    first_workgroup: UVec2,
 }
 
 /// Must match `MediaLamp` in `media_grid.wesl`.
@@ -385,11 +454,13 @@ struct MediaGridBuffers {
     lamps: Vec<StorageBuffer<Vec<GpuMediaLamp>>>,
 }
 
-/// The bind group a view's camera fills its grid with, and its lights uniform's offset.
+/// The bind group a view's camera fills its grid with, its lights uniform's offset, and how
+/// many workgroups its lit part takes along x and y.
 #[derive(Component)]
 struct MediaGridBindGroup {
     bind_group: BindGroup,
     lights_offset: u32,
+    workgroups: UVec2,
 }
 
 fn init_media_grid_pipeline(
@@ -484,6 +555,7 @@ fn write_media_buffers(
             layer_step: GRID_LAYER_STEP,
             heights: GRID_HEIGHTS,
             block: frame.mode.media_block(),
+            first_workgroup: frame.lit_workgroups(index).min,
         });
         buffers.views[index].write_buffer(&render_device, &render_queue);
         buffers.lamps[index].set(view_lamps);
@@ -568,14 +640,14 @@ fn prepare_media_grid_bind_groups(
         commands.entity(entity).insert(MediaGridBindGroup {
             bind_group,
             lights_offset: lights_offset.offset,
+            workgroups: frame.lit_workgroups(index).size(),
         });
     }
 }
 
-/// Fill the view's part of the grid, now that its star shadow map is drawn.
+/// Fill the lit part of the view's grid, now that its star shadow map is drawn.
 fn fill_media_grid(
     view: ViewQuery<&MediaGridBindGroup>,
-    frame: Res<MediaFrame>,
     pipeline: Res<MediaGridPipeline>,
     pipeline_cache: Res<PipelineCache>,
     mut ctx: RenderContext,
@@ -592,12 +664,8 @@ fn fill_media_grid(
         });
     pass.set_pipeline(compute_pipeline);
     pass.set_bind_group(0, &bind_group.bind_group, &[bind_group.lights_offset]);
-    let group_texels = WORKGROUP_SIZE * frame.mode.media_block();
-    pass.dispatch_workgroups(
-        GRID_TEXELS.x.div_ceil(group_texels),
-        GRID_TEXELS.y.div_ceil(group_texels),
-        GRID_LAYERS_PER_VIEW,
-    );
+    let UVec2 { x, y } = bind_group.workgroups;
+    pass.dispatch_workgroups(x, y, GRID_LAYERS_PER_VIEW);
 }
 
 #[cfg(test)]
@@ -605,6 +673,12 @@ mod tests {
     use super::*;
     use crate::camera::{PlayerView, widest_view};
     use crate::lighting::slice_rows::LampShows;
+
+    /// World size (m) of a view's grid.
+    const GRID_SIZE: Vec2 = Vec2::new(
+        GRID_TEXELS.x as f32 * GRID_TEXEL_SIZE,
+        GRID_TEXELS.y as f32 * GRID_TEXEL_SIZE,
+    );
 
     #[test]
     fn fog_clouds_pack_their_blobs_in_order() {
@@ -669,19 +743,104 @@ mod tests {
         assert!(needed.cmple(0.5 * GRID_SIZE).all(), "{needed}");
     }
 
-    #[test]
-    fn what_a_split_view_shows_lies_in_the_grid_it_is_lit_from() {
-        let view = |center: Vec2| MediaFrameView {
-            camera: Entity::PLACEHOLDER,
-            center_texel: (center / GRID_TEXEL_SIZE).as_ivec2(),
-            layers: RenderLayers::default(),
-        };
-        // Nearer to the first centre in metres, but past the first grid's edge.
-        let frame = MediaFrame {
-            views: vec![view(Vec2::ZERO), view(Vec2::new(70.0, 60.0))],
+    const WIDE: f32 = 16.0 / 9.0;
+
+    /// A frame of views with these camera positions, each `aspect_ratio` wide.
+    fn frame_of(cameras: &[Vec3], aspect_ratio: f32, mode: GraphicsMode) -> MediaFrame {
+        let block = mode.media_block() as i32;
+        let projection = PerspectiveProjection {
+            fov: 45_f32.to_radians(),
+            aspect_ratio,
             ..default()
         };
-        assert_eq!(frame.view_nearest(Vec2::new(8.0, 55.0)), 1);
+        let views = cameras.iter().map(|&camera| {
+            let texel = (camera.truncate() / GRID_TEXEL_SIZE).floor().as_ivec2();
+            MediaFrameView {
+                camera: Entity::PLACEHOLDER,
+                center_texel: texel.div_euclid(IVec2::splat(block)) * block,
+                shown: shown_by(&projection, camera),
+                layers: RenderLayers::default(),
+            }
+        });
+        MediaFrame {
+            views: views.collect(),
+            mode,
+            ..default()
+        }
+    }
+
+    /// Whether the texel read at `point` is lit in view `index`'s grid this frame.
+    fn is_lit(frame: &MediaFrame, index: usize, point: Vec2) -> bool {
+        let texel = (point / GRID_TEXEL_SIZE).floor().as_ivec2();
+        let in_grid = (texel - frame.views[index].origin_texel(GRID_TEXELS))
+            .rem_euclid(GRID_TEXELS.as_ivec2())
+            .as_uvec2();
+        let workgroup = in_grid / (WORKGROUP_SIZE * frame.mode.media_block());
+        let lit = frame.lit_workgroups(index);
+        workgroup.cmpge(lit.min).all() && workgroup.cmplt(lit.max).all()
+    }
+
+    /// Points all over `area`, its edges included.
+    fn points_in(area: Rect) -> impl Iterator<Item = Vec2> {
+        let steps = 0..=24;
+        steps.clone().flat_map(move |x| {
+            steps
+                .clone()
+                .map(move |y| area.min + area.size() * Vec2::new(x as f32, y as f32) / 24.0)
+        })
+    }
+
+    #[test]
+    fn the_lit_part_covers_the_view() {
+        let ship = Vec2::new(-37.3, 181.9);
+        for mode in [GraphicsMode::Full, GraphicsMode::Eco] {
+            let grid = GRID_TEXELS / (WORKGROUP_SIZE * mode.media_block());
+            for (aspect_ratio, height) in [
+                (WIDE, 70.0),
+                (2.0 * WIDE, 70.0),
+                (WIDE, 20.0),
+                (WIDE, 640.0),
+            ] {
+                let frame = frame_of(&[ship.extend(height)], aspect_ratio, mode);
+                for point in points_in(frame.views[0].shown) {
+                    assert!(is_lit(&frame, 0, point), "{aspect_ratio} {height} {point}");
+                }
+                let lit = frame.lit_workgroups(0);
+                assert!(lit.max.cmple(grid).all(), "{lit:?}");
+            }
+            // The point of it all: a usual view lights less than half of the grid.
+            let usual = frame_of(&[ship.extend(70.0)], WIDE, mode);
+            let lit = usual.lit_workgroups(0).size();
+            assert!(2 * lit.element_product() < grid.element_product(), "{lit}");
+        }
+    }
+
+    #[test]
+    fn what_split_views_show_is_lit_in_the_grid_it_is_read_from() {
+        for offset in [
+            Vec2::ZERO,
+            Vec2::new(60.0, 0.0),
+            Vec2::new(90.0, 20.0),
+            Vec2::new(-70.0, 60.0),
+            Vec2::new(0.0, 110.0),
+            Vec2::new(400.0, 0.0),
+        ] {
+            let cameras = [Vec3::new(0.0, 0.0, 85.0), offset.extend(85.0)];
+            let frame = frame_of(&cameras, 0.5 * WIDE, GraphicsMode::Full);
+            for (index, view) in frame.views.iter().enumerate() {
+                for point in points_in(view.shown) {
+                    // Materials read the grid of the view drawing them.
+                    assert!(is_lit(&frame, index, point), "{offset} {point}");
+                    // Particles read the one nearest their effect's origin.
+                    for direction in 0..8 {
+                        let angle = direction as f32 * std::f32::consts::FRAC_PI_4;
+                        let origin = point + EFFECT_REACH * Vec2::from_angle(angle);
+                        let read = frame.view_nearest(origin) as usize;
+                        assert!(is_lit(&frame, read, point), "{offset} {point} {origin}");
+                    }
+                }
+            }
+        }
     }
 
     /// The value of `const <name>` in `source`, as written.

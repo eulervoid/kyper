@@ -14473,6 +14473,23 @@ fn the_assist_brakes_with_what_is_left_of_the_thrusters() {
     assert!(neither < 0.1, "neither: {neither}");
 }
 
+/// The turn assist reckons with what is left, too: on its jets alone, a long ship moves off a
+/// rock before it turns, slowly as it goes.
+#[test]
+fn a_crippled_long_ship_leaves_a_rock_without_touching_it() {
+    for (mode, steering) in SELF_TURNING {
+        let (mut app, ship, slab) = long_ship_beside_slab(0.3);
+        damage_parts(&mut app, ship, 1.0, is_engine);
+        steer(&mut app, ship, steering(Vec2::NEG_Y));
+        let flight = fly_past(&mut app, ship, slab, 64 * 12);
+        assert!(flight.closest > 0.1, "{mode}: {flight:?}");
+        assert!(
+            heading(&app, ship).angle_to(Vec2::NEG_Y).abs() < 0.2,
+            "{mode}: turned"
+        );
+    }
+}
+
 /// With the engine on one flank gone, the other doesn't spin the ship round.
 #[test]
 fn a_lopsided_ship_keeps_its_course() {

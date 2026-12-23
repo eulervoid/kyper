@@ -9,6 +9,7 @@
 use avian2d::prelude::{LinearVelocity, Position};
 use bevy::{camera::visibility::RenderLayers, prelude::*};
 use kyper_sim::{
+    TICK_HZ,
     arena::{ArenaConfig, ArenaPart},
     prelude::*,
     transport::WarpOut,
@@ -49,6 +50,9 @@ const GUARD_TEAR: f32 = 20.0;
 /// A transport's warp is violet blue, apart from the Guards' icy white.
 const TRANSPORT_LIGHT: LinearRgba = LinearRgba::rgb(0.38, 0.5, 1.7);
 
+/// [`SpaceGathers`] is told this long (s) before the warp, or as soon as space gathers.
+pub const LAST_STRETCH_SECS: f32 = 3.0;
+
 const FLASH_SECS: f32 = 0.7;
 const FLASH_BRIGHTNESS: f32 = 6.0;
 /// The flash lights the world out to this many times the shock ring's reach.
@@ -59,14 +63,24 @@ const DUST_SPACING: f32 = 14.0;
 const DUST_BLAST_SHARE: f32 = 0.13;
 
 pub fn plugin(app: &mut App) {
-    app.add_message::<SpaceTorn>().add_systems(
-        Update,
-        (
-            (bring_in_hulls, show_warp_outs, show_guard_arrivals),
-            (gather_warps, settle_torn_space, stretch_hulls),
-        )
-            .chain(),
-    );
+    app.add_message::<SpaceGathers>()
+        .add_message::<SpaceTorn>()
+        .add_systems(
+            Update,
+            (
+                (bring_in_hulls, show_warp_outs, show_guard_arrivals),
+                (gather_warps, settle_torn_space, stretch_hulls),
+            )
+                .chain(),
+        );
+}
+
+/// A transport warps in `secs_left` from now, at most [`LAST_STRETCH_SECS`], or leaves: space
+/// gathers for it. Once per warp.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct SpaceGathers {
+    pub at: Vec2,
+    pub secs_left: f32,
 }
 
 /// Space tore open for a warp: shown from now on, once.
@@ -200,6 +214,8 @@ impl Tear {
 #[require(DespawnOnExit<GameState> = DespawnOnExit(GameState::Match))]
 struct GatheringWarp {
     transport: Entity,
+    /// [`SpaceGathers`] was written.
+    told: bool,
 }
 
 /// Torn space, settling.
@@ -392,7 +408,14 @@ fn show_guard_arrivals(
     }
 }
 
-/// Where space gathers for a transport's next warp, and how far that has come (0..1).
+/// Space gathering for a transport's next warp.
+struct Gathering {
+    tear: Tear,
+    /// How far it has come (0..1).
+    charge: f32,
+    secs_left: f32,
+}
+
 fn gathering(
     transport: &Transport,
     position: Vec2,
@@ -400,13 +423,16 @@ fn gathering(
     tick: SimTick,
     config: &TransportConfig,
     arena: &ArenaConfig,
-) -> Option<(Tear, f32)> {
+) -> Option<Gathering> {
     match transport.state {
         TransportState::WarpingIn { lane, warp_tick } => {
             let direction = Dir2::new(lane.direction()).ok()?;
-            let left = warp_tick.saturating_sub(tick.0) as f32;
-            let tear = Tear::arrival(transport.beacon, direction, config, arena);
-            Some((tear, 1.0 - left / config.telegraph_ticks.max(1) as f32))
+            let ticks_left = warp_tick.saturating_sub(tick.0) as f32;
+            Some(Gathering {
+                tear: Tear::arrival(transport.beacon, direction, config, arena),
+                charge: 1.0 - ticks_left / config.telegraph_ticks.max(1) as f32,
+                secs_left: ticks_left / TICK_HZ as f32,
+            })
         }
         TransportState::Departing { .. }
         | TransportState::Hauling { .. }
@@ -417,9 +443,12 @@ fn gathering(
             } else {
                 0.0
             };
-            let charge = 1.0 - distance / (speed * DEPARTURE_BUILD_UP_SECS);
-            let tear = Tear::departure(position + direction * distance, direction, config);
-            (charge > 0.0).then_some((tear, charge))
+            let secs_left = distance / speed;
+            (secs_left < DEPARTURE_BUILD_UP_SECS).then(|| Gathering {
+                tear: Tear::departure(position + direction * distance, direction, config),
+                charge: 1.0 - secs_left / DEPARTURE_BUILD_UP_SECS,
+                secs_left,
+            })
         }
         TransportState::Aborted { .. }
         | TransportState::Waiting { .. }
@@ -438,12 +467,13 @@ fn gather_warps(
     transports: Query<(Entity, &Transport, &Position, &LinearVelocity)>,
     mut gathering_warps: Query<(
         Entity,
-        &GatheringWarp,
+        &mut GatheringWarp,
         &mut Transform,
         &MeshMaterial3d<WarpMaterial>,
     )>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<WarpMaterial>>,
+    mut gathers: MessageWriter<SpaceGathers>,
     mut commands: Commands,
 ) {
     let warps = |transport: &Transport, position: &Position, velocity: &LinearVelocity| {
@@ -461,7 +491,12 @@ fn gather_warps(
         }
     }
     for (entity, transport, position, velocity) in &transports {
-        let Some((tear, charge)) = warps(transport, position, velocity) else {
+        let Some(Gathering {
+            tear,
+            charge,
+            secs_left,
+        }) = warps(transport, position, velocity)
+        else {
             continue;
         };
         let lane_color = match tear.traveller {
@@ -482,7 +517,14 @@ fn gather_warps(
         let shown = gathering_warps
             .iter_mut()
             .find(|(_, warp, _, _)| warp.transport == entity);
-        if let Some((_, _, mut transform, material)) = shown {
+        if let Some((_, mut warp, mut transform, material)) = shown {
+            if !warp.told && secs_left <= LAST_STRETCH_SECS {
+                warp.told = true;
+                gathers.write(SpaceGathers {
+                    at: tear.at,
+                    secs_left,
+                });
+            }
             *transform = tear.transform();
             if let Some(mut material) = materials.get_mut(&material.0) {
                 material.params = params;
@@ -490,7 +532,10 @@ fn gather_warps(
         } else {
             commands.spawn((
                 Name::new("Gathering warp"),
-                GatheringWarp { transport: entity },
+                GatheringWarp {
+                    transport: entity,
+                    told: false,
+                },
                 Mesh3d(meshes.add(tear.panel())),
                 MeshMaterial3d(materials.add(WarpMaterial { params })),
                 tear.transform(),
@@ -555,5 +600,65 @@ fn stretch_hulls(
             commands.entity(entity).despawn();
         }
         hull.age += time.delta_secs();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kyper_sim::transport::Course;
+
+    fn transport(state: TransportState) -> Transport {
+        Transport {
+            state,
+            caller: Entity::PLACEHOLDER,
+            beacon: Vec2::ZERO,
+            containers: [Container::EMPTY; CONTAINERS],
+        }
+    }
+
+    #[test]
+    fn space_gathers_before_a_transport_leaves_over_the_edge() {
+        let config = TransportConfig::default();
+        let arena = ArenaConfig::default();
+        let edge = arena.distance_to_exit(Vec2::ZERO, Dir2::Y);
+        let velocity = Vec2::Y * 5.0;
+        let gathers = |state, y| {
+            let gathering = gathering(
+                &transport(state),
+                Vec2::Y * y,
+                velocity,
+                SimTick(0),
+                &config,
+                &arena,
+            );
+            gathering.map(|gathering| (gathering.charge, gathering.tear.at.y))
+        };
+        let leaving = TransportState::LeavingEmpty {
+            course: Course::Heading(Dir2::Y),
+        };
+        assert!(gathers(leaving, edge - 5.0 * DEPARTURE_BUILD_UP_SECS - 1.0).is_none());
+        let (charge, at) = gathers(leaving, edge - 5.0).unwrap();
+        assert!((charge - 0.5).abs() < 0.01, "charge {charge}");
+        assert!((at - edge).abs() < 0.01, "tears at {at}, the edge is at {edge}");
+        // Past the edge it is about to go, wherever it is.
+        assert_eq!(gathers(leaving, edge + 0.5), Some((1.0, edge + 0.5)));
+        let waiting = TransportState::Waiting { departs_tick: 100 };
+        assert!(gathers(waiting, edge - 5.0).is_none());
+    }
+
+    /// An arriving hull ends up as the transport it stands in for, and a leaving one starts
+    /// as it, so neither jumps.
+    #[test]
+    fn a_stretching_hull_meets_the_transport() {
+        let config = TransportConfig::default();
+        let at = Vec2::new(12.0, -7.0);
+        let arrival = Tear::arrival(at, Dir2::X, &config, &ArenaConfig::default());
+        let departure = Tear::departure(at, Dir2::X, &config);
+        for (tear, age) in [(arrival, STRETCH_SECS), (departure, 0.0)] {
+            let transform = StretchingHull { tear, age }.transform();
+            assert!(transform.translation.truncate().distance(at) < 1e-3);
+            assert!(transform.scale.distance(Vec3::ONE) < 1e-3);
+        }
     }
 }

@@ -1,13 +1,16 @@
-//! What a megastructure segment's slabs carry: armour plating, a trench of pipes down the
-//! deck, machinery, stripped bays with the framework bare, bracing on the arches, stencils
-//! and rulers.
+//! What a megastructure segment carries besides plain plating: a few points of interest on
+//! its decks, far apart so the eye finds them, the bare framework of the strips torn off
+//! at its ends, and the bracing of an arch's span.
 //!
 //! All of it is low relief on a face the sim knows: it stays inside the face's edges and
 //! below [`FITTING_HEIGHT`], lower than the ribs, so the outline that blocks ships and the
-//! shadow it throws stay the sim's.
+//! shadow it throws stay the sim's. None of it does anything, so none of it may look like
+//! loot, a salvage hatch (small, with an orange frame and a wheel) or an extraction zone.
 
 use bevy::prelude::*;
 use kyper_sim::prelude::*;
+use rand::{RngExt, SeedableRng, seq::IndexedRandom, seq::SliceRandom};
+use rand_chacha::ChaCha8Rng;
 
 use super::{Coat, FlatMesh, HAZARD_BAND};
 use crate::lighting::Finish;
@@ -16,22 +19,40 @@ use crate::lighting::Finish;
 const FITTING_HEIGHT: f32 = 0.4;
 /// Paint lies this far (m) above what it is on, so they don't fight.
 const PAINT_LIFT: f32 = 0.02;
-/// Decks at least this wide (m) are fitted out in bays; narrower ones are the strips torn
-/// off at a break.
+/// Girders at least this wide (m) are decks; narrower ones are the strips torn off at a
+/// break.
 const DECK_WIDTH: f32 = 10.0;
-/// About how long (m) a bay is where no rib ends it, as far apart as the ribs.
-const BAY_LENGTH: f32 = 9.0;
-/// Half the width (m) of the trench down a deck's middle.
-const TRENCH: f32 = 1.4;
+/// How far (m) points of interest keep from a deck's edges, inside the hazard stripes, and
+/// from what stands on it or hangs over it.
+const DECK_MARGIN: f32 = HAZARD_BAND + 0.45;
+const OBSTACLE_MARGIN: f32 = 0.3;
+/// The square (m) a point of interest takes: between two ribs, or where that has no room
+/// (beside an arch's span) the smaller one.
+const SITE_SIZES: [f32; 2] = [6.6, 3.3];
+/// At most this many points of interest per segment, at least this far apart (m).
+const MAX_POINTS_OF_INTEREST: usize = 3;
+const SITE_SPACING: f32 = 12.0;
 
 const COPPER: Coat = Coat::new(Vec3::new(0.24, 0.085, 0.035), Finish::COPPER);
 const STEEL: Coat = Coat::new(Vec3::new(0.27, 0.28, 0.30), Finish::STEEL);
-const ORANGE: Coat = Coat::new(Vec3::new(0.34, 0.11, 0.025), Finish::PAINT);
 const VOID: Coat = Coat::new(Vec3::new(0.012, 0.013, 0.016), Finish::BURNT);
-const STENCIL: Coat = Coat::new(Vec3::new(0.42, 0.42, 0.40), Finish::PAINT);
+/// Old paint, faded into the plating.
+const FADED_WHITE: Coat = Coat::new(Vec3::new(0.34, 0.34, 0.32), Finish::PAINT);
+const FADED_ORANGE: Coat = Coat::new(Vec3::new(0.30, 0.11, 0.035), Finish::PAINT);
+/// Light from inside, at its brightest: well below the lamps' and the pickups'.
+const WINDOW_LIGHT: Vec3 = Vec3::new(0.62, 0.33, 0.11);
+const EMBER_LIGHT: Vec3 = Vec3::new(0.42, 0.11, 0.016);
+
+/// The parts of a segment that glow, unlit (their coats' colours are light).
+#[derive(Default)]
+pub(super) struct SegmentGlows {
+    pub windows: FlatMesh,
+    pub embers: FlatMesh,
+}
 
 /// A flat face things are fitted on: `x` and `y` along it (m, from its middle), heights
 /// off it.
+#[derive(Clone, Copy)]
 struct Face {
     centre: Vec3,
     x_axis: Vec3,
@@ -52,18 +73,6 @@ impl Face {
         }
     }
 
-    /// A slab's broad side towards its own +y or -y (`side` 1 or -1), `y` up it.
-    fn side(slab: &Slab, side: f32) -> Self {
-        let normal = slab.rotation * (Vec3::Y * side);
-        Self {
-            centre: slab.center + normal * slab.half_size.y,
-            x_axis: slab.rotation * (Vec3::X * -side),
-            y_axis: slab.rotation * Vec3::Z,
-            normal,
-            half_size: Vec2::new(slab.half_size.x, slab.half_size.z),
-        }
-    }
-
     fn at(&self, point: Vec2, height: f32) -> Vec3 {
         self.centre + self.x_axis * point.x + self.y_axis * point.y + self.normal * height
     }
@@ -73,26 +82,9 @@ impl Face {
 struct Fitter<'a> {
     mesh: &'a mut FlatMesh,
     face: Face,
-    /// Of the slab, so two alike differ.
-    seed: u32,
 }
 
-impl<'a> Fitter<'a> {
-    fn new(mesh: &'a mut FlatMesh, face: Face, seed: u32) -> Self {
-        Self { mesh, face, seed }
-    }
-
-    /// A fixed number in 0..1 for the `index`th choice on this face.
-    fn pick(&self, index: u32) -> f32 {
-        let mut hash = self
-            .seed
-            .wrapping_mul(0x9e37_79b9)
-            .wrapping_add(index.wrapping_mul(0x85eb_ca6b));
-        hash = (hash ^ (hash >> 15)).wrapping_mul(0x2c1b_3c6d);
-        hash = (hash ^ (hash >> 13)).wrapping_mul(0x297a_2d39);
-        ((hash ^ (hash >> 16)) & 0xffff) as f32 / 65536.0
-    }
-
+impl Fitter<'_> {
     /// Paint: a convex polygon of four points, counter-clockwise.
     fn paint(&mut self, points: [Vec2; 4], height: f32, coat: Coat) {
         let points = points.map(|point| self.face.at(point, height + PAINT_LIFT));
@@ -157,10 +149,6 @@ impl<'a> Fitter<'a> {
         self.solid(&rect_corners(area), bevel, height, coat);
     }
 
-    fn disc(&mut self, centre: Vec2, radius: f32, bevel: f32, height: f32, coat: Coat) {
-        self.solid(&octagon(centre, radius), bevel, height, coat);
-    }
-
     /// A beam from `from` to `to`.
     fn beam(&mut self, from: Vec2, to: Vec2, width: f32, height: f32, coat: Coat) {
         let across = (to - from).normalize_or_zero().perp() * width / 2.0;
@@ -172,24 +160,35 @@ impl<'a> Fitter<'a> {
         );
     }
 
-    /// A pipe along x, with a clamp every few metres.
-    fn pipe(&mut self, from: f32, to: f32, y: f32, radius: f32, coat: Coat) {
-        let half = Vec2::new((to - from) / 2.0, radius);
-        let centre = Vec2::new((from + to) / 2.0, y);
-        self.block(
-            Rect::from_center_half_size(centre, half),
-            radius * 0.6,
-            radius * 1.5,
-            coat,
-        );
-        let clamps = ((to - from) / 2.8).floor() as usize;
-        for clamp in 0..clamps {
-            let x = from + (clamp as f32 + 0.5) * (to - from) / clamps as f32;
-            self.block(
-                Rect::from_center_half_size(Vec2::new(x, y), Vec2::new(0.13, radius + 0.08)),
-                0.04,
-                radius * 1.5 + 0.05,
-                VOID * 3.0,
+    /// Paint between two outlines with as many points each.
+    fn paint_between(&mut self, inner: &[Vec2], outer: &[Vec2], height: f32, coat: Coat) {
+        for index in 0..inner.len() {
+            let next = (index + 1) % inner.len();
+            let band = [inner[index], outer[index], outer[next], inner[next]];
+            self.paint(band, height, coat);
+        }
+    }
+
+    /// Paint over `outline` (seen whole from `middle`), blending from `middle_coat` there to
+    /// `rim_coat`.
+    fn paint_blend(
+        &mut self,
+        middle: Vec2,
+        outline: &[Vec2],
+        height: f32,
+        middle_coat: Coat,
+        rim_coat: Coat,
+    ) {
+        let at = |point: Vec2| self.face.at(point, height + PAINT_LIFT);
+        for index in 0..outline.len() {
+            let next = (index + 1) % outline.len();
+            self.mesh.triangle(
+                [
+                    (at(middle), middle_coat),
+                    (at(outline[index]), rim_coat),
+                    (at(outline[next]), rim_coat),
+                ],
+                self.face.normal,
             );
         }
     }
@@ -204,7 +203,7 @@ impl<'a> Fitter<'a> {
                     // Gaps at the corners, as a stencil has.
                     let (from, to) = (origin + from * size, origin + to * size);
                     let gap = (to - from).normalize() * size * 0.08;
-                    self.paint_line(from + gap, to - gap, size * 0.13, height, STENCIL);
+                    self.paint_line(from + gap, to - gap, size * 0.13, height, FADED_WHITE);
                 }
             }
         }
@@ -235,302 +234,348 @@ fn rect_corners(area: Rect) -> [Vec2; 4] {
     ]
 }
 
-fn octagon(centre: Vec2, radius: f32) -> [Vec2; 8] {
+fn circle<const CORNERS: usize>(centre: Vec2, radius: f32) -> [Vec2; CORNERS] {
     std::array::from_fn(|corner| {
-        centre + Vec2::from_angle((corner as f32 + 0.5) * std::f32::consts::FRAC_PI_4) * radius
+        let turn = (corner as f32 + 0.5) / CORNERS as f32;
+        centre + Vec2::from_angle(turn * std::f32::consts::TAU) * radius
     })
 }
 
-/// Fits out `slab`, the `index`th of `segment`, in shades of its own `coat`.
-pub(super) fn fit_out(
+/// Fits out `slab` in shades of its own `coat`: only what was torn open, and the arches.
+pub(super) fn fit_out(mesh: &mut FlatMesh, slab: &Slab, coat: Coat) {
+    let mut fitter = Fitter {
+        mesh,
+        face: Face::top(slab),
+    };
+    match slab.kind {
+        SlabKind::Girder if !is_deck(slab) => torn_strip(&mut fitter, coat),
+        SlabKind::ArchSpan => arch_span(&mut fitter, coat),
+        SlabKind::Girder
+        | SlabKind::Rib
+        | SlabKind::Shard
+        | SlabKind::Truss
+        | SlabKind::Keel
+        | SlabKind::ArchLeg => {}
+    }
+}
+
+fn is_deck(slab: &Slab) -> bool {
+    slab.kind == SlabKind::Girder && slab.half_size.y * 2.0 >= DECK_WIDTH
+}
+
+/// Something worth a look on a deck.
+#[derive(Clone, Copy)]
+enum PointOfInterest {
+    /// A hole torn into the deck, the framework bare over a glow from inside.
+    Breach,
+    /// A low deckhouse with a few lit windows.
+    Deckhouse,
+    /// A large round hatch, shut, with its number.
+    Hatch,
+    Radiator,
+    Tanks,
+    /// A large painted number.
+    Numeral,
+    /// A large faded emblem.
+    Emblem,
+}
+
+/// A free square on a deck.
+#[derive(Clone, Copy)]
+struct Site {
+    face: Face,
+    area: Rect,
+    coat: Coat,
+}
+
+impl Site {
+    fn centre(&self) -> Vec3 {
+        self.face.at(self.area.center(), 0.0)
+    }
+}
+
+/// Puts one to three points of interest on the decks of `segment` (`coat` says a slab's
+/// coat), where there is room: one that glows and others that don't, no two alike. They
+/// follow from the segment alone, so every client sees the same.
+pub(super) fn points_of_interest(
     mesh: &mut FlatMesh,
     segment: &MegastructureSegment,
-    index: usize,
-    coat: Coat,
-) {
-    let slab = &segment.slabs[index];
-    let seed = index as u32 ^ (slab.half_size.x * 1000.0) as u32;
-    match slab.kind {
-        SlabKind::Girder if slab.half_size.y * 2.0 >= DECK_WIDTH => {
-            let ribs = ribs_across(segment, slab);
-            deck(&mut Fitter::new(mesh, Face::top(slab), seed), &ribs, coat);
-        }
-        SlabKind::Girder => torn_strip(&mut Fitter::new(mesh, Face::top(slab), seed), coat),
-        SlabKind::Rib => rib(&mut Fitter::new(mesh, Face::top(slab), seed), coat),
-        SlabKind::Shard => {
-            for side in [-1.0, 1.0] {
-                shard(&mut Fitter::new(mesh, Face::side(slab, side), seed), coat);
+    coat: impl Fn(usize) -> Coat,
+) -> SegmentGlows {
+    let mut glows = SegmentGlows::default();
+    let seed = segment.slabs.iter().fold(0u64, |seed, slab| {
+        seed.rotate_left(5) ^ u64::from(slab.half_size.x.to_bits())
+    });
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut sites = SITE_SIZES
+        .into_iter()
+        .map(|size| free_sites(segment, size, &coat))
+        .find(|sites| !sites.is_empty())
+        .unwrap_or_default();
+
+    let mut glowing = [PointOfInterest::Breach, PointOfInterest::Deckhouse];
+    let mut plain = [
+        PointOfInterest::Hatch,
+        PointOfInterest::Radiator,
+        PointOfInterest::Tanks,
+        PointOfInterest::Numeral,
+        PointOfInterest::Emblem,
+    ];
+    glowing.shuffle(&mut rng);
+    plain.shuffle(&mut rng);
+    let count = rng.random_range(2..=MAX_POINTS_OF_INTEREST);
+    for point_of_interest in glowing.into_iter().take(1).chain(plain).take(count) {
+        let Some(&site) = sites.choose(&mut rng) else {
+            break;
+        };
+        sites.retain(|other| other.centre().distance(site.centre()) >= SITE_SPACING);
+        let mut fitter = Fitter {
+            mesh: &mut *mesh,
+            face: site.face,
+        };
+        let Site { face, area, coat } = site;
+        match point_of_interest {
+            PointOfInterest::Breach => {
+                let embers = Fitter {
+                    mesh: &mut glows.embers,
+                    face,
+                };
+                breach(&mut fitter, embers, area, coat, &mut rng);
             }
-        }
-        SlabKind::ArchSpan => arch_span(&mut Fitter::new(mesh, Face::top(slab), seed), coat),
-        // Under the girder, and deep in the haze.
-        SlabKind::Truss | SlabKind::Keel | SlabKind::ArchLeg => {}
-    }
-}
-
-/// The stretches of `deck` (along its x) its ribs take, in order.
-fn ribs_across(segment: &MegastructureSegment, deck: &Slab) -> Vec<(f32, f32)> {
-    let mut ribs: Vec<(f32, f32)> = segment
-        .slabs
-        .iter()
-        .filter(|slab| slab.kind == SlabKind::Rib)
-        .filter_map(|rib| {
-            let at = deck.rotation.inverse() * (rib.center - deck.center);
-            (at.x.abs() < deck.half_size.x)
-                .then_some((at.x - rib.half_size.x, at.x + rib.half_size.x))
-        })
-        .collect();
-    ribs.sort_by(|a, b| a.0.total_cmp(&b.0));
-    ribs
-}
-
-/// What one side of a deck's bay holds.
-#[derive(Clone, Copy)]
-enum BayFitting {
-    Armour,
-    Radiator,
-    Hatch,
-    Tanks,
-    /// The skin is gone, the framework bare.
-    Stripped,
-}
-
-fn deck(fitter: &mut Fitter, ribs: &[(f32, f32)], coat: Coat) {
-    let half = fitter.face.half_size;
-    let edge = HAZARD_BAND + 0.45;
-    // Between the ribs, and where one was torn off, its scar.
-    let mut bays = Vec::new();
-    let mut from = -half.x + edge;
-    for &(rib_from, rib_to) in ribs.iter().chain([&(half.x - edge, half.x)]) {
-        let stretch = rib_from - from;
-        let count = (stretch / BAY_LENGTH).round().max(1.0) as usize;
-        for bay in 0..count {
-            let start = from + stretch * bay as f32 / count as f32;
-            if bay > 0 {
-                let scar = Vec2::new(0.6, half.y - edge);
-                let centre = Vec2::new(start, 0.0);
-                fitter.paint_rect(Rect::from_center_half_size(centre, scar), 0.0, VOID * 1.5);
-                let stubs = (scar.y / 0.8) as i32;
-                for stub in -stubs..=stubs {
-                    let at = Vec2::new(start, stub as f32 * 0.8);
-                    let stub = Rect::from_center_half_size(at, Vec2::new(0.35, 0.14));
-                    fitter.block(stub, 0.05, 0.22, COPPER * 0.6);
-                }
+            PointOfInterest::Deckhouse => {
+                let windows = Fitter {
+                    mesh: &mut glows.windows,
+                    face,
+                };
+                deckhouse(&mut fitter, windows, area, coat, &mut rng);
             }
-            bays.push((start, start + stretch / count as f32));
+            PointOfInterest::Hatch => hatch(&mut fitter, area, coat, rng.random_range(1..100)),
+            PointOfInterest::Radiator => radiator(&mut fitter, area, coat),
+            PointOfInterest::Tanks => tanks(&mut fitter, area, coat),
+            PointOfInterest::Numeral => {
+                let size = area.width() * 0.72;
+                let corner = area.center() - Vec2::new(0.625, 0.5) * size;
+                fitter.number(rng.random_range(1..100), corner, size, 0.0);
+            }
+            PointOfInterest::Emblem => emblem(&mut fitter, area),
         }
-        from = rib_to;
     }
-    for (index, &(from, to)) in bays.iter().enumerate() {
-        let (from, to) = (from + 0.7, to - 0.7);
-        if to - from < 1.5 {
+    glows
+}
+
+/// The squares of `size` on the decks of `segment` with nothing standing on them or hanging
+/// over them (ribs, plates bent up, an arch's span): along both sides of a deck and its
+/// middle.
+fn free_sites(
+    segment: &MegastructureSegment,
+    size: f32,
+    coat: &impl Fn(usize) -> Coat,
+) -> Vec<Site> {
+    let mut sites = Vec::new();
+    for (index, deck) in segment.slabs.iter().enumerate() {
+        if !is_deck(deck) {
             continue;
         }
-        trench(fitter, from, to, coat);
-        for (side_index, side) in [-1.0f32, 1.0].into_iter().enumerate() {
-            let (near, far) = (TRENCH + 0.3, half.y - edge);
-            let area = Rect::from_corners(Vec2::new(from, side * near), Vec2::new(to, side * far));
-            let choice = (index * 2 + side_index) as u32 * 16;
-            let fitting = match fitter.pick(choice) {
-                pick if pick < 0.4 => BayFitting::Armour,
-                pick if pick < 0.55 => BayFitting::Radiator,
-                pick if pick < 0.7 => BayFitting::Hatch,
-                pick if pick < 0.82 => BayFitting::Tanks,
-                _ => BayFitting::Stripped,
-            };
-            bay(fitter, fitting, area, choice, coat);
+        let face = Face::top(deck);
+        let obstacles: Vec<Rect> = segment
+            .slabs
+            .iter()
+            .filter_map(|slab| {
+                let corners = slab
+                    .corners()
+                    .map(|corner| deck.rotation.inverse() * (corner - face.centre));
+                let above_deck = corners.iter().any(|corner| corner.z > PAINT_LIFT);
+                above_deck.then(|| {
+                    corners
+                        .iter()
+                        .map(|corner| Rect::from_center_size(corner.truncate(), Vec2::ZERO))
+                        .fold(Rect::EMPTY, |bounds, corner| bounds.union(corner))
+                        .inflate(OBSTACLE_MARGIN)
+                })
+            })
+            .collect();
+        let reach = face.half_size - Vec2::splat(DECK_MARGIN + size / 2.0);
+        if reach.min_element() < 0.0 {
+            continue;
+        }
+        for step in 0..=(reach.x * 2.0) as usize {
+            for side in [-1.0, 0.0, 1.0] {
+                let centre = Vec2::new(step as f32 - reach.x, side * reach.y);
+                let area = Rect::from_center_size(centre, Vec2::splat(size));
+                if obstacles
+                    .iter()
+                    .all(|obstacle| obstacle.intersect(area).is_empty())
+                {
+                    sites.push(Site {
+                        face,
+                        area,
+                        coat: coat(index),
+                    });
+                }
+            }
         }
     }
-    rulers(fitter);
+    sites
 }
 
-/// The trench down the deck's middle: a pipe either side of a cable tray.
-fn trench(fitter: &mut Fitter, from: f32, to: f32, coat: Coat) {
-    let trench = Rect::new(from, -TRENCH, to, TRENCH);
-    fitter.paint_rect(trench, 0.0, VOID);
+/// A jagged hole with a scorched rim, a glow in its depth and the framework across it.
+fn breach(fitter: &mut Fitter, mut embers: Fitter, area: Rect, coat: Coat, rng: &mut ChaCha8Rng) {
+    const CORNERS: usize = 14;
+    let (centre, radius) = (area.center(), area.half_size().min_element());
+    // Ragged, and longer one way.
+    let stretch = Vec2::from_angle(rng.random_range(0.0..std::f32::consts::PI));
+    let outline: [Vec2; CORNERS] = std::array::from_fn(|corner| {
+        let direction = Vec2::from_angle(corner as f32 / CORNERS as f32 * std::f32::consts::TAU);
+        let reach = 0.25 * direction.dot(stretch).abs() + rng.random_range(0.42..0.65);
+        centre + direction * radius * reach
+    });
+    let grown = |share: f32| outline.map(|point| centre + (point - centre) * share);
+    fitter.paint_between(&outline, &grown(1.1), 0.0, coat * 0.45);
+    // The glow lies deep: bright only round its source, the rest of the hole dark.
+    let source = centre + stretch * radius * 0.2;
+    fitter.paint_blend(source, &outline, 0.0, VOID, VOID);
+    let around_source = |share: f32| outline.map(|point| source + (point - source) * share);
+    let ember = |share: f32| Coat::new(EMBER_LIGHT * share, Finish::BURNT);
+    embers.paint_blend(source, &around_source(0.85), 0.02, ember(0.25), ember(0.0));
+    embers.paint_blend(source, &around_source(0.4), 0.04, ember(1.0), ember(0.13));
+    // A frame one way, beams of the framework across it, wherever the hole bares them.
+    for offset in [-0.36, 0.08, 0.4] {
+        let y = centre.y + offset * radius;
+        for (from, to) in stretches_inside(&outline, y) {
+            fitter.beam(Vec2::new(from, y), Vec2::new(to, y), 0.3, 0.12, coat * 0.7);
+        }
+    }
+    let turned = outline.map(|point| point.yx());
+    let x = centre.x - 0.12 * radius;
+    for (from, to) in stretches_inside(&turned, x) {
+        fitter.beam(Vec2::new(x, from), Vec2::new(x, to), 0.55, 0.18, coat);
+    }
+}
+
+/// The stretches along x that lie inside `outline` at `y`.
+fn stretches_inside(outline: &[Vec2], y: f32) -> Vec<(f32, f32)> {
+    let mut crossings: Vec<f32> = (0..outline.len())
+        .filter_map(|index| {
+            let (from, to) = (outline[index], outline[(index + 1) % outline.len()]);
+            ((from.y < y) != (to.y < y))
+                .then(|| from.x + (to.x - from.x) * (y - from.y) / (to.y - from.y))
+        })
+        .collect();
+    crossings.sort_by(f32::total_cmp);
+    crossings
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[from, to]| (from, to))
+        .collect()
+}
+
+/// A low house in two steps, a strip of narrow windows along either side of the lower one's
+/// roof, some of them lit.
+fn deckhouse(
+    fitter: &mut Fitter,
+    mut windows: Fitter,
+    area: Rect,
+    coat: Coat,
+    rng: &mut ChaCha8Rng,
+) {
+    let (roof, top) = (0.24, 0.39);
+    let size = area.size() * Vec2::new(0.95, 0.62);
+    let house = Rect::from_center_size(area.center(), size);
+    fitter.block(house, 0.15, roof, coat);
+    let upper = Rect::from_center_size(area.center(), size * Vec2::new(0.8, 0.42));
+    fitter.block(upper, 0.12, top, coat * 1.12);
+    let columns = (size.x / 0.75) as usize;
+    let pitch = size.x * 0.86 / columns as f32;
     for side in [-1.0, 1.0] {
-        let lip = Rect::from_center_half_size(
-            Vec2::new((from + to) / 2.0, side * TRENCH),
-            Vec2::new((to - from) / 2.0, 0.1),
-        );
-        fitter.block(lip, 0.04, 0.2, coat * 1.3);
-    }
-    fitter.pipe(from, to, -0.8, 0.22, COPPER);
-    fitter.pipe(from, to, 0.8, 0.22, STEEL);
-    let tray = Rect::new(from, -0.32, to, 0.32);
-    fitter.block(tray, 0.05, 0.12, coat * 0.6);
-    let rungs = ((to - from) / 0.6) as usize;
-    for rung in 1..rungs {
-        let x = from + rung as f32 * 0.6;
-        fitter.paint_rect(Rect::new(x, -0.27, x + 0.12, 0.27), 0.12, coat * 1.4);
+        for column in 0..columns {
+            let x = (column as f32 + 0.5 - columns as f32 / 2.0) * pitch;
+            let centre = area.center() + Vec2::new(x, side * size.y * 0.33);
+            let window = Rect::from_center_size(centre, Vec2::new(pitch * 0.8, 0.26));
+            if rng.random_bool(0.4) {
+                let light = Coat::new(WINDOW_LIGHT, Finish::PAINT) * rng.random_range(0.5..1.0);
+                windows.paint_rect(window, roof, light);
+            } else {
+                fitter.paint_rect(window, roof, VOID);
+            }
+        }
     }
 }
 
-fn bay(fitter: &mut Fitter, fitting: BayFitting, area: Rect, choice: u32, coat: Coat) {
-    let size = area.size();
-    let inner = area.inflate(-0.35);
-    match fitting {
-        BayFitting::Armour => {
-            fitter.paint_rect(area, 0.0, coat * 0.3);
-            // Plates in a grid with gaps, one now and then gone or marked.
-            let columns = (size.x / 2.6).round().max(1.0) as u32;
-            let rows = (size.y / 2.4).round().max(1.0) as u32;
-            let cell = size / Vec2::new(columns as f32, rows as f32);
-            for plate in 0..columns * rows {
-                let corner =
-                    area.min + cell * Vec2::new((plate % columns) as f32, (plate / columns) as f32);
-                let plate_area = Rect::from_corners(corner, corner + cell).inflate(-0.07);
-                let pick = fitter.pick(choice + 1 + plate);
-                if pick < 0.1 {
-                    stringers(fitter, plate_area, coat);
-                    continue;
-                }
-                let shade = 1.0 + 0.45 * pick;
-                fitter.block(plate_area, 0.1, 0.14, coat * shade);
-                if pick > 0.92 {
-                    let mark = plate_area.inflate(-0.35);
-                    let stripe = Rect::new(mark.min.x, mark.min.y, mark.max.x, mark.min.y + 0.3);
-                    fitter.paint_rect(stripe, 0.14, ORANGE);
-                }
-                for corner in rect_corners(plate_area.inflate(-0.25)) {
-                    let bolt = Rect::from_center_half_size(corner, Vec2::splat(0.05));
-                    fitter.paint_rect(bolt, 0.14, VOID);
-                }
-            }
+/// A round hatch of two leaves on a square frame, its number in the corner.
+fn hatch(fitter: &mut Fitter, area: Rect, coat: Coat, number: u32) {
+    let (centre, radius) = (area.center(), area.half_size().min_element());
+    fitter.block(area, 0.12, 0.1, coat * 0.9);
+    let discs = [(0.92, 0.26, 1.35), (0.78, 0.27, 0.35), (0.74, 0.34, 1.05)];
+    for (reach, height, shade) in discs {
+        let outline: [Vec2; 20] = circle(centre, radius * reach);
+        fitter.solid(&outline, 0.08, height, coat * shade);
+    }
+    let gap = Vec2::X * radius * 0.7;
+    fitter.paint_line(centre - gap, centre + gap, 0.14, 0.34, VOID);
+    let corner = area.min + Vec2::splat(radius * 0.08);
+    fitter.number(number, corner, radius * 0.24, 0.1);
+}
+
+/// Broad fins between two pipes of coolant.
+fn radiator(fitter: &mut Fitter, area: Rect, coat: Coat) {
+    fitter.block(area, 0.12, 0.12, coat * 0.55);
+    let inner = area.inflate(-0.4);
+    let fins = (inner.width() / 0.75) as usize;
+    for fin in 0..fins {
+        let x = inner.min.x + (fin as f32 + 0.5) * inner.width() / fins as f32;
+        let blade = Rect::new(x - 0.2, inner.min.y, x + 0.2, inner.max.y);
+        fitter.block(blade, 0.05, 0.32, STEEL * 0.8);
+    }
+    for y in [inner.min.y, inner.max.y] {
+        let pipe = Rect::new(inner.min.x, y - 0.2, inner.max.x, y + 0.2);
+        fitter.block(pipe, 0.1, 0.38, COPPER);
+    }
+}
+
+/// A group of tanks lying side by side, one with a painted band.
+fn tanks(fitter: &mut Fitter, area: Rect, coat: Coat) {
+    fitter.paint_rect(area, 0.0, coat * 0.4);
+    let count = (area.height() / 2.0).round() as usize;
+    let pitch = area.height() / count as f32;
+    for tank in 0..count {
+        let y = area.min.y + (tank as f32 + 0.5) * pitch;
+        let middle = Vec2::new(area.center().x, y);
+        let body = Vec2::new(area.half_size().x - 0.3, pitch / 2.0 - 0.15);
+        let body = Rect::from_center_half_size(middle, body);
+        fitter.block(body, 0.4, 0.34, STEEL * 0.8);
+        if tank == 0 {
+            let band = Vec2::new(0.3, body.half_size().y - 0.4);
+            let band = Rect::from_center_half_size(middle, band);
+            fitter.paint_rect(band, 0.34, FADED_ORANGE);
         }
-        BayFitting::Radiator => {
-            fitter.block(area, 0.12, 0.12, coat * 0.55);
-            let fins = (inner.width() / 0.42) as usize;
-            for fin in 0..fins {
-                let x = inner.min.x + (fin as f32 + 0.5) * inner.width() / fins as f32;
-                let blade = Rect::new(x - 0.09, inner.min.y, x + 0.09, inner.max.y);
-                fitter.block(blade, 0.03, 0.32, STEEL * 0.9);
-            }
-            // Headers the coolant runs through, at either end of the fins.
-            for y in [inner.min.y, inner.max.y] {
-                let header = Rect::new(inner.min.x, y - 0.16, inner.max.x, y + 0.16);
-                fitter.block(header, 0.08, 0.38, COPPER);
-            }
-        }
-        BayFitting::Hatch => {
-            fitter.block(area, 0.12, 0.1, coat * 0.9);
-            let centre = area.center();
-            let radius = inner.half_size().min_element();
-            for (reach, height, shade) in [(1.0, 0.24, 1.35), (0.82, 0.26, 0.35), (0.7, 0.34, 1.1)]
-            {
-                fitter.disc(centre, radius * reach, 0.08, height, coat * shade);
-            }
-            for angle in [0.0, std::f32::consts::FRAC_PI_2] {
-                let arm = Vec2::from_angle(angle + 0.785) * radius * 0.6;
-                fitter.paint_line(centre - arm, centre + arm, 0.14, 0.34, VOID * 2.0);
-            }
-            fitter.disc(centre, radius * 0.18, 0.05, 0.39, ORANGE);
-            fitter.number(
-                (fitter.pick(choice + 1) * 100.0) as u32,
-                area.min + Vec2::splat(0.3),
-                0.6,
-                0.1,
-            );
-        }
-        BayFitting::Tanks => {
-            fitter.paint_rect(area, 0.0, coat * 0.3);
-            let tanks = (size.y / 1.9).round().max(1.0) as usize;
-            for tank in 0..tanks {
-                let y = area.min.y + (tank as f32 + 0.5) * size.y / tanks as f32;
-                let radius = size.y / tanks as f32 / 2.0 - 0.12;
-                let body = Rect::new(inner.min.x, y - radius, inner.max.x, y + radius);
-                fitter.block(body, 0.4, 0.34, STEEL * 0.8);
-                for share in [0.2, 0.5, 0.8] {
-                    let x = inner.min.x + inner.width() * share;
-                    let band = Rect::new(x - 0.12, y - radius - 0.04, x + 0.12, y + radius + 0.04);
-                    fitter.block(
-                        band,
-                        0.4,
-                        0.38,
-                        if share == 0.5 { ORANGE } else { coat * 0.4 },
-                    );
-                }
-            }
-        }
-        BayFitting::Stripped => {
-            fitter.paint_rect(area, 0.0, VOID);
-            // The frames under the skin, cross-braced, and a scrap of plating left on.
-            let frames = (size.x / 2.4).round().max(1.0) as usize;
-            let step = size.x / frames as f32;
-            for frame in 0..=frames {
-                let x = area.min.x + frame as f32 * step;
-                let x = x.clamp(area.min.x + 0.12, area.max.x - 0.12);
-                fitter.beam(
-                    Vec2::new(x, area.min.y),
-                    Vec2::new(x, area.max.y),
-                    0.24,
-                    0.16,
-                    coat,
-                );
-            }
-            for frame in 0..frames {
-                let x = area.min.x + frame as f32 * step + 0.12;
-                let (low, high) = (area.min.y + 0.1, area.max.y - 0.1);
-                let (left, right) = (x + 0.08, x + step - 0.32);
-                let (start, end) = if frame % 2 == 0 {
-                    (low, high)
-                } else {
-                    (high, low)
-                };
-                fitter.beam(
-                    Vec2::new(left, start),
-                    Vec2::new(right, end),
-                    0.16,
-                    0.12,
-                    COPPER * 0.7,
-                );
-            }
-            let share = 0.3 + 0.35 * fitter.pick(choice + 2);
-            let left = Rect::new(
-                area.min.x,
-                area.min.y,
-                area.min.x + size.x * share,
-                area.min.y + size.y * 0.4,
-            );
-            let tear = left.width() * 0.3;
-            let scrap = [
-                left.min,
-                Vec2::new(left.max.x, left.min.y),
-                Vec2::new(left.max.x - tear, left.max.y),
-                Vec2::new(left.min.x, left.max.y),
+    }
+}
+
+/// A ring round two chevrons, in old orange paint.
+fn emblem(fitter: &mut Fitter, area: Rect) {
+    let (centre, radius) = (area.center(), area.half_size().min_element());
+    let inner: [Vec2; 28] = circle(centre, radius * 0.82);
+    let outer: [Vec2; 28] = circle(centre, radius * 0.96);
+    fitter.paint_between(&inner, &outer, 0.0, FADED_ORANGE);
+    for tip in [0.5, 0.05] {
+        for side in [-1.0, 1.0] {
+            let point = |x: f32, y: f32| centre + Vec2::new(x, y * side) * radius;
+            let mut arm = [
+                point(tip, 0.0),
+                point(tip - 0.45, 0.45),
+                point(tip - 0.7, 0.45),
+                point(tip - 0.25, 0.0),
             ];
-            fitter.solid(&scrap, 0.06, 0.24, coat * 1.15);
+            if side < 0.0 {
+                arm.reverse();
+            }
+            fitter.paint(arm, 0.0, FADED_WHITE);
         }
     }
 }
 
-/// The dark under a missing plate, with the stringers it was fixed to.
-fn stringers(fitter: &mut Fitter, area: Rect, coat: Coat) {
-    fitter.paint_rect(area, 0.0, VOID);
-    let count = (area.height() / 0.6).max(1.0) as usize;
-    for index in 0..count {
-        let y = area.min.y + (index as f32 + 0.5) * area.height() / count as f32;
-        let (from, to) = (Vec2::new(area.min.x, y), Vec2::new(area.max.x, y));
-        fitter.beam(from, to, 0.12, 0.08, coat * 0.7);
-    }
-}
-
-/// A graduated scale just inside the hazard stripes, a tick every metre, a longer one every
-/// five.
-fn rulers(fitter: &mut Fitter) {
-    let half = fitter.face.half_size;
-    let metres = (half.x - 1.2) as i32;
-    for side in [-1.0f32, 1.0] {
-        let base = side * (half.y - HAZARD_BAND - 0.06);
-        for metre in -metres..=metres {
-            let length = if metre % 5 == 0 { 0.36 } else { 0.18 };
-            let (x, tip) = (metre as f32, base - side * length);
-            fitter.paint_line(Vec2::new(x, base), Vec2::new(x, tip), 0.07, 0.0, STENCIL);
-        }
-    }
-}
-
-/// A strip torn off at a break: skin gone, its stringers bare and scorched.
+/// A strip torn off at a break: its skin gone, a few broad beams bare.
 fn torn_strip(fitter: &mut Fitter, coat: Coat) {
     let area = Rect::from_center_half_size(Vec2::ZERO, fitter.face.half_size)
         .inflate(-(HAZARD_BAND + 0.1));
@@ -539,113 +584,64 @@ fn torn_strip(fitter: &mut Fitter, coat: Coat) {
     }
     fitter.paint_rect(area, 0.0, VOID * 1.5);
     let rusty = Coat {
-        color: coat.color + COPPER.color * 0.35,
+        color: coat.color * 0.7 + COPPER.color * 0.25,
         ..coat
     };
-    stringers(fitter, area, rusty);
-}
-
-/// Lightening holes along a rib, a cap at each end.
-fn rib(fitter: &mut Fitter, coat: Coat) {
-    let half = fitter.face.half_size;
-    let holes = ((half.y - 1.2) * 2.0 / 1.5) as usize;
-    for hole in 0..holes {
-        let y = (hole as f32 + 0.5 - holes as f32 / 2.0) * 1.5;
-        let slot = Rect::from_center_half_size(Vec2::new(0.0, y), Vec2::new(half.x * 0.5, 0.5));
-        fitter.paint_rect(slot, 0.0, VOID);
-    }
-    for side in [-1.0, 1.0] {
-        let centre = Vec2::new(0.0, side * (half.y - 0.55));
-        let cap = Rect::from_center_half_size(centre, Vec2::new(half.x - 0.05, 0.45));
-        fitter.block(cap, 0.1, 0.14, coat * 1.5);
+    let beams = (area.height() / 1.7).round().max(1.0) as usize;
+    for beam in 0..beams {
+        let y = area.min.y + (beam as f32 + 0.5) * area.height() / beams as f32;
+        let (from, to) = (Vec2::new(area.min.x, y), Vec2::new(area.max.x, y));
+        fitter.beam(from, to, 0.4, 0.1, rusty);
     }
 }
 
-/// The stiffeners of a plate torn loose, and its bare edge.
-fn shard(fitter: &mut Fitter, coat: Coat) {
-    let area =
-        Rect::from_center_half_size(Vec2::ZERO, fitter.face.half_size * Vec2::new(0.94, 0.92));
-    let count = (area.width() / 0.9).max(1.0) as usize;
-    for index in 0..=count {
-        let x = area.min.x + 0.06 + index as f32 * (area.width() - 0.12) / count as f32;
-        let (from, to) = (Vec2::new(x, area.min.y), Vec2::new(x, area.max.y));
-        fitter.beam(from, to, 0.12, 0.1, coat * 1.4);
-    }
-}
-
-/// An arch's span as a bridge: solid edges, cross-braced bays between them, a conduit
-/// along the middle, and the bearings where its legs stand.
+/// An arch's span as a bridge: solid edges, wide braced bays between them, and its number on
+/// painted plates at both ends (its piers seldom have room for a point of interest).
 fn arch_span(fitter: &mut Fitter, coat: Coat) {
     let half = fitter.face.half_size;
     let bearing = 3.0;
-    let web = Rect::new(
-        -half.x + bearing,
-        -half.y + 0.7,
-        half.x - bearing,
-        half.y - 0.7,
-    );
+    let web = Rect::from_center_half_size(Vec2::ZERO, half - Vec2::new(bearing, 0.7));
     fitter.paint_rect(web, 0.0, VOID);
-    let bays = (web.width() / 3.6).round().max(1.0) as usize;
+    let bays = (web.width() / 5.5).round().max(1.0) as usize;
     let step = web.width() / bays as f32;
-    for bay in 0..=bays {
-        let x = (web.min.x + bay as f32 * step).clamp(web.min.x + 0.18, web.max.x - 0.18);
-        let (low, high) = (Vec2::new(x, web.min.y), Vec2::new(x, web.max.y));
-        fitter.beam(low, high, 0.36, 0.2, coat * 1.2);
-    }
     for bay in 0..bays {
-        let left = web.min.x + bay as f32 * step + 0.3;
-        let right = left + step - 0.6;
-        let (low, high) = (web.min.y + 0.1, web.max.y - 0.1);
-        fitter.beam(
-            Vec2::new(left, low),
-            Vec2::new(right, high),
-            0.26,
-            0.14,
-            coat,
-        );
-        fitter.beam(
-            Vec2::new(left, high),
-            Vec2::new(right, low),
-            0.26,
-            0.15,
-            coat * 0.9,
-        );
-        let middle = Vec2::new((left + right) / 2.0, 0.0);
-        fitter.disc(middle, 0.5, 0.06, 0.2, coat * 1.4);
+        let left = web.min.x + bay as f32 * step;
+        let right = left + step;
+        if bay > 0 {
+            let (low, high) = (Vec2::new(left, web.min.y), Vec2::new(left, web.max.y));
+            fitter.beam(low, high, 0.5, 0.2, coat * 1.1);
+        }
+        // Zigzag from bay to bay.
+        let (start, end) = if bay % 2 == 0 {
+            (web.min.y, web.max.y)
+        } else {
+            (web.max.y, web.min.y)
+        };
+        let (from, to) = (Vec2::new(left, start), Vec2::new(right, end));
+        fitter.beam(from, to, 0.4, 0.14, coat);
     }
-    fitter.pipe(web.min.x, web.max.x, web.max.y + 0.32, 0.16, COPPER);
-    let metres = web.max.x as i32;
-    for metre in -metres..=metres {
-        let length = if metre % 5 == 0 { 0.4 } else { 0.2 };
-        let (x, base) = (metre as f32, -half.y + 0.1);
-        let tick = (Vec2::new(x, base), Vec2::new(x, base + length));
-        fitter.paint_line(tick.0, tick.1, 0.07, 0.0, STENCIL);
-    }
+    let number = half.x.to_bits() % 99 + 1;
     for side in [-1.0, 1.0] {
         let centre = Vec2::new(side * (half.x - bearing / 2.0), 0.0);
-        let pad = Rect::from_center_half_size(centre, Vec2::new(bearing / 2.0 - 0.6, half.y - 1.1));
-        fitter.block(pad, 0.12, 0.2, coat * 1.35);
-        // Diagonal warning stripes on the bearing.
-        let stripes = pad.inflate(-0.3);
-        let count = 5;
-        for stripe in 0..count {
-            let height = stripes.height() / count as f32;
-            let y = stripes.min.y + stripe as f32 * height;
-            let slant = height * 0.5;
-            let points = [
-                Vec2::new(stripes.min.x, y),
-                Vec2::new(stripes.max.x, y + slant),
-                Vec2::new(stripes.max.x, y + slant + height * 0.5),
-                Vec2::new(stripes.min.x, y + height * 0.5),
-            ];
-            fitter.paint(points, 0.2, ORANGE);
-        }
+        let plate = Rect::from_center_size(centre, Vec2::new(2.2, 3.4));
+        fitter.paint_rect(plate, 0.0, FADED_ORANGE * 0.8);
+        let size = 1.4;
+        fitter.number(number, centre - Vec2::new(0.625, 0.5) * size, size, 0.01);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether every vertex of `mesh` lies on `slab` or at most `FITTING_HEIGHT` above it.
+    fn stays_on(mesh: &FlatMesh, slab: &Slab) -> bool {
+        let room = slab.half_size + Vec3::Z * FITTING_HEIGHT + Vec3::splat(1e-3);
+        mesh.positions.iter().all(|&position| {
+            let local = slab.rotation.inverse() * (Vec3::from(position) - slab.center);
+            local.abs().cmple(room).all()
+        })
+    }
 
     /// Fittings keep the sim's outline: inside their slab's faces, never higher than
     /// `FITTING_HEIGHT` above one, whatever the slab's size and tilt.
@@ -658,52 +654,42 @@ mod tests {
             rotation: tilt,
             kind,
         };
+        let coat = Coat::new(Vec3::splat(0.2), Finish::HULL);
         for size in 0..12 {
             let grow = size as f32 / 11.0;
             let width = 7.5 + 2.5 * grow;
-            let segment = MegastructureSegment {
-                slabs: vec![
-                    slab(
-                        Vec3::new(4.0 + 20.0 * grow, width, 4.5),
-                        0.0,
-                        SlabKind::Girder,
-                    ),
-                    slab(Vec3::new(0.6, width - 0.1, 1.0), 2.0 * grow, SlabKind::Rib),
-                    slab(
-                        Vec3::new(0.3 + 2.0 * grow, width / 3.0, 4.5),
-                        0.0,
-                        SlabKind::Girder,
-                    ),
-                    slab(
-                        Vec3::new(1.2 + 3.0 * grow, 0.2, 1.0 + 4.0 * grow),
-                        0.0,
-                        SlabKind::Shard,
-                    ),
-                    slab(
-                        Vec3::new(14.0 + 14.0 * grow, 2.75, 1.1),
-                        0.0,
-                        SlabKind::ArchSpan,
-                    ),
-                ],
-            };
-            for (index, slab) in segment.slabs.iter().enumerate() {
+            let deck = slab(
+                Vec3::new(8.0 + 16.0 * grow, width, 4.5),
+                0.0,
+                SlabKind::Girder,
+            );
+            let strip = slab(
+                Vec3::new(0.3 + 2.0 * grow, width / 3.0, 4.5),
+                0.0,
+                SlabKind::Girder,
+            );
+            let span = slab(
+                Vec3::new(14.0 + 14.0 * grow, 2.75, 1.1),
+                0.0,
+                SlabKind::ArchSpan,
+            );
+            for slab in [&strip, &span] {
                 let mut mesh = FlatMesh::default();
-                let coat = Coat::new(Vec3::splat(0.2), Finish::HULL);
-                fit_out(&mut mesh, &segment, index, coat);
-                let room = slab.half_size
-                    + match slab.kind {
-                        SlabKind::Shard => Vec3::Y * FITTING_HEIGHT,
-                        _ => Vec3::Z * FITTING_HEIGHT,
-                    }
-                    + Vec3::splat(1e-3);
-                for &position in &mesh.positions {
-                    let local = slab.rotation.inverse() * (Vec3::from(position) - slab.center);
-                    assert!(
-                        local.abs().cmple(room).all(),
-                        "{:?} of {}: a fitting at {local}",
-                        slab.kind,
-                        slab.half_size
-                    );
+                fit_out(&mut mesh, slab, coat);
+                assert!(stays_on(&mesh, slab), "on {slab:?}");
+            }
+            // A plain deck, and one with an arch over it.
+            let over_deck = Slab {
+                center: tilt * Vec3::Z * 10.0,
+                ..span
+            };
+            for slabs in [vec![deck], vec![deck, over_deck]] {
+                let mut mesh = FlatMesh::default();
+                let segment = MegastructureSegment { slabs };
+                let glows = points_of_interest(&mut mesh, &segment, |_| coat);
+                assert!(!mesh.positions.is_empty(), "nothing on {deck:?}");
+                for mesh in [&mesh, &glows.windows, &glows.embers] {
+                    assert!(stays_on(mesh, &deck), "on {deck:?}");
                 }
             }
         }

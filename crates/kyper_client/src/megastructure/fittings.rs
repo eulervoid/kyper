@@ -463,8 +463,10 @@ fn stretches_inside(outline: &[Vec2], y: f32) -> Vec<(f32, f32)> {
         .collect();
     crossings.sort_by(f32::total_cmp);
     crossings
-        .chunks_exact(2)
-        .map(|pair| (pair[0], pair[1]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[from, to]| (from, to))
         .collect()
 }
 

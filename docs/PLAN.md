@@ -622,42 +622,42 @@ A ship can launch a **probe** along its aim: a small body that scans its surroun
 
   | | before | mean | sd | min | max |
   |---|---:|---:|---:|---:|---:|
-  | credits banked per pilot | 61.9 | 79.3 | 51.1 | 0.0 | 189.5 |
-  | pilots out | 45.6 % | 57.0 % | 22.9 % | 0.0 % | 100.0 % |
-  | destroyed by the Guards | 24.7 % | 18.5 % | 16.3 % | 0.0 % | 75.0 % |
-  | destroyed by rivals | 27.1 % | 21.4 % | 19.2 % | 0.0 % | 75.0 % |
-  | destroyed by the arena | 2.6 % | 3.1 % | 8.3 % | 0.0 % | 25.0 % |
-  | stranded at time-out | 0.0 % | 0.0 % | 0.0 % | 0.0 % | 0.0 % |
-  | destroyed on the way out | 10.4 % | 9.6 % | 15.1 % | 0.0 % | 50.0 % |
-  | rivals destroyed by AI | 1.1 | 0.9 | 0.8 | 0.0 | 3.0 |
-  | Guards destroyed by AI | 1.1 | 1.2 | 1.4 | 0.0 | 7.0 |
+  | credits banked per pilot | 70.9 | 76.5 | 51.1 | 0.0 | 201.2 |
+  | pilots out | 51.3 % | 56.2 % | 24.6 % | 0.0 % | 100.0 % |
+  | destroyed by the Guards | 21.6 % | 19.0 % | 18.0 % | 0.0 % | 50.0 % |
+  | destroyed by rivals | 24.5 % | 20.8 % | 18.4 % | 0.0 % | 75.0 % |
+  | destroyed by the arena | 2.6 % | 3.6 % | 8.9 % | 0.0 % | 25.0 % |
+  | stranded at time-out | 0.0 % | 0.3 % | 2.6 % | 0.0 % | 25.0 % |
+  | destroyed on the way out | 10.2 % | 10.9 % | 16.5 % | 0.0 % | 50.0 % |
+  | rivals destroyed by AI | 1.0 | 0.8 | 0.7 | 0.0 | 3.0 |
+  | Guards destroyed by AI | 1.2 | 1.3 | 1.4 | 0.0 | 7.0 |
   | rigs set by AI | 0.6 | 0.6 | 0.8 | 0.0 | 3.0 |
-  | match length (s) | 169.6 | 172.3 | 38.6 | 94.0 | 276.0 |
+  | match length (s) | 168.6 | 175.1 | 42.8 | 100.0 | 300.0 |
   | rock hits /min | 0.0 | 0.0 | 0.0 | 0.0 | 0.2 |
-  | rock bumps /min | 0.1 | 0.1 | 0.1 | 0.0 | 0.6 |
-  | seconds stalled /min | 0.1 | 0.2 | 0.3 | 0.0 | 1.8 |
-  | seconds grappled /min | 0.6 | 0.6 | 0.4 | 0.0 | 2.1 |
-  | time on mine | 39.1 % | 41.1 % | 11.5 % | 13.6 % | 68.0 % |
-  | time on call transport | 7.2 % | 8.7 % | 5.7 % | 0.0 % | 36.2 % |
-  | time on salvage | 8.0 % | 8.3 % | 3.9 % | 0.7 % | 24.6 % |
-  | time on search | 9.9 % | 8.1 % | 4.7 % | 0.7 % | 27.0 % |
-  | time on engage | 9.1 % | 7.4 % | 5.0 % | 0.0 % | 25.0 % |
-  | time on flee | 8.2 % | 6.6 % | 4.5 % | 0.0 % | 19.4 % |
-  | time on wander | 5.3 % | 6.6 % | 5.5 % | 0.0 % | 23.7 % |
-  | time on evacuate | 5.4 % | 5.8 % | 3.1 % | 0.0 % | 18.1 % |
-  | time on set rig | 1.9 % | 1.8 % | 2.9 % | 0.0 % | 14.6 % |
-  | time on shoot drone | 1.8 % | 1.8 % | 0.9 % | 0.0 % | 4.2 % |
-  | time on collect | 1.3 % | 1.3 % | 2.1 % | 0.0 % | 15.5 % |
-  | time on shoot scout | 1.3 % | 1.2 % | 1.1 % | 0.0 % | 4.8 % |
-  | time on tend rig | 1.0 % | 0.8 % | 1.9 % | 0.0 % | 8.2 % |
-  | time on shoot seeker | 0.5 % | 0.5 % | 0.4 % | 0.0 % | 2.8 % |
-  | time on ambush | – | 0.1 % | 0.3 % | 0.0 % | 1.9 % |
-  | time on stash | 0.1 % | 0.0 % | 0.2 % | 0.0 % | 1.1 % |
-  | time on take cover | 0.1 % | 0.0 % | 0.1 % | 0.0 % | 0.5 % |
+  | rock bumps /min | 0.1 | 0.1 | 0.2 | 0.0 | 0.8 |
+  | seconds stalled /min | 0.1 | 0.1 | 0.3 | 0.0 | 1.5 |
+  | seconds grappled /min | 0.6 | 0.6 | 0.5 | 0.0 | 2.3 |
+  | time on mine | 38.8 % | 41.5 % | 11.7 % | 13.6 % | 70.0 % |
+  | time on call transport | 7.9 % | 8.6 % | 4.9 % | 0.0 % | 29.7 % |
+  | time on salvage | 7.8 % | 8.4 % | 3.6 % | 0.7 % | 17.9 % |
+  | time on search | 9.5 % | 7.7 % | 4.6 % | 0.7 % | 25.7 % |
+  | time on engage | 9.5 % | 7.3 % | 4.8 % | 0.0 % | 29.1 % |
+  | time on wander | 5.4 % | 6.9 % | 5.8 % | 0.0 % | 27.1 % |
+  | time on flee | 8.2 % | 6.8 % | 4.9 % | 0.0 % | 21.4 % |
+  | time on evacuate | 5.9 % | 6.0 % | 3.5 % | 0.0 % | 26.5 % |
+  | time on set rig | 1.6 % | 1.8 % | 2.7 % | 0.0 % | 12.3 % |
+  | time on shoot drone | 1.8 % | 1.8 % | 1.0 % | 0.0 % | 5.6 % |
+  | time on collect | 1.1 % | 1.0 % | 1.4 % | 0.0 % | 8.3 % |
+  | time on shoot scout | 0.9 % | 1.0 % | 0.9 % | 0.0 % | 5.0 % |
+  | time on tend rig | 1.0 % | 0.8 % | 1.7 % | 0.0 % | 8.2 % |
+  | time on shoot seeker | 0.3 % | 0.3 % | 0.3 % | 0.0 % | 1.4 % |
+  | time on ambush | – | 0.1 % | 0.2 % | 0.0 % | 1.9 % |
+  | time on stash | 0.1 % | 0.1 % | 0.3 % | 0.0 % | 2.4 % |
+  | time on take cover | 0.0 % | 0.0 % | 0.1 % | 0.0 % | 0.6 % |
 
-  More pilots get out (+11 ± 4 %, one standard error) and bank more (+17 ± 7 credits), as rivals and the Guards destroy fewer of them. *Destroyed on the way out* counts a pilot from when it goes to call its transport, a fight or a flight on the way there included. It hardly moved: of all pilots 10.4 % before and 9.6 % after, of those who got as far as setting out 19 % and 14 %, both within chance. Nearly all who are lost are still destroyed by other ships while they flee (142 of 165). Ambushes are rare (0.1 % of the time): a pilot is seldom dark and quiet just when a rival comes by. Pilots stall a little more. Ticks take as long as before.
+  A few more pilots get out (+5 ± 4 %, one standard error) and bank more (+6 ± 7 credits), but both are within chance; against the pilots before they timed the charge cannon, on the same seeds, it was +11 ± 4 % and +17 ± 7 credits. *Destroyed on the way out* counts a pilot from when it goes to call its transport, a fight or a flight on the way there included. Using the dark didn't move it. Nearly all who are lost are still destroyed by other ships while they flee (137 of 167, before 164 of 187). Ambushes are rare (0.1 % of the time): a pilot is seldom dark and quiet just when a rival comes by. Ticks take no longer than before.
 
-  Full charges in fights, and timely shots at seekers and scouts, moved it within chance (2026-12-23, the same 48 seeds, with starting rigs; before → after): credits 54.4 → 65.1 (sd 48), out 42.7 % → 50.0 %, destroyed by the Guards 25.5 % → 24.0 %, by rivals 28.6 % → 23.4 %, by the arena 3.1 % → 2.6 %. Seekers hit pilots shooting at them 3 times instead of 17.
+  Full charges in fights, and timely shots at seekers and scouts, moved the scorecard within chance (2026-12-23, seeds 1–48, before pilots used the dark; before → after): credits 54.4 → 65.1 (sd 48), out 42.7 % → 50.0 %, destroyed by the Guards 25.5 % → 24.0 %, by rivals 28.6 % → 23.4 %, by the arena 3.1 % → 2.6 %. Seekers hit pilots shooting at them 3 times instead of 17.
 
   Starting rigs get used, but don't clearly change how pilots fare (measured before the new steering, 64 seeds with and without): 65.8 credits per pilot without and 55.6 with (the difference is −10 ± 10, one standard error), 35.9 % and 30.5 % out (−5 ± 4 %), 0.7 rigs set per match. So a rig doesn't pay off for pilots so far, and may cost them a little.
 - `soak_ai_match` (ignored, release; `KYPER_SEED=<n>`) plays one seed without the megastructure for 3 minutes and prints what the Guards did besides: squads in and lost, probes and what the Guards' intel came from, scouts and their signals; `soak_ai_match_without_guards` plays it without them.

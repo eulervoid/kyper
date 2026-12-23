@@ -58,7 +58,7 @@ use kyper_sim::prelude::*;
 
 use super::fog_material::{FOG_TOP, FogLooks};
 use super::slice_rows::{ExtractedSliceLamp, GpuSliceLamps};
-use super::{SceneBuffers, slice_rows::MAX_LAMPS};
+use super::{MediaSystems, SceneBuffers, slice_rows::MAX_LAMPS};
 use crate::camera::{FollowCamera, MAX_VIEWS};
 use crate::graphics::GraphicsMode;
 
@@ -112,6 +112,7 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(
             Core3d,
             fill_media_grid
+                .in_set(MediaSystems)
                 .after(per_view_shadow_pass::<LATE_SHADOW_PASS>)
                 .before(Core3dSystems::MainPass),
         );

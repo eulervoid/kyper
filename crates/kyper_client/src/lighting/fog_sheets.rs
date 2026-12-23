@@ -39,7 +39,7 @@ use kyper_sim::prelude::*;
 use super::fog_material::{FOG_TOP, FogNoise};
 use super::materials::shader;
 use super::media_grid::{GRID_SIZE, GRID_TEXEL_SIZE, GRID_TEXELS, GpuFogClouds, MediaFrame};
-use super::{AMBIENT_COLOR, MediaGrid, STAR_COLOR, SceneBuffers};
+use super::{AMBIENT_COLOR, MediaGrid, MediaSystems, STAR_COLOR, SceneBuffers};
 use crate::camera::MAX_VIEWS;
 
 /// Side (m) of the quad the sheets is drawn on: past the arena and the views at its edge.
@@ -68,7 +68,12 @@ pub(super) fn plugin(app: &mut App) {
             Render,
             prepare_sheets_bind_groups.in_set(RenderSystems::PrepareBindGroups),
         )
-        .add_systems(Core3d, draw_sheets_maps.before(Core3dSystems::MainPass));
+        .add_systems(
+            Core3d,
+            draw_sheets_maps
+                .in_set(MediaSystems)
+                .before(Core3dSystems::MainPass),
+        );
 }
 
 /// How the fog clouds are drawn (F2).

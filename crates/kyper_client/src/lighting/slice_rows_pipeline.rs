@@ -4,7 +4,6 @@
 
 use bevy::{
     asset::load_embedded_asset,
-    core_pipeline::schedule::camera_driver,
     pbr::GlobalClusterableObjectMeta,
     prelude::*,
     render::{
@@ -40,9 +39,8 @@ pub(super) fn build(app: &mut App) {
         )
         .add_systems(
             RenderGraph,
-            build_slice_rows
-                .in_set(RenderGraphSystems::Render)
-                .before(camera_driver),
+            // Before Hanabi's simulation, to be a stage of its own in `crate::gpu_watchdog`.
+            build_slice_rows.in_set(RenderGraphSystems::Begin),
         );
 }
 

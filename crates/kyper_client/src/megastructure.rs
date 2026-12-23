@@ -1,14 +1,15 @@
 //! Draws the megastructure (`kyper_sim::megastructure`): each segment's slabs as
-//! flat-shaded meshes, the same boxes the sim slices, tinted by what each slab is, their
-//! faces cut into panels with dark seams and fitted out in low relief (`fittings.rs`),
-//! hazard stripes along the edges of the tops that cross the plane (the outline that blocks
-//! ships), amber navigation lamps on the ribs and red warning lamps on the arches.
+//! flat-shaded meshes, the same boxes the sim slices, tinted by what each slab is: large,
+//! quiet plates with few seams, and on them a few points of interest per segment
+//! (`fittings.rs`), hazard stripes along the edges of the tops that cross the plane (the
+//! outline that blocks ships), amber navigation lamps on the ribs and red warning lamps on
+//! the arches.
 //!
 //! Below the plane every scene material fades into the haze (`lighting/plane_depth.wesl`),
 //! so the truss and keel read as far away. An arch's span and legs are an overhang: drawn
 //! apart, cut away around what the view draws under them.
 //!
-//! The lamps are unlit glows, not lights: the sim knows nothing of them, so they mustn't
+//! The lamps, lit windows and embers are unlit glows, not lights: the sim knows nothing of them, so they mustn't
 //! light anything (PLAN §7.4).
 
 mod fittings;
@@ -22,13 +23,13 @@ use kyper_sim::megastructure::BOX_TRIANGLES;
 use kyper_sim::prelude::*;
 
 use crate::lighting::{
-    Finish, ModelTexture, SceneBuffers, SceneMaterial, SightFog, overhang, plating_scene_material,
-    scene_material,
+    Finish, SceneBuffers, SceneMaterial, SightFog, overhang, plating_scene_material, scene_material,
 };
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<MegastructureMaterials>()
-        .add_observer(add_segment_visuals);
+        .add_observer(add_segment_visuals)
+        .add_systems(Update, flicker_embers);
 }
 
 /// Weathered plating, by slab: the girder lighter where the star rakes its top, the truss
@@ -70,6 +71,9 @@ struct MegastructureMaterials {
     overhang_plating: Handle<SceneMaterial>,
     navigation_lamp: Handle<SceneMaterial>,
     warning_lamp: Handle<SceneMaterial>,
+    /// Glows whose vertices bring their colours.
+    windows: Handle<SceneMaterial>,
+    embers: Handle<SceneMaterial>,
     lamp_mesh: Handle<Mesh>,
 }
 
@@ -83,9 +87,8 @@ impl FromWorld for MegastructureMaterials {
                 base_color: Color::WHITE,
                 ..default()
             }),
-            world.resource::<ModelTexture>(),
         );
-        let lamp = |color: LinearRgba| {
+        let glow = |color: LinearRgba| {
             scene_material(
                 &scene_buffers,
                 // Unlit scene materials draw their base colour.
@@ -97,8 +100,9 @@ impl FromWorld for MegastructureMaterials {
                 SightFog::Unfogged,
             )
         };
-        let navigation_lamp = lamp(NAVIGATION_LAMP_COLOR);
-        let warning_lamp = overhang(lamp(WARNING_LAMP_COLOR));
+        let navigation_lamp = glow(NAVIGATION_LAMP_COLOR);
+        let warning_lamp = overhang(glow(WARNING_LAMP_COLOR));
+        let [windows, embers] = [glow(LinearRgba::WHITE), glow(LinearRgba::WHITE)];
         let lamp_mesh = world.resource_mut::<Assets<Mesh>>().add(
             Cylinder::new(LAMP_SIZE / 2.0, LAMP_SIZE * 0.6)
                 .mesh()
@@ -112,9 +116,32 @@ impl FromWorld for MegastructureMaterials {
             plating: materials.add(plating),
             navigation_lamp: materials.add(navigation_lamp),
             warning_lamp: materials.add(warning_lamp),
+            windows: materials.add(windows),
+            embers: materials.add(embers),
             lamp_mesh,
         }
     }
+}
+
+/// The embers in the breaches smoulder: they swell and fade slowly, and falter briefly now
+/// and then.
+fn flicker_embers(
+    time: Res<Time>,
+    looks: Res<MegastructureMaterials>,
+    mut materials: ResMut<Assets<SceneMaterial>>,
+) {
+    let Some(mut material) = materials.get_mut(&looks.embers) else {
+        return;
+    };
+    let seconds = time.elapsed_secs_wrapped();
+    let swell = 0.85 + 0.15 * (seconds * 0.9).sin();
+    let faltering = (seconds * 0.37).sin() * (seconds * 0.23).sin() > 0.8;
+    let falter = if faltering {
+        0.8 + 0.2 * (seconds * 23.0).sin()
+    } else {
+        1.0
+    };
+    material.base.base_color = (LinearRgba::WHITE * (swell * falter)).into();
 }
 
 fn add_segment_visuals(
@@ -127,9 +154,14 @@ fn add_segment_visuals(
     let Ok(segment) = segments.get(insert.entity) else {
         return;
     };
-    let mesh = meshes.add(segment_mesh(segment, |kind| !is_overhang(kind)));
+    let mut mesh = segment_mesh(segment, |kind| !is_overhang(kind));
+    let glows = fittings::points_of_interest(&mut mesh, segment, |index| {
+        slab_coat(index, segment.slabs[index].kind)
+    });
+    let mesh = meshes.add(mesh.into_mesh());
     let overhangs = segment.slabs.iter().any(|slab| is_overhang(slab.kind));
-    let overhang_mesh = overhangs.then(|| meshes.add(segment_mesh(segment, is_overhang)));
+    let overhang_mesh =
+        overhangs.then(|| meshes.add(segment_mesh(segment, is_overhang).into_mesh()));
     let navigation_lamps: Vec<Vec3> = segment
         .slabs
         .iter()
@@ -143,6 +175,14 @@ fn add_segment_visuals(
             })
         })
         .collect();
+    let glows = [
+        (glows.windows, &materials.windows),
+        (glows.embers, &materials.embers),
+    ]
+    .into_iter()
+    .filter(|(glow, _)| !glow.positions.is_empty())
+    .map(|(glow, material)| (meshes.add(glow.into_mesh()), material))
+    .collect::<Vec<_>>();
     // On the four top corners of each span.
     let warning_lamps: Vec<Vec3> = segment
         .slabs
@@ -167,6 +207,13 @@ fn add_segment_visuals(
                     MeshMaterial3d(materials.overhang_plating.clone()),
                 ));
             }
+            for (glow, material) in glows {
+                parent.spawn((
+                    Name::new("Megastructure glow"),
+                    Mesh3d(glow),
+                    MeshMaterial3d(material.clone()),
+                ));
+            }
             let lamps = navigation_lamps
                 .into_iter()
                 .map(|lamp| (lamp, &materials.navigation_lamp))
@@ -186,19 +233,19 @@ fn add_segment_visuals(
         });
 }
 
-/// Panels (m) the long faces are cut into, each a little lighter or darker, and the seams
-/// between them, darker still.
-const PANEL_LENGTH: f32 = 4.5;
+/// Panels (m) the long faces are cut into, each barely lighter or darker, and the seams
+/// between them, darker.
+const PANEL_LENGTH: f32 = 11.0;
 const SEAM_WIDTH: f32 = 0.14;
-const SEAM_SHADE: f32 = 0.45;
+const SEAM_SHADE: f32 = 0.6;
 /// The hazard stripes along the edges of a top that crosses the plane: the band's width, a
 /// stripe's length, how far it slants, its colours (paint and the dark between), and how far above the top
 /// they are drawn so they don't fight with it.
 const HAZARD_BAND: f32 = 0.55;
-const HAZARD_DASH: f32 = 0.7;
+const HAZARD_DASH: f32 = 1.3;
 const HAZARD_SLANT: f32 = 0.45;
-const HAZARD_PAINT: Coat = Coat::new(Vec3::new(0.42, 0.27, 0.04), Finish::PAINT);
-const HAZARD_DARK: Coat = Coat::new(Vec3::new(0.035, 0.033, 0.03), Finish::PAINT);
+const HAZARD_PAINT: Coat = Coat::new(Vec3::new(0.27, 0.18, 0.045), Finish::PAINT);
+const HAZARD_DARK: Coat = Coat::new(Vec3::new(0.05, 0.048, 0.045), Finish::PAINT);
 const HAZARD_LIFT: f32 = 0.03;
 
 /// What a face is coated with: its colour (linear) and how it takes the light. Times a number,
@@ -232,7 +279,7 @@ struct FlatMesh {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     colors: Vec<[f32; 4]>,
-    /// Metallic and perceptual roughness (`SceneSurface::Model`).
+    /// Metallic and perceptual roughness (`SceneSurface::Plating`).
     finishes: Vec<[f32; 2]>,
     indices: Vec<u32>,
 }
@@ -242,14 +289,27 @@ impl FlatMesh {
     fn quad(&mut self, points: [Vec3; 4], normal: Vec3, coat: Coat) {
         let base = self.positions.len() as u32;
         for point in points {
-            self.positions.push(point.to_array());
-            self.normals.push(normal.to_array());
-            self.colors.push(coat.color.extend(1.0).to_array());
-            self.finishes
-                .push([coat.finish.metallic, coat.finish.perceptual_roughness]);
+            self.vertex(point, normal, coat);
         }
         self.indices
             .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+
+    /// A triangle, counter-clockwise like a quad, blending between its corners' coats.
+    fn triangle(&mut self, corners: [(Vec3, Coat); 3], normal: Vec3) {
+        let base = self.positions.len() as u32;
+        for (point, coat) in corners {
+            self.vertex(point, normal, coat);
+        }
+        self.indices.extend([base, base + 1, base + 2]);
+    }
+
+    fn vertex(&mut self, point: Vec3, normal: Vec3, coat: Coat) {
+        self.positions.push(point.to_array());
+        self.normals.push(normal.to_array());
+        self.colors.push(coat.color.extend(1.0).to_array());
+        self.finishes
+            .push([coat.finish.metallic, coat.finish.perceptual_roughness]);
     }
 
     fn into_mesh(self) -> Mesh {
@@ -265,12 +325,18 @@ impl FlatMesh {
     }
 }
 
-/// The slabs whose kind `include` says, with a flat normal per face and a colour per slab, a
-/// little different from slab to slab, their long faces cut into panels of different shades
-/// with dark seams between them, so the plating reads as panels, their fittings, and hazard
-/// stripes along the tops that cross the plane. The cuts only split faces, the stripes lie a
+/// The coat of a segment's `index`th slab: its kind's colour in a shade of its own, a little
+/// different from slab to slab (0.94..1.06).
+fn slab_coat(index: usize, kind: SlabKind) -> Coat {
+    let shade = 0.94 + 0.12 * ((index as f32 * 0.618_034).fract());
+    Coat::new(slab_color(kind) * shade, Finish::HULL)
+}
+
+/// The slabs whose kind `include` says, with a flat normal per face, their long faces cut
+/// into large panels with dark seams between them, their fittings, and hazard stripes along
+/// the tops that cross the plane. The cuts only split faces, the stripes lie a
 /// hair above the top and the fittings are low relief: the shape stays the sim's.
-fn segment_mesh(segment: &MegastructureSegment, include: impl Fn(SlabKind) -> bool) -> Mesh {
+fn segment_mesh(segment: &MegastructureSegment, include: impl Fn(SlabKind) -> bool) -> FlatMesh {
     let mut mesh = FlatMesh::default();
     // The slabs that cross the plane: a dash on an edge one of them covers is inside the
     // cross-section, not on its outline.
@@ -284,9 +350,7 @@ fn segment_mesh(segment: &MegastructureSegment, include: impl Fn(SlabKind) -> bo
             continue;
         }
         let corners = slab.corners();
-        // A fixed shade per slab: 0.85..1.15.
-        let shade = 0.85 + 0.3 * ((index as f32 * 0.618_034).fract());
-        let coat = Coat::new(slab_color(slab.kind) * shade, Finish::HULL);
+        let coat = slab_coat(index, slab.kind);
         // `BOX_TRIANGLES` comes in pairs, one face (a, b, c), (a, c, d) each.
         for face in BOX_TRIANGLES.chunks(2) {
             let [a, b, c] = face[0];
@@ -294,12 +358,12 @@ fn segment_mesh(segment: &MegastructureSegment, include: impl Fn(SlabKind) -> bo
             let quad = [a, b, c, d].map(|corner| corners[corner as usize]);
             panelled_face(&mut mesh, quad, coat, index);
         }
-        fittings::fit_out(&mut mesh, segment, index, coat);
+        fittings::fit_out(&mut mesh, slab, coat);
         if crosses_plane(slab) {
             hazard_dashes(&mut mesh, slab, &crossing);
         }
     }
-    mesh.into_mesh()
+    mesh
 }
 
 fn crosses_plane(slab: &Slab) -> bool {
@@ -339,7 +403,7 @@ fn panelled_face(mesh: &mut FlatMesh, quad: [Vec3; 4], coat: Coat, slab_index: u
             (panel + 1) as f32 / panels as f32,
         );
         let panel_shade =
-            0.88 + 0.24 * ((panel as f32 * 0.754_877 + slab_index as f32 * 0.31).fract());
+            0.96 + 0.08 * ((panel as f32 * 0.754_877 + slab_index as f32 * 0.31).fract());
         let panel_coat = coat * panel_shade;
         if panel > 0 {
             let seam_coat = coat * SEAM_SHADE;

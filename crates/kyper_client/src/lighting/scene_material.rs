@@ -147,14 +147,13 @@ pub fn model_scene_material(
     material
 }
 
-/// `base` with the megastructure's plating (`SceneSurface::Plating`): worn like a model, and
-/// a line where it crosses the plane.
+/// `base` with the megastructure's plating (`SceneSurface::Plating`), whose vertices
+/// bring their own finish: a line where it crosses the plane.
 pub fn plating_scene_material(
     scene_buffers: &SceneBuffers,
     base: StandardMaterial,
-    model_texture: &ModelTexture,
 ) -> SceneMaterial {
-    let mut material = model_scene_material(scene_buffers, base, model_texture, SightFog::Unfogged);
+    let mut material = scene_material(scene_buffers, base, SightFog::Unfogged);
     material.extension.params.surface = SceneSurface::Plating.shader_value();
     material
 }
@@ -228,8 +227,9 @@ enum SceneSurface {
     /// and a faint sky light from above, so tops turned away from the low star still show their
     /// shape. Meshes without both UVs are drawn plain.
     Rock,
-    /// The megastructure's plating: worn like the CAD models, with a thin lit line where it crosses the plane (its
-    /// waterline), outlining the cross-section that blocks ships.
+    /// The megastructure's plating: plain, as the CAD models' wear is far too fine for faces this
+    /// large, with a thin lit line where it crosses the plane (its waterline), outlining the
+    /// cross-section that blocks ships. UV 0 as for `Model`.
     Plating,
     /// A CAD model (`ModelTexture`): brushed metal, worn and scratched paint, read at the
     /// position in the model's own space. UV 0 = the metallic and the roughness of each
@@ -263,7 +263,7 @@ pub struct SceneExtension {
     rock_cell_slopes: Option<Handle<Image>>,
     #[texture(110, dimension = "3d")]
     rock_nodules: Option<Handle<Image>>,
-    /// `ModelTexture`, for `SceneSurface::Model` and `SceneSurface::Plating`.
+    /// `ModelTexture`, for `SceneSurface::Model`.
     #[texture(107, dimension = "3d")]
     #[sampler(108)]
     model_texture: Option<Handle<Image>>,

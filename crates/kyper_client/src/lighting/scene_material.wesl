@@ -211,10 +211,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     if params.surface == SURFACE_MODEL || params.surface == SURFACE_PLATING {
         @if(VERTEX_UVS_A)
         {
-            // A model's vertices carry the finish of their material (`models.rs`).
+            // Their vertices carry the finish of their material (`models.rs`, `megastructure.rs`).
             pbr_input.material.metallic = in.uv.x;
             pbr_input.material.perceptual_roughness = in.uv.y;
         }
+    }
+    if params.surface == SURFACE_MODEL {
         let in_model = mesh_functions::get_local_from_world(in.instance_index) * in.world_position;
         pbr_input = model_surface(pbr_input, in_model.xyz, in.instance_index, model_texture, model_sampler);
     }

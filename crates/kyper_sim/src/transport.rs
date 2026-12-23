@@ -22,8 +22,8 @@
 //! land on them in place of the hull: one shot open spills its share and the transport
 //! flies on with the rest. Shot down, it spills what is left in the others.
 //!
-//! Leaving, it takes the shortest route out (straight across the nearest side of
-//! the arena) and steers around rocks and hazards rather than shoving them, waiting for a gap if it must.
+//! Leaving, it takes the shortest route out (straight across the nearest side of the arena)
+//! and steers around rocks and hazards rather than shoving them, waiting for a gap if it must.
 //! At the edge it warps out.
 
 use std::f32::consts::FRAC_PI_4;

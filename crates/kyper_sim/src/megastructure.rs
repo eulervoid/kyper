@@ -272,7 +272,8 @@ impl MegastructureOpenings {
 
     /// Where a ship at `from` heads first on its way to `to`, if the spar is in the way:
     /// in front of the opening that makes the shortest way, keeping `clearance` off the
-    /// cross-sections and inside the arena, then through it to behind it. `None` while the straight course is clear of the spar.
+    /// cross-sections and inside the arena, then through it to behind it. `None` while the
+    /// straight course is clear of the spar.
     pub fn waypoint(
         &self,
         from: Vec2,
@@ -410,8 +411,8 @@ mod layout {
     /// nothing has its top close to the plane.
     pub const MIN_RIDGE: f32 = 3.6;
     pub const MIN_SUNK: f32 = 5.5;
-    /// Past the edge one end lies this deep, and rises to the plane over the last `RISE`
-    /// before the edge.
+    /// Outside the arena one end lies this deep; it rises to the plane over the last `RISE`
+    /// up to the edge.
     pub const DEEP_END: f32 = -45.0;
     pub const RISE: f32 = 90.0;
     /// From this far before the edge on, the far end has broken off and sinks this much per

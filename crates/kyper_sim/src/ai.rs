@@ -367,8 +367,8 @@ pub fn spawn_ai_ship(commands: &mut Commands, config: &ShipConfig, position: Vec
     ship
 }
 
-/// Spawn `MatchSettings::ai_count` ships spread over the asteroid field, clear of rocks and other ships,
-/// each with a temperament of its own, and a weapon, a fitting and perhaps a mining rig that
+/// Spawn `MatchSettings::ai_count` ships spread over the asteroid field, clear of rocks and
+/// other ships, each with a temperament of its own, and a weapon, a fitting and perhaps a mining rig that
 /// suit it, from `AiConfig::starting_gear`.
 pub(crate) fn spawn_ai_ships(
     mut commands: Commands,

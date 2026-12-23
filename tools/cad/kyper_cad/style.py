@@ -61,7 +61,8 @@ MARK = Material("mark", Color("#e4e6e2"), PAINT)  # stencilled lines: datums, ti
 CLAMP = Material("clamp", Color("#f4f1e8"), PAINT)  # clamp arms: near white, to stand out from hulls and rocks without a glow
 ALERT = Material("alert", Color("#9c2f28"), PAINT)  # hostile machinery
 OBSIDIAN = Material("obsidian", Color("#14161b"), BLACK_GLOSS)  # the Guards' hulls
-GLASS = Material("glass", Color("#0f1d26"), GLASS_FINISH)  # cockpit glass and solar cells
+GLASS = Material("glass", Color("#0f1d26"), GLASS_FINISH)  # cockpit glass
+SOLAR_CELL = Material("solar_cell", Color("#12274d"), GLASS_FINISH)  # dark blue, under glass
 GLOW = Material("lamp.glow", Color("#c8ecff"), LAMP)  # engine cores
 LENS = Material("lamp.lens", Color("#fff1d0"), LAMP)  # headlights, searchlights, guide lights
 NAV_RED = Material("lamp.nav_red", Color("#ff4a3d"), LAMP)  # navigation light, left
@@ -94,4 +95,4 @@ CARGO = [Material(f"cargo.{n}", Color(f"#66ffc{n}"), LAMP) for n in range(6)]
 # `CARGO`), hidden until the container is shot open.
 BREACH = [Material(f"breach.{n}", Color(f"#2b201{n}"), BURNT) for n in range(6)]
 
-ALL = [HULL, PLATE, PANEL, DARK, TEAL, PEACH, COPPER, HAZARD, MARK, CLAMP, ALERT, OBSIDIAN, GLASS, GLOW, LENS, NAV_RED, NAV_GREEN, SIGNAL, BEACON, HOPPER, SCORCH, FOIL, TEAM, *BLEACHED, *CHASE, *CARGO, *BREACH]
+ALL = [HULL, PLATE, PANEL, DARK, TEAL, PEACH, COPPER, HAZARD, MARK, CLAMP, ALERT, OBSIDIAN, GLASS, SOLAR_CELL, GLOW, LENS, NAV_RED, NAV_GREEN, SIGNAL, BEACON, HOPPER, SCORCH, FOIL, TEAM, *BLEACHED, *CHASE, *CARGO, *BREACH]

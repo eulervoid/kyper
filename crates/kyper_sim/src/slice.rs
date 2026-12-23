@@ -37,6 +37,13 @@ impl CrossSection {
         }
     }
 
+    /// A section made of convex parts, such as a body of several prisms.
+    pub fn of_convex_parts<'a>(outlines: impl IntoIterator<Item = &'a [Vec2]>) -> Self {
+        Self {
+            parts: outlines.into_iter().map(convex_hull).collect(),
+        }
+    }
+
     /// The section of a closed, outward-facing triangle mesh at z = 0, or `None` if the
     /// mesh doesn't cross the plane.
     ///
@@ -303,6 +310,23 @@ impl ShadowCaster {
             triangles.push([0, i + 1, i]);
         }
         Self::of_mesh(&vertices, &triangles)
+    }
+
+    /// Everything these cast, as one body.
+    pub fn union(casters: impl IntoIterator<Item = Self>) -> Self {
+        casters.into_iter().fold(
+            Self {
+                triangles: Vec::new(),
+                reach: 0.0,
+                top: 0.0,
+            },
+            |mut all, caster| {
+                all.triangles.extend(caster.triangles);
+                all.reach = all.reach.max(caster.reach);
+                all.top = all.top.max(caster.top);
+                all
+            },
+        )
     }
 
     /// Highest point above the plane (m).

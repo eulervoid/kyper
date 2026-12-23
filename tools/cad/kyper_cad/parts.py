@@ -143,7 +143,7 @@ def solar_panel(span=620, chord=280):
             for face in (1, -1):
                 frame -= Pos(x, face * 7, z) * Box(cell_x, 6, cell_z, align=MIN_Z)
                 cell = Pos(x, face * 5, z) * Box(cell_x - 2, 2, cell_z - 2, align=MIN_Z)
-                pieces.append(paint(cell, style.GLASS, "cell"))
+                pieces.append(paint(cell, style.SOLAR_CELL, "cell"))
     pieces.append(paint(frame, style.PANEL, "frame"))
     tip = Pos(0, 0, frame_start + span) * Box(chord, 18, 12, align=MIN_Z)
     pieces.append(paint(chamfer(tip.edges().filter_by(Axis.Y), 4), style.TEAL, "tip"))

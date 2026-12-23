@@ -7,8 +7,9 @@
 //!   satellite is small, easy to tow (into a shadow, say) and has one.
 //! - A derelict ship ([`AbandonShip`]) keeps its hull and mass, and has a hatch for its cargo
 //!   and one for each item and found weapon it carried.
-//! - Both are solid prisms that block light and sight and cast star shadows
-//!   ([`CrossSection`], [`ShadowCaster`]), can't be destroyed, and are always visible like rocks.
+//! - All are made of solid prisms ([`DerelictPart`]) that block light and sight and cast star
+//!   shadows ([`CrossSection`], [`ShadowCaster`]), can't be destroyed, and are always visible
+//!   like rocks.
 //! - The loot is rolled when the match starts and kept in [`DerelictLoot`], which only the
 //!   authoritative instance has, so clients can't peek into a sealed hatch.
 //! - Salvaging ([`Salvage`]) takes a moment per hatch, during which the ship is exposed. The
@@ -29,7 +30,6 @@ use crate::beam::TractorBeam;
 use crate::crystal::CrystalKind;
 use crate::extraction_zone::ExtractionZone;
 use crate::fitting::{Core, Engine, Fitting, Jets, Module};
-use crate::geometry::polygon_area;
 use crate::hold::{Hold, Thing};
 use crate::item::ItemKind;
 use crate::light::{Exposure, LightConfig};
@@ -70,8 +70,8 @@ impl Default for SalvageConfig {
             satellite_count: 10,
             // About 650 kg: towing it at full thrust barely gets it going.
             wreck_density: 25.0,
-            // About 3 kg, a little heavier than a ship.
-            satellite_density: 1.0,
+            // About 2.5 kg, a little heavier than a ship: most of its area is thin panels.
+            satellite_density: 0.37,
             // A little slower than when a ship had to hold still at the hatch: the beam
             // salvages from afar and on the move.
             wreck_ticks: 192,
@@ -336,14 +336,66 @@ const SATELLITE_OUTLINE: [Vec2; 6] = [
     Vec2::new(0.85, -0.5),
     Vec2::new(0.85, 0.5),
 ];
+/// The satellite's solar wings: the left one lost its rear tip, the right one snapped, and
+/// what is left of its second panel hangs on, bent forward.
+const SATELLITE_LEFT_WING: [Vec2; 7] = [
+    Vec2::new(-0.85, 0.11),
+    Vec2::new(-1.23, 0.57),
+    Vec2::new(-3.39, 0.57),
+    Vec2::new(-3.39, -0.06),
+    Vec2::new(-2.96, -0.57),
+    Vec2::new(-1.23, -0.57),
+    Vec2::new(-0.85, -0.11),
+];
+const SATELLITE_RIGHT_WING: [Vec2; 6] = [
+    Vec2::new(0.85, -0.11),
+    Vec2::new(1.23, -0.57),
+    Vec2::new(1.925, -0.57),
+    Vec2::new(1.925, 0.57),
+    Vec2::new(1.23, 0.57),
+    Vec2::new(0.85, 0.11),
+];
+const SATELLITE_SNAPPED_WING: [Vec2; 5] = [
+    Vec2::new(1.945, 0.560),
+    Vec2::new(2.414, -0.446),
+    Vec2::new(2.722, -0.302),
+    Vec2::new(2.773, 0.582),
+    Vec2::new(2.525, 0.830),
+];
+/// Vertical extent (m) of the wings: they lie in the plane, thin, but not quite flat.
+const SATELLITE_WING_HEIGHT: f32 = 0.2;
+/// The snapped panel's broken end is bent up.
+const SATELLITE_SNAPPED_WING_HEIGHT: f32 = 0.34;
 const SATELLITE_HATCHES: [Vec2; 1] = [Vec2::new(0.0, 0.7)];
+
+/// A solid piece of a derelict: a vertical prism, centred on the plane.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DerelictPart {
+    /// Convex, in the derelict's local space, counter-clockwise.
+    pub outline: Vec<Vec2>,
+    /// Vertical extent (m).
+    pub height: f32,
+}
+
 impl DerelictKind {
-    /// Convex outline in local space, counter-clockwise.
-    pub fn outline(&self, modules: &ModuleConfig) -> Vec<Vec2> {
+    /// The solid pieces it is made of: what ships hit, and what blocks light and sight.
+    pub fn parts(&self, modules: &ModuleConfig) -> Vec<DerelictPart> {
+        let part = |outline: &[Vec2], height| DerelictPart {
+            outline: outline.to_vec(),
+            height,
+        };
         match self {
-            DerelictKind::Wreck => WRECK_OUTLINE.to_vec(),
-            DerelictKind::Satellite => SATELLITE_OUTLINE.to_vec(),
-            DerelictKind::Ship(fitting) => ShipStats::new(fitting, modules).outline(modules),
+            DerelictKind::Wreck => vec![part(&WRECK_OUTLINE, self.height())],
+            DerelictKind::Satellite => vec![
+                part(&SATELLITE_OUTLINE, self.height()),
+                part(&SATELLITE_LEFT_WING, SATELLITE_WING_HEIGHT),
+                part(&SATELLITE_RIGHT_WING, SATELLITE_WING_HEIGHT),
+                part(&SATELLITE_SNAPPED_WING, SATELLITE_SNAPPED_WING_HEIGHT),
+            ],
+            DerelictKind::Ship(fitting) => ShipStats::new(fitting, modules)
+                .part_outlines(modules)
+                .map(|outline| part(&outline, self.height()))
+                .collect(),
         }
     }
 
@@ -371,7 +423,7 @@ impl DerelictKind {
         }
     }
 
-    /// Vertical extent (m), for shadows and the mesh.
+    /// Vertical extent (m) of its body, at the hatches.
     pub fn height(&self) -> f32 {
         match self {
             DerelictKind::Wreck => 4.0,
@@ -380,10 +432,11 @@ impl DerelictKind {
         }
     }
 
-    /// Distance from the centre to the farthest point of the outline.
+    /// Distance from the centre to the farthest point of its parts.
     pub fn bounding_radius(&self, modules: &ModuleConfig) -> f32 {
-        self.outline(modules)
+        self.parts(modules)
             .iter()
+            .flat_map(|part| &part.outline)
             .map(|vertex| vertex.length())
             .fold(0.0, f32::max)
     }
@@ -545,27 +598,26 @@ pub fn derelict_physics(
     config: &SalvageConfig,
     modules: &ModuleConfig,
 ) -> impl Bundle + use<> {
-    let outline = kind.outline(modules);
-    let hull = || Collider::convex_hull(&outline).unwrap_or_else(|| Collider::circle(1.0));
-    let (collider, density) = match kind {
-        DerelictKind::Wreck => (hull(), config.wreck_density),
-        DerelictKind::Satellite => (hull(), config.satellite_density),
-        // Its modules, as heavy as the ship was with an empty hold.
+    let parts = kind.parts(modules);
+    let section = CrossSection::of_convex_parts(parts.iter().map(|part| part.outline.as_slice()));
+    let density = match kind {
+        DerelictKind::Wreck => config.wreck_density,
+        DerelictKind::Satellite => config.satellite_density,
+        // As heavy as the ship was with an empty hold.
         DerelictKind::Ship(fitting) => {
-            let stats = ShipStats::new(fitting, modules);
-            let area: f32 = stats
-                .part_outlines(modules)
-                .map(|outline| polygon_area(&outline))
-                .sum();
-            (stats.collider(modules), stats.mass / area.max(1e-6))
+            ShipStats::new(fitting, modules).mass / section.area().max(1e-6)
         }
     };
     (
         RigidBody::Dynamic,
-        collider,
+        section.collider().unwrap_or_else(|| Collider::circle(1.0)),
         ColliderDensity(density),
-        CrossSection::convex(&outline),
-        ShadowCaster::prism(&outline, kind.height()),
+        section,
+        ShadowCaster::union(
+            parts
+                .iter()
+                .map(|part| ShadowCaster::prism(&part.outline, part.height)),
+        ),
     )
 }
 
@@ -857,6 +909,53 @@ pub(crate) fn reveal_hatch_contents(
         let revealed = std::mem::replace(sealed, Loot::Nothing);
         if let Some(open) = contents.0.get_mut(event.spot) {
             *open = Some(revealed);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The satellite is as solid as it looks: its wings hide and stop things, the gaps
+    /// between them and the body don't.
+    #[test]
+    fn satellite_wings_are_solid_and_the_gaps_beside_them_open() {
+        let modules = ModuleConfig::default();
+        let parts = DerelictKind::Satellite.parts(&modules);
+        let section =
+            CrossSection::of_convex_parts(parts.iter().map(|part| part.outline.as_slice()));
+        let collider = section.collider().unwrap();
+        for (point, solid) in [
+            (Vec2::ZERO, true),
+            (Vec2::new(-3.0, 0.3), true),
+            (Vec2::new(1.5, 0.0), true),
+            (Vec2::new(2.5, 0.3), true),
+            (Vec2::new(-1.0, 0.7), false),
+            (Vec2::new(1.0, -0.6), false),
+            (Vec2::new(2.1, -0.4), false),
+            (Vec2::new(-3.3, -0.5), false),
+        ] {
+            assert_eq!(section.contains(point), solid, "section at {point}");
+            assert_eq!(
+                collider.contains_point(Vec2::ZERO, 0.0, point),
+                solid,
+                "collider at {point}"
+            );
+        }
+        // The low star shades far behind the body, but only a little way behind a thin wing.
+        let caster = ShadowCaster::union(
+            parts
+                .iter()
+                .map(|part| ShadowCaster::prism(&part.outline, part.height)),
+        );
+        let star = (Vec2::Y * 0.12f32.cos()).extend(0.12f32.sin());
+        for (point, shaded) in [
+            (Vec2::new(0.0, -4.0), true),
+            (Vec2::new(-2.0, -1.0), true),
+            (Vec2::new(-2.0, -4.0), false),
+        ] {
+            assert_eq!(caster.shades(point, star), shaded, "shadow at {point}");
         }
     }
 }

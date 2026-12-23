@@ -1176,17 +1176,55 @@ mod tests {
         );
     }
 
+    /// How far (m) `point` lies outside a convex, counter-clockwise `outline`, at least:
+    /// past its corners it is farther than that.
+    fn distance_outside(point: Vec2, outline: &[Vec2]) -> f32 {
+        (0..outline.len())
+            .map(|i| {
+                let (from, to) = (outline[i], outline[(i + 1) % outline.len()]);
+                (point - from).perp_dot((to - from).normalize())
+            })
+            .fold(f32::MIN, f32::max)
+    }
+
     /// The models sit on the sim's shapes: what you see is what you hit. (The turning
     /// parts, turret and sentry head, reach past them with their barrels.)
     #[test]
     fn models_match_their_sim_shapes() {
         let modules = ModuleConfig::default();
         for kind in [DerelictKind::Wreck, DerelictKind::Satellite] {
-            let outline = kind.outline(&modules);
-            let outline_min = outline.iter().fold(Vec2::MAX, |a, &b| a.min(b));
-            let outline_max = outline.iter().fold(Vec2::MIN, |a, &b| a.max(b));
+            let parts = kind.parts(&modules);
             let model = Model::of_derelict(&kind).unwrap();
-            assert_inside(model, outline_min, outline_max);
+            let mesh = load(model).body;
+            let vertices: Vec<Vec2> = mesh
+                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .unwrap()
+                .as_float3()
+                .unwrap()
+                .iter()
+                .map(|&vertex| Vec3::from(vertex).xy())
+                .collect();
+            // Nothing sticks out of the parts, or fills the gaps between them ...
+            let tolerance = 0.15;
+            for &vertex in &vertices {
+                assert!(
+                    parts
+                        .iter()
+                        .any(|part| distance_outside(vertex, &part.outline) < tolerance),
+                    "{model:?} has {vertex} outside its parts"
+                );
+            }
+            // ... and each part has something to see at its every corner.
+            for corner in parts.iter().flat_map(|part| &part.outline) {
+                let nearest = vertices
+                    .iter()
+                    .map(|vertex| vertex.distance(*corner))
+                    .fold(f32::MAX, f32::min);
+                assert!(
+                    nearest < 0.15,
+                    "{model:?} has nothing at {corner}: {nearest}"
+                );
+            }
             let (min, _) = bounds(&load(model));
             assert!(
                 min.z > -kind.height() * 0.5 - 0.1,

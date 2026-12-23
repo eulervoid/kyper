@@ -326,6 +326,21 @@ def wreck():
 SATELLITE_OUTLINE = [(0, 1000), (-850, 500), (-850, -500), (0, -1000), (850, -500), (850, 500)]
 SATELLITE_HATCH = (0, 700)
 SATELLITE_TOP = 360
+# The solar wings, in the plane, as the sim has them (`SATELLITE_*_WING` in `salvage.rs`,
+# metres there). The left one lost its rear tip. The right one snapped: its inner panel
+# still sits on the yoke, and what is left of the next one hangs on by the front hinge.
+SATELLITE_LEFT_WING = [(-850, 110), (-1230, 570), (-3390, 570), (-3390, -60), (-2960, -570), (-1230, -570), (-850, -110)]
+SATELLITE_RIGHT_WING = [(850, -110), (1230, -570), (1925, -570), (1925, 570), (1230, 570), (850, 110)]
+SATELLITE_SNAPPED_WING = [(1945, 560), (2414, -446), (2722, -302), (2773, 582), (2525, 830)]
+# A panel starts this far out on the yoke, and is this long along the wing and across it.
+WING_ROOT = 1230
+PANEL_LENGTH = 690
+PANEL_CHORD = 1130
+PANEL_PITCH = 720
+# Columns of cells along the wing, rows across it.
+PANEL_CELLS = (3, 4)
+# How the snapped panel lies: turned about its front hinge, its broken end up.
+SNAPPED_HINGE = Pos(1945, 560, 0) * Rot(0, 0, 25) * Rot(0, -14, 0) * Pos(0, -PANEL_CHORD / 2, 0)
 
 
 def _hexagon(radius):
@@ -334,10 +349,98 @@ def _hexagon(radius):
     return [(x * scale, y * scale) for x, y in SATELLITE_OUTLINE]
 
 
+def _wing_panel(torn_to=None, missing=(), cracked=(), sooty=()):
+    """A solar panel from the origin along +X, its cells' face up: a pale frame round a grid
+    of cells on a backing sheet. `torn_to` is the outline of what is left of it. Cells are
+    (column, row), from the root and from the rear edge."""
+    chord = PANEL_CHORD
+    left = extrude(Polygon(*(torn_to or [(0, -chord / 2), (PANEL_LENGTH, -chord / 2), (PANEL_LENGTH, chord / 2), (0, chord / 2)]), align=None), 60, both=True)
+    middle = Pos(PANEL_LENGTH / 2, 0, 0)
+    rail = 32
+    sheet = middle * Pos(0, 0, -24) * Box(PANEL_LENGTH - 10, chord - 10, 24, align=MIN_Z)
+    frame = middle * Pos(0, 0, -34) * (Box(PANEL_LENGTH, chord, 60, align=MIN_Z) - Box(PANEL_LENGTH - 2 * rail, chord - 2 * rail, 60, align=MIN_Z))
+    pieces = [paint(sheet & left, style.PANEL, "panel_sheet"), paint(frame & left, style.PLATE, "panel_frame")]
+    columns, rows = PANEL_CELLS
+    gap = 14
+    length = (PANEL_LENGTH - 2 * rail - gap * (columns + 1)) / columns
+    width = (chord - 2 * rail - gap * (rows + 1)) / rows
+    for column in range(columns):
+        for row in range(rows):
+            x = rail + gap + length / 2 + column * (length + gap)
+            y = -chord / 2 + rail + gap + width / 2 + row * (width + gap)
+            at = Pos(x, y, 0)
+            cell = at * Box(length, width, 14, align=MIN_Z)
+            whole = (cell & left).volume > cell.volume * 0.999
+            if (column, row) in missing:
+                # The bare bed it was glued to, and its two contacts.
+                pieces.append(paint((at * Box(length, width, 3, align=MIN_Z)) & left, style.DARK, "cell_bed"))
+                if whole:
+                    pieces += [paint(at * Pos(0, side * width / 4, 3) * Box(length, 8, 4, align=MIN_Z), style.COPPER, "contact") for side in (-1, 1)]
+            elif (column, row) in cracked:
+                # Two shards, one of them crazed and lifted.
+                a, b, slant = length / 2, width / 2, width * 0.2
+                shard = extrude(Polygon((-a, -b), (a, -b), (a, slant - 10), (-a, -slant - 10), align=None), 14)
+                lifted = extrude(Polygon((-a, -slant + 10), (a, slant + 10), (a, b), (-a, b), align=None), 14)
+                pieces.append(paint(at * shard, style.SOLAR_CELL, "shard"))
+                pieces.append(paint(at * Pos(0, 0, 6) * Rot(7, 0, 0) * lifted, style.BLEACHED_GLASS, "shard"))
+            else:
+                material = style.SOOT if (column, row) in sooty else style.SOLAR_CELL
+                kept = cell if whole else cell & left
+                if kept.volume > cell.volume * 0.1:
+                    pieces.append(paint(kept, material, "cell"))
+    return pieces
+
+
+def _placed(location, pieces):
+    return [paint(location * piece, _material_of(piece), piece.label) for piece in pieces]
+
+
+def _yoke(side):
+    """The frame that holds a wing off the body: two legs from its hinge to the first panel."""
+    root, foot = side * 850, side * WING_ROOT
+    pieces = [paint(Pos(side * 865, 0, 0) * Box(90, 210, 150), style.DARK, "wing_drive")]
+    for end in (-1, 1):
+        pieces.append(paint(rod((root, end * 70, 0), (foot, end * 500, 0), 30), style.HULL, "yoke_leg"))
+    pieces.append(paint(rod((side * 1060, -290, 0), (side * 1060, 290, 0), 20), style.HULL, "yoke_bar"))
+    pieces += pipes([(side * 900, 20, 40), (side * 1060, 40, 40), (side * 1240, 40, 40)], 13)
+    return pieces
+
+
+def _wings():
+    half = PANEL_CHORD / 2
+    pieces = _yoke(-1) + _yoke(1)
+    # Left: three panels, stuck a little short of flat, so each takes the light its own way.
+    # Built along +X and turned round, so what is their front here is the rear there.
+    torn_tip = [(0, -half), (PANEL_LENGTH, -half), (PANEL_LENGTH, 70), (590, 160), (570, 290), (455, 330), (420, 455), (330, 430), (265, half), (0, half)]
+    left = [
+        (4, _wing_panel(missing=[(2, 3)], cracked=[(0, 1)])),
+        (-5, _wing_panel(missing=[(1, 0), (2, 0)], cracked=[(2, 2)])),
+        (4, _wing_panel(torn_to=torn_tip, missing=[(1, 2)], cracked=[(0, 0)])),
+    ]
+    z = 0
+    for index, (fold, panel) in enumerate(left):
+        pieces += _placed(Pos(-WING_ROOT - index * PANEL_PITCH, 0, z) * Rot(0, fold, 0) * Rot(0, 0, 180), panel)
+        z += PANEL_PITCH * math.sin(math.radians(fold))
+        if index < 2:
+            hinge = -WING_ROOT - index * PANEL_PITCH - 705
+            pieces += [paint(rod((hinge, y - 60, z), (hinge, y + 60, z), 24), style.DARK, "panel_hinge") for y in (-430, 0, 430)]
+    # Right: the inner panel, and the one that broke off next to it.
+    pieces += _placed(Pos(WING_ROOT, 0, 0) * Rot(0, 3, 0), _wing_panel(missing=[(2, 0), (2, 1), (1, 0)], cracked=[(1, 2)], sooty=[(1, 1), (0, 0)]))
+    stump = [(0, -half), (330, -half), (300, -470), (440, -380), (400, -270), (590, -120), (560, 10), (745, 225), (600, 300), (650, 420), (620, half), (0, half)]
+    stump = [(min(x, PANEL_LENGTH), y) for x, y in stump]
+    pieces += _placed(SNAPPED_HINGE, _wing_panel(torn_to=stump, missing=[(0, 0), (1, 2)], cracked=[(0, 2)], sooty=[(0, 1)]))
+    pieces.append(paint(rod((1935, 440, 0), (1935, 555, 0), 28), style.DARK, "panel_hinge"))
+    # Cables: one still strung across the break, one hanging loose from the inner panel.
+    pieces += hose([(1880, 160, 40), (1980, 60, 70), (2080, 150, 60), (2200, 90, 110)], 16, style.COPPER)
+    pieces += hose([(1890, -210, 40), (1985, -260, 60), (1960, -370, 20), (2010, -470, 50)], 16, style.PEACH)
+    return pieces
+
+
 def satellite():
     """A dead satellite, designed for the top view: a dish facing up in the middle of six
     radial solar segments, a gold foil rim, corner thrusters. One segment is the hatch
-    bay, one was blasted out."""
+    bay, one was blasted out. A solar wing on each side, both broken, the right one worse:
+    it is on the side of the blast."""
     pieces = []
     bus = Pos(0, 0, -480) * extrude(Polygon(*_hexagon(960), align=None), 480 + SATELLITE_TOP, dir=(0, 0, 1))
     bus = chamfer(bus.edges().filter_by(Axis.Z), 30)
@@ -349,6 +452,8 @@ def satellite():
         extrude(Polygon(*_hexagon(985), align=None), 50, dir=(0, 0, 1)) - extrude(Polygon(*_hexagon(860), align=None), 50, dir=(0, 0, 1))
     )
     pieces.append(paint(rim, style.FOIL, "foil_rim"))
+
+    pieces += _wings()
 
     # Six radial segments between the dish and the rim, one per hexagon side.
     deck = SATELLITE_TOP
@@ -382,7 +487,7 @@ def satellite():
             inset = lambda p, q: p + (q - p) * 0.06
             cell = [inset(p0a, p0b), inset(p1a, p1b), inset(p1b, p1a), inset(p0b, p0a)]
             face = Polygon(*[(c.X, c.Y) for c in cell], align=None)
-            pieces.append(paint(Pos(0, 0, deck + 20) * extrude(face, 8, dir=(0, 0, 1)), style.GLASS, "cell"))
+            pieces.append(paint(Pos(0, 0, deck + 20) * extrude(face, 8, dir=(0, 0, 1)), style.SOLAR_CELL, "cell"))
     # Instruments round the hub: star trackers, a bus box, a gold radiator.
     for angle, material in ((20, style.PANEL), (75, style.PLATE), (160, style.PANEL), (200, style.PLATE), (250, style.PANEL)):
         turn = Rot(0, 0, angle)

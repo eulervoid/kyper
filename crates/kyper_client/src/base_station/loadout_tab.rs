@@ -539,7 +539,7 @@ fn spawn_stash_row(parent: &mut ChildSpawnerCommands, font: &UiFont, row: StashR
             entity.insert(RowThing(thing)).with_children(|cells| {
                 cells.spawn(icon(thing));
                 cells.spawn(row_name(font, ui::thing_name(thing)));
-                cells.spawn(cell(font, &format!("×{count}"), COUNT_WIDTH));
+                cells.spawn(count_cell(font, count));
                 match thing {
                     Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_) => {
                         spawn_move_button(cells, font, ">");
@@ -572,6 +572,19 @@ fn spawn_stash_row(parent: &mut ChildSpawnerCommands, font: &UiFont, row: StashR
                 .with_child(row_name(font, "GO TO TRADE"));
         }
     }
+}
+
+/// Wider for the hundreds that crystals come by.
+fn count_cell(font: &UiFont, count: u32) -> impl Bundle {
+    (
+        font.text(format!("×{count}"), TEXT_SIZE, colors::TEXT),
+        TextLayout::new(Justify::Right, LineBreak::NoWrap),
+        Node {
+            min_width: px(COUNT_WIDTH),
+            flex_shrink: 0.0,
+            ..default()
+        },
+    )
 }
 
 fn spawn_move_button(row: &mut ChildSpawnerCommands, font: &UiFont, caption: &str) {
@@ -690,7 +703,7 @@ fn spawn_hold_rows(parent: &mut ChildSpawnerCommands, font: &UiFont, lines: &[Ho
                 spawn_move_button(cells, font, "<");
                 cells.spawn(icon(thing));
                 cells.spawn(row_name(font, ui::thing_name(thing)));
-                cells.spawn(cell(font, &format!("×{}", line.count), COUNT_WIDTH));
+                cells.spawn(count_cell(font, line.count));
                 cells.spawn(cell(font, &kilograms(line.grams), WEIGHT_WIDTH));
             });
     }

@@ -51,13 +51,13 @@ use crate::ui::{self, UiFont, colors};
 
 const MARK_LENGTH: f32 = 6.0;
 /// The shield's segments and the hull's cells.
-const SHIP_GAUGE_WIDTH: f32 = 70.0;
+const SHIP_GAUGE_WIDTH: f32 = 56.0;
 const SHIP_GAUGE_HEIGHT: f32 = 5.0;
 const SHIELD_SEGMENTS: usize = 10;
 const GAUGE_GAP: f32 = 2.0;
 /// The bars under the gun and the item, the hold gauge and the concealment meter.
 const BAR_WIDTH: f32 = 40.0;
-const HOLD_GAUGE_WIDTH: f32 = 72.0;
+const HOLD_GAUGE_WIDTH: f32 = 58.0;
 const METER_WIDTH: f32 = 56.0;
 const EVAC_TEXT_WIDTH: f32 = 110.0;
 const SHIELD_FLASH_SECS: f32 = 0.6;

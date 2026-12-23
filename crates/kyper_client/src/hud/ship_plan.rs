@@ -15,7 +15,7 @@ use crate::render::LocalSight;
 use crate::ui::{self, UiFont, colors};
 
 /// The box (logical px) a plan fits in.
-const PLAN_SIZE: Vec2 = Vec2::new(64.0, 30.0);
+const PLAN_SIZE: Vec2 = Vec2::new(54.0, 30.0);
 /// At most this many logical px per metre, so a small ship is drawn smaller than a big one.
 const MAX_SCALE: f32 = 9.0;
 /// How thick (logical px) a pair of jets is drawn along the flanks of its module.

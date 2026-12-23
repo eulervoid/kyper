@@ -4,7 +4,8 @@
 //! `NO ROOM` and dimmed when the hold can't take it (PLAN §3.4). Item, weapon and module
 //! pickups get one, and canisters (their units); loose crystals don't, there are too many.
 //! The one the take button would take (PLAN §6.9) says so after its weight:
-//! `[LB] TAKE`, with the view's player's own button.
+//! `[LB] TAKE`, with the view's player's own button; [`super::take_marks`] marks it in the
+//! world.
 //!
 //! Only what the view draws gets one (PLAN §7.3): a pickup is drawn wherever its ship has
 //! a line of sight to it (it is fogged out of sight, like the rest of the plane), a
@@ -15,9 +16,7 @@
 //! labels on the same side stack outwards from the ship instead of overlapping, their
 //! leaders keeping their angle and growing longer.
 
-use avian2d::prelude::{SpatialQuery, SpatialQueryFilter};
 use bevy::{ecs::system::SystemParam, prelude::*};
-use kyper_sim::light::blocked_by_cross_section;
 use kyper_sim::prelude::*;
 
 use crate::GameState;
@@ -263,7 +262,7 @@ impl TakePrompt<'_, '_> {
             .controllers
             .iter()
             .find(|(_, controlled)| controlled.0 == ship)?;
-        let pickup = self.inventory.takeable(position, beam, hold)?;
+        let pickup = self.inventory.take_offer(*device, position, beam, hold)?;
         Some((pickup, self.labels.label(*device, TAKE_KEY, TAKE_BUTTON)))
     }
 }
@@ -276,8 +275,6 @@ fn update_callouts(
     font: Res<UiFont>,
     take_prompt: TakePrompt,
     canister_config: Res<CanisterConfig>,
-    spatial: SpatialQuery,
-    sections: Query<(), With<CrossSection>>,
     sight: LocalSight,
     views: Query<(Entity, &PlayerView, &Camera, &GlobalTransform)>,
     ships: Query<(&GlobalTransform, &Hold, &TractorBeam), Without<ShipInactive>>,
@@ -362,8 +359,7 @@ fn update_callouts(
                 if matches!(pickup, Pickup::Crystals { .. }) {
                     return None;
                 }
-                let filter = SpatialQueryFilter::default();
-                let in_sight = !blocked_by_cross_section(&spatial, &sections, ship, point, &filter);
+                let in_sight = take_prompt.inventory.sees_pickup(ship, point);
                 in_sight.then(|| (entity, distance, distance_fade(distance)))
             })
             .chain(canisters.iter().filter_map(|(entity, _, transform)| {

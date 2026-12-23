@@ -1991,7 +1991,7 @@ fn draw_transports(
 /// per view, on that view's own render layer, so a mark at one view's edge doesn't show in
 /// the other where they overlap.
 #[derive(Default, Reflect, GizmoConfigGroup)]
-struct PointerGizmos<const VIEW: usize>;
+pub(crate) struct PointerGizmos<const VIEW: usize>;
 
 fn configure_pointer_gizmos(mut store: ResMut<GizmoConfigStore>) {
     fn configure<const VIEW: usize>(store: &mut GizmoConfigStore) {

@@ -55,7 +55,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             spawn_menu_controllers
-                .run_if(in_state(GameState::BaseStation))
+                .run_if(not(in_state(GameState::Match)))
                 .run_if(resource_changed::<Roster>),
         )
         .add_systems(PreUpdate, navigate_menus.after(EnhancedInputSystems::Apply))

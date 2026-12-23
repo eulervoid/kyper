@@ -27,11 +27,12 @@ use lightyear::prelude::input::native::ActionState;
 
 use crate::button_labels::{ButtonLabels, ButtonLayout};
 use crate::camera::ViewArea;
+use crate::device_takeover::DeviceTakeover;
 use crate::inventory_overlay::{
     Beamed, CursorOver, InventoryOverlay, Listing, OverlayCommand, OverlayControls, OverlayNodes,
 };
 use crate::item_menu::{ItemMenu, MenuControls, ReadyItem};
-use crate::roster::InputDevice;
+use crate::roster::{InputDevice, LocalPlayers, Roster};
 
 #[derive(Component, Default, Clone)]
 pub struct PlayerController;
@@ -204,7 +205,8 @@ pub enum ShipInputGate {
     /// The ship gets neutral input (lights stay as they are).
     Blocked,
     /// The ship flies, but its buttons stay off until every one is released, so the press
-    /// that closed the menu (or started the match) doesn't fire or drill.
+    /// that closed the menu (or started the match, or took over from another device) doesn't
+    /// fire or drill.
     AwaitingRelease,
 }
 
@@ -621,6 +623,11 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             PreUpdate,
             (
+                follow_takeover
+                    .run_if(resource_exists_and_changed::<Roster>)
+                    .after(DeviceTakeover)
+                    .before(EnhancedInputSystems::Prepare)
+                    .before(keep_own_device_bindings),
                 keep_own_device_bindings.before(EnhancedInputSystems::Update),
                 hold_buttons.before(EnhancedInputSystems::Update),
                 release_mouse_buttons_on_focus_lost
@@ -693,10 +700,9 @@ fn keep_own_device_bindings(
     }
 }
 
-/// The ship's actions on `device`, driving nothing yet.
-fn spawn_ship_actions<'a>(commands: &'a mut Commands, device: InputDevice) -> EntityCommands<'a> {
-    let mut controller = commands.spawn_scene(bsn! {
-            PlayerController
+/// The ship's actions, on every device: [`keep_own_device_bindings`] picks the bindings.
+fn ship_actions() -> impl Scene {
+    bsn! {
             Actions<PlayerController> [
                 Action::<Thrust>::new()
                 ControlName(ControlGroup::Fly, "THRUST / TURN")
@@ -874,9 +880,73 @@ fn spawn_ship_actions<'a>(commands: &'a mut Commands, device: InputDevice) -> En
                 ~Press::new(BUTTON_ACTUATION)
                 Bindings [ Binding(GamepadButton::East) ]
             ]
-    });
-    controller.insert((device, gamepad_filter(device)));
+    }
+}
+
+/// The ship's actions on `device`, driving nothing yet.
+fn spawn_ship_actions<'a>(commands: &'a mut Commands, device: InputDevice) -> EntityCommands<'a> {
+    let mut controller = commands.spawn_scene(ship_actions());
+    controller.insert((PlayerController, device, gamepad_filter(device)));
     controller
+}
+
+/// The ship of a player who is alone goes on with the device they took over with. Whatever
+/// the old one held is let go, and the new one's buttons stay off until released, so the
+/// press that took over does nothing. The lights, an open inventory overlay and a beam it
+/// locked stay as they are.
+fn follow_takeover(
+    mut commands: Commands,
+    roster: Res<Roster>,
+    mut controllers: Query<
+        (
+            Entity,
+            &InputDevice,
+            &mut ShipInputGate,
+            &mut ItemMenu,
+            &mut BeamLock,
+            &mut TakeButton,
+            &mut SpentOnMenu,
+            &mut TriggerPresses,
+        ),
+        With<PlayerController>,
+    >,
+) {
+    let device = match roster.local_players() {
+        LocalPlayers::One(device) => device,
+        LocalPlayers::AddingSecond { .. } | LocalPlayers::Two { .. } => return,
+    };
+    for (
+        controller,
+        old_device,
+        mut gate,
+        mut menu,
+        mut beam_lock,
+        mut take_button,
+        mut spent,
+        mut presses,
+    ) in &mut controllers
+    {
+        if *old_device == device {
+            continue;
+        }
+        commands
+            .entity(controller)
+            .despawn_related::<Actions<PlayerController>>()
+            .insert((device, gamepad_filter(device)))
+            .apply_scene(ship_actions());
+        match *gate {
+            ShipInputGate::Passing => *gate = ShipInputGate::AwaitingRelease,
+            ShipInputGate::Blocked | ShipInputGate::AwaitingRelease => {}
+        }
+        *menu = ItemMenu::Closed;
+        if beam_lock.is_locked() {
+            // Also if the new device's beam button took over.
+            *beam_lock = BeamLock::locked(true);
+        }
+        *take_button = TakeButton::default();
+        *spent = SpentOnMenu::default();
+        *presses = TriggerPresses::default();
+    }
 }
 
 /// The ship's actions on `device` for [`ShipControls`] to name while there is no ship (the
@@ -975,8 +1045,11 @@ impl ActionQueries<'_, '_> {
             || pressed(actions, &self.toggle_lights)
             || pressed(actions, &self.swap_weapon)
             || pressed(actions, &self.take)
+            || pressed(actions, &self.toggle_inventory)
+            || pressed(actions, &self.inventory_move_state)
             || pressed(actions, &self.inventory_confirm)
             || pressed(actions, &self.inventory_throw)
+            || pressed(actions, &self.inventory_back)
     }
 }
 
@@ -1219,8 +1292,10 @@ fn write_ship_input(
         // was so short that it ended by now.
         let caught_loot = (beam_down || beam_was_down)
             && newly_held.is_some_and(|target| world.may_hold_loot(target));
-        let overlay_command = if !buttons || lets_go {
+        let overlay_command = if lets_go {
             *overlay = InventoryOverlay::Closed;
+            OverlayCommand::None
+        } else if !buttons {
             OverlayCommand::None
         } else if caught_loot && !overlay_was_open {
             let listing = world.listing(ship_position, beam, hold, mounts, *salvage);
@@ -1393,6 +1468,7 @@ fn write_ship_input(
             ShipInput {
                 steering,
                 aim,
+                beam: beam_lock.is_locked(),
                 lights: lights.on,
                 ..default()
             }

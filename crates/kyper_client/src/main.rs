@@ -12,6 +12,7 @@ mod canister;
 mod child_server;
 mod crystals;
 mod debug;
+mod device_takeover;
 mod dualsense;
 mod dust_motes;
 mod emp;
@@ -103,7 +104,7 @@ fn main() {
         .init_resource::<LocalPilots>()
         .add_plugins((
             gamepad_mappings::plugin,
-            input::plugin,
+            (device_takeover::plugin, input::plugin),
             (
                 camera::plugin,
                 graphics::plugin,
@@ -171,8 +172,7 @@ pub(crate) fn asset_root() -> std::path::PathBuf {
 /// `Match` starts it, and its end leads to `Results`.
 #[derive(States, Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GameState {
-    /// Before and after every match: the local players join, fit their ships and set the
-    /// match up.
+    /// Before and after every match: the local players fit their ships and set the match up.
     #[default]
     BaseStation,
     Match,
@@ -209,10 +209,7 @@ pub(crate) fn start_match(
     local_ships.0.clear();
     local_pilots.0.clear();
     if let net::Session::Join { .. } = *session {
-        let device = roster
-            .local_devices()
-            .next()
-            .unwrap_or(InputDevice::KeyboardMouse);
+        let device = roster.first_device();
         if let Some((ship, name)) = own_ships.iter().next() {
             add_local_player(&mut commands, 0, device, ship, Vec2::ZERO, *session_camera);
             local_ships.0.push(ship);
@@ -222,9 +219,9 @@ pub(crate) fn start_match(
     }
     settings.ai_count = roster.ai_count();
     next_match.set(MatchState::Running);
-    for (index, (slot, spawn)) in roster.slots().iter().zip(PLAYER_SPAWNS).enumerate() {
+    for (index, (slot, spawn)) in roster.slots().zip(PLAYER_SPAWNS).enumerate() {
         let name = player_name(index);
-        match *slot {
+        match slot {
             RosterSlot::Local { device } => {
                 let ship = spawn_ship(&mut commands, &config, spawn);
                 // Built from its loadout's fitting (`MatchSettings::loadouts`).

@@ -9,8 +9,8 @@
 //! - **Match** ([`match_tab`]): who plays, hosting and joining, the match's rules.
 //! - **Settings** (`preferences`): steering, graphics and the controls.
 //!
-//! A local player joins by pressing a button on their device ([`join_and_leave`]). With two,
-//! the panel shows one player's things at a time ([`ShownPlayer`]). Each has their own
+//! One local player plays with the device they used last (`device_takeover`); a second one is
+//! added on the match tab. With two, the panel shows one player's things at a time ([`ShownPlayer`]). Each has their own
 //! profile ([`profiles`]), by their place among the local players. Launching takes each
 //! loadout out of its stash into the match (`MatchSettings::loadouts`); the match's end banks
 //! each ship's haul, or gives the loadouts back if it was left without results
@@ -36,10 +36,7 @@ mod trade_tab;
 
 use bevy::{
     ecs::system::SystemParam,
-    input::InputSystems,
-    input_focus::{
-        FocusCause, InputFocus, InputFocusSystems, directional_navigation::DirectionalNavigationMap,
-    },
+    input_focus::{FocusCause, InputFocus, directional_navigation::DirectionalNavigationMap},
     math::CompassOctant,
     prelude::*,
     text::LineHeight,
@@ -60,7 +57,7 @@ use crate::input::{SteeringByDevice, spawn_listed_controls};
 use crate::key_hints::{KeyHint, hint_line};
 use crate::net::{own_seat, server_match_status};
 use crate::preferences::{ControlList, Preference, spawn_preference_rows};
-use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
+use crate::roster::{InputDevice, Roster};
 use crate::ui::{self, DefaultFocus, GAP, TEXT_SIZE, UiFont, colors};
 use crate::{GameState, net};
 use loadout_draft::{DraftProblem, LoadoutDrafts};
@@ -77,7 +74,6 @@ pub fn plugin(app: &mut App) {
         trade_tab::plugin,
         match_tab::plugin,
     ))
-    .init_resource::<Roster>()
     .init_resource::<LocalProfiles>()
     .init_resource::<Tab>()
     .init_resource::<ShownPlayer>()
@@ -86,14 +82,6 @@ pub fn plugin(app: &mut App) {
     .add_systems(
         OnEnter(GameState::BaseStation),
         (refit_loadouts, spawn_base_station).chain(),
-    )
-    .add_systems(
-        PreUpdate,
-        join_and_leave
-            .run_if(in_state(GameState::BaseStation))
-            .after(InputSystems)
-            // So the key that joins doesn't also press the focused button.
-            .before(InputFocusSystems::Dispatch),
     )
     .add_systems(Update, profiles::receive_own_profile)
     .configure_sets(
@@ -113,7 +101,9 @@ pub fn plugin(app: &mut App) {
     .add_systems(
         Update,
         (
-            open_page.in_set(PageSet::Open),
+            (open_page, list_controls_of_device)
+                .chain()
+                .in_set(PageSet::Open),
             focus_first_item.in_set(PageSet::Focus),
             (
                 show_header_buttons,
@@ -240,7 +230,7 @@ struct Page {
 struct PageContent {
     tab: Tab,
     player: usize,
-    devices: Vec<InputDevice>,
+    player_count: usize,
     session: net::Session,
     connection: Connection,
 }
@@ -552,7 +542,8 @@ fn spawn_launch(footer: &mut ChildSpawnerCommands, font: &UiFont) {
 }
 
 /// Respawns the page when what it is for changes. Switching the tab or the player moves the
-/// focus to its first row; when something else took the focused row away, Launch gets it.
+/// focus to its first row, and so does adding or removing a player on the page; when something
+/// else took the focused row away, Launch gets it.
 fn open_page(
     mut commands: Commands,
     tab: Res<Tab>,
@@ -568,17 +559,16 @@ fn open_page(
     mut focus: ResMut<InputFocus>,
     mut navigation: ResMut<DirectionalNavigationMap>,
 ) {
-    let devices: Vec<InputDevice> = roster.local_devices().collect();
-    let last_player = match *session {
-        net::Session::Local => devices.len().saturating_sub(1),
-        net::Session::Join { .. } => 0,
+    let player_count = match *session {
+        net::Session::Local => roster.local_count(),
+        net::Session::Join { .. } => 1,
     };
-    let shown_player = player.0.min(last_player);
+    let shown_player = player.0.min(player_count - 1);
     player.set_if_neq(ShownPlayer(shown_player));
     let content = PageContent {
         tab: *tab,
         player: shown_player,
-        devices,
+        player_count,
         session: *session,
         connection: Connection::of(*session, child.as_deref()),
     };
@@ -588,14 +578,16 @@ fn open_page(
     }
     if let Some(old) = &page.shown {
         // Others' profiles: their drafts start over.
-        if (&old.devices, old.session) != (&content.devices, content.session) {
+        let players_changed =
+            (old.player_count, old.session) != (content.player_count, content.session);
+        if players_changed {
             drafts.clear();
         }
         let switched = (old.tab, old.player) != (content.tab, content.player);
         let had_focus = focus
             .get()
             .is_some_and(|focused| parents.iter_ancestors(focused).any(|up| up == entity));
-        if switched {
+        if switched || (players_changed && had_focus) {
             commands.entity(entity).insert(AwaitsFocus);
         } else if had_focus {
             focus.clear();
@@ -608,8 +600,7 @@ fn open_page(
     for controls in &listed_controls {
         commands.entity(controls).despawn();
     }
-    let device = content.devices.get(content.player);
-    let device = device.copied().unwrap_or(InputDevice::KeyboardMouse);
+    let device = shown_device(&roster, content.player);
     if content.tab == Tab::Settings {
         spawn_listed_controls(&mut commands, device)
             .insert((ListedControls, DespawnOnExit(GameState::BaseStation)));
@@ -636,6 +627,36 @@ fn open_page(
             }
         });
     page.shown = Some(content);
+}
+
+/// The device of the local player whose things show.
+fn shown_device(roster: &Roster, player: usize) -> InputDevice {
+    let device = roster.local_devices().nth(player);
+    device.unwrap_or(roster.first_device())
+}
+
+/// Another device took over: the settings list its controls.
+fn list_controls_of_device(
+    mut commands: Commands,
+    roster: Res<Roster>,
+    player: Res<ShownPlayer>,
+    mut lists: Query<(Entity, &mut ControlList)>,
+    listed_controls: Query<Entity, With<ListedControls>>,
+) {
+    let device = shown_device(&roster, player.0);
+    for (entity, mut list) in &mut lists {
+        if list.0 == device {
+            continue;
+        }
+        list.0 = device;
+        // Emptied, it fills anew.
+        commands.entity(entity).despawn_related::<Children>();
+        for controls in &listed_controls {
+            commands.entity(controls).despawn();
+        }
+        spawn_listed_controls(&mut commands, device)
+            .insert((ListedControls, DespawnOnExit(GameState::BaseStation)));
+    }
 }
 
 fn focus_first_item(
@@ -949,7 +970,6 @@ fn show_players(
     session: Res<net::Session>,
     server_rosters: Query<&ServerRoster>,
     local_ids: Query<&LocalId>,
-    labels: ButtonLabels,
     mut lists: Query<(Entity, &mut PlayerList)>,
 ) {
     let line = |(index, device): (usize, InputDevice)| {
@@ -960,18 +980,8 @@ fn show_players(
         net::Session::Join { .. } => {
             let seat = own_seat(*session, &server_rosters, &local_ids);
             let name = seat.map_or("JOINING".into(), |(seat, _)| player_name(seat));
-            vec![match roster.local_devices().next() {
-                Some(device) => format!("{name} {}", ui::device_name(device)),
-                None => name,
-            }]
+            vec![format!("{name} {}", ui::device_name(roster.first_device()))]
         }
-    };
-    let lines = match lines.is_empty() {
-        true => vec![format!(
-            "PRESS ENTER, CLICK OR {} TO PLAY",
-            labels.connected(GamepadButton::South)
-        )],
-        false => lines,
     };
     for (entity, mut list) in &mut lists {
         if list.0 == lines {
@@ -1009,8 +1019,7 @@ fn show_key_hints(
     (steppers, code_fields): (Query<&ui::Stepper>, Query<(), With<match_tab::CodeField>>),
     mut line: Single<&mut Text, With<KeyHintLine>>,
 ) {
-    let device = roster.local_devices().nth(player.0);
-    let device = device.unwrap_or(InputDevice::KeyboardMouse);
+    let device = shown_device(&roster, player.0);
     let hints_for = |focused: Entity| {
         if let Ok(trade) = trades.get(focused) {
             let profile = loadout.profiles.get(player.0).zip(loadout.draft());
@@ -1105,11 +1114,8 @@ fn show_details(
             .or_else(|| rule.map(|rule| rule.explanation().into()))
             .or_else(|| description.map(|description| description.text.into()))
     });
-    let device = roster.local_devices().nth(player.0);
-    let label = |key, button| match device {
-        Some(device) => labels.label(device, key, button),
-        None => key,
-    };
+    let device = shown_device(&roster, player.0);
+    let label = |key, button| labels.label(device, key, button);
     let buttons = catalog::UseButtons {
         item: label("R", GamepadButton::RightTrigger),
         fire: label("LEFT CLICK", GamepadButton::RightTrigger2),
@@ -1209,8 +1215,7 @@ struct GroundedPlayer {
     only_hold: bool,
 }
 
-/// What launching does and waits for. A local game launches once someone plays and every
-/// ship flies; once joined, the button readies up while the server is in its lobby
+/// What launching does and waits for. A local game launches once every ship flies; once joined, the button readies up while the server is in its lobby
 /// (un-readying is always fine).
 fn show_launch(
     mut commands: Commands,
@@ -1239,7 +1244,7 @@ fn show_launch(
     let (caption, enabled) = match (*session, readiness) {
         (net::Session::Local, _) => (
             "LAUNCH",
-            connection == Connection::Local && players > 0 && grounded.is_empty(),
+            connection == Connection::Local && grounded.is_empty(),
         ),
         (net::Session::Join { .. }, readiness) => {
             let in_lobby = matches!(
@@ -1267,7 +1272,7 @@ fn show_launch(
             "STARTING THE SERVER...".into()
         }
         (net::Session::Join { .. }, None) => "JOINING...".into(),
-        _ if players > 0 && !grounded.is_empty() => {
+        _ if !grounded.is_empty() => {
             let reason = match grounded.iter().all(|grounded| grounded.only_hold) {
                 true => "HOLD TOO FULL TO FLY",
                 false => "SHIP NOT READY TO FLY",
@@ -1351,16 +1356,11 @@ fn start_match(
     mut next_state: ResMut<NextState<GameState>>,
 ) {
     // Not while a server to join is starting: that would be a match without the others.
-    if Connection::of(*session, child.as_deref()) != Connection::Local || roster.local_count() == 0
-    {
+    if Connection::of(*session, child.as_deref()) != Connection::Local {
         return;
     }
-    let local_ships = roster
-        .slots()
-        .iter()
-        .enumerate()
-        .filter(|(_, slot)| matches!(slot, RosterSlot::Local { .. }))
-        .map(|(index, _)| player_name(index));
+    // Players come first in the roster.
+    let local_ships = (0..roster.local_count()).map(player_name);
     settings.loadouts.clear();
     let mut taken = Vec::new();
     for ((index, local), ship) in profiles.0.iter_mut().enumerate().zip(local_ships) {
@@ -1375,108 +1375,4 @@ fn start_match(
     }
     commands.insert_resource(TakenLoadouts(taken));
     next_state.set(GameState::Match);
-}
-
-/// The keys and buttons that make a device the first player's, besides a click: all that
-/// menus answer to, so whatever is pressed first works.
-const FIRST_JOIN_KEYS: [KeyCode; 12] = [
-    KeyCode::Enter,
-    KeyCode::Space,
-    KeyCode::ArrowUp,
-    KeyCode::ArrowDown,
-    KeyCode::ArrowLeft,
-    KeyCode::ArrowRight,
-    KeyCode::KeyW,
-    KeyCode::KeyA,
-    KeyCode::KeyS,
-    KeyCode::KeyD,
-    KeyCode::KeyQ,
-    KeyCode::KeyE,
-];
-const FIRST_JOIN_BUTTONS: [GamepadButton; 9] = [
-    GamepadButton::South,
-    GamepadButton::Start,
-    GamepadButton::DPadUp,
-    GamepadButton::DPadDown,
-    GamepadButton::DPadLeft,
-    GamepadButton::DPadRight,
-    GamepadButton::LeftTrigger,
-    GamepadButton::RightTrigger,
-    GamepadButton::East,
-];
-
-/// The first device used is the first player's. A second player joins a local game with Enter,
-/// Space, South or Start on another device, and with two, either leaves with Escape or East.
-/// Disconnected gamepads leave by themselves.
-fn join_and_leave(
-    keys: Res<ButtonInput<KeyCode>>,
-    mouse: Res<ButtonInput<MouseButton>>,
-    gamepads: Query<(Entity, &Gamepad)>,
-    session: Res<net::Session>,
-    text_inputs: Query<(), With<TextInput>>,
-    mut roster: ResMut<Roster>,
-    mut focus: ResMut<InputFocus>,
-) {
-    // Read-only first, so the roster only reports a change when there is one.
-    let gone: Vec<InputDevice> = roster
-        .local_devices()
-        .filter(|device| match device {
-            InputDevice::KeyboardMouse => false,
-            InputDevice::Gamepad(entity) => !gamepads.contains(*entity),
-        })
-        .collect();
-    for device in gone {
-        roster.leave(device);
-    }
-
-    if roster.local_count() == 0 {
-        let key = keys.any_just_pressed(FIRST_JOIN_KEYS);
-        let pad = gamepads
-            .iter()
-            .find(|(_, gamepad)| gamepad.any_just_pressed(FIRST_JOIN_BUTTONS));
-        if key || mouse.just_pressed(MouseButton::Left) {
-            roster.join(InputDevice::KeyboardMouse);
-            // The key that joined must not also press the focused button; a click may.
-            if key {
-                focus.clear();
-            }
-        } else if let Some((pad, _)) = pad {
-            roster.join(InputDevice::Gamepad(pad));
-        }
-        return;
-    }
-
-    let typing = focus
-        .get()
-        .is_some_and(|focused| text_inputs.contains(focused));
-    if roster.local_count() < MAX_LOCAL_PLAYERS && *session == net::Session::Local {
-        let key = !typing && keys.any_just_pressed([KeyCode::Enter, KeyCode::Space]);
-        let pads = gamepads.iter().filter(|(_, gamepad)| {
-            gamepad.any_just_pressed([GamepadButton::South, GamepadButton::Start])
-        });
-        let second = key
-            .then_some(InputDevice::KeyboardMouse)
-            .into_iter()
-            .chain(pads.map(|(pad, _)| InputDevice::Gamepad(pad)))
-            .find(|&device| !roster.contains(device));
-        if let Some(device) = second {
-            roster.join(device);
-            if device == InputDevice::KeyboardMouse {
-                focus.clear();
-            }
-        }
-    } else if roster.local_count() > 1 {
-        let key = !typing && keys.just_pressed(KeyCode::Escape);
-        let pads = gamepads
-            .iter()
-            .filter(|(_, gamepad)| gamepad.just_pressed(GamepadButton::East));
-        let leaving = key
-            .then_some(InputDevice::KeyboardMouse)
-            .into_iter()
-            .chain(pads.map(|(pad, _)| InputDevice::Gamepad(pad)))
-            .find(|&device| roster.contains(device));
-        if let Some(device) = leaving {
-            roster.leave(device);
-        }
-    }
 }

@@ -442,8 +442,9 @@ impl LoadoutDraft {
                 LoadoutFitting::Free => ShipChoice::Free,
                 LoadoutFitting::Owned(_) => ShipChoice::Own,
             },
-            free_ship_weapon: Some(loadout.weapon)
-                .filter(|_| loadout.fitting == LoadoutFitting::Free && !loadout.has_free_cannon()),
+            free_ship_weapon: (loadout.fitting == LoadoutFitting::Free
+                && !loadout.has_free_cannon())
+            .then_some(loadout.weapon),
             own_ship,
             carried: loadout.carried.clone(),
         }

@@ -79,8 +79,8 @@ impl Packed {
             .collect();
         Self {
             things,
-            capacity_grams: stats.hold_capacity_grams,
-            room_for_crystals: stats.hold_capacity_grams.saturating_sub(taken)
+            capacity_grams: stats.whole.hold_capacity_grams,
+            room_for_crystals: stats.whole.hold_capacity_grams.saturating_sub(taken)
                 / hold_config.crystal_grams.max(1),
             canisters: stats.canister_mounts.len(),
         }

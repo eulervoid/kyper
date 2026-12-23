@@ -232,6 +232,15 @@ fn hit_zones_should_rollback(confirmed: &HitZones, predicted: &HitZones) -> bool
         })
 }
 
+/// Roll back on a part of a ship broken, or a noticeably different damage to one.
+fn part_conditions_should_rollback(confirmed: &PartConditions, predicted: &PartConditions) -> bool {
+    confirmed.iter().count() != predicted.iter().count()
+        || confirmed
+            .iter()
+            .zip(predicted.iter())
+            .any(|(a, b)| a.is_gone() != b.is_gone() || (a.current - b.current).abs() > 0.5)
+}
+
 impl Plugin for ProtocolPlugin {
     fn build(&self, app: &mut App) {
         // Inputs: our own `ShipInput` struct, rebroadcast so clients can predict other ships.
@@ -291,6 +300,10 @@ impl Plugin for ProtocolPlugin {
             .replicate()
             .predict()
             .with_rollback_condition(hit_zones_should_rollback);
+        app.component::<PartConditions>()
+            .replicate()
+            .predict()
+            .with_rollback_condition(part_conditions_should_rollback);
         app.component::<Turret>()
             .replicate()
             .predict()
@@ -736,7 +749,7 @@ mod tests {
     #[test]
     fn only_a_perceived_drone_destroyed_breaks_up_on_the_client() {
         use kyper_sim::grappler::grappler_bundle;
-        use kyper_sim::health::Damage;
+        use kyper_sim::health::{Damage, HitArea};
 
         fn breakups(client: &mut World) -> Vec<(Breakable, Vec2)> {
             client
@@ -751,6 +764,7 @@ mod tests {
                 amount: 1000.0,
                 point: Vec2::ZERO,
                 direction: Vec2::X,
+                area: HitArea::Point,
                 source: None,
             });
         }

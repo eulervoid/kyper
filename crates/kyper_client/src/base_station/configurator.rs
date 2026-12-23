@@ -1432,7 +1432,7 @@ fn fitting_stats(
     let stats = ShipStats::of_spine(spine, modules);
     let bow = impact.bow_impact(spine.bow);
     let turn_rate = stats.top_turn_rate(ship_config).to_degrees();
-    let hold = stats.hold_capacity_grams as f32 / 1000.0;
+    let hold = stats.whole.hold_capacity_grams as f32 / 1000.0;
     let canisters = stats.canister_mounts.len();
     let (draw, budget) = (spine.power_draw(), spine.core.power_budget());
     let stat = |value, share| FittingStat {
@@ -1450,9 +1450,9 @@ fn fitting_stats(
         stat(
             format!(
                 "{:.0}/{:.0}/{:.0} N",
-                stats.forward.force, stats.reverse.force, stats.strafe.force
+                stats.whole.forward.force, stats.whole.reverse.force, stats.whole.strafe.force
             ),
-            stats.forward.force / 300.0,
+            stats.whole.forward.force / 300.0,
         ),
         stat(format!("{hold:.2} KG"), hold / 20.0),
         stat(canisters.to_string(), canisters as f32 / 10.0),

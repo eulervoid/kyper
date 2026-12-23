@@ -22,6 +22,7 @@ use crate::input::ShipInput;
 use crate::item::{ItemConfig, ItemKind, ItemUse};
 use crate::light::{ContactKind, LightConfig, Sight};
 use crate::mine::{Mine, MineConfig, Prey};
+use crate::part_damage::PartConditions;
 use crate::probe::{Probe, ProbeConfig};
 use crate::rig::{RigConfig, RigRocks, RigSpot, rig_spot, standing_pose};
 use crate::rocket::RocketConfig;
@@ -159,6 +160,7 @@ struct Carrier<'a> {
     hold: &'a Hold,
     shield: &'a Shield,
     health: &'a Health,
+    parts: &'a PartConditions,
     sight: &'a Sight,
     optics: &'a Optics,
     /// The enemies it saw, lost or heard lately.
@@ -178,7 +180,7 @@ pub(crate) fn use_items(
             &mut ShipInput,
             &ItemUse,
             (&Position, &LinearVelocity, &Rotation, &Turret),
-            (&Hold, &Shield, &Health),
+            (&Hold, &Shield, &Health, &PartConditions),
             (&Sight, &Optics),
         ),
         Without<ShipInactive>,
@@ -191,7 +193,7 @@ pub(crate) fn use_items(
         mut input,
         item_use,
         (position, velocity, rotation, turret),
-        (hold, shield, health),
+        (hold, shield, health, parts),
         (sight, optics),
     ) in &mut pilots
     {
@@ -204,6 +206,7 @@ pub(crate) fn use_items(
             hold,
             shield,
             health,
+            parts,
             sight,
             optics,
             suspicions: &pilot.suspicions,
@@ -247,22 +250,27 @@ impl Carrier<'_> {
         kinds.into_iter().find(|&kind| self.has(kind))
     }
 
-    /// A shield charge for a broken shield, a repair kit for a low hull. Using one exposes
+    /// A shield charge for a broken shield, a repair kit for main parts low
+    /// or a part about to break. Using one exposes
     /// the ship for a moment, so it waits until no enemy it knows of could see it. It can't
-    /// wait with the hull nearly gone; nor can the shield in a fight, where the pilot is
+    /// wait with the main parts nearly gone; nor can the shield in a fight, where the pilot is
     /// seen anyway. In cover it uses every charge the shield has room for.
     fn repair(&self, world: &ItemWorld, goal: AiGoal) -> Option<ItemKind> {
         let config = &world.config;
-        let hull = self.health.fraction();
+        let main = self.health.fraction();
+        let part_failing = self
+            .parts
+            .mendable()
+            .any(|part| part.fraction() < config.repair_part_below);
         let in_cover = matches!(goal, AiGoal::TakeCover { .. });
         let room = self.shield.is_broken()
             || in_cover && tops_up(self.shield, world.item_config.shield_charge_amount);
         let recharge = room && self.has(ItemKind::ShieldCharge);
-        let repair = hull < config.repair_below && self.has(ItemKind::RepairKit);
+        let repair = (main < config.repair_below || part_failing) && self.has(ItemKind::RepairKit);
         if !recharge && !repair {
             return None;
         }
-        let at_once = hull < config.repair_at_once_below || self.unwatched(world);
+        let at_once = main < config.repair_at_once_below || self.unwatched(world);
         let in_fight = in_cover
             || matches!(goal, AiGoal::Engage { .. })
             || self

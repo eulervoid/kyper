@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use crate::asteroid::Asteroid;
 use crate::explosion::{Blast, Burst, spawn_explosion};
 use crate::guards::{GuardShip, firepower};
-use crate::health::{Damage, Shield};
+use crate::health::{Damage, HitArea, Shield};
 use crate::hold::Hold;
 use crate::input::{InventoryAction, PreviousShipInput, ShipInput};
 use crate::inventory::InventoryConfig;
@@ -972,6 +972,7 @@ pub(crate) fn projectile_hits(
                     amount,
                     point,
                     direction: *direction,
+                    area: HitArea::Point,
                     source: Some(projectile.shooter),
                 });
             }
@@ -1105,6 +1106,7 @@ fn fire_mining_lasers(
                 / crate::TICK_HZ as f32,
             point: beam.end(),
             direction: *beam.direction,
+            area: HitArea::Point,
             source: Some(ship),
         });
     }

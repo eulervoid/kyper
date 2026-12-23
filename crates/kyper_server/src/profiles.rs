@@ -315,6 +315,7 @@ mod tests {
         profile.stash.bank(&Haul {
             crystals: Crystals::of(CrystalKind::Common, 100),
             extracted: repair_kits(1),
+            extracted_parts: Vec::new(),
             lost: Gear::default(),
         });
         profile.loadout.carried = repair_kits(1);
@@ -464,6 +465,7 @@ mod tests {
                 haul: Haul {
                     crystals: Crystals::of(CrystalKind::Common, 7),
                     extracted: repair_kits(2),
+                    extracted_parts: Vec::new(),
                     lost: Gear::default(),
                 },
                 fate: ShipFate::Extracted,

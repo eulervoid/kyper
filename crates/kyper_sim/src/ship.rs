@@ -21,9 +21,10 @@ use crate::light::{Exposure, Observable, Sight};
 use crate::loadout::{Haul, Loadout};
 use crate::match_loop::{DeathRule, MatchSettings, MatchState};
 use crate::obstacle::Obstacles;
+use crate::part_damage::PartConditions;
 use crate::rng::SimRng;
 use crate::salvage::Salvage;
-use crate::ship_stats::{ModuleConfig, ShipStats};
+use crate::ship_stats::{DirectionalThrust, ModuleConfig, ShipOutput, ShipStats};
 use crate::tally::Tally;
 use crate::transport::BeaconCharge;
 use crate::turn_assist::{
@@ -32,7 +33,7 @@ use crate::turn_assist::{
 };
 use crate::weapon::Weapons;
 use crate::weld::Welded;
-use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
+use crate::{SimRole, SimSet, SimTick, arena::ArenaConfig, is_authoritative};
 
 /// A player- or AI-controlled ship. Local forward is `+Y`.
 ///
@@ -65,7 +66,8 @@ use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
     Clamp,
     Observable,
     Exposure,
-    Sight
+    Sight,
+    PartConditions
 )]
 pub struct Ship;
 
@@ -178,7 +180,7 @@ pub struct ShipConfig {
     pub linear_damping: f32,
     pub angular_damping: f32,
     /// Turning: the hull's spin follows a target turn rate with this gain (1/s), as fast
-    /// as the ship's turning torque allows ([`ShipStats::turn_torque`]).
+    /// as the ship's turning torque allows ([`ShipOutput::turn_torque`]).
     /// [`Steering::Absolute`] and [`Steering::Point`] set the target from the angle left to
     /// the thrust direction,
     /// times `heading_gain` (1/s).
@@ -193,8 +195,6 @@ pub struct ShipConfig {
     pub brake_accel: f32,
     /// Thrust input (stick fraction) above which thrust cancels the brake.
     pub brake_cancel_thrust: f32,
-    /// Hull strength ([`Health`]): small, a broken shield means a few more hits.
-    pub max_health: f32,
     pub max_shield: f32,
     pub respawn_ticks: u32,
 }
@@ -211,7 +211,6 @@ impl Default for ShipConfig {
             turn_spin_up: 0.25,
             brake_accel: 30.0,
             brake_cancel_thrust: 0.1,
-            max_health: 25.0,
             max_shield: 100.0,
             respawn_ticks: 192,
         }
@@ -296,7 +295,6 @@ pub fn spawn_ship(commands: &mut Commands, config: &ShipConfig, position: Vec2) 
         .spawn((
             Name::new("Ship"),
             Ship,
-            Health::new(config.max_health),
             Shield::new(config.max_shield),
             Position(position),
             Rotation::IDENTITY,
@@ -331,21 +329,39 @@ pub fn ship_physics(
 }
 
 /// A ship's stats, collider and mass follow its fitting, on every side (spawned, changed,
-/// or replicated), and so does the size of its hold.
+/// or replicated), and so does the size of its hold. The authority makes its parts whole, as
+/// they are new; a client takes over the condition the server says they are in.
+#[allow(clippy::type_complexity)]
 fn build_ship(
     trigger: On<Insert<Fitting>>,
+    role: Res<SimRole>,
     config: Res<ShipConfig>,
     modules: Res<ModuleConfig>,
-    mut ships: Query<(&Fitting, &mut Hold, &mut CanisterMounts), With<Ship>>,
+    mut ships: Query<
+        (
+            &Fitting,
+            &mut PartConditions,
+            &mut Hold,
+            &mut CanisterMounts,
+        ),
+        With<Ship>,
+    >,
     mut commands: Commands,
 ) {
-    if let Ok((fitting, mut hold, mut mounts)) = ships.get_mut(trigger.entity) {
+    if let Ok((fitting, mut conditions, mut hold, mut mounts)) = ships.get_mut(trigger.entity) {
         let stats = ShipStats::new(fitting, &modules);
-        hold.set_capacity(stats.hold_capacity_grams);
+        if role.is_authoritative() {
+            *conditions = PartConditions::whole(&stats);
+            commands
+                .entity(trigger.entity)
+                .insert(Health::new(stats.main_strength));
+        }
+        let output = stats.output(&conditions, &modules);
+        hold.set_capacity(output.hold_capacity_grams);
         mounts.set_count(stats.canister_mounts.len());
         commands
             .entity(trigger.entity)
-            .insert(ship_physics(stats, &config, &modules));
+            .insert((ship_physics(stats, &config, &modules), output));
     }
 }
 
@@ -353,19 +369,29 @@ fn build_ship(
 pub(crate) fn rebuild_ships(
     config: Res<ShipConfig>,
     modules: Res<ModuleConfig>,
-    mut ships: Query<(Entity, &Fitting, &mut Hold, &mut CanisterMounts), With<Ship>>,
+    mut ships: Query<
+        (
+            Entity,
+            &Fitting,
+            &PartConditions,
+            &mut Hold,
+            &mut CanisterMounts,
+        ),
+        With<Ship>,
+    >,
     mut commands: Commands,
 ) {
     if modules.is_added() {
         return;
     }
-    for (ship, fitting, mut hold, mut mounts) in &mut ships {
+    for (ship, fitting, conditions, mut hold, mut mounts) in &mut ships {
         let stats = ShipStats::new(fitting, &modules);
-        hold.set_capacity(stats.hold_capacity_grams);
+        let output = stats.output(conditions, &modules);
+        hold.set_capacity(output.hold_capacity_grams);
         mounts.set_count(stats.canister_mounts.len());
         commands
             .entity(ship)
-            .insert(ship_physics(stats, &config, &modules));
+            .insert((ship_physics(stats, &config, &modules), output));
     }
 }
 
@@ -517,7 +543,7 @@ pub(crate) fn fly_ships(
     time: Res<Time>,
     mut ships: Query<
         (
-            &ShipStats,
+            (&ShipStats, &ShipOutput),
             &ShipInput,
             &TractorBeam,
             &Mass,
@@ -537,7 +563,7 @@ pub(crate) fn fly_ships(
     let dt = time.delta_secs().max(1e-6);
 
     for (
-        stats,
+        (stats, output),
         input,
         beam,
         mass,
@@ -558,12 +584,12 @@ pub(crate) fn fly_ships(
             continue;
         }
         let heading = forces.rotation() * Vec2::Y;
-        // Thrust in world space, as a share of the ship's forward thrust, and the torque
-        // it turns the ship with where its nozzles sit off the centre of mass.
-        let full_thrust = stats.forward.force.max(1e-6);
+        // Thrust in world space, as a share of the undamaged ship's forward thrust, and the
+        // torque it turns the ship with where its nozzles sit off the centre of mass.
+        let full_thrust = stats.whole.forward.force.max(1e-6);
         // With what it carries (`weigh_holds`).
         let inertia = inertia.0;
-        let max_accel = stats.turn_torque / inertia.max(1e-6);
+        let max_accel = output.turn_torque / inertia.max(1e-6);
         let max_turn_rate = config.top_turn_rate(max_accel);
         let turn_controller = TurnController {
             turn_gain: config.turn_gain,
@@ -598,12 +624,21 @@ pub(crate) fn fly_ships(
                     pose,
                     pose_velocity,
                     mass.0,
-                    full_thrust,
+                    output.forward.force,
+                );
+                let facing = approach_facing(
+                    &clamp_config,
+                    output,
+                    &stats.whole,
+                    pose,
+                    forces.position(),
+                    forces.linear_velocity() - pose_velocity,
+                    thrust,
                 );
                 ShipInput {
                     steering: Steering::Relative {
                         thrust: forces.rotation().inverse() * thrust,
-                        turn: turn_towards(pose.facing) / max_turn_rate.max(1e-6),
+                        turn: turn_towards(facing) / max_turn_rate.max(1e-6),
                     },
                     brake: false,
                     ..*input
@@ -623,19 +658,36 @@ pub(crate) fn fly_ships(
         // engine forwards, the retros backwards, the side jets sideways.
         let hull_thrust = |local: Vec2, rotation: Rot2| {
             let along = if local.y < 0.0 {
-                stats.reverse
+                output.reverse
             } else {
-                stats.forward
+                output.forward
             };
-            let force = Vec2::new(local.x * stats.strafe.force, local.y * along.force);
-            let torque = local.x * stats.strafe.torque + local.y.abs() * along.torque;
+            let force = Vec2::new(local.x * output.strafe.force, local.y * along.force);
+            let torque = local.x * output.strafe.torque + local.y.abs() * along.torque;
             (rotation * force / full_thrust, torque)
         };
-        let engine_thrust = |rotation: Rot2| match input.steering {
-            // The engines push wherever the stick says while the hull turns that way.
-            Steering::Absolute { thrust } => (thrust, thrust.length() * stats.forward.torque),
-            Steering::Relative { thrust, .. } => hull_thrust(thrust, rotation),
-            Steering::Point { thrust, .. } => hull_thrust(rotation.inverse() * thrust, rotation),
+        let engine_thrust = |rotation: Rot2| {
+            let (thrust, torque) = match input.steering {
+                // The engines push wherever the stick says while the hull turns that way, as
+                // far as they and the jets still can.
+                Steering::Absolute { thrust } => {
+                    let local = rotation.inverse() * thrust;
+                    let force = local * any_way_force(local, output, &stats.whole);
+                    (
+                        rotation * force / full_thrust,
+                        thrust.length() * output.forward.torque,
+                    )
+                }
+                Steering::Relative { thrust, .. } => hull_thrust(thrust, rotation),
+                Steering::Point { thrust, .. } => {
+                    hull_thrust(rotation.inverse() * thrust, rotation)
+                }
+            };
+            // With an engine gone on one side, the others may turn the ship harder than it can
+            // counter: then they push only as hard as it can hold its heading against.
+            let holdable = HOLDABLE_TORQUE * output.turn_torque;
+            let throttle = (holdable / torque.abs().max(1e-6)).min(1.0);
+            (thrust * throttle, torque * throttle)
         };
         let (thrust, thrust_torque) = engine_thrust(forces.rotation());
         if thrust != Vec2::ZERO {
@@ -663,6 +715,8 @@ pub(crate) fn fly_ships(
             boost_accel = boost / mass.0.max(1e-6);
         }
 
+        // Braking takes thrusters: what is left of them, nothing without any.
+        let thrust_left = output.thrust_left(&stats.whole);
         let full_accel = full_thrust / mass.0.max(1e-6);
         let omega = forces.angular_velocity();
         // Turning towards the thrust by itself, the hull waits while an obstacle is in the
@@ -683,8 +737,8 @@ pub(crate) fn fly_ships(
                 direction,
                 hull_turn: *hull_turn,
                 stopping_gap: match assist {
-                    CollisionAssist::On => assist_config.gap,
-                    CollisionAssist::Off => 0.0,
+                    CollisionAssist::On if thrust_left > 0.0 => assist_config.gap,
+                    CollisionAssist::On | CollisionAssist::Off => 0.0,
                 },
             };
             let engines = |rotation: Rot2| {
@@ -717,7 +771,8 @@ pub(crate) fn fly_ships(
         let v = forces.linear_velocity();
         // Only a rock needs its spin braked: a free hull settles its own.
         let spinning_rock = clamped_to.is_some() && omega.abs() > STOPPED_SPIN;
-        let moving = v.length() > STOPPED_SPEED || spinning_rock;
+        // Without thrusters nothing slows the ship, but the gyros still stop a rock's spin.
+        let moving = (v.length() > STOPPED_SPEED && thrust_left > 0.0) || spinning_rock;
         let thrusting = input.steering.thrust_strength() > config.brake_cancel_thrust;
         let engaged = (input.brake || *brake == Brake::Engaged) && moving && !thrusting;
         brake.set_if_neq(if engaged {
@@ -774,11 +829,12 @@ pub(crate) fn fly_ships(
         let braked_mass = pushed.mass_along(v.normalize_or_zero());
         let full_brake = config.brake_accel * stats.mass / braked_mass.max(1e-6);
         if engaged && v != Vec2::ZERO {
-            let max_dv = full_brake * dt;
+            let braking = full_brake * thrust_left;
+            let max_dv = braking * dt;
             brake_accel = if v.length() <= max_dv {
                 -v / dt
             } else {
-                -v.normalize() * full_brake
+                -v.normalize() * braking
             };
             forces.apply_linear_acceleration(brake_accel * (braked_mass / mass.0));
         }
@@ -789,16 +845,17 @@ pub(crate) fn fly_ships(
 
         // The assist takes over from the pilot's thrust and brake where they lead into an
         // obstacle. What the beam holds is no obstacle. An approach to clamp on flies in
-        // closer than it allows; clamped on, the ship pushes its rock wherever it likes.
+        // closer than it allows; clamped on, the ship pushes its rock wherever it likes. It
+        // brakes with the thrusters that are left, like the pilot.
         let assisted = match (assist, clamp) {
-            (CollisionAssist::On, Clamp::Open) => {
+            (CollisionAssist::On, Clamp::Open) if thrust_left > 0.0 => {
                 let ship = AssistedShip {
                     collider,
                     position: forces.position(),
                     rotation: forces.rotation(),
                     velocity: v,
                     acceleration: thrust * full_accel + boost_accel + brake_accel,
-                    full_brake,
+                    full_brake: full_brake * thrust_left,
                 };
                 assisted_acceleration(&assist_config, &obstacles, &ship, beam.target(), dt)
                     .map(|acceleration| (acceleration, ship.acceleration))
@@ -806,7 +863,8 @@ pub(crate) fn fly_ships(
             (CollisionAssist::Off, _)
             | (
                 CollisionAssist::On,
-                Clamp::Approaching { .. }
+                Clamp::Open
+                | Clamp::Approaching { .. }
                 | Clamp::Gripping { .. }
                 | Clamp::Clamped { .. }
                 | Clamp::Releasing { .. },
@@ -820,6 +878,56 @@ pub(crate) fn fly_ships(
             linear: linear.clamp_length_max(1.0),
             angular: turning / turn_controller.max_acceleration.max(1e-6),
         });
+    }
+}
+
+/// The share of its turning torque a ship lets off-centre thrust use up, so it keeps some to
+/// turn with.
+const HOLDABLE_TORQUE: f32 = 0.8;
+
+/// The force (N) along each of the ship's axes that [`Steering::Absolute`] pushes with
+/// towards ship-local `local`. A whole ship pushes any way as hard as forwards, a liberty of
+/// that steering: its main engines and the thrusters that way do it together, so what either
+/// lost is missing. Without the engines, only the thrusters that way push, with what they
+/// have.
+fn any_way_force(local: Vec2, output: &ShipOutput, whole: &ShipOutput) -> Vec2 {
+    let left = |now: DirectionalThrust, whole: DirectionalThrust| {
+        (now.force / whole.force.max(1e-6)).min(1.0)
+    };
+    let engines_left = left(output.forward, whole.forward);
+    let force = |now: DirectionalThrust, undamaged: DirectionalThrust| {
+        let together = whole.forward.force * left(now, undamaged);
+        now.force.lerp(together, engines_left)
+    };
+    let along = if local.y < 0.0 {
+        force(output.reverse, whole.reverse)
+    } else {
+        output.forward.force
+    };
+    Vec2::new(force(output.strafe, whole.strafe), along)
+}
+
+/// Where a ship approaching the rock it clamps onto points its nose: at the rock, but without jets to
+/// push it sideways, along the `thrust` it needs while it is still off the `pose` or moving
+/// against it.
+fn approach_facing(
+    config: &ClampConfig,
+    output: &ShipOutput,
+    whole: &ShipOutput,
+    pose: ClampPose,
+    position: Vec2,
+    relative_velocity: Vec2,
+    thrust: Vec2,
+) -> Vec2 {
+    /// Below this share of its sideways thrust, turning the nose gets a ship there sooner.
+    const TOO_WEAK: f32 = 0.15;
+    let strafes = output.strafe.force > TOO_WEAK * whole.strafe.force;
+    let settled = position.distance(pose.position) < 0.6 * config.grip_distance
+        && relative_velocity.length() < 0.6 * config.grip_speed;
+    if strafes || settled {
+        pose.facing
+    } else {
+        thrust
     }
 }
 
@@ -890,7 +998,7 @@ pub(crate) fn respawn_ships(
     mut ships: Query<(
         Entity,
         &ShipInactive,
-        &mut Health,
+        (&mut Health, &mut PartConditions),
         &mut Shield,
         (&mut Turret, &mut ShipControls),
         &mut LinearVelocity,
@@ -903,7 +1011,7 @@ pub(crate) fn respawn_ships(
     for (
         entity,
         inactive,
-        mut health,
+        (mut health, mut conditions),
         mut shield,
         (mut turret, mut controls),
         mut lin,
@@ -931,6 +1039,7 @@ pub(crate) fn respawn_ships(
             field.hazard_clearance,
         );
         health.current = health.max;
+        conditions.restore_all();
         shield.charge = shield.max;
         *turret = Turret::default();
         *controls = ShipControls::default();

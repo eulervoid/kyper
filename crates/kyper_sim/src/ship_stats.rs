@@ -14,6 +14,8 @@ use bevy::prelude::*;
 
 use crate::fitting::{Bow, Core, Engine, Fitting, Jets, Module, Segment, Spine};
 use crate::geometry::convex_hull;
+use crate::health::Health;
+use crate::part_damage::PartConditions;
 use crate::ship::ShipConfig;
 
 /// The numbers of one kind of module.
@@ -35,11 +37,43 @@ pub struct ModuleSpec {
     pub gyro_torque: f32,
     /// What its hold takes (g, `HoldConfig`).
     pub hold_grams: u32,
+    pub durability: Durability,
+}
+
+/// How much damage a module takes, and what comes of it (`docs/PLAN.md` §3.3).
+#[derive(Reflect, Debug, Clone, Copy, PartialEq)]
+pub enum Durability {
+    /// A main part: it goes on working, but its damage counts towards the ship's end. Adds
+    /// `ship` to what the ship takes in all ([`ShipStats::main_strength`]).
+    Main { ship: f32 },
+    /// Works worse the more it is damaged, and breaks for good after `part`. Only what it
+    /// no longer absorbs reaches the main parts.
+    Breakable { part: f32 },
+    /// Both: every hit damages the part and counts towards the ship's end.
+    MainBreakable { ship: f32, part: f32 },
+}
+
+impl Durability {
+    /// What it adds to the damage the ship takes in all.
+    fn ship(self) -> f32 {
+        match self {
+            Durability::Main { ship } | Durability::MainBreakable { ship, .. } => ship,
+            Durability::Breakable { .. } => 0.0,
+        }
+    }
+
+    /// How much damage breaks it, if it can break.
+    fn part(self) -> Option<f32> {
+        match self {
+            Durability::Main { .. } => None,
+            Durability::Breakable { part } | Durability::MainBreakable { part, .. } => Some(part),
+        }
+    }
 }
 
 impl ModuleSpec {
-    /// A module with nothing but size and mass.
-    fn structure(size: Vec2, mass: f32) -> Self {
+    /// A module with nothing but size, mass and durability.
+    fn structure(size: Vec2, mass: f32, durability: Durability) -> Self {
         Self {
             size,
             nose: 1.0,
@@ -50,6 +84,7 @@ impl ModuleSpec {
             main_nozzles: MainNozzles::None,
             gyro_torque: 0.0,
             hold_grams: 0,
+            durability,
         }
     }
 }
@@ -121,29 +156,36 @@ pub struct ModuleConfig {
     pub basic_jets: ModuleSpec,
     pub strong_jets: ModuleSpec,
     pub vectored_jets: ModuleSpec,
+    /// Share of its output a breakable part still gives just before it breaks. A whole one
+    /// gives all of it, a broken one nothing.
+    pub failing_output: f32,
+    /// Share of their sideways thrust the jets push forwards or backwards with once the
+    /// engines that way are weaker than that: enough to limp home on.
+    pub jets_along: f32,
 }
 
 impl Default for ModuleConfig {
     /// Tuned so the medium stock fitting flies like the original ship: 2.4 kg, 60 N
-    /// forwards, 30 backwards, 24 sideways, a hold of 4800 g (150 crystals).
+    /// forwards, 30 backwards, 24 sideways, a hold of 4800 g (150 crystals). Its main parts
+    /// take 40 damage, four cannon hits; an engine or jets break sooner.
     fn default() -> Self {
         Self {
             basic_bow: ModuleSpec {
                 nose: 0.4,
                 reverse_thrust: 10.0,
-                ..ModuleSpec::structure(Vec2::new(1.0, 0.9), 0.32)
+                ..ModuleSpec::structure(Vec2::new(1.0, 0.9), 0.32, Durability::Main { ship: 8.0 })
             },
             // Armour plate: a blunt, broad nose to ram with, heavy enough to cost the
             // medium fitting a fifth of its acceleration.
             ram_bow: ModuleSpec {
                 nose: 0.7,
                 reverse_thrust: 10.0,
-                ..ModuleSpec::structure(Vec2::new(1.2, 0.9), 0.92)
+                ..ModuleSpec::structure(Vec2::new(1.2, 0.9), 0.92, Durability::Main { ship: 14.0 })
             },
             basic_core: ModuleSpec {
                 gyro_torque: 100.0,
                 hold_grams: 3200,
-                ..ModuleSpec::structure(Vec2::new(1.3, 1.0), 0.8)
+                ..ModuleSpec::structure(Vec2::new(1.3, 1.0), 0.8, Durability::Main { ship: 20.0 })
             },
             // A bigger reactor: twice the basic core's mass for twice its power, so it only
             // pays with the vectored modules to use it. Stronger gyros, not enough to
@@ -151,32 +193,47 @@ impl Default for ModuleConfig {
             large_core: ModuleSpec {
                 gyro_torque: 120.0,
                 hold_grams: 3200,
-                ..ModuleSpec::structure(Vec2::new(1.6, 1.3), 1.6)
+                ..ModuleSpec::structure(Vec2::new(1.6, 1.3), 1.6, Durability::Main { ship: 24.0 })
             },
             // The most power (24), for the heaviest core yet: worth it only on a ship
             // whose vectored engines and jets use it.
             fusion_core: ModuleSpec {
                 gyro_torque: 150.0,
                 hold_grams: 3200,
-                ..ModuleSpec::structure(Vec2::new(1.8, 1.5), 2.4)
+                ..ModuleSpec::structure(Vec2::new(1.8, 1.5), 2.4, Durability::Main { ship: 28.0 })
             },
-            frame: ModuleSpec::structure(Vec2::new(0.9, 0.8), 0.5),
+            frame: ModuleSpec::structure(Vec2::new(0.9, 0.8), 0.5, Durability::Main { ship: 6.0 }),
             cargo_pod: ModuleSpec {
                 hold_grams: 1600,
-                ..ModuleSpec::structure(Vec2::new(1.5, 0.8), 0.5)
+                ..ModuleSpec::structure(
+                    Vec2::new(1.5, 0.8),
+                    0.5,
+                    Durability::MainBreakable {
+                        ship: 6.0,
+                        part: 20.0,
+                    },
+                )
             },
-            stern: ModuleSpec::structure(Vec2::new(1.1, 0.5), 0.32),
+            stern: ModuleSpec::structure(Vec2::new(1.1, 0.5), 0.32, Durability::Main { ship: 6.0 }),
             small_engine: ModuleSpec {
                 forward_thrust: 20.0,
                 reverse_thrust: 8.0,
                 main_nozzles: MainNozzles::Single { flame: 0.6 },
-                ..ModuleSpec::structure(Vec2::new(0.35, 0.5), 0.15)
+                ..ModuleSpec::structure(
+                    Vec2::new(0.35, 0.5),
+                    0.15,
+                    Durability::Breakable { part: 15.0 },
+                )
             },
             large_engine: ModuleSpec {
                 forward_thrust: 60.0,
                 reverse_thrust: 20.0,
                 main_nozzles: MainNozzles::Single { flame: 1.0 },
-                ..ModuleSpec::structure(Vec2::new(0.6, 0.6), 0.3)
+                ..ModuleSpec::structure(
+                    Vec2::new(0.6, 0.6),
+                    0.3,
+                    Durability::Breakable { part: 25.0 },
+                )
             },
             // Half as much thrust again as the large engine on one connector. It pays
             // in price, weight (so slower turns) and width.
@@ -187,7 +244,11 @@ impl Default for ModuleConfig {
                     flame: 0.8,
                     offset: 0.21,
                 },
-                ..ModuleSpec::structure(Vec2::new(0.9, 0.65), 0.5)
+                ..ModuleSpec::structure(
+                    Vec2::new(0.9, 0.65),
+                    0.5,
+                    Durability::Breakable { part: 35.0 },
+                )
             },
             // A large engine on a gimbal: its nozzle swings about 40°, so it pushes
             // sideways with `sin 40° ×` its thrust. The gimbal makes it longer and heavier.
@@ -196,15 +257,27 @@ impl Default for ModuleConfig {
                 reverse_thrust: 20.0,
                 lateral_thrust: 38.0,
                 main_nozzles: MainNozzles::Single { flame: 1.0 },
-                ..ModuleSpec::structure(Vec2::new(0.6, 0.75), 0.4)
+                ..ModuleSpec::structure(
+                    Vec2::new(0.6, 0.75),
+                    0.4,
+                    Durability::Breakable { part: 25.0 },
+                )
             },
             basic_jets: ModuleSpec {
                 lateral_thrust: 12.0,
-                ..ModuleSpec::structure(Vec2::new(0.3, 0.25), 0.08)
+                ..ModuleSpec::structure(
+                    Vec2::new(0.3, 0.25),
+                    0.08,
+                    Durability::Breakable { part: 12.0 },
+                )
             },
             strong_jets: ModuleSpec {
                 lateral_thrust: 30.0,
-                ..ModuleSpec::structure(Vec2::new(0.4, 0.3), 0.15)
+                ..ModuleSpec::structure(
+                    Vec2::new(0.4, 0.3),
+                    0.15,
+                    Durability::Breakable { part: 16.0 },
+                )
             },
             // Jets on gimbals, swinging about 45°: as strong sideways as strong jets
             // nearly, and they add `sin 45° ×` their thrust forwards and backwards.
@@ -212,8 +285,14 @@ impl Default for ModuleConfig {
                 forward_thrust: 18.0,
                 reverse_thrust: 18.0,
                 lateral_thrust: 26.0,
-                ..ModuleSpec::structure(Vec2::new(0.4, 0.35), 0.2)
+                ..ModuleSpec::structure(
+                    Vec2::new(0.4, 0.35),
+                    0.2,
+                    Durability::Breakable { part: 16.0 },
+                )
             },
+            failing_output: 0.4,
+            jets_along: 0.3,
         }
     }
 }
@@ -336,6 +415,81 @@ pub struct DirectionalThrust {
     pub torque: f32,
 }
 
+/// What a ship's parts give it: thrust, turning and room. [`ShipStats::whole`] is what they
+/// give undamaged; on a ship, what they give in the condition they are in
+/// ([`ShipStats::output`]). Derived every tick on every side, so it isn't networked.
+#[derive(Component, Reflect, Debug, Default, Clone, Copy, PartialEq)]
+#[reflect(Component)]
+pub struct ShipOutput {
+    /// Ship-local `+Y`, `-Y` and `+X` (pushing towards `-X` turns the other way).
+    pub forward: DirectionalThrust,
+    pub reverse: DirectionalThrust,
+    pub strafe: DirectionalThrust,
+    /// Most torque (N·m) the ship turns itself with: its gyros, and its manoeuvring jets
+    /// fore and aft of the centre of mass pushing opposite ways.
+    pub turn_torque: f32,
+    /// What its hold takes (g, `HoldConfig`).
+    pub hold_capacity_grams: u32,
+}
+
+impl ShipOutput {
+    /// What a module gives with its nozzles at `lever` from the centre of mass.
+    fn of_module(spec: &ModuleSpec, lever: Vec2) -> Self {
+        let thrust = |direction: Vec2, force: f32| DirectionalThrust {
+            force,
+            torque: lever.perp_dot(direction * force),
+        };
+        Self {
+            forward: thrust(Vec2::Y, spec.forward_thrust),
+            reverse: thrust(Vec2::NEG_Y, spec.reverse_thrust),
+            strafe: thrust(Vec2::X, spec.lateral_thrust),
+            turn_torque: spec.gyro_torque + spec.lateral_thrust * lever.y.abs(),
+            hold_capacity_grams: spec.hold_grams,
+        }
+    }
+
+    /// Adds `share` of what `other` gives.
+    fn add(&mut self, other: &Self, share: f32) {
+        for (thrust, more) in [
+            (&mut self.forward, other.forward),
+            (&mut self.reverse, other.reverse),
+            (&mut self.strafe, other.strafe),
+        ] {
+            thrust.force += more.force * share;
+            thrust.torque += more.torque * share;
+        }
+        self.turn_torque += other.turn_torque * share;
+        self.hold_capacity_grams += (other.hold_capacity_grams as f32 * share).round() as u32;
+    }
+
+    /// How much of its thrust a ship has left (0..1) that gives `whole` undamaged: the mean
+    /// over forwards, backwards and sideways.
+    pub fn thrust_left(&self, whole: &Self) -> f32 {
+        let left = |now: DirectionalThrust, whole: DirectionalThrust| {
+            (now.force / whole.force.max(1e-6)).clamp(0.0, 1.0)
+        };
+        (left(self.forward, whole.forward)
+            + left(self.reverse, whole.reverse)
+            + left(self.strafe, whole.strafe))
+            / 3.0
+    }
+}
+
+/// A part that can break on its own: an engine, a pair of jets or a cargo pod. Its condition
+/// is in the ship's [`PartConditions`], at the same index.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq)]
+pub struct BreakablePart {
+    pub module: Module,
+    /// Ship-local.
+    pub centre: Vec2,
+    /// Width (`x`) and length (`y`); a pair of jets spans the module it sits on.
+    pub size: Vec2,
+    /// How much damage breaks it.
+    pub strength: f32,
+    /// What it gives the ship while whole.
+    output: ShipOutput,
+}
+
 /// How a ship built from a [`Fitting`] weighs, flies and holds. Derived on every side when
 /// the fitting arrives (`ship::build_ship`), so it isn't networked.
 #[derive(Component, Reflect, Debug, Clone, PartialEq)]
@@ -354,15 +508,15 @@ pub struct ShipStats {
     pub center_of_mass: Vec2,
     /// kg·m², about the centre of mass, with an empty hold.
     pub angular_inertia: f32,
-    /// Ship-local `+Y`, `-Y` and `+X` (pushing towards `-X` turns the other way).
-    pub forward: DirectionalThrust,
-    pub reverse: DirectionalThrust,
-    pub strafe: DirectionalThrust,
-    /// Most torque (N·m) the ship turns itself with: its gyros, and its manoeuvring jets
-    /// fore and aft of the centre of mass pushing opposite ways.
-    pub turn_torque: f32,
-    /// What its hold takes (g, `HoldConfig`).
-    pub hold_capacity_grams: u32,
+    /// What its parts give it while none is damaged.
+    pub whole: ShipOutput,
+    /// What the parts that can't break give: the core's gyros and hold.
+    unbreakable: ShipOutput,
+    /// The parts that can break: the modules among them front to back, then the bow's jets
+    /// and the stern's. The bow's retros are fed by its jets, so they fail with them.
+    pub breakable_parts: Vec<BreakablePart>,
+    /// How much damage its main parts take in all before the ship is destroyed.
+    pub main_strength: f32,
     /// Front to back, the left one first on each module.
     pub canister_mounts: Vec<CanisterMount>,
 }
@@ -408,46 +562,104 @@ impl ShipStats {
             .map(|&(centre, _, spec)| centre * spec.mass)
             .sum::<Vec2>()
             / mass;
+        let angular_inertia = parts
+            .iter()
+            .map(|&(centre, size, spec)| {
+                let lever = centre - center_of_mass;
+                spec.mass * (size.length_squared() / 12.0 + lever.length_squared())
+            })
+            .sum();
+        let main_strength = parts.iter().map(|(.., spec)| spec.durability.ship()).sum();
+
+        // What each part gives, from where its nozzles push. A jet mount's own nozzles (the
+        // bow's retros) hang on its jets.
+        let mut unbreakable = ShipOutput::default();
+        let mut breakable_parts = Vec::new();
+        let output_of = |module: Module, centre: Vec2| {
+            ShipOutput::of_module(config.spec(module), centre - center_of_mass)
+        };
+        let mut give = |module: Module, centre: Vec2, size: Vec2, output: ShipOutput| match config
+            .spec(module)
+            .durability
+            .part()
+        {
+            Some(strength) => breakable_parts.push(BreakablePart {
+                module,
+                centre,
+                size,
+                strength,
+                output,
+            }),
+            None => unbreakable.add(&output, 1.0),
+        };
+        for placed in &modules {
+            if !matches!(placed.module, Module::Bow(_) | Module::Stern) {
+                let output = output_of(placed.module, placed.centre);
+                give(placed.module, placed.centre, placed.size, output);
+            }
+        }
+        for (mount, host) in jet_mounts
+            .iter()
+            .zip([Module::Bow(spine.bow), Module::Stern])
+        {
+            let jets = Module::Jets(mount.jets);
+            let mut output = output_of(jets, mount.centre);
+            output.add(&output_of(host, mount.centre), 1.0);
+            let size = Vec2::new(mount.width, config.spec(host).size.y);
+            give(jets, mount.centre, size, output);
+        }
+
         let mut stats = Self {
-            modules: Vec::new(),
+            modules,
             engine_wings,
             jet_mounts,
             mass,
             center_of_mass,
-            angular_inertia: 0.0,
-            forward: DirectionalThrust::default(),
-            reverse: DirectionalThrust::default(),
-            strafe: DirectionalThrust::default(),
-            turn_torque: 0.0,
-            hold_capacity_grams: 0,
+            angular_inertia,
+            whole: ShipOutput::default(),
+            unbreakable,
+            breakable_parts,
+            main_strength,
             canister_mounts,
         };
-        for &(centre, size, spec) in &parts {
-            // From the centre of mass to where the module's nozzles push.
-            let lever = centre - center_of_mass;
-            stats.angular_inertia +=
-                spec.mass * (size.length_squared() / 12.0 + lever.length_squared());
-            stats.forward.force += spec.forward_thrust;
-            stats.forward.torque += lever.perp_dot(Vec2::Y * spec.forward_thrust);
-            stats.reverse.force += spec.reverse_thrust;
-            stats.reverse.torque += lever.perp_dot(Vec2::NEG_Y * spec.reverse_thrust);
-            stats.strafe.force += spec.lateral_thrust;
-            stats.strafe.torque += lever.perp_dot(Vec2::X * spec.lateral_thrust);
-            stats.turn_torque += spec.gyro_torque + spec.lateral_thrust * lever.y.abs();
-            stats.hold_capacity_grams += spec.hold_grams;
-        }
-        stats.modules = modules;
+        stats.whole = stats.output(&PartConditions::default(), config);
         stats
+    }
+
+    /// What the ship's parts give it in the condition they are in. A part `conditions`
+    /// doesn't list counts as whole: a client may build the ship before they arrive.
+    pub fn output(&self, conditions: &PartConditions, config: &ModuleConfig) -> ShipOutput {
+        let mut output = self.unbreakable;
+        let mut jets_force = 0.0;
+        for (index, part) in self.breakable_parts.iter().enumerate() {
+            let share = conditions
+                .get(index)
+                .map_or(1.0, |condition| output_share(condition, config));
+            output.add(&part.output, share);
+            if let Module::Jets(_) = part.module {
+                jets_force += part.output.strafe.force * share;
+            }
+        }
+        let along = jets_force * config.jets_along;
+        for thrust in [&mut output.forward, &mut output.reverse] {
+            if thrust.force < along {
+                *thrust = DirectionalThrust {
+                    force: along,
+                    torque: 0.0,
+                };
+            }
+        }
+        output
     }
 
     /// Acceleration (m/s²) of its forward thrust, with an empty hold.
     pub fn acceleration(&self) -> f32 {
-        self.forward.force / self.mass
+        self.whole.forward.force / self.mass
     }
 
     /// The fastest it turns (rad/s), with an empty hold.
     pub fn top_turn_rate(&self, config: &ShipConfig) -> f32 {
-        config.top_turn_rate(self.turn_torque / self.angular_inertia)
+        config.top_turn_rate(self.whole.turn_torque / self.angular_inertia)
     }
 
     /// The bow's kind and where it sits.
@@ -502,6 +714,16 @@ impl ShipStats {
             .map(|placed| Rect::from_center_size(placed.centre, placed.size))
             .reduce(|bounds, rect| bounds.union(rect))
             .unwrap_or_default()
+    }
+}
+
+/// Share of what a whole part gives that one in this `condition` still does: less the more
+/// it is damaged, and nothing once broken.
+pub fn output_share(condition: &Health, config: &ModuleConfig) -> f32 {
+    if condition.is_gone() {
+        0.0
+    } else {
+        config.failing_output.lerp(1.0, condition.fraction())
     }
 }
 
@@ -656,13 +878,13 @@ mod tests {
     fn the_medium_stock_fitting_flies_like_the_original_ship() {
         let medium = stats(StockFitting::Medium);
         assert!((medium.mass - 2.4).abs() < 1e-4, "{}", medium.mass);
-        assert_eq!(medium.forward.force, 60.0);
-        assert_eq!(medium.reverse.force, 30.0);
-        assert_eq!(medium.strafe.force, 24.0);
-        assert_eq!(medium.hold_capacity_grams, 4800);
+        assert_eq!(medium.whole.forward.force, 60.0);
+        assert_eq!(medium.whole.reverse.force, 30.0);
+        assert_eq!(medium.whole.strafe.force, 24.0);
+        assert_eq!(medium.whole.hold_capacity_grams, 4800);
         // Symmetric: thrusting forwards or backwards doesn't turn it.
-        assert!(medium.forward.torque.abs() < 1e-4);
-        assert!(medium.reverse.torque.abs() < 1e-4);
+        assert!(medium.whole.forward.torque.abs() < 1e-4);
+        assert!(medium.whole.reverse.torque.abs() < 1e-4);
     }
 
     #[test]
@@ -692,7 +914,7 @@ mod tests {
     #[test]
     fn longer_ships_have_more_inertia_for_their_turning_torque() {
         let [light, medium, heavy] = StockFitting::ALL.map(stats);
-        let turn = |stats: &ShipStats| stats.turn_torque / stats.angular_inertia;
+        let turn = |stats: &ShipStats| stats.whole.turn_torque / stats.angular_inertia;
         assert!(
             turn(&light) > turn(&medium) && turn(&medium) > 3.0 * turn(&heavy),
             "{} {} {}",
@@ -717,7 +939,7 @@ mod tests {
                 panic!("a wing on each flank: {:?}", stats.engine_wings);
             };
             assert_eq!(right.tip * Vec2::new(-1.0, 1.0), left.tip);
-            assert!(stats.forward.torque.abs() < 1e-3);
+            assert!(stats.whole.forward.torque.abs() < 1e-3);
             assert!((stats.bounds().max.x - right.tip.x) > 0.1);
             right.tip.x
         };
@@ -746,9 +968,13 @@ mod tests {
             },
         };
         let stats = ShipStats::new(&Fitting::new(spine).unwrap(), &ModuleConfig::default());
-        assert_eq!(stats.forward.force, 80.0);
+        assert_eq!(stats.whole.forward.force, 80.0);
         // Pushing forwards on the right flank turns the nose left (counter-clockwise)...
-        assert!(stats.forward.torque > 1.0, "{}", stats.forward.torque);
+        assert!(
+            stats.whole.forward.torque > 1.0,
+            "{}",
+            stats.whole.forward.torque
+        );
         // ...and the centre of mass moves towards it.
         assert!(stats.center_of_mass.x > 0.0);
     }
@@ -769,7 +995,7 @@ mod tests {
             basic.mass
         );
         assert!(ram.acceleration() < 0.85 * basic.acceleration());
-        let turn = |stats: &ShipStats| stats.turn_torque / stats.angular_inertia;
+        let turn = |stats: &ShipStats| stats.whole.turn_torque / stats.angular_inertia;
         assert!(
             turn(&ram) < 0.85 * turn(&basic),
             "{} vs {}",
@@ -777,8 +1003,11 @@ mod tests {
             turn(&basic)
         );
         // The same thrust and hold: only the weight and the shape change.
-        assert_eq!(ram.forward, basic.forward);
-        assert_eq!(ram.hold_capacity_grams, basic.hold_capacity_grams);
+        assert_eq!(ram.whole.forward, basic.whole.forward);
+        assert_eq!(
+            ram.whole.hold_capacity_grams,
+            basic.whole.hold_capacity_grams
+        );
         assert_eq!(ram.bow().map(|(bow, _)| bow), Some(Bow::Ram));
     }
 
@@ -800,14 +1029,14 @@ mod tests {
             basic.mass
         );
         assert!(large.acceleration() < 0.8 * basic.acceleration());
-        let turn = |stats: &ShipStats| stats.turn_torque / stats.angular_inertia;
+        let turn = |stats: &ShipStats| stats.whole.turn_torque / stats.angular_inertia;
         assert!(
             turn(&large) < turn(&basic),
             "{} vs {}",
             turn(&large),
             turn(&basic)
         );
-        assert_eq!(large.forward, basic.forward);
+        assert_eq!(large.whole.forward, basic.whole.forward);
     }
 
     /// A double engine at the stern of the medium fitting outweighs its own weight: the ship
@@ -820,8 +1049,8 @@ mod tests {
         let config = ModuleConfig::default();
         let [large, double] = [large, double].map(|spine| ShipStats::of_spine(&spine, &config));
         assert!(double.acceleration() > 1.25 * large.acceleration());
-        assert!(double.forward.torque.abs() < 1e-3);
-        let turn = |stats: &ShipStats| stats.turn_torque / stats.angular_inertia;
+        assert!(double.whole.forward.torque.abs() < 1e-3);
+        let turn = |stats: &ShipStats| stats.whole.turn_torque / stats.angular_inertia;
         assert!(turn(&double) < turn(&large));
     }
 
@@ -834,9 +1063,9 @@ mod tests {
         vectored.stern.engine = Some(Engine::Vectored);
         let config = ModuleConfig::default();
         let [large, vectored] = [large, vectored].map(|spine| ShipStats::of_spine(&spine, &config));
-        assert_eq!(vectored.forward.force, large.forward.force);
-        assert!(vectored.strafe.force > 2.0 * large.strafe.force);
-        let turn = |stats: &ShipStats| stats.turn_torque / stats.angular_inertia;
+        assert_eq!(vectored.whole.forward.force, large.whole.forward.force);
+        assert!(vectored.whole.strafe.force > 2.0 * large.whole.strafe.force);
+        let turn = |stats: &ShipStats| stats.whole.turn_torque / stats.angular_inertia;
         assert!(
             turn(&vectored) > 1.5 * turn(&large),
             "{} vs {}",
@@ -858,8 +1087,8 @@ mod tests {
         assert_eq!(basic.jet_mounts.map(|mount| mount.jets), [Jets::Basic; 2]);
         let [bow, stern] = basic.jet_mounts;
         assert!(bow.centre.y > 0.0 && stern.centre.y < 0.0);
-        assert!(strong.strafe.force > 2.0 * basic.strafe.force);
-        let turn = |stats: &ShipStats| stats.turn_torque / stats.angular_inertia;
+        assert!(strong.whole.strafe.force > 2.0 * basic.whole.strafe.force);
+        let turn = |stats: &ShipStats| stats.whole.turn_torque / stats.angular_inertia;
         assert!(
             turn(&strong) > 1.2 * turn(&basic),
             "{} vs {}",
@@ -878,14 +1107,14 @@ mod tests {
         vectored.stern.jets = Jets::Vectored;
         let config = ModuleConfig::default();
         let [basic, vectored] = [basic, vectored].map(|spine| ShipStats::of_spine(&spine, &config));
-        assert!(vectored.strafe.force > 2.0 * basic.strafe.force);
-        assert!(vectored.forward.force > basic.forward.force + 30.0);
-        assert!(vectored.reverse.force > basic.reverse.force + 30.0);
+        assert!(vectored.whole.strafe.force > 2.0 * basic.whole.strafe.force);
+        assert!(vectored.whole.forward.force > basic.whole.forward.force + 30.0);
+        assert!(vectored.whole.reverse.force > basic.whole.reverse.force + 30.0);
         // A jet each side of the bow and the stern: pushing straight doesn't turn it.
         assert!(
-            vectored.forward.torque.abs() < 1e-3,
+            vectored.whole.forward.torque.abs() < 1e-3,
             "{}",
-            vectored.forward.torque
+            vectored.whole.forward.torque
         );
     }
 

@@ -15,7 +15,7 @@ use bevy::{ecs::query::QueryData, prelude::*};
 use crate::SimTick;
 use crate::beam::ThrownBy;
 use crate::fitting::Bow;
-use crate::health::{Damage, Health};
+use crate::health::{Damage, Health, HitArea};
 use crate::pickup::Pickup;
 use crate::ship_stats::ShipStats;
 
@@ -241,6 +241,7 @@ fn impact_damage(
                 amount: config.damage(closing_speed, other.mass()) * taken.taken * dealt.dealt,
                 point: contact.point,
                 direction,
+                area: HitArea::Point,
                 source: Some(other.credited(*tick)),
             });
         }

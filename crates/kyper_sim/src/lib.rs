@@ -52,6 +52,7 @@ pub mod megastructure;
 pub mod mine;
 pub mod noise;
 pub(crate) mod obstacle;
+pub mod part_damage;
 pub mod pickup;
 pub mod probe;
 pub mod rig;
@@ -105,7 +106,7 @@ pub mod prelude {
         GuardSquad, GuardStageConfig, IntelSource, NextGuardAlert, SquadTask, guard_scout_bundle,
         spawn_guard_probe, spawn_guard_ship, spawn_squad_at,
     };
-    pub use crate::health::{Health, HitZone, HitZones, Shield, ShieldBroken};
+    pub use crate::health::{Health, HitArea, HitZone, HitZones, Shield, ShieldBroken};
     pub use crate::hold::{Hold, HoldConfig, Thing};
     pub use crate::impact::ImpactConfig;
     pub use crate::input::{
@@ -127,6 +128,7 @@ pub mod prelude {
     };
     pub use crate::mine::{Mine, MineConfig, MineKind};
     pub use crate::noise::{Noise, NoiseKind, Noises};
+    pub use crate::part_damage::PartConditions;
     pub use crate::pickup::{Pickup, PickupConfig};
     pub use crate::probe::{Probe, ProbeConfig, ProbeKind};
     pub use crate::rig::{MiningRig, RigConfig, RigRefusal, RigRocks, RigSpot, RigState, rig_spot};
@@ -142,7 +144,7 @@ pub mod prelude {
     pub use crate::ship::{
         Brake, Propulsion, Ship, ShipConfig, ShipControls, ShipInactive, Turret, spawn_ship,
     };
-    pub use crate::ship_stats::{CanisterMount, ModuleConfig, PlacedModule, ShipStats};
+    pub use crate::ship_stats::{CanisterMount, ModuleConfig, PlacedModule, ShipOutput, ShipStats};
     pub use crate::slice::{CrossSection, ShadowCaster, StarFootprint};
     pub use crate::smoke::{Smoke, SmokeConfig};
     pub use crate::tally::{Killer, Tally};
@@ -296,7 +298,7 @@ impl Plugin for SimPlugin {
             .register_type::<SimTick>()
             .add_plugins((
                 input::plugin,
-                (health::plugin, breakup::plugin),
+                (health::plugin, part_damage::plugin, breakup::plugin),
                 impact::plugin,
                 ship::plugin,
                 weapon::plugin,

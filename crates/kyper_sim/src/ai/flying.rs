@@ -39,7 +39,7 @@ use crate::rocket::RocketConfig;
 use crate::salvage::{Derelict, HatchContents, SpotState};
 use crate::sentry::SentryConfig;
 use crate::ship::{Ship, ShipInactive, Turret};
-use crate::ship_stats::{ModuleConfig, ShipStats};
+use crate::ship_stats::{ModuleConfig, ShipOutput, ShipStats};
 use crate::transport::{Transport, TransportConfig, TransportState};
 use crate::weapon::{Projectile, WeaponConfigs, WeaponKind, Weapons};
 use crate::{SimTick, TICK_HZ};
@@ -300,7 +300,7 @@ pub(super) fn fly_to_goals(
             (&Hold, &CanisterMounts),
             &TractorBeam,
             &Clamp,
-            (&ShipStats, &Mass),
+            (&ShipStats, &ShipOutput, &Mass),
             Has<StationaryFighter>,
         ),
         Without<ShipInactive>,
@@ -318,7 +318,7 @@ pub(super) fn fly_to_goals(
         (hold, mounts),
         beam,
         clamp,
-        (stats, mass),
+        (stats, output, mass),
         stationary,
     ) in &mut pilots
     {
@@ -548,7 +548,7 @@ pub(super) fn fly_to_goals(
             let craft = Craft {
                 here,
                 velocity: velocity.0,
-                acceleration: thrust_limit * stats.forward.force / mass.0.max(1e-3),
+                acceleration: thrust_limit * output.forward.force / mass.0.max(1e-3),
                 radius: stats.hull_reach(),
                 sight,
                 sentries: &pilot.sentries,

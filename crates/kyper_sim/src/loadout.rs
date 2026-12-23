@@ -18,11 +18,13 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::fitting::{Fitting, Module};
-use crate::health::Destroyed;
+use crate::health::{Destroyed, Health};
 use crate::hold::{Hold, Thing};
 use crate::item::ItemKind;
 use crate::match_loop::MatchSettings;
+use crate::part_damage::PartConditions;
 use crate::ship::Ship;
+use crate::ship_stats::ShipStats;
 use crate::weapon::{WeaponKind, Weapons};
 use crate::{SimSet, is_authoritative};
 
@@ -209,8 +211,20 @@ pub struct Haul {
     /// The fitted weapon, the gear in the hold and the own modules when the ship left on a
     /// transport, without the free ship's cannon.
     pub extracted: Gear,
+    /// The condition the breakable parts of those own modules were in. Each is in `extracted`,
+    /// too, as whole: what the damage costs is up to the stash.
+    #[serde(default)]
+    pub extracted_parts: Vec<ExtractedPart>,
     /// What each run that ended destroyed or stranded took out of the stash.
     pub lost: Gear,
+}
+
+/// An engine, a pair of jets or a cargo pod of an own ship that left on a transport.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ExtractedPart {
+    pub module: Module,
+    /// Gone if the part broke.
+    pub condition: Health,
 }
 
 impl Haul {
@@ -222,7 +236,20 @@ impl Haul {
         hold: &mut Hold,
         weapons: &mut Weapons,
         loadout: &mut Loadout,
+        stats: &ShipStats,
+        conditions: &PartConditions,
     ) {
+        match loadout.fitting {
+            LoadoutFitting::Free => {}
+            LoadoutFitting::Owned(_) => {
+                let parts = stats.breakable_parts.iter().zip(conditions.iter());
+                self.extracted_parts
+                    .extend(parts.map(|(part, &condition)| ExtractedPart {
+                        module: part.module,
+                        condition,
+                    }));
+            }
+        }
         self.extracted.append(loadout.strip(hold, weapons));
         *loadout = Loadout::default();
     }

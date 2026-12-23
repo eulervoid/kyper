@@ -27,6 +27,7 @@ use crate::hold::Hold;
 use crate::item::ItemKind;
 use crate::loadout::Gear;
 use crate::match_loop::{MatchState, RunningMatch};
+use crate::part_damage::PartConditions;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipConfig, ShipInactive, spawn_ship};
 use crate::{SimSet, SimTick, TICK_HZ, is_authoritative};
@@ -75,7 +76,7 @@ pub struct GuardConfig {
     pub edge_inset: f32,
     /// Speed (m/s) they come out of the warp with, inwards.
     pub warp_in_speed: f32,
-    /// A GuardShip's shield and hull, as a share of a ship's.
+    /// A GuardShip's shield and the strength of its parts, as a share of a ship's.
     pub toughness: f32,
     /// What a destroyed GuardShip drops: a few common crystals, and now and then an item.
     pub drop_crystals: u32,
@@ -529,6 +530,15 @@ pub fn spawn_guard_ship(
             hold.set_crystals(crystals);
             hold.put_gear(&gear);
         });
+    let toughness = config.toughness;
+    commands
+        .entity(ship)
+        .entry::<Health>()
+        .and_modify(move |mut main| *main = Health::new(main.max * toughness));
+    commands
+        .entity(ship)
+        .entry::<PartConditions>()
+        .and_modify(move |mut parts| parts.scale(toughness));
     commands.entity(ship).insert((
         Name::new("Guard"),
         GuardShip {
@@ -536,7 +546,6 @@ pub fn spawn_guard_ship(
             firepower: stage.firepower,
         },
         GuardPilot::new(position),
-        Health::new(ship_config.max_health * config.toughness),
         Shield::new(ship_config.max_shield * config.toughness),
         Rotation::radians(Vec2::Y.angle_to(*inward)),
         LinearVelocity(*inward * config.warp_in_speed),

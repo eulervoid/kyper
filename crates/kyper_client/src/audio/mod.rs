@@ -877,6 +877,7 @@ fn play_breakups(
             Breakable::Probe | Breakable::Decoy => (0.5, 1.2, Some(2.0)),
             Breakable::MiningRig => (0.9, 0.65, Some(1.3)),
             Breakable::Canister => (0.8, 0.7, None),
+            Breakable::ShipPart => (1.0, 0.75, Some(1.1)),
             Breakable::Nest => (1.0, 0.5, None),
         };
         sounds.play(

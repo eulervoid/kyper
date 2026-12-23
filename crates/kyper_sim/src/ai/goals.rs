@@ -53,7 +53,7 @@ use crate::scavenger::{Scavenger, ScavengerTask};
 use crate::seeker::Seeker;
 use crate::sentry::SentryConfig;
 use crate::ship::{Ship, ShipInactive};
-use crate::ship_stats::ModuleConfig;
+use crate::ship_stats::{ModuleConfig, ShipOutput, ShipStats};
 use crate::transport::{Transport, TransportConfig};
 use crate::weapon::{HitSurface, WeaponConfigs, WeaponKind, Weapons};
 
@@ -82,6 +82,8 @@ pub(crate) struct GoalWorld<'w, 's> {
     drill_config: Res<'w, DrillConfig>,
     salvage_config: Res<'w, SalvageConfig>,
     modules: Res<'w, ModuleConfig>,
+    /// What the pilots' ships can still do of what they could undamaged.
+    outputs: Query<'w, 's, (&'static ShipStats, &'static ShipOutput), With<Ship>>,
     /// Of the ships in sight, how they move and whether they are drilling, as anyone sees.
     ship_moves: Query<'w, 's, (&'static LinearVelocity, &'static Clamp), With<Ship>>,
     ships: Query<
@@ -158,6 +160,9 @@ struct Situation<'a> {
     shield: &'a Shield,
     health: &'a Health,
     item_use: &'a ItemUse,
+    /// How much of its thrust the ship has left (0..1), and of that forwards.
+    thrust_left: f32,
+    forward_left: f32,
     fitting: &'a Fitting,
     /// Fights like a [`StationaryFighter`].
     stationary: bool,
@@ -323,6 +328,14 @@ pub(crate) fn choose_goals(
         {
             pilot.searched.push(point);
         }
+        let (thrust_left, forward_left) =
+            world
+                .outputs
+                .get(ship)
+                .map_or((1.0, 1.0), |(stats, output)| {
+                    let forward = output.forward.force / stats.whole.forward.force.max(1e-6);
+                    (output.thrust_left(&stats.whole), forward.min(1.0))
+                });
         let situation = Situation {
             ship,
             leanings,
@@ -334,6 +347,8 @@ pub(crate) fn choose_goals(
             shield,
             health,
             item_use,
+            thrust_left,
+            forward_left,
             fitting,
             stationary,
             sense: LootSense {
@@ -799,6 +814,7 @@ fn outmatched(situation: &Situation, world: &GoalWorld, enemy: Entity, margin: f
         * config.flee_odds
         * situation.leanings.flee_odds
         * (1.0 + config.cargo_caution * cargo)
+        * (1.0 + config.crippled_caution * (1.0 - situation.thrust_left))
         / (1.0 + config.gear_boldness * gear_grade(situation.fitting.spine()) as f32);
     let enemies: Vec<_> = if guard.is_some() {
         situation

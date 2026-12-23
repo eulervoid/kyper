@@ -733,10 +733,23 @@ mod tests {
             for part in section.parts() {
                 assert!(is_convex(part), "{:?}: convex parts", shape.source);
             }
-            let solid = trimesh(&mesh);
+            // The uncut rock and the cuts, not the carved mesh: its split leaves cracks that
+            // a point test can fall through.
+            let uncut = AsteroidShape {
+                cuts: Vec::new(),
+                source_offset: Vec2::ZERO,
+                height: shape.source.height(&models).unwrap(),
+                ..shape.clone()
+            };
+            let solid = trimesh(&RockMesh::new(&uncut, &models, None).unwrap());
             let (mut inside, mut disagreeing, mut tested) = (0, 0, 0);
             for point in grid(15.0, 0.1) {
-                let in_mesh = solid.contains_local_point(point.extend(0.0));
+                let in_source = point + shape.source_offset;
+                let in_mesh = solid.contains_local_point(in_source.extend(0.0))
+                    && shape
+                        .cuts
+                        .iter()
+                        .all(|cut| (in_source - cut.point).dot(cut.normal) >= 0.0);
                 let in_section = section.contains(point);
                 tested += 1;
                 inside += usize::from(in_mesh);
@@ -758,59 +771,6 @@ mod tests {
         let section = mesh.cross_section().unwrap();
         assert_eq!(section.parts().len(), 1, "convex like the outline");
         assert!((section.area() - shape.area()).abs() < 0.02 * shape.area());
-    }
-
-    #[test]
-    #[ignore = "scratch"]
-    fn scratch() {
-        for family in RockFamily::ALL {
-            for radius in [0.6f32, 2.0, 5.0, 12.0] {
-                let mut worst = (0.0f32, 0.0f32, 0);
-                for seed in 0..25 {
-                    let (positions, triangles) = crate::procedural_rock::procedural_rock(family, seed, radius);
-                    let plan = crate::procedural_rock::RockPlan::new(family, seed, radius);
-                    let seen: f32 = triangles.iter().map(|&[a, b, c]| {
-                        let corner = |index: u32| positions[index as usize].truncate();
-                        (corner(b) - corner(a)).perp_dot(corner(c) - corner(a)).abs() * 0.5
-                    }).sum();
-                    let area = polygon_area(&plan.outline);
-                    let section = CrossSection::of_mesh(&positions, &triangles).unwrap();
-                    worst.0 = worst.0.max((seen / area - 2.0).abs());
-                    worst.1 = worst.1.max((section.area() / area - 1.0).abs());
-                    worst.2 = worst.2.max(section.parts().len());
-                }
-                println!("{family:?} {radius}: seen {} section {} parts {} verts {}", worst.0, worst.1, worst.2, crate::procedural_rock::procedural_rock(family, 1, radius).0.len());
-            }
-        }
-        for family in RockFamily::ALL {
-            let models = AsteroidModels::default();
-            let (mut wrong, mut open) = (0, 0);
-            for seed in 0..60 {
-                let rock = AsteroidShape::procedural(family, seed, 6.0);
-                let fragment = rock.cut(&models, Vec2::new(0.5, 0.0), Vec2::new(1.0, 0.3)).swap_remove(0).shape;
-                let mesh = RockMesh::new(&fragment, &models, None).unwrap();
-                let section = mesh.cross_section().unwrap();
-                let solid = trimesh(&mesh);
-                let bad = grid(12.0, 0.5).filter(|p| solid.contains_local_point(p.extend(0.0)) != section.contains(*p)).count();
-                wrong += usize::from(bad > 5);
-                let mut edges = std::collections::HashMap::<(u32, u32), i32>::new();
-                for t in mesh.triangles() {
-                    for i in 0..3 {
-                        let (a, b) = (t[i], t[(i + 1) % 3]);
-                        *edges.entry((a.min(b), a.max(b))).or_default() += if a < b { 1 } else { -1 };
-                    }
-                }
-                open += usize::from(edges.values().any(|&n| n != 0));
-            }
-            println!("disagree {family:?}: contains wrong {wrong}, open {open} of 60");
-        }
-        for (shape, models) in rocks() {
-            let mesh = RockMesh::new(&shape, &models, None).unwrap();
-            let section = mesh.cross_section().unwrap();
-            let solid = trimesh(&mesh);
-            let at = |z: f32| grid(15.0, 0.1).filter(|p| solid.contains_local_point(p.extend(z)) != section.contains(*p)).count();
-            println!("{:?} cuts {}: area {} outline {} disagree {} {}", shape.source, shape.cuts.len(), section.area(), shape.area(), at(0.0), at(0.01));
-        }
     }
 
     /// The surface is where solid ends: its edges have rock on their left and none on

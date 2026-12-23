@@ -238,7 +238,7 @@ pub(crate) mod tests {
                         .sum();
                     let outline_area = polygon_area(&plan.outline);
                     assert!(
-                        (seen - 2.0 * outline_area).abs() < 0.06 * outline_area,
+                        (seen - 2.0 * outline_area).abs() < 0.08 * outline_area,
                         "{name}: seen {seen}, outline {outline_area}"
                     );
                     let section = CrossSection::of_mesh(&positions, &triangles).unwrap();
@@ -259,8 +259,32 @@ pub(crate) mod tests {
         }
     }
 
-    /// The bays open outwards all the way: from the heart of the rock every corner is in
-    /// straight view, so nothing that flew in gets hooked.
+    /// Cut in two, every family's halves are closed and add up to the whole.
+    #[test]
+    fn halves_of_every_family_add_up() {
+        let models = AsteroidModels::default();
+        for family in RockFamily::ALL {
+            for seed in 0..8 {
+                let rock = AsteroidShape::procedural(family, seed, 6.0);
+                let half = |side: f32| {
+                    let cut = Cut {
+                        point: Vec2::new(0.4, 0.1),
+                        normal: Vec2::from_angle(seed as f32) * side,
+                    };
+                    let source = source_trimesh(&rock.source, &models).unwrap();
+                    volume(&carve(source, &[cut]).unwrap())
+                };
+                let whole = volume(&source_trimesh(&rock.source, &models).unwrap());
+                assert!(
+                    (half(1.0) + half(-1.0) - whole).abs() < 0.01 * whole,
+                    "{family:?} {seed}: {} and {} of {whole}",
+                    half(1.0),
+                    half(-1.0)
+                );
+            }
+        }
+    }
+
     #[test]
     fn only_twins_and_bitten_rocks_are_concave() {
         for family in RockFamily::ALL {

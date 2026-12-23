@@ -65,9 +65,9 @@ impl RockFamily {
                 facet_blend: 0.2,
             },
             RockFamily::Block => SurfaceStyle {
-                rim: 0.5,
+                rim: 0.6,
                 lumps: 0.08,
-                facet_blend: 0.15,
+                facet_blend: 0.35,
             },
         }
     }
@@ -320,7 +320,7 @@ fn bitten_sketch(rng: &mut ChaCha8Rng) -> Sketch {
     // Away from the bay, so its walls are in straight view.
     let heart = Vec2::new(-0.25, 0.0);
     let half_mouth = rng.random_range(0.5..0.65);
-    let depth = rng.random_range(0.4..0.52);
+    let depth = rng.random_range(0.48..0.6);
     let mut outline: Vec<Vec2> = BAY
         .iter()
         .map(|&(across, deep)| {
@@ -397,6 +397,9 @@ const ROCK_EDGE_LENGTH: f32 = 0.8;
 /// 10 (n + 1)² + 2 vertices, so about 1500 on the biggest rocks: their chips stay below
 /// a millisecond to carve.
 const ROCK_MAX_SUBDIVISIONS: usize = 11;
+/// How close to a corner of the outline a vertex moves onto it, as a share of the distance
+/// between vertices: not quite half, so no two neighbours do.
+const CORNER_PULL: f32 = 0.45;
 /// Latitude band (sine of the angle) around the equator that forms the rock's side: its
 /// vertices sit on the outline, so the silhouette is the outline.
 const ROCK_SIDE_BAND: f32 = 0.2;
@@ -435,7 +438,18 @@ pub(crate) fn procedural_rock(
         .clamp(least, ROCK_MAX_SUBDIVISIONS + 1)
         - 1;
     let (directions, triangles) = unit_icosphere(subdivisions);
-    let round_of = |direction: Vec3| direction.truncate().to_angle().rem_euclid(TAU) / TAU;
+    // How far round the outline each vertex is. One close to a corner moves onto it, at
+    // every height, so corners run up the rock's side instead of sticking out of it.
+    let spacing = 1.0 / (5 * (subdivisions + 1)) as f32;
+    let round_of = |direction: Vec3| {
+        let round = direction.truncate().to_angle().rem_euclid(TAU) / TAU;
+        perimeter
+            .corners
+            .iter()
+            .copied()
+            .find(|corner| (round - corner).abs() < CORNER_PULL * spacing)
+            .unwrap_or(round)
+    };
 
     let mut positions: Vec<Vec3> = directions
         .iter()
@@ -573,12 +587,12 @@ impl Cap {
                     facet(
                         turn + rng.random_range(1.8..2.6),
                         1.0,
-                        rng.random_range(0.0..0.4),
+                        rng.random_range(0.2..0.5),
                     ),
                     facet(
                         turn - rng.random_range(1.8..2.6),
                         1.05,
-                        rng.random_range(0.0..0.4),
+                        rng.random_range(0.2..0.5),
                     ),
                 ]
             }

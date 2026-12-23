@@ -1077,7 +1077,7 @@ mod tests {
                     assert!(is_in_one_piece(piece), "{family:?} {seed}");
                     let hull = convex_hull(&section.parts().concat());
                     assert!(
-                        (polygon_area(&hull) - piece.area()).abs() < 0.06 * piece.area().max(1.0),
+                        (polygon_area(&hull) - piece.area()).abs() < 0.05 * piece.area() + 0.1,
                         "{family:?} {seed}: outline {} around {}",
                         piece.area(),
                         polygon_area(&hull)

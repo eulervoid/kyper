@@ -479,7 +479,6 @@ fn run_clamps(
                 let in_place = position.0.distance(pose.position) <= config.grip_distance
                     && heading.angle_to(pose.facing).abs() <= config.grip_angle
                     && (velocity.0 - pose_velocity).length() <= config.grip_speed;
-                if tick.0 % 32 == 0 { eprintln!("T{} d {:?} ang {} v {:?} rockv {:?} spin {}", tick.0, pose.position - position.0, heading.angle_to(pose.facing), velocity.0, rock_velocity.0, rock_spin.0); }
                 let got_away = position.0.distance(pose.position) > beam_config.range;
                 if in_place {
                     Clamp::Gripping {

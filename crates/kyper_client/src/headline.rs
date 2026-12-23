@@ -14,15 +14,13 @@ use bevy::{
 #[derive(Resource, Reflect, Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[reflect(Resource)]
 pub enum HeadlineFont {
-    /// Flux: thin rounded lines, a variable font drawn at [`FLUX_WIDTH`].
+    /// Flux: thin rounded lines, a variable font whose width depends on the
+    /// [`HeadlineKind`].
     #[default]
     Flux,
     /// M42 Flight 721: wide, heavy pixel letters.
     M42,
 }
-
-/// How wide Flux's letters are, from 300 (condensed) to 900 (ultra expanded).
-const FLUX_WIDTH: f32 = 500.0;
 
 impl HeadlineFont {
     /// `KYPER_HEADLINE_FONT=flux|m42`.
@@ -76,6 +74,25 @@ pub enum HeadlineSize {
     Outcome,
 }
 
+/// What a headline says, for [`apply_headline_font`].
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadlineKind {
+    Words,
+    /// A number, with its unit.
+    Number,
+}
+
+impl HeadlineKind {
+    /// How wide Flux draws it, from 300 (condensed) to 900 (ultra expanded). The wider Flux
+    /// is, the more its 1 looks like its 7: both become mostly the bar along their top.
+    fn flux_width(self) -> f32 {
+        match self {
+            Self::Words => 500.0,
+            Self::Number => 300.0,
+        }
+    }
+}
+
 /// The files of the [`HeadlineFont`]s.
 #[derive(Resource)]
 struct HeadlineFontHandles {
@@ -100,17 +117,27 @@ pub fn plugin(app: &mut App) {
         .add_systems(PostUpdate, apply_headline_font.before(UiSystems::Prepare));
 }
 
-pub fn headline(text: impl Into<String>, size: HeadlineSize, color: Color) -> impl Bundle {
-    (Text::new(text), size, TextColor(color))
+pub fn headline(
+    text: impl Into<String>,
+    kind: HeadlineKind,
+    size: HeadlineSize,
+    color: Color,
+) -> impl Bundle {
+    (Text::new(text), kind, size, TextColor(color))
 }
 
 /// Sets the headlines in the chosen font: new ones, and all of them when it changes.
 fn apply_headline_font(
     font: Res<HeadlineFont>,
     handles: Res<HeadlineFontHandles>,
-    mut headlines: Query<(Ref<HeadlineSize>, &mut TextFont, &mut UiTransform)>,
+    mut headlines: Query<(
+        &HeadlineKind,
+        Ref<HeadlineSize>,
+        &mut TextFont,
+        &mut UiTransform,
+    )>,
 ) {
-    for (size, mut text_font, mut transform) in &mut headlines {
+    for (kind, size, mut text_font, mut transform) in &mut headlines {
         if !font.is_changed() && !size.is_added() {
             continue;
         }
@@ -120,7 +147,7 @@ fn apply_headline_font(
             HeadlineFont::Flux => TextFont {
                 font: handles.flux.clone().into(),
                 font_variations: FontVariations::builder()
-                    .set(FontVariationTag::WIDTH, FLUX_WIDTH)
+                    .set(FontVariationTag::WIDTH, kind.flux_width())
                     .build(),
                 ..base
             },
@@ -146,22 +173,33 @@ mod tests {
                 m42: Handle::default(),
             })
             .add_systems(Update, apply_headline_font);
-        let title = app
-            .world_mut()
-            .spawn(headline(
-                "PAUSED",
-                HeadlineSize::Title,
-                crate::ui::colors::TEXT,
-            ))
-            .id();
+        let mut spawn = |text: &str, kind| {
+            let color = crate::ui::colors::TEXT;
+            let bundle = headline(text, kind, HeadlineSize::Title, color);
+            app.world_mut().spawn(bundle).id()
+        };
+        let words = spawn("PAUSED", HeadlineKind::Words);
+        let number = spawn("712 CR", HeadlineKind::Number);
+        let flux_width = |width: f32| {
+            FontVariations::builder()
+                .set(FontVariationTag::WIDTH, width)
+                .build()
+        };
         for font in [HeadlineFont::Flux, HeadlineFont::M42, HeadlineFont::Flux] {
             app.insert_resource(font);
             app.update();
-            let text_font = app.world().get::<TextFont>(title).unwrap();
-            assert_eq!(
-                text_font.font_size,
-                FontSize::Px(font.px(HeadlineSize::Title))
-            );
+            let (words_width, number_width) = match font {
+                HeadlineFont::Flux => (flux_width(500.0), flux_width(300.0)),
+                HeadlineFont::M42 => (FontVariations::default(), FontVariations::default()),
+            };
+            for (headline, width) in [(words, words_width), (number, number_width)] {
+                let text_font = app.world().get::<TextFont>(headline).unwrap();
+                assert_eq!(
+                    text_font.font_size,
+                    FontSize::Px(font.px(HeadlineSize::Title))
+                );
+                assert_eq!(text_font.font_variations, width);
+            }
         }
     }
 }

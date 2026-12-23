@@ -21,7 +21,7 @@ use kyper_sim::prelude::*;
 
 use crate::button_labels::ButtonLabels;
 use crate::device_takeover::DeviceTakeover;
-use crate::headline::{HeadlineSize, headline};
+use crate::headline::{HeadlineKind, HeadlineSize, headline};
 use crate::input::{PlayerController, ShipInputGate};
 use crate::key_hints::{KeyHint, hint_line};
 use crate::preferences::{ControlList, spawn_preference_rows};
@@ -267,7 +267,12 @@ fn show_menu(
                         ..default()
                     },
                     children![
-                        headline(title, HeadlineSize::Title, colors::TEXT),
+                        headline(
+                            title,
+                            HeadlineKind::Words,
+                            HeadlineSize::Title,
+                            colors::TEXT
+                        ),
                         font.text(
                             format!("P{player} {}", ui::device_name(opener)),
                             TEXT_SIZE,

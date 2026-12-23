@@ -50,7 +50,7 @@ use crate::child_server::ChildServer;
 use crate::graphics::GraphicsMode;
 use crate::headline::{HeadlineSize, headline};
 use crate::icons::{Icon, IconNode, accent_color};
-use crate::input::{SteeringScheme, spawn_listed_controls};
+use crate::input::{SteeringByDevice, spawn_listed_controls};
 use crate::net::{own_seat, server_match_status};
 use crate::preferences::{ControlList, Preference, spawn_preference_rows};
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
@@ -940,7 +940,7 @@ fn show_details(
     profiles: Profiles,
     roster: Res<Roster>,
     labels: ButtonLabels,
-    steering: Res<SteeringScheme>,
+    steering: Res<SteeringByDevice>,
     graphics: Res<GraphicsMode>,
     things: Query<&RowThing>,
     preferences: Query<&Preference>,
@@ -972,8 +972,8 @@ fn show_details(
         let preference = preferences.get(focused).ok();
         let rule = rules.get(focused).ok();
         preference
-            .map(|preference| preference.explanation(*steering, *graphics))
-            .or_else(|| rule.map(|rule| rule.explanation()))
+            .map(|preference| preference.explanation(*steering, *graphics, &labels))
+            .or_else(|| rule.map(|rule| rule.explanation().into()))
     });
     let device = roster.local_devices().nth(player.0);
     let label = |key, button| match device {
@@ -991,6 +991,7 @@ fn show_details(
     for (line, mut text) in &mut lines {
         let shown = match (thing, line) {
             (None, DetailsText::Description) => explanation
+                .as_deref()
                 .unwrap_or("WHAT YOU TAKE IN IS LOST IF YOUR SHIP IS. LEAVE ON A TRANSPORT TO KEEP IT AND WHAT YOU FOUND.")
                 .to_string(),
             (None, DetailsText::Name | DetailsText::Usage | DetailsText::Facts) => String::new(),

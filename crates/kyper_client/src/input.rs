@@ -56,8 +56,8 @@ struct StrafeLeft;
 #[action_output(f32)]
 struct StrafeRight;
 
-/// Hold to keep the hull's heading with [`SteeringScheme::Point`]: the thrust stick then
-/// only translates.
+/// Hold to keep the hull's heading with [`SteeringScheme::Relative`] and
+/// [`SteeringScheme::Point`]: the thrust stick then only translates.
 #[derive(InputAction)]
 #[action_output(f32)]
 struct HoldHeading;
@@ -142,6 +142,10 @@ struct InventoryBack;
 pub const INVENTORY_KEY: &str = "I";
 pub const INVENTORY_BUTTON: GamepadButton = GamepadButton::Select;
 
+/// The hold heading button, for prompts.
+pub const HOLD_HEADING_KEY_LABEL: &str = "SHIFT";
+pub const HOLD_HEADING_BUTTON: GamepadButton = GamepadButton::East;
+
 /// The take button, for prompts: T, or the left bumper, which is free while flying.
 pub const TAKE_KEY: &str = "T";
 pub const TAKE_BUTTON: GamepadButton = GamepadButton::LeftTrigger;
@@ -165,6 +169,14 @@ pub enum ControlGroup {
 /// they list exactly what is bound.
 #[derive(Component, Default, Clone, Copy)]
 pub struct ControlName(pub ControlGroup, pub &'static str);
+
+/// The steering schemes an action does something in, if not in all: with the others the
+/// controls don't list it.
+#[derive(Component, Default, Clone, Copy)]
+struct OnlyInSchemes(&'static [SteeringScheme]);
+
+const STRAFE_BUTTON_SCHEMES: &[SteeringScheme] = &[SteeringScheme::Relative];
+const HOLD_HEADING_SCHEMES: &[SteeringScheme] = &[SteeringScheme::Relative, SteeringScheme::Point];
 
 /// An action as the controls list it: what a player presses for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,22 +288,55 @@ impl Default for LightSwitch {
     }
 }
 
-/// How the local players steer (`docs/PLAN.md` §11.6): what the thrust stick (or WASD)
-/// means. Set at the base station or in the in-match menu, or with `KYPER_STEERING=absolute|relative|point`.
-#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
+/// How a local player steers (`docs/PLAN.md` §11.6): what the thrust stick (or WASD)
+/// means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SteeringScheme {
     /// Twin-stick: push where to go; the hull turns that way.
     Absolute,
     /// Rotate-and-thrust: up and down thrust forwards and backwards, left and right turn.
-    #[default]
+    /// Holding [`HoldHeading`] keeps the heading, and left and right strafe.
     Relative,
     /// Point-and-burn: push where to go; the hull turns that way and its engines push
     /// along it. Holding [`HoldHeading`] keeps the heading.
     Point,
 }
 
+/// The steering scheme of the local players on each kind of device. Set at the base station
+/// or in the in-match menu, or both at once with `KYPER_STEERING=absolute|relative|point`.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SteeringByDevice {
+    pub keyboard_mouse: SteeringScheme,
+    pub gamepad: SteeringScheme,
+}
+
+impl Default for SteeringByDevice {
+    fn default() -> Self {
+        Self {
+            keyboard_mouse: SteeringScheme::Relative,
+            gamepad: SteeringScheme::Absolute,
+        }
+    }
+}
+
+impl SteeringByDevice {
+    fn from_env() -> Option<Self> {
+        SteeringScheme::from_env().map(|scheme| Self {
+            keyboard_mouse: scheme,
+            gamepad: scheme,
+        })
+    }
+
+    pub fn scheme(&self, device: InputDevice) -> SteeringScheme {
+        match device {
+            InputDevice::KeyboardMouse => self.keyboard_mouse,
+            InputDevice::Gamepad(_) => self.gamepad,
+        }
+    }
+}
+
 impl SteeringScheme {
-    pub fn from_env() -> Option<Self> {
+    fn from_env() -> Option<Self> {
         match std::env::var("KYPER_STEERING").ok()?.as_str() {
             "absolute" => Some(SteeringScheme::Absolute),
             "relative" => Some(SteeringScheme::Relative),
@@ -306,26 +351,37 @@ impl SteeringScheme {
     /// The ship's steering for a thrust stick at `stick`, strafe buttons at `strafe` (`-1`
     /// left, `+1` right) and the heading held or not.
     fn steering(self, stick: Vec2, strafe: f32, heading: PointHeading) -> Steering {
+        let axes = independent_axes(stick);
         match self {
             SteeringScheme::Point => Steering::Point {
                 thrust: stick,
                 heading,
             },
             SteeringScheme::Absolute => Steering::Absolute { thrust: stick },
-            SteeringScheme::Relative => {
-                let axes = independent_axes(stick);
-                Steering::Relative {
+            SteeringScheme::Relative => match heading {
+                PointHeading::FollowThrust => Steering::Relative {
                     thrust: Vec2::new(strafe, axes.y),
                     // Right turns clockwise.
                     turn: -axes.x,
-                }
-            }
+                },
+                // The stick is one direction to push in, so it stays as it is. The strafe
+                // buttons are on the keyboard, where each axis is all or nothing: there
+                // left and right count once, whichever keys say so.
+                PointHeading::Hold => Steering::Relative {
+                    thrust: if strafe == 0.0 {
+                        stick
+                    } else {
+                        Vec2::new((axes.x + strafe).clamp(-1.0, 1.0), axes.y)
+                    },
+                    turn: 0.0,
+                },
+            },
         }
     }
 }
 
-/// Dead zone of each stick axis on its own, with [`SteeringScheme::Relative`]: pushing
-/// up doesn't also turn a little.
+/// Dead zone of each stick axis on its own, while [`SteeringScheme::Relative`] turns:
+/// pushing up doesn't also turn a little.
 const AXIS_DEAD_ZONE: f32 = 0.2;
 
 /// A stick's two axes as separate inputs: stretched from the disc to the square (so
@@ -466,7 +522,7 @@ pub fn plugin(app: &mut App) {
         .add_message::<DrillPressed>()
         .add_message::<ItemUsed>()
         .add_input_context::<PlayerController>()
-        .insert_resource(SteeringScheme::from_env().unwrap_or_default())
+        .insert_resource(SteeringByDevice::from_env().unwrap_or_default())
         .add_systems(
             PreUpdate,
             (
@@ -563,21 +619,24 @@ fn spawn_ship_actions<'a>(commands: &'a mut Commands, device: InputDevice) -> En
                 --
                 Action::<StrafeLeft>::new()
                 ControlName(ControlGroup::Fly, "STRAFE LEFT")
+                OnlyInSchemes(STRAFE_BUTTON_SCHEMES)
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [ Binding(KeyCode::KeyZ) ]
                 --
                 Action::<StrafeRight>::new()
                 ControlName(ControlGroup::Fly, "STRAFE RIGHT")
+                OnlyInSchemes(STRAFE_BUTTON_SCHEMES)
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [ Binding(KeyCode::KeyC) ]
                 --
                 Action::<HoldHeading>::new()
-                ControlName(ControlGroup::Fly, "HOLD HEADING")
+                ControlName(ControlGroup::Fly, "HOLD HEADING TO STRAFE")
+                OnlyInSchemes(HOLD_HEADING_SCHEMES)
                 ~Down::new(BUTTON_ACTUATION)
                 Bindings [
                     Binding(KeyCode::ShiftLeft)
                     --
-                    Binding(GamepadButton::East)
+                    Binding(HOLD_HEADING_BUTTON)
                 ]
                 --
                 Action::<Fire>::new()
@@ -916,7 +975,7 @@ fn write_ship_input(
     )>,
     time: Res<Time>,
     actions: ActionQueries,
-    scheme: Res<SteeringScheme>,
+    steering_schemes: Res<SteeringByDevice>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
     cameras: Query<(&Camera, &GlobalTransform, &ViewArea)>,
     mut ships: Query<(
@@ -1082,7 +1141,10 @@ fn write_ship_input(
         spent.beam = cursor_beam && (spent.beam || on_overlay);
         spent.beacon = beacon_pressed && (spent.beacon || overlay_open);
         spent.reel = reel_pressed && (spent.reel || overlay_open);
-        spent.hold_heading = hold_heading_pressed && (spent.hold_heading || overlay_open);
+        // The overlay takes East, but not Shift.
+        let overlay_takes_hold_heading = overlay_open && matches!(device, InputDevice::Gamepad(_));
+        spent.hold_heading =
+            hold_heading_pressed && (spent.hold_heading || overlay_takes_hold_heading);
         spent.swap_weapon = swap_pressed && (spent.swap_weapon || overlay_open);
 
         let overlay_used = match overlay_command {
@@ -1153,7 +1215,11 @@ fn write_ship_input(
         } else {
             PointHeading::FollowThrust
         };
-        let steering = scheme.steering(read(ctrl_actions, &actions.thrust), strafe, heading);
+        let steering = steering_schemes.scheme(*device).steering(
+            read(ctrl_actions, &actions.thrust),
+            strafe,
+            heading,
+        );
 
         let reel = if spent.reel {
             0.0
@@ -1311,15 +1377,17 @@ pub struct ShipControls<'w, 's> {
             &'static ControlName,
             Option<&'static Bindings>,
             Has<CursorAim>,
+            Option<&'static OnlyInSchemes>,
         ),
     >,
+    steering: Res<'w, SteeringByDevice>,
     bindings: Query<'w, 's, &'static Binding>,
     labels: ButtonLabels<'w, 's>,
 }
 
 impl ShipControls<'_, '_> {
-    /// Each action of the ship of the player on `device`, in binding order, with what
-    /// they press for it.
+    /// Each action of the ship of the player on `device` that does something with their
+    /// steering scheme, in binding order, with what they press for it.
     pub fn rows(&self, device: InputDevice) -> Vec<Control> {
         let Some((_, actions)) = self
             .controllers
@@ -1332,10 +1400,14 @@ impl ShipControls<'_, '_> {
             InputDevice::KeyboardMouse => None,
             InputDevice::Gamepad(gamepad) => Some(self.labels.layout(gamepad)),
         };
+        let scheme = self.steering.scheme(device);
         self.actions
             .iter_many(actions)
             .filter_map(Result::ok)
-            .map(|(name, bindings, cursor_aim)| {
+            .filter(|(.., schemes)| {
+                schemes.is_none_or(|OnlyInSchemes(schemes)| schemes.contains(&scheme))
+            })
+            .map(|(name, bindings, cursor_aim, _)| {
                 let mut labels = Vec::new();
                 if cursor_aim && layout.is_none() {
                     labels.push("MOUSE".to_string());
@@ -1458,9 +1530,10 @@ mod tests {
     use bevy::input::{
         ButtonState, InputPlugin,
         gamepad::{
-            GamepadConnection, GamepadConnectionEvent, RawGamepadButtonChangedEvent,
-            RawGamepadEvent,
+            GamepadConnection, GamepadConnectionEvent, RawGamepadAxisChangedEvent,
+            RawGamepadButtonChangedEvent, RawGamepadEvent,
         },
+        keyboard::{Key, KeyboardInput, NativeKey},
         mouse::MouseButtonInput,
     };
 
@@ -1483,6 +1556,12 @@ mod tests {
         .init_resource::<CanisterConfig>();
         app.finish();
         let device = device(&mut app);
+        let ship = spawn_player(&mut app, device);
+        (app, ship)
+    }
+
+    /// A local player of `device`; returns their ship.
+    fn spawn_player(app: &mut App, device: InputDevice) -> Entity {
         let world = app.world_mut();
         let ship = world
             .spawn((
@@ -1500,7 +1579,7 @@ mod tests {
         spawn_local_controller(&mut commands, device, ship, camera);
         world.flush();
         app.update();
-        (app, ship)
+        ship
     }
 
     fn connect_gamepad(app: &mut App) -> InputDevice {
@@ -1720,6 +1799,11 @@ mod tests {
             InputDevice::Gamepad(Entity::PLACEHOLDER),
         ] {
             let (mut app, _) = app_with_player(|_| device);
+            // The scheme every action does something in.
+            app.insert_resource(SteeringByDevice {
+                keyboard_mouse: SteeringScheme::Relative,
+                gamepad: SteeringScheme::Relative,
+            });
             let actions = app
                 .world_mut()
                 .query::<&Actions<PlayerController>>()
@@ -1767,8 +1851,173 @@ mod tests {
             .run_system_once(move |controls: ShipControls| controls.rows(pad))
             .unwrap();
         assert!(input_of(&rows, "BRAKE") == Some("LS"));
-        assert!(input_of(&rows, "HOLD HEADING") == Some("B"));
         assert!(input_of(&rows, "THRUST / TURN") == Some("LEFT STICK"));
+    }
+
+    #[test]
+    fn hold_heading_is_listed_only_where_it_does_something() {
+        for (device, button) in [
+            (InputDevice::KeyboardMouse, HOLD_HEADING_KEY_LABEL),
+            (InputDevice::Gamepad(Entity::PLACEHOLDER), "B"),
+        ] {
+            let (mut app, _) = app_with_player(|_| device);
+            for (scheme, listed) in [
+                (SteeringScheme::Relative, Some(button)),
+                (SteeringScheme::Point, Some(button)),
+                (SteeringScheme::Absolute, None),
+            ] {
+                app.insert_resource(SteeringByDevice {
+                    keyboard_mouse: scheme,
+                    gamepad: scheme,
+                });
+                let rows = app
+                    .world_mut()
+                    .run_system_once(move |controls: ShipControls| controls.rows(device))
+                    .unwrap();
+                assert_eq!(
+                    input_of(&rows, "HOLD HEADING TO STRAFE"),
+                    listed,
+                    "{scheme:?}"
+                );
+            }
+        }
+    }
+
+    fn set_key(app: &mut App, key_code: KeyCode, state: ButtonState) {
+        app.world_mut().write_message(KeyboardInput {
+            key_code,
+            logical_key: Key::Unidentified(NativeKey::Unidentified),
+            state,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+        app.update();
+    }
+
+    fn set_left_stick(app: &mut App, gamepad: Entity, stick: Vec2) {
+        for (axis, value) in [
+            (GamepadAxis::LeftStickX, stick.x),
+            (GamepadAxis::LeftStickY, stick.y),
+        ] {
+            app.world_mut()
+                .write_message(RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(
+                    gamepad, axis, value,
+                )));
+        }
+        app.update();
+    }
+
+    /// The thrust and turn of a ship steered with [`SteeringScheme::Relative`].
+    #[track_caller]
+    fn relative(app: &App, ship: Entity) -> (Vec2, f32) {
+        match input(app, ship).steering {
+            Steering::Relative { thrust, turn } => (thrust, turn),
+            other => panic!("not relative steering: {other:?}"),
+        }
+    }
+
+    /// Shift pressed and let go with D held: turning, strafing, turning again.
+    #[test]
+    fn shift_strafes_instead_of_turning() {
+        use ButtonState::{Pressed, Released};
+        let (mut app, ship) = app_with_player(|_| InputDevice::KeyboardMouse);
+        set_key(&mut app, KeyCode::KeyD, Pressed);
+        assert_eq!(relative(&app, ship), (Vec2::ZERO, -1.0));
+        set_key(&mut app, KeyCode::ShiftLeft, Pressed);
+        assert_eq!(relative(&app, ship), (Vec2::X, 0.0));
+        // The strafe key adds nothing to a full strafe.
+        set_key(&mut app, KeyCode::KeyC, Pressed);
+        assert_eq!(relative(&app, ship), (Vec2::X, 0.0));
+        // With thrust: the same diagonal (within a step on the wire), whichever keys strafe.
+        set_key(&mut app, KeyCode::KeyW, Pressed);
+        let diagonal = Vec2::ONE.normalize();
+        let (thrust, turn) = relative(&app, ship);
+        assert!(
+            (thrust - diagonal).length() < 0.012 && turn == 0.0,
+            "{thrust} {turn}"
+        );
+        set_key(&mut app, KeyCode::KeyC, Released);
+        let (thrust, turn) = relative(&app, ship);
+        assert!(
+            (thrust - diagonal).length() < 0.012 && turn == 0.0,
+            "{thrust} {turn}"
+        );
+        set_key(&mut app, KeyCode::KeyW, Released);
+        // Opposite strafes cancel out.
+        set_key(&mut app, KeyCode::KeyZ, Pressed);
+        assert_eq!(relative(&app, ship), (Vec2::ZERO, 0.0));
+        set_key(&mut app, KeyCode::KeyZ, Released);
+        set_key(&mut app, KeyCode::ShiftLeft, Released);
+        assert_eq!(relative(&app, ship), (Vec2::ZERO, -1.0));
+        set_key(&mut app, KeyCode::KeyD, Released);
+        assert_eq!(relative(&app, ship), (Vec2::ZERO, 0.0));
+    }
+
+    /// The inventory overlay takes East, but not Shift: opening it mid-strafe turns nothing.
+    #[test]
+    fn shift_strafes_on_with_the_overlay_open() {
+        use ButtonState::Pressed;
+        let (mut app, ship) = app_with_player(|_| InputDevice::KeyboardMouse);
+        set_key(&mut app, KeyCode::ShiftLeft, Pressed);
+        set_key(&mut app, KeyCode::KeyA, Pressed);
+        set_key(&mut app, KeyCode::KeyI, Pressed);
+        let overlay = app
+            .world_mut()
+            .query::<&InventoryOverlay>()
+            .single(app.world())
+            .unwrap();
+        assert!(overlay.is_open());
+        assert_eq!(relative(&app, ship), (Vec2::NEG_X, 0.0));
+    }
+
+    /// With East held, the stick is one direction to push in: no dead zone per axis bends a
+    /// shallow diagonal, and half a push is half the thrust.
+    #[test]
+    fn east_makes_the_stick_translate() {
+        let (mut app, ship) = app_with_player(connect_gamepad);
+        app.insert_resource(SteeringByDevice {
+            keyboard_mouse: SteeringScheme::Relative,
+            gamepad: SteeringScheme::Relative,
+        });
+        let gamepad = only_gamepad(&mut app);
+        let shallow = Vec2::new(0.95, 0.15);
+        set_left_stick(&mut app, gamepad, shallow);
+        let (thrust, turn) = relative(&app, ship);
+        assert!(thrust == Vec2::ZERO && turn < -0.9, "{thrust} {turn}");
+        set_trigger(&mut app, gamepad, GamepadButton::East, 1.0);
+        let (thrust, turn) = relative(&app, ship);
+        assert_eq!(turn, 0.0);
+        assert!(thrust.angle_to(shallow).abs() < 0.05, "{thrust}");
+        set_left_stick(&mut app, gamepad, Vec2::splat(0.4));
+        let (thrust, _) = relative(&app, ship);
+        assert!((0.3..0.7).contains(&thrust.length()), "{thrust}");
+        set_left_stick(&mut app, gamepad, shallow);
+        set_trigger(&mut app, gamepad, GamepadButton::East, 0.0);
+        let (thrust, turn) = relative(&app, ship);
+        assert!(thrust == Vec2::ZERO && turn < -0.9, "{thrust} {turn}");
+    }
+
+    /// Split-screen with the defaults: the keyboard player rotates, the gamepad player
+    /// flies twin-stick.
+    #[test]
+    fn each_player_steers_by_the_scheme_of_their_device() {
+        let (mut app, keyboard_ship) = app_with_player(|_| InputDevice::KeyboardMouse);
+        let device = connect_gamepad(&mut app);
+        let gamepad_ship = spawn_player(&mut app, device);
+        let gamepad = only_gamepad(&mut app);
+        set_key(&mut app, KeyCode::KeyD, ButtonState::Pressed);
+        set_left_stick(&mut app, gamepad, Vec2::X);
+        assert_eq!(relative(&app, keyboard_ship), (Vec2::ZERO, -1.0));
+        assert_eq!(
+            input(&app, gamepad_ship).steering,
+            Steering::Absolute { thrust: Vec2::X }
+        );
+        // Changing one leaves the other alone.
+        app.world_mut().resource_mut::<SteeringByDevice>().gamepad = SteeringScheme::Relative;
+        app.update();
+        assert_eq!(relative(&app, keyboard_ship), (Vec2::ZERO, -1.0));
+        assert_eq!(relative(&app, gamepad_ship), (Vec2::ZERO, -1.0));
     }
 
     /// A button held when the menu closes (or the match starts) stays off until released.

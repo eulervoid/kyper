@@ -31,8 +31,8 @@
 //! `KYPER_CORE=basic|large|fusion` its core, `KYPER_STERN=small|large|double|vectored` its stern engine
 //! `KYPER_JETS=basic|strong|vectored` the jets on both its mounts and
 //! `KYPER_SIDE_ENGINES=small|large|double|vectored` the engines on its first frame's flanks.
-//! `KYPER_STEERING=absolute|relative|point` presets STEERING (the local players' steering
-//! scheme).
+//! `KYPER_STEERING=absolute|relative|point` presets the steering scheme of the local
+//! players, on keyboard and mouse as well as on gamepads.
 //!
 //! For screenshots that come out the same every run (to compare before and after a
 //! change): `KYPER_SEED=<n>` starts every match with that world seed, so the asteroid

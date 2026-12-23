@@ -1760,6 +1760,7 @@ mod tests {
         mouse::MouseButtonInput,
     };
 
+    use avian2d::prelude::{Collider, PhysicsPlugins, Position, RigidBody};
     use bevy::time::TimeUpdateStrategy;
     use kyper_sim::salvage::{Loot, SalvageSpot};
 
@@ -1768,6 +1769,15 @@ mod tests {
 
     /// An app with a local player of `device` driving a ship; returns the ship.
     fn app_with_player(device: impl FnOnce(&mut App) -> InputDevice) -> (App, Entity) {
+        let mut app = unfinished_app();
+        app.finish();
+        let device = device(&mut app);
+        let ship = spawn_player(&mut app, device);
+        (app, ship)
+    }
+
+    /// An app that reads input, to add more plugins to before it finishes.
+    fn unfinished_app() -> App {
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
@@ -1780,10 +1790,7 @@ mod tests {
         .init_resource::<HoldConfig>()
         .init_resource::<CanisterConfig>()
         .init_resource::<avian2d::collider_tree::ColliderTrees>();
-        app.finish();
-        let device = device(&mut app);
-        let ship = spawn_player(&mut app, device);
-        (app, ship)
+        app
     }
 
     /// A local player of `device`; returns their ship.
@@ -1933,15 +1940,6 @@ mod tests {
             .id()
     }
 
-    fn attach_beam(app: &mut App, ship: Entity, target: Entity) {
-        *app.world_mut().get_mut::<TractorBeam>(ship).unwrap() = TractorBeam::Attached {
-            target,
-            local_anchor: Vec2::ZERO,
-            length: 5.0,
-            tension: 0.0,
-        };
-    }
-
     #[test]
     fn e_reels_in_with_nothing_to_take() {
         let (mut app, ship) = app_with_keyboard_player();
@@ -2027,6 +2025,39 @@ mod tests {
         set_key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
         assert_eq!(input(&app, ship).inventory, None);
         assert_eq!(input(&app, ship).reel, 1.0);
+    }
+
+    /// A pickup behind a rock isn't taken unseen: the next one in sight is.
+    #[test]
+    fn e_takes_only_what_the_player_sees() {
+        let mut app = unfinished_app();
+        app.add_plugins((TransformPlugin, PhysicsPlugins::default()))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(100),
+            ));
+        app.finish();
+        let ship = spawn_player(&mut app, InputDevice::KeyboardMouse);
+        let hidden = spawn_pickup(&mut app, ItemKind::Flare, 2.0);
+        let seen = spawn_pickup(&mut app, ItemKind::Smoke, -3.0);
+        let rock = app
+            .world_mut()
+            .spawn((
+                RigidBody::Static,
+                Collider::circle(0.3),
+                Position(Vec2::X),
+                CrossSection::convex(&[Vec2::ZERO, Vec2::X, Vec2::Y]),
+            ))
+            .id();
+        app.update();
+        app.update();
+        set_key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
+        let take = |pickup| Some(InventoryAction::Take(pickup));
+        assert_eq!(input(&app, ship).inventory, take(seen));
+        set_key(&mut app, KeyCode::KeyE, ButtonState::Released);
+        app.world_mut().despawn(rock);
+        app.update();
+        set_key(&mut app, KeyCode::KeyE, ButtonState::Pressed);
+        assert_eq!(input(&app, ship).inventory, take(hidden));
     }
 
     /// The gamepad has a button for each: LB takes while the beam tows a rock, and held

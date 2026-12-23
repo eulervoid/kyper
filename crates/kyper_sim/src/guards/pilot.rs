@@ -8,6 +8,7 @@ use bevy::prelude::*;
 
 use super::{GuardConfig, GuardShip};
 use crate::ai::{AiConfig, Airspace, Craft, FlightCourse, fight_trigger};
+use crate::health::Health;
 use crate::input::{ShipInput, Steering};
 use crate::light::Sight;
 use crate::seeker::Seeker;
@@ -81,7 +82,7 @@ pub(crate) fn fly_guards(
     airspace: Airspace,
     mut pilots: Query<
         (
-            Entity,
+            (Entity, &GuardShip),
             &GuardPilot,
             &mut ShipInput,
             &Position,
@@ -91,15 +92,24 @@ pub(crate) fn fly_guards(
             &Weapons,
             (&ShipStats, &Mass),
         ),
-        (With<GuardShip>, Without<ShipInactive>),
+        Without<ShipInactive>,
     >,
     bodies: Query<(&Position, Option<&LinearVelocity>)>,
     guards: Query<(Entity, &Position), (With<GuardShip>, Without<ShipInactive>)>,
-    seekers: Query<&Seeker>,
+    seekers: Query<(&Seeker, &Health)>,
     transports: Query<(), With<Transport>>,
 ) {
-    for (ship, pilot, mut input, position, turret, velocity, sight, weapons, (stats, mass)) in
-        &mut pilots
+    for (
+        (ship, guard_ship),
+        pilot,
+        mut input,
+        position,
+        turret,
+        velocity,
+        sight,
+        weapons,
+        (stats, mass),
+    ) in &mut pilots
     {
         let here = position.0;
         let barrel = turret.direction();
@@ -135,14 +145,24 @@ pub(crate) fn fly_guards(
         let mut course = FlightCourse::STOP;
 
         // A seeker shows itself while it hunts: shoot it first, with no handicaps.
-        let hunting_seeker = sight.visible.iter().copied().find(
-            |&e| matches!(seekers.get(e), Ok(Seeker::Hunting { target, .. }) if *target == ship),
-        );
-        if let Some((seeker_position, seeker_velocity)) = hunting_seeker.and_then(body) {
+        let hunting_seeker = sight.visible.iter().find_map(|&entity| {
+            let (seeker, health) = seekers.get(entity).ok()?;
+            let hunts_ship = matches!(seeker, Seeker::Hunting { target, .. } if *target == ship);
+            let body = body(entity)?;
+            hunts_ship.then_some((body, health.current))
+        });
+        if let Some(((seeker_position, seeker_velocity), health)) = hunting_seeker {
             next.aim = intercept(seeker_position, seeker_velocity);
-            next.fire = barrel.angle_to(next.aim).abs() < ai_config.fire_tolerance
+            let on_target = barrel.angle_to(next.aim).abs() < ai_config.fire_tolerance
                 && next.aim.length() < range
                 && clear_line(next.aim, next.aim.length());
+            next.fire = weapon_configs.destroying_trigger(
+                weapons.active(),
+                // Its shots deal only this share of their damage.
+                health / guard_ship.firepower,
+                on_target,
+                tick.0,
+            );
             let away = here + (here - seeker_position).normalize_or(Vec2::X) * config.engage_range;
             course = FlightCourse::towards(here, away, config.attack_speed, 0.0);
         } else {

@@ -103,6 +103,15 @@ pub struct GivenUp {
     pub until_tick: u64,
 }
 
+/// A stronger rival a pilot fled. Until `until_tick` it takes no job around `position`, where
+/// it last saw the rival: there it would only have to flee again.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq)]
+pub struct FledRival {
+    pub rival: Entity,
+    pub position: Vec2,
+    pub until_tick: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

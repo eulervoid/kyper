@@ -25,7 +25,7 @@ use crate::pickup::{Pickup, PickupConfig, pickup_physics};
 use crate::rng::SimRng;
 use crate::{SimSet, is_authoritative};
 
-/// The kinds of crystal, by worth: the same weight, but a rare unit banks for 4 common
+/// The kinds of crystal, by worth: the same weight, but a rare unit sells for 4 common
 /// ones and an exotic one for 12. A rock holds one kind.
 #[derive(
     Reflect,
@@ -53,7 +53,8 @@ impl CrystalKind {
     pub const BY_WORTH: [CrystalKind; 3] =
         [CrystalKind::Exotic, CrystalKind::Rare, CrystalKind::Common];
 
-    /// Credits a banked unit is worth.
+    /// Credits a unit sells for at the base station: the one source of its value, which
+    /// `kyper_profile::price` follows.
     pub fn credits(self) -> u32 {
         match self {
             CrystalKind::Common => 1,
@@ -111,7 +112,7 @@ impl Crystals {
         self.units() == 0
     }
 
-    /// Credits they bank for.
+    /// Credits they sell for.
     pub fn credits(&self) -> u32 {
         CrystalKind::BY_WORTH
             .into_iter()

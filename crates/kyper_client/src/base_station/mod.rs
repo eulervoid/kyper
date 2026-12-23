@@ -283,10 +283,12 @@ enum KeyHint {
     /// Fit the focused option.
     Pick,
     SellSpare,
-    /// Take one more of the focused thing into the hold, or one less.
+    /// Take more of the focused thing into the hold, or less.
     Take,
     BuyOne,
     SellOne,
+    /// Sell all the stash can spare of the focused thing.
+    SellAll,
     /// Sell one of the focused thing, with the button that buys on other rows.
     SellOnConfirm,
     /// From the trade tab's stash to what is for sale.
@@ -960,12 +962,16 @@ fn show_key_hints(
                     label("ENTER", GamepadButton::South)
                 ),
                 KeyHint::SellSpare => format!("{sell}: SELL A SPARE"),
-                KeyHint::Take => "LEFT: PUT ONE BACK   RIGHT: TAKE ONE FROM THE STASH".into(),
+                KeyHint::Take => format!(
+                    "LEFT: PUT ONE BACK   RIGHT: TAKE ONE FROM THE STASH   CRYSTALS: {} AT A TIME",
+                    hold_tab::CRYSTALS_PER_STEP
+                ),
                 KeyHint::BuyOne => format!(
                     "{}: BUY ONE INTO THE STASH",
                     label("ENTER", GamepadButton::South)
                 ),
                 KeyHint::SellOne => format!("{sell}: SELL ONE"),
+                KeyHint::SellAll => format!("{sell}: SELL ALL OF THEM"),
                 KeyHint::SellOnConfirm => {
                     format!("{}: SELL ONE", label("ENTER", GamepadButton::South))
                 }

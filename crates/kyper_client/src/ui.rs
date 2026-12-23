@@ -11,7 +11,7 @@
 //! navigation moves the focus between [`MenuItem`]s; Enter/Space (the `bevy_ui_widgets`
 //! button) or the gamepad's South button activates it. Left/right change a [`Stepper`].
 //! On the base station the shoulder buttons (Q/E) [`SwitchTab`], North (P) [`SwitchPlayer`]
-//! and West (X) [`SellOne`] of what is focused.
+//! and West (X) [`SellFocused`].
 
 use bevy::{
     input_focus::{
@@ -235,13 +235,13 @@ pub struct SwitchTab {
 #[derive(Event, Debug, Clone, Copy)]
 pub struct SwitchPlayer;
 
-/// Sell one of what the focused row `entity` lists.
+/// Sell what the focused row `entity` lists; how many is up to the row.
 #[derive(EntityEvent, Debug, Clone, Copy)]
-pub struct SellOne {
+pub struct SellFocused {
     pub entity: Entity,
 }
 
-/// The gamepad buttons and keys that [`SwitchTab`], [`SwitchPlayer`] and [`SellOne`].
+/// The gamepad buttons and keys that [`SwitchTab`], [`SwitchPlayer`] and [`SellFocused`].
 pub const PREVIOUS_TAB_BUTTON: GamepadButton = GamepadButton::LeftTrigger;
 pub const PREVIOUS_TAB_KEY: &str = "Q";
 pub const NEXT_TAB_BUTTON: GamepadButton = GamepadButton::RightTrigger;
@@ -515,7 +515,7 @@ fn navigate_menus(
         if fired(actions, &sell)
             && let Some(focused) = focus
         {
-            commands.trigger(SellOne { entity: focused });
+            commands.trigger(SellFocused { entity: focused });
         }
     }
 }
@@ -754,6 +754,7 @@ pub fn thing_name(thing: Thing) -> &'static str {
         Thing::Item(kind) => item_name(kind),
         Thing::Weapon(kind) => weapon_name(kind),
         Thing::Module(module) => module_name(module),
+        Thing::Crystal(kind) => crystal_name(kind),
     }
 }
 

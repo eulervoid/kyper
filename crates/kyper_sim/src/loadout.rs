@@ -13,10 +13,12 @@
 //! A ship flies the free fitting or one built from the player's own modules
 //! ([`LoadoutFitting`]); own modules are gear like the rest (§11.2).
 
-use crate::crystal::Crystals;
+use std::iter::repeat_n;
+
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::crystal::Crystals;
 use crate::fitting::{Fitting, Module};
 use crate::health::{Destroyed, Health};
 use crate::hold::{Hold, Thing};
@@ -41,7 +43,7 @@ pub struct Loadout {
     /// The fitted weapon: gear out of the stash, unless it is the free ship's cannon
     /// ([`Self::has_free_cannon`]).
     pub weapon: WeaponKind,
-    /// Items, spare weapons and spare modules in the hold, within its capacity by weight.
+    /// What the hold carries in, within its capacity by weight.
     #[serde(default)]
     pub carried: Gear,
 }
@@ -118,18 +120,18 @@ impl Loadout {
     /// counts as the free one and the others are the player's.
     pub(crate) fn leave_out_free_cannon(&self, gear: &mut Gear) {
         if self.has_free_cannon() {
-            gear.remove(Thing::Weapon(Self::FREE_WEAPON));
+            gear.take(Thing::Weapon(Self::FREE_WEAPON), 1);
         }
     }
 
-    /// Strips a ship on this run of all that is worth something but its crystals: its fitted
-    /// weapon, the gear in its hold and its own modules. It is left with the free weapon.
+    /// Strips a ship on this run of all that is worth something: its fitted weapon, what is in
+    /// its hold and its own modules. It is left with the free weapon.
     pub(crate) fn strip(&self, hold: &mut Hold, weapons: &mut Weapons) -> Gear {
         let mut gear = Gear {
             weapons: vec![weapons.fitted()],
             ..default()
         };
-        gear.append(hold.take_gear());
+        gear.append(hold.take_all());
         gear.modules.extend(self.fitting.modules());
         self.leave_out_free_cannon(&mut gear);
         weapons.fit(Self::FREE_WEAPON);
@@ -137,40 +139,67 @@ impl Loadout {
     }
 }
 
-/// Items, weapons and modules, one entry each.
+/// Any number of things: items, weapons and modules one entry each, crystals, which come in
+/// the hundreds, as a count of each kind.
 #[derive(Reflect, Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gear {
     pub items: Vec<ItemKind>,
     pub weapons: Vec<WeaponKind>,
     #[serde(default)]
     pub modules: Vec<Module>,
+    #[serde(default)]
+    pub crystals: Crystals,
 }
 
 impl Gear {
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty() && self.weapons.is_empty() && self.modules.is_empty()
+        self.items.is_empty()
+            && self.weapons.is_empty()
+            && self.modules.is_empty()
+            && self.crystals.is_empty()
     }
 
     pub fn append(&mut self, other: Gear) {
         self.items.extend(other.items);
         self.weapons.extend(other.weapons);
         self.modules.extend(other.modules);
+        self.crystals.add(other.crystals);
     }
 
     pub fn push(&mut self, thing: Thing) {
+        self.add(thing, 1);
+    }
+
+    /// Adds `count` of `thing`.
+    pub fn add(&mut self, thing: Thing, count: u32) {
+        let entries = count as usize;
         match thing {
-            Thing::Item(kind) => self.items.push(kind),
-            Thing::Weapon(kind) => self.weapons.push(kind),
-            Thing::Module(module) => self.modules.push(module),
+            Thing::Item(kind) => self.items.extend(repeat_n(kind, entries)),
+            Thing::Weapon(kind) => self.weapons.extend(repeat_n(kind, entries)),
+            Thing::Module(module) => self.modules.extend(repeat_n(module, entries)),
+            Thing::Crystal(kind) => self.crystals.add(Crystals::of(kind, count)),
         }
     }
 
-    /// Every item, then every weapon, then every module.
-    pub fn things(&self) -> impl Iterator<Item = Thing> + '_ {
+    /// Its entries, each with how many things it stands for: the crystals by kind, the most
+    /// valuable first, then every item, weapon and module, which stand for one each.
+    pub fn entries(&self) -> impl Iterator<Item = (Thing, u32)> + '_ {
+        let crystals = self.crystals.kinds();
+        let crystals = crystals.map(|(kind, units)| (Thing::Crystal(kind), units));
         let items = self.items.iter().map(|&kind| Thing::Item(kind));
         let weapons = self.weapons.iter().map(|&kind| Thing::Weapon(kind));
         let modules = self.modules.iter().map(|&module| Thing::Module(module));
-        items.chain(weapons).chain(modules)
+        crystals.chain(items.chain(weapons).chain(modules).map(|thing| (thing, 1)))
+    }
+
+    /// How many of `thing` it has.
+    pub fn count_of(&self, thing: Thing) -> u32 {
+        match thing {
+            Thing::Item(kind) => self.count(kind),
+            Thing::Weapon(kind) => self.weapon_count(kind),
+            Thing::Module(module) => self.module_count(module),
+            Thing::Crystal(kind) => self.crystals.units_of(kind),
+        }
     }
 
     pub fn count(&self, kind: ItemKind) -> u32 {
@@ -188,28 +217,35 @@ impl Gear {
         self.modules.iter().filter(|&&own| own == module).count() as u32
     }
 
-    /// Takes out one `thing`, if there is one; returns whether it did.
-    pub fn remove(&mut self, thing: Thing) -> bool {
-        fn remove_one<T: PartialEq>(list: &mut Vec<T>, wanted: &T) -> bool {
-            let index = list.iter().position(|entry| entry == wanted);
-            index.map(|index| list.remove(index)).is_some()
-        }
+    /// Takes out up to `count` of `thing`; returns how many it did.
+    pub fn take(&mut self, thing: Thing, count: u32) -> u32 {
         match thing {
-            Thing::Item(kind) => remove_one(&mut self.items, &kind),
-            Thing::Weapon(kind) => remove_one(&mut self.weapons, &kind),
-            Thing::Module(module) => remove_one(&mut self.modules, &module),
+            Thing::Item(kind) => take_first(&mut self.items, &kind, count),
+            Thing::Weapon(kind) => take_first(&mut self.weapons, &kind, count),
+            Thing::Module(module) => take_first(&mut self.modules, &module, count),
+            Thing::Crystal(kind) => self.crystals.take_of(kind, count).units(),
         }
     }
+}
+
+/// Removes the first `count` entries like `wanted` from `list`; returns how many there were.
+pub(crate) fn take_first<T: PartialEq>(list: &mut Vec<T>, wanted: &T, count: u32) -> u32 {
+    let mut taken = 0;
+    list.retain(|entry| {
+        let takes = taken < count && entry == wanted;
+        taken += u32::from(takes);
+        !takes
+    });
+    taken
 }
 
 /// What a ship brought out of the match, and what it lost of what it took in.
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub struct Haul {
-    /// Crystals banked: carried out on the ship's transports, or hauled off in canisters.
-    pub crystals: Crystals,
-    /// The fitted weapon, the gear in the hold and the own modules when the ship left on a
-    /// transport, without the free ship's cannon.
+    /// The crystals its transports carried out, with the ship or without it (hauled off in
+    /// canisters or over the tether), and, when the ship left on one, its fitted weapon,
+    /// everything else in its hold and its own modules, without the free ship's cannon.
     pub extracted: Gear,
     /// The condition the breakable parts of those own modules were in. Each is in `extracted`,
     /// too, as whole: what the damage costs is up to the stash.
@@ -228,11 +264,13 @@ pub struct ExtractedPart {
 }
 
 impl Haul {
-    /// The ship leaves on a transport: its fitted weapon, the gear in its hold and its own
-    /// modules go into the haul, and its loadout is safe. It comes back (in a respawn
-    /// match) with the free loadout.
+    /// The ship leaves on a transport whose containers hold `load`: that, its fitted weapon,
+    /// the gear in its hold and its own modules go into the haul, and its loadout is safe. It
+    /// comes back (in a respawn match) with the free loadout. Crystals still in its hold found
+    /// no intact container, so they stay behind.
     pub(crate) fn extract(
         &mut self,
+        load: Crystals,
         hold: &mut Hold,
         weapons: &mut Weapons,
         loadout: &mut Loadout,
@@ -250,7 +288,10 @@ impl Haul {
                     }));
             }
         }
-        self.extracted.append(loadout.strip(hold, weapons));
+        self.extracted.append(Gear {
+            crystals: load,
+            ..loadout.strip(hold, weapons)
+        });
         *loadout = Loadout::default();
     }
 

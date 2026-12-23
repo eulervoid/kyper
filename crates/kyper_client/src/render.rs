@@ -1050,11 +1050,8 @@ fn add_pickup_visuals(
     let (Some(assets), Ok(pickup)) = (assets, pickups.get(add.entity)) else {
         return;
     };
-    let thing = match *pickup {
-        Pickup::Crystals { .. } => return,
-        Pickup::Item(kind) => Thing::Item(kind),
-        Pickup::Weapon(kind) => Thing::Weapon(kind),
-        Pickup::Module(module) => Thing::Module(module),
+    let Some(thing) = pickup.thing() else {
+        return;
     };
     let Some((_, accent)) = assets.accents.iter().find(|(kind, _)| *kind == thing) else {
         return;
@@ -1087,6 +1084,7 @@ fn add_pickup_visuals(
             let bracket_scale = MODULE_PICKUP_LENGTH / PICKUP_LENGTH;
             (None, Transform::default(), bracket_scale)
         }
+        Thing::Crystal(_) => return,
     };
     entity.with_children(|parent| {
         let mut bracket = parent.spawn(Transform::from_scale(Vec3::new(

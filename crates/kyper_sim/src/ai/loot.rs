@@ -4,7 +4,7 @@
 
 use crate::crystal::CrystalKind;
 use crate::hold::{Hold, HoldConfig, Thing};
-use crate::input::{CrystalPortion, InventoryAction};
+use crate::input::InventoryAction;
 use crate::inventory::InventoryConfig;
 use crate::item::ItemKind;
 use crate::salvage::{Loot, LootTable};
@@ -30,6 +30,7 @@ fn worth(thing: Thing) -> Option<u32> {
         Thing::Weapon(WeaponKind::MiningLaser) => Some(150),
         Thing::Weapon(WeaponKind::GrenadeLauncher) => Some(225),
         Thing::Weapon(WeaponKind::ChargeCannon) => Some(300),
+        Thing::Crystal(kind) => Some(kind.credits()),
         Thing::Module(_) => None,
     }
 }
@@ -62,7 +63,7 @@ impl LootSense<'_> {
             Thing::Weapon(kind) => {
                 self.weapons.fitted() == kind || self.hold.weapons().contains(&kind)
             }
-            Thing::Item(_) | Thing::Module(_) => false,
+            Thing::Item(_) | Thing::Module(_) | Thing::Crystal(_) => false,
         };
         worth(thing).filter(|_| !aboard)
     }
@@ -83,12 +84,12 @@ impl LootSense<'_> {
         // time, then its gear by value, each (press, grams, worth).
         let gear = self.hold.gear();
         let mut throwable: Vec<(InventoryAction, u32, u32)> = gear
-            .things()
-            .filter(|&thing| worth(thing).is_none())
-            .map(|thing| {
+            .entries()
+            .filter(|&(thing, _)| worth(thing).is_none())
+            .map(|(thing, count)| {
                 (
-                    InventoryAction::Drop(thing),
-                    self.hold_config.grams(thing),
+                    InventoryAction::Drop { thing, count },
+                    self.hold_config.grams(thing) * count,
                     0,
                 )
             })
@@ -98,9 +99,9 @@ impl LootSense<'_> {
         while commons > 0 {
             let units = commons.min(batch);
             throwable.push((
-                InventoryAction::DropCrystals {
-                    kind: CrystalKind::Common,
-                    portion: CrystalPortion::Batch,
+                InventoryAction::Drop {
+                    thing: Thing::Crystal(CrystalKind::Common),
+                    count: batch,
                 },
                 units * self.hold_config.crystal_grams,
                 units * CrystalKind::Common.credits(),
@@ -108,13 +109,14 @@ impl LootSense<'_> {
             commons -= units;
         }
         let mut usable: Vec<(Thing, u32)> = gear
-            .things()
-            .filter_map(|thing| Some((thing, worth(thing)?)))
+            .entries()
+            .filter(|(thing, _)| !matches!(thing, Thing::Crystal(_)))
+            .filter_map(|(thing, _)| Some((thing, worth(thing)?)))
             .collect();
         usable.sort_by_key(|&(_, worth)| worth);
         throwable.extend(usable.into_iter().map(|(thing, worth)| {
             (
-                InventoryAction::Drop(thing),
+                InventoryAction::Drop { thing, count: 1 },
                 self.hold_config.grams(thing),
                 worth,
             )
@@ -236,7 +238,10 @@ mod tests {
         let sense = sense_of(&hold, &weapons, &config, &inventory);
         assert_eq!(
             sense.room_for(Thing::Weapon(WeaponKind::MiningLaser)),
-            Room::Drop(InventoryAction::Drop(jets)),
+            Room::Drop(InventoryAction::Drop {
+                thing: jets,
+                count: 1
+            }),
             "the jets it can't use first"
         );
 
@@ -245,9 +250,9 @@ mod tests {
         let sense = sense_of(&hold, &weapons, &config, &inventory);
         assert_eq!(
             sense.room_for(Thing::Weapon(WeaponKind::MiningLaser)),
-            Room::Drop(InventoryAction::DropCrystals {
-                kind: CrystalKind::Common,
-                portion: CrystalPortion::Batch,
+            Room::Drop(InventoryAction::Drop {
+                thing: Thing::Crystal(CrystalKind::Common),
+                count: 10,
             }),
             "ten commons are worth less than a laser"
         );

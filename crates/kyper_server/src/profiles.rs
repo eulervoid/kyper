@@ -309,15 +309,20 @@ mod tests {
         }
     }
 
+    /// Gives `profile` `credits`: common crystals, sold.
+    fn earn(profile: &mut Profile, credits: u32) {
+        let common = Thing::Crystal(CrystalKind::Common);
+        let mut crystals = Gear::default();
+        crystals.add(common, credits);
+        profile.stash.put(&crystals);
+        assert_eq!(profile.sell(common, credits), credits);
+    }
+
     /// 100 credits and a repair kit, which the loadout takes.
     fn stocked_profile() -> Profile {
         let mut profile = Profile::default();
-        profile.stash.bank(&Haul {
-            crystals: Crystals::of(CrystalKind::Common, 100),
-            extracted: repair_kits(1),
-            extracted_parts: Vec::new(),
-            lost: Gear::default(),
-        });
+        earn(&mut profile, 100);
+        profile.stash.put(&repair_kits(1));
         profile.loadout.carried = repair_kits(1);
         profile
     }
@@ -379,11 +384,11 @@ mod tests {
         // One of the two kits sells; the loadout takes the other.
         let credits = profile.stash.credits();
         for _ in 0..3 {
-            ProfileRequest::Sell(Thing::Item(ItemKind::RepairKit)).apply(
-                &mut profile,
-                &config.0,
-                &config.1,
-            );
+            ProfileRequest::Sell {
+                thing: Thing::Item(ItemKind::RepairKit),
+                count: 1,
+            }
+            .apply(&mut profile, &config.0, &config.1);
         }
         assert_eq!(profile.stash.item_count(ItemKind::RepairKit), 1);
         assert_eq!(profile.loadout.carried.count(ItemKind::RepairKit), 1);
@@ -396,10 +401,7 @@ mod tests {
     fn an_own_ship_is_picked_once_its_modules_and_weapon_are_bought() {
         let config = (HoldConfig::default(), ModuleConfig::default());
         let mut profile = stocked_profile();
-        profile.stash.bank(&Haul {
-            crystals: Crystals::of(CrystalKind::Common, 1000),
-            ..default()
-        });
+        earn(&mut profile, 1000);
         let banked = profile.stash.credits();
         let light = StockFitting::Light.fitting();
         let owned = Loadout {
@@ -429,11 +431,11 @@ mod tests {
         let mut with_spare = Loadout::default();
         with_spare.carried.weapons.push(WeaponKind::Cannon);
         ProfileRequest::SetLoadout(with_spare).apply(&mut profile, &config.0, &config.1);
-        ProfileRequest::Sell(Thing::Weapon(WeaponKind::Cannon)).apply(
-            &mut profile,
-            &config.0,
-            &config.1,
-        );
+        ProfileRequest::Sell {
+            thing: Thing::Weapon(WeaponKind::Cannon),
+            count: 1,
+        }
+        .apply(&mut profile, &config.0, &config.1);
         assert_eq!(profile, Profile::default());
     }
 
@@ -463,8 +465,10 @@ mod tests {
             ships: vec![ShipResult {
                 name: "P1".into(),
                 haul: Haul {
-                    crystals: Crystals::of(CrystalKind::Common, 7),
-                    extracted: repair_kits(2),
+                    extracted: Gear {
+                        crystals: Crystals::of(CrystalKind::Common, 7),
+                        ..repair_kits(2)
+                    },
                     extracted_parts: Vec::new(),
                     lost: Gear::default(),
                 },
@@ -475,7 +479,8 @@ mod tests {
         };
         settle(&taken, Some(&results), &mut profiles);
         let banked = profiles.profile(player(1)).stash.clone();
-        assert_eq!(banked.credits(), 100 + 7);
+        assert_eq!(banked.credits(), 100, "nothing sells by itself");
+        assert_eq!(banked.crystal_count(CrystalKind::Common), 7);
         assert_eq!(banked.item_count(ItemKind::RepairKit), 2);
         assert_eq!(
             profiles

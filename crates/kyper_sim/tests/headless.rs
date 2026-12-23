@@ -3318,7 +3318,12 @@ fn transport_picks_up_caller_and_banks_once_it_leaves() {
     assert_eq!(load(&app, transport), 11);
     app.update();
     assert_eq!(
-        app.world().get::<Haul>(ship).unwrap().crystals.units(),
+        app.world()
+            .get::<Haul>(ship)
+            .unwrap()
+            .extracted
+            .crystals
+            .units(),
         0,
         "not banked before it leaves"
     );
@@ -3334,7 +3339,15 @@ fn transport_picks_up_caller_and_banks_once_it_leaves() {
         app.world().get::<ShipInactive>(ship),
         Some(ShipInactive::Extracted { banked, .. }) if banked.units() == 11
     ));
-    assert_eq!(app.world().get::<Haul>(ship).unwrap().crystals.units(), 11);
+    assert_eq!(
+        app.world()
+            .get::<Haul>(ship)
+            .unwrap()
+            .extracted
+            .crystals
+            .units(),
+        11
+    );
 }
 
 /// A loading transport draws in a loose canister a few metres off its hull and takes its
@@ -3467,8 +3480,24 @@ fn a_waiting_transport_banks_a_towed_canister_for_its_caller() {
         app.world().get_entity(transport).is_err(),
         "transport should leave the arena"
     );
-    assert_eq!(app.world().get::<Haul>(caller).unwrap().crystals.units(), 8);
-    assert_eq!(app.world().get::<Haul>(rival).unwrap().crystals.units(), 0);
+    assert_eq!(
+        app.world()
+            .get::<Haul>(caller)
+            .unwrap()
+            .extracted
+            .crystals
+            .units(),
+        8
+    );
+    assert_eq!(
+        app.world()
+            .get::<Haul>(rival)
+            .unwrap()
+            .extracted
+            .crystals
+            .units(),
+        0
+    );
     assert!(
         app.world().get::<ShipInactive>(caller).is_none(),
         "the caller stays in the arena"
@@ -3568,7 +3597,15 @@ fn shooting_down_a_departing_transport_spills_its_load() {
         Some(ShipInactive::Destroyed { .. })
     ));
     assert_eq!(loose_units(&mut app), 9);
-    assert_eq!(app.world().get::<Haul>(ship).unwrap().crystals.units(), 0);
+    assert_eq!(
+        app.world()
+            .get::<Haul>(ship)
+            .unwrap()
+            .extracted
+            .crystals
+            .units(),
+        0
+    );
 }
 
 #[test]
@@ -5455,9 +5492,23 @@ fn respawn_ai_calls_a_transport_and_loads_it_over_the_tether() {
         .unwrap()
         .set_crystals(common(heavy));
     run_until(&mut app, 64 * 50, |app| {
-        app.world().get::<Haul>(ai).unwrap().crystals.units() > 0
+        app.world()
+            .get::<Haul>(ai)
+            .unwrap()
+            .extracted
+            .crystals
+            .units()
+            > 0
     });
-    assert_eq!(app.world().get::<Haul>(ai).unwrap().crystals.units(), heavy);
+    assert_eq!(
+        app.world()
+            .get::<Haul>(ai)
+            .unwrap()
+            .extracted
+            .crystals
+            .units(),
+        heavy
+    );
     assert!(
         app.world().get::<ShipInactive>(ai).is_none(),
         "the ship stays in the arena"
@@ -5591,7 +5642,12 @@ fn ai_raids_a_rival_transport_and_collects_the_spill() {
     });
     assert!(app.world().get_entity(transport).is_err(), "shot down");
     assert_eq!(
-        app.world().get::<Haul>(rival).unwrap().crystals.units(),
+        app.world()
+            .get::<Haul>(rival)
+            .unwrap()
+            .extracted
+            .crystals
+            .units(),
         0,
         "before it got out"
     );
@@ -5682,7 +5738,12 @@ fn a_tethered_transport_is_loaded_and_leaves_when_full() {
         app.world().get_entity(transport).is_err()
     });
     assert_eq!(
-        app.world().get::<Haul>(ship).unwrap().crystals.units(),
+        app.world()
+            .get::<Haul>(ship)
+            .unwrap()
+            .extracted
+            .crystals
+            .units(),
         fill
     );
     assert!(
@@ -5961,7 +6022,12 @@ fn a_shot_container_spills_its_share_and_the_rest_is_banked() {
     });
     assert!(app.world().get_entity(transport).is_err(), "it warps out");
     assert_eq!(
-        app.world().get::<Haul>(ship).unwrap().crystals.units(),
+        app.world()
+            .get::<Haul>(ship)
+            .unwrap()
+            .extracted
+            .crystals
+            .units(),
         per_container + half,
         "what is left aboard is banked"
     );
@@ -6455,7 +6521,7 @@ fn soak(guards: GuardSchedule) {
             println!(
                 "{} banked {} {:?}",
                 ship.name,
-                ship.haul.crystals.units(),
+                ship.haul.extracted.crystals.units(),
                 ship.fate
             );
         }
@@ -6465,12 +6531,12 @@ fn soak(guards: GuardSchedule) {
         .query_filtered::<(&Hold, &Haul, &Health, Option<&ShipInactive>), With<AiPilot>>();
     let mut banked = 0;
     for (hold, haul, health, inactive) in q.iter(app.world()) {
-        banked += haul.crystals.units();
+        banked += haul.extracted.crystals.units();
         let gear = hold.gear();
         println!(
             "crystals {} banked {} health {:.0} inactive {:?} items {} spare weapons {:?}",
             hold.crystals().units(),
-            haul.crystals.units(),
+            haul.extracted.crystals.units(),
             health.current,
             inactive,
             gear.items.len(),
@@ -7946,14 +8012,14 @@ fn play_scored_match(seed: u64) -> MatchScore {
         elapsed,
     };
     for ship in &results.ships {
-        score.credits += ship.haul.crystals.credits();
+        score.credits += ship.haul.extracted.crystals.credits();
         score.kills += ship.kills;
         let (temperament, goal_ticks) = goal_ticks_by_pilot
             .remove(&ship.name)
             .expect("every pilot was in play");
         score.by_pilot.push(PilotScore {
             temperament,
-            credits: ship.haul.crystals.credits(),
+            credits: ship.haul.extracted.crystals.credits(),
             fate: ship.fate.clone(),
             kills: ship.kills,
             goal_ticks,
@@ -12063,8 +12129,10 @@ fn an_extracted_ship_brings_its_loadout_out_and_comes_back_free() {
     assert_eq!(
         app.world().get::<Haul>(ship),
         Some(&Haul {
-            crystals: common(7),
-            extracted: test_loadout().gear(),
+            extracted: Gear {
+                crystals: common(7),
+                ..test_loadout().gear()
+            },
             extracted_parts: haul_parts,
             lost: Gear::default(),
         })
@@ -12223,7 +12291,10 @@ fn the_free_cannon_cannot_be_handed_on() {
         ship,
         InventoryAction::Equip(WeaponKind::ChargeCannon),
     );
-    let throw_out = InventoryAction::Drop(Thing::Weapon(WeaponKind::Cannon));
+    let throw_out = InventoryAction::Drop {
+        thing: Thing::Weapon(WeaponKind::Cannon),
+        count: 1,
+    };
     press_inventory(&mut app, ship, throw_out);
     assert_eq!(pickups(&mut app), [Pickup::Weapon(WeaponKind::Cannon)]);
     press_inventory(&mut app, ship, throw_out);
@@ -12387,6 +12458,37 @@ fn a_destroyed_ship_drops_the_modules_it_found_for_others() {
             .modules()
             .contains(&Module::CargoPod)
     );
+}
+
+/// Crystals out of the stash go into the hold like anything else, and are lost like it: they
+/// float loose in a canister.
+#[test]
+fn crystals_taken_in_are_in_the_hold_and_lost_with_the_ship() {
+    let mut app = empty_app();
+    let mut loadout = test_loadout();
+    loadout.carried.crystals = common(20);
+    app.world_mut()
+        .resource_mut::<MatchSettings>()
+        .loadouts
+        .insert("P1".into(), loadout.clone());
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    app.world_mut().entity_mut(ship).insert(Name::new("P1"));
+    app.update();
+    assert_eq!(
+        app.world().get::<Hold>(ship).unwrap().crystals(),
+        common(20)
+    );
+
+    destroy_ship(&mut app, ship);
+    let haul = app.world().get::<Haul>(ship).unwrap();
+    assert_eq!(haul.lost, loadout.gear());
+    assert_eq!(haul.lost.crystals, common(20));
+    assert!(haul.extracted.is_empty());
+    let loose: Vec<Crystals> = canisters(&mut app)
+        .into_iter()
+        .map(|(_, canister)| canister.crystals)
+        .collect();
+    assert_eq!(loose, [common(20)]);
 }
 
 #[test]
@@ -13302,7 +13404,10 @@ fn a_dropped_thing_goes_out_of_the_back() {
     press_inventory(
         &mut app,
         ship,
-        InventoryAction::Drop(Thing::Item(ItemKind::Decoy)),
+        InventoryAction::Drop {
+            thing: Thing::Item(ItemKind::Decoy),
+            count: 1,
+        },
     );
     assert_eq!(item_count(&app, ship, ItemKind::Decoy), 0);
     let ship_position = pos(&app, ship);
@@ -13326,7 +13431,10 @@ fn a_dropped_thing_goes_out_of_the_back() {
     press_inventory(
         &mut app,
         ship,
-        InventoryAction::Drop(Thing::Module(Module::CargoPod)),
+        InventoryAction::Drop {
+            thing: Thing::Module(Module::CargoPod),
+            count: 1,
+        },
     );
     assert!(app.world().get::<Hold>(ship).unwrap().modules().is_empty());
     assert_eq!(
@@ -13341,13 +13449,16 @@ fn a_dropped_thing_goes_out_of_the_back() {
     press_inventory(
         &mut app,
         ship,
-        InventoryAction::Drop(Thing::Item(ItemKind::Decoy)),
+        InventoryAction::Drop {
+            thing: Thing::Item(ItemKind::Decoy),
+            count: 1,
+        },
     );
     assert_eq!(loose_items(&mut app, ItemKind::Decoy), 1);
 }
 
-/// Crystals go out of the back by kind, in canisters: a batch, or all of the kind in as many
-/// as it takes.
+/// Crystals go out of the back by kind, in as many canisters as it takes, as far as the hold
+/// has them.
 #[test]
 fn crystals_go_out_of_the_back_in_canisters() {
     let mut app = empty_app();
@@ -13359,32 +13470,28 @@ fn crystals_go_out_of_the_back_in_canisters() {
         .get_mut::<Hold>(ship)
         .unwrap()
         .set_crystals(crystals);
-    let batch = app
-        .world()
-        .resource::<InventoryConfig>()
-        .crystal_batch_units;
     let capacity = app.world().resource::<CanisterConfig>().capacity;
 
     press_inventory(
         &mut app,
         ship,
-        InventoryAction::DropCrystals {
-            kind: CrystalKind::Common,
-            portion: CrystalPortion::Batch,
+        InventoryAction::Drop {
+            thing: Thing::Crystal(CrystalKind::Common),
+            count: 10,
         },
     );
     let loads: Vec<Crystals> = canisters(&mut app)
         .into_iter()
         .map(|(_, canister)| canister.crystals)
         .collect();
-    assert_eq!(loads, [common(batch)]);
+    assert_eq!(loads, [common(10)]);
 
     press_inventory(
         &mut app,
         ship,
-        InventoryAction::DropCrystals {
-            kind: CrystalKind::Rare,
-            portion: CrystalPortion::All,
+        InventoryAction::Drop {
+            thing: Thing::Crystal(CrystalKind::Rare),
+            count: 1000,
         },
     );
     let mut rare: Vec<u32> = canisters(&mut app)
@@ -13396,7 +13503,7 @@ fn crystals_go_out_of_the_back_in_canisters() {
     assert_eq!(rare, [100 - capacity, capacity]);
     assert_eq!(
         app.world().get::<Hold>(ship).unwrap().crystals(),
-        common(30 - batch)
+        common(20)
     );
     assert_eq!(loose_units(&mut app), 0);
 }
@@ -13512,7 +13619,10 @@ fn a_client_predicts_inventory_actions_in_the_hold() {
     press_inventory(
         &mut app,
         ship,
-        InventoryAction::Drop(Thing::Item(ItemKind::Flare)),
+        InventoryAction::Drop {
+            thing: Thing::Item(ItemKind::Flare),
+            count: 1,
+        },
     );
     assert_eq!(item_count(&app, ship, ItemKind::Flare), 0, "predicted");
     assert_eq!(

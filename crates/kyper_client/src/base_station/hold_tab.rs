@@ -1,4 +1,4 @@
-//! The hold tab: the items and spare weapons to take in from the stash, buy into it and sell
+//! The hold tab: the crystals, items and spare weapons to take in from the stash, buy into it and sell
 //! out of it, beside what is packed so far.
 
 use bevy::{
@@ -67,7 +67,7 @@ impl Packed {
         let taken = hold_config.gear_grams(&loadout.carried);
         let things = things()
             .map(|thing| {
-                let count = carried_count(&loadout.carried, thing);
+                let count = loadout.carried.count_of(thing);
                 PackedThing {
                     thing,
                     count,
@@ -91,21 +91,27 @@ impl Packed {
     }
 }
 
-/// What can go into the hold: every item, and every weapon as a spare.
+/// What can go into the hold: crystals, every item, and every weapon as a spare.
 fn things() -> impl Iterator<Item = Thing> {
-    let items = ItemKind::ALL.into_iter().map(Thing::Item);
-    items.chain(WeaponKind::ALL.map(Thing::Weapon))
+    let crystals = CrystalKind::BY_WORTH.into_iter().map(Thing::Crystal);
+    crystals
+        .chain(ItemKind::ALL.map(Thing::Item))
+        .chain(WeaponKind::ALL.map(Thing::Weapon))
 }
 
-fn carried_count(carried: &Gear, thing: Thing) -> u32 {
+/// Crystals a step moves between the stash and the hold: they come by the hundred.
+pub(super) const CRYSTALS_PER_STEP: u32 = 10;
+
+/// How many of `thing` a step moves between the stash and the hold, at most.
+fn step_count(thing: Thing) -> u32 {
     match thing {
-        Thing::Item(kind) => carried.count(kind),
-        Thing::Weapon(kind) => carried.weapon_count(kind),
-        Thing::Module(module) => carried.module_count(module),
+        Thing::Crystal(_) => CRYSTALS_PER_STEP,
+        Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) => 1,
     }
 }
 
-/// Moves one `thing` between the hold, the stash and the trader, for the shown player.
+/// Moves `thing` between the hold and the stash, a step at a time ([`step_count`]), or one
+/// between the stash and the trader, for the shown player.
 /// Does nothing if [`TradeKind::request`] has nothing to ask for.
 #[derive(Event, Debug, Clone, Copy)]
 struct Trade {
@@ -126,7 +132,7 @@ enum TradeKind {
 }
 
 impl TradeKind {
-    /// The change to `profile` this makes with one `thing`; `None` if it can't.
+    /// The change to `profile` this makes with `thing`; `None` if it can't.
     fn request(
         self,
         thing: Thing,
@@ -137,14 +143,23 @@ impl TradeKind {
         match self {
             TradeKind::PutBack => {
                 let mut loadout = profile.loadout.clone();
-                let put_back = loadout.carried.remove(thing);
-                put_back.then_some(ProfileRequest::SetLoadout(loadout))
+                let put_back = loadout.carried.take(thing, step_count(thing));
+                (put_back > 0).then_some(ProfileRequest::SetLoadout(loadout))
             }
             TradeKind::Take => {
-                let mut loadout = profile.loadout.clone();
-                loadout.carried.push(thing);
                 // What doesn't fit, or isn't there, would be trimmed.
-                let fits = profile.stash.fit(&loadout, hold_config, modules) == loadout;
+                let fit = |loadout| profile.stash.fit(&loadout, hold_config, modules);
+                let with = |count| {
+                    let mut loadout = profile.loadout.clone();
+                    loadout.carried.add(thing, count);
+                    loadout
+                };
+                let taken = fit(with(step_count(thing)))
+                    .carried
+                    .count_of(thing)
+                    .saturating_sub(profile.loadout.carried.count_of(thing));
+                let loadout = with(taken);
+                let fits = taken > 0 && fit(loadout.clone()) == loadout;
                 fits.then_some(ProfileRequest::SetLoadout(loadout))
             }
             TradeKind::Buy => {
@@ -153,7 +168,7 @@ impl TradeKind {
             }
             TradeKind::Sell => {
                 let sells = profile.spare_count(thing) > 0;
-                sells.then_some(ProfileRequest::Sell(thing))
+                sells.then_some(ProfileRequest::Sell { thing, count: 1 })
             }
         }
     }
@@ -178,7 +193,13 @@ pub(super) fn spawn_hold_tab(page: &mut ChildSpawnerCommands, font: &UiFont) {
             ("SELL", PRICE_WIDTH),
             ("KG", CELL_WIDTH),
         ];
-        spawn_list_header(table, font, "Items", (), &cells);
+        spawn_list_header(table, font, "Crystals", (), &cells);
+        table.spawn(list()).with_children(|rows| {
+            for kind in CrystalKind::BY_WORTH {
+                spawn_row(rows, font, Thing::Crystal(kind));
+            }
+        });
+        spawn_list_header(table, font, "Items", (), &[]);
         table.spawn(list()).with_children(|rows| {
             for kind in ItemKind::ALL {
                 spawn_row(rows, font, Thing::Item(kind));
@@ -312,7 +333,7 @@ fn buy_on_confirm(
     }
 }
 
-fn sell_on_key(sell: On<ui::SellOne>, rows: Query<&HoldRow>, mut commands: Commands) {
+fn sell_on_key(sell: On<ui::SellFocused>, rows: Query<&HoldRow>, mut commands: Commands) {
     if let Ok(&HoldRow(thing)) = rows.get(sell.entity) {
         let kind = TradeKind::Sell;
         commands.trigger(Trade { kind, thing });
@@ -378,7 +399,7 @@ fn show_hold(
     };
     for (mut text, (taken, stash, weight)) in &mut cells {
         if let Some(TakenCount(thing)) = taken {
-            let count = carried_count(&profile.loadout.carried, *thing);
+            let count = profile.loadout.carried.count_of(*thing);
             ui::set_text(&mut text, count.to_string());
         } else if let Some(StashCount(thing)) = stash {
             ui::set_text(&mut text, profile.stash.count(*thing).to_string());
@@ -519,7 +540,7 @@ mod tests {
         (HoldConfig::default(), ModuleConfig::default())
     }
 
-    /// Makes a trade with one `thing`; returns whether there was one to make.
+    /// Makes a trade with `thing`; returns whether there was one to make.
     fn make(kind: TradeKind, thing: Thing, profile: &mut Profile) -> bool {
         let (hold_config, modules) = configs();
         let request = kind.request(thing, profile, &hold_config, &modules);
@@ -532,15 +553,39 @@ mod tests {
 
     fn profile_with(credits: u32, items: Vec<ItemKind>) -> Profile {
         let mut profile = Profile::default();
-        profile.stash.bank(&Haul {
-            crystals: Crystals::of(CrystalKind::Common, credits),
-            extracted: Gear { items, ..default() },
-            ..default()
-        });
+        let mut crystals = Gear::default();
+        crystals.add(COMMON, credits);
+        profile.stash.put(&crystals);
+        assert_eq!(profile.sell(COMMON, credits), credits);
+        profile.stash.put(&Gear { items, ..default() });
         profile
     }
 
     const KIT: Thing = Thing::Item(ItemKind::RepairKit);
+    const COMMON: Thing = Thing::Crystal(CrystalKind::Common);
+
+    /// Ten at a time, and what is left of the stack or fits at the end.
+    #[test]
+    fn crystals_move_by_the_ten() {
+        let mut profile = profile_with(0, Vec::new());
+        let mut crystals = Gear::default();
+        crystals.add(COMMON, 25);
+        profile.stash.put(&crystals);
+        for taken in [10, 20, 25] {
+            assert!(make(TradeKind::Take, COMMON, &mut profile));
+            assert_eq!(profile.loadout.carried.count_of(COMMON), taken);
+        }
+        assert!(!make(TradeKind::Take, COMMON, &mut profile), "none left");
+        assert!(make(TradeKind::PutBack, COMMON, &mut profile));
+        assert_eq!(profile.loadout.carried.count_of(COMMON), 15);
+
+        crystals.add(COMMON, 1000);
+        profile.stash.put(&crystals);
+        while make(TradeKind::Take, COMMON, &mut profile) {}
+        let (hold_config, modules) = configs();
+        let packed = Packed::new(&profile.loadout, &hold_config, &modules);
+        assert_eq!(packed.room_for_crystals, 0);
+    }
 
     #[test]
     fn taking_stops_at_what_the_stash_holds_and_never_buys() {

@@ -1,4 +1,4 @@
-//! What the base station lists: every item, weapon and module, with a description of what
+//! What the base station lists: every crystal, item, weapon and module, with a description of what
 //! it does and how it is used ([`description`], [`usage`]), and the order to find them in
 //! ([`things_by_kind_and_price`]). Their icons are the HUD's
 //! (`crate::icons`).
@@ -10,6 +10,7 @@ use kyper_sim::prelude::*;
 /// What a thing is for: things of a kind are listed together, in this order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ThingKind {
+    Crystal,
     Item,
     Weapon,
     Bow,
@@ -23,6 +24,7 @@ enum ThingKind {
 impl ThingKind {
     fn of(thing: Thing) -> Self {
         match thing {
+            Thing::Crystal(_) => ThingKind::Crystal,
             Thing::Item(_) => ThingKind::Item,
             Thing::Weapon(_) => ThingKind::Weapon,
             Thing::Module(Module::Bow(_)) => ThingKind::Bow,
@@ -34,12 +36,17 @@ impl ThingKind {
     }
 }
 
-/// Every item, weapon and module: by kind, and the cheapest of a kind first.
+/// Every crystal, item, weapon and module: by kind, and the cheapest of a kind first.
 pub(super) fn things_by_kind_and_price() -> Vec<Thing> {
+    let crystals = CrystalKind::BY_WORTH.into_iter().map(Thing::Crystal);
     let items = ItemKind::ALL.into_iter().map(Thing::Item);
     let weapons = WeaponKind::ALL.into_iter().map(Thing::Weapon);
     let modules = Module::ALL.into_iter().map(Thing::Module);
-    let mut things: Vec<Thing> = items.chain(weapons).chain(modules).collect();
+    let mut things: Vec<Thing> = crystals
+        .chain(items)
+        .chain(weapons)
+        .chain(modules)
+        .collect();
     things.sort_by_key(|&thing| (ThingKind::of(thing), price(thing)));
     things
 }
@@ -47,6 +54,13 @@ pub(super) fn things_by_kind_and_price() -> Vec<Thing> {
 /// What a thing does.
 pub(super) fn description(thing: Thing) -> &'static str {
     match thing {
+        Thing::Crystal(CrystalKind::Common) => "MINED FROM ROCKS THAT GLOW TEAL.",
+        Thing::Crystal(CrystalKind::Rare) => {
+            "MINED FROM ROCKS THAT GLOW AMBER, AWAY FROM THE CENTRE."
+        }
+        Thing::Crystal(CrystalKind::Exotic) => {
+            "MINED FROM ROCKS THAT GLOW VIOLET, FAR FROM THE CENTRE."
+        }
         Thing::Item(ItemKind::ShieldCharge) => {
             "RESTORES PART OF THE SHIELD, EVEN A BROKEN ONE. THE SHIELD NEVER RECHARGES BY ITSELF."
         }
@@ -193,6 +207,9 @@ pub(super) fn usage(
         format!("{how}. TAP {item} TO USE THE READY ITEM, HOLD IT TO PICK ONE FROM THE ITEM MENU.")
     };
     match thing {
+        Thing::Crystal(_) => {
+            "SELL THEM. IN A MATCH THEY FIT INTO CANISTERS, AND ARE LOST WITH THE SHIP.".into()
+        }
         Thing::Item(ItemKind::ShieldCharge | ItemKind::RepairKit) => {
             item_use("TAKES A MOMENT, WHILE THE SHIP SHOWS UP")
         }
@@ -228,7 +245,10 @@ mod tests {
     #[test]
     fn everything_is_listed_once_by_kind_and_then_price() {
         let things = things_by_kind_and_price();
-        let count = ItemKind::ALL.len() + WeaponKind::ALL.len() + Module::ALL.len();
+        let count = CrystalKind::BY_WORTH.len()
+            + ItemKind::ALL.len()
+            + WeaponKind::ALL.len()
+            + Module::ALL.len();
         assert_eq!(things.len(), count);
         for pair in things.windows(2) {
             let [before, after] =

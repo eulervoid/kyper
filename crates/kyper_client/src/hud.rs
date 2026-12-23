@@ -12,7 +12,8 @@
 //!   stop beating it (PLAN §7.3).
 //! - **The strip**, bottom centre, left to right: shield over hull (what is left of
 //!   the main parts) and the plan of the ship's parts ([`ship_plan`]), the gun and its heat,
-//!   the ready item, the drill, the hold, the banked credits and the evac.
+//!   the ready item, the drill, the hold, what the banked crystals are worth and
+//!   the evac.
 //!
 //! Under the match bar is each view's notice area: short news for its player
 //! ([`HudNotice`]), newest at the bottom, each for a few seconds. Above the strip is the
@@ -1167,7 +1168,7 @@ fn update_hold(
         };
         let grams = match *run {
             HoldRun::Crystals(kind) => hold.crystals().units_of(kind) * config.crystal_grams,
-            HoldRun::Gear => config.gear_grams(&hold.gear()),
+            HoldRun::Gear => hold.load_grams(&config) - hold.crystal_grams(&config),
         };
         let fraction = (grams as f32 / hold.capacity_grams().max(1) as f32).min(1.0);
         let width = percent(fraction * 100.0);
@@ -1374,7 +1375,7 @@ fn update_hud(
                 respawn_tick: Some(respawn_tick),
             }) => Some((
                 format!(
-                    "EXTRACTED +{} CR T-{:.1}S",
+                    "EXTRACTED / WORTH {} CR T-{:.1}S",
                     banked.credits(),
                     secs(*respawn_tick)
                 ),
@@ -1384,7 +1385,7 @@ fn update_hud(
                 banked,
                 respawn_tick: None,
             }) => Some((
-                format!("EXTRACTED +{} CR / OUT", banked.credits()),
+                format!("EXTRACTED / WORTH {} CR / OUT", banked.credits()),
                 colors::SUCCESS,
             )),
             None => None,
@@ -1517,7 +1518,7 @@ fn update_hud(
             ship_state,
             hold: format!("{crystals:03}/{:03}", crystals + room),
             hold_full: room == 0,
-            banked: format!("{:03} CR", haul.crystals.credits()),
+            banked: format!("WORTH {} CR", haul.extracted.crystals.credits()),
             signal,
             clamp: clamp.stage(tick.0, &drill_config),
             evac_icon,

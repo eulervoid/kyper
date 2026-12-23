@@ -670,21 +670,19 @@ fn abandon_ship(
     }
     // Its hold, its fitted weapon and its own modules stay aboard, for whoever salvages it,
     // but not the free ship's cannon.
-    let crystals: Vec<Loot> = hold
-        .crystals()
-        .kinds()
-        .map(|(kind, units)| Loot::Crystals { kind, units })
-        .collect();
     let mut gear = hold.gear();
     gear.weapons.insert(0, weapons.fitted());
     gear.modules.extend(loadout.fitting.modules());
     loadout.leave_out_free_cannon(&mut gear);
-    let things = gear.things().map(|thing| match thing {
-        Thing::Item(kind) => Loot::Item(kind),
-        Thing::Weapon(kind) => Loot::Weapon(kind),
-        Thing::Module(module) => Loot::Module(module),
-    });
-    let loot: Vec<Loot> = crystals.into_iter().chain(things).collect();
+    let loot: Vec<Loot> = gear
+        .entries()
+        .map(|(thing, count)| match thing {
+            Thing::Item(kind) => Loot::Item(kind),
+            Thing::Weapon(kind) => Loot::Weapon(kind),
+            Thing::Module(module) => Loot::Module(module),
+            Thing::Crystal(kind) => Loot::Crystals { kind, units: count },
+        })
+        .collect();
     let kind = DerelictKind::Ship(fitting.clone());
     let mut hatches = kind.hatches(&modules);
     hatches.truncate(loot.len());

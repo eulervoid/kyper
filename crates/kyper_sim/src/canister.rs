@@ -113,8 +113,7 @@ pub fn canister_action(
         }
         InventoryAction::Take(_)
         | InventoryAction::TakeFromHatch { .. }
-        | InventoryAction::Drop(_)
-        | InventoryAction::DropCrystals { .. }
+        | InventoryAction::Drop { .. }
         | InventoryAction::DropCanister { .. }
         | InventoryAction::Equip(_) => None,
     }

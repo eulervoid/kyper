@@ -6759,7 +6759,11 @@ fn goal_name(goal: AiGoal) -> &'static str {
 /// the seeds 1 to `KYPER_SCORECARD_SEEDS` (16), as many at once as the machine has cores,
 /// and prints the mean, spread and range of each measure over the seeds.
 /// `KYPER_SCORECARD_DETAIL=1` also prints each seed's numbers, to see which seeds a change
-/// moved; `KYPER_SCORECARD_RIG_CHANCE` sets the odds of a starting rig. Run with `--release -- --ignored --nocapture`.
+/// moved; `KYPER_SCORECARD_RIG_CHANCE` sets the odds of a starting rig.
+/// `KYPER_SCORECARD_GUARDS=absent` leaves the Guards out (or names a stage, as in
+/// `GuardSchedule::parse`). `KYPER_SCORECARD_PLAYER=1` replaces one AI ship with a stand-in
+/// for a player, on the free loadout ([`spawn_stand_in_player`]).
+/// Run with `--release -- --ignored --nocapture`.
 #[test]
 #[ignore]
 fn ai_scorecard() {
@@ -6792,10 +6796,11 @@ fn ai_scorecard() {
     let ticks: u32 = scores.iter().map(|score| score.ticks).sum();
     let ticking: Duration = scores.iter().map(|score| score.elapsed).sum();
     println!(
-        "AI scorecard: seeds 1–{seed_count}, {} AI ships, {} s matches, Guards on the clock; \
+        "AI scorecard: seeds 1–{seed_count}, {} AI ships, {} s matches, Guards {:?}; \
          {:.1} s on {threads} threads, {:?}/tick",
         settings.ai_count,
         settings.duration.as_secs(),
+        scored_guard_schedule(),
         started.elapsed().as_secs_f32(),
         ticking / ticks.max(1)
     );
@@ -7440,10 +7445,33 @@ impl RigLog {
 
 fn scored_match_settings(seed: u64) -> MatchSettings {
     MatchSettings {
-        ai_count: 4,
+        ai_count: if stand_in_plays() { 3 } else { 4 },
         seed: Some(seed),
         ..default()
     }
+}
+
+fn scored_guard_schedule() -> GuardSchedule {
+    std::env::var("KYPER_SCORECARD_GUARDS").map_or(GuardSchedule::Clock, |name| {
+        GuardSchedule::parse(&name).expect("KYPER_SCORECARD_GUARDS names a schedule")
+    })
+}
+
+fn stand_in_plays() -> bool {
+    std::env::var_os("KYPER_SCORECARD_PLAYER").is_some()
+}
+
+/// A ship on the free loadout at the first player's spawn, flown by a pilot
+/// without a temperament ([`Temperament::Balanced`], its column in the scorecard). It has the
+/// AI's handicaps, so a player who aims better should do better than it.
+fn spawn_stand_in_player(app: &mut App) {
+    let config = app.world().resource::<ShipConfig>().clone();
+    let ship = spawn_ship(&mut app.world_mut().commands(), &config, PLAYER_SPAWNS[0]);
+    app.world_mut()
+        .commands()
+        .entity(ship)
+        .insert((Name::new("Player"), AiPilot::default()));
+    app.world_mut().flush();
 }
 
 fn look_at_pilots(app: &mut App) -> Vec<(String, PilotLook)> {
@@ -7479,7 +7507,10 @@ fn play_scored_match(seed: u64) -> MatchScore {
         (settings.duration.as_secs_f64() + kyper_sim::match_loop::OUT_LINGER_SECS + 1.0) * 64.0;
     let mut app = match_app(settings);
     app.insert_resource(MegastructureConfig::default());
-    app.world_mut().resource_mut::<GuardConfig>().schedule = GuardSchedule::Clock;
+    app.world_mut().resource_mut::<GuardConfig>().schedule = scored_guard_schedule();
+    if stand_in_plays() {
+        spawn_stand_in_player(&mut app);
+    }
     log_pilot_trouble(&mut app);
     if let Ok(chance) = std::env::var("KYPER_SCORECARD_RIG_CHANCE") {
         app.world_mut()
@@ -11043,6 +11074,29 @@ fn ai_flies_round_the_rock_to_set_its_rig() {
     turn_round(&mut app, for_rig);
     assert!(uses_item(&mut app, ai, ItemKind::MiningRig, 64 * 15));
     assert_eq!(own_rig_rock(&app, ai), Some(for_rig));
+}
+
+/// A pilot whose beam only ever catches the rock off the vein gives it up instead of firing
+/// at it for the rest of the match.
+#[test]
+fn ai_gives_up_a_vein_its_beam_cannot_get_onto() {
+    let mut app = empty_app();
+    let rock = spawn_test_asteroid(&mut app, Vec2::ZERO, 8.0);
+    let ai = spawn_test_ai(&mut app, Vec2::new(0.0, -25.0));
+    app.update();
+    // Too deep inside for the beam.
+    app.world_mut().entity_mut(rock).insert(CrystalDeposit {
+        kind: CrystalKind::Common,
+        vein: vec![Vec2::new(0.0, -2.0)],
+        reserve: 40,
+    });
+    let mut caught = false;
+    run_until(&mut app, 64 * 40, |app| {
+        caught |= app.world().get::<TractorBeam>(ai).unwrap().target() == Some(rock);
+        caught && ai_goal(app, ai) != AiGoal::Mine { asteroid: rock }
+    });
+    assert!(caught, "the beam catches the rock");
+    assert_ne!(ai_goal(&app, ai), AiGoal::Mine { asteroid: rock });
 }
 
 /// The same to mine it: it doesn't push against the near side of a big rock.

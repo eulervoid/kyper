@@ -6913,10 +6913,11 @@ fn ai_duels() {
 /// With the same weapon, aim and reaction time, a pilot that moves in a fight beats one that
 /// stays put clearly more often than not. Many duels stay undecided, as the loser gets away
 /// behind the rocks. The ship that loses mostly loses an engine, jets or a pod first (about
-/// three in four over many duels; the bar is lower, as only some five of these are decided).
+/// three in four over many duels; the bar is lower, as only some ten of these are decided).
+/// It wins about three in ten, so with fewer seeds chance alone would miss the bar too often.
 #[test]
 fn ai_beats_a_stationary_fighter() {
-    let tally = duel_over_seeds(0..10, WeaponKind::Cannon, WeaponKind::Cannon);
+    let tally = duel_over_seeds(0..16, WeaponKind::Cannon, WeaponKind::Cannon);
     assert!(
         tally.won >= 4 && tally.won >= 2 * tally.lost,
         "a clear lead: {tally:?}"

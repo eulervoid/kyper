@@ -32,12 +32,9 @@ const STREAK_MIN_SPEED: f32 = 5.0;
 const STREAK_SECS: f32 = 0.08;
 /// ...and as wide as the gem.
 const STREAK_WIDTH: f32 = 2.0 * PICKUP_GEM_RADIUS;
-/// How bright the crystals in a rock glow, against their kind's colour.
-const ROCK_GLOW: f32 = 2.0;
 /// The light of the crystals in a rock shines from its middle, this far (m) past its surface.
 /// One per rock: every light costs per pixel.
 const ROCK_LIGHT_REACH: f32 = 5.0;
-const ROCK_LIGHT_BRIGHTNESS: f32 = 1.0;
 const PICKUP_LIGHT: LightPool = LightPool {
     radius: 1.5,
     brightness: 0.15,
@@ -46,10 +43,45 @@ const PICKUP_LIGHT: LightPool = LightPool {
 };
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<RockMaterials>()
+    app.register_type::<CrystalLooks>()
+        .init_resource::<CrystalLooks>()
+        .init_resource::<RockMaterials>()
         .add_systems(Startup, create_crystal_assets)
         .add_observer(add_pickup_gem)
         .add_systems(Update, (sync_deposits, stretch_streaks));
+}
+
+/// How the crystals in rocks look (F2). The rock shader draws them (`crystal_surface` in
+/// `lighting/scene_material.wesl`).
+#[derive(Resource, Reflect, Debug, Clone, PartialEq)]
+#[reflect(Resource)]
+pub struct CrystalLooks {
+    /// Half the width of the cracks they fill, as a share of the cells between them (about
+    /// 1.6 m): on average, where they grow thickest.
+    pub crack_width: f32,
+    /// How far over the rock they grow (0..1): lower leaves longer stretches of plain stone.
+    pub coverage: f32,
+    /// The share of the small cells they fill as flecks, where they grow.
+    pub fleck_share: f32,
+    /// How bright they glow, against their kind's colour.
+    pub glow: f32,
+    /// How bright the stone right beside them glows, against them.
+    pub halo: f32,
+    /// How bright the light is that they cast on the rock's surroundings.
+    pub light: f32,
+}
+
+impl Default for CrystalLooks {
+    fn default() -> Self {
+        Self {
+            crack_width: 0.027,
+            coverage: 0.62,
+            fleck_share: 0.06,
+            glow: 1.4,
+            halo: 0.06,
+            light: 0.5,
+        }
+    }
 }
 
 /// A kind's glowing material and the colour of its light.
@@ -249,11 +281,7 @@ impl FromWorld for RockMaterials {
                 crystals,
             ))
         };
-        let mut glowing = |kind| {
-            rock(RockCrystals::Glowing(
-                crystal_color(kind).to_linear() * ROCK_GLOW,
-            ))
-        };
+        let mut glowing = |kind| rock(RockCrystals::Glowing(crystal_color(kind).to_linear()));
         Self {
             glowing: [
                 glowing(CrystalKind::Common),
@@ -270,33 +298,35 @@ impl FromWorld for RockMaterials {
 #[derive(Component)]
 struct RockLight;
 
-/// Keeps a rock's look and light on its deposit: they go dark once it is mined dry.
+/// Keeps a rock's look and light on its deposit: they go dark once it is mined dry. The light
+/// follows the looks (F2) too.
 #[allow(clippy::type_complexity)]
 fn sync_deposits(
     assets: Option<Res<CrystalAssets>>,
     rock_materials: Res<RockMaterials>,
-    mut deposits: Query<
-        (
-            Entity,
-            &CrystalDeposit,
-            &AsteroidShape,
-            Option<&Children>,
-            Option<&mut MeshMaterial3d<SceneMaterial>>,
-        ),
-        Or<(Changed<CrystalDeposit>, Changed<AsteroidShape>)>,
-    >,
+    looks: Res<CrystalLooks>,
+    mut deposits: Query<(
+        Entity,
+        Ref<CrystalDeposit>,
+        Ref<AsteroidShape>,
+        Option<&Children>,
+        Option<&mut MeshMaterial3d<SceneMaterial>>,
+    )>,
     mut rock_lights: Query<&mut LightPool, With<RockLight>>,
     mut commands: Commands,
 ) {
     let Some(assets) = assets else { return };
     for (rock, deposit, shape, children, material) in &mut deposits {
-        let wanted = rock_materials.of(Some(deposit));
+        if !(looks.is_changed() || deposit.is_changed() || shape.is_changed()) {
+            continue;
+        }
+        let wanted = rock_materials.of(Some(&deposit));
         if let Some(mut material) = material
             && material.0 != *wanted
         {
             material.0 = wanted.clone();
         }
-        let light = rock_light(deposit, shape, assets.look(deposit.kind));
+        let light = rock_light(&deposit, &shape, assets.look(deposit.kind), looks.light);
         let light_child = children
             .into_iter()
             .flatten()
@@ -318,15 +348,16 @@ fn sync_deposits(
 
 /// The light of a rock with `deposit`, from its middle to past its surface; out once it is
 /// mined dry.
-fn rock_light(deposit: &CrystalDeposit, shape: &AsteroidShape, look: &KindLook) -> LightPool {
+fn rock_light(
+    deposit: &CrystalDeposit,
+    shape: &AsteroidShape,
+    look: &KindLook,
+    brightness: f32,
+) -> LightPool {
     let rock_radius = (shape.area() / std::f32::consts::PI).sqrt();
     LightPool {
         radius: rock_radius + ROCK_LIGHT_REACH,
-        brightness: if deposit.reserve > 0 {
-            ROCK_LIGHT_BRIGHTNESS
-        } else {
-            0.0
-        },
+        brightness: if deposit.reserve > 0 { brightness } else { 0.0 },
         color: look.light,
     }
 }

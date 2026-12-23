@@ -1,9 +1,6 @@
 use bevy::{
-    anti_alias::taa::TemporalAntiAliasing,
     camera::{Hdr, ImageRenderTarget, RenderTarget, ShadowLodOrigin, visibility::RenderLayers},
-    core_pipeline::tonemapping::Tonemapping,
-    light::ShadowFilteringMethod,
-    pbr::ScreenSpaceAmbientOcclusion,
+    core_pipeline::{prepass::DepthPrepass, tonemapping::Tonemapping},
     prelude::*,
     render::render_resource::TextureFormat,
     transform::TransformSystems,
@@ -157,11 +154,8 @@ fn view_projection() -> PerspectiveProjection {
 
 /// A camera looking straight down from above `position`, rendering in `order` into an
 /// image of its own, which the composite camera shows (`lay_out_views`). Lit by Bevy's 3D
-/// pipeline (PLAN §7.4): HDR with an AgX tone curve and bloom, SSAO, and TAA, which also
-/// smooths the soft shadows' noise (`ShadowFilteringMethod::Temporal`) and the jagged edges
-/// of shadows at the low star. TAA and SSAO bring the depth, normal and motion vector
-/// prepasses; fog clouds also stop their march at the depth
-/// (`crate::lighting::FogMaterial`).
+/// pipeline (PLAN §7.4): HDR with an AgX tone curve and bloom. `crate::graphics` adds what
+/// depends on the graphics mode: anti-aliasing, shadow filtering and SSAO.
 pub fn follow_camera(position: Vec2, order: isize) -> impl Bundle {
     let looks = SceneLooks::default();
     (
@@ -171,9 +165,8 @@ pub fn follow_camera(position: Vec2, order: isize) -> impl Bundle {
         (
             Hdr,
             Msaa::Off,
-            TemporalAntiAliasing::default(),
-            ShadowFilteringMethod::Temporal,
-            ScreenSpaceAmbientOcclusion::default(),
+            // Fog clouds stop their march at the depth (`crate::lighting::FogMaterial`).
+            DepthPrepass,
             Tonemapping::AgX,
             // Kept on the knobs by `SceneLooks`.
             looks.bloom(),

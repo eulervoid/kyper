@@ -139,6 +139,50 @@ fn same_seed_same_fog() {
     assert_ne!(first, clouds(2));
 }
 
+/// What else the app has spawned shifts the archetypes' ids, and with them the order a query
+/// gives the rocks in. It must not shift the fog.
+#[test]
+fn same_seed_same_fog_whatever_the_archetypes() {
+    #[derive(Component)]
+    struct Other<const NUMBER: usize>;
+
+    let clouds = |spawn_others: fn(&mut World)| {
+        let mut app = match_app(MatchSettings {
+            ai_count: 0,
+            seed: Some(6),
+            ..default()
+        });
+        spawn_others(app.world_mut());
+        app.update();
+        let mut q = app.world_mut().query::<&FogCloud>();
+        q.iter(app.world()).cloned().collect::<Vec<_>>()
+    };
+    let first = clouds(|_| {});
+    let others: [fn(&mut World); 4] = [
+        |world| {
+            world.spawn(Other::<0>);
+        },
+        |world| {
+            world.spawn(Other::<0>);
+            world.spawn(Other::<1>);
+        },
+        |world| {
+            world.spawn(Other::<0>);
+            world.spawn(Other::<1>);
+            world.spawn(Other::<2>);
+        },
+        |world| {
+            world.spawn(Other::<0>);
+            world.spawn(Other::<1>);
+            world.spawn(Other::<2>);
+            world.spawn(Other::<3>);
+        },
+    ];
+    for spawn_others in others {
+        assert_eq!(first, clouds(spawn_others));
+    }
+}
+
 // --- Match loop ------------------------------------------------------------------------
 
 fn match_state(app: &App) -> MatchState {

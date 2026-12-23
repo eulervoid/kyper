@@ -318,24 +318,28 @@ pub fn plugin(app: &mut App) {
     .add_systems(
         OnEnter(MatchState::Running),
         spawn_drifter
+            .after(PlaceWorld)
             .run_if(is_authoritative)
             .run_if(|| std::env::var_os("KYPER_DRIFTER").is_some()),
     )
     .add_systems(
         OnEnter(MatchState::Running),
         spawn_waiting_transport
+            .after(PlaceWorld)
             .run_if(is_authoritative)
             .run_if(|| std::env::var_os("KYPER_TRANSPORT_AT").is_some()),
     )
     .add_systems(
         OnEnter(MatchState::Running),
         line_up_ship_colors
+            .after(PlaceWorld)
             .run_if(is_authoritative)
             .run_if(|| std::env::var_os("KYPER_SHIP_COLORS_AT").is_some()),
     )
     .add_systems(
         OnEnter(MatchState::Running),
         spawn_rocks
+            .after(PlaceWorld)
             .run_if(is_authoritative)
             .run_if(|| std::env::var_os("KYPER_ROCKS").is_some()),
     )

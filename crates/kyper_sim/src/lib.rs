@@ -120,8 +120,8 @@ pub mod prelude {
     };
     pub use crate::loadout::{Gear, Haul, Loadout, LoadoutFitting, TakenIn};
     pub use crate::match_loop::{
-        DeathRule, MAX_SHIPS, MatchResults, MatchSettings, MatchState, PLAYER_SPAWNS, RunningMatch,
-        ShipFate, ShipResult, player_name,
+        DeathRule, MAX_SHIPS, MatchResults, MatchSettings, MatchState, PLAYER_SPAWNS, PlaceWorld,
+        RunningMatch, ShipFate, ShipResult, player_name,
     };
     pub use crate::megastructure::{
         MegastructureConfig, MegastructureLayout, MegastructureSegment, Slab, SlabKind,

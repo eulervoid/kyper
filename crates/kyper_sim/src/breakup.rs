@@ -27,8 +27,8 @@ use crate::{SimSet, SimTick, is_authoritative};
 /// How long (ticks) a [`Breakup`] stays around: long enough to replicate and be shown.
 pub const BREAKUP_TICKS: u64 = 32;
 
-/// How far (m) a break-up can be heard. No [`NoiseKind`](crate::noise::NoiseKind): the shots
-/// that caused it already draw whoever listens, and carry further.
+/// How far (m) a break-up can be heard, by players only: it is no
+/// [`NoiseKind`](crate::noise::NoiseKind), as the shots and explosions that break things are.
 pub const BREAKUP_HEARING_RANGE: f32 = 50.0;
 
 /// What breaks up when it is destroyed, required by the component that makes it what it is.

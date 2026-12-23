@@ -15,9 +15,7 @@ use bevy::{camera::visibility::RenderLayers, prelude::*};
 use bevy_hanabi::{Gradient, prelude::*};
 use kyper_sim::prelude::*;
 
-use crate::blast_dust::{
-    BLAST_DUST_TEXTURE_SLOTS, BlastDustModifier, DustLook, HAZE_ALBEDO, MOTE_ALBEDO,
-};
+use crate::blast_dust::{BLAST_DUST_TEXTURE_SLOTS, BlastDustModifier, DustLook, MOTE_ALBEDO};
 use crate::explosion::{ExpiresAfter, FadingFlash, LIGHT_VIEW_PROPERTY, ReadsMediaGrid, ShownIn};
 use crate::guards::GUARD_ACCENT;
 use crate::hit::{HitAssets, spawn_spark_ring};
@@ -40,7 +38,7 @@ const COLOR_PROPERTY: &str = "color";
 const SHARD_SCALE_PROPERTY: &str = "shard_scale";
 
 const FLASH_SECS: f32 = 0.35;
-const FLASH_BRIGHTNESS: f32 = 2.0;
+const FLASH_BRIGHTNESS: f32 = 3.0;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<BreakupAssets>()
@@ -76,23 +74,25 @@ pub(crate) struct Glow {
 }
 
 /// Bare metal: paler and colder than rock.
-const METAL_ALBEDO: Vec3 = Vec3::new(0.52, 0.55, 0.6);
+const METAL_ALBEDO: Vec3 = Vec3::new(0.68, 0.72, 0.77);
+/// What burnt out in it: darker than mineral dust.
+const SOOT_ALBEDO: Vec3 = Vec3::new(0.19, 0.19, 0.2);
 
 /// How a thing built breaks up: `amount` 1 for a drone.
 fn wreckage(amount: f32, shard_scale: f32, lamp: Option<LinearRgba>) -> BreakupLook {
     BreakupLook {
         shards: Dust {
-            count: 24.0 * amount,
+            count: 26.0 * amount,
             albedo: METAL_ALBEDO,
         },
         shard_scale,
         motes: Dust {
-            count: 36.0 * amount,
+            count: 24.0 * amount,
             albedo: MOTE_ALBEDO,
         },
         cloud: Dust {
-            count: 6.0 * amount.sqrt(),
-            albedo: HAZE_ALBEDO,
+            count: 4.0 * amount.sqrt(),
+            albedo: SOOT_ALBEDO,
         },
         glow: Some(Glow {
             spark_strength: 0.9 * amount.sqrt(),
@@ -106,16 +106,16 @@ fn breakup_look(of: Breakable) -> BreakupLook {
     // On the scale of a `LightPool`'s colour.
     let lamp = |color: Color| Some(color.to_linear() * 1.6);
     match of {
-        Breakable::Grappler => wreckage(1.0, 0.9, Some(GRAPPLER_LENS_LIGHT.color)),
-        Breakable::Scavenger => wreckage(1.0, 0.9, Some(SCAVENGER_LENS_LIGHT.color)),
-        Breakable::GuardScout => wreckage(1.0, 0.9, lamp(GUARD_ACCENT)),
-        Breakable::GuardProbe => wreckage(1.0, 0.9, lamp(GUARD_ACCENT)),
-        Breakable::Probe => wreckage(0.4, 0.6, lamp(PROBE_COLOR)),
-        Breakable::Decoy => wreckage(0.4, 0.6, lamp(DECOY_COLOR)),
-        Breakable::Canister => wreckage(0.8, 1.0, None),
-        Breakable::MiningRig => wreckage(1.4, 1.1, Some(crate::mining::BEACON_LIGHT.color)),
+        Breakable::Grappler => wreckage(1.0, 1.4, Some(GRAPPLER_LENS_LIGHT.color)),
+        Breakable::Scavenger => wreckage(1.0, 1.4, Some(SCAVENGER_LENS_LIGHT.color)),
+        Breakable::GuardScout => wreckage(1.0, 1.4, lamp(GUARD_ACCENT)),
+        Breakable::GuardProbe => wreckage(1.0, 1.4, lamp(GUARD_ACCENT)),
+        Breakable::Probe => wreckage(0.4, 0.9, lamp(PROBE_COLOR)),
+        Breakable::Decoy => wreckage(0.4, 0.9, lamp(DECOY_COLOR)),
+        Breakable::Canister => wreckage(0.8, 1.5, None),
+        Breakable::MiningRig => wreckage(1.4, 1.6, Some(crate::mining::BEACON_LIGHT.color)),
         // Its hoard glows in the crystals' colour.
-        Breakable::Nest => wreckage(2.3, 1.4, lamp(CRYSTAL_COLOR)),
+        Breakable::Nest => wreckage(2.1, 2.0, lamp(CRYSTAL_COLOR)),
     }
 }
 

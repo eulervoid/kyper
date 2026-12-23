@@ -575,10 +575,8 @@ mod tests {
         }
     }
 
-    /// Everything the server sends that has a `Position` there has the same one on the client:
-    /// the bodies of a match, and what marks a spot without being a body.
-    #[test]
-    fn everything_with_a_position_arrives_with_it() {
+    /// A server running a match, a client that joined it, and the client's ship in the middle.
+    fn joined_match() -> (App, App, Entity) {
         let port = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
             .and_then(|socket| socket.local_addr())
             .expect("a free UDP port")
@@ -622,6 +620,20 @@ mod tests {
         let ship = spawn_ship(&mut world.commands(), &ship_config, Vec2::ZERO);
         world.flush();
         world.entity_mut(ship).insert(player_ship(link, peer));
+        (server, client, ship)
+    }
+
+    fn on_client(client: &World, entity: Entity) -> Option<Entity> {
+        let entity_map = client.resource::<ServerEntityMap>();
+        entity_map.to_client().get(&entity).copied()
+    }
+
+    /// Everything the server sends that has a `Position` there has the same one on the client:
+    /// the bodies of a match, and what marks a spot without being a body.
+    #[test]
+    fn everything_with_a_position_arrives_with_it() {
+        let (mut server, mut client, ship) = joined_match();
+        let world = server.world_mut();
 
         // Near the ship, or the explosion and the break-up wouldn't be sent.
         let spot = Position(Vec2::new(12.5, -7.25));
@@ -664,10 +676,6 @@ mod tests {
             ("GuardArrival", world.spawn((guard_arrival, spot)).id()),
             ("ProjectileHit", world.spawn((projectile_hit, spot)).id()),
         ];
-        let on_client = |client: &World, entity: Entity| {
-            let entity_map = client.resource::<ServerEntityMap>();
-            entity_map.to_client().get(&entity).copied()
-        };
         update_until(&mut server, &mut client, "the spots", |_, client| {
             marked_spots
                 .iter()
@@ -696,5 +704,66 @@ mod tests {
             );
         }
         assert!(bodies > marked_spots.len() + 1, "the match has no bodies");
+    }
+
+    /// A client sees a drone it perceives break up when it is destroyed, but not when it only
+    /// gets out of its perception, nor one destroyed out there.
+    #[test]
+    fn only_a_perceived_drone_destroyed_breaks_up_on_the_client() {
+        use kyper_sim::grappler::grappler_bundle;
+        use kyper_sim::health::Damage;
+
+        fn breakups(client: &mut World) -> Vec<(Breakable, Vec2)> {
+            client
+                .query::<(&Breakup, &Position)>()
+                .iter(client)
+                .map(|(breakup, position)| (breakup.of, position.0))
+                .collect()
+        }
+        fn destroy(server: &mut World, target: Entity) {
+            server.write_message(Damage {
+                target,
+                amount: 1000.0,
+                point: Vec2::ZERO,
+                direction: Vec2::X,
+                source: None,
+            });
+        }
+
+        let (mut server, mut client, _) = joined_match();
+        let config = server.world().resource::<GrapplerConfig>().clone();
+        let [leaving, staying] = [Vec2::new(5.0, 3.0), Vec2::new(-5.0, 3.0)]
+            .map(|at| server.world_mut().spawn(grappler_bundle(&config, at)).id());
+        update_until(&mut server, &mut client, "the drones", |_, client| {
+            [leaving, staying]
+                .iter()
+                .all(|&drone| on_client(client, drone).is_some())
+        });
+
+        // Out of perception: gone from the client, still there on the server.
+        let mut position = server.world_mut().get_mut::<Position>(leaving).unwrap();
+        position.0 = Vec2::new(0.0, 900.0);
+        update_until(&mut server, &mut client, "one to leave", |_, client| {
+            assert_eq!(breakups(client), []);
+            on_client(client, leaving).is_none()
+        });
+        assert!(server.world().get_entity(leaving).is_ok());
+
+        // Destroyed out there, nothing of it reaches the client. The one nearby, destroyed right
+        // after, shows that what was sent has arrived.
+        destroy(server.world_mut(), leaving);
+        update_until(&mut server, &mut client, "it to break", |server, _| {
+            server.get_entity(leaving).is_err()
+        });
+        assert_eq!(breakups(server.world_mut()).len(), 1);
+        destroy(server.world_mut(), staying);
+        update_until(&mut server, &mut client, "a break-up", |_, client| {
+            !breakups(client).is_empty()
+        });
+        let broken = breakups(client.world_mut());
+        assert_eq!(broken.len(), 1, "{broken:?}");
+        let (of, at) = broken[0];
+        assert_eq!(of, Breakable::Grappler);
+        assert!(at.length() < 100.0, "the one nearby: {at}");
     }
 }

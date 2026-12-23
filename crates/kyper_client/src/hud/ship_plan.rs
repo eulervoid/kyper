@@ -10,7 +10,7 @@ use kyper_sim::prelude::*;
 
 use super::{EDGE_INSET, viewed_ship};
 use crate::GameState;
-use crate::camera::PlayerView;
+use crate::camera::{PlayerView, ViewUi};
 use crate::render::LocalSight;
 use crate::ui::{self, UiFont, colors};
 
@@ -96,7 +96,7 @@ pub(super) fn spawn_target_panel(commands: &mut Commands, font: &UiFont, camera:
     commands
         .spawn((
             DespawnOnExit(GameState::Match),
-            UiTargetCamera(camera),
+            ViewUi::root(camera),
             TargetPanel::default(),
             Node {
                 display: Display::None,
@@ -132,11 +132,11 @@ fn pick_targets(
     sight: LocalSight,
     turrets: Query<&Turret, Without<ShipInactive>>,
     ships: Query<(Entity, &Transform), (With<Ship>, Without<ShipInactive>)>,
-    mut panels: Query<(&mut TargetPanel, &mut Node, &UiTargetCamera)>,
+    mut panels: Query<(&mut TargetPanel, &mut Node, &ViewUi)>,
 ) {
     let now = time.elapsed_secs();
     for (mut panel, mut node, camera) in &mut panels {
-        let Ok(view) = views.get(camera.entity()) else {
+        let Ok(view) = views.get(camera.0) else {
             continue;
         };
         let aimed_at = turrets
@@ -187,13 +187,7 @@ fn draw_plans(
     views: Query<&PlayerView>,
     panels: Query<&TargetPanel>,
     ships: Query<&ShipStats, With<Ship>>,
-    plans: Query<(
-        Entity,
-        &ShipPlan,
-        &ComputedUiTargetCamera,
-        &ChildOf,
-        Option<&DrawnPlan>,
-    )>,
+    plans: Query<(Entity, &ShipPlan, &ViewUi, &ChildOf, Option<&DrawnPlan>)>,
     mut commands: Commands,
 ) {
     for (node, plan, camera, child_of, drawn) in &plans {

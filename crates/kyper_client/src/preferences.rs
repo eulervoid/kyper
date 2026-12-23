@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 
 use crate::button_labels::ButtonLabels;
-use crate::graphics::GraphicsMode;
+use crate::graphics::{GraphicsMode, RenderScale};
 use crate::input::{
     Control, ControlGroup, HOLD_HEADING_BUTTON, HOLD_HEADING_KEY_LABEL, ShipControls,
     SteeringByDevice, SteeringScheme,
@@ -26,6 +26,8 @@ pub enum Preference {
     GamepadSteering,
     /// Full graphics, or eco for weaker devices.
     Graphics,
+    /// How many pixels the views are drawn with.
+    RenderScale,
 }
 
 /// Shows a preference's value.
@@ -33,10 +35,11 @@ pub enum Preference {
 struct PreferenceValue(Preference);
 
 impl Preference {
-    const ALL: [Preference; 3] = [
+    const ALL: [Preference; 4] = [
         Preference::KeyboardSteering,
         Preference::GamepadSteering,
         Preference::Graphics,
+        Preference::RenderScale,
     ];
 
     fn caption(self) -> &'static str {
@@ -44,14 +47,21 @@ impl Preference {
             Preference::KeyboardSteering => "KEYBOARD STEERING",
             Preference::GamepadSteering => "GAMEPAD STEERING",
             Preference::Graphics => "GRAPHICS",
+            Preference::RenderScale => "RENDER SCALE",
         }
     }
 
-    fn value(self, steering: SteeringByDevice, graphics: GraphicsMode) -> &'static str {
+    fn value(
+        self,
+        steering: SteeringByDevice,
+        graphics: GraphicsMode,
+        render_scale: RenderScale,
+    ) -> &'static str {
         match self {
             Preference::KeyboardSteering => scheme_name(steering.keyboard_mouse),
             Preference::GamepadSteering => scheme_name(steering.gamepad),
             Preference::Graphics => graphics.label(),
+            Preference::RenderScale => render_scale.label(),
         }
     }
 
@@ -60,6 +70,7 @@ impl Preference {
         self,
         steering: SteeringByDevice,
         graphics: GraphicsMode,
+        render_scale: RenderScale,
         labels: &ButtonLabels,
     ) -> String {
         match self {
@@ -73,6 +84,16 @@ impl Preference {
                 GraphicsMode::Full => "FULL: EVERYTHING IS DRAWN.",
                 GraphicsMode::Eco => {
                     "ECO, FOR WEAKER DEVICES: HARDER SHADOWS AND COARSER FOG. YOU SEE AS MUCH AS WITH FULL."
+                }
+            }
+            .into(),
+            Preference::RenderScale => match render_scale {
+                RenderScale::Full => "100 %: THE WORLD IS DRAWN AS SHARP AS THE SCREEN.",
+                RenderScale::ThreeQuarters => {
+                    "75 %: THE WORLD IS A LITTLE SOFTER, FOR A SMOOTHER GAME ON DENSE SCREENS. THE HUD STAYS SHARP."
+                }
+                RenderScale::Half => {
+                    "50 %: THE WORLD IS SOFT, FOR THE SMOOTHEST GAME ON DENSE SCREENS. THE HUD STAYS SHARP."
                 }
             }
             .into(),
@@ -135,6 +156,7 @@ fn step_preference(
     rows: Query<&Preference>,
     mut steering: ResMut<SteeringByDevice>,
     mut graphics: ResMut<GraphicsMode>,
+    mut render_scale: ResMut<RenderScale>,
 ) {
     match rows.get(step.entity) {
         Ok(Preference::KeyboardSteering) => {
@@ -144,6 +166,7 @@ fn step_preference(
             steering.gamepad = next_scheme(steering.gamepad, step.by);
         }
         Ok(Preference::Graphics) => *graphics = graphics.toggled(),
+        Ok(Preference::RenderScale) => *render_scale = render_scale.stepped(step.by),
         Err(_) => {}
     }
 }
@@ -151,10 +174,14 @@ fn step_preference(
 fn show_preferences(
     steering: Res<SteeringByDevice>,
     graphics: Res<GraphicsMode>,
+    render_scale: Res<RenderScale>,
     mut values: Query<(&PreferenceValue, &mut Text)>,
 ) {
     for (PreferenceValue(preference), mut text) in &mut values {
-        ui::set_text(&mut text, preference.value(*steering, *graphics));
+        ui::set_text(
+            &mut text,
+            preference.value(*steering, *graphics, *render_scale),
+        );
     }
 }
 
@@ -283,6 +310,7 @@ mod tests {
         let mut world = World::new();
         world.init_resource::<SteeringByDevice>();
         world.init_resource::<GraphicsMode>();
+        world.init_resource::<RenderScale>();
         world.add_observer(step_preference);
         let mut expected = SteeringByDevice::default();
         let row = world.spawn(Preference::GamepadSteering).id();
@@ -307,7 +335,7 @@ mod tests {
             };
             world
                 .run_system_once(move |labels: ButtonLabels| {
-                    preference.explanation(steering, GraphicsMode::Full, &labels)
+                    preference.explanation(steering, GraphicsMode::Full, RenderScale::Full, &labels)
                 })
                 .unwrap()
         };

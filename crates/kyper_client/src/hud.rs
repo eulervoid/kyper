@@ -37,7 +37,7 @@ use kyper_sim::{TICK_HZ, arena::ArenaConfig, extraction_zone::zone_at, prelude::
 
 use crate::GameState;
 use crate::button_labels::{ButtonCap, ButtonLabels};
-use crate::camera::PlayerView;
+use crate::camera::{PlayerView, ViewUi};
 use crate::icons::{EvacIcon, Icon, IconNode, SignalIcon};
 use crate::input::ControlledShip;
 use crate::item_menu::{ReadyItem, ready_item};
@@ -556,7 +556,7 @@ fn spawn_match_bar(commands: &mut Commands, font: &UiFont, camera: Entity) {
     commands
         .spawn((
             DespawnOnExit(GameState::Match),
-            UiTargetCamera(camera),
+            ViewUi::root(camera),
             Node {
                 position_type: PositionType::Absolute,
                 left: px(0),
@@ -775,7 +775,7 @@ fn spawn_strip(commands: &mut Commands, font: &UiFont, camera: Entity) {
     commands
         .spawn((
             DespawnOnExit(GameState::Match),
-            UiTargetCamera(camera),
+            ViewUi::root(camera),
             Node {
                 position_type: PositionType::Absolute,
                 left: px(0),
@@ -842,11 +842,8 @@ fn corner_marks(length: f32, offset: Val) -> [Node; 4] {
 }
 
 /// The ship of the view a HUD element shows on.
-fn viewed_ship(views: &Query<&PlayerView>, camera: &ComputedUiTargetCamera) -> Option<Entity> {
-    camera
-        .get()
-        .and_then(|camera| views.get(camera).ok())
-        .map(|view| view.ship)
+fn viewed_ship(views: &Query<&PlayerView>, camera: &ViewUi) -> Option<Entity> {
+    views.get(camera.0).ok().map(|view| view.ship)
 }
 
 /// Shield segments, each lit as far as the shield reaches into it, and one hull cell per
@@ -857,8 +854,8 @@ fn update_gauges(
     weapon: Res<CannonConfig>,
     views: Query<&PlayerView>,
     ships: Query<(&Health, &Shield, Option<&ShipInactive>)>,
-    mut shield_fills: Query<(&ShieldFill, &mut Node, &ComputedUiTargetCamera)>,
-    hull_cells: Query<(Entity, Option<&Children>, &ComputedUiTargetCamera), With<HullCells>>,
+    mut shield_fills: Query<(&ShieldFill, &mut Node, &ViewUi)>,
+    hull_cells: Query<(Entity, Option<&Children>, &ViewUi), With<HullCells>>,
     mut cell_colors: Query<&mut BackgroundColor, Without<ShieldSegment>>,
 ) {
     for (&ShieldFill(index), mut shield_fill, camera) in &mut shield_fills {
@@ -923,9 +920,9 @@ fn update_weapon(
     inventory_config: Res<InventoryConfig>,
     views: Query<&PlayerView>,
     ships: Query<(&Weapons, &ShipInput, &Hold)>,
-    mut icons: Query<(&mut IconNode, &mut ImageNode, &ComputedUiTargetCamera), With<WeaponIcon>>,
-    mut spares: Query<(&mut Text, &ComputedUiTargetCamera), With<WeaponSpares>>,
-    mut fills: Query<(&mut Node, &mut BackgroundColor, &ComputedUiTargetCamera), With<WeaponFill>>,
+    mut icons: Query<(&mut IconNode, &mut ImageNode, &ViewUi), With<WeaponIcon>>,
+    mut spares: Query<(&mut Text, &ViewUi), With<WeaponSpares>>,
+    mut fills: Query<(&mut Node, &mut BackgroundColor, &ViewUi), With<WeaponFill>>,
 ) {
     // What the strip shows for a weapon: the icon's colour, and the bar and its colour.
     let shown = |(weapons, input, _): (&Weapons, &ShipInput, &Hold)| match (
@@ -1034,9 +1031,9 @@ fn update_concealment_meter(
     views: Query<&PlayerView>,
     ships: Query<(&Position, Option<&Exposure>), Without<ShipInactive>>,
     observers: Query<(Entity, &Position, &Optics), Without<ShipInactive>>,
-    mut fills: Query<(&mut Node, &ComputedUiTargetCamera), With<ConcealmentFill>>,
+    mut fills: Query<(&mut Node, &ViewUi), With<ConcealmentFill>>,
     mut marks: Query<
-        (&mut Node, &mut Visibility, &ComputedUiTargetCamera),
+        (&mut Node, &mut Visibility, &ViewUi),
         (With<ThreatMark>, Without<ConcealmentFill>),
     >,
 ) {
@@ -1101,11 +1098,11 @@ fn update_items(
     views: Query<&PlayerView>,
     ships: Query<(&Hold, &ItemUse)>,
     controllers: Query<(&ControlledShip, &ReadyItem)>,
-    mut icons: Query<(&mut IconNode, &mut ImageNode, &ComputedUiTargetCamera), With<ItemIcon>>,
-    mut counts: Query<(&mut Text, &mut TextColor, &ComputedUiTargetCamera), With<ItemCount>>,
-    mut fills: Query<(&mut Node, &mut BackgroundColor, &ComputedUiTargetCamera), With<ItemUseFill>>,
+    mut icons: Query<(&mut IconNode, &mut ImageNode, &ViewUi), With<ItemIcon>>,
+    mut counts: Query<(&mut Text, &mut TextColor, &ViewUi), With<ItemCount>>,
+    mut fills: Query<(&mut Node, &mut BackgroundColor, &ViewUi), With<ItemUseFill>>,
 ) {
-    let ready = |camera: &ComputedUiTargetCamera| -> Option<(ItemKind, u32)> {
+    let ready = |camera: &ViewUi| -> Option<(ItemKind, u32)> {
         let ship = viewed_ship(&views, camera)?;
         let (hold, _) = ships.get(ship).ok()?;
         let (_, chosen) = controllers
@@ -1160,7 +1157,7 @@ fn update_hold(
     config: Res<HoldConfig>,
     views: Query<&PlayerView>,
     holds: Query<&Hold>,
-    mut runs: Query<(&HoldRun, &mut Node, &ComputedUiTargetCamera)>,
+    mut runs: Query<(&HoldRun, &mut Node, &ViewUi)>,
 ) {
     for (run, mut node, camera) in &mut runs {
         let Some(Ok(hold)) = viewed_ship(&views, camera).map(|ship| holds.get(ship)) else {
@@ -1184,7 +1181,7 @@ fn update_keycaps(
     views: Query<&PlayerView>,
     labels: ButtonLabels,
     controllers: Query<(&InputDevice, &ControlledShip)>,
-    keycaps: Query<(&Keycap, &Children, &ComputedUiTargetCamera)>,
+    keycaps: Query<(&Keycap, &Children, &ViewUi)>,
     mut letters: Query<(&mut Text, &mut Node), With<KeycapLetters>>,
     mut shapes: Query<(&mut IconNode, &mut Node), (With<KeycapShape>, Without<KeycapLetters>)>,
 ) {
@@ -1234,7 +1231,7 @@ fn flash_shield_bar(
     time: Res<Time>,
     mut impacts: MessageReader<ShieldImpact>,
     views: Query<&PlayerView>,
-    mut gauges: Query<(&mut ShieldGauge, &Children, &ComputedUiTargetCamera)>,
+    mut gauges: Query<(&mut ShieldGauge, &Children, &ViewUi)>,
     mut segments: Query<&mut BackgroundColor, With<ShieldSegment>>,
 ) {
     let broken: Vec<Entity> = impacts
@@ -1306,21 +1303,16 @@ fn update_hud(
     observers: Query<&Sight, Without<ShipInactive>>,
     transports: Query<(Entity, &Transport, Option<&Shield>)>,
     zones: Query<&ExtractionZone>,
-    mut fields: Query<(
-        &HudField,
-        &mut Text,
-        &mut TextColor,
-        &ComputedUiTargetCamera,
-    )>,
+    mut fields: Query<(&HudField, &mut Text, &mut TextColor, &ViewUi)>,
     mut state_icons: Query<(
         &StateIcon,
         &mut IconNode,
         &mut ImageNode,
         Option<&mut BackgroundColor>,
-        &ComputedUiTargetCamera,
+        &ViewUi,
     )>,
-    mut state_cells: Query<(&mut Node, &ComputedUiTargetCamera), With<ShipStateCell>>,
-    mut keycaps: Query<(&Keycap, &mut Node, &ComputedUiTargetCamera), Without<ShipStateCell>>,
+    mut state_cells: Query<(&mut Node, &ViewUi), With<ShipStateCell>>,
+    mut keycaps: Query<(&Keycap, &mut Node, &ViewUi), Without<ShipStateCell>>,
 ) {
     let secs = |until: u64| until.saturating_sub(tick.0) as f64 / TICK_HZ;
     let left = |until: u64, total: u32| (secs(until) * TICK_HZ / total.max(1) as f64) as f32;
@@ -1532,10 +1524,10 @@ fn update_hud(
         .iter()
         .filter_map(|(camera, view)| Some((camera, hud_state(view.ship)?)))
         .collect();
-    let state_of = |camera: &ComputedUiTargetCamera| {
+    let state_of = |camera: &ViewUi| {
         states
             .iter()
-            .find(|(view_camera, _)| camera.get() == Some(*view_camera))
+            .find(|(view_camera, _)| camera.0 == *view_camera)
             .map(|(_, hud)| hud)
     };
 
@@ -1642,7 +1634,7 @@ const PHOSPHOR_FLICKER: f32 = 0.2;
 const PHOSPHOR_FLICKER_HZ: f32 = 11.0;
 
 /// Marks where the view's ship last knew of a ship: one blip per contact it knows
-/// ([`KnownContacts`]), for the view its `UiTargetCamera` targets.
+/// ([`KnownContacts`]), for the view its `ViewUi` targets.
 #[derive(Component)]
 struct ContactBlip {
     /// As the server knows it, so a contact the server takes over keeps its blip.
@@ -1671,7 +1663,7 @@ fn update_contact_blips(
     views: Query<(Entity, &PlayerView, &Camera, &Transform)>,
     known_contacts: KnownContacts,
     mut blips: Query<
-        (Entity, &ContactBlip, &UiTargetCamera, &mut Node, &Children),
+        (Entity, &ContactBlip, &ViewUi, &mut Node, &Children),
         Without<BlipVelocityTick>,
     >,
     mut marks: Query<&mut BorderColor>,
@@ -1695,12 +1687,12 @@ fn update_contact_blips(
     let mut shown: Vec<(Entity, Entity, u64)> = Vec::new();
     let memory_secs = config.contact_memory_ticks as f32 / TICK_HZ as f32;
     for (blip_entity, blip, target, mut node, children) in &mut blips {
-        let Some(contact) = remembered(blip, target.entity()) else {
+        let Some(contact) = remembered(blip, target.0) else {
             commands.entity(blip_entity).despawn();
             continue;
         };
-        shown.push((target.entity(), blip.ship, blip.tick));
-        let Ok((_, _, camera, camera_transform)) = views.get(target.entity()) else {
+        shown.push((target.0, blip.ship, blip.tick));
+        let Ok((_, _, camera, camera_transform)) = views.get(target.0) else {
             continue;
         };
         let camera_transform = GlobalTransform::from(*camera_transform);
@@ -1779,7 +1771,7 @@ fn spawn_contact_blip(commands: &mut Commands, camera: Entity, contact: &ServerC
                 tick: contact.tick,
             },
             DespawnOnExit(GameState::Match),
-            UiTargetCamera(camera),
+            ViewUi::root(camera),
             Node {
                 position_type: PositionType::Absolute,
                 width: px(BLIP_SIZE),
@@ -1815,11 +1807,11 @@ fn post_notices(
     font: Res<UiFont>,
     mut notices: MessageReader<HudNotice>,
     views: Query<&PlayerView>,
-    areas: Query<(Entity, &ComputedUiTargetCamera, Option<&Children>), With<HudNotices>>,
+    areas: Query<(Entity, &ViewUi, Option<&Children>), With<HudNotices>>,
 ) {
     for notice in notices.read() {
         for (area, camera, shown) in &areas {
-            let view = camera.get().and_then(|camera| views.get(camera).ok());
+            let view = views.get(camera.0).ok();
             if view.is_none_or(|view| view.ship != notice.ship) {
                 continue;
             }

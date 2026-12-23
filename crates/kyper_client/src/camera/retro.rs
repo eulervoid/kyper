@@ -96,12 +96,14 @@ pub enum DitherPattern {
     Noise,
 }
 
-/// Draws a view's image through the retro pass.
+/// Draws a view's image through the retro pass, scaled up smoothly if it has fewer pixels than
+/// its place on screen (`RenderScale`).
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 pub struct RetroMaterial {
     #[uniform(0)]
     pub params: RetroParams,
     #[texture(1)]
+    #[sampler(2)]
     pub image: Handle<Image>,
 }
 
@@ -119,12 +121,19 @@ pub struct RetroParams {
     /// Added to a pixel's position before it picks its threshold: the camera's position on
     /// the plane in pixels, so the pattern moves with the world.
     anchor: Vec2,
+    /// The view's size on screen (physical px).
+    screen_size: Vec2,
 }
 
 impl RetroParams {
-    /// `looks` for a view whose camera sees the plane at `pixels_per_metre` from
-    /// `camera_position`.
-    pub fn new(looks: &RetroLooks, camera_position: Vec2, pixels_per_metre: f32) -> Self {
+    /// `looks` for a view that covers `screen_size` (physical px), whose camera sees the
+    /// plane at `pixels_per_metre` on screen from `camera_position`.
+    pub fn new(
+        looks: &RetroLooks,
+        camera_position: Vec2,
+        pixels_per_metre: f32,
+        screen_size: Vec2,
+    ) -> Self {
         // The pattern repeats every 8 cells at most; wrapping keeps the anchor small, so it
         // stays exact in an f32 far from the origin.
         let period = (8 * looks.cell_size.max(1)) as f32;
@@ -147,6 +156,7 @@ impl RetroParams {
             cell_size: looks.cell_size.max(1),
             dither_strength: looks.dither_strength.clamp(0.0, 1.0),
             anchor: anchor.round().rem_euclid(Vec2::splat(period)),
+            screen_size,
         }
     }
 }

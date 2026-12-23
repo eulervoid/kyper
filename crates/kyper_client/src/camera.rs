@@ -1,4 +1,5 @@
 use bevy::{
+    app::{HierarchyPropagatePlugin, Propagate},
     camera::{Hdr, ImageRenderTarget, RenderTarget, ShadowLodOrigin, visibility::RenderLayers},
     core_pipeline::{prepass::DepthPrepass, tonemapping::Tonemapping},
     prelude::*,
@@ -8,6 +9,7 @@ use bevy::{
 };
 use kyper_sim::arena::ArenaConfig;
 
+use crate::graphics::RenderScale;
 use crate::lighting::SceneLooks;
 pub use retro::RetroLooks;
 use retro::{RetroMaterial, RetroParams};
@@ -40,7 +42,9 @@ const COMPOSITE_LAYER: usize = VIEW_LAYERS_START + 2 * MAX_VIEWS;
 const COMPOSITE_CAMERA_ORDER: isize = MAX_VIEWS as isize;
 
 /// The camera that draws to the window: each view camera's image as a tile at the view's
-/// place, and the menus and screens over them (the default UI camera).
+/// place, each view's HUD over it ([`ViewUi`]), and the menus and screens over all of them
+/// (the default UI camera). It draws at the window's resolution, whatever the views'
+/// [`RenderScale`].
 ///
 /// Views don't share the window through viewports: Bevy 0.20's full-screen passes, TAA's
 /// resolve among them, cover the whole render target and so squeezed each view into its
@@ -63,6 +67,29 @@ struct TileOf(Entity);
 #[relationship_target(relationship = TileOf, linked_spawn)]
 struct ShownBy(Entity);
 
+/// On each UI node shown over a view (its HUD, labels and prompts): the view's camera.
+/// Spawn its topmost node with [`ViewUi::root`]; its descendants get it from there.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewUi(pub Entity);
+
+impl ViewUi {
+    /// For the topmost node of a UI over the view of `camera`: laid out in the view's area
+    /// (`add_ui_area`), as if that were the whole window.
+    pub fn root(camera: Entity) -> impl Bundle {
+        (ViewUi(camera), Propagate(ViewUi(camera)))
+    }
+}
+
+/// The node that covers a view camera's part of the window and holds the view's UI.
+#[derive(Component, Debug)]
+#[relationship(relationship_target = UiArea)]
+struct UiAreaOf(Entity);
+
+/// On a view camera: the node that holds the view's UI, which goes with it.
+#[derive(Component, Debug)]
+#[relationship_target(relationship = UiAreaOf, linked_spawn)]
+struct UiArea(Entity);
+
 /// Top-down camera that follows its view's ship in the XY plane. One is there for the
 /// whole session and shows the menus; each match gives it the first local player's view and
 /// adds a camera per further local player. Without a [`PlayerView`] it stays put.
@@ -75,8 +102,8 @@ pub struct FollowCamera {
     pub smoothing: f32,
 }
 
-/// A local player's view of the match, on the camera that follows their ship. The HUD,
-/// evac pointers and salvage prompt of the view target its camera, and the lighting
+/// A local player's view of the match, on the camera that follows their ship. The view's HUD
+/// and prompts show over it ([`ViewUi`]), its evac pointers are drawn in it, and the lighting
 /// fills a media grid around each.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct PlayerView {
@@ -103,7 +130,10 @@ impl PlayerView {
 pub fn plugin(app: &mut App) {
     app.add_plugins(retro::plugin)
         .register_type::<FollowCamera>()
+        .add_plugins(HierarchyPropagatePlugin::<ViewUi>::new(PostUpdate))
         .add_observer(add_tile)
+        .add_observer(add_ui_area)
+        .add_observer(put_in_ui_area)
         .add_systems(Startup, (spawn_composite_camera, spawn_session_camera))
         .add_systems(Update, lay_out_views)
         .add_systems(PostUpdate, apply_retro_looks.after(follow_target))
@@ -230,28 +260,60 @@ fn add_tile(
     ));
 }
 
+/// The node a view's UI is laid out in, which `lay_out_views` puts over the view's tile.
+fn add_ui_area(add: On<Add<FollowCamera>>, mut commands: Commands) {
+    commands.spawn((
+        Name::new("View UI"),
+        UiAreaOf(add.entity),
+        Node {
+            position_type: PositionType::Absolute,
+            overflow: Overflow::clip(),
+            ..default()
+        },
+        // Under the menus.
+        GlobalZIndex(-1),
+    ));
+}
+
+fn put_in_ui_area(
+    add: On<Add<Propagate<ViewUi>>>,
+    mut commands: Commands,
+    roots: Query<&ViewUi>,
+    cameras: Query<&UiArea>,
+) {
+    if let Ok(&ViewUi(camera)) = roots.get(add.entity)
+        && let Ok(&UiArea(area)) = cameras.get(camera)
+    {
+        commands.entity(add.entity).insert(ChildOf(area));
+    }
+}
+
 /// Keeps each tile's retro pass on the looks (F2), with its dither pattern anchored to the
 /// plane under the view's camera.
 fn apply_retro_looks(
     looks: Res<RetroLooks>,
-    cameras: Query<(&Transform, &Projection, &ViewArea, &ShownBy, &Camera), With<FollowCamera>>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    cameras: Query<(&Transform, &Projection, &ViewArea, &ShownBy), With<FollowCamera>>,
     tiles: Query<&MeshMaterial2d<RetroMaterial>>,
     mut materials: ResMut<Assets<RetroMaterial>>,
 ) {
-    for (transform, projection, area, shown_by, camera) in &cameras {
+    for (transform, projection, area, shown_by) in &cameras {
         let Ok(tile) = tiles.get(shown_by.0) else {
             continue;
         };
         let Projection::Perspective(perspective) = projection else {
             continue;
         };
-        let physical_height = camera
-            .physical_viewport_size()
-            .map_or(area.0.height(), |size| size.y as f32);
+        let screen_size = (area.0.size() * window.scale_factor()).round();
         // The plane lies at z = 0, `translation.z` below the camera.
         let visible_height = 2.0 * transform.translation.z * (perspective.fov / 2.0).tan();
-        let pixels_per_metre = physical_height / visible_height.max(1e-3);
-        let params = RetroParams::new(&looks, transform.translation.truncate(), pixels_per_metre);
+        let pixels_per_metre = screen_size.y / visible_height.max(1e-3);
+        let params = RetroParams::new(
+            &looks,
+            transform.translation.truncate(),
+            pixels_per_metre,
+            screen_size,
+        );
         if let Some(mut material) = materials.get_mut(&tile.0) {
             material.params = params;
         }
@@ -260,17 +322,20 @@ fn apply_retro_looks(
 
 /// One view fills the window; two split it side by side, which suits a top-down view
 /// better than one above the other. Each view camera renders into an image of the size its
-/// part of the window has, which is made anew when that size changes, and its tile shows it
-/// there.
+/// part of the window has, times the [`RenderScale`], which is made anew when that size
+/// changes; its tile shows it there, with the view's UI over it.
 fn lay_out_views(
     window: Single<&Window, With<PrimaryWindow>>,
+    render_scale: Res<RenderScale>,
     mut cameras: Query<(
         &mut RenderTarget,
         &mut FollowCamera,
         &mut ViewArea,
         &ShownBy,
+        &UiArea,
         Option<&PlayerView>,
     )>,
+    mut ui_areas: Query<&mut Node, With<UiAreaOf>>,
     mut tiles: Query<(&MeshMaterial2d<RetroMaterial>, &mut Transform), Without<FollowCamera>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<RetroMaterial>>,
@@ -280,8 +345,10 @@ fn lay_out_views(
         return; // minimised
     }
     let scale_factor = window.scale_factor();
+    // Fewer pixels per logical one, so the view's logical size stays its part of the window.
+    let image_scale_factor = scale_factor * render_scale.share();
     let split = cameras.iter().filter(|(.., view)| view.is_some()).count() > 1;
-    for (mut target, mut follow, mut area, shown_by, view) in &mut cameras {
+    for (mut target, mut follow, mut area, shown_by, ui_area, view) in &mut cameras {
         let physical_area = match view {
             Some(view) if split => {
                 let width = window_size.x / MAX_VIEWS as u32;
@@ -294,10 +361,13 @@ fn lay_out_views(
             }
             Some(_) | None => URect::from_corners(UVec2::ZERO, window_size),
         };
-        let size = physical_area.size();
+        let size = (physical_area.size().as_vec2() * render_scale.share())
+            .round()
+            .as_uvec2()
+            .max(UVec2::ONE);
         let fits = match &*target {
             RenderTarget::Image(image_target) => {
-                image_target.scale_factor == scale_factor
+                image_target.scale_factor == image_scale_factor
                     && images
                         .get(&image_target.handle)
                         .is_some_and(|image| image.size() == size)
@@ -318,7 +388,7 @@ fn lay_out_views(
                     TextureFormat::Rgba8UnormSrgb,
                     None,
                 )),
-                scale_factor,
+                scale_factor: image_scale_factor,
             });
         }
         if (!fits || area.0 != logical_area)
@@ -333,6 +403,12 @@ fn lay_out_views(
             let centre = logical_area.center() - window.size() / 2.0;
             transform.translation = Vec3::new(centre.x, -centre.y, 0.0);
             transform.scale = logical_area.size().extend(1.0);
+            if let Ok(mut node) = ui_areas.get_mut(ui_area.0) {
+                node.left = px(logical_area.min.x);
+                node.top = px(logical_area.min.y);
+                node.width = px(logical_area.width());
+                node.height = px(logical_area.height());
+            }
         }
         let height = if split {
             SPLIT_VIEW_HEIGHT
@@ -360,5 +436,71 @@ pub(crate) fn follow_target(
         let t = 1.0 - (-follow.smoothing * time.delta_secs()).exp();
         cam_tf.translation = current.lerp(goal, t).extend(follow.height);
         cam_tf.rotation = Quat::IDENTITY;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::window::WindowResolution;
+
+    use super::*;
+
+    /// At every render scale, alone and split: a view's logical size stays that of its part
+    /// of the window, so the cursor and places in the world land where they are drawn, and
+    /// its UI covers that part.
+    #[test]
+    fn views_keep_their_logical_size_at_every_render_scale() {
+        for render_scale in [
+            RenderScale::Full,
+            RenderScale::ThreeQuarters,
+            RenderScale::Half,
+        ] {
+            for view_count in [1, 2] {
+                let mut app = App::new();
+                app.add_plugins(AssetPlugin::default())
+                    .init_asset::<Image>()
+                    .init_asset::<Mesh>()
+                    .init_asset::<RetroMaterial>()
+                    .insert_resource(render_scale)
+                    .add_observer(add_tile)
+                    .add_observer(add_ui_area)
+                    .add_systems(Update, lay_out_views);
+                let resolution = WindowResolution::new(2560, 1440).with_scale_factor_override(2.0);
+                app.world_mut().spawn((
+                    Window {
+                        resolution,
+                        ..default()
+                    },
+                    PrimaryWindow,
+                ));
+                for index in 0..view_count {
+                    let ship = app.world_mut().spawn_empty().id();
+                    app.world_mut().spawn((
+                        follow_camera(Vec2::ZERO, index as isize),
+                        PlayerView { index, ship },
+                    ));
+                }
+                app.update();
+
+                let world = app.world_mut();
+                let mut views = world.query::<(&RenderTarget, &ViewArea, &UiArea)>();
+                assert_eq!(views.iter(world).count(), view_count);
+                for (target, area, ui_area) in views.iter(world) {
+                    let RenderTarget::Image(target) = target else {
+                        panic!("a view renders into an image");
+                    };
+                    let image = world.resource::<Assets<Image>>().get(&target.handle);
+                    let size = image.unwrap().size().as_vec2();
+                    let share = size / (area.0.size() * 2.0);
+                    assert!((share - render_scale.share()).abs().max_element() < 1e-3);
+                    // Within a pixel on screen (images have whole pixels).
+                    let logical_size = size / target.scale_factor;
+                    assert!((logical_size - area.0.size()).abs().max_element() <= 0.5);
+                    let node = world.get::<Node>(ui_area.0).unwrap();
+                    assert_eq!(node.left, px(area.0.min.x));
+                    assert_eq!(node.width, px(area.0.width()));
+                }
+            }
+        }
     }
 }

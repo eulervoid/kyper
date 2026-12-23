@@ -51,7 +51,7 @@ use lightyear::prelude::{LocalId, MessageSender};
 
 use crate::button_labels::ButtonLabels;
 use crate::child_server::ChildServer;
-use crate::graphics::GraphicsMode;
+use crate::graphics::{GraphicsMode, RenderScale};
 use crate::headline::{HeadlineKind, HeadlineSize, headline};
 use crate::icons::{Icon, IconNode, accent_color};
 use crate::input::{SteeringByDevice, spawn_listed_controls};
@@ -1088,7 +1088,7 @@ fn show_details(
     roster: Res<Roster>,
     labels: ButtonLabels,
     steering: Res<SteeringByDevice>,
-    graphics: Res<GraphicsMode>,
+    (graphics, render_scale): (Res<GraphicsMode>, Res<RenderScale>),
     (impact, rockets, mines, rigs): (
         Res<ImpactConfig>,
         Res<RocketConfig>,
@@ -1126,7 +1126,7 @@ fn show_details(
         let preference = preferences.get(focused).ok();
         let rule = rules.get(focused).ok();
         preference
-            .map(|preference| preference.explanation(*steering, *graphics, &labels))
+            .map(|preference| preference.explanation(*steering, *graphics, *render_scale, &labels))
             .or_else(|| rule.map(|rule| rule.explanation().into()))
             .or_else(|| description.map(|description| description.text.into()))
     });

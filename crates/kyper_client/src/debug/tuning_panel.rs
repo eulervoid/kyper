@@ -14,7 +14,7 @@ use crate::camera::RetroLooks;
 use crate::crystals::CrystalLooks;
 use crate::dust_motes::DustMoteLooks;
 use crate::glimpse::GlimpseLooks;
-use crate::graphics::GraphicsMode;
+use crate::graphics::{GraphicsMode, RenderScale};
 use crate::headline::HeadlineFont;
 use crate::lighting::{FogStyle, LampLooks, OcclusionLooks, SceneLooks, StarLooks};
 
@@ -45,6 +45,7 @@ fn show(world: &mut World) {
         .show(egui_context.get_mut(), |ui| {
             ui.heading("Look");
             section::<GraphicsMode>(world, ui, true);
+            section::<RenderScale>(world, ui, true);
             section::<HeadlineFont>(world, ui, true);
             section::<SceneLooks>(world, ui, true);
             section::<StarLooks>(world, ui, true);

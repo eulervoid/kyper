@@ -13,6 +13,10 @@
 //!   TAA, fewer show as grain (`STEPS` in `lighting/fog_material.wesl`).
 //!
 //! Set it at the base station or in the in-match menu (GRAPHICS), in F2, or with `KYPER_GRAPHICS=eco`.
+//!
+//! Beside the mode, [`RenderScale`] sets how many pixels the views are drawn with. The two are
+//! apart, as they suit different machines: a strong one with a dense display may want
+//! everything drawn, only with fewer pixels.
 
 use bevy::{
     anti_alias::{fxaa::Fxaa, taa::TemporalAntiAliasing},
@@ -84,10 +88,67 @@ impl GraphicsMode {
     }
 }
 
+/// How many pixels the views of the world are drawn with, per side, as a share of those they
+/// cover on screen (`camera::lay_out_views`). The HUD and the menus always get all of them.
+///
+/// Set it at the base station or in the in-match menu (RENDER SCALE), in F2, or with
+/// `KYPER_RENDER_SCALE=100|75|50`.
+#[derive(Resource, Reflect, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[reflect(Resource)]
+pub enum RenderScale {
+    #[default]
+    Full,
+    ThreeQuarters,
+    Half,
+}
+
+impl RenderScale {
+    const ALL: [Self; 3] = [Self::Half, Self::ThreeQuarters, Self::Full];
+
+    /// `KYPER_RENDER_SCALE=100|75|50`.
+    fn from_env() -> Option<Self> {
+        match std::env::var("KYPER_RENDER_SCALE").ok()?.as_str() {
+            "100" => Some(Self::Full),
+            "75" => Some(Self::ThreeQuarters),
+            "50" => Some(Self::Half),
+            other => {
+                warn!("KYPER_RENDER_SCALE={other}: expected 100, 75 or 50");
+                None
+            }
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Full => "100 %",
+            Self::ThreeQuarters => "75 %",
+            Self::Half => "50 %",
+        }
+    }
+
+    /// The share of the screen's pixels per side.
+    pub fn share(self) -> f32 {
+        match self {
+            Self::Full => 1.0,
+            Self::ThreeQuarters => 0.75,
+            Self::Half => 0.5,
+        }
+    }
+
+    /// The step `by` further up (or down, if negative), around the end.
+    pub fn stepped(self, by: i32) -> Self {
+        let index = Self::ALL.iter().position(|scale| *scale == self);
+        let next = index.unwrap_or(0) as i32 + by;
+        Self::ALL[next.rem_euclid(Self::ALL.len() as i32) as usize]
+    }
+}
+
 pub fn plugin(app: &mut App) {
     let mode = GraphicsMode::from_env().unwrap_or_default();
     app.register_type::<GraphicsMode>()
         .insert_resource(mode)
+        .register_type::<RenderScale>()
+        .insert_resource(RenderScale::from_env().unwrap_or_default())
         .add_systems(PostUpdate, apply_graphics_mode);
 }
 

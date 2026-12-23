@@ -10,10 +10,12 @@ struct RetroParams {
     cell_size: u32,
     dither_strength: f32,
     anchor: vec2<f32>,
+    screen_size: vec2<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> params: RetroParams;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var image: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(2) var image_sampler: sampler;
 
 /// `RetroMode`.
 const MODE_OFF: u32 = 0u;
@@ -58,14 +60,15 @@ struct FragmentInput {
 
 @fragment
 fn fragment(in: FragmentInput) -> @location(0) vec4<f32> {
-    let size = textureDimensions(image);
-    let texel = min(vec2<u32>(in.uv * vec2<f32>(size)), size - 1u);
-    // The image is sRGB, so this is linear.
-    let color = textureLoad(image, texel, 0).rgb;
+    // The image is sRGB, so this is linear. At full render scale, pixels lie on the texels'
+    // centres, so filtering changes nothing.
+    let color = textureSampleLevel(image, image_sampler, in.uv, 0.0).rgb;
     if params.mode == MODE_OFF {
         return vec4(color, 1.0);
     }
-    let cell = vec2<u32>((vec2<f32>(texel) + params.anchor) / f32(params.cell_size));
+    // On screen, not in the image: the cells stay whole screen pixels at any render scale.
+    let pixel = floor(in.uv * params.screen_size);
+    let cell = vec2<u32>((pixel + params.anchor) / f32(params.cell_size));
     // In (−0.5, 0.5): added before rounding to the nearest level.
     let offset = (threshold(cell) - 0.5) * params.dither_strength;
     var out: vec3<f32>;

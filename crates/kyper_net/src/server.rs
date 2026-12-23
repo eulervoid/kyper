@@ -69,7 +69,7 @@ impl Plugin for NetServerPlugin {
         .add_observer(replicate_predicted::<Scavenger>)
         .add_observer(replicate_predicted::<Nest>)
         .add_observer(replicate_predicted::<Derelict>)
-        .add_observer(shots::replicate_shot)
+        .add_observer(shots::replicate_shot.run_if(is_authoritative))
         .add_observer(replicate_explosion)
         .add_observer(replicate_fog_cloud)
         .add_observer(replicate_megastructure)

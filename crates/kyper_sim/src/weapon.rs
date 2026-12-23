@@ -83,7 +83,7 @@ impl Default for MiningLaserConfig {
             rock_damage_per_second: 40.0,
             // A full shield (100) takes 25 s.
             shield_damage_per_second: 4.0,
-            // A bare hull (25) goes in about 1.25 s.
+            // A medium ship's main parts (40) go in about 2 s.
             hull_damage_per_second: 20.0,
             // The emitter's lens sits 1.6 m out (`tools/cad/kyper_cad/turrets.py`).
             muzzle_offset: 1.7,

@@ -66,7 +66,7 @@ impl Default for ImpactConfig {
             max_mass_factor: 4.0,
             head_on: 0.5,
             // Ramming a still medium ship at 20 m/s deals it about 110 (more than a full
-            // shield, which the breaking hit can't carry over to the hull) and costs the
+            // shield, which the breaking hit can't carry over to the parts) and costs the
             // rammer about 14.
             ram_bow: BowImpact {
                 taken: 0.25,

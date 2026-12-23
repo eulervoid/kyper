@@ -90,7 +90,7 @@ fn spawn_plan(commands: &mut Commands, plan: ShipPlan) -> Entity {
 
 pub(super) fn spawn_target_panel(commands: &mut Commands, font: &UiFont, camera: Entity) {
     let label = commands
-        .spawn(font.text("TARGET", ui::TEXT, colors::HUD_LINE))
+        .spawn(font.text("TARGET", ui::TEXT_SIZE, colors::HUD_LINE))
         .id();
     let plan = spawn_plan(commands, ShipPlan::Target);
     commands

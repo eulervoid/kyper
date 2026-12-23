@@ -30,8 +30,8 @@
 //! Whatever the goal, pilots steer around rocks, through the megastructure's openings
 //! (PLAN §6.8), clear of the mines they see and out of the reach of the sentries they know
 //! of, where they take no job either. One that gets nowhere tries another way, then gives the
-//! job up for a while. They recharge a broken shield and repair the
-//! hull, out of sight if it can wait. The other items serve the goal: rockets in a fight,
+//! job up for a while. They recharge a broken shield and repair
+//! damaged parts, out of sight if it can wait, and go home crippled. The other items serve the goal: rockets in a fight,
 //! mines, smoke and decoys to get away, flares and probes to look for an enemy (`items`).
 //!
 //! By topic: `config` tunes them, `goals` chooses each pilot's goal (`goals::extraction`

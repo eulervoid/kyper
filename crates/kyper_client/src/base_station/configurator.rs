@@ -796,6 +796,10 @@ enum StatShip {
     WithOption,
 }
 
+/// The `line`th of the [`fitting_stats`], caption, value and bar.
+#[derive(Component, Debug, Clone, Copy)]
+struct FittingStatLine(usize);
+
 /// The size of the ship, on the preview's sheet.
 #[derive(Component)]
 struct FittingDimensions;
@@ -891,11 +895,14 @@ fn column(width: Val) -> Node {
 /// A stat: its caption and value (`old > new` with an option focused), over its bar.
 fn spawn_stat(stats: &mut ChildSpawnerCommands, font: &UiFont, line: usize) {
     stats
-        .spawn(Node {
-            flex_direction: FlexDirection::Column,
-            row_gap: px(2),
-            ..default()
-        })
+        .spawn((
+            FittingStatLine(line),
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(2),
+                ..default()
+            },
+        ))
         .with_children(|stat| {
             stat.spawn(Node::default()).with_children(|text| {
                 text.spawn((
@@ -1315,6 +1322,7 @@ fn show_fitting(
         Query<&mut Text, With<FittingProblem>>,
     )>,
     mut bars: Query<(&FittingStatBar, &mut Node)>,
+    mut lines: Query<(&FittingStatLine, &mut Node), Without<FittingStatBar>>,
 ) {
     let (Some(draft), Some(profile)) = (drafts.0.get(player.0), profiles.get(player.0)) else {
         return;
@@ -1327,6 +1335,15 @@ fn show_fitting(
         Some(LoadoutOption::Spine(option)) => stats_of(&option.spine),
         Some(LoadoutOption::Weapon(_)) | None => stats_of(&spine),
     };
+    for (&FittingStatLine(line), mut node) in &mut lines {
+        let display = match now[line].applies || with_option[line].applies {
+            true => Display::Flex,
+            false => Display::None,
+        };
+        if node.display != display {
+            node.display = display;
+        }
+    }
     for (&FittingStatValue { line, ship }, mut text) in &mut texts.p0() {
         let changes = now[line].value != with_option[line].value;
         let shown = match (ship, changes) {
@@ -1370,6 +1387,8 @@ struct FittingStat {
     /// How far its bar reaches, 1 being the full scale: about the most a sensible fitting
     /// gets to, so bars compare between fittings.
     share: f32,
+    /// Whether it says anything about this ship: the power doesn't while nothing draws any.
+    applies: bool,
 }
 
 const STAT_LINES: usize = 9;
@@ -1384,6 +1403,7 @@ const STAT_CAPTIONS: [&str; STAT_LINES] = [
     "HOLD",
     // Canister mounts: on the cargo pods' flanks and the frames' without an engine.
     "CANISTERS",
+    // What the modules draw of what the core supplies.
     "POWER",
     // Of the impact damage, when the bow hits head on.
     "BOW TAKES",
@@ -1403,12 +1423,16 @@ fn fitting_stats(
     let hold = stats.hold_capacity_grams as f32 / 1000.0;
     let canisters = stats.canister_mounts.len();
     let (draw, budget) = (spine.power_draw(), spine.core.power_budget());
-    let stat = |value, share| FittingStat { value, share };
+    let stat = |value, share| FittingStat {
+        value,
+        share,
+        applies: true,
+    };
     [
         stat(format!("{:.1} KG", stats.mass), stats.mass / 10.0),
         stat(
             format!("{:.0} M/S²", stats.acceleration()),
-            stats.acceleration() / 60.0,
+            stats.acceleration() / 80.0,
         ),
         stat(format!("{turn_rate:.0} °/S"), turn_rate / 480.0),
         stat(
@@ -1416,11 +1440,14 @@ fn fitting_stats(
                 "{:.0}/{:.0}/{:.0} N",
                 stats.forward.force, stats.reverse.force, stats.strafe.force
             ),
-            stats.forward.force / 240.0,
+            stats.forward.force / 300.0,
         ),
         stat(format!("{hold:.2} KG"), hold / 20.0),
         stat(canisters.to_string(), canisters as f32 / 10.0),
-        stat(format!("{draw} / {budget}"), draw as f32 / budget as f32),
+        FittingStat {
+            applies: draw > 0,
+            ..stat(format!("{draw} / {budget}"), draw as f32 / budget as f32)
+        },
         stat(format!("×{}", bow.taken), bow.taken / 2.0),
         stat(format!("×{}", bow.dealt), bow.dealt / 2.0),
     ]
@@ -1430,7 +1457,7 @@ fn problem_text(problem: DraftProblem) -> String {
     match problem {
         DraftProblem::Invalid(FittingError::NoEngine) => "NO ENGINE: FIT ONE TO LAUNCH".into(),
         DraftProblem::Invalid(FittingError::OverPowerBudget { draw, budget }) => {
-            format!("THE ENGINES DRAW {draw} POWER, THE CORE SUPPLIES {budget}")
+            format!("THE MODULES DRAW {draw} POWER, THE CORE SUPPLIES {budget}")
         }
         DraftProblem::Invalid(FittingError::TooLong { segments, max }) => {
             format!("{segments} SEGMENTS, THE CORE ALLOWS {max}")
@@ -1931,7 +1958,13 @@ mod tests {
         let ram = option(&light(), SpineSlot::Bow, Some(Module::Bow(Bow::Ram)));
         assert_eq!(stat(&ram.spine, "BOW TAKES").value, "×0.25");
         let large = option(&light(), SpineSlot::Core, Some(Module::Core(Core::Large)));
-        assert_eq!(stat(&large.spine, "POWER").value, "4 / 16");
+        let power = stat(&large.spine, "POWER");
+        assert!(!power.applies, "nothing fitted draws power");
+        let vectored = Some(Module::Engine(Engine::Vectored));
+        let vectored = option(&large.spine, SpineSlot::SternEngine, vectored);
+        let power = stat(&vectored.spine, "POWER");
+        assert!(power.applies);
+        assert_eq!(power.value, "6 / 18");
     }
 
     /// The stock fittings' bars end within their scales.

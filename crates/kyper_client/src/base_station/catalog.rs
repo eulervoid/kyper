@@ -61,13 +61,13 @@ pub(super) fn description(thing: Thing) -> &'static str {
             "A BOW REINFORCED FOR RAMMING: HEAVIER, TAKES LESS FROM WHAT IT HITS AND DEALS MORE."
         }
         Thing::Module(Module::Core(Core::Basic)) => {
-            "POWERS THE ENGINES AND JETS. ENOUGH FOR A SMALL SHIP."
+            "SUPPLIES THE POWER VECTORED MODULES DRAW: ENOUGH FOR ONE ENGINE AND ONE PAIR OF JETS."
         }
         Thing::Module(Module::Core(Core::Large)) => {
-            "MORE POWER, FOR MORE AND LARGER ENGINES; BIGGER AND HEAVIER."
+            "POWER FOR THREE VECTORED ENGINES, OR FOR ONE AND VECTORED JETS ON BOW AND STERN; BIGGER AND HEAVIER."
         }
         Thing::Module(Module::Core(Core::Fusion)) => {
-            "THE MOST POWER, FOR A SHIP FULL OF VECTORED ENGINES AND JETS; THE BIGGEST AND HEAVIEST CORE."
+            "POWER FOR THREE VECTORED ENGINES AND VECTORED JETS ON BOW AND STERN; THE BIGGEST AND HEAVIEST CORE."
         }
         Thing::Module(Module::Frame) => "LENGTHENS THE SHIP AND CARRIES AN ENGINE ON EACH FLANK.",
         Thing::Module(Module::CargoPod) => {
@@ -76,13 +76,15 @@ pub(super) fn description(thing: Thing) -> &'static str {
         Thing::Module(Module::Stern) => {
             "THE BACK OF THE SHIP: ONE ENGINE IN THE MIDDLE AND A PAIR OF JETS."
         }
-        Thing::Module(Module::Engine(Engine::Small)) => "A LIGHT ENGINE THAT DRAWS LITTLE POWER.",
-        Thing::Module(Module::Engine(Engine::Large)) => "MORE THRUST FOR MORE POWER AND WEIGHT.",
+        Thing::Module(Module::Engine(Engine::Small)) => "A LIGHT ENGINE WITH LITTLE THRUST.",
+        Thing::Module(Module::Engine(Engine::Large)) => {
+            "THREE TIMES THE THRUST OF A SMALL ENGINE, FOR TWICE THE WEIGHT."
+        }
         Thing::Module(Module::Engine(Engine::Double)) => {
-            "TWO NOZZLES SIDE BY SIDE: THE MOST THRUST OF ANY ENGINE. HEAVY AND POWER-HUNGRY."
+            "TWO NOZZLES SIDE BY SIDE: THE MOST THRUST OF ANY ENGINE. HEAVY, SO THE SHIP TURNS SLOWER."
         }
         Thing::Module(Module::Engine(Engine::Vectored)) => {
-            "A LARGE ENGINE WHOSE NOZZLE SWIVELS: IT ALSO TURNS AND STRAFES THE SHIP. POWER-HUNGRY."
+            "A LARGE ENGINE WHOSE NOZZLE SWIVELS: IT ALSO TURNS AND STRAFES THE SHIP."
         }
         Thing::Module(Module::Jets(Jets::Basic)) => {
             "MANOEUVRING JETS ON THE FLANKS: THEY PUSH THE SHIP SIDEWAYS AND TURN IT."
@@ -128,6 +130,15 @@ pub(super) fn usage(thing: Thing, buttons: &UseButtons) -> String {
             "FIT IT, OR CARRY IT AS A SPARE. {} FIRES THE FITTED WEAPON, {} SWAPS IN THE NEXT SPARE.",
             buttons.fire, buttons.swap_weapon
         ),
-        Thing::Module(_) => "PART OF THE SHIP, AND LOST WITH IT.".into(),
+        Thing::Module(module) => {
+            let lost = "PART OF THE SHIP, AND LOST WITH IT.";
+            match (module, module.power()) {
+                (Module::Core(core), _) => {
+                    format!("SUPPLIES {} POWER. {lost}", core.power_budget())
+                }
+                (_, 0) => lost.into(),
+                (_, power) => format!("DRAWS {power} POWER. {lost}"),
+            }
+        }
     }
 }

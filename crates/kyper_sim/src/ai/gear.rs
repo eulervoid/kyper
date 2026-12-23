@@ -64,7 +64,7 @@ impl Default for StartingGearOdds {
     }
 }
 
-/// Rolls for a fitting the core can't power before settling for the plain shape.
+/// Rolls while the core can't power the vectored modules rolled, before settling for the plain shape.
 const FITTING_ROLLS: usize = 16;
 
 impl StartingGearOdds {
@@ -226,7 +226,7 @@ mod tests {
 
     #[test]
     fn a_fitting_the_core_cannot_power_is_rolled_again() {
-        // The heavy shape with vectored jets and engine draws 4 + 6 + 6 = 16 power.
+        // The heavy shape with vectored jets and engine draws 2 × 3 + 6 = 12 power.
         let odds = StartingGearOdds {
             shapes: vec![(1.0, StockFitting::Heavy)],
             jets: vec![(1.0, Jets::Vectored)],

@@ -211,24 +211,26 @@ pub(super) fn spawn_hold_tab(page: &mut ChildSpawnerCommands, font: &UiFont) {
                 spawn_row(rows, font, Thing::Weapon(kind));
             }
         });
-        table.spawn((
-            KeyHints(vec![KeyHint::Take, KeyHint::BuyOne, KeyHint::SellOne]),
-            font.text("", TEXT_SIZE, colors::SECONDARY_TEXT),
+    });
+    page.spawn(Node {
+        flex_grow: 1.0,
+        flex_basis: px(0),
+        justify_content: JustifyContent::SpaceBetween,
+        ..list()
+    })
+    .with_children(|side| {
+        side.spawn((
+            PackedList::default(),
             Node {
-                margin: UiRect::top(px(GAP / 2.0)),
-                ..default()
+                row_gap: px(GAP),
+                ..list()
             },
         ));
+        side.spawn((
+            KeyHints(vec![KeyHint::Take, KeyHint::BuyOne, KeyHint::SellOne]),
+            font.text("", TEXT_SIZE, colors::SECONDARY_TEXT),
+        ));
     });
-    page.spawn((
-        PackedList::default(),
-        Node {
-            flex_grow: 1.0,
-            flex_basis: px(0),
-            row_gap: px(GAP),
-            ..list()
-        },
-    ));
 }
 
 /// A thing: `< taken >`, how many the stash holds, its prices (buttons that buy and sell one)

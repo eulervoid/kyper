@@ -203,7 +203,9 @@ fn spawn_report(
 
 /// What the run did to the player's wealth: the crystals it brought, and what it lost.
 fn spawn_changes(side: &mut ChildSpawnerCommands, font: &UiFont, ship: &ShipResult) {
-    let Haul { extracted, lost } = &ship.haul;
+    let Haul {
+        extracted, lost, ..
+    } = &ship.haul;
     let crystals = extracted.crystals;
     if !crystals.is_empty() || lost.is_empty() {
         side.spawn(font.label("Crystals for your stash"));

@@ -1489,7 +1489,7 @@ pub(crate) fn shoot_down_transports(
 }
 
 /// Crystals contained in a canister or crystal pickup (none in anything else: items,
-/// weapons and modules don't bank).
+/// weapons and modules leave only in a ship's hold).
 pub(crate) fn loot_crystals(
     entity: Entity,
     canisters: &Query<&Canister>,

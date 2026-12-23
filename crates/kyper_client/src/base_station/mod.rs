@@ -963,7 +963,7 @@ fn show_key_hints(
                 ),
                 KeyHint::SellSpare => format!("{sell}: SELL A SPARE"),
                 KeyHint::Take => format!(
-                    "LEFT: PUT ONE BACK   RIGHT: TAKE ONE FROM THE STASH   CRYSTALS: {} AT A TIME",
+                    "LEFT: PUT ONE BACK   RIGHT: TAKE ONE FROM THE STASH\nCRYSTALS MOVE {} AT A TIME",
                     hold_tab::CRYSTALS_PER_STEP
                 ),
                 KeyHint::BuyOne => format!(

@@ -397,7 +397,7 @@ pub(crate) fn spawn_ai_ships(
         })
         .collect();
     let mut taken: Vec<Vec2> = ships.iter().map(|p| p.0).collect();
-    let temperaments = config.deal_temperaments(settings.ai_count as usize, &mut rng);
+    let temperaments = config.deal_temperaments(settings.ai_count, &mut rng);
     for (number, temperament) in (1..).zip(temperaments) {
         // The first spot clear of everything, or else the one farthest from the hazards
         // that is clear of rocks and ships.

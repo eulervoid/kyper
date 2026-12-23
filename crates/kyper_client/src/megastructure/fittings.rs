@@ -41,7 +41,7 @@ const FADED_WHITE: Coat = Coat::new(Vec3::new(0.34, 0.34, 0.32), Finish::PAINT);
 const FADED_ORANGE: Coat = Coat::new(Vec3::new(0.30, 0.11, 0.035), Finish::PAINT);
 /// Light from inside, at its brightest: well below the lamps' and the pickups'.
 const WINDOW_LIGHT: Vec3 = Vec3::new(0.62, 0.33, 0.11);
-const EMBER_LIGHT: Vec3 = Vec3::new(0.60, 0.16, 0.022);
+const EMBER_LIGHT: Vec3 = Vec3::new(0.42, 0.11, 0.016);
 
 /// The parts of a segment that glow, unlit (their coats' colours are light).
 #[derive(Default)]
@@ -420,14 +420,13 @@ fn free_sites(
 
 /// A jagged hole with a scorched rim, a glow in its depth and the framework across it.
 fn breach(fitter: &mut Fitter, mut embers: Fitter, area: Rect, coat: Coat, rng: &mut ChaCha8Rng) {
-    const CORNERS: usize = 17;
+    const CORNERS: usize = 14;
     let (centre, radius) = (area.center(), area.half_size().min_element());
-    // Longer one way, and every other corner a tear reaching further into the skin.
+    // Ragged, and longer one way.
     let stretch = Vec2::from_angle(rng.random_range(0.0..std::f32::consts::PI));
     let outline: [Vec2; CORNERS] = std::array::from_fn(|corner| {
         let direction = Vec2::from_angle(corner as f32 / CORNERS as f32 * std::f32::consts::TAU);
-        let tear = if corner % 2 == 0 { 0.7 } else { 0.5 };
-        let reach = tear + 0.15 * direction.dot(stretch).abs() + rng.random_range(-0.05..0.05);
+        let reach = 0.25 * direction.dot(stretch).abs() + rng.random_range(0.42..0.65);
         centre + direction * radius * reach
     });
     let grown = |share: f32| outline.map(|point| centre + (point - centre) * share);
@@ -435,10 +434,10 @@ fn breach(fitter: &mut Fitter, mut embers: Fitter, area: Rect, coat: Coat, rng: 
     // The glow lies deep: bright only round its source, the rest of the hole dark.
     let source = centre + stretch * radius * 0.2;
     fitter.paint_blend(source, &outline, 0.0, VOID, VOID);
-    let halo: [Vec2; CORNERS] =
-        std::array::from_fn(|corner| source + (outline[corner] - source) * 0.85);
+    let around_source = |share: f32| outline.map(|point| source + (point - source) * share);
     let ember = |share: f32| Coat::new(EMBER_LIGHT * share, Finish::BURNT);
-    embers.paint_blend(source, &halo, 0.03, ember(1.0), ember(0.0));
+    embers.paint_blend(source, &around_source(0.85), 0.02, ember(0.25), ember(0.0));
+    embers.paint_blend(source, &around_source(0.4), 0.04, ember(1.0), ember(0.13));
     // A frame one way, beams of the framework across it, wherever the hole bares them.
     for offset in [-0.36, 0.08, 0.4] {
         let y = centre.y + offset * radius;

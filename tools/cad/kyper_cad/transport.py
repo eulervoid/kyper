@@ -2,7 +2,7 @@
 
 It stays inside the sim's collider, a 5 × 14 m rectangle (`TransportConfig::half_size`),
 and fills most of it, so ships see roughly where the hull is when they dock. The game
-looks at it from above, so it is designed for the top view: a hammerhead bridge, a round
+looks at it from above, so it is designed for the top view: a hammerhead full of sensors, a round
 docking pad with a painted target, six cargo containers along the flanks, spherical tanks, flat radiator wings, and lights.
 """
 
@@ -18,7 +18,7 @@ HALF_LENGTH = 7000
 DECK = 500  # top of the spine
 
 # Sections, nose to tail.
-BRIDGE_REAR = 5300
+HEAD_REAR = 5300
 CARGO_FRONT = 5300
 CARGO_REAR = 1990
 DOCK_Y = 400
@@ -29,11 +29,12 @@ ENGINE_FRONT = -4150
 ENGINE_MOUNT = -6050
 
 
-def _bridge():
-    """Hammerhead bridge: full width, angled corners, a glazed slope and two wing pods."""
+def _head():
+    """Hammerhead: full width, angled corners, cameras along its front slope, a radome and an
+    antenna on its roof and two wing pods. Nobody is aboard (PLAN §1), so it has no bridge."""
     outline = [
-        (-1200, BRIDGE_REAR),
-        (1200, BRIDGE_REAR),
+        (-1200, HEAD_REAR),
+        (1200, HEAD_REAR),
         (2450, 5900),
         (2450, 6500),
         (1500, HALF_LENGTH),
@@ -41,19 +42,31 @@ def _bridge():
         (-2450, 6500),
         (-2450, 5900),
     ]
-    bridge = Pos(0, 0, -800) * extrude(Polygon(*outline, align=None), 1900, dir=(0, 0, 1))
+    head = Pos(0, 0, -800) * extrude(Polygon(*outline, align=None), 1900, dir=(0, 0, 1))
     slope = Vector(0, HALF_LENGTH - 6300, 500 - 1100).normalized()
-    bridge = split(bridge, bisect_by=Plane(origin=(0, 6300, 1100), z_dir=Vector(0, -slope.Z, slope.Y)), keep=Keep.BOTTOM)
-    bridge = chamfer(bridge.faces().sort_by(Axis.Z)[0].edges(), 250)
-    bridge = fillet(bridge.edges().filter_by(Axis.Z), 40)
+    head = split(head, bisect_by=Plane(origin=(0, 6300, 1100), z_dir=Vector(0, -slope.Z, slope.Y)), keep=Keep.BOTTOM)
+    head = chamfer(head.faces().sort_by(Axis.Z)[0].edges(), 250)
+    head = fillet(head.edges().filter_by(Axis.Z), 40)
     for x in (-1250, 1250):
-        bridge -= Pos(x, 5950, 1100) * Box(16, 1300, 24)
-    pieces = [paint(bridge, style.HULL, "bridge")]
-    # Raised command block in the middle with a wide glazing band facing forward.
-    block = Pos(0, 5900, 1100) * rounded_box(1700, 1000, 300, 80, top_chamfer=50)
-    pieces.append(paint(block, style.PANEL, "command_block"))
-    pieces.append(paint(Pos(0, 6650, 820) * Rot(-40, 0, 0) * Box(2200, 420, 30), style.GLASS, "canopy"))
-    pieces.append(paint(Pos(0, 6380, 1400) * Box(1300, 140, 12, align=MIN_Z), style.GLASS, "roof_window"))
+        head -= Pos(x, 5950, 1100) * Box(16, 1300, 24)
+    pieces = [paint(head, style.HULL, "head")]
+    # Raised instrument block in the middle, cameras in a row on the slope before it.
+    instruments = Pos(0, 5900, 1100) * rounded_box(1700, 1000, 300, 80, top_chamfer=50)
+    pieces.append(paint(instruments, style.PANEL, "instrument_block"))
+    slope_face = Pos(0, 6650, 820) * Rot(-40, 0, 0)
+    pieces.append(paint(slope_face * Box(2300, 420, 30), style.PANEL, "camera_mount"))
+    for x, radius in ((-900, 110), (-480, 150), (0, 180), (480, 150), (900, 110)):
+        pieces.append(paint(slope_face * Pos(x, 0, 10) * Cylinder(radius + 30, 30, align=MIN_Z), style.PLATE, "bezel"))
+        pieces.append(paint(slope_face * Pos(x, 0, 10) * Cylinder(radius, 45, align=MIN_Z), style.GLASS, "camera_lens"))
+    # On its roof a faceted radome between two flat antennas.
+    pieces.append(disc(0, 6060, 1400, 290, 30, style.DARK, "radome_base"))
+    radome = [(260 * math.cos(math.tau * i / 8), 6060 + 260 * math.sin(math.tau * i / 8)) for i in range(8)]
+    pieces.append(paint(slab(radome, 1420, 1540, 90), style.PLATE, "radome"))
+    for side in (-1, 1):
+        pieces.append(block(side * 560, 6060, 1400, 400, 480, 30, style.DARK, "antenna_plate", 8))
+        for column in (-1, 0, 1):
+            for row in (-1.5, -0.5, 0.5, 1.5):
+                pieces.append(block(side * 560 + column * 125, 6060 + row * 112, 1425, 90, 80, 18, style.HULL, "antenna_tile"))
     # Wing pods at the hammerhead's ends, with a teal cap and a nav light each.
     for side, light in ((-1, style.NAV_RED), (1, style.NAV_GREEN)):
         pod = Pos(side * 1950, 6200, 1100) * rounded_box(700, 900, 220, 100, top_chamfer=40)
@@ -76,7 +89,7 @@ def _bridge():
 def _spine():
     """The keel under everything, and short open trusses between the sections."""
     pieces = []
-    keel = Pos(0, (ENGINE_FRONT + BRIDGE_REAR) / 2, -450) * Box(900, BRIDGE_REAR - ENGINE_FRONT, 600, align=MIN_Z)
+    keel = Pos(0, (ENGINE_FRONT + HEAD_REAR) / 2, -450) * Box(900, HEAD_REAR - ENGINE_FRONT, 600, align=MIN_Z)
     pieces.append(paint(chamfer(keel.edges().filter_by(Axis.Y), 80), style.DARK, "keel"))
     for y0, y1 in ((TANKS_FRONT, DOCK_Y - DOCK_RADIUS + 100),):
         pieces += [paint(piece, style.HULL, "truss") for piece in truss(y0, y1, 520, 150, DECK, 40, 2)]
@@ -257,7 +270,7 @@ def _plating():
     for side in (-1, 1):
         # The hammerhead's roof: raised plates with gaps between them, and vents.
         plate = [(side * 980, 5480), (side * 1420, 5650), (side * 1420, 6240), (side * 980, 6240)]
-        pieces.append(paint(slab(plate, 1090, 1140, 20), style.PLATE, "bridge_plate"))
+        pieces.append(paint(slab(plate, 1090, 1140, 20), style.PLATE, "head_plate"))
         pieces += grille(side * 1200, 5940, 1140, 300, 420, 7)
         pieces += bolts([(side * x, y) for x, y in ((1040, 5570), (1370, 5700), (1040, 6190), (1370, 6190))], 1138, 24, 14)
         pieces += grille(side * 1950, 5960, 1320, 380, 150, 4)
@@ -285,9 +298,9 @@ def _plating():
     for x in (-1050, 1050):
         for y in (DOCK_Y - 720, DOCK_Y + 720):
             pieces += cross(x, y, DECK + 2, 240, 26)
-    pieces += hazard_strip(0, BRIDGE_REAR - 40, DECK, 760, 90, 12)
+    pieces += hazard_strip(0, HEAD_REAR - 40, DECK, 760, 90, 12)
     pieces += hazard_strip(0, CARGO_REAR + 40, DECK, 760, 90, 12)
-    # A sensor bar over the command block.
+    # A sensor bar over the instrument block.
     pieces.append(cylinder_x(-620, 620, 5620, 1470, 46, style.DARK, "sensor_bar"))
     for x in (-620, -210, 210, 620):
         pieces.append(block(x, 5620, 1400, 130, 150, 130, style.PLATE, "sensor_head", 24))
@@ -296,5 +309,5 @@ def _plating():
 
 
 def transport():
-    pieces = [*_spine(), *_bridge(), *_cargo(), *_dock(), *_tanks(), *_engines(), *_plating()]
+    pieces = [*_spine(), *_head(), *_cargo(), *_dock(), *_tanks(), *_engines(), *_plating()]
     return Compound(children=pieces, label="transport")

@@ -123,12 +123,14 @@ SCAVENGER_RADIUS = 500
 
 
 def scavenger():
-    """A salvage tug: a glazed cab over a winch, two hooked towing prongs, twin motors."""
+    """A salvage tug: a camera head over a winch, two hooked towing prongs, twin motors."""
     r = SCAVENGER_RADIUS
     hull = [(-r * 0.62, -r * 0.6), (r * 0.62, -r * 0.6), (r * 0.8, -r * 0.2), (r * 0.62, r * 0.45), (-r * 0.62, r * 0.45), (-r * 0.8, -r * 0.2)]
     pieces = [paint(half, style.HAZARD, "hull") for half in _prism(hull, -r * 0.42, r * 0.42, 50)]
-    pieces.append(block(0, -r * 0.22, r * 0.4, r * 0.62, r * 0.44, 90, style.PANEL, "cab", 24))
-    pieces.append(block(0, -r * 0.02, r * 0.44, r * 0.5, 40, 60, style.GLASS, "cab_window", 10))
+    pieces.append(block(0, -r * 0.22, r * 0.4, r * 0.62, r * 0.44, 90, style.PANEL, "camera_head", 24))
+    for x, radius in ((-r * 0.13, 58), (r * 0.15, 36)):
+        pieces.append(disc(x, -r * 0.2, r * 0.4 + 88, radius + 12, 8, style.DARK, "bezel"))
+        pieces.append(disc(x, -r * 0.2, r * 0.4 + 90, radius, 20, style.GLASS, "camera_lens", 8))
     pieces += hazard_strip(0, r * 0.38, r * 0.415, r * 1.1, 50, 10)
     pieces.append(paint(Pos(0, r * 0.5, 0) * ring(r * 0.36, r * 0.27, 60, r * 0.36), style.DARK, "emitter_ring"))
     for side in (-1, 1):

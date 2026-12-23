@@ -8,8 +8,9 @@ edited. The ram bow is in `bow.py`.
 One language for all of them, so any fitting looks like one ship: pale ceramic plates over
 a gunmetal structure, a dark docking collar at each end of a spine module, stencilled
 datums and ticks, and team paint in a few large fields, as a ship is only some 100 px long
-at the game's zoom. What tells the modules apart are their outlines: the bow a faceted
-wedge with its canopy, the cores a deck round the turret ring (the fusion core inside its
+at the game's zoom. The ships are unmanned (PLAN §1), so nothing on them has a window: they
+see with cameras under dark glass and talk through antennas. What tells the modules apart are
+their outlines: the bow a faceted wedge with its sensor cluster, the cores a deck round the turret ring (the fusion core inside its
 torus), the frame an open truss, the cargo pod a rack of drums, the engines their nozzles.
 
 `lamp.glow` glows in the module's own colour (flame at the engines, the reactor's on the
@@ -58,9 +59,48 @@ def _collar(y, half_width, height, side):
     return pieces
 
 
+def _lens(x, y, z, radius, height):
+    """A camera under a faceted cover of dark glass, in a thin bezel, looking up."""
+    corner = math.radians(22.5)
+    cover = [(x + radius * math.cos(corner + i * math.tau / 8), y + radius * math.sin(corner + i * math.tau / 8)) for i in range(8)]
+    return [
+        paint(Pos(x, y, 0) * ring(radius + 8, radius - 8, height * 0.5, z), style.PANEL, "bezel"),
+        paint(slab(cover, z, z + height, height * 0.8), style.GLASS, "lens"),
+    ]
+
+
+def _antenna_array(y, z, width, length, columns, rows):
+    """A flat phased-array antenna: pale tiles on a dark plate."""
+    pieces = [block(0, y, z, width, length, 14, style.DARK, "antenna_plate", 4)]
+    pitch_x, pitch_y = (width - 14) / columns, (length - 14) / rows
+    for column in range(columns):
+        for row in range(rows):
+            tile_x, tile_y = (column + 0.5 - columns / 2) * pitch_x, (row + 0.5 - rows / 2) * pitch_y
+            pieces.append(block(tile_x, y + tile_y, z + 12, pitch_x * 0.66, pitch_y * 0.66, 8, style.PLATE, "antenna_tile"))
+    return pieces
+
+
 def basic_bow():
-    """A faceted wedge: canopy on the centreline, painted cheeks, retros in the nose's
-    corners and a sponson on each flank for the jets."""
+    """`bow_hull` with its sensors: three cameras on an arrowhead that points at the nose, and
+    a pair more looking ahead. The arrowhead is all dark, as at the game's zoom it is the
+    dark spot that tells the bow from the stern; a pale rim round the lenses greys it out."""
+    pieces = bow_hull()
+    mount = [(-66, 240), (66, 240), (142, 40), (142, -130), (-142, -130), (-142, 40)]
+    pieces.append(paint(slab(mount, 180, 212, 10), style.DARK, "sensor_mount"))
+    pieces += _lens(0, 108, 210, 92, 28)
+    for side in (-1, 1):
+        pieces += _lens(side * 68, -62, 210, 54, 22)
+    # The pair on the nose cap, opposite the pitot boom.
+    pieces.append(block(-88, 352, 172, 84, 90, 34, style.DARK, "camera_head", 8))
+    for x in (-108, -68):
+        pieces.append(cylinder_y(x, 392, 404, 190, 13, style.GLASS, "camera_lens"))
+    return Compound(children=pieces, label="bow_basic")
+
+
+def bow_hull():
+    """The basic bow without what looks out of it, which the old freighter shares
+    (`derelicts.py`): a faceted wedge with painted cheeks, retros in the nose's corners and
+    a sponson on each flank for the jets."""
     front, back = 450, -450
     pieces = []
     keel = [(-200, front), (200, front), (330, 120), (500, back + 40), (-500, back + 40), (-330, 120)]
@@ -74,13 +114,7 @@ def basic_bow():
     cheek = [(236, 236), (208, -150), (318, back + 48), (482, back + 48), (338, 100), (284, 236)]
     for outline in (cheek, mirrored(cheek)):
         pieces.append(paint(slab(outline, 90, 172, 12), style.TEAM, "cheek"))
-    # Canopy: glass under three frames.
-    canopy = [(-70, 232), (70, 232), (118, 40), (96, -130), (-96, -130), (-118, 40)]
-    pieces.append(paint(slab(canopy, 180, 236, 30), style.GLASS, "canopy"))
-    for y, width in ((140, 214), (30, 250), (-80, 224)):
-        pieces.append(block(0, y, 196, width, 16, 44, style.PANEL, "canopy_frame"))
-    pieces.append(block(0, 50, 200, 14, 350, 40, style.PANEL, "canopy_spine"))
-    # Behind it: an instrument bay, a dorsal grille and the datum scale.
+    # Behind the sensors: an instrument bay, a dorsal grille and the datum scale.
     pieces += grille(0, -285, 198, 220, 150, 6)
     pieces += ticks(-232, back + 70, -190, 199, 8, side=1, length=22)
     pieces += bolts([(sx * x, y) for sx in (-1, 1) for x, y in ((250, -380), (165, -170), (150, 285), (200, 285))], 176, 9, 28)
@@ -98,7 +132,7 @@ def basic_bow():
         pieces.append(paint(slab(sponson, 26, 168, 18), style.HULL, "sponson"))
         pieces.append(block(side * 440, 0, 166, 70, 110, 8, style.DARK, "sponson_hatch"))
     pieces += _collar(back, 420, 180, -1)
-    return Compound(children=pieces, label="bow_basic")
+    return pieces
 
 
 def _turret_ring(z=CORE_TOP):
@@ -143,10 +177,8 @@ def basic_core():
         for y in (-150, 0, 150):
             pieces.append(block(side * (w - 6), y, 56, 14, 60, 60, style.COPPER, "bus"))
     pieces += _turret_ring()
-    # The bridge's window band and a hatch, fore and aft of the ring.
-    pieces.append(block(0, l - 88, 200, 300, 70, 22, style.GLASS, "bridge_window", 6))
-    for x in (-75, 75):
-        pieces.append(block(x, l - 88, 200, 10, 78, 28, style.PANEL, "mullion"))
+    # An antenna and a grille, fore and aft of the ring.
+    pieces += _antenna_array(l - 88, 204, 300, 74, 8, 2)
     pieces += grille(0, -l + 86, 204, 280, 80, 4)
     pieces += cross(-w + 150, l - 120, 223, 54)
     pieces += cross(w - 150, -l + 120, 223, 54)
@@ -156,7 +188,15 @@ def basic_core():
 
 
 def large_core():
-    """The deck widened by a reactor drum along each flank, its vents glowing."""
+    """`large_core_hull` with its antenna."""
+    pieces = large_core_hull()
+    pieces += _antenna_array(540, 204, 330, 96, 9, 3)
+    return Compound(children=pieces, label="core_large")
+
+
+def large_core_hull():
+    """The large core without its antenna, which the old freighter shares (`derelicts.py`):
+    the deck widened by a reactor drum along each flank, its vents glowing."""
     w, l = 800, 650
     pieces = _core_body(w, l, 190, CORE_TOP)
     pieces += _quarter_plates(180, 430, 330, l - 46, 60, 180, 222)
@@ -174,12 +214,9 @@ def large_core():
         pieces += pipes([(x, 500, 170), (side * 440, 540, 214), (side * 250, 540, 214)], 17)
         pieces += pipes([(x, -500, 170), (side * 440, -540, 214), (side * 250, -540, 214)], 17)
         pieces += ticks(side * 455, -280, 280, 208, 14, side=-side, length=18)
-    pieces.append(block(0, l - 110, 200, 330, 90, 24, style.GLASS, "bridge_window", 6))
-    for x in (-82, 0, 82):
-        pieces.append(block(x, l - 110, 200, 10, 98, 30, style.PANEL, "mullion"))
     pieces += grille(0, -l + 118, 204, 330, 130, 6)
     pieces += _collar(l, 400, 200, 1) + _collar(-l, 400, 200, -1)
-    return Compound(children=pieces, label="core_large")
+    return pieces
 
 
 def fusion_core():
@@ -204,9 +241,7 @@ def fusion_core():
         injector = [cylinder_x(sx * 690, sx * 880, y, 170, 46, style.PLATE, "injector") for y in (-90, 90)]
         pieces += injector
         pieces += [cylinder_x(sx * 760, sx * 800, y, 170, 56, style.DARK, "injector_band") for y in (-90, 90)]
-    pieces.append(block(0, l - 72, 190, 380, 74, 30, style.GLASS, "bridge_window", 6))
-    for x in (-95, 0, 95):
-        pieces.append(block(x, l - 72, 190, 10, 82, 36, style.PANEL, "mullion"))
+    pieces += _antenna_array(l - 72, 204, 380, 74, 10, 2)
     pieces += grille(0, -l + 74, 200, 380, 74, 4)
     pieces += _collar(l, 420, 190, 1) + _collar(-l, 420, 190, -1)
     return Compound(children=pieces, label="core_fusion")

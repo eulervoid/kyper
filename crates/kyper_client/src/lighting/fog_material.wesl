@@ -37,7 +37,13 @@ struct FogParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(123) var media_grid: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(124) var media_grid_sampler: sampler;
 
-/// Samples along each view ray through the layer.
+/// Samples along each view ray through the layer. TAA averages their jitter (`pixel_jitter`)
+/// into a smooth march; without it (Eco, `GraphicsMode`), fewer steps show as grain. The
+/// temporal shadow filter tells the two apart: it goes with TAA, while `TEMPORAL_JITTER` stays
+/// defined after a switch from Full to Eco, as Bevy leaves `TemporalJitter` on the camera.
+@if(SHADOW_FILTER_METHOD_TEMPORAL)
+const STEPS: i32 = 8;
+@else
 const STEPS: i32 = 14;
 /// Extinction (per m) where the cloud is at its thickest.
 const EXTINCTION: f32 = 0.55;

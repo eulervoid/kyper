@@ -1,7 +1,8 @@
 //! Interest management (PLAN §2.3, §7): the server sends each client only the things
 //! subject to the visibility rule (ships, mines, seekers, ...: everything `Observable`) that
-//! the client's ships can perceive. Hidden ships are never sent, so a modified client has
-//! nothing to show, and they cost no traffic.
+//! the client's ships can perceive. Hidden ships are not sent, so a modified client has
+//! nothing to show, and they cost no traffic. The exceptions are those that give themselves
+//! away: by a light, a tractor beam or a sound (below).
 //!
 //! Perceive = the sim's `Sight` (§7.3), what the ships see and what they glimpse in the band
 //! beyond their reach (which the client draws faintly), plus a margin, so things are sent a
@@ -12,6 +13,10 @@
 //! Lights shine past what hides their owner: something whose light falls where one of the
 //! client's ships sees it is sent, so the client can draw that light. It doesn't draw the
 //! owner (§7.4).
+//!
+//! So do tractor beams: the holder of a beam that one of the client's ships has in view
+//! (`Surroundings::beam_shows`) is sent, and what it holds, so the client can draw the beam.
+//! It draws neither of the two (§7.4). A beam out of view is no reason to send its holder.
 //!
 //! A client's own probes and decoys are always sent: the player follows them wherever they
 //! go.
@@ -46,9 +51,9 @@ pub const INTEREST_MARGIN: f32 = 12.0;
 /// How long (ticks) things stay sent after they were last perceived, so they don't despawn
 /// and respawn on the client at the edge of sight.
 pub const LINGER_TICKS: u64 = 64;
-/// How often (ticks) each light out of sight is checked for showing: it takes many rays.
-/// Well within [`LINGER_TICKS`], so a light that shows stays sent.
-const LIGHT_CHECK_TICKS: u64 = 4;
+/// How often (ticks) each light and beam of something out of sight is checked for showing:
+/// it takes many rays. Well within [`LINGER_TICKS`], so one that shows stays sent.
+const SHOWING_CHECK_TICKS: u64 = 4;
 
 /// How far (m) a hunting seeker's whine carries. The client's mix plays it this far; the
 /// sim makes no noise of it, so it has no `NoiseKind`.
@@ -98,6 +103,8 @@ pub struct InterestStats {
     pub heard: u32,
     /// Sent while out of sight because its light showed.
     pub lit: u32,
+    /// Sent while out of sight because its tractor beam was in view.
+    pub beaming: u32,
     /// Hidden again after lingering.
     pub hidden: u32,
 }
@@ -124,6 +131,8 @@ enum Perceived {
     Nearby,
     /// Out of sight, but its light falls where one of the client's ships sees it.
     LightShows,
+    /// Out of sight, but one of the client's ships has its tractor beam in view.
+    BeamShows,
     /// Out of sight, but making a sound one of its ships hears.
     Audible,
 }
@@ -207,6 +216,7 @@ impl NoiseItem<'_, '_> {
 fn update_interest(
     tick: Res<SimTick>,
     light: Res<LightConfig>,
+    beam_config: Res<BeamConfig>,
     mut links: Query<(Entity, &mut Interest), With<ClientVisibility>>,
     surroundings: Surroundings,
     own_ships: Query<(Entity, &ControlledBy, &Position, &Sight, &Optics), With<Ship>>,
@@ -216,6 +226,7 @@ fn update_interest(
         (Entity, &Position, &LightSource),
         (With<Observable>, With<Replicate>, Without<Mine>),
     >,
+    bodies: Query<(&Position, &Rotation)>,
     probes: Query<(Entity, &Probe), With<Replicate>>,
     decoys: Query<(Entity, &Decoy), With<Replicate>>,
     shots: Query<(Entity, &Projectile), With<Replicate>>,
@@ -223,6 +234,10 @@ fn update_interest(
     mut commands: Commands,
 ) {
     let reveal_radius = light.sensor_radius + INTEREST_MARGIN;
+    // They take turns, so each tick checks a share of them.
+    let check_due = |entity: Entity| {
+        (tick.0 + u64::from(entity.index_u32())).is_multiple_of(SHOWING_CHECK_TICKS)
+    };
     for (link, mut interest) in &mut links {
         let ships: Vec<(Entity, Vec2, &Sight)> = own_ships
             .iter()
@@ -252,14 +267,31 @@ fn update_interest(
             }
         }
         for (entity, position, light) in &lights {
-            let due = (tick.0 + u64::from(entity.index_u32())).is_multiple_of(LIGHT_CHECK_TICKS);
-            if due
+            if check_due(entity)
                 && !perceived.contains_key(&entity)
                 && eyes
                     .iter()
                     .any(|&(eye, range)| surroundings.light_shows(light, position.0, eye, range))
             {
                 perceived.insert(entity, Perceived::LightShows);
+            }
+        }
+        for (entity, noise) in &observables {
+            if !check_due(entity) || perceived.contains_key(&entity) {
+                continue;
+            }
+            let holder = noise.position.0;
+            let Some(end) = noise
+                .beam
+                .and_then(|beam| beam.end(holder, beam_config.range, &bodies))
+            else {
+                continue;
+            };
+            if eyes
+                .iter()
+                .any(|&(eye, range)| surroundings.beam_shows(holder, end, eye, range))
+            {
+                perceived.insert(entity, Perceived::BeamShows);
             }
         }
         let own = probes
@@ -302,6 +334,7 @@ fn update_interest(
                             Perceived::InSight => interest.stats.popped_in += 1,
                             Perceived::Nearby => interest.stats.sent_early += 1,
                             Perceived::LightShows => interest.stats.lit += 1,
+                            Perceived::BeamShows => interest.stats.beaming += 1,
                             Perceived::Audible => interest.stats.heard += 1,
                         }
                     }

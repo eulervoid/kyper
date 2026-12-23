@@ -195,11 +195,33 @@ impl Surroundings<'_, '_> {
         })
     }
 
+    /// Whether an observer at `observer` has the tractor beam from `from` to `to` in view: a
+    /// part of it within `range` (m) that no cross-section hides. A beam shines by itself,
+    /// so shadow and fog don't hide it. It is then to be seen, not its holder nor what it
+    /// holds (PLAN §7.3).
+    pub fn beam_shows(&self, from: Vec2, to: Vec2, observer: Vec2, range: f32) -> bool {
+        let filter = SpatialQueryFilter::default();
+        beam_spots(from, to).any(|spot| {
+            observer.distance_squared(spot) <= range * range
+                && !self.blocked(observer, spot, &filter)
+        })
+    }
+
     /// Whether a body's cross-section that `filter` lets through blocks the line from
     /// `from` to `to`.
     pub fn blocked(&self, from: Vec2, to: Vec2, filter: &SpatialQueryFilter) -> bool {
         blocked_by_cross_section(&self.spatial, &self.sections, from, to, filter)
     }
+}
+
+/// Longest distance (m) between the spots [`Surroundings::beam_shows`] checks along a beam.
+const BEAM_SPOT_SPACING: f32 = 2.0;
+
+/// Spots spread evenly along a beam. None sits at its very end, which lies on the surface of
+/// what it holds and might count as hidden by it.
+fn beam_spots(from: Vec2, to: Vec2) -> impl Iterator<Item = Vec2> {
+    let count = (from.distance(to) / BEAM_SPOT_SPACING).ceil().max(1.0) as usize;
+    (0..count).map(move |index| from.lerp(to, (index as f32 + 0.5) / count as f32))
 }
 
 pub(crate) fn plugin(app: &mut App) {

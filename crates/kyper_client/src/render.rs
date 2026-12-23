@@ -90,7 +90,7 @@ const DUST_MOTE_TILE: f32 = 40.0;
 use crate::{
     LocalShip, LocalShips,
     camera::PlayerView,
-    glimpse::DrawnClarity,
+    glimpse::{BeamClarity, DrawnClarity},
     guards::{GuardModelAssets, insert_guard_model},
     gun::Barrel,
     icons::accent_color,
@@ -175,8 +175,7 @@ pub fn plugin(app: &mut App) {
                     .chain(),
                 toggle_reveal_all,
                 apply_sight.after(crate::glimpse::ease_drawn_clarity),
-                draw_beams::<0>,
-                draw_beams::<1>,
+                (draw_beams::<0>, draw_beams::<1>).after(crate::glimpse::ease_beam_clarity),
                 light_beams,
                 blink_mines,
                 point_seeker_flames,
@@ -2501,19 +2500,16 @@ fn draw_zone_rim<const VIEW: usize>(
     }
 }
 
-/// Beams of the ships, grapplers and scavengers the view's player sees; an attached one only
-/// if they see its target too, so it doesn't give away where something hidden is. Targets
-/// that are always visible (rocks, derelicts, transports: not `Observable`) never hide it.
+/// The beams each view has in view ([`BeamClarity`]), of ships, grapplers and scavengers
+/// alike, with what flows along them. The holder and the target may be hidden and stay so.
 /// They use the interpolated `Transform`s so the line stays glued to the meshes.
 fn draw_beams<const VIEW: usize>(
     mut gizmos: Gizmos<SightGizmos<VIEW>>,
-    sight: LocalSight,
     views: Query<&PlayerView>,
     time: Res<Time>,
     config: Res<BeamConfig>,
-    holders: Query<(Entity, &TractorBeam, &Transform)>,
+    holders: Query<(Entity, &TractorBeam, &BeamClarity, &Transform)>,
     targets: Query<&Transform>,
-    observables: Query<(), With<Observable>>,
     holds: Query<(&Hold, &Salvage)>,
     hold_config: Res<HoldConfig>,
     inputs: Query<&ShipInput>,
@@ -2532,9 +2528,8 @@ fn draw_beams<const VIEW: usize>(
             .iter()
             .any(|(ship, lock)| ship.0 == holder && *lock == BeamLock::Locked)
     };
-    for (holder, beam, holder_tf) in &holders {
-        // A beam fades with its holder (and with what it holds, if that can hide).
-        let mut fade = sight.clarity(view, holder);
+    for (holder, beam, clarity, holder_tf) in &holders {
+        let fade = clarity.of_view(view);
         if fade <= 0.0 {
             continue;
         }
@@ -2561,12 +2556,6 @@ fn draw_beams<const VIEW: usize>(
                 tension,
                 ..
             } => {
-                if observables.contains(target) {
-                    fade = fade.min(sight.clarity(view, target));
-                    if fade <= 0.0 {
-                        continue;
-                    }
-                }
                 let Ok(target_tf) = targets.get(target) else {
                     continue;
                 };
@@ -2659,7 +2648,8 @@ const BEAM_LIGHT_BRIGHTNESS: f32 = 0.15;
 const TAUT_BEAM_LIGHT_COLOR: LinearRgba = LinearRgba::rgb(1.6, 0.5, 0.35);
 
 /// One of the [`BEAM_LIGHTS`] of a tractor beam, the `index`th from its holder; a child of
-/// the holder, so it shows only in the views that draw the holder.
+/// the holder, so it shows only in the views that draw the holder. The beam itself shows
+/// without it: a glow would light up what is hidden.
 #[derive(Component)]
 struct BeamLight {
     index: usize,
@@ -2678,8 +2668,8 @@ fn add_beam_lights(add: On<Add<TractorBeam>>, mut commands: Commands) {
 }
 
 /// Spreads each attached beam's lights between its holder and its anchor. A target that can
-/// hide dims them as faintly as the local views draw it, so the light doesn't point out
-/// something hidden (`draw_beams` leaves the beam out for the same reason).
+/// hide dims them as faintly as the local views draw it, so they don't light up a hidden
+/// thing's surroundings.
 fn light_beams(
     sight: LocalSight,
     views: Query<&PlayerView>,

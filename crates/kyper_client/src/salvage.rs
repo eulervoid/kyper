@@ -11,6 +11,7 @@ use kyper_sim::prelude::*;
 
 use crate::button_labels::ButtonLabels;
 use crate::camera::PlayerView;
+use crate::glimpse::BeamClarity;
 use crate::hud::HudPrompts;
 use crate::input::ControlledShip;
 use crate::lighting::{
@@ -514,19 +515,19 @@ fn watch_salvage(
 }
 
 /// Reeled loot slides from the hatch to the beam's anchor, then along the beam into the
-/// ship, faster as it goes. It shows only in the views that see the ship.
+/// ship, faster as it goes. It shows in the views that draw the beam or the ship.
 fn move_reeled_loot(
     time: Res<Time>,
     sight: LocalSight,
     mut loot: Query<(Entity, &ReeledLoot, &mut Transform, &mut Visibility)>,
-    ships: Query<(&Transform, &TractorBeam), Without<ReeledLoot>>,
+    ships: Query<(&Transform, &TractorBeam, &BeamClarity), Without<ReeledLoot>>,
     derelicts: Query<(&Derelict, &Transform), Without<ReeledLoot>>,
     mut commands: Commands,
 ) {
     let now = time.elapsed_secs();
     for (entity, reeled, mut transform, mut visibility) in &mut loot {
         let progress = (now - reeled.started_secs) / REEL_SECS;
-        let (Ok((ship_transform, beam)), Ok((derelict, derelict_transform))) =
+        let (Ok((ship_transform, beam, beam_clarity)), Ok((derelict, derelict_transform))) =
             (ships.get(reeled.ship), derelicts.get(reeled.body))
         else {
             commands.entity(entity).despawn();
@@ -572,8 +573,8 @@ fn move_reeled_loot(
         };
         transform.translation = position.extend(BEAM_Z);
         visibility.set_if_neq(Visibility::Inherited);
-        commands
-            .entity(entity)
-            .insert(sight.layers_drawing(reeled.ship));
+        commands.entity(entity).insert(sight.layers_where(|view| {
+            beam_clarity.of_view(view) > 0.0 || sight.draws(view, reeled.ship)
+        }));
     }
 }

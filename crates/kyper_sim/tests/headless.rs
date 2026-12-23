@@ -3956,6 +3956,44 @@ fn a_headlight_shows_past_a_rock_without_its_ship() {
     assert!(!light_shows(&mut app), "shining at the rock");
 }
 
+/// A tractor beam is in view if any part of it is within range and past the rock, however
+/// dark it is there.
+#[test]
+fn a_beam_shows_where_no_cross_section_hides_it() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = empty_app();
+    spawn_test_asteroid(&mut app, Vec2::ZERO, 8.0);
+    app.update();
+    let mut shows = |from: Vec2, to: Vec2, range: f32| {
+        app.world_mut()
+            .run_system_once(move |surroundings: Surroundings| {
+                surroundings.beam_shows(from, to, Vec2::new(-30.0, 0.0), range)
+            })
+            .unwrap()
+    };
+    let behind_rock = Vec2::new(15.0, 0.0);
+    assert!(
+        !shows(behind_rock, Vec2::new(45.0, 0.0), 100.0),
+        "wholly behind"
+    );
+    assert!(
+        shows(behind_rock, Vec2::new(15.0, 38.0), 100.0),
+        "partly past it"
+    );
+    assert!(
+        shows(Vec2::new(15.0, 38.0), behind_rock, 100.0),
+        "either way round"
+    );
+    assert!(
+        !shows(behind_rock, Vec2::new(15.0, 38.0), 40.0),
+        "out of range"
+    );
+    assert!(
+        shows(Vec2::new(-20.0, 0.0), Vec2::new(-8.0, 0.0), 100.0),
+        "held onto the rock's near side"
+    );
+}
+
 fn contacts(app: &App, observer: Entity) -> Vec<kyper_sim::light::Contact> {
     app.world().get::<Sight>(observer).unwrap().contacts.clone()
 }

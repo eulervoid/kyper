@@ -780,4 +780,118 @@ mod tests {
         assert_eq!(of, Breakable::Grappler);
         assert!(at.length() < 100.0, "the one nearby: {at}");
     }
+
+    /// A rival behind a rock, out of hearing, tows a canister that another rock hides. Both are
+    /// sent only while part of the beam between them is in view, and are never seen.
+    #[test]
+    fn a_hidden_ship_is_sent_while_its_beam_is_in_view() {
+        use crate::interest::{Interest, LINGER_TICKS};
+        use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_bundle};
+        use kyper_sim::canister::canister_bundle;
+        use kyper_sim::megastructure::MegastructureSegment;
+
+        let (mut server, mut client, ship) = joined_match();
+        let world = server.world_mut();
+        let field: Vec<Entity> = world
+            .query_filtered::<Entity, (
+                Or<(
+                    With<Asteroid>,
+                    With<Observable>,
+                    With<Derelict>,
+                    With<MegastructureSegment>,
+                )>,
+                Without<Ship>,
+            )>()
+            .iter(world)
+            .collect();
+        for entity in field {
+            world.despawn(entity);
+        }
+        let rock_config = world.resource::<AsteroidFieldConfig>().clone();
+        for (at, radius) in [(Vec2::new(25.0, 0.0), 8.0), (Vec2::new(25.0, 21.0), 5.0)] {
+            let shape = AsteroidShape::procedural(7, radius);
+            world.spawn(asteroid_bundle(shape, &rock_config, at, 0.0));
+        }
+        let ship_config = world.resource::<ShipConfig>().clone();
+        let rival = spawn_ship(&mut world.commands(), &ship_config, Vec2::new(45.0, 0.0));
+        world.flush();
+        let canister_config = world.resource::<CanisterConfig>().clone();
+        let canister = world
+            .spawn(canister_bundle(
+                &canister_config,
+                Canister {
+                    crystals: Crystals::default(),
+                },
+                Vec2::new(45.0, 36.0),
+                Rot2::IDENTITY,
+            ))
+            .id();
+
+        let fire = |server: &mut App, aim: Vec2, beam: bool| {
+            server.world_mut().entity_mut(rival).insert(ShipInput {
+                aim,
+                beam,
+                ..default()
+            });
+        };
+        let sent = |server: &mut World| {
+            let interest = server.query::<&Interest>().single(server).unwrap();
+            [rival, canister].map(|entity| interest.shows(entity))
+        };
+        let tick = |server: &World| server.resource::<SimTick>().0;
+        let assert_unseen = |server: &World, client: &World| {
+            let sight = server.get::<Sight>(ship).unwrap();
+            assert_eq!(sight.clarity(rival), 0.0);
+            if let (Some(ship), Some(rival)) = (on_client(client, ship), on_client(client, rival)) {
+                let sight = client.get::<Sight>(ship);
+                assert!(sight.is_none_or(|sight| sight.clarity(rival) == 0.0));
+            }
+        };
+
+        // Behind the rock all along: no reason to send it.
+        fire(&mut server, Vec2::X, true);
+        update_until(
+            &mut server,
+            &mut client,
+            "the start to pass",
+            |server, _| {
+                sent(server) == [false; 2]
+                    && matches!(
+                        server.get::<TractorBeam>(rival),
+                        Some(TractorBeam::Searching { .. })
+                    )
+            },
+        );
+        let started = tick(server.world());
+        update_until(
+            &mut server,
+            &mut client,
+            "a second to pass",
+            |server, client| {
+                assert_eq!(sent(server), [false; 2], "its beam is out of view");
+                assert_unseen(server, client);
+                tick(server) > started + LINGER_TICKS
+            },
+        );
+
+        // Onto the canister, past the edge of the rock.
+        fire(&mut server, Vec2::Y, true);
+        update_until(&mut server, &mut client, "both ends", |server, client| {
+            assert_unseen(server, client);
+            on_client(client, rival).is_some_and(|rival| {
+                let beam = client.get::<TractorBeam>(rival);
+                on_client(client, canister).is_some()
+                    && beam.and_then(TractorBeam::target) == on_client(client, canister)
+            })
+        });
+
+        fire(&mut server, Vec2::Y, false);
+        let released = tick(server.world());
+        update_until(&mut server, &mut client, "both to go", |server, client| {
+            assert_unseen(server, client);
+            on_client(client, rival).is_none() && on_client(client, canister).is_none()
+        });
+        let lingered = tick(server.world()) - released;
+        assert!(lingered >= LINGER_TICKS - 8, "{lingered}");
+    }
 }

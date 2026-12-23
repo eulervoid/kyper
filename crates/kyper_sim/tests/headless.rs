@@ -6655,7 +6655,7 @@ fn goal_name(goal: AiGoal) -> &'static str {
 /// the seeds 1 to `KYPER_SCORECARD_SEEDS` (16), as many at once as the machine has cores,
 /// and prints the mean, spread and range of each measure over the seeds.
 /// `KYPER_SCORECARD_DETAIL=1` also prints each seed's numbers, to see which seeds a change
-/// moved. Run with `--release -- --ignored --nocapture`.
+/// moved; `KYPER_SCORECARD_RIG_CHANCE` sets the odds of a starting rig. Run with `--release -- --ignored --nocapture`.
 #[test]
 #[ignore]
 fn ai_scorecard() {

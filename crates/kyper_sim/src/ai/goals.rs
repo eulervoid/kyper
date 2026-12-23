@@ -37,7 +37,7 @@ use crate::fitting::Fitting;
 use crate::grappler::Grappler;
 use crate::guards::{GuardConfig, GuardScout, GuardShip, firepower};
 use crate::health::{Health, Shield};
-use crate::hold::{Hold, HoldConfig};
+use crate::hold::{Hold, HoldConfig, Thing};
 use crate::inventory::InventoryConfig;
 use crate::item::{ItemConfig, ItemKind, ItemUse};
 use crate::light::{Contact, ContactKind, Exposure, LightConfig, Sight};
@@ -160,7 +160,7 @@ struct Situation<'a> {
     sense: LootSense<'a>,
     /// The weapon it fights with ([`combat_weapon`]).
     weapon: WeaponKind,
-    /// How full its hold is (0..1).
+    /// How full its hold is (0..1), a mining rig aboard left out.
     fill: f32,
     /// How many more crystals it can take.
     crystal_room: u32,
@@ -336,7 +336,7 @@ pub(crate) fn choose_goals(
                 gear_worth: config.gear_worth,
             },
             weapon,
-            fill: hold.fill(&world.hold_config),
+            fill: fill_without_rig(hold, &world.hold_config),
             crystal_room: hold.room_for_crystals(&world.hold_config),
             cargo_credits: cargo_credits(hold, mounts),
             drill,
@@ -401,6 +401,15 @@ fn nearest(here: Vec2, candidates: impl Iterator<Item = (Entity, Vec2)>) -> Opti
     candidates
         .map(|(entity, p)| (entity, p.distance(here)))
         .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// How full `hold` is (0..1) with what the pilot collects. A mining rig is heavy, and counted
+/// in, it would send the pilot home with that many crystals less.
+fn fill_without_rig(hold: &Hold, config: &HoldConfig) -> f32 {
+    let rig = Thing::Item(ItemKind::MiningRig);
+    let rigs_grams = hold.count(ItemKind::MiningRig) * config.grams(rig);
+    let load = hold.load_grams(config).saturating_sub(rigs_grams);
+    (load as f32 / hold.capacity_grams().max(1) as f32).min(1.0)
 }
 
 /// Credits of the crystals in `hold` and in the canisters on `mounts`.

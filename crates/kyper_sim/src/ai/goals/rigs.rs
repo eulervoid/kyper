@@ -131,8 +131,7 @@ pub(super) fn settings(
             let is_free = !world.rigs.iter().any(|rig| drills_on(rig, *rock));
             ready
                 && is_free
-                && (std::env::var_os("NOBEST").is_some()
-                    || own_vein.is_some_and(|own_vein| own_vein != *rock))
+                && own_vein.is_some_and(|own_vein| own_vein != *rock)
                 && deposit.reserve > 0
                 && position.0.distance(situation.here) <= config.mine_range
         })
@@ -156,7 +155,7 @@ pub(super) fn settings(
 }
 
 /// With the hold full enough to leave, first by its rig for the canisters that are due by
-/// the time it gets there, or soon after. Not once it is on its way out.
+/// the time it gets there. Not once it is on its way out.
 pub(super) fn fetch_before_leaving(
     situation: &Situation,
     world: &GoalWorld,
@@ -168,9 +167,6 @@ pub(super) fn fetch_before_leaving(
         AiGoal::CallTransport { .. } | AiGoal::Evacuate { .. }
     );
     let rig = situation.rig?;
-    if std::env::var_os("NOFETCH").is_some() {
-        return None;
-    }
     if leaving || situation.fill < config.evacuate_fill || !situation.enemies.is_empty() {
         return None;
     }

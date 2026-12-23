@@ -641,7 +641,7 @@ impl Carrier<'_> {
         );
         // Where it drifts to in the next second, before it has turned away.
         let drifts_into_it = (self.here + self.velocity).distance(pose.translation) < RIG_CLEARANCE;
-        (std::env::var_os("NOROOM").is_some() || in_the_way.is_empty() && !drifts_into_it)
+        (in_the_way.is_empty() && !drifts_into_it)
             .then(|| Launch::along(ItemKind::MiningRig, self.turret.direction()))
     }
 }

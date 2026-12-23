@@ -1007,9 +1007,7 @@ fn show_details(
                     false => format!("BUYS FOR {buy} CR, SELLS FOR {sell} CR"),
                 };
                 let kilograms = profiles.hold_config.grams(thing) as f32 / 1000.0;
-                let power = catalog::power_fact(thing)
-                    .map_or(String::new(), |power| format!("   {power}"));
-                format!("{trade}   WEIGHS {kilograms:.2} KG{power}")
+                format!("{trade}   WEIGHS {kilograms:.2} KG")
             }
         };
         ui::set_text(&mut text, shown);

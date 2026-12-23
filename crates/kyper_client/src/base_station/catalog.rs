@@ -84,7 +84,7 @@ pub(super) fn description(thing: Thing) -> &'static str {
             "TWO NOZZLES SIDE BY SIDE: THE MOST THRUST OF ANY ENGINE. HEAVY, SO THE SHIP TURNS SLOWER."
         }
         Thing::Module(Module::Engine(Engine::Vectored)) => {
-            "A LARGE ENGINE WHOSE NOZZLE SWIVELS: IT ALSO TURNS AND STRAFES THE SHIP. DRAWS POWER."
+            "A LARGE ENGINE WHOSE NOZZLE SWIVELS: IT ALSO TURNS AND STRAFES THE SHIP."
         }
         Thing::Module(Module::Jets(Jets::Basic)) => {
             "MANOEUVRING JETS ON THE FLANKS: THEY PUSH THE SHIP SIDEWAYS AND TURN IT."
@@ -93,21 +93,8 @@ pub(super) fn description(thing: Thing) -> &'static str {
             "MORE THAN TWICE THE THRUST, FOR A LITTLE MORE WEIGHT: QUICKER TURNS AND STRAFING."
         }
         Thing::Module(Module::Jets(Jets::Vectored)) => {
-            "JETS ON GIMBALS: THEY PUSH FORWARDS AND BACKWARDS TOO, NOT JUST SIDEWAYS. THEY DRAW POWER."
+            "JETS ON GIMBALS: THEY PUSH FORWARDS AND BACKWARDS TOO, NOT JUST SIDEWAYS."
         }
-    }
-}
-
-/// What a module that draws power draws, or a core supplies.
-pub(super) fn power_fact(thing: Thing) -> Option<String> {
-    match thing {
-        Thing::Module(Module::Core(core)) => {
-            Some(format!("SUPPLIES {} POWER", core.power_budget()))
-        }
-        Thing::Module(module) if module.power() > 0 => {
-            Some(format!("DRAWS {} POWER", module.power()))
-        }
-        Thing::Module(_) | Thing::Item(_) | Thing::Weapon(_) => None,
     }
 }
 
@@ -143,6 +130,15 @@ pub(super) fn usage(thing: Thing, buttons: &UseButtons) -> String {
             "FIT IT, OR CARRY IT AS A SPARE. {} FIRES THE FITTED WEAPON, {} SWAPS IN THE NEXT SPARE.",
             buttons.fire, buttons.swap_weapon
         ),
-        Thing::Module(_) => "PART OF THE SHIP, AND LOST WITH IT.".into(),
+        Thing::Module(module) => {
+            let lost = "PART OF THE SHIP, AND LOST WITH IT.";
+            match (module, module.power()) {
+                (Module::Core(core), _) => {
+                    format!("SUPPLIES {} POWER. {lost}", core.power_budget())
+                }
+                (_, 0) => lost.into(),
+                (_, power) => format!("DRAWS {power} POWER. {lost}"),
+            }
+        }
     }
 }

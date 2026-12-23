@@ -18,7 +18,7 @@ use bevy::{
     anti_alias::{fxaa::Fxaa, taa::TemporalAntiAliasing},
     core_pipeline::prepass::{MotionVectorPrepass, NormalPrepass},
     light::ShadowFilteringMethod,
-    pbr::ScreenSpaceAmbientOcclusion,
+    pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel},
     prelude::*,
 };
 
@@ -110,7 +110,11 @@ fn apply_graphics_mode(
                 camera.remove::<Fxaa>().insert((
                     TemporalAntiAliasing::default(),
                     ShadowFilteringMethod::Temporal,
-                    ScreenSpaceAmbientOcclusion::default(),
+                    ScreenSpaceAmbientOcclusion {
+                        // `High`, Bevy's default, takes twice as long and looks the same.
+                        quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Medium,
+                        ..default()
+                    },
                 ));
             }
             GraphicsMode::Eco => {

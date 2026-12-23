@@ -33,11 +33,11 @@ const STREAK_SECS: f32 = 0.08;
 /// ...and as wide as the gem.
 const STREAK_WIDTH: f32 = 2.0 * PICKUP_GEM_RADIUS;
 /// How bright the crystals in a rock glow, against their kind's colour.
-const ROCK_GLOW: f32 = 1.6;
+const ROCK_GLOW: f32 = 2.0;
 /// The light of the crystals in a rock shines from its middle, this far (m) past its surface.
 /// One per rock: every light costs per pixel.
 const ROCK_LIGHT_REACH: f32 = 5.0;
-const ROCK_LIGHT_BRIGHTNESS: f32 = 0.5;
+const ROCK_LIGHT_BRIGHTNESS: f32 = 1.0;
 const PICKUP_LIGHT: LightPool = LightPool {
     radius: 1.5,
     brightness: 0.15,

@@ -96,31 +96,49 @@ fn rock_surface(source: vec3<f32>, normal: vec3<f32>, instance_index: u32) -> Ro
 }
 
 /// Crystals fill the cracks between the rock's cells, the wider (share of a cell) the thicker
-/// they grow there...
-const CRYSTAL_CRACK_WIDTH: vec2<f32> = vec2(0.02, 0.2);
-/// ...and sit in it as flecks: this share of the cells of a finer pattern
-/// (`CRYSTAL_FLECK_SCALE` times smaller), filled up to near their edges.
-const CRYSTAL_FLECK_SHARE: f32 = 0.22;
-const CRYSTAL_FLECK_SCALE: f32 = 2.3;
+/// they grow there, none where they hardly grow...
+const CRYSTAL_CRACK_WIDTH: f32 = 0.11;
+/// ...and sit in the rock as flecks: this share of the cells of a finer pattern
+/// (`CRYSTAL_FLECK_SCALE` times smaller), filled up to this far (share of a cell) from their
+/// edges.
+const CRYSTAL_FLECK_SHARE: f32 = 0.16;
+const CRYSTAL_FLECK_SCALE: f32 = 3.0;
+const CRYSTAL_FLECK_INSET: f32 = 0.22;
 /// How far (m) the cracks wander off the cells' straight edges.
-const CRYSTAL_WARP: f32 = 0.9;
+const CRYSTAL_WARP: f32 = 1.6;
+/// The rock around them glows faintly: this bright against the crystals, fading out this far
+/// (share of a cell) from them.
+const CRYSTAL_HALO: f32 = 0.16;
+const CRYSTAL_HALO_REACH: f32 = 0.16;
 /// How dark the crystals' own surface is, which shows once they glow no more.
-const CRYSTAL_GLASS: f32 = 0.12;
+const CRYSTAL_GLASS: f32 = 0.05;
 
-/// How much of a rock's surface at `source` is crystal (0..1).
-fn crystal_cover(source: vec3<f32>) -> f32 {
+/// The crystals on a rock's surface: how much of it is crystal (0..1), and how brightly it
+/// glows.
+struct CrystalSurface {
+    cover: f32,
+    glow: f32,
+}
+
+fn crystal_surface(source: vec3<f32>) -> CrystalSurface {
     let bend = textureSample(rock_texture, rock_sampler, source / ROCK_PERIOD * 0.7 + 0.21).rgb - 0.5;
     let at = (source + bend * CRYSTAL_WARP) / ROCK_PERIOD;
     let cells = textureSample(crystal_texture, rock_sampler, at);
     let flecks = textureSample(crystal_texture, rock_sampler, at * CRYSTAL_FLECK_SCALE + 0.43);
-    let width = mix(CRYSTAL_CRACK_WIDTH.x, CRYSTAL_CRACK_WIDTH.y, smoothstep(0.35, 0.7, cells.g));
+    let growth = smoothstep(0.38, 0.72, cells.g);
+    let width = CRYSTAL_CRACK_WIDTH * growth;
     // Soft over a pixel, so they don't flicker from afar.
-    let crack_blur = max(fwidth(cells.r), 0.03);
-    let crack = 1.0 - smoothstep(width - crack_blur, width + crack_blur, cells.r);
+    let crack_blur = max(fwidth(cells.r), 0.02);
+    let crack = (1.0 - smoothstep(width - crack_blur, width + crack_blur, cells.r))
+        * smoothstep(0.0, 0.25, growth);
     let fleck_blur = max(fwidth(flecks.r), 0.05);
     let fleck = step(1.0 - CRYSTAL_FLECK_SHARE, flecks.b)
-        * smoothstep(0.12 - fleck_blur, 0.12 + fleck_blur, flecks.r);
-    return max(crack, fleck);
+        * smoothstep(CRYSTAL_FLECK_INSET - fleck_blur, CRYSTAL_FLECK_INSET + fleck_blur, flecks.r);
+    let halo = CRYSTAL_HALO * exp(-max(cells.r - width, 0.0) / CRYSTAL_HALO_REACH) * growth;
+    var crystals: CrystalSurface;
+    crystals.cover = max(crack, fleck);
+    crystals.glow = max(crystals.cover, halo);
+    return crystals;
 }
 
 /// The occluder id of the body a mesh belongs to (`occluder_id` in `slice_rows.rs`), in
@@ -158,12 +176,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * rock.tint, pbr_input.material.base_color.a);
             sky = rock_sky_light(rock.normal);
             if params.crystals.a > 0.0 {
-                let cover = crystal_cover(vec3(in.uv, in.uv_b.x));
+                let crystals = crystal_surface(vec3(in.uv, in.uv_b.x));
                 pbr_input.material.base_color = vec4(
-                    mix(pbr_input.material.base_color.rgb, vec3(CRYSTAL_GLASS), cover),
+                    mix(pbr_input.material.base_color.rgb, vec3(CRYSTAL_GLASS), crystals.cover),
                     pbr_input.material.base_color.a,
                 );
-                crystal_glow = params.crystals.rgb * cover;
+                crystal_glow = params.crystals.rgb * crystals.glow;
             }
         }
     }

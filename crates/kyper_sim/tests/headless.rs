@@ -4737,27 +4737,40 @@ fn ai_searches_where_it_lost_an_enemy_and_finds_it() {
 /// that is a little longer. One that doesn't mind the light flies straight on.
 #[test]
 fn ai_takes_the_dark_way_when_it_is_hardly_longer() {
+    use avian2d::prelude::SpatialQueryFilter;
+    use bevy::ecs::system::RunSystemOnce;
+    use kyper_sim::concealment::Surroundings;
     let ticks_in_shadow = |light_cost: f32| {
         let mut app = empty_app();
         app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
         app.world_mut().resource_mut::<AiConfig>().light_cost = light_cost;
-        // Its shadow lies along y = 2..18, on the -X side.
-        spawn_test_asteroid(&mut app, Vec2::new(0.0, 10.0), 8.0);
-        let ai = spawn_test_ai(&mut app, Vec2::new(-10.0, 0.0));
+        // Low enough that the rock's shadow lies all along the way, some metres beside it.
+        app.world_mut().resource_mut::<LightConfig>().star_elevation = 0.04;
+        spawn_test_asteroid(&mut app, Vec2::new(0.0, 6.0), 8.0);
+        let ai = spawn_test_ai(&mut app, Vec2::new(-12.0, 0.0));
         app.world_mut().get_mut::<AiPilot>(ai).unwrap().goal = AiGoal::Wander {
             point: Vec2::new(-70.0, 0.0),
         };
         let mut in_shadow = 0;
         for _ in 0..64 * 8 {
             app.update();
-            if (4.0..16.0).contains(&pos(&app, ai).y) {
+            let here = pos(&app, ai);
+            let light = app
+                .world_mut()
+                .run_system_once(move |surroundings: Surroundings| {
+                    surroundings.light_at(here, &SpatialQueryFilter::default())
+                })
+                .unwrap();
+            if light < 0.5 {
                 in_shadow += 1;
             }
         }
         assert!(pos(&app, ai).x < -40.0, "gets on: {}", pos(&app, ai));
         in_shadow
     };
-    assert_eq!(ticks_in_shadow(0.0), 0);
+    // Right behind the rock, at the start.
+    let straight_on = ticks_in_shadow(0.0);
+    assert!(straight_on < 16, "{straight_on} ticks in the shadow");
     let in_shadow = ticks_in_shadow(AiConfig::default().light_cost);
     assert!(in_shadow > 64, "{in_shadow} ticks in the shadow");
 }

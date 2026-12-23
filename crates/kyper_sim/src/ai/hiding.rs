@@ -201,7 +201,7 @@ impl HidingPlaces<'_, '_> {
             .min_by(|a, b| cost(*a).total_cmp(&cost(*b)))
     }
 
-    /// Plans the way from `here` to `to`: by a place to the side if the way through it is
+    /// Plans the way from `here` to `to`: by places to the side if the way through them is
     /// darker by enough to make up for its length. A lit metre counts as `light_cost` more
     /// metres, one that one of the `watchers` could see the pilot on, twice that on
     /// top. `last` is the way it took so far, which it keeps to unless another is clearly
@@ -230,29 +230,50 @@ impl HidingPlaces<'_, '_> {
                 .sum();
             from.distance(to) * (1.0 + light_cost * light / count as f32)
         };
+        let direct = cost(here, target);
         let kept = last.and_then(|way| way.via).filter(|via| {
             // Not one it passed.
             (*via - here).dot(ahead) > 0.0 && via.distance(here) > 5.0
         });
-        // Places to the side, to get out of someone's sight, and the dark ones about.
-        let others = [0.35, 0.65]
+        // Alongside the direct way for a part of it, to follow a shadow or stay out of
+        // someone's sight, or by one of the dark places about.
+        let alongside = [(0.15, 0.5), (0.15, 0.85), (0.5, 0.85)]
             .into_iter()
-            .flat_map(|along| {
-                [0.12, -0.12, 0.25, -0.25].map(|across| here + ahead * along + side * across)
-            })
-            .chain(self.dark_spots(here.midpoint(target), ahead.length() * 0.5));
-        let direct = cost(here, target);
+            .flat_map(|(enter, leave)| {
+                [0.12, -0.12, 0.25, -0.25].map(|across| {
+                    let aside = here + side * across;
+                    (aside + ahead * enter, aside + ahead * leave)
+                })
+            });
+        let by_dark_spot = self
+            .dark_spots(here.midpoint(target), ahead.length() * 0.5)
+            .into_iter()
+            .map(|spot| (spot, spot));
         let via = kept
-            .map(|via| (via, 0.9))
+            .map(|via| ((via, via), 0.9))
             .into_iter()
-            .chain(others.map(|via| (via, 1.0)))
+            .chain(alongside.chain(by_dark_spot).map(|way| (way, 1.0)))
             // The detour alone may rule it out already.
-            .filter(|(via, _)| here.distance(*via) + via.distance(target) < direct)
-            .filter(|(via, _)| self.is_clear(here, *via) && self.is_clear(*via, target))
-            .map(|(via, bias)| (via, (cost(here, via) + cost(via, target)) * bias))
+            .filter(|((enter, leave), _)| {
+                here.distance(*enter) + enter.distance(*leave) + leave.distance(target) < direct
+            })
+            .filter(|((enter, leave), _)| {
+                self.is_clear(here, *enter)
+                    && self.is_clear(*enter, *leave)
+                    && self.is_clear(*leave, target)
+            })
+            .map(|((enter, leave), bias)| {
+                let along = if enter == leave {
+                    0.0
+                } else {
+                    cost(enter, leave)
+                };
+                let total = cost(here, enter) + along + cost(leave, target);
+                (enter, total * bias)
+            })
             .min_by(|a, b| a.1.total_cmp(&b.1))
-            .filter(|(_, cost)| *cost < direct * 0.97)
-            .map(|(via, _)| via);
+            .filter(|(_, total)| *total < direct * 0.97)
+            .map(|(enter, _)| enter);
         QuietWay {
             to,
             via,

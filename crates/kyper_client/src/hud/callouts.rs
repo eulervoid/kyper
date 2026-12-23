@@ -10,7 +10,8 @@
 //! Only what the view draws gets one (PLAN §7.3): a pickup is drawn wherever its ship has
 //! a line of sight to it (it is fogged out of sight, like the rest of the plane), a
 //! canister as clearly as its [`DrawnClarity`](crate::glimpse::DrawnClarity) says. Callouts fade in and out with
-//! distance, and only the nearest few show.
+//! distance, and only the nearest few show. One that would lie under the open inventory
+//! overlay fades out: the overlay is see-through, and lists what is in reach itself.
 //!
 //! The label goes to the side of the thing away from the ship, so it never covers it;
 //! labels on the same side stack outwards from the ship instead of overlapping, their
@@ -26,6 +27,7 @@ use crate::button_labels::ButtonLabels;
 use crate::camera::{PlayerView, ViewUi};
 use crate::icons::{Icon, IconNode, accent_color};
 use crate::input::{ControlledShip, InventoryWorld, TAKE_BUTTON, TAKE_KEY};
+use crate::inventory_overlay::OverlayNodes;
 use crate::render::{CRYSTAL_COLOR, LOOSE_MODULE_COLOR, LocalSight, crystal_color};
 use crate::roster::InputDevice;
 use crate::ui::{self, UiFont, colors};
@@ -224,6 +226,12 @@ fn stack_shelves(points: &[Vec2], side: Side, rise: Rise) -> Vec<f32> {
     shelves
 }
 
+/// Whether any of a callout on the thing at `point` with its label at `label` lies under the
+/// overlay's `frame`. Goes by the box around both, so the leader between them counts too.
+fn is_covered(point: Vec2, label: Rect, frame: Rect) -> bool {
+    !label.union_point(point).intersect(frame).is_empty()
+}
+
 /// A callout placed this frame: where its thing is on screen, and its parts to lay out.
 struct Placed {
     screen: Vec2,
@@ -278,7 +286,9 @@ fn update_callouts(
     ships: Query<(&GlobalTransform, &Hold, &TractorBeam, &Clamp), Without<ShipInactive>>,
     pickups: Query<(Entity, &Pickup, &PickupState, &GlobalTransform)>,
     canisters: Query<(Entity, &Canister, &GlobalTransform)>,
-    mut callouts: Query<(Entity, &mut Callout, &ViewUi, &mut Node)>,
+    overlays: OverlayNodes,
+    mut callouts: Query<(Entity, &mut Callout, &ViewUi, &mut Node, &UiGlobalTransform)>,
+    laid_out: Query<(&ComputedNode, &UiGlobalTransform), With<CalloutPart>>,
     mut parts: Query<
         (
             &mut Node,
@@ -306,7 +316,7 @@ fn update_callouts(
     for (camera_entity, view, camera, camera_transform) in &views {
         let Ok((ship_transform, hold, beam, clamp)) = ships.get(view.ship) else {
             // Out of play, the ship picks nothing up.
-            for (callout_entity, _, target, _) in &callouts {
+            for (callout_entity, _, target, ..) in &callouts {
                 if target.0 == camera_entity {
                     commands.entity(callout_entity).despawn();
                 }
@@ -372,7 +382,8 @@ fn update_callouts(
 
         // Ease the callouts there are, and drop those that faded out or lost their thing.
         let mut placed: Vec<Placed> = Vec::new();
-        for (callout_entity, mut callout, target, mut node) in &mut callouts {
+        let overlay_frame = overlays.frame_rect(camera_entity);
+        for (callout_entity, mut callout, target, mut node, transform) in &mut callouts {
             if target.0 != camera_entity {
                 continue;
             }
@@ -384,7 +395,23 @@ fn update_callouts(
                 .iter()
                 .position(|(entity, ..)| *entity == callout.target)
                 .map(|index| wanted.swap_remove(index).2);
-            callout.shown += (strength.unwrap_or(0.0) - callout.shown).clamp(-fade_step, fade_step);
+            // By where it was last laid out. It keeps its place in the stack while covered, so
+            // the others stay put.
+            let covered = overlay_frame.is_some_and(|frame| {
+                laid_out
+                    .get(callout.label)
+                    .is_ok_and(|(label, label_transform)| {
+                        let label =
+                            Rect::from_center_size(label_transform.translation, label.size());
+                        is_covered(transform.translation, label, frame)
+                    })
+            });
+            let goal = if covered {
+                0.0
+            } else {
+                strength.unwrap_or(0.0)
+            };
+            callout.shown += (goal - callout.shown).clamp(-fade_step, fade_step);
             if callout.shown <= 0.0 && strength.is_none() {
                 commands.entity(callout_entity).despawn();
                 continue;
@@ -689,6 +716,17 @@ mod tests {
         assert_eq!(rise_for(-3.0, None), Rise::Up);
         assert_eq!(rise_for(3.0, Some(Rise::Up)), Rise::Up);
         assert_eq!(rise_for(SIDE_HYSTERESIS + 1.0, Some(Rise::Up)), Rise::Down);
+    }
+
+    #[test]
+    fn callouts_reaching_under_the_overlay_are_covered() {
+        let frame = Rect::new(0.0, 100.0, 240.0, 600.0);
+        let label = |left: f32| Rect::new(left, 300.0, left + 100.0, 328.0);
+        // The label reaches under it, the thing is clear of it.
+        assert!(is_covered(Vec2::new(320.0, 350.0), label(180.0), frame));
+        // The thing lies under it, the label is clear of it.
+        assert!(is_covered(Vec2::new(230.0, 350.0), label(250.0), frame));
+        assert!(!is_covered(Vec2::new(360.0, 350.0), label(250.0), frame));
     }
 
     #[test]

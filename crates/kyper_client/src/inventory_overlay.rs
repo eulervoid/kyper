@@ -972,6 +972,17 @@ pub struct OverlayNodes<'w, 's> {
 }
 
 impl OverlayNodes<'_, '_> {
+    /// Where the open overlay of the view of `camera` lies (physical px in the window), as last
+    /// laid out.
+    pub fn frame_rect(&self, camera: Entity) -> Option<Rect> {
+        self.frames
+            .iter()
+            .find(|(.., target)| target.0 == camera)
+            .map(|(node, transform, _)| Rect::from_center_size(transform.translation, node.size()))
+            // A closed one has no size.
+            .filter(|rect| !rect.is_empty())
+    }
+
     /// What the cursor at `point` (logical px in the window) is on in the view of `camera`.
     pub fn cursor_over(&self, camera: Entity, point: Vec2) -> CursorOver {
         let on = |node: &ComputedNode, transform: &UiGlobalTransform| {

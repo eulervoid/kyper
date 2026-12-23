@@ -919,4 +919,29 @@ mod tests {
         let lingered = tick(server.world()) - released;
         assert!(lingered >= LINGER_TICKS - 8, "{lingered}");
     }
+
+    /// A client sees which of a ship's parts are damaged and broken, and its copy of the ship
+    /// gives as little as the server's.
+    #[test]
+    fn damaged_parts_arrive_on_the_client() {
+        let (mut server, mut client, ship) = joined_match();
+        update_until(&mut server, &mut client, "the ship", |_, client| {
+            on_client(client, ship).is_some_and(|copy| client.get::<PartConditions>(copy).is_some())
+        });
+        let shares = [0.0, 0.5];
+        server
+            .world_mut()
+            .get_mut::<PartConditions>(ship)
+            .expect("the ship's parts")
+            .set_shares(&shares);
+        update_until(&mut server, &mut client, "the damage", |server, client| {
+            let copy = on_client(client, ship).expect("the ship");
+            server.get::<PartConditions>(ship) == client.get::<PartConditions>(copy)
+                && server.get::<ShipOutput>(ship) == client.get::<ShipOutput>(copy)
+        });
+        let copy = on_client(client.world(), ship).expect("the ship");
+        let output = client.world().get::<ShipOutput>(copy).expect("its output");
+        let stats = client.world().get::<ShipStats>(copy).expect("its stats");
+        assert_ne!(output, &stats.whole);
+    }
 }

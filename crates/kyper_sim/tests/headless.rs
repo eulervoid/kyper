@@ -6180,6 +6180,39 @@ fn ai_leaves_with_a_half_full_hold_before_time_out() {
     assert!(extracted(&app), "goal: {:?}", ai_goal(&app, ai));
 }
 
+/// With its engine shot off, a pilot takes what it has home while its jets still get it there,
+/// instead of filling its hold.
+#[test]
+fn ai_goes_home_crippled() {
+    let mut app = empty_app();
+    app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
+    spawn_test_zone(&mut app, Vec2::new(60.0, 0.0));
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
+    app.update();
+    set_vein(&mut app, rock, CrystalKind::Common, 40);
+    let some = crystal_capacity(&app, ai) / 5;
+    load_crystals(&mut app, ai, some);
+    run_until(&mut app, 32, |_| false);
+    assert_eq!(ai_goal(&app, ai), AiGoal::Mine { asteroid: rock });
+
+    damage_parts(&mut app, ai, 1.0, is_engine);
+    run_until(&mut app, 32, |_| false);
+    assert!(
+        matches!(ai_goal(&app, ai), AiGoal::CallTransport { .. }),
+        "goal: {:?}",
+        ai_goal(&app, ai)
+    );
+    let extracted = |app: &App| {
+        matches!(
+            app.world().get::<ShipInactive>(ai),
+            Some(ShipInactive::Extracted { .. })
+        )
+    };
+    run_until(&mut app, 64 * 90, |app| extracted(app));
+    assert!(extracted(&app), "goal: {:?}", ai_goal(&app, ai));
+}
+
 /// Shortly before the Lockdown, a pilot with cargo worth it leaves; one with next to nothing
 /// goes on drilling.
 #[test]
@@ -10933,6 +10966,25 @@ fn ai_uses_a_repair_kit_when_the_hull_is_low() {
     }
     assert_eq!(health(&app, ai), app.world().get::<Health>(ai).unwrap().max);
     assert_eq!(item_count(&app, ai, ItemKind::RepairKit), 0);
+}
+
+/// A failing engine is worth a kit though the main parts are whole; a broken one isn't, as no
+/// kit brings it back.
+#[test]
+fn ai_repairs_a_failing_engine_but_not_a_broken_one() {
+    for (share, kits_left) in [(0.7, 0), (1.0, 1)] {
+        let mut app = empty_app();
+        let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+        give_items(&mut app, ai, ItemKind::RepairKit, 1);
+        app.update();
+        damage_parts(&mut app, ai, share, is_engine);
+        app.world_mut().get_mut::<Shield>(ai).unwrap().charge = 100.0;
+        for _ in 0..use_ticks(&app) + 32 {
+            app.update();
+        }
+        let left = item_count(&app, ai, ItemKind::RepairKit);
+        assert_eq!(left, kits_left, "engine damaged by {share}");
+    }
 }
 
 #[test]

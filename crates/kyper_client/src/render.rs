@@ -120,6 +120,7 @@ pub fn plugin(app: &mut App) {
         .add_observer(add_asteroid_visuals)
         .add_observer(add_projectile_visuals)
         .add_observer(add_pickup_visuals)
+        .add_systems(Update, hide_stowed_pickups)
         .add_observer(add_mine_visuals)
         .add_observer(add_mine_light)
         .add_observer(add_seeker_visuals)
@@ -1099,6 +1100,17 @@ fn add_pickup_visuals(
             models.insert_visuals(model, &mut shown, Some(accent));
         }
     });
+}
+
+/// A pickup a ship took is in its hold: hidden until the server's despawn arrives, and shown
+/// again if a rollback puts it back.
+fn hide_stowed_pickups(mut pickups: Query<(&PickupState, &mut Visibility), Changed<PickupState>>) {
+    for (state, mut visibility) in &mut pickups {
+        visibility.set_if_neq(match state {
+            PickupState::Loose => Visibility::Inherited,
+            PickupState::Stowed => Visibility::Hidden,
+        });
+    }
 }
 
 /// The warning light on top of a mine, blinking while the mine is live.
@@ -2539,7 +2551,9 @@ fn draw_beams<const VIEW: usize>(
                 let salvaging = hold.is_some_and(|(_, salvage)| {
                     salvage.hatch().is_some_and(|(body, _)| body == target)
                 });
-                let flow = match (unloading, salvaging || emptying) {
+                // A pickup flying into the hold (`inventory::take_pickups`).
+                let taking_in = beam.taking_in().is_some();
+                let flow = match (unloading, salvaging || emptying || taking_in) {
                     (true, _) => Some((from, anchor)),
                     (false, true) => Some((anchor, from)),
                     (false, false) => None,

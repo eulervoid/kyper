@@ -63,7 +63,7 @@ impl Default for PickupConfig {
 /// A loose pickup floating in space.
 #[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[reflect(Component)]
-#[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
+#[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running), PickupState)]
 pub enum Pickup {
     /// Crystals of one kind.
     Crystals {
@@ -73,6 +73,18 @@ pub enum Pickup {
     Item(ItemKind),
     Weapon(WeaponKind),
     Module(Module),
+}
+
+/// Whether a pickup is still there for anyone. The authoritative instance despawns a stowed
+/// one in the same tick; on a client it is as good as gone from the tick it predicts that,
+/// until the server's despawn arrives. Not networked, but rolled back.
+#[derive(Component, Reflect, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[reflect(Component)]
+pub enum PickupState {
+    #[default]
+    Loose,
+    /// A ship took it into its hold.
+    Stowed,
 }
 
 impl From<Thing> for Pickup {
@@ -110,6 +122,7 @@ impl Pickup {
 pub(crate) fn plugin(app: &mut App) {
     app.register_type::<PickupConfig>()
         .register_type::<Pickup>()
+        .register_type::<PickupState>()
         .init_resource::<PickupConfig>()
         .add_systems(
             FixedUpdate,

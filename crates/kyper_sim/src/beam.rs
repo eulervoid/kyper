@@ -15,16 +15,27 @@
 //! It latches onto dynamic bodies, and onto evac transports, which are kinematic: a rope to
 //! a transport holds the holder to it, and in respawn matches loads the caller's crystals
 //! into it (`crate::transport`).
+//!
+//! A ship taking a pickup on its beam into the hold pulls it in instead of roping it
+//! ([`BeamPull::TakeIn`], driven by [`crate::inventory`]); from the press on, that needs
+//! neither the beam button nor the take button.
 
 use std::f32::consts::TAU;
 
 use avian2d::prelude::*;
-use bevy::{ecs::entity::MapEntities, prelude::*};
+use bevy::{
+    ecs::{
+        entity::{EntityHashSet, MapEntities},
+        query::QueryFilter,
+    },
+    prelude::*,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::clamp::Clamp;
 use crate::health::Health;
 use crate::input::ShipInput;
+use crate::pickup::PickupState;
 use crate::ship::{Ship, ShipInactive, Turret};
 use crate::transport::Transport;
 use crate::weld::Welded;
@@ -106,14 +117,24 @@ pub enum TractorBeam {
         target: Entity,
         /// Anchor in the target's local space.
         local_anchor: Vec2,
-        /// Current rope length (m).
-        length: f32,
+        pull: BeamPull,
         /// Rope force from the last tick as a fraction of the holder's maximum
         /// (`BeamConfig::ship_max_force` or `drone_max_force`), for visuals.
         tension: f32,
     },
     /// The beam snapped or its target vanished. Waits for the input to go off.
     Broken,
+}
+
+/// How an attached beam pulls its target.
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum BeamPull {
+    /// A rope of this length (m), as long as the holder keeps the beam on.
+    Rope { length: f32 },
+    /// A ship takes the pickup it holds into its hold: it flies along the beam to the hull
+    /// (`crate::inventory::take_pickups`), whether the beam stays on or not. The beam breaks
+    /// if it isn't there by `until_tick`.
+    TakeIn { until_tick: u64 },
 }
 
 /// Who moved a body last, until `until_tick`: the holder of the beam that towed it (a ship or
@@ -147,6 +168,24 @@ impl TractorBeam {
         match *self {
             TractorBeam::Attached { target, .. } => Some(target),
             TractorBeam::Idle | TractorBeam::Searching { .. } | TractorBeam::Broken => None,
+        }
+    }
+
+    /// The pickup the beam is taking into its ship's hold, if any.
+    pub fn taking_in(&self) -> Option<Entity> {
+        match *self {
+            TractorBeam::Attached {
+                target,
+                pull: BeamPull::TakeIn { .. },
+                ..
+            } => Some(target),
+            TractorBeam::Attached {
+                pull: BeamPull::Rope { .. },
+                ..
+            }
+            | TractorBeam::Idle
+            | TractorBeam::Searching { .. }
+            | TractorBeam::Broken => None,
         }
     }
 
@@ -212,17 +251,30 @@ fn drive_ship_beams(
 
 /// Firing, latching, reeling and line-of-sight checks.
 ///
-/// A body whose health is gone counts as gone: the beam neither latches onto it nor sees it
-/// in the way, and lets go of it. On the authoritative side it is despawned in the same tick
-/// anyway; a client keeps a rock its prediction destroyed until the server's pieces arrive
+/// A body whose health is gone, or a pickup stowed in a hold, counts as gone: the beam
+/// neither latches onto it nor sees it in the way, and lets go of it. On the authoritative
+/// side it is despawned in the same tick anyway; a client keeps a rock its prediction destroyed until the server's pieces arrive
 /// (breaks are the server's), and its beam lets go of it on the same tick as the server's.
+///
+/// Taking a pickup in goes on without the input, until the ship dies, something gets in the
+/// way or it takes too long; the pickup then drops to the reel speed, so it doesn't shoot on.
+/// Any other beam's rope on that pickup breaks, or it would hold it back.
 pub(crate) fn update_beam_state(
     config: Res<BeamConfig>,
     time: Res<Time>,
+    tick: Res<SimTick>,
     spatial: SpatialQuery,
-    mut holders: Query<(Entity, &BeamInput, &mut TractorBeam, &Position)>,
+    mut holders: Query<(
+        Entity,
+        &BeamInput,
+        &mut TractorBeam,
+        &Position,
+        Has<ShipInactive>,
+    )>,
     bodies: Query<(&RigidBody, &Position, &Rotation, Has<Transport>)>,
     health: Query<&Health>,
+    pickup_states: Query<&PickupState>,
+    mut velocities: Query<&mut LinearVelocity>,
 ) {
     let dt = time.delta_secs();
     let intact = |entity: Entity| {
@@ -230,15 +282,26 @@ pub(crate) fn update_beam_state(
             .get(entity)
             .ok()
             .is_none_or(|health| health.current > 0.0)
+            && !pickup_states
+                .get(entity)
+                .is_ok_and(|state| *state == PickupState::Stowed)
     };
-    for (holder, input, mut beam, holder_pos) in &mut holders {
-        let BeamInput::On {
-            direction: aim,
-            reel,
-        } = *input
-        else {
-            beam.set_if_neq(TractorBeam::Idle);
-            continue;
+    let taken_in: EntityHashSet = holders
+        .iter()
+        .filter_map(|(_, _, beam, ..)| beam.taking_in())
+        .collect();
+    for (holder, input, mut beam, holder_pos, inactive) in &mut holders {
+        let taking_in = beam.taking_in();
+        let (aim, reel) = match *input {
+            BeamInput::On { direction, reel } => (direction, reel),
+            BeamInput::Off if taking_in.is_some() && !inactive => (Vec2::ZERO, 0.0),
+            BeamInput::Off => {
+                beam.set_if_neq(TractorBeam::Idle);
+                if let Some(pickup) = taking_in {
+                    slow_down_beside(&mut velocities, pickup, holder, config.reel_speed);
+                }
+                continue;
+            }
         };
         let filter = SpatialQueryFilter::from_excluded_entities([holder]);
 
@@ -263,7 +326,9 @@ pub(crate) fn update_beam_state(
                     Some(TractorBeam::Attached {
                         target: hit.entity,
                         local_anchor: rot.inverse() * (point - pos.0),
-                        length: hit.distance.max(config.min_length),
+                        pull: BeamPull::Rope {
+                            length: hit.distance.max(config.min_length),
+                        },
                         tension: 0.0,
                     })
                 })
@@ -276,7 +341,7 @@ pub(crate) fn update_beam_state(
             TractorBeam::Attached {
                 target,
                 local_anchor,
-                length,
+                pull,
                 tension,
             } => {
                 match bodies.get(target).ok().filter(|_| intact(target)) {
@@ -296,26 +361,50 @@ pub(crate) fn update_beam_state(
                                 &intact,
                             )
                         });
-                        if blocked.is_some_and(|hit| hit.entity != target)
-                            || distance > length + config.break_stretch
-                        {
-                            TractorBeam::Broken
-                        } else {
-                            let length = (length - reel * config.reel_speed * dt)
-                                .clamp(config.min_length, config.range);
-                            TractorBeam::Attached {
-                                target,
-                                local_anchor,
-                                length,
-                                tension,
+                        let next_pull = match pull {
+                            _ if blocked.is_some_and(|hit| hit.entity != target) => None,
+                            BeamPull::Rope { .. } if taken_in.contains(&target) => None,
+                            BeamPull::Rope { length } => {
+                                (distance <= length + config.break_stretch).then(|| {
+                                    let reeled = length - reel * config.reel_speed * dt;
+                                    BeamPull::Rope {
+                                        length: reeled.clamp(config.min_length, config.range),
+                                    }
+                                })
                             }
-                        }
+                            BeamPull::TakeIn { until_tick } => {
+                                (tick.0 < until_tick).then_some(pull)
+                            }
+                        };
+                        next_pull.map_or(TractorBeam::Broken, |pull| TractorBeam::Attached {
+                            target,
+                            local_anchor,
+                            pull,
+                            tension,
+                        })
                     }
                 }
             }
             TractorBeam::Broken => TractorBeam::Broken,
         };
+        if let Some(pickup) = taking_in.filter(|_| next.taking_in().is_none()) {
+            slow_down_beside(&mut velocities, pickup, holder, config.reel_speed);
+        }
         beam.set_if_neq(next);
+    }
+}
+
+/// Leaves `body` no faster than `max_speed` (m/s) relative to `holder`. Does nothing if
+/// either is gone.
+pub(crate) fn slow_down_beside(
+    velocities: &mut Query<&mut LinearVelocity, impl QueryFilter>,
+    body: Entity,
+    holder: Entity,
+    max_speed: f32,
+) {
+    if let Ok([mut velocity, holder_velocity]) = velocities.get_many_mut([body, holder]) {
+        let relative = velocity.0 - holder_velocity.0;
+        velocity.0 = holder_velocity.0 + relative.clamp_length_max(max_speed);
     }
 }
 
@@ -331,11 +420,18 @@ fn apply_beam_forces(
         let TractorBeam::Attached {
             target,
             local_anchor,
-            length,
+            pull,
             ref mut tension,
         } = *beam
         else {
             continue;
+        };
+        let length = match pull {
+            BeamPull::Rope { length } => length,
+            BeamPull::TakeIn { .. } => {
+                *tension = 0.0;
+                continue;
+            }
         };
         let Ok(
             [

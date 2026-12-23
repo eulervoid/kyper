@@ -13,7 +13,7 @@ use kyper_sim::salvage::HatchContents;
 use crate::contacts::ServerContacts;
 use kyper_sim::transport::{Course, Transport, TransportState, WarpOut};
 use kyper_sim::{
-    beam::TractorBeam,
+    beam::{BeamPull, TractorBeam},
     input::{PreviousShipInput, ShipInput},
     prelude::*,
     weapon::{Projectile, Weapons},
@@ -147,17 +147,27 @@ fn beam_should_rollback(confirmed: &TractorBeam, predicted: &TractorBeam) -> boo
         (
             TractorBeam::Attached {
                 target: t1,
-                length: l1,
+                pull: p1,
                 local_anchor: a1,
                 ..
             },
             TractorBeam::Attached {
                 target: t2,
-                length: l2,
+                pull: p2,
                 local_anchor: a2,
                 ..
             },
-        ) => t1 != t2 || (l1 - l2).abs() > 0.05 || a1.distance(*a2) > 0.05,
+        ) => {
+            let pull_differs = match (p1, p2) {
+                (BeamPull::Rope { length: l1 }, BeamPull::Rope { length: l2 }) => {
+                    (l1 - l2).abs() > 0.05
+                }
+                (BeamPull::TakeIn { .. }, BeamPull::TakeIn { .. }) => p1 != p2,
+                (BeamPull::Rope { .. }, BeamPull::TakeIn { .. })
+                | (BeamPull::TakeIn { .. }, BeamPull::Rope { .. }) => true,
+            };
+            t1 != t2 || pull_differs || a1.distance(*a2) > 0.05
+        }
         (TractorBeam::Searching { .. }, TractorBeam::Searching { .. }) => false,
         _ => std::mem::discriminant(confirmed) != std::mem::discriminant(predicted),
     }
@@ -325,6 +335,7 @@ impl Plugin for ProtocolPlugin {
             .with_rollback_condition(beam_should_rollback);
         app.component::<ShipInactive>().replicate().predict();
         app.component::<Pickup>().replicate();
+        app.local_rollback::<PickupState>();
         app.component::<Transport>()
             .replicate()
             .predict()
@@ -594,6 +605,11 @@ mod tests {
 
     /// A server running a match, a client that joined it, and the client's ship in the middle.
     fn joined_match() -> (App, App, Entity) {
+        joined_match_with(None)
+    }
+
+    /// A [`joined_match`] in which what the server sends is delayed like this.
+    fn joined_match_with(conditioner: Option<LinkConditionerConfig>) -> (App, App, Entity) {
         let port = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
             .and_then(|socket| socket.local_addr())
             .expect("a free UDP port")
@@ -611,7 +627,7 @@ mod tests {
         connect(
             &mut client.world_mut().commands(),
             ClientTransport::Udp { port, client_id: 1 },
-            None,
+            conditioner,
         )
         .expect("a client");
         update_until(
@@ -943,5 +959,87 @@ mod tests {
         let output = client.world().get::<ShipOutput>(copy).expect("its output");
         let stats = client.world().get::<ShipStats>(copy).expect("its stats");
         assert_ne!(output, &stats.whole);
+    }
+
+    /// A beamed pickup a client takes flies in smoothly on its own screen, over a slow link,
+    /// is gone there when it reaches the ship, and ends up once in the hold on both sides.
+    #[test]
+    fn a_client_predicts_a_pickup_flying_in() {
+        use kyper_sim::hold::Hold;
+        use kyper_sim::input::InventoryAction;
+        use kyper_sim::pickup::pickup_physics;
+        use lightyear::prelude::input::native::ActionState;
+
+        let latency = LinkConditionerConfig {
+            incoming_latency: Duration::from_millis(100),
+            ..default()
+        };
+        let (mut server, mut client, ship) = joined_match_with(Some(latency));
+        let config = server.world().resource::<PickupConfig>().clone();
+        let kit = server
+            .world_mut()
+            .spawn((
+                Pickup::Item(ItemKind::RepairKit),
+                pickup_physics(&config),
+                Position(Vec2::new(0.0, 25.0)),
+            ))
+            .id();
+        update_until(&mut server, &mut client, "the pickup", |_, client| {
+            on_client(client, ship)
+                .is_some_and(|ship| client.get::<ActionState<ShipInput>>(ship).is_some())
+                && on_client(client, kit).is_some()
+        });
+        let own = on_client(client.world(), ship).unwrap();
+        let shown = on_client(client.world(), kit).unwrap();
+        let press = |client: &mut World, beam: bool, inventory: Option<InventoryAction>| {
+            client.get_mut::<ActionState<ShipInput>>(own).unwrap().0 = ShipInput {
+                aim: Vec2::Y,
+                beam,
+                inventory,
+                ..default()
+            };
+        };
+        press(client.world_mut(), true, None);
+        update_until(&mut server, &mut client, "both beams", |server, client| {
+            client.get::<TractorBeam>(own).unwrap().target() == Some(shown)
+                && server.get::<TractorBeam>(ship).unwrap().target() == Some(kit)
+        });
+        press(client.world_mut(), true, Some(InventoryAction::Take(shown)));
+        update_until(&mut server, &mut client, "the pull", |_, client| {
+            client.get::<TractorBeam>(own).unwrap().taking_in() == Some(shown)
+        });
+        press(client.world_mut(), false, None);
+
+        let kits = |world: &World, ship: Entity| {
+            world.get::<Hold>(ship).unwrap().count(ItemKind::RepairKit)
+        };
+        let distance = |client: &World| {
+            let at = |entity| client.get::<Position>(entity).unwrap().0;
+            at(shown).distance(at(own))
+        };
+        let mut last_distance = distance(client.world());
+        update_until(&mut server, &mut client, "it to arrive", |_, client| {
+            let state = client.get::<PickupState>(shown);
+            if state != Some(&PickupState::Loose) {
+                return true;
+            }
+            let now = distance(client);
+            assert!(now < last_distance + 0.5, "back: {last_distance} -> {now}");
+            last_distance = now;
+            assert_eq!(kits(client, own), 0);
+            false
+        });
+        assert_eq!(
+            client.world().get::<PickupState>(shown),
+            Some(&PickupState::Stowed)
+        );
+        // From here on it never shows again and the hold keeps it, until the server's despawn.
+        update_until(&mut server, &mut client, "the despawn", |_, client| {
+            assert_eq!(kits(client, own), 1);
+            let state = client.get::<PickupState>(shown);
+            assert_ne!(state, Some(&PickupState::Loose));
+            state.is_none()
+        });
+        assert_eq!(kits(server.world(), ship), 1);
     }
 }

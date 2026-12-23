@@ -3,7 +3,8 @@
 //!
 //! - **Taking:** items, weapons and modules don't go into the hold on contact. A pickup
 //!   within reach ([`within_reach`]: `take_radius`, or the beam holds it) goes in on a press,
-//!   if it fits. Loose crystals are still drawn in and collected on contact
+//!   if it fits; one the beam holds beyond `take_radius` is pulled in first and goes in when
+//!   it reaches the hull ([`BeamPull::TakeIn`]). Loose crystals are still drawn in and collected on contact
 //!   ([`crate::pickup`]).
 //! - **Salvage:** an open hatch keeps what it holds ([`HatchContents`]); while the beam holds
 //!   the derelict, a ship takes from it what it wants, and the rest stays for anyone.
@@ -20,19 +21,19 @@
 use avian2d::prelude::*;
 use bevy::{ecs::entity::EntityHashSet, prelude::*};
 
-use crate::beam::TractorBeam;
+use crate::beam::{BeamPull, TractorBeam, slow_down_beside};
 use crate::canister::{CanisterConfig, canister_loads, spawn_thrown_canister};
 use crate::canister_mount::{CanisterMounts, spawn_released_canister};
 use crate::crystal::Crystals;
 use crate::hold::{Hold, HoldConfig, Thing};
 use crate::input::{CrystalPortion, InventoryAction, PreviousShipInput, ShipInput};
 use crate::loadout::Loadout;
-use crate::pickup::{Pickup, PickupConfig, spawn_pickup};
+use crate::pickup::{Pickup, PickupConfig, PickupState, spawn_pickup};
 use crate::salvage::{Derelict, HatchContents, Loot, SpotState};
 use crate::ship::{Ship, ShipInactive};
 use crate::ship_stats::ShipStats;
 use crate::weapon::Weapons;
-use crate::{SimRole, SimSet};
+use crate::{SimRole, SimSet, SimTick, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
@@ -40,6 +41,14 @@ pub struct InventoryConfig {
     /// Distance (m) from a ship's centre within which it can take a pickup. One its beam
     /// holds is within reach however long the rope.
     pub take_radius: f32,
+    /// Acceleration (m/s²) at which a beamed pickup beyond `take_radius` is pulled in, and
+    /// its top speed (m/s) relative to the ship: half a second from 20 m, 0.75 s from 40 m.
+    pub take_in_acceleration: f32,
+    pub take_in_speed: f32,
+    /// Distance (m) from the hull at which a pickup being taken in goes into the hold.
+    pub take_in_gap: f32,
+    /// How long (ticks) the beam tries to take a pickup in before it breaks.
+    pub take_in_ticks: u32,
     /// Speed (m/s) backwards, on top of the ship's velocity, at which a thing thrown out of
     /// the back leaves it.
     pub throw_speed: f32,
@@ -53,6 +62,10 @@ impl Default for InventoryConfig {
     fn default() -> Self {
         Self {
             take_radius: 4.0,
+            take_in_acceleration: 160.0,
+            take_in_speed: 80.0,
+            take_in_gap: 0.25,
+            take_in_ticks: 96,
             throw_speed: 1.5,
             crystal_batch_units: 10,
             equip_ticks: 64,
@@ -65,7 +78,12 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<InventoryConfig>()
         .add_systems(
             FixedUpdate,
-            (take_pickups, take_from_hatches, throw_out_things)
+            (
+                take_pickups,
+                despawn_stowed_pickups.run_if(is_authoritative),
+                take_from_hatches,
+                throw_out_things,
+            )
                 .chain()
                 .in_set(SimSet::Gameplay)
                 .before(crate::canister::transfer_canisters),
@@ -85,7 +103,8 @@ pub fn within_reach(
 }
 
 /// Whether a ship at `ship_position` with this beam and hold can take `pickup` (entity,
-/// pickup, position) now: an item, weapon or module, within reach, and it fits.
+/// pickup, position) now: an item, weapon or module, within reach, and it fits. One its beam
+/// is already taking in needs no other press.
 pub fn can_take(
     config: &InventoryConfig,
     hold_config: &HoldConfig,
@@ -98,6 +117,7 @@ pub fn can_take(
         .thing()
         .is_some_and(|thing| hold.fits(thing, hold_config))
         && within_reach(config, ship_position, beam, entity, position)
+        && beam.taking_in() != Some(entity)
 }
 
 /// Of `pickups` (entity, pickup, position), the nearest one the ship [`can_take`] now.
@@ -117,44 +137,105 @@ pub fn nearest_takeable<'a>(
 }
 
 /// A press of [`InventoryAction::Take`] puts the pickup it names into the hold, if it is
-/// within reach and fits. Loose crystals aren't taken this way: they are collected on
-/// contact. Two ships pressing for the same pickup on one tick: the first gets it.
+/// within `take_radius` and fits. One further off that the beam holds is taken in: it flies
+/// to the ship and goes into the hold when it reaches the hull, or stays beside it if there
+/// is no room by then. Loose crystals aren't taken this way: they are collected on contact.
+///
+/// A pickup goes to the first ship that gets it: while one ship's beam takes it in, no
+/// other's can, but one within `take_radius` of it still snatches it.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn take_pickups(
-    mut commands: Commands,
-    role: Res<SimRole>,
+    tick: Res<SimTick>,
+    time: Res<Time>,
     config: Res<InventoryConfig>,
     hold_config: Res<HoldConfig>,
+    pickup_config: Res<PickupConfig>,
     mut ships: Query<
         (
+            Entity,
             &ShipInput,
             &PreviousShipInput,
             &Position,
-            &TractorBeam,
+            &Rotation,
+            &Collider,
+            &mut TractorBeam,
             &mut Hold,
         ),
         (With<Ship>, Without<ShipInactive>),
     >,
-    pickups: Query<(&Pickup, &Position)>,
+    mut pickups: Query<(&Pickup, &Position, &mut PickupState)>,
+    mut velocities: Query<&mut LinearVelocity>,
 ) {
-    let mut taken = EntityHashSet::default();
-    for (input, previous, position, beam, mut hold) in &mut ships {
-        let Some(InventoryAction::Take(pickup)) = input.pressed_inventory(previous) else {
-            continue;
-        };
-        let Ok((contents, pickup_position)) = pickups.get(pickup) else {
-            continue;
-        };
-        let Some(thing) = contents.thing() else {
-            continue;
-        };
-        if taken.contains(&pickup)
-            || !within_reach(&config, position.0, beam, pickup, pickup_position.0)
-            || !hold.add(thing, &hold_config)
+    let dt = time.delta_secs();
+    let mut taken_in: EntityHashSet = ships
+        .iter()
+        .filter_map(|(.., beam, _)| beam.taking_in())
+        .collect();
+    for (ship, input, previous, position, rotation, collider, mut beam, mut hold) in &mut ships {
+        if let Some(InventoryAction::Take(pickup)) = input.pressed_inventory(previous)
+            && let Ok((contents, pickup_position, mut state)) = pickups.get_mut(pickup)
+            && *state == PickupState::Loose
+            && let Some(thing) = contents.thing()
         {
-            continue;
+            if position.distance(pickup_position.0) <= config.take_radius {
+                if hold.add(thing, &hold_config) {
+                    *state = PickupState::Stowed;
+                    if beam.target() == Some(pickup) {
+                        *beam = TractorBeam::Broken;
+                    }
+                }
+            } else if hold.fits(thing, &hold_config)
+                && !taken_in.contains(&pickup)
+                && let TractorBeam::Attached { target, pull, .. } = &mut *beam
+                && *target == pickup
+            {
+                *pull = BeamPull::TakeIn {
+                    until_tick: tick.0 + config.take_in_ticks as u64,
+                };
+                taken_in.insert(pickup);
+            }
         }
-        taken.insert(pickup);
-        if role.is_authoritative() {
+
+        let Some(pickup) = beam.taking_in() else {
+            continue;
+        };
+        let Ok((contents, pickup_position, mut state)) = pickups.get_mut(pickup) else {
+            continue; // gone: the beam breaks on its next update
+        };
+        if *state == PickupState::Stowed {
+            continue; // the same: another ship snatched it
+        }
+        let gap = collider.distance_to_point(position.0, *rotation, pickup_position.0, true)
+            - pickup_config.radius;
+        if gap <= config.take_in_gap {
+            if contents
+                .thing()
+                .is_some_and(|thing| hold.add(thing, &hold_config))
+            {
+                *state = PickupState::Stowed;
+            }
+            // Beside the ship it neither shoves it nor flies past, also where it stays: on a
+            // client until the server despawns it, or for lack of room.
+            slow_down_beside(&mut velocities, pickup, ship, 0.0);
+            *beam = TractorBeam::Broken;
+        } else if let Ok([mut velocity, ship_velocity]) = velocities.get_many_mut([pickup, ship]) {
+            let inwards = (position.0 - pickup_position.0).normalize_or_zero();
+            let closing = (velocity.0 - ship_velocity.0).dot(inwards).max(0.0)
+                + config.take_in_acceleration * dt;
+            // The last step ends at the hull.
+            let speed = closing.min(config.take_in_speed).min(gap / dt);
+            velocity.0 = ship_velocity.0 + inwards * speed;
+        }
+    }
+}
+
+/// Things taken into a hold are gone from the world.
+fn despawn_stowed_pickups(
+    mut commands: Commands,
+    pickups: Query<(Entity, &PickupState), Changed<PickupState>>,
+) {
+    for (pickup, state) in &pickups {
+        if *state == PickupState::Stowed {
             commands.entity(pickup).despawn();
         }
     }

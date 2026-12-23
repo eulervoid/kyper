@@ -23,7 +23,7 @@ use bevy::{ecs::entity::EntityHashSet, prelude::*};
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
-use crate::beam::{BeamConfig, TractorBeam};
+use crate::beam::{BeamConfig, BeamPull, TractorBeam};
 use crate::breakup::{Breakable, spawn_breakup};
 use crate::canister::{Canister, CanisterConfig, canister_bundle};
 use crate::crystal::{CrystalConfig, Crystals, Spill, spawn_crystal_pickups};
@@ -210,7 +210,12 @@ pub(crate) fn mount_reeled_canisters(
 ) {
     let mut mounted = EntityHashSet::default();
     for (input, stats, position, rotation, mut beam, mut mounts) in &mut ships {
-        let TractorBeam::Attached { target, length, .. } = *beam else {
+        let TractorBeam::Attached {
+            target,
+            pull: BeamPull::Rope { length },
+            ..
+        } = *beam
+        else {
             continue;
         };
         if input.reel <= 0.0 || length > beam_config.min_length || mounted.contains(&target) {

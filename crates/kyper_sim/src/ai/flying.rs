@@ -1199,7 +1199,8 @@ fn bank(
     }
 }
 
-/// Crystals come in on contact; the rest it takes once within reach.
+/// Crystals come in on contact; the rest it takes once within reach. While its beam takes the
+/// pickup in, it needs no other press. A beam that caught it stays on.
 fn collect(
     cockpit: &Cockpit,
     world: &FlightWorld,
@@ -1218,6 +1219,7 @@ fn collect(
         4.0,
     );
     next.aim = target.0 - cockpit.here;
+    next.beam = cockpit.beam.target() == Some(pickup);
     if let Some(thing) = world.pickups.get(pickup).ok().and_then(Pickup::thing)
         && within_reach(
             &world.inventory_config,
@@ -1226,6 +1228,7 @@ fn collect(
             pickup,
             target.0,
         )
+        && cockpit.beam.taking_in() != Some(pickup)
     {
         next.inventory = cockpit.press_for(
             world,

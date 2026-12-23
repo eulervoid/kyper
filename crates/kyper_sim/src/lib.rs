@@ -84,7 +84,7 @@ pub mod prelude {
     };
     pub use crate::asteroid::{Asteroid, AsteroidShape, AsteroidSource, Cut};
     pub use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
-    pub use crate::beam::{BeamConfig, ThrownBy, TractorBeam};
+    pub use crate::beam::{BeamConfig, BeamPull, ThrownBy, TractorBeam};
     pub use crate::breakup::{Breakable, Breakup};
     pub use crate::canister::{Canister, CanisterConfig, CanisterTransfer};
     pub use crate::canister_mount::{CanisterMounts, MountedCanister};
@@ -129,7 +129,7 @@ pub mod prelude {
     pub use crate::mine::{Mine, MineConfig, MineKind};
     pub use crate::noise::{Noise, NoiseKind, Noises};
     pub use crate::part_damage::PartConditions;
-    pub use crate::pickup::{Pickup, PickupConfig};
+    pub use crate::pickup::{Pickup, PickupConfig, PickupState};
     pub use crate::probe::{Probe, ProbeConfig, ProbeKind};
     pub use crate::rig::{MiningRig, RigConfig, RigRefusal, RigRocks, RigSpot, RigState, rig_spot};
     pub use crate::rng::SimRng;

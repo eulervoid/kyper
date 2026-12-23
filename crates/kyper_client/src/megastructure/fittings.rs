@@ -40,8 +40,8 @@ const VOID: Coat = Coat::new(Vec3::new(0.012, 0.013, 0.016), Finish::BURNT);
 const FADED_WHITE: Coat = Coat::new(Vec3::new(0.34, 0.34, 0.32), Finish::PAINT);
 const FADED_ORANGE: Coat = Coat::new(Vec3::new(0.30, 0.11, 0.035), Finish::PAINT);
 /// Light from inside, at its brightest: well below the lamps' and the pickups'.
-const WINDOW_LIGHT: Vec3 = Vec3::new(0.95, 0.60, 0.27);
-const EMBER_LIGHT: Vec3 = Vec3::new(0.85, 0.27, 0.05);
+const WINDOW_LIGHT: Vec3 = Vec3::new(0.62, 0.33, 0.11);
+const EMBER_LIGHT: Vec3 = Vec3::new(0.60, 0.16, 0.022);
 
 /// The parts of a segment that glow, unlit (their coats' colours are light).
 #[derive(Default)]
@@ -171,8 +171,15 @@ impl Fitter<'_> {
 
     /// Paint over `outline` (seen whole from `middle`), blending from `middle_coat` there to
     /// `rim_coat`.
-    fn paint_blend(&mut self, middle: Vec2, outline: &[Vec2], middle_coat: Coat, rim_coat: Coat) {
-        let at = |point: Vec2| self.face.at(point, PAINT_LIFT);
+    fn paint_blend(
+        &mut self,
+        middle: Vec2,
+        outline: &[Vec2],
+        height: f32,
+        middle_coat: Coat,
+        rim_coat: Coat,
+    ) {
+        let at = |point: Vec2| self.face.at(point, height + PAINT_LIFT);
         for index in 0..outline.len() {
             let next = (index + 1) % outline.len();
             self.mesh.triangle(
@@ -413,33 +420,36 @@ fn free_sites(
 
 /// A jagged hole with a scorched rim, a glow in its depth and the framework across it.
 fn breach(fitter: &mut Fitter, mut embers: Fitter, area: Rect, coat: Coat, rng: &mut ChaCha8Rng) {
-    const CORNERS: usize = 13;
+    const CORNERS: usize = 17;
     let (centre, radius) = (area.center(), area.half_size().min_element());
+    // Longer one way, and every other corner a tear reaching further into the skin.
+    let stretch = Vec2::from_angle(rng.random_range(0.0..std::f32::consts::PI));
     let outline: [Vec2; CORNERS] = std::array::from_fn(|corner| {
-        let angle = corner as f32 / CORNERS as f32 * std::f32::consts::TAU;
-        centre + Vec2::from_angle(angle) * radius * rng.random_range(0.56..0.88)
+        let direction = Vec2::from_angle(corner as f32 / CORNERS as f32 * std::f32::consts::TAU);
+        let tear = if corner % 2 == 0 { 0.7 } else { 0.5 };
+        let reach = tear + 0.15 * direction.dot(stretch).abs() + rng.random_range(-0.05..0.05);
+        centre + direction * radius * reach
     });
     let grown = |share: f32| outline.map(|point| centre + (point - centre) * share);
-    fitter.paint_between(&outline, &grown(1.13), 0.0, coat * 0.4);
-    fitter.paint_between(&outline, &grown(1.04), 0.01, STEEL * 1.2);
-    let source = centre + Vec2::from_angle(rng.random_range(0.0..6.0)) * radius * 0.15;
-    let ember = Coat::new(EMBER_LIGHT, Finish::BURNT);
-    embers.paint_blend(source, &outline, ember, VOID);
-    // Deep beams one way, lighter ones across, wherever the hole bares them.
+    fitter.paint_between(&outline, &grown(1.1), 0.0, coat * 0.45);
+    // The glow lies deep: bright only round its source, the rest of the hole dark.
+    let source = centre + stretch * radius * 0.2;
+    fitter.paint_blend(source, &outline, 0.0, VOID, VOID);
+    let halo: [Vec2; CORNERS] =
+        std::array::from_fn(|corner| source + (outline[corner] - source) * 0.85);
+    let ember = |share: f32| Coat::new(EMBER_LIGHT * share, Finish::BURNT);
+    embers.paint_blend(source, &halo, 0.03, ember(1.0), ember(0.0));
+    // A frame one way, beams of the framework across it, wherever the hole bares them.
+    for offset in [-0.36, 0.08, 0.4] {
+        let y = centre.y + offset * radius;
+        for (from, to) in stretches_inside(&outline, y) {
+            fitter.beam(Vec2::new(from, y), Vec2::new(to, y), 0.3, 0.12, coat * 0.7);
+        }
+    }
     let turned = outline.map(|point| point.yx());
-    let step = radius * 0.42;
-    for line in -2..=2 {
-        let offset = line as f32 * step;
-        for (from, to) in stretches_inside(&outline, centre.y + offset) {
-            let y = centre.y + offset;
-            fitter.beam(Vec2::new(from, y), Vec2::new(to, y), 0.3, 0.12, coat * 0.8);
-        }
-        if line % 2 == 0 {
-            let x = centre.x + offset;
-            for (from, to) in stretches_inside(&turned, x) {
-                fitter.beam(Vec2::new(x, from), Vec2::new(x, to), 0.45, 0.18, coat);
-            }
-        }
+    let x = centre.x - 0.12 * radius;
+    for (from, to) in stretches_inside(&turned, x) {
+        fitter.beam(Vec2::new(x, from), Vec2::new(x, to), 0.55, 0.18, coat);
     }
 }
 
@@ -459,7 +469,8 @@ fn stretches_inside(outline: &[Vec2], y: f32) -> Vec<(f32, f32)> {
         .collect()
 }
 
-/// A low house with two rows of windows on its roof, about half of them lit.
+/// A low house in two steps, a strip of narrow windows along either side of the lower one's
+/// roof, some of them lit.
 fn deckhouse(
     fitter: &mut Fitter,
     mut windows: Fitter,
@@ -467,21 +478,24 @@ fn deckhouse(
     coat: Coat,
     rng: &mut ChaCha8Rng,
 ) {
-    let height = 0.36;
-    let size = area.size() * Vec2::new(0.95, 0.6);
+    let (roof, top) = (0.24, 0.39);
+    let size = area.size() * Vec2::new(0.95, 0.62);
     let house = Rect::from_center_size(area.center(), size);
-    fitter.block(house, 0.25, height, coat * 1.15);
-    let columns = (size.x / 1.05) as usize;
-    for row in [-1.0, 1.0] {
+    fitter.block(house, 0.15, roof, coat);
+    let upper = Rect::from_center_size(area.center(), size * Vec2::new(0.8, 0.42));
+    fitter.block(upper, 0.12, top, coat * 1.12);
+    let columns = (size.x / 0.75) as usize;
+    let pitch = size.x * 0.86 / columns as f32;
+    for side in [-1.0, 1.0] {
         for column in 0..columns {
-            let across = (column as f32 + 0.5) / columns as f32 - 0.5;
-            let centre = area.center() + Vec2::new(across * size.x * 0.84, row * size.y * 0.2);
-            let window = Rect::from_center_size(centre, Vec2::new(0.6, 0.38));
-            if rng.random_bool(0.55) {
-                let light = Coat::new(WINDOW_LIGHT, Finish::PAINT) * rng.random_range(0.45..1.0);
-                windows.paint_rect(window, height, light);
+            let x = (column as f32 + 0.5 - columns as f32 / 2.0) * pitch;
+            let centre = area.center() + Vec2::new(x, side * size.y * 0.33);
+            let window = Rect::from_center_size(centre, Vec2::new(pitch * 0.8, 0.26));
+            if rng.random_bool(0.4) {
+                let light = Coat::new(WINDOW_LIGHT, Finish::PAINT) * rng.random_range(0.5..1.0);
+                windows.paint_rect(window, roof, light);
             } else {
-                fitter.paint_rect(window, height, VOID);
+                fitter.paint_rect(window, roof, VOID);
             }
         }
     }
@@ -580,7 +594,8 @@ fn torn_strip(fitter: &mut Fitter, coat: Coat) {
     }
 }
 
-/// An arch's span as a bridge: solid edges and ends, and wide braced bays between them.
+/// An arch's span as a bridge: solid edges, wide braced bays between them, and its number on
+/// painted plates at both ends (its piers seldom have room for a point of interest).
 fn arch_span(fitter: &mut Fitter, coat: Coat) {
     let half = fitter.face.half_size;
     let bearing = 3.0;
@@ -603,6 +618,14 @@ fn arch_span(fitter: &mut Fitter, coat: Coat) {
         };
         let (from, to) = (Vec2::new(left, start), Vec2::new(right, end));
         fitter.beam(from, to, 0.4, 0.14, coat);
+    }
+    let number = half.x.to_bits() % 99 + 1;
+    for side in [-1.0, 1.0] {
+        let centre = Vec2::new(side * (half.x - bearing / 2.0), 0.0);
+        let plate = Rect::from_center_size(centre, Vec2::new(2.2, 3.4));
+        fitter.paint_rect(plate, 0.0, FADED_ORANGE * 0.8);
+        let size = 1.4;
+        fitter.number(number, centre - Vec2::new(0.625, 0.5) * size, size, 0.01);
     }
 }
 

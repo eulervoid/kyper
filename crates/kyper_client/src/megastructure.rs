@@ -235,9 +235,9 @@ fn add_segment_visuals(
 
 /// Panels (m) the long faces are cut into, each barely lighter or darker, and the seams
 /// between them, darker.
-const PANEL_LENGTH: f32 = 11.0;
+const PANEL_LENGTH: f32 = 8.0;
 const SEAM_WIDTH: f32 = 0.14;
-const SEAM_SHADE: f32 = 0.6;
+const SEAM_SHADE: f32 = 0.5;
 /// The hazard stripes along the edges of a top that crosses the plane: the band's width, a
 /// stripe's length, how far it slants, its colours (paint and the dark between), and how far above the top
 /// they are drawn so they don't fight with it.

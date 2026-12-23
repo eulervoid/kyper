@@ -35,6 +35,7 @@ mod item_menu;
 mod key_hints;
 mod laser;
 mod lighting;
+mod livery;
 mod match_menu;
 mod megastructure;
 mod mining;

@@ -32,6 +32,7 @@ use crate::camera::PlayerView;
 use crate::hud;
 use crate::icons::{Icon, IconNode, accent_color};
 use crate::input::{BeamLock, ControlledShip, INVENTORY_KEY, InventoryWorld};
+use crate::livery;
 use crate::render::crystal_color;
 use crate::roster::InputDevice;
 use crate::ui::{self, UiFont, colors};
@@ -987,11 +988,11 @@ fn kilograms(grams: u32) -> String {
     format!("{:.2}", grams as f32 / 1000.0)
 }
 
-fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay) -> RowLook {
+fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay, livery: Color) -> RowLook {
     let (icon, accent, name, count) = match row.contents {
         Contents::Things { thing, count } => (
             Icon::Thing(thing),
-            accent_color(thing),
+            accent_color(thing, livery),
             ui::thing_name(thing),
             count.to_string(),
         ),
@@ -1139,6 +1140,7 @@ fn panel_look(
     hold_config: &HoldConfig,
     beam_lock: BeamLock,
     buttons: &HintButtons,
+    livery: Color,
 ) -> PanelLook {
     let capacity = listing.capacity_grams.max(1) as f32;
     let mut runs: Vec<(Color, f32)> = CrystalKind::BY_WORTH
@@ -1182,7 +1184,7 @@ fn panel_look(
             group = Some(heading);
             hold_lines.push(Line::Heading(heading.to_string()));
         }
-        hold_lines.push(Line::Row(row_look(row, listing, open)));
+        hold_lines.push(Line::Row(row_look(row, listing, open, livery)));
     }
     if listing.hold.is_empty() {
         hold_lines.push(Line::Note("EMPTY"));
@@ -1202,7 +1204,7 @@ fn panel_look(
             nearby_lines.push(Line::Heading(heading.clone()));
             group = Some(heading);
         }
-        nearby_lines.push(Line::Row(row_look(row, listing, open)));
+        nearby_lines.push(Line::Row(row_look(row, listing, open, livery)));
     }
     // A towed empty canister still shows, to fill.
     if listing.canister.is_some()
@@ -1256,6 +1258,7 @@ fn update_panels(
             &Hold,
             &CanisterMounts,
             &Salvage,
+            &ShipColor,
         ),
         Without<ShipInactive>,
     >,
@@ -1269,7 +1272,7 @@ fn update_panels(
             let InventoryOverlay::Open(open) = overlay else {
                 return None;
             };
-            let (transform, beam, hold, mounts, salvage) = ships.get(view.ship).ok()?;
+            let (transform, beam, hold, mounts, salvage, &color) = ships.get(view.ship).ok()?;
             let listing = world.listing(
                 transform.translation().truncate(),
                 beam,
@@ -1285,6 +1288,7 @@ fn update_panels(
                 &hold_config,
                 *beam_lock,
                 &buttons,
+                livery::paint(color),
             ))
         });
         let display = if shown.is_some() {

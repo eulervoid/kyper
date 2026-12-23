@@ -24,6 +24,7 @@ use crate::obstacle::Obstacles;
 use crate::part_damage::PartConditions;
 use crate::rng::SimRng;
 use crate::salvage::Salvage;
+use crate::ship_color::ShipColor;
 use crate::ship_stats::{DirectionalThrust, ModuleConfig, ShipOutput, ShipStats};
 use crate::tally::Tally;
 use crate::transport::BeaconCharge;
@@ -44,6 +45,7 @@ use crate::{SimRole, SimSet, SimTick, arena::ArenaConfig, is_authoritative};
 #[require(DespawnOnExit<MatchState> = DespawnOnExit(MatchState::Running))]
 #[require(
     Fitting,
+    ShipColor,
     ShipInput,
     PreviousShipInput,
     Propulsion,

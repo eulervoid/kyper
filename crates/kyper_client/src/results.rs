@@ -14,6 +14,7 @@ use kyper_sim::prelude::*;
 use crate::base_station::Profiles;
 use crate::headline::{HeadlineSize, headline};
 use crate::icons::{Icon, IconNode, accent_color};
+use crate::livery;
 use crate::ui::{self, DefaultFocus, GAP, TEXT_SIZE, UiFont, colors};
 use crate::{GameState, LocalPilots, net};
 
@@ -47,6 +48,7 @@ fn spawn_results(
     results: Option<Res<MatchResults>>,
     locals: Res<LocalPilots>,
     session: Res<net::Session>,
+    settings: Res<MatchSettings>,
 ) {
     let font = &*font;
     let ships = results
@@ -86,7 +88,9 @@ fn spawn_results(
                             if player > 0 {
                                 reports.spawn(vertical_rule());
                             }
-                            spawn_report(reports, font, player, ship);
+                            let color = settings.ship_colors.get(&ship.name).copied();
+                            let livery = livery::paint(color.unwrap_or_default());
+                            spawn_report(reports, font, player, ship, livery);
                         }
                     });
                 panel.spawn(ui::rule());
@@ -136,6 +140,7 @@ fn spawn_report(
     font: &UiFont,
     player: usize,
     ship: &ShipResult,
+    livery: Color,
 ) {
     let (outcome, consequence, outcome_color) = fate_lines(&ship.fate);
     let balance = MatchBalance::of(ship);
@@ -212,7 +217,7 @@ fn spawn_report(
                         .spawn(column(px(0), 1.0, GAP / 2.0))
                         .with_children(|side| {
                             side.spawn(font.label("Expenses"));
-                            spawn_list(side, font, expense_rows(&balance, ship));
+                            spawn_list(side, font, expense_rows(&balance, ship, livery));
                             let sum = -(balance.spent() as i64);
                             spawn_sum(side, font, "SPENT", sum);
                         });
@@ -220,7 +225,7 @@ fn spawn_report(
                         .spawn(column(px(0), 1.0, GAP / 2.0))
                         .with_children(|side| {
                             side.spawn(font.label("Inventory"));
-                            spawn_list(side, font, inventory_rows(&balance));
+                            spawn_list(side, font, inventory_rows(&balance, livery));
                             let sum = balance.earned() as i64;
                             spawn_sum(side, font, "FOUND", sum);
                         });
@@ -242,7 +247,7 @@ struct ListRow {
 
 /// What was used up or lost, and what the damage to the parts that came back costs. Of a ship that
 /// came back, the parts that broke have a row each; a lost ship is one row.
-fn expense_rows(balance: &MatchBalance, ship: &ShipResult) -> Vec<ListRow> {
+fn expense_rows(balance: &MatchBalance, ship: &ShipResult, livery: Color) -> Vec<ListRow> {
     let ship_came_back = !ship.haul.extracted_parts.is_empty();
     let name = |thing: Thing| match thing.as_module() {
         Some((module, _)) if ship_came_back => format!("{} BROKEN", ui::module_name(module)).into(),
@@ -251,12 +256,12 @@ fn expense_rows(balance: &MatchBalance, ship: &ShipResult) -> Vec<ListRow> {
     let lost = by_name(&balance.expenses, name);
     let lost = lost.into_iter().map(|named| {
         let worth = named.worth as i64;
-        named.row(Some(-worth))
+        named.row(Some(-worth), livery)
     });
     let damaged = balance.changed_parts.iter();
     let damaged = damaged.filter(|part| part.value_gained() < 0).map(|part| {
         let name = ui::thing_name(Thing::of_module(part.module, part.after));
-        changed_part_row(part, name)
+        changed_part_row(part, name, livery)
     });
     let mut rows: Vec<ListRow> = lost.chain(damaged).collect();
     rows.sort_by_key(|row| row.value);
@@ -264,17 +269,17 @@ fn expense_rows(balance: &MatchBalance, ship: &ShipResult) -> Vec<ListRow> {
 }
 
 /// What was found or mended, then what was brought back.
-fn inventory_rows(balance: &MatchBalance) -> Vec<ListRow> {
+fn inventory_rows(balance: &MatchBalance, livery: Color) -> Vec<ListRow> {
     let found = by_name(&balance.found, ui::thing_name)
         .into_iter()
         .map(|named| {
             let worth = named.worth as i64;
-            named.row(Some(worth))
+            named.row(Some(worth), livery)
         });
     let mended = balance.changed_parts.iter();
     let mended = mended.filter(|part| part.value_gained() > 0).map(|part| {
         let name = format!("{} MENDED", ui::module_name(part.module));
-        changed_part_row(part, name.into())
+        changed_part_row(part, name.into(), livery)
     });
     let mut kept = balance.kept.clone();
     for part in &balance.changed_parts {
@@ -282,15 +287,15 @@ fn inventory_rows(balance: &MatchBalance) -> Vec<ListRow> {
     }
     let kept = by_name(&kept, taken_in_name)
         .into_iter()
-        .map(|named| named.row(None));
+        .map(|named| named.row(None, livery));
     found.chain(mended).chain(kept).collect()
 }
 
-fn changed_part_row(part: &ChangedPart, name: Cow<'static, str>) -> ListRow {
+fn changed_part_row(part: &ChangedPart, name: Cow<'static, str>, livery: Color) -> ListRow {
     let thing = Thing::Module(part.module);
     ListRow {
         icon: Icon::Thing(thing),
-        color: accent_color(thing),
+        color: accent_color(thing, livery),
         name,
         count: 1,
         value: Some(part.value_gained()),
@@ -307,10 +312,10 @@ struct NamedThings {
 }
 
 impl NamedThings {
-    fn row(self, value: Option<i64>) -> ListRow {
+    fn row(self, value: Option<i64>, livery: Color) -> ListRow {
         let (icon, color) = match &*self.name {
             SHIP_MODULES => (Icon::Hull, colors::TEXT),
-            _ => (Icon::Thing(self.thing), accent_color(self.thing)),
+            _ => (Icon::Thing(self.thing), accent_color(self.thing, livery)),
         };
         ListRow {
             icon,
@@ -729,7 +734,7 @@ mod tests {
         let balance = MatchBalance::of(&ship);
         let worth = |thing| sell_price(thing) as i64;
         assert_eq!(
-            shown(inventory_rows(&balance)),
+            shown(inventory_rows(&balance, Color::WHITE)),
             [
                 (
                     "REPAIR KIT",
@@ -747,7 +752,7 @@ mod tests {
         );
         let rockets = 2 * worth(Thing::Item(ItemKind::Rocket));
         assert_eq!(
-            shown(expense_rows(&balance, &ship)),
+            shown(expense_rows(&balance, &ship, Color::WHITE)),
             [(
                 ui::item_name(ItemKind::Rocket).to_owned(),
                 2,
@@ -784,7 +789,7 @@ mod tests {
             .into();
 
         let balance = MatchBalance::of(&ship);
-        let rows = expense_rows(&balance, &ship);
+        let rows = expense_rows(&balance, &ship, Color::WHITE);
         let sum: i64 = rows.iter().filter_map(|row| row.value).sum();
         assert_eq!(sum, balance.value_gained());
         let mut names: Vec<String> = rows.iter().map(|row| row.name.to_string()).collect();
@@ -796,7 +801,7 @@ mod tests {
         assert_eq!(names, expected);
 
         let lost = result("P1", taken_in, Gear::default());
-        let rows = expense_rows(&MatchBalance::of(&lost), &lost);
+        let rows = expense_rows(&MatchBalance::of(&lost), &lost, Color::WHITE);
         let names: Vec<&str> = rows.iter().map(|row| &*row.name).collect();
         assert!(
             names.contains(&SHIP_MODULES) && names.len() == 2,

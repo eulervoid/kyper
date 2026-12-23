@@ -31,6 +31,8 @@
 //! `KYPER_CORE=basic|large|fusion` its core, `KYPER_STERN=small|large|double|vectored` its stern engine
 //! `KYPER_JETS=basic|strong|vectored` the jets on both its mounts and
 //! `KYPER_SIDE_ENGINES=small|large|double|vectored` the engines on its first frame's flanks.
+//! `KYPER_SHIP_COLOR=pink,lime` paints the ships of a local quickstart match's players, in
+//! their order (the names of `ShipColor`).
 //! `KYPER_STEERING=absolute|relative|point` presets the steering scheme of the local
 //! players, on keyboard and mouse as well as on gamepads.
 //!
@@ -59,6 +61,8 @@
 //! that velocity (m/s) for the whole match, to watch a ship cross shadows, fog and the
 //! glimpse band in a screenshot sequence (local matches only); `<x>,<y>,<vx>,<vy>,<aim x>,<aim y>`
 //! has its lights on, the headlight pointing that way.
+//! `KYPER_SHIP_COLORS_AT=<x>,<y>` lines up an unpiloted ship of every colour round there, in two
+//! rows of five, to compare the liveries in starlight, shadow or a headlight (local matches only).
 //! `KYPER_ROCKS=<x>,<y>,<radius>[,<crystals>][;...]` adds small rocks at rest there, to shoot
 //! at or to compare (local matches only), with `common`, `rare` or `exotic` crystals in them
 //! or mined `dry`. Screenshot runs log where the
@@ -159,6 +163,7 @@ use crate::base_station::{ServerProfile, Tab};
 use crate::camera::{CompositeCamera, FollowCamera, PlayerView};
 use crate::hud::{HudNotice, HudPrompts};
 use crate::input::{ControlledShip, HeldInput, HeldPress, PlayerController};
+use crate::livery;
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster};
 use crate::ui::{self, UiFont, colors};
 use crate::{GameState, LocalShips, net};
@@ -305,6 +310,12 @@ pub fn plugin(app: &mut App) {
     )
     .add_systems(
         OnEnter(MatchState::Running),
+        line_up_ship_colors
+            .run_if(is_authoritative)
+            .run_if(|| std::env::var_os("KYPER_SHIP_COLORS_AT").is_some()),
+    )
+    .add_systems(
+        OnEnter(MatchState::Running),
         spawn_rocks
             .run_if(is_authoritative)
             .run_if(|| std::env::var_os("KYPER_ROCKS").is_some()),
@@ -403,6 +414,29 @@ fn spawn_drifter(mut commands: Commands, config: Res<ShipConfig>) {
     }
     commands.entity(ship).insert(Drifter(Vec2::new(vx, vy)));
     info!("KYPER_DRIFTER: a ship flies from ({x}, {y}) at ({vx}, {vy}) m/s");
+}
+
+/// `KYPER_SHIP_COLORS_AT`, see the module docs.
+fn line_up_ship_colors(mut commands: Commands, config: Res<ShipConfig>) {
+    let value = std::env::var("KYPER_SHIP_COLORS_AT").unwrap_or_default();
+    let numbers: Vec<f32> = value
+        .split(',')
+        .filter_map(|number| number.trim().parse().ok())
+        .collect();
+    let [x, y] = numbers[..] else {
+        warn!("KYPER_SHIP_COLORS_AT: {value:?} is no x,y");
+        return;
+    };
+    let columns = ShipColor::ALL.len().div_ceil(2);
+    for (index, color) in ShipColor::ALL.into_iter().enumerate() {
+        let (row, column) = (index / columns, index % columns);
+        let offset = Vec2::new(
+            (column as f32 - (columns - 1) as f32 / 2.0) * 3.5,
+            if row == 0 { 2.5 } else { -2.5 },
+        );
+        let ship = spawn_ship(&mut commands, &config, Vec2::new(x, y) + offset);
+        commands.entity(ship).insert(color);
+    }
 }
 
 /// `KYPER_ROCKS`, see the module docs.
@@ -731,10 +765,29 @@ fn quickstart(
             settings.loadouts.insert(player_name(index), loadout);
         }
     }
+    for (index, color) in ship_colors_from_env().into_iter().enumerate() {
+        settings.ship_colors.insert(player_name(index), color);
+    }
     // A hosted server starts its match once everyone is ready.
     if !hosting_from_env() {
         next_state.set(GameState::Match);
     }
+}
+
+/// `KYPER_SHIP_COLOR`'s colours, by player.
+fn ship_colors_from_env() -> Vec<ShipColor> {
+    let value = std::env::var("KYPER_SHIP_COLOR").unwrap_or_default();
+    let names = value.split(',').filter(|name| !name.is_empty());
+    let named = |name: &str| {
+        let color = ShipColor::ALL
+            .into_iter()
+            .find(|&color| livery::name(color).eq_ignore_ascii_case(name));
+        if color.is_none() {
+            warn!("KYPER_SHIP_COLOR: no colour {name:?}");
+        }
+        color
+    };
+    names.filter_map(named).collect()
 }
 
 /// The item named `name` in `KYPER_BUY` and `KYPER_ITEMS`.

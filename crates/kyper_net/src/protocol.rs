@@ -107,6 +107,8 @@ pub enum ProfileRequest {
     /// Make one damaged part of the stash whole for its cost (`kyper_profile::repair_cost`), if
     /// the credits are enough.
     Repair(DamagedPart),
+    /// Paint the ship, for the matches to come. Always possible.
+    SetShipColor(ShipColor),
 }
 
 impl ProfileRequest {
@@ -126,6 +128,7 @@ impl ProfileRequest {
             ProfileRequest::Repair(part) => {
                 profile.stash.repair(part);
             }
+            ProfileRequest::SetShipColor(color) => profile.ship_color = color,
         }
     }
 }
@@ -288,6 +291,7 @@ impl Plugin for ProtocolPlugin {
         app.component::<Ship>().replicate();
         // Fixed for a ship's life; each side builds the stats and physics from it.
         app.component::<Fitting>().replicate();
+        app.component::<ShipColor>().replicate();
         // The server's switches, for players' ships: every side assists the same ones.
         app.component::<CollisionAssist>().replicate();
         app.component::<TurnAssist>().replicate();
@@ -659,6 +663,31 @@ mod tests {
     fn on_client(client: &World, entity: Entity) -> Option<Entity> {
         let entity_map = client.resource::<ServerEntityMap>();
         entity_map.to_client().get(&entity).copied()
+    }
+
+    /// A ship's colour reaches the clients, whether it comes with the ship or later.
+    #[test]
+    fn a_ships_color_reaches_other_clients() {
+        let (mut server, mut client, _) = joined_match();
+        let world = server.world_mut();
+        world
+            .resource_mut::<MatchSettings>()
+            .ship_colors
+            .insert("Other".into(), ShipColor::Pink);
+        let ship_config = world.resource::<ShipConfig>().clone();
+        let other = spawn_ship(&mut world.commands(), &ship_config, Vec2::new(6.0, 0.0));
+        world.flush();
+        world.entity_mut(other).insert((
+            Name::new("Other"),
+            Replicate::to_clients(NetworkTarget::All),
+        ));
+        for color in [ShipColor::Pink, ShipColor::Lime] {
+            update_until(&mut server, &mut client, "the colour", |_, client| {
+                on_client(client, other)
+                    .is_some_and(|copy| client.get::<ShipColor>(copy) == Some(&color))
+            });
+            server.world_mut().entity_mut(other).insert(ShipColor::Lime);
+        }
     }
 
     /// Everything the server sends that has a `Position` there has the same one on the client:

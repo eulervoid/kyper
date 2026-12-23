@@ -14,6 +14,7 @@ use bevy::{
     camera::visibility::{RenderLayers, VisibilitySystems},
     ecs::system::SystemParam,
     mesh::{Indices, MeshTag, PrimitiveTopology},
+    platform::collections::HashMap,
     prelude::*,
 };
 use kyper_net::contacts::KnownContacts;
@@ -84,6 +85,7 @@ use crate::{
         Finish, GlowMaterial, LightPool, MediaGrid, ModelTexture, NebulaMaterial, OcclusionLooks,
         SceneBuffers, SceneMaterial, SightFog, additive_glow, model_scene_material, scene_material,
     },
+    livery,
     models::{Model, ModelLamp, Models, SENTRY_HEAD_SEAT, SHIP_TURRET_SEAT},
     ship_model::{
         ShipModelAssets, ShipModelPart, insert_module_pickup, insert_ship_model, thruster_layout,
@@ -214,14 +216,26 @@ struct SolidMaterials {
     grappler_lens: Handle<SceneMaterial>,
     scavenger_lens: Handle<SceneMaterial>,
     nest_store: Handle<SceneMaterial>,
-    local_ship: ShipMaterials,
-    other_ship: ShipMaterials,
+    liveries: HashMap<ShipColor, ShipMaterials>,
     /// A GuardShip's turret: dark, the barrel in the Guards' accent.
     guard_ship: ShipMaterials,
 }
 
-pub(crate) const LOCAL_SHIP_COLOR: Color = Color::srgb(0.3, 0.8, 1.0);
-const OTHER_SHIP_COLOR: Color = Color::srgb(1.0, 0.4, 0.3);
+/// The marks and the engine flames of the local players' own ships, and of all others. They tell
+/// whose ship it is whatever it is painted in, so they never take its [`ShipColor`].
+const OWN_MARK_COLOR: Color = Color::srgb(0.3, 0.8, 1.0);
+const OTHERS_MARK_COLOR: Color = Color::srgb(1.0, 0.4, 0.3);
+
+fn mark_color(is_local: bool) -> Color {
+    match is_local {
+        true => OWN_MARK_COLOR,
+        false => OTHERS_MARK_COLOR,
+    }
+}
+
+/// The hull modules adrift on the field, which are nobody's yet: their paint, their bracket and
+/// their callout.
+pub(crate) const LOOSE_MODULE_COLOR: Color = Color::srgb(0.3, 0.8, 1.0);
 
 /// What a mine's blinking light is drawn with.
 struct MineMaterials {
@@ -230,18 +244,16 @@ struct MineMaterials {
 }
 
 struct ShipMaterials {
-    color: Color,
     /// The models' team paint (see `models`): the hull's livery and the turret's barrel.
     hull_paint: Handle<SceneMaterial>,
     turret_paint: Handle<SceneMaterial>,
 }
 
 impl SolidMaterials {
-    fn of_ship(&self, is_local: bool, is_guard: bool) -> &ShipMaterials {
-        match (is_guard, is_local) {
-            (true, _) => &self.guard_ship,
-            (false, true) => &self.local_ship,
-            (false, false) => &self.other_ship,
+    fn of_ship(&self, color: ShipColor, is_guard: bool) -> &ShipMaterials {
+        match is_guard {
+            true => &self.guard_ship,
+            false => &self.liveries[&color],
         }
     }
 }
@@ -278,7 +290,6 @@ impl FromWorld for SolidMaterials {
         let ship = |world: &mut World, color: Color| {
             let turret_color = color.mix(&Color::WHITE, 0.45);
             ShipMaterials {
-                color,
                 // The livery is paint, barely glowing; the turret's barrel glows more, so
                 // its heading reads at a glance.
                 hull_paint: lit(
@@ -392,10 +403,11 @@ impl FromWorld for SolidMaterials {
                 },
                 SightFog::Fogged,
             ),
-            local_ship: ship(world, LOCAL_SHIP_COLOR),
-            other_ship: ship(world, OTHER_SHIP_COLOR),
+            liveries: ShipColor::ALL
+                .into_iter()
+                .map(|color| (color, ship(world, livery::paint(color))))
+                .collect(),
             guard_ship: ShipMaterials {
-                color: crate::guards::GUARD_LIGHT,
                 hull_paint: lit(
                     world,
                     Finish::PAINT,
@@ -940,7 +952,7 @@ fn create_pickup_assets(
         .chain(Module::ALL.map(Thing::Module));
     let accents = things
         .map(|thing| {
-            let color = accent_color(thing);
+            let color = accent_color(thing, LOOSE_MODULE_COLOR);
             let base = StandardMaterial {
                 base_color: color,
                 emissive: color.to_linear() * PICKUP_GLOW,
@@ -1960,7 +1972,7 @@ fn configure_pointer_gizmos(mut store: ResMut<GizmoConfigStore>) {
 }
 
 /// The aim tick: a short hairline across the turret's heading, this far out (m) and this
-/// long, faint in the ship's colour. Like a mark on a protractor rather than a crosshair.
+/// long, faint in the colour of its owner's marks. Like a mark on a protractor rather than a crosshair.
 const AIM_TICK_DISTANCE: f32 = 5.0;
 const AIM_TICK_LENGTH: f32 = 0.9;
 const AIM_TICK_ALPHA: f32 = 0.35;
@@ -1970,7 +1982,6 @@ fn draw_aim_tick<const VIEW: usize>(
     mut gizmos: Gizmos<PointerGizmos<VIEW>>,
     views: Query<&PlayerView>,
     ships: Query<(&Turret, &Transform, Has<LocalShip>), (With<Ship>, Without<ShipInactive>)>,
-    materials: Res<SolidMaterials>,
 ) {
     let Some(view) = views.iter().find(|view| view.index == VIEW) else {
         return;
@@ -1978,11 +1989,7 @@ fn draw_aim_tick<const VIEW: usize>(
     let Ok((turret, transform, is_local)) = ships.get(view.ship) else {
         return;
     };
-    let color = if is_local {
-        materials.local_ship.color
-    } else {
-        materials.other_ship.color
-    };
+    let color = mark_color(is_local);
     let direction = turret.direction();
     let center = transform.translation.truncate();
     let start = center + direction * AIM_TICK_DISTANCE;
@@ -2013,7 +2020,6 @@ fn draw_heading_tick<const VIEW: usize>(
         (&ShipInput, &HullTurn, &Transform, Has<LocalShip>),
         (With<Ship>, Without<ShipInactive>),
     >,
-    materials: Res<SolidMaterials>,
 ) {
     let Some(view) = views.iter().find(|view| view.index == VIEW) else {
         return;
@@ -2040,11 +2046,7 @@ fn draw_heading_tick<const VIEW: usize>(
     if hull.angle_to(target).abs() < HEADING_TICK_MIN_ANGLE {
         return;
     }
-    let color = if is_local {
-        materials.local_ship.color
-    } else {
-        materials.other_ship.color
-    };
+    let color = mark_color(is_local);
     let center = transform.translation.truncate() + target * AIM_TICK_DISTANCE;
     let across = target.perp() * HEADING_TICK_LENGTH / 2.0;
     let gap = match hull_turn {
@@ -2077,7 +2079,6 @@ fn draw_charge_lines<const VIEW: usize>(
         (Entity, &Weapons, &Turret, &Transform, Has<LocalShip>),
         (With<Ship>, Without<ShipInactive>),
     >,
-    materials: Res<SolidMaterials>,
 ) {
     let Some(view) = views.iter().find(|view| view.index == VIEW) else {
         return;
@@ -2095,11 +2096,7 @@ fn draw_charge_lines<const VIEW: usize>(
             continue;
         }
         let charge = config.charge(since_tick, tick.0);
-        let color = if is_local {
-            materials.local_ship.color
-        } else {
-            materials.other_ship.color
-        };
+        let color = mark_color(is_local);
         let alpha = (CHARGE_LINE_ALPHA[0] + (CHARGE_LINE_ALPHA[1] - CHARGE_LINE_ALPHA[0]) * charge)
             * clarity;
         let direction = turret.direction();
@@ -2689,7 +2686,7 @@ fn draw_value_flow<Config: GizmoConfigGroup>(
 #[derive(Component)]
 pub struct TurretModel(pub WeaponKind);
 
-/// A system rather than an `Add<Ship>` observer: the colour depends on `LocalShip`,
+/// A system rather than an `Add<Ship>` observer: the flames depend on `LocalShip`,
 /// which is inserted after the ship is spawned, and the model on `ShipStats`, which the
 /// fitting brings.
 #[allow(clippy::too_many_arguments)]
@@ -2698,6 +2695,7 @@ fn add_ship_visuals(
         (
             Entity,
             &ShipStats,
+            &ShipColor,
             Has<LocalShip>,
             Option<&Weapons>,
             Has<GuardShip>,
@@ -2712,12 +2710,15 @@ fn add_ship_visuals(
     mut meshes: ResMut<Assets<Mesh>>,
     mut commands: Commands,
 ) {
-    for (ship, stats, is_local, weapons, is_guard) in &ships {
-        let materials = materials.of_ship(is_local, is_guard);
+    for (ship, stats, &color, is_local, weapons, is_guard) in &ships {
+        let materials = materials.of_ship(color, is_guard);
         let mut hull = commands.entity(ship);
         hull.insert(Thrusters {
             layout: thruster_layout(stats, &modules),
-            color: materials.color,
+            color: match is_guard {
+                true => crate::guards::GUARD_LIGHT,
+                false => mark_color(is_local),
+            },
         });
         if is_guard {
             insert_guard_model(&mut hull, stats, &guard_models, &mut scene_materials);
@@ -2747,19 +2748,21 @@ fn add_ship_visuals(
 }
 
 /// A ship's model and nozzles follow its modules: a client first builds the ship from the
-/// fitting it requires by default, then again once the replicated one arrives.
+/// fitting it requires by default, then again once the replicated one arrives. So does its paint
+/// follow its colour.
 fn rebuild_ship_models(
     mut ships: Query<
         (
             Entity,
             &ShipStats,
-            Has<LocalShip>,
+            &ShipColor,
             &Children,
             &mut Thrusters,
             Has<GuardShip>,
         ),
-        (With<Ship>, Changed<ShipStats>),
+        (With<Ship>, Or<(Changed<ShipStats>, Changed<ShipColor>)>),
     >,
+    mut barrels: Query<&mut Barrel>,
     parts: Query<(), With<ShipModelPart>>,
     modules: Res<ModuleConfig>,
     materials: Res<SolidMaterials>,
@@ -2768,9 +2771,15 @@ fn rebuild_ship_models(
     mut meshes: ResMut<Assets<Mesh>>,
     mut commands: Commands,
 ) {
-    for (ship, stats, is_local, children, mut thrusters, is_guard) in &mut ships {
-        let materials = materials.of_ship(is_local, is_guard);
+    for (ship, stats, &color, children, mut thrusters, is_guard) in &mut ships {
+        let materials = materials.of_ship(color, is_guard);
+        let turret_paint = scene_materials.get(&materials.turret_paint);
         for &child in children {
+            // The barrel's own material follows (`gun`).
+            if let (Ok(mut barrel), Some(paint)) = (barrels.get_mut(child), turret_paint) {
+                barrel.cold_color = paint.base.base_color.to_linear();
+                barrel.cold_emissive = paint.base.emissive;
+            }
             if parts.contains(child) {
                 commands.entity(child).despawn();
             }

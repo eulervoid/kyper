@@ -181,6 +181,7 @@ fn take_loadouts(
     mut commands: Commands,
 ) {
     settings.loadouts.clear();
+    settings.ship_colors.clear();
     let mut taken = Vec::new();
     for (name, controlled_by) in &ships {
         let Ok(player) = players.get(controlled_by.owner) else {
@@ -189,11 +190,11 @@ fn take_loadouts(
         let loadout = profiles.change(player.0, |profile| {
             profile.take_loadout(&hold_config, &modules)
         });
-        send_profile(
-            &mut senders,
-            controlled_by.owner,
-            profiles.profile(player.0),
-        );
+        let profile = profiles.profile(player.0);
+        send_profile(&mut senders, controlled_by.owner, profile);
+        settings
+            .ship_colors
+            .insert(name.to_string(), profile.ship_color);
         settings.loadouts.insert(name.to_string(), loadout.clone());
         taken.push(TakenLoadout {
             player: player.0,
@@ -637,8 +638,18 @@ mod tests {
     fn a_match_takes_each_loadout_into_the_match_under_the_ship_name() {
         let dir = temp_dir("take");
         let mut app = app(&dir, &[1]);
+        app.world_mut()
+            .resource_mut::<Profiles>()
+            .change(player(1), |profile| {
+                let config = (HoldConfig::default(), ModuleConfig::default());
+                ProfileRequest::SetShipColor(ShipColor::Lime).apply(profile, &config.0, &config.1);
+            });
         join_ready(&mut app, 1);
         update_until(&mut app, "the match", running);
+        assert_eq!(
+            app.world().resource::<MatchSettings>().ship_colors["P1"],
+            ShipColor::Lime
+        );
         assert_eq!(
             app.world().resource::<MatchSettings>().loadouts.get("P1"),
             Some(&stocked_profile().loadout)

@@ -21,6 +21,7 @@ use bevy::{
 use kyper_profile::repair_cost;
 use kyper_sim::prelude::*;
 
+use super::color_swatches::{ColorSwatch, show_color_swatches, spawn_color_swatches};
 use super::fitting_stats::spawn_fitting_stats;
 use super::loadout_draft::{
     LoadoutDraft, LoadoutDrafts, ShipChoice, ShipSlot, all_damaged_parts, repair_costs,
@@ -57,6 +58,7 @@ pub(super) fn plugin(app: &mut App) {
                 (
                     show_captions,
                     show_slots,
+                    show_color_swatches,
                     enable_ship_button,
                     enable_take_buttons,
                     show_repair_buttons,
@@ -144,9 +146,9 @@ struct StashContent {
 #[derive(Component, Default)]
 struct HoldList(Option<Vec<HoldLine>>);
 
-/// The hold's weights, respawned when they change.
+/// The hold's weights, respawned when they or the livery change.
 #[derive(Component, Default)]
-struct HoldSummary(Option<HoldContent>);
+struct HoldSummary(Option<(HoldContent, Color)>);
 
 #[derive(Debug, Clone, PartialEq)]
 struct HoldLine {
@@ -196,11 +198,18 @@ pub(super) struct LoadoutView<'w, 's> {
     stash_rows: Query<'w, 's, &'static StashRow>,
     hold_rows: Query<'w, 's, &'static HoldRow>,
     slot_nodes: Query<'w, 's, &'static SlotNode>,
+    swatches: Query<'w, 's, &'static ColorSwatch>,
 }
 
 impl LoadoutView<'_, '_> {
     pub(super) fn draft(&self) -> Option<LoadoutDraft> {
         self.drafts.get(self.player.0, &self.profiles)
+    }
+
+    /// What the shown player's ship is painted in.
+    pub(super) fn ship_color(&self) -> Option<ShipColor> {
+        let profile = self.profiles.get(self.player.0)?;
+        Some(profile.ship_color)
     }
 
     fn focused_row(&self) -> Option<StashRow> {
@@ -253,6 +262,16 @@ impl LoadoutView<'_, '_> {
             self.stash_hints(row, &draft)
         } else if let Some(slot) = self.focused_slot() {
             slot_hints(slot, *self.picked, &draft)
+        } else if let Some(&ColorSwatch(color)) = self
+            .focus
+            .get()
+            .and_then(|focused| self.swatches.get(focused).ok())
+        {
+            let repaints = self.ship_color() != Some(color);
+            repaints
+                .then_some(KeyHint::Confirm("PAINT"))
+                .into_iter()
+                .collect()
         } else if self
             .focus
             .get()
@@ -362,6 +381,7 @@ pub(super) fn spawn_loadout_tab(page: &mut ChildSpawnerCommands, font: &UiFont) 
             ));
         });
         spawn_drafting_sheet(ship);
+        spawn_color_swatches(ship);
     });
     page.spawn(Node {
         flex_grow: 1.0,
@@ -782,12 +802,14 @@ fn fill_hold(
             .with_children(|parent| spawn_hold_rows(parent, &font, &content.lines));
         shown_lines.0 = Some(content.lines.clone());
     }
+    let content = (content, view.profiles.livery(view.player.0));
     if shown.0.as_ref() != Some(&content) {
+        let (content, livery) = &content;
         commands.entity(summary).despawn_related::<Children>();
         commands
             .entity(summary)
-            .with_children(|parent| spawn_hold_summary(parent, &font, &content));
-        shown.0 = Some(content);
+            .with_children(|parent| spawn_hold_summary(parent, &font, content, *livery));
+        shown.0 = Some((content.clone(), *livery));
     }
 }
 
@@ -833,7 +855,12 @@ fn kilograms(grams: u32) -> String {
 }
 
 /// The hold's weight against what it carries, each thing's run as long as its share.
-fn spawn_hold_summary(parent: &mut ChildSpawnerCommands, font: &UiFont, content: &HoldContent) {
+fn spawn_hold_summary(
+    parent: &mut ChildSpawnerCommands,
+    font: &UiFont,
+    content: &HoldContent,
+    livery: Color,
+) {
     let grams: u32 = content.lines.iter().map(|line| line.grams).sum();
     let too_much = grams > content.capacity_grams;
     parent.spawn((
@@ -875,7 +902,7 @@ fn spawn_hold_summary(parent: &mut ChildSpawnerCommands, font: &UiFont, content:
                         ..default()
                     },
                     BackgroundColor(match line.row.fits {
-                        true => accent_color(line.row.thing),
+                        true => accent_color(line.row.thing, livery),
                         false => colors::REFUSAL,
                     }),
                     BorderColor::all(colors::MENU_BACKGROUND),
@@ -1303,8 +1330,8 @@ fn show_captions(
 }
 
 /// Leads the focus through the tab, left to right: the stash, the hold, the ship's slots by
-/// their place on the ship, the button that switches ships; down to Launch, and up to the open
-/// tab. With a thing picked only the slots that take it are in reach, with a slot picked only
+/// their place on the ship with the colours below, the button that switches ships; down to
+/// Launch, and up to the open tab. With a thing picked only the slots that take it are in reach, with a slot picked only
 /// what fits it.
 fn link_columns(
     view: LoadoutView,
@@ -1312,6 +1339,7 @@ fn link_columns(
     stash: Query<Entity, With<StashList>>,
     hold: Query<Entity, With<HoldList>>,
     slots: Query<(Entity, &SlotNode)>,
+    swatches: Query<(Entity, &ColorSwatch)>,
     ship_button: Query<Entity, With<ShipButton>>,
     repair_button: Query<Entity, (With<RepairAllButton>, Without<InteractionDisabled>)>,
     header: Header,
@@ -1387,6 +1415,38 @@ fn link_columns(
         lead(&mut navigation, row, west, rows.beside(stash, row));
         lead(&mut navigation, row, east, slot_beside(row, true));
     }
+    // In the order they are shown.
+    let swatches: Vec<(Entity, ShipColor)> = ShipColor::ALL
+        .into_iter()
+        .filter_map(|color| {
+            let mut swatches = swatches.iter();
+            swatches.find_map(|(entity, swatch)| (swatch.0 == color).then_some((entity, color)))
+        })
+        .collect();
+    let own_swatch = swatches
+        .iter()
+        .find(|&&(_, color)| view.ship_color() == Some(color))
+        .map(|&(entity, _)| entity);
+    let lowest_slot = places
+        .iter()
+        .min_by(|(_, a), (_, b)| a.y.total_cmp(&b.y))
+        .map(|&(entity, _)| entity);
+    for (index, &(swatch, _)) in swatches.iter().enumerate() {
+        let before = index.checked_sub(1).map(|index| swatches[index].0);
+        let after = swatches.get(index + 1).map(|&(entity, _)| entity);
+        let to_lists = || {
+            let hold_row = rows.beside(hold, swatch);
+            hold_row.or_else(|| rows.beside(stash, swatch))
+        };
+        for (direction, to) in [
+            (CompassOctant::North, lowest_slot),
+            (east, after.or(Some(ship_button))),
+            (CompassOctant::South, Some(launch)),
+            (west, before.or_else(to_lists)),
+        ] {
+            lead(&mut navigation, swatch, direction, to);
+        }
+    }
     for &(slot, at) in &places {
         for direction in CROSS {
             let to = neighbour(at, &places, direction, cone).or_else(|| match direction {
@@ -1394,7 +1454,7 @@ fn link_columns(
                     .or_else(|| rows.beside(hold, slot))
                     .or_else(|| rows.beside(stash, slot)),
                 CompassOctant::East => Some(ship_button),
-                CompassOctant::South => Some(launch),
+                CompassOctant::South => own_swatch.or(Some(launch)),
                 CompassOctant::North => open_tab,
                 _ => None,
             });

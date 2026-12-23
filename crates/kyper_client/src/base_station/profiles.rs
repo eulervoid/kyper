@@ -11,6 +11,7 @@ use kyper_sim::prelude::*;
 use lightyear::prelude::client::Client;
 use lightyear::prelude::{MessageReceiver, MessageSender};
 
+use crate::livery;
 use crate::net;
 use crate::roster::MAX_LOCAL_PLAYERS;
 
@@ -119,6 +120,12 @@ impl Profiles<'_, '_> {
                 profile.filter(|_| player == 0)
             }
         }
+    }
+
+    /// What the ship of the `player`th local player is painted in.
+    pub(super) fn livery(&self, player: usize) -> Color {
+        let color = self.get(player).map(|profile| profile.ship_color);
+        livery::paint(color.unwrap_or_default())
     }
 
     /// Makes `requests` in order: here, saving the profile, or by asking the server.

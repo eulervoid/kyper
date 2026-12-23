@@ -25,6 +25,7 @@
 mod catalog;
 #[cfg(test)]
 mod click;
+mod color_swatches;
 mod fitting_stats;
 mod loadout_draft;
 mod loadout_tab;
@@ -745,9 +746,12 @@ fn icon(thing: Thing) -> impl Bundle {
 /// focused row, whose fill would wash the accent out.
 fn tint_row_icons(
     focus: Res<InputFocus>,
+    player: Res<ShownPlayer>,
+    profiles: Profiles,
     rows: Query<(Entity, &Children), (With<ui::MenuItem>, Without<ui::OwnHighlight>)>,
     mut icons: Query<(&IconNode, &mut ImageNode), Without<DetailsIcon>>,
 ) {
+    let livery = profiles.livery(player.0);
     for (row, children) in &rows {
         let focused = focus.get() == Some(row);
         for child in children {
@@ -757,7 +761,7 @@ fn tint_row_icons(
             let color = if focused {
                 colors::TEXT_ON_HIGHLIGHT
             } else {
-                accent_color(thing)
+                accent_color(thing, livery)
             };
             if image.color != color {
                 image.color = color;
@@ -1093,7 +1097,7 @@ fn show_details(
         let display = match thing {
             Some(thing) => {
                 icon.set_if_neq(IconNode(Icon::Thing(thing)));
-                let color = accent_color(thing);
+                let color = accent_color(thing, profiles.livery(player.0));
                 if image.color != color {
                     image.color = color;
                 }
@@ -1362,11 +1366,15 @@ fn start_match(
     // Players come first in the roster.
     let local_ships = (0..roster.local_count()).map(player_name);
     settings.loadouts.clear();
+    settings.ship_colors.clear();
     let mut taken = Vec::new();
     for ((index, local), ship) in profiles.0.iter_mut().enumerate().zip(local_ships) {
         let loadout = local.profile.take_loadout(&hold_config, &modules);
         local.save();
         settings.loadouts.insert(ship.clone(), loadout.clone());
+        settings
+            .ship_colors
+            .insert(ship.clone(), local.profile.ship_color);
         taken.push(TakenLoadout {
             profile: index,
             ship,

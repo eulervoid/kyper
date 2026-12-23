@@ -64,6 +64,7 @@ pub mod scavenger;
 pub mod seeker;
 pub mod sentry;
 pub mod ship;
+pub mod ship_color;
 pub mod ship_stats;
 pub mod slice;
 pub mod smoke;
@@ -142,6 +143,7 @@ pub mod prelude {
     pub use crate::ship::{
         Brake, Propulsion, Ship, ShipConfig, ShipControls, ShipInactive, Turret, spawn_ship,
     };
+    pub use crate::ship_color::ShipColor;
     pub use crate::ship_stats::{CanisterMount, ModuleConfig, PlacedModule, ShipOutput, ShipStats};
     pub use crate::slice::{CrossSection, ShadowCaster, StarFootprint};
     pub use crate::smoke::{Smoke, SmokeConfig};
@@ -335,7 +337,7 @@ impl Plugin for SimPlugin {
                 probe::plugin,
                 rocket::plugin,
                 (flare::plugin, decoy::plugin, smoke::plugin),
-                loadout::plugin,
+                (loadout::plugin, ship_color::plugin),
                 tally::plugin,
                 fog::plugin,
                 megastructure::plugin,

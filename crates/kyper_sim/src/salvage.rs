@@ -68,7 +68,7 @@ impl Default for SalvageConfig {
         Self {
             wreck_count: 5,
             satellite_count: 10,
-            // About 160 t: towing it at full thrust barely gets it going.
+            // About 170 t: towing it at full thrust barely gets it going.
             wreck_density: 6250.0,
             // About 630 kg, a little heavier than a ship: most of its area is thin panels.
             satellite_density: 92.5,

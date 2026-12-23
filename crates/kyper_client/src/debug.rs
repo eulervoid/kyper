@@ -64,6 +64,10 @@
 //! drilling mining rig on the vein nearest the first local ship, once, to look at one (local
 //! matches only; screenshot runs can't aim one). `KYPER_CAMERA_HEIGHT=<m>` sets the
 //! follow camera's height (70 m with one view), to look at things closer up.
+//! `KYPER_GRAPPLERS=<count>` keeps that many grapplers within 30 m of the first local ship,
+//! new ones appearing 14 m off where `KYPER_AIM` points, so held fire shoots one after the
+//! other (local matches only). `KYPER_REMATCH=1` starts the next quickstart match as soon
+//! as one ends, to run many in one go.
 //! `KYPER_GUARD_ALERT=lockdown` holds the Guards' alert at that stage all match long, from
 //! the start (`unaware`, `patrol`, `search`, `lockdown`; `off` keeps them away, `clock` is
 //! the normal rise), to look at squads without waiting (local matches and `KYPER_HOST`).
@@ -125,6 +129,7 @@ use bevy_inspector_egui::quick::WorldInspectorPlugin;
 use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_bundle};
 use kyper_sim::canister::canister_bundle;
 use kyper_sim::crystal::VeinSpot;
+use kyper_sim::grappler::grappler_bundle;
 use kyper_sim::rig::spawn_rig;
 use kyper_sim::{pickup::pickup_physics, prelude::*};
 
@@ -288,7 +293,64 @@ pub fn plugin(app: &mut App) {
             .run_if(in_state(GameState::Match))
             .run_if(|| std::env::var_os("KYPER_SCREENSHOT").is_some()),
     )
+    .add_systems(
+        Update,
+        keep_grapplers
+            .run_if(in_state(GameState::Match))
+            .run_if(is_authoritative)
+            .run_if(|| std::env::var_os("KYPER_GRAPPLERS").is_some()),
+    )
+    .add_systems(
+        Update,
+        rematch
+            .run_if(not(in_state(GameState::Match)))
+            .run_if(|| std::env::var_os("KYPER_REMATCH").is_some()),
+    )
     .add_systems(FixedUpdate, fly_drifters.before(SimSet::Control));
+}
+
+/// `KYPER_GRAPPLERS`, see the module docs.
+fn keep_grapplers(
+    mut commands: Commands,
+    config: Res<GrapplerConfig>,
+    local_ships: Res<LocalShips>,
+    ships: Query<&Position, (With<Ship>, Without<ShipInactive>)>,
+    grapplers: Query<&Position, With<Grappler>>,
+) {
+    let wanted: usize = std::env::var("KYPER_GRAPPLERS")
+        .ok()
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(1);
+    let Some(ship) = local_ships.0.first().and_then(|&ship| ships.get(ship).ok()) else {
+        return;
+    };
+    let near = grapplers
+        .iter()
+        .filter(|grappler| grappler.distance(ship.0) < 30.0)
+        .count();
+    let ahead = aim_from_env().unwrap_or(Vec2::Y);
+    for index in near..wanted {
+        let aside = ahead.perp() * 1.5 * index as f32;
+        commands.spawn(grappler_bundle(&config, ship.0 + ahead * 14.0 + aside));
+        info!("KYPER_GRAPPLERS: one appears");
+    }
+}
+
+/// `KYPER_REMATCH`, see the module docs: by way of the base station, like a player.
+fn rematch(
+    state: Res<State<GameState>>,
+    mut next_state: ResMut<NextState<GameState>>,
+    mut matches: Local<u32>,
+) {
+    match state.get() {
+        GameState::Results => next_state.set(GameState::BaseStation),
+        GameState::BaseStation => {
+            *matches += 1;
+            info!("KYPER_REMATCH: match {}", *matches);
+            next_state.set(GameState::Match);
+        }
+        GameState::Match => {}
+    }
 }
 
 /// `KYPER_DRIFTER`'s ship: flies at this velocity, whatever happens to it.
@@ -1038,6 +1100,18 @@ fn fix_match_settings(mut settings: ResMut<MatchSettings>) {
     }
 }
 
+/// `KYPER_AIM`, see the module docs.
+fn aim_from_env() -> Option<Vec2> {
+    let value = std::env::var("KYPER_AIM").ok()?;
+    let direction = value.split_once(',').and_then(|(x, y)| {
+        Vec2::new(x.trim().parse().ok()?, y.trim().parse().ok()?).try_normalize()
+    });
+    if direction.is_none() {
+        warn!("KYPER_AIM: {value:?} is no direction, give x,y");
+    }
+    direction
+}
+
 /// Hands the local ships to `KYPER_HOLD`, or to no input in screenshot runs (see the module
 /// docs).
 fn hold_buttons(
@@ -1059,15 +1133,7 @@ fn hold_buttons(
         Err(_) if std::env::var_os("KYPER_SCREENSHOT").is_some() => Vec::new(),
         Err(_) => return,
     };
-    let aim = std::env::var("KYPER_AIM").ok().and_then(|value| {
-        let direction = value.split_once(',').and_then(|(x, y)| {
-            Vec2::new(x.trim().parse().ok()?, y.trim().parse().ok()?).try_normalize()
-        });
-        if direction.is_none() {
-            warn!("KYPER_AIM: {value:?} is no direction, give x,y");
-        }
-        direction
-    });
+    let aim = aim_from_env();
     for controller in &controllers {
         commands.entity(controller).insert(HeldInput {
             presses: presses.clone(),

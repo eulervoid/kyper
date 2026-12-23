@@ -14,7 +14,7 @@ use crate::crystal::Crystals;
 use crate::fitting::Fitting;
 use crate::guards::GuardShip;
 use crate::health::{Destroyed, Health, Shield};
-use crate::hold::{Hold, HoldConfig};
+use crate::hold::{Hold, HoldConfig, kilograms};
 use crate::input::{PointHeading, PreviousShipInput, ShipInput, Steering};
 use crate::item::ItemUse;
 use crate::light::{Exposure, Observable, Sight};
@@ -436,7 +436,7 @@ pub(crate) fn weigh_holds(
     >,
 ) {
     for (stats, hold, mounts, mut mass, mut inertia) in &mut ships {
-        let loaded = stats.mass + hold.load_grams(&config) as f32 * config.load_kilograms_per_gram;
+        let loaded = stats.mass + kilograms(hold.load_grams(&config));
         let (mounted_mass, mounted_inertia) =
             mounts.mass_and_inertia(stats, &canister_config, &config);
         mass.set_if_neq(Mass(loaded + mounted_mass));

@@ -28,7 +28,7 @@ use crate::breakup::{Breakable, spawn_breakup};
 use crate::canister::{Canister, CanisterConfig, canister_bundle};
 use crate::crystal::{CrystalConfig, Crystals, Spill, spawn_crystal_pickups};
 use crate::health::{Destroyed, Health};
-use crate::hold::HoldConfig;
+use crate::hold::{HoldConfig, kilograms};
 use crate::input::ShipInput;
 use crate::pickup::PickupConfig;
 use crate::rng::SimRng;
@@ -129,8 +129,7 @@ impl CanisterMounts {
             .filter_map(|(mount, canister)| {
                 let at = stats.canister_mounts.get(mount)?;
                 let mass = config.mounted_kilograms
-                    + (canister.crystals.units() * hold_config.crystal_grams) as f32
-                        * hold_config.load_kilograms_per_gram;
+                    + kilograms(canister.crystals.units() * hold_config.crystal_grams);
                 let lever = at.canister_centre(config.half_size) - stats.center_of_mass;
                 Some((mass, mass * lever.length_squared()))
             })

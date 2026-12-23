@@ -64,9 +64,9 @@ impl Default for CanisterConfig {
             capacity: 80,
             fill_ticks: 4,
             half_size: Vec2::new(0.45, 0.7),
-            density: 2.0,
+            density: 500.0,
             max_health: 40.0,
-            mounted_kilograms: 0.15,
+            mounted_kilograms: 37.5,
             knock_speed: 2.0,
         }
     }

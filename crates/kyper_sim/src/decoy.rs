@@ -38,7 +38,7 @@ impl Default for DecoyConfig {
     fn default() -> Self {
         Self {
             radius: 0.3,
-            density: 2.0,
+            density: 500.0,
             max_health: 5.0,
             // About an AI ship's cruising speed.
             launch_speed: 12.0,

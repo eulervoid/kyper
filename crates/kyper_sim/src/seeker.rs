@@ -69,20 +69,20 @@ impl Default for SeekerConfig {
         Self {
             count: 8,
             radius: 0.4,
-            density: 2.0,
+            density: 500.0,
             max_health: 5.0,
             acquire_range: 30.0,
             sight_range: 45.0,
             approach_speed: 14.0,
             search_speed: 8.0,
             search_arrival_radius: 4.0,
-            thrust_force: 16.0,
+            thrust_force: 4000.0,
             steering_rate: 4.0,
             fuel_ticks: 320,
             blast: Blast {
                 radius: 6.0,
                 damage: 60.0,
-                impulse: 20.0,
+                impulse: 5000.0,
             },
         }
     }

@@ -38,7 +38,7 @@ impl Default for FlareConfig {
     fn default() -> Self {
         Self {
             radius: 0.2,
-            density: 1.0,
+            density: 250.0,
             launch_speed: 30.0,
             damping: 0.8,
             burn_ticks: 10 * TICK_HZ as u32,

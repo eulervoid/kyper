@@ -55,7 +55,7 @@ impl Default for PickupConfig {
             pull_speed_close: 12.0,
             pull_acceleration: 40.0,
             radius: 0.3,
-            density: 1.0,
+            density: 250.0,
             drop_speed: 3.0,
         }
     }

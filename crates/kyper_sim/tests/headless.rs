@@ -1609,12 +1609,12 @@ fn beam_pulls_ship_to_big_rock() {
 #[test]
 fn beam_snaps_under_overload() {
     let mut app = empty_app();
-    app.world_mut().resource_mut::<BeamConfig>().ship_max_force = 10.0;
+    app.world_mut().resource_mut::<BeamConfig>().ship_max_force = 2500.0;
     let ship = spawn_test_ship(&mut app, Vec2::ZERO);
     spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 8.0);
     app.update();
 
-    // Latch, then thrust away at full power (60 N > 10 N max rope force).
+    // Latch, then thrust away at full power (15 kN > 2.5 kN max rope force).
     app.world_mut().entity_mut(ship).insert(ShipInput {
         beam: true,
         aim: Vec2::Y,
@@ -2354,12 +2354,12 @@ fn the_strongest_engines_do_not_tear_a_clamped_ship_off() {
             let (mut app, ship, _) = pushing_setup(radius);
             // Five times the free ship's forward thrust, any way it can push.
             let mut modules = app.world_mut().resource_mut::<ModuleConfig>();
-            modules.large_engine.forward_thrust = 300.0;
-            modules.large_engine.reverse_thrust = 300.0;
-            modules.basic_jets.lateral_thrust = 150.0;
+            modules.large_engine.forward_thrust = 75_000.0;
+            modules.large_engine.reverse_thrust = 75_000.0;
+            modules.basic_jets.lateral_thrust = 37_500.0;
             app.update();
             let output = app.world().get::<ShipOutput>(ship).unwrap();
-            assert!(output.forward.force >= 300.0 && output.strafe.force >= 300.0);
+            assert!(output.forward.force >= 75_000.0 && output.strafe.force >= 75_000.0);
             steer(&mut app, ship, steering);
             run_ticks(&mut app, 64 * 6);
             assert!(

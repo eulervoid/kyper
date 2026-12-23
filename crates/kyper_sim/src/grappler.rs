@@ -79,7 +79,7 @@ impl Default for GrapplerConfig {
         Self {
             count: 6,
             radius: 0.45,
-            density: 3.5,
+            density: 875.0,
             max_health: 20.0,
             acquire_range: 30.0,
             sight_range: 45.0,
@@ -89,7 +89,7 @@ impl Default for GrapplerConfig {
             stop_distance: 1.5,
             braking_rate: 1.5,
             retreat_speed: 6.0,
-            thrust_force: 40.0,
+            thrust_force: 10000.0,
             steering_rate: 4.0,
             retreat_ticks: 128,
             search_speed: 5.0,

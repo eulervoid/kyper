@@ -144,8 +144,8 @@ impl Default for CannonConfig {
             cooldown_ticks: 8,
             muzzle_speed: 60.0,
             damage: 10.0,
-            recoil_impulse: 0.6,
-            hit_impulse: 4.0,
+            recoil_impulse: 150.0,
+            hit_impulse: 1000.0,
             lifetime_ticks: 90,
             // Just past the hull's farthest point (the nose corners, 1.44 m out).
             muzzle_offset: 1.6,
@@ -206,8 +206,8 @@ impl Default for ChargeCannonConfig {
             // A full charge breaks more than half a shield.
             max_damage: 60.0,
             muzzle_speed: 90.0,
-            recoil_impulse: 3.0,
-            hit_impulse: 20.0,
+            recoil_impulse: 750.0,
+            hit_impulse: 5000.0,
             cooldown_ticks: 32,
             lifetime_ticks: 64,
             // The railgun's rails reach 1.8 m out (`tools/cad/kyper_cad/turrets.py`).
@@ -251,7 +251,7 @@ impl Default for GrenadeLauncherConfig {
             // One shot every 1.5 s.
             cooldown_ticks: 96,
             muzzle_speed: 32.0,
-            recoil_impulse: 2.5,
+            recoil_impulse: 625.0,
             // About 55 m out (from a still ship).
             lifetime_ticks: 112,
             // The barrel ends 1.05 m out (`tools/cad/kyper_cad/turrets.py`).
@@ -261,7 +261,7 @@ impl Default for GrenadeLauncherConfig {
             blast: Blast {
                 radius: 4.5,
                 damage: 75.0,
-                impulse: 18.0,
+                impulse: 4500.0,
             },
         }
     }

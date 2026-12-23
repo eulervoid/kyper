@@ -212,7 +212,7 @@ mod tests {
     #[test]
     fn a_pilot_leaves_what_it_cannot_use_and_weapons_it_has() {
         let (config, inventory) = (HoldConfig::default(), InventoryConfig::default());
-        let hold = Hold::with_capacity(10_000);
+        let hold = Hold::with_capacity(1_000_000);
         let weapons = Weapons::new(WeaponKind::ChargeCannon);
         let sense = sense_of(&hold, &weapons, &config, &inventory);
         assert_eq!(sense.room_for(Thing::Module(Module::CargoPod)), Room::None);

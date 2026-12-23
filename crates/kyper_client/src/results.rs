@@ -23,9 +23,6 @@ const SPLIT_PANEL_WIDTH: f32 = 1140.0;
 /// The bars comparing the values the ships gained.
 const VALUE_BAR_WIDTH: f32 = 180.0;
 const ICON_SIZE: f32 = 16.0;
-/// The value gained, as large as the headline beside it, but in the text's font (pixel-exact
-/// at multiples of its size): the 1 of the headlines' Flux looks like a 7.
-const VALUE_SIZE: f32 = 3.0 * TEXT_SIZE;
 /// Rows a list has room for; what goes beyond shares the last one.
 const MAX_ROWS: usize = 16;
 
@@ -162,9 +159,9 @@ fn spawn_report(
                         apart(),
                         children![
                             headline(outcome, HeadlineSize::Outcome, outcome_color),
-                            font.text(
+                            headline(
                                 format!("{} CR", value_gained.unsigned_abs()),
-                                VALUE_SIZE,
+                                HeadlineSize::Outcome,
                                 value_color,
                             ),
                         ],

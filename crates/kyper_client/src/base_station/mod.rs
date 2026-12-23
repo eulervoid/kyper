@@ -311,8 +311,10 @@ const LAUNCH_WIDTH: f32 = 352.0;
 /// times the HUD's in the details.
 const ICON_SIZE: f32 = 16.0;
 const DETAILS_ICON_SIZE: f32 = 56.0;
-/// A number cell of a list row: a count or a price.
+/// A number cell of a list row: a count or a weight.
 const CELL_WIDTH: f32 = 44.0;
+/// A price cell of a list row, wide enough for `1125 CR` in a button.
+const PRICE_WIDTH: f32 = 58.0;
 const ARROW_WIDTH: f32 = 17.0;
 
 fn spawn_base_station(
@@ -614,7 +616,7 @@ fn spawn_list_header(
     font: &UiFont,
     caption: &str,
     marker: impl Bundle,
-    cells: &[&str],
+    cells: &[(&str, f32)],
 ) {
     parent
         .spawn(Node {
@@ -631,14 +633,9 @@ fn spawn_list_header(
                     ..default()
                 },
             ));
-            for text in cells {
-                let width = if text.is_empty() {
-                    ARROW_WIDTH
-                } else {
-                    CELL_WIDTH
-                };
+            for &(text, width) in cells {
                 header.spawn((
-                    font.text(*text, TEXT, DIM),
+                    font.text(text, TEXT, DIM),
                     TextLayout::justify(Justify::Right),
                     Node {
                         width: px(width),
@@ -702,6 +699,19 @@ fn cell(font: &UiFont, text: &str, marker: impl Bundle) -> impl Bundle {
         TextLayout::justify(Justify::Right),
         Node {
             width: px(CELL_WIDTH),
+            flex_shrink: 0.0,
+            ..default()
+        },
+    )
+}
+
+/// A price in a row, with its unit.
+fn price_cell(font: &UiFont, text: &str) -> impl Bundle {
+    (
+        font.text(text, TEXT, PAPER),
+        TextLayout::justify(Justify::Right),
+        Node {
+            width: px(PRICE_WIDTH),
             flex_shrink: 0.0,
             ..default()
         },
@@ -991,10 +1001,10 @@ fn show_details(
                 let (buy, sell) = (price(thing), sell_price(thing));
                 let trade = match buy > credits {
                     true => format!(
-                        "BUYS FOR {buy}, {} MORE THAN YOU HAVE, SELLS FOR {sell}",
+                        "BUYS FOR {buy} CR, {} CR MORE THAN YOU HAVE, SELLS FOR {sell} CR",
                         buy - credits
                     ),
-                    false => format!("BUYS FOR {buy}, SELLS FOR {sell}"),
+                    false => format!("BUYS FOR {buy} CR, SELLS FOR {sell} CR"),
                 };
                 let kilograms = profiles.hold_config.grams(thing) as f32 / 1000.0;
                 format!("{trade}   WEIGHS {kilograms:.2} KG")

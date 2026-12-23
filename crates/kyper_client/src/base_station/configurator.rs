@@ -30,8 +30,8 @@ use kyper_sim::ship_stats::ModuleConfig;
 
 use super::profiles::Profiles;
 use super::{
-    KeyHint, KeyHints, PageSet, RowThing, ShownPlayer, cell, icon, list, row_name,
-    spawn_list_header,
+    CELL_WIDTH, KeyHint, KeyHints, PRICE_WIDTH, PageSet, RowThing, ShownPlayer, cell, icon, list,
+    price_cell, row_name, spawn_list_header,
 };
 use crate::GameState;
 use crate::camera::PlayerView;
@@ -737,7 +737,7 @@ fn option_lines(slot: FittedSlot, draft: &FittingDraft, profile: &Profile) -> Ve
                 buy: match option {
                     LoadoutOption::Weapon(kind) if draft.is_free_cannon(kind) => "FREE".into(),
                     LoadoutOption::Weapon(_) | LoadoutOption::Spine(_) => {
-                        (price(thing) * count as u64).to_string()
+                        format!("{} CR", price(thing) * count as u64)
                     }
                 },
                 option,
@@ -826,7 +826,8 @@ pub(super) fn spawn_ship_tab(
         });
     page.spawn(column(px(OPTION_COLUMN_WIDTH)))
         .with_children(|options| {
-            spawn_list_header(options, font, "Weapon", OpenSlotCaption, &["STASH", "BUY"]);
+            let cells = [("STASH", CELL_WIDTH), ("BUY", PRICE_WIDTH)];
+            spawn_list_header(options, font, "Weapon", OpenSlotCaption, &cells);
             options.spawn((OptionList::default(), list()));
             options.spawn((
                 KeyHints(vec![KeyHint::Pick, KeyHint::SellSpare]),
@@ -1128,9 +1129,8 @@ fn spawn_option_row(parent: &mut ChildSpawnerCommands, font: &UiFont, line: &Opt
     row.with_children(|row| {
         spawn_row_icon(row, thing);
         row.spawn(row_name(font, &line.name));
-        for text in [&line.stash, &line.buy] {
-            row.spawn(cell(font, text, ()));
-        }
+        row.spawn(cell(font, &line.stash, ()));
+        row.spawn(price_cell(font, &line.buy));
     });
     row.id()
 }
@@ -1478,7 +1478,7 @@ fn show_fitting_buttons(
     let missing = draft.missing(&profile.stash);
     let cost = gear_price(&missing);
     for (button, children, disabled, mut node) in &mut buy {
-        set_caption(children, &format!("BUY WHAT IS MISSING {cost}"));
+        set_caption(children, &format!("BUY WHAT IS MISSING: {cost} CR"));
         // Out of the way, and of the focus's reach, while there is nothing to buy.
         let display = match missing.is_empty() {
             true => Display::None,

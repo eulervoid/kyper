@@ -13,8 +13,8 @@ use kyper_sim::prelude::*;
 use super::configurator::SpineDrafts;
 use super::profiles::Profiles;
 use super::{
-    ARROW_WIDTH, CELL_WIDTH, ICON_SIZE, KeyHint, KeyHints, PageSet, RowThing, ShownPlayer, cell,
-    icon, list, row_name, spawn_list_header, stash_count_text,
+    ARROW_WIDTH, CELL_WIDTH, ICON_SIZE, KeyHint, KeyHints, PRICE_WIDTH, PageSet, RowThing,
+    ShownPlayer, cell, icon, list, price_cell, row_name, spawn_list_header, stash_count_text,
 };
 use crate::icons::accent_color;
 use crate::ui::{self, DIM, GAP, PAPER, RowButton, Step, TEXT, UiFont};
@@ -169,7 +169,15 @@ pub(super) fn spawn_hold_tab(page: &mut ChildSpawnerCommands, font: &UiFont) {
         ..list()
     })
     .with_children(|table| {
-        let cells = ["", "TAKE", "", "STASH", "BUY", "SELL", "KG"];
+        let cells = [
+            ("", ARROW_WIDTH),
+            ("TAKE", CELL_WIDTH),
+            ("", ARROW_WIDTH),
+            ("STASH", CELL_WIDTH),
+            ("BUY", PRICE_WIDTH),
+            ("SELL", PRICE_WIDTH),
+            ("KG", CELL_WIDTH),
+        ];
         spawn_list_header(table, font, "Items", (), &cells);
         table.spawn(list()).with_children(|rows| {
             for kind in ItemKind::ALL {
@@ -232,7 +240,7 @@ fn spawn_row(rows: &mut ChildSpawnerCommands, font: &UiFont, thing: Thing) {
             (TradeKind::Buy, price(thing)),
             (TradeKind::Sell, sell_price(thing)),
         ] {
-            spawn_trade_button(row, font, thing, kind, &credits.to_string());
+            spawn_trade_button(row, font, thing, kind, &format!("{credits} CR"));
         }
         row.spawn(cell(font, "", Weight(thing)));
     });
@@ -255,7 +263,7 @@ fn spawn_trade_button(
 ) {
     let (width, justify_content) = match kind {
         TradeKind::PutBack | TradeKind::Take => (ARROW_WIDTH, JustifyContent::Center),
-        TradeKind::Buy | TradeKind::Sell => (CELL_WIDTH, JustifyContent::End),
+        TradeKind::Buy | TradeKind::Sell => (PRICE_WIDTH, JustifyContent::End),
     };
     row.spawn((
         RowButton,
@@ -459,7 +467,7 @@ fn spawn_packed(column: &mut ChildSpawnerCommands, font: &UiFont, packed: &Packe
                 });
                 row.spawn(row_name(font, ui::thing_name(*thing)));
                 row.spawn(cell(font, &count.to_string(), ()));
-                row.spawn(cell(font, &format!("{credits} CR"), ()));
+                row.spawn(price_cell(font, &format!("{credits} CR")));
                 row.spawn(cell(font, &kilograms(*grams), ()));
             });
         }

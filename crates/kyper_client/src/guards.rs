@@ -477,17 +477,17 @@ fn notice_alert_changes(
 /// A notice in every view where a squad warped in, as seen from its ship.
 fn notice_arrivals(
     tick: Res<SimTick>,
-    arrivals: Query<(&GuardArrival, &Transform), Added<GuardArrival>>,
+    arrivals: Query<(&GuardArrival, &Position), Added<GuardArrival>>,
     views: Query<&PlayerView>,
     ships: Query<&Transform>,
     mut notices: MessageWriter<HudNotice>,
 ) {
-    for (arrival, transform) in &arrivals {
+    for (arrival, position) in &arrivals {
         // One that came in long ago (seen on joining) is no news.
         if tick.0.saturating_sub(arrival.tick) > GUARD_ARRIVAL_TICKS / 2 {
             continue;
         }
-        let at = transform.translation.truncate();
+        let at = position.0;
         info!(
             "Guards: {} warped in at ({:.0}, {:.0}), heading {:?}",
             arrival.ships.len(),

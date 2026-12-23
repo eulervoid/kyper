@@ -478,11 +478,21 @@ fn lerp_angular_velocity(start: AngularVelocity, end: AngularVelocity, t: f32) -
     AngularVelocity(start.0 + (end.0 - start.0) * t)
 }
 
+/// What is sent with its `Position`: bodies, and what marks a spot without being one. Not every
+/// `Position`, as avian gives colliders within a body one too.
+type SentWithPosition = Or<(
+    With<RigidBody>,
+    With<Explosion>,
+    With<WarpOut>,
+    With<GuardArrival>,
+    With<ProjectileHit>,
+)>;
+
 /// What `LightyearAvianPlugin` registers for Position mode (tolerances, interpolation and
 /// correction rules), but through the wire types above.
 fn register_physics_state(app: &mut App) {
     app.component::<Position>()
-        .replicate_filtered_as::<WirePosition, With<RigidBody>>()
+        .replicate_filtered_as::<WirePosition, SentWithPosition>()
         .predict()
         .with_rollback_condition(|a: &Position, b: &Position| a.distance(b.0) >= 0.01)
         .add_linear_interpolation()
@@ -511,4 +521,171 @@ fn register_physics_state(app: &mut App) {
     app.interpolate_bundle_with::<(Position, Rotation, LinearVelocity, AngularVelocity)>(
         InterpolationFns::interpolate_with_context(position_rotation::hermite),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, UdpSocket};
+    use std::time::{Duration, Instant};
+
+    use bevy::state::app::StatesPlugin;
+    use bevy_replicon::shared::server_entity_map::ServerEntityMap;
+    use kyper_sim::weapon::ProjectileKind;
+    use lightyear::prelude::server::ClientOf;
+
+    use super::*;
+    use crate::client::connect;
+    use crate::server::{player_ship, start_server};
+    use crate::{
+        ClientTransport, NetClientPlugin, NetServerPlugin, NetSharedPlugin, ServerTransport,
+    };
+
+    fn app(net_plugin: impl Plugin, role: SimRole) -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TransformPlugin, StatesPlugin))
+            .add_plugins((net_plugin, NetSharedPlugin { role }))
+            .insert_resource(MatchSettings {
+                ai_count: 0,
+                duration: Duration::MAX,
+                seed: Some(1),
+                ..default()
+            });
+        app.finish();
+        app.cleanup();
+        app
+    }
+
+    fn update_until(
+        server: &mut App,
+        client: &mut App,
+        what: &str,
+        mut done: impl FnMut(&mut World, &mut World) -> bool,
+    ) {
+        let start = Instant::now();
+        while !done(server.world_mut(), client.world_mut()) {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "timed out waiting for {what}"
+            );
+            server.update();
+            client.update();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Everything the server sends that has a `Position` there has the same one on the client:
+    /// the bodies of a match, and what marks a spot without being a body.
+    #[test]
+    fn everything_with_a_position_arrives_with_it() {
+        let port = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+            .and_then(|socket| socket.local_addr())
+            .expect("a free UDP port")
+            .port();
+        let mut server = app(NetServerPlugin, SimRole::Server);
+        let mut client = app(NetClientPlugin, SimRole::Client);
+        start_server(
+            &mut server.world_mut().commands(),
+            ServerTransport::Udp { port },
+        );
+        server
+            .world_mut()
+            .resource_mut::<NextState<MatchState>>()
+            .set(MatchState::Running);
+        connect(
+            &mut client.world_mut().commands(),
+            ClientTransport::Udp { port, client_id: 1 },
+            None,
+        )
+        .expect("a client");
+        update_until(
+            &mut server,
+            &mut client,
+            "the client to join",
+            |server, _| {
+                server
+                    .query_filtered::<(), (With<ClientOf>, With<Connected>)>()
+                    .iter(server)
+                    .len()
+                    == 1
+            },
+        );
+
+        let world = server.world_mut();
+        let (link, peer) = world
+            .query_filtered::<(Entity, &RemoteId), With<ClientOf>>()
+            .single(world)
+            .map(|(link, remote)| (link, remote.0))
+            .expect("the client's link");
+        let ship_config = world.resource::<ShipConfig>().clone();
+        let ship = spawn_ship(&mut world.commands(), &ship_config, Vec2::ZERO);
+        world.flush();
+        world.entity_mut(ship).insert(player_ship(link, peer));
+
+        // Near the ship, or an explosion wouldn't be sent.
+        let spot = Position(Vec2::new(12.5, -7.25));
+        let until_tick = u64::MAX;
+        let explosion = Explosion {
+            burst: Burst::Blast(Blast {
+                radius: 1.0,
+                damage: 0.0,
+                impulse: 0.0,
+            }),
+            until_tick,
+        };
+        let warp_out = WarpOut {
+            direction: Dir2::Y,
+            until_tick,
+        };
+        let guard_arrival = GuardArrival {
+            inward: Dir2::Y,
+            ships: vec![spot.0],
+            tick: 0,
+            until_tick,
+        };
+        let projectile_hit = ProjectileHit {
+            target: ship,
+            surface: HitSurface::Hull,
+            direction: Dir2::Y,
+            kind: ProjectileKind::Bolt,
+            until_tick,
+        };
+        let marked_spots = [
+            ("Explosion", world.spawn((explosion, spot)).id()),
+            ("WarpOut", world.spawn((warp_out, spot)).id()),
+            ("GuardArrival", world.spawn((guard_arrival, spot)).id()),
+            ("ProjectileHit", world.spawn((projectile_hit, spot)).id()),
+        ];
+        let on_client = |client: &World, entity: Entity| {
+            let entity_map = client.resource::<ServerEntityMap>();
+            entity_map.to_client().get(&entity).copied()
+        };
+        update_until(&mut server, &mut client, "the spots", |_, client| {
+            marked_spots
+                .iter()
+                .all(|&(_, entity)| on_client(client, entity).is_some())
+        });
+
+        for (kind, entity) in marked_spots {
+            let copy = on_client(client.world(), entity).expect("it arrived");
+            assert_eq!(client.world().get::<Position>(copy), Some(&spot), "{kind}");
+        }
+        let world = server.world_mut();
+        let mut positioned =
+            world.query_filtered::<(Entity, &Position, NameOrEntity), With<Replicate>>();
+        let mut bodies = 0;
+        for (entity, position, name) in positioned.iter(world) {
+            // The client isn't sent what its ship can't perceive.
+            let Some(copy) = on_client(client.world(), entity) else {
+                continue;
+            };
+            bodies += 1;
+            let arrived = client.world().get::<Position>(copy);
+            // Bodies drift on while their state is under way.
+            assert!(
+                arrived.is_some_and(|arrived| arrived.distance(position.0) < 2.0),
+                "{name}: {arrived:?} instead of {position:?}"
+            );
+        }
+        assert!(bodies > marked_spots.len() + 1, "the match has no bodies");
+    }
 }

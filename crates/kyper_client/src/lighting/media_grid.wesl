@@ -22,6 +22,9 @@ struct MediaGridView {
     /// Side (texels) of the blocks lit as one: 1, or 2 in eco mode (`GraphicsMode`). The
     /// origin lies on a block corner. The sight layer stays per texel.
     block: u32,
+    /// The grid's first workgroup (along x and y) that is lit: the dispatch covers only what
+    /// the view shows.
+    first_workgroup: vec2<u32>,
 }
 
 /// `GpuMediaLamp` in `media_grid.rs`: a Bevy point or spot light of ours.
@@ -166,8 +169,8 @@ fn star_unshadowed(point: vec3<f32>) -> f32 {
 }
 
 /// Gathers the lamps whose range reaches the workgroup's tile (`tile_lamps`), each thread
-/// testing every 64th lamp; returns how many there are. Every thread of the workgroup
-/// must call it.
+/// testing every 64th lamp; returns how many there are. `workgroup` counts from the grid's
+/// origin. Every thread of the workgroup must call it.
 fn gather_tile_lamps(workgroup: vec3<u32>, local_index: u32) -> u32 {
     if local_index == 0u {
         atomicStore(&tile_lamp_count, 0u);
@@ -194,10 +197,12 @@ fn gather_tile_lamps(workgroup: vec3<u32>, local_index: u32) -> u32 {
 
 @compute @workgroup_size(TILE_TEXELS, TILE_TEXELS, 1)
 fn fill_media_grid(
-    @builtin(global_invocation_id) id: vec3<u32>,
-    @builtin(workgroup_id) workgroup: vec3<u32>,
+    @builtin(local_invocation_id) local_id: vec3<u32>,
+    @builtin(workgroup_id) dispatched_workgroup: vec3<u32>,
     @builtin(local_invocation_index) local_index: u32,
 ) {
+    let workgroup = dispatched_workgroup + vec3(grid.first_workgroup, 0u);
+    let id = vec3(workgroup.xy * TILE_TEXELS + local_id.xy, workgroup.z);
     let tile_lamp_total = gather_tile_lamps(workgroup, local_index);
     let size = vec2<i32>(textureDimensions(media_out));
     if any(vec2<i32>(id.xy) >= size) || id.z > grid.heights {

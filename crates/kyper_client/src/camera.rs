@@ -129,12 +129,30 @@ pub fn farthest_seen(arena: &ArenaConfig, height: f32) -> Vec2 {
 /// plane, in windows up to [`WIDEST_WINDOW`].
 pub fn widest_view(height: f32) -> Vec2 {
     let view = |camera_height: f32, aspect_ratio: f32| {
-        let half_height = (camera_height - height) * (FIELD_OF_VIEW.to_radians() / 2.0).tan();
-        Vec2::new(half_height * aspect_ratio, half_height)
+        let projection = PerspectiveProjection {
+            aspect_ratio,
+            ..view_projection()
+        };
+        seen_from(&projection, camera_height - height)
     };
     let single = view(SINGLE_VIEW_HEIGHT, WIDEST_WINDOW);
     let split = view(SPLIT_VIEW_HEIGHT, WIDEST_WINDOW / MAX_VIEWS as f32);
     single.max(split)
+}
+
+/// How far (m) from its middle, along x and y, a view with `projection` sees at `distance` (m)
+/// below its camera.
+pub fn seen_from(projection: &PerspectiveProjection, distance: f32) -> Vec2 {
+    let half_height = distance * (projection.fov / 2.0).tan();
+    Vec2::new(half_height * projection.aspect_ratio, half_height)
+}
+
+/// Every view's projection; Bevy keeps its aspect ratio on the size of the view's image.
+fn view_projection() -> PerspectiveProjection {
+    PerspectiveProjection {
+        fov: FIELD_OF_VIEW.to_radians(),
+        ..default()
+    }
 }
 
 /// A camera looking straight down from above `position`, rendering in `order` into an
@@ -163,10 +181,7 @@ pub fn follow_camera(position: Vec2, order: isize) -> impl Bundle {
             // Each view's camera; Bevy picks one of them for the shadows' level of detail.
             ShadowLodOrigin,
         ),
-        Projection::Perspective(PerspectiveProjection {
-            fov: FIELD_OF_VIEW.to_radians(),
-            ..default()
-        }),
+        Projection::Perspective(view_projection()),
         // Identity rotation looks down -Z with +Y up: a straight top-down view.
         Transform::from_translation(position.extend(SINGLE_VIEW_HEIGHT)),
         FollowCamera {

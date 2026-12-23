@@ -14,7 +14,7 @@ pub(super) const PAINT_LIFT: f32 = 0.02;
 /// How much darker a recess gets with its depth: at this depth (m) its surfaces are half as
 /// light as on the face. The sky hardly reaches down there, and the screen-space occlusion
 /// (which `GraphicsMode::Eco` does without) only finds the creases.
-const HALF_LIGHT_DEPTH: f32 = 1.4;
+const HALF_LIGHT_DEPTH: f32 = 2.5;
 
 /// The six sides of a slab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

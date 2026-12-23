@@ -187,12 +187,7 @@ fn take_loadouts(
             continue;
         };
         let loadout = profiles.change(player.0, |profile| {
-            let loadout = profile.stash.fit(&profile.loadout, &hold_config, &modules);
-            profile
-                .stash
-                .take(&loadout.gear())
-                .expect("a fitted loadout is in the stash");
-            loadout
+            profile.take_loadout(&hold_config, &modules)
         });
         send_profile(
             &mut senders,
@@ -214,11 +209,18 @@ fn forfeit_taken_loadouts(
     trigger: On<Remove<Connected>>,
     players: Query<&Account, With<ClientOf>>,
     taken: Option<ResMut<TakenLoadouts>>,
+    hold_config: Res<HoldConfig>,
+    modules: Res<ModuleConfig>,
+    mut profiles: ResMut<Profiles>,
 ) {
     let (Ok(player), Some(mut taken)) = (players.get(trigger.entity), taken) else {
         return;
     };
+    let before = taken.0.len();
     taken.0.retain(|taken| taken.player != player.0);
+    if taken.0.len() < before {
+        profiles.change(player.0, |profile| profile.refit(&hold_config, &modules));
+    }
 }
 
 /// The match is over: each player banks their ship's haul. Without results, they get their
@@ -227,24 +229,34 @@ fn settle_profiles(
     taken: Res<TakenLoadouts>,
     results: Option<Res<MatchResults>>,
     players: Query<(Entity, &Account), (With<ClientOf>, With<Connected>)>,
+    hold_config: Res<HoldConfig>,
+    modules: Res<ModuleConfig>,
     mut profiles: ResMut<Profiles>,
     mut senders: Query<&mut MessageSender<OwnProfile>>,
     mut commands: Commands,
 ) {
-    settle(&taken, results.as_deref(), &mut profiles);
+    let configs = (&*hold_config, &*modules);
+    settle(&taken, results.as_deref(), configs, &mut profiles);
     for (client, player) in &players {
         send_profile(&mut senders, client, profiles.profile(player.0));
     }
     commands.remove_resource::<TakenLoadouts>();
 }
 
-fn settle(taken: &TakenLoadouts, results: Option<&MatchResults>, profiles: &mut Profiles) {
+fn settle(
+    taken: &TakenLoadouts,
+    results: Option<&MatchResults>,
+    (hold_config, modules): (&HoldConfig, &ModuleConfig),
+    profiles: &mut Profiles,
+) {
     for taken in &taken.0 {
         match results {
             Some(results) => {
                 // A ship that is gone (its player left) brings nothing home.
                 if let Some(ship) = results.ships.iter().find(|ship| ship.name == taken.ship) {
-                    profiles.change(taken.player, |profile| profile.stash.bank(&ship.haul));
+                    profiles.change(taken.player, |profile| {
+                        profile.settle(ship, hold_config, modules);
+                    });
                 }
             }
             None => profiles.change(taken.player, |profile| {
@@ -259,6 +271,8 @@ fn settle(taken: &TakenLoadouts, results: Option<&MatchResults>, profiles: &mut 
 fn give_loadouts_back_on_exit(
     mut exits: MessageReader<AppExit>,
     taken: Res<TakenLoadouts>,
+    hold_config: Res<HoldConfig>,
+    modules: Res<ModuleConfig>,
     mut profiles: ResMut<Profiles>,
     mut commands: Commands,
 ) {
@@ -266,7 +280,7 @@ fn give_loadouts_back_on_exit(
         return;
     }
     info!("shutting down mid-match: the players get their loadouts back");
-    settle(&taken, None, &mut profiles);
+    settle(&taken, None, (&hold_config, &modules), &mut profiles);
     commands.remove_resource::<TakenLoadouts>();
 }
 
@@ -281,6 +295,7 @@ mod tests {
     use kyper_net::iroh::{EndpointId, RemoteEndpointId, SecretKey};
     use kyper_net::protocol::{Readiness, ServerMatch, ServerRoster, ServerSettings};
     use kyper_profile::gear_price;
+    use kyper_sim::fitting::Engine;
     use kyper_sim::match_loop::{ShipFate, ShipResult};
 
     use super::*;
@@ -405,7 +420,7 @@ mod tests {
         let banked = profile.stash.credits();
         let light = StockFitting::Light.fitting();
         let owned = Loadout {
-            fitting: LoadoutFitting::Owned(light.clone()),
+            fitting: LoadoutFitting::whole(light.clone()),
             ..default()
         };
         ProfileRequest::SetLoadout(owned.clone()).apply(&mut profile, &config.0, &config.1);
@@ -423,6 +438,39 @@ mod tests {
         ProfileRequest::SetLoadout(owned.clone()).apply(&mut profile, &config.0, &config.1);
         assert_eq!(profile.loadout, owned);
         assert_eq!(profile.stash.credits(), banked - gear_price(&owned.gear()));
+    }
+
+    /// Only what the stash holds and the credits pay for.
+    #[test]
+    fn a_joiner_repairs_by_request() {
+        let config = (HoldConfig::default(), ModuleConfig::default());
+        let part = DamagedPart {
+            module: Module::Engine(Engine::Large),
+            condition: ConditionPercent::new(40),
+        };
+        let mut profile = Profile::default();
+        let repair = |profile: &mut Profile| {
+            ProfileRequest::Repair(part).apply(profile, &config.0, &config.1);
+        };
+        repair(&mut profile);
+        ProfileRequest::Buy(Thing::DamagedPart(part)).apply(&mut profile, &config.0, &config.1);
+        assert_eq!(profile, Profile::default());
+
+        profile.stash.put(&Gear {
+            damaged_parts: vec![part],
+            ..default()
+        });
+        let broke = profile.clone();
+        repair(&mut profile);
+        assert_eq!(profile, broke, "no credits");
+
+        earn(&mut profile, 100);
+        let credits = profile.stash.credits();
+        repair(&mut profile);
+        assert_eq!(profile.stash.module_count(part.module), 1);
+        assert_eq!(profile.stash.count(Thing::DamagedPart(part)), 0);
+        let cost = kyper_profile::repair_cost(part);
+        assert_eq!(profile.stash.credits(), credits - cost);
     }
 
     /// Without credits: the free ship and its cannon, but no cannon to carry or sell.
@@ -479,7 +527,8 @@ mod tests {
                 drilled: Crystals::NONE,
             }],
         };
-        settle(&taken, Some(&results), &mut profiles);
+        let configs = (&HoldConfig::default(), &ModuleConfig::default());
+        settle(&taken, Some(&results), configs, &mut profiles);
         let banked = profiles.profile(player(1)).stash.clone();
         assert_eq!(banked.credits(), 100, "nothing sells by itself");
         assert_eq!(banked.crystal_count(CrystalKind::Common), 7);
@@ -492,7 +541,7 @@ mod tests {
             0
         );
 
-        settle(&taken, None, &mut profiles);
+        settle(&taken, None, configs, &mut profiles);
         assert_eq!(
             profiles
                 .profile(player(1))

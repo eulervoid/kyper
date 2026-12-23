@@ -36,6 +36,7 @@ use crate::livery;
 use crate::render::crystal_color;
 use crate::roster::InputDevice;
 use crate::ui::{self, UiFont, colors};
+use crate::units;
 
 /// How long (s) the throw button must be held on a crystal row to throw out all of the
 /// kind; a press throws out a batch.
@@ -984,10 +985,6 @@ enum RowMark {
     Unsearched,
 }
 
-fn kilograms(grams: u32) -> String {
-    format!("{:.2}", grams as f32 / 1000.0)
-}
-
 fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay, livery: Color) -> RowLook {
     let (icon, accent, name, count) = match row.contents {
         Contents::Things { thing, count } => (
@@ -1034,7 +1031,7 @@ fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay, livery: Color) -> 
             Contents::Unsearched(search) => RowTail::Search(search),
             Contents::Things { .. } | Contents::Canister { .. } => RowTail::Amount {
                 count,
-                weight: kilograms(row.grams()),
+                weight: units::mass_number(kilograms(row.grams())),
             },
         },
         focused: open.focus == Some(row.key),
@@ -1222,9 +1219,11 @@ fn panel_look(
 
     PanelLook {
         weight: format!(
-            "{} / {} KG",
-            kilograms(listing.capacity_grams - listing.free_grams.min(listing.capacity_grams)),
-            kilograms(listing.capacity_grams)
+            "{} / {}",
+            units::mass_number(kilograms(
+                listing.capacity_grams.saturating_sub(listing.free_grams)
+            )),
+            units::mass(kilograms(listing.capacity_grams))
         ),
         runs,
         hold: hold_lines,

@@ -31,6 +31,7 @@ use crate::models::{
 };
 use crate::render::crystal_color;
 use crate::ui::colors;
+use crate::units;
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, create_boom_assets)
@@ -131,7 +132,10 @@ fn explain_refused_rigs(
             None => continue,
             Some(RigRefusal::NoRig) => "NO RIG IN THE HOLD".to_string(),
             Some(RigRefusal::NoRockInReach) => {
-                format!("AIM AT A ROCK WITHIN {:.0} M TO SET THE RIG", config.reach)
+                format!(
+                    "AIM AT A ROCK WITHIN {} TO SET THE RIG",
+                    units::length(config.reach)
+                )
             }
             Some(RigRefusal::NoCrystals) => NO_CRYSTALS.to_string(),
         };

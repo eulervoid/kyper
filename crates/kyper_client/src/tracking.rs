@@ -14,6 +14,7 @@ use crate::GameState;
 use crate::camera::PlayerView;
 use crate::hud::HudNotice;
 use crate::render::PROBE_COLOR;
+use crate::units;
 
 /// Tracks are drawn in the probe's pink, apart from the transports' orange and red.
 pub const TRACK_COLOR: Color = PROBE_COLOR;
@@ -81,9 +82,10 @@ fn notice_new_tracks(
         started.write(TrackStarted {
             observer_position: here,
         });
+        let nearest = units::length(nearest);
         let text = match new.len() {
-            1 => format!("PROBE FOUND A SHIP / {nearest:.0} M"),
-            count => format!("PROBE FOUND {count} SHIPS / NEAREST {nearest:.0} M"),
+            1 => format!("PROBE FOUND A SHIP / {nearest}"),
+            count => format!("PROBE FOUND {count} SHIPS / NEAREST {nearest}"),
         };
         notices.write(HudNotice {
             ship: view.ship,

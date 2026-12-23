@@ -29,6 +29,7 @@ use crate::input::{ControlledShip, InventoryWorld, TAKE_BUTTON, TAKE_KEY};
 use crate::render::{CRYSTAL_COLOR, LOOSE_MODULE_COLOR, LocalSight, crystal_color};
 use crate::roster::InputDevice;
 use crate::ui::{self, UiFont, colors};
+use crate::units;
 
 /// Things within this distance (m) of the view's ship are called out, fully within
 /// [`FULL_RANGE`], fading out towards this.
@@ -122,10 +123,6 @@ struct Callout {
 /// The parts of a [`Callout`], placed and coloured by [`update_callouts`].
 #[derive(Component)]
 struct CalloutPart;
-fn kilograms(grams: u32) -> String {
-    format!("{:.2} KG", grams as f32 / 1000.0)
-}
-
 /// What the callout on a pickup says, `None` for crystals (they get none). `take` is the
 /// take button's label, on the pickup the button would take.
 fn describe_pickup(
@@ -136,7 +133,7 @@ fn describe_pickup(
 ) -> Option<Description> {
     let thing = pickup.thing()?;
     let name = ui::thing_name(thing);
-    let weight = kilograms(config.grams(thing));
+    let weight = units::mass(kilograms(config.grams(thing)));
     let (detail, room) = if let Some(button) = take {
         (format!("{weight}  [{button}] TAKE"), Room::Fits)
     } else if pickup.fits(hold, config) {

@@ -40,6 +40,7 @@ use crate::GameState;
 use crate::icons::accent_color;
 use crate::key_hints::KeyHint;
 use crate::ui::{self, GAP, QuickMove, RowButton, TEXT_SIZE, UiFont, colors};
+use crate::units;
 
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<LoadoutDrafts>()
@@ -845,13 +846,13 @@ fn spawn_hold_rows(parent: &mut ChildSpawnerCommands, font: &UiFont, lines: &[Ho
                 cells.spawn(icon(thing));
                 cells.spawn(row_name(font, &ui::thing_name(thing)));
                 cells.spawn(count_cell(font, line.count));
-                cells.spawn(cell(font, &kilograms(line.grams), WEIGHT_WIDTH));
+                cells.spawn(cell(
+                    font,
+                    &units::mass_number(kilograms(line.grams)),
+                    WEIGHT_WIDTH,
+                ));
             });
     }
-}
-
-fn kilograms(grams: u32) -> String {
-    format!("{:.2}", grams as f32 / 1000.0)
 }
 
 /// The hold's weight against what it carries, each thing's run as long as its share.
@@ -869,9 +870,9 @@ fn spawn_hold_summary(
             font.label("Hold"),
             font.text(
                 format!(
-                    "{} / {} KG",
-                    kilograms(grams),
-                    kilograms(content.capacity_grams)
+                    "{} / {}",
+                    units::mass_number(kilograms(grams)),
+                    units::mass(kilograms(content.capacity_grams))
                 ),
                 TEXT_SIZE,
                 if too_much {
@@ -1301,7 +1302,14 @@ fn show_captions(
     for mut text in &mut texts.p2() {
         let stats = ShipStats::of_spine(&draft.spine(), &view.profiles.modules);
         let size = stats.bounds().size();
-        ui::set_text(&mut text, format!("{:.2} × {:.2} M", size.y, size.x));
+        ui::set_text(
+            &mut text,
+            format!(
+                "{} × {}",
+                units::length_number(size.y),
+                units::length(size.x)
+            ),
+        );
     }
     let (note, color) = match draft.ship {
         ShipChoice::Free => (

@@ -38,6 +38,7 @@ use crate::models::{Model, Models, load_module_model};
 use crate::render::{BEAM_Z, LocalSight, SightGizmos};
 use crate::ship_model::ShipModelPart;
 use crate::ui::{self, UiFont, colors};
+use crate::units;
 
 /// The Guards' one accent colour: signals, the flanker, the HUD's alert. An ice violet,
 /// apart from every ship colour and the shield's blue.
@@ -511,10 +512,10 @@ fn notice_arrivals(
             notices.write(HudNotice {
                 ship: view.ship,
                 text: format!(
-                    "{} GUARDS WARPED IN / {} {:.0} M",
+                    "{} GUARDS WARPED IN / {} {}",
                     arrival.ships.len(),
                     compass(offset),
-                    offset.length()
+                    units::length(offset.length())
                 ),
                 color: GUARD_ACCENT,
             });

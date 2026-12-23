@@ -60,6 +60,7 @@ use crate::net::{own_seat, server_match_status};
 use crate::preferences::{ControlList, Preference, spawn_preference_rows};
 use crate::roster::{InputDevice, Roster};
 use crate::ui::{self, DefaultFocus, GAP, TEXT_SIZE, UiFont, colors};
+use crate::units;
 use crate::{GameState, net};
 use loadout_draft::{DraftProblem, LoadoutDrafts};
 use loadout_tab::Picked;
@@ -1087,7 +1088,12 @@ fn show_details(
     labels: ButtonLabels,
     steering: Res<SteeringByDevice>,
     graphics: Res<GraphicsMode>,
-    impact: Res<ImpactConfig>,
+    (impact, rockets, mines, rigs): (
+        Res<ImpactConfig>,
+        Res<RocketConfig>,
+        Res<MineConfig>,
+        Res<RigConfig>,
+    ),
     tab: Res<Tab>,
     (things, descriptions): (Query<&RowThing>, Query<&Description>),
     (preferences, rules): (Query<&Preference>, Query<&MatchRule>),
@@ -1144,8 +1150,8 @@ fn show_details(
             }
             (None, DetailsText::Usage | DetailsText::Facts) => String::new(),
             (Some(thing), DetailsText::Name) => ui::thing_name(thing).to_string(),
-            (Some(thing), DetailsText::Description) => catalog::description(thing).to_string(),
-            (Some(thing), DetailsText::Usage) => catalog::usage(thing, &buttons, &profiles.modules, &impact),
+            (Some(thing), DetailsText::Description) => catalog::description(thing, &rockets, &mines).into_owned(),
+            (Some(thing), DetailsText::Usage) => catalog::usage(thing, &buttons, &profiles.modules, &impact, &rigs),
             (Some(Thing::DamagedPart(part)), DetailsText::Facts) => {
                 let (cost, sell) = (repair_cost(part), sell_price(Thing::DamagedPart(part)));
                 let short = match cost > credits {
@@ -1165,8 +1171,14 @@ fn show_details(
                     ),
                     false => format!("BUYS FOR {buy} CR, SELLS FOR {sell} CR"),
                 };
-                let kilograms = profiles.hold_config.grams(thing) as f32 / 1000.0;
-                format!("{trade}   WEIGHS {kilograms:.2} KG")
+                // A module weighs more fitted than in a hold, and next to the ship's stats
+                // that would look like a mistake.
+                if *tab == Tab::Loadout && thing.as_module().is_some() {
+                    trade
+                } else {
+                    let weight = units::mass(kilograms(profiles.hold_config.grams(thing)));
+                    format!("{trade}   WEIGHS {weight}")
+                }
             }
         };
         ui::set_text(&mut text, shown);

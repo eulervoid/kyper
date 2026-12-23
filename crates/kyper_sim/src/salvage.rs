@@ -24,7 +24,7 @@ use bevy::{ecs::entity::MapEntities, prelude::*};
 use rand::{RngExt, seq::IndexedRandom};
 use serde::{Deserialize, Serialize};
 
-use crate::arena::ArenaConfig;
+use crate::arena::{ArenaConfig, ArenaPart};
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::beam::TractorBeam;
 use crate::crystal::CrystalKind;
@@ -769,7 +769,8 @@ fn abandon_ship(
     commands.spawn((derelict, *velocity, *spin));
 }
 
-/// Wrecks, then satellites, at random spots in the field, clear of rocks, the spawn area,
+/// Wrecks, then satellites, at random spots in the arena (a few so lie in the open ring, a
+/// reason to go out there), clear of rocks, the spawn area,
 /// the hazards and each other. Authoritative; runs when a match starts, after the hazards.
 pub(crate) fn scatter_derelicts(
     mut commands: Commands,
@@ -792,6 +793,7 @@ pub(crate) fn scatter_derelicts(
         let spots = hazard_spots(
             &mut rng,
             &arena,
+            ArenaPart::Whole,
             &field,
             &asteroids,
             &footprint,

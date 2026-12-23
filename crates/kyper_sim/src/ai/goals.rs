@@ -9,8 +9,6 @@ mod extraction;
 mod jobs;
 pub(super) mod rigs;
 
-use std::f32::consts::TAU;
-
 use avian2d::prelude::*;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -27,7 +25,7 @@ use super::{
     AiConfig, AiGoal, AiPilot, FledRival, FleeReason, GivenUp, Leanings, OwnRig, Progress,
 };
 use crate::SimTick;
-use crate::arena::ArenaConfig;
+use crate::arena::{ArenaConfig, ArenaPart};
 use crate::asteroid::Asteroid;
 use crate::canister::{Canister, CanisterConfig};
 use crate::canister_mount::CanisterMounts;
@@ -1069,8 +1067,7 @@ fn wander(situation: &Situation, world: &GoalWorld, rng: &mut SimRng) -> AiGoal 
     }
     let mut point = Vec2::ZERO;
     for _ in 0..8 {
-        point = Vec2::from_angle(rng.random_range(0.0..TAU))
-            * rng.random_range(0.0..world.arena.radius * 0.8);
+        point = world.arena.random_point(ArenaPart::Field, 0.0, rng);
         if world
             .footprint
             .is_clear(point, world.config.megastructure_clearance)
@@ -1130,10 +1127,26 @@ fn hiding_spot(here: Vec2, threat: Vec2, world: &GoalWorld) -> Vec2 {
         }
         (dark, behind) => dark.or(behind),
     };
-    nearest.unwrap_or_else(|| {
-        let away = (here - threat).normalize_or(Vec2::X);
-        (here + away * config.hide_range).clamp_length_max(world.arena.radius * 0.9)
-    })
+    nearest.unwrap_or_else(|| run_from(here, threat, config.hide_range, &world.arena))
+}
+
+/// Where a pilot at `here` runs from an enemy at `threat` in the open, `range` (m) off:
+/// straight away from it, or, where the arena's edge or a corner leaves too little room for
+/// that, along the edge.
+fn run_from(here: Vec2, threat: Vec2, range: f32, arena: &ArenaConfig) -> Vec2 {
+    /// How far (m) off the edge it keeps.
+    const EDGE_CLEARANCE: f32 = 20.0;
+    let away = (here - threat).normalize_or(Vec2::X);
+    [0.0, 45.0, -45.0, 90.0, -90.0]
+        .map(|degrees| here + Rot2::degrees(degrees) * away * range)
+        .map(|spot| arena.nearest_inside(ArenaPart::Whole, spot, EDGE_CLEARANCE))
+        .into_iter()
+        // Far from the enemy, but also a long way to run: a corner is no way out.
+        .max_by(|a, b| {
+            let gain = |spot: &Vec2| spot.distance(threat) + spot.distance(here);
+            gain(a).total_cmp(&gain(b))
+        })
+        .unwrap_or(here)
 }
 
 /// The nearest spot behind a rock of `cover` (centre, radius), seen from `threat`, that lies
@@ -1153,4 +1166,25 @@ fn spot_behind_rock(
         })
         .filter(|spot| spot.distance(threat) > threat_distance)
         .min_by(|a, b| a.distance(here).total_cmp(&b.distance(here)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pilot_runs_straight_away_but_along_the_edge_where_there_is_no_room() {
+        let arena = ArenaConfig::default();
+        let run = |here, threat| run_from(here, threat, 70.0, &arena);
+        let spot = run(Vec2::ZERO, Vec2::new(-10.0, 0.0));
+        assert!(spot.distance(Vec2::new(70.0, 0.0)) < 1e-3, "{spot}");
+        // Pinned against a side, and in a corner.
+        for here in [Vec2::new(245.0, 10.0), Vec2::new(240.0, 240.0)] {
+            let threat = here - here.normalize() * 20.0;
+            let spot = run(here, threat);
+            assert!(arena.is_inside(ArenaPart::Whole, spot, 19.0), "{spot}");
+            assert!(spot.distance(here) > 45.0, "stays put at {spot}");
+            assert!(spot.distance(threat) > 30.0, "runs into it at {spot}");
+        }
+    }
 }

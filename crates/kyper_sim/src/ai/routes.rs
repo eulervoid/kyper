@@ -41,12 +41,8 @@ pub(super) struct RouteMap<'w> {
 impl RouteMap<'_> {
     /// Where a pilot at `from` heads first to get to `to`, if the megastructure is in the way.
     pub fn waypoint(&self, from: Vec2, to: Vec2) -> Option<Vec2> {
-        self.openings.waypoint(
-            from,
-            to,
-            self.config.megastructure_clearance,
-            self.arena.radius,
-        )
+        self.openings
+            .waypoint(from, to, self.config.megastructure_clearance, &self.arena)
     }
 
     pub fn length(&self, from: Vec2, to: Vec2) -> f32 {

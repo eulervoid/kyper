@@ -5,7 +5,7 @@ use bevy::{ecs::entity::EntityHashMap, prelude::*};
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
-use crate::arena::ArenaConfig;
+use crate::arena::{ArenaConfig, ArenaPart};
 use crate::asteroid_model::{AsteroidModel, AsteroidModelId, AsteroidModels};
 use crate::crystal::{
     CrystalConfig, CrystalDeposit, CrystalKind, Crystals, Spill, choose_deposit_rocks,
@@ -658,9 +658,7 @@ pub(crate) fn spawn_asteroid_field(
             AsteroidShape::procedural(RockFamily::draw(&mut *rng), rng.random(), radius)
         };
         let reach = shape.reach();
-        let pos = Vec2::from_angle(rng.random_range(0.0..TAU))
-            * rng.random_range(0.0..1.0f32).sqrt()
-            * (arena.radius - reach - 5.0);
+        let pos = arena.random_point(ArenaPart::Field, reach, &mut rng);
 
         if pos.length() < field.spawn_clearance + reach
             || !footprint.is_clear(pos, reach + 2.0)
@@ -683,7 +681,7 @@ pub(crate) fn spawn_asteroid_field(
 
     // A few rocks hold crystals, the rarer kinds further out.
     let mut kinds: Vec<Option<CrystalKind>> = vec![None; rocks.len()];
-    for (index, kind) in choose_deposit_rocks(&mut rng, &placed, arena.radius, &crystal_config) {
+    for (index, kind) in choose_deposit_rocks(&mut rng, &placed, &arena, &crystal_config) {
         kinds[index] = Some(kind);
     }
     for ((shape, pos, velocity, spin), kind) in rocks.into_iter().zip(kinds) {

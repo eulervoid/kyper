@@ -33,7 +33,7 @@ use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 use bevy::ui::UiSystems;
 use kyper_net::contacts::{KnownContacts, ServerContact};
-use kyper_sim::{TICK_HZ, arena::GridCell, extraction_zone::zone_at, prelude::*};
+use kyper_sim::{TICK_HZ, arena::ArenaConfig, extraction_zone::zone_at, prelude::*};
 
 use crate::GameState;
 use crate::button_labels::{ButtonCap, ButtonLabels};
@@ -1292,6 +1292,7 @@ fn update_hud(
     config: Res<TransportConfig>,
     hold_config: Res<HoldConfig>,
     drill_config: Res<DrillConfig>,
+    arena: Res<ArenaConfig>,
     views: Query<(Entity, &PlayerView)>,
     ships: Query<(
         &Position,
@@ -1497,7 +1498,7 @@ fn update_hud(
                 EvacIcon::Blocked,
                 nearest_zone.map_or_else(
                     || "NO ZONE".to_string(),
-                    |zone| format!("NO ZONE / {}", zone.cell()),
+                    |zone| format!("NO ZONE / {}", arena.cell_name(zone.cell())),
                 ),
                 colors::HUD_TEXT,
             ),
@@ -1514,7 +1515,7 @@ fn update_hud(
         let room = hold.room_for_crystals(&hold_config);
         Some(HudState {
             clock: clock.clone(),
-            grid_cell: GridCell::at(position.0).to_string(),
+            grid_cell: arena.cell_name(arena.nearest_cell(position.0)),
             ship_state,
             hold: format!("{crystals:03}/{:03}", crystals + room),
             hold_full: room == 0,

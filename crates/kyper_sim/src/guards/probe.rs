@@ -16,7 +16,7 @@ use super::intel::{GuardContact, GuardIntel, IntelSource};
 use super::squad::{GuardSquad, SquadTask};
 use super::{GuardConfig, GuardShip};
 use crate::SimTick;
-use crate::arena::ArenaConfig;
+use crate::arena::{ArenaConfig, ArenaPart};
 use crate::breakup::Breakable;
 use crate::health::{Destroyed, Health};
 use crate::light::{LightSource, Observable};
@@ -123,7 +123,7 @@ pub(crate) fn drop_probes(
         };
         let behind = -velocity.0.try_normalize().unwrap_or(Vec2::ZERO);
         let at = leader.0 + behind * config.probe_drop_behind;
-        let inside_edge = arena.radius - at.length() >= config.probe_edge_clearance;
+        let inside_edge = arena.is_inside(ArenaPart::Whole, at, config.probe_edge_clearance);
         let spaced = placed
             .iter()
             .all(|probe| probe.distance(at) >= config.probe_spacing);

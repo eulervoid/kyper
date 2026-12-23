@@ -9,6 +9,7 @@ use super::{GoalWorld, Situation, nearest};
 use crate::TICK_HZ;
 use crate::ai::AiGoal;
 use crate::ai::routes::{KnownDangers, Route};
+use crate::arena::ArenaPart;
 use crate::guards::{GuardAlert, GuardSchedule};
 use crate::input::CarriedCanister;
 use crate::item::ItemKind;
@@ -112,7 +113,7 @@ fn best_zone(situation: &Situation, world: &GoalWorld) -> WayOut {
 fn extraction_secs(situation: &Situation, world: &GoalWorld, route: f32, centre: Vec2) -> f32 {
     let (config, transport) = (&world.config, &world.transport_config);
     let ticks = transport.beacon_hold_ticks + transport.telegraph_ticks;
-    let to_edge = (world.arena.radius - centre.length()).max(0.0);
+    let to_edge = world.arena.distance_to_edge(ArenaPart::Whole, centre);
     let flight_out = to_edge / transport.departure_speed
         // Lost speeding up from a standstill.
         + transport.departure_speed / (2.0 * transport.departure_accel);

@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
-use crate::arena::ArenaConfig;
+use crate::arena::{ArenaConfig, ArenaPart};
 use crate::asteroid::{AsteroidFieldConfig, AsteroidShape};
 use crate::extraction_zone::ExtractionZone;
 use crate::match_loop::MatchState;
@@ -30,8 +30,6 @@ pub struct FogConfig {
     /// Cloud centres in open space lie at least this far (m) from each other and from the
     /// first cloud, so clouds stay apart.
     pub spacing: f32,
-    /// Cloud centres lie at least this far (m) inside the arena's edge.
-    pub edge_margin: f32,
     /// Rocks at least this tall (m) are the ones the first cloud lies by.
     pub min_rock_height: f32,
 }
@@ -42,7 +40,6 @@ impl Default for FogConfig {
             min_clouds: 2,
             max_clouds: 3,
             spacing: 100.0,
-            edge_margin: 50.0,
             min_rock_height: 4.0,
         }
     }
@@ -324,7 +321,6 @@ pub(crate) fn place_fog(
         .filter(|(position, shape)| {
             shape.height >= config.min_rock_height
                 && position.0.length() > field.spawn_clearance + CORE_RADIUS
-                && position.0.length() < arena.radius - config.edge_margin
         })
         .map(|(position, shape)| {
             let radius = shape.reach();
@@ -334,11 +330,13 @@ pub(crate) fn place_fog(
     if !tall_rocks.is_empty() {
         let (rock, radius) = tall_rocks[rng.random_range(0..tall_rocks.len())];
         // Beside the rock, so part of the cloud lies in its shadow and part in the open.
-        centers.push(rock + Vec2::from_angle(rng.random_range(0.0..TAU)) * radius);
+        let beside = rock + Vec2::from_angle(rng.random_range(0.0..TAU)) * radius;
+        centers.push(arena.nearest_inside(ArenaPart::Field, beside, 0.0));
     }
     let open = hazard_spots(
         &mut rng,
         &arena,
+        ArenaPart::Field,
         &field,
         &asteroids,
         &footprint,
@@ -349,9 +347,7 @@ pub(crate) fn place_fog(
         CORE_RADIUS,
         config.spacing,
     );
-    // Pulled in from the edge, so a cloud doesn't spill far past it.
-    let inside = arena.radius - config.edge_margin;
-    centers.extend(open.into_iter().map(|spot| spot.clamp_length_max(inside)));
+    centers.extend(open);
     for center in centers {
         let kind = FogKind::ALL[rng.random_range(0..FogKind::ALL.len())];
         let blobs = kind.blobs(&mut rng, center);

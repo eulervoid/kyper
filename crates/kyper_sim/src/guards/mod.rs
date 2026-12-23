@@ -11,7 +11,7 @@
 //! Arrivals, intel, squad orders and target choice are authoritative; the ships' bodies and
 //! shots are predicted like any ship's.
 
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::PI;
 use std::ops::RangeInclusive;
 
 use avian2d::prelude::*;
@@ -19,7 +19,7 @@ use bevy::prelude::*;
 use rand::{RngExt, seq::IndexedRandom};
 use serde::{Deserialize, Serialize};
 
-use crate::arena::ArenaConfig;
+use crate::arena::{ArenaConfig, ArenaPart, EdgePoint};
 use crate::crystal::{CrystalKind, Crystals};
 use crate::extraction_zone::{ExtractionZone, clear_of_zones};
 use crate::health::{Destroyed, Health, Shield};
@@ -425,14 +425,16 @@ pub fn spawn_squad(
             .collect()
     };
     let mut slots = Vec::new();
-    let mut inward = Vec2::Y;
+    let mut inward = Dir2::Y;
     for _ in 0..ARRIVAL_TRIES {
-        let outward = Vec2::from_angle(rng.random_range(0.0..TAU));
-        let candidate = line_abreast(outward * (arena.radius - config.edge_inset), -outward);
-        if !candidate
-            .iter()
-            .all(|&slot| clear_of_zones(zones, slot, ZONE_CLEARANCE))
-        {
+        let EdgePoint { point, outward } = arena.random_on_edge(rng);
+        let candidate = line_abreast(point - outward * config.edge_inset, -*outward);
+        // Near a corner, part of the line may lie past the next side.
+        let clear_of_edge = config.edge_inset - 0.1;
+        if !candidate.iter().all(|&slot| {
+            arena.is_inside(ArenaPart::Whole, slot, clear_of_edge)
+                && clear_of_zones(zones, slot, ZONE_CLEARANCE)
+        }) {
             continue;
         }
         inward = -outward;
@@ -445,7 +447,6 @@ pub fn spawn_squad(
             break;
         }
     }
-    let inward = Dir2::new(inward).unwrap_or(Dir2::Y);
     spawn_squad_at(
         commands,
         rng,
@@ -565,20 +566,14 @@ pub(crate) fn formation_slot(index: usize, config: &GuardConfig) -> Vec2 {
     Vec2::new(side, 0.8) * pair * config.formation_spacing
 }
 
-/// The next waypoint of a sweep from `from`: a leg of `leg` within 60° of straight at
-/// the middle (`fallback` at the middle itself), kept inside the arena.
-pub(crate) fn roam_waypoint(
-    from: Vec2,
-    fallback: Vec2,
-    leg: f32,
-    arena: &ArenaConfig,
-    rng: &mut SimRng,
-) -> Vec2 {
-    let inward = (-from)
-        .try_normalize()
-        .unwrap_or_else(|| fallback.try_normalize().unwrap_or(Vec2::Y));
+/// The next waypoint of a sweep from `from`: a leg of `leg` within 60° of straight away
+/// from the nearest edge, kept well inside the arena.
+pub(crate) fn roam_waypoint(from: Vec2, leg: f32, arena: &ArenaConfig, rng: &mut SimRng) -> Vec2 {
+    /// How far (m) from the edge the waypoints keep.
+    const EDGE_CLEARANCE: f32 = 35.0;
+    let inward = -arena.nearest_edge(from).outward;
     let heading = Rot2::radians(rng.random_range(-PI / 3.0..PI / 3.0)) * inward;
-    (from + heading * leg).clamp_length_max(arena.radius * 0.85)
+    arena.nearest_inside(ArenaPart::Whole, from + heading * leg, EDGE_CLEARANCE)
 }
 
 /// A destroyed GuardShip stays a wreck for a moment (its explosion plays), then is cleared.

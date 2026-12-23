@@ -34,8 +34,6 @@ pub struct GuardSquad {
     /// Its ships still flying, the leader first.
     pub members: Vec<Entity>,
     pub task: SquadTask,
-    /// Where it came in at the edge.
-    pub entry: Vec2,
     pub next_think_tick: u64,
     /// The contact it went for last, so it doesn't go back to one it searched already.
     pub checked: Option<(Entity, u64)>,
@@ -54,7 +52,6 @@ impl GuardSquad {
             task: SquadTask::Roam {
                 waypoint: entry + inward * config.roam_leg,
             },
-            entry,
             next_think_tick: tick,
             checked: None,
         }
@@ -293,7 +290,7 @@ pub(crate) fn think_squads(
                     }
                     (None, None, _) => match fresh_contact {
                         Some(contact) => SquadTask::Hunt { contact },
-                        None => roam(&squad, task, members[0].position, &config, &arena, &mut rng),
+                        None => roam(task, members[0].position, &config, &arena, &mut rng),
                     },
                 },
             }
@@ -316,6 +313,7 @@ pub(crate) fn think_squads(
             &config,
             &ai_config,
             &light_config,
+            &arena,
             &spatial,
             &ships,
             &transports,
@@ -335,9 +333,8 @@ pub(crate) fn think_squads(
 }
 
 /// Roaming: keep sweeping towards the waypoint until the leader is there, then pick the
-/// next one further in, within 60° of straight at the middle.
+/// next one further in, within 60° of straight away from the nearest edge.
 fn roam(
-    squad: &GuardSquad,
     task: SquadTask,
     leader: Vec2,
     config: &GuardConfig,
@@ -355,12 +352,9 @@ fn roam(
         | SquadTask::Engage { .. }
         | SquadTask::Raid { .. }
         | SquadTask::Search { .. }
-        | SquadTask::Regroup { .. } => {
-            // Near the middle, the way in is any way: sweep across it.
-            SquadTask::Roam {
-                waypoint: roam_waypoint(leader, leader - squad.entry, config.roam_leg, arena, rng),
-            }
-        }
+        | SquadTask::Regroup { .. } => SquadTask::Roam {
+            waypoint: roam_waypoint(leader, config.roam_leg, arena, rng),
+        },
     }
 }
 
@@ -374,6 +368,7 @@ fn orders_for(
     config: &GuardConfig,
     ai_config: &AiConfig,
     light_config: &LightConfig,
+    arena: &ArenaConfig,
     spatial: &SpatialQuery,
     ships: &Query<&Position, (With<Ship>, Without<GuardShip>, Without<ShipInactive>)>,
     transports: &Query<(Entity, &Transport, &Position), Without<Ship>>,
@@ -449,8 +444,8 @@ fn orders_for(
             let Ok((_, _, position)) = transports.get(transport) else {
                 return members.iter().map(|member| member.order).collect();
             };
-            // It leaves straight away from the arena centre: the cutters wait there.
-            let escape = Dir2::new(position.0).unwrap_or(Dir2::Y);
+            // It leaves straight across the nearest side: the cutters wait there.
+            let escape = arena.nearest_edge(position.0).outward;
             attack_orders(
                 transport, position.0, escape, members, tick, config, ai_config, spatial, rocks,
             )

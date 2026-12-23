@@ -13,17 +13,14 @@
 //! What a scout does next is chosen by the authoritative instance; its flight is predicted
 //! like a grappler's.
 
-use std::f32::consts::TAU;
-
 use avian2d::prelude::*;
 use bevy::{ecs::entity::MapEntities, prelude::*};
-use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
 use super::intel::{GuardContact, GuardIntel, IntelSource};
 use super::{ARRIVAL_TRIES, GuardArrivals, GuardConfig, GuardShip, ZONE_CLEARANCE, roam_waypoint};
 use crate::ai::{Airspace, Craft, FlightCourse};
-use crate::arena::ArenaConfig;
+use crate::arena::{ArenaConfig, ArenaPart, EdgePoint};
 use crate::breakup::Breakable;
 use crate::concealment::Optics;
 use crate::extraction_zone::{ExtractionZone, clear_of_zones};
@@ -200,10 +197,10 @@ pub(super) fn bring_in_scouts(
     let probe = Collider::circle(2.0);
     let filter = SpatialQueryFilter::default();
     let mut position = Vec2::ZERO;
-    let mut inward = Vec2::Y;
+    let mut inward = Dir2::Y;
     for _ in 0..ARRIVAL_TRIES {
-        let outward = Vec2::from_angle(rng.random_range(0.0..TAU));
-        let candidate = outward * (arena.radius - config.edge_inset);
+        let EdgePoint { point, outward } = arena.random_on_edge(&mut rng);
+        let candidate = arena.nearest_inside(ArenaPart::Whole, point, config.edge_inset);
         if !clear_of_zones(zones.iter(), candidate, ZONE_CLEARANCE) {
             continue;
         }
@@ -216,7 +213,6 @@ pub(super) fn bring_in_scouts(
             break;
         }
     }
-    let inward = Dir2::new(inward).unwrap_or(Dir2::Y);
     let waypoint = position + *inward * config.scout.roam_leg;
     commands.spawn(guard_scout_bundle(&config, position, inward, waypoint));
 }
@@ -308,26 +304,14 @@ pub(super) fn think_scouts(
                         if tick.0 >= until_tick =>
                     {
                         GuardScout::Roaming {
-                            waypoint: roam_waypoint(
-                                here,
-                                Vec2::Y,
-                                scout_config.roam_leg,
-                                &arena,
-                                &mut rng,
-                            ),
+                            waypoint: roam_waypoint(here, scout_config.roam_leg, &arena, &mut rng),
                         }
                     }
                     (None, None, GuardScout::Roaming { waypoint })
                         if waypoint.distance(here) < WAYPOINT_REACHED =>
                     {
                         GuardScout::Roaming {
-                            waypoint: roam_waypoint(
-                                here,
-                                Vec2::Y,
-                                scout_config.roam_leg,
-                                &arena,
-                                &mut rng,
-                            ),
+                            waypoint: roam_waypoint(here, scout_config.roam_leg, &arena, &mut rng),
                         }
                     }
                     (None, None, current) => current,

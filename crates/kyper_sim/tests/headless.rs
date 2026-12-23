@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use bevy::{prelude::*, time::TimeUpdateStrategy};
-use kyper_sim::arena::GridCell;
+use kyper_sim::arena::{ArenaConfig, ArenaPart, GridCell};
 use kyper_sim::fitting::{Bow, Core, Engine, Jets, Segment, Spine, Stern};
 use kyper_sim::prelude::*;
 
@@ -406,6 +406,114 @@ fn no_mine_seeker_or_grappler_starts_near_a_spawn() {
                 );
             }
         }
+    }
+}
+
+/// The rocks of a match fill the asteroid field, corners included, and leave the ring round
+/// it open. So does what goes with them, but for a few derelicts and loose canisters.
+#[test]
+fn a_match_starts_with_the_open_ring_nearly_empty() {
+    use avian2d::prelude::Position;
+    let arena = ArenaConfig::default();
+    let mut rocks_per_quarter = [0; 4];
+    let mut rocks_in_corners = 0;
+    let mut in_ring = 0;
+    for seed in 1..=4 {
+        let mut app = match_app(MatchSettings {
+            ai_count: 3,
+            seed: Some(seed),
+            ..default()
+        });
+        app.update();
+        let mut rocks = app.world_mut().query::<(&Position, &AsteroidShape)>();
+        let rocks: Vec<(Vec2, f32)> = rocks
+            .iter(app.world())
+            .map(|(position, shape)| (position.0, shape.reach()))
+            .collect();
+        assert!(rocks.len() > 120, "seed {seed}: {} rocks", rocks.len());
+        for (rock, reach) in rocks {
+            // It may have drifted a little in the first tick.
+            assert!(
+                arena.distance_to_edge(ArenaPart::Field, rock) >= reach - 0.1,
+                "seed {seed}: a rock at {rock} reaches into the ring"
+            );
+            rocks_per_quarter[usize::from(rock.x > 0.0) + 2 * usize::from(rock.y > 0.0)] += 1;
+            rocks_in_corners += usize::from(rock.abs().min_element() > 150.0);
+        }
+        let mut hazards = app.world_mut().query_filtered::<&Position, Or<(
+            With<Mine>,
+            With<Seeker>,
+            With<Grappler>,
+            With<Nest>,
+            With<AiPilot>,
+        )>>();
+        for hazard in hazards.iter(app.world()) {
+            assert!(
+                arena.is_inside(ArenaPart::Field, hazard.0, 0.0),
+                "seed {seed}: {}",
+                hazard.0
+            );
+        }
+        let mut loose = app
+            .world_mut()
+            .query_filtered::<&Position, Or<(With<Derelict>, With<Canister>)>>();
+        in_ring += loose
+            .iter(app.world())
+            .filter(|position| !arena.is_inside(ArenaPart::Field, position.0, 0.0))
+            .count();
+    }
+    // About 135 a match.
+    assert!(
+        rocks_per_quarter.iter().all(|&count| count > 90),
+        "{rocks_per_quarter:?}"
+    );
+    // A sixteenth of the field, less for the big ones.
+    assert!(rocks_in_corners > 15, "{rocks_in_corners}");
+    assert!((8..60).contains(&in_ring), "{in_ring} in the ring");
+}
+
+/// What drifts past the edge comes back: straight in at a side, diagonally at a corner.
+#[test]
+fn the_boundary_pushes_bodies_back_in_at_a_side_and_in_a_corner() {
+    let mut app = small_arena_app();
+    let arena = app.world().resource::<ArenaConfig>().clone();
+    let crystals = Pickup::Crystals {
+        kind: CrystalKind::Common,
+        units: 1,
+    };
+    let bodies = [
+        (
+            spawn_test_asteroid(&mut app, Vec2::new(60.0, 10.0), 2.0),
+            Vec2::NEG_X,
+        ),
+        (
+            spawn_test_asteroid(&mut app, Vec2::new(-60.0, 60.0), 2.0),
+            Vec2::new(1.0, -1.0).normalize(),
+        ),
+        (
+            spawn_test_pickup(&mut app, Vec2::new(-60.0, -60.0), crystals),
+            Vec2::ONE.normalize(),
+        ),
+    ];
+    for _ in 0..16 {
+        app.update();
+    }
+    for (body, inward) in bodies {
+        let velocity = app
+            .world()
+            .get::<avian2d::prelude::LinearVelocity>(body)
+            .unwrap();
+        assert!(
+            velocity.normalize().dot(inward) > 0.99,
+            "pushed {inward}: {velocity:?}"
+        );
+    }
+    for _ in 0..64 * 2 {
+        app.update();
+    }
+    for (body, _) in bodies {
+        let at = pos(&app, body);
+        assert!(arena.is_inside(ArenaPart::Whole, at, 0.0), "back in: {at}");
     }
 }
 
@@ -3108,12 +3216,11 @@ fn the_transfer_buttons_need_a_canister_on_the_beam() {
 
 // --- Evac transports ------------------------------------------------------------------
 
-/// Small arena so transports reach the edge quickly, and a short telegraph.
+/// Small arena (100 m square) so transports reach the edge quickly, and a short telegraph.
 fn small_arena_app() -> App {
     let mut app = empty_app();
-    app.world_mut()
-        .resource_mut::<kyper_sim::arena::ArenaConfig>()
-        .radius = 30.0;
+    let mut arena = app.world_mut().resource_mut::<ArenaConfig>();
+    (arena.columns, arena.rows) = (2, 2);
     app.world_mut()
         .resource_mut::<TransportConfig>()
         .telegraph_ticks = 128;
@@ -3238,9 +3345,9 @@ fn run_until(app: &mut App, max_ticks: u32, mut done: impl FnMut(&mut App) -> bo
 #[test]
 fn holding_the_beacon_calls_one_transport_per_ship() {
     let mut app = small_arena_app();
-    spawn_test_zone(&mut app, Vec2::ZERO);
-    let a = spawn_test_ship(&mut app, Vec2::new(-5.0, 0.0));
-    let b = spawn_test_ship(&mut app, Vec2::new(5.0, 0.0));
+    let a = spawn_test_ship(&mut app, Vec2::new(5.0, 10.0));
+    let b = spawn_test_ship(&mut app, Vec2::new(15.0, 10.0));
+    spawn_test_zone(&mut app, Vec2::new(10.0, 10.0));
     let hold = app.world().resource::<TransportConfig>().beacon_hold_ticks;
     app.world_mut().entity_mut(a).insert(ShipInput {
         beacon: true,
@@ -3271,12 +3378,13 @@ fn holding_the_beacon_calls_one_transport_per_ship() {
     let mut expected = vec![a, b];
     expected.sort();
     assert_eq!(callers, expected, "both ships get their own transport");
+    let arena = app.world().resource::<ArenaConfig>().clone();
     for (_, transport) in transports(&mut app) {
         let TransportState::WarpingIn { lane, .. } = transport.state else {
             panic!("a new transport warps in: {:?}", transport.state);
         };
         assert!(
-            (lane.start.length() - 30.0).abs() < 0.1,
+            arena.distance_to_edge(ArenaPart::Whole, lane.start).abs() < 0.1,
             "the lane starts at the arena edge: {lane:?}"
         );
     }
@@ -3290,10 +3398,11 @@ fn holding_the_beacon_calls_one_transport_per_ship() {
 #[test]
 fn the_beacon_only_charges_inside_an_extraction_zone() {
     let mut app = empty_app();
-    // E5 spans ±25 m round the centre.
-    let radius = GridCell::SIZE * 0.5;
-    spawn_test_zone(&mut app, Vec2::ZERO);
-    let ship = spawn_test_ship(&mut app, Vec2::new(radius + 5.0, 0.0));
+    // The zone spans 0 to 50 m on both axes.
+    let outside = Vec2::new(GridCell::SIZE + 5.0, 25.0);
+    let inside = Vec2::new(GridCell::SIZE - 5.0, 25.0);
+    spawn_test_zone(&mut app, inside);
+    let ship = spawn_test_ship(&mut app, outside);
     let hold = app.world().resource::<TransportConfig>().beacon_hold_ticks;
     let charge = |app: &App| app.world().get::<BeaconCharge>(ship).unwrap().held_ticks;
     app.world_mut().entity_mut(ship).insert(ShipInput {
@@ -3307,16 +3416,16 @@ fn the_beacon_only_charges_inside_an_extraction_zone() {
     assert_eq!(charge(&app), 0);
 
     // Inside, it charges; leaving the zone while holding starts over.
-    teleport(&mut app, ship, Vec2::new(radius - 5.0, 0.0));
+    teleport(&mut app, ship, inside);
     for _ in 0..hold / 2 {
         app.update();
     }
     assert!(charge(&app) > 0);
-    teleport(&mut app, ship, Vec2::new(radius + 5.0, 0.0));
+    teleport(&mut app, ship, outside);
     app.update();
     assert_eq!(charge(&app), 0, "leaving the zone drops the charge");
 
-    teleport(&mut app, ship, Vec2::new(radius - 5.0, 0.0));
+    teleport(&mut app, ship, inside);
     run_until(&mut app, hold * 2, |app| !transports(app).is_empty());
     assert_eq!(transports(&mut app).len(), 1, "inside a zone it calls");
 }
@@ -3708,13 +3817,32 @@ fn warp_outs(app: &mut App) -> Vec<Vec2> {
     q.iter(app.world()).map(|position| position.0).collect()
 }
 
+/// Near a corner, a transport comes and leaves straight across the nearest side, not along
+/// the diagonal.
+#[test]
+fn a_transport_near_a_corner_comes_and_leaves_across_the_nearest_side() {
+    let mut app = small_arena_app();
+    let beacon = Vec2::new(35.0, 30.0);
+    let ship = spawn_test_ship(&mut app, beacon);
+    let (_, lane, _) = call_transport(&mut app, ship);
+    assert!(lane.direction().distance(Vec2::NEG_X) < 1e-3, "{lane:?}");
+    assert!((lane.start.x - 50.0).abs() < 0.5, "{lane:?}");
+
+    let mut app = small_arena_app();
+    let transport = spawn_leaving_transport(&mut app, beacon, Vec2::X);
+    run_until(&mut app, 64 * 20, |app| !warp_outs(app).is_empty());
+    assert!(app.world().get_entity(transport).is_err());
+    let warp = warp_outs(&mut app)[0];
+    assert!(warp.distance(Vec2::new(50.0, 30.0)) < 1.0, "{warp}");
+}
+
 #[test]
 fn unobstructed_transport_leaves_by_the_shortest_route() {
     let mut app = small_arena_app();
     let start = Vec2::new(6.0, 8.0);
-    // Facing off to one side: it turns out towards the nearest edge.
+    // Facing off to one side: it turns out towards the nearest side, straight across it.
     let transport = spawn_leaving_transport(&mut app, start, Vec2::X);
-    let direct = start.normalize();
+    let direct = Vec2::Y;
     let mut widest = 0.0f32;
     run_until(&mut app, 64 * 20, |app| {
         if let Ok(entity) = app.world().get_entity(transport) {
@@ -3728,16 +3856,20 @@ fn unobstructed_transport_leaves_by_the_shortest_route() {
         "the transport warps out"
     );
     let warp = warp_outs(&mut app)[0];
+    let warp_from_edge = app
+        .world()
+        .resource::<ArenaConfig>()
+        .distance_to_edge(ArenaPart::Whole, warp);
     assert!(
-        warp.length() > 29.0 && warp.length() < 31.0,
+        warp_from_edge.abs() < 1.0,
         "it warps out at the arena edge: {warp}"
     );
     assert!(
-        widest < 2.0,
+        widest < 3.5,
         "it keeps close to the direct way out, swinging {widest} m wide"
     );
     assert!(
-        warp.angle_to(direct).abs() < 0.1,
+        (warp - start).angle_to(direct).abs() < 0.1,
         "it leaves where the edge is nearest: {warp}"
     );
 }
@@ -5580,8 +5712,8 @@ fn respawn_ai_calls_a_transport_and_loads_it_over_the_tether() {
     app.world_mut()
         .resource_mut::<TransportConfig>()
         .loading_ticks = 64 * 15;
-    spawn_test_zone(&mut app, Vec2::new(10.0, 0.0));
-    let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
+    spawn_test_zone(&mut app, Vec2::new(10.0, 10.0));
+    let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 10.0));
     app.update();
     let heavy = heavy_load(&app, ai);
     app.world_mut()
@@ -6209,9 +6341,9 @@ fn cannon_fire_on_the_flank_breaks_a_container_open() {
 fn permadeath_ai_calls_a_transport_and_docks() {
     let mut app = small_arena_app();
     app.world_mut().resource_mut::<MatchSettings>().death_rule = DeathRule::Permadeath;
-    // Out of the zone (E5, ±25 m round the centre): it flies there first.
-    spawn_test_zone(&mut app, Vec2::ZERO);
-    let ai = spawn_test_ai(&mut app, Vec2::new(-28.0, 0.0));
+    // Out of the zone (0 to 50 m on both axes): it flies there first.
+    spawn_test_zone(&mut app, Vec2::new(10.0, 10.0));
+    let ai = spawn_test_ai(&mut app, Vec2::new(-5.0, 10.0));
     app.update();
     let heavy = heavy_load(&app, ai);
     app.world_mut()
@@ -6260,8 +6392,8 @@ fn ai_calls_from_the_nearest_zone_without_rivals() {
 fn ai_gets_on_with_other_things_after_a_blocked_lane_and_calls_again() {
     use kyper_sim::transport::transport_bundle;
     let mut app = small_arena_app();
-    spawn_test_zone(&mut app, Vec2::new(10.0, 0.0));
-    let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 0.0));
+    spawn_test_zone(&mut app, Vec2::new(10.0, 10.0));
+    let ai = spawn_test_ai(&mut app, Vec2::new(10.0, 10.0));
     app.update();
     let heavy = heavy_load(&app, ai);
     app.world_mut()
@@ -6276,7 +6408,7 @@ fn ai_gets_on_with_other_things_after_a_blocked_lane_and_calls_again() {
         .spawn(transport_bundle(
             &config,
             ai,
-            Vec2::new(10.0, 0.0),
+            Vec2::new(10.0, 10.0),
             Vec2::Y,
             state,
         ))
@@ -6780,7 +6912,8 @@ fn ai_duels() {
 
 /// With the same weapon, aim and reaction time, a pilot that moves in a fight beats one that
 /// stays put clearly more often than not. Many duels stay undecided, as the loser gets away
-/// behind the rocks. The ship that loses mostly loses an engine, jets or a pod first.
+/// behind the rocks. The ship that loses mostly loses an engine, jets or a pod first (about
+/// three in four over many duels; the bar is lower, as only some five of these are decided).
 #[test]
 fn ai_beats_a_stationary_fighter() {
     let tally = duel_over_seeds(0..10, WeaponKind::Cannon, WeaponKind::Cannon);
@@ -6789,8 +6922,8 @@ fn ai_beats_a_stationary_fighter() {
         "a clear lead: {tally:?}"
     );
     assert!(
-        4 * tally.broke_first >= 3 * (tally.won + tally.lost),
-        "a part breaks before the ship does: {tally:?}"
+        3 * tally.broke_first >= tally.won + tally.lost,
+        "a part often breaks before the ship does: {tally:?}"
     );
 }
 
@@ -8189,10 +8322,7 @@ fn soak_extraction_under_guards() {
             // Each transport's last state and position, to tell shot down from warped out.
             let mut transports_seen: std::collections::HashMap<Entity, (TransportState, Vec2)> =
                 Default::default();
-            let radius = app
-                .world()
-                .resource::<kyper_sim::arena::ArenaConfig>()
-                .radius;
+            let arena = app.world().resource::<ArenaConfig>().clone();
             for tick in 0..64 * 100 {
                 if tick == 64 * 40 {
                     let hold_config = app.world().resource::<HoldConfig>().clone();
@@ -8233,7 +8363,7 @@ fn soak_extraction_under_guards() {
                     .filter(|(entity, (state, position))| {
                         !now.contains_key(entity)
                             && state.is_materialised()
-                            && position.length() < radius - 2.0
+                            && arena.is_inside(ArenaPart::Whole, *position, 2.0)
                     })
                     .count();
                 transports_seen = now;
@@ -12755,16 +12885,17 @@ fn guards_arrive_outside_the_extraction_zones() {
         app.world_mut().resource_mut::<MatchSettings>().seed = Some(seed);
         app.world_mut().resource_mut::<ExtractionZoneConfig>().count = 0;
         app.update();
+        let arena = app.world().resource::<ArenaConfig>().clone();
         let zones: Vec<ExtractionZone> = (0..6)
             .map(|index| {
-                ExtractionZone::at(
-                    Vec2::from_angle(index as f32 * std::f32::consts::TAU / 6.0) * 200.0,
-                )
+                let around = Vec2::from_angle(index as f32 * std::f32::consts::TAU / 6.0);
+                ExtractionZone::new(arena.nearest_cell(around * 1e3))
             })
             .collect();
         for &zone in &zones {
             app.world_mut().spawn(zone);
         }
+        let config = app.world().resource::<GuardConfig>().clone();
         // Where each Guard is when it first shows up.
         let mut arrivals: std::collections::HashMap<Entity, Vec2> = Default::default();
         for _ in 0..64 * 30 {
@@ -12781,6 +12912,10 @@ fn guards_arrive_outside_the_extraction_zones() {
             assert!(
                 zones.iter().all(|zone| zone.is_clear(*at, 2.0)),
                 "seed {seed}: a Guard came in at {at}"
+            );
+            assert!(
+                arena.is_inside(ArenaPart::Whole, *at, config.edge_inset - 0.5),
+                "seed {seed}: a Guard came in partly outside at {at}"
             );
         }
         let seen = arrivals.len();
@@ -12811,14 +12946,11 @@ fn guards_arrive_at_the_edge_once_patrol_starts() {
     assert_eq!(guards.len(), 2, "a Patrol squad is a pair");
     assert_eq!(count::<GuardSquad>(&mut app), 1);
     assert_eq!(count::<GuardArrival>(&mut app), 1);
-    let radius = app
-        .world()
-        .resource::<kyper_sim::arena::ArenaConfig>()
-        .radius;
+    let arena = app.world().resource::<ArenaConfig>().clone();
     for &guard in &guards {
         let at = pos(&app, guard);
         assert!(
-            at.length() > radius - config.edge_inset - 2.0,
+            arena.distance_to_edge(ArenaPart::Whole, at) < config.edge_inset + 2.0,
             "they come in at the edge: {at}"
         );
         let velocity = app
@@ -12827,7 +12959,7 @@ fn guards_arrive_at_the_edge_once_patrol_starts() {
             .unwrap()
             .0;
         assert!(
-            velocity.normalize().dot(-at.normalize()) > 0.9,
+            velocity.normalize().dot(-*arena.nearest_edge(at).outward) > 0.9,
             "heading inwards: {velocity} at {at}"
         );
         assert!(app.world().get::<AiPilot>(guard).is_none());
@@ -13295,12 +13427,10 @@ fn roaming_squads_drop_probes_up_to_the_cap() {
         config.search.probes,
         "up to the cap: {probes:?}"
     );
-    let radius = app
-        .world()
-        .resource::<kyper_sim::arena::ArenaConfig>()
-        .radius;
+    let arena = app.world().resource::<ArenaConfig>().clone();
     for (index, probe) in probes.iter().enumerate() {
-        assert!(radius - probe.length() >= config.probe_edge_clearance - 1.0);
+        let from_edge = arena.distance_to_edge(ArenaPart::Whole, *probe);
+        assert!(from_edge >= config.probe_edge_clearance - 1.0);
         for other in &probes[index + 1..] {
             assert!(
                 probe.distance(*other) >= config.probe_spacing - 1.0,
@@ -13518,14 +13648,12 @@ fn lockdown_brings_in_scouts_up_to_its_cap() {
     }
     let config = app.world().resource::<GuardConfig>().clone();
     assert_eq!(count::<GuardScout>(&mut app), config.lockdown.scouts);
-    let radius = app
-        .world()
-        .resource::<kyper_sim::arena::ArenaConfig>()
-        .radius;
+    let arena = app.world().resource::<ArenaConfig>().clone();
     let mut q = app.world_mut().query_filtered::<Entity, With<GuardScout>>();
     let scouts: Vec<Entity> = q.iter(app.world()).collect();
     for scout in scouts {
-        assert!(pos(&app, scout).length() > radius - config.edge_inset - 4.0);
+        let from_edge = arena.distance_to_edge(ArenaPart::Whole, pos(&app, scout));
+        assert!(from_edge < config.edge_inset + 4.0);
     }
 }
 

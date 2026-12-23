@@ -30,7 +30,7 @@ const FIELD_OF_VIEW: f32 = 45.0;
 const WIDEST_WINDOW: f32 = 32.0 / 9.0;
 /// How far (m) past the arena's edge a ship, and so its camera, can get. The boundary is soft
 /// (`kyper_sim::arena`): the fastest fitting (about 100 m/s²), at full thrust straight across
-/// the whole arena, turns back only after about 250 m, the medium one after about 105 m.
+/// the whole arena, turns back only after about 260 m, the medium one after about 110 m.
 const FARTHEST_OVERSHOOT: f32 = 300.0;
 /// Black seam between split views (physical px).
 const SPLIT_SEAM: u32 = 2;
@@ -116,7 +116,7 @@ pub fn plugin(app: &mut App) {
         );
 }
 
-/// How far (m) from the arena's centre, along x and y, any view ever sees at `height` (m) over
+/// How far (m) from the origin, along x and y, any view ever sees at `height` (m) over
 /// the plane: what is laid out over the arena as a backdrop reaches this far, so that its end
 /// is never in view.
 pub fn farthest_seen(arena: &ArenaConfig, height: f32) -> Vec2 {
@@ -126,7 +126,9 @@ pub fn farthest_seen(arena: &ArenaConfig, height: f32) -> Vec2 {
     };
     let single = view(SINGLE_VIEW_HEIGHT, WIDEST_WINDOW);
     let split = view(SPLIT_VIEW_HEIGHT, WIDEST_WINDOW / MAX_VIEWS as f32);
-    Vec2::splat(arena.radius + FARTHEST_OVERSHOOT) + single.max(split)
+    let bounds = arena.bounds();
+    let edge = bounds.max.max(-bounds.min);
+    edge + FARTHEST_OVERSHOOT + single.max(split)
 }
 
 /// A camera looking straight down from above `position`, rendering in `order` into an

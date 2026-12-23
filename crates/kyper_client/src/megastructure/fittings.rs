@@ -688,7 +688,8 @@ mod tests {
             };
             for (index, slab) in segment.slabs.iter().enumerate() {
                 let mut mesh = FlatMesh::default();
-                fit_out(&mut mesh, &segment, index, Vec3::splat(0.2));
+                let coat = Coat::new(Vec3::splat(0.2), Finish::HULL);
+                fit_out(&mut mesh, &segment, index, coat);
                 let room = slab.half_size
                     + match slab.kind {
                         SlabKind::Shard => Vec3::Y * FITTING_HEIGHT,

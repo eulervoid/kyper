@@ -29,15 +29,15 @@ const STONE_BRECCIA: u32 = 4u;
 
 const STONES: array<Stone, 5> = array(
     // Grey, with pale grains.
-    Stone(vec3(0.92, 0.92, 0.92), vec3(1.5, 1.45, 1.36), 0.18),
+    Stone(vec3(0.92, 0.92, 0.92), vec3(1.5, 1.45, 1.36), 0.3),
     // Dark, grey dust in its hollows.
-    Stone(vec3(0.5, 0.53, 0.6), vec3(0.86, 0.87, 0.9), 0.3),
+    Stone(vec3(0.5, 0.53, 0.6), vec3(0.86, 0.87, 0.9), 0.42),
     // Brown, with patches of rust.
-    Stone(vec3(0.9, 0.81, 0.73), vec3(1.25, 0.86, 0.62), 0.14),
+    Stone(vec3(0.9, 0.81, 0.73), vec3(1.25, 0.86, 0.62), 0.26),
     // Bands of tan and brown.
-    Stone(vec3(1.35, 1.2, 0.99), vec3(0.8, 0.68, 0.57), 0.12),
+    Stone(vec3(1.35, 1.2, 0.99), vec3(0.8, 0.68, 0.57), 0.24),
     // Blue-grey, with pale shards set in it.
-    Stone(vec3(0.74, 0.8, 0.88), vec3(1.3, 1.3, 1.27), 0.24),
+    Stone(vec3(0.74, 0.8, 0.88), vec3(1.3, 1.3, 1.27), 0.36),
 );
 
 /// How wide (m) a layered stone's bands are, which way they are stacked, and how far (m) they
@@ -47,16 +47,17 @@ const LAYER_DIRECTION: vec3<f32> = vec3(0.77, 0.5, 0.4);
 const LAYER_BEND: f32 = 2.6;
 
 /// Grains that glint: this share of the cells of a finer pattern (`GRAIN_SCALE` times
-/// smaller), this rough.
+/// smaller), this rough, and this much paler than the stone around them.
 const GRAIN_SCALE: f32 = 5.3;
 const GRAIN_SHARE: f32 = 0.09;
-const GRAIN_ROUGHNESS: f32 = 0.38;
+const GRAIN_ROUGHNESS: f32 = 0.3;
+const GRAIN_SHADE: f32 = 1.4;
 /// Fresh, broken faces are smoother than the weathered surface by this much.
 const CUT_SMOOTHER: f32 = 0.2;
 /// The hollows' dust.
 const DUST_ROUGHNESS: f32 = 0.98;
 /// How strongly worn, bare stone and grains reflect; dust keeps the material's reflectance.
-const WORN_REFLECTANCE: f32 = 0.4;
+const WORN_REFLECTANCE: f32 = 0.7;
 
 /// `surface` as rock at `source` (source-space position, m), where `packed` is twice its kind
 /// of stone, plus one on a cut face (`render_mesh` in `asteroid_mesh.rs`).
@@ -75,12 +76,6 @@ fn rock_surface(
     let broad = textureSample(rock_texture, rock_sampler, source / (ROCK_PERIOD * 5.0) + 0.61).a;
     let shards = textureSample(cell_texture, rock_sampler, source / ROCK_PERIOD * 1.4 + 0.17);
     let grains = textureSample(cell_texture, rock_sampler, source * GRAIN_SCALE / ROCK_PERIOD + 0.71);
-
-    let normal = surface.N;
-    let gradient = (coarse.rgb * 2.0 - 1.0) * ROCK_GRAIN + (fine.rgb * 2.0 - 1.0) * ROCK_FINE_GRAIN;
-    // Source space turns with the rock (its squash is left out: the grain is a look).
-    let world_gradient = (mesh_functions::get_world_from_local(instance_index) * vec4(gradient, 0.0)).xyz;
-    let along_surface = world_gradient - dot(world_gradient, normal) * normal;
 
     let height = coarse.a * 0.65 + fine.a * 0.35;
     let warmth = smoothstep(0.3, 0.7, broad);
@@ -114,10 +109,17 @@ fn rock_surface(
     let grain = smoothstep(1.0 - GRAIN_SHARE, 1.0 - GRAIN_SHARE * 0.5, grains.b)
         * smoothstep(0.08, 0.2, grains.r) * (1.0 - hollow);
 
+    let normal = surface.N;
+    let gradient = (coarse.rgb * 2.0 - 1.0) * ROCK_GRAIN + (fine.rgb * 2.0 - 1.0) * ROCK_FINE_GRAIN;
+    // Source space turns with the rock (its squash is left out: the grain is a look).
+    let world_gradient = (mesh_functions::get_world_from_local(instance_index) * vec4(gradient, 0.0)).xyz;
+    let along_surface = world_gradient - dot(world_gradient, normal) * normal;
+
     let pits = mix(0.35, 1.0, smoothstep(0.12, 0.5, height));
     let tint = pits
         * mix(vec3(0.9, 0.92, 0.96), vec3(1.07, 1.02, 0.96), warmth)
-        * mix(stone.color, stone.second_color, second);
+        * mix(stone.color, stone.second_color, second)
+        * mix(1.0, GRAIN_SHADE, grain);
 
     var rock = surface;
     rock.N = normalize(normal - along_surface);

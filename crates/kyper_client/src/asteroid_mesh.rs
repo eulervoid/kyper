@@ -213,9 +213,10 @@ mod tests {
     #[test]
     fn fragments_keep_their_look_and_rocks_differ() {
         let shape = AsteroidShape::procedural(3, 6.0);
-        let (left, right) = shape.cut(Vec2::ZERO, Vec2::X).unwrap();
-        assert_eq!(look(&left), look(&shape));
-        assert_eq!(look(&right), look(&shape));
+        for side in [Vec2::X, Vec2::NEG_X] {
+            let (fragment, _) = shape.cut(Vec2::ZERO, side).unwrap();
+            assert_eq!(look(&fragment), look(&shape));
+        }
         let stones: std::collections::HashSet<u32> = (0..40)
             .map(|seed| look(&AsteroidShape::procedural(seed, 3.0)).0)
             .collect();

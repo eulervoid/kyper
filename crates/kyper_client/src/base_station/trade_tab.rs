@@ -2,28 +2,27 @@
 //! right. Crystals, items, weapons and modules are all alike here: the same rows, in the same
 //! order ([`catalog::things_by_kind_and_price`]), traded one at a time, or sold all at once.
 //!
-//! Buying only fills the stash, and what the picked loadout takes is not for sale
-//! (`Profile::sell`), so trading never changes the loadout.
+//! Buying only fills the stash, and what the loadout takes, the player's draft of it included,
+//! is not for sale, so trading never changes the ship or the hold.
 
 use bevy::{
     input_focus::{FocusCause, InputFocus, directional_navigation::DirectionalNavigationMap},
     math::CompassOctant,
     prelude::*,
-    ui::{InteractionDisabled, Pressed, UiGlobalTransform, UiSystems},
-    ui_widgets::{
-        Activate, ControlOrientation, ScrollArea, ScrollIntoView, Scrollbar, ScrollbarThumb,
-    },
+    ui::{InteractionDisabled, Pressed},
+    ui_widgets::Activate,
 };
 use kyper_net::protocol::ProfileRequest;
-use kyper_profile::{Profile, price, sell_price};
+use kyper_profile::{Profile, Stash, price, sell_price};
 use kyper_sim::prelude::*;
 
+use super::loadout_draft::{LoadoutDraft, LoadoutDrafts};
 use super::profiles::Profiles;
+use super::scroll_list::{ListedRows, SCROLLBAR_WIDTH, lead, spawn_scroll_list};
 use super::{
     CELL_WIDTH, ICON_SIZE, KeyHint, KeyHints, LaunchButton, PRICE_WIDTH, PageSet, RowThing,
     ShownPlayer, catalog, cell, icon, list, price_cell, row_name, spawn_list_header,
 };
-use crate::GameState;
 use crate::ui::{self, GAP, RowButton, TEXT_SIZE, UiFont, colors};
 
 pub(super) fn plugin(app: &mut App) {
@@ -31,20 +30,8 @@ pub(super) fn plugin(app: &mut App) {
         Update,
         (
             fill_stash_list.in_set(PageSet::Fill),
-            (
-                show_stash,
-                enable_trade_buttons,
-                link_lists,
-                show_scrollbars,
-            )
-                .in_set(PageSet::Show),
+            (show_stash, enable_trade_buttons, link_lists).in_set(PageSet::Show),
         ),
-    )
-    .add_systems(
-        PostUpdate,
-        scroll_to_focused_row
-            .after(UiSystems::Layout)
-            .run_if(in_state(GameState::BaseStation)),
     )
     .add_observer(trade)
     .add_observer(sell_all);
@@ -76,7 +63,7 @@ impl TradeKind {
     }
 }
 
-/// Trades one `thing` for the shown player, if they can ([`Trade::request`]). On a row, what its
+/// Trades one `thing` for the shown player, if they can ([`Trade::requests`]). On a row, what its
 /// button and Enter or South on it do.
 #[derive(Component, Event, Debug, Clone, Copy, PartialEq, Eq)]
 struct Trade {
@@ -85,18 +72,41 @@ struct Trade {
 }
 
 impl Trade {
-    /// The change to `profile` this makes; `None` if it can't.
-    fn request(self, profile: &Profile) -> Option<ProfileRequest> {
+    /// The changes to `profile` this makes; none if it can't. What the player's `draft` takes
+    /// is not for sale.
+    fn requests(self, profile: &Profile, draft: &LoadoutDraft) -> Vec<ProfileRequest> {
         let Trade { kind, thing } = self;
         match kind {
-            TradeKind::Sell => {
-                (profile.spare_count(thing) > 0).then_some(ProfileRequest::Sell { thing, count: 1 })
-            }
-            TradeKind::Buy => {
-                (price(thing) <= profile.stash.credits()).then_some(ProfileRequest::Buy(thing))
-            }
+            TradeKind::Sell => sell_requests(thing, 1, profile, draft),
+            TradeKind::Buy if price(thing) > profile.stash.credits() => Vec::new(),
+            TradeKind::Buy => vec![ProfileRequest::Buy(thing)],
         }
     }
+}
+
+/// The requests that sell up to `count` of `thing`, as far as the player's `draft` spares them;
+/// none if it spares none.
+fn sell_requests(
+    thing: Thing,
+    count: u32,
+    profile: &Profile,
+    draft: &LoadoutDraft,
+) -> Vec<ProfileRequest> {
+    let count = draft.spare_count(&profile.stash, thing).min(count);
+    if count == 0 {
+        return Vec::new();
+    }
+    let sell = ProfileRequest::Sell { thing, count };
+    if profile.spare_count(thing) >= count {
+        return vec![sell];
+    }
+    // The draft can't fly yet, and what it no longer takes still belongs to the ship that last
+    // could: that one is given up.
+    let free_ship = Loadout {
+        carried: draft.carried.clone(),
+        ..default()
+    };
+    vec![ProfileRequest::SetLoadout(free_ship), sell]
 }
 
 /// Sells all the shown player's stash can spare of a thing: what the ALL button and X or West
@@ -122,7 +132,6 @@ struct SpareCount(Thing);
 struct LoadoutNote;
 
 const BUTTON_WIDTH: f32 = 44.0;
-const SCROLLBAR_WIDTH: f32 = 5.0;
 
 pub(super) fn spawn_trade_tab(page: &mut ChildSpawnerCommands, font: &UiFont) {
     spawn_list_column(
@@ -136,7 +145,7 @@ pub(super) fn spawn_trade_tab(page: &mut ChildSpawnerCommands, font: &UiFont) {
             ("", BUTTON_WIDTH),
             ("", BUTTON_WIDTH),
         ],
-        vec![KeyHint::SellOnConfirm, KeyHint::SellAll, KeyHint::ToGoods],
+        vec![KeyHint::SellOne, KeyHint::SellAll, KeyHint::ToGoods],
     );
     spawn_list_column(
         page,
@@ -170,15 +179,19 @@ fn spawn_list_column(
                 ..list()
             })
             .with_children(|header| spawn_list_header(header, font, caption, (), cells));
-        column
-            .spawn(Node {
-                flex_grow: 1.0,
-                flex_basis: px(0),
-                min_height: px(0),
-                column_gap: px(GAP / 2.0),
-                ..default()
-            })
-            .with_children(|area| spawn_scrolling_rows(area, font, kind));
+        let rows = spawn_scroll_list(column, TradeList(kind));
+        let mut rows = column.commands_mut().entity(rows);
+        match kind {
+            // Its rows come with the profile.
+            TradeKind::Sell => _ = rows.insert(StashThings::default()),
+            TradeKind::Buy => {
+                rows.with_children(|rows| {
+                    for thing in catalog::things_by_kind_and_price() {
+                        spawn_row(rows, font, Trade { kind, thing });
+                    }
+                });
+            }
+        }
         if kind == TradeKind::Sell {
             column.spawn((
                 LoadoutNote,
@@ -190,41 +203,6 @@ fn spawn_list_column(
             font.text("", TEXT_SIZE, colors::SECONDARY_TEXT),
         ));
     });
-}
-
-fn spawn_scrolling_rows(area: &mut ChildSpawnerCommands, font: &UiFont, kind: TradeKind) {
-    let mut rows = area.spawn((
-        TradeList(kind),
-        ScrollArea,
-        Node {
-            flex_grow: 1.0,
-            flex_basis: px(0),
-            min_height: px(0),
-            overflow: Overflow::scroll_y(),
-            ..list()
-        },
-    ));
-    match kind {
-        // Its rows come with the profile.
-        TradeKind::Sell => _ = rows.insert(StashThings::default()),
-        TradeKind::Buy => {
-            rows.with_children(|rows| {
-                for thing in catalog::things_by_kind_and_price() {
-                    spawn_row(rows, font, Trade { kind, thing });
-                }
-            });
-        }
-    }
-    let rows = rows.id();
-    area.spawn((
-        Scrollbar::new(rows, ControlOrientation::Vertical, GAP),
-        Node {
-            width: px(SCROLLBAR_WIDTH),
-            flex_shrink: 0.0,
-            ..default()
-        },
-        children![(ScrollbarThumb::default(), BackgroundColor(colors::LINE))],
-    ));
 }
 
 /// A thing with its price and the button that trades one; what the stash holds with its count
@@ -249,7 +227,7 @@ fn spawn_row(rows: &mut ChildSpawnerCommands, font: &UiFont, trade: Trade) -> En
         row.spawn(icon(thing));
         row.spawn(row_name(font, ui::thing_name(thing)));
         match kind {
-            TradeKind::Sell => _ = row.spawn(cell(font, "", SpareCount(thing))),
+            TradeKind::Sell => _ = row.spawn((SpareCount(thing), cell(font, "", CELL_WIDTH))),
             TradeKind::Buy => {}
         }
         row.spawn(price_cell(font, &format!("{} CR", kind.credits(thing))));
@@ -318,7 +296,7 @@ fn sell_all_on_click(
     }
 }
 
-fn sell_all_on_key(sell: On<ui::SellFocused>, rows: Query<&Trade>, mut commands: Commands) {
+fn sell_all_on_key(sell: On<ui::QuickMove>, rows: Query<&Trade>, mut commands: Commands) {
     if let Ok(&Trade { kind, thing }) = rows.get(sell.entity)
         && kind == TradeKind::Sell
     {
@@ -326,22 +304,36 @@ fn sell_all_on_key(sell: On<ui::SellFocused>, rows: Query<&Trade>, mut commands:
     }
 }
 
-fn sell_all(sell: On<SellAll>, player: Res<ShownPlayer>, mut profiles: Profiles) {
+fn sell_all(
+    sell: On<SellAll>,
+    player: Res<ShownPlayer>,
+    drafts: Res<LoadoutDrafts>,
+    mut profiles: Profiles,
+) {
     let SellAll(thing) = *sell;
-    let count = profiles
-        .get(player.0)
-        .map_or(0, |profile| profile.spare_count(thing));
-    if count > 0 {
-        profiles.change(player.0, [ProfileRequest::Sell { thing, count }]);
+    let (Some(profile), Some(draft)) = (profiles.get(player.0), drafts.get(player.0, &profiles))
+    else {
+        return;
+    };
+    let requests = sell_requests(thing, u32::MAX, profile, &draft);
+    if !requests.is_empty() {
+        profiles.change(player.0, requests);
     }
 }
 
-fn trade(trade: On<Trade>, player: Res<ShownPlayer>, mut profiles: Profiles) {
-    let request = profiles
-        .get(player.0)
-        .and_then(|profile| trade.request(profile));
-    if let Some(request) = request {
-        profiles.change(player.0, [request]);
+fn trade(
+    trade: On<Trade>,
+    player: Res<ShownPlayer>,
+    drafts: Res<LoadoutDrafts>,
+    mut profiles: Profiles,
+) {
+    let (Some(profile), Some(draft)) = (profiles.get(player.0), drafts.get(player.0, &profiles))
+    else {
+        return;
+    };
+    let requests = trade.requests(profile, &draft);
+    if !requests.is_empty() {
+        profiles.change(player.0, requests);
     }
 }
 
@@ -351,6 +343,7 @@ fn fill_stash_list(
     font: Res<UiFont>,
     player: Res<ShownPlayer>,
     profiles: Profiles,
+    drafts: Res<LoadoutDrafts>,
     rows: Query<&Trade>,
     mut lists: Query<(Entity, &mut StashThings)>,
     mut focus: ResMut<InputFocus>,
@@ -358,7 +351,8 @@ fn fill_stash_list(
     let Ok((list, mut shown)) = lists.single_mut() else {
         return;
     };
-    let Some(profile) = profiles.get(player.0) else {
+    let (Some(profile), Some(draft)) = (profiles.get(player.0), drafts.get(player.0, &profiles))
+    else {
         return;
     };
     let focused = focus
@@ -366,7 +360,7 @@ fn fill_stash_list(
         .and_then(|focused| rows.get(focused).ok())
         .filter(|trade| trade.kind == TradeKind::Sell)
         .map(|trade| trade.thing);
-    let things = stash_things(profile, focused);
+    let things = stash_things(&profile.stash, &draft, focused);
     if shown.0.as_ref() == Some(&things) {
         return;
     }
@@ -394,28 +388,32 @@ fn fill_stash_list(
 
 /// What the stash can spare. The `focused` thing stays when the last one is sold, until the
 /// focus moves on: one press too many would otherwise sell the thing that takes its place.
-fn stash_things(profile: &Profile, focused: Option<Thing>) -> Vec<Thing> {
+fn stash_things(stash: &Stash, draft: &LoadoutDraft, focused: Option<Thing>) -> Vec<Thing> {
     catalog::things_by_kind_and_price()
         .into_iter()
-        .filter(|&thing| profile.spare_count(thing) > 0 || focused == Some(thing))
+        .filter(|&thing| draft.spare_count(stash, thing) > 0 || focused == Some(thing))
         .collect()
 }
 
 fn show_stash(
     player: Res<ShownPlayer>,
     profiles: Profiles,
+    drafts: Res<LoadoutDrafts>,
     mut counts: Query<(&SpareCount, &mut Text), Without<LoadoutNote>>,
     mut notes: Query<&mut Text, With<LoadoutNote>>,
 ) {
-    let Some(profile) = profiles.get(player.0) else {
+    let (Some(profile), Some(draft)) = (profiles.get(player.0), drafts.get(player.0, &profiles))
+    else {
         return;
     };
     for (SpareCount(thing), mut text) in &mut counts {
-        ui::set_text(&mut text, profile.spare_count(*thing).to_string());
+        ui::set_text(
+            &mut text,
+            draft.spare_count(&profile.stash, *thing).to_string(),
+        );
     }
     for mut text in &mut notes {
-        let taken = profile.loadout.gear();
-        let shown = match taken.entries().map(|(_, count)| count).sum::<u32>() {
+        let shown = match draft.gear().entries().map(|(_, count)| count).sum::<u32>() {
             0 => String::new(),
             1 => "1 MORE THING IS IN YOUR LOADOUT, NOT FOR SALE.".into(),
             count => format!("{count} MORE THINGS ARE IN YOUR LOADOUT, NOT FOR SALE."),
@@ -429,132 +427,79 @@ fn enable_trade_buttons(
     mut commands: Commands,
     player: Res<ShownPlayer>,
     profiles: Profiles,
+    drafts: Res<LoadoutDrafts>,
     rows: Query<&Trade>,
     buttons: Query<(Entity, &ChildOf, Has<InteractionDisabled>), With<RowButton>>,
 ) {
+    if buttons.is_empty() {
+        return;
+    }
     let profile = profiles.get(player.0);
+    let draft = drafts.get(player.0, &profiles);
     for (button, row, disabled) in &buttons {
         let Ok(trade) = rows.get(row.parent()) else {
             continue;
         };
-        let enabled = profile.is_some_and(|profile| trade.request(profile).is_some());
+        let enabled = profile
+            .zip(draft.as_ref())
+            .is_some_and(|(profile, draft)| !trade.requests(profile, draft).is_empty());
         ui::enable(&mut commands, button, disabled, enabled);
     }
 }
 
-/// Leads the focus through the lists by hand: rows scrolled out of view lie behind the rest of
-/// the panel, where the automatic navigation would find them. Left and right go to the visible
-/// row of the other list at the same height, up from Launch to the row the focus was on last.
+/// Leads the focus through the lists: left and right go to the visible row of the other list at
+/// the same height, up from Launch to the row the focus was on last.
 fn link_lists(
     focus: Res<InputFocus>,
-    lists: Query<(&TradeList, &Children, &ComputedNode, &UiGlobalTransform)>,
-    rows: Query<(&ComputedNode, &UiGlobalTransform), With<Trade>>,
+    lists: Query<(Entity, &TradeList)>,
+    rows: ListedRows,
+    trades: Query<(), With<Trade>>,
     launch: Single<Entity, With<LaunchButton>>,
     mut last_focused: Local<Option<Entity>>,
     mut navigation: ResMut<DirectionalNavigationMap>,
 ) {
-    if lists.is_empty() {
+    let list_of = |wanted: TradeKind| {
+        let mut lists = lists.iter();
+        lists.find_map(|(list, &TradeList(kind))| (kind == wanted).then_some(list))
+    };
+    let (Some(stash), Some(goods)) = (list_of(TradeKind::Sell), list_of(TradeKind::Buy)) else {
         return;
-    }
+    };
     let launch = *launch;
     navigation.clear();
-    if let Some(focused) = focus.get().filter(|&focused| rows.contains(focused)) {
+    if let Some(focused) = focus.get().filter(|&focused| trades.contains(focused)) {
         *last_focused = Some(focused);
     }
-    let mut first_visible = None;
-    for (&TradeList(kind), children, area, area_transform) in &lists {
-        let list_rows: Vec<Entity> = children.iter().filter(|&row| rows.contains(row)).collect();
-        for pair in list_rows.windows(2) {
-            navigation.add_symmetrical_edge(pair[0], pair[1], CompassOctant::South);
-        }
-        if let (Some(&first), Some(&last)) = (list_rows.first(), list_rows.last()) {
-            navigation.block_edge(first, CompassOctant::North);
-            navigation.add_edge(last, launch, CompassOctant::South);
-        }
-        // Towards this list from the other one, and out of the panel from its own rows.
-        let outwards = match kind {
-            TradeKind::Sell => CompassOctant::West,
-            TradeKind::Buy => CompassOctant::East,
-        };
-        for &row in &list_rows {
-            navigation.block_edge(row, outwards);
-        }
-        // Where the rows are on the screen: `None` for one that is scrolled out of view.
-        let visible_at = |row: Entity| {
-            let (node, transform) = rows.get(row).ok()?;
-            let from_middle = (transform.translation.y - area_transform.translation.y).abs();
-            let visible = from_middle < area.size().y / 2.0 && !node.is_empty();
-            visible.then_some(transform.translation.y)
-        };
-        let visible: Vec<(Entity, f32)> = list_rows
-            .iter()
-            .filter_map(|&row| Some((row, visible_at(row)?)))
-            .collect();
-        if kind == TradeKind::Buy || first_visible.is_none() {
-            first_visible = visible.first().map(|&(row, _)| row).or(first_visible);
-        }
-        // From the focused row in the other list to the closest one here.
-        let Some(focused) = focus.get().filter(|focused| !list_rows.contains(focused)) else {
-            continue;
-        };
-        let Ok((_, from)) = rows.get(focused) else {
-            continue;
-        };
-        let distance = |at: f32| (at - from.translation.y).abs();
-        let closest = visible
-            .iter()
-            .min_by(|(_, a), (_, b)| distance(*a).total_cmp(&distance(*b)));
-        match closest {
-            Some(&(row, _)) => navigation.add_edge(focused, row, outwards),
-            None => navigation.block_edge(focused, outwards),
+    for (list, other, inwards) in [
+        (stash, goods, CompassOctant::East),
+        (goods, stash, CompassOctant::West),
+    ] {
+        rows.link(list, launch, &mut navigation);
+        for row in rows.of(list) {
+            navigation.block_edge(row, inwards.opposite());
+            lead(&mut navigation, row, inwards, rows.beside(other, row));
         }
     }
     for direction in [CompassOctant::East, CompassOctant::West] {
         navigation.block_edge(launch, direction);
     }
-    let back = last_focused.filter(|&row| rows.contains(row));
-    if let Some(row) = back.or(first_visible) {
+    let first_visible = || {
+        let mut visible = rows.visible(goods).into_iter().chain(rows.visible(stash));
+        visible.next().map(|(row, _)| row)
+    };
+    let back = last_focused.filter(|&row| trades.contains(row));
+    if let Some(row) = back.or_else(first_visible) {
         navigation.add_edge(launch, row, CompassOctant::North);
-    }
-}
-
-/// A scrollbar shows only while there is something to scroll.
-fn show_scrollbars(
-    mut scrollbars: Query<(&Scrollbar, &mut Visibility)>,
-    lists: Query<&ComputedNode, With<TradeList>>,
-) {
-    for (scrollbar, mut visibility) in &mut scrollbars {
-        let Ok(list) = lists.get(scrollbar.target) else {
-            continue;
-        };
-        // Sizes are rounded to whole pixels.
-        let scrolls = list.content_size().y > list.size().y + 1.0;
-        visibility.set_if_neq(match scrolls {
-            true => Visibility::Inherited,
-            false => Visibility::Hidden,
-        });
-    }
-}
-
-/// Keeps the focused row in view as the focus moves; the wheel may scroll it out again.
-fn scroll_to_focused_row(
-    focus: Res<InputFocus>,
-    rows: Query<(), With<Trade>>,
-    mut commands: Commands,
-) {
-    if focus.is_changed()
-        && let Some(entity) = focus.get().filter(|&focused| rows.contains(focused))
-    {
-        commands.trigger(ScrollIntoView { entity });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use bevy::ui_widgets::ButtonPlugin;
-    use kyper_sim::fitting::{Engine, StockFitting};
+    use kyper_sim::fitting::{Bow, Engine, StockFitting};
 
     use super::super::click::click;
+    use super::super::loadout_draft::ShipSlot;
     use super::*;
 
     const KIT: Thing = Thing::Item(ItemKind::RepairKit);
@@ -578,11 +523,22 @@ mod tests {
 
     /// Makes the trade; returns whether there was one to make.
     fn make(kind: TradeKind, thing: Thing, profile: &mut Profile) -> bool {
-        let Some(request) = (Trade { kind, thing }).request(profile) else {
-            return false;
-        };
-        request.apply(profile, &HoldConfig::default(), &ModuleConfig::default());
-        true
+        let draft = LoadoutDraft::of(&profile.loadout);
+        make_with(&draft, kind, thing, profile)
+    }
+
+    fn make_with(
+        draft: &LoadoutDraft,
+        kind: TradeKind,
+        thing: Thing,
+        profile: &mut Profile,
+    ) -> bool {
+        let requests = (Trade { kind, thing }).requests(profile, draft);
+        let possible = !requests.is_empty();
+        for request in requests {
+            request.apply(profile, &HoldConfig::default(), &ModuleConfig::default());
+        }
+        possible
     }
 
     #[test]
@@ -615,9 +571,32 @@ mod tests {
         assert_eq!(profile.loadout, loadout);
     }
 
+    /// The engine is off the ship, which can't fly without one, and the profile keeps the ship
+    /// that could.
+    #[test]
+    fn what_came_off_the_ship_sells() {
+        let loadout = Loadout {
+            fitting: LoadoutFitting::Owned(StockFitting::Light.fitting()),
+            ..default()
+        };
+        let things: Vec<Thing> = loadout.gear().things().collect();
+        let mut profile = profile_with(0, &things);
+        profile.loadout = loadout;
+        let (draft, _) = LoadoutDraft::of(&profile.loadout).emptied(ShipSlot::SternEngine);
+        let bow = Thing::Module(Module::Bow(Bow::Basic));
+        assert!(!make_with(&draft, TradeKind::Sell, bow, &mut profile));
+        assert!(make_with(&draft, TradeKind::Sell, ENGINE, &mut profile));
+        assert_eq!(profile.stash.credits(), sell_price(ENGINE));
+        assert_eq!(profile.loadout, Loadout::default());
+        assert_eq!(profile.stash.count(bow), 1);
+    }
+
     #[test]
     fn a_sold_out_row_stays_while_it_has_the_focus() {
         let mut profile = profile_with(0, &[ENGINE, KIT]);
+        let draft = LoadoutDraft::of(&profile.loadout);
+        let stash_things =
+            |profile: &Profile, focused| super::stash_things(&profile.stash, &draft, focused);
         assert_eq!(stash_things(&profile, None), [KIT, ENGINE]);
         assert!(make(TradeKind::Sell, KIT, &mut profile));
         assert_eq!(stash_things(&profile, Some(KIT)), [KIT, ENGINE]);

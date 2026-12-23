@@ -31,6 +31,11 @@ pub enum MatchState {
     Running,
 }
 
+/// Places the world when a match starts, in `OnEnter(MatchState::Running)`. What else spawns
+/// there goes after it, so that the seed alone decides what the world is like.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PlaceWorld;
+
 /// Most ships in a match, players and AI together.
 pub const MAX_SHIPS: usize = 8;
 
@@ -181,7 +186,8 @@ pub(crate) fn plugin(app: &mut App) {
                 // Last, so the RNG sequence before it stays the same.
                 crate::fog::place_fog.run_if(is_authoritative),
             )
-                .chain(),
+                .chain()
+                .in_set(PlaceWorld),
         )
         .add_systems(OnExit(MatchState::Running), |mut commands: Commands| {
             commands.remove_resource::<RunningMatch>();

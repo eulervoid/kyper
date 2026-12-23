@@ -315,8 +315,7 @@ pub(crate) fn place_fog(
         return;
     }
     let mut centers = Vec::new();
-    // The rocks are in spawn order, so the pick repeats with the seed.
-    let tall_rocks: Vec<(Vec2, f32)> = asteroids
+    let mut tall_rocks: Vec<(Vec2, f32)> = asteroids
         .iter()
         .filter(|(position, shape)| {
             shape.height >= config.min_rock_height
@@ -327,6 +326,8 @@ pub(crate) fn place_fog(
             (position.0, radius)
         })
         .collect();
+    // A query's order differs between runs (see `SimRng`); sorted, the pick repeats with the seed.
+    tall_rocks.sort_by(|(a, _), (b, _)| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
     if !tall_rocks.is_empty() {
         let (rock, radius) = tall_rocks[rng.random_range(0..tall_rocks.len())];
         // Beside the rock, so part of the cloud lies in its shadow and part in the open.

@@ -260,9 +260,16 @@ pub(crate) fn place_sentries(
     config: Res<SentryConfig>,
     asteroids: Query<(Entity, &Position, &Rotation, &CrossSection, &CrystalDeposit)>,
 ) {
-    // The most valuable deposits first.
+    // The most valuable deposits first; equal ones by position, as a query's order differs
+    // between runs (see `SimRng`).
     let mut rich: Vec<_> = asteroids.iter().collect();
-    rich.sort_by_key(|(.., deposit)| std::cmp::Reverse(deposit.reserve * deposit.kind.credits()));
+    let worth = |deposit: &CrystalDeposit| deposit.reserve * deposit.kind.credits();
+    rich.sort_by(|(_, a, .., a_deposit), (_, b, .., b_deposit)| {
+        worth(b_deposit)
+            .cmp(&worth(a_deposit))
+            .then(a.x.total_cmp(&b.x))
+            .then(a.y.total_cmp(&b.y))
+    });
     for (asteroid, position, rotation, section, _) in rich.into_iter().take(config.count) {
         let direction = Vec2::from_angle(rng.random_range(0.0..TAU));
         spawn_sentry(

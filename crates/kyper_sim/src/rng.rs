@@ -11,6 +11,11 @@ use rand_chacha::ChaCha8Rng;
 /// Random decisions are the server's, and clients see their outcome through replication. A
 /// predicted system that needs randomness would derive it from replicated state and the
 /// tick instead.
+///
+/// A query's order is no spawn order, and differs between runs of the same seed: entities
+/// come grouped by archetype, the groups in an order that shifts with whatever else the app
+/// has spawned. So sort what a query gives by something of the world, like its position,
+/// before picking from it at random.
 #[derive(Resource, Deref, DerefMut)]
 pub struct SimRng(pub ChaCha8Rng);
 

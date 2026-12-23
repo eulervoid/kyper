@@ -51,7 +51,6 @@ const NO_ROOM_DIM: f32 = 0.45;
 /// A row of the HOLD column: what the ship carries of one kind, or a canister on a mount.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HoldRow {
-    Crystals(CrystalKind),
     Thing(Thing),
     /// The canister on this mount (`ShipStats::canister_mounts`).
     Canister(usize),
@@ -94,10 +93,6 @@ impl RowKey {
 /// What a row holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Contents {
-    Crystals {
-        kind: CrystalKind,
-        units: u32,
-    },
     Things {
         thing: Thing,
         count: u32,
@@ -131,7 +126,6 @@ pub struct Row {
 impl Row {
     fn grams(&self) -> u32 {
         match self.contents {
-            Contents::Crystals { units, .. } => units * self.unit_grams,
             Contents::Things { count, .. } => count * self.unit_grams,
             Contents::Unsearched(_) => 0,
             Contents::Canister { crystals, .. } => crystals.units() * self.unit_grams,
@@ -184,11 +178,6 @@ impl Listing {
         pickups: impl IntoIterator<Item = (Entity, Thing)>,
         beamed: Beamed,
     ) -> Self {
-        let crystal_row = |key: RowKey, kind: CrystalKind, units: u32| Row {
-            key,
-            contents: Contents::Crystals { kind, units },
-            unit_grams: hold_config.crystal_grams,
-        };
         let thing_row = |key: RowKey, thing: Thing, count: u32| Row {
             key,
             contents: Contents::Things { thing, count },
@@ -196,32 +185,19 @@ impl Listing {
         };
 
         let mut rows = Vec::new();
-        for kind in CrystalKind::BY_WORTH {
-            let units = hold.crystals().units_of(kind);
-            if units > 0 {
-                rows.push(crystal_row(
-                    RowKey::Hold(HoldRow::Crystals(kind)),
-                    kind,
-                    units,
-                ));
-            }
-        }
-        let gear = hold.gear();
-        let things = gear
-            .items
-            .iter()
-            .map(|&kind| Thing::Item(kind))
-            .chain(gear.weapons.iter().map(|&kind| Thing::Weapon(kind)))
-            .chain(gear.modules.iter().map(|&module| Thing::Module(module)));
-        for thing in things {
+        for (thing, entry_count) in hold.gear().entries() {
             match rows.iter_mut().find(|row: &&mut Row| {
                 matches!(row.contents, Contents::Things { thing: listed, .. } if listed == thing)
             }) {
                 Some(Row {
                     contents: Contents::Things { count, .. },
                     ..
-                }) => *count += 1,
-                _ => rows.push(thing_row(RowKey::Hold(HoldRow::Thing(thing)), thing, 1)),
+                }) => *count += entry_count,
+                _ => rows.push(thing_row(
+                    RowKey::Hold(HoldRow::Thing(thing)),
+                    thing,
+                    entry_count,
+                )),
             }
         }
         for (mount, canister) in mounts.mounted() {
@@ -257,7 +233,9 @@ impl Listing {
                         unit_grams: 0,
                     },
                     Some(Loot::Nothing) => continue,
-                    Some(Loot::Crystals { kind, units }) => crystal_row(key, kind, units),
+                    Some(Loot::Crystals { kind, units }) => {
+                        thing_row(key, Thing::Crystal(kind), units)
+                    }
                     Some(loot @ (Loot::Item(_) | Loot::Weapon(_) | Loot::Module(_))) => {
                         let Some(thing) = loot.thing() else { continue };
                         thing_row(key, thing, 1)
@@ -268,18 +246,15 @@ impl Listing {
             }
         }
         let canister = beamed.canister.map(|(entity, canister)| {
-            for kind in CrystalKind::BY_WORTH {
-                let units = canister.crystals.units_of(kind);
-                if units > 0 {
-                    nearby.push(crystal_row(
-                        RowKey::Nearby(NearbyRow::Canister {
-                            canister: entity,
-                            kind,
-                        }),
+            for (kind, units) in canister.crystals.kinds() {
+                nearby.push(thing_row(
+                    RowKey::Nearby(NearbyRow::Canister {
+                        canister: entity,
                         kind,
-                        units,
-                    ));
-                }
+                    }),
+                    Thing::Crystal(kind),
+                    units,
+                ));
             }
             TowedCanister {
                 entity,
@@ -325,15 +300,24 @@ impl Listing {
         self.free_grams >= row.unit_grams
     }
 
-    /// A nearby row whose thing the hold has no room for: the row to make room for.
+    /// A nearby row whose thing the hold has no room for: the row to make room for. Not
+    /// crystals, which go in as far as they fit.
     pub fn wanted(&self, key: RowKey) -> Option<Row> {
         let row = self.row(key).filter(|_| key.column() == Column::Nearby)?;
         match row.contents {
-            Contents::Things { .. } if !self.fits(row) => Some(*row),
-            Contents::Things { .. }
-            | Contents::Crystals { .. }
-            | Contents::Unsearched(_)
-            | Contents::Canister { .. } => None,
+            Contents::Things {
+                thing: Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_),
+                ..
+            } if !self.fits(row) => Some(*row),
+            Contents::Things { .. } | Contents::Unsearched(_) | Contents::Canister { .. } => None,
+        }
+    }
+
+    /// How many of `thing` a press of the throw button throws out.
+    fn throw_count(&self, thing: Thing) -> u32 {
+        match thing {
+            Thing::Crystal(_) => self.batch_units,
+            Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) => 1,
         }
     }
 
@@ -348,18 +332,16 @@ impl Listing {
         let frees = |grams: u32| self.free_grams + grams >= needed;
         match row.contents {
             Contents::Things { thing, .. } if thing == wanted => None,
-            Contents::Things { thing, .. } => {
-                frees(row.unit_grams).then_some(InventoryAction::Drop(thing))
-            }
-            Contents::Crystals { kind, units } => {
-                let portion = if frees(units.min(self.batch_units) * row.unit_grams) {
-                    CrystalPortion::Batch
-                } else if frees(units * row.unit_grams) {
-                    CrystalPortion::All
-                } else {
-                    return None;
+            Contents::Things { thing, count: held } => {
+                let press = self.throw_count(thing);
+                let most = match thing {
+                    Thing::Crystal(_) => held,
+                    Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) => press,
                 };
-                Some(InventoryAction::DropCrystals { kind, portion })
+                [press, most]
+                    .into_iter()
+                    .find(|&count| frees(count.min(held) * row.unit_grams))
+                    .map(|count| InventoryAction::Drop { thing, count })
             }
             // Not in the hold.
             Contents::Canister { .. } | Contents::Unsearched(_) => None,
@@ -585,7 +567,7 @@ impl InventoryOverlay {
             return OverlayCommand::None;
         };
         if controls.throw {
-            return open.throw_command(row, throw_pressed, now_secs);
+            return open.throw_command(listing, row, throw_pressed, now_secs);
         }
         let Some(action) = open.confirm_action(listing, &row) else {
             return OverlayCommand::None;
@@ -611,14 +593,19 @@ impl InventoryOverlay {
                 }),
                 None => OverlayCommand::None,
             },
-            (ConfirmAction::IntoCanister, _, Contents::Crystals { kind, .. }) => {
-                match listing.fill_target {
-                    Some(canister) => {
-                        OverlayCommand::Hold(InventoryAction::FillCanister { canister, kind })
-                    }
-                    None => OverlayCommand::None,
+            (
+                ConfirmAction::IntoCanister,
+                _,
+                Contents::Things {
+                    thing: Thing::Crystal(kind),
+                    ..
+                },
+            ) => match listing.fill_target {
+                Some(canister) => {
+                    OverlayCommand::Hold(InventoryAction::FillCanister { canister, kind })
                 }
-            }
+                None => OverlayCommand::None,
+            },
             _ if !confirm_pressed => OverlayCommand::None,
             (ConfirmAction::Take, RowKey::Nearby(nearby), _) => {
                 take_action(nearby).map_or(OverlayCommand::None, OverlayCommand::Press)
@@ -744,8 +731,9 @@ impl OpenOverlay {
             (_, Contents::Unsearched(_)) => None,
             (RowKey::Nearby(_), Contents::Canister { .. }) => None,
             (RowKey::Nearby(_), _) if listing.fits(row) => Some(ConfirmAction::Take),
-            (RowKey::Nearby(_), Contents::Things { .. }) => Some(ConfirmAction::MakeRoom),
-            (RowKey::Nearby(_), Contents::Crystals { .. }) => None,
+            (RowKey::Nearby(_), Contents::Things { .. }) => {
+                listing.wanted(row.key).map(|_| ConfirmAction::MakeRoom)
+            }
             (RowKey::Hold(_), _) if self.making_room_for.is_some() => {
                 let wanted = self.wanted(listing)?;
                 let Contents::Things { thing, .. } = wanted.contents else {
@@ -755,9 +743,6 @@ impl OpenOverlay {
                     .room_making_throw(row, &wanted)
                     .map(|_| ConfirmAction::Swap(thing))
             }
-            (RowKey::Hold(_), Contents::Crystals { .. }) => {
-                listing.fill_target.map(|_| ConfirmAction::IntoCanister)
-            }
             (RowKey::Hold(_), Contents::Canister { crystals, .. }) => (!crystals.is_empty()
                 && listing.free_grams >= row.unit_grams)
                 .then_some(ConfirmAction::ToHold),
@@ -765,13 +750,20 @@ impl OpenOverlay {
                 Thing::Item(_) => Some(ConfirmAction::Use),
                 Thing::Weapon(_) => Some(ConfirmAction::Equip),
                 Thing::Module(_) => None,
+                Thing::Crystal(_) => listing.fill_target.map(|_| ConfirmAction::IntoCanister),
             },
         }
     }
 
     /// What the throw button does on `row`: throws a hold row's thing out on a press, its
     /// crystals 10 a press and all of the kind once held long enough.
-    fn throw_command(&mut self, row: Row, pressed: bool, now_secs: f32) -> OverlayCommand {
+    fn throw_command(
+        &mut self,
+        listing: &Listing,
+        row: Row,
+        pressed: bool,
+        now_secs: f32,
+    ) -> OverlayCommand {
         let (
             RowKey::Hold(_),
             ThrowButton::Down {
@@ -783,8 +775,21 @@ impl OpenOverlay {
             return OverlayCommand::None;
         };
         match row.contents {
+            Contents::Things {
+                thing: thing @ Thing::Crystal(_),
+                count,
+            } if !all_thrown && now_secs - since_secs >= THROW_ALL_SECS => {
+                self.throw = ThrowButton::Down {
+                    since_secs,
+                    all_thrown: true,
+                };
+                OverlayCommand::Press(InventoryAction::Drop { thing, count })
+            }
             Contents::Things { thing, .. } if pressed => {
-                OverlayCommand::Press(InventoryAction::Drop(thing))
+                OverlayCommand::Press(InventoryAction::Drop {
+                    thing,
+                    count: listing.throw_count(thing),
+                })
             }
             Contents::Things { .. } | Contents::Unsearched(_) => OverlayCommand::None,
             Contents::Canister { .. } => match row.key {
@@ -793,25 +798,6 @@ impl OpenOverlay {
                 }
                 RowKey::Hold(_) | RowKey::Nearby(_) => OverlayCommand::None,
             },
-            Contents::Crystals { kind, .. } => {
-                if !all_thrown && now_secs - since_secs >= THROW_ALL_SECS {
-                    self.throw = ThrowButton::Down {
-                        since_secs,
-                        all_thrown: true,
-                    };
-                    OverlayCommand::Press(InventoryAction::DropCrystals {
-                        kind,
-                        portion: CrystalPortion::All,
-                    })
-                } else if pressed {
-                    OverlayCommand::Press(InventoryAction::DropCrystals {
-                        kind,
-                        portion: CrystalPortion::Batch,
-                    })
-                } else {
-                    OverlayCommand::None
-                }
-            }
         }
     }
 }
@@ -996,12 +982,6 @@ fn kilograms(grams: u32) -> String {
 
 fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay) -> RowLook {
     let (icon, accent, name, count) = match row.contents {
-        Contents::Crystals { kind, units } => (
-            Icon::Crystal,
-            crystal_color(kind),
-            ui::crystal_name(kind),
-            units.to_string(),
-        ),
         Contents::Things { thing, count } => (
             Icon::Thing(thing),
             accent_color(thing),
@@ -1019,7 +999,7 @@ fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay) -> RowLook {
         ),
         // Tinted in its most valuable kind's colour.
         Contents::Canister { crystals, capacity } => (
-            Icon::Crystal,
+            Icon::Thing(Thing::Crystal(crystals.best_kind().unwrap_or_default())),
             crystals.best_kind().map_or(colors::HUD_TEXT, crystal_color),
             "CANISTER",
             format!("{:02}/{:02}", crystals.units(), capacity),
@@ -1043,12 +1023,10 @@ fn row_look(row: &Row, listing: &Listing, open: &OpenOverlay) -> RowLook {
         name,
         tail: match row.contents {
             Contents::Unsearched(search) => RowTail::Search(search),
-            Contents::Crystals { .. } | Contents::Things { .. } | Contents::Canister { .. } => {
-                RowTail::Amount {
-                    count,
-                    weight: kilograms(row.grams()),
-                }
-            }
+            Contents::Things { .. } | Contents::Canister { .. } => RowTail::Amount {
+                count,
+                weight: kilograms(row.grams()),
+            },
         },
         focused: open.focus == Some(row.key),
         mark,
@@ -1113,7 +1091,13 @@ fn hints(
             hints.push(format!("[{confirm}] {what}"));
         }
         match (row.key, row.contents) {
-            (RowKey::Hold(_), Contents::Crystals { .. }) => hints.push(format!(
+            (
+                RowKey::Hold(_),
+                Contents::Things {
+                    thing: Thing::Crystal(_),
+                    ..
+                },
+            ) => hints.push(format!(
                 "[{throw}] THROW OUT {} (HOLD: ALL)",
                 listing.batch_units
             )),
@@ -1155,14 +1139,17 @@ fn panel_look(
         .collect();
     runs.push((
         colors::HUD_TEXT,
-        hold_config.gear_grams(&hold.gear()) as f32 / capacity,
+        (hold.load_grams(hold_config) - hold.crystal_grams(hold_config)) as f32 / capacity,
     ));
 
     let mut hold_lines = Vec::new();
     let mut group = None;
     for row in &listing.hold {
         let heading = match row.contents {
-            Contents::Crystals { .. } => "CRYSTALS",
+            Contents::Things {
+                thing: Thing::Crystal(_),
+                ..
+            } => "CRYSTALS",
             Contents::Things {
                 thing: Thing::Item(_),
                 ..
@@ -1651,13 +1638,13 @@ mod tests {
         assert_eq!(
             contents,
             [
-                Contents::Crystals {
-                    kind: CrystalKind::Exotic,
-                    units: 2
+                Contents::Things {
+                    thing: Thing::Crystal(CrystalKind::Exotic),
+                    count: 2
                 },
-                Contents::Crystals {
-                    kind: CrystalKind::Common,
-                    units: 5
+                Contents::Things {
+                    thing: Thing::Crystal(CrystalKind::Common),
+                    count: 5
                 },
                 Contents::Things {
                     thing: rocket,
@@ -1692,6 +1679,10 @@ mod tests {
         let wanted = listing
             .wanted(RowKey::Nearby(NearbyRow::Pickup(pickup)))
             .expect("no room for the laser");
+        let throw_rig = InventoryAction::Drop {
+            thing: rig,
+            count: 1,
+        };
         let throws: Vec<Option<InventoryAction>> = listing
             .hold
             .iter()
@@ -1700,12 +1691,12 @@ mod tests {
         assert_eq!(
             throws,
             [
-                Some(InventoryAction::DropCrystals {
-                    kind: CrystalKind::Common,
-                    portion: CrystalPortion::Batch
+                Some(InventoryAction::Drop {
+                    thing: Thing::Crystal(CrystalKind::Common),
+                    count: BATCH
                 }),
                 None,
-                Some(InventoryAction::Drop(rig)),
+                Some(throw_rig),
             ]
         );
 
@@ -1724,7 +1715,9 @@ mod tests {
         assert_eq!(open.making_room_for, Some(NearbyRow::Pickup(pickup)));
         assert_eq!(
             open.focus,
-            Some(RowKey::Hold(HoldRow::Crystals(CrystalKind::Common)))
+            Some(RowKey::Hold(HoldRow::Thing(Thing::Crystal(
+                CrystalKind::Common
+            ))))
         );
         overlay.step(&controls(), now, &listing);
         let down = OverlayControls {
@@ -1741,7 +1734,7 @@ mod tests {
         overlay.step(&down, now, &listing);
         assert_eq!(
             overlay.step(&confirm, now, &listing),
-            OverlayCommand::PressInTurn(InventoryAction::Drop(rig), InventoryAction::Take(pickup))
+            OverlayCommand::PressInTurn(throw_rig, InventoryAction::Take(pickup))
         );
     }
 
@@ -1755,21 +1748,15 @@ mod tests {
             throw: true,
             ..controls()
         };
-        let drop = |portion| {
-            OverlayCommand::Press(InventoryAction::DropCrystals {
-                kind: CrystalKind::Rare,
-                portion,
+        let drop = |count| {
+            OverlayCommand::Press(InventoryAction::Drop {
+                thing: Thing::Crystal(CrystalKind::Rare),
+                count,
             })
         };
-        assert_eq!(
-            overlay.step(&throw, 0.0, &listing),
-            drop(CrystalPortion::Batch)
-        );
+        assert_eq!(overlay.step(&throw, 0.0, &listing), drop(BATCH));
         assert_eq!(overlay.step(&throw, 0.2, &listing), OverlayCommand::None);
-        assert_eq!(
-            overlay.step(&throw, THROW_ALL_SECS, &listing),
-            drop(CrystalPortion::All)
-        );
+        assert_eq!(overlay.step(&throw, THROW_ALL_SECS, &listing), drop(40));
         assert_eq!(overlay.step(&throw, 1.0, &listing), OverlayCommand::None);
     }
 

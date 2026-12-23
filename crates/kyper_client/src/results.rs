@@ -1,5 +1,5 @@
 //! The report after a match, one for each local player: how their run ended and what it did
-//! to their credits and stash, then how every ship did.
+//! to their stash, then how every ship did.
 //!
 //! The profiles are settled by now (`base_station`), so what shows as back in the stash is
 //! there. A game that joined goes back to the base station when the server does.
@@ -11,7 +11,6 @@ use kyper_sim::prelude::*;
 use crate::base_station::Profiles;
 use crate::headline::{HeadlineSize, headline};
 use crate::icons::{Icon, IconNode, accent_color};
-use crate::render::crystal_color;
 use crate::ui::{self, DefaultFocus, GAP, TEXT_SIZE, UiFont, colors};
 use crate::{GameState, LocalPilots, net};
 
@@ -27,12 +26,9 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, show_credits.run_if(in_state(GameState::Results)));
 }
 
-/// Shows the credits of the `player`th local player, who earned `earned`.
+/// Shows the credits of a local player, by their place among them.
 #[derive(Component)]
-struct CreditsText {
-    player: usize,
-    earned: u64,
-}
+struct CreditsText(usize);
 
 fn spawn_results(
     mut commands: Commands,
@@ -126,7 +122,7 @@ fn back_to_base_station(
     }
 }
 
-/// One local player's run: how it ended, what it earned or cost, and what they have back.
+/// One local player's run: how it ended, what it brought or cost, and what they have back.
 fn spawn_report(
     reports: &mut ChildSpawnerCommands,
     font: &UiFont,
@@ -135,7 +131,6 @@ fn spawn_report(
     taken_in: Option<&Loadout>,
 ) {
     let (outcome, consequence, color) = fate_lines(&ship.fate);
-    let earned = u64::from(ship.haul.crystals.credits());
     reports
         .spawn(column(px(0), 1.0, GAP))
         .with_children(|report| {
@@ -165,7 +160,7 @@ fn spawn_report(
                                 colors::LOCAL_PLAYER,
                             ));
                             credits.spawn((
-                                CreditsText { player, earned },
+                                CreditsText(player),
                                 font.text("", TEXT_SIZE, colors::TEXT),
                             ));
                             credits.spawn(font.text(
@@ -195,42 +190,40 @@ fn spawn_report(
                     sides
                         .spawn(column(px(0), 1.0, GAP / 2.0))
                         .with_children(|side| {
-                            spawn_kept(side, font, &ship.haul.extracted, taken_in);
+                            // The crystals are on the other side.
+                            let kept = Gear {
+                                crystals: Crystals::NONE,
+                                ..ship.haul.extracted.clone()
+                            };
+                            spawn_kept(side, font, &kept, taken_in);
                         });
                 });
         });
 }
 
-/// What the run did to the player's wealth: the crystals it sold, and what it lost.
+/// What the run did to the player's wealth: the crystals it brought, and what it lost.
 fn spawn_changes(side: &mut ChildSpawnerCommands, font: &UiFont, ship: &ShipResult) {
-    let Haul { crystals, lost, .. } = &ship.haul;
+    let Haul {
+        extracted, lost, ..
+    } = &ship.haul;
+    let crystals = extracted.crystals;
     if !crystals.is_empty() || lost.is_empty() {
-        side.spawn(font.label("Crystals sold"));
+        side.spawn(font.label("Crystals for your stash"));
         side.spawn(list()).with_children(|rows| {
             if crystals.is_empty() {
                 rows.spawn(font.text("NONE", TEXT_SIZE, colors::SECONDARY_TEXT));
             }
-            for kind in CrystalKind::BY_WORTH {
-                let units = crystals.units_of(kind);
-                if units > 0 {
-                    let credits = Crystals::of(kind, units).credits();
-                    let mark = (Icon::Crystal, crystal_color(kind));
-                    let value = format!("{credits} CR");
-                    spawn_row(
-                        rows,
-                        font,
-                        mark,
-                        ui::crystal_name(kind),
-                        Some(units),
-                        &value,
-                    );
-                }
+            for (kind, units) in crystals.kinds() {
+                let thing = Thing::Crystal(kind);
+                let mark = (Icon::Thing(thing), accent_color(thing));
+                let value = format!("{} CR", units * kind.credits());
+                spawn_row(rows, font, mark, ui::thing_name(thing), Some(units), &value);
             }
         });
         spawn_sum(
             side,
             font,
-            "EARNED",
+            "WORTH",
             u64::from(crystals.credits()),
             colors::TEXT,
         );
@@ -311,31 +304,33 @@ impl GearLine {
 fn gear_lines(gear: &Gear, taken_in: Option<&Loadout>) -> Vec<GearLine> {
     let mut left_of_taken_in = taken_in.map(Loadout::gear);
     let mut lines: Vec<GearLine> = Vec::new();
-    for thing in gear.things() {
-        let was_taken_in = left_of_taken_in
+    let origins = gear.entries().flat_map(|(thing, count)| {
+        let taken_in = left_of_taken_in
             .as_mut()
-            .is_none_or(|left| left.remove(thing));
-        let origin = match was_taken_in {
-            true => Origin::TakenIn,
-            false => Origin::Found,
-        };
+            .map_or(count, |left| left.take(thing, count));
+        [
+            (thing, taken_in, Origin::TakenIn),
+            (thing, count - taken_in, Origin::Found),
+        ]
+    });
+    for (thing, count, origin) in origins.filter(|&(_, count, _)| count > 0) {
         let (listed, name) = match (thing, origin) {
             (Thing::Module(_), Origin::TakenIn) => (None, "SHIP MODULES"),
             _ => (Some(thing), ui::thing_name(thing)),
         };
-        let credits = price(thing);
+        let credits = price(thing) * u64::from(count);
         match lines
             .iter_mut()
             .find(|line| line.thing == listed && line.origin == origin)
         {
             Some(line) => {
-                line.count += 1;
+                line.count += count;
                 line.credits += credits;
             }
             None => lines.push(GearLine {
                 thing: listed,
                 name,
-                count: 1,
+                count,
                 credits,
                 origin,
             }),
@@ -421,23 +416,11 @@ fn spawn_sum(
 }
 
 /// The credits now; the server may send the settled profile a moment after the results.
-fn show_credits(
-    session: Res<net::Session>,
-    profiles: Profiles,
-    mut texts: Query<(&CreditsText, &mut Text)>,
-) {
-    for (&CreditsText { player, earned }, mut text) in &mut texts {
-        let Some(profile) = profiles.get(player) else {
-            continue;
-        };
-        let now = profile.stash.credits();
-        let shown = match *session {
-            net::Session::Local if earned > 0 => {
-                format!("CREDITS {} + {earned} = {now}", now.saturating_sub(earned))
-            }
-            net::Session::Local | net::Session::Join { .. } => format!("CREDITS {now}"),
-        };
-        ui::set_text(&mut text, shown);
+fn show_credits(profiles: Profiles, mut texts: Query<(&CreditsText, &mut Text)>) {
+    for (&CreditsText(player), mut text) in &mut texts {
+        if let Some(profile) = profiles.get(player) {
+            ui::set_text(&mut text, format!("CREDITS {}", profile.stash.credits()));
+        }
     }
 }
 
@@ -448,7 +431,7 @@ fn spawn_all_ships(
     ships: &[ShipResult],
     locals: &[String],
 ) {
-    let credits = |ship: &ShipResult| ship.haul.crystals.credits();
+    let credits = |ship: &ShipResult| ship.haul.extracted.crystals.credits();
     let best_haul = ships.iter().map(credits).max().unwrap_or(0);
     panel.spawn(font.label("All ships"));
     panel.spawn(column(auto(), 0.0, 2.0)).with_children(|rows| {

@@ -26,7 +26,7 @@ use crate::canister::{CanisterConfig, canister_loads, spawn_thrown_canister};
 use crate::canister_mount::{CanisterMounts, spawn_released_canister};
 use crate::crystal::Crystals;
 use crate::hold::{Hold, HoldConfig, Thing};
-use crate::input::{CrystalPortion, InventoryAction, PreviousShipInput, ShipInput};
+use crate::input::{InventoryAction, PreviousShipInput, ShipInput};
 use crate::loadout::Loadout;
 use crate::pickup::{Pickup, PickupConfig, PickupState, spawn_pickup};
 use crate::salvage::{Derelict, HatchContents, Loot, SpotState};
@@ -52,7 +52,7 @@ pub struct InventoryConfig {
     /// Speed (m/s) backwards, on top of the ship's velocity, at which a thing thrown out of
     /// the back leaves it.
     pub throw_speed: f32,
-    /// Crystal units a [`CrystalPortion::Batch`] throws out.
+    /// Crystal units players and AI pilots throw out at a time.
     pub crystal_batch_units: u32,
     /// How long (ticks) a weapon takes to equip, during which the gun can't fire.
     pub equip_ticks: u32,
@@ -294,10 +294,9 @@ pub(crate) fn take_from_hatches(
     }
 }
 
-/// A press of [`InventoryAction::Drop`] throws the thing out of the back as a pickup, and
-/// [`InventoryAction::DropCrystals`] throws crystals of a kind out in canisters (a batch, or
-/// all of them), and [`InventoryAction::DropCanister`] releases a canister off its mount,
-/// with the ship's velocity and `throw_speed` backwards. The free ship's cannon, if it is the
+/// A press of [`InventoryAction::Drop`] throws things out of the back, crystals in canisters
+/// and anything else as pickups, and [`InventoryAction::DropCanister`] releases a canister off
+/// its mount, with the ship's velocity and `throw_speed` backwards. The free ship's cannon, if it is the
 /// only one aboard, breaks up instead: nobody gets credits out of it.
 pub(crate) fn throw_out_things(
     mut commands: Commands,
@@ -337,32 +336,11 @@ pub(crate) fn throw_out_things(
         let backwards = *rotation * Vec2::NEG_Y;
         let throw_velocity = velocity.0 + backwards * config.throw_speed;
         match input.pressed_inventory(previous) {
-            Some(InventoryAction::Drop(thing)) => {
-                if !hold.remove(thing) || !role.is_authoritative() {
-                    continue;
-                }
-                let is_free_cannon = loadout.has_free_cannon()
-                    && thing == Thing::Weapon(Loadout::FREE_WEAPON)
-                    && weapons.fitted() != Loadout::FREE_WEAPON
-                    && !hold.weapons().contains(&Loadout::FREE_WEAPON);
-                if is_free_cannon {
-                    continue;
-                }
-                let spot = position.0 + backwards * (stats.hull_reach() + pickup_config.radius);
-                spawn_pickup(
-                    &mut commands,
-                    &pickup_config,
-                    Pickup::from(thing),
-                    spot,
-                    throw_velocity,
-                );
-            }
-            Some(InventoryAction::DropCrystals { kind, portion }) => {
-                let units = match portion {
-                    CrystalPortion::Batch => config.crystal_batch_units,
-                    CrystalPortion::All => u32::MAX,
-                };
-                let crystals = hold.take_crystals_of(kind, units);
+            Some(InventoryAction::Drop {
+                thing: Thing::Crystal(kind),
+                count,
+            }) => {
+                let crystals = hold.take_crystals_of(kind, count);
                 if crystals.is_empty() || !role.is_authoritative() {
                     continue;
                 }
@@ -379,6 +357,31 @@ pub(crate) fn throw_out_things(
                         load,
                         position.0 + backwards * distance,
                         Rot2::from(*rotation),
+                        throw_velocity,
+                    );
+                }
+            }
+            Some(InventoryAction::Drop { thing, count }) => {
+                let mut thrown = hold.take(thing, count);
+                if !role.is_authoritative() {
+                    continue;
+                }
+                let is_free_cannon = loadout.has_free_cannon()
+                    && thing == Thing::Weapon(Loadout::FREE_WEAPON)
+                    && weapons.fitted() != Loadout::FREE_WEAPON
+                    && !hold.weapons().contains(&Loadout::FREE_WEAPON);
+                if is_free_cannon {
+                    thrown = thrown.saturating_sub(1);
+                }
+                // One behind the other too.
+                let reach = stats.hull_reach() + pickup_config.radius;
+                for index in 0..thrown {
+                    let distance = reach + index as f32 * pickup_config.radius * 2.5;
+                    spawn_pickup(
+                        &mut commands,
+                        &pickup_config,
+                        Pickup::from(thing),
+                        position.0 + backwards * distance,
                         throw_velocity,
                     );
                 }

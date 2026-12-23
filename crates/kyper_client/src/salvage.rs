@@ -401,22 +401,16 @@ struct OpenedHatch {
 
 /// What a hold carries, to tell what salvage added to it.
 #[derive(Clone, PartialEq)]
-struct HoldCount {
-    crystals: Crystals,
-    gear: Gear,
-}
+struct HoldCount(Gear);
 
 impl HoldCount {
     fn of(hold: &Hold) -> Self {
-        Self {
-            crystals: hold.crystals(),
-            gear: hold.gear(),
-        }
+        Self(hold.gear())
     }
 
     /// The kinds of loot that `self` holds more of than `before`.
     fn gained_since(&self, before: &HoldCount) -> impl Iterator<Item = Pickup> {
-        let (now, before_crystals) = (self.crystals, before.crystals);
+        let (now, before_crystals) = (self.0.crystals, before.0.crystals);
         let crystals = CrystalKind::BY_WORTH.into_iter().filter_map(move |kind| {
             let gained = now
                 .units_of(kind)
@@ -428,15 +422,15 @@ impl HoldCount {
         });
         let items = ItemKind::ALL
             .into_iter()
-            .filter(|&kind| self.gear.count(kind) > before.gear.count(kind))
+            .filter(|&kind| self.0.count(kind) > before.0.count(kind))
             .map(Pickup::Item);
         let weapons = WeaponKind::ALL
             .into_iter()
-            .filter(|&kind| self.gear.weapon_count(kind) > before.gear.weapon_count(kind))
+            .filter(|&kind| self.0.weapon_count(kind) > before.0.weapon_count(kind))
             .map(Pickup::Weapon);
         let modules = Module::ALL
             .into_iter()
-            .filter(|&module| self.gear.module_count(module) > before.gear.module_count(module))
+            .filter(|&module| self.0.module_count(module) > before.0.module_count(module))
             .map(Pickup::Module);
         crystals.chain(items).chain(weapons).chain(modules)
     }

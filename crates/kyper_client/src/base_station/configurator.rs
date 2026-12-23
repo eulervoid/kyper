@@ -571,8 +571,7 @@ fn spares(thing: Thing, draft: &FittingDraft, profile: &Profile) -> u32 {
     let mut drafted = draft.gear(stash);
     drafted.append(loadout.carried.clone());
     let picked = loadout.gear();
-    let count = |gear: &Gear| gear.things().filter(|&own| own == thing).count() as u32;
-    let used = count(&drafted).max(count(&picked));
+    let used = drafted.count_of(thing).max(picked.count_of(thing));
     stash.count(thing).saturating_sub(used)
 }
 
@@ -1263,7 +1262,7 @@ fn pick_option(
 }
 
 fn sell_spare(
-    sell: On<ui::SellOne>,
+    sell: On<ui::SellFocused>,
     options: Query<&LoadoutOption>,
     player: Res<ShownPlayer>,
     mut profiles: Profiles,
@@ -1276,7 +1275,7 @@ fn sell_spare(
         return;
     };
     if spares(thing, draft, profile) > 0 {
-        profiles.change(player.0, [ProfileRequest::Sell(thing)]);
+        profiles.change(player.0, [ProfileRequest::Sell { thing, count: 1 }]);
     }
 }
 
@@ -1701,10 +1700,11 @@ mod tests {
     }
 
     fn earn(profile: &mut Profile, credits: u32) {
-        profile.stash.bank(&Haul {
-            crystals: Crystals::of(CrystalKind::Common, credits),
-            ..default()
-        });
+        let common = Thing::Crystal(CrystalKind::Common);
+        let mut crystals = Gear::default();
+        crystals.add(common, credits);
+        profile.stash.put(&crystals);
+        assert_eq!(profile.sell(common, credits), credits);
     }
 
     /// `profile` after `requests`.

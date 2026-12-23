@@ -991,8 +991,7 @@ pub(crate) fn fly_transports(
                 if let Ok((_, mut haul, mut hold, mut weapons, mut loadout, (stats, parts))) =
                     ships.get_mut(transport.caller)
                 {
-                    haul.crystals.add(load);
-                    haul.extract(&mut hold, &mut weapons, &mut loadout, stats, parts);
+                    haul.extract(load, &mut hold, &mut weapons, &mut loadout, stats, parts);
                     commands
                         .entity(transport.caller)
                         .insert(ShipInactive::Extracted {
@@ -1005,7 +1004,7 @@ pub(crate) fn fly_transports(
             // The caller stays in the arena; only its load is banked.
             TransportState::Hauling { .. } => {
                 if let Ok((_, mut haul, ..)) = ships.get_mut(transport.caller) {
-                    haul.crystals.add(load);
+                    haul.extracted.crystals.add(load);
                 }
                 true
             }
@@ -1490,7 +1489,7 @@ pub(crate) fn shoot_down_transports(
 }
 
 /// Crystals contained in a canister or crystal pickup (none in anything else: items,
-/// weapons and modules don't bank).
+/// weapons and modules leave only in a ship's hold).
 pub(crate) fn loot_crystals(
     entity: Entity,
     canisters: &Query<&Canister>,

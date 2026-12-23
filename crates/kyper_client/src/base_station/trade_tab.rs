@@ -1,6 +1,6 @@
 //! The trade tab: what the stash can spare on the left, everything there is to buy on the
-//! right. Items, weapons and modules are all alike here: the same rows, in the same order
-//! ([`catalog::things_by_kind_and_price`]), traded one at a time.
+//! right. Crystals, items, weapons and modules are all alike here: the same rows, in the same
+//! order ([`catalog::things_by_kind_and_price`]), traded one at a time, or sold all at once.
 //!
 //! Buying only fills the stash, and what the picked loadout takes is not for sale
 //! (`Profile::sell`), so trading never changes the loadout.
@@ -46,7 +46,8 @@ pub(super) fn plugin(app: &mut App) {
             .after(UiSystems::Layout)
             .run_if(in_state(GameState::BaseStation)),
     )
-    .add_observer(trade);
+    .add_observer(trade)
+    .add_observer(sell_all);
 }
 
 /// Which way a thing goes: each list of the tab does one.
@@ -89,7 +90,7 @@ impl Trade {
         let Trade { kind, thing } = self;
         match kind {
             TradeKind::Sell => {
-                (profile.spare_count(thing) > 0).then_some(ProfileRequest::Sell(thing))
+                (profile.spare_count(thing) > 0).then_some(ProfileRequest::Sell { thing, count: 1 })
             }
             TradeKind::Buy => {
                 (price(thing) <= profile.stash.credits()).then_some(ProfileRequest::Buy(thing))
@@ -97,6 +98,11 @@ impl Trade {
         }
     }
 }
+
+/// Sells all the shown player's stash can spare of a thing: what the ALL button and X or West
+/// on its row do.
+#[derive(Event, Debug, Clone, Copy, PartialEq, Eq)]
+struct SellAll(Thing);
 
 /// The scrolling rows that trade one way.
 #[derive(Component, Debug, Clone, Copy)]
@@ -128,8 +134,9 @@ pub(super) fn spawn_trade_tab(page: &mut ChildSpawnerCommands, font: &UiFont) {
             ("COUNT", CELL_WIDTH),
             ("PRICE", PRICE_WIDTH),
             ("", BUTTON_WIDTH),
+            ("", BUTTON_WIDTH),
         ],
-        vec![KeyHint::SellOnConfirm, KeyHint::ToGoods],
+        vec![KeyHint::SellOnConfirm, KeyHint::SellAll, KeyHint::ToGoods],
     );
     spawn_list_column(
         page,
@@ -220,7 +227,8 @@ fn spawn_scrolling_rows(area: &mut ChildSpawnerCommands, font: &UiFont, kind: Tr
     ));
 }
 
-/// A thing with its price and the button that trades one; what the stash holds with its count.
+/// A thing with its price and the button that trades one; what the stash holds with its count
+/// and a button that sells them all.
 /// Clicking the row only focuses it.
 fn spawn_row(rows: &mut ChildSpawnerCommands, font: &UiFont, trade: Trade) -> Entity {
     let Trade { kind, thing } = trade;
@@ -245,22 +253,31 @@ fn spawn_row(rows: &mut ChildSpawnerCommands, font: &UiFont, trade: Trade) -> En
             TradeKind::Buy => {}
         }
         row.spawn(price_cell(font, &format!("{} CR", kind.credits(thing))));
-        row.spawn((
-            RowButton,
-            Node {
-                width: px(BUTTON_WIDTH),
-                height: px(ICON_SIZE),
-                flex_shrink: 0.0,
-                border: UiRect::all(px(1)),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..default()
-            },
-            children![font.text(kind.caption(), TEXT_SIZE, colors::TEXT)],
-        ))
-        .observe(trade_on_click);
+        row.spawn(button(font, kind.caption()))
+            .observe(trade_on_click);
+        match kind {
+            TradeKind::Sell => _ = row.spawn(button(font, "ALL")).observe(sell_all_on_click),
+            TradeKind::Buy => {}
+        }
     })
+    .observe(sell_all_on_key)
     .id()
+}
+
+fn button(font: &UiFont, caption: &str) -> impl Bundle {
+    (
+        RowButton,
+        Node {
+            width: px(BUTTON_WIDTH),
+            height: px(ICON_SIZE),
+            flex_shrink: 0.0,
+            border: UiRect::all(px(1)),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        children![font.text(caption, TEXT_SIZE, colors::TEXT)],
+    )
 }
 
 /// Enter or South on the focused row. A click activates the row too, while it is [`Pressed`],
@@ -285,6 +302,37 @@ fn trade_on_click(
         && let Ok(&trade) = rows.get(row.parent())
     {
         commands.trigger(trade);
+    }
+}
+
+fn sell_all_on_click(
+    activate: On<Activate>,
+    buttons: Query<&ChildOf, With<RowButton>>,
+    rows: Query<&Trade>,
+    mut commands: Commands,
+) {
+    if let Ok(row) = buttons.get(activate.entity)
+        && let Ok(trade) = rows.get(row.parent())
+    {
+        commands.trigger(SellAll(trade.thing));
+    }
+}
+
+fn sell_all_on_key(sell: On<ui::SellFocused>, rows: Query<&Trade>, mut commands: Commands) {
+    if let Ok(&Trade { kind, thing }) = rows.get(sell.entity)
+        && kind == TradeKind::Sell
+    {
+        commands.trigger(SellAll(thing));
+    }
+}
+
+fn sell_all(sell: On<SellAll>, player: Res<ShownPlayer>, mut profiles: Profiles) {
+    let SellAll(thing) = *sell;
+    let count = profiles
+        .get(player.0)
+        .map_or(0, |profile| profile.spare_count(thing));
+    if count > 0 {
+        profiles.change(player.0, [ProfileRequest::Sell { thing, count }]);
     }
 }
 
@@ -366,7 +414,8 @@ fn show_stash(
         ui::set_text(&mut text, profile.spare_count(*thing).to_string());
     }
     for mut text in &mut notes {
-        let shown = match profile.loadout.gear().things().count() {
+        let taken = profile.loadout.gear();
+        let shown = match taken.entries().map(|(_, count)| count).sum::<u32>() {
             0 => String::new(),
             1 => "1 MORE THING IS IN YOUR LOADOUT, NOT FOR SALE.".into(),
             count => format!("{count} MORE THINGS ARE IN YOUR LOADOUT, NOT FOR SALE."),
@@ -511,6 +560,7 @@ mod tests {
     const KIT: Thing = Thing::Item(ItemKind::RepairKit);
     const LAUNCHER: Thing = Thing::Weapon(WeaponKind::GrenadeLauncher);
     const ENGINE: Thing = Thing::Module(Module::Engine(Engine::Large));
+    const COMMON: Thing = Thing::Crystal(CrystalKind::Common);
 
     fn profile_with(credits: u64, things: &[Thing]) -> Profile {
         let mut extracted = Gear::default();
@@ -518,11 +568,11 @@ mod tests {
             extracted.push(thing);
         }
         let mut profile = Profile::default();
-        profile.stash.bank(&Haul {
-            crystals: Crystals::of(CrystalKind::Common, credits as u32),
-            extracted,
-            ..default()
-        });
+        let mut crystals = Gear::default();
+        crystals.add(COMMON, credits as u32);
+        profile.stash.put(&crystals);
+        assert_eq!(u64::from(profile.sell(COMMON, u32::MAX)), credits);
+        profile.stash.put(&extracted);
         profile
     }
 
@@ -537,7 +587,7 @@ mod tests {
 
     #[test]
     fn every_kind_of_thing_trades_the_same_way() {
-        for thing in [KIT, LAUNCHER, ENGINE] {
+        for thing in [KIT, LAUNCHER, ENGINE, COMMON] {
             let mut profile = profile_with(price(thing), &[]);
             assert!(!make(TradeKind::Sell, thing, &mut profile), "none there");
             assert!(make(TradeKind::Buy, thing, &mut profile));
@@ -555,7 +605,8 @@ mod tests {
             fitting: LoadoutFitting::Owned(StockFitting::Light.fitting()),
             ..default()
         };
-        let things: Vec<Thing> = loadout.gear().things().collect();
+        let gear = loadout.gear();
+        let things: Vec<Thing> = gear.entries().map(|(thing, _)| thing).collect();
         let mut profile = profile_with(0, &things);
         profile.loadout = loadout.clone();
         for thing in things {
@@ -610,5 +661,40 @@ mod tests {
             .insert(InteractionDisabled);
         click(&mut app, button);
         assert_eq!(made(&mut app), []);
+    }
+
+    /// Its button and its key, on what the stash holds; the key does nothing on goods.
+    #[test]
+    fn a_stack_sells_at_once_by_button_and_key() {
+        #[derive(Resource, Default)]
+        struct Sold(Vec<Thing>);
+
+        let mut app = App::new();
+        app.add_plugins(ButtonPlugin)
+            .init_resource::<Sold>()
+            .add_observer(|sell: On<SellAll>, mut sold: ResMut<Sold>| sold.0.push(sell.0));
+        let world = app.world_mut();
+        let mut row_of = |kind| {
+            let thing = COMMON;
+            let row = world.spawn((Trade { kind, thing }, ui::MenuItem));
+            row.id()
+        };
+        let [stashed, goods] = [TradeKind::Sell, TradeKind::Buy].map(&mut row_of);
+        for row in [stashed, goods] {
+            world.entity_mut(row).observe(sell_all_on_key);
+        }
+        let button = world
+            .spawn((RowButton, ChildOf(stashed)))
+            .observe(sell_all_on_click)
+            .id();
+        let sold = |app: &mut App| std::mem::take(&mut app.world_mut().resource_mut::<Sold>().0);
+
+        click(&mut app, button);
+        assert_eq!(sold(&mut app), [COMMON]);
+        for (entity, expected) in [(stashed, vec![COMMON]), (goods, vec![])] {
+            app.world_mut().trigger(ui::SellFocused { entity });
+            app.world_mut().flush();
+            assert_eq!(sold(&mut app), expected);
+        }
     }
 }

@@ -109,9 +109,7 @@ pub mod prelude {
     pub use crate::health::{Health, HitArea, HitZone, HitZones, Shield, ShieldBroken};
     pub use crate::hold::{Hold, HoldConfig, Thing};
     pub use crate::impact::ImpactConfig;
-    pub use crate::input::{
-        CarriedCanister, CrystalPortion, InventoryAction, PointHeading, ShipInput, Steering,
-    };
+    pub use crate::input::{CarriedCanister, InventoryAction, PointHeading, ShipInput, Steering};
     pub use crate::inventory::InventoryConfig;
     pub use crate::item::{ItemConfig, ItemKind, ItemUse};
     pub use crate::light::{

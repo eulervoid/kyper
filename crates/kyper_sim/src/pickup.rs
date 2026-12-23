@@ -87,18 +87,21 @@ pub enum PickupState {
     Stowed,
 }
 
+/// One `thing`, loose.
 impl From<Thing> for Pickup {
     fn from(thing: Thing) -> Self {
         match thing {
             Thing::Item(kind) => Pickup::Item(kind),
             Thing::Weapon(kind) => Pickup::Weapon(kind),
             Thing::Module(module) => Pickup::Module(module),
+            Thing::Crystal(kind) => Pickup::Crystals { kind, units: 1 },
         }
     }
 }
 
 impl Pickup {
-    /// The thing it is, unless it is crystals.
+    /// The thing a ship takes deliberately (`crate::inventory`): none for crystals, which it
+    /// collects on contact.
     pub fn thing(&self) -> Option<Thing> {
         match *self {
             Pickup::Crystals { .. } => None,
@@ -211,8 +214,7 @@ pub(crate) fn drop_loot_of_destroyed_ships(
         else {
             continue;
         };
-        let crystals = hold.take_crystals(u32::MAX);
-        let gear = loadout.strip(&mut hold, &mut weapons);
+        let mut gear = loadout.strip(&mut hold, &mut weapons);
         // Each flies off its own way, a little out from the wreck.
         let fly_off = |rng: &mut SimRng, reach: f32| {
             let heading = Vec2::from_angle(rng.random_range(0.0..TAU));
@@ -222,7 +224,7 @@ pub(crate) fn drop_loot_of_destroyed_ships(
                 velocity.0 + heading * speed,
             )
         };
-        for load in canister_loads(crystals, &canister_config) {
+        for load in canister_loads(std::mem::take(&mut gear.crystals), &canister_config) {
             let (spot, motion) = fly_off(&mut rng, canister_config.half_size.length());
             let rotation = Rot2::radians(rng.random_range(0.0..TAU));
             spawn_thrown_canister(
@@ -234,7 +236,7 @@ pub(crate) fn drop_loot_of_destroyed_ships(
                 motion,
             );
         }
-        for thing in gear.things() {
+        for (thing, _) in gear.entries() {
             let (spot, motion) = fly_off(&mut rng, 0.4);
             spawn_pickup(&mut commands, &config, Pickup::from(thing), spot, motion);
         }

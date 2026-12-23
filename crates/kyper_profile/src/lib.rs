@@ -1,5 +1,5 @@
 //! What a player keeps between matches (`docs/PLAN.md` §11.2): their [`Profile`], with the
-//! [`Stash`] they build loadouts from at the base station and bank their hauls into.
+//! [`Stash`] they build loadouts from at the base station and put their hauls into.
 //!
 //! Plain data, no sim: the match only sees the [`Loadout`] a ship takes in and returns the
 //! [`Haul`] it brought out. Profiles live in local files for now ([`Profile::load`],
@@ -12,6 +12,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use kyper_sim::crystal::CrystalKind;
 use kyper_sim::fitting::{Bow, Core, Engine, Jets, Module};
 use kyper_sim::hold::{HoldConfig, Thing};
 use kyper_sim::item::ItemKind;
@@ -40,6 +41,8 @@ pub fn price(thing: Thing) -> u64 {
         Thing::Weapon(WeaponKind::GrenadeLauncher) => 225,
         Thing::Weapon(WeaponKind::ChargeCannon) => 300,
         Thing::Module(module) => module_price(module),
+        // So that they sell for their credits.
+        Thing::Crystal(kind) => 2 * u64::from(kind.credits()),
     }
 }
 
@@ -50,7 +53,9 @@ pub fn sell_price(thing: Thing) -> u64 {
 
 /// What all of `gear` costs at the base station.
 pub fn gear_price(gear: &Gear) -> u64 {
-    gear.things().map(price).sum()
+    gear.entries()
+        .map(|(thing, count)| price(thing) * u64::from(count))
+        .sum()
 }
 
 /// What a module costs at the base station, until crafting makes them (`docs/PLAN.md`
@@ -84,7 +89,7 @@ pub struct Profile {
     pub loadout: Loadout,
 }
 
-/// What a player keeps between raids: credits, items, weapons and modules. The free ship and
+/// What a player keeps between raids: credits, items, weapons, modules and crystals. The free ship and
 /// the cannon it comes with are always there and never stashed.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stash {
@@ -93,6 +98,8 @@ pub struct Stash {
     weapons: BTreeMap<WeaponKind, u32>,
     #[serde(default)]
     modules: BTreeMap<Module, u32>,
+    #[serde(default)]
+    crystals: BTreeMap<CrystalKind, u32>,
 }
 
 /// Taking gear the stash doesn't hold.
@@ -117,12 +124,17 @@ impl Stash {
         self.modules.get(&module).copied().unwrap_or(0)
     }
 
+    pub fn crystal_count(&self, kind: CrystalKind) -> u32 {
+        self.crystals.get(&kind).copied().unwrap_or(0)
+    }
+
     /// How many of `thing` it holds.
     pub fn count(&self, thing: Thing) -> u32 {
         match thing {
             Thing::Item(kind) => self.item_count(kind),
             Thing::Weapon(kind) => self.weapon_count(kind),
             Thing::Module(module) => self.module_count(module),
+            Thing::Crystal(kind) => self.crystal_count(kind),
         }
     }
 
@@ -138,16 +150,15 @@ impl Stash {
         sum(&self.items, Thing::Item)
             + sum(&self.weapons, Thing::Weapon)
             + sum(&self.modules, Thing::Module)
+            + sum(&self.crystals, Thing::Crystal)
     }
 
     /// What of `gear` the stash lacks.
     pub fn missing(&self, gear: &Gear) -> Gear {
         let mut rest = self.clone();
         let mut missing = Gear::default();
-        for thing in gear.things() {
-            if rest.take_thing(thing).is_err() {
-                missing.push(thing);
-            }
+        for (thing, count) in gear.entries() {
+            missing.add(thing, count - rest.take_up_to(thing, count));
         }
         missing
     }
@@ -171,12 +182,12 @@ impl Stash {
         let mut free_grams = ShipStats::new(&fitted.fitting.fitting(), modules)
             .whole
             .hold_capacity_grams;
-        for thing in loadout.carried.things() {
+        for (thing, count) in loadout.carried.entries() {
             let grams = hold.grams(thing);
-            if grams <= free_grams && left.take_thing(thing).is_ok() {
-                free_grams -= grams;
-                fitted.carried.push(thing);
-            }
+            let room = free_grams / grams.max(1);
+            let taken = left.take_up_to(thing, count.min(room));
+            free_grams -= grams * taken;
+            fitted.carried.add(thing, taken);
         }
         fitted
     }
@@ -187,41 +198,46 @@ impl Stash {
     }
 
     pub fn put(&mut self, gear: &Gear) {
-        for thing in gear.things() {
-            self.put_thing(thing);
+        for (thing, count) in gear.entries() {
+            self.put_things(thing, count);
         }
     }
 
-    /// Puts one `thing` in.
-    fn put_thing(&mut self, thing: Thing) {
-        match thing {
-            Thing::Item(kind) => *self.items.entry(kind).or_default() += 1,
-            Thing::Weapon(kind) => *self.weapons.entry(kind).or_default() += 1,
-            Thing::Module(module) => *self.modules.entry(module).or_default() += 1,
-        }
+    /// Puts `count` of `thing` in.
+    fn put_things(&mut self, thing: Thing, count: u32) {
+        let held = match thing {
+            Thing::Item(kind) => self.items.entry(kind).or_default(),
+            Thing::Weapon(kind) => self.weapons.entry(kind).or_default(),
+            Thing::Module(module) => self.modules.entry(module).or_default(),
+            Thing::Crystal(kind) => self.crystals.entry(kind).or_default(),
+        };
+        *held += count;
     }
 
     /// Takes all of `gear` out, or nothing if any of it is missing.
     pub fn take(&mut self, gear: &Gear) -> Result<(), NotInStash> {
         let mut rest = self.clone();
-        for thing in gear.things() {
-            rest.take_thing(thing)?;
+        for (thing, count) in gear.entries() {
+            if rest.take_up_to(thing, count) < count {
+                return Err(NotInStash);
+            }
         }
         *self = rest;
         Ok(())
     }
 
-    fn take_thing(&mut self, thing: Thing) -> Result<(), NotInStash> {
+    /// Takes out up to `count` of `thing`; returns how many it did.
+    fn take_up_to(&mut self, thing: Thing, count: u32) -> u32 {
         match thing {
-            Thing::Item(kind) => take_one(&mut self.items, kind),
-            Thing::Weapon(kind) => take_one(&mut self.weapons, kind),
-            Thing::Module(module) => take_one(&mut self.modules, module),
+            Thing::Item(kind) => take_up_to(&mut self.items, kind, count),
+            Thing::Weapon(kind) => take_up_to(&mut self.weapons, kind, count),
+            Thing::Module(module) => take_up_to(&mut self.modules, module, count),
+            Thing::Crystal(kind) => take_up_to(&mut self.crystals, kind, count),
         }
     }
 
-    /// Banks what a ship brought out: its crystals become credits, its gear goes in.
+    /// Banks what a ship brought out. Nothing of it is sold: that is the player's choice.
     pub fn bank(&mut self, haul: &Haul) {
-        self.credits += haul.crystals.credits() as u64;
         self.put(&haul.extracted);
     }
 
@@ -231,18 +247,16 @@ impl Stash {
             return false;
         };
         self.credits = credits;
-        self.put_thing(thing);
+        self.put_things(thing, 1);
         true
     }
 
-    /// Sells one `thing` for its [`sell_price`]; returns whether the stash held one. Players
-    /// sell through [`Profile::sell`], which spares their loadout.
-    fn sell(&mut self, thing: Thing) -> bool {
-        if self.take_thing(thing).is_err() {
-            return false;
-        }
-        self.credits += sell_price(thing);
-        true
+    /// Sells up to `count` of `thing` for its [`sell_price`] each; returns how many it did.
+    /// Players sell through [`Profile::sell`], which spares their loadout.
+    fn sell(&mut self, thing: Thing, count: u32) -> u32 {
+        let sold = self.take_up_to(thing, count);
+        self.credits += sell_price(thing) * u64::from(sold);
+        sold
     }
 
     /// Buys all of `modules` for their [`module_price`]s, or none if the credits aren't
@@ -260,14 +274,16 @@ impl Stash {
     }
 }
 
-fn take_one<K: Ord>(counts: &mut BTreeMap<K, u32>, kind: K) -> Result<(), NotInStash> {
-    let count = counts.get_mut(&kind).filter(|count| **count > 0);
-    let count = count.ok_or(NotInStash)?;
-    *count -= 1;
-    if *count == 0 {
+fn take_up_to<K: Ord>(counts: &mut BTreeMap<K, u32>, kind: K, count: u32) -> u32 {
+    let Some(held) = counts.get_mut(&kind) else {
+        return 0;
+    };
+    let taken = count.min(*held);
+    *held -= taken;
+    if *held == 0 {
         counts.remove(&kind);
     }
-    Ok(())
+    taken
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -284,16 +300,15 @@ impl Profile {
     /// How many of `thing` the stash holds beyond what the picked loadout takes: what can be
     /// sold.
     pub fn spare_count(&self, thing: Thing) -> u32 {
-        let taken = self.loadout.gear();
-        let taken_count = taken.things().filter(|&own| own == thing).count() as u32;
-        self.stash.count(thing).saturating_sub(taken_count)
+        let taken = self.loadout.gear().count_of(thing);
+        self.stash.count(thing).saturating_sub(taken)
     }
 
-    /// Sells one spare `thing` for its [`sell_price`]; returns whether there was one
-    /// ([`Self::spare_count`]). What the loadout takes can't be sold: without one of its
+    /// Sells up to `count` spare ones of `thing` for its [`sell_price`] each; returns how many
+    /// there were ([`Self::spare_count`]). What the loadout takes can't be sold: without one of its
     /// modules the player would be back on the free ship.
-    pub fn sell(&mut self, thing: Thing) -> bool {
-        self.spare_count(thing) > 0 && self.stash.sell(thing)
+    pub fn sell(&mut self, thing: Thing, count: u32) -> u32 {
+        self.stash.sell(thing, count.min(self.spare_count(thing)))
     }
 
     /// Loads the profile at `path`; a new one if there is no file yet.
@@ -359,14 +374,24 @@ fn data_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kyper_sim::crystal::{CrystalKind, Crystals};
+    use kyper_sim::crystal::Crystals;
     use kyper_sim::fitting::StockFitting;
 
     fn gear(items: &[ItemKind], weapons: &[WeaponKind]) -> Gear {
         Gear {
             items: items.to_vec(),
             weapons: weapons.to_vec(),
-            modules: Vec::new(),
+            ..Gear::default()
+        }
+    }
+
+    const COMMON: Thing = Thing::Crystal(CrystalKind::Common);
+
+    /// A stash with nothing but `credits`.
+    fn stash_of(credits: u64) -> Stash {
+        Stash {
+            credits,
+            ..Stash::default()
         }
     }
 
@@ -497,12 +522,9 @@ mod tests {
             Loadout::default(),
             "no free spares"
         );
-        assert!(!profile.sell(cannon), "nor to sell");
+        assert_eq!(profile.sell(cannon, 1), 0, "nor to sell");
 
-        profile.stash.bank(&Haul {
-            crystals: Crystals::of(CrystalKind::Common, price(cannon) as u32),
-            ..Default::default()
-        });
+        profile.stash.credits = price(cannon);
         assert!(profile.stash.buy(cannon));
         assert_eq!(profile.stash.credits(), 0);
         assert_eq!(
@@ -511,18 +533,21 @@ mod tests {
         );
         assert_eq!(profile.loadout.gear(), gear(&[], &[WeaponKind::Cannon]));
 
-        assert!(!profile.sell(cannon), "the loadout carries it");
+        assert_eq!(profile.sell(cannon, 1), 0, "the loadout carries it");
         profile.loadout = Loadout::default();
-        assert!(profile.sell(cannon));
+        assert_eq!(profile.sell(cannon, 1), 1);
         assert_eq!(profile.stash.credits(), sell_price(cannon));
-        assert!(!profile.sell(cannon), "the free ship's is not for sale");
+        assert_eq!(
+            profile.sell(cannon, 1),
+            0,
+            "the free ship's is not for sale"
+        );
     }
 
     #[test]
     fn modules_are_banked_when_extracted_and_not_when_lost() {
         let mut stash = Stash::default();
         stash.bank(&Haul {
-            crystals: Crystals::of(CrystalKind::Common, 0),
             extracted: Gear {
                 modules: vec![Module::Frame, Module::Frame],
                 ..Gear::default()
@@ -541,19 +566,12 @@ mod tests {
     fn buying_modules_is_all_or_nothing() {
         let wanted = [Module::Frame, Module::Engine(Engine::Small)];
         let cost: u64 = wanted.iter().map(|&module| module_price(module)).sum();
-        let mut stash = Stash::default();
-        stash.bank(&Haul {
-            crystals: Crystals::of(CrystalKind::Common, cost as u32 - 1),
-            ..Default::default()
-        });
+        let mut stash = stash_of(cost - 1);
         let before = stash.clone();
         assert!(!stash.buy_modules(&wanted));
         assert_eq!(stash, before);
 
-        stash.bank(&Haul {
-            crystals: Crystals::of(CrystalKind::Common, 1),
-            ..Default::default()
-        });
+        stash.credits += 1;
         assert!(stash.buy_modules(&wanted));
         assert_eq!(stash.credits(), 0);
         assert!(wanted.iter().all(|&module| stash.module_count(module) == 1));
@@ -622,15 +640,22 @@ mod tests {
     }
 
     #[test]
-    fn a_haul_banks_credits_and_gear_but_not_what_was_lost() {
+    fn a_haul_goes_into_the_stash_unsold_but_not_what_was_lost() {
         let mut stash = Stash::default();
         stash.bank(&Haul {
-            crystals: Crystals::of(CrystalKind::Common, 40),
-            extracted: gear(&[ItemKind::ShieldCharge], &[WeaponKind::GrenadeLauncher]),
+            extracted: Gear {
+                crystals: Crystals::of(CrystalKind::Common, 40),
+                ..gear(&[ItemKind::ShieldCharge], &[WeaponKind::GrenadeLauncher])
+            },
             extracted_parts: Vec::new(),
-            lost: gear(&[ItemKind::RepairKit], &[]),
+            lost: Gear {
+                crystals: Crystals::of(CrystalKind::Rare, 5),
+                ..gear(&[ItemKind::RepairKit], &[])
+            },
         });
-        assert_eq!(stash.credits(), 40);
+        assert_eq!(stash.credits(), 0);
+        assert_eq!(stash.crystal_count(CrystalKind::Common), 40);
+        assert_eq!(stash.crystal_count(CrystalKind::Rare), 0);
         assert_eq!(stash.item_count(ItemKind::ShieldCharge), 1);
         assert_eq!(stash.weapon_count(WeaponKind::GrenadeLauncher), 1);
         assert_eq!(stash.item_count(ItemKind::RepairKit), 0);
@@ -641,12 +666,8 @@ mod tests {
         let shield = Thing::Item(ItemKind::ShieldCharge);
         let laser = Thing::Weapon(WeaponKind::MiningLaser);
         let cost = price(shield) + price(laser);
-        let mut stash = Stash::default();
-        assert!(!stash.buy(shield));
-        stash.bank(&Haul {
-            crystals: Crystals::of(CrystalKind::Common, cost as u32),
-            ..Default::default()
-        });
+        assert!(!Stash::default().buy(shield));
+        let mut stash = stash_of(cost);
         assert!(stash.buy(shield));
         assert!(stash.buy(laser));
         assert_eq!(stash.credits(), 0);
@@ -666,22 +687,28 @@ mod tests {
 
         let mut profile = Profile::default();
         profile.stash.bank(&Haul {
-            crystals: Crystals::of(CrystalKind::Common, 12),
-            extracted: gear(&[ItemKind::RepairKit], &[WeaponKind::ChargeCannon]),
+            extracted: Gear {
+                crystals: Crystals::of(CrystalKind::Exotic, 12),
+                ..gear(&[ItemKind::RepairKit], &[WeaponKind::ChargeCannon])
+            },
             extracted_parts: Vec::new(),
             lost: Gear::default(),
         });
         profile.loadout = Loadout {
             fitting: LoadoutFitting::Owned(StockFitting::Heavy.fitting()),
             weapon: WeaponKind::ChargeCannon,
-            carried: gear(&[ItemKind::RepairKit], &[WeaponKind::Cannon]),
+            carried: Gear {
+                crystals: Crystals::of(CrystalKind::Exotic, 3),
+                ..gear(&[ItemKind::RepairKit], &[WeaponKind::Cannon])
+            },
         };
         profile.save(&path).unwrap();
         assert_eq!(Profile::load(&path).unwrap(), profile);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// A file from when every loadout had a free cannon, fitted or as spares.
+    /// A file from when every loadout had a free cannon, fitted or as spares, and crystals were
+    /// sold as they came out.
     #[test]
     fn an_old_profile_keeps_its_stash_and_its_loadout_is_fitted_to_it() {
         let own_ship = ron::to_string(&owned_light()).unwrap();
@@ -707,17 +734,19 @@ mod tests {
         );
     }
 
-    /// Items, weapons and modules alike.
+    /// Items, weapons, modules and crystals alike.
     #[test]
     fn every_kind_of_thing_is_bought_and_sold() {
         for thing in [
             Thing::Item(ItemKind::RepairKit),
             Thing::Weapon(WeaponKind::ChargeCannon),
             Thing::Module(Module::Engine(Engine::Vectored)),
+            COMMON,
+            Thing::Crystal(CrystalKind::Exotic),
         ] {
             let mut profile = Profile::default();
             assert!(!profile.stash.buy(thing), "no credits");
-            assert!(!profile.sell(thing), "none there");
+            assert_eq!(profile.sell(thing, 1), 0, "none there");
             profile.stash.credits = price(thing);
 
             assert!(profile.stash.buy(thing));
@@ -726,12 +755,65 @@ mod tests {
             assert_eq!(profile.stash.worth(), sell_price(thing));
             assert_eq!(profile.loadout, Loadout::default(), "only into the stash");
 
-            assert!(profile.sell(thing));
+            assert_eq!(profile.sell(thing, 1), 1);
             assert_eq!(profile.stash.credits(), price(thing) / 2);
             assert_eq!(profile.spare_count(thing), 0);
             assert_eq!(profile.stash.worth(), 0);
-            assert!(!profile.sell(thing), "none left");
+            assert_eq!(profile.sell(thing, 1), 0, "none left");
         }
+    }
+
+    /// What they banked for while they were sold as they came out.
+    #[test]
+    fn crystals_sell_for_their_credits() {
+        for (kind, credits) in [
+            (CrystalKind::Common, 1),
+            (CrystalKind::Rare, 4),
+            (CrystalKind::Exotic, 12),
+        ] {
+            assert_eq!(sell_price(Thing::Crystal(kind)), credits);
+            assert_eq!(u64::from(kind.credits()), credits);
+        }
+    }
+
+    #[test]
+    fn a_stack_sells_at_once_but_for_what_the_loadout_takes() {
+        let mut profile = Profile::default();
+        profile.stash.put_things(COMMON, 150);
+        profile.loadout.carried.add(COMMON, 30);
+        assert_eq!(profile.sell(COMMON, 20), 20);
+        assert_eq!(profile.stash.credits(), 20);
+        assert_eq!(profile.sell(COMMON, u32::MAX), 100);
+        assert_eq!(profile.stash.credits(), 120);
+        assert_eq!(profile.stash.count(COMMON), 30);
+    }
+
+    /// Taken in, they leave the stash like anything else; as many as it and the hold have.
+    #[test]
+    fn crystals_are_taken_in_by_the_stack() {
+        let (hold, modules) = (HoldConfig::default(), ModuleConfig::default());
+        let mut profile = Profile::default();
+        profile.stash.put_things(COMMON, 100);
+        profile.loadout.carried.add(COMMON, 120);
+        let mut fitted = profile.stash.fit(&profile.loadout, &hold, &modules);
+        assert_eq!(fitted.carried.count_of(COMMON), 100);
+        let mut missing = Gear::default();
+        missing.add(COMMON, 20);
+        assert_eq!(profile.stash.missing(&profile.loadout.gear()), missing);
+        assert_eq!(profile.stash.take(&profile.loadout.gear()), Err(NotInStash));
+        assert_eq!(profile.stash.take(&fitted.gear()), Ok(()));
+        assert_eq!(profile.stash, Stash::default());
+
+        profile.stash.put_things(COMMON, 1000);
+        fitted.carried.add(COMMON, 900);
+        let fitted = profile.stash.fit(&fitted, &hold, &modules);
+        let capacity = ShipStats::new(&fitted.fitting.fitting(), &modules)
+            .whole
+            .hold_capacity_grams;
+        assert_eq!(
+            fitted.carried.count_of(COMMON),
+            capacity / hold.crystal_grams
+        );
     }
 
     #[test]
@@ -747,17 +829,16 @@ mod tests {
         };
         profile.stash.put(&loadout.gear());
         let before = profile.clone();
-        for thing in loadout.gear().things() {
+        for (thing, count) in loadout.gear().entries() {
             assert_eq!(profile.spare_count(thing), 0);
-            assert!(!profile.sell(thing), "{thing:?}");
+            assert_eq!(profile.sell(thing, count), 0, "{thing:?}");
         }
         assert_eq!(profile, before);
 
         let jets = Thing::Module(Module::Jets(Jets::Basic));
-        profile.stash.put_thing(jets);
+        profile.stash.put_things(jets, 1);
         assert_eq!(profile.spare_count(jets), 1, "both fitted pairs stay");
-        assert!(profile.sell(jets));
-        assert!(!profile.sell(jets));
+        assert_eq!(profile.sell(jets, 3), 1);
         assert_eq!(profile.loadout, loadout);
         assert!(profile.stash.holds(&loadout.gear()));
     }
@@ -774,7 +855,11 @@ mod tests {
 
         profile.stash.put(&loadout.gear());
         profile.stash.put(&gear(&[ItemKind::RepairKit; 2], &[]));
-        let sold_for: u64 = loadout.gear().things().map(sell_price).sum();
+        let gear_sells = loadout.gear();
+        let sold_for: u64 = gear_sells
+            .entries()
+            .map(|(thing, _)| sell_price(thing))
+            .sum();
         let worth = sold_for + 2 * sell_price(Thing::Item(ItemKind::RepairKit));
         assert_eq!(profile.stash.worth(), worth);
         profile.loadout = loadout;

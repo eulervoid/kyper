@@ -8,13 +8,15 @@
 //! weighs the same, so a swap never overfills the hold. Modules in the hold are gear, not fitted:
 //! the ship is built from its [`Fitting`](crate::fitting::Fitting) alone.
 
+use std::iter::repeat_n;
+
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::crystal::{CrystalKind, Crystals};
 use crate::fitting::{Bow, Core, Engine, Jets, Module};
 use crate::item::ItemKind;
-use crate::loadout::Gear;
+use crate::loadout::{Gear, take_first};
 use crate::weapon::WeaponKind;
 
 pub(crate) fn plugin(app: &mut App) {
@@ -123,6 +125,7 @@ impl HoldConfig {
             Thing::Item(ItemKind::MiningRig) => self.mining_rig_grams,
             Thing::Weapon(_) => self.weapon_grams,
             Thing::Module(module) => self.module_grams(module),
+            Thing::Crystal(_) => self.crystal_grams,
         }
     }
 
@@ -148,16 +151,20 @@ impl HoldConfig {
 
     /// What all of `gear` weighs.
     pub fn gear_grams(&self, gear: &Gear) -> u32 {
-        gear.things().map(|thing| self.grams(thing)).sum()
+        gear.entries()
+            .map(|(thing, count)| self.grams(thing) * count)
+            .sum()
     }
 }
 
-/// One thing a hold carries, other than crystals: an item, a weapon or a module.
+/// One thing a hold carries and the stash keeps: an item, a weapon, a module or a unit of
+/// crystal.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Thing {
     Item(ItemKind),
     Weapon(WeaponKind),
     Module(Module),
+    Crystal(CrystalKind),
 }
 
 /// Everything a ship carries, within a capacity by weight.
@@ -261,21 +268,22 @@ impl Hold {
         &self.modules
     }
 
-    /// Items, weapons and modules, one entry each, without the crystals.
+    /// Everything in it.
     pub fn gear(&self) -> Gear {
         Gear {
             items: ItemKind::ALL
                 .into_iter()
-                .flat_map(|kind| std::iter::repeat_n(kind, self.count(kind) as usize))
+                .flat_map(|kind| repeat_n(kind, self.count(kind) as usize))
                 .collect(),
             weapons: self.weapons.clone(),
             modules: self.modules.clone(),
+            crystals: self.crystals,
         }
     }
 
     /// What it all weighs (g).
     pub fn load_grams(&self, config: &HoldConfig) -> u32 {
-        self.crystals.units() * config.crystal_grams + config.gear_grams(&self.gear())
+        config.gear_grams(&self.gear())
     }
 
     /// How much more it takes (g).
@@ -288,10 +296,14 @@ impl Hold {
         (self.load_grams(config) as f32 / self.capacity_grams.max(1) as f32).min(1.0)
     }
 
+    /// What its crystals weigh (g).
+    pub fn crystal_grams(&self, config: &HoldConfig) -> u32 {
+        self.crystals.units() * config.crystal_grams
+    }
+
     /// The share of the hold that crystals fill (0..1).
     pub fn crystal_share(&self, config: &HoldConfig) -> f32 {
-        let crystal_grams = self.crystals.units() * config.crystal_grams;
-        (crystal_grams as f32 / self.capacity_grams.max(1) as f32).min(1.0)
+        (self.crystal_grams(config) as f32 / self.capacity_grams.max(1) as f32).min(1.0)
     }
 
     /// How many more crystal units fit.
@@ -325,55 +337,59 @@ impl Hold {
     pub fn add(&mut self, thing: Thing, config: &HoldConfig) -> bool {
         let fits = self.fits(thing, config);
         if fits {
-            self.put(thing);
+            self.put(thing, 1);
         }
         fits
     }
 
-    /// Takes in `thing` whether or not it fits.
-    fn put(&mut self, thing: Thing) {
+    /// Takes in `count` of `thing` whether or not they fit.
+    fn put(&mut self, thing: Thing, count: u32) {
+        let entries = count as usize;
         match thing {
-            Thing::Item(kind) => *self.count_mut(kind) += 1,
-            Thing::Weapon(kind) => self.weapons.push(kind),
-            Thing::Module(module) => self.modules.push(module),
+            Thing::Item(kind) => *self.count_mut(kind) += count,
+            Thing::Weapon(kind) => self.weapons.extend(repeat_n(kind, entries)),
+            Thing::Module(module) => self.modules.extend(repeat_n(module, entries)),
+            Thing::Crystal(kind) => self.crystals.add(Crystals::of(kind, count)),
         }
     }
 
     /// Takes in all of `gear`, whether or not it fits: a loadout fitted to the hold before
     /// the match, when the capacity may not be set yet.
     pub fn put_gear(&mut self, gear: &Gear) {
-        for thing in gear.things() {
-            self.put(thing);
+        for (thing, count) in gear.entries() {
+            self.put(thing, count);
         }
     }
 
     /// Takes in as much of `gear` as fits, in order; returns the rest.
     pub fn add_gear(&mut self, gear: &Gear, config: &HoldConfig) -> Gear {
         let mut rest = Gear::default();
-        for thing in gear.things() {
-            if !self.add(thing, config) {
-                rest.push(thing);
-            }
+        for (thing, count) in gear.entries() {
+            let room = self.free_grams(config) / config.grams(thing).max(1);
+            let taken = count.min(room);
+            self.put(thing, taken);
+            rest.add(thing, count - taken);
         }
         rest
     }
 
     /// Takes one item out if there is any; returns whether it did.
     pub fn remove_item(&mut self, kind: ItemKind) -> bool {
-        let count = self.count_mut(kind);
-        let had = *count > 0;
-        if had {
-            *count -= 1;
-        }
-        had
+        self.take(Thing::Item(kind), 1) > 0
     }
 
-    /// Takes one `thing` out if there is any; returns whether it did.
-    pub fn remove(&mut self, thing: Thing) -> bool {
+    /// Takes out up to `count` of `thing`; returns how many it did.
+    pub fn take(&mut self, thing: Thing, count: u32) -> u32 {
         match thing {
-            Thing::Item(kind) => self.remove_item(kind),
-            Thing::Weapon(kind) => remove_first(&mut self.weapons, kind),
-            Thing::Module(module) => remove_first(&mut self.modules, module),
+            Thing::Item(kind) => {
+                let held = self.count_mut(kind);
+                let taken = count.min(*held);
+                *held -= taken;
+                taken
+            }
+            Thing::Weapon(kind) => take_first(&mut self.weapons, &kind, count),
+            Thing::Module(module) => take_first(&mut self.modules, &module, count),
+            Thing::Crystal(kind) => self.crystals.take_of(kind, count).units(),
         }
     }
 
@@ -386,7 +402,7 @@ impl Hold {
     /// did. `fitted` goes to the back of the spares, so fitting the first spare over and
     /// over cycles through them all.
     pub fn swap_weapon(&mut self, fitted: &mut WeaponKind, kind: WeaponKind) -> bool {
-        if !remove_first(&mut self.weapons, kind) {
+        if self.take(Thing::Weapon(kind), 1) == 0 {
             return false;
         }
         self.weapons.push(std::mem::replace(fitted, kind));
@@ -394,51 +410,29 @@ impl Hold {
     }
 
     /// Gives out what no longer fits its capacity: the least valuable crystals first, then
-    /// gear, the last it lists first.
-    pub(crate) fn take_overflow(&mut self, config: &HoldConfig) -> (Crystals, Gear) {
-        let mut crystals = Crystals::NONE;
+    /// the rest, the last it lists first.
+    pub(crate) fn take_overflow(&mut self, config: &HoldConfig) -> Gear {
+        let mut overflow = Gear::default();
         let excess = |hold: &Self| hold.load_grams(config).saturating_sub(hold.capacity_grams);
         for kind in CrystalKind::BY_WORTH.into_iter().rev() {
             let units = excess(self).div_ceil(config.crystal_grams.max(1));
-            crystals.add(self.take_crystals_of(kind, units));
+            overflow.crystals.add(self.take_crystals_of(kind, units));
         }
-        let mut gear = Gear::default();
         while excess(self) > 0 {
-            let Some(thing) = self.gear().things().last() else {
+            let Some((thing, _)) = self.gear().entries().last() else {
                 break;
             };
-            self.remove(thing);
-            gear.push(thing);
+            overflow.add(thing, self.take(thing, 1));
         }
-        (crystals, gear)
+        overflow
     }
 
-    /// Empties it, returning its crystals and everything else.
-    pub fn take_all(&mut self) -> (Crystals, Gear) {
-        let crystals = std::mem::take(&mut self.crystals);
+    /// Empties it, returning everything it held.
+    pub fn take_all(&mut self) -> Gear {
         let gear = self.gear();
         *self = Self::with_capacity(self.capacity_grams);
-        (crystals, gear)
-    }
-
-    /// Empties it of everything but its crystals, returning it.
-    pub fn take_gear(&mut self) -> Gear {
-        let gear = self.gear();
-        *self = Self {
-            crystals: self.crystals,
-            ..Self::with_capacity(self.capacity_grams)
-        };
         gear
     }
-}
-
-/// Removes the first `value` from `list`; returns whether there was one.
-fn remove_first<T: PartialEq>(list: &mut Vec<T>, value: T) -> bool {
-    let Some(index) = list.iter().position(|entry| *entry == value) else {
-        return false;
-    };
-    list.remove(index);
-    true
 }
 
 #[cfg(test)]
@@ -505,19 +499,13 @@ mod tests {
         hold.add(Thing::Module(Module::CargoPod), &config);
         hold.add_crystals(Crystals::of(CrystalKind::Common, 12), &config);
         hold.add_crystals(Crystals::of(CrystalKind::Exotic, 3), &config);
-        assert!(hold.remove(Thing::Module(Module::CargoPod)));
-        assert!(!hold.remove(Thing::Module(Module::CargoPod)), "only one");
-        assert!(!hold.remove(Thing::Weapon(WeaponKind::Cannon)));
-        assert!(hold.remove(Thing::Item(ItemKind::Flare)));
-        assert_eq!(
-            hold.take_crystals_of(CrystalKind::Common, 10),
-            Crystals::of(CrystalKind::Common, 10)
-        );
-        assert_eq!(
-            hold.take_crystals_of(CrystalKind::Common, 10),
-            Crystals::of(CrystalKind::Common, 2),
-            "what is left"
-        );
+        assert_eq!(hold.take(Thing::Module(Module::CargoPod), 2), 1, "only one");
+        assert_eq!(hold.take(Thing::Module(Module::CargoPod), 1), 0);
+        assert_eq!(hold.take(Thing::Weapon(WeaponKind::Cannon), 1), 0);
+        assert_eq!(hold.take(Thing::Item(ItemKind::Flare), 1), 1);
+        let common = Thing::Crystal(CrystalKind::Common);
+        assert_eq!(hold.take(common, 10), 10);
+        assert_eq!(hold.take(common, 10), 2, "what is left");
         assert_eq!(hold.crystals(), Crystals::of(CrystalKind::Exotic, 3));
     }
 
@@ -534,9 +522,24 @@ mod tests {
         assert!(hold.add(Thing::Module(engine), &config));
         assert_eq!(hold.free_grams(&config), 0);
         hold.set_crystals(Crystals::of(CrystalKind::Rare, 3));
-        let gear = hold.take_gear();
+        let gear = hold.take_all();
         assert_eq!(gear.modules, [Module::Frame, engine]);
-        assert!(hold.modules().is_empty());
-        assert_eq!(hold.crystals().units(), 3, "the crystals stay");
+        assert_eq!(gear.crystals.units(), 3);
+        assert!(hold.gear().is_empty());
+    }
+
+    /// As many of each stack as fit; the rest comes back.
+    #[test]
+    fn gear_goes_in_as_far_as_it_fits() {
+        let config = HoldConfig::default();
+        let rare = Thing::Crystal(CrystalKind::Rare);
+        let mut hold = Hold::with_capacity(100 * config.crystal_grams);
+        let mut gear = Gear::default();
+        gear.add(rare, 150);
+        gear.push(Thing::Item(ItemKind::Flare));
+        let rest = hold.add_gear(&gear, &config);
+        assert_eq!(hold.crystals(), Crystals::of(CrystalKind::Rare, 100));
+        assert_eq!(rest.count_of(rare), 50);
+        assert_eq!(rest.count(ItemKind::Flare), 1);
     }
 }

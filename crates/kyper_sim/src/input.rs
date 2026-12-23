@@ -132,13 +132,9 @@ pub enum InventoryAction {
     /// Take what the open hatch `spot` of the derelict the beam holds keeps, as much as
     /// fits.
     TakeFromHatch { derelict: Entity, spot: usize },
-    /// Throw a thing out of the back as a pickup.
-    Drop(Thing),
-    /// Throw crystals of `kind` out of the back in a canister.
-    DropCrystals {
-        kind: CrystalKind,
-        portion: CrystalPortion,
-    },
+    /// Throw up to `count` of `thing` out of the back: crystals in as many canisters as they
+    /// fill, anything else as a pickup each.
+    Drop { thing: Thing, count: u32 },
     /// Fit the spare weapon `kind` from the hold; the fitted one goes into the hold.
     Equip(WeaponKind),
     /// While held: move crystals of `kind` from the hold into the canister.
@@ -161,15 +157,6 @@ pub enum CarriedCanister {
     Towed(Entity),
     /// On this mount (`ShipStats::canister_mounts`).
     Mounted(usize),
-}
-
-/// How many crystals of a kind a [`InventoryAction::DropCrystals`] throws out.
-#[derive(Reflect, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CrystalPortion {
-    /// `InventoryConfig::crystal_batch_units`, or what is left of the kind.
-    Batch,
-    /// All of the kind, in as many canisters as it takes.
-    All,
 }
 
 impl MapEntities for InventoryAction {
@@ -195,8 +182,7 @@ impl MapEntities for InventoryAction {
                 canister: CarriedCanister::Mounted(_),
                 ..
             }
-            | InventoryAction::Drop(_)
-            | InventoryAction::DropCrystals { .. }
+            | InventoryAction::Drop { .. }
             | InventoryAction::DropCanister { .. }
             | InventoryAction::Equip(_) => {}
         }
@@ -485,10 +471,13 @@ mod tests {
                 derelict: entity,
                 spot: 3,
             },
-            InventoryAction::Drop(Thing::Weapon(WeaponKind::ChargeCannon)),
-            InventoryAction::DropCrystals {
-                kind: CrystalKind::Rare,
-                portion: CrystalPortion::All,
+            InventoryAction::Drop {
+                thing: Thing::Weapon(WeaponKind::ChargeCannon),
+                count: 1,
+            },
+            InventoryAction::Drop {
+                thing: Thing::Crystal(CrystalKind::Rare),
+                count: 150,
             },
             InventoryAction::Equip(WeaponKind::MiningLaser),
             InventoryAction::FillCanister {

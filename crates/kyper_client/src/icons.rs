@@ -2,7 +2,7 @@
 //! outlines, dashed construction lines, hatched surfaces), drawn with tiny-skia at the size
 //! they show at, so they stay sharp at any window scale and any size. The pixel font stays
 //! for the numbers; the icons are vector. The HUD and the base station share them: every
-//! [`Thing`] (item, weapon, module) has one icon, wherever it shows.
+//! [`Thing`] (item, weapon, module, crystal) has one icon, wherever it shows.
 //!
 //! Icons are drawn white and tinted by their [`ImageNode`]'s colour, so a state's colour
 //! (quiet, highlighted, a thing's [`accent_color`]) is a tint, not a separate image. An
@@ -23,7 +23,8 @@ use tiny_skia::{
 use crate::button_labels::FaceShape;
 use crate::hud::item_color;
 use crate::render::{
-    CANNON_COLOR, CHARGE_CANNON_COLOR, GRENADE_LAUNCHER_COLOR, LOCAL_SHIP_COLOR, MINING_LASER_COLOR,
+    CANNON_COLOR, CHARGE_CANNON_COLOR, GRENADE_LAUNCHER_COLOR, LOCAL_SHIP_COLOR,
+    MINING_LASER_COLOR, crystal_color,
 };
 use crate::ship_model::CORE_GLOW_COLOR;
 
@@ -41,12 +42,10 @@ pub const RING_STEPS: u8 = 32;
 pub enum Icon {
     Shield,
     Hull,
-    /// An item, weapon or module.
+    /// An item, weapon, module or crystals: these a cut gem, whatever their kind.
     Thing(Thing),
     /// No item is ready: an empty slot.
     NoItem,
-    /// Crystals of any kind: a cut gem, tinted in the kind's colour.
-    Crystal,
     Clamp(ClampStage),
     Signal(SignalIcon),
     Banked,
@@ -94,7 +93,7 @@ impl Icon {
     pub fn size(self) -> Vec2 {
         match self {
             Icon::Shield | Icon::Hull | Icon::Banked => Vec2::splat(12.0),
-            Icon::Thing(_) | Icon::NoItem | Icon::Crystal => Vec2::splat(14.0),
+            Icon::Thing(_) | Icon::NoItem => Vec2::splat(14.0),
             Icon::Clamp(_) => Vec2::splat(18.0),
             Icon::Signal(_) => Vec2::new(20.0, 12.0),
             Icon::Evac(_) => Vec2::splat(20.0),
@@ -109,12 +108,12 @@ impl Icon {
             Icon::Thing(Thing::Item(kind)) => item(sketch, kind),
             Icon::Thing(Thing::Weapon(kind)) => weapon(sketch, kind),
             Icon::Thing(Thing::Module(module)) => module_icon(sketch, module),
+            Icon::Thing(Thing::Crystal(_)) => crystal(sketch),
             Icon::NoItem => {
                 sketch.dash = Some(2.0);
                 sketch.ink = 0.6;
                 sketch.polygon(&[(2.5, 2.5), (11.5, 2.5), (11.5, 11.5), (2.5, 11.5)]);
             }
-            Icon::Crystal => crystal(sketch),
             Icon::Clamp(stage) => clamp(sketch, stage),
             Icon::Signal(signal) => eye(sketch, signal),
             Icon::Banked => banked(sketch),
@@ -844,8 +843,8 @@ fn arrow_head(sketch: &mut Sketch, tip: Point, angle: f32) {
     sketch.polyline(&[back(-0.6), tip, back(0.6)]);
 }
 
-/// The colour `thing`'s icon is tinted in, its point picked out: an item or weapon in the
-/// colour it's drawn in on the field, a module in the livery, its glow or its flame.
+/// The colour `thing`'s icon is tinted in, its point picked out: an item, weapon or crystal in
+/// the colour it's drawn in on the field, a module in the livery, its glow or its flame.
 pub fn accent_color(thing: Thing) -> Color {
     match thing {
         Thing::Item(kind) => item_color(kind),
@@ -858,6 +857,7 @@ pub fn accent_color(thing: Thing) -> Color {
         Thing::Module(Module::Bow(_) | Module::Frame | Module::CargoPod | Module::Stern) => {
             LOCAL_SHIP_COLOR
         }
+        Thing::Crystal(kind) => crystal_color(kind),
     }
 }
 
@@ -1102,7 +1102,12 @@ mod tests {
     /// Every icon in every state, in rows by subject.
     fn every_icon() -> Vec<Vec<Icon>> {
         vec![
-            vec![Icon::Shield, Icon::Hull, Icon::Banked, Icon::Crystal],
+            vec![
+                Icon::Shield,
+                Icon::Hull,
+                Icon::Banked,
+                Icon::Thing(Thing::Crystal(CrystalKind::Common)),
+            ],
             WeaponKind::ALL
                 .map(|kind| Icon::Thing(Thing::Weapon(kind)))
                 .to_vec(),

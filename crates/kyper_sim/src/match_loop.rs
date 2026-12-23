@@ -112,7 +112,7 @@ pub const OUT_LINGER_SECS: f64 = 2.5;
 #[derive(Resource, Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MatchResults {
     pub seed: u64,
-    /// Every ship, most credits banked first.
+    /// Every ship, the most valuable crystals brought out first.
     pub ships: Vec<ShipResult>,
 }
 
@@ -281,11 +281,10 @@ fn end_match(
             }
         })
         .collect();
+    let crystals_worth = |ship: &ShipResult| ship.haul.extracted.crystals.credits();
     ship_results.sort_by(|a, b| {
-        b.haul
-            .crystals
-            .credits()
-            .cmp(&a.haul.crystals.credits())
+        crystals_worth(b)
+            .cmp(&crystals_worth(a))
             .then_with(|| a.name.cmp(&b.name))
     });
     commands.insert_resource(MatchResults {

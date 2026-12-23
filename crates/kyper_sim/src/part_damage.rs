@@ -19,7 +19,7 @@ use bevy::prelude::*;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
-use crate::crystal::{CrystalConfig, Crystals, Spill, spawn_crystal_pickups};
+use crate::crystal::{CrystalConfig, Spill, spawn_crystal_pickups};
 use crate::fitting::Module;
 use crate::geometry::convex_distance;
 use crate::health::{Damage, Health, HitArea};
@@ -282,7 +282,6 @@ pub(crate) fn mend_parts(amount: f32, main: &mut Health, conditions: &mut PartCo
 #[derive(Message, Clone, Debug)]
 pub(crate) struct HoldSpilled {
     ship: Entity,
-    crystals: Crystals,
     gear: Gear,
 }
 
@@ -325,13 +324,9 @@ pub(crate) fn follow_part_conditions(
             hold.set_capacity(capacity);
         }
         if shrank {
-            let (crystals, gear) = hold.take_overflow(&hold_config);
-            if !crystals.is_empty() || !gear.is_empty() {
-                spilled.write(HoldSpilled {
-                    ship,
-                    crystals,
-                    gear,
-                });
+            let gear = hold.take_overflow(&hold_config);
+            if !gear.is_empty() {
+                spilled.write(HoldSpilled { ship, gear });
             }
         }
     }
@@ -349,7 +344,10 @@ fn spill_holds(
         let Ok((position, velocity)) = ships.get(spill.ship) else {
             continue;
         };
-        for thing in spill.gear.things() {
+        // Crystals scatter in chunks, everything else comes out one by one.
+        let mut gear = spill.gear.clone();
+        let crystals = std::mem::take(&mut gear.crystals);
+        for (thing, _) in gear.entries() {
             let heading = Vec2::from_angle(rng.random_range(0.0..TAU));
             let motion = velocity.0 + heading * pickup_config.drop_speed;
             let pickup = Pickup::from(thing);
@@ -367,7 +365,7 @@ fn spill_holds(
             &pickup_config,
             &crystal_config,
             Spill {
-                crystals: spill.crystals,
+                crystals,
                 origin: position.0,
                 velocity: velocity.0,
                 direction: Vec2::ZERO,

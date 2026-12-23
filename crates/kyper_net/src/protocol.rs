@@ -98,12 +98,12 @@ pub enum ProfileRequest {
     /// Pick the loadout for the next match; the server fits it to the stash and the item
     /// capacities (`Stash::fit`).
     SetLoadout(Loadout),
-    /// Buy one item, weapon or module for its price (`kyper_profile::price`), if it is for
+    /// Buy one thing for its price (`kyper_profile::price`), if it is for
     /// sale and the credits are enough.
     Buy(Thing),
-    /// Sell one item, weapon or module from the stash for half its price
-    /// (`kyper_profile::sell_price`), if it holds more of them than the loadout takes.
-    Sell(Thing),
+    /// Sell up to `count` of a thing from the stash for half its price each
+    /// (`kyper_profile::sell_price`), as far as it holds more of them than the loadout takes.
+    Sell { thing: Thing, count: u32 },
     /// Buy all these modules for their prices, or none if the credits aren't enough
     /// (`Stash::buy_modules`).
     BuyModules(Vec<Module>),
@@ -120,8 +120,8 @@ impl ProfileRequest {
             ProfileRequest::Buy(thing) => {
                 profile.stash.buy(thing);
             }
-            ProfileRequest::Sell(thing) => {
-                profile.sell(thing);
+            ProfileRequest::Sell { thing, count } => {
+                profile.sell(thing, count);
             }
             ProfileRequest::BuyModules(modules) => {
                 profile.stash.buy_modules(&modules);

@@ -330,8 +330,8 @@ pub fn ship_physics(
 }
 
 /// A ship's stats, collider and mass follow its fitting, on every side (spawned, changed,
-/// or replicated), and so does the size of its hold. The authority makes its parts whole, as
-/// they are new; a client takes over the condition the server says they are in.
+/// or replicated), and so does the size of its hold. The authority puts its parts into the
+/// condition its loadout has them in; a client takes over what the server says.
 #[allow(clippy::type_complexity)]
 fn build_ship(
     trigger: On<Insert<Fitting>>,
@@ -341,6 +341,7 @@ fn build_ship(
     mut ships: Query<
         (
             &Fitting,
+            &Loadout,
             &mut PartConditions,
             &mut Hold,
             &mut CanisterMounts,
@@ -349,10 +350,12 @@ fn build_ship(
     >,
     mut commands: Commands,
 ) {
-    if let Ok((fitting, mut conditions, mut hold, mut mounts)) = ships.get_mut(trigger.entity) {
+    if let Ok((fitting, loadout, mut conditions, mut hold, mut mounts)) =
+        ships.get_mut(trigger.entity)
+    {
         let stats = ShipStats::new(fitting, &modules);
         if role.is_authoritative() {
-            *conditions = PartConditions::whole(&stats);
+            *conditions = PartConditions::of_fitted(&stats, &loadout.fitting.conditions());
             commands
                 .entity(trigger.entity)
                 .insert(Health::new(stats.main_strength));

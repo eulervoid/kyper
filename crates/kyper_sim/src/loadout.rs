@@ -20,14 +20,14 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::crystal::Crystals;
-use crate::fitting::{Fitting, Module};
-use crate::health::{Destroyed, Health};
+use crate::fitting::{Fitting, Module, Spine};
+use crate::health::Destroyed;
 use crate::hold::{Hold, Thing};
 use crate::item::ItemKind;
 use crate::match_loop::MatchSettings;
-use crate::part_damage::PartConditions;
+use crate::part_damage::{ConditionPercent, DamagedPart, FittedConditions, PartConditions};
 use crate::ship::Ship;
-use crate::ship_stats::ShipStats;
+use crate::ship_stats::{ModuleConfig, ShipStats};
 use crate::weapon::{WeaponKind, Weapons};
 use crate::{SimSet, is_authoritative};
 
@@ -57,26 +57,88 @@ pub enum LoadoutFitting {
     #[default]
     Free,
     /// Built from the player's own modules, which are at risk like the rest of the
-    /// loadout.
-    Owned(Fitting),
+    /// loadout, in the condition they are in. Profiles from before damage lasted load with
+    /// whole ones.
+    Owned(Fitting, #[serde(default)] FittedConditions),
 }
 
 impl LoadoutFitting {
+    /// `fitting` of the player's own modules, all of them whole.
+    pub fn whole(fitting: Fitting) -> Self {
+        LoadoutFitting::Owned(fitting, FittedConditions::default())
+    }
+
     /// What the ship is built from.
     pub fn fitting(&self) -> Fitting {
         match self {
             LoadoutFitting::Free => Fitting::default(),
-            LoadoutFitting::Owned(fitting) => fitting.clone(),
+            LoadoutFitting::Owned(fitting, _) => fitting.clone(),
+        }
+    }
+
+    /// The condition its parts start a match in: the free fitting's are always whole.
+    pub fn conditions(&self) -> FittedConditions {
+        match self {
+            LoadoutFitting::Free => FittedConditions::default(),
+            LoadoutFitting::Owned(_, conditions) => conditions.clone(),
         }
     }
 
     /// The modules it takes out of the stash: none for the free fitting.
-    pub fn modules(&self) -> Vec<Module> {
+    pub fn gear(&self) -> Gear {
         match self {
-            LoadoutFitting::Free => Vec::new(),
-            LoadoutFitting::Owned(fitting) => fitting.spine().modules(),
+            LoadoutFitting::Free => Gear::default(),
+            LoadoutFitting::Owned(fitting, conditions) => {
+                own_modules(fitting.spine(), |part| Some(conditions.get(part)))
+            }
         }
     }
+
+    /// What is left of [`Self::gear`] on a ship whose parts are in these `conditions`: broken
+    /// ones are gone.
+    pub(crate) fn gear_left(&self, conditions: &PartConditions) -> Gear {
+        match self {
+            LoadoutFitting::Free => Gear::default(),
+            LoadoutFitting::Owned(fitting, _) => own_modules(fitting.spine(), |part| {
+                let condition = conditions.get(part);
+                condition.map_or(Some(ConditionPercent::WHOLE), ConditionPercent::of)
+            }),
+        }
+    }
+
+    /// What its hold takes at the start of a match: a damaged cargo pod has less room.
+    pub fn hold_capacity_grams(&self, config: &ModuleConfig) -> u32 {
+        let stats = ShipStats::new(&self.fitting(), config);
+        let conditions = PartConditions::of_fitted(&stats, &self.conditions());
+        stats.output(&conditions, config).hold_capacity_grams
+    }
+}
+
+/// The modules of `spine`, bow to stern, the parts that can break (by their place in
+/// [`Spine::breakable_modules`]) in the condition `condition_of` tells, or left out if it is
+/// `None`.
+fn own_modules(spine: &Spine, condition_of: impl Fn(usize) -> Option<ConditionPercent>) -> Gear {
+    let breakable = spine.breakable_modules();
+    let is_jets = |module: &Module| matches!(module, Module::Jets(_));
+    let mut next_jets = breakable.iter().filter(|module| !is_jets(module)).count();
+    let mut next = 0;
+    let mut gear = Gear::default();
+    for module in spine.modules() {
+        let condition = if module.can_break() {
+            let counter = match is_jets(&module) {
+                true => &mut next_jets,
+                false => &mut next,
+            };
+            *counter += 1;
+            condition_of(*counter - 1)
+        } else {
+            Some(ConditionPercent::WHOLE)
+        };
+        if let Some(condition) = condition {
+            gear.push(Thing::of_module(module, condition));
+        }
+    }
+    gear
 }
 
 /// The free loadout: the free fitting with its [`Loadout::FREE_WEAPON`] and an empty hold.
@@ -99,7 +161,7 @@ impl Loadout {
     pub fn has_free_cannon(&self) -> bool {
         match self.fitting {
             LoadoutFitting::Free => self.weapon == Self::FREE_WEAPON,
-            LoadoutFitting::Owned(_) => false,
+            LoadoutFitting::Owned(..) => false,
         }
     }
 
@@ -108,8 +170,7 @@ impl Loadout {
     pub fn gear(&self) -> Gear {
         let mut gear = Gear {
             weapons: vec![self.weapon],
-            modules: self.fitting.modules(),
-            ..default()
+            ..self.fitting.gear()
         };
         self.leave_out_free_cannon(&mut gear);
         gear.append(self.carried.clone());
@@ -126,14 +187,20 @@ impl Loadout {
     }
 
     /// Strips a ship on this run of all that is worth something: its fitted weapon, what is in
-    /// its hold and its own modules. It is left with the free weapon.
-    pub(crate) fn strip(&self, hold: &mut Hold, weapons: &mut Weapons) -> Gear {
+    /// its hold and what its `conditions` leave of its own modules. It is left with the free
+    /// weapon.
+    pub(crate) fn strip(
+        &self,
+        hold: &mut Hold,
+        weapons: &mut Weapons,
+        conditions: &PartConditions,
+    ) -> Gear {
         let mut gear = Gear {
             weapons: vec![weapons.fitted()],
             ..default()
         };
         gear.append(hold.take_all());
-        gear.modules.extend(self.fitting.modules());
+        gear.append(self.fitting.gear_left(conditions));
         self.leave_out_free_cannon(&mut gear);
         weapons.fit(Self::FREE_WEAPON);
         gear
@@ -146,8 +213,11 @@ impl Loadout {
 pub struct Gear {
     pub items: Vec<ItemKind>,
     pub weapons: Vec<WeaponKind>,
+    /// Whole ones.
     #[serde(default)]
     pub modules: Vec<Module>,
+    #[serde(default)]
+    pub damaged_parts: Vec<DamagedPart>,
     #[serde(default)]
     pub crystals: Crystals,
 }
@@ -157,6 +227,7 @@ impl Gear {
         self.items.is_empty()
             && self.weapons.is_empty()
             && self.modules.is_empty()
+            && self.damaged_parts.is_empty()
             && self.crystals.is_empty()
     }
 
@@ -164,6 +235,7 @@ impl Gear {
         self.items.extend(other.items);
         self.weapons.extend(other.weapons);
         self.modules.extend(other.modules);
+        self.damaged_parts.extend(other.damaged_parts);
         self.crystals.add(other.crystals);
     }
 
@@ -178,6 +250,7 @@ impl Gear {
             Thing::Item(kind) => self.items.extend(repeat_n(kind, entries)),
             Thing::Weapon(kind) => self.weapons.extend(repeat_n(kind, entries)),
             Thing::Module(module) => self.modules.extend(repeat_n(module, entries)),
+            Thing::DamagedPart(part) => self.damaged_parts.extend(repeat_n(part, entries)),
             Thing::Crystal(kind) => self.crystals.add(Crystals::of(kind, count)),
         }
     }
@@ -190,7 +263,10 @@ impl Gear {
         let items = self.items.iter().map(|&kind| Thing::Item(kind));
         let weapons = self.weapons.iter().map(|&kind| Thing::Weapon(kind));
         let modules = self.modules.iter().map(|&module| Thing::Module(module));
-        crystals.chain(items.chain(weapons).chain(modules).map(|thing| (thing, 1)))
+        let damaged = self.damaged_parts.iter();
+        let damaged = damaged.map(|&part| Thing::DamagedPart(part));
+        let single = items.chain(weapons).chain(modules).chain(damaged);
+        crystals.chain(single.map(|thing| (thing, 1)))
     }
 
     /// How many of `thing` it has.
@@ -199,6 +275,11 @@ impl Gear {
             Thing::Item(kind) => self.count(kind),
             Thing::Weapon(kind) => self.weapon_count(kind),
             Thing::Module(module) => self.module_count(module),
+            Thing::DamagedPart(part) => self
+                .damaged_parts
+                .iter()
+                .filter(|&&own| own == part)
+                .count() as u32,
             Thing::Crystal(kind) => self.crystals.units_of(kind),
         }
     }
@@ -224,6 +305,7 @@ impl Gear {
             Thing::Item(kind) => take_first(&mut self.items, &kind, count),
             Thing::Weapon(kind) => take_first(&mut self.weapons, &kind, count),
             Thing::Module(module) => take_first(&mut self.modules, &module, count),
+            Thing::DamagedPart(part) => take_first(&mut self.damaged_parts, &part, count),
             Thing::Crystal(kind) => self.crystals.take_of(kind, count).units(),
         }
     }
@@ -254,10 +336,11 @@ pub struct TakenIn(pub Gear);
 pub struct Haul {
     /// The crystals its transports carried out, with the ship or without it (hauled off in
     /// canisters or over the tether), and, when the ship left on one, its fitted weapon,
-    /// everything else in its hold and its own modules, without the free ship's cannon.
+    /// everything else in its hold and its own modules, without the free ship's cannon. Damaged
+    /// parts come out damaged, and broken ones not at all.
     pub extracted: Gear,
-    /// The condition the breakable parts of those own modules were in. Each is in `extracted`,
-    /// too, as whole: what the damage costs is up to the stash.
+    /// What became of each part that can break of the own ship that left on a transport, in the
+    /// order of [`Spine::breakable_modules`], so its loadout can follow; empty if none did.
     #[serde(default)]
     pub extracted_parts: Vec<ExtractedPart>,
 }
@@ -266,8 +349,8 @@ pub struct Haul {
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ExtractedPart {
     pub module: Module,
-    /// Gone if the part broke.
-    pub condition: Health,
+    /// `None` if it broke.
+    pub condition: Option<ConditionPercent>,
 }
 
 impl Haul {
@@ -281,23 +364,24 @@ impl Haul {
         hold: &mut Hold,
         weapons: &mut Weapons,
         loadout: &mut Loadout,
-        stats: &ShipStats,
         conditions: &PartConditions,
     ) {
-        match loadout.fitting {
+        match &loadout.fitting {
             LoadoutFitting::Free => {}
-            LoadoutFitting::Owned(_) => {
-                let parts = stats.breakable_parts.iter().zip(conditions.iter());
-                self.extracted_parts
-                    .extend(parts.map(|(part, &condition)| ExtractedPart {
-                        module: part.module,
-                        condition,
-                    }));
+            LoadoutFitting::Owned(fitting, _) => {
+                let modules = fitting.spine().breakable_modules();
+                let parts = modules.into_iter().zip(conditions.iter());
+                self.extracted_parts = parts
+                    .map(|(module, condition)| ExtractedPart {
+                        module,
+                        condition: ConditionPercent::of(condition),
+                    })
+                    .collect();
             }
         }
         self.extracted.append(Gear {
             crystals: load,
-            ..loadout.strip(hold, weapons)
+            ..loadout.strip(hold, weapons, conditions)
         });
         *loadout = Loadout::default();
     }
@@ -347,7 +431,7 @@ fn outfit_ships(
     for (ship, name, fitting, mut loadout, mut taken_in, mut hold, mut weapons) in &mut ships {
         let Some(listed) = settings.loadouts.get(name.as_str()) else {
             if *fitting != Fitting::default() {
-                loadout.fitting = LoadoutFitting::Owned(fitting.clone());
+                loadout.fitting = LoadoutFitting::whole(fitting.clone());
                 loadout.weapon = weapons.fitted();
             }
             taken_in.0 = loadout.gear();
@@ -356,8 +440,11 @@ fn outfit_ships(
         // Fitted to the hold of its fitting before the match (`Stash::fit`).
         hold.put_gear(&listed.carried);
         weapons.fit(listed.weapon);
+        // Built anew even from the same fitting, for the condition its parts are in
+        // (`ship::build_ship`).
         let listed_fitting = listed.fitting.fitting();
-        if *fitting != listed_fitting {
+        if *fitting != listed_fitting || listed.fitting.conditions() != FittedConditions::default()
+        {
             commands.entity(ship).insert(listed_fitting);
         }
         *loadout = listed.clone();

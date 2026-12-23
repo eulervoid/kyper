@@ -1160,4 +1160,34 @@ mod tests {
         assert!(fusion.mass > large.mass + 0.5);
         assert!(fusion.acceleration() < large.acceleration());
     }
+
+    /// Loadouts and hauls list conditions in the fitting's order, matches in the stats'.
+    #[test]
+    fn fittings_and_stats_agree_on_the_parts_that_can_break() {
+        let config = ModuleConfig::default();
+        for module in Module::ALL {
+            let durability = config.spec(module).durability;
+            assert_eq!(
+                module.can_break(),
+                durability.part().is_some(),
+                "{module:?}"
+            );
+        }
+        let mut lopsided = StockFitting::Heavy.fitting().spine().clone();
+        lopsided.aft[2] = Segment::Frame {
+            left: Some(Engine::Small),
+            right: Some(Engine::Large),
+        };
+        lopsided.bow_jets = Jets::Strong;
+        let fittings = StockFitting::ALL.map(StockFitting::fitting).into_iter();
+        for fitting in fittings.chain([Fitting::new(lopsided).unwrap()]) {
+            let stats = ShipStats::new(&fitting, &config);
+            let parts: Vec<Module> = stats
+                .breakable_parts
+                .iter()
+                .map(|part| part.module)
+                .collect();
+            assert_eq!(parts, fitting.spine().breakable_modules());
+        }
+    }
 }

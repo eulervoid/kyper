@@ -44,6 +44,15 @@ impl PartConditions {
         Self(parts.map(|part| Health::new(part.strength)).collect())
     }
 
+    /// Every part as it was before the match.
+    pub fn of_fitted(stats: &ShipStats, fitted: &FittedConditions) -> Self {
+        let mut conditions = Self::whole(stats);
+        for (part, condition) in conditions.0.iter_mut().enumerate() {
+            condition.current = condition.max * f32::from(fitted.get(part).percent()) / 100.0;
+        }
+        conditions
+    }
+
     pub fn get(&self, part: usize) -> Option<&Health> {
         self.0.get(part)
     }
@@ -97,6 +106,69 @@ impl PartConditions {
             broke: condition.is_gone(),
             left_over,
         }
+    }
+}
+
+/// What is left of a part that can break, in percent (1 to 100): its condition between
+/// matches, which loadouts, hauls and stashes keep. In a match a part has a [`Health`]
+/// ([`PartConditions`]). Whole percents, so that damaged parts can be counted and priced
+/// exactly.
+#[derive(
+    Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+pub struct ConditionPercent(u8);
+
+impl ConditionPercent {
+    pub const WHOLE: Self = Self(100);
+
+    /// `percent`, or the nearest one a part that isn't broken can have.
+    pub fn new(percent: u8) -> Self {
+        Self(percent.clamp(1, 100))
+    }
+
+    /// `None` if the part is broken.
+    pub fn of(condition: &Health) -> Option<Self> {
+        let percent = (condition.fraction() * 100.0).round() as u8;
+        (!condition.is_gone()).then(|| Self::new(percent))
+    }
+
+    pub fn percent(self) -> u8 {
+        self.0
+    }
+
+    pub fn is_whole(self) -> bool {
+        self == Self::WHOLE
+    }
+}
+
+/// A part that needs repair. It is a thing of its own, not a [`Module`], which is whole, so
+/// that nothing takes one for the other.
+#[derive(
+    Reflect, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+pub struct DamagedPart {
+    pub module: Module,
+    /// Less than whole ([`Thing::of_module`](crate::hold::Thing::of_module)).
+    pub condition: ConditionPercent,
+}
+
+/// The condition of each part that can break of a ship before its match, in the order of
+/// [`Spine::breakable_modules`](crate::fitting::Spine::breakable_modules). Parts beyond the
+/// list are whole, and it never ends on a whole one, so equal ships have equal lists.
+#[derive(Reflect, Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FittedConditions(Vec<ConditionPercent>);
+
+impl FittedConditions {
+    pub fn new(conditions: impl IntoIterator<Item = ConditionPercent>) -> Self {
+        let mut conditions: Vec<_> = conditions.into_iter().collect();
+        while conditions.last().is_some_and(|last| last.is_whole()) {
+            conditions.pop();
+        }
+        Self(conditions)
+    }
+
+    pub fn get(&self, part: usize) -> ConditionPercent {
+        self.0.get(part).copied().unwrap_or(ConditionPercent::WHOLE)
     }
 }
 

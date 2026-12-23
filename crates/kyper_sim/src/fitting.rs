@@ -182,6 +182,15 @@ impl Module {
         Module::Jets(Jets::Vectored),
     ];
 
+    /// Whether it breaks on its own in a match (`docs/PLAN.md` §3.3), so that it has a
+    /// condition; the others only count towards the ship's end.
+    pub fn can_break(self) -> bool {
+        match self {
+            Module::Engine(_) | Module::Jets(_) | Module::CargoPod => true,
+            Module::Bow(_) | Module::Core(_) | Module::Frame | Module::Stern => false,
+        }
+    }
+
     /// Power it draws from the core: only special modules draw any.
     pub fn power(self) -> u32 {
         match self {
@@ -314,6 +323,19 @@ impl Spine {
         modules.extend(self.aft.iter().flat_map(segment_modules));
         modules.extend([Module::Stern, Module::Jets(self.stern.jets)]);
         modules.extend(self.stern.engine.map(Module::Engine));
+        modules
+    }
+
+    /// The modules that can break, in the order of
+    /// [`ShipStats::breakable_parts`](crate::ship_stats::ShipStats::breakable_parts): engines
+    /// and cargo pods front to back, then the bow's jets and the stern's.
+    pub fn breakable_modules(&self) -> Vec<Module> {
+        let (jets, mut modules): (Vec<Module>, Vec<Module>) = self
+            .modules()
+            .into_iter()
+            .filter(|module| module.can_break())
+            .partition(|module| matches!(module, Module::Jets(_)));
+        modules.extend(jets);
         modules
     }
 

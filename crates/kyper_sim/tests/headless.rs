@@ -6657,7 +6657,7 @@ fn temper(app: &mut App, ai: Entity, temperament: Temperament) {
     app.world_mut().get_mut::<AiPilot>(ai).unwrap().temperament = temperament;
 }
 
-/// Between a rival's loaded transport and a vein, a hunter raids and a prospector mines.
+/// Between a rival's loaded transport and a rock with crystals, a hunter raids and a prospector mines.
 #[test]
 fn ai_hunter_raids_where_a_prospector_mines() {
     for temperament in [Temperament::Hunter, Temperament::Prospector] {
@@ -6673,7 +6673,7 @@ fn ai_hunter_raids_where_a_prospector_mines() {
         fit_weapon(&mut app, ai, WeaponKind::Cannon);
         temper(&mut app, ai, temperament);
         app.update();
-        set_vein(&mut app, rock, CrystalKind::Common, 40);
+        set_deposit(&mut app, rock, CrystalKind::Common, 40);
         run_until(&mut app, 32, |_| false);
         let expected = match temperament {
             Temperament::Hunter => AiGoal::Raid { transport },

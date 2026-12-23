@@ -26,7 +26,7 @@ pub enum Temperament {
 /// so 1 changes nothing.
 #[derive(Reflect, Debug, Clone, Copy, PartialEq)]
 pub struct Leanings {
-    /// What the jobs at a vein pay: mining, setting a rig and tending it.
+    /// What the jobs at a rock with crystals pay: mining, setting a rig and tending it.
     pub mining: f32,
     /// What wrecks and loose pickups pay, and, above 1, how far off it goes for them.
     pub salvaging: f32,

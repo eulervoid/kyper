@@ -28,7 +28,7 @@ use crate::match_loop::MatchState;
 use crate::pickup::PickupConfig;
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive, Turret};
-use crate::weld::{Weld, WeldJoint, WeldStrength, Welded, weld_holds};
+use crate::weld::{Weld, WeldJoint, WeldStrength, Welded, joint_load, weld_holds};
 use crate::{SimSet, SimTick, is_authoritative};
 
 #[derive(Resource, Reflect, Debug, Clone)]
@@ -304,8 +304,7 @@ fn release_rigs(
             strain_ticks,
             config.strength,
             config.half_size.y,
-            joint,
-            &joints,
+            joint_load(joint, &joints),
             &rocks,
         ) {
             rig.state = RigState::Loose;

@@ -1800,8 +1800,8 @@ fn loose_units(app: &mut App) -> u32 {
         .sum()
 }
 
-fn drill(app: &App, ship: Entity) -> Drill {
-    *app.world().get::<Drill>(ship).unwrap()
+fn clamp(app: &App, ship: Entity) -> Clamp {
+    *app.world().get::<Clamp>(ship).unwrap()
 }
 
 /// A ship below a rock with crystals, close enough to drill, its turret on it.
@@ -1861,11 +1861,11 @@ fn press_drill(app: &mut App, ship: Entity) {
 
 /// Runs until the approach clamps the ship on (a few seconds at most).
 fn approach_until_clamped(app: &mut App, ship: Entity) {
-    run_until(app, 64 * 8, |app| drill(app, ship).is_anchored());
+    run_until(app, 64 * 8, |app| clamp(app, ship).is_welded());
     assert!(
-        matches!(drill(app, ship), Drill::Drilling { .. }),
+        matches!(clamp(app, ship), Clamp::Gripping { .. }),
         "the approach should clamp on: {:?}",
-        drill(app, ship)
+        clamp(app, ship)
     );
 }
 
@@ -1891,9 +1891,9 @@ fn drilling_approaches_the_rock_clamps_on_and_fills_the_hold() {
         },
     );
     assert!(
-        matches!(drill(&app, ship), Drill::Approaching { rock: target, .. } if target == rock),
+        matches!(clamp(&app, ship), Clamp::Approaching { rock: target, .. } if target == rock),
         "{:?}",
-        drill(&app, ship)
+        clamp(&app, ship)
     );
     approach_until_clamped(&mut app, ship);
     let to_rock = (pos(&app, rock) - pos(&app, ship)).normalize();
@@ -1902,27 +1902,68 @@ fn drilling_approaches_the_rock_clamps_on_and_fills_the_hold() {
         "nose to the rock: heading {}, rock {to_rock}",
         heading(&app, ship)
     );
-    let clamped_at = pos(&app, ship);
+    let clamped_distance = pos(&app, ship).distance(pos(&app, rock));
+    // Hands off: the engines would push the rock.
+    app.world_mut()
+        .entity_mut(ship)
+        .insert(ShipInput::default());
     let units = 3;
-    for _ in 0..config.clamp_ticks + config.spin_up_ticks + units * config.unit_ticks {
+    for _ in 0..grip_ticks(&app) + config.spin_up_ticks + units * config.unit_ticks {
         app.update();
     }
     let hold = app.world().get::<Hold>(ship).unwrap().crystals();
     assert_eq!(hold, Crystals::of(CrystalKind::Rare, units));
     let used = units as f32 / config.efficiency;
     assert_eq!(reserve(&app, rock), 100 - used as u32);
+    let distance = pos(&app, ship).distance(pos(&app, rock));
     assert!(
-        pos(&app, ship).distance(clamped_at) < 0.1,
-        "clamped: {} from {clamped_at}",
-        pos(&app, ship)
+        (distance - clamped_distance).abs() < 0.02,
+        "clamped: {distance} m off instead of {clamped_distance}"
     );
 }
 
-/// A full hold stops the drill by itself; it pulls out and the ship is free.
+/// How long the arms take to grip, before the drill starts.
+fn grip_ticks(app: &App) -> u32 {
+    app.world().resource::<ClampConfig>().grip_ticks
+}
+
+fn run_ticks(app: &mut App, ticks: u32) {
+    for _ in 0..ticks {
+        app.update();
+    }
+}
+
+fn is_clamped_without_drilling(app: &App, ship: Entity) -> bool {
+    matches!(
+        clamp(app, ship),
+        Clamp::Clamped {
+            drill: Drill::Idle,
+            ..
+        }
+    )
+}
+
+/// Runs until the drill is done, then checks that the ship stays clamped on until it lets go.
+fn assert_stays_until_a_press_lets_go(app: &mut App, ship: Entity) {
+    run_until(app, 64 * 10, |app| is_clamped_without_drilling(app, ship));
+    run_ticks(app, 64 * 2);
+    assert!(
+        is_clamped_without_drilling(app, ship),
+        "{:?}",
+        clamp(app, ship)
+    );
+    press_drill(app, ship);
+    assert!(matches!(clamp(app, ship), Clamp::Releasing { .. }));
+    let release_ticks = app.world().resource::<ClampConfig>().release_ticks;
+    run_ticks(app, release_ticks + 1);
+    assert_eq!(clamp(app, ship), Clamp::Open);
+    assert_eq!(weld_joints(app), 0, "a free ship has no joint");
+}
+
+/// A full hold stops the drill by itself; the ship stays clamped on until a press.
 #[test]
-fn a_full_hold_stops_the_drill_and_frees_the_ship() {
+fn a_full_hold_stops_the_drill_and_the_ship_stays_on() {
     let (mut app, ship, _) = drilling_setup(CrystalKind::Common, 100);
-    let config = app.world().resource::<DrillConfig>().clone();
     let capacity = crystal_capacity(&app, ship);
     app.world_mut()
         .get_mut::<Hold>(ship)
@@ -1930,22 +1971,26 @@ fn a_full_hold_stops_the_drill_and_frees_the_ship() {
         .set_crystals(common(capacity - 2));
     beam_and_press_drill(&mut app, ship, Steering::default());
     approach_until_clamped(&mut app, ship);
-    run_until(
-        &mut app,
-        config.clamp_ticks + config.spin_up_ticks + 3 * config.unit_ticks,
-        |app| matches!(drill(app, ship), Drill::Releasing { .. }),
-    );
-    assert!(matches!(drill(&app, ship), Drill::Releasing { .. }));
+    assert_stays_until_a_press_lets_go(&mut app, ship);
     assert_eq!(
         app.world().get::<Hold>(ship).unwrap().crystals(),
         common(capacity)
     );
-    for _ in 0..config.release_ticks {
-        app.update();
-    }
-    assert_eq!(drill(&app, ship), Drill::Idle);
-    app.update();
-    assert_eq!(weld_joints(&mut app), 0, "a free ship has no joint");
+}
+
+/// So does a rock that runs dry.
+#[test]
+fn a_dry_rock_stops_the_drill_and_the_ship_stays_on() {
+    let (mut app, ship, rock) = drilling_setup(CrystalKind::Exotic, 4);
+    let efficiency = app.world().resource::<DrillConfig>().efficiency;
+    beam_and_press_drill(&mut app, ship, Steering::default());
+    approach_until_clamped(&mut app, ship);
+    assert_stays_until_a_press_lets_go(&mut app, ship);
+    assert_eq!(reserve(&app, rock), 0);
+    assert_eq!(
+        app.world().get::<Hold>(ship).unwrap().crystals(),
+        Crystals::of(CrystalKind::Exotic, (4.0 * efficiency) as u32)
+    );
 }
 
 /// A press while the ship approaches aborts it at once: the pilot flies again.
@@ -1960,9 +2005,9 @@ fn a_press_aborts_the_approach_at_once() {
     for _ in 0..8 {
         app.update();
     }
-    assert!(matches!(drill(&app, ship), Drill::Approaching { .. }));
+    assert!(matches!(clamp(&app, ship), Clamp::Approaching { .. }));
     press_drill(&mut app, ship);
-    assert_eq!(drill(&app, ship), Drill::Idle);
+    assert_eq!(clamp(&app, ship), Clamp::Open);
     // Its own thrust flies it again.
     app.world_mut().entity_mut(ship).insert(ShipInput {
         steering: Steering::Absolute {
@@ -1981,76 +2026,304 @@ fn a_press_aborts_the_approach_at_once() {
     );
 }
 
-/// A press while clamped pulls the bit and arms back, which takes a moment, then the ship
-/// is free.
+/// A press while drilling pulls the bit back, then opens the arms, then the ship is free.
 #[test]
-fn a_press_while_clamped_releases_the_ship_after_a_moment() {
+fn a_press_while_drilling_releases_the_ship_after_a_moment() {
     let (mut app, ship, _) = drilling_setup(CrystalKind::Common, 100);
-    let config = app.world().resource::<DrillConfig>().clone();
+    let retract_ticks = app.world().resource::<DrillConfig>().retract_ticks;
+    let release_ticks = app.world().resource::<ClampConfig>().release_ticks;
     beam_and_press_drill(&mut app, ship, Steering::default());
     approach_until_clamped(&mut app, ship);
-    for _ in 0..8 {
-        app.update();
-    }
+    let grip_ticks = grip_ticks(&app);
+    run_ticks(&mut app, grip_ticks + 8);
+    assert!(matches!(clamp(&app, ship).drill(), Drill::Drilling { .. }));
     press_drill(&mut app, ship);
-    assert!(matches!(drill(&app, ship), Drill::Releasing { .. }));
+    assert!(matches!(
+        clamp(&app, ship).drill(),
+        Drill::Retracting { .. }
+    ));
     // Another press doesn't cut it short.
     app.update();
     press_drill(&mut app, ship);
-    for _ in 0..config.release_ticks - 4 {
-        app.update();
-    }
-    assert!(drill(&app, ship).is_anchored(), "still pulling out");
-    for _ in 0..4 {
-        app.update();
-    }
-    assert_eq!(drill(&app, ship), Drill::Idle);
+    run_ticks(&mut app, retract_ticks + release_ticks - 4);
+    assert!(clamp(&app, ship).is_welded(), "still letting go");
+    run_ticks(&mut app, 4);
+    assert_eq!(clamp(&app, ship), Clamp::Open);
     app.update();
     assert_eq!(weld_joints(&mut app), 0, "a free ship has no joint");
 }
 
-/// The drill needs the beam on a rock with crystals left, and room in the hold.
+/// A ship clamps onto any rock its beam holds; without crystals or room for them it doesn't
+/// drill, and is neither loud nor exposed.
 #[test]
-fn the_drill_needs_the_beam_on_crystals_and_room_in_the_hold() {
+fn a_ship_clamps_onto_any_rock_and_drills_only_what_it_can_hold() {
     let (mut app, ship, _) = drilling_setup(CrystalKind::Common, 100);
     press_drill(&mut app, ship);
-    assert_eq!(drill(&app, ship), Drill::Idle, "without the beam");
+    assert_eq!(clamp(&app, ship), Clamp::Open, "without the beam");
 
-    let (mut bare, ship, rock) = drilling_setup(CrystalKind::Common, 100);
+    let (mut bare, bare_ship, rock) = drilling_setup(CrystalKind::Common, 100);
     bare.world_mut().entity_mut(rock).remove::<CrystalDeposit>();
-    beam_and_press_drill(&mut bare, ship, Steering::default());
-    assert_eq!(drill(&bare, ship), Drill::Idle, "on bare rock");
-
-    let (mut dry, ship, _) = drilling_setup(CrystalKind::Common, 0);
-    beam_and_press_drill(&mut dry, ship, Steering::default());
-    assert_eq!(drill(&dry, ship), Drill::Idle, "on a rock mined dry");
-
-    let (mut full, ship, _) = drilling_setup(CrystalKind::Common, 100);
-    let capacity = crystal_capacity(&full, ship);
+    let (dry, dry_ship, _) = drilling_setup(CrystalKind::Common, 0);
+    let (mut full, full_ship, _) = drilling_setup(CrystalKind::Common, 100);
+    let capacity = crystal_capacity(&full, full_ship);
     full.world_mut()
-        .get_mut::<Hold>(ship)
+        .get_mut::<Hold>(full_ship)
         .unwrap()
         .set_crystals(common(capacity));
-    beam_and_press_drill(&mut full, ship, Steering::default());
-    assert_eq!(drill(&full, ship), Drill::Idle, "with a full hold");
+    for (what, mut app, ship) in [
+        ("bare rock", bare, bare_ship),
+        ("a rock mined dry", dry, dry_ship),
+        ("a full hold", full, full_ship),
+    ] {
+        beam_and_press_drill(&mut app, ship, Steering::default());
+        approach_until_clamped(&mut app, ship);
+        // Long enough for the beam's exposure and noise to pass, and for a drill to spin up.
+        run_ticks(&mut app, 64 * 4);
+        assert!(
+            is_clamped_without_drilling(&app, ship),
+            "{what}: {:?}",
+            clamp(&app, ship)
+        );
+        let tick = app.world().resource::<SimTick>().0;
+        assert!(
+            app.world().get::<Exposure>(ship).unwrap().until_tick <= tick,
+            "{what}: exposed"
+        );
+        let sight = Sight::default();
+        let noises = app.world().resource::<Noises>();
+        let heard = noises.heard(rock, pos(&app, ship), &sight, 0..tick + 1);
+        assert!(heard.is_none(), "{what}: {heard:?}");
+    }
 }
 
-/// The drill stops when the rock runs dry, and pulls out.
-#[test]
-fn the_drill_stops_when_the_rock_runs_dry() {
-    let (mut app, ship, rock) = drilling_setup(CrystalKind::Exotic, 4);
-    let config = app.world().resource::<DrillConfig>().clone();
+/// A ship below a bare rock of `radius`, its engines `steering` once it is clamped on.
+fn pushing_setup(radius: f32) -> (App, Entity, Entity) {
+    let mut app = empty_app();
+    let ship = spawn_test_ship(&mut app, Vec2::ZERO);
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, radius + 2.5), radius);
+    app.update();
     beam_and_press_drill(&mut app, ship, Steering::default());
     approach_until_clamped(&mut app, ship);
-    for _ in 0..config.clamp_ticks + config.spin_up_ticks + 4 * config.unit_ticks {
-        app.update();
+    run_ticks(&mut app, 64);
+    assert!(is_clamped_without_drilling(&app, ship));
+    (app, ship, rock)
+}
+
+fn body_velocity(app: &App, body: Entity) -> (Vec2, f32) {
+    use avian2d::prelude::{AngularVelocity, LinearVelocity};
+    (
+        app.world().get::<LinearVelocity>(body).unwrap().0,
+        app.world().get::<AngularVelocity>(body).unwrap().0,
+    )
+}
+
+/// The velocity of the common centre of mass of `ship` and `rock`.
+fn common_velocity(app: &App, ship: Entity, rock: Entity) -> Vec2 {
+    let (ship_mass, rock_mass) = (mass(app, ship), mass(app, rock));
+    (body_velocity(app, ship).0 * ship_mass + body_velocity(app, rock).0 * rock_mass)
+        / (ship_mass + rock_mass)
+}
+
+/// Clamped on, full thrust moves ship and rock where the stick points, whichever side of the
+/// rock the ship is on, as fast as the engines' force makes a body of their mass; it never
+/// tears the ship off.
+#[test]
+fn a_clamped_ship_pushes_its_rock_where_the_stick_points() {
+    let secs = 4;
+    for radius in [1.5, 4.0, 10.0] {
+        for thrust in [Vec2::Y, Vec2::X, Vec2::NEG_Y] {
+            let (mut app, ship, rock) = pushing_setup(radius);
+            let before = common_velocity(&app, ship, rock);
+            steer(&mut app, ship, Steering::Absolute { thrust });
+            run_ticks(&mut app, 64 * secs);
+            assert!(
+                is_clamped_without_drilling(&app, ship),
+                "torn off a {radius} m rock: {:?}",
+                clamp(&app, ship)
+            );
+            let force = app.world().get::<ShipStats>(ship).unwrap().forward.force;
+            let expected = thrust * force * secs as f32 / (mass(&app, ship) + mass(&app, rock));
+            let gained = common_velocity(&app, ship, rock) - before;
+            assert!(
+                gained.distance(expected) < 0.15 * expected.length(),
+                "a {radius} m rock pushed {thrust}: {gained} instead of {expected}"
+            );
+            let propulsion = app.world().get::<Propulsion>(ship).unwrap();
+            assert!(propulsion.linear.length() > 0.9, "its engines show");
+            let tick = app.world().resource::<SimTick>().0;
+            assert!(
+                app.world().get::<Exposure>(ship).unwrap().until_tick > tick,
+                "hard thrust exposes it"
+            );
+        }
     }
-    assert_eq!(reserve(&app, rock), 0);
-    assert_eq!(
-        app.world().get::<Hold>(ship).unwrap().crystals(),
-        Crystals::of(CrystalKind::Exotic, (4.0 * config.efficiency) as u32)
+}
+
+/// The strongest engines there are don't tear the ship off either, also not while they swing
+/// the rock round.
+#[test]
+fn the_strongest_engines_do_not_tear_a_clamped_ship_off() {
+    for radius in [1.5, 4.0, 10.0] {
+        for steering in [
+            Steering::Absolute {
+                thrust: Vec2::NEG_Y,
+            },
+            Steering::Absolute { thrust: Vec2::X },
+            Steering::Relative {
+                thrust: Vec2::X,
+                turn: 1.0,
+            },
+        ] {
+            let (mut app, ship, _) = pushing_setup(radius);
+            let mut stats = app.world_mut().get_mut::<ShipStats>(ship).unwrap();
+            stats.forward.force = 300.0;
+            stats.reverse.force = 300.0;
+            stats.strafe.force = 300.0;
+            steer(&mut app, ship, steering);
+            run_ticks(&mut app, 64 * 6);
+            assert!(
+                clamp(&app, ship).is_welded(),
+                "torn off a {radius} m rock by {steering:?}"
+            );
+        }
+    }
+}
+
+/// While drilling, the engines push too.
+#[test]
+fn a_drilling_ship_pushes_its_rock() {
+    let (mut app, ship, rock) = drilling_setup(CrystalKind::Common, 100);
+    beam_and_press_drill(&mut app, ship, Steering::default());
+    approach_until_clamped(&mut app, ship);
+    steer(&mut app, ship, Steering::Absolute { thrust: Vec2::Y });
+    run_ticks(&mut app, 64 * 4);
+    assert!(matches!(clamp(&app, ship).drill(), Drill::Drilling { .. }));
+    assert!(body_velocity(&app, rock).0.y > 1.0);
+    assert!(app.world().get::<Hold>(ship).unwrap().crystals().units() > 0);
+}
+
+/// Only the pilot's own turning turns the rock. The brake stops the rock and its spin; hands
+/// off, the engines are idle.
+#[test]
+fn a_clamped_ship_turns_and_brakes_its_rock() {
+    let (mut app, ship, rock) = pushing_setup(3.0);
+    // Pushed sideways at its rim, the gyros keep it from spinning up as fast as it would.
+    steer(
+        &mut app,
+        ship,
+        Steering::Relative {
+            thrust: Vec2::Y,
+            turn: 1.0,
+        },
     );
-    assert!(!matches!(drill(&app, ship), Drill::Drilling { .. }));
+    run_ticks(&mut app, 64 * 3);
+    let (velocity, spin) = body_velocity(&app, rock);
+    assert!(spin > 0.1, "turned: {spin}");
+    assert!(velocity.length() > 1.0, "pushed: {velocity}");
+
+    steer(&mut app, ship, Steering::default());
+    run_ticks(&mut app, 32);
+    assert_eq!(
+        *app.world().get::<Propulsion>(ship).unwrap(),
+        Propulsion::default(),
+        "hands off"
+    );
+    assert!(body_velocity(&app, rock).1 > 0.1, "it spins on");
+
+    app.world_mut().entity_mut(ship).insert(ShipInput {
+        brake: true,
+        ..default()
+    });
+    app.update();
+    steer(&mut app, ship, Steering::default());
+    run_ticks(&mut app, 64 * 12);
+    let (velocity, spin) = body_velocity(&app, rock);
+    assert!(
+        velocity.length() < 0.01 && spin.abs() < 0.01,
+        "braked: {velocity}, {spin}"
+    );
+    assert_eq!(*app.world().get::<Brake>(ship).unwrap(), Brake::Released);
+    assert!(is_clamped_without_drilling(&app, ship));
+}
+
+/// A rival that beams a clamped ship and pulls tears it off, also while that one thrusts
+/// against its rock.
+#[test]
+fn a_rivals_beam_tears_a_clamped_ship_off() {
+    for thrust in [Vec2::ZERO, Vec2::Y] {
+        let (mut app, ship, _) = pushing_setup(6.0);
+        steer(&mut app, ship, Steering::Absolute { thrust });
+        let at = pos(&app, ship);
+        let rival = spawn_test_ship(&mut app, at - Vec2::Y * 15.0);
+        app.update();
+        app.world_mut().entity_mut(rival).insert(ShipInput {
+            aim: Vec2::Y,
+            beam: true,
+            reel: 1.0,
+            steering: Steering::Absolute {
+                thrust: Vec2::NEG_Y,
+            },
+            ..default()
+        });
+        run_until(&mut app, 64 * 2, |app| clamp(app, ship) == Clamp::Open);
+        assert_eq!(
+            clamp(&app, ship),
+            Clamp::Open,
+            "holds on, thrusting {thrust}"
+        );
+    }
+}
+
+/// Ramming with a rock clamped on: what it hits is hurt as by any thrown rock, credited to the
+/// pusher, which sits behind its rock and takes nothing. A small rock breaks at that speed, as
+/// a thrown one does, and frees the ship; on a big one it holds on.
+#[test]
+fn ramming_with_a_clamped_rock_hurts_the_target_not_the_pusher() {
+    use avian2d::prelude::LinearVelocity;
+    for (radius, survives) in [(2.5, false), (4.0, true)] {
+        let (mut app, ship, rock) = pushing_setup(radius);
+        let ahead = pos(&app, rock) + Vec2::Y * (radius + 8.0);
+        let target = spawn_test_ship(&mut app, ahead);
+        log_impacts(&mut app);
+        for body in [ship, rock] {
+            app.world_mut()
+                .entity_mut(body)
+                .insert(LinearVelocity(Vec2::Y * 16.0));
+        }
+        steer(&mut app, ship, Steering::Absolute { thrust: Vec2::Y });
+        run_ticks(&mut app, 64);
+        let hits = impacts_on(&app, target);
+        let damage: f32 = hits.iter().map(|hit| hit.amount).sum();
+        assert!(damage > 100.0, "{radius} m: breaks a shield: {damage}");
+        assert!(hits.iter().all(|hit| hit.source == Some(ship)), "{hits:?}");
+        assert!(impacts_on(&app, ship).is_empty(), "{radius} m");
+        assert_eq!(app.world().get_entity(rock).is_ok(), survives);
+        assert_eq!(clamp(&app, ship).is_welded(), survives, "{radius} m");
+    }
+}
+
+/// A pilot done drilling lets go by itself, and doesn't use its engines while clamped on.
+#[test]
+fn ai_lets_go_of_a_rock_it_drilled_dry() {
+    let mut app = empty_app();
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 12.0), 4.0);
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    app.update();
+    set_deposit(&mut app, rock, CrystalKind::Common, 40);
+    run_until(&mut app, 64 * 15, |app| clamp(app, ai).is_welded());
+    // The first tick still shows what flew it in.
+    app.update();
+    run_until(&mut app, 64 * 30, |app| {
+        if clamp(app, ai).is_welded() {
+            assert_eq!(
+                *app.world().get::<Propulsion>(ai).unwrap(),
+                Propulsion::default()
+            );
+        }
+        clamp(app, ai) == Clamp::Open
+    });
+    assert_eq!(reserve(&app, rock), 0, "{:?}", clamp(&app, ai));
+    assert_eq!(clamp(&app, ai), Clamp::Open);
 }
 
 /// A rig set on a rock with crystals drills on its own and pushes out a canister each time it holds a
@@ -2099,7 +2372,7 @@ fn a_rig_drills_and_pushes_out_full_canisters() {
         Crystals::of(CrystalKind::Rare, canister_units)
     );
     assert!(pos(&app, rig).distance(rig_at) < 0.1, "still welded on");
-    assert!(!drill(&app, ship).is_anchored(), "the ship stays free");
+    assert!(!clamp(&app, ship).is_welded(), "the ship stays free");
 }
 
 /// A rig needs a rock with crystals where the turret points; refused, it stays in the hold.
@@ -4590,7 +4863,7 @@ fn ai_drills_a_rock() {
     assert!(
         app.world().get::<Hold>(ai).unwrap().crystals().units() >= 3,
         "AI should drill, goal: {goal:?}, drill: {:?}",
-        drill(&app, ai)
+        clamp(&app, ai)
     );
 }
 
@@ -7228,7 +7501,7 @@ fn log_pilot_trouble(app: &mut App) {
           collisions: Collisions,
           mine_config: Res<MineConfig>,
           pilots: Query<
-            (Entity, &AiPilot, &Position, &ShipInput, &Drill),
+            (Entity, &AiPilot, &Position, &ShipInput, &Clamp),
             Without<ShipInactive>,
         >,
           kinds: Query<(
@@ -7294,7 +7567,7 @@ fn log_pilot_trouble(app: &mut App) {
                     .entry((cause, goal_name(pilot.goal)))
                     .or_default() += 1;
             }
-            for (ship, pilot, position, input, drill) in &pilots {
+            for (ship, pilot, position, input, clamp) in &pilots {
                 let goal = goal_name(pilot.goal);
                 let memory = memories.entry(ship).or_default();
                 memory.goal = goal;
@@ -7305,7 +7578,7 @@ fn log_pilot_trouble(app: &mut App) {
                     memory.grappled_at = Some(tick.0);
                     trouble.grappled_ticks += 1;
                 }
-                if *drill != Drill::Idle {
+                if *clamp != Clamp::Open {
                     memory.thrusting_from.clear();
                     continue;
                 }
@@ -7515,14 +7788,14 @@ fn look_at_pilots(app: &mut App) -> Vec<(String, PilotLook)> {
     app.world_mut()
         .run_system_once(
             |surroundings: Surroundings,
-             pilots: Query<(&Name, &Position, &Drill), (With<AiPilot>, Without<ShipInactive>)>| {
+             pilots: Query<(&Name, &Position, &Clamp), (With<AiPilot>, Without<ShipInactive>)>| {
                 pilots
                     .iter()
-                    .map(|(name, position, drill)| {
+                    .map(|(name, position, clamp)| {
                         let cover =
                             surroundings.cover(position.0, false, &SpatialQueryFilter::default());
                         let look = PilotLook {
-                            at_drill: *drill != Drill::Idle,
+                            at_drill: *clamp != Clamp::Open,
                             hidden: surroundings.config.concealment(&cover, 0.0) >= HIDDEN,
                         };
                         (name.to_string(), look)
@@ -11102,15 +11375,15 @@ fn ai_mines_a_rock_from_the_side_no_sentry_covers() {
     set_deposit(&mut app, rock, CrystalKind::Common, 100);
     run_until(&mut app, 64 * 30, |app| {
         assert_eq!(sentry_target(app, sentry), None, "at {}", pos(app, ai));
-        drill(app, ai).is_anchored()
+        clamp(app, ai).is_welded()
     });
     assert_eq!(
-        drill(&app, ai).rock(),
+        clamp(&app, ai).rock(),
         Some(rock),
         "{:?}",
         ai_goal(&app, ai)
     );
-    assert!(drill(&app, ai).is_anchored(), "at {}", pos(&app, ai));
+    assert!(clamp(&app, ai).is_welded(), "at {}", pos(&app, ai));
 }
 
 /// A pilot that drills when a sentry comes to cover it pulls out and goes on where the rock
@@ -11123,15 +11396,15 @@ fn ai_stops_drilling_where_a_sentry_covers_it() {
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
     app.update();
     set_deposit(&mut app, rock, CrystalKind::Common, 200);
-    run_until(&mut app, 64 * 10, |app| drill(app, ai).is_anchored());
-    assert!(drill(&app, ai).is_anchored(), "{:?}", ai_goal(&app, ai));
+    run_until(&mut app, 64 * 10, |app| clamp(app, ai).is_welded());
+    assert!(clamp(&app, ai).is_welded(), "{:?}", ai_goal(&app, ai));
 
     let sentry = spawn_test_sentry(&mut app, mount, Vec2::Y);
-    run_until(&mut app, 64 * 5, |app| !drill(app, ai).is_anchored());
-    assert!(!drill(&app, ai).is_anchored(), "stays under fire");
-    run_until(&mut app, 64 * 20, |app| drill(app, ai).is_anchored());
+    run_until(&mut app, 64 * 5, |app| !clamp(app, ai).is_welded());
+    assert!(!clamp(&app, ai).is_welded(), "stays under fire");
+    run_until(&mut app, 64 * 20, |app| clamp(app, ai).is_welded());
     assert_eq!(
-        drill(&app, ai).rock(),
+        clamp(&app, ai).rock(),
         Some(rock),
         "{:?}",
         ai_goal(&app, ai)

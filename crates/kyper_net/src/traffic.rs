@@ -21,7 +21,7 @@ use kyper_net::interest::Interest;
 use kyper_net::protocol::{
     PlayerId, WireAngularVelocity, WireLinearVelocity, WirePosition, WireRotation,
 };
-use kyper_sim::drill::Drill;
+use kyper_sim::clamp::Clamp;
 use kyper_sim::input::PreviousShipInput;
 use kyper_sim::prelude::*;
 use kyper_sim::rig::MiningRig;
@@ -63,7 +63,7 @@ pub fn plugin(app: &mut App) {
                     count::<Hold>,
                     count::<CanisterMounts>,
                     count::<ItemUse>,
-                    count::<Drill>,
+                    count::<Clamp>,
                     count::<Canister>,
                     count::<Mine>,
                     count::<Seeker>,

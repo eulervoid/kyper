@@ -22,6 +22,7 @@ use crate::asteroid::{Asteroid, AsteroidShape};
 use crate::beam::{BeamConfig, TractorBeam};
 use crate::canister::Canister;
 use crate::canister_mount::CanisterMounts;
+use crate::clamp::Clamp;
 use crate::crystal::CrystalDeposit;
 use crate::drill::Drill;
 use crate::extraction_zone::ExtractionZone;
@@ -193,8 +194,8 @@ struct Cockpit<'a> {
     hold: &'a Hold,
     mounts: &'a CanisterMounts,
     beam: &'a TractorBeam,
-    drill: &'a Drill,
-    /// Whether it held Drill last tick: the drill acts on a fresh press.
+    clamp: &'a Clamp,
+    /// Whether it held Drill last tick: the clamp acts on a fresh press.
     drill_held: bool,
     /// The mining rig it set.
     rig: Option<OwnRig>,
@@ -298,7 +299,7 @@ pub(super) fn fly_to_goals(
             &Weapons,
             (&Hold, &CanisterMounts),
             &TractorBeam,
-            &Drill,
+            &Clamp,
             (&ShipStats, &Mass),
             Has<StationaryFighter>,
         ),
@@ -316,7 +317,7 @@ pub(super) fn fly_to_goals(
         weapons,
         (hold, mounts),
         beam,
-        drill,
+        clamp,
         (stats, mass),
         stationary,
     ) in &mut pilots
@@ -337,7 +338,7 @@ pub(super) fn fly_to_goals(
             hold,
             mounts,
             beam,
-            drill,
+            clamp,
             drill_held: input.drill,
             rig: pilot.rig,
             sense: LootSense {
@@ -417,23 +418,32 @@ pub(super) fn fly_to_goals(
             AiGoal::Wander { point } => wander(&cockpit, &world, &mut next, point),
         };
 
-        // A drill busy on a rock the pilot no longer mines is aborted: a fresh press.
-        let drill_busy = match *drill {
-            Drill::Approaching { .. } | Drill::Drilling { .. } => true,
-            Drill::Idle | Drill::Releasing { .. } => false,
-        };
         let mining = if let AiGoal::Mine { asteroid } | AiGoal::SetRig { rock: asteroid } = goal {
             Some(asteroid)
         } else {
             None
         };
-        if drill_busy && drill.rock() != mining {
+        // A fresh press lets go of a rock the pilot no longer mines, or is done drilling.
+        let lets_go = match *clamp {
+            Clamp::Approaching { .. }
+            | Clamp::Gripping { .. }
+            | Clamp::Clamped {
+                drill: Drill::Drilling { .. },
+                ..
+            } => clamp.rock() != mining,
+            Clamp::Clamped {
+                drill: Drill::Idle | Drill::Retracting { .. },
+                ..
+            } => true,
+            Clamp::Open | Clamp::Releasing { .. } => false,
+        };
+        if lets_go {
             next.drill = !input.drill;
         }
 
-        // Weaving in a fight, it may well stay around one spot. To mine, only a clamped drill
+        // Weaving in a fight, it may well stay around one spot. To mine, only being clamped on
         // is work: the beam may catch the rock where a sentry covers it again and again.
-        let at_work = drill.is_anchored()
+        let at_work = clamp.is_welded()
             || next.beacon
             || matches!(goal, AiGoal::Engage { .. })
             || mining.is_none()
@@ -518,8 +528,11 @@ pub(super) fn fly_to_goals(
             None
         };
 
-        // The drill flies the ship itself.
-        next.steering = if drill_busy || next.brake && course == FlightCourse::STOP {
+        // The approach flies the ship itself, and clamped on its engines would only push the
+        // rock and give it away: it keeps them quiet.
+        let flies_free = *clamp == Clamp::Open;
+        next.brake &= flies_free;
+        next.steering = if !flies_free || next.brake && course == FlightCourse::STOP {
             Steering::Absolute { thrust: Vec2::ZERO }
         } else {
             let enemy_about = pilot
@@ -1283,8 +1296,8 @@ fn salvage(
     course
 }
 
-/// Head for the rock, beam it and press Drill; once the drill is on its way or clamped on,
-/// it flies the ship. If a sentry comes to cover it there, it pulls the drill out.
+/// Head for the rock, beam it and press Drill, which flies the ship in, clamps it on and
+/// drills. If a sentry comes to cover it there, it lets go of the rock.
 fn mine(
     cockpit: &Cockpit,
     world: &FlightWorld,
@@ -1298,17 +1311,27 @@ fn mine(
         return FlightCourse::STOP;
     };
     next.aim = surface.point - here;
-    match *cockpit.drill {
-        Drill::Approaching { .. } | Drill::Drilling { .. } => {
-            // Another press pulls the drill out, to go on where the rock shields it.
+    match *cockpit.clamp {
+        Clamp::Approaching { .. }
+        | Clamp::Gripping { .. }
+        | Clamp::Clamped {
+            drill: Drill::Drilling { .. },
+            ..
+        } => {
+            // Another press lets go, to go on where the rock shields it.
             let is_covered = sentries
                 .iter()
                 .any(|sentry| sentry.reaches(&world.sentry_config, *world.tick, here, 0.0));
             next.drill = is_covered && !cockpit.drill_held;
             FlightCourse::STOP
         }
-        Drill::Releasing { .. } => FlightCourse::STOP,
-        Drill::Idle => {
+        // Done: it lets go whatever its goal ([`fly_to_goals`]).
+        Clamp::Clamped {
+            drill: Drill::Idle | Drill::Retracting { .. },
+            ..
+        }
+        | Clamp::Releasing { .. } => FlightCourse::STOP,
+        Clamp::Open => {
             let station = surface.off(config.mining_standoff);
             let course = cockpit.steer(
                 world,

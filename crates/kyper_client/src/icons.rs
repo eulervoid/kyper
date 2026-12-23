@@ -47,7 +47,7 @@ pub enum Icon {
     NoItem,
     /// Crystals of any kind: a cut gem, tinted in the kind's colour.
     Crystal,
-    Drill(DrillStage),
+    Clamp(ClampStage),
     Signal(SignalIcon),
     Banked,
     Evac(EvacIcon),
@@ -95,7 +95,7 @@ impl Icon {
         match self {
             Icon::Shield | Icon::Hull | Icon::Banked => Vec2::splat(12.0),
             Icon::Thing(_) | Icon::NoItem | Icon::Crystal => Vec2::splat(14.0),
-            Icon::Drill(_) => Vec2::splat(18.0),
+            Icon::Clamp(_) => Vec2::splat(18.0),
             Icon::Signal(_) => Vec2::new(20.0, 12.0),
             Icon::Evac(_) => Vec2::splat(20.0),
             Icon::FaceButton(_) => Vec2::splat(9.0),
@@ -115,7 +115,7 @@ impl Icon {
                 sketch.polygon(&[(2.5, 2.5), (11.5, 2.5), (11.5, 11.5), (2.5, 11.5)]);
             }
             Icon::Crystal => crystal(sketch),
-            Icon::Drill(stage) => drill(sketch, stage),
+            Icon::Clamp(stage) => clamp(sketch, stage),
             Icon::Signal(signal) => eye(sketch, signal),
             Icon::Banked => banked(sketch),
             Icon::Evac(beacon) => evac(sketch, beacon),
@@ -864,10 +864,10 @@ pub fn accent_color(thing: Thing) -> Color {
 /// The flames of engines, jets and rockets.
 const FLAME_COLOR: Color = Color::srgb(1.0, 0.6, 0.25);
 
-/// The drill from the side: the ship's bow at the bottom, nose up, the rock along the top
+/// The clamp and drill from the side: the ship's bow at the bottom, nose up, the rock along the top
 /// (a hatched line, as a surface is drawn), and the clamp arms (hinged, with a claw) and
 /// the bit between.
-fn drill(sketch: &mut Sketch, stage: DrillStage) {
+fn clamp(sketch: &mut Sketch, stage: ClampStage) {
     const NOSE_Y: f32 = 10.0;
     const SHOULDER: Point = (5.0, 14.0);
     const ROCK_Y: f32 = 3.5;
@@ -940,31 +940,36 @@ fn drill(sketch: &mut Sketch, stage: DrillStage) {
         (13.0, 18.0),
     ]);
     match stage {
-        DrillStage::Idle => {
+        ClampStage::Open => {
             sketch.ink = 0.6;
             arms(sketch, (3.2, 17.5), (3.2, 12.0));
         }
-        DrillStage::Approaching => {
+        ClampStage::Approaching => {
             rock(sketch, false);
             chevrons(sketch, true);
             sketch.ink = 0.6;
             arms(sketch, (2.6, 17.0), (2.0, 11.5));
         }
-        DrillStage::Clamping => {
+        ClampStage::Gripping => {
             rock(sketch, true);
             arms(sketch, (1.5, 12.0), (3.0, 7.0));
         }
-        DrillStage::Biting => {
+        ClampStage::Clamped => {
+            rock(sketch, true);
+            arms(sketch, (1.5, 10.0), (4.5, ROCK_Y + 1.2));
+        }
+        // The bit on its way, out or back.
+        ClampStage::Biting | ClampStage::Retracting => {
             rock(sketch, true);
             arms(sketch, (1.5, 10.0), (4.5, ROCK_Y + 1.2));
             bit(sketch, 6.0);
         }
-        DrillStage::Drilling => {
+        ClampStage::Drilling => {
             rock(sketch, true);
             arms(sketch, (1.5, 10.0), (4.5, ROCK_Y + 1.2));
             bit(sketch, 1.0);
         }
-        DrillStage::Releasing => {
+        ClampStage::Releasing => {
             rock(sketch, true);
             arms(sketch, (1.0, 13.0), (0.8, 8.0));
             chevrons(sketch, false);
@@ -1115,14 +1120,15 @@ mod tests {
                 .map(|&module| Icon::Thing(Thing::Module(module)))
                 .collect(),
             [
-                DrillStage::Idle,
-                DrillStage::Approaching,
-                DrillStage::Clamping,
-                DrillStage::Biting,
-                DrillStage::Drilling,
-                DrillStage::Releasing,
+                ClampStage::Open,
+                ClampStage::Approaching,
+                ClampStage::Gripping,
+                ClampStage::Clamped,
+                ClampStage::Biting,
+                ClampStage::Drilling,
+                ClampStage::Releasing,
             ]
-            .map(Icon::Drill)
+            .map(Icon::Clamp)
             .to_vec(),
             [
                 SignalIcon::Hidden,

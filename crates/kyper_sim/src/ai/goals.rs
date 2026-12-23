@@ -29,9 +29,10 @@ use crate::arena::ArenaConfig;
 use crate::asteroid::{Asteroid, AsteroidShape};
 use crate::canister::{Canister, CanisterConfig};
 use crate::canister_mount::CanisterMounts;
+use crate::clamp::Clamp;
 use crate::crystal::{CrystalConfig, CrystalDeposit};
 use crate::decoy::Decoy;
-use crate::drill::{Drill, DrillConfig};
+use crate::drill::DrillConfig;
 use crate::extraction_zone::ExtractionZone;
 use crate::fitting::Fitting;
 use crate::grappler::Grappler;
@@ -82,7 +83,7 @@ pub(crate) struct GoalWorld<'w, 's> {
     salvage_config: Res<'w, SalvageConfig>,
     modules: Res<'w, ModuleConfig>,
     /// Of the ships in sight, how they move and whether they are drilling, as anyone sees.
-    ship_moves: Query<'w, 's, (&'static LinearVelocity, &'static Drill), With<Ship>>,
+    ship_moves: Query<'w, 's, (&'static LinearVelocity, &'static Clamp), With<Ship>>,
     ships: Query<
         'w,
         's,
@@ -171,7 +172,7 @@ struct Situation<'a> {
     crystal_room: u32,
     /// Credits of the crystals it carries, in the hold and on its mounts.
     cargo_credits: f32,
-    drill: &'a Drill,
+    clamp: &'a Clamp,
     salvage: &'a Salvage,
     /// Where the enemies are that it sees or remembers.
     enemies: Vec<Vec2>,
@@ -249,7 +250,7 @@ pub(crate) fn choose_goals(
             Entity,
             &mut AiPilot,
             &Position,
-            (&Hold, &CanisterMounts, &Drill, &Salvage),
+            (&Hold, &CanisterMounts, &Clamp, &Salvage),
             &Weapons,
             &Sight,
             (&Shield, &Health, &ItemUse, &Exposure),
@@ -264,7 +265,7 @@ pub(crate) fn choose_goals(
         ship,
         mut pilot,
         position,
-        (hold, mounts, drill, salvage),
+        (hold, mounts, clamp, salvage),
         weapons,
         sight,
         (shield, health, item_use, exposure),
@@ -347,7 +348,7 @@ pub(crate) fn choose_goals(
             evacuate_fill: config.evacuate_fill * leanings.evacuate_fill,
             crystal_room: hold.room_for_crystals(&world.hold_config),
             cargo_credits: cargo_credits(hold, mounts),
-            drill,
+            clamp,
             salvage,
             enemies,
             enemy: target_enemy(here, sight, weapon, leanings, &world),

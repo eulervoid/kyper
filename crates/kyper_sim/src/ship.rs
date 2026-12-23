@@ -1,16 +1,16 @@
 use avian2d::prelude::*;
-use bevy::prelude::*;
+use bevy::{ecs::query::QueryData, prelude::*};
 use serde::{Deserialize, Serialize};
 
 use crate::beam::{BeamConfig, TractorBeam};
 use crate::canister::CanisterConfig;
 use crate::canister_mount::CanisterMounts;
+use crate::clamp::{Clamp, ClampConfig, ClampPose, approach_thrust};
 use crate::collision_assist::{
     AssistedShip, CollisionAssist, CollisionAssistConfig, assisted_acceleration,
     switch_collision_assist,
 };
 use crate::crystal::Crystals;
-use crate::drill::{ClampPose, Drill, DrillConfig, approach_thrust};
 use crate::fitting::Fitting;
 use crate::guards::GuardShip;
 use crate::health::{Destroyed, Health, Shield};
@@ -31,6 +31,7 @@ use crate::turn_assist::{
     switch_turn_assist,
 };
 use crate::weapon::Weapons;
+use crate::weld::Welded;
 use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
 
 /// A player- or AI-controlled ship. Local forward is `+Y`.
@@ -61,7 +62,7 @@ use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
     Haul,
     Tally,
     BeaconCharge,
-    Drill,
+    Clamp,
     Observable,
     Exposure,
     Sight
@@ -432,12 +433,84 @@ const TOWING_BOOST: f32 = 0.75;
 
 /// Below this speed (m/s) a ship counts as stopped, which releases the brake.
 const STOPPED_SPEED: f32 = 1e-3;
+/// Below this spin (rad/s) so does the rock it is clamped to.
+const STOPPED_SPIN: f32 = 1e-3;
 
+/// A rock a ship may be clamped to, with what its engines have to push. Rocks are never ships,
+/// which `fly_ships` writes to.
+#[derive(QueryData)]
+pub(crate) struct ClampedRock {
+    position: &'static Position,
+    rotation: &'static Rotation,
+    linear_velocity: &'static LinearVelocity,
+    angular_velocity: &'static AngularVelocity,
+    mass: &'static ComputedMass,
+    inertia: &'static ComputedAngularInertia,
+    center_of_mass: &'static ComputedCenterOfMass,
+}
+
+/// What a ship's engines move: the ship alone, or as one with the rock it is clamped to.
+struct PushedBody {
+    /// kg.
+    mass: f32,
+    /// kg·m², about the common centre of mass.
+    inertia: f32,
+    /// From the common centre of mass to the ship's, where its thrust pushes.
+    lever: Vec2,
+}
+
+impl PushedBody {
+    fn ship(mass: f32, inertia: f32) -> Self {
+        Self {
+            mass,
+            inertia,
+            lever: Vec2::ZERO,
+        }
+    }
+
+    /// `ship`, its centre of mass at `ship_center`, welded to `rock`.
+    fn with_rock(ship: Self, ship_center: Vec2, rock: &ClampedRockItem) -> Self {
+        let rock_center = rock.position.0 + *rock.rotation * rock.center_of_mass.0;
+        let rock_mass = rock.mass.value();
+        let mass = ship.mass + rock_mass;
+        let center = (ship_center * ship.mass + rock_center * rock_mass) / mass;
+        Self {
+            mass,
+            inertia: ship.inertia
+                + rock.inertia.value()
+                + ship.mass * ship_center.distance_squared(center)
+                + rock_mass * rock_center.distance_squared(center),
+            lever: ship_center - center,
+        }
+    }
+
+    /// The mass (kg) a force along the unit vector `direction` at the ship finds itself up
+    /// against: less than all of it if it pushes past the centre, which gives way by turning.
+    fn mass_along(&self, direction: Vec2) -> f32 {
+        let arm = self.lever.perp_dot(direction);
+        self.mass / (1.0 + self.mass * arm * arm / self.inertia.max(1e-6))
+    }
+}
+
+/// Fly every ship as its pilot steers.
+///
+/// Clamped to a rock, the engines push ship and rock as one. The hull can't turn by itself
+/// there, so steering means something else than in free flight:
+/// - **Thrust** pushes where it does in free flight: with [`Steering::Absolute`] and
+///   [`Steering::Point`] in the stick's direction, with [`Steering::Relative`] along the hull.
+///   A force moves the common centre of mass its own way wherever it acts, so the rock goes
+///   where the stick points, whichever side of it the ship sits on.
+/// - **The gyros** hold the rock's heading instead of turning the hull into the thrust. That
+///   would swing a heavy rock round for nothing: it is no faster for facing its course. Only
+///   [`Steering::Relative`]'s turn, which the pilot asks for by itself, turns the rock.
+/// - **The brake** stops ship and rock, their spin too.
+/// - **Hands off,** engines and gyros are idle, also when the rock spins: the ship is quiet
+///   and dark while it drills or hides.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn fly_ships(
     config: Res<ShipConfig>,
     beam_config: Res<BeamConfig>,
-    drill_config: Res<DrillConfig>,
+    clamp_config: Res<ClampConfig>,
     assist_config: Res<CollisionAssistConfig>,
     turn_assist_config: Res<TurnAssistConfig>,
     obstacles: Obstacles,
@@ -451,7 +524,7 @@ pub(crate) fn fly_ships(
             &AngularInertia,
             &mut Propulsion,
             &mut Brake,
-            &Drill,
+            &Clamp,
             &ShipControls,
             (&CollisionAssist, &TurnAssist, &mut HullTurn, &Collider),
             Forces,
@@ -459,7 +532,7 @@ pub(crate) fn fly_ships(
         (With<Ship>, Without<ShipInactive>),
     >,
     targets: Query<(&Position, &Rotation)>,
-    rock_motion: Query<(&Position, &Rotation, &LinearVelocity, &AngularVelocity), Without<Ship>>,
+    rocks: Query<ClampedRock, Without<Ship>>,
 ) {
     let dt = time.delta_secs().max(1e-6);
 
@@ -471,7 +544,7 @@ pub(crate) fn fly_ships(
         inertia,
         mut propulsion,
         mut brake,
-        drill,
+        clamp,
         controls,
         (assist, turn_assist, mut hull_turn, collider),
         mut forces,
@@ -504,47 +577,47 @@ pub(crate) fn fly_ships(
             // No direction: keep the heading, just settle the spin.
             None => 0.0,
         };
-        // Drilling: anchored to a rock the engines are idle; approaching it, the ship
-        // flies itself (the player's thrust and brake do nothing), nose to the rock.
-        let approach = match *drill {
-            Drill::Idle => None,
-            Drill::Approaching {
+        // Approaching a rock to clamp onto, the ship flies itself (the player's thrust and
+        // brake do nothing), nose to the rock.
+        let approach = match *clamp {
+            Clamp::Approaching {
                 rock, spot, normal, ..
-            } => rock_motion.get(rock).ok().map(
-                |(rock_position, rock_rotation, rock_velocity, rock_spin)| {
-                    let pose = ClampPose::new(
-                        spot,
-                        normal,
-                        drill_config.standoff(stats),
-                        Isometry2d::new(rock_position.0, Rot2::from(*rock_rotation)),
-                    );
-                    let pose_velocity =
-                        rock_velocity.0 + rock_spin.0 * (pose.position - rock_position.0).perp();
-                    let thrust = approach_thrust(
-                        &drill_config,
-                        forces.position(),
-                        forces.linear_velocity(),
-                        pose,
-                        pose_velocity,
-                        mass.0,
-                        full_thrust,
-                    );
-                    ShipInput {
-                        steering: Steering::Relative {
-                            thrust: forces.rotation().inverse() * thrust,
-                            turn: turn_towards(pose.facing) / max_turn_rate.max(1e-6),
-                        },
-                        brake: false,
-                        ..*input
-                    }
-                },
-            ),
-            Drill::Drilling { .. } | Drill::Releasing { .. } => {
-                *propulsion = Propulsion::default();
-                hull_turn.set_if_neq(HullTurn::Free);
-                continue;
-            }
+            } => rocks.get(rock).ok().map(|rock| {
+                let pose = ClampPose::new(
+                    spot,
+                    normal,
+                    clamp_config.standoff(stats),
+                    Isometry2d::new(rock.position.0, Rot2::from(*rock.rotation)),
+                );
+                let pose_velocity = rock.linear_velocity.0
+                    + rock.angular_velocity.0 * (pose.position - rock.position.0).perp();
+                let thrust = approach_thrust(
+                    &clamp_config,
+                    forces.position(),
+                    forces.linear_velocity(),
+                    pose,
+                    pose_velocity,
+                    mass.0,
+                    full_thrust,
+                );
+                ShipInput {
+                    steering: Steering::Relative {
+                        thrust: forces.rotation().inverse() * thrust,
+                        turn: turn_towards(pose.facing) / max_turn_rate.max(1e-6),
+                    },
+                    brake: false,
+                    ..*input
+                }
+            }),
+            Clamp::Open
+            | Clamp::Gripping { .. }
+            | Clamp::Clamped { .. }
+            | Clamp::Releasing { .. } => None,
         };
+        // A brake left on would brake the rock once clamped.
+        if approach.is_some() {
+            brake.set_if_neq(Brake::Released);
+        }
         let input = approach.as_ref().unwrap_or(input);
         // Thrust in the hull's frame, pushed by the engines that point that way: the main
         // engine forwards, the retros backwards, the side jets sideways.
@@ -627,7 +700,49 @@ pub(crate) fn fly_ships(
                 HullTurn::Blocked => (0.0, HullTurn::Blocked),
             }
         };
+        // Clamped on, the engines move the rock with the ship.
+        let ship_alone = PushedBody::ship(mass.0, inertia);
+        let clamped_to = clamp.weld().and_then(|weld| rocks.get(weld.asteroid).ok());
+        let pushed = match &clamped_to {
+            None => ship_alone,
+            Some(rock) => {
+                let center = forces.position() + forces.rotation() * stats.center_of_mass;
+                PushedBody::with_rock(ship_alone, center, rock)
+            }
+        };
+
+        // Brake: decelerate against the world frame without overshooting zero. Holding
+        // the button engages it every tick rather than only on the press, so a held
+        // brake works as before: it holds the ship still and brakes again after thrust.
+        let v = forces.linear_velocity();
+        // Only a rock needs its spin braked: a free hull settles its own.
+        let spinning_rock = clamped_to.is_some() && omega.abs() > STOPPED_SPIN;
+        let moving = v.length() > STOPPED_SPEED || spinning_rock;
+        let thrusting = input.steering.thrust_strength() > config.brake_cancel_thrust;
+        let engaged = (input.brake || *brake == Brake::Engaged) && moving && !thrusting;
+        brake.set_if_neq(if engaged {
+            Brake::Engaged
+        } else {
+            Brake::Released
+        });
+
+        // Turn the hull; clamped on, turn the rock with it, or steady it: see above.
+        let inertia_share = inertia / pushed.inertia;
+        let turn_controller = match &clamped_to {
+            None => turn_controller,
+            Some(_) => {
+                let max_acceleration = turn_controller.max_acceleration * inertia_share;
+                TurnController {
+                    max_acceleration,
+                    max_rate: config.top_turn_rate(max_acceleration),
+                    ..turn_controller
+                }
+            }
+        };
         let (target_rate, turn_outcome) = match input.steering {
+            Steering::Absolute { .. } | Steering::Point { .. } if clamped_to.is_some() => {
+                (0.0, HullTurn::Free)
+            }
             Steering::Absolute { thrust }
             | Steering::Point {
                 thrust,
@@ -637,36 +752,35 @@ pub(crate) fn fly_ships(
                 heading: PointHeading::Hold,
                 ..
             } => (0.0, HullTurn::Free),
-            Steering::Relative { turn, .. } => (turn * max_turn_rate, HullTurn::Free),
+            Steering::Relative { turn, .. } => (turn * turn_controller.max_rate, HullTurn::Free),
         };
         hull_turn.set_if_neq(turn_outcome);
+        let gyros_work =
+            clamped_to.is_none() || engaged || thrust != Vec2::ZERO || target_rate != 0.0;
+        // Off-centre thrust turns the ship too; the gyros and jets make up the difference.
         let thrust_accel = thrust_torque / inertia.max(1e-6);
-        let turning = turn_controller.acceleration(target_rate, omega, thrust_accel);
-        forces.apply_angular_acceleration(thrust_accel + turning);
-
-        // Brake: decelerate against the world frame without overshooting zero. Holding
-        // the button engages it every tick rather than only on the press, so a held
-        // brake works as before: it holds the ship still and brakes again after thrust.
-        let v = forces.linear_velocity();
-        let moving = v.length() > STOPPED_SPEED;
-        let thrusting = input.steering.thrust_strength() > config.brake_cancel_thrust;
-        let engaged = (input.brake || *brake == Brake::Engaged) && moving && !thrusting;
-        brake.set_if_neq(if engaged {
-            Brake::Engaged
+        let turning = if gyros_work {
+            let swing = thrust_accel * inertia_share
+                + pushed.lever.perp_dot(thrust * full_thrust) / pushed.inertia.max(1e-6);
+            turn_controller.acceleration(target_rate, omega, swing)
         } else {
-            Brake::Released
-        });
+            0.0
+        };
+        forces.apply_angular_acceleration(thrust_accel + turning / inertia_share);
+
         let mut brake_accel = Vec2::ZERO;
-        // The brake's force stops an empty ship at `brake_accel`, a loaded one slower.
-        let full_brake = config.brake_accel * stats.mass / mass.0.max(1e-6);
-        if engaged {
+        // The brake's force stops an empty ship at `brake_accel`, a loaded one slower, and one
+        // clamped to a rock slower still.
+        let braked_mass = pushed.mass_along(v.normalize_or_zero());
+        let full_brake = config.brake_accel * stats.mass / braked_mass.max(1e-6);
+        if engaged && v != Vec2::ZERO {
             let max_dv = full_brake * dt;
             brake_accel = if v.length() <= max_dv {
                 -v / dt
             } else {
                 -v.normalize() * full_brake
             };
-            forces.apply_linear_acceleration(brake_accel);
+            forces.apply_linear_acceleration(brake_accel * (braked_mass / mass.0));
         }
 
         // The brake counts as thrust of the same strength.
@@ -674,10 +788,10 @@ pub(crate) fn fly_ships(
         let mut linear = thrust + brake_fraction;
 
         // The assist takes over from the pilot's thrust and brake where they lead into an
-        // obstacle. What the beam holds is no obstacle, and a drill's approach flies in
-        // closer than it allows.
-        let assisted = match (assist, drill) {
-            (CollisionAssist::On, Drill::Idle) => {
+        // obstacle. What the beam holds is no obstacle. An approach to clamp on flies in
+        // closer than it allows; clamped on, the ship pushes its rock wherever it likes.
+        let assisted = match (assist, clamp) {
+            (CollisionAssist::On, Clamp::Open) => {
                 let ship = AssistedShip {
                     collider,
                     position: forces.position(),
@@ -692,7 +806,10 @@ pub(crate) fn fly_ships(
             (CollisionAssist::Off, _)
             | (
                 CollisionAssist::On,
-                Drill::Approaching { .. } | Drill::Drilling { .. } | Drill::Releasing { .. },
+                Clamp::Approaching { .. }
+                | Clamp::Gripping { .. }
+                | Clamp::Clamped { .. }
+                | Clamp::Releasing { .. },
             ) => None,
         };
         if let Some((acceleration, asked)) = assisted {
@@ -701,7 +818,7 @@ pub(crate) fn fly_ships(
         }
         propulsion.set_if_neq(Propulsion {
             linear: linear.clamp_length_max(1.0),
-            angular: turning / max_accel.max(1e-6),
+            angular: turning / turn_controller.max_acceleration.max(1e-6),
         });
     }
 }

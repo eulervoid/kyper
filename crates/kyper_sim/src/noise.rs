@@ -13,7 +13,8 @@ use avian2d::prelude::*;
 use bevy::prelude::*;
 
 use crate::beam::TractorBeam;
-use crate::drill::{Drill, DrillConfig};
+use crate::clamp::Clamp;
+use crate::drill::DrillConfig;
 use crate::explosion::Explosion;
 use crate::health::ShieldBroken;
 use crate::input::ShipInput;
@@ -165,7 +166,7 @@ pub(crate) fn make_noises(
     mut noises: ResMut<Noises>,
     mut broken: MessageReader<ShieldBroken>,
     ships: Query<
-        (Entity, &Position, &Propulsion, &ShipInput, &Weapons, &Drill),
+        (Entity, &Position, &Propulsion, &ShipInput, &Weapons, &Clamp),
         (With<Ship>, Without<ShipInactive>),
     >,
     rigs: Query<(Entity, &Position, &MiningRig)>,
@@ -173,14 +174,14 @@ pub(crate) fn make_noises(
     positions: Query<&Position>,
 ) {
     noises.0.retain(|noise| tick.0 < noise.tick + NOISE_TICKS);
-    for (ship, position, propulsion, input, weapons, drill) in &ships {
+    for (ship, position, propulsion, input, weapons, clamp) in &ships {
         if propulsion.linear.length() > light_config.exposure_thrust {
             noises.make(NoiseKind::Engine, ship, position.0, *tick);
         }
         if weapons.fires_mining_laser(input) {
             noises.make(NoiseKind::MiningLaser, ship, position.0, *tick);
         }
-        if drill.bites(tick.0, &drill_config) {
+        if clamp.drill().bites(tick.0, &drill_config) {
             noises.make(NoiseKind::Drill, ship, position.0, *tick);
         }
     }

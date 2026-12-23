@@ -11,6 +11,7 @@ use super::{GoalWorld, Situation, rigs};
 use crate::TICK_HZ;
 use crate::ai::{AiGoal, Leanings};
 use crate::canister::Canister;
+use crate::clamp::Clamp;
 use crate::drill::Drill;
 use crate::pickup::Pickup;
 use crate::salvage::{Derelict, HatchContents, Loot, Salvage, SpotState};
@@ -174,13 +175,11 @@ fn is_open(job: &Job, situation: &Situation, world: &GoalWorld) -> bool {
     !gave_up && !covered
 }
 
-/// Whether the pilot has its drill clamped on or a hatch half open for its goal: leaving
+/// Whether the pilot is clamped on and drilling, or has a hatch half open, for its goal: leaving
 /// now would waste that.
 pub(super) fn work_begun(situation: &Situation) -> bool {
     match situation.goal {
-        AiGoal::Mine { asteroid } => {
-            situation.drill.is_anchored() && situation.drill.rock() == Some(asteroid)
-        }
+        AiGoal::Mine { asteroid } => rock_at_work(situation.clamp) == Some(asteroid),
         AiGoal::Salvage { body } => opening_hatch(situation, body),
         AiGoal::Idle
         | AiGoal::ShootSeeker { .. }
@@ -416,6 +415,25 @@ fn hatches(
     (sealed * expected + wanted, secs)
 }
 
+/// The rock a pilot drills, or is about to as its arms grip it.
+fn rock_at_work(clamp: &Clamp) -> Option<Entity> {
+    match clamp {
+        Clamp::Gripping { weld, .. }
+        | Clamp::Clamped {
+            weld,
+            drill: Drill::Drilling { .. },
+            ..
+        } => Some(weld.asteroid),
+        Clamp::Open
+        | Clamp::Approaching { .. }
+        | Clamp::Clamped {
+            drill: Drill::Idle | Drill::Retracting { .. },
+            ..
+        }
+        | Clamp::Releasing { .. } => None,
+    }
+}
+
 /// The rock that pays the pilot best to drill itself, leaving out `except`.
 pub(super) fn best_rock_to_drill(
     situation: &Situation,
@@ -439,10 +457,7 @@ fn drilling(
     spare_secs: f32,
 ) -> impl Iterator<Item = (Entity, Job)> {
     let (config, drill_config) = (&world.config, &world.drill_config);
-    let clamped = match *situation.drill {
-        Drill::Drilling { .. } => situation.drill.rock(),
-        Drill::Idle | Drill::Approaching { .. } | Drill::Releasing { .. } => None,
-    };
+    let clamped = rock_at_work(situation.clamp);
     let unit_secs = drill_config.unit_ticks as f32 / TICK_HZ as f32;
     world
         .asteroids

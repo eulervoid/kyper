@@ -614,7 +614,7 @@ A ship can launch a **probe** along its aim: a small body that scans its surroun
 - **Steering** (`ai/steering.rs`, `Airspace::steer`, shared with the Guards' ships and scouts): a pilot's goal gives it the velocity it wants (`FlightCourse`). It plays that course 1.8 s forward, as wide as its hull and as sluggish as its loaded ship, against the rocks as they move, the megastructure, wrecks, and the nests and mines it sees. If the course is clear it flies it, otherwise the clear one of 18 directions (or stopping) that turns the least. It leaves 1.5 m (`rock_margin`) at cruise speed and less when slow, so it can still pick something off a rock. Mines it passes outside their trigger radius plus 2.5 m (`mine_margin`), and gets straight away from when inside.
 - **Sentries** (`ai/sentries.rs`): AI pilots (not the Guards) remember each sentry they saw for 40 s (`sentry_memory_ticks`). Its reach (32 m, 3 m of margin, its field of fire as its rock turns, no rock between) counts in steering like a wide detour, and a pilot takes no job at a pickup, wreck, rig or vein, and stashes in no loose canister, that a sentry covers or will turn to within 20 s (`errand_secs`); a rock with a sentry on it is mined from its far side.
 - **Drones** (`AiGoal::ShootDrone`): after its reaction time a pilot shoots a grappler that holds it (before everything but a seeker or a scout) or, with no enemy in sight, comes for it within 35 m (`grappler_range`), backing away from it, or once held, from the rock it is dragged to. A scavenger towing crystals it has room for, within 40 m, it shoots down before looking into noises (goal 5), unless it is leaving, then collects them. It leaves scavengers with canisters alone. Close up it uses another weapon than the grenade launcher, if it has one.
-- **Getting unstuck** (`ai/progress.rs`): a pilot that wants to move but stays within 3 m of a spot for 2 s (`stuck_ticks`) turns off its course for 1 s, left, right, then backwards. After four such tries, or 20 s (`give_up_ticks`) without getting nearer to an errand's target or to work there, it gives the errand up and leaves its target alone for 45 s (`given_up_ticks`).
+- **Getting unstuck** (`ai/progress.rs`): a pilot that wants to move but stays within 3 m of a spot for 2 s (`stuck_ticks`) turns off its course for 1 s, left, right, then backwards. After four such tries, or 20 s (`give_up_ticks`) without getting nearer to an errand's target or to work there (at a vein only a clamped drill is work, as the beam may catch the rock beside a vein it can't reach), it gives the errand up and leaves its target alone for 45 s (`given_up_ticks`).
 - **Routes** (`ai/routes.rs`, `RouteMap::route`): the length of a way through the megastructure's openings, and how many metres of it lie in the reach of the sentries and enemies the pilot knows of. Choosing a zone uses it (goal 4).
 - **Temperaments** (`ai/temperament.rs`): each AI ship of a match has one, so rivals differ. They are dealt from the match seed like cards (`AiConfig::temperaments`), none twice before all four are out. A temperament adds no behaviour: it multiplies some of the weights above (`Leanings`, in `AiConfig`). Nothing labels the ship; a player tells by what it does and flies.
   - *Prospector*: veins and rigs pay more for it, wrecks and raids less. It leaves with less aboard, runs from an even fight and soon stops searching.
@@ -635,67 +635,65 @@ A ship can launch a **probe** along its aim: a small body that scans its surroun
   - *Probe*: to where it lost the enemy it fought, or with a full hold to the zone it heads for, if a ship could hide there from it. A basic probe needs a clear way there, a drone probe the spot within its scan range of where it holds. One at a time, and none while pings still track somebody.
   - *Mining rig*: the last two jobs of goal 7. One in four starts with one (starting gear, above); wrecks hold none (§6.7), so otherwise they only get one off a destroyed ship.
 - The lobby roster fills the match's ships (4 by default) with AI for every slot no local player took, so one player faces 3 AI ships (`MatchSettings::ai_count`).
-- **Scorecard** (`ai_scorecard` in `kyper_sim/tests/headless.rs`): `cargo test --release --workspace ai_scorecard -- --ignored --nocapture` plays seeds 1–16 (`KYPER_SCORECARD_SEEDS=<n>` for another count, `KYPER_SCORECARD_RIG_CHANCE=<0..1>` for other odds of a starting rig) as real matches: 4 AI ships, the default 5 minutes, the megastructure and the Guards on the clock, as many at once as the machine has cores (about 50 s on 14 cores). It prints one table: the mean, spread (sd) and range over the seeds of the credits banked per pilot, the pilots' fates (out, destroyed by the Guards, by rivals or by the arena, which is hazards, rocks, the warp and own blasts, stranded at time-out; they add up to 100 %), how many were destroyed on the way out, the rivals and Guards the AI destroyed, the rigs it set, the canisters each pushed out and who fetched them, the match length, how often pilots hit rocks (hard enough to hurt) or bump into them, how long they stall (3 s of thrust for less than 3 m, not at the drill) and are held by grapplers, each per pilot and minute in play, and the share of pilot-ticks on each goal. A second table compares the temperaments; every match has one pilot of each. Below the tables it lists hits, ships destroyed, bumps and stalls by cause and by the goal the pilot was on, and the Guards' own rock hits. `KYPER_SCORECARD_DETAIL=1` adds each seed's numbers. Same seeds play the same match every run, so the table moves only when the AI (or the world it plays in) does; a single match diverges too much from the next to judge a change by, so judge by the table: with 16 seeds, the mean moves by chance about sd / 4 (±12 credits, ±7 % out). Baseline (2026-12-23, seeds 1–96, once pilots used the dark; "before" is the mean of the same seeds without it):
+- **Scorecard** (`ai_scorecard` in `kyper_sim/tests/headless.rs`): `cargo test --release --workspace ai_scorecard -- --ignored --nocapture` plays seeds 1–16 (`KYPER_SCORECARD_SEEDS=<n>` for another count, `KYPER_SCORECARD_RIG_CHANCE=<0..1>` for other odds of a starting rig, `KYPER_SCORECARD_GUARDS=absent` without Guards, `KYPER_SCORECARD_PLAYER=1` with a stand-in player in place of one AI ship) as real matches: 4 AI ships, the default 5 minutes, the megastructure and the Guards on the clock, as many at once as the machine has cores (about 50 s on 14 cores). It prints one table: the mean, spread (sd) and range over the seeds of the credits banked per pilot, the pilots' fates (out, destroyed by the Guards, by rivals or by the arena, which is hazards, rocks, the warp and own blasts, stranded at time-out; they add up to 100 %), how many were destroyed on the way out, the rivals and Guards the AI destroyed, the rigs it set, the canisters each pushed out and who fetched them, the match length, how often pilots hit rocks (hard enough to hurt) or bump into them, how long they stall (3 s of thrust for less than 3 m, not at the drill) and are held by grapplers, each per pilot and minute in play, and the share of pilot-ticks on each goal. A second table compares the temperaments; every match has one pilot of each. Below the tables it lists hits, ships destroyed, bumps and stalls by cause and by the goal the pilot was on, and the Guards' own rock hits. `KYPER_SCORECARD_DETAIL=1` adds each seed's numbers. Same seeds play the same match every run, so the table moves only when the AI (or the world it plays in) does; a single match diverges too much from the next to judge a change by, so judge by the table: with 16 seeds, the mean moves by chance about sd / 4 (±12 credits, ±7 % out). Measured on 2026-12-23 (seeds 1–16, mean and in brackets the spread), against the pilots before they were reworked ("AI 1": the fixed ladder of goals, on that day's world), with the Guards and without them:
 
-  | | before | mean | sd | min | max |
-  |---|---:|---:|---:|---:|---:|
-  | credits banked per pilot | 70.9 | 76.5 | 51.1 | 0.0 | 201.2 |
-  | pilots out | 51.3 % | 56.2 % | 24.6 % | 0.0 % | 100.0 % |
-  | destroyed by the Guards | 21.6 % | 19.0 % | 18.0 % | 0.0 % | 50.0 % |
-  | destroyed by rivals | 24.5 % | 20.8 % | 18.4 % | 0.0 % | 75.0 % |
-  | destroyed by the arena | 2.6 % | 3.6 % | 8.9 % | 0.0 % | 25.0 % |
-  | stranded at time-out | 0.0 % | 0.3 % | 2.6 % | 0.0 % | 25.0 % |
-  | destroyed on the way out | 10.2 % | 10.9 % | 16.5 % | 0.0 % | 50.0 % |
-  | rivals destroyed by AI | 1.0 | 0.8 | 0.7 | 0.0 | 3.0 |
-  | Guards destroyed by AI | 1.2 | 1.3 | 1.4 | 0.0 | 7.0 |
-  | rigs set by AI | 0.6 | 0.6 | 0.8 | 0.0 | 3.0 |
-  | match length (s) | 168.6 | 175.1 | 42.8 | 100.0 | 300.0 |
-  | rock hits /min | 0.0 | 0.0 | 0.0 | 0.0 | 0.2 |
-  | rock bumps /min | 0.1 | 0.1 | 0.2 | 0.0 | 0.8 |
-  | seconds stalled /min | 0.1 | 0.1 | 0.3 | 0.0 | 1.5 |
-  | seconds grappled /min | 0.6 | 0.6 | 0.5 | 0.0 | 2.3 |
-  | time on mine | 38.8 % | 41.5 % | 11.7 % | 13.6 % | 70.0 % |
-  | time on call transport | 7.9 % | 8.6 % | 4.9 % | 0.0 % | 29.7 % |
-  | time on salvage | 7.8 % | 8.4 % | 3.6 % | 0.7 % | 17.9 % |
-  | time on search | 9.5 % | 7.7 % | 4.6 % | 0.7 % | 25.7 % |
-  | time on engage | 9.5 % | 7.3 % | 4.8 % | 0.0 % | 29.1 % |
-  | time on wander | 5.4 % | 6.9 % | 5.8 % | 0.0 % | 27.1 % |
-  | time on flee | 8.2 % | 6.8 % | 4.9 % | 0.0 % | 21.4 % |
-  | time on evacuate | 5.9 % | 6.0 % | 3.5 % | 0.0 % | 26.5 % |
-  | time on set rig | 1.6 % | 1.8 % | 2.7 % | 0.0 % | 12.3 % |
-  | time on shoot drone | 1.8 % | 1.8 % | 1.0 % | 0.0 % | 5.6 % |
-  | time on collect | 1.1 % | 1.0 % | 1.4 % | 0.0 % | 8.3 % |
-  | time on shoot scout | 0.9 % | 1.0 % | 0.9 % | 0.0 % | 5.0 % |
-  | time on tend rig | 1.0 % | 0.8 % | 1.7 % | 0.0 % | 8.2 % |
-  | time on shoot seeker | 0.3 % | 0.3 % | 0.3 % | 0.0 % | 1.4 % |
-  | time on ambush | – | 0.1 % | 0.2 % | 0.0 % | 1.9 % |
-  | time on stash | 0.1 % | 0.1 % | 0.3 % | 0.0 % | 2.4 % |
-  | time on take cover | 0.0 % | 0.0 % | 0.1 % | 0.0 % | 0.6 % |
+  | | AI 1, Guards | now, Guards | AI 1, no Guards | now, no Guards |
+  |---|---:|---:|---:|---:|
+  | credits banked per pilot | 11.8 (13.4) | 76.8 (46.0) | 56.6 (48.9) | 109.0 (60.1) |
+  | pilots out | 14.1 % (15.7) | 62.5 % (27.4) | 29.7 % (20.9) | 78.1 % (27.2) |
+  | destroyed by the Guards | 17.2 % (17.6) | 15.6 % (15.5) | 0.0 % (0.0) | 0.0 % (0.0) |
+  | destroyed by rivals | 12.5 % (18.3) | 21.9 % (20.2) | 12.5 % (20.4) | 20.3 % (22.8) |
+  | destroyed by the arena | 54.7 % (29.2) | 0.0 % (0.0) | 51.6 % (24.9) | 1.6 % (6.2) |
+  | stranded at time-out | 1.6 % (6.2) | 0.0 % (0.0) | 6.2 % (14.4) | 0.0 % (0.0) |
+  | destroyed on the way out | – | 7.8 % (12.0) | – | 0.0 % (0.0) |
+  | rivals destroyed by AI | 0.5 (0.7) | 0.9 (0.8) | 0.5 (0.8) | 0.8 (0.9) |
+  | Guards destroyed by AI | 0.9 (1.5) | 0.7 (1.0) | 0.0 (0.0) | 0.0 (0.0) |
+  | rigs set by AI | – | 0.3 (0.6) | – | 0.4 (0.6) |
+  | match length (s) | 169.2 (51.9) | 159.9 (41.0) | 212.3 (67.7) | 180.7 (50.5) |
+  | rock hits /min | – | 0.0 (0.0) | – | 0.0 (0.0) |
+  | rock bumps /min | – | 0.1 (0.1) | – | 0.1 (0.1) |
+  | seconds stalled /min | – | 0.0 (0.1) | – | 0.0 (0.1) |
+  | seconds grappled /min | – | 0.5 (0.3) | – | 0.5 (0.3) |
+  | time on mine | 50.5 % (14.2) | 40.8 % (13.4) | 58.0 % (14.5) | 42.0 % (12.8) |
+  | time on salvage | 8.5 % (7.0) | 12.5 % (4.6) | 8.5 % (6.2) | 12.7 % (4.3) |
+  | time on call transport | 7.3 % (8.9) | 9.9 % (5.8) | 8.5 % (8.8) | 11.9 % (5.3) |
+  | time on engage | 4.0 % (4.4) | 6.4 % (5.6) | 2.0 % (3.2) | 4.4 % (4.8) |
+  | time on flee | 9.3 % (8.5) | 6.4 % (7.1) | 4.8 % (5.4) | 4.6 % (5.6) |
+  | time on evacuate | 2.5 % (2.6) | 6.2 % (3.0) | 3.6 % (2.2) | 7.3 % (2.2) |
+  | time on search | 13.9 % (11.7) | 6.1 % (4.1) | 11.0 % (11.0) | 5.8 % (3.2) |
+  | time on wander | 1.6 % (2.1) | 5.0 % (4.2) | 2.1 % (3.4) | 5.1 % (4.7) |
+  | time on collect | 0.9 % (1.6) | 1.8 % (1.9) | 0.8 % (1.5) | 1.3 % (1.6) |
+  | time on shoot drone | – | 1.7 % (0.9) | – | 1.7 % (0.9) |
+  | time on set rig | – | 1.2 % (2.2) | – | 1.2 % (2.0) |
+  | time on tend rig | – | 0.8 % (2.4) | – | 1.6 % (2.9) |
+  | time on shoot scout | 1.0 % (1.4) | 0.7 % (0.7) | – | – |
+  | time on shoot seeker | 0.6 % (0.6) | 0.3 % (0.3) | 0.5 % (0.5) | 0.3 % (0.3) |
+  | time on ambush | – | 0.1 % (0.2) | – | 0.1 % (0.2) |
+  | time on take cover | – | 0.0 % (0.1) | – | 0.0 % (0.0) |
 
-  A few more pilots get out (+5 ± 4 %, one standard error) and bank more (+6 ± 7 credits), but both are within chance; against the pilots before they timed the charge cannon, on the same seeds, it was +11 ± 4 % and +17 ± 7 credits. *Destroyed on the way out* counts a pilot from when it goes to call its transport, a fight or a flight on the way there included. Using the dark didn't move it. Nearly all who are lost are still destroyed by other ships while they flee (137 of 167, before 164 of 187). Ambushes are rare (0.1 % of the time): a pilot is seldom dark and quiet just when a rival comes by. Ticks take no longer than before.
+  Pilots get out four times as often as before and bank six times as much, without Guards two and a half times as often and twice as much. Rocks, hazards and the clock, which took over half of them, take next to none. Not all of it need be the pilots' doing, as the world changed a little meanwhile, too (rigs, §6.4). What got worse: rivals destroy more of them (21.9 % against 12.5 %, 1.4 standard errors, and one without Guards, so it may be chance), probably since those who used to die on rocks now live to meet each other, and fight more (`engage`). Of 24 ships destroyed by other ships 22 were fleeing. The Guards' share is the same, though pilots live through more of their match. Pilots also wander more (5 % of the time), as they leave alone what they gave up on or a sentry covers. Ticks take no longer: 1.2–1.6 ms against 1.6–1.8 ms (seeds 1–4 on 4 threads).
 
-  By temperament (2026-12-23, seeds 1–16, so 16 pilots of each; ± one standard error):
+  By temperament (the same matches with Guards, so 16 pilots of each; ± one standard error):
 
   | | Prospector | Scavenger | Hunter | Ghost |
   |---|---:|---:|---:|---:|
-  | credits banked | 95 ± 23 | 73 ± 20 | 80 ± 27 | 68 ± 30 |
-  | out | 81 ± 10 % | 63 ± 12 % | 56 ± 12 % | 50 ± 13 % |
-  | destroyed by the Guards | 0 % | 38 ± 12 % | 31 ± 12 % | 19 ± 10 % |
-  | destroyed by rivals | 19 ± 10 % | 0 % | 13 ± 8 % | 31 ± 12 % |
-  | ships destroyed | 0.12 | 0.75 | 0.50 | 0.38 |
-  | hidden under way | 6.9 % | 5.4 % | 5.1 % | 9.3 % |
-  | hidden at the drill | 37.3 % | 29.5 % | 15.9 % | 28.3 % |
-  | time on mine | 52.7 % | 30.1 % | 51.7 % | 41.0 % |
-  | time on set and tend rig | 2.5 % | 0.0 % | 0.0 % | 0.0 % |
-  | time on salvage | 9.2 % | 28.7 % | 7.8 % | 5.0 % |
-  | time on engage | 0.9 % | 8.3 % | 8.3 % | 7.9 % |
-  | time on search | 3.6 % | 5.3 % | 8.4 % | 7.2 % |
+  | credits banked | 80.5 ± 24.0 | 104.6 ± 29.9 | 71.4 ± 23.8 | 50.6 ± 22.6 |
+  | out | 68.8 ± 11.6 % | 68.8 ± 11.6 % | 62.5 ± 12.1 % | 50.0 ± 12.5 % |
+  | destroyed by the Guards | 18.8 ± 9.8 % | 12.5 ± 8.3 % | 12.5 ± 8.3 % | 18.8 ± 9.8 % |
+  | destroyed by rivals | 12.5 ± 8.3 % | 18.8 ± 9.8 % | 25.0 ± 10.8 % | 31.2 ± 11.6 % |
+  | ships destroyed | 0.12 | 0.31 | 0.81 | 0.31 |
+  | hidden under way | 8.4 % | 6.0 % | 4.6 % | 9.2 % |
+  | hidden at the drill | 32.2 % | 22.3 % | 24.4 % | 32.8 % |
+  | time on mine | 47.0 % | 31.5 % | 43.3 % | 40.6 % |
+  | time on salvage | 7.4 % | 29.5 % | 5.7 % | 5.9 % |
+  | time on engage | 1.8 % | 3.5 % | 12.1 % | 6.8 % |
+  | time on search | 4.6 % | 4.4 % | 9.4 % | 6.6 % |
 
-  *Hidden* is where pilots reckon a quiet ship is: in a shadow or thick fog. All four get out at least half the time. The prospector banks most and gets out most often, but with 16 pilots each that isn't clear of chance. All pilots together: 79.1 credits (sd 48), 62.5 % out, within chance of the baseline. Shares of time move by several points from one run to another with slightly other weights; what held in all of them: scavengers spend about 30 % on salvage, others at most 10 %; prospectors hardly fight (1–4 %, hunters 8–10 %) and search half as much as hunters. Hunters stand out only against prospectors: scavengers and ghosts get into about as many fights. The ghost can't be told apart. Making jobs in the dark count up to three times as much for it changed nothing beyond chance (hidden at the drill 28 → 36 %, while the prospector, left as it was, went 37 → 26 %; hidden under way 9 → 11 %), nor did higher `light_cost` and `ambush_range`. Nobody raids, hunters included: by permadeath rules a transport is out of the arena before a pilot could shoot it down.
+  *Hidden* is where pilots reckon a quiet ship is: in a shadow or thick fog. Each has a playable chance, and none leads beyond chance. Scavengers stand out by their time on salvage and hunters by their fights; the ghost can't be told apart by these numbers (#ovpnqc). Nobody raids, hunters included: by permadeath rules a transport is out of the arena before a pilot could shoot it down (#y6jz4s).
 
-  Full charges in fights, and timely shots at seekers and scouts, moved the scorecard within chance (2026-12-23, seeds 1–48, before pilots used the dark; before → after): credits 54.4 → 65.1 (sd 48), out 42.7 % → 50.0 %, destroyed by the Guards 25.5 % → 24.0 %, by rivals 28.6 % → 23.4 %, by the arena 3.1 % → 2.6 %. Seekers hit pilots shooting at them 3 times instead of 17.
+  **A player's chance** (`KYPER_SCORECARD_PLAYER=1`, the same seeds): a stand-in on the free loadout, with no items and with the AI's handicaps, against 3 AI ships in better gear. It gets out in 69 ± 12 % of matches and banks 76 ± 17 credits; its rivals 54–88 % and 47–101 credits, by temperament.
 
-  Rigs pay since they drill faster and get more out of a vein (§6.2, §6.4). Measured with a rig in every ship (`KYPER_SCORECARD_RIG_CHANCE=1`), as one in four hides it in the noise, against the same seeds without rigs, ± one standard error (2026-12-23, seeds 1–16): 74.0 and 49.5 credits per pilot, +25 ± 16, which chance alone could still make; as many get out (51.6 % and 53.1 %, −2 ± 7 %). What a rig yields is clearer: of 4.1 canisters it pushes out its pilot fetches 1.3, worth 48 credits, and others 0.8; they set 1.0 rigs per match. Before, a rig drilled a unit every 64 ticks into canisters of 20 and got no more out of a vein than a ship: its pilot fetched 0.4 of 3.3 canisters, and rigs changed what pilots banked by +2 ± 6 credits (64 seeds). That was since pilots keep the best vein for their own drill, set the rig only with room for it, fetch its canisters before they leave and leave the rig out of how full the hold is; before that, rigs cost them 24 ± 9 credits (32 seeds).
+  **Rigs** pay: with one in every ship (`KYPER_SCORECARD_RIG_CHANCE=1`, seeds 1–16, before temperaments) pilots banked 74.0 credits, without any 49.5, +25 ± 16 (one standard error), which chance alone could still make; as many got out. Of 4.1 canisters a rig pushed out its pilot fetched 1.3, worth 48 credits, and others 0.8.
 - `soak_ai_match` (ignored, release; `KYPER_SEED=<n>`) plays one seed without the megastructure for 3 minutes and prints what the Guards did besides: squads in and lost, probes and what the Guards' intel came from, scouts and their signals; `soak_ai_match_without_guards` plays it without them.
 - `soak_extraction_under_guards` (ignored, release) measures extraction under each alert stage held from the start (`GuardSchedule::Fixed`) and without Guards: on 4 seeds, 4 AI ships play 40 s while the Guards build up, then get a full hold and evacuate, 60 s more. It prints the crystals banked of those loaded, the ships out and lost, transports shot down, and who destroyed each AI ship and whether its transport was out. 2026-12-21, crystals banked of those loaded: without Guards 739 of 1561 (47 %), 6 ships out of 16, 5 lost; Patrol 513 of 1053 (49 %), 4 out, 11 lost; Search 379 of 1437 (26 %), 3 out, 12 lost; Lockdown 264 of 1437 (18 %), 2 out, 13 lost; 0.9–1.9 ms per tick, rising with the Guards in the arena. Transports shot down: 0–1 of 16 extractions per stage. Guards destroyed 6, 5 and 7 AI ships at Patrol, Search and Lockdown, only one of them with its transport out: the Guards cut banking by catching ships before they evacuate (fleeing with a full hold), not by shooting transports. Earlier runs, before the AI's hold was fixed (patched locally), showed the same pattern.
 - Not yet: raiding transports in permadeath matches (#y6jz4s) and lying in wait for them, stealing canisters away from rivals' transports, using the beam other than to salvage, tether its transport and tow canisters, using the lights other than to search.

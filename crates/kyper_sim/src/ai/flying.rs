@@ -1284,7 +1284,7 @@ fn salvage(
 }
 
 /// Head for the rock, beam it and press Drill; once the drill is on its way or clamped on,
-/// it flies the ship.
+/// it flies the ship. If a sentry comes to cover it there, it pulls the drill out.
 fn mine(
     cockpit: &Cockpit,
     world: &FlightWorld,
@@ -1299,9 +1299,15 @@ fn mine(
     };
     next.aim = surface.point - here;
     match *cockpit.drill {
-        Drill::Approaching { .. } | Drill::Drilling { .. } | Drill::Releasing { .. } => {
+        Drill::Approaching { .. } | Drill::Drilling { .. } => {
+            // Another press pulls the drill out, to go on where the rock shields it.
+            let is_covered = sentries
+                .iter()
+                .any(|sentry| sentry.reaches(&world.sentry_config, *world.tick, here, 0.0));
+            next.drill = is_covered && !cockpit.drill_held;
             FlightCourse::STOP
         }
+        Drill::Releasing { .. } => FlightCourse::STOP,
         Drill::Idle => {
             let station = surface.off(config.mining_standoff);
             let course = cockpit.steer(

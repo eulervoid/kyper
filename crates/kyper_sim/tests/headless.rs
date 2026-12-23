@@ -11075,6 +11075,32 @@ fn ai_mines_a_rock_from_the_side_no_sentry_covers() {
     assert!(drill(&app, ai).is_anchored(), "at {}", pos(&app, ai));
 }
 
+/// A pilot that drills when a sentry comes to cover it pulls out and goes on where the rock
+/// shields it.
+#[test]
+fn ai_stops_drilling_where_a_sentry_covers_it() {
+    let mut app = empty_app();
+    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 14.0), 5.0);
+    let mount = spawn_test_asteroid(&mut app, Vec2::new(0.0, -16.0), 3.0);
+    let ai = spawn_test_ai(&mut app, Vec2::ZERO);
+    app.update();
+    set_deposit(&mut app, rock, CrystalKind::Common, 200);
+    run_until(&mut app, 64 * 10, |app| drill(app, ai).is_anchored());
+    assert!(drill(&app, ai).is_anchored(), "{:?}", ai_goal(&app, ai));
+
+    let sentry = spawn_test_sentry(&mut app, mount, Vec2::Y);
+    run_until(&mut app, 64 * 5, |app| !drill(app, ai).is_anchored());
+    assert!(!drill(&app, ai).is_anchored(), "stays under fire");
+    run_until(&mut app, 64 * 20, |app| drill(app, ai).is_anchored());
+    assert_eq!(
+        drill(&app, ai).rock(),
+        Some(rock),
+        "{:?}",
+        ai_goal(&app, ai)
+    );
+    assert_eq!(sentry_target(&app, sentry), None, "at {}", pos(&app, ai));
+}
+
 #[test]
 fn ai_keeps_its_rig_while_watched() {
     let (mut app, ai, _) = rig_scene();

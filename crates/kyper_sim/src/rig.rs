@@ -226,6 +226,14 @@ fn set_rigs(
     }
 }
 
+/// How a rig stands on `spot`: on the surface, bottom (-Y) towards the rock.
+pub(crate) fn standing_pose(config: &RigConfig, spot: &VeinSpot) -> Isometry2d {
+    Isometry2d::new(
+        spot.surface + spot.normal * (config.half_size.y + 0.05),
+        Rot2::radians(Vec2::Y.angle_to(spot.normal)),
+    )
+}
+
 /// Sets a drilling rig on `spot`, welded to its rock, which stands at `rock_pose`.
 pub fn spawn_rig(
     commands: &mut Commands,
@@ -233,14 +241,9 @@ pub fn spawn_rig(
     spot: VeinSpot,
     rock_pose: Isometry2d,
 ) -> Entity {
-    // Stand on the surface, bottom (-Y) towards the rock.
-    let rig_position = spot.surface + spot.normal * (config.half_size.y + 0.05);
-    let rig_rotation = Rot2::radians(Vec2::Y.angle_to(spot.normal));
-    let weld = Weld::new(
-        spot.rock,
-        rock_pose,
-        Isometry2d::new(rig_position, rig_rotation),
-    );
+    let rig_pose = standing_pose(config, &spot);
+    let (rig_position, rig_rotation) = (rig_pose.translation, rig_pose.rotation);
+    let weld = Weld::new(spot.rock, rock_pose, rig_pose);
     commands
         .spawn((
             Name::new("Mining rig"),

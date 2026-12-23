@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 
-use super::jobs::{Job, approach_secs};
+use super::jobs::{Job, approach_secs, best_vein};
 use super::{GoalWorld, Situation, nearest};
 use crate::TICK_HZ;
 use crate::ai::{AiConfig, AiGoal, OwnRig};
@@ -105,7 +105,8 @@ fn canister_in_sight(rock: Vec2, here: Vec2, sight: &Sight, world: &GoalWorld) -
 
 /// The veins in reach for the rig the pilot carries, one rig at a time, while it knows of no
 /// enemy about and there is time to come back for the canisters. The rig drills by itself, so
-/// it costs only the way there and the visit.
+/// it costs only the way there and the visit. The vein that pays best it keeps for its own
+/// drill, which is faster: a rig on the only vein in reach leaves the pilot without work.
 pub(super) fn settings(
     situation: &Situation,
     world: &GoalWorld,
@@ -115,11 +116,25 @@ pub(super) fn settings(
     let ready = situation.hold.count(ItemKind::MiningRig) > 0
         && situation.rig.is_none()
         && situation.enemies.is_empty();
+    // On its way to set the rig it stays with that rock, though it nears it and could now
+    // drill it with less of a way.
+    let chosen = if let AiGoal::SetRig { rock } = situation.goal {
+        Some(rock)
+    } else {
+        None
+    };
+    let own_vein = best_vein(situation, world, spare_secs, chosen);
     world
         .asteroids
         .iter()
-        .filter(move |(_, position, deposit, ..)| {
-            ready && deposit.reserve > 0 && position.0.distance(situation.here) <= config.mine_range
+        .filter(move |(rock, position, deposit, ..)| {
+            let is_free = !world.rigs.iter().any(|rig| drills_on(rig, *rock));
+            ready
+                && is_free
+                && (std::env::var_os("NOBEST").is_some()
+                    || own_vein.is_some_and(|own_vein| own_vein != *rock))
+                && deposit.reserve > 0
+                && position.0.distance(situation.here) <= config.mine_range
         })
         .filter_map(move |(rock, position, deposit, ..)| {
             let units = units_per_visit(
@@ -140,13 +155,38 @@ pub(super) fn settings(
         })
 }
 
-/// Back to its rig once canisters are due, for as many as it reckons are out by now and it
+/// With the hold full enough to leave, first by its rig for the canisters that are due by
+/// the time it gets there, or soon after. Not once it is on its way out.
+pub(super) fn fetch_before_leaving(
+    situation: &Situation,
+    world: &GoalWorld,
+    spare_secs: f32,
+) -> Option<AiGoal> {
+    let config = &world.config;
+    let leaving = matches!(
+        situation.goal,
+        AiGoal::CallTransport { .. } | AiGoal::Evacuate { .. }
+    );
+    let rig = situation.rig?;
+    if std::env::var_os("NOFETCH").is_some() {
+        return None;
+    }
+    if leaving || situation.fill < config.evacuate_fill || !situation.enemies.is_empty() {
+        return None;
+    }
+    let due_secs = rig.visit_from_tick.saturating_sub(world.tick.0) as f32 / TICK_HZ as f32;
+    let job = visit(situation, world, rig.visit_from_tick.max(world.tick.0))?;
+    (due_secs <= job.secs && job.secs.max(due_secs + config.rig_visit_secs) <= spare_secs)
+        .then_some(job.goal)
+}
+
+/// Back to its rig once canisters are due, for as many as it reckons are out by `tick` and it
 /// has mounts and room in the hold for: the longer it waits, the more the trip pays.
-pub(super) fn visit(situation: &Situation, world: &GoalWorld) -> Option<Job> {
+pub(super) fn visit(situation: &Situation, world: &GoalWorld, tick: u64) -> Option<Job> {
     let config = &world.config;
     let rig = situation.rig?;
     let (_, rock_position, deposit, ..) = world.asteroids.get(rig.rock).ok()?;
-    let overdue_ticks = world.tick.0.checked_sub(rig.visit_from_tick)?;
+    let overdue_ticks = tick.checked_sub(rig.visit_from_tick)?;
     let canister_units = world.rig_config.canister_units;
     let more_canisters = (overdue_ticks / canister_ticks(world).max(1)) as u32;
     let out = units_per_visit(

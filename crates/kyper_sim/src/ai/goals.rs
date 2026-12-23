@@ -365,6 +365,7 @@ pub(crate) fn choose_goals(
             .or_else(|| take_cover(&situation, &world))
             .or_else(|| ambush::ambush(&situation, &world, spare_secs))
             .or_else(|| engage(&situation, &world))
+            .or_else(|| rigs::fetch_before_leaving(&situation, &world, spare_secs))
             .or_else(|| extraction::leave(&situation, &world, way_out, spare_secs))
             .or_else(|| shoot_scavenger(&situation, &world))
             .or_else(|| search(&situation, &world))

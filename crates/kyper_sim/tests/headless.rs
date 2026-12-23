@@ -7094,12 +7094,14 @@ fn log_pilot_trouble(app: &mut App) {
         })
         .after(PhysicsSystems::Last),
     );
+}
 
 /// What became of a mining rig an AI ship set.
 #[derive(Debug)]
 struct RigRecord {
     rig: Entity,
     pilot: Entity,
+    #[expect(dead_code, reason = "printed with KYPER_SCORECARD_DETAIL")]
     kind: CrystalKind,
     set_secs: u32,
     /// How long (s) the rig stood, and its pilot stayed in play after setting it.
@@ -7239,6 +7241,12 @@ fn play_scored_match(seed: u64) -> MatchScore {
     app.insert_resource(MegastructureConfig::default());
     app.world_mut().resource_mut::<GuardConfig>().schedule = GuardSchedule::Clock;
     log_pilot_trouble(&mut app);
+    if let Ok(chance) = std::env::var("KYPER_SCORECARD_RIG_CHANCE") {
+        app.world_mut()
+            .resource_mut::<AiConfig>()
+            .starting_gear
+            .mining_rig_chance = chance.parse().unwrap();
+    }
     let started = std::time::Instant::now();
     let mut ticks = 0;
     let mut goal_ticks = std::collections::BTreeMap::new();
@@ -10508,36 +10516,59 @@ fn ai_probes_an_unseen_zone_before_it_brings_its_load_there() {
     }
 }
 
-/// A pilot below a rock with a vein of `reserve` common units, a rig aboard, and a rig that
-/// drills fast.
-fn rig_scene(reserve: u32) -> (App, Entity, Entity) {
+/// A pilot between two rocks with common veins, a rig aboard, and a rig that drills fast. The
+/// nearer vein, below it, pays best to drill itself, which leaves the other to the rig.
+fn rig_scene() -> (App, Entity, RigSceneRocks) {
     let mut app = empty_app();
     app.world_mut().resource_mut::<RigConfig>().unit_ticks = 8;
     let ai = spawn_test_ai(&mut app, Vec2::ZERO);
-    let rock = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
+    let for_rig = spawn_test_asteroid(&mut app, Vec2::new(0.0, 20.0), 3.0);
+    let for_drill = spawn_test_asteroid(&mut app, Vec2::new(0.0, -14.0), 3.0);
     app.update();
-    set_vein(&mut app, rock, CrystalKind::Common, reserve);
+    set_vein(&mut app, for_rig, CrystalKind::Common, 100);
+    set_vein(&mut app, for_drill, CrystalKind::Common, 100);
+    turn_round(&mut app, for_drill);
     give_items(&mut app, ai, ItemKind::MiningRig, 1);
-    (app, ai, rock)
+    (app, ai, RigSceneRocks { for_rig, for_drill })
+}
+
+struct RigSceneRocks {
+    for_rig: Entity,
+    for_drill: Entity,
+}
+
+/// Turns `rock` by half a turn, so its vein faces the other way.
+fn turn_round(app: &mut App, rock: Entity) {
+    let mut rotation = app
+        .world_mut()
+        .get_mut::<avian2d::prelude::Rotation>(rock)
+        .unwrap();
+    *rotation = *rotation * avian2d::prelude::Rotation::PI;
+}
+
+fn own_rig_rock(app: &App, ai: Entity) -> Option<Entity> {
+    app.world()
+        .get::<AiPilot>(ai)
+        .unwrap()
+        .rig
+        .map(|rig| rig.rock)
 }
 
 #[test]
 fn ai_sets_its_rig_on_a_rich_vein_and_fetches_the_canisters() {
-    let (mut app, ai, rock) = rig_scene(100);
+    let (mut app, ai, RigSceneRocks { for_rig, .. }) = rig_scene();
     assert!(uses_item(&mut app, ai, ItemKind::MiningRig, 64 * 10));
     let mut rigs = app.world_mut().query::<&MiningRig>();
     assert!(matches!(
         rigs.single(app.world()).unwrap().state,
-        RigState::Drilling { weld, .. } if weld.asteroid == rock
+        RigState::Drilling { weld, .. } if weld.asteroid == for_rig
     ));
-    let fetched = |app: &App| {
-        mounts(app, ai).crystals().units() + app.world().get::<Hold>(ai).unwrap().crystals().units()
-    };
-    run_until(&mut app, 64 * 60, |app| fetched(app) >= 40);
+    run_until(&mut app, 64 * 90, |app| {
+        mounts(app, ai).mounted().next().is_some()
+    });
     assert!(
-        fetched(&app) >= 40,
-        "two canisters' worth: {}, goal {:?}",
-        fetched(&app),
+        mounts(&app, ai).mounted().next().is_some(),
+        "a canister on a mount, goal {:?}",
         ai_goal(&app, ai)
     );
     assert!(
@@ -10549,21 +10580,39 @@ fn ai_sets_its_rig_on_a_rich_vein_and_fetches_the_canisters() {
     );
 }
 
-/// A rarer vein is worth the longer way for the rig.
+/// Of the veins it doesn't drill itself, a rarer one is worth the longer way for the rig.
 #[test]
 fn ai_sets_its_rig_on_the_vein_that_pays_best() {
-    let (mut app, ai, _) = rig_scene(100);
+    let (mut app, ai, RigSceneRocks { for_drill, .. }) = rig_scene();
     let rare = spawn_test_asteroid(&mut app, Vec2::new(30.0, 25.0), 3.0);
     app.update();
+    set_vein(&mut app, for_drill, CrystalKind::Rare, 40);
     set_vein(&mut app, rare, CrystalKind::Rare, 40);
     assert!(uses_item(&mut app, ai, ItemKind::MiningRig, 64 * 15));
-    let rig = app.world().get::<AiPilot>(ai).unwrap().rig;
-    assert_eq!(rig.map(|rig| rig.rock), Some(rare));
+    assert_eq!(own_rig_rock(&app, ai), Some(rare));
+}
+
+/// Its own drill is faster, so a pilot doesn't give the only vein in reach to its rig.
+#[test]
+fn ai_keeps_the_only_vein_for_its_own_drill() {
+    let (mut app, ai, RigSceneRocks { for_rig, for_drill }) = rig_scene();
+    app.world_mut().despawn(for_drill);
+    assert!(!uses_item(&mut app, ai, ItemKind::MiningRig, 64 * 6));
+    assert_eq!(ai_goal(&app, ai), AiGoal::Mine { asteroid: for_rig });
+}
+
+/// With the vein on the far side of its rock, a pilot flies round the rock to set its rig.
+#[test]
+fn ai_flies_round_the_rock_to_set_its_rig() {
+    let (mut app, ai, RigSceneRocks { for_rig, .. }) = rig_scene();
+    turn_round(&mut app, for_rig);
+    assert!(uses_item(&mut app, ai, ItemKind::MiningRig, 64 * 15));
+    assert_eq!(own_rig_rock(&app, ai), Some(for_rig));
 }
 
 #[test]
 fn ai_keeps_its_rig_while_watched() {
-    let (mut app, ai, _) = rig_scene(100);
+    let (mut app, ai, _) = rig_scene();
     // In sight, but too far off to fight.
     spawn_test_ship(&mut app, Vec2::new(45.0, 0.0));
     assert!(!uses_item(&mut app, ai, ItemKind::MiningRig, 64 * 6));

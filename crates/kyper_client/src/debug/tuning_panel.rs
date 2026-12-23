@@ -11,6 +11,7 @@ use bevy_inspector_egui::bevy_inspector;
 use kyper_sim::{asteroid::AsteroidFieldConfig, prelude::*};
 
 use crate::camera::RetroLooks;
+use crate::crystals::CrystalLooks;
 use crate::dust_motes::DustMoteLooks;
 use crate::glimpse::GlimpseLooks;
 use crate::graphics::GraphicsMode;
@@ -50,6 +51,7 @@ fn show(world: &mut World) {
             section::<LampLooks>(world, ui, true);
             section::<FogStyle>(world, ui, true);
             section::<DustMoteLooks>(world, ui, true);
+            section::<CrystalLooks>(world, ui, true);
             section::<GlimpseLooks>(world, ui, false);
             section::<OcclusionLooks>(world, ui, true);
             section::<RetroLooks>(world, ui, true);

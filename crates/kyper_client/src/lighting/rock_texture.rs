@@ -54,7 +54,9 @@ fn bake_rock_textures() -> (Image, Image) {
     );
     let cracked = tiling_value_noise(&mut random, ROCK_TEXELS, &[(2, 0.6), (4, 0.4)]);
     let cells = cell_pattern(&mut random, ROCK_TEXELS, CRACK_CELLS);
-    let growth = tiling_value_noise(&mut random, ROCK_TEXELS, &[(3, 0.6), (8, 0.4)]);
+    // Fine enough that no rock with crystals, down to about 2 m, lies in a bare stretch as a
+    // whole and looks like one without.
+    let growth = tiling_value_noise(&mut random, ROCK_TEXELS, &[(4, 0.3), (8, 0.7)]);
     let height: Vec<f32> = (0..ROCK_TEXELS.pow(3))
         .map(|texel| {
             let crack = 1.0 - smoothstep(0.0, CRACK_WIDTH, cells[texel].edge_distance);
@@ -141,7 +143,7 @@ fn cell_pattern(random: &mut impl FnMut() -> f32, texels: usize, cells: usize) -
         .map(|_| Vec3::new(random(), random(), random()))
         .collect();
     let values: Vec<f32> = (0..cells.pow(3)).map(|_| random()).collect();
-    let cell_texels = (texels / cells) as f32;
+    let cell_texels = texels as f32 / cells as f32;
     let mut pattern = Vec::with_capacity(texels.pow(3));
     for z in 0..texels {
         for y in 0..texels {

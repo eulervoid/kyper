@@ -18,6 +18,7 @@ use bevy::{
 
 use super::materials::shader;
 use super::{ModelTexture, RockTextures, SceneBuffers};
+use crate::crystals::CrystalLooks;
 use crate::glimpse::GlimpseLooks;
 
 /// Everything drawn in the world: ships, hazards, pickups, projectiles, rocks, derelicts
@@ -47,7 +48,7 @@ pub fn scene_material(
                 sight_fog: sight_fog.shader_value(),
                 surface: SceneSurface::Plain.shader_value(),
                 cutaway: Cutaway::Never.shader_value(),
-                crystals: RockCrystals::None.shader_params(),
+                crystals: CrystalParams::new(RockCrystals::None, &CrystalLooks::default()),
             },
             rock_texture: None,
             crystal_texture: None,
@@ -64,19 +65,51 @@ pub fn scene_material(
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RockCrystals {
     None,
-    /// Glowing in this colour.
+    /// Glowing in this colour, as brightly as `CrystalLooks` says.
     Glowing(LinearRgba),
     /// Mined dry: dark glass where they glowed.
     Dry,
 }
 
-impl RockCrystals {
-    /// Their glow, and whether there are any (`SceneParams::crystals`).
-    fn shader_params(self) -> Vec4 {
-        match self {
-            RockCrystals::None => Vec4::ZERO,
-            RockCrystals::Glowing(color) => color.to_vec3().extend(1.0),
-            RockCrystals::Dry => Vec4::W,
+/// [`RockCrystals`] and the [`CrystalLooks`] they are drawn with, as the shader reads them. Must
+/// match `CrystalParams` in `scene_material.wesl`.
+#[derive(ShaderType, Clone, PartialEq)]
+struct CrystalParams {
+    /// Black for dry ones.
+    color: Vec3,
+    /// 1 if there are any.
+    present: u32,
+    crack_width: f32,
+    coverage: f32,
+    fleck_share: f32,
+    glow: f32,
+    halo: f32,
+}
+
+impl CrystalParams {
+    fn new(crystals: RockCrystals, looks: &CrystalLooks) -> Self {
+        let (color, present) = match crystals {
+            RockCrystals::None => (Vec3::ZERO, 0),
+            RockCrystals::Glowing(color) => (color.to_vec3(), 1),
+            RockCrystals::Dry => (Vec3::ZERO, 1),
+        };
+        Self {
+            color,
+            present,
+            crack_width: looks.crack_width,
+            coverage: looks.coverage,
+            fleck_share: looks.fleck_share,
+            glow: looks.glow,
+            halo: looks.halo,
+        }
+    }
+
+    /// The same crystals, drawn with `looks`.
+    fn with_looks(&self, looks: &CrystalLooks) -> Self {
+        Self {
+            color: self.color,
+            present: self.present,
+            ..Self::new(RockCrystals::None, looks)
         }
     }
 }
@@ -90,7 +123,7 @@ pub fn rock_scene_material(
 ) -> SceneMaterial {
     let mut material = scene_material(scene_buffers, base, SightFog::Unfogged);
     material.extension.params.surface = SceneSurface::Rock.shader_value();
-    material.extension.params.crystals = crystals.shader_params();
+    material.extension.params.crystals = CrystalParams::new(crystals, &CrystalLooks::default());
     material.extension.rock_texture = Some(rock_textures.detail.clone());
     material.extension.crystal_texture = Some(rock_textures.crystals.clone());
     material
@@ -250,9 +283,8 @@ struct SceneParams {
     surface: u32,
     /// `Cutaway` as the shader reads it. `scene_prepass.wesl` reads it too.
     cutaway: u32,
-    /// `RockCrystals::shader_params`: rgb = the glow of the crystals in a rock, a = 1 if it
-    /// has any.
-    crystals: Vec4,
+    /// The crystals in a rock.
+    crystals: CrystalParams,
 }
 
 impl MaterialExtension for SceneExtension {
@@ -265,16 +297,25 @@ impl MaterialExtension for SceneExtension {
     }
 }
 
-/// Keep the materials on the glimpse looks (F2).
-fn update_scene_materials(looks: Res<GlimpseLooks>, mut materials: ResMut<Assets<SceneMaterial>>) {
-    if !looks.is_changed() {
+/// Keep the materials on the glimpse and crystal looks (F2).
+fn update_scene_materials(
+    glimpse_looks: Res<GlimpseLooks>,
+    crystal_looks: Res<CrystalLooks>,
+    mut materials: ResMut<Assets<SceneMaterial>>,
+) {
+    if !glimpse_looks.is_changed() && !crystal_looks.is_changed() {
         return;
     }
-    let glimpse = looks.shader_params();
+    let glimpse = glimpse_looks.shader_params();
     // Only touch the assets when needed: changing them re-uploads their bind groups.
     for (_, material) in materials.iter_mut() {
         if material.extension.params.glimpse != glimpse {
             material.extension.params.glimpse = glimpse;
+        }
+        let crystals = &material.extension.params.crystals;
+        let tuned = crystals.with_looks(&crystal_looks);
+        if crystals.present != 0 && *crystals != tuned {
+            material.extension.params.crystals = tuned;
         }
     }
 }

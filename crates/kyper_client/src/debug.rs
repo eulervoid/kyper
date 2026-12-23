@@ -63,9 +63,10 @@
 //! has its lights on, the headlight pointing that way.
 //! `KYPER_SHIP_COLORS_AT=<x>,<y>` lines up an unpiloted ship of every colour round there, in two
 //! rows of five, to compare the liveries in starlight, shadow or a headlight (local matches only).
-//! `KYPER_ROCKS=<x>,<y>,<radius>[,<crystals>][;...]` adds small rocks at rest there, to shoot
-//! at or to compare (local matches only), with `common`, `rare` or `exotic` crystals in them
-//! or mined `dry`. Screenshot runs log where the
+//! `KYPER_ROCKS=<x>,<y>,<radius>[,<crystals>[,<family>]][;...]` adds rocks at rest there, to
+//! shoot at or to compare (local matches only), with `common`, `rare` or `exotic` crystals in
+//! them or mined `dry`, or nothing (empty), and of a family (`boulder` unless given, `splinter`,
+//! `slab`, `block`, `twin`, `bitten`). Screenshot runs log where the
 //! biggest rocks, the derelicts, the mines, the rocks with crystals and the extraction zones lie, to put the ship next to one. `KYPER_RIG=1` then sets a
 //! drilling mining rig on the rock with crystals nearest the first local ship, once, to look at one (local
 //! matches only; screenshot runs can't aim one). `KYPER_CAMERA_HEIGHT=<m>` sets the
@@ -149,7 +150,6 @@ use bevy_inspector_egui::quick::WorldInspectorPlugin;
 use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_bundle};
 use kyper_sim::breakup::BREAKUP_TICKS;
 use kyper_sim::canister::canister_bundle;
-use kyper_sim::geometry::nearest_surface;
 use kyper_sim::grappler::grappler_bundle;
 use kyper_sim::rig::spawn_rig;
 use kyper_sim::{pickup::pickup_physics, prelude::*};
@@ -451,7 +451,7 @@ fn spawn_rocks(mut commands: Commands, config: Res<AsteroidFieldConfig>) {
             .collect();
         let crystals = |kind| Some(CrystalDeposit { kind, reserve: 100 });
         let deposit = match fields.get(3).copied() {
-            None => None,
+            None | Some("") => None,
             Some("common") => crystals(CrystalKind::Common),
             Some("rare") => crystals(CrystalKind::Rare),
             Some("exotic") => crystals(CrystalKind::Exotic),
@@ -468,7 +468,20 @@ fn spawn_rocks(mut commands: Commands, config: Res<AsteroidFieldConfig>) {
             warn!("KYPER_ROCKS: {rock:?} is no x,y,radius");
             continue;
         };
-        let shape = AsteroidShape::procedural(index as u64, radius);
+        let family = match fields.get(4) {
+            None => RockFamily::Boulder,
+            Some(name) => {
+                let named = RockFamily::ALL
+                    .into_iter()
+                    .find(|family| format!("{family:?}").eq_ignore_ascii_case(name));
+                let Some(family) = named else {
+                    warn!("KYPER_ROCKS: {name:?} is no family of rocks");
+                    continue;
+                };
+                family
+            }
+        };
+        let shape = AsteroidShape::procedural(family, index as u64, radius);
         let mut rock = commands.spawn(asteroid_bundle(shape, &config, Vec2::new(x, y), 0.0));
         if let Some(deposit) = deposit {
             rock.insert(deposit);
@@ -1211,7 +1224,7 @@ fn set_rig_once(
     config: Res<RigConfig>,
     local_ships: Res<LocalShips>,
     ships: Query<&Position, With<Ship>>,
-    rocks: Query<(Entity, &AsteroidShape, &Position, &Rotation), With<CrystalDeposit>>,
+    rocks: Query<(Entity, &CrossSection, &Position, &Rotation), With<CrystalDeposit>>,
 ) {
     let Some(ship) = local_ships.0.first().and_then(|&ship| ships.get(ship).ok()) else {
         return;
@@ -1222,10 +1235,10 @@ fn set_rig_once(
     // The spot nearest the ship on any rock with crystals.
     let nearest = rocks
         .iter()
-        .filter_map(|(rock, shape, position, rotation)| {
+        .filter_map(|(rock, section, position, rotation)| {
             let pose = Isometry2d::new(position.0, Rot2::from(*rotation));
             let local_ship = pose.inverse() * ship.0;
-            let (surface, normal) = nearest_surface(&shape.vertices, local_ship)?;
+            let (surface, normal) = section.nearest_surface(local_ship)?;
             let spot = RigSpot {
                 rock,
                 surface: pose * surface,

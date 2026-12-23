@@ -879,7 +879,7 @@ mod tests {
         }
         let rock_config = world.resource::<AsteroidFieldConfig>().clone();
         for (at, radius) in [(Vec2::new(25.0, 0.0), 8.0), (Vec2::new(25.0, 21.0), 5.0)] {
-            let shape = AsteroidShape::procedural(7, radius);
+            let shape = AsteroidShape::procedural(RockFamily::Boulder, 7, radius);
             world.spawn(asteroid_bundle(shape, &rock_config, at, 0.0));
         }
         let ship_config = world.resource::<ShipConfig>().clone();

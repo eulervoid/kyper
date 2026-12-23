@@ -55,6 +55,7 @@ pub(crate) mod obstacle;
 pub mod part_damage;
 pub mod pickup;
 pub mod probe;
+pub mod procedural_rock;
 pub mod rig;
 pub mod rng;
 pub mod rock_mesh;
@@ -130,6 +131,7 @@ pub mod prelude {
     pub use crate::part_damage::{ConditionPercent, DamagedPart, FittedConditions, PartConditions};
     pub use crate::pickup::{Pickup, PickupConfig, PickupState};
     pub use crate::probe::{Probe, ProbeConfig, ProbeKind};
+    pub use crate::procedural_rock::RockFamily;
     pub use crate::rig::{MiningRig, RigConfig, RigRefusal, RigRocks, RigSpot, RigState, rig_spot};
     pub use crate::rng::SimRng;
     pub use crate::rock_mesh::RockMesh;

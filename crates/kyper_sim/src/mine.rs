@@ -262,16 +262,7 @@ pub(crate) fn hazard_spots(
     // Bounding circles: the outline is centred on the body's position.
     let rocks: Vec<(Vec2, f32)> = asteroids
         .iter()
-        .map(|(position, shape)| {
-            (
-                position.0,
-                shape
-                    .vertices
-                    .iter()
-                    .map(|v| v.length())
-                    .fold(0.0, f32::max),
-            )
-        })
+        .map(|(position, shape)| (position.0, shape.reach()))
         .collect();
     let mut placed: Vec<Vec2> = Vec::new();
     let mut attempts = 0;

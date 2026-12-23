@@ -90,11 +90,7 @@ impl HidingPlaces<'_, '_> {
     /// The rocks big enough to hide behind (centre, radius).
     pub fn cover(&self) -> impl Iterator<Item = (Vec2, f32)> {
         self.rocks.iter().filter_map(|(position, shape)| {
-            let radius = shape
-                .vertices
-                .iter()
-                .map(|vertex| vertex.length())
-                .fold(0.0, f32::max);
+            let radius = shape.reach();
             (radius >= self.config.cover_radius).then_some((position.0, radius))
         })
     }

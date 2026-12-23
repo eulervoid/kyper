@@ -325,7 +325,7 @@ mod tests {
         }
         app.world_mut().resource_mut::<LightConfig>().star_azimuth = 0.0;
         let rock_config = app.world().resource::<AsteroidFieldConfig>().clone();
-        let shape = AsteroidShape::procedural(7, 4.0);
+        let shape = AsteroidShape::procedural(RockFamily::Boulder, 7, 4.0);
         app.world_mut().spawn(asteroid_bundle(
             shape,
             &rock_config,

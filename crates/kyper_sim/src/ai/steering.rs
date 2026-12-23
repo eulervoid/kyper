@@ -15,6 +15,8 @@ use bevy::prelude::*;
 use super::AiConfig;
 use super::sentries::KnownSentry;
 use crate::SimTick;
+use crate::asteroid::AsteroidShape;
+use crate::geometry::convex_distance;
 use crate::guards::GuardScout;
 use crate::light::{Sight, blocked_by_cross_section};
 use crate::mine::{Mine, MineConfig};
@@ -95,6 +97,13 @@ enum ObstacleShape<'a> {
         /// Round `position`, to skip the exact distance while far away.
         bounding_radius: f32,
     },
+    /// A rock the craft neither is in a bay of nor wants into one: its outline (local),
+    /// bays filled, so that it flies round the rock rather than into a dead end.
+    Rock {
+        outline: &'a [Vec2],
+        rotation: Rotation,
+        bounding_radius: f32,
+    },
     /// A mine, to be passed at this distance (m).
     Mine { keep_out: f32 },
 }
@@ -117,6 +126,17 @@ impl Obstacle<'_> {
                     return at_least;
                 }
                 collider.distance_to_point(position, *rotation, point, true) - radius
+            }
+            ObstacleShape::Rock {
+                outline,
+                rotation,
+                bounding_radius,
+            } => {
+                let at_least = distance - bounding_radius - radius;
+                if at_least > enough {
+                    return at_least;
+                }
+                convex_distance(outline, rotation.inverse() * (point - position)) - radius
             }
         }
     }
@@ -152,6 +172,7 @@ pub(crate) struct Airspace<'w, 's> {
             &'static Collider,
             &'static ColliderAabb,
             Option<&'static LinearVelocity>,
+            Option<&'static AsteroidShape>,
             Has<Nest>,
         ),
         (IsObstacle, Without<GuardScout>),
@@ -212,7 +233,7 @@ impl Airspace<'_, '_> {
         let reach = speed.max(craft.velocity.length()).max(EVASION_SPEED) * LOOK_AHEAD_SECS
             + craft.radius
             + self.config.rock_margin;
-        let mut obstacles = self.bodies_within(craft, reach);
+        let mut obstacles = self.bodies_within(craft, course, reach);
         obstacles.extend(
             mines
                 .iter()
@@ -274,13 +295,17 @@ impl Airspace<'_, '_> {
         thrust_towards(craft, best.0, EVASION_GAIN)
     }
 
-    fn bodies_within(&self, craft: &Craft, reach: f32) -> Vec<Obstacle<'_>> {
+    fn bodies_within(&self, craft: &Craft, course: FlightCourse, reach: f32) -> Vec<Obstacle<'_>> {
+        let destination = course
+            .arrives_in
+            .is_finite()
+            .then(|| craft.here + course.velocity * course.arrives_in);
         let area = ColliderAabb::new(craft.here, Vec2::splat(reach));
         self.spatial
             .aabb_intersections_with_aabb(area)
             .into_iter()
             .filter_map(|entity| {
-                let (position, rotation, collider, aabb, velocity, is_nest) =
+                let (position, rotation, collider, aabb, velocity, rock, is_nest) =
                     self.bodies.get(entity).ok()?;
                 if is_nest && !craft.sight.visible.contains(&entity) {
                     return None;
@@ -290,14 +315,32 @@ impl Airspace<'_, '_> {
                     .abs()
                     .max((aabb.min - position.0).abs())
                     .length();
-                Some(Obstacle {
-                    position: position.0,
-                    velocity: velocity.map_or(Vec2::ZERO, |velocity| velocity.0),
-                    shape: ObstacleShape::Body {
+                // With its hull clear of the outline it can't be in a bay.
+                let is_clear_of = |outline: &[Vec2], point: Vec2| {
+                    convex_distance(outline, rotation.inverse() * (point - position.0))
+                        > craft.radius
+                };
+                let shape = match rock {
+                    Some(rock)
+                        if is_clear_of(&rock.vertices, craft.here)
+                            && destination.is_none_or(|to| is_clear_of(&rock.vertices, to)) =>
+                    {
+                        ObstacleShape::Rock {
+                            outline: &rock.vertices,
+                            rotation: *rotation,
+                            bounding_radius,
+                        }
+                    }
+                    Some(_) | None => ObstacleShape::Body {
                         collider,
                         rotation: *rotation,
                         bounding_radius,
                     },
+                };
+                Some(Obstacle {
+                    position: position.0,
+                    velocity: velocity.map_or(Vec2::ZERO, |velocity| velocity.0),
+                    shape,
                 })
             })
             .collect()

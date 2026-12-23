@@ -438,3 +438,69 @@ pub(crate) fn follow_target(
         cam_tf.rotation = Quat::IDENTITY;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use bevy::window::WindowResolution;
+
+    use super::*;
+
+    /// At every render scale, alone and split: a view's logical size stays that of its part
+    /// of the window, so the cursor and places in the world land where they are drawn, and
+    /// its UI covers that part.
+    #[test]
+    fn views_keep_their_logical_size_at_every_render_scale() {
+        for render_scale in [
+            RenderScale::Full,
+            RenderScale::ThreeQuarters,
+            RenderScale::Half,
+        ] {
+            for view_count in [1, 2] {
+                let mut app = App::new();
+                app.add_plugins(AssetPlugin::default())
+                    .init_asset::<Image>()
+                    .init_asset::<Mesh>()
+                    .init_asset::<RetroMaterial>()
+                    .insert_resource(render_scale)
+                    .add_observer(add_tile)
+                    .add_observer(add_ui_area)
+                    .add_systems(Update, lay_out_views);
+                let resolution = WindowResolution::new(2560, 1440).with_scale_factor_override(2.0);
+                app.world_mut().spawn((
+                    Window {
+                        resolution,
+                        ..default()
+                    },
+                    PrimaryWindow,
+                ));
+                for index in 0..view_count {
+                    let ship = app.world_mut().spawn_empty().id();
+                    app.world_mut().spawn((
+                        follow_camera(Vec2::ZERO, index as isize),
+                        PlayerView { index, ship },
+                    ));
+                }
+                app.update();
+
+                let world = app.world_mut();
+                let mut views = world.query::<(&RenderTarget, &ViewArea, &UiArea)>();
+                assert_eq!(views.iter(world).count(), view_count);
+                for (target, area, ui_area) in views.iter(world) {
+                    let RenderTarget::Image(target) = target else {
+                        panic!("a view renders into an image");
+                    };
+                    let image = world.resource::<Assets<Image>>().get(&target.handle);
+                    let size = image.unwrap().size().as_vec2();
+                    let share = size / (area.0.size() * 2.0);
+                    assert!((share - render_scale.share()).abs().max_element() < 1e-3);
+                    // Within a pixel on screen (images have whole pixels).
+                    let logical_size = size / target.scale_factor;
+                    assert!((logical_size - area.0.size()).abs().max_element() <= 0.5);
+                    let node = world.get::<Node>(ui_area.0).unwrap();
+                    assert_eq!(node.left, px(area.0.min.x));
+                    assert_eq!(node.width, px(area.0.width()));
+                }
+            }
+        }
+    }
+}

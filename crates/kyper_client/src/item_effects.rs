@@ -35,7 +35,7 @@ const REPAIR_LIGHT_BRIGHTNESS: f32 = 0.6;
 const REPAIR_Z: f32 = 0.6;
 /// Half the seam's length (m) along the hull, and how far it reaches past its sides.
 const SEAM_HALF_LENGTH: f32 = 0.4;
-const SEAM_OVERHANG: f32 = 0.35;
+const SEAM_OVERHANG: f32 = 0.5;
 /// How often the seam runs over the whole hull during one use.
 const SEAM_RUNS: f32 = 3.0;
 /// Crosses a second, how long (s) each shows, and their size (m).
@@ -404,25 +404,27 @@ fn move_crosses(time: Res<Time>, mut crosses: Query<(&mut RepairCross, &mut Tran
     }
 }
 
+/// A hot line in a soft glow that fades out past the hull's sides. Fine enough that the fade
+/// shows no triangles.
 fn seam_mesh() -> Mesh {
-    // (y, brightness) from edge to edge: a hot line in a soft glow.
-    let rows = [
-        (-1.0, 0.0),
-        (-0.3, 0.12),
-        (-0.12, 1.0),
-        (0.12, 1.0),
-        (0.3, 0.12),
-        (1.0, 0.0),
-    ];
-    // (x, share of the row's brightness): it fades out past the hull's sides.
-    let columns = [(-1.0, 0.0), (-0.6, 1.0), (0.6, 1.0), (1.0, 0.0)];
-    let vertices = rows
-        .iter()
-        .flat_map(|&(y, row)| columns.map(|(x, column)| ([x, y, 0.0], row * column)));
-    let (positions, brightness) = vertices.unzip();
-    let width = columns.len() as u32;
-    let indices = (0..rows.len() as u32 - 1)
-        .flat_map(|row| (0..width - 1).map(move |column| row * width + column))
+    const COLUMNS: u32 = 16;
+    const ROWS: u32 = 24;
+    let across = |index: u32, count: u32| 2.0 * index as f32 / count as f32 - 1.0;
+    let fade = |distance: f32| (1.0 - distance * distance).powi(2);
+    let mut positions = Vec::new();
+    let mut brightness = Vec::new();
+    for row in 0..=ROWS {
+        let y = across(row, ROWS);
+        let glow = 0.12 * fade(y) + 0.9 * (-(y / 0.13).powi(2)).exp();
+        for column in 0..=COLUMNS {
+            let x = across(column, COLUMNS);
+            positions.push([x, y, 0.0]);
+            brightness.push(glow * fade(x));
+        }
+    }
+    let width = COLUMNS + 1;
+    let indices = (0..ROWS)
+        .flat_map(|row| (0..COLUMNS).map(move |column| row * width + column))
         .flat_map(|first| {
             let above = first + width;
             [first, first + 1, above + 1, first, above + 1, above]

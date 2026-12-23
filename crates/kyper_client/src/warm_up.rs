@@ -10,7 +10,7 @@
 //!
 //! The loading screen comes first and keeps moving, as `shader_gate` lets only a few
 //! pipelines compile per frame. The shapes share a shader, which the gate can't split, so
-//! they show one per frame.
+//! they show one after the other.
 //!
 //! `KYPER_PIPELINE_REPORT=1` lists what still compiles in a match (`debug/pipeline_report.rs`).
 //! A new kind of mesh or material that shows up there needs a shape in [`spawn_shapes`].
@@ -46,6 +46,10 @@ const LOADING_SCREEN_TIMEOUT_FRAMES: u32 = 120;
 /// Everything is compiled once no pipeline was for this many frames: some only turn out to be
 /// needed a few frames after what they draw appeared.
 const QUIET_FRAMES: u32 = 10;
+/// With a cold cache, the next shape shows once no pipeline compiled for this many frames, so
+/// that no frame compiles for two: the renderer runs a frame behind. A warm start doesn't
+/// wait, as it would notice.
+const FRAMES_PER_COLD_SHAPE: u32 = 2;
 /// About how many pipelines each shape needs, for the progress before it shows.
 const PIPELINES_PER_SHAPE: u32 = 2;
 /// Width (px) of the progress bar, as wide as the cycloid.
@@ -83,7 +87,7 @@ enum WarmUp {
 #[require(DespawnOnExit<GameState> = DespawnOnExit(GameState::WarmUp))]
 struct WarmUpShape;
 
-/// A [`WarmUpShape`] still hidden: they show one per frame ([`advance`]).
+/// A [`WarmUpShape`] still hidden: they show one after the other ([`advance`]).
 #[derive(Component)]
 #[require(WarmUpShape, Visibility::Hidden)]
 struct NextShape;
@@ -169,6 +173,9 @@ fn advance(
         WarmUp::Compiling => {
             // Once the gate is through, so that no shapes pile up behind their shader.
             if progress.is_waiting() {
+                return;
+            }
+            if progress.is_cold() && progress.quiet_frames() < FRAMES_PER_COLD_SHAPE {
                 return;
             }
             if let Some(shape) = hidden_shapes.iter().next() {

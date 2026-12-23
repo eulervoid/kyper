@@ -37,6 +37,8 @@ use crate::GameState;
 /// has on disk take a few ms each, so a warm start isn't held up; one it doesn't have mostly
 /// takes longer than this by itself.
 const FRAME_BUDGET: Duration = Duration::from_millis(50);
+/// A frame that compiled for this long had shaders that Metal doesn't have on disk.
+const COLD_COMPILE: Duration = Duration::from_millis(150);
 
 /// The ends of the paths of the shaders that draw the loading screen: the UI's, and those that
 /// bring a camera's image to the window. One that is missing here only shows it later.
@@ -86,6 +88,7 @@ struct PipelineCounts {
     known: AtomicU32,
     quiet_frames: AtomicU32,
     waiting: AtomicBool,
+    cold: AtomicBool,
 }
 
 impl CompileProgress {
@@ -111,6 +114,11 @@ impl CompileProgress {
     /// Whether pipelines wait for a shader that is held back.
     pub fn is_waiting(&self) -> bool {
         self.0.waiting.load(Ordering::Relaxed)
+    }
+
+    /// Whether some shaders weren't on disk, so that each new pipeline may take long.
+    pub fn is_cold(&self) -> bool {
+        self.0.cold.load(Ordering::Relaxed)
     }
 }
 
@@ -341,6 +349,9 @@ fn count_pipelines(
     counts
         .waiting
         .store(gate.next_wanted(&cache).is_some(), Ordering::Relaxed);
+    if gate.waited > COLD_COMPILE {
+        counts.cold.store(true, Ordering::Relaxed);
+    }
     if compiling || ready != *ready_before {
         progress.restart_quiet_frames();
     } else {

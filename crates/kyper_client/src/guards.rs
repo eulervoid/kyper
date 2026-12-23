@@ -40,7 +40,7 @@ use crate::ship_model::ShipModelPart;
 use crate::ui::{self, UiFont, colors};
 
 /// The Guards' one accent colour: signals, the flanker, the HUD's alert. An ice violet,
-/// apart from the players' cyan and red-orange and the shield's blue.
+/// apart from every ship colour and the shield's blue.
 pub const GUARD_ACCENT: Color = Color::srgb(0.5, 0.45, 1.0);
 /// Their running lights and engine flames: cold white.
 pub const GUARD_LIGHT: Color = Color::srgb(0.85, 0.92, 1.0);

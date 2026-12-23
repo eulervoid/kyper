@@ -160,6 +160,33 @@ fn world_snapshot(app: &mut App) -> Vec<(bool, Vec2)> {
 }
 
 #[test]
+fn ai_ships_wear_different_colors_by_the_seed() {
+    let colors = |seed| {
+        let mut app = match_app(MatchSettings {
+            ai_count: 4,
+            seed: Some(seed),
+            ..default()
+        });
+        for _ in 0..3 {
+            app.update();
+        }
+        let world = app.world_mut();
+        let mut ships = world.query::<(&Name, &ShipColor)>();
+        let mut colors: Vec<(String, ShipColor)> = ships
+            .iter(world)
+            .map(|(name, &color)| (name.to_string(), color))
+            .collect();
+        colors.sort_by(|(a, _), (b, _)| a.cmp(b));
+        colors
+    };
+    let first = colors(5);
+    let different: std::collections::HashSet<ShipColor> =
+        first.iter().map(|&(_, color)| color).collect();
+    assert_eq!((first.len(), different.len()), (4, 4), "{first:?}");
+    assert_eq!(first, colors(5));
+}
+
+#[test]
 fn matches_with_the_same_seed_start_identically() {
     let mut app = match_app(MatchSettings {
         ai_count: 2,

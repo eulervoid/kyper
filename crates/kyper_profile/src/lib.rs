@@ -20,6 +20,7 @@ use kyper_sim::item::ItemKind;
 use kyper_sim::loadout::{Gear, Haul, Loadout, LoadoutFitting};
 use kyper_sim::match_loop::ShipResult;
 use kyper_sim::part_damage::{ConditionPercent, DamagedPart, FittedConditions};
+use kyper_sim::ship_color::ShipColor;
 use kyper_sim::ship_stats::ModuleConfig;
 use kyper_sim::weapon::WeaponKind;
 use serde::{Deserialize, Serialize};
@@ -205,6 +206,9 @@ pub struct Profile {
     pub stash: Stash,
     /// The loadout picked last, to start from next time. Not taken from the stash yet.
     pub loadout: Loadout,
+    /// What their ship is painted in, the free one and their own.
+    #[serde(default)]
+    pub ship_color: ShipColor,
 }
 
 /// What a player keeps between raids: credits, items, weapons, modules and crystals. The free ship and
@@ -930,6 +934,7 @@ mod tests {
                 ..gear(&[ItemKind::RepairKit], &[WeaponKind::Cannon])
             },
         };
+        profile.ship_color = ShipColor::Pink;
         profile.save(&path).unwrap();
         assert_eq!(Profile::load(&path).unwrap(), profile);
         std::fs::remove_dir_all(dir).unwrap();
@@ -954,6 +959,7 @@ mod tests {
         );
         let profile: Profile = ron::from_str(&text).unwrap();
         assert_eq!(profile.stash.credits(), 7);
+        assert_eq!(profile.ship_color, ShipColor::Cyan, "as all ships were");
         assert_eq!(profile.stash.item_count(ItemKind::RepairKit), 1);
         assert_eq!(profile.stash.weapon_count(WeaponKind::ChargeCannon), 1);
         assert_eq!(profile.stash.module_count(Module::Frame), 2);

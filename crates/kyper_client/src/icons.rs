@@ -23,8 +23,7 @@ use tiny_skia::{
 use crate::button_labels::FaceShape;
 use crate::hud::item_color;
 use crate::render::{
-    CANNON_COLOR, CHARGE_CANNON_COLOR, GRENADE_LAUNCHER_COLOR, LOCAL_SHIP_COLOR,
-    MINING_LASER_COLOR, crystal_color,
+    CANNON_COLOR, CHARGE_CANNON_COLOR, GRENADE_LAUNCHER_COLOR, MINING_LASER_COLOR, crystal_color,
 };
 use crate::ship_model::CORE_GLOW_COLOR;
 
@@ -846,8 +845,9 @@ fn arrow_head(sketch: &mut Sketch, tip: Point, angle: f32) {
 }
 
 /// The colour `thing`'s icon is tinted in, its point picked out: an item, weapon or crystal in
-/// the colour it's drawn in on the field, a module in the livery, its glow or its flame.
-pub fn accent_color(thing: Thing) -> Color {
+/// the colour it's drawn in on the field, a module in the `livery` of the ship it is for
+/// ([`livery::paint`](crate::livery::paint)), its glow or its flame.
+pub fn accent_color(thing: Thing, livery: Color) -> Color {
     match thing {
         Thing::Item(kind) => item_color(kind),
         Thing::Weapon(WeaponKind::MiningLaser) => MINING_LASER_COLOR,
@@ -856,10 +856,8 @@ pub fn accent_color(thing: Thing) -> Color {
         Thing::Weapon(WeaponKind::GrenadeLauncher) => GRENADE_LAUNCHER_COLOR,
         Thing::Module(Module::Core(_)) => CORE_GLOW_COLOR,
         Thing::Module(Module::Engine(_) | Module::Jets(_)) => FLAME_COLOR,
-        Thing::Module(Module::Bow(_) | Module::Frame | Module::CargoPod | Module::Stern) => {
-            LOCAL_SHIP_COLOR
-        }
-        Thing::DamagedPart(_) => accent_color(thing.whole()),
+        Thing::Module(Module::Bow(_) | Module::Frame | Module::CargoPod | Module::Stern) => livery,
+        Thing::DamagedPart(_) => accent_color(thing.whole(), livery),
         Thing::Crystal(kind) => crystal_color(kind),
     }
 }

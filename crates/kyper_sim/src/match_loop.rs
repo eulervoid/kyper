@@ -19,6 +19,7 @@ use crate::guards::{GuardConfig, GuardSchedule, GuardShip};
 use crate::loadout::{Gear, Haul, Loadout, TakenIn};
 use crate::rng::SimRng;
 use crate::ship::{Ship, ShipInactive};
+use crate::ship_color::ShipColor;
 use crate::tally::{Killer, Tally};
 use crate::{SimRole, SimSet, SimTick, TICK_HZ, is_authoritative};
 
@@ -63,6 +64,8 @@ pub struct MatchSettings {
     pub seed: Option<u64>,
     /// What the ships take in, by ship name. Ships not listed (AI) fly the free loadout.
     pub loadouts: BTreeMap<String, Loadout>,
+    /// The players' colours, by ship name. AI ships not listed get one from the seed.
+    pub ship_colors: BTreeMap<String, ShipColor>,
 }
 
 impl Default for MatchSettings {
@@ -73,6 +76,7 @@ impl Default for MatchSettings {
             death_rule: DeathRule::Permadeath,
             seed: None,
             loadouts: BTreeMap::new(),
+            ship_colors: BTreeMap::new(),
         }
     }
 }

@@ -26,7 +26,7 @@ use crate::button_labels::ButtonLabels;
 use crate::camera::PlayerView;
 use crate::icons::{Icon, IconNode, accent_color};
 use crate::input::{ControlledShip, InventoryWorld, TAKE_BUTTON, TAKE_KEY};
-use crate::render::{CRYSTAL_COLOR, LocalSight, crystal_color};
+use crate::render::{CRYSTAL_COLOR, LOOSE_MODULE_COLOR, LocalSight, crystal_color};
 use crate::roster::InputDevice;
 use crate::ui::{self, UiFont, colors};
 
@@ -146,7 +146,7 @@ fn describe_pickup(
     };
     Some(Description {
         icon: Some(Icon::Thing(thing)),
-        color: accent_color(thing),
+        color: accent_color(thing, LOOSE_MODULE_COLOR),
         name,
         detail,
         room,

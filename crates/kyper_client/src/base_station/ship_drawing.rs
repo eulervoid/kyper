@@ -10,6 +10,7 @@ use bevy::{
     camera::{ImageRenderTarget, RenderTarget, ScalingMode, visibility::RenderLayers},
     math::CompassOctant,
     picking::hover::Hovered,
+    platform::collections::HashMap,
     prelude::*,
     render::render_resource::TextureFormat,
 };
@@ -24,12 +25,12 @@ use crate::GameState;
 use crate::camera::PlayerView;
 use crate::icons::accent_color;
 use crate::lighting::{ModelTexture, PreviewMaterial, preview_material};
-use crate::render::LOCAL_SHIP_COLOR;
+use crate::livery;
 use crate::ship_model::{ShipModelAssets, ShipModelLayout, insert_ship_model};
 use crate::ui::{self, TEXT_SIZE, UiFont, colors};
 
 /// The sheet's size on the screen (logical px).
-pub(super) const SHEET_SIZE: Vec2 = Vec2::new(322.0, 366.0);
+pub(super) const SHEET_SIZE: Vec2 = Vec2::new(322.0, 346.0);
 /// How large a ship is drawn (px per metre): the largest at which it fits on the sheet. Whole
 /// pixels, for the sheet's grid.
 const SCALES: [f32; 6] = [72.0, 66.0, 60.0, 56.0, 52.0, 48.0];
@@ -285,6 +286,7 @@ pub(super) struct DraftingSheet(Option<SheetContent>);
 struct SheetContent {
     drawing: ShipDrawing,
     ship: ShipChoice,
+    color: ShipColor,
     problems: Vec<DraftProblem>,
 }
 
@@ -315,13 +317,14 @@ pub(super) fn draw_ship(
     let Ok((sheet, mut shown)) = sheets.single_mut() else {
         return;
     };
-    let Some(draft) = view.draft() else {
+    let (Some(draft), Some(color)) = (view.draft(), view.ship_color()) else {
         return;
     };
     let (hold_config, modules) = (&view.profiles.hold_config, &view.profiles.modules);
     let content = SheetContent {
         drawing: ShipDrawing::new(&draft, modules),
         ship: draft.ship,
+        color,
         problems: draft
             .loadout(hold_config, modules)
             .err()
@@ -351,10 +354,7 @@ pub(super) fn draw_ship(
         &drawing.model,
         modules,
         &materials.model,
-        match draft.ship {
-            ShipChoice::Own => Some(&materials.livery),
-            ShipChoice::Free => None,
-        },
+        Some(&materials.liveries[&color]),
         &mut meshes,
     );
     shown.0 = Some(content);
@@ -371,6 +371,7 @@ fn spawn_sheet(
     let SheetContent {
         drawing,
         ship,
+        color,
         problems,
     } = content;
     let metre = drawing.scale();
@@ -431,6 +432,7 @@ fn spawn_sheet(
             drawing.on_sheet(drawn.area),
             drawn,
             problem.is_some(),
+            livery::paint(*color),
         );
     }
     // Over all slots; a pair of jets gets one, at the right one.
@@ -464,6 +466,7 @@ fn spawn_slot(
     area: Rect,
     drawn: &DrawnSlot,
     has_problem: bool,
+    livery: Color,
 ) {
     let mut node = sheet.spawn((
         SlotNode {
@@ -514,7 +517,7 @@ fn spawn_slot(
         (ShipSlot::Weapon, Some(weapon)) => {
             node.spawn(icon(weapon))
                 .entry::<ImageNode>()
-                .and_modify(move |mut image| image.color = accent_color(weapon));
+                .and_modify(move |mut image| image.color = accent_color(weapon, livery));
         }
         (ShipSlot::NewSegment(_), None) => {
             node.spawn((font.text("+", TEXT_SIZE, colors::TEXT), Pickable::IGNORE));
@@ -655,18 +658,23 @@ const PREVIEW_ORIGIN: Vec3 = Vec3::new(-10_000.0, 0.0, 0.0);
 #[derive(Resource)]
 pub(super) struct PreviewMaterials {
     model: ShipModelAssets<PreviewMaterial>,
-    livery: Handle<PreviewMaterial>,
+    liveries: HashMap<ShipColor, Handle<PreviewMaterial>>,
 }
 
 impl FromWorld for PreviewMaterials {
     fn from_world(world: &mut World) -> Self {
         let model = ShipModelAssets::<PreviewMaterial>::from_world(world);
-        let livery = preview_material(
-            StandardMaterial::from_color(LOCAL_SHIP_COLOR),
-            world.resource::<ModelTexture>(),
-        );
-        let livery = world.resource_mut::<Assets<PreviewMaterial>>().add(livery);
-        Self { model, livery }
+        let model_texture = world.resource::<ModelTexture>().clone();
+        let mut materials = world.resource_mut::<Assets<PreviewMaterial>>();
+        let liveries = ShipColor::ALL.into_iter().map(|color| {
+            let paint = StandardMaterial::from_color(livery::paint(color));
+            let paint = preview_material(paint, &model_texture);
+            (color, materials.add(paint))
+        });
+        Self {
+            model,
+            liveries: liveries.collect(),
+        }
     }
 }
 

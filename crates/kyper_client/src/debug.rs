@@ -7,7 +7,8 @@
 //! next to the first local player's ship (`KYPER_DROP=1` drops them once as the match starts, for screenshots).
 //!
 //! `KYPER_SCREENSHOT=<file.png>` saves a screenshot after a few seconds and exits
-//! (to check visuals without a window). `KYPER_SCREENSHOT_SECS` sets the delay;
+//! (to check visuals without a window). `KYPER_SCREENSHOT_SECS` sets the delay, counted from
+//! the end of the loading screen, which a quickstart's match follows at once;
 //! several (`5,5.1,5.2`) save a series in one run, to `<file>-1.png` and so on. The game
 //! then opens no OS window (`main` leaves out winit), and the camera that would draw to the
 //! window (the composite camera, which shows the views and the menus) renders into an
@@ -247,7 +248,9 @@ pub fn plugin(app: &mut App) {
     .add_systems(PostStartup, render_offscreen_for_screenshot)
     .add_systems(
         Update,
-        screenshot_and_exit.run_if(resource_exists::<ScreenshotRequest>),
+        screenshot_and_exit
+            .run_if(resource_exists::<ScreenshotRequest>)
+            .run_if(not(in_state(GameState::WarmUp))),
     )
     .add_systems(
         OnEnter(GameState::BaseStation),
@@ -263,7 +266,9 @@ pub fn plugin(app: &mut App) {
     .add_systems(
         Update,
         (
-            press_menu_keys.run_if(|| std::env::var_os("KYPER_PRESS").is_some()),
+            press_menu_keys
+                .run_if(|| std::env::var_os("KYPER_PRESS").is_some())
+                .run_if(not(in_state(GameState::WarmUp))),
             buy_once_joined.run_if(|| std::env::var_os("KYPER_BUY").is_some()),
         ),
     )
@@ -332,7 +337,11 @@ pub fn plugin(app: &mut App) {
     // In a tick: between ticks, drawing puts positions back to where the last one left them.
     .add_systems(
         FixedUpdate,
-        move_ships_once.run_if(|| std::env::var_os("KYPER_SHIP_AT").is_some()),
+        move_ships_once
+            .before(SimSet::Input)
+            .run_if(in_state(MatchState::Running))
+            .run_if(is_authoritative)
+            .run_if(|| std::env::var_os("KYPER_SHIP_AT").is_some()),
     )
     .add_systems(
         Update,
@@ -681,7 +690,7 @@ fn ready_once_seated(
     }
 }
 
-/// `KYPER_PRESS`, see the module docs: a key every half second, once the screen is up.
+/// `KYPER_PRESS`, see the module docs: a key every half second, once the loading screen is gone.
 ///
 /// After slow frames several keys are due at once. They still go out a few frames apart: a key
 /// pressed in two consecutive frames counts as held, so the menu would take it as one press.
@@ -690,16 +699,18 @@ fn press_menu_keys(
     frames: Res<FrameCount>,
     window: Single<Entity, With<PrimaryWindow>>,
     mut keyboard: MessageWriter<KeyboardInput>,
+    mut elapsed_secs: Local<f32>,
     mut pressed: Local<usize>,
     mut last_press_frame: Local<u32>,
 ) {
     const FIRST_SECS: f32 = 2.0;
     const EACH_SECS: f32 = 0.5;
     const FRAMES_BETWEEN: u32 = 4;
+    *elapsed_secs += time.delta_secs();
     if frames.0.wrapping_sub(*last_press_frame) < FRAMES_BETWEEN {
         return;
     }
-    let due = ((time.elapsed_secs() - FIRST_SECS) / EACH_SECS).max(0.0) as usize;
+    let due = ((*elapsed_secs - FIRST_SECS) / EACH_SECS).max(0.0) as usize;
     let value = std::env::var("KYPER_PRESS").unwrap_or_default();
     // A wait takes the place of two keys.
     let keys = value.replace("wait", ",");
@@ -1629,17 +1640,20 @@ impl ScreenshotRequest {
 #[derive(Component)]
 struct PendingScreenshot;
 
+/// Runs once the loading screen is gone, so the delays don't depend on how long that takes.
 fn screenshot_and_exit(
     mut commands: Commands,
     request: Res<ScreenshotRequest>,
     time: Res<Time<Real>>,
     pending: Query<(), With<PendingScreenshot>>,
+    mut elapsed_secs: Local<f32>,
     mut taken: Local<usize>,
     mut waited_secs: Local<f32>,
     mut exit: MessageWriter<AppExit>,
 ) {
+    *elapsed_secs += time.delta_secs();
     if let Some(&delay_secs) = request.delays_secs.get(*taken) {
-        if time.elapsed_secs() > delay_secs {
+        if *elapsed_secs > delay_secs {
             commands
                 .spawn((Screenshot(request.target.clone()), PendingScreenshot))
                 .observe(save_to_disk(request.path_of(*taken)))

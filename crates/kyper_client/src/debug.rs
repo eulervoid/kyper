@@ -50,7 +50,8 @@
 //! something beside the ship (e.g. `KYPER_DROP`'s canister, at `-1,0.2`).
 //! `KYPER_ITEMS=probe,probe,rocket` fills a quickstart's local holds with those items
 //! (`shield_charge`, `repair_kit`, `probe`, `drone_probe`, `rocket`, `mine`, `emp_rocket`,
-//! `emp_mine`, `flare`, `smoke`, `decoy`, `mining_rig`).
+//! `emp_mine`, `flare`, `smoke`, `decoy`, `mining_rig`), and `KYPER_WEAPON=cannon` fits that
+//! weapon (`mining_laser`, `cannon`, `charge_cannon`, `grenade_launcher`).
 //!
 //! `KYPER_SHIP_AT=<x>,<y>` puts the local ships there (m) once the match started, to look
 //! at a spot away from the spawn area (local matches only). The client logs where the fog
@@ -674,7 +675,8 @@ fn quickstart(
     }
     let fitting = fitting_from_env();
     let items = items_from_env();
-    if fitting.is_some() || !items.is_empty() {
+    let weapon = weapon_from_env();
+    if fitting.is_some() || !items.is_empty() || weapon.is_some() {
         for index in 0..MAX_LOCAL_PLAYERS {
             let mut loadout = Loadout {
                 fitting: fitting
@@ -683,6 +685,9 @@ fn quickstart(
                 ..default()
             };
             loadout.carried.items = items.clone();
+            if let Some(weapon) = weapon {
+                loadout.weapon = weapon;
+            }
             settings.loadouts.insert(player_name(index), loadout);
         }
     }
@@ -726,6 +731,23 @@ fn items_from_env() -> Vec<ItemKind> {
             })
         })
         .collect()
+}
+
+/// `KYPER_WEAPON`, see the module docs.
+fn weapon_from_env() -> Option<WeaponKind> {
+    match std::env::var("KYPER_WEAPON").ok()?.as_str() {
+        "mining_laser" => Some(WeaponKind::MiningLaser),
+        "cannon" => Some(WeaponKind::Cannon),
+        "charge_cannon" => Some(WeaponKind::ChargeCannon),
+        "grenade_launcher" => Some(WeaponKind::GrenadeLauncher),
+        other => {
+            warn!(
+                "KYPER_WEAPON: no weapon {other:?} (mining_laser, cannon, charge_cannon, \
+                 grenade_launcher)"
+            );
+            None
+        }
+    }
 }
 
 /// `KYPER_SHIP`'s stock fitting (or the medium one) with `KYPER_BOW`'s bow,

@@ -13,7 +13,8 @@
 //! offscreen image of the primary `Window`'s size (1280×720). Capturing a window
 //! wouldn't work anyway: macOS hands out no frame for an occluded one.
 //! `KYPER_SCREENSHOT_SCALE=2` renders it at twice the pixels, like a Retina display (to
-//! check the UI's fine lines).
+//! check the UI's fine lines), and `KYPER_SCREENSHOT_SIZE=2560x720` in a window of that
+//! size, e.g. a very wide one.
 //!
 //! `KYPER_QUICKSTART=1` skips the base station once: the match starts, with keyboard & mouse until
 //! another device takes over. `KYPER_QUICKSTART=<secs>` also sets the match length. With
@@ -1401,6 +1402,19 @@ pub fn screenshot_scale() -> Option<f32> {
     std::env::var("KYPER_SCREENSHOT_SCALE")
         .ok()
         .and_then(|scale| scale.parse().ok())
+}
+
+/// `KYPER_SCREENSHOT_SIZE=<width>x<height>`, see the module docs: the size of the window the
+/// screenshot is taken in, before `KYPER_SCREENSHOT_SCALE`.
+pub fn screenshot_size() -> Option<UVec2> {
+    let value = std::env::var("KYPER_SCREENSHOT_SIZE").ok()?;
+    let size = value
+        .split_once('x')
+        .and_then(|(width, height)| Some(UVec2::new(width.parse().ok()?, height.parse().ok()?)));
+    if size.is_none() {
+        eprintln!("KYPER_SCREENSHOT_SIZE: {value:?} is no size, give <width>x<height>");
+    }
+    size
 }
 
 /// Set by `KYPER_SCREENSHOT`: where and when to save a screenshot of the cameras' views.

@@ -75,7 +75,7 @@ const DUST_Z: f32 = -0.35;
 
 use crate::{
     LocalShip, LocalShips,
-    camera::PlayerView,
+    camera::{PlayerView, farthest_seen},
     glimpse::{BeamClarity, DrawnClarity},
     guards::{GuardModelAssets, insert_guard_model},
     gun::Barrel,
@@ -451,7 +451,7 @@ fn spawn_dust(
 ) {
     commands.spawn((
         Name::new("Dust"),
-        Mesh3d(meshes.add(Circle::new(arena.radius + 60.0).mesh().resolution(128))),
+        Mesh3d(meshes.add(Rectangle::from_size(2.0 * farthest_seen(&arena, DUST_Z)))),
         MeshMaterial3d(
             materials.add(
                 GlowMaterial::new(
@@ -597,20 +597,30 @@ pub const ZONE_COLOR: Color = Color::srgb(0.16, 0.085, 0.022);
 /// Faint coloured noise far behind everything: a hint of nebula.
 fn spawn_nebula(
     mut commands: Commands,
+    arena: Res<ArenaConfig>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<NebulaMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
     use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-    const SIZE: u32 = 256;
+    /// Behind the deepest stars (`starfield::DEPTH`).
+    const HEIGHT: f32 = -900.0;
+    const TEXEL_SIZE: f32 = 9.375;
+    /// Side (m) of the noise's coarsest cells.
+    const NOISE_CELL: f32 = 600.0;
+    let texels = (2.0 * farthest_seen(&arena, HEIGHT) / TEXEL_SIZE)
+        .ceil()
+        .as_uvec2();
     // Two independent fBm fields blend between a few dim colours.
     let deep_blue = Vec3::new(0.05, 0.08, 0.22);
     let violet = Vec3::new(0.18, 0.06, 0.22);
     let teal = Vec3::new(0.03, 0.16, 0.17);
-    let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let p = Vec2::new(x as f32, y as f32) / SIZE as f32 * 4.0;
+    let mut data = Vec::with_capacity((texels.element_product() * 4) as usize);
+    for y in 0..texels.y {
+        for x in 0..texels.x {
+            let from_centre = (UVec2::new(x, y).as_vec2() - texels.as_vec2() / 2.0) * TEXEL_SIZE;
+            // The offset only picks a part of the noise.
+            let p = from_centre / NOISE_CELL + 2.0;
             let a = fbm(p, 11);
             let b = fbm(p + Vec2::new(5.2, 1.3), 23);
             let color = deep_blue
@@ -625,8 +635,8 @@ fn spawn_nebula(
     }
     let image = Image::new(
         Extent3d {
-            width: SIZE,
-            height: SIZE,
+            width: texels.x,
+            height: texels.y,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
@@ -636,7 +646,7 @@ fn spawn_nebula(
     );
     commands.spawn((
         Name::new("Nebula"),
-        Mesh3d(meshes.add(Rectangle::new(2400.0, 2400.0))),
+        Mesh3d(meshes.add(Rectangle::from_size(texels.as_vec2() * TEXEL_SIZE))),
         MeshMaterial3d(materials.add(NebulaMaterial {
             base: StandardMaterial {
                 base_color_texture: Some(images.add(image)),
@@ -645,8 +655,7 @@ fn spawn_nebula(
             },
             extension: default(),
         })),
-        // Behind the deepest stars (`starfield::DEPTH`).
-        Transform::from_xyz(0.0, 0.0, -900.0),
+        Transform::from_xyz(0.0, 0.0, HEIGHT),
     ));
 }
 

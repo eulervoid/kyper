@@ -34,16 +34,15 @@ use bevy::{
     },
     shader::{ShaderDefVal, ShaderRef},
 };
+use kyper_sim::arena::ArenaConfig;
 use kyper_sim::prelude::*;
 
 use super::fog_material::{FOG_TOP, FogNoise};
 use super::materials::shader;
 use super::media_grid::{GRID_SIZE, GRID_TEXEL_SIZE, GRID_TEXELS, GpuFogClouds, MediaFrame};
 use super::{AMBIENT_COLOR, MediaGrid, MediaSystems, STAR_COLOR, SceneBuffers};
-use crate::camera::MAX_VIEWS;
+use crate::camera::{MAX_VIEWS, farthest_seen};
 
-/// Side (m) of the quad the sheets is drawn on: past the arena and the views at its edge.
-const QUAD_SIZE: f32 = 800.0;
 const WORKGROUP_SIZE: u32 = 8;
 
 pub(super) fn plugin(app: &mut App) {
@@ -203,8 +202,8 @@ impl FogSheetsMaterial {
     }
 
     /// The quad it is drawn on, at the fog's top: every view ray enters the fog there.
-    pub fn quad() -> (Mesh, Transform) {
-        let quad = Rectangle::from_length(QUAD_SIZE);
+    pub fn quad(arena: &ArenaConfig) -> (Mesh, Transform) {
+        let quad = Rectangle::from_size(2.0 * farthest_seen(arena, FOG_TOP));
         (quad.into(), Transform::from_xyz(0.0, 0.0, FOG_TOP))
     }
 }

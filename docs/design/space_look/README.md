@@ -24,3 +24,9 @@ Stars with a soft core, a halo and a colour each, instead of flat discs:
 
 - `star-halos.png`: before on the left, after on the right, magnified; from the top 720p,
   1440p (also Retina scale), Eco at 720p, and one view of a split screen at 720p.
+
+Nothing ends in view past the arena's edge (`camera::farthest_seen`):
+
+- `arena-edge.png`: the ship 25 m past the edge (`KYPER_SHIP_AT=250,20 KYPER_SCREENSHOT_SECS=0.6`),
+  first as it is, then four times as bright. In each half: 16:9, before on the left and after
+  on the right; below it 32:9 (`KYPER_SCREENSHOT_SIZE=2560x720`), before, then after.

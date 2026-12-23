@@ -39,6 +39,7 @@ mod preferences;
 mod ram;
 mod render;
 mod results;
+mod rock_dust;
 mod roster;
 mod salvage;
 mod shield;
@@ -101,7 +102,7 @@ fn main() {
             lighting::plugin,
             render::plugin,
             thruster::plugin,
-            (emp::plugin, explosion::plugin),
+            (emp::plugin, explosion::plugin, rock_dust::plugin),
             fog::plugin,
             crystals::plugin,
             shield::plugin,

@@ -56,7 +56,9 @@
 //! clouds lie. `KYPER_DRIFTER=<x>,<y>,<vx>,<vy>` adds an unpiloted ship there that flies at
 //! that velocity (m/s) for the whole match, to watch a ship cross shadows, fog and the
 //! glimpse band in a screenshot sequence (local matches only); `<x>,<y>,<vx>,<vy>,<aim x>,<aim y>`
-//! has its lights on, the headlight pointing that way. Screenshot runs log where the
+//! has its lights on, the headlight pointing that way.
+//! `KYPER_ROCKS=<x>,<y>,<radius>[;...]` adds small rocks at rest there, to shoot at (local
+//! matches only). Screenshot runs log where the
 //! biggest rocks, the derelicts, the mines, the veins and the extraction zones lie, to put the ship next to one. `KYPER_RIG=1` then sets a
 //! drilling mining rig on the vein nearest the first local ship, once, to look at one (local
 //! matches only; screenshot runs can't aim one). `KYPER_CAMERA_HEIGHT=<m>` sets the
@@ -118,6 +120,7 @@ use bevy::{
 };
 use bevy_egui::{EguiGlobalSettings, EguiPlugin, PrimaryEguiContext};
 use bevy_inspector_egui::quick::WorldInspectorPlugin;
+use kyper_sim::asteroid::{AsteroidFieldConfig, asteroid_bundle};
 use kyper_sim::canister::canister_bundle;
 use kyper_sim::crystal::VeinSpot;
 use kyper_sim::rig::spawn_rig;
@@ -272,6 +275,12 @@ pub fn plugin(app: &mut App) {
             .run_if(|| std::env::var_os("KYPER_DRIFTER").is_some()),
     )
     .add_systems(
+        OnEnter(MatchState::Running),
+        spawn_rocks
+            .run_if(is_authoritative)
+            .run_if(|| std::env::var_os("KYPER_ROCKS").is_some()),
+    )
+    .add_systems(
         Update,
         log_big_rocks
             .run_if(in_state(GameState::Match))
@@ -308,6 +317,23 @@ fn spawn_drifter(mut commands: Commands, config: Res<ShipConfig>) {
     }
     commands.entity(ship).insert(Drifter(Vec2::new(vx, vy)));
     info!("KYPER_DRIFTER: a ship flies from ({x}, {y}) at ({vx}, {vy}) m/s");
+}
+
+/// `KYPER_ROCKS`, see the module docs.
+fn spawn_rocks(mut commands: Commands, config: Res<AsteroidFieldConfig>) {
+    let value = std::env::var("KYPER_ROCKS").unwrap_or_default();
+    for (index, rock) in value.split(';').enumerate() {
+        let numbers: Vec<f32> = rock
+            .split(',')
+            .filter_map(|number| number.trim().parse().ok())
+            .collect();
+        let [x, y, radius] = numbers[..] else {
+            warn!("KYPER_ROCKS: {rock:?} is no x,y,radius");
+            continue;
+        };
+        let shape = AsteroidShape::procedural(index as u64, radius);
+        commands.spawn(asteroid_bundle(shape, &config, Vec2::new(x, y), 0.0));
+    }
 }
 
 fn fly_drifters(mut drifters: Query<(&Drifter, &mut LinearVelocity)>) {

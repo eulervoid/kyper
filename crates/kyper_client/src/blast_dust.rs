@@ -30,6 +30,11 @@ const HAZE_ALBEDO: Vec3 = Vec3::new(0.38, 0.35, 0.31);
 const MOTE_ALBEDO: Vec3 = Vec3::new(0.36, 0.3, 0.24);
 /// The haze's densest part covers this much: a veil, not a wall.
 const HAZE_OPACITY: f32 = 0.1;
+/// The cloud of a crumbled rock: small, so it can be denser. Its noise is finer to match.
+const CLOUD_OPACITY: f32 = 0.2;
+const CLOUD_NOISE_SCALE: f32 = 1.4;
+/// Bits of rock: paler than dust, with one facet darker than the other.
+const SHARD_ALBEDO: Vec3 = Vec3::new(0.5, 0.45, 0.39);
 /// How far behind the explosion's other parts the haze sits, and how far in front the motes
 /// fly (m), so the haze draws behind the smoke and the motes over it.
 pub const HAZE_DEPTH: f32 = -0.4;
@@ -105,7 +110,10 @@ pub fn blast_dust_effect(
     // F32_1: the light view, copied every frame (the views move while the dust hangs).
     let update_light_view = SetAttributeModifier::new(Attribute::F32_1, light_view.expr());
     let shading = BlastDustModifier {
-        form,
+        look: match form {
+            BlastDustForm::Motes => DustLook::Mote,
+            BlastDustForm::Haze => DustLook::Haze,
+        },
         light_view: writer.attr(Attribute::F32_1).expr(),
     };
 
@@ -147,12 +155,24 @@ pub fn blast_dust_effect(
         .render(OrientModifier::new(OrientMode::ParallelCameraDepthPlane))
 }
 
-/// Shades blast dust by the media grid where it hangs. Motes are soft round specks; the
-/// haze is a soft blob broken up by noise fixed in the world, so its veils don't look like
-/// round sprites.
+/// What a dust particle looks like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Reflect)]
+pub enum DustLook {
+    /// A soft round speck.
+    Mote,
+    /// A large, faint blob broken up by noise fixed in the world, so its veils don't look
+    /// like round sprites.
+    Haze,
+    /// Like the haze, but small and denser.
+    Cloud,
+    /// A solid sliver of rock.
+    Shard,
+}
+
+/// Shades dust by the media grid where it hangs.
 #[derive(Debug, Clone, Copy, PartialEq, Reflect)]
 pub struct BlastDustModifier {
-    pub form: BlastDustForm,
+    pub look: DustLook,
     /// Which view's media grid covers the particle, as a float.
     pub light_view: ExprHandle,
 }
@@ -195,23 +215,37 @@ impl RenderModifier for BlastDustModifier {
         context.set_needs_particle_fragment();
         let light_view = context.eval(module, self.light_view)?;
         let vec3 = |v: Vec3| format!("vec3<f32>({:.4}, {:.4}, {:.4})", v.x, v.y, v.z);
-        let albedo = match self.form {
-            BlastDustForm::Motes => MOTE_ALBEDO,
-            BlastDustForm::Haze => HAZE_ALBEDO,
+        let veil = |opacity: f32, noise_scale: f32| {
+            format!(
+                "{opacity:.3} * pow(max(1.0 - 2.0 * length(sprite), 0.0), 1.5) \
+                 * smoothstep(0.25, 0.75, smoke_noise(world * {noise_scale:.3} + vec2<f32>(sim_params.time * 0.05, 0.0)))"
+            )
         };
-        let density = match self.form {
-            BlastDustForm::Motes => "1.0 - smoothstep(0.15, 0.5, length(sprite))".to_string(),
-            BlastDustForm::Haze => {
-                context.render_extra += SMOKE_NOISE_WGSL;
+        let (albedo, density) = match self.look {
+            DustLook::Mote => (
+                vec3(MOTE_ALBEDO),
+                "1.0 - smoothstep(0.15, 0.5, length(sprite))".to_string(),
+            ),
+            DustLook::Haze => (vec3(HAZE_ALBEDO), veil(HAZE_OPACITY, 0.45)),
+            DustLook::Cloud => (vec3(HAZE_ALBEDO), veil(CLOUD_OPACITY, CLOUD_NOISE_SCALE)),
+            // A lopsided triangle, with a ridge down its middle.
+            DustLook::Shard => (
                 format!(
-                    "{opacity:.3} * pow(max(1.0 - 2.0 * length(sprite), 0.0), 1.5) \
-                     * smoothstep(0.25, 0.75, smoke_noise(world * 0.45 + vec2<f32>(sim_params.time * 0.05, 0.0)))",
-                    opacity = HAZE_OPACITY
-                )
-            }
+                    "{} * select(0.55, 1.0, sprite.x + 0.2 * sprite.y > 0.0)",
+                    vec3(SHARD_ALBEDO)
+                ),
+                "smoothstep(0.0, 0.08, min(sprite.y + 0.4, min(\
+                 0.42 - sprite.y - 2.4 * sprite.x, 0.42 - sprite.y + 3.2 * sprite.x)))"
+                    .to_string(),
+            ),
         };
+        match self.look {
+            DustLook::Haze | DustLook::Cloud => context.render_extra += SMOKE_NOISE_WGSL,
+            DustLook::Mote | DustLook::Shard => {}
+        }
         context.render_extra += MEDIA_WGSL;
-        // Unrotated quads: the sprite's x and y are the world's.
+        // Unrotated quads: the sprite's x and y are the world's. (Shards turn, but are too small
+        // for that to shift their light.)
         context.fragment_code += &format!(
             r#"{{
     let sprite = uv - 0.5;
@@ -228,7 +262,6 @@ impl RenderModifier for BlastDustModifier {
             star_color = vec3(STAR_COLOR),
             ambient_gain = SMOKE_AMBIENT_GAIN,
             ambient_color = vec3(AMBIENT_COLOR),
-            albedo = vec3(albedo),
         );
         Ok(())
     }

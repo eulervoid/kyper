@@ -261,6 +261,7 @@ Implemented in `kyper_sim/src/beam.rs`. Any body with a `TractorBeam` can hold o
   - The pieces inherit velocity, plus a small separation impulse.
   - Rocks smaller than 4 m² (`crumble_area`) **crumble** instead: they are cut into quarters along and across the shot, which fly apart as chips or turn to dust.
   - Pieces below a minimum area (0.5 m²) or thinner than a minimum thickness (0.5 m) turn to dust.
+  - Where a crumbling rock was, the client shows a burst (`kyper_client/src/rock_dust.rs`), an explosion's calm little sibling without fire, flash or sparks: tiny shards tumbling off all round, carrying on the rock's motion, fine motes, and a soft cloud that spreads and thins out within about 3 s. Counts, size and reach follow the rock's area. It is decoration only, worked out from the rock's despawn while the match runs, so nothing extra is replicated. GPU particles lit from the media grid (§7.4), in the views whose ship has line of sight to the spot.
   - Breaking is decided on the server; clients get the pieces by replication.
 - When an asteroid breaks, a share of its vein's reserve spills (§6.2).
 

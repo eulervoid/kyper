@@ -104,12 +104,17 @@ const CRYSTAL_HALO_REACH: f32 = 0.12;
 const CRYSTAL_DRY_WIDER: f32 = 2.5;
 /// How dark the crystals' own surface is, which shows once they glow no more.
 const CRYSTAL_GLASS: f32 = 0.05;
+/// Dark glass would not show on dark stone, so stone darker than this is bleached to it along
+/// cracks mined dry, this far (share of a cell) from them.
+const CRYSTAL_DRY_RIM: vec3<f32> = vec3(0.26, 0.25, 0.235);
+const CRYSTAL_DRY_RIM_REACH: f32 = 0.11;
 
-/// The crystals on a rock's surface: how much of it is crystal (0..1), and how brightly it
-/// glows against their colour.
+/// The crystals on a rock's surface: how much of it is crystal (0..1), how brightly it
+/// glows against their colour, and how much of it is the bleached rim of dry ones (0..1).
 struct CrystalSurface {
     cover: f32,
     glow: f32,
+    dry_rim: f32,
 }
 
 fn crystal_surface(source: vec3<f32>, looks: CrystalParams) -> CrystalSurface {
@@ -124,7 +129,8 @@ fn crystal_surface(source: vec3<f32>, looks: CrystalParams) -> CrystalSurface {
     // How thickly crystals grow here: nothing on the bare stretches, thinning out towards them.
     let bare = 1.0 - looks.coverage;
     let growth = smoothstep(bare, bare + 0.25, cells.g);
-    let wider = select(1.0, CRYSTAL_DRY_WIDER, all(looks.color == vec3(0.0)));
+    let is_dry = all(looks.color == vec3(0.0));
+    let wider = select(1.0, CRYSTAL_DRY_WIDER, is_dry);
     let width = looks.crack_width * wider * growth * mix(0.15, 1.85, smoothstep(0.3, 0.7, wander.a));
     // Never drawn finer than the pixels and the texels can hold, but fainter by as much, so a
     // fine crack neither flickers nor breaks up into dashes.
@@ -139,6 +145,11 @@ fn crystal_surface(source: vec3<f32>, looks: CrystalParams) -> CrystalSurface {
     var crystals: CrystalSurface;
     crystals.cover = max(crack, fleck);
     crystals.glow = looks.glow * max(crystals.cover, halo);
+    crystals.dry_rim = select(
+        0.0,
+        smoothstep(0.1, 0.4, growth) * (1.0 - smoothstep(width, width + CRYSTAL_DRY_RIM_REACH, cells.r)),
+        is_dry,
+    );
     return crystals;
 }
 
@@ -186,8 +197,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             sky = rock_sky_light(pbr_input.N);
             if params.crystals.present != 0u {
                 let crystals = crystal_surface(vec3(in.uv, in.uv_b.x), params.crystals);
+                let stone = pbr_input.material.base_color.rgb;
+                let rimmed = mix(stone, max(stone, CRYSTAL_DRY_RIM), crystals.dry_rim);
                 pbr_input.material.base_color = vec4(
-                    mix(pbr_input.material.base_color.rgb, vec3(CRYSTAL_GLASS), crystals.cover),
+                    mix(rimmed, vec3(CRYSTAL_GLASS), crystals.cover),
                     pbr_input.material.base_color.a,
                 );
                 crystal_glow = params.crystals.color * crystals.glow;

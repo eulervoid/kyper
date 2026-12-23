@@ -122,10 +122,10 @@ fn rock_surface(
             let small_pits = read(nodule_texture, smp, point, source, 3.4);
             let pit = max(smoothstep(0.0, 0.5, pits.a), 0.8 * smoothstep(0.0, 0.6, small_pits.a));
             let glints = read(cell_texture, smp, point, turned, 6.5);
-            let glint = smoothstep(0.9, 0.95, glints.b) * smoothstep(0.1, 0.25, glints.r) * (1.0 - pit);
-            look.color = mix(vec3(0.36, 0.38, 0.43), vec3(0.52, 0.53, 0.57), broad);
-            look.color = mix(look.color, vec3(0.16, 0.16, 0.18), pit);
-            look.color = mix(look.color, vec3(2.0, 2.1, 2.3), glint);
+            let glint = smoothstep(0.84, 0.9, glints.b) * smoothstep(0.1, 0.25, glints.r) * (1.0 - pit);
+            look.color = mix(vec3(0.56, 0.59, 0.66), vec3(0.76, 0.78, 0.83), broad);
+            look.color = mix(look.color, vec3(0.34, 0.34, 0.37), pit);
+            look.color = mix(look.color, vec3(2.6, 2.7, 2.9), glint);
             look.slope = -turned_slope_of(pits) * 0.8 - slope_of(small_pits) * 0.45;
             look.roughness = mix(mix(0.62, 0.42, worn), 0.95, pit);
             look.roughness = mix(look.roughness, 0.22, glint);
@@ -231,10 +231,10 @@ fn rock_surface(
     }
 
     // Lumps of grain, darker in its hollows.
-    let grain_slope = turned_slope_of(coarse) * 0.4 + slope_of(fine) * 0.4 + turned_slope_of(dust) * 0.35;
+    let grain_slope = turned_slope_of(coarse) * 0.4 + slope_of(fine) * 1.0 + turned_slope_of(dust) * 1.3;
     let slope = look.slope + grain_slope * look.grain;
     let pits = mix(PIT_SHADE, 1.0, smoothstep(0.1, 0.48, height));
-    let mottled = mix(0.78, 1.22, smoothstep(0.3, 0.7, fine.a * 0.5 + dust.a * 0.5));
+    let mottled = mix(0.72, 1.28, smoothstep(0.35, 0.7, fine.a * 0.4 + dust.a * 0.6));
     let color = look.color * mix(1.0, pits, look.grain) * mottled;
 
     let normal = surface.N;

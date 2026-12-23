@@ -33,7 +33,7 @@ pub enum ShipColor {
     Orange,
     Vermilion,
     Pink,
-    Ivory,
+    Sand,
 }
 
 impl ShipColor {
@@ -48,7 +48,7 @@ impl ShipColor {
         ShipColor::Orange,
         ShipColor::Vermilion,
         ShipColor::Pink,
-        ShipColor::Ivory,
+        ShipColor::Sand,
     ];
 }
 

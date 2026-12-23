@@ -11,7 +11,7 @@ use kyper_sim::prelude::*;
 pub fn paint(color: ShipColor) -> Color {
     match color {
         ShipColor::Cyan => Color::srgb(0.3, 0.8, 1.0),
-        ShipColor::Azure => Color::srgb(0.46, 0.64, 1.0),
+        ShipColor::Azure => Color::srgb(0.42, 0.66, 1.0),
         ShipColor::Teal => Color::srgb(0.12, 0.73, 0.69),
         ShipColor::Green => Color::srgb(0.28, 0.76, 0.42),
         ShipColor::Lime => Color::srgb(0.6, 0.82, 0.26),
@@ -19,7 +19,7 @@ pub fn paint(color: ShipColor) -> Color {
         ShipColor::Orange => Color::srgb(0.98, 0.57, 0.2),
         ShipColor::Vermilion => Color::srgb(1.0, 0.43, 0.35),
         ShipColor::Pink => Color::srgb(1.0, 0.62, 0.77),
-        ShipColor::Ivory => Color::srgb(0.8, 0.76, 0.67),
+        ShipColor::Sand => Color::srgb(0.86, 0.71, 0.5),
     }
 }
 
@@ -34,7 +34,7 @@ pub fn name(color: ShipColor) -> &'static str {
         ShipColor::Orange => "ORANGE",
         ShipColor::Vermilion => "VERMILION",
         ShipColor::Pink => "PINK",
-        ShipColor::Ivory => "IVORY",
+        ShipColor::Sand => "SAND",
     }
 }
 
@@ -66,7 +66,7 @@ mod tests {
             (GUARD_ACCENT, 0.11),
             (CRYSTAL_COLOR, 0.11),
             (EXOTIC_CRYSTAL_COLOR, 0.11),
-            // Yellow and orange lie on either side of it.
+            // Yellow, orange and sand lie round it.
             (RARE_CRYSTAL_COLOR, 0.07),
         ];
         for color in ShipColor::ALL {

@@ -34,9 +34,9 @@ pub struct StartingGearOdds {
 impl Default for StartingGearOdds {
     fn default() -> Self {
         Self {
-            // Half fly a found weapon, about as rare as in wreck hatches.
+            // With what the temperaments favour, about half fly a found weapon.
             weapons: vec![
-                (0.50, WeaponKind::Cannon),
+                (0.80, WeaponKind::Cannon),
                 (0.20, WeaponKind::MiningLaser),
                 (0.18, WeaponKind::ChargeCannon),
                 (0.12, WeaponKind::GrenadeLauncher),
@@ -76,7 +76,7 @@ impl StartingGearOdds {
             Temperament::Balanced => {}
             // Room for crystals, and the tools to get them.
             Temperament::Prospector => {
-                favour(&mut odds.weapons, WeaponKind::MiningLaser, 4.0);
+                favour(&mut odds.weapons, WeaponKind::MiningLaser, 5.0);
                 favour(&mut odds.shapes, StockFitting::Heavy, 4.0);
                 odds.mining_rig_chance = (odds.mining_rig_chance * 2.0).min(1.0);
             }
@@ -89,8 +89,8 @@ impl StartingGearOdds {
             // A better gun, and a hull to fight with.
             Temperament::Hunter => {
                 favour(&mut odds.weapons, WeaponKind::MiningLaser, 0.25);
-                favour(&mut odds.weapons, WeaponKind::ChargeCannon, 3.0);
-                favour(&mut odds.weapons, WeaponKind::GrenadeLauncher, 3.0);
+                favour(&mut odds.weapons, WeaponKind::ChargeCannon, 4.0);
+                favour(&mut odds.weapons, WeaponKind::GrenadeLauncher, 4.0);
                 favour(&mut odds.bows, Bow::Ram, 3.0);
                 favour(&mut odds.jets, Jets::Strong, 2.0);
             }

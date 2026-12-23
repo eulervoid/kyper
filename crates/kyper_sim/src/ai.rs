@@ -25,6 +25,8 @@
 //! quietly and think twice about work that makes noise. Who can see them they judge by what a
 //! player could know (`hiding`).
 //!
+//! Each pilot has a [`Temperament`], which shifts the weights of all this, so rivals differ.
+//!
 //! Whatever the goal, pilots steer around rocks, through the megastructure's openings
 //! (PLAN §6.8), clear of the mines they see and out of the reach of the sentries they know
 //! of, where they take no job either. One that gets nowhere tries another way, then gives the

@@ -10,7 +10,7 @@ use bevy::{
 };
 use kyper_sim::fitting::{Bow, Core, Engine, Jets, Module};
 use kyper_sim::prelude::*;
-use kyper_sim::ship_stats::{EngineWing, JetMount, nozzle_swing};
+use kyper_sim::ship_stats::{BreakablePart, EngineWing, JetMount, nozzle_swing};
 
 use crate::lighting::{
     Finish, ModelTexture, PreviewMaterial, SceneBuffers, SceneMaterial, SightFog,
@@ -260,6 +260,17 @@ pub struct ShipModelLayout {
     pub modules: Vec<PlacedModule>,
     pub engine_wings: Vec<EngineWing>,
     pub jet_mounts: Vec<JetMount>,
+    /// [`ShipStats::breakable_parts`], whose pieces of the model can be scorched.
+    pub breakable_parts: Vec<BreakablePart>,
+}
+
+impl ShipModelLayout {
+    /// Which of the breakable parts the `module` centred at `centre` is.
+    fn breakable_part_at(&self, module: Module, centre: Vec2) -> Option<usize> {
+        self.breakable_parts
+            .iter()
+            .position(|part| part.module == module && part.centre == centre)
+    }
 }
 
 impl From<&ShipStats> for ShipModelLayout {
@@ -268,6 +279,7 @@ impl From<&ShipStats> for ShipModelLayout {
             modules: stats.modules.clone(),
             engine_wings: stats.engine_wings.clone(),
             jet_mounts: stats.jet_mounts.to_vec(),
+            breakable_parts: stats.breakable_parts.clone(),
         }
     }
 }
@@ -304,7 +316,7 @@ pub fn insert_ship_model<M: Material>(
             ));
             continue;
         };
-        let part = stats.breakable_part_at(placed.module, placed.centre);
+        let part = layout.breakable_part_at(placed.module, placed.centre);
         assets.insert_module(entity, placed.module, livery, transform, part);
         if let Some(fill) = &model.cargo_fill {
             // In ship space: it grows from its left end.
@@ -334,11 +346,11 @@ pub fn insert_ship_model<M: Material>(
         if let Some(model) = if span < 0.0 { left } else { right } {
             let transform = Transform::from_translation(wing.root.extend(0.0))
                 .with_scale(Vec3::new(span.abs(), 1.0, 1.0));
-            let part = stats
+            let part = layout
                 .modules
                 .iter()
                 .find(|placed| placed.centre == wing.tip)
-                .and_then(|engine| stats.breakable_part_at(engine.module, engine.centre));
+                .and_then(|engine| layout.breakable_part_at(engine.module, engine.centre));
             assets.insert_model(entity, model, &assets.engine_glow, livery, transform, part);
         }
     }
@@ -350,7 +362,7 @@ pub fn insert_ship_model<M: Material>(
             livery,
             mount.centre,
             mount.width,
-            stats.breakable_part_at(Module::Jets(mount.jets), mount.centre),
+            layout.breakable_part_at(Module::Jets(mount.jets), mount.centre),
         );
     }
 }

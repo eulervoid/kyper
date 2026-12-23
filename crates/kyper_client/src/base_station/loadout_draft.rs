@@ -354,7 +354,7 @@ impl OwnShip {
                 | ShipSlot::Stern
                 | ShipSlot::SternEngine
                 | ShipSlot::SternJets,
-                Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_),
+                Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_),
             ) => return None,
         }
         Some(slot)
@@ -428,9 +428,15 @@ fn new_segment(module: Module) -> Option<Segment> {
     }
 }
 
-/// How many of `thing` are in `gear`.
-pub(super) fn count_in(gear: &Gear, thing: Thing) -> u32 {
-    gear.things().filter(|&own| own == thing).count() as u32
+/// Crystals a step moves between the stash and the hold: they come by the hundred.
+pub(super) const CRYSTALS_PER_STEP: u32 = 10;
+
+/// How many of `thing` a step moves between the stash and the hold, at most.
+fn step_count(thing: Thing) -> u32 {
+    match thing {
+        Thing::Crystal(_) => CRYSTALS_PER_STEP,
+        Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_) => 1,
+    }
 }
 
 impl LoadoutDraft {
@@ -453,19 +459,22 @@ impl LoadoutDraft {
     /// The draft without what `stash` lacks. The hold comes first: switching back to the own
     /// ship doesn't take out of the hold what was put there since.
     fn held_by(&self, stash: &Stash) -> Self {
-        let mut left = stash.clone();
-        let mut is_held = |thing: Thing| {
-            let mut gear = Gear::default();
-            gear.push(thing);
-            left.take(&gear).is_ok()
-        };
         let mut held = self.clone();
         held.carried = Gear::default();
-        for thing in self.carried.things() {
-            if is_held(thing) {
-                held.carried.push(thing);
-            }
+        for (thing, count) in self.carried.entries() {
+            let left = stash
+                .count(thing)
+                .saturating_sub(held.carried.count_of(thing));
+            held.carried.add(thing, count.min(left));
         }
+        let mut fitted = held.carried.clone();
+        let mut is_held = |thing: Thing| {
+            let is_held = fitted.count_of(thing) < stash.count(thing);
+            if is_held {
+                fitted.push(thing);
+            }
+            is_held
+        };
         match held.ship {
             ShipChoice::Free => {
                 held.free_ship_weapon = held
@@ -563,7 +572,9 @@ impl LoadoutDraft {
                     draft.free_ship_weapon = Some(kind);
                     slot
                 }
-                (_, Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_)) => return None,
+                (_, Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_)) => {
+                    return None;
+                }
             },
             ShipChoice::Own => draft.own_ship.fit(slot, thing)?,
         };
@@ -619,15 +630,18 @@ impl LoadoutDraft {
     pub(super) fn spare_count(&self, stash: &Stash, thing: Thing) -> u32 {
         stash
             .count(thing)
-            .saturating_sub(count_in(&self.gear(), thing))
+            .saturating_sub(self.gear().count_of(thing))
     }
 
     pub(super) fn hold_capacity_grams(&self, modules: &ModuleConfig) -> u32 {
-        ShipStats::of_spine(&self.spine(), modules).hold_capacity_grams
+        ShipStats::of_spine(&self.spine(), modules)
+            .whole
+            .hold_capacity_grams
     }
 
-    /// The draft with one more `thing` in the hold, if `stash` has one to spare and there is
-    /// room. Modules only go on the ship.
+    /// The draft with a step more of `thing` in the hold ([`step_count`]), as far as `stash`
+    /// can spare it and there is room; `None` if there is none of either. Modules only go on
+    /// the ship.
     pub(super) fn with_carried(
         &self,
         thing: Thing,
@@ -636,22 +650,27 @@ impl LoadoutDraft {
         modules: &ModuleConfig,
     ) -> Option<Self> {
         match thing {
-            Thing::Item(_) | Thing::Weapon(_) => {}
+            Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_) => {}
             Thing::Module(_) => return None,
         }
-        let grams = hold_config.gear_grams(&self.carried) + hold_config.grams(thing);
-        if self.spare_count(stash, thing) == 0 || grams > self.hold_capacity_grams(modules) {
+        let free_grams = self
+            .hold_capacity_grams(modules)
+            .saturating_sub(hold_config.gear_grams(&self.carried));
+        let count = step_count(thing)
+            .min(self.spare_count(stash, thing))
+            .min(free_grams / hold_config.grams(thing).max(1));
+        if count == 0 {
             return None;
         }
         let mut draft = self.clone();
-        draft.carried.push(thing);
+        draft.carried.add(thing, count);
         Some(draft)
     }
 
-    /// The draft with one `thing` less in the hold.
+    /// The draft with a step less of `thing` in the hold ([`step_count`]).
     pub(super) fn without_carried(&self, thing: Thing) -> Self {
         let mut draft = self.clone();
-        draft.carried.remove(thing);
+        draft.carried.take(thing, step_count(thing));
         draft
     }
 
@@ -659,11 +678,11 @@ impl LoadoutDraft {
     pub(super) fn overflow(&self, hold_config: &HoldConfig, modules: &ModuleConfig) -> Gear {
         let mut free_grams = self.hold_capacity_grams(modules);
         let mut overflow = Gear::default();
-        for thing in self.carried.things() {
-            match free_grams.checked_sub(hold_config.grams(thing)) {
-                Some(left) => free_grams = left,
-                None => overflow.push(thing),
-            }
+        for (thing, count) in self.carried.entries() {
+            let grams = hold_config.grams(thing);
+            let fitting = count.min(free_grams / grams.max(1));
+            free_grams -= grams * fitting;
+            overflow.add(thing, count - fitting);
         }
         overflow
     }
@@ -812,12 +831,46 @@ pub(super) mod tests {
         ] {
             let draft = LoadoutDraft::of(&picked);
             assert_eq!(loadout(&draft), Ok(picked.clone()));
-            let mut gear: Vec<Thing> = draft.gear().things().collect();
-            let mut taken: Vec<Thing> = picked.gear().things().collect();
+            let mut gear: Vec<Thing> = draft.gear().entries().map(|(thing, _)| thing).collect();
+            let mut taken: Vec<Thing> = picked.gear().entries().map(|(thing, _)| thing).collect();
             gear.sort_by_key(|thing| format!("{thing:?}"));
             taken.sort_by_key(|thing| format!("{thing:?}"));
             assert_eq!(gear, taken);
         }
+    }
+
+    /// Ten at a time, and what is left of the stack or fits at the end.
+    #[test]
+    fn crystals_move_by_the_ten() {
+        const COMMON: Thing = Thing::Crystal(CrystalKind::Common);
+        let (hold_config, modules) = configs();
+        let stash_of = |count| {
+            let mut crystals = Gear::default();
+            crystals.add(COMMON, count);
+            let mut stash = Stash::default();
+            stash.put(&crystals);
+            stash
+        };
+        let few = stash_of(25);
+        let mut draft = LoadoutDraft::of(&Loadout::default());
+        for taken in [10, 20, 25] {
+            draft = draft
+                .with_carried(COMMON, &few, &hold_config, &modules)
+                .expect("there are some left");
+            assert_eq!(draft.carried.count_of(COMMON), taken);
+        }
+        let more = draft.with_carried(COMMON, &few, &hold_config, &modules);
+        assert_eq!(more, None);
+        draft = draft.without_carried(COMMON);
+        assert_eq!(draft.carried.count_of(COMMON), 15);
+
+        let many = stash_of(1000);
+        while let Some(more) = draft.with_carried(COMMON, &many, &hold_config, &modules) {
+            draft = more;
+        }
+        let room = draft.hold_capacity_grams(&modules) - hold_config.gear_grams(&draft.carried);
+        assert!(room < hold_config.grams(COMMON), "full");
+        assert!(loadout(&draft).is_ok());
     }
 
     /// Built up from nothing, one thing at a time out of the stash.
@@ -832,7 +885,7 @@ pub(super) mod tests {
         let missing = loadout(&draft).unwrap_err();
         assert_eq!(missing.len(), 7, "{missing:?}");
 
-        for thing in light.gear().things() {
+        for (thing, _) in light.gear().entries() {
             assert!(loadout(&draft).is_err());
             let spare = draft.spare_count(&stash, thing);
             let slot = draft.best_slot(thing).expect("an empty slot");
@@ -897,7 +950,7 @@ pub(super) mod tests {
         assert_eq!(next, slot, "the frame moved up");
         assert_eq!(engined.emptied(slot), (light.clone(), new_aft));
         let replaced = put(&engined, slot, POD);
-        assert_eq!(count_in(&replaced.gear(), LARGE), 1, "only the stern's");
+        assert_eq!(replaced.gear().count_of(LARGE), 1, "only the stern's");
     }
 
     #[test]
@@ -981,7 +1034,7 @@ pub(super) mod tests {
         assert_eq!(take(&draft, POD), None, "modules go on the ship");
         draft = draft.without_carried(KIT);
         assert_eq!(draft.spare_count(&stash, KIT), 1);
-        assert_eq!(count_in(&draft.carried, KIT), 1);
+        assert_eq!(draft.carried.count_of(KIT), 1);
     }
 
     /// A smaller hold keeps what it has no room for, and the ship waits.
@@ -994,12 +1047,12 @@ pub(super) mod tests {
             draft = more;
         }
         assert!(loadout(&draft).is_ok(), "full, not too full");
-        let taken = count_in(&draft.carried, KIT);
+        let taken = draft.carried.count_of(KIT);
 
         let pod = ShipSlot::Segment(segment(Section::Aft, 0));
         let (smaller, _) = draft.emptied(pod);
-        assert_eq!(count_in(&smaller.carried, KIT), taken, "nothing dropped");
-        let overflow = count_in(&smaller.overflow(&hold_config, &modules), KIT);
+        assert_eq!(smaller.carried.count_of(KIT), taken, "nothing dropped");
+        let overflow = smaller.overflow(&hold_config, &modules).count_of(KIT);
         assert!(overflow > 0 && overflow < taken);
         assert_eq!(loadout(&smaller), Err(vec![DraftProblem::HoldTooSmall]));
         let packed = (0..overflow).fold(smaller, |draft, _| draft.without_carried(KIT));

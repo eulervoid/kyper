@@ -194,7 +194,7 @@ fn fitting_stats(
     let stats = ShipStats::of_spine(spine, modules);
     let bow = impact.bow_impact(spine.bow);
     let turn_rate = stats.top_turn_rate(ship_config).to_degrees();
-    let hold = stats.hold_capacity_grams as f32 / 1000.0;
+    let hold = stats.whole.hold_capacity_grams as f32 / 1000.0;
     let canisters = stats.canister_mounts.len();
     let (draw, budget) = (spine.power_draw(), spine.core.power_budget());
     let stat = |value, share| FittingStat {
@@ -210,12 +210,15 @@ fn fitting_stats(
         ),
         stat(format!("{turn_rate:.0} °/S"), turn_rate / 480.0),
         stat(
-            format!("{:.0}/{:.0} N", stats.forward.force, stats.reverse.force),
-            stats.forward.force / 300.0,
+            format!(
+                "{:.0}/{:.0} N",
+                stats.whole.forward.force, stats.whole.reverse.force
+            ),
+            stats.whole.forward.force / 300.0,
         ),
         stat(
-            format!("{:.0} N", stats.strafe.force),
-            stats.strafe.force / 200.0,
+            format!("{:.0} N", stats.whole.strafe.force),
+            stats.whole.strafe.force / 200.0,
         ),
         stat(format!("{hold:.2} KG"), hold / 20.0),
         stat(canisters.to_string(), canisters as f32 / 10.0),
@@ -262,7 +265,8 @@ mod tests {
         assert!(power.applies);
         assert_eq!(power.value, "6 / 18");
         spine.stern.engine = None;
-        assert_eq!(stat(&spine, "ACCELERATION").value, "0 M/S²");
+        // The jets push a little, enough to limp home on.
+        assert_eq!(stat(&spine, "ACCELERATION").value, "2 M/S²");
     }
 
     /// The stock fittings' bars end within their scales.

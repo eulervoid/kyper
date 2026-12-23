@@ -18,7 +18,7 @@ use bevy::{
 use kyper_sim::prelude::*;
 
 use super::fitting_stats::spawn_fitting_stats;
-use super::loadout_draft::{LoadoutDraft, LoadoutDrafts, ShipChoice, ShipSlot, count_in};
+use super::loadout_draft::{LoadoutDraft, LoadoutDrafts, ShipChoice, ShipSlot};
 use super::profiles::Profiles;
 use super::scroll_list::{ListedRows, lead, spawn_scroll_list};
 use super::ship_drawing::{
@@ -489,7 +489,7 @@ fn fill_stash(
     };
     let gear = draft.gear();
     let spare = |thing| {
-        let taken = count_in(&gear, thing);
+        let taken = gear.count_of(thing);
         profile.stash.count(thing).saturating_sub(taken)
     };
     let content = stash_content(&draft, *view.picked, spare);
@@ -541,7 +541,9 @@ fn spawn_stash_row(parent: &mut ChildSpawnerCommands, font: &UiFont, row: StashR
                 cells.spawn(row_name(font, ui::thing_name(thing)));
                 cells.spawn(cell(font, &format!("×{count}"), COUNT_WIDTH));
                 match thing {
-                    Thing::Item(_) | Thing::Weapon(_) => spawn_move_button(cells, font, ">"),
+                    Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_) => {
+                        spawn_move_button(cells, font, ">");
+                    }
                     // They only go on the ship.
                     Thing::Module(_) => {
                         cells.spawn(Node {
@@ -598,9 +600,9 @@ fn hold_content(
     let stats = ShipStats::of_spine(&draft.spine(), modules);
     let overflow = draft.overflow(hold_config, modules);
     let line = |thing: Thing, fits: bool| {
-        let over = count_in(&overflow, thing);
+        let over = overflow.count_of(thing);
         let count = match fits {
-            true => count_in(&draft.carried, thing) - over,
+            true => draft.carried.count_of(thing) - over,
             false => over,
         };
         HoldLine {
@@ -618,8 +620,8 @@ fn hold_content(
     let taken = hold_config.gear_grams(&draft.carried);
     HoldContent {
         lines: lines.collect(),
-        capacity_grams: stats.hold_capacity_grams,
-        room_for_crystals: stats.hold_capacity_grams.saturating_sub(taken)
+        capacity_grams: stats.whole.hold_capacity_grams,
+        room_for_crystals: stats.whole.hold_capacity_grams.saturating_sub(taken)
             / hold_config.crystal_grams.max(1),
         canisters: stats.canister_mounts.len(),
     }
@@ -845,8 +847,8 @@ impl LoadoutEditor<'_, '_> {
             }
             (Picked::Nothing | Picked::Thing(_), StashRow::Thing(thing)) => match thing {
                 // A click only focuses it: its button takes it in.
-                Thing::Item(_) if clicked => {}
-                Thing::Item(_) => self.take_in(thing),
+                Thing::Crystal(_) | Thing::Item(_) if clicked => {}
+                Thing::Crystal(_) | Thing::Item(_) => self.take_in(thing),
                 Thing::Weapon(_) | Thing::Module(_) => self.pick_thing(thing, clicked),
             },
             (Picked::Nothing | Picked::Thing(_), StashRow::Nothing) => {}
@@ -1077,6 +1079,7 @@ fn show_hints(
             vec![KeyHint::PutBack, KeyHint::LetGoRight]
         }
         (_, Some(StashRow::Thing(thing)), _) => match thing {
+            Thing::Crystal(_) => vec![KeyHint::TakeInCrystals],
             Thing::Item(_) => vec![KeyHint::TakeIn],
             Thing::Weapon(_) if draft.best_slot(thing).is_none() => vec![KeyHint::QuickTakeIn],
             Thing::Weapon(_) => vec![KeyHint::PickForShip, KeyHint::QuickTakeIn],
@@ -1089,10 +1092,13 @@ fn show_hints(
             [KeyHint::PickSlot].into_iter().chain(quick).collect()
         }
         (_, Some(StashRow::Nothing) | None, _) => {
-            let on_hold = view.focus.get().is_some_and(|row| hold_rows.contains(row));
-            match on_hold {
-                true => vec![KeyHint::PutBack],
-                false => Vec::new(),
+            let on_hold = view.focus.get().and_then(|row| hold_rows.get(row).ok());
+            match on_hold.map(|row| row.thing) {
+                Some(Thing::Crystal(_)) => vec![KeyHint::PutBackCrystals],
+                Some(Thing::Item(_) | Thing::Weapon(_) | Thing::Module(_)) => {
+                    vec![KeyHint::PutBack]
+                }
+                None => Vec::new(),
             }
         }
     };
@@ -1412,8 +1418,8 @@ mod tests {
         bench.confirm(kit);
         bench.quick_move(launcher);
         let carried = &bench.loadout().carried;
-        assert_eq!(count_in(carried, KIT), 1);
-        assert_eq!(count_in(carried, LAUNCHER), 1);
+        assert_eq!(carried.count_of(KIT), 1);
+        assert_eq!(carried.count_of(LAUNCHER), 1);
 
         for thing in [KIT, LAUNCHER] {
             let row = bench.hold_row(thing);

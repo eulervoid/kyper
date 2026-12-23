@@ -23,6 +23,7 @@ use super::{Description, icon};
 use crate::GameState;
 use crate::camera::PlayerView;
 use crate::icons::accent_color;
+use crate::lighting::{ModelTexture, PreviewMaterial, preview_material};
 use crate::render::LOCAL_SHIP_COLOR;
 use crate::ship_model::{ShipModelAssets, ShipModelLayout, insert_ship_model};
 use crate::ui::{self, TEXT_SIZE, UiFont, colors};
@@ -70,6 +71,8 @@ impl ShipDrawing {
     pub(super) fn new(draft: &LoadoutDraft, modules: &ModuleConfig) -> Self {
         let spine = draft.spine();
         let mut layout = ShipModelLayout::from(&ShipStats::of_spine(&spine, modules));
+        // Nothing breaks at the base station.
+        layout.breakable_parts.clear();
         let draft_slots = draft.slots();
         let gap = |section| match draft_slots.contains(&ShipSlot::NewSegment(section)) {
             true => NEW_SEGMENT_LENGTH,
@@ -634,19 +637,22 @@ pub(super) struct PreviewCamera;
 /// every other view anyway.
 const PREVIEW_ORIGIN: Vec3 = Vec3::new(-10_000.0, 0.0, 0.0);
 
-/// The preview's materials, lit by Bevy's lights instead of the match's lighting.
+/// The preview's materials, lit by Bevy's lights instead of the match's lighting, with the
+/// same finishes on the models.
 #[derive(Resource)]
 pub(super) struct PreviewMaterials {
-    model: ShipModelAssets<StandardMaterial>,
-    livery: Handle<StandardMaterial>,
+    model: ShipModelAssets<PreviewMaterial>,
+    livery: Handle<PreviewMaterial>,
 }
 
 impl FromWorld for PreviewMaterials {
     fn from_world(world: &mut World) -> Self {
-        let model = ShipModelAssets::<StandardMaterial>::from_world(world);
-        let livery = world
-            .resource_mut::<Assets<StandardMaterial>>()
-            .add(LOCAL_SHIP_COLOR);
+        let model = ShipModelAssets::<PreviewMaterial>::from_world(world);
+        let livery = preview_material(
+            StandardMaterial::from_color(LOCAL_SHIP_COLOR),
+            world.resource::<ModelTexture>(),
+        );
+        let livery = world.resource_mut::<Assets<PreviewMaterial>>().add(livery);
         Self { model, livery }
     }
 }
@@ -772,7 +778,7 @@ mod tests {
                 let module = match drawn.thing {
                     Some(Thing::Module(Module::Jets(_))) => continue,
                     Some(Thing::Module(module)) => module,
-                    Some(Thing::Item(_) | Thing::Weapon(_)) | None => continue,
+                    Some(Thing::Crystal(_) | Thing::Item(_) | Thing::Weapon(_)) | None => continue,
                 };
                 let on_it = |placed: &&PlacedModule| {
                     placed.module == module && placed.centre.distance(drawn.area.center()) < 1e-3

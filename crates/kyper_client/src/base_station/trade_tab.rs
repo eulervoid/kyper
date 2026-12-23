@@ -579,7 +579,7 @@ mod tests {
             fitting: LoadoutFitting::Owned(StockFitting::Light.fitting()),
             ..default()
         };
-        let things: Vec<Thing> = loadout.gear().things().collect();
+        let things: Vec<Thing> = loadout.gear().entries().map(|(thing, _)| thing).collect();
         let mut profile = profile_with(0, &things);
         profile.loadout = loadout;
         let (draft, _) = LoadoutDraft::of(&profile.loadout).emptied(ShipSlot::SternEngine);
@@ -671,7 +671,7 @@ mod tests {
         click(&mut app, button);
         assert_eq!(sold(&mut app), [COMMON]);
         for (entity, expected) in [(stashed, vec![COMMON]), (goods, vec![])] {
-            app.world_mut().trigger(ui::SellFocused { entity });
+            app.world_mut().trigger(ui::QuickMove { entity });
             app.world_mut().flush();
             assert_eq!(sold(&mut app), expected);
         }

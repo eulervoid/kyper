@@ -60,7 +60,7 @@ use crate::preferences::{ControlList, Preference, spawn_preference_rows};
 use crate::roster::{InputDevice, MAX_LOCAL_PLAYERS, Roster, RosterSlot};
 use crate::ui::{self, DefaultFocus, GAP, TEXT_SIZE, UiFont, colors};
 use crate::{GameState, net};
-use loadout_draft::{DraftProblem, LoadoutDrafts};
+use loadout_draft::{CRYSTALS_PER_STEP, DraftProblem, LoadoutDrafts};
 use loadout_tab::Picked;
 use match_tab::{Connection, MatchRule};
 use profiles::LocalProfiles;
@@ -282,10 +282,14 @@ enum KeyHint {
     PickSlot,
     /// Take one more of the focused thing into the hold.
     TakeIn,
+    /// Take some crystals into the hold.
+    TakeInCrystals,
     /// The same with the button for quick moves, while the other one picks.
     QuickTakeIn,
     /// Put the focused thing back into the stash.
     PutBack,
+    /// Put some crystals back into the stash.
+    PutBackCrystals,
     QuickPutBack,
     /// Leave what was picked, by moving away from it.
     LetGoLeft,
@@ -974,6 +978,12 @@ fn show_key_hints(
                 KeyHint::PickSlot => format!("{confirm}: SHOW WHAT FITS HERE"),
                 KeyHint::TakeIn => format!("{confirm}: TAKE ONE INTO THE HOLD"),
                 KeyHint::QuickTakeIn => format!("{quick_move}: TAKE ONE INTO THE HOLD"),
+                KeyHint::TakeInCrystals => {
+                    format!("{confirm}: TAKE {CRYSTALS_PER_STEP} INTO THE HOLD")
+                }
+                KeyHint::PutBackCrystals => {
+                    format!("{confirm}: PUT {CRYSTALS_PER_STEP} BACK INTO THE STASH")
+                }
                 KeyHint::PutBack => format!("{confirm}: PUT IT BACK INTO THE STASH"),
                 KeyHint::QuickPutBack => format!("{quick_move}: PUT IT BACK INTO THE STASH"),
                 KeyHint::LetGoLeft => "LEFT: BACK TO THE STASH".into(),

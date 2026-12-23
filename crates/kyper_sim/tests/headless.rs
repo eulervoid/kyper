@@ -11076,6 +11076,29 @@ fn ai_flies_round_the_rock_to_set_its_rig() {
     assert_eq!(own_rig_rock(&app, ai), Some(for_rig));
 }
 
+/// A pilot whose beam only ever catches the rock off the vein gives it up instead of firing
+/// at it for the rest of the match.
+#[test]
+fn ai_gives_up_a_vein_its_beam_cannot_get_onto() {
+    let mut app = empty_app();
+    let rock = spawn_test_asteroid(&mut app, Vec2::ZERO, 8.0);
+    let ai = spawn_test_ai(&mut app, Vec2::new(0.0, -25.0));
+    app.update();
+    // Too deep inside for the beam.
+    app.world_mut().entity_mut(rock).insert(CrystalDeposit {
+        kind: CrystalKind::Common,
+        vein: vec![Vec2::new(0.0, -2.0)],
+        reserve: 40,
+    });
+    let mut caught = false;
+    run_until(&mut app, 64 * 40, |app| {
+        caught |= app.world().get::<TractorBeam>(ai).unwrap().target() == Some(rock);
+        caught && ai_goal(app, ai) != AiGoal::Mine { asteroid: rock }
+    });
+    assert!(caught, "the beam catches the rock");
+    assert_ne!(ai_goal(&app, ai), AiGoal::Mine { asteroid: rock });
+}
+
 /// The same to mine it: it doesn't push against the near side of a big rock.
 #[test]
 fn ai_flies_round_the_rock_to_mine_it() {

@@ -431,13 +431,15 @@ pub(super) fn fly_to_goals(
             next.drill = !input.drill;
         }
 
-        // Weaving in a fight, it may well stay around one spot.
-        let at_work = drill_busy
+        // Weaving in a fight, it may well stay around one spot. At a vein only a clamped drill
+        // is work: the beam may catch the rock beside a vein it can't reach again and again.
+        let at_work = drill.is_anchored()
             || next.beacon
             || matches!(goal, AiGoal::Engage { .. })
-            || goal
-                .errand()
-                .is_some_and(|target| beam.target() == Some(target))
+            || mining.is_none()
+                && goal
+                    .errand()
+                    .is_some_and(|target| beam.target() == Some(target))
             || matches!(goal, AiGoal::TendRig { canister: Some(canister), .. }
                 if beam.target() == Some(canister));
         if at_work {

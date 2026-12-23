@@ -553,8 +553,8 @@ fn run_drills(
     }
 }
 
-/// Mines a unit of the rock's deposit into the hold at `efficiency`; returns whether drilling can go on
-/// (there was a unit and room for it).
+/// Mines a unit of the rock's deposit into the hold at `efficiency`; returns whether drilling
+/// can go on (there was a unit and room for it).
 fn drill_unit(
     hold: &mut Hold,
     tally: &mut Tally,

@@ -685,8 +685,8 @@ pub(crate) fn chip_asteroids(
 /// little. A smaller rock crumbles: it is cut into quarters along and across the shot,
 /// which fly off as chips or turn to dust. Every piece keeps the parent's motion
 /// (including the velocity from its spin). Of a deposit, the reserve that wasn't
-/// blasted out is shared between the pieces by area; a piece the vein runs on keeps its share and
-/// the vein on it, the others' shares are lost.
+/// blasted out is shared between the pieces by area; a piece the vein runs on keeps its
+/// share and the vein on it, the others' shares are lost.
 pub(crate) fn split_asteroids(
     mut commands: Commands,
     mut destroyed: MessageReader<Destroyed>,

@@ -521,7 +521,8 @@ pub(crate) fn spawn_crystal_pickups(
 }
 
 /// Breaking a rock blasts out part of its reserve (`break_release`) and spills what blasting
-/// gets out of that, from the crack on the side the killing shot came from. Fragments get the rest in `split_asteroids`.
+/// gets out of that, from the crack on the side the killing shot came from. Fragments get the
+/// rest in `split_asteroids`.
 fn spill_broken_deposits(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,

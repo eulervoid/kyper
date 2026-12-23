@@ -17,7 +17,7 @@ pub struct Tally {
     /// Other ships it destroyed (players, AI and Guards), shooting down their transport
     /// with them aboard included.
     pub kills: u32,
-    /// Crystals its drill took out of veins, banked or not.
+    /// Crystals its drill took out of rocks, banked or not.
     pub drilled: Crystals,
     /// Who destroyed it the last time it was; `None` if nothing has, or it was its own
     /// doing or the arena's (a rock, a mine).

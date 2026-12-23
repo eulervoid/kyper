@@ -14,18 +14,22 @@ import super::slice_visibility::{in_sight, out_of_sight};
 import super::scene_lighting::apply_scene_lighting;
 import super::plane_depth::{cut_away, depth_hazed, waterline};
 
-/// `SceneParams` in `scene_material.rs`. `scene_prepass.wesl` reads it too.
+/// `SceneParams` in `scene_material.rs`. `scene_prepass.wesl` reads the start of it too.
 struct SceneParams {
     glimpse: vec4<f32>,
     sight_fog: u32,
     surface: u32,
     cutaway: u32,
+    crystals: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> params: SceneParams;
-// `RockTexture`: rgb = the gradient of the rock's detail height, a = the height.
+// `RockTextures::detail`: rgb = the gradient of the rock's detail height, a = the height.
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var rock_texture: texture_3d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(105) var rock_sampler: sampler;
+// `RockTextures::crystals`: r = distance to the edge of a cell, g = how thickly crystals grow,
+// b = a random value per cell.
+@group(constants::MATERIAL_BIND_GROUP) @binding(106) var crystal_texture: texture_3d<f32>;
 
 /// `SightFog` in `scene_material.rs`.
 const SIGHT_FOG_FOGGED: u32 = 0u;
@@ -91,6 +95,52 @@ fn rock_surface(source: vec3<f32>, normal: vec3<f32>, instance_index: u32) -> Ro
     return surface;
 }
 
+/// Crystals fill the cracks between the rock's cells, the wider (share of a cell) the thicker
+/// they grow there, none where they hardly grow...
+const CRYSTAL_CRACK_WIDTH: f32 = 0.11;
+/// ...and sit in the rock as flecks: this share of the cells of a finer pattern
+/// (`CRYSTAL_FLECK_SCALE` times smaller), filled up to this far (share of a cell) from their
+/// edges.
+const CRYSTAL_FLECK_SHARE: f32 = 0.16;
+const CRYSTAL_FLECK_SCALE: f32 = 3.0;
+const CRYSTAL_FLECK_INSET: f32 = 0.22;
+/// How far (m) the cracks wander off the cells' straight edges.
+const CRYSTAL_WARP: f32 = 1.6;
+/// The rock around them glows faintly: this bright against the crystals, fading out this far
+/// (share of a cell) from them.
+const CRYSTAL_HALO: f32 = 0.16;
+const CRYSTAL_HALO_REACH: f32 = 0.16;
+/// How dark the crystals' own surface is, which shows once they glow no more.
+const CRYSTAL_GLASS: f32 = 0.05;
+
+/// The crystals on a rock's surface: how much of it is crystal (0..1), and how brightly it
+/// glows.
+struct CrystalSurface {
+    cover: f32,
+    glow: f32,
+}
+
+fn crystal_surface(source: vec3<f32>) -> CrystalSurface {
+    let bend = textureSample(rock_texture, rock_sampler, source / ROCK_PERIOD * 0.7 + 0.21).rgb - 0.5;
+    let at = (source + bend * CRYSTAL_WARP) / ROCK_PERIOD;
+    let cells = textureSample(crystal_texture, rock_sampler, at);
+    let flecks = textureSample(crystal_texture, rock_sampler, at * CRYSTAL_FLECK_SCALE + 0.43);
+    let growth = smoothstep(0.38, 0.72, cells.g);
+    let width = CRYSTAL_CRACK_WIDTH * growth;
+    // Soft over a pixel, so they don't flicker from afar.
+    let crack_blur = max(fwidth(cells.r), 0.02);
+    let crack = (1.0 - smoothstep(width - crack_blur, width + crack_blur, cells.r))
+        * smoothstep(0.0, 0.25, growth);
+    let fleck_blur = max(fwidth(flecks.r), 0.05);
+    let fleck = step(1.0 - CRYSTAL_FLECK_SHARE, flecks.b)
+        * smoothstep(CRYSTAL_FLECK_INSET - fleck_blur, CRYSTAL_FLECK_INSET + fleck_blur, flecks.r);
+    let halo = CRYSTAL_HALO * exp(-max(cells.r - width, 0.0) / CRYSTAL_HALO_REACH) * growth;
+    var crystals: CrystalSurface;
+    crystals.cover = max(crack, fleck);
+    crystals.glow = max(crystals.cover, halo);
+    return crystals;
+}
+
 /// The occluder id of the body a mesh belongs to (`occluder_id` in `slice_rows.rs`), in
 /// the upper half of its tag; 0 for everything else.
 fn own_occluder(instance_index: u32) -> u32 {
@@ -117,6 +167,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr_input.material.base_color,
     );
     var sky = vec3(0.0);
+    var crystal_glow = vec3(0.0);
     @if(VERTEX_UVS_A && VERTEX_UVS_B)
     {
         if params.surface == SURFACE_ROCK {
@@ -124,14 +175,22 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             pbr_input.N = rock.normal;
             pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * rock.tint, pbr_input.material.base_color.a);
             sky = rock_sky_light(rock.normal);
+            if params.crystals.a > 0.0 {
+                let crystals = crystal_surface(vec3(in.uv, in.uv_b.x));
+                pbr_input.material.base_color = vec4(
+                    mix(pbr_input.material.base_color.rgb, vec3(CRYSTAL_GLASS), crystals.cover),
+                    pbr_input.material.base_color.a,
+                );
+                crystal_glow = params.crystals.rgb * crystals.glow;
+            }
         }
     }
     var out: FragmentOutput;
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
         out.color = apply_scene_lighting(pbr_input, view, own_occluder(in.instance_index));
-        // Rocks add their sky light.
+        // Rocks add their sky light and the glow of their crystals.
         let diffuse = pbr_input.material.base_color.rgb * (1.0 - pbr_input.material.metallic);
-        out.color += vec4(diffuse * sky, 0.0);
+        out.color += vec4(diffuse * sky + crystal_glow, 0.0);
     } else {
         out.color = pbr_input.material.base_color;
     }

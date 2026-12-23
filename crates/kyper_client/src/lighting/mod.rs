@@ -46,12 +46,13 @@ pub(crate) use media_grid::MediaFrame;
 pub use media_grid::MediaGrid;
 pub use nebula::NebulaMaterial;
 pub use occlusion::OcclusionLooks;
-pub use rock_texture::RockTexture;
+pub use rock_texture::RockTextures;
 pub use scene_looks::SceneLooks;
 pub use scene_material::{
-    SceneMaterial, SightFog, additive_glow, overhang, plating_scene_material, rock_scene_material,
-    scene_material,
+    RockCrystals, SceneMaterial, SightFog, additive_glow, overhang, plating_scene_material,
+    rock_scene_material, scene_material,
 };
+pub use slice_rows::LampPlace;
 pub(crate) use slice_rows::{GpuInputs, SliceInputs};
 pub use star::{ShadowlessLamp, StarLooks};
 
@@ -125,7 +126,7 @@ pub fn plugin(app: &mut App) {
     embedded_asset!(app, "media.wesl");
     embedded_asset!(app, "fog_shade.wesl");
     app.init_resource::<SceneBuffers>()
-        .init_resource::<RockTexture>()
+        .init_resource::<RockTextures>()
         .add_plugins((
             materials::plugin,
             scene_material::plugin,
@@ -184,7 +185,7 @@ impl FromWorld for SceneBuffers {
 /// while hidden, and out of the views that don't draw it (a ship's engines cast no light for
 /// a player who can't see the ship).
 #[derive(Component, Debug, Clone, Copy)]
-#[require(Transform, Visibility)]
+#[require(Transform, Visibility, LampPlace)]
 pub struct LightPool {
     pub radius: f32,
     /// 1 is as bright as a ship light's pool. 0 casts nothing.

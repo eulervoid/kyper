@@ -9,7 +9,7 @@ Each variant has four images over a real game screenshot (seed 3, the ship under
 - `<variant>-split.png`: split screen, with player 1 on keyboard and player 2 on an Xbox gamepad
 - `<variant>-sheet.png`: the icons and their states at 2×, the prompts for each device, and where the variant puts the HUD and the notices
 
-**The situation** is the same in every variant. Player 1 is mid-match (02:41) and **drilling a rare vein**. Their shield is at 55 %, a **probe is ready** (2, `[R]`), the hold has 16 of 32 crystals (common and rare, plus some cargo), and they are **glimpsed**. Two notices are showing. In split screen, player 2 is idle with a hit hull, a rocket ready (`[RB]`) and their **evac incoming** (T-12), with a `CLEAR THE LANE` notice.
+**The situation** is the same in every variant. Player 1 is mid-match (02:41) and **drilling a rock with rare crystals**. Their shield is at 55 %, a **probe is ready** (2, `[R]`), the hold has 16 of 32 crystals (common and rare, plus some cargo), and they are **glimpsed**. Two notices are showing. In split screen, player 2 is idle with a hit hull, a rocket ready (`[RB]`) and their **evac incoming** (T-12), with a `CLEAR THE LANE` notice.
 
 ## The variants
 
@@ -29,7 +29,7 @@ Each variant has four images over a real game screenshot (seed 3, the ship under
 - **Drill:** a side view of the ship's nose, the bit and the rock:
   - *idle*: bit stowed, no rock
   - *approaching*: chevrons up towards the rock
-  - *drilling*: arms clamped, bit in the rock, in the vein's colour
+  - *drilling*: arms clamped, bit in the rock, in the crystals' colour
   - *releasing*: arms open, chevrons back down
 - **Signal:** an eye, over today's concealment meter (with its threat mark):
   - *hidden*: closed

@@ -1,11 +1,11 @@
 //! Mining rigs (`docs/PLAN.md` §6.4): the drill that works on its own.
 //!
-//! A rig is an item. Used with the turret on a vein within `reach` ([`rig_spot`]), it is
+//! A rig is an item. Used with the turret on a rock with crystals left within `reach` ([`rig_spot`]), it is
 //! welded onto the rock there ([`crate::weld`]) and drills a unit every `unit_ticks` into
-//! its store. Each time the store holds a canister's worth, and once more when the vein
+//! its store. Each time the store holds a canister's worth, and once more when the rock
 //! runs dry, it pushes the store out as a full canister ([`crate::canister`]), loose
 //! beside it, for whoever comes for it. It drills faster than a ship and gets more out of
-//! the vein ([`RigConfig::efficiency`]). The ship that set it stays free to fly, so a rig is
+//! the rock ([`RigConfig::efficiency`]). The ship that set it stays free to fly, so a rig is
 //! an operation to guard: it is loud ([`crate::noise`]), it can be shot, and a beam that
 //! pulls it hard enough tears it off, after which it drills nothing. While it drills, its
 //! work lights are a [`LightSource`]: it lights itself and whoever comes near it for every
@@ -18,10 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::asteroid::{Asteroid, AsteroidShape};
 use crate::breakup::Breakable;
 use crate::canister::{Canister, CanisterConfig, canister_bundle};
-use crate::crystal::{
-    CrystalConfig, CrystalDeposit, Crystals, Spill, VeinAim, VeinRocks, VeinSpot, aim_at_vein,
-    spawn_crystal_pickups,
-};
+use crate::crystal::{CrystalConfig, CrystalDeposit, Crystals, Spill, spawn_crystal_pickups};
 use crate::health::{Destroyed, Health};
 use crate::hold::Hold;
 use crate::input::{PreviousShipInput, ShipInput};
@@ -39,8 +36,6 @@ use crate::{SimSet, SimTick, is_authoritative};
 pub struct RigConfig {
     /// How far (m) along its turret from its centre a ship can set a rig.
     pub reach: f32,
-    /// How close (m) to a vein point the rig must stand.
-    pub vein_reach: f32,
     /// A unit goes into the store every this many ticks.
     pub unit_ticks: u32,
     /// Share of the reserve it uses up that ends up in its store.
@@ -61,7 +56,6 @@ impl Default for RigConfig {
     fn default() -> Self {
         Self {
             reach: 12.0,
-            vein_reach: 1.5,
             unit_ticks: 16,
             efficiency: 0.8,
             canister_units: 40,
@@ -90,7 +84,7 @@ pub struct MiningRig {
 
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum RigState {
-    /// Welded onto its rock and drilling (while the vein lasts). `strain_ticks` counts the
+    /// Welded onto its rock and drilling (while the crystals last). `strain_ticks` counts the
     /// ticks in a row the weld has been pulled harder than it holds.
     Drilling { weld: Weld, strain_ticks: u32 },
     /// Torn off its rock, or the rock broke up: it drills no more.
@@ -122,8 +116,29 @@ pub enum RigRefusal {
     NoRig,
     /// No rock along the turret within `reach`.
     NoRockInReach,
-    /// A rock, but no vein where the turret points.
-    NoVeinInReach,
+    /// The rock there has no crystals, or is mined dry.
+    NoCrystals,
+}
+
+/// The rocks a rig can be set on: their pose and deposit, if any.
+pub type RigRocks<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Position,
+        &'static Rotation,
+        Option<&'static CrystalDeposit>,
+    ),
+    With<Asteroid>,
+>;
+
+/// Where on a rock a rig is set: a point on its surface and the outward normal there, both
+/// in world space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RigSpot {
+    pub rock: Entity,
+    pub surface: Vec2,
+    pub normal: Vec2,
 }
 
 /// Where a ship would set a rig now, or why it can't. The authority sets it by this; a
@@ -132,28 +147,31 @@ pub enum RigRefusal {
 pub fn rig_spot(
     config: &RigConfig,
     spatial: &SpatialQuery,
-    rocks: &VeinRocks,
+    rocks: &RigRocks,
     ship: Entity,
     position: Vec2,
     turret: &Turret,
     hold: &Hold,
-) -> Result<VeinSpot, RigRefusal> {
+) -> Result<RigSpot, RigRefusal> {
     if hold.count(ItemKind::MiningRig) == 0 {
         return Err(RigRefusal::NoRig);
     }
-    match aim_at_vein(
-        spatial,
-        rocks,
-        position,
-        turret.direction(),
-        config.reach,
-        ship,
-        config.vein_reach,
-    ) {
-        VeinAim::Vein(spot) => Ok(spot),
-        VeinAim::BareRock => Err(RigRefusal::NoVeinInReach),
-        VeinAim::NoRock => Err(RigRefusal::NoRockInReach),
+    let direction = Dir2::new(turret.direction()).unwrap_or(Dir2::Y);
+    let filter = SpatialQueryFilter::from_excluded_entities([ship]);
+    let hit = spatial
+        .cast_ray(position, direction, config.reach, true, &filter)
+        .ok_or(RigRefusal::NoRockInReach)?;
+    let (_, _, deposit) = rocks
+        .get(hit.entity)
+        .map_err(|_| RigRefusal::NoRockInReach)?;
+    if deposit.is_none_or(|deposit| deposit.reserve == 0) {
+        return Err(RigRefusal::NoCrystals);
     }
+    Ok(RigSpot {
+        rock: hit.entity,
+        surface: position + *direction * hit.distance,
+        normal: hit.normal,
+    })
 }
 
 pub(crate) fn plugin(app: &mut App) {
@@ -192,13 +210,13 @@ pub fn rig_physics(config: &RigConfig) -> impl Bundle + use<> {
 }
 
 /// A press of the item button with a rig sets it where the turret points, if there is a
-/// vein there; the rig leaves the hold.
+/// rock with crystals there; the rig leaves the hold.
 #[allow(clippy::type_complexity)]
 fn set_rigs(
     mut commands: Commands,
     config: Res<RigConfig>,
     spatial: SpatialQuery,
-    rocks: VeinRocks,
+    rocks: RigRocks,
     mut ships: Query<
         (
             Entity,
@@ -232,7 +250,7 @@ fn set_rigs(
 }
 
 /// How a rig stands on `spot`: on the surface, bottom (-Y) towards the rock.
-pub(crate) fn standing_pose(config: &RigConfig, spot: &VeinSpot) -> Isometry2d {
+pub(crate) fn standing_pose(config: &RigConfig, spot: &RigSpot) -> Isometry2d {
     Isometry2d::new(
         spot.surface + spot.normal * (config.half_size.y + 0.05),
         Rot2::radians(Vec2::Y.angle_to(spot.normal)),
@@ -243,7 +261,7 @@ pub(crate) fn standing_pose(config: &RigConfig, spot: &VeinSpot) -> Isometry2d {
 pub fn spawn_rig(
     commands: &mut Commands,
     config: &RigConfig,
-    spot: VeinSpot,
+    spot: RigSpot,
     rock_pose: Isometry2d,
 ) -> Entity {
     let rig_pose = standing_pose(config, &spot);
@@ -295,8 +313,8 @@ fn release_rigs(
     }
 }
 
-/// Every `unit_ticks` a drilling rig mines a unit of its vein into its store. A full
-/// store, or the last of a dry vein, goes out as a canister beside the rig.
+/// Every `unit_ticks` a drilling rig mines a unit of its rock into its store. A full
+/// store, or the last of a dry rock, goes out as a canister beside the rig.
 fn run_rigs(
     mut commands: Commands,
     tick: Res<SimTick>,

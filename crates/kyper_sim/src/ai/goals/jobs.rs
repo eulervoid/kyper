@@ -3,7 +3,7 @@
 //! second, travel and the risk of losing it all to an enemy included.
 //!
 //! A pilot judges by what a player could know: what a sealed hatch holds and how much is
-//! left in a vein are reckoned from their tables, not looked up.
+//! left in a rock are reckoned from their tables, not looked up.
 
 use bevy::prelude::*;
 
@@ -121,7 +121,7 @@ pub(super) fn best_job(
         .chain(rigs::visit(situation, world, world.tick.0))
         .filter(|job| job.secs <= spare_secs)
         .chain(rigs::settings(situation, world, spare_secs))
-        .chain(veins(situation, world, spare_secs).map(|(_, job)| job))
+        .chain(drilling(situation, world, spare_secs).map(|(_, job)| job))
         .filter(|job| is_open(job, situation, world))
         .map(|job| {
             let stickiness = if job.goal == situation.goal {
@@ -151,7 +151,7 @@ fn is_open(job: &Job, situation: &Situation, world: &GoalWorld) -> bool {
         .is_some_and(|target| situation.gave_up_on(target));
     let covered = match job.goal {
         AiGoal::Mine { asteroid: rock } | AiGoal::SetRig { rock } => {
-            !situation.has_safe_vein(world, rock)
+            !situation.has_safe_surface(world, rock)
         }
         AiGoal::Collect { .. } | AiGoal::Salvage { .. } | AiGoal::TendRig { .. } => {
             situation.is_covered(world, job.site)
@@ -416,24 +416,24 @@ fn hatches(
     (sealed * expected + wanted, secs)
 }
 
-/// The vein that pays the pilot best to drill itself, leaving out `except`.
-pub(super) fn best_vein(
+/// The rock that pays the pilot best to drill itself, leaving out `except`.
+pub(super) fn best_rock_to_drill(
     situation: &Situation,
     world: &GoalWorld,
     spare_secs: f32,
     except: Option<Entity>,
 ) -> Option<Entity> {
-    veins(situation, world, spare_secs)
+    drilling(situation, world, spare_secs)
         .filter(|(rock, job)| Some(*rock) != except && is_open(job, situation, world))
         .map(|(rock, job)| (rock, job.pay(situation, world)))
         .max_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(rock, _)| rock)
 }
 
-/// Veins to drill until the hold is full, the vein dry (as much as one of its kind holds on
+/// Rocks to drill until the hold is full, the rock dry (as much as one of its kind holds on
 /// average) or the pilot has to leave, in `spare_secs`, each with its rock. The one its own
 /// rig drills it leaves to the rig.
-fn veins(
+fn drilling(
     situation: &Situation,
     world: &GoalWorld,
     spare_secs: f32,
@@ -459,9 +459,9 @@ fn veins(
                 approach_secs(situation, world, position.0, config.mining_standoff)
                     + config.drill_setup_secs
             };
-            let vein_units =
+            let rock_units =
                 rigs::expected_units(&world.crystal_config, deposit.kind, drill_config.efficiency);
-            let units = (vein_units as f32)
+            let units = (rock_units as f32)
                 .min(situation.crystal_room as f32)
                 .min((spare_secs - setup) / unit_secs);
             let job = Job {

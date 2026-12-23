@@ -15,7 +15,7 @@ import bevy_pbr::{
 import super::visibility::{view_index, drawn_clarity, dithered_out};
 import super::plane_depth::cut_away;
 
-/// `SceneParams` in `scene_material.wesl`.
+/// The start of `SceneParams` in `scene_material.wesl`.
 struct ScenePrepassParams {
     glimpse: vec4<f32>,
     sight_fog: u32,

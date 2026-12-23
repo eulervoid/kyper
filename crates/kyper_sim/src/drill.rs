@@ -1,11 +1,11 @@
-//! Drilling (`docs/PLAN.md` §6.2): a ship mines a vein with its own drill.
+//! Drilling (`docs/PLAN.md` §6.2): a ship mines a rock with its own drill.
 //!
-//! With the tractor beam on a rock by its vein, a press of the drill button starts an
+//! With the tractor beam on a rock with crystals left, anywhere on it, a press of the drill button starts an
 //! approach ([`drill_spot`]): the ship flies itself, slowly, to just off the spot the beam
 //! holds, nose to the rock ([`approach_thrust`], through `fly_ships`), while the player's
 //! thrust does nothing. There its clamp arms grip the rock, which welds the ship on
 //! ([`crate::weld`]), the bit bites in and it drills a unit of crystal into the hold every
-//! `unit_ticks`, until the hold is full or the vein runs dry. Another press aborts: at once
+//! `unit_ticks`, until the hold is full or the rock runs dry. Another press aborts: at once
 //! while it approaches, and while clamped the bit and arms pull back, which takes a moment.
 //! Meanwhile the ship can't move or turn: the turret, the beam, the shield and the items
 //! still work. Drilling is loud ([`crate::noise`]) and exposes the ship, so it is the
@@ -32,8 +32,6 @@ use crate::{SimRole, SimSet, SimTick};
 #[derive(Resource, Reflect, Debug, Clone)]
 #[reflect(Resource)]
 pub struct DrillConfig {
-    /// How close (m) to a vein point the beam must hold the rock.
-    pub vein_reach: f32,
     /// How far (m) off the rock the nose stops, the gap the clamp arms span.
     pub clamp_gap: f32,
     /// Top speed (m/s) of the approach, against the rock.
@@ -66,7 +64,6 @@ pub struct DrillConfig {
 impl Default for DrillConfig {
     fn default() -> Self {
         Self {
-            vein_reach: 1.5,
             clamp_gap: 0.5,
             approach_speed: 5.0,
             approach_settle_secs: 0.8,
@@ -107,7 +104,7 @@ impl DrillConfig {
 pub enum Drill {
     #[default]
     Idle,
-    /// Flying itself to the vein: to `standoff` off `spot` on `rock`'s surface along the
+    /// Flying itself to the rock: to `standoff` off `spot` on `rock`'s surface along the
     /// outward `normal` there (both in the rock's frame), nose to it. Gives up at
     /// `until_tick`.
     Approaching {
@@ -191,7 +188,7 @@ impl Drill {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrillStage {
     Idle,
-    /// Flying in to the vein.
+    /// Flying in to the rock.
     Approaching,
     /// The arms reach out and grip the rock.
     Clamping,
@@ -229,8 +226,8 @@ impl MapEntities for Drill {
 pub enum DrillRefusal {
     /// The beam holds no rock.
     NoRockHeld,
-    /// The beam holds a rock, but not by a vein (or the vein is dry).
-    NoVeinHeld,
+    /// The beam holds a rock without crystals, or mined dry.
+    NoCrystals,
     /// No room in the hold for what it would drill.
     HoldFull,
 }
@@ -244,15 +241,14 @@ pub struct DrillSpot {
     pub normal: Vec2,
 }
 
-/// The rocks a beam can hold by a vein: their outline and deposit, if any.
+/// The rocks a beam can hold: their outline and deposit, if any.
 pub type DrillRocks<'w, 's> =
     Query<'w, 's, (&'static AsteroidShape, Option<&'static CrystalDeposit>), With<Asteroid>>;
 
-/// Where a ship would drill if it pressed the drill button now, or why it can't: by the
-/// vein the beam holds. The authority starts the approach by it; a client tells its
+/// Where a ship would drill if it pressed the drill button now, or why it can't: on
+/// the rock the beam holds, where it holds it. The authority starts the approach by it; a client tells its
 /// player why a press did nothing.
 pub fn drill_spot(
-    config: &DrillConfig,
     hold_config: &HoldConfig,
     rocks: &DrillRocks,
     beam: &TractorBeam,
@@ -269,13 +265,11 @@ pub fn drill_spot(
     let Ok((shape, deposit)) = rocks.get(target) else {
         return Err(DrillRefusal::NoRockHeld);
     };
-    let near_vein = deposit
-        .filter(|deposit| deposit.reserve > 0)
-        .and_then(|deposit| deposit.nearest_vein_point(local_anchor))
-        .is_some_and(|(_, distance)| distance <= config.vein_reach);
-    let surface = nearest_surface(&shape.vertices, local_anchor);
-    let Some((spot, normal)) = surface.filter(|_| near_vein) else {
-        return Err(DrillRefusal::NoVeinHeld);
+    if deposit.is_none_or(|deposit| deposit.reserve == 0) {
+        return Err(DrillRefusal::NoCrystals);
+    }
+    let Some((spot, normal)) = nearest_surface(&shape.vertices, local_anchor) else {
+        return Err(DrillRefusal::NoRockHeld);
     };
     if hold.room_for_crystals(hold_config) == 0 {
         return Err(DrillRefusal::HoldFull);
@@ -342,8 +336,8 @@ pub(crate) fn plugin(app: &mut App) {
         );
 }
 
-/// A press of the drill button: starts an approach to the vein the beam holds, if it can
-/// drill there; aborts an approach at once, and a clamped drill by pulling it out.
+/// A press of the drill button: starts an approach to the rock the beam holds, if it can
+/// drill it; aborts an approach at once, and a clamped drill by pulling it out.
 fn press_drills(
     tick: Res<SimTick>,
     config: Res<DrillConfig>,
@@ -366,7 +360,7 @@ fn press_drills(
         }
         let next = match *drill {
             Drill::Idle => {
-                let Ok(spot) = drill_spot(&config, &hold_config, &rocks, beam, hold) else {
+                let Ok(spot) = drill_spot(&hold_config, &rocks, beam, hold) else {
                     continue;
                 };
                 Drill::Approaching {
@@ -390,7 +384,7 @@ fn press_drills(
 
 /// Runs each drill on: an approach clamps on once in place, or gives up; a clamped drill
 /// puts a unit into the hold every `unit_ticks` once spun up (authoritative) and pulls out
-/// when the hold is full or the vein dry; pulling out frees the ship after a moment. A weld
+/// when the hold is full or the rock dry; pulling out frees the ship after a moment. A weld
 /// torn off or a lost rock ends it at once. Drilling exposes the ship.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn run_drills(

@@ -1,8 +1,8 @@
-//! Crystals as small faceted gems: irregular polygons, extruded and bevelled. Loose crystal
-//! pickups are single gems, which streak as they speed up (when a ship draws them in); a
-//! rock's vein is a seam of small gems set into its outline. Both glow and light their
-//! surroundings in their kind's colour (`render::crystal_color`); a vein drilled dry goes
-//! dark.
+//! Crystals, in rocks and loose, glowing and lighting their surroundings in their kind's
+//! colour (`render::crystal_color`). In a rock they show all over its surface, in cracks and
+//! flecks the rock shader draws ([`RockMaterials`]), and go dark once it is mined dry. Loose
+//! crystal pickups are small faceted gems, irregular polygons, extruded and bevelled, which
+//! streak as they speed up (when a ship draws them in).
 
 use avian2d::prelude::LinearVelocity;
 use bevy::{
@@ -12,7 +12,11 @@ use bevy::{
 };
 use kyper_sim::prelude::*;
 
-use crate::lighting::{LightPool, SceneBuffers, SceneMaterial, SightFog, scene_material};
+use crate::asteroid_mesh::SURFACE_COLOR;
+use crate::lighting::{
+    Finish, LampPlace, LightPool, RockCrystals, RockTextures, SceneBuffers, SceneMaterial,
+    SightFog, rock_scene_material, scene_material,
+};
 use crate::render::crystal_color;
 
 /// Different gem shapes; each crystal picks one. Two of each corner count.
@@ -28,29 +32,24 @@ const STREAK_MIN_SPEED: f32 = 5.0;
 const STREAK_SECS: f32 = 0.08;
 /// ...and as wide as the gem.
 const STREAK_WIDTH: f32 = 2.0 * PICKUP_GEM_RADIUS;
-/// Size of a vein's gems, every other one smaller, and how far (m) they sit inside the
-/// outline.
-const VEIN_GEM_SIZE: f32 = 0.24;
-const VEIN_GEM_SMALL: f32 = 0.6;
-const VEIN_GEM_INSET: f32 = 0.06;
-/// A vein's light, held this far (m) out of the rock from the vein's middle so the rock's
-/// own outline doesn't block it. One per vein: every light costs per pixel.
-const VEIN_LIGHT: LightPool = LightPool {
-    radius: 4.5,
-    brightness: 0.3,
-    color: LinearRgba::rgb(0.3, 1.6, 1.1),
-};
-const VEIN_LIGHT_OUT: f32 = 0.7;
+/// How bright the crystals in a rock glow, against their kind's colour.
+const ROCK_GLOW: f32 = 2.0;
+/// The light of the crystals in a rock shines from its middle, this far (m) past its surface.
+/// One per rock: every light costs per pixel.
+const ROCK_LIGHT_REACH: f32 = 5.0;
+const ROCK_LIGHT_BRIGHTNESS: f32 = 1.0;
 const PICKUP_LIGHT: LightPool = LightPool {
     radius: 1.5,
     brightness: 0.15,
-    ..VEIN_LIGHT
+    // Overwritten by its kind's.
+    color: LinearRgba::BLACK,
 };
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Startup, create_crystal_assets)
+    app.init_resource::<RockMaterials>()
+        .add_systems(Startup, create_crystal_assets)
         .add_observer(add_pickup_gem)
-        .add_systems(Update, (sync_veins, stretch_streaks));
+        .add_systems(Update, (sync_deposits, stretch_streaks));
 }
 
 /// A kind's glowing material and the colour of its light.
@@ -61,15 +60,10 @@ struct KindLook {
 
 #[derive(Resource)]
 struct CrystalAssets {
-    /// Radius about 1, for the veins, which scale themselves.
-    gems: Vec<Handle<Mesh>>,
-    /// The same shapes at pickup size. Pickups can't be scaled: their transform scales
-    /// their collider.
+    /// At their full size: pickups can't be scaled, their transform scales their collider.
     pickup_gems: Vec<Handle<Mesh>>,
     /// By kind ([`kind_index`]).
     kinds: [KindLook; 3],
-    /// A vein drilled dry: dark glass.
-    spent: Handle<SceneMaterial>,
     /// Unit length behind its base, which sits at the origin across y; tapering to a point.
     streak: Handle<Mesh>,
     /// Added like light.
@@ -102,14 +96,12 @@ fn create_crystal_assets(
     };
     let mut random = xorshift(0x9e37_79b9);
     let corner_counts = GEM_CORNERS.cycle().take(GEM_VARIANTS);
-    let shapes: Vec<Mesh> = corner_counts
-        .map(|corners| gem_mesh(corners, &mut random))
+    let pickup_gems = corner_counts
+        .map(|corners| {
+            let gem = gem_mesh(corners, &mut random);
+            meshes.add(gem.scaled_by(Vec3::splat(PICKUP_GEM_RADIUS)))
+        })
         .collect();
-    let pickup_gems = shapes
-        .iter()
-        .map(|shape| meshes.add(shape.clone().scaled_by(Vec3::splat(PICKUP_GEM_RADIUS))))
-        .collect();
-    let gems = shapes.into_iter().map(|shape| meshes.add(shape)).collect();
     let mut kind_look = |kind: CrystalKind| {
         let color = crystal_color(kind);
         let linear = color.to_linear();
@@ -128,14 +120,8 @@ fn create_crystal_assets(
         kind_look(CrystalKind::Exotic),
     ];
     commands.insert_resource(CrystalAssets {
-        gems,
         pickup_gems,
         kinds,
-        spent: add(StandardMaterial {
-            base_color: Color::srgb(0.12, 0.13, 0.14),
-            perceptual_roughness: 0.3,
-            ..default()
-        }),
         streak: meshes.add(Triangle2d::new(
             Vec2::new(0.0, 0.5),
             Vec2::new(0.0, -0.5),
@@ -227,118 +213,122 @@ fn stretch_streaks(
     }
 }
 
-/// A gem of a rock's vein, a child of its asteroid.
-#[derive(Component)]
-struct VeinGem;
+/// What a rock's surface is drawn with, by the crystals in it.
+#[derive(Resource)]
+pub struct RockMaterials {
+    bare: Handle<SceneMaterial>,
+    /// By kind ([`kind_index`]).
+    glowing: [Handle<SceneMaterial>; 3],
+    dry: Handle<SceneMaterial>,
+}
 
-/// The light of a rock's vein, a child of its asteroid.
-#[derive(Component)]
-struct VeinLight;
-
-/// Sets a gem into the outline at each point of a deposit's vein when it appears, or its
-/// vein changes (a chip or a split), and darkens them and puts out the light once it is
-/// drilled dry.
-#[allow(clippy::type_complexity)]
-fn sync_veins(
-    assets: Option<Res<CrystalAssets>>,
-    deposits: Query<(Entity, &CrystalDeposit, Option<&Children>), Changed<CrystalDeposit>>,
-    vein_gems: Query<(), With<VeinGem>>,
-    mut vein_lights: Query<&mut LightPool, With<VeinLight>>,
-    mut materials: Query<&mut MeshMaterial3d<SceneMaterial>, With<VeinGem>>,
-    mut commands: Commands,
-) {
-    let Some(assets) = assets else { return };
-    for (asteroid, deposit, children) in &deposits {
-        let children: Vec<Entity> = children.into_iter().flatten().copied().collect();
-        let gems: Vec<Entity> = children
-            .iter()
-            .copied()
-            .filter(|child| vein_gems.contains(*child))
-            .collect();
-        let look = assets.look(deposit.kind);
-        let material = if deposit.reserve > 0 {
-            &look.glowing
-        } else {
-            &assets.spent
-        };
-        let light = vein_light(deposit, look);
-        if gems.len() == deposit.vein.len() {
-            for gem in gems {
-                if let Ok(mut gem_material) = materials.get_mut(gem)
-                    && gem_material.0 != *material
-                {
-                    gem_material.0 = material.clone();
-                }
-            }
-            for child in &children {
-                if let Ok(mut pool) = vein_lights.get_mut(*child) {
-                    *pool = light.0;
-                }
-            }
-            continue;
+impl RockMaterials {
+    pub fn of(&self, deposit: Option<&CrystalDeposit>) -> &Handle<SceneMaterial> {
+        match deposit {
+            None => &self.bare,
+            Some(deposit) if deposit.reserve == 0 => &self.dry,
+            Some(deposit) => &self.glowing[kind_index(deposit.kind)],
         }
-        for child in children {
-            if vein_gems.contains(child) || vein_lights.contains(child) {
-                commands.entity(child).despawn();
-            }
-        }
-        for (index, point) in deposit.vein.iter().enumerate() {
-            let seed = asteroid.to_bits() ^ (index as u64).wrapping_mul(0x2545_f491_4f6c_dd1d);
-            commands.spawn((
-                Name::new("Vein gem"),
-                VeinGem,
-                Mesh3d(pick(&assets.gems, seed)),
-                MeshMaterial3d(material.clone()),
-                vein_gem_transform(&deposit.vein, index, *point),
-                ChildOf(asteroid),
-            ));
-        }
-        commands.spawn((
-            Name::new("Vein light"),
-            VeinLight,
-            light.0,
-            light.1,
-            ChildOf(asteroid),
-        ));
     }
 }
 
-/// A gem at `point`, the `index`th of `vein`: just inside the outline, long along it, every
-/// other one smaller.
-fn vein_gem_transform(vein: &[Vec2], index: usize, point: Vec2) -> Transform {
-    let previous = vein[index.saturating_sub(1)];
-    let next = vein[(index + 1).min(vein.len() - 1)];
-    let along = (next - previous).normalize_or(Vec2::X);
-    let outward = point.normalize_or(Vec2::Y);
-    let size = if index.is_multiple_of(2) {
-        VEIN_GEM_SIZE
-    } else {
-        VEIN_GEM_SIZE * VEIN_GEM_SMALL
-    };
-    Transform::from_translation((point - outward * VEIN_GEM_INSET).extend(0.0))
-        .with_rotation(Quat::from_rotation_z(along.to_angle()))
-        .with_scale(Vec3::new(1.5, 0.8, 1.0) * size)
+impl FromWorld for RockMaterials {
+    fn from_world(world: &mut World) -> Self {
+        let scene_buffers = world.resource::<SceneBuffers>().clone();
+        let textures = world.resource::<RockTextures>().clone();
+        let mut materials = world.resource_mut::<Assets<SceneMaterial>>();
+        let mut rock = |crystals| {
+            let stone = Finish::STONE.apply(StandardMaterial {
+                base_color: SURFACE_COLOR,
+                ..default()
+            });
+            materials.add(rock_scene_material(
+                &scene_buffers,
+                stone,
+                &textures,
+                crystals,
+            ))
+        };
+        let mut glowing = |kind| {
+            rock(RockCrystals::Glowing(
+                crystal_color(kind).to_linear() * ROCK_GLOW,
+            ))
+        };
+        Self {
+            glowing: [
+                glowing(CrystalKind::Common),
+                glowing(CrystalKind::Rare),
+                glowing(CrystalKind::Exotic),
+            ],
+            bare: rock(RockCrystals::None),
+            dry: rock(RockCrystals::Dry),
+        }
+    }
 }
 
-/// The light of a vein, out of the rock from its middle point; out once drilled dry.
-fn vein_light(deposit: &CrystalDeposit, look: &KindLook) -> (LightPool, Transform) {
-    let middle = deposit
-        .vein
-        .get(deposit.vein.len() / 2)
-        .copied()
-        .unwrap_or(Vec2::ZERO);
-    let outward = middle.normalize_or(Vec2::Y);
-    let light = LightPool {
-        color: look.light,
+/// The light of the crystals in a rock, a child of its asteroid.
+#[derive(Component)]
+struct RockLight;
+
+/// Keeps a rock's look and light on its deposit: they go dark once it is mined dry.
+#[allow(clippy::type_complexity)]
+fn sync_deposits(
+    assets: Option<Res<CrystalAssets>>,
+    rock_materials: Res<RockMaterials>,
+    mut deposits: Query<
+        (
+            Entity,
+            &CrystalDeposit,
+            &AsteroidShape,
+            Option<&Children>,
+            Option<&mut MeshMaterial3d<SceneMaterial>>,
+        ),
+        Or<(Changed<CrystalDeposit>, Changed<AsteroidShape>)>,
+    >,
+    mut rock_lights: Query<&mut LightPool, With<RockLight>>,
+    mut commands: Commands,
+) {
+    let Some(assets) = assets else { return };
+    for (rock, deposit, shape, children, material) in &mut deposits {
+        let wanted = rock_materials.of(Some(deposit));
+        if let Some(mut material) = material
+            && material.0 != *wanted
+        {
+            material.0 = wanted.clone();
+        }
+        let light = rock_light(deposit, shape, assets.look(deposit.kind));
+        let light_child = children
+            .into_iter()
+            .flatten()
+            .find(|&&child| rock_lights.contains(child));
+        if let Some(mut pool) = light_child.and_then(|&child| rock_lights.get_mut(child).ok()) {
+            *pool = light;
+        } else {
+            commands.spawn((
+                Name::new("Rock light"),
+                RockLight,
+                LampPlace::WithinBody,
+                light,
+                Transform::from_translation(shape.centroid().extend(0.0)),
+                ChildOf(rock),
+            ));
+        }
+    }
+}
+
+/// The light of a rock with `deposit`, from its middle to past its surface; out once it is
+/// mined dry.
+fn rock_light(deposit: &CrystalDeposit, shape: &AsteroidShape, look: &KindLook) -> LightPool {
+    let rock_radius = (shape.area() / std::f32::consts::PI).sqrt();
+    LightPool {
+        radius: rock_radius + ROCK_LIGHT_REACH,
         brightness: if deposit.reserve > 0 {
-            VEIN_LIGHT.brightness
+            ROCK_LIGHT_BRIGHTNESS
         } else {
             0.0
         },
-        ..VEIN_LIGHT
-    };
-    let transform = Transform::from_translation((middle + outward * VEIN_LIGHT_OUT).extend(0.0));
-    (light, transform)
+        color: look.light,
+    }
 }
 
 /// A faceted gem of radius about 1: an irregular convex polygon with `corners` corners, extruded, with its top and
@@ -401,26 +391,5 @@ fn xorshift(seed: u32) -> impl FnMut() -> f32 {
         state ^= state >> 17;
         state ^= state << 5;
         state as f32 / u32::MAX as f32
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn vein_gems_lie_inside_the_outline_along_the_vein() {
-        let vein = [
-            Vec2::new(5.0, 0.0),
-            Vec2::new(5.0, 0.5),
-            Vec2::new(5.0, 1.0),
-        ];
-        let transform = vein_gem_transform(&vein, 1, vein[1]);
-        assert!(transform.translation.x < 5.0, "set into the rock");
-        let along = transform.rotation * Vec3::X;
-        assert!(along.y.abs() > 0.99, "long along the vein: {along}");
-        let small = transform.scale.x;
-        let large = vein_gem_transform(&vein, 0, vein[0]).scale.x;
-        assert!(small < large);
     }
 }

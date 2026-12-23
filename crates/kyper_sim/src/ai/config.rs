@@ -43,7 +43,7 @@ pub struct AiConfig {
     /// An enemy a pilot knows of this close (m) to a job or the way there makes it worth
     /// less, the closer the enemy the more.
     pub danger_range: f32,
-    /// How long (s) a pilot reckons it takes to beam a vein and clamp the drill on, once at
+    /// How long (s) a pilot reckons it takes to beam a rock and clamp the drill on, once at
     /// it, and to collect the spill of a transport it shot down.
     pub drill_setup_secs: f32,
     pub spill_secs: f32,
@@ -61,7 +61,7 @@ pub struct AiConfig {
     pub zone_inset: f32,
     pub collect_range: f32,
     pub mine_range: f32,
-    /// Distance (m) off the vein to head for while beaming it, before the drill flies the
+    /// Distance (m) off the rock to head for while beaming it, before the drill flies the
     /// ship in.
     pub mining_standoff: f32,
     /// Salvage derelicts this close (m).
@@ -196,7 +196,7 @@ pub struct AiConfig {
     pub decoy_clear_range: f32,
     /// A spot lit less than this (0..1) is dark enough for a flare.
     pub flare_below_light: f32,
-    /// Come back to a rig once it has pushed out this many canisters (or its vein is dry).
+    /// Come back to a rig once it has pushed out this many canisters (or its rock is dry).
     pub rig_canisters_per_visit: u32,
     /// How close (m) to its rock a pilot looks for a rig's canisters, and how far from the
     /// rock they drift.

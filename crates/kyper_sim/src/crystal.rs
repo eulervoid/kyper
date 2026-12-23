@@ -1,11 +1,10 @@
 //! Crystals: the extraction resource (`docs/PLAN.md` §6.2).
 //!
-//! A few rocks hold a [`CrystalDeposit`]: a reserve of one [`CrystalKind`] inside, which
-//! shows on the surface as a vein, a stretch of the outline. Ships drill it out (see
-//! [`crate::drill`]), or set a mining rig on the vein ([`crate::rig`]). Shooting chips off
-//! a rock or breaking it spills a little as [`Pickup`]s; a broken rock's fragments the vein
-//! runs on share what is left. Ships collect pickups into their hold (see
-//! [`crate::pickup`]).
+//! A few rocks hold a [`CrystalDeposit`]: a reserve of one [`CrystalKind`], which runs
+//! through the whole rock. Ships drill it out anywhere on the rock (see [`crate::drill`]),
+//! or set a mining rig on it ([`crate::rig`]). Shooting chips off a rock or breaking it
+//! spills a little as [`Pickup`]s; a broken rock's fragments share what is left by area.
+//! Ships collect pickups into their hold (see [`crate::pickup`]).
 //!
 //! No way of mining gets out all of the reserve it uses up. Its **efficiency** is the share
 //! it does: blasting's is the lowest ([`CrystalConfig::blasting_efficiency`]), a ship's
@@ -21,7 +20,6 @@ use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
 use crate::asteroid::Asteroid;
-use crate::geometry::polygon_distance;
 use crate::health::Destroyed;
 use crate::pickup::{Pickup, PickupConfig, pickup_physics};
 use crate::rng::SimRng;
@@ -181,11 +179,8 @@ pub struct CrystalConfig {
     pub common_reserve: RangeInclusive<u32>,
     pub rare_reserve: RangeInclusive<u32>,
     pub exotic_reserve: RangeInclusive<u32>,
-    /// How long (m) a vein runs along the outline, and how far apart its points are.
-    pub vein_length: RangeInclusive<f32>,
-    pub vein_spacing: f32,
     /// Share of the reserve that shots and explosions blast out when a rock breaks; the rest
-    /// is shared between the fragments the vein runs on, by area.
+    /// is shared between the fragments by area.
     pub break_release: f32,
     /// Share of the reserve blasted out, by a break or in a chip that turns to dust, that
     /// spills as pickups; the rest is lost.
@@ -208,8 +203,6 @@ impl Default for CrystalConfig {
             common_reserve: 160..=280,
             rare_reserve: 72..=120,
             exotic_reserve: 32..=56,
-            vein_length: 3.0..=6.0,
-            vein_spacing: 0.5,
             break_release: 0.15,
             blasting_efficiency: 0.2,
             spill_speed: 3.0,
@@ -247,103 +240,30 @@ impl CrystalConfig {
     }
 }
 
-/// The crystals inside a rock and the vein that shows them.
-#[derive(Component, Reflect, Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// The crystals that run through a rock.
+#[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[reflect(Component)]
 pub struct CrystalDeposit {
     pub kind: CrystalKind,
-    /// Points along a stretch of the outline, in the rock's local space, `vein_spacing`
-    /// apart. Drills and rigs bite here.
-    pub vein: Vec<Vec2>,
-    /// Units left inside.
+    /// Units left inside; 0 once the rock is mined dry.
     pub reserve: u32,
 }
 
 impl CrystalDeposit {
-    /// A deposit of `kind` with `reserve` units and a vein along a random stretch of
-    /// `outline`.
-    pub fn generate(
-        rng: &mut SimRng,
-        outline: &[Vec2],
-        kind: CrystalKind,
-        reserve: u32,
-        config: &CrystalConfig,
-    ) -> Self {
-        let edges: Vec<(Vec2, Vec2)> = (0..outline.len())
-            .map(|i| (outline[i], outline[(i + 1) % outline.len()]))
-            .collect();
-        let perimeter: f32 = edges.iter().map(|(a, b)| a.distance(*b)).sum();
-        let point_at = |along: f32| {
-            let mut along = along.rem_euclid(perimeter);
-            for (a, b) in &edges {
-                let length = a.distance(*b);
-                if along <= length {
-                    return a.lerp(*b, along / length.max(1e-6));
-                }
-                along -= length;
-            }
-            outline[0]
-        };
-        let length = rng
-            .random_range(config.vein_length.clone())
-            .min(perimeter * 0.5);
-        let start = rng.random_range(0.0..perimeter);
-        let points = ((length / config.vein_spacing.max(0.1)) as usize).max(1) + 1;
-        let vein = (0..points)
-            .map(|index| point_at(start + index as f32 * config.vein_spacing))
-            .collect();
-        Self {
-            kind,
-            vein,
-            reserve,
-        }
-    }
-
-    /// The deposit of a fragment cut from this one, if the vein runs on it: the vein's
-    /// points on its outline, shifted by `offset` (the fragment's centroid in this frame),
-    /// and `reserve`. A fragment the vein doesn't reach holds nothing.
-    pub(crate) fn of_fragment(&self, outline: &[Vec2], offset: Vec2, reserve: u32) -> Option<Self> {
-        let vein: Vec<Vec2> = self
-            .vein
-            .iter()
-            .map(|point| *point - offset)
-            .filter(|&point| polygon_distance(outline, point) < 1e-3)
-            .collect();
-        (!vein.is_empty()).then_some(Self {
-            kind: self.kind,
-            vein,
-            reserve,
-        })
-    }
-
-    /// Takes what a chip off the `-normal` side of the line through `point` (local space)
-    /// carries away: the vein on it, and `share` of the reserve, rounded with `rng` so
-    /// that on average every chip takes its exact share. Returns the units taken.
-    pub(crate) fn take_chip(
-        &mut self,
-        rng: &mut SimRng,
-        point: Vec2,
-        normal: Vec2,
-        share: f32,
-    ) -> u32 {
-        self.vein
-            .retain(|vein_point| (*vein_point - point).dot(normal) >= 0.0);
+    /// Takes the `share` of the reserve that a chip carries away, rounded with `rng` so that
+    /// on average every chip takes its exact share.
+    pub(crate) fn take_chip(&mut self, rng: &mut SimRng, share: f32) -> CrystalDeposit {
         let taken = whole_units(rng, self.reserve as f32 * share.clamp(0.0, 1.0)).min(self.reserve);
         self.reserve -= taken;
-        taken
-    }
-
-    /// The vein point nearest `local_point` (rock local space), and how far it is.
-    pub fn nearest_vein_point(&self, local_point: Vec2) -> Option<(Vec2, f32)> {
-        self.vein
-            .iter()
-            .map(|point| (*point, point.distance(local_point)))
-            .min_by(|a, b| a.1.total_cmp(&b.1))
+        CrystalDeposit {
+            kind: self.kind,
+            reserve: taken,
+        }
     }
 
     /// Mines one unit, if any is left, and uses up as much of the reserve as that takes at
     /// `efficiency` (above 0, at most 1): 2 units at 0.5. Where that isn't a whole number it
-    /// varies from unit to unit, so that a vein mined dry gives its exact share, rounded up.
+    /// varies from unit to unit, so that a deposit mined dry gives its exact share, rounded up.
     pub fn mine_unit(&mut self, efficiency: f32) -> Crystals {
         if self.reserve == 0 {
             return Crystals::NONE;
@@ -352,73 +272,6 @@ impl CrystalDeposit {
         let reserve_after = ((units_left - 1.0) / efficiency) as u32;
         self.reserve = reserve_after.min(self.reserve - 1);
         Crystals::of(self.kind, 1)
-    }
-}
-
-/// The rocks a ray can meet a vein on: their pose and deposit, if any.
-pub type VeinRocks<'w, 's> = Query<
-    'w,
-    's,
-    (
-        &'static Position,
-        &'static Rotation,
-        Option<&'static CrystalDeposit>,
-    ),
-    With<Asteroid>,
->;
-
-/// A point on a rock's surface near its vein, where a drill or rig bites.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct VeinSpot {
-    pub rock: Entity,
-    /// On the surface (world space), and the outward normal there.
-    pub surface: Vec2,
-    pub normal: Vec2,
-}
-
-/// What a ray along a turret meets first within reach.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum VeinAim {
-    Vein(VeinSpot),
-    /// A rock without a deposit, or away from its vein.
-    BareRock,
-    /// Nothing, or something other than a rock.
-    NoRock,
-}
-
-/// Casts a ray from `from` along `direction` up to `range`, past `exclude`, and says
-/// whether it meets a rock within `vein_reach` of a vein point.
-pub fn aim_at_vein(
-    spatial: &SpatialQuery,
-    rocks: &VeinRocks,
-    from: Vec2,
-    direction: Vec2,
-    range: f32,
-    exclude: Entity,
-    vein_reach: f32,
-) -> VeinAim {
-    let direction = Dir2::new(direction).unwrap_or(Dir2::Y);
-    let filter = SpatialQueryFilter::from_excluded_entities([exclude]);
-    let Some(hit) = spatial.cast_ray(from, direction, range, true, &filter) else {
-        return VeinAim::NoRock;
-    };
-    let Ok((position, rotation, deposit)) = rocks.get(hit.entity) else {
-        return VeinAim::NoRock;
-    };
-    let surface = from + *direction * hit.distance;
-    let local = rotation.inverse() * (surface - position.0);
-    let near_vein = deposit
-        .filter(|deposit| deposit.reserve > 0)
-        .and_then(|deposit| deposit.nearest_vein_point(local))
-        .is_some_and(|(_, distance)| distance <= vein_reach);
-    if near_vein {
-        VeinAim::Vein(VeinSpot {
-            rock: hit.entity,
-            surface,
-            normal: hit.normal,
-        })
-    } else {
-        VeinAim::BareRock
     }
 }
 
@@ -563,17 +416,15 @@ pub(crate) fn kept_after_break(deposit: &CrystalDeposit, config: &CrystalConfig)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::asteroid::AsteroidShape;
 
-    /// Mined dry, a vein gives the share of its reserve that the efficiency says.
+    /// Mined dry, a deposit gives the share of its reserve that the efficiency says.
     #[test]
-    fn a_vein_mined_dry_gives_its_efficiencys_share() {
+    fn a_deposit_mined_dry_gives_its_efficiencys_share() {
         for (efficiency, reserve, expected) in
             [(0.5, 100, 50), (0.8, 100, 80), (0.8, 7, 6), (1.0, 9, 9)]
         {
             let mut deposit = CrystalDeposit {
                 kind: CrystalKind::Rare,
-                vein: vec![Vec2::ZERO],
                 reserve,
             };
             let mut mined = Crystals::NONE;
@@ -586,59 +437,6 @@ mod tests {
                 "{reserve} at {efficiency}"
             );
         }
-    }
-
-    /// A vein lies on the outline, its points `vein_spacing` apart along it.
-    #[test]
-    fn a_vein_runs_along_the_outline() {
-        let config = CrystalConfig::default();
-        let mut rng = SimRng::from_seed(7);
-        for seed in 0..30 {
-            let shape = AsteroidShape::procedural(seed, 4.0 + seed as f32 * 0.2);
-            let deposit =
-                CrystalDeposit::generate(&mut rng, &shape.vertices, CrystalKind::Rare, 20, &config);
-            assert!(
-                deposit.vein.len() >= 4,
-                "rock {seed}: {}",
-                deposit.vein.len()
-            );
-            for pair in deposit.vein.windows(2) {
-                assert!(pair[0].distance(pair[1]) <= config.vein_spacing + 1e-3);
-            }
-            for point in &deposit.vein {
-                assert!(polygon_distance(&shape.vertices, *point) < 1e-3);
-            }
-        }
-    }
-
-    /// Each half of a broken rock keeps the vein on its side; a half without vein holds
-    /// nothing.
-    #[test]
-    fn fragments_keep_the_vein_on_them() {
-        let config = CrystalConfig::default();
-        let mut rng = SimRng::from_seed(3);
-        let shape = AsteroidShape::procedural(11, 8.0);
-        let deposit =
-            CrystalDeposit::generate(&mut rng, &shape.vertices, CrystalKind::Common, 50, &config);
-        let (point, normal) = (Vec2::new(0.3, -0.2), Vec2::new(1.0, 0.4).normalize());
-        let mut kept = 0;
-        for side in [1.0, -1.0] {
-            let (piece, centroid) = shape.cut(point, normal * side).unwrap();
-            let expected = deposit
-                .vein
-                .iter()
-                .filter(|vein_point| (**vein_point - point).dot(normal * side) > 0.0)
-                .count();
-            match deposit.of_fragment(&piece.vertices, centroid, 10) {
-                Some(piece_deposit) => {
-                    assert_eq!(piece_deposit.vein.len(), expected);
-                    assert_eq!(piece_deposit.kind, CrystalKind::Common);
-                    kept += piece_deposit.vein.len();
-                }
-                None => assert_eq!(expected, 0),
-            }
-        }
-        assert_eq!(kept, deposit.vein.len());
     }
 
     /// Rare and exotic deposits lie far enough out, and every rock holds one kind at most.

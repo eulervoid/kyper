@@ -1,4 +1,4 @@
-//! Mining on the client (`docs/PLAN.md` §6.2, §6.4): the drill a ship pushes into a vein,
+//! Mining on the client (`docs/PLAN.md` §6.2, §6.4): the drill a ship pushes into a rock,
 //! mining rigs, and why a press of the drill button or a rig did nothing.
 //!
 //! A ship flying in to drill swings its clamp arms (`Model::ClampUpperArm`,
@@ -9,7 +9,7 @@
 //! out of its guide while it drills.
 //! Both throw billows of rock dust where they bite. A drilling rig is lit up to be seen from afar: its
 //! beacon turns, sweeping an amber light round it, its running lamps chase towards the rock,
-//! floodlights light the rock round the bit and the hopper glows in its vein's colour (the
+//! floodlights light the rock round the bit and the hopper glows in its crystals' colour (the
 //! sim's `LightSource` adds its work lights' pool, `lighting::lamps`); a loose rig is dark.
 //! Presentation only: the sim's `Drill` and `MiningRig` say what happens.
 
@@ -17,7 +17,6 @@ use std::f32::consts::{PI, TAU};
 
 use avian2d::prelude::{Position, SpatialQuery};
 use bevy::{app::Propagate, camera::visibility::RenderLayers, prelude::*};
-use kyper_sim::crystal::VeinRocks;
 use kyper_sim::prelude::*;
 use kyper_sim::weld::{Weld, Welded};
 
@@ -77,17 +76,19 @@ const FLOOD_LIGHT: LightPool = LightPool {
     brightness: 3.0,
     color: LinearRgba::rgb(1.4, 1.3, 1.1),
 };
-/// The hopper's glow, at the hopper (m, in the rig's frame); coloured by its vein.
+/// The hopper's glow, at the hopper (m, in the rig's frame); coloured by its crystals.
 const HOPPER_LIGHT_AT: Vec2 = Vec2::new(0.45, 0.43);
 const HOPPER_LIGHT_RADIUS: f32 = 3.5;
 const HOPPER_LIGHT_BRIGHTNESS: f32 = 1.5;
+
+/// Why neither drill nor rig works on a bare rock, or one mined dry.
+const NO_CRYSTALS: &str = "NO CRYSTALS LEFT IN THIS ROCK: FIND ONE THAT GLOWS";
 
 /// A press of the drill button that starts nothing says why in the HUD, by the sim's own
 /// rule ([`drill_spot`]). A press that aborts a drill says nothing.
 fn explain_refused_drills(
     mut presses: MessageReader<DrillPressed>,
     mut notices: MessageWriter<HudNotice>,
-    config: Res<DrillConfig>,
     hold_config: Res<HoldConfig>,
     rocks: DrillRocks,
     ships: Query<(&TractorBeam, &Hold, &Drill), Without<ShipInactive>>,
@@ -99,12 +100,10 @@ fn explain_refused_drills(
         if *drill != Drill::Idle {
             continue;
         }
-        let text = match drill_spot(&config, &hold_config, &rocks, beam, hold) {
+        let text = match drill_spot(&hold_config, &rocks, beam, hold) {
             Ok(_) => continue,
-            Err(DrillRefusal::NoRockHeld) => "BEAM A VEIN, THEN DRILL".to_string(),
-            Err(DrillRefusal::NoVeinHeld) => {
-                "NO VEIN WHERE THE BEAM HOLDS: BEAM A GLOWING SEAM".to_string()
-            }
+            Err(DrillRefusal::NoRockHeld) => "BEAM A ROCK WITH CRYSTALS, THEN DRILL".to_string(),
+            Err(DrillRefusal::NoCrystals) => NO_CRYSTALS.to_string(),
             Err(DrillRefusal::HoldFull) => "HOLD FULL".to_string(),
         };
         notices.write(HudNotice {
@@ -121,7 +120,7 @@ fn explain_refused_rigs(
     mut notices: MessageWriter<HudNotice>,
     config: Res<RigConfig>,
     spatial: SpatialQuery,
-    rocks: VeinRocks,
+    rocks: RigRocks,
     ships: Query<(&Position, &Turret, &Hold), Without<ShipInactive>>,
 ) {
     for used in uses.read() {
@@ -139,11 +138,9 @@ fn explain_refused_rigs(
             None => continue,
             Some(RigRefusal::NoRig) => "NO RIG IN THE HOLD".to_string(),
             Some(RigRefusal::NoRockInReach) => {
-                format!("AIM AT A VEIN WITHIN {:.0} M TO SET THE RIG", config.reach)
+                format!("AIM AT A ROCK WITHIN {:.0} M TO SET THE RIG", config.reach)
             }
-            Some(RigRefusal::NoVeinInReach) => {
-                "NO VEIN THERE: SET THE RIG ON A GLOWING SEAM".to_string()
-            }
+            Some(RigRefusal::NoCrystals) => NO_CRYSTALS.to_string(),
         };
         notices.write(HudNotice {
             ship: used.ship,
@@ -199,7 +196,7 @@ enum RigLight {
     Beacon,
     /// The floodlights on the rock round the bit.
     Flood,
-    /// The hopper's glow, in its vein's colour.
+    /// The hopper's glow, in its crystals' colour.
     Hopper,
 }
 
@@ -243,7 +240,7 @@ fn add_rig_visuals(add: On<Add<MiningRig>>, models: Res<Models>, mut commands: C
 }
 
 /// A drilling rig's lights: the beacon turns and sweeps its light round, the lamps glow (the
-/// running lamps chase by their blink, `models`), the hopper in its vein's colour. A loose
+/// running lamps chase by their blink, `models`), the hopper in its crystals' colour. A loose
 /// rig's are off and its beacon stands still.
 #[allow(clippy::type_complexity)]
 fn run_rig_lights(
@@ -261,14 +258,14 @@ fn run_rig_lights(
 ) {
     let beacon_angle = time.elapsed_secs() * BEACON_SPIN;
     for (rig, children) in &rigs {
-        let (drilling, vein) = match rig.state {
+        let (drilling, crystals) = match rig.state {
             RigState::Drilling { weld, .. } => (
                 true,
                 deposits.get(weld.asteroid).ok().map(|deposit| deposit.kind),
             ),
             RigState::Loose => (false, None),
         };
-        let hopper = vein.and_then(|kind| models.rig_hopper(kind));
+        let hopper = crystals.and_then(|kind| models.rig_hopper(kind));
         switch_rig_lamps(&mut lamps, children, drilling, hopper);
         for &child in children {
             if let Ok((mut transform, beacon_children)) = beacons.get_mut(child) {
@@ -290,7 +287,8 @@ fn run_rig_lights(
                 RigLight::Hopper => LightPool {
                     radius: HOPPER_LIGHT_RADIUS,
                     brightness: HOPPER_LIGHT_BRIGHTNESS,
-                    color: vein.map_or(LinearRgba::BLACK, |kind| crystal_color(kind).to_linear()),
+                    color: crystals
+                        .map_or(LinearRgba::BLACK, |kind| crystal_color(kind).to_linear()),
                 },
             };
             *pool = if drilling {

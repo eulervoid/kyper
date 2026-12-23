@@ -17,7 +17,7 @@ use bevy::prelude::*;
 use rand::RngExt;
 
 use super::combat::{StationaryFighter, is_charging};
-use super::flying::safe_vein_point;
+use super::flying::safe_surface;
 use super::gear::gear_grade;
 use super::hiding::{HidingPlaces, Suspicion, update_suspicions};
 use super::loot::LootSense;
@@ -26,7 +26,7 @@ use super::sentries::{KnownSentry, SentryQuery, remember_sentries};
 use super::{AiConfig, AiGoal, AiPilot, FleeReason, GivenUp, Leanings, OwnRig, Progress};
 use crate::SimTick;
 use crate::arena::ArenaConfig;
-use crate::asteroid::Asteroid;
+use crate::asteroid::{Asteroid, AsteroidShape};
 use crate::canister::{Canister, CanisterConfig};
 use crate::canister_mount::CanisterMounts;
 use crate::crystal::{CrystalConfig, CrystalDeposit};
@@ -118,6 +118,7 @@ pub(crate) struct GoalWorld<'w, 's> {
             &'static Position,
             &'static CrystalDeposit,
             &'static Rotation,
+            &'static AsteroidShape,
         ),
         With<Asteroid>,
     >,
@@ -205,14 +206,14 @@ impl Situation<'_> {
         })
     }
 
-    /// Whether the vein of `rock` can be drilled out of the sentries' reach.
-    fn has_safe_vein(&self, world: &GoalWorld, rock: Entity) -> bool {
+    /// Whether `rock` can be drilled out of the sentries' reach.
+    fn has_safe_surface(&self, world: &GoalWorld, rock: Entity) -> bool {
         world
             .asteroids
             .get(rock)
-            .is_ok_and(|(_, position, deposit, rotation)| {
-                safe_vein_point(
-                    deposit,
+            .is_ok_and(|(_, position, _, rotation, shape)| {
+                safe_surface(
+                    shape,
                     Isometry2d::new(position.0, Rot2::from(*rotation)),
                     self.here,
                     self.sentries,

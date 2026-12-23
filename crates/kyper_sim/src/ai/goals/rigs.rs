@@ -1,9 +1,9 @@
-//! The mining rig a pilot carries, as jobs ([`super::jobs`]): set it on a vein that pays,
+//! The mining rig a pilot carries, as jobs ([`super::jobs`]): set it on a rock that pays,
 //! then come back for its canisters. The pilot remembers one rig at a time ([`OwnRig`]).
 
 use bevy::prelude::*;
 
-use super::jobs::{Job, approach_secs, best_vein};
+use super::jobs::{Job, approach_secs, best_rock_to_drill};
 use super::{GoalWorld, Situation, nearest};
 use crate::TICK_HZ;
 use crate::ai::{AiConfig, AiGoal, OwnRig};
@@ -12,14 +12,14 @@ use crate::item::ItemKind;
 use crate::light::Sight;
 use crate::rig::{MiningRig, RigConfig, RigState};
 
-/// How many units a pilot reckons it gets out of a vein of `kind`, mining it at
+/// How many units a pilot reckons it gets out of a rock with crystals of `kind`, mining it at
 /// `efficiency`: how much is left doesn't show.
 pub(super) fn expected_units(config: &CrystalConfig, kind: CrystalKind, efficiency: f32) -> u32 {
     let reserve = config.reserve(kind);
     ((reserve.start() + reserve.end()) as f32 / 2.0 * efficiency) as u32
 }
 
-/// The units a pilot waits for before it comes back to a rig on a vein of `kind`.
+/// The units a pilot waits for before it comes back to a rig on crystals of `kind`.
 fn units_per_visit(
     config: &AiConfig,
     rig_config: &RigConfig,
@@ -33,7 +33,7 @@ fn units_per_visit(
     ))
 }
 
-/// How long (ticks) a rig on a vein of `kind` takes to push out what a visit is worth.
+/// How long (ticks) a rig on crystals of `kind` takes to push out what a visit is worth.
 pub(in crate::ai) fn ticks_to_first_visit(
     config: &AiConfig,
     rig_config: &RigConfig,
@@ -107,10 +107,10 @@ fn canister_in_sight(rock: Vec2, here: Vec2, sight: &Sight, world: &GoalWorld) -
     .map(|(canister, _)| canister)
 }
 
-/// The veins in reach for the rig the pilot carries, one rig at a time, while it knows of no
+/// The rocks in reach for the rig the pilot carries, one rig at a time, while it knows of no
 /// enemy about and there is time to come back for the canisters. The rig drills by itself, so
-/// it costs only the way there and the visit. The vein that pays best it keeps for its own
-/// drill, so both work at once: a rig on the only vein in reach leaves the pilot idle.
+/// it costs only the way there and the visit. The rock that pays best it keeps for its own
+/// drill, so both work at once: a rig on the only rock in reach leaves the pilot idle.
 pub(super) fn settings(
     situation: &Situation,
     world: &GoalWorld,
@@ -127,7 +127,7 @@ pub(super) fn settings(
     } else {
         None
     };
-    let own_vein = best_vein(situation, world, spare_secs, chosen);
+    let own_rock = best_rock_to_drill(situation, world, spare_secs, chosen);
     world
         .asteroids
         .iter()
@@ -135,7 +135,7 @@ pub(super) fn settings(
             let is_free = !world.rigs.iter().any(|rig| drills_on(rig, *rock));
             ready
                 && is_free
-                && own_vein.is_some_and(|own_vein| own_vein != *rock)
+                && own_rock.is_some_and(|own_rock| own_rock != *rock)
                 && deposit.reserve > 0
                 && position.0.distance(situation.here) <= config.mine_range
         })

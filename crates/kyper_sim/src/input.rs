@@ -33,7 +33,7 @@ pub struct ShipInput {
     /// Reel the tractor beam: `+1` in, `-1` out.
     pub reel: f32,
     pub brake: bool,
-    /// Hold to drill the vein the turret points at (`crate::drill`).
+    /// A press drills the rock the beam holds (`crate::drill`).
     pub drill: bool,
     /// Ship lights on. Lights let you see into shadows but make you visible.
     pub lights: bool,

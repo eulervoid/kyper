@@ -11499,6 +11499,48 @@ fn hazards_treat_guard_ships_like_ships() {
     );
 }
 
+/// A GuardShip shoots down a seeker hunting it before it gets close, also with its weaker
+/// shots early on. Its charge cannon it lets go as soon as the charge is enough.
+#[test]
+fn a_guard_ship_shoots_down_a_seeker_hunting_it() {
+    for weapon in [WeaponKind::Cannon, WeaponKind::ChargeCannon] {
+        for alert in [GuardAlert::Patrol, GuardAlert::Lockdown] {
+            let mut app = empty_app();
+            let guard = spawn_test_squad(&mut app, alert, &[Vec2::ZERO], Vec2::Y)[0];
+            fit_weapon(&mut app, guard, weapon);
+            let full_shield = shield(&app, guard);
+            let seeker = spawn_test_seeker(&mut app, Vec2::new(0.0, 25.0));
+            let mut shots = app.world_mut().query::<&Projectile>();
+            for _ in 0..64 * 5 {
+                app.update();
+                for shot in shots.iter(app.world()) {
+                    if let ProjectileKind::Charged { charge } = shot.kind {
+                        assert!(
+                            charge < 0.2,
+                            "{alert:?}: charged no longer than needed: {charge}"
+                        );
+                    }
+                }
+                if app.world().get_entity(seeker).is_err() {
+                    break;
+                }
+            }
+            assert!(
+                app.world().get_entity(seeker).is_err(),
+                "the seeker should be gone ({weapon:?}, {alert:?})"
+            );
+            for _ in 0..4 {
+                app.update();
+            }
+            assert_eq!(
+                shield(&app, guard),
+                full_shield,
+                "the seeker should go off out of reach of the {weapon:?} ({alert:?})"
+            );
+        }
+    }
+}
+
 fn ai_goal(app: &App, ai: Entity) -> AiGoal {
     app.world().get::<AiPilot>(ai).unwrap().goal
 }

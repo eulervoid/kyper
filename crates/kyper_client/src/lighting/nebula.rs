@@ -1,5 +1,6 @@
 //! The nebula's material: the backdrop of open space, whose motion TAA takes for all that is
-//! drawn over it without a depth of its own (the dust motes and sheet, the fog clouds).
+//! drawn over it without a depth of its own (the dust sheet, the fog clouds). The dust motes have
+//! their own (`mote_motion.rs`).
 
 use bevy::{
     asset::{embedded_asset, embedded_path},
@@ -20,8 +21,8 @@ pub(super) fn plugin(app: &mut App) {
 }
 
 /// Motion vectors as if what is drawn lay in the plane. With the nebula's own, almost still
-/// ones, TAA looked for a mote's last frame where the mote had not been, so in flight the
-/// motes all but vanished and left dark rings. The nebula itself is too smooth to show it.
+/// ones, TAA would look for the last frame of what is drawn near the plane where it had not
+/// been, and blur or drop its fine detail in flight. The nebula itself is too smooth to show it.
 #[derive(Asset, TypePath, AsBindGroup, Clone, Default)]
 pub struct PlaneMotion {}
 

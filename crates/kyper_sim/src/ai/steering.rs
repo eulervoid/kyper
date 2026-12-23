@@ -15,12 +15,10 @@ use bevy::prelude::*;
 use super::AiConfig;
 use super::sentries::KnownSentry;
 use crate::SimTick;
-use crate::asteroid::Asteroid;
 use crate::guards::GuardScout;
 use crate::light::{Sight, blocked_by_cross_section};
-use crate::megastructure::MegastructureSegment;
 use crate::mine::{Mine, MineConfig};
-use crate::salvage::Derelict;
+use crate::obstacle::IsObstacle;
 use crate::scavenger::Nest;
 use crate::sentry::SentryConfig;
 use crate::slice::CrossSection;
@@ -156,15 +154,7 @@ pub(crate) struct Airspace<'w, 's> {
             Option<&'static LinearVelocity>,
             Has<Nest>,
         ),
-        (
-            Or<(
-                With<Asteroid>,
-                With<MegastructureSegment>,
-                With<Derelict>,
-                With<Nest>,
-            )>,
-            Without<GuardScout>,
-        ),
+        (IsObstacle, Without<GuardScout>),
     >,
     mines: Query<'w, 's, &'static Position, (With<Mine>, Without<GuardScout>)>,
 }

@@ -269,6 +269,8 @@ impl Plugin for ProtocolPlugin {
         app.component::<Ship>().replicate();
         // Fixed for a ship's life; each side builds the stats and physics from it.
         app.component::<Fitting>().replicate();
+        // The server's switch, for players' ships: every side brakes the same ones.
+        app.component::<CollisionAssist>().replicate();
         app.component::<Asteroid>().replicate();
         app.component::<AsteroidShape>().replicate();
 
@@ -704,6 +706,18 @@ mod tests {
             );
         }
         assert!(bodies > marked_spots.len() + 1, "the match has no bodies");
+
+        // The server's collision assist switch counts, also one flipped during the match.
+        for assist in [CollisionAssist::On, CollisionAssist::Off] {
+            server
+                .world_mut()
+                .resource_mut::<CollisionAssistConfig>()
+                .player_ships = assist;
+            update_until(&mut server, &mut client, "the switch", |_, client| {
+                on_client(client, ship)
+                    .is_some_and(|copy| client.get::<CollisionAssist>(copy) == Some(&assist))
+            });
+        }
     }
 
     /// A client sees a drone it perceives break up when it is destroyed, but not when it only

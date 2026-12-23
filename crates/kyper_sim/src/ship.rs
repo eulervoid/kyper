@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 use crate::beam::{BeamConfig, TractorBeam};
 use crate::canister::CanisterConfig;
 use crate::canister_mount::CanisterMounts;
+use crate::collision_assist::{
+    AssistedShip, CollisionAssist, CollisionAssistConfig, assisted_acceleration,
+    switch_collision_assist,
+};
 use crate::crystal::Crystals;
 use crate::drill::{ClampPose, Drill, DrillConfig, approach_thrust};
 use crate::fitting::Fitting;
@@ -16,6 +20,7 @@ use crate::item::ItemUse;
 use crate::light::{Exposure, Observable, Sight};
 use crate::loadout::{Haul, Loadout};
 use crate::match_loop::{DeathRule, MatchSettings, MatchState};
+use crate::obstacle::Obstacles;
 use crate::rng::SimRng;
 use crate::salvage::Salvage;
 use crate::ship_stats::{ModuleConfig, ShipStats};
@@ -38,6 +43,7 @@ use crate::{SimSet, SimTick, arena::ArenaConfig, is_authoritative};
     Propulsion,
     Brake,
     ShipControls,
+    CollisionAssist,
     Turret,
     Weapons,
     TractorBeam,
@@ -90,7 +96,8 @@ impl Turret {
 #[derive(Component, Reflect, Debug, Default, Clone, Copy, PartialEq)]
 #[reflect(Component)]
 pub struct Propulsion {
-    /// Thrust plus brake, in world space, length `<= 1` (1 is the ship's forward thrust).
+    /// Thrust plus brake (the collision assist's too), in world space, length `<= 1` (1 is
+    /// the ship's forward thrust).
     pub linear: Vec2,
     /// Turning by the gyros and manoeuvring jets, in `-1..=1` (1 is the ship's turning
     /// torque, counter-clockwise).
@@ -229,8 +236,11 @@ pub(crate) fn plugin(app: &mut App) {
         .register_type::<Brake>()
         .register_type::<ShipControls>()
         .register_type::<ShipConfig>()
+        .register_type::<CollisionAssist>()
+        .register_type::<CollisionAssistConfig>()
         .register_type::<ModuleConfig>()
         .init_resource::<ShipConfig>()
+        .init_resource::<CollisionAssistConfig>()
         .init_resource::<ModuleConfig>()
         .add_systems(
             FixedUpdate,
@@ -244,6 +254,7 @@ pub(crate) fn plugin(app: &mut App) {
                 apply_damping_config,
                 rebuild_ships.run_if(resource_changed::<ModuleConfig>),
                 weigh_holds,
+                switch_collision_assist.run_if(is_authoritative),
                 fly_ships,
                 turn_turrets,
             )
@@ -417,6 +428,8 @@ pub(crate) fn fly_ships(
     config: Res<ShipConfig>,
     beam_config: Res<BeamConfig>,
     drill_config: Res<DrillConfig>,
+    assist_config: Res<CollisionAssistConfig>,
+    obstacles: Obstacles,
     time: Res<Time>,
     mut ships: Query<
         (
@@ -429,6 +442,7 @@ pub(crate) fn fly_ships(
             &mut Brake,
             &Drill,
             &ShipControls,
+            (&CollisionAssist, &Collider),
             Forces,
         ),
         (With<Ship>, Without<ShipInactive>),
@@ -448,6 +462,7 @@ pub(crate) fn fly_ships(
         mut brake,
         drill,
         controls,
+        (assist, collider),
         mut forces,
     ) in &mut ships
     {
@@ -538,6 +553,7 @@ pub(crate) fn fly_ships(
         if thrust != Vec2::ZERO {
             forces.apply_force(thrust * full_thrust);
         }
+        let mut boost_accel = Vec2::ZERO;
         // Towing: the engines push harder against the rope's pull from the last tick.
         if let TractorBeam::Attached {
             target,
@@ -554,7 +570,9 @@ pub(crate) fn fly_ships(
             let fade = (1.0
                 - forces.linear_velocity().length() / config.towing_boost_top_speed.max(1e-3))
             .max(0.0);
-            forces.apply_force(away * config.towing_boost * fade * pull * pulling);
+            let boost = away * config.towing_boost * fade * pull * pulling;
+            forces.apply_force(boost);
+            boost_accel = boost / mass.0.max(1e-6);
         }
 
         // Turn the hull: its spin follows a target turn rate, as fast as the ship's turning
@@ -607,8 +625,37 @@ pub(crate) fn fly_ships(
 
         // The brake counts as thrust of the same strength.
         let brake_fraction = brake_accel / full_brake.max(1e-6);
+        let mut linear = thrust + brake_fraction;
+
+        // The assist takes over from the pilot's thrust and brake where they lead into an
+        // obstacle. What the beam holds is no obstacle, and a drill's approach flies in
+        // closer than it allows.
+        let assisted = match (assist, drill) {
+            (CollisionAssist::On, Drill::Idle) => {
+                let full_accel = full_thrust / mass.0.max(1e-6);
+                let ship = AssistedShip {
+                    collider,
+                    position: forces.position(),
+                    rotation: forces.rotation(),
+                    velocity: v,
+                    acceleration: thrust * full_accel + boost_accel + brake_accel,
+                    full_brake,
+                };
+                assisted_acceleration(&assist_config, &obstacles, &ship, beam.target(), dt)
+                    .map(|acceleration| (acceleration, ship.acceleration, full_accel))
+            }
+            (CollisionAssist::Off, _)
+            | (
+                CollisionAssist::On,
+                Drill::Approaching { .. } | Drill::Drilling { .. } | Drill::Releasing { .. },
+            ) => None,
+        };
+        if let Some((acceleration, asked, full_accel)) = assisted {
+            forces.apply_linear_acceleration(acceleration - asked);
+            linear = acceleration / full_accel.max(1e-6);
+        }
         propulsion.set_if_neq(Propulsion {
-            linear: (thrust + brake_fraction).clamp_length_max(1.0),
+            linear: linear.clamp_length_max(1.0),
             angular: turning / max_accel.max(1e-6),
         });
     }
